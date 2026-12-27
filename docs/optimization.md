@@ -173,8 +173,9 @@ exit.
 An accumulator that is a tuple or a record is held as its fields by the same pass, whatever plain
 data they are, and a field that is a product or such an enum again is taken apart in its turn. A
 `match` on the accumulator becomes a `match` on the one field that decides which arm is taken; where
-two fields decide, the loop keeps the value. An array in a field is then a loop variable of its own,
-which the loop writes in place.
+two fields decide, the loop keeps the value. One that starts as an argument is taken apart before
+the loop, unless the loop may give it back as it was. An array in a field is then a loop variable of
+its own, which the loop writes in place.
 
 Measured on folds of 200,000 elements (arm64, 200 runs, ms before and after): a running sum and
 count in an `Option` 400 to 22 on native, 410 to 24 on WASM and 270 to 39 on JS; the smallest of an
@@ -351,7 +352,7 @@ above grows by 1.7% to 6.3%.
 | ι reduction | A `match` on a known constructor takes the matching arm and binds its fields. |
 | δ reduction | A direct call is replaced by the body of its definition, under a cost model and a budget. It is called *definition expansion*, never "δ-expansion". |
 | rebuild | A constructor applied to the fields that a `match` bound is the matched value. |
-| split | A loop variable that is an enum of numbers, a tuple or a record is replaced by its tag and its fields. |
+| split | A loop variable that is an enum of numbers is replaced by its tag and fields, and a tuple or a record by its fields. |
 | turn | One run of the body of a loop, from one `recur` to the next. |
 | fusion | A library law replaces a producer and a consumer by one loop, so no intermediate collection is built. |
 | SRA | Scalar replacement of aggregates: a non-escaping tuple, record or closure is replaced by its fields. |

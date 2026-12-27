@@ -1203,3 +1203,30 @@ fn a_parameter_with_a_view_that_starts_a_loop_is_owned() {
     insert_rc(&mut m);
     check(&m);
 }
+
+/// The same shape from a source: the Core IR takes the parameter of `squares` apart before its
+/// loop, and what is left of the parameter is only read.
+#[test]
+fn a_product_taken_apart_before_a_loop_is_owned() {
+    let mut m = to_state_machines(fused(
+        "\
+import Std.Array.{Array}
+
+fn squares(at: (Array[Int], Int)) -> Array[Int] {
+  (a, i) = at
+  if i < Array.size(a) { squares((Array.set(a, i, i * i), i + 1)) } else { a }
+}
+
+fn main() {
+  dbg(List.map([3, 4], |n| squares((Array.repeat(0, n), 0))))
+}
+",
+    ));
+    let squares = function(&m, "squares");
+    let facts = borrow::analyze(&m).known().unwrap();
+    assert_eq!(facts.borrowed_params[&squares], [true], "{}", dump(&m));
+    insert_borrow_signature(&mut m);
+    assert!(m.functions[squares].borrowed.is_empty(), "{}", dump(&m));
+    insert_rc(&mut m);
+    check(&m);
+}

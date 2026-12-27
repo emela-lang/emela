@@ -1,5 +1,5 @@
-//! Loop variables that are an `Option` of numbers, a tuple or a record, held as what they are made
-//! of.
+//! Loop variables that are an `Option` of numbers, a tuple or a record, held as their tag and
+//! fields, or their fields.
 //!
 //! ```text
 //! loop (best = None) {                        loop (some = false, at = 0, low = 0.0) {
@@ -40,12 +40,14 @@
 //!                `Bool`s, or tuples and records of them, at most [`MAX_FIELDS`] in all; or a
 //!                product, a tuple or a record whose fields hold no finalizer. The init of a sum is
 //!                a constructor of variables and literals, or a variable bound to one. That of a
-//!                product is a constructor, or a variable that only the loop reads, bound to a
-//!                constructor of variables and constants in the same lambda and loop body. On a path
-//!                that continues the loop, x is only matched or passed to the next iteration in its
-//!                own place, and what is passed there is x or a constructor on every branch. At
-//!                least one branch makes a constructor with fields: otherwise there is nothing to
-//!                gain. The loop has at most [`MAX_LOOP_VARS`] variables after.
+//!                product is a constructor, a variable that only the loop reads, bound to a
+//!                constructor of variables and constants in the same lambda and loop body, or any
+//!                other variable p. The loop then runs in `match p { K(y…) -> … }`, and no path
+//!                that leaves it reads whole the x that the iteration started with. On a path that
+//!                continues the loop, x is only matched or passed to the next iteration in its own
+//!                place, and what is passed there is x or a constructor on every branch. At least
+//!                one branch makes a constructor with fields: otherwise there is nothing to gain.
+//!                The loop has at most [`MAX_LOOP_VARS`] variables after.
 //! Postconditions: x is no longer bound and no read of it is left. For a sum, the loop has one
 //!                 variable for the tag and one for each number of each variant. A number of the
 //!                 variant that x is not in holds zero, and nothing reads it. For a product, it has
@@ -62,8 +64,9 @@
 //!            finalizer, itself or in its fields, gives up, because the copied code would run
 //!            inside the scope of that value.
 //! Allocation: never more than one value per run of the loop above what the source makes in the
-//!             loop and its init. An x whose init is not a constructor is left alone for this
-//!             reason: a short loop that passes its argument through would allocate at each exit.
+//!             loop and its init. A value from outside is left alone where the loop may give it
+//!             back for this reason: a short loop that passes it through would allocate at each
+//!             exit.
 //! Deopt: anything else is left alone: x read whole on a path that continues (it would be built in
 //!        every iteration), or inside a lambda, a handler or a `with` (it would be captured); a
 //!        next value from a call; a literal inside the pattern of a field of a sum; a `match` on a
@@ -115,11 +118,9 @@ pub(in crate::opt) fn split_vars(m: &mut Module) -> PassStats {
     stats
 }
 
-/// A constructor or a tuple of variables and constants that a variable is bound to.
 #[derive(Clone)]
 struct Made {
     value: Expr,
-    /// Whether the variable is read once.
     read_once: bool,
 }
 
@@ -166,15 +167,20 @@ fn rewrite(
     let Expr::Loop { vars, inits, body } = e else {
         return;
     };
+    let mut around = Vec::new();
     let mut slot = 0;
     while slot < vars.len() {
-        if split(m, vars, inits, body, slot, made).is_some() {
+        if split(m, vars, inits, body, slot, made, &mut around).is_some() {
             stats.split_vars += 1;
             // A variable before this one may have been passed to it, which its own rewrite refuses.
             slot = 0;
         } else {
             slot += 1;
         }
+    }
+    if !around.is_empty() {
+        let split = std::mem::replace(e, Expr::Lit(Lit::Unit));
+        *e = bind_all(around, split);
     }
 }
 
@@ -186,7 +192,8 @@ fn set(made: &mut MadeVars, var: Local, new: Option<Made>) -> Option<Made> {
     }
 }
 
-/// Splits the variable at `slot`, or leaves the loop as it is.
+/// Splits the variable at `slot`, or leaves the loop as it is. `around` gets the `match` that takes
+/// an init from outside apart before the loop.
 fn split(
     m: &mut Module,
     vars: &mut Vec<Local>,
@@ -194,6 +201,7 @@ fn split(
     body: &mut Expr,
     slot: usize,
     made: &MadeVars,
+    around: &mut Vec<Bind>,
 ) -> Option<()> {
     let var = vars[slot];
     let ty = m.locals[var].ty;
@@ -202,6 +210,7 @@ fn split(
     let mut new_vars = Vec::new();
     let mut new_inits = Vec::new();
     let mut env = Env::default();
+    let mut outside = None;
     match &shape {
         Shape::Sum(tys) => {
             let init = match &inits[slot] {
@@ -244,18 +253,29 @@ fn split(
             env.whole.insert(var, Split { tag, fields });
         }
         Shape::Product(tys) => {
+            let mut fields = |vars: &mut Vec<Local>| {
+                vars.extend(tys.iter().map(|&ty| m.local(&hint, ty)));
+                let parts = vars.iter().map(|&x| Part::Atom(Expr::Var(x)));
+                Part::Product(ty, parts.collect())
+            };
+            env.parts.insert(var, fields(&mut new_vars));
             let init = match &inits[slot] {
-                // Read elsewhere too, the value would be made for that read and again here.
-                Expr::Var(x) => &made.get(x).filter(|made| made.read_once)?.value,
+                Expr::Var(x) => made
+                    .get(x)
+                    .filter(|made| made.read_once)
+                    .map_or(&inits[slot], |made| &made.value),
                 init => init,
             };
-            let (Expr::Ctor { args, .. } | Expr::Tuple(args)) = init else {
-                return None;
-            };
-            new_inits.clone_from(args);
-            new_vars.extend(tys.iter().map(|&ty| m.local(&hint, ty)));
-            let parts = new_vars.iter().map(|&x| Part::Atom(Expr::Var(x)));
-            env.parts.insert(var, Part::Product(ty, parts.collect()));
+            match init {
+                Expr::Ctor { args, .. } | Expr::Tuple(args) => new_inits.clone_from(args),
+                Expr::Var(x) => {
+                    let mut taken = Vec::new();
+                    let pat = fields(&mut taken).pattern(m);
+                    outside = Some(Bind::Take(*x, pat));
+                    new_inits.extend(taken.into_iter().map(Expr::Var));
+                }
+                _ => return None,
+            }
         }
     }
     if vars.len() - 1 + new_vars.len() > MAX_LOOP_VARS {
@@ -268,17 +288,20 @@ fn split(
         shape: &shape,
         slot,
         vars,
+        new_vars: &new_vars,
         copied: 0,
         gained: false,
+        rebuilt: false,
     };
     let new_body = splitter.go(body.clone(), &env, Mode::Tail)?;
-    if !splitter.gained {
+    if !splitter.gained || (outside.is_some() && splitter.rebuilt) {
         return None;
     }
     debug_assert_eq!(use_count(&new_body, var), 0, "a read of the split variable");
     *body = new_body;
     vars.splice(slot..=slot, new_vars);
     inits.splice(slot..=slot, new_inits);
+    around.extend(outside);
     Some(())
 }
 
@@ -396,8 +419,7 @@ fn is_atom(e: &Expr) -> bool {
     }
 }
 
-/// Whether `e` is a variable or a constant that takes no allocation, so that it may be evaluated
-/// where it is used instead of once.
+/// Whether `e` is a variable or an allocation-free constant.
 fn is_free(e: &Expr) -> bool {
     match e {
         Expr::Var(_) | Expr::Lit(_) => true,
@@ -406,7 +428,6 @@ fn is_free(e: &Expr) -> bool {
     }
 }
 
-/// Whether `e` is constructors and tuples of expressions that are all `leaf`.
 fn is_made_of(e: &Expr, leaf: &dyn Fn(&Expr) -> bool) -> bool {
     match e {
         Expr::Ctor { args, .. } | Expr::Tuple(args) => args.iter().all(|e| is_made_of(e, leaf)),
@@ -453,6 +474,26 @@ impl Part {
         match self {
             Part::Atom(e) => e.clone(),
             Part::Product(ty, parts) => construct(m, *ty, 0, parts),
+        }
+    }
+
+    fn pattern(&self, m: &Module) -> Pat {
+        match self {
+            Part::Atom(Expr::Var(x)) => Pat::Bind(*x),
+            Part::Atom(_) => Pat::Wild,
+            Part::Product(ty, parts) => {
+                let fields = parts.iter().map(|p| p.pattern(m)).collect();
+                match m.ty(*ty) {
+                    Type::Enum(id, _) => Pat::Ctor {
+                        ctor: CtorRef {
+                            enum_id: *id,
+                            variant: 0,
+                        },
+                        fields,
+                    },
+                    _ => Pat::Tuple(fields),
+                }
+            }
         }
     }
 }
@@ -640,10 +681,13 @@ struct Splitter<'a> {
     /// The position of the variable in the loop.
     slot: usize,
     vars: &'a [Local],
+    new_vars: &'a [Local],
     /// The expressions copied so far.
     copied: u32,
     /// Whether a constructor with fields is no longer made.
     gained: bool,
+    /// Whether an exit rebuilds the iteration-start value rather than a fresh next value.
+    rebuilt: bool,
 }
 
 impl Splitter<'_> {
@@ -820,8 +864,7 @@ impl Splitter<'_> {
         Some(bind_all(binds, e))
     }
 
-    /// Whether the rest of the iteration only passes the next value on, so that the value may be
-    /// made there: what is evaluated before it there has no effect.
+    /// Whether `rest` is just `Recur(…, next, …)` with pure earlier arguments.
     fn passes_on(&self, rest: &Rest) -> bool {
         let Expr::Recur(args) = &rest.body else {
             return false;
@@ -884,29 +927,8 @@ impl Splitter<'_> {
             }
         };
         let part = self.m.part(ty, &mut |m, ty| Expr::Var(m.local("part", ty)));
-        binds.push(Bind::Take(x, self.pattern(&part)));
+        binds.push(Bind::Take(x, part.pattern(self.m)));
         Some(part)
-    }
-
-    /// The pattern that binds the variables of `part`.
-    fn pattern(&self, part: &Part) -> Pat {
-        match part {
-            Part::Atom(Expr::Var(x)) => Pat::Bind(*x),
-            Part::Atom(_) => Pat::Wild,
-            Part::Product(ty, parts) => {
-                let fields = parts.iter().map(|p| self.pattern(p)).collect();
-                match self.m.ty(*ty) {
-                    Type::Enum(id, _) => Pat::Ctor {
-                        ctor: CtorRef {
-                            enum_id: *id,
-                            variant: 0,
-                        },
-                        fields,
-                    },
-                    _ => Pat::Tuple(fields),
-                }
-            }
-        }
     }
 
     fn match_(
@@ -969,13 +991,20 @@ impl Splitter<'_> {
         env: &Env,
         mode: Mode<'_>,
     ) -> Option<Expr> {
-        let mut deciding: Vec<usize> = Vec::new();
+        let mut column = None;
         for arm in &arms {
             if let Pat::Ctor { fields, .. } | Pat::Tuple(fields) = &arm.pat {
-                deciding.extend((0..fields.len()).filter(|&i| !always_matches(self.m, &fields[i])));
+                for (i, field) in fields.iter().enumerate() {
+                    if !always_matches(self.m, field) {
+                        if column.is_some_and(|c| c != i) {
+                            return None;
+                        }
+                        column = Some(i);
+                    }
+                }
             }
         }
-        let Some(&column) = deciding.first() else {
+        let Some(column) = column else {
             return self.arms(&Arms::new(arms), 0, &Scrutinee::Part(part), env, mode);
         };
         let Part::Product(_, parts) = &part else {
@@ -984,11 +1013,7 @@ impl Splitter<'_> {
         let Part::Atom(field) = &parts[column] else {
             return None;
         };
-        if deciding.iter().any(|&i| i != column) {
-            return None;
-        }
         // The other fields are bound before the test, because a guard may read them.
-        let mut env = env.clone();
         let mut binds = Vec::new();
         let mut out = Vec::with_capacity(arms.len());
         for Arm {
@@ -997,6 +1022,7 @@ impl Splitter<'_> {
             body,
         } in arms
         {
+            let mut env = env.clone();
             let own = match &mut pat {
                 Pat::Ctor { fields, .. } | Pat::Tuple(fields) => {
                     std::mem::replace(&mut fields[column], Pat::Wild)
@@ -1125,11 +1151,11 @@ impl Splitter<'_> {
             Expr::If { .. } | Expr::Match { .. } => Mode::Tail,
             _ => Mode::Value,
         };
-        let copied = self.copied;
+        let (copied, rebuilt) = (self.copied, self.rebuilt);
         if let Some(e) = self.walk(e.clone(), env, mode) {
             return Some(e);
         }
-        self.copied = copied;
+        (self.copied, self.rebuilt) = (copied, rebuilt);
         let mut read: Vec<Local> = env
             .whole
             .keys()
@@ -1151,7 +1177,14 @@ impl Splitter<'_> {
     }
 
     /// The value of a tracked variable, built again.
-    fn build(&self, x: Local, env: &Env) -> Expr {
+    fn build(&mut self, x: Local, env: &Env) -> Expr {
+        self.rebuilt |= env.atoms(x).is_some_and(|atoms| {
+            atoms.len() == self.new_vars.len()
+                && atoms
+                    .iter()
+                    .zip(self.new_vars)
+                    .all(|(e, &v)| matches!(e, Expr::Var(x) if *x == v))
+        });
         let Some(split) = env.whole.get(&x) else {
             return env.parts[&x].build(self.m);
         };
@@ -1189,7 +1222,6 @@ impl Splitter<'_> {
     }
 }
 
-/// Whether `pat` matches every value of its type.
 fn always_matches(m: &Module, pat: &Pat) -> bool {
     match pat {
         Pat::Wild | Pat::Bind(_) => true,

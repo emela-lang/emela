@@ -18,7 +18,10 @@ fn split(function: &str, call: &str) -> (u32, String) {
     let (m, stats) = lower_files_with_stats(&[("main.emel", &source)], true);
     emela_core::verify(&m).unwrap();
     let ir = dump(&m);
-    let body = ir.split("fn f(").nth(1).expect("f is in the dump");
+    let body = ir
+        .split("\nfn f")
+        .find(|rest| rest.starts_with(['(', '[']))
+        .expect("f is in the dump");
     (
         stats.split_vars,
         body.split("\nfn ").next().unwrap().to_owned(),
@@ -46,8 +49,6 @@ fn f(xs: Array[Int]) -> Option[(Int, Pt)] {
     assert!(!f.contains("match"), "{f}");
 }
 
-/// A tuple or a record is its fields, whatever plain data they are, and is made at the end only if
-/// the end reads it. A field that is a product or an `Option` of numbers is split in its turn.
 #[test]
 fn a_fold_that_keeps_a_product_holds_its_fields() {
     let cases = [
@@ -98,8 +99,6 @@ fn a_fold_that_keeps_a_product_holds_its_fields() {
     }
 }
 
-/// The list decides which arm is taken, so the list is matched, with the arms in their order. A
-/// guard reads the other field.
 #[test]
 fn a_match_that_one_field_decides_tests_that_field() {
     let (n, f) = split(
@@ -119,6 +118,49 @@ fn f(xs: Array[Int]) -> Int {
     );
     assert_eq!(n, 1, "{f}");
     assert!(f.contains("match acc%4 {"), "{f}");
+}
+
+#[test]
+fn a_product_from_outside_is_taken_apart_once() {
+    let cases = [
+        (
+            "the end reads a field",
+            1,
+            "fn f(at: (Int, Int)) -> Int {\n (a, b) = at\n\
+             if a > 9 { b } else { f((a + 1, a * b)) } }",
+        ),
+        (
+            "the end gives a next value",
+            1,
+            "fn f(at: (Int, Int)) -> (Int, Int) {\n (a, b) = at\n next = (b, a + 1)\n\
+             if a > 9 { next } else { f(next) } }",
+        ),
+        (
+            "the end gives a swapped value",
+            1,
+            "fn f(at: (Int, Int)) -> (Int, Int) {\n (a, b) = at\n next = (b, a)\n\
+             if a > 9 { next } else { f(next) } }",
+        ),
+        (
+            "a product inside",
+            2,
+            "fn f(at: ((Int, Int), Int)) -> Int {\n ((a, b), n) = at\n\
+             if n > 9 { a } else { f(((b, a + n), n + 1)) } }",
+        ),
+        (
+            "the end gives the value back",
+            0,
+            "fn f(at: (Int, Int)) -> (Int, Int) {\n (a, b) = at\n\
+             if a > 9 { at } else { f((a + 1, a * b)) } }",
+        ),
+    ];
+    for (what, splits, function) in cases {
+        let at = if splits == 2 { "((x, 1), 2)" } else { "(x, 1)" };
+        let (n, f) = split(function, &format!("xs |> Array.map(|x| f({at}))"));
+        assert_eq!(n, splits, "{what}: {f}");
+        let before = f.split("loop(").next().unwrap();
+        assert_eq!(before.matches("match").count(), n as usize, "{what}: {f}");
+    }
 }
 
 /// The inner loop keeps the tuples of `seed` whole. Made in its init, they would be made in every
@@ -178,6 +220,17 @@ fn f(xs: Array[Int], vs: Array[Int]) -> Int {{
         assert_eq!(f.matches(": Bool = true, ").count(), 1, "{what}: {f}");
         assert_eq!(f.matches(": Bool = false, ").count(), 1, "{what}: {f}");
     }
+}
+
+/// A type parameter may stand for a capability, whose release is observable.
+#[test]
+fn a_field_of_an_unknown_type_is_left_alone() {
+    let (n, f) = split(
+        "fn f[A](at: (A, Int), other: A) -> A {\n (a, n) = at\n\
+         if n > 9 { a } else { f((other, n + 1), a) } }",
+        "xs |> Array.map(|x| f((x, x), 0))",
+    );
+    assert_eq!(n, 0, "{f}");
 }
 
 /// Each of these would allocate more than the source, change what a closure captures or when a
