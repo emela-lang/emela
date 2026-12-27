@@ -1621,10 +1621,7 @@ fn bad_quant_both(f: fn(use Now + Later) -> Int uses {{}}) -> Int {{
 "#
         );
         let out = run(&src);
-        let not_imm: Vec<&str> = out
-            .lines()
-            .filter(|l| l.contains("NotImmediate"))
-            .collect();
+        let not_imm: Vec<&str> = out.lines().filter(|l| l.contains("NotImmediate")).collect();
         // Exactly the 12 `bad_*` functions should report NotImmediate for `Later`.
         assert_eq!(
             not_imm.len(),

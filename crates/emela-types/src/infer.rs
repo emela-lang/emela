@@ -1240,12 +1240,16 @@ fn replace_vars(ty: &Ty, map: &FxHashMap<TyVar, u32>, rows: &FxHashMap<RowVar, u
             RowElem::Of(t) => Row::from_elems([RowElem::Of(replace_vars(t, map, rows))]),
             RowElem::Tag(t) => Row::of_tag(t.map_args(|a| replace_vars(a, map, rows))),
             RowElem::Cap(c) => Row::from_elems([RowElem::Cap(crate::ty::CapElem {
-                tag: c.tag.as_ref().map(|t| t.map_args(|a| replace_vars(a, map, rows))),
+                tag: c
+                    .tag
+                    .as_ref()
+                    .map(|t| t.map_args(|a| replace_vars(a, map, rows))),
                 ..c.clone()
             })]),
             RowElem::BoundCap(i, t) => Row::from_elems([RowElem::BoundCap(
                 *i,
-                t.as_ref().map(|t| t.map_args(|a| replace_vars(a, map, rows))),
+                t.as_ref()
+                    .map(|t| t.map_args(|a| replace_vars(a, map, rows))),
             )]),
             e => Row::from_elems([e.clone()]),
         })

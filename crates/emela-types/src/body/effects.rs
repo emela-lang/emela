@@ -630,8 +630,7 @@ impl BodyInfer<'_> {
                             target.extend(caps);
                         } else {
                             for tag in tags {
-                                let retagged =
-                                    self.retag_row(caps, super::Retag::Effect(tag));
+                                let retagged = self.retag_row(caps, super::Retag::Effect(tag));
                                 target.extend(&retagged);
                             }
                         }
@@ -751,9 +750,7 @@ impl BodyInfer<'_> {
                     }
                     _ => false,
                 }),
-                RowElem::Bound(i) | RowElem::BoundCap(i, _) => {
-                    minus.contains(&RowElem::Bound(*i))
-                }
+                RowElem::Bound(i) | RowElem::BoundCap(i, _) => minus.contains(&RowElem::Bound(*i)),
                 RowElem::Var(v) => {
                     let d = self.ctx.new_effect_row_var();
                     self.row_diffs.push(RowDiff {

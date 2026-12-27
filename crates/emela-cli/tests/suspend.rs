@@ -72,8 +72,7 @@ impl Drop for Project {
 }
 
 /// The bundled Console that the programs print with (spec 15.2).
-const IMPORTS: &str =
-    "import Std.Console.{Console, SystemConsole}\nimport Std.Queue.{Queue, QueueClosed}\nimport Std.Task.{Tasks}\n";
+const IMPORTS: &str = "import Std.Console.{Console, SystemConsole}\nimport Std.Queue.{Queue, QueueClosed}\nimport Std.Task.{Tasks}\n";
 
 const CLOCK_MJS: &str =
     "export function after(ms) { return new Promise((f) => setTimeout(() => f(ms), ms)); }\n";
@@ -363,5 +362,8 @@ fn main() {
 "##,
     );
     let (code, stdout, stderr) = project.emela(&["run"]);
-    assert_eq!((code, stdout.as_str(), stderr.as_str()), (Some(0), "7 8 9\n", ""));
+    assert_eq!(
+        (code, stdout.as_str(), stderr.as_str()),
+        (Some(0), "7 8 9\n", "")
+    );
 }

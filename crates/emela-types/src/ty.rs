@@ -639,8 +639,7 @@ impl CapElem {
 
     /// The same capability used through the same effect (or both without an effect tag).
     pub fn same_use(&self, other: &CapElem) -> bool {
-        self.id == other.id
-            && self.tag.as_ref().map(|t| t.def) == other.tag.as_ref().map(|t| t.def)
+        self.id == other.id && self.tag.as_ref().map(|t| t.def) == other.tag.as_ref().map(|t| t.def)
     }
 }
 
@@ -1015,7 +1014,9 @@ pub(crate) fn substitute_row(row: &Row, tys: &[Ty], rows: &[Row]) -> Row {
             .cloned()
             .unwrap_or_else(|| Row::from_elems([e.clone()])),
         RowElem::BoundCap(i, tag) => {
-            let tag = tag.as_ref().map(|t| t.map_args(|a| substitute(a, tys, rows)));
+            let tag = tag
+                .as_ref()
+                .map(|t| t.map_args(|a| substitute(a, tys, rows)));
             match rows.get(*i as usize) {
                 Some(r) => retag_concrete_row(r, tag.as_ref()),
                 None => Row::from_elems([RowElem::BoundCap(*i, tag)]),
@@ -1024,7 +1025,10 @@ pub(crate) fn substitute_row(row: &Row, tys: &[Ty], rows: &[Row]) -> Row {
         RowElem::Of(t) => Row::from_elems([RowElem::Of(substitute(t, tys, rows))]),
         RowElem::Tag(t) => Row::of_tag(t.map_args(|a| substitute(a, tys, rows))),
         RowElem::Cap(c) => Row::from_elems([RowElem::Cap(CapElem {
-            tag: c.tag.as_ref().map(|t| t.map_args(|a| substitute(a, tys, rows))),
+            tag: c
+                .tag
+                .as_ref()
+                .map(|t| t.map_args(|a| substitute(a, tys, rows))),
             ..c.clone()
         })]),
         e => Row::from_elems([e.clone()]),

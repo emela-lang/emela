@@ -28,9 +28,7 @@
 //! together. E and R get separate set variables, so they never mix.
 
 use crate::sparse::SparseMap;
-use crate::ty::{
-    CapElem, CapId, Row, RowElem, RowVar, Tag, Ty, TyParam, is_quantified,
-};
+use crate::ty::{CapElem, CapId, Row, RowElem, RowVar, Tag, Ty, TyParam, is_quantified};
 use emela_resolve::hir::{
     Arm, BinaryOp, Block, DefId, DefKind, DefModule, ExprId, ExprKind, Item, LocalId, PatId,
     PatKind, Program, Res, Span, Stmt, StrPart, WithItem,
@@ -1007,9 +1005,10 @@ impl BodyInfer<'_> {
                         let params = def.map(|d| self.def_params(d)).unwrap_or_default();
                         let cons = &self.ty_table.cons;
                         let widened = caps.iter().any(|e| match e {
-                            RowElem::Cap(cap) => {
-                                cap.tag.as_ref().is_some_and(|ct| sup.tags().any(|t| t.def == ct.def))
-                            }
+                            RowElem::Cap(cap) => cap
+                                .tag
+                                .as_ref()
+                                .is_some_and(|ct| sup.tags().any(|t| t.def == ct.def)),
                             _ => false,
                         });
                         let (expected, found) = if *swapped { (&sub, &sup) } else { (&sup, &sub) };

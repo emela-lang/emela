@@ -176,12 +176,8 @@ impl BodyInfer<'_> {
                         Ty::Error
                     } else {
                         let single = (tags.len() == 1).then(|| tags[0].clone());
-                        let cap = self.item_cap(
-                            expr,
-                            i,
-                            program.locals[local].name.clone(),
-                            single,
-                        );
+                        let cap =
+                            self.item_cap(expr, i, program.locals[local].name.clone(), single);
                         Ty::cap(tags, Row::from_elems([cap]))
                     };
                     self.set_local(local, ty);

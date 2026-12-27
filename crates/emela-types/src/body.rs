@@ -1446,11 +1446,7 @@ impl<'a> BodyInfer<'a> {
     /// Collects the effects of every capability type and capability-bound type in `ty` that
     /// carries a quantified capability set (`CapId::Quant(i)`), outside nested quantified
     /// function types.
-    pub(super) fn collect_quant_tags(
-        &self,
-        ty: &Ty,
-        out: &mut FxHashMap<u32, Vec<Tag>>,
-    ) {
+    pub(super) fn collect_quant_tags(&self, ty: &Ty, out: &mut FxHashMap<u32, Vec<Tag>>) {
         fn record(caps: &Row, tags: &[Tag], out: &mut FxHashMap<u32, Vec<Tag>>) {
             for c in caps.caps() {
                 if let crate::ty::CapId::Quant(i) = c.id {
@@ -1483,7 +1479,8 @@ impl<'a> BodyInfer<'a> {
                             if let Some(effect) = bound_effect {
                                 record(caps, &[Tag::new(effect)], out);
                             }
-                        } else if let Some(tags) = decl_caps.and_then(|c| c.hidden_effects(i as u32))
+                        } else if let Some(tags) =
+                            decl_caps.and_then(|c| c.hidden_effects(i as u32))
                         {
                             record(caps, tags, out);
                         }
@@ -1551,8 +1548,7 @@ impl<'a> BodyInfer<'a> {
                 | (RowElem::BoundCap(i, _), Retag::Effect(t)) => {
                     out.insert(RowElem::BoundCap(*i, Some(t.clone())));
                 }
-                (RowElem::Bound(i), Retag::Clear)
-                | (RowElem::BoundCap(i, _), Retag::Clear) => {
+                (RowElem::Bound(i), Retag::Clear) | (RowElem::BoundCap(i, _), Retag::Clear) => {
                     out.insert(RowElem::BoundCap(*i, None));
                 }
                 (e, _) => out.insert(e.clone()),
@@ -1628,9 +1624,9 @@ impl<'a> BodyInfer<'a> {
                     }
                 }
                 RowElem::Of(t) => out.insert(RowElem::Of(self.substitute_ty(t, tys, rows))),
-                RowElem::Tag(t) => {
-                    out.insert(RowElem::Tag(t.map_args(|a| self.substitute_ty(a, tys, rows))))
-                }
+                RowElem::Tag(t) => out.insert(RowElem::Tag(
+                    t.map_args(|a| self.substitute_ty(a, tys, rows)),
+                )),
                 RowElem::Cap(c) => out.insert(RowElem::Cap(CapElem {
                     tag: c
                         .tag
