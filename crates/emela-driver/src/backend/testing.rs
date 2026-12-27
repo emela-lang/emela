@@ -31,6 +31,7 @@ use crate::backend::js::{CoreJs, JS_ENTRY_FILE, bundled_outputs};
 use crate::check::analysis::Analysis;
 use crate::diagnostic::Diagnostic;
 use crate::frontend::{Typecheck, lower_typed};
+use crate::output::lock::OutputLock;
 use crate::output::{BuildOutput, OutputFile, write_output};
 use crate::pipeline::{
     Backend, Checked, CoreSource, Frontend, NoJsBackend, Parsed, Runner, build_only_diagnostic,
@@ -313,7 +314,7 @@ pub fn test<F: Frontend, B: TestBackend<F::Program>>(
     let prepared = emit_selected(&mut analysis, program, backend, filter, &options.out_dir)
         .and_then(
             |emitted| match backend.finish(&options.out_dir, emitted.entry) {
-                Ok(entry) => Some((entry, emitted.selected, emitted.filtered_out)),
+                Ok(entry) => Some((entry, emitted.selected, emitted.filtered_out, emitted.lock)),
                 Err(diagnostics) => {
                     analysis.diagnostics.extend(diagnostics);
                     None
@@ -321,7 +322,8 @@ pub fn test<F: Frontend, B: TestBackend<F::Program>>(
             },
         );
     before_node(&analysis);
-    let Some((entry, selected, filtered_out)) = prepared else {
+    // The lock is held until the tests have run: the host reads the output while they do.
+    let Some((entry, selected, filtered_out, _lock)) = prepared else {
         return (analysis, None);
     };
     let (program, command) = match backend.runner() {
@@ -398,10 +400,12 @@ pub(crate) struct EmittedTests {
     /// The names of the tests the entry runs, in order.
     pub(crate) selected: Vec<String>,
     pub(crate) filtered_out: usize,
+    /// Keeps another `emela test` from writing over the output.
+    pub(crate) lock: OutputLock,
 }
 
 /// Writes the tests whose name contains `filter` under `out_dir`, without
-/// [`TestBackend::finish`].
+/// [`TestBackend::finish`]. Waits while another `emela test` uses `out_dir`.
 pub(crate) fn emit_selected<P, B: TestBackend<P>>(
     analysis: &mut Analysis,
     program: Option<P>,
@@ -432,6 +436,12 @@ pub(crate) fn emit_selected<P, B: TestBackend<P>>(
             return None;
         }
     };
+    let lock = OutputLock::take(out_dir, || {
+        eprintln!(
+            "waiting for another `emela` that uses `{}`",
+            out_dir.display()
+        );
+    });
     let entry = match write_output(out_dir, &output) {
         Ok(entry) => entry,
         Err(diagnostic) => {
@@ -446,6 +456,7 @@ pub(crate) fn emit_selected<P, B: TestBackend<P>>(
         entry,
         selected,
         filtered_out,
+        lock,
     })
 }
 
