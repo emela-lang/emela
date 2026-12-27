@@ -34,8 +34,8 @@ function main() {
     }
     const $t3 = $t1.error;
     if ($t3.$tag === $err$NotFound) {
-      const id$2 = $t3.id;
-      $t0 = ((100 - id$2) | 0);
+      const id$0 = $t3.id;
+      $t0 = ((100 - id$0) | 0);
       break $x0;
     }
     return $t1;
@@ -55,8 +55,8 @@ function main() {
         }
         const $t9 = $t7.error;
         if ($t9.$tag === $err$NotFound) {
-          const id$3 = $t9.id;
-          $t5 = ((100 - id$3) | 0);
+          const id$1 = $t9.id;
+          $t5 = ((100 - id$1) | 0);
           break $x4;
         }
         { $t6 = $t7; break $e3; }
@@ -70,7 +70,7 @@ function main() {
     }
     return $t6;
   }
-  const n$1 = (($t4 + $t5) | 0);
+  const n$2 = (($t4 + $t5) | 0);
   let $t11;
   let $t12;
   $x6: {
@@ -85,8 +85,8 @@ function main() {
         }
         const $t15 = $t13.error;
         if ($t15.$tag === $err$NotFound) {
-          const id$4 = $t15.id;
-          $t11 = ((100 - id$4) | 0);
+          const id$3 = $t15.id;
+          $t11 = ((100 - id$3) | 0);
           break $x8;
         }
         { $t12 = $t13; break $e7; }
@@ -95,12 +95,12 @@ function main() {
     }
     const $t16 = $t12.error;
     if ($t16.$tag === $err$Denied) {
-      return new $Fail({ $tag: $err$NotFound, id: n$1 });
+      return new $Fail({ $tag: $err$NotFound, id: n$2 });
       break $x6;
     }
     return $t12;
   }
-  return ((n$1 + $t11) | 0);
+  return ((n$2 + $t11) | 0);
 }
 
 function $show$NotFound(v) {
