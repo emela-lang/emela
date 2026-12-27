@@ -422,6 +422,74 @@ fn main() {
     insta::assert_snapshot!(parts(&m, &["nap", "count", "main$closure0"]));
 }
 
+/// A suspending function keeps no code that nothing reaches: the arm that the arms above it leave
+/// nothing to and the arm for an error that is never raised have no suspension edge. The arms that
+/// are reached keep theirs, and the code after a `match` that some arm leaves stays.
+#[test]
+fn unreachable_code_of_suspending_functions_is_cut() {
+    let m = program(
+        "\
+error Lost
+
+effect Clock {
+  suspend fn sleep(ms: Int) -> Int
+}
+
+handler InstantClock: Clock {
+  fn sleep(ms) { ms }
+}
+
+fn last_arm(w: Option[Int], n: Int) -> Int uses { Clock } {
+  clock <- Clock
+  w match {
+    Some(x) -> x
+    None -> 0
+    _ -> clock.sleep(n)
+  }
+}
+
+fn escape_arm(n: Int) -> Int uses { Clock } {
+  clock <- Clock
+  { n } escape { Lost -> clock.sleep(n) }
+}
+
+fn reached(w: Option[Int], n: Int) -> Int uses { Clock } {
+  clock <- Clock
+  a = w match {
+    Some(x) where x > 0 -> x
+    Some(_) -> clock.sleep(n)
+    _ -> clock.sleep(n + 1)
+  }
+  a + clock.sleep(a)
+}
+
+fn main() {
+  with InstantClock {
+    dbg(last_arm(Some(1), 2) + escape_arm(3) + reached(None, 4))
+  }
+}
+",
+    );
+    let edges = |name: &str| {
+        let (_, f) = m.functions.iter().find(|(_, f)| f.name == name).unwrap();
+        f.stmts
+            .iter()
+            .filter(|(_, s)| {
+                matches!(
+                    s,
+                    Stmt::Let {
+                        on_suspend: Some(_),
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    assert_eq!(edges("last_arm"), 0);
+    assert_eq!(edges("escape_arm"), 0);
+    assert_eq!(edges("reached"), 3);
+}
+
 #[test]
 fn interpolation() {
     let m = program(
