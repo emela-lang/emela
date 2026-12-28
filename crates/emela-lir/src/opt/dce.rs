@@ -54,6 +54,7 @@
 //!           because liveness answered `Unknown`).
 //! ```
 
+use std::cell::LazyCell;
 use std::collections::VecDeque;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -61,8 +62,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::Stats;
 use crate::heap::compact;
 use crate::ir::{FnId, Function, Module, Operand, PrimOp, Stmt, StmtId, Term, Value, VarId};
-use crate::opt::analysis::Fact;
-use crate::opt::analysis::liveness::{self, LiveSets};
+use crate::opt::analysis::liveness;
 use crate::repr::Repr;
 
 /// Removes the dead pure `let`s of every function whose liveness the analysis knows.
@@ -80,25 +80,26 @@ use crate::repr::Repr;
 /// is left in the order met.
 pub fn run(m: &mut Module) -> Stats {
     let mut stats = Stats::default();
-    let sets = match liveness::analyze(m) {
-        Fact::Known(sets) => sets,
-        // `Unknown` is "no answer", not "not live". Do not touch a single function.
-        Fact::Unknown => {
-            stats.dce_deopts = m.functions.iter().filter(|(_, f)| f.body.is_some()).count() as u32;
-            return stats;
-        }
-    };
+    // `Unknown` is "no answer", not "not live". Do not touch a single function.
+    if !liveness::answers(m) {
+        stats.dce_deopts = m.functions.iter().filter(|(_, f)| f.body.is_some()).count() as u32;
+        return stats;
+    }
     let functions: Vec<FnId> = m.functions.iter().map(|(id, _)| id).collect();
     for id in functions {
-        if m.functions[id].body.is_none() {
+        let f = &m.functions[id];
+        if f.body.is_none() {
             continue;
         }
-        let f = m.functions[id].clone();
-        let removed = plan(m, &f, id, &sets);
+        // Computed when a candidate asks for it, which few functions have.
+        let live = LazyCell::new(|| liveness::of_function(m, id));
+        let removed = plan(m, f, &|s| {
+            live.as_known().is_some_and(|live| live.contains_key(&s))
+        });
         if removed.is_empty() {
             continue;
         }
-        let mut f = f;
+        let mut f = f.clone();
         for (_, seq) in f.seqs.iter_mut() {
             seq.stmts.retain(|s| !removed.contains(s));
         }
@@ -108,8 +109,9 @@ pub fn run(m: &mut Module) -> Stats {
     stats
 }
 
-/// The statements of `f` the pass removes, at the fixed point.
-fn plan(m: &Module, f: &Function, id: FnId, sets: &LiveSets) -> FxHashSet<StmtId> {
+/// The statements of `f` the pass removes, at the fixed point. `keyed` says whether liveness has an
+/// answer for a statement.
+fn plan(m: &Module, f: &Function, keyed: &dyn Fn(StmtId) -> bool) -> FxHashSet<StmtId> {
     let mut uses: FxHashMap<VarId, u32> = FxHashMap::default();
     let mut defs: FxHashMap<VarId, StmtId> = FxHashMap::default();
     collect(f, &mut uses, &mut defs);
@@ -118,7 +120,7 @@ fn plan(m: &Module, f: &Function, id: FnId, sets: &LiveSets) -> FxHashSet<StmtId
     let mut queue: VecDeque<StmtId> = VecDeque::new();
     for (_, seq) in f.seqs.iter() {
         for &s in &seq.stmts {
-            if removable(m, f, id, sets, s, &uses) {
+            if removable(m, f, keyed, s, &uses) {
                 queue.push_back(s);
             }
         }
@@ -141,7 +143,7 @@ fn plan(m: &Module, f: &Function, id: FnId, sets: &LiveSets) -> FxHashSet<StmtId
             if *count == 0
                 && let Some(&def) = defs.get(&v)
                 && !removed.contains(&def)
-                && removable(m, f, id, sets, def, &uses)
+                && removable(m, f, keyed, def, &uses)
             {
                 queue.push_back(def);
             }
@@ -154,8 +156,7 @@ fn plan(m: &Module, f: &Function, id: FnId, sets: &LiveSets) -> FxHashSet<StmtId
 fn removable(
     m: &Module,
     f: &Function,
-    id: FnId,
-    sets: &LiveSets,
+    keyed: &dyn Fn(StmtId) -> bool,
     s: StmtId,
     uses: &FxHashMap<VarId, u32>,
 ) -> bool {
@@ -175,18 +176,16 @@ fn removable(
     if !is_pure_value(m, value) {
         return false;
     }
-    // `None` is "no answer", not "not live"; the analysis must have keyed the statement.
-    if liveness::live_after(sets, id, s).is_none() {
-        return false;
-    }
-    match dst {
+    let dead = match dst {
         // Nothing is produced or observed.
         None => true,
         // A reference may be owned, released or saved by a frame even when no later statement
         // reads it. Scalars are the safe first case; references are deferred to an ownership
         // proof (audit C0/C7).
         Some(d) => f.vars[*d].repr != Repr::Ref && uses.get(d).copied().unwrap_or(0) == 0,
-    }
+    };
+    // No key is "no answer", not "not live". Asked last, since it is what needs the analysis.
+    dead && keyed(s)
 }
 
 /// Whether evaluating `v` and throwing the result away changes nothing observable.
@@ -382,10 +381,10 @@ mod tests {
         let mut m = Module::new(core);
         let id = m.add(f);
         m.stage = Stage::RefCounted;
-        let Fact::Known(sets) = liveness::analyze(&m) else {
-            panic!("liveness is unknown at the Heap IR");
-        };
+        let live = liveness::of_function(&m, id).known().unwrap();
+        let keyed = |s| live.contains_key(&s);
+        assert!(keyed(stmt));
         let uses = FxHashMap::default();
-        assert!(!removable(&m, &m.functions[id], id, &sets, stmt, &uses));
+        assert!(!removable(&m, &m.functions[id], &keyed, stmt, &uses));
     }
 }
