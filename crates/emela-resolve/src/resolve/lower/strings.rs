@@ -46,8 +46,10 @@ pub fn string_attr(node: &impl HasAttrs, name: &str) -> Option<SmolStr> {
 /// The value of a STRING_TEXT token. In a multiline string (spec 2.4), the newline after the
 /// opening `"""` and the one before the closing `"""` are dropped, and the closing line's
 /// indentation is removed from the start of each line (whitespace-only lines may be shallower;
-/// the lexer reports other shallower lines, E1009). This works on the text as written, before
-/// unescaping, so that a `\n` escape does not start a line.
+/// the lexer reports other shallower lines, E1009). A line break is `\n` in the value, whether the
+/// source has `\n` or `\r\n` (`[lex.source]`): how a file is saved does not change the program.
+/// This works on the text as written, before unescaping, so that a `\n` escape does not start a
+/// line and a `\r` escape stays.
 pub(super) fn string_text(token: &SyntaxToken) -> String {
     let Some(string) = token
         .parent()
@@ -68,18 +70,13 @@ pub(super) fn string_text(token: &SyntaxToken) -> String {
         .filter(|t| t.kind() == TRIPLE_QUOTE)
         .and_then(|t| t.text().strip_suffix("\"\"\""))
         .unwrap_or("");
-    let mut text = token.text();
+    let text = token.text().replace("\r\n", "\n");
+    let mut text = text.as_str();
     if first {
-        text = text
-            .strip_prefix("\r\n")
-            .or_else(|| text.strip_prefix('\n'))
-            .unwrap_or(text);
+        text = text.strip_prefix('\n').unwrap_or(text);
     }
     if last {
-        text = text
-            .strip_suffix("\r\n")
-            .or_else(|| text.strip_suffix('\n'))
-            .unwrap_or(text);
+        text = text.strip_suffix('\n').unwrap_or(text);
     }
     let mut out = String::with_capacity(text.len());
     for (i, line) in text.split('\n').enumerate() {
@@ -187,6 +184,14 @@ mod tests {
         // `\n` does not start a line, so the indentation after it is kept.
         let src = "fn f() {\n  s = \"\"\"\n    a\\n    b\n    \"\"\"\n}";
         assert_eq!(texts(src), ["a\n    b"]);
+    }
+
+    #[test]
+    fn 複数行文字列の改行は保存形式によらない() {
+        let lf = "fn f() {\n  s = \"\"\"\n    a\n\n      b#{1}\n    c\\r\n    \"\"\"\n}";
+        let expected = ["a\n\n  b", "\nc\r"];
+        assert_eq!(texts(lf), expected);
+        assert_eq!(texts(&lf.replace('\n', "\r\n")), expected);
     }
 
     #[test]
