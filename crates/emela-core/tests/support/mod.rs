@@ -13,8 +13,6 @@ use emela_resolve::{
 use emela_types::{CheckOptions, check_program_with};
 use la_arena::ArenaMap;
 
-/// Resolves `files` (paths from `src` and sources) together with the bundled Prelude and core
-/// sources. The first file is the entry. Syntax and resolution errors are not allowed.
 /// The experimental features a test program enables, one per line `# experimental: <name>`.
 pub fn experimental_of(src: &str) -> Vec<String> {
     src.lines()
@@ -26,7 +24,7 @@ pub fn experimental_of(src: &str) -> Vec<String> {
 /// Parses a bundled core module once per process, reusing the tree and its import list across
 /// tests in the same binary. Keyed by source text, as core modules always see every feature
 /// (`[intro.experimental]`, `ModuleMap::syntax_features`).
-fn parse_core(text: &str) -> (emela_syntax::Parse, Vec<emela_resolve::Import>) {
+pub fn parse_core(text: &str) -> (emela_syntax::Parse, Vec<emela_resolve::Import>) {
     static PARSES: std::sync::Mutex<
         std::collections::BTreeMap<String, (emela_syntax::Parse, Vec<emela_resolve::Import>)>,
     > = std::sync::Mutex::new(std::collections::BTreeMap::new());
@@ -41,9 +39,17 @@ fn parse_core(text: &str) -> (emela_syntax::Parse, Vec<emela_resolve::Import>) {
     entry
 }
 
+/// Resolves `files` (paths from `src` and sources) together with the bundled sources `core`
+/// (module names and sources). The first file is the entry. Syntax and resolution errors are not
+/// allowed.
+///
+/// Resolving and checking all of std takes far longer than a test program does. So, unless `all`,
+/// a module of `core` with a namespace is read only when an import reaches it, and those under
+/// `Rootstock` also when lowering may call the scheduler ([`emela_core::may_need_scheduler`]).
 pub fn resolve_files<'s>(
     files: &[(&str, &'s str)],
     core: &[(&str, &'s str)],
+    all: bool,
 ) -> (Program, ModuleMap, ModuleId, ArenaMap<ModuleId, &'s str>) {
     let fs = MemoryFs::new(files.iter().map(|(path, _)| format!("src/{path}")));
     let (mut modules, diagnostics) = collect_modules(&fs, Path::new("src"));
@@ -77,9 +83,18 @@ pub fn resolve_files<'s>(
         texts.insert(id, text);
     }
 
+    let mut work: Vec<ModuleId> = texts
+        .iter()
+        .map(|(id, _)| id)
+        .filter(|&id| all || !modules.is_core(id) || modules[id].name.segments().len() == 1)
+        .collect();
     let mut trees = ArenaMap::default();
     let mut import_lists = ArenaMap::default();
-    for (id, text) in texts.iter() {
+    while let Some(id) = work.pop() {
+        if trees.contains_idx(id) {
+            continue;
+        }
+        let text = texts[id];
         let (parse, import_list) = if modules.is_core(id) {
             parse_core(text)
         } else {
@@ -88,6 +103,11 @@ pub fn resolve_files<'s>(
             (parse, import_list)
         };
         assert!(parse.diagnostics().is_empty(), "{:?}", parse.diagnostics());
+        work.extend(import_list.iter().filter_map(|i| modules.lookup(&i.path)));
+        if emela_core::may_need_scheduler(&modules[id].name.to_string(), text) {
+            let rootstock = modules.iter().map(|(id, _)| id);
+            work.extend(rootstock.filter(|&id| modules.is_rootstock(id)));
+        }
         import_lists.insert(id, import_list);
         trees.insert(id, parse.tree());
     }
@@ -292,7 +312,7 @@ fn try_lower_rooted_lowered_lang(
     optimize: bool,
     language: Option<&str>,
 ) -> Result<emela_core::Lowered, Vec<String>> {
-    let (program, modules, entry, texts) = resolve_files(files, core);
+    let (program, modules, entry, texts) = resolve_files(files, core, roots == Roots::All);
     // `main` of the entry module is an entry: what the host gives it is checked, not its `uses`
     // clause (`[effect.with]`).
     let main = program.modules[entry].items.iter().copied().find(|&def| {
