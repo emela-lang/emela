@@ -162,6 +162,7 @@ pub fn run(m: &mut Module) -> Stats {
             // left; no map keyed by a statement or variable ID has been written yet in this stage
             // (drop specialisation and reuse run after this pass).
             m.functions[id] = compact(&f);
+            super::check_function(m, id);
         }
     }
     stats

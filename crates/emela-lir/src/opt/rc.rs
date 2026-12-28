@@ -198,6 +198,7 @@ pub(crate) fn run(m: &mut Module, borrow: bool) -> Stats {
         }
         if removed > 0 {
             m.functions[id] = compact(&f);
+            super::check_function(m, id);
             stats.rc_pairs += removed;
             stats.rc_borrow_pairs += borrowed;
         }
