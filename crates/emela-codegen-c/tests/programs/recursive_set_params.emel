@@ -41,6 +41,25 @@ fn finish[E](plan: Plan[E]) -> Int fails E {
   }
 }
 
+# The declaration that only passes `R` on comes after the one that uses it, and before.
+type Tree[R](run: fn() -> () fails {} uses { R }, kids: Kids[R])
+
+type Kids[R](items: List[Tree[R]])
+
+type Fields[R](items: List[Branch[R]])
+
+type Branch[R](run: fn() -> () fails {} uses { R }, fields: Fields[R])
+
+fn run_tree[R](tree: Tree[R]) -> () uses { R } {
+  (tree.run)()
+  tree.kids.items.each(|kid| run_tree(kid))
+}
+
+fn run_branch[R](branch: Branch[R]) -> () uses { R } {
+  (branch.run)()
+  branch.fields.items.each(|field| run_branch(field))
+}
+
 type Boxed[A](value: A, next: Option[Boxed[A]])
 
 fn sum(box: Boxed[Int]) -> Int {
@@ -85,6 +104,14 @@ fn main() {
     },
   )
   _ = dbg(sum(Boxed(value: 1, next: Some(Boxed(value: 2, next: None)))))
+  say = |text: String| || {
+    _ = dbg(text)
+    ()
+  }
+  leaf = Tree(run: say("leaf"), kids: Kids(items: []))
+  run_tree(Tree(run: say("tree"), kids: Kids(items: [leaf, leaf])))
+  twig = Branch(run: say("twig"), fields: Fields(items: []))
+  run_branch(Branch(run: say("branch"), fields: Fields(items: [twig])))
   chain: Chain[String] = Link(Some(Link(Some(End))))
   _ = dbg(depth(chain))
 }
