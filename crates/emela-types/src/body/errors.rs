@@ -892,8 +892,14 @@ impl BodyInfer<'_> {
             let settled = self.settled(&lowers);
             for (vars, lower) in choices {
                 let taken = vars.iter().any(|v| match &lower.elem {
+                    // All of it that has to go into one of them: an entry without some tags of
+                    // it (`minus`) does not do.
                     RowElem::Var(w) => lowers.get(v).is_some_and(|entries| {
-                        (entries.iter()).any(|l| matches!(l.elem, RowElem::Var(x) if x == *w))
+                        entries.iter().any(|l| {
+                            matches!(l.elem, RowElem::Var(x) if x == *w)
+                                && matches!(l.keep, Keep::All)
+                                && l.minus.iter().all(|e| lower.minus.contains(e))
+                        })
                     }),
                     e => settled.get(v).is_some_and(|row| row.contains(e)),
                 });

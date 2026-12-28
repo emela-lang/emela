@@ -96,7 +96,22 @@ fn chain[E, F](a: Try[E], b: Try[F]) -> List[Try[E | F]] {
   [retry(a), retry(b)]
 }
 
+## `both` needs all of its errors in `E` or `F`, also `Late`, which `E` does not get from `first`.
+fn pair[E, F](first: fn(Int) -> Int fails Late | E, both: fn(Int) -> Int fails E | F) -> Int
+  fails Late | E | F {
+  first(1) + both(2)
+}
+
 fn main() {
+  fails_late = |n| if n == 1 {
+    n
+  } else {
+    if n == 2 { fail Late } else { fail Missing }
+  }
+  _ = dbg(pair(fails_late, fails_late) escape {
+    Late    -> -1
+    Missing -> -2
+  })
   with Lines, Quick {
     page = section(|| "page", [|| ticking(), || label(|| "text")])
     (page.mount)()

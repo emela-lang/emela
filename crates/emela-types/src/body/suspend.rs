@@ -217,8 +217,9 @@ impl BodyInfer<'_> {
                     RowElem::Tag(effect) | RowElem::Cap(CapElem { tag: effect, .. })
                         if !is_immediate_effect(program, effect.def) =>
                     {
-                        if !effects.contains(&program.defs[effect.def].name) {
-                            effects.push(program.defs[effect.def].name.clone());
+                        let name = &program.defs[effect.def].name;
+                        if !effects.contains(name) {
+                            effects.push(name.clone());
                         }
                     }
                     // So does a capability of a field or a parameter.

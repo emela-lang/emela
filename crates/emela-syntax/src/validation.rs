@@ -529,26 +529,23 @@ fn fn_decl(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
         .and_then(|list| list.parent())
         .map(|decl| decl.kind());
     match owner {
-        // Top level.
-        None => {
-            // Built-in functions in the bundled core omit the body with `@intrinsic`. Name
-            // resolution checks where they may appear.
-            if !is_external(node) && !has_annotation(node, "intrinsic") {
-                if !has_body {
-                    error(
-                        out,
-                        name_or(node),
-                        DiagnosticCode::MissingExternal,
-                        "a function without a body must be `@external`",
-                    );
-                } else if has_token(node, SUSPEND_KW) {
-                    error(
-                        out,
-                        name_or(node),
-                        DiagnosticCode::MissingExternal,
-                        "a top-level `suspend fn` must be `@external`",
-                    );
-                }
+        // Top-level built-ins omit the body with `@intrinsic`. Name resolution
+        // checks where they may appear.
+        None if !is_external(node) && !has_annotation(node, "intrinsic") => {
+            if !has_body {
+                error(
+                    out,
+                    name_or(node),
+                    DiagnosticCode::MissingExternal,
+                    "a function without a body must be `@external`",
+                );
+            } else if has_token(node, SUSPEND_KW) {
+                error(
+                    out,
+                    name_or(node),
+                    DiagnosticCode::MissingExternal,
+                    "a top-level `suspend fn` must be `@external`",
+                );
             }
         }
         // A parameter of an operation of a handler is a pattern with an optional type, which the
