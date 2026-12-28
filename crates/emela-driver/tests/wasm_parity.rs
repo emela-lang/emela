@@ -1097,6 +1097,11 @@ fn main() {
 }
 "#,
     ),
+    // The remainder does not round, whatever the exponents of the operands are.
+    (
+        "float_remainder",
+        include_str!("../../emela-codegen-c/tests/programs/float_remainder.emel"),
+    ),
     (
         "float_loops",
         include_str!("../../emela-codegen-c/tests/programs/float_loops.emel"),
