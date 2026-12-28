@@ -1034,6 +1034,7 @@ impl Builder<'_> {
                 KernelOp::Interruption { .. } => ("kernel_interruption", Repr::Ref),
                 KernelOp::IsInterruption => ("kernel_is_interruption", Repr::I32),
                 KernelOp::AddNote => ("kernel_add_note", Repr::Void),
+                KernelOp::Copy => ("kernel_copy", Repr::Ref),
                 KernelOp::Marks => ("kernel_marks", Repr::Ref),
                 KernelOp::WhenDone => ("kernel_when_done", Repr::Void),
                 KernelOp::Cancel => ("kernel_cancel", Repr::Void),

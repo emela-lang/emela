@@ -1483,6 +1483,7 @@ impl<'m> Emitter<'m> {
                 KernelOp::IsInterruption => ("em_kernel_is_interruption", 1),
                 KernelOp::Recast { .. } => unreachable!("not in the Flow IR"),
                 KernelOp::AddNote => ("em_kernel_add_note", 2),
+                KernelOp::Copy => ("em_kernel_copy", 1),
                 KernelOp::Marks => ("em_kernel_marks", 2),
                 KernelOp::WhenDone => ("em_kernel_when_done", 2),
                 KernelOp::Cancel => ("em_kernel_cancel", 1),

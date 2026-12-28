@@ -49,6 +49,7 @@ pub(super) const FUNCS: &[Sig] = &[
     ("kernel_interruption", &[], &[ValType::I32]),
     ("kernel_is_interruption", &[ValType::I32], &[ValType::I32]),
     ("kernel_add_note", &[ValType::I32, ValType::I32], &[]),
+    ("kernel_copy", &[ValType::I32], &[ValType::I32]),
     (
         "kernel_marks",
         &[ValType::I32, ValType::I32],
@@ -56,6 +57,7 @@ pub(super) const FUNCS: &[Sig] = &[
     ),
     ("notes_of", &[ValType::I32], &[ValType::I32]),
     ("notes_add", &[ValType::I32, ValType::I32], &[]),
+    ("noted", &[ValType::I32, ValType::I32], &[ValType::I32]),
     ("notes_clear", &[], &[]),
     ("thrown", &[ValType::I32], &[ValType::I32]),
     ("point", &[], &[]),
@@ -67,11 +69,14 @@ pub(super) const FUNCS: &[Sig] = &[
 pub(super) fn locals(name: &str) -> Vec<(u32, ValType)> {
     match name {
         "frame_new" | "frame_push" | "frames_take" | "kernel_code" | "captured" | "cause_new"
-        | "capture_resume" | "thrown" | "kernel_marks" | "unhold" | "released" => i32s(2),
+        | "capture_resume" | "thrown" | "kernel_copy" | "kernel_marks" | "unhold" | "released" => {
+            i32s(2)
+        }
         "kernel_run_code" => vec![(3, ValType::I32), (1, ValType::I64)], // run, chain, frame, word
         "cause_to_string" => i32s(2),
         "notes_of" => i32s(1),
-        "notes_add" => i32s(5),
+        "notes_add" => i32s(4),
+        "noted" => i32s(3),
         _ => Vec::new(),
     }
 }
@@ -105,9 +110,11 @@ pub(super) fn emit(b: &mut Builder, name: &str, ins: &mut InstructionSink) -> bo
             ins.i32_eq();
         }
         "kernel_add_note" => add_note(b, ins),
+        "kernel_copy" => copy(b, ins),
         "kernel_marks" => marks(b, ins),
         "notes_of" => notes_of(b, ins),
         "notes_add" => notes_add(b, ins),
+        "noted" => noted(b, ins),
         "notes_clear" => notes_clear(b, ins),
         "thrown" => thrown(b, ins),
         "point" => point(b, ins),
@@ -591,6 +598,33 @@ fn add_note(b: &mut Builder, ins: &mut InstructionSink) {
     ins.end();
 }
 
+/// `kernel_copy(cause) -> cause`: with a copy of the defect. An error is copied with its notes, or when
+/// it gets the first one (`notes_add`).
+fn copy(b: &mut Builder, ins: &mut InstructionSink) {
+    const V: u32 = 1;
+    const LINES: u32 = 2;
+    load(ins, 0, HDR);
+    ins.local_set(V);
+    load(ins, 0, AUX);
+    ins.i32_const(CAUSE_FAIL);
+    ins.i32_eq();
+    ins.if_(BlockType::Empty);
+    call_on(b, ins, "dup", V);
+    call_on(b, ins, "notes_of", V);
+    ins.local_tee(LINES);
+    ins.if_(BlockType::Empty);
+    ins.local_get(V);
+    call_on(b, ins, "noted", LINES);
+    ins.local_set(V);
+    ins.end();
+    ins.else_();
+    call_on(b, ins, "defect_copy", V);
+    ins.local_set(V);
+    ins.end();
+    load(ins, 0, AUX);
+    call_on(b, ins, "cause_new", V);
+}
+
 /// `kernel_marks(cause, make) -> marks`: they stay with the defect or the interruption.
 fn marks(b: &mut Builder, ins: &mut InstructionSink) {
     const D: u32 = 2;
@@ -653,27 +687,17 @@ fn each_note(
     ins.end();
 }
 
-/// `notes_add(cause, note)`: notes a line about the error of a cause. A static error (a constructor
-/// without fields) is copied first, so that the notes stay with this failure.
+/// `notes_add(cause, note)`: notes a line about the error of a cause. The first note replaces the error
+/// by another object, so that the notes stay with this failure: the program may fail with the same
+/// value again.
 fn notes_add(b: &mut Builder, ins: &mut InstructionSink) {
     const E: u32 = 2;
     const N: u32 = 3;
     const OLD: u32 = 4;
     const LINE: u32 = 5;
     let newline = b.string_literal(b"\n");
-    let desc = b.runtime_desc("notes", &[true, true, true]);
     load(ins, 0, HDR);
     ins.local_set(E);
-    load(ins, E, 0);
-    ins.i32_eqz();
-    ins.if_(BlockType::Empty);
-    // Static objects have no fields that hold a value of their own.
-    ins.i32_const(0);
-    load(ins, E, 8);
-    call(b, ins, "alloc");
-    ins.local_set(E);
-    store(ins, 0, HDR, E);
-    ins.end();
     each_note(b, ins, N, E, |b, ins| {
         load(ins, N, NOTE_LINES);
         ins.local_tee(OLD);
@@ -688,11 +712,65 @@ fn notes_add(b: &mut Builder, ins: &mut InstructionSink) {
         call_on(b, ins, "drop", OLD);
         ins.return_();
     });
+    ins.local_get(0);
+    call_on(b, ins, "dup", 1);
+    ins.local_get(E);
+    call_on(b, ins, "noted", 1);
+    ins.i32_store(mem(HDR, 4));
+}
+
+/// `noted(error, lines) -> error`: another object for the error, with the lines noted about it. Takes
+/// both.
+fn noted(b: &mut Builder, ins: &mut InstructionSink) {
+    const COPY: u32 = 2;
+    const I: u32 = 3;
+    const N: u32 = 4;
+    let desc = b.runtime_desc("notes", &[true, true, true]);
+    // The address of slot `I` of `object`, less the header.
+    let slot = |ins: &mut InstructionSink, object: u32| {
+        ins.local_get(object);
+        ins.local_get(I);
+        ins.i32_const(8);
+        ins.i32_mul();
+        ins.i32_add();
+    };
+    load(ins, 0, 8);
+    ins.i32_load(mem(DESC_NSLOTS, 4));
+    ins.local_tee(I);
+    load(ins, 0, 8);
+    call(b, ins, "alloc");
+    ins.local_set(COPY);
+    ins.block(BlockType::Empty);
+    ins.loop_(BlockType::Empty);
+    ins.local_get(I);
+    ins.i32_eqz();
+    ins.br_if(1);
+    ins.local_get(I);
+    ins.i32_const(1);
+    ins.i32_sub();
+    ins.local_set(I);
+    slot(ins, COPY);
+    slot(ins, 0);
+    ins.i64_load(mem(HDR, 8));
+    ins.i64_store(mem(HDR, 8));
+    load(ins, 0, 8);
+    ins.i32_load(mem(DESC_REFS, 4));
+    ins.local_get(I);
+    ins.i32_add();
+    ins.i32_load8_u(mem(0, 1));
+    ins.if_(BlockType::Empty);
+    slot(ins, 0);
+    ins.i32_load(mem(HDR, 4));
+    call(b, ins, "dup");
+    ins.end();
+    ins.br(0);
+    ins.end();
+    ins.end();
+    call_on(b, ins, "drop", 0);
     alloc(b, ins, desc, 3);
     ins.local_set(N);
-    call_on(b, ins, "dup", E);
-    store(ins, N, NOTE_ERROR, E);
-    call_on(b, ins, "dup", 1);
+    call_on(b, ins, "dup", COPY);
+    store(ins, N, NOTE_ERROR, COPY);
     store(ins, N, NOTE_LINES, 1);
     ins.local_get(N);
     cell(b, ins, |p| p.notes);
@@ -705,6 +783,7 @@ fn notes_add(b: &mut Builder, ins: &mut InstructionSink) {
             ins.local_get(N);
         },
     );
+    ins.local_get(COPY);
 }
 
 fn notes_clear(b: &mut Builder, ins: &mut InstructionSink) {

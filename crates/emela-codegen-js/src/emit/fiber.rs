@@ -63,6 +63,7 @@ impl Emitter<'_> {
                 KernelOp::Interruption { .. } => "$interruption",
                 KernelOp::IsInterruption => "$isInterruption",
                 KernelOp::AddNote => "$addNote",
+                KernelOp::Copy => "$copyCause",
                 KernelOp::Marks => "$marks",
                 KernelOp::WhenDone => "$whenDone",
                 KernelOp::Cancel => "$cancel",

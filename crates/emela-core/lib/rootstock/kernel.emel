@@ -80,6 +80,11 @@ pub fn recast[A, B](value: A) -> B
 @intrinsic
 pub fn add_note[E](cause: Cause[E], note: String) -> ()
 
+## The same cause as another failure: a note added to one does not show in the other. The marks are
+## not copied.
+@intrinsic
+pub fn copy[E](cause: Cause[E]) -> Cause[E]
+
 ## What the scheduler notes about the defect or the interruption `cause`, made with `make` the first
 ## time. It stays with the cause when that is raised and caught again. `M` is always
 ## `Scheduler.Marks`.

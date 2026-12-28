@@ -369,6 +369,20 @@ function $addNote(c, note) {
   else c.value.message += `\n${note}`;
 }
 
+// The cause as another failure, which gets notes of its own. A defect keeps the stack of where it was raised first.
+function $copyCause(c) {
+  if (c.kind === $CAUSE_FAIL) {
+    const fail = new $Fail(c.value.error);
+    if (c.value.notes !== undefined) fail.notes = [...c.value.notes];
+    return new $Cause($CAUSE_FAIL, fail);
+  }
+  const first = $foreign(c.value);
+  const defect = new $Defect(first.message, first.location);
+  defect.stack = first.stack;
+  if (first.$selfReference) defect.$selfReference = true;
+  return new $Cause(c.kind, defect);
+}
+
 // What the scheduler notes about a cause stays with the thrown value.
 const $MARKS = Symbol("marks");
 

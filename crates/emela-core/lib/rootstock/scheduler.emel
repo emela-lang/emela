@@ -972,6 +972,17 @@ fn new_marks() -> Marks {
   )
 }
 
+fn copy_marks(marks: Marks) -> Marks {
+  Marks(
+    carries: cell(read(marks.carries)),
+    after: cell(read(marks.after)),
+    release: cell(read(marks.release)),
+    global: cell(read(marks.global)),
+    of: cell(read(marks.of)),
+    target: cell(read(marks.target)),
+  )
+}
+
 fn marks(cause: Cause[{}]) -> Marks {
   Kernel.marks(cause, new_marks)
 }
@@ -1444,6 +1455,21 @@ pub fn attempt_kept[A, E, R](run: fn() -> A fails E uses { R }) -> Exit[A, E] us
     Success(_) -> ()
   }
   exit
+}
+
+## `cause` as another failure, for a cause that a program or a generator keeps: a value does not change, so
+## what is noted where it is raised does not show in the one kept. Lowering makes the call for
+## `Cause.raise`.
+pub fn renew[E](cause: Cause[E]) -> Cause[E] {
+  copy = Kernel.copy(cause)
+  if Cause.kind(cause) == Die {
+    from = marks(Kernel.recast(cause))
+    Kernel.marks(Kernel.recast(copy), || copy_marks(from))
+    ()
+  } else {
+    ()
+  }
+  copy
 }
 
 # ---- Tasks (`[task.group]`, `[task.background]`) ----

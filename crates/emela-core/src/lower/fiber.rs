@@ -86,6 +86,7 @@ fn kernel_op(name: &str) -> Option<KernelOp> {
         "enter" => KernelOp::Enter,
         "is_interruption" => KernelOp::IsInterruption,
         "add_note" => KernelOp::AddNote,
+        "copy" => KernelOp::Copy,
         "marks" => KernelOp::Marks,
         "when_done" => KernelOp::WhenDone,
         "cancel" => KernelOp::Cancel,
@@ -309,7 +310,11 @@ impl Lowerer<'_> {
         let simple = |op| Some(Ok(Target::Fiber(op)));
         match which {
             FiberFn::CauseToString => simple(FiberOp::CauseToString),
-            FiberFn::CauseRaise => simple(FiberOp::CauseRaise { fails: call.fails }),
+            FiberFn::CauseRaise => Some(Ok(Target::Raise {
+                renew: self.scheduler_fn("renew"),
+                errors: self.errors_arg(call.fails),
+                fails: call.fails,
+            })),
             FiberFn::CauseKind => match self.ret_enum(&fn_ty) {
                 Some(kind) => simple(FiberOp::CauseKind { kind }),
                 None => Some(Err(self.unsupported("Cause.kind", span))),

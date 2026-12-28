@@ -366,6 +366,7 @@ impl<'a> Typer<'a> {
                     self.exit_type(exit, a)
                 }
                 KernelOp::Recast { ty } => ty,
+                KernelOp::Copy => first,
                 KernelOp::Interruption { cause } => {
                     self.intern(Type::Enum(cause, vec![TypeId::UNIT]))
                 }

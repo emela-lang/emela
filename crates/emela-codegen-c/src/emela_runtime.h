@@ -663,6 +663,7 @@ em_ref em_kernel_capture(em_ref f, int32_t repr);
 em_ref em_kernel_interruption(void);
 int32_t em_kernel_is_interruption(em_ref c);
 void em_kernel_add_note(em_ref c, em_ref note);
+em_ref em_kernel_copy(em_ref c);
 em_ref em_kernel_marks(em_ref c, em_ref make);
 void em_kernel_when_done(em_ref call, em_ref done);
 void em_kernel_cancel(em_ref call);
