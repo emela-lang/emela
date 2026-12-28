@@ -249,6 +249,34 @@ fn main() {
     ));
 }
 
+/// A loop expression with a return type or `fails` declares its errors, and a `break` in it that leaves
+/// the `for` around it is none (`[fn.loop]`): only the errors of the program are missing (E3201).
+#[test]
+fn break_in_a_loop_with_a_signature() {
+    insta::assert_snapshot!(rendered(
+        r#"import Std.Seq
+
+error Bad
+error Worse
+
+fn may(x: Int) -> Int fails Bad { if x > 5 { fail Bad } else { x } }
+
+fn run() -> () fails Worse {
+  for x <- Seq.from_list([1, 2]) {
+    loop typed(i: 0) -> Int { if i == x { break } else { typed(i + may(i)) } }
+    loop declared(i: 0) -> () fails Worse {
+      if i == x { break }
+      if i > 5 { fail Worse }
+      declared(i + may(i))
+    }
+  }
+}
+
+fn main() { run() escape { Worse -> () } }
+"#
+    ));
+}
+
 /// A `for` drops the result of its generator, so only the type of that result may be left
 /// undetermined. What it gives has to have a type, and so has the result of any other generator and
 /// the type arguments of the handlers in the right side (E4107, `[effect.with]`).
