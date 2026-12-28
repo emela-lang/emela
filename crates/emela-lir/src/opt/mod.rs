@@ -443,7 +443,8 @@ pub fn run_flow_with(m: &mut Module, options: Options) -> Stats {
 /// Deopt: an aggregate or closure record whose value escapes
 /// ([`escape::escaping`]) is left alone. So are values with a finalizer (`Any`, a handler, an
 /// evidence table, a cell, a runtime object), values stored in a container, a handler or an
-/// evidence table, captured values, and values live across a suspension point. [`devirt`] also
+/// evidence table, captured values, and (except in [`field_reads`]) values live across a suspension
+/// point. [`devirt`] also
 /// leaves a closure record alone when a use other than a call through it remains; [`closure_sra`]
 /// leaves a record alone when a capture is a reference, when its function fails or suspends, or
 /// when its function's environment is used beyond the capture reads; and [`sra`] leaves a tuple

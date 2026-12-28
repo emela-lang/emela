@@ -398,12 +398,12 @@ measured binaries shrink by 1% to 2%.
 Products passed in from outside keep their own cell, so a record update such as
 `S(cells: Array.set(s.cells, i, v), ..s)` still reads the remaining fields of `s` after the call and
 keeps `s` live across it. `field_reads` runs at the end of `run_mid` (before `state_machines`) and
-hoists those later reads in front of the first statement that consumes a field, on paths where no
-whole-value use follows. `s` is then dead before the call, letting reference counting, `defer`, and
-`reuse` move the fields out of its cell and allowing `Array.set` to write in place. Because values
-are immutable and a one-variant product always has its fields, hoisting is safe for any type that
-holds no finalizer. Across a suspension point, the frame saves the later-read fields instead of the
-whole product.
+hoists those later reads in front of the first consuming statement after the last non-read use of
+`s`, on sequences where control reaches a later read. `s` is then dead before the call, letting
+reference counting, `defer`, and `reuse` move the fields out of its cell and allowing `Array.set` to
+write in place. Because values are immutable and a one-variant product always has its fields,
+hoisting is safe for any type that holds no finalizer. Where a read moves across a suspension point,
+the frame saves the later-read fields instead of the whole product.
 
 Measured in the same way, on programs where SRA alone makes no change:
 

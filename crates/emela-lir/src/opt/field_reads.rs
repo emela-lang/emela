@@ -18,12 +18,14 @@
 //!         with one variant that is neither an error nor external, so that each read is valid
 //!         wherever `b` is in scope.
 //! Postconditions: the module verifies. In a sequence that the pass changed, `b` is dead at the
-//!         first statement that consumes a view of it.
+//!         first consuming statement after the last non-read use of `b` from which control reaches
+//!         a later read in that sequence.
 //! Preserves: evaluation order, effects, failures, and the points at which a finalizer runs. `b` and
 //!         the fields that nothing reads are released earlier.
 //! Deopt: a type that may hold a finalizer; a type that a backend may hold by value; a view of the
 //!         environment, whose closure keeps it alive. Reads stay behind the last use of `b` that is
-//!         not a read. A loop that `b` comes into from outside is not entered: the next turn needs
+//!         not a read. Arms that leave early before a later read in the enclosing sequence keep
+//!         their reads. A loop that `b` comes into from outside is not entered: the next turn needs
 //!         `b` again.
 //! Budget: a scan of the live range of each product that is read twice or more.
 //! Measures: Stats::field_reads (the reads moved or replaced by an earlier one).
@@ -354,9 +356,9 @@ impl Hoist<'_> {
         uses
     }
 
-    /// Whether a view of `b` has been consumed where control goes on after the statement, given
-    /// whether one was before it. `None` if control does not go on. `breaks` has the answer for the
-    /// ways out to each label.
+    /// Whether a view of `b` is known to be consumed where control goes on after the statement,
+    /// given whether one was before it. `None` if control does not go on. `breaks` tracks exits to
+    /// each label; a consumption only reached via `Recur` in a loop is conservatively ignored.
     fn stmt_consumes(
         &self,
         b: VarId,
