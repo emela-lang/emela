@@ -223,14 +223,6 @@ fn shared_objects(flags: &[&str]) -> (PathBuf, PathBuf) {
         return paths.clone();
     }
 
-    // The objects are kept in the cache the processes share ([`cached`]), keyed by the sources,
-    // as nextest runs each test in its own process. The sources are written to a directory per
-    // process, so that no process reads a source another is still writing.
-    let dir = out_dir(&format!("shared-sources-{}", std::process::id()));
-    std::fs::write(dir.join(RUNTIME_C_FILE), RUNTIME_C).unwrap();
-    std::fs::write(dir.join(RUNTIME_H_FILE), RUNTIME_H).unwrap();
-    std::fs::write(dir.join(EMELA_H_FILE), EMELA_H).unwrap();
-    std::fs::write(dir.join("helper.c"), HELPER).unwrap();
     let cc = cc().expect("checked by the caller");
     const BASE: [&str; 5] = ["-std=c11", "-fno-strict-aliasing", "-pthread", "-I.", "-c"];
     let compile_object = |source: &str, stem: &str, contents: &str| {
@@ -238,6 +230,12 @@ fn shared_objects(flags: &[&str]) -> (PathBuf, PathBuf) {
         cache_key.extend(BASE);
         cache_key.extend(flags);
         cached(stem, ".o", &cache_key, |path| {
+            // nextest starts a process per test. Only a cache miss needs sources,
+            // and concurrent compilers must not read each other's partial writes.
+            let dir = out_dir(&format!("shared-sources-{}", std::process::id()));
+            std::fs::write(dir.join(source), contents).unwrap();
+            std::fs::write(dir.join(RUNTIME_H_FILE), RUNTIME_H).unwrap();
+            std::fs::write(dir.join(EMELA_H_FILE), EMELA_H).unwrap();
             let output = Command::new(cc)
                 .args(BASE)
                 .args(flags)
