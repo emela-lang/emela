@@ -12,6 +12,11 @@ name: CI / Build
 #
 # A push to main builds the same thing without uploading it, to refill the cache: the merge queue
 # already tested the same commit. Only main saves the cache.
+#
+# Main also saves the library crates it compiled, and the build of a pull request starts from them:
+# it compiles the crates that differ from main and those that depend on them
+# (scripts/ci/libraries.sh). The merge queue compiles every crate from its sources, so what is
+# merged was tested without the libraries of an earlier build.
 
 on:
   workflow_call:
@@ -32,12 +37,31 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_DEV_STRIP: debuginfo
       CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+      # The library crates of the workspace, with what cargo recorded about them. The tests and the
+      # binaries are left out: they are many times the size, and nearly every change needs them
+      # built again.
+      LIBRARIES: |
+        target/libraries.txt
+        target/debug/.fingerprint/emela-*
+        target/debug/deps/emela_*.d
+        target/debug/deps/libemela_*
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: test
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Of the newest build of main. The wrapper is in the key because cargo does not read it.
+      - uses: actions/cache/restore@v6
+        id: libraries
+        if: github.event_name == 'pull_request'
+        with:
+          path: ${{ env.LIBRARIES }}
+          key: libraries-${{ hashFiles('scripts/ci/rustc-optimize-libraries.sh') }}-${{ github.sha }}
+          restore-keys: libraries-${{ hashFiles('scripts/ci/rustc-optimize-libraries.sh') }}-
+      - name: Keep the libraries that did not change
+        if: steps.libraries.outputs.cache-matched-key != ''
+        run: scripts/ci/libraries.sh reuse target/libraries.txt
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
@@ -47,6 +71,14 @@ jobs:
         env:
           RUSTC_WORKSPACE_WRAPPER: ${{ github.workspace }}/scripts/ci/rustc-optimize-libraries.sh
         run: cargo nextest archive --workspace --locked --archive-file tests.tar.zst
+      - name: List the sources of the libraries
+        if: github.event_name == 'push'
+        run: scripts/ci/libraries.sh record target/libraries.txt
+      - uses: actions/cache/save@v6
+        if: github.event_name == 'push'
+        with:
+          path: ${{ env.LIBRARIES }}
+          key: libraries-${{ hashFiles('scripts/ci/rustc-optimize-libraries.sh') }}-${{ github.sha }}
       # The test binaries share most of their code, further apart than the window zstd uses by
       # default. Long distance matching finds it. A window of 2^27 bytes is the largest a decoder
       # accepts without being told, so nextest still reads the archive.
