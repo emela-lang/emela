@@ -18,6 +18,9 @@
 //!   value of a type in that form. It boxes the value where the Heap IR makes it a reference (a
 //!   list element, a closure environment slot, a field of an enum value, `Any`), so the IR's
 //!   `Repr::Ref` and its `dup` and `drop` still describe the program.
+//! - Copies of an Emela function whose C is the same are one C function: [`crate::merge`] says
+//!   which, once the bodies are written. Until then, the text has a [`names::placeholder`] where
+//!   it names a function.
 //!
 //! [`CTy`] is the C type of a value: a scalar by representation, or the struct of a layout.
 
@@ -31,6 +34,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::check::display_name;
 use crate::layout::Values;
+use crate::merge;
 use crate::names;
 use crate::symbols::Symbols;
 use crate::writer::{Writer, call, init_list, param, signature};
@@ -130,9 +134,27 @@ pub(crate) fn emit(
         symbols: profiling.then(Symbols::default),
     };
     e.values.declare(&mut e.types);
+    // The bodies come first: the output has a function once for all that are the same.
+    let bodies: Vec<String> = m
+        .functions
+        .iter()
+        .map(|(id, f)| {
+            let mut out = Writer::new();
+            if let Some(ext) = &f.external {
+                e.external(&mut out, id, f, ext);
+            } else {
+                e.function(&mut out, id, f);
+            }
+            out.finish()
+        })
+        .collect();
+    let origins = m.functions.iter().map(|(_, f)| f.origin.as_deref());
+    let merged = merge::representatives(origins.zip(bodies.iter().map(String::as_str)));
     let mut protos = Writer::new();
-    let mut bodies = Writer::new();
     for (id, f) in m.functions.iter() {
+        if merged[ix(id)] != ix(id) {
+            continue;
+        }
         let machine = is_machine(f);
         if f.constant {
             let sig = e.signature(id, f, "_init");
@@ -143,26 +165,19 @@ pub(crate) fn emit(
         if machine {
             let sig = e.machine_signature(id, f);
             e.labelled_proto(&mut protos, id, "sm", false, &sig);
-            let name = &e.fn_names[ix(id)];
+            let name = names::placeholder(ix(id));
             let sig = signature("em_word", &format!("{name}_resume"), ["em_ref", "em_word"]);
             e.labelled_proto(&mut protos, id, "resume", true, &sig);
         }
     }
-    for (id, f) in m.functions.iter() {
-        if let Some(ext) = &f.external {
-            e.external(&mut bodies, id, f, ext);
-        } else {
-            e.function(&mut bodies, id, f);
-        }
-        bodies.blank();
-    }
-    e.scheduler(&mut bodies, scheduler);
+    let mut run = Writer::new();
+    e.scheduler(&mut run, scheduler);
     match entry {
         Run::Main(main, exports) => {
-            e.c_exports(&mut bodies, exports);
-            e.c_main(&mut bodies, *main);
+            e.c_exports(&mut run, exports);
+            e.c_main(&mut run, *main);
         }
-        Run::Tests(tests) => e.c_test_main(&mut bodies, tests),
+        Run::Tests(tests) => e.c_test_main(&mut run, tests),
     }
     if !e.errors.is_empty() {
         return Err(e.errors);
@@ -192,7 +207,24 @@ pub(crate) fn emit(
     out.blank();
     out.append(std::mem::take(&mut e.statics));
     out.blank();
-    out.append(bodies);
+    let mut copies = vec![Vec::new(); bodies.len()];
+    for ((_, f), &first) in m.functions.iter().zip(&merged) {
+        copies[first].push(f);
+    }
+    for (body, copies) in bodies.iter().zip(copies) {
+        if copies.is_empty() {
+            continue;
+        }
+        for f in copies {
+            match &f.external {
+                Some(_) => out.comment(&format!("external {}", f.name)),
+                None => out.comment(&f.name),
+            }
+        }
+        out.append_text(body);
+        out.blank();
+    }
+    out.append(run);
     let bundled = m
         .core
         .bundled_files
@@ -201,7 +233,7 @@ pub(crate) fn emit(
         .map(|file| (file.path.clone(), file.contents.clone()))
         .collect();
     Ok(COutput {
-        main: out.finish(),
+        main: names::resolve(&out.finish(), |i| &e.fn_names[merged[i]]),
         bundled,
         host_files: e.host_files,
         symbols: e.symbols.map(Symbols::finish).unwrap_or_default(),
@@ -244,6 +276,7 @@ struct DescKey {
 
 struct Emitter<'m> {
     m: &'m Module,
+    /// The C names of the functions. The text has a [`names::placeholder`] in their place.
     fn_names: Vec<String>,
     /// The types that are held by value, and their C structs.
     values: Values<'m>,
@@ -654,7 +687,7 @@ impl<'m> Emitter<'m> {
             .map(|&p| param(self.ty_cty(f.vars[p].ty), &var(p)));
         signature(
             self.ty_cty(f.ret),
-            &format!("{}{suffix}", self.fn_names[ix(id)]),
+            &format!("{}{suffix}", names::placeholder(ix(id))),
             params,
         )
     }
@@ -750,7 +783,7 @@ impl<'m> Emitter<'m> {
             format!("em_r{n}")
         };
         let show = match key.show {
-            Some(f) => self.fn_names[ix(f)].clone(),
+            Some(f) => names::placeholder(ix(f)),
             None => "NULL".to_owned(),
         };
         let mut init = vec![
@@ -782,7 +815,7 @@ impl<'m> Emitter<'m> {
             return;
         };
         let ret = self.ct(f.ret);
-        let machine = is_machine(f).then(|| self.fn_names[ix(id)].clone());
+        let machine = is_machine(f).then(|| names::placeholder(ix(id)));
         let mut cx = Cx {
             f,
             dummy: dummy(ret, &self.values),
@@ -811,7 +844,6 @@ impl<'m> Emitter<'m> {
                 )
             })
             .collect();
-        out.comment(&f.name);
         let write = |w: &mut Writer| {
             for (ct, v, init) in &locals {
                 w.decl(ct, v, Some(init));
@@ -845,7 +877,7 @@ impl<'m> Emitter<'m> {
         );
         signature(
             self.ty_cty(f.ret),
-            &format!("{}_sm", self.fn_names[ix(id)]),
+            &format!("{}_sm", names::placeholder(ix(id))),
             params,
         )
     }
@@ -898,7 +930,7 @@ impl<'m> Emitter<'m> {
             CTy::Agg(i) => (Repr::Ref, Some((i, self.cty(ret).to_owned()))),
         };
         let n = ix(id);
-        let name = &self.fn_names[n];
+        let name = names::placeholder(n);
         self.statics.decl(
             "static em_const",
             &format!("em_c{n}"),
@@ -1523,7 +1555,7 @@ impl<'m> Emitter<'m> {
                     refs: vec![false],
                     value_size: 0,
                 });
-                let fn_word = format!("{{.fn = (em_fnptr){}}}", self.fn_names[ix(function)]);
+                let fn_word = format!("{{.fn = (em_fnptr){}}}", names::placeholder(ix(function)));
                 self.statics.decl(
                     "static struct { em_hdr hdr; em_word fn; }",
                     &format!("em_k{n}"),
@@ -1540,7 +1572,7 @@ impl<'m> Emitter<'m> {
         let a: Vec<String> = args.iter().map(|o| self.operand(o)).collect();
         match callee {
             Callee::Direct(g) => {
-                let e = call(&self.fn_names[ix(*g)], &a);
+                let e = call(&names::placeholder(ix(*g)), &a);
                 Self::assign(cx, dst, &e);
             }
             Callee::Indirect(c) => {
