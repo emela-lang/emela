@@ -244,8 +244,10 @@
 //! Measures: the benches and allocation counts it targets
 //! ```
 //!
-//! In debug builds [`run_with`] checks the module with [`crate::ir::verify`] after every pass of every
-//! sweep, so a rewrite that breaks typing fails where it was made.
+//! In debug builds [`run_with`] checks the module with [`crate::ir::verify`] after every pass that
+//! rewrote it, so a rewrite that breaks typing fails where it was made. Most passes of a sweep find
+//! nothing to do and leave the module as the last check saw it. The module is checked once more at
+//! the end, which finds a rewrite that a pass did not count.
 
 use rustc_hash::FxHashMap;
 
@@ -711,12 +713,13 @@ pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
             let done = reduce::zeta(m);
             sweep.zeta += done.applied;
             sweep.deopt += done.deopt;
-            check(m);
+            check_after(m, done.applied > 0);
         }
-        sweep.merge(r#loop::unswitch(m));
-        check(m);
+        let done = r#loop::unswitch(m);
+        sweep.merge(done);
+        check_after(m, !done.is_empty());
         // The fusion laws run in the registry's order, which is the order of the table above.
-        // `fusion::run` adds their counters and verifies after each law that runs.
+        // `fusion::run` adds their counters and verifies after each law that rewrote the module.
         fusion::run(m, core_fns, laws, &mut sweep);
         // Bounds-check elimination reads the test the fusions have just built and the loop the
         // range fusion has just built. It runs before δ (and before the constant folder would
@@ -725,12 +728,13 @@ pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
             let done = reduce::bounds(m);
             sweep.bounds += done.applied;
             sweep.deopt += done.deopt;
-            check(m);
+            check_after(m, done.applied > 0);
         }
         // The loops lowering and the fusions built are all here, and bounds-check elimination
         // has read the fused loops as they were written; δ copies the loops this leaves.
-        sweep.merge(r#loop::invariant_vars(m));
-        check(m);
+        let done = r#loop::invariant_vars(m);
+        sweep.merge(done);
+        check_after(m, !done.is_empty());
         // δ keeps the inliner's place after the fusions, for the reason in the pipeline docs. β
         // runs after it so that it applies the lambdas that survive the expansion and the ones a
         // copy brought in.
@@ -738,50 +742,51 @@ pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
             let done = reduce::delta(m, core_fns);
             sweep.delta += done.applied;
             sweep.deopt += done.deopt;
-            check(m);
+            check_after(m, done.applied > 0);
         }
         if rules.beta {
             let done = reduce::beta(m);
             sweep.beta += done.applied;
             sweep.deopt += done.deopt;
-            check(m);
+            check_after(m, done.applied > 0);
         }
         if rules.iota {
             let done = reduce::iota(m);
             sweep.iota += done.applied;
             sweep.deopt += done.deopt;
-            check(m);
+            check_after(m, done.applied > 0);
         }
         if rules.rebuild {
             let done = reduce::rebuild(m);
             sweep.rebuild += done.applied;
-            check(m);
+            check_after(m, done.applied > 0);
         }
-        sweep.merge(r#loop::split_vars(m));
-        check(m);
+        let done = r#loop::split_vars(m);
+        sweep.merge(done);
+        check_after(m, !done.is_empty());
         if rules.fold {
             let done = reduce::fold(m);
             sweep.constant += done.applied;
             sweep.deopt += done.deopt;
-            check(m);
+            check_after(m, done.applied > 0);
         }
         if rules.algebra {
             let done = reduce::algebra(m);
             sweep.algebra += done.applied;
             sweep.deopt += done.deopt;
-            check(m);
+            check_after(m, done.applied > 0);
         }
         if rules.cse {
             let done = reduce::cse(m);
             sweep.cse += done.applied;
             sweep.deopt += done.deopt;
-            check(m);
+            check_after(m, done.applied > 0);
         }
         if rules.eta {
             let done = reduce::eta(m);
             sweep.eta += done.applied;
             sweep.deopt += done.deopt;
-            check(m);
+            check_after(m, done.applied > 0);
         }
         stats.merge(sweep);
         if sweep.is_empty() {
@@ -794,6 +799,7 @@ pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
         converged,
         "the Core IR passes did not converge in {MAX_PASSES} sweeps (a compiler bug)"
     );
+    check(m);
     // One sweep is enough to see that there is nothing to do; report that as one.
     stats.passes = changed_sweeps.max(1);
     stats
@@ -833,16 +839,17 @@ pub(crate) fn after_monomorphization(
         let done = reduce::zeta(m);
         stats.zeta += done.applied;
         stats.deopt += done.deopt;
-        check(m);
+        check_after(m, done.applied > 0);
     }
     if rules.delta {
         let done = reduce::delta(m, core_fns);
         stats.delta += done.applied;
         stats.deopt += done.deopt;
-        check(m);
+        check_after(m, done.applied > 0);
     }
-    stats.merge(elementwise::run(m, options));
-    check(m);
+    let done = elementwise::run(m, options);
+    stats.merge(done);
+    check_after(m, !done.is_empty());
     stats.ceval += ceval::ceval(m);
     check(m);
     stats
@@ -861,11 +868,18 @@ pub(super) fn each_body(m: &mut Module, f: &mut impl FnMut(&mut Module, &mut Exp
     }
 }
 
-/// Checks that a pass left the module well typed. A failure is a compiler bug: the pass broke its
-/// postcondition, not the program.
+/// [`check`] after a pass, if the pass rewrote the module: it is otherwise as the last check saw it.
 ///
 /// The fusion registry calls this after each law it runs, at the points the five direct fusion
 /// calls had before the registry.
+fn check_after(m: &Module, rewrote: bool) {
+    if rewrote {
+        check(m);
+    }
+}
+
+/// Checks that a pass left the module well typed. A failure is a compiler bug: the pass broke its
+/// postcondition, not the program.
 pub(crate) fn check(m: &Module) {
     #[cfg(debug_assertions)]
     if let Err(errors) = crate::ir::verify(m) {
