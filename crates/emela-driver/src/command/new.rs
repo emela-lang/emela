@@ -100,8 +100,14 @@ fn pome_toml(source: Option<&str>, last: &str) -> String {
 fn check_name(last: &str) -> Result<(), Diagnostic> {
     let snake = last.replace('-', "_");
     let root = emela_resolve::to_type_name(&snake).map_err(|error| {
-        Diagnostic::error(format!("`{last}` cannot be a Pome name: {error}"))
-            .with_help("use lowercase letters, digits, `_` and `-`, starting with a letter")
+        Diagnostic::error(format!("`{last}` cannot be a Pome name: {error}")).with_help(match error {
+            emela_resolve::NameError::NotSnakeCase => {
+                "use lowercase letters and digits with single `_` or `-` separators, starting with a letter"
+            }
+            emela_resolve::NameError::NotTypeName { .. } => {
+                "the converted name must start with an uppercase letter and contain a lowercase letter, as in `river` becoming `River`"
+            }
+        })
     })?;
     let mut core = emela_core::core_sources()
         .iter()
@@ -199,6 +205,18 @@ mod tests {
         );
         let path = created("github:alice/hello", false);
         assert!(!contents(&path, "Pome.toml").unwrap().contains('#'));
+    }
+
+    #[test]
+    fn name_help_explains_what_the_converted_name_needs() {
+        for input in ["r", "x_y", "1abc"] {
+            let error = check_name(input).unwrap_err();
+            let help = &error.notes[0];
+            assert!(help.contains("uppercase letter"), "{help}");
+            assert!(help.contains("lowercase letter"), "{help}");
+            assert!(help.contains("`river`"), "{help}");
+        }
+        assert!(check_name("river").is_ok());
     }
 
     #[test]
