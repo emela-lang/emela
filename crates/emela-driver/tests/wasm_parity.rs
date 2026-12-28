@@ -1322,6 +1322,11 @@ fn main() {
         "array_set_negative",
         include_str!("../../emela-codegen-c/tests/programs/array_set_negative.emel"),
     ),
+    // A defect of `show` under `Cause.to_string` is the defect of that call.
+    (
+        "cause_show_defect",
+        include_str!("../../emela-codegen-c/tests/programs/cause_show_defect.emel"),
+    ),
     // `[lib.api-rules]`: `each`, and the order in which the standard library calls `f`.
     (
         "each",

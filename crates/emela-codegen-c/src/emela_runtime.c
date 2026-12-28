@@ -2030,12 +2030,17 @@ static em_ref em_show_failure(em_ref e) {
   return em_buf_finish(&b);
 }
 
+/* NULL when the `show` of the error raised a defect, which stays pending for the caller. */
 em_ref em_cause_to_string(em_ref c) {
   em_buf b = {NULL, 0, 0};
   em_ref v = c->slots[1].p;
   if (c->slots[0].i == EM_CAUSE_FAIL) {
     em_dup(v);
     em_ref shown = em_show_failure(v);
+    if (em_defect != NULL) {
+      em_drop(shown);
+      return NULL;
+    }
     em_buf_puts(&b, "error: ");
     if (shown != NULL) em_buf_put(&b, EM_STR_BYTES(shown), EM_STR_LEN(shown));
     em_drop(shown);

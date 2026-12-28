@@ -250,8 +250,9 @@ pub fn builtin_may_defect(op: Builtin) -> bool {
 
 /// Whether the concurrency operation may raise a defect in the current fiber.
 pub fn fiber_may_defect(op: FiberOp) -> bool {
-    // What `Capture` runs ends there, and so does what runs in other code.
-    matches!(op, FiberOp::CauseRaise { .. })
+    // What `Capture` runs ends there, and so does what runs in other code. `CauseToString` calls the
+    // `show` of the error.
+    matches!(op, FiberOp::CauseRaise { .. } | FiberOp::CauseToString)
 }
 
 /// Whether an integer division or remainder needs a test for a zero divisor.

@@ -785,9 +785,9 @@ fn builtin_summary(op: Builtin) -> EffectSummary {
 
 /// Whether a concurrency operation may raise a defect in the current fiber.
 ///
-/// A raised cause, or what a function value that it calls raises.
+/// A raised cause, or what a function value or the `show` of an error that it calls raises.
 fn fiber_may_defect(op: FiberOp) -> bool {
-    !matches!(op, FiberOp::CauseKind { .. } | FiberOp::CauseToString)
+    !matches!(op, FiberOp::CauseKind { .. })
 }
 
 /// Whether a concurrency operation waits for work that may never finish.
