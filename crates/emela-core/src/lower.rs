@@ -56,6 +56,7 @@ mod traits;
 mod types;
 mod with;
 
+pub use fiber::may_need_scheduler;
 use fiber::{OnFailure, RuntimeCall, StartCall, TaskItem};
 use local_fn::Lifted;
 use suspend::Specialization;

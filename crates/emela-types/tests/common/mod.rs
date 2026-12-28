@@ -10,7 +10,7 @@ use std::path::Path;
 use emela_resolve::hir::{DefId, DefKind, DefModule, Program};
 use emela_resolve::{
     Diagnostic, MemoryFs, ModuleId, ModuleName, NoBuiltins, build_import_graph, collect_modules,
-    imports, resolve,
+    implicit_import, imports, resolve,
 };
 use emela_types::{
     Diagnostic as TypeDiagnostic, DiagnosticKind, IoSource, Signatures, TyCons, TyTable,
@@ -18,20 +18,18 @@ use emela_types::{
 };
 use la_arena::ArenaMap;
 
-/// Resolves `main.emel` together with the bundled Prelude and core sources. Syntax errors are not
+/// Resolves `main.emel` together with the bundled sources that it needs. Syntax errors are not
 /// allowed. Returns the module of `main.emel`.
 pub fn resolve_main(src: &str) -> (Program, ModuleId, Vec<Diagnostic>) {
-    resolve_main_with(src, &[])
+    let (program, main, diagnostics, syntax) = resolve_sources(src, false);
+    assert!(syntax.is_empty(), "main.emel: {syntax:?}");
+    (program, main, diagnostics)
 }
 
-/// [`resolve_main`] with `extra` (module name and source) added as bundled core modules. Used to
-/// check core sources not bundled yet (`State`).
-pub fn resolve_main_with(
-    src: &str,
-    extra: &[(&str, &str)],
-) -> (Program, ModuleId, Vec<Diagnostic>) {
-    let (program, main, diagnostics, syntax) = resolve_sources(src, extra);
-    assert!(syntax.is_empty(), "main.emel: {syntax:?}");
+/// Resolves all the bundled sources, whatever imports them. Returns the module of an empty
+/// `main.emel` too.
+pub fn resolve_bundled() -> (Program, ModuleId, Vec<Diagnostic>) {
+    let (program, main, diagnostics, _) = resolve_sources("", true);
     (program, main, diagnostics)
 }
 
@@ -55,9 +53,13 @@ fn parse_core(text: &str) -> (emela_syntax::Parse, Vec<emela_resolve::Import>) {
 
 /// Resolves `main.emel` and the bundled sources. The bundled sources must have no syntax error;
 /// the syntax errors of `main.emel` are returned.
+///
+/// Resolving and checking all of std takes far longer than `main.emel` does. So, unless `all`, a
+/// bundled module with a namespace is read only when an import reaches it ([`implicit_import`]
+/// counts as one).
 fn resolve_sources(
     src: &str,
-    extra: &[(&str, &str)],
+    all: bool,
 ) -> (
     Program,
     ModuleId,
@@ -78,17 +80,26 @@ fn resolve_sources(
             .filter_map(|line| line.strip_prefix("# experimental: "))
             .map(str::trim),
     );
-    for (name, text) in emela_core::core_sources().iter().chain(extra) {
+    for (name, text) in emela_core::core_sources() {
         let (id, shadowed) =
             modules.add_core(ModuleName::parse(name), Path::new("<core>").join(name));
         assert_eq!(shadowed, None);
         texts.insert(id, text);
     }
 
+    let mut work: Vec<ModuleId> = texts
+        .iter()
+        .map(|(id, _)| id)
+        .filter(|&id| all || id == main || modules[id].name.segments().len() == 1)
+        .collect();
     let mut trees = ArenaMap::default();
     let mut import_lists = ArenaMap::default();
     let mut syntax = Vec::new();
-    for (id, text) in texts.iter() {
+    while let Some(id) = work.pop() {
+        if trees.contains_idx(id) {
+            continue;
+        }
+        let text = texts[id];
         let (parse, import_list) = if modules.is_core(id) {
             let (parse, import_list) = parse_core(text);
             assert!(
@@ -104,6 +115,8 @@ fn resolve_sources(
             let import_list = imports(&parse.tree());
             (parse, import_list)
         };
+        work.extend(import_list.iter().filter_map(|i| modules.lookup(&i.path)));
+        work.extend(implicit_import(&parse.tree()).and_then(|name| modules.lookup(&name)));
         import_lists.insert(id, import_list);
         trees.insert(id, parse.tree());
     }
@@ -142,6 +155,18 @@ pub fn describe(src: &str, cons: &TyCons, d: &TypeDiagnostic) -> String {
                 ty.display(cons)
             )
         }
+        DiagnosticKind::AmbiguousMethod {
+            ty,
+            name,
+            field,
+            qualified,
+            receiver,
+        } => format!(
+            "`{text}` ambiguous method `{name}` on type `{}`: {}{} (receiver: {receiver:?})",
+            ty.display(cons),
+            if *field { "a field, " } else { "" },
+            qualified.join(", ")
+        ),
         DiagnosticKind::OpaqueField { ty, field } => format!(
             "`{text}` cannot access field `{field}` of opaque type `{}`",
             ty.display(cons)
@@ -352,7 +377,7 @@ pub fn render_bodies(src: &str) -> String {
 /// its code, its line and byte column, and the source it points at; then the bodies of the tree
 /// the parser recovered.
 pub fn render_bodies_recovering(src: &str) -> String {
-    let (program, module, resolve_diagnostics, syntax) = resolve_sources(src, &[]);
+    let (program, module, resolve_diagnostics, syntax) = resolve_sources(src, false);
     let mut out = String::new();
     for d in syntax {
         let before = &src[..usize::from(d.range.start())];
