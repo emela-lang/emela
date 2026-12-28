@@ -8,9 +8,11 @@ mod navigation;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
-use emela_driver::{Analysis, Diagnostic, FileId, FileSystem, Frontend, Input, NavTarget};
+use emela_driver::{
+    Analysis, Diagnostic, FileId, FileSystem, Frontend, InlayHint, Input, NavTarget,
+};
 use lsp_server::{
     Connection, ErrorCode, Message, Notification, ProtocolError, Request, RequestId, Response,
 };
@@ -256,6 +258,14 @@ struct Document {
     version: i32,
 }
 
+/// Scrolling changes the requested range, but the hints depend on the checked project.
+/// Keep only the last file's hints and let the check cache evict the analysis.
+struct FileHints {
+    analysis: Weak<Analysis>,
+    file: FileId,
+    hints: Vec<InlayHint>,
+}
+
 struct Folder {
     /// The path as it came from the editor.
     original: PathBuf,
@@ -270,6 +280,7 @@ struct Server<Fs, M, F: Frontend> {
     make_frontend: M,
     /// Shared by diagnostics and requests, so the requests that follow an edit reuse its check.
     checks: CheckCache<F::Program>,
+    last_hints: Option<FileHints>,
     /// Folders with a `Pome.toml` are analyzed even if no file is open.
     workspace: Vec<Folder>,
     documents: HashMap<Uri, Document>,
@@ -294,6 +305,7 @@ where
             fs,
             make_frontend,
             checks: CheckCache::default(),
+            last_hints: None,
             workspace: Vec::new(),
             documents: HashMap::new(),
             published: HashMap::new(),
@@ -510,11 +522,28 @@ where
             .unwrap_or(index.len())
             .max(start);
         let range = line_index::TextRange::new(start, end);
-        let hints = F::inlay_hints(&program, &analysis, file, range)
-            .iter()
-            .map(|hint| convert::inlay_hint(index, hint))
-            .collect();
-        Some(hints)
+        let key = Rc::downgrade(&analysis);
+        let saved = match &mut self.last_hints {
+            Some(saved) if saved.file == file && saved.analysis.ptr_eq(&key) => saved,
+            slot => slot.insert(FileHints {
+                analysis: key,
+                file,
+                hints: F::inlay_hints(
+                    &program,
+                    &analysis,
+                    file,
+                    line_index::TextRange::up_to(index.len()),
+                ),
+            }),
+        };
+        Some(
+            saved
+                .hints
+                .iter()
+                .filter(|hint| range.contains_inclusive(hint.offset))
+                .map(|hint| convert::inlay_hint(index, hint))
+                .collect(),
+        )
     }
 
     /// Marks capability values (spec 8.2) for the whole file. `null` for files that cannot be

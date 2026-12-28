@@ -974,6 +974,24 @@ pub(crate) fn label_text(program: &TypedProgram, def: DefId) -> Option<String> {
     Some(format!("effect {} of {base}{default}", hir.defs[def].name))
 }
 
+/// The last top-level declaration starting at or before `offset`. The resolver records
+/// module items in source order, with a name span (the whole item for an impl).
+/// The caller checks the exact name or body, since the offset can be between items.
+pub(super) fn preceding_item(
+    program: &TypedProgram,
+    module: emela_resolve::ModuleId,
+    offset: TextSize,
+) -> Option<DefId> {
+    let hir = &program.hir;
+    let items = &hir.modules.get(module)?.items;
+    let end = items.partition_point(|&def| {
+        hir.defs[def]
+            .span
+            .is_some_and(|span| span.range.start() <= offset)
+    });
+    items[..end].last().copied()
+}
+
 /// The top-level definition (fn or const) whose body contains `offset`.
 pub(crate) fn enclosing_def(
     program: &TypedProgram,
@@ -981,17 +999,14 @@ pub(crate) fn enclosing_def(
     offset: TextSize,
 ) -> Option<DefId> {
     let hir = &program.hir;
-    hir.defs.iter().map(|(def, _)| def).find(|&def| {
-        let body = match hir.item(def) {
-            Some(Item::Fn(item)) => item.body,
-            Some(Item::Const(item)) => Some(item.value),
-            _ => None,
-        };
-        body.is_some_and(|body| {
-            let span = hir.exprs[body].span;
-            span.module == module && span.range.contains(offset)
-        })
-    })
+    let def = preceding_item(program, module, offset)?;
+    let body = match hir.item(def)? {
+        Item::Fn(item) => item.body?,
+        Item::Const(item) => item.value,
+        _ => return None,
+    };
+    let span = hir.exprs[body].span;
+    (span.module == module && span.range.contains(offset)).then_some(def)
 }
 
 /// The marker placed before the type of a suspend fn (effect operations and

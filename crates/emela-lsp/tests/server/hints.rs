@@ -3,7 +3,42 @@
 use emela_driver::{ParseOnly, Typecheck};
 use lsp_types as lsp;
 
-use super::{Client, MAIN, Token, codes, range};
+use super::{Client, Disk, MAIN, Token, codes, range};
+
+#[test]
+fn scrolling_and_switching_files_show_only_current_inlay_hints() {
+    let util = "/app/src/util.emel";
+    let disk = Disk::new(&[
+        ("/app/Pome.toml", ""),
+        (MAIN, "import Util\n\nfn main() {\n  v = Util.u()\n  v\n}\n"),
+        (util, "pub fn u() -> Int { 1 }\n"),
+    ]);
+    let mut client = Client::initialize_on(
+        disk.clone(),
+        Some("/app"),
+        serde_json::json!({}),
+        Typecheck::default,
+    );
+    let binding = range((3, 3), (3, 3));
+    assert_eq!(
+        client.inlay_hints_in(MAIN, binding),
+        Some(vec![(3, 3, ": Int".into(), false)])
+    );
+    assert_eq!(
+        client.inlay_hints_in(MAIN, range((0, 0), (2, 9))),
+        Some(vec![(2, 9, "-> Int".into(), true)])
+    );
+    assert_eq!(client.inlay_hints(util), Some(vec![]));
+    assert_eq!(client.inlay_hints(MAIN).unwrap().len(), 2);
+
+    // The source of main did not change. Its inferred types depend on the file on disk.
+    disk.write(util, "pub fn u() -> String { \"\" }\n");
+    assert_eq!(
+        client.inlay_hints_in(MAIN, binding),
+        Some(vec![(3, 3, ": String".into(), false)])
+    );
+    client.shutdown();
+}
 
 /// Shows the unwritten types, E and R inline (spec 9.3).
 #[test]
