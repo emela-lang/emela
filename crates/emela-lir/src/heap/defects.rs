@@ -527,7 +527,24 @@ impl<'a> Explicit<'a> {
                         None => self.runtime(stmts, RuntimeOp::ReleaseRaised, vec![name]),
                     }
                     if r.hold {
+                        // `ReleaseFailed` / `ReleaseRaised` leaves the resulting defect pending;
+                        // stash it so `Unhold` (which calls `Rootstock.Scheduler.released`) does
+                        // not immediately unwind on it (#1336).
+                        let defect = self.out.vars.alloc(VarData {
+                            hint: "defect".into(),
+                            repr: Repr::Ref,
+                            ty: TypeId::ANY,
+                        });
+                        let take = self.let_(
+                            Some(defect),
+                            Value::Runtime {
+                                op: RuntimeOp::DefectTake,
+                                args: Vec::new(),
+                            },
+                        );
+                        stmts.push(take);
                         self.runtime(stmts, RuntimeOp::Unhold, Vec::new());
+                        self.runtime(stmts, RuntimeOp::DefectResume, vec![defect.into()]);
                     }
                 }
             }
