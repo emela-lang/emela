@@ -1,10 +1,11 @@
 name: CI / macOS
 
-# The test suite of the compiler on macOS. Called from ci.yml.
+# The test suite of the compiler on macOS. Called from ci.yml in the merge queue, and from
+# cache-macos.yml.
 #
 # Apart from ci-rust.yml because this job builds its own tests: it uses nothing of ci-build.yml, so
 # it starts without waiting for that build. A push to main builds the tests without running them,
-# to refill the cache (ci.yml). Only main saves it.
+# to refill the cache (cache-macos.yml). Only main saves it.
 
 on:
   workflow_call:
@@ -12,7 +13,7 @@ on:
 jobs:
   # The tests whose result can depend on the OS, on macOS, on Node. The organization has few macOS
   # runners, and the merge queue builds several groups at once, so one runner builds the tests and
-  # runs them. A pull request skips it; a push to main only builds, to refill the cache.
+  # runs them. A push to main only builds, to refill the cache.
   #
   # The Linux jobs run every test, so this job leaves out what gives the same result on any OS, which
   # was about three fifths of its CPU time:
@@ -30,7 +31,6 @@ jobs:
   # What stays is what reaches the C compiler, the C runtime, the file system, processes and the
   # network: the native target, `emela run` and `emela test`, the CLI, Pome and the LSP.
   macos:
-    if: github.event_name != 'pull_request'
     runs-on: macos-latest
     timeout-minutes: 30
     # Line tables are enough for the backtraces, and build faster. Set on the
