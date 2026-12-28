@@ -398,12 +398,14 @@ pub(crate) struct BodyInfer<'a> {
 }
 
 /// A set variable `dst` that receives the solution of `src` minus `minus`, of the elements that
-/// `keep` keeps.
+/// `keep` keeps. For the requirements of an item of a `with`, `own` has the effects of the item:
+/// `minus`, what the other items provide, does not remove those (`[effect.with]`).
 #[derive(Clone)]
 struct RowDiff {
     dst: RowVar,
     src: RowVar,
     minus: Vec<RowElem>,
+    own: Vec<Tag>,
     keep: Keep,
 }
 

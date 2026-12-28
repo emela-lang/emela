@@ -1,0 +1,109 @@
+---
+source: crates/emela-types/tests/effects/handlers.rs
+expression: "render_handlers(r#\"\neffect Box[T] {\n  fn get() -> T\n}\n\neffect Reader {\n  fn read() -> Int\n}\n\neffect Store[T] {\n  fn put(value: T) -> ()\n}\n\nhandler Holds[T](v: T): Box[T] {\n  init(v: T) { Self(v:) }\n  fn get() { self.v }\n}\n\nhandler Adds(n: Int): Box[Int] {\n  init(n: Int) {\n    b <- Box[Int]\n    Self(n: n + b.get())\n  }\n  fn get() { self.n }\n}\n\nhandler Again[T](v: T): Box[T] {\n  init(v: T) {\n    b <- Box[T]\n    _ = b.get()\n    Self(v:)\n  }\n  fn get() { self.v }\n}\n\nhandler Maybe[A](v: Option[A]): Box[Int] {\n  init(v: Option[A]) {\n    b <- Box[A]\n    _ = b.get()\n    Self(v:)\n  }\n  fn get() { 0 }\n}\n\nhandler Both(n: Int): Box[Int] + Reader {\n  init(n: Int) {\n    b <- Box[Int]\n    Self(n: n + b.get())\n  }\n  fn get() { self.n }\n  fn read() { self.n }\n}\n\nhandler Reads(n: Int): Reader {\n  init(n: Int) {\n    b <- Box[Int]\n    Self(n: n + b.get())\n  }\n  fn read() { self.n }\n}\n\nhandler Recursive(n: Int): Box[Int] {\n  init(n: Int) {\n    b <- Box[Int]\n    Self(n: n + b.get())\n  }\n  fn get() { self.n + again(0) }\n}\n\nhandler Counted(n: Int): Store[Int] {\n  init(n: Int) {\n    s <- Store[Int]\n    s.put(n)\n    Self(n:)\n  }\n  fn put(value) { () }\n}\n\nhandler Forget[T]: Store[T] {\n  fn put(value) { () }\n}\n\nfn written() -> Int {\n  with h = Adds(n: 1), Holds[Int](v: 41) { h.get() }\n}\n\nfn inferred() -> Int {\n  with h = Adds(n: 1), Holds(v: 41) { h.get() }\n}\n\nfn both_inferred() -> Int {\n  with h = Again(v: 1), Holds(v: 41) { h.get() }\n}\n\nfn inferred_from_the_other() -> Int {\n  with h = Maybe(v: None), Holds(v: 41) { h.get() }\n}\n\nfn several_effects() -> Int {\n  with h = Both(n: 1), Holds(v: 41) { h.read() }\n}\n\nfn again(n: Int) -> Int {\n  if n == 0 {\n    0\n  } else {\n    with h = Recursive(n: 1), Holds(v: 41) { h.get() }\n  }\n}\n\nfn other_effect() -> Int {\n  with h = Reads(n: 1), Holds(v: 41) { h.read() }\n}\n\nfn not_a_candidate() -> () {\n  with c = Counted(n: 1), Forget {\n    c.put(2)\n    s <- Store[String]\n    s.put(\"a\")\n  }\n}\n\nfn main() {\n  dbg(inferred())\n  ()\n}\n\"#)"
+---
+written: fn() -> Int uses { Box[Int] }
+inferred: fn() -> Int uses { Box[Int] }
+both_inferred: fn() -> Int uses { Box[Int] }
+inferred_from_the_other: fn() -> Int uses { Box[Int] }
+several_effects: fn() -> Int uses { Box[Int] }
+again: fn(Int) -> Int uses { Box[Int] }
+other_effect: fn() -> Int
+not_a_candidate: fn() -> () uses { Store[Int] }
+main: fn() -> () uses { Io, Box[Int] }
+handler Holds: use {}
+handler Adds: use Box[Int]
+handler Again: use Box['0]
+handler Maybe: use Box['0]
+handler Both: use Box[Int]
+handler Reads: use Box[Int]
+handler Recursive: use Box[Int]
+handler Counted: use Store[Int]
+handler Forget: use {}
+with h = Adds(n: 1), Holds[Int](v: 41): init [Adds, Holds]
+with h = Adds(n: 1), Holds(v: 41): init [Adds, Holds]
+with h = Again(v: 1), Holds(v: 41): init [Again, Holds]
+with h = Maybe(v: None), Holds(v: 41): init [Maybe, Holds]
+with h = Both(n: 1), Holds(v: 41): init [Both, Both, Holds]
+with h = Recursive(n: 1), Holds(v: 41): init [Recursive, Holds]
+with h = Reads(n: 1), Holds(v: 41): init [Holds, Reads]
+with c = Counted(n: 1), Forget: init [Counted, Forget]
+`inferred()` unhandled effects Box[Int] (Main)
+--- R
+{     b <- Box[Int]     Self(n: n + b.get())   }: Box[Int]
+Self(n: n + b.get()): Box[Int]
+n + b.get(): Box[Int]
+b.get(): Box[Int]
+b.get: Box[Int]
+b: Box[Int]
+{     b <- Box[T]     _ = b.get()     Self(v:)   }: Box['0]
+b.get(): Box['0]
+b.get: Box['0]
+b: Box['0]
+{     b <- Box[A]     _ = b.get()     Self(v:)   }: Box['0]
+b.get(): Box['0]
+b.get: Box['0]
+b: Box['0]
+{     b <- Box[Int]     Self(n: n + b.get())   }: Box[Int]
+Self(n: n + b.get()): Box[Int]
+n + b.get(): Box[Int]
+b.get(): Box[Int]
+b.get: Box[Int]
+b: Box[Int]
+{     b <- Box[Int]     Self(n: n + b.get())   }: Box[Int]
+Self(n: n + b.get()): Box[Int]
+n + b.get(): Box[Int]
+b.get(): Box[Int]
+b.get: Box[Int]
+b: Box[Int]
+{     b <- Box[Int]     Self(n: n + b.get())   }: Box[Int]
+Self(n: n + b.get()): Box[Int]
+n + b.get(): Box[Int]
+b.get(): Box[Int]
+b.get: Box[Int]
+b: Box[Int]
+{ self.n + again(0) }: Box[Int]
+self.n + again(0): Box[Int]
+again(0): Box[Int]
+{     s <- Store[Int]     s.put(n)     Self(n:)   }: Store[Int]
+s.put(n): Store[Int]
+s.put: Store[Int]
+s: Store[Int]
+{   with h = Adds(n: 1), Holds[Int](v: 41) { h.get() } }: Box[Int]
+with h = Adds(n: 1), Holds[Int](v: 41) { h.get() }: Box[Int]
+{ h.get() }: h
+h.get(): h
+{   with h = Adds(n: 1), Holds(v: 41) { h.get() } }: Box[Int]
+with h = Adds(n: 1), Holds(v: 41) { h.get() }: Box[Int]
+{ h.get() }: h
+h.get(): h
+{   with h = Again(v: 1), Holds(v: 41) { h.get() } }: Box[Int]
+with h = Again(v: 1), Holds(v: 41) { h.get() }: Box[Int]
+{ h.get() }: h
+h.get(): h
+{   with h = Maybe(v: None), Holds(v: 41) { h.get() } }: Box[Int]
+with h = Maybe(v: None), Holds(v: 41) { h.get() }: Box[Int]
+{ h.get() }: h
+h.get(): h
+{   with h = Both(n: 1), Holds(v: 41) { h.read() } }: Box[Int]
+with h = Both(n: 1), Holds(v: 41) { h.read() }: Box[Int]
+{ h.read() }: h
+h.read(): h
+{   if n == 0 {     0   } else {     with h = Recursive(n: 1), Holds(v: 41) { h.get() }   } }: Box[Int]
+if n == 0 {     0   } else {     with h = Recursive(n: 1), Holds(v: 41) { h.get() }   }: Box[Int]
+{     with h = Recursive(n: 1), Holds(v: 41) { h.get() }   }: Box[Int]
+with h = Recursive(n: 1), Holds(v: 41) { h.get() }: Box[Int]
+{ h.get() }: h
+h.get(): h
+{ h.read() }: h
+h.read(): h
+{   with c = Counted(n: 1), Forget {     c.put(2)     s <- Store[String]     s.put("a")   } }: Store[Int]
+with c = Counted(n: 1), Forget {     c.put(2)     s <- Store[String]     s.put("a")   }: Store[Int]
+{     c.put(2)     s <- Store[String]     s.put("a")   }: { Store[String], c }
+c.put(2): c
+s.put("a"): Store[String]
+s.put: Store[String]
+s: Store[String]
+{   dbg(inferred())   () }: { Io, Box[Int] }
+dbg(inferred()): { Io, Box[Int] }
+inferred(): Box[Int]
