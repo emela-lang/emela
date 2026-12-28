@@ -481,6 +481,50 @@ impl InferCtx {
         }
     }
 
+    /// [`Self::resolve`] of a type that is not needed as it was: only the parts that have
+    /// something to follow are rebuilt.
+    pub(crate) fn resolve_in_place(&mut self, ty: &mut Ty) {
+        match ty {
+            // What the variable is bound to stays in the table for its other uses.
+            Ty::Var(_) => *ty = self.resolve(ty),
+            Ty::Prim(_) | Ty::Never | Ty::Bound(_) | Ty::Error => {}
+            Ty::Fn(f) => {
+                for p in &mut f.params {
+                    self.resolve_in_place(p);
+                }
+                self.resolve_in_place(&mut f.ret);
+                self.resolve_row_in_place(&mut f.fails);
+                self.resolve_row_in_place(&mut f.uses);
+            }
+            Ty::List(elem) => self.resolve_in_place(elem),
+            Ty::Tuple(tys) | Ty::Named(_, tys) => {
+                for ty in tys {
+                    self.resolve_in_place(ty);
+                }
+            }
+            Ty::Set(_, row) => self.resolve_row_in_place(row),
+            Ty::Cap(tags, caps) => {
+                for arg in tags.iter_mut().flat_map(|t| &mut t.args) {
+                    self.resolve_in_place(arg);
+                }
+                self.resolve_row_in_place(caps);
+            }
+        }
+    }
+
+    /// [`Self::resolve_row`] of a set that is not needed as it was.
+    pub(crate) fn resolve_row_in_place(&mut self, row: &mut Row) {
+        // An element without a type inside, other than a set variable, is its own resolution.
+        let resolved = row.elems().iter().all(|e| match e {
+            RowElem::Tag(tag) | RowElem::Cap(CapElem { tag, .. }) => tag.args.is_empty(),
+            RowElem::Bound(_) => true,
+            RowElem::Of(_) | RowElem::Var(_) => false,
+        });
+        if !resolved {
+            *row = self.resolve_row(row);
+        }
+    }
+
     /// Normalizes the types inside a set like [`Self::resolve`].
     pub fn resolve_row(&mut self, row: &Row) -> Row {
         row.flat_map(|e| match e {
