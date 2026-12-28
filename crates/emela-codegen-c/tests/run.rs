@@ -2,7 +2,12 @@
 //! of the JS target in `NAME.expected` (the exit code, stdout and stderr, written by running the
 //! program with `emela run`), and the C build must give the same. So must it for the programs of the
 //! generator tests of `emela-driver`, whose snapshots hold that output. Every run checks for leaked
-//! allocations, and runs again with ASan and UBSan when cc supports them.
+//! allocations.
+//!
+//! The programs of `tests/programs` are built with ASan and UBSan when cc supports them. Their
+//! build without the sanitizers is `emela-driver`'s: `codegen_programs_run_the_same_on_js_and_c` of
+//! its `parity` tests builds each of them as `emela build` does, with the leak check. The other
+//! programs here are built both ways.
 //!
 //! The harness is libtest-mimic (`harness = false`), so each program is a test of its own: the
 //! test runner spreads them over the CPUs and over the CI shards, which one test that loops over
@@ -15,7 +20,7 @@ mod grapheme_break_test;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use common::{PRELUDE, cc, out_dir, run, run_c, to_c};
+use common::{PRELUDE, Run, cc, out_dir, run, run_c, run_sanitized, to_c};
 use emela_codegen_c::CErrorKind;
 use libtest_mimic::{Arguments, Trial};
 
@@ -40,7 +45,7 @@ fn main() -> ExitCode {
             move || {
                 let expected = std::fs::read_to_string(path.with_extension("expected"))
                     .unwrap_or_else(|_| panic!("{name}.expected is missing"));
-                program_behaves_as_on_js(&name, &path, &expected);
+                program_behaves_as_on_js(&name, &path, &expected, run_sanitized);
                 Ok(())
             },
         ));
@@ -56,7 +61,7 @@ fn main() -> ExitCode {
                 let snapshot = std::fs::read_to_string(&snapshot)
                     .unwrap_or_else(|e| panic!("{}: {e}", snapshot.display()));
                 let expected = snapshot.splitn(3, "---\n").nth(2).expect("a header");
-                program_behaves_as_on_js(&format!("generators_{name}"), &path, expected);
+                program_behaves_as_on_js(&format!("generators_{name}"), &path, expected, run);
                 Ok(())
             },
         ));
@@ -98,9 +103,13 @@ fn emel_files(dir: &str) -> Vec<(String, PathBuf)> {
     programs
 }
 
-/// The program `name` at `path`, built plainly and with the sanitizers in its own directory,
-/// gives the result `expected`.
-fn program_behaves_as_on_js(name: &str, path: &Path, expected: &str) {
+/// The program `name` at `path`, built and run by `run`, gives the result `expected`.
+fn program_behaves_as_on_js(
+    name: &str,
+    path: &Path,
+    expected: &str,
+    run: fn(&str, &str) -> Option<Run>,
+) {
     if cc().is_none() {
         return;
     }
