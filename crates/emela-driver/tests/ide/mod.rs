@@ -3,3 +3,4 @@
 mod actions;
 mod ide_docs;
 mod navigation;
+mod rename;
