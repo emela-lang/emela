@@ -1487,3 +1487,64 @@ fn bound_quantified() -> Int {
 }
 "#));
 }
+
+/// A nested `escape` inside a `with` that catches an error carrying a capability does not leak
+/// that capability: the difference set variable created by `without_tags` stays in the source
+/// variable's scope rather than the root scope. When the error is not caught, E4405 is still
+/// reported.
+#[test]
+fn nested_escape_does_not_leak_capability() {
+    insta::assert_snapshot!(run(r#"
+type Handle(id: Int) uses Sink
+
+error Boom(h: Handle)
+
+error Other
+
+effect Sink[A] {
+  fn make() -> Handle
+  fn put(value: A) -> Bool
+}
+
+handler Ignore[A]: Sink[A] {
+  fn make() { Handle(id: 0) }
+  fn put(value) { True }
+}
+
+fn nested_escape_inside_with() -> () {
+  with s = Ignore[fn() -> Never uses {}] {
+    h = s.make()
+    f = || fail Boom(h:)
+    (f() escape {
+      Other -> ()
+    }) escape {
+      Boom(_) -> ()
+    }
+  }
+}
+
+fn uncaught_escape_leaks() {
+  with s = Ignore[fn() -> Never uses {}] {
+    h = s.make()
+    f = || fail Boom(h:)
+    f() escape {
+      Other -> ()
+    }
+  }
+}
+
+fn leak_through_sink_put() {
+  with s = Ignore[fn() -> Never fails Other uses {}] {
+    h = s.make()
+    f = || fail Boom(h:)
+    _ = s.put(|| {
+      f() escape {
+        Other -> ()
+      }
+      fail Other
+    })
+    ()
+  }
+}
+"#));
+}
