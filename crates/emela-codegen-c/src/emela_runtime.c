@@ -3011,6 +3011,9 @@ static void em_loop_turn(bool block) {
     abort();
   }
   em_loop_now = em_now_ms();
+  /* Timers registered during this turn (from inbox delivery, fd callbacks or timer callbacks)
+   * wait for the next turn. */
+  uint64_t limit = em_reg_seq;
   em_loop_inbox();
   for (size_t i = 1; ready > 0 && i < n; i++) {
     if (pfds[i].revents == 0) continue;
@@ -3024,8 +3027,6 @@ static void em_loop_turn(bool block) {
   }
   free(pfds);
   free(seqs);
-  /* Timers registered by these callbacks wait for the next turn. */
-  uint64_t limit = em_reg_seq;
   while (em_timers.len > 0) {
     em_reg *g = em_timers.items[0];
     if (g->at > em_loop_now || g->seq >= limit) break;
