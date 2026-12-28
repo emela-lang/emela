@@ -514,6 +514,46 @@ fn std_is_read_where_an_import_reaches_it() {
     assert_eq!(std_modules_read(&analysis), ["Std.Always"]);
 }
 
+/// `check` reads the module under `Rootstock` that the core imports, and the scheduler too for a
+/// program that may wait ([`emela_core::may_need_scheduler`]).
+#[test]
+fn the_scheduler_is_read_for_a_program_that_may_wait() {
+    let read = |main: &str| -> Vec<String> {
+        let files = [("home/main.emel", main)];
+        let analysis = check_files(&files, "home/main.emel", &mut Resolve::default());
+        assert_eq!(render(&analysis.diagnostics, &analysis.sources, false), "");
+        analysis
+            .files
+            .iter()
+            .filter(|(id, _)| analysis.modules.is_rootstock(*id))
+            .map(|(id, _)| analysis.module(id).name.to_string())
+            .collect()
+    };
+    for main in [
+        "fn main() { dbg(List.length([1])) }\n",
+        "import Std.Console\nimport Std.Json\nimport Std.State\n",
+    ] {
+        assert_eq!(read(main), ["Rootstock.Repr"], "{main}");
+    }
+    let all = [
+        "Rootstock.Repr",
+        "Rootstock.Kernel",
+        "Rootstock.Line",
+        "Rootstock.Scheduler",
+        "Rootstock.Runtime",
+    ];
+    for main in [
+        "effect Door {\n  suspend fn wait() -> ()\n}\n",
+        "fn later(f: fn() -> () uses { Async }) { () }\n",
+        "import Std.Exit\n",
+        "import Std.Queue\n",
+        // `for` is lowered to `Std.Generator`, whose operations may wait.
+        "fn main() {\n  for x <- |out| { out.yield(1) } { dbg(x) }\n}\n",
+    ] {
+        assert_eq!(read(main), all, "{main}");
+    }
+}
+
 /// The module of an import with a syntax error is read too: a name that the import lists is not
 /// also reported as missing from the module.
 #[test]
