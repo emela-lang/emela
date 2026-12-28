@@ -335,6 +335,16 @@ fn std_that_does_not_wait_lowers_without_the_scheduler() {
     }
 }
 
+/// `for` is lowered to definitions of `Std.Generator`, which a program need not import.
+#[test]
+fn for_needs_no_import() {
+    let lower = |first: &str| {
+        let main = "fn main() {\n  for x <- |out| { out.yield(1) } { dbg(x) }\n}\n";
+        dump(&lower_files(&[("main.emel", &format!("{first}\n{main}"))]))
+    };
+    assert_eq!(lower("# No import"), lower("import Std.Generator"));
+}
+
 #[test]
 fn match_and_binding_patterns() {
     let m = lower_files(&[(

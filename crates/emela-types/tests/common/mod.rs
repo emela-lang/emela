@@ -10,7 +10,7 @@ use std::path::Path;
 use emela_resolve::hir::{DefId, DefKind, DefModule, Program};
 use emela_resolve::{
     Diagnostic, MemoryFs, ModuleId, ModuleName, NoBuiltins, build_import_graph, collect_modules,
-    imports, resolve,
+    implicit_import, imports, resolve,
 };
 use emela_types::{
     Diagnostic as TypeDiagnostic, DiagnosticKind, IoSource, Signatures, TyCons, TyTable,
@@ -55,7 +55,8 @@ fn parse_core(text: &str) -> (emela_syntax::Parse, Vec<emela_resolve::Import>) {
 /// the syntax errors of `main.emel` are returned.
 ///
 /// Resolving and checking all of std takes far longer than `main.emel` does. So, unless `all`, a
-/// bundled module with a namespace is read only when an import reaches it.
+/// bundled module with a namespace is read only when an import reaches it ([`implicit_import`]
+/// counts as one).
 fn resolve_sources(
     src: &str,
     all: bool,
@@ -115,6 +116,7 @@ fn resolve_sources(
             (parse, import_list)
         };
         work.extend(import_list.iter().filter_map(|i| modules.lookup(&i.path)));
+        work.extend(implicit_import(&parse.tree()).and_then(|name| modules.lookup(&name)));
         import_lists.insert(id, import_list);
         trees.insert(id, parse.tree());
     }
