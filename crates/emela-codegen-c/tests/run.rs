@@ -38,6 +38,10 @@ fn main() -> ExitCode {
             unicode_tables_header_is_self_contained();
             Ok(())
         }),
+        Trial::test("sanitizers_report_undefined_behaviour", || {
+            sanitizers_report_undefined_behaviour();
+            Ok(())
+        }),
     ];
     for (name, path) in emel_files("tests/programs") {
         trials.push(Trial::test(
@@ -224,6 +228,30 @@ fn unicode_tables_header_is_self_contained() {
         output.status.success(),
         "cc rejects {header} on its own:\n{}",
         String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A build with the sanitizers fails at undefined behaviour, and its stderr says what was wrong.
+fn sanitizers_report_undefined_behaviour() {
+    let Some(sanitizers) = common::sanitizers() else {
+        return;
+    };
+    let mut out = to_c("fn main() { () }\n").unwrap();
+    let main = "int main(int argc, char **argv) {\n";
+    assert_eq!(out.main.matches(main).count(), 1, "{}", out.main);
+    out.main = out.main.replace(
+        main,
+        &format!("{main}  volatile int n = 2147483647;\n  n = n + 1;\n"),
+    );
+    let got = common::build_and_run(
+        &out_dir("undefined-behaviour-san"),
+        &out,
+        &["-O0", sanitizers, "-fno-sanitize-recover=all"],
+    );
+    assert_ne!(got.code, 0, "{got:?}");
+    assert!(
+        got.stderr.contains("signed integer overflow"),
+        "the stderr does not name the error: {got:?}"
     );
 }
 
