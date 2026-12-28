@@ -2,6 +2,10 @@
 
 This is the record of changes to the specification. New entries are added at the top. Each entry names the sections it changed. A number without a repository (`#1034`) is a pull request of emela-lang/emela, where the specification was kept until 2026-12; later entries name the pull request of emela-lang/spec.
 
+## 2026-12-28 (Tail position in escape arms)
+
+- `[fn.loop]`, `[diag.list]`: The body of each arm of an `escape` expression in tail position becomes a tail position (`[fn.loop]`). Self tail calls in an `escape` arm are therefore guaranteed not to consume stack on every target (`[target.tail-call]`), and a `loop` expression MAY call its own name in an arm of an `escape` in tail position instead of being rejected with a compile error (E3111). The target expression of `escape` and the guards of its arms remain non-tail positions. Adopted in the proposal `escape-arm-tail-position` (emela-lang/spec#22).
+
 ## 2026-12-28 (emela lint, which applies the quick fixes of the language server)
 
 - `[cmd]`, `[cmd.lint]`, `[module.pub-signature]`, `[lsp.project]`, `[lsp.code-action]`, `[diag]`, `[diag.list]`: `emela lint` improves how code is written, using the result of type checking. It checks what `emela check` checks, and also reports lints: remarks on how a correct program is written. With `--fix` it applies, to the whole project, the quick fixes of the language server that are safe to apply without asking. The edits are defined in one place, `[lsp.code-action]`, so an editor and the command give the same result. The first lint is for the omitted annotations of a `pub fn`. Adopted in the proposal `lint-command` (emela-lang/spec#77).
