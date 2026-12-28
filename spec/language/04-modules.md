@@ -88,7 +88,14 @@ From other modules, a value can be created only through `Email.parse(...)`. Havi
 
 ## 4.5 Type annotations on public functions `[module.pub-signature]`
 
-The return type, fails, and uses annotations on a public function are optional (parameter types are required by 6.1). When they are omitted, the linter warns, and an LSP code action can insert the inferred result.
+The return type, fails, and uses annotations on a public function are optional (parameter types are required by 6.1). When they are omitted, the inferred result is used (`[type.inference]`), `emela lint` reports W3003 (`[cmd.lint]`), and a quick fix can insert the inferred result (`[lsp.code-action]`).
+
+W3003 is reported for a top-level `pub fn` with a body in the following cases. Hidden sets (`[lsp.code-action]`) do not count as part of the inferred R.
+
+- It omits its return type.
+- It omits its uses clause, and the inferred R is not empty.
+
+Writing the return type and omitting only fails is not reported: it declares that there are no errors (`[type.inference]`).
 
 ## 4.6 Name resolution `[module.resolution]`
 
