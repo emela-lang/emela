@@ -912,8 +912,11 @@ impl<'a> BodyInfer<'a> {
 
     /// Replaces undetermined type variables in the type with fresh ones, consistently.
     fn freshen(&mut self, ty: &Ty, fresh: &mut FxHashMap<TyVar, Ty>) -> Ty {
-        match self.ctx.shallow_resolve(ty) {
-            Ty::Var(v) => fresh.entry(v).or_insert_with(|| self.ctx.new_var()).clone(),
+        match &*self.ctx.shallow_resolve(ty) {
+            Ty::Var(v) => fresh
+                .entry(*v)
+                .or_insert_with(|| self.ctx.new_var())
+                .clone(),
             ty => ty.map_children(|child| self.freshen(child, fresh)),
         }
     }
@@ -1395,15 +1398,13 @@ impl<'a> BodyInfer<'a> {
     /// function with a smaller E (R) may be used as one with a larger E (R), so functions with
     /// different E can be combined in merged branches or list elements.
     fn open_fails(&mut self, ty: Ty) -> Ty {
-        match self.ctx.shallow_resolve(&ty) {
-            Ty::Fn(f) => {
-                let mut fails = f.fails.clone();
-                fails.insert(crate::RowElem::Var(self.ctx.new_row_var()));
-                let mut uses = f.uses.clone();
-                uses.insert(crate::RowElem::Var(self.ctx.new_row_var()));
-                Ty::func_sets(f.params, f.ret, fails, uses)
+        match self.ctx.shallow_resolved(ty) {
+            Ty::Fn(mut f) => {
+                f.fails.insert(crate::RowElem::Var(self.ctx.new_row_var()));
+                f.uses.insert(crate::RowElem::Var(self.ctx.new_row_var()));
+                Ty::Fn(f)
             }
-            _ => ty,
+            ty => ty,
         }
     }
 
@@ -1589,8 +1590,8 @@ impl<'a> BodyInfer<'a> {
         span: Span,
         expected: Option<&Ty>,
     ) -> Ty {
-        let from_context = match expected.map(|ty| self.ctx.shallow_resolve(ty)) {
-            Some(Ty::List(elem)) => Some(*elem),
+        let from_context = match expected.map(|ty| self.ctx.shallow_resolve(ty)).as_deref() {
+            Some(Ty::List(elem)) => Some(Ty::clone(elem)),
             _ => None,
         };
         let elem_ty = match &from_context {
@@ -1932,7 +1933,7 @@ impl<'a> BodyInfer<'a> {
     /// literals are also checked to fit the decided type.
     fn check_numbers(&mut self) {
         for c in std::mem::take(&mut self.numbers) {
-            let ty = match self.ctx.shallow_resolve(&c.ty) {
+            let ty = match self.ctx.shallow_resolve(&c.ty).into_owned() {
                 Ty::Var(_) => {
                     // A number constrained to nothing is Int; unification always succeeds.
                     let _ = self.ctx.unify(&Ty::INT, &c.ty);

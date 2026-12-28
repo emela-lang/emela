@@ -76,7 +76,7 @@ impl BodyInfer<'_> {
             _ => (callee_name, labels),
         };
 
-        let f: FnTy = match self.ctx.shallow_resolve(&callee_ty) {
+        let f: FnTy = match self.ctx.shallow_resolved(callee_ty) {
             // A function of a quantified type takes the sets of its arguments, as a capability
             // parameter does (`[type.rules]`): each call puts a fresh set variable in their place.
             // The callee's type is recorded opened, so that its R names them.
@@ -95,7 +95,7 @@ impl BodyInfer<'_> {
                 }
                 return Ty::Error;
             }
-            _ => {
+            callee_ty => {
                 let params: Vec<Ty> = (0..args.len()).map(|_| self.ctx.new_var()).collect();
                 let ret = self.ctx.new_var();
                 let fails = Row::var(self.ctx.new_row_var());
@@ -131,12 +131,12 @@ impl BodyInfer<'_> {
         if program.locals[local].kind != LocalKind::ForSource {
             return false;
         }
-        match self.ctx.shallow_resolve(ty) {
-            Ty::Var(v) => self.ctx.is_int_var(v),
+        match &*self.ctx.shallow_resolve(ty) {
+            Ty::Var(v) => self.ctx.is_int_var(*v),
             Ty::Never => false,
             Ty::Fn(f) => match f.params.as_slice() {
-                [param] => match self.ctx.shallow_resolve(param) {
-                    Ty::Var(v) => self.ctx.is_int_var(v),
+                [param] => match &*self.ctx.shallow_resolve(param) {
+                    Ty::Var(v) => self.ctx.is_int_var(*v),
                     Ty::Error => false,
                     Ty::Cap(tags, _) => {
                         let yield_ = program.std_def("Generator", "Yield");
@@ -162,7 +162,7 @@ impl BodyInfer<'_> {
         };
         for arg in args {
             let out = self.infer_expr(arg.value);
-            if let Ty::Cap(tags, _) = self.ctx.shallow_resolve(&out) {
+            if let Ty::Cap(tags, _) = self.ctx.shallow_resolved(out) {
                 for given in tags.iter().filter_map(|t| t.args.first()) {
                     let _ = self.ctx.unify(given, &value);
                 }
