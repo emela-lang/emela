@@ -19,8 +19,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use emela_codegen_c::{
-    BUNDLED_DIR, CError, COutput, EMELA_H, EMELA_H_FILE, Entry, RUNTIME_C, RUNTIME_C_FILE,
-    RUNTIME_H, RUNTIME_H_FILE, compile,
+    BUNDLED_DIR, CError, COutput, Entry, RUNTIME_C_FILE, RUNTIME_FILES, compile,
 };
 use emela_core::Roots;
 
@@ -200,12 +199,17 @@ pub struct Run {
     pub code: i32,
 }
 
+/// Writes the files of the C runtime to `dir`.
+pub fn write_runtime(dir: &Path) {
+    for (name, contents) in RUNTIME_FILES {
+        std::fs::write(dir.join(name), contents).unwrap();
+    }
+}
+
 /// Writes the C files of `out` to `dir`.
 pub fn write(dir: &Path, out: &COutput) {
     std::fs::write(dir.join("main.c"), &out.main).unwrap();
-    std::fs::write(dir.join(RUNTIME_C_FILE), RUNTIME_C).unwrap();
-    std::fs::write(dir.join(RUNTIME_H_FILE), RUNTIME_H).unwrap();
-    std::fs::write(dir.join(EMELA_H_FILE), EMELA_H).unwrap();
+    write_runtime(dir);
     std::fs::write(dir.join("helper.c"), HELPER).unwrap();
     for (path, contents) in &out.bundled {
         let p = dir.join(BUNDLED_DIR).join(path);
@@ -227,14 +231,14 @@ fn shared_objects(flags: &[&str]) -> (PathBuf, PathBuf) {
     // as nextest runs each test in its own process. The sources are written to a directory per
     // process, so that no process reads a source another is still writing.
     let dir = out_dir(&format!("shared-sources-{}", std::process::id()));
-    std::fs::write(dir.join(RUNTIME_C_FILE), RUNTIME_C).unwrap();
-    std::fs::write(dir.join(RUNTIME_H_FILE), RUNTIME_H).unwrap();
-    std::fs::write(dir.join(EMELA_H_FILE), EMELA_H).unwrap();
+    write_runtime(&dir);
     std::fs::write(dir.join("helper.c"), HELPER).unwrap();
     let cc = cc().expect("checked by the caller");
     const BASE: [&str; 5] = ["-std=c11", "-fno-strict-aliasing", "-pthread", "-I.", "-c"];
-    let compile_object = |source: &str, stem: &str, contents: &str| {
-        let mut cache_key = vec![source, contents, RUNTIME_H, EMELA_H];
+    let compile_object = |source: &str, stem: &str, contents: &[&str]| {
+        let mut cache_key = vec![source];
+        cache_key.extend(contents);
+        cache_key.extend(RUNTIME_FILES.map(|(_, text)| text));
         cache_key.extend(BASE);
         cache_key.extend(flags);
         cached(stem, ".o", &cache_key, |path| {
@@ -255,8 +259,8 @@ fn shared_objects(flags: &[&str]) -> (PathBuf, PathBuf) {
         })
     };
     let paths = (
-        compile_object(RUNTIME_C_FILE, "runtime", RUNTIME_C),
-        compile_object("helper.c", "helper", HELPER),
+        compile_object(RUNTIME_C_FILE, "runtime", &[]),
+        compile_object("helper.c", "helper", &[HELPER]),
     );
     objects.insert(key, paths.clone());
     paths
@@ -322,9 +326,15 @@ pub fn run(name: &str, src: &str) -> Option<Run> {
     Some(run_c(name, &out))
 }
 
-/// [`run`] of a compiled program.
+/// [`run`] of a compiled program. Appends flags from `EMELA_CC_ARGS` (split on whitespace, matching
+/// `[target.native.cc]`) to the plain build so PR CI's `-O0` applies here too.
 pub fn run_c(name: &str, out: &COutput) -> Run {
-    let plain = build_and_run(&out_dir(name), out, &["-O1"]);
+    let mut plain_flags = vec!["-O1".to_owned()];
+    if let Ok(extra) = std::env::var("EMELA_CC_ARGS") {
+        plain_flags.extend(extra.split_ascii_whitespace().map(str::to_owned));
+    }
+    let plain_refs: Vec<&str> = plain_flags.iter().map(String::as_str).collect();
+    let plain = build_and_run(&out_dir(name), out, &plain_refs);
     if let Some(flag) = sanitizers() {
         let checked = build_and_run(
             &out_dir(&format!("{name}-san")),

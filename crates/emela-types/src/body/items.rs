@@ -88,17 +88,28 @@ impl BodyInfer<'_> {
                     found: written.len(),
                 },
             });
-            for &t in written {
-                self.lower_type(t);
+            for (i, &t) in written.iter().enumerate() {
+                if self.ty_table.set_kind(def, i).is_none()
+                    && !matches!(
+                        program.types[t].kind,
+                        emela_resolve::hir::TypeKind::ErrorSet(_)
+                            | emela_resolve::hir::TypeKind::EffectSet(_)
+                    )
+                {
+                    self.lower_type(t);
+                }
             }
             if params.is_empty() {
                 return ItemInst::default();
             }
         }
-        // A set type parameter of a built-in handler (`Group[E, R]`, `[task.group]`) is a set
-        // variable, solved from what the body starts.
+        // A set type parameter of a built-in handler (`Tasks[E, R]`, `[task.group]`) is fixed to
+        // the written set when type arguments are given, and otherwise a set variable solved from
+        // what the body starts.
+        let determined = written.len() == params.len();
         let args: Vec<Ty> = (0..params.len())
             .map(|i| match self.ty_table.set_kind(def, i) {
+                Some(kind) if determined => self.lower_item_set(def, i, kind, written[i]),
                 Some(kind) => {
                     // A capability that a task cannot use is reported at the item.
                     let v = self.ctx.new_row_var_at(span);
@@ -107,9 +118,11 @@ impl BodyInfer<'_> {
                 None => self.ctx.new_var(),
             })
             .collect();
-        let determined = written.len() == params.len();
         if determined {
-            for (arg, &t) in args.iter().zip(written) {
+            for (i, (arg, &t)) in args.iter().zip(written).enumerate() {
+                if self.ty_table.set_kind(def, i).is_some() {
+                    continue;
+                }
                 let ty = self.lower_type(t);
                 let at = program.types[t].span.unwrap_or(span);
                 self.coerce_at(at, arg, &ty);
@@ -323,9 +336,9 @@ impl BodyInfer<'_> {
     }
 
     /// E4107 for an unbound item none of whose type arguments the arguments of init
-    /// determine, when two or more effects of `candidates` (the R of the body and the
-    /// requirements of the other items) fit an effect it provides (`[effect.with]`). The item
-    /// does not pick one.
+    /// determine, when two or more effects of the R of the body and of the requirements of the other
+    /// items that it can meet, which are not on their own effects ([`Self::on_own_effect`]), fit an
+    /// effect it provides (`[effect.with]`). The item does not pick one.
     pub(super) fn check_several_fits(
         &mut self,
         expr: ExprId,
@@ -353,7 +366,9 @@ impl BodyInfer<'_> {
             add(body, &mut self.ctx);
             for (entry, d) in entries.iter().zip(deps) {
                 if entry.origin != i {
-                    add(d, &mut self.ctx);
+                    let mut met = self.ctx.resolve_row(d).elems().to_vec();
+                    met.retain(|e| !self.on_own_effect(e, &entry.own));
+                    add(&Row::from_elems(met), &mut self.ctx);
                 }
             }
             for entry in entries.iter().filter(|e| e.origin == i) {

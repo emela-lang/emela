@@ -35,8 +35,8 @@ function describe(s$0) {
   $unreachable();
 }
 
-function norm1(p$6) {
-  return ((p$6.x + p$6.y) | 0);
+function norm1(p$0) {
+  return ((p$0.x + p$0.y) | 0);
 }
 
 function main() {

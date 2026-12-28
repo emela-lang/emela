@@ -1,0 +1,11 @@
+exit: 0
+--- stdout
+--- stderr
+"a"
+"a"
+"caught"
+"Server(42)"
+"Server(42)"
+Server(42)
+"cap:7"
+"cap:7"

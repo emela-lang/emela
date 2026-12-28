@@ -296,6 +296,21 @@ impl InferCtx {
         v
     }
 
+    /// A new set variable in the same scope as `other`, used for set differences (`without_tags`)
+    /// created after expression inference when the active scope has returned to the root.
+    pub(crate) fn new_row_var_in_scope_of(&mut self, other: RowVar) -> RowVar {
+        let v = RowVar(self.next_row_var);
+        self.next_row_var += 1;
+        let scope = self.scopes.row_var(other);
+        let span = self
+            .origin
+            .0
+            .or(self.hint())
+            .or_else(|| self.scopes.row_span(other));
+        self.scopes.new_row_var_in(v, scope, span);
+        v
+    }
+
     /// A new set variable that records `span`, where a capability it cannot have is reported.
     pub(crate) fn new_row_var_at(&mut self, span: Span) -> RowVar {
         let v = self.new_row_var();

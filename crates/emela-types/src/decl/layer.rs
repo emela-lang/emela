@@ -1130,7 +1130,7 @@ fn keep_last(entries: Vec<Entry>, bound: impl Fn(usize) -> bool) -> Vec<Entry> {
 /// (`[task.group]`, `[task.background]`), the E and R of a function type are matched by inclusion
 /// both ways (`[type.rules]`), and the type checker relates them by constraints. The evidence of
 /// the Core IR is keyed the same way, so that the item ordered first is the one the Core IR binds.
-fn meets(req: &Tag, provided: &Tag) -> bool {
+pub(crate) fn meets(req: &Tag, provided: &Tag) -> bool {
     req.def == provided.def && all_same_shape(&req.args, &provided.args)
 }
 

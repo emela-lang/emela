@@ -1763,6 +1763,10 @@ fn main() {
         include_str!("../../emela-codegen-c/tests/programs/handler_field_capability.emel"),
     ),
     (
+        "recursive_set_params",
+        include_str!("../../emela-codegen-c/tests/programs/recursive_set_params.emel"),
+    ),
+    (
         "captured_capabilities",
         include_str!("../../emela-codegen-c/tests/programs/captured_capabilities.emel"),
     ),
@@ -1779,11 +1783,20 @@ fn main() {
         "narrowed_capability_arguments",
         include_str!("../../emela-codegen-c/tests/programs/narrowed_capability_arguments.emel"),
     ),
+    (
+        "written_back_set_params",
+        include_str!("../../emela-codegen-c/tests/programs/written_back_set_params.emel"),
+    ),
     // A record and a tuple as results of a call through a function value that may suspend, where
     // no function with that result does.
     (
         "suspend_value_record_result",
         include_str!("../../emela-codegen-c/tests/programs/suspend_value_record_result.emel"),
+    ),
+    // An impl on a type with set type parameters (`[trait.impl]`, issue #1132).
+    (
+        "impl_set_params",
+        include_str!("../../emela-codegen-c/tests/programs/impl_set_params.emel"),
     ),
 ];
 

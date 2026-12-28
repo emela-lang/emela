@@ -763,6 +763,16 @@ impl<'a> Mono<'a> {
                 }
                 true
             }
+            // A set type parameter of an impl (`impl Job[E]: Describe`) appears in `pattern` as a
+            // `Type::Set` wrapping that one `Type::Param`.
+            (Type::Set(s), _) if s.params.len() == 1 => {
+                if let Type::Param(i) = self.m.ty(s.params[0])
+                    && let Some(slot) = bound.get_mut(*i)
+                {
+                    *slot = Some(actual);
+                }
+                true
+            }
             // `actual` may have more type arguments, for capabilities ([`capability`]). They
             // follow from the others.
             (Type::Enum(a, ps), Type::Enum(b, xs)) => {

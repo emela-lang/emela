@@ -10,16 +10,16 @@ const $err$Oops = Object.freeze({ show: () => "Oops" });
 const Oops$Oops = Object.freeze({ $tag: $err$Oops });
 
 function* main() {
-  const c$12 = JsClock();
-  const n$13 = NeverClock();
-  const $t8 = (yield* Rootstock_Scheduler_scope$any(false, Option$None, (function* (s$17, ev$18) {
-    const o$19 = Rootstock_Scheduler_fork$any_fails(s$17, (function* (ev$22) {
-      const _$24 = log("init O");
-      const h$23 = { name: (() => ("O")) };
+  const c$0 = JsClock();
+  const n$1 = NeverClock();
+  const $t8 = (yield* Rootstock_Scheduler_scope$any(false, Option$None, (function* (s$2, ev$3) {
+    const o$9 = Rootstock_Scheduler_fork$any_fails(s$2, (function* (ev$4) {
+      const _$5 = log("init O");
+      const h$6 = { name: (() => ("O")) };
       let $t0;
       try {
-        const _$26 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$12.sleep(300))));
-        const _$27 = log("outer child done");
+        const _$7 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$0.sleep(300))));
+        const _$8 = log("outer child done");
         return undefined;
       } catch ($e) {
         $t0 = $e;
@@ -34,17 +34,17 @@ function* main() {
       }
     }));
     let $t1;
-    const $t5 = (yield* Rootstock_Scheduler_attempt$suspend4$any_fails_suspends_ev((function* (ev$31) {
-      const $t3 = (yield* Rootstock_Scheduler_scope$any_fails(false, Option$None, (function* (s2$35, ev$36) {
-        const _$37 = Rootstock_Scheduler_fork$any_fails(s2$35, (function* (ev$38) {
-          const _$39 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$12.sleep(5))));
+    const $t5 = (yield* Rootstock_Scheduler_attempt$suspend4$any_fails_suspends_ev((function* (ev$10) {
+      const $t3 = (yield* Rootstock_Scheduler_scope$any_fails(false, Option$None, (function* (s2$11, ev$12) {
+        const _$15 = Rootstock_Scheduler_fork$any_fails(s2$11, (function* (ev$13) {
+          const _$14 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$0.sleep(5))));
           return new $Fail(Oops$Oops);
         }));
-        const _$41 = log("init I");
-        const h$40 = { name: (() => ("I")) };
+        const _$16 = log("init I");
+        const h$17 = { name: (() => ("I")) };
         let $t2;
         try {
-          return (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(n$13.sleep(1))));
+          return (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(n$1.sleep(1))));
         } catch ($e) {
           $t2 = $e;
           throw $e;
@@ -58,12 +58,12 @@ function* main() {
         }
       })));
       if ($t3.$tag === 0) {
-        const v$42 = $t3.$0;
-        return v$42;
+        const v$18 = $t3.$0;
+        return v$18;
       }
       if ($t3.$tag === 1) {
-        const c$43 = $t3.$0;
-        const $t4 = $causeRaise(c$43);
+        const c$19 = $t3.$0;
+        const $t4 = $causeRaise(c$19);
         if ($t4 instanceof $Fail) return $t4;
         return $t4;
       }
@@ -71,14 +71,14 @@ function* main() {
     }), { __proto__: null }));
     $m0: {
       if ($t5.$tag === 0) {
-        const v$44 = $t5.$0;
-        $t1 = `Success ${v$44}`;
+        const v$20 = $t5.$0;
+        $t1 = `Success ${v$20}`;
         break $m0;
       }
       if ($t5.$tag === 1) {
-        const c$45 = $t5.$0;
+        const c$21 = $t5.$0;
         let $t6;
-        const $t7 = $causeKind(c$45);
+        const $t7 = $causeKind(c$21);
         $m1: {
           if ($t7.$tag === 0) {
             $t6 = "Fail";
@@ -90,51 +90,51 @@ function* main() {
           }
           $unreachable();
         }
-        $t1 = `${$t6} ${$causeToString(c$45)}`;
+        $t1 = `${$t6} ${$causeToString(c$21)}`;
         break $m0;
       }
       $unreachable();
     }
-    const _$28 = log($t1);
-    const _$46 = (yield* Rootstock_Scheduler_join$any(o$19));
+    const _$22 = log($t1);
+    const _$23 = (yield* Rootstock_Scheduler_join$any(o$9));
     return "end";
   })));
   if ($t8.$tag === 0) {
-    const v$48 = $t8.$0;
-    return v$48;
+    const v$24 = $t8.$0;
+    return v$24;
   }
   if ($t8.$tag === 1) {
-    const c$49 = $t8.$0;
-    return $causeRaise(c$49);
+    const c$25 = $t8.$0;
+    return $causeRaise(c$25);
   }
   $unreachable();
 }
 
 function JsClock() {
-  return { sleep: (function* (ms$149) {
-    return (yield* wait(ms$149));
+  return { sleep: (function* (ms$0) {
+    return (yield* wait(ms$0));
   }) };
 }
 
 function NeverClock() {
-  return { sleep: (function* (ms$151) {
-    return (yield* never(ms$151));
+  return { sleep: (function* (ms$0) {
+    return (yield* never(ms$0));
   }) };
 }
 
-function log(x$25) {
+function log(x$0) {
   try {
-    console.log(x$25);
+    console.log(x$0);
     return undefined;
   } catch ($e) {
     throw $foreign($e);
   }
 }
 
-function* wait(x$150) {
+function* wait(x$0) {
   const $c = $hostCall();
   try {
-    $c.promise = hostWait(x$150, $c.signal);
+    $c.promise = hostWait(x$0, $c.signal);
   } catch ($e) {
     throw $foreign($e);
   }
@@ -143,10 +143,10 @@ function* wait(x$150) {
   return undefined;
 }
 
-function* never(x$152) {
+function* never(x$0) {
   const $c = $hostCall();
   try {
-    $c.promise = hostNever(x$152, $c.signal);
+    $c.promise = hostNever(x$0, $c.signal);
   } catch ($e) {
     throw $foreign($e);
   }
@@ -155,21 +155,21 @@ function* never(x$152) {
   return undefined;
 }
 
-function _A__B___Ord_compare$Int64_Int(self$542, other$543) {
-  const a0$708 = self$542[0];
-  const a1$709 = self$542[1];
-  const b0$710 = other$543[0];
-  const b1$711 = other$543[1];
-  const $t102 = Int64__Ord_compare(a0$708, b0$710);
-  if ($t102.$tag === 1) {
-    return Int__Ord_compare(a1$709, b1$711);
+function _A__B___Ord_compare$Int64_Int(self$0, other$1) {
+  const a0$2 = self$0[0];
+  const a1$3 = self$0[1];
+  const b0$4 = other$1[0];
+  const b1$5 = other$1[1];
+  const $t0 = Int64__Ord_compare(a0$2, b0$4);
+  if ($t0.$tag === 1) {
+    return Int__Ord_compare(a1$3, b1$5);
   }
-  const order$714 = $t102;
-  return order$714;
+  const order$6 = $t0;
+  return order$6;
 }
 
-function Int64__Ord_compare(self$712, other$713) {
-  return ((self$712 === other$713) ? Prelude_Ordering$Equal : ((self$712 < other$713) ? Prelude_Ordering$Less : Prelude_Ordering$Greater));
+function Int64__Ord_compare(self$0, other$1) {
+  return ((self$0 === other$1) ? Prelude_Ordering$Equal : ((self$0 < other$1) ? Prelude_Ordering$Less : Prelude_Ordering$Greater));
 }
 
 $scheduler({ start: Rootstock_Scheduler_start, stalled: Rootstock_Scheduler_stalled, abandon: Rootstock_Scheduler_abandon, interrupt_launch: Rootstock_Scheduler_interrupt_launch, is_interrupting: Rootstock_Scheduler_is_interrupting, checkpoint: Rootstock_Scheduler_checkpoint, host_wait: Rootstock_Scheduler_host_wait, hold: Rootstock_Scheduler_hold, released: Rootstock_Scheduler_released, release_failed: Rootstock_Scheduler_release_failed });

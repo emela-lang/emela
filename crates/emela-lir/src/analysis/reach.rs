@@ -48,7 +48,7 @@ use la_arena::Arena;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::ir::{
-    Callee, FnId, Function, Module, Operand, SeqId, Stmt, SwitchOn, Term, Value, VarId,
+    Callee, FnId, Function, Module, OnFail, Operand, SeqId, Stmt, SwitchOn, Term, Value, VarId,
 };
 
 /// A sequence of statements in a function: a function body or a closure body nested in it.
@@ -205,7 +205,17 @@ impl Walk<'_> {
         let f = &self.m.functions[fid];
         for &stmt in &f.seqs[seq].stmts {
             match &f.stmts[stmt] {
-                Stmt::Let { dst, value, .. } => self.value(fid, *dst, value),
+                Stmt::Let {
+                    dst,
+                    value,
+                    on_defect,
+                    ..
+                } => {
+                    self.value(fid, *dst, value);
+                    if let Some(landing) = on_defect {
+                        self.seq(fid, *landing);
+                    }
+                }
                 Stmt::If { then, else_, .. } => {
                     self.seq(fid, *then);
                     self.seq(fid, *else_);
@@ -253,11 +263,22 @@ impl Walk<'_> {
                     None => self.reach_fn(callee),
                 }
             }
-            Value::Call { callee, .. } => match callee {
-                Callee::Direct(callee) => self.reach_fn(*callee),
-                Callee::Op { effect, op, .. } => self.perform((*effect, *op)),
-                Callee::Indirect(_) => {}
-            },
+            Value::Call {
+                callee, on_fail, ..
+            } => {
+                match callee {
+                    Callee::Direct(callee) => self.reach_fn(*callee),
+                    Callee::Op { effect, op, .. } => self.perform((*effect, *op)),
+                    Callee::Indirect(_) => {}
+                }
+                if let Some(OnFail::Handle { body, .. }) = on_fail {
+                    self.seq(fid, *body);
+                }
+            }
+            Value::Fiber {
+                on_fail: Some(OnFail::Handle { body, .. }),
+                ..
+            } => self.seq(fid, *body),
             // A handler value itself is not visited: only its operations are, each when some
             // reachable code performs it. Evidence tables identify handler values, not calls.
             _ => {}

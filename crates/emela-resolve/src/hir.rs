@@ -574,6 +574,11 @@ pub struct LocalFn {
     pub local: LocalId,
     pub sig: FnSig,
     pub body: ExprId,
+    /// Whether a `break` in the body leaves a `for` around the declaration. False for a
+    /// declaration written `fn`, whose body a `break` cannot leave (E3113, `[fn.loop]`). The `fail
+    /// Break` that a `break` is lowered to is in the E of the body, but is no error that a
+    /// signature could declare.
+    pub breaks: bool,
     /// The declaration, from `fn` (or its doc comment) to the end of the body.
     pub span: Span,
 }

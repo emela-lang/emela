@@ -185,6 +185,26 @@ fn main() {
     ));
 }
 
+/// Of a List whose elements have a type that nothing determines, only the right side is reported
+/// (E3001). What is known of that type is checked in the body.
+#[test]
+fn wrong_source_with_undetermined_elements() {
+    insta::assert_snapshot!(rendered(
+        r#"fn main() {
+  for _ <- [] { () }
+  for x <- [] { x.name }
+  for _ <- [[]] { () }
+  for _ <- [None] { () }
+  for (n, rest) <- [(1, [])] {
+    dbg(n + 1)
+    dbg(rest)
+  }
+  for (n, _) <- [(1, [])] { n.name }
+}
+"#
+    ));
+}
+
 /// A `for` in the implementation of a fn operation may suspend, also when it goes through a List, so
 /// it is E4303 where the R of the body is not Immediate (`[effect.decl]`). A function with the `for`
 /// is Immediate.
@@ -245,6 +265,34 @@ fn main() {
     { if x == 2 { break } else { may(x) } } escape { _ -> 0 }
   }
 }
+"#
+    ));
+}
+
+/// A loop expression with a return type or `fails` declares its errors, and a `break` in it that leaves
+/// the `for` around it is none (`[fn.loop]`): only the errors of the program are missing (E3201).
+#[test]
+fn break_in_a_loop_with_a_signature() {
+    insta::assert_snapshot!(rendered(
+        r#"import Std.Seq
+
+error Bad
+error Worse
+
+fn may(x: Int) -> Int fails Bad { if x > 5 { fail Bad } else { x } }
+
+fn run() -> () fails Worse {
+  for x <- Seq.from_list([1, 2]) {
+    loop typed(i: 0) -> Int { if i == x { break } else { typed(i + may(i)) } }
+    loop declared(i: 0) -> () fails Worse {
+      if i == x { break }
+      if i > 5 { fail Worse }
+      declared(i + may(i))
+    }
+  }
+}
+
+fn main() { run() escape { Worse -> () } }
 "#
     ));
 }

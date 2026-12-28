@@ -160,11 +160,13 @@ impl BodyInfer<'_> {
     }
 
     /// Reports the right side of a `for`. The body is checked with the elements of a List, and else
-    /// with an unknown type, so that nothing more is reported for the same mistake. A right side with an error of its own is not reported.
+    /// with an unknown type, so that nothing more is reported for the same mistake: what the List
+    /// leaves undetermined in the type of its elements (`[]`, `[None]`) is unknown too. A right side
+    /// with an error of its own is not reported.
     fn report_for_source(&mut self, source: ExprId, ty: &Ty, args: &[Arg]) {
         let found = self.ctx.resolve_for_report(ty);
         let value = match &found {
-            Ty::List(a) => (**a).clone(),
+            Ty::List(a) => undetermined_as_unknown(a),
             _ => Ty::Error,
         };
         for arg in args {
@@ -181,5 +183,13 @@ impl BodyInfer<'_> {
                 kind: DiagnosticKind::ForSource { found },
             });
         }
+    }
+}
+
+/// The resolved type `ty` with an unknown type in place of each type variable.
+fn undetermined_as_unknown(ty: &Ty) -> Ty {
+    match ty {
+        Ty::Var(_) => Ty::Error,
+        ty => ty.map_children(undetermined_as_unknown),
     }
 }

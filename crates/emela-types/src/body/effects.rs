@@ -413,9 +413,9 @@ impl BodyInfer<'_> {
         );
         let mut row = self.subtract_elems(&body_row, &minus);
         // Handler dependencies may be met by handlers in the same `with` providing other effects
-        // (spec 14.2). The handler's own effects, all those of a handler of several effects, are
-        // met from outside (`[effect.handler]`). Dependencies a layer leaves unmet also remain
-        // (spec 8.5).
+        // (spec 14.2). Those on the handler's own effects, all those of a handler of several effects,
+        // are met from outside (`[effect.handler]`, `[effect.with]`). Dependencies a layer leaves
+        // unmet also remain (spec 8.5).
         for (entry, deps) in entries.iter().zip(&deps) {
             let others: Vec<Tag> = provided
                 .iter()
@@ -454,7 +454,7 @@ impl BodyInfer<'_> {
                 row.extend(&deps);
                 continue;
             }
-            row.extend(&self.subtract(deps, &others));
+            row.extend(&self.without_met(deps, &others, &entry.own));
         }
         // After the effects above are compared, which may determine type arguments.
         for entry in &entries {
@@ -586,6 +586,7 @@ impl BodyInfer<'_> {
                         dst: d,
                         src: *v,
                         minus: Vec::new(),
+                        own: Vec::new(),
                         keep: Keep::NotQuantified,
                     });
                     out.insert(RowElem::Var(d));
@@ -636,7 +637,7 @@ impl BodyInfer<'_> {
         out
     }
 
-    /// Removes tags and capabilities from `row`, as [`Self::subtract`] does tags. A tag removes
+    /// Removes tags and capabilities from `row`, as [`Self::without_met`] does tags. A tag removes
     /// only the same tag, and a capability only the same variable.
     fn subtract_elems(&mut self, row: &Row, minus: &[RowElem]) -> Row {
         let mut out = Row::empty();
@@ -660,6 +661,7 @@ impl BodyInfer<'_> {
                         dst: d,
                         src: *v,
                         minus: minus.to_vec(),
+                        own: Vec::new(),
                         keep: Keep::All,
                     });
                     out.insert(RowElem::Var(d));
@@ -674,34 +676,49 @@ impl BodyInfer<'_> {
         out
     }
 
-    /// Removes the tags `tags` from `row`. Inference set variables are replaced with fresh ones
-    /// whose solutions exclude those tags; nothing is removed from set type parameters. Effects
-    /// with type arguments are removed only with matching type arguments (spec 8.1); undetermined
-    /// type arguments are unified first (`InferCtx::same_tag`).
-    fn subtract(&mut self, row: &Row, tags: &[Tag]) -> Row {
+    /// `row`, the requirements of an item, without those that the effects `tags` of the other items
+    /// meet. The requirements on `own`, the effects of the item itself, are left
+    /// ([`Self::on_own_effect`]).
+    ///
+    /// Inference set variables are replaced with fresh ones whose solutions exclude what is met;
+    /// nothing is removed from set type parameters. Effects with type arguments are removed only
+    /// with matching type arguments (spec 8.1); undetermined type arguments are unified first
+    /// (`InferCtx::same_tag`).
+    fn without_met(&mut self, row: &Row, tags: &[Tag], own: &[Tag]) -> Row {
+        let minus: Vec<RowElem> = tags.iter().cloned().map(RowElem::Tag).collect();
         let mut out = Row::empty();
         for e in self.ctx.resolve_row(row).elems() {
             match e {
-                RowElem::Tag(t) if tags.iter().any(|p| self.ctx.same_tag(p, t)) => {}
-                // In R, the name of an effect is the effect (`[type.rules]`).
-                RowElem::Cap(c)
-                    if matches!(c.id, CapId::Named { .. })
-                        && tags.iter().any(|p| self.ctx.same_tag(p, &c.tag)) => {}
-                RowElem::Var(v) if !tags.is_empty() => {
+                RowElem::Var(v) if !minus.is_empty() => {
                     let d = self.ctx.new_effect_row_var();
-                    let minus = tags.iter().map(|t| RowElem::Tag(t.clone())).collect();
                     self.row_diffs.push(RowDiff {
                         dst: d,
                         src: *v,
-                        minus,
+                        minus: minus.clone(),
+                        own: own.to_vec(),
                         keep: Keep::All,
                     });
                     out.insert(RowElem::Var(d));
                 }
+                e if self.removed(e, &minus, own) => {}
                 e => out.insert(e.clone()),
             }
         }
         out
+    }
+
+    /// Whether the element `e` of the requirements of an item is one on the effects `own` of the item
+    /// itself, which only the outer side meets (`[effect.with]`), whatever the other items provide.
+    pub(super) fn on_own_effect(&mut self, e: &RowElem, own: &[Tag]) -> bool {
+        let tag = match e {
+            RowElem::Tag(t) => t,
+            // In R, the name of an effect is the effect (`[type.rules]`).
+            RowElem::Cap(c) if matches!(c.id, CapId::Named { .. }) => &c.tag,
+            _ => return false,
+        };
+        let tag = tag.map_args(|a| self.ctx.resolve(a));
+        own.iter()
+            .any(|o| layer::meets(&tag, &o.map_args(|a| self.ctx.resolve(a))))
     }
 
     /// Decides the initialization order of handlers listed in the same `with` (spec 14.2); a

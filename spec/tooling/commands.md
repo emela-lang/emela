@@ -1,6 +1,6 @@
 # Appendix B. Commands `[cmd]`
 
-This appendix defines the externally visible behavior of the `emela` command. `emela test` is in 13.4 and `[cmd.test]`, `emela pome` is in `[cmd.pome]`, `emela doctor` is in `[cmd.doctor]`, and `emela compiler` is in `[cmd.compiler]`.
+This appendix defines the externally visible behavior of the `emela` command. `emela test` is in 13.4 and `[cmd.test]`, `emela pome` is in `[cmd.pome]`, `emela doctor` is in `[cmd.doctor]`, `emela lint` is in `[cmd.lint]`, and `emela compiler` is in `[cmd.compiler]`.
 
 ## emela check, build, run `[cmd.build]`
 
@@ -255,6 +255,25 @@ Output of `emit`:
 - Diagnostics for syntax errors are reported with a code. A failed formatter verification (`[fmt.io]`) is reported as an `internal error: …` diagnostic without a code, and the file is not rewritten.
 - A file whose formatted result is the same as the original is not written to (its modification time does not change).
 - A file that cannot be read is E9002, and a file that cannot be written is E9003.
+
+## emela lint `[cmd.lint]`
+
+`emela lint [path]` checks a project and reports lints (`[diag]`) besides the diagnostics of `emela check`. With `--fix`, it also applies the automatic quick fixes.
+
+- The path, what is checked, and the flags `--experimental-<name>` are as for `emela check` (`[cmd.build]`).
+- Lints are reported for the files of the project, those under the test root included, and not for dependencies, core or std. They are reported only when the check has no error.
+- Without `--fix`, no file is written.
+- The exit code is 1 if any diagnostic is reported, warnings and lints included, and 0 otherwise. It is 2 for an argument error.
+
+With `--fix`:
+
+- The command checks the project and applies the automatic quick fixes (`[lsp.code-action]`) of all the diagnostics reported. It repeats this on the result until no automatic quick fix is left.
+- When the ranges of two fixes overlap, the one that starts first is applied, and the other waits for the next round. Of two that start at the same position, the one of the diagnostic reported first is applied.
+- Only `.emel` files of the project are rewritten, those under the test root included. In single-file mode, only the given file is rewritten.
+- Files are written after the last round. A file that does not change is not written to. A file that cannot be written is E9003.
+- When the first check had no error and the check of the result has one, the command reports an `internal error: …` diagnostic without a code and writes no file.
+- The rewritten files are not formatted. `emela fmt` does that (`[cmd.fmt]`).
+- The diagnostics reported, and the exit code, are those of the last check.
 
 ## emela pome `[cmd.pome]`
 

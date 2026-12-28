@@ -144,7 +144,8 @@ fn build_writes_the_executable() {
     assert_eq!(codes(&analysis), []);
     let entry = entry.unwrap();
     assert_eq!(entry, dir.join(C_EXECUTABLE));
-    for file in ["main.c", "emela_runtime.c", "emela_runtime.h"] {
+    assert!(dir.join("main.c").exists());
+    for (file, _) in emela_codegen_c::RUNTIME_FILES {
         assert!(dir.join(file).exists(), "{file}");
     }
     let out = Command::new(&entry).output().unwrap();
@@ -952,9 +953,11 @@ fn leak_checked() -> CoreC {
 
 /// [`leak_checked`] with UBSan too, when cc supports it (ASan hangs on some machines).
 fn sanitized() -> CoreC {
+    static PROBE_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let (cc, mut flags) = cc_command();
     flags.push("-DEMELA_LEAK_CHECK".to_owned());
-    let dir = out_dir("ubsan-probe");
+    let seq = PROBE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = out_dir(&format!("ubsan-probe-{seq}"));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("probe.c"), "int main(void) { return 0; }\n").unwrap();
     let ubsan = ["-fsanitize=undefined", "-fno-sanitize-recover=all"];
@@ -1068,6 +1071,284 @@ fn suspend_externals_misbehaving() {
             ),
             ("after_the_others".to_owned(), TestOutcome::Passed),
         ]
+    );
+}
+
+/// Host code for [`timers_registered_in_turn_callbacks_wait_for_next_iteration`]: exercises timers
+/// registered from `em_on_readable`, `em_on_writable`, `em_after`, and fibers resumed from
+/// `em_loop_inbox` or an fd callback. Each case also registers a ready pipe fd alongside the 0 ms
+/// timer: because a newly registered fd is only polled on the next turn (before that turn's
+/// timers), seeing the new fd callback before the new timer proves the timer waited for the next
+/// iteration (`[target.native.event-loop]`).
+const TURN_TIMER_C: &str = r#"#define _POSIX_C_SOURCE 200809L
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+#include "emela.h"
+
+static void make_ready_pipe(int fds[2]) {
+  if (pipe(fds) != 0) abort();
+  char b = 'x';
+  if (write(fds[1], &b, 1) != 1) abort();
+}
+
+static void close_pipe(int fds[2]) {
+  if (fds[0] >= 0) close(fds[0]);
+  if (fds[1] >= 0) close(fds[1]);
+  fds[0] = fds[1] = -1;
+}
+
+typedef struct probe_state {
+  const char *label;
+  int p1[2];
+  int p2[2];
+  int remaining;
+} probe_state;
+
+static void probe_step_done(em_task *task, probe_state *st) {
+  if (--st->remaining == 0) {
+    close_pipe(st->p1);
+    close_pipe(st->p2);
+    free(st);
+    em_complete_unit(task);
+  }
+}
+
+static void on_probe_fd(em_task *task, void *ctx) {
+  probe_state *st = ctx;
+  printf("%s:fd\n", st->label);
+  probe_step_done(task, st);
+}
+
+static void on_probe_timer0(em_task *task, void *ctx) {
+  probe_state *st = ctx;
+  printf("%s:timer0\n", st->label);
+  probe_step_done(task, st);
+}
+
+static void on_probe_timer_neg(em_task *task, void *ctx) {
+  probe_state *st = ctx;
+  printf("%s:timer_neg\n", st->label);
+  probe_step_done(task, st);
+}
+
+static void on_readable_first(em_task *task, void *ctx) {
+  probe_state *st = ctx;
+  printf("readable:fd1\n");
+  st->remaining = 3;
+  em_after(0, task, on_probe_timer0, st);
+  em_after(-1, task, on_probe_timer_neg, st);
+  em_on_readable(st->p2[0], task, on_probe_fd, st);
+}
+
+void host_readable_registers_timer(em_task *task) {
+  probe_state *st = malloc(sizeof *st);
+  if (st == NULL) abort();
+  st->label = "readable";
+  make_ready_pipe(st->p1);
+  make_ready_pipe(st->p2);
+  st->remaining = 0;
+  em_on_readable(st->p1[0], task, on_readable_first, st);
+}
+
+static void on_writable_first(em_task *task, void *ctx) {
+  probe_state *st = ctx;
+  printf("writable:fd1\n");
+  st->remaining = 2;
+  em_after(0, task, on_probe_timer0, st);
+  em_on_writable(st->p2[1], task, on_probe_fd, st);
+}
+
+void host_writable_registers_timer(em_task *task) {
+  probe_state *st = malloc(sizeof *st);
+  if (st == NULL) abort();
+  st->label = "writable";
+  if (pipe(st->p1) != 0 || pipe(st->p2) != 0) abort();
+  st->remaining = 0;
+  em_on_writable(st->p1[1], task, on_writable_first, st);
+}
+
+static void on_due_timer(em_task *task, void *ctx) {
+  const char *label = ctx;
+  printf("%s\n", label);
+  em_complete_unit(task);
+}
+
+void host_due_timer(const char *label, em_task *task) {
+  /* `label` is kept alive by the runtime until the task is freed. */
+  em_after(0, task, on_due_timer, (void *)label);
+}
+
+static void on_timer_first(em_task *task, void *ctx) {
+  probe_state *st = ctx;
+  printf("timer:t1\n");
+  st->remaining = 2;
+  em_after(0, task, on_probe_timer0, st);
+  em_on_readable(st->p2[0], task, on_probe_fd, st);
+}
+
+void host_timer_registers_timer(em_task *task) {
+  probe_state *st = malloc(sizeof *st);
+  if (st == NULL) abort();
+  st->label = "timer";
+  st->p1[0] = st->p1[1] = -1;
+  make_ready_pipe(st->p2);
+  st->remaining = 0;
+  em_after(0, task, on_timer_first, st);
+}
+
+static void never(em_task *task, void *ctx) {
+  (void)task;
+  (void)ctx;
+}
+
+static void *complete_from_thread(void *arg) {
+  em_complete_unit((em_task *)arg);
+  return NULL;
+}
+
+void host_from_thread(em_task *task) {
+  em_after(60000, task, never, NULL);
+  pthread_t thread;
+  if (pthread_create(&thread, NULL, complete_from_thread, task) != 0) abort();
+  pthread_detach(thread);
+}
+
+static void on_ready_complete(em_task *task, void *ctx) {
+  int *fds = ctx;
+  close_pipe(fds);
+  free(fds);
+  em_complete_unit(task);
+}
+
+void host_ready_fd_complete(em_task *task) {
+  int *fds = malloc(2 * sizeof(int));
+  if (fds == NULL) abort();
+  make_ready_pipe(fds);
+  em_on_readable(fds[0], task, on_ready_complete, fds);
+}
+
+void host_timer_and_ready_fd(const char *label, em_task *task) {
+  probe_state *st = malloc(sizeof *st);
+  if (st == NULL) abort();
+  st->label = label;
+  st->p1[0] = st->p1[1] = -1;
+  make_ready_pipe(st->p2);
+  st->remaining = 2;
+  printf("%s:register\n", label);
+  em_after(0, task, on_probe_timer0, st);
+  em_on_readable(st->p2[0], task, on_probe_fd, st);
+}
+"#;
+
+const TURN_TIMER_EMEL: &str = r##"import Std.Task.{Task}
+
+@external(c, "./host.c", "host_readable_registers_timer")
+suspend fn host_readable_registers_timer() -> ()
+
+@external(c, "./host.c", "host_writable_registers_timer")
+suspend fn host_writable_registers_timer() -> ()
+
+@external(c, "./host.c", "host_due_timer")
+suspend fn host_due_timer(label: String) -> ()
+
+@external(c, "./host.c", "host_timer_registers_timer")
+suspend fn host_timer_registers_timer() -> ()
+
+@external(c, "./host.c", "host_from_thread")
+suspend fn host_from_thread() -> ()
+
+@external(c, "./host.c", "host_ready_fd_complete")
+suspend fn host_ready_fd_complete() -> ()
+
+@external(c, "./host.c", "host_timer_and_ready_fd")
+suspend fn host_timer_and_ready_fd(label: String) -> ()
+
+effect TurnHost {
+  suspend fn readable_registers_timer() -> ()
+  suspend fn writable_registers_timer() -> ()
+  suspend fn due_timer(label: String) -> ()
+  suspend fn timer_registers_timer() -> ()
+  suspend fn from_thread() -> ()
+  suspend fn ready_fd_complete() -> ()
+  suspend fn timer_and_ready_fd(label: String) -> ()
+}
+
+handler CTurnHost: TurnHost {
+  fn readable_registers_timer() { host_readable_registers_timer() }
+  fn writable_registers_timer() { host_writable_registers_timer() }
+  fn due_timer(label) { host_due_timer(label) }
+  fn timer_registers_timer() { host_timer_registers_timer() }
+  fn from_thread() { host_from_thread() }
+  fn ready_fd_complete() { host_ready_fd_complete() }
+  fn timer_and_ready_fd(label) { host_timer_and_ready_fd(label) }
+}
+
+fn main() {
+  with CTurnHost {
+    host = use TurnHost
+    _ = Task.all([|| host.readable_registers_timer(), || host.due_timer("readable:existing")])
+    host.writable_registers_timer()
+    host.from_thread()
+    host.timer_and_ready_fd("inbox")
+    host.ready_fd_complete()
+    host.timer_and_ready_fd("fd_resumed")
+    _ = Task.all([|| host.timer_registers_timer(), || host.due_timer("timer:existing")])
+    ()
+  }
+}
+"##;
+
+#[test]
+fn timers_registered_in_turn_callbacks_wait_for_next_iteration() {
+    if !have_cc() {
+        return;
+    }
+    let (dir, input) = disk_project("turn-timer", TURN_TIMER_EMEL, TURN_TIMER_C);
+    let options = RunOptions {
+        out_dir: dir.join("out"),
+        js_host: emela_driver::js_host_program(),
+        args: Vec::new(),
+        output: Output::Capture,
+    };
+    let (analysis, output) = run(
+        &OsFs,
+        &input,
+        &mut Lower::default().with_target(Target::Native),
+        &mut sanitized(),
+        &options,
+        |_, _| {},
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(codes(&analysis), []);
+    let output = output.unwrap();
+    assert_eq!(text(&output.stderr), "");
+    assert_eq!(output.code, 0);
+    assert_eq!(
+        text(&output.stdout),
+        concat!(
+            "readable:fd1\n",
+            "readable:existing\n",
+            "readable:fd\n",
+            "readable:timer0\n",
+            "readable:timer_neg\n",
+            "writable:fd1\n",
+            "writable:fd\n",
+            "writable:timer0\n",
+            "inbox:register\n",
+            "inbox:fd\n",
+            "inbox:timer0\n",
+            "fd_resumed:register\n",
+            "fd_resumed:fd\n",
+            "fd_resumed:timer0\n",
+            "timer:t1\n",
+            "timer:existing\n",
+            "timer:fd\n",
+            "timer:timer0\n",
+        )
     );
 }
 
@@ -1713,9 +1994,7 @@ fn runtime_object_reuses_disk_cache_and_passes_all_flags() {
             &version.stderr,
             &emela_driver::CC_FLAGS,
             &flags,
-            emela_codegen_c::RUNTIME_C,
-            emela_codegen_c::RUNTIME_H,
-            emela_codegen_c::EMELA_H,
+            &emela_codegen_c::RUNTIME_FILES,
         )
     );
     assert_eq!(obj1.file_name().unwrap().to_str().unwrap(), expected_name);
@@ -1851,11 +2130,12 @@ fn runtime_cache_key_changes_with_every_input_and_is_process_independent() {
     let v_err = b"";
     let cc_flags = ["-std=c11", "-O2"];
     let flags = vec!["-DEMELA_LEAK_CHECK".to_owned()];
-    let rt_c = "int em_rt(void) { return 0; }";
-    let rt_h = "int em_rt(void);";
-    let em_h = "typedef int em_int;";
+    let files = [
+        ("rt.c", "int em_rt(void) { return 0; }"),
+        ("rt.h", "int em_rt(void);"),
+    ];
 
-    let base = crate::c_common::cache_key(cc, v_out, v_err, &cc_flags, &flags, rt_c, rt_h, em_h);
+    let base = crate::c_common::cache_key(cc, v_out, v_err, &cc_flags, &flags, &files);
 
     // Must match a plain hash of only the explicit inputs, so no PID or random state can enter.
     let mut expected = DefaultHasher::new();
@@ -1864,61 +2144,39 @@ fn runtime_cache_key_changes_with_every_input_and_is_process_independent() {
     v_err.hash(&mut expected);
     cc_flags.as_slice().hash(&mut expected);
     flags.as_slice().hash(&mut expected);
-    rt_c.hash(&mut expected);
-    rt_h.hash(&mut expected);
-    em_h.hash(&mut expected);
+    files.as_slice().hash(&mut expected);
     assert_eq!(base, expected.finish());
 
     assert_ne!(
         base,
-        crate::c_common::cache_key(
-            Path::new("clang"),
-            v_out,
-            v_err,
-            &cc_flags,
-            &flags,
-            rt_c,
-            rt_h,
-            em_h
-        )
+        crate::c_common::cache_key(Path::new("clang"), v_out, v_err, &cc_flags, &flags, &files)
     );
     assert_ne!(
         base,
-        crate::c_common::cache_key(cc, b"gcc 15.0", v_err, &cc_flags, &flags, rt_c, rt_h, em_h)
+        crate::c_common::cache_key(cc, b"gcc 15.0", v_err, &cc_flags, &flags, &files)
     );
     assert_ne!(
         base,
-        crate::c_common::cache_key(cc, v_out, b"warn", &cc_flags, &flags, rt_c, rt_h, em_h)
+        crate::c_common::cache_key(cc, v_out, b"warn", &cc_flags, &flags, &files)
     );
     assert_ne!(
         base,
-        crate::c_common::cache_key(
-            cc,
-            v_out,
-            v_err,
-            &["-std=c11", "-O0"],
-            &flags,
-            rt_c,
-            rt_h,
-            em_h
-        )
+        crate::c_common::cache_key(cc, v_out, v_err, &["-std=c11", "-O0"], &flags, &files)
     );
     assert_ne!(
         base,
-        crate::c_common::cache_key(cc, v_out, v_err, &cc_flags, &[], rt_c, rt_h, em_h)
+        crate::c_common::cache_key(cc, v_out, v_err, &cc_flags, &[], &files)
     );
-    assert_ne!(
-        base,
-        crate::c_common::cache_key(cc, v_out, v_err, &cc_flags, &flags, "changed", rt_h, em_h)
-    );
-    assert_ne!(
-        base,
-        crate::c_common::cache_key(cc, v_out, v_err, &cc_flags, &flags, rt_c, "changed", em_h)
-    );
-    assert_ne!(
-        base,
-        crate::c_common::cache_key(cc, v_out, v_err, &cc_flags, &flags, rt_c, rt_h, "changed")
-    );
+    for changed in [
+        [("rt.c", "changed"), files[1]],
+        [files[0], ("rt.h", "changed")],
+        [files[0], ("renamed.h", files[1].1)],
+    ] {
+        assert_ne!(
+            base,
+            crate::c_common::cache_key(cc, v_out, v_err, &cc_flags, &flags, &changed)
+        );
+    }
 }
 
 /// Profiling builds ignore `CoreC::with_runtime_object` and compile `emela_runtime.c` in one

@@ -398,12 +398,14 @@ pub(crate) struct BodyInfer<'a> {
 }
 
 /// A set variable `dst` that receives the solution of `src` minus `minus`, of the elements that
-/// `keep` keeps.
+/// `keep` keeps. For the requirements of an item of a `with`, `own` has the effects of the item:
+/// `minus`, what the other items provide, does not remove those (`[effect.with]`).
 #[derive(Clone)]
 struct RowDiff {
     dst: RowVar,
     src: RowVar,
     minus: Vec<RowElem>,
+    own: Vec<Tag>,
     keep: Keep,
 }
 
@@ -580,13 +582,14 @@ impl<'a> BodyInfer<'a> {
             // cannot.
             _ => match self.program.impl_fn(def) {
                 Some((impl_def, _)) => {
-                    let defs: Vec<DefId> = match self.program.item(impl_def) {
-                        Some(Item::Impl(i)) => i.type_params.iter().map(|tp| tp.def).collect(),
-                        _ => Vec::new(),
-                    };
                     self.self_ty = self.traits.head(impl_def).map(|h| h.self_ty.clone());
-                    let kinds = vec![ParamKind::Type; defs.len()];
-                    (defs, kinds)
+                    match self.program.item(impl_def) {
+                        Some(Item::Impl(i)) => (
+                            i.type_params.iter().map(|tp| tp.def).collect(),
+                            self.ty_table.impl_param_kinds(self.program, i),
+                        ),
+                        _ => (Vec::new(), Vec::new()),
+                    }
                 }
                 None => (Vec::new(), Vec::new()),
             },
@@ -1838,6 +1841,21 @@ impl<'a> BodyInfer<'a> {
                 self.coerce_at(e.span, expected, &actual);
             }
         }
+    }
+
+    /// The set written as the type argument `i` of the item of `def` (`Tasks[E, { Http }]`).
+    fn lower_item_set(&mut self, def: DefId, i: usize, kind: crate::ty::SetKind, ty: TypeId) -> Ty {
+        let scope = Scope {
+            params: &self.type_params,
+            kinds: &self.param_kinds,
+            omitted: Omitted::Empty,
+            sets: true,
+            self_ty: self.self_ty.as_ref(),
+            result_caps: None,
+            quant: None,
+        };
+        self.ty_table
+            .lower_set_arg(self.program, &scope, def, i, kind, ty, &mut self.diags)
     }
 
     /// Converts a type annotation inside a body.
