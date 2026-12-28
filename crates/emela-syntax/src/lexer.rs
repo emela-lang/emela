@@ -266,7 +266,7 @@ fn classify(
     text: &str,
     features: SyntaxFeatures,
 ) -> (SyntaxKind, Option<(DiagnosticCode, String)>) {
-    let shown = text.escape_debug();
+    let shown = || text.escape_debug();
     match raw {
         Ok(RawToken::Word) => match name::classify_name(text, features) {
             Some(kind) => (kind, None),
@@ -274,7 +274,10 @@ fn classify(
                 SyntaxKind::ERROR_TOKEN,
                 Some((
                     DiagnosticCode::InvalidName,
-                    format!("invalid name `{shown}`: not a lower, type, or upper name"),
+                    format!(
+                        "invalid name `{}`: not a lower, type, or upper name",
+                        shown()
+                    ),
                 )),
             ),
         },
@@ -282,7 +285,7 @@ fn classify(
             SyntaxKind::ERROR_TOKEN,
             Some((
                 DiagnosticCode::InvalidNumber,
-                format!("invalid number literal `{shown}`"),
+                format!("invalid number literal `{}`", shown()),
             )),
         ),
         Ok(raw) => (raw.into(), None),
@@ -290,7 +293,7 @@ fn classify(
             SyntaxKind::ERROR_TOKEN,
             Some((
                 DiagnosticCode::UnrecognizedCharacter,
-                format!("unrecognized character `{shown}`"),
+                format!("unrecognized character `{}`", shown()),
             )),
         ),
     }
