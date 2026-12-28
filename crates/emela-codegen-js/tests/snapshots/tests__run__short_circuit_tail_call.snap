@@ -8,17 +8,17 @@ import { $list, $showBool, $unreachable } from "./emela_runtime.mjs";
 function any_zero(xs$0) {
   let $t0 = xs$0;
   $L0: for (;;) {
-    const xs$5 = $t0;
-    if (xs$5 === null) {
+    const xs$1 = $t0;
+    if (xs$1 === null) {
       return false;
     }
-    if (xs$5 !== null) {
-      const x$1 = xs$5.h;
-      const rest$2 = xs$5.t;
-      if (x$1 === 0) {
+    if (xs$1 !== null) {
+      const x$2 = xs$1.h;
+      const rest$3 = xs$1.t;
+      if (x$2 === 0) {
         return true;
       } else {
-        $t0 = rest$2;
+        $t0 = rest$3;
         continue $L0;
       }
     }
@@ -26,17 +26,17 @@ function any_zero(xs$0) {
   }
 }
 
-function range(n$3, acc$4) {
-  let $t1 = n$3, $t2 = acc$4;
-  $L1: for (;;) {
-    const n$6 = $t1;
-    const acc$7 = $t2;
-    if (n$6 === 0) {
-      return acc$7;
+function range(n$0, acc$1) {
+  let $t0 = n$0, $t1 = acc$1;
+  $L0: for (;;) {
+    const n$2 = $t0;
+    const acc$3 = $t1;
+    if (n$2 === 0) {
+      return acc$3;
     } else {
-      $t1 = ((n$6 - 1) | 0);
-      $t2 = $list([n$6], acc$7);
-      continue $L1;
+      $t0 = ((n$2 - 1) | 0);
+      $t1 = $list([n$2], acc$3);
+      continue $L0;
     }
   }
 }

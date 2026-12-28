@@ -22,38 +22,38 @@ function find(id$0) {
   }
 }
 
-function count(n$1) {
-  let $t0 = n$1;
+function count(n$0) {
+  let $t0 = n$0;
   $L0: for (;;) {
-    const n$3 = $t0;
-    if (n$3 === 0) {
-      return new $Fail({ $tag: $err$NotFound, id: n$3 });
+    const n$1 = $t0;
+    if (n$1 === 0) {
+      return new $Fail({ $tag: $err$NotFound, id: n$1 });
     } else {
-      $t0 = ((n$3 - 1) | 0);
+      $t0 = ((n$1 - 1) | 0);
       continue $L0;
     }
   }
 }
 
 function main() {
+  let $t0;
   let $t1;
-  let $t2;
-  $x1: {
-    $e2: {
-      const $t3 = count(1000000);
-      if ($t3 instanceof $Fail) { $t2 = $t3; break $e2; }
-      $t1 = $t3;
-      break $x1;
+  $x0: {
+    $e1: {
+      const $t2 = count(1000000);
+      if ($t2 instanceof $Fail) { $t1 = $t2; break $e1; }
+      $t0 = $t2;
+      break $x0;
     }
-    const $t4 = $t2.error;
-    if ($t4.$tag === $err$NotFound) {
-      const id$2 = $t4.id;
-      $t1 = ((id$2 - 1) | 0);
-      break $x1;
+    const $t3 = $t1.error;
+    if ($t3.$tag === $err$NotFound) {
+      const id$0 = $t3.id;
+      $t0 = ((id$0 - 1) | 0);
+      break $x0;
     }
-    return $t2;
+    return $t1;
   }
-  return $t1;
+  return $t0;
 }
 
 function $show$NotFound(v) {

@@ -6,25 +6,25 @@ expression: shown
 import { … } from "./emela_runtime.mjs";
 
 function* main() {
-  const h$12 = JsClock();
-  const ev$13 = { __proto__: null, Clock: h$12 };
-  return Math.imul((yield* wait(ev$13)), 2);
+  const h$0 = JsClock();
+  const ev$1 = { __proto__: null, Clock: h$0 };
+  return Math.imul((yield* wait(ev$1)), 2);
 }
 
 function JsClock() {
-  return { sleep: (function* (ms$114) {
-    return (yield* resolve(ms$114));
+  return { sleep: (function* (ms$0) {
+    return (yield* resolve(ms$0));
   }) };
 }
 
-function* wait(ev$14) {
-  return (((Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(ev$14.Clock.sleep(5)))) + (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(ev$14.Clock.sleep(7))))) | 0);
+function* wait(ev$0) {
+  return (((Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(ev$0.Clock.sleep(5)))) + (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(ev$0.Clock.sleep(7))))) | 0);
 }
 
-function* resolve(x$115) {
+function* resolve(x$0) {
   const $c = $hostCall();
   try {
-    $c.promise = Promise.resolve(x$115, $c.signal);
+    $c.promise = Promise.resolve(x$0, $c.signal);
   } catch ($e) {
     throw $foreign($e);
   }
@@ -33,21 +33,21 @@ function* resolve(x$115) {
   return $v;
 }
 
-function _A__B___Ord_compare$Int64_Int(self$372, other$373) {
-  const a0$538 = self$372[0];
-  const a1$539 = self$372[1];
-  const b0$540 = other$373[0];
-  const b1$541 = other$373[1];
-  const $t72 = Int64__Ord_compare(a0$538, b0$540);
-  if ($t72.$tag === 1) {
-    return Int__Ord_compare(a1$539, b1$541);
+function _A__B___Ord_compare$Int64_Int(self$0, other$1) {
+  const a0$2 = self$0[0];
+  const a1$3 = self$0[1];
+  const b0$4 = other$1[0];
+  const b1$5 = other$1[1];
+  const $t0 = Int64__Ord_compare(a0$2, b0$4);
+  if ($t0.$tag === 1) {
+    return Int__Ord_compare(a1$3, b1$5);
   }
-  const order$544 = $t72;
-  return order$544;
+  const order$6 = $t0;
+  return order$6;
 }
 
-function Int64__Ord_compare(self$542, other$543) {
-  return ((self$542 === other$543) ? Prelude_Ordering$Equal : ((self$542 < other$543) ? Prelude_Ordering$Less : Prelude_Ordering$Greater));
+function Int64__Ord_compare(self$0, other$1) {
+  return ((self$0 === other$1) ? Prelude_Ordering$Equal : ((self$0 < other$1) ? Prelude_Ordering$Less : Prelude_Ordering$Greater));
 }
 
 $scheduler({ start: Rootstock_Scheduler_start, stalled: Rootstock_Scheduler_stalled, abandon: Rootstock_Scheduler_abandon, interrupt_launch: Rootstock_Scheduler_interrupt_launch, is_interrupting: Rootstock_Scheduler_is_interrupting, checkpoint: Rootstock_Scheduler_checkpoint, host_wait: Rootstock_Scheduler_host_wait, hold: Rootstock_Scheduler_hold, released: Rootstock_Scheduler_released, release_failed: Rootstock_Scheduler_release_failed });

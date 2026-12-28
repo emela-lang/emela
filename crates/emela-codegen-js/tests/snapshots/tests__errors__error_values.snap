@@ -23,8 +23,8 @@ function find(id$0) {
 }
 
 function main() {
-  const e$1 = { $tag: $err$NotFound, id: 1 };
-  return `${$show$NotFound(e$1)} ${$show$Denied(Denied$Denied)} ${$showBool($eq(e$1, { $tag: $err$NotFound, id: 1 }))}`;
+  const e$0 = { $tag: $err$NotFound, id: 1 };
+  return `${$show$NotFound(e$0)} ${$show$Denied(Denied$Denied)} ${$showBool($eq(e$0, { $tag: $err$NotFound, id: 1 }))}`;
 }
 
 function $show$NotFound(v) {
