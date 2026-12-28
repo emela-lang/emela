@@ -66,20 +66,20 @@ impl BodyInfer<'_> {
     /// put together with it (`[x, y]`): unification takes the union of sets (`[type.rules]`).
     /// Positions inside function types are kept as they are.
     pub(super) fn fresh_caps(&mut self, ty: &Ty) -> Ty {
-        match self.ctx.shallow_resolve(ty) {
+        match &*self.ctx.shallow_resolve(ty) {
             Ty::Cap(tags, caps) => {
                 let v = Row::var(self.ctx.new_row_var());
                 self.ctx
-                    .add_subset_of(SetKind::Caps, caps, v.clone(), Origin::Lambda);
-                Ty::Cap(tags, v)
+                    .add_subset_of(SetKind::Caps, caps.clone(), v.clone(), Origin::Lambda);
+                Ty::Cap(tags.clone(), v)
             }
             Ty::Set(SetKind::Caps, caps) => {
                 let v = Row::var(self.ctx.new_row_var());
                 self.ctx
-                    .add_subset_of(SetKind::Caps, caps, v.clone(), Origin::Lambda);
+                    .add_subset_of(SetKind::Caps, caps.clone(), v.clone(), Origin::Lambda);
                 Ty::Set(SetKind::Caps, v)
             }
-            ty @ (Ty::Fn(_) | Ty::Set(..)) => ty,
+            ty @ (Ty::Fn(_) | Ty::Set(..)) => ty.clone(),
             ty => ty.map_children(|child| self.fresh_caps(child)),
         }
     }

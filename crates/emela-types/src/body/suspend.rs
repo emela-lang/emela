@@ -584,7 +584,7 @@ impl<'a> BodyInfer<'a> {
             });
         }
         let ty = self.exprs.get(callee).cloned().unwrap_or(Ty::Error);
-        let Ty::Fn(f) = self.ctx.shallow_resolve(&ty) else {
+        let Ty::Fn(f) = self.ctx.shallow_resolved(ty) else {
             return None;
         };
         let row = self.ctx.resolve_row(&f.uses);
