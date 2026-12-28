@@ -1727,6 +1727,11 @@ fn main() {
         "generic_type_capability_field",
         include_str!("../../emela-codegen-c/tests/programs/generic_type_capability_field.emel"),
     ),
+    // The capability sets that a type hides (`[type.rules]`) are not type arguments at run time.
+    (
+        "hidden_capability_sets",
+        include_str!("../../emela-codegen-c/tests/programs/hidden_capability_sets.emel"),
+    ),
     // `[effect.handler]`: loops and local fns inside a handler with type parameters, in its init,
     // release, operations and inner handlers, and the functions of its bounds called in them.
     (

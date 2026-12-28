@@ -14,7 +14,7 @@ effect Std.Queue.Queue[Int] = Std.Queue.Queue[Int] {
 }
 
 effect Std.Task.Tasks[_, _] = Std.Task.Tasks[(), ()] {
-  fn start[A, B](fn(evidence) -> A fails suspends) -> Std.Task.Task[A]
+  fn start[A](fn(evidence) -> A fails suspends) -> Std.Task.Task[A]
 }
 
 effect Log {
@@ -87,7 +87,7 @@ export suspend fn main(ev%0: evidence) -> Int {
               let f%19: fn() -> () ev = fn(ev%20: evidence) -> () {
                 (use[Log](ev%20)).Log#info("a")
               }
-              tasks%18.Std.Task.Tasks[_, _]#start[(), ()](fn(ev%21: evidence) -> () {
+              tasks%18.Std.Task.Tasks[_, _]#start[()](fn(ev%21: evidence) -> () {
                 (f%19)(ev%21)
               })
             }
@@ -96,7 +96,7 @@ export suspend fn main(ev%0: evidence) -> Int {
               let f%24: fn() -> Int ev = fn(ev%25: evidence) -> Int {
                 2
               }
-              tasks%23.Std.Task.Tasks[_, _]#start[Int, ()](fn(ev%26: evidence) -> Int {
+              tasks%23.Std.Task.Tasks[_, _]#start[Int](fn(ev%26: evidence) -> Int {
                 (f%24)(ev%26)
               })
             }

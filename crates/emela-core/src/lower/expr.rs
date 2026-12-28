@@ -9,7 +9,7 @@ use emela_types::{Prim, Row, Tag, Ty};
 use la_arena::ArenaMap;
 
 use crate::ir::{
-    Arm, Assert, BinOp, Callee, CtorRef, Expr, Lit, Local, OpTy, Pat, StrPart, TypeId, UnOp,
+    Arm, Assert, BinOp, Callee, CtorRef, Expr, Lit, Local, OpTy, Pat, StrPart, Type, TypeId, UnOp,
 };
 
 use super::{Bind, Lowerer, comparison, is_atomic, prim_op_ty};
@@ -474,7 +474,7 @@ impl<'a> Lowerer<'a> {
             Some(Item::Ctor(_) | Item::Error(_)) => match self.ctors.get(def) {
                 Some(&ctor) if self.module.variant(ctor).fields.is_empty() => Expr::Ctor {
                     ctor,
-                    ty_args: self.ty_args(def, id),
+                    ty_args: self.ctor_ty_args(def, id),
                     args: Vec::new(),
                 },
                 _ => self.wrap_in_lambda(id, span),
@@ -752,8 +752,9 @@ impl<'a> Lowerer<'a> {
             })
             .collect();
         // The update has the constructed type, whose arguments are the enum's.
-        let ty_args = match self.expr_ty(id) {
-            Ty::Named(_, tys) => tys.iter().map(|t| self.ty(t)).collect(),
+        let ty = self.ty(self.expr_ty(id));
+        let ty_args = match self.module.ty(ty) {
+            Type::Enum(_, args) => args.clone(),
             _ => Vec::new(),
         };
         let value = Expr::Ctor {

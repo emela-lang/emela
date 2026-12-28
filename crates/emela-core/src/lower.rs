@@ -951,10 +951,7 @@ impl<'a> Lowerer<'a> {
         let name = self.hir.defs[op].name.to_string();
         let suspend = matches!(self.hir.item(op), Some(Item::Op(o)) if o.sig.is_suspend);
         let types = self.types;
-        let Some((Ty::Fn(f), n)) = types
-            .sigs
-            .get(op)
-            .map(|s| (&s.scheme.ty, s.scheme.params.len()))
+        let Some((Ty::Fn(f), scheme)) = types.sigs.get(op).map(|s| (&s.scheme.ty, &s.scheme))
         else {
             return OpDef {
                 suspend,
@@ -964,9 +961,20 @@ impl<'a> Lowerer<'a> {
         // The scheme's parameters are the effect's, then the operation's own. A declared type has
         // no type variables, and its set parameters are read as possibly suspending (as in a
         // generic signature).
-        let own = n.saturating_sub(args.len());
+        // The capability sets that the types of a declaration hide (`[type.rules]`) are not among
+        // the operation's own: a call gives no type for them, so they are summarized here.
+        let mut own = 0;
         let mut subst = args.to_vec();
-        subst.extend((0..own).map(|i| self.module.type_param(i)));
+        for p in scheme.params.iter().skip(args.len()) {
+            let arg = match &p.caps {
+                Some(tags) => Type::Set(self.caps_summary(tags)),
+                None => {
+                    own += 1;
+                    Type::Param(own - 1)
+                }
+            };
+            subst.push(self.module.intern(arg));
+        }
         let outer = (self.current_def.take(), self.spec);
         self.spec = Specialization::MAX;
         let mut params: Vec<TypeId> = f.params.iter().map(|t| self.ty(t)).collect();
