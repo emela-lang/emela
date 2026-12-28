@@ -4,7 +4,7 @@
 //! it when the process ends, however it ends, so a file that is left over locks nothing.
 
 use std::fs::{File, TryLockError};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -33,7 +33,7 @@ impl OutputLock {
                 let file = lock_file(&path, &mut waiting)?;
                 // Another process removed this file while this one waited for it: the directory is
                 // locked with the file that has the name now.
-                if file.metadata()?.len() == 0 {
+                if same_entry(&file, &path)? {
                     return Ok::<_, io::Error>(file);
                 }
             }
@@ -82,14 +82,48 @@ fn open(path: &Path) -> io::Result<File> {
     }
 }
 
-impl Drop for OutputLock {
-    /// Removes the file, and tells those that wait for it so by writing to it. In this order: a
-    /// process that ends in between leaves no written file with the name.
-    fn drop(&mut self) {
-        if let Some((file, path)) = &mut self.held
-            && std::fs::remove_file(path).is_ok()
+/// Whether `file` is still the regular file at `path`, rather than one that another process
+/// removed while this one waited for its lock.
+fn same_entry(file: &File, path: &Path) -> io::Result<bool> {
+    let path_meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+            ) =>
         {
-            let _ = file.write_all(b"removed");
+            return Ok(false);
+        }
+        Err(err) => return Err(err),
+    };
+    if !path_meta.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "lock path is not a regular file",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let file_meta = file.metadata()?;
+        Ok(file_meta.dev() == path_meta.dev() && file_meta.ino() == path_meta.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+        // On Windows, `remove_file` marks an open file delete-pending, so `symlink_metadata(path)`
+        // fails with `PermissionDenied` or `NotFound` until every handle to it closes; while this
+        // handle is still open, no other file can take the name.
+        Ok(true)
+    }
+}
+
+impl Drop for OutputLock {
+    /// Removes the file while holding the lock so the directory holds only the output.
+    fn drop(&mut self) {
+        if let Some((_, path)) = &self.held {
+            let _ = std::fs::remove_file(path);
         }
     }
 }
@@ -152,8 +186,58 @@ mod tests {
     fn a_file_left_over_locks_nothing() {
         let dir = temp("left-over");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(LOCK_FILE), "").unwrap();
+        std::fs::write(dir.join(LOCK_FILE), "left-over").unwrap();
         drop(OutputLock::take(&dir, || panic!("nothing has locked it")));
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn unlinking_without_writing_still_reacquires_the_current_file() {
+        let dir = temp("unlinked");
+        let path = dir.join(LOCK_FILE);
+        std::fs::create_dir_all(&dir).unwrap();
+        let raw = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        raw.lock().unwrap();
+        let (send, events) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let waiter = std::thread::spawn({
+            let dir = dir.clone();
+            move || {
+                let lock = OutputLock::take(&dir, || send.send("waits").unwrap());
+                send.send("locked").unwrap();
+                release_rx.recv().unwrap();
+                drop(lock);
+            }
+        });
+        assert_eq!(events.recv(), Ok("waits"));
+        // Simulate a holder killed right after unlinking the lock file, before anything is written.
+        std::fs::remove_file(&path).unwrap();
+        drop(raw);
+        assert_eq!(events.recv(), Ok("locked"));
+        assert!(path.is_file(), "waiter must hold a lock on the live path");
+        let third_waited = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let third = std::thread::spawn({
+            let dir = dir.clone();
+            let third_waited = third_waited.clone();
+            move || {
+                let _lock = OutputLock::take(&dir, || {
+                    third_waited.store(true, Ordering::SeqCst);
+                });
+            }
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(
+            third_waited.load(Ordering::SeqCst),
+            "a third caller must still wait while the second holds the lock"
+        );
+        release_tx.send(()).unwrap();
+        waiter.join().unwrap();
+        third.join().unwrap();
         std::fs::remove_dir(&dir).unwrap();
     }
 
