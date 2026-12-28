@@ -106,7 +106,7 @@ enum Rootstock.Scheduler.With {
 }
 
 enum Rootstock.Scheduler.Marks {
-  Marks(carries: cell List[Int], after: cell Int, release: cell Option[Rootstock.Scheduler.FailedRelease], global: cell Bool, of: cell Option[Rootstock.Scheduler.Exhaustion], target: cell Rootstock.Scheduler.Target)
+  Marks(carries: cell List[Int], after: cell Int, release: cell Option[Rootstock.Scheduler.FailedRelease], release_notes: cell List[String], global: cell Bool, of: cell Option[Rootstock.Scheduler.Exhaustion], target: cell Rootstock.Scheduler.Target)
 }
 
 enum Rootstock.Scheduler.FailedRelease {

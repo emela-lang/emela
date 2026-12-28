@@ -411,6 +411,22 @@ fn a_defect_in_a_later_callback_runs_the_releases() {
 "#,
             "\"released main\"\ndefect: boom\nnote: the release of handler Broken also failed: inner is stuck\nnote: the release of handler Broken also failed: outer is stuck\n",
         ),
+        // Releases that fail after a body defect that followed a held release are still notes on
+        // the outside defect (`[dyn.defect]`).
+        (
+            "body-defect-then-failing-release",
+            r#"fn main() {
+  with JsHost, Broken("outer") {
+    with Slow("inner") {
+      host <- Host
+      host.later(5, || panic("boom"))
+    }
+    panic("second")
+  }
+}
+"#,
+            "\"released inner\"\ndefect: boom\nnote: the release of handler Broken also failed: outer is stuck\n",
+        ),
         // `Exit.attempt` does not catch it.
         (
             "attempt",

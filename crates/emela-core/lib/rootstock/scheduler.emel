@@ -942,7 +942,10 @@ pub fn crashed(l: Launch, thrown: Option[Cause[{}]]) -> Option[Cause[{}]] {
     (Some(defect), Some(later)) where !Kernel.is_interruption(later) -> {
       read(marks(later).release) match {
         Some(from) -> note_release(defect, from.name, later)
-        None       -> ()
+        None -> {
+          read(marks(later).release_notes).each(|line| Kernel.add_note(defect, line))
+          carry(defect, read(marks(later).carries))
+        }
       }
     }
     _ -> ()
@@ -992,6 +995,9 @@ type Marks(
   after: Cell[Int],
   ## The release that raised it.
   release: Cell[Option[FailedRelease]],
+  ## Release failure lines already noted on this defect (`note_release`), kept so `crashed` can
+  ## copy them onto an outside defect even when this defect itself was not raised by a release.
+  release_notes: Cell[List[String]],
   ## The host will complete nothing more, so releases do not wait.
   global: Cell[Bool],
   ## The exhaustion it is the defect of.
@@ -1010,6 +1016,7 @@ fn new_marks() -> Marks {
     carries: cell([]),
     after: cell(0),
     release: cell(None),
+    release_notes: cell([]),
     global: cell(False),
     of: cell(None),
     target: cell(whole()),
@@ -1326,7 +1333,10 @@ fn note_release(defect: Cause[{}], name: String, failure: Cause[{}]) -> () {
   } else {
     text
   }
-  Kernel.add_note(defect, "note: the release of handler #{name} also failed: #{message}")
+  line = "note: the release of handler #{name} also failed: #{message}"
+  Kernel.add_note(defect, line)
+  notes = marks(defect).release_notes
+  write(notes, read(notes).append([line]))
   carry(defect, read(marks(failure).carries))
 }
 
