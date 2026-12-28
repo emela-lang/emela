@@ -13,10 +13,10 @@ name: CI
 # decides which of them a change needs and sums them up. `needs` cannot reach
 # across workflows, so they are called from here rather than triggered alone.
 #
-# A pull request runs the tests on Linux only; the merge queue runs them on
-# macOS too, and builds and runs the examples on Windows, so main is checked on
-# all three before a change lands. Changes that touch only documentation skip
-# everything but `ci-ok`.
+# The tests run on Linux; the merge queue also builds and runs the examples on
+# Windows. The tests on macOS are not part of the gate, since its runners are
+# scarce: macos.yml runs them on main every three hours. Changes that touch only
+# documentation skip everything but `ci-ok`.
 
 on:
   pull_request:
@@ -59,13 +59,6 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     uses: ./.github/workflows/ci-rust.yml
 
-  # The test suite on macOS, in the merge queue only. It builds its own tests, so it does not wait
-  # for `build`. Its cache is refilled by cache-macos.yml, not by a push to main here.
-  macos:
-    needs: changes
-    if: github.event_name == 'merge_group' && needs.changes.outputs.code == 'true'
-    uses: ./.github/workflows/ci-macos.yml
-
   # Emela programs run by the compiler: the examples, the laws, the playground, Windows.
   emela:
     needs: [changes, build]
@@ -99,7 +92,7 @@ jobs:
   # ones: a job that no runner picked up ends as `abandoned`, neither `failure` nor `cancelled`.
   ci-ok:
     if: always()
-    needs: [changes, build, rust, macos, emela, spec, nix]
+    needs: [changes, build, rust, emela, spec, nix]
     runs-on: ubuntu-latest
     steps:
       - name: Sum up the jobs

@@ -2,8 +2,8 @@ name: CI / Rust
 
 # The compiler's Rust code: formatting, clippy and the test suite. Called from ci.yml.
 #
-# The tests run on Linux, from the archive that ci-build.yml builds; ci-macos.yml runs them on
-# macOS. A push to main runs only the lint, to refill its cache (ci.yml). Only main saves it.
+# The tests run on Linux, from the archive that ci-build.yml builds; macos.yml runs them on
+# macOS, on main. A push to main runs only the lint, to refill its cache (ci.yml). Only main saves it.
 
 on:
   workflow_call:
