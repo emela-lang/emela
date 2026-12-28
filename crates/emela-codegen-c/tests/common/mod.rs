@@ -348,10 +348,19 @@ fn build_and_run_with(dir: &Path, out: &COutput, flags: &[&str]) -> Run {
         String::from_utf8_lossy(&built.stderr),
         out.main
     );
+    // The leak check of the runtime finds the leaks. In the optimised builds ([`LONG_RUNS`]) ASan
+    // does not look for a variable used after its function has returned: for that, a function with
+    // a variable in memory takes a frame from a pool at every call, which was 80% of the run of
+    // `list_costs` with GCC 13. The other builds look for it where that is the default of ASan.
+    let asan_options = if flags.contains(&"-O0") {
+        "detect_leaks=0"
+    } else {
+        "detect_leaks=0:detect_stack_use_after_return=0"
+    };
     let mut command = Command::new(dir.join("main"));
     command
         .env("EMELA_LEAK_CHECK", "1")
-        .env("ASAN_OPTIONS", "detect_leaks=0")
+        .env("ASAN_OPTIONS", asan_options)
         // macOS fills freed and new memory, so that reading it shows.
         .env("MallocScribble", "1")
         .env("MallocPreScribble", "1")
@@ -407,14 +416,25 @@ fn plain_run(name: &str, out: &COutput) -> Run {
     build_and_run(&out_dir(name), out, &flags)
 }
 
+/// The programs that work on lists of a million elements, and so run for longer than cc takes to
+/// build them.
+const LONG_RUNS: &[&str] = &["list_costs"];
+
 /// Builds `out` with ASan and UBSan and runs it, or `None` when cc supports neither. This build
 /// also stops at an element that is read or written without a test where the compiler was wrong to
 /// leave it out (`EM_CHECK_ARRAYS`): a write into an array that something else holds is no error
 /// for the sanitizers.
+///
+/// The build is optimised only for [`LONG_RUNS`]: the other programs run for milliseconds, so the
+/// time of cc counts.
 fn sanitized_run(name: &str, out: &COutput) -> Option<Run> {
     let flag = sanitizers()?;
     let flags = [
-        "-O0",
+        if LONG_RUNS.contains(&name) {
+            "-O1"
+        } else {
+            "-O0"
+        },
         flag,
         "-fno-sanitize-recover=all",
         "-DEM_CHECK_ARRAYS",
