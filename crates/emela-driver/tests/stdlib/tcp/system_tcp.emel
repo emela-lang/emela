@@ -1,5 +1,5 @@
 import Std.Bytes.{Bytes}
-import Std.Clock.{SystemClock}
+import Std.Clock.{Clock, SystemClock}
 import Std.Task
 import Std.Process.{Process}
 import Std.Tcp.{
@@ -209,6 +209,49 @@ fn an_interrupted_read_leaves_the_connection_open() {
     assert Task.timeout(50, || tcp.read(conn, 10)) == None
     send(conn, "after")
     assert text(Tcp.read_exact(conn, 5)) == "after"
+  }
+}
+
+@test
+fn an_interrupted_read_takes_nothing() {
+  with SystemTcp(), SystemClock {
+    tcp <- Tcp
+    clock <- Clock
+    one = tcp.connect("127.0.0.1", ECHO)
+    two = tcp.connect("127.0.0.1", ECHO)
+    send(one, "one")
+    send(two, "two")
+    # Both have an answer to read when the race starts, and only one read wins.
+    clock.sleep(200)
+    won = Task.race([|| Tcp.read_exact(one, 3), || Tcp.read_exact(two, 3)])
+    (other, left) = if text(won) == "one" { (two, "two") } else { (one, "one") }
+    assert Task.timeout(5000, || text(Tcp.read_exact(other, 3))) == Some(left)
+  }
+}
+
+## Starts `run`, and interrupts it when it first waits.
+fn interrupted[E, R](run: fn() -> () fails E uses { R }) -> () fails E uses { R } {
+  Task.race([run, || ()])
+}
+
+fn read_some(conn: Connection) -> () fails ConnectionClosed | TcpFailure uses { Tcp } {
+  tcp <- Tcp
+  tcp.read(conn, 1)
+  ()
+}
+
+@test
+fn an_operation_can_follow_an_interrupted_one_at_once() {
+  with SystemTcp() {
+    tcp <- Tcp
+    conn = tcp.connect("127.0.0.1", TLS)
+    interrupted(|| send(conn, ""))
+    send(conn, "")
+    interrupted(|| read_some(conn))
+    tcp.upgrade_tls(conn, "localhost", NoVerification)
+    interrupted(|| read_some(conn))
+    (got, _) = Task.both(|| text(Tcp.read_exact(conn, 5)), || send(conn, "after"))
+    assert got == "after"
   }
 }
 

@@ -15,9 +15,10 @@
 // refuses to start the handshake when either is not empty (`[api.std.tcp]`).
 //
 // Waits take the AbortSignal that the runtime appends (`[ext.call]`). An aborted wait returns at
-// once and leaves the connection open; the outcome is dropped by the interrupted fiber. An
-// aborted `upgradeTls` lets the handshake finish in the background: the operations that come
-// after it wait for it first.
+// once and leaves the connection open; the outcome is dropped by the interrupted fiber. So nothing
+// that arrived is in the outcome of a wait: `waitRead` waits and takes nothing, and `read` then
+// takes from the buffer without waiting. An aborted `upgradeTls` lets the handshake finish in the
+// background: the operations that come after it wait for it first.
 //
 // `with Process` imports this module even when the program never opens a connection, so it must
 // load on a host without `node:net` too (the docs playground runs programs in a browser Worker).
@@ -205,30 +206,47 @@ function abortable(promise, signal) {
   });
 }
 
-/** At least 1 and at most `max` bytes of `conn`, "End" at the end of the stream. */
-export async function read(registry, conn, max, signal) {
+/**
+ * Marks `conn` as being read or written (`what` is "reading" or "writing"), until the function it
+ * returns is called or `signal` aborts. The mark ends in the abort itself, because the program may
+ * start the next operation before the aborted wait goes on.
+ */
+function hold(conn, what, signal) {
+  let held = true;
+  conn[what] = true;
+  const release = () => {
+    if (held) conn[what] = false;
+    held = false;
+  };
+  signal?.addEventListener("abort", release, { once: true });
+  return release;
+}
+
+/** Waits until `read` has something to give: bytes, the end of the stream or a failure. */
+export async function waitRead(registry, conn, signal) {
   if (foreign(registry, conn)) return failed("Foreign");
   if (conn.reading) return failed("ReadBusy");
-  conn.reading = true;
+  const release = hold(conn, "reading", signal);
   try {
     if (await settle(conn, signal)) return failed("TcpFailure", "aborted");
-    for (;;) {
-      if (conn.closed) return failed("ConnectionClosed");
-      if (conn.size > 0) return outcome({ bytes: take(conn, max) });
-      const b = broken(conn);
-      if (b !== undefined) return b;
-      if (conn.ended) return failed("End");
+    while (conn.size === 0 && !conn.ended && broken(conn) === undefined) {
       const arrived = new Promise((resolve) => {
         conn.wake = resolve;
       });
-      if (await abortable(arrived, signal)) {
-        conn.wake = undefined;
-        return failed("TcpFailure", "aborted");
-      }
+      if (await abortable(arrived, signal)) return failed("TcpFailure", "aborted");
     }
+    return outcome({});
   } finally {
-    conn.reading = false;
+    release();
   }
+}
+
+/** At least 1 and at most `max` bytes of `conn`, "End" at the end of the stream, or "NotYet". */
+export function read(registry, conn, max) {
+  if (foreign(registry, conn)) return failed("Foreign");
+  if (conn.closed) return failed("ConnectionClosed");
+  if (conn.size > 0) return outcome({ bytes: take(conn, max) });
+  return broken(conn) ?? failed(conn.ended ? "End" : "NotYet");
 }
 
 /** Takes up to `max` bytes from the front of the buffer of `conn`. */
@@ -246,7 +264,7 @@ function take(conn, max) {
 export async function write(registry, conn, data, signal) {
   if (foreign(registry, conn)) return failed("Foreign");
   if (conn.writing) return failed("WriteBusy");
-  conn.writing = true;
+  const release = hold(conn, "writing", signal);
   try {
     if (await settle(conn, signal)) return failed("TcpFailure", "aborted");
     const b = broken(conn);
@@ -271,7 +289,7 @@ export async function write(registry, conn, data, signal) {
     if (e !== undefined && e !== null) return classify(e);
     return outcome({});
   } finally {
-    conn.writing = false;
+    release();
   }
 }
 
