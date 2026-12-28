@@ -6,7 +6,7 @@
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
-use emela_resolve::{DiagnosticKind, DirEntry, Import, ModuleId, SourceFs};
+use emela_resolve::{DiagnosticKind, DirEntry, Import, ModuleId, ModuleName, SourceFs};
 use emela_syntax::SyntaxFeatures;
 use la_arena::ArenaMap;
 
@@ -105,6 +105,9 @@ fn push_module_path(path: &mut PathBuf, module: &str) {
 #[derive(Debug, Default)]
 pub struct Parsed {
     pub imports: Vec<Import>,
+    /// The modules of the imports with a syntax error, which are not in `imports`. They are read
+    /// too, so that the names in such an import are not reported as missing.
+    pub broken_imports: Vec<ModuleName>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -146,9 +149,8 @@ pub trait Frontend {
     /// is no dependency order.
     fn check(&mut self, analysis: &Analysis, order: &[ModuleId]) -> Checked<Self::Program>;
 
-    /// Core sources bundled with the compiler. The pipeline adds them to the module table and,
-    /// like source modules, always reads them (even for a single file) and passes them to
-    /// [`Frontend::parse`].
+    /// Core sources bundled with the compiler. The pipeline adds them to the module table and
+    /// passes those it reads ([`check`]) to [`Frontend::parse`], like source modules.
     fn core_sources(&self) -> Vec<CoreSource> {
         Vec::new()
     }
@@ -367,12 +369,12 @@ impl Frontend for LexOnly {
     ) -> Parsed {
         let lexed = emela_syntax::lex_with(source.text(), features);
         Parsed {
-            imports: Vec::new(),
             diagnostics: lexed
                 .diagnostics
                 .iter()
                 .map(|d| Diagnostic::from_syntax(file, d))
                 .collect(),
+            ..Parsed::default()
         }
     }
 
@@ -398,11 +400,33 @@ impl<P> Backend<P> for NoJsBackend {
 /// checks.
 ///
 /// The module table is always complete. A project reads and analyzes every module; a single file
-/// only those reachable from the entry through imports.
+/// only those reachable from the entry through imports. Of the bundled modules, those of std are
+/// read only when an import reaches them. The others always are: a source uses them without an
+/// import (`[module.resolution]`), and so does the compiler. A module that no import reaches adds
+/// nothing to the others: an impl is in the module of its trait or its type (`[trait.impl]`).
 pub fn check<F: Frontend>(
     fs: &dyn FileSystem,
     input: &Input,
     frontend: &mut F,
+) -> (Analysis, Option<F::Program>) {
+    check_reading(fs, input, frontend, false)
+}
+
+/// [`check`], but reads every module of std. For the documentation and the language server, which
+/// show modules that no source imports; what is reported about the sources is the same.
+pub fn check_with_all_std<F: Frontend>(
+    fs: &dyn FileSystem,
+    input: &Input,
+    frontend: &mut F,
+) -> (Analysis, Option<F::Program>) {
+    check_reading(fs, input, frontend, true)
+}
+
+fn check_reading<F: Frontend>(
+    fs: &dyn FileSystem,
+    input: &Input,
+    frontend: &mut F,
+    all_std: bool,
 ) -> (Analysis, Option<F::Program>) {
     let mut analysis = Analysis::default();
     analysis.library_only = input.library_only;
@@ -491,17 +515,20 @@ pub fn check<F: Frontend>(
             .map(|(id, _)| id);
     }
 
-    // The work list. For a single file it starts at the entry and grows as imports are found.
-    let mut work: Vec<ModuleId> = if input.single_file {
-        let core = analysis
-            .modules
-            .iter()
-            .map(|(id, _)| id)
-            .filter(|&id| analysis.modules.is_core(id));
-        analysis.entry.into_iter().chain(core).collect()
-    } else {
-        analysis.modules.iter().map(|(id, _)| id).collect()
-    };
+    // The work list. It grows as imports are found: by the modules of std and, for a single file,
+    // by those next to it.
+    let mut work: Vec<ModuleId> = analysis
+        .modules
+        .iter()
+        .map(|(id, _)| id)
+        .filter(|&id| {
+            if analysis.modules.is_core(id) {
+                all_std || !analysis.modules.is_std(id)
+            } else {
+                !input.single_file || analysis.entry == Some(id)
+            }
+        })
+        .collect();
     let mut queued: ArenaMap<ModuleId, ()> = ArenaMap::default();
     for &id in &work {
         queued.insert(id, ());
@@ -534,14 +561,13 @@ pub fn check<F: Frontend>(
         let features = analysis.modules.syntax_features(module);
         let parsed = frontend.parse(module, file, &analysis.sources[file], features);
         file_diagnostics.insert(module, parsed.diagnostics);
-        if input.single_file {
-            for import in &parsed.imports {
-                if let Some(target) = analysis.modules.lookup(&import.path)
-                    && !queued.contains_idx(target)
-                {
-                    queued.insert(target, ());
-                    work.push(target);
-                }
+        let imported = parsed.imports.iter().map(|import| &import.path);
+        for name in imported.chain(&parsed.broken_imports) {
+            if let Some(target) = analysis.modules.lookup(name)
+                && !queued.contains_idx(target)
+            {
+                queued.insert(target, ());
+                work.push(target);
             }
         }
         imports.insert(module, parsed.imports);

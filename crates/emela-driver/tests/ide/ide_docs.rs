@@ -4,7 +4,7 @@ use std::path::Path;
 
 use emela_driver::{
     Analysis, Dependencies, DependencyPome, DependencyRef, Frontend, Input, MemoryFiles, Typecheck,
-    TypedProgram, check,
+    TypedProgram, check_with_all_std,
 };
 use line_index::TextSize;
 
@@ -14,7 +14,7 @@ type Ide = Typecheck;
 fn checked(fs: &MemoryFiles, dependencies: Dependencies) -> (Analysis, TypedProgram) {
     let mut input = Input::resolve(fs, Path::new("/app")).unwrap();
     input.dependencies = dependencies;
-    let (analysis, program) = check(fs, &input, &mut Typecheck::default());
+    let (analysis, program) = check_with_all_std(fs, &input, &mut Typecheck::default());
     (analysis, program.unwrap())
 }
 

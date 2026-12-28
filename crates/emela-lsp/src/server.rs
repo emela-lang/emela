@@ -841,7 +841,7 @@ where
     fn check(&mut self, input: &Input) -> Checked<F::Program> {
         let make_frontend = &mut self.make_frontend;
         self.checks.get_or_check(&self.fs, input, |fs| {
-            emela_driver::check(fs, input, &mut make_frontend())
+            emela_driver::check_with_all_std(fs, input, &mut make_frontend())
         })
     }
 
