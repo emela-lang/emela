@@ -596,7 +596,7 @@ fn plan_record(
     true
 }
 
-fn rewrite_stmt(stmt: &mut Stmt, substitution: &FxHashMap<VarId, VarId>) {
+pub(super) fn rewrite_stmt(stmt: &mut Stmt, substitution: &FxHashMap<VarId, VarId>) {
     match stmt {
         Stmt::Let {
             value, on_suspend, ..
@@ -623,7 +623,7 @@ fn rewrite_stmt(stmt: &mut Stmt, substitution: &FxHashMap<VarId, VarId>) {
     }
 }
 
-fn rewrite_term(term: &mut Term, substitution: &FxHashMap<VarId, VarId>) {
+pub(super) fn rewrite_term(term: &mut Term, substitution: &FxHashMap<VarId, VarId>) {
     match term {
         Term::Yield(v) | Term::Return(v) | Term::Break { value: v, .. } => {
             if let Some(v) = v {
