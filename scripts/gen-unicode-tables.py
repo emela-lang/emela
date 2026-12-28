@@ -6,7 +6,7 @@ generator reads only those files, so it needs no network and no external tools.
 Its output is deterministic: the same inputs always produce the same bytes.
 
 It writes the same tables twice: as Rust constants for the WASM runtime, and as C
-arrays for the native runtime (appended to ``emela_runtime.c``).
+arrays in a header for the native runtime.
 
     scripts/gen-unicode-tables.py            write the generated tables
     scripts/gen-unicode-tables.py --check    fail if a committed table is stale
@@ -52,7 +52,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CRATE_DIR = ROOT / "crates" / "emela-codegen-wasm"
 DATA_DIR = CRATE_DIR / "data" / "unicode" / VERSION
 OUTPUT = CRATE_DIR / "src" / "emit" / "runtime" / "text" / "unicode_tables.rs"
-C_OUTPUT = ROOT / "crates" / "emela-codegen-c" / "src" / "emela_unicode_tables.c"
+C_OUTPUT = ROOT / "crates" / "emela-codegen-c" / "src" / "emela_unicode_tables.h"
 
 
 def data_lines(path, handler):
@@ -265,11 +265,17 @@ def render_c(gcb, pictographic, incb):
         f" * `crates/emela-codegen-wasm/data/unicode/{VERSION}/`, the same data as the WASM runtime's",
         " * `unicode_tables.rs`. The data is under the Unicode License V3; see `LICENSE.txt` there.",
         " *",
-        " * Appended to emela_runtime.c (`RUNTIME_C` in lib.rs), before emela_unicode.c, which reads",
-        " * the tables. Each entry is `first` and `last | class << 24`, sorted by code point and",
-        " * disjoint (`last` is at most 0x10FFFF, so the class fits in the high byte). The default",
-        " * `Other` of `Grapheme_Cluster_Break` and the Hangul syllables `LV`/`LVT` (computed from the",
-        " * code point) are not in the tables. */",
+        " * Included by emela_unicode.inc, which reads the tables. Each entry is `first` and",
+        " * `last | class << 24`, sorted by code point and disjoint (`last` is at most 0x10FFFF, so the",
+        " * class fits in the high byte). The default `Other` of `Grapheme_Cluster_Break` and the",
+        " * Hangul syllables `LV`/`LVT` (computed from the code point) are not in the tables.",
+        " *",
+        " * The tables are `static`: every translation unit that includes this header gets its own",
+        " * copy of them. */",
+        "#ifndef EMELA_UNICODE_TABLES_H",
+        "#define EMELA_UNICODE_TABLES_H",
+        "",
+        "#include <stdint.h>",
         "",
         "typedef struct {",
         "  uint32_t first;",
@@ -315,6 +321,8 @@ def render_c(gcb, pictographic, incb):
     )
     out.append("")
     out.append("#undef EM_UCD")
+    out.append("")
+    out.append("#endif")
     return "\n".join(out) + "\n"
 
 

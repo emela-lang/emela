@@ -3476,3 +3476,6 @@ int em_exit(void (*cleanup)(void)) {
   fflush(stderr);
   return code;
 }
+
+/* Last, since it uses the static helpers above. */
+#include "emela_unicode.inc"

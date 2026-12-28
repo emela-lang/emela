@@ -144,7 +144,8 @@ fn build_writes_the_executable() {
     assert_eq!(codes(&analysis), []);
     let entry = entry.unwrap();
     assert_eq!(entry, dir.join(C_EXECUTABLE));
-    for file in ["main.c", "emela_runtime.c", "emela_runtime.h"] {
+    assert!(dir.join("main.c").exists());
+    for (file, _) in emela_codegen_c::RUNTIME_FILES {
         assert!(dir.join(file).exists(), "{file}");
     }
     let out = Command::new(&entry).output().unwrap();
@@ -1713,9 +1714,7 @@ fn runtime_object_reuses_disk_cache_and_passes_all_flags() {
             &version.stderr,
             &emela_driver::CC_FLAGS,
             &flags,
-            emela_codegen_c::RUNTIME_C,
-            emela_codegen_c::RUNTIME_H,
-            emela_codegen_c::EMELA_H,
+            &emela_codegen_c::RUNTIME_FILES,
         )
     );
     assert_eq!(obj1.file_name().unwrap().to_str().unwrap(), expected_name);
@@ -1851,11 +1850,12 @@ fn runtime_cache_key_changes_with_every_input_and_is_process_independent() {
     let v_err = b"";
     let cc_flags = ["-std=c11", "-O2"];
     let flags = vec!["-DEMELA_LEAK_CHECK".to_owned()];
-    let rt_c = "int em_rt(void) { return 0; }";
-    let rt_h = "int em_rt(void);";
-    let em_h = "typedef int em_int;";
+    let files = [
+        ("rt.c", "int em_rt(void) { return 0; }"),
+        ("rt.h", "int em_rt(void);"),
+    ];
 
-    let base = crate::c_common::cache_key(cc, v_out, v_err, &cc_flags, &flags, rt_c, rt_h, em_h);
+    let base = crate::c_common::cache_key(cc, v_out, v_err, &cc_flags, &flags, &files);
 
     // Must match a plain hash of only the explicit inputs, so no PID or random state can enter.
     let mut expected = DefaultHasher::new();
@@ -1864,61 +1864,39 @@ fn runtime_cache_key_changes_with_every_input_and_is_process_independent() {
     v_err.hash(&mut expected);
     cc_flags.as_slice().hash(&mut expected);
     flags.as_slice().hash(&mut expected);
-    rt_c.hash(&mut expected);
-    rt_h.hash(&mut expected);
-    em_h.hash(&mut expected);
+    files.as_slice().hash(&mut expected);
     assert_eq!(base, expected.finish());
 
     assert_ne!(
         base,
-        crate::c_common::cache_key(
-            Path::new("clang"),
-            v_out,
-            v_err,
-            &cc_flags,
-            &flags,
-            rt_c,
-            rt_h,
-            em_h
-        )
+        crate::c_common::cache_key(Path::new("clang"), v_out, v_err, &cc_flags, &flags, &files)
     );
     assert_ne!(
         base,
-        crate::c_common::cache_key(cc, b"gcc 15.0", v_err, &cc_flags, &flags, rt_c, rt_h, em_h)
+        crate::c_common::cache_key(cc, b"gcc 15.0", v_err, &cc_flags, &flags, &files)
     );
     assert_ne!(
         base,
-        crate::c_common::cache_key(cc, v_out, b"warn", &cc_flags, &flags, rt_c, rt_h, em_h)
+        crate::c_common::cache_key(cc, v_out, b"warn", &cc_flags, &flags, &files)
     );
     assert_ne!(
         base,
-        crate::c_common::cache_key(
-            cc,
-            v_out,
-            v_err,
-            &["-std=c11", "-O0"],
-            &flags,
-            rt_c,
-            rt_h,
-            em_h
-        )
+        crate::c_common::cache_key(cc, v_out, v_err, &["-std=c11", "-O0"], &flags, &files)
     );
     assert_ne!(
         base,
-        crate::c_common::cache_key(cc, v_out, v_err, &cc_flags, &[], rt_c, rt_h, em_h)
+        crate::c_common::cache_key(cc, v_out, v_err, &cc_flags, &[], &files)
     );
-    assert_ne!(
-        base,
-        crate::c_common::cache_key(cc, v_out, v_err, &cc_flags, &flags, "changed", rt_h, em_h)
-    );
-    assert_ne!(
-        base,
-        crate::c_common::cache_key(cc, v_out, v_err, &cc_flags, &flags, rt_c, "changed", em_h)
-    );
-    assert_ne!(
-        base,
-        crate::c_common::cache_key(cc, v_out, v_err, &cc_flags, &flags, rt_c, rt_h, "changed")
-    );
+    for changed in [
+        [("rt.c", "changed"), files[1]],
+        [files[0], ("rt.h", "changed")],
+        [files[0], ("renamed.h", files[1].1)],
+    ] {
+        assert_ne!(
+            base,
+            crate::c_common::cache_key(cc, v_out, v_err, &cc_flags, &flags, &changed)
+        );
+    }
 }
 
 /// Profiling builds ignore `CoreC::with_runtime_object` and compile `emela_runtime.c` in one
