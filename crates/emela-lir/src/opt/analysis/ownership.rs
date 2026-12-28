@@ -45,7 +45,7 @@
 //! # Stage
 //!
 //! The facts are computed where liveness is defined, [`crate::Stage::DefectsExplicit`] and later, and
-//! they use [`super::liveness`] and [`super::borrow`]. Before that stage the answer is `Unknown`
+//! they use [`super::borrow`]. Before that stage the answer is `Unknown`
 //! (no liveness: a `protect` cleanup is not modelled). At [`crate::Stage::RefCounted`] the explicit
 //! `dup`/`drop` are read as facts about the reference, so the analysis agrees with the verifier's
 //! balance on those stages too.
@@ -108,7 +108,7 @@ impl Analysis for Ownership {
         // The ownership facts are defined where liveness is: before `DefectsExplicit` a `protect`
         // cleanup can be reached through an exit the liveness walk does not model, so neither
         // analysis guesses.
-        if liveness::analyze(m).is_unknown() {
+        if !liveness::answers(m) {
             return Fact::Unknown;
         }
         let borrows = match borrow::analyze(m) {
@@ -123,6 +123,20 @@ impl Analysis for Ownership {
             refs.insert(id, function_facts(m, id, f, &borrows));
         }
         Fact::Known(refs)
+    }
+}
+
+/// The facts of one function, or `Unknown`: what [`analyze`] has under `f`, for a consumer that asks
+/// about few functions. `borrows` are the borrow facts of `m`.
+pub fn of_function(
+    m: &Module,
+    f: FnId,
+    borrows: &borrow::BorrowFacts,
+) -> Fact<FxHashMap<StmtId, StatementFacts>> {
+    if liveness::answers(m) {
+        Fact::Known(function_facts(m, f, &m.functions[f], borrows))
+    } else {
+        Fact::Unknown
     }
 }
 
