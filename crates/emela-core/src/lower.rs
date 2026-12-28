@@ -365,26 +365,32 @@ pub fn lower_with(
 
 /// Resolves the handlers known at compile time ([`crate::opt::handlers`]) in the monomorphic
 /// module, and drops the functions that nothing calls after it by monomorphizing again from the
-/// same roots.
+/// same roots. The scheduler goes too if nothing that may suspend is left
+/// ([`crate::opt::suspension`]). Returns how many calls it resolved.
 fn resolve_handlers(mono: &mut crate::mono::Monomorphized) -> u32 {
     let resolved = crate::opt::handlers::static_handlers(&mut mono.module, &mono.roots);
-    crate::opt::check(&mono.module);
-    if resolved == 0 {
-        return 0;
+    if !resolved.changed {
+        return resolved.calls;
     }
     let mut roots = mono.roots.clone();
     let program_roots = roots.len();
-    roots.extend((mono.module.scheduler.iter()).flat_map(crate::ir::Scheduler::functions));
     let mut new = crate::mono::monomorphize_traced(&mono.module, &roots);
-    if let Ok(functions) = new.roots.split_off(program_roots).try_into() {
-        new.module.scheduler = Some(crate::ir::Scheduler::new(functions));
+    if let Some(scheduler) = &mono.module.scheduler
+        && !crate::opt::suspension::clear_unused_marks(&mut new.module)
+    {
+        roots.extend(scheduler.functions());
+        new = crate::mono::monomorphize_traced(&mono.module, &roots);
+        if let Ok(functions) = new.roots.split_off(program_roots).try_into() {
+            new.module.scheduler = Some(crate::ir::Scheduler::new(functions));
+        }
     }
+    crate::opt::check(&new.module);
     // From the new functions to those lowering made. A copy for a handler has none.
     new.origins = (new.origins.iter())
         .filter_map(|(f, &old)| Some((f, *mono.origins.get(old)?)))
         .collect();
     *mono = new;
-    resolved
+    resolved.calls
 }
 
 /// The [`CoreFns`] map of the monomorphic module: every output function whose input lowering
