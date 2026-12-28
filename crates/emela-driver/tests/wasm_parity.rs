@@ -1769,6 +1769,11 @@ fn main() {
         "held_captures",
         include_str!("../../emela-codegen-c/tests/programs/held_captures.emel"),
     ),
+    // A capability of several effects passed as fewer of them (`[effect.use]`).
+    (
+        "narrowed_capability_arguments",
+        include_str!("../../emela-codegen-c/tests/programs/narrowed_capability_arguments.emel"),
+    ),
     // A record and a tuple as results of a call through a function value that may suspend, where
     // no function with that result does.
     (

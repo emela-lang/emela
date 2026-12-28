@@ -35,8 +35,7 @@ impl<'a> Lowerer<'a> {
             .into_iter()
             .zip(written)
             .map(|(pos, arg)| {
-                let ty = self.expr_ty(arg);
-                let ty = self.ty(ty);
+                let ty = self.value_ty(arg);
                 (pos, self.expr(arg), ty)
             })
             .collect();
