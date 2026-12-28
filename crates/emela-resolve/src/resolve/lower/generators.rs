@@ -21,7 +21,8 @@
 //! the arm `Break -> fail Break` above it. `p` is bound by a binding, so a pattern that can fail to
 //! match is reported as it is in a binding.
 
-use emela_syntax::SyntaxNode;
+use emela_syntax::ast::{self, AstNode};
+use emela_syntax::{SyntaxKind, SyntaxNode};
 use rowan::TextRange;
 use smol_str::SmolStr;
 
@@ -40,13 +41,24 @@ pub(super) enum ForScope {
     Function,
 }
 
+/// The module of the definitions that `for` and `break` are lowered to.
+fn generator_module() -> ModuleName {
+    ModuleName::new([crate::STD, "Generator"])
+}
+
+/// The bundled module that `file` uses without importing it, which [`crate::imports`] does not
+/// list: `Std.Generator`, for a `for`. A program is resolved with it, or the `for` is lowered to a
+/// missing expression.
+pub fn implicit_import(file: &ast::SourceFile) -> Option<ModuleName> {
+    let mut nodes = file.syntax().descendants();
+    let has_for = nodes.any(|node| node.kind() == SyntaxKind::FOR_EXPR);
+    has_for.then(generator_module)
+}
+
 impl Lower<'_, '_> {
     /// The definition `name` of `Std.Generator`. `None` without the bundled sources.
     fn generator_def(&self, ns: Ns, name: &str) -> Option<DefId> {
-        let module = self
-            .r
-            .modules()
-            .lookup(&ModuleName::new([crate::STD, "Generator"]))?;
+        let module = self.r.modules().lookup(&generator_module())?;
         self.r.scope_entry(module, ns, name).map(|e| e.target)
     }
 

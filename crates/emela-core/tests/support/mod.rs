@@ -8,7 +8,7 @@ use emela_core::{LowerError, LowerInput, Module, Roots, lower_with};
 use emela_resolve::hir::Program;
 use emela_resolve::{
     MemoryFs, ModuleId, ModuleMap, ModuleName, NoBuiltins, build_import_graph, collect_modules,
-    imports, resolve,
+    implicit_import, imports, resolve,
 };
 use emela_types::{CheckOptions, check_program_with};
 use la_arena::ArenaMap;
@@ -44,8 +44,9 @@ pub fn parse_core(text: &str) -> (emela_syntax::Parse, Vec<emela_resolve::Import
 /// allowed.
 ///
 /// Resolving and checking all of std takes far longer than a test program does. So, unless `all`,
-/// a module of `core` with a namespace is read only when an import reaches it, and those under
-/// `Rootstock` also when lowering may call the scheduler ([`emela_core::may_need_scheduler`]).
+/// a module of `core` with a namespace is read only when an import reaches it
+/// ([`implicit_import`] counts as one), and those under `Rootstock` also when lowering may call the
+/// scheduler ([`emela_core::may_need_scheduler`]).
 pub fn resolve_files<'s>(
     files: &[(&str, &'s str)],
     core: &[(&str, &'s str)],
@@ -104,6 +105,7 @@ pub fn resolve_files<'s>(
         };
         assert!(parse.diagnostics().is_empty(), "{:?}", parse.diagnostics());
         work.extend(import_list.iter().filter_map(|i| modules.lookup(&i.path)));
+        work.extend(implicit_import(&parse.tree()).and_then(|name| modules.lookup(&name)));
         if emela_core::may_need_scheduler(&modules[id].name.to_string(), text) {
             let rootstock = modules.iter().map(|(id, _)| id);
             work.extend(rootstock.filter(|&id| modules.is_rootstock(id)));

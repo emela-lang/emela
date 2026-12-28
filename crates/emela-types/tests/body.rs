@@ -33,6 +33,22 @@ fn core_sources_typecheck() {
     assert_eq!(out, "");
 }
 
+/// `for` uses `Std.Generator`, which a program need not import. Without that module the `for` would
+/// be a missing expression, with no diagnostic.
+#[test]
+fn for_needs_no_import() {
+    let src = "fn f() {\n  for x <- |out| { out.yield(1) } { dbg(x) }\n}\n";
+    insta::assert_snapshot!(run(src), @r"
+    f: fn() -> () uses { Io }
+      out: use Yield[Int, ()]
+      _: ()
+      x: Int
+      _: use Generator[Int, (), (), {}]
+      for: fn() -> () uses { Io, _ }
+      _: Int
+    ");
+}
+
 #[test]
 fn literals_and_bindings() {
     insta::assert_snapshot!(run(r#"
