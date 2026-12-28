@@ -10,7 +10,7 @@ use emela_resolve::hir::{
     Program, Res, Span, TypeId, TypeItem, TypeKind, TypeParam, TypeRef,
 };
 use la_arena::ArenaMap;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use smol_str::SmolStr;
 
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
@@ -1547,6 +1547,10 @@ pub fn is_immediate_effect(program: &Program, effect: DefId) -> bool {
 /// by type and enum definitions.
 pub(crate) type DeclSets = ArenaMap<DefId, Vec<Option<SetKind>>>;
 
+/// The type parameters of declarations, by their positions, whose kinds are not known yet
+/// ([`decl_sets`]).
+type Undecided = FxHashSet<(DefId, usize)>;
+
 /// Decides type parameter kinds from where they are used (spec 9.2). A type parameter written only
 /// in `fails` or `uses` clauses is a set; otherwise an ordinary type (written both as a value type
 /// and in `fails`, it is the type of a single error, spec 7.2). Type parameters written as set
@@ -1629,14 +1633,11 @@ fn mark_all(
     params: &[DefId],
     types: impl IntoIterator<Item = TypeId>,
 ) -> Vec<(bool, Option<SetKind>)> {
-    let mut marks = Marks {
-        in_type: vec![false; params.len()],
-        in_set: vec![None; params.len()],
-    };
+    let mut marks = Marks::new(params.len());
     for ty in types {
         mark_params(program, decls, params, ty, &mut marks);
     }
-    marks.in_type.into_iter().zip(marks.in_set).collect()
+    marks.into_iter().collect()
 }
 
 pub(crate) struct Marks {
@@ -1645,6 +1646,18 @@ pub(crate) struct Marks {
 }
 
 impl Marks {
+    fn new(params: usize) -> Self {
+        Marks {
+            in_type: vec![false; params],
+            in_set: vec![None; params],
+        }
+    }
+
+    /// Of each type parameter, whether it is written as a type, and the set that it is written as.
+    fn into_iter(self) -> impl Iterator<Item = (bool, Option<SetKind>)> {
+        self.in_type.into_iter().zip(self.in_set)
+    }
+
     fn set(&mut self, i: usize, kind: SetKind) {
         self.in_set[i].get_or_insert(kind);
     }
@@ -1653,6 +1666,19 @@ impl Marks {
 fn mark_params(
     program: &Program,
     decls: &DeclSets,
+    params: &[DefId],
+    ty: TypeId,
+    marks: &mut Marks,
+) {
+    mark_params_in(program, decls, None, params, ty, marks);
+}
+
+/// [`mark_params`]. A type parameter passed bare to one in `undecided` is not marked: what that one
+/// is decides it ([`decl_sets`]).
+fn mark_params_in(
+    program: &Program,
+    decls: &DeclSets,
+    undecided: Option<&Undecided>,
     params: &[DefId],
     ty: TypeId,
     marks: &mut Marks,
@@ -1670,7 +1696,15 @@ fn mark_params(
                 Res::Def(def) => decls.get(*def),
                 _ => None,
             };
+            let pending = |j: usize| matches!(res, Res::Def(def) if undecided.is_some_and(|u| u.contains(&(*def, j))));
             for (j, &a) in args.iter().enumerate() {
+                if pending(j)
+                    && let TypeKind::Path { res, args } = &program.types[a].kind
+                    && args.is_empty()
+                    && position(res).is_some()
+                {
+                    continue;
+                }
                 // A type parameter written as a set type argument is a set.
                 if let Some(kind) = sets.and_then(|s| s.get(j).copied().flatten())
                     && let TypeKind::Path { res, args } = &program.types[a].kind
@@ -1680,12 +1714,12 @@ fn mark_params(
                     marks.set(i, kind);
                     continue;
                 }
-                mark_params(program, decls, params, a, marks);
+                mark_params_in(program, decls, undecided, params, a, marks);
             }
         }
         TypeKind::Tuple(elems) => {
             for &e in elems {
-                mark_params(program, decls, params, e, marks);
+                mark_params_in(program, decls, undecided, params, e, marks);
             }
         }
         TypeKind::Fn {
@@ -1695,10 +1729,10 @@ fn mark_params(
             uses,
         } => {
             for &p in fn_params {
-                mark_params(program, decls, params, p, marks);
+                mark_params_in(program, decls, undecided, params, p, marks);
             }
             if let Some(ret) = ret {
-                mark_params(program, decls, params, *ret, marks);
+                mark_params_in(program, decls, undecided, params, *ret, marks);
             }
             for (res, _) in fails.iter().flat_map(|f| &f.items) {
                 if let Some(i) = position(res) {
@@ -1706,7 +1740,7 @@ fn mark_params(
                 }
             }
             for item in uses.iter().flat_map(|u| &u.items) {
-                mark_effect(program, decls, params, item, marks);
+                mark_effect_in(program, decls, undecided, params, item, marks);
             }
         }
         TypeKind::ErrorSet(set) => {
@@ -1718,12 +1752,12 @@ fn mark_params(
         }
         TypeKind::EffectSet(set) => {
             for item in &set.items {
-                mark_effect(program, decls, params, item, marks);
+                mark_effect_in(program, decls, undecided, params, item, marks);
             }
         }
         TypeKind::Cap(effects) => {
             for effect in effects {
-                mark_effect(program, decls, params, effect, marks);
+                mark_effect_in(program, decls, undecided, params, effect, marks);
             }
         }
         TypeKind::SelfType | TypeKind::Unit | TypeKind::Missing => {}
@@ -1733,9 +1767,10 @@ fn mark_params(
 /// Elements of an effect set. A type parameter itself is a set; an effect's type arguments (the
 /// `S` of `State[S]`, spec 8.1) are ordinary types, except at the set type parameters of a
 /// built-in effect (the `E` and `R` of `Tasks[E, R]`).
-pub(crate) fn mark_effect(
+fn mark_effect_in(
     program: &Program,
     decls: &DeclSets,
+    undecided: Option<&Undecided>,
     params: &[DefId],
     item: &EffectRef,
     marks: &mut Marks,
@@ -1756,7 +1791,7 @@ pub(crate) fn mark_effect(
             mark_set_arg(program, &position, kind, a, marks);
             continue;
         }
-        mark_params(program, decls, params, a, marks);
+        mark_params_in(program, decls, undecided, params, a, marks);
     }
 }
 
@@ -1832,17 +1867,38 @@ fn decl_sets(program: &Program) -> DeclSets {
             .collect();
         sets.insert(def, kinds);
     }
+    // A type parameter is undecided until something other than another undecided one says what it
+    // is: a type parameter passed to an undecided one counts neither as a type nor as a set. A
+    // declaration can so pass its set type parameter to itself and through others, in any order.
+    let mut undecided: Undecided = FxHashSet::default();
+    for (def, params, _) in &decls {
+        undecided.extend((0..params.len()).map(|i| (*def, i)));
+        sets.insert(*def, vec![None; params.len()]);
+    }
     loop {
         let mut changed = false;
         for (def, params, types) in &decls {
-            let kinds = classify_sets(program, &sets, params, types.iter().copied());
-            if sets.get(*def) != Some(&kinds) {
-                sets.insert(*def, kinds);
-                changed = true;
+            let mut marks = Marks::new(params.len());
+            for &ty in types {
+                mark_params_in(program, &sets, Some(&undecided), params, ty, &mut marks);
+            }
+            for (i, (in_type, in_set)) in marks.into_iter().enumerate() {
+                if !in_type && in_set.is_none() {
+                    continue;
+                }
+                // A type wins over a set (the use as a set is then reported), so what is
+                // decided changes at most once more.
+                let kind = if in_type { None } else { in_set };
+                changed |= undecided.remove(&(*def, i));
+                changed |= std::mem::replace(&mut sets[*def][i], kind) != kind;
             }
         }
         if !changed {
-            break;
+            if undecided.is_empty() {
+                break;
+            }
+            // Those left are not used, or passed only to each other: ordinary types.
+            undecided.clear();
         }
     }
     // Built-in handlers decide them from the effects they implement and the parameters of their

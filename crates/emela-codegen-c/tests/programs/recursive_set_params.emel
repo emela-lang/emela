@@ -1,0 +1,117 @@
+# Declarations that pass their set type parameters to themselves (`[type.fn]`): in a function type of
+# a field, through another declaration, and for a set of errors. One that is only passed on, or is
+# also the type of a value, is an ordinary type.
+
+error Missing
+
+effect Db {
+  fn query(q: String) -> String
+}
+
+handler MemDb: Db {
+  fn query(q) { q }
+}
+
+enum Node[R] {
+  Text(fn() -> String fails {} uses { R })
+  Element(tag: String, children: List[fn() -> Node[R] fails {} uses { R }])
+}
+
+fn render[R](node: Node[R]) -> String uses { R } {
+  node match {
+    Text(f) -> f()
+    Element(tag, children) -> {
+      inner = List.map(children, |c| render(c()))
+      "<#{tag}>#{List.join(inner, "")}</#{tag}>"
+    }
+  }
+}
+
+enum Plan[E] {
+  Done(Int)
+  Then(Step[E])
+}
+
+type Step[E](run: fn() -> Plan[E] fails E uses {})
+
+fn finish[E](plan: Plan[E]) -> Int fails E {
+  plan match {
+    Done(n)    -> n
+    Then(step) -> finish(step.run())
+  }
+}
+
+# The declaration that only passes `R` on comes after the one that uses it, and before.
+type Tree[R](run: fn() -> () fails {} uses { R }, kids: Kids[R])
+
+type Kids[R](items: List[Tree[R]])
+
+type Fields[R](items: List[Branch[R]])
+
+type Branch[R](run: fn() -> () fails {} uses { R }, fields: Fields[R])
+
+fn run_tree[R](tree: Tree[R]) -> () uses { R } {
+  (tree.run)()
+  tree.kids.items.each(|kid| run_tree(kid))
+}
+
+fn run_branch[R](branch: Branch[R]) -> () uses { R } {
+  (branch.run)()
+  branch.fields.items.each(|field| run_branch(field))
+}
+
+type Boxed[A](value: A, next: Option[Boxed[A]])
+
+fn sum(box: Boxed[Int]) -> Int {
+  box.next match {
+    Some(next) -> box.value + sum(next)
+    None       -> box.value
+  }
+}
+
+enum Chain[A] {
+  End
+  Link(Option[Chain[A]])
+}
+
+fn depth[A](chain: Chain[A]) -> Int {
+  chain match {
+    Link(Some(next)) -> 1 + depth(next)
+    _                -> 0
+  }
+}
+
+fn main() {
+  with MemDb {
+    page = Element(
+      tag: "p",
+      children: [
+        || Text(|| {
+          db <- Db
+          db.query("x")
+        }),
+        || Element(tag: "b", children: []),
+      ],
+    )
+    _ = dbg(render(page))
+  }
+  plan = Then(Step(run: || Then(Step(run: || Done(5)))))
+  _ = dbg(finish(plan))
+  stops = Then(Step(run: || fail Missing))
+  _ = dbg(
+    finish(stops) escape {
+      Missing -> -1
+    },
+  )
+  _ = dbg(sum(Boxed(value: 1, next: Some(Boxed(value: 2, next: None)))))
+  say = |text: String| || {
+    _ = dbg(text)
+    ()
+  }
+  leaf = Tree(run: say("leaf"), kids: Kids(items: []))
+  run_tree(Tree(run: say("tree"), kids: Kids(items: [leaf, leaf])))
+  twig = Branch(run: say("twig"), fields: Fields(items: []))
+  run_branch(Branch(run: say("branch"), fields: Fields(items: [twig])))
+  chain: Chain[String] = Link(Some(Link(Some(End))))
+  _ = dbg(depth(chain))
+}

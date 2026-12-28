@@ -1,0 +1,8 @@
+---
+source: crates/emela-types/tests/effects/declaration_sets.rs
+expression: shown
+---
+tree: fn(Top[Tick], Kids[Tick], Loose[Int]) -> Tree[Tick]
+  top: Top[Tick]
+  kids: Kids[Tick]
+  loose: Loose[Int]
