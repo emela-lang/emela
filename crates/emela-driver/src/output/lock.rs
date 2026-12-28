@@ -8,6 +8,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use same_file::Handle;
+
 /// Removed with the lock: the directory holds the output and nothing else (`[cmd.compiler]`,
 /// `[cmd.test.out-dir]`).
 const LOCK_FILE: &str = ".emela-lock";
@@ -15,7 +17,7 @@ const LOCK_FILE: &str = ".emela-lock";
 /// An output directory that no other process locks while this value lives.
 #[derive(Debug)]
 pub(crate) struct OutputLock {
-    held: Option<(File, PathBuf)>,
+    held: Option<(Handle, PathBuf)>,
 }
 
 impl OutputLock {
@@ -30,7 +32,7 @@ impl OutputLock {
         let mut lock = || {
             std::fs::create_dir_all(dir)?;
             loop {
-                let file = lock_file(&path, &mut waiting)?;
+                let file = Handle::from_file(lock_file(&path, &mut waiting)?)?;
                 // Another process removed this file while this one waited for it: the directory is
                 // locked with the file that has the name now.
                 if same_entry(&file, &path)? {
@@ -84,38 +86,25 @@ fn open(path: &Path) -> io::Result<File> {
 
 /// Whether `file` is still the regular file at `path`, rather than one that another process
 /// removed while this one waited for its lock.
-fn same_entry(file: &File, path: &Path) -> io::Result<bool> {
-    let path_meta = match std::fs::symlink_metadata(path) {
-        Ok(meta) => meta,
-        Err(err)
-            if matches!(
-                err.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
-            ) =>
-        {
-            return Ok(false);
+///
+/// An open file does not keep its name on Windows either: `remove_file` frees the name at once
+/// where the file system can, and another process can make a new file with it.
+fn same_entry(file: &Handle, path: &Path) -> io::Result<bool> {
+    let at_path = std::fs::symlink_metadata(path).and_then(|meta| {
+        if !meta.file_type().is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "lock path is not a regular file",
+            ));
         }
-        Err(err) => return Err(err),
-    };
-    if !path_meta.file_type().is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "lock path is not a regular file",
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let file_meta = file.metadata()?;
-        Ok(file_meta.dev() == path_meta.dev() && file_meta.ino() == path_meta.ino())
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = file;
-        // On Windows, `remove_file` marks an open file delete-pending, so `symlink_metadata(path)`
-        // fails with `PermissionDenied` or `NotFound` until every handle to it closes; while this
-        // handle is still open, no other file can take the name.
-        Ok(true)
+        Handle::from_path(path)
+    });
+    match at_path {
+        Ok(at_path) => Ok(at_path == *file),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        // The file is being removed (see `open`).
+        Err(err) if cfg!(windows) && err.kind() == io::ErrorKind::PermissionDenied => Ok(false),
+        Err(err) => Err(err),
     }
 }
 
@@ -239,6 +228,57 @@ mod tests {
         waiter.join().unwrap();
         third.join().unwrap();
         std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_removed_file_does_not_lock_beside_the_one_made_after_it() {
+        let dir = temp("made-after");
+        let path = dir.join(LOCK_FILE);
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = File::create(&path).unwrap();
+        first.lock().unwrap();
+        let (send, events) = mpsc::channel();
+        let waiter = std::thread::spawn({
+            let dir = dir.clone();
+            move || {
+                let _lock = OutputLock::take(&dir, || send.send("waits").unwrap());
+                send.send("locked").unwrap();
+            }
+        });
+        assert_eq!(events.recv(), Ok("waits"));
+        // The first removes its file, and another process makes a new one and locks it, before the
+        // waiter gets the lock of the removed file.
+        std::fs::remove_file(&path).unwrap();
+        let third = File::create_new(&path).unwrap();
+        third.lock().unwrap();
+        drop(first);
+        assert!(
+            events.recv_timeout(Duration::from_millis(200)).is_err(),
+            "two hold the lock of one directory"
+        );
+        std::fs::remove_file(&path).unwrap();
+        drop(third);
+        assert_eq!(events.recv(), Ok("locked"));
+        waiter.join().unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
+    /// It is not tried again and again.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_locked() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp("unreadable");
+        let path = dir.join(LOCK_FILE);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, "").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o200)).unwrap();
+        // Root reads every file.
+        if File::open(&path).is_err() {
+            let lock = OutputLock::take(&dir, || panic!("nothing has locked it"));
+            assert!(lock.held.is_none());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
