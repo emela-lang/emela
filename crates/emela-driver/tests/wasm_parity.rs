@@ -1779,6 +1779,10 @@ fn main() {
         "narrowed_capability_arguments",
         include_str!("../../emela-codegen-c/tests/programs/narrowed_capability_arguments.emel"),
     ),
+    (
+        "written_back_set_params",
+        include_str!("../../emela-codegen-c/tests/programs/written_back_set_params.emel"),
+    ),
     // A record and a tuple as results of a call through a function value that may suspend, where
     // no function with that result does.
     (
