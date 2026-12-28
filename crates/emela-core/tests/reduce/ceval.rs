@@ -302,6 +302,135 @@ fn main() {
     assert_eq!(calls, 1, "{}", dump(&m));
 }
 
+/// A string counts by its length, both in the size of a value written back and in the fuel. One that
+/// is too long to write back may still be read by what is evaluated; one that takes more than the
+/// fuel is not made.
+#[test]
+fn a_string_counts_by_its_length() {
+    let files = [(
+        "main.emel",
+        "\
+fn grow(n: Int, s: String) -> String {
+  if n == 0 { s } else { grow(n - 1, \"#{s}#{s}\") }
+}
+
+fn main() {
+  dbg(grow(3, \"ab\"))
+  dbg(grow(16, \"x\"))
+  dbg(String.byte_size(grow(16, \"x\")))
+  dbg(String.byte_size(grow(28, \"x\")))
+  ()
+}
+",
+    )];
+    let (m, _) = lower_files_mono_with_stats(&files, "c", true);
+    let main = body(&m, "main");
+    assert!(has_lit(main, &Lit::String("ab".repeat(8))), "{}", dump(&m));
+    assert!(has_lit(main, &Lit::Int(65_536)), "{}", dump(&m));
+    let calls = count(main, &|e| matches!(e, Expr::Call { .. }));
+    assert_eq!(calls, 2, "{calls} calls");
+}
+
+/// Remembering a call takes fuel by the length of the strings it is given: these 22,500 calls are
+/// evaluated with a short string, and take more than the fuel with a long one.
+#[test]
+fn a_recursion_over_a_long_string_stays() {
+    let doublings = if cfg!(debug_assertions) { "15" } else { "20" };
+    let main = "\
+fn grow(n: Int, s: String) -> String {
+  if n == 0 { s } else { grow(n - 1, \"#{s}#{s}\") }
+}
+
+fn paths(s: String, i: Int, j: Int) -> Int {
+  if i == 0 || j == 0 {
+    String.byte_size(s)
+  } else {
+    (paths(s, i - 1, j) + paths(s, i, j - 1)) % 1000
+  }
+}
+
+fn main() {
+  dbg(paths(\"ab\", 150, 150) - 5000)
+  dbg(paths(grow(DOUBLINGS, \"x\"), 150, 150))
+  ()
+}
+"
+    .replace("DOUBLINGS", doublings);
+    let (m, _) = lower_files_mono_with_stats(&[("main.emel", main.as_str())], "c", true);
+    let main = body(&m, "main");
+    let evaluated = count(
+        main,
+        &|e| matches!(e, Expr::Lit(Lit::Int(n)) if (-5000..-4000).contains(n)),
+    );
+    let calls = count(main, &|e| matches!(e, Expr::Call { .. }));
+    assert_eq!((evaluated, calls), (1, 2), "{}", dump(&m));
+}
+
+/// A comparison of two lists takes fuel for each element.
+#[test]
+fn comparisons_over_the_fuel_stay() {
+    let files = [(
+        "main.emel",
+        "\
+fn same(n: Int, xs: List[Int], ys: List[Int], k: Int) -> Int {
+  if n == 0 { k } else { same(n - 1, xs, ys, if xs == ys { k + 1 } else { k }) }
+}
+
+fn main() {
+  dbg(same(100, List.range(0, 100), List.range(0, 100), 7))
+  dbg(same(100000, List.range(0, 1000), List.range(0, 1000), 7))
+  ()
+}
+",
+    )];
+    let (m, _) = lower_files_mono_with_stats(&files, "c", true);
+    let main = body(&m, "main");
+    assert!(has_lit(main, &Lit::Int(107)), "{}", dump(&m));
+    assert!(!has_lit(main, &Lit::Int(100_007)), "{}", dump(&m));
+}
+
+/// Each node of this tree holds the same subtree twice, so there are 60 nodes and 2^60 paths. The
+/// value is evaluated without following every path.
+#[test]
+fn a_tree_that_shares_its_subtrees_is_evaluated() {
+    let files = [(
+        "main.emel",
+        "\
+enum Tree {
+  Leaf
+  Node(left: Tree, right: Tree)
+}
+
+fn full(n: Int) -> Tree {
+  if n == 0 {
+    Leaf
+  } else {
+    t = full(n - 1)
+    Node(left: t, right: t)
+  }
+}
+
+fn depth(t: Tree) -> Int {
+  t match {
+    Leaf          -> 0
+    Node(left, _) -> 1 + depth(left)
+  }
+}
+
+fn main() {
+  t = full(60)
+  dbg(depth(t) * 1000)
+  dbg(depth(t) + 1)
+  ()
+}
+",
+    )];
+    let (m, _) = lower_files_mono_with_stats(&files, "c", true);
+    let main = body(&m, "main");
+    assert!(has_lit(main, &Lit::Int(60_000)), "{}", dump(&m));
+    assert!(has_lit(main, &Lit::Int(61)), "{}", dump(&m));
+}
+
 /// `Array.map` of a constant array is evaluated also when it was fused into a loop over positions,
 /// and an array that is written keeps its value where it is read again.
 #[test]
