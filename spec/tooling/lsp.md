@@ -31,7 +31,7 @@ This section defines the contents of the responses that `emela lsp` (`[cmd.lsp]`
 - The project a document belongs to is determined from its path by the rules of `[module.name]`. For a file inside a project, the input is the project directory, as with `emela check <project>` (the entry is `src/main.emel`). If no `Pome.toml` is found, the file is in single-file mode, and that file is the entry. Every open single file is checked as an entry.
 - In single-file mode, only the files reachable from the entry through imports are read (`[module.name]`).
 - If a folder in `workspaceFolders` of initialize (or `rootUri` if absent) has a `Pome.toml`, the server checks that project and reports diagnostics even before any file is opened. It does nothing for folders without `Pome.toml`.
-- The check that produces diagnostics is the same as `emela check`. Because no target is chosen, target-dependent checks are not run (`[ext.decl]`).
+- The check that produces diagnostics is the same as `emela lint` without `--fix` (`[cmd.lint]`): that of `emela check`, with lints. Because no target is chosen, target-dependent checks are not run (`[ext.decl]`).
 - The language server applies the `[experimental]` of each Pome, as the commands do. It has no flags for experimental features.
 - When answering a request, the server checks again with the contents at that point. When changes arrive in succession, the server reads all arrived notifications before checking, and if more changes have arrived after the check, it checks again without sending that result.
 
@@ -214,8 +214,8 @@ capabilities: x, y
 
 ## Code actions `[lsp.code-action]`
 
-- There are two kinds: `refactor.rewrite` and `quickfix`. If `context.only` is given, the kinds are narrowed. The edit is a `WorkspaceEdit.changes`, and edits only the target file.
-- `refactor.rewrite`: inserts the inferred result into the omitted annotations of a top-level fn (`[module.pub-signature]`). It is not tied to a diagnostic.
+- There are three kinds: `refactor.rewrite`, `quickfix` and `source.fixAll.emela`. If `context.only` is given, the kinds are narrowed. The edit is a `WorkspaceEdit.changes`, and edits only the target file.
+- `refactor.rewrite`: inserts the inferred result into the omitted annotations of a top-level fn (`[module.pub-signature]`). It is not tied to a diagnostic. It is left out when the response has the quick fix of W3003 for the same fn.
   - It is offered for a top-level fn with a body when the range covers the fn's header (from `fn` to just before the `{` of the body). It is also offered for fns that are not pub.
   - If the return type is omitted, `-> T` is added, together with `fails E` if the inferred E is not empty. Nothing is added to a fn that writes the return type and omits fails (because E is fixed to the written fails clause, `[error.fails]`).
   - If the `uses` clause is omitted, `uses { R }` is added if the inferred R is not empty. It goes after the fails clause or the return type.
@@ -225,7 +225,12 @@ capabilities: x, y
 - `quickfix` fixes a diagnostic, and lists the target diagnostic in `diagnostics`.
   - The target diagnostic is chosen from the result of checking at the time of the request, by diagnostic code, file, and range of the primary location. It does not depend on `context.diagnostics`. Diagnostics without a code are not handled.
   - If the requested range is empty, the diagnostics that contain the cursor (excluding the end of the range) are chosen. If it is not empty, the diagnostics whose ranges overlap are chosen.
+- Each quick fix is automatic or manual. `emela lint --fix` (`[cmd.lint]`) and `source.fixAll.emela` apply the automatic ones.
+  - A quick fix is automatic when there is one way to fix the diagnostic, the edit keeps the meaning of the program (for a form that is no longer written, the meaning it had), and the edit does not hide a sign of a mistake.
+  - The quick fixes of W3003, E1402, E1403, E1404, E1405, W1401, E1406, E2115, W4001, E4014, W4101, E4108, W4401, W5001 and E5002 are automatic. The others are manual.
+- `source.fixAll.emela` applies the automatic quick fixes of the whole document in one edit, whatever the requested range is. It is offered only when `context.only` asks for it (`source`, `source.fixAll` or `source.fixAll.emela`) and there is such a fix. When the ranges of two fixes overlap, one is left out by the rule of `[cmd.lint]`. The fixes are not repeated. The title is ``Apply all automatic fixes``. The server does not apply it by itself when a document is saved.
 - The fixes are as follows.
+  - W3003 (a `pub fn` omits annotations): inserts the inferred annotations, with the edit and the title of `refactor.rewrite` above. It is not offered when no clause can be written.
   - E3102 (match is not exhaustive): adds the examples of missing patterns reported by the exhaustiveness check (`[fn.match]`) at the end of the arms. The body of each arm is the Prelude `todo()`. Constructors are qualified with an already imported module if needed. When a name cannot be written in a single way, `_ -> todo()` is added. When the number of examples reaches the limit, the same `_ -> todo()` is added at the end.
   - E3301 (an impl is missing methods): adds the missing methods together at the end of the impl body, in declaration order. Only the argument names are taken from the trait, and types, fails, and uses are not written. The body is `todo()`. It is offered only when the cursor is inside the head of the impl (`impl User: Show`), not at `{` or inside the body.
   - Imports for E2101 (undefined name): candidates are chosen from the module table and the checked public definitions. For a qualified name like `Report.print`, `import Report` is added. For an effect that is not imported, and the like, an import of the form `import Std.Console.{Console}` is added. Each candidate is a separate action. No edit is offered that makes an effect operation callable in the form `Effect.op` (`[module.resolution]`, `[effect.use]`).
@@ -233,6 +238,7 @@ capabilities: x, y
   - E3201 and E4301 (the E and R of the body are not included in the declaration): writes the union of the body's E and R and the written clauses, by the same rules as inserting omitted annotations. Written elements are not removed. For E4301 on main, test, const, and handler operations, no edit that propagates uses is offered.
   - E1402 and E1403 (the old form of impl and handler heads): for E1402, the head (from `impl` to the end of the head) is replaced with the rewritten head. For E1403, the text from after the name (or after the field sequence, if any) up to `implements` is replaced with `:`. The rewritten form is the same as the form shown in the diagnostic message (`[diag.list]`).
   - E1404 (the old clause): replaces the clause with its canonical form (`use Db` becomes `uses { Db }`).
+  - E1405 (`fn(...)` written as an expression): replaces the function with an anonymous function, as the formatter does (`[fmt.closure]`).
   - W1401 and E1406 (a guard written after `if`): replaces `if` with `where`.
   - E2115 (an old name of the bundled std): replaces the name when it was renamed. The title has the form ``Write `Tasks` ``.
   - W5001, and E5002 for `uses {}` on an external function that is neither a pure fn nor a `suspend fn` (`[ext.decl]`): removes `uses {}` and writes `pure` before `fn`, as the formatter does (`[fmt.signature]`). The title is ``Write `pure fn` ``. It is not offered when the clause has a comment inside, which the formatter does not rewrite either.
@@ -241,6 +247,7 @@ capabilities: x, y
   - E4001 (a handler is missing operations): adds the missing operations together at the end of the handler body, in the order of the diagnostic. Each takes the parameter names of the operation's declaration, and its body is `todo()` (`fn sleep(ms) { todo() }`). Missing handler members are not added; when only handler members are missing, no fix is offered. The title is ``Implement missing operations``.
   - E4006 (a handler with fields has no init): adds `init { Self(f: todo(), ...) }`, with every field in declaration order, at the start of the handler body. It is not offered for an inner handler, whose init takes the parameters of its handler member. The title is ``Add `init` ``.
   - E4017 (an implementation written `suspend fn`): writes `fn`, removes the parameter `resume` if there is one, and replaces the call `resume(x)` with `x`. When the implementation takes `resume`, it is offered only when the only use of `resume` is a direct call at the end of the body. The title has the form ``Write `fn sleep`, which returns its result``.
+  - W4401 (`use E` written as an expression, `[effect.use]`): applies the rewrite that the help names, when it is an effect alias. `x = use E` becomes `x <- E`. For `(use E).op(...)`, an effect alias is inserted before the statement and the operation is called on it; if its name is taken in the function, a number is added to it. No fix is offered for the other help.
   - W4101 and E4108 (an item that opens without parentheses, `[effect.with]`): adds `()` after the name, and after its type arguments if there are any. The title has the form ``Write `FakeKv()` ``.
   - E3105 (a constructor pattern omits named fields): offers two fixes. One adds `..` after the fields written (``Ignore the remaining fields with `..` ``). The other adds the missing fields after the fields written, in declaration order, each as a field that binds its name (`User(id:)` becomes `User(id:, name:)`; ``Add missing fields `name:` ``).
   - W3101 (an unreachable arm): removes the arm, in a match or an escape. When nothing else is on its lines, the lines are removed with it. The title is ``Remove unreachable arm``.
