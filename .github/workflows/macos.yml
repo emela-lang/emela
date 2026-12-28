@@ -1,0 +1,146 @@
+name: macOS
+
+# The test suite of the compiler on macOS, on main every three hours, unless main has not changed
+# since the last run that passed. Start it by hand to test main at once (before a release,
+# docs/release.md) or to test a branch.
+#
+# It is not part of the merge queue (ci.yml), because macOS runners are scarce: GitHub gives up on a
+# job that gets none within 15 minutes, which kept changes out of main although nothing was wrong
+# with them. A run that gets no runner reports nothing, and the next one tries again. A failure
+# opens an issue.
+#
+# The runs on main also fill the Rust cache that the later ones read.
+
+on:
+  schedule:
+    - cron: "23 */3 * * *"
+  workflow_dispatch:
+
+# A run in progress is not cancelled: it may have waited long for its runner.
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  # Whether there is anything to test, and the last commit of main that passed.
+  changes:
+    if: github.repository_owner == 'emela-lang'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      test: ${{ steps.last.outputs.test }}
+      passed: ${{ steps.last.outputs.passed }}
+    steps:
+      - name: Find the last commit that passed
+        id: last
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/macos.yml/runs?branch=main&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // ""')"
+          echo "passed=$passed" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$passed" = "$GITHUB_SHA" ]; then
+            echo "$GITHUB_SHA has passed already"
+            echo "test=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "test=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  # The tests whose result can depend on the OS, on Node.
+  #
+  # The Linux jobs run every test, so this job leaves out what gives the same result on any OS, which
+  # was about three fifths of its CPU time:
+  # - the crates that only compile and check (`EXCLUDE`). Their test binaries are not built.
+  # - emela-playground, which compiles in the browser and starts no process. Building it also took a
+  #   build slot that `emela-cli` waited for.
+  # - the optimisation tests of emela-driver (`opt::`). Whether a pass keeps the output of a program
+  #   is a property of the compiler, not of the OS.
+  # - the WASM tests. A WASI component runs the same under wasmtime on any OS.
+  # - the codegen programs of `emela-driver::parity`. `codegen_programs_run_the_same_on_js_and_c`
+  #   compares C with JS run live (on macOS the C side is still checked by `emela-codegen-c::run`,
+  #   against the output of JS recorded in the repository, with the leak check and the
+  #   sanitizers), and `codegen_programs_match_expected_on_js` checks JS against `.expected`,
+  #   which does not depend on the OS and is covered on Linux.
+  # What stays is what reaches the C compiler, the C runtime, the file system, processes and the
+  # network: the native target, `emela run` and `emela test`, the CLI, Pome and the LSP.
+  test:
+    needs: changes
+    if: needs.changes.outputs.test == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    # Line tables are enough for the backtraces, and build faster. Set on the
+    # job, not the step, so that rust-cache keys the cache on it.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      # As in ci-build.yml: the compiler under test runs a third as long at opt-level 1.
+      CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+      EXCLUDE: >-
+        --exclude emela-syntax --exclude emela-resolve --exclude emela-types --exclude emela-core
+        --exclude emela-lir --exclude emela-fmt --exclude emela-codegen-js --exclude emela-codegen-wasm
+        --exclude emela-playground
+    outputs:
+      started: ${{ steps.started.outputs.started }}
+    steps:
+      # Tells a test that failed or hung from a job that got no runner.
+      - id: started
+        run: echo "started=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      # Some tests that stay still build for WASM (the CLI's target selection, for one).
+      - uses: bytecodealliance/actions/wasmtime/setup@v1
+        with:
+          version: 49.0.3
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - name: Test
+        run: >-
+          cargo nextest run --workspace $EXCLUDE --locked --profile ci
+          -E 'all()
+          - (binary_id(emela-driver::tests) & (test(/^opt::/) | test(/^targets::wasm/)))
+          - binary_id(emela-driver::wasm_parity) - binary_id(emela-driver::wasm_corpus)
+          - (binary_id(emela-driver::parity) & test(/^codegen_programs_(run_the_same_on_js_and_c|match_expected_on_js)::/))'
+
+  # One open issue at a time: a later commit that fails too is added to it as a comment.
+  report:
+    needs: [changes, test]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      needs.test.outputs.started == 'true' && needs.test.result != 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open an issue, or add to the open one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PASSED: ${{ needs.changes.outputs.passed }}
+          TITLE: main の macOS のテストが落ちている
+          URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          {
+            echo "$GITHUB_SHA で，macOS のテストが落ちました（[実行の記録]($URL/actions/runs/$GITHUB_RUN_ID)）．"
+            if [ -n "$PASSED" ] && [ "$PASSED" != "$GITHUB_SHA" ]; then
+              echo
+              echo "最後に通ったのは $PASSED です（[その後の変更]($URL/compare/$PASSED...$GITHUB_SHA)）．"
+            fi
+          } > body.md
+          issue="$(gh issue list --state open --author app/github-actions --limit 100 --json number,title \
+            --jq '[.[] | select(.title == env.TITLE)][0].number // ""')"
+          if [ -z "$issue" ]; then
+            gh issue create --title "$TITLE" --label bug --label "area: testing" --body-file body.md
+          elif gh issue view "$issue" --json body,comments --jq '.body, .comments[].body' | grep -qF "$GITHUB_SHA で"; then
+            echo "#$issue has this commit already"
+          else
+            gh issue comment "$issue" --body-file body.md
+          fi

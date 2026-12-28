@@ -99,7 +99,7 @@ jobs:
   # The compiler is released for Windows too. The merge queue builds it there and runs the
   # examples on the JS target, so main does not break the Windows build. The test suite is not
   # run: many of its tests start fake programs written as shell scripts. A pull request skips
-  # this job, as it skips macOS.
+  # this job.
   windows:
     if: github.event_name != 'pull_request'
     runs-on: windows-latest
