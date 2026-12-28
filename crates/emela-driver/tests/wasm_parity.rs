@@ -1727,6 +1727,10 @@ fn main() {
         "generic_type_capability_field",
         include_str!("../../emela-codegen-c/tests/programs/generic_type_capability_field.emel"),
     ),
+    (
+        "two_set_params",
+        include_str!("../../emela-codegen-c/tests/programs/two_set_params.emel"),
+    ),
     // `[effect.handler]`: loops and local fns inside a handler with type parameters, in its init,
     // release, operations and inner handlers, and the functions of its bounds called in them.
     (

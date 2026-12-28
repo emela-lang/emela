@@ -1,0 +1,118 @@
+# A type with two set type parameters in one of its sets (`Node[{ M, R }]`): what the other type has
+# goes into one that can take it. The first one cannot when it has to be `Immediate`, or when an
+# argument decides it.
+
+error Missing
+
+error Late
+
+effect Screen {
+  fn draw(text: String) -> ()
+}
+
+handler Lines: Screen {
+  fn draw(text) {
+    _ = dbg(text)
+  }
+}
+
+effect Clock {
+  suspend fn wait() -> ()
+}
+
+handler Quick: Clock {
+  fn wait() { () }
+}
+
+type Node[M](mount: fn() -> () fails {} uses { M })
+
+fn label[R: Immediate, M](text: fn() -> String fails {} uses { R }) -> Node[{ Screen, R, M }] {
+  Node(mount: || {
+    screen <- Screen
+    screen.draw(text())
+  })
+}
+
+fn ticking[M]() -> Node[{ Screen, Clock, M }] {
+  Node(mount: || {
+    clock <- Clock
+    screen <- Screen
+    clock.wait()
+    screen.draw("tick")
+  })
+}
+
+fn container[M, R: Immediate](
+  title: fn() -> String fails {} uses { R },
+  children: List[fn() -> Node[M] fails {} uses { R }],
+) -> Node[{ Screen, M, R }] {
+  Node(mount: || {
+    screen <- Screen
+    screen.draw(title())
+    children.each(|child| {
+      node = child()
+      (node.mount)()
+    })
+  })
+}
+
+## Passes its children on: `M` of `container` is what they say, and not all of the result.
+fn section[M, R: Immediate](
+  title: fn() -> String fails {} uses { R },
+  children: List[fn() -> Node[M] fails {} uses { R }],
+) -> Node[{ Screen, M, R }] {
+  container(|| "section #{title()}", children)
+}
+
+enum Job[M] {
+  Stays(fn() -> () fails {} uses { M })
+}
+
+fn jobs[M](node: Node[M]) -> List[Job[M]] {
+  [Stays(node.mount)]
+}
+
+## `M` is decided by the argument, so what the result has more is `R`.
+fn widen[M, R](jobs: List[Job[M]]) -> List[Job[{ M, R }]] {
+  jobs.map(|job| {
+    Stays(run) = job
+    Stays(|| run())
+  })
+}
+
+fn both[M, R](a: Node[M], b: Node[R]) -> List[Job[{ M, R }]] {
+  first = widen(jobs(a))
+  second: List[Job[{ R, M }]] = widen(jobs(b))
+  List.append(first, second)
+}
+
+type Try[E](run: fn() -> Int fails E uses {})
+
+fn retry[E, F](t: Try[E]) -> Try[E | F] {
+  Try(run: || t.run())
+}
+
+fn chain[E, F](a: Try[E], b: Try[F]) -> List[Try[E | F]] {
+  [retry(a), retry(b)]
+}
+
+fn main() {
+  with Lines, Quick {
+    page = section(|| "page", [|| ticking(), || label(|| "text")])
+    (page.mount)()
+    all = both(ticking(), label(|| "last"))
+    all.each(|job| {
+      Stays(run) = job
+      run()
+    })
+  }
+  tries = chain(Try(run: || fail Missing), Try(run: || fail Late))
+  _ = dbg(
+    tries.map(
+      |t| t.run() escape {
+        Missing -> 1
+        Late    -> 2
+      },
+    ),
+  )
+}
