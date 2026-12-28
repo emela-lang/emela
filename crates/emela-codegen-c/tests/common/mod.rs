@@ -322,9 +322,15 @@ pub fn run(name: &str, src: &str) -> Option<Run> {
     Some(run_c(name, &out))
 }
 
-/// [`run`] of a compiled program.
+/// [`run`] of a compiled program. Appends flags from `EMELA_CC_ARGS` (split on whitespace, matching
+/// `[target.native.cc]`) to the plain build so PR CI's `-O0` applies here too.
 pub fn run_c(name: &str, out: &COutput) -> Run {
-    let plain = build_and_run(&out_dir(name), out, &["-O1"]);
+    let mut plain_flags = vec!["-O1".to_owned()];
+    if let Ok(extra) = std::env::var("EMELA_CC_ARGS") {
+        plain_flags.extend(extra.split_ascii_whitespace().map(str::to_owned));
+    }
+    let plain_refs: Vec<&str> = plain_flags.iter().map(String::as_str).collect();
+    let plain = build_and_run(&out_dir(name), out, &plain_refs);
     if let Some(flag) = sanitizers() {
         let checked = build_and_run(
             &out_dir(&format!("{name}-san")),
