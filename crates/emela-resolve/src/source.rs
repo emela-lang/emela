@@ -217,6 +217,12 @@ impl ModuleMap {
         !self.is_rootstock(module) || self.is_core(importer)
     }
 
+    /// Whether a module is a bundled one of std (`[lib.layers]`), which a source must import to
+    /// use it (`[module.resolution]`).
+    pub fn is_std(&self, id: ModuleId) -> bool {
+        self.is_core(id) && self.modules[id].name.segments()[0] == STD
+    }
+
     /// Whether a module is a bundled one under `Rootstock` (`[lib.layers]`).
     pub fn is_rootstock(&self, id: ModuleId) -> bool {
         self.is_core(id) && self.modules[id].name.is_under_rootstock()
