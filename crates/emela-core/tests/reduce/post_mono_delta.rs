@@ -120,16 +120,18 @@ fn reserved_collection_functions_are_not_inlined_after_monomorphisation() {
     let files = [(
         "main.emel",
         "\
+fn next(x: Int) -> Int { x + 1 }
+
 fn main() {
-  ys = List.map([1, 2, dbg(3)], |x| x + 1)
+  ys = List.map([1, 2, dbg(3)], |x| next(x))
   dbg(List.reverse(ys))
 }
 ",
     )];
     let (m, stats) = lower_files_mono_with_stats(&files, "c", true);
     // The `dbg` in the list keeps compile-time evaluation from computing the calls.
-    // Other small functions (the prelude's and the std's) may be expanded in both stages; the
-    // reserved collection functions are the calls this test is about.
+    // Other small functions (`next`) are expanded; the reserved collection functions are the calls
+    // this test is about.
     assert!(stats.delta > 0, "{stats:?}");
     let main = function(&m, "main");
     for name in ["List.map", "List.reverse"] {

@@ -10,7 +10,7 @@ use std::fmt::Write;
 
 use emela_types::check_program;
 
-use common::{render_bodies, render_bodies_recovering, resolve_main};
+use common::{render_bodies, render_bodies_recovering, resolve_bundled};
 
 fn run(src: &str) -> String {
     render_bodies(src)
@@ -19,7 +19,7 @@ fn run(src: &str) -> String {
 /// The bundled Prelude and core sources type-check without diagnostics.
 #[test]
 fn core_sources_typecheck() {
-    let (program, module, _) = resolve_main("");
+    let (program, module, _) = resolve_bundled();
     let types = check_program(&program);
     let cons = &types.ty_table.cons;
     let mut out = String::new();

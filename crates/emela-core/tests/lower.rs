@@ -301,6 +301,40 @@ fn every_core_function_lowers() {
     assert!(names.contains(&"Std.Console.console_log"));
 }
 
+/// Everything of the bundled modules that do not need the scheduler, by
+/// [`emela_core::may_need_scheduler`], lowers without it.
+#[test]
+fn std_that_does_not_wait_lowers_without_the_scheduler() {
+    let mut modules = emela_core::core_sources().to_vec();
+    modules.retain(|(name, text)| {
+        !emela_core::may_need_scheduler(name, text)
+            && (!name.starts_with("Rootstock.") || *name == "Rootstock.Repr")
+    });
+    // Without the modules that import one that is left out.
+    loop {
+        let names: Vec<&str> = modules.iter().map(|(name, _)| *name).collect();
+        let before = modules.len();
+        modules.retain(|(_, text)| {
+            let (_, imports) = support::parse_core(text);
+            imports
+                .iter()
+                .all(|i| names.contains(&i.path.to_string().as_str()))
+        });
+        if modules.len() == before {
+            break;
+        }
+    }
+    let names: Vec<&str> = modules.iter().map(|(name, _)| *name).collect();
+    for name in ["List", "Std.Console", "Std.Json", "Std.Map", "Std.State"] {
+        assert!(names.contains(&name), "{name} is not in {names:?}");
+    }
+    let files = [("main.emel", "fn main() { 0 }\n")];
+    let bundled = emela_core::bundled_files();
+    if let Err(errors) = try_lower_with_off(&files, Roots::All, &modules, bundled) {
+        panic!("{errors:#?}");
+    }
+}
+
 #[test]
 fn match_and_binding_patterns() {
     let m = lower_files(&[(
