@@ -293,14 +293,16 @@ fn shared_objects(flags: &[&str]) -> (PathBuf, PathBuf) {
 ///
 /// With the sanitizers, UBSan traps if cc supports that ([`UBSAN_TRAPS`]). The calls that report
 /// errors make up most of the code of such a build, and GCC takes half as long again or more with
-/// them. A trap does not say what is wrong, so a program that a signal stops is built again with
-/// the reports, for its stderr.
+/// them. The slots of objects are then read and written in functions (`EM_SLOT_CALLS`), so that cc
+/// compiles the tests of an access once and not at every access. Neither says what is wrong and
+/// where, so a program that a signal stops is built again without them, for its stderr.
 pub fn build_and_run(dir: &Path, out: &COutput, flags: &[&str]) -> Run {
     let sanitized = flags.iter().any(|flag| flag.starts_with("-fsanitize="));
     if !(sanitized && ubsan_traps()) {
         return build_and_run_with(dir, out, flags);
     }
-    let run = build_and_run_with(dir, out, &[flags, &[UBSAN_TRAPS]].concat());
+    let quick = [flags, &[UBSAN_TRAPS, "-DEM_SLOT_CALLS"]].concat();
+    let run = build_and_run_with(dir, out, &quick);
     if run.code != SIGNALED {
         return run;
     }

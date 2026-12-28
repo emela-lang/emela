@@ -231,28 +231,40 @@ fn unicode_tables_header_is_self_contained() {
     );
 }
 
-/// A build with the sanitizers fails at undefined behaviour, and its stderr says what was wrong.
+/// A build with the sanitizers fails at undefined behaviour, and its stderr says what was wrong,
+/// and where in `main.c`.
 fn sanitizers_report_undefined_behaviour() {
     let Some(sanitizers) = common::sanitizers() else {
         return;
     };
-    let mut out = to_c("fn main() { () }\n").unwrap();
-    let main = "int main(int argc, char **argv) {\n";
-    assert_eq!(out.main.matches(main).count(), 1, "{}", out.main);
-    out.main = out.main.replace(
-        main,
-        &format!("{main}  volatile int n = 2147483647;\n  n = n + 1;\n"),
-    );
-    let got = common::build_and_run(
-        &out_dir("undefined-behaviour-san"),
-        &out,
-        &["-O0", sanitizers, "-fno-sanitize-recover=all"],
-    );
-    assert_ne!(got.code, 0, "{got:?}");
-    assert!(
-        got.stderr.contains("signed integer overflow"),
-        "the stderr does not name the error: {got:?}"
-    );
+    let wrong = [
+        (
+            "volatile int n = 2147483647;\n  n = n + 1;",
+            "signed integer overflow",
+        ),
+        (
+            "em_ref volatile o = NULL;\n  volatile int n = EM_SLOT(o, 1, i);",
+            "member access within null pointer",
+        ),
+    ];
+    for (statements, error) in wrong {
+        let mut out = to_c("fn main() { () }\n").unwrap();
+        let main = "int main(int argc, char **argv) {\n";
+        assert_eq!(out.main.matches(main).count(), 1, "{}", out.main);
+        out.main = out.main.replace(main, &format!("{main}  {statements}\n"));
+        let got = common::build_and_run(
+            &out_dir("undefined-behaviour-san"),
+            &out,
+            &["-O0", sanitizers, "-fno-sanitize-recover=all"],
+        );
+        assert_ne!(got.code, 0, "{got:?}");
+        assert!(
+            got.stderr
+                .lines()
+                .any(|line| line.starts_with("main.c:") && line.contains(error)),
+            "the stderr does not name the error of `{statements}`: {got:?}"
+        );
+    }
 }
 
 fn callbacks_to_c_are_rejected() {

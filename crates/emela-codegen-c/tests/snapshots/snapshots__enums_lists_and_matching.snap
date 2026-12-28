@@ -25,7 +25,7 @@ static void e0_main(void) {
   int32_t v3 = 0;
   em_ref v4 = 0;
   v0 = em_alloc(&em_d0, 1);
-  v0->slots[0] = (em_word){.f = 1.0};
+  EM_SET_SLOT(v0, 0, (em_word){.f = 1.0});
   v1 = ((em_ref)&em_n0);
   v2 = NULL;
   v2 = em_cons((em_word){.p = v1}, true, v2);
@@ -68,8 +68,8 @@ static int32_t e2_count(em_ref v0) {
         v7 = 0;
         goto s7_end;
       } else {
-        v3 = v1->slots[0].p;
-        v4 = v1->slots[1].p;
+        v3 = EM_SLOT(v1, 0, p);
+        v4 = EM_SLOT(v1, 1, p);
         if (em_unique(v1)) {
           em_cell_free(v1, 2);
         } else {
