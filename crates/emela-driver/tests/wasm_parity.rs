@@ -1770,6 +1770,11 @@ fn main() {
         "suspend_value_record_result",
         include_str!("../../emela-codegen-c/tests/programs/suspend_value_record_result.emel"),
     ),
+    // An impl on a type with set type parameters (`[trait.impl]`, issue #1132).
+    (
+        "impl_set_params",
+        include_str!("../../emela-codegen-c/tests/programs/impl_set_params.emel"),
+    ),
 ];
 
 /// Programs that build on JS but stop on WASM, with a part of the diagnostic message that stops
