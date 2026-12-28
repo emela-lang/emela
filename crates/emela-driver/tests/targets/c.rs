@@ -952,9 +952,11 @@ fn leak_checked() -> CoreC {
 
 /// [`leak_checked`] with UBSan too, when cc supports it (ASan hangs on some machines).
 fn sanitized() -> CoreC {
+    static PROBE_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let (cc, mut flags) = cc_command();
     flags.push("-DEMELA_LEAK_CHECK".to_owned());
-    let dir = out_dir("ubsan-probe");
+    let seq = PROBE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = out_dir(&format!("ubsan-probe-{seq}"));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("probe.c"), "int main(void) { return 0; }\n").unwrap();
     let ubsan = ["-fsanitize=undefined", "-fno-sanitize-recover=all"];
