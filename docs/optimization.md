@@ -43,15 +43,15 @@ Monomorphic Core IR (after monomorphisation)
 LIR (after lowering; heap passes after reference counting)
   5 LIR             analyses: escape, liveness, borrow, ownership;
                     passes: loops over arrays without the tests that are
-                    known to hold (before reference counting), SRA of tuples, rc cleanup with the borrow
+                    known to hold (before reference counting), SRA of
+                    tuples and records, rc cleanup with the borrow
                     elision, DCE, borrow inference, switch normalisation,
                     and closure devirtualisation with closure SRA.
                     Drop specialisation is implemented but opt-in because
                     its measured size cost has no measured runtime gain.
                     Reuse (C4) moves what a match binds out of a value held
                     once and writes the next constructor of the same size
-                    into its cell; it is on by default. Record
-                    SRA rewrites nothing on the corpus and stays off.
+                    into its cell; it is on by default.
                     Suspension frame pruning is reserved.
 Lowering and code generation
   6 representation  string concat, value records (on by default in the
@@ -92,8 +92,7 @@ unchanged, and a build that sets the flags off gets exactly the previous output.
 because, with both on, the `effects` benchmark measured 0.86–0.91x on WASM and 0.85x on C across
 the isolated and integrated runs,
 the WASM output of the other 16 benchmark cases was byte-identical, and the passes are covered end to
-end by `crates/emela-driver/tests/opt/closure_sra.rs`. Record SRA stays off because it rewrites
-nothing on the corpus.
+end by `crates/emela-driver/tests/opt/closure_sra.rs`.
 
 The same shape, `|n| n + 1` made and only called in one function, is what E5 turns into a direct call
 and what closure SRA removes the record of; the lifted function is specialised on its scalar
@@ -381,7 +380,9 @@ A tuple or a record holds a reference to each of its fields as long as it is liv
 field that the program passes on is held twice, so `Array.set` copies it and `reuse` cannot take its
 cells. SRA removes the tuple of `(xs, ys) match`, which is made only to be read: it may have fields
 of any type, because reference counting runs later and counts the variables that are left. A value
-that may hold a finalizer keeps its aggregate.
+that may hold a finalizer keeps its aggregate. SRA of records was off by default while it took
+scalar fields only, because no program of the corpus had such a record. With fields of any type it
+replaces a record in 18 of the 212 programs, none of which grows.
 
 Measured on x86-64, ms before and after with gcc 14, clang and WASM (medians of 7 alternating runs,
 start subtracted): a merge sort written as `(xs, ys) match` 308 to 109, 315 to 111 and 646 to 153;
@@ -445,7 +446,7 @@ changing behaviour is not.
 | [`crates/emela-core/src/opt/analysis/`](../crates/emela-core/src/opt/analysis/) | The shared Core IR analyses: effects and defects, uses, call graph, ranges, equal sizes of arrays. |
 | [`crates/emela-lir/src/opt/mod.rs`](../crates/emela-lir/src/opt/mod.rs) | The LIR stages (`run_flow`, `run_mid`, `run_heap`), `Stats`, the shared analyses. |
 | [`crates/emela-lir/src/opt/analysis/`](../crates/emela-lir/src/opt/analysis/) | The shared LIR analyses: escape, liveness, borrow, ownership. |
-| [`crates/emela-lir/src/opt/`](../crates/emela-lir/src/opt/) | The LIR passes: loops over arrays without the tests that are known to hold (`array_loops`), SRA of tuples (records behind a flag), rc cleanup with the borrow elision, DCE, borrow inference and switch normalisation (E4), on by default. Switch normalisation writes the canonical case form the backends read: sorted and distinct keys, one case for the bodies that are the same sequence, and a direct block when every arm is that body. Drop specialisation is opt-in: with it on the M3 measurement grew the native binary by up to 7.5% and the C source by up to 3.7%, with no measured runtime gain. Reuse (`defer` and `reuse`, C4) is on by default. Record SRA rewrites nothing on the corpus and is off by default. Closure devirtualisation (E5/PR-037) and closure SRA of a record's scalar captures (C5/PR-043, after E5) are on by default as of the default change recorded above; suspension frame pruning is reserved. |
+| [`crates/emela-lir/src/opt/`](../crates/emela-lir/src/opt/) | The LIR passes: loops over arrays without the tests that are known to hold (`array_loops`), SRA of tuples and records, rc cleanup with the borrow elision, DCE, borrow inference and switch normalisation (E4), on by default. Switch normalisation writes the canonical case form the backends read: sorted and distinct keys, one case for the bodies that are the same sequence, and a direct block when every arm is that body. Drop specialisation is opt-in: with it on the M3 measurement grew the native binary by up to 7.5% and the C source by up to 3.7%, with no measured runtime gain. Reuse (`defer` and `reuse`, C4) is on by default. Closure devirtualisation (E5/PR-037) and closure SRA of a record's scalar captures (C5/PR-043, after E5) are on by default as of the default change recorded above; suspension frame pruning is reserved. |
 | [`crates/emela-lir/src/analysis/reach.rs`](../crates/emela-lir/src/analysis/reach.rs) | The target-independent reachability analysis: called and referenced functions, performed handler operations and reachable externals, on the Flow and Heap IR. `prune_functions` removes neither-called-nor-referenced functions behind `LirRules::prune` (off by default). Both backends read the same analysis for bodies and host imports. |
 | [`crates/emela-codegen-c/`](../crates/emela-codegen-c/) | The C backend: representation and layout; a canonical switch is one C `switch` with a label per key. |
 | [`crates/emela-codegen-wasm/`](../crates/emela-codegen-wasm/) | The WASM backend: representation (records and tuples by value by default, array elements inline only with E2), dead code elimination, and the switch encoding (`br_table` or the chain of `if`s, chosen from the canonical keys). `WasmOptions::boxed()` restores the pre-E1-step-6 representation. |

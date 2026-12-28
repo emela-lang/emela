@@ -36,7 +36,7 @@
 //! | [`analysis`] (`escape`, `liveness`, `borrow`, `ownership`) | — | every stage | `escape` and its parameter summary implemented (B3/PR-022); the others answer `Unknown` until B4/PR-023 and B6/PR-024 |
 //! | [`array_loops`] | [`Stats::array_loops`], [`Stats::array_fills`], [`Stats::array_loop_deopts`] | [`run_flow`] | the turns of a loop over arrays whose tests are known to hold run in a loop without them; `$Array.map_range` becomes a loop. [`LirRules::array_loops`], on by default |
 //! | borrow inference | [`Stats::borrow_functions`], [`Stats::borrow_params`], [`Stats::borrow_args`] | between `state_machines` and `insert_rc` | [`LirRules::borrow`], on by default (C2/PR-026). Not a rewrite: it writes the calling convention reference counting follows |
-//! | [`sra`] | [`Stats::sra_tuples`], [`Stats::sra_records`] | [`run_mid`] | tuples; records behind [`LirRules::sra_records`], off by default (C5/PR-043) |
+//! | [`sra`] | [`Stats::sra_tuples`], [`Stats::sra_records`] | [`run_mid`] | tuples, and records with [`LirRules::sra_records`] (C5/PR-043), on by default |
 //! | [`devirt`] | [`Stats::devirt`] | [`run_mid`] | closure records only called in their function (E5/PR-037), on by default |
 //! | [`closure_sra`] | [`Stats::sra_closures`] | [`run_mid`] | scalar captures of a closure record that E5 made direct, behind [`LirRules::sra_closures`], on by default (C5/PR-043) |
 //! | [`rc`] cleanup | [`Stats::rc_pairs`], [`Stats::rc_borrow_pairs`] | [`run_heap`] | `dup`/`drop` pairs, with the local-base borrow elision on by default ([`LirRules::rc_borrow`], C1/PR-025) |
@@ -82,16 +82,14 @@
 //! code and 31% of C source in the linear algebra measured in `docs/optimization.md`. The reason
 //! for it is that the matrix product there takes a quarter to a sixth of the time at `n = 64`, and
 //! the programs that existed before the pass grow by about 0.1% of C source together.
-//! Record SRA, closure devirtualisation and closure SRA were off by default until M5/M6. That is
-//! now a default change, not a rule change: closure devirtualisation and closure SRA run by default
+//! Closure devirtualisation and closure SRA were off by default until M5/M6. That is now a default
+//! change, not a rule change: closure devirtualisation and closure SRA run by default
 //! because the `effects` benchmark measured 0.892–0.906x on WASM and 0.849–0.852x on C with both
 //! on, the WASM output of the other 16 benchmark cases was byte-identical, and the passes are
 //! covered end to end by `tests/opt/closure_sra.rs`. Frame pruning has no pass and no flag:
 //! [`frame_prune`] reports no stale saved slot on the corpus.
 //!
-//! [`LirRules::sra_records`] is off by default so that a default build's output, the WASM byte pins
-//! and the differential tests stay what they were. It only takes part when [`LirRules::sra`] is on
-//! too. [`LirRules::sra_closures`] only takes part when [`LirRules::devirt`] made the calls direct:
+//! [`LirRules::sra_records`] only takes part when [`LirRules::sra`] is on too. [`LirRules::sra_closures`] only takes part when [`LirRules::devirt`] made the calls direct:
 //! it removes the record E5 left as the environment of its own calls.
 
 pub mod analysis;
@@ -232,8 +230,8 @@ pub struct LirRules {
     pub array_loops: bool,
     /// SRA at [`run_mid`]: non-escaping tuples replaced by their fields.
     pub sra: bool,
-    /// SRA of records at [`run_mid`]: a non-escaping record is replaced by its fields (C5/PR-043). Off by default, so a default build's output is unchanged. It has
-    /// no effect when [`sra`](Self::sra) is off. Closure records are the other half of C5:
+    /// SRA of records at [`run_mid`]: a non-escaping record is replaced by its fields (C5/PR-043).
+    /// On by default. It has no effect when [`sra`](Self::sra) is off. Closure records are the other half of C5:
     /// [`sra_closures`](Self::sra_closures) replaces them after the closure devirtualisation of
     /// E5/PR-037.
     pub sra_records: bool,
@@ -345,7 +343,7 @@ impl Default for LirRules {
     /// is byte-identical, and the passes are covered by `tests/opt/closure_sra.rs` end to end. Drop
     /// specialisation stays opt-in because its default-build size cost has no measured runtime
     /// gain; reuse is on because programs that rebuild lists and trees run in 0.2 to 0.7 of
-    /// the time (`docs/optimization.md`); record SRA stays off because it rewrites nothing on the corpus; frame pruning has no pass, because
+    /// the time (`docs/optimization.md`); frame pruning has no pass, because
     /// [`frame_prune::scan`] finds no stale saved slot on the corpus. Reachability function
     /// pruning is off: it changes the C source and the WASM function indices, so the default
     /// output and the byte pins stay what they were.
@@ -353,7 +351,7 @@ impl Default for LirRules {
         Self {
             array_loops: true,
             sra: true,
-            sra_records: false,
+            sra_records: true,
             devirt: true,
             sra_closures: true,
             rc_cleanup: true,
@@ -373,8 +371,7 @@ impl Default for LirRules {
 pub struct Options {
     /// Which LIR passes to run. [`LirRules::default`] by default: SRA, the `rc` cleanup with the
     /// borrow elision, DCE, borrow inference, reuse, switch normalisation, and closure
-    /// devirtualisation with closure SRA, with record SRA, drop specialisation and reachability
-    /// pruning off.
+    /// devirtualisation with closure SRA, with drop specialisation and reachability pruning off.
     pub rules: LirRules,
 }
 
@@ -813,8 +810,7 @@ mod tests {
     /// `LirRules::all` turns every flag on; `none` turns every flag off. The default turns on the
     /// M3 memory passes that pay for themselves (the `rc` cleanup with the borrow elision, DCE and
     /// borrow inference), the E4 switch normalisation, and E5 closure devirtualisation with C5
-    /// closure SRA, keeps drop specialisation opt-in for its size cost and record SRA off because
-    /// it rewrites nothing on the corpus.
+    /// closure SRA, and keeps drop specialisation opt-in for its size cost.
     #[test]
     fn the_lir_rule_flags_have_the_m3_defaults() {
         let all = LirRules::all();
@@ -833,11 +829,17 @@ mod tests {
                 && all.switch
         );
         let default = LirRules::default();
-        assert!(default.array_loops && default.sra && default.rc_cleanup);
-        assert!(default.rc_borrow && default.dce && default.borrow && default.switch);
+        assert!(default.array_loops && default.sra && default.sra_records);
+        assert!(
+            default.rc_cleanup
+                && default.rc_borrow
+                && default.dce
+                && default.borrow
+                && default.switch
+        );
         assert!(default.devirt && default.sra_closures);
         assert!(default.reuse);
-        assert!(!default.sra_records && !default.drop_spec);
+        assert!(!default.drop_spec);
         let none = LirRules::none();
         assert!(
             !none.array_loops

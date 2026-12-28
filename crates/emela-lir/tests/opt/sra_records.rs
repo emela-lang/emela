@@ -1,7 +1,6 @@
 //! Tests for the scalar replacement of records on lowered programs (C5/PR-043): a non-escaping
 //! record loses its allocation behind `LirRules::sra_records`, while a record that leaves the
-//! function or has a field that nothing reads stays. The flag is off by default, so
-//! the same program keeps its allocation when it is not set.
+//! function or has a field that nothing reads stays, and so does every record without the flag.
 //!
 //! A tag switch on a single-variant record, a record whose construction has a defect or suspension
 //! edge and an escape analysis that answers `Unknown` cannot be produced by lowering: they are
