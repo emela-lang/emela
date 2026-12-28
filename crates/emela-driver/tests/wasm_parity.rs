@@ -1758,6 +1758,10 @@ fn main() {
         include_str!("../../emela-codegen-c/tests/programs/handler_field_capability.emel"),
     ),
     (
+        "recursive_set_params",
+        include_str!("../../emela-codegen-c/tests/programs/recursive_set_params.emel"),
+    ),
+    (
         "captured_capabilities",
         include_str!("../../emela-codegen-c/tests/programs/captured_capabilities.emel"),
     ),

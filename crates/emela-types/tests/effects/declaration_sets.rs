@@ -149,3 +149,49 @@ fn misplaced(a: Handler[{ Db }, Db], b: Handler[NotFound, NotFound | Timeout], c
 "#
     ));
 }
+
+/// A declaration may pass its set type parameter to itself: the kinds of the declarations start
+/// from the guess that such an argument is neither a type nor a set, and are decided by the uses
+/// elsewhere (`R` in `uses { R }`), so a tree whose nodes hold functions with effects can be
+/// written. A parameter written as a value type stays an ordinary type.
+#[test]
+fn a_declaration_passes_its_set_to_itself() {
+    insta::assert_snapshot!(render_effects(
+        r#"
+effect Db {
+  fn query(q: String) -> String
+}
+
+handler MemDb: Db {
+  fn query(q) { q }
+}
+
+enum Node[R] {
+  Text(fn() -> String fails {} uses { R })
+  Element(tag: String, children: List[fn() -> Node[R] fails {} uses { R }])
+}
+
+type Boxed[A](value: A, next: Option[Boxed[A]])
+
+fn render[R](node: Node[R]) -> String uses { R } {
+  node match {
+    Text(f) -> f()
+    Element(tag, children) -> {
+      inner = List.map(children, |c| render(c()))
+      "<#{tag}>#{List.join(inner, "")}</#{tag}>"
+    }
+  }
+}
+
+fn page() -> String {
+  with MemDb {
+    render(Element(tag: "p", children: [|| Text(|| (use Db).query("x"))]))
+  }
+}
+
+fn boxed() -> Boxed[Int] {
+  Boxed(value: 1, next: None)
+}
+"#
+    ));
+}
