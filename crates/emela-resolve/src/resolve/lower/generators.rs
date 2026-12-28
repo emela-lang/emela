@@ -22,8 +22,8 @@
 //! match is reported as it is in a binding.
 
 use emela_syntax::ast::{self, AstNode};
-use emela_syntax::{SyntaxKind, SyntaxNode};
-use rowan::TextRange;
+use emela_syntax::{EmelaLanguage, SyntaxKind, SyntaxNode};
+use rowan::{GreenNodeData, Language, NodeOrToken, TextRange};
 use smol_str::SmolStr;
 
 use super::Lower;
@@ -50,9 +50,17 @@ fn generator_module() -> ModuleName {
 /// list: `Std.Generator`, for a `for`. A program is resolved with it, or the `for` is lowered to a
 /// missing expression.
 pub fn implicit_import(file: &ast::SourceFile) -> Option<ModuleName> {
-    let mut nodes = file.syntax().descendants();
-    let has_for = nodes.any(|node| node.kind() == SyntaxKind::FOR_EXPR);
-    has_for.then(generator_module)
+    // Every module read is searched, so this walks the green tree, without its positions.
+    let for_expr = EmelaLanguage::kind_to_raw(SyntaxKind::FOR_EXPR);
+    let root = file.syntax().green();
+    let mut nodes: Vec<&GreenNodeData> = vec![&root];
+    while let Some(node) = nodes.pop() {
+        if node.kind() == for_expr {
+            return Some(generator_module());
+        }
+        nodes.extend(node.children().filter_map(NodeOrToken::into_node));
+    }
+    None
 }
 
 impl Lower<'_, '_> {
