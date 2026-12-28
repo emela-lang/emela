@@ -252,7 +252,7 @@ impl Default for Laws {
 /// `stats`. Returns how many sites the laws rewrote.
 ///
 /// A disabled law is skipped and contributes nothing; a reserved law is never run. The module is
-/// verified after each law that runs, at the points the direct calls had before the registry.
+/// verified after each law that rewrote it, at the points the direct calls had before the registry.
 /// The applications of the sweep are capped by [`MAX_FUSIONS_PER_SWEEP`]; [`run_with_budget`] takes
 /// the cap as an argument.
 pub fn run(m: &mut Module, core_fns: &CoreFns, laws: Laws, stats: &mut Stats) -> u32 {
@@ -267,12 +267,14 @@ pub fn run(m: &mut Module, core_fns: &CoreFns, laws: Laws, stats: &mut Stats) ->
 pub(super) fn after_monomorphization(m: &mut Module, core_fns: &CoreFns, laws: Laws) -> Stats {
     let mut stats = Stats::default();
     if laws.array_get_match {
-        stats.merge(option::array_get_match(m, core_fns).stats);
-        super::check(m);
+        let done = option::array_get_match(m, core_fns);
+        stats.merge(done.stats);
+        super::check_after(m, done.applied > 0);
     }
     if laws.array_map {
-        stats.merge(array::map(m, core_fns).stats);
-        super::check(m);
+        let done = array::map(m, core_fns);
+        stats.merge(done.stats);
+        super::check_after(m, done.applied > 0);
     }
     stats
 }
@@ -295,6 +297,7 @@ pub fn run_with_budget(
         crate::opt::each_body(m, &mut |_, e| forwarded += forward::forward(e, core_fns));
         applied += forwarded;
         stats.forward += forwarded;
+        super::check_after(m, forwarded > 0);
     }
     for law in self::laws() {
         let Some(body) = law.body() else {
@@ -311,7 +314,7 @@ pub fn run_with_budget(
         let done = body(m, core_fns);
         applied += done.applied;
         stats.merge(done.stats);
-        super::check(m);
+        super::check_after(m, done.applied > 0);
     }
     applied
 }
