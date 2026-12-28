@@ -1859,3 +1859,308 @@ fn main_with_a_host_export_keeps_the_launcher_export() {
     );
     insta::assert_snapshot!("main_with_host_export_keeps_the_launcher_export", r.js);
 }
+
+/// Runs `m` on node with `setup` executed before importing `./main.mjs`.
+fn run_with_host_setup(name: &str, m: &Module, setup: &str) -> (String, String) {
+    assert_well_typed(m);
+    let js = emit_module(
+        m,
+        &Options {
+            runtime: RuntimeMode::Import(None),
+        },
+    );
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("codegen-js")
+        .join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("main.mjs"), &js).unwrap();
+    std::fs::write(dir.join(RUNTIME_FILE), RUNTIME).unwrap();
+    let harness = format!(
+        "{setup}\nconst {{ main }} = await import(\"./main.mjs\");\nprocess.stdout.write(String(main()) + \"\\n\");\n"
+    );
+    std::fs::write(dir.join("harness.mjs"), harness).unwrap();
+    let out = Command::new("node")
+        .arg("harness.mjs")
+        .current_dir(&dir)
+        .output()
+        .expect("cannot start node");
+    assert!(
+        out.status.success(),
+        "node failed:\n{}\n{}",
+        String::from_utf8_lossy(&out.stderr),
+        js
+    );
+    (js, String::from_utf8(out.stdout).unwrap())
+}
+
+/// A global `@external(js, ...)` must not be shadowed by itself, another top-level function or
+/// constant, a parameter (`x$0`), or a top-level Emela function named `globalThis`.
+#[test]
+fn external_global_avoids_top_level_and_param_shadowing() {
+    let mut m = Module::new();
+
+    // Self-shadowing: `fn atob` calling `@external(js, "atob")`.
+    let atob = m.declare("atob", false);
+    let p_atob = m.local("x", TypeId::INT);
+    m.define_external(
+        atob,
+        vec![p_atob],
+        TypeId::INT,
+        External {
+            bindings: vec![ExternalBinding {
+                target: "js".into(),
+                host: HostRef::Global("atob".into()),
+            }],
+        },
+    );
+
+    // Sibling top-level function shadowing the leading segment of `"hostObj.add"`.
+    let host_obj = m.declare("hostObj", false);
+    m.define(host_obj, vec![], TypeId::INT, int(10));
+    let call_add = m.declare("call_add", false);
+    let p_add = m.local("x", TypeId::INT);
+    m.define_external(
+        call_add,
+        vec![p_add],
+        TypeId::INT,
+        External {
+            bindings: vec![ExternalBinding {
+                target: "js".into(),
+                host: HostRef::Global("hostObj.add".into()),
+            }],
+        },
+    );
+
+    // Top-level constant shadowing the leading segment of `"HOST_VAL.get"`.
+    let host_val = m.declare("HOST_VAL", false);
+    m.functions[host_val].constant = true;
+    m.define(host_val, vec![], TypeId::INT, int(20));
+    let call_get = m.declare("call_get", false);
+    m.define_external(
+        call_get,
+        vec![],
+        TypeId::INT,
+        External {
+            bindings: vec![ExternalBinding {
+                target: "js".into(),
+                host: HostRef::Global("HOST_VAL.get".into()),
+            }],
+        },
+    );
+
+    // Top-level function named `globalThis` must not shadow `globalThis` used by `global_ref`.
+    let global_this_fn = m.declare("globalThis", false);
+    m.define(global_this_fn, vec![], TypeId::INT, int(30));
+    let call_ab = m.declare("call_ab", false);
+    m.define_external(
+        call_ab,
+        vec![],
+        TypeId::INT,
+        External {
+            bindings: vec![ExternalBinding {
+                target: "js".into(),
+                host: HostRef::Global("a-b".into()),
+            }],
+        },
+    );
+    let call_gt = m.declare("call_gt", false);
+    m.define_external(
+        call_gt,
+        vec![],
+        TypeId::INT,
+        External {
+            bindings: vec![ExternalBinding {
+                target: "js".into(),
+                host: HostRef::Global("globalThis.extra".into()),
+            }],
+        },
+    );
+
+    // Parameter shadowing (`x$2` or `x$0`): leading segment containing `$`.
+    let call_dollar = m.declare("call_dollar", false);
+    let p_dollar = m.local("x", TypeId::INT);
+    let dollar_name = format!("x${}", p_dollar.into_raw().into_u32());
+    m.define_external(
+        call_dollar,
+        vec![p_dollar],
+        TypeId::INT,
+        External {
+            bindings: vec![ExternalBinding {
+                target: "js".into(),
+                host: HostRef::Global(dollar_name.clone()),
+            }],
+        },
+    );
+
+    let sum = int_op(
+        BinOp::Add,
+        int_op(
+            BinOp::Add,
+            int_op(
+                BinOp::Add,
+                call(atob, vec![int(1)]),
+                int_op(
+                    BinOp::Add,
+                    call(host_obj, vec![]),
+                    call(call_add, vec![int(2)]),
+                ),
+            ),
+            int_op(BinOp::Add, call(host_val, vec![]), call(call_get, vec![])),
+        ),
+        int_op(
+            BinOp::Add,
+            int_op(
+                BinOp::Add,
+                call(global_this_fn, vec![]),
+                call(call_ab, vec![]),
+            ),
+            int_op(
+                BinOp::Add,
+                call(call_gt, vec![]),
+                call(call_dollar, vec![int(7)]),
+            ),
+        ),
+    );
+    main_fn(&mut m, TypeId::INT, sum);
+
+    let setup = format!(
+        r#"globalThis.atob = (n) => n + 100;
+globalThis.hostObj = {{ add: (n) => n + 200 }};
+globalThis.HOST_VAL = {{ get: () => 300 }};
+globalThis["a-b"] = () => 400;
+globalThis.extra = () => 500;
+globalThis["{dollar_name}"] = (n) => n + 600;"#
+    );
+    let (js, stdout) = run_with_host_setup("external_global_shadowing", &m, &setup);
+    assert!(js.contains("function globalThis$()"), "{js}");
+    assert!(js.contains("globalThis[\"atob\"]("), "{js}");
+    assert!(js.contains("globalThis[\"hostObj\"][\"add\"]("), "{js}");
+    assert!(js.contains("globalThis[\"HOST_VAL\"][\"get\"]("), "{js}");
+    assert!(js.contains("globalThis.extra("), "{js}");
+    assert_eq!(
+        stdout,
+        format!("{}\n", 101 + 10 + 202 + 20 + 300 + 30 + 400 + 500 + 607)
+    );
+}
+
+/// A global `@external(js, ...)` whose leading segment is a JS reserved word, literal, or
+/// strict-mode restricted identifier (`arguments`, `eval`) must fall back to `globalThis["…"]`
+/// instead of emitting invalid or misparsed JS.
+#[test]
+fn external_global_handles_js_reserved_leading_segments() {
+    let mut m = Module::new();
+
+    let mut add_int_ext = |fn_name: &str, host: &str| {
+        let f = m.declare(fn_name, false);
+        let p = m.local("x", TypeId::INT);
+        m.define_external(
+            f,
+            vec![p],
+            TypeId::INT,
+            External {
+                bindings: vec![ExternalBinding {
+                    target: "js".into(),
+                    host: HostRef::Global(host.into()),
+                }],
+            },
+        );
+        f
+    };
+
+    let f_delete = add_int_ext("call_delete", "delete");
+    let f_class = add_int_ext("call_class_foo", "class.foo");
+    let f_return = add_int_ext("call_return", "return");
+    let f_void = add_int_ext("call_void", "void");
+    let f_let = add_int_ext("call_let", "let");
+    let f_arguments = add_int_ext("call_arguments", "arguments");
+    let f_true = add_int_ext("call_true_foo", "true.foo");
+    let f_obj_delete = add_int_ext("call_obj_delete", "obj.delete");
+
+    let f_typeof = m.declare("call_typeof", false);
+    let p_typeof = m.local("x", TypeId::INT);
+    m.define_external(
+        f_typeof,
+        vec![p_typeof],
+        TypeId::STRING,
+        External {
+            bindings: vec![ExternalBinding {
+                target: "js".into(),
+                host: HostRef::Global("typeof".into()),
+            }],
+        },
+    );
+
+    // Direct `eval("typeof s$...")` would see the wrapper's parameter; `globalThis["eval"]` is an
+    // indirect eval and runs in the global scope where the parameter does not exist.
+    let f_eval = m.declare("call_eval", false);
+    let p_eval = m.local("s", TypeId::STRING);
+    let eval_param_name = format!("s${}", p_eval.into_raw().into_u32());
+    m.define_external(
+        f_eval,
+        vec![p_eval],
+        TypeId::STRING,
+        External {
+            bindings: vec![ExternalBinding {
+                target: "js".into(),
+                host: HostRef::Global("eval".into()),
+            }],
+        },
+    );
+
+    let sum = int_op(
+        BinOp::Add,
+        int_op(
+            BinOp::Add,
+            int_op(
+                BinOp::Add,
+                call(f_delete, vec![int(1)]),
+                call(f_class, vec![int(2)]),
+            ),
+            int_op(
+                BinOp::Add,
+                call(f_return, vec![int(3)]),
+                call(f_void, vec![int(4)]),
+            ),
+        ),
+        int_op(
+            BinOp::Add,
+            int_op(
+                BinOp::Add,
+                call(f_let, vec![int(5)]),
+                call(f_arguments, vec![int(6)]),
+            ),
+            int_op(
+                BinOp::Add,
+                call(f_true, vec![int(7)]),
+                call(f_obj_delete, vec![int(8)]),
+            ),
+        ),
+    );
+    let body = Expr::Concat(vec![
+        value_part(sum, TypeId::INT),
+        lit_part(" "),
+        value_part(call(f_typeof, vec![int(9)]), TypeId::STRING),
+        lit_part(" "),
+        value_part(
+            call(f_eval, vec![string(&format!("typeof {eval_param_name}"))]),
+            TypeId::STRING,
+        ),
+    ]);
+    main_fn(&mut m, TypeId::STRING, body);
+
+    let setup = r#"globalThis["delete"] = (n) => n + 10;
+globalThis["class"] = { foo: (n) => n + 20 };
+globalThis["return"] = (n) => n + 30;
+globalThis["void"] = (n) => n + 40;
+globalThis["let"] = (n) => n + 50;
+globalThis["arguments"] = (n) => n + 60;
+globalThis["true"] = { foo: (n) => n + 70 };
+globalThis["typeof"] = (n) => "custom:" + n;
+globalThis.obj = { delete: (n) => n + 80 };"#;
+
+    let (js, stdout) = run_with_host_setup("external_global_reserved", &m, setup);
+    assert!(js.contains("obj.delete("), "{js}");
+    assert!(js.contains("globalThis[\"eval\"]("), "{js}");
+    let expected_sum = 11 + 22 + 33 + 44 + 55 + 66 + 77 + 88;
+    assert_eq!(stdout, format!("{expected_sum} custom:9 undefined\n"));
+}
