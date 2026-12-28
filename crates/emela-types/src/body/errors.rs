@@ -2079,6 +2079,71 @@ impl BodyInfer<'_> {
                 self.leaked_items.insert(v);
             }
         }
+        // An unnamed group or background with explicit set type arguments
+        // (`Tasks[{}, { Tasks[{}, {}] }]()`) has no set variable in `item_set_vars`; check its
+        // fixed R for its own effect here too.
+        let fixed_with: Vec<(ExprId, u32, Span, DefId, Row)> = self
+            .withs
+            .iter()
+            .flat_map(|w| {
+                w.entries.iter().filter_map(|e| {
+                    if e.from_layer || !e.named || !self.is_group(e.effect.def) {
+                        return None;
+                    }
+                    let crate::decl::layer::Supplier::Handler(h) = e.supplier else {
+                        return None;
+                    };
+                    let row = self.builtin_handler_sets(h, &e.ty_args, SetKind::Effects)?;
+                    if matches!(row.elems(), [RowElem::Var(_)]) {
+                        return None;
+                    }
+                    Some((w.expr, e.origin as u32, e.span, e.effect.def, row))
+                })
+            })
+            .collect();
+        for (with, i, span, own, row) in fixed_with {
+            let row = self.ctx.resolve_row(&row);
+            if let Some(t) = row.tags().find(|t| t.def == own) {
+                let cap = CapElem {
+                    id: CapId::Item { with, item: i },
+                    name: program.defs[t.def].name.clone(),
+                    tag: t.clone(),
+                };
+                self.push_leak(&cap, Some(span));
+            }
+        }
+        // A group or background inside a layer provides its effect by name; check its explicit R
+        // once at the layer declaration (`[effect.layer]`, `[task.group]`).
+        let fixed_layer: Vec<(Option<Span>, DefId, Row)> = self
+            .layer_insts
+            .iter()
+            .flat_map(|(_, insts)| {
+                insts.iter().filter_map(|inst| {
+                    let h = inst.handler?;
+                    let own = self
+                        .sigs
+                        .handler_effects(h)
+                        .iter()
+                        .find(|t| self.is_group(t.def))?
+                        .def;
+                    let row = self.builtin_handler_sets(h, &inst.args, SetKind::Effects)?;
+                    Some((inst.span, own, row))
+                })
+            })
+            .collect();
+        for (span, own, row) in fixed_layer {
+            let row = self.ctx.resolve_row(&row);
+            if let Some(t) = row.tags().find(|t| t.def == own) {
+                self.diags.push(Diagnostic {
+                    span,
+                    kind: DiagnosticKind::CapabilityLeak {
+                        cap: program.defs[t.def].name.clone(),
+                        from: LeakFrom::With,
+                        made_at: span,
+                    },
+                });
+            }
+        }
     }
 
     /// The effect that the group or the background at the item `i` of `with` provides by name.

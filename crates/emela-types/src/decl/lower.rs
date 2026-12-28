@@ -987,7 +987,7 @@ impl TyTable {
             kinds: scope.kinds,
             omitted: Omitted::Empty,
             sets: scope.sets,
-            self_ty: None,
+            self_ty: scope.self_ty,
             result_caps: scope.result_caps,
             quant: None,
         };
@@ -1197,7 +1197,7 @@ impl TyTable {
     /// type parameters. Error sets are joined with `|`; effect sets are wrapped in braces. An empty
     /// `{}` fits either position. Anything else is E3007, and that element is skipped.
     #[allow(clippy::too_many_arguments)]
-    fn lower_set_arg(
+    pub(crate) fn lower_set_arg(
         &self,
         program: &Program,
         scope: &Scope<'_>,

@@ -1843,6 +1843,21 @@ impl<'a> BodyInfer<'a> {
         }
     }
 
+    /// The set written as the type argument `i` of the item of `def` (`Tasks[E, { Http }]`).
+    fn lower_item_set(&mut self, def: DefId, i: usize, kind: crate::ty::SetKind, ty: TypeId) -> Ty {
+        let scope = Scope {
+            params: &self.type_params,
+            kinds: &self.param_kinds,
+            omitted: Omitted::Empty,
+            sets: true,
+            self_ty: self.self_ty.as_ref(),
+            result_caps: None,
+            quant: None,
+        };
+        self.ty_table
+            .lower_set_arg(self.program, &scope, def, i, kind, ty, &mut self.diags)
+    }
+
     /// Converts a type annotation inside a body.
     ///
     /// An omitted `fails` on function types in binding annotations and lambda parameter types is
