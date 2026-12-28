@@ -950,7 +950,7 @@ impl TyTable {
             kinds: scope.kinds,
             omitted: Omitted::Empty,
             sets: scope.sets,
-            self_ty: None,
+            self_ty: scope.self_ty,
             result_caps: scope.result_caps,
             quant: None,
         };

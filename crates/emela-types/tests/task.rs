@@ -1169,3 +1169,70 @@ fn wrong_set_kinds() -> () {
 "#
     ));
 }
+
+/// Explicit set type arguments preserve `Self` inside effect type arguments (`State[Self]` in an
+/// `impl`) and still reject an unnamed group or background whose explicit R contains its own
+/// effect (`[task.group]`, `[task.background]`, `[effect.layer]`).
+#[test]
+fn explicit_set_type_args_self_and_own_group() {
+    insta::assert_snapshot!(render(
+        r#"import Std.State.{State}
+import Std.Task.{Background, Spawn, Tasks}
+
+type Box(n: Int)
+
+trait Run {
+  fn ok_self(self) -> Int uses { State[Self] }
+  fn bad_self(self) -> Int uses { State[Self] }
+}
+
+impl Box: Run {
+  fn ok_self(self) {
+    with t = Tasks[{}, { State[Self] }]() {
+      t.start(|| {
+        s <- State[Self]
+        s.get().n
+      }).join()
+    }
+  }
+
+  fn bad_self(self) {
+    with t = Tasks[{}, { State[Self] }]() {
+      t.start(|| {
+        s <- State[Int]
+        s.get()
+      }).join()
+    }
+  }
+}
+
+fn self_group() -> () {
+  with Tasks[{}, { Tasks[{}, {}] }]() { () }
+}
+
+fn self_background() -> () {
+  with Background[{}, { Spawn[{}, {}] }](on_failure: |_| ()) { () }
+}
+
+layer SelfGroupLayer {
+  Tasks[{}, { Tasks[{}, {}] }]()
+}
+
+layer SelfBgLayer {
+  Background[{}, { Spawn[{}, {}] }](on_failure: |_| ())
+}
+
+fn uses_self_group_layer() -> () {
+  with SelfGroupLayer() { () }
+}
+
+fn bound_uses_outer_group() -> Int {
+  with Tasks[{}, {}]() {
+    with t = Tasks[{}, { Tasks[{}, {}] }]() {
+      t.start(|| (use Tasks).start(|| 1).join()).join()
+    }
+  }
+}
+"#
+    ));
+}
