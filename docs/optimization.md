@@ -141,6 +141,14 @@ of `with State(…)` from 12.7 to 3.2. On WASM the same loops, start included, w
 0.17 s and from 0.31 s to 0.18 s for 20 million turns; on JS the time did not change. The WASM output
 of the examples is the same or up to 8% smaller, and the C source the same or up to 14% smaller.
 
+A handler that no call can reach is then removed: a table keeps only the handlers of effects that
+something looks up, and a binding with a release stays for its init and its release, without the
+handler. If nothing that may suspend is left in the program, `opt::suspension` clears the marks of
+the functions, and the program has no scheduler. The layer `Process` opens the handlers for HTTP and
+TCP, whose operations wait, so before this every program that opens it had the scheduler. A program
+that opens `Process` and only prints went from 154 KB to 8 KB on JS, from 126 KB to 16 KB on WASM,
+and from 18,257 to 342 lines of C.
+
 ### Compile-time evaluation (ceval)
 
 After the δ stage on the monomorphic Core IR, `opt::ceval` evaluates every expression that is
@@ -414,7 +422,8 @@ changing behaviour is not.
 | [`crates/emela-core/src/opt/mod.rs`](../crates/emela-core/src/opt/mod.rs) | The Core IR pipeline: the order of the passes, the fixed point, `Stats`, the pass contract, and the stage after monomorphisation. |
 | [`crates/emela-core/src/opt/reduce/`](../crates/emela-core/src/opt/reduce/) | The reduction kernel: `subst`, `zeta`, `beta`, `eta`, `iota`, `rebuild`, `delta`, `fold`, `algebra`, `bounds` and `cse`; and the passes of the group `elementwise`: `flatten`, `project`, `copy`, `dead` and `in_range`. |
 | [`crates/emela-core/src/opt/elementwise.rs`](../crates/emela-core/src/opt/elementwise.rs) | The group that makes one loop of a chain of array operations, after monomorphisation. |
-| [`crates/emela-core/src/opt/handlers.rs`](../crates/emela-core/src/opt/handlers.rs) | The static resolution of handlers, after monomorphisation. |
+| [`crates/emela-core/src/opt/handlers.rs`](../crates/emela-core/src/opt/handlers.rs) | The static resolution of handlers and the removal of those that nothing uses, after monomorphisation. |
+| [`crates/emela-core/src/opt/suspension.rs`](../crates/emela-core/src/opt/suspension.rs) | Whether a program can still suspend once its handlers are resolved. |
 | [`crates/emela-core/src/opt/fusion/`](../crates/emela-core/src/opt/fusion/) | The fusion laws: the registry, their order and their budget. |
 | [`crates/emela-core/src/opt/loop/`](../crates/emela-core/src/opt/loop/) | Loop transformations: the unswitch, the removal of loop-invariant loop variables and the split of loop variables that are enums of numbers, tuples or records; LICM and induction variables are reserved. |
 | [`crates/emela-core/src/opt/analysis/`](../crates/emela-core/src/opt/analysis/) | The shared Core IR analyses: effects and defects, uses, call graph, ranges, equal sizes of arrays. |

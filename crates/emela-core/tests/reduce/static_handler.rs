@@ -36,7 +36,10 @@ fn sum(n: Int, acc: Int) -> Int uses { Num } {
 ";
 
 fn lower(main: &str) -> (Module, emela_core::opt::Stats) {
-    let src = format!("{NUM}\n{main}");
+    // The imports of `main` go first.
+    let decls = main.lines();
+    let (imports, rest): (Vec<_>, Vec<_>) = decls.partition(|l| l.starts_with("import "));
+    let src = format!("{}\n{NUM}\n{}", imports.join("\n"), rest.join("\n"));
     lower_files_mono_with_stats(&[("main.emel", &src)], "c", true)
 }
 
@@ -247,6 +250,89 @@ fn main() {
     };
     assert_eq!(fails("Accepts.check"), [false]);
     assert_eq!(fails("Rejects.check"), [true]);
+}
+
+/// An effect that waits, with a handler that has a release.
+const WAITS: &str = "\
+import Std.Clock.{Clock, SystemClock}
+effect Slow {
+  suspend fn wait() -> Int
+}
+
+handler Sleeps(n: Int): Slow {
+  init(n: Int) { Self(n:) }
+  release {
+    dbg(self.n)
+    ()
+  }
+  fn wait() {
+    (use Clock).sleep(1)
+    self.n
+  }
+}
+";
+
+/// Nothing calls the operation that waits, so nothing of the program can wait: it has no scheduler
+/// and no function marked as suspending. The release of the handler runs all the same.
+#[test]
+fn an_unused_handler_that_waits_leaves_only_its_release() {
+    let (m, _) = lower(&format!(
+        "{WAITS}
+fn main() -> () uses {{ Async }} {{
+  with (SystemClock, Sleeps(1), Plus(2)) {{ dbg(sum(3, 0)) }}
+  ()
+}}"
+    ));
+    assert!(m.scheduler.is_none());
+    assert!(m.functions.iter().all(|(_, f)| !f.suspends));
+    assert_eq!(functions(&m, "Rootstock.Scheduler").len(), 0);
+    assert_eq!(functions(&m, "Sleeps$release").len(), 1);
+    // The function that makes the handler value.
+    assert!(functions(&m, "Sleeps").iter().all(|f| f.name != "Sleeps"));
+}
+
+/// The same program with a call of the operation keeps the scheduler.
+#[test]
+fn a_program_that_waits_keeps_the_scheduler() {
+    let (m, _) = lower(&format!(
+        "{WAITS}
+fn main() -> () uses {{ Async }} {{
+  with (SystemClock, Sleeps(1), Plus(2)) {{ dbg((use Slow).wait() + sum(3, 0)) }}
+  ()
+}}"
+    ));
+    assert!(m.scheduler.is_some());
+    assert!(functions(&m, "main").iter().all(|f| f.suspends));
+}
+
+/// A function value gets the whole table. The handlers in it that nothing looks up go, the one
+/// that the function looks up stays.
+#[test]
+fn a_table_holds_only_the_handlers_that_are_looked_up() {
+    let (m, _) = lower(
+        "\
+effect Other {
+  fn other() -> Int
+}
+
+handler Unused: Other { fn other() { 1 } }
+
+fn main() {
+  with (Unused, Plus(2)) {
+    dbg(List.map([1, 2], |x| (use Num).add(x)))
+  }
+  ()
+}",
+    );
+    assert_eq!(functions(&m, "Unused").len(), 0);
+    let provided = |name: &str| -> usize {
+        let of = |e: &Expr| {
+            matches!(e, Expr::Provide { bindings, .. }
+                if bindings.iter().any(|(e, _)| m.effects[*e].name.ends_with(name)))
+        };
+        m.functions.iter().map(|(_, f)| count(&f.body, &of)).sum()
+    };
+    assert_eq!(provided("Other"), 0);
 }
 
 /// Without the optimisation the table stays.
