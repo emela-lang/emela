@@ -7,7 +7,7 @@
 //! after them, so those left arguments are bound to temporaries first to keep left-to-right
 //! evaluation order.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write as _;
 
 use emela_core::*;
@@ -66,6 +66,9 @@ pub(crate) struct Emitter<'m> {
     generator: bool,
     /// JS names of the top-level functions, by `FnId` index ([`function_names`]).
     fn_names: Vec<String>,
+    /// All top-level JS names emitted for functions and unit variants, used by
+    /// [`effects::global_ref`] to avoid shadowing bare global references.
+    top_level_names: HashSet<String>,
 }
 
 /// `launch` ends the output with `$launch(import.meta.main, import.meta.url, main)` (`[target.js.module]`).
@@ -76,6 +79,7 @@ pub(crate) fn emit_module(
     launch: bool,
 ) -> String {
     let exported = |id: FnId, f: &Function| f.exported || extra_exports.contains(&id);
+    let (fn_names, top_level_names) = function_names(m);
     let mut e = Emitter {
         m,
         out: String::new(),
@@ -91,7 +95,8 @@ pub(crate) fn emit_module(
         fail_targets: Vec::new(),
         imports: Vec::new(),
         generator: false,
-        fn_names: function_names(m),
+        fn_names,
+        top_level_names,
     };
 
     // An error value carries a descriptor in `$tag` that identifies the error at run time.
@@ -1359,8 +1364,8 @@ pub(crate) fn is_identifier_name(name: &str) -> bool {
 /// functions without type arguments. Names that still clash get `$$2`, `$$3`, …. Locals are
 /// `hint$<digits>` with a hint without `$` ([`Emitter::local`]), so a function name never equals
 /// one: it has no `$`, or a `$` followed by something other than digits, or two `$`s.
-fn function_names(m: &Module) -> Vec<String> {
-    let mut used: std::collections::HashSet<String> = m
+fn function_names(m: &Module) -> (Vec<String>, HashSet<String>) {
+    let mut used: HashSet<String> = m
         .enums
         .iter()
         .flat_map(|(_, def)| {
@@ -1370,7 +1375,8 @@ fn function_names(m: &Module) -> Vec<String> {
                 .map(|v| unit_variant_name(&def.name, &v.name))
         })
         .collect();
-    m.functions
+    let names = m
+        .functions
         .iter()
         .map(|(_, f)| {
             let base = match f.name.split_once('[') {
@@ -1395,7 +1401,8 @@ fn function_names(m: &Module) -> Vec<String> {
             }
             name
         })
-        .collect()
+        .collect();
+    (names, used)
 }
 
 /// The Emela name of a function, without the type arguments of a monomorphized copy (for defect
@@ -1410,14 +1417,16 @@ pub(crate) fn source_name(name: &str) -> &str {
 /// original.
 pub(crate) fn fn_name(name: &str) -> String {
     let s: String = name.split('$').map(sanitize).collect::<Vec<_>>().join("$");
-    if RESERVED.contains(&s.as_str()) {
+    if JS_RESERVED.contains(&s.as_str()) || GENERATED_GLOBALS.contains(&s.as_str()) {
         format!("{s}$")
     } else {
         s
     }
 }
 
-const RESERVED: &[&str] = &[
+/// JS keywords, literals, and strict-mode restricted identifiers (`arguments`, `eval`) that cannot
+/// be used as a top-level function name or as the leading identifier of a bare global reference.
+pub(crate) const JS_RESERVED: &[&str] = &[
     "await",
     "break",
     "case",
@@ -1466,9 +1475,15 @@ const RESERVED: &[&str] = &[
     "yield",
     "arguments",
     "eval",
+];
+
+/// Globals used directly by generated code; top-level Emela functions with these names get a `$`
+/// suffix so they do not shadow them.
+const GENERATED_GLOBALS: &[&str] = &[
     "undefined",
     "NaN",
     "Infinity",
+    "globalThis",
     "Math",
     "BigInt",
     "Object",
@@ -1700,7 +1715,7 @@ mod tests {
             m.define(f, Vec::new(), TypeId::UNIT, Expr::Lit(Lit::Unit));
         }
         assert_eq!(
-            function_names(&m),
+            function_names(&m).0,
             [
                 "List_map",
                 "List_map$Int_String",
@@ -1715,5 +1730,6 @@ mod tests {
                 "pair$Int_String$$2",
             ]
         );
+        assert_eq!(fn_name("globalThis"), "globalThis$");
     }
 }

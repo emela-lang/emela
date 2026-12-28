@@ -13,13 +13,16 @@
 //! (`[target.js.value]`). The wrapper for an `@external suspend fn` is a generator that awaits the
 //! Promise the host returns, passing an AbortSignal as the last argument (spec 12.2).
 
+use std::collections::HashSet;
+
 use emela_core::{
     EffectId, Expr, External, FnId, Function, HostModule, HostRef, Module, Release, Type, TypeId,
     WithBind,
 };
 
 use super::{
-    Dest, Emitter, function_keyword, is_identifier_name, js_string, sanitize, source_name,
+    Dest, Emitter, JS_RESERVED, function_keyword, is_identifier_name, js_string, sanitize,
+    source_name,
 };
 
 /// Whether evaluating `e` may suspend (a suspending call or fiber operation outside lambdas).
@@ -243,7 +246,7 @@ impl Emitter<'_> {
         ));
         self.indent += 1;
         let callee = ext.binding("js").map(|b| match &b.host {
-            HostRef::Global(path) => global_ref(path),
+            HostRef::Global(path) => global_ref(path, &self.top_level_names),
             HostRef::Import { module, name } => {
                 let specifier = match module {
                     HostModule::Named(m) | HostModule::File(m) => m.clone(),
@@ -533,11 +536,21 @@ impl Dir {
     }
 }
 
-/// A global reference (`console.log`). Non-identifier segments become `globalThis["…"]`
-/// subscripts.
-fn global_ref(path: &str) -> String {
+/// A global reference (`console.log`). Falls back to `globalThis["…"]` subscripts when any segment
+/// is not an ASCII identifier name, or when the leading segment could be shadowed or misparsed as a
+/// bare identifier:
+/// - it contains `$` (parameters `{hint}$<digits>`, temporaries `$…`, runtime/external imports,
+///   unit variants, error descriptors, enum show functions, constant cells/inits, host wrappers),
+/// - it is a JS keyword, literal, or strict-mode restricted identifier (`arguments`, `eval`),
+/// - it matches a top-level JS binding in the module (`top_level_names`).
+fn global_ref(path: &str, top_level_names: &HashSet<String>) -> String {
     let parts: Vec<&str> = path.split('.').collect();
-    if parts.iter().all(|p| is_identifier_name(p)) {
+    let head = parts[0];
+    if !head.contains('$')
+        && !JS_RESERVED.contains(&head)
+        && !top_level_names.contains(head)
+        && parts.iter().all(|p| is_identifier_name(p))
+    {
         return path.to_owned();
     }
     let mut s = String::from("globalThis");
@@ -545,4 +558,81 @@ fn global_ref(path: &str) -> String {
         s.push_str(&format!("[{}]", js_string(p)));
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::global_ref;
+
+    fn names(xs: &[&str]) -> HashSet<String> {
+        xs.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn global_ref_keeps_safe_paths_bare() {
+        let empty = HashSet::new();
+        assert_eq!(global_ref("console.log", &empty), "console.log");
+        assert_eq!(global_ref("Math.max", &empty), "Math.max");
+        assert_eq!(global_ref("globalThis.foo", &empty), "globalThis.foo");
+        assert_eq!(global_ref("obj.delete", &empty), "obj.delete");
+        assert_eq!(global_ref("obj.fn$0", &empty), "obj.fn$0");
+    }
+
+    #[test]
+    fn global_ref_falls_back_on_non_identifiers_and_dollars() {
+        let empty = HashSet::new();
+        assert_eq!(global_ref("a-b.c", &empty), r#"globalThis["a-b"]["c"]"#);
+        assert_eq!(global_ref("", &empty), r#"globalThis[""]"#);
+        assert_eq!(global_ref("x$0", &empty), r#"globalThis["x$0"]"#);
+        assert_eq!(
+            global_ref("x$0.call", &empty),
+            r#"globalThis["x$0"]["call"]"#
+        );
+        assert_eq!(global_ref("$c", &empty), r#"globalThis["$c"]"#);
+    }
+
+    #[test]
+    fn global_ref_falls_back_on_js_reserved_leading_segment() {
+        let empty = HashSet::new();
+        for kw in [
+            "delete",
+            "class",
+            "return",
+            "void",
+            "typeof",
+            "yield",
+            "await",
+            "let",
+            "static",
+            "this",
+            "true",
+            "null",
+            "arguments",
+            "eval",
+        ] {
+            assert_eq!(global_ref(kw, &empty), format!(r#"globalThis["{kw}"]"#));
+            assert_eq!(
+                global_ref(&format!("{kw}.foo"), &empty),
+                format!(r#"globalThis["{kw}"]["foo"]"#)
+            );
+        }
+    }
+
+    #[test]
+    fn global_ref_falls_back_on_top_level_shadowing() {
+        let top = names(&["atob", "console", "HOST_VAL"]);
+        assert_eq!(global_ref("atob", &top), r#"globalThis["atob"]"#);
+        assert_eq!(
+            global_ref("console.log", &top),
+            r#"globalThis["console"]["log"]"#
+        );
+        assert_eq!(
+            global_ref("HOST_VAL.get", &top),
+            r#"globalThis["HOST_VAL"]["get"]"#
+        );
+        // A top-level name matching only a later segment does not shadow the leading segment.
+        assert_eq!(global_ref("other.atob", &top), "other.atob");
+    }
 }
