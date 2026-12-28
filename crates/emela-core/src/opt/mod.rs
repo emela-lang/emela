@@ -49,7 +49,7 @@
 //! | `reduce::beta` | [`Stats::beta`] | β reduction (A3/PR-012) |
 //! | `reduce::iota` | [`Stats::iota`] | ι reduction (A5/PR-014) |
 //! | `reduce::rebuild` | [`Stats::rebuild`] | reuse of a matched value |
-//! | `loop::split_vars` | [`Stats::split_vars`] | loop variables of an `Option` of numbers |
+//! | `loop::split_vars` | [`Stats::split_vars`] | loop variables that are an `Option` of numbers or a product |
 //! | `reduce::fold` | [`Stats::constant`] | constant folding (A6/PR-015) |
 //! | `reduce::algebra` | [`Stats::algebra`] | algebraic reduction (A7/PR-016) |
 //! | `reduce::cse` | [`Stats::cse`] | common subexpression elimination (A12/PR-041) |
@@ -462,7 +462,7 @@ pub struct Stats {
     /// Loop variables removed by [`r#loop::invariant_vars`] because every `Recur` of their loop
     /// passed them back unchanged.
     pub invariant_vars: u32,
-    /// Loop variables replaced by a flag and numbers by [`r#loop::split_vars`].
+    /// Loop variables split into their tag or fields by [`r#loop::split_vars`].
     pub split_vars: u32,
     /// `match Array.get(a, i) { Some(x) -> …; None -> … }` rewritten to a bounds test and a load.
     pub array_get_match: u32,
