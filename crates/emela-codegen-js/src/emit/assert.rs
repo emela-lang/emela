@@ -4,7 +4,7 @@
 //! false are both sides turned into strings with their show functions and a defect thrown with
 //! `$assertCmp`. Other forms only look at the value of the expression.
 
-use emela_core::{Assert, AssertCond, BinOp, TypeId};
+use emela_core::{Assert, AssertCond, BinOp, OpTy, TypeId, Typer};
 
 use super::{Emitter, js_string, unparen};
 
@@ -28,7 +28,11 @@ impl Emitter<'_> {
                     operands.push(t);
                 }
                 let (l, r) = (&operands[0], &operands[1]);
-                let test = self.binary_js(*op, *op_ty, l, r);
+                let test = if *op_ty == OpTy::Structural {
+                    self.structural_js(*op, &Typer::new(self.m), *ty, l, r)
+                } else {
+                    self.binary_js(*op, *op_ty, l, r)
+                };
                 self.assert_compare(a, *op, *ty, &test, l, r);
             }
             // The sides are variables bound before the assert.

@@ -1322,6 +1322,11 @@ fn main() {
         "array_set_negative",
         include_str!("../../emela-codegen-c/tests/programs/array_set_negative.emel"),
     ),
+    // A value that holds a NaN is not equal to itself (`[trait.builtin]`).
+    (
+        "structural_nan",
+        include_str!("../../emela-codegen-c/tests/programs/structural_nan.emel"),
+    ),
     // `[lib.api-rules]`: `each`, and the order in which the standard library calls `f`.
     (
         "each",
