@@ -36,7 +36,7 @@
 //! | [`analysis`] (`escape`, `liveness`, `borrow`, `ownership`) | — | every stage | `escape` and its parameter summary implemented (B3/PR-022); the others answer `Unknown` until B4/PR-023 and B6/PR-024 |
 //! | [`array_loops`] | [`Stats::array_loops`], [`Stats::array_fills`], [`Stats::array_loop_deopts`] | [`run_flow`] | the turns of a loop over arrays whose tests are known to hold run in a loop without them; `$Array.map_range` becomes a loop. [`LirRules::array_loops`], on by default |
 //! | borrow inference | [`Stats::borrow_functions`], [`Stats::borrow_params`], [`Stats::borrow_args`] | between `state_machines` and `insert_rc` | [`LirRules::borrow`], on by default (C2/PR-026). Not a rewrite: it writes the calling convention reference counting follows |
-//! | [`sra`] | [`Stats::sra_tuples`], [`Stats::sra_records`] | [`run_mid`] | scalar tuples; scalar records behind [`LirRules::sra_records`], off by default (C5/PR-043) |
+//! | [`sra`] | [`Stats::sra_tuples`], [`Stats::sra_records`] | [`run_mid`] | tuples; records behind [`LirRules::sra_records`], off by default (C5/PR-043) |
 //! | [`devirt`] | [`Stats::devirt`] | [`run_mid`] | closure records only called in their function (E5/PR-037), on by default |
 //! | [`closure_sra`] | [`Stats::sra_closures`] | [`run_mid`] | scalar captures of a closure record that E5 made direct, behind [`LirRules::sra_closures`], on by default (C5/PR-043) |
 //! | [`rc`] cleanup | [`Stats::rc_pairs`], [`Stats::rc_borrow_pairs`] | [`run_heap`] | `dup`/`drop` pairs, with the local-base borrow elision on by default ([`LirRules::rc_borrow`], C1/PR-025) |
@@ -230,10 +230,9 @@ pub struct LirRules {
     /// without them, and `$Array.map_range` of a function written in place becomes a loop
     /// ([`array_loops`]). On by default.
     pub array_loops: bool,
-    /// SRA at [`run_mid`]: non-escaping scalar tuples replaced by their fields.
+    /// SRA at [`run_mid`]: non-escaping tuples replaced by their fields.
     pub sra: bool,
-    /// SRA of records at [`run_mid`]: a non-escaping record whose fields are scalars is replaced
-    /// by its fields (C5/PR-043). Off by default, so a default build's output is unchanged. It has
+    /// SRA of records at [`run_mid`]: a non-escaping record is replaced by its fields (C5/PR-043). Off by default, so a default build's output is unchanged. It has
     /// no effect when [`sra`](Self::sra) is off. Closure records are the other half of C5:
     /// [`sra_closures`](Self::sra_closures) replaces them after the closure devirtualisation of
     /// E5/PR-037.
@@ -428,7 +427,9 @@ pub fn run_flow_with(m: &mut Module, options: Options) -> Stats {
 /// Postconditions: `m` is still at [`Stage::ClosuresConverted`]. No `Suspend` has been made, so a
 /// pass may rewrite a value without changing a frame.
 ///
-/// Preserves: evaluation order, effects, failure edges, drop points and the evidence tables.
+/// Preserves: evaluation order, effects, failure edges, the points at which a finalizer runs, and
+/// the evidence tables. Reference counting comes later, so a value without a finalizer may be
+/// released at another point than without the passes.
 ///
 /// Deopt: an aggregate or closure record whose value escapes
 /// ([`escape::escaping`]) is left alone. So are values with a finalizer (`Any`, a handler, an
@@ -439,7 +440,7 @@ pub fn run_flow_with(m: &mut Module, options: Options) -> Stats {
 /// when its function's environment is used beyond the capture reads; and [`sra`] leaves a tuple
 /// alone when a field, a read or a use does not fit its rule (each lists its own).
 ///
-/// [`sra`] replaces non-escaping scalar tuples here, and scalar records when
+/// [`sra`] replaces non-escaping tuples here, and records when
 /// [`LirRules::sra_records`] is set; [`devirt`] makes the call of a closure record that is created
 /// and only called in the same function direct, and [`closure_sra`] then replaces such a record by
 /// its scalar captures when [`LirRules::sra_closures`] is set; `rc_cleanup` and [`dce`] run later,

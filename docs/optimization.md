@@ -375,6 +375,21 @@ The test and the two ways after it cost code. The programs pinned in `bytes_stab
 to 1.7%, and the two that contain the scheduler by 4.9% and 5.1%. The C source of the five programs
 above grows by 1.7% to 6.3%.
 
+### A product that holds its fields
+
+A tuple or a record holds a reference to each of its fields as long as it is live. While it is, a
+field that the program passes on is held twice, so `Array.set` copies it and `reuse` cannot take its
+cells. SRA removes the tuple of `(xs, ys) match`, which is made only to be read: it may have fields
+of any type, because reference counting runs later and counts the variables that are left. A value
+that may hold a finalizer keeps its aggregate.
+
+Measured on x86-64, ms before and after with gcc 14, clang and WASM (medians of 7 alternating runs,
+start subtracted): a merge sort written as `(xs, ys) match` 308 to 109, 315 to 111 and 646 to 153;
+a pipeline of `List` functions with `List.sort` 210 to 139, 203 to 126 and 337 to 187. The sort
+makes 80,000 objects instead of 938,000. The removed tuple has no cell for a constructor to reuse,
+which the rewriting of an expression tree does not lose by: 128 to 113, 127 to 117 and 195 to 165.
+The programs measured get 1% to 2% smaller.
+
 ## Terms
 
 | Term | Meaning |

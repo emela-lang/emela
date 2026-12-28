@@ -1,17 +1,22 @@
 //! Scalar replacement of tuples and records: an aggregate that stays inside its function becomes
 //! its fields.
 //!
-//! A tuple or a record of scalars that is built and read in the same function, and whose value
-//! does not escape (see [`super::escape`]), needs no allocation: each read of a field returns a
-//! value that was already evaluated when the aggregate was built, and the aggregate itself is
-//! never observed. Replacing the reads with those field values removes the allocation and the
-//! aggregate object, which is most of what an `Option`, a `(Int, Int)` or a record costs in the
-//! benchmarks.
+//! A tuple or a record that is built and read in the same function, and whose value does not escape
+//! (see [`super::escape`]), needs no allocation: each read of a field returns a value that was
+//! already evaluated when the aggregate was built, and the aggregate itself is never observed.
+//! Replacing the reads with those field values removes the allocation and the aggregate object,
+//! which is most of what an `Option`, a `(Int, Int)` or a record costs in the benchmarks.
+//!
+//! The pass runs before reference counting, which then counts the variables that are left. Without
+//! the aggregate nothing else holds a reference field, so a `match` on `(xs, ys)` can move the
+//! contents of `xs` and `ys` out of their cells ([`super::reuse`]). In exchange the aggregate has no
+//! cell to reuse.
 //!
 //! A record here is a [`Value::Make`] of an enum with exactly one variant, which is neither an
 //! error enum nor `@external`; such a variant with fields is held as a reference. Its reads are
-//! [`Value::Field`] and [`SwitchOn::Tag`] switches. Nested records are not decomposed: the inner
-//! one is a reference field of the outer, and it is used by the outer construction.
+//! [`Value::Field`] and [`SwitchOn::Tag`] switches. An aggregate inside
+//! another one is used by the construction of the outer one, so only the outer one is replaced: the
+//! pass makes one round, since a second one finds next to nothing on the corpus.
 //!
 //! Closure records ([`Value::MakeClosure`], [`Value::EnvGet`] and a call through
 //! [`Callee::Indirect`](crate::ir::Callee::Indirect)) are not records of this rule and are not
@@ -22,7 +27,7 @@
 //! half is [`super::closure_sra`] behind
 //! [`LirRules::sra_closures`](super::LirRules::sra_closures).
 //!
-//! # Contract: scalar tuples
+//! # Contract: tuples
 //!
 //! Preconditions: the module is at [`Stage::ClosuresConverted`]; the pass runs in
 //! [`super::run_mid`].
@@ -30,16 +35,19 @@
 //! Postconditions: a replaced tuple has no construction, no `tuple_get` and no variable left; the
 //! module still verifies.
 //!
-//! Preserves: evaluation order, effects, failures, drop points, the evidence tables, and the
-//! order of construction of the tuple's fields (they are operands, evaluated where they were).
+//! Preserves: evaluation order, effects, failures, the evidence tables, the points at which a
+//! finalizer runs, and the order of construction of the tuple's fields (they are operands, evaluated
+//! where they were). A reference field is released after its own last use, which may be before that
+//! of the tuple.
 //!
 //! Deopt: the pass leaves a tuple alone when
 //!
 //! - its value escapes ([`super::escape::escaping`]): it is returned, failed with, stored in a
 //!   list or another container, captured by a closure, boxed into `Any`, passed to a call or
 //!   builtin, or live across a suspension point;
-//! - a field is a reference (first version: only `I32`, `I64` and `F64` fields are replaced, so
-//!   that no reference-counting ownership moves);
+//! - it may hold a finalizer ([`may_hold_finalizer`]), which would run earlier;
+//! - the type of a read is not the type of the field's variable: the type of a function value says
+//!   how a call through it fails and suspends;
 //! - a use is not a `tuple_get` (a loop variable, a container, another aggregate, a terminator);
 //! - a variable field is never read through a `tuple_get` whose destination is used: removing the
 //!   tuple would make the field's definition unreachable, and that definition may have effects;
@@ -49,13 +57,9 @@
 //! - a `tuple_get`'s index is outside the tuple. The verifier rejects such a module; the check
 //!   only keeps the pass total when it meets one.
 //!
-//! A tuple nested inside another tuple is a reference field of the outer one, and the inner one is
-//! used by the outer construction, so the first version replaces neither. That is a safe deopt,
-//! not a wrong answer.
-//!
 //! Measures: `Stats::sra_tuples`, the tuples replaced.
 //!
-//! # Contract: scalar records
+//! # Contract: records
 //!
 //! ```text
 //! Rule ID: SRA record (C5/PR-043)
@@ -64,18 +68,19 @@
 //!           -> let a' = a, b' = b in C[a', b', e]      (K is the only variant; no allocation)
 //! Preconditions: the construction is a `let` of a `make` of a single-variant, non-error,
 //!                non-external enum, without a defect landing or a suspension edge; the escape
-//!                analysis answers `Known` and the record is not in its set; every field is
-//!                `i32`, `i64` or `f64`; every use is a field read or a tag switch; each variable
-//!                field is read through a read whose destination is used.
+//!                analysis answers `Known` and the record is not in its set; the record
+//!                cannot hold a finalizer; every use is a field read of the type of the field's
+//!                variable, or a tag switch; each variable field is read through a read whose
+//!                destination is used.
 //! Postconditions: the construction is gone, no `field` of it is left and no tag switch on it is
 //!                  left; the module still verifies.
-//! Preserves: evaluation order, effects, failures, defect and suspension edges, drop points and
-//!            the evidence tables. A field value is never moved: a variable field keeps its
+//! Preserves: evaluation order, effects, failures, defect and suspension edges, the points at which
+//!            a finalizer runs and the evidence tables. A field value is never moved: a variable field keeps its
 //!            existing definition where it was, and a constant field is bound where it was read.
 //! Deopt: the pass leaves a record alone when the escape analysis answers `Unknown` or the record
 //!        escapes (returned, failed with, stored in a container, captured, passed on, boxed, live
-//!        across a suspension), a field is a reference (a nested record included), a use is not a
-//!        field read or a tag switch, a variable field has no read whose destination is used (its
+//!        across a suspension), it may hold a finalizer, a use is not a field read of the field's
+//!        type or a tag switch, a variable field has no read whose destination is used (its
 //!        definition may have effects), a field read has a defect landing or a suspension edge,
 //!        the construction has one, or the tag switch has no arm for the variant. A record with
 //!        no use at all is left alone as well.
@@ -104,9 +109,10 @@ use crate::ir::{
 };
 use crate::repr::Repr;
 use emela_core::CtorRef;
+use emela_core::opt::reduce::may_hold_finalizer;
 
-/// Replaces every non-escaping scalar tuple of every function, and, when `records` is set, every
-/// non-escaping scalar record.
+/// Replaces every non-escaping tuple of every function, and, when `records` is set, every
+/// non-escaping record.
 ///
 /// The functions are visited in arena order and the aggregates in statement order, so the result
 /// does not depend on the iteration order of a hash map. A changed function is rebuilt with
@@ -320,9 +326,9 @@ fn term_uses(t: &Term, uses: &mut FxHashMap<VarId, Uses>) {
     }
 }
 
-/// The plan for `f`: every tuple that is built locally, read only by `tuple_get`, has scalar
-/// fields and does not escape; and, when `records` is set, every single-variant record that is
-/// built locally, read only by `field` and tag switches, has scalar fields and does not escape.
+/// The plan for `f`: every tuple that is built locally, read only by `tuple_get`, holds no finalizer
+/// and does not escape; and, when `records` is set, every single-variant record that is built
+/// locally, read only by `field` and tag switches, holds no finalizer and does not escape.
 fn plan(
     m: &Module,
     f: &Function,
@@ -340,7 +346,9 @@ fn plan(
                     value: Value::Tuple(args),
                     on_defect: None,
                     on_suspend: None,
-                } => plan_tuple(f, escaping, uses, id, *tuple, args, &mut plan),
+                } if !may_hold_finalizer(&m.core, f.vars[*tuple].ty) => {
+                    plan_tuple(f, escaping, uses, id, *tuple, args, &mut plan);
+                }
                 Stmt::Let {
                     dst: Some(record),
                     value: Value::Make { ctor, args },
@@ -350,7 +358,10 @@ fn plan(
                     if !is_record(m, f, *record, ctor, args) {
                         continue;
                     }
-                    if on_defect.is_some() || on_suspend.is_some() {
+                    if on_defect.is_some()
+                        || on_suspend.is_some()
+                        || may_hold_finalizer(&m.core, f.vars[*record].ty)
+                    {
                         plan.deopts += 1;
                         continue;
                     }
@@ -381,7 +392,7 @@ fn plan_tuple(
     args: &[Operand],
     plan: &mut Plan,
 ) {
-    if escaping.contains(&tuple) || !args.iter().all(|a| is_scalar(f, a)) {
+    if escaping.contains(&tuple) {
         return;
     }
     let Some(used) = uses.get(&tuple) else {
@@ -445,9 +456,13 @@ fn plan_tuple(
             break;
         }
         match field {
-            Operand::Var(v) => {
+            Operand::Var(v) if f.vars[*v].ty == f.vars[dst].ty => {
                 substitution.push((dst, *v));
                 reads.push(read);
+            }
+            Operand::Var(_) => {
+                legal = false;
+                break;
             }
             Operand::Const(c) => constants.push((read, c.clone())),
         }
@@ -513,11 +528,6 @@ fn plan_record(
     if used.field_reads.is_empty() && used.tag_switches.is_empty() {
         return false;
     }
-    // A reference field (a nested record included) would move an owned reference, which this rule
-    // leaves to reference counting.
-    if !args.iter().all(|a| is_scalar(f, a)) {
-        return false;
-    }
     let mut switches = Vec::new();
     for &switch in &used.tag_switches {
         let Stmt::Switch { cases, default, .. } = &f.stmts[switch] else {
@@ -562,10 +572,11 @@ fn plan_record(
             read_used[index] = true;
         }
         match &args[index] {
-            Operand::Var(v) => {
+            Operand::Var(v) if f.vars[*v].ty == f.vars[dst].ty => {
                 substitution.push((dst, *v));
                 reads.push(read);
             }
+            Operand::Var(_) => return false,
             Operand::Const(c) => constants.push((read, c.clone())),
         }
     }
@@ -583,16 +594,6 @@ fn plan_record(
     plan.switches.extend(switches);
     plan.records += 1;
     true
-}
-
-/// Whether a tuple field has a representation SRA can copy (`I32`, `I64`, `F64`). A reference
-/// field would move an owned reference, which the first version leaves to reference counting.
-fn is_scalar(f: &Function, o: &Operand) -> bool {
-    let repr = match o {
-        Operand::Var(v) => f.vars[*v].repr,
-        Operand::Const(c) => c.repr(),
-    };
-    matches!(repr, Repr::I32 | Repr::I64 | Repr::F64)
 }
 
 fn rewrite_stmt(stmt: &mut Stmt, substitution: &FxHashMap<VarId, VarId>) {
@@ -657,7 +658,7 @@ mod tests {
     use crate::build::FnBuilder;
     use crate::ir::{Callee, FnId, PrimOp, PrimTy, Stage};
     use crate::verify;
-    use emela_core::{FnType, TypeId};
+    use emela_core::{FnType, Type, TypeId};
 
     fn int(n: i32) -> Operand {
         Operand::Const(Const::Int(n))
@@ -1040,14 +1041,51 @@ mod tests {
     }
 
     #[test]
-    fn a_tuple_with_a_reference_field_is_left_alone() {
+    fn a_tuple_with_a_reference_field_becomes_its_fields() {
         let mut fx = Fixture::new();
         let ref_pair = fx.ref_pair;
-        let (_, text) = no_sra(&mut fx, |b| {
+        let (id, _) = fx.build("reference", |b| {
             b.set_ret(TypeId::STRING);
             let s = b.param("s", TypeId::STRING);
             let t = b.assign("t", ref_pair, Value::Tuple(vec![s.into(), int(1)]));
             let x = b.assign("x", TypeId::STRING, Value::TupleGet { base: t, index: 0 });
+            b.term(Term::Return(Some(x.into())));
+        });
+        assert_eq!(fx.run().sra_tuples, 1);
+        let text = dump(&fx, id);
+        assert!(!text.contains("tuple"), "{text}");
+        assert!(text.contains("return s%0"), "{text}");
+    }
+
+    /// Without the tuple, reference counting would release the cell after its own last use.
+    #[test]
+    fn a_tuple_that_may_hold_a_finalizer_is_left_alone() {
+        let mut fx = Fixture::new();
+        let cell = fx.m.core.intern(Type::Cell(TypeId::INT));
+        let cells = fx.m.core.list(cell);
+        let held = fx.m.core.tuple(vec![cells, TypeId::INT]);
+        let (_, text) = no_sra(&mut fx, |b| {
+            b.set_ret(TypeId::INT);
+            let c = b.param("c", cells);
+            let t = b.assign("t", held, Value::Tuple(vec![c.into(), int(1)]));
+            let x = b.assign("x", cells, Value::TupleGet { base: t, index: 0 });
+            let empty = b.assign("empty", TypeId::INT, Value::ListIsEmpty(x));
+            b.term(Term::Return(Some(empty.into())));
+        });
+        assert!(text.contains("tuple("), "{text}");
+    }
+
+    /// The type of a variable says how it is called, so a read of another type is not renamed.
+    #[test]
+    fn a_tuple_read_at_another_type_is_left_alone() {
+        let mut fx = Fixture::new();
+        let (list_pair, list_point) = (fx.list_pair, fx.list_point);
+        let held = fx.m.core.tuple(vec![list_point, TypeId::INT]);
+        let (_, text) = no_sra(&mut fx, |b| {
+            b.set_ret(list_point);
+            let xs = b.param("xs", list_pair);
+            let t = b.assign("t", held, Value::Tuple(vec![xs.into(), int(1)]));
+            let x = b.assign("x", list_point, Value::TupleGet { base: t, index: 0 });
             b.term(Term::Return(Some(x.into())));
         });
         assert!(text.contains("tuple("), "{text}");
@@ -1155,10 +1193,10 @@ mod tests {
     }
 
     #[test]
-    fn a_nested_tuple_is_left_alone() {
+    fn a_tuple_in_a_tuple_outlives_the_outer_one() {
         let mut fx = Fixture::new();
         let (pair, nested) = (fx.pair, fx.nested);
-        let (_, text) = no_sra(&mut fx, |b| {
+        let (id, _) = fx.build("nested", |b| {
             b.set_ret(pair);
             let inner = b.assign("inner", pair, Value::Tuple(vec![int(1), int(2)]));
             let outer = b.assign("outer", nested, Value::Tuple(vec![inner.into(), int(3)]));
@@ -1172,8 +1210,9 @@ mod tests {
             );
             b.term(Term::Return(Some(x.into())));
         });
-        // Both tuples stay: the outer has a reference field, the inner is used by the outer.
-        assert_eq!(text.matches("tuple(").count(), 2, "{text}");
+        assert_eq!(fx.run().sra_tuples, 1);
+        let text = dump(&fx, id);
+        assert!(text.contains("return inner%0"), "{text}");
     }
 
     #[test]
@@ -1470,10 +1509,10 @@ mod tests {
     }
 
     #[test]
-    fn a_record_with_a_reference_field_is_left_alone() {
+    fn a_record_with_a_reference_field_becomes_its_fields() {
         let mut fx = Fixture::new();
         let (named, ctor) = (fx.named, fx.named_ctor);
-        let (_, text) = no_record_sra(&mut fx, |b| {
+        let (id, _) = fx.build("reference", |b| {
             b.set_ret(TypeId::INT);
             let s = b.param("s", TypeId::STRING);
             let r = b.assign(
@@ -1502,7 +1541,6 @@ mod tests {
                     index: 0,
                 },
             );
-            // Both fields are read, so only the reference field can be the reason to deopt.
             let same = b.assign(
                 "same",
                 TypeId::INT,
@@ -1523,7 +1561,10 @@ mod tests {
             );
             b.term(Term::Return(Some(sum.into())));
         });
-        assert!(text.contains("make"), "{text}");
+        assert_eq!(fx.run().sra_records, 1);
+        let text = dump(&fx, id);
+        assert!(!text.contains("make"), "{text}");
+        assert!(text.contains("s%0 ==[string] s%0"), "{text}");
     }
 
     #[test]
@@ -1702,7 +1743,7 @@ mod tests {
     }
 
     #[test]
-    fn a_nested_record_is_left_alone() {
+    fn a_record_whose_record_field_is_not_read_is_left_alone() {
         let mut fx = Fixture::new();
         let (point, inner_ctor) = (fx.point, fx.inner_ctor);
         let (outer, outer_ctor) = (fx.outer, fx.outer_ctor);
@@ -1737,7 +1778,7 @@ mod tests {
         });
         let stats = fx.run();
         assert_eq!(stats.sra_records, 0);
-        // The outer has a reference field, the inner is used by the outer construction.
+        // The outer has an unread field, and the inner is used by the outer construction.
         assert_eq!(stats.sra_deopts, 2);
         let text = dump(&fx, id);
         assert_eq!(text.matches("make").count(), 2, "{text}");
