@@ -743,13 +743,13 @@ pub fn serve(waiter: Waiter) -> () {
   }
 }
 
-## Waits until the host has completed `call`, of the `@external suspend fn` `name`. If it ended with
-## an exception, the caller raises it, also when an interruption arrived meanwhile.
+## Waits until the host has completed `call`, of the `@external suspend fn` `name`. The caller then takes
+## its result, or raises the exception it ended with, also when an interruption arrived meanwhile.
 pub fn host_wait(call: HostCall, name: String) -> () uses { Async } {
   checkpoint()
   wait = new_wait(current(), Host(name:, call:), None, None, False, || (), None)
   l = launch()
-  Kernel.when_done(call, |failed| within(l, || wake(wait, failed)))
+  Kernel.when_done(call, |_| within(l, || wake(wait, True)))
   park(wait)
 }
 
