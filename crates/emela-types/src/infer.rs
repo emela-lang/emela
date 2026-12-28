@@ -311,6 +311,15 @@ impl InferCtx {
         v
     }
 
+    /// Like [`Self::new_effect_row_var`], keeping the scope and span of `like`.
+    pub(crate) fn new_effect_row_var_like(&mut self, like: RowVar) -> RowVar {
+        let v = RowVar(self.next_row_var);
+        self.next_row_var += 1;
+        self.scopes.copy_row_scope(v, like);
+        self.effect_vars.insert(v);
+        v
+    }
+
     /// Whether the set variable `v` receives an effect set ([`Self::new_effect_row_var`]).
     pub(crate) fn is_effect_var(&self, v: RowVar) -> bool {
         self.effect_vars.contains(&v)
@@ -496,12 +505,23 @@ impl InferCtx {
                     // followed.
                     let row = Row::from_elems(row.elems().iter().map(|e| match e {
                         RowElem::Cap(c) => RowElem::Cap(crate::ty::CapElem {
-                            tag: c.tag.map_args(|a| match a {
-                                Ty::Set(..) => a.clone(),
-                                a => self.resolve(a),
+                            tag: c.tag.as_ref().map(|t| {
+                                t.map_args(|a| match a {
+                                    Ty::Set(..) => a.clone(),
+                                    a => self.resolve(a),
+                                })
                             }),
                             ..c.clone()
                         }),
+                        RowElem::BoundCap(i, t) => RowElem::BoundCap(
+                            *i,
+                            t.as_ref().map(|t| {
+                                t.map_args(|a| match a {
+                                    Ty::Set(..) => a.clone(),
+                                    a => self.resolve(a),
+                                })
+                            }),
+                        ),
                         RowElem::Of(ty) => RowElem::Of(self.resolve(ty)),
                         RowElem::Tag(t) => RowElem::Tag(t.map_args(|a| self.resolve(a))),
                         e => e.clone(),
@@ -516,12 +536,23 @@ impl InferCtx {
             // may hold the capability of its group (E4405, `[task.group]`), whose effect has that R
             // as an argument.
             RowElem::Cap(c) => Row::from_elems([RowElem::Cap(crate::ty::CapElem {
-                tag: c.tag.map_args(|a| match a {
-                    Ty::Set(..) => a.clone(),
-                    a => self.resolve(a),
+                tag: c.tag.as_ref().map(|t| {
+                    t.map_args(|a| match a {
+                        Ty::Set(..) => a.clone(),
+                        a => self.resolve(a),
+                    })
                 }),
                 ..c.clone()
             })]),
+            RowElem::BoundCap(i, t) => Row::from_elems([RowElem::BoundCap(
+                *i,
+                t.as_ref().map(|t| {
+                    t.map_args(|a| match a {
+                        Ty::Set(..) => a.clone(),
+                        a => self.resolve(a),
+                    })
+                }),
+            )]),
             e => Row::from_elems([e.clone()]),
         })
     }
@@ -1209,9 +1240,17 @@ fn replace_vars(ty: &Ty, map: &FxHashMap<TyVar, u32>, rows: &FxHashMap<RowVar, u
             RowElem::Of(t) => Row::from_elems([RowElem::Of(replace_vars(t, map, rows))]),
             RowElem::Tag(t) => Row::of_tag(t.map_args(|a| replace_vars(a, map, rows))),
             RowElem::Cap(c) => Row::from_elems([RowElem::Cap(crate::ty::CapElem {
-                tag: c.tag.map_args(|a| replace_vars(a, map, rows)),
+                tag: c
+                    .tag
+                    .as_ref()
+                    .map(|t| t.map_args(|a| replace_vars(a, map, rows))),
                 ..c.clone()
             })]),
+            RowElem::BoundCap(i, t) => Row::from_elems([RowElem::BoundCap(
+                *i,
+                t.as_ref()
+                    .map(|t| t.map_args(|a| replace_vars(a, map, rows))),
+            )]),
             e => Row::from_elems([e.clone()]),
         })
     };

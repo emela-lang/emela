@@ -47,10 +47,13 @@ impl Lowerer<'_> {
     /// (the original or a particular suspending copy).
     pub(super) fn row_suspends(&self, row: &Row) -> bool {
         row.elems().iter().any(|e| match e {
-            // A capability may suspend as its effect does (`[effect.use]`).
-            RowElem::Tag(effect) | RowElem::Cap(CapElem { tag: effect, .. }) => {
-                !self.is_immediate_effect(effect.def)
-            }
+            // A capability may suspend as the effect of the operation called (`[effect.use]`).
+            RowElem::Tag(effect)
+            | RowElem::Cap(CapElem {
+                tag: Some(effect), ..
+            })
+            | RowElem::BoundCap(_, Some(effect)) => !self.is_immediate_effect(effect.def),
+            RowElem::Cap(CapElem { tag: None, .. }) | RowElem::BoundCap(_, None) => false,
             RowElem::Bound(i) => match self.held_set(*i) {
                 Some(tags) => self.tags_suspend(tags),
                 None => spec_has(self.spec, *i),
@@ -99,9 +102,11 @@ impl Lowerer<'_> {
             return false;
         };
         f.uses.elems().iter().any(|e| match e {
-            RowElem::Tag(effect) | RowElem::Cap(CapElem { tag: effect, .. }) => {
-                !self.is_immediate_effect(effect.def)
-            }
+            RowElem::Tag(effect)
+            | RowElem::Cap(CapElem {
+                tag: Some(effect), ..
+            })
+            | RowElem::BoundCap(_, Some(effect)) => !self.is_immediate_effect(effect.def),
             RowElem::Bound(i) => spec_has(spec, *i),
             _ => false,
         })

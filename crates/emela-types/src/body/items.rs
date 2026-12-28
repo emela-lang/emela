@@ -237,7 +237,7 @@ impl BodyInfer<'_> {
             return facts;
         }
         if facts.vars().next().is_none() {
-            return crate::ty::substitute_row(&facts, ty_args, rows);
+            return self.substitute_row(&facts, ty_args, rows);
         }
         let v = self.ctx.new_row_var();
         self.instance_sets.push(super::InstanceSet {

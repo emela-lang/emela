@@ -28,9 +28,7 @@
 //! together. E and R get separate set variables, so they never mix.
 
 use crate::sparse::SparseMap;
-use crate::ty::{
-    CapElem, CapId, Row, RowElem, RowVar, Tag, Ty, TyParam, is_quantified, substitute_row,
-};
+use crate::ty::{CapElem, CapId, Row, RowElem, RowVar, Tag, Ty, TyParam, is_quantified};
 use emela_resolve::hir::{
     Arm, BinaryOp, Block, DefId, DefKind, DefModule, ExprId, ExprKind, Item, LocalId, PatId,
     PatKind, Program, Res, Span, Stmt, StrPart, WithItem,
@@ -53,6 +51,10 @@ struct Lower {
     minus: Vec<RowElem>,
     /// The elements of a solution that it stands for ([`RowDiff`]).
     keep: Keep,
+    /// How effect tags on capabilities and capability parameters are transformed.
+    retag: super::Retag,
+    /// Handler field capability sets (`i >= keep_bound_from`) keep their declared effects.
+    keep_bound_from: Option<u32>,
     /// Where the constraint comes from, for a capability that leaves (`[effect.escape]`).
     span: Option<Span>,
 }
@@ -474,6 +476,8 @@ impl BodyInfer<'_> {
                         src: *v,
                         minus,
                         keep: Keep::All,
+                        retag: super::Retag::Keep,
+                        keep_bound_from: None,
                     });
                     out.insert(RowElem::Var(d));
                 }
@@ -594,27 +598,39 @@ impl BodyInfer<'_> {
             // arguments (`[type.rules]`).
             RowElem::Tag(t) if kind == SetKind::Caps => row.elems().iter().any(|r| match r {
                 RowElem::Tag(r) => r.def == t.def,
-                RowElem::Cap(c) => matches!(c.id, CapId::Named { .. }) && c.tag.def == t.def,
+                RowElem::Cap(c) => {
+                    matches!(c.id, CapId::Named { .. })
+                        && c.tag.as_ref().is_some_and(|ct| ct.def == t.def)
+                }
                 _ => false,
             }),
             RowElem::Cap(c) if kind == SetKind::Caps && matches!(c.id, CapId::Named { .. }) => {
-                row.contains(e)
-                    || row
-                        .elems()
-                        .iter()
-                        .any(|r| matches!(r, RowElem::Tag(r) if r.def == c.tag.def))
+                row.has_cap(c)
+                    || row.elems().iter().any(|r| {
+                        matches!(r, RowElem::Tag(r) if c.tag.as_ref().is_some_and(|ct| r.def == ct.def))
+                    })
+            }
+            RowElem::Cap(c) if kind == SetKind::Caps => row.has_cap(c),
+            RowElem::Cap(c) if matches!(c.id, CapId::Skolem(_) | CapId::Quant(_)) => {
+                row.has_cap(c)
             }
             RowElem::Tag(t) => {
                 self.ctx.row_has_tag(row, t)
                     || row.caps().any(|c| {
-                        matches!(c.id, CapId::Named { .. }) && c.tag.def == t.def && {
-                            let c = c.tag.clone();
-                            self.ctx.same_tag(&c, t)
-                        }
+                        matches!(c.id, CapId::Named { .. })
+                            && c.tag.as_ref().is_some_and(|ct| {
+                                ct.def == t.def && {
+                                    let ct = ct.clone();
+                                    self.ctx.same_tag(&ct, t)
+                                }
+                            })
                     })
             }
             RowElem::Cap(c) if matches!(c.id, CapId::Named { .. }) => {
-                row.contains(e) || self.ctx.row_has_tag(row, &c.tag)
+                row.contains(e)
+                    || c.tag
+                        .as_ref()
+                        .is_some_and(|ct| self.ctx.row_has_tag(row, ct))
             }
             e => row.contains(e),
         }
@@ -629,13 +645,14 @@ impl BodyInfer<'_> {
             RowElem::Cap(c) => minus.iter().any(|m| match m {
                 RowElem::Cap(m) => m.same(c),
                 RowElem::Tag(m) => {
-                    matches!(c.id, CapId::Named { .. }) && self.ctx.same_tag(m, &c.tag)
+                    matches!(c.id, CapId::Named { .. })
+                        && c.tag.as_ref().is_some_and(|ct| self.ctx.same_tag(m, ct))
                 }
                 _ => false,
             }),
             // The set of a field of a handler, removed at the end of its operation body or
             // release (`end_self`).
-            RowElem::Bound(_) => minus.contains(a),
+            RowElem::Bound(i) | RowElem::BoundCap(i, _) => minus.contains(&RowElem::Bound(*i)),
             _ => false,
         }
     }
@@ -652,15 +669,17 @@ impl BodyInfer<'_> {
         // ([`Self::place_instance_sets`]) add constraints while solving, so solve again until no
         // new constraint appears.
         self.ctx.start_solving();
-        let row_diffs = std::mem::take(&mut self.row_diffs);
         loop {
             let count = self.ctx.subset_count();
+            let diffs = self.row_diffs.len();
+            let row_diffs = self.row_diffs.clone();
             self.solve_round(&row_diffs);
             self.place_instance_sets();
-            if self.ctx.subset_count() == count {
+            if self.ctx.subset_count() == count && self.row_diffs.len() == diffs {
                 break;
             }
         }
+        self.row_diffs.clear();
         let subsets = self.ctx.finish_solving();
 
         self.check_subsets(&subsets);
@@ -720,7 +739,7 @@ impl BodyInfer<'_> {
     fn place_instance_sets(&mut self) {
         for set in self.instance_sets.clone() {
             let solved = self.ctx.resolve_row(&set.inferred);
-            let placed = substitute_row(&solved, &set.args, &set.rows);
+            let placed = self.substitute_row(&solved, &set.args, &set.rows);
             self.ctx
                 .add_subset_of(set.kind, placed, Row::var(set.instance), Origin::Instance);
         }
@@ -739,6 +758,8 @@ impl BodyInfer<'_> {
                 elem: RowElem::Var(diff.src),
                 minus: diff.minus,
                 keep: diff.keep,
+                retag: diff.retag,
+                keep_bound_from: diff.keep_bound_from,
                 span: None,
             });
         }
@@ -754,7 +775,7 @@ impl BodyInfer<'_> {
                     let minus: Vec<RowElem> = sup
                         .elems()
                         .iter()
-                        .filter(|e| e.effect_tag().is_some())
+                        .filter(|e| matches!(e, RowElem::Tag(_) | RowElem::Cap(_)))
                         .cloned()
                         .collect();
                     for e in sub.elems() {
@@ -763,6 +784,8 @@ impl BodyInfer<'_> {
                                 elem: e.clone(),
                                 minus: minus.clone(),
                                 keep: Keep::All,
+                                retag: super::Retag::Keep,
+                                keep_bound_from: None,
                                 span: match &c.origin {
                                     Origin::Coerce { span, .. } => *span,
                                     _ => None,
@@ -846,11 +869,37 @@ impl BodyInfer<'_> {
                         if self.removed(a, &lower.minus) {
                             continue;
                         }
+                        let a = match (&lower.retag, a) {
+                            (super::Retag::Keep, a) => a.clone(),
+                            (super::Retag::Effect(t), RowElem::Cap(c)) => RowElem::Cap(CapElem {
+                                tag: Some(t.clone()),
+                                ..c.clone()
+                            }),
+                            (super::Retag::Clear, RowElem::Cap(c)) => RowElem::Cap(CapElem {
+                                tag: None,
+                                ..c.clone()
+                            }),
+                            (super::Retag::Effect(t), RowElem::Tag(_)) => RowElem::Tag(t.clone()),
+                            (_, RowElem::Bound(i))
+                                if lower.keep_bound_from.is_some_and(|start| *i >= start) =>
+                            {
+                                RowElem::Bound(*i)
+                            }
+                            (super::Retag::Effect(t), RowElem::Bound(i))
+                            | (super::Retag::Effect(t), RowElem::BoundCap(i, _)) => {
+                                RowElem::BoundCap(*i, Some(t.clone()))
+                            }
+                            (super::Retag::Clear, RowElem::Bound(i))
+                            | (super::Retag::Clear, RowElem::BoundCap(i, _)) => {
+                                RowElem::BoundCap(*i, None)
+                            }
+                            (_, a) => a.clone(),
+                        };
                         let target = solution.entry(v).or_default();
-                        if !target.contains(a) {
+                        if !target.contains(&a) {
                             target.insert(a.clone());
                             changed = true;
-                            match a {
+                            match &a {
                                 RowElem::Cap(c) => {
                                     let span = lower.span.or_else(|| {
                                         from.and_then(|w| {
@@ -956,7 +1005,10 @@ impl BodyInfer<'_> {
                         let params = def.map(|d| self.def_params(d)).unwrap_or_default();
                         let cons = &self.ty_table.cons;
                         let widened = caps.iter().any(|e| match e {
-                            RowElem::Cap(cap) => sup.tags().any(|t| t.def == cap.tag.def),
+                            RowElem::Cap(cap) => cap
+                                .tag
+                                .as_ref()
+                                .is_some_and(|ct| sup.tags().any(|t| t.def == ct.def)),
                             _ => false,
                         });
                         let (expected, found) = if *swapped { (&sub, &sup) } else { (&sup, &sub) };
@@ -1294,7 +1346,7 @@ impl BodyInfer<'_> {
                 })
                 .collect();
             let process = elems.iter().any(|e| {
-                matches!(e, RowElem::Tag(t) | RowElem::Cap(CapElem { tag: t, .. })
+                matches!(e, RowElem::Tag(t) | RowElem::Cap(CapElem { tag: Some(t), .. })
                     if is_process_effect(program, t.def))
                     && self.under_platform(&rows, body, e)
             });
@@ -2062,7 +2114,7 @@ impl BodyInfer<'_> {
                 let cap = CapElem {
                     id: CapId::Item { with, item: i },
                     name: program.defs[t.def].name.clone(),
-                    tag: t.clone(),
+                    tag: Some(t.clone()),
                 };
                 self.push_leak(&cap, span);
                 self.leaked_items.insert(v);
@@ -2153,7 +2205,7 @@ impl BodyInfer<'_> {
                                 effect: t.def,
                             },
                             name: program.defs[t.def].name.clone(),
-                            tag: t,
+                            tag: Some(t),
                         };
                         self.push_leak(&cap, span);
                     }
@@ -2204,7 +2256,7 @@ fn occurs_outside_caps(row: &Row, v: RowVar) -> bool {
         RowElem::Var(w) => *w == v,
         RowElem::Of(ty) => ty_occurs_outside_caps(ty, v),
         RowElem::Tag(t) => t.args.iter().any(|a| ty_occurs_outside_caps(a, v)),
-        RowElem::Cap(_) | RowElem::Bound(_) => false,
+        RowElem::Cap(_) | RowElem::Bound(_) | RowElem::BoundCap(_, _) => false,
     })
 }
 

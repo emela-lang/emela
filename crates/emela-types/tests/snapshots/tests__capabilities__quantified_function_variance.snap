@@ -104,14 +104,14 @@ ticket_contra_supply_via_binding: fn() -> Int
   g: fn(Ticket) -> Int uses { t }
   h: fn(fn(Ticket) -> Int fails {} uses { t }) -> Int uses { t }
 `|xs| [c, ..xs]` effect set mismatch: expected `uses {}`, found `uses { any }`
-`|c| c.next()` CapabilityLeak { cap: "any", from: Quantified, made_at: None }
+`call_with_fresh` CapabilityLeak { cap: "any", from: Quantified, made_at: None }
 `|| {
         _ = h
         ()
       }` CapabilityLeak { cap: "c1", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 2206..2219 }) }
 `|xs| [c, ..xs]` effect set mismatch: expected `uses {}`, found `uses { any }`
-`|c| c.next()` CapabilityLeak { cap: "any", from: Quantified, made_at: None }
+`call_all_with_fresh` CapabilityLeak { cap: "any", from: Quantified, made_at: None }
 `feed_quant_ret(h)` CapabilityLeak { cap: "c1", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 2901..2914 }) }
 `|xs| [c, ..xs]` effect set mismatch: expected `uses {}`, found `uses { any }`
-`k` CapabilityLeak { cap: "any", from: Quantified, made_at: None }
+`|c| c.next()` CapabilityLeak { cap: "any", from: Quantified, made_at: None }
 `call_with_ticket` CapabilityLeak { cap: "any", from: Quantified, made_at: None }

@@ -291,7 +291,7 @@ impl Scope<'_> {
         if let Some(n) = &mut self.quant {
             let i = *n;
             *n += 1;
-            return Row::from_elems([quant_elem(i, effects)]);
+            return quant_row(i, effects);
         }
         if let Some(params) = self.result_caps {
             let mut row = Row::empty();
@@ -2026,14 +2026,24 @@ pub(crate) fn has_omitted_uses(program: &Program, ty: TypeId) -> bool {
     }
 }
 
-/// The element of the `i`-th capability set quantified at a function type, for a capability
-/// type of `effects` (`[type.rules]`).
-pub(crate) fn quant_elem(i: u32, effects: &[Tag]) -> RowElem {
-    RowElem::Cap(crate::ty::CapElem {
-        id: crate::ty::CapId::Quant(i),
-        name: SmolStr::new("any"),
-        tag: effects[0].clone(),
-    })
+/// The elements of the `i`-th capability set quantified at a function type, for a capability
+/// type of `effects` (`[type.rules]`): one per effect so that `uses` carries every effect the
+/// quantified parameter may call.
+pub(crate) fn quant_row(i: u32, effects: &[Tag]) -> Row {
+    if effects.is_empty() {
+        return Row::from_elems([RowElem::Cap(crate::ty::CapElem {
+            id: crate::ty::CapId::Quant(i),
+            name: SmolStr::new("any"),
+            tag: None,
+        })]);
+    }
+    Row::from_elems(effects.iter().cloned().map(|tag| {
+        RowElem::Cap(crate::ty::CapElem {
+            id: crate::ty::CapId::Quant(i),
+            name: SmolStr::new("any"),
+            tag: Some(tag),
+        })
+    }))
 }
 
 /// The quantified sets in `ty`, outside the function types inside it, which bind their own.

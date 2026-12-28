@@ -108,6 +108,18 @@ impl Scopes {
         self.row_spans[i] = span;
     }
 
+    /// Places `v` in the same scope and with the same span as `like`.
+    pub(crate) fn copy_row_scope(&mut self, v: RowVar, like: RowVar) {
+        let i = v.index() as usize;
+        let j = like.index() as usize;
+        if self.row_vars.len() <= i {
+            self.row_vars.resize(i + 1, 0);
+            self.row_spans.resize(i + 1, None);
+        }
+        self.row_vars[i] = self.row_vars.get(j).copied().unwrap_or(self.current);
+        self.row_spans[i] = self.row_spans.get(j).copied().flatten();
+    }
+
     /// Where a capability that leaves through the set variable `v` is reported, when nothing
     /// better is known.
     pub(crate) fn set_row_span(&mut self, v: RowVar, span: Span) {

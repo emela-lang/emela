@@ -368,7 +368,8 @@ fn names(ty: &Ty, is: &dyn Fn(DefId) -> bool, program: &TypedProgram) -> bool {
             RowElem::Of(ty) => names(ty, is, program),
             RowElem::Var(_) | RowElem::Bound(_) => false,
             RowElem::Tag(tag) => is(tag.def) || tag.args.iter().any(|t| names(t, is, program)),
-            RowElem::Cap(cap) => is(cap.tag.def),
+            RowElem::Cap(cap) => cap.tag.as_ref().is_some_and(|t| is(t.def)),
+            RowElem::BoundCap(_, tag) => tag.as_ref().is_some_and(|t| is(t.def)),
         })
     };
     match ty {

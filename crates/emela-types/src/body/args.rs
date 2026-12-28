@@ -140,15 +140,15 @@ impl BodyInfer<'_> {
             return actual;
         }
         let tags = self.sigs.handler_effects(handler).to_vec();
-        let Some(first) = tags.first().cloned() else {
+        if tags.is_empty() {
             return actual;
-        };
+        }
         let cap = Ty::cap(
             tags,
             Row::from_elems([RowElem::Cap(CapElem {
                 id: CapId::SelfOf(handler),
                 name: SmolStr::new("self"),
-                tag: first,
+                tag: None,
             })]),
         );
         self.exprs.insert(arg, cap.clone());

@@ -198,7 +198,7 @@ fn visible(row: &Row, declared: u32) -> Row {
     Row::from_elems(
         row.elems()
             .iter()
-            .filter(|e| !matches!(e, RowElem::Bound(i) if *i >= declared))
+            .filter(|e| !matches!(e, RowElem::Bound(i) | RowElem::BoundCap(i, _) if *i >= declared))
             .cloned(),
     )
 }
@@ -207,7 +207,7 @@ fn visible(row: &Row, declared: u32) -> Row {
 fn mentions_hidden(ty: &Ty, declared: u32) -> bool {
     let row = |row: &Row| {
         row.elems().iter().any(|e| match e {
-            RowElem::Bound(i) => *i >= declared,
+            RowElem::Bound(i) | RowElem::BoundCap(i, _) => *i >= declared,
             RowElem::Of(ty) => mentions_hidden(ty, declared),
             _ => false,
         })
@@ -329,7 +329,7 @@ impl<'a> Names<'a> {
             RowElem::Tag(tag) => {
                 self.writable(tag.def) && tag.args.iter().all(|t| self.writable_ty(t))
             }
-            RowElem::Bound(_) => true,
+            RowElem::Bound(_) | RowElem::BoundCap(_, _) => true,
             RowElem::Of(ty) => self.writable_ty(ty),
             // A capability cannot be written in source (`[type.fn]`).
             RowElem::Var(_) | RowElem::Cap(_) => false,

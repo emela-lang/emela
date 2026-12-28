@@ -73,14 +73,31 @@ impl BodyInfer<'_> {
                         let shown = one.display_effects(&self.ty_table.cons, &params);
                         add(&mut effects, SmolStr::new(shown.to_string()));
                     }
-                    RowElem::Cap(c) if callback && !is_immediate_effect(program, c.tag.def) => {}
+                    RowElem::Cap(c)
+                        if callback
+                            && c.tag
+                                .as_ref()
+                                .is_some_and(|t| !is_immediate_effect(program, t.def)) => {}
                     // The name of an effect inside its provider is the effect (`[type.rules]`).
                     RowElem::Cap(c) if matches!(c.id, CapId::Named { .. }) => {
-                        add(&mut effects, program.defs[c.tag.def].name.clone());
+                        if let Some(t) = &c.tag {
+                            add(&mut effects, program.defs[t.def].name.clone());
+                        }
                     }
                     RowElem::Cap(_) if callback && !ob.borrowed => {}
                     RowElem::Cap(c) => add(&mut caps, c.name.clone()),
                     // A capability of a field or a parameter.
+                    RowElem::BoundCap(_, tag)
+                        if let Some((name, _)) =
+                            self.bound_cap(ob.owner, ob.in_init, &params, e) =>
+                    {
+                        let immediate = tag
+                            .as_ref()
+                            .is_none_or(|t| is_immediate_effect(program, t.def));
+                        if !callback || (ob.borrowed && immediate) {
+                            add(&mut caps, name);
+                        }
+                    }
                     e if let Some((name, tags)) =
                         self.bound_cap(ob.owner, ob.in_init, &params, e) =>
                     {
@@ -89,7 +106,7 @@ impl BodyInfer<'_> {
                             add(&mut caps, name);
                         }
                     }
-                    RowElem::Bound(i) => match params.get(*i as usize) {
+                    RowElem::Bound(i) | RowElem::BoundCap(i, _) => match params.get(*i as usize) {
                         Some(p) if p.bounds.iter().any(|b| b == PURE) => {}
                         Some(p) => add(&mut sets, p.name.clone()),
                         None => {}

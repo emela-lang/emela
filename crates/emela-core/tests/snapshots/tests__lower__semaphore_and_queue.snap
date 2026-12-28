@@ -114,7 +114,7 @@ suspend fn passed$suspend1[A](q%0: handler Std.Queue.Queue[String], ev%1: eviden
 }
 
 suspend fn tried$suspend1[A](s%0: handler Std.Semaphore.Semaphore, ev%1: evidence) -> Option[Int] {
-  Std.Semaphore.try_with_permits$suspend12[Int, {}, {A}, {A}](s%0, 1, suspend fn(ev%2: evidence) -> Int {
+  Std.Semaphore.try_with_permits$suspend12[Int, {}, {suspends, ev}, {A}](s%0, 1, suspend fn(ev%2: evidence) -> Int {
     s%0.Std.Semaphore.Semaphore#available()
   }, ev%1)!
 }

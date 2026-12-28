@@ -624,15 +624,22 @@ pub struct CapElem {
     /// How it is shown (`[lsp.hover]`): the variable of a named item, the handler of an item
     /// without a name, `self`, or `any`.
     pub name: SmolStr,
-    /// The effect of the capability. In R it is the effect of the operation called, which
-    /// decides whether the call may suspend (E4303); it is not widened to it.
-    pub tag: Tag,
+    /// The effect through which the capability is used in R, which decides whether the call may
+    /// suspend (E4302, E4303); it is not widened to it. `None` when the capability is only
+    /// recorded for its identity (in a capability set, or captured by a closure without calling
+    /// an operation on it).
+    pub tag: Option<Tag>,
 }
 
 impl CapElem {
     /// The same capability: the tag and the name do not take part.
     pub fn same(&self, other: &CapElem) -> bool {
         self.id == other.id
+    }
+
+    /// The same capability used through the same effect (or both without an effect tag).
+    pub fn same_use(&self, other: &CapElem) -> bool {
+        self.id == other.id && self.tag.as_ref().map(|t| t.def) == other.tag.as_ref().map(|t| t.def)
     }
 }
 
@@ -643,11 +650,14 @@ pub enum RowElem {
     /// A set type parameter of a type scheme ([`crate::ParamKind::Set`]); an index into
     /// `Scheme::params`.
     Bound(u32),
+    /// A capability set parameter `Bound(i)` used in R through a specific effect (`Some(tag)`),
+    /// or captured by a closure without calling an operation on it (`None`).
+    BoundCap(u32, Option<Tag>),
     /// The tag of the error type `ty`, once `ty` resolves to a named error type.
     Of(Ty),
     Var(RowVar),
-    /// A capability (effect sets and capability sets). Contained only in a set that has the same
-    /// capability ([`CapElem::same`]).
+    /// A capability (effect sets and capability sets). Contained in a capability set by
+    /// [`CapElem::same`], and in an effect set per effect used ([`CapElem::same_use`]).
     Cap(CapElem),
 }
 
@@ -656,7 +666,16 @@ impl RowElem {
     pub fn effect_tag(&self) -> Option<&Tag> {
         match self {
             RowElem::Tag(t) => Some(t),
-            RowElem::Cap(c) => Some(&c.tag),
+            RowElem::Cap(c) => c.tag.as_ref(),
+            RowElem::BoundCap(_, t) => t.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// The index of a set type parameter (`Bound` or `BoundCap`).
+    pub fn bound_index(&self) -> Option<u32> {
+        match self {
+            RowElem::Bound(i) | RowElem::BoundCap(i, _) => Some(*i),
             _ => None,
         }
     }
@@ -706,7 +725,16 @@ impl Row {
 
     pub fn contains(&self, elem: &RowElem) -> bool {
         match elem {
-            RowElem::Cap(c) => self.has_cap(c),
+            RowElem::Cap(c) if c.tag.is_none() => self.has_cap(c),
+            RowElem::Cap(c) => self.has_cap_use(c),
+            RowElem::BoundCap(i, None) => self
+                .elems
+                .iter()
+                .any(|e| matches!(e, RowElem::Bound(j) | RowElem::BoundCap(j, _) if j == i)),
+            RowElem::BoundCap(i, Some(t)) => self.elems.iter().any(|e| {
+                matches!(e, RowElem::Bound(j) if j == i)
+                    || matches!(e, RowElem::BoundCap(j, Some(u)) if j == i && u.def == t.def)
+            }),
             e => self.elems.contains(e),
         }
     }
@@ -715,6 +743,23 @@ impl Row {
     pub fn insert(&mut self, elem: RowElem) {
         if self.contains(&elem) {
             return;
+        }
+        // A tagged use of a capability (or capability parameter) subsumes an untagged
+        // capture-only entry for the same capability.
+        match &elem {
+            RowElem::Cap(c) if c.tag.is_some() => {
+                self.elems
+                    .retain(|e| !matches!(e, RowElem::Cap(x) if x.id == c.id && x.tag.is_none()));
+            }
+            RowElem::BoundCap(i, Some(_)) => {
+                self.elems
+                    .retain(|e| !matches!(e, RowElem::BoundCap(j, None) if j == i));
+            }
+            RowElem::Bound(i) => {
+                self.elems
+                    .retain(|e| !matches!(e, RowElem::BoundCap(j, None) if j == i));
+            }
+            _ => {}
         }
         let at = self
             .elems
@@ -777,11 +822,19 @@ impl Row {
         self.caps().any(|c| c.same(cap))
     }
 
+    /// Whether the set has the capability `cap` with the same effect tag ([`CapElem::same_use`]).
+    pub fn has_cap_use(&self, cap: &CapElem) -> bool {
+        self.caps().any(|c| c.same_use(cap))
+    }
+
     /// The set with each named effect of a provider ([`CapId::Named`]) replaced by the effect:
     /// in R, the name of an effect is the effect.
     pub fn names_as_effects(&self) -> Row {
         Row::from_elems(self.elems.iter().map(|e| match e {
-            RowElem::Cap(c) if matches!(c.id, CapId::Named { .. }) => RowElem::Tag(c.tag.clone()),
+            RowElem::Cap(c) if matches!(c.id, CapId::Named { .. }) => match &c.tag {
+                Some(t) => RowElem::Tag(t.clone()),
+                None => e.clone(),
+            },
             e => e.clone(),
         }))
     }
@@ -798,9 +851,9 @@ impl Row {
         for e in &self.elems {
             match e {
                 RowElem::Of(ty) => f(ty),
-                RowElem::Tag(t) | RowElem::Cap(CapElem { tag: t, .. }) => {
-                    t.args.iter().for_each(&mut f)
-                }
+                RowElem::Tag(t)
+                | RowElem::Cap(CapElem { tag: Some(t), .. })
+                | RowElem::BoundCap(_, Some(t)) => t.args.iter().for_each(&mut f),
                 _ => {}
             }
         }
@@ -812,9 +865,12 @@ impl Row {
             RowElem::Of(ty) => RowElem::Of(f(ty)),
             RowElem::Tag(t) => RowElem::Tag(t.map_args(&mut f)),
             RowElem::Cap(c) => RowElem::Cap(CapElem {
-                tag: c.tag.map_args(&mut f),
+                tag: c.tag.as_ref().map(|t| t.map_args(&mut f)),
                 ..c.clone()
             }),
+            RowElem::BoundCap(i, t) => {
+                RowElem::BoundCap(*i, t.as_ref().map(|t| t.map_args(&mut f)))
+            }
             e => e.clone(),
         }))
     }
@@ -831,13 +887,24 @@ impl Row {
 
 /// Sort key. Types inside `Of`, and tags of the same definition with different type arguments,
 /// keep insertion order. Capabilities come after the tags, by variable.
-fn order(e: &RowElem) -> (u8, u32) {
+fn order(e: &RowElem) -> (u8, u32, u32) {
     match e {
-        RowElem::Tag(t) => (0, t.def.into_raw().into_u32()),
-        RowElem::Cap(c) => (1, cap_order(c.id)),
-        RowElem::Bound(i) => (2, *i),
-        RowElem::Of(_) => (3, 0),
-        RowElem::Var(v) => (4, v.0),
+        RowElem::Tag(t) => (0, t.def.into_raw().into_u32(), 0),
+        RowElem::Cap(c) => (
+            1,
+            cap_order(c.id),
+            c.tag
+                .as_ref()
+                .map_or(0, |t| t.def.into_raw().into_u32() + 1),
+        ),
+        RowElem::Bound(i) => (2, *i, 0),
+        RowElem::BoundCap(i, t) => (
+            2,
+            *i,
+            t.as_ref().map_or(0, |t| t.def.into_raw().into_u32() + 1),
+        ),
+        RowElem::Of(_) => (3, 0, 0),
+        RowElem::Var(v) => (4, v.0, 0),
     }
 }
 
@@ -946,14 +1013,44 @@ pub(crate) fn substitute_row(row: &Row, tys: &[Ty], rows: &[Row]) -> Row {
             .get(*i as usize)
             .cloned()
             .unwrap_or_else(|| Row::from_elems([e.clone()])),
+        RowElem::BoundCap(i, tag) => {
+            let tag = tag
+                .as_ref()
+                .map(|t| t.map_args(|a| substitute(a, tys, rows)));
+            match rows.get(*i as usize) {
+                Some(r) => retag_concrete_row(r, tag.as_ref()),
+                None => Row::from_elems([RowElem::BoundCap(*i, tag)]),
+            }
+        }
         RowElem::Of(t) => Row::from_elems([RowElem::Of(substitute(t, tys, rows))]),
         RowElem::Tag(t) => Row::of_tag(t.map_args(|a| substitute(a, tys, rows))),
         RowElem::Cap(c) => Row::from_elems([RowElem::Cap(CapElem {
-            tag: c.tag.map_args(|a| substitute(a, tys, rows)),
+            tag: c
+                .tag
+                .as_ref()
+                .map(|t| t.map_args(|a| substitute(a, tys, rows))),
             ..c.clone()
         })]),
         e => Row::from_elems([e.clone()]),
     })
+}
+
+/// Retags concrete elements of `row` with `tag` (`None` clears the effect tag).
+pub(crate) fn retag_concrete_row(row: &Row, tag: Option<&Tag>) -> Row {
+    Row::from_elems(row.elems().iter().map(|e| match (e, tag) {
+        (RowElem::Cap(c), Some(t)) if matches!(c.id, CapId::Named { .. }) => {
+            RowElem::Tag(t.clone())
+        }
+        (RowElem::Cap(c), tag) => RowElem::Cap(CapElem {
+            tag: tag.cloned(),
+            ..c.clone()
+        }),
+        (RowElem::Tag(_), Some(t)) => RowElem::Tag(t.clone()),
+        (RowElem::Bound(j), tag) | (RowElem::BoundCap(j, _), tag) => {
+            RowElem::BoundCap(*j, tag.cloned())
+        }
+        (e, _) => e.clone(),
+    }))
 }
 
 impl Row {
@@ -1047,12 +1144,9 @@ impl fmt::Display for RowDisplay<'_> {
             .filter(|(a, _)| self.row.tags().any(|t| t.def == *a))
             .map(|(_, io)| io);
         let hidden = |e: &RowElem| matches!(e, RowElem::Tag(t) if Some(t.def) == implied);
-        let shown = self.row.elems().iter().filter(|e| !hidden(e)).count();
-        let braces = self.effects && (self.clause || shown > 1);
-        if braces {
-            f.write_str("{ ")?;
-        }
-        let mut first = true;
+        let mut seen_caps: Vec<CapId> = Vec::new();
+        let mut seen_bounds: Vec<u32> = Vec::new();
+        let mut visible: Vec<&RowElem> = Vec::new();
         for e in self.row.elems() {
             if hidden(e) {
                 continue;
@@ -1061,10 +1155,35 @@ impl fmt::Display for RowDisplay<'_> {
             // once.
             if let RowElem::Cap(c) = e
                 && matches!(c.id, CapId::Named { .. })
-                && self.row.tags().any(|t| t.def == c.tag.def)
+                && c.tag
+                    .as_ref()
+                    .is_some_and(|ct| self.row.tags().any(|t| t.def == ct.def))
             {
                 continue;
             }
+            match e {
+                RowElem::Cap(c) => {
+                    if seen_caps.contains(&c.id) {
+                        continue;
+                    }
+                    seen_caps.push(c.id);
+                }
+                RowElem::Bound(i) | RowElem::BoundCap(i, _) => {
+                    if seen_bounds.contains(i) {
+                        continue;
+                    }
+                    seen_bounds.push(*i);
+                }
+                _ => {}
+            }
+            visible.push(e);
+        }
+        let braces = self.effects && (self.clause || visible.len() > 1);
+        if braces {
+            f.write_str("{ ")?;
+        }
+        let mut first = true;
+        for e in visible {
             if !first {
                 f.write_str(if self.effects { ", " } else { " | " })?;
             }
@@ -1072,7 +1191,8 @@ impl fmt::Display for RowDisplay<'_> {
             match e {
                 RowElem::Tag(tag) => self.ty.tag(f, tag)?,
                 // The set of a capability parameter is named by the parameter (`[lsp.hover]`).
-                RowElem::Bound(i) => match self.ty.bound.get(*i as usize) {
+                RowElem::Bound(i) | RowElem::BoundCap(i, _) => match self.ty.bound.get(*i as usize)
+                {
                     Some(p) if p.caps.is_some() => f.write_str(cap_param_name(&p.name))?,
                     Some(p) => f.write_str(&p.name)?,
                     None => write!(f, "'{i}")?,

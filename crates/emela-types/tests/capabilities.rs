@@ -1487,3 +1487,157 @@ fn bound_quantified() -> Int {
 }
 "#));
 }
+
+/// Issue #1337: a capability of a handler implementing several effects (`Now + Later` or
+/// `Later + Now`) counts in R as the effect of the operation called, regardless of header order
+/// or effect declaration order.
+#[test]
+fn multi_effect_capability_immediate_order_independent() {
+    let check_case = |header_order: &str, decl_order_now_first: bool| {
+        let effects = if decl_order_now_first {
+            r#"
+effect Now {
+  fn now() -> Int
+}
+
+effect Later {
+  suspend fn later() -> Int
+}
+"#
+        } else {
+            r#"
+effect Later {
+  suspend fn later() -> Int
+}
+
+effect Now {
+  fn now() -> Int
+}
+"#
+        };
+        let src = format!(
+            r#"
+{effects}
+handler Both: {header_order} {{
+  fn now() {{ 0 }}
+  fn later() {{ 1 }}
+}}
+
+effect Opener {{
+  handler Open(): {header_order}
+}}
+
+handler ImplOpener: Opener {{
+  handler Open: {header_order} {{
+    fn now() {{ 0 }}
+    fn later() {{ 1 }}
+  }}
+}}
+
+fn atomically[R: Immediate](f: fn() -> Int uses {{ R }}) -> Int uses {{ R }} {{ f() }}
+fn call_now(b: use Now) -> Int {{ b.now() }}
+fn wait_later(b: use Later) -> Int {{ b.later() }}
+fn call_now_from_both(b: use Now + Later) -> Int {{ b.now() }}
+fn call_later_from_both(b: use Now + Later) -> Int {{ b.later() }}
+fn call_both_from_both(b: use Now + Later) -> Int {{ b.now() + b.later() }}
+
+fn ok_cases() -> Int {{
+  with both = Both {{
+    a = atomically(|| both.now())
+    b = atomically(both.now)
+    c = atomically(|| call_now(both))
+    d = atomically(|| call_now_from_both(both))
+    a + b + c + d
+  }}
+}}
+
+fn ok_member() -> Int {{
+  with ImplOpener {{
+    with both = Opener.Open() {{
+      atomically(|| both.now())
+    }}
+  }}
+}}
+
+fn ok_param(b: use Now + Later) -> Int {{
+  atomically(|| b.now())
+}}
+
+fn bad_direct() -> Int {{
+  with both = Both {{ atomically(|| both.later()) }}
+}}
+
+fn bad_fn_value() -> Int {{
+  with both = Both {{ atomically(both.later) }}
+}}
+
+fn bad_narrowed_call() -> Int {{
+  with both = Both {{ atomically(|| wait_later(both)) }}
+}}
+
+fn bad_both_ops_now_first() -> Int {{
+  with both = Both {{ atomically(|| both.now() + both.later()) }}
+}}
+
+fn bad_both_ops_later_first() -> Int {{
+  with both = Both {{ atomically(|| both.later() + both.now()) }}
+}}
+
+fn bad_from_both_later() -> Int {{
+  with both = Both {{ atomically(|| call_later_from_both(both)) }}
+}}
+
+fn bad_from_both_both() -> Int {{
+  with both = Both {{ atomically(|| call_both_from_both(both)) }}
+}}
+
+fn bad_member() -> Int {{
+  with ImplOpener {{
+    with both = Opener.Open() {{
+      atomically(|| both.later())
+    }}
+  }}
+}}
+
+fn bad_param_later(b: use Now + Later) -> Int {{
+  atomically(|| b.later())
+}}
+
+fn bad_param_both(b: use Now + Later) -> Int {{
+  atomically(|| b.now() + b.later())
+}}
+
+fn ok_quant_now(f: fn(use Now) -> Int uses {{}}) -> Int {{
+  with both = Both {{ atomically(|| f(both)) }}
+}}
+
+fn bad_quant_later(f: fn(use Later) -> Int uses {{}}) -> Int {{
+  with both = Both {{ atomically(|| f(both)) }}
+}}
+
+fn bad_quant_both(f: fn(use Now + Later) -> Int uses {{}}) -> Int {{
+  with both = Both {{ atomically(|| f(both)) }}
+}}
+"#
+        );
+        let out = run(&src);
+        let not_imm: Vec<&str> = out.lines().filter(|l| l.contains("NotImmediate")).collect();
+        // Exactly the 12 `bad_*` functions should report NotImmediate for `Later`.
+        assert_eq!(
+            not_imm.len(),
+            12,
+            "header={header_order}, now_first={decl_order_now_first}\n{out}"
+        );
+        for line in &not_imm {
+            assert!(
+                line.contains(r#"effects: ["Later"]"#),
+                "unexpected NotImmediate line: {line}\n{out}"
+            );
+        }
+    };
+
+    check_case("Now + Later", true);
+    check_case("Later + Now", true);
+    check_case("Now + Later", false);
+    check_case("Later + Now", false);
+}

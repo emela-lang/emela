@@ -273,12 +273,21 @@ impl<'a> Lowerer<'a> {
                 // A capability is reached through its value, not the evidence table; whether a
                 // call may suspend is decided by its effect (`[effect.use]`). Its effect is kept
                 // as needing the evidence table, as before capabilities were told apart.
-                RowElem::Cap(c) => {
-                    if matches!(hir.item(c.tag.def), Some(Item::Effect(_))) {
-                        set.ev |= !hir.is_provided_by_host(c.tag.def);
-                        set.suspends |= !self.is_immediate_effect(c.tag.def);
+                RowElem::Cap(c) => match &c.tag {
+                    Some(tag) if matches!(hir.item(tag.def), Some(Item::Effect(_))) => {
+                        set.ev |= !hir.is_provided_by_host(tag.def);
+                        set.suspends |= !self.is_immediate_effect(tag.def);
+                    }
+                    None => set.ev = true,
+                    _ => {}
+                },
+                RowElem::BoundCap(_, Some(tag)) => {
+                    if matches!(hir.item(tag.def), Some(Item::Effect(_))) {
+                        set.ev |= !hir.is_provided_by_host(tag.def);
+                        set.suspends |= !self.is_immediate_effect(tag.def);
                     }
                 }
+                RowElem::BoundCap(_, None) => set.ev = true,
             }
         }
         set.params.sort();

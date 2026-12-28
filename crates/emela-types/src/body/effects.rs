@@ -407,7 +407,7 @@ impl BodyInfer<'_> {
                             item: i,
                         },
                         name: Default::default(),
-                        tag: Tag::new(self.current.expect("a `with` is inside a definition")),
+                        tag: None,
                     })
                 }),
         );
@@ -444,7 +444,7 @@ impl BodyInfer<'_> {
                             item: i,
                         },
                         name: Default::default(),
-                        tag: Tag::new(self.current.expect("a `with` is inside a definition")),
+                        tag: None,
                     })
                 }));
                 // A capability the tasks cannot have is reported at the item.
@@ -514,7 +514,7 @@ impl BodyInfer<'_> {
         let mut minus = vec![RowElem::Cap(CapElem {
             id: CapId::SelfOf(def),
             name: Default::default(),
-            tag: Tag::new(def),
+            tag: None,
         })];
         if fields {
             minus.extend(self.field_sets(def));
@@ -545,7 +545,7 @@ impl BodyInfer<'_> {
                 out.insert(RowElem::Cap(CapElem {
                     id: CapId::SelfOf(def),
                     name: "self".into(),
-                    tag: Tag::new(def),
+                    tag: None,
                 }));
                 continue;
             }
@@ -555,22 +555,116 @@ impl BodyInfer<'_> {
             let ty = self.ctx.resolve(&ty);
             caps_in(&ty, false, &mut out, &mut fn_param_caps);
         }
-        out.extend(&self.without_quantified(&fn_param_caps));
+        let mut out = self.retag_row(&out, super::Retag::Clear);
+        let in_fn = self.without_quantified(&fn_param_caps);
+        out.extend(&self.retag_row(&in_fn, super::Retag::Clear));
         out
     }
 
     /// captures(H) of an item of a `with`, or of a handler member that is opened (`[type.rules]`):
     /// the capabilities in the types `params` of the parameters of the init, once its arguments
-    /// are checked.
+    /// are checked. Each capability counts as every effect of the capability type or
+    /// capability-bound type it belongs to (`[effect.use]`).
     pub(super) fn arg_caps(&mut self, params: &[Ty]) -> Row {
         let mut out = Row::empty();
         let mut in_fn_params = Row::empty();
         for ty in params {
             let ty = self.ctx.resolve(ty);
-            caps_in(&ty, false, &mut out, &mut in_fn_params);
+            self.collect_arg_caps(&ty, false, &mut out, &mut in_fn_params);
         }
         out.extend(&self.without_quantified(&in_fn_params));
         out
+    }
+
+    /// Like [`caps_in`], retagging each capability set with every effect of the capability type
+    /// or capability-bound type that carries it (`[effect.use]`).
+    fn collect_arg_caps(
+        &mut self,
+        ty: &Ty,
+        in_fn_param: bool,
+        out: &mut Row,
+        fn_param_out: &mut Row,
+    ) {
+        match ty {
+            Ty::Cap(tags, caps) => {
+                let target: &mut Row = if in_fn_param {
+                    &mut *fn_param_out
+                } else {
+                    &mut *out
+                };
+                if tags.is_empty() {
+                    target.extend(caps);
+                } else {
+                    for tag in tags {
+                        let retagged = self.retag_row(caps, super::Retag::Effect(tag.clone()));
+                        target.extend(&retagged);
+                    }
+                }
+                for tag in tags {
+                    for arg in &tag.args {
+                        self.collect_arg_caps(arg, in_fn_param, out, fn_param_out);
+                    }
+                }
+            }
+            Ty::Named(con, args) => {
+                let def = self.ty_table.def(*con);
+                let decl_caps = self.ty_table.decl_caps(def).cloned();
+                let bound_effect = self.ty_table.bound_effect(def);
+                for (i, arg) in args.iter().enumerate() {
+                    if let Ty::Set(SetKind::Caps, caps) = arg {
+                        let target: &mut Row = if in_fn_param {
+                            &mut *fn_param_out
+                        } else {
+                            &mut *out
+                        };
+                        let tags: Vec<Tag> = if decl_caps.as_ref().is_some_and(|c| i == c.visible) {
+                            bound_effect.into_iter().map(Tag::new).collect()
+                        } else if let Some(tags) =
+                            decl_caps.as_ref().and_then(|c| c.hidden_effects(i as u32))
+                        {
+                            tags.to_vec()
+                        } else {
+                            Vec::new()
+                        };
+                        if tags.is_empty() {
+                            target.extend(caps);
+                        } else {
+                            for tag in tags {
+                                let retagged = self.retag_row(caps, super::Retag::Effect(tag));
+                                target.extend(&retagged);
+                            }
+                        }
+                    } else {
+                        self.collect_arg_caps(arg, in_fn_param, out, fn_param_out);
+                    }
+                }
+            }
+            Ty::Set(SetKind::Caps, caps) => {
+                if in_fn_param {
+                    fn_param_out.extend(caps);
+                } else {
+                    out.extend(caps);
+                }
+            }
+            Ty::Fn(f) => {
+                for p in &f.params {
+                    self.collect_arg_caps(p, true, out, fn_param_out);
+                }
+                self.collect_arg_caps(&f.ret, in_fn_param, out, fn_param_out);
+                let mut err_tys = Vec::new();
+                f.fails.for_each_ty(|child| err_tys.push(child.clone()));
+                for child in err_tys {
+                    self.collect_arg_caps(&child, in_fn_param, out, fn_param_out);
+                }
+            }
+            Ty::List(a) => self.collect_arg_caps(a, in_fn_param, out, fn_param_out),
+            Ty::Tuple(xs) => {
+                for x in xs {
+                    self.collect_arg_caps(x, in_fn_param, out, fn_param_out);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// `caps`, the capability sets inside the parameters of the function types in the type of a
@@ -587,6 +681,8 @@ impl BodyInfer<'_> {
                         src: *v,
                         minus: Vec::new(),
                         keep: Keep::NotQuantified,
+                        retag: super::Retag::Keep,
+                        keep_bound_from: None,
                     });
                     out.insert(RowElem::Var(d));
                 }
@@ -649,11 +745,12 @@ impl BodyInfer<'_> {
                     RowElem::Cap(m) => m.same(c),
                     // In R, the name of an effect is the effect (`[type.rules]`).
                     RowElem::Tag(m) => {
-                        matches!(c.id, CapId::Named { .. }) && self.ctx.same_tag(m, &c.tag)
+                        matches!(c.id, CapId::Named { .. })
+                            && c.tag.as_ref().is_some_and(|t| self.ctx.same_tag(m, t))
                     }
                     _ => false,
                 }),
-                RowElem::Bound(_) => minus.contains(e),
+                RowElem::Bound(i) | RowElem::BoundCap(i, _) => minus.contains(&RowElem::Bound(*i)),
                 RowElem::Var(v) => {
                     let d = self.ctx.new_effect_row_var();
                     self.row_diffs.push(RowDiff {
@@ -661,6 +758,8 @@ impl BodyInfer<'_> {
                         src: *v,
                         minus: minus.to_vec(),
                         keep: Keep::All,
+                        retag: super::Retag::Keep,
+                        keep_bound_from: None,
                     });
                     out.insert(RowElem::Var(d));
                     continue;
@@ -686,7 +785,9 @@ impl BodyInfer<'_> {
                 // In R, the name of an effect is the effect (`[type.rules]`).
                 RowElem::Cap(c)
                     if matches!(c.id, CapId::Named { .. })
-                        && tags.iter().any(|p| self.ctx.same_tag(p, &c.tag)) => {}
+                        && c.tag
+                            .as_ref()
+                            .is_some_and(|t| tags.iter().any(|p| self.ctx.same_tag(p, t))) => {}
                 RowElem::Var(v) if !tags.is_empty() => {
                     let d = self.ctx.new_effect_row_var();
                     let minus = tags.iter().map(|t| RowElem::Tag(t.clone())).collect();
@@ -695,6 +796,8 @@ impl BodyInfer<'_> {
                         src: *v,
                         minus,
                         keep: Keep::All,
+                        retag: super::Retag::Keep,
+                        keep_bound_from: None,
                     });
                     out.insert(RowElem::Var(d));
                 }

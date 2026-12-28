@@ -262,7 +262,7 @@ fn capabilities_line(program: &TypedProgram, ty: &Ty, params: &[TyParam]) -> Str
                     _ => push(c.name.to_string()),
                 },
                 RowElem::Tag(tag) => push(hir.defs[tag.def].name.to_string()),
-                RowElem::Bound(i) => {
+                RowElem::Bound(i) | RowElem::BoundCap(i, _) => {
                     if let Some(p) = params.get(*i as usize) {
                         let name = p.name.as_str();
                         let name = name

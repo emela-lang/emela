@@ -448,6 +448,11 @@ fn apply_cap_subst(row: &Row, subst: Option<&[Row]>) -> Row {
                     out.extend(r);
                 }
             }
+            RowElem::BoundCap(i, tag) => {
+                if let Some(r) = s.get(*i as usize) {
+                    out.extend(&crate::ty::retag_concrete_row(r, tag.as_ref()));
+                }
+            }
             other => out.insert(other.clone()),
         }
     }
