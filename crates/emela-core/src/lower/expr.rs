@@ -271,6 +271,15 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// x in the callee `x.f` of a method call: `x.f(a)` is `M.f(x, a)` (`[type.rules]`).
+    fn receiver(&self, callee: ExprId) -> Option<ExprId> {
+        self.types.methods.get(callee)?;
+        match self.hir.exprs[callee].kind {
+            ExprKind::Field { base, .. } => Some(base),
+            _ => None,
+        }
+    }
+
     pub(super) fn expr_kind(&mut self, id: ExprId) -> Expr {
         // `self.hir` is `&'a Program`, so a copy lets us read the HIR without borrowing `self`.
         let hir = self.hir;
@@ -279,13 +288,8 @@ impl<'a> Lowerer<'a> {
             ExprKind::Lit(lit) => self.lit(id, lit),
             ExprKind::Path(res) => self.path(id, *res, e.span),
             ExprKind::Call { callee, args } => {
-                let mut written: Vec<ExprId> = args.iter().map(|a| a.value).collect();
-                // A method call `x.f(a)` is `M.f(x, a)` (`[type.rules]`).
-                if let ExprKind::Field { base, .. } = &hir.exprs[*callee].kind
-                    && self.types.methods.get(*callee).is_some()
-                {
-                    written.insert(0, *base);
-                }
+                let args = args.iter().map(|a| a.value);
+                let written = self.receiver(*callee).into_iter().chain(args).collect();
                 self.call(id, *callee, written)
             }
             ExprKind::Binary {
@@ -294,13 +298,15 @@ impl<'a> Lowerer<'a> {
                 rhs,
             } => {
                 // `x |> f(a)` is `f(x, a)`, and `x |> f` is `f(x)` (spec 6.7).
-                let (callee, mut written) = match &hir.exprs[*rhs].kind {
-                    ExprKind::Call { callee, args } => {
-                        (*callee, args.iter().map(|a| a.value).collect())
-                    }
-                    _ => (*rhs, Vec::new()),
+                // `x |> y.f(a)` is `y.f(x, a)`, and x comes first in the source.
+                let (callee, args) = match &hir.exprs[*rhs].kind {
+                    ExprKind::Call { callee, args } => (*callee, args.as_slice()),
+                    _ => (*rhs, &[][..]),
                 };
-                written.insert(0, *lhs);
+                let written = std::iter::once(*lhs)
+                    .chain(self.receiver(callee))
+                    .chain(args.iter().map(|a| a.value))
+                    .collect();
                 self.call(id, callee, written)
             }
             ExprKind::Binary { op, lhs, rhs } => self.binary(*op, *lhs, *rhs, e.span),
