@@ -1399,3 +1399,26 @@ fn recovered_none() {
 "#
     ));
 }
+
+/// A fn takes named arguments also where it calls itself or a fn of the same group, whose types are
+/// not inferred yet (`[fn.args]`): with and without a written return type.
+#[test]
+fn named_arguments_inside_a_group() {
+    insta::assert_snapshot!(run(r#"
+fn count(n: Int, acc: Int) -> Int {
+  if n == 0 { acc } else { count(n - 1, acc: acc + 1) }
+}
+
+fn even(n: Int, yes: String, no: String) {
+  if n == 0 { yes } else { odd(n - 1, no:, yes:) }
+}
+
+fn odd(n: Int, yes: String, no: String) {
+  if n == 0 { no } else { even(no:, yes:, n: n - 1) }
+}
+
+fn wrong(n: Int, acc: Int) -> Int {
+  if n == 0 { acc } else { wrong(n - 1, sum: acc) }
+}
+"#));
+}
