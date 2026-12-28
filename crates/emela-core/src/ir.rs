@@ -381,7 +381,7 @@ pub struct Function {
 }
 
 /// The Emela function that a function of the IR comes from.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Origin {
     /// Its path in the program: the module and the names inside it, separated by `.`
     /// (`Main.fib`, `List.map`). A function of an impl is under the type and the trait
