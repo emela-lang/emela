@@ -423,12 +423,14 @@ static bool emela_command_signal_groups(int sig) {
  * none of them goes on: the waiting threads block the signals. */
 static void emela_command_on_signal(int sig) {
   bool left = emela_command_signal_groups(SIGTERM);
-  for (int waited = 0; left && waited < EMELA_COMMAND_GRACE; waited += EMELA_COMMAND_TICK) {
+  int64_t deadline = emela_command_now() + EMELA_COMMAND_GRACE;
+  while (left && emela_command_now() < deadline) {
     poll(NULL, 0, EMELA_COMMAND_TICK);
     left = emela_command_signal_groups(0);
   }
   /* What does not even end by SIGKILL (it waits in the kernel) does not hold this process for ever. */
-  for (int waited = 0; left && waited < EMELA_COMMAND_GRACE; waited += EMELA_COMMAND_TICK) {
+  deadline = emela_command_now() + EMELA_COMMAND_GRACE;
+  while (left && emela_command_now() < deadline) {
     left = emela_command_signal_groups(SIGKILL);
     if (left) poll(NULL, 0, EMELA_COMMAND_TICK);
   }
@@ -905,7 +907,7 @@ static void emela_command_on_tick(em_task *task, void *ctx) {
 /* The launch ends, so the event loop does not run any more: ends the group at once. */
 static void emela_command_on_stop_cancel(em_task *task, void *ctx) {
   emela_command *c = ctx;
-  int waited = 0;
+  int64_t deadline = emela_command_now() + EMELA_COMMAND_GRACE;
   do {
     kill(-c->pid, SIGKILL);
     if (!c->exited) {
@@ -916,8 +918,7 @@ static void emela_command_on_stop_cancel(em_task *task, void *ctx) {
       poll(NULL, 0, EMELA_COMMAND_TICK);
     }
     if (emela_command_stopped(c, task)) return;
-    waited += EMELA_COMMAND_TICK;
-  } while (waited < EMELA_COMMAND_GRACE);
+  } while (emela_command_now() < deadline);
   em_complete_unit(task);
 }
 

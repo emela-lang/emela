@@ -25,7 +25,7 @@ import Std.Console.{Console, SystemConsole}
 import Std.Exit
 import Std.State.{State}
 
-fn print(text: String) -> () uses { Console } {
+fn say(text: String) -> () uses { Console } {
   console <- Console
   console.print_line(text)
 }
@@ -73,36 +73,34 @@ fn cause(f: fn() -> ()) -> String {
 
 fn requests() -> () uses { Console } {
   git = Command.new("git", ["status", "-s"])
-  print("#{git.program()} #{git.args()} #{git.dir()}")
-  print("#{git.with_args(["log"]).args()} #{git.in_dir("a").in_dir("b").dir()}")
+  say("#{git.program()} #{git.args()} #{git.dir()}")
+  say("#{git.with_args(["log"]).args()} #{git.in_dir("a").in_dir("b").dir()}")
   changed = git.in_dir("a").with_env("A", "1").with_stdin(Bytes.encode_utf8("i"))
-  print(
-    "#{changed.with_args(["log"]) == changed} #{changed.with_args(["status", "-s"]) == changed}",
-  )
+  say("#{changed.with_args(["log"]) == changed} #{changed.with_args(["status", "-s"]) == changed}")
 
-  print("new")
-  print("#{git == Command.new("git", ["status", "-s"])} #{git == Command.new("git", ["status"])}")
-  print("#{git == git.in_dir(".")} #{git == git.with_stdin(Bytes.encode_utf8("i"))}")
-  print("#{git == git.with_stdin(Bytes.empty())} #{git == git.with_max_output(1)}")
-  print("#{git == git.with_max_output(67108864)}")
+  say("new")
+  say("#{git == Command.new("git", ["status", "-s"])} #{git == Command.new("git", ["status"])}")
+  say("#{git == git.in_dir(".")} #{git == git.with_stdin(Bytes.encode_utf8("i"))}")
+  say("#{git == git.with_stdin(Bytes.empty())} #{git == git.with_max_output(1)}")
+  say("#{git == git.with_max_output(67108864)}")
 
-  print("environment")
+  say("environment")
   ab = git.with_env("A", "1").with_env("B", "2")
-  print("#{ab == git.with_env("B", "2").with_env("A", "1")} #{ab == git.with_env("A", "1")}")
-  print("#{ab == git.with_env("A", "0").without_env("B").with_env("B", "2").with_env("A", "1")}")
-  print("#{git.without_env("A") == git} #{git.with_env("A", "1").without_env("A") == git}")
-  print("#{git.with_env("A", "1").without_env("A") == git.without_env("A")}")
-  print("#{git.clear_env() == git} #{ab.clear_env() == git.clear_env()}")
-  print("#{ab.clear_env().with_env("A", "1") == git.clear_env().with_env("A", "1")}")
+  say("#{ab == git.with_env("B", "2").with_env("A", "1")} #{ab == git.with_env("A", "1")}")
+  say("#{ab == git.with_env("A", "0").without_env("B").with_env("B", "2").with_env("A", "1")}")
+  say("#{git.without_env("A") == git} #{git.with_env("A", "1").without_env("A") == git}")
+  say("#{git.with_env("A", "1").without_env("A") == git.without_env("A")}")
+  say("#{git.clear_env() == git} #{ab.clear_env() == git.clear_env()}")
+  say("#{ab.clear_env().with_env("A", "1") == git.clear_env().with_env("A", "1")}")
 
-  print("defects")
-  print(
+  say("defects")
+  say(
     cause(|| {
       git.with_max_output(0)
       ()
     }),
   )
-  print(
+  say(
     cause(|| {
       git.with_max_output(-3)
       ()
@@ -111,7 +109,7 @@ fn requests() -> () uses { Console } {
 }
 
 fn answers() -> () uses { Console } {
-  print("answers")
+  say("answers")
   respond = |request: Request, count: Int| {
     (request.program(), count) match {
       ("git", 0) -> Some(NotFound)
@@ -123,12 +121,12 @@ fn answers() -> () uses { Console } {
     }
   }
   got = received(respond, || {
-    print(outcome(Command.new("git", [])))
-    print(outcome(Command.new("git", ["a"]).in_dir("d")))
-    print(outcome(Command.new("yes", [])))
-    print(outcome(Command.new("yes", []).with_max_output(7)))
-    print(outcome(Command.new("sh", [])))
-    print(outcome(Command.new("cc", [])))
+    say(outcome(Command.new("git", [])))
+    say(outcome(Command.new("git", ["a"]).in_dir("d")))
+    say(outcome(Command.new("yes", [])))
+    say(outcome(Command.new("yes", []).with_max_output(7)))
+    say(outcome(Command.new("sh", [])))
+    say(outcome(Command.new("cc", [])))
   })
   programs = [
     Command.new("git", []),
@@ -138,35 +136,35 @@ fn answers() -> () uses { Console } {
     Command.new("sh", []),
     Command.new("cc", []),
   ]
-  print("#{got == programs}")
+  say("#{got == programs}")
 
   # What no host can start is for `respond` to answer too.
   got = received(|_, _| Some(Ran(output: output(0, []))), || {
-    print(outcome(Command.new("", ["\u{0}"]).with_env("=", "")))
+    say(outcome(Command.new("", ["\u{0}"]).with_env("=", "")))
   })
-  print("#{got.length()}")
+  say("#{got.length()}")
 
   # An exit code other than 0 is not a failure of `run`.
   received(|_, _| Some(Ran(output: Output(status: Signaled(signal: 9), ..output(0, [])))), || {
     cmd <- Command
     {
       out = cmd.run(Command.new("a", []))
-      print("#{out.status} #{out.success()}")
+      say("#{out.status} #{out.success()}")
     } escape {
-      _ -> print("failed")
+      _ -> say("failed")
     }
-    print(outcome(Command.new("a", [])))
+    say(outcome(Command.new("a", [])))
   })
-  print("#{output(0, []).success()} #{output(1, []).success()}")
+  say("#{output(0, []).success()} #{output(1, []).success()}")
 }
 
 fn no_answer() -> () uses { Console } {
-  print("no answer")
+  say("no answer")
   [
     Command.new("git", ["log", "-1", "--format=%H", "a@b:c+d,e_f/g.h"]),
     Command.new("a b", ["", "it's", "$HOME", "é"]),
   ].each(|request| {
-    print(
+    say(
       cause(|| {
         received(|_, _| None, || {
           outcome(request)
@@ -185,8 +183,8 @@ fn decoded(stderr: List[Int]) -> () uses { Console } {
       Command.run_success(Command.new("a", []))
       ()
     } escape {
-      UnexpectedExit(stderr:, ..) -> print(inspect(stderr))
-      _                           -> print("another failure")
+      UnexpectedExit(stderr:, ..) -> say(inspect(stderr))
+      _                           -> say("another failure")
     }
   })
   ()
@@ -197,7 +195,7 @@ fn main() {
     requests()
     answers()
     no_answer()
-    print("decoded")
+    say("decoded")
     decoded([])
     decoded([0x61, 0xC3, 0xA9, 0xE6, 0x97, 0xA5, 0xF0, 0x9F, 0x8E, 0x89, 0x0A])
     # A byte that starts nothing, at the start, in the middle and at the end.
