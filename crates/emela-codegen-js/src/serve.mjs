@@ -94,13 +94,18 @@ function refuse(socket, status) {
   const connection = connectionOf(socket);
   // Node reports an error again when more arrives after it.
   if (connection.close !== undefined) return;
+  // When the client stops sending, node ends the connection without the responses that are not sent yet.
+  socket.removeAllListeners("end");
   const { req, res } = connection.last ?? {};
   const inBody = req !== undefined && !req.complete;
   connection.close = () => {
     if (!inBody && socket.writable) socket.write(refusal(status));
     socket.destroySoon();
   };
-  if (inBody && !res.headersSent) statusOnly(res, status);
+  if (inBody && !res.headersSent) {
+    res.setHeader("connection", "close");
+    statusOnly(res, status);
+  }
   if (connection.unsent === 0) connection.close();
 }
 
@@ -114,6 +119,11 @@ function refusal(status) {
 }
 
 async function handle(req, res, origin) {
+  // RFC 9112, 3.2. Node would answer by itself, without a call of `onRequest`.
+  if (req.headers.host === undefined && req.httpVersion === "1.1") {
+    statusOnly(res, 400);
+    return;
+  }
   if (!METHODS.includes(req.method)) {
     statusOnly(res, 405);
     return;
@@ -160,9 +170,21 @@ function onRequest(req, res) {
     else res.destroy();
   });
 }
-const server = createServer(onRequest);
+const server = createServer({ requireHostHeader: false }, onRequest);
 // A request with an `Expect` that node does not know (other than `100-continue`), which it would answer with 417.
 server.on("checkExpectation", onRequest);
+// A request that waits for a 100 before it sends its body. The 100 goes out after the responses to the requests before
+// it, unless the body came without it and is answered by then. (Node writes the 100 of a response that waits after the
+// headers of that response.)
+server.on("checkContinue", (req, res) => {
+  const { unsent, last } = connectionOf(req.socket);
+  const proceed = () => {
+    if (!res.headersSent) res.writeContinue();
+  };
+  if (unsent === 0) proceed();
+  else last.res.on("close", proceed);
+  onRequest(req, res);
+});
 // Node gives CONNECT to this event only, with a socket that has no listener of errors.
 server.on("connect", (req, socket) => {
   socket.on("error", () => socket.destroy());

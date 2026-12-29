@@ -6,9 +6,10 @@
 //! with a message without it.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::net::{Shutdown, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::time::Duration;
 
 use emela_driver::{
     CoreJs, CoreWasm, Input, Lower, MemoryFiles, Output, RunOptions, Target, build, run,
@@ -325,23 +326,39 @@ impl Server {
         format!("{}\n{body}", kept.join("\n"))
     }
 
-    /// Sends `requests` on one connection and returns the status and the body of each response up to
-    /// the end of the connection.
-    fn answers(&self, requests: impl AsRef<[u8]>) -> Vec<String> {
+    /// Sends `requests` on one connection, and nothing after them if `ends`. Returns the status, the
+    /// `connection` header and the body of each response up to the end of the connection.
+    fn answers(&self, requests: impl AsRef<[u8]>, ends: bool) -> Vec<String> {
         let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(60)))
+            .unwrap();
         stream.write_all(requests.as_ref()).unwrap();
+        if ends {
+            stream.shutdown(Shutdown::Write).unwrap();
+        }
         let mut received = String::new();
         stream.read_to_string(&mut received).unwrap();
         let mut rest = received.as_str();
         let mut answers = Vec::new();
         while !rest.is_empty() {
             let (head, after) = rest.split_once("\r\n\r\n").unwrap();
-            let length = head.lines().find_map(|line| {
-                let (name, value) = line.split_once(": ")?;
-                name.eq_ignore_ascii_case("content-length").then_some(value)
-            });
-            let (body, next) = after.split_at(length.unwrap().parse().unwrap());
-            answers.push(format!("{} {body}", &head["HTTP/1.1 ".len()..][..3]));
+            let header = |wanted: &str| {
+                head.lines().find_map(|line| {
+                    let (name, value) = line.split_once(": ")?;
+                    name.eq_ignore_ascii_case(wanted).then_some(value)
+                })
+            };
+            let status = &head["HTTP/1.1 ".len()..][..3];
+            if status == "100" {
+                rest = after;
+                continue;
+            }
+            let length = header("content-length").unwrap().parse().unwrap();
+            let (body, next) = after
+                .split_at_checked(length)
+                .unwrap_or_else(|| panic!("{received}"));
+            answers.push(format!("{status} {} {body}", header("connection").unwrap()));
             rest = next;
         }
         answers
@@ -428,51 +445,78 @@ fn serve_mjs_answers_requests_it_cannot_pass_on() {
 }
 
 /// The requests of one connection are answered in order (RFC 9112, 9.3.2) and once each, also when
-/// the server cannot pass on the last one.
+/// the server cannot pass on the last one and when the client stops sending after it.
 #[test]
 fn serve_mjs_answers_the_requests_of_a_connection_in_order() {
     let request =
         |line: &str, headers: &str| format!("{line} HTTP/1.1\r\nhost: h.test\r\n{headers}\r\n");
-    let slow = request("GET /slow/20", "");
+    let slow = request("GET /slow/30", "");
     let known = request("PROPFIND /echo", "");
+    let chunked = "transfer-encoding: chunked\r\n";
     let broken = |method: &str| {
-        let head = request(&format!("{method} /echo"), "transfer-encoding: chunked\r\n");
+        let head = request(&format!("{method} /echo"), chunked);
         format!("{head}no size\r\n")
     };
-    let close = "expect: example\r\nconnection: close\r\n";
-    let refused = "405 Method Not Allowed";
-    let bad = "400 Bad Request";
-    let cases = [
+    let first = "200 keep-alive 30";
+    let refused = "405 close Method Not Allowed";
+    let bad = "400 close Bad Request";
+    let refusals = [
+        (request("CONNECT h.test:80", ""), vec![refused]),
+        (request("FOO /echo", ""), vec![refused]),
         (
-            format!("{slow}{}", request("CONNECT h.test:80", "")),
-            vec!["200 20", refused],
+            format!("{known}{}", request("GET /echo", "no colon\r\n")),
+            vec!["405 keep-alive Method Not Allowed", "400 close "],
         ),
-        (
-            format!("{slow}{}", request("FOO /echo", "")),
-            vec!["200 20", refused],
-        ),
-        (
-            format!("{slow}{known}{}", request("GET /echo", "no colon\r\n")),
-            vec!["200 20", refused, "400 "],
-        ),
-        (format!("{slow}{}", broken("POST")), vec!["200 20", bad]),
-        // The body breaks off after the answer, and before it.
-        (broken("PROPFIND"), vec![refused]),
+        (broken("POST"), vec![bad]),
         (broken("GET"), vec![bad]),
-        // Methods of other protocols that the parser of node knows, and an `Expect` that it does not.
+        // Methods of other protocols that the parser of node knows.
         (request("PLAY /echo", ""), vec![refused]),
         (request("PRI /echo", ""), vec![refused]),
-        (request("PROPFIND /echo", close), vec![refused]),
-        (request("GET /slow/1", close), vec!["200 1"]),
+        // The body breaks off after the answer.
+        (
+            broken("PROPFIND"),
+            vec!["405 keep-alive Method Not Allowed"],
+        ),
+        (
+            format!("POST /echo HTTP/1.1\r\n{chunked}\r\nno size\r\n"),
+            vec!["400 keep-alive Bad Request"],
+        ),
+    ];
+    let with_expect = |line: &str, value: &str| {
+        let headers = format!("expect: {value}\r\nconnection: close\r\ncontent-length: 3\r\n");
+        format!("{}abc", request(line, &headers))
+    };
+    let expectations = [
+        (
+            with_expect("POST /echo", "100-continue"),
+            vec!["200 close abc"],
+        ),
+        (with_expect("POST /echo", "other"), vec!["200 close abc"]),
+        (with_expect("PROPFIND /echo", "other"), vec![refused]),
     ];
     let dir = build_service("serve-order", APP);
     let server = Server::start(&dir, &["--addr", "127.0.0.1:0"], &[]);
-    let answers = cases.each_ref().map(|(sent, _)| server.answers(sent));
+    let mut wrong = Vec::new();
+    let mut check = |sent: &str, ends: bool, expected: &[&str]| {
+        let answers = server.answers(sent, ends);
+        if answers != expected {
+            wrong.push(format!("{sent}({ends}) {answers:?}, not {expected:?}"));
+        }
+    };
+    for (sent, expected) in &refusals {
+        check(sent, false, expected);
+    }
+    for (sent, expected) in refusals.iter().chain(&expectations) {
+        let expected = [&[first], &expected[..]].concat();
+        check(&format!("{slow}{sent}"), false, &expected);
+    }
+    for (sent, expected) in &refusals {
+        let expected = [&[first], &expected[..]].concat();
+        check(&format!("{slow}{sent}"), true, &expected);
+    }
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
-    for ((sent, expected), answers) in cases.iter().zip(answers) {
-        assert_eq!(&answers, expected, "{sent}");
-    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
 }
 
 /// `[lib.http-service]`: the body is read whatever the method is, although a Fetch API Request cannot
@@ -488,12 +532,12 @@ fn serve_mjs_reads_the_body_of_a_get() {
     };
     let dir = build_service("serve-get-body", APP);
     let server = Server::start(&dir, &["--addr", "127.0.0.1:0"], &[]);
-    let echo = server.answers(get("東京".as_bytes()));
-    let not_utf8 = server.answers(get(b"\xff"));
+    let echo = server.answers(get("\u{feff}東京".as_bytes()), false);
+    let not_utf8 = server.answers(get(b"\xff"), false);
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(echo, ["200 [] [] [(\"content-length\", \"6\")] 東京"]);
-    assert_eq!(not_utf8, ["400 Bad Request"]);
+    assert_eq!(echo, ["200 close [] [] [(\"content-length\", \"9\")] 東京"]);
+    assert_eq!(not_utf8, ["400 close Bad Request"]);
 }
 
 /// The address: `--addr`, otherwise HOST and PORT (either alone), otherwise 127.0.0.1:8080. A
