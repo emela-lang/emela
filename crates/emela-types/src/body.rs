@@ -317,6 +317,8 @@ pub(crate) struct BodyInfer<'a> {
     member_opens: SparseMap<ExprId, DefId>,
     /// See [`BodyResult::member_open_withs`].
     member_open_withs: SparseMap<ExprId, ExprId>,
+    /// Openings of handler members inside a `with` inside an init ([`Self::finish_opens`]).
+    open_sites: Vec<OpenSite>,
     /// The `with`s inside the init being inferred, outermost first.
     init_withs: Vec<ExprId>,
     /// See [`BodyResult::narrowings`].
@@ -394,8 +396,9 @@ pub(crate) struct BodyInfer<'a> {
 }
 
 /// A set variable `dst` that receives the solution of `src` minus `minus`, of the elements that
-/// `keep` keeps. For the requirements of an item of a `with`, `own` has the effects of the item:
-/// `minus`, what the other items provide, does not remove those (`[effect.with]`).
+/// `keep` keeps or gives in place of them. For the requirements of an item of a `with`, `own` has
+/// the effects of the item: `minus`, what the other items provide, does not remove those
+/// (`[effect.with]`).
 #[derive(Clone)]
 struct RowDiff {
     dst: RowVar,
@@ -405,13 +408,30 @@ struct RowDiff {
     keep: Keep,
 }
 
-/// The elements of a solution that a [`RowDiff`] keeps.
+/// The elements that a [`RowDiff`] takes from a solution.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Keep {
     All,
     /// Not the quantified sets and skolems (`CapId::Quant`, `CapId::Skolem`): for the capability
     /// sets inside the parameters of a function type in the type of a captured value.
     NotQuantified,
+    /// For the capability of a handler member opened at an [`OpenSite`], by its index: in place of
+    /// each capability of the provider, what [`OpenSite::opened`] gives for it.
+    Opened(usize),
+}
+
+/// The opening of a handler member as an expression inside a `with` inside an init
+/// (`[effect.handler]`).
+struct OpenSite {
+    /// The callee of the opening ([`BodyTypes::members`]).
+    expr: ExprId,
+    /// The `with`s inside the init that it is in, outermost first.
+    withs: Vec<ExprId>,
+    /// The capabilities that may be its provider.
+    providers: Row,
+    /// The name of the member, and the first effect it opens.
+    name: SmolStr,
+    tag: Tag,
 }
 
 /// The parameters and body of a function definition: a top-level fn, a trait's function or an
@@ -517,6 +537,7 @@ impl<'a> BodyInfer<'a> {
             ops: SparseMap::new(),
             member_opens: SparseMap::new(),
             member_open_withs: SparseMap::new(),
+            open_sites: Vec::new(),
             init_withs: Vec::new(),
             narrowings: SparseMap::new(),
             self_caps: FxHashSet::default(),
@@ -965,6 +986,7 @@ impl<'a> BodyInfer<'a> {
         self.trait_obligations = std::mem::take(&mut self.item_obligations);
         self.check_traits();
         self.solve_errors();
+        self.finish_opens();
         self.check_rejoins();
         self.check_result_errors();
         self.check_leaks();
@@ -1181,7 +1203,6 @@ impl<'a> BodyInfer<'a> {
                 let made_by = self.check_bound_ctor(*def, e.span);
                 if program.defs[*def].kind == DefKind::Member {
                     self.check_member_open(expr, *def, e.span);
-                    self.record_open_with(expr, *def, None);
                 }
                 let (ty, args, rows) = self.instantiate_def(*def, e.span);
                 if let Some(cap) = made_by {
@@ -1192,7 +1213,7 @@ impl<'a> BodyInfer<'a> {
                     None => ty,
                 };
                 let ty = if program.defs[*def].kind == DefKind::Member {
-                    self.opened_in_init(expr, *def, ty)
+                    self.opened_in_init(expr, *def, None, ty)
                 } else {
                     ty
                 };
