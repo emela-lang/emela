@@ -73,6 +73,15 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
+      # Temporary: what the first start of the binutils waits for.
+      - name: Diagnose nm
+        run: |
+          echo 'int main(void){return 0;}' > /tmp/x.c; cc -g /tmp/x.c -o /tmp/x
+          t() { local a=$(date +%s%N); "$@" > /dev/null 2>&1; local b=$(date +%s%N); echo "$(( (b - a) / 1000000 )) ms  $*"; }
+          t nm /tmp/x; t nm /tmp/x; t addr2line -e /tmp/x 0x1; t addr2line -e /tmp/x 0x1
+          ls -laL /usr/lib/bfd-plugins/ || true; ls -la /usr/lib/bfd-plugins/ || true
+          strace -f -e trace=openat nm /tmp/x 2>&1 | grep -v ENOENT | tail -40 || true
+          cc --version | head -1; clang --version | head -1; perf --version || true; nproc; lscpu | sed -n '1,20p'; df -h / /tmp | cat; free -m
       # Unpack into the checkout, where the tests were built: they start `target/debug/emela` by
       # the path built into them. The run on Bun unpacks over the first.
       #
