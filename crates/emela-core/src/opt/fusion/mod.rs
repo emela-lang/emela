@@ -33,12 +33,13 @@
 //!
 //! [`Laws`] has one flag per law. A law whose flag is off is skipped entirely: it does not
 //! rewrite, does not run the verifier and contributes nothing to [`Stats`] — no change counter and
-//! no [`Stats::deopt`]. [`Laws::default`] has the five laws the pipeline ran before the registry
-//! on and the laws added later off: `string_concat` (D5/PR-032), the three pipeline laws
-//! (`map_map`, `fold_map`, `filter_map`, D3/PR-030) and the two array pipeline laws
-//! (`array_map_map`, `array_fold_map`, D4/PR-031) are implemented but new, so they are opt-in until
-//! they have run on the corpus. [`Laws::all`] turns every flag on. A reserved law never runs, even
-//! in [`Laws::all`]: it has no body.
+//! no [`Stats::deopt`]. [`Laws::default`] turns on every implemented law: the laws that were
+//! opt-in when they were added (`string_concat`, D5/PR-032; the three pipeline laws `map_map`,
+//! `fold_map` and `filter_map`, D3/PR-030; and the two array pipeline laws `array_map_map` and
+//! `array_fold_map`, D4/PR-031) have run on the corpus and the differential tests since, so the
+//! default pipeline runs them too. Only the reserved `array_pipeline` is off, and it has no
+//! body, so it never runs whatever its flag says. [`Laws::none`] turns every law off;
+//! [`Laws::all`] turns every flag on, including the reserved law's, which still never runs.
 //!
 //! # Budget
 //!
@@ -101,13 +102,12 @@ pub fn laws() -> &'static [Law] {
 ///
 /// A law whose flag is off is skipped: it rewrites nothing, is not verified and adds nothing to
 /// [`Stats`], not even a deopt. The reserved law ([`LawId::ArrayPipeline`]) has no body, so its
-/// flag has no effect until the internal builtin it builds exists. `string_concat` (D5/PR-032),
-/// the three pipeline laws of D3/PR-030 ([`Laws::map_map`], [`Laws::fold_map`],
-/// [`Laws::filter_map`]) and the two array pipeline laws of D4/PR-031 ([`Laws::array_map_map`],
-/// [`Laws::array_fold_map`]) have bodies but are off in [`Laws::default`], because they are new.
+/// flag has no effect until the internal builtin it builds exists.
 ///
-/// [`Laws::default`] turns on the five laws the pipeline ran before the registry;
-/// [`Laws::none`] turns every law off; [`Laws::all`] turns every flag on.
+/// [`Laws::default`] turns on every implemented law (the laws that were opt-in when they were
+/// added have run on the corpus and the differential tests since); only the reserved
+/// `array_pipeline` is off, and it has no body. [`Laws::none`] turns every law off;
+/// [`Laws::all`] turns every flag on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Laws {
     /// `Option.or(Array.get(a, i), d)` to `ArrayGetOr`.
@@ -118,21 +118,19 @@ pub struct Laws {
     pub bytes_option_or: bool,
     /// `match Bytes.get(b, i) { … }` to a `match` on a `BytesGetOr`.
     pub bytes_get_match: bool,
-    /// `List.map(List.map(xs, f), g)` to one traversal. Off in [`Laws::default`] (D3/PR-030).
+    /// `List.map(List.map(xs, f), g)` to one traversal (D3/PR-030).
     pub map_map: bool,
-    /// `List.fold(List.map(xs, f), init, g)` to one traversal. Off in [`Laws::default`]
-    /// (D3/PR-030).
+    /// `List.fold(List.map(xs, f), init, g)` to one traversal (D3/PR-030).
     pub fold_map: bool,
-    /// `List.map(List.filter(xs, p), f)` to one traversal. Off in [`Laws::default`] (D3/PR-030).
+    /// `List.map(List.filter(xs, p), f)` to one traversal (D3/PR-030).
     pub filter_map: bool,
     /// `List.fold(List.filter(xs, p), init, g)` to one traversal.
     pub fold_filter: bool,
     /// `List.filter(List.map(xs, f), p)` to one traversal.
     pub map_filter: bool,
-    /// `Array.map(Array.map(a, f), g)` to one traversal. Off in [`Laws::default`] (D4/PR-031).
+    /// `Array.map(Array.map(a, f), g)` to one traversal (D4/PR-031).
     pub array_map_map: bool,
-    /// `Array.fold(Array.map(a, f), init, g)` to one traversal. Off in [`Laws::default`]
-    /// (D4/PR-031).
+    /// `Array.fold(Array.map(a, f), init, g)` to one traversal (D4/PR-031).
     pub array_fold_map: bool,
     /// `Array.from_list(List.filter(Array.to_list(a), p))` to a loop over the positions of `a`.
     pub array_filter: bool,
@@ -146,7 +144,8 @@ pub struct Laws {
     pub range_map_array: bool,
     /// `List.map(List.range(lo, hi), f)` to a loop over a counter.
     pub range_map: bool,
-    /// An `Array` pipeline over a range. Reserved (D4/PR-031).
+    /// An `Array` pipeline over a range. Reserved (D4/PR-031): off in [`Laws::default`], and
+    /// it has no body, so it never runs whatever its flag says.
     pub array_pipeline: bool,
     /// A chain of string concatenations to one allocation (D5/PR-032).
     pub string_concat: bool,
