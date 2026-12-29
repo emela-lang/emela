@@ -898,6 +898,11 @@ fn a_deprecated_use_is_bound_by_a_named_item() {
             "  with s = State[Int] {\n    read(s)\n  }\n",
         ),
         (
+            "  log = use Logger\n  _ = \"\"\"\n    a\n      b\n    \"\"\"\n  keep(log)\n",
+            "Bind `log` with `with log = Logger`",
+            "  with log = Logger {\n    _ = \"\"\"\n    a\n      b\n    \"\"\"\n    keep(log)\n  }\n",
+        ),
+        (
             "  if True {\n    log = use Logger\n    keep(log)\n  } else {\n    0\n  }\n",
             "Bind `log` with `with log = Logger`",
             "  if True {\n    with log = Logger {\n      keep(log)\n    }\n  } else {\n    0\n  }\n",
@@ -905,7 +910,7 @@ fn a_deprecated_use_is_bound_by_a_named_item() {
     ] {
         let text = format!("{prelude}fn f() {{\n{body}}}\n");
         let written = title.split_once(" = ").unwrap().1.trim_end_matches('`');
-        let actions = fixes(&text, &format!("= use {written}\n"), &[]);
+        let actions = fixes(&text, &format!("use {written}\n"), &[]);
         assert_eq!(actions.len(), 1, "{text}");
         assert_eq!(actions[0].title, title);
         let edited = apply(&text, &actions[0]);
