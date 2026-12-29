@@ -870,3 +870,41 @@ fn fits_its_sets[E, R](f: fn() -> Int fails E uses { R }) -> () uses {
 "#
     ));
 }
+
+/// A capability that leaves the `with` that made it through a set inside the type arguments of a
+/// declared effect. It is reported as that (E4405), and not again as sets that do not fit.
+#[test]
+fn a_capability_leaves_through_a_declared_effect() {
+    insta::assert_snapshot!(render_effects(
+        r#"
+effect Cell[A] {
+  fn put(value: A) -> ()
+}
+
+effect Counter {
+  fn next() -> Int
+}
+
+handler One: Counter {
+  fn next() { 1 }
+}
+
+fn put[A](value: A) -> () uses { Cell[A] } {
+  cell <- Cell[A]
+  cell.put(value)
+}
+
+fn run(f: fn() -> () uses { Cell[fn() -> Int] }) -> () uses { Cell[fn() -> Int] } { f() }
+
+fn leaves() -> () uses { Cell[fn() -> Int] } {
+  with c = One { put(|| c.next()) }
+}
+
+fn leaves_in_an_argument() {
+  run(|| {
+    with c = One { put(|| c.next()) }
+  })
+}
+"#
+    ));
+}

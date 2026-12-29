@@ -1231,6 +1231,13 @@ impl BodyInfer<'_> {
             if !caps.is_empty() {
                 match origin {
                     Origin::Coerce { span, def, swapped } => {
+                        // One made inside what does not fit leaves what made it.
+                        let from = self.origin_span(&c.origin);
+                        if missing.is_empty() && caps.iter().all(|e| self.made_inside(e, from)) {
+                            let caps = Row::from_elems(caps);
+                            self.leaving.extend(caps.caps().map(|c| (c.clone(), *span)));
+                            continue;
+                        }
                         let params = def.map(|d| self.def_params(d)).unwrap_or_default();
                         let cons = &self.ty_table.cons;
                         let widened = caps.iter().any(|e| match e {
@@ -2232,6 +2239,18 @@ impl BodyInfer<'_> {
         self.diags.push(Diagnostic { span, kind });
     }
 
+    /// Whether `e` is a capability that a `with` inside the expression at `span` made.
+    fn made_inside(&self, e: &RowElem, span: Option<Span>) -> bool {
+        let RowElem::Cap(cap) = e else {
+            return false;
+        };
+        let CapId::Item { with, .. } = cap.id else {
+            return false;
+        };
+        let made = self.program.exprs[with].span;
+        span.is_some_and(|s| s.module == made.module && s.range.contains_range(made.range))
+    }
+
     /// The function that the closure `lambda` is passed to (`List.map`), for messages.
     fn receiving_callee(&self, lambda: ExprId) -> SmolStr {
         let program = self.program;
@@ -2303,6 +2322,9 @@ impl BodyInfer<'_> {
                     self.push_leak(c, span);
                 }
             }
+        }
+        for (cap, span) in std::mem::take(&mut self.leaving) {
+            self.push_leak(&cap, span);
         }
     }
 
