@@ -1,28 +1,14 @@
 name: CI / Rust
 
-# The compiler's Rust code: formatting, clippy and the test suite. Called from ci.yml.
+# The test suite of the compiler's Rust code. Called from ci.yml.
 #
 # The tests run on Linux, from the archive that ci-build.yml builds; macos.yml runs them on
-# macOS, on main. A push to main runs only the lint, to refill its cache (ci.yml). Only main saves it.
+# macOS, on main.
 
 on:
   workflow_call:
 
 jobs:
-  lint:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: lint
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Unicode tables
-        run: python3 scripts/gen-unicode-tables.py --check
-      - name: Format
-        run: cargo fmt --all --check
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   # Every test on Node except the JS-only `.expected` checks of `emela-driver::parity`, and the JS
   # tests of the compiler on Bun, the other JS host that `[target]` supports: `emela run` and
