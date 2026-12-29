@@ -261,10 +261,7 @@ impl Tx {
                 }
                 // Case 3: In `Root` mode, a non-recurring exit `let` may safely leave its writes
                 // as copying `$arraySet`.
-                if mode == ExitMode::Root && !has_recur(e) {
-                    return true;
-                }
-                false
+                mode == ExitMode::Root && !has_recur(e)
             }
             Expr::If { cond, then, else_ } => {
                 if !self.non_escaping(cond, v) {

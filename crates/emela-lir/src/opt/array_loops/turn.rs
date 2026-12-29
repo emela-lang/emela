@@ -727,7 +727,7 @@ fn step(f: &Function, defs: &Defs, v: VarId, slot: usize, recurs: &[Vec<Operand>
                 PrimOp::Add,
                 [Operand::Var(a), Operand::Const(Const::Int(n))]
                 | [Operand::Const(Const::Int(n)), Operand::Var(a)],
-            ) if *a == v && *n != 0 && n.abs() <= MAX_STEP => Some(*n),
+            ) if *a == v && (1..=MAX_STEP.unsigned_abs()).contains(&n.unsigned_abs()) => Some(*n),
             (PrimOp::Sub, [Operand::Var(a), Operand::Const(Const::Int(n))])
                 if *a == v && (1..=MAX_STEP).contains(n) =>
             {
@@ -768,10 +768,9 @@ pub(super) fn read(
         .collect();
     let (counter, step) = if let Some(c) = steps.iter().position(|s| s.is_some_and(|n| n > 0)) {
         (Some(c), steps[c]?)
-    } else if let Some(neg) = steps.iter().flatten().find(|&&n| n < 0).copied() {
-        (None, -neg)
     } else {
-        return None;
+        let neg = steps.iter().flatten().find(|&&n| n < 0).copied()?;
+        (None, -neg)
     };
     let roles: Vec<Role> = start
         .vars

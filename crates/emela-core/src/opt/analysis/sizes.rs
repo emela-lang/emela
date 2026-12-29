@@ -71,15 +71,31 @@ use super::{Analysis, AnalysisId, Fact};
 /// What the analysis proved about one function body.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct SizeFacts {
+    /// `(array, index)` where `0 <= index < Array.size(array)` everywhere `index` is in scope
+    /// (the counter of an `ArrayMapRange`).
     in_range: FxHashSet<(Local, Local)>,
+    /// `(array, counter)` where `0 <= counter < Array.size(array)` ONLY inside the step branch
+    /// of the counted `Expr::Loop` that binds `counter` (not in its exit branch, where
+    /// `counter >= hi`).
+    loop_step_in_range: FxHashSet<(Local, Local)>,
     exact: FxHashSet<Local>,
 }
 
 impl SizeFacts {
-    /// Whether `0 <= index < Array.size(array)` in every iteration of the `ArrayMapRange` that
-    /// counts `index`.
+    /// Whether `0 <= index < Array.size(array)` everywhere `index` is in scope (the counter of an
+    /// `ArrayMapRange`).
     pub fn in_range(&self, array: Local, index: Local) -> bool {
         self.in_range.contains(&(array, index))
+    }
+
+    /// Whether `0 <= counter < Array.size(array)` inside the step branch of the counted
+    /// `Expr::Loop` that binds `counter` (or everywhere `counter` is in scope).
+    ///
+    /// Callers must only consult this inside the step branch of `counter`'s loop, never in its
+    /// exit branch.
+    pub fn in_step_range(&self, array: Local, counter: Local) -> bool {
+        self.in_range.contains(&(array, counter))
+            || self.loop_step_in_range.contains(&(array, counter))
     }
 
     /// Whether `array` is bound to an `ArrayMapRange(0, n, f)` with `n >= 0`, so that it has
@@ -90,7 +106,7 @@ impl SizeFacts {
 
     /// Whether nothing was proved.
     pub fn is_empty(&self) -> bool {
-        self.in_range.is_empty() && self.exact.is_empty()
+        self.in_range.is_empty() && self.loop_step_in_range.is_empty() && self.exact.is_empty()
     }
 }
 
@@ -176,12 +192,12 @@ pub(in crate::opt) fn counted_loop<'a>(
     Some((counter, &inits[slot], hi, step_branch, exit_branch))
 }
 
-/// Mutable variant of [`counted_loop`] returning `(counter, step_branch_mut)` for rewriting.
-pub(in crate::opt) fn counted_loop_mut<'a>(
+/// Mutable variant of [`counted_loop`] returning `(counter, cond_mut, step_branch_mut, exit_branch_mut)`.
+pub(in crate::opt) fn counted_loop_parts_mut<'a>(
     vars: &'a [Local],
     inits: &'a [Expr],
     body: &'a mut Expr,
-) -> Option<(Local, &'a mut Expr)> {
+) -> Option<(Local, &'a mut Expr, &'a mut Expr, &'a mut Expr)> {
     let (counter, then_is_step) = {
         let Expr::If { cond, then, else_ } = &*body else {
             return None;
@@ -213,17 +229,24 @@ pub(in crate::opt) fn counted_loop_mut<'a>(
         }
         (counter, then_is_step)
     };
-    let Expr::If { then, else_, .. } = body else {
+    let Expr::If { cond, then, else_ } = body else {
         unreachable!()
     };
-    Some((
-        counter,
-        if then_is_step {
-            then.as_mut()
-        } else {
-            else_.as_mut()
-        },
-    ))
+    if then_is_step {
+        Some((counter, cond.as_mut(), then.as_mut(), else_.as_mut()))
+    } else {
+        Some((counter, cond.as_mut(), else_.as_mut(), then.as_mut()))
+    }
+}
+
+/// Mutable variant of [`counted_loop`] returning `(counter, step_branch_mut)` for rewriting.
+pub(in crate::opt) fn counted_loop_mut<'a>(
+    vars: &'a [Local],
+    inits: &'a [Expr],
+    body: &'a mut Expr,
+) -> Option<(Local, &'a mut Expr)> {
+    let (counter, _, step, _) = counted_loop_parts_mut(vars, inits, body)?;
+    Some((counter, step))
 }
 
 fn mentions_local(e: &Expr, target: Local) -> bool {
@@ -536,7 +559,8 @@ impl<'a> Walk<'a> {
                     for &x in vars {
                         self.bind(x, None);
                     }
-                    self.counted(counter, lo, hi, step_branch);
+                    self.counted(counter, lo, hi, step_branch, true);
+                    self.bind(counter, None);
                     self.within(|w| {
                         w.expr(exit_branch);
                     });
@@ -659,7 +683,7 @@ impl<'a> Walk<'a> {
                 let hi = self.expr(hi);
                 match f {
                     Expr::Lambda { params, body, .. } if params.len() == 1 => {
-                        self.counted(params[0], lo, hi, body);
+                        self.counted(params[0], lo, hi, body, false);
                     }
                     f => {
                         self.expr(f);
@@ -698,9 +722,20 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Walks the body of an `ArrayMapRange(lo, hi, |i| body)` and answers what was asked about `i`
-    /// in it.
-    fn counted(&mut self, i: Local, lo: Option<Term>, hi: Option<Term>, body: &'a Expr) {
+    /// Walks the body of an `ArrayMapRange(lo, hi, |i| body)` or the step branch of a counted
+    /// `Expr::Loop`, and answers what was asked about `i` in it.
+    ///
+    /// When `loop_step_only` is true, the fact only holds inside the loop's step branch (not its
+    /// exit branch, where `i >= hi`), so it is recorded in `loop_step_in_range` rather than the
+    /// globally-scoped `in_range`.
+    fn counted(
+        &mut self,
+        i: Local,
+        lo: Option<Term>,
+        hi: Option<Term>,
+        body: &'a Expr,
+        loop_step_only: bool,
+    ) {
         let counter = self.terms.fresh(false);
         self.values.insert(i, counter);
         let end = match (lo, hi) {
@@ -723,7 +758,13 @@ impl<'a> Walk<'a> {
             if asked.counter != counter {
                 self.asked.push(asked);
             } else if self.terms.equal(asked.size, end) {
-                self.facts.in_range.insert((asked.array, asked.index));
+                if loop_step_only {
+                    self.facts
+                        .loop_step_in_range
+                        .insert((asked.array, asked.index));
+                } else {
+                    self.facts.in_range.insert((asked.array, asked.index));
+                }
             }
         }
     }
@@ -1179,5 +1220,47 @@ mod tests {
         assert!(!terms.equal(a, n));
         assert!(!terms.is_natural(a));
         assert!(terms.is_natural(n));
+    }
+
+    /// A counted `Expr::Loop` records its in-range proof only for its step branch, not globally
+    /// (since `i >= hi` in the exit branch).
+    #[test]
+    fn counted_loop_fact_is_scoped_to_step_branch() {
+        let mut a = Arrays::new();
+        let (xs, i, acc) = (a.array("xs"), a.int("i"), a.m.local("acc", TypeId::FLOAT));
+        let step_i = bin(BinOp::Add, OpTy::Int, var(i), int(1));
+        let cond = bin(BinOp::Lt, OpTy::Int, var(i), a.size(var(xs)));
+        let get_step = builtin_ty(
+            Builtin::ArrayGetOr,
+            vec![TypeId::FLOAT],
+            vec![var(xs), var(i), float(0.0)],
+        );
+        let get_exit = builtin_ty(
+            Builtin::ArrayGetOr,
+            vec![TypeId::FLOAT],
+            vec![var(xs), var(i), float(99.0)],
+        );
+        let loop_expr = Expr::Loop {
+            vars: vec![i, acc],
+            inits: vec![int(0), float(0.0)],
+            body: Box::new(if_(
+                cond,
+                Expr::Recur(vec![
+                    step_i,
+                    bin(BinOp::Add, OpTy::Float, var(acc), get_step),
+                ]),
+                get_exit,
+            )),
+        };
+        let f = a.define("f", vec![xs], TypeId::FLOAT, loop_expr);
+        let facts = of_body(&a.m, &a.m.functions[f].body);
+        assert!(
+            !facts.in_range(xs, i),
+            "counted loop counter must not be globally in-range"
+        );
+        assert!(
+            facts.in_step_range(xs, i),
+            "counted loop counter should be in-range within the step branch"
+        );
     }
 }

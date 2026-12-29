@@ -497,3 +497,123 @@ fn sum(a: Array[Float], lo: Int, hi: Int) -> Float {
     });
     assert_eq!(floors, 1, "{}", dump(&m));
 }
+
+/// CodeRabbit #1: stepping by `i32::MIN` must neither panic on `.abs()` in debug builds nor wrap
+/// negative and misclassify a counter in release builds.
+#[test]
+fn a_step_of_i32_min_is_left_alone() {
+    left_alone(
+        "
+fn sum_min_step(a: Array[Float], n: Int) -> Float {
+  loop go(i: 0, s: 0.0) {
+    if i < n { go(i + (-2147483647 - 1), s + at(a, i)) } else { s }
+  }
+}
+",
+    );
+
+    // Direct LIR construction guarantees `Const::Int(i32::MIN)` reaches `array_loops::turn::step`
+    // regardless of Core constant folding.
+    let mut core = emela_core::Module::new();
+    let arr_ty = core.intern(emela_core::Type::Array(emela_core::TypeId::INT));
+    let mut b = emela_lir::FnBuilder::new(&core, "step_i32_min");
+    b.set_ret(emela_core::TypeId::INT);
+    let a = b.param("a", arr_ty);
+    let n = b.param("n", emela_core::TypeId::INT);
+    let out = b.var("out", emela_core::TypeId::INT);
+    let i = b.var("i", emela_core::TypeId::INT);
+    let s = b.var("s", emela_core::TypeId::INT);
+    b.loop_(
+        Some(out),
+        vec![(i, Const::Int(0).into()), (s, Const::Int(0).into())],
+        |b| {
+            let cond = b.assign(
+                "cond",
+                emela_core::TypeId::BOOL,
+                Value::Prim {
+                    op: PrimOp::Lt,
+                    ty: PrimTy::I32,
+                    args: vec![i.into(), n.into()],
+                },
+            );
+            let res = b.var("res", emela_core::TypeId::INT);
+            b.if_(
+                Some(res),
+                cond,
+                |b| {
+                    let elem = b.assign(
+                        "elem",
+                        emela_core::TypeId::INT,
+                        Value::Builtin {
+                            op: Builtin::ArrayGetOr,
+                            args: vec![a.into(), i.into(), Const::Int(0).into()],
+                        },
+                    );
+                    let next_i = b.assign(
+                        "next_i",
+                        emela_core::TypeId::INT,
+                        Value::Prim {
+                            op: PrimOp::Add,
+                            ty: PrimTy::I32,
+                            args: vec![i.into(), Const::Int(i32::MIN).into()],
+                        },
+                    );
+                    let next_s = b.assign(
+                        "next_s",
+                        emela_core::TypeId::INT,
+                        Value::Prim {
+                            op: PrimOp::Add,
+                            ty: PrimTy::I32,
+                            args: vec![s.into(), elem.into()],
+                        },
+                    );
+                    b.term(emela_lir::Term::Recur(vec![next_i.into(), next_s.into()]));
+                },
+                |b| b.term(emela_lir::Term::Yield(Some(s.into()))),
+            );
+            b.term(emela_lir::Term::Yield(Some(res.into())));
+        },
+    );
+    b.term(emela_lir::Term::Return(Some(out.into())));
+    let func = b.finish();
+    let mut m = Module::new(core);
+    m.add(func);
+    let stats = opt::run_flow_with(&mut m, only_array_loops(true));
+    assert_eq!(stats.array_loops, 0, "{}", dump(&m));
+    check(&m);
+}
+
+/// CodeRabbit #2: 32-bit `Int` bound expressions such as `i < n + 1 && i < Array.size(a)` must
+/// evaluate `n + 1` in wrapping 32-bit `Int` arithmetic BEFORE sign-extending to `Int64`, so
+/// `n = 2147483647` wraps to `-2147483648` and runs 0 iterations.
+#[test]
+fn wrapping_int_bound_preserves_32bit_arithmetic() {
+    let (m, stats) = looped(
+        "
+fn at_int(a: Array[Int], i: Int) -> Int {
+  Array.get(a, i) match {
+    Some(x) -> x
+    None -> panic(\"no element\")
+  }
+}
+
+fn sum_wrap(a: Array[Int], n: Int) -> Int {
+  loop go(i: 0, s: 0) {
+    if i < n + 1 && i < Array.size(a) {
+      go(i + 1, s + at_int(a, i))
+    } else {
+      s
+    }
+  }
+}
+",
+    );
+    assert_eq!(stats.array_loops, 1, "{}", dump(&m));
+    let dumped = dump(&m);
+    // `n + 1` must NOT be widened first and added as `1i64`: it must wrap in 32-bit `i32` before
+    // `Int64.from_int`.
+    assert!(
+        !dumped.contains("+[i64] ") || !dumped.contains(", 1i64)"),
+        "bound `n + 1` must wrap in 32-bit before widening:\n{dumped}"
+    );
+}

@@ -1,0 +1,176 @@
+# End-to-end runtime regression tests for LIR optimization soundness fixes.
+import Std.Array.{Array}
+import Std.Cause
+import Std.Exit.{Exit, Success, Failure}
+import Std.State.{State}
+
+fn at_int(a: Array[Int], i: Int) -> Int {
+  Array.get(a, i) match {
+    Some(x) -> x
+    None -> panic("no element #{i}")
+  }
+}
+
+# Wrapping 32-bit bound `n + 1`: for n = 2147483647, `n + 1` wraps to -2147483648,
+# so `i < n + 1 && i < Array.size(a)` must execute 0 iterations and return 0.
+fn sum_wrap(a: Array[Int], n: Int) -> Int {
+  loop go(i: 0, s: 0) {
+    if i < n + 1 && i < Array.size(a) {
+      go(i + 1, s + at_int(a, i))
+    } else {
+      s
+    }
+  }
+}
+
+# Loop stepping by i32::MIN (-2147483648).
+fn step_min(a: Array[Int], n: Int) -> Int {
+  loop go(i: 0, s: 0) {
+    if i >= 0 && i < n {
+      go(i + (-2147483647 - 1), s + at_int(a, i))
+    } else {
+      s
+    }
+  }
+}
+
+# Opposite-direction loop with large negative inputs where `lo + hi` wraps positive in 32 bits.
+fn neg_flip(a: Array[Int], lo: Int, hi: Int) -> Int {
+  loop go(l: lo, h: hi, s: 0) {
+    if l < h {
+      go(l + 1, h - 1, s + at_int(a, l + 1500000000))
+    } else {
+      s
+    }
+  }
+}
+
+# Cell SRA soundness: defect after State.set must remain visible to cleanup / outer handler.
+effect Guard {
+  fn noop() -> ()
+}
+
+handler StateObserver(): Guard {
+  init { Self() }
+  release {
+    st = use State[Int]
+    dbg("cleanup: #{st.get()}")
+  }
+
+  fn noop() { () }
+}
+
+fn cell_div_defect(n: Int, d: Int) -> Int uses { State[Int] } {
+  st = use State[Int]
+  loop go(i: 0) {
+    if i < n {
+      cur = st.get()
+      st.set(cur + 1)
+      q = (cur + 1) / d
+      go(i + q)
+    } else {
+      st.get()
+    }
+  }
+}
+
+fn cell_shift_defect(n: Int, by: Int) -> Int uses { State[Int] } {
+  st = use State[Int]
+  loop go(i: 0) {
+    if i < n {
+      cur = st.get()
+      st.set(cur + 1)
+      q = Int.shift_left(cur + 1, by)
+      go(i + q)
+    } else {
+      st.get()
+    }
+  }
+}
+
+# Cell SRA soundness: non-tail `if` arm mutating State via a helper call and rejoining.
+fn bump_to_99() -> () uses { State[Int] } {
+  st = use State[Int]
+  st.set(99)
+}
+
+fn cell_rejoin_call(n: Int, flag: Bool) -> Int uses { State[Int] } {
+  st = use State[Int]
+  loop go(i: 0) {
+    if flag && i == 1 {
+      bump_to_99()
+    } else {
+      ()
+    }
+    cur = st.get()
+    if i < n {
+      st.set(cur + 1)
+      go(i + 1)
+    } else {
+      cur
+    }
+  }
+}
+
+# Enum SRA loop-merge: inner loop returning an enum via match-block break into outer loop.
+enum Step {
+  Next(Int)
+  Done
+}
+
+fn run_step(n: Int) -> Int {
+  loop outer(cur: n) {
+    res = loop inner(k: cur) {
+      k match {
+        0 -> Done
+        1 -> inner(0)
+        _ -> Next(k - 1)
+      }
+    }
+    res match {
+      Done -> 7
+      Next(next_n) -> outer(next_n)
+    }
+  }
+}
+
+fn number(s: String) -> Int {
+  Int.parse(s) escape { _ -> 0 }
+}
+
+fn tried(f: fn() -> Int) -> String {
+  Exit.attempt(f) match {
+    Success(v) -> "ok:#{v}"
+    Failure(c) -> Cause.to_string(c)
+  }
+}
+
+fn main() {
+  a = Array.from_list([number("10"), number("20")])
+  dbg(sum_wrap(a, number("2147483647")))
+  dbg(sum_wrap(a, number("1")))
+  dbg(step_min(a, number("2")))
+  dbg(neg_flip(a, number("-1500000000"), number("-1500000010")))
+
+  (div_res, div_state) = State.run(0, || {
+    tried(|| {
+      with StateObserver() {
+        cell_div_defect(number("3"), number("0"))
+      }
+    })
+  })
+  dbg("#{div_res} state=#{div_state}")
+
+  (shift_res, shift_state) = State.run(0, || {
+    tried(|| {
+      with StateObserver() {
+        cell_shift_defect(number("3"), number("-1"))
+      }
+    })
+  })
+  dbg("#{shift_res} state=#{shift_state}")
+
+  (rejoin_res, rejoin_state) = State.run(0, || cell_rejoin_call(number("3"), True))
+  dbg("rejoin=#{rejoin_res} state=#{rejoin_state}")
+  dbg(run_step(number("5")))
+}

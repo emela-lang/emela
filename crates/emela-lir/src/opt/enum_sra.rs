@@ -406,6 +406,9 @@ struct MakeExit {
     make_stmt: StmtId,
     ctor: CtorRef,
     args: Vec<Operand>,
+    /// If this exit originally ended in `Term::Break { label, value }`, the target block label;
+    /// `None` if it ended in `Term::Yield(value)`.
+    break_label: Option<LabelId>,
 }
 
 struct ProducerInfo {
@@ -683,7 +686,7 @@ fn collect_label_breaks(
         let Some(Operand::Var(yv)) = value else {
             return None;
         };
-        return resolve_yielded_var(f, seq_id, *yv, enum_id, use_counts, true, info);
+        return resolve_yielded_var(f, seq_id, *yv, enum_id, use_counts, true, Some(lbl), info);
     }
     Some(())
 }
@@ -799,6 +802,7 @@ fn collect_seq_exits(
                 enum_id,
                 use_counts,
                 allow_nested_label_breaks,
+                Some(*label),
                 info,
             )
         }
@@ -809,12 +813,14 @@ fn collect_seq_exits(
             enum_id,
             use_counts,
             allow_nested_label_breaks,
+            None,
             info,
         ),
         Term::Yield(_) => None,
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn resolve_yielded_var(
     f: &Function,
     seq_id: SeqId,
@@ -822,6 +828,7 @@ fn resolve_yielded_var(
     enum_id: EnumId,
     use_counts: &FxHashMap<VarId, usize>,
     allow_nested_label_breaks: bool,
+    exit_break_label: Option<LabelId>,
     info: &mut ProducerInfo,
 ) -> Option<()> {
     if use_counts.get(&yv).copied().unwrap_or(0) != 1 {
@@ -840,6 +847,7 @@ fn resolve_yielded_var(
                 make_stmt: last_id,
                 ctor: *ctor,
                 args: args.clone(),
+                break_label: exit_break_label,
             });
             Some(())
         }
@@ -1349,7 +1357,10 @@ fn try_merge_loop_tail(
             }
             None => {
                 clear_stmt_dst(&mut f.stmts[fwd_stmt]);
-                f.seqs[fwd_seq].term = Term::Yield(None);
+                match &mut f.seqs[fwd_seq].term {
+                    Term::Break { value, .. } => *value = None,
+                    term => *term = Term::Yield(None),
+                }
             }
         }
     }
@@ -1378,7 +1389,16 @@ fn try_merge_loop_tail(
         }
         rewrite_outer_recurs(f, cloned, &extra_zeros);
         if let Some(blk_lbl) = ts.block_label {
-            convert_block_breaks_to_yield(f, cloned, blk_lbl, outer_dst);
+            if matches!(f.seqs[cloned].term, Term::Yield(None)) {
+                f.seqs[cloned].term = Term::Unreachable;
+            }
+            if let Some(exit_lbl) = exit.break_label {
+                rename_break_label_in_seq(f, cloned, blk_lbl, exit_lbl);
+            } else {
+                convert_block_breaks_to_yield(f, cloned, blk_lbl, outer_dst);
+            }
+        } else if let Some(exit_lbl) = exit.break_label {
+            rewrite_top_yield_to_break(f, cloned, exit_lbl);
         }
 
         let cloned_data = f.seqs[cloned].clone();
@@ -2787,6 +2807,158 @@ fn main() {
             1,
             "per-line (String, Int, Bool) tuple must be SRA-eliminated:\n{summarize}"
         );
+    }
+
+    /// CodeRabbit #10: when an inner producer loop inside `Block(dst=r)` exits via
+    /// `Break(label, enum_val)` from inside a nested `If(dst=None)`, loop-tail merge must rewrite
+    /// a consumer `Yield(7)` (or wrapped `Block` break) to `Break(label, 7)` instead of emitting
+    /// `Yield(Some(7))` inside the `dst=None` `If` branch.
+    #[test]
+    fn merges_loop_with_block_break_from_void_if() {
+        for wrapped_consumer in [false, true] {
+            let (core, step_ty, next, done) = core_with_step_enum();
+            let mut b = FnBuilder::new(&core, "block_break_merge");
+            let init_n = b.param("init_n", TypeId::INT);
+            let res = b.var("res", TypeId::INT);
+            let v_n = b.var("n", TypeId::INT);
+            b.loop_(Some(res), vec![(v_n, init_n.into())], |b| {
+                let step = b.var("step", step_ty);
+                let iv = b.var("k", TypeId::INT);
+                b.loop_(Some(step), vec![(iv, v_n.into())], |b| {
+                    let blk_r = b.var("blk_r", step_ty);
+                    b.block(Some(blk_r), "prod", |b, prod_lbl| {
+                        let is_done = b.assign(
+                            "is_done",
+                            TypeId::BOOL,
+                            Value::Prim {
+                                op: PrimOp::Le,
+                                ty: PrimTy::I32,
+                                args: vec![iv.into(), Const::Int(0).into()],
+                            },
+                        );
+                        // `dst: None` branch inside `Block(dst=Some(blk_r))` breaking with `Make`!
+                        b.if_(
+                            None,
+                            is_done,
+                            |b| {
+                                let mk = b.assign(
+                                    "mk_done",
+                                    step_ty,
+                                    Value::Make {
+                                        ctor: done,
+                                        args: vec![],
+                                    },
+                                );
+                                b.term(Term::Break {
+                                    label: prod_lbl,
+                                    value: Some(mk.into()),
+                                });
+                            },
+                            |b| {
+                                let dec = b.assign(
+                                    "dec",
+                                    TypeId::INT,
+                                    Value::Prim {
+                                        op: PrimOp::Sub,
+                                        ty: PrimTy::I32,
+                                        args: vec![iv.into(), Const::Int(1).into()],
+                                    },
+                                );
+                                let mk = b.assign(
+                                    "mk_next",
+                                    step_ty,
+                                    Value::Make {
+                                        ctor: next,
+                                        args: vec![dec.into(), Const::Int(1).into()],
+                                    },
+                                );
+                                b.term(Term::Break {
+                                    label: prod_lbl,
+                                    value: Some(mk.into()),
+                                });
+                            },
+                        );
+                        b.term(Term::Unreachable);
+                    });
+                    b.term(Term::Yield(Some(blk_r.into())));
+                });
+                let sw_out = b.var("sw_out", TypeId::INT);
+                if wrapped_consumer {
+                    b.block(Some(sw_out), "match", |b, match_lbl| {
+                        let arm0 = b.seq(|b| {
+                            let next_n = b.assign(
+                                "next_n",
+                                TypeId::INT,
+                                Value::Field {
+                                    base: step,
+                                    ctor: next,
+                                    index: 0,
+                                },
+                            );
+                            b.term(Term::Recur(vec![next_n.into()]));
+                        });
+                        let arm1 = b.seq(|b| {
+                            b.term(Term::Break {
+                                label: match_lbl,
+                                value: Some(Const::Int(7).into()),
+                            });
+                        });
+                        b.switch(
+                            None,
+                            SwitchOn::Tag(step),
+                            vec![(CaseKey::Variant(0), arm0), (CaseKey::Variant(1), arm1)],
+                            None,
+                        );
+                        b.term(Term::Unreachable);
+                    });
+                } else {
+                    let arm0 = b.seq(|b| {
+                        let next_n = b.assign(
+                            "next_n",
+                            TypeId::INT,
+                            Value::Field {
+                                base: step,
+                                ctor: next,
+                                index: 0,
+                            },
+                        );
+                        b.term(Term::Recur(vec![next_n.into()]));
+                    });
+                    let arm1 = b.seq(|b| {
+                        b.term(Term::Yield(Some(Const::Int(7).into())));
+                    });
+                    b.switch(
+                        Some(sw_out),
+                        SwitchOn::Tag(step),
+                        vec![(CaseKey::Variant(0), arm0), (CaseKey::Variant(1), arm1)],
+                        None,
+                    );
+                }
+                b.term(Term::Yield(Some(sw_out.into())));
+            });
+            b.term(Term::Return(Some(res.into())));
+
+            let mut func = b.finish();
+            func.ret = TypeId::INT;
+            let mut m = Module::new(core);
+            m.add(func);
+            let stats = to_heap_with(&mut m, true);
+            assert!(
+                stats.enum_sra >= 1,
+                "expected loop merge (wrapped={wrapped_consumer}): {stats:?}"
+            );
+            crate::verify(&m).expect("Heap IR after loop merge must verify");
+            let dumped = crate::dump(&m);
+            assert!(!dumped.contains("make "), "Make must vanish:\n{dumped}");
+            assert!(
+                !dumped.contains("switch tag"),
+                "Switch must vanish:\n{dumped}"
+            );
+            assert!(
+                dumped.contains("break 'prod%0(7)"),
+                "consumer yield(7) must become break 'prod%0(7):\n{dumped}"
+            );
+        }
     }
 
     #[allow(dead_code)]

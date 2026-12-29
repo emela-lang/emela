@@ -8,9 +8,10 @@
 use emela_core::{Builtin, TypeId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::heap::compact;
+use crate::heap::{builtin_call_may_defect, compact};
 use crate::ir::{
-    FnId, Function, Module, Operand, SeqId, Stage, Stmt, SwitchOn, Term, Value, VarData, VarId,
+    Callee, Const, FnId, Function, LabelId, Module, OnFail, Operand, PrimOp, PrimTy, RuntimeOp,
+    SeqId, Stage, Stmt, StmtId, SwitchOn, Term, Value, VarData, VarId,
 };
 use crate::repr::Repr;
 
@@ -100,7 +101,7 @@ fn walk_seq(f: &mut Function, seq_id: SeqId, count: &mut u32) {
                     compute_reaches_recur(f, body, &mut reaches);
                     let mut subst = FxHashMap::default();
                     let mut cur = Operand::Var(cur_var);
-                    rewrite_recur_seq(f, body, cand.cell, &reaches, &mut subst, &mut cur);
+                    rewrite_recur_seq(f, body, cand.cell, &reaches, &mut subst, &mut cur, true);
 
                     let mut new_vars = vars;
                     new_vars.push(cur_var);
@@ -258,6 +259,15 @@ fn collect_local_defs(f: &Function, seq_id: SeqId, out: &mut FxHashSet<VarId>) {
     }
 }
 
+#[derive(Default)]
+struct CheckState {
+    target_cell: Option<VarId>,
+    elem_ty: Option<(TypeId, Repr)>,
+    saw_set: bool,
+    deleted_gets: FxHashSet<VarId>,
+    non_cell_vars: FxHashSet<VarId>,
+}
+
 fn find_candidate(f: &Function, loop_vars: &[VarId], body: SeqId) -> Option<Candidate> {
     let mut reaches = FxHashMap::default();
     if !compute_reaches_recur(f, body, &mut reaches) {
@@ -266,24 +276,21 @@ fn find_candidate(f: &Function, loop_vars: &[VarId], body: SeqId) -> Option<Cand
     let mut local_defs: FxHashSet<VarId> = loop_vars.iter().copied().collect();
     collect_local_defs(f, body, &mut local_defs);
 
-    let mut target_cell: Option<VarId> = None;
-    let mut elem_ty: Option<(TypeId, Repr)> = None;
-    let mut saw_set = false;
-
-    if !check_recur_seq(
-        f,
-        body,
-        &reaches,
-        &local_defs,
-        &mut target_cell,
-        &mut elem_ty,
-        &mut saw_set,
-    ) {
+    let mut state = CheckState::default();
+    if !check_recur_seq(f, body, &reaches, &local_defs, &mut state, true) {
         return None;
     }
-    let cell = target_cell?;
-    let (ty, repr) = elem_ty?;
-    if !saw_set || !matches!(repr, Repr::I32 | Repr::I64 | Repr::F64) {
+    let cell = state.target_cell?;
+    let (ty, repr) = state.elem_ty?;
+    if !state.saw_set || !matches!(repr, Repr::I32 | Repr::I64 | Repr::F64) {
+        return None;
+    }
+    if state.non_cell_vars.contains(&cell) {
+        return None;
+    }
+    // Reject if any closure anywhere in the loop body (including exit arms and nested closures)
+    // captures a `CellGet` variable that promotion would delete.
+    if seq_closure_captures_any(f, body, &state.deleted_gets) {
         return None;
     }
     Some(Candidate {
@@ -293,35 +300,83 @@ fn find_candidate(f: &Function, loop_vars: &[VarId], body: SeqId) -> Option<Cand
     })
 }
 
-fn seq_has_cell_set(f: &Function, seq_id: SeqId, cell: Option<VarId>) -> bool {
+fn prim_may_defect(op: PrimOp, ty: PrimTy, args: &[Operand]) -> bool {
+    if !matches!(op, PrimOp::Div | PrimOp::Rem) {
+        return false;
+    }
+    match ty {
+        PrimTy::I32 | PrimTy::Pos => {
+            !matches!(args.get(1), Some(Operand::Const(Const::Int(n))) if *n != 0 && *n != -1)
+        }
+        PrimTy::I64 => {
+            !matches!(args.get(1), Some(Operand::Const(Const::Int64(n))) if *n != 0 && *n != -1)
+        }
+        PrimTy::U8 | PrimTy::U32 => {
+            !matches!(args.get(1), Some(Operand::Const(Const::Int(n))) if *n != 0)
+        }
+        PrimTy::U64 => !matches!(args.get(1), Some(Operand::Const(Const::Int64(n))) if *n != 0),
+        PrimTy::F64 | PrimTy::String => false,
+    }
+}
+
+/// Whether `value` (other than `CellGet`/`CellSet` on the promoted cell) is pure, non-defecting,
+/// and cannot observe or mutate any `Cell`.
+fn value_allowed_on_promoted_path(value: &Value) -> bool {
+    match value {
+        Value::Call { .. }
+        | Value::Fiber { .. }
+        | Value::Closure(_)
+        | Value::MakeClosure { .. } => false,
+        Value::Builtin { op, args } => {
+            *op != Builtin::CellNew && op.info().pure && !builtin_call_may_defect(*op, args)
+        }
+        Value::Prim { op, ty, args } => !prim_may_defect(*op, *ty, args),
+        Value::Runtime { op, .. } => matches!(op, RuntimeOp::ShowString | RuntimeOp::Concat),
+        _ => true,
+    }
+}
+
+fn seq_breaks_to(f: &Function, seq_id: SeqId, target: LabelId) -> bool {
     let seq = &f.seqs[seq_id];
+    if matches!(seq.term, Term::Break { label, .. } if label == target) {
+        return true;
+    }
     for &sid in &seq.stmts {
         match &f.stmts[sid] {
             Stmt::Let {
-                value:
-                    Value::Builtin {
-                        op: Builtin::CellSet,
-                        args,
-                    },
-                ..
-            } if cell.is_none()
-                || matches!(args.first(), Some(Operand::Var(c)) if Some(*c) == cell) =>
-            {
-                return true;
+                value, on_defect, ..
+            } => {
+                if on_defect.is_some_and(|d| seq_breaks_to(f, d, target)) {
+                    return true;
+                }
+                if let Value::Call { on_fail, .. } | Value::Fiber { on_fail, .. } = value {
+                    match on_fail {
+                        Some(OnFail::Break(l)) if *l == target => return true,
+                        Some(OnFail::Handle { body, .. }) if seq_breaks_to(f, *body, target) => {
+                            return true;
+                        }
+                        _ => {}
+                    }
+                }
             }
             Stmt::If { then, else_, .. }
-                if seq_has_cell_set(f, *then, cell) || seq_has_cell_set(f, *else_, cell) =>
+                if seq_breaks_to(f, *then, target) || seq_breaks_to(f, *else_, target) =>
             {
                 return true;
             }
             Stmt::Switch { cases, default, .. }
-                if cases.iter().any(|c| seq_has_cell_set(f, c.body, cell))
-                    || default.is_some_and(|d| seq_has_cell_set(f, d, cell)) =>
+                if cases.iter().any(|c| seq_breaks_to(f, c.body, target))
+                    || default.is_some_and(|d| seq_breaks_to(f, d, target)) =>
             {
                 return true;
             }
             Stmt::Block { body, .. } | Stmt::Loop { body, .. }
-                if seq_has_cell_set(f, *body, cell) =>
+                if seq_breaks_to(f, *body, target) =>
+            {
+                return true;
+            }
+            Stmt::Protect { body, cleanup, .. }
+                if seq_breaks_to(f, *body, target) || seq_breaks_to(f, *cleanup, target) =>
             {
                 return true;
             }
@@ -331,19 +386,263 @@ fn seq_has_cell_set(f: &Function, seq_id: SeqId, cell: Option<VarId>) -> bool {
     false
 }
 
+/// Whether control entering `seq_id` can reach `seq_id`'s own `Term::Yield`.
+fn seq_may_yield(f: &Function, seq_id: SeqId) -> bool {
+    let seq = &f.seqs[seq_id];
+    if !matches!(seq.term, Term::Yield(_)) {
+        return false;
+    }
+    for &sid in &seq.stmts {
+        match &f.stmts[sid] {
+            Stmt::If { then, else_, .. } => {
+                if !seq_may_yield(f, *then) && !seq_may_yield(f, *else_) {
+                    return false;
+                }
+            }
+            Stmt::Switch { cases, default, .. } => {
+                let any_yields = cases.iter().any(|c| seq_may_yield(f, c.body))
+                    || default.is_some_and(|d| seq_may_yield(f, d));
+                if !any_yields {
+                    return false;
+                }
+            }
+            Stmt::Block { label, body, .. } => {
+                if !seq_may_yield(f, *body) && !seq_breaks_to(f, *body, *label) {
+                    return false;
+                }
+            }
+            Stmt::Loop { body, .. } | Stmt::Protect { body, .. } => {
+                if !seq_may_yield(f, *body) {
+                    return false;
+                }
+            }
+            Stmt::Let { .. } | Stmt::Dup(_) | Stmt::Drop(_) => {}
+        }
+    }
+    true
+}
+
+fn seq_closure_captures_any(f: &Function, seq_id: SeqId, vars: &FxHashSet<VarId>) -> bool {
+    if vars.is_empty() {
+        return false;
+    }
+    for &sid in &f.seqs[seq_id].stmts {
+        match &f.stmts[sid] {
+            Stmt::Let {
+                value, on_defect, ..
+            } => {
+                match value {
+                    Value::Closure(c)
+                        if c.captures.iter().any(|v| vars.contains(v))
+                            || seq_closure_captures_any(f, c.body, vars) =>
+                    {
+                        return true;
+                    }
+                    Value::MakeClosure { captures, .. }
+                        if captures.iter().any(|v| vars.contains(v)) =>
+                    {
+                        return true;
+                    }
+                    Value::Call {
+                        on_fail: Some(OnFail::Handle { body, .. }),
+                        ..
+                    }
+                    | Value::Fiber {
+                        on_fail: Some(OnFail::Handle { body, .. }),
+                        ..
+                    } if seq_closure_captures_any(f, *body, vars) => {
+                        return true;
+                    }
+                    _ => {}
+                }
+                if on_defect.is_some_and(|d| seq_closure_captures_any(f, d, vars)) {
+                    return true;
+                }
+            }
+            Stmt::If { then, else_, .. }
+                if seq_closure_captures_any(f, *then, vars)
+                    || seq_closure_captures_any(f, *else_, vars) =>
+            {
+                return true;
+            }
+            Stmt::Switch { cases, default, .. }
+                if cases
+                    .iter()
+                    .any(|c| seq_closure_captures_any(f, c.body, vars))
+                    || default.is_some_and(|d| seq_closure_captures_any(f, d, vars)) =>
+            {
+                return true;
+            }
+            Stmt::Block { body, .. } | Stmt::Loop { body, .. }
+                if seq_closure_captures_any(f, *body, vars) =>
+            {
+                return true;
+            }
+            Stmt::Protect { body, cleanup, .. }
+                if seq_closure_captures_any(f, *body, vars)
+                    || seq_closure_captures_any(f, *cleanup, vars) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn record_term_vars(term: &Term, out: &mut FxHashSet<VarId>) {
+    let mut rec = |o: &Operand| {
+        if let Operand::Var(v) = o {
+            out.insert(*v);
+        }
+    };
+    match term {
+        Term::Yield(v) | Term::Return(v) | Term::Break { value: v, .. } => {
+            if let Some(o) = v {
+                rec(o);
+            }
+        }
+        Term::Fail(o) | Term::Defect(o, _) => rec(o),
+        Term::Recur(args) => args.iter().for_each(rec),
+        Term::Unwind | Term::Unreachable => {}
+    }
+}
+
+fn is_tail_if_stmt(
+    term: &Term,
+    dst: Option<VarId>,
+    is_last: bool,
+    can_yield_to_loop: bool,
+) -> bool {
+    is_last
+        && match (term, dst) {
+            (Term::Unreachable, None) => true,
+            (Term::Yield(Some(Operand::Var(v))), Some(d)) if can_yield_to_loop => *v == d,
+            (Term::Yield(None), None) if can_yield_to_loop => true,
+            _ => false,
+        }
+}
+
+fn check_cell_get(
+    f: &Function,
+    dst: Option<VarId>,
+    args: &[Operand],
+    local_defs: &FxHashSet<VarId>,
+    state: &mut CheckState,
+) -> bool {
+    let [Operand::Var(c)] = args else {
+        return false;
+    };
+    if local_defs.contains(c) {
+        return false;
+    }
+    if let Some(prev) = state.target_cell {
+        if prev != *c {
+            return false;
+        }
+    } else {
+        state.target_cell = Some(*c);
+    }
+    let Some(d) = dst else { return false };
+    let info = (f.vars[d].ty, f.vars[d].repr);
+    if let Some(prev) = state.elem_ty {
+        if prev != info {
+            return false;
+        }
+    } else {
+        state.elem_ty = Some(info);
+    }
+    state.deleted_gets.insert(d);
+    true
+}
+
+/// Validates a non-tail `If` arm that rejoins the enclosing recur path (`Term::Yield`): it must
+/// be pure, non-defecting, never mutate the cell (directly or through calls/effects), and always
+/// exit via `Term::Yield`.
+fn check_rejoin_seq(
+    f: &Function,
+    seq_id: SeqId,
+    local_defs: &FxHashSet<VarId>,
+    state: &mut CheckState,
+) -> bool {
+    let seq = &f.seqs[seq_id];
+    for &sid in &seq.stmts {
+        match &f.stmts[sid] {
+            Stmt::Let {
+                dst,
+                value,
+                on_defect: None,
+                on_suspend: None,
+            } => match value {
+                Value::Builtin {
+                    op: Builtin::CellGet,
+                    args,
+                } => {
+                    if !check_cell_get(f, *dst, args, local_defs, state) {
+                        return false;
+                    }
+                }
+                Value::Builtin {
+                    op: Builtin::CellSet,
+                    ..
+                } => return false,
+                _ => {
+                    if !value_allowed_on_promoted_path(value) {
+                        return false;
+                    }
+                    value.for_each_var(|v| {
+                        state.non_cell_vars.insert(v);
+                    });
+                }
+            },
+            Stmt::If {
+                cond, then, else_, ..
+            } => {
+                if let Operand::Var(v) = cond {
+                    state.non_cell_vars.insert(*v);
+                }
+                if !check_rejoin_seq(f, *then, local_defs, state)
+                    || !check_rejoin_seq(f, *else_, local_defs, state)
+                {
+                    return false;
+                }
+            }
+            Stmt::Switch {
+                on, cases, default, ..
+            } => {
+                let (SwitchOn::Tag(v) | SwitchOn::Lit(v)) = on;
+                state.non_cell_vars.insert(*v);
+                for c in cases {
+                    if !check_rejoin_seq(f, c.body, local_defs, state) {
+                        return false;
+                    }
+                }
+                if let Some(d) = default
+                    && !check_rejoin_seq(f, *d, local_defs, state)
+                {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    record_term_vars(&seq.term, &mut state.non_cell_vars);
+    matches!(seq.term, Term::Yield(_))
+}
+
 /// Validates every sequence that can reach `Term::Recur` so that:
 /// - Only one outer scalar `Cell` is ever read/written along recur paths.
-/// - No calls, fibers, defects, suspensions, or other cells execute on any recur path.
-/// - No non-tail `If` modifies the cell and then joins back into a recur path (keeping SSA
-///   single-valued without phi insertion).
+/// - No calls, fibers, defecting operations, suspensions, closures, or other cells execute on any
+///   recur or rejoining path.
+/// - No non-tail `If` modifies the cell (directly or via a call) and then joins back into a recur
+///   path (keeping SSA single-valued without phi insertion).
 fn check_recur_seq(
     f: &Function,
     seq_id: SeqId,
     reaches: &FxHashMap<SeqId, bool>,
     local_defs: &FxHashSet<VarId>,
-    target_cell: &mut Option<VarId>,
-    elem_ty: &mut Option<(TypeId, Repr)>,
-    saw_set: &mut bool,
+    state: &mut CheckState,
+    can_yield_to_loop: bool,
 ) -> bool {
     let seq = &f.seqs[seq_id];
     let n = seq.stmts.len();
@@ -360,27 +659,8 @@ fn check_recur_seq(
                     op: Builtin::CellGet,
                     args,
                 } => {
-                    let [Operand::Var(c)] = args.as_slice() else {
+                    if !check_cell_get(f, *dst, args, local_defs, state) {
                         return false;
-                    };
-                    if local_defs.contains(c) {
-                        return false;
-                    }
-                    if let Some(prev) = *target_cell {
-                        if prev != *c {
-                            return false;
-                        }
-                    } else {
-                        *target_cell = Some(*c);
-                    }
-                    let Some(d) = dst else { return false };
-                    let info = (f.vars[*d].ty, f.vars[*d].repr);
-                    if let Some(prev) = *elem_ty {
-                        if prev != info {
-                            return false;
-                        }
-                    } else {
-                        *elem_ty = Some(info);
                     }
                 }
                 Value::Builtin {
@@ -393,97 +673,78 @@ fn check_recur_seq(
                     if local_defs.contains(c) {
                         return false;
                     }
-                    if let Some(prev) = *target_cell {
+                    if let Some(prev) = state.target_cell {
                         if prev != *c {
                             return false;
                         }
                     } else {
-                        *target_cell = Some(*c);
+                        state.target_cell = Some(*c);
                     }
                     if let Operand::Var(v) = val {
                         let info = (f.vars[*v].ty, f.vars[*v].repr);
-                        if let Some(prev) = *elem_ty {
+                        if let Some(prev) = state.elem_ty {
                             if prev != info {
                                 return false;
                             }
                         } else {
-                            *elem_ty = Some(info);
+                            state.elem_ty = Some(info);
                         }
+                        state.non_cell_vars.insert(*v);
                     }
-                    *saw_set = true;
+                    state.saw_set = true;
                 }
-                Value::Call { .. }
-                | Value::Fiber { .. }
-                | Value::Closure(_)
-                | Value::MakeClosure { .. }
-                | Value::Builtin {
-                    op: Builtin::CellNew | Builtin::Panic | Builtin::Todo | Builtin::AssertFail,
-                    ..
-                } => return false,
-                Value::Builtin { op, .. } if !op.info().pure => return false,
                 _ => {
-                    // Reject any value that may defect or escape the cell itself.
-                    let mut touches_cell = false;
-                    if let Some(c) = *target_cell {
-                        value.for_each_var(|v| touches_cell |= v == c);
-                    }
-                    if touches_cell {
+                    if !value_allowed_on_promoted_path(value) {
                         return false;
                     }
+                    value.for_each_var(|v| {
+                        state.non_cell_vars.insert(v);
+                    });
                 }
             },
             Stmt::If {
-                dst, then, else_, ..
+                dst,
+                cond,
+                then,
+                else_,
             } => {
+                if let Operand::Var(v) = cond {
+                    state.non_cell_vars.insert(*v);
+                }
                 let r_then = reaches[then];
                 let r_else = reaches[else_];
-                let tail_if = is_last
-                    && match (&seq.term, dst) {
-                        (Term::Unreachable, None) => true,
-                        (Term::Yield(Some(Operand::Var(v))), Some(d)) => v == d,
-                        (Term::Yield(None), None) => true,
-                        _ => false,
-                    };
-                if !tail_if
-                    && (seq_has_cell_set(f, *then, *target_cell)
-                        || seq_has_cell_set(f, *else_, *target_cell))
-                {
-                    return false;
-                }
-                if r_then
-                    && !check_recur_seq(
-                        f,
-                        *then,
-                        reaches,
-                        local_defs,
-                        target_cell,
-                        elem_ty,
-                        saw_set,
-                    )
-                {
-                    return false;
-                }
-                if r_else
-                    && !check_recur_seq(
-                        f,
-                        *else_,
-                        reaches,
-                        local_defs,
-                        target_cell,
-                        elem_ty,
-                        saw_set,
-                    )
-                {
-                    return false;
+                let tail_if = is_tail_if_stmt(&seq.term, *dst, is_last, can_yield_to_loop);
+                for (arm, r) in [(*then, r_then), (*else_, r_else)] {
+                    if tail_if {
+                        if r && !check_recur_seq(f, arm, reaches, local_defs, state, true) {
+                            return false;
+                        }
+                    } else if r {
+                        // A non-tail arm that can both recur and rejoin could diverge `cur`.
+                        if seq_may_yield(f, arm) {
+                            return false;
+                        }
+                        if !check_recur_seq(f, arm, reaches, local_defs, state, false) {
+                            return false;
+                        }
+                    } else if seq_may_yield(f, arm) && !check_rejoin_seq(f, arm, local_defs, state)
+                    {
+                        return false;
+                    }
                 }
             }
             _ => return false,
         }
     }
-    matches!(
-        seq.term,
-        Term::Recur(_) | Term::Yield(_) | Term::Unreachable
-    )
+    record_term_vars(&seq.term, &mut state.non_cell_vars);
+    if can_yield_to_loop {
+        matches!(
+            seq.term,
+            Term::Recur(_) | Term::Yield(_) | Term::Unreachable
+        )
+    } else {
+        matches!(seq.term, Term::Recur(_) | Term::Unreachable)
+    }
 }
 
 fn rewrite_recur_seq(
@@ -493,10 +754,15 @@ fn rewrite_recur_seq(
     reaches: &FxHashMap<SeqId, bool>,
     subst: &mut FxHashMap<VarId, Operand>,
     cur: &mut Operand,
+    can_yield_to_loop: bool,
 ) {
     let stmts = f.seqs[seq_id].stmts.clone();
-    let mut out = Vec::with_capacity(stmts.len());
-    for sid in stmts {
+    let orig_term = f.seqs[seq_id].term.clone();
+    let n = stmts.len();
+    let mut out = Vec::with_capacity(n);
+    let mut ended_with_tail_if = false;
+    for (idx, sid) in stmts.into_iter().enumerate() {
+        let is_last = idx + 1 == n;
         match f.stmts[sid].clone() {
             Stmt::Let {
                 dst: Some(d),
@@ -526,7 +792,108 @@ fn rewrite_recur_seq(
                 on_defect,
                 on_suspend,
             } => {
-                subst_value(&mut value, subst);
+                subst_value(f, &mut value, subst, &mut out);
+                f.stmts[sid] = Stmt::Let {
+                    dst,
+                    value,
+                    on_defect,
+                    on_suspend,
+                };
+                out.push(sid);
+            }
+            Stmt::If {
+                dst,
+                cond,
+                then,
+                else_,
+            } => {
+                let tail_if = is_tail_if_stmt(&orig_term, dst, is_last, can_yield_to_loop);
+                if tail_if {
+                    ended_with_tail_if = true;
+                }
+                let cond = subst_op(&cond, subst);
+                f.stmts[sid] = Stmt::If {
+                    dst,
+                    cond,
+                    then,
+                    else_,
+                };
+                for arm in [then, else_] {
+                    if reaches[&arm] {
+                        let mut arm_cur = cur.clone();
+                        let mut arm_subst = subst.clone();
+                        rewrite_recur_seq(
+                            f,
+                            arm,
+                            cell,
+                            reaches,
+                            &mut arm_subst,
+                            &mut arm_cur,
+                            tail_if,
+                        );
+                    } else if !tail_if && seq_may_yield(f, arm) {
+                        let mut arm_subst = subst.clone();
+                        rewrite_rejoin_seq(f, arm, cell, &mut arm_subst, cur);
+                    } else {
+                        flush_exit_seq(f, arm, cell, cur, subst);
+                    }
+                }
+                out.push(sid);
+            }
+            _ => out.push(sid),
+        }
+    }
+    let mut term = orig_term;
+    subst_term(&mut term, subst);
+    if let Term::Recur(ref mut args) = term {
+        args.push(cur.clone());
+    } else if can_yield_to_loop && !ended_with_tail_if && matches!(term, Term::Yield(_)) {
+        let flush = f.stmts.alloc(Stmt::Let {
+            dst: None,
+            value: Value::Builtin {
+                op: Builtin::CellSet,
+                args: vec![Operand::Var(cell), cur.clone()],
+            },
+            on_defect: None,
+            on_suspend: None,
+        });
+        out.push(flush);
+    }
+    f.seqs[seq_id].stmts = out;
+    f.seqs[seq_id].term = term;
+}
+
+/// Rewrites a pure rejoining arm of a non-tail `If`: replaces any `CellGet(cell)` with `cur` and
+/// applies `subst` without emitting a `CellSet` flush.
+fn rewrite_rejoin_seq(
+    f: &mut Function,
+    seq_id: SeqId,
+    cell: VarId,
+    subst: &mut FxHashMap<VarId, Operand>,
+    cur: &Operand,
+) {
+    let stmts = f.seqs[seq_id].stmts.clone();
+    let mut out = Vec::with_capacity(stmts.len());
+    for sid in stmts {
+        match f.stmts[sid].clone() {
+            Stmt::Let {
+                dst: Some(d),
+                value:
+                    Value::Builtin {
+                        op: Builtin::CellGet,
+                        args,
+                    },
+                ..
+            } if matches!(args.as_slice(), [Operand::Var(c)] if *c == cell) => {
+                subst.insert(d, cur.clone());
+            }
+            Stmt::Let {
+                dst,
+                mut value,
+                on_defect,
+                on_suspend,
+            } => {
+                subst_value(f, &mut value, subst, &mut out);
                 f.stmts[sid] = Stmt::Let {
                     dst,
                     value,
@@ -548,14 +915,36 @@ fn rewrite_recur_seq(
                     then,
                     else_,
                 };
-                for arm in [then, else_] {
-                    if reaches[&arm] {
-                        let mut arm_cur = cur.clone();
-                        rewrite_recur_seq(f, arm, cell, reaches, subst, &mut arm_cur);
-                    } else {
-                        flush_exit_seq(f, arm, cell, cur, subst);
-                    }
+                let mut then_subst = subst.clone();
+                rewrite_rejoin_seq(f, then, cell, &mut then_subst, cur);
+                let mut else_subst = subst.clone();
+                rewrite_rejoin_seq(f, else_, cell, &mut else_subst, cur);
+                out.push(sid);
+            }
+            Stmt::Switch {
+                dst,
+                on,
+                cases,
+                default,
+            } => {
+                let on = match on {
+                    SwitchOn::Tag(v) => SwitchOn::Tag(subst_var_materialize(f, v, subst, &mut out)),
+                    SwitchOn::Lit(v) => SwitchOn::Lit(subst_var_materialize(f, v, subst, &mut out)),
+                };
+                for c in &cases {
+                    let mut case_subst = subst.clone();
+                    rewrite_rejoin_seq(f, c.body, cell, &mut case_subst, cur);
                 }
+                if let Some(d) = default {
+                    let mut def_subst = subst.clone();
+                    rewrite_rejoin_seq(f, d, cell, &mut def_subst, cur);
+                }
+                f.stmts[sid] = Stmt::Switch {
+                    dst,
+                    on,
+                    cases,
+                    default,
+                };
                 out.push(sid);
             }
             _ => out.push(sid),
@@ -564,9 +953,6 @@ fn rewrite_recur_seq(
     f.seqs[seq_id].stmts = out;
     let mut term = f.seqs[seq_id].term.clone();
     subst_term(&mut term, subst);
-    if let Term::Recur(ref mut args) = term {
-        args.push(cur.clone());
-    }
     f.seqs[seq_id].term = term;
 }
 
@@ -597,6 +983,7 @@ fn subst_seq_deep(f: &mut Function, seq_id: SeqId, subst: &FxHashMap<VarId, Oper
         return;
     }
     let stmts = f.seqs[seq_id].stmts.clone();
+    let mut out = Vec::with_capacity(stmts.len());
     for sid in stmts {
         match f.stmts[sid].clone() {
             Stmt::Let {
@@ -605,16 +992,16 @@ fn subst_seq_deep(f: &mut Function, seq_id: SeqId, subst: &FxHashMap<VarId, Oper
                 on_defect,
                 on_suspend,
             } => {
-                subst_value(&mut value, subst);
+                subst_value(f, &mut value, subst, &mut out);
                 if let Some(d) = on_defect {
                     subst_seq_deep(f, d, subst);
                 }
                 if let Value::Call {
-                    on_fail: Some(crate::ir::OnFail::Handle { body, .. }),
+                    on_fail: Some(OnFail::Handle { body, .. }),
                     ..
                 }
                 | Value::Fiber {
-                    on_fail: Some(crate::ir::OnFail::Handle { body, .. }),
+                    on_fail: Some(OnFail::Handle { body, .. }),
                     ..
                 } = &value
                 {
@@ -626,6 +1013,7 @@ fn subst_seq_deep(f: &mut Function, seq_id: SeqId, subst: &FxHashMap<VarId, Oper
                     on_defect,
                     on_suspend,
                 };
+                out.push(sid);
             }
             Stmt::If {
                 dst,
@@ -642,6 +1030,7 @@ fn subst_seq_deep(f: &mut Function, seq_id: SeqId, subst: &FxHashMap<VarId, Oper
                 };
                 subst_seq_deep(f, then, subst);
                 subst_seq_deep(f, else_, subst);
+                out.push(sid);
             }
             Stmt::Switch {
                 dst,
@@ -650,8 +1039,8 @@ fn subst_seq_deep(f: &mut Function, seq_id: SeqId, subst: &FxHashMap<VarId, Oper
                 default,
             } => {
                 let on = match on {
-                    SwitchOn::Tag(v) => SwitchOn::Tag(subst_var(v, subst)),
-                    SwitchOn::Lit(v) => SwitchOn::Lit(subst_var(v, subst)),
+                    SwitchOn::Tag(v) => SwitchOn::Tag(subst_var_materialize(f, v, subst, &mut out)),
+                    SwitchOn::Lit(v) => SwitchOn::Lit(subst_var_materialize(f, v, subst, &mut out)),
                 };
                 for c in &cases {
                     subst_seq_deep(f, c.body, subst);
@@ -665,8 +1054,12 @@ fn subst_seq_deep(f: &mut Function, seq_id: SeqId, subst: &FxHashMap<VarId, Oper
                     cases,
                     default,
                 };
+                out.push(sid);
             }
-            Stmt::Block { body, .. } => subst_seq_deep(f, body, subst),
+            Stmt::Block { body, .. } => {
+                subst_seq_deep(f, body, subst);
+                out.push(sid);
+            }
             Stmt::Loop {
                 dst,
                 vars,
@@ -683,23 +1076,54 @@ fn subst_seq_deep(f: &mut Function, seq_id: SeqId, subst: &FxHashMap<VarId, Oper
                     inits,
                     body,
                 };
+                out.push(sid);
             }
             Stmt::Protect { body, cleanup, .. } => {
                 subst_seq_deep(f, body, subst);
                 subst_seq_deep(f, cleanup, subst);
+                out.push(sid);
             }
-            Stmt::Dup(_) | Stmt::Drop(_) => {}
+            Stmt::Dup(v) => {
+                let v = subst_var_materialize(f, v, subst, &mut out);
+                f.stmts[sid] = Stmt::Dup(v);
+                out.push(sid);
+            }
+            Stmt::Drop(v) => {
+                let v = subst_var_materialize(f, v, subst, &mut out);
+                f.stmts[sid] = Stmt::Drop(v);
+                out.push(sid);
+            }
         }
     }
+    f.seqs[seq_id].stmts = out;
     let mut term = f.seqs[seq_id].term.clone();
     subst_term(&mut term, subst);
     f.seqs[seq_id].term = term;
 }
 
-fn subst_var(v: VarId, subst: &FxHashMap<VarId, Operand>) -> VarId {
+/// Substitutes `v` in a `VarId`-only position. If `v` was a deleted `CellGet` mapped to a
+/// constant, materializes a fresh `Stmt::Let` holding `Value::Const(k)` into `prefix` immediately
+/// before the using statement.
+fn subst_var_materialize(
+    f: &mut Function,
+    v: VarId,
+    subst: &FxHashMap<VarId, Operand>,
+    prefix: &mut Vec<StmtId>,
+) -> VarId {
     match subst.get(&v) {
         Some(Operand::Var(x)) => *x,
-        _ => v,
+        Some(Operand::Const(k)) => {
+            let tmp = f.vars.alloc(f.vars[v].clone());
+            let stmt = f.stmts.alloc(Stmt::Let {
+                dst: Some(tmp),
+                value: Value::Const(k.clone()),
+                on_defect: None,
+                on_suspend: None,
+            });
+            prefix.push(stmt);
+            tmp
+        }
+        None => v,
     }
 }
 
@@ -710,51 +1134,76 @@ fn subst_op(op: &Operand, subst: &FxHashMap<VarId, Operand>) -> Operand {
     }
 }
 
-fn subst_value(v: &mut Value, subst: &FxHashMap<VarId, Operand>) {
+fn subst_value(
+    f: &mut Function,
+    v: &mut Value,
+    subst: &FxHashMap<VarId, Operand>,
+    prefix: &mut Vec<StmtId>,
+) {
     let ops = |xs: &mut Vec<Operand>| {
         for o in xs.iter_mut() {
             *o = subst_op(o, subst);
         }
     };
     match v {
+        Value::Const(_) | Value::FnRef(_) => {}
         Value::Prim { args, .. }
         | Value::Builtin { args, .. }
-        | Value::Call { args, .. }
         | Value::Make { args, .. }
         | Value::Tuple(args)
         | Value::Runtime { args, .. }
         | Value::Fiber { args, .. } => ops(args),
+        Value::Call { callee, args, .. } => {
+            match callee {
+                Callee::Direct(_) => {}
+                Callee::Indirect(u) | Callee::Op { handler: u, .. } => {
+                    *u = subst_var_materialize(f, *u, subst, prefix);
+                }
+            }
+            ops(args);
+        }
         Value::List { elems, tail } => {
             ops(elems);
             if let Some(t) = tail {
                 *t = subst_op(t, subst);
             }
         }
+        Value::Field { base: u, .. }
+        | Value::Tag(u)
+        | Value::TupleGet { base: u, .. }
+        | Value::ListIsEmpty(u)
+        | Value::ListHead(u)
+        | Value::ListTail(u)
+        | Value::EnvGet { env: u, .. }
+        | Value::EvLookup { ev: u, .. }
+        | Value::IsError { error: u, .. }
+        | Value::AsError { error: u, .. }
+        | Value::Coerce(u) => {
+            *u = subst_var_materialize(f, *u, subst, prefix);
+        }
+        Value::EvExtend { base, bindings } => {
+            if let Some(b) = base {
+                *b = subst_var_materialize(f, *b, subst, prefix);
+            }
+            for (_, h) in bindings {
+                *h = subst_var_materialize(f, *h, subst, prefix);
+            }
+        }
+        Value::Handler { ops: hs, .. } => {
+            for h in hs {
+                *h = subst_var_materialize(f, *h, subst, prefix);
+            }
+        }
         Value::Closure(c) => {
             for x in &mut c.captures {
-                *x = subst_var(*x, subst);
+                *x = subst_var_materialize(f, *x, subst, prefix);
             }
         }
         Value::MakeClosure { captures, .. } => {
             for x in captures {
-                *x = subst_var(*x, subst);
+                *x = subst_var_materialize(f, *x, subst, prefix);
             }
         }
-        Value::Const(_)
-        | Value::FnRef(_)
-        | Value::Field { .. }
-        | Value::Tag(_)
-        | Value::TupleGet { .. }
-        | Value::ListIsEmpty(_)
-        | Value::ListHead(_)
-        | Value::ListTail(_)
-        | Value::EnvGet { .. }
-        | Value::EvExtend { .. }
-        | Value::EvLookup { .. }
-        | Value::Handler { .. }
-        | Value::IsError { .. }
-        | Value::AsError { .. }
-        | Value::Coerce(_) => {}
     }
 }
 
@@ -772,5 +1221,679 @@ fn subst_term(t: &mut Term, subst: &FxHashMap<VarId, Operand>) {
             }
         }
         Term::Unwind | Term::Unreachable => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use emela_core::{Builtin, FnType, Type, TypeId};
+
+    use crate::ir::{CaseKey, Const, Module, PrimOp, PrimTy, SwitchOn, Term, Value};
+    use crate::{FnBuilder, to_heap_with, verify};
+
+    /// CodeRabbit #5: operations that may defect (integer `Div`/`Rem` by a non-constant divisor,
+    /// or `IntShiftLeft` by a variable shift amount) must NOT be allowed inside a promoted cell
+    /// loop, because an outer `Protect` cleanup reading the cell would observe a stale value if
+    /// `CellSet` was elided before the defect.
+    #[test]
+    fn rejects_defecting_div_and_shift_in_cell_loop() {
+        for use_shift in [false, true] {
+            let mut core = emela_core::Module::new();
+            let cell_int = core.intern(Type::Cell(TypeId::INT));
+            let mut b = FnBuilder::new(
+                &core,
+                if use_shift {
+                    "shift_defect"
+                } else {
+                    "div_defect"
+                },
+            );
+            b.set_ret(TypeId::INT);
+            let n = b.param("n", TypeId::INT);
+            let d = b.param("d", TypeId::INT);
+            let c = b.assign(
+                "c",
+                cell_int,
+                Value::Builtin {
+                    op: Builtin::CellNew,
+                    args: vec![Const::Int(0).into()],
+                },
+            );
+            let out = b.var("out", TypeId::INT);
+            b.protect(
+                Some(out),
+                |b| {
+                    let loop_out = b.var("loop_out", TypeId::INT);
+                    let i = b.var("i", TypeId::INT);
+                    b.loop_(Some(loop_out), vec![(i, Const::Int(0).into())], |b| {
+                        let more = b.assign(
+                            "more",
+                            TypeId::BOOL,
+                            Value::Prim {
+                                op: PrimOp::Lt,
+                                ty: PrimTy::I32,
+                                args: vec![i.into(), n.into()],
+                            },
+                        );
+                        let arm_out = b.var("arm_out", TypeId::INT);
+                        b.if_(
+                            Some(arm_out),
+                            more,
+                            |b| {
+                                let cur = b.assign(
+                                    "cur",
+                                    TypeId::INT,
+                                    Value::Builtin {
+                                        op: Builtin::CellGet,
+                                        args: vec![c.into()],
+                                    },
+                                );
+                                let next = b.assign(
+                                    "next",
+                                    TypeId::INT,
+                                    Value::Prim {
+                                        op: PrimOp::Add,
+                                        ty: PrimTy::I32,
+                                        args: vec![cur.into(), Const::Int(1).into()],
+                                    },
+                                );
+                                b.let_(
+                                    None,
+                                    Value::Builtin {
+                                        op: Builtin::CellSet,
+                                        args: vec![c.into(), next.into()],
+                                    },
+                                );
+                                let risky = if use_shift {
+                                    b.assign(
+                                        "risky",
+                                        TypeId::INT,
+                                        Value::Builtin {
+                                            op: Builtin::IntShiftLeft,
+                                            args: vec![next.into(), d.into()],
+                                        },
+                                    )
+                                } else {
+                                    b.assign(
+                                        "risky",
+                                        TypeId::INT,
+                                        Value::Prim {
+                                            op: PrimOp::Div,
+                                            ty: PrimTy::I32,
+                                            args: vec![next.into(), d.into()],
+                                        },
+                                    )
+                                };
+                                let next_i = b.assign(
+                                    "next_i",
+                                    TypeId::INT,
+                                    Value::Prim {
+                                        op: PrimOp::Add,
+                                        ty: PrimTy::I32,
+                                        args: vec![i.into(), risky.into()],
+                                    },
+                                );
+                                b.term(Term::Recur(vec![next_i.into()]));
+                            },
+                            |b| b.term(Term::Yield(Some(i.into()))),
+                        );
+                        b.term(Term::Yield(Some(arm_out.into())));
+                    });
+                    b.term(Term::Yield(Some(loop_out.into())));
+                },
+                |b| {
+                    let _seen = b.assign(
+                        "seen",
+                        TypeId::INT,
+                        Value::Builtin {
+                            op: Builtin::CellGet,
+                            args: vec![c.into()],
+                        },
+                    );
+                    b.term(Term::Yield(None));
+                },
+            );
+            b.term(Term::Return(Some(out.into())));
+
+            let func = b.finish();
+            let mut m = Module::new(core);
+            m.add(func);
+            assert_eq!(
+                super::run(&mut m),
+                0,
+                "loop with defecting op must not be promoted:\n{}",
+                crate::dump(&m)
+            );
+            verify(&m).expect("Flow IR must verify");
+            to_heap_with(&mut m, true);
+            verify(&m).expect("Heap IR must verify");
+        }
+    }
+
+    /// CodeRabbit #6: a non-tail `If` arm that calls a helper mutating `c` and rejoins the loop
+    /// must reject promotion (otherwise `cur` is stale after the join). A pure rejoining `If` arm
+    /// still promotes cleanly.
+    #[test]
+    fn rejects_rejoining_non_tail_if_calling_cell_mutator() {
+        let mut core = emela_core::Module::new();
+        let cell_int = core.intern(Type::Cell(TypeId::INT));
+        let mut m = Module::new(core);
+
+        let mut mutate = FnBuilder::new(&m.core, "mutate_cell");
+        let mc = mutate.param("c", cell_int);
+        mutate.let_(
+            None,
+            Value::Builtin {
+                op: Builtin::CellSet,
+                args: vec![mc.into(), Const::Int(99).into()],
+            },
+        );
+        mutate.term(Term::Return(None));
+        let mutate_id = m.add(mutate.finish());
+
+        let mut b = FnBuilder::new(&m.core, "rejoin_call");
+        b.set_ret(TypeId::INT);
+        let n = b.param("n", TypeId::INT);
+        let flag = b.param("flag", TypeId::BOOL);
+        let c = b.assign(
+            "c",
+            cell_int,
+            Value::Builtin {
+                op: Builtin::CellNew,
+                args: vec![Const::Int(0).into()],
+            },
+        );
+        let out = b.var("out", TypeId::INT);
+        let i = b.var("i", TypeId::INT);
+        b.loop_(Some(out), vec![(i, Const::Int(0).into())], |b| {
+            // Non-tail `if` whose `then` arm mutates `c` via a call and rejoins.
+            b.if_(
+                None,
+                flag,
+                |b| {
+                    b.let_(
+                        None,
+                        Value::Call {
+                            callee: crate::ir::Callee::Direct(mutate_id),
+                            args: vec![c.into()],
+                            suspends: false,
+                            on_fail: None,
+                        },
+                    );
+                    b.term(Term::Yield(None));
+                },
+                |b| b.term(Term::Yield(None)),
+            );
+            let cur = b.assign(
+                "cur",
+                TypeId::INT,
+                Value::Builtin {
+                    op: Builtin::CellGet,
+                    args: vec![c.into()],
+                },
+            );
+            let more = b.assign(
+                "more",
+                TypeId::BOOL,
+                Value::Prim {
+                    op: PrimOp::Lt,
+                    ty: PrimTy::I32,
+                    args: vec![i.into(), n.into()],
+                },
+            );
+            let arm_out = b.var("arm_out", TypeId::INT);
+            b.if_(
+                Some(arm_out),
+                more,
+                |b| {
+                    let next = b.assign(
+                        "next",
+                        TypeId::INT,
+                        Value::Prim {
+                            op: PrimOp::Add,
+                            ty: PrimTy::I32,
+                            args: vec![cur.into(), Const::Int(1).into()],
+                        },
+                    );
+                    b.let_(
+                        None,
+                        Value::Builtin {
+                            op: Builtin::CellSet,
+                            args: vec![c.into(), next.into()],
+                        },
+                    );
+                    let next_i = b.assign(
+                        "next_i",
+                        TypeId::INT,
+                        Value::Prim {
+                            op: PrimOp::Add,
+                            ty: PrimTy::I32,
+                            args: vec![i.into(), Const::Int(1).into()],
+                        },
+                    );
+                    b.term(Term::Recur(vec![next_i.into()]));
+                },
+                |b| b.term(Term::Yield(Some(cur.into()))),
+            );
+            b.term(Term::Yield(Some(arm_out.into())));
+        });
+        b.term(Term::Return(Some(out.into())));
+        m.add(b.finish());
+
+        assert_eq!(
+            super::run(&mut m),
+            0,
+            "rejoining arm with call must reject promotion:\n{}",
+            crate::dump(&m)
+        );
+        verify(&m).expect("Flow IR must verify");
+        to_heap_with(&mut m, true);
+        verify(&m).expect("Heap IR must verify");
+    }
+
+    /// A non-tail `If` whose rejoining arms are pure value computations still promotes cleanly
+    /// without emitting redundant `CellSet` flushes inside the `If` arms.
+    #[test]
+    fn promotes_pure_rejoining_non_tail_if() {
+        let mut core = emela_core::Module::new();
+        let cell_int = core.intern(Type::Cell(TypeId::INT));
+        let mut b = FnBuilder::new(&core, "rejoin_pure");
+        b.set_ret(TypeId::INT);
+        let n = b.param("n", TypeId::INT);
+        let flag = b.param("flag", TypeId::BOOL);
+        let c = b.assign(
+            "c",
+            cell_int,
+            Value::Builtin {
+                op: Builtin::CellNew,
+                args: vec![Const::Int(0).into()],
+            },
+        );
+        let out = b.var("out", TypeId::INT);
+        let i = b.var("i", TypeId::INT);
+        b.loop_(Some(out), vec![(i, Const::Int(0).into())], |b| {
+            let delta = b.var("delta", TypeId::INT);
+            b.if_(
+                Some(delta),
+                flag,
+                |b| b.term(Term::Yield(Some(Const::Int(2).into()))),
+                |b| b.term(Term::Yield(Some(Const::Int(1).into()))),
+            );
+            let cur = b.assign(
+                "cur",
+                TypeId::INT,
+                Value::Builtin {
+                    op: Builtin::CellGet,
+                    args: vec![c.into()],
+                },
+            );
+            let more = b.assign(
+                "more",
+                TypeId::BOOL,
+                Value::Prim {
+                    op: PrimOp::Lt,
+                    ty: PrimTy::I32,
+                    args: vec![i.into(), n.into()],
+                },
+            );
+            let arm_out = b.var("arm_out", TypeId::INT);
+            b.if_(
+                Some(arm_out),
+                more,
+                |b| {
+                    let next = b.assign(
+                        "next",
+                        TypeId::INT,
+                        Value::Prim {
+                            op: PrimOp::Add,
+                            ty: PrimTy::I32,
+                            args: vec![cur.into(), delta.into()],
+                        },
+                    );
+                    b.let_(
+                        None,
+                        Value::Builtin {
+                            op: Builtin::CellSet,
+                            args: vec![c.into(), next.into()],
+                        },
+                    );
+                    let next_i = b.assign(
+                        "next_i",
+                        TypeId::INT,
+                        Value::Prim {
+                            op: PrimOp::Add,
+                            ty: PrimTy::I32,
+                            args: vec![i.into(), Const::Int(1).into()],
+                        },
+                    );
+                    b.term(Term::Recur(vec![next_i.into()]));
+                },
+                |b| b.term(Term::Yield(Some(cur.into()))),
+            );
+            b.term(Term::Yield(Some(arm_out.into())));
+        });
+        b.term(Term::Return(Some(out.into())));
+
+        let func = b.finish();
+        let mut m = Module::new(core);
+        m.add(func);
+        assert_eq!(
+            super::run(&mut m),
+            1,
+            "expected promotion:\n{}",
+            crate::dump(&m)
+        );
+        let dumped = crate::dump(&m);
+        // Only the single exit arm flush should remain (not inside the pure non-tail `If`).
+        assert_eq!(dumped.matches("Cell.set").count(), 1, "{dumped}");
+        verify(&m).expect("Flow IR must verify");
+        to_heap_with(&mut m, true);
+        verify(&m).expect("Heap IR must verify");
+    }
+
+    /// CodeRabbit #7: when `CellSet(c, Const::Int(1))` is followed by `x = CellGet(c)` and a
+    /// literal `Switch` on `x` in an exit arm, `cell_sra` must materialize a temporary `Let` for
+    /// the constant instead of leaving the deleted `x` in `SwitchOn::Lit`.
+    #[test]
+    fn materializes_const_in_exit_literal_switch() {
+        let mut core = emela_core::Module::new();
+        let cell_int = core.intern(Type::Cell(TypeId::INT));
+        let mut b = FnBuilder::new(&core, "const_switch");
+        b.set_ret(TypeId::INT);
+        let n = b.param("n", TypeId::INT);
+        let c = b.assign(
+            "c",
+            cell_int,
+            Value::Builtin {
+                op: Builtin::CellNew,
+                args: vec![Const::Int(0).into()],
+            },
+        );
+        let out = b.var("out", TypeId::INT);
+        let i = b.var("i", TypeId::INT);
+        b.loop_(Some(out), vec![(i, Const::Int(0).into())], |b| {
+            b.let_(
+                None,
+                Value::Builtin {
+                    op: Builtin::CellSet,
+                    args: vec![c.into(), Const::Int(1).into()],
+                },
+            );
+            let x = b.assign(
+                "x",
+                TypeId::INT,
+                Value::Builtin {
+                    op: Builtin::CellGet,
+                    args: vec![c.into()],
+                },
+            );
+            let more = b.assign(
+                "more",
+                TypeId::BOOL,
+                Value::Prim {
+                    op: PrimOp::Lt,
+                    ty: PrimTy::I32,
+                    args: vec![i.into(), n.into()],
+                },
+            );
+            let arm_out = b.var("arm_out", TypeId::INT);
+            b.if_(
+                Some(arm_out),
+                more,
+                |b| {
+                    let next_i = b.assign(
+                        "next_i",
+                        TypeId::INT,
+                        Value::Prim {
+                            op: PrimOp::Add,
+                            ty: PrimTy::I32,
+                            args: vec![i.into(), x.into()],
+                        },
+                    );
+                    b.term(Term::Recur(vec![next_i.into()]));
+                },
+                |b| {
+                    let sw_out = b.var("sw_out", TypeId::INT);
+                    let case1 = b.seq(|b| b.term(Term::Yield(Some(Const::Int(42).into()))));
+                    let def = b.seq(|b| b.term(Term::Yield(Some(Const::Int(0).into()))));
+                    b.switch(
+                        Some(sw_out),
+                        SwitchOn::Lit(x),
+                        vec![(CaseKey::Lit(Const::Int(1)), case1)],
+                        Some(def),
+                    );
+                    b.term(Term::Yield(Some(sw_out.into())));
+                },
+            );
+            b.term(Term::Yield(Some(arm_out.into())));
+        });
+        b.term(Term::Return(Some(out.into())));
+
+        let func = b.finish();
+        let mut m = Module::new(core);
+        m.add(func);
+        assert_eq!(
+            super::run(&mut m),
+            1,
+            "expected promotion:\n{}",
+            crate::dump(&m)
+        );
+        verify(&m).expect("Flow IR with materialized SwitchOn::Lit const must verify");
+        to_heap_with(&mut m, true);
+        verify(&m).expect("Heap IR must verify");
+    }
+
+    /// CodeRabbit #8: if a closure in an exit arm captures a deleted `CellGet` variable, promotion
+    /// must be rejected so closure bodies never reference an undefined variable.
+    #[test]
+    fn rejects_closure_in_exit_arm_capturing_deleted_cell_get() {
+        let mut core = emela_core::Module::new();
+        let cell_int = core.intern(Type::Cell(TypeId::INT));
+        let thunk_ty = core.func(FnType {
+            params: vec![],
+            ret: TypeId::INT,
+            fails: false,
+            suspends: false,
+            ev: false,
+            uses: false,
+            sets: None,
+        });
+        let mut b = FnBuilder::new(&core, "exit_closure");
+        b.set_ret(thunk_ty);
+        let n = b.param("n", TypeId::INT);
+        let c = b.assign(
+            "c",
+            cell_int,
+            Value::Builtin {
+                op: Builtin::CellNew,
+                args: vec![Const::Int(0).into()],
+            },
+        );
+        let out = b.var("out", thunk_ty);
+        let i = b.var("i", TypeId::INT);
+        b.loop_(Some(out), vec![(i, Const::Int(0).into())], |b| {
+            let x = b.assign(
+                "x",
+                TypeId::INT,
+                Value::Builtin {
+                    op: Builtin::CellGet,
+                    args: vec![c.into()],
+                },
+            );
+            let more = b.assign(
+                "more",
+                TypeId::BOOL,
+                Value::Prim {
+                    op: PrimOp::Lt,
+                    ty: PrimTy::I32,
+                    args: vec![i.into(), n.into()],
+                },
+            );
+            let arm_out = b.var("arm_out", thunk_ty);
+            b.if_(
+                Some(arm_out),
+                more,
+                |b| {
+                    let next = b.assign(
+                        "next",
+                        TypeId::INT,
+                        Value::Prim {
+                            op: PrimOp::Add,
+                            ty: PrimTy::I32,
+                            args: vec![x.into(), Const::Int(1).into()],
+                        },
+                    );
+                    b.let_(
+                        None,
+                        Value::Builtin {
+                            op: Builtin::CellSet,
+                            args: vec![c.into(), next.into()],
+                        },
+                    );
+                    let next_i = b.assign(
+                        "next_i",
+                        TypeId::INT,
+                        Value::Prim {
+                            op: PrimOp::Add,
+                            ty: PrimTy::I32,
+                            args: vec![i.into(), Const::Int(1).into()],
+                        },
+                    );
+                    b.term(Term::Recur(vec![next_i.into()]));
+                },
+                |b| {
+                    let clo = b.var("clo", thunk_ty);
+                    b.closure(clo, vec![], vec![x], false, |b| {
+                        b.term(Term::Return(Some(x.into())));
+                    });
+                    b.term(Term::Yield(Some(clo.into())));
+                },
+            );
+            b.term(Term::Yield(Some(arm_out.into())));
+        });
+        b.term(Term::Return(Some(out.into())));
+
+        let func = b.finish();
+        let mut m = Module::new(core);
+        m.add(func);
+        assert_eq!(
+            super::run(&mut m),
+            0,
+            "closure capturing deleted CellGet var must reject promotion:\n{}",
+            crate::dump(&m)
+        );
+        verify(&m).expect("Flow IR must verify");
+        to_heap_with(&mut m, true);
+        verify(&m).expect("Heap IR must verify");
+    }
+
+    /// CodeRabbit #9: `Value::Coerce(x)` on a deleted `CellGet` variable must substitute `x` (both
+    /// when mapped to a loop variable and when mapped to a constant via materialization).
+    #[test]
+    fn substitutes_value_coerce_of_deleted_cell_get() {
+        for const_cur in [false, true] {
+            let mut core = emela_core::Module::new();
+            let cell_int = core.intern(Type::Cell(TypeId::INT));
+            let mut b = FnBuilder::new(
+                &core,
+                if const_cur {
+                    "coerce_const"
+                } else {
+                    "coerce_var"
+                },
+            );
+            b.set_ret(TypeId::ANY);
+            let n = b.param("n", TypeId::INT);
+            let c = b.assign(
+                "c",
+                cell_int,
+                Value::Builtin {
+                    op: Builtin::CellNew,
+                    args: vec![Const::Int(0).into()],
+                },
+            );
+            let out = b.var("out", TypeId::ANY);
+            let i = b.var("i", TypeId::INT);
+            b.loop_(Some(out), vec![(i, Const::Int(0).into())], |b| {
+                if const_cur {
+                    b.let_(
+                        None,
+                        Value::Builtin {
+                            op: Builtin::CellSet,
+                            args: vec![c.into(), Const::Int(1).into()],
+                        },
+                    );
+                }
+                let x = b.assign(
+                    "x",
+                    TypeId::INT,
+                    Value::Builtin {
+                        op: Builtin::CellGet,
+                        args: vec![c.into()],
+                    },
+                );
+                let more = b.assign(
+                    "more",
+                    TypeId::BOOL,
+                    Value::Prim {
+                        op: PrimOp::Lt,
+                        ty: PrimTy::I32,
+                        args: vec![i.into(), n.into()],
+                    },
+                );
+                let arm_out = b.var("arm_out", TypeId::ANY);
+                b.if_(
+                    Some(arm_out),
+                    more,
+                    |b| {
+                        let next = b.assign(
+                            "next",
+                            TypeId::INT,
+                            Value::Prim {
+                                op: PrimOp::Add,
+                                ty: PrimTy::I32,
+                                args: vec![x.into(), Const::Int(1).into()],
+                            },
+                        );
+                        b.let_(
+                            None,
+                            Value::Builtin {
+                                op: Builtin::CellSet,
+                                args: vec![c.into(), next.into()],
+                            },
+                        );
+                        let next_i = b.assign(
+                            "next_i",
+                            TypeId::INT,
+                            Value::Prim {
+                                op: PrimOp::Add,
+                                ty: PrimTy::I32,
+                                args: vec![i.into(), Const::Int(1).into()],
+                            },
+                        );
+                        b.term(Term::Recur(vec![next_i.into()]));
+                    },
+                    |b| {
+                        let boxed = b.assign("boxed", TypeId::ANY, Value::Coerce(x));
+                        b.term(Term::Yield(Some(boxed.into())));
+                    },
+                );
+                b.term(Term::Yield(Some(arm_out.into())));
+            });
+            b.term(Term::Return(Some(out.into())));
+
+            let func = b.finish();
+            let mut m = Module::new(core);
+            m.add(func);
+            assert_eq!(
+                super::run(&mut m),
+                1,
+                "expected promotion with Value::Coerce:\n{}",
+                crate::dump(&m)
+            );
+            verify(&m).expect("Flow IR with substituted Value::Coerce must verify");
+            to_heap_with(&mut m, true);
+            verify(&m).expect("Heap IR must verify");
+        }
     }
 }

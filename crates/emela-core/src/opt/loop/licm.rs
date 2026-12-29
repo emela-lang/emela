@@ -26,29 +26,77 @@
 //! Measures: [`crate::opt::Stats::licm`].
 //! ```
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::intrinsics::Builtin;
-use crate::ir::{BinOp, Expr, Lit, Local, Module, OpTy, TypeId, UnOp};
-use crate::opt::reduce::Owners;
-use crate::opt::{PassStats, each_body};
+use crate::ir::{BinOp, Expr, FnId, Lit, Local, Module, OpTy, TypeId, UnOp};
+use crate::opt::PassStats;
+use crate::opt::reduce::{Owners, may_hold_finalizer, subst};
 
 use super::{bound_locals, in_range};
 
 /// Maximum invariant expressions hoisted out of a single loop to keep register pressure bounded.
 const MAX_HOISTED_PER_LOOP: usize = 16;
 
+/// Tracks per-loop hoisted counts across fixed-point sweeps of [`crate::opt::run_with`] so a loop
+/// with more than [`MAX_HOISTED_PER_LOOP`] distinct invariant expressions stops hoisting after
+/// reaching its budget instead of hoisting 16 more on every sweep.
+#[derive(Default)]
+pub(in crate::opt) struct LicmBudget {
+    hoisted_by_var: FxHashMap<Local, usize>,
+    hoisted_empty: FxHashMap<FnId, usize>,
+}
+
+impl LicmBudget {
+    fn already_hoisted(&self, fn_id: FnId, vars: &[Local]) -> usize {
+        if vars.is_empty() {
+            self.hoisted_empty.get(&fn_id).copied().unwrap_or(0)
+        } else {
+            vars.iter()
+                .filter_map(|v| self.hoisted_by_var.get(v).copied())
+                .max()
+                .unwrap_or(0)
+        }
+    }
+
+    fn record(&mut self, fn_id: FnId, vars: &[Local], total: usize) {
+        if vars.is_empty() {
+            self.hoisted_empty.insert(fn_id, total);
+        } else {
+            for &v in vars {
+                self.hoisted_by_var.insert(v, total);
+            }
+        }
+    }
+}
+
 /// Hoists pure, total, allocation-free loop-invariant computations out of every `Expr::Loop`.
 pub(in crate::opt) fn licm(m: &mut Module) -> PassStats {
+    licm_with_budget(m, &mut LicmBudget::default())
+}
+
+/// Like [`licm`], sharing per-loop hoist budgets across sweeps via `budget`.
+pub(in crate::opt) fn licm_with_budget(m: &mut Module, budget: &mut LicmBudget) -> PassStats {
     let mut stats = PassStats::default();
-    each_body(m, &mut |m, body| {
-        let owners = Owners::of(body);
-        rewrite(m, body, &owners, 0, &mut stats);
-    });
+    let ids: Vec<FnId> = m.functions.iter().map(|(id, _)| id).collect();
+    for id in ids {
+        let mut body = std::mem::replace(&mut m.functions[id].body, Expr::Lit(Lit::Unit));
+        let owners = Owners::of(&body);
+        rewrite(m, id, &mut body, &owners, 0, budget, &mut stats);
+        m.functions[id].body = body;
+    }
     stats
 }
 
-fn rewrite(m: &mut Module, e: &mut Expr, owners: &Owners, depth: u32, stats: &mut PassStats) {
+fn rewrite(
+    m: &mut Module,
+    fn_id: FnId,
+    e: &mut Expr,
+    owners: &Owners,
+    depth: u32,
+    budget: &mut LicmBudget,
+    stats: &mut PassStats,
+) {
     let inner_depth = if matches!(e, Expr::Lambda { .. }) {
         depth + 1
     } else {
@@ -56,7 +104,9 @@ fn rewrite(m: &mut Module, e: &mut Expr, owners: &Owners, depth: u32, stats: &mu
     };
     // Bottom-up: hoist out of inner loops first, then outer loops can hoist those bindings further
     // if they are also invariant in the outer loop.
-    crate::tail::for_each_child_mut(e, &mut |c| rewrite(m, c, owners, inner_depth, stats));
+    crate::tail::for_each_child_mut(e, &mut |c| {
+        rewrite(m, fn_id, c, owners, inner_depth, budget, stats)
+    });
 
     if !matches!(e, Expr::Loop { .. }) {
         return;
@@ -65,15 +115,31 @@ fn rewrite(m: &mut Module, e: &mut Expr, owners: &Owners, depth: u32, stats: &mu
     let Expr::Loop { vars, body, .. } = e else {
         unreachable!()
     };
+    let already = budget.already_hoisted(fn_id, vars);
+    let remaining = MAX_HOISTED_PER_LOOP.saturating_sub(already);
+    if remaining == 0 {
+        return;
+    }
+
     let mut inside: FxHashSet<Local> = vars.iter().copied().collect();
     bound_locals(body, &mut inside);
 
     let mut hoisted: Vec<(Expr, Local)> = Vec::new();
-    hoist_in_expr(m, body, &inside, owners, depth, &mut hoisted, false);
+    hoist_in_expr(
+        m,
+        body,
+        &inside,
+        owners,
+        depth,
+        remaining,
+        &mut hoisted,
+        false,
+    );
     if hoisted.is_empty() {
         return;
     }
 
+    budget.record(fn_id, vars, already + hoisted.len());
     stats.licm += hoisted.len() as u32;
     let mut wrapped = std::mem::replace(e, Expr::Lit(Lit::Unit));
     for (expr, local) in hoisted.into_iter().rev() {
@@ -89,12 +155,14 @@ fn rewrite(m: &mut Module, e: &mut Expr, owners: &Owners, depth: u32, stats: &mu
 /// Replaces maximal hoistable subexpressions in `e` with fresh locals recorded in `hoisted`.
 /// `skip_bounds_size` preserves `Array.size(a)` directly inside `(i >= 0) && (i < Array.size(a))`
 /// so `unswitch`, `bounds`, and `in_range` still recognise that exact shape.
+#[allow(clippy::too_many_arguments)]
 fn hoist_in_expr(
     m: &mut Module,
     e: &mut Expr,
     inside: &FxHashSet<Local>,
     owners: &Owners,
     depth: u32,
+    remaining: usize,
     hoisted: &mut Vec<(Expr, Local)>,
     skip_bounds_size: bool,
 ) {
@@ -104,11 +172,14 @@ fn hoist_in_expr(
     }
 
     if let Some(ty) = hoistable_type(m, e, inside, owners, depth, skip_bounds_size) {
-        if let Some((_, existing)) = hoisted.iter().find(|(prev, _)| prev == e) {
+        if let Some((_, existing)) = hoisted
+            .iter()
+            .find(|(prev, _)| subst::expr_eq_exact(prev, e))
+        {
             *e = Expr::Var(*existing);
             return;
         }
-        if hoisted.len() < MAX_HOISTED_PER_LOOP {
+        if hoisted.len() < remaining {
             let local = m.local("licm", ty);
             let expr = std::mem::replace(e, Expr::Var(local));
             hoisted.push((expr, local));
@@ -119,14 +190,25 @@ fn hoist_in_expr(
     // Preserve `(i >= 0) && (i < Array.size(a))` as an intact bounds-check condition.
     if let Expr::If { cond, then, else_ } = e {
         let is_bounds = in_range(cond).is_some();
-        hoist_in_expr(m, cond, inside, owners, depth, hoisted, is_bounds);
-        hoist_in_expr(m, then, inside, owners, depth, hoisted, false);
-        hoist_in_expr(m, else_, inside, owners, depth, hoisted, false);
+        hoist_in_expr(
+            m, cond, inside, owners, depth, remaining, hoisted, is_bounds,
+        );
+        hoist_in_expr(m, then, inside, owners, depth, remaining, hoisted, false);
+        hoist_in_expr(m, else_, inside, owners, depth, remaining, hoisted, false);
         return;
     }
 
     crate::tail::for_each_child_mut(e, &mut |child| {
-        hoist_in_expr(m, child, inside, owners, depth, hoisted, skip_bounds_size);
+        hoist_in_expr(
+            m,
+            child,
+            inside,
+            owners,
+            depth,
+            remaining,
+            hoisted,
+            skip_bounds_size,
+        );
     });
 }
 
@@ -153,7 +235,7 @@ fn hoistable_type(
             let [Expr::Var(arr)] = args.as_slice() else {
                 return None;
             };
-            is_outer_local(*arr, inside, owners, depth).then_some(TypeId::INT)
+            is_outer_local(m, *arr, inside, owners, depth).then_some(TypeId::INT)
         }
         Expr::Builtin {
             op: Builtin::BytesSize,
@@ -163,7 +245,7 @@ fn hoistable_type(
             let [Expr::Var(b)] = args.as_slice() else {
                 return None;
             };
-            is_outer_local(*b, inside, owners, depth).then_some(TypeId::INT)
+            is_outer_local(m, *b, inside, owners, depth).then_some(TypeId::INT)
         }
         Expr::Binary { op, ty, lhs, rhs } => {
             if !is_hoistable_binop(*op, *ty) {
@@ -200,7 +282,13 @@ fn hoistable_type(
             let Expr::Var(b) = &**base else {
                 return None;
             };
-            if !is_outer_local(*b, inside, owners, depth) {
+            if !is_outer_local(m, *b, inside, owners, depth) {
+                return None;
+            }
+            let base_ty = m.locals[*b].ty;
+            // Never move the last read of a record that may hold a finalizer before the loop:
+            // Perceus RC would drop the record and run its finalizer before loop side effects.
+            if may_hold_finalizer(m, base_ty) {
                 return None;
             }
             let def = &m.enums[ctor.enum_id];
@@ -209,20 +297,14 @@ fn hoistable_type(
             }
             let variant = &def.variants[ctor.variant];
             let field_ty_raw = *variant.tys.get(*index)?;
-            let field_ty = match m.ty(m.locals[*b].ty) {
+            let field_ty = match m.ty(base_ty) {
                 crate::ir::Type::Enum(_, type_args) if !type_args.is_empty() => {
                     let args = type_args.clone();
                     m.types.subst(field_ty_raw, &args)
                 }
                 _ => field_ty_raw,
             };
-            if matches!(
-                m.ty(field_ty),
-                crate::ir::Type::Handler(..)
-                    | crate::ir::Type::Evidence
-                    | crate::ir::Type::Cell(_)
-                    | crate::ir::Type::Any
-            ) {
+            if may_hold_finalizer(m, field_ty) {
                 return None;
             }
             Some(field_ty)
@@ -240,7 +322,7 @@ fn is_hoistable_operand(
     skip_bounds_size: bool,
 ) -> bool {
     match e {
-        Expr::Var(v) => is_outer_local(*v, inside, owners, depth),
+        Expr::Var(v) => is_outer_local(m, *v, inside, owners, depth),
         Expr::Lit(
             Lit::Int(_)
             | Lit::Int64(_)
@@ -254,8 +336,14 @@ fn is_hoistable_operand(
     }
 }
 
-fn is_outer_local(v: Local, inside: &FxHashSet<Local>, owners: &Owners, depth: u32) -> bool {
-    !inside.contains(&v) && owners.of_local(v) == depth
+fn is_outer_local(
+    m: &Module,
+    v: Local,
+    inside: &FxHashSet<Local>,
+    owners: &Owners,
+    depth: u32,
+) -> bool {
+    !inside.contains(&v) && owners.of_local(v) == depth && !may_hold_finalizer(m, m.locals[v].ty)
 }
 
 fn is_hoistable_binop(op: BinOp, ty: OpTy) -> bool {
@@ -456,5 +544,199 @@ mod tests {
         let stats = licm(&mut m);
         assert_eq!(stats.licm, 0, "must leave in_range bounds guard intact");
         assert!(verify(&m).is_ok());
+    }
+
+    /// Field reads from a base record whose type may hold a finalizer (external handle, closure,
+    /// `Any`, handler, cell) must NOT be hoisted, whereas scalar fields of plain-data records are.
+    #[test]
+    fn skips_field_hoist_when_base_record_may_hold_finalizer() {
+        use crate::ir::{CtorRef, EffectDef, EnumDef, FnType, VariantDef};
+
+        let make_and_run = |second_field: fn(&mut Module) -> TypeId| -> u32 {
+            let mut m = Module::new();
+            let extra_ty = second_field(&mut m);
+            let rec_enum = m.add_enum(EnumDef {
+                name: "Rec".to_owned(),
+                params: 0,
+                variants: vec![VariantDef::named(
+                    "Rec",
+                    vec![("x", TypeId::INT), ("other", extra_ty)],
+                )],
+                error: false,
+                external: false,
+            });
+            let rec_ty = m.enum_type(rec_enum, Vec::new());
+            let ctor = CtorRef {
+                enum_id: rec_enum,
+                variant: 0,
+            };
+            let f = m.declare("run", true);
+            let r = m.local("r", rec_ty);
+            let n = m.local("n", TypeId::INT);
+            let i = m.local("i", TypeId::INT);
+            let acc = m.local("acc", TypeId::INT);
+
+            let field_x = Expr::Field {
+                base: Box::new(Expr::Var(r)),
+                ctor,
+                index: 0,
+            };
+            let loop_expr = Expr::Loop {
+                vars: vec![i, acc],
+                inits: vec![int(0), int(0)],
+                body: Box::new(Expr::If {
+                    cond: Box::new(bin(BinOp::Ge, OpTy::Int, var(i), var(n))),
+                    then: Box::new(var(acc)),
+                    else_: Box::new(Expr::Recur(vec![
+                        bin(BinOp::Add, OpTy::Int, var(i), int(1)),
+                        bin(BinOp::Add, OpTy::Int, var(acc), field_x),
+                    ])),
+                }),
+            };
+            m.define(f, vec![r, n], TypeId::INT, loop_expr);
+            assert!(verify(&m).is_ok());
+            let stats = licm(&mut m);
+            assert!(verify(&m).is_ok());
+            stats.licm
+        };
+
+        // Plain-data record: hoisting `r.x` is safe.
+        assert_eq!(make_and_run(|_| TypeId::FLOAT), 1);
+        assert_eq!(make_and_run(|_| TypeId::STRING), 1);
+
+        // External handle field: base record may hold a finalizer -> must NOT hoist `r.x`.
+        assert_eq!(
+            make_and_run(|m| {
+                let ext = m.add_enum(EnumDef {
+                    name: "Handle".to_owned(),
+                    params: 0,
+                    variants: Vec::new(),
+                    error: false,
+                    external: true,
+                });
+                m.enum_type(ext, Vec::new())
+            }),
+            0
+        );
+        // Closure field: may capture a finalizer -> must NOT hoist `r.x`.
+        assert_eq!(
+            make_and_run(|m| m.func(FnType::pure(vec![TypeId::INT], TypeId::INT))),
+            0
+        );
+        // `Any` field -> must NOT hoist `r.x`.
+        assert_eq!(make_and_run(|_| TypeId::ANY), 0);
+        // Handler capability field -> must NOT hoist `r.x`.
+        assert_eq!(
+            make_and_run(|m| {
+                let eff = m.add_effect(EffectDef::new("Res", Vec::new()));
+                m.handler(eff)
+            }),
+            0
+        );
+        // Mutable cell field -> must NOT hoist `r.x`.
+        assert_eq!(make_and_run(|m| m.cell(TypeId::INT)), 0);
+    }
+
+    /// A loop with 120 (> 8 * 16) distinct hoistable expressions must stop at
+    /// `MAX_HOISTED_PER_LOOP` across sweeps and converge cleanly inside `opt::run` without
+    /// tripping the debug convergence assertion.
+    #[test]
+    fn many_hoistable_expressions_converge_within_budget() {
+        let mut m = Module::new();
+        let f = m.declare("many", true);
+        let k = m.local("k", TypeId::INT);
+        let n = m.local("n", TypeId::INT);
+        let i = m.local("i", TypeId::INT);
+        let acc = m.local("acc", TypeId::INT);
+
+        let mut sum = var(acc);
+        for c in 1..=120 {
+            let term = bin(BinOp::Mul, OpTy::Int, var(k), int(c));
+            sum = bin(BinOp::Add, OpTy::Int, sum, term);
+        }
+        let loop_expr = Expr::Loop {
+            vars: vec![i, acc],
+            inits: vec![int(0), int(0)],
+            body: Box::new(Expr::If {
+                cond: Box::new(bin(BinOp::Ge, OpTy::Int, var(i), var(n))),
+                then: Box::new(var(acc)),
+                else_: Box::new(Expr::Recur(vec![
+                    bin(BinOp::Add, OpTy::Int, var(i), int(1)),
+                    sum,
+                ])),
+            }),
+        };
+        m.define(f, vec![k, n], TypeId::INT, loop_expr);
+        assert!(verify(&m).is_ok());
+
+        let stats = crate::opt::run(&mut m, &crate::opt::CoreFns::default(), true);
+        assert_eq!(
+            stats.licm,
+            super::MAX_HOISTED_PER_LOOP as u32,
+            "budget must cap total hoisted bindings per loop across sweeps"
+        );
+        assert!(verify(&m).is_ok());
+    }
+
+    /// `x * 0.0` and `x * -0.0` must NOT be merged by LICM deduplication, while identical
+    /// `x * 0.0` occurrences are still merged.
+    #[test]
+    fn does_not_merge_signed_zeros() {
+        let mut m = Module::new();
+        let f = m.declare("signed_zero", true);
+        let x = m.local("x", TypeId::FLOAT);
+        let n = m.local("n", TypeId::INT);
+        let i = m.local("i", TypeId::INT);
+        let acc = m.local("acc", TypeId::FLOAT);
+
+        let pos_mul = bin(BinOp::Mul, OpTy::Float, var(x), float(0.0));
+        let neg_mul = bin(BinOp::Mul, OpTy::Float, var(x), float(-0.0));
+        // Interleave with loop-varying `acc` so `x * 0.0` and `x * -0.0` are each maximal
+        // invariant subexpressions rather than part of a single larger invariant sum.
+        let combined = bin(
+            BinOp::Add,
+            OpTy::Float,
+            bin(
+                BinOp::Add,
+                OpTy::Float,
+                bin(BinOp::Add, OpTy::Float, var(acc), pos_mul.clone()),
+                neg_mul,
+            ),
+            pos_mul,
+        );
+        let loop_expr = Expr::Loop {
+            vars: vec![i, acc],
+            inits: vec![int(0), float(0.0)],
+            body: Box::new(Expr::If {
+                cond: Box::new(bin(BinOp::Ge, OpTy::Int, var(i), var(n))),
+                then: Box::new(var(acc)),
+                else_: Box::new(Expr::Recur(vec![
+                    bin(BinOp::Add, OpTy::Int, var(i), int(1)),
+                    combined,
+                ])),
+            }),
+        };
+        m.define(f, vec![x, n], TypeId::FLOAT, loop_expr);
+        assert!(verify(&m).is_ok());
+
+        let stats = licm(&mut m);
+        assert_eq!(
+            stats.licm, 2,
+            "x * 0.0 and x * -0.0 must be hoisted as 2 distinct locals (duplicate x * 0.0 merged)"
+        );
+        assert!(verify(&m).is_ok());
+
+        // Inspect the two hoisted `let` values to confirm both +0.0 and -0.0 are preserved.
+        let mut bits = Vec::new();
+        let mut cur = &m.functions[f].body;
+        while let Expr::Let { value, body, .. } = cur {
+            if let Expr::Binary { rhs, .. } = value.as_ref()
+                && let Expr::Lit(crate::ir::Lit::Float(v)) = rhs.as_ref()
+            {
+                bits.push(v.to_bits());
+            }
+            cur = body;
+        }
+        assert_eq!(bits, vec![0.0f64.to_bits(), (-0.0f64).to_bits()]);
     }
 }
