@@ -322,6 +322,16 @@ struct Cx<'a> {
     cell: Option<VarId>,
     /// The resume points met so far.
     resumes: Vec<ResumePoint>,
+    /// The per-conversion view slot (`em_vwK`) of each `Agg -> Any` conversion statement.
+    /// Each slot holds the creation reference of the box made by that conversion until the
+    /// conversion runs again, its source ends, or the function returns.
+    view_slots: FxHashMap<StmtId, usize>,
+    /// The view slots created from each by-value source variable, in slot order.
+    views_by_source: FxHashMap<VarId, Vec<usize>>,
+    /// The number of per-conversion view slots in this function.
+    view_slot_count: usize,
+    /// The view slot of the `Agg -> Any` statement currently being emitted, if any.
+    view_slot: Option<usize>,
 }
 
 /// A resume point of a state machine: what the frame of `state` restores, and where the input
@@ -436,8 +446,33 @@ impl Cx<'_> {
         }
     }
 
+    /// Releases one `Agg -> Any` view slot and clears it so a later release is a no-op.
+    fn release_view_slot(&mut self, slot: usize) {
+        let local = view_slot(slot);
+        self.w.stmt(&call("em_drop", [local.clone()]));
+        self.w.assign(&local, "NULL");
+    }
+
+    /// Releases the creation references of the `Agg -> Any` boxes made from `v`, if `v` is a
+    /// by-value source variable.
+    fn release_var_views(&mut self, v: VarId) {
+        if let Some(slots) = self.views_by_source.get(&v).cloned() {
+            for slot in slots {
+                self.release_view_slot(slot);
+            }
+        }
+    }
+
+    /// Releases every `Agg -> Any` creation reference this call still holds.
+    fn release_views(&mut self) {
+        for slot in 0..self.view_slot_count {
+            self.w.stmt(&call("em_drop", [view_slot(slot)]));
+        }
+    }
+
     /// What `unwind` and `fail` return.
     fn dummy_return(&mut self) {
+        self.release_views();
         self.w.ret(self.dummy.as_deref());
     }
 }
@@ -486,6 +521,11 @@ fn var(v: VarId) -> String {
     format!("v{}", ix(v))
 }
 
+/// The local `em_ref` slot holding the creation reference of an `Agg -> Any` conversion.
+fn view_slot(slot: usize) -> String {
+    format!("em_vw{slot}")
+}
+
 pub(crate) fn cty(r: Repr) -> &'static str {
     match r {
         Repr::I32 => "int32_t",
@@ -518,6 +558,32 @@ impl<'m> Emitter<'m> {
 
     fn repr(&self, ty: TypeId) -> Repr {
         repr_of(self.core(), ty)
+    }
+
+    /// The per-conversion view slots of `Agg -> Any` conversions in `f`, keyed by statement and
+    /// grouped by by-value source variable.
+    fn view_slots(&self, f: &Function) -> (FxHashMap<StmtId, usize>, FxHashMap<VarId, Vec<usize>>) {
+        let mut by_stmt = FxHashMap::default();
+        let mut by_source: FxHashMap<VarId, Vec<usize>> = FxHashMap::default();
+        for (id, stmt) in f.stmts.iter() {
+            let Stmt::Let {
+                dst: Some(d),
+                value: Value::Coerce(x),
+                ..
+            } = stmt
+            else {
+                continue;
+            };
+            if self.values.index(f.vars[*x].ty).is_some()
+                && self.values.index(f.vars[*d].ty).is_none()
+                && f.vars[*d].repr == Repr::Ref
+            {
+                let slot = by_stmt.len();
+                by_stmt.insert(id, slot);
+                by_source.entry(*x).or_default().push(slot);
+            }
+        }
+        (by_stmt, by_source)
     }
 
     /// The C type of a value of the Core type `ty`: the struct of a value layout, or the scalar
@@ -783,6 +849,8 @@ impl<'m> Emitter<'m> {
         };
         let ret = self.ct(f.ret);
         let machine = is_machine(f).then(|| self.fn_names[ix(id)].clone());
+        let (view_slots, views_by_source) = self.view_slots(f);
+        let view_slot_count = view_slots.len();
         let mut cx = Cx {
             f,
             dummy: dummy(ret, &self.values),
@@ -793,6 +861,10 @@ impl<'m> Emitter<'m> {
             machine: machine.clone(),
             cell: None,
             resumes: Vec::new(),
+            view_slots,
+            views_by_source,
+            view_slot_count,
+            view_slot: None,
         };
         self.seq(&mut cx, body, None);
         let sig = match &machine {
@@ -815,6 +887,9 @@ impl<'m> Emitter<'m> {
         let write = |w: &mut Writer| {
             for (ct, v, init) in &locals {
                 w.decl(ct, v, Some(init));
+            }
+            for slot in 0..view_slot_count {
+                w.decl("em_ref", &view_slot(slot), Some("NULL"));
             }
             if machine.is_some() {
                 resume_dispatch(w, f, &cx.resumes);
@@ -979,6 +1054,7 @@ impl<'m> Emitter<'m> {
                 if let (Some(dst), Some(v)) = (y.dst, v) {
                     let v = self.operand(v);
                     cx.w.assign(&var(dst), &v);
+                    cx.release_var_views(dst);
                 }
                 if !y.falls {
                     cx.goto(&y.end);
@@ -987,6 +1063,7 @@ impl<'m> Emitter<'m> {
             Term::Return(v) => match v {
                 Some(v) => {
                     let v = self.operand(v);
+                    cx.release_views();
                     cx.w.ret(Some(&v));
                 }
                 None => cx.dummy_return(),
@@ -1004,6 +1081,7 @@ impl<'m> Emitter<'m> {
                 if let (Some(dst), Some(v)) = (target.dst, value) {
                     let v = self.operand(v);
                     cx.w.assign(&var(dst), &v);
+                    cx.release_var_views(dst);
                 }
                 cx.goto(&target.end);
             }
@@ -1018,6 +1096,9 @@ impl<'m> Emitter<'m> {
                 for (i, &v) in vars.iter().enumerate() {
                     let ty = self.ty_cty(cx.f.vars[v].ty).to_owned();
                     cx.w.decl(&ty, &format!("t{i}"), Some(&values[i]));
+                }
+                for &v in &vars {
+                    cx.release_var_views(v);
                 }
                 for (i, &v) in vars.iter().enumerate() {
                     cx.w.assign(&var(v), &format!("t{i}"));
@@ -1089,9 +1170,16 @@ impl<'m> Emitter<'m> {
                     self.internal(format!("a call that may wait in {}", f.name));
                 }
                 cx.cell = f.reuse.get(&id).copied();
+                cx.view_slot = cx.view_slots.get(&id).copied();
                 self.value(cx, *dst, value);
                 if cx.cell.take().is_some() {
                     self.internal(format!("a value that takes no cell in {}", f.name));
+                }
+                if cx.view_slot.take().is_some() {
+                    self.internal(format!(
+                        "a view slot was not consumed by its coercion in {}",
+                        f.name
+                    ));
                 }
                 if let Some(edge) = on_suspend {
                     self.suspend_edge(cx, edge, *dst);
@@ -1115,6 +1203,9 @@ impl<'m> Emitter<'m> {
                     }
                     Some(_) => self.internal(format!("Flow IR failure edge in {}", f.name)),
                     None => {}
+                }
+                if let Some(d) = dst {
+                    cx.release_var_views(*d);
                 }
             }
             Stmt::If {
@@ -1176,6 +1267,9 @@ impl<'m> Emitter<'m> {
                 inits,
                 body,
             } => {
+                for &v in vars {
+                    cx.release_var_views(v);
+                }
                 for (&v, init) in vars.iter().zip(inits) {
                     let init = self.operand(init);
                     cx.w.assign(&var(v), &init);
@@ -1192,6 +1286,9 @@ impl<'m> Emitter<'m> {
                 cx.label(&head);
                 cx.w.append(text);
                 cx.label(&y.end);
+                for &v in vars {
+                    cx.release_var_views(v);
+                }
             }
             Stmt::Block { dst, label, body } => {
                 let y = Yield::new(*dst, stmt_label(id, "end"));
@@ -1204,6 +1301,7 @@ impl<'m> Emitter<'m> {
             Stmt::Protect { .. } => self.internal(format!("protect left in {}", f.name)),
             Stmt::Dup(v) => self.count(cx, "em_dup", *v),
             Stmt::Drop(v) => {
+                cx.release_var_views(*v);
                 if let Some(unpack) = f.unpacks.get(&id) {
                     self.unpack(cx, *v, unpack);
                     return;

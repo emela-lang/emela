@@ -2,7 +2,10 @@
 
 use crate::support;
 
-use emela_core::{Module, Roots, Type, dump, monomorphize, monomorphize_from, verify_monomorphic};
+use emela_core::{
+    Module, Roots, Type, dump, monomorphize, monomorphize_from, monomorphize_traced,
+    verify_monomorphic,
+};
 use support::{lower_files, try_lower_off};
 
 /// Monomorphizes from the exported functions and checks the result with the verifier.
@@ -349,8 +352,60 @@ enum Node[T] {
         effects(
             "  n = Leaf(1)\n  n match {\n    Leaf(x) -> { _ = dbg(x) }\n    Inner(_) -> ()\n  }\n"
         ),
-        ["Cell[Node[Int]]"]
+        Vec::<String>::new()
     );
+}
+
+/// An enum that contains itself at a different type argument (`Nest[List[T]]` in `Nest[T]`) with a
+/// generic capability field (`use Cell[T]`), and a 9-step cyclic enum with `Queue[A]`, monomorphize
+/// cleanly without adding synthetic type parameters to the enum (#1168).
+#[test]
+fn polymorphic_recursive_enum_with_capability_fields() {
+    let src = "\
+import Std.Queue.{Queue}
+
+effect Cell[T] {
+  fn get() -> T
+}
+
+enum Nest[T] {
+  End(use Cell[T])
+  More(Nest[List[T]])
+}
+
+enum Ring[A, B, C, D, E, F, G, H, I] {
+  Stop(use Queue[A])
+  Step(Ring[B, C, D, E, F, G, H, I, A])
+}
+
+handler Seven: Cell[Int] {
+  fn get() { 7 }
+}
+
+handler Singleton: Cell[List[Int]] {
+  fn get() { [42] }
+}
+
+fn main() {
+  with c = Seven, s = Singleton, q = Queue(4) {
+    a = End(c)
+    a match {
+      End(d) -> { _ = dbg(d.get()) }
+      More(_) -> ()
+    }
+    b: Nest[Int] = More(End(s))
+    b match {
+      More(End(d)) -> { _ = dbg(d.get()) }
+      _ -> ()
+    }
+    r: Ring[Int, Bool, String, Int, Bool, String, Int, Bool, String] = Stop(q)
+    _ = dbg(r)
+  }
+}
+";
+    let m = mono(&lower_files(&[("main.emel", src)]));
+    assert!(dump(&m).contains("End(handler Cell[A])"));
+    assert!(dump(&m).contains("Stop(handler Std.Queue.Queue[A])"));
 }
 
 /// An exported fn with a type parameter that its boundary types do not use is instantiated at
@@ -372,6 +427,20 @@ fn main() {
 ",
     )]));
     insta::assert_snapshot!(parts(&m, &["fn main(", "fn count"]));
+}
+
+/// A `main` whose inferred type has a type parameter is instantiated at `Never` under its own name.
+/// Lowering a trait function that takes a `Self` for `Never` leaves no call without an impl: the
+/// function is never called.
+#[test]
+fn a_generic_main_is_instantiated_at_never() {
+    let m = lower_files(&[("main.emel", "fn main() {\n  dbg(List.sort([]))\n}\n")]);
+    insta::assert_snapshot!(parts(&mono(&m), &["fn main(", "fn Ord.compare["]));
+    let roots: Vec<_> = (m.functions.iter())
+        .filter(|(_, f)| f.exported)
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(monomorphize_traced(&m, &roots).missing_impls, []);
 }
 
 /// Build, run and test hand monomorphized IR to the C and WASM pipelines, which monomorphize it

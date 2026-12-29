@@ -497,7 +497,11 @@ impl Lower<'_> {
             | Type::UInt64
             | Type::String
             | Type::Float => {
+                // Rows go together when the same values pass their tests: `0.0` and `-0.0` are equal.
                 let lit_of = |r: &Row| match r.test_on(v) {
+                    Some(PatRef::P(Pat::Lit(Lit::Float(x)))) if *x == 0.0 => {
+                        Some(Const::Float(0.0))
+                    }
                     Some(PatRef::P(Pat::Lit(lit))) => lit_const(lit),
                     _ => None,
                 };
