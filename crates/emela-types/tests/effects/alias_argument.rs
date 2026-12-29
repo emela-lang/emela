@@ -326,9 +326,13 @@ fn functions_inside_the_call() {
         "fn f() uses { Logger, Keep } {\n  log <- Logger\n  k <- Keep\n  give(log, |l| k.keep(|| l.info(\"a\")))\n}\n",
         &["effect set mismatch: expected `uses {}`, found `uses { l }`"],
     );
-    reports(
-        "fn f() uses { Logger } {\n  log <- Logger\n  with tasks = Tasks() { give(log, |l| ignore(tasks.start(|| l.info(\"a\")))) }\n}\n",
-        &["CapabilityLeak"],
+    // Reported at the body of f, which has several lines, so not with `reports`.
+    let out = render_effects(&format!(
+        "{DECLS}fn f() uses {{ Logger }} {{\n  log <- Logger\n  with tasks = Tasks() {{ give(log, |l| ignore(tasks.start(|| l.info(\"a\")))) }}\n}}\n"
+    ));
+    assert!(
+        out.contains("CapabilityLeak { cap: \"l\", from: Call("),
+        "{out}"
     );
 }
 
