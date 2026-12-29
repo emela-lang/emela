@@ -305,6 +305,54 @@ fn main() -> () uses {{ Async }} {{
     assert!(functions(&m, "main").iter().all(|f| f.suspends));
 }
 
+/// `Exit.attempt` asks the scheduler whether an interruption unwinds the code. In a program that
+/// cannot suspend, none does, and `Exit.attempt` is all that is left of the scheduler.
+#[test]
+fn an_attempt_alone_needs_no_scheduler() {
+    let attempt = "dbg(Exit.attempt(|| 10 / sum(3, 0)))";
+    let (m, _) = lower(&format!(
+        "import Std.Exit.{{Exit}}
+fn main() {{ with Plus(2) {{ {attempt} }} }}"
+    ));
+    assert!(m.scheduler.is_none());
+    let mut left: Vec<&str> = (functions(&m, "Rootstock.Scheduler").iter())
+        .map(|f| f.name.split('[').next().unwrap_or(&f.name))
+        .collect();
+    left.sort_unstable();
+    left.dedup();
+    assert_eq!(
+        left,
+        ["attempt", "attempt_kept", "goes_on", "is_unwound"]
+            .map(|f| format!("Rootstock.Scheduler.{f}"))
+    );
+    let constant = |name: &str| {
+        let [f] = functions(&m, &format!("Rootstock.Scheduler.{name}"))[..] else {
+            panic!("one function {name}");
+        };
+        matches!(f.body, Expr::Lit(_))
+    };
+    assert!(constant("is_unwound") && constant("goes_on"));
+
+    // With something that waits, the attempt is interrupted by the scheduler.
+    let (m, _) = lower(&format!(
+        "import Std.Exit.{{Exit}}
+{WAITS}
+fn main() -> () uses {{ Async }} {{
+  with (SystemClock, Sleeps(1), Plus(2)) {{
+    dbg((use Slow).wait())
+    {attempt}
+  }}
+  ()
+}}"
+    ));
+    assert!(m.scheduler.is_some());
+    assert!(
+        functions(&m, "Rootstock.Scheduler.is_unwound")
+            .iter()
+            .all(|f| { !matches!(f.body, Expr::Lit(_)) })
+    );
+}
+
 /// A function value gets the whole table. The handlers in it that nothing looks up go, the one
 /// that the function looks up stays.
 #[test]

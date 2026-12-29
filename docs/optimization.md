@@ -151,6 +151,13 @@ TCP, whose operations wait, so before this every program that opens it had the s
 that opens `Process` and only prints went from 154 KB to 8 KB on JS, from 126 KB to 16 KB on WASM,
 and from 18,257 to 342 lines of C.
 
+`Exit.attempt` is a function of the scheduler. It asks whether an interruption unwinds the fiber, and
+notes that the program goes on after a defect. In a program that cannot suspend no fiber is
+interrupted and nothing reads the note, so both calls have a constant for an answer, and a program
+that only attempts has no scheduler either. The 13 such programs of the tests shrank by 62% to 92% on
+JS, by 56% to 98% in C and by 44% to 82% on WASM: the shortest went from 303 KB to 6 KB of C. For four
+of them the compiler executed 14% to 22% fewer instructions on C, and clang 57% to 85% fewer at `-O0`.
+
 ### Code for values that nothing makes
 
 The scheduler is a module of the library written in Emela. The same queues and waits serve tasks,

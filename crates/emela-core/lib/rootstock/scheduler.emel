@@ -1415,15 +1415,14 @@ fn end_exhausted(x: Exhaustion, defect: Cause[{}], thrown: Option[Cause[{}]]) ->
 
 ## `Exit.attempt(run)` (`[task.cause]`). An interruption is not caught. While the fiber unwinds by one, a
 ## defect (a release that failed on the way) is not caught either: it stays the result of the fiber.
+##
+## A program that cannot suspend keeps this and `attempt_kept` without the rest of the scheduler: the
+## compiler answers there what they ask of it, `is_unwound` and `goes_on` (`opt::suspension`).
 pub fn attempt[A, E, R](run: fn() -> A fails E uses { R }) -> Exit[A, E] uses { R } {
   exit = attempt_kept(run)
   exit match {
-    Failure(cause) -> {
-      cause = Kernel.recast(cause)
-      # The program goes on, so raising it again later is an ordinary defect.
-      if is_defect(cause) { write(marks(cause).global, False) } else { () }
-    }
-    Success(_) -> ()
+    Failure(cause) -> goes_on(Kernel.recast(cause))
+    Success(_)     -> ()
   }
   exit
 }
@@ -1433,9 +1432,8 @@ pub fn attempt_kept[A, E, R](run: fn() -> A fails E uses { R }) -> Exit[A, E] us
   exit = Kernel.capture(run)
   exit match {
     Failure(cause) -> {
-      fiber = current()
-      unwinding = !is_outside(fiber) && is_unwinding(fiber)
-      if Kernel.is_interruption(cause) || unwinding && Cause.kind(cause) == Die {
+      unwound = is_unwound()
+      if Kernel.is_interruption(cause) || unwound && Cause.kind(cause) == Die {
         Kernel.raise(cause)
       } else {
         ()
@@ -1444,6 +1442,17 @@ pub fn attempt_kept[A, E, R](run: fn() -> A fails E uses { R }) -> Exit[A, E] us
     Success(_) -> ()
   }
   exit
+}
+
+## Whether an interruption unwinds the running fiber.
+fn is_unwound() -> Bool {
+  fiber = current()
+  !is_outside(fiber) && is_unwinding(fiber)
+}
+
+## The program goes on after `cause`, so raising it again later is an ordinary defect.
+fn goes_on(cause: Cause[{}]) -> () {
+  if is_defect(cause) { write(marks(cause).global, False) } else { () }
 }
 
 # ---- Tasks (`[task.group]`, `[task.background]`) ----

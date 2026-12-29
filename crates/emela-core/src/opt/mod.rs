@@ -443,6 +443,9 @@ pub enum CoreFn {
     /// `Std.Array.fold`, which the array fold law matches (D4/PR-031). As with [`CoreFn::ArrayMap`],
     /// δ already left it as a call.
     ArrayFold,
+    /// A function of the scheduler whose calls [`suspension`] answers in a program that cannot
+    /// suspend. It is only recorded until then.
+    Answered,
 }
 
 /// The bundled core functions lowering identified, by IR function ([`CoreFn`]).
