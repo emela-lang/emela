@@ -72,15 +72,7 @@ jobs:
       # the workspace has none: add `cargo test --doc` when one appears.
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-nextest,mold
-      # The tests build hundreds of C programs, most of them small: at -O0 the linker takes about a
-      # third of the time of such a build, and more than half with the sanitizers. A pull request
-      # links them with mold; the merge queue uses the linker of the system, as `emela build` does.
-      - name: Link with mold
-        if: github.event_name == 'pull_request'
-        run: |
-          sudo ln -sf "$(command -v ld.mold)" "$(realpath "$(command -v ld)")"
-          ld --version
+          tool: cargo-nextest
       # Unpack into the checkout, where the tests were built: they start `target/debug/emela` by
       # the path built into them. The run on Bun unpacks over the first.
       #
