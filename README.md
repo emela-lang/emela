@@ -222,6 +222,7 @@ compile for native or WASM (E5001, [`[target.wasm.external]`](spec/targets/wasm.
 | -------------- | --------------------------------------------------------------------------------------------- |
 | `emela new`    | Creates a new Pome in a new directory; `--lib` creates a library                              |
 | `emela check`  | Reports diagnostics without compiling                                                         |
+| `emela lint`   | Reports what `check` does and lints; `--fix` applies the automatic quick fixes                |
 | `emela run`    | Compiles and runs: JavaScript on Node.js or Bun, a native executable, or WASM with `wasmtime` |
 | `emela build`  | Compiles under `target/emela/js` (JS), a native executable (C), or `main.wasm` (WASM)         |
 | `emela test`   | Runs the functions marked `@test`; `--reporter pretty\|plain\|agent` picks the output         |

@@ -38,6 +38,7 @@ pub use command::fmt::{
     FmtFailure, FmtReport, FmtTarget, STDIN_DISPLAY, STDIN_PATH, WriteFile, fmt, fmt_targets,
     format_source,
 };
+pub use command::lint::lint_fix;
 pub use diagnostic::{Diagnostic, HELP_PREFIX, Label, Location, Severity, Span, error_count};
 /// The lowered program the output stages read ([`Backend`]).
 pub use emela_core::Module as CoreModule;
@@ -71,10 +72,10 @@ pub use js_host::{JS_HOST_ENV, JsHost, NODE_ENV, js_host, js_host_program};
 pub use output::{BuildOutput, OutputFile, write_files, write_output};
 pub use pipeline::{
     Backend, CORE_DIR, Checked, CoreSource, Frontend, LexOnly, NoJsBackend, Parsed, RunOptions,
-    Runner, build, bundled_path, check, check_with_all_std, run,
+    Runner, build, bundled_path, check, check_with_all_std, lint, lint_with_all_std, run,
 };
 pub use profile::{PROFILE_FILE, Profiler, SYMBOLS_FILE};
-pub use project::pome::project_dependencies;
+pub use project::pome::{dependency_diagnostic, project_dependencies};
 pub use project::{
     DOC_OUT_DIR, Dependencies, DependencyPome, DependencyRef, ENTRY_FILE, Input, JS_OUT_DIR,
     NATIVE_OUT_DIR, SOURCE_DIR, TEST_DIR, WASM_OUT_DIR, enclosing_project_target, project_target,

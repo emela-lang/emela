@@ -10,7 +10,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use emela_driver::{Analysis, Diagnostic, FileId, FileSystem, Frontend, Input, NavTarget};
+use emela_driver::{
+    Analysis, CodeActionKind, Diagnostic, FileId, FileSystem, Frontend, Input, NavTarget,
+};
 use lsp_server::{
     Connection, ErrorCode, Message, Notification, ProtocolError, Request, RequestId, Response,
 };
@@ -99,6 +101,7 @@ pub fn capabilities() -> lsp::ServerCapabilities {
                 code_action_kinds: Some(vec![
                     lsp::CodeActionKind::REFACTOR_REWRITE,
                     lsp::CodeActionKind::QUICKFIX,
+                    convert::FIX_ALL,
                 ]),
                 ..lsp::CodeActionOptions::default()
             },
@@ -556,7 +559,8 @@ where
         Some(convert::semantic_tokens(index, &tokens))
     }
 
-    /// Refactorings and diagnostic-linked quick fixes. `null` for files that cannot be checked.
+    /// Refactorings and diagnostic-linked quick fixes, and the automatic ones of the whole document
+    /// when `context.only` asks for them. `null` for files that cannot be checked.
     fn code_actions(
         &mut self,
         params: &lsp::CodeActionParams,
@@ -564,23 +568,41 @@ where
         let uri = &params.text_document.uri;
         let (analysis, program, file) = self.check_file(uri)?;
         let index = analysis.sources[file].line_index();
-        let start = convert::offset(index, params.range.start)?;
-        let end = convert::offset(index, params.range.end)?.max(start);
-        let range = line_index::TextRange::new(start, end);
-        let actions = F::code_actions(&program, &analysis, file, range)
-            .into_iter()
-            .filter(|action| {
-                let kind = convert::code_action_kind(action.kind);
-                params.context.only.as_ref().is_none_or(|only| {
-                    only.iter().any(|requested| {
-                        requested.as_str().is_empty()
-                            || requested == &kind
-                            || kind
-                                .as_str()
-                                .starts_with(&format!("{}.", requested.as_str()))
-                    })
-                })
+        let only = params.context.only.as_deref();
+        // Whatever the range is, so its position is not looked at.
+        let fix_all = only
+            .is_some_and(|only| only.iter().any(|kind| includes(kind, &convert::FIX_ALL)))
+            .then(|| F::fix_all(&program, &analysis, file))
+            .flatten();
+        let range = convert::offset(index, params.range.start)
+            .zip(convert::offset(index, params.range.end))
+            .map(|(start, end)| line_index::TextRange::new(start, end.max(start)));
+        if range.is_none() && fix_all.is_none() {
+            return None;
+        }
+        let mut actions = range.map_or_else(Vec::new, |range| {
+            F::code_actions(&program, &analysis, file, range)
+        });
+        actions.retain(|action| {
+            let kind = convert::code_action_kind(action.kind);
+            only.is_none_or(|only| {
+                only.iter()
+                    .any(|asked| asked.as_str().is_empty() || includes(asked, &kind))
             })
+        });
+        // The quick fix of W3003 is the refactoring of the same fn, tied to the diagnostic. The
+        // refactoring is left out only when the response has that quick fix.
+        let quickfixes: Vec<_> = actions
+            .iter()
+            .filter(|action| action.kind == CodeActionKind::QuickFix)
+            .map(|action| action.edits.clone())
+            .collect();
+        actions.retain(|action| {
+            action.kind != CodeActionKind::RefactorRewrite || !quickfixes.contains(&action.edits)
+        });
+        let actions = actions
+            .into_iter()
+            .chain(fix_all)
             .map(|action| {
                 let diagnostics = action
                     .diagnostics
@@ -778,7 +800,7 @@ where
             tests: None,
             experimental: Vec::new(),
         };
-        let Checked { analysis, program } = self.check(&input);
+        let Checked { analysis, program } = self.check(&input, None);
         let program = program?;
         let file = analysis.bundled_file(&rel)?;
         let offset = convert::offset(analysis.sources[file].line_index(), position.position)?;
@@ -831,17 +853,25 @@ where
             input if !input.single_file => Input::resolve(&self.fs, &input.base).ok()?,
             input => input,
         };
-        let (input, _) = with_dependencies(&self.fs, input);
-        let Checked { analysis, program } = self.check(&input);
+        let (input, problem) = with_dependencies(&self.fs, input);
+        let Checked { analysis, program } = self.check(&input, problem.as_ref());
         let program = program?;
         let file = analysis.sources.file_id(&path)?;
         Some((analysis, program, file))
     }
 
-    fn check(&mut self, input: &Input) -> Checked<F::Program> {
+    /// The check of `emela lint` (`[lsp.project]`). `problem` is an error found before it, with
+    /// which there are no lints.
+    fn check(&mut self, input: &Input, problem: Option<&Diagnostic>) -> Checked<F::Program> {
         let make_frontend = &mut self.make_frontend;
-        self.checks.get_or_check(&self.fs, input, |fs| {
-            emela_driver::check_with_all_std(fs, input, &mut make_frontend())
+        let lints = !problem.is_some_and(Diagnostic::is_error);
+        self.checks.get_or_check(&self.fs, input, lints, |fs| {
+            let mut frontend = make_frontend();
+            if lints {
+                emela_driver::lint_with_all_std(fs, input, &mut frontend)
+            } else {
+                emela_driver::check_with_all_std(fs, input, &mut frontend)
+            }
         })
     }
 
@@ -1023,7 +1053,7 @@ where
         for input in inputs {
             let (input, problem) = with_dependencies(&self.fs, input);
             let input = &input;
-            let analysis = self.check(input).analysis;
+            let analysis = self.check(input, problem.as_ref()).analysis;
             // Diagnostics without a location attach to the entry, or to `Pome.toml` if none.
             let anchor = input
                 .entry
@@ -1116,6 +1146,13 @@ struct CheckedAt<P> {
     offset: line_index::TextSize,
 }
 
+/// Whether `kind` is `asked` or a kind under it (`source.fixAll.emela` is under `source`).
+fn includes(asked: &lsp::CodeActionKind, kind: &lsp::CodeActionKind) -> bool {
+    kind.as_str()
+        .strip_prefix(asked.as_str())
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
 /// Reads the request's params and builds the response; InvalidParams if they cannot be read.
 fn respond<P, R>(request: Request, f: impl FnOnce(P) -> R) -> Response
 where
@@ -1161,10 +1198,12 @@ fn with_dependencies(fs: &dyn FileSystem, input: Input) -> (Input, Option<Diagno
             (input, None)
         }
         Err(e) => {
-            let diagnostic = Diagnostic::error(format!("the dependencies cannot be used: {e}"))
-                .with_code(emela_driver::code::DEPENDENCIES_NOT_READY)
-                .with_note("run `emela pome install` to get them")
-                .at(emela_driver::Location::Path(input.base.join(PROJECT_FILE)));
+            let diagnostic = emela_driver::dependency_diagnostic(&e).unwrap_or_else(|| {
+                Diagnostic::error(format!("the dependencies cannot be used: {e}"))
+                    .with_code(emela_driver::code::DEPENDENCIES_NOT_READY)
+                    .with_note("run `emela pome install` to get them")
+                    .at(emela_driver::Location::Path(input.base.join(PROJECT_FILE)))
+            });
             (input, Some(diagnostic))
         }
     }

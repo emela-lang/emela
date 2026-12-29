@@ -15,7 +15,7 @@ use crate::fetch::transport::Transport;
 use crate::fetch::{FetchError, Fetcher};
 use crate::hash::MANIFEST_FILE;
 use crate::lock::{LOCK_FILE, Lock, Locked};
-use crate::manifest::Manifest;
+use crate::manifest::{Manifest, ManifestError};
 use crate::mvs::{self, Requirements};
 use crate::source_path::SourcePath;
 use crate::version::Version;
@@ -25,6 +25,12 @@ pub enum PomeError {
     /// No `Pome.toml` in the directory or its ancestors.
     NoProject(PathBuf),
     Manifest(String),
+    /// The same Pome in both `[dependencies]` and `[dev-dependencies]` of the `Pome.toml` at
+    /// `manifest`, or an `add --dev` that would put it in both (E2308).
+    InBoth {
+        manifest: PathBuf,
+        message: String,
+    },
     Lock(String),
     Fetch(FetchError),
     /// A wrong argument (`remove` of something not depended on, a malformed source path...).
@@ -32,6 +38,19 @@ pub enum PomeError {
     /// Dependencies use `@external` without `[external] allow` (spec 4.7).
     External(String),
     Io(String),
+}
+
+impl PomeError {
+    /// The error `e` of the `Pome.toml` at `file`.
+    pub fn of_manifest(file: &Path, e: &ManifestError) -> PomeError {
+        match e {
+            ManifestError::InBoth(_) => PomeError::InBoth {
+                manifest: file.to_path_buf(),
+                message: e.to_string(),
+            },
+            ManifestError::Invalid(_) => PomeError::Manifest(format!("{}: {e}", file.display())),
+        }
+    }
 }
 
 impl fmt::Display for PomeError {
@@ -49,6 +68,9 @@ impl fmt::Display for PomeError {
             | PomeError::Usage(m)
             | PomeError::External(m)
             | PomeError::Io(m) => f.write_str(m),
+            PomeError::InBoth { manifest, message } => {
+                write!(f, "{}: {message}", manifest.display())
+            }
             PomeError::Fetch(e) => e.fmt(f),
         }
     }
@@ -175,14 +197,15 @@ impl Project {
             }
         };
         if dev && self.manifest.dependencies.contains_key(&path) {
-            return Err(PomeError::Usage(format!(
-                "`{path}` is in [dependencies]; the tests can use it as it is"
-            )));
+            return Err(PomeError::InBoth {
+                manifest: self.root.join(MANIFEST_FILE),
+                message: format!("`{path}` is in [dependencies]; the tests can use it as it is"),
+            });
         }
         if !path.is_version_of(&version) {
             return Err(PomeError::Usage(major_mismatch(&path, &version)));
         }
-        let manifest_error = |e: crate::manifest::ManifestError| PomeError::Manifest(e.0);
+        let manifest_error = |e: ManifestError| PomeError::Manifest(e.to_string());
         let moved = match dev {
             true => None,
             false => edit::move_dependency(
@@ -240,7 +263,7 @@ impl Project {
         };
         let from = requirements.get(&path).map(|r| r.version.clone());
         let text = edit::remove_dependency(&self.text, table, &path)
-            .map_err(|e| PomeError::Manifest(e.0))?
+            .map_err(|e| PomeError::Manifest(e.to_string()))?
             .ok_or_else(|| {
                 PomeError::Usage(format!(
                     "`{path}` is not in [dependencies] or [dev-dependencies]"
@@ -310,7 +333,7 @@ impl Project {
                     edit::DEPENDENCIES
                 };
                 text = edit::set_dependency(&text, table, path, &latest)
-                    .map_err(|e| PomeError::Manifest(e.0))?;
+                    .map_err(|e| PomeError::Manifest(e.to_string()))?;
                 changes.push(Change {
                     path: path.clone(),
                     from: Some(current.clone()),
@@ -412,7 +435,8 @@ impl Project {
         }
         let allowed: Vec<SourcePath> = allowed.into_iter().map(|p| p.path.clone()).collect();
         if !allowed.is_empty() {
-            text = edit::allow_external(&text, &allowed).map_err(|e| PomeError::Manifest(e.0))?;
+            text = edit::allow_external(&text, &allowed)
+                .map_err(|e| PomeError::Manifest(e.to_string()))?;
             manifest = parse_manifest(&text, &self.root.join(MANIFEST_FILE))?;
         }
         let external = external_changes(self.lock.as_ref(), &lock);
@@ -686,7 +710,7 @@ fn missing_lock() -> PomeError {
 }
 
 fn parse_manifest(text: &str, file: &Path) -> Result<Manifest, PomeError> {
-    Manifest::parse(text).map_err(|e| PomeError::Manifest(format!("{}: {e}", file.display())))
+    Manifest::parse(text).map_err(|e| PomeError::of_manifest(file, &e))
 }
 
 fn read(file: &Path) -> Result<String, PomeError> {
