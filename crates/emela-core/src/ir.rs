@@ -1403,8 +1403,9 @@ pub enum Expr {
     /// are never tried (`[error.escape]`). Defects and interruptions are not failures and never
     /// reach the arms. A failure that no arm matches propagates outward, whether its error is named in no
     /// arm or only in arms that do not match its value (`NotFound(id: 1)` against
-    /// `NotFound(id: 2)`, `[error.escape]`). Failures inside arms propagate outward. `body` is not
-    /// in tail position (spec 6.8).
+    /// `NotFound(id: 2)`, `[error.escape]`). Failures inside arms propagate outward. `body` and
+    /// the guards are not in tail position; the bodies of the arms are when the escape is
+    /// (`[fn.loop]`).
     ///
     /// The IR does not record whether the arms cover an error: the type checker removes an error
     /// from E only when they do, so an error some value of which may go unmatched is still in E,

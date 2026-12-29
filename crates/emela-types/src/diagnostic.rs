@@ -170,6 +170,9 @@ pub enum DiagnosticKind {
     /// do not match. `ensure` tells whether the module can write an ensure statement instead
     /// (Experimental `ensure`, `[fn.ensure]`), which the help then names.
     RefutableBinding { missing: Vec<SmolStr>, ensure: bool },
+    /// A const in a binding pattern that always matches (E3108, `[data.const]`). One in a pattern
+    /// that can fail is part of [`DiagnosticKind::RefutableBinding`].
+    ConstInBinding { name: SmolStr },
     /// An arm fully covered by the arms above it (W3101, spec 6.5). A warning.
     UnreachableArm,
     /// The instead block of an ensure statement whose pattern always matches and has no guard

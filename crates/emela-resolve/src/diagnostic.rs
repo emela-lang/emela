@@ -51,8 +51,6 @@ pub enum NotTail {
     LaterStatement,
     /// The target of an `escape`, whose arms can run after it.
     EscapeTarget,
-    /// The body of an arm of an `escape`.
-    EscapeArm,
     /// The operand of postfix `!`, whose match runs after it (Experimental
     /// `option-error-operators`).
     Divert,

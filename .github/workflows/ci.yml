@@ -60,10 +60,9 @@ jobs:
     uses: ./.github/workflows/ci-platforms.yml
 
   # The compiler and its tests for Linux, built once for `rust` and `emela`. A job that uses
-  # neither is not in those two, so that it does not wait for the build.
+  # neither is not in those two, so that it does not wait for the build. The build does not wait for
+  # `changes` either: it looks at the change itself.
   build:
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
     uses: ./.github/workflows/ci-build.yml
 
   # The test suite of the compiler, on Linux.

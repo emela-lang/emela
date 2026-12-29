@@ -1454,9 +1454,8 @@ mod tests {
         assert_eq!(n, 2, "{ir}");
     }
 
-    /// A `Recur` in an `escape` arm, which the source cannot write (E3111 of `[fn.loop]`: the arms are no
-    /// tail position) and the IR allows. The rule does not look for one there, and leaves the whole
-    /// loop alone.
+    /// A `Recur` in an `escape` arm, which is a tail position (`[fn.loop]`). The rule does not look
+    /// for one there, and leaves the whole loop alone.
     #[test]
     fn a_loop_that_continues_from_an_escape_arm() {
         // loop (i = 0, best = Nowhere) {

@@ -559,6 +559,21 @@ fn retry(n: Int) -> Int {
   }
 }
 
+fn target(n: Int) -> Int {
+  loop go(n:) {
+    { fetch() escape { Timeout where n > 0 -> go(n - 1) } } escape { _ -> 0 }
+  }
+}
+
+fn guard(n: Int) -> Int {
+  loop go(n:) {
+    fetch() escape {
+      Timeout where go(n - 1) > 0 -> 1
+      _ -> 0
+    }
+  }
+}
+
 fn statement(n: Int) -> Int {
   loop go(i: n) {
     go(i)
@@ -938,6 +953,71 @@ handler Store: Kv {
 handler Extra: Kv {
   fn put(_, _) { 0 }
   fn get() { 0 }
+}
+
+fn main() {}
+"#,
+        )],
+        "home/main.emel",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// A const cannot be written in a binding pattern, or in the pattern of a parameter or a `for`, even
+/// one whose value always matches (E3108 at the const, `[data.const]`). A pattern that can fail is
+/// reported as a whole, and a match may compare with either const.
+#[test]
+fn consts_in_binding_patterns() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"import Std.Generator.{Yield}
+
+type Origin(at: ())
+
+const UNIT = ()
+
+const ORIGIN = Origin(UNIT)
+
+const LIMIT = 5
+
+trait Place {
+  fn place(self, at: ()) -> Int
+}
+
+impl Origin: Place {
+  fn place(self, UNIT) { 1 }
+}
+
+effect Mark {
+  fn mark(at: ()) -> Int
+}
+
+handler Marks: Mark {
+  fn mark(UNIT) { 1 }
+}
+
+fn units(out: use Yield[(), ()]) { out.yield(()) }
+
+fn bindings() {
+  UNIT = ()
+  (ORIGIN, x) = (Origin(()), 1)
+  Origin(at: UNIT) = Origin(())
+  (LIMIT, UNIT) = (5, ())
+  x
+}
+
+fn parameters() {
+  for UNIT <- units { () }
+  |UNIT| 1
+}
+
+fn matches(at: ()) -> Int {
+  at match {
+    UNIT -> 1
+  }
 }
 
 fn main() {}
