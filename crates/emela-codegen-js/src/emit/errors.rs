@@ -1,7 +1,7 @@
-//! Emits errors (spec chapter 7).
+//! Emits errors (`[error]`).
 //!
-//! Failures are returned as values (spec 16.5). `fail e` returns the error value wrapped in the
-//! runtime's `$Fail`, and when a fallible call (`Expr::Call::fails`) yields a `$Fail`, it is
+//! Failures are returned as values (`[target.impl-hint]`). `fail e` returns the error value wrapped
+//! in the runtime's `$Fail`, and when a fallible call (`Expr::Call::fails`) yields a `$Fail`, it is
 //! passed to the failure target: the innermost `escape`, or the function's caller.
 //!
 //! `escape` becomes two nested labeled blocks.
@@ -52,7 +52,8 @@ impl Emitter<'_> {
     /// (`show`).
     ///
     /// An error whose type satisfies Show is shown by its Show: the display of the structure, or
-    /// its written impl. Any other error is shown by its name (spec 14.3, `Module::error_display`).
+    /// its written impl. Any other error is shown by its name (`[dyn.error]`,
+    /// `Module::error_display`).
     pub(super) fn error_descriptors(&mut self) {
         let m = self.m;
         let mut any = false;
@@ -196,7 +197,7 @@ impl Emitter<'_> {
             self.line("}");
         }
         // A failure no arm matched (an error with no arm, or a value that partial arms did not
-        // match) propagates outward (spec 7.3).
+        // match) propagates outward (`[error.escape]`).
         if !wildcard {
             let propagate = self.propagate_stmt(&cell);
             self.line(&propagate);

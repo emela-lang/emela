@@ -54,7 +54,7 @@ pub(crate) fn resolve<'n>(text: &str, name: impl Fn(usize) -> &'n str) -> String
     out
 }
 
-/// Whether `name` can be used as a C identifier (a host function name, spec 12.1).
+/// Whether `name` can be used as a C identifier (a host function name, `[ext.decl]`).
 pub(crate) fn is_c_identifier(name: &str) -> bool {
     let mut chars = name.chars();
     chars
