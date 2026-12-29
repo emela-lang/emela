@@ -84,6 +84,68 @@ fn reports_errors_with_exit_code_1() {
     assert!(!dir.path().join("Pome.lock").exists());
 }
 
+/// `[module.pome]`: the same Pome in both tables is E2308, at `Pome.toml`. `add --dev` does not
+/// write it (`[cmd.pome]`).
+#[test]
+fn a_pome_in_both_tables_is_an_error() {
+    let x = "\"github.com/acme/x\" = \"v1.0.0\"\n";
+    let both = project(&format!("{x}\n[dev-dependencies]\n{x}"));
+    let one = project(x);
+    let add = ["pome", "add", "--dev", "github.com/acme/x@v1.0.0"];
+    for (dir, args, message) in [
+        (
+            &both,
+            &["check"][..],
+            "is in both [dependencies] and [dev-dependencies]",
+        ),
+        (
+            &both,
+            &["build"],
+            "is in both [dependencies] and [dev-dependencies]",
+        ),
+        (
+            &both,
+            &["pome", "install"],
+            "is in both [dependencies] and [dev-dependencies]",
+        ),
+        (
+            &one,
+            &add,
+            "is in [dependencies]; the tests can use it as it is",
+        ),
+    ] {
+        let run = emela(dir.path(), args);
+        assert_eq!(run.code, Some(1), "{args:?}");
+        assert!(
+            run.stderr
+                .starts_with(&format!("error[E2308]: `github.com/acme/x` {message}\n"))
+                && run.stderr.contains("Pome.toml ]"),
+            "{args:?}: {}",
+            run.stderr
+        );
+    }
+}
+
+/// `dependencies` that is not a table is not a project without dependencies.
+#[test]
+fn dependencies_that_are_not_a_table_are_an_error() {
+    let dir = project("");
+    for key in ["dependencies", "dev-dependencies"] {
+        std::fs::write(
+            dir.path().join("Pome.toml"),
+            format!("{key} = [\"github.com/acme/x\"]\n"),
+        )
+        .unwrap();
+        let run = emela(dir.path(), &["check"]);
+        assert_eq!(run.code, Some(1), "{key}");
+        assert!(
+            run.stderr.contains("expected a map"),
+            "{key}: {}",
+            run.stderr
+        );
+    }
+}
+
 #[test]
 fn needs_a_project() {
     let dir = tempfile::tempdir().unwrap();

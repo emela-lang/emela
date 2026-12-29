@@ -1,0 +1,46 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/types.rs
+expression: "render(&analysis.diagnostics, &analysis.sources, false)"
+---
+error[E3102]: non-exhaustive match: pattern `_` not covered
+    ╭─[ src/main.emel:12:3 ]
+    │
+ 12 │   c match {
+    │   ┬  
+    │   ╰── 
+────╯
+
+error[E3102]: non-exhaustive match: patterns `(Some(_), False)`, `(Some(_), _)`, `(None, _)` not covered
+    ╭─[ src/main.emel:18:3 ]
+    │
+ 18 │   (Some(c), dark) match {
+    │   ───────┬───────  
+    │          ╰───────── 
+────╯
+
+error[E3102]: non-exhaustive match: pattern `_` not covered
+    ╭─[ src/main.emel:24:3 ]
+    │
+ 24 │   paint match {
+    │   ──┬──  
+    │     ╰──── 
+────╯
+
+error[E3108]: refutable pattern in binding: pattern `_` not covered
+    ╭─[ src/main.emel:30:3 ]
+    │
+ 30 │   RED = c
+    │   ─┬─  
+    │    ╰─── 
+────╯
+   = help: use `match` to handle the other cases
+
+error[E3102]: non-exhaustive match: patterns `Green`, `Blue` not covered
+    ╭─[ src/color.emel:18:3 ]
+    │
+ 18 │   c match {
+    │   ┬  
+    │   ╰── 
+────╯
+
+5 errors

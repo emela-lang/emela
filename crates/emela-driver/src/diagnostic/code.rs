@@ -76,6 +76,8 @@ pub const INVALID_ROOT_NAME: &str = "E2305";
 pub const DEPENDENCIES_NOT_READY: &str = "E2306";
 /// A dependency whose `[pome].targets` does not include the build target (spec 4.7).
 pub const UNSUPPORTED_TARGET: &str = "E2307";
+/// The same Pome in both `[dependencies]` and `[dev-dependencies]` (spec 4.7).
+pub const DEPENDENCY_IN_BOTH: &str = "E2308";
 /// A dependency written for an older minor version of the compiler (`[pome].emela`, spec 4.7).
 pub const OLDER_COMPILER_DEPENDENCY: &str = "W2301";
 /// A Pome in `[external] allow` that is not depended on (spec 4.7).

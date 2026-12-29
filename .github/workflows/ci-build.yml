@@ -47,14 +47,26 @@ jobs:
         target/debug/deps/libemela_*
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      # Every test job waits for this one, so ci.yml starts it at once, not after its job `changes`:
+      # a job waits several seconds for a runner, and the two waits would add up. It looks at the
+      # change itself, as that job does, and does nothing more when no test needs the build.
+      - name: Look for changes beyond the documentation
+        id: changes
+        env:
+          EVENT: ${{ github.event_name }}
+          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
+        run: scripts/ci/changes.sh
       - uses: Swatinem/rust-cache@v2
+        if: steps.changes.outputs.code == 'true'
         with:
           shared-key: test
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # Of the newest build of main. The wrapper is in the key because cargo does not read it.
       - uses: actions/cache/restore@v6
         id: libraries
-        if: github.event_name == 'pull_request'
+        if: steps.changes.outputs.code == 'true' && github.event_name == 'pull_request'
         with:
           path: ${{ env.LIBRARIES }}
           key: libraries-${{ hashFiles('scripts/ci/rustc-optimize-libraries.sh') }}-${{ github.sha }}
@@ -63,19 +75,21 @@ jobs:
         if: steps.libraries.outputs.cache-matched-key != ''
         run: scripts/ci/libraries.sh reuse target/libraries.txt
       - uses: taiki-e/install-action@v2
+        if: steps.changes.outputs.code == 'true'
         with:
           tool: cargo-nextest
       # Set on the step, not the job: rust-cache would key the cache on it, but it caches only the
       # dependencies, which are not compiled through the wrapper.
       - name: Build the tests
+        if: steps.changes.outputs.code == 'true'
         env:
           RUSTC_WORKSPACE_WRAPPER: ${{ github.workspace }}/scripts/ci/rustc-optimize-libraries.sh
         run: cargo nextest archive --workspace --locked --archive-file tests.tar.zst
       - name: List the sources of the libraries
-        if: github.event_name == 'push'
+        if: steps.changes.outputs.code == 'true' && github.event_name == 'push'
         run: scripts/ci/libraries.sh record target/libraries.txt
       - uses: actions/cache/save@v6
-        if: github.event_name == 'push'
+        if: steps.changes.outputs.code == 'true' && github.event_name == 'push'
         with:
           path: ${{ env.LIBRARIES }}
           key: libraries-${{ hashFiles('scripts/ci/rustc-optimize-libraries.sh') }}-${{ github.sha }}
@@ -83,21 +97,21 @@ jobs:
       # default. Long distance matching finds it. A window of 2^27 bytes is the largest a decoder
       # accepts without being told, so nextest still reads the archive.
       - name: Compress the tests again
-        if: github.event_name != 'push'
+        if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
         run: |
           zstd -dc tests.tar.zst | zstd -q --long=27 -T0 -3 -o tests-long.tar.zst
           mv tests-long.tar.zst tests.tar.zst
           ls -l tests.tar.zst
       # The archive is already compressed with zstd; compressing it again only costs time.
       - uses: actions/upload-artifact@v7
-        if: github.event_name != 'push'
+        if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
         with:
           name: tests-linux
           path: tests.tar.zst
           compression-level: 0
           retention-days: 1
       - uses: actions/upload-artifact@v7
-        if: github.event_name != 'push'
+        if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
         with:
           name: emela-linux
           path: target/debug/emela

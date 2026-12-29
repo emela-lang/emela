@@ -1,0 +1,41 @@
+error Timeout
+
+effect Cell[T] {
+  fn get() -> T
+}
+
+type Job[E](run: fn() -> () fails E)
+
+type Held[T](cell: use Cell[T])
+
+handler Failing: Cell[Job[Timeout]] {
+  fn get() { Job(run: || { fail Timeout }) }
+}
+
+handler Passing: Cell[Job[Timeout]] {
+  fn get() { Job(run: || ()) }
+}
+
+fn attempt(h: Held[Job[Timeout]]) -> Int {
+  job = h.cell.get()
+  f = job.run
+  {
+    f()
+    1
+  } escape {
+    Timeout -> 100
+  }
+}
+
+fn read(hs: List[Held[Job[Timeout]]], n: Int) -> Int {
+  hs match {
+    [] -> n
+    [h, ..rest] -> read(rest, n + attempt(h))
+  }
+}
+
+fn main() {
+  with c = Failing, d = Passing {
+    _ = dbg(read([Held(cell: c), Held(cell: d), Held(cell: d)], 0))
+  }
+}
