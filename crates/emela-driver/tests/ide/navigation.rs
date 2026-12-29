@@ -851,3 +851,51 @@ fn main() {}
     let tags = renamed(main_file, place("</box>\n}", 2), "frame");
     assert_eq!(tags, main.replace("box", "frame"));
 }
+
+/// The same for a tag that names a local fn, and hover on the name of an attribute.
+#[test]
+fn a_local_fn_as_a_tag() {
+    let main = "\
+fn page() -> Int {
+  fn box(size: fn() -> Int) -> Int { size() }
+  size = 1
+  <box size />
+}
+
+fn main() {}
+";
+    let (analysis, program) = checked(&[
+        ("/app/Pome.toml", "[experimental]\nmarkup = true\n"),
+        ("/app/src/main.emelx", main),
+    ]);
+    let (_, data) = analysis
+        .modules
+        .iter()
+        .find(|(_, m)| m.file.ends_with("main.emelx"))
+        .unwrap();
+    let file = analysis.sources.file_id(&data.file).unwrap();
+    let renamed = |needle: &str, to: &str| {
+        let edits = Typecheck::rename(&program, &analysis, file, at(main, needle), to).unwrap();
+        let mut out = main.to_owned();
+        for (target, text) in edits.iter().rev() {
+            out.replace_range(std::ops::Range::<usize>::from(target.range), text);
+        }
+        out
+    };
+    assert_eq!(
+        renamed("size = 1", "n"),
+        main.replace("size = 1", "n = 1")
+            .replace("<box size", "<box size={n}")
+    );
+    assert_eq!(
+        renamed("size: fn", "width"),
+        main.replace("size: fn", "width: fn")
+            .replace("size()", "width()")
+            .replace("<box size", "<box width={size}")
+    );
+    for skip in [0, 2] {
+        let offset = at(main, "size />") + TextSize::new(skip);
+        let hover = Typecheck::hover(&program, &analysis, file, offset).unwrap();
+        assert_eq!(hover.contents, "```emela\nsize: fn() -> Int\n```");
+    }
+}

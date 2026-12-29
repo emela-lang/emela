@@ -3,6 +3,7 @@ import AntiWebUI.{column, label}
 
 fn page(count: Int, limit: Int) -> Node {
   small = count <limit
+  early = "a" <limit_name
   column_of(
     <column class="wide #{count}" gap={8}>
       <label>It's "quoted": #{count} of {limit} = all</label>

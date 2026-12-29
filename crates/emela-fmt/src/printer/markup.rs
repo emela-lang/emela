@@ -23,8 +23,14 @@ use super::{Doc, INDENT, Printer, text};
 
 impl Printer {
     pub(super) fn markup(&mut self, node: &SyntaxNode) -> Doc {
+        // The comments before the element.
+        let before = match node.first_token() {
+            Some(first) => self.tok_as(&first, RcDoc::nil()),
+            None => RcDoc::nil(),
+        };
         if has_comment_in_code(node) {
-            return self.verbatim_dedented(node, line_indent(node));
+            let dedent = line_indent(node);
+            return before.append(self.verbatim_dedented(node, dedent));
         }
         let name = node
             .children_with_tokens()
@@ -39,7 +45,10 @@ impl Printer {
             attrs = attrs.append(RcDoc::line()).append(doc);
             has_attrs = true;
         }
-        let open = text("<").append(text(&name)).append(attrs.nest(INDENT));
+        let open = before
+            .append(text("<"))
+            .append(text(&name))
+            .append(attrs.nest(INDENT));
         let self_closing = node
             .children_with_tokens()
             .any(|e| e.kind() == MARKUP_SLASH_R_ANGLE);
@@ -60,7 +69,13 @@ impl Printer {
                 .append(text(">"))
         };
         self.at_break = false;
-        doc
+        match node.last_token() {
+            Some(last) => {
+                let comments = self.hold_trailing(&last);
+                doc.append(self.print_trailing(comments))
+            }
+            None => doc,
+        }
     }
 
     fn markup_attr(&mut self, attr: &SyntaxNode) -> Doc {
@@ -160,12 +175,13 @@ impl Printer {
                                 line = RcDoc::nil();
                                 empty = true;
                             }
-                            let mut part = part.trim_end_matches('\r');
+                            // A `\r` with no line break in its white space is text.
+                            let mut part = *part;
                             if i > 0 {
-                                part = part.trim_start_matches([' ', '\t']);
+                                part = part.trim_start_matches([' ', '\t', '\r']);
                             }
                             if i + 1 < parts.len() {
-                                part = part.trim_end_matches([' ', '\t']);
+                                part = part.trim_end_matches([' ', '\t', '\r']);
                             }
                             if !part.is_empty() {
                                 line = line.append(text(part));
@@ -230,12 +246,21 @@ fn has_comment_in_code(element: &SyntaxNode) -> bool {
 
 /// The number of spaces that start the source line on which `node` starts.
 fn line_indent(node: &SyntaxNode) -> usize {
-    let Some(root) = node.ancestors().last() else {
-        return 0;
-    };
-    let source = root.text().to_string();
-    let start = usize::from(node.text_range().start());
-    let line_start = source[..start].rfind('\n').map_or(0, |i| i + 1);
-    let line = &source[line_start..];
-    line.len() - line.trim_start_matches(' ').len()
+    let mut spaces = 0;
+    let mut token = node.first_token();
+    while let Some(before) = token.and_then(|t| t.prev_token()) {
+        let text = before.text();
+        let line = text.rfind('\n').map_or(text, |i| &text[i + 1..]);
+        let start = line.len() - line.trim_start_matches(' ').len();
+        spaces = if start == line.len() {
+            start + spaces
+        } else {
+            start
+        };
+        if line.len() < text.len() {
+            break;
+        }
+        token = Some(before);
+    }
+    spaces
 }

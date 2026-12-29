@@ -230,9 +230,25 @@ impl Printer {
         }
         let start = first.text_range().start() - node.text_range().start();
         let source = node.text().to_string();
+        // The lines of a multiline string: their indentation is part of its value.
+        let strings: Vec<rowan::TextRange> = node
+            .descendants_with_tokens()
+            .filter(|e| e.kind() == STRING_TEXT)
+            .map(|e| e.text_range() - first.text_range().start())
+            .collect();
         let mut out = RcDoc::nil();
+        let mut at = rowan::TextSize::new(0);
         for (i, line) in source[usize::from(start)..].split('\n').enumerate() {
+            let in_string = i > 0
+                && strings
+                    .iter()
+                    .any(|s| s.contains(at - rowan::TextSize::new(1)));
+            at += rowan::TextSize::of(line) + rowan::TextSize::new(1);
             let mut line = line.trim_end_matches('\r');
+            if in_string {
+                out = out.append(super::from_column_0(text(line)));
+                continue;
+            }
             if i > 0 {
                 out = out.append(RcDoc::hardline());
                 let spaces = line.len() - line.trim_start_matches(' ').len();

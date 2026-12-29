@@ -171,8 +171,8 @@ pub struct NameRef {
 /// An attribute in markup ([`Program::markup_attributes`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarkupAttribute {
-    /// The fn that the tag names.
-    pub callee: DefId,
+    /// The fn that the tag names: a declared one, or a local one.
+    pub callee: RefTarget,
     pub name: SmolStr,
     pub span: Span,
     /// Written without a value: the name is that of a variable too.

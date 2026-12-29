@@ -16,13 +16,13 @@ let s:cpo_save = &cpo
 set cpo&vim
 
 " `<` opens markup where an operand starts and a name or `>` follows it. Elsewhere it compares: after
-" a name, a number, `)`, `]` or `}` on the same line. An element ends with `/>` or its closing tag.
+" a name, a number, a string, `)`, `]` or `}` on the same line. An element ends with `/>` or its closing tag.
 " Those of the elements in it are theirs.
 syntax region emelxElement matchgroup=emelxTag
-      \ start="\%([0-9A-Za-z_)\]}]\s*\)\@<!<\h\w*" end="/>" end="</\h\w*\s*>"
+      \ start="\%([0-9A-Za-z_)\]}"]\s*\)\@<!<\h\w*" end="/>" end="</\h\w*\s*>"
       \ contains=@emelxMarkup
 syntax region emelxElement matchgroup=emelxTag
-      \ start="\%([0-9A-Za-z_)\]}]\s*\)\@<!<>" end="</>" contains=@emelxMarkup
+      \ start="\%([0-9A-Za-z_)\]}"]\s*\)\@<!<>" end="</>" contains=@emelxMarkup
 " In the content of an element, any `<` before a name opens one.
 syntax region emelxChild matchgroup=emelxTag start="<\h\w*" end="/>" end="</\h\w*\s*>" contained
       \ contains=@emelxMarkup

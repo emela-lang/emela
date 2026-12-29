@@ -1007,6 +1007,10 @@ fn button(on_click: fn() -> Int, title: fn() -> String, children: List[fn() -> S
 fn f(count: use Count) -> String {
   <button title=\"t\" >#{count.}</button>
 }
+fn g(name: String) -> String {
+  <>uses {nam}</>
+}
+fn fragment(children: List[fn() -> String]) -> String { \"\" }
 fn main() {}
 ";
     let enabled = "[experimental]\nmarkup = true\n";
@@ -1023,5 +1027,8 @@ fn main() {}
     assert_eq!(labels(&items), ["get"]);
     let items = client.complete(PATH, row, col("\"t\" ")).unwrap();
     assert_eq!(labels(&items), ["on_click"]);
+    // The text before a hole is not code.
+    let items = client.complete(PATH, line("uses {nam}"), 13).unwrap();
+    assert!(labels(&items).contains(&"name"));
     client.shutdown();
 }

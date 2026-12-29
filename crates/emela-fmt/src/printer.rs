@@ -35,6 +35,19 @@ pub(crate) struct Printer {
     at_break: bool,
 }
 
+/// A newline, and `line` from column 0, whatever the current indentation is. `pretty` takes the
+/// indentation after a newline from the next piece, so the newline and the line's contents are
+/// un-nested together. An empty line still needs a piece right after the newline, hence the
+/// zero-width marker.
+fn from_column_0(line: Doc) -> Doc {
+    RcDoc::nesting(move |indent| {
+        RcDoc::hardline()
+            .append(RcDoc::column(|_| RcDoc::nil()))
+            .append(line.clone())
+            .nest(-(indent as isize))
+    })
+}
+
 impl Printer {
     pub(crate) fn new(root: &SyntaxNode, width: usize) -> Self {
         Printer {
@@ -65,16 +78,7 @@ impl Printer {
                 doc = doc.append(line);
                 continue;
             }
-            // Cancel the current indentation and write from column 0. `pretty` takes the
-            // indentation after a newline from the next piece, so the newline and the line's
-            // contents are un-nested together. An empty line still needs a piece right after the
-            // newline, hence the zero-width marker.
-            doc = doc.append(RcDoc::nesting(move |indent| {
-                RcDoc::hardline()
-                    .append(RcDoc::column(|_| RcDoc::nil()))
-                    .append(line.clone())
-                    .nest(-(indent as isize))
-            }));
+            doc = doc.append(from_column_0(line));
         }
         self.tok_as(token, doc)
     }

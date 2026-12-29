@@ -2,7 +2,7 @@
 //! attribute is a named argument of the fn of its tag, so hover and completion on the name of one
 //! look at the parameters of that fn.
 
-use emela_resolve::hir::{DefId, RefTarget};
+use emela_resolve::hir::{ExprKind, FnSig, Item, LocalId, RefTarget, Stmt};
 use emela_syntax::SyntaxKind::*;
 use emela_syntax::{SyntaxElement, SyntaxNode};
 use emela_types::Ty;
@@ -15,7 +15,7 @@ use crate::source::FileId;
 /// An opening tag holding the cursor, outside the values of its attributes.
 pub(crate) struct StartTag {
     /// The fn the tag names.
-    pub callee: DefId,
+    pub callee: RefTarget,
     /// The attributes written in the tag.
     pub written: Vec<String>,
     /// The attribute name under the cursor.
@@ -35,7 +35,11 @@ pub(crate) fn start_tag(
         return None;
     }
     let root = emela_syntax::parse_with(source.text(), features).syntax();
-    let token = root.token_at_offset(offset).left_biased()?;
+    // At the start of a name, that name, and not the space before it.
+    let at = root.token_at_offset(offset);
+    let token = (at.clone())
+        .find(|t| t.kind() == MARKUP_NAME)
+        .or_else(|| at.left_biased())?;
     let element = token
         .parent_ancestors()
         .find(|n| n.kind() == MARKUP_ELEMENT)?;
@@ -59,12 +63,10 @@ pub(crate) fn start_tag(
         return None;
     }
     let module = analysis.files.iter().find(|(_, f)| **f == file)?.0;
-    let callee = program.hir.refs.iter().find_map(|r| match r.target {
-        RefTarget::Def(def) if r.span.module == module && r.span.range == tag.text_range() => {
-            Some(def)
-        }
-        _ => None,
-    })?;
+    let at_tag = |r: &&emela_resolve::hir::NameRef| {
+        r.span.module == module && r.span.range == tag.text_range()
+    };
+    let callee = program.hir.refs.iter().find(at_tag)?.target;
     let written = element
         .children()
         .filter(|n| n.kind() == MARKUP_ATTR)
@@ -87,23 +89,70 @@ fn attr_name(attr: &SyntaxNode) -> Option<emela_syntax::SyntaxToken> {
         .find(|t| t.kind() == MARKUP_NAME)
 }
 
+/// The signature as written of the fn that a tag names.
+pub(crate) fn signature(program: &TypedProgram, callee: RefTarget) -> Option<&FnSig> {
+    let hir = &program.hir;
+    match callee {
+        RefTarget::Def(def) => match hir.item(def)? {
+            Item::Fn(item) => Some(&item.sig),
+            _ => None,
+        },
+        RefTarget::Local(local) => local_fn(program, local),
+        RefTarget::Module(_) => None,
+    }
+}
+
+fn local_fn(program: &TypedProgram, local: LocalId) -> Option<&FnSig> {
+    let hir = &program.hir;
+    if hir.locals[local].kind != emela_resolve::hir::LocalKind::LocalFn {
+        return None;
+    }
+    let blocks = hir.exprs.iter().filter_map(|(_, e)| match &e.kind {
+        ExprKind::Block(block) => Some(block),
+        _ => None,
+    });
+    blocks.flat_map(|b| &b.stmts).find_map(|stmt| match stmt {
+        Stmt::LocalFn(f) if f.local == local => Some(&f.sig),
+        _ => None,
+    })
+}
+
 /// The labelled parameters of `callee` with their types as shown: `[("on_click", "fn() -> ()")]`.
-pub(crate) fn params(program: &TypedProgram, callee: DefId) -> Vec<(String, String)> {
-    let Some(sig) = program.types.sigs.get(callee) else {
-        return Vec::new();
+pub(crate) fn params(program: &TypedProgram, callee: RefTarget) -> Vec<(String, String)> {
+    let (labels, ty, type_params): (Vec<Option<String>>, _, _) = match callee {
+        RefTarget::Def(def) => {
+            let Some(sig) = program.types.sigs.get(def) else {
+                return Vec::new();
+            };
+            let labels = sig.labels.iter().map(|l| l.as_ref().map(|l| l.to_string()));
+            (labels.collect(), &sig.scheme.ty, sig.scheme.params.clone())
+        }
+        RefTarget::Local(local) => {
+            let locals = &program.hir.locals;
+            let (Some(sig), Some(ty)) = (local_fn(program, local), program.types.locals.get(local))
+            else {
+                return Vec::new();
+            };
+            let labels = sig
+                .params
+                .iter()
+                .map(|p| Some(locals[p.local].name.to_string()));
+            // The type parameters in its type are those of the fn around it.
+            let span = locals[local].span;
+            let around = crate::ide::hover::enclosing_def(program, span.module, span.range.start())
+                .and_then(|def| program.types.sigs.get(def));
+            let type_params = around.map(|sig| sig.scheme.params.clone());
+            (labels.collect(), ty, type_params.unwrap_or_default())
+        }
+        RefTarget::Module(_) => return Vec::new(),
     };
-    let Ty::Fn(f) = &sig.scheme.ty else {
+    let Ty::Fn(f) = ty else {
         return Vec::new();
     };
     let cons = &program.types.ty_table.cons;
-    sig.labels
-        .iter()
+    labels
+        .into_iter()
         .zip(&f.params)
-        .filter_map(|(label, ty)| {
-            Some((
-                label.as_ref()?.to_string(),
-                ty.display_with(cons, &sig.scheme.params).to_string(),
-            ))
-        })
+        .filter_map(|(label, ty)| Some((label?, ty.display_with(cons, &type_params).to_string())))
         .collect()
 }

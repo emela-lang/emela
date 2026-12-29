@@ -249,10 +249,8 @@ fn occurrences(program: &TypedProgram, symbol: Symbol, declaration: bool) -> Vec
 fn attributes(program: &TypedProgram) -> impl Iterator<Item = (&MarkupAttribute, LocalId)> {
     let hir = &program.hir;
     hir.markup_attributes.iter().filter_map(|attribute| {
-        let Some(Item::Fn(item)) = hir.item(attribute.callee) else {
-            return None;
-        };
-        let mut params = item.sig.params.iter().map(|p| p.local);
+        let sig = crate::ide::markup::signature(program, attribute.callee)?;
+        let mut params = sig.params.iter().map(|p| p.local);
         let param = params.find(|&p| hir.locals[p].name == attribute.name)?;
         Some((attribute, param))
     })
@@ -357,6 +355,10 @@ pub(crate) fn rename(
         });
     }
     let puns = puns(program);
+    let punned_attributes: std::collections::HashMap<Span, LocalId> = attributes(program)
+        .filter(|(attribute, _)| attribute.punned)
+        .map(|(attribute, param)| (attribute.span, param))
+        .collect();
     let mut edits: Vec<(NavTarget, String)> = occurrences(program, symbol, true)
         .into_iter()
         .filter(|&span| !is_self_keyword(analysis, span))
@@ -365,8 +367,7 @@ pub(crate) fn rename(
                 let file = *analysis.files.get(span.module)?;
                 Some(&analysis.sources[file].text()[std::ops::Range::<usize>::from(span.range)])
             };
-            let attribute = attributes(program).find(|(a, _)| a.punned && a.span == span);
-            let text = if let Some((_, param)) = attribute {
+            let text = if let Some(&param) = punned_attributes.get(&span) {
                 if symbol == Symbol::Local(param) {
                     format!("{new_name}={{{}}}", written()?)
                 } else {

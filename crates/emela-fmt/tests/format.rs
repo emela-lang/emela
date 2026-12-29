@@ -788,6 +788,23 @@ fn markup_holes_with_only_comments() {
     assert_eq!(check_markup("in_code", in_code, 100), in_code);
 }
 
+/// Comments around an element, a multiline string in one that is kept as written, and a `\r` that is
+/// no line break.
+#[test]
+fn markup_comments_strings_and_returns() {
+    let around = "fn f() {\n  # before\n  <p /> # after\n  g(\n    # first\n    <p>x</p>, # x\n    <p a={\n      # why\n      y\n    } />, # y\n  )\n}\n";
+    let string =
+        "fn f() {\n  <p a={\n    # comment\n    \"\"\"\n      a\n\n    b\n    \"\"\"\n  } />\n}\n";
+    for &width in WIDTHS {
+        check_markup("around", around, width);
+        check_markup("string", string, width);
+        check_markup("moved", &string.replace("\n  <p", "\n<p"), width);
+        check_markup("return", "fn f() {\n  <p>a\r<b />\nc</p>\n}\n", width);
+    }
+    assert_eq!(check_markup("around", around, 100), around);
+    assert_eq!(check_markup("string", string, 100), string);
+}
+
 /// White space that is not that of the language is text, also before a line break.
 #[test]
 fn markup_text_with_other_white_space() {
@@ -821,6 +838,8 @@ fn markup_of_any_shape() {
         "{each(ns, |m| <b>#{m}</b>)}",
         "{each(ns, |m| {\n<b>\n#{m}</b>\n})}",
         "{n # f\n}",
+        "\r",
+        "<b y={# g\n\"\"\"\n    h\n  \"\"\"} />",
         "\u{3000}",
     ];
     let mut formatted = 0;

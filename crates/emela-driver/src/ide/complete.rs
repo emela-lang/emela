@@ -87,7 +87,10 @@ pub(crate) fn complete(
     // In an opening tag of markup, the parameters of its fn that are not written yet. The children
     // are what is between the tags, not an attribute.
     if let Some(tag) = crate::ide::markup::start_tag(program, analysis, file, offset) {
-        let current = tag.name.map(|(name, _)| name);
+        let typed = |range: &TextRange| range.start() < offset;
+        let current = (tag.name)
+            .filter(|(_, range)| typed(range))
+            .map(|(name, _)| name);
         return crate::ide::markup::params(program, tag.callee)
             .into_iter()
             .filter(|(label, _)| {
@@ -119,7 +122,7 @@ pub(crate) fn complete(
     } else if before[..start].ends_with('.') && !before[..start].ends_with("..") {
         cx.after_dot(&before[..start - 1])
     } else {
-        let tokens = Tokens::new(&before[..start]);
+        let tokens = Tokens::new(&before[..start], features);
         match tokens.texts.last() {
             Some(&("use" | "uses")) => cx.in_scope(offset, |kind| kind == DefKind::Effect),
             Some(&"with") => cx.in_scope(offset, |kind| {
@@ -800,7 +803,7 @@ struct Tokens<'a> {
 }
 
 impl<'a> Tokens<'a> {
-    fn new(text: &'a str) -> Self {
+    fn new(text: &'a str, features: emela_syntax::SyntaxFeatures) -> Self {
         use SyntaxKind as K;
         let mut tokens = Tokens {
             kinds: Vec::new(),
@@ -810,7 +813,7 @@ impl<'a> Tokens<'a> {
             open: Vec::new(),
         };
         let mut line_start = true;
-        for token in emela_syntax::lex(text).tokens {
+        for token in emela_syntax::lex_with(text, features).tokens {
             if token.kind.is_trivia() || token.kind == K::EOF {
                 continue;
             }
@@ -820,11 +823,13 @@ impl<'a> Tokens<'a> {
             }
             let index = tokens.kinds.len();
             let opener = match token.kind {
-                K::L_PAREN | K::L_BRACK | K::L_BRACE | K::INTERP_START => {
+                K::L_PAREN | K::L_BRACK | K::L_BRACE | K::INTERP_START | K::MARKUP_HOLE_START => {
                     tokens.open.push(index);
                     None
                 }
-                K::R_PAREN | K::R_BRACK | K::R_BRACE | K::INTERP_END => tokens.open.pop(),
+                K::R_PAREN | K::R_BRACK | K::R_BRACE | K::INTERP_END | K::MARKUP_HOLE_END => {
+                    tokens.open.pop()
+                }
                 _ => None,
             };
             tokens.kinds.push(token.kind);
