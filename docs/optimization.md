@@ -31,6 +31,8 @@ Monomorphic Core IR (after monomorphisation)
   5 handlers        a function that gets a handler known at compile time is
                     copied for it, and the lookup of the handler and the call
                     of its closure become a direct call
+  5 unmade values   in a program that waits, the code that only a value that
+                    nothing makes would reach is removed
   5 δ stage         one pass over the monomorphic copies: the fusion of a
                     match on Array.get, whose element type is concrete only
                     here, with ζ for the bindings it leaves, and then δ, the
@@ -148,6 +150,28 @@ the functions, and the program has no scheduler. The layer `Process` opens the h
 TCP, whose operations wait, so before this every program that opens it had the scheduler. A program
 that opens `Process` and only prints went from 154 KB to 8 KB on JS, from 126 KB to 16 KB on WASM,
 and from 18,257 to 342 lines of C.
+
+### Code for values that nothing makes
+
+The scheduler is a module of the library written in Emela. The same queues and waits serve tasks,
+withs, clocks and calls of the host, so a program that only waited for the host had the code for all
+of them. `opt::unmade` runs on a program that keeps the scheduler, after its handlers are resolved.
+It starts with the roots and no value, and follows the code that can run: a constructor that this code
+applies makes a value, and an arm can run only if a value that it matches is made. What the fixed
+point leaves out cannot run. The pass removes those arms, the bodies of functions with a parameter
+that has no value, and the bodies of operations that nothing calls; the functions that only they
+called go when the module is monomorphized again.
+
+A constructor counts for the type it is applied at. So a map of tasks, into which the scheduler
+inserts, does not keep the code that balances a map of sleepers, into which only a clock does. Where
+a value may get another type (a function type stands for one with more effects, and `Any` for every
+type) it counts for the whole enum.
+
+Measured on the 124 programs of the tests that wait: the output shrank by 16% on JS, 12% on C and 9%
+on WASM, and by up to 31%, 29% and 23% for a program that only waits for the host. The compiler
+executed 4% to 8% fewer instructions for five of them on C, since the later passes and the backend get a
+smaller module, and clang 10% to 25% fewer at `-O0`. In a program without the scheduler the pass found
+next to nothing (0.0% to 0.1% of the output), so it does not run there.
 
 ### Compile-time evaluation (ceval)
 
@@ -424,6 +448,7 @@ changing behaviour is not.
 | [`crates/emela-core/src/opt/elementwise.rs`](../crates/emela-core/src/opt/elementwise.rs) | The group that makes one loop of a chain of array operations, after monomorphisation. |
 | [`crates/emela-core/src/opt/handlers.rs`](../crates/emela-core/src/opt/handlers.rs) | The static resolution of handlers and the removal of those that nothing uses, after monomorphisation. |
 | [`crates/emela-core/src/opt/suspension.rs`](../crates/emela-core/src/opt/suspension.rs) | Whether a program can still suspend once its handlers are resolved. |
+| [`crates/emela-core/src/opt/unmade.rs`](../crates/emela-core/src/opt/unmade.rs) | The removal of the code for values that nothing makes, in a program that can suspend. |
 | [`crates/emela-core/src/opt/fusion/`](../crates/emela-core/src/opt/fusion/) | The fusion laws: the registry, their order and their budget. |
 | [`crates/emela-core/src/opt/loop/`](../crates/emela-core/src/opt/loop/) | Loop transformations: the unswitch, the removal of loop-invariant loop variables and the split of loop variables that are enums of numbers, tuples or records; LICM and induction variables are reserved. |
 | [`crates/emela-core/src/opt/analysis/`](../crates/emela-core/src/opt/analysis/) | The shared Core IR analyses: effects and defects, uses, call graph, ranges, equal sizes of arrays. |
