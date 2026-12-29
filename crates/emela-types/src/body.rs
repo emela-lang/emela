@@ -997,7 +997,7 @@ impl<'a> BodyInfer<'a> {
         }
         self.check_items_determined(&generalized_tys);
         let mut with_ty_args = SparseMap::default();
-        for (expr, insts) in self.item_insts.clone().iter() {
+        for (expr, insts) in std::mem::take(&mut self.item_insts) {
             let args = insts
                 .iter()
                 .map(|i| i.args.iter().map(|t| self.ctx.resolve(t)).collect())
@@ -1060,14 +1060,12 @@ impl<'a> BodyInfer<'a> {
             })
             .collect();
 
-        let exprs = resolve_all(&mut self.ctx, &self.exprs);
-        let mut errors = SparseMap::default();
-        for (expr, row) in self.expr_rows.iter() {
-            errors.insert(expr, self.ctx.resolve_row(row));
+        resolve_all(&mut self.ctx, &mut self.exprs);
+        for row in self.expr_rows.values_mut() {
+            self.ctx.resolve_row_in_place(row);
         }
-        let mut effects = SparseMap::default();
-        for (expr, row) in self.expr_effects.iter() {
-            effects.insert(expr, self.ctx.resolve_row(row));
+        for row in self.expr_effects.values_mut() {
+            self.ctx.resolve_row_in_place(row);
         }
         let pending_handlers = std::mem::take(&mut self.pending_handlers);
         let handler_uses = pending_handlers
@@ -1078,34 +1076,30 @@ impl<'a> BodyInfer<'a> {
             .iter()
             .map(|&(h, _, v)| (h, self.ctx.resolve_row(&Row::var(v))))
             .collect();
-        let pats = resolve_all(&mut self.ctx, &self.pats);
-        let locals = resolve_all(&mut self.ctx, &self.locals);
-        let mut type_args = SparseMap::default();
-        for (expr, args) in self.type_args.iter() {
-            let args: Vec<Ty> = args.iter().map(|ty| self.ctx.resolve(ty)).collect();
-            type_args.insert(expr, args);
+        resolve_all(&mut self.ctx, &mut self.pats);
+        resolve_all(&mut self.ctx, &mut self.locals);
+        for ty in self.type_args.values_mut().flatten() {
+            self.ctx.resolve_in_place(ty);
         }
-        let mut type_rows = SparseMap::default();
-        for (expr, rows) in self.type_rows.iter() {
-            let rows: Vec<Row> = rows.iter().map(|row| self.ctx.resolve_row(row)).collect();
-            type_rows.insert(expr, rows);
+        for row in self.type_rows.values_mut().flatten() {
+            self.ctx.resolve_row_in_place(row);
         }
         BodyTypes {
-            exprs,
-            pats,
-            locals,
+            exprs: self.exprs,
+            pats: self.pats,
+            locals: self.locals,
             local_owner: self.local_owner,
             fields: self.fields,
             calls: self.calls,
-            type_args,
-            type_rows,
+            type_args: self.type_args,
+            type_rows: self.type_rows,
             generalized_rows,
             generalized_tys,
             pat_fields: self.pat_fields,
             diags: self.diags,
             inferred,
-            errors,
-            effects,
+            errors: self.expr_rows,
+            effects: self.expr_effects,
             ops: self.ops,
             members: self.member_opens,
             member_open_withs: self.member_open_withs,
@@ -1976,12 +1970,10 @@ impl<T> Assigned<T> {
 }
 
 /// Follows unification bindings for every type in the table.
-fn resolve_all<T>(ctx: &mut InferCtx, map: &SparseMap<Idx<T>, Ty>) -> SparseMap<Idx<T>, Ty> {
-    let mut out = SparseMap::default();
-    for (id, ty) in map.iter() {
-        out.insert(id, ctx.resolve(ty));
+fn resolve_all<T>(ctx: &mut InferCtx, map: &mut SparseMap<Idx<T>, Ty>) {
+    for ty in map.values_mut() {
+        ctx.resolve_in_place(ty);
     }
-    out
 }
 
 struct NumConstraint {

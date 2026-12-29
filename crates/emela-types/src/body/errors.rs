@@ -1612,10 +1612,10 @@ impl BodyInfer<'_> {
     /// Each expression's E (R if `kind` says so), with set variables solved.
     pub(super) fn resolved_rows(&mut self, kind: SetKind) -> SparseMap<ExprId, Row> {
         let table = match kind {
-            SetKind::Errors => self.expr_rows.clone(),
-            SetKind::Effects | SetKind::Caps => self.expr_effects.clone(),
+            SetKind::Errors => &self.expr_rows,
+            SetKind::Effects | SetKind::Caps => &self.expr_effects,
         };
-        let mut rows: SparseMap<ExprId, Row> = SparseMap::default();
+        let mut rows = SparseMap::default();
         for (expr, row) in table.iter() {
             rows.insert(expr, self.ctx.resolve_row(row));
         }
