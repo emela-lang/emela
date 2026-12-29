@@ -39,11 +39,11 @@ error[E4108]: handler `Cell` is opened without parentheses
    = help: write `Cell()`
 
 error[E4108]: handler `Tasks` is opened without parentheses
-    ╭─[ main.emel:57:16 ]
+    ╭─[ main.emel:57:8 ]
     │
- 57 │   with tasks = Task.Tasks { () }
-    │                ─────┬────  
-    │                     ╰────── 
+ 57 │   with Task.Tasks { () }
+    │        ─────┬────  
+    │             ╰────── 
 ────╯
    = help: write `Tasks()`
 

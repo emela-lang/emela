@@ -1,7 +1,7 @@
 //! Errors, handlers, stateful handlers and suspension through the `emela run` path.
 
 use emela_core::build::*;
-use emela_core::{BinOp, Builtin, Expr, OpTy, Type, TypeId, WithBind};
+use emela_core::{BinOp, Builtin, Expr, OpTy, TypeId, WithBind};
 use emela_driver::{DEFECT_EXIT_CODE, RunOutput};
 
 use super::{run_ir, run_source, text};
@@ -578,7 +578,7 @@ fn a_wait_that_never_ends_is_a_defect() {
     // A main whose wait the host never completes ends with a defect and exit code 101.
     let mut m = scheduled::module();
     let (never, wait) = suspend::never(&mut m);
-    let h = m.local("h", Type::Handler(wait));
+    let h = m.local("h", m.handler_type(wait));
     suspend::main(
         &mut m,
         TypeId::UNIT,
@@ -606,8 +606,8 @@ fn exhausted_main_releases_before_the_defect() {
     let (never, wait) = suspend::never(&mut m);
     let log = suspend::log(&mut m);
     let (h, r) = (
-        m.local("h", Type::Handler(wait)),
-        m.local("r", Type::Handler(wait)),
+        m.local("h", m.handler_type(wait)),
+        m.local("r", m.handler_type(wait)),
     );
     let pool = suspend::released(&mut m, log, r, "Pool", "released");
     suspend::main(
@@ -657,7 +657,7 @@ fn defects_after_resuming_and_in_callbacks() {
     let (never, wait) = suspend::never(&mut m);
     let callback = m.fn_type(vec![], TypeId::UNIT);
     let (h, x) = (
-        m.local("h", Type::Handler(wait)),
+        m.local("h", m.handler_type(wait)),
         m.local("_", TypeId::UNIT),
     );
     suspend::main(

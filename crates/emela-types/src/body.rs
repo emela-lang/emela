@@ -22,9 +22,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use smol_str::SmolStr;
 
 use crate::decl::builtin::Builtins;
-use crate::decl::lower::{
-    Omitted, Scope, TyTable, effect_params, has_omitted_fails, is_intrinsic_effect,
-};
+use crate::decl::lower::{Omitted, Scope, TyTable, has_omitted_fails, is_intrinsic_effect};
 use crate::decl::signature::{FnParams, Signature, Signatures, param_labels};
 use crate::decl::traits::Traits;
 use crate::diagnostic::{Diagnostic, DiagnosticKind, EffectContext, MatchOnLogical};
@@ -33,9 +31,9 @@ use crate::exhaustiveness::{Witness, check_match};
 use crate::infer::{InferCtx, Origin, SetKind, TypeError, TypeErrorKind};
 
 mod args;
-mod bound;
 mod calls;
 mod capabilities;
+mod delegations;
 mod effects;
 mod errors;
 mod handlers;
@@ -85,10 +83,6 @@ pub(crate) struct BodyTypes {
     /// Handler members opened inside an init through a handler that a `with` inside the init
     /// provides → that `with`: they are released at its end (`[effect.handler]`).
     pub(crate) member_open_withs: SparseMap<ExprId, ExprId>,
-    /// The `use E` expressions (W4401) and the effect aliases written as a value (E4404) for
-    /// which a bound item would send the other uses of E by name in the body of the `with` that
-    /// provides E to an outer handler (`[effect.with]`): their help does not suggest one.
-    pub(crate) bound_item_redirects: Vec<Span>,
     /// Method calls (the `Field` callee of `x.f(a)`) → the function they call.
     pub(crate) methods: SparseMap<ExprId, DefId>,
     /// Dependencies of the group's handlers (the union of the R of init, release and the
@@ -229,6 +223,9 @@ pub(crate) struct BodyInfer<'a> {
     /// their unknown sets ([`CapId::Rigid`]) are removed from the R of the body, since the R of
     /// such a type has them.
     quantified_lambdas: FxHashMap<ExprId, Vec<CapElem>>,
+    /// The bodies of fns written `by e` → the type of the declaration, from when the fn is
+    /// inferred until its body is (`body/delegations.rs`).
+    delegated: FxHashMap<ExprId, crate::FnTy>,
     /// Lambda expressions → the set variables of their type's error and effect sets, which
     /// include the body's E and R (`body/errors.rs`, `body/effects.rs`).
     lambda_rows: SparseMap<ExprId, (RowVar, RowVar)>,
@@ -319,8 +316,6 @@ pub(crate) struct BodyInfer<'a> {
     member_opens: SparseMap<ExprId, DefId>,
     /// See [`BodyResult::member_open_withs`].
     member_open_withs: SparseMap<ExprId, ExprId>,
-    /// See [`BodyTypes::bound_item_redirects`].
-    bound_item_redirects: Vec<Span>,
     /// The `with`s inside the init being inferred, outermost first.
     init_withs: Vec<ExprId>,
     /// See [`BodyResult::narrowings`].
@@ -483,6 +478,7 @@ impl<'a> BodyInfer<'a> {
             defs: Vec::new(),
             lambda_rows: SparseMap::new(),
             quantified_lambdas: FxHashMap::default(),
+            delegated: FxHashMap::default(),
             local_fns: SparseMap::new(),
             pending_handlers: Vec::new(),
             handler_bodies: Vec::new(),
@@ -520,7 +516,6 @@ impl<'a> BodyInfer<'a> {
             ops: SparseMap::new(),
             member_opens: SparseMap::new(),
             member_open_withs: SparseMap::new(),
-            bound_item_redirects: Vec::new(),
             init_withs: Vec::new(),
             narrowings: SparseMap::new(),
             self_caps: FxHashSet::default(),
@@ -754,6 +749,9 @@ impl<'a> BodyInfer<'a> {
             self.set_local(p.local, ty);
         }
         if let Some(body) = body {
+            if self.program.delegations.contains_idx(body) {
+                self.delegated.insert(body, crate::FnTy::clone(f));
+            }
             self.check_expr(body, &f.ret);
         }
     }
@@ -832,6 +830,7 @@ impl<'a> BodyInfer<'a> {
             program: self.program,
             ty_table: self.ty_table,
             sigs: self.sigs,
+            module: &self.module,
         };
         for site in std::mem::take(&mut self.coverage) {
             match site {
@@ -904,6 +903,16 @@ impl<'a> BodyInfer<'a> {
                                 ensure: self.sees_feature(emela_resolve::ENSURE),
                             },
                         });
+                        continue;
+                    }
+                    // A binding compares nothing, so it has no const either (`[data.const]`).
+                    for (def, span) in crate::check::pat_consts(self.program, pat) {
+                        self.diags.push(Diagnostic {
+                            span: Some(span),
+                            kind: DiagnosticKind::ConstInBinding {
+                                name: self.program.defs[def].name.clone(),
+                            },
+                        });
                     }
                 }
             }
@@ -960,7 +969,6 @@ impl<'a> BodyInfer<'a> {
         self.check_pures();
         self.check_fn_op_bodies();
         self.check_handler_cycles();
-        self.find_bound_item_redirects();
         self.check_coverage();
 
         let program = self.program;
@@ -1098,7 +1106,6 @@ impl<'a> BodyInfer<'a> {
             ops: self.ops,
             members: self.member_opens,
             member_open_withs: self.member_open_withs,
-            bound_item_redirects: self.bound_item_redirects,
             methods: self.methods,
             handler_uses,
             handler_fails,
@@ -1201,7 +1208,10 @@ impl<'a> BodyInfer<'a> {
             }
             ExprKind::Path(Res::Err) => Ty::Error,
             ExprKind::Block(block) => self.infer_block(block, e.span, expected),
-            ExprKind::Call { callee, args } => self.infer_call(expr, *callee, args, e.span),
+            ExprKind::Call { callee, args } => match program.delegations.get(expr) {
+                Some(&by) => self.infer_delegation(expr, by, *callee, args, e.span),
+                None => self.infer_call(expr, *callee, args, e.span),
+            },
             ExprKind::If {
                 cond,
                 then_branch,
@@ -1255,7 +1265,7 @@ impl<'a> BodyInfer<'a> {
                 if program.alias_uses.get(expr).copied().flatten().is_none() {
                     self.diags.push(Diagnostic {
                         span: Some(e.span),
-                        kind: DiagnosticKind::use_host_effect(program, *effect),
+                        kind: DiagnosticKind::use_host_effect(program, *effect, false),
                     });
                 }
                 Ty::Error
@@ -1266,14 +1276,7 @@ impl<'a> BodyInfer<'a> {
                 effect: Res::Def(effect),
                 args,
             } if args.is_empty() && is_intrinsic_effect(program, *effect) => {
-                let params = effect_params(program, *effect).len();
-                let args = (0..params)
-                    .map(|i| match self.ty_table.set_kind(*effect, i) {
-                        Some(kind) => Ty::Set(kind, Row::var(self.ctx.new_row_var())),
-                        None => self.ctx.new_var(),
-                    })
-                    .collect();
-                let tag = Tag::with_args(*effect, args);
+                let tag = self.effect_tag_omitted(*effect);
                 let caps = self.use_caps(expr, &tag);
                 Ty::cap([tag], caps)
             }
@@ -1282,35 +1285,13 @@ impl<'a> BodyInfer<'a> {
             ExprKind::Use {
                 effect: Res::Def(effect),
                 args,
-            } => {
-                let scope = Scope {
-                    params: &self.type_params,
-                    kinds: &self.param_kinds,
-                    omitted: Omitted::Empty,
-                    sets: true,
-                    self_ty: self.self_ty.as_ref(),
-                    result_caps: None,
-                    quant: None,
-                };
-                match self.ty_table.effect_tag(
-                    program,
-                    &scope,
-                    *effect,
-                    args,
-                    Some(e.span),
-                    None,
-                    &mut self.diags,
-                ) {
-                    Some(tag) => {
-                        // The capability sets of capability types in the type arguments are
-                        // inferred (`use State[use Name]`, `[type.rules]`).
-                        let tag = tag.map_args(|a| self.infer_written_caps(a));
-                        let caps = self.use_caps(expr, &tag);
-                        Ty::cap([tag], caps)
-                    }
-                    None => Ty::Error,
+            } => match self.effect_tag_written(*effect, args, e.span) {
+                Some(tag) => {
+                    let caps = self.use_caps(expr, &tag);
+                    Ty::cap([tag], caps)
                 }
-            }
+                None => Ty::Error,
+            },
             ExprKind::Use { .. } => Ty::Error,
             ExprKind::With { handlers, body } => {
                 self.infer_with_args(expr, handlers);

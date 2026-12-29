@@ -419,6 +419,46 @@ fn run_source_in(name: &str, main: &str, frontend: &mut Lower, js_host: PathBuf)
 }
 
 #[test]
+fn a_value_that_shares_its_parts_is_compared_part_by_part() {
+    // The tree has 1,001 objects, and 2^1000 paths lead to its leaf.
+    let output = run_source(
+        "shared-parts",
+        r#"
+enum Tree {
+  Leaf(Float)
+  Node(Tree, Tree)
+} derive Eq
+
+fn doubled(depth: Int, x: Float) -> Tree {
+  if depth == 0 {
+    Leaf(x)
+  } else {
+    tree = doubled(depth - 1, x)
+    Node(tree, tree)
+  }
+}
+
+fn compare(text: String) -> () {
+  x = Float.parse(text) escape { ParseError(_) -> 0.0 }
+  tree = doubled(1000, x)
+  dbg((tree == tree, tree != tree, tree == Leaf(x)))
+  ()
+}
+
+fn main() {
+  compare("1.5")
+  compare("NaN")
+}
+"#,
+    );
+    assert_eq!(
+        text(&output.stderr),
+        "(True, False, False)\n(False, True, False)\n"
+    );
+    assert_eq!(output.code, 0);
+}
+
+#[test]
 fn const_self_reference_in_if_match_and_through_function_is_a_defect() {
     let cases = [
         (

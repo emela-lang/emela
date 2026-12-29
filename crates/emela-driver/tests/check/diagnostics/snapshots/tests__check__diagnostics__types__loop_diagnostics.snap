@@ -13,30 +13,40 @@ error[E3111]: call to `go` is not in tail position
 ───╯
 
 error[E3111]: call to `go` is not in tail position
-    ╭─[ main.emel:16:44 ]
+    ╭─[ main.emel:22:47 ]
     │
- 16 │     fetch() escape { Timeout -> if n > 0 { go(n - 1) } else { 0 } }
-    │     ───────────────────────────────┬───────────┬───────────────────  
-    │                                    ╰───────────────────────────────── it is in an arm of this `escape`
-    │                                                │                     
-    │                                                ╰───────────────────── 
+ 22 │     { fetch() escape { Timeout where n > 0 -> go(n - 1) } } escape { _ -> 0 }
+    │     ────────────────────────────────────┬─────────┬──────────────────────────  
+    │                                         ╰────────────────────────────────────── the arms of this `escape` can run after it
+    │                                                   │                            
+    │                                                   ╰──────────────────────────── 
 ────╯
 
 error[E3111]: call to `go` is not in tail position
-    ╭─[ main.emel:22:5 ]
+    ╭─[ main.emel:29:21 ]
     │
- 22 │     go(i)
+ 29 │       Timeout where go(n - 1) > 0 -> 1
+    │                     ────┬─┬──────  
+    │                         ╰────────── 
+    │                           │        
+    │                           ╰──────── `>` is applied to its result
+────╯
+
+error[E3111]: call to `go` is not in tail position
+    ╭─[ main.emel:37:5 ]
+    │
+ 37 │     go(i)
     │     ──┬──  
     │       ╰──── 
- 23 │     i
+ 38 │     i
     │     ┬  
     │     ╰── this statement runs after it
 ────╯
 
 error[E3111]: call to `go` is not in tail position
-    ╭─[ main.emel:29:12 ]
+    ╭─[ main.emel:44:12 ]
     │
- 29 │     f = || go(i)
+ 44 │     f = || go(i)
     │         ────┬┬──  
     │             ╰───── it is inside this anonymous function
     │              │    
@@ -44,19 +54,19 @@ error[E3111]: call to `go` is not in tail position
 ────╯
 
 error[E3112]: loop `go` can only be called
-    ╭─[ main.emel:36:23 ]
+    ╭─[ main.emel:51:23 ]
     │
- 36 │     ys = List.map(xs, go)
+ 51 │     ys = List.map(xs, go)
     │                       ─┬  
     │                        ╰── 
 ────╯
 
 error[E3104]: argument `a` given more than once
-    ╭─[ main.emel:42:17 ]
+    ╭─[ main.emel:57:17 ]
     │
- 42 │   loop go(a: 1, a: 2) { a }
+ 57 │   loop go(a: 1, a: 2) { a }
     │                 ┬  
     │                 ╰── 
 ────╯
 
-6 errors
+7 errors

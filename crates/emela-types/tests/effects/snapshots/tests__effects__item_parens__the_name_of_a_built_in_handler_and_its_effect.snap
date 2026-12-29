@@ -6,10 +6,9 @@ wait: fn(use Tasks[{}, {}]) -> Int uses { tasks }
 by_effect: fn() -> Int uses { Tasks[{}, {}] }
 opened: fn() -> () fails QueueClosed
 opened_by_name: fn() -> Int
-without_parentheses: fn() -> Int
-missing: fn() -> () fails QueueClosed
-`Tasks` ItemWithoutParens { name: "Tasks", kind: "handler" }
-`Queue` MissingInitArgs { handler: "Queue", params: ["capacity"] }
+without_parentheses: fn() -> Int uses { Tasks[{}, {}] }
+missing: fn() -> () fails QueueClosed uses { Queue[{unknown}] }
+`Queue` MissingEffectTypeArgs { effect: "Queue", params: ["A"], handler: None, open: Some("Queue(capacity: ...)") }
 --- R
 { tasks.start(|| 1).join() }: '0
 tasks.start(|| 1).join(): '0
@@ -26,7 +25,11 @@ q.offer(wait(tasks)): { tasks, q }
 wait(tasks): tasks
 { by_effect() }: Tasks[{}, {}]
 by_effect(): Tasks[{}, {}]
+{   with tasks = Tasks { wait(tasks) } }: Tasks[{}, {}]
+with tasks = Tasks { wait(tasks) }: Tasks[{}, {}]
 { wait(tasks) }: tasks
 wait(tasks): tasks
+{   with q = Queue { q.offer(1) } }: Queue[{unknown}]
+with q = Queue { q.offer(1) }: Queue[{unknown}]
 { q.offer(1) }: q
 q.offer(1): q
