@@ -204,7 +204,8 @@ fn the_empty_evidence_table_is_null() {
     // fn doubled(ev) = with handler Counter { add(n) = n * 2 } { (use Counter).add(21) }
     let doubled = m.declare("doubled", false);
     let outer = m.local("ev", TypeId::EVIDENCE);
-    let h = m.local("h", Type::Handler(counter));
+    let counter_ty = m.handler(counter);
+    let h = m.local("h", counter_ty);
     let inner = m.local("ev", TypeId::EVIDENCE);
     let n = m.local("n", TypeId::INT);
     let add_ty = m.fn_type(vec![TypeId::INT], TypeId::INT);
