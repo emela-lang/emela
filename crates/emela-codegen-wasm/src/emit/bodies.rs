@@ -7,6 +7,13 @@ impl Builder<'_> {
 
     pub(super) fn finish(&mut self) -> (Vec<u8>, layout::Layout) {
         let mut module = WasmModule::new();
+        assert_eq!(self.defs.len(), self.bodies.len());
+        let bodies = std::mem::take(&mut self.bodies);
+        let merged = merge::merge(
+            self.imports.len() as u32,
+            self.defs.iter().copied().zip(bodies),
+        );
+        let index = |function: u32| merged.index[function as usize];
 
         let mut types = TypeSection::new();
         for (params, results) in &self.types {
@@ -23,7 +30,7 @@ impl Builder<'_> {
         }
 
         let mut functions = FunctionSection::new();
-        for ty in &self.defs {
+        for (ty, _) in &merged.functions {
             functions.function(*ty);
         }
         module.section(&functions);
@@ -79,23 +86,23 @@ impl Builder<'_> {
         exports.export(
             &format!("[async-lift]{entry}"),
             ExportKind::Func,
-            self.entry_index,
+            index(self.entry_index),
         );
         exports.export(
             &format!("[callback][async-lift]{entry}"),
             ExportKind::Func,
-            self.callback_index,
+            index(self.callback_index),
         );
         // An imported function returning a list (`get-environment`, `get-directories`) makes the
         // host allocate the result in our linear memory through `cabi_realloc` (the canonical
         // ABI's realloc).
         if let Some(&realloc) = self.rt.get("cabi_realloc") {
-            exports.export("cabi_realloc", ExportKind::Func, realloc);
+            exports.export("cabi_realloc", ExportKind::Func, index(realloc));
         }
         module.section(&exports);
 
         if !self.table_funcs.is_empty() {
-            let funcs = self.table_funcs.clone();
+            let funcs = self.table_funcs.iter().map(|&f| index(f)).collect();
             let mut elements = ElementSection::new();
             elements.segment(wasm_encoder::ElementSegment {
                 mode: wasm_encoder::ElementMode::Active {
@@ -108,8 +115,8 @@ impl Builder<'_> {
         }
 
         let mut code = CodeSection::new();
-        for body in &self.bodies {
-            code.function(body);
+        for (_, body) in &merged.functions {
+            code.raw(body);
         }
         module.section(&code);
 
@@ -130,9 +137,10 @@ impl Builder<'_> {
                 continue;
             }
             if !self.keeps_body(id, f) {
-                // The index space keeps every function (calls and table entries name it), but a
-                // body the entry cannot reach costs three bytes instead of its code. A const is
-                // always kept, so this one is not a const and has a single body.
+                // Every function has an index here (calls and table entries name it), but a body
+                // the entry cannot reach is a stub instead of its code, and `merge` leaves one stub
+                // for each type. A const is always kept, so this one is not a const and has a
+                // single body.
                 bodies.push(runtime::stub());
                 continue;
             }
