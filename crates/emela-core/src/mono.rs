@@ -76,8 +76,8 @@ use crate::ir::dump::type_name;
 use crate::ir::typing::Typer;
 use crate::ir::*;
 
-/// Monomorphizes the module from its exported functions, a generic one instantiated at `Any`
-/// ([`monomorphize_traced`]).
+/// Monomorphizes the module from its exported functions, a generic one that takes arguments
+/// instantiated at `Any` ([`monomorphize_traced`]).
 pub fn monomorphize(m: &Module) -> Module {
     monomorphize_traced(m, &exported(m)).module
 }
@@ -124,8 +124,9 @@ pub struct Monomorphized {
     pub origins: ArenaMap<FnId, FnId>,
     /// Trait functions called for a type without an impl, as `Show.show` and the type's name.
     /// The type checker accepts only types with an impl, so this guards against the two
-    /// disagreeing: such a call reaches the trait function's body, which panics. A generic root
-    /// instantiated at `Any` is an exported fn, whose parameters and return value are boundary
+    /// disagreeing: such a call reaches the trait function's body, which panics. `Never` has no
+    /// impl and counts only for a function that takes no `Self` ([`Mono::takes_never`]). A generic
+    /// root instantiated at `Any` is an exported fn, whose parameters and return value are boundary
     /// types (E5101), so it gets no value of a type parameter to call a trait function on.
     pub missing_impls: Vec<(String, String)>,
 }
@@ -135,11 +136,12 @@ pub struct Monomorphized {
 /// so that what is found in the output can be reported at the source (E5001 in lowering).
 ///
 /// Unlike [`monomorphize_from`], a generic root is instantiated whether or not it takes arguments.
-/// It has no single instantiation, so it is instantiated for callers that see every value the same
-/// way (the host, for an exported fn with a type parameter its boundary types do not use):
-/// `Type::Any` for each type parameter, and for each set type parameter a set that fails and needs
-/// the evidence table but does not suspend, the flags polymorphic lowering gives such a function.
-/// The copy keeps the original name, whether it is exported and its host names.
+/// One that takes none gets the same type arguments as there. One that takes arguments has no
+/// single instantiation, so it is instantiated for callers that see every value the same way (the
+/// host, for an exported fn with a type parameter its boundary types do not use): `Type::Any` for
+/// each type parameter, and for each set type parameter a set that fails and needs the evidence
+/// table but does not suspend, the flags polymorphic lowering gives such a function. The copy keeps
+/// the original name, whether it is exported and its host names.
 pub fn monomorphize_traced(m: &Module, roots: &[FnId]) -> Monomorphized {
     let caps = capability::cap_params(m);
     let mut mono = Mono::new(m, caps.as_ref());
@@ -573,13 +575,17 @@ impl<'a> Mono<'a> {
     // ---- Step 2: call targets ----
 
     /// The copy of the root `f`: its only instantiation, or for a generic `f` the one at
-    /// [`Mono::uniform_args`], named and exported like `f`.
+    /// [`Mono::root_type_args`], or at [`Mono::uniform_args`] if it takes arguments, named and
+    /// exported like `f`.
     fn root(&mut self, f: FnId) -> FnId {
         let old = &self.m.functions[f];
         if old.type_params == 0 {
             return self.target(f, &[]).f;
         }
-        let args = self.uniform_args(f);
+        let args = match self.root_type_args(f) {
+            Some(args) => args,
+            None => self.uniform_args(f),
+        };
         let new = self.target(f, &args).f;
         let (name, exported, host_exports) =
             (old.name.clone(), old.exported, old.host_exports.clone());
@@ -592,9 +598,9 @@ impl<'a> Mono<'a> {
         new
     }
 
-    /// Type arguments for a generic root ([`monomorphize_from`]): `Any`, or for a set type
-    /// parameter a set that fails and needs the evidence table but does not suspend. That matches
-    /// how lowering's original copy calls the functions it is given; a suspending copy
+    /// Type arguments for a generic root that takes arguments ([`monomorphize_traced`]): `Any`, or
+    /// for a set type parameter a set that fails and needs the evidence table but does not suspend.
+    /// That matches how lowering's original copy calls the functions it is given; a suspending copy
     /// (`List.map$suspend8`) is never a root.
     fn uniform_args(&mut self, f: FnId) -> Vec<TypeId> {
         let old = &self.m.functions[f];
@@ -637,7 +643,7 @@ impl<'a> Mono<'a> {
                 self.specs.insert((f, args.into()), t);
                 return t;
             }
-            if !dispatch.default {
+            if !dispatch.default && !self.takes_never(f, args[0]) {
                 let ty = type_name(&self.out, &self.out.types, args[0]);
                 let missing = (self.m.functions[f].name.clone(), ty);
                 if !self.missing_impls.contains(&missing) {
@@ -725,6 +731,16 @@ impl<'a> Mono<'a> {
             new,
         });
         t
+    }
+
+    /// Whether the trait function `f` for `Self` = `self_ty` takes an argument of type `Never`.
+    /// `Never` satisfies every trait without an impl (`emela_types::Traits::satisfies`), and such a
+    /// function needs none: it is never called, since the argument never arrives. A function without
+    /// a `Self` parameter (`fn parse(s: String) -> Self`) could be called.
+    fn takes_never(&self, f: FnId, self_ty: TypeId) -> bool {
+        self_ty == TypeId::NEVER
+            && (self.m.functions[f].params.iter())
+                .any(|&p| matches!(self.m.ty(self.m.locals[p].ty), Type::Param(0)))
     }
 
     /// The impl function of trait function `f` for `Self` = `args[0]`, and the impl's type

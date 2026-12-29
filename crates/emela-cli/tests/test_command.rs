@@ -257,6 +257,26 @@ fn valid_tests_run() {
     }
 }
 
+/// The type of the last expression of a test need not be determined: a test not written yet reports
+/// its defect, and an empty value is shown.
+#[test]
+fn tests_ending_in_a_value_of_an_open_type_run() {
+    let project = Project::new(
+        "open-type",
+        &[
+            ("Pome.toml", ""),
+            (
+                "src/main.emel",
+                "@test\nfn unwritten() {\n  dbg(todo())\n}\n\n@test\nfn empty() {\n  dbg([])\n}\n",
+            ),
+        ],
+    );
+    let (code, stdout, stderr) = project.emela(&["test", "--reporter", "agent"]);
+    assert_eq!((code, stderr.as_str()), (Some(1), "[]\n"), "{stdout}");
+    assert!(stdout.contains("defect: not yet implemented"), "{stdout}");
+    assert!(stdout.contains("1 passed; 1 failed"), "{stdout}");
+}
+
 const FAILING: &[(&str, &str)] = &[
     ("Pome.toml", ""),
     (
