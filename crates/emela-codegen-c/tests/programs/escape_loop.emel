@@ -1,0 +1,190 @@
+# Self calls in the arms of an `escape` in tail position are loops (`[fn.loop]`,
+# `[target.tail-call]`): in a top-level fn, a local fn and a loop expression, with every kind of
+# arm, with heap values in the errors and the loop variables, and in functions that suspend.
+
+import Std.Array.{Array}
+
+error Timeout
+error Rejected(reason: String, rest: List[Int])
+error Fatal(at: Int) derive Show
+
+effect Tick {
+  suspend fn tick(n: Int) -> Int fails Timeout | Rejected
+}
+
+handler Ticks: Tick {
+  fn tick(n) {
+    if n == 0 {
+      0
+    } else if n % 2 == 0 {
+      fail Timeout
+    } else {
+      fail Rejected(reason: "tick #{n}", rest: [n, n + 1])
+    }
+  }
+}
+
+effect Conn {
+  fn use_it(n: Int) -> Int fails Timeout
+}
+
+handler Opened(name: String): Conn {
+  init(name: String) { Self(name:) }
+
+  release {
+    _ = dbg("release #{self.name}")
+    ()
+  }
+
+  fn use_it(n) { if n > 0 { fail Timeout } else { n } }
+}
+
+fn fetch(n: Int) -> Int fails Timeout {
+  if n > 0 { fail Timeout } else { 7 }
+}
+
+fn work(n: Int) -> String fails Timeout | Rejected | Fatal {
+  if n == 0 {
+    "done"
+  } else if n % 3 == 0 {
+    fail Timeout
+  } else if n % 3 == 1 {
+    fail Rejected(reason: "odd #{n}", rest: [n, 2, 3])
+  } else if n < 0 {
+    fail Fatal(at: n)
+  } else {
+    fail Rejected(reason: "even #{n}", rest: [])
+  }
+}
+
+fn retry(n: Int) -> Int {
+  fetch(n) escape {
+    Timeout -> if n > 0 { retry(n - 1) } else { 0 }
+  }
+}
+
+## The caught fields and the parameters are heap values; some arms use them and some drop them.
+fn drain(n: Int, last: String, seen: List[Int]) -> String fails Fatal {
+  work(n) escape {
+    Rejected(rest: [], reason:) -> drain(n - 1, reason, seen)
+    Rejected(reason:, rest: [x, ..]) where x > 5 -> drain(n - 1, reason, [x, ..rest_of(seen)])
+    Rejected(rest:, ..) -> drain(n - 1, last, rest)
+    Timeout -> if n == 3 { fail Fatal(at: List.length(seen)) } else { drain(n - 1, last, seen) }
+  }
+}
+
+fn rest_of(xs: List[Int]) -> List[Int] {
+  xs match {
+    []          -> []
+    [_, ..rest] -> List.take(rest, 1)
+  }
+}
+
+fn last_reason(n: Int) -> String {
+  loop go(i: n, last: "none", seen: []) {
+    "#{work(i)} #{last} #{seen}" escape {
+      Rejected(reason:, rest:) where i > 1 -> go(i - 1, reason, rest)
+      Rejected(rest: [x, ..], ..)          -> go(i - 1, last, [x, ..seen])
+      _                                    -> go(i - 1, last, seen)
+    }
+  }
+}
+
+## The arm of an `escape` in an arm of another.
+fn nested(n: Int) -> Int {
+  loop go(i: n, acc: 0) {
+    fetch(i) escape {
+      Timeout -> fetch(i - 1) + acc escape { _ -> go(i - 1, acc + 1) }
+    }
+  }
+}
+
+## Every error of a function received as an argument.
+fn attempts[A, E](f: fn(Int) -> A fails E, n: Int) -> A {
+  f(n) escape { _ -> attempts(f, n - 1) }
+}
+
+fn local(limit: Int) -> Int {
+  fn go(i: Int, acc: Int) -> Int {
+    fetch(i) + acc escape { Timeout -> go(i - 1, Int.bit_xor(acc, limit)) }
+  }
+  go(limit, 0)
+}
+
+fn fill(n: Int) -> Array[Int] {
+  loop go(i: n, xs: Array.repeat(0, 4)) {
+    {
+      _ = fetch(i)
+      xs
+    } escape {
+      Timeout -> go(i - 1, Array.set(xs, i % 4, i))
+    }
+  }
+}
+
+## Each iteration has its own variables, also when a function captures them.
+fn captured(n: Int) -> List[Int] {
+  loop go(i: n, fs: []) {
+    if fetch(i) > 0 { List.map(fs, |f| f()) } else { [] } escape {
+      Timeout -> go(i - 1, [|| i * 10, ..fs])
+    }
+  }
+}
+
+## The `with` in the target releases before the arm runs; the one in an arm is no tail position.
+fn reconnect(n: Int) -> Int {
+  loop go(i: n) {
+    with Opened("target #{i}") {
+      conn <- Conn
+      conn.use_it(i)
+    } escape { Timeout -> go(i - 1) }
+  }
+}
+
+fn inside_with(n: Int) -> Int {
+  fetch(n) escape {
+    Timeout -> with Opened("arm #{n}") { inside_with(n - 1) }
+  }
+}
+
+fn poll(n: Int) -> String uses { Tick } {
+  tick <- Tick
+  loop go(i: n, last: "none", seen: [0]) {
+    "#{tick.tick(i)} #{last} #{seen}" escape {
+      Timeout                  -> go(i - 1, last, seen)
+      Rejected(reason:, rest:) -> go(i - 1, reason, rest)
+    }
+  }
+}
+
+## A suspension in the arm, with what it caught held across it.
+fn poll_twice(n: Int, last: String) -> String uses { Tick } {
+  tick <- Tick
+  "#{tick.tick(n)} #{last}" escape {
+    Timeout -> poll_twice(n - 1, last)
+    Rejected(reason:, rest:) -> {
+      again = tick.tick(n - 1) escape { _ -> List.length(rest) }
+      poll_twice(n - 1, "#{reason} #{again}")
+    }
+  }
+}
+
+fn main() {
+  _ = dbg(retry(1000000))
+  _ = dbg(drain(200, "", []) escape { Fatal(at:) -> "fatal #{at}" })
+  _ = dbg(last_reason(20))
+  _ = dbg(last_reason(300000))
+  _ = dbg(nested(1000000))
+  _ = dbg(attempts(fetch, 1000000))
+  _ = dbg(attempts(work, 100000))
+  _ = dbg(local(1000000))
+  _ = dbg(fill(1000000))
+  _ = dbg(captured(3))
+  _ = dbg(reconnect(2))
+  _ = dbg(inside_with(2))
+  with Ticks {
+    _ = dbg(poll(200000))
+    _ = dbg(poll_twice(200000, "none"))
+  }
+  ()
+}

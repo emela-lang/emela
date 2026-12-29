@@ -1,0 +1,22 @@
+exit: 0
+--- stdout
+--- stderr
+7
+"fatal 3"
+"done even 2 [1]"
+"done even 2 [1]"
+1000006
+7
+"done"
+7
+Array.from_list([4, 1, 2, 3])
+[10, 20, 30]
+"release target 2"
+"release target 1"
+"release target 0"
+0
+"release arm 1"
+"release arm 2"
+7
+"0 tick 1 [1, 2]"
+"0 tick 1 0"

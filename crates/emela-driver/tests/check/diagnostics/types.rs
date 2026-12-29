@@ -559,6 +559,21 @@ fn retry(n: Int) -> Int {
   }
 }
 
+fn target(n: Int) -> Int {
+  loop go(n:) {
+    { fetch() escape { Timeout where n > 0 -> go(n - 1) } } escape { _ -> 0 }
+  }
+}
+
+fn guard(n: Int) -> Int {
+  loop go(n:) {
+    fetch() escape {
+      Timeout where go(n - 1) > 0 -> 1
+      _ -> 0
+    }
+  }
+}
+
 fn statement(n: Int) -> Int {
   loop go(i: n) {
     go(i)

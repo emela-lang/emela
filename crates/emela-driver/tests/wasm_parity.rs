@@ -1811,6 +1811,12 @@ fn main() {
         "impl_handler_param_patterns",
         include_str!("../../emela-codegen-c/tests/programs/impl_handler_param_patterns.emel"),
     ),
+    // Self calls in the arms of an `escape` in tail position are loops (`[fn.loop]`,
+    // `[target.tail-call]`), also in functions that suspend.
+    (
+        "escape_loop",
+        include_str!("../../emela-codegen-c/tests/programs/escape_loop.emel"),
+    ),
     // Records and tuples as arguments of `suspend fn` operations that are state machines (#1151).
     (
         "suspend_record_argument",

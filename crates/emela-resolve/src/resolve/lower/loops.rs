@@ -267,7 +267,7 @@ impl Uses<'_> {
                     if let Some(guard) = arm.guard {
                         self.expr(guard, not_tail(NotTail::Used));
                     }
-                    self.expr(arm.body, not_tail(NotTail::EscapeArm));
+                    self.expr(arm.body, pos.clone());
                 }
             }
             ExprKind::Divert(operand) => self.expr(*operand, not_tail(NotTail::Divert)),
