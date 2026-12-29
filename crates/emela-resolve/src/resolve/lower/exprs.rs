@@ -350,7 +350,7 @@ impl Lower<'_, '_> {
             if child.kind() == BINDING {
                 stmts.push(self.binding(child));
             } else if let Some(alias) = ast::EffectAlias::cast(child.clone()) {
-                self.effect_alias(&alias);
+                self.effect_alias(&alias, end);
             } else if let Some(f) = ast::LocalFn::cast(child.clone()) {
                 stmts.push(self.local_fn(&f));
             } else if let Some(ensure) = ast::EnsureStmt::cast(child.clone()) {
@@ -440,9 +440,9 @@ impl Lower<'_, '_> {
         self.alloc_expr(ExprKind::Block(block), range)
     }
 
-    /// `x <- E[args]` (`[effect.use]`). Binds x for the rest of the block. It adds no statement:
-    /// each reference to x becomes its own `use E` ([`Program::alias_uses`]).
-    fn effect_alias(&mut self, alias: &ast::EffectAlias) {
+    /// `x <- E[args]` (`[effect.use]`). Binds x for the rest of the block, which ends at `end`. It
+    /// adds no statement: each reference to x becomes its own `use E` ([`Program::alias_uses`]).
+    fn effect_alias(&mut self, alias: &ast::EffectAlias, end: TextSize) {
         let node = alias.syntax();
         // A right side that is not an effect name is reported by syntax validation (E1113);
         // name resolution does not report it again.
@@ -467,6 +467,8 @@ impl Lower<'_, '_> {
         let local = self.bind(&mut binder, name, LocalKind::EffectAlias, range);
         self.bind_all(binder);
         self.effect_aliases.insert(local, (effect, args));
+        let scope = TextRange::new(node.text_range().end(), end);
+        self.r.set_alias_scope(local, scope);
     }
 
     /// A reference to `local`, if it is an effect alias: its own `use E`, recorded in
@@ -1301,10 +1303,24 @@ impl Lower<'_, '_> {
         let base = node.children().find(|c| is_expr(c.kind()));
         let Some(token) = name_token else {
             // `x.` without a name. The syntax diagnostic is already out.
-            if let Some(base) = base {
-                self.expr(&base);
+            let Some(left) = base else {
+                return ExprKind::Missing;
+            };
+            self.alias_receiver = left.kind() == NAME_REF;
+            let base = self.expr(&left);
+            self.alias_receiver = false;
+            if left.kind() == PATH_EXPR {
+                return ExprKind::Missing;
             }
-            return ExprKind::Missing;
+            // The empty name keeps x in the program: completion after the `.` needs its type.
+            let dot = child_token(node, DOT).map_or(node.text_range(), |dot| dot.text_range());
+            return ExprKind::Field {
+                base,
+                name: Label {
+                    name: SmolStr::default(),
+                    span: self.span(TextRange::empty(dot.end())),
+                },
+            };
         };
         let (name, range) = token_name(&token);
         if let Some(base) = &base
