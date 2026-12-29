@@ -244,7 +244,8 @@ impl Printer {
                     .iter()
                     .any(|s| s.contains(at - rowan::TextSize::new(1)));
             at += rowan::TextSize::of(line) + rowan::TextSize::new(1);
-            let mut line = line.trim_end_matches('\r');
+            // Only the CR of a CR LF is not part of the value of a string.
+            let mut line = line.strip_suffix('\r').unwrap_or(line);
             if in_string {
                 out = out.append(super::from_column_0(text(line)));
                 continue;

@@ -118,20 +118,36 @@ impl fmt::Display for ManifestError {
 
 impl std::error::Error for ManifestError {}
 
-// The file as written. `[build]` is read by the driver (`[build].target`), so it is not here.
+// The file as written, by who reads it, so that a mistake is reported only to those who read the
+// table it is in. `[build]` is read by the driver (`[build].target`), so it is not here.
+
+/// What a Pome that depends on this one reads too.
 #[derive(Deserialize)]
-struct File {
+struct Shared {
     pome: PomeSection,
     #[serde(default)]
     dependencies: BTreeMap<SourcePath, Requirement>,
-    #[serde(default, rename = "dev-dependencies")]
-    dev_dependencies: BTreeMap<SourcePath, Requirement>,
+    /// Any value, so that a malformed `[experimental]` does not fail the parse.
+    experimental: Option<toml::Value>,
+}
+
+/// What takes effect only when building the Pome itself.
+#[derive(Deserialize)]
+struct Own {
     #[serde(default)]
     replace: BTreeMap<SourcePath, ReplaceEntry>,
     #[serde(default)]
     external: ExternalSection,
-    /// Any value, so that a malformed `[experimental]` does not fail the parse.
-    experimental: Option<toml::Value>,
+    /// Only the keys are read here, so any value.
+    #[serde(rename = "dev-dependencies")]
+    dev_dependencies: Option<toml::Value>,
+}
+
+/// What only the commands that read the test root read.
+#[derive(Deserialize)]
+struct Tests {
+    #[serde(default, rename = "dev-dependencies")]
+    dev_dependencies: BTreeMap<SourcePath, Requirement>,
 }
 
 #[derive(Deserialize, Default)]
@@ -157,37 +173,63 @@ struct ReplaceEntry {
 }
 
 impl Manifest {
+    /// The `Pome.toml` of the project, with everything in it: for the commands that read the test
+    /// root and for `emela pome`.
     pub fn parse(text: &str) -> Result<Manifest, ManifestError> {
-        let file: File = toml::from_str(text).map_err(|e| ManifestError::Invalid(e.to_string()))?;
-        let version = Version::parse(&format!("v{}", file.pome.version)).map_err(|_| {
-            ManifestError::Invalid(format!(
-                "`[pome].version` `{}` is not a semver such as `0.3.2`",
-                file.pome.version
-            ))
-        })?;
-        if !file.pome.name.is_version_of(&version) {
-            return Err(ManifestError::Invalid(format!(
-                "`[pome].version` {} does not match the major of `{}` (v2 and above end in `/vN`)",
-                file.pome.version, file.pome.name
-            )));
-        }
-        let (dependencies, dev_dependencies) = (file.dependencies, file.dev_dependencies);
-        for (path, requirement) in dependencies.iter().chain(&dev_dependencies) {
-            if !path.is_version_of(&requirement.version) {
-                return Err(ManifestError::Invalid(format!(
-                    "`{path}` = \"{}\": the major does not match the path (v2 and above end in `/vN`)",
-                    requirement.version
-                )));
-            }
-        }
-        if let Some(both) = dev_dependencies
+        // Read first, so that a value of the wrong type is reported before a missing `[pome]`.
+        let Tests { dev_dependencies } = read(text)?;
+        let manifest = Manifest::parse_for_build(text)?;
+        check_majors(&dev_dependencies)?;
+        Ok(Manifest {
+            dev_dependencies,
+            ..manifest
+        })
+    }
+
+    /// The `Pome.toml` of the project for `build` and `run`, which do not read
+    /// `[dev-dependencies]` (spec `[module.pome]`): it is empty in the result, and a mistake in it
+    /// is not an error, except for a Pome that is in `[dependencies]` too.
+    pub fn parse_for_build(text: &str) -> Result<Manifest, ManifestError> {
+        let own: Own = read(text)?;
+        let manifest = Manifest::parse_dependency(text)?;
+        let dev = own.dev_dependencies.as_ref().and_then(|v| v.as_table());
+        if let Some(both) = manifest
+            .dependencies
             .keys()
-            .find(|p| dependencies.contains_key(*p))
+            .find(|path| dev.is_some_and(|dev| dev.contains_key(path.as_str())))
         {
             return Err(ManifestError::InBoth(both.clone()));
         }
-        if let Some(unknown) = file
-            .pome
+        Ok(Manifest {
+            replace: own.replace.into_iter().map(|(k, v)| (k, v.path)).collect(),
+            external: own.external.allow,
+            ..manifest
+        })
+    }
+
+    /// The `Pome.toml` of a Pome that another one depends on, where `[dev-dependencies]`,
+    /// `[replace]` and `[external]` are ignored (spec `[module.pome]`): they are empty in the
+    /// result, and a mistake in them is not an error.
+    pub fn parse_dependency(text: &str) -> Result<Manifest, ManifestError> {
+        let Shared {
+            pome,
+            dependencies,
+            experimental,
+        } = read(text)?;
+        let version = Version::parse(&format!("v{}", pome.version)).map_err(|_| {
+            ManifestError::Invalid(format!(
+                "`[pome].version` `{}` is not a semver such as `0.3.2`",
+                pome.version
+            ))
+        })?;
+        if !pome.name.is_version_of(&version) {
+            return Err(ManifestError::Invalid(format!(
+                "`[pome].version` {} does not match the major of `{}` (v2 and above end in `/vN`)",
+                pome.version, pome.name
+            )));
+        }
+        check_majors(&dependencies)?;
+        if let Some(unknown) = pome
             .targets
             .iter()
             .flatten()
@@ -199,22 +241,20 @@ impl Manifest {
             )));
         }
         Ok(Manifest {
-            name: file.pome.name,
+            name: pome.name,
             version,
-            emela: file.pome.emela,
-            module: file.pome.module,
-            targets: file.pome.targets,
-            license: file
-                .pome
+            emela: pome.emela,
+            module: pome.module,
+            targets: pome.targets,
+            license: pome
                 .license
                 .and_then(|v| v.as_str().map(str::to_string))
                 .filter(|l| is_license_expression(l)),
             dependencies,
-            dev_dependencies,
-            replace: file.replace.into_iter().map(|(k, v)| (k, v.path)).collect(),
-            external: file.external.allow,
-            experimental: file
-                .experimental
+            dev_dependencies: BTreeMap::new(),
+            replace: BTreeMap::new(),
+            external: Vec::new(),
+            experimental: experimental
                 .as_ref()
                 .and_then(toml::Value::as_table)
                 .into_iter()
@@ -222,6 +262,24 @@ impl Manifest {
                 .filter_map(|(name, value)| Some((name.clone(), value.as_bool()?)))
                 .collect(),
         })
+    }
+}
+
+fn read<T: de::DeserializeOwned>(text: &str) -> Result<T, ManifestError> {
+    toml::from_str(text).map_err(|e| ManifestError::Invalid(e.to_string()))
+}
+
+/// The major of each version matches the `/vN` of its source path (spec `[pome.manifest]`).
+fn check_majors(requirements: &BTreeMap<SourcePath, Requirement>) -> Result<(), ManifestError> {
+    match requirements
+        .iter()
+        .find(|(path, requirement)| !path.is_version_of(&requirement.version))
+    {
+        Some((path, requirement)) => Err(ManifestError::Invalid(format!(
+            "`{path}` = \"{}\": the major does not match the path (v2 and above end in `/vN`)",
+            requirement.version
+        ))),
+        None => Ok(()),
     }
 }
 
@@ -361,6 +419,89 @@ target = "native"
         ))
         .unwrap_err();
         assert_eq!(both, ManifestError::InBoth(brix));
+    }
+
+    /// `[module.pome]`: `[dev-dependencies]`, `[replace]` and `[external]` are ignored when the Pome
+    /// is depended on, and `build` and `run` do not read `[dev-dependencies]`. A mistake in a table
+    /// is reported only to those who read it.
+    #[test]
+    fn a_mistake_is_reported_to_those_who_read_the_table() {
+        let base =
+            "[pome]\nname = \"github.com/acme/x\"\nversion = \"0.1.0\"\nemela = \"0.29.0\"\n";
+        let brix = "\"github.com/emela-lang/brix\" = ";
+        let both = format!(
+            "[dependencies]\n{brix}\"v0.2.0\"\n[dev-dependencies]\n{brix}{{ version = 1 }}\n"
+        );
+        // Whether `parse`, `parse_for_build` and `parse_dependency` read it.
+        for (rest, read) in [
+            (String::new(), [true, true, true]),
+            (
+                format!("[dev-dependencies]\n{brix}\"0.2.0\"\n"),
+                [false, true, true],
+            ),
+            (
+                format!("[dev-dependencies]\n{brix}\"v2.0.0\"\n"),
+                [false, true, true],
+            ),
+            (
+                "[dev-dependencies]\nbrix = \"v0.2.0\"\n".to_string(),
+                [false, true, true],
+            ),
+            (both, [false, false, true]),
+            (
+                format!("[replace]\n{brix}\"../brix\"\n"),
+                [false, false, true],
+            ),
+            (
+                "[external]\nallow = \"github.com/emela-lang/brix\"\n".to_string(),
+                [false, false, true],
+            ),
+            (
+                format!("[dependencies]\n{brix}\"0.2.0\"\n"),
+                [false, false, false],
+            ),
+        ] {
+            let text = format!("{base}{rest}");
+            let parsed = [
+                Manifest::parse(&text),
+                Manifest::parse_for_build(&text),
+                Manifest::parse_dependency(&text),
+            ];
+            assert_eq!(parsed.map(|m| m.is_ok()), read, "{rest}");
+        }
+
+        let text = format!("dev-dependencies = []\n{base}");
+        assert!(Manifest::parse(&text).is_err());
+        assert!(Manifest::parse_for_build(&text).is_ok());
+    }
+
+    /// A table that is ignored is empty.
+    #[test]
+    fn reads_what_takes_effect_when_depended_on() {
+        let text = "[pome]\nname = \"github.com/acme/x\"\nversion = \"0.1.0\"\nemela = \"0.29.0\"\n\n[dependencies]\n\"github.com/acme/a\" = \"v1.0.0\"\n\n[dev-dependencies]\n\"github.com/acme/b\" = \"v1.0.0\"\n\n[replace]\n\"github.com/acme/a\" = { path = \"../a\" }\n\n[external]\nallow = [\"github.com/acme/a\"]\n\n[experimental]\nensure = true\n";
+        let whole = Manifest::parse(text).unwrap();
+        assert_eq!(
+            (
+                whole.dependencies.len(),
+                whole.dev_dependencies.len(),
+                whole.replace.len(),
+                whole.external.len(),
+                whole.experimental.len()
+            ),
+            (1, 1, 1, 1, 1)
+        );
+        let built = Manifest::parse_for_build(text).unwrap();
+        let without_tests = Manifest {
+            dev_dependencies: BTreeMap::new(),
+            ..whole
+        };
+        assert_eq!(built, without_tests);
+        let shared = Manifest {
+            replace: BTreeMap::new(),
+            external: Vec::new(),
+            ..without_tests
+        };
+        assert_eq!(Manifest::parse_dependency(text).unwrap(), shared);
     }
 
     /// Each form of a dependency reports its own mistakes.

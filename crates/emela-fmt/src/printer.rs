@@ -69,11 +69,17 @@ impl Printer {
     }
 
     /// A piece of a multiline string `"""`. The text is printed as is, without adding
-    /// indentation after its newlines, because the indentation is part of the value.
+    /// indentation after its newlines, because the indentation is part of the value. A CR that is
+    /// not in a CR LF is part of the value too.
     pub(crate) fn raw_tok(&mut self, token: &SyntaxToken) -> Doc {
         let mut doc = RcDoc::nil();
-        for (i, line) in token.text().split('\n').enumerate() {
-            let line = text(line.strip_suffix('\r').unwrap_or(line));
+        let mut lines = token.text().split('\n').enumerate().peekable();
+        while let Some((i, line)) = lines.next() {
+            // The last line has no LF after it, so its CR is not in a CR LF.
+            let line = match lines.peek() {
+                Some(_) => text(line.strip_suffix('\r').unwrap_or(line)),
+                None => text(line),
+            };
             if i == 0 {
                 doc = doc.append(line);
                 continue;

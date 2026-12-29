@@ -135,7 +135,9 @@ fn read(src: &str, markup: bool) -> (Parse, Vec<Diagnostic>) {
 /// Strips trailing whitespace and ends the output with exactly one newline.
 ///
 /// Whitespace before a newline inside a multiline string `"""` is part of the value, so it is
-/// kept. In the text of markup, only that is stripped which is not (`[fn.markup]`).
+/// kept. After a CR of the value the newline is a CR LF: an LF alone would make a CR LF of the two,
+/// and the CR would no longer be part of the value. In the text of markup, only that is stripped
+/// which is not part of the value (`[fn.markup]`).
 fn finish(rendered: &str, markup: bool) -> String {
     let mut in_string = std::collections::HashSet::new();
     let mut in_text = std::collections::HashSet::new();
@@ -160,11 +162,13 @@ fn finish(rendered: &str, markup: bool) -> String {
         let body = line.strip_suffix('\n').unwrap_or(line);
         let newline_at = offset + body.len();
         offset += line.len();
-        let body = body.strip_suffix('\r').unwrap_or(body);
         if in_string.contains(&newline_at) {
             out.push_str(body);
+            if body.ends_with('\r') {
+                out.push('\r');
+            }
         } else if in_text.contains(&newline_at) {
-            out.push_str(body.trim_end_matches([' ', '\t']));
+            out.push_str(body.trim_end_matches([' ', '\t', '\r']));
         } else {
             out.push_str(body.trim_end());
         }
