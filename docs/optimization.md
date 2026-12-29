@@ -58,8 +58,9 @@ Lowering and code generation
                     value records (shared `Values` analysis; on by default in
                     the WASM backend since E1 step 6, and in C where
                     eligible), inline array elements (shared
-                    `ArrayElementForm`; WASM via the opt-in `aggregate_arrays`,
-                    C with by-value values), tagging, dead code and import
+                    `ArrayElementForm`; opt-in in WASM (`aggregate_arrays`, off
+                    by default; see the inline-array-elements record below)
+                    and in C with by-value values), tagging, dead code and import
                     pruning, switches
 Runtime
   A fixed implementation of reference counting, allocation, strings and
@@ -81,9 +82,53 @@ keep the boxed form, so a type used there stays boxed everywhere, and two result
 because their runtime path carries one word: a result of more than one leaf of a suspending
 function or operation, or of a call that may suspend, and a function value passed to a fiber
 operation together with its parameters and result. An array element is stored inline when the
-shared `ArrayElementForm` gives an all-scalar record or tuple and the backend's opt-in
-`aggregate_arrays` is on; the element layout comes from `emela-lir` rather than the WASM emitter.
-`WasmOptions::boxed()` selects the representation from before E1 step 6.
+shared `ArrayElementForm` gives an all-scalar record or tuple and `aggregate_arrays` is on; the
+element layout comes from `emela-lir` rather than the WASM emitter. `aggregate_arrays` is off by
+default (it is opt-in; see below). `WasmOptions::boxed()` selects the
+representation from before E1 step 6.
+
+### Inline array elements: a default flip measured and reverted before merging
+
+`WasmOptions::aggregate_arrays` is **off by default** (opt-in). Turning it on by default was
+measured and reverted before merging; the measurement behind
+that attempt (on the shared-LIR base, `values` on in
+both builds): of the 209 programs of `crates/emela-codegen-c/tests/programs` that lower for
+WASM, the 203 that build change only where an array element is an all-scalar record or
+tuple — seven programs, an aggregate growth of 0.012% and a largest single growth of 1.183%
+(`array_repeat`), inside the rule in `crates/emela-lir/src/opt/mod.rs` that a default change
+needs a reason and approval only for a size increase over 2%. The `n-body` benchmark (an
+`Array[Body]` of six `Float`s) shrinks by 0.057% at the codegen level (the driver build fails
+in either form on the missing `sqrt` external); `fannkuch-redux`, `binary-trees` and the
+empty program are byte-identical, as is every program pinned in `bytes_stable.rs`. Distinct
+elements no longer retain a heap box each: 10,000 `Point`s need seven 64 KiB pages with boxed
+elements and three inline, and a 200,000-element array of distinct `Point`s needs 123 pages
+boxed and 49 inline (the least `max-memory-size` at which each build completes under
+wasmtime). Repeating one value is the exception: the boxed array shares one box, so 200,000
+copies of one `Point` need 25 pages boxed and 49 inline. Wall-clock timings on a machine
+with other work running were not consistent enough to quote; the executed-instruction counts
+(wasmtime fuel) move by shape: `Array.repeat` of one value executes 0.68 of the boxed count,
+a `map_range` build followed by a fold 1.20 (the closure's result is boxed, copied into the
+element slots and dropped), and reads of an already-built array about 0.99. The full record
+is `docs/ir-optimization-wasm-aggregate.md`.
+
+The measurement report (`docs/ir-optimization-measurement.md`, §7.2) ruled No-Go on the same evidence
+plus one record-array probe that was about 11% slower in CPU time with the option on, and
+asked for a quiescent re-measure. That re-measure (`docs/ir-optimization-wasmagg-ab.md`,
+interleaved CPU-time rounds with wasmtime fuel and peak pages as
+deterministic controls) confirms the probe regression and finds it is shape-dependent:
+the earlier record-array probe (an `Array.map` construction plus `Array.get` reads per repetition) is
+1.08–1.11× in CPU time and 1.16× in fuel with the option on; a `map_range` build followed
+by a fold is 1.25–1.28× in CPU time and 1.20× in fuel; reads of an already-built array of
+distinct elements are 0.93–0.96× in CPU time, 0.99× in fuel and 49 pages against 123;
+`Array.repeat` built per repetition executes 0.68× the fuel but takes 1.25–1.34× the CPU
+time and doubles peak pages (25 to 49). The seven corpus programs with a qualifying shape
+are neutral in fuel (within 0.9%) and grow by at most 1.17% in size. Because the option is
+global (there is no per-shape switch), because the construction idiom (`Array.map`,
+`from_list` of a mapped range) regresses in both CPU time and fuel with no fuel offset on
+those shapes, and because the peak-memory gain for distinct elements reverses for a
+repeated value, the default stays off. The option stays available; re-enabling it
+should wait for the `map_range` emitter to store the closure's leaves directly instead of
+boxing, copying and dropping them, followed by the same A/B.
 
 The C and WASM backends share the eligibility and leaf-layout analysis in
 `emela-lir::analysis::values` (`Options::c` and `Options::wasm`), the array element representation
@@ -458,7 +503,7 @@ changing behaviour is not.
 | [`crates/emela-lir/src/array.rs`](../crates/emela-lir/src/array.rs) | Shared array element representation (`ArrayElementForm`, `ArrayElementLayout`): word vs inline all-scalar layout, consumed by the C and WASM emitters. |
 | [`crates/emela-lir/src/symbols.rs`](../crates/emela-lir/src/symbols.rs) | The shared profiling `Symbol` / `Symbols` naming and roles. |
 | [`crates/emela-codegen-c/`](../crates/emela-codegen-c/) | The C backend: representation and layout; a canonical switch is one C `switch` with a label per key. |
-| [`crates/emela-codegen-wasm/`](../crates/emela-codegen-wasm/) | The WASM backend: representation (records and tuples by value by default, array elements inline with the opt-in `aggregate_arrays` using the shared `ArrayElementForm`), dead code elimination, and the switch encoding (`br_table` or the chain of `if`s, chosen from the canonical keys). `WasmOptions::boxed()` restores the pre-E1-step-6 representation. |
+| [`crates/emela-codegen-wasm/`](../crates/emela-codegen-wasm/) | The WASM backend: representation (records and tuples by value by default, array elements inline with `aggregate_arrays` when it is set, off by default, using the shared `ArrayElementForm`), dead code elimination, and the switch encoding (`br_table` or the chain of `if`s, chosen from the canonical keys). `WasmOptions::boxed()` restores the pre-E1-step-6 representation. |
 
 A pass's rustdoc states the contract; the module rustdoc states the pipeline and the fixed
 point.
