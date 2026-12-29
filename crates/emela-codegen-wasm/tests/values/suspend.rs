@@ -138,6 +138,20 @@ fn module(bytes: &[u8]) -> Module {
     }
 }
 
+/// The distinct indirect-call signatures in `m`, in first-occurrence order. Function
+/// deduplication (`emit::merge`) can collapse two stdlib copies when `values` is off that stay
+/// distinct when `values` unboxes an internal mixed-ref tuple, so comparing the distinct
+/// signatures checks that no indirect-call ABI changed without depending on merged body counts.
+fn unique_indirect(m: &Module) -> Vec<Sig> {
+    let mut out = Vec::new();
+    for sig in &m.indirect {
+        if !out.contains(sig) {
+            out.push(sig.clone());
+        }
+    }
+    out
+}
+
 /// Lowers `src` with the Core IR optimisations off (so function boundaries stay visible) and
 /// compiles it with `values` and the LIR passes.
 fn compile(name: &str, src: &str, values: bool) -> Vec<u8> {
@@ -344,7 +358,7 @@ fn a_multi_leaf_suspending_result_keeps_the_box() {
             .any(|s| s.results == [ValType::I32, ValType::I32]),
         "a suspending result of two leaves has no one-word channel: it must stay boxed"
     );
-    assert_eq!(off_module.indirect, on_module.indirect);
+    assert_eq!(unique_indirect(&off_module), unique_indirect(&on_module));
     same_output("suspend-result", &off, &on, "", "1\n2\n");
 }
 
@@ -381,7 +395,7 @@ fn a_multi_leaf_result_of_a_value_that_may_suspend_keeps_the_box() {
             .any(|s| s.results == [ValType::I32, ValType::I32]),
         "the result of a call that may suspend has no one-word channel: it must stay boxed"
     );
-    assert_eq!(off_module.indirect, on_module.indirect);
+    assert_eq!(unique_indirect(&off_module), unique_indirect(&on_module));
     same_output("suspend-value-result", &off, &on, "", "1\n2\n");
 }
 
@@ -726,7 +740,7 @@ fn a_suspending_operation_record_result_stays_boxed() {
             .any(|s| s.results == [ValType::I32, ValType::I32]),
         "a suspending operation's result has no one-word channel: the type must stay boxed"
     );
-    assert_eq!(off_module.indirect, on_module.indirect);
+    assert_eq!(unique_indirect(&off_module), unique_indirect(&on_module));
     same_output("suspend-operation-result", &off, &on, "", "2\n4\n");
 }
 
@@ -766,7 +780,7 @@ fn a_fiber_attempt_record_result_stays_boxed() {
             .any(|s| s.results == [ValType::I32, ValType::I32]),
         "a record crossing a fiber thunk must stay boxed: the thunk carries one word"
     );
-    assert_eq!(off_module.indirect, on_module.indirect);
+    assert_eq!(unique_indirect(&off_module), unique_indirect(&on_module));
     same_output("suspend-attempt", &off, &on, "", "3\n");
 }
 
@@ -812,7 +826,7 @@ fn a_task_function_record_result_stays_boxed() {
         f64_results(&on_module),
         "`start` takes the result of a task function as a reference: `Meter` must stay boxed"
     );
-    assert_eq!(off_module.indirect, on_module.indirect);
+    assert_eq!(unique_indirect(&off_module), unique_indirect(&on_module));
     same_output("suspend-start", &off, &on, "", "3\n");
 }
 

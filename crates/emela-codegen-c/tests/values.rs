@@ -1258,3 +1258,392 @@ fn main() {
         boxed_stats.stderr
     );
 }
+
+/// Perceus unchanged-box elision for scalar-value fields in reused cells: updating a
+/// `Map[String, Stats]` keeps ancestor `Node`s' boxed `Stats` in place instead of dropping and
+/// re-boxing on every ancestor, while properly dropping the old box on changed (`Equal`) updates,
+/// removals (`None` / `Map.remove`), shared maps, and defect unwinding (`EMELA_LEAK_CHECK=1` +
+/// sanitizers).
+#[test]
+fn map_updates_elide_unchanged_scalar_value_boxes_without_leaking() {
+    if cc().is_none() {
+        return;
+    }
+    let src = format!(
+        "import Std.Exit.{{Exit, Success, Failure}}\nimport Std.Map.{{Map}}\n{PRELUDE}{}",
+        r##"
+type Stats(count: Int, total: Int64, weight: Float)
+
+fn key_of(i: Int) -> String {
+  String.append("route-", Int.to_string(i))
+}
+
+fn seed_map(i: Int, m: Map[String, Stats]) -> Map[String, Stats] {
+  if i == 0 {
+    m
+  } else {
+    s = Stats(count: i, total: Int64.from_int(i * 10), weight: Float.from_int(i) * 0.5)
+    seed_map(i - 1, m.insert(key_of(i), s))
+  }
+}
+
+fn insert_existing(i: Int, m: Map[String, Stats]) -> Map[String, Stats] {
+  if i == 0 {
+    m
+  } else {
+    k = (i % 64) + 1
+    s = Stats(count: i + 100, total: Int64.from_int(i * 3), weight: Float.from_int(k) * 1.25)
+    insert_existing(i - 1, m.insert(key_of(k), s))
+  }
+}
+
+fn update_existing(i: Int, m: Map[String, Stats]) -> Map[String, Stats] {
+  if i == 0 {
+    m
+  } else {
+    k = (i % 64) + 1
+    next = m.update(key_of(k), |opt| opt match {
+      Some(st) -> Some(Stats(count: st.count + 1, total: st.total + Int64.from_int(1), weight: st.weight + 0.5))
+      None -> Some(Stats(count: 1, total: Int64.from_int(1), weight: 0.5))
+    })
+    update_existing(i - 1, next)
+  }
+}
+
+fn remove_some(i: Int, m: Map[String, Stats]) -> Map[String, Stats] {
+  if i == 0 {
+    m
+  } else {
+    next = if i % 2 == 0 {
+      m.remove(key_of(i))
+    } else {
+      m.update(key_of(i), |_| None)
+    }
+    remove_some(i - 1, next)
+  }
+}
+
+fn summarize(m: Map[String, Stats]) -> String {
+  (c, t) = m.fold(from: (0, Int64.from_int(0)), f: |(ac, at), _k, st| {
+    (ac + st.count, at + st.total)
+  })
+  "#{m.size()}:#{c}:#{t}"
+}
+
+fn main() {
+  # 1. Seed 64 keys, then overwrite existing keys 200 times via Map.insert and 200 times via Map.update.
+  m0 = seed_map(64, Map.empty())
+  m1 = insert_existing(200, m0)
+  m2 = update_existing(200, m1)
+
+  # 2. Shared map path: keep `m2` live while updating `m3` so `cell == NULL` slow paths run.
+  m3 = m2.update(key_of(17), |opt| opt match {
+    Some(st) -> Some(Stats(count: st.count + 50, total: st.total, weight: st.weight))
+    None -> None
+  })
+
+  # 3. Defect inside `Map.update` callback on a uniquely owned map (exercises DropKind::Cell
+  #    releasing kept Stats boxes along on_defect landings).
+  defect_res = Exit.attempt(|| {
+    tmp = seed_map(16, Map.empty())
+    _ = tmp.update(key_of(8), |_| panic("update boom"))
+    0
+  }) match {
+    Success(_) -> "unexpected"
+    Failure(_) -> "caught"
+  }
+
+  # 4. Non-reusing drop paths (`Map.remove` and `Map.update -> None` calling `glue`).
+  m4 = remove_some(20, m3)
+
+  print("#{summarize(m2)} | #{summarize(m4)} | #{defect_res}")
+}
+"##
+    );
+    let out = to_c("map-kept-boxed", &src, true, true);
+
+    // Emitted C for `Std.Map.insert` / `Std.Map.update` must drop kept boxes with `em_drop_block`
+    // on changed slots / unused cell drops and skip re-boxing on unchanged ancestor paths.
+    assert!(
+        out.main.contains("em_drop_block(EM_SLOT("),
+        "expected kept-box `em_drop_block(EM_SLOT(...))` in generated C"
+    );
+    assert!(
+        out.main.contains("if (EM_LIKELY("),
+        "expected Perceus reuse specialization split in generated C"
+    );
+
+    // Plain `-O1` + ASan/UBSan `-O0` with `EMELA_LEAK_CHECK=1`: 0 leaks, 0 double-frees.
+    let checked = run_c("map-kept-boxed", &out);
+    assert_eq!(checked.code, 0, "{}", checked.stderr);
+    assert!(checked.stderr.is_empty(), "{}", checked.stderr);
+
+    // Compare against all other optimization/layout combinations: identical observable output.
+    for (label, opt, vals) in [
+        ("by-value without LIR opt", false, true),
+        ("boxed with LIR opt", true, false),
+        ("boxed without LIR opt", false, false),
+    ] {
+        let got = run(&format!("map-kept-boxed-{opt}-{vals}"), &src, opt, vals);
+        assert_eq!(
+            (got.stdout.as_str(), got.stderr.as_str(), got.code),
+            (
+                checked.stdout.as_str(),
+                checked.stderr.as_str(),
+                checked.code
+            ),
+            "{label} differs from optimized by-value build"
+        );
+    }
+
+    // Measure `Stats` box allocations on a focused Map.insert workload (64 keys, 1000 updates on
+    // existing keys). Without unchanged-box elision, ~5.5 ancestor nodes per update re-box `Stats`
+    // (~5500+ extra boxes); with unchanged-box elision, every ancestor keeps its existing `Stats`
+    // box in place, so only the initial seed/rebalance nodes + 1 box per updated leaf allocate.
+    let bench_src = format!(
+        "import Std.Map.{{Map}}\n{PRELUDE}{}",
+        r##"
+type Stats(count: Int, total: Int64, weight: Float)
+
+fn key_of(i: Int) -> String {
+  String.append("k-", Int.to_string(i))
+}
+
+fn seed(i: Int, m: Map[String, Stats]) -> Map[String, Stats] {
+  if i == 0 {
+    m
+  } else {
+    seed(i - 1, m.insert(key_of(i), Stats(count: i, total: Int64.from_int(i), weight: 1.0)))
+  }
+}
+
+fn churn(i: Int, m: Map[String, Stats]) -> Map[String, Stats] {
+  if i == 0 {
+    m
+  } else {
+    k = (i % 64) + 1
+    churn(i - 1, m.insert(key_of(k), Stats(count: i, total: Int64.from_int(k), weight: 2.0)))
+  }
+}
+
+fn main() {
+  m = churn(1000, seed(64, Map.empty()))
+  print("#{m.size()}")
+}
+"##
+    );
+    let bench_out = to_c("map-kept-boxed-stats", &bench_src, true, true);
+    let stats_run = build_and_run(
+        &out_dir("map-kept-boxed-stats"),
+        &bench_out,
+        &["-O1", "-DEMELA_ALLOC_STATS"],
+    );
+    assert_eq!(stats_run.code, 0, "{}", stats_run.stderr);
+    assert_eq!(stats_run.stdout, "64\n");
+    let alloc_count = |name: &str| {
+        stats_run
+            .stderr
+            .lines()
+            .find(|line| line.starts_with(&format!("emela-alloc {name} ")))
+            .and_then(|line| line.rsplit_once(' '))
+            .map(|(_, n)| n.parse::<u64>().unwrap())
+            .unwrap_or(0)
+    };
+    let node_allocs = alloc_count("Node");
+    let stats_allocs = alloc_count("Stats");
+    assert!(
+        node_allocs <= 200,
+        "expected <= 200 Node allocations (seed + rotations only, 0 during 1000 updates), got {node_allocs}:\n{}",
+        stats_run.stderr
+    );
+    assert!(
+        stats_allocs <= node_allocs + 1010,
+        "expected <= {} Stats boxes (1 per seed/rotated node + 1 per leaf update, 0 per ancestor), got {stats_allocs}:\n{}",
+        node_allocs + 1010,
+        stats_run.stderr
+    );
+}
+
+/// Aggregate `ArrayStoreUnchecked` partial-field update (`n-body` pattern): updating a subset of
+/// fields of a value-aggregate array element loaded in the same sequence emits direct member
+/// writes only for the changed fields, while remaining bit-identical and leak-free across edge
+/// cases (external `sqrt` call in between, swapped fields, all-unchanged copy, intervening array
+/// write).
+#[test]
+fn array_store_unchecked_emits_partial_field_updates_for_aggregates() {
+    if cc().is_none() {
+        return;
+    }
+    let src = format!(
+        "import Std.Array.{{Array}}\n{PRELUDE}{}",
+        r##"
+@external(c, "sqrt")
+pure fn c_sqrt(x: Float) -> Float
+
+type Body(x: Float, y: Float, z: Float, vx: Float, vy: Float, vz: Float, mass: Float)
+
+fn at(bodies: Array[Body], i: Int) -> Body {
+  Array.get(bodies, i) match {
+    Some(b) -> b
+    None -> panic("out of range")
+  }
+}
+
+fn attract(bodies: Array[Body], a: Body, i: Int, j: Int, dt: Float) -> Array[Body] {
+  if j >= Array.size(bodies) {
+    Array.set(bodies, i, a)
+  } else {
+    b = at(bodies, j)
+    dx = a.x - b.x
+    dy = a.y - b.y
+    dz = a.z - b.z
+    d2 = dx * dx + dy * dy + dz * dz
+    mag = dt / (d2 * c_sqrt(d2))
+    am = a.mass * mag
+    bm = b.mass * mag
+    moved = Body(vx: b.vx + dx * am, vy: b.vy + dy * am, vz: b.vz + dz * am, ..b)
+    next = Body(vx: a.vx - dx * bm, vy: a.vy - dy * bm, vz: a.vz - dz * bm, ..a)
+    attract(Array.set(bodies, j, moved), next, i, j + 1, dt)
+  }
+}
+
+fn velocities(bodies: Array[Body], i: Int, dt: Float) -> Array[Body] {
+  if i >= Array.size(bodies) {
+    bodies
+  } else {
+    a = at(bodies, i)
+    velocities(attract(bodies, a, i, i + 1, dt), i + 1, dt)
+  }
+}
+
+fn positions(bodies: Array[Body], i: Int, dt: Float) -> Array[Body] {
+  if i >= Array.size(bodies) {
+    bodies
+  } else {
+    a = at(bodies, i)
+    moved = Body(x: a.x + dt * a.vx, y: a.y + dt * a.vy, z: a.z + dt * a.vz, ..a)
+    positions(Array.set(bodies, i, moved), i + 1, dt)
+  }
+}
+
+fn swap_xy(bodies: Array[Body], i: Int) -> Array[Body] {
+  if i >= Array.size(bodies) {
+    bodies
+  } else {
+    a = at(bodies, i)
+    swapped = Body(x: a.y, y: a.x, ..a)
+    swap_xy(Array.set(bodies, i, swapped), i + 1)
+  }
+}
+
+fn identity_pass(bodies: Array[Body], i: Int) -> Array[Body] {
+  if i >= Array.size(bodies) {
+    bodies
+  } else {
+    a = at(bodies, i)
+    copy = Body(x: a.x, y: a.y, z: a.z, vx: a.vx, vy: a.vy, vz: a.vz, mass: a.mass)
+    identity_pass(Array.set(bodies, i, copy), i + 1)
+  }
+}
+
+fn simulate(bodies: Array[Body], steps: Int) -> Array[Body] {
+  if steps <= 0 {
+    bodies
+  } else {
+    simulate(positions(velocities(bodies, 0, 0.01), 0, 0.01), steps - 1)
+  }
+}
+
+fn main() {
+  init = Array.from_list([
+    Body(x: 0.0, y: 0.0, z: 0.0, vx: 0.0, vy: 0.0, vz: 0.0, mass: 39.47841760435743),
+    Body(x: 4.8414314424647209, y: -1.1603200440274284, z: -0.1036220444711231, vx: 0.6063263929958320, vy: 2.8119868449162600, vz: -0.0252183616598876, mass: 0.0376936748703895),
+    Body(x: 8.3433667182445799, y: 4.1247985641243048, z: -0.4035234171143214, vx: -1.0107743461787924, vy: 1.8256623712304119, vz: 0.0084157613765842, mass: 0.0112863261319688),
+  ])
+  b1 = simulate(init, 20)
+  b2 = swap_xy(b1, 0)
+  b3 = identity_pass(b2, 0)
+  s = Array.fold(b3, from: 0.0, f: |acc, b| acc + b.x + b.y + b.z + b.vx + b.vy + b.vz + b.mass)
+  p0 = at(b3, 0)
+  p1 = at(b3, 1)
+  print("#{Float.round(s * 1000000.0)} #{Float.round(p0.x * 1000000.0)} #{Float.round(p1.vx * 1000000.0)}")
+}
+"##
+    );
+    let out = to_c("nbody-partial-store", &src, true, true);
+
+    // Inspect `simulate`: must emit partial-field `em_p->f3/f4/f5` (attract) and `em_p->f0/f1/f2`
+    // (positions) writes via `em_array_at_agg` instead of whole-struct 56-byte stores.
+    let sim_start = out
+        .main
+        .find("/* simulate */")
+        .expect("simulate definition");
+    let sim_end = out.main[sim_start..]
+        .find("\n}\n")
+        .map(|i| sim_start + i)
+        .expect("end of simulate");
+    let sim_body = &out.main[sim_start..sim_end];
+    let blocks: Vec<&str> = sim_body
+        .split("*em_p = (")
+        .skip(1)
+        .map(|rest| rest.split_once('}').map_or(rest, |(b, _)| b))
+        .collect();
+    assert!(
+        blocks.len() >= 2,
+        "expected >= 2 partial-field store blocks in simulate (attract + positions):\n{sim_body}"
+    );
+    let has_vel_only = blocks.iter().any(|b| {
+        b.contains("em_p->f3 =")
+            && b.contains("em_p->f4 =")
+            && b.contains("em_p->f5 =")
+            && !b.contains("em_p->f0 =")
+            && !b.contains("em_p->f1 =")
+            && !b.contains("em_p->f2 =")
+            && !b.contains("em_p->f6 =")
+    });
+    let has_pos_only = blocks.iter().any(|b| {
+        b.contains("em_p->f0 =")
+            && b.contains("em_p->f1 =")
+            && b.contains("em_p->f2 =")
+            && !b.contains("em_p->f3 =")
+            && !b.contains("em_p->f4 =")
+            && !b.contains("em_p->f5 =")
+            && !b.contains("em_p->f6 =")
+    });
+    assert!(
+        has_vel_only,
+        "expected attract partial-field store writing only f3, f4, f5:\n{sim_body}"
+    );
+    assert!(
+        has_pos_only,
+        "expected positions partial-field store writing only f0, f1, f2:\n{sim_body}"
+    );
+
+    // Verify bit-identical results and 0 leaks across plain `-O1`, ASan/UBSan `-O0`, unoptimized,
+    // and boxed builds.
+    let checked = run_c("nbody-partial-store", &out);
+    assert_eq!(checked.code, 0, "{}", checked.stderr);
+    assert!(checked.stderr.is_empty(), "{}", checked.stderr);
+
+    for (label, opt, vals) in [
+        ("by-value without LIR opt", false, true),
+        ("boxed with LIR opt", true, false),
+        ("boxed without LIR opt", false, false),
+    ] {
+        let got = run(
+            &format!("nbody-partial-store-{opt}-{vals}"),
+            &src,
+            opt,
+            vals,
+        );
+        assert_eq!(
+            (got.stdout.as_str(), got.stderr.as_str(), got.code),
+            (
+                checked.stdout.as_str(),
+                checked.stderr.as_str(),
+                checked.code
+            ),
+            "{label} differs from partial-field store build"
+        );
+    }
+}

@@ -111,6 +111,12 @@ impl<'m> Builder<'m> {
             // The builtins that return `Option[A]`: the runtime builds the `Some` from the
             // descriptor and gives back the static `None`.
             IntParse => self.option_call(cx, ins, dst, args, "int_parse"),
+            IntParseI64 => {
+                self.operand(cx, ins, &args[0]);
+                let f = self.rt("int_parse_i64");
+                ins.call(f);
+                self.assign(cx, ins, dst, Repr::I64);
+            }
             IntCheckedAdd => self.option_call(cx, ins, dst, args, "int_checked_add"),
             StringFromCodePoint => self.option_call(cx, ins, dst, args, "from_code_point"),
             // A Bytes is a string object whose bytes need not be UTF-8 (`runtime/text/bytes.rs`).
@@ -637,21 +643,29 @@ impl<'m> Builder<'m> {
                     self.assign(cx, ins, dst, Repr::Ref);
                     return;
                 }
-                self.operand(cx, ins, &args[0]);
-                self.operand(cx, ins, &args[1]);
-                ins.i32_const(3);
-                ins.i32_shl();
-                ins.i32_add();
+                let off = if let Some(k) = cx.const_i32(&args[1])
+                    && (0..(1 << 28)).contains(&k)
+                {
+                    self.operand(cx, ins, &args[0]);
+                    HDR + 8 + (k as u32) * 8
+                } else {
+                    self.operand(cx, ins, &args[0]);
+                    self.operand(cx, ins, &args[1]);
+                    ins.i32_const(3);
+                    ins.i32_shl();
+                    ins.i32_add();
+                    HDR + 8
+                };
                 self.operand(cx, ins, &args[2]);
                 match repr {
                     Repr::I32 => {
-                        ins.i32_store(mem(HDR + 8, 4));
+                        ins.i32_store(mem(off, 4));
                     }
                     Repr::I64 => {
-                        ins.i64_store(mem(HDR + 8, 8));
+                        ins.i64_store(mem(off, 8));
                     }
                     Repr::F64 => {
-                        ins.f64_store(mem(HDR + 8, 8));
+                        ins.f64_store(mem(off, 8));
                     }
                     Repr::Ref | Repr::Void => {
                         let name = &cx.f.name;
@@ -677,6 +691,55 @@ impl<'m> Builder<'m> {
                     Some(Operand::Var(v)) => cx.aggregate(*v).is_some(),
                     Some(Operand::Const(_)) | None => false,
                 };
+                // Inline fast path for uniquely owned 1-word scalar arrays (`rc == 1 && (u32)i < len`):
+                // writes directly in place without calling `$array_set`, matching C's `em_array_owned_at`.
+                if !agg
+                    && !boxed
+                    && dst.is_some()
+                    && let Operand::Var(arr) = &args[0]
+                    && let Some(val_op) = value
+                {
+                    let elem = self.array_elem_repr(cx.f.vars[*arr].ty);
+                    if matches!(elem, Repr::I32 | Repr::I64 | Repr::F64)
+                        && Self::operand_repr(cx.f, val_op) == elem
+                    {
+                        self.operand(cx, ins, &args[0]);
+                        ins.i32_load(mem(0, 4));
+                        ins.i32_const(1);
+                        ins.i32_eq();
+                        self.operand(cx, ins, &args[1]);
+                        self.operand(cx, ins, &args[0]);
+                        ins.i32_load(mem(HDR, 4));
+                        ins.i32_lt_u();
+                        ins.i32_and();
+                        ins.if_(BlockType::Result(ValType::I32));
+                        let off = if let Some(k) = cx.const_i32(&args[1])
+                            && (0..(1 << 28)).contains(&k)
+                        {
+                            self.operand(cx, ins, &args[0]);
+                            HDR + 8 + (k as u32) * 8
+                        } else {
+                            self.operand(cx, ins, &args[0]);
+                            self.operand(cx, ins, &args[1]);
+                            ins.i32_const(3);
+                            ins.i32_shl();
+                            ins.i32_add();
+                            HDR + 8
+                        };
+                        self.operand(cx, ins, val_op);
+                        Self::store_mem(ins, off, elem);
+                        self.operand(cx, ins, &args[0]);
+                        ins.else_();
+                        self.operand(cx, ins, &args[0]);
+                        self.operand(cx, ins, &args[1]);
+                        self.word(cx, ins, Some(val_op));
+                        let f = self.rt("array_set");
+                        ins.call(f);
+                        ins.end();
+                        self.assign(cx, ins, dst, Repr::Ref);
+                        return;
+                    }
+                }
                 self.operand(cx, ins, &args[0]);
                 self.operand(cx, ins, &args[1]);
                 if boxed {
@@ -725,10 +788,10 @@ impl<'m> Builder<'m> {
                 };
                 if !agg && dst.is_some() {
                     // Inline fast-path for uniquely owned 1-word arrays (scalars or references):
-                    // avoids the runtime call while preserving exact refcounts (0 dup/drop).
+                    // loads `a.len` once, folds constant indices into memory offsets, and swaps
+                    // on the Wasm operand stack without an `i64` scratch local.
                     let pa = cx.scratch(Repr::Ref, 0);
-                    let pb = cx.scratch(Repr::I32, 0);
-                    let tmp = cx.scratch(Repr::I64, 0);
+                    let len_or_pb = cx.scratch(Repr::I32, 0);
                     self.operand(cx, ins, &args[0]);
                     ins.i32_load(mem(0, 4));
                     ins.i32_const(1);
@@ -736,36 +799,68 @@ impl<'m> Builder<'m> {
                     self.operand(cx, ins, &args[1]);
                     self.operand(cx, ins, &args[0]);
                     ins.i32_load(mem(HDR, 4));
+                    ins.local_tee(len_or_pb);
                     ins.i32_lt_u();
                     ins.i32_and();
                     self.operand(cx, ins, &args[2]);
-                    self.operand(cx, ins, &args[0]);
-                    ins.i32_load(mem(HDR, 4));
+                    ins.local_get(len_or_pb);
                     ins.i32_lt_u();
                     ins.i32_and();
                     ins.if_(BlockType::Result(ValType::I32));
-                    self.operand(cx, ins, &args[0]);
-                    self.operand(cx, ins, &args[1]);
-                    ins.i32_const(3);
-                    ins.i32_shl();
-                    ins.i32_add();
-                    ins.local_set(pa);
-                    self.operand(cx, ins, &args[0]);
-                    self.operand(cx, ins, &args[2]);
-                    ins.i32_const(3);
-                    ins.i32_shl();
-                    ins.i32_add();
-                    ins.local_set(pb);
-                    ins.local_get(pa);
-                    ins.i64_load(mem(HDR + 8, 8));
-                    ins.local_set(tmp);
-                    ins.local_get(pa);
-                    ins.local_get(pb);
-                    ins.i64_load(mem(HDR + 8, 8));
-                    ins.i64_store(mem(HDR + 8, 8));
-                    ins.local_get(pb);
-                    ins.local_get(tmp);
-                    ins.i64_store(mem(HDR + 8, 8));
+                    let ki = cx
+                        .const_i32(&args[1])
+                        .filter(|&k| (0..(1 << 28)).contains(&k));
+                    let kj = cx
+                        .const_i32(&args[2])
+                        .filter(|&k| (0..(1 << 28)).contains(&k));
+                    if ki.is_none() || ki != kj {
+                        let off_b = match kj {
+                            Some(k) => {
+                                self.operand(cx, ins, &args[0]);
+                                HDR + 8 + (k as u32) * 8
+                            }
+                            None => {
+                                self.operand(cx, ins, &args[0]);
+                                self.operand(cx, ins, &args[2]);
+                                ins.i32_const(3);
+                                ins.i32_shl();
+                                ins.i32_add();
+                                ins.local_tee(len_or_pb);
+                                HDR + 8
+                            }
+                        };
+                        let off_a = match ki {
+                            Some(k) => {
+                                self.operand(cx, ins, &args[0]);
+                                HDR + 8 + (k as u32) * 8
+                            }
+                            None => {
+                                self.operand(cx, ins, &args[0]);
+                                self.operand(cx, ins, &args[1]);
+                                ins.i32_const(3);
+                                ins.i32_shl();
+                                ins.i32_add();
+                                ins.local_tee(pa);
+                                HDR + 8
+                            }
+                        };
+                        // Stack: [addr_b, addr_a] -> load val_a -> push addr_a, addr_b -> load val_b
+                        // -> store val_b into *addr_a -> store val_a into *addr_b.
+                        ins.i64_load(mem(off_a, 8));
+                        if ki.is_some() {
+                            self.operand(cx, ins, &args[0]);
+                        } else {
+                            ins.local_get(pa);
+                        }
+                        if kj.is_some() {
+                            self.operand(cx, ins, &args[0]);
+                        } else {
+                            ins.local_get(len_or_pb);
+                        }
+                        ins.i64_load(mem(off_b, 8));
+                        ins.i64_store(mem(off_a, 8));
+                        ins.i64_store(mem(off_b, 8));
+                    }
                     self.operand(cx, ins, &args[0]);
                     ins.else_();
                     for a in args {

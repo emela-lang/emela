@@ -1,7 +1,15 @@
-//! Enum deforestation and loop-tail phase merging on the mid-stage LIR (`Stage::ClosuresConverted`).
+//! Enum deforestation, unboxed `Int.parse` fusion, and loop-tail phase merging on the mid-stage
+//! LIR (`Stage::ClosuresConverted`).
 //!
-//! Two rewrites eliminate short-lived heap enum allocations before reference counting runs:
+//! Three rewrites eliminate short-lived heap enum allocations before reference counting runs:
 //!
+//! 0. **Worker/Wrapper unboxed `Int.parse` fusion** (Peyton Jones & Launchbury 1991; Gill & Hutton
+//!    JFP 2009): when `opt_var = Builtin::IntParse(s)` is consumed solely by `SwitchOn::Tag(opt_var)`
+//!    and `Value::Field { base: opt_var, index: 0, .. }` inside the `Some` (variant 0) arm and never
+//!    escapes, rewrite it to `raw_var: Int64 = Builtin::IntParseI64(s)`, replace each tag switch
+//!    with `is_ok = (raw_var != i64::MIN); if is_ok { some_body } else { none_body }`, and replace
+//!    every `Some` field read with `Builtin::Int64ToInt(raw_var)`. No `Option[Int]` cell is
+//!    allocated.
 //! 1. **Producer-to-switch deforestation**: when a compound statement (`If`, `Switch`, `Block`, or
 //!    `Loop`) produces an enum value `v` solely via `Value::Make` leaves and `v` is immediately
 //!    consumed only by `Stmt::Switch { on: SwitchOn::Tag(v), .. }` (and `Value::Field` reads inside
@@ -24,21 +32,30 @@
 //! - **Preserves**: evaluation order, effects, failures, defects, `Protect` cleanups, evidence
 //!   tables, and finalizer drop points (types that may hold a finalizer are excluded).
 
+use emela_core::intrinsics::Builtin;
 use emela_core::opt::reduce::may_hold_finalizer;
 use emela_core::{CtorRef, EnumId, Type, TypeId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::heap::{clone_seq, compact};
 use crate::ir::{
-    Callee, Case, CaseKey, Const, FnId, Function, LabelData, LabelId, Module, OnFail, Operand, Seq,
-    SeqId, Stage, Stmt, StmtId, SwitchOn, Term, Value, VarData, VarId,
+    Callee, Case, CaseKey, Const, FnId, Function, LabelData, LabelId, Module, OnFail, Operand,
+    PrimOp, PrimTy, Seq, SeqId, Stage, Stmt, StmtId, SwitchOn, Term, Value, VarData, VarId,
 };
 use crate::repr::Repr;
 
 /// Maximum estimated statements cloned when splicing switch arms into `Make` exits.
 const MAX_COPIED_STMTS: usize = 256;
 
-/// Runs enum deforestation and loop-tail phase merging across every function of `m`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RewriteKind {
+    None,
+    IntParse,
+    EnumDeforest,
+}
+
+/// Runs unboxed `Int.parse` fusion, enum deforestation, and loop-tail phase merging across every
+/// function of `m`.
 ///
 /// Returns the number of producer-switch pairs eliminated.
 pub(crate) fn run(m: &mut Module) -> u32 {
@@ -47,6 +64,7 @@ pub(crate) fn run(m: &mut Module) -> u32 {
     }
     let ids: Vec<FnId> = m.functions.iter().map(|(id, _)| id).collect();
     let mut total = 0u32;
+    let mut deforested_any = false;
     for id in ids {
         let f = &m.functions[id];
         if f.body.is_none()
@@ -65,12 +83,18 @@ pub(crate) fn run(m: &mut Module) -> u32 {
         let mut f = f.clone();
         let mut changed = 0u32;
         loop {
-            let round = rewrite_function(&m.core, &mut f);
-            if round == 0 {
-                break;
+            match rewrite_function(&m.core, &mut f) {
+                RewriteKind::None => break,
+                RewriteKind::IntParse => {
+                    changed += 1;
+                    f = compact(&f);
+                }
+                RewriteKind::EnumDeforest => {
+                    changed += 1;
+                    deforested_any = true;
+                    f = compact(&f);
+                }
             }
-            changed += round;
-            f = compact(&f);
         }
         if changed > 0 {
             m.functions[id] = f;
@@ -78,15 +102,28 @@ pub(crate) fn run(m: &mut Module) -> u32 {
             total += changed;
         }
     }
+    if deforested_any {
+        // Deforesting an enum wrapper such as `Option[(String, Int, Bool)]` can expose newly
+        // non-escaping tuple/record allocations after the initial `sra::run` pass.
+        let _ = super::sra::run(m, true);
+    }
     total
 }
 
-/// Runs at most one rewrite pass over `f` (starting with loop-tail merges, then direct
-/// producer-switch deforestation) so callers compact before iterating again.
-fn rewrite_function(core: &emela_core::Module, f: &mut Function) -> u32 {
-    let Some(body) = f.body else { return 0 };
+/// Runs at most one rewrite pass over `f` (starting with unboxed `Int.parse` fusion, then
+/// loop-tail merges, then direct producer-switch deforestation) so callers compact before
+/// iterating again.
+fn rewrite_function(core: &emela_core::Module, f: &mut Function) -> RewriteKind {
+    let Some(body) = f.body else {
+        return RewriteKind::None;
+    };
     let seqs = reachable_seqs(f, body);
     let use_counts = count_var_uses(f, &seqs);
+
+    // 0. Worker/Wrapper unboxed `Int.parse` fusion (`Builtin::IntParse` -> `Builtin::IntParseI64`).
+    if try_fuse_int_parse(core, f, body, &seqs, &use_counts) {
+        return RewriteKind::IntParse;
+    }
 
     // 1. Try loop-tail phase merge (`outer_loop { prefix; v = inner_loop; switch tag v { ... } }`).
     for &seq_id in &seqs {
@@ -95,7 +132,7 @@ fn rewrite_function(core: &emela_core::Module, f: &mut Function) -> u32 {
             if matches!(f.stmts[stmt_id], Stmt::Loop { .. })
                 && try_merge_loop_tail(core, f, stmt_id, &use_counts)
             {
-                return 1;
+                return RewriteKind::EnumDeforest;
             }
         }
     }
@@ -107,11 +144,257 @@ fn rewrite_function(core: &emela_core::Module, f: &mut Function) -> u32 {
             let prod_id = stmts[i];
             let sw_id = stmts[i + 1];
             if try_deforest_adjacent(core, f, seq_id, i, prod_id, sw_id, &use_counts) {
-                return 1;
+                return RewriteKind::EnumDeforest;
             }
         }
     }
-    0
+    RewriteKind::None
+}
+
+// ---------------------------------------------------------------------------
+// Rewrite 0: Worker/Wrapper unboxed `Int.parse` fusion
+// ---------------------------------------------------------------------------
+
+struct IntParseSwitch {
+    parent_seq: SeqId,
+    switch_stmt: StmtId,
+    dst: Option<VarId>,
+    some_seq: SeqId,
+    none_seq: SeqId,
+}
+
+struct IntParsePlan {
+    switches: Vec<IntParseSwitch>,
+    field_reads: Vec<(SeqId, StmtId, Option<VarId>)>,
+    valid_uses: usize,
+}
+
+/// Checks that `ty` is an `Option[Int]`-shaped non-external, non-error 2-variant enum with
+/// variant 0 carrying a single `Int` payload and variant 1 carrying no payload.
+fn is_option_int_enum(core: &emela_core::Module, ty: TypeId) -> Option<EnumId> {
+    let Type::Enum(enum_id, ty_args) = core.ty(ty) else {
+        return None;
+    };
+    let def = &core.enums[*enum_id];
+    if def.external || def.error || def.variants.len() != 2 {
+        return None;
+    }
+    if def.variants[0].tys.len() != 1 || !def.variants[1].tys.is_empty() {
+        return None;
+    }
+    let field0 = match core.ty(def.variants[0].tys[0]) {
+        Type::Param(i) => *ty_args.get(*i)?,
+        _ => def.variants[0].tys[0],
+    };
+    if field0 != TypeId::INT {
+        return None;
+    }
+    Some(*enum_id)
+}
+
+fn collect_int_parse_uses(
+    f: &Function,
+    seq_id: SeqId,
+    opt_var: VarId,
+    enum_id: EnumId,
+    in_some_arm: bool,
+    plan: &mut IntParsePlan,
+) -> bool {
+    let seq = &f.seqs[seq_id];
+    for &sid in &seq.stmts {
+        match &f.stmts[sid] {
+            Stmt::Switch {
+                dst,
+                on: SwitchOn::Tag(v),
+                cases,
+                default,
+            } if *v == opt_var => {
+                let Some(some_seq) = find_arm(cases, *default, 0) else {
+                    return false;
+                };
+                let Some(none_seq) = find_arm(cases, *default, 1) else {
+                    return false;
+                };
+                plan.valid_uses += 1;
+                plan.switches.push(IntParseSwitch {
+                    parent_seq: seq_id,
+                    switch_stmt: sid,
+                    dst: *dst,
+                    some_seq,
+                    none_seq,
+                });
+                if some_seq == none_seq {
+                    if !collect_int_parse_uses(f, some_seq, opt_var, enum_id, false, plan) {
+                        return false;
+                    }
+                } else {
+                    if !collect_int_parse_uses(f, some_seq, opt_var, enum_id, true, plan) {
+                        return false;
+                    }
+                    if !collect_int_parse_uses(f, none_seq, opt_var, enum_id, false, plan) {
+                        return false;
+                    }
+                }
+            }
+            Stmt::Let {
+                dst,
+                value: Value::Field { base, ctor, index },
+                on_defect: None,
+                on_suspend: None,
+            } if *base == opt_var => {
+                if !in_some_arm
+                    || ctor.enum_id != enum_id
+                    || ctor.variant != 0
+                    || *index != 0
+                    || dst
+                        .is_some_and(|d| f.vars[d].ty != TypeId::INT || f.vars[d].repr != Repr::I32)
+                {
+                    return false;
+                }
+                plan.valid_uses += 1;
+                plan.field_reads.push((seq_id, sid, *dst));
+            }
+            stmt => {
+                let mut escapes = false;
+                stmt_direct_vars(stmt, &mut |u| {
+                    if u == opt_var {
+                        escapes = true;
+                    }
+                });
+                if escapes {
+                    return false;
+                }
+                for child in stmt_child_seqs(stmt) {
+                    if !collect_int_parse_uses(f, child, opt_var, enum_id, in_some_arm, plan) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    let mut escapes = false;
+    term_vars(&seq.term, &mut |u| {
+        if u == opt_var {
+            escapes = true;
+        }
+    });
+    !escapes
+}
+
+fn try_fuse_int_parse(
+    core: &emela_core::Module,
+    f: &mut Function,
+    body: SeqId,
+    seqs: &[SeqId],
+    use_counts: &FxHashMap<VarId, usize>,
+) -> bool {
+    for &seq_id in seqs {
+        let stmts = f.seqs[seq_id].stmts.clone();
+        for let_id in stmts {
+            let Stmt::Let {
+                dst: Some(opt_var),
+                value:
+                    Value::Builtin {
+                        op: Builtin::IntParse,
+                        args,
+                    },
+                on_defect: None,
+                on_suspend: None,
+            } = &f.stmts[let_id]
+            else {
+                continue;
+            };
+            if args.len() != 1 {
+                continue;
+            }
+            let opt_var = *opt_var;
+            let Some(enum_id) = is_option_int_enum(core, f.vars[opt_var].ty) else {
+                continue;
+            };
+            let total_uses = use_counts.get(&opt_var).copied().unwrap_or(0);
+            if total_uses == 0 {
+                continue;
+            }
+            let mut plan = IntParsePlan {
+                switches: Vec::new(),
+                field_reads: Vec::new(),
+                valid_uses: 0,
+            };
+            if !collect_int_parse_uses(f, body, opt_var, enum_id, false, &mut plan)
+                || plan.switches.is_empty()
+                || plan.valid_uses != total_uses
+            {
+                continue;
+            }
+
+            // All preconditions hold: rewrite `IntParse` -> `IntParseI64` and tag switches -> `If`.
+            let raw_var = f.vars.alloc(VarData {
+                hint: format!("{}_i64", f.vars[opt_var].hint),
+                repr: Repr::I64,
+                ty: TypeId::INT64,
+            });
+            if let Stmt::Let {
+                dst,
+                value: Value::Builtin { op, .. },
+                ..
+            } = &mut f.stmts[let_id]
+            {
+                *dst = Some(raw_var);
+                *op = Builtin::IntParseI64;
+            }
+            for (field_seq, field_stmt, field_dst) in plan.field_reads {
+                if field_dst.is_some() {
+                    if let Stmt::Let { value, .. } = &mut f.stmts[field_stmt] {
+                        *value = Value::Builtin {
+                            op: Builtin::Int64ToInt,
+                            args: vec![Operand::Var(raw_var)],
+                        };
+                    }
+                } else {
+                    f.seqs[field_seq].stmts.retain(|&s| s != field_stmt);
+                }
+            }
+            for sw in plan.switches {
+                let else_seq = if sw.some_seq == sw.none_seq {
+                    clone_seq(f, sw.none_seq)
+                } else {
+                    sw.none_seq
+                };
+                let is_ok = f.vars.alloc(VarData {
+                    hint: "parse_ok".to_owned(),
+                    repr: Repr::I32,
+                    ty: TypeId::BOOL,
+                });
+                let check_stmt = f.stmts.alloc(Stmt::Let {
+                    dst: Some(is_ok),
+                    value: Value::Prim {
+                        op: PrimOp::Ne,
+                        ty: PrimTy::I64,
+                        args: vec![
+                            Operand::Var(raw_var),
+                            Operand::Const(Const::Int64(i64::MIN)),
+                        ],
+                    },
+                    on_defect: None,
+                    on_suspend: None,
+                });
+                let if_stmt = f.stmts.alloc(Stmt::If {
+                    dst: sw.dst,
+                    cond: Operand::Var(is_ok),
+                    then: sw.some_seq,
+                    else_: else_seq,
+                });
+                let parent_stmts = &mut f.seqs[sw.parent_seq].stmts;
+                let pos = parent_stmts
+                    .iter()
+                    .position(|&s| s == sw.switch_stmt)
+                    .expect("switch statement in parent seq");
+                parent_stmts.splice(pos..=pos, [check_stmt, if_stmt]);
+            }
+            return true;
+        }
+    }
+    false
 }
 
 // ---------------------------------------------------------------------------
@@ -278,6 +561,7 @@ fn collect_producer_exits(
     prod_id: StmtId,
     enum_id: EnumId,
     use_counts: &FxHashMap<VarId, usize>,
+    allow_nested_label_breaks: bool,
 ) -> Option<ProducerInfo> {
     let mut info = ProducerInfo {
         exits: Vec::new(),
@@ -285,25 +569,73 @@ fn collect_producer_exits(
     };
     match &f.stmts[prod_id] {
         Stmt::If { then, else_, .. } => {
-            collect_seq_exits(f, *then, None, enum_id, use_counts, &mut info)?;
-            collect_seq_exits(f, *else_, None, enum_id, use_counts, &mut info)?;
+            collect_seq_exits(
+                f,
+                *then,
+                None,
+                enum_id,
+                use_counts,
+                allow_nested_label_breaks,
+                &mut info,
+            )?;
+            collect_seq_exits(
+                f,
+                *else_,
+                None,
+                enum_id,
+                use_counts,
+                allow_nested_label_breaks,
+                &mut info,
+            )?;
         }
         Stmt::Switch { cases, default, .. } => {
             for case in cases {
-                collect_seq_exits(f, case.body, None, enum_id, use_counts, &mut info)?;
+                collect_seq_exits(
+                    f,
+                    case.body,
+                    None,
+                    enum_id,
+                    use_counts,
+                    allow_nested_label_breaks,
+                    &mut info,
+                )?;
             }
             if let Some(d) = default {
-                collect_seq_exits(f, *d, None, enum_id, use_counts, &mut info)?;
+                collect_seq_exits(
+                    f,
+                    *d,
+                    None,
+                    enum_id,
+                    use_counts,
+                    allow_nested_label_breaks,
+                    &mut info,
+                )?;
             }
         }
         Stmt::Block { label, body, .. } => {
             if seq_has_on_fail_break(f, *body, *label) {
                 return None;
             }
-            collect_seq_exits(f, *body, Some(*label), enum_id, use_counts, &mut info)?;
+            collect_seq_exits(
+                f,
+                *body,
+                Some(*label),
+                enum_id,
+                use_counts,
+                allow_nested_label_breaks,
+                &mut info,
+            )?;
         }
         Stmt::Loop { body, .. } => {
-            collect_seq_exits(f, *body, None, enum_id, use_counts, &mut info)?;
+            collect_seq_exits(
+                f,
+                *body,
+                None,
+                enum_id,
+                use_counts,
+                allow_nested_label_breaks,
+                &mut info,
+            )?;
         }
         _ => return None,
     }
@@ -313,23 +645,90 @@ fn collect_producer_exits(
     Some(info)
 }
 
+fn collect_label_breaks(
+    f: &Function,
+    seq_id: SeqId,
+    lbl: LabelId,
+    enum_id: EnumId,
+    use_counts: &FxHashMap<VarId, usize>,
+    info: &mut ProducerInfo,
+) -> Option<()> {
+    let seq = &f.seqs[seq_id];
+    for &sid in &seq.stmts {
+        if !stmt_breaks_to(f, sid, lbl) {
+            continue;
+        }
+        match &f.stmts[sid] {
+            Stmt::Switch { cases, default, .. } => {
+                for case in cases {
+                    collect_label_breaks(f, case.body, lbl, enum_id, use_counts, info)?;
+                }
+                if let Some(def) = default {
+                    collect_label_breaks(f, *def, lbl, enum_id, use_counts, info)?;
+                }
+            }
+            Stmt::If { then, else_, .. } => {
+                collect_label_breaks(f, *then, lbl, enum_id, use_counts, info)?;
+                collect_label_breaks(f, *else_, lbl, enum_id, use_counts, info)?;
+            }
+            Stmt::Block { body, .. } => {
+                collect_label_breaks(f, *body, lbl, enum_id, use_counts, info)?;
+            }
+            _ => return None,
+        }
+    }
+    if let Term::Break { label, value } = &seq.term
+        && *label == lbl
+    {
+        let Some(Operand::Var(yv)) = value else {
+            return None;
+        };
+        return resolve_yielded_var(f, seq_id, *yv, enum_id, use_counts, true, info);
+    }
+    Some(())
+}
+
 fn collect_seq_exits(
     f: &Function,
     seq_id: SeqId,
     target_label: Option<LabelId>,
     enum_id: EnumId,
     use_counts: &FxHashMap<VarId, usize>,
+    allow_nested_label_breaks: bool,
     info: &mut ProducerInfo,
 ) -> Option<()> {
     let seq = &f.seqs[seq_id];
-    // Any nested statement could break to `target_label`; allow the common `from_core` match shape
-    // where a tail `Switch`/`If` with `dst: None` and `Term::Unreachable` breaks to `target_label`
-    // from its arms, and bail out on any other nested break.
+    // Any nested statement could break to `target_label`; for direct deforestation, allow arbitrary
+    // nested `Block`/`If`/`Switch` constructs (such as `from_core`'s `block 'next` decision trees),
+    // never crossing `Protect` or `Loop`.
     if let Some(lbl) = target_label {
         let n = seq.stmts.len();
         for (idx, &sid) in seq.stmts.iter().enumerate() {
             if !stmt_breaks_to(f, sid, lbl) {
                 continue;
+            }
+            if allow_nested_label_breaks {
+                match &f.stmts[sid] {
+                    Stmt::Switch { cases, default, .. } => {
+                        for case in cases {
+                            collect_label_breaks(f, case.body, lbl, enum_id, use_counts, info)?;
+                        }
+                        if let Some(def) = default {
+                            collect_label_breaks(f, *def, lbl, enum_id, use_counts, info)?;
+                        }
+                        continue;
+                    }
+                    Stmt::If { then, else_, .. } => {
+                        collect_label_breaks(f, *then, lbl, enum_id, use_counts, info)?;
+                        collect_label_breaks(f, *else_, lbl, enum_id, use_counts, info)?;
+                        continue;
+                    }
+                    Stmt::Block { body, .. } => {
+                        collect_label_breaks(f, *body, lbl, enum_id, use_counts, info)?;
+                        continue;
+                    }
+                    _ => return None,
+                }
             }
             if idx + 1 == n && matches!(seq.term, Term::Unreachable) {
                 match &f.stmts[sid] {
@@ -340,10 +739,26 @@ fn collect_seq_exits(
                         ..
                     } => {
                         for case in cases {
-                            collect_seq_exits(f, case.body, Some(lbl), enum_id, use_counts, info)?;
+                            collect_seq_exits(
+                                f,
+                                case.body,
+                                Some(lbl),
+                                enum_id,
+                                use_counts,
+                                false,
+                                info,
+                            )?;
                         }
                         if let Some(def) = default {
-                            collect_seq_exits(f, *def, Some(lbl), enum_id, use_counts, info)?;
+                            collect_seq_exits(
+                                f,
+                                *def,
+                                Some(lbl),
+                                enum_id,
+                                use_counts,
+                                false,
+                                info,
+                            )?;
                         }
                         return Some(());
                     }
@@ -353,8 +768,8 @@ fn collect_seq_exits(
                         else_,
                         ..
                     } => {
-                        collect_seq_exits(f, *then, Some(lbl), enum_id, use_counts, info)?;
-                        collect_seq_exits(f, *else_, Some(lbl), enum_id, use_counts, info)?;
+                        collect_seq_exits(f, *then, Some(lbl), enum_id, use_counts, false, info)?;
+                        collect_seq_exits(f, *else_, Some(lbl), enum_id, use_counts, false, info)?;
                         return Some(());
                     }
                     _ => return None,
@@ -377,11 +792,25 @@ fn collect_seq_exits(
             let Some(Operand::Var(yv)) = value else {
                 return None;
             };
-            resolve_yielded_var(f, seq_id, *yv, enum_id, use_counts, info)
+            resolve_yielded_var(
+                f,
+                seq_id,
+                *yv,
+                enum_id,
+                use_counts,
+                allow_nested_label_breaks,
+                info,
+            )
         }
-        Term::Yield(Some(Operand::Var(yv))) => {
-            resolve_yielded_var(f, seq_id, *yv, enum_id, use_counts, info)
-        }
+        Term::Yield(Some(Operand::Var(yv))) => resolve_yielded_var(
+            f,
+            seq_id,
+            *yv,
+            enum_id,
+            use_counts,
+            allow_nested_label_breaks,
+            info,
+        ),
         Term::Yield(_) => None,
     }
 }
@@ -392,6 +821,7 @@ fn resolve_yielded_var(
     yv: VarId,
     enum_id: EnumId,
     use_counts: &FxHashMap<VarId, usize>,
+    allow_nested_label_breaks: bool,
     info: &mut ProducerInfo,
 ) -> Option<()> {
     if use_counts.get(&yv).copied().unwrap_or(0) != 1 {
@@ -420,8 +850,24 @@ fn resolve_yielded_var(
             ..
         } if *d == yv => {
             info.forwarding.push((seq_id, last_id));
-            collect_seq_exits(f, *then, None, enum_id, use_counts, info)?;
-            collect_seq_exits(f, *else_, None, enum_id, use_counts, info)?;
+            collect_seq_exits(
+                f,
+                *then,
+                None,
+                enum_id,
+                use_counts,
+                allow_nested_label_breaks,
+                info,
+            )?;
+            collect_seq_exits(
+                f,
+                *else_,
+                None,
+                enum_id,
+                use_counts,
+                allow_nested_label_breaks,
+                info,
+            )?;
             Some(())
         }
         Stmt::Switch {
@@ -432,10 +878,26 @@ fn resolve_yielded_var(
         } if *d == yv => {
             info.forwarding.push((seq_id, last_id));
             for case in cases {
-                collect_seq_exits(f, case.body, None, enum_id, use_counts, info)?;
+                collect_seq_exits(
+                    f,
+                    case.body,
+                    None,
+                    enum_id,
+                    use_counts,
+                    allow_nested_label_breaks,
+                    info,
+                )?;
             }
             if let Some(def) = default {
-                collect_seq_exits(f, *def, None, enum_id, use_counts, info)?;
+                collect_seq_exits(
+                    f,
+                    *def,
+                    None,
+                    enum_id,
+                    use_counts,
+                    allow_nested_label_breaks,
+                    info,
+                )?;
             }
             Some(())
         }
@@ -448,7 +910,15 @@ fn resolve_yielded_var(
                 return None;
             }
             info.forwarding.push((seq_id, last_id));
-            collect_seq_exits(f, *body, Some(*label), enum_id, use_counts, info)?;
+            collect_seq_exits(
+                f,
+                *body,
+                Some(*label),
+                enum_id,
+                use_counts,
+                allow_nested_label_breaks,
+                info,
+            )?;
             Some(())
         }
         _ => None,
@@ -558,7 +1028,7 @@ fn try_deforest_adjacent(
     if !scrutinee_only_in_switch(f, v, ts.switch_stmt, use_counts) {
         return false;
     }
-    let Some(info) = collect_producer_exits(f, prod_id, enum_id, use_counts) else {
+    let Some(info) = collect_producer_exits(f, prod_id, enum_id, use_counts, true) else {
         return false;
     };
     // If the producer is a `Loop`, never splice an arm containing a free `Recur` (which targets an
@@ -694,7 +1164,7 @@ fn try_merge_loop_tail(
     if !scrutinee_only_in_switch(f, v, ts.switch_stmt, use_counts) {
         return false;
     }
-    let Some(info) = collect_producer_exits(f, inner_id, enum_id, use_counts) else {
+    let Some(info) = collect_producer_exits(f, inner_id, enum_id, use_counts, false) else {
         return false;
     };
     // Only merge loops when at least one reachable switch arm actually recurs to the outer loop;
@@ -1871,6 +2341,451 @@ mod tests {
         assert!(
             !dumped.contains("dup "),
             "Ref slot reuse must not dup:\n{dumped}"
+        );
+    }
+
+    #[test]
+    fn fuses_std_int_parse_to_unboxed_i64() {
+        let mut core = emela_core::Module::new();
+        let some = core.some_ctor();
+        let option_int = core.enum_type(some.enum_id, vec![TypeId::INT]);
+        let parse_err_enum = core.add_enum(EnumDef {
+            name: "ParseError".to_owned(),
+            params: 0,
+            variants: vec![VariantDef::named(
+                "ParseError",
+                vec![("input", TypeId::STRING)],
+            )],
+            error: true,
+            external: false,
+        });
+        let parse_err_ty = core.enum_type(parse_err_enum, vec![]);
+        let parse_err_ctor = CtorRef {
+            enum_id: parse_err_enum,
+            variant: 0,
+        };
+
+        let mut b = FnBuilder::new(&core, "Std.Int.parse");
+        let s = b.param("s", TypeId::STRING);
+        let opt = b.assign(
+            "opt",
+            option_int,
+            Value::Builtin {
+                op: emela_core::intrinsics::Builtin::IntParse,
+                args: vec![s.into()],
+            },
+        );
+        let res = b.var("res", TypeId::INT);
+        b.block(Some(res), "match", |b, lbl| {
+            let arm_some = b.seq(|b| {
+                let n = b.assign(
+                    "n",
+                    TypeId::INT,
+                    Value::Field {
+                        base: opt,
+                        ctor: some,
+                        index: 0,
+                    },
+                );
+                b.term(Term::Break {
+                    label: lbl,
+                    value: Some(n.into()),
+                });
+            });
+            let arm_none = b.seq(|b| {
+                let err = b.assign(
+                    "err",
+                    parse_err_ty,
+                    Value::Make {
+                        ctor: parse_err_ctor,
+                        args: vec![s.into()],
+                    },
+                );
+                b.term(Term::Fail(err.into()));
+            });
+            b.switch(
+                None,
+                SwitchOn::Tag(opt),
+                vec![
+                    (CaseKey::Variant(0), arm_some),
+                    (CaseKey::Variant(1), arm_none),
+                ],
+                None,
+            );
+            b.term(Term::Unreachable);
+        });
+        b.term(Term::Return(Some(res.into())));
+
+        let mut func = b.finish();
+        func.ret = TypeId::INT;
+        func.fails = true;
+        let mut m = Module::new(core);
+        m.add(func);
+        crate::convert_closures(&mut m);
+        let first = super::run(&mut m);
+        assert_eq!(first, 1, "expected IntParse fusion to fire once");
+        let mid_dump = crate::dump(&m);
+        assert!(
+            mid_dump.contains("$Int.parse_i64"),
+            "expected IntParseI64:\n{mid_dump}"
+        );
+        assert!(
+            !mid_dump.contains("Int.parse_or_none"),
+            "IntParse should vanish:\n{mid_dump}"
+        );
+        assert!(
+            !mid_dump.contains("switch tag"),
+            "Option tag switch should vanish:\n{mid_dump}"
+        );
+        assert!(
+            mid_dump.contains("-9223372036854775808i64"),
+            "expected i64::MIN sentinel check:\n{mid_dump}"
+        );
+        assert!(
+            mid_dump.contains("Int64.to_int"),
+            "expected Int64ToInt conversion:\n{mid_dump}"
+        );
+        // Pass must be idempotent at `Stage::ClosuresConverted`.
+        let second = super::run(&mut m);
+        assert_eq!(second, 0, "IntParse fusion must be idempotent");
+        assert_eq!(crate::dump(&m), mid_dump);
+
+        // Full lowering to Heap IR (defects, state machines, borrow, RC, heap opts) must verify.
+        crate::explicit_defects(&mut m);
+        crate::state_machines(&mut m);
+        let _ = crate::opt::borrow_signature::insert_borrow_signature_with(&mut m, true);
+        crate::insert_rc(&mut m);
+        crate::opt::run_heap(&mut m, true);
+        crate::verify(&m).expect("Heap IR after IntParse fusion must verify");
+    }
+
+    #[test]
+    fn fuses_int_parse_with_wildcard_default_arm() {
+        let mut core = emela_core::Module::new();
+        let some = core.some_ctor();
+        let option_int = core.enum_type(some.enum_id, vec![TypeId::INT]);
+
+        let mut b = FnBuilder::new(&core, "parse_or_zero");
+        let s = b.param("s", TypeId::STRING);
+        let opt = b.assign(
+            "opt",
+            option_int,
+            Value::Builtin {
+                op: emela_core::intrinsics::Builtin::IntParse,
+                args: vec![s.into()],
+            },
+        );
+        let res = b.var("res", TypeId::INT);
+        b.block(Some(res), "match", |b, match_lbl| {
+            b.block(None, "next", |b, next_lbl| {
+                let arm_some = b.seq(|b| {
+                    let n = b.assign(
+                        "n",
+                        TypeId::INT,
+                        Value::Field {
+                            base: opt,
+                            ctor: some,
+                            index: 0,
+                        },
+                    );
+                    b.term(Term::Break {
+                        label: match_lbl,
+                        value: Some(n.into()),
+                    });
+                });
+                let arm_def = b.seq(|b| {
+                    b.term(Term::Break {
+                        label: next_lbl,
+                        value: None,
+                    });
+                });
+                b.switch(
+                    None,
+                    SwitchOn::Tag(opt),
+                    vec![(CaseKey::Variant(0), arm_some)],
+                    Some(arm_def),
+                );
+                b.term(Term::Unreachable);
+            });
+            b.term(Term::Break {
+                label: match_lbl,
+                value: Some(Const::Int(0).into()),
+            });
+        });
+        b.term(Term::Return(Some(res.into())));
+
+        let mut func = b.finish();
+        func.ret = TypeId::INT;
+        let mut m = Module::new(core);
+        m.add(func);
+        let stats = to_heap_with(&mut m, true);
+        assert!(
+            stats.enum_sra >= 1,
+            "expected fusion on wildcard match: {stats:?}"
+        );
+        let dumped = crate::dump(&m);
+        assert!(dumped.contains("$Int.parse_i64"), "{dumped}");
+        assert!(!dumped.contains("Int.parse_or_none"), "{dumped}");
+        assert!(!dumped.contains("switch tag"), "{dumped}");
+    }
+
+    #[test]
+    fn escaping_int_parse_option_is_not_rewritten() {
+        let mut core = emela_core::Module::new();
+        let some = core.some_ctor();
+        let option_int = core.enum_type(some.enum_id, vec![TypeId::INT]);
+
+        let mut b = FnBuilder::new(&core, "escape_opt");
+        let s = b.param("s", TypeId::STRING);
+        let opt = b.assign(
+            "opt",
+            option_int,
+            Value::Builtin {
+                op: emela_core::intrinsics::Builtin::IntParse,
+                args: vec![s.into()],
+            },
+        );
+        // Inspect tag, then return `opt` itself — it escapes so must NOT be unboxed.
+        let arm0 = b.seq(|b| {
+            let _n = b.assign(
+                "n",
+                TypeId::INT,
+                Value::Field {
+                    base: opt,
+                    ctor: some,
+                    index: 0,
+                },
+            );
+            b.term(Term::Yield(None));
+        });
+        let arm1 = b.seq(|b| {
+            b.term(Term::Yield(None));
+        });
+        b.switch(
+            None,
+            SwitchOn::Tag(opt),
+            vec![(CaseKey::Variant(0), arm0), (CaseKey::Variant(1), arm1)],
+            None,
+        );
+        b.term(Term::Return(Some(opt.into())));
+
+        let mut func = b.finish();
+        func.ret = option_int;
+        let mut m = Module::new(core);
+        m.add(func);
+        let stats = to_heap_with(&mut m, true);
+        assert_eq!(
+            stats.enum_sra, 0,
+            "escaping Option[Int] must not fuse: {stats:?}"
+        );
+        let dumped = crate::dump(&m);
+        assert!(dumped.contains("Int.parse_or_none"), "{dumped}");
+        assert!(!dumped.contains("$Int.parse_i64"), "{dumped}");
+    }
+
+    /// Lowers a single-file Emela program through full Core optimization + monomorphization +
+    /// post-mono optimization + LIR conversion + `to_heap_with`.
+    fn lower_emela_to_heap(src: &str) -> (Module, crate::opt::Stats) {
+        use emela_core::{LowerInput, Roots, lower_with};
+        use emela_resolve::{
+            MemoryFs, ModuleId, ModuleName, NoBuiltins, build_import_graph, collect_modules,
+            imports, resolve,
+        };
+        use emela_types::{CheckOptions, check_program_with};
+        use la_arena::ArenaMap;
+        use std::path::Path;
+
+        let files = [("main.emel", src)];
+        let fs = MemoryFs::new(files.iter().map(|(path, _)| format!("src/{path}")));
+        let (mut modules, diagnostics) = collect_modules(&fs, Path::new("src"), false);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let mut texts: ArenaMap<ModuleId, &str> = ArenaMap::default();
+        let entry = modules
+            .iter()
+            .find(|(_, m)| m.file == Path::new("src/main.emel"))
+            .unwrap()
+            .0;
+        texts.insert(entry, src);
+        for (name, text) in emela_core::core_sources() {
+            let (id, shadowed) =
+                modules.add_core(ModuleName::parse(name), Path::new("<core>").join(name));
+            assert_eq!(shadowed, None);
+            texts.insert(id, text);
+        }
+        let mut trees = ArenaMap::default();
+        let mut import_lists = ArenaMap::default();
+        for (id, text) in texts.iter() {
+            let parse = if modules.is_core(id) {
+                emela_syntax::parse_with(text, emela_syntax::SyntaxFeatures::new(|_| true))
+            } else {
+                emela_syntax::parse_with(text, modules.syntax_features(id))
+            };
+            assert!(parse.diagnostics().is_empty(), "{:?}", parse.diagnostics());
+            import_lists.insert(id, imports(&parse.tree()));
+            trees.insert(id, parse.tree());
+        }
+        let (_, graph_diags) = build_import_graph(&modules, &import_lists);
+        assert!(graph_diags.is_empty(), "{graph_diags:?}");
+        let (program, res_diags) = resolve(&modules, &trees, &NoBuiltins);
+        let res_diags: Vec<_> = res_diags
+            .iter()
+            .filter(|d| !d.to_string().contains("E1204"))
+            .collect();
+        assert!(res_diags.is_empty(), "{res_diags:?}");
+        let main = program.modules[entry].items.iter().copied().find(|&def| {
+            let data = &program.defs[def];
+            data.name == "main" && data.kind == emela_resolve::hir::DefKind::Fn
+        });
+        let types = check_program_with(
+            &program,
+            &CheckOptions {
+                main,
+                ..CheckOptions::default()
+            },
+        );
+        let diags: Vec<_> = types
+            .diags
+            .iter()
+            .filter(|d| {
+                !matches!(
+                    d.kind,
+                    emela_types::DiagnosticKind::UnusedTypeParam { .. }
+                        | emela_types::DiagnosticKind::MainValueDiscarded { .. }
+                        | emela_types::DiagnosticKind::UnreachableArm
+                        | emela_types::DiagnosticKind::UnraisedError { .. }
+                )
+            })
+            .collect();
+        assert!(diags.is_empty(), "{diags:?}");
+        let shown_paths = modules
+            .iter()
+            .filter(|(_, m)| m.file.starts_with("src"))
+            .map(|(id, m)| (id, emela_resolve::shown_path(&m.file)))
+            .collect();
+        let input = LowerInput {
+            hir: &program,
+            types: &types,
+            modules: &modules,
+            sources: texts,
+            entry: Some(entry),
+            tests: Vec::new(),
+            paths: Default::default(),
+            shown_paths,
+            bundled_files: emela_core::bundled_files(),
+            language: Some("c"),
+        };
+        let lowered = lower_with(&input, Roots::Exported, true).expect("lower");
+        emela_core::verify(&lowered.module).expect("core verify");
+        emela_core::verify_monomorphic(&lowered.module).expect("mono verify");
+        let mut lir = crate::from_core(lowered.module).expect("from_core");
+        let stats = to_heap_with(&mut lir, true);
+        crate::verify(&lir).expect("heap verify");
+        (lir, stats)
+    }
+
+    #[test]
+    fn lowered_std_int_parse_handles_bounds_overflow_and_invalid_without_option_alloc() {
+        let src = r#"
+fn try_parse(s: String) -> Int {
+  Int.parse(s) escape {
+    ParseError(_) -> -999
+  }
+}
+
+fn main() {
+  inputs = [
+    "-2147483648",
+    "2147483647",
+    "2147483648",
+    "-2147483649",
+    "abc",
+    "",
+  ]
+  dbg(List.map(inputs, |s| try_parse(s)))
+}
+"#;
+        let (lir, stats) = lower_emela_to_heap(src);
+        assert!(stats.enum_sra >= 1, "expected Int.parse fusion: {stats:?}");
+        let int_parse = lir
+            .functions
+            .iter()
+            .find(|(_, f)| f.name == "Int.parse")
+            .map(|(_, f)| crate::dump_function(&lir, f))
+            .expect("Int.parse in LIR");
+        assert!(int_parse.contains("$Int.parse_i64"), "{int_parse}");
+        assert!(int_parse.contains("-9223372036854775808i64"), "{int_parse}");
+        assert!(int_parse.contains("Int64.to_int"), "{int_parse}");
+        assert!(!int_parse.contains("Int.parse_or_none"), "{int_parse}");
+        assert!(!int_parse.contains("switch tag"), "{int_parse}");
+    }
+
+    #[test]
+    fn log_analytics_parse_line_eliminates_option_and_tuple_allocations() {
+        let src = r#"
+fn parse_line(line: String) -> Option[(String, Int, Bool)] {
+  String.split(String.trim(line), " ") match {
+    [_, _, path, status_s, lat_s] -> {
+      status = Int.parse(status_s) escape { _ -> 0 }
+      lat = Int.parse(lat_s) escape { _ -> 0 }
+      Some((path, lat, status >= 500))
+    }
+    _ -> None
+  }
+}
+
+fn summarize(lines: List[String], total_lat: Int, errs: Int, last: String) -> (Int, Int, String) {
+  lines match {
+    [] -> (total_lat, errs, last)
+    [line, ..rest] -> {
+      parse_line(line) match {
+        Some((path, lat, is_err)) -> {
+          next_errs = if is_err { errs + 1 } else { errs }
+          summarize(rest, total_lat + lat, next_errs, path)
+        }
+        None -> summarize(rest, total_lat, errs, last)
+      }
+    }
+  }
+}
+
+fn main() {
+  lines = [
+    "2026-01-01 GET /home 200 15",
+    "2026-01-01 GET /fail 503 42",
+    "malformed",
+  ]
+  dbg(summarize(lines, 0, 0, ""))
+}
+"#;
+        let (lir, stats) = lower_emela_to_heap(src);
+        assert!(
+            stats.enum_sra >= 2,
+            "expected Int.parse + Option deforestation: {stats:?}"
+        );
+        let summarize = lir
+            .functions
+            .iter()
+            .find(|(_, f)| f.name == "summarize")
+            .map(|(_, f)| crate::dump_function(&lir, f))
+            .expect("summarize in LIR");
+        assert!(
+            !summarize.contains("call parse_line"),
+            "parse_line should be inlined into summarize:\n{summarize}"
+        );
+        assert!(
+            !summarize.contains("Option.Some"),
+            "Some wrapper must be deforested in summarize:\n{summarize}"
+        );
+        assert!(
+            !summarize.contains("make Option"),
+            "Option allocation must vanish in summarize:\n{summarize}"
+        );
+        // The only tuple remaining in summarize should be its return tuple `(total_lat, errs, last)`
+        // (1 tuple in the `[]` base case), NOT the per-line `(path, lat, is_err)` tuple.
+        assert_eq!(
+            summarize.matches("tuple(").count(),
+            1,
+            "per-line (String, Int, Bool) tuple must be SRA-eliminated:\n{summarize}"
         );
     }
 

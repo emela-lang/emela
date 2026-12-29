@@ -84,9 +84,9 @@ impl Builder<'_> {
         })
     }
 
-    /// The descriptor of a list cell (`{head, tail}`), whose head is a reference or a word.
-    pub(super) fn list_desc(&mut self, head_ref: bool) -> u32 {
-        self.desc(DescKey {
+    /// The descriptor key of a list cell (`{head, tail}`), whose head is a reference or a word.
+    pub(super) fn list_desc_key(head_ref: bool) -> DescKey {
+        DescKey {
             kind: 0,
             tag: 0,
             enum_id: -1,
@@ -94,7 +94,12 @@ impl Builder<'_> {
             show: None,
             refs: vec![head_ref, true],
             stride: 0,
-        })
+        }
+    }
+
+    /// The descriptor of a list cell (`{head, tail}`), whose head is a reference or a word.
+    pub(super) fn list_desc(&mut self, head_ref: bool) -> u32 {
+        self.desc(Self::list_desc_key(head_ref))
     }
 
     pub(crate) fn desc(&mut self, key: DescKey) -> u32 {

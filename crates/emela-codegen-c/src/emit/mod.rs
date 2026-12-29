@@ -24,11 +24,11 @@
 //!
 //! [`CTy`] is the C type of a value: a scalar by representation, or the struct of a layout.
 
-use emela_core::{Builtin, EnumId, FiberOp, HostModule, HostRef, KernelOp, Type, TypeId};
+use emela_core::{Builtin, CtorRef, EnumId, FiberOp, HostModule, HostRef, KernelOp, Type, TypeId};
 use emela_lir::{
     Callee, CaseKey, Const, DropKind, FnId, Function, LabelId, Module, OnFail, Operand, PrimOp,
     PrimTy, Repr, RuntimeOp, SeqId, Stage, Stmt, StmtId, Suspend, SwitchOn, Term, Unpack, Value,
-    VarId, enum_repr, repr_of,
+    VarId, enum_repr, repr_of, repr_of_subst,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -373,6 +373,84 @@ impl Yield {
     }
 }
 
+/// The runtime descriptor identity of a heap cell unpacked for reuse.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CellDesc {
+    User(DescKey),
+    ConsVal,
+    ConsRef,
+}
+
+/// Metadata for a reuse cell variable ([`Unpack::cell`]) of a heap unpack.
+#[derive(Debug, Clone)]
+struct CellInfo {
+    /// The source variable unpacked to produce this cell (`Stmt::Drop(src)`).
+    src: VarId,
+    /// Original descriptor of `src`, when statically known.
+    desc: Option<CellDesc>,
+    /// Slots holding boxed scalar-only value layouts (`CTy::Agg(j)`) kept alive inside `cell`
+    /// across `unpack()` because at least one `f.reuse` consumer reuses the unpacked view back
+    /// into the same slot.
+    kept_boxed: Vec<usize>,
+}
+
+/// The constructor shape known for a variable during reuse-cell pre-analysis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CellShape {
+    Ctor(CtorRef),
+    Tuple,
+    Cons,
+    Nil,
+}
+
+#[derive(Default)]
+struct CellShapes {
+    of: FxHashMap<VarId, CellShape>,
+    trail: Vec<(VarId, Option<CellShape>)>,
+    empty_tests: FxHashMap<VarId, VarId>,
+}
+
+impl CellShapes {
+    fn set(&mut self, v: VarId, shape: CellShape) {
+        if self.of.get(&v) != Some(&shape) {
+            let before = self.of.insert(v, shape);
+            self.trail.push((v, before));
+        }
+    }
+
+    fn mark(&self) -> usize {
+        self.trail.len()
+    }
+
+    fn undo(&mut self, mark: usize) {
+        for (v, before) in self.trail.drain(mark..).rev() {
+            match before {
+                Some(shape) => self.of.insert(v, shape),
+                None => self.of.remove(&v),
+            };
+        }
+    }
+
+    fn learn(&mut self, dst: Option<VarId>, value: &Value) {
+        match value {
+            Value::Field { base, ctor, .. } => self.set(*base, CellShape::Ctor(*ctor)),
+            Value::TupleGet { base, .. } => self.set(*base, CellShape::Tuple),
+            Value::ListHead(v) | Value::ListTail(v) => self.set(*v, CellShape::Cons),
+            _ => {}
+        }
+        let Some(d) = dst else { return };
+        match value {
+            Value::Make { ctor, .. } => self.set(d, CellShape::Ctor(*ctor)),
+            Value::Tuple(_) => self.set(d, CellShape::Tuple),
+            Value::List { elems, .. } if !elems.is_empty() => self.set(d, CellShape::Cons),
+            Value::ListIsEmpty(v) => {
+                self.empty_tests.insert(d, *v);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The function being emitted.
 struct Cx<'a> {
     f: &'a Function,
@@ -408,6 +486,19 @@ struct Cx<'a> {
     static_vars: FxHashMap<VarId, StaticWord>,
     /// Trail of variables inserted into `static_vars` so exiting a `seq` rolls them back in O(1).
     static_trail: Vec<VarId>,
+    /// View variables (`Field`, `TupleGet`, `ListHead`, `ListTail`) mapped to `(base, slot)`.
+    view_source: FxHashMap<VarId, (VarId, usize)>,
+    /// Reuse-cell metadata for heap unpacks (`Unpack::cell`).
+    cells: FxHashMap<VarId, CellInfo>,
+    /// Straight-line `ArrayLoadUnchecked` loads of by-value aggregates in the current `Seq`:
+    /// `dst_var -> (arr_var, idx_operand)`. Cleared across compound statements and mutating ops.
+    seq_agg_loads: FxHashMap<VarId, (VarId, Operand)>,
+    /// By-value scalar-only aggregate field reads (`Field` / `TupleGet`):
+    /// `dst_var -> (base_var, field_index)`.
+    agg_field_reads: FxHashMap<VarId, (VarId, usize)>,
+    /// By-value scalar-only aggregate constructors (`Make` / `Tuple`):
+    /// `dst_var -> field_args`.
+    agg_ctors: FxHashMap<VarId, Vec<Operand>>,
 }
 
 /// A resume point of a state machine: what the frame of `state` restores, and where the input
@@ -1028,6 +1119,470 @@ impl<'m> Emitter<'m> {
         n
     }
 
+    /// Computes the runtime [`CellDesc`] of a heap value of type `ty` known to have `shape` and
+    /// `slots` fields, without mutating descriptor tables.
+    fn cell_desc(&self, ty: TypeId, shape: CellShape, slots: usize) -> Option<CellDesc> {
+        let core = self.core();
+        match (core.ty(ty), shape) {
+            (Type::List(elem), CellShape::Cons) if slots == 2 => {
+                Some(if repr_of(core, *elem) == Repr::Ref {
+                    CellDesc::ConsRef
+                } else {
+                    CellDesc::ConsVal
+                })
+            }
+            (Type::Tuple(fields), CellShape::Tuple) if fields.len() == slots => {
+                Some(CellDesc::User(DescKey {
+                    tag: 0,
+                    enum_id: -1,
+                    name: "tuple".into(),
+                    show: None,
+                    refs: fields
+                        .iter()
+                        .map(|&t| repr_of(core, t) == Repr::Ref)
+                        .collect(),
+                    value_size: 0,
+                }))
+            }
+            (Type::Enum(id, args), CellShape::Ctor(ctor)) if *id == ctor.enum_id => {
+                let def = &core.enums[*id];
+                if def.error || def.external || enum_repr(core, *id) != Repr::Ref {
+                    return None;
+                }
+                let variant = def.variants.get(ctor.variant)?;
+                if variant.tys.len() != slots {
+                    return None;
+                }
+                Some(CellDesc::User(DescKey {
+                    tag: ctor.variant as u32,
+                    enum_id: -1,
+                    name: variant.name.clone(),
+                    show: None,
+                    refs: variant
+                        .tys
+                        .iter()
+                        .map(|&t| repr_of_subst(core, t, args) == Repr::Ref)
+                        .collect(),
+                    value_size: 0,
+                }))
+            }
+            _ => None,
+        }
+    }
+
+    /// Walks `seq_id` with scoped constructor shapes to record every heap `Unpack::cell`, its
+    /// unpacked source variable, and its original descriptor.
+    fn collect_cell_shapes(
+        &self,
+        f: &Function,
+        seq_id: SeqId,
+        shapes: &mut CellShapes,
+        out: &mut FxHashMap<VarId, (StmtId, VarId, Option<CellDesc>)>,
+    ) {
+        let start = shapes.mark();
+        for &s in &f.seqs[seq_id].stmts {
+            match &f.stmts[s] {
+                Stmt::Drop(v) => {
+                    if let Some(unpack) = f.unpacks.get(&s)
+                        && let Some(cell) = unpack.cell
+                        && self.values.index(f.vars[*v].ty).is_none()
+                    {
+                        let desc = shapes
+                            .of
+                            .get(v)
+                            .and_then(|&shape| self.cell_desc(f.vars[*v].ty, shape, unpack.slots));
+                        out.insert(cell, (s, *v, desc));
+                    }
+                }
+                Stmt::Let {
+                    dst,
+                    value,
+                    on_defect,
+                    ..
+                } => {
+                    shapes.learn(*dst, value);
+                    if let Some(landing) = on_defect {
+                        let mark = shapes.mark();
+                        self.collect_cell_shapes(f, *landing, shapes, out);
+                        shapes.undo(mark);
+                    }
+                    let on_fail = match value {
+                        Value::Call { on_fail, .. } | Value::Fiber { on_fail, .. } => on_fail,
+                        _ => &None,
+                    };
+                    if let Some(OnFail::Handle { body, .. }) = on_fail {
+                        let mark = shapes.mark();
+                        self.collect_cell_shapes(f, *body, shapes, out);
+                        shapes.undo(mark);
+                    }
+                }
+                Stmt::If {
+                    cond, then, else_, ..
+                } => {
+                    if let Operand::Var(c) = cond
+                        && let Some(&list) = shapes.empty_tests.get(c)
+                    {
+                        let mark = shapes.mark();
+                        shapes.set(list, CellShape::Nil);
+                        self.collect_cell_shapes(f, *then, shapes, out);
+                        shapes.undo(mark);
+                        let mark = shapes.mark();
+                        shapes.set(list, CellShape::Cons);
+                        self.collect_cell_shapes(f, *else_, shapes, out);
+                        shapes.undo(mark);
+                    } else {
+                        let mark = shapes.mark();
+                        self.collect_cell_shapes(f, *then, shapes, out);
+                        shapes.undo(mark);
+                        let mark = shapes.mark();
+                        self.collect_cell_shapes(f, *else_, shapes, out);
+                        shapes.undo(mark);
+                    }
+                }
+                Stmt::Switch {
+                    on, cases, default, ..
+                } => {
+                    let tag_enum = match on {
+                        SwitchOn::Tag(v) => match self.core().ty(f.vars[*v].ty) {
+                            Type::Enum(id, _) => Some((*v, *id)),
+                            _ => None,
+                        },
+                        SwitchOn::Lit(_) => None,
+                    };
+                    for case in cases {
+                        let mark = shapes.mark();
+                        if let (Some((v, enum_id)), &[CaseKey::Variant(variant)]) =
+                            (tag_enum, case.keys.as_slice())
+                        {
+                            shapes.set(v, CellShape::Ctor(CtorRef { enum_id, variant }));
+                        }
+                        self.collect_cell_shapes(f, case.body, shapes, out);
+                        shapes.undo(mark);
+                    }
+                    if let Some(d) = default {
+                        let mark = shapes.mark();
+                        self.collect_cell_shapes(f, *d, shapes, out);
+                        shapes.undo(mark);
+                    }
+                }
+                Stmt::Loop { body, .. } | Stmt::Block { body, .. } => {
+                    let mark = shapes.mark();
+                    self.collect_cell_shapes(f, *body, shapes, out);
+                    shapes.undo(mark);
+                }
+                Stmt::Protect { body, cleanup, .. } => {
+                    let mark = shapes.mark();
+                    self.collect_cell_shapes(f, *body, shapes, out);
+                    shapes.undo(mark);
+                    let mark = shapes.mark();
+                    self.collect_cell_shapes(f, *cleanup, shapes, out);
+                    shapes.undo(mark);
+                }
+                Stmt::Dup(_) => {}
+            }
+        }
+        shapes.undo(start);
+    }
+
+    /// Pre-analyzes a function's `unpacks`, `reuse`, and field/tuple/list view definitions for
+    /// Perceus reuse specialization (unchanged-field elision and unchanged-box elision).
+    fn analyze_cells(
+        &self,
+        f: &Function,
+        body: SeqId,
+    ) -> (FxHashMap<VarId, (VarId, usize)>, FxHashMap<VarId, CellInfo>) {
+        if !f.unpacks.values().any(|u| u.cell.is_some()) {
+            return (FxHashMap::default(), FxHashMap::default());
+        }
+        let mut view_source = FxHashMap::default();
+        for (_, stmt) in f.stmts.iter() {
+            let Stmt::Let {
+                dst: Some(d),
+                value,
+                ..
+            } = stmt
+            else {
+                continue;
+            };
+            let src = match value {
+                Value::Field { base, index, .. } | Value::TupleGet { base, index } => {
+                    (*base, *index)
+                }
+                Value::ListHead(base) => (*base, 0),
+                Value::ListTail(base) => (*base, 1),
+                _ => continue,
+            };
+            view_source.insert(*d, src);
+        }
+
+        let mut raw_cells = FxHashMap::default();
+        let mut shapes = CellShapes::default();
+        self.collect_cell_shapes(f, body, &mut shapes, &mut raw_cells);
+        if raw_cells.is_empty() {
+            return (view_source, FxHashMap::default());
+        }
+
+        // Verify that every heap reuse cell is only ever consumed by supported `f.reuse` sites
+        // (`Make`/`Tuple`/`List`) or `DropKind::Cell(slots)` drops, so keeping boxed scalar-value
+        // slots alive inside `cell` can never leak or double-free.
+        let mut unsafe_cells = FxHashSet::default();
+        let mut reuse_sites: FxHashMap<VarId, Vec<StmtId>> = FxHashMap::default();
+        for &p in &f.params {
+            if raw_cells.contains_key(&p) {
+                unsafe_cells.insert(p);
+            }
+        }
+        for (stmt_id, stmt) in f.stmts.iter() {
+            if let Some(&cell) = f.reuse.get(&stmt_id) {
+                reuse_sites.entry(cell).or_default().push(stmt_id);
+                if let Some(&(drop_stmt, _, _)) = raw_cells.get(&cell) {
+                    let unpack_slots = f.unpacks[&drop_stmt].slots;
+                    let supported = match stmt {
+                        Stmt::Let {
+                            dst: Some(_),
+                            value,
+                            ..
+                        } => match value {
+                            Value::Make { ctor, args } => {
+                                let def = &self.core().enums[ctor.enum_id];
+                                !def.error
+                                    && enum_repr(self.core(), ctor.enum_id) == Repr::Ref
+                                    && !args.is_empty()
+                                    && args.len() == unpack_slots
+                            }
+                            Value::Tuple(args) => !args.is_empty() && args.len() == unpack_slots,
+                            Value::List { elems, .. } => !elems.is_empty() && unpack_slots == 2,
+                            _ => false,
+                        },
+                        _ => false,
+                    };
+                    if !supported {
+                        unsafe_cells.insert(cell);
+                    }
+                }
+            }
+            match stmt {
+                Stmt::Let {
+                    dst,
+                    value,
+                    on_suspend,
+                    ..
+                } => {
+                    if let Some(d) = dst
+                        && raw_cells.contains_key(d)
+                    {
+                        unsafe_cells.insert(*d);
+                    }
+                    value.for_each_var(|v| {
+                        if raw_cells.contains_key(&v) {
+                            unsafe_cells.insert(v);
+                        }
+                    });
+                    if let Some(edge) = on_suspend {
+                        for &v in &edge.saved {
+                            if raw_cells.contains_key(&v) {
+                                unsafe_cells.insert(v);
+                            }
+                        }
+                    }
+                }
+                Stmt::If { dst, cond, .. } => {
+                    if let Some(d) = dst
+                        && raw_cells.contains_key(d)
+                    {
+                        unsafe_cells.insert(*d);
+                    }
+                    if let Operand::Var(v) = cond
+                        && raw_cells.contains_key(v)
+                    {
+                        unsafe_cells.insert(*v);
+                    }
+                }
+                Stmt::Switch { dst, on, .. } => {
+                    if let Some(d) = dst
+                        && raw_cells.contains_key(d)
+                    {
+                        unsafe_cells.insert(*d);
+                    }
+                    let (SwitchOn::Tag(v) | SwitchOn::Lit(v)) = on;
+                    if raw_cells.contains_key(v) {
+                        unsafe_cells.insert(*v);
+                    }
+                }
+                Stmt::Loop {
+                    dst, vars, inits, ..
+                } => {
+                    if let Some(d) = dst
+                        && raw_cells.contains_key(d)
+                    {
+                        unsafe_cells.insert(*d);
+                    }
+                    for &v in vars {
+                        if raw_cells.contains_key(&v) {
+                            unsafe_cells.insert(v);
+                        }
+                    }
+                    for init in inits {
+                        if let Operand::Var(v) = init
+                            && raw_cells.contains_key(v)
+                        {
+                            unsafe_cells.insert(*v);
+                        }
+                    }
+                }
+                Stmt::Block { dst, .. } | Stmt::Protect { dst, .. } => {
+                    if let Some(d) = dst
+                        && raw_cells.contains_key(d)
+                    {
+                        unsafe_cells.insert(*d);
+                    }
+                }
+                Stmt::Dup(v) => {
+                    if raw_cells.contains_key(v) {
+                        unsafe_cells.insert(*v);
+                    }
+                }
+                Stmt::Drop(v) => {
+                    if let Some(&(drop_stmt, _, _)) = raw_cells.get(v) {
+                        let unpack_slots = f.unpacks[&drop_stmt].slots;
+                        if f.unpacks.contains_key(&stmt_id)
+                            || f.drop_kinds.get(&stmt_id) != Some(&DropKind::Cell(unpack_slots))
+                        {
+                            unsafe_cells.insert(*v);
+                        }
+                    }
+                }
+            }
+        }
+        let mut check_op = |op: &Operand| {
+            if let Operand::Var(v) = op
+                && raw_cells.contains_key(v)
+            {
+                unsafe_cells.insert(*v);
+            }
+        };
+        for (_, seq) in f.seqs.iter() {
+            match &seq.term {
+                Term::Yield(Some(o))
+                | Term::Return(Some(o))
+                | Term::Fail(o)
+                | Term::Break { value: Some(o), .. }
+                | Term::Defect(o, _) => check_op(o),
+                Term::Recur(ops) => {
+                    for o in ops {
+                        check_op(o);
+                    }
+                }
+                Term::Yield(None)
+                | Term::Return(None)
+                | Term::Break { value: None, .. }
+                | Term::Unwind
+                | Term::Unreachable => {}
+            }
+        }
+
+        let mut cells = FxHashMap::default();
+        for (cell, (drop_stmt, src, desc)) in raw_cells {
+            let mut kept_boxed = Vec::new();
+            if !unsafe_cells.contains(&cell)
+                && let Some(sites) = reuse_sites.get(&cell)
+            {
+                let unpack = &f.unpacks[&drop_stmt];
+                let mut candidate_boxed = FxHashSet::default();
+                for &(slot_idx, x) in &unpack.moved {
+                    if let Some(j) = self.values.index(f.vars[x].ty)
+                        && !self.values.get(j).has_refs
+                    {
+                        candidate_boxed.insert(slot_idx);
+                    }
+                }
+                for &slot_idx in &unpack.rest {
+                    candidate_boxed.insert(slot_idx);
+                }
+                if !candidate_boxed.is_empty() {
+                    for &site in sites {
+                        let Stmt::Let {
+                            dst: Some(d),
+                            value,
+                            ..
+                        } = &f.stmts[site]
+                        else {
+                            continue;
+                        };
+                        if self.values.index(f.vars[*d].ty).is_some() {
+                            continue;
+                        }
+                        match value {
+                            Value::Make { args, .. } | Value::Tuple(args) => {
+                                for (k, arg) in args.iter().enumerate() {
+                                    if candidate_boxed.contains(&k)
+                                        && let Operand::Var(x) = arg
+                                        && view_source.get(x) == Some(&(src, k))
+                                        && self
+                                            .values
+                                            .index(f.vars[*x].ty)
+                                            .is_some_and(|j| !self.values.get(j).has_refs)
+                                    {
+                                        kept_boxed.push(k);
+                                    }
+                                }
+                            }
+                            Value::List { elems, .. } if !elems.is_empty() => {
+                                if candidate_boxed.contains(&0)
+                                    && let Some(Operand::Var(x)) = elems.last()
+                                    && view_source.get(x) == Some(&(src, 0))
+                                    && self
+                                        .values
+                                        .index(f.vars[*x].ty)
+                                        .is_some_and(|j| !self.values.get(j).has_refs)
+                                {
+                                    kept_boxed.push(0);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    kept_boxed.sort_unstable();
+                    kept_boxed.dedup();
+                }
+            }
+            cells.insert(
+                cell,
+                CellInfo {
+                    src,
+                    desc,
+                    kept_boxed,
+                },
+            );
+        }
+        (view_source, cells)
+    }
+
+    /// Whether executing `value` could mutate an array of scalar-only aggregates in place, so
+    /// straight-line `ArrayLoadUnchecked` tracking in the current `Seq` must be invalidated.
+    fn may_mutate_agg_array(f: &Function, value: &Value) -> bool {
+        match value {
+            Value::Builtin {
+                op:
+                    Builtin::ArraySet
+                    | Builtin::ArraySwap
+                    | Builtin::ArrayStoreUnchecked
+                    | Builtin::CellSet,
+                ..
+            } => true,
+            Value::Call { callee, args, .. } => {
+                !(matches!(callee, Callee::Direct(_))
+                    && args.iter().all(|a| Self::operand_repr(f, a) != Repr::Ref))
+            }
+            Value::Fiber { .. }
+            | Value::Runtime {
+                op: RuntimeOp::ArrayOwn,
+                ..
+            } => true,
+            _ => false,
+        }
+    }
+
     fn function(&mut self, out: &mut Writer, id: FnId, f: &Function) {
         let Some(body) = f.body else {
             self.internal(format!("fn {} has no body", f.name));
@@ -1037,6 +1592,7 @@ impl<'m> Emitter<'m> {
         let machine = is_machine(f).then(|| names::placeholder(ix(id)));
         let (view_slots, views_by_source) = self.view_slots(f);
         let view_slot_count = view_slots.len();
+        let (view_source, cells) = self.analyze_cells(f, body);
         let mut cx = Cx {
             f,
             dummy: dummy(ret, &self.values),
@@ -1053,6 +1609,11 @@ impl<'m> Emitter<'m> {
             view_slot: None,
             static_vars: FxHashMap::default(),
             static_trail: Vec::new(),
+            view_source,
+            cells,
+            seq_agg_loads: FxHashMap::default(),
+            agg_field_reads: FxHashMap::default(),
+            agg_ctors: FxHashMap::default(),
         };
         self.seq(&mut cx, body, None);
         let sig = match &machine {
@@ -1230,6 +1791,7 @@ impl<'m> Emitter<'m> {
 
     fn seq(&mut self, cx: &mut Cx<'_>, id: SeqId, y: Option<&Yield>) {
         let mark = cx.static_trail.len();
+        let saved_agg_loads = std::mem::take(&mut cx.seq_agg_loads);
         let f = cx.f;
         let seq = &f.seqs[id];
         let mut i = 0;
@@ -1244,6 +1806,7 @@ impl<'m> Emitter<'m> {
             i += 1;
         }
         self.term(cx, &seq.term, y);
+        cx.seq_agg_loads = saved_agg_loads;
         while cx.static_trail.len() > mark {
             if let Some(v) = cx.static_trail.pop() {
                 cx.static_vars.remove(&v);
@@ -1388,6 +1951,9 @@ impl<'m> Emitter<'m> {
                         f.name
                     ));
                 }
+                if on_suspend.is_some() || Self::may_mutate_agg_array(f, value) {
+                    cx.seq_agg_loads.clear();
+                }
                 if let Some(edge) = on_suspend {
                     self.suspend_edge(cx, edge, *dst);
                 }
@@ -1438,6 +2004,7 @@ impl<'m> Emitter<'m> {
                 self.seq(cx, *else_, Some(&y.falling()));
                 cx.w.end();
                 cx.label(&y.end);
+                cx.seq_agg_loads.clear();
             }
             Stmt::Switch {
                 dst,
@@ -1476,6 +2043,7 @@ impl<'m> Emitter<'m> {
                 }
                 cx.w.switch_end();
                 cx.label(&y.end);
+                cx.seq_agg_loads.clear();
             }
             Stmt::Loop {
                 dst,
@@ -1505,6 +2073,7 @@ impl<'m> Emitter<'m> {
                 for &v in vars {
                     cx.release_var_views(v);
                 }
+                cx.seq_agg_loads.clear();
             }
             Stmt::Block { dst, label, body } => {
                 let y = Yield::new(*dst, stmt_label(id, "end"));
@@ -1513,6 +2082,7 @@ impl<'m> Emitter<'m> {
                 self.seq(cx, *body, Some(&y.falling()));
                 cx.w.end();
                 cx.label(&y.end);
+                cx.seq_agg_loads.clear();
             }
             Stmt::Protect { .. } => self.internal(format!("protect left in {}", f.name)),
             Stmt::Dup(v) => self.count(cx, "em_dup", *v),
@@ -1526,7 +2096,7 @@ impl<'m> Emitter<'m> {
                 // whose type has no finalizer gives its block back without walking it.
                 let op = match cx.f.drop_kinds.get(&id) {
                     Some(&DropKind::Cell(slots)) => {
-                        cx.w.stmt(&call("em_cell_drop", [var(*v), slots.to_string()]));
+                        Self::emit_cell_drop(cx, *v, slots);
                         return;
                     }
                     Some(DropKind::Block) => "em_drop_block",
@@ -1636,6 +2206,25 @@ impl<'m> Emitter<'m> {
         }
     }
 
+    /// Releases an unused reuse `cell` of `slots` fields, dropping any kept boxed scalar-value
+    /// slots first when `cell != NULL`.
+    fn emit_cell_drop(cx: &mut Cx<'_>, cell: VarId, slots: usize) {
+        if let Some(info) = cx.cells.get(&cell)
+            && !info.kept_boxed.is_empty()
+        {
+            let kept = info.kept_boxed.clone();
+            let c = var(cell);
+            cx.w.if_(&format!("{c} != NULL"), |w| {
+                for slot_idx in kept {
+                    w.stmt(&call("em_drop_block", [slot(&c, slot_idx, Repr::Ref)]));
+                }
+                w.stmt(&call("em_cell_free", [c.clone(), slots.to_string()]));
+            });
+            return;
+        }
+        cx.w.stmt(&call("em_cell_drop", [var(cell), slots.to_string()]));
+    }
+
     /// Allocates an object of `desc` with `args` in its slots (consumed: the IR passes their
     /// references on).
     fn alloc(
@@ -1643,6 +2232,7 @@ impl<'m> Emitter<'m> {
         cx: &mut Cx<'_>,
         dst: Option<VarId>,
         desc: usize,
+        desc_key: Option<&DescKey>,
         first: Option<String>,
         args: &[Operand],
     ) {
@@ -1654,21 +2244,75 @@ impl<'m> Emitter<'m> {
                 return;
             }
         };
-        let (desc, n) = (format!("&em_d{desc}"), n.to_string());
-        let new = match cx.cell.take() {
-            Some(cell) => call("em_alloc_in", [var(cell), desc, n]),
-            None => call("em_alloc", [desc, n]),
-        };
-        cx.w.assign(&target, &new);
-        let mut slot = 0;
+        let desc_expr = format!("&em_d{desc}");
+        let n_str = n.to_string();
+        if let Some(cell) = cx.cell.take() {
+            if first.is_none()
+                && let Some(info) = cx.cells.get(&cell).cloned()
+            {
+                let same_desc = desc_key
+                    .is_some_and(|k| info.desc.as_ref() == Some(&CellDesc::User(k.clone())));
+                let f = cx.f;
+                let mut slot_unchanged = vec![false; args.len()];
+                let mut any_unchanged = false;
+                for (k, a) in args.iter().enumerate() {
+                    let is_kept = info.kept_boxed.contains(&k);
+                    if let Operand::Var(x) = a
+                        && cx.view_source.get(x) == Some(&(info.src, k))
+                    {
+                        let unchanged = match self.ct(f.vars[*x].ty) {
+                            CTy::Scalar(_) => same_desc && !is_kept,
+                            CTy::Agg(_) => is_kept,
+                        };
+                        if unchanged {
+                            slot_unchanged[k] = true;
+                            any_unchanged = true;
+                        }
+                    }
+                }
+                if !info.kept_boxed.is_empty() || (same_desc && any_unchanged) {
+                    debug_assert!(info.kept_boxed.iter().all(|&k| k < args.len()));
+                    let c = var(cell);
+                    let words: Vec<String> = args.iter().map(|a| self.word(f, a)).collect();
+                    cx.w.if_begin(&call("EM_LIKELY", [format!("{c} != NULL")]));
+                    cx.w.assign(&target, &c);
+                    if !same_desc {
+                        cx.w.assign(&format!("{target}->hdr.u.h.aux"), "0");
+                        cx.w.assign(&format!("{target}->hdr.desc"), &desc_expr);
+                    }
+                    for (k, w) in words.iter().enumerate() {
+                        if slot_unchanged[k] {
+                            continue;
+                        }
+                        if info.kept_boxed.contains(&k) {
+                            cx.w.stmt(&call("em_drop_block", [slot(&target, k, Repr::Ref)]));
+                        }
+                        set_slot(&mut cx.w, &target, &k.to_string(), w);
+                    }
+                    cx.w.else_begin();
+                    cx.w.assign(&target, &call("em_alloc", [&desc_expr, &n_str]));
+                    for (k, w) in words.iter().enumerate() {
+                        set_slot(&mut cx.w, &target, &k.to_string(), w);
+                    }
+                    cx.w.end();
+                    return;
+                }
+            }
+            let new = call("em_alloc_in", [var(cell), desc_expr, n_str]);
+            cx.w.assign(&target, &new);
+        } else {
+            let new = call("em_alloc", [desc_expr, n_str]);
+            cx.w.assign(&target, &new);
+        }
+        let mut slot_idx = 0;
         if let Some(first) = first {
             set_slot(&mut cx.w, &target, "0", &first);
-            slot = 1;
+            slot_idx = 1;
         }
         for a in args {
             let w = self.word(cx.f, a);
-            set_slot(&mut cx.w, &target, &slot.to_string(), &w);
-            slot += 1;
+            set_slot(&mut cx.w, &target, &slot_idx.to_string(), &w);
+            slot_idx += 1;
         }
     }
 
@@ -1685,7 +2329,7 @@ impl<'m> Emitter<'m> {
         // If `opt::reuse` threaded a heap cell to this constructor (possible for mixed-ref value
         // layouts since `reuse` treats them as heap cells), give back the unused cell cleanly.
         if let Some(cell) = cx.cell.take() {
-            cx.w.stmt(&call("em_cell_drop", [var(cell), args.len().to_string()]));
+            Self::emit_cell_drop(cx, cell, args.len());
         }
         let Some(d) = dst else {
             self.internal(format!("aggregate without a destination in {}", cx.f.name));
@@ -1695,6 +2339,9 @@ impl<'m> Emitter<'m> {
         let init = self.values.get(i).init(values.into_iter());
         let c_ty = self.values.get(i).c_ty.clone();
         cx.w.assign(&var(d), &format!("({c_ty}){init}"));
+        if !self.values.get(i).has_refs {
+            cx.agg_ctors.insert(d, args.to_vec());
+        }
     }
 
     /// A `drop` that takes its value apart (`opt::reuse`, [`Unpack`]).
@@ -1737,6 +2384,12 @@ impl<'m> Emitter<'m> {
         });
         let mut rest = unpack.rest.clone();
         rest.extend(boxed.iter().map(|&(slot, _)| slot));
+        if let Some(cell) = unpack.cell
+            && let Some(info) = cx.cells.get(&cell)
+            && !info.kept_boxed.is_empty()
+        {
+            rest.retain(|slot_idx| !info.kept_boxed.contains(slot_idx));
+        }
         rest.sort_unstable();
         if let ([(slot, _)], None) = (&moved[..], unpack.cell)
             && rest.len() >= UNPACK_CALL

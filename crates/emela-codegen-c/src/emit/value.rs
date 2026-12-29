@@ -60,7 +60,7 @@ impl Emitter<'_> {
                     refs: Self::refs_of(f, args),
                     value_size: 0,
                 };
-                let desc = self.desc(key);
+                let desc = self.desc(key.clone());
                 if args.is_empty() {
                     let n = self.nullary_id(desc);
                     Self::assign(cx, dst, &format!("((em_ref)&em_n{n})"));
@@ -86,7 +86,7 @@ impl Emitter<'_> {
                         cx.static_trail.push(d);
                     }
                 } else {
-                    self.alloc(cx, dst, desc, None, args);
+                    self.alloc(cx, dst, desc, Some(&key), None, args);
                 }
             }
             Value::Field { base, index, .. } | Value::TupleGet { base, index } => {
@@ -95,6 +95,9 @@ impl Emitter<'_> {
                     // A record or tuple held by value: its member, no pointer.
                     let member = self.values.get(i).member(*index).to_owned();
                     cx.w.assign(&var(d), &format!("{}.{member}", var(*base)));
+                    if !self.values.get(i).has_refs {
+                        cx.agg_field_reads.insert(d, (*base, *index));
+                    }
                     return;
                 }
                 match self.ct(f.vars[d].ty) {
@@ -124,14 +127,15 @@ impl Emitter<'_> {
                     self.aggregate(cx, dst, i, elems);
                     return;
                 }
-                let desc = self.desc(DescKey {
+                let key = DescKey {
                     tag: 0,
                     enum_id: -1,
                     name: "tuple".into(),
                     show: None,
                     refs: Self::refs_of(f, elems),
                     value_size: 0,
-                });
+                };
+                let desc = self.desc(key.clone());
                 if !elems.is_empty()
                     && cx.cell.is_none()
                     && let Some(d) = dst
@@ -147,7 +151,7 @@ impl Emitter<'_> {
                         cx.static_trail.push(d);
                     }
                 } else {
-                    self.alloc(cx, dst, desc, None, elems);
+                    self.alloc(cx, dst, desc, Some(&key), None, elems);
                 }
             }
             Value::List { elems, tail } => {
@@ -203,20 +207,115 @@ impl Emitter<'_> {
                         return;
                     }
                 }
-                let tail = match tail {
+                let tail_str = match tail {
                     Some(t) => self.operand(t),
                     None => "NULL".to_owned(),
                 };
-                cx.w.assign(&var(d), &tail);
+                if let Some(cell) = cx.cell.take()
+                    && let Some((last, prefix)) = elems.split_last()
+                {
+                    let r = Self::operand_repr(f, last) == Repr::Ref;
+                    let target_desc = if r {
+                        CellDesc::ConsRef
+                    } else {
+                        CellDesc::ConsVal
+                    };
+                    let desc_expr = if r {
+                        "&em_desc_cons_ref"
+                    } else {
+                        "&em_desc_cons_val"
+                    };
+                    let flag = if r { "true" } else { "false" };
+                    if let Some(info) = cx.cells.get(&cell).cloned() {
+                        let same_desc = info.desc.as_ref() == Some(&target_desc);
+                        let k0_kept = info.kept_boxed.contains(&0);
+                        let k1_kept = info.kept_boxed.contains(&1);
+                        let k0_unchanged = if let Operand::Var(x) = last
+                            && cx.view_source.get(x) == Some(&(info.src, 0))
+                        {
+                            match self.ct(f.vars[*x].ty) {
+                                CTy::Scalar(_) => same_desc && !k0_kept,
+                                CTy::Agg(_) => k0_kept,
+                            }
+                        } else {
+                            false
+                        };
+                        let k1_unchanged = if let Some(Operand::Var(x)) = tail
+                            && cx.view_source.get(x) == Some(&(info.src, 1))
+                        {
+                            match self.ct(f.vars[*x].ty) {
+                                CTy::Scalar(_) => same_desc && !k1_kept,
+                                CTy::Agg(_) => false,
+                            }
+                        } else {
+                            false
+                        };
+                        if !info.kept_boxed.is_empty()
+                            || (same_desc && (k0_unchanged || k1_unchanged))
+                        {
+                            debug_assert!(info.kept_boxed.iter().all(|&k| k < 2));
+                            let target = var(d);
+                            let c = var(cell);
+                            let w0 = self.word(f, last);
+                            let w1 = word_of(Repr::Ref, &tail_str);
+                            cx.w.if_begin(&call("EM_LIKELY", [format!("{c} != NULL")]));
+                            cx.w.assign(&target, &c);
+                            if !same_desc {
+                                cx.w.assign(&format!("{target}->hdr.u.h.aux"), "0");
+                                cx.w.assign(&format!("{target}->hdr.desc"), desc_expr);
+                            }
+                            if !k0_unchanged {
+                                if k0_kept {
+                                    cx.w.stmt(&call(
+                                        "em_drop_block",
+                                        [slot(&target, 0, Repr::Ref)],
+                                    ));
+                                }
+                                set_slot(&mut cx.w, &target, "0", &w0);
+                            }
+                            if !k1_unchanged {
+                                if k1_kept {
+                                    cx.w.stmt(&call(
+                                        "em_drop_block",
+                                        [slot(&target, 1, Repr::Ref)],
+                                    ));
+                                }
+                                set_slot(&mut cx.w, &target, "1", &w1);
+                            }
+                            cx.w.else_begin();
+                            cx.w.assign(&target, &call("em_alloc", [desc_expr, "2"]));
+                            set_slot(&mut cx.w, &target, "0", &w0);
+                            set_slot(&mut cx.w, &target, "1", &w1);
+                            cx.w.end();
+                            for e in prefix.iter().rev() {
+                                let r = Self::operand_repr(f, e) == Repr::Ref;
+                                let w = self.word(f, e);
+                                let flag = if r { "true" } else { "false" };
+                                let new = call("em_cons", [w, flag.to_owned(), var(d)]);
+                                cx.w.assign(&var(d), &new);
+                            }
+                            return;
+                        }
+                    }
+                    cx.w.assign(&var(d), &tail_str);
+                    let w0 = self.word(f, last);
+                    let new = call("em_cons_in", [var(cell), w0, flag.to_owned(), var(d)]);
+                    cx.w.assign(&var(d), &new);
+                    for e in prefix.iter().rev() {
+                        let r = Self::operand_repr(f, e) == Repr::Ref;
+                        let w = self.word(f, e);
+                        let flag = if r { "true" } else { "false" };
+                        let new = call("em_cons", [w, flag.to_owned(), var(d)]);
+                        cx.w.assign(&var(d), &new);
+                    }
+                    return;
+                }
+                cx.w.assign(&var(d), &tail_str);
                 for e in elems.iter().rev() {
                     let r = Self::operand_repr(f, e) == Repr::Ref;
                     let w = self.word(f, e);
                     let flag = if r { "true" } else { "false" };
-                    let (flag, rest) = (flag.to_owned(), var(d));
-                    let new = match cx.cell.take() {
-                        Some(cell) => call("em_cons_in", [var(cell), w, flag, rest]),
-                        None => call("em_cons", [w, flag, rest]),
-                    };
+                    let new = call("em_cons", [w, flag.to_owned(), var(d)]);
                     cx.w.assign(&var(d), &new);
                 }
             }
@@ -267,6 +366,7 @@ impl Emitter<'_> {
                     cx,
                     dst,
                     desc,
+                    None,
                     Some(format!("(em_word){{.fn = (em_fnptr){fname}}}")),
                     &args,
                 );
@@ -329,7 +429,7 @@ impl Emitter<'_> {
                     value_size: 0,
                 });
                 let args: Vec<Operand> = ops.iter().map(|&o| Operand::Var(o)).collect();
-                self.alloc(cx, dst, desc, Some("(em_word){.i = 0}".into()), &args);
+                self.alloc(cx, dst, desc, None, Some("(em_word){.i = 0}".into()), &args);
             }
             Value::Fiber { op, args, .. } => self.fiber(cx, dst, *op, args),
             Value::IsError { error, enum_id } => Self::assign(

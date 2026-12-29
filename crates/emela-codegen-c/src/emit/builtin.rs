@@ -135,6 +135,9 @@ impl Emitter<'_> {
                             a[0], a[1]
                         ),
                     );
+                    if let Operand::Var(arr_v) = args[0] {
+                        cx.seq_agg_loads.insert(dst, (arr_v, args[1].clone()));
+                    }
                     return;
                 }
                 None => match dst.map(|d| f.vars[d].repr) {
@@ -166,6 +169,52 @@ impl Emitter<'_> {
                 Some(i) => {
                     let c_ty = self.values.get(i).c_ty.clone();
                     let at = call("EM_WRITE_AT", [&a[0], &a[1]]);
+                    if let Operand::Var(arr_v) = args[0]
+                        && let Operand::Var(new_v) = args[2]
+                        && self.values.index(f.vars[new_v].ty) == Some(i)
+                        && let Some(field_args) = cx.agg_ctors.get(&new_v).cloned()
+                    {
+                        let mut unchanged = vec![false; field_args.len()];
+                        let mut any_unchanged = false;
+                        for (k, fa) in field_args.iter().enumerate() {
+                            if let Operand::Var(fv) = fa
+                                && let Some(&(src_v, src_k)) = cx.agg_field_reads.get(fv)
+                                && src_k == k
+                                && self.values.index(f.vars[src_v].ty) == Some(i)
+                                && cx.seq_agg_loads.get(&src_v) == Some(&(arr_v, args[1].clone()))
+                            {
+                                unchanged[k] = true;
+                                any_unchanged = true;
+                            }
+                        }
+                        if any_unchanged {
+                            let changed: Vec<(String, String)> = field_args
+                                .iter()
+                                .enumerate()
+                                .filter(|&(k, _)| !unchanged[k])
+                                .map(|(k, fa)| {
+                                    let member = self.values.get(i).member(k).to_owned();
+                                    let rhs = self.operand(fa);
+                                    (member, rhs)
+                                })
+                                .collect();
+                            if changed.is_empty() {
+                                cx.w.stmt(&format!("(void){at}"));
+                            } else {
+                                let ptr_init = format!(
+                                    "({c_ty} *)em_array_at_agg({}, {at}, sizeof({c_ty}))",
+                                    a[0]
+                                );
+                                cx.w.block(|w| {
+                                    w.decl(&format!("{c_ty} *"), "em_p", Some(&ptr_init));
+                                    for (member, rhs) in &changed {
+                                        w.assign(&format!("em_p->{member}"), rhs);
+                                    }
+                                });
+                            }
+                            return Self::assign(cx, dst, &a[0]);
+                        }
+                    }
                     cx.w.assign(
                         &format!("*({c_ty} *)em_array_at_agg({}, {at}, sizeof({c_ty}))", a[0]),
                         &a[2],
@@ -393,6 +442,7 @@ impl Emitter<'_> {
             Builtin::ArraySlice => named("em_array_slice"),
             Builtin::IntToString => named("em_int_to_string"),
             Builtin::IntParse => named("em_int_parse"),
+            Builtin::IntParseI64 => named("em_int_parse_i64"),
             Builtin::IntCheckedAdd => named("em_int_checked_add"),
             Builtin::IntCheckedSub => named("em_int_checked_sub"),
             // An unsigned value is its bits (`emela_lir::repr_of`), so the bitwise operations are

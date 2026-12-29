@@ -277,6 +277,9 @@ pub enum Builtin {
     /// `$Bytes.load_unchecked(b, index)`: the byte at `index`, in `0..=255`. Only the low IR makes
     /// it (`emela_lir::opt::array_loops`), where it has proved that `0 <= index < Bytes.size(b)`.
     BytesLoadUnchecked,
+    /// `$Int.parse_i64(s)`: parses a decimal `Int` into an `Int64`, returning `i64::MIN` on
+    /// invalid/out-of-range input without heap-allocating `Option[Int]`. Only the low IR makes it.
+    IntParseI64,
 }
 
 /// A simple representation of builtin types, converted to the type checker's `Ty` by `Sig::to_ty`.
@@ -717,6 +720,7 @@ impl Builtin {
             Builtin::BytesLoadUnchecked => {
                 info(Some("$Bytes"), "load_unchecked", &[Bytes, Int], Int)
             }
+            Builtin::IntParseI64 => info(Some("$Int"), "parse_i64", &[String], Int64),
         }
     }
 

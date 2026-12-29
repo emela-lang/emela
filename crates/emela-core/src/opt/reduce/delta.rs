@@ -153,6 +153,11 @@ const MAX_LOOP_CALLEE_PARAMS: usize = 8;
 const MAX_LOOP_CALLEE_NODES: usize = 256;
 const MAX_LOOP_EXPANDED_NODES: usize = 512;
 
+/// Maximum body size (in Core IR nodes) for a private, non-recursive, non-failing,
+/// non-suspending single-caller helper called inside a loop after monomorphisation (zero code
+/// duplication; unlocks loop-local enum/tuple SRA across the helper boundary, e.g. `parse_line`).
+const MAX_LOOP_HELPER_NODES: usize = 96;
+
 /// Replaces calls to small, non-recursive functions by copies of their bodies.
 ///
 /// See the module docs for the contract. `core_fns` identifies the bundled functions that the
@@ -160,18 +165,26 @@ const MAX_LOOP_EXPANDED_NODES: usize = 512;
 pub(in crate::opt) fn delta(m: &mut Module, core_fns: &CoreFns) -> RuleStats {
     let graph = call_graph(m);
     let cyclic = cyclic_functions(&graph);
-    // Treat `ArrayMapRange`'s step closure as a loop context once the module is monomorphic
-    // (after pre-mono `split_vars` has run and generic functions have been instantiated).
-    let in_map_range = is_monomorphic(m);
-    let site_counts = count_call_sites(m, in_map_range);
+    // Treat `ArrayMapRange`'s step closure as a loop context and allow single-caller loop-body
+    // helpers once the module is monomorphic (after pre-mono `split_vars` has run and generic
+    // functions have been instantiated).
+    let monomorphic = is_monomorphic(m);
+    let site_counts = count_call_sites(m, monomorphic);
     let reserved = reserved_fns(m);
     let mut candidates: FxHashSet<FnId> = FxHashSet::default();
     let mut loop_candidates: FxHashSet<FnId> = FxHashSet::default();
     for (id, _) in m.functions.iter() {
         if is_candidate(m, id, core_fns, &cyclic) {
             candidates.insert(id);
-        } else if is_single_caller_loop_candidate(m, id, core_fns, &cyclic, &site_counts, &reserved)
-        {
+        } else if is_single_caller_loop_candidate(
+            m,
+            id,
+            core_fns,
+            &cyclic,
+            &site_counts,
+            &reserved,
+            monomorphic,
+        ) {
             loop_candidates.insert(id);
         }
     }
@@ -330,6 +343,7 @@ fn is_single_caller_loop_candidate(
     cyclic: &[bool],
     counts: &[SiteCount],
     reserved: &FxHashSet<FnId>,
+    monomorphic: bool,
 ) -> bool {
     let func = &m.functions[f];
     if func.exported
@@ -352,9 +366,14 @@ fn is_single_caller_loop_candidate(
     if c.direct != 1 || c.in_loop != 1 || c.as_value != 0 {
         return false;
     }
-    has_loop(&func.body)
-        && !forbidden_except_loop(&func.body)
-        && node_count(&func.body) <= MAX_LOOP_CALLEE_NODES
+    let nodes = node_count(&func.body);
+    if has_loop(&func.body) {
+        !forbidden_except_loop(&func.body) && nodes <= MAX_LOOP_CALLEE_NODES
+    } else if monomorphic {
+        !forbidden_in_loop_helper(&func.body) && nodes <= MAX_LOOP_HELPER_NODES
+    } else {
+        false
+    }
 }
 
 fn has_loop(e: &Expr) -> bool {
@@ -388,6 +407,60 @@ fn forbidden_except_loop(e: &Expr) -> bool {
     let mut found = false;
     e.for_each_child(&mut |c| found |= forbidden_except_loop(c));
     found
+}
+
+/// Like [`forbidden_except_loop`], but permits self-contained `Expr::Escape` (and failures caught
+/// inside an `Escape`'s body) in a non-failing post-monomorphization single-caller loop helper.
+fn forbidden_in_loop_helper(e: &Expr) -> bool {
+    fn walk(e: &Expr, in_escape: bool) -> bool {
+        match e {
+            Expr::Provide {
+                base: None,
+                bindings,
+            } if bindings.is_empty() => return false,
+            Expr::With { .. }
+            | Expr::Handler { .. }
+            | Expr::Provide { .. }
+            | Expr::Use { .. }
+            | Expr::Fiber { .. } => return true,
+            Expr::Call {
+                callee: Callee::Op { .. },
+                ..
+            } => return true,
+            Expr::Fail(inner) => return !in_escape || walk(inner, true),
+            Expr::Call {
+                callee,
+                args,
+                fails,
+                ..
+            } => {
+                if *fails && !in_escape {
+                    return true;
+                }
+                if let Callee::Indirect(c) = callee
+                    && walk(c, in_escape)
+                {
+                    return true;
+                }
+                return args.iter().any(|a| walk(a, in_escape));
+            }
+            Expr::Escape { body, arms } => {
+                if walk(body, true) {
+                    return true;
+                }
+                return arms.iter().any(|arm| {
+                    arm.guard.as_ref().is_some_and(|g| walk(g, in_escape))
+                        || walk(&arm.body, in_escape)
+                });
+            }
+            Expr::Lambda { body, .. } => return walk(body, false),
+            _ => {}
+        }
+        let mut found = false;
+        e.for_each_child(&mut |c| found |= walk(c, in_escape));
+        found
+    }
+    walk(e, false)
 }
 
 /// Whether the call to `f` may be copied: the checks that do not depend on the call itself.
@@ -1237,5 +1310,250 @@ mod tests {
     fn a_compiler_generated_helper_is_not_a_candidate() {
         let (m, f) = module_with("Type$init", 0, |_, _| Expr::Lit(Lit::Unit));
         assert!(!candidate(&m, f));
+    }
+
+    fn count_direct_calls(e: &Expr, target: FnId) -> usize {
+        let mut n = usize::from(matches!(
+            e,
+            Expr::Call {
+                callee: Callee::Direct { f, .. },
+                ..
+            } if *f == target
+        ));
+        e.for_each_child(&mut |c| n += count_direct_calls(c, target));
+        n
+    }
+
+    /// Builds a module with a failing `parse_one`, a private non-failing helper `helper` (>
+    /// `MAX_CALLEE_NODES`, no inner loop, containing a self-contained `Expr::Escape` calling
+    /// `parse_one`), and `main` calling `helper` once inside an `Expr::Loop`.
+    fn loop_helper_with_escape_module(extra_generic: bool) -> (Module, FnId, FnId) {
+        use crate::ir::{BinOp, EnumDef, OpTy, VariantDef};
+        let mut m = Module::new();
+        let err_id = m.add_enum(EnumDef {
+            name: "ParseErr".to_owned(),
+            params: 0,
+            variants: vec![VariantDef::unit("ParseErr")],
+            error: true,
+            external: false,
+        });
+        let err_ctor = crate::ir::CtorRef {
+            enum_id: err_id,
+            variant: 0,
+        };
+
+        let parse_one = m.declare("parse_one", false);
+        let px = m.local("px", TypeId::INT);
+        m.functions[parse_one].fails = true;
+        m.define(
+            parse_one,
+            vec![px],
+            TypeId::INT,
+            Expr::If {
+                cond: Box::new(Expr::Binary {
+                    op: BinOp::Lt,
+                    ty: OpTy::Int,
+                    lhs: Box::new(Expr::Var(px)),
+                    rhs: Box::new(Expr::Lit(Lit::Int(0))),
+                }),
+                then: Box::new(Expr::Fail(Box::new(Expr::Ctor {
+                    ctor: err_ctor,
+                    ty_args: Vec::new(),
+                    args: Vec::new(),
+                }))),
+                else_: Box::new(Expr::Var(px)),
+            },
+        );
+
+        let helper = m.declare("helper", false);
+        let hx = m.local("hx", TypeId::INT);
+        let a = m.local("a", TypeId::INT);
+        let b = m.local("b", TypeId::INT);
+        let escaped_call = |arg: Expr| Expr::Escape {
+            body: Box::new(Expr::Call {
+                callee: Callee::Direct {
+                    f: parse_one,
+                    ty_args: Vec::new(),
+                },
+                args: vec![arg],
+                fails: true,
+                suspends: false,
+            }),
+            arms: vec![Arm {
+                pat: Pat::Wild,
+                guard: None,
+                body: Expr::Lit(Lit::Int(0)),
+            }],
+        };
+        // Body size > MAX_CALLEE_NODES (24) and <= MAX_LOOP_HELPER_NODES (96), no inner loop.
+        let mut sum = Expr::Binary {
+            op: BinOp::Add,
+            ty: OpTy::Int,
+            lhs: Box::new(Expr::Var(a)),
+            rhs: Box::new(Expr::Var(b)),
+        };
+        for k in 1..=8 {
+            sum = Expr::Binary {
+                op: BinOp::Add,
+                ty: OpTy::Int,
+                lhs: Box::new(sum),
+                rhs: Box::new(Expr::Lit(Lit::Int(k))),
+            };
+        }
+        let helper_body = Expr::Let {
+            var: a,
+            value: Box::new(escaped_call(Expr::Var(hx))),
+            body: Box::new(Expr::Let {
+                var: b,
+                value: Box::new(escaped_call(Expr::Binary {
+                    op: BinOp::Add,
+                    ty: OpTy::Int,
+                    lhs: Box::new(Expr::Var(hx)),
+                    rhs: Box::new(Expr::Lit(Lit::Int(1))),
+                })),
+                body: Box::new(sum),
+            }),
+        };
+        assert!(node_count(&helper_body) > MAX_CALLEE_NODES);
+        assert!(node_count(&helper_body) <= MAX_LOOP_HELPER_NODES);
+        m.define(helper, vec![hx], TypeId::INT, helper_body);
+
+        let main = m.declare("main", true);
+        let i = m.local("i", TypeId::INT);
+        let acc = m.local("acc", TypeId::INT);
+        let next_acc = Expr::Binary {
+            op: BinOp::Add,
+            ty: OpTy::Int,
+            lhs: Box::new(Expr::Var(acc)),
+            rhs: Box::new(Expr::Call {
+                callee: Callee::Direct {
+                    f: helper,
+                    ty_args: Vec::new(),
+                },
+                args: vec![Expr::Var(i)],
+                fails: false,
+                suspends: false,
+            }),
+        };
+        let loop_body = Expr::If {
+            cond: Box::new(Expr::Binary {
+                op: BinOp::Le,
+                ty: OpTy::Int,
+                lhs: Box::new(Expr::Var(i)),
+                rhs: Box::new(Expr::Lit(Lit::Int(0))),
+            }),
+            then: Box::new(Expr::Var(acc)),
+            else_: Box::new(Expr::Recur(vec![
+                Expr::Binary {
+                    op: BinOp::Sub,
+                    ty: OpTy::Int,
+                    lhs: Box::new(Expr::Var(i)),
+                    rhs: Box::new(Expr::Lit(Lit::Int(1))),
+                },
+                next_acc,
+            ])),
+        };
+        m.define(
+            main,
+            Vec::new(),
+            TypeId::INT,
+            Expr::Loop {
+                vars: vec![i, acc],
+                inits: vec![Expr::Lit(Lit::Int(10)), Expr::Lit(Lit::Int(0))],
+                body: Box::new(loop_body),
+            },
+        );
+
+        if extra_generic {
+            let gen_fn = m.declare("id_generic", false);
+            m.functions[gen_fn].type_params = 1;
+            let p_ty = m.types.intern(crate::ir::Type::Param(0));
+            let gp = m.local("gp", p_ty);
+            m.define(gen_fn, vec![gp], p_ty, Expr::Var(gp));
+        }
+
+        (m, helper, main)
+    }
+
+    #[test]
+    fn post_mono_single_caller_loop_helper_with_escape_is_inlined() {
+        let (mut m, helper, main) = loop_helper_with_escape_module(false);
+        assert!(is_monomorphic(&m));
+        let stats = delta(&mut m, &CoreFns::default());
+        assert_eq!(stats.applied, 1, "{stats:?}");
+        assert_eq!(count_direct_calls(&m.functions[main].body, helper), 0);
+        crate::verify(&m).expect("inlined loop helper must verify");
+        crate::verify_monomorphic(&m).expect("inlined loop helper must stay monomorphic");
+        // Idempotent on a second sweep.
+        let again = delta(&mut m, &CoreFns::default());
+        assert_eq!(again.applied, 0, "{again:?}");
+    }
+
+    #[test]
+    fn pre_mono_single_caller_loop_helper_is_not_inlined() {
+        let (mut m, helper, main) = loop_helper_with_escape_module(true);
+        assert!(!is_monomorphic(&m));
+        let stats = delta(&mut m, &CoreFns::default());
+        assert_eq!(stats.applied, 0, "{stats:?}");
+        assert_eq!(count_direct_calls(&m.functions[main].body, helper), 1);
+    }
+
+    #[test]
+    fn post_mono_loop_helper_rejects_multi_caller_and_with_and_oversize() {
+        use crate::ir::{BinOp, OpTy};
+
+        // 1. Called twice inside a loop -> not single-caller -> rejected.
+        let (mut m, helper, main) = loop_helper_with_escape_module(false);
+        let extra_call = Expr::Call {
+            callee: Callee::Direct {
+                f: helper,
+                ty_args: Vec::new(),
+            },
+            args: vec![Expr::Lit(Lit::Int(5))],
+            fails: false,
+            suspends: false,
+        };
+        let old_body = std::mem::replace(&mut m.functions[main].body, Expr::Lit(Lit::Unit));
+        let tmp = m.local("tmp", TypeId::INT);
+        m.functions[main].body = Expr::Let {
+            var: tmp,
+            value: Box::new(extra_call),
+            body: Box::new(old_body),
+        };
+        let stats = delta(&mut m, &CoreFns::default());
+        assert_eq!(stats.applied, 0, "multi-caller helper must not inline");
+        assert_eq!(count_direct_calls(&m.functions[main].body, helper), 2);
+
+        // 2. Helper containing `Expr::With` -> rejected even post-mono.
+        let (mut m, helper, main) = loop_helper_with_escape_module(false);
+        let wv = m.local("w", TypeId::INT);
+        let prev = std::mem::replace(&mut m.functions[helper].body, Expr::Lit(Lit::Unit));
+        m.functions[helper].body = Expr::With {
+            binds: vec![WithBind {
+                var: wv,
+                value: Expr::Lit(Lit::Int(1)),
+                release: None,
+            }],
+            body: Box::new(prev),
+        };
+        let stats = delta(&mut m, &CoreFns::default());
+        assert_eq!(stats.applied, 0, "helper with `with` must not inline");
+        assert_eq!(count_direct_calls(&m.functions[main].body, helper), 1);
+
+        // 3. Helper larger than `MAX_LOOP_HELPER_NODES` -> rejected.
+        let (mut m, helper, main) = loop_helper_with_escape_module(false);
+        let mut big = std::mem::replace(&mut m.functions[helper].body, Expr::Lit(Lit::Unit));
+        while node_count(&big) <= MAX_LOOP_HELPER_NODES {
+            big = Expr::Binary {
+                op: BinOp::Add,
+                ty: OpTy::Int,
+                lhs: Box::new(big),
+                rhs: Box::new(Expr::Lit(Lit::Int(1))),
+            };
+        }
+        m.functions[helper].body = big;
+        let stats = delta(&mut m, &CoreFns::default());
+        assert_eq!(stats.applied, 0, "oversize loop helper must not inline");
+        assert_eq!(count_direct_calls(&m.functions[main].body, helper), 1);
     }
 }

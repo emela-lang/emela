@@ -136,6 +136,7 @@ pub(crate) fn runtime_name(op: Builtin) -> &'static str {
         Builtin::ShowNested => unreachable!("monomorphization replaces Rootstock.Repr.show_nested"),
         Builtin::ArrayStoreUnchecked => unreachable!("only the low IR has an unchecked store"),
         Builtin::BytesLoadUnchecked => unreachable!("only the low IR has an unchecked byte load"),
+        Builtin::IntParseI64 => unreachable!("only the low IR has unboxed int parse"),
     }
 }
 

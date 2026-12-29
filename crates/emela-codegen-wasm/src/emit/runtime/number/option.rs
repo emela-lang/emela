@@ -4,6 +4,7 @@
 use super::*;
 
 pub(in crate::emit::runtime) const FUNCS: &[Sig] = &[
+    ("int_parse_i64", &[ValType::I32], &[ValType::I64]),
     (
         "int_parse",
         &[ValType::I32, ValType::I32, ValType::I32],
@@ -23,9 +24,10 @@ pub(in crate::emit::runtime) const FUNCS: &[Sig] = &[
 
 pub(in crate::emit::runtime) fn locals(name: &str) -> Vec<(u32, ValType)> {
     match name {
-        "int_parse" => vec![(5, ValType::I32), (1, ValType::I64)], // p, n, i, neg, b / v
+        "int_parse_i64" => vec![(4, ValType::I32), (1, ValType::I64)], // n, i, neg, b / v
+        "int_parse" => vec![(1, ValType::I64), (1, ValType::I32)],     // v / p
         "int_checked_add" => vec![(1, ValType::I64), (1, ValType::I32)], // r / p
-        "from_code_point" => i32s(4),                              // p, len, i, cell
+        "from_code_point" => i32s(4),                                  // p, len, i, cell
         _ => Vec::new(),
     }
 }
@@ -36,6 +38,7 @@ pub(in crate::emit::runtime) fn emit(
     ins: &mut InstructionSink,
 ) -> bool {
     match name {
+        "int_parse_i64" => int_parse_i64(b, ins),
         "int_parse" => int_parse(b, ins),
         "int_checked_add" => int_checked_add(b, ins),
         "from_code_point" => from_code_point(b, ins),
@@ -46,14 +49,13 @@ pub(in crate::emit::runtime) fn emit(
 
 // ---- builtins returning `Option` ----
 
-/// `Int.parse(s, some, none)`: decimal digits with an optional sign, within the Int range.
-fn int_parse(b: &mut Builder, ins: &mut InstructionSink) {
-    const P: u32 = 3;
-    const N: u32 = 4;
-    const I: u32 = 5;
-    const NEG: u32 = 6;
-    const B: u32 = 7;
-    const V: u32 = 8;
+/// `$Int.parse_i64(s) -> i64`: parses a decimal `Int`, returning `i64::MIN` on invalid input.
+fn int_parse_i64(_b: &mut Builder, ins: &mut InstructionSink) {
+    const N: u32 = 1;
+    const I: u32 = 2;
+    const NEG: u32 = 3;
+    const B: u32 = 4;
+    const V: u32 = 5;
     ins.local_get(0);
     ins.i32_load(mem(HDR, 4));
     ins.local_set(N);
@@ -61,7 +63,6 @@ fn int_parse(b: &mut Builder, ins: &mut InstructionSink) {
     ins.local_set(I);
     ins.i32_const(0);
     ins.local_set(NEG);
-    // An optional sign.
     ins.local_get(I);
     ins.local_get(N);
     ins.i32_lt_u();
@@ -95,7 +96,7 @@ fn int_parse(b: &mut Builder, ins: &mut InstructionSink) {
     ins.local_get(N);
     ins.i32_eq();
     ins.if_(BlockType::Empty);
-    ins.local_get(2);
+    ins.i64_const(i64::MIN);
     ins.return_();
     ins.end();
     ins.i64_const(0);
@@ -116,11 +117,9 @@ fn int_parse(b: &mut Builder, ins: &mut InstructionSink) {
     ins.i32_const(9);
     ins.i32_gt_u();
     ins.if_(BlockType::Empty);
-    ins.local_get(2);
+    ins.i64_const(i64::MIN);
     ins.return_();
     ins.end();
-    // Accumulate only while it fits, so a long digit string cannot wrap the i64 and the range
-    // check then rejects it (the same as the C runtime).
     ins.local_get(V);
     ins.i64_const(2147483648);
     ins.i64_le_s();
@@ -154,6 +153,22 @@ fn int_parse(b: &mut Builder, ins: &mut InstructionSink) {
     ins.i64_const(2147483647);
     ins.i64_gt_s();
     ins.i32_or();
+    ins.if_(BlockType::Empty);
+    ins.i64_const(i64::MIN);
+    ins.return_();
+    ins.end();
+    ins.local_get(V);
+}
+
+/// `Int.parse(s, some, none)`: decimal digits with an optional sign, within the Int range.
+fn int_parse(b: &mut Builder, ins: &mut InstructionSink) {
+    const V: u32 = 3;
+    const P: u32 = 4;
+    ins.local_get(0);
+    ins.call(rt(b, "int_parse_i64"));
+    ins.local_tee(V);
+    ins.i64_const(i64::MIN);
+    ins.i64_eq();
     ins.if_(BlockType::Empty);
     ins.local_get(2);
     ins.return_();

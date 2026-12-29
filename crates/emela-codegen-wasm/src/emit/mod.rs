@@ -501,6 +501,7 @@ impl<'m> Builder<'m> {
                     | Builtin::ArrayLoadUnchecked
                     | Builtin::ArrayStoreUnchecked
                     | Builtin::BytesLoadUnchecked
+                    | Builtin::IntParseI64
                     | Builtin::ArraySet
                     | Builtin::ArraySwap
                     | Builtin::ArraySlice
@@ -1124,6 +1125,105 @@ impl<'m> Builder<'m> {
                     self.assign(cx, ins, dst, Repr::I64);
                     return;
                 }
+                // Strength-reduce integer multiplication by 0, 1, or a power-of-two constant
+                // (`x * 2^k` -> `x << k`), which is bit-exact in 32-bit/64-bit wrapping arithmetic.
+                if *op == PrimOp::Mul && matches!(ty, PrimTy::I32 | PrimTy::Pos | PrimTy::U32) {
+                    let pair = match (cx.const_i32(&args[0]), cx.const_i32(&args[1])) {
+                        (_, Some(c)) => Some((&args[0], c)),
+                        (Some(c), _) => Some((&args[1], c)),
+                        _ => None,
+                    };
+                    if let Some((other, c)) = pair {
+                        if c == 0 {
+                            ins.i32_const(0);
+                            self.assign(cx, ins, dst, Repr::I32);
+                            return;
+                        }
+                        if c == 1 {
+                            self.operand(cx, ins, other);
+                            self.assign(cx, ins, dst, Repr::I32);
+                            return;
+                        }
+                        if (c as u32).is_power_of_two() {
+                            self.operand(cx, ins, other);
+                            ins.i32_const((c as u32).trailing_zeros() as i32);
+                            ins.i32_shl();
+                            self.assign(cx, ins, dst, Repr::I32);
+                            return;
+                        }
+                    }
+                }
+                if *op == PrimOp::Mul && matches!(ty, PrimTy::I64 | PrimTy::U64) {
+                    let pair = match (cx.const_i64(&args[0]), cx.const_i64(&args[1])) {
+                        (_, Some(c)) => Some((&args[0], c)),
+                        (Some(c), _) => Some((&args[1], c)),
+                        _ => None,
+                    };
+                    if let Some((other, c)) = pair {
+                        if c == 0 {
+                            ins.i64_const(0);
+                            self.assign(cx, ins, dst, Repr::I64);
+                            return;
+                        }
+                        if c == 1 {
+                            self.operand(cx, ins, other);
+                            self.assign(cx, ins, dst, Repr::I64);
+                            return;
+                        }
+                        if (c as u64).is_power_of_two() {
+                            self.operand(cx, ins, other);
+                            ins.i64_const((c as u64).trailing_zeros() as i64);
+                            ins.i64_shl();
+                            self.assign(cx, ins, dst, Repr::I64);
+                            return;
+                        }
+                    }
+                }
+                // Strength-reduce unsigned division/remainder by a power-of-two constant.
+                if matches!(op, PrimOp::Div | PrimOp::Rem)
+                    && matches!(ty, PrimTy::U8 | PrimTy::U32)
+                    && let Some(d) = cx.const_i32(&args[1])
+                    && (d as u32).is_power_of_two()
+                {
+                    let u = d as u32;
+                    if *op == PrimOp::Div {
+                        self.operand(cx, ins, &args[0]);
+                        if u > 1 {
+                            ins.i32_const(u.trailing_zeros() as i32);
+                            ins.i32_shr_u();
+                        }
+                    } else if u == 1 {
+                        ins.i32_const(0);
+                    } else {
+                        self.operand(cx, ins, &args[0]);
+                        ins.i32_const((u - 1) as i32);
+                        ins.i32_and();
+                    }
+                    self.assign(cx, ins, dst, Repr::I32);
+                    return;
+                }
+                if matches!(op, PrimOp::Div | PrimOp::Rem)
+                    && *ty == PrimTy::U64
+                    && let Some(d) = cx.const_i64(&args[1])
+                    && (d as u64).is_power_of_two()
+                {
+                    let u = d as u64;
+                    if *op == PrimOp::Div {
+                        self.operand(cx, ins, &args[0]);
+                        if u > 1 {
+                            ins.i64_const(u.trailing_zeros() as i64);
+                            ins.i64_shr_u();
+                        }
+                    } else if u == 1 {
+                        ins.i64_const(0);
+                    } else {
+                        self.operand(cx, ins, &args[0]);
+                        ins.i64_const((u - 1) as i64);
+                        ins.i64_and();
+                    }
+                    self.assign(cx, ins, dst, Repr::I64);
+                    return;
+                }
                 // Inline signed division/remainder when the divisor is a known constant: Wasm
                 // `div_s` only traps on `0` or `MIN / -1`, and the IR already checks for `0`.
                 if matches!(op, PrimOp::Div | PrimOp::Rem)
@@ -1131,7 +1231,13 @@ impl<'m> Builder<'m> {
                     && let Some(d) = cx.const_i32(&args[1])
                     && d != 0
                 {
-                    if d == -1 {
+                    if d == 1 {
+                        if *op == PrimOp::Div {
+                            self.operand(cx, ins, &args[0]);
+                        } else {
+                            ins.i32_const(0);
+                        }
+                    } else if d == -1 {
                         if *op == PrimOp::Div {
                             ins.i32_const(0);
                             self.operand(cx, ins, &args[0]);
@@ -1156,7 +1262,13 @@ impl<'m> Builder<'m> {
                     && let Some(d) = cx.const_i64(&args[1])
                     && d != 0
                 {
-                    if d == -1 {
+                    if d == 1 {
+                        if *op == PrimOp::Div {
+                            self.operand(cx, ins, &args[0]);
+                        } else {
+                            ins.i64_const(0);
+                        }
+                    } else if d == -1 {
                         if *op == PrimOp::Div {
                             ins.i64_const(0);
                             self.operand(cx, ins, &args[0]);
@@ -1275,7 +1387,7 @@ impl<'m> Builder<'m> {
                     refs,
                     stride: 0,
                 };
-                let desc = self.desc(key);
+                let desc = self.desc(key.clone());
                 if args.is_empty() {
                     let o = self.nullary(desc);
                     if let Some(d) = dst {
@@ -1296,7 +1408,7 @@ impl<'m> Builder<'m> {
                     ins.local_set(cx.local(d));
                     cx.record_static(d, StaticSlot::Ptr(o));
                 } else {
-                    self.alloc_value(cx, ins, dst, desc, args);
+                    self.alloc_value(cx, ins, dst, desc, Some(&key), args);
                 }
             }
             Value::Field { base, index, .. } | Value::TupleGet { base, index } => {
@@ -1358,7 +1470,7 @@ impl<'m> Builder<'m> {
                     .iter()
                     .map(|a| Self::operand_repr(cx.f, a) == Repr::Ref)
                     .collect();
-                let desc = self.desc(DescKey {
+                let key = DescKey {
                     kind: 0,
                     tag: 0,
                     enum_id: -1,
@@ -1366,7 +1478,8 @@ impl<'m> Builder<'m> {
                     show: None,
                     refs,
                     stride: 0,
-                });
+                };
+                let desc = self.desc(key.clone());
                 let elems = elems.clone();
                 if !elems.is_empty()
                     && cx.cell.is_none()
@@ -1381,7 +1494,7 @@ impl<'m> Builder<'m> {
                     ins.local_set(cx.local(d));
                     cx.record_static(d, StaticSlot::Ptr(o));
                 } else {
-                    self.alloc_value(cx, ins, dst, desc, &elems);
+                    self.alloc_value(cx, ins, dst, desc, Some(&key), &elems);
                 }
             }
             Value::List { elems, tail } => {
@@ -1420,9 +1533,42 @@ impl<'m> Builder<'m> {
                         return;
                     }
                 }
+                let elems = elems.clone();
+                if elems.len() == 1 {
+                    let e = &elems[0];
+                    let head_ref = Self::operand_repr(cx.f, e) == Repr::Ref;
+                    let key = Self::list_desc_key(head_ref);
+                    let desc = self.desc(key.clone());
+                    let tail_op = tail.clone().unwrap_or(Operand::Const(Const::Int(0)));
+                    self.alloc_value(cx, ins, Some(d), desc, Some(&key), &[e.clone(), tail_op]);
+                    return;
+                }
                 // The tail lives in a scratch local while the cells are built; `List` and the
                 // operations below are ANF, so one temporary is enough.
                 let tmp = cx.scratch(Repr::Ref, 0);
+                if cx.cell.is_some()
+                    && let Some((last, rest)) = elems.split_last()
+                {
+                    let head_ref = Self::operand_repr(cx.f, last) == Repr::Ref;
+                    let key = Self::list_desc_key(head_ref);
+                    let desc = self.desc(key.clone());
+                    let tail_op = tail.clone().unwrap_or(Operand::Const(Const::Int(0)));
+                    self.alloc_value(cx, ins, Some(d), desc, Some(&key), &[last.clone(), tail_op]);
+                    ins.local_get(cx.local(d));
+                    ins.local_set(tmp);
+                    for e in rest.iter().rev() {
+                        let head_ref = Self::operand_repr(cx.f, e) == Repr::Ref;
+                        let desc = self.list_desc(head_ref);
+                        self.alloc(cx, ins, d, desc, 2);
+                        self.store_slot(cx, ins, d, 0, e);
+                        ins.local_get(cx.local(d));
+                        ins.local_get(tmp);
+                        ins.i32_store(mem(HDR + 8, 4));
+                        ins.local_get(cx.local(d));
+                        ins.local_set(tmp);
+                    }
+                    return;
+                }
                 match tail {
                     Some(t) => self.operand(cx, ins, t),
                     None => {
@@ -1430,7 +1576,6 @@ impl<'m> Builder<'m> {
                     }
                 }
                 ins.local_set(tmp);
-                let elems = elems.clone();
                 for e in elems.iter().rev() {
                     let head_ref = Self::operand_repr(cx.f, e) == Repr::Ref;
                     let desc = self.list_desc(head_ref);
@@ -1836,6 +1981,12 @@ struct FnCtx<'a> {
     /// The cell that the next allocation of the statement being emitted writes into
     /// ([`Function::reuse`]).
     cell: Option<VarId>,
+    /// Origin of each reuse cell variable (`unpack.cell -> source, desc`) for reuse
+    /// specialization (PLDI 2021 §3.3).
+    cell_origins: FxHashMap<VarId, lower::CellOrigin>,
+    /// Single-slot views (`Field`/`TupleGet`/`ListHead`/`ListTail`) that stay unboxed, mapping
+    /// `view_var -> (source_var, slot_index)`.
+    slot_views: FxHashMap<VarId, (VarId, usize)>,
     /// SSA variables in the current dominating scope whose values are compile-time constants or
     /// static heap objects (`rc == 0`).
     static_vars: FxHashMap<VarId, StaticSlot>,
@@ -1928,6 +2079,8 @@ impl<'a> FnCtx<'a> {
             None if ret == Repr::Void => Vec::new(),
             None => vec![ret],
         };
+        let (cell_origins, slot_views) =
+            lower::analyze_reuse(f, b.core(), |v| spans[ix(v)].is_some());
         FnCtx {
             f,
             ret_leaves,
@@ -1938,6 +2091,8 @@ impl<'a> FnCtx<'a> {
             decls,
             labels: Vec::new(),
             cell: None,
+            cell_origins,
+            slot_views,
             static_vars: FxHashMap::default(),
             static_trail: Vec::new(),
         }

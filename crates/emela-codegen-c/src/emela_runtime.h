@@ -176,6 +176,10 @@ void em_free_block(em_ref o);
 #define EM_BIN_MAX 30
 
 extern em_ref em_bins[EM_BIN_MAX + 1];
+#if !defined(EM_ASAN)
+extern char *em_slab_cur[EM_BIN_MAX + 1];
+extern char *em_slab_end[EM_BIN_MAX + 1];
+#endif
 extern int64_t em_live;
 
 /* Number of 8-byte slots a string/bytes of byte length `len` takes (1 length word + rounded bytes
@@ -230,6 +234,16 @@ static inline em_ref em_alloc(const em_desc *desc, size_t nslots) {
     em_ref o = em_bins[nslots];
     if (EM_LIKELY(o != NULL)) {
       em_bins[nslots] = o->hdr.u.next;
+      o->hdr.u.h.rc = 1;
+      o->hdr.u.h.aux = 0;
+      o->hdr.desc = desc;
+      em_live++;
+      return o;
+    }
+    char *cur = em_slab_cur[nslots];
+    if (EM_LIKELY(cur != em_slab_end[nslots])) {
+      em_slab_cur[nslots] = cur + sizeof(em_hdr) + nslots * sizeof(em_word);
+      o = (em_ref)cur;
       o->hdr.u.h.rc = 1;
       o->hdr.u.h.aux = 0;
       o->hdr.desc = desc;
@@ -590,6 +604,24 @@ EM_COLD em_ref em_array_set_agg(em_ref a, int32_t index, const void *value);
 em_ref em_box_value(const void *value, const em_desc *desc);
 em_ref em_int_to_string(int32_t n);
 em_ref em_int_parse(em_ref s);
+EM_COLD int64_t em_int_parse_i64_slow(em_ref s);
+static inline int64_t em_int_parse_i64(em_ref s) {
+  const char *p = EM_STR_BYTES(s);
+  size_t n = EM_STR_LEN(s);
+  if (EM_LIKELY(n >= 1 && n <= 9)) {
+    unsigned char d0 = (unsigned char)(p[0] - '0');
+    if (EM_LIKELY(d0 <= 9)) {
+      uint32_t v = d0;
+      for (size_t i = 1; i < n; i++) {
+        unsigned char d = (unsigned char)(p[i] - '0');
+        if (EM_UNLIKELY(d > 9)) return INT64_MIN;
+        v = v * 10u + d;
+      }
+      return (int64_t)v;
+    }
+  }
+  return em_int_parse_i64_slow(s);
+}
 em_ref em_int_checked_add(int32_t a, int32_t b);
 em_ref em_int_checked_sub(int32_t a, int32_t b);
 em_ref em_int64_to_string(int64_t n);

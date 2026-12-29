@@ -7,6 +7,7 @@ import { … } from "./emela_runtime.mjs";
 
 const $c0 = Object.freeze({ $tag: 0, name: "Tasks" });
 const $c1 = Object.freeze([Option$None, 0]);
+const $c2 = Object.freeze([null, null]);
 
 function main() {
   const h$0 = InstantClock();
