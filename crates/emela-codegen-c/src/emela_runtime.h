@@ -231,6 +231,18 @@ static inline void em_cell_free(em_ref o, size_t nslots) {
   em_free_block(o);
 }
 
+/* All of it for a cell with many references of which one is moved: the reference to `o` becomes a
+ * reference to what `slot` holds. `em_free` finds the slot empty and releases the others. */
+static inline void em_unpack(em_ref o, uint32_t slot) {
+  if (em_unique(o)) {
+    o->slots[slot].p = NULL;
+    em_free(o);
+  } else {
+    em_dup(o->slots[slot].p);
+    em_drop_shared(o);
+  }
+}
+
 /* Gives back a cell that nothing was written into, if there is one (NULL otherwise). */
 static inline void em_cell_drop(em_ref cell, size_t nslots) {
   if (cell != NULL) em_cell_free(cell, nslots);

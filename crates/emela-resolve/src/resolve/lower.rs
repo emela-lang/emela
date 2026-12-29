@@ -6,6 +6,7 @@
 mod exprs;
 mod generators;
 mod loops;
+mod markup;
 mod strings;
 mod types;
 

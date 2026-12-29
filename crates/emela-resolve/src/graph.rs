@@ -70,6 +70,7 @@ pub fn build_import_graph(
                     } else {
                         DiagnosticKind::UndefinedModule {
                             name: import.path.clone(),
+                            needs_markup: modules.needs_markup(id, &import.path),
                         }
                     },
                 }),
@@ -245,7 +246,7 @@ mod tests {
     /// index in the file, in steps of 10.
     fn fixture(files: &[(&str, &[&str])]) -> Fixture {
         let fs = MemoryFs::new(files.iter().map(|(file, _)| format!("src/{file}")));
-        let (modules, diagnostics) = collect_modules(&fs, Path::new("src"));
+        let (modules, diagnostics) = collect_modules(&fs, Path::new("src"), false);
         assert_eq!(diagnostics, []);
         let by_file: rustc_hash::FxHashMap<_, _> =
             modules.iter().map(|(id, m)| (m.file.clone(), id)).collect();
