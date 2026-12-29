@@ -378,8 +378,64 @@ fn open_stdin_does_not_keep_the_program_running(target: &str) {
     );
 }
 
+on_targets!(lines_longer_than_a_read_are_whole, js, native);
+
+/// Lines of different lengths and contents, some longer than what one read gives (64 KiB). What is
+/// left of a read moves to the front of the buffer, and the search for the end of a line goes on
+/// from where it was.
+fn lines_longer_than_a_read_are_whole(target: &str) {
+    let project = Project::new("long-lines", include_str!("process/quote.emel"));
+    let built = project.run(&["build", "--target", target], b"");
+    assert!(built.status.success(), "{target}: {}", text(&built.stderr));
+
+    let lengths = [
+        3, 70_000, 0, 65_535, 1, 65_536, 200_000, 5, 131_071, 40, 300_000, 7,
+    ];
+    let lines: Vec<String> = lengths
+        .iter()
+        .enumerate()
+        .map(|(i, length)| {
+            let mut line = String::new();
+            while line.len() < *length {
+                line += &format!("{i}・{}", line.len());
+            }
+            line
+        })
+        .collect();
+    let input = lines.join("\n");
+    let mut child = project
+        .built_command(target, &["# "])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    // The program writes while it reads, so the input is written beside the reading of the output.
+    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
+    let out = child.wait_with_output().unwrap();
+    writer.join().unwrap().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{target}: {}",
+        text(&out.stderr)
+    );
+    let stdout = text(&out.stdout);
+    let read: Vec<&str> = stdout.lines().collect();
+    assert_eq!(read.len(), lines.len(), "{target}");
+    for (i, (read, line)) in read.iter().zip(&lines).enumerate() {
+        assert!(
+            read.strip_prefix("# ") == Some(line),
+            "{target}: line {i} of {} bytes was read as {} bytes",
+            line.len(),
+            read.len() - 2
+        );
+    }
+}
+
 /// The buffer of SystemStdin on JS is as long as the longest line needs, not as long as the input:
-/// what has been read is not kept.
+/// what has been read is not kept. The end of a long line is looked for once in each byte.
 #[test]
 fn the_stdin_buffer_on_js_does_not_grow_with_the_input() {
     let project = Project::new("stdin-buffer", include_str!("process/quote.emel"));
@@ -393,7 +449,10 @@ fn the_stdin_buffer_on_js_does_not_grow_with_the_input() {
         .unwrap();
     assert_eq!(
         (text(&out.stdout), text(&out.stderr)),
-        ("100000 lines, short arrays\n".into(), "".into())
+        (
+            "100000 lines, short arrays\na line of 1048576 bytes, searched once\n".into(),
+            "".into()
+        )
     );
 }
 
