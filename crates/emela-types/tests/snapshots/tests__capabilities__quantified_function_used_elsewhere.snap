@@ -1,6 +1,6 @@
 ---
 source: crates/emela-types/tests/capabilities.rs
-expression: "run(r#\"\nfn fresh[T](g: fn(use Counter) -> T) -> T uses { Counters } {\n  with c2 = Counters.Open(2) {\n    g(c2)\n  }\n}\n\nfn top(c: use Counter) -> Int { c.next() }\n\nfn then_called() -> Int {\n  with Plain, c1 = Counters.Open(1) {\n    h = |c: use Counter| c.next()\n    fresh(h) + h(c1)\n  }\n}\n\nfn placed_twice() -> Int {\n  with Plain {\n    h = |c: use Counter| c.next()\n    fresh(h) + fresh(h)\n  }\n}\n\nfn local_fn() -> Int {\n  with Plain, c1 = Counters.Open(1) {\n    fn h(c: use Counter) -> Int { c.next() }\n    h(c1) + fresh(h)\n  }\n}\n\nfn uses_written() -> Int uses { Counters } {\n  h = |c: use Counter| c.next()\n  fresh(h) + fresh(h)\n}\n\nfn inside_a_lambda() -> Int {\n  with Plain {\n    h = |c: use Counter| c.next()\n    k = || fresh(h) + fresh(h)\n    k()\n  }\n}\n\nfn bound_outside_the_with() -> Int {\n  h = |c: use Counter| c.next()\n  with Plain {\n    fresh(h)\n  }\n}\n\nfn through_a_type_argument() -> Int {\n  with Plain {\n    h = |c: use Counter| c.next()\n    (n, _) = State.run(h, || {\n      s <- State[fn(use Counter) -> Int]\n      fresh(s.get())\n    })\n    n + fresh(h)\n  }\n}\n\nfn left_in_r() -> Int {\n  h = |c: use Counter| c.next()\n  fresh(h) + fresh(h)\n}\n\nfn calls_it() -> Int uses { Counters } {\n  fresh(top) + left_in_r()\n}\n\nfn returned_too() {\n  with Plain {\n    h = |c| c\n    _ = fresh(h)\n    _ = fresh(h).next()\n    ()\n  }\n}\n\nfn once() -> Int {\n  with Plain {\n    h = |c: use Counter| c.next()\n    fresh(h)\n  }\n}\n\nfn type_written() -> Int {\n  with Plain, c1 = Counters.Open(1) {\n    h: fn(use Counter) -> Int = |c| c.next()\n    fresh(h) + fresh(h) + h(c1)\n  }\n}\n\nfn top_level() -> Int {\n  with Plain, c1 = Counters.Open(1) {\n    fresh(top) + fresh(top) + top(c1)\n  }\n}\n\"#)"
+expression: "run(r#\"\nfn fresh[T](g: fn(use Counter) -> T) -> T uses { Counters } {\n  with c2 = Counters.Open(2) {\n    g(c2)\n  }\n}\n\nfn top(c: use Counter) -> Int { c.next() }\n\nfn then_called() -> Int {\n  with Plain, c1 = Counters.Open(1) {\n    h = |c: use Counter| c.next()\n    fresh(h) + h(c1)\n  }\n}\n\nfn placed_twice() -> Int {\n  with Plain {\n    h = |c: use Counter| c.next()\n    fresh(h) + fresh(h)\n  }\n}\n\nfn local_fn() -> Int {\n  with Plain, c1 = Counters.Open(1) {\n    fn h(c: use Counter) -> Int { c.next() }\n    h(c1) + fresh(h)\n  }\n}\n\nfn uses_written() -> Int uses { Counters } {\n  h = |c: use Counter| c.next()\n  fresh(h) + fresh(h)\n}\n\nfn inside_a_lambda() -> Int {\n  with Plain {\n    h = |c: use Counter| c.next()\n    k = || fresh(h) + fresh(h)\n    k()\n  }\n}\n\nfn bound_outside_the_with() -> Int {\n  h = |c: use Counter| c.next()\n  with Plain {\n    fresh(h)\n  }\n}\n\nfn through_a_type_argument() -> Int {\n  with Plain {\n    h = |c: use Counter| c.next()\n    (n, _) = State.run(h, || {\n      s <- State[fn(use Counter) -> Int]\n      fresh(s.get())\n    })\n    n + fresh(h)\n  }\n}\n\nfn left_in_r() -> Int {\n  h = |c: use Counter| c.next()\n  fresh(h) + fresh(h)\n}\n\nfn calls_it() -> Int uses { Counters } {\n  fresh(top) + left_in_r()\n}\n\neffect Run {\n  fn go() -> Int\n}\n\nhandler Runner: Run {\n  fn go() { left_in_r() }\n}\n\nfn opens_its_handler() -> Int uses { Counters } {\n  n = fresh(top)\n  with r = Runner {\n    n + r.go()\n  }\n}\n\nfn returned_too() {\n  with Plain {\n    h = |c| c\n    _ = fresh(h)\n    _ = fresh(h).next()\n    ()\n  }\n}\n\nfn once() -> Int {\n  with Plain {\n    h = |c: use Counter| c.next()\n    fresh(h)\n  }\n}\n\nfn type_written() -> Int {\n  with Plain, c1 = Counters.Open(1) {\n    h: fn(use Counter) -> Int = |c| c.next()\n    fresh(h) + fresh(h) + h(c1)\n  }\n}\n\nfn top_level() -> Int {\n  with Plain, c1 = Counters.Open(1) {\n    fresh(top) + fresh(top) + top(c1)\n  }\n}\n\"#)"
 ---
 fresh: ∀ T, E(g), R(g). fn(fn(use Counter) -> T fails E(g) uses { R(g) }) -> T fails E(g) uses { Counters, R(g) }
   g: fn(use Counter) -> '0 fails '1 uses { '2 }
@@ -36,6 +36,9 @@ left_in_r: fn() -> Int uses { Counters, any, any }
   c: use Counter
   h: fn(use Counter) -> Int uses { any, any }
 calls_it: fn() -> Int uses { Counters }
+opens_its_handler: fn() -> Int uses { Counters }
+  n: Int
+  r: use Run
 returned_too: fn() -> () uses { any }
   c: use Counter
   h: fn(use Counter) -> use Counter
@@ -59,5 +62,6 @@ top_level: fn() -> Int
 `h` CapabilityLeak { cap: "Counter", from: QuantifiedKept, made_at: None }
 `h` CapabilityLeak { cap: "Counter", from: QuantifiedKept, made_at: None }
 `left_in_r` CapabilityLeak { cap: "Counter", from: QuantifiedKept, made_at: None }
+`Runner` CapabilityLeak { cap: "Counter", from: QuantifiedKept, made_at: None }
 `h` CapabilityLeak { cap: "Counter", from: Quantified, made_at: None }
 `h` CapabilityLeak { cap: "Counter", from: QuantifiedKept, made_at: None }

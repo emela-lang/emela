@@ -300,8 +300,9 @@ pub(crate) struct BodyInfer<'a> {
     /// those reported as leaving through a value ([`Self::report_reused`]).
     reused_skolems: Vec<(u32, crate::ty::CapElem, Option<Span>)>,
     leaked_skolems: Vec<u32>,
-    /// The skolems in the types of the definitions referred to, with the first reference. They were
-    /// made when those definitions were inferred, so their numbers mean nothing here.
+    /// The skolems in the types of the definitions referred to, and in the R of the handlers that
+    /// a `with` opens, with the first reference or item. They were made when those definitions were
+    /// inferred, so their numbers mean nothing here.
     foreign_skolems: FxHashMap<u32, Span>,
     /// `escape` inner expressions, the errors their arms catch and their arm `_`, for the W3201
     /// check.

@@ -1776,9 +1776,9 @@ fn allowed() -> Int {
 }
 
 /// A function bound inside a function is not generalized over the capability that it takes
-/// (`[fn.block]`): one placed at a quantified function type and used elsewhere too is E4405 where it
-/// each place where it was placed. One whose type is written, or a top-level fn, can be used any number of times
-/// (#1179).
+/// (`[fn.block]`): one placed at a quantified function type and used elsewhere too is E4405 at
+/// each place where it was placed. One whose type is written, or a top-level fn, can be used any
+/// number of times (#1179).
 #[test]
 fn quantified_function_used_elsewhere() {
     insta::assert_snapshot!(run(r#"
@@ -1849,6 +1849,21 @@ fn left_in_r() -> Int {
 
 fn calls_it() -> Int uses { Counters } {
   fresh(top) + left_in_r()
+}
+
+effect Run {
+  fn go() -> Int
+}
+
+handler Runner: Run {
+  fn go() { left_in_r() }
+}
+
+fn opens_its_handler() -> Int uses { Counters } {
+  n = fresh(top)
+  with r = Runner {
+    n + r.go()
+  }
 }
 
 fn returned_too() {

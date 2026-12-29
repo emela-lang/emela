@@ -2210,6 +2210,19 @@ impl BodyInfer<'_> {
     pub(super) fn report_reused(&mut self) {
         let leaked = std::mem::take(&mut self.leaked_skolems);
         let mut reused = std::mem::take(&mut self.reused_skolems);
+        if reused.is_empty() {
+            return;
+        }
+        for entry in self.withs.iter().flat_map(|w| &w.entries) {
+            let crate::decl::layer::Supplier::Handler(h) = entry.supplier else {
+                continue;
+            };
+            for c in (self.handler_facts.uses.get(h).into_iter()).flat_map(|row| row.caps()) {
+                if let CapId::Skolem(i) = c.id {
+                    self.foreign_skolems.entry(i).or_insert(entry.span);
+                }
+            }
+        }
         // Of one skolem, the entry that has a place comes first.
         reused.sort_by_key(|&(i, _, span)| (i, span.is_none()));
         reused.dedup_by_key(|&mut (i, ..)| i);
