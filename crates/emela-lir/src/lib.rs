@@ -22,6 +22,7 @@ mod heap;
 mod ir;
 pub mod opt;
 mod pipeline;
+pub mod prepare;
 mod repr;
 mod verify;
 
