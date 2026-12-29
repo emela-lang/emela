@@ -43,6 +43,7 @@ mod in_range;
 mod iota;
 mod project;
 mod rebuild;
+mod strength;
 mod zeta;
 
 // The rules are visible to the pipeline in [`crate::opt`], which owns the order. They are not part
@@ -61,6 +62,7 @@ pub(super) use in_range::in_range;
 pub(super) use iota::iota;
 pub(super) use project::project;
 pub(super) use rebuild::rebuild;
+pub(super) use strength::strength;
 pub(super) use zeta::zeta;
 // The guards of ζ's copy, which the loop-invariant variable rewrite of [`crate::opt::r#loop`] applies
 // to the same kind of copy.

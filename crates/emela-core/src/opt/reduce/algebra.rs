@@ -116,10 +116,114 @@ fn law(e: &Expr) -> Outcome {
             (_, Some(true)) => Outcome::Deopt,
             _ => Outcome::Keep,
         },
-        Expr::If { cond, then, else_ } => match bool_lit(cond) {
-            Some(true) => Outcome::Rewritten((**then).clone()),
-            Some(false) => Outcome::Rewritten((**else_).clone()),
-            None => Outcome::Keep,
+        Expr::If { cond, then, else_ } => match (bool_lit(cond), bool_lit(then), bool_lit(else_)) {
+            (Some(true), _, _) => Outcome::Rewritten((**then).clone()),
+            (Some(false), _, _) => Outcome::Rewritten((**else_).clone()),
+            (None, Some(true), Some(false)) => Outcome::Rewritten((**cond).clone()),
+            (None, Some(false), Some(true)) => Outcome::Rewritten(Expr::Unary {
+                op: UnOp::Not,
+                ty: OpTy::Bool,
+                operand: cond.clone(),
+            }),
+            _ if subst::is_trivial(cond) && then == else_ => Outcome::Rewritten((**then).clone()),
+            _ => Outcome::Keep,
+        },
+        Expr::Binary {
+            op: BinOp::Eq,
+            ty: OpTy::Bool,
+            lhs,
+            rhs,
+        } => match (bool_lit(lhs), bool_lit(rhs)) {
+            (Some(true), _) => Outcome::Rewritten((**rhs).clone()),
+            (_, Some(true)) => Outcome::Rewritten((**lhs).clone()),
+            (Some(false), _) => Outcome::Rewritten(Expr::Unary {
+                op: UnOp::Not,
+                ty: OpTy::Bool,
+                operand: rhs.clone(),
+            }),
+            (_, Some(false)) => Outcome::Rewritten(Expr::Unary {
+                op: UnOp::Not,
+                ty: OpTy::Bool,
+                operand: lhs.clone(),
+            }),
+            _ if same_var(lhs, rhs) => Outcome::Rewritten(bool_expr(true)),
+            _ => Outcome::Keep,
+        },
+        Expr::Binary {
+            op: BinOp::Ne,
+            ty: OpTy::Bool,
+            lhs,
+            rhs,
+        } => match (bool_lit(lhs), bool_lit(rhs)) {
+            (Some(false), _) => Outcome::Rewritten((**rhs).clone()),
+            (_, Some(false)) => Outcome::Rewritten((**lhs).clone()),
+            (Some(true), _) => Outcome::Rewritten(Expr::Unary {
+                op: UnOp::Not,
+                ty: OpTy::Bool,
+                operand: rhs.clone(),
+            }),
+            (_, Some(true)) => Outcome::Rewritten(Expr::Unary {
+                op: UnOp::Not,
+                ty: OpTy::Bool,
+                operand: lhs.clone(),
+            }),
+            _ if same_var(lhs, rhs) => Outcome::Rewritten(bool_expr(false)),
+            _ => Outcome::Keep,
+        },
+        // Integer algebraic identities (never Float, because of -0.0 and NaN).
+        Expr::Binary { op, ty, lhs, rhs } if is_int_ty(*ty) => match op {
+            BinOp::Add => {
+                if is_zero_lit(lhs, *ty) {
+                    Outcome::Rewritten((**rhs).clone())
+                } else if is_zero_lit(rhs, *ty) {
+                    Outcome::Rewritten((**lhs).clone())
+                } else {
+                    Outcome::Keep
+                }
+            }
+            BinOp::Sub => {
+                if is_zero_lit(rhs, *ty) {
+                    Outcome::Rewritten((**lhs).clone())
+                } else if same_var(lhs, rhs) {
+                    Outcome::Rewritten(zero_lit(*ty))
+                } else {
+                    Outcome::Keep
+                }
+            }
+            BinOp::Mul => {
+                if is_one_lit(lhs, *ty) {
+                    Outcome::Rewritten((**rhs).clone())
+                } else if is_one_lit(rhs, *ty) {
+                    Outcome::Rewritten((**lhs).clone())
+                } else if (is_zero_lit(lhs, *ty) && subst::is_trivial(rhs))
+                    || (is_zero_lit(rhs, *ty) && subst::is_trivial(lhs))
+                {
+                    Outcome::Rewritten(zero_lit(*ty))
+                } else {
+                    Outcome::Keep
+                }
+            }
+            BinOp::Div => {
+                if is_one_lit(rhs, *ty) {
+                    Outcome::Rewritten((**lhs).clone())
+                } else {
+                    Outcome::Keep
+                }
+            }
+            BinOp::Rem => {
+                if is_one_lit(rhs, *ty) && subst::is_trivial(lhs) {
+                    Outcome::Rewritten(zero_lit(*ty))
+                } else {
+                    Outcome::Keep
+                }
+            }
+            BinOp::Eq | BinOp::Le | BinOp::Ge if same_var(lhs, rhs) => {
+                Outcome::Rewritten(bool_expr(true))
+            }
+            BinOp::Ne | BinOp::Lt | BinOp::Gt if same_var(lhs, rhs) => {
+                Outcome::Rewritten(bool_expr(false))
+            }
+            _ => Outcome::Keep,
         },
         // `!!e` is `e`: both are Bool, and nothing is evaluated between the two `!`s.
         Expr::Unary {
@@ -136,6 +240,50 @@ fn law(e: &Expr) -> Outcome {
         },
         _ => Outcome::Keep,
     }
+}
+
+fn is_int_ty(ty: OpTy) -> bool {
+    matches!(
+        ty,
+        OpTy::Int | OpTy::Int64 | OpTy::UInt8 | OpTy::UInt | OpTy::UInt64
+    )
+}
+
+fn is_zero_lit(e: &Expr, ty: OpTy) -> bool {
+    matches!(
+        (ty, e),
+        (OpTy::Int, Expr::Lit(Lit::Int(0)))
+            | (OpTy::Int64, Expr::Lit(Lit::Int64(0)))
+            | (OpTy::UInt8, Expr::Lit(Lit::UInt8(0)))
+            | (OpTy::UInt, Expr::Lit(Lit::UInt(0)))
+            | (OpTy::UInt64, Expr::Lit(Lit::UInt64(0)))
+    )
+}
+
+fn is_one_lit(e: &Expr, ty: OpTy) -> bool {
+    matches!(
+        (ty, e),
+        (OpTy::Int, Expr::Lit(Lit::Int(1)))
+            | (OpTy::Int64, Expr::Lit(Lit::Int64(1)))
+            | (OpTy::UInt8, Expr::Lit(Lit::UInt8(1)))
+            | (OpTy::UInt, Expr::Lit(Lit::UInt(1)))
+            | (OpTy::UInt64, Expr::Lit(Lit::UInt64(1)))
+    )
+}
+
+fn zero_lit(ty: OpTy) -> Expr {
+    Expr::Lit(match ty {
+        OpTy::Int => Lit::Int(0),
+        OpTy::Int64 => Lit::Int64(0),
+        OpTy::UInt8 => Lit::UInt8(0),
+        OpTy::UInt => Lit::UInt(0),
+        OpTy::UInt64 => Lit::UInt64(0),
+        _ => unreachable!(),
+    })
+}
+
+fn same_var(lhs: &Expr, rhs: &Expr) -> bool {
+    matches!((lhs, rhs), (Expr::Var(a), Expr::Var(b)) if a == b)
 }
 
 /// A Bool literal expression.

@@ -78,9 +78,11 @@ use crate::ir::{BinOp, Expr, Lit, Local, Module, OpTy};
 use crate::opt::{PassStats, each_body};
 
 mod invariant;
+mod licm;
 mod split;
 
 pub(in crate::opt) use invariant::invariant_vars;
+pub(in crate::opt) use licm::licm;
 pub(in crate::opt) use split::split_vars;
 
 /// The largest loop body the pass unswitches, in expressions. The body is copied once, so the
