@@ -1,0 +1,14 @@
+---
+source: crates/emela-types/tests/effects/declaration_sets.rs
+expression: "render_bodies(r#\"\neffect Clock {\n  suspend fn wait() -> ()\n}\n\neffect Log {\n  fn info(text: String) -> ()\n}\n\ntype Node[M](mount: fn() -> () fails {} uses { M })\n\nfn quiet[Q: Immediate, R: Immediate](\n  f: fn() -> () fails {} uses { Q },\n  g: fn() -> () fails {} uses { R },\n) -> Node[{ Q, R }] {\n  Node(mount: || {\n    f()\n    g()\n  })\n}\n\nfn waits() -> Node[Clock] {\n  quiet(|| (), || {\n    clock <- Clock\n    clock.wait()\n  })\n}\n\nfn widen[M, R](node: Node[M]) -> Node[{ M, R }] {\n  Node(mount: || (node.mount)())\n}\n\nfn narrowed(node: Node[{ Clock, Log }]) -> Node[Clock] {\n  widen(node)\n}\n\"#)"
+---
+quiet: ∀ Q: Immediate, R: Immediate. fn(fn() -> () fails {} uses { Q }, fn() -> () fails {} uses { R }) -> Node[{ Q, R }]
+  f: fn() -> () uses { '0 }
+  g: fn() -> () uses { '1 }
+waits: fn() -> Node[Clock]
+widen: ∀ M, R. fn(Node[M]) -> Node[{ M, R }]
+  node: Node['0]
+narrowed: fn(Node[{ Clock, Log }]) -> Node[Clock]
+  node: Node[{ Clock, Log }]
+`quiet` NotImmediate { effects: ["Clock"], sets: [], required: Bound { param: "R", callee: "quiet" } }
+`widen(node)` effect set mismatch: expected `uses { Clock }`, found `uses { Clock, Log }`

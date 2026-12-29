@@ -11,10 +11,234 @@ mod common;
 #[path = "../../emela-core/tests/support/mod.rs"]
 mod support;
 
-use common::{PRELUDE, Run, build_and_run, cc, out_dir};
+use common::{PRELUDE, Run, build_and_run, cc, out_dir, run_c};
 use emela_codegen_c::{COutput, Entry, compile_with_values};
 use emela_core::Roots;
-use support::try_lower;
+use support::{try_lower, try_lower_with};
+
+/// A bundled core module that exposes `Rootstock.Kernel`'s `recast` with `Value` to test
+/// programs: `Rootstock.Kernel` itself is visible only to bundled core sources.
+const TEST_BOX: &str = r#"
+import Rootstock.Kernel.{Value, cell, read, recast}
+
+@external(c, "emela_test_live")
+pure fn live() -> Int64
+
+@external(c, "emela_test_sleep")
+suspend fn sleep(ms: Int) -> Int
+
+effect TestPause {
+  suspend fn pause(ms: Int) -> Int
+}
+
+handler TestPauses: TestPause {
+  fn pause(ms) { sleep(ms) }
+}
+
+fn box_value[A](value: A) -> Value {
+  recast(value)
+}
+
+fn unbox_value[A](v: Value) -> A {
+  recast(v)
+}
+
+pub fn round_trip[A](value: A) -> A {
+  v: Value = recast(value)
+  c = cell(v)
+  r = read(c)
+  out: A = recast(r)
+  out
+}
+
+pub fn round_trip_list[A](value: A) -> A {
+  v: Value = recast(value)
+  xs = [v]
+  first = xs match {
+    [x, ..rest] -> x
+    [] -> panic("empty list")
+  }
+  out: A = recast(first)
+  out
+}
+
+pub fn box_in_list[A](value: A) -> List[Value] {
+  [recast(value)]
+}
+
+pub fn unbox_from_list[A](xs: List[Value]) -> A {
+  xs match {
+    [x, ..rest] -> unbox_value(x)
+    [] -> panic("empty list")
+  }
+}
+
+pub fn round_trip_list_return[A](value: A) -> A {
+  xs = box_in_list(value)
+  unbox_from_list(xs)
+}
+
+pub fn round_trip_return[A](value: A) -> A {
+  v: Value = box_value(value)
+  unbox_value(v)
+}
+
+pub fn round_trip_aliases[A](value: A) -> (A, A) {
+  v: Value = recast(value)
+  a: A = unbox_value(v)
+  b: A = unbox_value(v)
+  (a, b)
+}
+
+fn make_aliases[A](value: A) -> (Value, Value) {
+  v: Value = recast(value)
+  (v, v)
+}
+
+pub fn round_trip_returned_aliases[A](value: A) -> (A, A) {
+  (va, vb) = make_aliases(value)
+  a: A = unbox_value(va)
+  b: A = unbox_value(vb)
+  (a, b)
+}
+
+pub fn round_trip_list_two[A](value: A) -> (A, A) {
+  v: Value = recast(value)
+  xs = [v, v]
+  a: A = xs match {
+    [x, ..rest] -> unbox_value(x)
+    [] -> panic("empty list")
+  }
+  b: A = xs match {
+    [_, y, ..rest] -> unbox_value(y)
+    _ -> panic("short list")
+  }
+  (a, b)
+}
+
+pub fn round_trip_direct[A](value: A) -> A {
+  v: Value = recast(value)
+  out: A = unbox_value(v)
+  out
+}
+
+pub fn round_trip_nested[A](value: A) -> (A, A) {
+  v: Value = recast(value)
+  u = round_trip(value)
+  a: A = unbox_value(v)
+  (a, u)
+}
+
+pub fn round_trip_loop[A](value: A, n: Int) -> A {
+  base = live()
+  loop go(i: 0, acc: value) {
+    if live() != base {
+      panic("an Agg -> Any box outlived its source in a loop")
+    }
+    if i == n {
+      acc
+    } else {
+      v: Value = recast(acc)
+      next: A = unbox_value(v)
+      go(i + 1, acc: next)
+    }
+  }
+}
+
+pub fn round_trip_loop_outer[A](value: A, n: Int) -> A {
+  base = live()
+  loop go(i: 0, last: value) {
+    if live() > base + 2 {
+      panic("an Agg -> Any box of an outer variable accumulated in a loop")
+    }
+    if i == n {
+      last
+    } else {
+      v: Value = recast(value)
+      next: A = unbox_value(v)
+      go(i + 1, last: next)
+    }
+  }
+}
+
+pub fn round_trip_suspending_check[A](
+  value: A,
+  check: fn(A) -> Bool,
+) -> Bool uses { Async } {
+  with TestPauses {
+    v: Value = recast(value)
+    _ = (use TestPause).pause(1)
+    before = check(value)
+    out: A = unbox_value(v)
+    before && check(out)
+  }
+}
+
+error TestErr
+
+pub fn fail_after_box[A](value: A) -> Bool fails TestErr {
+  v: Value = recast(value)
+  _ = unbox_value(v)
+  fail TestErr
+}
+
+pub fn catch_fail_after_box[A](value: A) -> Bool {
+  fail_after_box(value) escape {
+    TestErr -> True
+  }
+}
+
+pub fn panic_after_box[A](value: A) -> () {
+  v: Value = recast(value)
+  _ = unbox_value(v)
+  panic("after box")
+}
+"#;
+
+/// Lowers and compiles `src` with [`TEST_BOX`] added to the bundled core.
+fn compile_test_box(name: &str, src: &str, optimize: bool, values: bool) -> COutput {
+    let mut core_sources = emela_core::core_sources().to_vec();
+    core_sources.push(("TestBox", TEST_BOX));
+    let core = try_lower_with(
+        &[("main.emel", src)],
+        Roots::Exported,
+        &core_sources,
+        emela_core::bundled_files(),
+    )
+    .unwrap_or_else(|e| panic!("{name}: lowering failed: {e:#?}"));
+    compile_with_values(&core, &Entry::Main, optimize, values)
+        .unwrap_or_else(|e| panic!("{name}: C compilation failed: {e:#?}"))
+}
+
+/// Runs `src` with [`TEST_BOX`], with the by-value layout and LIR passes on and off. All runs
+/// enable the leak check; the optimized run also checks sanitizer builds.
+fn check_test_box(name: &str, src: &str) {
+    let optimized = compile_test_box(name, src, true, true);
+    assert!(
+        optimized.main.contains("em_box_ref("),
+        "{name}: the program must exercise the owning `Any` box"
+    );
+    let on = run_c(name, &optimized);
+    assert_eq!(
+        (on.stdout.as_str(), on.stderr.as_str(), on.code),
+        ("ok\n", "", 0),
+        "{name}: the optimized by-value build"
+    );
+    let noopt = compile_test_box(&format!("{name}-noopt"), src, false, true);
+    let noopt = build_and_run(&out_dir(&format!("{name}-noopt")), &noopt, &["-O1"]);
+    assert_eq!(
+        (noopt.stdout.as_str(), noopt.stderr.as_str(), noopt.code),
+        (on.stdout.as_str(), on.stderr.as_str(), on.code),
+        "{name}: the unoptimized by-value build differs"
+    );
+    let boxed = compile_test_box(&format!("{name}-boxed"), src, true, false);
+    let boxed = build_and_run(&out_dir(&format!("{name}-boxed")), &boxed, &["-O1"]);
+    assert_eq!(
+        (boxed.stdout.as_str(), boxed.stderr.as_str(), boxed.code),
+        (on.stdout.as_str(), on.stderr.as_str(), on.code),
+        "{name}: the boxed build differs"
+    );
+}
 
 /// A program with a record or a tuple in every place the emitter converts: an array of records
 /// (read, written, sliced, concatenated, turned into a list), a list of records, a record in
@@ -143,6 +367,408 @@ fn values_change_nothing_observable() {
         "{}",
         values_on.stdout
     );
+}
+
+/// A value held by value round-trips through `Any` (`Kernel.recast` with `Value`), with one
+/// scalar leaf or several, fields of every scalar type, and nested records. The `Any` box owns
+/// the box of the value, so every run with the leak check on must release both.
+#[test]
+fn a_value_round_trips_through_any_without_leaking() {
+    if cc().is_none() {
+        return;
+    }
+    let src = format!(
+        "import TestBox.{{round_trip}}\n{PRELUDE}{}",
+        r##"
+type One(n: Int)
+type Point(x: Int, y: Int)
+type Mixed(n: Int, f: Float)
+type Wide(a: Int64, b: Float)
+type PointPair(left: Point, right: Point)
+type Nested(left: Mixed, right: Wide)
+
+fn main() {
+  one = One(n: 11)
+  one2 = round_trip(one)
+  assert one2.n == 11
+
+  p = Point(x: 3, y: 4)
+  p2 = round_trip(p)
+  assert p2.x == 3 && p2.y == 4
+
+  m = Mixed(n: -7, f: 1.5)
+  m2 = round_trip(m)
+  assert m2.n == -7 && m2.f == 1.5
+
+  w = Wide(a: Int64.from_int(1234567), b: -2.25)
+  w2 = round_trip(w)
+  assert w2.a == Int64.from_int(1234567) && w2.b == -2.25
+
+  pair = PointPair(left: Point(x: 1, y: 2), right: Point(x: 5, y: 6))
+  pair2 = round_trip(pair)
+  assert pair2.left.x == 1 && pair2.left.y == 2
+  assert pair2.right.x == 5 && pair2.right.y == 6
+
+  nested = Nested(
+    left: Mixed(n: 9, f: 0.25),
+    right: Wide(a: Int64.from_int(-42), b: 8.0),
+  )
+  nested2 = round_trip(nested)
+  assert nested2.left.n == 9 && nested2.left.f == 0.25
+  assert nested2.right.a == Int64.from_int(-42) && nested2.right.b == 8.0
+
+  print("ok")
+}
+"##
+    );
+    check_test_box("any-round-trip", &src);
+}
+
+/// An `Any` box that escapes into a list or is returned by a helper function stays alive until
+/// its last read, and its box of the value is released when the list or the reader is done with
+/// it.
+#[test]
+fn any_round_trip_escapes_through_a_list_and_a_helper() {
+    if cc().is_none() {
+        return;
+    }
+    let src = format!(
+        "import TestBox.{{round_trip_list, round_trip_list_return, round_trip_return}}\n{PRELUDE}{}",
+        r##"
+type Point(x: Int, y: Int)
+type Mixed(n: Int, f: Float)
+type Wide(a: Int64, b: Float)
+type Nested(left: Mixed, right: Wide)
+
+fn main() {
+  p = Point(x: 3, y: 4)
+  l = round_trip_list(p)
+  assert l.x == 3 && l.y == 4
+  l2 = round_trip_list_return(p)
+  assert l2.x == 3 && l2.y == 4
+  r = round_trip_return(p)
+  assert r.x == 3 && r.y == 4
+
+  m = Mixed(n: -7, f: 1.5)
+  ml = round_trip_list(m)
+  assert ml.n == -7 && ml.f == 1.5
+  ml2 = round_trip_list_return(m)
+  assert ml2.n == -7 && ml2.f == 1.5
+  mr = round_trip_return(m)
+  assert mr.n == -7 && mr.f == 1.5
+
+  w = Wide(a: Int64.from_int(1234567), b: -2.25)
+  wl = round_trip_list(w)
+  assert wl.a == Int64.from_int(1234567) && wl.b == -2.25
+  wl2 = round_trip_list_return(w)
+  assert wl2.a == Int64.from_int(1234567) && wl2.b == -2.25
+  wr = round_trip_return(w)
+  assert wr.a == Int64.from_int(1234567) && wr.b == -2.25
+
+  n = Nested(
+    left: Mixed(n: 9, f: 0.25),
+    right: Wide(a: Int64.from_int(-42), b: 8.0),
+  )
+  nl = round_trip_list(n)
+  assert nl.left.n == 9 && nl.left.f == 0.25
+  assert nl.right.a == Int64.from_int(-42) && nl.right.b == 8.0
+  nl2 = round_trip_list_return(n)
+  assert nl2.left.n == 9 && nl2.left.f == 0.25
+  assert nl2.right.a == Int64.from_int(-42) && nl2.right.b == 8.0
+  nr = round_trip_return(n)
+  assert nr.left.n == 9 && nr.left.f == 0.25
+  assert nr.right.a == Int64.from_int(-42) && nr.right.b == 8.0
+
+  print("ok")
+}
+"##
+    );
+    check_test_box("any-escapes", &src);
+}
+
+/// Two aliases of one `Any` box (passed to two readers, or stored twice in a list) are released
+/// independently: the box and the value inside it stay alive until the last alias is gone.
+#[test]
+fn any_aliases_are_dropped_independently() {
+    if cc().is_none() {
+        return;
+    }
+    let src = format!(
+        "import TestBox.{{round_trip_aliases, round_trip_returned_aliases, round_trip_list_two}}\n{PRELUDE}{}",
+        r##"
+type Point(x: Int, y: Int)
+type Mixed(n: Int, f: Float)
+type Wide(a: Int64, b: Float)
+type Nested(left: Mixed, right: Wide)
+
+fn main() {
+  p = Point(x: 3, y: 4)
+  (pa, pb) = round_trip_aliases(p)
+  assert pa.x == 3 && pa.y == 4
+  assert pb.x == 3 && pb.y == 4
+
+  m = Mixed(n: -7, f: 1.5)
+  (ma, mb) = round_trip_aliases(m)
+  assert ma.n == -7 && ma.f == 1.5
+  assert mb.n == -7 && mb.f == 1.5
+
+  w = Wide(a: Int64.from_int(1234567), b: -2.25)
+  (wa, wb) = round_trip_aliases(w)
+  assert wa.a == Int64.from_int(1234567) && wa.b == -2.25
+  assert wb.a == Int64.from_int(1234567) && wb.b == -2.25
+
+  n = Nested(
+    left: Mixed(n: 9, f: 0.25),
+    right: Wide(a: Int64.from_int(-42), b: 8.0),
+  )
+  (na, nb) = round_trip_list_two(n)
+  assert na.left.n == 9 && na.left.f == 0.25
+  assert na.right.a == Int64.from_int(-42) && na.right.b == 8.0
+  assert nb.left.n == 9 && nb.left.f == 0.25
+  assert nb.right.a == Int64.from_int(-42) && nb.right.b == 8.0
+
+  (ra, rb) = round_trip_returned_aliases(w)
+  assert ra.a == Int64.from_int(1234567) && ra.b == -2.25
+  assert rb.a == Int64.from_int(1234567) && rb.b == -2.25
+
+  (ma3, mb3) = round_trip_returned_aliases(m)
+  assert ma3.n == -7 && ma3.f == 1.5
+  assert mb3.n == -7 && mb3.f == 1.5
+
+  (ma2, mb2) = round_trip_list_two(m)
+  assert ma2.n == -7 && ma2.f == 1.5
+  assert mb2.n == -7 && mb2.f == 1.5
+
+  print("ok")
+}
+"##
+    );
+    check_test_box("any-aliases", &src);
+}
+
+/// An `Any` converted back to a by-value aggregate needs no owner once the bytes are copied:
+/// dropping the `Any` and its inner box must not double-free or outlive any use of the aggregate.
+#[test]
+fn any_converted_back_to_a_value_is_dropped_without_double_free() {
+    if cc().is_none() {
+        return;
+    }
+    let src = format!(
+        "import TestBox.{{round_trip_direct}}\n{PRELUDE}{}",
+        r##"
+type One(n: Int)
+type Point(x: Int, y: Int)
+type Mixed(n: Int, f: Float)
+type Wide(a: Int64, b: Float)
+type PointPair(left: Point, right: Point)
+type Nested(left: Mixed, right: Wide)
+
+fn main() {
+  one = round_trip_direct(One(n: 11))
+  assert one.n == 11
+
+  point = round_trip_direct(Point(x: 3, y: 4))
+  assert point.x == 3 && point.y == 4
+
+  mixed = round_trip_direct(Mixed(n: -7, f: 1.5))
+  assert mixed.n == -7 && mixed.f == 1.5
+
+  wide = round_trip_direct(Wide(a: Int64.from_int(1234567), b: -2.25))
+  assert wide.a == Int64.from_int(1234567) && wide.b == -2.25
+
+  pair = round_trip_direct(PointPair(left: Point(x: 1, y: 2), right: Point(x: 5, y: 6)))
+  assert pair.left.x == 1 && pair.left.y == 2
+  assert pair.right.x == 5 && pair.right.y == 6
+
+  nested = round_trip_direct(Nested(
+    left: Mixed(n: 9, f: 0.25),
+    right: Wide(a: Int64.from_int(-42), b: 8.0),
+  ))
+  assert nested.left.n == 9 && nested.left.f == 0.25
+  assert nested.right.a == Int64.from_int(-42) && nested.right.b == 8.0
+
+  print("ok")
+}
+"##
+    );
+    check_test_box("any-direct", &src);
+}
+
+/// Nested calls each keep their own view-box slots: a parent view box stays alive while the
+/// nested call creates and releases its own boxes.
+#[test]
+fn any_nested_calls_keep_their_view_boxes_separate() {
+    if cc().is_none() {
+        return;
+    }
+    let src = format!(
+        "import TestBox.{{round_trip_nested}}\n{PRELUDE}{}",
+        r##"
+type Point(x: Int, y: Int)
+type Mixed(n: Int, f: Float)
+type Nested(left: Mixed, right: Point)
+
+fn main() {
+  p = Point(x: 3, y: 4)
+  (pa, pb) = round_trip_nested(p)
+  assert pa.x == 3 && pa.y == 4
+  assert pb.x == 3 && pb.y == 4
+
+  n = Nested(left: Mixed(n: -7, f: 1.5), right: Point(x: 5, y: 6))
+  (na, nb) = round_trip_nested(n)
+  assert na.left.n == -7 && na.left.f == 1.5
+  assert na.right.x == 5 && na.right.y == 6
+  assert nb.left.n == -7 && nb.left.f == 1.5
+  assert nb.right.x == 5 && nb.right.y == 6
+
+  print("ok")
+}
+"##
+    );
+    check_test_box("any-nested", &src);
+}
+
+/// A loop that makes and reads an `Any` box from a by-value aggregate on every iteration must
+/// release each box when its source variable is reassigned: the live object count stays constant
+/// across 100,000 iterations, and the leak check finds nothing at exit.
+#[test]
+fn a_loop_does_not_retain_its_any_boxes() {
+    if cc().is_none() {
+        return;
+    }
+    let src = format!(
+        "import TestBox.{{round_trip_loop}}\n{PRELUDE}{}",
+        r##"
+type Point(x: Int, y: Int)
+type Mixed(n: Int, f: Float)
+type Nested(left: Mixed, right: Point)
+
+fn main() {
+  p = round_trip_loop(Point(x: 3, y: 4), 100000)
+  assert p.x == 3 && p.y == 4
+
+  n = round_trip_loop(Nested(left: Mixed(n: -7, f: 1.5), right: Point(x: 5, y: 6)), 10000)
+  assert n.left.n == -7 && n.left.f == 1.5
+  assert n.right.x == 5 && n.right.y == 6
+
+  print("ok")
+}
+"##
+    );
+    check_test_box("any-loop", &src);
+}
+
+/// A loop that converts an outer (loop-invariant) by-value aggregate into `Any` on every
+/// iteration releases the previous iteration's box before storing the next one: the live object
+/// count stays bounded in O(1) across 100,000 iterations, and the leak check finds nothing at
+/// exit.
+#[test]
+fn a_loop_over_an_outer_value_does_not_retain_any_boxes() {
+    if cc().is_none() {
+        return;
+    }
+    let src = format!(
+        "import TestBox.{{round_trip_loop_outer}}\n{PRELUDE}{}",
+        r##"
+type Point(x: Int, y: Int)
+type Mixed(n: Int, f: Float)
+type Nested(left: Mixed, right: Point)
+
+fn main() {
+  p = round_trip_loop_outer(Point(x: 3, y: 4), 100000)
+  assert p.x == 3 && p.y == 4
+
+  n = round_trip_loop_outer(Nested(left: Mixed(n: -7, f: 1.5), right: Point(x: 5, y: 6)), 10000)
+  assert n.left.n == -7 && n.left.f == 1.5
+  assert n.right.x == 5 && n.right.y == 6
+
+  print("ok")
+}
+"##
+    );
+    check_test_box("any-loop-outer", &src);
+}
+
+/// A suspending function keeps a view box across the suspension point, releases its creation
+/// reference at the suspended return, and unboxes the saved value correctly after resume.
+#[test]
+fn a_suspending_function_keeps_its_any_view_across_suspend() {
+    if cc().is_none() {
+        return;
+    }
+    let src = format!(
+        "import TestBox.{{round_trip_suspending_check}}\n{PRELUDE}{}",
+        r##"
+type Point(x: Int, y: Int)
+type Mixed(n: Int, f: Float)
+type Wide(a: Int64, b: Float)
+type Nested(left: Mixed, right: Wide)
+
+fn main() -> () uses { Async } {
+  assert round_trip_suspending_check(
+    Point(x: 3, y: 4),
+    |p| p.x == 3 && p.y == 4,
+  )
+
+  assert round_trip_suspending_check(
+    Mixed(n: -7, f: 1.5),
+    |m| m.n == -7 && m.f == 1.5,
+  )
+
+  assert round_trip_suspending_check(
+    Wide(a: Int64.from_int(42), b: -2.25),
+    |w| w.a == Int64.from_int(42) && w.b == -2.25,
+  )
+
+  assert round_trip_suspending_check(
+    Nested(
+      left: Mixed(n: 9, f: 0.25),
+      right: Wide(a: Int64.from_int(-42), b: 8.0),
+    ),
+    |n| {
+      n.left.n == 9 && n.left.f == 0.25
+        && n.right.a == Int64.from_int(-42) && n.right.b == 8.0
+    },
+  )
+
+  print("ok")
+}
+"##
+    );
+    check_test_box("any-suspend", &src);
+}
+
+/// A failure or defect after an `Agg -> Any` conversion releases its view boxes on the fail and
+/// unwind returns as well.
+#[test]
+fn any_views_are_released_on_fail_and_unwind() {
+    if cc().is_none() {
+        return;
+    }
+    let src = format!(
+        "import TestBox.{{catch_fail_after_box, panic_after_box}}\nimport Std.Exit.{{Exit, Success, Failure}}\n{PRELUDE}{}",
+        r##"
+type Point(x: Int, y: Int)
+type Mixed(n: Int, f: Float)
+
+fn main() {
+  assert catch_fail_after_box(Point(x: 3, y: 4))
+  assert catch_fail_after_box(Mixed(n: -7, f: 1.5))
+
+  Exit.attempt(|| panic_after_box(Point(x: 3, y: 4))) match {
+    Success(_) -> panic("the defect was caught as success")
+    Failure(_) -> ()
+  }
+  Exit.attempt(|| panic_after_box(Mixed(n: -7, f: 1.5))) match {
+    Success(_) -> panic("the defect was caught as success")
+    Failure(_) -> ()
+  }
+
+  print("ok")
+}
+"##
+    );
+    check_test_box("any-fail-unwind", &src);
 }
 
 /// An array of a record holds the records inline: one allocation for the array, none for its
