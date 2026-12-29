@@ -119,6 +119,15 @@ impl Diagnostic {
         self.with_note(format!("experimental feature `{name}`"))
     }
 
+    /// Marks a diagnostic about what the experimental feature `name` would allow, where it is not
+    /// enabled, with that note and the help that says how to enable it.
+    pub(crate) fn without_feature(self, name: &str) -> Self {
+        self.from_experimental_feature(name).with_help(format!(
+            "enable it with `{name} = true` in the `[experimental]` of `Pome.toml`, \
+             or with `--experimental-{name}`"
+        ))
+    }
+
     /// Printed as `= help: …`. Stored as a note rather than a new field, to keep the error side
     /// of `Result` small.
     pub fn with_help(self, help: impl AsRef<str>) -> Self {
@@ -146,6 +155,8 @@ impl Diagnostic {
         );
         let out = if feature {
             out.with_note(ENSURE_NOTE)
+        } else if matches!(diagnostic.code, MarkupText | MarkupUnclosed | MarkupName) {
+            out.from_experimental_feature(emela_syntax::MARKUP)
         } else {
             out
         };

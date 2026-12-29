@@ -188,6 +188,26 @@ pub enum SyntaxKind {
     /// `@`
     AT,
 
+    // Markup (experimental `markup`, `[grammar.markup]`). The lexer makes these only for `.emelx`
+    // files ([`crate::SyntaxFeatures::markup`]).
+    /// The `<` that opens a tag (`<button`, `<>`).
+    MARKUP_L_ANGLE,
+    /// The `</` that opens a closing tag.
+    MARKUP_L_ANGLE_SLASH,
+    /// The `>` that ends an opening or closing tag.
+    MARKUP_R_ANGLE,
+    /// The `/>` that ends a self-closing tag.
+    MARKUP_SLASH_R_ANGLE,
+    /// A tag or attribute name. It may contain `-` so that validation can report it with a
+    /// suggestion (`aria-pressed`).
+    MARKUP_NAME,
+    /// Text between tags, as written (whitespace and newlines included).
+    MARKUP_TEXT,
+    /// The `{` that opens a hole in markup.
+    MARKUP_HOLE_START,
+    /// The `}` that closes a hole in markup.
+    MARKUP_HOLE_END,
+
     /// A character the lexer did not recognize.
     ERROR_TOKEN,
     /// The end of the input. Used only for parser lookahead; never appears in the tree.
@@ -456,6 +476,24 @@ pub enum SyntaxKind {
     /// `x: Int` `self`
     PARAM,
 
+    // Markup (experimental `markup`, `[grammar.markup]`).
+    /// `<p class="a">hi</p>` `<input />`. Children: the opening tag's tokens, MARKUP_ATTRs,
+    /// then MARKUP_TEXT_RUN / MARKUP_HOLE / MARKUP_ELEMENT / MARKUP_FRAGMENT children, then
+    /// MARKUP_CLOSE.
+    MARKUP_ELEMENT,
+    /// `<>...</>`: several roots, desugared to a call of `fragment`.
+    MARKUP_FRAGMENT,
+    /// `class="a"` `on_click={f}` `disabled`
+    MARKUP_ATTR,
+    /// `{expr}`, as an attribute value or a child. Without an expression, it holds comments and is
+    /// in a MARKUP_TEXT_RUN.
+    MARKUP_HOLE,
+    /// Text, `#{}` interpolations and holes with only comments that are next to each other:
+    /// MARKUP_TEXT tokens, INTERP and MARKUP_HOLE nodes.
+    MARKUP_TEXT_RUN,
+    /// `</p>` `</>`
+    MARKUP_CLOSE,
+
     /// A range the parser skipped during error recovery.
     ERROR,
 
@@ -560,6 +598,14 @@ impl SyntaxKind {
             AMP2 => "`&&`",
             PIPE2 => "`||`",
             AT => "`@`",
+            MARKUP_L_ANGLE => "`<`",
+            MARKUP_L_ANGLE_SLASH => "`</`",
+            MARKUP_R_ANGLE => "`>`",
+            MARKUP_SLASH_R_ANGLE => "`/>`",
+            MARKUP_NAME => "name",
+            MARKUP_TEXT => "markup text",
+            MARKUP_HOLE_START => "`{`",
+            MARKUP_HOLE_END => "`}`",
             ERROR_TOKEN => "invalid token",
             EOF => "end of file",
             _ => "syntax node",
@@ -618,9 +664,13 @@ mod tests {
             "if else match where fail escape use with assert loop for break ensure instead self Self as _ ",
             "( ) [ ] { } , . .. : = -> | |> + - * / % ! ? == != < <= <- > >= && || @ ",
             "\"#{x}\"\n\"\"\"\nt\n\"\"\"\n",
+            "<a b={x}><c /></a>",
         );
         let mut seen = BTreeSet::new();
-        let features = crate::SyntaxFeatures { ensure: true };
+        let features = crate::SyntaxFeatures {
+            ensure: true,
+            markup: true,
+        };
         for token in crate::lexer::lex_with(src, features).tokens {
             let described = token.kind.describe();
             if !described.starts_with('`') {

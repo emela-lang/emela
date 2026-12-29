@@ -30,7 +30,7 @@ pub(super) fn quickfixes(
     range: Option<TextRange>,
 ) -> Vec<CodeAction> {
     let text = analysis.sources[file].text();
-    let tree = emela_syntax::parse(text).tree();
+    let tree = emela_syntax::parse_file(analysis.sources[file].path(), text).tree();
     let local_fns = OnceCell::new();
     let mut actions = Vec::new();
     for diagnostic in &analysis.diagnostics {

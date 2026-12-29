@@ -1,0 +1,137 @@
+---
+source: crates/emela-syntax/tests/markup.rs
+expression: parse.debug_dump()
+input_file: crates/emela-syntax/test_data/parser/markup/err_holes.emelx
+---
+ROOT@0..120
+  FN_DECL@0..119
+    FN_KW@0..2 "fn"
+    WHITESPACE@2..3 " "
+    LOWER_NAME@3..4 "f"
+    PARAM_LIST@4..6
+      L_PAREN@4..5 "("
+      R_PAREN@5..6 ")"
+    WHITESPACE@6..7 " "
+    BLOCK_EXPR@7..119
+      L_BRACE@7..8 "{"
+      NEWLINE@8..9 "\n"
+      WHITESPACE@9..11 "  "
+      BINDING@11..24
+        NAME_REF@11..12
+          LOWER_NAME@11..12 "a"
+        WHITESPACE@12..13 " "
+        EQ@13..14 "="
+        WHITESPACE@14..15 " "
+        MARKUP_ELEMENT@15..24
+          MARKUP_L_ANGLE@15..16 "<"
+          MARKUP_NAME@16..17 "p"
+          MARKUP_R_ANGLE@17..18 ">"
+          MARKUP_TEXT_RUN@18..20
+            MARKUP_HOLE@18..20
+              MARKUP_HOLE_START@18..19 "{"
+              MARKUP_HOLE_END@19..20 "}"
+          MARKUP_CLOSE@20..24
+            MARKUP_L_ANGLE_SLASH@20..22 "</"
+            MARKUP_NAME@22..23 "p"
+            MARKUP_R_ANGLE@23..24 ">"
+      NEWLINE@24..25 "\n"
+      WHITESPACE@25..27 "  "
+      BINDING@27..65
+        NAME_REF@27..28
+          LOWER_NAME@27..28 "b"
+        WHITESPACE@28..29 " "
+        EQ@29..30 "="
+        WHITESPACE@30..31 " "
+        MARKUP_ELEMENT@31..65
+          MARKUP_L_ANGLE@31..32 "<"
+          MARKUP_NAME@32..33 "p"
+          WHITESPACE@33..34 " "
+          MARKUP_ATTR@34..38
+            MARKUP_NAME@34..35 "x"
+            EQ@35..36 "="
+            MARKUP_HOLE@36..38
+              MARKUP_HOLE_START@36..37 "{"
+              MARKUP_HOLE_END@37..38 "}"
+          WHITESPACE@38..39 " "
+          MARKUP_ATTR@39..55
+            MARKUP_NAME@39..40 "y"
+            EQ@40..41 "="
+            MARKUP_HOLE@41..55
+              MARKUP_HOLE_START@41..42 "{"
+              COMMENT@42..51 "# nothing"
+              NEWLINE_CONT@51..52 "\n"
+              WHITESPACE@52..54 "  "
+              MARKUP_HOLE_END@54..55 "}"
+          MARKUP_R_ANGLE@55..56 ">"
+          MARKUP_HOLE@56..61
+            MARKUP_HOLE_START@56..57 "{"
+            NAME_REF@57..58
+              LOWER_NAME@57..58 "a"
+            WHITESPACE@58..59 " "
+            LOWER_NAME@59..60 "b"
+            MARKUP_HOLE_END@60..61 "}"
+          MARKUP_CLOSE@61..65
+            MARKUP_L_ANGLE_SLASH@61..63 "</"
+            MARKUP_NAME@63..64 "p"
+            MARKUP_R_ANGLE@64..65 ">"
+      NEWLINE@65..66 "\n"
+      WHITESPACE@66..68 "  "
+      BINDING@68..93
+        NAME_REF@68..69
+          LOWER_NAME@68..69 "c"
+        WHITESPACE@69..70 " "
+        EQ@70..71 "="
+        WHITESPACE@71..72 " "
+        MARKUP_ELEMENT@72..93
+          MARKUP_L_ANGLE@72..73 "<"
+          MARKUP_NAME@73..74 "p"
+          WHITESPACE@74..75 " "
+          MARKUP_ATTR@75..77
+            MARKUP_NAME@75..76 "x"
+            EQ@76..77 "="
+          WHITESPACE@77..78 " "
+          MARKUP_ATTR@78..83
+            MARKUP_NAME@78..79 "y"
+            EQ@79..80 "="
+            STRING@80..83
+              STRING_QUOTE@80..81 "\""
+              STRING_TEXT@81..82 "a"
+              STRING_QUOTE@82..83 "\""
+          MARKUP_R_ANGLE@83..84 ">"
+          MARKUP_TEXT_RUN@84..86
+            MARKUP_TEXT@84..86 "a "
+          ERROR_TOKEN@86..87 "}"
+          MARKUP_TEXT_RUN@87..89
+            MARKUP_TEXT@87..89 " b"
+          MARKUP_CLOSE@89..93
+            MARKUP_L_ANGLE_SLASH@89..91 "</"
+            MARKUP_NAME@91..92 "p"
+            MARKUP_R_ANGLE@92..93 ">"
+      NEWLINE@93..94 "\n"
+      WHITESPACE@94..96 "  "
+      BINDING@96..117
+        NAME_REF@96..97
+          LOWER_NAME@96..97 "d"
+        WHITESPACE@97..98 " "
+        EQ@98..99 "="
+        WHITESPACE@99..100 " "
+        MARKUP_ELEMENT@100..117
+          MARKUP_L_ANGLE@100..101 "<"
+          MARKUP_NAME@101..102 "p"
+          WHITESPACE@102..103 " "
+          ERROR_TOKEN@103..104 "#"
+          WHITESPACE@104..105 " "
+          MARKUP_NAME@105..112 "comment"
+          NEWLINE_CONT@112..113 "\n"
+          WHITESPACE@113..115 "  "
+          MARKUP_SLASH_R_ANGLE@115..117 "/>"
+      NEWLINE@117..118 "\n"
+      R_BRACE@118..119 "}"
+  NEWLINE@119..120 "\n"
+error[E1501]@86..87: `<`, `>` and `}` cannot be written in markup text; write them in a string hole such as `{text(">")}`
+error[E1501]@103..104: unexpected character in a markup tag
+error[E1102]@18..20: expected an expression in `{}`
+error[E1102]@36..38: expected an expression in `{}`
+error[E1102]@41..55: expected an expression in `{}`
+error[E1101]@59..60: expected `}`
+error[E1102]@78..79: expected a string literal or `{expression}` as the attribute value
