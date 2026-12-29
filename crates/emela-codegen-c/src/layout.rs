@@ -1,4 +1,4 @@
-//! Records and tuples held by value in the C output: the prototype of `Repr::Agg`.
+//! Records and tuples held by value in the C output: the C shape of [`emela_lir::analysis::values`].
 //!
 //! A record (the one-variant enum that `type Body(…)` makes) or a tuple whose fields are all
 //! 8-byte scalars, or such aggregates, is emitted as a C struct and held **by value**: a local is
@@ -6,48 +6,22 @@
 //! structs inline (one allocation for the whole array, no object per element). The alternative,
 //! which every other value keeps, is a heap object with a header and a count.
 //!
-//! Whether a value is a pointer or its bytes is implementation-defined memory representation, so
-//! this needs no proposal (`[target.unspecified]`); only the number of allocations and the timing
-//! of running out of memory change, and those are implementation-defined too.
-//!
-//! # Where the layout is chosen
-//!
-//! Here, in the C backend, at the point of emission, and not in the LIR. The Heap IR keeps
-//! saying `Repr::Ref` for these values and does not change; the wasm and JS backends, the
-//! verifiers, the dumps and the Core and LIR passes do not change either. The reasons:
-//!
-//! - It is a C layout decision. The IR's `Repr` is shared by three backends whose layouts differ
-//!   (wasm would use a stride in linear memory, JS would keep objects).
-//! - `Repr` is `Copy`, small, and used for `em_word` slots, state-machine frames, boxing and
-//!   builtin signatures. An aggregate cannot go in an `em_word`, so a LIR `Repr::Agg` would have
-//!   to teach all of those places, in all three backends, what to do with it, to save what this
-//!   module saves in one.
-//! - The existing escape analysis and SRA are not reused because they are not needed: a value
-//!   that escapes is boxed at the boundary where it becomes a reference (see below), so nothing
-//!   has to deopt. SRA still runs on non-escaping tuples in the LIR, before this.
+//! Eligibility and the leaf layout are shared with the WASM backend in
+//! `emela_lir::analysis::values` ([`Options::c`](emela_lir::analysis::values::Options::c)), and
+//! arrays of these values take their element layout from the shared
+//! [`emela_lir::ArrayElementForm`] (`emit::ElemStorage`). This module adds only the C shape:
+//! `em_aN` typedefs, `fN` field names, the `pN` padding member after an `Int` (`pad32`),
+//! `_Static_assert` checks and the struct initializer. The Heap IR keeps saying `Repr::Ref` for
+//! these values and does not change.
 //!
 //! # The boxed form
 //!
 //! A value of such a type still has to be a heap reference in five places: a list element, a
 //! closure environment slot, the field of an enum value (`Some(body)`, `Any`), the slot of a
-//! state-machine frame, and the remembered value of a `const`. There the
-//! emitter boxes it: a heap object whose slots are the bytes of the struct, one 8-byte slot per 8
-//! bytes. Every field is exactly 8 bytes wide (a 32-bit scalar is padded) or a nested struct of
-//! 8-byte fields, so a box and a struct have the same layout, and boxing and unboxing are
-//! `memcpy`. A box is made only where a reference is needed: a `Body` that lives in an `Array`,
-//! in locals and in loops is never boxed.
-//!
-//! # What is not held by value
-//!
-//! A type is held by value only if the whole program uses it in ways the emitter converts. The
-//! following keep the boxed representation for the type:
-//!
-//! - an argument of a fiber or runtime operation, or of a `Cell`;
-//! - an argument of an effect operation with type parameters of its own (`start[A]` of
-//!   `Tasks`), and the result of a function passed to it: its one implementation takes every
-//!   `A` as a reference;
-//! - a type with a field that is not a scalar or such an aggregate (`String`, `List`, a
-//!   multi-variant enum, `Any`, …): that field is a reference.
+//! state-machine frame, and the remembered value of a `const`. There the emitter boxes it:
+//! a heap object whose slots are the bytes of the struct, one 8-byte slot per 8 bytes. Every field
+//! is exactly 8 bytes wide (a 32-bit scalar is padded) or a nested struct of 8-byte fields, so a
+//! box and a struct have the same layout, and boxing and unboxing are `memcpy`.
 //!
 //! # The C shape
 //!
@@ -60,9 +34,9 @@
 //! `p1`, …. The names the program uses for them are not in the C: they are in the comment of the
 //! declaration.
 
-use emela_core::{Builtin, Type, TypeId};
-use emela_lir::{Callee, Module, Operand, Repr, Stmt, Value, repr_of};
-use rustc_hash::{FxHashMap, FxHashSet};
+use emela_core::TypeId;
+use emela_lir::analysis::values::{Layout as SharedLayout, Options, Values as SharedValues};
+use emela_lir::{Module, Repr};
 
 use crate::writer::Writer;
 
@@ -92,6 +66,45 @@ struct Field {
 }
 
 impl Layout {
+    fn from_shared(
+        index: usize,
+        shared: &SharedLayout,
+        nested: impl Fn(usize) -> Option<usize>,
+        pad32: bool,
+    ) -> Self {
+        let mut fields = Vec::new();
+        let mut names = Vec::new();
+        for (at, span) in shared.fields.iter().enumerate() {
+            let f = format!("f{at}");
+            names.push(f.clone());
+            let c_ty = match nested(at) {
+                // A nested record or tuple, held inline (its own padding is inside the typedef).
+                Some(child) => format!("em_a{child}"),
+                None => match shared.leaves[span.start] {
+                    Repr::I32 => "int32_t".to_owned(),
+                    Repr::I64 => "int64_t".to_owned(),
+                    Repr::F64 => "double".to_owned(),
+                    Repr::Ref | Repr::Void => unreachable!("a by-value leaf is a scalar"),
+                },
+            };
+            fields.push(Field { c_ty, name: f });
+            if pad32 && nested(at).is_none() && shared.leaves[span.start] == Repr::I32 {
+                fields.push(Field {
+                    c_ty: "int32_t".to_owned(),
+                    name: format!("p{at}"),
+                });
+            }
+        }
+        Layout {
+            c_ty: format!("em_a{index}"),
+            fields,
+            names,
+            size: shared.size,
+            tag: shared.tag,
+            name: shared.name.clone(),
+        }
+    }
+
     /// The number of 8-byte slots the bytes of a value take: the slots of its box.
     pub(crate) fn slots(&self) -> usize {
         self.size / 8
@@ -122,55 +135,55 @@ impl Layout {
     }
 }
 
-/// The types of a module that are held by value, with their layouts.
+/// The types of a module that are held by value, with their C layouts.
 #[derive(Debug)]
 pub(crate) struct Values<'m> {
-    core: &'m emela_core::Module,
+    shared: SharedValues<'m>,
     layouts: Vec<Layout>,
-    /// The layout of each type that was asked for (`None`: held as it was).
-    of: FxHashMap<TypeId, Option<usize>>,
-    /// The types the module uses in a way that cannot be converted.
-    excluded: FxHashSet<TypeId>,
-    /// The types whose layout is being built, to stop at a type that would contain itself.
-    building: FxHashSet<TypeId>,
+    /// Whether types are held by value at all (`compile_with_values(..., false)` keeps every
+    /// value boxed, including array elements).
+    enabled: bool,
 }
 
 impl<'m> Values<'m> {
     /// The layouts of `m`, for the types that the whole module uses in a way the emitter
-    /// converts (see the module documentation).
+    /// converts (see `emela_lir::analysis::values`).
     pub(crate) fn new(m: &'m Module) -> Values<'m> {
-        let mut values = Values {
-            core: &m.core,
-            layouts: Vec::new(),
-            of: FxHashMap::default(),
-            excluded: excluded(m),
-            building: FxHashSet::default(),
-        };
-        // The variables and the results are every type the emitter has to name.
-        for (_, f) in m.functions.iter() {
-            for (_, var) in f.vars.iter() {
-                values.layout(var.ty);
-            }
-            values.layout(f.ret);
+        let shared = SharedValues::new(m, Options::c());
+        let pad32 = shared.options().pad32;
+        let layouts = shared
+            .layouts()
+            .iter()
+            .enumerate()
+            .map(|(index, l)| {
+                Layout::from_shared(index, l, |at| shared.field_layout(index, at), pad32)
+            })
+            .collect();
+        Values {
+            shared,
+            layouts,
+            enabled: true,
         }
-        values
     }
 
     /// No layouts: every value keeps its boxed representation (a test compiles a program this way
     /// to compare the two).
     pub(crate) fn none(m: &'m Module) -> Values<'m> {
         Values {
-            core: &m.core,
+            shared: SharedValues::none(m),
             layouts: Vec::new(),
-            of: FxHashMap::default(),
-            excluded: FxHashSet::default(),
-            building: FxHashSet::default(),
+            enabled: false,
         }
     }
 
     /// The index of the layout of `ty`, if it is held by value.
     pub(crate) fn index(&self, ty: TypeId) -> Option<usize> {
-        self.of.get(&ty).copied().flatten()
+        self.shared.index(ty)
+    }
+
+    /// Whether the by-value representation is enabled (false for `Values::none`).
+    pub(crate) fn enabled(&self) -> bool {
+        self.enabled
     }
 
     pub(crate) fn get(&self, index: usize) -> &Layout {
@@ -209,170 +222,13 @@ impl<'m> Values<'m> {
         }
         w.blank();
     }
-
-    /// The layout of `ty`, built on first use. It is not held by value if the module uses it in a
-    /// way the emitter cannot convert, or if a field has no 8-byte form.
-    fn layout(&mut self, ty: TypeId) -> Option<usize> {
-        if let Some(&known) = self.of.get(&ty) {
-            return known;
-        }
-        if self.excluded.contains(&ty) || self.building.contains(&ty) {
-            self.of.insert(ty, None);
-            return None;
-        }
-        self.building.insert(ty);
-        let layout = self.build(ty);
-        self.building.remove(&ty);
-        let index = layout.map(|l| {
-            self.layouts.push(l);
-            self.layouts.len() - 1
-        });
-        self.of.insert(ty, index);
-        index
-    }
-
-    /// The layout of `ty`, or `None` if it is not a record or tuple that can be held by value.
-    fn build(&mut self, ty: TypeId) -> Option<Layout> {
-        let core = self.core;
-        let (name, fields) = match core.ty(ty) {
-            Type::Tuple(elems) => ("tuple".to_owned(), elems.clone()),
-            Type::Enum(id, args) => {
-                let def = &core.enums[*id];
-                // A record: one variant with fields. An enum with several variants needs a tag,
-                // which this prototype does not give a value form.
-                if def.error || def.external || def.variants.len() != 1 {
-                    return None;
-                }
-                let variant = &def.variants[0];
-                if variant.fields.is_empty() {
-                    return None;
-                }
-                let resolved: Vec<TypeId> = variant
-                    .tys
-                    .iter()
-                    .map(|&t| match core.ty(t) {
-                        Type::Param(i) if *i < args.len() => args[*i],
-                        _ => t,
-                    })
-                    .collect();
-                (variant.name.clone(), resolved)
-            }
-            _ => return None,
-        };
-        let mut members = Vec::new();
-        let mut names = Vec::new();
-        let mut size = 0;
-        for (at, field) in fields.into_iter().enumerate() {
-            let (c_ty, pad, width) = self.field(field)?;
-            // Every field starts at a multiple of 8 (a scalar is 8 bytes, or 4 with the padding
-            // after it; a nested layout is a multiple of 8), and C needs no padding before one.
-            debug_assert_eq!(size % 8, 0);
-            debug_assert_eq!(width % 8, 0);
-            names.push(format!("f{at}"));
-            members.push(Field {
-                c_ty,
-                name: format!("f{at}"),
-            });
-            if pad {
-                members.push(Field {
-                    c_ty: "int32_t".to_owned(),
-                    name: format!("p{at}"),
-                });
-            }
-            size += width;
-        }
-        if members.is_empty() {
-            return None;
-        }
-        let index = self.layouts.len();
-        Some(Layout {
-            c_ty: format!("em_a{index}"),
-            fields: members,
-            names,
-            size,
-            tag: 0,
-            name,
-        })
-    }
-
-    /// The C type of one field, whether it needs padding after it, and the bytes it takes (a
-    /// multiple of 8); `None` if the field has no such form.
-    fn field(&mut self, ty: TypeId) -> Option<(String, bool, usize)> {
-        match repr_of(self.core, ty) {
-            Repr::I32 => Some(("int32_t".to_owned(), true, 8)),
-            Repr::I64 => Some(("int64_t".to_owned(), false, 8)),
-            Repr::F64 => Some(("double".to_owned(), false, 8)),
-            // A nested record or tuple, held inline. Anything else is a reference, which has no
-            // place in a value.
-            Repr::Ref => {
-                let index = self.layout(ty)?;
-                let nested = &self.layouts[index];
-                Some((nested.c_ty.clone(), false, nested.size))
-            }
-            Repr::Void => None,
-        }
-    }
-}
-
-/// The types of `m` that the emitter cannot convert, so they keep the boxed representation (see
-/// the module documentation).
-fn excluded(m: &Module) -> FxHashSet<TypeId> {
-    let mut out = FxHashSet::default();
-    for (_, f) in m.functions.iter() {
-        let var = |v: &Operand, out: &mut FxHashSet<TypeId>| {
-            if let Operand::Var(v) = v {
-                out.insert(f.vars[*v].ty);
-            }
-        };
-        for (_, stmt) in f.stmts.iter() {
-            let Stmt::Let { dst, value, .. } = stmt else {
-                continue;
-            };
-            // A word comes back from a fiber operation, a runtime operation and a suspension; none of
-            // them can hold a value.
-            let word_result = matches!(
-                value,
-                Value::Fiber { .. } | Value::Runtime { .. } | Value::Call { suspends: true, .. }
-            );
-            if word_result && let Some(d) = dst {
-                out.insert(f.vars[*d].ty);
-            }
-            let args: &[Operand] = match value {
-                Value::Fiber { args, .. } | Value::Runtime { args, .. } => args,
-                Value::Builtin {
-                    op: Builtin::CellNew | Builtin::CellSet,
-                    args,
-                } => args,
-                // An operation with type parameters of its own has one implementation for every
-                // instantiation.
-                Value::Call {
-                    callee: Callee::Op { effect, op, .. },
-                    args,
-                    ..
-                } if m.core.effects[*effect].ops[*op].type_params > 0 => args,
-                _ => continue,
-            };
-            for o in args {
-                var(o, &mut out);
-                // A fiber operation calls the closure it is given through the runtime, which
-                // passes the result as a word and a representation. An operation with type
-                // parameters calls it as a function that returns a reference.
-                if let Operand::Var(v) = o
-                    && let Type::Fn(ft) = m.core.ty(f.vars[*v].ty)
-                {
-                    out.insert(ft.ret);
-                }
-            }
-        }
-    }
-    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use emela_core::{EffectDef, EnumDef, OpDef, VariantDef};
-    use emela_lir::{Const, FnBuilder, Term};
+    use emela_core::{Builtin, EffectDef, EnumDef, OpDef, VariantDef};
+    use emela_lir::{Callee, Const, FnBuilder, Operand, Term, Value};
 
     /// The layouts of a module with one function, whose body `build` writes. The module is
     /// leaked, so that the layouts can borrow it for the length of a test.
