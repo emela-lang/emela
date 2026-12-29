@@ -788,3 +788,158 @@ fn capabilities_of_fields_are_named_in_handler_bodies() {
         );
     }
 }
+
+/// `[lsp.navigation]`: the tags of an element are references of the fn, and the name of an attribute
+/// is one of the parameter. What markup implies (`text`, `children`) is no reference. An attribute
+/// without a value names a variable too, and is written out when one of the two is renamed.
+#[test]
+fn markup_in_ide_queries() {
+    let html = "\
+pub fn text(s: String) -> String { s }
+
+pub fn box(size: fn() -> Int, children: List[fn() -> String]) -> String { \"#{size()}\" }
+";
+    let main = "\
+import Html.{box, text}
+
+fn page(size: Int) -> String {
+  <box size>
+    in #{size}
+    <box size={size + 1}></box>
+  </box>
+}
+
+fn main() {}
+";
+    let (analysis, program) = checked(&[
+        ("/app/Pome.toml", "[experimental]\nmarkup = true\n"),
+        ("/app/src/html.emel", html),
+        ("/app/src/main.emelx", main),
+    ]);
+    let file = |name: &str| {
+        let (_, data) = (analysis.modules.iter())
+            .find(|(_, m)| m.file.ends_with(name))
+            .unwrap();
+        analysis.sources.file_id(&data.file).unwrap()
+    };
+    let (html_file, main_file) = (file("html.emel"), file("main.emelx"));
+    // (needle, how far into it) in `main`.
+    let place = |needle: &str, skip: u32| at(main, needle) + TextSize::new(skip);
+    let define = |offset| {
+        let to = Typecheck::definition(&program, &analysis, main_file, offset).unwrap();
+        (to.file, to.range.start())
+    };
+    let fn_box = (html_file, at(html, "box"));
+    let param_size = (html_file, at(html, "size"));
+    assert_eq!(define(place("<box size>", 1)), fn_box);
+    assert_eq!(define(place("</box>\n}", 2)), fn_box);
+    assert_eq!(define(place("size={", 0)), param_size);
+    assert_eq!(define(place("<box size>", 5)), param_size);
+    assert_eq!(
+        define(place("size + 1", 0)),
+        (main_file, at(main, "size: Int"))
+    );
+
+    let references = |file, offset| {
+        let found = Typecheck::references(&program, &analysis, file, offset, false);
+        let in_main = |t: &NavTarget| {
+            assert_eq!(
+                t.file,
+                if t.file == html_file {
+                    html_file
+                } else {
+                    main_file
+                }
+            );
+            (t.file == main_file).then(|| u32::from(t.range.start()))
+        };
+        found.iter().filter_map(in_main).collect::<Vec<_>>()
+    };
+    let start = |needle: &str, skip: u32| u32::from(place(needle, skip));
+    assert_eq!(
+        references(html_file, at(html, "box")),
+        [
+            start("{box, text}", 1),
+            start("<box size>", 1),
+            start("<box size={", 1),
+            start("</box>", 2),
+            start("</box>\n}", 2),
+        ]
+    );
+    assert_eq!(
+        references(html_file, at(html, "size")),
+        [start("<box size>", 5), start("size={", 0)]
+    );
+    assert_eq!(references(html_file, at(html, "text")), [start("text}", 0)]);
+
+    let renamed = |file, offset, to: &str| {
+        let edits = Typecheck::rename(&program, &analysis, file, offset, to).unwrap();
+        let mut out = main.to_owned();
+        for (target, text) in edits.iter().rev().filter(|(t, _)| t.file == main_file) {
+            out.replace_range(std::ops::Range::<usize>::from(target.range), text);
+        }
+        out
+    };
+    assert_eq!(
+        renamed(html_file, at(html, "size"), "width"),
+        main.replace("<box size>", "<box width={size}>")
+            .replace("size={", "width={")
+    );
+    assert_eq!(
+        renamed(main_file, at(main, "size: Int"), "n"),
+        main.replace("size: Int", "n: Int")
+            .replace("<box size>", "<box size={n}>")
+            .replace("#{size}", "#{n}")
+            .replace("size + 1", "n + 1")
+    );
+    let tags = renamed(main_file, place("</box>\n}", 2), "frame");
+    assert_eq!(tags, main.replace("box", "frame"));
+}
+
+/// The same for a tag that names a local fn, and hover on the name of an attribute.
+#[test]
+fn a_local_fn_as_a_tag() {
+    let main = "\
+fn page() -> Int {
+  fn box(size: fn() -> Int) -> Int { size() }
+  size = 1
+  <box size />
+}
+
+fn main() {}
+";
+    let (analysis, program) = checked(&[
+        ("/app/Pome.toml", "[experimental]\nmarkup = true\n"),
+        ("/app/src/main.emelx", main),
+    ]);
+    let (_, data) = analysis
+        .modules
+        .iter()
+        .find(|(_, m)| m.file.ends_with("main.emelx"))
+        .unwrap();
+    let file = analysis.sources.file_id(&data.file).unwrap();
+    let renamed = |needle: &str, to: &str| {
+        let edits = Typecheck::rename(&program, &analysis, file, at(main, needle), to).unwrap();
+        let mut out = main.to_owned();
+        for (target, text) in edits.iter().rev() {
+            out.replace_range(std::ops::Range::<usize>::from(target.range), text);
+        }
+        out
+    };
+    assert_eq!(
+        renamed("size = 1", "n"),
+        main.replace("size = 1", "n = 1")
+            .replace("<box size", "<box size={n}")
+    );
+    assert_eq!(
+        renamed("size: fn", "width"),
+        main.replace("size: fn", "width: fn")
+            .replace("size()", "width()")
+            .replace("<box size", "<box width={size}")
+    );
+    for skip in [0, 2] {
+        let offset = at(main, "size />") + TextSize::new(skip);
+        let hover = Typecheck::hover(&program, &analysis, file, offset).unwrap();
+        assert_eq!(hover.contents, "```emela\nsize: fn() -> Int\n```");
+    }
+}

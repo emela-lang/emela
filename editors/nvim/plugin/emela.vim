@@ -11,6 +11,7 @@ let g:loaded_emela = 1
 
 function! s:Highlight() abort
   highlight default @lsp.typemod.variable.capability.emela gui=underline cterm=underline
+  highlight default @lsp.typemod.variable.capability.emelx gui=underline cterm=underline
 endfunction
 
 call s:Highlight()
