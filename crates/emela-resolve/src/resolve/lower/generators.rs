@@ -32,6 +32,7 @@ use crate::module_name::ModuleName;
 use crate::resolve::Ns;
 
 /// What `break` finds around it ([`Lower::fors`]).
+#[derive(Clone)]
 pub(super) enum ForScope {
     /// The body of a `for`, and whether a `break` leaves it.
     Body { breaks: bool },

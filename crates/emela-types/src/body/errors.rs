@@ -2137,6 +2137,7 @@ impl BodyInfer<'_> {
     pub(super) fn check_leaks(&mut self) {
         self.check_task_items();
         self.check_with_values();
+        self.check_skolemized();
         for (cap, span) in self.ctx.take_escapes() {
             self.push_leak(&cap, span);
         }
@@ -2342,6 +2343,40 @@ impl BodyInfer<'_> {
         ["Tasks", "Spawn"]
             .iter()
             .any(|name| self.program.std_def("Task", name) == Some(effect))
+    }
+
+    /// A function placed at a quantified function type does not return what it receives, nor fail
+    /// with it (`[type.rules]`): `pressed(same)` with `fn same(t: Ticket) -> Ticket { t }`.
+    fn check_skolemized(&mut self) {
+        for f in self.ctx.take_skolemized() {
+            let mut found = Vec::new();
+            caps_of(&self.ctx.resolve(&f.ret), &mut found);
+            let fails = self.ctx.resolve_row(&f.fails);
+            for a in fails.tags().flat_map(|t| &t.args) {
+                caps_of(a, &mut found);
+            }
+            let leaving = found.into_iter().find_map(|e| match e {
+                RowElem::Cap(c) if matches!(c.id, CapId::Skolem(i) if f.skolems.contains(&i)) => {
+                    Some(c)
+                }
+                _ => None,
+            });
+            let Some(cap) = leaving else {
+                continue;
+            };
+            let diag = Diagnostic {
+                span: f.span,
+                kind: DiagnosticKind::CapabilityLeak {
+                    // The set has no name in the source: the effect says what leaves.
+                    cap: self.program.defs[cap.tag.def].name.clone(),
+                    from: LeakFrom::Quantified,
+                    made_at: None,
+                },
+            };
+            if !self.diags.contains(&diag) {
+                self.diags.push(diag);
+            }
+        }
     }
 
     /// The value of a `with` body cannot have a capability that the `with` made, nor the name of

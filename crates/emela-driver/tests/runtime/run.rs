@@ -1368,3 +1368,23 @@ fn lowered_int_arithmetic_wraps() {
         (0, "", "-2147483648\n")
     );
 }
+
+/// The formatter makes the line breaks LF (`[fmt.io]`), also in a multiline string, whose value stays
+/// the same (`[fmt.literal]`): there a CR LF is one line break (`[lex.source]`), and any other CR is
+/// part of the value.
+#[test]
+fn formatting_crlf_keeps_the_value_of_a_multiline_string() {
+    let written = "fn main() {\r\n  dbg(\"\"\"\r\n    x\r\r\n    y\r#{1}\r\n    z\r\n    \"\"\")\r\n  ()\r\n}\r\n";
+    let formatted = emela_driver::format_source(Path::new("main.emel"), written)
+        .unwrap()
+        .unwrap();
+    assert!(formatted.contains("    z\n"), "{formatted:?}");
+    for (name, source) in [("crlf", written), ("crlf-formatted", &formatted)] {
+        let output = run_source(name, source);
+        assert_eq!(
+            (output.code, text(&output.stdout), text(&output.stderr)),
+            (0, "", "\"x\\r\\ny\\r1\\nz\"\n"),
+            "{name}"
+        );
+    }
+}

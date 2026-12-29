@@ -1,9 +1,9 @@
 //! Diagnostics of type checking: method calls, names that stay free, closures, local functions
 //! and type parameters.
 
-use emela_driver::{Typecheck, render};
+use emela_driver::{Location, Typecheck, render};
 
-use super::check_files;
+use super::{check_files, check_files_with_deprecated};
 
 #[test]
 fn type_checking_reports_in_source_order() {
@@ -45,6 +45,112 @@ fn main() {
         &mut frontend,
     );
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// An expression on the left of a binding is E1111. What is wrong in it is not reported, and it
+/// changes nothing of what is reported of the rest: `»` is at the binding, and the rest is compared
+/// with the same program without it.
+#[test]
+fn an_expression_in_place_of_a_pattern_is_only_e1111() {
+    let definitions = "import Std.Task\n\n\
+         error Oops\n\n\
+         effect Log {\n  fn write(line: String) -> ()\n}\n\n\
+         type Pt(x: Int, y: Int)\n\n\
+         fn size(xs: List[String]) -> Int { xs.length() }\n\n\
+         fn logs() { ll <- Log\n  ll.write(\"a\") }\n\n";
+    // The line, the code, the message and the notes of each diagnostic.
+    let found = |text: &str| -> Vec<_> {
+        let files = [("home/main.emel", text)];
+        let analysis =
+            check_files_with_deprecated(&files, "home/main.emel", &mut Typecheck::default());
+        let of = |d: emela_driver::Diagnostic| {
+            let Some(Location::Span(span)) = d.location else {
+                panic!("{d:?}");
+            };
+            let line = text[..usize::from(span.range.start())].lines().count();
+            (line, d.code.unwrap(), d.message, d.notes)
+        };
+        analysis.diagnostics.into_iter().map(of).collect()
+    };
+    let check = |program: &str| {
+        let (before, rest) = program.split_once('»').unwrap();
+        let after = &rest[rest.find('\n').unwrap()..];
+        let line = format!("{definitions}{before}").lines().count();
+        let (at, others): (Vec<_>, Vec<_>) = found(&format!("{definitions}{before}{rest}"))
+            .into_iter()
+            .partition(|d| d.0 == line);
+        assert!(!at.is_empty(), "{program}");
+        assert!(at.iter().all(|d| d.1 == "E1111"), "{program}{at:#?}");
+        let without = found(&format!("{definitions}{before}{after}"));
+        assert_eq!(others, without, "{program}");
+        others.iter().map(|d| d.1).collect::<Vec<_>>()
+    };
+    for line in [
+        "xs.length() = 2",
+        "xs.size = 2",
+        "f(n, No, n, no.size) = 2",
+        "1 + no = 2",
+        "-no = 2",
+        "no.map(|x| x + \"a\") = 2",
+        "(n, if 1 { 2 } else { \"a\" }) = (1, 2)",
+        "Pt(x: n, ..no) = Pt(x: 1, y: 2)",
+        "(use Log) = 2",
+        "f(|x: use Io| x).size = 2",
+        "f(|x: use Task.Group| x).size = 2",
+        "\"#{no.size}\" = \"2\"",
+    ] {
+        let program = format!("fn main() {{\n  xs = [1, 2]\n  »{line}\n  ()\n}}\n");
+        assert_eq!(check(&program), [""; 0], "{line}");
+    }
+    for (program, others) in [
+        // Neither its E nor its R is that of the function, which has the same error elsewhere.
+        (
+            "fn main() -> () {\n  »(fail Oops) = 2\n  fail Oops\n}\n",
+            vec!["E3201"],
+        ),
+        (
+            "fn f() -> () uses {} {\n  »logs().size = 1\n  logs()\n}\n",
+            vec!["E4301"],
+        ),
+        (
+            "fn f() {\n  »g(fail Oops, logs()).size = 1\n}\n\nfn main() -> () uses {} { f() }\n",
+            vec![],
+        ),
+        // It does not decide a type.
+        (
+            "fn main() {\n  xs = []\n  »size(xs).no = 1\n  ys: List[Int] = xs\n  ()\n}\n",
+            vec![],
+        ),
+        // Nor does it refer to anything.
+        (
+            "const ONE: Int = {\n  »TWO.size = 1\n  1\n}\n\nconst TWO: Int = ONE + ONE\n",
+            vec![],
+        ),
+        (
+            "@test\nfn works() { () }\n\nfn main() {\n  »works().size = 1\n}\n",
+            vec![],
+        ),
+        (
+            "fn main() {\n  loop go(i: 0) {\n    »go(i).size = 1\n    if i > 3 { () } else { go(i + 1) }\n  }\n}\n",
+            vec![],
+        ),
+        (
+            "fn f() {\n  log = use Log\n  »g(log).size = 1\n  log.write(\"a\")\n}\n",
+            vec!["W4401"],
+        ),
+    ] {
+        assert_eq!(check(program), others, "{program}");
+    }
+
+    for program in [
+        // The names that the arguments of a call would bind are not reported after it.
+        "fn main() {\n  f(a, (b, [c, d]), g.h(e)) = 1\n  _ = (a, b, c, d, e)\n}\n",
+        // A binding inside such an expression has its own.
+        "fn main() {\n  f(|x| {\n    g(x.no).size = 1\n    x + no\n  }).size = 2\n}\n",
+    ] {
+        let found = found(program);
+        assert!(found.iter().all(|d| d.1 == "E1111"), "{program}{found:#?}");
+    }
 }
 
 /// The diagnostics of method calls (`[type.rules]`, `[data.type]`): no field or function (E3106,

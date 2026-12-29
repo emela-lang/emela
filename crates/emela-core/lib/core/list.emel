@@ -248,7 +248,23 @@ pub fn unzip[A, B](xys: List[(A, B)]) -> (List[A], List[B]) {
 
 ## Sorted by `f`, a merge sort. Stable: elements that `f` finds Equal keep their order.
 pub fn sort_by[A](xs: List[A], f: fn(A, A) -> Ordering) -> List[A] {
-  merge_all(xs.map(|x| [x]), f)
+  merge_all(pairs_onto(xs, f, []), f)
+}
+
+## The first merges, of single elements, without a list for each element: sorted pairs, and the last
+## element alone if there is one left.
+fn pairs_onto[A](xs: List[A], f: fn(A, A) -> Ordering, acc: List[List[A]]) -> List[List[A]] {
+  xs match {
+    [x, y, ..rest] -> {
+      pair = f(x, y) match {
+        Greater -> [y, x]
+        _       -> [x, y]
+      }
+      pairs_onto(rest, f, [pair, ..acc])
+    }
+    [_] -> reverse([xs, ..acc])
+    []  -> reverse(acc)
+  }
 }
 
 fn merge_all[A](runs: List[List[A]], f: fn(A, A) -> Ordering) -> List[A] {
