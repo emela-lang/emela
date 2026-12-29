@@ -7,7 +7,7 @@ export fn main() -> List[Never] {
 }
 
 fn Ord.compare[Never](self%0: Never, other%1: Never) -> Prelude.Ordering {
-  @panic("no impl of `Ord.compare`")
+  @panic("unreachable")
 }
 
 fn Ord.compare[Never]$ev(self%0: Never, other%1: Never, ev%2: evidence) -> Prelude.Ordering {

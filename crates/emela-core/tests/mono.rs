@@ -443,6 +443,53 @@ fn a_generic_main_is_instantiated_at_never() {
     assert_eq!(monomorphize_traced(&m, &roots).missing_impls, []);
 }
 
+/// The calls without an impl that monomorphizing the exported functions of `text` finds.
+fn missing_impls(text: &str) -> Vec<(String, String)> {
+    let m = lower_files(&[("main.emel", text)]);
+    let roots: Vec<_> = (m.functions.iter())
+        .filter(|(_, f)| f.exported)
+        .map(|(id, _)| id)
+        .collect();
+    let out = monomorphize_traced(&m, &roots);
+    assert_monomorphic(&out.module);
+    out.missing_impls
+}
+
+/// What takes a value of `Never`, or of a type that holds one, is never called, so it asks for no
+/// impl, whether `Never` has an impl of its trait, the default implementation is used, or it is not
+/// a trait function. A call without such a value is evaluated, and has no impl.
+#[test]
+fn what_takes_a_value_of_never_asks_for_no_impl() {
+    let make = "trait Make {\n  fn make() -> Self\n  fn again(self) -> Self { Make.make() }\n}\n";
+    let work = "trait Work {\n  fn work(self) -> Self\n}\n\
+                impl Never: Work {\n  fn work(self) { Make.make() }\n}\n";
+    let tag = "type Box[A](x: A, n: Int)\n\
+               trait Tag {\n  fn pair(p: (Self, Int)) -> Self\n  fn box(b: Box[Self]) -> Self\n}\n";
+    let plain = "fn remake[A: Make](x: A) -> A {\n  _ = x\n  Make.make()\n}\n\
+                 fn each[A: Make](xs: List[A]) -> List[A] { List.map(xs, |_| Make.make()) }\n";
+    let arm = "fn fill[A: Make](xs: List[A]) -> List[A] {\n  \
+                 xs match {\n    []        -> []\n    [_, ..ys] -> [Make.make(), ..fill(ys)]\n  }\n}\n";
+    for main in [
+        "List.map([], Work.work)",
+        "List.map([], Make.again)",
+        "List.map([], Tag.pair)",
+        "List.map([], Tag.box)",
+        "List.map([], remake)",
+        "each([])",
+        "fill([])",
+    ] {
+        let text = format!("{make}{work}{tag}{plain}{arm}fn main() {{\n  {main}\n}}\n");
+        assert_eq!(missing_impls(&text), [], "{main}");
+    }
+    let made = format!(
+        "{make}fn first[A: Make]() -> List[A] {{ [Make.make()] }}\nfn main() {{\n  first()\n}}\n"
+    );
+    assert_eq!(
+        missing_impls(&made),
+        [("Make.make".to_owned(), "Never".to_owned())]
+    );
+}
+
 /// Build, run and test hand monomorphized IR to the C and WASM pipelines, which monomorphize it
 /// again; that changes nothing.
 #[test]
