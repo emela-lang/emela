@@ -41,9 +41,11 @@ function* main() {
 }
 
 function NeverClock() {
-  return { sleep: (function* (ms$0) {
-    return (yield* never(ms$0));
-  }) };
+  return { sleep: NeverClock$gen0 };
+}
+
+function* NeverClock$gen0(ms$0) {
+  return (yield* never(ms$0));
 }
 
 function log(x$0) {

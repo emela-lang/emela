@@ -12,9 +12,11 @@ function* main() {
 }
 
 function JsClock() {
-  return { sleep: (function* (ms$0) {
-    return (yield* resolve(ms$0));
-  }) };
+  return { sleep: JsClock$gen0 };
+}
+
+function* JsClock$gen0(ms$0) {
+  return (yield* resolve(ms$0));
 }
 
 function* wait(ev$0) {
