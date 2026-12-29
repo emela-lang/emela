@@ -213,15 +213,27 @@ impl Builder<'_> {
     /// The layout of the element of the array type `ty` when it is an all-scalar record or tuple
     /// stored inline (E2), or `None` when the elements stay one-word values or references.
     ///
-    /// This ignores the local-only exclusions of [`values::Values`]: an array element can be
-    /// stored inline even when the same type is a function parameter, a result or a list head.
-    pub(crate) fn inline_array_elem(&self, ty: TypeId) -> Option<values::Layout> {
+    /// The form comes from the shared [`emela_lir::ArrayElementForm`]. With `values` on, a
+    /// nested all-scalar record expands through the element's by-value leaves and can be inline
+    /// even when the same type is a function parameter, a result or a list head. When `values`
+    /// is off, a nested element stays boxed (the boxed record stores its fields as references,
+    /// which is not the flattened element layout); a flat element still copies its scalar slots.
+    pub(crate) fn inline_array_elem(&self, ty: TypeId) -> Option<ArrayElementLayout> {
         if !self.options.aggregate_arrays {
             return None;
         }
-        match self.core().ty(ty) {
-            Type::Array(elem) => values::all_scalar(self.core(), *elem),
-            _ => None,
+        let core = self.core();
+        let Type::Array(elem) = *core.ty(ty) else {
+            return None;
+        };
+        match ArrayElementForm::of_array(core, ty) {
+            ArrayElementForm::Inline(layout) => {
+                if layout.nested && self.values.index(elem).is_none() {
+                    return None;
+                }
+                Some(layout)
+            }
+            ArrayElementForm::Word { .. } => None,
         }
     }
 
@@ -233,7 +245,7 @@ impl Builder<'_> {
         let slots = layout.slots();
         Some(self.desc(DescKey {
             kind: 0,
-            tag: 0,
+            tag: layout.tag,
             enum_id: -1,
             name: layout.name.clone(),
             show: None,
