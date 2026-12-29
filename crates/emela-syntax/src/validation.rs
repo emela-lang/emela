@@ -106,8 +106,10 @@ fn markup_lower_name(
     let is_word = matches!(kind, None | Some(UNDERSCORE | TYPE_NAME | UPPER_NAME));
     let help = if !is_word {
         let what = if attribute { "parameter" } else { "fn" };
+        // `Self_` is no lower name.
+        let name = text.to_lowercase();
         Some(format!(
-            "`{text}` is a reserved word; name the {what} `{text}_`"
+            "`{text}` is a reserved word; name the {what} `{name}_`"
         ))
     } else {
         let joined = text.replace('-', "_");
@@ -166,9 +168,9 @@ const RESERVED_FROM_0_30: &[&str] = &[
 ];
 
 /// Whether a token is one of [`RESERVED_FROM_0_30`]. The words are all lower case, so only a
-/// `LOWER_NAME` token can be one.
+/// `LOWER_NAME` token, or a name in markup, can be one.
 fn is_future_reserved(kind: SyntaxKind, text: &str) -> bool {
-    kind == LOWER_NAME && RESERVED_FROM_0_30.contains(&text)
+    matches!(kind, LOWER_NAME | MARKUP_NAME) && RESERVED_FROM_0_30.contains(&text)
 }
 
 /// W1001: each of [`RESERVED_FROM_0_30`] written as an identifier, in any position (a

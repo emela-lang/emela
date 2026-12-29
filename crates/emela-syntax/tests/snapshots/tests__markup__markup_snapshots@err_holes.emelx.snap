@@ -121,7 +121,8 @@ ROOT@0..120
           WHITESPACE@102..103 " "
           ERROR_TOKEN@103..104 "#"
           WHITESPACE@104..105 " "
-          MARKUP_NAME@105..112 "comment"
+          MARKUP_ATTR@105..112
+            MARKUP_NAME@105..112 "comment"
           NEWLINE_CONT@112..113 "\n"
           WHITESPACE@113..115 "  "
           MARKUP_SLASH_R_ANGLE@115..117 "/>"

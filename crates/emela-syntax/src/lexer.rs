@@ -36,6 +36,7 @@ pub fn lex_with(src: &str, features: SyntaxFeatures) -> Lexed {
         lexed: Lexed::default(),
         modes: vec![Mode::Code],
         multi_lines: Vec::new(),
+        brackets: Vec::new(),
     };
     let mut pos = 0;
     while pos < src.len() {
@@ -131,6 +132,8 @@ struct Lexer<'a> {
     /// For each open multiline string, the start of each body line, used to check indentation on
     /// close.
     multi_lines: Vec<Vec<usize>>,
+    /// The brackets open here, of any kind, the innermost last.
+    brackets: Vec<SyntaxKind>,
 }
 
 impl Lexer<'_> {
@@ -157,8 +160,8 @@ impl Lexer<'_> {
             (Ok(RawToken::RBrace), Some(Mode::MarkupHole { depth, .. })) => *depth -= 1,
             (Ok(RawToken::Quote), _) => self.modes.push(Mode::Str { open: pos }),
             (Ok(RawToken::TripleQuote), _) => {
-                self.modes.push(Mode::MultiStr { open: pos });
-                self.multi_lines.push(Vec::new());
+                self.open_multi_string(pos, end);
+                return end;
             }
             (Ok(RawToken::LBrace), Some(Mode::Interp { depth, .. })) => *depth += 1,
             (Ok(RawToken::RBrace), Some(Mode::Interp { depth: 0, .. })) => {
@@ -172,7 +175,15 @@ impl Lexer<'_> {
         if let Some((code, message)) = error {
             self.error(pos, end, code, message);
         }
-        if raw == Ok(RawToken::TripleQuote) && !self.src[end..].starts_with(['\n', '\r']) {
+        end
+    }
+
+    /// The `"""` at `pos..end` that opens a multiline string.
+    fn open_multi_string(&mut self, pos: usize, end: usize) {
+        self.modes.push(Mode::MultiStr { open: pos });
+        self.multi_lines.push(Vec::new());
+        self.token(SyntaxKind::TRIPLE_QUOTE, pos, end);
+        if !self.src[end..].starts_with(['\n', '\r']) {
             self.error(
                 pos,
                 end,
@@ -180,7 +191,6 @@ impl Lexer<'_> {
                 "expected a newline after the opening `\"\"\"`",
             );
         }
-        end
     }
 
     fn multi_string_step(&mut self, pos: usize) -> usize {
@@ -278,6 +288,16 @@ impl Lexer<'_> {
     }
 
     fn token(&mut self, kind: SyntaxKind, start: usize, end: usize) {
+        use SyntaxKind::*;
+        match kind {
+            L_PAREN | L_BRACK | L_BRACE | INTERP_START | MARKUP_HOLE_START => {
+                self.brackets.push(kind);
+            }
+            R_PAREN | R_BRACK | R_BRACE | INTERP_END | MARKUP_HOLE_END => {
+                self.brackets.pop();
+            }
+            _ => {}
+        }
         self.lexed.tokens.push(Token {
             kind,
             range: range(start, end),

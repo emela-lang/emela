@@ -85,6 +85,21 @@ fn where_markup_begins() {
     }
 }
 
+/// Whether a line break ends a statement is known without reading the tokens before it again:
+/// that took a time quadratic in the length of a list.
+#[test]
+fn a_long_list_of_elements() {
+    let src = format!("x = [\n{}]\n", "  <b />,\n".repeat(60_000));
+    let start = std::time::Instant::now();
+    let elements = emela_syntax::lex_with(&src, MARKUP)
+        .tokens
+        .iter()
+        .filter(|t| t.kind == SyntaxKind::MARKUP_L_ANGLE)
+        .count();
+    assert_eq!(elements, 60_000);
+    assert!(start.elapsed().as_secs() < 10);
+}
+
 proptest! {
     #[test]
     fn lossless(src in any::<String>()) {

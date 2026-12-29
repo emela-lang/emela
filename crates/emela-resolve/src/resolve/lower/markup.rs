@@ -39,7 +39,7 @@ impl Lower<'_, '_> {
         let range = node.text_range();
         let callee = match markup_name(node) {
             Some(tag) => {
-                let res = self.value(&SmolStr::new(tag.text()), tag.text_range(), LOWER_NAME);
+                let (res, callee) = self.name_expr(&SmolStr::new(tag.text()), tag.text_range());
                 // The closing tag names the same fn, so navigation and rename reach it too.
                 let close = (node.children())
                     .find(|c| c.kind() == MARKUP_CLOSE)
@@ -53,15 +53,14 @@ impl Lower<'_, '_> {
                 if let (Some(close), Some(target)) = (close, target) {
                     self.refer(close.text_range(), target);
                 }
-                self.alloc_expr(ExprKind::Path(res), tag.text_range())
+                callee
             }
             None => {
                 // `<>`: the fragment fn, looked up at the opening `<>`.
                 let start = range.start();
                 let open =
                     TextRange::new(start, (start + rowan::TextSize::of("<>")).min(range.end()));
-                let res = self.implicit_value(FRAGMENT_FN, open);
-                self.alloc_expr(ExprKind::Path(res), open)
+                self.implicit_value(FRAGMENT_FN, open)
             }
         };
 
@@ -165,8 +164,7 @@ impl Lower<'_, '_> {
             _ => ExprKind::Interpolated(lowered),
         };
         let string = self.alloc_expr(string, range);
-        let res = self.implicit_value(TEXT_FN, range);
-        let callee = self.alloc_expr(ExprKind::Path(res), range);
+        let callee = self.implicit_value(TEXT_FN, range);
         self.alloc_expr(
             ExprKind::Call {
                 callee,
@@ -182,11 +180,11 @@ impl Lower<'_, '_> {
 
     /// Looks up a name the markup implies but does not write (`text`, `fragment`). It is not
     /// recorded as a reference: its range is not the name, so renaming would overwrite the text.
-    fn implicit_value(&mut self, name: &str, range: TextRange) -> Res {
+    fn implicit_value(&mut self, name: &str, range: TextRange) -> ExprId {
         let refs = self.r.program.refs.len();
-        let res = self.value(&SmolStr::new(name), range, LOWER_NAME);
+        let (_, value) = self.name_expr(&SmolStr::new(name), range);
         self.r.program.refs.truncate(refs);
-        res
+        value
     }
 
     /// The expression in a `{}` hole.
