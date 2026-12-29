@@ -2,15 +2,17 @@
 
 use emela_resolve::ModuleId;
 use emela_resolve::hir::{
-    DefId, DefKind, DefModule, ExprId, ExprKind, Item, RefTarget, Span, Stmt,
+    DefId, DefKind, DefModule, ExprId, ExprKind, Item, LocalFn, RefTarget, Span, Stmt,
 };
 use emela_syntax::ast::{self, AstNode};
 use emela_syntax::{DiagnosticCode, SyntaxKind, SyntaxNode, rewrite};
 use emela_types::{DiagnosticKind, EffectContext, FnTy, Row, RowElem, Ty, TyParam};
 use line_index::{TextRange, TextSize};
+use std::cell::OnceCell;
+use std::collections::HashMap;
 
 use super::edit::{Edit, Fix, append, indent, newline};
-use super::{CodeAction, CodeActionKind, Names, clause_edit, mentions_hidden, visible};
+use super::{CodeAction, CodeActionKind, Names, clause_edit, mentions_hidden};
 use crate::check::analysis::Analysis;
 use crate::check::program::TypedProgram;
 use crate::diagnostic::code;
@@ -27,6 +29,7 @@ pub(super) fn quickfixes(
 ) -> Vec<CodeAction> {
     let text = analysis.sources[file].text();
     let tree = emela_syntax::parse(text).tree();
+    let local_fns = OnceCell::new();
     let mut actions = Vec::new();
     for diagnostic in &analysis.diagnostics {
         let Some(Location::Span(span)) = diagnostic.location else {
@@ -43,7 +46,7 @@ pub(super) fn quickfixes(
                 super::impls::insert_stubs(&program.hir, module, span.range, &tree, text)
             }
             Some(code::UNDECLARED_ERRORS | code::UNDECLARED_EFFECTS) => {
-                extend_annotation(program, analysis, module, diagnostic, &tree)
+                extend_annotation(program, analysis, module, diagnostic, &tree, &local_fns)
             }
             Some(c) if c == DiagnosticCode::OldImplHead.as_str() => {
                 old_impl_head(tree.syntax(), span.range)
@@ -113,8 +116,14 @@ pub(super) fn quickfixes(
             Some(code::UNDEFINED_NAME | code::UNDEFINED_MEMBER)
         ) && let Some(name) = nearby_name(program, analysis, file, span.range)
         {
-            // The name of a punned argument is also its label, which stays.
-            let (new, edit) = match punned_colon(tree.syntax(), span.range) {
+            // The name of a punned argument is also its label. A label that the callee has stays;
+            // for one that it does not have (E3103), the name is what is misspelled.
+            let label = !analysis
+                .diagnostics
+                .iter()
+                .any(|d| d.code == Some(code::UNKNOWN_LABEL) && d.location == diagnostic.location);
+            let colon = punned_colon(tree.syntax(), span.range).filter(|_| label);
+            let (new, edit) = match colon {
                 Some(colon) => (
                     format!("{}: {name}", &text[span.range]),
                     (TextRange::empty(colon.end()), format!(" {name}")),
@@ -758,6 +767,10 @@ struct Function<'a> {
     declared: u32,
 }
 
+/// The local fns and the loop expressions of a module by the ranges of their names, collected when
+/// the first one is looked up.
+type LocalFns<'a> = OnceCell<HashMap<TextRange, &'a LocalFn>>;
+
 /// The innermost function whose body contains `range`. An E3201 or E4301 there is about its
 /// clauses: that of a function around it is at the call that the error or the effect comes from.
 fn function_around<'a>(
@@ -765,6 +778,7 @@ fn function_around<'a>(
     module: ModuleId,
     root: &SyntaxNode,
     range: TextRange,
+    local_fns: &LocalFns<'a>,
 ) -> Option<Function<'a>> {
     let hir = &program.hir;
     let types = &program.types;
@@ -777,40 +791,34 @@ fn function_around<'a>(
             .children()
             .any(|c| c.kind() == SyntaxKind::BLOCK_EXPR && c.text_range().contains_range(range))
     })?;
-    let owner = enclosing_def(program, module, range.start())
-        .and_then(|def| Some((hir.item(def)?, types.sigs.get(def)?)));
-    let (params, declared) = match owner {
-        Some((Item::Fn(item), sig)) => (&sig.scheme.params[..], item.sig.type_params.len() as u32),
-        _ => (&[][..], 0),
-    };
     let (body, ty) = if node.kind() == SyntaxKind::FN_DECL {
         // The fns of traits, impls and handlers are not items: their clauses are not written there.
-        let (Item::Fn(item), sig) = owner? else {
+        let def = enclosing_def(program, module, range.start())?;
+        let Some(Item::Fn(item)) = hir.item(def) else {
             return None;
         };
-        (item.body?, &sig.scheme.ty)
+        (item.body?, &types.sigs.get(def)?.scheme.ty)
     } else {
         let name = node
             .children_with_tokens()
             .find(|e| e.kind() == SyntaxKind::LOWER_NAME)?;
-        let span = Span {
-            module,
-            range: name.text_range(),
-        };
-        let local = hir
-            .exprs
-            .iter()
-            .filter_map(|(_, e)| match &e.kind {
-                ExprKind::Block(block) => Some(&block.stmts),
+        let local_fns = local_fns.get_or_init(|| {
+            let blocks = hir.exprs.iter().filter_map(|(_, e)| match &e.kind {
+                ExprKind::Block(block) if e.span.module == module => Some(&block.stmts),
                 _ => None,
-            })
-            .flatten()
-            .find_map(|stmt| match stmt {
-                Stmt::LocalFn(f) if hir.locals[f.local].span == span => Some(f),
-                _ => None,
-            })?;
+            });
+            blocks
+                .flatten()
+                .filter_map(|stmt| match stmt {
+                    Stmt::LocalFn(f) => Some((hir.locals[f.local].span.range, &**f)),
+                    _ => None,
+                })
+                .collect()
+        });
+        let local = local_fns.get(&name.text_range())?;
         (local.body, types.locals.get(local.local)?)
     };
+    let (params, declared) = type_params_at(program, module, range.start());
     let Ty::Fn(ty) = ty else {
         return None;
     };
@@ -823,12 +831,51 @@ fn function_around<'a>(
     })
 }
 
-fn extend_annotation(
-    program: &TypedProgram,
+/// The type parameters of the definition whose body contains `offset`, and how many of them, from
+/// the first, are written and can be named there.
+fn type_params_at(program: &TypedProgram, module: ModuleId, offset: TextSize) -> (&[TyParam], u32) {
+    let hir = &program.hir;
+    let types = &program.types;
+    let around = |body: ExprId| {
+        let span = hir.exprs[body].span;
+        span.module == module && span.range.contains(offset)
+    };
+    let sig = |def| types.sigs.get(def).map_or(&[][..], |s| &s.scheme.params);
+    let found = hir.defs.iter().find_map(|(def, _)| match hir.item(def)? {
+        Item::Fn(item) if item.body.is_some_and(around) => {
+            Some((sig(def), item.sig.type_params.len()))
+        }
+        // `Self`, and those of the fn.
+        Item::TraitFn(item) if item.body.is_some_and(around) => {
+            Some((sig(def), 1 + item.sig.type_params.len()))
+        }
+        // Those of the impl. The trait names the others, which follow.
+        Item::Impl(item) => {
+            let f = item.fns.iter().find(|f| f.body.is_some_and(around))?;
+            Some((sig(f.def), item.type_params.len()))
+        }
+        Item::Handler(item) => {
+            let release = item.release.map(|(_, body)| body);
+            let mut bodies = item.ops.iter().filter_map(|op| op.body);
+            if !(item.init.into_iter().chain(release).any(around) || bodies.any(around)) {
+                return None;
+            }
+            let params = &types.ty_table.cons[types.ty_table.con(def)?].params;
+            Some((&params[..], params.len()))
+        }
+        _ => None,
+    });
+    let (params, declared) = found.unwrap_or_default();
+    (params, declared as u32)
+}
+
+fn extend_annotation<'a>(
+    program: &'a TypedProgram,
     analysis: &Analysis,
     module: ModuleId,
     diagnostic: &Diagnostic,
     tree: &ast::SourceFile,
+    local_fns: &LocalFns<'a>,
 ) -> Option<Fix> {
     let Some(Location::Span(span)) = diagnostic.location else {
         return None;
@@ -852,76 +899,123 @@ fn extend_annotation(
             _ => None,
         }
     })?;
-    let f = function_around(program, module, tree.syntax(), span.range)?;
-    let (body_row, declared_row, kind, clause) = if effects {
+    let f = function_around(program, module, tree.syntax(), span.range, local_fns)?;
+    let (body_row, declared_row, kind) = if effects {
         (
             program.types.effects.get(f.body)?,
             &f.ty.uses,
             SyntaxKind::USES_CLAUSE,
-            "uses",
         )
     } else {
         (
             program.types.errors.get(f.body)?,
             &f.ty.fails,
             SyntaxKind::FAILS_CLAUSE,
-            "fails",
         )
     };
-    let row = visible(&body_row.union(declared_row), f.declared);
-    let row = if f.node.kind() == SyntaxKind::FN_DECL {
-        row
-    } else {
-        local_clause(program, &row, f.declared)
-    };
-    if row.is_empty() || !Names::new(program, analysis, module).writable_row(&row) {
-        return None;
-    }
     let cons = &program.types.ty_table.cons;
-    // The clause of a local fn cannot name a capability that the fn captures, nor the hidden set
-    // of a parameter of the fn around it.
-    let adds_missing = row.elems().iter().any(|e| {
+    let names = Names::new(program, analysis, module);
+    let mut added = Vec::new();
+    // The declared set has the sets of the function-typed parameters too, which no clause names.
+    for e in body_row.elems() {
+        if declared_row.contains(e) || !in_clause(program, e, f.declared) {
+            continue;
+        }
         let e = Row::from_elems([e.clone()]);
-        let name = if effects {
+        if !names.writable_row(&e) {
+            return None;
+        }
+        added.push(if effects {
             e.display_effects(cons, f.params).to_string()
         } else {
             e.display_with(cons, f.params).to_string()
-        };
-        missing.iter().any(|m| *m == name)
-    });
-    if !adds_missing {
+        });
+    }
+    // The clause of a local fn cannot name a capability that the fn captures, nor the hidden set
+    // of a parameter of the fn around it.
+    if !added.iter().any(|a| missing.iter().any(|m| m == a)) {
         return None;
     }
-    let value = if effects {
-        row.display_uses(cons, f.params).to_string()
-    } else {
-        row.display_with(cons, f.params).to_string()
-    };
-    let replacement = format!("{clause} {value}");
-    let edit = clause_edit(&f.node, kind, &replacement)?;
-    Some((format!("Add missing {clause}: `{replacement}`"), vec![edit]))
+    added.sort();
+    let (edit, clause) = add_to_clause(&f.node, kind, &added)?;
+    let name = if effects { "uses" } else { "fails" };
+    Some((format!("Add missing {name}: `{clause}`"), vec![edit]))
 }
 
-/// The part of `row` that the clause of a local fn or a loop expression can name. Its type is not
-/// generalized, so the sets of its function-typed parameters are set variables, and its R has the
-/// capabilities themselves. The E of a loop expression also has the `break`s that leave it, which
-/// are no errors (`[fn.loop]`).
-fn local_clause(program: &TypedProgram, row: &Row, declared: u32) -> Row {
-    let break_ = program.hir.std_def("Generator", "Break");
-    Row::from_elems(
-        row.elems()
-            .iter()
-            .filter(|e| match e {
-                RowElem::Tag(tag) => {
-                    Some(tag.def) != break_
-                        && !tag.args.iter().any(|t| mentions_hidden(t, declared))
-                }
-                RowElem::Of(ty) => !mentions_hidden(ty, declared),
-                RowElem::Bound(_) => true,
-                RowElem::Var(_) | RowElem::Cap(_) => false,
-            })
-            .cloned(),
-    )
+/// Whether a clause can name `e`, an element of the E or R of a body. The hidden set of a
+/// function-typed parameter has no name. In a local fn, whose type is not generalized, it is a set
+/// variable, and R has the capabilities themselves. The E of a loop expression also has the
+/// `break`s that leave it, which are no errors (`[fn.loop]`).
+fn in_clause(program: &TypedProgram, e: &RowElem, declared: u32) -> bool {
+    match e {
+        RowElem::Tag(tag) => {
+            Some(tag.def) != program.hir.std_def("Generator", "Break")
+                && !tag.args.iter().any(|t| mentions_hidden(t, declared))
+        }
+        RowElem::Of(ty) => !mentions_hidden(ty, declared),
+        RowElem::Bound(i) => *i < declared,
+        RowElem::Var(_) | RowElem::Cap(_) => false,
+    }
+}
+
+/// Adds `names` to the `fails` or `uses` clause of `f` (a FN_DECL, LOCAL_FN or LOOP_EXPR), after
+/// what it says, which stays as it is written, comments included. Also returns what the clause then
+/// says, on one line.
+fn add_to_clause(f: &SyntaxNode, kind: SyntaxKind, names: &[String]) -> Option<(Edit, String)> {
+    let effects = kind == SyntaxKind::USES_CLAUSE;
+    let (keyword, separator) = if effects {
+        ("uses", ", ")
+    } else {
+        ("fails", " | ")
+    };
+    let clause_of = |names: &[String]| match names.join(separator) {
+        names if effects => format!("{keyword} {{ {names} }}"),
+        names => format!("{keyword} {names}"),
+    };
+    let Some(clause) = f.children().find(|n| n.kind() == kind) else {
+        let text = clause_of(names);
+        return Some((clause_edit(f, kind, &text)?, text));
+    };
+    let set = clause.children().next()?;
+    let token = |kind| set.children_with_tokens().find(|e| e.kind() == kind);
+    let added = names.join(separator);
+    let elements: Vec<SyntaxNode> = set.children().collect();
+    // Where they go in the text of the set, and with what.
+    let (at, inserted) = match elements.last() {
+        Some(last) => (last.text_range().end(), format!("{separator}{added}")),
+        None if token(SyntaxKind::COMMENT).is_none() => {
+            let text = clause_of(names);
+            return Some(((clause.text_range(), text.clone()), text));
+        }
+        None if effects => {
+            let brace = token(SyntaxKind::L_BRACE)?;
+            (brace.text_range().end(), format!(" {added}"))
+        }
+        // `fails` takes no braces around errors.
+        None => return None,
+    };
+    // The keyword is written anew: an old clause may say `use` (E1404).
+    let source = clause.text();
+    let start = clause.text_range().start();
+    let after_keyword = clause.first_token()?.text_range().end() - start;
+    let (from, at) = (set.text_range().start() - start, at - start);
+    let (open, close) = if effects && token(SyntaxKind::L_BRACE).is_none() {
+        ("{ ", " }")
+    } else {
+        ("", "")
+    };
+    let text = format!(
+        "{keyword}{}{open}{}{inserted}{}{close}",
+        source.slice(after_keyword..from),
+        source.slice(from..at),
+        source.slice(at..),
+    );
+    let written = elements.iter().map(|e| {
+        let text = e.text().to_string();
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    });
+    let all: Vec<String> = written.chain(names.iter().cloned()).collect();
+    Some(((clause.text_range(), text), clause_of(&all)))
 }
 
 fn imports(

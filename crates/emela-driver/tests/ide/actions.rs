@@ -316,11 +316,18 @@ fn extends_the_clauses_of_local_fns_and_loops() {
             "fn f() {\n  fn go(n: Int) -> Int fails Other { if n > 0 { fail Other } else { fail Bad } }\n  _ = go\n}\n",
             "fail Bad",
             "fn go(n: Int) -> Int",
-            "fails Bad | Other",
+            "fails Other | Bad",
         ),
         // The function passed to `go` brings its own errors, which no clause names.
         (
             "fn f() {\n  fn go(g: fn() -> Int) -> Int { if g() == 0 { fail Bad } else { 1 } }\n  _ = go\n}\n",
+            "fail Bad",
+            "fn go(g: fn() -> Int) -> Int",
+            "fails Bad",
+        ),
+        // Also where a call gives them.
+        (
+            "fn other() -> Int fails Other { fail Other }\nfn f() -> Int fails Other {\n  fn go(g: fn() -> Int) -> Int { if True { fail Bad } else { g() } }\n  go(other) escape { Bad -> 0 }\n}\n",
             "fail Bad",
             "fn go(g: fn() -> Int) -> Int",
             "fails Bad",
@@ -373,6 +380,79 @@ fn extends_the_clauses_of_local_fns_and_loops() {
         let edited = apply(&text, &found[0]);
         assert!(edited.contains(&format!("{header} {clause}")), "{edited}");
         assert_clean(&edited, &[]);
+    }
+}
+
+/// What a clause says stays as it is written: the type parameters of an impl or a handler, and the
+/// comments.
+#[test]
+fn keeps_what_the_clause_says() {
+    let head =
+        "effect Get[T] { fn get() -> T }\neffect Log { fn log() -> () }\ntype Box[A](value: A)\n";
+    let method = "impl Box[A]: Show {
+  fn show(self) {
+    fn go() -> A <uses> {
+      g <- Get[A]
+      _ = dbg(1)
+      g.get()
+    }
+    _ = go
+    \"\"
+  }
+}
+";
+    let operation = "handler Kept[A](value: A): Get[A] {
+  init(value: A) { Self(value:) }
+
+  fn get() {
+    fn go() -> A <uses> {
+      g <- Get[A]
+      _ = dbg(1)
+      g.get()
+    }
+    _ = go
+    self.value
+  }
+}
+";
+    let top = "fn go() -> Int <uses> { dbg(1) }\n";
+    let local = "fn f() {\n  fn go() -> Int <uses> { dbg(1) }\n  _ = go\n}\n";
+    for (around, clause, expected) in [
+        (method, "uses { Get[A] }", "uses { Get[A], Io }"),
+        (method, "uses { Io }", "uses { Io, Get[A] }"),
+        (method, "uses {}", "uses { Get[A], Io }"),
+        (operation, "uses { Get[A] }", "uses { Get[A], Io }"),
+        (operation, "uses { Io }", "uses { Io, Get[A] }"),
+        (top, "uses Log", "uses { Log, Io }"),
+        (
+            top,
+            "uses { Log, # keep this\n}",
+            "uses { Log, Io, # keep this\n}",
+        ),
+        (
+            local,
+            "uses { Log, # keep this\n  }",
+            "uses { Log, Io, # keep this\n  }",
+        ),
+        (top, "uses {\n  # nothing\n}", "uses { Io\n  # nothing\n}"),
+    ] {
+        let program = |clause: &str| format!("{head}{}", around.replace("<uses>", clause));
+        let text = program(clause);
+        let needle = if clause.contains("Io") {
+            "g.get()"
+        } else {
+            "dbg(1)"
+        };
+        let found = effect_fixes(&text, needle);
+        assert_eq!(found.len(), 1, "{text}");
+        let edited = apply(&text, &found[0]);
+        assert_eq!(edited, program(expected));
+        assert_clean(&edited, &[]);
+        // The title has the clause on one line, without its comments.
+        let elements = expected.split_whitespace().take_while(|w| *w != "#");
+        let title = elements.collect::<Vec<_>>().join(" ");
+        let title = title.trim_end_matches(',').trim_end_matches(" }");
+        assert_eq!(found[0].title, format!("Add missing uses: `{title} }}`"));
     }
 }
 
@@ -481,6 +561,19 @@ fn misspelled_punned_arguments_keep_their_labels() {
             "nun:",
             "go(nun:)",
             "go(nun: num)",
+        ),
+        // A label that the callee does not have is what is misspelled.
+        (
+            "type User(name: String)\nfn f(name: String) { User(nme:) }\n",
+            "nme:",
+            "User(nme:)",
+            "User(name:)",
+        ),
+        (
+            "fn plus(number: Int) -> Int { number + 1 }\nfn f(number: Int) { plus(numbr:) }\n",
+            "numbr:",
+            "plus(numbr:)",
+            "plus(number:)",
         ),
         // With its value, the name is the value alone.
         (
