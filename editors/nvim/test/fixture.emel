@@ -82,3 +82,8 @@ fn literals() {
 
 @external(js, "Math.sin")
 pure fn sin(x: Float) -> Float
+
+impl Wrapper: Service {
+  fn query by self.inner.query
+  fn by(self, by) { by }
+}

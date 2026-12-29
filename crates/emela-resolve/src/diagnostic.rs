@@ -164,16 +164,16 @@ pub enum DiagnosticKind {
     /// names the handler's constructor, and outside its init that is E4005.
     SelfValueOutside,
     /// `use E` written as an expression, which is deprecated (W4401, `[effect.use]`). `rewrite`
-    /// is the effect alias that means the same, when there is one.
+    /// is what replaces it.
     DeprecatedUse {
         effect: SmolStr,
-        rewrite: Option<DeprecatedRewrite>,
+        rewrite: DeprecatedRewrite,
     },
     /// A name of the bundled std that was renamed, used by its old name (E2115).
     Renamed { old: SmolStr, new: SmolStr },
     /// An effect alias written other than as the receiver of `x.op(...)` or `x.op` (E4404,
-    /// `[effect.use]`).
-    EffectAliasAsValue { name: SmolStr },
+    /// `[effect.use]`). `effect` is the effect it names, with its type arguments as written.
+    EffectAliasAsValue { name: SmolStr, effect: SmolStr },
     /// A handler member opened through an effect alias (`fs.Temporary()`, E4404,
     /// `[effect.use]`).
     MemberThroughEffectAlias {
@@ -261,6 +261,10 @@ pub enum Expected {
     /// `with X`: a handler, a layer, or a label. Any effect fits here: whether it is a label is
     /// left to type checking (E4202).
     WithItem,
+    /// `with x = X`: a handler, a layer (E4105, left to type checking), an effect or a label, which
+    /// binds the capability that provides it by name (`[effect.with]`), or a handler member, which
+    /// is not named in the message, as for `WithItem`.
+    BoundItem,
     /// The left of `by` in `with L by P`.
     Label,
     /// The right of `by` in `with L by P`: a handler, an effect, or a handler member
@@ -285,6 +289,7 @@ impl Expected {
             Expected::Effect => "effect",
             Expected::HandlerOrLayer => "handler or layer",
             Expected::WithItem => "handler, layer or label",
+            Expected::BoundItem => "handler, effect or label",
             Expected::Label => "label",
             Expected::HandlerOrEffect => "handler or effect",
             Expected::Error => "error",
@@ -294,14 +299,16 @@ impl Expected {
     }
 }
 
-/// How a deprecated `use E` can be rewritten to an effect alias with the same meaning
-/// ([`DiagnosticKind::DeprecatedUse`]).
+/// What replaces a deprecated `use E` ([`DiagnosticKind::DeprecatedUse`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeprecatedRewrite {
     /// `(use E).op(...)`: `alias <- E` before the statement, and `alias.op(...)` in place.
     InPlace { alias: SmolStr, op: SmolStr },
     /// `x = use E`, where x is only a receiver: `x <- E`.
     Binding { alias: SmolStr },
+    /// Anywhere else, `name <- E` for its operations, or `with name = E { ... }` for the value
+    /// (`[effect.with]`). `name` is the variable bound to `use E`, or `x`.
+    Named { name: SmolStr },
 }
 
 impl DiagnosticKind {
@@ -467,7 +474,7 @@ impl fmt::Display for DiagnosticKind {
                 write!(f, "`use {effect}` as an expression is deprecated")
             }
             DiagnosticKind::Renamed { old, new } => write!(f, "`{old}` was renamed `{new}`"),
-            DiagnosticKind::EffectAliasAsValue { name } => write!(
+            DiagnosticKind::EffectAliasAsValue { name, .. } => write!(
                 f,
                 "`{name}` is an effect alias, not a value: only `{name}.op(...)` and `{name}.op` can be written"
             ),

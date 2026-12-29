@@ -2,7 +2,7 @@
 
 use emela_resolve::ModuleId;
 use emela_resolve::hir::{
-    DefId, DefKind, DefModule, ExprId, ExprKind, Item, LocalFn, RefTarget, Span, Stmt,
+    DefId, DefKind, DefModule, ExprId, ExprKind, Item, LocalFn, RefTarget, Res, Span, Stmt,
 };
 use emela_syntax::ast::{self, AstNode};
 use emela_syntax::{DiagnosticCode, SyntaxKind, SyntaxNode, rewrite};
@@ -106,6 +106,12 @@ pub(super) fn quickfixes(
             _ => None,
         };
         if let Some((title, edits)) = edits {
+            actions.push(fix(title, diagnostic, edits));
+        }
+        if diagnostic.code == Some(code::DEPRECATED_USE)
+            && let Some((title, edits)) =
+                bind_deprecated_use(program, module, tree.syntax(), diagnostic, span.range, text)
+        {
             actions.push(fix(title, diagnostic, edits));
         }
         if diagnostic.code == Some(code::MISSING_PATTERN_FIELDS) {
@@ -412,6 +418,93 @@ fn new_name(diagnostic: &Diagnostic) -> Option<&str> {
         .split_once("` was renamed `")?
         .1
         .strip_suffix('`')
+}
+
+/// `x = use E` whose x is not only a receiver (W4401, `[lsp.code-action]`): the statements after
+/// it, up to the end of its block, go into `with x = E { ... }`. This fix is applied only when
+/// it is chosen: x may leave the block, and then the result is E4405. It is not offered when no
+/// statement follows, nor when E lacks type arguments that a named item needs (E4008).
+fn bind_deprecated_use(
+    program: &TypedProgram,
+    module: ModuleId,
+    root: &SyntaxNode,
+    diagnostic: &Diagnostic,
+    range: TextRange,
+    text: &str,
+) -> Option<Fix> {
+    let hir = &program.hir;
+    let use_expr = root
+        .descendants()
+        .find(|n| n.kind() == SyntaxKind::USE_EXPR && n.text_range() == range)?;
+    let binding = ast::Binding::cast(use_expr.parent()?)?;
+    if binding.ty().is_some() {
+        return None;
+    }
+    let name = binding.lhs()?.syntax().text().to_string();
+    let effect = use_expr
+        .text()
+        .to_string()
+        .trim_start_matches("use")
+        .trim()
+        .to_owned();
+    // The help names x only when it is a single name that an effect alias cannot replace.
+    let help = format!("help: write `{name} <- {effect}`, or bind it: `with {name} = ");
+    if !diagnostic.notes.iter().any(|n| n.starts_with(&help)) {
+        return None;
+    }
+    let (def, args) = hir.exprs.iter().find_map(|(_, e)| match &e.kind {
+        ExprKind::Use {
+            effect: Res::Def(def),
+            args,
+        } if e.span.module == module && e.span.range == range => Some((*def, args)),
+        _ => None,
+    })?;
+    let Some(Item::Effect(item)) = hir.item(def) else {
+        return None;
+    };
+    let may_omit = ["Tasks", "Spawn"]
+        .iter()
+        .any(|name| hir.std_def("Task", name) == Some(def));
+    if hir.is_provided_by_host(def)
+        || (args.is_empty() && !item.type_params.is_empty() && !may_omit)
+    {
+        return None;
+    }
+    let binding = binding.syntax();
+    let block = binding
+        .parent()
+        .filter(|p| p.kind() == SyntaxKind::BLOCK_EXPR)?;
+    binding.next_sibling()?;
+    let close = block
+        .children_with_tokens()
+        .filter(|e| e.kind() == SyntaxKind::R_BRACE)
+        .last()?
+        .text_range()
+        .start();
+    let start = binding.text_range().end();
+    // Comments after the last statement stay in the block with it.
+    let rest = text[usize::from(start)..usize::from(close)].trim_end();
+    let end = start + TextSize::of(rest);
+    let head = format!("with {name} = {effect}");
+    let mut edits = vec![(binding.text_range(), format!("{head} {{"))];
+    for (i, _) in rest.match_indices('\n') {
+        let at = start + TextSize::try_from(i + 1).ok()?;
+        let blank = text[usize::from(at)..]
+            .lines()
+            .next()
+            .is_none_or(|line| line.trim().is_empty());
+        // The lines of a string are its value.
+        let in_string = root.token_at_offset(at).right_biased().is_some_and(|t| {
+            t.parent_ancestors()
+                .any(|n| n.kind() == SyntaxKind::STRING && n.text_range().start() < at)
+        });
+        if !blank && !in_string {
+            edits.push((TextRange::empty(at), "  ".to_owned()));
+        }
+    }
+    let line = indent(text, binding.text_range().start());
+    edits.push((TextRange::empty(end), format!("{}{line}}}", newline(text))));
+    Some((format!("Bind `{name}` with `{head}`"), edits))
 }
 
 /// `use E` written as an expression (W4401, `[effect.use]`), rewritten to an effect alias when
