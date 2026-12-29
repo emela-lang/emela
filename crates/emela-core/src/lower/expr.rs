@@ -304,6 +304,7 @@ impl<'a> Lowerer<'a> {
                 self.call(id, callee, written)
             }
             ExprKind::Binary { op, lhs, rhs } => self.binary(*op, *lhs, *rhs, e.span),
+            ExprKind::Unary { operand, .. } if self.never_returns(*operand) => self.expr(*operand),
             ExprKind::Unary { op, operand } => {
                 let (op, ty) = match op {
                     UnaryOp::Neg => (UnOp::Neg, self.op_ty(*operand)),
@@ -504,6 +505,9 @@ impl<'a> Lowerer<'a> {
     }
 
     pub(super) fn binary(&mut self, op: BinaryOp, lhs: ExprId, rhs: ExprId, span: Span) -> Expr {
+        if self.never_returns(lhs) {
+            return self.expr(lhs);
+        }
         let operand = self.op_ty(lhs);
         let (op, ty) = match op {
             BinaryOp::Add => (BinOp::Add, operand),
@@ -538,6 +542,13 @@ impl<'a> Lowerer<'a> {
             lhs: Box::new(self.expr(lhs)),
             rhs: Box::new(self.expr(rhs)),
         }
+    }
+
+    /// Whether the type of the first operand of an operator is `Never`. Nothing after such an
+    /// operand is evaluated, so the operand stands for the whole expression: there are no
+    /// operators on `Never`.
+    fn never_returns(&self, operand: ExprId) -> bool {
+        matches!(self.expr_ty(operand), Ty::Never)
     }
 
     /// The operand type of `==` on values whose primitive operand type is `operand`:
@@ -620,6 +631,7 @@ impl<'a> Lowerer<'a> {
         let text = self.source_text(c.span);
         if let ExprKind::Binary { op, lhs, rhs } = &c.kind
             && let Some(bin) = comparison(*op)
+            && !self.never_returns(*lhs)
         {
             let ty = self.ty(self.expr_ty(*lhs));
             let op_ty = match (self.op_ty(*lhs), bin) {

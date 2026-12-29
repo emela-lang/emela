@@ -1,0 +1,26 @@
+name: CI / Lint
+
+# Formatting and clippy of the compiler's Rust code. Called from ci.yml.
+#
+# It uses nothing of ci-build.yml, so it starts at once and reports before the build is done.
+#
+# A push to main runs it to refill its cache (ci.yml). Only main saves the cache.
+
+on:
+  workflow_call:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: lint
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Unicode tables
+        run: python3 scripts/gen-unicode-tables.py --check
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings

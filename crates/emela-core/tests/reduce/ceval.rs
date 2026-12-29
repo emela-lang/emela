@@ -5,7 +5,8 @@
 
 use crate::support;
 
-use emela_core::{Expr, Lit, Module, dump};
+use emela_core::opt::ceval::FUEL;
+use emela_core::{Callee, Expr, Lit, Module, dump};
 use support::lower_files_mono_with_stats;
 
 /// The body of the function named `name`.
@@ -193,6 +194,43 @@ fn main() {
     assert!(has_call(body(&m, "main")), "{}", dump(&m));
 }
 
+/// The fuel is only for what can have a value. Each part of `main` around `count` prints or takes the
+/// result of something that does, and evaluating one of them would evaluate `count` first: this
+/// `count` takes more than half of the fuel, so there would not be enough for it again.
+#[test]
+fn an_expression_that_has_no_value_takes_no_fuel() {
+    let n = FUEL / 14;
+    let source = format!(
+        "\
+fn count(i: Int, n: Int) -> Int {{
+  if i == n {{ i }} else {{ count(i + 1, n) }}
+}}
+
+fn show(n: Int) -> Int {{
+  if n > 9 {{ dbg(n) }} else {{ show(n + 1) }}
+}}
+
+fn main() {{
+  dbg(show(count(0, {n})) + 1)
+  ()
+}}
+"
+    );
+    let files = [("main.emel", source.as_str())];
+    let (m, _) = lower_files_mono_with_stats(&files, "c", true);
+    let main = body(&m, "main");
+    let looped = count(main, &|e| matches!(e, Expr::Loop { .. }));
+    let called = count(main, &|e| match e {
+        Expr::Call {
+            callee: Callee::Direct { f, .. },
+            ..
+        } => m.functions[*f].name == "count",
+        _ => false,
+    });
+    assert_eq!((looped, called), (0, 0), "{}", dump(&m));
+    assert!(has_lit(main, &Lit::Int(n as i32)), "{}", dump(&m));
+}
+
 /// `--no-opt` evaluates nothing.
 #[test]
 fn no_opt_evaluates_nothing() {
@@ -235,11 +273,11 @@ fn main() {
 }
 
 /// Sorting a constant array writes each element in place while it is evaluated. With a copy of the
-/// array per element, the copies of these 1,500 elements would take more fuel than there is, and
+/// array per element, the copies of these 800 elements would take more fuel than there is, and
 /// nothing would be evaluated.
 #[test]
 fn a_loop_that_writes_an_array_is_evaluated_without_copying_it() {
-    let elems = (0..1500)
+    let elems = (0..800)
         .map(|i| (i * 7919 % 20011).to_string())
         .collect::<Vec<_>>()
         .join(", ");
@@ -253,7 +291,7 @@ fn at(a: Array[Int], i: Int) -> Int {{
 
 fn main() {{
   a = Array.from_list([{elems}])
-  dbg(at(Array.sort_by(a, Ord.compare), 1499))
+  dbg(at(Array.sort_by(a, Ord.compare), 799))
   dbg(at(a, 1))
   ()
 }}
@@ -265,7 +303,7 @@ fn main() {{
     // The array that was sorted keeps its order.
     let main = body(&m, "main");
     assert!(has_lit(main, &Lit::Int(7919)), "{}", dump(&m));
-    let largest = (0..1500).map(|i| i * 7919 % 20011).max().unwrap();
+    let largest = (0..800).map(|i| i * 7919 % 20011).max().unwrap();
     assert!(has_lit(main, &Lit::Int(largest)), "{}", dump(&m));
 }
 

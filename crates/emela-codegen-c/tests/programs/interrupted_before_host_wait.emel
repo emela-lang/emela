@@ -1,0 +1,50 @@
+# A task that is interrupted while it can run (`[task.interrupt]`) and then calls a `suspend fn`
+# external function starts the operation of the host, and cancels it instead of waiting for it
+# (`[ext.call]`). What the host completes it with is not used.
+import Std.Clock.{Clock, SystemClock}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Tasks}
+
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+pure fn print(s: String) -> ()
+
+@external(js, "./refuse.mjs", "refuse")
+@external(c, "./refuse.c", "emela_test_refuse")
+suspend fn refuse() -> ()
+
+effect Refuse {
+  suspend fn after_take() -> ()
+}
+
+handler Refuses(q: use Queue[Int]): Refuse {
+  init(q: use Queue[Int]) { Self(q:) }
+
+  # The value taken is not lost when the interruption arrives before the task goes on.
+  fn after_take() {
+    n = self.q.take() escape { QueueClosed -> 0 }
+    print("took #{n}")
+    refuse()
+    print("not reached")
+  }
+}
+
+fn main() {
+  with q = Queue[Int](capacity: 1) {
+    with Refuses(q:), tasks = Tasks() {
+      tasks.start(|| {
+        r <- Refuse
+        r.after_take()
+      })
+      tasks.start(|| ()).join()
+      _ = q.try_offer(7)
+    }
+    print("left the group")
+    # The host has a turn while `main` waits, after the task has unwound.
+    with SystemClock {
+      clock <- Clock
+      clock.sleep(1)
+    }
+    print("end")
+  }
+}
