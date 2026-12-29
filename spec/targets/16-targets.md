@@ -4,7 +4,9 @@ The same program MUST give the same observable results on every target. For the 
 
 There are three targets: JS, WASM and native. JS and WASM are Tier 1, and native is Tier 2. A Tier 2 target has the same meaning as Tier 1, meets every rule in this chapter, and passes the same test suite. However, new features MAY arrive later than on Tier 1.
 
-The native target makes an executable for the machine that builds it, by emitting C and compiling it with the C compiler and the C library of that machine (`[target.native]`). The supported platforms are macOS on arm64 and Linux on x86_64 with glibc, the platforms for which the compiler is released and on which the native target is tested. On another POSIX system the native target MAY work, and it is not tested. Windows is not supported (18.1 #39). The constructs that the native target does not support yet are in `[target.native.unsupported]`, and using them is a compile error. The observable behavior of each target is in `[target.js]`, `[target.wasm]` and `[target.native]`.
+The compiler is released for macOS on arm64, Linux on x86_64 with glibc, and Windows on x86_64 (from 0.28). On each of them, every command (Appendix B), the JS target and the WASM target are supported and tested.
+
+The native target makes an executable for the machine that builds it, by emitting C and compiling it with the C compiler and the C library of that machine (`[target.native]`). The native target supports macOS on arm64 and Linux on x86_64 with glibc, on which it is tested. On another POSIX system the native target MAY work, and it is not tested. The native target is not supported on Windows (18.1 #39). The constructs that the native target does not support yet are in `[target.native.unsupported]`, and using them is a compile error. The observable behavior of each target is in `[target.js]`, `[target.wasm]` and `[target.native]`.
 
 The JS target assumes a host that runs on a server: Node 22 or later, or Bun 1.4.3 or later. Browsers are not a target. The platform handlers (15.2) do not specify how they behave in a browser.
 
