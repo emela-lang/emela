@@ -7,7 +7,7 @@ use emela_resolve::hir::{DefId, DefKind, Program};
 use emela_resolve::{BuiltinModules, Import, ModuleId, ModuleName, NoBuiltins};
 use emela_syntax::ast::{self, AstNode};
 use emela_syntax::{Parse, SyntaxFeatures, SyntaxKind};
-use emela_types::{CheckOptions, ProgramTypes, check_program_with};
+use emela_types::{CheckOptions, check_program_with};
 use la_arena::ArenaMap;
 
 use crate::check::analysis::Analysis;
@@ -452,7 +452,6 @@ impl<B: BuiltinModules> Frontend for Typecheck<B> {
         self.http_service = emela_types::is_http_service(&hir);
         let mut types = check_program_with(&hir, &options);
         types.diags.extend(export_diagnostics);
-        drop_bound_item_helps(&mut diagnostics, &types, analysis);
         // Inference proceeds in call order, so sort by file and position like name resolution.
         let mut type_diagnostics: Vec<Diagnostic> = types
             .diags
@@ -792,42 +791,6 @@ fn with_match_on_logical(
             .with_help(format!(
                 "to match on the right operand of `{op}` only, enclose it and the `match` in parentheses"
             )),
-    }
-}
-
-/// Leaves out the help of W4401 and E4404 that suggests a bound item where the body of the
-/// `with` that provides the effect also uses it by name: a bound item provides nothing by name,
-/// so the rewrite would send those uses to an outer handler (`[effect.with]`).
-fn drop_bound_item_helps(
-    diagnostics: &mut [Diagnostic],
-    types: &ProgramTypes,
-    analysis: &Analysis,
-) {
-    if types.bound_item_redirects.is_empty() {
-        return;
-    }
-    let redirects: Vec<crate::Span> = types
-        .bound_item_redirects
-        .iter()
-        .filter_map(|s| {
-            let &file = analysis.files.get(s.module)?;
-            Some(crate::Span::new(file, s.range))
-        })
-        .collect();
-    for d in diagnostics {
-        let suggests = matches!(
-            d.code,
-            Some(
-                crate::diagnostic::code::DEPRECATED_USE
-                    | crate::diagnostic::code::EFFECT_ALIAS_MISUSE
-            )
-        );
-        if suggests && matches!(&d.location, Some(Location::Span(s)) if redirects.contains(s)) {
-            d.notes.retain(|n| {
-                !(n.starts_with(crate::diagnostic::HELP_PREFIX)
-                    && n.contains(crate::diagnostic::NAMED_ITEM_SUGGESTION))
-            });
-        }
     }
 }
 

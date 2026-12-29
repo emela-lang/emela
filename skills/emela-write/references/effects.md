@@ -14,6 +14,7 @@ fn greet() {
 - Not `Console.print_line(...)` (E2106) and not `(use Console).print_line(...)` (deprecated, W4401).
 - An effect with type parameters needs them: `state <- State[Int]` (E4008 otherwise).
 - Import the effect by name: `import Std.Console.{Console}`.
+- `name <- Effect` is not a value: only `name.op(...)` can be written. To pass the capability to a function or keep it in a closure that an external function calls, bind it: `with console = Console { show(console) }` (E4404 otherwise). It opens no new handler, and cannot leave the `with` (E4405).
 
 ## Declaring an effect and a handler
 

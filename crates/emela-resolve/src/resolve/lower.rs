@@ -115,9 +115,10 @@ pub(crate) fn lower_item(resolver: &mut Resolver<'_>, pending: Pending) {
     lower.report_deprecated_uses();
 }
 
-/// The name of an effect alias made for `use E` called in place: the effect's name in
-/// lower snake case (`log_store` for `LogStore`, `state` for `State[Int]`).
-pub(crate) fn alias_name(effect: &str) -> SmolStr {
+/// The name of an effect alias made for `use E` called in place, or of a variable that a
+/// diagnostic binds to the capability of an effect: the effect's name in lower snake case
+/// (`log_store` for `LogStore`, `state` for `State[Int]`).
+pub fn alias_name(effect: &str) -> SmolStr {
     let name = effect.split('[').next().unwrap_or(effect);
     let name = name.rsplit('.').next().unwrap_or(name).trim();
     let mut out = String::new();
@@ -148,6 +149,8 @@ enum UseForm {
     InPlace { op: SmolStr },
     /// `x = use E`.
     Binding(LocalId),
+    /// `x: T = use E`.
+    Annotated(LocalId),
     /// Anywhere else: an argument, an element, a return value.
     Value,
 }
@@ -183,8 +186,8 @@ struct Lower<'r, 'a> {
     /// `[effect.label]`); taken by the expression or the item of `with` that names it.
     member_label: Option<DefId>,
     /// The effect aliases declared in the item (`x <- E`), with the effect and its type
-    /// arguments (`[effect.use]`).
-    effect_aliases: FxHashMap<LocalId, (Res, Vec<TypeId>)>,
+    /// arguments (`[effect.use]`), and both as written.
+    effect_aliases: FxHashMap<LocalId, (Res, Vec<TypeId>, SmolStr)>,
     /// Set while the base of `x.op` is lowered: a reference to an effect alias is allowed there.
     alias_receiver: bool,
     /// The `use E` expressions of the item, reported at its end (W4401).

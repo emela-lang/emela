@@ -280,9 +280,9 @@ pub enum DiagnosticKind {
     /// A layer bound to a name in `with` (E4105, `[effect.with]`): it provides more than one
     /// effect.
     BoundLayer { layer: SmolStr },
-    /// A label item that makes no handler (`L`, `L by P` where P is an effect) bound to a name
-    /// (E4105, `[effect.with]`). `item` is the item as written without its name, `name` the name
-    /// it is bound to, and `effect` the effect it provides when it has no name.
+    /// A label item that makes no handler (`L by P` where P is an effect) bound to a name (E4105,
+    /// `[effect.with]`). `item` is the item as written without its name, `name` the name it is
+    /// bound to, and `effect` the effect it provides when it has no name.
     BoundLabelItem {
         item: SmolStr,
         name: SmolStr,
@@ -442,11 +442,13 @@ pub enum DiagnosticKind {
     /// Type parameters on an operation of a user effect (E1213, spec 8.1). Only built-in effects
     /// may have them.
     OpTypeParams { op: SmolStr },
-    /// `use` of a host effect, a host kind or External (E4402, `[effect.host]`,
-    /// `[effect.external]`). None has operations; only the host provides them. `host_kind` and
-    /// `external` tell the last two apart.
+    /// `use` of a host effect, a host kind or External, or a named item that binds one (`bound`,
+    /// `x = Async`, `[effect.with]`) (E4402, `[effect.host]`, `[effect.external]`). None has
+    /// operations; only the host provides them. `host_kind` and `external` tell the last two
+    /// apart.
     UseHostEffect {
         effect: SmolStr,
+        bound: bool,
         host_kind: bool,
         external: bool,
     },
@@ -505,15 +507,13 @@ pub enum DiagnosticKind {
     },
     /// The R of a callback passed to or returned from an external function contains effects
     /// (E5003, `[ext.boundary]`): the host calls it without handlers. `callee` is the external
-    /// function, `None` at the declaration. `bound_item` is false when a bound item would not
-    /// help: the body of the `with` that provides one of the effects also uses it by name outside
-    /// the callback, and a bound item provides nothing by name (`[effect.with]`). `externals`
-    /// names the modules whose External is among `effects` (`Log` for `Log.External`): only a
+    /// function, `None` at the declaration. `first` is the first of the effects with its type
+    /// arguments, for the help, which binds its capability (`[effect.with]`). `externals` names the modules whose External is among `effects` (`Log` for `Log.External`): only a
     /// handler of that module can give the callback to the host (`[effect.external]`).
     CallbackEffects {
         effects: Vec<SmolStr>,
         callee: Option<SmolStr>,
-        bound_item: bool,
+        first: SmolStr,
         externals: Vec<SmolStr>,
     },
     /// The R of a callback passed to an external function contains capabilities, and the
@@ -576,11 +576,14 @@ pub enum DiagnosticKind {
     EffectAsType { name: SmolStr },
     /// Missing type arguments of an effect with type parameters (E4008, spec 8.1): `use State`
     /// and `handler H: State`. `handler` names the handler in the handler case; `params`
-    /// names the effect's type parameters.
+    /// names the effect's type parameters. `open` is how an item opens the built-in handler with
+    /// the name of the effect (`Queue(capacity: ...)`), for a named item (`x = Queue`,
+    /// `[effect.with]`), which may have meant it.
     MissingEffectTypeArgs {
         effect: SmolStr,
         params: Vec<SmolStr>,
         handler: Option<SmolStr>,
+        open: Option<SmolStr>,
     },
     /// An effect type parameter used as a set (E4009, spec 8.1). Effect type parameters are
     /// ordinary types only.
@@ -770,9 +773,10 @@ pub struct LayerArg {
 }
 
 impl DiagnosticKind {
-    /// E4402 for `effect`, which only the host provides.
-    pub(crate) fn use_host_effect(program: &Program, effect: DefId) -> Self {
+    /// E4402 for `effect`, which only the host provides. `bound` tells a named item from `use`.
+    pub(crate) fn use_host_effect(program: &Program, effect: DefId, bound: bool) -> Self {
         DiagnosticKind::UseHostEffect {
+            bound,
             effect: program.defs[effect].name.clone(),
             host_kind: program.is_host_kind(effect),
             external: program.is_external_effect(effect),

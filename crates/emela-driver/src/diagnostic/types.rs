@@ -1096,6 +1096,7 @@ impl Diagnostic {
                 effect,
                 params,
                 handler,
+                open,
             } => {
                 let holes = vec!["..."; params.len()].join(", ");
                 let message = match handler {
@@ -1110,7 +1111,11 @@ impl Diagnostic {
                         )
                     }
                     None => {
-                        help = Some(format!("write the types, like `{effect}[{holes}]`"));
+                        let types = format!("write the types, like `{effect}[{holes}]`");
+                        help = Some(match open {
+                            Some(open) => format!("{types}, or open a new one: `{open}`"),
+                            None => types,
+                        });
                         format!(
                             "missing type arguments for effect `{effect}[{}]`",
                             params.join(", ")
@@ -1316,19 +1321,20 @@ impl Diagnostic {
             ),
             TypeDiagnosticKind::UseHostEffect {
                 effect,
+                bound,
                 host_kind,
                 external,
-            } => (
-                Severity::Error,
-                Some(code::USE_HOST_EFFECT),
-                if *external {
-                    format!("`{effect}` cannot be used with `use`")
+            } => {
+                let verb = if *bound { "bound" } else { "used with `use`" };
+                let message = if *external {
+                    format!("`{effect}` cannot be {verb}")
                 } else if *host_kind {
-                    format!("`{effect}` is a host kind and cannot be used with `use`")
+                    format!("`{effect}` is a host kind and cannot be {verb}")
                 } else {
-                    format!("`{effect}` is a host effect and cannot be used with `use`")
-                },
-            ),
+                    format!("`{effect}` is a host effect and cannot be {verb}")
+                };
+                (Severity::Error, Some(code::USE_HOST_EFFECT), message)
+            }
             TypeDiagnosticKind::UsesOnPure => {
                 help = Some("remove it".to_owned());
                 (
@@ -1569,14 +1575,13 @@ impl Diagnostic {
             TypeDiagnosticKind::CallbackEffects {
                 effects,
                 callee,
-                bound_item,
+                first,
                 externals,
             } => {
-                if *bound_item {
-                    help = Some(
-                        "capture the capability of a named item (`with g = H { ... }`) and call its operations".to_owned(),
-                    );
-                }
+                help = Some(format!(
+                    "bind the capability that provides `{first}` (`with {} = {first} {{ ... }}`) and call its operations",
+                    emela_resolve::alias_name(first)
+                ));
                 // The External of another module (`[effect.external]`): only a handler of that
                 // module can give the callback to the host.
                 let only_externals = !externals.is_empty() && externals.len() == effects.len();
