@@ -299,6 +299,106 @@ fn extends_written_annotations_without_losing_existing_members() {
     assert_clean(&apply(text, &actions[0]), &[]);
 }
 
+/// E3201 and E4301 in the body of a local fn or of a loop expression are about its own clauses, not
+/// those of the fn around it (`[fn.local]`, `[fn.loop]`, issue #1420).
+#[test]
+fn extends_the_clauses_of_local_fns_and_loops() {
+    let head = "import Std.Seq\n\nerror Bad\nerror Other\neffect Log { fn log() -> () }\neffect Clock { fn now() -> Int }\ntype Pt(x: Int)\n";
+    for (body, needle, header, clause) in [
+        // Whatever the fn around it declares.
+        (
+            "fn f() -> Int fails Other {\n  fn go() -> Int { fail Bad }\n  _ = go\n  fail Other\n}\n",
+            "fail Bad",
+            "fn go() -> Int",
+            "fails Bad",
+        ),
+        (
+            "fn f() {\n  fn go(n: Int) -> Int fails Other { if n > 0 { fail Other } else { fail Bad } }\n  _ = go\n}\n",
+            "fail Bad",
+            "fn go(n: Int) -> Int",
+            "fails Bad | Other",
+        ),
+        // The function passed to `go` brings its own errors, which no clause names.
+        (
+            "fn f() {\n  fn go(g: fn() -> Int) -> Int { if g() == 0 { fail Bad } else { 1 } }\n  _ = go\n}\n",
+            "fail Bad",
+            "fn go(g: fn() -> Int) -> Int",
+            "fails Bad",
+        ),
+        // Between the return type and the `uses` clause.
+        (
+            "fn f() {\n  fn go() -> Int uses {} { fail Bad }\n  _ = go\n}\n",
+            "fail Bad",
+            "fn go() -> Int",
+            "fails Bad",
+        ),
+        (
+            "fn f() {\n  fn go(log: use Log) -> Int uses {} {\n    clock <- Clock\n    log.log()\n    clock.now()\n  }\n  _ = go\n}\n",
+            "clock.now()",
+            "fn go(log: use Log) -> Int",
+            "uses { Clock }",
+        ),
+        // In a method, which has no clauses to write.
+        (
+            "impl Pt: Show {\n  fn show(self) {\n    fn go() -> Int { fail Bad }\n    _ = go\n    \"\"\n  }\n}\n",
+            "fail Bad",
+            "fn go() -> Int",
+            "fails Bad",
+        ),
+        // A `break` leaves the loop expression as an error that no clause names.
+        (
+            "fn f() -> () fails Bad {\n  for x <- Seq.from_list([1]) {\n    loop go(n: x) -> () {\n      if n == 0 { fail Bad } else { if n == 1 { break } else { go(n - 1) } }\n    }\n  }\n}\n",
+            "fail Bad }",
+            "loop go(n: x) -> ()",
+            "fails Bad",
+        ),
+        // The initial values of a loop expression are outside it.
+        (
+            "fn bad() -> Int fails Bad { fail Bad }\nfn f() -> Int {\n  loop go(n: bad()) -> Int { if n == 0 { 1 } else { go(n - 1) } }\n}\n",
+            "bad()) ->",
+            "fn f() -> Int",
+            "fails Bad",
+        ),
+    ] {
+        let text = format!("{head}{body}");
+        let found = effect_fixes(&text, needle);
+        assert_eq!(found.len(), 1, "{body}");
+        assert_eq!(
+            found[0].title,
+            format!(
+                "Add missing {}: `{clause}`",
+                clause.split(' ').next().unwrap()
+            )
+        );
+        let edited = apply(&text, &found[0]);
+        assert!(edited.contains(&format!("{header} {clause}")), "{edited}");
+        assert_clean(&edited, &[]);
+    }
+}
+
+/// The clause of a local fn cannot name a capability that the fn captures, nor what a parameter of
+/// the fn around it fails with: no quick fix.
+#[test]
+fn no_fix_for_what_a_local_fn_cannot_declare() {
+    let head = "error Bad\neffect Log { fn log() -> () }\neffect Clock { fn now() -> Int }\n";
+    let text = format!(
+        "{head}fn f(log: use Log) -> Int uses {{ Clock }} {{\n  fn go() -> Int uses {{}} {{\n    clock <- Clock\n    log.log()\n    clock.now()\n  }}\n  go()\n}}\n"
+    );
+    assert!(fixes(&text, "log.log()", &[]).is_empty());
+    assert_eq!(
+        fixes(&text, "clock.now()", &[])[0].title,
+        "Add missing uses: `uses { Clock }`"
+    );
+    let text = format!(
+        "{head}fn f(g: fn() -> Int) -> Int {{\n  fn go() -> Int {{ if g() == 0 {{ fail Bad }} else {{ 1 }} }}\n  go()\n}}\n"
+    );
+    assert!(fixes(&text, "g() ==", &[]).is_empty());
+    assert_eq!(
+        fixes(&text, "fail Bad", &[])[0].title,
+        "Add missing fails: `fails Bad`"
+    );
+}
+
 /// A function value whose E does not fit the expected function type has the code of an error not
 /// declared in `fails` (E3201, `[diag.list]`), but no clause to extend: no quick fix.
 #[test]
@@ -325,6 +425,82 @@ fn effect_fixes_do_not_propagate_from_main_tests_or_constants() {
     assert!(effect_fixes(text, "use Log").is_empty());
     let text = "effect Log { fn log() -> () }\nconst X = (use Log).log()\n";
     assert!(effect_fixes(text, "use Log").is_empty());
+}
+
+/// An import goes on a line of its own after that of the last import, past a comment there, and the
+/// lines end as those of the file do (issue #1420).
+#[test]
+fn imports_follow_the_line_of_the_last_import() {
+    let body = "\nfn f() { Duration.milliseconds(1) }\n";
+    for (head, expected) in [
+        ("", "import Std.Duration\n"),
+        ("import Std.Set\n", "import Std.Set\nimport Std.Duration\n"),
+        (
+            "import Std.Set # sets\n",
+            "import Std.Set # sets\nimport Std.Duration\n",
+        ),
+        (
+            "import Std.State.{\n  State, # a cell\n} # state\n",
+            "import Std.State.{\n  State, # a cell\n} # state\nimport Std.Duration\n",
+        ),
+    ] {
+        for newline in ["\n", "\r\n"] {
+            let lines = |text: &str| text.replace('\n', newline);
+            let text = lines(&format!("{head}{body}"));
+            let found = fixes(&text, "Duration.", &[]);
+            let action = found
+                .iter()
+                .find(|a| a.title == "Import `Std.Duration`")
+                .unwrap();
+            let edited = apply(&text, action);
+            assert_eq!(edited, lines(&format!("{expected}{body}")));
+            assert_clean(&edited, &[]);
+        }
+    }
+}
+
+/// The name of an argument written without its value is its label too, which stays: the value is
+/// written after it (issue #1420).
+#[test]
+fn misspelled_punned_arguments_keep_their_labels() {
+    for (text, needle, from, to) in [
+        (
+            "type User(name: String)\nfn f(nme: String) { User(name:) }\n",
+            "name:) }",
+            "User(name:)",
+            "User(name: nme)",
+        ),
+        (
+            "type User(name: String, age: Int)\nfn f(nme: String, u: User) { User(name:, ..u) }\n",
+            "name:, ..",
+            "User(name:, ..u)",
+            "User(name: nme, ..u)",
+        ),
+        (
+            "fn f(num: Int) {\n  loop go(nun:) { if nun == 0 { 1 } else { go(nun - 1) } }\n}\n",
+            "nun:",
+            "go(nun:)",
+            "go(nun: num)",
+        ),
+        // With its value, the name is the value alone.
+        (
+            "type User(name: String)\nfn f(name: String) { User(name: nam) }\n",
+            "nam)",
+            "User(name: nam)",
+            "User(name: name)",
+        ),
+    ] {
+        let found = fixes(text, needle, &[]);
+        assert_eq!(found.len(), 1, "{text}");
+        let edited = apply(text, &found[0]);
+        assert_eq!(edited, text.replace(from, to));
+        assert_clean(&edited, &[]);
+    }
+    let text = "type User(name: String)\nfn f(nme: String) { User(name:) }\n";
+    assert_eq!(
+        fixes(text, "name:) }", &[])[0].title,
+        "Replace with `name: nme`"
+    );
 }
 
 #[test]
@@ -553,6 +729,15 @@ fn deprecated_uses_are_rewritten_to_effect_aliases() {
     );
     assert_clean(&edited, &[]);
     assert_eq!(deprecated(&edited), 0);
+
+    // The new line ends as those of the file do.
+    let text =
+        format!("{prelude}fn f() {{\n  (use Logger).info(\"a\")\n}}\n").replace('\n', "\r\n");
+    let edited = apply(&text, &fixes(&text, "use Logger", &[])[0]);
+    assert!(
+        edited.contains("  logger <- Logger\r\n  logger.info(\"a\")\r\n"),
+        "{edited}"
+    );
 
     // A statement that does not start its line.
     let text = format!("{prelude}fn f() {{\n  with Quiet {{ (use Logger).info(\"a\") }}\n}}\n");
