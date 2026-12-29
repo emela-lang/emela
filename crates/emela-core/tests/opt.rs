@@ -333,9 +333,11 @@ fn main() {
     assert!(!ir.contains("@Std.Bytes.get("), "{ir}");
 }
 
-/// A guard, a literal pattern, a read that a name holds and a user's `or` are not the shapes that
-/// the laws match, so they keep the `Option`. So does a `match` that chooses between a function
-/// that may fail and one that does not: the other order of the arms would give it another type.
+/// A guard, a literal pattern and a user's `or` are not the shapes that the laws match, so they
+/// keep the `Option`. So does a `match` that chooses between a function that may fail and one
+/// that does not: the other order of the arms would give it another type. A read bound to a name
+/// first is forwarded to its match and does fuse ([`a_let_bound_byte_read_is_forwarded_and_fused`]),
+/// as does the inlined body of the user's `or` at a call whose argument is a direct read.
 #[test]
 fn other_reads_of_a_byte_are_not_fused() {
     let files = [(
@@ -355,14 +357,6 @@ fn literal(b: Bytes) -> Int {
   Bytes.get(b, 0) match {
     Some(97) -> 1
     _ -> 0
-  }
-}
-
-fn bound(b: Bytes) -> Int {
-  x = Bytes.get(b, 0)
-  x match {
-    Some(y) -> y
-    None -> 0
   }
 }
 
@@ -393,14 +387,27 @@ fn chosen(b: Bytes) -> Int fails Bad {
 
 fn main() {
   b = Bytes.encode_utf8(\"ab\")
-  dbg((guarded(b), literal(b), bound(b), or(Bytes.get(b, 0), 2)))
+  dbg((guarded(b), literal(b), or(Bytes.get(b, 0), 2)))
   dbg(chosen(b) escape { Bad -> 3 })
 }
 ",
     )];
-    let (_, stats) = lower_files_with_stats(&files, true);
-    assert_eq!(stats.bytes_get_match, 0, "{stats:?}");
+    let (m, stats) = lower_files_with_stats(&files, true);
+    // The one fused read is the user's `or` inlined at its call with a direct `Bytes.get`
+    // argument: δ binds the argument and forwarding moves the read into the inlined match,
+    // which then has the shape `bytes_get_match` matches. The `Option.or` law does not fire.
+    assert_eq!(stats.bytes_get_match, 1, "{stats:?}");
     assert_eq!(stats.bytes_option_or, 0, "{stats:?}");
+    let ir = dump(&m);
+    for name in ["guarded", "literal", "chosen"] {
+        let segment = ir
+            .split(&format!("fn {name}"))
+            .nth(1)
+            .unwrap_or_else(|| panic!("{name} is in the dump"));
+        let segment = segment.split("\nfn ").next().unwrap();
+        assert!(segment.contains("@Std.Bytes.get("), "{name}: {segment}");
+        assert!(!segment.contains("@$Bytes.get_or"), "{name}: {segment}");
+    }
 }
 
 /// `Array.from_list(List.map(List.range(lo, hi), f))` becomes the internal `ArrayMapRange`, whose
@@ -581,6 +588,287 @@ fn main() {
     )];
     let (_, stats) = lower_files_with_stats(&files, true);
     assert_eq!(stats.forward, 0, "{stats:?}");
+}
+
+/// A read of an array bound to a `let` and taken apart by its first evaluation after the binding
+/// is forwarded to that evaluation, so the `match` and the `Option.or` on it fuse as if the read
+/// were written nested in them: no `Some` is made for either. The nested match's inner read is
+/// written nested already and fuses in the same sweep.
+#[test]
+fn a_let_bound_array_read_is_forwarded_and_fused() {
+    let files = [(
+        "main.emel",
+        "\
+import Std.Array.{Array}
+
+fn bound_match(a: Array[Int], i: Int) -> Int {
+  t = Array.get(a, i)
+  t match {
+    Some(x) -> x
+    None -> -1
+  }
+}
+
+fn bound_or(a: Array[Int], i: Int, d: Int) -> Int {
+  t = Array.get(a, i)
+  Option.or(t, d)
+}
+
+fn nested(a: Array[Int], i: Int) -> Int {
+  t = Array.get(a, i)
+  t match {
+    Some(x) -> Array.get(a, i + 1) match {
+      Some(y) -> x + y
+      None -> x
+    }
+    None -> -1
+  }
+}
+
+fn main() {
+  a = Array.from_list([10, 20, 30])
+  dbg((bound_match(a, 1), bound_match(a, 3), bound_or(a, 3, -1), nested(a, 0)))
+}
+",
+    )];
+    let (m, stats) = lower_files_with_stats(&files, true);
+    assert_eq!(stats.forward, 3, "{stats:?}");
+    assert_eq!(stats.array_get_match, 3, "{stats:?}");
+    assert_eq!(stats.option_or, 1, "{stats:?}");
+    let ir = dump(&m);
+    assert!(ir.contains("@$Array.get_or"), "{ir}");
+    assert!(ir.contains("@$Array.load_unchecked"), "{ir}");
+    let bound = ir
+        .split("fn bound_match")
+        .nth(1)
+        .expect("bound_match is in the dump");
+    let bound = bound.split("\nfn ").next().unwrap();
+    assert!(!bound.contains("@Std.Array.get["), "{bound}");
+}
+
+/// The same forwarding and fusion on a read of bytes, by a `match` and by an `Option.or`.
+#[test]
+fn a_let_bound_byte_read_is_forwarded_and_fused() {
+    let files = [(
+        "main.emel",
+        "\
+import Std.Bytes.{Bytes}
+
+fn bound_match(b: Bytes, i: Int) -> Int {
+  t = Bytes.get(b, i)
+  t match {
+    Some(x) -> x
+    None -> -1
+  }
+}
+
+fn bound_or(b: Bytes, i: Int, d: Int) -> Int {
+  t = Bytes.get(b, i)
+  Option.or(t, d)
+}
+
+fn main() {
+  b = Bytes.encode_utf8(\"ab\")
+  dbg((bound_match(b, 1), bound_match(b, 2), bound_or(b, 2, -1)))
+}
+",
+    )];
+    let (m, stats) = lower_files_with_stats(&files, true);
+    assert_eq!(stats.forward, 2, "{stats:?}");
+    assert_eq!(stats.bytes_get_match, 1, "{stats:?}");
+    assert_eq!(stats.bytes_option_or, 1, "{stats:?}");
+    let ir = dump(&m);
+    assert!(ir.contains("@$Bytes.get_or"), "{ir}");
+    let bound = ir
+        .split("fn bound_match")
+        .nth(1)
+        .expect("bound_match is in the dump");
+    let bound = bound.split("\nfn ").next().unwrap();
+    assert!(!bound.contains("@Std.Bytes.get("), "{bound}");
+}
+
+/// An index expression that prints is evaluated once, before the default, when a let-bound read
+/// is forwarded into an `Option.or` and fused: the read is moved, not copied, and the fused
+/// builtin's arguments keep their order.
+#[test]
+fn a_forwarded_read_keeps_an_effectful_index_before_the_default() {
+    let files = [(
+        "main.emel",
+        "\
+import Std.Array.{Array}
+
+fn bound_effect(a: Array[Int], i: Int) -> Int {
+  t = Array.get(a, dbg(i))
+  Option.or(t, dbg(9))
+}
+
+fn main() {
+  dbg(bound_effect(Array.from_list([10, 20]), 1))
+}
+",
+    )];
+    let (m, stats) = lower_files_with_stats(&files, true);
+    assert_eq!(stats.forward, 1, "{stats:?}");
+    assert_eq!(stats.option_or, 1, "{stats:?}");
+    let ir = dump(&m);
+    let bound = ir
+        .split("fn bound_effect")
+        .nth(1)
+        .expect("bound_effect is in the dump");
+    let bound = bound.split("\nfn ").next().unwrap();
+    assert!(bound.contains("@$Array.get_or"), "{bound}");
+    assert!(!bound.contains("@Std.Array.get["), "{bound}");
+    assert_eq!(bound.matches("@dbg").count(), 2, "{bound}");
+    let index = bound.find("dbg[Int](i").expect("the index dbg");
+    let default = bound.find("dbg[Int](9").expect("the default dbg");
+    assert!(index < default, "{bound}");
+}
+
+/// An index expression that may defect is evaluated before the bounds test and both arms when a
+/// let-bound read is forwarded into its match and fused, as it was at the binding.
+#[test]
+fn a_forwarded_read_keeps_a_defective_index_before_the_test() {
+    let files = [(
+        "main.emel",
+        "\
+import Std.Array.{Array}
+
+fn bound_defect(a: Array[Int], d: Int) -> Int {
+  t = Array.get(a, 1 / d)
+  t match {
+    Some(x) -> x
+    None -> -1
+  }
+}
+
+fn main() {
+  dbg(bound_defect(Array.from_list([10]), 0))
+}
+",
+    )];
+    let (m, stats) = lower_files_with_stats(&files, true);
+    assert_eq!(stats.forward, 1, "{stats:?}");
+    assert_eq!(stats.array_get_match, 1, "{stats:?}");
+    let ir = dump(&m);
+    let bound = ir
+        .split("fn bound_defect")
+        .nth(1)
+        .expect("bound_defect is in the dump");
+    let bound = bound.split("\nfn ").next().unwrap();
+    assert!(!bound.contains("@Std.Array.get["), "{bound}");
+    let defect = bound.find(" /[").expect("the division");
+    let test = bound.find("if ").expect("the bounds test");
+    let load = bound.find("load_unchecked").expect("the load");
+    assert!(defect < test && test < load, "{bound}");
+}
+
+/// A let-bound read whose only read comes after an evaluation that may be observed is not
+/// forwarded: the read, with its index, stays at the binding and the match keeps the `Option`.
+#[test]
+fn a_let_bound_read_after_an_observable_evaluation_is_not_forwarded() {
+    let files = [(
+        "main.emel",
+        "\
+import Std.Array.{Array}
+
+fn after_dbg(a: Array[Int], i: Int) -> Int {
+  t = Array.get(a, i)
+  dbg(0)
+  t match {
+    Some(x) -> x
+    None -> -1
+  }
+}
+
+fn main() {
+  dbg(after_dbg(Array.from_list([10]), 0))
+}
+",
+    )];
+    let (m, stats) = lower_files_with_stats(&files, true);
+    assert_eq!(stats.forward, 0, "{stats:?}");
+    assert_eq!(stats.array_get_match, 0, "{stats:?}");
+    let ir = dump(&m);
+    let after = ir
+        .split("fn after_dbg")
+        .nth(1)
+        .expect("after_dbg is in the dump");
+    let after = after.split("\nfn ").next().unwrap();
+    assert!(after.contains("@Std.Array.get["), "{after}");
+    assert!(!after.contains("load_unchecked"), "{after}");
+}
+
+/// A let-bound read read twice is not forwarded to either read: forwarding would evaluate the
+/// read, and its index, twice. Both matches keep the one `Option` the binding made.
+#[test]
+fn a_let_bound_read_used_twice_is_not_forwarded() {
+    let files = [(
+        "main.emel",
+        "\
+import Std.Array.{Array}
+
+fn twice(a: Array[Int], i: Int) -> Int {
+  t = Array.get(a, i)
+  x = t match {
+    Some(v) -> v
+    None -> 0
+  }
+  y = t match {
+    Some(v) -> v
+    None -> 0
+  }
+  x + y
+}
+
+fn main() {
+  dbg(twice(Array.from_list([10]), 0))
+}
+",
+    )];
+    let (m, stats) = lower_files_with_stats(&files, true);
+    assert_eq!(stats.forward, 0, "{stats:?}");
+    assert_eq!(stats.array_get_match, 0, "{stats:?}");
+    let ir = dump(&m);
+    let twice = ir.split("fn twice").nth(1).expect("twice is in the dump");
+    let twice = twice.split("\nfn ").next().unwrap();
+    assert_eq!(twice.matches("@Std.Array.get[").count(), 1, "{twice}");
+    assert!(!twice.contains("load_unchecked"), "{twice}");
+}
+
+/// A let-bound read read only on the right of `&&` is not forwarded into that operand: the right
+/// operand runs only when the left holds, so the read and its index would run fewer times than
+/// at the binding.
+#[test]
+fn a_let_bound_read_in_a_short_circuit_operand_is_not_forwarded() {
+    let files = [(
+        "main.emel",
+        "\
+import Std.Array.{Array}
+
+fn conditional(a: Array[Int], i: Int, flag: Bool) -> Bool {
+  t = Array.get(a, dbg(i))
+  flag && (t match {
+    Some(_) -> True
+    None -> False
+  })
+}
+
+fn main() {
+  dbg(conditional(Array.from_list([10]), 0, False))
+}
+",
+    )];
+    let (m, stats) = lower_files_with_stats(&files, true);
+    assert_eq!(stats.forward, 0, "{stats:?}");
+    assert_eq!(stats.array_get_match, 0, "{stats:?}");
+    let ir = dump(&m);
+    let conditional = ir
+        .split("fn conditional")
+        .nth(1)
+        .expect("conditional is in the dump");
+    let conditional = conditional.split("\nfn ").next().unwrap();
+    assert!(conditional.contains("@Std.Array.get["), "{conditional}");
+    assert!(!conditional.contains("load_unchecked"), "{conditional}");
 }
 
 /// The passes run before monomorphisation, so the element type of a generic `Array[A]` is still

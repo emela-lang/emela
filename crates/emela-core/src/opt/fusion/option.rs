@@ -57,16 +57,18 @@ pub(super) fn option_or(m: &mut Module, core_fns: &CoreFns) -> LawRun {
 
 /// Rewrites `match Array.get(a, i) { Some(x) -> …; None -> … }` to a bounds test and a load.
 ///
-/// Preconditions: the scrutinee is a direct `Array.get(a, i)`; the arms are exactly one
-/// `Some(x)` or `Some(_)` and one `None`, in either order, with no guards; the element type is
-/// known to have a representation ([`has_repr`]).
+/// Preconditions: the scrutinee is a direct `Array.get(a, i)` (a `let`-bound read reaches this
+/// form by forwarding, which runs before the laws; see [`super::forward`]); the arms are exactly
+/// one `Some(x)` or `Some(_)` and one `None`, in either order, with no guards; the element type
+/// is known to have a representation ([`has_repr`]).
 /// Postconditions: `a` and `i` are evaluated once each, in that order, before the test; the
 /// `Some` arm's body sees the element, and the `None` arm's body runs when `i < 0` or
 /// `i >= Array.size(a)`. The `Some` wrapper is not made.
 /// Preserves: evaluation order, failures and effects of the scrutinee and both bodies, and drop
 /// points.
-/// Deopt: a `match` on a `let`-bound scrutinee (`let t = Array.get(..); match t`) is not fused
-/// yet; neither is any other pattern shape, a guarded arm, or an element type that may have no
+/// Deopt: a `match` on a `let`-bound scrutinee that forwarding cannot move to the scrutinee
+/// (read twice, read after a non-inert evaluation, or read only where it may not run); neither
+/// is any other pattern shape, a guarded arm, or an element type that may have no
 /// representation.
 /// Measures: `matmul` (its `match Array.get` is most of its `Some` allocations).
 ///
