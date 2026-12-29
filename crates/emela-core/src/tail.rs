@@ -69,15 +69,17 @@ fn has_tail_self_call(e: &Expr, f: FnId, arity: usize) -> bool {
         Expr::If { then, else_, .. } => {
             has_tail_self_call(then, f, arity) || has_tail_self_call(else_, f, arity)
         }
-        Expr::Match { arms, .. } => arms.iter().any(|a| has_tail_self_call(&a.body, f, arity)),
+        // An escape's target and guards are not in tail position (its arms can run after them); the
+        // bodies of its arms are (`[fn.loop]`).
+        Expr::Match { arms, .. } | Expr::Escape { arms, .. } => {
+            arms.iter().any(|a| has_tail_self_call(&a.body, f, arity))
+        }
         // The right side of a short-circuit operator is in tail position too.
         Expr::Binary {
             op: BinOp::And | BinOp::Or,
             rhs,
             ..
         } => has_tail_self_call(rhs, f, arity),
-        // An escape's target is not in tail position (its arms may run afterwards, spec 6.8), and
-        // its arms are not visited either.
         _ => false,
     }
 }
@@ -120,7 +122,7 @@ fn rewrite_tail(e: &mut Expr, f: FnId, arity: usize) {
             rewrite_tail(then, f, arity);
             rewrite_tail(else_, f, arity);
         }
-        Expr::Match { arms, .. } => {
+        Expr::Match { arms, .. } | Expr::Escape { arms, .. } => {
             for arm in arms {
                 rewrite_tail(&mut arm.body, f, arity);
             }
