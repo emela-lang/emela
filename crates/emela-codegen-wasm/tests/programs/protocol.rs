@@ -81,10 +81,10 @@ fn main() {
 }
 
 #[test]
-fn a_show_defect_while_showing_a_cause_is_reported_at_the_end() {
+fn a_show_defect_while_showing_a_cause_is_the_defect_of_the_call() {
     // `Cause.to_string` is called after the attempt has ended, so no attempt frame catches the
-    // defect its `show` raises. The cause shows as `error: ` and the defect stays pending, so the
-    // program reports it as a `defect:` line and exits with 101 ([api.std.cause], [dyn.error]).
+    // defect its `show` raises. It unwinds from the call: the `dbg` around it does not run, and the
+    // program reports the defect and exits with 101 ([api.std.cause], [dyn.defect]).
     let Some(run) = run(
         "show-defect-cause",
         &format!(
@@ -107,5 +107,5 @@ fn main() {
     };
     assert_eq!(run.code, 101, "{}", run.stderr);
     assert_eq!(run.stdout, "");
-    assert_eq!(run.stderr, "\"error: \"\ndefect: show failed\n");
+    assert_eq!(run.stderr, "defect: show failed\n");
 }

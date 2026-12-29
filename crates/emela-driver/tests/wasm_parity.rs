@@ -34,6 +34,10 @@ fn main() -> ExitCode {
             float_long_exponents_agree();
             Ok(())
         }),
+        Trial::test("boxed_and_by_value_representations_agree_on_wasm", || {
+            boxed_and_by_value_representations_agree_on_wasm();
+            Ok(())
+        }),
         Trial::test("unsupported_programs_stop_on_wasm", || {
             unsupported_programs_stop_on_wasm();
             Ok(())
@@ -1770,7 +1774,6 @@ fn program_agrees_on_js_and_wasm(name: &str, src: &str) {
 /// The default build holds eligible records and tuples by value (E1 step 6). Running the same
 /// program with the explicitly boxed representation must give the same output, so the by-value
 /// path is always compared against the representation it replaced.
-#[test]
 fn boxed_and_by_value_representations_agree_on_wasm() {
     if !have_wasmtime() {
         return;
@@ -1801,6 +1804,7 @@ fn boxed_and_by_value_representations_agree_on_wasm() {
         boxed, by_value,
         "the boxed and by-value representations differ"
     );
+    assert_eq!(by_value.code, 0, "the program must end normally");
     assert!(
         !by_value.stderr.is_empty(),
         "the program must print its values"

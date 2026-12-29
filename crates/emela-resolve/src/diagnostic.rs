@@ -57,7 +57,7 @@ pub enum NotTail {
     /// The operand of postfix `?` (`?T?` when `named`), inside the target of the escape it stands
     /// for (Experimental `option-error-operators`).
     Rejoin { named: bool },
-    /// The body of a `with`, whose handlers' release runs after it.
+    /// The body of a `with`, whether or not its handlers have a release.
     WithBody,
     /// The body of an anonymous function.
     Lambda,
@@ -228,7 +228,7 @@ pub enum DiagnosticKind {
     /// `option-error-operators` (`[intro.experimental]`). Without it the grammar has no such
     /// operator, so the driver reports it as the end of a statement that was expected (E1109).
     DisabledOperator { op: &'static str },
-    /// `break` outside a `for` (`[fn.for]`). `in_function`: a `for`
+    /// `break` outside a `for` (`[fn.loop]`). `in_function`: a `for`
     /// encloses it, but an anonymous function, a local fn or the right side of `<-` lies between.
     BreakOutsideFor { in_function: bool },
     /// The name between the two `?` of `?T?` is not an error type: a type parameter, or a name

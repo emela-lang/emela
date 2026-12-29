@@ -190,7 +190,7 @@ pub handler TestStdin: Stdin {
     st <- State[StdinLines]
     StdinLines(lines:) = st.get()
     st.set(StdinLines(lines: []))
-    String.join(lines, "\n")
+    List.join(lines, "\n")
   }
 }
 

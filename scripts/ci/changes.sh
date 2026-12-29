@@ -67,7 +67,7 @@ only_library() {
 
 # Anything but the files that no build or test reads. spec/ is read only by tools/spec, which the
 # `spec` job checks. The flake has its own jobs.
-flag code -v '(\.md$|^spec/|^nix/|^flake\.(nix|lock)$|^docs/|^editors/|^LICENSE$|^\.github/ISSUE_TEMPLATE/|^\.github/CODEOWNERS$|^\.claude/skills/|^tools/spec/|^scripts/spec$)'
+flag code -v '(\.md$|^spec/|^nix/|^flake\.(nix|lock)$|^docs/|^editors/|^LICENSE$|^\.github/ISSUE_TEMPLATE/|^\.github/CODEOWNERS$|^\.claude/skills/|^tools/spec/|^scripts/spec(\.cmd)?$)'
 # The merge queue always builds the compiler and runs everything.
 if [ "$EVENT" = pull_request ] && only_library; then
   echo "library=true" >> "$out"
@@ -75,8 +75,8 @@ else
   echo "library=false" >> "$out"
 fi
 echo "base=$(git rev-parse "$base")" >> "$out"
-# The specification and the tool that checks it.
-flag spec '^(spec/|tools/spec/|scripts/spec$)'
+# The specification, the tool that checks it, and the compiler that builds the tool (mise.toml).
+flag spec '^(spec/|tools/spec/|scripts/spec(\.cmd)?$|mise\.toml$|\.github/workflows/ci-spec\.yml$)'
 # The tree-sitter grammar, its editor queries, and the Emela files it must parse.
 flag grammar '^editors/(tree-sitter-emela|zed|nvim)/|\.emel$'
 # The flake and what it packages.

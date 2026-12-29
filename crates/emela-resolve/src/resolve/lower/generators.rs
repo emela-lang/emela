@@ -1,4 +1,4 @@
-//! `for` and `break` (`[fn.for]`): each is lowered to what it means in terms of `Std.Generator`, so
+//! `for` and `break` (`[fn.loop]`): each is lowered to what it means in terms of `Std.Generator`, so
 //! the passes after name resolution do not see them. Type inference has one rule for the effect
 //! `Yield`: E4016 (`body/errors.rs` of emela-types).
 //!

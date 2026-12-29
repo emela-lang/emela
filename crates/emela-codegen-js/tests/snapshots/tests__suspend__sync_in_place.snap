@@ -8,9 +8,7 @@ import { … } from "./emela_runtime.mjs";
 function main() {
   const h$0 = InstantClock();
   let $t0;
-  const $t1 = Rootstock_Scheduler_in_place$Int((function* (ev$1) {
-    return (yield* twice(h$0));
-  }));
+  const $t1 = Rootstock_Scheduler_in_place$Int(((ev$1) => main$gen0(h$0, ev$1)));
   $m0: {
     if ($t1.$tag === 0) {
       const value$2 = $t1.$0;
@@ -26,9 +24,7 @@ function main() {
   }
   const $t2 = $t0;
   let $t3;
-  const $t4 = Rootstock_Scheduler_in_place$Int((function* (ev$4) {
-    return (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(h$0.sleep(21))));
-  }));
+  const $t4 = Rootstock_Scheduler_in_place$Int(((ev$4) => main$gen1(h$0, ev$4)));
   $m1: {
     if ($t4.$tag === 0) {
       const value$5 = $t4.$0;
@@ -45,12 +41,22 @@ function main() {
   return (($t2 + $t3) | 0);
 }
 
+function* main$gen0(h$0, ev$1) {
+  return (yield* twice(h$0));
+}
+
+function* main$gen1(h$0, ev$4) {
+  let $y;
+  return (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), ($isGenerator($y = h$0.sleep(21)) ? yield* $y : $y));
+}
+
 function InstantClock() {
   return { sleep: ((ms$0) => (ms$0)) };
 }
 
 function* twice(h$0) {
-  return (((Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(h$0.sleep(20)))) + (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(h$0.sleep(1))))) | 0);
+  let $y;
+  return (((Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), ($isGenerator($y = h$0.sleep(20)) ? yield* $y : $y)) + (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), ($isGenerator($y = h$0.sleep(1)) ? yield* $y : $y))) | 0);
 }
 
 function _A__B___Ord_compare$Int64_Int(self$0, other$1) {
@@ -70,6 +76,6 @@ function Int64__Ord_compare(self$0, other$1) {
   return ((self$0 === other$1) ? Prelude_Ordering$Equal : ((self$0 < other$1) ? Prelude_Ordering$Less : Prelude_Ordering$Greater));
 }
 
-$scheduler({ start: Rootstock_Scheduler_start, stalled: Rootstock_Scheduler_stalled, abandon: Rootstock_Scheduler_abandon, interrupt_launch: Rootstock_Scheduler_interrupt_launch, is_interrupting: Rootstock_Scheduler_is_interrupting, checkpoint: Rootstock_Scheduler_checkpoint, host_wait: Rootstock_Scheduler_host_wait, hold: Rootstock_Scheduler_hold, released: Rootstock_Scheduler_released, release_failed: Rootstock_Scheduler_release_failed });
+$scheduler({ start: Rootstock_Scheduler_start, stalled: Rootstock_Scheduler_stalled, crash: Rootstock_Scheduler_crash, crashed: Rootstock_Scheduler_crashed, interrupt_launch: Rootstock_Scheduler_interrupt_launch, is_interrupting: Rootstock_Scheduler_is_interrupting, checkpoint: Rootstock_Scheduler_checkpoint, host_wait: Rootstock_Scheduler_host_wait, hold: Rootstock_Scheduler_hold, released: Rootstock_Scheduler_released, release_failed: Rootstock_Scheduler_release_failed });
 
 export { main };

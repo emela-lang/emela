@@ -1,6 +1,8 @@
 // crates/emela-driver/src/command/new.rs
 use std::path::PathBuf;
 
+use emela_pome::SourcePath;
+
 use crate::diagnostic::Diagnostic;
 
 /// The Pome `emela new` creates.
@@ -15,24 +17,14 @@ pub struct NewFile {
 }
 
 pub fn new(name: &str, lib: bool) -> Result<NewPome, Diagnostic> {
-    let source = source_path(name);
-    let last = match &source {
-        Some(path) => {
-            if path.split('/').any(str::is_empty) {
-                return Err(Diagnostic::error(format!("`{path}` has an empty segment")));
-            }
-            path.rsplit('/')
-                .next()
-                .expect("split yields at least one segment")
-        }
-        None => name,
-    };
+    let source = source_path(name)?;
+    let last = source.as_ref().map_or(name, SourcePath::last_element);
     check_name(last)?;
 
     let mut files = vec![
         NewFile {
             path: PathBuf::from("Pome.toml"),
-            contents: pome_toml(source.as_deref(), last),
+            contents: pome_toml(source.as_ref(), last),
         },
         NewFile {
             path: PathBuf::from(".gitignore"),
@@ -80,8 +72,9 @@ fn add_works() {
 ";
 
 /// `Pome.toml` with `name`, `version` and `emela` (spec 4.7). A bare name gets a placeholder
-/// source path and a comment asking to replace it.
-fn pome_toml(source: Option<&str>, last: &str) -> String {
+/// source path and a comment asking to replace it. The version of a path that ends in `/vN` has
+/// the major N, as only such versions are of that Pome.
+fn pome_toml(source: Option<&SourcePath>, last: &str) -> String {
     let name = match source {
         Some(path) => format!("name = \"{path}\"\n"),
         None => format!(
@@ -89,8 +82,12 @@ fn pome_toml(source: Option<&str>, last: &str) -> String {
              name = \"github.com/your-name/{last}\"\n"
         ),
     };
+    let version = match source.and_then(SourcePath::major) {
+        Some(major) => format!("{major}.0.0"),
+        None => "0.1.0".to_owned(),
+    };
     format!(
-        "[pome]\n{name}version = \"0.1.0\"\nemela = \"{}\"\n",
+        "[pome]\n{name}version = \"{version}\"\nemela = \"{}\"\n",
         env!("CARGO_PKG_VERSION")
     )
 }
@@ -131,17 +128,17 @@ fn check_name(last: &str) -> Result<(), Diagnostic> {
 /// The source path the input names (spec 4.7), or `None` for a bare name.
 ///
 /// - `hello` (neither `/` nor `:`) is a bare name. The source path is not guessed.
-/// - `github:alice/json-codec` becomes `github.com/alice/json-codec`.
-/// - `https://` in front and `.git` at the end are removed.
-fn source_path(name: &str) -> Option<String> {
-    if !name.contains('/') && !name.contains(':') {
-        return None;
+/// - Anything else is what the other commands take for a source path. It is checked as the `name`
+///   of a `Pome.toml` is, so that `./hello` does not become one that no command reads.
+fn source_path(name: &str) -> Result<Option<SourcePath>, Diagnostic> {
+    if !name.contains(['/', ':']) {
+        return Ok(None);
     }
-    let path = name.strip_prefix("https://").unwrap_or(name);
-    let path = path.strip_suffix(".git").unwrap_or(path);
-    Some(match path.strip_prefix("github:") {
-        Some(rest) => format!("github.com/{rest}"),
-        None => path.to_owned(),
+    SourcePath::from_input(name).map(Some).map_err(|error| {
+        Diagnostic::error(error.to_string()).with_help(
+            "use a name such as `hello`, which makes the directory `hello` in the current \
+             directory, or a source path such as `github.com/alice/hello`",
+        )
     })
 }
 
@@ -183,15 +180,18 @@ mod tests {
                 "github.com/alice/json-codec",
                 "json-codec",
             ),
+            (
+                "github.com/alice/json-codec/v2",
+                "github.com/alice/json-codec/v2",
+                "json-codec",
+            ),
         ];
         for (input, name, dir) in cases {
             let pome = created(input, false);
             assert_eq!(pome.dir, dir, "{input}");
             let toml = contents(&pome, "Pome.toml").unwrap();
-            assert!(
-                toml.contains(&format!("name = \"{name}\"\n")),
-                "{input}: {toml}"
-            );
+            let manifest = emela_pome::Manifest::parse(toml).unwrap();
+            assert_eq!(manifest.name.as_str(), name, "{input}: {toml}");
         }
     }
 
@@ -237,6 +237,14 @@ mod tests {
             "emela_json",
             "github.com//x",
             "github:alice/",
+            "github:alice",
+            "github.com/alice",
+            "GitHub.com/alice/json-codec",
+            "./hello",
+            "../hello",
+            "path/to/hello",
+            "/tmp/hello",
+            "hello/",
         ] {
             assert!(new(input, false).is_err(), "`{input}` should be rejected");
         }
