@@ -9,7 +9,7 @@
 use crate::support;
 
 use emela_core::opt::Stats;
-use emela_core::{Module, dump};
+use emela_core::{Builtin, Expr, FnId, Module, Scheduler, dump};
 use support::lower_files_mono_with_stats;
 
 /// An effect with an operation that the host completes later, so a program that calls it has the
@@ -125,6 +125,117 @@ import Std.State.{State}",
         "    dbg(Task.both(|| (use Host).wait(), || 1))",
     );
     assert_eq!(handles(&task), [false, true]);
+}
+
+/// The functions of the scheduler that the target calls and that have code. The others end in a
+/// defect.
+fn called(m: &Module) -> Vec<&'static str> {
+    let scheduler = m.scheduler.as_ref().expect("a program with the scheduler");
+    let has_code = |f: FnId| {
+        !matches!(
+            m.functions[f].body,
+            Expr::Builtin {
+                op: Builtin::Panic,
+                ..
+            }
+        )
+    };
+    (Scheduler::NAMES.into_iter().zip(scheduler.functions()))
+        .filter(|&(_, f)| has_code(f))
+        .map(|(name, _)| name)
+        .collect()
+}
+
+const LAUNCH: [&str; 4] = ["start", "stalled", "abandon", "interrupt_launch"];
+
+/// A launch that waits for the host has no code for releases.
+#[test]
+fn the_code_for_a_release_goes_from_a_program_without_one() {
+    let (m, _) = lower("", "    dbg((use Host).wait())");
+    assert_eq!(called(&m)[..4], LAUNCH);
+    assert_eq!(
+        called(&m)[4..],
+        ["is_interrupting", "checkpoint", "host_wait"]
+    );
+    let notes = |m: &Module| {
+        (m.functions.iter()).any(|(_, f)| f.name == "Rootstock.Scheduler.note_release")
+    };
+    assert!(!notes(&m));
+
+    let opened = |release: &str| {
+        lower(
+            &format!(
+                "\
+effect Get {{
+  fn get() -> Int
+}}
+
+handler Open: Get {{
+  init {{ Self }}
+  release {{
+    {release}
+  }}
+  fn get() {{ 1 }}
+}}
+"
+            ),
+            "\
+    with Open() {
+      dbg((use Host).wait() + (use Get).get())
+    }",
+        )
+        .0
+    };
+    let m = opened("dbg(2)\n    ()");
+    assert_eq!(called(&m)[..4], LAUNCH);
+    assert_eq!(
+        called(&m)[4..],
+        [
+            "is_interrupting",
+            "checkpoint",
+            "host_wait",
+            "release_failed"
+        ]
+    );
+    assert!(notes(&m));
+
+    // It is not interrupted while it waits, so the target tells the scheduler when it begins and ends.
+    let m = opened("host <- Host\n    dbg(host.wait())\n    ()");
+    assert_eq!(called(&m), Scheduler::NAMES);
+}
+
+/// The scheduler waits for the host only in a program that calls it. A call of a `suspend fn`
+/// operation comes after a suspension point, also when the program has all of its handlers.
+#[test]
+fn the_code_for_a_call_of_the_host_goes_from_a_program_without_one() {
+    let (m, _) = lower(
+        "\
+effect Later {
+  suspend fn get() -> Int
+}
+
+handler One: Later {
+  fn get() { 1 }
+}
+
+handler Two: Later {
+  fn get() { 2 }
+}
+
+fn picked(first: Bool, a: use Later, b: use Later) -> Int uses { Async } {
+  l = if first { a } else { b }
+  l.get()
+}
+",
+        "\
+    first = Option.is_some((use Host).find())
+    with One {
+      a = use Later
+      with Two { dbg(picked(first, a, use Later)) }
+    }",
+    );
+    assert_eq!(called(&m)[..4], LAUNCH);
+    assert_eq!(called(&m)[4..], ["is_interrupting", "checkpoint"]);
 }
 
 /// A constructor that only its own arm applies is never applied.

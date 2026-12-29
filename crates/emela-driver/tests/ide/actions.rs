@@ -4,7 +4,7 @@ use std::path::Path;
 
 use emela_driver::{
     Analysis, CodeAction, CodeActionKind, FileId, Frontend, Input, MemoryFiles, TypedProgram,
-    check, code,
+    check_with_all_std, code,
 };
 use line_index::{TextRange, TextSize};
 
@@ -18,7 +18,7 @@ fn checked(text: &str, extra: &[(&str, &str)]) -> (Analysis, TypedProgram, FileI
     files.extend_from_slice(extra);
     let fs = MemoryFiles::new(files);
     let input = Input::resolve(&fs, Path::new("/app")).unwrap();
-    let (analysis, program) = check(&fs, &input, &mut Typecheck::default());
+    let (analysis, program) = check_with_all_std(&fs, &input, &mut Typecheck::default());
     let file = analysis
         .sources
         .file_id(Path::new("/app/src/main.emel"))
@@ -1319,7 +1319,7 @@ fn old_names_of_std_are_rewritten() {
     let checked = |text: &str| {
         let fs = MemoryFiles::new([("/app/Pome.toml", ""), ("/app/src/main.emel", text)]);
         let input = Input::resolve(&fs, Path::new("/app")).unwrap();
-        let (analysis, program) = check(&fs, &input, &mut Typecheck::default());
+        let (analysis, program) = check_with_all_std(&fs, &input, &mut Typecheck::default());
         let file = analysis
             .sources
             .file_id(Path::new("/app/src/main.emel"))

@@ -4,7 +4,8 @@ use std::path::Path;
 
 use emela_driver::{
     Analysis, Dependencies, DependencyPome, DependencyRef, FoldKind, Frontend, Input, MemoryFiles,
-    NavTarget, TypedProgram, check, folding_ranges, selection_ranges, workspace_symbols,
+    NavTarget, TypedProgram, check_with_all_std, folding_ranges, selection_ranges,
+    workspace_symbols,
 };
 use line_index::{TextRange, TextSize};
 
@@ -13,7 +14,7 @@ type Typecheck = emela_driver::Typecheck;
 fn checked(files: &[(&str, &str)]) -> (Analysis, TypedProgram) {
     let fs = MemoryFiles::new(files.iter().copied());
     let input = Input::resolve(&fs, Path::new("/app")).unwrap();
-    let (analysis, program) = check(&fs, &input, &mut Typecheck::default());
+    let (analysis, program) = check_with_all_std(&fs, &input, &mut Typecheck::default());
     (analysis, program.unwrap())
 }
 
@@ -154,7 +155,7 @@ fn workspace_symbols_exclude_dependencies_and_core() {
         }],
         ..Dependencies::default()
     };
-    let (analysis, _) = check(&fs, &input, &mut Typecheck::default());
+    let (analysis, _) = check_with_all_std(&fs, &input, &mut Typecheck::default());
     let symbols = workspace_symbols(&analysis, "");
     assert_eq!(
         symbols.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),

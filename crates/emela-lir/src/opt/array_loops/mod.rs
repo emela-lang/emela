@@ -108,6 +108,7 @@ pub(crate) fn run(m: &mut Module) -> Stats {
         let mut f = f.clone();
         if (Pass::new(&m.core, &mut f, body)).run(&mut stats) {
             m.functions[id] = compact(&f);
+            super::check_function(m, id);
         }
     }
     stats

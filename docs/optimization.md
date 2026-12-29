@@ -59,7 +59,8 @@ LIR (after lowering; heap passes after reference counting)
 Lowering and code generation
   6 representation  string concat, value records (on by default in the
                     WASM backend since E1 step 6), unboxed arrays (opt-in,
-                    E2), tagging, dead code and import pruning, switches
+                    E2), tagging, dead code and import pruning, switches,
+                    one C function for the copies whose C is the same
 Runtime
   A fixed implementation of reference counting, allocation, strings and
   the scheduler. It is not an optimisation layer: no JIT, no runtime
@@ -151,6 +152,13 @@ TCP, whose operations wait, so before this every program that opens it had the s
 that opens `Process` and only prints went from 154 KB to 8 KB on JS, from 126 KB to 16 KB on WASM,
 and from 18,257 to 342 lines of C.
 
+`Exit.attempt` is a function of the scheduler. It asks whether an interruption unwinds the fiber, and
+notes that the program goes on after a defect. In a program that cannot suspend no fiber is
+interrupted and nothing reads the note, so both calls have a constant for an answer, and a program
+that only attempts has no scheduler either. The 13 such programs of the tests shrank by 62% to 92% on
+JS, by 56% to 98% in C and by 44% to 82% on WASM: the shortest went from 303 KB to 6 KB of C. For four
+of them the compiler executed 14% to 22% fewer instructions on C, and clang 57% to 85% fewer at `-O0`.
+
 ### Code for values that nothing makes
 
 The scheduler is a module of the library written in Emela. The same queues and waits serve tasks,
@@ -167,11 +175,19 @@ inserts, does not keep the code that balances a map of sleepers, into which only
 a value may get another type (a function type stands for one with more effects, and `Any` for every
 type) it counts for the whole enum.
 
+The target calls some functions of the scheduler for every launch, and the others only for something
+that the program does: a release that raised, a release that may suspend, a call of the host that
+suspends, a suspension point (`Scheduler` in `ir.rs` says which). The pass counts one of these as
+called once code that can run does it, and gives the others a body that is never run. So a program
+without a release loses the code that notes the failure of one.
+
 Measured on the 124 programs of the tests that wait: the output shrank by 16% on JS, 12% on C and 9%
 on WASM, and by up to 31%, 29% and 23% for a program that only waits for the host. The compiler
 executed 4% to 8% fewer instructions for five of them on C, since the later passes and the backend get a
 smaller module, and clang 10% to 25% fewer at `-O0`. In a program without the scheduler the pass found
-next to nothing (0.0% to 0.1% of the output), so it does not run there.
+next to nothing (0.0% to 0.1% of the output), so it does not run there. Following the program for the
+calls that the target makes took away another 4% of the output on JS, 5% on C and 7% on WASM, and up
+to 36%, 43% and 44% for a program that waits for the host and has no release.
 
 ### Compile-time evaluation (ceval)
 
@@ -502,7 +518,7 @@ changing behaviour is not.
 | [`crates/emela-lir/src/opt/analysis/`](../crates/emela-lir/src/opt/analysis/) | The shared LIR analyses: escape, liveness, borrow, ownership. |
 | [`crates/emela-lir/src/opt/`](../crates/emela-lir/src/opt/) | The LIR passes: loops over arrays without the tests that are known to hold (`array_loops`), SRA of tuples and records, reads of a product moved before a field of it is consumed (`field_reads`), rc cleanup with the borrow elision, DCE, borrow inference and switch normalisation (E4), on by default. Switch normalisation writes the canonical case form the backends read: sorted and distinct keys, one case for the bodies that are the same sequence, and a direct block when every arm is that body. Drop specialisation is opt-in: with it on the M3 measurement grew the native binary by up to 7.5% and the C source by up to 3.7%, with no measured runtime gain. Reuse (`defer` and `reuse`, C4) is on by default. Closure devirtualisation (E5/PR-037) and closure SRA of a record's scalar captures (C5/PR-043, after E5) are on by default as of the default change recorded above; suspension frame pruning is reserved. |
 | [`crates/emela-lir/src/analysis/reach.rs`](../crates/emela-lir/src/analysis/reach.rs) | The target-independent reachability analysis: called and referenced functions, performed handler operations and reachable externals, on the Flow and Heap IR. `prune_functions` removes neither-called-nor-referenced functions behind `LirRules::prune` (off by default). Both backends read the same analysis for bodies and host imports. |
-| [`crates/emela-codegen-c/`](../crates/emela-codegen-c/) | The C backend: representation and layout; a canonical switch is one C `switch` with a label per key. |
+| [`crates/emela-codegen-c/`](../crates/emela-codegen-c/) | The C backend: representation and layout; a canonical switch is one C `switch` with a label per key; the copies of a function whose C is the same are one C function (`merge.rs`). |
 | [`crates/emela-codegen-wasm/`](../crates/emela-codegen-wasm/) | The WASM backend: representation (records and tuples by value by default, array elements inline only with E2), dead code elimination, and the switch encoding (`br_table` or the chain of `if`s, chosen from the canonical keys). `WasmOptions::boxed()` restores the pre-E1-step-6 representation. |
 
 A pass's rustdoc states the contract; the module rustdoc states the pipeline and the fixed

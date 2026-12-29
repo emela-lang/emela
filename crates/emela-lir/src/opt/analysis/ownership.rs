@@ -45,7 +45,7 @@
 //! # Stage
 //!
 //! The facts are computed where liveness is defined, [`crate::Stage::DefectsExplicit`] and later, and
-//! they use [`super::liveness`] and [`super::borrow`]. Before that stage the answer is `Unknown`
+//! they use [`super::borrow`]. Before that stage the answer is `Unknown`
 //! (no liveness: a `protect` cleanup is not modelled). At [`crate::Stage::RefCounted`] the explicit
 //! `dup`/`drop` are read as facts about the reference, so the analysis agrees with the verifier's
 //! balance on those stages too.
@@ -61,19 +61,114 @@
 //!
 //! B6/PR-024: implemented behind the B0/PR-002 API.
 
+use std::collections::VecDeque;
+use std::collections::hash_map::Entry;
+use std::rc::Rc;
+
+use la_arena::ArenaMap;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::heap::rc::{Mode, counted, is_view, value_uses, view_base};
+use crate::heap::suspend::children;
 use crate::ir::{
-    Callee, FnId, Function, LabelId, Module, OnFail, Operand, SeqId, Stmt, StmtId, SwitchOn, Term,
-    Value, VarId,
+    Callee, FnId, Function, LabelId, Module, Operand, SeqId, Stmt, StmtId, SwitchOn, Term, Value,
+    VarId,
 };
 use crate::repr::Repr;
 
 use super::{Analysis, AnalysisId, Fact, borrow, liveness};
 
-/// The ownership facts of one variable after one statement. A missing variable is `Unknown`.
-pub type StatementFacts = FxHashMap<VarId, Fact<bool>>;
+/// The ownership facts of the variables after one statement. A variable without one is `Unknown`.
+///
+/// There may be a fact for each counted variable of the function at each of its points, so they are
+/// bits: the join of two points is one operation for each 64 variables.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatementFacts {
+    /// The place of each counted variable of the function. The others never have a fact.
+    places: Rc<ArenaMap<VarId, u32>>,
+    /// For each 64 places, the ones that are `Known(true)` and the ones that are `Known(false)`.
+    rows: Vec<[u64; 2]>,
+}
+
+impl StatementFacts {
+    /// No facts, about the variables of `f`.
+    fn new(f: &Function) -> Self {
+        let mut places = ArenaMap::with_capacity(f.vars.len());
+        let mut len = 0;
+        for (v, _) in f.vars.iter() {
+            if counted(f, v) {
+                places.insert(v, len);
+                len += 1;
+            }
+        }
+        Self {
+            places: Rc::new(places),
+            rows: vec![[0; 2]; len.div_ceil(64) as usize],
+        }
+    }
+
+    /// The row of `v` and its bit there.
+    fn bit(&self, v: VarId) -> Option<(usize, u64)> {
+        let place = *self.places.get(v)?;
+        Some(((place / 64) as usize, 1 << (place % 64)))
+    }
+
+    /// The fact of `v`, or `None` if there is none.
+    pub fn get(&self, v: &VarId) -> Option<Fact<bool>> {
+        let (row, bit) = self.bit(*v)?;
+        let [unique, shared] = self.rows[row];
+        match (unique & bit != 0, shared & bit != 0) {
+            (false, false) => None,
+            (unique, _) => Some(Fact::Known(unique)),
+        }
+    }
+
+    /// The variables that have a fact, in order, each with its fact.
+    pub fn iter(&self) -> impl Iterator<Item = (VarId, Fact<bool>)> + '_ {
+        let facts = self.places.iter().map(|(v, _)| (v, self.get(&v)));
+        facts.filter_map(|(v, fact)| Some((v, fact?)))
+    }
+
+    /// Whether no variable has a fact.
+    pub fn is_empty(&self) -> bool {
+        self.rows.iter().all(|row| *row == [0; 2])
+    }
+
+    fn insert(&mut self, v: VarId, is_unique: bool) {
+        if let Some((row, bit)) = self.bit(v) {
+            let [unique, shared] = &mut self.rows[row];
+            *unique &= !bit;
+            *shared &= !bit;
+            *(if is_unique { unique } else { shared }) |= bit;
+        }
+    }
+
+    fn remove(&mut self, v: VarId) {
+        if let Some((row, bit)) = self.bit(v) {
+            for facts in &mut self.rows[row] {
+                *facts &= !bit;
+            }
+        }
+    }
+
+    /// Replaces these facts with others about the same function.
+    fn copy_from(&mut self, other: &Self) {
+        self.rows.copy_from_slice(&other.rows);
+    }
+
+    /// Joins the facts of another way to the same point, and says whether that changed these. A
+    /// variable is unique only if both say so, and not unique if either says so. One without a fact
+    /// is unknown, so it cannot support a `Known(true)`.
+    fn join(&mut self, other: &Self) -> bool {
+        let mut changed = false;
+        for (row, other) in self.rows.iter_mut().zip(&other.rows) {
+            let joined = [row[0] & other[0], row[1] | other[1]];
+            changed |= *row != joined;
+            *row = joined;
+        }
+        changed
+    }
+}
 
 /// For each function, for each `let` statement, the ownership facts after it.
 ///
@@ -87,7 +182,6 @@ pub type UniqueRefs = FxHashMap<FnId, FxHashMap<StmtId, StatementFacts>>;
 pub fn unique_after(refs: &UniqueRefs, f: FnId, s: StmtId, v: VarId) -> Fact<bool> {
     facts_after(refs, f, s)
         .and_then(|facts| facts.get(&v))
-        .copied()
         .unwrap_or(Fact::Unknown)
 }
 
@@ -108,7 +202,7 @@ impl Analysis for Ownership {
         // The ownership facts are defined where liveness is: before `DefectsExplicit` a `protect`
         // cleanup can be reached through an exit the liveness walk does not model, so neither
         // analysis guesses.
-        if liveness::analyze(m).is_unknown() {
+        if !liveness::answers(m) {
             return Fact::Unknown;
         }
         let borrows = match borrow::analyze(m) {
@@ -126,6 +220,20 @@ impl Analysis for Ownership {
     }
 }
 
+/// The facts of one function, or `Unknown`: what [`analyze`] has under `f`, for a consumer that asks
+/// about few functions. `borrows` are the borrow facts of `m`.
+pub fn of_function(
+    m: &Module,
+    f: FnId,
+    borrows: &borrow::BorrowFacts,
+) -> Fact<FxHashMap<StmtId, StatementFacts>> {
+    if liveness::answers(m) {
+        Fact::Known(function_facts(m, f, &m.functions[f], borrows))
+    } else {
+        Fact::Unknown
+    }
+}
+
 /// The uniquely owned references of `m`, or `Unknown` (see the module contract).
 pub fn analyze(m: &Module) -> Fact<UniqueRefs> {
     Ownership.analyze(m)
@@ -133,152 +241,144 @@ pub fn analyze(m: &Module) -> Fact<UniqueRefs> {
 
 // The forward dataflow.
 //
-// A node is the point before a statement or before a sequence's terminator. The state maps the
-// counted variables the analysis follows to a two-valued fact; a variable without an entry is
-// unknown. The join is "the variable is unique only if every predecessor says so, and not unique
-// if any predecessor says so".
+// The state at a point holds the facts of the counted variables the analysis follows; a variable
+// without a fact is unknown.
 
-/// A program point of one function.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Node {
-    /// Before statement `0` of the sequence.
-    Stmt(SeqId, usize),
-    /// Before the terminator of the sequence.
-    Term(SeqId),
+/// A program point of one function: before the statement `at` of the sequence, or before its
+/// terminator if `at` is the number of its statements.
+#[derive(Debug, Clone, Copy)]
+struct Point {
+    seq: SeqId,
+    at: usize,
 }
 
-fn entry_of(f: &Function, id: SeqId) -> Node {
-    if f.seqs[id].stmts.is_empty() {
-        Node::Term(id)
-    } else {
-        Node::Stmt(id, 0)
+impl Point {
+    fn entry(seq: SeqId) -> Self {
+        Self { seq, at: 0 }
     }
 }
 
-#[derive(Default)]
-struct Cfg {
-    /// The successors of each point, in a deterministic order.
-    succ: FxHashMap<Node, Vec<Node>>,
-    /// The innermost loop's variables for each sequence, for [`Term::Recur`].
-    loop_vars: FxHashMap<SeqId, Vec<VarId>>,
-    /// Where a [`Term::Break`] to a label continues.
-    label_exit: FxHashMap<LabelId, Option<Node>>,
+/// Where control goes on from the terminators in a sequence.
+#[derive(Clone, Copy)]
+struct Exits<'a> {
+    /// From a `yield`.
+    after: Option<Point>,
+    /// From a `recur`: the body of the innermost loop, and the variables it gives new values.
+    recur: Option<(SeqId, &'a [VarId])>,
 }
 
-struct Builder<'a> {
+/// The control flow of a function, without what its structure already says.
+struct Flow<'a> {
     f: &'a Function,
-    cfg: Cfg,
+    exits: ArenaMap<SeqId, Exits<'a>>,
+    /// Where a `break` to a label goes on.
+    breaks: FxHashMap<LabelId, Point>,
 }
 
-impl Builder<'_> {
-    fn next(&self, id: SeqId, i: usize) -> Node {
-        if i + 1 < self.f.seqs[id].stmts.len() {
-            Node::Stmt(id, i + 1)
-        } else {
-            Node::Term(id)
-        }
+impl<'a> Flow<'a> {
+    fn new(f: &'a Function, body: SeqId) -> Self {
+        let mut flow = Self {
+            f,
+            exits: ArenaMap::with_capacity(f.seqs.len()),
+            breaks: FxHashMap::default(),
+        };
+        let exits = Exits {
+            after: None,
+            recur: None,
+        };
+        flow.enter(body, exits);
+        flow
     }
 
-    /// Builds the points of `id`, whose normal yield continues at `after` and whose `recur`
-    /// targets `loop_` (the innermost loop's body entry and variables).
-    fn build(&mut self, id: SeqId, after: Option<Node>, loop_: Option<(Node, Vec<VarId>)>) {
-        if let Some((_, vars)) = &loop_ {
-            self.cfg.loop_vars.insert(id, vars.clone());
-        }
-        let len = self.f.seqs[id].stmts.len();
-        for i in 0..len {
-            let sid = self.f.seqs[id].stmts[i];
-            let node = Node::Stmt(id, i);
-            let next = self.next(id, i);
-            let mut out = Vec::new();
-            match self.f.stmts[sid].clone() {
-                Stmt::Let {
-                    value, on_defect, ..
-                } => {
-                    out.push(next);
-                    if let Some(landing) = on_defect {
-                        self.build(landing, None, loop_.clone());
-                        out.push(entry_of(self.f, landing));
-                    }
-                    let fail = match value {
-                        Value::Call {
-                            on_fail: Some(OnFail::Handle { body, .. }),
-                            ..
-                        }
-                        | Value::Fiber {
-                            on_fail: Some(OnFail::Handle { body, .. }),
-                            ..
-                        } => Some(body),
-                        _ => None,
-                    };
-                    if let Some(body) = fail {
-                        self.build(body, None, loop_.clone());
-                        out.push(entry_of(self.f, body));
-                    }
-                }
-                Stmt::If { then, else_, .. } => {
-                    self.build(then, Some(next), loop_.clone());
-                    self.build(else_, Some(next), loop_.clone());
-                    out.push(entry_of(self.f, then));
-                    out.push(entry_of(self.f, else_));
-                }
-                Stmt::Switch { cases, default, .. } => {
-                    for case in &cases {
-                        self.build(case.body, Some(next), loop_.clone());
-                        out.push(entry_of(self.f, case.body));
-                    }
-                    if let Some(default) = default {
-                        self.build(default, Some(next), loop_.clone());
-                        out.push(entry_of(self.f, default));
-                    }
-                }
-                Stmt::Loop { vars, body, .. } => {
-                    let head = entry_of(self.f, body);
-                    self.build(body, Some(next), Some((head, vars)));
-                    out.push(head);
-                }
-                Stmt::Block { label, body, .. } => {
-                    self.cfg.label_exit.insert(label, Some(next));
-                    self.build(body, Some(next), loop_.clone());
-                    out.push(entry_of(self.f, body));
+    /// Notes the exits of `id` and of the sequences in it.
+    fn enter(&mut self, id: SeqId, exits: Exits<'a>) {
+        self.exits.insert(id, exits);
+        let f = self.f;
+        for (at, &sid) in f.seqs[id].stmts.iter().enumerate() {
+            let next = Point {
+                seq: id,
+                at: at + 1,
+            };
+            let mut inner = Exits {
+                after: Some(next),
+                ..exits
+            };
+            match &f.stmts[sid] {
+                // A landing leaves the sequence.
+                Stmt::Let { .. } => inner.after = None,
+                Stmt::Loop { vars, body, .. } => inner.recur = Some((*body, vars)),
+                Stmt::Block { label, .. } => {
+                    self.breaks.insert(*label, next);
                 }
                 Stmt::Protect { body, cleanup, .. } => {
-                    // Not present from `DefectsExplicit` on; built for completeness.
-                    let cleanup_entry = entry_of(self.f, cleanup);
-                    self.build(body, Some(cleanup_entry), loop_.clone());
-                    self.build(cleanup, after, loop_.clone());
-                    out.push(entry_of(self.f, body));
+                    // Not present from `DefectsExplicit` on; followed for completeness.
+                    inner.after = Some(Point::entry(*cleanup));
+                    self.enter(*body, inner);
+                    self.enter(*cleanup, exits);
+                    continue;
                 }
-                Stmt::Dup(_) | Stmt::Drop(_) => out.push(next),
+                Stmt::If { .. } | Stmt::Switch { .. } | Stmt::Dup(_) | Stmt::Drop(_) => {}
             }
-            self.cfg.succ.insert(node, out);
+            for c in children(&f.stmts[sid]) {
+                self.enter(c, inner);
+            }
         }
+    }
 
-        let term = &self.f.seqs[id].term;
-        let mut out = Vec::new();
-        match term {
-            Term::Yield(_) => {
-                if let Some(after) = after {
-                    out.push(after);
-                }
-            }
-            Term::Break { label, .. } => {
-                if let Some(Some(exit)) = self.cfg.label_exit.get(label) {
-                    out.push(*exit);
-                }
-            }
-            Term::Recur(_) => {
-                if let Some((head, _)) = loop_ {
-                    out.push(head);
-                }
-            }
+    /// Where control goes on from the terminator of `id`.
+    fn after(&self, id: SeqId) -> Option<Point> {
+        match &self.f.seqs[id].term {
+            Term::Yield(_) => self.exits[id].after,
+            Term::Break { label, .. } => self.breaks.get(label).copied(),
+            Term::Recur(_) => self.exits[id].recur.map(|(body, _)| Point::entry(body)),
             Term::Return(_)
             | Term::Fail(_)
             | Term::Defect(..)
             | Term::Unwind
-            | Term::Unreachable => {}
+            | Term::Unreachable => None,
         }
-        self.cfg.succ.insert(Node::Term(id), out);
+    }
+}
+
+/// The states met so far, by point, and the points whose state changed since the walk was there.
+struct States {
+    /// The place in `at` of the entry of each sequence; its other points follow.
+    first: ArenaMap<SeqId, usize>,
+    at: Vec<Option<StatementFacts>>,
+    work: VecDeque<Point>,
+}
+
+impl States {
+    fn new(f: &Function) -> Self {
+        let mut first = ArenaMap::with_capacity(f.seqs.len());
+        let mut points = 0;
+        for (id, seq) in f.seqs.iter() {
+            first.insert(id, points);
+            points += seq.stmts.len() + 1;
+        }
+        Self {
+            first,
+            at: vec![None; points],
+            work: VecDeque::new(),
+        }
+    }
+
+    fn get(&self, p: Point) -> Option<&StatementFacts> {
+        self.at[self.first[p.seq] + p.at].as_ref()
+    }
+
+    /// Control may come to `p` with `state`.
+    fn reach(&mut self, p: Point, state: &StatementFacts) {
+        let changed = match &mut self.at[self.first[p.seq] + p.at] {
+            Some(old) => old.join(state),
+            none => {
+                *none = Some(state.clone());
+                true
+            }
+        };
+        if changed {
+            self.work.push_back(p);
+        }
     }
 }
 
@@ -293,14 +393,9 @@ fn function_facts(
         return FxHashMap::default();
     };
     let used = uses_of(f);
-    let mut builder = Builder {
-        f,
-        cfg: Cfg::default(),
-    };
-    builder.build(body, None, None);
-    let cfg = builder.cfg;
+    let flow = Flow::new(f, body);
 
-    let mut entry = FxHashMap::default();
+    let mut state = StatementFacts::new(f);
     for (index, &p) in f.params.iter().enumerate() {
         if !counted(f, p) {
             continue;
@@ -313,95 +408,83 @@ fn function_facts(
         let env = index == 0 && f.env.is_some();
         let borrowed = borrows.borrowed(f_id, index) == Fact::Known(true);
         if env || borrowed {
-            entry.insert(p, Fact::Known(false));
+            not_unique(&mut state, p);
         }
     }
 
-    let start = entry_of(f, body);
-    let mut states: FxHashMap<Node, StatementFacts> = FxHashMap::default();
+    let mut states = States::new(f);
+    states.reach(Point::entry(body), &state);
     let mut facts: FxHashMap<StmtId, StatementFacts> = FxHashMap::default();
-    states.insert(start, entry);
-    let mut work = std::collections::VecDeque::from([start]);
-    // A point is visited again only after its state changed. Under `join` the fact of a variable
-    // changes at most twice (known, then absent, then not unique). The points are counted in the
-    // graph: a `Switch` has a terminator per arm, so there may be many more points than statements.
-    let bound = cfg.succ.len() * (2 * f.vars.len() + 1) + 1;
+    // The walk starts at a point again only after its state changed. Under `join` the fact of a
+    // variable changes at most twice (known, then absent, then not unique). The points are counted
+    // in the graph: a `Switch` has a terminator per arm, so there may be many more points than
+    // statements.
+    let bound = states.at.len() * (2 * f.vars.len() + 1) + 1;
     let mut steps = 0;
-    while let Some(node) = work.pop_front() {
+    while let Some(start) = states.work.pop_front() {
         steps += 1;
         debug_assert!(steps <= bound, "the ownership analysis does not converge");
-        let state = states[&node].clone();
-        let out = match node {
-            Node::Stmt(id, i) => {
-                let sid = f.seqs[id].stmts[i];
-                let out = transfer(m, f, borrows, &used, sid, state);
-                if let Stmt::Let { .. } = f.stmts[sid] {
-                    let record = match facts.get(&sid) {
-                        Some(record) => join(record, &out),
-                        None => out.clone(),
-                    };
-                    facts.insert(sid, record);
+        let known = states.get(start).expect("a point is reached with a state");
+        state.copy_from(known);
+        let stmts = &f.seqs[start.seq].stmts;
+        let mut at = start.at;
+        loop {
+            let Some(&sid) = stmts.get(at) else {
+                term_transfer(f, &flow, start.seq, &mut state);
+                if let Some(next) = flow.after(start.seq) {
+                    states.reach(next, &state);
                 }
-                out
-            }
-            Node::Term(id) => term_transfer(f, &cfg, id, state),
-        };
-        for &succ in cfg.succ.get(&node).into_iter().flatten() {
-            let covered = match states.get(&succ) {
-                Some(old) => join(old, &out),
-                None => out.clone(),
+                break;
             };
-            if states.get(&succ) != Some(&covered) {
-                states.insert(succ, covered);
-                work.push_back(succ);
+            let stmt = &f.stmts[sid];
+            transfer(m, f, borrows, &used, sid, &mut state);
+            if let Stmt::Let { .. } = stmt {
+                match facts.entry(sid) {
+                    Entry::Occupied(mut record) => {
+                        record.get_mut().join(&state);
+                    }
+                    Entry::Vacant(record) => {
+                        record.insert(state.clone());
+                    }
+                }
+            }
+            match stmt {
+                // The cleanup runs after the body.
+                Stmt::Protect { body, .. } => states.reach(Point::entry(*body), &state),
+                _ => {
+                    for c in children(stmt) {
+                        states.reach(Point::entry(c), &state);
+                    }
+                }
+            }
+            match stmt {
+                // The only way to the next statement is this one, so the walk goes on there.
+                Stmt::Let { .. } | Stmt::Dup(_) | Stmt::Drop(_) => at += 1,
+                // The sequences in the statement go on after it.
+                Stmt::If { .. }
+                | Stmt::Switch { .. }
+                | Stmt::Loop { .. }
+                | Stmt::Block { .. }
+                | Stmt::Protect { .. } => break,
             }
         }
     }
     facts
 }
 
-/// The join of two states: a variable is unique only if both agree, and not unique if either says
-/// so. An absent entry is unknown, so it cannot support a `Known(true)`.
-fn join(a: &StatementFacts, b: &StatementFacts) -> StatementFacts {
-    let mut out = FxHashMap::default();
-    for (&v, fa) in a {
-        match b.get(&v) {
-            Some(fb) => {
-                let fact = match (fa, fb) {
-                    (Fact::Known(true), Fact::Known(true)) => Fact::Known(true),
-                    _ => Fact::Known(false),
-                };
-                out.insert(v, fact);
-            }
-            // true joined with unknown stays unknown; false survives on its own.
-            None => {
-                if *fa == Fact::Known(false) {
-                    out.insert(v, Fact::Known(false));
-                }
-            }
-        }
-    }
-    for (&v, fb) in b {
-        if !a.contains_key(&v) && *fb == Fact::Known(false) {
-            out.insert(v, Fact::Known(false));
-        }
-    }
-    out
-}
-
 fn not_unique(state: &mut StatementFacts, v: VarId) {
-    state.insert(v, Fact::Known(false));
+    state.insert(v, false);
 }
 
-/// The state after `sid`.
+/// Turns the state before `sid` into the one after it.
 fn transfer(
     m: &Module,
     f: &Function,
     borrows: &borrow::BorrowFacts,
     used: &FxHashSet<VarId>,
     sid: StmtId,
-    mut state: StatementFacts,
-) -> StatementFacts {
+    state: &mut StatementFacts,
+) {
     match &f.stmts[sid] {
         Stmt::Let {
             dst,
@@ -409,32 +492,28 @@ fn transfer(
             on_suspend,
             ..
         } => {
-            apply_uses(m, f, borrows, value, &mut state);
+            apply_uses(m, f, borrows, value, state);
 
             // A constructor that writes into a cell consumes the variable of the cell.
             if let Some(&old) = f.reuse.get(&sid)
                 && counted(f, old)
             {
-                not_unique(&mut state, old);
+                not_unique(state, old);
             }
 
             if let Some(d) = *dst
                 && counted(f, d)
             {
                 let saved = on_suspend.as_ref().is_some_and(|s| s.saved.contains(&d));
-                let fact = if saved {
-                    Fact::Known(false)
+                if saved {
+                    state.insert(d, false);
                 } else if is_fresh(value) && !is_view(f, value) {
-                    Fact::Known(true)
+                    state.insert(d, true);
                 } else if is_view(f, value) || matches!(value, Value::Const(_)) {
-                    Fact::Known(false)
+                    state.insert(d, false);
                 } else {
                     // A parameter, a call or builtin result, a compound value: not proven.
-                    state.remove(&d);
-                    Fact::Unknown
-                };
-                if let Fact::Known(fact) = fact {
-                    state.insert(d, Fact::Known(fact));
+                    state.remove(d);
                 }
             }
 
@@ -451,28 +530,28 @@ fn transfer(
                 && same_value_view(f, value)
                 && dst.is_some_and(|d| used.contains(&d))
             {
-                not_unique(&mut state, base);
+                not_unique(state, base);
             }
 
             // A suspension edge moves the saved variables into a heap frame.
             if let Some(suspend) = on_suspend {
                 for &v in &suspend.saved {
                     if counted(f, v) {
-                        not_unique(&mut state, v);
+                        not_unique(state, v);
                     }
                 }
             }
         }
         Stmt::If { dst, .. } | Stmt::Switch { dst, .. } | Stmt::Block { dst, .. } => {
             if let Some(d) = dst {
-                state.remove(d);
+                state.remove(*d);
             }
         }
         Stmt::Loop {
             dst, vars, inits, ..
         } => {
             if let Some(d) = dst {
-                state.remove(d);
+                state.remove(*d);
             }
             // The initial values move into the loop variables, which are rebound at the head and
             // by every `recur`.
@@ -480,43 +559,42 @@ fn transfer(
                 if let Operand::Var(v) = o
                     && counted(f, *v)
                 {
-                    not_unique(&mut state, *v);
+                    not_unique(state, *v);
                 }
             }
             for &v in vars {
-                state.remove(&v);
+                state.remove(v);
             }
         }
         Stmt::Protect { dst, .. } => {
             if let Some(d) = dst {
-                state.remove(d);
+                state.remove(*d);
             }
         }
         // A second reference exists after a `dup`, and the value leaves on a `drop`.
-        Stmt::Dup(v) | Stmt::Drop(v) => not_unique(&mut state, *v),
+        Stmt::Dup(v) | Stmt::Drop(v) => not_unique(state, *v),
     }
-    state
 }
 
-/// The state after the terminator of `id`.
-fn term_transfer(f: &Function, cfg: &Cfg, id: SeqId, mut state: StatementFacts) -> StatementFacts {
+/// Turns the state before the terminator of `id` into the one after it.
+fn term_transfer(f: &Function, flow: &Flow<'_>, id: SeqId, state: &mut StatementFacts) {
     match &f.seqs[id].term {
         Term::Yield(Some(v)) | Term::Break { value: Some(v), .. } => {
             if let Operand::Var(v) = v
                 && counted(f, *v)
             {
-                not_unique(&mut state, *v);
+                not_unique(state, *v);
             }
         }
         Term::Recur(args) => {
-            for v in cfg.loop_vars.get(&id).into_iter().flatten() {
+            for &v in flow.exits[id].recur.map_or(&[][..], |(_, vars)| vars) {
                 state.remove(v);
             }
             for o in args {
                 if let Operand::Var(v) = o
                     && counted(f, *v)
                 {
-                    not_unique(&mut state, *v);
+                    not_unique(state, *v);
                 }
             }
         }
@@ -524,14 +602,14 @@ fn term_transfer(f: &Function, cfg: &Cfg, id: SeqId, mut state: StatementFacts) 
             if let Operand::Var(v) = v
                 && counted(f, *v)
             {
-                not_unique(&mut state, *v);
+                not_unique(state, *v);
             }
         }
         Term::Fail(v) | Term::Defect(v, _) => {
             if let Operand::Var(v) = v
                 && counted(f, *v)
             {
-                not_unique(&mut state, *v);
+                not_unique(state, *v);
             }
         }
         Term::Yield(None)
@@ -540,7 +618,6 @@ fn term_transfer(f: &Function, cfg: &Cfg, id: SeqId, mut state: StatementFacts) 
         | Term::Unwind
         | Term::Unreachable => {}
     }
-    state
 }
 
 /// Applies the reference counting use modes of `value` to the state. A call is charged by its
@@ -592,15 +669,11 @@ fn apply_uses(
                 }
             }
         }
-        _ => {
-            let mut uses = Vec::new();
-            value_uses(m, f, value, &mut |v, mode| uses.push((v, mode)));
-            for (v, mode) in uses {
-                if mode == Mode::Consume {
-                    not_unique(state, v);
-                }
+        _ => value_uses(m, f, value, &mut |v, mode| {
+            if mode == Mode::Consume {
+                not_unique(state, v);
             }
-        }
+        }),
     }
 }
 
