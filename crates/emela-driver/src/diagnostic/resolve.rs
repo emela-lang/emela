@@ -51,28 +51,35 @@ impl Diagnostic {
                 ),
             ),
             // `Std.Fiber` was removed when tasks replaced fibers (`[task]`).
-            DiagnosticKind::UndefinedModule { name } if name.to_string() == "Std.Fiber" => {
+            DiagnosticKind::UndefinedModule { name, .. } if name.to_string() == "Std.Fiber" => {
                 return Diagnostic::error(format!("undefined module `{name}`"))
                     .with_code(code::UNDEFINED_MODULE)
                     .with_help("`Std.Fiber` was replaced by `Std.Task` (`[task]`)")
                     .at(location);
             }
             // Removed: `[task.queue]`.
-            DiagnosticKind::UndefinedModule { name } if name.to_string() == "Std.Deferred" => {
+            DiagnosticKind::UndefinedModule { name, .. } if name.to_string() == "Std.Deferred" => {
                 return Diagnostic::error("Deferred was replaced by Queue".to_owned())
                     .with_code(code::RENAMED_IN_STD)
                     .with_help(DEFERRED_HELP)
                     .at(location);
             }
             // It exists for the bundled core and std only (`[module.resolution]`).
-            DiagnosticKind::UndefinedModule { name } if name.is_under_rootstock() => {
+            DiagnosticKind::UndefinedModule { name, .. } if name.is_under_rootstock() => {
                 return Diagnostic::error(format!("undefined module `{name}`"))
                     .with_code(code::UNDEFINED_MODULE)
                     .with_note("the modules under `Rootstock` are only for the standard library")
                     .at(location);
             }
-            DiagnosticKind::UndefinedModule { name } => {
-                (code::UNDEFINED_MODULE, format!("undefined module `{name}`"))
+            DiagnosticKind::UndefinedModule { name, needs_markup } => {
+                let out = Diagnostic::error(format!("undefined module `{name}`"))
+                    .with_code(code::UNDEFINED_MODULE)
+                    .at(location);
+                return if *needs_markup {
+                    out.without_feature(emela_syntax::MARKUP)
+                } else {
+                    out
+                };
             }
             DiagnosticKind::TestOnlyModule { name } => {
                 return Diagnostic::error(format!(

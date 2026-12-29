@@ -33,7 +33,7 @@ pub use naming::{NameError, is_type_name, to_type_name};
 pub use resolve::{alias_name, imports, resolve, string_attr, string_attr_value};
 pub use source::{
     DirEntry, EXTENSION, MemoryFs, ModuleData, ModuleId, ModuleMap, OsFs, Package, PackageId,
-    SourceFs, collect_modules,
+    SourceFs, collect_modules, is_source_file,
 };
 pub use suggest::best_match;
 

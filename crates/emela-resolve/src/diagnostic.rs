@@ -85,7 +85,12 @@ pub enum DiagnosticKind {
     /// Two files map to the same module name. `first` is the one kept in the module map.
     DuplicateModule { name: ModuleName, first: PathBuf },
     /// The imported module does not exist.
-    UndefinedModule { name: ModuleName },
+    UndefinedModule {
+        name: ModuleName,
+        /// The experimental feature `markup`, which is not enabled, would give it: there is a
+        /// `.emelx` file of that name.
+        needs_markup: bool,
+    },
     /// E2010. A module of the source root imports a module of the test root or a
     /// `[dev-dependencies]` Pome, which only the test root may import (spec 4.7, 13.1).
     TestOnlyModule { name: ModuleName },
@@ -175,7 +180,8 @@ pub enum DiagnosticKind {
     /// A name of the bundled std that was renamed, used by its old name (E2115).
     Renamed { old: SmolStr, new: SmolStr },
     /// An effect alias written other than as the receiver of `x.op(...)` or `x.op` or as an
-    /// argument of a call (E4404, `[effect.use]`). `effect` is the effect it names, with its type arguments as written.
+    /// argument of a call (E4404, `[effect.use]`). `effect` is the effect it names, with its type
+    /// arguments as written.
     EffectAliasAsValue { name: SmolStr, effect: SmolStr },
     /// A handler member opened through an effect alias (`fs.Temporary()`, E4404,
     /// `[effect.use]`).
@@ -379,7 +385,7 @@ impl fmt::Display for DiagnosticKind {
                 "duplicate module `{name}` (already defined by `{}`)",
                 shown_path(first)
             ),
-            DiagnosticKind::UndefinedModule { name } => {
+            DiagnosticKind::UndefinedModule { name, .. } => {
                 write!(f, "undefined module `{name}`")
             }
             DiagnosticKind::TestOnlyModule { name } => {

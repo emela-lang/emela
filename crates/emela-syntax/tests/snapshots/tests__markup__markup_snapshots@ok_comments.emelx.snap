@@ -1,0 +1,60 @@
+---
+source: crates/emela-syntax/tests/markup.rs
+expression: parse.debug_dump()
+input_file: crates/emela-syntax/test_data/parser/markup/ok_comments.emelx
+---
+ROOT@0..130
+  FN_DECL@0..129
+    FN_KW@0..2 "fn"
+    WHITESPACE@2..3 " "
+    LOWER_NAME@3..4 "f"
+    PARAM_LIST@4..6
+      L_PAREN@4..5 "("
+      R_PAREN@5..6 ")"
+    WHITESPACE@6..7 " "
+    BLOCK_EXPR@7..129
+      L_BRACE@7..8 "{"
+      NEWLINE@8..9 "\n"
+      WHITESPACE@9..11 "  "
+      MARKUP_ELEMENT@11..127
+        MARKUP_L_ANGLE@11..12 "<"
+        MARKUP_NAME@12..13 "p"
+        MARKUP_R_ANGLE@13..14 ">"
+        MARKUP_TEXT_RUN@14..91
+          MARKUP_TEXT@14..30 "\n    Hello,\n    "
+          MARKUP_HOLE@30..50
+            MARKUP_HOLE_START@30..31 "{"
+            COMMENT@31..44 "# to the user"
+            NEWLINE_CONT@44..45 "\n"
+            WHITESPACE@45..49 "    "
+            MARKUP_HOLE_END@49..50 "}"
+          MARKUP_TEXT@50..60 "\n    world"
+          MARKUP_HOLE@60..91
+            MARKUP_HOLE_START@60..61 "{"
+            NEWLINE_CONT@61..62 "\n"
+            WHITESPACE@62..68 "      "
+            COMMENT@68..73 "# one"
+            NEWLINE_CONT@73..74 "\n"
+            WHITESPACE@74..80 "      "
+            COMMENT@80..85 "# two"
+            NEWLINE_CONT@85..86 "\n"
+            WHITESPACE@86..90 "    "
+            MARKUP_HOLE_END@90..91 "}"
+        MARKUP_HOLE@91..120
+          MARKUP_HOLE_START@91..92 "{"
+          NAME_REF@92..93
+            LOWER_NAME@92..93 "a"
+          WHITESPACE@93..94 " "
+          COMMENT@94..114 "# with an expression"
+          NEWLINE_CONT@114..115 "\n"
+          WHITESPACE@115..119 "    "
+          MARKUP_HOLE_END@119..120 "}"
+        MARKUP_TEXT_RUN@120..123
+          MARKUP_TEXT@120..123 "\n  "
+        MARKUP_CLOSE@123..127
+          MARKUP_L_ANGLE_SLASH@123..125 "</"
+          MARKUP_NAME@125..126 "p"
+          MARKUP_R_ANGLE@126..127 ">"
+      NEWLINE@127..128 "\n"
+      R_BRACE@128..129 "}"
+  NEWLINE@129..130 "\n"

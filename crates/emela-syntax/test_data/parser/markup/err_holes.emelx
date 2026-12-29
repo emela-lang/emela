@@ -1,0 +1,8 @@
+fn f() {
+  a = <p>{}</p>
+  b = <p x={} y={# nothing
+  }>{a b}</p>
+  c = <p x= y="a">a } b</p>
+  d = <p # comment
+  />
+}
