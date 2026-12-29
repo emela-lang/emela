@@ -71,8 +71,31 @@ fn members_after_the_dot_of_any_expression() {
     }
     // A decimal point.
     assert_eq!(after("1."), [""; 0]);
-    // The next line makes the string a part of a pattern.
-    assert_eq!(at("dbg(\"#{xs.‸\n  n = 1"), of_list);
+}
+
+/// The `=` of the next line makes the expression the left side of a binding.
+#[test]
+fn members_in_a_call_that_is_not_closed_before_a_binding() {
+    let at = |line: &str| {
+        labels(&format!(
+            "fn main() {{\n  xs = [1, 2]\n  {line}‸\n  n = 1\n}}\n"
+        ))
+    };
+    let of_list = at("dbg(\"#{xs.");
+    assert!(of_list.contains(&"map".to_owned()), "{of_list:?}");
+    for line in [
+        "dbg(\"#{xs.map(|x| x + 1).",
+        "dbg(\"#{xs.reverse().",
+        "dbg(xs.",
+        "dbg(xs.map(|x| x + 1).",
+        "dbg((1, xs.",
+        "Some([xs.",
+    ] {
+        assert_eq!(at(line), of_list, "{line}");
+    }
+    let of_int = at("dbg(\"#{xs.length().");
+    assert!(of_int.contains(&"checked_add".to_owned()), "{of_int:?}");
+    assert_eq!(at("dbg(\"#{xs.map(|x| x."), of_int);
 }
 
 #[test]

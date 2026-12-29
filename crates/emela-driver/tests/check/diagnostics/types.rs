@@ -47,6 +47,32 @@ fn main() {
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
+/// An expression on the left of a binding is E1111. Names and types that are wrong in it are not
+/// reported, but in an interpolation the names are.
+#[test]
+fn an_expression_in_place_of_a_pattern_is_only_e1111() {
+    let codes = |line: &str| {
+        let text = format!("fn main() {{\n  xs = [1, 2]\n  {line}\n}}\n");
+        let files = [("home/main.emel", text.as_str())];
+        let analysis = check_files(&files, "home/main.emel", &mut Typecheck::default());
+        let codes = analysis.diagnostics.iter().filter_map(|d| d.code);
+        let mut codes: Vec<_> = codes.map(|c| c.to_string()).collect();
+        codes.dedup();
+        codes
+    };
+    for line in [
+        "xs.length() = 2",
+        "xs.size = 2",
+        "1 + no = 2",
+        "no.map(|x| x + \"a\") = 2",
+        "(n, if 1 { 2 } else { \"a\" }) = (1, 2)",
+        "\"#{xs.size}\" = \"2\"",
+    ] {
+        assert_eq!(codes(line), ["E1111"], "{line}");
+    }
+    assert_eq!(codes("\"#{no}\" = \"2\""), ["E1111", "E2101"]);
+}
+
 /// The diagnostics of method calls (`[type.rules]`, `[data.type]`): no field or function (E3106,
 /// also for a function written without a call), a type without fields (E3107), an undetermined
 /// type (E3005), a fn named like a field (E3109) and more than one candidate (E3110). A trait

@@ -348,7 +348,7 @@ impl Lower<'_, '_> {
         for (i, child) in children.iter().enumerate() {
             let last = i + 1 == children.len();
             if child.kind() == BINDING {
-                stmts.push(self.binding(child));
+                self.binding(child, &mut stmts);
             } else if let Some(alias) = ast::EffectAlias::cast(child.clone()) {
                 self.effect_alias(&alias, end);
             } else if let Some(f) = ast::LocalFn::cast(child.clone()) {
@@ -571,7 +571,7 @@ impl Lower<'_, '_> {
 
     /// `pat: ty = value`. The right side is resolved first and the pattern's names are bound
     /// after, so `count = count + 1` works.
-    fn binding(&mut self, node: &SyntaxNode) -> Stmt {
+    fn binding(&mut self, node: &SyntaxNode, stmts: &mut Vec<Stmt>) {
         let binding = ast::Binding::cast(node.clone()).expect("BINDING");
         let ty = binding.ty().map(|t| self.lower_type(&t));
         let value = self.opt_expr(binding.value(), node.text_range());
@@ -580,6 +580,16 @@ impl Lower<'_, '_> {
             Some(lhs) => self.expr_pat(lhs.syntax(), &mut binder),
             None => self.alloc_pat(PatKind::Missing, node.text_range()),
         };
+        // They get types, as statements do, for the editor: the `=` may be of the line after an
+        // expression that is being written.
+        for value in std::mem::take(&mut binder.not_patterns) {
+            let pat = self.alloc_pat(PatKind::Wild, node.text_range());
+            stmts.push(Stmt::Let {
+                pat,
+                ty: None,
+                value,
+            });
+        }
         self.bind_all(binder);
         if let PatKind::Bind(local) = self.r.pat(pat).kind
             && binding
@@ -588,7 +598,8 @@ impl Lower<'_, '_> {
         {
             if ty.is_some() {
                 self.set_use_form(value, UseForm::Annotated(local));
-                return Stmt::Let { pat, ty, value };
+                stmts.push(Stmt::Let { pat, ty, value });
+                return;
             }
             self.set_use_form(value, UseForm::Binding(local));
             self.use_binds.insert(
@@ -599,7 +610,7 @@ impl Lower<'_, '_> {
                 },
             );
         }
-        Stmt::Let { pat, ty, value }
+        stmts.push(Stmt::Let { pat, ty, value });
     }
 
     /// A local fn (`[fn.local]`). Its name is bound in the block's scope before the body is
@@ -1595,7 +1606,10 @@ impl Lower<'_, '_> {
                 let e = self.expr(node);
                 match &self.r.expr(e).kind {
                     ExprKind::Lit(lit) => PatKind::Lit(lit.clone()),
-                    _ => PatKind::Missing,
+                    _ => {
+                        binder.not_patterns.push(e);
+                        PatKind::Missing
+                    }
                 }
             }
             // `-1`: the syntax checks accept only `-` before a number literal (E1111).
@@ -1692,6 +1706,13 @@ impl Lower<'_, '_> {
                     }
                 }
                 PatKind::List { elems, rest }
+            }
+            kind if is_expr(kind) => {
+                // It is E1111 as a whole, so its names are not reported.
+                let reported = self.r.diagnostics.len();
+                binder.not_patterns.push(self.expr(node));
+                self.r.diagnostics.truncate(reported);
+                PatKind::Missing
             }
             _ => PatKind::Missing,
         };

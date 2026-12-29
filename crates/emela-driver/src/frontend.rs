@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use emela_resolve::hir::{DefId, DefKind, Program};
 use emela_resolve::{BuiltinModules, Import, ModuleId, ModuleName, NoBuiltins};
 use emela_syntax::ast::{self, AstNode};
-use emela_syntax::{Parse, SyntaxFeatures, SyntaxKind};
+use emela_syntax::{DiagnosticCode, Parse, SyntaxFeatures, SyntaxKind};
 use emela_types::{CheckOptions, check_program_with};
 use la_arena::ArenaMap;
 
@@ -485,6 +485,14 @@ impl<B: BuiltinModules> Frontend for Typecheck<B> {
         self.http_service = emela_types::is_http_service(&hir);
         let mut types = check_program_with(&hir, &options);
         types.diags.extend(export_diagnostics);
+        // What is written for a pattern and is none has types for the editor. It is E1111, and its
+        // types are not reported.
+        types.diags.retain(|d| {
+            !d.span.is_some_and(|span| {
+                self.parse_of(span.module)
+                    .is_some_and(|parse| is_no_pattern(parse, span.range))
+            })
+        });
         // Inference proceeds in call order, so sort by file and position like name resolution.
         let mut type_diagnostics: Vec<Diagnostic> = types
             .diags
@@ -534,6 +542,14 @@ impl<B: BuiltinModules> Frontend for Typecheck<B> {
             diagnostics,
         }
     }
+}
+
+/// Whether `range` is in the left side of a binding, in a part that is no pattern (E1111).
+fn is_no_pattern(parse: &Parse, range: line_index::TextRange) -> bool {
+    parse
+        .diagnostics()
+        .iter()
+        .any(|d| d.code == DiagnosticCode::InvalidBindingTarget && d.range.contains_range(range))
 }
 
 /// A frontend that lowers to Core IR after type checking ([`Typecheck`]). The default for

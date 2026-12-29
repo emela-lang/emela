@@ -236,6 +236,8 @@ struct CallUpdate {
 #[derive(Default)]
 struct Binder {
     names: Vec<(SmolStr, LocalId)>,
+    /// What is on the left of a binding and is no pattern (E1111).
+    not_patterns: Vec<ExprId>,
 }
 
 impl Lower<'_, '_> {
