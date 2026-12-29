@@ -21,6 +21,7 @@ use crate::check::scc::strongly_connected;
 use crate::decl::layer;
 use crate::decl::lower::TyTable;
 use crate::decl::signature::Signatures;
+use crate::decl::traits::in_core;
 use crate::diagnostic::EffectContext;
 
 mod const_cycle;
@@ -264,6 +265,11 @@ fn groups(program: &Program, sigs: &Signatures) -> Vec<Vec<DefId>> {
     // method (its first parameter is written as a named type of its own module). This can put
     // definitions that do not call each other into one group, inferred together and not
     // generalized between them: the cost of not knowing the callee before inference.
+    //
+    // The bundled core imports nothing outside it, so a method call there gets edges to fns of the
+    // core only. Otherwise the name of a fn alone would decide whether a program has an error:
+    // `reverse` would be in a group with every fn that it reaches through `List.map`, which calls
+    // `reverse` of a list.
     let mut methods: FxHashMap<&SmolStr, Vec<DefId>> = FxHashMap::default();
     for &def in &nodes {
         if sigs.get(def).is_none() && may_be_method(program, def) {
@@ -287,10 +293,12 @@ fn groups(program: &Program, sigs: &Signatures) -> Vec<Vec<DefId>> {
                 _ => vec![r],
             })
             .collect();
+        let is_core = |def: DefId| in_core(program, &program.defs[def].module);
         refs.extend(
             body.methods
                 .iter()
-                .flat_map(|name| methods.get(name).into_iter().flatten()),
+                .flat_map(|name| methods.get(name).into_iter().flatten())
+                .filter(|&&callee| !is_core(def) || is_core(callee)),
         );
         refs.retain(|r| is_node.contains_key(r));
         refs.dedup();
