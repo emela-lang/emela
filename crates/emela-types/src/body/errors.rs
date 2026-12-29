@@ -40,6 +40,7 @@ use emela_resolve::hir::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use smol_str::SmolStr;
 
+use super::growth::{Growing, Limits};
 use super::suspend::SetsOf;
 use super::{BodyInfer, FnParts, Keep, RowDiff, fn_parts};
 use crate::diagnostic::LeakFrom;
@@ -422,8 +423,10 @@ impl BodyInfer<'_> {
                         // argument's capability at the item, as in requires(H).
                         let fails = self.handler_init_fails(h);
                         let rows = self.item_cap_rows(expr, &entry);
+                        let at = (h, self.entry_span(expr, &entry));
                         let fails = self.instantiate_facts(
                             fails,
+                            at,
                             &entry.ty_args,
                             &rows,
                             crate::ty::SetKind::Errors,
@@ -664,16 +667,30 @@ impl BodyInfer<'_> {
         // ([`Self::place_instance_sets`]) add constraints while solving, so solve again until no
         // new constraint appears.
         self.ctx.start_solving();
+        let collected = self.ctx.subset_count();
         let row_diffs = std::mem::take(&mut self.row_diffs);
+        let mut growing = Vec::new();
         loop {
             let count = self.ctx.subset_count();
+            let limits = self.growth_limits(collected, &row_diffs);
             self.solve_round(&row_diffs);
-            self.place_instance_sets();
+            if let Err(found) = self.place_instance_sets(limits.as_ref(), &growing) {
+                // This round may have determined a type variable, which the limits did not count.
+                if self.growth_limits(collected, &row_diffs) != limits {
+                    continue;
+                }
+                // Start again without what grows, so that its larger and larger elements are not
+                // reported wherever the set goes.
+                growing.push(found);
+                self.ctx.restart_solving(collected);
+                continue;
+            }
             if self.ctx.subset_count() == count {
                 break;
             }
         }
         let subsets = self.ctx.finish_solving();
+        self.report_growing(&growing);
 
         self.check_subsets(&subsets);
         self.check_releases_yield();
@@ -728,14 +745,26 @@ impl BodyInfer<'_> {
     ///
     /// The solution can name the referenced definition's type parameters and invisible sets
     /// (`Bound(i)`), which mean nothing in the referring definition, so it is placed with the
-    /// arguments rather than included as is. Each round's solution only grows, so the rounds end.
-    fn place_instance_sets(&mut self) {
-        for set in self.instance_sets.clone() {
-            let solved = self.ctx.resolve_row(&set.inferred);
-            let placed = substitute_row(&solved, &set.args, &set.rows);
+    /// arguments rather than included as is. Each round's solution only grows. It has an end
+    /// unless a reference makes the type arguments of an element larger each time, which `limits`
+    /// finds (`body/growth.rs`): that is the `Err`, and is left out once it is in `growing`.
+    fn place_instance_sets(
+        &mut self,
+        limits: Option<&Limits>,
+        growing: &[Growing],
+    ) -> Result<(), Growing> {
+        for (index, set) in self.instance_sets.clone().into_iter().enumerate() {
+            let placed = match limits {
+                Some(limits) => self.place_limited(index, limits, growing)?,
+                None => {
+                    let solved = self.ctx.resolve_row(&set.inferred);
+                    substitute_row(&solved, &set.args, &set.rows)
+                }
+            };
             self.ctx
                 .add_subset_of(set.kind, placed, Row::var(set.instance), Origin::Instance);
         }
+        Ok(())
     }
 
     /// The least sets that satisfy `lowers`.
