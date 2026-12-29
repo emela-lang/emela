@@ -3286,9 +3286,10 @@ static char **em_argv = NULL;
 void em_start(int argc, char **argv) {
   if (em_started) return;
   em_started = true;
-  em_open_closed_streams();
-  /* A write to a closed pipe fails with EPIPE instead (`[target.native.run]`). */
+  /* A write to a closed pipe fails with EPIPE instead (`[target.native.run]`), also of the messages
+   * below. */
   signal(SIGPIPE, SIG_IGN);
+  em_open_closed_streams();
   if (argc > 1 && argv != NULL) {
     em_argc = argc - 1;
     em_argv = argv + 1;
