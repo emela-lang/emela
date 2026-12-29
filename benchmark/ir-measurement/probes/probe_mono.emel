@@ -1,0 +1,28 @@
+import Std.Array.{Array}
+
+fn apply(f: fn(Float) -> Float, x: Float) -> Float {
+  f(x)
+}
+
+fn at[A](a: Array[A], i: Int) -> A {
+  Array.get(a, i) match {
+    Some(x) -> x
+    None    -> panic("out of range")
+  }
+}
+
+fn sum_after_apply(a: Array[Float], k: Float) -> Float {
+  loop go(i: 0, acc: 0.0) {
+    if i < Array.size(a) {
+      go(i + 1, acc + apply(|v| v * k + 1.0, at(a, i)))
+    } else {
+      acc
+    }
+  }
+}
+
+fn main() {
+  a = Array.from_list([1.0, 2.0, 3.0])
+  dbg(sum_after_apply(a, 2.0))
+  ()
+}
