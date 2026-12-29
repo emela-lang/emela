@@ -160,69 +160,31 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
         for (def, sig) in body.inferred {
             sigs.insert(def, sig);
         }
-        types
-            .exprs
-            .extend(body.exprs.iter().map(|(id, ty)| (id, ty.clone())));
-        types
-            .pats
-            .extend(body.pats.iter().map(|(id, ty)| (id, ty.clone())));
-        types
-            .locals
-            .extend(body.locals.iter().map(|(id, ty)| (id, ty.clone())));
-        types
-            .local_owner
-            .extend(body.local_owner.iter().map(|(id, &def)| (id, def)));
-        types
-            .fields
-            .extend(body.fields.iter().map(|(id, &i)| (id, i)));
-        types
-            .calls
-            .extend(body.calls.iter().map(|(id, args)| (id, args.clone())));
-        types
-            .type_args
-            .extend(body.type_args.iter().map(|(id, args)| (id, args.clone())));
-        types
-            .type_rows
-            .extend(body.type_rows.iter().map(|(id, rows)| (id, rows.clone())));
+        types.exprs.extend(body.exprs);
+        types.pats.extend(body.pats);
+        types.locals.extend(body.locals);
+        types.local_owner.extend(body.local_owner);
+        types.fields.extend(body.fields);
+        types.calls.extend(body.calls);
+        types.type_args.extend(body.type_args);
+        types.type_rows.extend(body.type_rows);
         types.generalized_rows.extend(body.generalized_rows);
         types.generalized_tys.extend(body.generalized_tys);
-        types
-            .pat_fields
-            .extend(body.pat_fields.iter().map(|(id, pats)| (id, pats.clone())));
-        types
-            .errors
-            .extend(body.errors.iter().map(|(id, row)| (id, row.clone())));
-        types
-            .effects
-            .extend(body.effects.iter().map(|(id, row)| (id, row.clone())));
-        types.ops.extend(body.ops.iter().map(|(id, &op)| (id, op)));
-        types
-            .members
-            .extend(body.members.iter().map(|(id, &m)| (id, m)));
-        types
-            .member_open_withs
-            .extend(body.member_open_withs.iter().map(|(id, &w)| (id, w)));
-        types
-            .methods
-            .extend(body.methods.iter().map(|(id, &def)| (id, def)));
+        types.pat_fields.extend(body.pat_fields);
+        types.errors.extend(body.errors);
+        types.effects.extend(body.effects);
+        types.ops.extend(body.ops);
+        types.members.extend(body.members);
+        types.member_open_withs.extend(body.member_open_withs);
+        types.methods.extend(body.methods);
         types.handler_uses.extend(body.handler_uses);
         types.handler_fails.extend(body.handler_fails);
-        types
-            .with_handlers
-            .extend(body.with_handlers.iter().map(|(id, hs)| (id, hs.clone())));
-        types
-            .with_args
-            .extend(body.with_args.iter().map(|(id, args)| (id, args.clone())));
-        types
-            .narrowings
-            .extend(body.narrowings.iter().map(|(id, tags)| (id, tags.clone())));
-        types.self_caps.extend(body.self_caps.iter().copied());
+        types.with_handlers.extend(body.with_handlers);
+        types.with_args.extend(body.with_args);
+        types.narrowings.extend(body.narrowings);
+        types.self_caps.extend(body.self_caps);
         types.layer_args.extend(body.layer_args);
-        types.with_ty_args.extend(
-            body.with_ty_args
-                .iter()
-                .map(|(id, args)| (id, args.clone())),
-        );
+        types.with_ty_args.extend(body.with_ty_args);
         types.layer_ty_args.extend(body.layer_ty_args);
         types.layer_members.extend(body.layer_members);
         types.layer_cap_args.extend(body.layer_cap_args);

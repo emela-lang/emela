@@ -173,6 +173,10 @@ macro_rules! on_targets {
     };
 }
 
+/// After the macro, which it uses.
+#[cfg(unix)]
+mod command;
+
 fn assert_tests_pass(name: &str, source: &str, target: &str) {
     let project = Project::new(name, source);
     let out = project.run(&["test", "--target", target], b"");

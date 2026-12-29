@@ -17,6 +17,7 @@
 mod check;
 mod emit;
 mod layout;
+mod merge;
 mod names;
 mod symbols;
 mod writer;

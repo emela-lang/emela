@@ -58,6 +58,8 @@
 use crate::ir::Module;
 use crate::opt::{CoreFns, PassStats, Stats};
 
+use law::Stage;
+
 mod array;
 mod compose;
 mod forward;
@@ -74,6 +76,7 @@ pub use law::{Law, LawId};
 ///
 /// It is here, not in [`law`], because the bodies of the laws return it and the registry in
 /// [`law`] names the bodies.
+#[derive(Default)]
 struct LawRun {
     /// Sites the law rewrote. A law that only declines sites reports zero.
     applied: u32,
@@ -252,7 +255,7 @@ impl Default for Laws {
 /// `stats`. Returns how many sites the laws rewrote.
 ///
 /// A disabled law is skipped and contributes nothing; a reserved law is never run. The module is
-/// verified after each law that runs, at the points the direct calls had before the registry.
+/// verified after each law that rewrote it, at the points the direct calls had before the registry.
 /// The applications of the sweep are capped by [`MAX_FUSIONS_PER_SWEEP`]; [`run_with_budget`] takes
 /// the cap as an argument.
 pub fn run(m: &mut Module, core_fns: &CoreFns, laws: Laws, stats: &mut Stats) -> u32 {
@@ -267,12 +270,14 @@ pub fn run(m: &mut Module, core_fns: &CoreFns, laws: Laws, stats: &mut Stats) ->
 pub(super) fn after_monomorphization(m: &mut Module, core_fns: &CoreFns, laws: Laws) -> Stats {
     let mut stats = Stats::default();
     if laws.array_get_match {
-        stats.merge(option::array_get_match(m, core_fns).stats);
-        super::check(m);
+        let done = option::array_get_match(m, core_fns);
+        stats.merge(done.stats);
+        super::check_after(m, done.applied > 0);
     }
     if laws.array_map {
-        stats.merge(array::map(m, core_fns).stats);
-        super::check(m);
+        let done = array::map(m, core_fns);
+        stats.merge(done.stats);
+        super::check_after(m, done.applied > 0);
     }
     stats
 }
@@ -295,23 +300,36 @@ pub fn run_with_budget(
         crate::opt::each_body(m, &mut |_, e| forwarded += forward::forward(e, core_fns));
         applied += forwarded;
         stats.forward += forwarded;
+        super::check_after(m, forwarded > 0);
     }
+    // What `list::pipeline_summaries` answered for the first pipeline law. The others read it too,
+    // until a law rewrites the module.
+    let mut summaries = None;
     for law in self::laws() {
-        let Some(body) = law.body() else {
-            // Reserved, or a law of the stage after monomorphisation.
-            continue;
-        };
-        if !laws.is_enabled(law.id) {
+        // The others are reserved, or laws of the stage after monomorphisation.
+        if !law.in_sweeps() || !laws.is_enabled(law.id) {
             continue;
         }
         if applied >= budget {
             stats.deopt += 1;
             continue;
         }
-        let done = body(m, core_fns);
+        let done = match law.stage {
+            Stage::Sweep(body) => body(m, core_fns),
+            Stage::Pipeline(body) => {
+                match summaries.get_or_insert_with(|| list::pipeline_summaries(m, core_fns)) {
+                    Some(summaries) => body(m, core_fns, summaries),
+                    None => LawRun::default(),
+                }
+            }
+            Stage::Monomorphic | Stage::Reserved => continue,
+        };
+        if done.applied > 0 {
+            summaries = None;
+        }
         applied += done.applied;
         stats.merge(done.stats);
-        super::check(m);
+        super::check_after(m, done.applied > 0);
     }
     applied
 }

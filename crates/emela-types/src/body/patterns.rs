@@ -84,7 +84,7 @@ impl BodyInfer<'_> {
         let ctor_ty = self.infer_def_ref(def, span);
         let labels = sigs.get(def).map(|sig| sig.labels.as_slice());
 
-        let (fields_tys, made_ty) = match self.ctx.shallow_resolve(&ctor_ty) {
+        let (fields_tys, made_ty) = match self.ctx.shallow_resolved(ctor_ty) {
             Ty::Fn(f) => (f.params, f.ret),
             other => (Vec::new(), other),
         };

@@ -148,6 +148,52 @@ fn process_with_system_tcp_runs_under_wasmtime() {
     assert_eq!(text(&output.stdout), "ok\n");
 }
 
+/// WASI 0.3 cannot start a program (`[target.wasm.external]`), so calling the operation of
+/// `SystemCommand` is E5001, also through `Process`. A `with Process()` that does not call it builds
+/// (`process_with_system_tcp_runs_under_wasmtime`).
+#[test]
+fn command_run_is_e5001() {
+    for (name, module, with) in [
+        ("command", "Command.{SystemCommand}", "SystemCommand"),
+        ("command-process", "Process.{Process}", "Process()"),
+    ] {
+        let main = format!(
+            r#"import Std.Command
+import Std.Command.{{Command}}
+import Std.{module}
+
+fn main() {{
+  with {with} {{
+    cmd <- Command
+    cmd.run(Command.new("true", []))
+    ()
+  }} escape {{
+    _ -> ()
+  }}
+}}
+"#
+        );
+        let (analysis, output) = run_wasm(name, &main);
+        assert!(output.is_none());
+        let found: Vec<_> = analysis
+            .diagnostics
+            .iter()
+            .map(|d| (d.code, d.message.as_str()))
+            .collect();
+        assert!(
+            found.contains(&(
+                Some("E5001"),
+                "external function `host_run` has no `@external(wasm, ...)` for target `wasm`"
+            )),
+            "{found:?}"
+        );
+        assert!(
+            found.iter().all(|(code, _)| *code == Some("E5001")),
+            "{found:?}"
+        );
+    }
+}
+
 #[test]
 fn examples_run_on_wasm() {
     if !have_wasmtime() {

@@ -443,7 +443,7 @@ pub struct Function {
 }
 
 /// The Emela function that a function of the IR comes from.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Origin {
     /// Its path in the program: the module and the names inside it, separated by `.`
     /// (`Main.fib`, `List.map`). A function of an impl is under the type and the trait
@@ -1560,6 +1560,22 @@ impl Expr {
             Expr::Fiber { args, .. } => args.iter().for_each(f),
         }
     }
+
+    /// Whether evaluating the expression may suspend: it makes a suspending call or concurrency
+    /// operation outside of its lambdas. A release for which this holds is not interrupted until it
+    /// ends (spec 11.4), so the target calls the scheduler around it ([`Scheduler::for_hold`]).
+    pub fn may_suspend(&self) -> bool {
+        match self {
+            Expr::Lambda { .. } => false,
+            Expr::Call { suspends: true, .. } => true,
+            Expr::Fiber { op, .. } if op.suspends() => true,
+            _ => {
+                let mut found = false;
+                self.for_each_child(&mut |c| found = found || c.may_suspend());
+                found
+            }
+        }
+    }
 }
 
 /// Concurrency operations (spec chapter 11). The `args` of `Expr::Fiber` are in the order given
@@ -1652,6 +1668,11 @@ impl KernelOp {
 }
 
 /// The functions of `Rootstock.Scheduler` that the target calls ([`Module::scheduler`]).
+///
+/// The target calls some of them for every launch ([`Scheduler::for_launch`]) and the others only for
+/// what the program does. A function that the program gives no reason to call may have a body that
+/// ends in a defect ([`crate::opt::unmade`]), so a target that calls one of them for another reason
+/// must add it to the methods below.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Scheduler {
     /// `start(run, done) -> Launch`: a launch.
@@ -1734,6 +1755,37 @@ impl Scheduler {
             self.released,
             self.release_failed,
         ]
+    }
+
+    /// Those that the target calls for a launch, whatever it runs.
+    pub fn for_launch(&self) -> [FnId; 4] {
+        [
+            self.start,
+            self.stalled,
+            self.abandon,
+            self.interrupt_launch,
+        ]
+    }
+
+    /// Those of a suspension point, which comes before a call of a `suspend fn` operation.
+    pub fn for_point(&self) -> [FnId; 2] {
+        [self.is_interrupting, self.checkpoint]
+    }
+
+    /// Those of a call of an `@external suspend fn`. A call that the host completes at once does not
+    /// wait, and ends with a suspension point.
+    pub fn for_host_call(&self) -> [FnId; 3] {
+        [self.host_wait, self.is_interrupting, self.checkpoint]
+    }
+
+    /// The one that the target calls when the code of a release raised.
+    pub fn for_release(&self) -> [FnId; 1] {
+        [self.release_failed]
+    }
+
+    /// Those around a release that may suspend ([`Expr::may_suspend`]).
+    pub fn for_hold(&self) -> [FnId; 2] {
+        [self.hold, self.released]
     }
 }
 
