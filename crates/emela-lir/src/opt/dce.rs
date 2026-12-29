@@ -103,6 +103,7 @@ pub fn run(m: &mut Module) -> Stats {
             seq.stmts.retain(|s| !removed.contains(s));
         }
         m.functions[id] = compact(&f);
+        super::check_function(m, id);
         stats.dce += removed.len() as u32;
     }
     stats

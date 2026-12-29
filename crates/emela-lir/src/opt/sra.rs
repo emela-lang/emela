@@ -145,6 +145,7 @@ pub(crate) fn run(m: &mut Module, records: bool) -> Stats {
         let mut f = f.clone();
         plan.apply(&mut f);
         m.functions[id] = compact(&f);
+        super::check_function(m, id);
         stats.sra_tuples += plan.tuples;
         stats.sra_records += plan.records;
     }

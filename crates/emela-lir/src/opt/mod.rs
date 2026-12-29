@@ -112,7 +112,7 @@ pub mod switch;
 #[cfg(test)]
 use std::cell::RefCell;
 
-use crate::ir::{Module, Stage};
+use crate::ir::{FnId, Module, Stage};
 
 /// What each LIR pass changed in one run, for tests and the differential harness.
 ///
@@ -423,8 +423,8 @@ pub fn run_flow_with(m: &mut Module, options: Options) -> Stats {
     let mut stats = Stats::default();
     if options.rules.array_loops {
         stats.merge(array_loops::run(m));
-        check(m);
     }
+    check(m);
     stats
 }
 
@@ -490,22 +490,19 @@ pub fn run_mid_with(m: &mut Module, options: Options) -> Stats {
     let mut stats = Stats::default();
     if options.rules.sra {
         stats.merge(sra::run(m, options.rules.sra_records));
-        check(m);
     }
     if options.rules.devirt {
         stats.merge(devirt::run(m));
-        check(m);
     }
     // Closure SRA runs after E5, which leaves the record as the first argument of a direct call.
     // Without E5 every candidate has an indirect callee and is left alone.
     if options.rules.sra_closures {
         stats.merge(closure_sra::run(m));
-        check(m);
     }
     if options.rules.field_reads {
         stats.field_reads += field_reads::run(m);
-        check(m);
     }
+    check(m);
     stats
 }
 
@@ -560,38 +557,32 @@ pub fn run_heap_with(m: &mut Module, options: Options) -> Stats {
     let mut stats = Stats::default();
     if options.rules.rc_cleanup {
         stats.merge(rc::run(m, options.rules.rc_borrow));
-        check(m);
     }
     if options.rules.dce {
         stats.merge(dce::run(m));
-        check(m);
     }
     // Switch normalisation runs after DCE, which is the last point at which two arms can become
     // the same body, and before the passes keyed by statement IDs: it compacts a function it
     // changed, and drop specialisation and reuse must see the final numbering (E4, [`switch`]).
     if options.rules.switch {
         stats.merge(switch::run(m));
-        check(m);
     }
     // The first half of reuse moves the references of views down to where they are needed, which is
     // next to the `drop` of their base ([`defer`]).
     if options.rules.reuse {
         stats.rc_deferred += defer::run(m);
-        check(m);
     }
     // Drop specialisation runs last: the `rc` cleanup and DCE have cut statements and renumbered
     // the ones that remain, so this is the final set of `Drop`s and the statement IDs the backends
     // see (C3/PR-027, [`drop_spec`]).
     if options.rules.drop_spec {
         stats.merge(drop_spec::run(m));
-        check(m);
     }
     // Reuse runs after drop specialisation ([`reuse`]), whose classification it replaces for the
     // `drop`s it takes apart. Nothing after it renumbers statements, so the maps it writes are the
     // final statement numbering.
     if options.rules.reuse {
         stats.merge(reuse::run(m));
-        check(m);
     }
     stats
 }
@@ -619,19 +610,40 @@ fn observe_mid_now(m: &Module) {
     }
 }
 
-/// Checks that a pass left the module well typed. A failure is a compiler bug: the pass broke its
-/// postcondition, not the program.
+/// Checks that the module is well typed after the passes of a stage. A failure is a compiler bug: a
+/// pass broke its postcondition, not the program.
+///
+/// [`run_heap_with`] leaves this to the backends, which verify the Heap IR they are given.
 fn check(m: &Module) {
     #[cfg(debug_assertions)]
     if let Err(errors) = crate::verify(m) {
-        let lines: Vec<String> = errors.iter().map(ToString::to_string).collect();
-        panic!(
-            "a LIR optimisation pass produced ill-typed IR (a compiler bug):\n{}",
-            lines.join("\n")
-        );
+        ill_typed(&errors);
     }
     #[cfg(not(debug_assertions))]
     let _ = m;
+}
+
+/// [`check`] for one function. Each pass calls it for a function it rewrote, so that a rewrite that
+/// breaks typing fails where it was made; the other functions are as the last check saw them.
+fn check_function(m: &Module, id: FnId) {
+    #[cfg(debug_assertions)]
+    {
+        let errors = crate::verify_function(m, &m.functions[id]);
+        if !errors.is_empty() {
+            ill_typed(&errors);
+        }
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = (m, id);
+}
+
+#[cfg(debug_assertions)]
+fn ill_typed(errors: &[crate::VerifyError]) -> ! {
+    let lines: Vec<String> = errors.iter().map(ToString::to_string).collect();
+    panic!(
+        "a LIR optimisation pass produced ill-typed IR (a compiler bug):\n{}",
+        lines.join("\n")
+    );
 }
 
 #[cfg(test)]
@@ -667,6 +679,22 @@ mod tests {
         let mut m = Module::new(core);
         m.add(function);
         m
+    }
+
+    /// A function that a pass leaves ill typed fails where the pass puts it back: here its body ends
+    /// with `yield`, which has nothing to go to.
+    #[test]
+    #[cfg_attr(
+        debug_assertions,
+        should_panic(expected = "fn lift: a function or closure body reaches its end")
+    )]
+    fn a_function_left_ill_typed_is_reported() {
+        let mut m = module_with_a_closure();
+        let (id, f) = m.functions.iter_mut().next().unwrap();
+        let body = f.body.unwrap();
+        check_function(&m, id);
+        m.functions[id].seqs[body].term = Term::Yield(None);
+        check_function(&m, id);
     }
 
     /// The closure-level passes run after closure conversion (there are lifted records) and before
