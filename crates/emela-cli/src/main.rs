@@ -1124,11 +1124,10 @@ fn try_resolve_input(
     experimental: Vec<String>,
     progress: impl FnOnce() -> progress::StatusLine,
 ) -> Result<Input, InputError> {
-    let mut input = Input::resolve(fs, path).map_err(InputError::Path)?;
+    let mut input = Input::resolve_with(fs, path, experimental).map_err(InputError::Path)?;
     if tests {
         input = input.with_tests(fs);
     }
-    input.experimental = experimental;
     if !input.single_file {
         match pome::dependencies(fs, &input.base, tests, progress()) {
             Ok(dependencies) => input.dependencies = dependencies,

@@ -336,6 +336,95 @@ fn main() {
 "#));
 }
 
+/// The fields given to `Self(...)` cannot record a handler member opened through the handlers of a
+/// with inside the init, however the capability reaches the opening (E4405, `[effect.handler]`,
+/// #1552): through another local, a field, the result of a call, an identity, or a match that may
+/// give it. One opened inside such a with through an argument of the init can be stored.
+#[test]
+fn members_opened_through_an_alias_cannot_be_stored() {
+    let out = run(r#"
+type Box(counters: use Counters)
+
+fn same(cs: use Counters) -> use Counters { cs }
+
+handler Alias(c: use Counter): Logger {
+  init() {
+    with p = Plain {
+      g = p
+      x = g.Open(1)
+      y = x
+      Self(c: y)
+    }
+  }
+  fn info(msg) { () }
+}
+
+handler Field(c: use Counter): Logger {
+  init() {
+    with p = Plain {
+      box = Box(counters: p)
+      Self(c: box.counters.Open(2))
+    }
+  }
+  fn info(msg) { () }
+}
+
+handler Returned(c: use Counter): Logger {
+  init() {
+    with p = Plain { Self(c: same(p).Open(3)) }
+  }
+  fn info(msg) { () }
+}
+
+handler Identity(c: use Counter): Logger {
+  init() {
+    with Plain, p = Counters {
+      g = p
+      Self(c: g.Open(4))
+    }
+  }
+  fn info(msg) { () }
+}
+
+handler Chosen(c: use Counter): Logger {
+  init(cs: use Counters, first: Bool) {
+    with p = Plain {
+      g = if first { cs } else { p }
+      Self(c: g.Open(5))
+    }
+  }
+  fn info(msg) { () }
+}
+
+handler Kept(c: use Counter): Logger {
+  init(cs: use Counters) {
+    with _p = Plain {
+      g = cs
+      Self(c: g.Open(6))
+    }
+  }
+  fn info(msg) { () }
+}
+"#);
+    let leaks: Vec<&str> = out
+        .lines()
+        .filter(|l| l.contains("CapabilityLeak { cap: \"Open\", from: With"))
+        .filter_map(|l| l.split('`').nth(1))
+        .collect();
+    assert_eq!(
+        leaks,
+        [
+            "Self(c: y)",
+            "Self(c: box.counters.Open(2))",
+            "Self(c: same(p).Open(3))",
+            "Self(c: g.Open(4))",
+            "Self(c: g.Open(5))",
+        ],
+        "{out}"
+    );
+    assert_eq!(out.matches("CapabilityLeak").count(), leaks.len(), "{out}");
+}
+
 /// The capabilities that an init receives as arguments are captured by the item of a with that runs
 /// the init, whatever the init does with them (`[effect.use]`, `[type.rules]`): the with that made
 /// them removes them, and a capability parameter of the caller stays in the caller's R. A capability

@@ -99,7 +99,10 @@ fn read(src: &str) -> (Parse, Vec<Diagnostic>) {
             .collect();
         (parse, errors)
     };
-    let with_ensure = read_with(SyntaxFeatures { ensure: true });
+    let with_ensure = read_with(SyntaxFeatures {
+        ensure: true,
+        ..Default::default()
+    });
     if with_ensure.1.is_empty() {
         return with_ensure;
     }
