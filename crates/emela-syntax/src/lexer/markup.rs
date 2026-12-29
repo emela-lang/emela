@@ -37,7 +37,7 @@ impl Lexer<'_> {
         let mut previous = meaningful.next();
         while let Some(i) = previous {
             match tokens[i].kind {
-                SyntaxKind::NEWLINE if self.newline_ends_statement(i) => return false,
+                SyntaxKind::NEWLINE if self.newline_ends_statement() => return false,
                 SyntaxKind::NEWLINE => {}
                 // Postfix after an operand, and the operator `not` elsewhere.
                 SyntaxKind::BANG => {}
@@ -48,23 +48,10 @@ impl Lexer<'_> {
         false
     }
 
-    /// Whether the line break `newline` is one in a block or outside of all brackets, and not one
-    /// in brackets that continue lines (`[lex.continuation]`).
-    fn newline_ends_statement(&self, newline: usize) -> bool {
-        use SyntaxKind::*;
-        let mut closed = 0;
-        for token in self.lexed.tokens[..newline].iter().rev() {
-            match token.kind {
-                R_PAREN | R_BRACK | R_BRACE | INTERP_END | MARKUP_HOLE_END => closed += 1,
-                L_PAREN | L_BRACK | L_BRACE | INTERP_START | MARKUP_HOLE_START if closed > 0 => {
-                    closed -= 1;
-                }
-                L_BRACE => return true,
-                L_PAREN | L_BRACK | INTERP_START | MARKUP_HOLE_START => return false,
-                _ => {}
-            }
-        }
-        true
+    /// Whether a line break here is one in a block or outside of all brackets, and not one in
+    /// brackets that continue lines (`[lex.continuation]`).
+    fn newline_ends_statement(&self) -> bool {
+        matches!(self.brackets.last(), None | Some(SyntaxKind::L_BRACE))
     }
 
     pub(super) fn markup_tag_step(&mut self, pos: usize, open: usize) -> usize {
@@ -88,6 +75,10 @@ impl Lexer<'_> {
             '=' => {
                 self.token(SyntaxKind::EQ, pos, pos + 1);
                 pos + 1
+            }
+            '"' if rest.starts_with("\"\"\"") => {
+                self.open_multi_string(pos, pos + 3);
+                pos + 3
             }
             '"' => {
                 self.token(SyntaxKind::STRING_QUOTE, pos, pos + 1);

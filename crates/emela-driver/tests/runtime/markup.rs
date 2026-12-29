@@ -298,3 +298,27 @@ fn sources_are_not_copied_to_the_output() {
     assert_eq!(copied(ENABLED), ["host.mjs"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `[effect.use]`: an effect alias is no value, also as a tag and where markup calls a fn without
+/// writing its name (E4404).
+#[test]
+fn an_effect_alias_is_no_tag() {
+    let main = "\
+import Std.Console.{Console}
+
+fn tag() -> String uses Console {
+  log <- Console
+  <log />
+}
+
+fn words() -> String uses Console {
+  text <- Console
+  <>a</>
+}
+
+fn fragment(children: List[fn() -> String]) -> String { \"\" }
+
+fn main() {}
+";
+    insta::assert_snapshot!(checked(&[("app/src/main.emelx", main)]));
+}

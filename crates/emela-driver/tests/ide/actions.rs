@@ -11,7 +11,11 @@ use line_index::{TextRange, TextSize};
 type Typecheck = emela_driver::Typecheck;
 
 fn checked(text: &str, extra: &[(&str, &str)]) -> (Analysis, TypedProgram, FileId) {
-    let mut files = vec![("/app/src/main.emel", text)];
+    checked_at("/app/src/main.emel", text, extra)
+}
+
+fn checked_at(path: &str, text: &str, extra: &[(&str, &str)]) -> (Analysis, TypedProgram, FileId) {
+    let mut files = vec![(path, text)];
     if extra.iter().all(|(path, _)| *path != "/app/Pome.toml") {
         files.push(("/app/Pome.toml", ""));
     }
@@ -19,10 +23,7 @@ fn checked(text: &str, extra: &[(&str, &str)]) -> (Analysis, TypedProgram, FileI
     let fs = MemoryFiles::new(files);
     let input = Input::resolve(&fs, Path::new("/app")).unwrap();
     let (analysis, program) = check_with_all_std(&fs, &input, &mut Typecheck::default());
-    let file = analysis
-        .sources
-        .file_id(Path::new("/app/src/main.emel"))
-        .unwrap();
+    let file = analysis.sources.file_id(Path::new(path)).unwrap();
     (analysis, program.unwrap(), file)
 }
 
@@ -612,6 +613,51 @@ fn misspelled_punned_arguments_keep_their_labels() {
         fixes(text, "name:) }", &[])[0].title,
         "Replace with `name: nme`"
     );
+}
+
+/// In markup, the name of an attribute without a value is a label too, and the closing tag has the
+/// name of the tag. The fn that markup calls for a text without writing its name is not what the
+/// text says.
+#[test]
+fn replacement_in_markup() {
+    let fns = "\
+fn text(s: String) -> String { s }
+fn panel(count: fn() -> Int, children: List[fn() -> String]) -> String { \"\" }
+";
+    let without_text = &fns[fns.find("fn panel").unwrap()..];
+    for (fns, body, needle, expected) in [
+        (
+            fns,
+            "fn f(cout: Int) { <panel count></panel> }\n",
+            "count>",
+            Some("fn f(cout: Int) { <panel count={cout}></panel> }\n"),
+        ),
+        (
+            fns,
+            "fn f() { <panell count={1}><panell count={2}></panell></panell> }\n",
+            "panell count={1}",
+            Some("fn f() { <panel count={1}><panell count={2}></panell></panel> }\n"),
+        ),
+        (
+            without_text,
+            "fn f(count: Int) { <panel count>cout</panel> }\n",
+            "cout<",
+            None,
+        ),
+    ] {
+        let source = format!("{fns}{body}");
+        let extra = [("/app/Pome.toml", "[experimental]\nmarkup = true\n")];
+        let (analysis, program, file) = checked_at("/app/src/view.emelx", &source, &extra);
+        let at = TextSize::try_from(source.find(needle).unwrap()).unwrap();
+        let found: Vec<_> =
+            Typecheck::code_actions(&program, &analysis, file, TextRange::empty(at))
+                .into_iter()
+                .filter(|a| a.title.starts_with("Replace with"))
+                .collect();
+        let edited: Vec<_> = found.iter().map(|a| apply(&source, a)).collect();
+        let expected: Vec<_> = expected.iter().map(|e| format!("{fns}{e}")).collect();
+        assert_eq!(edited, expected);
+    }
 }
 
 #[test]

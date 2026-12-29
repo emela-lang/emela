@@ -1028,6 +1028,11 @@ impl Lower<'_, '_> {
 
     /// The value of the shorthand `name:` of a named argument, short for `name: name`.
     pub(super) fn punned_value(&mut self, name: &SmolStr, range: TextRange) -> ExprId {
+        self.name_expr(name, range).1
+    }
+
+    /// The lower name `name` as an expression, and what it names.
+    pub(super) fn name_expr(&mut self, name: &SmolStr, range: TextRange) -> (Res, ExprId) {
         let res = self.value(name, range, LOWER_NAME);
         let value = match res {
             Res::Local(local) => {
@@ -1036,7 +1041,8 @@ impl Lower<'_, '_> {
             }
             _ => None,
         };
-        value.unwrap_or_else(|| self.alloc_expr(ExprKind::Path(res), range))
+        let value = value.unwrap_or_else(|| self.alloc_expr(ExprKind::Path(res), range));
+        (res, value)
     }
 
     /// The arguments in an ARG_LIST, and the expression after a trailing `..`.

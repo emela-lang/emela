@@ -13,8 +13,14 @@ pub(super) fn element(p: &mut Parser<'_>) -> CompletedMarker {
     let m = p.start();
     p.bump_kind(MARKUP_L_ANGLE);
     let fragment = !p.eat(MARKUP_NAME);
-    while p.at(MARKUP_NAME) {
-        attr(p);
+    loop {
+        match p.current() {
+            MARKUP_NAME => attr(p),
+            MARKUP_R_ANGLE | MARKUP_SLASH_R_ANGLE | EOF => break,
+            // The lexer has reported it.
+            ERROR_TOKEN => p.bump(),
+            _ => not_an_attr(p),
+        }
     }
     let kind = if fragment {
         MARKUP_FRAGMENT
@@ -25,13 +31,8 @@ pub(super) fn element(p: &mut Parser<'_>) -> CompletedMarker {
         return m.complete(p, kind);
     }
     if !p.eat(MARKUP_R_ANGLE) {
-        // The lexer has reported what is in the way, or the end of the input.
-        while !p.at_eof() && !p.at(MARKUP_R_ANGLE) && !p.at(MARKUP_SLASH_R_ANGLE) {
-            p.bump();
-        }
-        if p.eat(MARKUP_SLASH_R_ANGLE) || !p.eat(MARKUP_R_ANGLE) {
-            return m.complete(p, kind);
-        }
+        // Validation reports the element that is not closed.
+        return m.complete(p, kind);
     }
     loop {
         match p.current() {
@@ -57,12 +58,31 @@ pub(super) fn element(p: &mut Parser<'_>) -> CompletedMarker {
     m.complete(p, kind)
 }
 
+/// A value in an opening tag without the name of an attribute: `<p {x}/>`.
+fn not_an_attr(p: &mut Parser<'_>) {
+    p.error(
+        DiagnosticCode::ExpectedNode,
+        "expected an attribute name, `>` or `/>`",
+    );
+    let m = p.start();
+    match p.current() {
+        STRING_QUOTE | TRIPLE_QUOTE => {
+            literal(p, |p| {
+                expr(p);
+            });
+        }
+        MARKUP_HOLE_START => hole(p),
+        _ => p.bump(),
+    }
+    m.complete(p, ERROR);
+}
+
 fn attr(p: &mut Parser<'_>) {
     let m = p.start();
     p.bump_kind(MARKUP_NAME);
     if p.eat(EQ) {
         match p.current() {
-            STRING_QUOTE => {
+            STRING_QUOTE | TRIPLE_QUOTE => {
                 literal(p, |p| {
                     expr(p);
                 });

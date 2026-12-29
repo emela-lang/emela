@@ -567,10 +567,19 @@ impl Collector<'_> {
                 && let Some(Ok(segment)) =
                     path.file_stem().map(|s| to_type_name(&s.to_string_lossy()))
             {
-                let name = prefix.iter().cloned().chain([segment]);
-                self.without_markup.insert(ModuleName::new(name));
+                let name = ModuleName::new(prefix.iter().cloned().chain([segment]));
+                if !self.is_reserved(&name) {
+                    self.without_markup.insert(name);
+                }
             }
         }
+    }
+
+    /// Whether the name of a file at the top is one that no module can have (`[module.name]`).
+    fn is_reserved(&self, name: &ModuleName) -> bool {
+        let reserved_in_tests = self.test_root && (name.last() == MAIN || name.last() == LIB);
+        let reserved = [PRELUDE, STD, ROOTSTOCK].iter().any(|r| name.last() == r);
+        name.segments().len() == 1 && (reserved || reserved_in_tests)
     }
 
     fn file(&mut self, path: PathBuf, prefix: &[SmolStr]) {
@@ -608,9 +617,7 @@ impl Collector<'_> {
         };
         let name = ModuleName::new(prefix.iter().cloned().chain([segment]));
 
-        let reserved_in_tests = self.test_root && (name.last() == MAIN || name.last() == LIB);
-        let reserved = [PRELUDE, STD, ROOTSTOCK].iter().any(|r| name.last() == r);
-        if prefix.is_empty() && (reserved || reserved_in_tests) {
+        if self.is_reserved(&name) {
             self.error(&path, DiagnosticKind::ReservedModuleName { name });
             return;
         }
@@ -661,6 +668,11 @@ mod tests {
     #[test]
     fn emelx_files_are_modules_with_the_feature() {
         let fs = MemoryFs::new(["src/app.emelx", "src/button.emel", "src/button.emelx"]);
+        let reserved = MemoryFs::new(["src/button.emel", "src/std.emelx"]);
+        let (map, _) = collect_modules(&reserved, Path::new("src"), false);
+        let (button, _) = map.iter().next().unwrap();
+        assert!(!map.needs_markup(button, &ModuleName::parse("Std")));
+
         let (map, diagnostics) = collect_modules(&fs, Path::new("src"), false);
         assert_eq!(names(&map), ["Button = src/button.emel"]);
         assert!(diagnostics.is_empty());
