@@ -141,7 +141,7 @@ pub fn each[K, V](m: Map[K, V], f: fn(K, V) -> ()) -> () {
 ## Whether `f` is True for some pair. Stops at the first True. False if empty.
 pub fn any[K, V](m: Map[K, V], f: fn(K, V) -> Bool) -> Bool {
   m match {
-    Empty                                 -> False
+    Empty -> False
     Node(key:, value:, left:, right:, ..) -> any(left, f) || f(key, value) || any(right, f)
   }
 }
@@ -149,7 +149,7 @@ pub fn any[K, V](m: Map[K, V], f: fn(K, V) -> Bool) -> Bool {
 ## Whether `f` is True for every pair. Stops at the first False. True if empty.
 pub fn all[K, V](m: Map[K, V], f: fn(K, V) -> Bool) -> Bool {
   m match {
-    Empty                                 -> True
+    Empty -> True
     Node(key:, value:, left:, right:, ..) -> all(left, f) && f(key, value) && all(right, f)
   }
 }
