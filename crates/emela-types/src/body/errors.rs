@@ -904,9 +904,17 @@ impl BodyInfer<'_> {
                     e => settled.get(v).is_some_and(|row| row.contains(e)),
                 });
                 if !taken {
-                    // Of another variable, all that it can become has to fit.
+                    // Of another variable, all that it can become has to fit, without what `minus`
+                    // removes.
                     let most = match &lower.elem {
-                        RowElem::Var(w) => ceilings.get(w).cloned().unwrap_or_default(),
+                        RowElem::Var(w) => (ceilings.get(w).into_iter().flatten())
+                            .map(|(kind, row)| {
+                                let left = (row.elems().iter())
+                                    .filter(|e| !self.removed(e, &lower.minus))
+                                    .cloned();
+                                (*kind, Row::from_elems(left))
+                            })
+                            .collect(),
                         e => vec![(SetKind::Effects, Row::from_elems([e.clone()]))],
                     };
                     let free = vars.iter().find(|v| {

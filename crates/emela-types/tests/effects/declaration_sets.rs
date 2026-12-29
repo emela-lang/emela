@@ -167,6 +167,42 @@ fn widened[M, R](node: Node[M]) -> Node[{ M, R }] {
     ));
 }
 
+/// What a set type parameter gets of another set is compared without what is written out next to
+/// it: `split` takes `Late` itself, so only `Missing` has to fit, and it goes to `E`, since the
+/// result type says that `F` is empty.
+#[test]
+fn an_element_written_out_does_not_have_to_fit_a_set_parameter() {
+    insta::assert_snapshot!(render_bodies(
+        r#"
+error Missing
+
+error Late
+
+type Try[E](run: fn() -> Int fails E uses {})
+
+type Split[F, E](first: Try[F], second: Try[E])
+
+fn same[E](run: fn() -> Int fails E uses {}) -> Try[E] {
+  Try(run: run)
+}
+
+fn split[F, E](t: Try[Late | F | E]) -> Split[F, E] {
+  Split(first: Try(run: || 1), second: Try(run: || 2))
+}
+
+fn bounded(t: Try[Late | Missing]) -> Int {
+  1
+}
+
+fn parts(late: Bool) -> Split[{}, Missing] {
+  t = same(|| if late { fail Late } else { fail Missing })
+  _ = bounded(t)
+  split(t)
+}
+"#
+    ));
+}
+
 /// What no set type parameter can take is still an error: `Clock` with only an `Immediate` one
 /// (E4302), and an effect that the result type does not have (E4301).
 #[test]
