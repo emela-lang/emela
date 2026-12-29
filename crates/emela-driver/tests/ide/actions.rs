@@ -133,6 +133,45 @@ fn missing_arms_of_an_opaque_type_have_a_wildcard() {
     assert_clean(&apply(text, &actions[0]), &extra);
 }
 
+/// The arms inserted for a match on consts of an opaque type make it exhaustive, and none of them is
+/// redundant: two constructors that cannot be written do not get an arm each, and a type with more
+/// than 64 of them leaves no other arm out.
+#[test]
+fn inserted_arms_of_an_opaque_type_do_not_overlap() {
+    let shades = (1..=64).map(|i| format!("Shade{i}")).collect::<Vec<_>>();
+    let color = format!(
+        "pub opaque enum Color {{ Red, Green, {} }}\npub const RED: Color = Red\npub const GREEN: Color = Green\n",
+        shades.join(", ")
+    );
+    let extra = [("/app/src/colors.emel", color.as_str())];
+    let cases = [
+        (
+            "Option[Color]",
+            "Some(RED) -> 1",
+            "\n    Some(_) -> todo()\n    None -> todo()",
+        ),
+        (
+            "(Color, Bool)",
+            "(RED, True) -> 1\n    (GREEN, False) -> 2",
+            "\n    (_, False) -> todo()\n    (_, True) -> todo()",
+        ),
+    ];
+    for (ty, arms, inserted) in cases {
+        let text = format!(
+            "import Colors.{{Color, GREEN, RED}}\nfn f(x: {ty}) -> Int {{\n  x match {{\n    {arms}\n  }}\n}}\nconst USED: Color = GREEN\n"
+        );
+        let actions = fixes(&text, "x match", &extra);
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].edits[0].1, inserted);
+        let (analysis, _, _) = checked(&apply(&text, &actions[0]), &extra);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
+    }
+}
+
 #[test]
 fn witness_limit_and_ambiguous_constructor_names_use_a_fallback() {
     let cases = (0..70)
@@ -154,6 +193,14 @@ fn witness_limit_and_ambiguous_constructor_names_use_a_fallback() {
     assert_eq!(actions.len(), 1);
     assert!(actions[0].edits[0].1.contains("_ -> todo()"));
     assert_clean(&apply(text, &actions[0]), &extra);
+
+    // For both reasons, one is enough.
+    let text = format!(
+        "enum Many {{ {cases} }}\nenum Other {{ Case1, Plain }}\nfn f(x: (Many, Other)) -> Int {{ x match {{ (Case0, Plain) -> 1 }} }}\n"
+    );
+    let actions = fixes(&text, "x match", &[]);
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].edits[0].1.matches("_ -> todo()").count(), 1);
 }
 
 #[test]
@@ -1359,7 +1406,7 @@ fn unused_derives_are_removed() {
 
 /// The old names of `Tasks` (E2115) are rewritten everywhere in the file
 /// at once, and an import does not list the new name twice. `poll` of a Queue becomes `try_take`.
-/// Queue is replaced by operations of Queue, so it has an error and no edit.
+/// Deferred is replaced by operations of Queue, so it has an error and no edit.
 #[test]
 fn old_names_of_std_are_rewritten() {
     let checked = |text: &str| {

@@ -487,7 +487,7 @@ impl<'a> Live<'a> {
                 }
                 let ret = op.info().ret;
                 if let Sig::Option(_) = ret {
-                    let ty = self.typer.builtin_sig(*op, ty_args).1;
+                    let ty = self.typer.builtin_ret(*op, ty_args);
                     self.make(ty, OPTION_SOME);
                     self.make(ty, OPTION_NONE);
                 }

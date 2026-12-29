@@ -29,6 +29,8 @@
 //! Constraints on effect sets R (`body/effects.rs`) go into the same table and are solved here
 //! together. E and R get separate set variables, so they never mix.
 
+use std::borrow::Cow;
+
 use crate::sparse::SparseMap;
 use crate::ty::{
     CapElem, CapId, Row, RowElem, RowVar, Tag, Ty, TyParam, is_quantified, substitute_row,
@@ -767,6 +769,16 @@ impl BodyInfer<'_> {
         Ok(())
     }
 
+    /// What a lower bound with `keep` stands for in place of the element `a` of a solution, if
+    /// anything.
+    fn kept<'a>(&self, keep: Keep, a: &'a RowElem) -> Option<Cow<'a, RowElem>> {
+        match keep {
+            Keep::All => Some(Cow::Borrowed(a)),
+            Keep::NotQuantified => (!is_quantified(a)).then_some(Cow::Borrowed(a)),
+            Keep::Opened(site) => self.open_sites[site].opened(a).map(Cow::Owned),
+        }
+    }
+
     /// The least sets that satisfy `lowers`.
     fn settled(&mut self, lowers: &FxHashMap<RowVar, Vec<Lower>>) -> FxHashMap<RowVar, Row> {
         let mut solution: FxHashMap<RowVar, Row> = FxHashMap::default();
@@ -779,11 +791,11 @@ impl BodyInfer<'_> {
                         e => self.ctx.resolve_row(&Row::from_elems([e.clone()])),
                     };
                     for a in atoms.elems() {
-                        let kept = match lower.keep {
-                            Keep::All => true,
-                            Keep::NotQuantified => !is_quantified(a),
+                        let Some(a) = self.kept(lower.keep, a) else {
+                            continue;
                         };
-                        if !kept || self.removed(a, &lower.minus, &lower.own) {
+                        let a = &*a;
+                        if self.removed(a, &lower.minus, &lower.own) {
                             continue;
                         }
                         let target = solution.entry(*v).or_default();
@@ -910,7 +922,9 @@ impl BodyInfer<'_> {
                     let Some(above) = ceilings.get(v) else {
                         continue;
                     };
-                    for lower in entries.iter().filter(|l| l.minus.is_empty()) {
+                    let same =
+                        |l: &&Lower| l.minus.is_empty() && !matches!(l.keep, Keep::Opened(_));
+                    for lower in entries.iter().filter(same) {
                         if let RowElem::Var(w) = lower.elem {
                             let below = ceilings.get(&w);
                             let new = above
@@ -1008,13 +1022,10 @@ impl BodyInfer<'_> {
                         e => (self.ctx.resolve_row(&Row::from_elems([e.clone()])), None),
                     };
                     for a in atoms.elems() {
-                        let keep = match lower.keep {
-                            Keep::All => true,
-                            Keep::NotQuantified => !is_quantified(a),
-                        };
-                        if !keep {
+                        let Some(a) = self.kept(lower.keep, a) else {
                             continue;
-                        }
+                        };
+                        let a = &*a;
                         if self.removed(a, &lower.minus, &lower.own) {
                             continue;
                         }
