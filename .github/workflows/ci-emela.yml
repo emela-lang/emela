@@ -5,9 +5,17 @@ name: CI / Emela
 #
 # They run the compiler that ci-build.yml builds for Linux. The compiler embeds core and std, so it
 # runs from any directory. ci-platforms.yml runs programs with the compilers it builds itself.
+#
+# When ci-build.yml passed on the compiler of the base commit, the core and std it embeds are those
+# of that commit, so it reads the ones of the checkout instead (`EMELA_LIB_DIR`, `[cmd.lib-dir]`).
 
 on:
   workflow_call:
+    inputs:
+      compiler:
+        description: The output `compiler` of ci-build.yml.
+        type: string
+        required: true
 
 jobs:
   # The examples and the properties of core and std (tests/laws, checked with brix), on Node and
@@ -29,6 +37,10 @@ jobs:
           path: bin
       # An artifact does not keep the executable bit.
       - run: chmod +x bin/emela
+      # Absolute, since the steps below run in several directories.
+      - name: Read core and std from the checkout
+        if: inputs.compiler != 'built'
+        run: echo "EMELA_LIB_DIR=$GITHUB_WORKSPACE/crates/emela-core/lib" >> "$GITHUB_ENV"
       # `emela run` and `emela test` execute the generated JS with node.
       - uses: actions/setup-node@v7
         with:
