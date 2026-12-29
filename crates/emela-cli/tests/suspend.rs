@@ -98,7 +98,8 @@ handler InstantClock: Clock {
 #[test]
 fn clocks_wait_or_return_at_once() {
     // JsClock's sleep waits for setTimeout; InstantClock never suspends. List.map calls its
-    // suspending copy when given a suspending lambda, and the original otherwise.
+    // suspending copy when given a suspending lambda, and the original otherwise. The list that it
+    // doubles has a value of the host, so the call is not evaluated by the compiler.
     let project = Project::new(
         "clocks",
         r#"fn total(xs: List[Int]) -> Int uses { Clock } {
@@ -115,11 +116,11 @@ fn main() {
       slept = clock.sleep(20)
       console.print_line("slept #{slept}")
       console.print_line("total #{total([3, 1, 2])}")
+      console.print_line("doubled #{List.map([slept, 1], |n| n * 2)}")
     }
     with InstantClock {
       console.print_line("instant #{total([5, 5])}")
     }
-    console.print_line("doubled #{List.map([1, 2], |n| n * 2)}")
   }
 }
 "#,
@@ -129,7 +130,7 @@ fn main() {
         (code, stdout.as_str(), stderr.as_str()),
         (
             Some(0),
-            "start\nslept 20\ntotal 6\ninstant 0\ndoubled [2, 4]\n",
+            "start\nslept 20\ntotal 6\ndoubled [40, 2]\ninstant 0\n",
             ""
         )
     );
