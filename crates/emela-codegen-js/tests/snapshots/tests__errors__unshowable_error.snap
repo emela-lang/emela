@@ -9,8 +9,8 @@ expression: js
 // For the value representation, see the crate docs (crates/emela-codegen-js/src/lib.rs).
 // When inlined, the leading `export ` of each line is stripped, so write `export` only at the start of a line.
 
-// A defect (spec 16.5). An unrecoverable error, thrown with its own class.
-// `location` is where a failed assert is (`path:line:column`, spec 13.2), kept outside the message for the test
+// A defect (`[target.impl-hint]`). An unrecoverable error, thrown with its own class.
+// `location` is where a failed assert is (`path:line:column`, `[test.assert]`), kept outside the message for the test
 // runner; undefined for other defects.
 class $Defect extends Error {
   constructor(message, location) {
@@ -28,9 +28,9 @@ function $unreachable() {
   throw new $Defect("unreachable: no match arm matched");
 }
 
-// The value of a const (spec 5.6), evaluated by `init` on the first reference and remembered. `cell.state` is 0 (not
-// evaluated yet), 1 (being evaluated), 2 (`cell.value` is the value) or 3 (`cell.value` is the message and the location
-// of the defect the evaluation raised). A defect is remembered like a value: the value is pure, so evaluating again
+// The value of a const (`[data.const]`), evaluated by `init` on the first reference and remembered. `cell.state` is 0
+// (not evaluated yet), 1 (being evaluated), 2 (`cell.value` is the value) or 3 (`cell.value` is the message and the
+// location of the defect the evaluation raised). A defect is remembered like a value: the value is pure, so evaluating again
 // would raise it again. Its message names the const. Each reference raises a defect of its own, since a raised one may
 // get notes. Referring to a const while it is being evaluated is a defect; that defect keeps its message and is not
 // remembered by any const it passes through (each of them would raise it again anyway).
@@ -64,7 +64,7 @@ function $constant(cell, name, init) {
   }
 }
 
-// A failure (spec chapter 7). Errors are returned as values (16.5). `fail e` returns `new $Fail(e)`,
+// A failure (`[error]`). Errors are returned as values (`[target.impl-hint]`). `fail e` returns `new $Fail(e)`,
 // and if the result of a fallible call is a `$Fail`, it is passed on to the caller or to an escape.
 // `error` is the error value, and its `$tag` holds a per-error marker (`{ show }`).
 //
@@ -82,7 +82,7 @@ class $Fail {
   }
 }
 
-// Turns an exception thrown by an external function (spec 12.5) into a defect. A defect (raised inside an Emela
+// Turns an exception thrown by an external function (`[ext.exception]`) into a defect. A defect (raised inside an Emela
 // callback) is kept as is, and so is the runtime's own interruption, which a write of the bundled std raises on a
 // closed standard output (`$output`). The message is prefixed with the exception's name (`TypeError: …`).
 function $foreign(error) {
@@ -98,14 +98,14 @@ function $noExternal(name) {
   throw new $Defect(`external function \`${name}\` is not available on this target`);
 }
 
-// Replaces unpaired surrogates in a string received from the host with the replacement character (spec 12.5).
+// Replaces unpaired surrogates in a string received from the host with the replacement character (`[ext.exception]`).
 function $wellFormed(s) {
   if (typeof s !== "string") return s;
   if (typeof s.toWellFormed === "function") return s.toWellFormed();
   return s.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
 }
 
-// ---- Suspension and resumption (spec 8.4, 14.5, 16.5) ----
+// ---- Suspension and resumption (`[effect.handler]`, `[dyn.suspend]`, `[target.impl-hint]`) ----
 //
 // Suspending functions are generators, and suspending calls are chained with `yield*`. An operation is called like a
 // function value: its implementation returns the result (`[effect.handler]`). Which generator goes on when is up to the
@@ -123,13 +123,9 @@ function $scheduler(functions) {
 
 const $GeneratorPrototype = Object.getPrototypeOf(function* () {}).prototype;
 
+// Whether a call that may suspend called a suspending function, and so has a generator to go through.
 function $isGenerator(x) {
   return typeof x === "object" && x !== null && $GeneratorPrototype.isPrototypeOf(x);
-}
-
-// When a suspending call turns out to call a non-suspending function (or fn operation), return its value as is.
-function* $maybe(result) {
-  return $isGenerator(result) ? yield* result : result;
 }
 
 // Code that will run `run`. It has no generator until it first runs, and none if `run` does not suspend.
@@ -183,9 +179,12 @@ class $HostCall {
     return typeof this.promise?.then === "function";
   }
 
+  // Nothing takes what the host gives from now on. A rejection must not end the process as an unhandled one, also when
+  // the call was not waited for yet (`$whenDone`).
   cancel() {
     this.live = false;
     this.#controller.abort();
+    if (this.waits()) Promise.resolve(this.promise).catch(() => {});
   }
 
   // What the function gave, once it is not waited for any more.
@@ -220,11 +219,14 @@ function $cancel(call) {
 // Runs the generator `gen` that called a suspending function to completion, as one launch. `done(ok, value)` is called with
 // `(true, return value)` when it finishes and `(false, exception)` on a defect. It is not called while it stays
 // suspended.
-// Returns the function the launcher calls when the event loop runs dry (`stalled` of the scheduler), which ends what waits
-// for the host with a defect, or unwinds the launch as interrupted if nothing does.
+// Returns two functions of the launcher. `stalled` is for when the event loop runs dry (`stalled` of the scheduler): it
+// ends what waits for the host with a defect, or unwinds the launch as interrupted if nothing does. `crash` is for an
+// exception that a callback of the host threw after the call that got the callback returned: it unwinds the launch, which
+// runs its releases, and `done` is then called with `(false, exception)` of the first one.
 function $start(gen, done) {
   let ok = true;
   let value;
+  let crashed;
   const launch = $s.start(
     function* () {
       try {
@@ -237,13 +239,29 @@ function $start(gen, done) {
     () => {
       $endedLaunches.add($state);
       $launches.delete($state);
+      if (crashed !== undefined) {
+        $s.crashed($state, $thrown(ok ? undefined : value));
+        ok = false;
+        value = crashed.error;
+      }
       done(ok, value);
     },
   );
-  return () => $s.stalled(launch);
+  return {
+    stalled: () => $s.stalled(launch),
+    crash: (error) => {
+      // The launch is still the running one, so the exception left the scheduler itself: it cannot unwind.
+      if ($state === launch) {
+        done(false, error);
+        return;
+      }
+      crashed ??= { error };
+      $s.crash(launch, $causeOf(error));
+    },
+  };
 }
 
-// The stall functions (`$start`'s result) of the launches of exported functions that have not ended.
+// The `stalled` functions (`$start`) of the launches of exported functions that have not ended.
 const $exportLaunches = new Set();
 let $exportWatching = false;
 
@@ -254,15 +272,15 @@ let $exportWatching = false;
 function $export(gen) {
   return new Promise((resolve, reject) => {
     let ended = false;
-    let stalled;
-    stalled = $start(gen, (ok, value) => {
+    let launch;
+    launch = $start(gen, (ok, value) => {
       ended = true;
-      $exportLaunches.delete(stalled);
+      $exportLaunches.delete(launch?.stalled);
       if (ok) resolve(value);
       else reject(value);
     });
     if (ended) return;
-    $exportLaunches.add(stalled);
+    $exportLaunches.add(launch.stalled);
     if (!$exportWatching && typeof globalThis.process?.on === "function") {
       $exportWatching = true;
       globalThis.process.on("beforeExit", () => {
@@ -302,7 +320,7 @@ class $Interrupted extends Error {
   }
 }
 
-// ---- Causes (spec chapter 11) ----
+// ---- Causes (`[task]`) ----
 
 // `Kernel.capture(f)`: how `f` ended as an `Exit`, also by an interruption. Returns a generator when `f` returned one.
 function $capture(f) {
@@ -405,7 +423,7 @@ function $unhold(thrown, name) {
   $s.released($thrown(thrown), name);
 }
 
-// ---- Releasing handlers (spec 8.4, 8.6, 14.2, 14.4) ----
+// ---- Releasing handlers (`[effect.handler]`, `[effect.escape]`, `[dyn.with]`, `[dyn.defect]`) ----
 
 // What a with ends with when the release of handler `name` threw `error` (a defect, or `$Interrupted` if a suspend
 // operation in it was dropped). `thrown` is what the body (and the releases inside it) threw, or undefined if it
@@ -431,8 +449,8 @@ function $isInterrupted(x) {
   return x instanceof Error && x.name === "Interrupted";
 }
 
-// A failed assert (spec 13.2). `text` is the source text of the expression and may be empty. `location` is where the
-// assert is, or undefined.
+// A failed assert (`[test.assert]`). `text` is the source text of the expression and may be empty. `location` is where
+// the assert is, or undefined.
 function $assertFail(text, location) {
   throw new $Defect(text === "" ? "assertion failed" : `assertion failed: ${text}`, location);
 }
@@ -501,25 +519,36 @@ function $list(items, tail = null) {
   return list;
 }
 
-// Structural equality. Walks with an explicit stack so long lists do not use up the call stack.
-function $eq(a, b) {
+// Structural equality. Walks with an explicit stack so long lists do not use up the call stack. The
+// first element or field is compared first: a difference at the head is found before the tail is walked.
+// `floats`: the type may have a Float in it. Then an object is also compared with itself, since it is
+// not equal to itself if it holds a NaN. Many paths may lead to one object (`Node(t, t)`), so every
+// eighth object walked that way is remembered and not walked again. The number of objects walked is
+// then at most eight times the number of objects there are.
+function $eq(a, b, floats = false) {
   const stack = [a, b];
+  let walked = 0;
+  let seen;
   while (stack.length > 0) {
     const y = stack.pop();
     const x = stack.pop();
-    if (x === y) continue;
+    if (x === y) {
+      if (!floats || typeof x !== "object" || x === null || seen?.has(x)) continue;
+      if (++walked % 8 === 0) (seen ??= new Set()).add(x);
+    }
     if (typeof x !== "object" || typeof y !== "object" || x === null || y === null) {
       // NaN is not equal to NaN (as in IEEE).
       return false;
     }
     if (Array.isArray(x)) {
       if (!Array.isArray(y) || x.length !== y.length) return false;
-      for (let i = 0; i < x.length; i++) stack.push(x[i], y[i]);
+      for (let i = x.length - 1; i >= 0; i--) stack.push(x[i], y[i]);
       continue;
     }
-    const kx = Object.keys(x);
-    if (kx.length !== Object.keys(y).length) return false;
-    for (const k of kx) {
+    const keys = Object.keys(x);
+    if (keys.length !== Object.keys(y).length) return false;
+    for (let i = keys.length - 1; i >= 0; i--) {
+      const k = keys[i];
       if (!Object.hasOwn(y, k)) return false;
       stack.push(x[k], y[k]);
     }
@@ -676,7 +705,7 @@ function $launchMain(proc, main) {
       proc.exitCode = 1;
     }
   }
-  function crash(error) {
+  function fail(error) {
     if (over) return;
     over = true;
     if (error instanceof Error && error.name === "Interrupted") {
@@ -687,12 +716,16 @@ function $launchMain(proc, main) {
       stop(1, `${error?.stack ?? String(error)}\n`);
     }
   }
-  let cancel;
-  proc.on("uncaughtException", crash);
+  let launch;
+  // A callback that the host called later threw. What `main` has open is released before the program ends.
+  proc.on("uncaughtException", (error) => {
+    if (launch !== undefined && !over) launch.crash(error);
+    else fail(error);
+  });
   proc.on("beforeExit", () => {
     if (over) return;
-    if (cancel !== undefined) {
-      cancel();
+    if (launch !== undefined) {
+      launch.stalled();
       return;
     }
     over = true;
@@ -704,12 +737,12 @@ function $launchMain(proc, main) {
   try {
     const value = main();
     if (Object.prototype.toString.call(value) === "[object Generator]") {
-      cancel = $start(value, (ok, result) => (ok ? finish(result) : crash(result)));
+      launch = $start(value, (ok, result) => (ok ? finish(result) : fail(result)));
     } else {
       finish(value);
     }
   } catch (error) {
-    crash(error);
+    fail(error);
   }
 }
 
@@ -724,7 +757,7 @@ function $debugPrint(text) {
   $output(2, `${text}\n`);
 }
 
-// The Prelude's `inspect(value)` (spec 10.6). `show` is the display function generated from the
+// The Prelude's `inspect(value)` (`[trait.builtin]`). `show` is the display function generated from the
 // value's type.
 function $inspect(value, show) {
   return show(value);
@@ -746,7 +779,7 @@ function $cellSet(cell, value) {
 // The Prelude's Option (`Some(A)` is index 0, `None` is index 1).
 const $None = Object.freeze({ $tag: 1 });
 
-// ---- String (spec 16.2) ----
+// ---- String (`[target.string]`) ----
 
 let $segmenter;
 
@@ -1053,7 +1086,7 @@ function $hostArray(a, message, convert) {
   return out;
 }
 
-// ---- Numeric conversions (spec 16.1) ----
+// ---- Numeric conversions (`[target.number]`) ----
 
 function $itof(n) {
   return n;
@@ -1230,7 +1263,7 @@ function $ftrunc(x) {
   return $ftoi(x, Math.trunc(x));
 }
 
-// ---- Bitwise operations (spec 6.6) ----
+// ---- Bitwise operations (`[fn.operator]`) ----
 // A negative shift amount is a defect; an amount at or above the width (32 or 64) shifts out every bit.
 // JS `<<` and friends only look at the low 5 bits of the shift amount, so out-of-range amounts are handled first.
 
@@ -1296,7 +1329,7 @@ function $lushr(a, by) {
   return $shiftBy(by) >= 64 ? 0n : BigInt.asIntN(64, BigInt.asUintN(64, a) >> BigInt(by));
 }
 
-// ---- Display (a provisional Show implementation, spec 10.6) ----
+// ---- Display (a provisional Show implementation, `[trait.builtin]`) ----
 // Display functions determined by type are built by the generated code. This holds the ones for primitive types, lists, and tuples.
 
 function $showInt(n) {
@@ -1311,7 +1344,7 @@ function $showBool(b) {
   return b ? "True" : "False";
 }
 
-// `Int.parse` (spec 15.3): decimal digits with an optional sign, within the Int range. `None` otherwise.
+// `Int.parse` (`[api.int]`): decimal digits with an optional sign, within the Int range. `None` otherwise.
 function $iparse(s) {
   if (!/^[+-]?[0-9]+$/.test(s)) return $None;
   const n = Number(s);
@@ -1341,7 +1374,7 @@ function $ulparse(s) {
   return n > 18446744073709551615n ? $None : { $tag: 0, $0: n };
 }
 
-// `Float.parse` (spec 15.3): the forms `Float.to_string` writes. `None` otherwise.
+// `Float.parse` (`[api.float]`): the forms `Float.to_string` writes. `None` otherwise.
 function $fparse(s) {
   if (!/^[+-]?([0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?|Infinity)$|^NaN$/.test(s)) return $None;
   return { $tag: 0, $0: Number(s) };
@@ -1357,13 +1390,13 @@ function $showUnit(_) {
   return "()";
 }
 
-// A function value in the debug display (`dbg`, spec 10.6).
+// A function value in the debug display (`dbg`, `[trait.builtin]`).
 function $showFn(_) {
   return "<fn>";
 }
 
 // Strings are shown as written in source. Escapes are `\"`, `\\`, `\n`, and `\#` (only before `#{`).
-// Control characters with no escape in the language are shown as `\t`, `\r`, or `\u{…}` (undecided in spec 18.1 #11).
+// Control characters with no escape in the language are shown as `\t`, `\r`, or `\u{…}` (`[trait.builtin]`).
 const $strEscRe = /["\\]|#(?=\{)|[\u0000-\u001f\u007f]/g;
 
 function $showString(s) {
@@ -1400,7 +1433,6 @@ function $showTuple(t, shows) {
 // Generated code starts here.
 
 const $err$Callback = Object.freeze({ show: () => "Callback" });
-
 
 function main() {
   return new $Fail({ $tag: $err$Callback, f: (() => (1)) });

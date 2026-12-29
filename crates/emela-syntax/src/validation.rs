@@ -25,13 +25,140 @@ use rowan::{TextRange, TextSize};
 use crate::SyntaxKind::*;
 use crate::ast::{AstNode, EnsureStmt};
 use crate::diagnostic::{Diagnostic, DiagnosticCode};
-use crate::{SyntaxKind, SyntaxNode};
+use crate::lexer::classify_word;
+use crate::{SyntaxFeatures, SyntaxKind, SyntaxNode, SyntaxToken, Token};
 
-pub(crate) fn validate(root: &SyntaxNode) -> Vec<Diagnostic> {
+/// `tokens` are the tokens of `src`, of which `root` was built, read with `features`.
+pub(crate) fn validate(
+    root: &SyntaxNode,
+    src: &str,
+    tokens: &[Token],
+    features: SyntaxFeatures,
+) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     walk(root, &mut diagnostics);
-    future_reserved_names(root, &mut diagnostics);
+    // Few files have such a word, and the tree takes much longer to go through than the tokens.
+    if (tokens.iter()).any(|t| is_future_reserved(t.kind, &src[t.range])) {
+        future_reserved_names(root, &mut diagnostics);
+    }
+    if features.markup {
+        markup(root, features, &mut diagnostics);
+    }
     diagnostics
+}
+
+/// Markup (experimental, `[grammar.markup]`): the names of tags and attributes are lower names
+/// (E1503), an element is closed by its own name (E1502), and a hole without an expression has a
+/// comment and is not the value of an attribute (E1102).
+fn markup(root: &SyntaxNode, features: SyntaxFeatures, out: &mut Vec<Diagnostic>) {
+    for node in root.descendants() {
+        match node.kind() {
+            MARKUP_ELEMENT | MARKUP_FRAGMENT => {
+                let open = markup_name(&node);
+                if let Some(tag) = &open {
+                    markup_lower_name(tag, false, features, out);
+                }
+                markup_closed(&node, open, out);
+            }
+            MARKUP_ATTR => {
+                if let Some(name) = markup_name(&node) {
+                    markup_lower_name(&name, true, features, out);
+                }
+            }
+            MARKUP_HOLE if node.children().next().is_none() => {
+                let in_attribute = node.parent().is_some_and(|p| p.kind() == MARKUP_ATTR);
+                let commented = node
+                    .children_with_tokens()
+                    .any(|e| matches!(e.kind(), COMMENT | DOC_COMMENT));
+                if in_attribute || !commented {
+                    out.push(Diagnostic {
+                        range: node.text_range(),
+                        code: DiagnosticCode::ExpectedNode,
+                        message: "expected an expression in `{}`".into(),
+                        help: None,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The name of a tag, of a closing tag or of an attribute.
+fn markup_name(node: &SyntaxNode) -> Option<SyntaxToken> {
+    node.children_with_tokens()
+        .filter_map(|e| e.into_token())
+        .find(|t| t.kind() == MARKUP_NAME)
+}
+
+/// E1503 for the name of a tag or an attribute that is not a lower name.
+fn markup_lower_name(
+    name: &SyntaxToken,
+    attribute: bool,
+    features: SyntaxFeatures,
+    out: &mut Vec<Diagnostic>,
+) {
+    let text = name.text();
+    let kind = classify_word(text, features);
+    if kind == Some(LOWER_NAME) {
+        return;
+    }
+    let is_word = matches!(kind, None | Some(UNDERSCORE | TYPE_NAME | UPPER_NAME));
+    let help = if !is_word {
+        let what = if attribute { "parameter" } else { "fn" };
+        // `Self_` is no lower name.
+        let name = text.to_lowercase();
+        Some(format!(
+            "`{text}` is a reserved word; name the {what} `{name}_`"
+        ))
+    } else {
+        let joined = text.replace('-', "_");
+        (text.contains('-') && classify_word(&joined, features) == Some(LOWER_NAME))
+            .then(|| format!("write `{joined}`"))
+    };
+    out.push(Diagnostic {
+        range: name.text_range(),
+        code: DiagnosticCode::MarkupName,
+        message: if attribute {
+            format!("attribute `{text}` is not a lower name: it is the name of a parameter")
+        } else {
+            format!("tag `{text}` is not a lower name")
+        },
+        help,
+    });
+}
+
+/// E1502 for an element that is not closed, or that is closed by another name than `open`.
+fn markup_closed(node: &SyntaxNode, open: Option<SyntaxToken>, out: &mut Vec<Diagnostic>) {
+    let shown = |name: &Option<SyntaxToken>| {
+        let name = name.as_ref().map_or("", |t| t.text());
+        format!("`</{name}>`")
+    };
+    let (range, message) = match node.children().find(|c| c.kind() == MARKUP_CLOSE) {
+        Some(close) => {
+            let name = markup_name(&close);
+            if name.as_ref().map(|t| t.text()) == open.as_ref().map(|t| t.text()) {
+                return;
+            }
+            let message = format!("expected {}, found {}", shown(&open), shown(&name));
+            (close.text_range(), message)
+        }
+        None => {
+            if (node.children_with_tokens()).any(|e| e.kind() == MARKUP_SLASH_R_ANGLE) {
+                return;
+            }
+            let start = node.text_range().start();
+            let end = (open.as_ref()).map_or(start + TextSize::of('<'), |t| t.text_range().end());
+            let range = TextRange::new(start, end);
+            (range, "this element is not closed".to_owned())
+        }
+    };
+    out.push(Diagnostic {
+        range,
+        code: DiagnosticCode::MarkupUnclosed,
+        message,
+        help: None,
+    });
 }
 
 /// The words added to `[kw.future]` that stay names until 0.30. In 0.30 they move to `keyword`
@@ -40,16 +167,21 @@ const RESERVED_FROM_0_30: &[&str] = &[
     "finally", "continue", "null", "nil", "typeof", "ensure", "instead",
 ];
 
+/// Whether a token is one of [`RESERVED_FROM_0_30`]. The words are all lower case, so only a
+/// `LOWER_NAME` token, or a name in markup, can be one.
+fn is_future_reserved(kind: SyntaxKind, text: &str) -> bool {
+    matches!(kind, LOWER_NAME | MARKUP_NAME) && RESERVED_FROM_0_30.contains(&text)
+}
+
 /// W1001: each of [`RESERVED_FROM_0_30`] written as an identifier, in any position (a
-/// declaration, a parameter, a field, a local, a use), at the word (`[kw.future]`). The words are
-/// all lower case, so only a `LOWER_NAME` token can be one. `ensure` and `instead` are not names in
-/// an ensure statement, which E1109 reports; with the feature `ensure`, they are reserved words
-/// everywhere.
+/// declaration, a parameter, a field, a local, a use), at the word (`[kw.future]`). `ensure` and
+/// `instead` are not names in an ensure statement, which E1109 reports; with the feature `ensure`,
+/// they are reserved words everywhere.
 fn future_reserved_names(root: &SyntaxNode, out: &mut Vec<Diagnostic>) {
     let names = root
         .descendants_with_tokens()
         .filter_map(|e| e.into_token())
-        .filter(|t| t.kind() == LOWER_NAME && RESERVED_FROM_0_30.contains(&t.text()));
+        .filter(|t| is_future_reserved(t.kind(), t.text()));
     for token in names {
         let word = token.text();
         if token.parent().is_some_and(|p| p.kind() == ENSURE_STMT) {
@@ -469,10 +601,10 @@ fn ensure_pattern(ensure: &SyntaxNode, pattern: &SyntaxNode, out: &mut Vec<Diagn
     }
 }
 
-/// Accepts only the expression shapes that correspond to spec 17.6 patterns.
-fn binding_target(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
-    let ok = match node.kind() {
-        UNDERSCORE_EXPR | PATH_EXPR | UNIT_EXPR | LITERAL => true,
+/// Whether an expression has the shape of a pattern (spec 17.6), apart from the expressions in it.
+pub fn has_pattern_shape(node: &SyntaxNode) -> bool {
+    match node.kind() {
+        UNDERSCORE_EXPR | PATH_EXPR | UNIT_EXPR | LITERAL | TUPLE_EXPR | LIST_EXPR => true,
         // `self` and `Self` are not patterns (`[effect.handler]`).
         NAME_REF => !has_token(node, SELF_KW) && !has_token(node, SELF_TYPE_KW),
         // `-1` `-1.5`: a negative number is a pattern (spec 17.6).
@@ -483,34 +615,36 @@ fn binding_target(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
                 && node.first_child().is_some_and(|c| c.kind() == LITERAL)
         }
         STRING => node.children().all(|c| c.kind() != INTERP),
-        TUPLE_EXPR | LIST_EXPR => {
-            node.children().for_each(|c| binding_target(&c, out));
-            true
-        }
         // Only a name may follow `..`.
         REST_EXPR => match node.first_child() {
             None => true,
             Some(c) => c.kind() == NAME_REF && has_token(&c, LOWER_NAME),
         },
+        // Only a bare `..` is a pattern; `..expr` is the partial update syntax.
+        SPREAD_ARG => node.first_child().is_none(),
         // `Circle(radius:)` `User(name: n, ..)`. The callee must be a type reference.
+        CALL_EXPR => node.first_child().is_some_and(|c| c.kind() == PATH_EXPR),
+        _ => false,
+    }
+}
+
+/// Accepts only the expression shapes that correspond to spec 17.6 patterns.
+fn binding_target(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
+    match node.kind() {
+        TUPLE_EXPR | LIST_EXPR => node.children().for_each(|c| binding_target(&c, out)),
         CALL_EXPR => {
-            let mut children = node.children();
-            let callee_ok = children.next().is_some_and(|c| c.kind() == PATH_EXPR);
-            for args in children {
+            for args in node.children().skip(1) {
                 for arg in args.children() {
                     match arg.kind() {
                         NAMED_ARG => arg.children().for_each(|c| binding_target(&c, out)),
-                        // Only a bare `..` is a pattern; `..expr` is the partial update syntax.
-                        SPREAD_ARG if arg.first_child().is_none() => {}
                         _ => binding_target(&arg, out),
                     }
                 }
             }
-            callee_ok
         }
-        _ => false,
-    };
-    if !ok {
+        _ => {}
+    }
+    if !has_pattern_shape(node) {
         error(
             out,
             node.text_range(),
@@ -529,37 +663,29 @@ fn fn_decl(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
         .and_then(|list| list.parent())
         .map(|decl| decl.kind());
     match owner {
-        // Top level.
-        None => {
-            // Built-in functions in the bundled core omit the body with `@intrinsic`. Name
-            // resolution checks where they may appear.
-            if !is_external(node) && !has_annotation(node, "intrinsic") {
-                if !has_body {
-                    error(
-                        out,
-                        name_or(node),
-                        DiagnosticCode::MissingExternal,
-                        "a function without a body must be `@external`",
-                    );
-                } else if has_token(node, SUSPEND_KW) {
-                    error(
-                        out,
-                        name_or(node),
-                        DiagnosticCode::MissingExternal,
-                        "a top-level `suspend fn` must be `@external`",
-                    );
-                }
+        // Top-level built-ins omit the body with `@intrinsic`. Name resolution
+        // checks where they may appear.
+        None if !is_external(node) && !has_annotation(node, "intrinsic") => {
+            if !has_body {
+                error(
+                    out,
+                    name_or(node),
+                    DiagnosticCode::MissingExternal,
+                    "a function without a body must be `@external`",
+                );
+            } else if has_token(node, SUSPEND_KW) {
+                error(
+                    out,
+                    name_or(node),
+                    DiagnosticCode::MissingExternal,
+                    "a top-level `suspend fn` must be `@external`",
+                );
             }
         }
         // A parameter of an operation of a handler is a pattern with an optional type, which the
         // type checker checks against the effect (`[effect.handler]`).
         Some(HANDLER_DECL) => {
-            if let Some(by) = delegation(node) {
-                // `suspend fn name by e` is E4017 of the type checker.
-                if !has_token(node, SUSPEND_KW) {
-                    unsupported_by(&by, out);
-                }
-            } else if !has_body {
+            if !has_body && !is_delegated(node) {
                 missing_body(node, out);
             }
         }
@@ -575,9 +701,7 @@ fn fn_decl(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
                     "impl methods take their signature from the trait",
                 );
             }
-            if let Some(by) = delegation(node) {
-                unsupported_by(&by, out);
-            } else if !has_body {
+            if !has_body && !is_delegated(node) {
                 missing_body(node, out);
             }
         }
@@ -845,23 +969,9 @@ fn annot_string(arg: &SyntaxNode) -> Option<bool> {
     Some(child_kind(&string, INTERP).is_none())
 }
 
-/// The `by e` of `fn name by e`, which the parser reads into an ERROR.
-pub(crate) fn delegation(node: &SyntaxNode) -> Option<SyntaxNode> {
-    child_kind(node, ERROR).filter(|e| {
-        e.descendants_with_tokens()
-            .filter_map(|e| e.into_token())
-            .find(|t| !t.kind().is_trivia())
-            .is_some_and(|t| t.text() == "by")
-    })
-}
-
-fn unsupported_by(by: &SyntaxNode, out: &mut Vec<Diagnostic>) {
-    error(
-        out,
-        by.text_range(),
-        DiagnosticCode::ExpectedToken,
-        "expected `(`: `by` after the name of a function is not supported yet",
-    );
+/// Whether the fn is `fn name by e` (`[trait.impl]`, `[effect.handler]`), which has no body.
+fn is_delegated(node: &SyntaxNode) -> bool {
+    child_kind(node, DELEGATION).is_some()
 }
 
 fn missing_body(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {

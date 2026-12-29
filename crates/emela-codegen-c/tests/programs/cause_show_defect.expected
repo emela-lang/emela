@@ -1,0 +1,14 @@
+exit: 0
+--- stdout
+--- stderr
+"shown: error: bad"
+"outer: Success"
+"ignored 0"
+"ignored: Success"
+"outer: defect: show of 1"
+"ignored: defect: show of 1"
+"defect: show of 2"
+"error: bad"
+"defect: show of 1"
+"error: bad"
+"end"

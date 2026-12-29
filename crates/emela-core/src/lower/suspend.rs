@@ -93,8 +93,12 @@ impl Lowerer<'_> {
     }
 
     /// Whether copy `spec` of definition `def` may suspend (becomes a generator). Decided by the R
-    /// of the declared type.
+    /// of the declared type. A const's value is pure (spec 5.6), even when its type is a function
+    /// whose body may suspend.
     pub(super) fn fn_suspends(&self, def: DefId, spec: Specialization) -> bool {
+        if matches!(self.hir.item(def), Some(Item::Const(_))) {
+            return false;
+        }
         let Some(Ty::Fn(f)) = self.types.sigs.get(def).map(|s| &s.scheme.ty) else {
             return false;
         };

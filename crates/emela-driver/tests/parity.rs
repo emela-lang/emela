@@ -8,8 +8,8 @@
 //!
 //! Each program of `emela-codegen-c`'s tests also has a JS-only test
 //! (`codegen_programs_match_expected_on_js`) that checks JS against the recorded `NAME.expected`
-//! without starting a C compiler. CI's run on Bun uses it instead of rebuilding C, which the run
-//! on Node already checked, and it also runs in environments without cc.
+//! without starting a C compiler. CI uses it instead of rebuilding C on Bun and in pull requests
+//! (ci-rust.yml says why), and it also runs in environments without cc.
 //!
 //! Needs a JS host (`EMELA_JS_HOST` or `node`) and, for the C comparisons, a C compiler
 //! (`EMELA_CC` or `cc`); without cc the C comparisons are skipped with a message.
@@ -25,22 +25,31 @@ use std::process::{Command, ExitCode};
 
 use emela_driver::{
     Analysis, CoreC, CoreJs, Input, Lower, LowerTests, OsFs, Output, RunOptions, RunOutput, Target,
-    TestOptions, TestOutcome, cc_command, run, test,
+    TestOptions, TestOutcome, cc_command, run, test, with_program_cwd,
 };
 use libtest_mimic::{Arguments, Trial};
 
 fn main() -> ExitCode {
     let mut trials = vec![
-        Trial::test("examples_run_the_same_on_js_and_c", || {
-            examples_run_the_same_on_js_and_c();
+        Trial::test("suspending_tests::js", || {
+            suspending_tests_on(Target::Js);
             Ok(())
         }),
-        Trial::test("suspending_tests_give_the_same_results_on_js_and_c", || {
-            suspending_tests_give_the_same_results_on_js_and_c();
+        Trial::test("suspending_tests::native", || {
+            suspending_tests_on(Target::Native);
             Ok(())
         }),
     ];
     for (name, dir) in examples() {
+        let run_name = name.clone();
+        let run_dir = dir.clone();
+        trials.push(Trial::test(
+            format!("examples_run_the_same_on_js_and_c::{run_name}"),
+            move || {
+                example_runs_the_same_on_js_and_c(&run_name, &run_dir);
+                Ok(())
+            },
+        ));
         if NOT_ON_C.iter().any(|(n, _)| *n == name) {
             continue;
         }
@@ -115,25 +124,21 @@ fn out_dir(name: &str) -> PathBuf {
 
 type Outcome = (i32, String, String);
 
-/// Calls `f` and removes what it made in the current directory, so that an example that writes
-/// files (`notes`) starts from the same state on JS and on C.
-fn in_clean_cwd<T>(f: impl FnOnce() -> T) -> T {
-    fn entries() -> Vec<PathBuf> {
-        std::fs::read_dir(".")
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .collect()
+/// Runs `f` with a fresh temporary working directory for the child process, removed afterwards
+/// (including on panic), so examples that write files (`notes`) can run safely in parallel.
+fn in_temp_cwd<T>(name: &str, f: impl FnOnce() -> T) -> T {
+    let dir = out_dir(&format!("cwd-{name}"));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
-    let before = entries();
-    let result = f();
-    for path in entries().into_iter().filter(|p| !before.contains(p)) {
-        let _ = if path.is_dir() {
-            std::fs::remove_dir_all(&path)
-        } else {
-            std::fs::remove_file(&path)
-        };
-    }
-    result
+
+    let _cleanup = Cleanup(dir.clone());
+    with_program_cwd(&dir, f)
 }
 
 /// Runs the program at `path` on `target`: its exit code, stdout and stderr, or the diagnostics
@@ -267,51 +272,34 @@ fn examples() -> Vec<(String, PathBuf)> {
     dirs
 }
 
-fn examples_run_the_same_on_js_and_c() {
-    let Some(c) = c_backend() else { return };
-    let examples = examples();
-    // The examples run in parallel, all on C and then all on JS, and each target starts from the
-    // same current directory: the examples that write files there (`notes`) must not write the
-    // same ones.
-    let on_c = in_clean_cwd(|| {
-        map_in_parallel(&examples, &c, |(name, dir), c| {
-            run_on(dir, Target::Native, Some(c), name)
-        })
+fn example_runs_the_same_on_js_and_c(name: &str, dir: &Path) {
+    let Some(mut c) = c_backend() else { return };
+    let on_c = in_temp_cwd(&format!("run-c-{name}"), || {
+        run_on(dir, Target::Native, Some(&mut c), name)
     });
-    // The examples that do not build on C are not run on JS either: some of them write files in
-    // the current directory.
-    let on_js = in_clean_cwd(|| {
-        map_in_parallel(&examples, &c, |(name, dir), _| {
-            (!NOT_ON_C.iter().any(|(n, _)| n == name)).then(|| {
-                run_on(dir, Target::Js, None, name)
-                    .unwrap_or_else(|a| panic!("{name} does not run on JS: {:?}", messages(&a)))
-            })
-        })
-    });
-    let mut failures = Vec::new();
-    for (((name, _), on_c), js) in examples.iter().zip(on_c).zip(on_js) {
-        if let Some((_, code)) = NOT_ON_C.iter().find(|(n, _)| n == name) {
-            match on_c {
-                Ok(_) => failures.push(format!("{name} now builds on C: take it out of NOT_ON_C")),
-                Err(analysis) if first_code(&analysis) == *code => {}
-                Err(analysis) => failures.push(format!(
-                    "{name} does not build on C for another reason: {:?}",
-                    messages(&analysis)
-                )),
-            }
-            continue;
-        }
-        let js = js.expect("run on JS");
+    if let Some((_, code)) = NOT_ON_C.iter().find(|(n, _)| *n == name) {
         match on_c {
-            Ok(on_c) if on_c == js => {}
-            Ok(on_c) => failures.push(format!("{name}: JS gives {js:?}\nC gives {on_c:?}")),
-            Err(analysis) => failures.push(format!(
-                "{name} does not build on C: {:?}",
+            Ok(_) => report(&[format!("{name} now builds on C: take it out of NOT_ON_C")]),
+            Err(analysis) if first_code(&analysis) == *code => {}
+            Err(analysis) => report(&[format!(
+                "{name} does not build on C for another reason: {:?}",
                 messages(&analysis)
-            )),
+            )]),
         }
+        return;
     }
-    report(&failures);
+    let js = in_temp_cwd(&format!("run-js-{name}"), || {
+        run_on(dir, Target::Js, None, name)
+    })
+    .unwrap_or_else(|a| panic!("{name} does not run on JS: {:?}", messages(&a)));
+    match on_c {
+        Ok(on_c) if on_c == js => {}
+        Ok(on_c) => report(&[format!("{name}: JS gives {js:?}\nC gives {on_c:?}")]),
+        Err(analysis) => report(&[format!(
+            "{name} does not build on C: {:?}",
+            messages(&analysis)
+        )]),
+    }
 }
 
 /// The tests of the example `name` give the same results on JS and on C. The tests use file
@@ -392,43 +380,19 @@ fn codegen_programs() -> Vec<(String, PathBuf)> {
     programs
 }
 
-/// Calls `f` on every item from as many threads as there are CPUs, each with its own copy of the
-/// C backend, and returns the results in the order of `items`.
-fn map_in_parallel<T: Sync, R: Send>(
-    items: &[T],
-    c: &CoreC,
-    f: impl Fn(&T, &mut CoreC) -> R + Sync,
-) -> Vec<R> {
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let mut results: Vec<(usize, R)> = std::thread::scope(|s| {
-        let workers: Vec<_> = (0..threads.min(items.len()))
-            .map(|_| {
-                s.spawn(|| {
-                    let mut c = c.clone();
-                    let mut results = Vec::new();
-                    loop {
-                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(item) = items.get(i) else { break };
-                        results.push((i, f(item, &mut c)));
-                    }
-                    results
-                })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
-            .collect()
-    });
-    results.sort_by_key(|(i, _)| *i);
-    results.into_iter().map(|(_, r)| r).collect()
-}
-
-/// Test functions with tasks and suspension (spec chapters 11, 13, 14.5): the outcomes, an
-/// interrupted test included, are the same on both targets.
-fn suspending_tests_give_the_same_results_on_js_and_c() {
-    let Some(mut c) = c_backend() else { return };
+/// Test functions with tasks and suspension (spec chapters 11, 13, 14.5) on `target`.
+///
+/// The run on Bun in `.github/workflows/ci-rust.yml` leaves out `suspending_tests::native`, which
+/// starts no JS host.
+fn suspending_tests_on(target: Target) {
+    let mut c = match target {
+        Target::Native => {
+            let Some(c) = c_backend() else { return };
+            Some(c)
+        }
+        Target::Js => None,
+        Target::Wasm => unreachable!("parity compares js and c"),
+    };
     let main = r##"import Std.Task.{Task, Tasks}
 import Std.Queue.{Queue, QueueClosed}
 
@@ -509,66 +473,74 @@ fn after_the_others() {
 "##;
     let fs = emela_driver::MemoryFiles::new([("app/Pome.toml", ""), ("app/src/main.emel", main)]);
     let input = Input::resolve(&fs, Path::new("app")).unwrap();
-    let mut outcomes = Vec::new();
-    for target in [Target::Js, Target::Native] {
-        let options = TestOptions {
-            out_dir: out_dir(&format!("suspending-tests-{target}")),
-            js_host: emela_driver::js_host_program(),
-            filter: None,
-            output: Output::Capture,
-            reporter: emela_driver::Reporter::Plain,
-            color: false,
-        };
-        let mut frontend = LowerTests::default().with_target(target);
-        let mut out = Vec::new();
-        let (analysis, report) = match target {
-            Target::Js => test(
-                &fs,
-                &input,
-                &mut frontend,
-                &mut CoreJs,
-                &options,
-                |_| {},
-                &mut out,
-            ),
-            Target::Native => test(
-                &fs,
-                &input,
-                &mut frontend,
-                &mut c,
-                &options,
-                |_| {},
-                &mut out,
-            ),
-            Target::Wasm => unreachable!("parity compares js and c"),
-        };
-        let _ = std::fs::remove_dir_all(&options.out_dir);
-        assert!(!analysis.has_errors(), "{:?}", messages(&analysis));
-        let results: Vec<(String, TestOutcome)> = report
-            .unwrap()
-            .results
-            .into_iter()
-            .map(|r| (r.name, r.outcome))
-            .collect();
-        outcomes.push(results);
-    }
-    assert_eq!(outcomes[0], outcomes[1]);
+    let options = TestOptions {
+        out_dir: out_dir(&format!("suspending-tests-{target}")),
+        js_host: emela_driver::js_host_program(),
+        filter: None,
+        output: Output::Capture,
+        reporter: emela_driver::Reporter::Plain,
+        color: false,
+    };
+    let mut frontend = LowerTests::default().with_target(target);
+    let mut out = Vec::new();
+    let (analysis, report) = match target {
+        Target::Js => test(
+            &fs,
+            &input,
+            &mut frontend,
+            &mut CoreJs,
+            &options,
+            |_| {},
+            &mut out,
+        ),
+        Target::Native => test(
+            &fs,
+            &input,
+            &mut frontend,
+            c.as_mut().expect("checked above"),
+            &options,
+            |_| {},
+            &mut out,
+        ),
+        Target::Wasm => unreachable!("parity compares js and c"),
+    };
+    let _ = std::fs::remove_dir_all(&options.out_dir);
+    assert!(
+        !analysis.has_errors(),
+        "{target}: {:?}",
+        messages(&analysis)
+    );
+    let results: Vec<(String, TestOutcome)> = report
+        .unwrap()
+        .results
+        .into_iter()
+        .map(|r| (r.name, r.outcome))
+        .collect();
     assert_eq!(
-        outcomes[1]
-            .iter()
-            .map(|(_, o)| o.clone())
-            .collect::<Vec<_>>(),
+        results,
         [
-            TestOutcome::Passed,
-            TestOutcome::Error("Boom".into()),
-            TestOutcome::Defect("child".into()),
-            TestOutcome::Defect(
-                "deadlock\nnote: the body waits in `join`\nnote: a task waits in `take` of `d`"
-                    .into()
+            ("joins".to_owned(), TestOutcome::Passed),
+            ("child_error".to_owned(), TestOutcome::Error("Boom".into())),
+            (
+                "child_defect".to_owned(),
+                TestOutcome::Defect("child".into())
             ),
-            TestOutcome::Defect("deadlock\nnote: the body waits in `take` of `Queue[Int]`".into()),
-            TestOutcome::Passed,
-        ]
+            (
+                "waits_forever".to_owned(),
+                TestOutcome::Defect(
+                    "deadlock\nnote: the body waits in `join`\nnote: a task waits in `take` of `d`"
+                        .into()
+                )
+            ),
+            (
+                "dropped_in_place".to_owned(),
+                TestOutcome::Defect(
+                    "deadlock\nnote: the body waits in `take` of `Queue[Int]`".into()
+                )
+            ),
+            ("after_the_others".to_owned(), TestOutcome::Passed),
+        ],
+        "{target}"
     );
 }
 

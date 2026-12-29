@@ -25,8 +25,8 @@ impl Emitter<'_> {
 
     /// The function the run calls for the entry `id` (main or a test function, which take no
     /// arguments): it calls it and returns its value as a word. `em_run` runs it as the root
-    /// fiber (spec 14.5) and drops the value. A value held by value is boxed: `em_run` knows a
-    /// word and its representation, which a struct is not.
+    /// fiber (`[dyn.suspend]`) and drops the value. A value held by value is boxed: `em_run` knows
+    /// a word and its representation, which a struct is not.
     pub(super) fn entry_thunk(&mut self, out: &mut Writer, id: FnId) -> (String, CTy) {
         let f = &self.m.functions[id];
         let name = self.fn_names[ix(id)].clone();
@@ -49,7 +49,7 @@ impl Emitter<'_> {
         out.static_func(&sig, |w| {
             w.decl("em_word", "w", None);
             w.assign("w.l", "0");
-            let entry = call(&name, no_args);
+            let entry = call(&names::placeholder(ix(id)), no_args);
             match ret {
                 CTy::Scalar(Repr::Void) => w.stmt(&entry),
                 CTy::Scalar(r) => w.assign(&format!("w.{}", acc(r)), &entry),
@@ -158,7 +158,7 @@ impl Emitter<'_> {
                         _ => format!("{}{a}", t.to_bits()),
                     });
                 }
-                let value = call(&fname, &args);
+                let value = call(&names::placeholder(ix(*id)), &args);
                 if ret.is_void() {
                     w.stmt(&value);
                     return w.ret(Some("w"));
@@ -322,7 +322,7 @@ impl Emitter<'_> {
             if params.is_empty() {
                 params.push("void".to_owned());
             }
-            let value = call(&self.fn_names[ix(id)], args);
+            let value = call(&names::placeholder(ix(id)), args);
             let adapter = format!("em_sched_{name}");
             out.static_func(&signature(cty(ret), &adapter, params), |w| {
                 if ret == Repr::Void {

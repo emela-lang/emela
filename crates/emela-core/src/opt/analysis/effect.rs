@@ -37,9 +37,10 @@
 //! - `may_suspend`: a call whose `suspends` flag is set and the concurrency operations that wait
 //!   ([`FiberOp::suspends`]).
 //! - `may_defect`: integer division and remainder (a zero divisor), an `assert`, a match without a
-//!   catch-all arm, the builtins and concurrency operations that can raise one, and a `dbg` or
-//!   `inspect` of a type whose Show needs an impl (monomorphization calls the impl, whose body is
-//!   not visible here). A defect is not in the type, so an indirect call may always raise one.
+//!   catch-all arm, the builtins and concurrency operations that can raise one, and a `dbg`,
+//!   `inspect` or string interpolation of a type whose Show needs an impl (monomorphization calls
+//!   the impl, whose body is not visible here). A defect is not in the type, so an indirect call
+//!   may always raise one.
 //! - `may_diverge`: a `loop`, a function on a cycle of the call graph, a builtin that calls a user
 //!   function (the map of an array range, a `Show` impl), and a call whose callee is unknown.
 //!
@@ -75,8 +76,8 @@ use rustc_hash::FxHashMap;
 
 use crate::intrinsics::Builtin;
 use crate::ir::{
-    Arm, BinOp, Callee, Expr, FiberOp, FnId, FnType, KernelOp, Lit, Module, OpTy, Pat, Type,
-    TypeId, has_builtin_show,
+    Arm, BinOp, Callee, Expr, FiberOp, FnId, FnType, KernelOp, Lit, Module, OpTy, Pat, StrPart,
+    Type, TypeId, has_builtin_show,
 };
 
 use super::callgraph::direct_targets;
@@ -526,6 +527,19 @@ impl<'a, 't> Walker<'a, 't> {
                 }
                 summary
             }
+            Expr::Concat(parts) => {
+                let mut summary = EffectSummary::pure();
+                for part in parts {
+                    if let StrPart::Value(v, ty) = part {
+                        summary.join_assign(self.expr(v, mode));
+                        if !has_builtin_show(*ty) {
+                            summary.may_defect = true;
+                            summary.may_diverge = true;
+                        }
+                    }
+                }
+                summary
+            }
             Expr::Fail(value) => {
                 let mut summary = self.expr(value, mode);
                 summary.may_fail = true;
@@ -623,10 +637,7 @@ impl<'a, 't> Walker<'a, 't> {
                 summary.may_fail |= op.fails();
                 summary.may_suspend |= op.suspends();
                 summary.may_defect |= fiber_may_defect(*op);
-                if fiber_waits(*op) {
-                    // A child that does not finish, or a body that does not return.
-                    summary.may_diverge = true;
-                }
+                summary.may_diverge |= fiber_may_diverge(*op);
                 if mode == Mode::Expr {
                     // The operations that run a function value now: its body is not the
                     // allocation of the lambda.
@@ -785,15 +796,19 @@ fn builtin_summary(op: Builtin) -> EffectSummary {
 
 /// Whether a concurrency operation may raise a defect in the current fiber.
 ///
-/// A raised cause, or what a function value that it calls raises.
+/// A raised cause, or what a function value or the `show` of an error that it calls raises.
 fn fiber_may_defect(op: FiberOp) -> bool {
-    !matches!(op, FiberOp::CauseKind { .. } | FiberOp::CauseToString)
+    !matches!(op, FiberOp::CauseKind { .. })
 }
 
-/// Whether a concurrency operation waits for work that may never finish.
-fn fiber_waits(op: FiberOp) -> bool {
+/// Whether a concurrency operation may not finish.
+///
+/// It waits for a child that may not finish, for a body that may not return, or for the `show` of an
+/// error.
+fn fiber_may_diverge(op: FiberOp) -> bool {
     matches!(
         op,
-        FiberOp::Kernel(KernelOp::Capture { .. } | KernelOp::RunCode | KernelOp::Stop)
+        FiberOp::CauseToString
+            | FiberOp::Kernel(KernelOp::Capture { .. } | KernelOp::RunCode | KernelOp::Stop)
     )
 }

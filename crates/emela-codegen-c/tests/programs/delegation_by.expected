@@ -1,0 +1,29 @@
+exit: 0
+--- stdout
+--- stderr
+"inner_of a"
+31
+"inner_of a"
+302
+"b"
+"chosen weigh"
+-2
+"chosen weigh"
+2
+9
+True
+False
+23
+"drop"
+-2
+"k=7"
+7
+7
+42
+23
+"drop"
+-2
+"k=7"
+41
+304
+42

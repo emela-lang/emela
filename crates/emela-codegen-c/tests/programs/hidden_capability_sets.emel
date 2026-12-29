@@ -1,0 +1,74 @@
+# The capability sets that a type hides are not type arguments at run time: in a constructor without
+# fields, in an update, and in the types of an operation called with a type parameter.
+
+effect Tick {
+  fn tick() -> Int
+}
+
+handler Fixed(n: Int): Tick {
+  init(n: Int) { Self(n:) }
+  fn tick() { self.n }
+}
+
+enum Tree {
+  Node(List[Tree])
+  Held(use Tick)
+  Leaf
+}
+
+fn depth(x: Tree) -> Int {
+  x match {
+    Node([y, ..]) -> 1 + depth(y)
+    _             -> 0
+  }
+}
+
+enum Slot[A] {
+  Full(use Tick, A)
+  Empty
+}
+
+fn or[A](slot: Slot[A], other: A) -> A {
+  slot match {
+    Full(_, a) -> a
+    Empty      -> other
+  }
+}
+
+type Job(tick: use Tick, n: Int)
+
+type Item[A](job: Job, value: A)
+
+type Request[Q](value: Q, done: fn(Q) -> Int) uses Serve
+
+effect Serve[Q] {
+  fn receive() -> Request[Q]
+  fn answer(request: Request[Q], by: Int) -> Int
+}
+
+handler Once: Serve[Int] {
+  fn receive() { Request(7, |n| n + 1) }
+  fn answer(request, by) { request.done(request.value) * by }
+}
+
+fn serve[Q: Show, P: Show](service: use Serve[Q], before: P) -> String {
+  incoming = service.receive()
+  n = service.answer(incoming, 10)
+  "#{before} #{incoming.value} #{n}"
+}
+
+fn main() {
+  _ = dbg(depth(Node([Node([Leaf])])))
+  _ = dbg(or(Empty, "nothing"))
+  with t = Fixed(n: 4), service = Once {
+    _ = dbg(depth(Node([Held(t)])))
+    _ = dbg(or(Full(t, 5), 6))
+    job = Job(tick: t, n: 2)
+    more = Job(n: 3, ..job)
+    _ = dbg(more.n + more.tick.tick())
+    item = Item(job:, value: "a")
+    next = Item(value: "b", ..item)
+    _ = dbg((next.value, next.job.tick.tick()))
+    _ = dbg(serve(service, "before"))
+  }
+}

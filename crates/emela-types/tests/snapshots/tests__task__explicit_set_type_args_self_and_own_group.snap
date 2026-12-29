@@ -1,0 +1,18 @@
+---
+source: crates/emela-types/tests/task.rs
+expression: "render(r#\"import Std.State.{State}\nimport Std.Task.{Background, Spawn, Tasks}\n\ntype Box(n: Int)\n\ntrait Run {\n  fn ok_self(self) -> Int uses { State[Self] }\n  fn bad_self(self) -> Int uses { State[Self] }\n}\n\nimpl Box: Run {\n  fn ok_self(self) {\n    with t = Tasks[{}, { State[Self] }]() {\n      t.start(|| {\n        s <- State[Self]\n        s.get().n\n      }).join()\n    }\n  }\n\n  fn bad_self(self) {\n    with t = Tasks[{}, { State[Self] }]() {\n      t.start(|| {\n        s <- State[Int]\n        s.get()\n      }).join()\n    }\n  }\n}\n\nfn self_group() -> () {\n  with Tasks[{}, { Tasks[{}, {}] }]() { () }\n}\n\nfn self_background() -> () {\n  with Background[{}, { Spawn[{}, {}] }](on_failure: |_| ()) { () }\n}\n\nlayer SelfGroupLayer {\n  Tasks[{}, { Tasks[{}, {}] }]()\n}\n\nlayer SelfBgLayer {\n  Background[{}, { Spawn[{}, {}] }](on_failure: |_| ())\n}\n\nfn uses_self_group_layer() -> () {\n  with SelfGroupLayer() { () }\n}\n\nfn bound_uses_outer_group() -> Int {\n  with Tasks[{}, {}]() {\n    with t = Tasks[{}, { Tasks[{}, {}] }]() {\n      t.start(|| (use Tasks).start(|| 1).join()).join()\n    }\n  }\n}\n\"#)"
+---
+self_group: fn() -> ()
+self_background: fn() -> ()
+  _: Cause[{}]
+uses_self_group_layer: fn() -> ()
+bound_uses_outer_group: fn() -> Int
+  t: use Tasks[{}, Tasks[{}, {}]]
+`|| {
+        s <- State[Int]
+        s.get()
+      }` effect set mismatch: expected `uses { State[Box] }`, found `uses { State[Int] }`
+`Tasks` CapabilityLeak { cap: "Tasks", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 552..557 }) }
+`Background` CapabilityLeak { cap: "Spawn", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 629..639 }) }
+`Tasks` CapabilityLeak { cap: "Tasks", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 718..723 }) }
+`Background` CapabilityLeak { cap: "Spawn", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 774..784 }) }

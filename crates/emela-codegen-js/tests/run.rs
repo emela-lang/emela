@@ -553,6 +553,38 @@ fn list_recursion() {
     );
 }
 
+/// The cells of a short list are written out. A longer one goes through an array: its cells would
+/// nest deeper than an engine can parse.
+#[test]
+fn list_cells() {
+    let ints = |n: i32| list(TypeId::INT, (1..=n).map(int).collect());
+    let mut m = Module::new();
+    let ty = m.list(TypeId::INT);
+    let body = lines(vec![
+        (ints(8), ty),
+        (ints(9), ty),
+        (list_with_tail(TypeId::INT, vec![int(0)], ints(2)), ty),
+    ]);
+    main_fn(&mut m, TypeId::STRING, body);
+    assert_eq!(
+        run("list_cells", m),
+        "[1, 2, 3, 4, 5, 6, 7, 8]\n[1, 2, 3, 4, 5, 6, 7, 8, 9]\n[0, 1, 2]\n"
+    );
+
+    let mut m = Module::new();
+    let first = m.local("first", TypeId::INT);
+    let body = match_(
+        ints(20_000),
+        vec![arm(
+            p_list(vec![Pat::Bind(first)], Some(Pat::Wild)),
+            Expr::Concat(vec![value_part(var(first), TypeId::INT)]),
+        )],
+    );
+    main_fn(&mut m, TypeId::STRING, body);
+    let r = run_with("long_list", &m, RuntimeMode::Import(None));
+    assert_eq!((r.stdout.as_str(), r.stderr.as_str()), ("1\n", ""));
+}
+
 #[test]
 fn tuples() {
     let mut m = Module::new();

@@ -103,7 +103,7 @@ impl<'a> Lowerer<'a> {
             }
             let (_, args) = item.supplier();
             for arg in args.iter().flat_map(|a| &a.args) {
-                let ty = self.ty(self.expr_ty(arg.value));
+                let ty = self.value_ty(arg.value);
                 let l = self.module.local("arg", ty);
                 let value = self.expr(arg.value);
                 binds.push(WithBind::new(l, value));
@@ -157,7 +157,7 @@ impl<'a> Lowerer<'a> {
                 for arg in args {
                     let f = self.layer_arg(parent_layer, arg);
                     let call_args: Vec<Expr> = cur_params.iter().map(|&l| Expr::Var(l)).collect();
-                    let ty = self.ty(self.expr_ty(arg));
+                    let ty = self.value_ty(arg);
                     let l = self.module.local("larg", ty);
                     binds.push(WithBind::new(l, direct(f, call_args, false)));
                     next_params.push(l);
@@ -182,7 +182,7 @@ impl<'a> Lowerer<'a> {
                 for arg in args {
                     let f = self.layer_arg(leaf_layer, arg);
                     let call_args: Vec<Expr> = cur_params.iter().map(|&l| Expr::Var(l)).collect();
-                    let ty = self.ty(self.expr_ty(arg));
+                    let ty = self.value_ty(arg);
                     let l = self.module.local("larg", ty);
                     binds.push(WithBind::new(l, direct(f, call_args, false)));
                     eval_args.push(l);
@@ -338,7 +338,8 @@ impl<'a> Lowerer<'a> {
                     continue;
                 }
                 // The provider of an effect already in scope: a handler in the same `with`
-                // initialized earlier, or the one the outer table holds (issue #255).
+                // initialized earlier, or the one the outer table holds (issue #255). An item
+                // `x = E` is bound to it, and makes no handler and no release (`[effect.with]`).
                 Supplier::Effect(tag) => {
                     let key = self.key_here(tag);
                     let found = (0..i).find(|&j| named[j] && hs[j].1 == key);
@@ -897,7 +898,7 @@ impl<'a> Lowerer<'a> {
                 params.push(local);
             }
         }
-        let ret = self.ty(self.expr_ty(arg));
+        let ret = self.value_ty(arg);
         let body = self.expr(arg);
         self.module.define(f, params, ret, body);
     }

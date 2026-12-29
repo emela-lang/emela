@@ -48,13 +48,13 @@ struct Skipped {
 
 /// The corpus programs whose feature the WASM target does not support yet.
 const SKIPPED: &[Skipped] = &[
-    // The program passes UInt8, UInt and UInt64 to its own external functions, and the target
-    // does not take `@external(wasm, ...)` of a user yet (`[target.wasm.external]`).
+    // The programs call their own external functions, and the target does not take
+    // `@external(wasm, ...)` of a user yet (`[target.wasm.external]`).
     Skipped {
         feature: "custom external host",
-        reason: "the program's own external functions have no WASM host",
+        reason: "the programs' own external functions have no WASM host",
         expected_failures: &["has no `@external(wasm, ...)` for target `wasm`"],
-        programs: &["unsigned_external"],
+        programs: &["interrupted_before_host_wait", "unsigned_external"],
     },
     Skipped {
         feature: "a wait that the host will not complete",
@@ -284,7 +284,7 @@ fn program_behaves_as_on_js(name: &str, path: &Path, expected: &str) {
                     expected.stdout.as_str(),
                     expected.stderr.as_str(),
                 ),
-            "\n{name}: expected exit {}\n{}{}\ngot exit {}\n{}{}",
+            "\n{name}: expected exit {}\n--- stdout\n{}--- stderr\n{}\ngot exit {}\n--- stdout\n{}--- stderr\n{}",
             expected.code,
             expected.stdout,
             expected.stderr,

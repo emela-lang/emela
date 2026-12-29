@@ -110,8 +110,9 @@ pub fn map[A, B, E, R](xs: List[A], f: fn(A) -> B fails E uses { R }) -> List[B]
 }
 
 ## Waits for `f` up to `ms` milliseconds. Returns `Some` with its value if it ends in time;
-## otherwise interrupts it and returns `None`, even if it fails before that. Wrap it in `Option.or_fail` to fail instead. The
-## time is measured with `Clock`.
+## otherwise interrupts it and returns `None`, even if it fails before that. Wrap it in
+## `Option.or_fail` to fail instead. The time is measured with `Clock`, and does not run out during a
+## computation that does not wait: `f` is interrupted only where it waits (`[task.combinators]`).
 pub fn timeout[A, E, R](ms: Int, f: fn() -> A fails E uses { R }) -> Option[A]
   fails E
   uses { Clock, R } {

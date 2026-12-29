@@ -15,7 +15,7 @@ pub struct Diagnostic {
 ///
 /// Bands (spec `[diag.bands]`): E10xx lexical, E11xx syntax of expressions, patterns and types,
 /// E12xx syntax of declarations, E13xx syntax of attributes, E14xx forms that are no longer
-/// written. W1xxx are warnings in the same subjects (W10xx a name that will be a reserved word,
+/// written, E15xx markup. W1xxx are warnings in the same subjects (W10xx a name that will be a reserved word,
 /// W14xx a form that is deprecated): they are not syntax errors, and [`crate::Parse`] keeps them
 /// apart from the errors. A code names one kind of mistake; the message tells its forms apart.
 #[non_exhaustive]
@@ -124,6 +124,15 @@ pub enum DiagnosticCode {
     /// An ensure statement as the last statement of its block, which has no rest (Experimental
     /// `ensure`, `[fn.ensure]`).
     EnsureWithoutRest,
+    /// A character that cannot be written in the text of markup or in a tag (Experimental
+    /// `markup`, `[grammar.markup]`).
+    MarkupText,
+    /// An element of markup that is not closed, or is closed by another name (Experimental
+    /// `markup`, `[fn.markup]`).
+    MarkupUnclosed,
+    /// The name of a tag or an attribute that is not a lower name (Experimental `markup`,
+    /// `[fn.markup]`).
+    MarkupName,
     /// The guard of a match or escape arm written after `if` instead of `where`
     /// (`[grammar.expr]`). A warning until 0.30; from 0.30 the same form is the error E1406.
     GuardAfterIf,
@@ -185,6 +194,9 @@ impl DiagnosticCode {
             Self::ExpectedInEnsure => "E1101",
             Self::InvalidEnsurePattern => "E1111",
             Self::EnsureWithoutRest => "E1116",
+            Self::MarkupText => "E1501",
+            Self::MarkupUnclosed => "E1502",
+            Self::MarkupName => "E1503",
             Self::GuardAfterIf => "W1401",
             Self::FutureReservedName => "W1001",
         }

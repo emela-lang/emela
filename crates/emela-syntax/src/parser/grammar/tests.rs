@@ -3,6 +3,7 @@
 use std::fmt::Write;
 
 use super::{expressions, patterns, types};
+use crate::SyntaxFeatures;
 use crate::SyntaxKind::*;
 use crate::parser::{Parser, build};
 use crate::{SyntaxNode, debug_tree, lex, validation};
@@ -24,7 +25,7 @@ fn dump(src: &str, entry: fn(&mut Parser<'_>)) -> String {
     let (green, diagnostics) = build(src, &lexed.tokens, p.finish());
     let root = SyntaxNode::new_root(green);
     let mut out = debug_tree(&root);
-    let checked = validation::validate(&root);
+    let checked = validation::validate(&root, src, &lexed.tokens, SyntaxFeatures::default());
     for d in lexed.diagnostics.iter().chain(&diagnostics).chain(&checked) {
         writeln!(out, "error[{}]@{:?}: {}", d.code, d.range, d.message).unwrap();
     }
@@ -268,14 +269,30 @@ mod robustness {
         root.complete(&mut p, ROOT);
         let (green, _) = build(src, &lexed.tokens, p.finish());
         let tree = SyntaxNode::new_root(green);
-        validation::validate(&tree);
+        validation::validate(&tree, src, &lexed.tokens, SyntaxFeatures::default());
         prop_assert_eq!(tree.text().to_string(), src);
         Ok(())
     }
 
     const CODE: &str = r##"([a-zA-Z_0-9 \n(){}\[\],.:=|>+\-*/%!<&"#]|fn |if |else |match |with |escape |use |fail |->|\.\.){0,48}"##;
 
+    /// Lines with an indentation, multiline strings and comments.
+    const LINES: &str = r##"([ \t]{0,3}(a|\{|\}|"b"|"""|#\{|\\n|# c|é)?[ \t]{0,2}(\r?\n)?){0,24}"##;
+
     proptest! {
+        #[test]
+        fn 字句は自分の行の字下げを持つ(src in LINES) {
+            let tokens = lex(&src).tokens;
+            let p = Parser::new(&src, &tokens);
+            let starts = tokens.iter().filter(|t| !t.kind.is_trivia());
+            prop_assert_eq!(p.tokens.len(), starts.clone().count());
+            for (token, start) in p.tokens.iter().zip(starts.map(|t| usize::from(t.range.start()))) {
+                let line = src[..start].rfind('\n').map_or(0, |newline| newline + 1);
+                let indent = src[line..].bytes().take_while(|b| matches!(b, b' ' | b'\t'));
+                prop_assert_eq!(token.line_indent, indent.count(), "{:?}", token.text);
+            }
+        }
+
         #[test]
         fn 型の入口で無損失(src in CODE) {
             lossless(&src, types::type_)?;
