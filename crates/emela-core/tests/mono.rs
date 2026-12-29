@@ -455,39 +455,152 @@ fn missing_impls(text: &str) -> Vec<(String, String)> {
     out.missing_impls
 }
 
-/// What takes a value of `Never`, or of a type that holds one, is never called, so it asks for no
-/// impl, whether `Never` has an impl of its trait, the default implementation is used, or it is not
-/// a trait function. A call without such a value is evaluated, and has no impl.
+/// `Never` has no impl of a trait it satisfies, which is an error only where the impl can be asked
+/// for: not in what takes a value of `Never`, or of a type that needs one, and not after a call
+/// that never returns.
 #[test]
-fn what_takes_a_value_of_never_asks_for_no_impl() {
-    let make = "trait Make {\n  fn make() -> Self\n  fn again(self) -> Self { Make.make() }\n}\n";
-    let work = "trait Work {\n  fn work(self) -> Self\n}\n\
-                impl Never: Work {\n  fn work(self) { Make.make() }\n}\n";
-    let tag = "type Box[A](x: A, n: Int)\n\
-               trait Tag {\n  fn pair(p: (Self, Int)) -> Self\n  fn box(b: Box[Self]) -> Self\n}\n";
-    let plain = "fn remake[A: Make](x: A) -> A {\n  _ = x\n  Make.make()\n}\n\
-                 fn each[A: Make](xs: List[A]) -> List[A] { List.map(xs, |_| Make.make()) }\n";
-    let arm = "fn fill[A: Make](xs: List[A]) -> List[A] {\n  \
-                 xs match {\n    []        -> []\n    [_, ..ys] -> [Make.make(), ..fill(ys)]\n  }\n}\n";
-    for main in [
-        "List.map([], Work.work)",
-        "List.map([], Make.again)",
-        "List.map([], Tag.pair)",
-        "List.map([], Tag.box)",
-        "List.map([], remake)",
-        "each([])",
-        "fill([])",
+fn an_impl_of_never_is_missing_only_where_it_can_be_called() {
+    let decls = "\
+trait Make {
+  fn make() -> Self
+  fn again(self) -> Self { Make.make() }
+}
+
+trait Work {
+  fn work(self) -> Self
+}
+
+impl Never: Work {
+  fn work(self) { Make.make() }
+}
+
+type Box[A](x: A, n: Int)
+
+trait Tag {
+  fn pair(p: (Self, Int)) -> Self
+  fn box(b: Box[Self]) -> Self
+}
+
+error Bad
+
+fn stop() -> Never fails Bad { fail Bad }
+
+fn remake[A: Make](x: A) -> A {
+  _ = x
+  Make.make()
+}
+
+fn each[A: Make](xs: List[A]) -> List[A] { List.map(xs, |_| Make.make()) }
+
+fn fill[A: Make](xs: List[A]) -> List[A] {
+  xs match {
+    []        -> []
+    [_, ..ys] -> [Make.make(), ..fill(ys)]
+  }
+}
+
+fn has[A: Make](x: Option[A]) -> Bool { [x, Some(Make.make())].length() > 0 }
+
+fn guarded[A: Make](x: Option[A]) -> List[A] {
+  x match {
+    Some(_) where has(x) -> [Make.make()]
+    _                    -> []
+  }
+}
+
+fn after[A: Make]() -> List[A] fails Bad {
+  x = (1, stop())
+  _ = x
+  [Make.make()]
+}
+
+fn made[A: Make]() -> List[A] { [Make.make()] }
+
+fn empty[A: Make](xs: List[A]) -> List[A] {
+  xs match {
+    [] -> [Make.make()]
+    _  -> xs
+  }
+}
+
+fn before[A: Make](xs: List[A]) -> List[A] fails Bad {
+  _ = [Make.make(), ..xs]
+  stop()
+}
+
+fn caught[A: Make]() -> List[A] { stop() escape { Bad -> [Make.make()] } }
+
+fn either[A: Make](n: Int) -> List[A] {
+  if n > 0 { [] } else { [Make.make()] }
+}
+
+fn both[A: Make](n: Int, x: Option[A]) -> Option[A] {
+  _ = n > 0 && has(x)
+  x
+}
+";
+    let make = ("Make.make".to_owned(), "Never".to_owned());
+    for (main, missing) in [
+        ("List.map([], Work.work)", vec![]),
+        ("List.map([], Make.again)", vec![]),
+        ("List.map([], Tag.pair)", vec![]),
+        ("List.map([], Tag.box)", vec![]),
+        ("List.map([], remake)", vec![]),
+        ("each([])", vec![]),
+        ("fill([])", vec![]),
+        ("guarded(None)", vec![]),
+        ("after()", vec![]),
+        ("made()", vec![make.clone()]),
+        ("empty([])", vec![make.clone()]),
+        ("before([])", vec![make.clone()]),
+        ("caught()", vec![make.clone()]),
+        ("either(0)", vec![make.clone()]),
+        ("both(0, None)", vec![make]),
     ] {
-        let text = format!("{make}{work}{tag}{plain}{arm}fn main() {{\n  {main}\n}}\n");
-        assert_eq!(missing_impls(&text), [], "{main}");
+        let text = format!("{decls}\nfn main() {{\n  {main}\n}}\n");
+        assert_eq!(missing_impls(&text), missing, "{main}");
     }
-    let made = format!(
-        "{make}fn first[A: Make]() -> List[A] {{ [Make.make()] }}\nfn main() {{\n  first()\n}}\n"
-    );
-    assert_eq!(
-        missing_impls(&made),
-        [("Make.make".to_owned(), "Never".to_owned())]
-    );
+}
+
+/// A type has values if one can be made in finitely many steps, whatever holds what and whichever
+/// type is looked at first.
+#[test]
+fn which_types_need_a_value_of_never() {
+    let chain = "enum Chain[A] {\n  Link(Chain[A])\n  End(A)\n}\n";
+    let ended = "enum Chain[A] {\n  Link(Chain[A])\n  End(A)\n  Empty\n}\n";
+    let pair = "type Outer[A](inner: Inner[A], x: A)\n\ntype Inner[A](outer: Outer[A])\n";
+    let even = "enum Even[A] {\n  Even(Odd[A])\n  Zero\n}\n\nenum Odd[A] {\n  Odd(Even[A])\n}\n";
+    let boxed = "type Box[A](x: A)\n";
+    // Holds itself with ever larger arguments.
+    let grown = "enum Tree[A] {\n  Branch(Tree[List[A]], Tree[Option[A]])\n  Leaf(A)\n}\n";
+    let grown_pair = "enum Tree[A] {\n  Branch(Tree[List[A]], Tree[(A, Int)])\n  Leaf(A)\n}\n";
+    for (decls, ty, has_values) in [
+        (chain, "Chain[A]", false),
+        (chain, "(Int, Chain[(A, Int)])", false),
+        (chain, "Chain[Option[A]]", true),
+        (ended, "Chain[A]", true),
+        (pair, "Outer[A]", false),
+        (pair, "Inner[A]", false),
+        (pair, "List[Inner[A]]", true),
+        (even, "Even[A]", true),
+        (even, "(Even[A], Odd[A])", true),
+        (even, "(Odd[A], Even[A])", true),
+        (
+            boxed,
+            "Box[Box[Box[Box[Box[Box[Box[Box[Box[Box[A]]]]]]]]]]",
+            false,
+        ),
+        (boxed, "Box[fn(A) -> A]", true),
+        (grown, "Tree[A]", true),
+        (grown_pair, "Tree[A]", false),
+    ] {
+        let text = format!(
+            "trait Make {{\n  fn make() -> Self\n}}\n\n{decls}\n\
+             fn remake[A: Make](x: {ty}) -> A {{\n  _ = x\n  Make.make()\n}}\n\n\
+             fn main() {{\n  List.map([], remake)\n}}\n"
+        );
+        assert_eq!(!missing_impls(&text).is_empty(), has_values, "{decls}{ty}");
+    }
 }
 
 /// Build, run and test hand monomorphized IR to the C and WASM pipelines, which monomorphize it

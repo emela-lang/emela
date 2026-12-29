@@ -1,5 +1,6 @@
-# The types of the elements are type parameters of main, which are `Never`. What takes a value of
-# them is never called, so it is not asked for the impls of `Make` that its body needs.
+# The types of the elements are type parameters of main, which are `Never`, or are written so. What
+# takes a value of them is never called, so it is not asked for the impls of `Make` that its body
+# needs, also where it is inlined.
 import Std.Queue
 import Std.Queue.{Queue, QueueClosed}
 import Std.State
@@ -8,6 +9,11 @@ import Std.State.{State}
 error Bad
 
 type Box[A](x: A, n: Int)
+
+enum Chain[A] {
+  Link(Chain[A])
+  End(A)
+}
 
 trait Make {
   fn make() -> Self
@@ -56,6 +62,23 @@ fn first[A: Make](x: Option[(A, Int)]) -> Option[A] {
   }
 }
 
+fn last[A: Make](x: Chain[A]) -> A {
+  _ = x
+  Make.make()
+}
+
+fn stop() -> Never fails Bad { fail Bad }
+
+fn after(x: Never) -> Never {
+  _ = x
+  Make.make()
+}
+
+# Neither has a type parameter once `fill` and `first` are inlined.
+fn no_elements() -> List[Never] { fill([]) }
+
+fn nothing() -> Option[Never] { first(None) }
+
 fn keep[A: Make](xs: List[A]) -> List[A] {
   (_, last) = State.run(xs, || {
     s <- State[List[A]]
@@ -77,6 +100,10 @@ fn main() {
         fill([]),
         first(None),
         keep([]),
+        List.map([], last),
+        no_elements(),
+        nothing(),
+        after(stop()) escape { Bad -> 42 },
       ),
     )
   }

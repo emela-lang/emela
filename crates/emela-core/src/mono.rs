@@ -63,6 +63,7 @@
 
 mod debug;
 mod derive;
+mod reach;
 
 use std::collections::VecDeque;
 
@@ -119,13 +120,12 @@ pub struct Monomorphized {
     pub roots: Vec<FnId>,
     /// Per function of `module`, the function of the input it copies.
     pub origins: ArenaMap<FnId, FnId>,
-    /// Trait functions called for a type without an impl, as `Show.show` and the type's name.
-    /// The type checker accepts only types with an impl, so this guards against the two
-    /// disagreeing: such a call reaches the trait function's body, which panics. `Never` satisfies
-    /// every trait without an impl (`emela_types::Traits::satisfies`), and counts only for a
-    /// function that can be called ([`Mono::never_called`]). A generic
-    /// root instantiated at `Any` is an exported fn, whose parameters and return value are boundary
-    /// types (E5101), so it gets no value of a type parameter to call a trait function on.
+    /// Trait functions that can be called for a type without an impl ([`reach`]), as `Show.show`
+    /// and the type's name. The type checker accepts only types with an impl, and `Never`, so this
+    /// guards against the two disagreeing: such a call reaches the trait function's body, which
+    /// panics. A generic root instantiated at `Any` is an exported fn, whose parameters and return
+    /// value are boundary types (E5101), so it gets no value of a type parameter to call a trait
+    /// function on.
     pub missing_impls: Vec<(String, String)>,
 }
 
@@ -142,13 +142,18 @@ pub struct Monomorphized {
 /// the original name, whether it is exported and its host names.
 pub fn monomorphize_traced(m: &Module, roots: &[FnId]) -> Monomorphized {
     let mut mono = Mono::new(m);
-    let out_roots = roots.iter().map(|&f| mono.root(f)).collect();
+    let roots: Vec<FnId> = roots.iter().map(|&f| mono.root(f)).collect();
     mono.run();
+    let missing_impls = if mono.missing.is_empty() {
+        Vec::new()
+    } else {
+        reach::reached(&mono.out, &roots, mono.missing)
+    };
     Monomorphized {
         module: mono.out,
-        roots: out_roots,
+        roots,
         origins: mono.origins,
-        missing_impls: mono.missing_impls,
+        missing_impls,
     }
 }
 
@@ -176,10 +181,15 @@ impl Mono<'_> {
             return None;
         }
         let empty = self.out.intern(Type::Set(SetSummary::default()));
-        let mut args = vec![TypeId::NEVER; def.type_params];
-        for &i in &def.set_params {
-            args[i] = empty;
-        }
+        let args = (0..def.type_params)
+            .map(|i| {
+                if def.set_params.contains(&i) {
+                    empty
+                } else {
+                    TypeId::NEVER
+                }
+            })
+            .collect();
         Some(args)
     }
 }
@@ -233,10 +243,8 @@ struct Mono<'a> {
     memo: FxHashMap<TypeId, TypeId>,
     /// The variable types of the enclosing loops in the copy being defined, innermost last.
     loops: Vec<Vec<TypeId>>,
-    /// Whether types of the output have no values, as far as [`Mono::has_no_value`] was asked.
-    no_values: FxHashMap<TypeId, bool>,
-    /// See [`Monomorphized::missing_impls`].
-    missing_impls: Vec<(String, String)>,
+    /// The copies of trait functions for types without an impl ([`Monomorphized::missing_impls`]).
+    missing: Vec<reach::Missing>,
     /// Derived impl functions whose bodies are not generated yet ([`Mono::derived_target`]).
     derived_work: Vec<derive::DerivedSpec>,
     /// Error enums whose display ([`Mono::error_display`]) is decided.
@@ -280,8 +288,7 @@ impl<'a> Mono<'a> {
             locals: FxHashMap::default(),
             memo: FxHashMap::default(),
             loops: Vec::new(),
-            no_values: FxHashMap::default(),
-            missing_impls: Vec::new(),
+            missing: Vec::new(),
             derived_work: Vec::new(),
             error_seen: FxHashSet::default(),
             debug_fns: FxHashMap::default(),
@@ -496,6 +503,7 @@ impl<'a> Mono<'a> {
         if let Some(&t) = self.specs.get(&(f, args.into())) {
             return t;
         }
+        let mut missing = false;
         if let Some(dispatch) = self.m.dispatch.get(&f) {
             if let Some((impl_fn, mut impl_args)) = self.pick_impl(f, dispatch, args) {
                 impl_args.extend_from_slice(&args[1..]);
@@ -507,13 +515,7 @@ impl<'a> Mono<'a> {
                 self.specs.insert((f, args.into()), t);
                 return t;
             }
-            if !dispatch.default && !self.never_called(f, args) {
-                let ty = type_name(&self.out, &self.out.types, args[0]);
-                let missing = (self.m.functions[f].name.clone(), ty);
-                if !self.missing_impls.contains(&missing) {
-                    self.missing_impls.push(missing);
-                }
-            }
+            missing = !dispatch.default;
         }
         let old = &self.m.functions[f];
         let old_ev = self.m.takes_ev(f);
@@ -581,6 +583,11 @@ impl<'a> Mono<'a> {
             sets: None,
         });
         self.origins.insert(new, f);
+        if missing {
+            let ty = type_name(&self.out, &self.out.types, args[0]);
+            let call = (old.name.clone(), ty);
+            self.missing.push(reach::Missing { f: new, call });
+        }
         let t = Target {
             f: new,
             drops_ev,
@@ -594,56 +601,6 @@ impl<'a> Mono<'a> {
             new,
         });
         t
-    }
-
-    /// Whether the copy of `f` for the type arguments `args` takes an argument of a type without
-    /// values ([`Mono::has_no_value`]). Arguments are evaluated before the call (spec 14.1), so it
-    /// is never called, and its body, which could ask for impls that `Never` does not have, is left
-    /// out ([`never_run`]). A trait function without a `Self` parameter
-    /// (`fn parse(s: String) -> Self`) can be called.
-    fn never_called(&mut self, f: FnId, args: &[TypeId]) -> bool {
-        let m = self.m;
-        m.functions[f].params.iter().any(|&p| {
-            let ty = self.out.types.subst(m.locals[p].ty, args);
-            self.has_no_value(ty)
-        })
-    }
-
-    /// Whether the type `ty` of the output has no values: `Never`, and a tuple or a data type that
-    /// takes one of such a type to make. Looks into fields to a depth of 8, which ends for a type
-    /// that contains itself; `false` beyond that only leaves a function in that is never called.
-    fn has_no_value(&mut self, ty: TypeId) -> bool {
-        self.has_no_value_within(ty, 8)
-    }
-
-    fn has_no_value_within(&mut self, ty: TypeId, depth: usize) -> bool {
-        if ty == TypeId::NEVER {
-            return true;
-        }
-        if depth == 0 || !matches!(self.out.ty(ty), Type::Tuple(_) | Type::Enum(..)) {
-            return false;
-        }
-        if let Some(&known) = self.no_values.get(&ty) {
-            return known;
-        }
-        // The answer while its own fields are looked at.
-        self.no_values.insert(ty, false);
-        let found = match self.out.ty(ty).clone() {
-            Type::Tuple(ts) => ts.iter().any(|&t| self.has_no_value_within(t, depth - 1)),
-            Type::Enum(id, args) => {
-                let def = &self.m.enums[id];
-                !def.external
-                    && def.variants.iter().all(|v| {
-                        v.tys.iter().any(|&t| {
-                            let t = self.out.types.subst(t, &args);
-                            self.has_no_value_within(t, depth - 1)
-                        })
-                    })
-            }
-            _ => false,
-        };
-        self.no_values.insert(ty, found);
-        found
     }
 
     /// The impl function of trait function `f` for `Self` = `args[0]`, and the impl's type
@@ -743,11 +700,6 @@ impl<'a> Mono<'a> {
             return;
         }
         let ret = new.ret;
-        let params: Vec<TypeId> = self.local_tys(&new.params);
-        if params.into_iter().any(|t| self.has_no_value(t)) {
-            self.out.functions[spec.new].body = never_run();
-            return;
-        }
         let body = self.expr(&old.body);
         let body = self.coerce(body, ret);
         self.out.functions[spec.new].body = body;
@@ -975,29 +927,10 @@ impl<'a> Mono<'a> {
                 then: Box::new(self.expr(then)),
                 else_: Box::new(self.expr(else_)),
             },
-            Expr::Match { scrutinee, arms } => {
-                // Only a type argument without values makes an arm of a generic function one that
-                // never matches.
-                let args = self.args.clone();
-                let ty = args.into_iter().any(|t| self.has_no_value(t)).then(|| {
-                    let ty = self.typer.type_of(scrutinee);
-                    let ty = self.import(ty);
-                    self.ty(ty)
-                });
-                Expr::Match {
-                    scrutinee: Box::new(self.expr(scrutinee)),
-                    arms: (arms.iter())
-                        .map(|arm| match ty {
-                            Some(ty) if self.never_matches(&arm.pat, ty) => Arm {
-                                pat: self.pat(&arm.pat),
-                                guard: None,
-                                body: never_run(),
-                            },
-                            _ => self.arm(arm),
-                        })
-                        .collect(),
-                }
-            }
+            Expr::Match { scrutinee, arms } => Expr::Match {
+                scrutinee: Box::new(self.expr(scrutinee)),
+                arms: self.arms(arms),
+            },
             Expr::Binary {
                 op: op @ (BinOp::Eq | BinOp::Ne),
                 ty: OpTy::Structural,
@@ -1028,18 +961,13 @@ impl<'a> Mono<'a> {
                 suspends,
             } => {
                 let new_ty = self.ty(*ty);
-                let ps: Vec<Local> = params.iter().map(|&p| self.bind(p)).collect();
+                let ps = params.iter().map(|&p| self.bind(p)).collect();
                 let ret = match self.out.ty(new_ty) {
                     Type::Fn(f) => f.ret,
                     _ => TypeId::ANY,
                 };
                 let loops = std::mem::take(&mut self.loops);
-                let tys = self.local_tys(&ps);
-                let body = if tys.into_iter().any(|t| self.has_no_value(t)) {
-                    never_run()
-                } else {
-                    self.value(body, ret)
-                };
+                let body = self.value(body, ret);
                 self.loops = loops;
                 Expr::Lambda {
                     params: ps,
@@ -1718,39 +1646,13 @@ impl<'a> Mono<'a> {
     }
 
     fn arms(&mut self, arms: &'a [Arm]) -> Vec<Arm> {
-        arms.iter().map(|arm| self.arm(arm)).collect()
-    }
-
-    fn arm(&mut self, arm: &'a Arm) -> Arm {
-        Arm {
-            pat: self.pat(&arm.pat),
-            guard: arm.guard.as_ref().map(|g| self.expr(g)),
-            body: self.expr(&arm.body),
-        }
-    }
-
-    /// Whether the pattern `p` (of the input) takes a value of a type without values from a value
-    /// of the type `ty` of the output.
-    fn never_matches(&mut self, p: &Pat, ty: TypeId) -> bool {
-        if self.has_no_value(ty) {
-            return true;
-        }
-        match (p, self.out.ty(ty).clone()) {
-            (Pat::Ctor { ctor, fields }, Type::Enum(_, args)) => {
-                let tys = &self.m.variant(*ctor).tys;
-                fields.iter().zip(tys).any(|(p, &t)| {
-                    let t = self.out.types.subst(t, &args);
-                    self.never_matches(p, t)
-                })
-            }
-            (Pat::Tuple(ps), Type::Tuple(ts)) => {
-                ps.iter().zip(ts).any(|(p, t)| self.never_matches(p, t))
-            }
-            (Pat::List { elems, .. }, Type::List(t)) => {
-                elems.iter().any(|p| self.never_matches(p, t))
-            }
-            _ => false,
-        }
+        arms.iter()
+            .map(|arm| Arm {
+                pat: self.pat(&arm.pat),
+                guard: arm.guard.as_ref().map(|g| self.expr(g)),
+                body: self.expr(&arm.body),
+            })
+            .collect()
     }
 
     fn pat(&mut self, p: &Pat) -> Pat {
@@ -1768,15 +1670,6 @@ impl<'a> Mono<'a> {
                 rest: rest.as_ref().map(|r| Box::new(self.pat(r))),
             },
         }
-    }
-}
-
-/// Stands for an expression that is never evaluated.
-fn never_run() -> Expr {
-    Expr::Builtin {
-        op: Builtin::Panic,
-        ty_args: Vec::new(),
-        args: vec![Expr::Lit(Lit::String("unreachable".to_owned()))],
     }
 }
 
