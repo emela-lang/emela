@@ -1142,6 +1142,11 @@ fn main() {
 }
 "#,
     ),
+    // The remainder does not round, whatever the exponents of the operands are.
+    (
+        "float_remainder",
+        include_str!("../../emela-codegen-c/tests/programs/float_remainder.emel"),
+    ),
     (
         "float_loops",
         include_str!("../../emela-codegen-c/tests/programs/float_loops.emel"),
@@ -1781,6 +1786,10 @@ fn main() {
     (
         "generic_type_capability_field",
         include_str!("../../emela-codegen-c/tests/programs/generic_type_capability_field.emel"),
+    ),
+    (
+        "two_set_params",
+        include_str!("../../emela-codegen-c/tests/programs/two_set_params.emel"),
     ),
     // The capability sets that a type hides (`[type.rules]`) are not type arguments at run time.
     (
