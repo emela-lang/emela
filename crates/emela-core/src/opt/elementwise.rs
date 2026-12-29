@@ -172,11 +172,20 @@ fn dead(m: &Module, cx: &mut Context, f: FnId, body: &mut Expr) -> RuleStats {
 }
 
 /// Whether the group can gain anything in `body`: there are two loops over arrays, or one with an
-/// index test.
+/// index test. An `Expr::Loop` counts as a loop its body runs under: its counter is what `sizes`
+/// proves, and a test in it is work even when no `ArrayMapRange` is there. Its inits run outside
+/// it, so they keep the enclosing answer.
 fn has_work(body: &Expr) -> bool {
     fn count(e: &Expr, inside: bool, loops: &mut u32, tests: &mut u32) {
         let mut inside = inside;
         match e {
+            Expr::Loop { inits, body, .. } => {
+                for init in inits {
+                    count(init, inside, loops, tests);
+                }
+                count(body, true, loops, tests);
+                return;
+            }
             Expr::Builtin {
                 op: Builtin::ArrayMapRange,
                 ..
@@ -330,7 +339,7 @@ fn writers(m: &Module) -> FxHashSet<FnId> {
 mod tests {
     use super::*;
     use crate::build::*;
-    use crate::ir::Local;
+    use crate::ir::{BinOp, Local, OpTy};
     use crate::opt::Rules;
     use crate::opt::fusion::Laws;
     use crate::opt::testing::{Arrays, add, eq, require};
@@ -434,6 +443,28 @@ mod tests {
         let stats = run(&mut a.m, options);
         assert_eq!((stats.array_compose, stats.in_range), (0, 4), "{stats:?}");
         assert_eq!(loops(&a.m.functions[f].body), 2);
+    }
+
+    /// A body whose only loop is an `Expr::Loop` counting up to the size of the array it reads
+    /// still has work: the test under its guard goes, with no `ArrayMapRange` in the body.
+    #[test]
+    fn a_counting_loop_body_is_not_skipped() {
+        let mut a = Arrays::new();
+        let (x, i, acc) = (a.array("x"), a.int("i"), a.number("acc"));
+        let guard = bin(BinOp::Lt, OpTy::Int, var(i), a.size(var(x)));
+        let step = bin(BinOp::Add, OpTy::Int, var(i), int(1));
+        let element = add(var(acc), a.get(x, i));
+        let body = Expr::Loop {
+            vars: vec![i, acc],
+            inits: vec![int(0), float(0.0)],
+            body: Box::new(if_(guard, Expr::Recur(vec![step, element]), var(acc))),
+        };
+        let ret = TypeId::FLOAT;
+        let f = a.define("f", vec![x], ret, body);
+        let stats = run(&mut a.m, Options::default());
+        assert_eq!((stats.in_range, stats.array_compose), (1, 0), "{stats:?}");
+        crate::ir::verify(&a.m).expect("ill-formed IR");
+        let _ = f;
     }
 
     /// A body in which nothing is gained is put back as it was, with its names and records.

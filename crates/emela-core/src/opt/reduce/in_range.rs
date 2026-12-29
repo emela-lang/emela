@@ -86,7 +86,7 @@ mod tests {
     use crate::intrinsics::Builtin;
     use crate::ir::{Local, TypeId};
     use crate::opt::analysis::sizes;
-    use crate::opt::testing::{Arrays, panic};
+    use crate::opt::testing::{Arrays, add, panic, require};
 
     fn run(a: &mut Arrays, params: Vec<Local>, body: Expr) -> (RuleStats, Expr) {
         let ret = a.floats();
@@ -123,6 +123,76 @@ mod tests {
             let (stats, body) = run(&mut a, vec![x], before);
             assert_eq!((stats.applied, stats.deopt), (1, 0));
             assert_eq!(body, a.map_range(int(0), hi.clone(), i, load.clone()));
+        }
+    }
+
+    /// How many bounds tests at a counter of `e` remain.
+    fn tests_left(e: &Expr) -> u32 {
+        let mut found = 0;
+        if let Expr::If { cond, .. } = e
+            && crate::opt::r#loop::in_range(cond).is_some()
+        {
+            found += 1;
+        }
+        e.for_each_child(&mut |c| found += tests_left(c));
+        found
+    }
+
+    /// A loop that counts up to `size(x)` under its guard loses the tests of `x` and of a `y`
+    /// checked to be at least as long, and keeps the second test without the check.
+    #[test]
+    fn a_read_in_a_counting_loop_has_no_test() {
+        use crate::ir::BinOp;
+        for checked in [true, false] {
+            let mut a = Arrays::new();
+            let (x, y, i, acc) = (a.array("x"), a.array("y"), a.int("i"), a.number("acc"));
+            let guard = bin(BinOp::Lt, crate::ir::OpTy::Int, var(i), a.size(var(x)));
+            let step = bin(BinOp::Add, crate::ir::OpTy::Int, var(i), int(1));
+            let element = add(a.get(x, i), a.get(y, i));
+            let body = Expr::Loop {
+                vars: vec![i, acc],
+                inits: vec![int(0), float(0.0)],
+                body: Box::new(if_(
+                    guard,
+                    Expr::Recur(vec![step, add(var(acc), element)]),
+                    var(acc),
+                )),
+            };
+            let body = if checked {
+                a.then(
+                    require(bin(
+                        BinOp::Le,
+                        crate::ir::OpTy::Int,
+                        a.size(var(x)),
+                        a.size(var(y)),
+                    )),
+                    body,
+                )
+            } else {
+                body
+            };
+            let f = a.define("f", vec![x, y], TypeId::FLOAT, body);
+            let mut body = std::mem::replace(&mut a.m.functions[f].body, unit());
+            let mut cx = crate::opt::elementwise::Context::new(&a.m);
+            let stats = {
+                let facts = sizes::of_body(&a.m, &body);
+                in_range(&a.m, &mut cx, &facts, &mut body)
+            };
+            crate::ir::verify_body(&a.m, f, &body).expect("ill-formed IR");
+            let once = body.clone();
+            let again = {
+                let facts = sizes::of_body(&a.m, &body);
+                in_range(&a.m, &mut cx, &facts, &mut body)
+            };
+            assert_eq!(again.applied, 0, "a second run changed something");
+            assert_eq!(body, once);
+            if checked {
+                assert_eq!((stats.applied, stats.deopt), (2, 0), "{stats:?}");
+                assert_eq!(tests_left(&body), 0, "both tests are gone");
+            } else {
+                assert_eq!((stats.applied, stats.deopt), (1, 1), "{stats:?}");
+                assert_eq!(tests_left(&body), 1, "the test of y stays");
+            }
         }
     }
 
