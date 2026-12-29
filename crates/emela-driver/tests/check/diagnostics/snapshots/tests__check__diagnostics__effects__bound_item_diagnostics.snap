@@ -9,6 +9,7 @@ warning[W4401]: `use Db` as an expression is deprecated
     │         ───┬──  
     │            ╰──── 
 ────╯
+   = help: write `x <- Db`, or bind it: `with x = Db { ... }`
 
 warning[W4401]: `use Db` as an expression is deprecated
     ╭─[ main.emel:46:9 ]
@@ -17,7 +18,7 @@ warning[W4401]: `use Db` as an expression is deprecated
     │         ───┬──  
     │            ╰──── 
 ────╯
-   = help: write `x <- Db`, or a named item `with x = H`
+   = help: write `x <- Db`, or bind it: `with x = Db { ... }`
 
 error[E4404]: `d` is an effect alias, not a value: only `d.op(...)` and `d.op` can be written
     ╭─[ main.emel:54:13 ]
@@ -26,6 +27,7 @@ error[E4404]: `d` is an effect alias, not a value: only `d.op(...)` and `d.op` c
     │             ┬  
     │             ╰── 
 ────╯
+   = help: to pass the capability that provides `Db`, bind it: `with d = Db { ... }`
 
 error[E4404]: `d` is an effect alias, not a value: only `d.op(...)` and `d.op` can be written
     ╭─[ main.emel:61:13 ]
@@ -34,7 +36,7 @@ error[E4404]: `d` is an effect alias, not a value: only `d.op(...)` and `d.op` c
     │             ┬  
     │             ╰── 
 ────╯
-   = help: for a fixed value, use a named item `with x = H`
+   = help: to pass the capability that provides `Db`, bind it: `with d = Db { ... }`
 
 error[E4301]: effect `Db` is not provided in `main`
     ╭─[ main.emel:27:30 ]
@@ -58,15 +60,6 @@ error[E4105]: label item `Side by Db` cannot be bound to a name: it makes no han
 ────╯
    = help: list it without a name, and write `side <- Side` in the body
 
-error[E4105]: label item `Side` cannot be bound to a name: it makes no handler
-    ╭─[ main.emel:33:34 ]
-    │
- 33 │     with side = Side by Db, db = Side { "#{side.name()} #{db.name()}" }
-    │                                  ──┬─  
-    │                                    ╰─── 
-────╯
-   = help: list it without a name, and write `db <- Db` in the body
-
 error[E5003]: effect `Db` cannot be used by a callback of external function `later`: the host calls it without handlers
     ╭─[ main.emel:68:5 ]
     │
@@ -74,6 +67,7 @@ error[E5003]: effect `Db` cannot be used by a callback of external function `lat
     │     ──┬──  
     │       ╰──── 
 ────╯
+   = help: bind the capability that provides `Db` (`with db = Db { ... }`) and call its operations
 
 error[E5003]: effect `Db` cannot be used by a callback of external function `later`: the host calls it without handlers
     ╭─[ main.emel:76:5 ]
@@ -82,6 +76,6 @@ error[E5003]: effect `Db` cannot be used by a callback of external function `lat
     │     ──┬──  
     │       ╰──── 
 ────╯
-   = help: capture the capability of a named item (`with g = H { ... }`) and call its operations
+   = help: bind the capability that provides `Db` (`with db = Db { ... }`) and call its operations
 
-7 errors, 2 warnings
+6 errors, 2 warnings

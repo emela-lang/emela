@@ -450,7 +450,14 @@ impl Lower<'_, '_> {
             Some(path) if !alias.is_malformed() => self.resolve_type_ns(&path, Expected::Effect),
             _ => Res::Err,
         };
-        let args = self.type_arg_list(node.children().find(|n| n.kind() == TYPE_ARG_LIST));
+        let list = node.children().find(|n| n.kind() == TYPE_ARG_LIST);
+        let written: SmolStr = alias
+            .path()
+            .map(|p| p.syntax().text().to_string())
+            .into_iter()
+            .chain(list.as_ref().map(|l| l.text().to_string()))
+            .collect();
+        let args = self.type_arg_list(list);
         if let Some(path) = alias.path() {
             let span = self.span(path.syntax().text_range());
             self.r.add_effect_alias(EffectRef {
@@ -466,7 +473,7 @@ impl Lower<'_, '_> {
         let mut binder = Binder::default();
         let local = self.bind(&mut binder, name, LocalKind::EffectAlias, range);
         self.bind_all(binder);
-        self.effect_aliases.insert(local, (effect, args));
+        self.effect_aliases.insert(local, (effect, args, written));
         let scope = TextRange::new(node.text_range().end(), end);
         self.r.set_alias_scope(local, scope);
     }
@@ -475,10 +482,11 @@ impl Lower<'_, '_> {
     /// [`Program::alias_uses`]. Anywhere but the receiver of `x.op(...)` or `x.op` it is E4404;
     /// it is still lowered to `use E`, so that type checking goes on.
     fn alias_use(&mut self, local: LocalId, range: TextRange, receiver: bool) -> Option<ExprId> {
-        let (effect, args) = self.effect_aliases.get(&local)?.clone();
+        let (effect, args, written) = self.effect_aliases.get(&local)?.clone();
         if !receiver {
             let name = self.r.local(local).name.clone();
-            self.error(range, DiagnosticKind::EffectAliasAsValue { name });
+            let effect = written;
+            self.error(range, DiagnosticKind::EffectAliasAsValue { name, effect });
         }
         let id = self.alloc_expr(ExprKind::Use { effect, args }, range);
         self.r.set_alias_use(id, Some(local));
@@ -510,20 +518,25 @@ impl Lower<'_, '_> {
 
     /// W4401 for each `use E` written as an expression in the item (`[effect.use]`), with the
     /// replacement in the help: an effect alias where it means the same, and otherwise an effect
-    /// alias or a named item.
+    /// alias or a named item that binds the capability (`with x = E`, `[effect.with]`).
     pub(super) fn report_deprecated_uses(&mut self) {
         for u in std::mem::take(&mut self.uses) {
             let rewrite = match &u.form {
-                UseForm::InPlace { op } => Some(DeprecatedRewrite::InPlace {
+                UseForm::InPlace { op } => DeprecatedRewrite::InPlace {
                     alias: alias_name(&u.effect),
                     op: op.clone(),
-                }),
+                },
                 UseForm::Binding(local) if self.use_binds[local].receiver_only => {
-                    Some(DeprecatedRewrite::Binding {
+                    DeprecatedRewrite::Binding {
                         alias: self.r.local(*local).name.clone(),
-                    })
+                    }
                 }
-                _ => None,
+                UseForm::Binding(local) | UseForm::Annotated(local) => DeprecatedRewrite::Named {
+                    name: self.r.local(*local).name.clone(),
+                },
+                UseForm::Value => DeprecatedRewrite::Named {
+                    name: SmolStr::new_static("x"),
+                },
             };
             self.error(
                 u.range,
@@ -537,7 +550,7 @@ impl Lower<'_, '_> {
 
     /// The handler member `member` opened through `local`, if it is an effect alias (E4404).
     fn member_through_alias(&mut self, local: LocalId, range: TextRange, member: &SmolStr) -> bool {
-        let Some((effect, _)) = self.effect_aliases.get(&local) else {
+        let Some((effect, ..)) = self.effect_aliases.get(&local) else {
             return false;
         };
         let effect = match effect {
@@ -568,12 +581,15 @@ impl Lower<'_, '_> {
             None => self.alloc_pat(PatKind::Missing, node.text_range()),
         };
         self.bind_all(binder);
-        if ty.is_none()
-            && let PatKind::Bind(local) = self.r.pat(pat).kind
+        if let PatKind::Bind(local) = self.r.pat(pat).kind
             && binding
                 .value()
                 .is_some_and(|v| v.syntax().kind() == USE_EXPR)
         {
+            if ty.is_some() {
+                self.set_use_form(value, UseForm::Annotated(local));
+                return Stmt::Let { pat, ty, value };
+            }
             self.set_use_form(value, UseForm::Binding(local));
             self.use_binds.insert(
                 local,
@@ -1076,7 +1092,10 @@ impl Lower<'_, '_> {
             let inner = c
                 .children()
                 .find(|n| n.kind() == WITH_BY || ast::Supply::can_cast(n.kind()))?;
-            let (item, _) = self.with_item(&inner)?;
+            let item = match ast::Supply::cast(inner.clone()) {
+                Some(s) => self.supply_item(&s, Expected::BoundItem)?,
+                None => self.with_item(&inner)?.0,
+            };
             return Some((item, name));
         }
         if c.kind() == WITH_BY {
@@ -1118,29 +1137,33 @@ impl Lower<'_, '_> {
             ));
         }
         let s = ast::Supply::cast(c.clone())?;
-        let item = self.supplied(&s, Expected::WithItem)?;
-        Some((
-            WithItem {
-                res: item.res,
-                span: item.span,
-                bind: None,
-                label: item.label,
-                cap: item.cap,
-                args: item.args,
-                ty_args: item.ty_args,
-                by: None,
-                by_args: Vec::new(),
-                by_init_args: None,
-                by_label: None,
-                by_cap: None,
-                of_for: false,
-            },
-            None,
-        ))
+        Some((self.supply_item(&s, Expected::WithItem)?, None))
+    }
+
+    /// An item of `with` without `by`. `expected` is `Expected::BoundItem` when it is bound to a
+    /// name, which the caller adds, and `Expected::WithItem` otherwise.
+    fn supply_item(&mut self, s: &ast::Supply, expected: Expected) -> Option<WithItem> {
+        let item = self.supplied(s, expected)?;
+        Some(WithItem {
+            res: item.res,
+            span: item.span,
+            bind: None,
+            label: item.label,
+            cap: item.cap,
+            args: item.args,
+            ty_args: item.ty_args,
+            by: None,
+            by_args: Vec::new(),
+            by_init_args: None,
+            by_label: None,
+            by_cap: None,
+            of_for: false,
+        })
     }
 
     /// What a supply names, as the left of an item of `with` (`expected` is
-    /// `Expected::WithItem`) or as the right of `by` (`Expected::HandlerOrEffect`): a handler, a
+    /// `Expected::WithItem`, or `Expected::BoundItem` for a named item) or as the right of `by`
+    /// (`Expected::HandlerOrEffect`): a handler, a
     /// layer, an effect, or a handler member of an effect, of a label or of a capability
     /// (`[effect.with]`, `[effect.label]`). `None` for a handler member of a capability without
     /// the name of the member.
@@ -1184,10 +1207,11 @@ impl Lower<'_, '_> {
         let p = s.path()?;
         self.member_label = None;
         let mut res = self.resolve_type_ns(&p, expected);
-        // On the right of `by`, the name of a built-in handler and its effect is the handler only
-        // with parentheses (`[module.resolution]`): `Hits by State(0)` opens a state, and
-        // `Hits by State[Int]` takes the capability that provides the effect.
-        if matches!(expected, Expected::HandlerOrEffect)
+        // On the right of `by` and in a named item, the name of a built-in handler and its effect
+        // is the handler only with parentheses (`[module.resolution]`): `Hits by State(0)` and
+        // `x = State(0)` open a state, and `Hits by State[Int]` and `x = State[Int]` take the
+        // capability that provides the effect.
+        if matches!(expected, Expected::HandlerOrEffect | Expected::BoundItem)
             && s.arg_list().is_some()
             && let Res::Def(effect) = res
             && let Some(handler) = self.r.twin_handler(effect)

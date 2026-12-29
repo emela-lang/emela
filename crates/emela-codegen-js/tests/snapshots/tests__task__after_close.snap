@@ -29,7 +29,7 @@ function* main() {
     return Rootstock_Scheduler_fork$any_fails(x$5, (function* (ev$6) {
       return 1;
     }));
-  }), { __proto__: null }));
+  }), null));
   $m1: {
     if ($t3.$tag === 0) {
       const v$7 = $t3.$0;

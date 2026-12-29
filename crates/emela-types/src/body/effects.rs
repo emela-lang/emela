@@ -63,7 +63,7 @@ impl BodyInfer<'_> {
                     let Some(body) = parts.body else {
                         continue;
                     };
-                    let declared = match self.def_ty(def).map(|ty| self.ctx.shallow_resolve(&ty)) {
+                    let declared = match self.def_ty(def).map(|ty| self.ctx.shallow_resolved(ty)) {
                         Some(Ty::Fn(f)) => f.uses,
                         _ => continue,
                     };
@@ -297,9 +297,9 @@ impl BodyInfer<'_> {
     }
 
     pub(super) fn callee_uses(&mut self, callee: ExprId) -> Row {
-        let ty = self.exprs.get(callee).cloned().unwrap_or(Ty::Error);
-        match self.ctx.shallow_resolve(&ty) {
-            Ty::Fn(f) => f.uses,
+        let ty = self.exprs.get(callee);
+        match ty.map(|ty| self.ctx.shallow_resolve(ty)).as_deref() {
+            Some(Ty::Fn(f)) => f.uses.clone(),
             _ => Row::empty(),
         }
     }
@@ -307,8 +307,8 @@ impl BodyInfer<'_> {
     /// The R of `with H1, ..., Hn { body }` (spec 8.3, 8.5, 9.4). Layers are expanded, and for
     /// providers of the same effect the later one is kept (`crate::decl::layer::with_entries`).
     ///
-    /// A label `L` listed alone provides its base and depends on `L`; `L by P` provides `L` and
-    /// depends on what `P` depends on (a handler's dependencies, or the effect `P`). A provider of
+    /// An item `x = E` provides nothing by name and depends on `E` (`[effect.with]`). A label `L`
+    /// listed alone provides its base and depends on `L`; `L by P` provides `L` and depends on what `P` depends on (a handler's dependencies, or the effect `P`). A provider of
     /// an effect also provides the effect's labels declared `default`, unless the same `with`
     /// gives them a provider; those are removed from the body's R only, not from the other
     /// providers' dependencies (issue #255).
@@ -805,9 +805,9 @@ impl BodyInfer<'_> {
         }
     }
 
-    /// `supplier` with the type arguments of the effect whose handler member it opens resolved:
-    /// those of a provider with type parameters (`Store[T]`) are known only once sets are solved,
-    /// after the item is inferred (`[effect.handler]`).
+    /// `supplier` with the type arguments of the effect that it names, or whose handler member it
+    /// opens, resolved: those of a provider with type parameters (`Store[T]`) and of `x = Tasks`
+    /// are known only once sets are solved, after the item is inferred (`[effect.handler]`).
     pub(super) fn resolve_supplier(&mut self, supplier: &Supplier) -> Supplier {
         match supplier {
             Supplier::Member {
@@ -819,6 +819,7 @@ impl BodyInfer<'_> {
                 provider: layer::MemberProvider::Effect(tag.map_args(|a| self.ctx.resolve(a))),
                 item: *item,
             },
+            Supplier::Effect(tag) => Supplier::Effect(tag.map_args(|a| self.ctx.resolve(a))),
             supplier => supplier.clone(),
         }
     }
@@ -841,10 +842,9 @@ impl BodyInfer<'_> {
             }
             let tag = RowElem::Tag(entry.effect.clone());
             let used = body.contains(&tag)
-                || deps
-                    .iter()
-                    .enumerate()
-                    .any(|(j, d)| j != i && entries[j].effect != entry.effect && d.contains(&tag));
+                || deps.iter().enumerate().any(|(j, d)| {
+                    j != i && !entries[j].own.contains(&entry.effect) && d.contains(&tag)
+                });
             if !used {
                 // `with L` provides the base from `L`; `L by P` provides `L`.
                 let label = match &entry.supplier {

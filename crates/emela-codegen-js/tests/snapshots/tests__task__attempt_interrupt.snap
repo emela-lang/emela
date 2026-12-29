@@ -12,7 +12,7 @@ function* main() {
     const _$8 = Rootstock_Scheduler_fork$any_fails(s$2, (function* (ev$4) {
       const _$6 = (yield* Rootstock_Scheduler_attempt$suspend4$any_fails_suspends_ev((function* (ev$5) {
         return (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(n$1.sleep(1))));
-      }), { __proto__: null }));
+      }), null));
       const _$7 = log("attempt returned");
       return undefined;
     }));

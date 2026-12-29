@@ -2,7 +2,7 @@ import Std.Task.{Task, Tasks}
 import Std.Cause.{Cause}
 import Std.Exit.{Exit, Success, Failure}
 
-## Shown with dbg, so that the program runs on WASM too (`wasm_parity.rs`).
+## Shown with dbg, so that the program runs on WASM too (`wasm_corpus.rs`).
 fn say(s: String) -> () {
   _ = dbg(s)
   ()

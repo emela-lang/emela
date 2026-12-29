@@ -1,0 +1,8 @@
+---
+source: crates/emela-types/tests/delegations.rs
+expression: "render_bodies(\n    r##\"\n@external(js, \"./clock.mjs\", \"sleep\")\nsuspend fn sleep_ms(ms: Int) -> ()\n\neffect Clock {\n  suspend fn sleep(ms: Int) -> ()\n  suspend fn rest(ms: Int) -> ()\n  fn note(ms: Int) -> ()\n}\n\neffect Plain {\n  fn sleep(ms: Int) -> ()\n  fn external(ms: Int) -> ()\n  fn note(ms: Int) -> ()\n}\n\nhandler JsClock(inner: use Clock): Clock {\n  init(inner: use Clock) { Self(inner:) }\n\n  fn sleep by sleep_ms\n  suspend fn rest by self.inner.rest\n  fn note by self.inner.note\n}\n\nhandler Blocking(inner: use Clock): Plain {\n  init(inner: use Clock) { Self(inner:) }\n\n  fn sleep by self.inner.sleep\n  fn external by sleep_ms\n  fn note by self.inner.note\n}\n\"##,\n)"
+---
+sleep_ms: fn(Int) -> () uses { Async, Main.External }
+`rest` SuspendImpl { op: "rest", takes_resume: false }
+`self.inner.sleep` SuspendingFnOp { op: "sleep", call: Op { effect: "Clock", op: "sleep" } }
+`sleep_ms` SuspendingFnOp { op: "external", call: External { callee: "sleep_ms" } }

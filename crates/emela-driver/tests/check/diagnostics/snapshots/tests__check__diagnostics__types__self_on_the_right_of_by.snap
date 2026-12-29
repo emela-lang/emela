@@ -1,0 +1,14 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/types.rs
+expression: "render(&analysis.diagnostics, &analysis.sources, false)"
+---
+error[E2108]: `self` cannot be used on the right of `by` here
+   ╭─[ main.emel:8:17 ]
+   │
+ 8 │   fn compare by self.order
+   │                 ──┬─  
+   │                   ╰─── 
+───╯
+   = help: write the parameters: `fn compare(self, other) { ... }`
+
+1 error
