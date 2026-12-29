@@ -21,9 +21,9 @@ static int32_t e5_twice________(em_ref v0, int32_t v1);
 static int32_t e6_main_closure0(em_ref v0, int32_t v1, em_ref v2);
 static int32_t e7_Fixed_closure0(em_ref v0);
 
-static struct { em_hdr hdr; int64_t len; char bytes[6]; } em_s0 = {EM_STATIC_HDR(&em_desc_string), 5, "Fixed"};
 static const uint8_t em_r0[] = {0, 0};
 static const em_desc em_d0 = {EM_KIND_FIELDS, 2, 0, -1, "main", NULL, em_r0};
+static struct { em_hdr hdr; int64_t len; char bytes[6]; } em_s0 = {EM_STATIC_HDR(&em_desc_string), 5, "Fixed"};
 static const uint8_t em_r1[] = {0, 1};
 static const em_desc em_d1 = {EM_KIND_FIELDS, 2, 0, -1, "Fixed", NULL, em_r1};
 static const uint8_t em_r2[] = {0};
@@ -35,77 +35,63 @@ static void e0_main(void) {
   em_a0 v0 = {0, 0};
   em_ref v1 = 0;
   em_ref v2 = 0;
-  em_ref v3 = 0;
-  int32_t v4 = 0;
-  em_ref v5 = 0;
+  int32_t v3 = 0;
+  em_ref v4 = 0;
+  int32_t v5 = 0;
   em_ref v6 = 0;
-  int32_t v7 = 0;
-  em_ref v8 = 0;
-  em_ref v9 = 0;
+  em_ref v7 = 0;
   v0 = e1_Fixed_init();
   v1 = e2_Fixed(v0);
   {
-    em_dup(v1);
-    v2 = em_ev_new(NULL, 1);
-    em_ev_set(v2, 1, 0, 0, v1);
-    em_drop(v2);
     {
-      v4 = ((int32_t (*)(em_ref))em_closure_fn(v1->slots[1].p))(v1->slots[1].p);
-    }
-    if (em_defect != NULL) {
+      em_dup(v1);
+      v2 = em_ev_new(NULL, 1);
+      em_ev_set(v2, 1, 0, 0, v1);
+      em_drop(v2);
+      {
+        v3 = ((int32_t (*)(em_ref))em_closure_fn(v1->slots[1].p))(v1->slots[1].p);
+      }
+      if (em_defect != NULL) {
+        em_drop(v1);
+        goto s11_end;
+      }
       em_drop(v1);
-      v3 = em_defect_take();
+      v4 = em_alloc(&em_d0, 2);
+      v4->slots[0] = (em_word){.fn = (em_fnptr)e6_main_closure0};
+      v4->slots[1] = (em_word){.i = v3};
+      v5 = e5_twice________(v4, 3);
+      if (em_defect != NULL) {
+        goto s11_end;
+      }
+      v6 = em_int_to_string(v5);
+      e4_print(v6);
+      if (em_defect != NULL) {
+        em_drop(v6);
+        goto s11_end;
+      }
+      em_drop(v6);
       {
         e3_Fixed_release(v0);
         if (em_defect != NULL) {
-          em_release_failed(v3, ((em_ref)&em_s0));
+          em_release_raised(((em_ref)&em_s0));
           return;
         }
       }
-      em_defect_resume(v3);
-      return;
+      goto s17_end;
     }
-    em_drop(v1);
-    v5 = em_alloc(&em_d0, 2);
-    v5->slots[0] = (em_word){.fn = (em_fnptr)e6_main_closure0};
-    v5->slots[1] = (em_word){.i = v4};
-    v7 = e5_twice________(v5, 3);
-    if (em_defect != NULL) {
-      v6 = em_defect_take();
-      {
-        e3_Fixed_release(v0);
-        if (em_defect != NULL) {
-          em_release_failed(v6, ((em_ref)&em_s0));
-          return;
-        }
-      }
-      em_defect_resume(v6);
-      return;
-    }
-    v8 = em_int_to_string(v7);
-    e4_print(v8);
-    if (em_defect != NULL) {
-      em_drop(v8);
-      v9 = em_defect_take();
-      {
-        e3_Fixed_release(v0);
-        if (em_defect != NULL) {
-          em_release_failed(v9, ((em_ref)&em_s0));
-          return;
-        }
-      }
-      em_defect_resume(v9);
-      return;
-    }
-    em_drop(v8);
+    s11_end:;
+    v7 = em_defect_take();
     {
       e3_Fixed_release(v0);
       if (em_defect != NULL) {
-        em_release_raised(((em_ref)&em_s0));
+        em_release_failed(v7, ((em_ref)&em_s0));
         return;
       }
     }
+    em_defect_resume(v7);
+    return;
   }
+  s17_end:;
   return;
 }
 
