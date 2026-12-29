@@ -62,11 +62,13 @@ pub fn run(m: &mut Module) -> Stats {
         return stats;
     }
     let core = &m.core;
-    for (_, f) in m.functions.iter_mut() {
+    let mut rewritten = Vec::new();
+    for (id, f) in m.functions.iter_mut() {
         let Some(body) = f.body else { continue };
         if f.suspends {
             continue;
         }
+        let unpacks = f.unpacks.len();
         let views = slots_of_views(f);
         let mut r = Reuse {
             core,
@@ -75,6 +77,13 @@ pub fn run(m: &mut Module) -> Stats {
             stats: &mut stats,
         };
         r.seq(body, &mut Shapes::default());
+        // Every rewrite takes a `drop` apart.
+        if f.unpacks.len() > unpacks {
+            rewritten.push(id);
+        }
+    }
+    for id in rewritten {
+        super::check_function(m, id);
     }
     stats
 }
@@ -249,7 +258,7 @@ fn plain(core: &CoreModule, id: EnumId) -> bool {
 
 /// Whether a backend may hold a value of `ty` by value: a record or tuple whose leaves are all
 /// scalars. It answers yes when it cannot tell.
-fn by_value(core: &CoreModule, ty: TypeId, args: &[TypeId], depth: u32) -> bool {
+pub(super) fn by_value(core: &CoreModule, ty: TypeId, args: &[TypeId], depth: u32) -> bool {
     if depth > 16 {
         return true;
     }

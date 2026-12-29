@@ -25,6 +25,11 @@ mod suspend;
 
 use errors::FailTarget;
 
+/// The most elements of a list expression that are written as cells, one inside the other. The
+/// runtime makes the cells of a longer one in a loop, since a JS engine parses nested literals
+/// recursively.
+const MAX_CELLS: usize = 8;
+
 #[derive(Clone)]
 enum Dest {
     Return,
@@ -530,8 +535,13 @@ impl Emitter<'_> {
                 es.extend(tail.as_deref());
                 let mut vs = self.values_in_order(&es);
                 let tail = tail.as_ref().map(|_| vs.pop().unwrap());
-                if vs.is_empty() {
-                    return tail.unwrap_or_else(|| "null".to_owned());
+                if vs.len() <= MAX_CELLS {
+                    return vs
+                        .iter()
+                        .rev()
+                        .fold(tail.unwrap_or_else(|| "null".to_owned()), |t, h| {
+                            format!("{{ h: {h}, t: {t} }}")
+                        });
                 }
                 let list = self.rt("$list");
                 match tail {
@@ -828,7 +838,7 @@ impl Emitter<'_> {
         if ty == OpTy::Structural {
             let mut typer = Typer::new(self.m);
             let ty = typer.type_of(lhs);
-            return self.structural_js(op, &typer, ty, &vs[0], &vs[1]);
+            return self.structural_js(op, &mut typer, ty, &vs[0], &vs[1]);
         }
         self.binary_js(op, ty, &vs[0], &vs[1])
     }

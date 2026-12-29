@@ -1,0 +1,73 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/types.rs
+expression: "render(&analysis.diagnostics, &analysis.sources, false)"
+---
+error[E4405]: capability `h` leaves the function that received it
+    ╭─[ main.emel:24:18 ]
+    │
+ 24 │   fn constant by LOGS
+    │                  ──┬─  
+    │                    ╰─── received by this function
+────╯
+
+error[E4405]: capability `h` leaves the function that received it
+    ╭─[ main.emel:25:18 ]
+    │
+ 25 │   fn returned by logs()
+    │                  ───┬──  
+    │                     ╰──── received by this function
+────╯
+
+error[E4405]: capability `h` leaves the function that received it
+    ╭─[ main.emel:26:17 ]
+    │
+ 26 │   fn block by { LOGS }
+    │               ────┬───  
+    │                   ╰───── 
+    │                   │     
+    │                   ╰───── received by this function
+────╯
+
+error[E4301]: effect set mismatch: expected `uses {}`, found `uses { h }`
+    ╭─[ main.emel:27:16 ]
+    │
+ 27 │   fn result by later
+    │                ──┬──  
+    │                  ╰──── 
+────╯
+
+error[E4405]: capability `h` leaves the function that received it
+    ╭─[ main.emel:31:18 ]
+    │
+ 31 │   fn constant by LOGS
+    │                  ──┬─  
+    │                    ╰─── received by this function
+────╯
+
+error[E4405]: capability `h` leaves the function that received it
+    ╭─[ main.emel:32:18 ]
+    │
+ 32 │   fn returned by logs()
+    │                  ───┬──  
+    │                     ╰──── received by this function
+────╯
+
+error[E4405]: capability `h` leaves the function that received it
+    ╭─[ main.emel:33:17 ]
+    │
+ 33 │   fn block by { LOGS }
+    │               ────┬───  
+    │                   ╰───── 
+    │                   │     
+    │                   ╰───── received by this function
+────╯
+
+error[E4301]: effect set mismatch: expected `uses {}`, found `uses { h }`
+    ╭─[ main.emel:34:16 ]
+    │
+ 34 │   fn result by later
+    │                ──┬──  
+    │                  ╰──── 
+────╯
+
+8 errors

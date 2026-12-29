@@ -1,0 +1,21 @@
+---
+source: crates/emela-types/tests/delegations.rs
+expression: "render_bodies(\n    r##\"\ntype Inner(n: Int) derive Eq\n\nfn plus(inner: Inner, m: Int) -> Int { inner.n + m }\n\nimpl Inner: Ord {\n  fn compare(self, other) { Ord.compare(self.n, other.n) }\n}\n\ntype Wrapper(inner: Inner) derive Eq\n\nfn first(w: Wrapper) -> Int { w.inner.n }\n\ntrait Service {\n  fn many(self, a: Int, b: Int) -> Int\n  fn text(self, a: String) -> Int\n  fn result(self, a: Int) -> String\n  fn count(self, a: Int) -> Int\n  fn none(self) -> Int\n  fn number(self) -> Int\n}\n\nimpl Wrapper: Service {\n  fn many by self.inner.plus\n  fn text by self.inner.plus\n  fn result by self.inner.plus\n  fn count by first\n  fn none by || 1\n  fn number by 1\n}\n\nimpl Wrapper: Ord {\n  fn compare by self.inner.compare\n}\n\neffect Repo {\n  fn one(a: Int) -> Int\n  fn two(a: Int, b: Int) -> Int\n  fn text(a: String) -> Int\n  fn result(a: Int) -> String\n  fn value(a: Int) -> Int\n}\n\nhandler Through(inner: use Repo): Repo {\n  init(inner: use Repo) { Self(inner:) }\n\n  fn one by self.inner.two\n  fn two by self.inner.one\n  fn text by self.inner.one\n  fn result by self.inner.one\n  fn value by |a, b| a + b\n}\n\"##,\n)"
+---
+plus: fn(Inner, Int) -> Int
+  inner: Inner
+  m: Int
+first: fn(Wrapper) -> Int
+  w: Wrapper
+`self.inner.plus` WrongArgCount { callee: Some("plus"), expected: 1, found: 2 }
+`self.inner.plus` mismatch: expected `Int`, found `String`
+`self.inner.plus` mismatch: expected `String`, found `Int`
+`first` mismatch: expected `fn(Wrapper, Int) -> Int`, found `fn(Wrapper) -> Int`
+`|| 1` mismatch: expected `fn(Wrapper) -> Int`, found `fn() -> Int`
+`1` mismatch: expected `fn(Wrapper) -> Int`, found `Int`
+`self.inner.compare` mismatch: expected `Inner`, found `Wrapper`
+`self.inner.two` WrongArgCount { callee: Some("two"), expected: 2, found: 1 }
+`self.inner.one` WrongArgCount { callee: Some("one"), expected: 1, found: 2 }
+`self.inner.one` mismatch: expected `Int`, found `String`
+`self.inner.one` mismatch: expected `String`, found `Int`
+`|a, b| a + b` mismatch: expected `fn(Int) -> Int`, found `fn(?2, ?2) -> ?2`
