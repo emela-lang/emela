@@ -103,6 +103,9 @@ pub const SET_AS_TYPE: &str = "E3008";
 pub const MAIN_VALUE_DISCARDED: &str = "W3001";
 /// `[fn.decl]`: a type parameter of a fn does not appear in the type of the fn.
 pub const UNUSED_TYPE_PARAM: &str = "W3002";
+/// A lint (`[module.pub-signature]`): a top-level `pub fn` with a body omits its return type, or
+/// its uses clause when the inferred R is not empty.
+pub const OMITTED_ANNOTATIONS: &str = "W3003";
 
 // E31xx: calls and patterns
 /// The wrong number of type arguments, arguments, fields of a constructor pattern, or
