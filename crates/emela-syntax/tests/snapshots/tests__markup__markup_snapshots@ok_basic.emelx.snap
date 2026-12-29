@@ -1,0 +1,162 @@
+---
+source: crates/emela-syntax/tests/markup.rs
+expression: parse.debug_dump()
+input_file: crates/emela-syntax/test_data/parser/markup/ok_basic.emelx
+---
+ROOT@0..216
+  FN_DECL@0..215
+    FN_KW@0..2 "fn"
+    WHITESPACE@2..3 " "
+    LOWER_NAME@3..7 "view"
+    PARAM_LIST@7..15
+      L_PAREN@7..8 "("
+      PARAM@8..14
+        LOWER_NAME@8..9 "n"
+        COLON@9..10 ":"
+        WHITESPACE@10..11 " "
+        PATH_TYPE@11..14
+          PATH@11..14
+            TYPE_NAME@11..14 "Int"
+      R_PAREN@14..15 ")"
+    WHITESPACE@15..16 " "
+    RET_TYPE@16..25
+      THIN_ARROW@16..18 "->"
+      WHITESPACE@18..19 " "
+      PATH_TYPE@19..25
+        PATH@19..25
+          TYPE_NAME@19..25 "String"
+    WHITESPACE@25..26 " "
+    BLOCK_EXPR@26..215
+      L_BRACE@26..27 "{"
+      NEWLINE@27..28 "\n"
+      WHITESPACE@28..30 "  "
+      BINDING@30..102
+        NAME_REF@30..31
+          LOWER_NAME@30..31 "a"
+        WHITESPACE@31..32 " "
+        EQ@32..33 "="
+        WHITESPACE@33..34 " "
+        MARKUP_ELEMENT@34..102
+          MARKUP_L_ANGLE@34..35 "<"
+          MARKUP_NAME@35..36 "p"
+          WHITESPACE@36..37 " "
+          MARKUP_ATTR@37..46
+            MARKUP_NAME@37..42 "class"
+            EQ@42..43 "="
+            STRING@43..46
+              STRING_QUOTE@43..44 "\""
+              STRING_TEXT@44..45 "x"
+              STRING_QUOTE@45..46 "\""
+          WHITESPACE@46..47 " "
+          MARKUP_ATTR@47..61
+            MARKUP_NAME@47..55 "on_click"
+            EQ@55..56 "="
+            MARKUP_HOLE@56..61
+              MARKUP_HOLE_START@56..57 "{"
+              NAME_REF@57..60
+                LOWER_NAME@57..60 "inc"
+              MARKUP_HOLE_END@60..61 "}"
+          WHITESPACE@61..62 " "
+          MARKUP_ATTR@62..70
+            MARKUP_NAME@62..70 "disabled"
+          MARKUP_R_ANGLE@70..71 ">"
+          MARKUP_TEXT_RUN@71..87
+            MARKUP_TEXT@71..78 "Count: "
+            INTERP@78..82
+              INTERP_START@78..80 "#{"
+              NAME_REF@80..81
+                LOWER_NAME@80..81 "n"
+              INTERP_END@81..82 "}"
+            MARKUP_TEXT@82..87 " and "
+          MARKUP_HOLE@87..98
+            MARKUP_HOLE_START@87..88 "{"
+            CALL_EXPR@88..97
+              NAME_REF@88..92
+                LOWER_NAME@88..92 "text"
+              ARG_LIST@92..97
+                L_PAREN@92..93 "("
+                STRING@93..96
+                  STRING_QUOTE@93..94 "\""
+                  STRING_TEXT@94..95 "!"
+                  STRING_QUOTE@95..96 "\""
+                R_PAREN@96..97 ")"
+            MARKUP_HOLE_END@97..98 "}"
+          MARKUP_CLOSE@98..102
+            MARKUP_L_ANGLE_SLASH@98..100 "</"
+            MARKUP_NAME@100..101 "p"
+            MARKUP_R_ANGLE@101..102 ">"
+      NEWLINE@102..103 "\n"
+      WHITESPACE@103..105 "  "
+      BINDING@105..114
+        NAME_REF@105..106
+          LOWER_NAME@105..106 "b"
+        WHITESPACE@106..107 " "
+        EQ@107..108 "="
+        WHITESPACE@108..109 " "
+        BIN_EXPR@109..114
+          NAME_REF@109..110
+            LOWER_NAME@109..110 "n"
+          WHITESPACE@110..111 " "
+          LT@111..112 "<"
+          WHITESPACE@112..113 " "
+          LITERAL@113..114
+            INT@113..114 "3"
+      NEWLINE@114..115 "\n"
+      WHITESPACE@115..117 "  "
+      BINDING@117..125
+        NAME_REF@117..118
+          LOWER_NAME@117..118 "c"
+        WHITESPACE@118..119 " "
+        EQ@119..120 "="
+        WHITESPACE@120..121 " "
+        BIN_EXPR@121..125
+          NAME_REF@121..122
+            LOWER_NAME@121..122 "n"
+          WHITESPACE@122..123 " "
+          LT@123..124 "<"
+          NAME_REF@124..125
+            LOWER_NAME@124..125 "m"
+      NEWLINE@125..126 "\n"
+      WHITESPACE@126..128 "  "
+      MARKUP_ELEMENT@128..213
+        MARKUP_L_ANGLE@128..129 "<"
+        MARKUP_NAME@129..132 "div"
+        MARKUP_R_ANGLE@132..133 ">"
+        MARKUP_TEXT_RUN@133..138
+          MARKUP_TEXT@133..138 "\n    "
+        MARKUP_ELEMENT@138..144
+          MARKUP_L_ANGLE@138..139 "<"
+          MARKUP_NAME@139..141 "br"
+          WHITESPACE@141..142 " "
+          MARKUP_SLASH_R_ANGLE@142..144 "/>"
+        MARKUP_TEXT_RUN@144..149
+          MARKUP_TEXT@144..149 "\n    "
+        MARKUP_FRAGMENT@149..204
+          MARKUP_L_ANGLE@149..150 "<"
+          MARKUP_R_ANGLE@150..151 ">"
+          MARKUP_TEXT_RUN@151..158
+            MARKUP_TEXT@151..158 "\n      "
+          MARKUP_ELEMENT@158..196
+            MARKUP_L_ANGLE@158..159 "<"
+            MARKUP_NAME@159..163 "span"
+            MARKUP_R_ANGLE@163..164 ">"
+            MARKUP_TEXT_RUN@164..189
+              MARKUP_TEXT@164..189 "it's 100% # not a comment"
+            MARKUP_CLOSE@189..196
+              MARKUP_L_ANGLE_SLASH@189..191 "</"
+              MARKUP_NAME@191..195 "span"
+              MARKUP_R_ANGLE@195..196 ">"
+          MARKUP_TEXT_RUN@196..201
+            MARKUP_TEXT@196..201 "\n    "
+          MARKUP_CLOSE@201..204
+            MARKUP_L_ANGLE_SLASH@201..203 "</"
+            MARKUP_R_ANGLE@203..204 ">"
+        MARKUP_TEXT_RUN@204..207
+          MARKUP_TEXT@204..207 "\n  "
+        MARKUP_CLOSE@207..213
+          MARKUP_L_ANGLE_SLASH@207..209 "</"
+          MARKUP_NAME@209..212 "div"
+          MARKUP_R_ANGLE@212..213 ">"
+      NEWLINE@213..214 "\n"
+      R_BRACE@214..215 "}"
+  NEWLINE@215..216 "\n"

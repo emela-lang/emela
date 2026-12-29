@@ -401,3 +401,37 @@ fn hover_on_std_set_filter_shows_its_own_sets() {
         "{signature}"
     );
 }
+
+/// `[lsp.completion]`, `[fn.markup]`: a comma in the text of markup divides no arguments, and a
+/// `(` in the text of a fragment begins none.
+#[test]
+fn signature_help_reads_markup() {
+    let text = "\
+fn text(s: String) -> String { s }
+fn p(children: List[fn() -> String]) -> Int { children.length() }
+fn fragment(children: List[fn() -> String]) -> Int { children.length() }
+fn f(a: Int, b: Int) -> Int { a + b }
+
+fn main() {
+  _ = f(<p>it's a, b {text(\"c\")}</p>, 12)
+  _ = <>(d, e)</>
+}
+";
+    let fs = MemoryFiles::new([
+        ("/app/Pome.toml", "[experimental]\nmarkup = true\n"),
+        ("/app/src/main.emelx", text),
+    ]);
+    let (analysis, program) = checked(&fs, Dependencies::default());
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let file = (analysis.sources.file_id(Path::new("/app/src/main.emelx"))).unwrap();
+    let help = |needle| Ide::signature_help(&program, &analysis, file, at(text, needle, 1));
+    let active = |needle| help(needle).map(|sig| (sig.label, sig.active));
+    let f = "f(a: Int, b: Int) -> Int".to_owned();
+    assert_eq!(active(" b {"), Some((f.clone(), Some(0))));
+    assert_eq!(active("12"), Some((f, Some(1))));
+    assert_eq!(active(" e)"), None);
+}

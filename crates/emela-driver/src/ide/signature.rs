@@ -140,7 +140,8 @@ pub(crate) fn call_at<'a>(
         .map(|(m, _)| m)?;
     let hir = &program.hir;
     let text = analysis.sources[file].text();
-    let tokens: Vec<Token> = emela_syntax::lex(text.get(..usize::from(offset))?)
+    let features = analysis.modules.syntax_features(module);
+    let tokens: Vec<Token> = emela_syntax::lex_with(text.get(..usize::from(offset))?, features)
         .tokens
         .into_iter()
         .filter(|t| !t.kind.is_trivia() && !matches!(t.kind, SyntaxKind::NEWLINE | SyntaxKind::EOF))
@@ -384,8 +385,12 @@ fn open_args<'a>(text: &'a str, tokens: &[Token]) -> Option<Vec<Arg<'a>>> {
                 continue;
             }
             K::PIPE if depth == 0 => in_params = !in_params,
-            K::L_PAREN | K::L_BRACK | K::L_BRACE | K::INTERP_START => depth += 1,
-            K::R_PAREN | K::R_BRACK | K::R_BRACE | K::INTERP_END => depth = depth.checked_sub(1)?,
+            K::L_PAREN | K::L_BRACK | K::L_BRACE | K::INTERP_START | K::MARKUP_HOLE_START => {
+                depth += 1;
+            }
+            K::R_PAREN | K::R_BRACK | K::R_BRACE | K::INTERP_END | K::MARKUP_HOLE_END => {
+                depth = depth.checked_sub(1)?;
+            }
             _ => {}
         }
         let text = &text[Range::<usize>::from(token.range)];

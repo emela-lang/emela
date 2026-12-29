@@ -1,0 +1,6 @@
+fn f() {
+  <p>a > b {c d} #{e f}</p>
+  <p class="a">
+}
+
+fn g() -> Int { 1 }
