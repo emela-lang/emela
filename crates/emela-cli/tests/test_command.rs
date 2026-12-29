@@ -394,3 +394,26 @@ fn diagnostics_go_to_stderr_with_every_reporter() {
         assert_eq!(stderr, plain_err, "{reporter}");
     }
 }
+
+/// Two runs at the same time that write to one output directory each report their own tests, also
+/// when the names of the tests are the same.
+#[test]
+fn runs_in_one_directory_report_their_own_tests() {
+    let project = Project::new(
+        "same-directory",
+        &[
+            ("passing.emel", "@test\nfn works() { assert 1 == 1 }\n"),
+            ("failing.emel", "@test\nfn works() { assert 1 == 2 }\n"),
+        ],
+    );
+    let run = |file| project.emela(&["test", "--reporter", "plain", file]);
+    let (passing, failing) = std::thread::scope(|scope| {
+        let passing = scope.spawn(|| run("passing.emel"));
+        let failing = run("failing.emel");
+        (passing.join().unwrap(), failing)
+    });
+    assert_eq!(passing.0, Some(0), "{passing:?}");
+    assert!(passing.1.contains("test works ... ok"), "{passing:?}");
+    assert_eq!(failing.0, Some(1), "{failing:?}");
+    assert!(failing.1.contains("test works ... FAILED"), "{failing:?}");
+}
