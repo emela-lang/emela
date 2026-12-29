@@ -47,6 +47,14 @@ enum Command {
         /// Entry file or project directory [default: .]
         path: Option<PathBuf>,
     },
+    /// Report diagnostics and lints: remarks on how a correct program is written
+    Lint {
+        /// Entry file or project directory [default: .]
+        path: Option<PathBuf>,
+        /// Apply the quick fixes that are safe to apply without asking, and report what remains
+        #[arg(long)]
+        fix: bool,
+    },
     /// Compile to the output of `--target` (`target/emela/js` for JS; an executable for native;
     /// `main.wasm` for WASM)
     Build {
@@ -260,8 +268,9 @@ impl From<DoctorFormatArg> for DoctorFormat {
 
 const DIAGNOSTIC_FAILURE: u8 = 1;
 
-/// The commands that take the flags `--experimental-<name>` (`[cmd.build]`, `[cmd.test]`).
-const EXPERIMENTAL_COMMANDS: [&str; 4] = ["check", "build", "run", "test"];
+/// The commands that take the flags `--experimental-<name>` (`[cmd.build]`, `[cmd.lint]`,
+/// `[cmd.test]`).
+const EXPERIMENTAL_COMMANDS: [&str; 5] = ["check", "lint", "build", "run", "test"];
 /// The command whose stages take them too (`[cmd.compiler]`).
 const COMPILER_COMMAND: &str = "compiler";
 
@@ -276,6 +285,7 @@ fn main() -> ExitCode {
     match cli.command {
         Command::New { name, lib } => new_pome(&name, lib),
         Command::Check { path } => check(&path_or_current(path), experimental),
+        Command::Lint { path, fix } => lint(&path_or_current(path), fix, experimental),
         Command::Build {
             path,
             out_dir,
@@ -388,9 +398,9 @@ fn new_pome(name: &str, lib: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Takes the flags `--experimental-<name>` out of the arguments of `check`, `build`, `run`,
-/// `test` and `compiler`, and returns the rest with the names. The names are taken before clap sees them, so
-/// that a flag of a feature this compiler does not know is the warning W2304 instead of an
+/// Takes the flags `--experimental-<name>` out of the arguments of `check`, `lint`, `build`,
+/// `run`, `test` and `compiler`, and returns the rest with the names. The names are taken before
+/// clap sees them, so that a flag of a feature this compiler does not know is the warning W2304 instead of an
 /// unknown-argument error (`[cmd.build]`); the pipeline reports it. Arguments after `--` belong
 /// to the program, and the other commands do not take the flags.
 fn take_experimental_flags(args: Vec<OsString>) -> (Vec<OsString>, Vec<String>) {
@@ -427,7 +437,7 @@ fn take_experimental_flags(args: Vec<OsString>) -> (Vec<OsString>, Vec<String>) 
     (rest, names)
 }
 
-/// Adds a flag `--experimental-<name>` to `check`, `build`, `run`, `test` and the stages of
+/// Adds a flag `--experimental-<name>` to `check`, `lint`, `build`, `run`, `test` and the stages of
 /// `compiler` for each feature, so that `--help` lists them (`[cmd.build]`). The flags themselves are taken out of the arguments
 /// by [`take_experimental_flags`] before parsing.
 fn with_experimental_flags(
@@ -471,6 +481,30 @@ fn check(path: &Path, experimental: Vec<String>) -> ExitCode {
         analysis.diagnostics.insert(0, diagnostic);
     }
     report(&analysis)
+}
+
+/// `emela lint` (`[cmd.lint]`). Warnings alone make the exit code 1.
+fn lint(path: &Path, fix: bool, experimental: Vec<String>) -> ExitCode {
+    let Some(input) = resolve_input(&OsFs, path, true, experimental) else {
+        return ExitCode::from(DIAGNOSTIC_FAILURE);
+    };
+    // As in `check`.
+    let found: Vec<Diagnostic> = emela_driver::project_target(&OsFs, &input)
+        .err()
+        .into_iter()
+        .collect();
+    let analysis = if fix {
+        let mut write = |path: &Path, text: &str| std::fs::write(path, text);
+        emela_driver::lint_fix(&OsFs, &input, Typecheck::default, &found, &mut write)
+    } else {
+        emela_driver::lint(&OsFs, &input, &mut Typecheck::default(), &found).0
+    };
+    print_diagnostics(&analysis.diagnostics, &analysis.sources);
+    if analysis.diagnostics.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(DIAGNOSTIC_FAILURE)
+    }
 }
 
 /// The target: `--target`, else `[build].target` of Pome.toml (spec 4.7), else `default`. `None`
@@ -1184,10 +1218,10 @@ mod tests {
         )
     }
 
-    /// `[cmd.build]`: the flags of `check`, `build`, `run` and `test` are taken out wherever they
+    /// `[cmd.build]`: the flags of the commands that take them are taken out wherever they
     /// are, except after `--`; other commands keep them, so clap rejects them.
     #[test]
-    fn takes_the_flags_of_the_four_commands() {
+    fn takes_the_flags_of_the_commands() {
         assert_eq!(
             take(&[
                 "emela",
@@ -1226,7 +1260,7 @@ mod tests {
         );
     }
 
-    /// `[cmd.build]`: `--help` of `check`, `build`, `run` and `test` lists a flag for each
+    /// `[cmd.build]`: `--help` of the commands that take them lists a flag for each
     /// experimental feature; other commands do not.
     #[test]
     fn help_lists_the_flags_of_the_features() {

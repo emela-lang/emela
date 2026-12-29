@@ -261,6 +261,22 @@ pub trait Frontend {
         Vec::new()
     }
 
+    /// The automatic quick fixes of `file` as one edit, whose parts do not overlap (LSP
+    /// `source.fixAll.emela`, and one round of `emela lint --fix`). `None` when there is none.
+    fn fix_all(
+        _program: &Self::Program,
+        _analysis: &Analysis,
+        _file: FileId,
+    ) -> Option<CodeAction> {
+        None
+    }
+
+    /// The lints of the project's files (`[cmd.lint]`), for a program without errors. Only
+    /// [`lint`] asks for them: they are no diagnostics of [`Frontend::check`].
+    fn lints(_program: &Self::Program, _analysis: &Analysis) -> Vec<Diagnostic> {
+        Vec::new()
+    }
+
     /// The signature of the call whose parentheses contain `offset` in `file` (LSP signature
     /// help).
     fn signature_help(
@@ -643,6 +659,43 @@ fn check_reading<F: Frontend>(
     let checked = frontend.check(&analysis, &order);
     analysis.diagnostics.extend(checked.diagnostics);
     (analysis, checked.program)
+}
+
+/// The `emela lint` stage: [`check`], and the lints when it has no error (`[cmd.lint]`).
+///
+/// `found` are the diagnostics found before the check (an unknown target in `Pome.toml`). They are
+/// reported first, and an error among them leaves out the lints as an error of the check does.
+pub fn lint<F: Frontend>(
+    fs: &dyn FileSystem,
+    input: &Input,
+    frontend: &mut F,
+    found: &[Diagnostic],
+) -> (Analysis, Option<F::Program>) {
+    with_lints::<F>(check(fs, input, frontend), found)
+}
+
+/// [`lint`], but reads every module of std, as [`check_with_all_std`] does. This is the check of the
+/// language server (`[lsp.project]`).
+pub fn lint_with_all_std<F: Frontend>(
+    fs: &dyn FileSystem,
+    input: &Input,
+    frontend: &mut F,
+) -> (Analysis, Option<F::Program>) {
+    with_lints::<F>(check_with_all_std(fs, input, frontend), &[])
+}
+
+fn with_lints<F: Frontend>(
+    (mut analysis, program): (Analysis, Option<F::Program>),
+    found: &[Diagnostic],
+) -> (Analysis, Option<F::Program>) {
+    analysis.diagnostics.splice(0..0, found.iter().cloned());
+    if let Some(program) = &program
+        && !analysis.has_errors()
+    {
+        let lints = F::lints(program, &analysis);
+        analysis.diagnostics.extend(lints);
+    }
+    (analysis, program)
 }
 
 /// For a single file, whether a name resolution diagnostic concerns the entry or a reached
