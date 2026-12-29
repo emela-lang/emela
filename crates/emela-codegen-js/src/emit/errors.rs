@@ -41,8 +41,14 @@ impl Emitter<'_> {
     /// value has to say so itself. An error has one constructor, so its patterns and show function
     /// never look at `$tag`, and `$eq` finds the same descriptor on both sides.
     pub(super) fn tag(&self, id: EnumId, variant: usize) -> String {
-        if self.m.enums[id].error {
-            descriptor_name(&self.m.enums[id].name)
+        let def = &self.m.enums[id];
+        if def.error {
+            debug_assert!(
+                self.reached.error(id),
+                "the descriptor of {} is not declared",
+                def.name
+            );
+            descriptor_name(&def.name)
         } else {
             variant.to_string()
         }
@@ -58,7 +64,7 @@ impl Emitter<'_> {
         let m = self.m;
         let mut any = false;
         for (id, def) in m.enums.iter() {
-            if !def.error {
+            if !self.reached.error(id) {
                 continue;
             }
             let show = match m.error_display.get(&id) {

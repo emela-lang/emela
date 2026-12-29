@@ -21,9 +21,11 @@ mod equality;
 mod errors;
 mod fiber;
 mod floats;
+mod reached;
 mod suspend;
 
 use errors::FailTarget;
+use reached::Reached;
 
 /// The most elements of a list expression that are written as cells, one inside the other. The
 /// runtime makes the cells of a longer one in a loop, since a JS engine parses nested literals
@@ -49,6 +51,7 @@ struct LoopCtx {
 
 pub(crate) struct Emitter<'m> {
     m: &'m Module,
+    reached: Reached,
     out: String,
     indent: usize,
     next_tmp: u32,
@@ -88,8 +91,21 @@ pub(crate) fn emit_module(
 ) -> String {
     let exported = |id: FnId, f: &Function| f.exported || extra_exports.contains(&id);
     let (fn_names, top_level_names) = function_names(m);
+    // What the host and the runtime call. An external function is here too, called or not: its
+    // import loads the module of the host.
+    let roots = m
+        .functions
+        .iter()
+        .filter(|&(id, f)| {
+            exported(id, f)
+                || f.external.is_some()
+                || f.host_exports.iter().any(|x| x.target == "js")
+        })
+        .map(|(id, _)| id)
+        .chain(m.scheduler.iter().flat_map(Scheduler::functions));
     let mut e = Emitter {
         m,
+        reached: Reached::from(m, roots),
         out: String::new(),
         indent: 0,
         next_tmp: 0,
@@ -112,6 +128,7 @@ pub(crate) fn emit_module(
     e.error_descriptors();
 
     // Variants without fields share a single value.
+    let mut any = false;
     for (id, def) in m.enums.iter() {
         if m.option == Some(id) {
             // Prelude's Option None is the same value the runtime returns.
@@ -119,28 +136,31 @@ pub(crate) fn emit_module(
                 def.variants.len() == 2 && def.variants[OPTION_NONE].fields.is_empty(),
                 "invalid IR: Prelude's Option has the wrong shape"
             );
-            let none = e.rt("$None");
-            e.line(&format!(
-                "const {} = {none};",
-                unit_variant_name(&def.name, &def.variants[OPTION_NONE].name)
-            ));
-            continue;
         }
         for (k, v) in def.variants.iter().enumerate() {
-            if v.fields.is_empty() {
-                let tag = e.tag(id, k);
-                e.line(&format!(
-                    "const {} = Object.freeze({{ $tag: {tag} }});",
-                    unit_variant_name(&def.name, &v.name)
-                ));
+            if !v.fields.is_empty() || !e.reached.ctor(id, k) {
+                continue;
             }
+            let value = if m.option == Some(id) {
+                e.rt("$None").to_owned()
+            } else {
+                format!("Object.freeze({{ $tag: {} }})", e.tag(id, k))
+            };
+            e.line(&format!(
+                "const {} = {value};",
+                unit_variant_name(&def.name, &v.name)
+            ));
+            any = true;
         }
     }
-    if !m.enums.is_empty() {
+    if any {
         e.line("");
     }
 
     for (id, f) in m.functions.iter() {
+        if !e.reached.function(id) {
+            continue;
+        }
         e.reset_fn_ids();
         if let Some(ext) = &f.external {
             e.external_fn(id, f, ext);
@@ -344,7 +364,9 @@ impl Emitter<'_> {
 
     /// The JS name of a top-level function.
     fn fn_js(&self, f: FnId) -> &str {
-        &self.fn_names[f.into_raw().into_u32() as usize]
+        let name = &self.fn_names[f.into_raw().into_u32() as usize];
+        debug_assert!(self.reached.function(f), "{name} is not declared");
+        name
     }
 
     fn rt(&mut self, name: &'static str) -> &'static str {
@@ -495,6 +517,12 @@ impl Emitter<'_> {
                     variant.name
                 );
                 if variant.fields.is_empty() {
+                    debug_assert!(
+                        self.reached.ctor(ctor.enum_id, ctor.variant),
+                        "{} of {} is not declared",
+                        variant.name,
+                        def.name
+                    );
                     return unit_variant_name(&def.name, &variant.name);
                 }
                 let es: Vec<&Expr> = args.iter().collect();

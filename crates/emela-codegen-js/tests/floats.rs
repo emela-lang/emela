@@ -18,7 +18,7 @@ struct Loop {
 impl Loop {
     fn new() -> Loop {
         let mut m = Module::new();
-        let go = m.declare("go", false);
+        let go = m.declare("go", true);
         let i = m.local("i", TypeId::INT);
         let x = m.local("x", TypeId::FLOAT);
         let y = m.local("y", TypeId::FLOAT);
@@ -145,7 +145,7 @@ fn copies_are_followed_to_the_last_one() {
     //   if i == 0 then x else go(i - 1, f(z), x, y)
     let mut m = Module::new();
     let f = callee(&mut m);
-    let go = m.declare("go", false);
+    let go = m.declare("go", true);
     let i = m.local("i", TypeId::INT);
     let [x, y, z] = ["x", "y", "z"].map(|name| m.local(name, TypeId::FLOAT));
     let less = bin(BinOp::Sub, OpTy::Int, var(i), int(1));
@@ -381,7 +381,7 @@ fn only_a_float_gets_a_plus() {
     // fn go(name: String, n: Int, x: Float) -> String =
     //   if x < 1.0 then name else go(name, n, x - 1.0)
     let mut m = Module::new();
-    let go = m.declare("go", false);
+    let go = m.declare("go", true);
     let name = m.local("name", TypeId::STRING);
     let n = m.local("n", TypeId::INT);
     let x = m.local("x", TypeId::FLOAT);
@@ -399,7 +399,7 @@ fn only_a_float_gets_a_plus() {
 fn a_number_needs_no_plus() {
     // loop (x, k) = (0.5, 0) { … }
     let mut m = Module::new();
-    let go = m.declare("go", false);
+    let go = m.declare("go", true);
     let x = m.local("x", TypeId::FLOAT);
     let next = float_op(BinOp::Add, var(x), float(1.0));
     let body = inner(&mut m, x, float(0.5), next);
