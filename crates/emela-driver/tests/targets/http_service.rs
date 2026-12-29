@@ -324,6 +324,28 @@ impl Server {
             .collect();
         format!("{}\n{body}", kept.join("\n"))
     }
+
+    /// Sends `requests` on one connection and returns the status and the body of each response up to
+    /// the end of the connection.
+    fn answers(&self, requests: impl AsRef<[u8]>) -> Vec<String> {
+        let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        stream.write_all(requests.as_ref()).unwrap();
+        let mut received = String::new();
+        stream.read_to_string(&mut received).unwrap();
+        let mut rest = received.as_str();
+        let mut answers = Vec::new();
+        while !rest.is_empty() {
+            let (head, after) = rest.split_once("\r\n\r\n").unwrap();
+            let length = head.lines().find_map(|line| {
+                let (name, value) = line.split_once(": ")?;
+                name.eq_ignore_ascii_case("content-length").then_some(value)
+            });
+            let (body, next) = after.split_at(length.unwrap().parse().unwrap());
+            answers.push(format!("{} {body}", &head["HTTP/1.1 ".len()..][..3]));
+            rest = next;
+        }
+        answers
+    }
 }
 
 impl Drop for Server {
@@ -392,18 +414,86 @@ fn serve_mjs_answers_requests_it_cannot_pass_on() {
     assert_eq!(connect, not_allowed);
     assert_eq!(unknown, not_allowed);
     assert_eq!(known, not_allowed);
-    let bad = "HTTP/1.1 400 Bad Request\ncontent-type: text/plain;charset=UTF-8\nBad Request";
-    assert_eq!(host, bad);
-    assert_eq!(malformed, bad);
     assert_eq!(
-        large,
-        "HTTP/1.1 431 Request Header Fields Too Large\ncontent-type: text/plain;charset=UTF-8\n\
-         Request Header Fields Too Large"
+        host,
+        "HTTP/1.1 400 Bad Request\ncontent-type: text/plain;charset=UTF-8\nBad Request"
     );
+    // Without a body: the request may be a HEAD.
+    assert_eq!(malformed, "HTTP/1.1 400 Bad Request\n");
+    assert_eq!(large, "HTTP/1.1 431 Request Header Fields Too Large\n");
     assert_eq!(
         echo,
         "HTTP/1.1 200 OK\ncontent-type: text/plain;charset=UTF-8\nstill here"
     );
+}
+
+/// The requests of one connection are answered in order (RFC 9112, 9.3.2) and once each, also when
+/// the server cannot pass on the last one.
+#[test]
+fn serve_mjs_answers_the_requests_of_a_connection_in_order() {
+    let request =
+        |line: &str, headers: &str| format!("{line} HTTP/1.1\r\nhost: h.test\r\n{headers}\r\n");
+    let slow = request("GET /slow/20", "");
+    let known = request("PROPFIND /echo", "");
+    let broken = |method: &str| {
+        let head = request(&format!("{method} /echo"), "transfer-encoding: chunked\r\n");
+        format!("{head}no size\r\n")
+    };
+    let close = "expect: example\r\nconnection: close\r\n";
+    let refused = "405 Method Not Allowed";
+    let bad = "400 Bad Request";
+    let cases = [
+        (
+            format!("{slow}{}", request("CONNECT h.test:80", "")),
+            vec!["200 20", refused],
+        ),
+        (
+            format!("{slow}{}", request("FOO /echo", "")),
+            vec!["200 20", refused],
+        ),
+        (
+            format!("{slow}{known}{}", request("GET /echo", "no colon\r\n")),
+            vec!["200 20", refused, "400 "],
+        ),
+        (format!("{slow}{}", broken("POST")), vec!["200 20", bad]),
+        // The body breaks off after the answer, and before it.
+        (broken("PROPFIND"), vec![refused]),
+        (broken("GET"), vec![bad]),
+        // Methods of other protocols that the parser of node knows, and an `Expect` that it does not.
+        (request("PLAY /echo", ""), vec![refused]),
+        (request("PRI /echo", ""), vec![refused]),
+        (request("PROPFIND /echo", close), vec![refused]),
+        (request("GET /slow/1", close), vec!["200 1"]),
+    ];
+    let dir = build_service("serve-order", APP);
+    let server = Server::start(&dir, &["--addr", "127.0.0.1:0"], &[]);
+    let answers = cases.each_ref().map(|(sent, _)| server.answers(sent));
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+    for ((sent, expected), answers) in cases.iter().zip(answers) {
+        assert_eq!(&answers, expected, "{sent}");
+    }
+}
+
+/// `[lib.http-service]`: the body is read whatever the method is, although a Fetch API Request cannot
+/// be made with a body for GET.
+#[test]
+fn serve_mjs_reads_the_body_of_a_get() {
+    let get = |body: &[u8]| {
+        let length = body.len();
+        let head = format!(
+            "GET /echo HTTP/1.1\r\nhost: h.test\r\nconnection: close\r\ncontent-length: {length}\r\n\r\n"
+        );
+        [head.as_bytes(), body].concat()
+    };
+    let dir = build_service("serve-get-body", APP);
+    let server = Server::start(&dir, &["--addr", "127.0.0.1:0"], &[]);
+    let echo = server.answers(get("東京".as_bytes()));
+    let not_utf8 = server.answers(get(b"\xff"));
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(echo, ["200 [] [] [(\"content-length\", \"6\")] 東京"]);
+    assert_eq!(not_utf8, ["400 Bad Request"]);
 }
 
 /// The address: `--addr`, otherwise HOST and PORT (either alone), otherwise 127.0.0.1:8080. A
