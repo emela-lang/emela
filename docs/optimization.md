@@ -202,7 +202,8 @@ not change; only running time, code size and compile time do. An expression that
 these whatever its variables are is not started, so that the closed expressions in it are evaluated
 once. Calls of self-recursive functions are remembered by their arguments within one evaluation,
 until a cell is made. An `Array.set` writes in place when nothing else holds the array, as at run
-time. A copy and an `Array.repeat` take fuel by their length.
+time. Work on a whole array, string or value (a copy, an `Array.repeat`, a comparison) takes fuel by
+its size, and a string counts by its length in the size of a value written back.
 
 This moves work from run time to compile time, which the non-goals above exclude for runtime
 profiling and JIT but not for evaluation at compile time. The fuel bounds the cost: 10^8 steps in
