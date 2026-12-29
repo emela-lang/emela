@@ -96,12 +96,11 @@ fn prepared() -> (Module, CoreFns) {
     (m, ids)
 }
 
-/// Lowers a fresh module and runs the pipeline with `rules` and the default fusion laws.
-fn run_rules(rules: Rules) -> Stats {
-    let (mut m, ids) = prepared();
+/// Runs the pipeline with `rules` and the default fusion laws.
+fn run_rules(mut m: Module, ids: &CoreFns, rules: Rules) -> Stats {
     run_with(
         &mut m,
-        &ids,
+        ids,
         Options {
             rules,
             ..Options::default()
@@ -156,7 +155,8 @@ fn counter(stats: &Stats, name: &str) -> u32 {
 /// no longer has a shape on the corpus must be noticed instead of silently doing nothing.
 #[test]
 fn every_implemented_rule_fires_on_the_corpus() {
-    let stats = run_rules(Rules::default());
+    let (m, ids) = prepared();
+    let stats = run_rules(m, &ids, Rules::default());
     for name in [
         "zeta", "beta", "eta", "iota", "rebuild", "delta", "fold", "algebra",
     ] {
@@ -186,10 +186,11 @@ fn each_implemented_rule_can_be_turned_off() {
         ("fold", |r| r.fold = false),
         ("algebra", |r| r.algebra = false),
     ];
+    let (m, ids) = prepared();
     for (name, turn_off) in cases {
         let mut rules = Rules::default();
         turn_off(&mut rules);
-        let stats = run_rules(rules);
+        let stats = run_rules(m.clone(), &ids, rules);
         assert_eq!(
             counter(&stats, name),
             0,
@@ -209,7 +210,8 @@ fn each_implemented_rule_can_be_turned_off() {
 /// move.
 #[test]
 fn rules_none_turns_every_reduction_off() {
-    let stats = run_rules(Rules::none());
+    let (mut m, ids) = prepared();
+    let stats = run_rules(m.clone(), &ids, Rules::none());
     assert_eq!(stats.zeta, 0, "{stats:?}");
     assert_eq!(stats.beta, 0, "{stats:?}");
     assert_eq!(stats.eta, 0, "{stats:?}");
@@ -218,7 +220,6 @@ fn rules_none_turns_every_reduction_off() {
     assert_eq!(stats.constant, 0, "{stats:?}");
     assert_eq!(stats.algebra, 0, "{stats:?}");
     assert!(stats.passes >= 1, "{stats:?}");
-    let (mut m, ids) = prepared();
     let stats = opt::run_with(
         &mut m,
         &ids,
