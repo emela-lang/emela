@@ -114,6 +114,24 @@ fn qualified_witnesses_and_trailing_comments() {
     assert_clean(&apply(&text, &actions[0]), &extra);
 }
 
+/// Outside its module, the constructors of an opaque type cannot be written, so the arm inserted for
+/// the missing ones has `_` in their place (`[fn.match]`).
+#[test]
+fn missing_arms_of_an_opaque_type_have_a_wildcard() {
+    let extra = [(
+        "/app/src/colors.emel",
+        "pub opaque enum Color { Red, Green, Blue }\npub const RED: Color = Red\n",
+    )];
+    let text = "import Colors.{Color, RED}\nfn f(x: Option[Color]) -> Int {\n  x match {\n    Some(RED) -> 1\n  }\n}\n";
+    let actions = fixes(text, "x match", &extra);
+    assert_eq!(actions.len(), 1);
+    assert_eq!(
+        actions[0].edits[0].1,
+        "\n    Some(_) -> todo()\n    None -> todo()"
+    );
+    assert_clean(&apply(text, &actions[0]), &extra);
+}
+
 #[test]
 fn witness_limit_and_ambiguous_constructor_names_use_a_fallback() {
     let cases = (0..70)
