@@ -1037,26 +1037,7 @@ impl TypeTable {
     /// and [`FnType::uses`] cleared (keeping the flags that decide how a value is called). For
     /// evidence table keys, which leave out E and R, and for comparing representations.
     pub fn erase_sets(&mut self, ty: TypeId) -> TypeId {
-        let new = match self[ty].clone() {
-            Type::Set(_) => return TypeId::UNIT,
-            Type::Tuple(ts) => Type::Tuple(ts.iter().map(|&t| self.erase_sets(t)).collect()),
-            Type::List(t) => Type::List(self.erase_sets(t)),
-            Type::Array(t) => Type::Array(self.erase_sets(t)),
-            Type::Enum(id, ts) => Type::Enum(id, ts.iter().map(|&t| self.erase_sets(t)).collect()),
-            Type::Handler(decl, ts) => {
-                Type::Handler(decl, ts.iter().map(|&t| self.erase_sets(t)).collect())
-            }
-            Type::Cell(t) => Type::Cell(self.erase_sets(t)),
-            Type::Fn(f) => Type::Fn(FnType {
-                params: f.params.iter().map(|&t| self.erase_sets(t)).collect(),
-                ret: self.erase_sets(f.ret),
-                uses: false,
-                sets: None,
-                ..f
-            }),
-            _ => return ty,
-        };
-        self.intern(new)
+        erase_sets(self, ty)
     }
 }
 
@@ -1090,6 +1071,10 @@ impl TypeStore for TypeTable {
 /// read as an unknown set ([`SetSummary::unknown`]). A function type whose E and R become fully
 /// known gets exact flags from them and no [`FnType::sets`]; one still with set type parameters
 /// keeps its flags, raised by what became known ([`fn_with_sets`]).
+///
+/// The type arguments of a [`Type::Handler`] leave out sets ([`TypeTable::erase_sets`]), as those
+/// of the effect it handles do ([`EffectDef::args`]), so that the two stay equal
+/// ([`Module::is_handler_of`]) when an argument that contains a set replaces a parameter.
 pub fn subst_type<S: TypeStore + ?Sized>(s: &mut S, ty: TypeId, args: &[TypeId]) -> TypeId {
     if !s.may_change(ty) {
         return ty;
@@ -1101,7 +1086,10 @@ pub fn subst_type<S: TypeStore + ?Sized>(s: &mut S, ty: TypeId, args: &[TypeId])
         Type::Array(t) => Type::Array(subst_type(s, t, args)),
         Type::Enum(id, ts) => Type::Enum(id, subst_all(s, &ts, args)),
         Type::Cell(t) => Type::Cell(subst_type(s, t, args)),
-        Type::Handler(decl, ts) => Type::Handler(decl, subst_all(s, &ts, args)),
+        Type::Handler(decl, ts) => {
+            let ts = subst_all(s, &ts, args);
+            Type::Handler(decl, ts.iter().map(|&t| erase_sets(s, t)).collect())
+        }
         Type::Set(set) => Type::Set(subst_set(s.table(), &set, args)),
         Type::Fn(f) => {
             let params = subst_all(s, &f.params, args);
@@ -1115,6 +1103,30 @@ pub fn subst_type<S: TypeStore + ?Sized>(s: &mut S, ty: TypeId, args: &[TypeId])
                 }
             }
         }
+        _ => return ty,
+    };
+    s.intern_type(new)
+}
+
+/// [`TypeTable::erase_sets`] for any [`TypeStore`].
+fn erase_sets<S: TypeStore + ?Sized>(s: &mut S, ty: TypeId) -> TypeId {
+    let new = match s.table()[ty].clone() {
+        Type::Set(_) => return TypeId::UNIT,
+        Type::Tuple(ts) => Type::Tuple(ts.iter().map(|&t| erase_sets(s, t)).collect()),
+        Type::List(t) => Type::List(erase_sets(s, t)),
+        Type::Array(t) => Type::Array(erase_sets(s, t)),
+        Type::Enum(id, ts) => Type::Enum(id, ts.iter().map(|&t| erase_sets(s, t)).collect()),
+        Type::Handler(decl, ts) => {
+            Type::Handler(decl, ts.iter().map(|&t| erase_sets(s, t)).collect())
+        }
+        Type::Cell(t) => Type::Cell(erase_sets(s, t)),
+        Type::Fn(f) => Type::Fn(FnType {
+            params: f.params.iter().map(|&t| erase_sets(s, t)).collect(),
+            ret: erase_sets(s, f.ret),
+            uses: false,
+            sets: None,
+            ..f
+        }),
         _ => return ty,
     };
     s.intern_type(new)
