@@ -121,7 +121,6 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
         narrowings: ArenaMap::default(),
         self_caps: Default::default(),
         member_open_withs: ArenaMap::default(),
-        bound_item_redirects: Vec::new(),
         layer_args: ArenaMap::default(),
         with_ty_args: ArenaMap::default(),
         layer_ty_args: ArenaMap::default(),
@@ -177,7 +176,6 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
         types.ops.extend(body.ops);
         types.members.extend(body.members);
         types.member_open_withs.extend(body.member_open_withs);
-        types.bound_item_redirects.extend(body.bound_item_redirects);
         types.methods.extend(body.methods);
         types.handler_uses.extend(body.handler_uses);
         types.handler_fails.extend(body.handler_fails);
@@ -494,6 +492,13 @@ fn collect_block_refs(program: &Program, block: &Block, out: &mut Refs) {
     if let Some(tail) = block.tail {
         collect_expr_refs(program, tail, out);
     }
+}
+
+/// The consts that a pattern refers to.
+pub(crate) fn pat_consts(program: &Program, pat: PatId) -> Vec<(DefId, Span)> {
+    let mut refs = Refs::default();
+    collect_pat_refs(program, pat, &mut refs);
+    refs.defs
 }
 
 /// Collects the consts referred to in a pattern.

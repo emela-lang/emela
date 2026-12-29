@@ -193,6 +193,17 @@ fn 複数行の文字列の中身は変えない() {
     }
 }
 
+/// Whether the pipe on the left of the arms breaks is asked once per position. Asked again for every
+/// level around it, these 40 levels would take 2^40 times as long as one.
+#[test]
+fn arms_after_nested_pipes_are_formatted_in_time() {
+    let mut expr = "1".to_owned();
+    for _ in 0..40 {
+        expr = format!("({expr} |> f match {{ y -> y }})");
+    }
+    check("nested", &format!("fn g() {{\n  {expr}\n}}\n"), 100);
+}
+
 #[test]
 fn 中身のないブロックの行末のコメントの後に空行を入れない() {
     assert_eq!(format("fn a() { # c\n}\n").unwrap(), "fn a() { # c\n}\n");

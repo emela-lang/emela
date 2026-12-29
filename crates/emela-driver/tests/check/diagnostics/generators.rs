@@ -123,8 +123,9 @@ fn main() {
     ));
 }
 
-/// `suspend fn name by e` is E4017 only. `fn name by e` (`[effect.handler]`) is not implemented,
-/// which is one diagnostic.
+/// `suspend fn name by e` is E4017 only. `fn name by e` is an implementation (`[trait.impl]`,
+/// `[effect.handler]`). An anonymous function is a function value, whose R has the effect of the
+/// operation that it calls: with a `suspend fn` in that effect, it is E4303 in an fn operation.
 #[test]
 fn delegated_implementations() {
     insta::assert_snapshot!(rendered(
@@ -200,6 +201,34 @@ fn wrong_source_with_undetermined_elements() {
     dbg(rest)
   }
   for (n, _) <- [(1, [])] { n.name }
+}
+"#
+    ));
+}
+
+/// What is known of the elements is checked in the body also inside a set that is a type argument:
+/// `Read[String]` is not `Read[Int]`.
+#[test]
+fn wrong_source_with_a_set_in_the_elements() {
+    insta::assert_snapshot!(rendered(
+        r#"effect Read[A] {
+  fn read() -> A
+}
+
+type Action[R](run: fn() -> () uses { R })
+
+fn make[A](value: A) -> Action[Read[A]] {
+  Action(run: || {
+    r <- Read[A]
+    _ = r.read()
+    ()
+  })
+}
+
+fn need_int(action: Action[Read[Int]]) -> () { () }
+
+fn main() {
+  for a <- [make("s")] { need_int(a) }
 }
 "#
     ));

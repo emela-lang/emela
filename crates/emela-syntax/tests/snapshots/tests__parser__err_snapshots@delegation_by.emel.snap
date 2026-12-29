@@ -1,0 +1,187 @@
+---
+source: crates/emela-syntax/tests/parser.rs
+expression: "parse_input(&src).debug_dump()\ntest parser::err_snapshots ... FAILED\n\nfailures:\n\nfailures:\n    parser::err_snapshots\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 20 filtered out; finished in 0.90s\n\n  stderr ───\nsnapshot assertion from glob for 'err_snapshots@delegation_by.emel' failed in line 30\n\n"
+input_file: crates/emela-syntax/test_data/parser/err/delegation_by.emel
+---
+ROOT@0..425
+  COMMENT@0..100 "# `by` is a keyword only after the name of an fn of an impl or a handler (`[kw.contextual]`), and an"
+  NEWLINE@100..101 "\n"
+  COMMENT@101..165 "# expression follows it on the same line (`[lex.continuation]`)."
+  NEWLINE@165..166 "\n"
+  IMPL_DECL@166..273
+    IMPL_KW@166..170 "impl"
+    WHITESPACE@170..171 " "
+    IMPL_TYPE@171..178
+      PATH@171..178
+        TYPE_NAME@171..178 "Wrapper"
+    COLON@178..179 ":"
+    WHITESPACE@179..180 " "
+    PATH@180..187
+      TYPE_NAME@180..187 "Service"
+    WHITESPACE@187..188 " "
+    ITEM_LIST@188..273
+      L_BRACE@188..189 "{"
+      NEWLINE@189..190 "\n"
+      WHITESPACE@190..192 "  "
+      FN_DECL@192..203
+        FN_KW@192..194 "fn"
+        WHITESPACE@194..195 " "
+        LOWER_NAME@195..200 "query"
+        WHITESPACE@200..201 " "
+        DELEGATION@201..203
+          LOWER_NAME@201..203 "by"
+      NEWLINE@203..204 "\n"
+      WHITESPACE@204..206 "  "
+      FN_DECL@206..219
+        FN_KW@206..208 "fn"
+        WHITESPACE@208..209 " "
+        LOWER_NAME@209..213 "stop"
+        PARAM_LIST@213..219
+          L_PAREN@213..214 "("
+          PARAM@214..218
+            SELF_KW@214..218 "self"
+          R_PAREN@218..219 ")"
+      WHITESPACE@219..220 " "
+      ERROR@220..238
+        LOWER_NAME@220..222 "by"
+        WHITESPACE@222..223 " "
+        SELF_KW@223..227 "self"
+        DOT@227..228 "."
+        LOWER_NAME@228..233 "inner"
+        DOT@233..234 "."
+        LOWER_NAME@234..238 "stop"
+      NEWLINE@238..239 "\n"
+      WHITESPACE@239..241 "  "
+      FN_DECL@241..251
+        FN_KW@241..243 "fn"
+        WHITESPACE@243..244 " "
+        LOWER_NAME@244..248 "next"
+        WHITESPACE@248..249 " "
+        DELEGATION@249..251
+          LOWER_NAME@249..251 "by"
+      NEWLINE@251..252 "\n"
+      WHITESPACE@252..256 "    "
+      ERROR@256..271
+        SELF_KW@256..260 "self"
+        DOT@260..261 "."
+        LOWER_NAME@261..266 "inner"
+        DOT@266..267 "."
+        LOWER_NAME@267..271 "next"
+      NEWLINE@271..272 "\n"
+      R_BRACE@272..273 "}"
+  NEWLINE@273..274 "\n"
+  NEWLINE@274..275 "\n"
+  FN_DECL@275..281
+    FN_KW@275..277 "fn"
+    WHITESPACE@277..278 " "
+    LOWER_NAME@278..281 "top"
+  WHITESPACE@281..282 " "
+  ERROR@282..292
+    LOWER_NAME@282..284 "by"
+    WHITESPACE@284..285 " "
+    LOWER_NAME@285..290 "other"
+    NEWLINE@290..291 "\n"
+    NEWLINE@291..292 "\n"
+  TRAIT_DECL@292..329
+    TRAIT_KW@292..297 "trait"
+    WHITESPACE@297..298 " "
+    TYPE_NAME@298..305 "Service"
+    WHITESPACE@305..306 " "
+    ITEM_LIST@306..329
+      L_BRACE@306..307 "{"
+      NEWLINE@307..308 "\n"
+      WHITESPACE@308..310 "  "
+      FN_DECL@310..318
+        FN_KW@310..312 "fn"
+        WHITESPACE@312..313 " "
+        LOWER_NAME@313..318 "query"
+      WHITESPACE@318..319 " "
+      ERROR@319..327
+        LOWER_NAME@319..321 "by"
+        WHITESPACE@321..322 " "
+        LOWER_NAME@322..327 "other"
+      NEWLINE@327..328 "\n"
+      R_BRACE@328..329 "}"
+  NEWLINE@329..330 "\n"
+  NEWLINE@330..331 "\n"
+  EFFECT_DECL@331..364
+    EFFECT_KW@331..337 "effect"
+    WHITESPACE@337..338 " "
+    TYPE_NAME@338..341 "Log"
+    WHITESPACE@341..342 " "
+    ITEM_LIST@342..364
+      L_BRACE@342..343 "{"
+      NEWLINE@343..344 "\n"
+      WHITESPACE@344..346 "  "
+      OP_SIG@346..353
+        FN_KW@346..348 "fn"
+        WHITESPACE@348..349 " "
+        LOWER_NAME@349..353 "info"
+      WHITESPACE@353..354 " "
+      ERROR@354..362
+        LOWER_NAME@354..356 "by"
+        WHITESPACE@356..357 " "
+        LOWER_NAME@357..362 "other"
+      NEWLINE@362..363 "\n"
+      R_BRACE@363..364 "}"
+  NEWLINE@364..365 "\n"
+  NEWLINE@365..366 "\n"
+  IMPL_DECL@366..422
+    IMPL_KW@366..370 "impl"
+    WHITESPACE@370..371 " "
+    IMPL_TYPE@371..378
+      PATH@371..378
+        TYPE_NAME@371..378 "Wrapper"
+    COLON@378..379 ":"
+    WHITESPACE@379..380 " "
+    PATH@380..384
+      TYPE_NAME@380..384 "Both"
+    WHITESPACE@384..385 " "
+    ITEM_LIST@385..422
+      L_BRACE@385..386 "{"
+      NEWLINE@386..387 "\n"
+      WHITESPACE@387..389 "  "
+      FN_DECL@389..415
+        FN_KW@389..391 "fn"
+        WHITESPACE@391..392 " "
+        LOWER_NAME@392..396 "both"
+        WHITESPACE@396..397 " "
+        DELEGATION@397..415
+          LOWER_NAME@397..399 "by"
+          WHITESPACE@399..400 " "
+          FIELD_EXPR@400..415
+            FIELD_EXPR@400..410
+              NAME_REF@400..404
+                SELF_KW@400..404 "self"
+              DOT@404..405 "."
+              LOWER_NAME@405..410 "inner"
+            DOT@410..411 "."
+            LOWER_NAME@411..415 "both"
+      WHITESPACE@415..416 " "
+      ERROR@416..420
+        L_BRACE@416..417 "{"
+        WHITESPACE@417..418 " "
+        L_PAREN@418..419 "("
+        R_PAREN@419..420 ")"
+      WHITESPACE@420..421 " "
+      R_BRACE@421..422 "}"
+  NEWLINE@422..423 "\n"
+  ERROR@423..425
+    ERROR@423..425
+      R_BRACE@423..424 "}"
+      NEWLINE@424..425 "\n"
+error[E1102]@203..204: expected expression
+error[E1209]@209..213: this function needs a body
+error[E1109]@220..222: expected newline or `}` after item
+error[E1102]@251..252: expected expression
+error[E1101]@256..260: expected method (`fn`)
+error[E1204]@278..281: a function without a body must be `@external`
+error[E1101]@282..284: expected `(`
+error[E1109]@282..284: expected newline after declaration
+error[E1101]@319..321: expected `(`
+error[E1109]@319..321: expected newline or `}` after item
+error[E1101]@354..356: expected `(`
+error[E1101]@354..356: expected `->`
+error[E1109]@354..356: expected newline or `}` after item
+error[E1109]@416..417: expected newline or `}` after item
+error[E1102]@423..424: expected declaration

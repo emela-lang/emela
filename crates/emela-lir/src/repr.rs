@@ -60,7 +60,7 @@ pub fn repr_of(core: &emela_core::Module, ty: TypeId) -> Repr {
         | Type::Tuple(_)
         | Type::List(_)
         | Type::Fn(_)
-        | Type::Handler(_)
+        | Type::Handler(..)
         | Type::Evidence
         | Type::Cell(_)
         | Type::Any

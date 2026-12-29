@@ -377,9 +377,9 @@ fn never_overridden() {
     ));
 }
 
-/// `[effect.with]`, `[effect.label]`: a label item that makes no handler (`L`, `L by P` where P
-/// is an effect or a label) cannot be bound to a name (E4105); an unbound one is
-/// unchanged. Two bound items of one label are not E4204, and a bound label item is never
+/// `[effect.with]`, `[effect.label]`: a label item that makes no handler (`L by P` where P is an
+/// effect or a label) cannot be bound to a name (E4105); an unbound one is unchanged. `x = L`
+/// binds the capability that provides L by name. Two bound items of one label are not E4204, and a bound label item is never
 /// W4201: it provides nothing by name, so the label is used through its capability.
 #[test]
 fn bound_label_items() {

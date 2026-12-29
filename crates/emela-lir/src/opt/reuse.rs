@@ -249,7 +249,7 @@ fn plain(core: &CoreModule, id: EnumId) -> bool {
 
 /// Whether a backend may hold a value of `ty` by value: a record or tuple whose leaves are all
 /// scalars. It answers yes when it cannot tell.
-fn by_value(core: &CoreModule, ty: TypeId, args: &[TypeId], depth: u32) -> bool {
+pub(super) fn by_value(core: &CoreModule, ty: TypeId, args: &[TypeId], depth: u32) -> bool {
     if depth > 16 {
         return true;
     }
