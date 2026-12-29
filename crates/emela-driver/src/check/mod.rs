@@ -3,6 +3,7 @@
 
 pub(crate) mod analysis;
 pub(crate) mod attributes;
+pub(crate) mod bundled;
 pub(crate) mod external;
 pub(crate) mod program;
 pub(crate) mod test_fns;
