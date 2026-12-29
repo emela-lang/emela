@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use emela_driver::Typecheck;
+use emela_driver::{Library, MemoryFiles, OsFs, Typecheck};
 use lsp_types::notification::{Notification as _, PublishDiagnostics};
 use lsp_types::request::{GotoTypeDefinition, Request as _};
 use lsp_types::{self as lsp, Uri};
@@ -526,4 +526,98 @@ fn a_copy_of_another_version_gets_no_answers() {
         let params: lsp::PublishDiagnosticsParams = serde_json::from_value(n.params).unwrap();
         assert!(!is_under(&params.uri, &bundled), "{params:?}");
     });
+}
+
+/// A server that reads core and std from `dir` (`[cmd.lib-dir]`), as `emela lsp` starts it.
+fn start_in(dir: &Path, files: &[(&str, &str)]) -> Client {
+    let library = Library::load(&OsFs, Some(dir)).unwrap();
+    Client::initialize_with(
+        MemoryFiles::new(files.iter().copied()),
+        None,
+        serde_json::json!({}),
+        emela_lsp::Bundled::in_directory(&library),
+        move || Typecheck::default().with_library(&library),
+    )
+}
+
+/// A copy of the sources and host files of core and std, where `std/console.emel` starts with one
+/// more line and `core/int.emel` has a type error.
+fn changed_lib() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for (rel, text) in tree(&lib_path("")) {
+        let text = match rel.as_str() {
+            "std/console.emel" => format!("# One more line.\n{text}"),
+            "core/int.emel" => format!("{text}\nfn broken() -> Int {{ \"x\" }}\n"),
+            _ => text,
+        };
+        let path = dir.path().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    dir
+}
+
+/// The location of `name` after `before` in the file `rel` of `dir`.
+fn name_in_dir(dir: &Path, rel: &str, before: &str, name: &str) -> Option<lsp::Location> {
+    let text = std::fs::read_to_string(dir.join(rel)).unwrap();
+    let (line, column) = find(&text, &format!("{before}{name}"), before.len() as u32);
+    Some(lsp::Location {
+        uri: emela_lsp::path_to_uri(&dir.join(rel)).unwrap(),
+        range: super::range((line, column), (line, column + name.len() as u32)),
+    })
+}
+
+/// `[lsp.bundled-source]`: with `EMELA_LIB_DIR`, the locations in core and std are the files of
+/// the directory. An opened one is the bundled module: it answers as a copy does, `didChange` is
+/// ignored, and no diagnostics are published for it, though it has an error. The files are read
+/// when the server starts, and the directory is not written.
+#[test]
+fn definitions_go_to_the_directory_of_core_and_std() {
+    let lib = changed_lib();
+    let dir = lib.path().to_path_buf();
+    let before = tree(&dir);
+    let mut client = start_in(&dir, &[(MAIN, SRC)]);
+    let (line, column) = find(SRC, "SystemConsole {", 0);
+    let console_rel = "std/console.emel";
+    assert_eq!(
+        client.definition(MAIN, line, column + 2),
+        name_in_dir(&dir, console_rel, "pub handler ", "SystemConsole")
+    );
+    let (line, column) = find(SRC, "map(", 0);
+    assert_eq!(
+        client.definition(MAIN, line, column + 1),
+        name_in_dir(&dir, "core/list.emel", "pub fn ", "map")
+    );
+    assert_eq!(tree(&dir), before);
+
+    let console = uri_path(&dir.join(console_rel));
+    let text = std::fs::read_to_string(dir.join(console_rel)).unwrap();
+    client.open(&console, 1, "");
+    client.change(&console, 2, "fn broken( {\n");
+    let effect = name_in_dir(&dir, console_rel, "pub effect ", "Console");
+    let (line, column) = find(&text, "SystemConsole: Console", 15);
+    assert_eq!(client.definition(&console, line, column + 1), effect);
+    assert!(client.hover(&console, line, column + 1).is_some());
+    // A change on disk waits for the next start.
+    std::fs::write(dir.join(console_rel), "").unwrap();
+    client.save(&console);
+    assert_eq!(client.definition(&console, line, column + 1), effect);
+    client.open(MAIN, 1, SRC);
+    client.shutdown_with(|n| {
+        let params: lsp::PublishDiagnosticsParams = serde_json::from_value(n.params).unwrap();
+        assert!(!is_under(&params.uri, &dir), "{params:?}");
+    });
+}
+
+/// `[cmd.lib-dir]`: another file in the directory is no bundled module, so it is checked as any
+/// other document.
+#[test]
+fn another_file_in_the_directory_is_a_document() {
+    let lib = changed_lib();
+    let client = start_in(lib.path(), &[(MAIN, SRC)]);
+    let path = uri_path(&lib.path().join("std/scratch.emel"));
+    client.open(&path, 1, "fn broken() -> Int { \"x\" }\n");
+    let published = client.diagnostics();
+    assert_eq!(super::codes(&published), ["E3001"], "{published:?}");
+    client.shutdown();
 }

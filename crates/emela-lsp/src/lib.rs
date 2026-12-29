@@ -15,15 +15,22 @@ pub use convert::{SOURCE, path_to_uri, position, uri_to_path};
 pub use overlay::Overlay;
 pub use server::{Error, Session, capabilities, serve};
 
-use emela_driver::{Frontend, OsFs};
+use emela_driver::{Frontend, Library, OsFs};
 use lsp_server::Connection;
 
 /// Runs the server over stdio (`emela lsp`). Returns after receiving `exit`. `version` is the
 /// string that `emela --version` prints; the copies of the bundled core and std go under
-/// `~/.emela/bundled/<version>/` (`[lsp.bundled-source]`).
-pub fn run_stdio<F: Frontend>(version: &str, frontend: impl FnMut() -> F) -> Result<(), Error> {
+/// `~/.emela/bundled/<version>/` (`[lsp.bundled-source]`). `library` is what `frontend` reads
+/// core and std from: when that is a directory, the locations in them are its files, and no copies
+/// are written.
+pub fn run_stdio<F: Frontend>(
+    version: &str,
+    library: &Library,
+    frontend: impl FnMut() -> F,
+) -> Result<(), Error> {
     let (connection, io_threads) = Connection::stdio();
-    serve(&connection, OsFs, Some(Bundled::in_home(version)), frontend)?;
+    let bundled = Bundled::in_directory(library).unwrap_or_else(|| Bundled::in_home(version));
+    serve(&connection, OsFs, Some(bundled), frontend)?;
     drop(connection);
     io_threads.join()?;
     Ok(())

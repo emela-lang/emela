@@ -1,0 +1,11 @@
+---
+source: crates/emela-types/tests/delegations.rs
+expression: "render_bodies(\n    r##\"\ntype MyFloat(value: Float) derive Eq\n\nfn compare_my_float(a: MyFloat, b: MyFloat) -> Ordering {\n  if a.value < b.value { Less } else if a.value == b.value { Equal } else { Greater }\n}\n\nimpl MyFloat: Ord {\n  fn compare by compare_my_float\n}\n\ntrait Service {\n  fn query(self, id: Int) -> String\n}\n\ntype Inner(name: String)\n\nfn query(inner: Inner, id: Int) -> String { \"#{inner.name}#{id}\" }\n\ntype Wrapper(inner: Inner)\n\nimpl Wrapper: Service {\n  fn query by self.inner.query\n}\n\neffect Logger {\n  fn info(message: String) -> ()\n}\n\neffect Repo {\n  fn query(sql: String) -> Int\n  fn get(id: Int) -> String\n}\n\neffect Tcp {\n  suspend fn read(max: Int) -> String\n  suspend fn write(data: String) -> ()\n}\n\n@external(js, \"console.log\")\npure fn console_log(message: String) -> ()\n\nhandler ConsoleLogger: Logger {\n  fn info by console_log\n}\n\nhandler LoggingRepo(inner: use Repo): Repo {\n  init(inner: use Repo) { Self(inner: inner) }\n\n  fn query by self.inner.query\n\n  fn get(id) {\n    log <- Logger\n    log.info(\"get #{id}\")\n    self.inner.get(id)\n  }\n}\n\nhandler LoggingTcp(inner: use Tcp): Tcp {\n  init(inner: use Tcp) { Self(inner: inner) }\n\n  fn read by self.inner.read\n  fn write by self.inner.write\n}\n\"##,\n)"
+---
+compare_my_float: fn(MyFloat, MyFloat) -> Ordering
+  a: MyFloat
+  b: MyFloat
+query: fn(Inner, Int) -> String
+  inner: Inner
+  id: Int
+console_log: fn(String) -> ()

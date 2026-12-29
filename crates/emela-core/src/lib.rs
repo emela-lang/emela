@@ -20,6 +20,8 @@ pub use intrinsics::{Builtin, BuiltinInfo, Sig, SigCons};
 pub use ir::dump::dump;
 pub use ir::typing::Typer;
 pub use ir::*;
-pub use lower::{LowerError, LowerInput, Lowered, Roots, lower, lower_with, may_need_scheduler};
+pub use lower::{
+    LowerError, LowerInput, Lowered, Roots, lib_relative, lower, lower_with, may_need_scheduler,
+};
 pub use mono::{Monomorphized, monomorphize, monomorphize_from, monomorphize_traced};
 pub use sources::{PRELUDE, ROOTSTOCK, STD, bundled_files, core_source, core_sources, lib_dir};
