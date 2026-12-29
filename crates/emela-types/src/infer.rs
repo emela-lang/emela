@@ -724,7 +724,8 @@ impl InferCtx {
                         .iter()
                         .filter(|e| !matches!(e, RowElem::Var(_)))
                         .cloned(),
-                ),
+                )
+                .map_tys(|t| self.resolve_for_report(t)),
             ),
             // The capability set is not shown in the type.
             Ty::Cap(tags, _) => Ty::Cap(
