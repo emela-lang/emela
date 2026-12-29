@@ -25,8 +25,8 @@ pub enum PomeError {
     /// No `Pome.toml` in the directory or its ancestors.
     NoProject(PathBuf),
     Manifest(String),
-    /// The same Pome in both `[dependencies]` and `[dev-dependencies]` of the `Pome.toml` at
-    /// `manifest`, or an `add --dev` that would put it in both (E2308).
+    /// The same Pome in both `[dependencies]` and `[dev-dependencies]` of the project, whose
+    /// `Pome.toml` is `manifest`, or an `add --dev` that would put it in both (E2308).
     InBoth {
         manifest: PathBuf,
         message: String,
@@ -187,6 +187,12 @@ impl Project {
         if path == self.manifest.name {
             return Err(PomeError::Usage(format!("`{path}` is this Pome itself")));
         }
+        if dev && self.manifest.dependencies.contains_key(&path) {
+            return Err(PomeError::InBoth {
+                manifest: self.root.join(MANIFEST_FILE),
+                message: format!("`{path}` is in [dependencies]; the tests can use it as it is"),
+            });
+        }
         let version = match version {
             Some(v) => v,
             None => {
@@ -196,12 +202,6 @@ impl Project {
                 latest
             }
         };
-        if dev && self.manifest.dependencies.contains_key(&path) {
-            return Err(PomeError::InBoth {
-                manifest: self.root.join(MANIFEST_FILE),
-                message: format!("`{path}` is in [dependencies]; the tests can use it as it is"),
-            });
-        }
         if !path.is_version_of(&version) {
             return Err(PomeError::Usage(major_mismatch(&path, &version)));
         }
@@ -549,7 +549,8 @@ impl<T: Transport> Requirements for Graph<'_, T> {
                 .requirements_of(path, version, locked.map(|l| &l.manifest))?);
         };
         let file = self.root.join(dir).join(MANIFEST_FILE);
-        let manifest = parse_manifest(&read(&file)?, &file)?;
+        let manifest = Manifest::parse_dependency(&read(&file)?)
+            .map_err(|e| PomeError::of_manifest(&file, &e))?;
         if &manifest.name != path {
             return Err(PomeError::Manifest(format!(
                 "{}: names `{}`, but it replaces `{path}`",
