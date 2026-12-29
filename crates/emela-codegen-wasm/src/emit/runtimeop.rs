@@ -152,26 +152,22 @@ impl<'m> Builder<'m> {
         let new = self.rt("str_new");
         ins.call(new);
         ins.local_set(cx.local(dst));
-        let copy = self.rt("copy_range");
         for (i, a) in args.iter().enumerate() {
-            // `(dst, dst offset, src, src offset, length)`; the offsets are in bytes from the
-            // start of the string, and `copy_range` skips the header of each side.
+            // `memory.copy(dst + HDR + 4 + off, src + HDR + 4, len)`.
             ins.local_get(cx.local(dst));
-            if i == 0 {
-                ins.i32_const(0);
-            }
-            for (j, b) in args.iter().take(i).enumerate() {
+            ins.i32_const((HDR + 4) as i32);
+            ins.i32_add();
+            for b in args.iter().take(i) {
                 self.operand(cx, ins, b);
                 ins.i32_load(mem(HDR, 4));
-                if j > 0 {
-                    ins.i32_add();
-                }
+                ins.i32_add();
             }
             self.operand(cx, ins, a);
-            ins.i32_const(0);
+            ins.i32_const((HDR + 4) as i32);
+            ins.i32_add();
             self.operand(cx, ins, a);
             ins.i32_load(mem(HDR, 4));
-            ins.call(copy);
+            ins.memory_copy(0, 0);
         }
     }
 }

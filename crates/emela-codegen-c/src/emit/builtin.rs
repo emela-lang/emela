@@ -35,6 +35,7 @@ impl Emitter<'_> {
             Builtin::BytesToList => named("em_bytes_to_list"),
             Builtin::BytesGet => named("em_bytes_get"),
             Builtin::BytesGetOr => named("em_bytes_get_or"),
+            Builtin::BytesLoadUnchecked => named("em_bytes_load_unchecked"),
             Builtin::BytesSlice => named("em_bytes_slice"),
             Builtin::BytesConcat => named("em_bytes_concat"),
             Builtin::BytesEncodeUtf8 | Builtin::BytesDecodeValidUtf8 => named("em_bytes_same"),

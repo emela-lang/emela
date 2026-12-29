@@ -335,10 +335,16 @@ fn main() -> () uses { Async } {
 #[test]
 fn a_multi_leaf_suspending_result_keeps_the_box() {
     let (off, on) = compile_pair("suspend-result", SUSPENDING_RESULT);
-    assert_eq!(
-        off, on,
+    let off_module = module(&off);
+    let on_module = module(&on);
+    assert!(
+        !on_module
+            .functions
+            .iter()
+            .any(|s| s.results == [ValType::I32, ValType::I32]),
         "a suspending result of two leaves has no one-word channel: it must stay boxed"
     );
+    assert_eq!(off_module.indirect, on_module.indirect);
     same_output("suspend-result", &off, &on, "", "1\n2\n");
 }
 
@@ -366,10 +372,16 @@ fn main() -> () uses { Async } {
 #[test]
 fn a_multi_leaf_result_of_a_value_that_may_suspend_keeps_the_box() {
     let (off, on) = compile_pair("suspend-value-result", SUSPENDING_VALUE_RESULT);
-    assert_eq!(
-        off, on,
+    let off_module = module(&off);
+    let on_module = module(&on);
+    assert!(
+        !on_module
+            .functions
+            .iter()
+            .any(|s| s.results == [ValType::I32, ValType::I32]),
         "the result of a call that may suspend has no one-word channel: it must stay boxed"
     );
+    assert_eq!(off_module.indirect, on_module.indirect);
     same_output("suspend-value-result", &off, &on, "", "1\n2\n");
 }
 
@@ -705,10 +717,16 @@ fn main() -> () uses { Async } {
 #[test]
 fn a_suspending_operation_record_result_stays_boxed() {
     let (off, on) = compile_pair("suspend-operation-result", SUSPENDING_OPERATION_RESULT);
-    assert_eq!(
-        off, on,
+    let off_module = module(&off);
+    let on_module = module(&on);
+    assert!(
+        !on_module
+            .functions
+            .iter()
+            .any(|s| s.results == [ValType::I32, ValType::I32]),
         "a suspending operation's result has no one-word channel: the type must stay boxed"
     );
+    assert_eq!(off_module.indirect, on_module.indirect);
     same_output("suspend-operation-result", &off, &on, "", "2\n4\n");
 }
 
@@ -739,10 +757,16 @@ fn main() -> () uses { Async } {
 #[test]
 fn a_fiber_attempt_record_result_stays_boxed() {
     let (off, on) = compile_pair("suspend-attempt", ATTEMPT);
-    assert_eq!(
-        off, on,
+    let off_module = module(&off);
+    let on_module = module(&on);
+    assert!(
+        !on_module
+            .functions
+            .iter()
+            .any(|s| s.results == [ValType::I32, ValType::I32]),
         "a record crossing a fiber thunk must stay boxed: the thunk carries one word"
     );
+    assert_eq!(off_module.indirect, on_module.indirect);
     same_output("suspend-attempt", &off, &on, "", "3\n");
 }
 
@@ -768,10 +792,27 @@ fn main() -> () uses { Async } {
 #[test]
 fn a_task_function_record_result_stays_boxed() {
     let (off, on) = compile_pair("suspend-start", START);
-    assert_eq!(
-        off, on,
-        "`start` takes the result of a task function as a reference: it must stay boxed"
+    let off_module = module(&off);
+    let on_module = module(&on);
+    assert!(
+        !on_module
+            .functions
+            .iter()
+            .any(|s| s.results == [ValType::I32, ValType::I32]),
+        "`start` takes the result of a task function as a reference: `Point` must stay boxed"
     );
+    let f64_results = |m: &Module| {
+        m.functions
+            .iter()
+            .filter(|s| s.results == [ValType::F64])
+            .count()
+    };
+    assert_eq!(
+        f64_results(&off_module),
+        f64_results(&on_module),
+        "`start` takes the result of a task function as a reference: `Meter` must stay boxed"
+    );
+    assert_eq!(off_module.indirect, on_module.indirect);
     same_output("suspend-start", &off, &on, "", "3\n");
 }
 

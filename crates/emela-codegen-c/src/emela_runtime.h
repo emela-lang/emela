@@ -164,20 +164,6 @@ void em_free(em_ref o);
  * or the worklist. The caller checked that the count reached zero. */
 void em_free_block(em_ref o);
 
-static inline void em_dup(em_ref o) {
-  if (o != NULL && o->hdr.u.h.rc != 0) o->hdr.u.h.rc++;
-}
-
-static inline void em_drop(em_ref o) {
-  if (o != NULL && o->hdr.u.h.rc != 0 && EM_UNLIKELY(--o->hdr.u.h.rc == 0)) em_free(o);
-}
-
-/* `em_drop` for a value whose type proves that its block holds no reference and has no
- * finalizer. Static data (`rc == 0`) is still never touched. */
-static inline void em_drop_block(em_ref o) {
-  if (o != NULL && o->hdr.u.h.rc != 0 && EM_UNLIKELY(--o->hdr.u.h.rc == 0)) em_free_block(o);
-}
-
 #if defined(__SANITIZE_ADDRESS__)
 #define EM_ASAN 1
 #elif defined(__has_feature)
@@ -192,13 +178,55 @@ static inline void em_drop_block(em_ref o) {
 extern em_ref em_bins[EM_BIN_MAX + 1];
 extern int64_t em_live;
 
+/* Number of 8-byte slots a string/bytes of byte length `len` takes (1 length word + rounded bytes
+ * including terminating NUL). */
+static inline size_t em_str_slots(size_t len) {
+  return 1 + (len + 1 + sizeof(em_word) - 1) / sizeof(em_word);
+}
+
+static inline void em_dup(em_ref o) {
+  if (o != NULL && o->hdr.u.h.rc != 0) o->hdr.u.h.rc++;
+}
+
+static inline void em_drop(em_ref o) {
+  if (o != NULL && o->hdr.u.h.rc != 0 && EM_UNLIKELY(--o->hdr.u.h.rc == 0)) em_free(o);
+}
+
+/* `em_drop` for a value whose type proves that its block holds no reference and has no
+ * finalizer. Static data (`rc == 0`) is still never touched. */
+static inline void em_drop_block(em_ref o) {
+  if (o != NULL && o->hdr.u.h.rc != 0 && EM_UNLIKELY(--o->hdr.u.h.rc == 0)) {
+#if !defined(EM_ASAN)
+    const em_desc *d = o->hdr.desc;
+    if (d->kind == EM_KIND_FIELDS && d->nfields <= EM_BIN_MAX) {
+      o->hdr.u.next = em_bins[d->nfields];
+      em_bins[d->nfields] = o;
+      em_live--;
+      return;
+    }
+    if (d->kind == EM_KIND_STRING) {
+      size_t slots = em_str_slots((size_t)o->slots[0].l);
+      if (slots <= EM_BIN_MAX) {
+        o->hdr.u.next = em_bins[slots];
+        em_bins[slots] = o;
+        em_live--;
+        return;
+      }
+    }
+#endif
+    em_free_block(o);
+  }
+}
+
 EM_COLD em_ref em_alloc_slow(const em_desc *desc, size_t nslots);
 
 /* A new object with the count 1. The common case, an object with fields whose bin has a block, is
  * inline: the descriptor and the size are constants where the emitted code allocates. */
 static inline em_ref em_alloc(const em_desc *desc, size_t nslots) {
 #if !defined(EM_ASAN) && !defined(EMELA_ALLOC_STATS)
-  if (nslots <= EM_BIN_MAX && desc->kind == EM_KIND_FIELDS && desc->nfields == nslots) {
+  if (nslots <= EM_BIN_MAX &&
+      ((desc->kind == EM_KIND_FIELDS && desc->nfields == nslots) ||
+       desc->kind == EM_KIND_STRING)) {
     em_ref o = em_bins[nslots];
     if (EM_LIKELY(o != NULL)) {
       em_bins[nslots] = o->hdr.u.next;
@@ -431,8 +459,17 @@ em_ref em_bytes_to_list(em_ref b);
 em_ref em_bytes_get(em_ref b, int32_t index);
 /* The Core IR fusion of `Option.or` and of a `match` on `Bytes.get(b, index)`. */
 static inline int32_t em_bytes_get_or(em_ref b, int32_t index, int32_t d) {
-  if (index < 0 || (size_t)index >= EM_STR_LEN(b)) return d;
+  if (EM_UNLIKELY((uint64_t)(int64_t)index >= EM_STR_LEN(b))) return d;
   return (unsigned char)EM_STR_BYTES(b)[index];
+}
+#ifdef EM_CHECK_ARRAYS
+int32_t em_proved_bytes_read(em_ref b, int32_t index);
+#define EM_BYTES_READ_AT(b, index) em_proved_bytes_read((b), (index))
+#else
+#define EM_BYTES_READ_AT(b, index) (index)
+#endif
+static inline int32_t em_bytes_load_unchecked(em_ref b, int32_t index) {
+  return (unsigned char)EM_STR_BYTES(b)[EM_BYTES_READ_AT(b, index)];
 }
 em_ref em_bytes_slice(em_ref b, int32_t from, int32_t to);
 em_ref em_bytes_concat(em_ref parts);
@@ -480,7 +517,7 @@ em_ref em_array_get(em_ref a, int32_t index);
 /* The Core IR fusion of `Option.or(Array.get(a, index), d)`. `d` is borrowed; a reference
  * result (the element or `d`) is owned once more. */
 static inline em_word em_array_get_or(em_ref a, int32_t index, bool ref, em_word d) {
-  if (index < 0 || index >= EM_ARRAY_LEN(a)) {
+  if (EM_UNLIKELY((uint64_t)(int64_t)index >= (uint64_t)EM_ARRAY_LEN(a))) {
     if (ref) em_dup(d.p);
     return d;
   }
@@ -510,13 +547,13 @@ EM_COLD em_ref em_array_swap(em_ref a, int32_t i, int32_t j);
 /* Whether `Array.set` may write in place: `index` is in range and nothing else holds the array.
  * The emitter tests this inline and calls the runtime for the copy and for the defect. */
 static inline bool em_array_owned_at(em_ref a, int32_t index) {
-  return index >= 0 && index < EM_ARRAY_LEN(a) && a->hdr.u.h.rc == 1;
+  return EM_LIKELY(a->hdr.u.h.rc == 1 && (uint64_t)(int64_t)index < (uint64_t)EM_ARRAY_LEN(a));
 }
 /* Whether `Array.swap` may swap in place: both positions are in range and nothing else holds the
  * array. */
 static inline bool em_array_owned_at2(em_ref a, int32_t i, int32_t j) {
-  int64_t n = EM_ARRAY_LEN(a);
-  return EM_LIKELY(a->hdr.u.h.rc == 1 && i >= 0 && i < n && j >= 0 && j < n);
+  uint64_t n = (uint64_t)EM_ARRAY_LEN(a);
+  return EM_LIKELY(a->hdr.u.h.rc == 1 && (uint64_t)(int64_t)i < n && (uint64_t)(int64_t)j < n);
 }
 /* The elements of an array of Float or Int64, as numbers rather than as the words that hold them.
  * A loop over the words reads and writes a member of a union, and GCC then gives up on finding out

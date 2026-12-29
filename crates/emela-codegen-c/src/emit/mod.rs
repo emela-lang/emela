@@ -104,6 +104,8 @@ pub(crate) fn emit(
         Stage::RefCounted,
         "the C emitter reads the Heap IR"
     );
+    let mut entry_and_sched = entry.roots();
+    entry_and_sched.extend_from_slice(scheduler);
     let mut e = Emitter {
         m,
         fn_names: m
@@ -112,7 +114,7 @@ pub(crate) fn emit(
             .map(|(id, f)| names::function(ix(id), &f.name))
             .collect(),
         values: if values {
-            Values::new(m)
+            Values::new_with_roots(m, &entry_and_sched)
         } else {
             Values::none(m)
         },
@@ -657,10 +659,15 @@ impl<'m> Emitter<'m> {
             else {
                 continue;
             };
-            if self.values.index(f.vars[*x].ty).is_some()
+            if let Some(i) = self.values.index(f.vars[*x].ty)
                 && self.values.index(f.vars[*d].ty).is_none()
                 && f.vars[*d].repr == Repr::Ref
             {
+                debug_assert!(
+                    !self.values.get(i).has_refs,
+                    "mixed-ref value layout {} cannot be coerced to Any",
+                    self.values.get(i).c_ty
+                );
                 let slot = by_stmt.len();
                 by_stmt.insert(id, slot);
                 by_source.entry(*x).or_default().push(slot);
@@ -696,7 +703,7 @@ impl<'m> Emitter<'m> {
     /// the empty value is [`Emitter::zero_expr`].
     fn zero(&self, ct: CTy) -> String {
         match ct {
-            CTy::Agg(i) => self.values.get(i).init(std::iter::empty()),
+            CTy::Agg(i) => self.values.get(i).zero_init(),
             CTy::Scalar(_) => "0".to_owned(),
         }
     }
@@ -713,6 +720,11 @@ impl<'m> Emitter<'m> {
     /// The boxed form of a value of layout `i` (`em_box_value`): a heap object whose slots are the
     /// bytes of the value, for the places where the IR wants a reference.
     fn box_of(&mut self, value: &str, i: usize) -> String {
+        debug_assert!(
+            !self.values.get(i).has_refs,
+            "mixed-ref value layout {} cannot be boxed",
+            self.values.get(i).c_ty
+        );
         let desc = self.layout_desc(i);
         call(
             "em_box_value",
@@ -722,11 +734,21 @@ impl<'m> Emitter<'m> {
 
     /// The value of layout `i` in the box `boxed` (`EM_UNBOX`), the inverse of [`Self::box_of`].
     fn unboxed(&self, i: usize, boxed: &str) -> String {
+        debug_assert!(
+            !self.values.get(i).has_refs,
+            "mixed-ref value layout {} cannot be unboxed",
+            self.values.get(i).c_ty
+        );
         unboxed(&self.values.get(i).c_ty, boxed)
     }
 
     /// The descriptor of a box of layout `i` (the shape it would have as a heap object).
     fn layout_desc(&mut self, i: usize) -> usize {
+        debug_assert!(
+            !self.values.get(i).has_refs,
+            "mixed-ref value layout {} has no box descriptor",
+            self.values.get(i).c_ty
+        );
         let (tag, name, n) = {
             let l = self.values.get(i);
             (l.tag, l.name.clone(), l.slots())
@@ -744,6 +766,11 @@ impl<'m> Emitter<'m> {
 
     /// The descriptor of an array whose element is layout `i`.
     fn array_desc(&mut self, i: usize) -> usize {
+        debug_assert!(
+            !self.values.get(i).has_refs,
+            "mixed-ref value layout {} cannot be stored inline in an array",
+            self.values.get(i).c_ty
+        );
         if let Some(&n) = self.array_descs.get(&i) {
             return n;
         }
@@ -1032,16 +1059,23 @@ impl<'m> Emitter<'m> {
             Some(_) => self.machine_signature(id, f),
             None => self.signature(id, f, if f.constant { "_init" } else { "" }),
         };
+        // `opt::reuse` gives every `Unpack::cell` the unpacked value's Core type, even when that
+        // type is held by value as a C struct; a reuse cell is always a raw heap pointer (`em_ref`).
+        let cell_vars: FxHashSet<VarId> = f.unpacks.values().filter_map(|u| u.cell).collect();
         let locals: Vec<(String, String, String)> = f
             .vars
             .iter()
             .filter(|(v, _)| !f.params.contains(v))
             .map(|(v, data)| {
-                (
-                    self.ty_cty(data.ty).to_owned(),
-                    var(v),
-                    self.zero(self.ct(data.ty)),
-                )
+                if cell_vars.contains(&v) {
+                    ("em_ref".to_owned(), var(v), "0".to_owned())
+                } else {
+                    (
+                        self.ty_cty(data.ty).to_owned(),
+                        var(v),
+                        self.zero(self.ct(data.ty)),
+                    )
+                }
             })
             .collect();
         let write = |w: &mut Writer| {
@@ -1130,7 +1164,14 @@ impl<'m> Emitter<'m> {
         // A value is remembered as a box, whose bytes every reader copies out.
         let (ret, value) = match ret {
             CTy::Scalar(r) => (r, None),
-            CTy::Agg(i) => (Repr::Ref, Some((i, self.cty(ret).to_owned()))),
+            CTy::Agg(i) => {
+                debug_assert!(
+                    !self.values.get(i).has_refs,
+                    "mixed-ref value layout {} cannot be remembered in a const",
+                    self.values.get(i).c_ty
+                );
+                (Repr::Ref, Some((i, self.cty(ret).to_owned())))
+            }
         };
         let n = ix(id);
         let name = names::placeholder(n);
@@ -1545,6 +1586,13 @@ impl<'m> Emitter<'m> {
                 .iter()
                 .map(|&v| {
                     let layout = self.values.index(f.vars[v].ty);
+                    if let Some(i) = layout {
+                        debug_assert!(
+                            !self.values.get(i).has_refs,
+                            "mixed-ref value layout {} cannot be saved in a suspension frame",
+                            self.values.get(i).c_ty
+                        );
+                    }
                     (v, layout.map(|i| self.values.get(i).c_ty.clone()))
                 })
                 .collect(),
@@ -1570,11 +1618,21 @@ impl<'m> Emitter<'m> {
         }
     }
 
-    /// `em_dup(v)` or `em_drop(v)`, unless the value is held by value: then it owns no reference
-    /// and there is nothing to count.
+    /// `em_dup(v)` or `em_drop(v)`: a scalar-only value layout owns no references so counting is
+    /// a no-op; a mixed-ref value layout counts each of its `em_ref` leaf members directly.
     fn count(&mut self, cx: &mut Cx<'_>, op: &str, v: VarId) {
-        if self.values.index(cx.f.vars[v].ty).is_none() {
-            cx.w.stmt(&call(op, [var(v)]));
+        match self.values.index(cx.f.vars[v].ty) {
+            None => cx.w.stmt(&call(op, [var(v)])),
+            Some(i) => {
+                let layout = self.values.get(i);
+                if layout.has_refs {
+                    let child_op = if op == "em_dup" { "em_dup" } else { "em_drop" };
+                    let base = var(v);
+                    for member in layout.all_ref_members() {
+                        cx.w.stmt(&call(child_op, [format!("{base}.{member}")]));
+                    }
+                }
+            }
         }
     }
 
@@ -1624,6 +1682,11 @@ impl<'m> Emitter<'m> {
 
     /// `dst = (struct){args}`: a record or tuple held by value, without an allocation.
     fn aggregate(&mut self, cx: &mut Cx<'_>, dst: Option<VarId>, i: usize, args: &[Operand]) {
+        // If `opt::reuse` threaded a heap cell to this constructor (possible for mixed-ref value
+        // layouts since `reuse` treats them as heap cells), give back the unused cell cleanly.
+        if let Some(cell) = cx.cell.take() {
+            cx.w.stmt(&call("em_cell_drop", [var(cell), args.len().to_string()]));
+        }
         let Some(d) = dst else {
             self.internal(format!("aggregate without a destination in {}", cx.f.name));
             return;
@@ -1641,12 +1704,37 @@ impl<'m> Emitter<'m> {
     /// releases are most of the code, and the runtime makes them (`em_unpack`).
     fn unpack(&mut self, cx: &mut Cx<'_>, v: VarId, unpack: &Unpack) {
         let f = cx.f;
+        if let Some(i) = self.values.index(f.vars[v].ty) {
+            // A value-layout struct is uniquely owned by this local and has no heap cell.
+            // Moved fields were already read into their view variables, which take over ownership
+            // of their references; drop only the unmoved `rest` fields' references and null out
+            // any reuse cell variable so downstream `em_alloc_in` / `em_cell_drop` fall back.
+            let base = var(v);
+            let layout = self.values.get(i);
+            for &slot_idx in &unpack.rest {
+                for member in layout.field_ref_members(slot_idx) {
+                    cx.w.stmt(&call("em_drop", [format!("{base}.{member}")]));
+                }
+            }
+            if let Some(cell) = unpack.cell {
+                cx.w.assign(&var(cell), "NULL");
+            }
+            return;
+        }
         let v = var(v);
         // A slot read into a value held by value holds a box of it, which nothing took over.
-        let (boxed, moved): (Vec<_>, Vec<_>) = unpack
-            .moved
-            .iter()
-            .partition(|&&(_, x)| self.values.index(f.vars[x].ty).is_some());
+        let (boxed, moved): (Vec<_>, Vec<_>) = unpack.moved.iter().partition(|&&(_, x)| {
+            if let Some(j) = self.values.index(f.vars[x].ty) {
+                debug_assert!(
+                    !self.values.get(j).has_refs,
+                    "mixed-ref value layout {} cannot be boxed in a heap cell",
+                    self.values.get(j).c_ty
+                );
+                true
+            } else {
+                false
+            }
+        });
         let mut rest = unpack.rest.clone();
         rest.extend(boxed.iter().map(|&(slot, _)| slot));
         rest.sort_unstable();
@@ -1694,7 +1782,13 @@ impl<'m> Emitter<'m> {
         let Type::Array(elem) = self.core().ty(Self::operand_ty(f, o)) else {
             return None;
         };
-        self.values.index(*elem)
+        let idx = self.values.index(*elem)?;
+        debug_assert!(
+            !self.values.get(idx).has_refs,
+            "mixed-ref value layout {} cannot be an array element",
+            self.values.get(idx).c_ty
+        );
+        Some(idx)
     }
 
     /// The `ref` argument of a word array read, which is told whether its elements are references
@@ -1864,11 +1958,25 @@ impl<'m> Emitter<'m> {
         args: &[Operand],
         a: &[String],
     ) -> String {
+        if let CTy::Agg(i) = ret {
+            debug_assert!(
+                !self.values.get(i).has_refs,
+                "mixed-ref value layout {} cannot be returned by a closure call",
+                self.values.get(i).c_ty
+            );
+        }
         let mut params = vec!["em_ref".to_owned()];
-        params.extend(
-            args.iter()
-                .map(|o| self.ty_cty(Self::operand_ty(f, o)).to_owned()),
-        );
+        params.extend(args.iter().map(|o| {
+            let ct = self.ct(Self::operand_ty(f, o));
+            if let CTy::Agg(i) = ct {
+                debug_assert!(
+                    !self.values.get(i).has_refs,
+                    "mixed-ref value layout {} cannot be passed to a closure call",
+                    self.values.get(i).c_ty
+                );
+            }
+            self.cty(ct).to_owned()
+        }));
         let mut call_args = vec![closure.to_owned()];
         call_args.extend(a.iter().cloned());
         format!(

@@ -133,7 +133,7 @@ fn hoist_in_expr(
 /// If `e` is a non-trivial, pure, total, zero-allocation expression whose free variables are all
 /// bound outside the loop at `depth`, returns its Core type.
 fn hoistable_type(
-    m: &Module,
+    m: &mut Module,
     e: &Expr,
     inside: &FxHashSet<Local>,
     owners: &Owners,
@@ -196,12 +196,43 @@ fn hoistable_type(
                 None
             }
         }
+        Expr::Field { base, ctor, index } => {
+            let Expr::Var(b) = &**base else {
+                return None;
+            };
+            if !is_outer_local(*b, inside, owners, depth) {
+                return None;
+            }
+            let def = &m.enums[ctor.enum_id];
+            if def.variants.len() != 1 || def.error || def.external {
+                return None;
+            }
+            let variant = &def.variants[ctor.variant];
+            let field_ty_raw = *variant.tys.get(*index)?;
+            let field_ty = match m.ty(m.locals[*b].ty) {
+                crate::ir::Type::Enum(_, type_args) if !type_args.is_empty() => {
+                    let args = type_args.clone();
+                    m.types.subst(field_ty_raw, &args)
+                }
+                _ => field_ty_raw,
+            };
+            if matches!(
+                m.ty(field_ty),
+                crate::ir::Type::Handler(..)
+                    | crate::ir::Type::Evidence
+                    | crate::ir::Type::Cell(_)
+                    | crate::ir::Type::Any
+            ) {
+                return None;
+            }
+            Some(field_ty)
+        }
         _ => None,
     }
 }
 
 fn is_hoistable_operand(
-    m: &Module,
+    m: &mut Module,
     e: &Expr,
     inside: &FxHashSet<Local>,
     owners: &Owners,

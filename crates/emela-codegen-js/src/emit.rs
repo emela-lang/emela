@@ -601,6 +601,48 @@ impl Emitter<'_> {
                 if *op == Builtin::FloatSqrt {
                     return format!("Math.sqrt({})", vs[0]);
                 }
+                match op {
+                    Builtin::IntBitAnd | Builtin::UInt8BitAnd => {
+                        return format!("({} & {})", vs[0], vs[1]);
+                    }
+                    Builtin::IntBitOr | Builtin::UInt8BitOr => {
+                        return format!("({} | {})", vs[0], vs[1]);
+                    }
+                    Builtin::IntBitXor | Builtin::UInt8BitXor => {
+                        return format!("({} ^ {})", vs[0], vs[1]);
+                    }
+                    Builtin::IntBitNot => {
+                        return format!("(~{})", vs[0]);
+                    }
+                    Builtin::IntShiftLeft => {
+                        if let [_, Expr::Lit(Lit::Int(k))] = args.as_slice()
+                            && (0..32).contains(k)
+                        {
+                            return format!("({} << {k})", vs[0]);
+                        }
+                    }
+                    Builtin::IntShiftRight => {
+                        if let [_, Expr::Lit(Lit::Int(k))] = args.as_slice()
+                            && (0..32).contains(k)
+                        {
+                            return format!("({} >> {k})", vs[0]);
+                        }
+                    }
+                    Builtin::IntShiftRightUnsigned => {
+                        if let [_, Expr::Lit(Lit::Int(k))] = args.as_slice()
+                            && (0..32).contains(k)
+                        {
+                            return format!("(({} >>> {k}) | 0)", vs[0]);
+                        }
+                    }
+                    Builtin::ArraySize | Builtin::BytesSize => {
+                        return format!("{}.length", vs[0]);
+                    }
+                    Builtin::ArrayLoadUnchecked => {
+                        return format!("{}[{}]", vs[0], vs[1]);
+                    }
+                    _ => {}
+                }
                 if matches!(op, Builtin::ArraySet | Builtin::ArraySwap) {
                     let put_name = if *op == Builtin::ArraySet {
                         "$arrayPut"

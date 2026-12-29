@@ -160,7 +160,10 @@ const MAX_LOOP_EXPANDED_NODES: usize = 512;
 pub(in crate::opt) fn delta(m: &mut Module, core_fns: &CoreFns) -> RuleStats {
     let graph = call_graph(m);
     let cyclic = cyclic_functions(&graph);
-    let site_counts = count_call_sites(m);
+    // Treat `ArrayMapRange`'s step closure as a loop context once the module is monomorphic
+    // (after pre-mono `split_vars` has run and generic functions have been instantiated).
+    let in_map_range = is_monomorphic(m);
+    let site_counts = count_call_sites(m, in_map_range);
     let reserved = reserved_fns(m);
     let mut candidates: FxHashSet<FnId> = FxHashSet::default();
     let mut loop_candidates: FxHashSet<FnId> = FxHashSet::default();
@@ -229,8 +232,15 @@ struct SiteCount {
     as_value: usize,
 }
 
-fn count_call_sites(m: &Module) -> Vec<SiteCount> {
-    fn walk(e: &Expr, in_loop: bool, counts: &mut [SiteCount]) {
+fn is_monomorphic(m: &Module) -> bool {
+    m.dispatch.is_empty()
+        && m.functions
+            .iter()
+            .all(|(_, f)| f.type_params == 0 && f.set_params.is_empty() && f.sets.is_none())
+}
+
+fn count_call_sites(m: &Module, in_map_range: bool) -> Vec<SiteCount> {
+    fn walk(e: &Expr, in_loop: bool, in_map_range: bool, counts: &mut [SiteCount]) {
         match e {
             Expr::Call {
                 callee: Callee::Direct { f, .. },
@@ -243,7 +253,7 @@ fn count_call_sites(m: &Module) -> Vec<SiteCount> {
                     c.in_loop += 1;
                 }
                 for a in args {
-                    walk(a, in_loop, counts);
+                    walk(a, in_loop, in_map_range, counts);
                 }
                 return;
             }
@@ -253,18 +263,28 @@ fn count_call_sites(m: &Module) -> Vec<SiteCount> {
             }
             Expr::Loop { inits, body, .. } => {
                 for init in inits {
-                    walk(init, in_loop, counts);
+                    walk(init, in_loop, in_map_range, counts);
                 }
-                walk(body, true, counts);
+                walk(body, true, in_map_range, counts);
+                return;
+            }
+            Expr::Builtin {
+                op: crate::intrinsics::Builtin::ArrayMapRange,
+                args,
+                ..
+            } if in_map_range => {
+                for (i, a) in args.iter().enumerate() {
+                    walk(a, in_loop || i == 2, in_map_range, counts);
+                }
                 return;
             }
             _ => {}
         }
-        e.for_each_child(&mut |c| walk(c, in_loop, counts));
+        e.for_each_child(&mut |c| walk(c, in_loop, in_map_range, counts));
     }
     let mut counts = vec![SiteCount::default(); m.functions.len()];
     for (_, func) in m.functions.iter() {
-        walk(&func.body, false, &mut counts);
+        walk(&func.body, false, in_map_range, &mut counts);
     }
     counts
 }
@@ -1095,13 +1115,13 @@ mod tests {
         let original = site.clone();
         let mut budget = 3;
         assert!(matches!(
-            expand(&mut m, &mut site, &candidates, &mut budget),
+            expand(&mut m, &mut site, &candidates, &candidates, &mut budget),
             Expansion::Exhausted
         ));
         assert_eq!(site, original);
         let mut budget = MAX_EXPANDED_NODES;
         assert!(matches!(
-            expand(&mut m, &mut site, &candidates, &mut budget),
+            expand(&mut m, &mut site, &candidates, &candidates, &mut budget),
             Expansion::Done
         ));
         let Expr::Let { value, .. } = site else {

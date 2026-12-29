@@ -133,6 +133,12 @@ pub(super) struct Turn {
     pub counter: Option<usize>,
     pub step: i32,
     pub infos: FxHashMap<VarId, Info>,
+    /// For variables computed as `Int.bit_and(x, mask)` (or `mask & x`) with a loop-invariant
+    /// `mask`, records `mask` so `0 <= mask && mask < Array.size(a)` proves `0 <= v < Array.size(a)`.
+    pub mask_bounds: FxHashMap<VarId, Poly>,
+    /// For boolean conditions checking `v >= 0 && v < Array.size(a)` (or `v < Array.size(a)` when
+    /// `v >= 0` was folded) on a masked variable `v`, maps the condition variable to `(a, v)`.
+    pub masked_conds: FxHashMap<VarId, (ArrayId, VarId)>,
     /// The statements of the way that do the same in every turn, when they have run before the
     /// new loop starts ([`Start::in_region`]): the new loop does without them and uses their
     /// variables where they are.
@@ -178,6 +184,10 @@ pub(super) struct Reader<'a> {
     /// looked up: the array may be out of reach (not captured by the closure that holds the loop).
     used: FxHashSet<VarId>,
     infos: FxHashMap<VarId, Info>,
+    mask_bounds: FxHashMap<VarId, Poly>,
+    nonneg_masked: FxHashMap<VarId, VarId>,
+    lt_size_masked: FxHashMap<VarId, (ArrayId, VarId)>,
+    masked_conds: FxHashMap<VarId, (ArrayId, VarId)>,
     done: FxHashSet<StmtId>,
 }
 
@@ -189,6 +199,10 @@ impl<'a> Reader<'a> {
             defs,
             used: FxHashSet::default(),
             infos: FxHashMap::default(),
+            mask_bounds: FxHashMap::default(),
+            nonneg_masked: FxHashMap::default(),
+            lt_size_masked: FxHashMap::default(),
+            masked_conds: FxHashMap::default(),
             done: FxHashSet::default(),
         }
     }
@@ -199,6 +213,7 @@ impl<'a> Reader<'a> {
             Type::Int => Sym::Int(Poly::atom(self.size_of(v).unwrap_or(Atom::Var(v)))),
             Type::Bool => Sym::Bool(Cond::Other { fixed: true }),
             Type::Array(_) => Sym::Array(ArrayId::Fixed(v)),
+            Type::Bytes => Sym::Array(ArrayId::Bytes(v)),
             _ => Sym::Other,
         }
     }
@@ -218,6 +233,17 @@ impl<'a> Reader<'a> {
                 ..
             } => match args.as_slice() {
                 [Operand::Var(a)] if self.used.contains(a) => Some(Atom::Size(ArrayId::Fixed(*a))),
+                _ => None,
+            },
+            Stmt::Let {
+                value:
+                    Value::Builtin {
+                        op: Builtin::BytesSize,
+                        args,
+                    },
+                ..
+            } => match args.as_slice() {
+                [Operand::Var(b)] if self.used.contains(b) => Some(Atom::Size(ArrayId::Bytes(*b))),
                 _ => None,
             },
             _ => None,
@@ -243,6 +269,9 @@ impl<'a> Reader<'a> {
         let (dst, info, repeats) = match &f.stmts[id] {
             Stmt::Let { dst, value, .. } => {
                 let info = self.value(value);
+                if let Some(d) = *dst {
+                    self.record_masked(d, value);
+                }
                 let repeats = info.steady;
                 (*dst, info, repeats)
             }
@@ -252,11 +281,21 @@ impl<'a> Reader<'a> {
                 then,
                 else_,
             } => {
-                let cond = self.info(cond);
+                let cond_info = self.info(cond);
                 let (a, same_a) = self.seq(*then);
                 let (b, same_b) = self.seq(*else_);
-                let info = self.joined(&cond, a, b);
-                (*dst, info, cond.steady && same_a && same_b)
+                if let Some(d) = *dst
+                    && let Operand::Var(cv) = cond
+                    && let Some(&idx_var) = self.nonneg_masked.get(cv)
+                    && matches!(b, Some(Some(Operand::Const(Const::Bool(false)))))
+                    && let Some(Some(Operand::Var(tv))) = a
+                    && let Some(&(arr, idx2)) = self.lt_size_masked.get(&tv)
+                    && idx_var == idx2
+                {
+                    self.masked_conds.insert(d, (arr, idx_var));
+                }
+                let info = self.joined(&cond_info, a, b);
+                (*dst, info, cond_info.steady && same_a && same_b)
             }
             _ => unreachable!("`copies` leaves only `let` and `if`"),
         };
@@ -322,6 +361,49 @@ impl<'a> Reader<'a> {
         }
     }
 
+    fn record_masked(&mut self, d: VarId, value: &Value) {
+        match value {
+            Value::Builtin {
+                op: Builtin::IntBitAnd,
+                args,
+            } => {
+                if let [a, b] = args.as_slice() {
+                    if let Some(m) = self.info(b).int().filter(|p| !p.has_counter()) {
+                        self.mask_bounds.insert(d, m.clone());
+                    } else if let Some(m) = self.info(a).int().filter(|p| !p.has_counter()) {
+                        self.mask_bounds.insert(d, m.clone());
+                    }
+                }
+            }
+            Value::Prim {
+                op,
+                ty: PrimTy::I32,
+                args,
+            } => match (op, args.as_slice()) {
+                (PrimOp::Ge, [Operand::Var(idx), Operand::Const(Const::Int(0))])
+                | (PrimOp::Le, [Operand::Const(Const::Int(0)), Operand::Var(idx)])
+                    if self.mask_bounds.contains_key(idx) =>
+                {
+                    self.nonneg_masked.insert(d, *idx);
+                }
+                (PrimOp::Lt, [Operand::Var(idx), hi]) if self.mask_bounds.contains_key(idx) => {
+                    if let Some(arr) = self.info(hi).int().and_then(Poly::as_size) {
+                        self.lt_size_masked.insert(d, (arr, *idx));
+                        self.masked_conds.insert(d, (arr, *idx));
+                    }
+                }
+                (PrimOp::Gt, [hi, Operand::Var(idx)]) if self.mask_bounds.contains_key(idx) => {
+                    if let Some(arr) = self.info(hi).int().and_then(Poly::as_size) {
+                        self.lt_size_masked.insert(d, (arr, *idx));
+                        self.masked_conds.insert(d, (arr, *idx));
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
     /// The value of a `let`.
     fn value(&self, value: &Value) -> Info {
         let mut operands = Vec::new();
@@ -349,7 +431,7 @@ impl<'a> Reader<'a> {
                 Info { sym, ..other }
             }
             Value::Builtin { op, args } => match (op, args.as_slice()) {
-                (Builtin::ArraySize, [a]) => match self.info(a).array() {
+                (Builtin::ArraySize | Builtin::BytesSize, [a]) => match self.info(a).array() {
                     // Also of the array that the loop hands on, whose contents change.
                     Some(a) => Info::ready(Sym::Int(Poly::atom(Atom::Size(a)))),
                     None => other,
@@ -422,6 +504,9 @@ pub(super) fn is_total(core: &emela_core::Module, value: &Value) -> bool {
         Value::Builtin { op, .. } => matches!(
             op,
             Builtin::ArraySize
+                | Builtin::BytesSize
+                | Builtin::BytesGetOr
+                | Builtin::BytesLoadUnchecked
                 | Builtin::FloatFromInt
                 | Builtin::Int64FromInt
                 | Builtin::Int64ToInt
@@ -731,6 +816,8 @@ pub(super) fn read(
                 counter,
                 step,
                 infos: reader.infos,
+                mask_bounds: reader.mask_bounds,
+                masked_conds: reader.masked_conds,
                 done: reader.done,
             });
         }
@@ -767,6 +854,8 @@ pub(super) fn read_call(
         counter: Some(0),
         step: 1,
         infos: reader.infos,
+        mask_bounds: reader.mask_bounds,
+        masked_conds: reader.masked_conds,
         done: reader.done,
     };
     (turn, hi)

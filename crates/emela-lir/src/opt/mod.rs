@@ -96,6 +96,7 @@
 pub mod analysis;
 mod array_loops;
 pub(crate) mod borrow_signature;
+mod cell_sra;
 pub mod closure_sra;
 pub mod dce;
 pub(crate) mod defer;
@@ -429,6 +430,9 @@ pub fn run_flow_with(m: &mut Module, options: Options) -> Stats {
         "the Flow IR optimisations run before closure conversion"
     );
     let mut stats = Stats::default();
+    if options.rules.sra && options.rules.sra_records {
+        let _ = cell_sra::run(m);
+    }
     if options.rules.array_loops {
         stats.merge(array_loops::run(m));
     }

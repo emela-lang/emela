@@ -939,3 +939,322 @@ fn main() {
     assert!(!head("sum").contains("inline"), "{main}");
     assert!(!head("once").contains("inline"), "{main}");
 }
+
+/// Never-boxed mixed-ref tuples `(String, Int)` and `(List[Int], Int)` and single-variant records
+/// are emitted as C structs by value, eliminating all heap tuple/record allocations while keeping
+/// exact reference counts (0 leaks under `EMELA_LEAK_CHECK=1` and sanitizers).
+#[test]
+fn never_boxed_mixed_ref_tuples_and_records_allocate_zero_heap_tuples() {
+    if cc().is_none() {
+        return;
+    }
+    let src = format!(
+        "{PRELUDE}{}",
+        r##"
+type ParseOut(items: List[Int], pos: Int)
+
+fn build_str(n: Int, acc: String) -> (String, Int) {
+  if n == 0 {
+    (acc, 0)
+  } else {
+    (s, k) = build_str(n - 1, String.append(acc, "a"))
+    (s, k + 1)
+  }
+}
+
+fn build_list(n: Int) -> (List[Int], Int) {
+  if n == 0 {
+    ([], 0)
+  } else {
+    (xs, sum) = build_list(n - 1)
+    ([n, ..xs], sum + n)
+  }
+}
+
+fn build_rec(n: Int) -> ParseOut {
+  if n == 0 {
+    ParseOut(items: [], pos: 0)
+  } else {
+    r = build_rec(n - 1)
+    ParseOut(items: [n, ..r.items], pos: r.pos + 1)
+  }
+}
+
+fn main() {
+  (s, count) = build_str(25, "")
+  (xs, sum) = build_list(25)
+  rec = build_rec(25)
+  print("#{String.byte_size(s)} #{count} #{List.length(xs)} #{sum} #{List.length(rec.items)} #{rec.pos}")
+}
+"##
+    );
+    let out = to_c("mixed-ref-zero-alloc", &src, true, true);
+    assert!(
+        out.main
+            .contains("typedef struct { em_ref f0; int32_t f1; int32_t p1; }"),
+        "expected mixed-ref C struct typedef in:\n{}",
+        &out.main[..out.main.len().min(2000)]
+    );
+
+    // Run plain + sanitized builds with EMELA_LEAK_CHECK=1.
+    let checked = run_c("mixed-ref-zero-alloc", &out);
+    assert_eq!(
+        (
+            checked.stdout.as_str(),
+            checked.stderr.as_str(),
+            checked.code
+        ),
+        ("25 25 25 325 25 25\n", "", 0)
+    );
+
+    // Verify 0 heap `tuple` and 0 heap `ParseOut` allocations via EMELA_ALLOC_STATS.
+    let stats_run = build_and_run(
+        &out_dir("mixed-ref-zero-alloc-stats"),
+        &out,
+        &["-O1", "-DEMELA_ALLOC_STATS"],
+    );
+    assert_eq!(stats_run.code, 0, "{}", stats_run.stderr);
+    assert_eq!(stats_run.stdout, checked.stdout);
+    let count = |stderr: &str, name: &str| {
+        stderr
+            .lines()
+            .find(|line| line.starts_with(&format!("emela-alloc {name} ")))
+            .map(|line| line.rsplit_once(' ').unwrap().1.parse::<u64>().unwrap())
+    };
+    assert_eq!(
+        count(&stats_run.stderr, "tuple"),
+        None,
+        "expected 0 heap tuple allocations:\n{}",
+        stats_run.stderr
+    );
+    assert_eq!(
+        count(&stats_run.stderr, "ParseOut"),
+        None,
+        "expected 0 heap ParseOut record allocations:\n{}",
+        stats_run.stderr
+    );
+
+    // Confirm the boxed build (`values = false`) allocates heap tuples and ParseOut records and
+    // prints identical output.
+    let boxed = to_c("mixed-ref-zero-alloc-boxed", &src, true, false);
+    let boxed_stats = build_and_run(
+        &out_dir("mixed-ref-zero-alloc-boxed"),
+        &boxed,
+        &["-O1", "-DEMELA_ALLOC_STATS"],
+    );
+    assert_eq!(boxed_stats.code, 0, "{}", boxed_stats.stderr);
+    assert_eq!(boxed_stats.stdout, checked.stdout);
+    assert!(
+        count(&boxed_stats.stderr, "tuple").unwrap_or(0) >= 25,
+        "expected boxed build to allocate heap tuples:\n{}",
+        boxed_stats.stderr
+    );
+    assert!(
+        count(&boxed_stats.stderr, "ParseOut").unwrap_or(0) >= 25,
+        "expected boxed build to allocate heap ParseOut records:\n{}",
+        boxed_stats.stderr
+    );
+}
+
+/// Mixed-ref value layouts maintain exact reference counts across `unpack` (moving some fields and
+/// dropping `rest`), `dup`/`drop` sharing across branches, borrowed parameters, reuse-cell
+/// handoffs between heap `Cons` cells and mixed-ref tuples, failure unwinding, and defect
+/// unwinding (all under `EMELA_LEAK_CHECK=1` and sanitizers, with LIR opt on and off).
+#[test]
+fn mixed_ref_unpack_dup_drop_reuse_and_unwinding_have_zero_leaks() {
+    if cc().is_none() {
+        return;
+    }
+    let src = format!(
+        "import Std.Exit.{{Exit, Success, Failure}}\n{PRELUDE}{}",
+        r##"
+error ParseErr(pos: Int)
+
+fn make_pair(n: Int) -> (String, Int) {
+  (String.append("item-", Int.to_string(n)), n)
+}
+
+fn make_two_refs(n: Int) -> (String, List[Int]) {
+  (String.append("k-", Int.to_string(n)), [n, n + 1])
+}
+
+fn inspect_borrowed(p: (String, Int)) -> Int {
+  (s, n) = p
+  String.byte_size(s) + n
+}
+
+fn share_across_branches(flag: Bool, n: Int) -> String {
+  p = make_pair(n)
+  a = inspect_borrowed(p)
+  q = if flag { p } else { make_pair(n + 10) }
+  (s, m) = q
+  "#{s}:#{a}:#{m}"
+}
+
+fn drop_rest_field(n: Int) -> String {
+  (s, _xs) = make_two_refs(n)
+  s
+}
+
+# Unpacks a heap 2-slot `Cons` cell right before returning a mixed-ref 2-tuple (exercises dropping
+# a live reuse cell in `Emitter::aggregate`), and unpacks a mixed-ref 2-tuple right before
+# constructing a heap `Cons` cell (exercises nulling the cell in `Emitter::unpack`).
+fn cons_to_tuple(xs: List[String]) -> (String, Int) {
+  xs match {
+    [head, ..tail] -> (String.append(head, "!"), List.length(tail))
+    [] -> ("empty", 0)
+  }
+}
+
+fn tuple_to_cons(n: Int, tail: List[String]) -> List[String] {
+  (s, _k) = make_pair(n)
+  [s, ..tail]
+}
+
+fn may_fail(n: Int) -> (String, Int) fails ParseErr {
+  kept = make_pair(n)
+  if n < 0 {
+    fail ParseErr(pos: n)
+  }
+  (s, k) = kept
+  (String.append(s, ":ok"), k + 1)
+}
+
+fn caller_holds_across_fail(n: Int) -> String {
+  live = make_two_refs(n)
+  res = may_fail(n) escape {
+    ParseErr(pos:) -> ("err:#{pos}", 0)
+  }
+  (ls, lxs) = live
+  (rs, rk) = res
+  "#{ls}/#{List.length(lxs)}/#{rs}/#{rk}"
+}
+
+fn may_panic(n: Int) -> (String, Int) {
+  kept = make_pair(n)
+  if n < 0 {
+    panic("boom")
+  }
+  kept
+}
+
+fn caller_holds_across_defect(n: Int) -> String {
+  Exit.attempt(|| {
+    live = make_two_refs(n)
+    (s, k) = may_panic(n)
+    (ls, _lxs) = live
+    "#{ls}+#{s}:#{k}"
+  }) match {
+    Success(msg) -> msg
+    Failure(_) -> "caught"
+  }
+}
+
+fn main() {
+  print(share_across_branches(True, 3))
+  print(share_across_branches(False, 3))
+  print(drop_rest_field(7))
+  (cs, cn) = cons_to_tuple([String.append("a", "b"), String.append("c", "d")])
+  print("#{cs}:#{cn}")
+  ys = tuple_to_cons(9, [String.append("x", "y")])
+  print("#{List.length(ys)}")
+  print(caller_holds_across_fail(5))
+  print(caller_holds_across_fail(-2))
+  print(caller_holds_across_defect(4))
+  print(caller_holds_across_defect(-1))
+}
+"##
+    );
+    let on = to_c("mixed-ref-rc-on", &src, true, true);
+    let checked = run_c("mixed-ref-rc-on", &on);
+    assert_eq!(checked.code, 0, "{}", checked.stderr);
+    assert!(checked.stderr.is_empty(), "{}", checked.stderr);
+
+    let noopt = run("mixed-ref-rc-noopt", &src, false, true);
+    let boxed = run("mixed-ref-rc-boxed", &src, true, false);
+    let boxed_noopt = run("mixed-ref-rc-boxed-noopt", &src, false, false);
+    for (what, got) in [
+        ("by-value without LIR opt", &noopt),
+        ("boxed with LIR opt", &boxed),
+        ("boxed without LIR opt", &boxed_noopt),
+    ] {
+        assert_eq!(
+            (got.stdout.as_str(), got.stderr.as_str(), got.code),
+            (
+                checked.stdout.as_str(),
+                checked.stderr.as_str(),
+                checked.code
+            ),
+            "{what} differs from optimized by-value build"
+        );
+    }
+    assert_eq!(checked.stdout.lines().count(), 9, "{}", checked.stdout);
+}
+
+/// Real-world `Std.Json.parse` (`(Dynamic, Int)` / `(String, Int)`) and `Std.Map.remove`
+/// (`(Int, Int, Map[Int, Int])` in `remove_min`/`remove_max`) allocate zero heap tuples.
+#[test]
+fn std_json_and_map_remove_allocate_zero_heap_tuples() {
+    if cc().is_none() {
+        return;
+    }
+    let src = format!(
+        "import Std.Json\nimport Std.Map.{{Map}}\n{PRELUDE}{}",
+        r##"
+fn build_map(n: Int, m: Map[Int, Int]) -> Map[Int, Int] {
+  if n == 0 { m } else { build_map(n - 1, m.insert(n, n * 3)) }
+}
+
+fn drain_map(n: Int, m: Map[Int, Int]) -> Map[Int, Int] {
+  if n == 0 { m } else { drain_map(n - 1, m.remove(n)) }
+}
+
+fn main() {
+  json = "{\"users\":[{\"name\":\"alice\\n1\",\"scores\":[1,2,3,true,false,null]},{\"name\":\"bob\",\"scores\":[4,5,6]}],\"ok\":true}"
+  parsed = Json.parse(json) escape { _ -> panic("json") }
+  out = Json.to_string(parsed)
+
+  m = build_map(60, Map.empty())
+  m2 = drain_map(40, m)
+  print("#{String.byte_size(out)} #{m2.size()}")
+}
+"##
+    );
+    let out = to_c("mixed-ref-json-map", &src, true, true);
+    let checked = run_c("mixed-ref-json-map", &out);
+    assert_eq!(checked.code, 0, "{}", checked.stderr);
+    assert!(checked.stderr.is_empty(), "{}", checked.stderr);
+
+    let stats_run = build_and_run(
+        &out_dir("mixed-ref-json-map-stats"),
+        &out,
+        &["-O1", "-DEMELA_ALLOC_STATS"],
+    );
+    assert_eq!(stats_run.code, 0, "{}", stats_run.stderr);
+    let count = |stderr: &str, name: &str| {
+        stderr
+            .lines()
+            .find(|line| line.starts_with(&format!("emela-alloc {name} ")))
+            .map(|line| line.rsplit_once(' ').unwrap().1.parse::<u64>().unwrap())
+    };
+    assert_eq!(
+        count(&stats_run.stderr, "tuple"),
+        None,
+        "expected 0 heap tuple allocations in Std.Json.parse + Std.Map.remove:\n{}",
+        stats_run.stderr
+    );
+
+    let boxed = to_c("mixed-ref-json-map-boxed", &src, true, false);
+    let boxed_stats = build_and_run(
+        &out_dir("mixed-ref-json-map-boxed"),
+        &boxed,
+        &["-O1", "-DEMELA_ALLOC_STATS"],
+    );
+    assert_eq!(boxed_stats.code, 0, "{}", boxed_stats.stderr);
+    assert_eq!(boxed_stats.stdout, checked.stdout);
+    assert!(
+        count(&boxed_stats.stderr, "tuple").unwrap_or(0) >= 20,
+        "expected boxed build to allocate heap tuples:\n{}",
+        boxed_stats.stderr
+    );
+}

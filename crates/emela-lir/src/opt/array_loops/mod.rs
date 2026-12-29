@@ -120,7 +120,12 @@ fn is_about_arrays(s: &Stmt) -> bool {
         s,
         Stmt::Let {
             value: Value::Builtin {
-                op: Builtin::ArrayLoadUnchecked | Builtin::ArraySet | Builtin::ArrayMapRange,
+                op: Builtin::ArrayLoadUnchecked
+                    | Builtin::ArrayGetOr
+                    | Builtin::ArraySet
+                    | Builtin::ArrayMapRange
+                    | Builtin::BytesGetOr
+                    | Builtin::BytesLoadUnchecked,
                 ..
             },
             ..

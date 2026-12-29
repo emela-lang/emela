@@ -18,6 +18,7 @@
 //! exact in 32 bits.
 
 use emela_core::Builtin;
+use rustc_hash::FxHashSet;
 
 use super::poly::{ArrayId, Atom, Cond, Poly};
 use super::turn::{Role, Sym, Turn};
@@ -67,6 +68,10 @@ pub(super) struct Plan {
     pub stops: Vec<Poly>,
     /// Conditions that stay the same while the loop runs, to be tested before it.
     pub entry: Vec<Cond>,
+    /// `(array, masked_idx)` pairs proven in bounds by `entry` (`0 <= mask < size(array)`).
+    pub masked_arrays: FxHashSet<(ArrayId, VarId)>,
+    /// Condition variables proven `true` by `entry` (masked bounds checks).
+    pub known_true_vars: FxHashSet<VarId>,
     /// A number that the counter is known not to be below when the checks before the loop run. What
     /// those checks are there to make sure of is no reason to leave one of them out, so this is not
     /// the same as what [`Self::facts`] say.
@@ -500,6 +505,19 @@ pub(super) fn array_of(turn: &Turn, o: &Operand) -> Option<ArrayId> {
     }
 }
 
+pub(super) fn bytes_of(turn: &Turn, o: &Operand) -> Option<ArrayId> {
+    match o {
+        Operand::Const(_) => None,
+        Operand::Var(v) => match turn.infos.get(v) {
+            Some(i) => match i.array() {
+                Some(b @ ArrayId::Bytes(_)) => Some(b),
+                _ => None,
+            },
+            None => Some(ArrayId::Bytes(*v)),
+        },
+    }
+}
+
 /// Whether the sequence ends with a defect whichever way it goes.
 fn only_defects(f: &Function, id: SeqId) -> bool {
     let seq = &f.seqs[id];
@@ -572,11 +590,80 @@ impl Gain<'_> {
                 }
                 true
             }
+            Stmt::Let {
+                value:
+                    Value::Builtin {
+                        op: Builtin::ArrayGetOr,
+                        args,
+                    },
+                ..
+            } => {
+                if let (Some(arr), Operand::Var(idx)) = (array_of(self.turn, &args[0]), &args[1])
+                    && let Some(mask) = self.turn.mask_bounds.get(idx)
+                {
+                    self.plan
+                        .entry
+                        .push(Cond::le(Poly::constant(0), mask.clone()));
+                    self.plan
+                        .entry
+                        .push(Cond::lt(mask.clone(), Poly::atom(Atom::Size(arr))));
+                    self.plan.masked_arrays.insert((arr, *idx));
+                    self.tests += 1;
+                }
+                true
+            }
+            Stmt::Let {
+                value:
+                    Value::Builtin {
+                        op: Builtin::BytesGetOr,
+                        args,
+                    },
+                ..
+            } => {
+                if let Some(b) = bytes_of(self.turn, &args[0]) {
+                    if let Operand::Var(idx) = &args[1]
+                        && let Some(mask) = self.turn.mask_bounds.get(idx)
+                    {
+                        self.plan
+                            .entry
+                            .push(Cond::le(Poly::constant(0), mask.clone()));
+                        self.plan
+                            .entry
+                            .push(Cond::lt(mask.clone(), Poly::atom(Atom::Size(b))));
+                        self.plan.masked_arrays.insert((b, *idx));
+                        self.tests += 1;
+                    } else if let Some(at) = poly_of(self.turn, &args[1])
+                        && at
+                            .split_counter()
+                            .is_some_and(|(slope, _)| slope == Poly::constant(1))
+                    {
+                        self.plan.place(b, &at);
+                        self.tests += 1;
+                    }
+                }
+                true
+            }
             Stmt::Let { .. } => true,
             Stmt::If {
                 cond, then, else_, ..
             } => {
                 let (then, else_) = (*then, *else_);
+                if let Operand::Var(cv) = cond
+                    && only_defects(f, else_)
+                    && let Some(&(arr, idx)) = self.turn.masked_conds.get(cv)
+                    && let Some(mask) = self.turn.mask_bounds.get(&idx)
+                {
+                    self.plan
+                        .entry
+                        .push(Cond::le(Poly::constant(0), mask.clone()));
+                    self.plan
+                        .entry
+                        .push(Cond::lt(mask.clone(), Poly::atom(Atom::Size(arr))));
+                    self.plan.known_true_vars.insert(*cv);
+                    self.tests += 1;
+                    self.always_seq(then, in_place);
+                    return !may_leave(f, then);
+                }
                 let c = cond_of(self.turn, cond);
                 let (c, side) = if only_defects(f, else_) {
                     (c, then)

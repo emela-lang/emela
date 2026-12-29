@@ -441,6 +441,7 @@ fn reads_argument(op: Builtin, index: usize) -> bool {
         | Builtin::BytesSize
         | Builtin::BytesGet
         | Builtin::BytesGetOr
+        | Builtin::BytesLoadUnchecked
         | Builtin::StringLength
         | Builtin::StringByteSize
         | Builtin::StringCodePoints

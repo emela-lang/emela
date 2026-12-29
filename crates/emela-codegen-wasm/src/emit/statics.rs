@@ -420,11 +420,17 @@ impl Builder<'_> {
                     ins.local_set(cx.leaf(d, i));
                 }
             }
-            // An unused result is given up like any other value: the leaves own no reference, so
-            // each is dropped from the operand stack.
+            // An unused result is given up: drop any `Ref` leaf through the runtime and discard
+            // scalar leaves from the operand stack (in reverse field order).
             None => {
-                for _ in &leaves {
-                    ins.drop();
+                let mut drop_fn = None;
+                for &r in leaves.iter().rev() {
+                    if r == Repr::Ref {
+                        let f = *drop_fn.get_or_insert_with(|| self.rt("drop"));
+                        ins.call(f);
+                    } else {
+                        ins.drop();
+                    }
                 }
             }
         }

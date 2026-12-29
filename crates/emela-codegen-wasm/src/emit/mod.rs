@@ -500,6 +500,7 @@ impl<'m> Builder<'m> {
                     | Builtin::ArrayGetOr
                     | Builtin::ArrayLoadUnchecked
                     | Builtin::ArrayStoreUnchecked
+                    | Builtin::BytesLoadUnchecked
                     | Builtin::ArraySet
                     | Builtin::ArraySwap
                     | Builtin::ArraySlice
@@ -861,6 +862,7 @@ impl<'m> Builder<'m> {
         let i = self.layout(ty)?;
         let (name, slots) = {
             let layout = self.values.get(i);
+            debug_assert!(!layout.has_refs(), "mixed-ref tuples are never boxed");
             (layout.name.clone(), layout.slots())
         };
         Some(self.desc(DescKey {
@@ -1107,6 +1109,121 @@ impl<'m> Builder<'m> {
                 }
             }
             Value::Prim { op, ty, args } => {
+                // Inline negation (`0 - x`) for signed integers instead of calling `$ineg`/`$lneg`.
+                if *op == PrimOp::Neg && matches!(ty, PrimTy::I32 | PrimTy::Pos) {
+                    ins.i32_const(0);
+                    self.operand(cx, ins, &args[0]);
+                    ins.i32_sub();
+                    self.assign(cx, ins, dst, Repr::I32);
+                    return;
+                }
+                if *op == PrimOp::Neg && *ty == PrimTy::I64 {
+                    ins.i64_const(0);
+                    self.operand(cx, ins, &args[0]);
+                    ins.i64_sub();
+                    self.assign(cx, ins, dst, Repr::I64);
+                    return;
+                }
+                // Inline signed division/remainder when the divisor is a known constant: Wasm
+                // `div_s` only traps on `0` or `MIN / -1`, and the IR already checks for `0`.
+                if matches!(op, PrimOp::Div | PrimOp::Rem)
+                    && matches!(ty, PrimTy::I32 | PrimTy::Pos)
+                    && let Some(d) = cx.const_i32(&args[1])
+                    && d != 0
+                {
+                    if d == -1 {
+                        if *op == PrimOp::Div {
+                            ins.i32_const(0);
+                            self.operand(cx, ins, &args[0]);
+                            ins.i32_sub();
+                        } else {
+                            ins.i32_const(0);
+                        }
+                    } else {
+                        self.operand(cx, ins, &args[0]);
+                        ins.i32_const(d);
+                        if *op == PrimOp::Div {
+                            ins.i32_div_s();
+                        } else {
+                            ins.i32_rem_s();
+                        }
+                    }
+                    self.assign(cx, ins, dst, Repr::I32);
+                    return;
+                }
+                if matches!(op, PrimOp::Div | PrimOp::Rem)
+                    && *ty == PrimTy::I64
+                    && let Some(d) = cx.const_i64(&args[1])
+                    && d != 0
+                {
+                    if d == -1 {
+                        if *op == PrimOp::Div {
+                            ins.i64_const(0);
+                            self.operand(cx, ins, &args[0]);
+                            ins.i64_sub();
+                        } else {
+                            ins.i64_const(0);
+                        }
+                    } else {
+                        self.operand(cx, ins, &args[0]);
+                        ins.i64_const(d);
+                        if *op == PrimOp::Div {
+                            ins.i64_div_s();
+                        } else {
+                            ins.i64_rem_s();
+                        }
+                    }
+                    self.assign(cx, ins, dst, Repr::I64);
+                    return;
+                }
+                // Inline empty and 1-byte literal string equality checks (`s == ""`, `s == ","`).
+                if *ty == PrimTy::String && matches!(op, PrimOp::Eq | PrimOp::Ne) {
+                    let lit = match (&args[0], &args[1]) {
+                        (Operand::Const(Const::String(s)), other) => Some((s.as_bytes(), other)),
+                        (other, Operand::Const(Const::String(s))) => Some((s.as_bytes(), other)),
+                        _ => None,
+                    };
+                    if let Some((lit, other)) = lit {
+                        if let Operand::Const(Const::String(other_s)) = other {
+                            let eq = lit == other_s.as_bytes();
+                            let res = if *op == PrimOp::Eq { eq } else { !eq };
+                            ins.i32_const(i32::from(res));
+                            self.assign(cx, ins, dst, Repr::I32);
+                            return;
+                        }
+                        if lit.is_empty() {
+                            self.operand(cx, ins, other);
+                            ins.i32_load(mem(HDR, 4));
+                            if *op == PrimOp::Eq {
+                                ins.i32_eqz();
+                            } else {
+                                ins.i32_const(0);
+                                ins.i32_ne();
+                            }
+                            self.assign(cx, ins, dst, Repr::I32);
+                            return;
+                        }
+                        if lit.len() == 1 {
+                            self.operand(cx, ins, other);
+                            ins.i32_load(mem(HDR, 4));
+                            ins.i32_const(1);
+                            ins.i32_eq();
+                            ins.if_(BlockType::Result(ValType::I32));
+                            self.operand(cx, ins, other);
+                            ins.i32_load8_u(mem(HDR + 4, 1));
+                            ins.i32_const(lit[0] as i32);
+                            ins.i32_eq();
+                            ins.else_();
+                            ins.i32_const(0);
+                            ins.end();
+                            if *op == PrimOp::Ne {
+                                ins.i32_eqz();
+                            }
+                            self.assign(cx, ins, dst, Repr::I32);
+                            return;
+                        }
+                    }
+                }
                 for a in args {
                     self.operand(cx, ins, a);
                 }
@@ -1128,7 +1245,7 @@ impl<'m> Builder<'m> {
                 }
                 // A record held by value is a span of leaves, without an allocation.
                 if let Some(d) = dst
-                    && self.layout(cx.f.vars[d].ty).is_some()
+                    && cx.aggregate(d).is_some()
                 {
                     for a in args {
                         self.operand(cx, ins, a);
@@ -1184,7 +1301,9 @@ impl<'m> Builder<'m> {
             }
             Value::Field { base, index, .. } | Value::TupleGet { base, index } => {
                 if let Some(d) = dst {
-                    if let Some(i) = self.layout(cx.f.vars[*base].ty) {
+                    if cx.aggregate(*base).is_some()
+                        && let Some(i) = self.layout(cx.f.vars[*base].ty)
+                    {
                         // A record or tuple held by value: its field is a span of leaves, no
                         // pointer.
                         let span = self.values.get(i).field(*index);
@@ -1220,8 +1339,15 @@ impl<'m> Builder<'m> {
             }
             Value::Tuple(elems) => {
                 if let Some(d) = dst
-                    && self.layout(cx.f.vars[d].ty).is_some()
+                    && cx.aggregate(d).is_some()
                 {
+                    // If `opt::reuse` gave this unboxed tuple a reuse cell from an earlier boxed
+                    // unpack, release that empty cell block cleanly before assigning leaves.
+                    if let Some(cell) = cx.cell.take() {
+                        ins.local_get(cx.local(cell));
+                        let free = self.rt("drop_block");
+                        ins.call(free);
+                    }
                     for a in elems {
                         self.operand(cx, ins, a);
                     }
@@ -1742,14 +1868,22 @@ impl<'a> FnCtx<'a> {
                 _ => nparams += 1,
             }
         }
+        // Reuse cells allocated by `opt::reuse` inherit the unpacked value's `TypeId`, but they
+        // always hold a single nullable heap block pointer (never an aggregate span).
+        let cell_vars: FxHashSet<VarId> = f.unpacks.values().filter_map(|u| u.cell).collect();
         let mut next = nparams + extra;
         for (v, data) in f.vars.iter() {
             if f.params.contains(&v) {
                 continue;
             }
             local[ix(v)] = next;
+            if cell_vars.contains(&v) {
+                decls.push((1, ValType::I32));
+                next += 1;
+                continue;
+            }
             match b.leaves(data.ty) {
-                // A value held by value is a span of locals, one per scalar leaf, in field order.
+                // A value held by value is a span of locals, one per leaf, in field order.
                 Some(leaves) if !leaves.is_empty() => {
                     for &r in leaves {
                         decls.push((1, val(r)));
@@ -1821,6 +1955,28 @@ impl<'a> FnCtx<'a> {
             if let Some(v) = self.static_trail.pop() {
                 self.static_vars.remove(&v);
             }
+        }
+    }
+
+    fn const_i32(&self, o: &Operand) -> Option<i32> {
+        match o {
+            Operand::Const(Const::Int(n)) => Some(*n),
+            Operand::Var(v) => match self.static_vars.get(v) {
+                Some(StaticSlot::I32(n)) => Some(*n),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn const_i64(&self, o: &Operand) -> Option<i64> {
+        match o {
+            Operand::Const(Const::Int64(n)) => Some(*n),
+            Operand::Var(v) => match self.static_vars.get(v) {
+                Some(StaticSlot::I64(n)) => Some(*n),
+                _ => None,
+            },
+            _ => None,
         }
     }
 

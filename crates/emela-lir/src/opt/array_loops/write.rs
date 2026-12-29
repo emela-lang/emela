@@ -15,7 +15,7 @@
 use emela_core::{Builtin, TypeId};
 use rustc_hash::FxHashMap;
 
-use super::plan::{Limit, Places, Plan, array_of, cond_of, poly_of};
+use super::plan::{Limit, Places, Plan, array_of, bytes_of, cond_of, poly_of};
 use super::poly::{ArrayId, Atom, Cond, Poly};
 use super::turn::{Defs, Info, Role, Sym, Turn, is_total};
 use crate::ir::{
@@ -282,15 +282,18 @@ impl<'a> Writer<'a> {
     }
 
     fn atom(&mut self, a: Atom) -> Operand {
-        let array = match a {
+        let (op, array) = match a {
             Atom::Counter => unreachable!("the counter has no value in front of the loop"),
             Atom::Start(slot) => return self.turn.start.values[slot].clone(),
             Atom::Var(v) => return self.outer(v),
-            Atom::Size(ArrayId::Fixed(v)) => self.outer(v),
-            Atom::Size(ArrayId::Carried(slot)) => self.turn.start.values[slot].clone(),
+            Atom::Size(ArrayId::Fixed(v)) => (Builtin::ArraySize, self.outer(v)),
+            Atom::Size(ArrayId::Carried(slot)) => {
+                (Builtin::ArraySize, self.turn.start.values[slot].clone())
+            }
+            Atom::Size(ArrayId::Bytes(v)) => (Builtin::BytesSize, self.outer(v)),
         };
         let value = Value::Builtin {
-            op: Builtin::ArraySize,
+            op,
             args: vec![array],
         };
         define(self.f, &mut self.before, "size", INT, value)
@@ -709,7 +712,9 @@ impl<'a> Writer<'a> {
             Sym::Bool(c) => self.plan.truth(c).map(bool),
             Sym::Int(p) if info.ready && *p != Poly::atom(Atom::Var(v)) => Some(self.number(p)),
             Sym::Int(p) if !info.ready => self.position(p),
-            Sym::Array(ArrayId::Fixed(a)) if info.ready && *a != v => Some(self.outer(*a)),
+            Sym::Array(ArrayId::Fixed(a) | ArrayId::Bytes(a)) if info.ready && *a != v => {
+                Some(self.outer(*a))
+            }
             _ => None,
         }
     }
@@ -788,6 +793,51 @@ impl<'a> Writer<'a> {
                 return;
             }
         }
+        if let Value::Builtin {
+            op: Builtin::ArrayGetOr,
+            args,
+        } = value
+            && let (Some(arr), Operand::Var(idx)) = (array_of(self.turn, &args[0]), &args[1])
+            && self.plan.masked_arrays.contains(&(arr, *idx))
+        {
+            let load = Value::Builtin {
+                op: Builtin::ArrayLoadUnchecked,
+                args: vec![self.operand(&args[0]), self.operand(&args[1])],
+            };
+            let dst = dst.map(|d| self.renamed(d));
+            out.push(self.f.stmts.alloc(Stmt::Let {
+                dst,
+                value: load,
+                on_defect: None,
+                on_suspend: None,
+            }));
+            return;
+        }
+        if let Value::Builtin {
+            op: Builtin::BytesGetOr,
+            args,
+        } = value
+            && let Some(b) = bytes_of(self.turn, &args[0])
+            && (matches!(&args[1], Operand::Var(idx) if self.plan.masked_arrays.contains(&(b, *idx)))
+                || poly_of(self.turn, &args[1]).is_some_and(|at| {
+                    at.split_counter()
+                        .is_some_and(|(slope, _)| slope == Poly::constant(1))
+                        && self.plan.find(Some(b), &at).is_some()
+                }))
+        {
+            let load = Value::Builtin {
+                op: Builtin::BytesLoadUnchecked,
+                args: vec![self.operand(&args[0]), self.operand(&args[1])],
+            };
+            let dst = dst.map(|d| self.renamed(d));
+            out.push(self.f.stmts.alloc(Stmt::Let {
+                dst,
+                value: load,
+                on_defect: None,
+                on_suspend: None,
+            }));
+            return;
+        }
         let in_place = self.writes_in_place(value);
         let (own, mut value) = self.value(value);
         out.extend(own);
@@ -830,6 +880,9 @@ impl<'a> Writer<'a> {
         };
         let known = match self.operand(&cond) {
             Operand::Const(Const::Bool(b)) => Some(b),
+            _ if matches!(cond, Operand::Var(c) if self.plan.known_true_vars.contains(&c)) => {
+                Some(true)
+            }
             _ => self.plan.truth(&cond_of(self.turn, &cond)),
         };
         let left = if let Some(b) = known {

@@ -68,14 +68,19 @@ fn main() {
 }
 ";
 
-/// A record with a reference field (`name`) rebuilt in a tail function. The two strings are
-/// computed before the old record, so the `drop` reference counting places is immediately before
-/// the `Make` the reuse rewrites; the old record's `name` field is a heap string, so a reuse that
-/// forgot to release it would leak it (the leak check fails).
+/// A multi-variant enum constructor with a reference field (`name`) rebuilt in a tail function
+/// (a single-variant record that never boxes is held by value on C, like `Body` above, so a
+/// two-variant enum keeps the heap block that reuse overwrites). The two strings are computed
+/// before the old value, so the `drop` reference counting places is immediately before the `Make`
+/// the reuse rewrites; the old `Tagged`'s `name` field is a heap string, so a reuse that forgot
+/// to release it would leak it (the leak check fails).
 const REFERENCE_PROGRAM: &str = "\
-type Tagged(name: String, n: Int)
+enum TaggedBox {
+  Tagged(name: String, n: Int)
+  Blank
+}
 
-fn rebuild(i: Int) -> Tagged {
+fn rebuild(i: Int) -> TaggedBox {
   j = i + 1
   old_name = \"old #{j}\"
   new_name = \"new #{j + 1000}\"
@@ -89,7 +94,11 @@ fn go(i: Int, total: Int) -> Int {
     total
   } else {
     t = rebuild(i)
-    go(i + 1, total + t.n + String.byte_size(t.name))
+    add = t match {
+      Tagged(name:, n:) -> n + String.byte_size(name)
+      Blank -> 0
+    }
+    go(i + 1, total + add)
   }
 }
 

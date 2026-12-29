@@ -331,7 +331,6 @@ fn int_to_string(b: &mut Builder, ins: &mut InstructionSink) {
     const I: u32 = 3;
     const P: u32 = 4;
     const LEN: u32 = 5;
-    const J: u32 = 6;
     ins.i32_const(0);
     ins.local_set(NEG);
     ins.local_get(0);
@@ -392,32 +391,12 @@ fn int_to_string(b: &mut Builder, ins: &mut InstructionSink) {
     ins.local_get(LEN);
     ins.i64_extend_i32_u();
     ins.call(rt(b, "str_new"));
-    ins.local_set(P);
-    ins.i32_const(0);
-    ins.local_set(J);
-    ins.block(BlockType::Empty);
-    ins.loop_(BlockType::Empty);
-    ins.local_get(J);
-    ins.local_get(LEN);
-    ins.i32_ge_u();
-    ins.br_if(1);
-    ins.local_get(P);
+    ins.local_tee(P);
     ins.i32_const((HDR + 4) as i32);
     ins.i32_add();
-    ins.local_get(J);
-    ins.i32_add();
     ins.local_get(I);
-    ins.local_get(J);
-    ins.i32_add();
-    ins.i32_load8_u(mem(0, 1));
-    ins.i32_store8(mem(0, 1));
-    ins.local_get(J);
-    ins.i32_const(1);
-    ins.i32_add();
-    ins.local_set(J);
-    ins.br(0);
-    ins.end();
-    ins.end();
+    ins.local_get(LEN);
+    ins.memory_copy(0, 0);
     ins.local_get(P);
 }
 
@@ -437,7 +416,6 @@ pub(in crate::emit::runtime) fn int64_digits(
     const I: u32 = 2;
     const P: u32 = 3;
     const LEN: u32 = 4;
-    const J: u32 = 5;
     const U: u32 = 6;
     if signed {
         ins.local_get(0);
@@ -501,31 +479,11 @@ pub(in crate::emit::runtime) fn int64_digits(
     ins.local_get(LEN);
     ins.i64_extend_i32_u();
     ins.call(rt(b, "str_new"));
-    ins.local_set(P);
-    ins.i32_const(0);
-    ins.local_set(J);
-    ins.block(BlockType::Empty);
-    ins.loop_(BlockType::Empty);
-    ins.local_get(J);
-    ins.local_get(LEN);
-    ins.i32_ge_u();
-    ins.br_if(1);
-    ins.local_get(P);
+    ins.local_tee(P);
     ins.i32_const((HDR + 4) as i32);
     ins.i32_add();
-    ins.local_get(J);
-    ins.i32_add();
     ins.local_get(I);
-    ins.local_get(J);
-    ins.i32_add();
-    ins.i32_load8_u(mem(0, 1));
-    ins.i32_store8(mem(0, 1));
-    ins.local_get(J);
-    ins.i32_const(1);
-    ins.i32_add();
-    ins.local_set(J);
-    ins.br(0);
-    ins.end();
-    ins.end();
+    ins.local_get(LEN);
+    ins.memory_copy(0, 0);
     ins.local_get(P);
 }

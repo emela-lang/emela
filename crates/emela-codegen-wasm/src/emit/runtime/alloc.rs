@@ -15,8 +15,10 @@ const OOM_MESSAGE_KEY: &str = "alloc.oom_message";
 /// The size of the largest block served by a size-class bin, in bytes. A block is the object
 /// header plus 8-byte slots, so its size is a multiple of 8: the bins are 16, 24, ..., 256.
 const MAX_CLASS: u32 = 256;
+/// The largest slot count served by a size-class bin (`(MAX_CLASS - HDR) / 8`).
+const MAX_SLOTS: u32 = (MAX_CLASS - HDR) / 8;
 /// The number of size classes, one per multiple of 8 from [`HDR`] to [`MAX_CLASS`].
-const BINS: u32 = (MAX_CLASS - HDR) / 8 + 1;
+const BINS: u32 = MAX_SLOTS + 1;
 /// Where [`setup`] records the offset of the bin heads in `Builder::rt_data`. There is one i32
 /// head per size class: the first free block of that size, linked to the next through `aux`.
 const BINS_KEY: &str = "alloc.bins";
@@ -105,14 +107,22 @@ pub(super) fn drop_block_used(b: &Builder) -> bool {
             .values()
             .any(|k| matches!(k, DropKind::Block | DropKind::Cell(_)))
             || f.unpacks.values().any(|u| u.cell.is_none())
+            || f.reuse.keys().any(|&s| {
+                f.stmts[s]
+                    .dst()
+                    .is_some_and(|d| b.layout(f.vars[d].ty).is_some())
+            })
     })
 }
 
 /// Whether a function of the module takes an object apart with a call of `unpack`.
 pub(super) fn unpack_used(b: &Builder) -> bool {
-    b.m.functions
-        .iter()
-        .any(|(_, f)| f.unpacks.values().any(unpacked_by_call))
+    b.m.functions.iter().any(|(_, f)| {
+        f.unpacks.iter().any(|(&s, u)| {
+            unpacked_by_call(u)
+                && !matches!(f.stmts[s], Stmt::Drop(v) if b.layout(f.vars[v].ty).is_some())
+        })
+    })
 }
 
 // ---- allocation and reference counting ----
@@ -182,19 +192,18 @@ fn bin_bit(b: &Builder, ins: &mut InstructionSink, slot: u32) {
 /// links stay unchanged); otherwise it hands out the whole block. In this backend an allocation
 /// failure is not a defect: [`heap_reserve`] traps before the bump pointer moves.
 fn alloc(b: &mut Builder, ins: &mut InstructionSink) {
+    // The size-class path, for a block no larger than the last bin (`nslots <= MAX_SLOTS`).
+    // Checking `nslots` directly avoids multiplying by 8 and adding `HDR` on the bin-hit fast path.
     ins.local_get(0);
-    ins.i32_const(8);
-    ins.i32_mul();
-    ins.i32_const(HDR as i32);
-    ins.i32_add();
-    ins.local_set(ALLOC_NEED);
-    // The size-class path, for a block no larger than the last bin.
-    ins.local_get(ALLOC_NEED);
-    ins.i32_const(MAX_CLASS as i32);
+    ins.i32_const(MAX_SLOTS as i32);
     ins.i32_le_u();
     ins.if_(BlockType::Empty);
-    bin_slot(b, ins, ALLOC_NEED, ALLOC_IDX);
-    ins.local_get(ALLOC_IDX);
+    ins.i32_const(bins_offset(b) as i32);
+    ins.local_get(0);
+    ins.i32_const(2);
+    ins.i32_shl();
+    ins.i32_add();
+    ins.local_tee(ALLOC_IDX);
     ins.i32_load(mem(0, 4));
     ins.local_tee(ALLOC_CUR);
     ins.i32_eqz();
@@ -202,11 +211,7 @@ fn alloc(b: &mut Builder, ins: &mut InstructionSink) {
     // The bin is empty: the lowest bit of the map from the requested class up names the next one.
     ins.i32_const(map_offset(b) as i32);
     ins.i32_load(mem(0, 4));
-    ins.local_get(ALLOC_NEED);
-    ins.i32_const(HDR as i32);
-    ins.i32_sub();
-    ins.i32_const(3);
-    ins.i32_shr_u();
+    ins.local_get(0);
     ins.i32_shr_u();
     ins.local_tee(ALLOC_NEXT);
     ins.if_(BlockType::Empty);
@@ -250,6 +255,12 @@ fn alloc(b: &mut Builder, ins: &mut InstructionSink) {
     ins.return_();
     ins.end();
     ins.end();
+    ins.local_get(0);
+    ins.i32_const(3);
+    ins.i32_shl();
+    ins.i32_const(HDR as i32);
+    ins.i32_add();
+    ins.local_set(ALLOC_NEED);
     // First fit over the blocks larger than the last class.
     ins.i32_const(0);
     ins.local_set(ALLOC_PREV);
@@ -685,24 +696,22 @@ fn drop_block(b: &Builder, ins: &mut InstructionSink) {
     ins.end();
     ins.local_get(0);
     ins.i32_load(mem(0, 4));
-    ins.local_set(RC);
-    ins.local_get(RC);
-    ins.i32_eqz();
+    ins.local_tee(RC);
+    ins.i32_const(1);
+    ins.i32_ne();
     ins.if_(BlockType::Empty);
-    ins.return_();
-    ins.end();
+    // Static (`rc == 0`) is untouched; shared (`rc > 1`) only decrements.
+    ins.local_get(RC);
+    ins.if_(BlockType::Empty);
+    ins.local_get(0);
     ins.local_get(RC);
     ins.i32_const(1);
     ins.i32_sub();
-    ins.local_set(RC);
-    ins.local_get(0);
-    ins.local_get(RC);
     ins.i32_store(mem(0, 4));
-    ins.local_get(RC);
-    ins.if_(BlockType::Empty);
+    ins.end();
     ins.return_();
     ins.end();
-    // The size word says how the block goes back (a bin slot, or its size in bytes).
+    // `rc == 1`: `free_raw` overwrites the header's `rc` word directly, so skip storing 0.
     ins.local_get(0);
     ins.i32_load(mem(SIZE_AT, 4));
     ins.local_set(SIZE);
@@ -749,27 +758,22 @@ fn unpack(b: &Builder, ins: &mut InstructionSink) {
 /// object is pushed onto the worklist `push` of objects to free. `c` and `crc` are scratch.
 fn release_slot(ins: &mut InstructionSink, q: u32, i: u32, c: u32, crc: u32, push: u32) {
     ins.local_get(q);
-    ins.i32_const(HDR as i32);
-    ins.i32_add();
     ins.local_get(i);
-    ins.i32_const(8);
-    ins.i32_mul();
+    ins.i32_const(3);
+    ins.i32_shl();
     ins.i32_add();
-    ins.i32_load(mem(0, 4));
-    ins.local_set(c);
-    ins.local_get(c);
+    ins.i32_load(mem(HDR, 4));
+    ins.local_tee(c);
     ins.if_(BlockType::Empty);
     ins.local_get(c);
     ins.i32_load(mem(0, 4));
-    ins.local_set(crc);
-    ins.local_get(crc);
+    ins.local_tee(crc);
     ins.if_(BlockType::Empty);
+    ins.local_get(c);
     ins.local_get(crc);
     ins.i32_const(1);
     ins.i32_sub();
-    ins.local_set(crc);
-    ins.local_get(c);
-    ins.local_get(crc);
+    ins.local_tee(crc);
     ins.i32_store(mem(0, 4));
     ins.local_get(crc);
     ins.i32_eqz();
@@ -788,8 +792,9 @@ fn release_slot(ins: &mut InstructionSink, q: u32, i: u32, c: u32, crc: u32, pus
 /// address of the bin slot with bit 0 set; otherwise the size in bytes (`> MAX_CLASS`), which is
 /// inserted into the address-ordered `G_FREE` list by [`free_large`].
 fn free_raw(b: &Builder, ins: &mut InstructionSink, q: u32, size: u32) {
-    /// The scratch local of `drop` for the bin slot.
+    /// The scratch locals of `free` / `drop_block` for the bin slot and previous bin head.
     const SLOT: u32 = 13;
+    const HEAD: u32 = 11;
     ins.local_get(size);
     ins.i32_const(1);
     ins.i32_and();
@@ -807,10 +812,10 @@ fn free_raw(b: &Builder, ins: &mut InstructionSink, q: u32, size: u32) {
     ins.local_get(q);
     ins.local_get(SLOT);
     ins.i32_load(mem(0, 4));
+    ins.local_tee(HEAD);
     ins.i32_store(mem(4, 4));
-    // The bin was empty when the link just written is null.
-    ins.local_get(q);
-    ins.i32_load(mem(4, 4));
+    // The bin was empty when the old head is null.
+    ins.local_get(HEAD);
     ins.i32_eqz();
     ins.if_(BlockType::Empty);
     ins.i32_const(map_offset(b) as i32);
@@ -978,26 +983,17 @@ fn ev_lookup(ins: &mut InstructionSink) {
     ins.i32_sub();
     ins.local_set(I);
     ins.local_get(0);
-    ins.i32_const((HDR + 16) as i32);
-    ins.i32_add();
     ins.local_get(I);
     ins.i32_const(4);
     ins.i32_shl();
     ins.i32_add();
-    ins.i32_load(mem(0, 4));
-    ins.local_set(E);
-    ins.local_get(E);
+    ins.local_tee(E);
+    ins.i32_load(mem(HDR + 16, 4));
     ins.local_get(1);
     ins.i32_eq();
     ins.if_(BlockType::Empty);
-    ins.local_get(0);
-    ins.i32_const((HDR + 16) as i32);
-    ins.i32_add();
-    ins.local_get(I);
-    ins.i32_const(4);
-    ins.i32_shl();
-    ins.i32_add();
-    ins.i32_load(mem(8, 4));
+    ins.local_get(E);
+    ins.i32_load(mem(HDR + 24, 4));
     ins.return_();
     ins.end();
     ins.br(0);

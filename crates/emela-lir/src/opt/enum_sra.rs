@@ -322,14 +322,45 @@ fn collect_seq_exits(
     info: &mut ProducerInfo,
 ) -> Option<()> {
     let seq = &f.seqs[seq_id];
-    // Any nested statement could break to `target_label`; walk nested statements if we're tracking
-    // a block label to catch early breaks.
+    // Any nested statement could break to `target_label`; allow the common `from_core` match shape
+    // where a tail `Switch`/`If` with `dst: None` and `Term::Unreachable` breaks to `target_label`
+    // from its arms, and bail out on any other nested break.
     if let Some(lbl) = target_label {
-        for &sid in &seq.stmts {
-            if stmt_breaks_to(f, sid, lbl) {
-                // Bail out on non-trivial nested breaks to the block label to keep rewriting exact.
-                return None;
+        let n = seq.stmts.len();
+        for (idx, &sid) in seq.stmts.iter().enumerate() {
+            if !stmt_breaks_to(f, sid, lbl) {
+                continue;
             }
+            if idx + 1 == n && matches!(seq.term, Term::Unreachable) {
+                match &f.stmts[sid] {
+                    Stmt::Switch {
+                        dst: None,
+                        cases,
+                        default,
+                        ..
+                    } => {
+                        for case in cases {
+                            collect_seq_exits(f, case.body, Some(lbl), enum_id, use_counts, info)?;
+                        }
+                        if let Some(def) = default {
+                            collect_seq_exits(f, *def, Some(lbl), enum_id, use_counts, info)?;
+                        }
+                        return Some(());
+                    }
+                    Stmt::If {
+                        dst: None,
+                        then,
+                        else_,
+                        ..
+                    } => {
+                        collect_seq_exits(f, *then, Some(lbl), enum_id, use_counts, info)?;
+                        collect_seq_exits(f, *else_, Some(lbl), enum_id, use_counts, info)?;
+                        return Some(());
+                    }
+                    _ => return None,
+                }
+            }
+            return None;
         }
     }
     match &seq.term {

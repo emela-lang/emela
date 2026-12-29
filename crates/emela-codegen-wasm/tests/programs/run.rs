@@ -1027,6 +1027,110 @@ fn main() {
 }
 
 #[test]
+fn dense_literal_switch_inline_shifts_and_string_fast_paths() {
+    let Some(out) = stderr(
+        "fast-paths",
+        r#"
+import Std.Array.{Array}
+import Std.Bytes.{Bytes}
+
+fn opcode(op: Int) -> Int {
+  op match {
+    -2 -> 100
+    -1 -> 101
+    0 -> 102
+    1 -> 103
+    3 -> 104
+    _ -> -99
+  }
+}
+
+fn ascii_byte(b: Int) -> Int {
+  b match {
+    34 -> 1
+    45 -> 2
+    48 -> 3
+    49 -> 3
+    50 -> 3
+    51 -> 3
+    52 -> 3
+    53 -> 3
+    54 -> 3
+    55 -> 3
+    56 -> 3
+    57 -> 3
+    91 -> 4
+    102 -> 5
+    110 -> 6
+    116 -> 7
+    123 -> 8
+    _ -> 0
+  }
+}
+
+fn dyn_shifts(x: Int, k: Int) -> Int {
+  Int.shift_left(x, k) + Int.shift_right(x, k) + Int.shift_right_unsigned(x, k)
+}
+
+fn dyn_shifts64(x: Int64, k: Int) -> Int64 {
+  Int64.shift_left(x, k) + Int64.shift_right(x, k) + Int64.shift_right_unsigned(x, k)
+}
+
+fn main() {
+  min_i = -2147483647 - 1
+  # Dense i32 literal switches (negative min, offset ASCII keys, and extreme out-of-range values)
+  dbg([opcode(-3), opcode(-2), opcode(-1), opcode(0), opcode(2), opcode(3), opcode(4), opcode(min_i), opcode(2147483647)])
+  dbg([ascii_byte(33), ascii_byte(34), ascii_byte(48), ascii_byte(57), ascii_byte(123), ascii_byte(124), ascii_byte(-1)])
+
+  # Constant and dynamic shifts + signed div/rem edge cases
+  x = dbg(-17)
+  dbg([Int.shift_left(x, 0), Int.shift_left(x, 3), Int.shift_left(x, 32), Int.shift_right(x, 2), Int.shift_right(x, 32), Int.shift_right_unsigned(x, 28), Int.shift_right_unsigned(x, 32)])
+  dbg([dyn_shifts(x, 0), dyn_shifts(x, 2), dyn_shifts(x, 32)])
+  big = Int64.from_int(-17)
+  dbg([Int64.to_string(Int64.shift_left(big, 0)), Int64.to_string(Int64.shift_left(big, 4)), Int64.to_string(Int64.shift_left(big, 64)), Int64.to_string(Int64.shift_right(big, 64)), Int64.to_string(dyn_shifts64(big, 2)), Int64.to_string(dyn_shifts64(big, 64))])
+  dbg([min_i / -1, min_i % -1, x / 5, x % 5, -x])
+
+  # String/Bytes fast paths across word boundaries (0..17 bytes)
+  s16 = "0123456789abcdef"
+  s16_diff_end = "0123456789abcdeg"
+  s17 = "0123456789abcdefX"
+  dbg([s16 == s16, s16 == s16_diff_end, s16 < s16_diff_end, s16_diff_end > s16, s16 < s17, String.starts_with(s17, s16), String.ends_with(s17, "89abcdefX"), String.ends_with(s17, "89abcdefY")])
+  dbg([String.byte_size(""), String.byte_size(s17), Bytes.size(Bytes.encode_utf8(s17))])
+  dbg([String.append("", "a"), String.append("a", ""), String.append("", "")])
+  dbg([String.trim(""), String.trim("   \t\n\r "), String.trim("abc"), String.trim(" \t abc \r\n"), String.trim("\u{00a0} \u{3000}hi\u{2000} \u{00a0}")])
+  dbg([String.split("", ","), String.split(",", ","), String.split(",a,,b,", ","), String.split("0123456789,abcdefghij,klm", ",")])
+  dbg([String.join([], ","), String.join(["a"], ","), String.join(["a", "", "bc"], ""), String.join(["a", "b", "c"], "::")])
+  b = Bytes.concat([Bytes.encode_utf8(""), Bytes.encode_utf8("hello"), Bytes.encode_utf8(" "), Bytes.encode_utf8("world")])
+  dbg(Bytes.decode_utf8(b) |> Option.or("err"))
+  dbg(Array.concat([Array.from_list([1, 2]), Array.empty(), Array.from_list([3, 4, 5])]))
+  dbg(Array.concat([Array.from_list(["a", "b"]), Array.from_list(["c"])]))
+}
+"#,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        out,
+        "[-99, 100, 101, 102, -99, 104, -99, -99, -99]\n\
+         [0, 1, 3, 3, 8, 0, 0]\n\
+         -17\n\
+         [-17, -136, 0, -5, -1, 15, 0]\n\
+         [-51, 1073741746, -1]\n\
+         [\"-17\", \"-272\", \"0\", \"-1\", \"4611686018427387826\", \"-1\"]\n\
+         [-2147483648, 0, -3, -2, 17]\n\
+         [True, False, True, True, True, True, True, False]\n\
+         [0, 17, 17]\n\
+         [\"a\", \"a\", \"\"]\n\
+         [\"\", \"\", \"abc\", \"abc\", \"hi\"]\n\
+         [[\"\"], [\"\", \"\"], [\"\", \"a\", \"\", \"b\", \"\"], [\"0123456789\", \"abcdefghij\", \"klm\"]]\n\
+         [\"\", \"a\", \"abc\", \"a::b::c\"]\n\
+         \"hello world\"\n\
+         Array.from_list([1, 2, 3, 4, 5])\n\
+         Array.from_list([\"a\", \"b\", \"c\"])\n"
+    );
+}
+
+#[test]
 fn array_map_range_stops_at_a_defect() {
     // The fused `Array.from_list(List.map(List.range(lo, hi), f))` calls `f` in a loop. A defect
     // is not part of `f`'s type, so the loop must stop at the first one and nothing after the

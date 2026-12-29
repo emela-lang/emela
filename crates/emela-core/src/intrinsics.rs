@@ -274,6 +274,9 @@ pub enum Builtin {
     /// argument is evaluated once, in `b`, `index`, `d` order, and `d` is evaluated even when
     /// `index` is in range.
     BytesGetOr,
+    /// `$Bytes.load_unchecked(b, index)`: the byte at `index`, in `0..=255`. Only the low IR makes
+    /// it (`emela_lir::opt::array_loops`), where it has proved that `0 <= index < Bytes.size(b)`.
+    BytesLoadUnchecked,
 }
 
 /// A simple representation of builtin types, converted to the type checker's `Ty` by `Sig::to_ty`.
@@ -711,6 +714,9 @@ impl Builtin {
                 )
             },
             Builtin::BytesGetOr => info(Some("$Bytes"), "get_or", &[Bytes, Int, Int], Int),
+            Builtin::BytesLoadUnchecked => {
+                info(Some("$Bytes"), "load_unchecked", &[Bytes, Int], Int)
+            }
         }
     }
 

@@ -118,6 +118,9 @@ impl Builder<'_> {
                 // widest `recur`.
                 let mut slot = 0u32;
                 for (o, &v) in args.iter().zip(&vars) {
+                    if matches!(o, Operand::Var(src) if *src == v) {
+                        continue;
+                    }
                     self.operand(cx, ins, o);
                     if let Some(n) = cx.aggregate(v) {
                         for i in (0..n).rev() {
@@ -132,7 +135,10 @@ impl Builder<'_> {
                     }
                 }
                 let mut slot = 0u32;
-                for &v in &vars {
+                for (o, &v) in args.iter().zip(&vars) {
+                    if matches!(o, Operand::Var(src) if *src == v) {
+                        continue;
+                    }
                     if let Some(n) = cx.aggregate(v) {
                         for i in 0..n {
                             let r = cx.leaf_repr(v, i);
@@ -272,15 +278,30 @@ impl Builder<'_> {
             Stmt::Protect { .. } => self.internal(format!("protect left in {}", cx.f.name)),
             Stmt::Dup(v) => self.dup(cx, ins, v),
             Stmt::Drop(v) => {
-                // A value held by value owns no reference: nothing to release.
-                if cx.aggregate(v).is_some() {
+                if let Some(n) = cx.aggregate(v) {
+                    if let Some(unpack) = cx.f.unpacks.get(&id) {
+                        self.unpack_aggregate(cx, ins, v, unpack);
+                        return;
+                    }
+                    // All-scalar values have no `Ref` leaves; mixed-ref tuples drop each `Ref`
+                    // leaf directly.
+                    let mut drop_fn = None;
+                    for i in 0..n {
+                        if cx.leaf_repr(v, i) == Repr::Ref {
+                            let f = *drop_fn.get_or_insert_with(|| self.rt("drop"));
+                            ins.local_get(cx.leaf(v, i));
+                            ins.call(f);
+                        }
+                    }
                     return;
                 }
                 if let Some(unpack) = cx.f.unpacks.get(&id) {
                     self.unpack(cx, ins, v, unpack);
                     return;
                 }
-                if cx.f.drop_kinds.get(&id) == Some(&DropKind::Static) {
+                if cx.f.drop_kinds.get(&id) == Some(&DropKind::Static)
+                    || cx.static_vars.contains_key(&v)
+                {
                     return;
                 }
                 ins.local_get(cx.local(v));
@@ -316,7 +337,12 @@ impl Builder<'_> {
         dst: Option<VarId>,
         scrutinee: Scrutinee,
     ) {
-        if matches!(scrutinee, Scrutinee::Lit(_)) {
+        if let Scrutinee::Lit(v) = scrutinee {
+            if cx.f.vars[v].repr == Repr::I32
+                && let Some((min, width)) = lit_i32_table_span(cases)
+            {
+                return self.switch_lit_table(cx, ins, cases, default, dst, v, min, width);
+            }
             return self.switch_chain(cx, ins, cases, 0, default, dst, scrutinee);
         }
         // The verifier gives a tag switch only variant keys, in range of the enum, each once.
@@ -335,6 +361,66 @@ impl Builder<'_> {
             return self.switch_chain(cx, ins, cases, 0, default, dst, scrutinee);
         }
         self.switch_table(cx, ins, cases, default, dst, scrutinee, width);
+    }
+
+    /// A dense `i32` literal switch dispatched with `br_table` on `scrutinee.wrapping_sub(min)`.
+    /// Values outside `[min, min + width - 1]` wrap to `>= width` unsigned and take the default.
+    #[allow(clippy::too_many_arguments)]
+    fn switch_lit_table(
+        &mut self,
+        cx: &mut FnCtx,
+        ins: &mut InstructionSink,
+        cases: &[emela_lir::Case],
+        default: &Option<SeqId>,
+        dst: Option<VarId>,
+        v: VarId,
+        min: i32,
+        width: usize,
+    ) {
+        let n = cases.len();
+        ins.block(BlockType::Empty);
+        cx.push(Lbl::Other);
+        ins.block(BlockType::Empty);
+        cx.push(Lbl::Other);
+        for _ in 0..n {
+            ins.block(BlockType::Empty);
+            cx.push(Lbl::Other);
+        }
+        ins.local_get(cx.local(v));
+        if min != 0 {
+            ins.i32_const(min);
+            ins.i32_sub();
+        }
+        let mut targets = vec![n as u32; width];
+        for (i, case) in cases.iter().enumerate() {
+            for key in &case.keys {
+                if let CaseKey::Lit(Const::Int(k)) = key {
+                    let off = (*k as i64 - min as i64) as usize;
+                    // First matching case wins if a duplicate key ever survived `--no-opt`.
+                    if targets[off] == n as u32 {
+                        targets[off] = i as u32;
+                    }
+                }
+            }
+        }
+        ins.br_table(targets, n as u32);
+        for (i, case) in cases.iter().enumerate() {
+            cx.pop();
+            ins.end();
+            let body = case.body;
+            self.seq(cx, ins, body, dst);
+            ins.br((n - i) as u32);
+        }
+        cx.pop();
+        ins.end();
+        match default {
+            Some(d) => self.seq(cx, ins, *d, dst),
+            None => {
+                ins.unreachable();
+            }
+        }
+        cx.pop();
+        ins.end();
     }
 
     /// A switch as one nested block per case, dispatched by `br_table`, with a block around them
@@ -548,29 +634,14 @@ impl Builder<'_> {
         }
     }
 
-    /// Adds a reference to the value of `v`.
-    fn dup(&mut self, cx: &mut FnCtx, ins: &mut InstructionSink, v: VarId) {
-        // A value held by value owns no reference: nothing to count (the C backend's
-        // `count` does the same).
-        if cx.aggregate(v).is_some() {
-            return;
-        }
-        ins.local_get(cx.local(v));
-        // `dup`: count the object unless it is null or static (rc == 0).
-        let obj = cx.scratch(Repr::I32, 0);
-        let rc = cx.scratch(Repr::Ref, 0);
-        ins.local_set(obj);
+    /// Inline `dup` on a reference already stored in local `obj`, using `rc` as scratch.
+    pub(super) fn dup_local(ins: &mut InstructionSink, obj: u32, rc: u32) {
         ins.local_get(obj);
-        ins.i32_eqz();
         ins.if_(BlockType::Empty);
-        ins.else_();
         ins.local_get(obj);
         ins.i32_load(mem(0, 4));
-        ins.local_set(rc);
-        ins.local_get(rc);
-        ins.i32_eqz();
+        ins.local_tee(rc);
         ins.if_(BlockType::Empty);
-        ins.else_();
         ins.local_get(obj);
         ins.local_get(rc);
         ins.i32_const(1);
@@ -578,6 +649,60 @@ impl Builder<'_> {
         ins.i32_store(mem(0, 4));
         ins.end();
         ins.end();
+    }
+
+    /// Adds a reference to the value of `v`.
+    pub(super) fn dup(&mut self, cx: &mut FnCtx, ins: &mut InstructionSink, v: VarId) {
+        if let Some(n) = cx.aggregate(v) {
+            // All-scalar values have no `Ref` leaves; mixed-ref tuples dup each `Ref` leaf.
+            let rc = cx.scratch(Repr::I32, 0);
+            for i in 0..n {
+                if cx.leaf_repr(v, i) == Repr::Ref {
+                    Self::dup_local(ins, cx.leaf(v, i), rc);
+                }
+            }
+            return;
+        }
+        // Promoted static heap objects and string literals have `rc == 0` and need no check.
+        if cx.static_vars.contains_key(&v) {
+            return;
+        }
+        Self::dup_local(ins, cx.local(v), cx.scratch(Repr::I32, 0));
+    }
+
+    /// A `drop` that takes apart an unboxed mixed-ref tuple: every `moved` field transfers its
+    /// reference to its view local with no work, every `rest` field drops its `Ref` leaves, and
+    /// any reuse cell becomes null (`0`) because the tuple was never heap-allocated.
+    fn unpack_aggregate(
+        &mut self,
+        cx: &mut FnCtx,
+        ins: &mut InstructionSink,
+        v: VarId,
+        unpack: &Unpack,
+    ) {
+        let Some(layout_idx) = self.layout(cx.f.vars[v].ty) else {
+            self.internal(format!(
+                "unpacked aggregate without layout in {}",
+                cx.f.name
+            ));
+            return;
+        };
+        let mut drop_fn = None;
+        for &slot in &unpack.rest {
+            let span = self.values.get(layout_idx).field(slot);
+            for k in 0..span.len {
+                let leaf_idx = (span.start + k) as u32;
+                if cx.leaf_repr(v, leaf_idx) == Repr::Ref {
+                    let f = *drop_fn.get_or_insert_with(|| self.rt("drop"));
+                    ins.local_get(cx.leaf(v, leaf_idx));
+                    ins.call(f);
+                }
+            }
+        }
+        if let Some(cell) = unpack.cell {
+            ins.i32_const(0);
+            ins.local_set(cx.local(cell));
+        }
     }
 
     /// A `drop` that takes its value apart (`emela_lir::opt::reuse`, [`Unpack`]).
@@ -1116,4 +1241,32 @@ pub(super) fn to_word(ins: &mut InstructionSink, repr: Repr) {
             ins.i64_const(0);
         }
     }
+}
+
+/// Maximum `br_table` size for an `i32` literal switch (keeps sparse tables compact).
+const LIT_SWITCH_TABLE_MAX_WIDTH: u64 = 256;
+
+/// `(min, width)` for an `i32` literal switch when dense enough for a `br_table`.
+fn lit_i32_table_span(cases: &[emela_lir::Case]) -> Option<(i32, usize)> {
+    let mut count = 0usize;
+    let mut min = i32::MAX;
+    let mut max = i32::MIN;
+    for case in cases {
+        for key in &case.keys {
+            let CaseKey::Lit(Const::Int(k)) = key else {
+                return None;
+            };
+            count += 1;
+            min = min.min(*k);
+            max = max.max(*k);
+        }
+    }
+    if count < SWITCH_TABLE_MIN_CASES {
+        return None;
+    }
+    let width = (max as i64 - min as i64 + 1) as u64;
+    if width > LIT_SWITCH_TABLE_MAX_WIDTH || width > (SWITCH_TABLE_WIDTH_SCALE * count) as u64 {
+        return None;
+    }
+    Some((min, width as usize))
 }

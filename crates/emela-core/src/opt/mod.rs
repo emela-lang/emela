@@ -262,6 +262,7 @@ pub mod fusion;
 pub(crate) mod handlers;
 pub mod r#loop;
 pub mod reduce;
+pub(crate) mod spec_ho;
 pub(crate) mod suspension;
 #[cfg(test)]
 mod testing;
@@ -547,6 +548,9 @@ pub struct Stats {
     /// Loops over an array composed into the loop that read the array they built: one loop and
     /// one array less each.
     pub array_compose: u32,
+    /// Higher-order recursive/loop functions specialized for a known pure lambda argument
+    /// ([`spec_ho`]).
+    pub spec_ho: u32,
     /// Calls of an operation of a handler known at compile time turned into direct calls
     /// ([`handlers`]).
     pub handlers: u32,
@@ -609,6 +613,7 @@ impl Stats {
         self.dead += other.dead;
         self.in_range += other.in_range;
         self.array_compose += other.array_compose;
+        self.spec_ho += other.spec_ho;
         self.handlers += other.handlers;
         self.unmade += other.unmade;
         self.deopt += other.deopt;
@@ -661,6 +666,7 @@ impl Stats {
             && self.dead == 0
             && self.in_range == 0
             && self.array_compose == 0
+            && self.spec_ho == 0
             && self.handlers == 0
             && self.unmade == 0
     }
@@ -857,11 +863,70 @@ pub(crate) fn after_monomorphization(
         stats.deopt += done.deopt;
         check_after(m, done.applied > 0);
     }
+    let spec_ho_applied = if rules.delta {
+        let n = spec_ho::run(m);
+        stats.spec_ho += n;
+        check_after(m, n > 0);
+        n
+    } else {
+        0
+    };
     if rules.delta {
-        let done = reduce::delta(m, core_fns);
+        // After the fusion stage, `Option.or` no longer needs to stay unexpanded as a fusion hook;
+        // letting δ expand it eliminates `Some` wrappers around `Map.get`, `Bytes.decode_utf8`, etc.
+        let delta_core_fns: CoreFns = core_fns
+            .iter()
+            .filter(|(_, cf)| !matches!(cf, CoreFn::OptionOr))
+            .map(|(&k, &v)| (k, v))
+            .collect();
+        let done = reduce::delta(m, &delta_core_fns);
         stats.delta += done.applied;
         stats.deopt += done.deopt;
         check_after(m, done.applied > 0);
+        if done.applied > 0 || spec_ho_applied > 0 {
+            if rules.zeta {
+                let z = reduce::zeta(m);
+                stats.zeta += z.applied;
+                stats.deopt += z.deopt;
+                check_after(m, z.applied > 0);
+            }
+            if rules.iota {
+                let i = reduce::iota(m);
+                stats.iota += i.applied;
+                stats.deopt += i.deopt;
+                check_after(m, i.applied > 0);
+                if i.applied > 0 {
+                    if rules.zeta {
+                        let z = reduce::zeta(m);
+                        stats.zeta += z.applied;
+                        stats.deopt += z.deopt;
+                        check_after(m, z.applied > 0);
+                    }
+                    let i2 = reduce::iota(m);
+                    stats.iota += i2.applied;
+                    stats.deopt += i2.deopt;
+                    check_after(m, i2.applied > 0);
+                }
+            }
+            if rules.zeta {
+                let z = reduce::zeta(m);
+                stats.zeta += z.applied;
+                stats.deopt += z.deopt;
+                check_after(m, z.applied > 0);
+            }
+            if rules.fold {
+                let f = reduce::fold(m);
+                stats.constant += f.applied;
+                stats.deopt += f.deopt;
+                check_after(m, f.applied > 0);
+            }
+            if rules.bounds {
+                let b = reduce::bounds(m);
+                stats.bounds += b.applied;
+                stats.deopt += b.deopt;
+                check_after(m, b.applied > 0);
+            }
+        }
     }
     let done = elementwise::run(m, options);
     stats.merge(done);
