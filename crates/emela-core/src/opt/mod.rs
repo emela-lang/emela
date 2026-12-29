@@ -135,9 +135,10 @@
 //!
 //! # Feature flags
 //!
-//! [`Rules`] has one flag per reduction rule of [`reduce`], plus a reserved flag for the later
-//! bounds-check rule. [`fusion::Laws`] has one flag per fusion law. [`Options`] holds both
-//! and is the argument of [`run_with`]; [`run`] keeps its old signature and uses
+//! [`Rules`] has one flag per reduction rule of [`reduce`], bounds-check elimination
+//! (`bounds`, A11/PR-040) included. [`fusion::Laws`] has one flag per fusion law.
+//! [`Options`] holds both and is the argument of [`run_with`]; [`run`] keeps its old signature
+//! and uses
 //! [`Options::default`].
 //!
 //! [`Rules::default`] turns every reduction rule of the default pipeline on: `zeta`, `beta`,
@@ -192,10 +193,11 @@
 //! handlers that are known at compile time (`handlers`, [`Stats::handlers`]), which copies functions
 //! for the handlers they get, and drops what nothing uses any more: the handlers, the
 //! functions, and the scheduler if nothing can suspend (`suspension`). After that it runs one
-//! further stage on the monomorphic module, through `after_monomorphization`: forwarding and the
-//! Option fusion laws, ζ for the bindings they leave, δ reduction, ζ again for the parameter
-//! bindings δ leaves, β for the let-bound lambdas δ copied in, the same forwarding and Option
-//! fusions on what δ and β exposed, ζ once more, and compile-time evaluation. This is not a
+//! further stage on the monomorphic module, through `after_monomorphization`: forwarding, the
+//! Option fusion laws and `array_map`, ζ for the bindings they leave, δ reduction, ζ again for
+//! the parameter bindings δ leaves, β for the let-bound lambdas δ copied in, the same
+//! forwarding, Option fusions and `array_map` on what δ and β exposed, ζ once more, the
+//! `elementwise` group, and compile-time evaluation. This is not a
 //! second pipeline and it has no fixed point of its own; each runs once, with its existing
 //! contract, budget and counter.
 //!
@@ -317,7 +319,9 @@ pub struct Rules {
     /// array (A11/PR-040). Off in [`Rules::default`] until its milestone measures it.
     pub bounds: bool,
     /// Common subexpression elimination of a straight-line `let` chain (A12/PR-041). Off in
-    /// [`Rules::default`] until the M5 integration.
+    /// [`Rules::default`]: measured with byte-identical WASM and native output where it fires
+    /// and no measured runtime change, so it has no demonstrated benefit to carry a default
+    /// change yet.
     pub cse: bool,
     /// Names for the parts of a `let`-bound value. This rule and the four after it run only after
     /// monomorphisation, in the group [`elementwise`].
