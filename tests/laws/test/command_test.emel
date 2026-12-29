@@ -1,0 +1,155 @@
+import Std.Bytes
+import Std.Cause
+import Std.Command.{
+  CannotStart,
+  Command,
+  CommandFailure,
+  CommandScript,
+  Exited,
+  NotFound,
+  Output,
+  OutputTooLarge,
+  ProgramNotFound,
+  Ran,
+  Signaled,
+  TestCommand,
+  TooLarge,
+  UnexpectedExit,
+}
+import Std.Exit
+import Std.State.{State}
+
+# [api.std.command] Updates to distinct names commute. A new update to
+# the same name replaces the previous one, including a removal.
+@test
+fn changing_the_environment_keeps_only_the_last_update_per_name() {
+  req = Command.new("tool", ["old"])
+  assert req.program() == "tool"
+  assert req.dir() == None
+  assert req == req.with_stdin(Bytes.empty()).with_max_output(67108864)
+  assert req != req.clear_env()
+  before = req.with_env("C", "3").without_env("A").with_env("B", "2")
+  after = req.with_env("B", "1").with_env("C", "3").with_env("A", "1")
+  assert before == req.without_env("A").with_env("B", "2").with_env("C", "3")
+  assert before == after.without_env("A").with_env("B", "2")
+  assert before != after.without_env("A")
+  assert before != req.with_env("C", "3").with_env("B", "2")
+  assert before.clear_env() == req.clear_env()
+  changed = before.in_dir("one").with_stdin(Bytes.hex("00ff")).with_max_output(1)
+  assert changed.in_dir("two").dir() == Some("two")
+  assert changed.with_args(["new", ""]).args() == ["new", ""]
+  assert changed.with_args([]).with_args(["old"]) == changed
+}
+
+# [api.std.command] Even a failed command advances the script. Check the
+# fields of the errors and the complete history, including the first request.
+@test
+fn test_command_records_every_answer() {
+  ok = Output(status: Exited(code: 0), stdout: Bytes.hex("ff"), stderr: Bytes.empty())
+  script = CommandScript(
+    respond: |_, n| n match {
+      0 -> Some(NotFound)
+      1 -> Some(TooLarge)
+      2 -> Some(TooLarge)
+      3 -> Some(CannotStart(message: "busy"))
+      _ -> Some(Ran(output: ok))
+    },
+    received: [],
+  )
+  with State(script), TestCommand {
+    cmd <- Command
+    first = Command.new("first", ["a"])
+    next = Command.new("next", []).with_max_output(1)
+    missing = {
+      cmd.run(first)
+      None
+    } escape {
+      ProgramNotFound(program:) -> Some(program)
+    }
+    assert missing == Some("first")
+    limits = [first, next].map(|req| {
+      {
+        cmd.run(req)
+        None
+      } escape {
+        OutputTooLarge(program:, limit:) -> Some((program, limit))
+      }
+    })
+    assert limits == [Some(("first", 67108864)), Some(("next", 1))]
+    failed = {
+      cmd.run(next)
+      None
+    } escape {
+      CommandFailure(program:, message:) -> Some((program, message))
+    }
+    assert failed == Some(("next", "busy"))
+    # Only the script decides, even for a request a host would reject.
+    last = Command.new("", ["\u{0}"])
+    assert Command.run_success(last) == ok
+    after <- State[CommandScript]
+    assert after.get().received == [first, first, next, next, last]
+  }
+}
+
+# [api.std.command], [cmd.build] Each word is quoted independently.
+@test
+fn no_answer_shows_the_quoted_command() {
+  req = Command.new("aAzZ09-_./=:@%+,", ["", "a b", "it's", "é"])
+  with State(CommandScript(respond: |_, _| None, received: [])), TestCommand {
+    cmd <- Command
+    message = Exit.attempt(|| cmd.run(req)) match {
+      Exit.Success(_) -> panic("unexpected output")
+      Exit.Failure(c) -> Cause.to_string(c)
+    }
+    assert message
+      == "defect: TestCommand has no answer for `aAzZ09-_./=:@%+, '' 'a b' 'it'\\''s' 'é'`"
+  }
+}
+
+@test
+fn output_limit_must_be_positive() {
+  req = Command.new("tool", [])
+  assert req.with_max_output(1) != req
+  Exit.attempt(|| req.with_max_output(0)) match {
+    Exit.Success(_) -> panic("accepted an empty limit")
+    Exit.Failure(c) -> assert Cause.to_string(c)
+      == "defect: Command.with_max_output was given 0, which is less than 1"
+  }
+}
+
+# [api.std.command] run keeps the bytes. Only run_success decodes stderr
+# when a program exits unsuccessfully or is signaled.
+fn failed_output(hex: String, expected: String) {
+  [Exited(code: 1), Signaled(signal: 2)].each(|status| {
+    out = Output(status:, stdout: Bytes.hex("41"), stderr: Bytes.hex(hex))
+    assert !out.success()
+    script = CommandScript(respond: |_, _| Some(Ran(output: out)), received: [])
+    with State(script), TestCommand {
+      cmd <- Command
+      req = Command.new("tool", [])
+      assert cmd.run(req) == out
+      failure = {
+        Command.run_success(req)
+        None
+      } escape {
+        UnexpectedExit(program:, status:, stderr:) -> Some((program, status, stderr))
+      }
+      assert failure == Some(("tool", status, expected))
+    }
+  })
+}
+
+@test
+fn stderr_replaces_each_maximal_invalid_subsequence_once() {
+  failed_output("4100c3a9", "A\u{0}é")
+  # One stray continuation next to each valid length boundary.
+  failed_output("61c280e0a080f09080806280", "a\u{80}\u{800}\u{10000}b�")
+  failed_output("80dfbfed9fbff48fbfbf63", "�\u{7ff}\u{d7ff}\u{10ffff}c")
+  # Truncated prefixes form one replacement each, leaving the next lead byte.
+  failed_output("61e28262f0908063c2", "a�b�c�")
+  # Overlong forms, a surrogate and out-of-range scalars have an invalid
+  # second byte. None of the following continuation bytes belong to the lead.
+  failed_output("e09fbf61eda08062f08fbfbf63f4908080", "���a���b����c����")
+  failed_output("f580808061c28080", "����a\u{80}�")
+  failed_output("e0a0c0", "��")
+}
