@@ -20,6 +20,7 @@ use smol_str::SmolStr;
 use crate::check::analysis::Analysis;
 use crate::check::program::TypedProgram;
 use crate::ide::documentation::{def_at, doc_text, module_docs};
+use crate::source::SourceFile;
 
 /// The documentation of one module.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,21 +75,23 @@ impl DocKind {
 }
 
 /// The documentation of the bundled core and std modules if `core`, otherwise of the
-/// project's modules. Sorted by module name.
+/// project's modules. Sorted by module name. The modules under `Rootstock` are left out: a
+/// program cannot use them (`[lib.layers]`).
 pub fn collect_docs(program: &TypedProgram, analysis: &Analysis, core: bool) -> Vec<DocModule> {
     let mut modules: Vec<DocModule> = analysis
         .files
         .iter()
         .filter(|&(m, _)| analysis.modules.is_core(m) == core && !analysis.modules.is_dependency(m))
-        .map(|(m, &file)| collect_module(program, m, analysis.sources[file].text()))
+        .filter(|&(m, _)| !analysis.modules.is_rootstock(m))
+        .map(|(m, &file)| collect_module(program, m, &analysis.sources[file]))
         .collect();
     modules.sort_by(|a, b| a.name.cmp(&b.name));
     modules
 }
 
-fn collect_module(program: &TypedProgram, module: ModuleId, text: &str) -> DocModule {
+fn collect_module(program: &TypedProgram, module: ModuleId, source: &SourceFile) -> DocModule {
     let mut items = Vec::new();
-    let tree = emela_syntax::parse(text).tree();
+    let tree = emela_syntax::parse_file(source.path(), source.text()).tree();
     let docs = module_docs(&tree);
     for item in tree.items() {
         let (kind, is_pub, name) = match &item {
@@ -140,7 +143,15 @@ fn describe(
     let opaque = if data.is_opaque { "opaque " } else { "" };
     match (item, hir.item(def)) {
         (ast::Item::Fn(_), Some(Item::Fn(it))) => (
-            fn_signature(program, def, &it.sig).unwrap_or_default(),
+            fn_signature(program, def, &it.sig)
+                .map(|s| {
+                    if it.pure_form().is_some() {
+                        format!("pure {s}")
+                    } else {
+                        s
+                    }
+                })
+                .unwrap_or_default(),
             Vec::new(),
         ),
         (ast::Item::Const(_), _) => (const_signature(program, def), Vec::new()),

@@ -15,11 +15,3 @@ export function sleep(ms, signal) {
     signal?.addEventListener("abort", () => clearTimeout(timer), { once: true });
   });
 }
-
-/**
- * Resolves when the run stalls and `at` (milliseconds) is the earliest time waited for (`[effect.state]`). The runtime
- * implements it; it is reached by a global key since the runtime may be inlined into the output.
- */
-export function whenStalled(at, signal) {
-  return globalThis[Symbol.for("emela.whenStalled")](at, signal);
-}

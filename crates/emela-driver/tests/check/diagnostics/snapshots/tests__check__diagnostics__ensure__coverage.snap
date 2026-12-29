@@ -1,0 +1,24 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/ensure.rs
+expression: "rendered(ENABLED,\nr#\"fn main() {\n  ensure n = 1 instead { () }\n  ensure m = n where m > 0 instead { () }\n  Some(k) = Some(m)\n  dbg(k)\n  ()\n}\n\"#)"
+---
+warning[W3101]: unreachable `instead` block
+   ╭─[ src/main.emel:2:16 ]
+   │
+ 2 │   ensure n = 1 instead { () }
+   │                ───────┬──────  
+   │                       ╰──────── 
+───╯
+   = note: experimental feature `ensure`
+   = help: the pattern always matches; write it as a binding
+
+error[E3108]: refutable pattern in binding: pattern `None` not covered
+   ╭─[ src/main.emel:4:3 ]
+   │
+ 4 │   Some(k) = Some(m)
+   │   ───┬───  
+   │      ╰───── 
+───╯
+   = help: use `match` or `ensure ... instead` to handle the other cases
+
+1 error, 1 warning

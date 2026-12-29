@@ -8,8 +8,7 @@
 //! The type of an `if`, `match` or `escape` is that of its first branch that is not `Never` (a
 //! branch that never returns, like `fail` or `recur`, takes any type), and `Never` if all are.
 //! An operation call (`Callee::Op`) has the operation's return type (`OpDef::ret`) with its
-//! `ty_args` substituted. The handles `FiberOp::Fork` and `FiberOp::Deferred` return are
-//! `Type::Any` (their types differ per use).
+//! `ty_args` substituted.
 //!
 //! # Cost
 //!
@@ -137,9 +136,9 @@ impl<'a> Typer<'a> {
                     op,
                     ty_args,
                     ..
-                } => self.op_sig(*effect, *op, ty_args).1,
+                } => self.op_ret(*effect, *op, ty_args),
             },
-            Expr::Builtin { op, ty_args, .. } => self.builtin_sig(*op, ty_args).1,
+            Expr::Builtin { op, ty_args, .. } => self.builtin_ret(*op, ty_args),
             Expr::Ctor { ctor, ty_args, .. } => {
                 self.intern(Type::Enum(ctor.enum_id, ty_args.clone()))
             }
@@ -175,21 +174,16 @@ impl<'a> Typer<'a> {
             Expr::Loop { body, .. } => self.type_of(body),
             Expr::Recur(_) | Expr::Fail(_) => TypeId::NEVER,
             Expr::Assert(_) => TypeId::UNIT,
-            Expr::Use { effect, .. } => {
-                let h = self.m.handler_effect(*effect);
-                self.intern(Type::Handler(h))
+            Expr::Use { effect, .. } | Expr::Handler { effect, .. } => {
+                self.intern(self.m.handler_type(*effect))
             }
-            Expr::Handler { effect, .. } => self.intern(Type::Handler(*effect)),
             Expr::Provide { .. } => TypeId::EVIDENCE,
             Expr::Fiber { op, args } => {
                 let first = match op {
-                    FiberOp::Scope { .. }
-                    | FiberOp::Join
-                    | FiberOp::Attempt { .. }
-                    | FiberOp::DeferredAwait
-                    | FiberOp::Poll
-                    | FiberOp::Take
-                    | FiberOp::QueuePoll => args.first().map(|a| self.type_of(a)),
+                    FiberOp::Kernel(KernelOp::Launch | KernelOp::Capture { .. }) => {
+                        args.first().map(|a| self.type_of(a))
+                    }
+                    FiberOp::Kernel(KernelOp::Marks) => args.get(1).map(|a| self.type_of(a)),
                     _ => None,
                 };
                 self.fiber_result(*op, first)
@@ -245,61 +239,34 @@ impl<'a> Typer<'a> {
         self.intern(Type::Fn(fn_ty))
     }
 
-    /// The parameter types (including the evidence table) and the return type of a direct call to
-    /// `f` with type arguments `ty_args`.
-    pub fn direct_sig(&mut self, f: FnId, ty_args: &[TypeId]) -> (Vec<TypeId>, TypeId) {
-        let m = self.m;
-        let func = &m.functions[f];
-        let params: Vec<TypeId> = func.params.iter().map(|&p| m.locals[p].ty).collect();
-        (
-            self.subst_all(&params, ty_args),
-            self.subst(func.ret, ty_args),
-        )
+    /// The return type of a call to operation `op` of `effect` with type arguments `ty_args`
+    /// (`Callee::Op`). `Any` if there is no such operation (only in malformed IR).
+    fn op_ret(&mut self, effect: EffectId, op: usize, ty_args: &[TypeId]) -> TypeId {
+        match self.m.effects[effect].ops.get(op) {
+            Some(def) => self.subst(def.ret, ty_args),
+            None => TypeId::ANY,
+        }
     }
 
-    /// The parameter and return types of a call to operation `op` of `effect` with type arguments
-    /// `ty_args` (`Callee::Op`). `Any` if there is no such operation (only in malformed IR).
-    pub fn op_sig(
-        &mut self,
-        effect: EffectId,
-        op: usize,
-        ty_args: &[TypeId],
-    ) -> (Vec<TypeId>, TypeId) {
-        let m = self.m;
-        let Some(def) = m.effects[effect].ops.get(op) else {
-            return (Vec::new(), TypeId::ANY);
-        };
-        (
-            self.subst_all(&def.params, ty_args),
-            self.subst(def.ret, ty_args),
-        )
+    /// The type of parameter `i` of a builtin with type arguments `ty_args`.
+    pub fn builtin_param(&mut self, op: Builtin, i: usize, ty_args: &[TypeId]) -> TypeId {
+        let arg = ty_args.first().copied().unwrap_or(TypeId::ANY);
+        match (op, i) {
+            (Builtin::CellGet | Builtin::CellSet, 0) => self.intern(Type::Cell(arg)),
+            (Builtin::CellNew, 0) | (Builtin::CellSet, 1) => arg,
+            _ => self.sig_type(op.info().params[i], ty_args),
+        }
     }
 
-    /// The parameter and return types of a builtin with type arguments `ty_args`.
-    pub fn builtin_sig(&mut self, op: Builtin, ty_args: &[TypeId]) -> (Vec<TypeId>, TypeId) {
+    /// The return type of a builtin with type arguments `ty_args`.
+    pub fn builtin_ret(&mut self, op: Builtin, ty_args: &[TypeId]) -> TypeId {
         let arg = ty_args.first().copied().unwrap_or(TypeId::ANY);
         match op {
-            Builtin::CellNew => {
-                let cell = self.intern(Type::Cell(arg));
-                return (vec![arg], cell);
-            }
-            Builtin::CellGet => {
-                let cell = self.intern(Type::Cell(arg));
-                return (vec![cell], arg);
-            }
-            Builtin::CellSet => {
-                let cell = self.intern(Type::Cell(arg));
-                return (vec![cell, arg], TypeId::UNIT);
-            }
-            _ => {}
+            Builtin::CellNew => self.intern(Type::Cell(arg)),
+            Builtin::CellGet => arg,
+            Builtin::CellSet => TypeId::UNIT,
+            _ => self.sig_type(op.info().ret, ty_args),
         }
-        let info = op.info();
-        let params = info
-            .params
-            .iter()
-            .map(|s| self.sig_type(*s, ty_args))
-            .collect();
-        (params, self.sig_type(info.ret, ty_args))
     }
 
     fn sig_type(&mut self, sig: Sig, ty_args: &[TypeId]) -> TypeId {
@@ -346,52 +313,49 @@ impl<'a> Typer<'a> {
         if *id != ctor.enum_id {
             return None;
         }
-        let args = args.clone();
         let field = *self.m.variant(ctor).tys.get(index)?;
+        // Most fields need no substitution: they have a type without parameters, or a parameter.
+        if let Type::Param(i) = self.ty(field) {
+            return Some(args.get(*i).copied().unwrap_or(field));
+        }
+        if !self.types.has_param(field) {
+            return Some(field);
+        }
+        let args = args.clone();
         Some(self.subst(field, &args))
     }
 
-    /// The `i`th type argument of an enum type (`A` of `Task[A]`); `Any` if it is not one.
-    pub fn enum_arg(&self, ty: TypeId, i: usize) -> TypeId {
-        match self.ty(ty) {
-            Type::Enum(_, args) => args.get(i).copied().unwrap_or(TypeId::ANY),
-            Type::Never => TypeId::NEVER,
-            _ => TypeId::ANY,
-        }
-    }
-
     /// The type of a concurrency operation. `first` is the type of its first argument, needed by
-    /// `Scope`, `Join`, `Attempt`, `DeferredAwait`, `Poll`, `Take` and `QueuePoll`.
+    /// the kernel operations that call a function (for `Marks`, the type of that function).
     pub fn fiber_result(&mut self, op: FiberOp, first: Option<TypeId>) -> TypeId {
         let first = first.unwrap_or(TypeId::ANY);
         match op {
-            // `body: fn(scope) -> A` → `A`.
-            FiberOp::Scope { .. } => self.fn_ret(first),
-            // Handles whose types differ per use (`Type::Any`).
-            FiberOp::Fork | FiberOp::Deferred | FiberOp::Semaphore | FiberOp::Queue => TypeId::ANY,
-            // `Task[A] -> A`, `Deferred[A] -> A`.
-            FiberOp::Join | FiberOp::DeferredAwait => self.enum_arg(first, 0),
-            // `fn() -> A fails E` → `Exit[A, E]`.
-            FiberOp::Attempt { exit, .. } => {
-                let a = self.fn_ret(first);
-                self.exit_type(exit, a)
-            }
-            FiberOp::Acquire | FiberOp::Release | FiberOp::Close => TypeId::UNIT,
-            FiberOp::Complete | FiberOp::TryAcquire | FiberOp::Offer | FiberOp::TryOffer => {
-                TypeId::BOOL
-            }
-            FiberOp::Available | FiberOp::Size => TypeId::INT,
-            // `Deferred[A] -> Option[A]`, `Queue[A] -> Option[A]`.
-            FiberOp::Poll | FiberOp::Take | FiberOp::QueuePoll => {
-                let a = self.enum_arg(first, 0);
-                self.option(a)
-            }
             FiberOp::CauseKind { kind } => {
                 let args = vec![TypeId::UNIT; self.m.enums[kind].params];
                 self.intern(Type::Enum(kind, args))
             }
             FiberOp::CauseToString => TypeId::STRING,
             FiberOp::CauseRaise { .. } => TypeId::NEVER,
+            FiberOp::Kernel(op) => match op {
+                KernelOp::Code => TypeId::ANY,
+                KernelOp::Launch | KernelOp::Marks => self.fn_ret(first),
+                KernelOp::Capture { exit, .. } => {
+                    let a = self.fn_ret(first);
+                    self.exit_type(exit, a)
+                }
+                KernelOp::Recast { ty } => ty,
+                KernelOp::Interruption { cause } => {
+                    self.intern(Type::Enum(cause, vec![TypeId::UNIT]))
+                }
+                KernelOp::IsInterruption => TypeId::BOOL,
+                KernelOp::RunCode
+                | KernelOp::Stop
+                | KernelOp::Enter
+                | KernelOp::AddNote
+                | KernelOp::WhenDone
+                | KernelOp::Cancel
+                | KernelOp::Later => TypeId::UNIT,
+            },
         }
     }
 

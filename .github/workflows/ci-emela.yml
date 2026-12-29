@@ -1,16 +1,21 @@
 name: CI / Emela
 
-# Emela programs run by the compiler: the examples, the properties of core and std (tests/laws),
-# the compiler for the browser, and Windows. Called from ci.yml.
+# Emela programs run by the compiler: the examples and the properties of core and std
+# (tests/laws). Called from ci.yml.
 #
-# `programs` runs the compiler that ci-build.yml builds for Linux. The compiler embeds core and
-# std, so it runs from any directory.
+# They run the compiler that ci-build.yml builds for Linux. The compiler embeds core and std, so it
+# runs from any directory. ci-platforms.yml runs programs with the compilers it builds itself.
 #
-# A push to main only builds, to refill the caches (ci.yml): the merge queue already ran the
-# programs on the same commit. Only main saves the caches.
+# When ci-build.yml passed on the compiler of the base commit, the core and std it embeds are those
+# of that commit, so it reads the ones of the checkout instead (`EMELA_LIB_DIR`, `[cmd.lib-dir]`).
 
 on:
   workflow_call:
+    inputs:
+      compiler:
+        description: The output `compiler` of ci-build.yml.
+        type: string
+        required: true
 
 jobs:
   # The examples and the properties of core and std (tests/laws, checked with brix), on Node and
@@ -32,6 +37,10 @@ jobs:
           path: bin
       # An artifact does not keep the executable bit.
       - run: chmod +x bin/emela
+      # Absolute, since the steps below run in several directories.
+      - name: Read core and std from the checkout
+        if: inputs.compiler != 'built'
+        run: echo "EMELA_LIB_DIR=$GITHUB_WORKSPACE/crates/emela-core/lib" >> "$GITHUB_ENV"
       # `emela run` and `emela test` execute the generated JS with node.
       - uses: actions/setup-node@v7
         with:
@@ -68,60 +77,4 @@ jobs:
         env:
           EMELA_JS_HOST: bun
         run: |
-          emela="$GITHUB_WORKSPACE/bin/emela"
-          "$emela" pome install
-          "$emela" test --target js
-
-  # The compiler for the browser (crates/emela-playground), which the playground of the docs
-  # site runs: it still builds for wasm32, and what it compiles runs without node.
-  playground:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup target add wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: playground
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - id: bindgen
-        name: Read the wasm-bindgen version
-        run: awk '/^name = "wasm-bindgen"$/ { getline; gsub(/"/, "", $3); print "version=" $3; exit }' Cargo.lock >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: wasm-bindgen@${{ steps.bindgen.outputs.version }}
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 26
-      - name: Build
-        run: scripts/build-playground.sh
-      - name: Compile and run a program with it
-        if: github.event_name != 'push'
-        run: node crates/emela-playground/smoke.mjs
-
-  # The compiler is released for Windows too. The merge queue builds it there and runs the
-  # examples on the JS target, so main does not break the Windows build. The test suite is not
-  # run: many of its tests start fake programs written as shell scripts. A pull request skips
-  # this job, as it skips macOS.
-  windows:
-    if: github.event_name != 'pull_request'
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: bash
-    steps:
-      # Check out with LF line endings, as on the other runners, so `emela fmt --check` compares
-      # the files as they are in the repository.
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: windows
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 26
-      - name: Build
-        run: cargo build --bin emela --locked
-      - name: Check, test and fmt every example
-        if: github.event_name != 'push'
-        run: scripts/ci/examples.sh target/debug/emela.exe
+          "$GITHUB_WORKSPACE/bin/emela" test --target js

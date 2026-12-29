@@ -8,7 +8,7 @@
 use emela_resolve::ModuleId;
 use emela_resolve::hir::{DefId, DefKind, ExprKind, Item, LocalId, PatKind, RefTarget, Res, Span};
 use emela_syntax::ast::{self, AstNode};
-use emela_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
+use emela_syntax::{SyntaxFeatures, SyntaxKind, SyntaxNode, SyntaxToken};
 use emela_types::Ty;
 use line_index::{TextRange, TextSize};
 
@@ -269,7 +269,7 @@ fn is_self_keyword(analysis: &Analysis, span: Span) -> bool {
                 .text()
                 .get(std::ops::Range::<usize>::from(span.range))
         })
-        .and_then(lex_one)
+        .and_then(|text| lex_one(text, SyntaxFeatures::default()))
         == Some(SyntaxKind::SELF_TYPE_KW)
 }
 
@@ -315,7 +315,13 @@ pub(crate) fn rename(
     if at_self {
         return Err(RenameError::NotRenamable);
     }
-    if lex_one(new_name) != Some(kind) {
+    // The new name has to be a name in every module that would write it: a feature of a module
+    // may reserve the word there.
+    let is_name = occurrences(program, symbol, true).into_iter().all(|span| {
+        let features = analysis.modules.syntax_features(span.module);
+        lex_one(new_name, features) == Some(kind)
+    });
+    if !is_name {
         let class = match kind {
             SyntaxKind::TYPE_NAME => "type name",
             SyntaxKind::UPPER_NAME => "uppercase name",
@@ -365,7 +371,8 @@ fn renamable(program: &TypedProgram, analysis: &Analysis, symbol: Symbol) -> Opt
         return None;
     }
     let text = analysis.sources[file].text();
-    let kind = lex_one(text.get(std::ops::Range::<usize>::from(span.range))?)?;
+    let name = text.get(std::ops::Range::<usize>::from(span.range))?;
+    let kind = lex_one(name, analysis.modules.syntax_features(span.module))?;
     matches!(
         kind,
         SyntaxKind::LOWER_NAME | SyntaxKind::TYPE_NAME | SyntaxKind::UPPER_NAME
@@ -374,8 +381,8 @@ fn renamable(program: &TypedProgram, analysis: &Analysis, symbol: Symbol) -> Opt
 }
 
 /// The kind of the token, if the text is exactly one token.
-fn lex_one(text: &str) -> Option<SyntaxKind> {
-    let lexed = emela_syntax::lex(text);
+fn lex_one(text: &str, features: SyntaxFeatures) -> Option<SyntaxKind> {
+    let lexed = emela_syntax::lex_with(text, features);
     if !lexed.diagnostics.is_empty() {
         return None;
     }
@@ -452,7 +459,10 @@ fn symbol_at(program: &TypedProgram, module: ModuleId, offset: TextSize) -> Opti
         }
     }
     for (local, data) in hir.locals.iter() {
-        add(data.span, Symbol::Local(local));
+        // The parameters of an fn written `by e` are not written (`[trait.impl]`).
+        if !data.span.range.is_empty() {
+            add(data.span, Symbol::Local(local));
+        }
     }
     found
         .iter()
@@ -551,8 +561,8 @@ pub enum SymbolKind {
 
 /// Declarations in source order. Declarations that parsed are returned even with syntax errors;
 /// those whose name cannot be read are skipped.
-pub fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
-    let parse = emela_syntax::parse(text);
+pub fn document_symbols(path: &std::path::Path, text: &str) -> Vec<DocumentSymbol> {
+    let parse = emela_syntax::parse_file(path, text);
     parse
         .tree()
         .items()
@@ -604,7 +614,7 @@ pub fn workspace_symbols(analysis: &Analysis, query: &str) -> Vec<WorkspaceSymbo
             continue;
         }
         flatten(
-            document_symbols(analysis.sources[file].text()),
+            document_symbols(analysis.sources[file].path(), analysis.sources[file].text()),
             file,
             &analysis.module(module).name.to_string(),
             &query,

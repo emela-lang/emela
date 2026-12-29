@@ -1,0 +1,48 @@
+---
+source: crates/emela-types/tests/effects/suspend.rs
+expression: "render_effects(r#\"\neffect Logger {\n  fn info(msg: String) -> ()\n}\n\neffect Slot[A] {\n  fn put(value: A) -> ()\n}\n\neffect Opens {\n  fn give(io: use Io) -> ()\n  handler Open(io: use Io): Logger\n}\n\ntype Alone(io: use Io)\n\nenum Either {\n  Left(use Async)\n  Right(other: use PageHost)\n}\n\nerror Failed(io: use Io)\n\ntrait Shown {\n  fn shown(self, io: use Io) -> ()\n}\n\nhandler Held(io: use Io): Logger {\n  init(given: use Async) { fail Failed(io: given) }\n  fn info(msg) { () }\n}\n\nlayer Live(io: use Io) {\n  Held(io)\n}\n\nconst NONE: Option[use Io] = None\n\n@external(js, \"./x.mjs\", \"x\")\nfn host(f: fn(use Io) -> ()) -> ()\n\nfn params(a: use Async, b: use Io, c: use ProcessHost, d: use External) -> () { () }\n\nfn result(io: Int) -> use Io { panic(\"x\") }\n\nfn nested(\n  a: List[use Io],\n  b: (Int, use Io),\n  c: fn(use Io) -> use Async,\n  d: use Slot[use Io],\n  e: use Logger + Io,\n) -> () uses { Slot[use Io] } {\n  ()\n}\n\nfn body() {\n  x: Option[use Io] = None\n  f = |io: use Io| ()\n  fn g(io: use Io) { () }\n  h <- Slot[use Io]\n  ()\n}\n\nfn called(io: use Io) { io.read() }\n\nfn aliases() {\n  unused <- Async\n  called <- Io\n  called.read()\n  called.write()\n  value <- ProcessHost\n  value\n  external <- External\n  slot <- Logger\n  ()\n}\n\nfn allowed(f: fn() -> () uses { Async, Io, ProcessHost, External }) -> () uses { Io } { () }\n\"#)"
+---
+host: ∀ E(f), R(f): Immediate. fn(fn({unknown}) -> () fails E(f) uses { R(f) }) -> () fails E(f) uses { Io, Main.External, R(f) }
+params: fn({unknown}, {unknown}, {unknown}, {unknown}) -> ()
+result: fn(Int) -> {unknown}
+nested: ∀ E(c), R(c). fn(List[{unknown}], (Int, {unknown}), fn({unknown}) -> {unknown} fails E(c) uses { R(c) }, use Slot[{unknown}], {unknown}) -> () fails E(c) uses { Slot[{unknown}], R(c), d }
+body: fn() -> ()
+called: fn({unknown}) -> {unknown}
+aliases: fn() -> ()
+allowed: ∀ E(f). fn(fn() -> () fails E(f) uses { Async, ProcessHost, Main.External }) -> () fails E(f) uses { Io }
+handler Held: use {}
+resolve: `value` is an effect alias, not a value: only `value.op(...)` and `value.op` can be written
+`Io` UseHostEffect { effect: "Io", bound: false, host_kind: false, external: false }
+`Io` UseHostEffect { effect: "Io", bound: false, host_kind: false, external: false }
+`Io` UseHostEffect { effect: "Io", bound: false, host_kind: false, external: false }
+`Async` UseHostEffect { effect: "Async", bound: false, host_kind: false, external: false }
+`PageHost` UseHostEffect { effect: "PageHost", bound: false, host_kind: true, external: false }
+`Io` UseHostEffect { effect: "Io", bound: false, host_kind: false, external: false }
+`Io` UseHostEffect { effect: "Io", bound: false, host_kind: false, external: false }
+`Io` UseHostEffect { effect: "Io", bound: false, host_kind: false, external: false }
+`Async` UseHostEffect { effect: "Async", bound: false, host_kind: false, external: false }
+`Io` UseHostEffect { effect: "Io", bound: false, host_kind: false, external: false }
+`Io` UseHostEffect { effect: "Io", bound: false, host_kind: false, external: false }
+`Io` UseHostEffect { effect: "Io", bound: false, host_kind: false, external: false }
+`Async` UseHostEffect { effect: "Async", bound: false, host_kind: false, external: false }
+`Io` UseHostEffect { effect: "Io", bound: false, host_kind: false, external: false }
+`ProcessHost` UseHostEffect { effect: "ProcessHost", bound: false, host_kind: true, external: false }
+`External` UseHostEffect { effect: "External", bound: false, host_kind: false, external: true }
+`Io` UseHostEffect { effect: "Io", bound: false, host_kind: false, external: false }
+`Io` UseHostEffect { effect: "Io", bound: false, host_kind: false, external: false }
+`Io` UseHostEffect { effect: "Io", bound: false, host_kind: false, external: false }
+`Io` UseHostEffect { effect: "Io", bound: false, host_kind: false, external: false }
+`Async` UseHostEffect { effect: "Async", bound: false, host_kind: false, external: false }
+`Io` UseHostEffect { effect: "Io", bound: false, host_kind: false, external: false }
+`Io` UseHostEffect { effect: "Io", bound: false, host_kind: false, external: false }
+`Io` UseHostEffect { effect: "Io", bound: false, host_kind: false, external: false }
+`Io` UseHostEffect { effect: "Io", bound: false, host_kind: false, external: false }
+`Io` UseHostEffect { effect: "Io", bound: false, host_kind: false, external: false }
+`Io` UseHostEffect { effect: "Io", bound: false, host_kind: false, external: false }
+`Io` UseHostEffect { effect: "Io", bound: false, host_kind: false, external: false }
+`Io` UseHostEffect { effect: "Io", bound: false, host_kind: false, external: false }
+`Async` UseHostEffect { effect: "Async", bound: false, host_kind: false, external: false }
+`Io` UseHostEffect { effect: "Io", bound: false, host_kind: false, external: false }
+`ProcessHost` UseHostEffect { effect: "ProcessHost", bound: false, host_kind: true, external: false }
+`External` UseHostEffect { effect: "External", bound: false, host_kind: false, external: true }
+--- R

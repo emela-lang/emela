@@ -63,14 +63,13 @@ impl Emitter<'_> {
                 }
                 match self.ct(f.vars[d].ty) {
                     CTy::Scalar(r) => {
-                        cx.w.assign(&var(d), &format!("{}->{}", var(*base), slot(*index, r)));
+                        cx.w.assign(&var(d), &slot(&var(*base), *index, r));
                     }
                     // The field of an enum value, which holds a box of the value.
-                    CTy::Agg(_) => cx.w.stmt(&format!(
-                        "em_unbox_value(&{}, {}->slots[{index}].p)",
-                        var(d),
-                        var(*base)
-                    )),
+                    CTy::Agg(i) => {
+                        let e = self.unboxed(i, &slot(&var(*base), *index, Repr::Ref));
+                        cx.w.assign(&var(d), &e);
+                    }
                 }
             }
             Value::Tag(v) => {
@@ -113,7 +112,12 @@ impl Emitter<'_> {
                     let r = Self::operand_repr(f, e) == Repr::Ref;
                     let w = self.word(f, e);
                     let flag = if r { "true" } else { "false" };
-                    cx.w.assign(&var(d), &call("em_cons", [w, flag.to_owned(), var(d)]));
+                    let (flag, rest) = (flag.to_owned(), var(d));
+                    let new = match cx.cell.take() {
+                        Some(cell) => call("em_cons_in", [var(cell), w, flag, rest]),
+                        None => call("em_cons", [w, flag, rest]),
+                    };
+                    cx.w.assign(&var(d), &new);
                 }
             }
             Value::ListIsEmpty(v) => Self::assign(cx, dst, &format!("({} == NULL)", var(*v))),
@@ -121,24 +125,21 @@ impl Emitter<'_> {
                 if let Some(d) = dst {
                     match self.ct(f.vars[d].ty) {
                         CTy::Scalar(r) => {
-                            cx.w.assign(&var(d), &format!("{}->{}", var(*v), slot(0, r)));
+                            cx.w.assign(&var(d), &slot(&var(*v), 0, r));
                         }
-                        CTy::Agg(_) => {
-                            cx.w.stmt(&format!(
-                                "em_unbox_value(&{}, {}->slots[0].p)",
-                                var(d),
-                                var(*v)
-                            ));
+                        CTy::Agg(i) => {
+                            let e = self.unboxed(i, &slot(&var(*v), 0, Repr::Ref));
+                            cx.w.assign(&var(d), &e);
                         }
                     }
                 }
             }
-            Value::ListTail(v) => Self::assign(cx, dst, &format!("{}->slots[1].p", var(*v))),
+            Value::ListTail(v) => Self::assign(cx, dst, &slot(&var(*v), 1, Repr::Ref)),
             Value::FnRef(_) | Value::Closure(_) => {
                 self.internal(format!("unconverted closure in {}", f.name));
             }
             Value::MakeClosure { function, captures } => {
-                let fname = self.fn_names[ix(*function)].clone();
+                let fname = names::placeholder(ix(*function));
                 if captures.is_empty() {
                     let obj = self.static_closure(*function);
                     Self::assign(cx, dst, &obj);
@@ -167,14 +168,13 @@ impl Emitter<'_> {
                 if let Some(d) = dst {
                     match self.ct(f.vars[d].ty) {
                         CTy::Scalar(r) => {
-                            cx.w.assign(&var(d), &format!("{}->{}", var(*env), slot(index + 1, r)));
+                            cx.w.assign(&var(d), &slot(&var(*env), index + 1, r));
                         }
-                        CTy::Agg(_) => cx.w.stmt(&format!(
-                            "em_unbox_value(&{}, {}->slots[{}].p)",
-                            var(d),
-                            var(*env),
-                            index + 1
-                        )),
+                        CTy::Agg(i) => {
+                            let from = slot(&var(*env), index + 1, Repr::Ref);
+                            let e = self.unboxed(i, &from);
+                            cx.w.assign(&var(d), &e);
+                        }
                     }
                 }
             }
@@ -246,15 +246,17 @@ impl Emitter<'_> {
                         ],
                     ),
                     RuntimeOp::DebugPrint => call("em_debug_print", &a[..1]),
-                    RuntimeOp::Retire => call("em_retire", &a[..2]),
                     RuntimeOp::Defect => call("em_raise", &a[..1]),
                     RuntimeOp::DefectAt => call("em_raise_at", &a[..2]),
                     RuntimeOp::DefectTake => call("em_defect_take", [""; 0]),
                     RuntimeOp::DefectResume => call("em_defect_resume", &a[..1]),
                     RuntimeOp::Hold => call("em_hold", [""; 0]),
                     RuntimeOp::Unhold => call("em_unhold", [""; 0]),
-                    RuntimeOp::Yield => call("em_yield", ["false"]),
-                    RuntimeOp::YieldPerform => call("em_yield", ["true"]),
+                    RuntimeOp::Released => call("em_released", &a[..2]),
+                    RuntimeOp::ReleaseFailed => call("em_release_failed", &a[..2]),
+                    RuntimeOp::ReleaseRaised => call("em_release_raised", &a[..1]),
+                    RuntimeOp::Release => unreachable!("releases end before the Heap IR"),
+                    RuntimeOp::Point => call("em_point", [""; 0]),
                     RuntimeOp::ArrayOwn => call("em_array_own", &a[..1]),
                     RuntimeOp::ArrayNew => {
                         let desc = self.array_of(dst.map(|d| f.vars[d].ty));
@@ -273,24 +275,32 @@ impl Emitter<'_> {
                 }
                 match (from, to) {
                     // A value held by value, boxed for `Any`: the box of the value inside the
-                    // box of `Any`.
+                    // box of `Any`, whose descriptor owns slot 0 so dropping the `Any` releases
+                    // it. The LIR reference counting treats this conversion as a view of the
+                    // by-value source, whose drop the C backend does not emit; the per-conversion
+                    // view slot holds the creation reference until this conversion runs again,
+                    // its source ends, or the function returns.
                     (CTy::Agg(i), CTy::Scalar(Repr::Ref)) => {
                         let boxed = self.box_of(&var(*v), i);
-                        let e = call("em_box", [word_of(Repr::Ref, &boxed)]);
-                        cx.w.assign(&var(d), &e);
+                        let e = call("em_box_ref", [word_of(Repr::Ref, &boxed)]);
+                        if let Some(slot) = cx.view_slot.take() {
+                            let local = view_slot(slot);
+                            cx.w.stmt(&call("em_drop", [local.clone()]));
+                            cx.w.assign(&var(d), &e);
+                            cx.w.assign(&local, &var(d));
+                        } else {
+                            cx.w.assign(&var(d), &e);
+                        }
                     }
-                    (CTy::Scalar(Repr::Ref), CTy::Agg(_)) => {
-                        cx.w.stmt(&format!(
-                            "em_unbox_value(&{}, {}->slots[0].p)",
-                            var(d),
-                            var(*v)
-                        ));
+                    (CTy::Scalar(Repr::Ref), CTy::Agg(i)) => {
+                        let e = self.unboxed(i, &slot(&var(*v), 0, Repr::Ref));
+                        cx.w.assign(&var(d), &e);
                     }
                     (CTy::Scalar(a), CTy::Scalar(b)) => {
                         let e = if b == Repr::Ref {
                             call("em_box", [word_of(a, &var(*v))])
                         } else {
-                            format!("{}->{}", var(*v), slot(0, b))
+                            slot(&var(*v), 0, b)
                         };
                         cx.w.assign(&var(d), &e);
                     }

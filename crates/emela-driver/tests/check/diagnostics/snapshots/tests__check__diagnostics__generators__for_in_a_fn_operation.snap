@@ -1,0 +1,14 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/generators.rs
+expression: "rendered(r#\"import Std.Clock.{Clock}\nimport Std.Seq\n\neffect Stamp {\n  fn stamp(xs: List[Int]) -> Int\n}\n\nhandler Direct: Stamp {\n  fn stamp(xs) {\n    clock <- Clock\n    for x <- Seq.from_list(xs) { dbg(x) }\n    clock.now().to_unix_milliseconds().to_int()\n  }\n}\n\nhandler Moved: Stamp {\n  fn stamp(xs) {\n    clock <- Clock\n    show(xs)\n    clock.now().to_unix_milliseconds().to_int()\n  }\n}\n\nhandler WithoutClock: Stamp {\n  fn stamp(xs) {\n    for x <- Seq.from_list(xs) { dbg(x) }\n    0\n  }\n}\n\nfn show(xs: List[Int]) { for x <- Seq.from_list(xs) { dbg(x) } }\n\nfn main() { () }\n\"#)"
+---
+error[E4303]: this `for` may suspend, but operation `stamp` is not a `suspend fn`
+    ╭─[ src/main.emel:11:5 ]
+    │
+ 11 │     for x <- Seq.from_list(xs) { dbg(x) }
+    │     ─┬─  
+    │      ╰─── 
+────╯
+   = help: declare `stamp` as a `suspend fn` in the effect, or write the `for` in a function of its own
+
+1 error

@@ -1,0 +1,24 @@
+exit: 0
+--- stdout
+plain: a
+open
+opened: b
+close
+open fields
+fields: c
+only release: d
+release
+open
+open scratch
+opened: scratch
+close scratch
+close
+open scratch
+scratch
+close scratch
+open
+opened: e
+close
+plain: f
+1
+--- stderr

@@ -1,0 +1,10 @@
+exit: 0
+--- stdout
+--- stderr
+"first: defect: while evaluating const BROKEN: boom"
+"in a with: defect: while evaluating const BROKEN: boom\nnote: the release of handler Leaves also failed: release"
+"again: defect: while evaluating const BROKEN: boom"
+"in two withs: defect: while evaluating const BROKEN: boom\nnote: the release of handler Leaves also failed: release\nnote: the release of handler Leaves also failed: release"
+"through a const: defect: while evaluating const OUTER: while evaluating const BROKEN: boom\nnote: the release of handler Leaves also failed: release"
+"through a const again: defect: while evaluating const OUTER: while evaluating const BROKEN: boom"
+"last: defect: while evaluating const BROKEN: boom"

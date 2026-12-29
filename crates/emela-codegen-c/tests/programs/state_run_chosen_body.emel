@@ -116,7 +116,7 @@ fn waiting_option(x: Option[Int]) -> (Int, Int) uses { Clock, Async } {
 }
 
 # One function fails and the other suspends.
-fn either(x: Int) -> (Int, Int) fails Missing uses { Clock, Async } {
+fn either(x: Int) -> (Int, Int) fails Missing uses { Clock, Async, Io } {
   result = State.run(5, if x > 0 { failing } else { slow })
   dbg("returned")
   result
@@ -125,7 +125,7 @@ fn either(x: Int) -> (Int, Int) fails Missing uses { Clock, Async } {
 # The other function is a parameter, whose E and R differ from call to call.
 fn or_other[E, R](x: Int, other: fn() -> Int fails E uses { State[Int], R }) -> (Int, Int)
   fails E
-  uses { R } {
+  uses { Io, R } {
   result = State.run(5, if x > 0 { current } else { other })
   dbg("returned")
   result

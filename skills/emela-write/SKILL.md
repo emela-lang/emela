@@ -54,13 +54,14 @@ Exit codes: `check` exits 1 when there is an error, 0 when there are only warnin
 | `Method.Get`, `Shape::Circle` | Import variants by name (`import Std.Http.Request.{Get, Post}`) and write `Get` |
 | `import Std.State` then `State[...]` | `import Std.State.{State}`. `import M` brings only the module name; types, effects, handlers and variants come in through `{...}` |
 | `a(); b()` | One statement per line. `;` does not separate statements |
-| `let x = ...`, `x = x + 1` in a loop | `x = ...` binds once, inside a block. Rebinding the name shadows it. There is no `for`/`while`: use `List.map`/`List.fold`, recursion (self tail calls don't grow the stack), or `loop name(arg: init) { ... }` |
+| `let x = ...`, `x = x + 1` in a loop | `x = ...` binds once, inside a block. Rebinding the name shadows it. There is no `while`: use `List.map`/`List.fold`, `for x <- Seq.from_list(xs) { ... }` (`import Std.Seq`; `break` ends it), recursion (self tail calls don't grow the stack), or `loop name(arg: init) { ... }` |
 | `PATH = "a.txt"` at the top level | `const PATH: String = "a.txt"` (the type is required) |
 | `Option.unwrap_or(o, d)`, `.unwrap()` | `Option.or(o, d)`, `Option.map`, `Option.and_then`, `Option.or_fail(o, SomeError)`, or `match` |
 | `Config.LIMIT`, `Int.MIN` | `import Config.{LIMIT}`, then `LIMIT`. A constant can't be written qualified by its module yet (E1101, #1099) |
 | `x \|> f == y` | `(x \|> f) == y`. `\|>` binds more loosely than comparisons, `&&` and `\|\|` |
 | `a` on one line, `\|\| b` on the next | `(a \|\| b)`, split inside the parentheses if it is long. A line that starts with `\|\|` is read as a lambda with no parameters (E1112), and a line can't end with `\|\|` or `&&` |
 | `xs \|> \|x\| f(x) escape { ... }` | `(xs \|> \|x\| f(x)) escape { ... }`. A lambda body runs to the end of the expression, so without the parentheses `escape` only handles failures inside the lambda |
+| `f(x) escape { ... } \|> g` | Bind the result first (`y = f(x) escape { ... }`, then `y \|> g`), or put parentheses around the whole `escape`. `escape { ... }` and `match { ... }` end the expression, so no `\|>` can follow (E1109) |
 | `E ->` with the body on the next line | `E -> {`, the body, `}`. An arm's body starts on the same line as `->`, in `match` and `escape` alike |
 | `n if n > 0 -> ...` in a `match` | `n where n > 0 -> ...`. A guard after `if` is deprecated (W1401) |
 | `E(_)` for an error or variant with several fields | `E(..)` ignores all fields; `_` stands for one field |
@@ -112,7 +113,7 @@ import Std.Console.{Console}
 import Std.Process.{Process}
 
 fn main() {
-  with Process {               # args, stdin/stdout, files, env, network
+  with Process() {             # args, stdin/stdout, files, env, network
     console <- Console
     console.print_line("hello")
   }
@@ -132,10 +133,12 @@ fn area_of_a_rect() {
 
 - `@test` goes on a fn with no parameters, in any file (a test next to the code can call private fns) or under `test/`.
 - `assert a == b` shows both sides when it fails.
-- A test may only use `Async` and `ProcessHost`; open every other effect inside it with a test handler (`TestConsole`, `TestFileSystem`, your own handler) or `State.run`.
+- A test may only use `Async`, `Io` and `ProcessHost`; open every other effect inside it with a test handler (`TestConsole`, `TestFileSystem`, your own handler) or an item `State(...)`.
 
 ## Choosing designs
 
+- When one value goes through several steps, write the steps with `|>`, in the order they happen, not as nested calls: `known |> List.flatten |> digest |> Some`, not `Some(digest(List.flatten(known)))`. A constructor such as `Some` can be the last step. Three steps or more is a good reason to do so.
+- Keep a nested call when it is only one argument among others (`report(file_name(path), step, time)`), or when it builds a value (`Output(status: Exited(code: 0), text:)`). There is no sequence of steps to show there.
 - Model a recoverable failure as an `error` declaration and `fail`; handle it with `escape` where you can do something about it. Use `Option` for a value that is simply absent. Use `panic` only for a bug.
 - Put I/O behind an effect when you want to test the logic: the logic `uses { MyEffect }`, `main` opens the real handler, tests open an in-memory one.
 - Keep pure logic in functions without `uses`; they are the easiest to test.

@@ -1,0 +1,170 @@
+import Std.Array.{Array}
+import Std.Console.{Console}
+import Std.Process.{Args, Process}
+
+# The standard library has no square root, and the wasm target has no host function for it.
+@external(js, "Math.sqrt")
+@external(c, "sqrt")
+pure fn sqrt(x: Float) -> Float
+
+const SOLAR_MASS = 4.0 * 3.141592653589793 * 3.141592653589793
+const DAYS = 365.24
+
+type Body(x: Float, y: Float, z: Float, vx: Float, vy: Float, vz: Float, mass: Float)
+
+fn planet(x: Float, y: Float, z: Float, vx: Float, vy: Float, vz: Float, mass: Float) -> Body {
+  Body(x:, y:, z:, vx: vx * DAYS, vy: vy * DAYS, vz: vz * DAYS, mass: mass * SOLAR_MASS)
+}
+
+fn planets() -> Array[Body] {
+  Array.from_list(
+    [
+      planet(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0),
+      planet(
+        4.84143144246472090,
+        -1.16032004402742839,
+        -0.103622044471123109,
+        0.00166007664274403694,
+        0.00769901118419740425,
+        -0.0000690460016972063023,
+        0.000954791938424326609,
+      ),
+      planet(
+        8.34336671824457987,
+        4.12479856412430479,
+        -0.403523417114321381,
+        -0.00276742510726241190,
+        0.00499852801234917238,
+        0.0000230417297573763929,
+        0.000285885980666130812,
+      ),
+      planet(
+        12.8943695621391310,
+        -15.1111514016986312,
+        -0.223307578892655734,
+        0.00296460137564761618,
+        0.00237847173959480950,
+        -0.0000296589568540237556,
+        0.0000436624404335156298,
+      ),
+      planet(
+        15.3796971148509165,
+        -25.9193146099879641,
+        0.179258772950371181,
+        0.00268067772490389322,
+        0.00162824170038242295,
+        -0.0000951592254519715870,
+        0.0000515138902046611451,
+      ),
+    ],
+  )
+}
+
+fn at(bodies: Array[Body], i: Int) -> Body {
+  Array.get(bodies, i) match {
+    Some(b) -> b
+    None    -> panic("out of range")
+  }
+}
+
+fn offset_momentum(bodies: Array[Body]) -> Array[Body] {
+  (px, py, pz) = Array.fold(
+    bodies,
+    (0.0, 0.0, 0.0),
+    |(px, py, pz), b| (px + b.vx * b.mass, py + b.vy * b.mass, pz + b.vz * b.mass),
+  )
+  sun = at(bodies, 0)
+  Array.set(
+    bodies,
+    0,
+    Body(vx: -px / SOLAR_MASS, vy: -py / SOLAR_MASS, vz: -pz / SOLAR_MASS, ..sun),
+  )
+}
+
+fn energy(bodies: Array[Body]) -> Float {
+  n = Array.size(bodies)
+  loop outer(i: 0, e: 0.0) {
+    if i >= n {
+      e
+    } else {
+      a = at(bodies, i)
+      kinetic = e + 0.5 * a.mass * (a.vx * a.vx + a.vy * a.vy + a.vz * a.vz)
+      total = loop inner(j: i + 1, e: kinetic) {
+        if j >= n {
+          e
+        } else {
+          b = at(bodies, j)
+          dx = a.x - b.x
+          dy = a.y - b.y
+          dz = a.z - b.z
+          inner(j + 1, e - a.mass * b.mass / sqrt(dx * dx + dy * dy + dz * dz))
+        }
+      }
+      outer(i + 1, total)
+    }
+  }
+}
+
+# Updates the velocities of the body `a` at `i` and of the bodies from `j`.
+fn attract(bodies: Array[Body], a: Body, i: Int, j: Int, dt: Float) -> Array[Body] {
+  if j >= Array.size(bodies) {
+    Array.set(bodies, i, a)
+  } else {
+    b = at(bodies, j)
+    dx = a.x - b.x
+    dy = a.y - b.y
+    dz = a.z - b.z
+    d2 = dx * dx + dy * dy + dz * dz
+    mag = dt / (d2 * sqrt(d2))
+    am = a.mass * mag
+    bm = b.mass * mag
+    moved = Body(vx: b.vx + dx * am, vy: b.vy + dy * am, vz: b.vz + dz * am, ..b)
+    next = Body(vx: a.vx - dx * bm, vy: a.vy - dy * bm, vz: a.vz - dz * bm, ..a)
+    attract(Array.set(bodies, j, moved), next, i, j + 1, dt)
+  }
+}
+
+fn velocities(bodies: Array[Body], i: Int, dt: Float) -> Array[Body] {
+  if i >= Array.size(bodies) {
+    bodies
+  } else {
+    a = at(bodies, i)
+    velocities(attract(bodies, a, i, i + 1, dt), i + 1, dt)
+  }
+}
+
+fn positions(bodies: Array[Body], i: Int, dt: Float) -> Array[Body] {
+  if i >= Array.size(bodies) {
+    bodies
+  } else {
+    a = at(bodies, i)
+    moved = Body(x: a.x + dt * a.vx, y: a.y + dt * a.vy, z: a.z + dt * a.vz, ..a)
+    positions(Array.set(bodies, i, moved), i + 1, dt)
+  }
+}
+
+fn simulate(bodies: Array[Body], steps: Int) -> Array[Body] {
+  if steps <= 0 {
+    bodies
+  } else {
+    simulate(positions(velocities(bodies, 0, 0.01), 0, 0.01), steps - 1)
+  }
+}
+
+fn size_arg() -> Int uses { Args } {
+  args <- Args
+  args.get(0) match {
+    Some(s) -> Int.parse(s) escape { _ -> panic("the size is not a number") }
+    None    -> 1000
+  }
+}
+
+fn main() {
+  with Process() {
+    console <- Console
+    n = size_arg()
+    bodies = offset_momentum(planets())
+    console.print_line(Int.to_string(Float.round(energy(bodies) * 1000000000.0)))
+    console.print_line(Int.to_string(Float.round(energy(simulate(bodies, n)) * 1000000000.0)))
+  }
+}

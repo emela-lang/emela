@@ -3,7 +3,7 @@ source: crates/emela-syntax/tests/parser.rs
 expression: parse.debug_dump()
 input_file: crates/emela-syntax/test_data/parser/ok/spec_effects.emel
 ---
-ROOT@0..816
+ROOT@0..785
   EFFECT_DECL@0..46
     EFFECT_KW@0..6 "effect"
     WHITESPACE@6..7 " "
@@ -301,7 +301,7 @@ ROOT@0..816
       R_BRACE@482..483 "}"
   NEWLINE@483..484 "\n"
   NEWLINE@484..485 "\n"
-  HANDLER_DECL@485..609
+  HANDLER_DECL@485..578
     HANDLER_KW@485..492 "handler"
     WHITESPACE@492..493 " "
     TYPE_NAME@493..500 "JsClock"
@@ -311,157 +311,136 @@ ROOT@0..816
       PATH@502..507
         TYPE_NAME@502..507 "Clock"
     WHITESPACE@507..508 " "
-    ITEM_LIST@508..609
+    ITEM_LIST@508..578
       L_BRACE@508..509 "{"
       NEWLINE@509..510 "\n"
       WHITESPACE@510..512 "  "
-      FN_DECL@512..581
-        SUSPEND_KW@512..519 "suspend"
-        WHITESPACE@519..520 " "
-        FN_KW@520..522 "fn"
-        WHITESPACE@522..523 " "
-        LOWER_NAME@523..528 "sleep"
-        PARAM_LIST@528..540
-          L_PAREN@528..529 "("
-          PARAM@529..531
-            LOWER_NAME@529..531 "ms"
-          COMMA@531..532 ","
-          WHITESPACE@532..533 " "
-          PARAM@533..539
-            LOWER_NAME@533..539 "resume"
-          R_PAREN@539..540 ")"
-        WHITESPACE@540..541 " "
-        BLOCK_EXPR@541..581
-          L_BRACE@541..542 "{"
-          NEWLINE@542..543 "\n"
-          WHITESPACE@543..547 "    "
-          CALL_EXPR@547..577
-            NAME_REF@547..558
-              LOWER_NAME@547..558 "set_timeout"
-            ARG_LIST@558..577
-              L_PAREN@558..559 "("
-              NAME_REF@559..561
-                LOWER_NAME@559..561 "ms"
-              COMMA@561..562 ","
-              WHITESPACE@562..563 " "
-              LAMBDA_EXPR@563..576
-                PARAM_LIST@563..565
-                  PIPE2@563..565 "||"
-                WHITESPACE@565..566 " "
-                CALL_EXPR@566..576
-                  NAME_REF@566..572
-                    LOWER_NAME@566..572 "resume"
-                  ARG_LIST@572..576
-                    L_PAREN@572..573 "("
-                    UNIT_EXPR@573..575
-                      L_PAREN@573..574 "("
-                      R_PAREN@574..575 ")"
-                    R_PAREN@575..576 ")"
-              R_PAREN@576..577 ")"
-          NEWLINE@577..578 "\n"
-          WHITESPACE@578..580 "  "
-          R_BRACE@580..581 "}"
-      NEWLINE@581..582 "\n"
-      WHITESPACE@582..584 "  "
-      FN_DECL@584..607
-        FN_KW@584..586 "fn"
-        WHITESPACE@586..587 " "
-        LOWER_NAME@587..590 "now"
-        PARAM_LIST@590..592
-          L_PAREN@590..591 "("
-          R_PAREN@591..592 ")"
-        WHITESPACE@592..593 " "
-        BLOCK_EXPR@593..607
-          L_BRACE@593..594 "{"
-          WHITESPACE@594..595 " "
-          CALL_EXPR@595..605
-            NAME_REF@595..603
-              LOWER_NAME@595..603 "date_now"
-            ARG_LIST@603..605
-              L_PAREN@603..604 "("
-              R_PAREN@604..605 ")"
-          WHITESPACE@605..606 " "
-          R_BRACE@606..607 "}"
+      FN_DECL@512..550
+        FN_KW@512..514 "fn"
+        WHITESPACE@514..515 " "
+        LOWER_NAME@515..520 "sleep"
+        PARAM_LIST@520..524
+          L_PAREN@520..521 "("
+          PARAM@521..523
+            LOWER_NAME@521..523 "ms"
+          R_PAREN@523..524 ")"
+        WHITESPACE@524..525 " "
+        BLOCK_EXPR@525..550
+          L_BRACE@525..526 "{"
+          NEWLINE@526..527 "\n"
+          WHITESPACE@527..531 "    "
+          CALL_EXPR@531..546
+            NAME_REF@531..542
+              LOWER_NAME@531..542 "set_timeout"
+            ARG_LIST@542..546
+              L_PAREN@542..543 "("
+              NAME_REF@543..545
+                LOWER_NAME@543..545 "ms"
+              R_PAREN@545..546 ")"
+          NEWLINE@546..547 "\n"
+          WHITESPACE@547..549 "  "
+          R_BRACE@549..550 "}"
+      NEWLINE@550..551 "\n"
+      WHITESPACE@551..553 "  "
+      FN_DECL@553..576
+        FN_KW@553..555 "fn"
+        WHITESPACE@555..556 " "
+        LOWER_NAME@556..559 "now"
+        PARAM_LIST@559..561
+          L_PAREN@559..560 "("
+          R_PAREN@560..561 ")"
+        WHITESPACE@561..562 " "
+        BLOCK_EXPR@562..576
+          L_BRACE@562..563 "{"
+          WHITESPACE@563..564 " "
+          CALL_EXPR@564..574
+            NAME_REF@564..572
+              LOWER_NAME@564..572 "date_now"
+            ARG_LIST@572..574
+              L_PAREN@572..573 "("
+              R_PAREN@573..574 ")"
+          WHITESPACE@574..575 " "
+          R_BRACE@575..576 "}"
+      NEWLINE@576..577 "\n"
+      R_BRACE@577..578 "}"
+  NEWLINE@578..579 "\n"
+  NEWLINE@579..580 "\n"
+  LAYER_DECL@580..695
+    LAYER_KW@580..585 "layer"
+    WHITESPACE@585..586 " "
+    TYPE_NAME@586..593 "AppLive"
+    WHITESPACE@593..594 " "
+    ITEM_LIST@594..695
+      L_BRACE@594..595 "{"
+      NEWLINE@595..596 "\n"
+      WHITESPACE@596..598 "  "
+      PATH@598..607
+        TYPE_NAME@598..607 "EnvConfig"
       NEWLINE@607..608 "\n"
-      R_BRACE@608..609 "}"
-  NEWLINE@609..610 "\n"
-  NEWLINE@610..611 "\n"
-  LAYER_DECL@611..726
-    LAYER_KW@611..616 "layer"
-    WHITESPACE@616..617 " "
-    TYPE_NAME@617..624 "AppLive"
-    WHITESPACE@624..625 " "
-    ITEM_LIST@625..726
-      L_BRACE@625..626 "{"
-      NEWLINE@626..627 "\n"
-      WHITESPACE@627..629 "  "
-      PATH@629..638
-        TYPE_NAME@629..638 "EnvConfig"
-      NEWLINE@638..639 "\n"
-      WHITESPACE@639..641 "  "
-      PATH@641..654
-        TYPE_NAME@641..654 "ConsoleLogger"
-      NEWLINE@654..655 "\n"
-      WHITESPACE@655..657 "  "
-      PATH@657..664
-        TYPE_NAME@657..664 "JsClock"
-      NEWLINE@664..665 "\n"
-      WHITESPACE@665..667 "  "
-      PATH@667..680
-        TYPE_NAME@667..680 "PostgresUsers"
-      WHITESPACE@680..686 "      "
-      COMMENT@686..724 "# init で Config を use している"
-      NEWLINE@724..725 "\n"
-      R_BRACE@725..726 "}"
-  NEWLINE@726..727 "\n"
-  NEWLINE@727..728 "\n"
-  LAYER_DECL@728..768
-    LAYER_KW@728..733 "layer"
-    WHITESPACE@733..734 " "
-    TYPE_NAME@734..739 "Small"
-    WHITESPACE@739..740 " "
-    ITEM_LIST@740..768
-      L_BRACE@740..741 "{"
-      WHITESPACE@741..742 " "
-      PATH@742..751
-        TYPE_NAME@742..751 "EnvConfig"
-      COMMA@751..752 ","
-      WHITESPACE@752..753 " "
-      PATH@753..766
-        TYPE_NAME@753..766 "ConsoleLogger"
-      WHITESPACE@766..767 " "
-      R_BRACE@767..768 "}"
-  NEWLINE@768..769 "\n"
-  NEWLINE@769..770 "\n"
-  FN_DECL@770..815
-    FN_KW@770..772 "fn"
-    WHITESPACE@772..773 " "
-    LOWER_NAME@773..777 "main"
-    PARAM_LIST@777..779
-      L_PAREN@777..778 "("
-      R_PAREN@778..779 ")"
-    WHITESPACE@779..780 " "
-    BLOCK_EXPR@780..815
-      L_BRACE@780..781 "{"
-      NEWLINE@781..782 "\n"
-      WHITESPACE@782..784 "  "
-      WITH_EXPR@784..813
-        WITH_KW@784..788 "with"
-        WHITESPACE@788..789 " "
-        PATH@789..796
-          TYPE_NAME@789..796 "AppLive"
-        WHITESPACE@796..797 " "
-        BLOCK_EXPR@797..813
-          L_BRACE@797..798 "{"
-          WHITESPACE@798..799 " "
-          CALL_EXPR@799..811
-            NAME_REF@799..809
-              LOWER_NAME@799..809 "run_server"
-            ARG_LIST@809..811
-              L_PAREN@809..810 "("
-              R_PAREN@810..811 ")"
-          WHITESPACE@811..812 " "
-          R_BRACE@812..813 "}"
-      NEWLINE@813..814 "\n"
-      R_BRACE@814..815 "}"
-  NEWLINE@815..816 "\n"
+      WHITESPACE@608..610 "  "
+      PATH@610..623
+        TYPE_NAME@610..623 "ConsoleLogger"
+      NEWLINE@623..624 "\n"
+      WHITESPACE@624..626 "  "
+      PATH@626..633
+        TYPE_NAME@626..633 "JsClock"
+      NEWLINE@633..634 "\n"
+      WHITESPACE@634..636 "  "
+      PATH@636..649
+        TYPE_NAME@636..649 "PostgresUsers"
+      WHITESPACE@649..655 "      "
+      COMMENT@655..693 "# init で Config を use している"
+      NEWLINE@693..694 "\n"
+      R_BRACE@694..695 "}"
+  NEWLINE@695..696 "\n"
+  NEWLINE@696..697 "\n"
+  LAYER_DECL@697..737
+    LAYER_KW@697..702 "layer"
+    WHITESPACE@702..703 " "
+    TYPE_NAME@703..708 "Small"
+    WHITESPACE@708..709 " "
+    ITEM_LIST@709..737
+      L_BRACE@709..710 "{"
+      WHITESPACE@710..711 " "
+      PATH@711..720
+        TYPE_NAME@711..720 "EnvConfig"
+      COMMA@720..721 ","
+      WHITESPACE@721..722 " "
+      PATH@722..735
+        TYPE_NAME@722..735 "ConsoleLogger"
+      WHITESPACE@735..736 " "
+      R_BRACE@736..737 "}"
+  NEWLINE@737..738 "\n"
+  NEWLINE@738..739 "\n"
+  FN_DECL@739..784
+    FN_KW@739..741 "fn"
+    WHITESPACE@741..742 " "
+    LOWER_NAME@742..746 "main"
+    PARAM_LIST@746..748
+      L_PAREN@746..747 "("
+      R_PAREN@747..748 ")"
+    WHITESPACE@748..749 " "
+    BLOCK_EXPR@749..784
+      L_BRACE@749..750 "{"
+      NEWLINE@750..751 "\n"
+      WHITESPACE@751..753 "  "
+      WITH_EXPR@753..782
+        WITH_KW@753..757 "with"
+        WHITESPACE@757..758 " "
+        PATH@758..765
+          TYPE_NAME@758..765 "AppLive"
+        WHITESPACE@765..766 " "
+        BLOCK_EXPR@766..782
+          L_BRACE@766..767 "{"
+          WHITESPACE@767..768 " "
+          CALL_EXPR@768..780
+            NAME_REF@768..778
+              LOWER_NAME@768..778 "run_server"
+            ARG_LIST@778..780
+              L_PAREN@778..779 "("
+              R_PAREN@779..780 ")"
+          WHITESPACE@780..781 " "
+          R_BRACE@781..782 "}"
+      NEWLINE@782..783 "\n"
+      R_BRACE@783..784 "}"
+  NEWLINE@784..785 "\n"

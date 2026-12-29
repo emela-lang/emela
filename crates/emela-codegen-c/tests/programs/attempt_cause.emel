@@ -6,7 +6,7 @@ import Std.State.{State}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
-fn print(s: String) -> () uses {}
+pure fn print(s: String) -> ()
 
 error Boom
 
@@ -18,7 +18,7 @@ effect Tick {
 
 ## Resumes in place: the suspension point never really suspends.
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() { () }
 }
 
 effect Name {
@@ -60,7 +60,7 @@ fn show[A, E](e: Exit[A, E]) -> String {
   }
 }
 
-fn nap(ms: Int) -> () uses { Clock } {
+fn nap(ms: Int) -> () uses { Clock, Io } {
   (use Clock).sleep(ms)
   print("slept #{ms}")
 }
@@ -91,7 +91,7 @@ fn main() -> () uses { Async } {
   print(
     show(
       Exit.attempt(|| {
-        with Res {
+        with Res() {
           print("body #{(use Name).name()}")
           panic("inside")
         }
@@ -101,8 +101,8 @@ fn main() -> () uses { Async } {
   print(
     show(
       Exit.attempt(|| {
-        with Res {
-          with BadRes { boom() }
+        with Res() {
+          with BadRes() { boom() }
         }
       }),
     ),
@@ -110,7 +110,7 @@ fn main() -> () uses { Async } {
   print(
     show(
       Exit.attempt(|| {
-        with BadRes { panic("first") }
+        with BadRes() { panic("first") }
       }),
     ),
   )
@@ -179,7 +179,7 @@ fn main() -> () uses { Async } {
       print(
         show(
           Exit.attempt(|| {
-            with Res {
+            with Res() {
               nap(10)
               print("woke #{(use Name).name()}")
               panic("after sleep")
@@ -190,14 +190,14 @@ fn main() -> () uses { Async } {
       print(
         show(
           Exit.attempt(|| {
-            with Res {
+            with Res() {
               inner = Exit.attempt(|| {
                 nap(5)
                 fail NotFound(id: 4)
               })
               print("inner #{show(inner)}")
               nap(5)
-              with BadRes { 1 }
+              with BadRes() { 1 }
             }
           }),
         ),

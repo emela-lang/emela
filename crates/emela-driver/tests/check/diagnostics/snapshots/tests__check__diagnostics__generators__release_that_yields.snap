@@ -1,0 +1,23 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/generators.rs
+expression: "rendered(r#\"import Std.Generator.{Yield}\nimport Std.Seq\n\neffect Res { fn name() -> String }\n\nhandler Direct(out: use Yield[Int, ()]): Res {\n  init(out: use Yield[Int, ()]) { Self(out:) }\n  release { self.out.yield(1) }\n  fn name() { \"a\" }\n}\n\nfn helper(out: use Yield[Int, ()]) { out.yield(2) }\n\nhandler Called(out: use Yield[Int, ()]): Res {\n  init(out: use Yield[Int, ()]) { Self(out:) }\n  release { helper(self.out) }\n  fn name() { \"b\" }\n}\n\nhandler Inside(out: use Yield[Int, ()]): Res {\n  init(out: use Yield[Int, ()]) { Self(out:) }\n  release {\n    for x <- Seq.from_list([1]) { dbg(x) }\n  }\n  fn name() { \"c\" }\n}\n\nfn main() {\n  ()\n}\n\"#)"
+---
+error[E4016]: a release cannot `yield`, but `release` of handler `Direct` may
+   ╭─[ src/main.emel:8:13 ]
+   │
+ 8 │   release { self.out.yield(1) }
+   │             ────────┬────────  
+   │                     ╰────────── 
+───╯
+   = help: yield the value at the end of the code inside the `with` instead
+
+error[E4016]: a release cannot `yield`, but `release` of handler `Called` may
+    ╭─[ src/main.emel:16:13 ]
+    │
+ 16 │   release { helper(self.out) }
+    │             ────────┬───────  
+    │                     ╰───────── 
+────╯
+   = help: yield the value at the end of the code inside the `with` instead
+
+2 errors

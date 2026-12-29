@@ -1,0 +1,66 @@
+# String ordering follows Unicode code point order across targets (`[target.string]`).
+
+import Std.Array.{Array}
+import Std.Map.{Map}
+
+fn check_less(a: String, ys: List[String]) {
+  ys match {
+    [b, ..rest] -> {
+      assert a < b
+      assert a <= b
+      assert b > a
+      assert b >= a
+      assert !(b < a)
+      check_less(a, rest)
+    }
+    [] -> ()
+  }
+}
+
+fn check_all_pairs(xs: List[String]) {
+  xs match {
+    [a, ..rest] -> {
+      assert !(a < a)
+      assert a <= a
+      check_less(a, rest)
+      check_all_pairs(rest)
+    }
+    [] -> ()
+  }
+}
+
+fn main() {
+  ordered = [
+    "",
+    "a",
+    "ab",
+    "a\u{FFFF}",
+    "a\u{10000}",
+    "b",
+    "e\u{0301}",
+    "é",
+    "\u{D7FF}",
+    "\u{E000}",
+    "｡",
+    "\u{FFFF}",
+    "\u{10000}",
+    "\u{10001}",
+    "\u{103FF}",
+    "\u{10400}",
+    "😀",
+    "😀a",
+    "😀\u{FFFF}",
+    "😀\u{10000}",
+    "😁",
+    "\u{10FFFF}",
+  ]
+  check_all_pairs(ordered)
+
+  reversed = ordered.reverse()
+  sorted = Array.from_list(reversed) |> Array.sort |> Array.to_list
+  assert sorted == ordered
+
+  m = reversed.fold(from: Map.empty(), f: |acc, k| acc.insert(k, k.byte_size()))
+  assert m.keys() == ordered
+  dbg(List.length(sorted))
+}

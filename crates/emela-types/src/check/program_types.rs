@@ -1,7 +1,7 @@
 //! The result of type checking a program ([`crate::check_program`]), and the queries on it.
 
 use emela_resolve::ModuleId;
-use emela_resolve::hir::{DefId, DefKind, ExprId, LocalId, PatId, Program, Span};
+use emela_resolve::hir::{DefId, DefKind, ExprId, LocalId, PatId, Program};
 use la_arena::ArenaMap;
 
 use crate::decl::layer::{LayerInfo, LayerMemberOpened};
@@ -81,18 +81,18 @@ pub struct ProgramTypes {
     /// Handler members opened inside an init through a handler that a `with` inside the init
     /// provides → that `with`, at whose end they are released (`[effect.handler]`).
     pub member_open_withs: ArenaMap<ExprId, ExprId>,
-    /// The `use E` expressions (W4401) and the effect aliases written as a value (E4404) whose
-    /// help does not suggest a bound item: a bound item provides nothing by name, and the body
-    /// of the `with` that provides E also uses E by name (`[effect.with]`).
-    pub bound_item_redirects: Vec<Span>,
     /// Method calls (the `Field` callee of `x.f(a)`, `[type.rules]`) → the fn of the module of the
     /// type of x, or the trait function, that it calls. The callee has that function's
     /// instantiated type and its `type_args` and `type_rows`, as a `Path` to it would, and the
     /// `calls` of the call put x first, as a pipe does.
     pub methods: ArenaMap<ExprId, DefId>,
-    /// A handler's dependencies (the union of the R of init, release and the operation bodies;
-    /// "deps(H)" in spec 9.4). Only for inferred handlers.
+    /// A handler's dependencies, requires(H) (`[type.rules]`): what it needs provided to run, which
+    /// lowering passes it. Only for inferred handlers.
     pub handler_uses: ArenaMap<DefId, Row>,
+    /// The handlers whose init (`false`) or release (`true`) may suspend (`[effect.decl]`).
+    /// Lowering marks these and no others as suspending, since E4303 lets the body of an fn
+    /// operation open every other handler.
+    pub waiting_parts: rustc_hash::FxHashSet<(DefId, bool)>,
     /// The E of a handler's init, which goes into the E of `with` (spec 9.4). Only for inferred
     /// handlers.
     pub handler_fails: ArenaMap<DefId, Row>,

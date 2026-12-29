@@ -15,6 +15,7 @@ impl BodyInfer<'_> {
     /// cannot be placed (an extra field) get `Ty::Error`.
     pub(super) fn bind_pat(&mut self, pat: PatId, ty: &Ty) {
         self.pats.insert(pat, ty.clone());
+        self.find_non_patterns(pat);
 
         let program = self.program;
         let p = &program.pats[pat];
@@ -84,7 +85,7 @@ impl BodyInfer<'_> {
         let ctor_ty = self.infer_def_ref(def, span);
         let labels = sigs.get(def).map(|sig| sig.labels.as_slice());
 
-        let (fields_tys, made_ty) = match self.ctx.shallow_resolve(&ctor_ty) {
+        let (fields_tys, made_ty) = match self.ctx.shallow_resolved(ctor_ty) {
             Ty::Fn(f) => (f.params, f.ret),
             other => (Vec::new(), other),
         };

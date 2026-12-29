@@ -27,7 +27,7 @@ error[E4003]: handler `Host` cannot implement `ProcessHost`: only the host provi
     │           ╰─── 
 ────╯
 
-error[E4402]: `ProcessHost` is a host effect and cannot be used with `use`
+error[E4402]: `ProcessHost` is a host kind and cannot be used with `use`
     ╭─[ main.emel:23:13 ]
     │
  23 │ fn grab() { use ProcessHost }
@@ -42,7 +42,7 @@ error[E4301]: effect `PageHost` is not provided in exported function `f`
     │                        ───────────────────┬──────────────────  
     │                                           ╰──────────────────── 
 ────╯
-   = note: the host of an exported function provides only `Async`, not `PageHost`
+   = note: the host of an exported function provides only `Async` and `Io`, not `PageHost`
 
 error[E4301]: effect `PageHost` is not provided in `main`
     ╭─[ main.emel:29:3 ]
@@ -51,14 +51,14 @@ error[E4301]: effect `PageHost` is not provided in `main`
     │   ───────────────────┬──────────────────  
     │                      ╰──────────────────── 
 ────╯
-   = note: `main` provides `Async` and `ProcessHost`, not `PageHost`
+   = note: `main` provides `Async` and `Io`, and the host kind `ProcessHost`, not `PageHost`
 
 error[E4301]: effect `FileSystem` is not provided in `main`
-    ╭─[ main.emel:30:20 ]
+    ╭─[ main.emel:30:22 ]
     │
- 30 │   with Platform { (use FileSystem).exists("x") }
-    │                    ───────┬──────  
-    │                           ╰──────── 
+ 30 │   with Platform() { (use FileSystem).exists("x") }
+    │                      ───────┬──────  
+    │                             ╰──────── 
 ────╯
    = help: `Platform` has only the handlers every host has; use `Process` for the ones that need a process
 

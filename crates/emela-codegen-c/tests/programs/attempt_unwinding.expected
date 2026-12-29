@@ -2,6 +2,7 @@ exit: 101
 --- stdout
 init res
 parked
+body ends
 release res
 release loud
 release attempt Success

@@ -1,0 +1,9 @@
+exit: 0
+--- stdout
+--- stderr
+"in line: None, 2 free"
+"1 runs, 1 free"
+"2 runs, 0 free"
+"the first left, 2 free"
+"the second left, 1 free, None"
+1000

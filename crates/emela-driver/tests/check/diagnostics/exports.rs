@@ -761,7 +761,7 @@ fn main_return_types_without_warning() {
 }
 
 /// `Http.serve` provides ProcessHost (`[lib.http-service]`), so its fn can write
-/// `with Process { ... }`, while an `@export` fn is given only Async (`[ext.export]`) and a
+/// `with Process() { ... }`, while an `@export` fn is given only Async (`[ext.export]`) and a
 /// `with Process` in it is E4301 for ProcessHost.
 #[test]
 fn process_in_http_service_and_export() {
@@ -776,7 +776,7 @@ import Std.Process.{Process}
 
 @entry(Http.serve)
 pub fn app(request: Request) -> Response {
-  with Process {
+  with Process() {
     name = (use Env).get("NAME") match {
       Some(n) -> n
       None    -> "world"
@@ -793,7 +793,7 @@ import Std.Process.{Process}
 
 @export(js, "name")
 pub fn name() -> String {
-  with Process { (use Env).get("NAME").or("") }
+  with Process() { (use Env).get("NAME").or("") }
 }
 
 fn main() {}

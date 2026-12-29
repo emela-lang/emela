@@ -1,8 +1,8 @@
 //! The Prelude, core and std sources bundled with the compiler (spec 15.2).
 //!
-//! The sources are the `.emel` files under `lib/core/` and `lib/std/`, embedded with
-//! `include_str!`. Functions that cannot be written in Emela are declared as bodiless fns marked
-//! `@intrinsic`, and their implementation is looked up in the builtin table via
+//! The sources are the `.emel` files under `lib/core/`, `lib/rootstock/` and `lib/std/`, embedded
+//! with `include_str!`. Functions that cannot be written in Emela are declared as bodiless fns
+//! marked `@intrinsic`, and their implementation is looked up in the builtin table via
 //! `Builtin::lookup_intrinsic`.
 
 /// The module name of the Prelude source. `prelude.emel` is reserved at the source root (spec 4.1).
@@ -13,8 +13,14 @@ pub const PRELUDE: &str = "Prelude";
 /// the source root are reserved (spec 4.1).
 pub const STD: &str = "Std";
 
+/// The namespace of the core modules that only the bundled sources can import
+/// (`Rootstock.Repr`, `[lib.layers]`). `rootstock.emel` and `rootstock/` directly under the
+/// source root are reserved (`[module.name]`).
+pub const ROOTSTOCK: &str = "Rootstock";
+
 /// Bundled sources as (module name, source) pairs, Prelude first. core (`lib/core/`, short names
-/// usable without import) comes before std (`lib/std/`, under `Std`).
+/// usable without import, and `lib/rootstock/`, under `Rootstock`) comes before std (`lib/std/`,
+/// under `Std`).
 const SOURCES: &[(&str, &str)] = &[
     (PRELUDE, include_str!("../lib/core/prelude.emel")),
     ("List", include_str!("../lib/core/list.emel")),
@@ -28,6 +34,20 @@ const SOURCES: &[(&str, &str)] = &[
     ("UInt64", include_str!("../lib/core/uint64.emel")),
     ("Float", include_str!("../lib/core/float.emel")),
     ("Bool", include_str!("../lib/core/bool.emel")),
+    ("Rootstock.Repr", include_str!("../lib/rootstock/repr.emel")),
+    (
+        "Rootstock.Kernel",
+        include_str!("../lib/rootstock/kernel.emel"),
+    ),
+    ("Rootstock.Line", include_str!("../lib/rootstock/line.emel")),
+    (
+        "Rootstock.Scheduler",
+        include_str!("../lib/rootstock/scheduler.emel"),
+    ),
+    (
+        "Rootstock.Runtime",
+        include_str!("../lib/rootstock/runtime.emel"),
+    ),
     ("Std.Array", include_str!("../lib/std/array.emel")),
     ("Std.Bytes", include_str!("../lib/std/bytes.emel")),
     ("Std.Duration", include_str!("../lib/std/duration.emel")),
@@ -66,11 +86,13 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("../lib/std/file_system.emel"),
     ),
     ("Std.Tcp", include_str!("../lib/std/tcp.emel")),
+    ("Std.Command", include_str!("../lib/std/command.emel")),
     ("Std.Platform", include_str!("../lib/std/platform.emel")),
     ("Std.Cause", include_str!("../lib/std/cause.emel")),
-    ("Std.Deferred", include_str!("../lib/std/deferred.emel")),
     ("Std.Semaphore", include_str!("../lib/std/semaphore.emel")),
     ("Std.Queue", include_str!("../lib/std/queue.emel")),
+    ("Std.Generator", include_str!("../lib/std/generator.emel")),
+    ("Std.Seq", include_str!("../lib/std/seq.emel")),
     ("Std.Exit", include_str!("../lib/std/exit.emel")),
     ("Std.Task", include_str!("../lib/std/task.emel")),
 ];
@@ -90,6 +112,7 @@ const HOST_FILES: &[(&str, &str)] = &[
         include_str!("../lib/std/file_system.mjs"),
     ),
     ("std/tcp.mjs", include_str!("../lib/std/tcp.mjs")),
+    ("std/command.mjs", include_str!("../lib/std/command.mjs")),
     ("std/console.c", include_str!("../lib/std/console.c")),
     ("std/random.c", include_str!("../lib/std/random.c")),
     ("std/env.c", include_str!("../lib/std/env.c")),
@@ -100,13 +123,16 @@ const HOST_FILES: &[(&str, &str)] = &[
         include_str!("../lib/std/file_system.c"),
     ),
     ("std/tcp.c", include_str!("../lib/std/tcp.c")),
+    ("std/command.c", include_str!("../lib/std/command.c")),
 ];
 
-/// The directory under `lib/` holding a bundled source: `std` for std modules, `core` otherwise.
-/// `@external` file specifiers resolve relative to this directory.
+/// The directory under `lib/` holding a bundled source: `std` for std modules, `rootstock` for the
+/// modules under `Rootstock`, `core` otherwise. `@external` file specifiers resolve relative to
+/// this directory.
 pub fn lib_dir(module: &str) -> &'static str {
     match module.split_once('.') {
         Some((STD, _)) => "std",
+        Some((ROOTSTOCK, _)) => "rootstock",
         _ => "core",
     }
 }
@@ -189,10 +215,10 @@ mod tests {
                 .collect();
             assert!(errors.is_empty(), "syntax errors in {module}: {errors:#?}");
             // The bundled sources are written in the current forms: no deprecated form (W1401).
+            let warnings = parse.warnings();
             assert!(
-                parse.warnings().is_empty(),
-                "syntax warnings in {module}: {:#?}",
-                parse.warnings()
+                warnings.is_empty(),
+                "syntax warnings in {module}: {warnings:#?}"
             );
             let errors = parse
                 .syntax()
@@ -203,14 +229,33 @@ mod tests {
         }
     }
 
-    /// Task intrinsics (spec chapter 11). Lowering maps them to `Expr::Fiber` in the Core IR
+    /// Task intrinsics (spec chapter 11) and those of `Rootstock.Kernel`. Lowering maps them itself
     /// (`FiberFn` in `lower/fiber.rs`), so they have no row in the builtin table.
     const FIBER_INTRINSICS: &[(&str, &str)] = &[
         ("Std.Task", "join"),
+        ("Std.Clock", "sleep_until"),
         ("Std.Exit", "attempt"),
         ("Std.Cause", "kind"),
         ("Std.Cause", "to_string"),
         ("Std.Cause", "raise"),
+        ("Rootstock.Kernel", "cell"),
+        ("Rootstock.Kernel", "read"),
+        ("Rootstock.Kernel", "write"),
+        ("Rootstock.Kernel", "code"),
+        ("Rootstock.Kernel", "run_code"),
+        ("Rootstock.Kernel", "stop"),
+        ("Rootstock.Kernel", "launch"),
+        ("Rootstock.Kernel", "enter"),
+        ("Rootstock.Kernel", "capture"),
+        ("Rootstock.Kernel", "raise"),
+        ("Rootstock.Kernel", "interruption"),
+        ("Rootstock.Kernel", "is_interruption"),
+        ("Rootstock.Kernel", "recast"),
+        ("Rootstock.Kernel", "add_note"),
+        ("Rootstock.Kernel", "marks"),
+        ("Rootstock.Kernel", "when_done"),
+        ("Rootstock.Kernel", "cancel"),
+        ("Rootstock.Kernel", "later"),
     ];
 
     /// Every row is declared exactly once, with the table's parameter and return types and number
@@ -230,12 +275,9 @@ mod tests {
                     continue;
                 }
                 assert!(f.body().is_none(), "@intrinsic {module}.{name} has a body");
-                // Runtime handlers (`State.run`) are mapped by lowering on the spot, and fiber
-                // intrinsics (spec chapter 11) are mapped to `Expr::Fiber`, so neither has a row
-                // in the table.
-                if crate::intrinsics::is_runtime_handler(module, &name)
-                    || FIBER_INTRINSICS.contains(&(*module, name.as_str()))
-                {
+                // Fiber intrinsics (spec chapter 11) are mapped to `Expr::Fiber`, so they have no
+                // row in the table.
+                if FIBER_INTRINSICS.contains(&(*module, name.as_str())) {
                     continue;
                 }
                 let op = Builtin::lookup_intrinsic(module, &name)
@@ -306,6 +348,7 @@ mod tests {
             "Std.Clock",
             "Std.FileSystem",
             "Std.Tcp",
+            "Std.Command",
             "Std.Path",
             "Std.State",
             "Std.Platform",
@@ -321,6 +364,7 @@ mod tests {
             ("Std.Env", &["SystemEnv"]),
             ("Std.FileSystem", &["SystemFileSystem", "TestFileSystem"]),
             ("Std.Tcp", &["SystemTcp"]),
+            ("Std.Command", &["SystemCommand", "TestCommand"]),
         ] {
             for h in handlers {
                 // `pub handler H: E`, or `pub handler H(fields): E` for a handler with state.
@@ -339,6 +383,7 @@ mod tests {
         );
         assert_eq!(lib_dir("Std.Clock"), "std");
         assert_eq!(lib_dir("List"), "core");
+        assert_eq!(lib_dir("Rootstock.Runtime"), "rootstock");
     }
 
     #[test]
@@ -352,6 +397,11 @@ mod tests {
             Some(Builtin::StringLength)
         );
         assert_eq!(Builtin::lookup_intrinsic("String", "panic"), None);
+        assert_eq!(Builtin::lookup_intrinsic("String", "show_nested"), None);
+        assert_eq!(
+            Builtin::lookup_intrinsic("Rootstock.Repr", "show_nested"),
+            Some(Builtin::ShowNested)
+        );
         assert_eq!(Builtin::lookup_intrinsic(PRELUDE, "length"), None);
         assert_eq!(
             core_source("List"),

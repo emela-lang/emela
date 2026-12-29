@@ -703,13 +703,13 @@ handler Spare: Users {
 }
 
 layer AppLive {
-  Pool
+  Pool()
   Env
 }
 
 fn main() {
-  dbg(with AppLive { (use Users).find(1) } escape { Down -> \"down\" })
-  with AppLive, Spare { dbg((use Users).find(2)) }
+  dbg(with AppLive() { (use Users).find(1) } escape { Down -> \"down\" })
+  with AppLive(), Spare() { dbg((use Users).find(2)) }
 }
 ",
     )]);
@@ -753,8 +753,8 @@ handler Tx(conn: Int): Execute + Query {
 fn read_only(q: use Query) -> Int { q.query(\"a\") }
 
 fn main() {
-  dbg(with Tx { (use Query).query(\"b\") })
-  dbg(with tx = Tx { read_only(tx) + tx.query(\"c\") })
+  dbg(with Tx() { (use Query).query(\"b\") })
+  dbg(with tx = Tx() { read_only(tx) + tx.query(\"c\") })
 }
 ",
     )]);
@@ -810,7 +810,7 @@ layer AppLive {
 
 fn main() {
   with Pool(n: port()), Env(url: \"a\") { dbg((use Users).find(1)) }
-  with AppLive, Pool(n: 2) { dbg((use Users).find(2)) }
+  with AppLive(), Pool(n: 2) { dbg((use Users).find(2)) }
   with Pool(n: port()), Spare { dbg((use Users).find(3)) }
 }
 ",
@@ -827,12 +827,13 @@ fn main() {
     insta::assert_snapshot!(mine.join("\n\n"));
 }
 
-/// State.run (spec 8.8) and effects with type arguments (spec 8.1). State.run creates a cell and a
-/// handler value that reads and writes it, adds it to the table under the key `State[S]`, and calls
-/// body. A generic fn body looks it up by its own type parameter's key (`State[$modify.0]`), and
-/// the caller adds the handler for the instantiated key (`State[Int]`) under that key.
+/// The built-in handler State (`[effect.state]`) and effects with type arguments (`[effect.decl]`).
+/// An item creates a cell and a handler value that reads and writes it, and provides it under the
+/// key `State[S]`. A generic fn body looks it up by its own type parameter's key
+/// (`State[$modify.0]`), and the caller adds the handler for the instantiated key (`State[Int]`)
+/// under that key.
 #[test]
-fn state_run_and_effect_type_args() {
+fn state_handler_and_effect_type_args() {
     let m = lower_files(&[(
         "main.emel",
         "\
@@ -842,12 +843,10 @@ import Std.State.{State}\n\nfn modify[S](f: fn(S) -> S fails {} uses {}) -> S us
 }
 
 fn main() {
-  dbg(State.run(\"\", || {
-    State.run(1, || {
-      (use State[String]).set(\"x\")
-      modify(|n| n + 1)
-    })
-  }))
+  with State(\"\"), n = State(1), State(2) {
+    (use State[String]).set(\"x\")
+    n.set(modify(|n| n + 1))
+  }
 }
 ",
     )]);
@@ -861,50 +860,50 @@ fn main() {
     insta::assert_snapshot!(mine.join("\n\n"));
 }
 
-/// The body of `State.run` (`[effect.state]`) is called through a local of the type of the
-/// parameter when an expression chooses it, so that the call fails and suspends as that type says
-/// and not as the first branch does. A function, a lambda and a local are called as they are.
+/// The proposal `exhaustion`: a with names what its items make, by the item or else by the effect,
+/// for the notes of an exhaustion, and begins and ends for the runtime, whatever its items make.
 #[test]
-fn state_run_binds_a_chosen_body() {
-    let m = lower_files(&[(
+fn exhaustion_names_the_items_of_a_with() {
+    let src = "\
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Task, Tasks}
+
+fn main() -> Int uses { Async } {
+  with d = Queue[Int](capacity: 1), Queue[Int](1), group = Tasks() {
+    group.start(|| d.take() escape { QueueClosed -> panic(\"closed\") }).join()
+  }
+}
+";
+    let m = lower_files(&[("main.emel", src)]);
+    let count = |m: &Module, call: &str| {
+        let text = dump(m);
+        let calls = text.lines().filter(|l| !l.contains("fn Rootstock"));
+        calls.filter(|l| l.contains(call)).count()
+    };
+    assert_eq!(count(&m, "Scheduler.owner(\"d\", false)"), 1);
+    assert_eq!(count(&m, "Scheduler.owner(\"Queue[Int]\", false)"), 1);
+    assert_eq!(count(&m, "Scheduler.with_begin()"), 1);
+    assert_eq!(count(&m, "Scheduler.with_end("), 1);
+
+    // What a public function of std makes is named after the function, its group included.
+    let std = lower_files(&[(
         "main.emel",
         "\
-import Std.State.{State}
+import Std.Task.{Task}
 
-error Missing
-
-fn zero() -> Int uses { State[Int] } { 0 }
-fn failing() -> Int fails Missing uses { State[Int] } { fail Missing }
-
-fn chosen(x: Int) -> (Int, Int) fails Missing {
-  State.run(1, if x > 0 { zero } else { failing })
-}
-
-fn direct(body: fn() -> Int fails Missing uses { State[Int] }) -> (Int, Int) fails Missing {
-  State.run(2, failing)
-  State.run(3, || failing())
-  State.run(4, body)
-}
-
-fn main() -> (Int, Int) fails Missing {
-  chosen(0)
-  direct(failing)
-}
+fn main() -> Int uses { Async } { Task.race([|| 1]) }
 ",
     )]);
-    let out = dump(&m);
-    let mine: Vec<&str> = out
-        .split("\n\n")
-        .filter(|f| ["fn chosen(", "fn direct("].iter().any(|k| f.contains(k)))
-        .collect();
-    assert_eq!(mine.len(), 2, "{out}");
-    insta::assert_snapshot!(mine.join("\n\n"));
+    // The group of the function has its name, and so has its queue.
+    let name = "Scheduler.Name.Name(text: \"Task.race\", std: true)";
+    assert_eq!(count(&std, name), 1);
+    assert_eq!(count(&std, "Scheduler.owner(\"Task.race\", true)"), 1);
 }
 
-/// Concurrency (spec chapter 11). An item `Task.Group` runs the rest of the with in a run-time
+/// Concurrency (spec chapter 11). An item `Tasks` runs the rest of the with in a run-time
 /// scope and binds the handler of the group (start), and start wraps the task function.
-/// `with d = Deferred` makes the Deferred and binds a handler value over it (`[task.deferred]`). A
-/// task runs with the table at the with plus the starting capability value as TaskGroup
+/// `with d = Queue(capacity: 1)` makes the Queue and binds a handler value over it (`[task.queue]`). A
+/// task runs with the table at the with plus the starting capability value as Tasks
 /// (`[task.group]`). attempt wraps a function with an R into one that calls it with the current
 /// table.
 #[test]
@@ -912,21 +911,21 @@ fn task_group_start_and_attempt() {
     let m = lower_files(&[(
         "main.emel",
         "\
-import Std.Task.{Task}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Task, Tasks}
 import Std.Exit.{Exit}
-import Std.Deferred.{Deferred}
 
 effect Log { fn info(msg: String) -> () }
 
 fn main() -> Int uses { Log, Async } {
-  with d = Deferred {
-    with s = Task.Group {
+  with d = Queue(capacity: 1) {
+    with s = Tasks() {
       a = s.start(|| (use Log).info(\"a\"))
       b = s.start(|| 2)
-      d.complete(1)
+      d.try_offer(1)
       a.join()
       e = Exit.attempt(|| (use Log).info(\"e\"))
-      b.join() + d.await()
+      b.join() + d.take() escape { QueueClosed -> panic(\"closed\") }
     }
   }
 }
@@ -1068,10 +1067,10 @@ fn main() {
 const HOST_TEST: &str = "\
 @external(js, \"./host/../host_test.mjs\", \"now\")
 @external(wasm, \"env\", \"now\")
-pub fn now() -> Int uses {}
+pub pure fn now() -> Int
 
 @external(js, \"./missing.mjs\", \"gone\")
-pub fn gone() -> Int uses {}
+pub pure fn gone() -> Int
 ";
 
 /// Bundled JS files. `host_test.mjs` imports `helper.mjs` relatively.
@@ -1143,23 +1142,23 @@ effect Clock {
 }
 
 @external(js, \"setTimeout\")
-fn after(ms: Int, f: fn() -> ()) -> ()
+suspend fn after(ms: Int) -> Int
 
 @external(js, \"./ffi.mjs\", \"fetchText\")
 suspend fn fetch_text(url: String) -> String
 
 handler SystemClock: Clock {
-  suspend fn sleep(ms, resume) { after(ms, || resume(ms)) }
+  fn sleep(ms) { after(ms) }
   fn now() { 0 }
 }
 
 handler InstantClock: Clock {
-  suspend fn sleep(ms, resume) { resume(0) }
+  fn sleep(ms) { 0 }
   fn now() { 0 }
 }
 
 handler FetchingClock: Clock {
-  suspend fn sleep(ms, resume) { resume(String.length(fetch_text(\"x\"))) }
+  fn sleep(ms) { String.length(fetch_text(\"x\")) }
   fn now() { 0 }
 }
 
@@ -1200,7 +1199,7 @@ fn main() {
 /// An fn-operation implementation may suspend depending on the calls in its body (E4303, spec 8.1).
 /// Even with a Clock that has a suspend fn in the body's R, it is not a generator if it only calls
 /// the fn operation `now`, and the `now` call is not marked as suspending. If the body's R is
-/// Immediate, calling sleep inside a `with` of PureClock, which resumes immediately, does not make
+/// Immediate, calling sleep inside a `with` of PureClock, which does not wait, does not make
 /// it a generator either (the call itself is marked as suspending).
 #[test]
 fn fn_op_calling_fn_ops_is_not_a_generator() {
@@ -1213,20 +1212,20 @@ effect Clock {
 }
 
 @external(js, \"setTimeout\")
-fn after(ms: Int, f: fn() -> ()) -> ()
+suspend fn after(ms: Int) -> Int
 
 handler SystemClock: Clock {
-  suspend fn sleep(ms, resume) { after(ms, || resume(ms)) }
+  fn sleep(ms) { after(ms) }
   fn now() { 42 }
 }
 
 handler InstantClock: Clock {
-  suspend fn sleep(ms, resume) { resume(0) }
+  fn sleep(ms) { 0 }
   fn now() { (use Clock).now() + 1 }
 }
 
 handler CapturedClock: Clock {
-  suspend fn sleep(ms, resume) { resume(0) }
+  fn sleep(ms) { 0 }
   fn now() {
     clock = use Clock
     clock.now()
@@ -1234,12 +1233,12 @@ handler CapturedClock: Clock {
 }
 
 handler PureClock: Clock {
-  suspend fn sleep(ms, resume) { resume(0) }
+  fn sleep(ms) { 0 }
   fn now() { 0 }
 }
 
 handler LocalSleep: Clock {
-  suspend fn sleep(ms, resume) { resume(0) }
+  fn sleep(ms) { 0 }
   fn now() {
     with PureClock { (use Clock).sleep(1) }
   }
@@ -1264,6 +1263,125 @@ fn main() {
         })
         .collect();
     insta::assert_snapshot!(mine.join("\n\n"));
+}
+
+/// An init or a release suspends only if its R is not Immediate and it contains a call that may
+/// suspend, or a `with` that opens a handler with such a part (`[effect.decl]`): `clock.now()` does
+/// not. So an fn operation that opens a handler whose parts do not is not a generator either.
+#[test]
+fn init_and_release_suspend_only_when_they_wait() {
+    let m = lower_files(&[(
+        "main.emel",
+        "\
+effect Clock {
+  suspend fn sleep(ms: Int) -> ()
+  fn now() -> Int
+}
+
+effect Get {
+  fn get() -> Int
+}
+
+effect Run {
+  fn run() -> Int
+}
+
+handler PureClock: Clock {
+  fn sleep(ms) { () }
+  fn now() { 0 }
+}
+
+handler Reads(x: Int): Get {
+  init {
+    clock <- Clock
+    Self(x: clock.now())
+  }
+  release {
+    clock <- Clock
+    _ = clock.now()
+    ()
+  }
+  fn get() { self.x }
+}
+
+handler Holds(clock: use Clock): Get {
+  init(clock: use Clock) {
+    _ = clock.now()
+    Self(clock:)
+  }
+  release {
+    _ = self.clock.now()
+    ()
+  }
+  fn get() { 0 }
+}
+
+handler Sleeps(x: Int): Get {
+  init {
+    clock <- Clock
+    clock.sleep(1)
+    Self(x: 0)
+  }
+  release {
+    clock <- Clock
+    clock.sleep(1)
+  }
+  fn get() { self.x }
+}
+
+handler OpensSleeps(x: Int): Get {
+  init {
+    x = with Sleeps() {
+      g <- Get
+      g.get()
+    }
+    Self(x:)
+  }
+  fn get() { self.x }
+}
+
+handler OpensReads(clock: use Clock): Run {
+  init(clock: use Clock) { Self(clock:) }
+  fn run() {
+    a = with Reads() {
+      g <- Get
+      g.get()
+    }
+    a + with g = Holds(clock: self.clock) { g.get() }
+  }
+}
+
+fn main() {
+  with clock = PureClock {
+    with PureClock, OpensReads(clock:), Sleeps(), OpensSleeps() {
+      r <- Run
+      dbg(r.run())
+      ()
+    }
+  }
+}
+",
+    )]);
+    let mut parts: Vec<(&str, bool)> = m
+        .functions
+        .iter()
+        .filter(|(_, f)| f.name.ends_with("$init") || f.name.ends_with("$release"))
+        .map(|(_, f)| (f.name.as_str(), f.suspends))
+        .collect();
+    parts.sort_unstable();
+    assert_eq!(
+        parts,
+        [
+            ("Holds$init", false),
+            ("Holds$release", false),
+            ("OpensReads$init", false),
+            ("OpensSleeps$init", true),
+            ("Reads$init", false),
+            ("Reads$release", false),
+            ("Sleeps$init", true),
+            ("Sleeps$release", true),
+        ]
+    );
 }
 
 /// A method call is lowered as the call of the function it finds (`[type.rules]`): `x.f(a)` as
@@ -1470,4 +1588,146 @@ fn main() {
     assert_ne!(off, on);
     // Lowering twice gives the same off shape, which is what the snapshots fix.
     assert_eq!(off, dump(&lower_files_with(&files, false)));
+}
+
+/// An ensure statement and its rest lower to what the if or the match they stand for lowers to
+/// (Experimental `ensure`, `[fn.ensure]`): several in one block, one in the instead block of
+/// another, and one in a loop expression, whose calls stay jumps (`[fn.loop]`).
+#[test]
+fn ensure_statements_lower_to_if_and_match() {
+    let feature = "# experimental: ensure\n";
+    let main = "
+fn find(xs: List[Int], n: Int) -> Option[Int] { if n > 1 { xs.get(n) } else { None } }
+
+fn main() {
+  dbg(f([1, 2], 3))
+}
+";
+    let written = "
+fn f(xs: List[Int], n: Int) -> Int {
+  before = n + 1
+  ensure n > 0 instead { before }
+  ensure Some(x) = find(xs, n) where x > before instead {
+    ensure [first, ..] = xs instead { -1 }
+    first
+  }
+  y = x + before
+  loop go(i: y) {
+    ensure i > 9 instead { i }
+    ensure Some(j) = find(xs, i) instead { go(i - 2) }
+    go(j - 1)
+  }
+}
+";
+    let rewritten = "
+fn f(xs: List[Int], n: Int) -> Int {
+  before = n + 1
+  if n > 0 {
+    find(xs, n) match {
+      Some(x) where x > before -> {
+        y = x + before
+        loop go(i: y) {
+          if i > 9 {
+            find(xs, i) match {
+              Some(j) -> { go(j - 1) }
+              _ -> { go(i - 2) }
+            }
+          } else { i }
+        }
+      }
+      _ -> {
+        xs match {
+          [first, ..] -> { first }
+          _ -> { -1 }
+        }
+      }
+    }
+  } else { before }
+}
+";
+    for optimize in [false, true] {
+        let lowered = |f: &str| {
+            let src = format!("{feature}{f}{main}");
+            dump(&lower_files_with(&[("main.emel", &src)], optimize))
+        };
+        assert_eq!(lowered(written), lowered(rewritten));
+    }
+}
+
+/// A `const` holding a function value returns that function type itself, takes no parameters
+/// (including no evidence table), and never fails or suspends when referenced (issue #1335,
+/// `[data.const]`).
+#[test]
+fn const_fn_value() {
+    let src = r#"
+error Negative
+
+effect Prefix {
+  fn get() -> String
+}
+
+handler FixedPrefix(s: String): Prefix {
+  init(s: String) { Self(s:) }
+  fn get() { self.s }
+}
+
+effect AsyncTick {
+  suspend fn next() -> Int
+}
+
+handler FixedTick(n: Int): AsyncTick {
+  init(n: Int) { Self(n:) }
+  fn next() { self.n }
+}
+
+fn inc(n: Int) -> Int { n + 1 }
+fn adder(k: Int) -> fn(Int) -> Int { |n| n + k }
+
+const LAMBDA = |n: Int| n + 1
+const NAMED = inc
+const CLOSURE = adder(10)
+const ANNOTATED: fn(Int) -> Int = |n| n * 2
+const FAILING: fn(Int) -> Int fails Negative = |n| if n < 0 { fail Negative } else { n }
+const USING_EFFECT: fn(String) -> String uses { Prefix } = |s| {
+  p <- Prefix
+  p.get()
+}
+const SUSPENDING: fn() -> Int uses { AsyncTick } = || {
+  t <- AsyncTick
+  t.next()
+}
+
+fn main() {
+  _ = dbg(LAMBDA(3))
+  _ = dbg(NAMED(3))
+  _ = dbg(CLOSURE(3))
+  _ = dbg(ANNOTATED(3))
+  _ = dbg(List.map([1, 2], LAMBDA))
+  _ = dbg(FAILING(5) escape { Negative -> -1 })
+  with FixedPrefix(s: "hi") { _ = dbg(USING_EFFECT("ok")) }
+  with FixedTick(n: 9) { _ = dbg(SUSPENDING()) }
+}
+"#;
+    for optimize in [false, true] {
+        let m = lower_files_with(&[("main.emel", src)], optimize);
+        for name in [
+            "LAMBDA",
+            "NAMED",
+            "CLOSURE",
+            "ANNOTATED",
+            "FAILING",
+            "USING_EFFECT",
+            "SUSPENDING",
+        ] {
+            let f = m
+                .functions
+                .values()
+                .find(|f| f.name == name)
+                .unwrap_or_else(|| panic!("missing const {name} (optimize={optimize})"));
+            assert!(f.constant, "{name} should be constant");
+            assert!(f.params.is_empty(), "{name} should take no params");
+            assert!(!f.fails, "{name} should not fail");
+            assert!(!f.suspends, "{name} should not suspend");
+        }
+    }
 }

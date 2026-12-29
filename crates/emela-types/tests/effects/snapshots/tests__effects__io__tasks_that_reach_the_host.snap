@@ -1,0 +1,43 @@
+---
+source: crates/emela-types/tests/effects/io.rs
+expression: "render_effects(&format!(r#\"import Std.Task.{{Spawn, Task, Tasks}}\n{RANDOM}\nfn small() -> () uses {{ Spawn[{{}}, {{}}] }} {{\n  spawn <- Spawn\n  spawn.start(|| {{\n    _ = roll()\n  }})\n}}\n\nfn enough() -> () uses {{ Spawn[{{}}, {{ Async }}] }} {{\n  spawn <- Spawn\n  spawn.start(|| {{\n    _ = roll()\n  }})\n}}\n\nfn grouped() -> () uses {{}} {{\n  with g = Tasks() {{\n    _ = g.start(|| roll())\n  }}\n}}\n\"#))"
+---
+random_int: fn() -> Int uses { Io, Main.External }
+roll: fn() -> Int uses { Io }
+small: fn() -> () uses { Spawn[{}, {}] }
+enough: fn() -> () uses { Spawn[{}, Async] }
+grouped: fn() -> ()
+handler HostDice: use Io
+`{
+  spawn <- Spawn
+  spawn.start(|| {
+    _ = roll()
+  })
+}` effect set mismatch: expected `uses {}`, found `uses { Io }`
+`g.start(|| roll())` unhandled effects Io (Declared) [provide outside the group] [host Io] [Io from `roll`]
+--- R
+{ random_int() }: { Io, Main.External }
+random_int(): { Io, Main.External }
+{   with HostDice {     dice <- Dice     dice.roll()   } }: Io
+with HostDice {     dice <- Dice     dice.roll()   }: Io
+{     dice <- Dice     dice.roll()   }: Dice
+dice.roll(): Dice
+dice.roll: Dice
+dice: Dice
+{   spawn <- Spawn   spawn.start(|| {     _ = roll()   }) }: Spawn[{}, Io]
+spawn.start(|| {     _ = roll()   }): Spawn[{}, Io]
+spawn.start: Spawn[{}, Io]
+spawn: Spawn[{}, Io]
+{     _ = roll()   }: Io
+roll(): Io
+{   spawn <- Spawn   spawn.start(|| {     _ = roll()   }) }: Spawn[{}, Io]
+spawn.start(|| {     _ = roll()   }): Spawn[{}, Io]
+spawn.start: Spawn[{}, Io]
+spawn: Spawn[{}, Io]
+{     _ = roll()   }: Io
+roll(): Io
+{   with g = Tasks() {     _ = g.start(|| roll())   } }: Io
+with g = Tasks() {     _ = g.start(|| roll())   }: Io
+{     _ = g.start(|| roll())   }: g
+g.start(|| roll()): g
+roll(): Io

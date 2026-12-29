@@ -1,0 +1,21 @@
+---
+source: crates/emela-types/tests/spec_examples.rs
+expression: "render_bodies(r#\"\nimport Std.State.{State}\n\nfn count() -> Int uses { State[Int] } {\n  st <- State[Int]\n  st.update(|n| n + 1)\n  st.get()\n}\n\nfn bump(c: use State[Int]) {\n  c.update(|n| n + 1)\n}\n\nfn counts() -> (Int, Int) {\n  with hits = State(0), misses = State(0) {\n    bump(hits)\n    bump(hits)\n    bump(misses)\n    (hits.get(), misses.get())\n  }\n}\n\nlayer Counters {\n  State(initial: 0)\n}\n\neffect Hits of State[Int]\n\nfn record() -> () uses { Hits } {\n  hits <- Hits\n  hits.update(|n| n + 1)\n}\n\nfn labelled() {\n  with Hits by State(0) { record() }\n}\n\nfn main() {\n  with State(0) {\n    n = count()\n  }\n  with hits = State(0), misses = State(0) {\n    bump(hits)\n    last = (hits.get(), misses.get())\n  }\n  with Counters() {\n    n = count()\n  }\n}\n\"#)"
+---
+count: fn() -> Int uses { State[Int] }
+  n: Int
+bump: fn(use State[Int]) -> () uses { c }
+  c: use State[Int]
+  n: Int
+counts: fn() -> (Int, Int)
+  hits: use State[Int]
+  misses: use State[Int]
+record: fn() -> () uses { Hits }
+  n: Int
+labelled: fn() -> ()
+main: fn() -> ()
+  n: Int
+  hits: use State[Int]
+  misses: use State[Int]
+  last: (Int, Int)
+  n: Int

@@ -1,0 +1,11 @@
+---
+source: crates/emela-types/tests/handlers/field_capability.rs
+expression: "run(r#\"\nhandler ByName(c: use Counter): Probe {\n  init { Self(c: Counters.Open(1)) }\n  fn get() { self.c.next() }\n}\n\nhandler ByCapability(c: use Counter): Probe {\n  init(cs: use Counters) { Self(c: cs.Open(1)) }\n  fn get() { self.c.next() }\n}\n\nhandler Either(c: use Counter): Probe {\n  init(c: use Counter, own: Bool) { Self(c: if own { c } else { Counters.Open(1) }) }\n  fn get() { self.c.next() }\n}\n\nfn by_name() { with ByName { 0 } }\n\nfn by_capability(cs: use Counters) { with ByCapability(cs:) { 0 } }\n\nfn either(c: use Counter) { with Either(c:, own: True) { 0 } }\n\"#)"
+---
+on_click: ∀ R: Immediate, E(f). fn(fn() -> Int fails E(f) uses { R }) -> Int fails E(f) uses { R }
+  f: fn() -> Int fails '1 uses { '0 }
+by_name: fn() -> Int uses { Counters }
+by_capability: fn(use Counters) -> Int uses { cs }
+  cs: use Counters
+either: fn(use Counter) -> Int uses { Counters, c }
+  c: use Counter

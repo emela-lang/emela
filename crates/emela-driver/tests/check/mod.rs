@@ -2,4 +2,5 @@
 
 mod diagnostics;
 mod incomplete_impl;
+mod rootstock;
 mod traits;

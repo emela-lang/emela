@@ -59,7 +59,7 @@ import Std.FileSystem.{FileSystem}
 import Std.Process.{Process, Args, ExitCode, EXIT_SUCCESS, EXIT_FAILURE}
 
 fn main() -> ExitCode {
-  with Process {
+  with Process() {
     args <- Args
     console <- Console
     fs <- FileSystem

@@ -5,25 +5,25 @@ import Lib.{null}
 type Box(nil: Int)
 
 effect Loop {
-  fn break() -> ()
+  fn turn() -> ()
 }
 
 handler Skip: Loop {
-  fn break() {
+  fn turn() {
     ()
   }
 }
 
-fn continue(for: Int, finally: Box) -> Int {
+fn continue(count: Int, finally: Box) -> Int {
   null = finally.nil
   fn nil(x: Int) -> Int {
     x
   }
-  b = Box(nil: for)
-  f = |break| break + 1
-  dbg("#{for}")
+  b = Box(nil: count)
+  f = |typeof| typeof + 1
+  dbg("#{count}")
   Some(null) match {
-    Some(typeof) -> typeof + nil(b.nil) + f(for)
-    None -> continue(for:, finally:)
+    Some(typeof) -> typeof + nil(b.nil) + f(count)
+    None -> continue(count:, finally:)
   }
 }

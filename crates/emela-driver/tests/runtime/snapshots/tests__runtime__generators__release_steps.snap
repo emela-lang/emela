@@ -1,0 +1,29 @@
+---
+source: crates/emela-driver/tests/runtime/generators.rs
+expression: "run_js(\"release_steps\", include_str!(\"generators/release_steps.emel\"))"
+---
+exit 0
+--- stdout
+alone
+steps 1: 20
+steps 1: 21
+steps 0: 10
+steps 0: 11
+steps 2, body: 2
+steps 1: 20
+steps 1: 21
+steps 0: 10
+steps 0: 11
+boom
+interrupted
+steps 1: 20
+steps 1: 21
+steps 0: 10
+steps 0: 11
+timer
+steps 1, body: 1
+steps 0: 10
+steps 0: 11
+boom
+timer
+--- stderr

@@ -1,0 +1,43 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/effects.rs
+expression: "render(&analysis.diagnostics, &analysis.sources, false)"
+---
+error[E4107]: cannot infer the type arguments of handler `State[S]`
+   ╭─[ main.emel:4:3 ]
+   │
+ 4 │   State([])
+   │   ──┬──  
+   │     ╰──── 
+───╯
+   = note: a layer infers type arguments only from the arguments of init
+   = help: write them, like `State[...]`
+
+error[E4104]: handler `State` needs arguments for its `init`
+   ╭─[ main.emel:8:8 ]
+   │
+ 8 │   with State {
+   │        ──┬──  
+   │          ╰──── 
+───╯
+   = help: write `State(initial: ...)`
+
+error[E4107]: cannot infer the type arguments of handler `State[S]`
+    ╭─[ main.emel:15:12 ]
+    │
+ 15 │   with s = State([]) { () }
+    │            ──┬──  
+    │              ╰──── 
+────╯
+   = help: write them, like `State[...]`
+
+error[E4405]: capability `x` leaves the `with` that made it
+    ╭─[ main.emel:23:23 ]
+    │
+ 23 │   with x = State(0) { || x.get() }
+    │            ──┬──      ─────┬────  
+    │              ╰──────────────────── made here; it ends with this `with`
+    │                            │      
+    │                            ╰────── 
+────╯
+
+4 errors

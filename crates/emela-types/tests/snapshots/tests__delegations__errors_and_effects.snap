@@ -1,0 +1,24 @@
+---
+source: crates/emela-types/tests/delegations.rs
+expression: "render_bodies(\n    r##\"\nerror Small\n\nerror Big\n\neffect Log {\n  fn info(message: String) -> ()\n}\n\nfn risky(n: Int) -> Int fails Big { if n > 9 { fail Big } else { n } }\n\nfn logged(n: Int) -> Int uses { Log } {\n  log <- Log\n  log.info(\"logged\")\n  n\n}\n\nfn chosen() -> fn(Int) -> Int uses { Log } {\n  log <- Log\n  log.info(\"chosen\")\n  |n| n\n}\n\ntype Holder(n: Int)\n\nfn risky_of(h: Holder, n: Int) -> Int fails Big { risky(n + h.n) }\n\nfn logged_of(h: Holder, n: Int) -> Int uses { Log } { logged(n + h.n) }\n\ntrait Closed {\n  fn raises(self, n: Int) -> Int\n  fn uses_log(self, n: Int) -> Int\n  fn contained(self, n: Int) -> Int fails Small | Big uses { Log }\n}\n\nimpl Holder: Closed {\n  fn raises by self.risky_of\n  fn uses_log by logged_of\n  fn contained by risky_of\n}\n\neffect Ops {\n  fn raises(n: Int) -> Int fails Small\n  fn declared(n: Int) -> Int fails Small | Big\n  fn logs(n: Int) -> Int\n  fn evaluated(n: Int) -> Int\n}\n\nhandler Open: Ops {\n  fn raises by risky\n  fn declared by risky\n  fn logs by logged\n  fn evaluated by chosen()\n}\n\nhandler Through(inner: use Ops): Ops {\n  init(inner: use Ops) { Self(inner:) }\n\n  fn raises by self.inner.raises\n  fn declared by self.inner.raises\n  fn logs by self.inner.logs\n  fn evaluated by self.inner.declared\n}\n\nfn open(ops: use Ops) {\n  with Open { () }\n}\n\nfn through(ops: use Ops) {\n  with Through(ops) { () }\n}\n\"##,\n)"
+---
+risky: fn(Int) -> Int fails Big
+  n: Int
+logged: fn(Int) -> Int uses { Log }
+  n: Int
+chosen: fn() -> (fn(Int) -> Int uses { Log }) uses { Log }
+  n: Int
+risky_of: fn(Holder, Int) -> Int fails Big
+  h: Holder
+  n: Int
+logged_of: fn(Holder, Int) -> Int uses { Log }
+  h: Holder
+  n: Int
+open: fn(use Ops) -> () uses { Log }
+  ops: use Ops
+through: fn(use Ops) -> () uses { ops }
+  ops: use Ops
+`self.risky_of` unhandled errors Big (fails written: false)
+`logged_of` unhandled effects Log (Declared)
+`risky` unhandled errors Big (fails written: true)
+`self.inner.declared` unhandled errors Small | Big (fails written: false)

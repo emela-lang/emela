@@ -4,10 +4,10 @@ use emela_resolve::hir::{DefId, DefKind, DefModule, ExprId, ExprKind, Item, Res,
 use emela_types::{Tag, Ty};
 
 use crate::intrinsics::Builtin;
-use crate::ir::{Expr, FnId, FnType, Lit, Local, TypeId, has_builtin_show};
+use crate::ir::{Expr, FnId, Lit, Local, TypeId, has_builtin_show};
 use crate::named;
 
-use super::{Call, Lowerer, StateRun, Target, has_bound};
+use super::{Call, Lowerer, Target, has_bound};
 
 impl<'a> Lowerer<'a> {
     /// `written` are the arguments in written order (for a pipe, the left side first). Each
@@ -35,8 +35,7 @@ impl<'a> Lowerer<'a> {
             .into_iter()
             .zip(written)
             .map(|(pos, arg)| {
-                let ty = self.expr_ty(arg);
-                let ty = self.ty(ty);
+                let ty = self.value_ty(arg);
                 (pos, self.expr(arg), ty)
             })
             .collect();
@@ -195,7 +194,7 @@ impl<'a> Lowerer<'a> {
             let (handler, _) = self
                 .cap_table(value, &tags, op)
                 .expect("the operation's effect is one of the capability's");
-            // start of TaskGroup and Spawn wraps the task function (`fiber.rs`).
+            // start of Tasks and Spawn wraps the task function (`fiber.rs`).
             if self.is_start_op(tag.def, op) {
                 let op_ty = self.expr_ty(callee).clone();
                 return match self.start_call(handler, &tag, &op_ty, callee) {
@@ -225,6 +224,7 @@ impl<'a> Lowerer<'a> {
                 None => return Ok(Target::Value(self.expr(callee), call, ev)),
             },
         };
+        let def = self.scheduled_def(def);
         let is_trait_fn = hir.defs[def].kind == DefKind::TraitFn;
         match hir.item(def) {
             Some(Item::Fn(f)) if f.body.is_some() => {
@@ -235,19 +235,16 @@ impl<'a> Lowerer<'a> {
                 let ty_args = self.ty_args(def, callee);
                 Ok(Target::Direct(f, ty_args, self.direct_call(f, call), ev))
             }
-            Some(Item::Fn(f)) if f.is_intrinsic && self.is_state_run(def) => self
-                .state_run(callee, span)
-                .map(|r| Target::StateRun(Box::new(r))),
             Some(Item::Fn(f)) if f.is_intrinsic => {
                 if let Some(target) = self.fiber_target(def, callee, call, span) {
                     return target;
                 }
                 let data = &hir.defs[def];
-                let module = match &data.module {
-                    DefModule::Source(m) => self.modules[*m].name.to_string(),
-                    _ => String::new(),
+                let module = match data.module {
+                    DefModule::Source(m) => self.module_names[m].as_str(),
+                    _ => "",
                 };
-                let Some(op) = Builtin::lookup_intrinsic(&module, &data.name) else {
+                let Some(op) = Builtin::lookup_intrinsic(module, &data.name) else {
                     return Err(self.unsupported(&format!("{module}.{}", data.name), span));
                 };
                 let ty_args = match self.types.type_args.get(callee) {
@@ -277,8 +274,7 @@ impl<'a> Lowerer<'a> {
             }
             Some(Item::Ctor(_) | Item::Error(_)) => match self.ctors.get(def) {
                 Some(&ctor) => {
-                    let mut ty_args = self.ty_args(def, callee);
-                    ty_args.truncate(self.visible_params(def));
+                    let ty_args = self.ctor_ty_args(def, callee);
                     Ok(Target::Ctor(ctor, ty_args))
                 }
                 None => Err(self.unsupported("this constructor", span)),
@@ -347,106 +343,6 @@ impl<'a> Lowerer<'a> {
                 ev => Some(Box::new(ev)),
             },
             bindings,
-        }
-    }
-
-    /// Whether it is the bundled core's `State.run` (spec 8.8).
-    pub(super) fn is_state_run(&self, def: DefId) -> bool {
-        let data = &self.hir.defs[def];
-        let module = match &data.module {
-            DefModule::Source(m) => self.modules[*m].name.to_string(),
-            _ => return false,
-        };
-        crate::intrinsics::is_runtime_handler(&module, &data.name)
-    }
-
-    /// Prepares lowering a `State.run` call. `callee` is the expression referencing `State.run`.
-    pub(super) fn state_run(&mut self, callee: ExprId, span: Span) -> Result<StateRun, Expr> {
-        let Ty::Fn(f) = self.expr_ty(callee).clone() else {
-            return Err(self.unsupported("State.run", span));
-        };
-        let Some(Ty::Fn(body)) = f.params.get(1) else {
-            return Err(self.unsupported("State.run", span));
-        };
-        // The State[S] in body's R: the State effect of the same module as State.run.
-        let module = &self.hir.defs[self.hir_def_of(callee)].module;
-        let Some(tag) = body
-            .uses
-            .effect_tags()
-            .find(|t| {
-                let d = &self.hir.defs[t.def];
-                d.kind == DefKind::Effect && d.name == "State" && d.module == *module
-            })
-            .cloned()
-        else {
-            return Err(self.unsupported("State.run", span));
-        };
-        let effect = self.effect_id(&self.key_here(&tag));
-        let index = |name: &str| {
-            self.module.effects[effect]
-                .ops
-                .iter()
-                .position(|o| o.name == name)
-        };
-        let (Some(get), Some(set), Some(update)) = (index("get"), index("set"), index("update"))
-        else {
-            return Err(self.unsupported("State.run", span));
-        };
-        let call = Call {
-            fails: !body.fails.is_empty(),
-            suspends: self.row_suspends(&body.uses),
-        };
-        let base = self.ev.map(Expr::Var);
-        // `State.run(initial: S, body: fn() -> A uses { State[S] }) -> (A, S)` (spec 8.8).
-        let state = match f.params.first() {
-            Some(s) => self.ty(s),
-            None => TypeId::UNIT,
-        };
-        let result = self.ty(&body.ret);
-        let body_ty = self.ty(&f.params[1]);
-        let update_ty = self.module.func(FnType {
-            params: vec![state],
-            ret: state,
-            fails: false,
-            suspends: false,
-            // A function value (`ty_takes_ev`), which is pure (spec 8.8).
-            ev: true,
-            uses: false,
-            sets: None,
-        });
-        let cell_ty = self.module.cell(state);
-        let handler_ty = self.module.handler(effect);
-        let op_tys = [
-            self.module.fn_type(Vec::new(), state),
-            self.module.fn_type(vec![state], TypeId::UNIT),
-            self.module.fn_type(vec![update_ty], TypeId::UNIT),
-        ];
-        Ok(StateRun {
-            effect,
-            ops: [get, set, update],
-            base,
-            call,
-            state,
-            op_tys,
-            cell: self.module.local("cell", cell_ty),
-            handler: self.module.local("state", handler_ty),
-            value: self.module.local("value", state),
-            f: self.module.local("f", update_ty),
-            body: self.module.local("body", body_ty),
-            result: self.module.local("result", result),
-        })
-    }
-
-    /// The definition of a referencing expression.
-    pub(super) fn hir_def_of(&self, expr: ExprId) -> DefId {
-        match self.hir.exprs[expr].kind {
-            ExprKind::Path(Res::Def(def)) => def,
-            // The callee of a method call (`[type.rules]`).
-            _ => *self
-                .types
-                .methods
-                .get(expr)
-                .expect("a definition reference"),
         }
     }
 

@@ -5,9 +5,11 @@ use std::path::Path;
 
 use emela_driver::{
     Analysis, Checked, CoreSource, Diagnostic, FileId, Frontend, Input, LexOnly, Location,
-    MemoryFiles, ParseOnly, Parsed, Resolve, SourceDb, SourceFile, Span, Typecheck, check, render,
+    MemoryFiles, ParseOnly, Parsed, Resolve, SourceDb, SourceFile, Span, Typecheck, check,
+    check_with_all_std, render,
 };
 use emela_resolve::{Import, ModuleId, ModuleName};
+use emela_syntax::SyntaxFeatures;
 use emela_types::{InferCtx, Prim, Ty, TyCons};
 use line_index::{TextRange, TextSize};
 
@@ -62,9 +64,15 @@ struct ImportLines {
 impl Frontend for ImportLines {
     type Program = Vec<ModuleId>;
 
-    fn parse(&mut self, module: ModuleId, file: FileId, source: &SourceFile) -> Parsed {
+    fn parse(
+        &mut self,
+        module: ModuleId,
+        file: FileId,
+        source: &SourceFile,
+        features: SyntaxFeatures,
+    ) -> Parsed {
         // Lexer diagnostics are the frontend's job.
-        let mut parsed = LexOnly.parse(module, file, source);
+        let mut parsed = LexOnly.parse(module, file, source, features);
         let mut offset = 0;
         for line in source.text().split_inclusive('\n') {
             if let Some(path) = line.trim_end().strip_prefix("import ") {
@@ -370,10 +378,12 @@ fn test_core() -> Vec<CoreSource> {
         CoreSource {
             module: "String".into(),
             text: "@intrinsic\npub fn length(s: String) -> Int\n".into(),
+            file: None,
         },
         CoreSource {
             module: "Prelude".into(),
             text: "pub fn identity[A](x: A) -> A { x }\n".into(),
+            file: None,
         },
     ]
 }
@@ -420,10 +430,118 @@ fn single_file_reads_core_sources() {
     assert!(names.contains(&"String".to_owned()), "{names:?}");
 }
 
+/// A small core with modules of std: Prelude imports `Std.Always`, and `Std.Json` imports
+/// `Std.Dynamic`.
+fn test_core_with_std() -> Vec<CoreSource> {
+    [
+        ("Prelude", "import Std.Always\n"),
+        ("Std.Always", ""),
+        ("Std.Dynamic", ""),
+        (
+            "Std.Json",
+            "import Std.Dynamic\n\npub fn decode() -> Int { 1 }\n",
+        ),
+        ("Std.Unused", ""),
+    ]
+    .map(|(module, text)| CoreSource {
+        module: module.into(),
+        text: text.into(),
+        file: None,
+    })
+    .into()
+}
+
+/// [`check_files`], reading every module of std.
+fn check_files_with_all_std(
+    files: &[(&str, &str)],
+    path: &str,
+    frontend: &mut impl Frontend,
+) -> Analysis {
+    let fs = MemoryFiles::new(files.iter().copied());
+    let input = Input::resolve(&fs, Path::new(path)).unwrap();
+    check_with_all_std(&fs, &input, frontend).0
+}
+
+/// The names of the modules of std that were read.
+fn std_modules_read(analysis: &Analysis) -> Vec<String> {
+    analysis
+        .files
+        .iter()
+        .filter(|(id, _)| analysis.modules.is_std(*id))
+        .map(|(id, _)| analysis.module(id).name.to_string())
+        .collect()
+}
+
+/// `check` reads the modules of std that an import reaches, from the sources or from the core, and
+/// no other. `check_with_all_std` reads them all.
+#[test]
+fn std_is_read_where_an_import_reaches_it() {
+    let frontend = || Resolve::default().with_core(test_core_with_std());
+    let importing = "import Std.Json\n\npub fn f() -> Int { Json.decode() }\n";
+    let project = [
+        ("app/Pome.toml", ""),
+        ("app/src/main.emel", ""),
+        // The entry does not import it, but a project reads all of its modules.
+        ("app/src/util.emel", importing),
+    ];
+    let single_file = [
+        (
+            "home/main.emel",
+            "import Util\n\nfn main() -> Int { Util.f() }\n",
+        ),
+        ("home/util.emel", importing),
+    ];
+    for (files, path) in [(&project[..], "app"), (&single_file, "home/main.emel")] {
+        let analysis = check_files(files, path, &mut frontend());
+        assert_eq!(render(&analysis.diagnostics, &analysis.sources, false), "");
+        assert_eq!(
+            std_modules_read(&analysis),
+            ["Std.Always", "Std.Dynamic", "Std.Json"]
+        );
+        // The module table is complete either way.
+        let known = analysis
+            .modules
+            .iter()
+            .filter(|(id, _)| analysis.modules.is_std(*id));
+        assert_eq!(known.count(), 4);
+
+        let analysis = check_files_with_all_std(files, path, &mut frontend());
+        assert_eq!(render(&analysis.diagnostics, &analysis.sources, false), "");
+        assert_eq!(
+            std_modules_read(&analysis),
+            ["Std.Always", "Std.Dynamic", "Std.Json", "Std.Unused"]
+        );
+    }
+
+    let analysis = check_files(&project[..2], "app", &mut frontend());
+    assert_eq!(std_modules_read(&analysis), ["Std.Always"]);
+}
+
+/// The module of an import with a syntax error is read too: a name that the import lists is not
+/// also reported as missing from the module.
+#[test]
+fn broken_import_reads_its_module() {
+    for main in [
+        "import Std.Json.{decode\n\nfn main() -> Int { decode() }\n",
+        "import Util.{decode\n\nfn main() -> Int { decode() }\n",
+    ] {
+        let analysis = check_files(
+            &[
+                ("home/main.emel", main),
+                ("home/util.emel", "pub fn decode() -> Int { 1 }\n"),
+            ],
+            "home/main.emel",
+            &mut Resolve::default().with_core(test_core_with_std()),
+        );
+        let codes: Vec<_> = analysis.diagnostics.iter().filter_map(|d| d.code).collect();
+        assert_eq!(codes, ["E1101"], "{main}");
+    }
+}
+
 #[test]
 fn bundled_core_resolves_cleanly() {
     let mut frontend = Resolve::default();
-    let analysis = check_files(
+    let analysis = check_files_with_all_std(
         &[(
             "home/main.emel",
             "fn main() -> Int {\n  xs = List.map([1, 2], |x| x + 1)\n  n = Option.or(List.head(xs), 0)\n  String.length(\"#{n}\")\n}\n",
@@ -437,7 +555,7 @@ fn bundled_core_resolves_cleanly() {
 #[test]
 fn bundled_core_typechecks_cleanly() {
     let mut frontend = Typecheck::default();
-    let analysis = check_files(
+    let analysis = check_files_with_all_std(
         &[(
             "home/main.emel",
             "fn main() {\n  xs = List.map([1, 2], |x| x + 1)\n  n = Option.or(List.head(xs), 0)\n  String.length(\"#{n}\")\n  ()\n}\n",
@@ -446,45 +564,6 @@ fn bundled_core_typechecks_cleanly() {
         &mut frontend,
     );
     assert_eq!(render(&analysis.diagnostics, &analysis.sources, false), "");
-}
-
-#[test]
-fn internal_fns_are_core_only() {
-    // `@internal` fns can be called from core modules but not from source modules (E2205), and
-    // `@internal` cannot be written in source modules (E2206). The bundled core has no `@internal`
-    // fn, so a test core module is added.
-    let mut core = CoreSource::bundled();
-    core.push(CoreSource {
-        module: "Secret".into(),
-        text: "@internal\npub fn key() -> Int { 42 }\n\npub fn hint() -> Int { key() - 1 }\n"
-            .into(),
-    });
-    core.push(CoreSource {
-        module: "Friend".into(),
-        text: "pub fn peek() -> Int { Secret.key() }\n".into(),
-    });
-    let mut frontend = Typecheck::new(Resolve::default().with_core(core));
-    let analysis = check_files(
-        &[(
-            "home/main.emel",
-            "\
-fn main() {
-  k = Secret.key()
-  f = Secret.key
-  dbg(Secret.hint() + Friend.peek())
-  ()
-}
-
-@internal
-fn mine() -> Int { 1 }
-",
-        )],
-        "home/main.emel",
-        &mut frontend,
-    );
-    let codes: Vec<_> = analysis.diagnostics.iter().map(|d| d.code).collect();
-    assert_eq!(codes, [Some("E2205"), Some("E2205"), Some("E2206")]);
-    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
 #[test]
@@ -503,6 +582,30 @@ fn std_and_core_module_files_are_reserved() {
             ("app/src/list.emel", "pub fn f() -> Int { 1 }\n"),
             ("app/src/std.emel", "pub fn f() -> Int { 1 }\n"),
             ("app/src/std/console.emel", "pub fn f() -> Int { 1 }\n"),
+        ],
+        "app",
+        &mut Typecheck::default(),
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// `[module.name]`: `rootstock.emel` and `rootstock/` directly under the source root are reserved
+/// (E2002). `Rootstock` elsewhere is not.
+#[test]
+fn rootstock_files_are_reserved() {
+    let analysis = check_files(
+        &[
+            ("app/Pome.toml", ""),
+            (
+                "app/src/main.emel",
+                "import App.Rootstock\n\nfn main() {\n  Rootstock.f()\n  ()\n}\n",
+            ),
+            ("app/src/app/rootstock.emel", "pub fn f() -> Int { 1 }\n"),
+            ("app/src/rootstock.emel", "pub fn f() -> Int { 1 }\n"),
+            (
+                "app/src/rootstock/runtime.emel",
+                "pub fn f() -> Int { 1 }\n",
+            ),
         ],
         "app",
         &mut Typecheck::default(),

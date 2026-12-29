@@ -7,9 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use emela_codegen_c::{
-    BUNDLED_DIR, CError, CErrorKind, COutput, EMELA_H, EMELA_H_FILE, Entry, RUNTIME_C,
-    RUNTIME_C_FILE, RUNTIME_H, RUNTIME_H_FILE, Symbol, TestEntry, compile_profiling,
-    compile_with_lir,
+    BUNDLED_DIR, CError, CErrorKind, COutput, Entry, RUNTIME_C_FILE, RUNTIME_FILES, Symbol,
+    TestEntry, compile_profiling, compile_with_lir,
 };
 
 use crate::backend::testing::{TestBackend, TestModule};
@@ -41,7 +40,7 @@ pub const CC_ARGS_ENV: &str = "EMELA_CC_ARGS";
 /// runtime reads static objects through the type of a heap object. `-pthread`: completions may
 /// come from other threads (spec 12.6). `-I.`: host C files include `"emela.h"` from the output
 /// directory.
-const CC_FLAGS: [&str; 6] = [
+pub const CC_FLAGS: [&str; 6] = [
     "-std=c11",
     "-O2",
     "-ffp-contract=off",
@@ -52,6 +51,9 @@ const CC_FLAGS: [&str; 6] = [
 
 /// The flags a profiling build adds (`[target.native.cc]`).
 const PROFILING_CC_FLAGS: [&str; 2] = ["-g", "-fno-omit-frame-pointer"];
+
+/// The libraries every native build links with, after the sources.
+pub(crate) const CC_LIBS: [&str; 1] = ["-lm"];
 
 /// Turns the Core IR into C and builds it with the C compiler (`emela build --target native`).
 /// Host C files that external functions point to are compiled with it.
@@ -65,12 +67,16 @@ pub struct CoreC {
     optimize: bool,
     /// Which LIR passes run (see [`emela_lir::opt::Options`]). The default: the M3 memory passes
     /// that pay for themselves run, as do switch normalisation and closure devirtualisation with
-    /// closure SRA; drop specialisation, reuse and record SRA do not.
+    /// closure SRA; drop specialisation does not.
     lir_options: emela_lir::opt::Options,
     /// Whether to make a profiling build and run it under the profiler (`[cmd.profile]`).
     profiling: bool,
     /// The profiler to start instead of the one of the operating system (tests).
     profiler_command: Option<PathBuf>,
+    /// Precompiled `emela_runtime.o` to link instead of compiling `emela_runtime.c` (tests).
+    /// `None` by default, so a normal build compiles the runtime together with the emitted C in
+    /// one invocation (`[target.native.cc]`). Ignored for profiling builds.
+    runtime_object: Option<PathBuf>,
     /// The symbols of the functions, in a profiling build: set by `emit`.
     symbols: Vec<Symbol>,
     /// The output directory and the executable, set by `finish`.
@@ -86,6 +92,7 @@ impl Default for CoreC {
             lir_options: emela_lir::opt::Options::default(),
             profiling: false,
             profiler_command: None,
+            runtime_object: None,
             symbols: Vec::new(),
             built: None,
         }
@@ -115,6 +122,11 @@ impl CoreC {
         self
     }
 
+    /// The C sources to compile after `emit`, relative to the output directory or absolute.
+    pub(crate) fn sources(&self) -> &[PathBuf] {
+        &self.sources
+    }
+
     /// Makes a profiling build, and runs it under the profiler of the operating system
     /// (`emela build --profile` and the others, `[cmd.profile]`).
     pub fn with_profiling(mut self, profiling: bool) -> Self {
@@ -125,6 +137,15 @@ impl CoreC {
     /// Starts `command` as the profiler of a profiling build (tests).
     pub fn with_profiler_command(mut self, command: impl Into<PathBuf>) -> Self {
         self.profiler_command = Some(command.into());
+        self
+    }
+
+    /// Links the precompiled runtime object at `path` instead of compiling `emela_runtime.c`
+    /// (tests). Without this (the default), every build compiles the runtime together with the
+    /// emitted C in one invocation (`[target.native.cc]`). Ignored for profiling builds, which
+    /// pass extra flags to the compiler.
+    pub fn with_runtime_object(mut self, path: impl Into<PathBuf>) -> Self {
+        self.runtime_object = Some(path.into());
         self
     }
 
@@ -158,19 +179,26 @@ impl CoreC {
         } else {
             &[]
         };
+        let mut sources = self.sources.clone();
+        if !self.profiling
+            && let Some(object) = &self.runtime_object
+            && let Some(slot) = sources
+                .iter_mut()
+                .find(|p| p.as_path() == Path::new(RUNTIME_C_FILE))
+        {
+            *slot = object.clone();
+        }
         let executable =
-            build_executable(&cc, extra, &flags, out_dir, &self.sources).map_err(|d| vec![d])?;
+            build_executable(&cc, extra, &flags, out_dir, &sources).map_err(|d| vec![d])?;
         self.built = Some((out_dir.to_path_buf(), executable.clone()));
         Ok(executable)
     }
 
     fn output(&mut self, out: COutput) -> BuildOutput {
-        let mut files = vec![
-            OutputFile::new(C_ENTRY_FILE, out.main),
-            OutputFile::new(RUNTIME_C_FILE, RUNTIME_C),
-            OutputFile::new(RUNTIME_H_FILE, RUNTIME_H),
-            OutputFile::new(EMELA_H_FILE, EMELA_H),
-        ];
+        let mut files = vec![OutputFile::new(C_ENTRY_FILE, out.main)];
+        for (name, contents) in RUNTIME_FILES {
+            files.push(OutputFile::new(name, contents));
+        }
         self.sources = vec![PathBuf::from(C_ENTRY_FILE), PathBuf::from(RUNTIME_C_FILE)];
         for (path, contents) in out.bundled {
             let path = PathBuf::from(BUNDLED_DIR).join(path);
@@ -306,7 +334,7 @@ pub(crate) fn cc_invocation(
         .arg("-o")
         .arg(C_EXECUTABLE)
         .args(sources)
-        .arg("-lm")
+        .args(CC_LIBS)
         .args(args)
         .current_dir(dir)
         .stdin(Stdio::null());
@@ -399,4 +427,44 @@ pub(crate) fn cc_unavailable_help(cc: &Path) -> String {
     } else {
         cc_missing_help()
     }
+}
+
+/// Compiles the embedded C runtime into a relocatable object at `object` inside `stage_dir`,
+/// using the same fixed flags ([`CC_FLAGS`]) and trailing `args` as [`build_executable`] (tests).
+/// `stage_dir` must exist; the runtime sources are written there for the compilation.
+pub fn compile_runtime_object(
+    cc: &Path,
+    args: &[String],
+    stage_dir: &Path,
+    object: &Path,
+) -> Result<(), Diagnostic> {
+    for (name, contents) in RUNTIME_FILES {
+        std::fs::write(stage_dir.join(name), contents)
+            .map_err(|err| Diagnostic::error(format!("cannot write runtime sources: {err}")))?;
+    }
+    let output = Command::new(cc)
+        .args(CC_FLAGS)
+        .arg("-c")
+        .arg(RUNTIME_C_FILE)
+        .arg("-o")
+        .arg(object)
+        .args(args)
+        .current_dir(stage_dir)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| cc_spawn_error(cc, &err))?;
+    if !output.status.success() {
+        let messages = String::from_utf8_lossy(&output.stderr);
+        let mut d = Diagnostic::error(format!(
+            "`{}` failed to compile the output of target `native`",
+            cc.display(),
+        ))
+        .with_code(code::CC_FAILED);
+        let messages = messages.trim();
+        if !messages.is_empty() {
+            d = d.with_note(truncate(messages, 4000));
+        }
+        return Err(d);
+    }
+    Ok(())
 }

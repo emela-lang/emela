@@ -7,7 +7,7 @@
 use crate::heap::{convert_closures, explicit_defects, insert_rc, state_machines};
 use crate::ir::Module;
 use crate::opt;
-use crate::opt::borrow_signature::insert_borrow_signature;
+use crate::opt::borrow_signature::insert_borrow_signature_with;
 
 /// Runs every LIR optimisation and Heap IR pass on a Flow IR module.
 pub fn to_heap(m: &mut Module) {
@@ -25,8 +25,7 @@ pub fn to_heap(m: &mut Module) {
 ///
 /// This is [`to_heap_with_options`] with [`opt::Options::default`]: the M3 memory passes that pay
 /// for themselves (borrow inference, the `rc` cleanup with the borrow elision and DCE), the switch
-/// normalisation, and closure devirtualisation with closure SRA run; drop specialisation and record
-/// SRA stay off.
+/// normalisation, and closure devirtualisation with closure SRA run; drop specialisation stays off.
 pub fn to_heap_with(m: &mut Module, optimize: bool) -> opt::Stats {
     to_heap_with_options(m, optimize, opt::Options::default())
 }
@@ -55,7 +54,7 @@ pub fn to_heap_with_options(m: &mut Module, optimize: bool, options: opt::Option
     explicit_defects(m);
     state_machines(m);
     if optimize && options.rules.borrow {
-        stats.merge(insert_borrow_signature(m).into_stats());
+        stats.merge(insert_borrow_signature_with(m, options.rules.reuse).into_stats());
     }
     insert_rc(m);
     stats.merge(if optimize {

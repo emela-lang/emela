@@ -58,7 +58,7 @@ fn run_both() -> Int {
 }
 
 fn counted() -> Int {
-  with Counter {
+  with Counter() {
     (use Audit).note("a")
     (use Store[Int]).load()
   }
@@ -239,7 +239,7 @@ fn overridden() -> Int {
 }
 
 fn from_layer() -> Int {
-  with Fine { (use Query).query("c") }
+  with Fine() { (use Query).query("c") }
 }
 "#));
 }

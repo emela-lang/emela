@@ -64,7 +64,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::intrinsics::Builtin;
-use crate::ir::{Callee, Expr, FnId, Lit, Module, Type, TypeId};
+use crate::ir::{Callee, Expr, FnId, Lit, Module, TypeId};
 
 use super::analysis::effect::{self, EffectSummaries};
 use super::analysis::sizes::{self, SizeFacts};
@@ -245,17 +245,12 @@ impl Context {
         self.writers.contains(&f)
     }
 
-    /// Whether a value of `ty` may hold something whose release a program can observe: a handler,
-    /// an evidence table, a cell, a fiber scope, a value of the host, or a value whose type does
-    /// not say what it holds (`Any`, and a function, which may have captured one of these).
-    ///
-    /// [`reduce::has_finalizer`] looks at the type itself only. This looks into the fields and
-    /// elements too, because the passes of the group take records apart.
+    /// [`reduce::may_hold_finalizer`], remembered for each type.
     pub fn holds_finalizer(&mut self, m: &Module, ty: TypeId) -> bool {
         *self
             .finalizers
             .entry(ty)
-            .or_insert_with(|| may_hold_finalizer(m, ty))
+            .or_insert_with(|| reduce::may_hold_finalizer(m, ty))
     }
 
     /// Whether every variable that `e` reads or binds is of a type without a finalizer
@@ -272,50 +267,6 @@ impl Context {
         e.for_each_child(&mut |c| plain = plain && self.reads_plain_data(m, c));
         plain
     }
-}
-
-fn may_hold_finalizer(m: &Module, ty: TypeId) -> bool {
-    let mut seen = FxHashSet::default();
-    let mut open = vec![ty];
-    while let Some(ty) = open.pop() {
-        if !seen.insert(ty) {
-            continue;
-        }
-        match m.ty(ty) {
-            Type::Int
-            | Type::Int64
-            | Type::UInt8
-            | Type::UInt
-            | Type::UInt64
-            | Type::Float
-            | Type::Bool
-            | Type::String
-            | Type::Bytes
-            | Type::Unit
-            | Type::Never
-            | Type::Set(_) => {}
-            // The module is monomorphic, so this is the parameter of an enum whose fields are
-            // looked at. Its argument is looked at where the enum is applied.
-            Type::Param(_) => {}
-            Type::Array(element) | Type::List(element) => open.push(*element),
-            Type::Tuple(elements) => open.extend(elements),
-            Type::Enum(id, args) => {
-                let def = &m.enums[*id];
-                if def.external {
-                    return true;
-                }
-                open.extend(args);
-                open.extend(def.variants.iter().flat_map(|variant| &variant.tys));
-            }
-            Type::Fn(_)
-            | Type::Handler(_)
-            | Type::Evidence
-            | Type::Cell(_)
-            | Type::FiberScope
-            | Type::Any => return true,
-        }
-    }
-    false
 }
 
 /// Whether `e` itself may write an array in place, apart from what its children and the functions

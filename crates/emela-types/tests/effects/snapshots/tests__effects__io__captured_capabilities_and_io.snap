@@ -1,0 +1,61 @@
+---
+source: crates/emela-types/tests/effects/io.rs
+expression: "render_effects(&format!(r#\"import Std.Clock.{{Clock, SystemClock}}\n{RANDOM}\n@external(js, \"./h.mjs\", \"wait\")\nsuspend fn host_wait() -> ()\n\neffect Wait {{\n  suspend fn wait() -> Int\n}}\n\neffect Dices {{\n  handler Open(d: use Dice): Dice\n}}\n\neffect Loaded of Dice\n\nhandler Both(d: use Dice): Dice {{\n  init(d: use Dice) {{ Self(d:) }}\n  fn roll() {{ self.d.roll() + random_int() }}\n}}\n\nhandler Waits(d: use Dice): Wait {{\n  init(d: use Dice) {{ Self(d:) }}\n  fn wait() {{\n    host_wait()\n    self.d.roll()\n  }}\n}}\n\nhandler Closes(c: use Clock): Dice {{\n  init(c: use Clock) {{ Self(c:) }}\n  release {{ self.c.sleep(1) }}\n  fn roll() {{ 1 }}\n}}\n\nlayer Live(d: use Dice) {{\n  Both(d:)\n}}\n\nfn item(d: use Dice) {{ with b = Both(d:) {{ b.roll() }} }}\n\nfn layered(d: use Dice) {{ with Live(d:) {{ 0 }} }}\n\nfn labelled(d: use Dice) {{ with Loaded by Both(d:) {{ 0 }} }}\n\nfn waits(d: use Dice) {{ with w = Waits(d:) {{ w.wait() }} }}\n\nfn closes(c: use Clock) {{ with Closes(c:) {{ 0 }} }}\n\nfn missing(d: use Dice) -> Int uses {{}} {{ with b = Both(d:) {{ b.roll() }} }}\n\nfn missing_async(d: use Dice) -> Int uses {{}} {{ with w = Waits(d:) {{ w.wait() }} }}\n\"#))"
+---
+random_int: fn() -> Int uses { Io, Main.External }
+roll: fn() -> Int uses { Io }
+host_wait: fn() -> () uses { Async, Main.External }
+item: fn(use Dice) -> Int uses { Io, d }
+layered: fn(use Dice) -> Int uses { Io, d }
+labelled: fn(use Dice) -> Int uses { Io, d }
+waits: fn(use Dice) -> Int uses { Async, d }
+closes: fn(use Clock) -> Int uses { c }
+missing: fn(use Dice) -> Int uses { d }
+missing_async: fn(use Dice) -> Int uses { d }
+handler HostDice: use Io
+handler Both: use Io
+handler Waits: use Async
+handler Closes: use {}
+`Loaded by Both(d:)` UnusedLabelProvider { label: "Loaded" }
+`with b = Both(d:) { b.roll() }` unhandled effects Io (Declared) [host Io] [Io from `Both`]
+`with w = Waits(d:) { w.wait() }` unhandled effects Async (Declared) [host Async]
+--- R
+{ random_int() }: { Io, Main.External }
+random_int(): { Io, Main.External }
+{   with HostDice {     dice <- Dice     dice.roll()   } }: Io
+with HostDice {     dice <- Dice     dice.roll()   }: Io
+{     dice <- Dice     dice.roll()   }: Dice
+dice.roll(): Dice
+dice.roll: Dice
+dice: Dice
+{ self.d.roll() + random_int() }: { Io, Main.External, '0 }
+self.d.roll() + random_int(): { Io, Main.External, '0 }
+self.d.roll(): '0
+random_int(): { Io, Main.External }
+{     host_wait()     self.d.roll()   }: { Async, Main.External, '0 }
+host_wait(): { Async, Main.External }
+self.d.roll(): '0
+{ self.c.sleep(1) }: '0
+self.c.sleep(1): '0
+{ with b = Both(d:) { b.roll() } }: { Io, '0 }
+with b = Both(d:) { b.roll() }: { Io, '0 }
+{ b.roll() }: b
+b.roll(): b
+{ with Live(d:) { 0 } }: { Io, '0 }
+with Live(d:) { 0 }: { Io, '0 }
+{ with Loaded by Both(d:) { 0 } }: { Io, '0 }
+with Loaded by Both(d:) { 0 }: { Io, '0 }
+{ with w = Waits(d:) { w.wait() } }: { Async, '0 }
+with w = Waits(d:) { w.wait() }: { Async, '0 }
+{ w.wait() }: w
+w.wait(): w
+{ with Closes(c:) { 0 } }: '0
+with Closes(c:) { 0 }: '0
+{ with b = Both(d:) { b.roll() } }: { Io, '0 }
+with b = Both(d:) { b.roll() }: { Io, '0 }
+{ b.roll() }: b
+b.roll(): b
+{ with w = Waits(d:) { w.wait() } }: { Async, '0 }
+with w = Waits(d:) { w.wait() }: { Async, '0 }
+{ w.wait() }: w
+w.wait(): w

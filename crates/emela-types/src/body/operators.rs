@@ -77,7 +77,7 @@ impl BodyInfer<'_> {
     /// `e!` (`[type.rules]`).
     pub(super) fn infer_divert(&mut self, expr: ExprId, operand: ExprId) -> Ty {
         let ty = self.infer_expr(operand);
-        let ty = self.ctx.shallow_resolve(&ty);
+        let ty = self.ctx.shallow_resolved(ty);
         if let Some(result) = self.divert_result(&ty) {
             return result;
         }
@@ -103,7 +103,7 @@ impl BodyInfer<'_> {
     pub(super) fn finish_diverts(&mut self) {
         for d in std::mem::take(&mut self.pending_diverts) {
             let ty = self.exprs.get(d.operand).cloned().unwrap_or(Ty::Error);
-            let ty = self.ctx.shallow_resolve(&ty);
+            let ty = self.ctx.shallow_resolved(ty);
             let span = self.program.exprs[d.expr].span;
             let result = match self.divert_result(&ty) {
                 Some(result) => result,
@@ -172,8 +172,11 @@ impl BodyInfer<'_> {
             if row.tags().any(|t| Some(t.def) == missing) {
                 continue;
             }
+            // A `break` in the operand is no error (`[fn.loop]`).
+            let break_ = self.program.std_def("Generator", "Break");
             let errors = row
                 .tags()
+                .filter(|t| Some(t.def) != break_)
                 .map(|t| {
                     self.ty_table
                         .cons

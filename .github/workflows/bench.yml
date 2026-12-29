@@ -1,0 +1,58 @@
+name: Bench
+
+# Measures the programs of benchmark/ on every push to main and sends the results to Bencher
+# (https://bencher.dev/perf/emela-lang). It is not part of `ci-ok`: the times on a shared runner
+# vary too much to hold a change back. For the same reason it sets no thresholds yet.
+
+on:
+  push:
+    branches: [main]
+    # The files that change neither the compiler nor what is measured.
+    paths-ignore:
+      - "**.md"
+      - "spec/**"
+      - "docs/**"
+      - "editors/**"
+      - "nix/**"
+
+permissions:
+  contents: read
+  # Bencher writes its report as a check on the commit.
+  checks: write
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: bench
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      # `emela build --target wasm` makes a WASI 0.3 component, which needs wasmtime 49 or newer.
+      - uses: bytecodealliance/actions/wasmtime/setup@v1
+        with:
+          version: 49.0.3
+      - name: Build the compiler
+        run: cargo build --release --bin emela --locked
+      - name: Measure
+        run: |
+          export PATH="$PWD/target/release:$PATH"
+          python3 benchmark/run.py --bmf bmf.json
+          cat benchmark/results/*.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: bencherdev/bencher@v0.6.23
+      - name: Send the results to Bencher
+        env:
+          BENCHER_API_KEY: ${{ secrets.BENCHER_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          bencher run \
+            --project emela-lang \
+            --key "$BENCHER_API_KEY" \
+            --branch main \
+            --testbed ubuntu-latest \
+            --adapter json \
+            --file bmf.json \
+            --github-actions "$GITHUB_TOKEN"

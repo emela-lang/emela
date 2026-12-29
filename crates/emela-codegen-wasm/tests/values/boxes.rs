@@ -71,7 +71,7 @@ fn capture() -> Int {
 }
 
 fn peek() -> Int {
-  with Holder {
+  with Holder() {
     p = (use Peek).peek()
     p.x * 10 + p.y
   }

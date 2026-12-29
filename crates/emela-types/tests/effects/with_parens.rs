@@ -27,9 +27,9 @@ const CASES: &[(&str, &str)] = &[
         r#"audit <- Audit
     audit.log("a")"#,
     ),
-    ("AppLive, Quiet", "next()"),
+    ("AppLive(), Quiet", "next()"),
     // A layer cannot be bound: the diagnostic is the same.
-    ("app = AppLive", "()"),
+    ("app = AppLive()", "()"),
 ];
 
 const DECLS: &str = r#"

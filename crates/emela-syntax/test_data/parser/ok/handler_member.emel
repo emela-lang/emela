@@ -11,7 +11,7 @@ pub handler SystemFiles: Files {
       Self(handle: host_open(path), path:)
     }
     release { host_close(self.handle) }
-    suspend fn read(max, resume) { resume(host_read(self.handle, max)) }
+    fn read(max) { host_read(self.handle, max) }
   }
 
   handler Memory: State[Int] {

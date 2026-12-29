@@ -21,10 +21,9 @@ If writing code at the everyday level requires knowledge of the foundation level
 
 ## 1.3 Fixed premises `[intro.premises]`
 
-- Continuations are one-shot only. A suspended computation can be resumed at most once. This is a permanent premise and does not change in the future.
 - Errors are not effects. They are handled in a separate channel.
 - Expected errors (which appear in types) are distinct from defects (which do not appear in types).
-- Variables are immutable. There is no loop syntax.
+- Variables are immutable. There is no loop that repeats by changing a variable: `for` binds a new variable for each value (`[fn.loop]`).
 - There are no higher-kinded types, null, implicit type conversions, or operator overloading. The only subtyping is the containment of E and R (`[type.rules]`).
 
 ## 1.4 How to read this document `[intro.reading]`
@@ -48,5 +47,6 @@ An experimental feature is a part of the specification that is not yet stable. A
 | `option-error-operators` | 0.29.2 | Postfix `!`, `?` and `?T?` operators, `Result[A, E]`, and `Option.Missing` |
 | `unsigned-int` | 0.29.2 | The unsigned integer types `UInt8`, `UInt` and `UInt64`, their core modules, the functions of `Std.Dynamic` and `Std.Dynamic.Number` for them, and the variants of `Shape` for them (`[data.basic]`) |
 | `ensure` | — | The ensure statement (`[fn.ensure]`) and the reserved words `ensure` and `instead` |
+| `markup` | — | `.emelx` files, in which markup can be written (`[fn.markup]`) |
 
 Each proposal that adds an experimental feature adds a row.

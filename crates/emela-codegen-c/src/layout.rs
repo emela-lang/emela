@@ -44,7 +44,7 @@
 //!
 //! - an argument of a fiber or runtime operation, or of a `Cell`;
 //! - an argument of an effect operation with type parameters of its own (`start[A]` of
-//!   `TaskGroup`), and the result of a function passed to it: its one implementation takes every
+//!   `Tasks`), and the result of a function passed to it: its one implementation takes every
 //!   `A` as a reference;
 //! - a type with a field that is not a scalar or such an aggregate (`String`, `List`, a
 //!   multi-variant enum, `Any`, …): that field is a reference.
@@ -183,7 +183,7 @@ impl<'m> Values<'m> {
             return;
         }
         w.comment(
-            "Records and tuples held by value (spec 16.4: the representation is \
+            "Records and tuples held by value (`[target.unspecified]`: the representation is \
              implementation-defined).",
         );
         for l in &self.layouts {
@@ -328,22 +328,14 @@ fn excluded(m: &Module) -> FxHashSet<TypeId> {
             let Stmt::Let { dst, value, .. } = stmt else {
                 continue;
             };
-            // A word comes back from a fiber operation, a runtime operation, a suspension and a
-            // suspending effect operation; none of them can hold a value.
+            // A word comes back from a fiber operation, a runtime operation and a suspension; none of
+            // them can hold a value.
             let word_result = matches!(
                 value,
                 Value::Fiber { .. } | Value::Runtime { .. } | Value::Call { suspends: true, .. }
             );
             if word_result && let Some(d) = dst {
                 out.insert(f.vars[*d].ty);
-            }
-            if let Value::Call {
-                callee: Callee::Op { effect, op, .. },
-                ..
-            } = value
-                && m.core.effects[*effect].ops[*op].suspend
-            {
-                out.insert(m.core.effects[*effect].ops[*op].ret);
             }
             let args: &[Operand] = match value {
                 Value::Fiber { args, .. } | Value::Runtime { args, .. } => args,

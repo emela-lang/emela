@@ -3,8 +3,8 @@ source: crates/emela-syntax/tests/parser.rs
 expression: parse.debug_dump()
 input_file: crates/emela-syntax/test_data/parser/ok/multi_effect_handler.emel
 ---
-ROOT@0..736
-  HANDLER_DECL@0..242
+ROOT@0..712
+  HANDLER_DECL@0..218
     HANDLER_KW@0..7 "handler"
     WHITESPACE@7..8 " "
     TYPE_NAME@8..16 "SystemTx"
@@ -30,7 +30,7 @@ ROOT@0..736
       PATH@44..51
         TYPE_NAME@44..51 "Execute"
     WHITESPACE@51..52 " "
-    ITEM_LIST@52..242
+    ITEM_LIST@52..218
       L_BRACE@52..53 "{"
       NEWLINE@53..54 "\n"
       WHITESPACE@54..56 "  "
@@ -93,386 +93,374 @@ ROOT@0..736
           R_BRACE@132..133 "}"
       NEWLINE@133..134 "\n"
       WHITESPACE@134..136 "  "
-      FN_DECL@136..197
-        SUSPEND_KW@136..143 "suspend"
-        WHITESPACE@143..144 " "
-        FN_KW@144..146 "fn"
-        WHITESPACE@146..147 " "
-        LOWER_NAME@147..152 "query"
-        PARAM_LIST@152..165
-          L_PAREN@152..153 "("
-          PARAM@153..156
-            LOWER_NAME@153..156 "sql"
-          COMMA@156..157 ","
-          WHITESPACE@157..158 " "
-          PARAM@158..164
-            LOWER_NAME@158..164 "resume"
-          R_PAREN@164..165 ")"
-        WHITESPACE@165..166 " "
-        BLOCK_EXPR@166..197
-          L_BRACE@166..167 "{"
-          WHITESPACE@167..168 " "
-          CALL_EXPR@168..195
-            NAME_REF@168..174
-              LOWER_NAME@168..174 "resume"
-            ARG_LIST@174..195
-              L_PAREN@174..175 "("
-              CALL_EXPR@175..194
-                NAME_REF@175..178
-                  LOWER_NAME@175..178 "run"
-                ARG_LIST@178..194
-                  L_PAREN@178..179 "("
-                  FIELD_EXPR@179..188
-                    NAME_REF@179..183
-                      SELF_KW@179..183 "self"
-                    DOT@183..184 "."
-                    LOWER_NAME@184..188 "conn"
-                  COMMA@188..189 ","
-                  WHITESPACE@189..190 " "
-                  NAME_REF@190..193
-                    LOWER_NAME@190..193 "sql"
-                  R_PAREN@193..194 ")"
-              R_PAREN@194..195 ")"
-          WHITESPACE@195..196 " "
-          R_BRACE@196..197 "}"
-      NEWLINE@197..198 "\n"
-      WHITESPACE@198..200 "  "
-      FN_DECL@200..240
-        FN_KW@200..202 "fn"
-        WHITESPACE@202..203 " "
-        LOWER_NAME@203..210 "execute"
-        PARAM_LIST@210..215
-          L_PAREN@210..211 "("
-          PARAM@211..214
-            LOWER_NAME@211..214 "sql"
-          R_PAREN@214..215 ")"
-        WHITESPACE@215..216 " "
-        BLOCK_EXPR@216..240
-          L_BRACE@216..217 "{"
-          WHITESPACE@217..218 " "
-          CALL_EXPR@218..238
-            NAME_REF@218..222
-              LOWER_NAME@218..222 "exec"
-            ARG_LIST@222..238
-              L_PAREN@222..223 "("
-              FIELD_EXPR@223..232
-                NAME_REF@223..227
-                  SELF_KW@223..227 "self"
-                DOT@227..228 "."
-                LOWER_NAME@228..232 "conn"
-              COMMA@232..233 ","
-              WHITESPACE@233..234 " "
-              NAME_REF@234..237
-                LOWER_NAME@234..237 "sql"
-              R_PAREN@237..238 ")"
-          WHITESPACE@238..239 " "
-          R_BRACE@239..240 "}"
-      NEWLINE@240..241 "\n"
-      R_BRACE@241..242 "}"
-  NEWLINE@242..243 "\n"
-  NEWLINE@243..244 "\n"
-  HANDLER_DECL@244..312
-    HANDLER_KW@244..251 "handler"
-    WHITESPACE@251..252 " "
-    TYPE_NAME@252..257 "Mixed"
-    COLON@257..258 ":"
-    WHITESPACE@258..259 " "
-    HANDLER_EFFECT@259..269
-      PATH@259..264
-        TYPE_NAME@259..264 "State"
-      TYPE_ARG_LIST@264..269
-        L_BRACK@264..265 "["
-        PATH_TYPE@265..268
-          PATH@265..268
-            TYPE_NAME@265..268 "Int"
-        R_BRACK@268..269 "]"
-    WHITESPACE@269..270 " "
-    PLUS@270..271 "+"
-    WHITESPACE@271..272 " "
-    HANDLER_EFFECT@272..283
-      PATH@272..283
-        TYPE_NAME@272..275 "Std"
-        DOT@275..276 "."
-        TYPE_NAME@276..279 "Log"
-        DOT@279..280 "."
-        TYPE_NAME@280..283 "Log"
-    WHITESPACE@283..284 " "
-    PLUS@284..285 "+"
-    WHITESPACE@285..286 " "
-    HANDLER_EFFECT@286..291
-      PATH@286..291
-        TYPE_NAME@286..291 "Clock"
-    WHITESPACE@291..292 " "
-    ITEM_LIST@292..312
-      L_BRACE@292..293 "{"
-      NEWLINE@293..294 "\n"
-      WHITESPACE@294..296 "  "
-      FN_DECL@296..310
-        FN_KW@296..298 "fn"
-        WHITESPACE@298..299 " "
-        LOWER_NAME@299..302 "get"
-        PARAM_LIST@302..304
-          L_PAREN@302..303 "("
-          R_PAREN@303..304 ")"
-        WHITESPACE@304..305 " "
-        BLOCK_EXPR@305..310
-          L_BRACE@305..306 "{"
-          WHITESPACE@306..307 " "
-          LITERAL@307..308
-            INT@307..308 "0"
-          WHITESPACE@308..309 " "
-          R_BRACE@309..310 "}"
-      NEWLINE@310..311 "\n"
-      R_BRACE@311..312 "}"
-  NEWLINE@312..313 "\n"
-  NEWLINE@313..314 "\n"
-  EFFECT_DECL@314..506
-    EFFECT_KW@314..320 "effect"
-    WHITESPACE@320..321 " "
-    TYPE_NAME@321..326 "Files"
-    WHITESPACE@326..327 " "
-    ITEM_LIST@327..506
-      L_BRACE@327..328 "{"
-      NEWLINE@328..329 "\n"
-      WHITESPACE@329..331 "  "
-      MEMBER_SIG@331..421
-        HANDLER_KW@331..338 "handler"
-        WHITESPACE@338..339 " "
-        TYPE_NAME@339..343 "Lock"
-        PARAM_LIST@343..357
-          L_PAREN@343..344 "("
-          PARAM@344..356
-            LOWER_NAME@344..348 "path"
-            COLON@348..349 ":"
-            WHITESPACE@349..350 " "
-            PATH_TYPE@350..356
-              PATH@350..356
-                TYPE_NAME@350..356 "String"
-          R_PAREN@356..357 ")"
-        COLON@357..358 ":"
-        WHITESPACE@358..359 " "
-        HANDLER_EFFECT@359..367
-          PATH@359..367
-            TYPE_NAME@359..367 "ReadFile"
-        WHITESPACE@367..368 " "
-        PLUS@368..369 "+"
-        WHITESPACE@369..370 " "
-        HANDLER_EFFECT@370..379
-          PATH@370..379
-            TYPE_NAME@370..379 "WriteFile"
-        NEWLINE_CONT@379..380 "\n"
-        WHITESPACE@380..384 "    "
-        FAILS_CLAUSE@384..421
-          LOWER_NAME@384..389 "fails"
-          WHITESPACE@389..390 " "
-          ERROR_SET@390..421
-            PATH@390..402
-              TYPE_NAME@390..402 "FileNotFound"
-            WHITESPACE@402..403 " "
-            PIPE@403..404 "|"
-            WHITESPACE@404..405 " "
-            PATH@405..421
-              TYPE_NAME@405..421 "FileAccessDenied"
-      NEWLINE@421..422 "\n"
-      WHITESPACE@422..424 "  "
-      MEMBER_SIG@424..504
-        HANDLER_KW@424..431 "handler"
+      FN_DECL@136..173
+        FN_KW@136..138 "fn"
+        WHITESPACE@138..139 " "
+        LOWER_NAME@139..144 "query"
+        PARAM_LIST@144..149
+          L_PAREN@144..145 "("
+          PARAM@145..148
+            LOWER_NAME@145..148 "sql"
+          R_PAREN@148..149 ")"
+        WHITESPACE@149..150 " "
+        BLOCK_EXPR@150..173
+          L_BRACE@150..151 "{"
+          WHITESPACE@151..152 " "
+          CALL_EXPR@152..171
+            NAME_REF@152..155
+              LOWER_NAME@152..155 "run"
+            ARG_LIST@155..171
+              L_PAREN@155..156 "("
+              FIELD_EXPR@156..165
+                NAME_REF@156..160
+                  SELF_KW@156..160 "self"
+                DOT@160..161 "."
+                LOWER_NAME@161..165 "conn"
+              COMMA@165..166 ","
+              WHITESPACE@166..167 " "
+              NAME_REF@167..170
+                LOWER_NAME@167..170 "sql"
+              R_PAREN@170..171 ")"
+          WHITESPACE@171..172 " "
+          R_BRACE@172..173 "}"
+      NEWLINE@173..174 "\n"
+      WHITESPACE@174..176 "  "
+      FN_DECL@176..216
+        FN_KW@176..178 "fn"
+        WHITESPACE@178..179 " "
+        LOWER_NAME@179..186 "execute"
+        PARAM_LIST@186..191
+          L_PAREN@186..187 "("
+          PARAM@187..190
+            LOWER_NAME@187..190 "sql"
+          R_PAREN@190..191 ")"
+        WHITESPACE@191..192 " "
+        BLOCK_EXPR@192..216
+          L_BRACE@192..193 "{"
+          WHITESPACE@193..194 " "
+          CALL_EXPR@194..214
+            NAME_REF@194..198
+              LOWER_NAME@194..198 "exec"
+            ARG_LIST@198..214
+              L_PAREN@198..199 "("
+              FIELD_EXPR@199..208
+                NAME_REF@199..203
+                  SELF_KW@199..203 "self"
+                DOT@203..204 "."
+                LOWER_NAME@204..208 "conn"
+              COMMA@208..209 ","
+              WHITESPACE@209..210 " "
+              NAME_REF@210..213
+                LOWER_NAME@210..213 "sql"
+              R_PAREN@213..214 ")"
+          WHITESPACE@214..215 " "
+          R_BRACE@215..216 "}"
+      NEWLINE@216..217 "\n"
+      R_BRACE@217..218 "}"
+  NEWLINE@218..219 "\n"
+  NEWLINE@219..220 "\n"
+  HANDLER_DECL@220..288
+    HANDLER_KW@220..227 "handler"
+    WHITESPACE@227..228 " "
+    TYPE_NAME@228..233 "Mixed"
+    COLON@233..234 ":"
+    WHITESPACE@234..235 " "
+    HANDLER_EFFECT@235..245
+      PATH@235..240
+        TYPE_NAME@235..240 "State"
+      TYPE_ARG_LIST@240..245
+        L_BRACK@240..241 "["
+        PATH_TYPE@241..244
+          PATH@241..244
+            TYPE_NAME@241..244 "Int"
+        R_BRACK@244..245 "]"
+    WHITESPACE@245..246 " "
+    PLUS@246..247 "+"
+    WHITESPACE@247..248 " "
+    HANDLER_EFFECT@248..259
+      PATH@248..259
+        TYPE_NAME@248..251 "Std"
+        DOT@251..252 "."
+        TYPE_NAME@252..255 "Log"
+        DOT@255..256 "."
+        TYPE_NAME@256..259 "Log"
+    WHITESPACE@259..260 " "
+    PLUS@260..261 "+"
+    WHITESPACE@261..262 " "
+    HANDLER_EFFECT@262..267
+      PATH@262..267
+        TYPE_NAME@262..267 "Clock"
+    WHITESPACE@267..268 " "
+    ITEM_LIST@268..288
+      L_BRACE@268..269 "{"
+      NEWLINE@269..270 "\n"
+      WHITESPACE@270..272 "  "
+      FN_DECL@272..286
+        FN_KW@272..274 "fn"
+        WHITESPACE@274..275 " "
+        LOWER_NAME@275..278 "get"
+        PARAM_LIST@278..280
+          L_PAREN@278..279 "("
+          R_PAREN@279..280 ")"
+        WHITESPACE@280..281 " "
+        BLOCK_EXPR@281..286
+          L_BRACE@281..282 "{"
+          WHITESPACE@282..283 " "
+          LITERAL@283..284
+            INT@283..284 "0"
+          WHITESPACE@284..285 " "
+          R_BRACE@285..286 "}"
+      NEWLINE@286..287 "\n"
+      R_BRACE@287..288 "}"
+  NEWLINE@288..289 "\n"
+  NEWLINE@289..290 "\n"
+  EFFECT_DECL@290..482
+    EFFECT_KW@290..296 "effect"
+    WHITESPACE@296..297 " "
+    TYPE_NAME@297..302 "Files"
+    WHITESPACE@302..303 " "
+    ITEM_LIST@303..482
+      L_BRACE@303..304 "{"
+      NEWLINE@304..305 "\n"
+      WHITESPACE@305..307 "  "
+      MEMBER_SIG@307..397
+        HANDLER_KW@307..314 "handler"
+        WHITESPACE@314..315 " "
+        TYPE_NAME@315..319 "Lock"
+        PARAM_LIST@319..333
+          L_PAREN@319..320 "("
+          PARAM@320..332
+            LOWER_NAME@320..324 "path"
+            COLON@324..325 ":"
+            WHITESPACE@325..326 " "
+            PATH_TYPE@326..332
+              PATH@326..332
+                TYPE_NAME@326..332 "String"
+          R_PAREN@332..333 ")"
+        COLON@333..334 ":"
+        WHITESPACE@334..335 " "
+        HANDLER_EFFECT@335..343
+          PATH@335..343
+            TYPE_NAME@335..343 "ReadFile"
+        WHITESPACE@343..344 " "
+        PLUS@344..345 "+"
+        WHITESPACE@345..346 " "
+        HANDLER_EFFECT@346..355
+          PATH@346..355
+            TYPE_NAME@346..355 "WriteFile"
+        NEWLINE_CONT@355..356 "\n"
+        WHITESPACE@356..360 "    "
+        FAILS_CLAUSE@360..397
+          LOWER_NAME@360..365 "fails"
+          WHITESPACE@365..366 " "
+          ERROR_SET@366..397
+            PATH@366..378
+              TYPE_NAME@366..378 "FileNotFound"
+            WHITESPACE@378..379 " "
+            PIPE@379..380 "|"
+            WHITESPACE@380..381 " "
+            PATH@381..397
+              TYPE_NAME@381..397 "FileAccessDenied"
+      NEWLINE@397..398 "\n"
+      WHITESPACE@398..400 "  "
+      MEMBER_SIG@400..480
+        HANDLER_KW@400..407 "handler"
+        WHITESPACE@407..408 " "
+        TYPE_NAME@408..417 "Temporary"
+        PARAM_LIST@417..419
+          L_PAREN@417..418 "("
+          R_PAREN@418..419 ")"
+        COLON@419..420 ":"
+        WHITESPACE@420..421 " "
+        HANDLER_EFFECT@421..429
+          PATH@421..429
+            TYPE_NAME@421..429 "ReadFile"
+        WHITESPACE@429..430 " "
+        PLUS@430..431 "+"
         WHITESPACE@431..432 " "
-        TYPE_NAME@432..441 "Temporary"
-        PARAM_LIST@441..443
-          L_PAREN@441..442 "("
-          R_PAREN@442..443 ")"
-        COLON@443..444 ":"
-        WHITESPACE@444..445 " "
-        HANDLER_EFFECT@445..453
-          PATH@445..453
-            TYPE_NAME@445..453 "ReadFile"
-        WHITESPACE@453..454 " "
-        PLUS@454..455 "+"
-        WHITESPACE@455..456 " "
-        HANDLER_EFFECT@456..465
-          PATH@456..465
-            TYPE_NAME@456..465 "WriteFile"
-        WHITESPACE@465..466 " "
-        PLUS@466..467 "+"
-        WHITESPACE@467..468 " "
-        HANDLER_EFFECT@468..481
-          PATH@468..481
-            TYPE_NAME@468..481 "TemporaryFile"
-        WHITESPACE@481..482 " "
-        FAILS_CLAUSE@482..504
-          LOWER_NAME@482..487 "fails"
-          WHITESPACE@487..488 " "
-          ERROR_SET@488..504
-            PATH@488..504
-              TYPE_NAME@488..504 "FileAccessDenied"
-      NEWLINE@504..505 "\n"
-      R_BRACE@505..506 "}"
-  NEWLINE@506..507 "\n"
-  NEWLINE@507..508 "\n"
-  FN_DECL@508..599
-    FN_KW@508..510 "fn"
-    WHITESPACE@510..511 " "
-    LOWER_NAME@511..515 "copy"
-    PARAM_LIST@515..565
-      L_PAREN@515..516 "("
-      PARAM@516..533
-        LOWER_NAME@516..519 "src"
-        COLON@519..520 ":"
-        WHITESPACE@520..521 " "
-        CAP_TYPE@521..533
-          USE_KW@521..524 "use"
-          WHITESPACE@524..525 " "
-          PATH@525..533
-            TYPE_NAME@525..533 "ReadFile"
-      COMMA@533..534 ","
-      WHITESPACE@534..535 " "
-      PARAM@535..564
-        LOWER_NAME@535..538 "dst"
-        COLON@538..539 ":"
-        WHITESPACE@539..540 " "
-        CAP_TYPE@540..564
-          USE_KW@540..543 "use"
-          WHITESPACE@543..544 " "
-          PATH@544..552
-            TYPE_NAME@544..552 "ReadFile"
-          WHITESPACE@552..553 " "
-          PLUS@553..554 "+"
-          WHITESPACE@554..555 " "
-          PATH@555..564
-            TYPE_NAME@555..564 "WriteFile"
-      R_PAREN@564..565 ")"
-    WHITESPACE@565..566 " "
-    RET_TYPE@566..571
-      THIN_ARROW@566..568 "->"
-      WHITESPACE@568..569 " "
-      UNIT_TYPE@569..571
-        L_PAREN@569..570 "("
-        R_PAREN@570..571 ")"
-    WHITESPACE@571..572 " "
-    BLOCK_EXPR@572..599
-      L_BRACE@572..573 "{"
+        HANDLER_EFFECT@432..441
+          PATH@432..441
+            TYPE_NAME@432..441 "WriteFile"
+        WHITESPACE@441..442 " "
+        PLUS@442..443 "+"
+        WHITESPACE@443..444 " "
+        HANDLER_EFFECT@444..457
+          PATH@444..457
+            TYPE_NAME@444..457 "TemporaryFile"
+        WHITESPACE@457..458 " "
+        FAILS_CLAUSE@458..480
+          LOWER_NAME@458..463 "fails"
+          WHITESPACE@463..464 " "
+          ERROR_SET@464..480
+            PATH@464..480
+              TYPE_NAME@464..480 "FileAccessDenied"
+      NEWLINE@480..481 "\n"
+      R_BRACE@481..482 "}"
+  NEWLINE@482..483 "\n"
+  NEWLINE@483..484 "\n"
+  FN_DECL@484..575
+    FN_KW@484..486 "fn"
+    WHITESPACE@486..487 " "
+    LOWER_NAME@487..491 "copy"
+    PARAM_LIST@491..541
+      L_PAREN@491..492 "("
+      PARAM@492..509
+        LOWER_NAME@492..495 "src"
+        COLON@495..496 ":"
+        WHITESPACE@496..497 " "
+        CAP_TYPE@497..509
+          USE_KW@497..500 "use"
+          WHITESPACE@500..501 " "
+          PATH@501..509
+            TYPE_NAME@501..509 "ReadFile"
+      COMMA@509..510 ","
+      WHITESPACE@510..511 " "
+      PARAM@511..540
+        LOWER_NAME@511..514 "dst"
+        COLON@514..515 ":"
+        WHITESPACE@515..516 " "
+        CAP_TYPE@516..540
+          USE_KW@516..519 "use"
+          WHITESPACE@519..520 " "
+          PATH@520..528
+            TYPE_NAME@520..528 "ReadFile"
+          WHITESPACE@528..529 " "
+          PLUS@529..530 "+"
+          WHITESPACE@530..531 " "
+          PATH@531..540
+            TYPE_NAME@531..540 "WriteFile"
+      R_PAREN@540..541 ")"
+    WHITESPACE@541..542 " "
+    RET_TYPE@542..547
+      THIN_ARROW@542..544 "->"
+      WHITESPACE@544..545 " "
+      UNIT_TYPE@545..547
+        L_PAREN@545..546 "("
+        R_PAREN@546..547 ")"
+    WHITESPACE@547..548 " "
+    BLOCK_EXPR@548..575
+      L_BRACE@548..549 "{"
+      NEWLINE@549..550 "\n"
+      WHITESPACE@550..552 "  "
+      CALL_EXPR@552..573
+        FIELD_EXPR@552..561
+          NAME_REF@552..555
+            LOWER_NAME@552..555 "dst"
+          DOT@555..556 "."
+          LOWER_NAME@556..561 "write"
+        ARG_LIST@561..573
+          L_PAREN@561..562 "("
+          CALL_EXPR@562..572
+            FIELD_EXPR@562..570
+              NAME_REF@562..565
+                LOWER_NAME@562..565 "src"
+              DOT@565..566 "."
+              LOWER_NAME@566..570 "read"
+            ARG_LIST@570..572
+              L_PAREN@570..571 "("
+              R_PAREN@571..572 ")"
+          R_PAREN@572..573 ")"
       NEWLINE@573..574 "\n"
-      WHITESPACE@574..576 "  "
-      CALL_EXPR@576..597
-        FIELD_EXPR@576..585
-          NAME_REF@576..579
-            LOWER_NAME@576..579 "dst"
-          DOT@579..580 "."
-          LOWER_NAME@580..585 "write"
-        ARG_LIST@585..597
-          L_PAREN@585..586 "("
-          CALL_EXPR@586..596
-            FIELD_EXPR@586..594
-              NAME_REF@586..589
-                LOWER_NAME@586..589 "src"
-              DOT@589..590 "."
-              LOWER_NAME@590..594 "read"
-            ARG_LIST@594..596
-              L_PAREN@594..595 "("
-              R_PAREN@595..596 ")"
-          R_PAREN@596..597 ")"
-      NEWLINE@597..598 "\n"
-      R_BRACE@598..599 "}"
-  NEWLINE@599..600 "\n"
-  NEWLINE@600..601 "\n"
-  FN_DECL@601..735
-    FN_KW@601..603 "fn"
-    WHITESPACE@603..604 " "
-    LOWER_NAME@604..608 "each"
-    PARAM_LIST@608..681
-      L_PAREN@608..609 "("
-      PARAM@609..639
-        LOWER_NAME@609..611 "fs"
-        COLON@611..612 ":"
-        WHITESPACE@612..613 " "
-        PATH_TYPE@613..639
-          PATH@613..617
-            TYPE_NAME@613..617 "List"
-          TYPE_ARG_LIST@617..639
-            L_BRACK@617..618 "["
-            CAP_TYPE@618..638
-              USE_KW@618..621 "use"
-              WHITESPACE@621..622 " "
-              PATH_TYPE@622..632
-                PATH@622..627
-                  TYPE_NAME@622..627 "State"
-                TYPE_ARG_LIST@627..632
-                  L_BRACK@627..628 "["
-                  PATH_TYPE@628..631
-                    PATH@628..631
-                      TYPE_NAME@628..631 "Int"
-                  R_BRACK@631..632 "]"
+      R_BRACE@574..575 "}"
+  NEWLINE@575..576 "\n"
+  NEWLINE@576..577 "\n"
+  FN_DECL@577..711
+    FN_KW@577..579 "fn"
+    WHITESPACE@579..580 " "
+    LOWER_NAME@580..584 "each"
+    PARAM_LIST@584..657
+      L_PAREN@584..585 "("
+      PARAM@585..615
+        LOWER_NAME@585..587 "fs"
+        COLON@587..588 ":"
+        WHITESPACE@588..589 " "
+        PATH_TYPE@589..615
+          PATH@589..593
+            TYPE_NAME@589..593 "List"
+          TYPE_ARG_LIST@593..615
+            L_BRACK@593..594 "["
+            CAP_TYPE@594..614
+              USE_KW@594..597 "use"
+              WHITESPACE@597..598 " "
+              PATH_TYPE@598..608
+                PATH@598..603
+                  TYPE_NAME@598..603 "State"
+                TYPE_ARG_LIST@603..608
+                  L_BRACK@603..604 "["
+                  PATH_TYPE@604..607
+                    PATH@604..607
+                      TYPE_NAME@604..607 "Int"
+                  R_BRACK@607..608 "]"
+              WHITESPACE@608..609 " "
+              PLUS@609..610 "+"
+              WHITESPACE@610..611 " "
+              PATH@611..614
+                TYPE_NAME@611..614 "Log"
+            R_BRACK@614..615 "]"
+      COMMA@615..616 ","
+      WHITESPACE@616..617 " "
+      PARAM@617..656
+        LOWER_NAME@617..618 "f"
+        COLON@618..619 ":"
+        WHITESPACE@619..620 " "
+        FN_TYPE@620..656
+          FN_KW@620..622 "fn"
+          PARAM_TYPE_LIST@622..643
+            L_PAREN@622..623 "("
+            CAP_TYPE@623..642
+              USE_KW@623..626 "use"
+              WHITESPACE@626..627 " "
+              PATH@627..632
+                TYPE_NAME@627..632 "Query"
               WHITESPACE@632..633 " "
               PLUS@633..634 "+"
               WHITESPACE@634..635 " "
-              PATH@635..638
-                TYPE_NAME@635..638 "Log"
-            R_BRACK@638..639 "]"
-      COMMA@639..640 ","
-      WHITESPACE@640..641 " "
-      PARAM@641..680
-        LOWER_NAME@641..642 "f"
-        COLON@642..643 ":"
-        WHITESPACE@643..644 " "
-        FN_TYPE@644..680
-          FN_KW@644..646 "fn"
-          PARAM_TYPE_LIST@646..667
-            L_PAREN@646..647 "("
-            CAP_TYPE@647..666
+              PATH@635..642
+                TYPE_NAME@635..642 "Execute"
+            R_PAREN@642..643 ")"
+          WHITESPACE@643..644 " "
+          RET_TYPE@644..656
+            THIN_ARROW@644..646 "->"
+            WHITESPACE@646..647 " "
+            CAP_TYPE@647..656
               USE_KW@647..650 "use"
               WHITESPACE@650..651 " "
               PATH@651..656
                 TYPE_NAME@651..656 "Query"
-              WHITESPACE@656..657 " "
-              PLUS@657..658 "+"
-              WHITESPACE@658..659 " "
-              PATH@659..666
-                TYPE_NAME@659..666 "Execute"
-            R_PAREN@666..667 ")"
-          WHITESPACE@667..668 " "
-          RET_TYPE@668..680
-            THIN_ARROW@668..670 "->"
-            WHITESPACE@670..671 " "
-            CAP_TYPE@671..680
-              USE_KW@671..674 "use"
-              WHITESPACE@674..675 " "
-              PATH@675..680
-                TYPE_NAME@675..680 "Query"
-      R_PAREN@680..681 ")"
-    WHITESPACE@681..682 " "
-    BLOCK_EXPR@682..735
-      L_BRACE@682..683 "{"
-      NEWLINE@683..684 "\n"
-      WHITESPACE@684..686 "  "
-      BINDING@686..728
-        NAME_REF@686..687
-          LOWER_NAME@686..687 "x"
-        COLON@687..688 ":"
-        WHITESPACE@688..689 " "
-        CAP_TYPE@689..713
-          USE_KW@689..692 "use"
-          WHITESPACE@692..693 " "
-          PATH@693..701
-            TYPE_NAME@693..701 "ReadFile"
-          WHITESPACE@701..702 " "
-          PLUS@702..703 "+"
-          WHITESPACE@703..704 " "
-          PATH@704..713
-            TYPE_NAME@704..713 "WriteFile"
-        WHITESPACE@713..714 " "
-        EQ@714..715 "="
-        WHITESPACE@715..716 " "
-        USE_EXPR@716..728
-          USE_KW@716..719 "use"
-          WHITESPACE@719..720 " "
-          PATH@720..728
-            TYPE_NAME@720..728 "ReadFile"
-      NEWLINE@728..729 "\n"
-      WHITESPACE@729..731 "  "
-      UNIT_EXPR@731..733
-        L_PAREN@731..732 "("
-        R_PAREN@732..733 ")"
-      NEWLINE@733..734 "\n"
-      R_BRACE@734..735 "}"
-  NEWLINE@735..736 "\n"
+      R_PAREN@656..657 ")"
+    WHITESPACE@657..658 " "
+    BLOCK_EXPR@658..711
+      L_BRACE@658..659 "{"
+      NEWLINE@659..660 "\n"
+      WHITESPACE@660..662 "  "
+      BINDING@662..704
+        NAME_REF@662..663
+          LOWER_NAME@662..663 "x"
+        COLON@663..664 ":"
+        WHITESPACE@664..665 " "
+        CAP_TYPE@665..689
+          USE_KW@665..668 "use"
+          WHITESPACE@668..669 " "
+          PATH@669..677
+            TYPE_NAME@669..677 "ReadFile"
+          WHITESPACE@677..678 " "
+          PLUS@678..679 "+"
+          WHITESPACE@679..680 " "
+          PATH@680..689
+            TYPE_NAME@680..689 "WriteFile"
+        WHITESPACE@689..690 " "
+        EQ@690..691 "="
+        WHITESPACE@691..692 " "
+        USE_EXPR@692..704
+          USE_KW@692..695 "use"
+          WHITESPACE@695..696 " "
+          PATH@696..704
+            TYPE_NAME@696..704 "ReadFile"
+      NEWLINE@704..705 "\n"
+      WHITESPACE@705..707 "  "
+      UNIT_EXPR@707..709
+        L_PAREN@707..708 "("
+        R_PAREN@708..709 ")"
+      NEWLINE@709..710 "\n"
+      R_BRACE@710..711 "}"
+  NEWLINE@711..712 "\n"

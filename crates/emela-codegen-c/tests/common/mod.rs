@@ -19,17 +19,18 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use emela_codegen_c::{
-    BUNDLED_DIR, CError, COutput, EMELA_H, EMELA_H_FILE, Entry, RUNTIME_C, RUNTIME_C_FILE,
-    RUNTIME_H, RUNTIME_H_FILE, compile,
+    BUNDLED_DIR, CError, COutput, Entry, RUNTIME_C_FILE, RUNTIME_FILES, compile,
 };
 use emela_core::Roots;
 
-/// The host side of `print`, of `sleep` (`tests/programs/sleep.c`, a `suspend fn`), and of the
-/// functions of `tests/programs/unsigned.c`.
+/// The host side of `print`, of `sleep`, `never` and `refuse` (`tests/programs/sleep.c`, `never.c`
+/// and `refuse.c`, each a `suspend fn`), and of the functions of `tests/programs/unsigned.c`.
 pub const HELPER: &str = r#"#include <stdio.h>
 #include <stdint.h>
 #include "emela.h"
+extern int64_t em_live;
 void emela_test_print(const char *s) { puts(s); }
+int64_t emela_test_live(void) { return em_live; }
 uint8_t emela_test_half8(uint8_t n) { return n >> 1; }
 uint32_t emela_test_half32(uint32_t n) { return n >> 1; }
 uint64_t emela_test_half64(uint64_t n) { return n >> 1; }
@@ -44,17 +45,34 @@ void emela_test_sleep(int32_t ms, em_task *task) {
   em_after(ms, task, emela_test_wake, (void *)(intptr_t)ms);
   em_on_cancel(task, emela_test_wake, (void *)(intptr_t)ms);
 }
+void emela_test_never(em_task *task) { (void)task; }
+static void emela_test_refused(em_task *task, void *ctx) {
+  (void)ctx;
+  puts("canceled");
+  em_complete_defect(task, "refused");
+}
+void emela_test_refuse(em_task *task) {
+  puts("started");
+  em_on_cancel(task, emela_test_refused, NULL);
+}
 "#;
 
 /// Declares `print` for the test programs.
 pub const PRELUDE: &str = r#"@external(js, "console.log")
 @external(c, "emela_test_print")
-fn print(s: String) -> () uses {}
+pure fn print(s: String) -> ()
 "#;
 
 /// Lowers `src` and compiles it to C.
 pub fn to_c(src: &str) -> Result<COutput, Vec<CError>> {
     let m = support::try_lower(&[("main.emel", src)], Roots::Exported)
+        .unwrap_or_else(|e| panic!("lowering failed: {e:#?}"));
+    compile(&m, &Entry::Main)
+}
+
+/// Lowers `src` as `emela build` does for this target and compiles it to C. What waits needs this.
+pub fn to_c_built(src: &str) -> Result<COutput, Vec<CError>> {
+    let m = support::try_lower_for(&[("main.emel", src)], Roots::Exported, "c", true)
         .unwrap_or_else(|e| panic!("lowering failed: {e:#?}"));
     compile(&m, &Entry::Main)
 }
@@ -135,25 +153,48 @@ pub fn sanitizers() -> Option<&'static str> {
     const CANDIDATES: [&str; 2] = ["-fsanitize=address,undefined", "-fsanitize=undefined"];
     static FLAGS: OnceLock<Option<&'static str>> = OnceLock::new();
     *FLAGS.get_or_init(|| {
-        let cc = cc()?;
+        cc()?;
         let answer = cached("sanitizers", ".txt", &CANDIDATES, |path| {
-            let dir = out_dir(&format!("sanitizer-probe-{}", std::process::id()));
-            std::fs::write(dir.join("p.c"), "int main(void) { return 0; }\n").unwrap();
-            let found = CANDIDATES.into_iter().find(|flag| {
-                let built = Command::new(cc)
-                    .args([*flag, "-o", "p", "p.c"])
-                    .current_dir(&dir)
-                    .output()
-                    .is_ok_and(|o| o.status.success());
-                built
-                    && run_with_timeout(Command::new(dir.join("p")), Duration::from_secs(20))
-                        .is_some_and(|o| o.status.success())
-            });
+            let found = CANDIDATES.into_iter().find(|flag| builds_with(&[flag]));
             std::fs::write(path, found.unwrap_or_default()).unwrap();
         });
         let answer = std::fs::read_to_string(answer).unwrap();
         CANDIDATES.into_iter().find(|flag| *flag == answer)
     })
+}
+
+/// Makes UBSan stop the program with a trap instead of calling a function that reports the error.
+const UBSAN_TRAPS: &str = "-fsanitize-trap=undefined";
+
+/// Whether cc supports [`UBSAN_TRAPS`] with the flags of [`sanitizers`]. GCC does from version 13
+/// on. The answer is kept in the shared cache too.
+fn ubsan_traps() -> bool {
+    static TRAPS: OnceLock<bool> = OnceLock::new();
+    *TRAPS.get_or_init(|| {
+        let Some(sanitizers) = sanitizers() else {
+            return false;
+        };
+        let flags = [sanitizers, UBSAN_TRAPS];
+        let answer = cached("ubsan-traps", ".txt", &flags, |path| {
+            std::fs::write(path, builds_with(&flags).to_string()).unwrap();
+        });
+        std::fs::read_to_string(answer).unwrap() == "true"
+    })
+}
+
+/// Whether cc builds a program with `flags`, and the program runs.
+fn builds_with(flags: &[&str]) -> bool {
+    let dir = out_dir(&format!("sanitizer-probe-{}", std::process::id()));
+    std::fs::write(dir.join("p.c"), "int main(void) { return 0; }\n").unwrap();
+    let built = Command::new(cc().expect("checked by the caller"))
+        .args(flags)
+        .args(["-o", "p", "p.c"])
+        .current_dir(&dir)
+        .output()
+        .is_ok_and(|o| o.status.success());
+    built
+        && run_with_timeout(Command::new(dir.join("p")), Duration::from_secs(20))
+            .is_some_and(|o| o.status.success())
 }
 
 /// Runs the command, killing it after `limit`.
@@ -192,12 +233,17 @@ pub struct Run {
     pub code: i32,
 }
 
+/// Writes the files of the C runtime to `dir`.
+pub fn write_runtime(dir: &Path) {
+    for (name, contents) in RUNTIME_FILES {
+        std::fs::write(dir.join(name), contents).unwrap();
+    }
+}
+
 /// Writes the C files of `out` to `dir`.
 pub fn write(dir: &Path, out: &COutput) {
     std::fs::write(dir.join("main.c"), &out.main).unwrap();
-    std::fs::write(dir.join(RUNTIME_C_FILE), RUNTIME_C).unwrap();
-    std::fs::write(dir.join(RUNTIME_H_FILE), RUNTIME_H).unwrap();
-    std::fs::write(dir.join(EMELA_H_FILE), EMELA_H).unwrap();
+    write_runtime(dir);
     std::fs::write(dir.join("helper.c"), HELPER).unwrap();
     for (path, contents) in &out.bundled {
         let p = dir.join(BUNDLED_DIR).join(path);
@@ -219,14 +265,14 @@ fn shared_objects(flags: &[&str]) -> (PathBuf, PathBuf) {
     // as nextest runs each test in its own process. The sources are written to a directory per
     // process, so that no process reads a source another is still writing.
     let dir = out_dir(&format!("shared-sources-{}", std::process::id()));
-    std::fs::write(dir.join(RUNTIME_C_FILE), RUNTIME_C).unwrap();
-    std::fs::write(dir.join(RUNTIME_H_FILE), RUNTIME_H).unwrap();
-    std::fs::write(dir.join(EMELA_H_FILE), EMELA_H).unwrap();
+    write_runtime(&dir);
     std::fs::write(dir.join("helper.c"), HELPER).unwrap();
     let cc = cc().expect("checked by the caller");
     const BASE: [&str; 5] = ["-std=c11", "-fno-strict-aliasing", "-pthread", "-I.", "-c"];
-    let compile_object = |source: &str, stem: &str, contents: &str| {
-        let mut cache_key = vec![source, contents, RUNTIME_H, EMELA_H];
+    let compile_object = |source: &str, stem: &str, contents: &[&str]| {
+        let mut cache_key = vec![source];
+        cache_key.extend(contents);
+        cache_key.extend(RUNTIME_FILES.map(|(_, text)| text));
         cache_key.extend(BASE);
         cache_key.extend(flags);
         cached(stem, ".o", &cache_key, |path| {
@@ -247,15 +293,41 @@ fn shared_objects(flags: &[&str]) -> (PathBuf, PathBuf) {
         })
     };
     let paths = (
-        compile_object(RUNTIME_C_FILE, "runtime", RUNTIME_C),
-        compile_object("helper.c", "helper", HELPER),
+        compile_object(RUNTIME_C_FILE, "runtime", &[]),
+        compile_object("helper.c", "helper", &[HELPER]),
     );
     objects.insert(key, paths.clone());
     paths
 }
 
 /// Builds `out` in `dir` with `flags` and runs it with the leak check on.
+///
+/// With the sanitizers, UBSan traps if cc supports that ([`UBSAN_TRAPS`]). The calls that report
+/// errors make up most of the code of such a build, and GCC takes half as long again or more with
+/// them. The slots of objects are then read and written in functions (`EM_SLOT_CALLS`), so that cc
+/// compiles the tests of an access once and not at every access. Neither says what is wrong and
+/// where, so a program that a signal stops is built again without them, for its stderr.
 pub fn build_and_run(dir: &Path, out: &COutput, flags: &[&str]) -> Run {
+    let sanitized = flags.iter().any(|flag| flag.starts_with("-fsanitize="));
+    if !(sanitized && ubsan_traps()) {
+        return build_and_run_with(dir, out, flags);
+    }
+    let quick = [flags, &[UBSAN_TRAPS, "-DEM_SLOT_CALLS"]].concat();
+    let run = build_and_run_with(dir, out, &quick);
+    if run.code != SIGNALED {
+        return run;
+    }
+    // The first run failed, even if this one does not.
+    Run {
+        code: SIGNALED,
+        ..build_and_run_with(dir, out, flags)
+    }
+}
+
+/// [`Run::code`] of a program that a signal stopped.
+const SIGNALED: i32 = -1;
+
+fn build_and_run_with(dir: &Path, out: &COutput, flags: &[&str]) -> Run {
     let cc = cc().expect("checked by the caller");
     write(dir, out);
     let (runtime_object, helper_object) = shared_objects(flags);
@@ -299,7 +371,7 @@ pub fn build_and_run(dir: &Path, out: &COutput, flags: &[&str]) -> Run {
     Run {
         stdout: String::from_utf8_lossy(&ran.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&ran.stderr).into_owned(),
-        code: ran.status.code().unwrap_or(-1),
+        code: ran.status.code().unwrap_or(SIGNALED),
     }
 }
 
@@ -310,12 +382,23 @@ pub fn build_and_run(dir: &Path, out: &COutput, flags: &[&str]) -> Run {
 /// C compiler.
 pub fn run(name: &str, src: &str) -> Option<Run> {
     cc()?;
-    let out = to_c(src).unwrap_or_else(|e| panic!("C compilation failed: {e:#?}"));
-    let plain = build_and_run(&out_dir(name), &out, &["-O1"]);
+    let out = to_c_built(src).unwrap_or_else(|e| panic!("C compilation failed: {e:#?}"));
+    Some(run_c(name, &out))
+}
+
+/// [`run`] of a compiled program. Appends flags from `EMELA_CC_ARGS` (split on whitespace, matching
+/// `[target.native.cc]`) to the plain build so PR CI's `-O0` applies here too.
+pub fn run_c(name: &str, out: &COutput) -> Run {
+    let mut plain_flags = vec!["-O1".to_owned()];
+    if let Ok(extra) = std::env::var("EMELA_CC_ARGS") {
+        plain_flags.extend(extra.split_ascii_whitespace().map(str::to_owned));
+    }
+    let plain_refs: Vec<&str> = plain_flags.iter().map(String::as_str).collect();
+    let plain = build_and_run(&out_dir(name), out, &plain_refs);
     if let Some(flag) = sanitizers() {
         let checked = build_and_run(
             &out_dir(&format!("{name}-san")),
-            &out,
+            out,
             &[
                 "-O0",
                 flag,
@@ -329,5 +412,5 @@ pub fn run(name: &str, src: &str) -> Option<Run> {
             "the sanitized build of {name} behaves differently"
         );
     }
-    Some(plain)
+    plain
 }

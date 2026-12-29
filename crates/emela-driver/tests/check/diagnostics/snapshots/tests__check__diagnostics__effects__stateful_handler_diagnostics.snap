@@ -27,7 +27,7 @@ error[E4102]: effect `Logger` is provided by both `Counter` and `Quiet` in layer
     │   ──┬──  
     │     ╰──── 
 ────╯
-   = help: keep one of them, or override it with `with Loud, Quiet { ... }`
+   = help: keep one of them, or override it with `with Loud(), Quiet { ... }`
 
 error[E4102]: handler `Quiet` appears more than once in layer `Twice`
     ╭─[ main.emel:44:22 ]
@@ -40,7 +40,7 @@ error[E4102]: handler `Quiet` appears more than once in layer `Twice`
 error[E4103]: layers include each other: `LoopA` -> `LoopB` -> `LoopA`
     ╭─[ main.emel:46:7 ]
     │
- 46 │ layer LoopA { LoopB }
+ 46 │ layer LoopA { LoopB() }
     │       ──┬──  
     │         ╰──── 
 ────╯
@@ -60,6 +60,6 @@ error[E4005]: handler `Counter` can only be constructed in its own `init`
     │             ───┬───  
     │                ╰───── 
 ────╯
-   = help: use `with Counter { ... }`; `init` and `release` run there
+   = help: use `with Counter(...) { ... }`; `init` and `release` run there
 
 7 errors

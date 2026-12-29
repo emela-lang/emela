@@ -33,7 +33,7 @@ fn run_moved(project: &Path) -> String {
     let moved = tempfile::tempdir().unwrap();
     let target = moved.path().join("out");
     std::fs::rename(project.join("target/emela/js"), &target).unwrap();
-    let out = Command::new("node")
+    let out = Command::new(emela_driver::js_host_program())
         .arg(target.join("main.mjs"))
         .output()
         .unwrap();
@@ -45,7 +45,7 @@ fn run_moved(project: &Path) -> String {
     String::from_utf8_lossy(&out.stdout).into()
 }
 
-const MAIN: &str = "import Std.Console.{Console, SystemConsole}\n\n@external(js, \"./ffi.mjs\", \"greet\")\nfn greet(name: String) -> String uses {}\n\nfn main() {\n  with SystemConsole {\n    console = use Console\n    console.print_line(greet(\"Pome\"))\n  }\n}\n";
+const MAIN: &str = "import Std.Console.{Console, SystemConsole}\n\n@external(js, \"./ffi.mjs\", \"greet\")\npure fn greet(name: String) -> String\n\nfn main() {\n  with SystemConsole {\n    console = use Console\n    console.print_line(greet(\"Pome\"))\n  }\n}\n";
 
 #[test]
 fn copies_the_projects_host_files() {
@@ -91,7 +91,7 @@ fn copies_a_dependencys_host_files() {
             ),
             (
                 "shout/src/lib.emel",
-                "@external(js, \"./host.mjs\", \"shout\")\nfn shout(text: String) -> String uses {}\n\npub fn loud(text: String) -> String { shout(text) }\n",
+                "@external(js, \"./host.mjs\", \"shout\")\npure fn shout(text: String) -> String\n\npub fn loud(text: String) -> String { shout(text) }\n",
             ),
             (
                 "shout/src/host.mjs",
@@ -111,4 +111,49 @@ fn copies_a_dependencys_host_files() {
         "{main}"
     );
     assert_eq!(run_moved(&app), "POME\n");
+}
+
+#[test]
+fn imports_host_file_outside_source_roots_by_file_url() {
+    let dir = tempfile::tempdir().unwrap();
+    let app_main = concat!(
+        "import Std.Console.{Console, SystemConsole}\n\n",
+        "@external(js, \"../../space dir/outside.mjs\", \"greet\")\n",
+        "pure fn greet(name: String) -> String\n\n",
+        "fn main() {\n",
+        "  with SystemConsole {\n",
+        "    console <- Console\n",
+        "    console.print_line(greet(\"outside\"))\n",
+        "  }\n",
+        "}\n",
+    );
+    write(
+        dir.path(),
+        &[
+            ("app/Pome.toml", ""),
+            ("app/src/main.emel", app_main),
+            (
+                "space dir/outside.mjs",
+                "export const greet = (n) => `hi, ${n}`;\n",
+            ),
+        ],
+    );
+    let app = dir.path().join("app");
+    let (code, _, stderr) = emela(&app, &["build"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let out = app.join("target/emela/js");
+    let main = std::fs::read_to_string(out.join("main.mjs")).unwrap();
+    assert!(main.contains("from \"file://"), "{main}");
+    assert!(main.contains("space%20dir/outside.mjs\""), "{main}");
+    assert!(!main.contains("\\\\?\\"), "{main}");
+    let run = Command::new(emela_driver::js_host_program())
+        .arg(out.join("main.mjs"))
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "hi, outside\n");
 }

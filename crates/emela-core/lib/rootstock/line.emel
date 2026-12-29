@@ -1,0 +1,37 @@
+# Lines of the runtime written in Emela: the tasks that wait for the same thing, the values of a
+# Queue, and what the scheduler runs next.
+
+import Rootstock.Kernel.{Cell, cell, read, write}
+
+## Values in the order they were added: `front`, and then `back` in reverse. Adding and taking the
+## first cost constant time on average.
+pub type Line[A](front: Cell[List[A]], back: Cell[List[A]], size: Cell[Int])
+
+pub fn line[A]() -> Line[A] {
+  Line(front: cell([]), back: cell([]), size: cell(0))
+}
+
+## Adds `value` at the end.
+pub fn push[A](line: Line[A], value: A) -> () {
+  size = read(line.size)
+  write(line.size, size + 1)
+  if size == 0 { write(line.front, [value]) } else { write(line.back, [value, ..read(line.back)]) }
+}
+
+## Takes the first value out. `front` is empty only when the line is.
+pub fn shift[A](line: Line[A]) -> Option[A] {
+  read(line.front) match {
+    [] -> None
+    [first, ..rest] -> {
+      write(line.size, read(line.size) - 1)
+      rest match {
+        [] -> {
+          write(line.front, read(line.back).reverse())
+          write(line.back, [])
+        }
+        _ -> write(line.front, rest)
+      }
+      Some(first)
+    }
+  }
+}

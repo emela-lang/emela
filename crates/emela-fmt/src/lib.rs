@@ -10,14 +10,18 @@
 //! clause into the tree of a uses clause, which the printer writes in its canonical form, and the
 //! old anonymous function is printed in the new form (`[fmt.io]`, `[fmt.signature]`,
 //! `[fmt.closure]`). A guard written after `if` (W1401) is a warning, kept apart from the errors
-//! by the parser, and is printed with `where` (`[fmt.block]`).
+//! by the parser, and is printed with `where` (`[fmt.block]`). An external function written with
+//! `uses {}` (W5001) is printed as a `pure fn` (`[fmt.signature]`).
 
 mod comments;
 mod printer;
 
 use std::fmt;
 
-use emela_syntax::{Diagnostic, DiagnosticCode, SyntaxKind, SyntaxNode, SyntaxToken};
+use emela_syntax::ast::Expr;
+use emela_syntax::{
+    Diagnostic, DiagnosticCode, Parse, SyntaxFeatures, SyntaxKind, SyntaxNode, SyntaxToken,
+};
 
 pub const DEFAULT_WIDTH: usize = 100;
 
@@ -55,13 +59,7 @@ pub fn format(src: &str) -> Result<String, FormatError> {
 /// `width` is a target for the display width of a line. Tokens that cannot fit (such as long
 /// strings) exceed it.
 pub fn format_with_width(src: &str, width: usize) -> Result<String, FormatError> {
-    let parse = emela_syntax::parse(src);
-    let errors: Vec<Diagnostic> = parse
-        .diagnostics()
-        .iter()
-        .filter(|d| !is_rewritten(d))
-        .cloned()
-        .collect();
+    let (parse, errors) = read(src);
     if !errors.is_empty() {
         return Err(FormatError::Syntax(errors));
     }
@@ -75,14 +73,53 @@ pub fn format_with_width(src: &str, width: usize) -> Result<String, FormatError>
         )));
     }
     let out = finish(&printer::render(&doc, width));
-    verify(&root, &out)?;
+    // An output equal to an input without anything to rewrite was read above already.
+    if out != src || !parse.diagnostics().is_empty() {
+        verify(&root, &out)?;
+    }
     Ok(out)
+}
+
+/// Parses `src`, with the syntax errors that the formatter does not rewrite.
+///
+/// The output depends only on the input (`[fmt]`), so the formatter is not told whether the
+/// feature `ensure` is enabled (`[intro.experimental]`). `ensure` and `instead` are reserved words
+/// with it and names without it (`[kw.future]`): the reading without errors is taken, and when
+/// both have errors, the one with fewer, whose errors are those of what was meant. A source with
+/// an ensure statement, which is E1109 as a whole without the feature, is meant to be read with
+/// it.
+fn read(src: &str) -> (Parse, Vec<Diagnostic>) {
+    let read_with = |features| {
+        let parse = emela_syntax::parse_with(src, features);
+        let errors: Vec<Diagnostic> = parse
+            .diagnostics()
+            .iter()
+            .filter(|d| !is_rewritten(d))
+            .cloned()
+            .collect();
+        (parse, errors)
+    };
+    let with_ensure = read_with(SyntaxFeatures {
+        ensure: true,
+        ..Default::default()
+    });
+    if with_ensure.1.is_empty() {
+        return with_ensure;
+    }
+    let without = read_with(SyntaxFeatures::default());
+    let writes_ensure = (without.1.iter()).any(|d| d.code == DiagnosticCode::DisabledEnsure);
+    if !writes_ensure && without.1.len() < with_ensure.1.len() {
+        without
+    } else {
+        with_ensure
+    }
 }
 
 /// Strips trailing whitespace and ends the output with exactly one newline.
 ///
 /// Whitespace before a newline inside a multiline string `"""` is part of the value, so it is
-/// kept.
+/// kept. After a CR of the value the newline is a CR LF: an LF alone would make a CR LF of the two,
+/// and the CR would no longer be part of the value.
 fn finish(rendered: &str) -> String {
     let mut in_string = std::collections::HashSet::new();
     for token in emela_syntax::lex(rendered).tokens {
@@ -102,9 +139,11 @@ fn finish(rendered: &str) -> String {
         let body = line.strip_suffix('\n').unwrap_or(line);
         let newline_at = offset + body.len();
         offset += line.len();
-        let body = body.strip_suffix('\r').unwrap_or(body);
         if in_string.contains(&newline_at) {
             out.push_str(body);
+            if body.ends_with('\r') {
+                out.push('\r');
+            }
         } else {
             out.push_str(body.trim_end());
         }
@@ -129,7 +168,7 @@ fn is_rewritten(diagnostic: &Diagnostic) -> bool {
 /// Checks that formatting did not change the meaning: the output must parse without errors, and
 /// its tokens (`normalized_tokens`) and comments must match the input's.
 fn verify(before: &SyntaxNode, out: &str) -> Result<(), FormatError> {
-    let parse = emela_syntax::parse(out);
+    let (parse, _) = read(out);
     if let Some(d) = parse.diagnostics().first() {
         return Err(FormatError::Internal(format!(
             "the output has a syntax error: {} at {:?}",
@@ -165,7 +204,8 @@ fn verify(before: &SyntaxNode, out: &str) -> Result<(), FormatError> {
 ///   dropped too: the formatter only adds them, and adding parentheses around a node does not
 ///   change what it means.
 /// - the rewrites of `[fmt.signature]`: the keyword of a uses clause is `uses` (the old `use`
-///   included), and its set is in braces
+///   included), and its set is in braces; an external function written with `uses {}` is a `pure
+///   fn` without the clause (W5001)
 /// - the rewrite of `[fmt.block]`: the keyword of a guard is `where` (the old `if` included)
 /// - the parentheses around the item list of a with, and a comma after its last item
 ///   (`[fmt.wrap]`): the formatter removes them where the header fits on one line and adds them
@@ -209,7 +249,7 @@ fn meaningful_tokens(node: &SyntaxNode, out: &mut Vec<(SyntaxKind, String)>) {
                 if t.kind().is_trivia() || (t.kind() == NEWLINE && !separates(&t)) {
                     continue;
                 }
-                out.extend(uses_clause_tokens(&t));
+                push_token(&t, out);
             }
             rowan::NodeOrToken::Node(n) => single_node_tokens(&n, out),
         }
@@ -257,7 +297,7 @@ fn lambda_tokens(node: &SyntaxNode, out: &mut Vec<(SyntaxKind, String)>) {
             while body.kind() == BLOCK_EXPR {
                 let mut stmts = body.children().filter(|n| n.kind() != ERROR);
                 match (stmts.next(), stmts.next()) {
-                    (Some(only), None) if only.kind() != BINDING => body = only,
+                    (Some(only), None) if Expr::cast(only.clone()).is_some() => body = only,
                     _ => break,
                 }
             }
@@ -277,7 +317,32 @@ fn single_node_tokens(node: &SyntaxNode, out: &mut Vec<(SyntaxKind, String)>) {
         }
         SyntaxKind::LAMBDA_EXPR => lambda_tokens(node, out),
         SyntaxKind::WITH_EXPR => with_tokens(node, out),
+        SyntaxKind::FN_DECL => fn_tokens(node, out),
         _ => meaningful_tokens(node, out),
+    }
+}
+
+/// The tokens of a fn declaration, with an external function written with `uses {}` as the `pure
+/// fn` that the formatter writes (W5001, `[fmt.signature]`).
+fn fn_tokens(node: &SyntaxNode, out: &mut Vec<(SyntaxKind, String)>) {
+    let Some(clause) = emela_syntax::rewrite::uses_nothing_external(node) else {
+        meaningful_tokens(node, out);
+        return;
+    };
+    for child in node.children_with_tokens() {
+        match child {
+            rowan::NodeOrToken::Token(t) => {
+                if t.kind().is_trivia() || (t.kind() == SyntaxKind::NEWLINE && !separates(&t)) {
+                    continue;
+                }
+                if t.kind() == SyntaxKind::FN_KW {
+                    out.push((SyntaxKind::LOWER_NAME, "pure".to_owned()));
+                }
+                push_token(&t, out);
+            }
+            rowan::NodeOrToken::Node(n) if n == clause => {}
+            rowan::NodeOrToken::Node(n) => single_node_tokens(&n, out),
+        }
     }
 }
 
@@ -295,33 +360,39 @@ fn with_tokens(node: &SyntaxNode, out: &mut Vec<(SyntaxKind, String)>) {
             rowan::NodeOrToken::Token(t) if matches!(t.kind(), L_PAREN | R_PAREN) => {}
             rowan::NodeOrToken::Token(t)
                 if t.kind() == COMMA && matches!(next, Some(R_PAREN | BLOCK_EXPR)) => {}
-            rowan::NodeOrToken::Token(t) => out.extend(uses_clause_tokens(t)),
+            rowan::NodeOrToken::Token(t) => push_token(t, out),
             rowan::NodeOrToken::Node(n) => single_node_tokens(n, out),
         }
     }
 }
 
-/// A token as `normalized_tokens` compares it: `(kind, text)`, with the uses clause in its
+/// Adds a token as `normalized_tokens` compares it: `(kind, text)`, with the uses clause in its
 /// canonical form. The keyword becomes `uses`, and a set without braces gets them around its
 /// first and last tokens. The keyword of a guard becomes `where`.
-fn uses_clause_tokens(token: &SyntaxToken) -> Vec<(SyntaxKind, String)> {
+fn push_token(token: &SyntaxToken, out: &mut Vec<(SyntaxKind, String)>) {
     use SyntaxKind::*;
+    let within = |kind| token.parent().is_some_and(|p| p.kind() == kind);
+    if token.kind() == IF_KW && within(MATCH_GUARD) {
+        out.push((WHERE_KW, "where".to_owned()));
+        return;
+    }
+    if token.kind() == USE_KW && within(USES_CLAUSE) {
+        out.push((LOWER_NAME, "uses".to_owned()));
+        return;
+    }
     // A `\r\n` inside a multiline string compares equal to `\n`.
-    let this = (token.kind(), token.text().replace("\r\n", "\n"));
-    let parent = token.parent();
-    if token.kind() == IF_KW && parent.as_ref().is_some_and(|p| p.kind() == MATCH_GUARD) {
-        return vec![(WHERE_KW, "where".to_owned())];
-    }
-    if token.kind() == USE_KW && parent.as_ref().is_some_and(|p| p.kind() == USES_CLAUSE) {
-        return vec![(LOWER_NAME, "uses".to_owned())];
-    }
-    let Some(set) = token
+    let text = match token.text() {
+        text if text.contains('\r') => text.replace("\r\n", "\n"),
+        text => text.to_owned(),
+    };
+    let set = token
         .parent_ancestors()
         .find(|n| n.kind() == EFFECT_SET)
         .filter(|set| set.parent().is_some_and(|p| p.kind() == USES_CLAUSE))
-        .filter(|set| !set.children_with_tokens().any(|e| e.kind() == L_BRACE))
-    else {
-        return vec![this];
+        .filter(|set| !set.children_with_tokens().any(|e| e.kind() == L_BRACE));
+    let Some(set) = set else {
+        out.push((token.kind(), text));
+        return;
     };
     let significant = |t: &SyntaxToken| !t.kind().is_trivia() && t.kind() != NEWLINE;
     let tokens: Vec<SyntaxToken> = set
@@ -329,15 +400,13 @@ fn uses_clause_tokens(token: &SyntaxToken) -> Vec<(SyntaxKind, String)> {
         .filter_map(|e| e.into_token())
         .filter(significant)
         .collect();
-    let mut out = Vec::new();
     if tokens.first() == Some(token) {
         out.push((L_BRACE, "{".to_owned()));
     }
-    out.push(this);
+    out.push((token.kind(), text));
     if tokens.last() == Some(token) {
         out.push((R_BRACE, "}".to_owned()));
     }
-    out
 }
 
 /// Only newlines in a file, block, arm list or declaration body separate anything. The parser

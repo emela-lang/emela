@@ -1,0 +1,16 @@
+---
+source: crates/emela-types/tests/task.rs
+expression: "render(r#\"import Std.Queue.{Queue}\nimport Std.Task.{Task, Tasks}\n\neffect Total {\n  fn total() -> Int\n}\n\nhandler Waits(task: Task[Int]): Total {\n  init(task: Task[Int]) { Self(task:) }\n  fn total() { self.task.join() }\n}\n\nhandler Many(tasks: List[Task[Int]]): Total {\n  init(tasks: List[Task[Int]]) { Self(tasks:) }\n  fn total() {\n    self.tasks.map(|t| t.join())\n    1\n  }\n}\n\nhandler InPlace: Total {\n  fn total() { with tasks = Tasks() { tasks.start(|| 1).join() } }\n}\n\nfn through(tasks: use Tasks[{}, {}]) {\n  t = tasks.start(|| 1)\n  tasks.join(t)\n}\n\nfn leaves() {\n  with tasks = Tasks() { tasks.start(|| 1) }\n}\n\nfn polls(q: use Queue[Int]) { q.poll() }\n\"#)"
+---
+through: fn(use Tasks[{}, {}]) -> {unknown} uses { tasks }
+  tasks: use Tasks[{}, {}]
+  t: Task[Int]
+leaves: ∀ E, R. fn() -> Task[Int]
+  tasks: use Tasks[{}, {}]
+polls: fn(use Queue[Int]) -> Option[Int] uses { q }
+  q: use Queue[Int]
+`self.task.join()` SuspendingFnOp { op: "total", call: Fn { callee: Some("join"), effects: ["Tasks"] } }
+`self.tasks.map(|t| t.join())` SuspendingFnOp { op: "total", call: Fn { callee: Some("map"), effects: ["Tasks"] } }
+`join` BoundOpThroughCapability { op: "join", ty: "Task" }
+`tasks.start(|| 1)` CapabilityLeak { cap: "tasks", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 572..577 }) }
+`poll` RenamedOperation { old: "poll", new: "try_take" }

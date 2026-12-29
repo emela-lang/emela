@@ -22,12 +22,13 @@ const PREC = {
 };
 
 // The reserved words of [kw.reserved] that have syntax. `as` and the words of [kw.future] have
-// none, so the grammar has no token for them.
+// none, so the grammar has no token for them; `ensure` and `instead`, which have syntax with the
+// feature `ensure` and are names without it, are read as both (`ensure_statement`, `_name`).
 const RESERVED = [
   'fn', 'type', 'enum', 'error', 'const', 'trait', 'impl', 'effect', 'handler', 'layer', 'import',
   'pub', 'opaque', 'suspend',
   'if', 'else', 'match', 'where', 'fail', 'escape', 'use', 'with', 'assert', 'loop',
-  'self',
+  'self', 'for', 'break',
 ];
 
 module.exports = grammar({
@@ -59,6 +60,8 @@ module.exports = grammar({
   conflicts: $ => [
     // `import A.B.{...}`: the token after `.` tells whether the path goes on.
     [$.module_path],
+    // `ensure (a)` is a call, `ensure (a) instead { ... }` an ensure statement.
+    [$.ensure_statement, $._name],
   ],
 
   supertypes: $ => [$._expression, $._pattern, $._type, $._declaration],
@@ -137,8 +140,11 @@ module.exports = grammar({
 
     visibility: _ => seq('pub', optional('opaque')),
 
+    // `pure` is a keyword only here ([kw.contextual]). Only an external function can have it, and
+    // not with `suspend` (E5005 in the compiler).
     function_declaration: $ => seq(
       optional($._modifiers),
+      optional('pure'),
       $._function_head,
       optional(field('body', $.block)),
     ),
@@ -162,8 +168,14 @@ module.exports = grammar({
       optional('suspend'),
       'fn',
       field('name', $.identifier),
-      field('parameters', alias($._pattern_parameters, $.parameters)),
-      optional(field('body', $.block)),
+      choice(
+        seq(
+          field('parameters', alias($._pattern_parameters, $.parameters)),
+          optional(field('body', $.block)),
+        ),
+        // `by` is a keyword here ([kw.contextual]).
+        seq('by', field('delegate', $._expression)),
+      ),
     ),
 
     _pattern_parameters: $ => seq('(', commaSep($.pattern_parameter), ')'),
@@ -483,11 +495,38 @@ module.exports = grammar({
       '}',
     ),
 
-    _statement: $ => choice($.binding, $.effect_alias, $.local_function, $._expression),
+    _statement: $ => choice(
+      $.binding,
+      $.effect_alias,
+      $.local_function,
+      $.ensure_statement,
+      $._expression,
+    ),
+
+    // An `identifier` where a statement or an expression may start. The grammar does not know
+    // which features are enabled, and without the feature `ensure` the word is a name.
+    _name: $ => choice($.identifier, alias('ensure', $.identifier)),
+
+    // `ensure c instead { ... }` and `ensure P = v where g instead { ... }` (Experimental
+    // `ensure`, [fn.ensure]). The left side of `=` is read as in a binding.
+    ensure_statement: $ => seq(
+      'ensure',
+      choice(
+        field('condition', $._expression),
+        seq(
+          field('pattern', $._expression),
+          '=',
+          field('value', $._expression),
+          optional(seq('where', field('guard', $._expression))),
+        ),
+      ),
+      'instead',
+      field('alternative', $.block),
+    ),
 
     // `log <- Logger` ([effect.use]). `<-` is one token ([grammar.lex]).
     effect_alias: $ => seq(
-      field('name', $.identifier),
+      field('name', $._name),
       '<-',
       field('effect', $.type_reference),
       optional(field('type_arguments', $.type_arguments)),
@@ -623,7 +662,7 @@ module.exports = grammar({
     ),
 
     named_argument: $ => seq(
-      field('name', $.identifier),
+      field('name', $._name),
       ':',
       optional(field('value', $._expression)),
     ),
@@ -632,7 +671,7 @@ module.exports = grammar({
 
     _primary_expression: $ => choice(
       $._literal,
-      $.identifier,
+      $._name,
       $.constant_identifier,
       $.type_identifier,
       $.self,
@@ -645,6 +684,8 @@ module.exports = grammar({
       $.if_expression,
       $.with_expression,
       $.loop_expression,
+      $.for_expression,
+      $.break_expression,
     ),
 
     self: _ => 'self',
@@ -691,6 +732,17 @@ module.exports = grammar({
       optional($.uses_clause),
       field('body', $.block),
     ),
+
+    // `for x <- items(url) { ... }` ([fn.loop]).
+    for_expression: $ => seq(
+      'for',
+      field('pattern', $._pattern),
+      '<-',
+      field('value', $._expression),
+      field('body', $.block),
+    ),
+
+    break_expression: _ => 'break',
 
     loop_parameters: $ => seq('(', commaSep($.named_argument), ')'),
 

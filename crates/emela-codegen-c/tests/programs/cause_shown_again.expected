@@ -1,0 +1,13 @@
+exit: 0
+--- stdout
+--- stderr
+"error: Shown(name: \"a3\", id: 3)"
+"error: Shown(name: \"a3\", id: 3)"
+"error: Shown(name: \"a3\", id: 3)"
+"error: Plain"
+"error: Plain"
+"error: Plain"
+"error: Shown(name: \"a7\", id: 7)"
+"error: Shown(name: \"a7\", id: 7)"
+"error: Shown(name: \"a7\", id: 7)"
+"end"

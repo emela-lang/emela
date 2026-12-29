@@ -20,7 +20,7 @@
 //!   provides is registered instead in a cell of that `with`, which runs it when the `with` ends,
 //!   before the release of its handlers.
 
-use emela_resolve::hir::{DefId, ExprId, HandlerItem, Item, Res};
+use emela_resolve::hir::{DefId, ExprId, Item, Res};
 use emela_types::{Tag, Ty};
 
 use super::{Lowerer, direct, direct_marked, generic_call, is_stateful};
@@ -219,8 +219,7 @@ impl Lowerer<'_> {
     }
 
     /// The implementation of the operation that opens `member` in the handler being lowered: a
-    /// lambda that opens `inner` with its arguments (`[effect.handler]`). For a `suspend
-    /// handler`, it takes resume last and resumes with the pair.
+    /// lambda that opens `inner` with its arguments and returns the pair (`[effect.handler]`).
     pub(super) fn member_impl(&mut self, inner: DefId, op: &OpDef) -> Expr {
         let params: Vec<Local> = op
             .params
@@ -229,34 +228,9 @@ impl Lowerer<'_> {
             .collect();
         let args = params.iter().map(|&l| Expr::Var(l)).collect();
         let (opened, suspends) = self.open_inner(inner, args);
-        let mut lambda_params = params;
-        let mut param_tys: Vec<TypeId> = op.params.clone();
-        let (body, ret) = if op.suspend {
-            let resume_ty = self.module.func(FnType {
-                params: vec![op.ret],
-                ret: TypeId::UNIT,
-                fails: false,
-                suspends: false,
-                ev: false,
-                uses: false,
-                sets: None,
-            });
-            let resume = self.module.local("resume", resume_ty);
-            lambda_params.push(resume);
-            param_tys.push(resume_ty);
-            let body = Expr::Call {
-                callee: Callee::Indirect(Box::new(Expr::Var(resume))),
-                args: vec![opened],
-                fails: false,
-                suspends: false,
-            };
-            (body, TypeId::UNIT)
-        } else {
-            (opened, op.ret)
-        };
         let ty = self.module.func(FnType {
-            params: param_tys,
-            ret,
+            params: op.params.clone(),
+            ret: op.ret,
             fails: op.fails,
             suspends,
             ev: false,
@@ -264,9 +238,9 @@ impl Lowerer<'_> {
             sets: None,
         });
         Expr::Lambda {
-            params: lambda_params,
+            params,
             ty,
-            body: Box::new(body),
+            body: Box::new(opened),
             suspends,
         }
     }
@@ -509,12 +483,6 @@ impl Lowerer<'_> {
 /// Whether `member` is a `suspend handler`.
 pub(super) fn member_suspends(hir: &emela_resolve::hir::Program, member: DefId) -> bool {
     matches!(hir.item(member), Some(Item::Member(m)) if m.sig.is_suspend)
-}
-
-/// Whether an inner handler implements a handler member without `suspend`: then its init and
-/// release do not suspend (E4303).
-pub(super) fn implements_plain_member(hir: &emela_resolve::hir::Program, h: &HandlerItem) -> bool {
-    matches!(h.member, Some(Res::Def(m)) if !member_suspends(hir, m))
 }
 
 /// The element `index` of the tuple of `n` elements in `var`.

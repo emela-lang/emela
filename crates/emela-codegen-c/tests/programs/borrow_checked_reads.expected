@@ -1,0 +1,22 @@
+exit: 0
+--- stdout
+--- stderr
+"outside -1, 4 left"
+"outside -1, 4 left"
+"defect: no number 3, 3 left"
+"w0 w0w1 w1 w1w2, 4 left"
+"w0! w1 w2 w3, w0 w1! w2 w3, 4 left"
+"0.5, 3 left"
+"w1 w1w2 w2 w2w3, 4 left"
+"w0 w1! w2 w3, w0 w1 w2! w3, 4 left"
+"2.5, 3 left"
+"outside 4, 4 left"
+"w0 w1 w2! w3, w0 w1 w2 w3!, 4 left"
+"6.5, 3 left"
+"outside 4, 4 left"
+"outside 4, 4 left"
+"defect: no number 3, 3 left"
+"outside 4, 4 left"
+"outside 4, 4 left"
+"defect: no number 3, 3 left"
+(Array.from_list(["w0", "w1", "w2", "w3"]), Array.from_list([0.5, 1.5, 2.5]))

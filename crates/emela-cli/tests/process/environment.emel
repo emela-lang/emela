@@ -7,7 +7,7 @@ fn seen() -> List[Option[String]] uses { Env } {
 }
 
 fn main() {
-  with Process {
+  with Process() {
     stdout <- Stdout
     stdout.print_line("#{seen()}")
   }
@@ -15,7 +15,7 @@ fn main() {
 
 @test
 fn a_test_has_it_too() {
-  with Process {
+  with Process() {
     assert seen() == [Some("hello"), Some(""), None]
   }
 }

@@ -12,11 +12,8 @@ export fn main() -> i32 (Int) {
     runtime debug_print(s%4)
     yield t%3
   } cleanup {
-    protect {
-      t%5: i32 (Int) = call Counted$release(self%0)
-    } cleanup {
-      runtime retire(h%1, "Counted")
-    }
+    runtime release("Counted")
+    t%5: i32 (Int) = call Counted$release(self%0)
   }
   return t%6
 }

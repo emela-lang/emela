@@ -1,7 +1,7 @@
 handler SystemTx(conn: Connection): Query + Execute {
   init(url: String) { Self(conn: connect(url)) }
   release { close(self.conn) }
-  suspend fn query(sql, resume) { resume(run(self.conn, sql)) }
+  fn query(sql) { run(self.conn, sql) }
   fn execute(sql) { exec(self.conn, sql) }
 }
 

@@ -1,0 +1,13 @@
+---
+source: crates/emela-types/tests/spec_examples.rs
+expression: "render_bodies(r#\"\nimport Std.Clock.{Clock, TestClock}\nimport Std.Console.{Console, TestConsole}\nimport Std.Http.{Http, TestServer, TestHttp}\nimport Std.Http.Response\nimport Std.Instant.{Instant}\nimport Std.State.{State}\n\nfn greet(id: Int) -> () uses { Console } {\n  console <- Console\n  console.print_line(\"Hello, #{id}!\")\n}\n\n@test\nfn greets() {\n  with State([]), TestConsole {\n    greet(1)\n    lines <- State[List[String]]\n    assert lines.get() == [\"Hello, 1!\"]\n  }\n}\n\n@test\nfn waits() {\n  with State(Instant.from_unix_milliseconds(0)), TestClock {\n    clock <- Clock\n    clock.sleep(1000)\n    time <- State[Instant]\n    assert Instant.to_unix_milliseconds(time.get()) == 1000\n  }\n}\n\n@test\nfn fetches() {\n  server = TestServer(respond: |req, n| Some(Response.new(200, \"ok\")), sent: [])\n  with State(server), TestHttp {\n    res = Http.get(\"https://example.com\")\n    assert res.body == \"ok\"\n    after <- State[TestServer]\n    assert List.length(after.get().sent) == 1\n  }\n}\n\"#)"
+---
+greet: fn(Int) -> () uses { Console }
+  id: Int
+greets: fn() -> ()
+waits: fn() -> ()
+fetches: fn() -> () fails InvalidUrl | ConnectionFailed | ResponseNotText
+  req: Request
+  n: Int
+  server: TestServer
+  res: Response

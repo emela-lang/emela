@@ -1,6 +1,6 @@
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
-fn print(s: String) -> () uses {}
+pure fn print(s: String) -> ()
 
 effect Pool {
   fn get() -> Int
@@ -29,8 +29,8 @@ fn work(xs: List[Int]) -> Int {
 }
 
 fn main() {
-  with Outer {
-    with Inner {
+  with Outer() {
+    with Inner() {
       print("inner #{(use Pool).get()}")
     }
     work([1, 2, 3])

@@ -52,6 +52,6 @@ error[E4102]: effect `Cell[Int]` is provided by both `Zero` and `One` in layer `
     │   ─┬─  
     │    ╰─── 
 ────╯
-   = help: keep one of them, or override it with `with Twice, One { ... }`
+   = help: keep one of them, or override it with `with Twice(), One { ... }`
 
 6 errors

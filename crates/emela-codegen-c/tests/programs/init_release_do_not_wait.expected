@@ -1,0 +1,25 @@
+exit: 0
+--- stdout
+--- stderr
+"cached"
+"cached"
+"release Named 2"
+13
+"cached"
+"cached"
+"release Held 2"
+23
+"cached"
+"cached"
+"release Named 2"
+13
+"cached"
+"cached"
+"release Named 2"
+113
+"cached"
+"cached"
+"release Open 2"
+4
+"release Waits 1"
+2

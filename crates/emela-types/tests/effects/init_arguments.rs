@@ -78,7 +78,7 @@ const HOST: String = "kv"
 
 fn url_of(host: String) -> String { "kv://#{host}" }
 
-layer Pure {
+layer Plain {
   RemoteKv(url: url_of(HOST))
 }
 
@@ -87,14 +87,14 @@ layer Impure {
 }
 
 fn main() {
-  with Pure { (use Kv).get("a") }
+  with Plain() { (use Kv).get("a") }
 }
 "#
     ));
 }
 
 /// `[effect.handler]`: a handler whose init takes parameters needs arguments (E4104), and
-/// anything else takes none (E4104, `with H()` included). The arguments are checked as those of
+/// anything else takes none (E4104, `with H()` included for a handler without init). The arguments are checked as those of
 /// a call (E3101, E3103, E3104, E3001), also for a handler a later item overrides. The
 /// parameters of init need types (E3006).
 #[test]
@@ -243,15 +243,14 @@ layer Missing {
 }
 
 fn main() {
-  with Missing { (use Kv).get("a") }
+  with Missing() { (use Kv).get("a") }
 }
 "#
     ));
 }
 
 /// `[effect.with]`, spec 8.1, 8.7: the arguments of a handler a later item overrides are not
-/// evaluated, so a call in them that may suspend is not reported in an fn operation (E4303), and
-/// `resume` written in them does not make the operation resume later.
+/// evaluated, so a call in them that may suspend is not reported in an fn operation (E4303).
 #[test]
 fn overridden_init_arguments_do_not_run() {
     insta::assert_snapshot!(render_effects(
@@ -280,8 +279,8 @@ handler Fast: Kv {
 }
 
 handler Ticking: Clock {
-  suspend fn wait(resume) {
-    with Kept(k: resume), Fast { resume(1) }
+  fn wait() {
+    with Kept(k: |_| ()), Fast { 1 }
   }
   fn now() {
     (use Clock).wait()

@@ -1,0 +1,14 @@
+---
+source: crates/emela-types/tests/effects/type_params.rs
+expression: "render(r#\"\nimport Std.State.{State}\n\neffect Walk[A] {\n  fn walk(x: A) -> Int\n}\n\nhandler Step[A](seed: A): Walk[A] {\n  init(first: A) {\n    s <- State[A]\n    s.set(first)\n    _ = go(0, first)\n    Self(first)\n  }\n  fn walk(x) { 1 }\n}\n\nfn go[A](n: Int, x: A) -> Int {\n  if n <= 0 { 0 } else {\n    with Step([x]) { 1 }\n  }\n}\n\"#)"
+---
+go: ∀ A. fn(Int, A) -> Int
+  n: Int
+  x: '0
+handler Step: use State['0]
+`Step` effect set mismatch: expected `uses { State[A] }`, found `uses { State[List[A]] }`
+--- R
+{     s <- State[A]     s.set(first)     _ = go(0, first)     Self(first)   }: State['0]
+s.set(first): State['0]
+s.set: State['0]
+s: State['0]

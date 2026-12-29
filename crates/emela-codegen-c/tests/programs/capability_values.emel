@@ -66,7 +66,7 @@ fn main() {
       _ = dbg(through_pair(Pair(read: replica, write: primary)))
       found = with DbUsers(db: replica) { (use Users).find(7) }
       _ = dbg(found)
-      with Counting {
+      with Counting() {
         counting = use Db
         _ = dbg(copy(counting, replica))
         _ = dbg(Some(counting) |> Option.map(|db| db.query("mapped")))

@@ -39,7 +39,7 @@ error[E1213]: inner handler `Open` cannot have type parameters
 error[E4107]: cannot infer the type arguments of handler `Blank[A]`
     ╭─[ main.emel:59:21 ]
     │
- 59 │ fn unknown() { with Blank { () } }
+ 59 │ fn unknown() { with Blank() { () } }
     │                     ──┬──  
     │                       ╰──── 
 ────╯
@@ -76,7 +76,7 @@ error[E3101]: wrong number of type arguments: `Fixed` takes 0, found 1
 error[E4107]: cannot infer the type arguments of handler `Blank[A]`
     ╭─[ main.emel:68:3 ]
     │
- 68 │   Blank
+ 68 │   Blank()
     │   ──┬──  
     │     ╰──── 
 ────╯

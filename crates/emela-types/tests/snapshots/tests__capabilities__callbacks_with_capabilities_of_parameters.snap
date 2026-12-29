@@ -1,0 +1,42 @@
+---
+source: crates/emela-types/tests/capabilities.rs
+expression: "run(r#\"\n@external(js, \"./ffi.mjs\", \"each\")\nfn each(n: Int, f: fn(Int) -> ()) -> ()\n\n@external(js, \"./ffi.mjs\", \"each\")\nfn each_now(n: Int, @borrowed f: fn(Int) -> ()) -> ()\n\n@external(js, \"./ffi.mjs\", \"count\")\npure fn count(f: fn(Int) -> ()) -> Int\n\n@external(js, \"./ffi.mjs\", \"count\")\npure fn count_now(@borrowed f: fn(Int) -> ()) -> Int\n\nfn soon[R: Immediate](f: fn() -> () uses { R }) -> () { () }\n\neffect Slow {\n  suspend fn nap() -> ()\n  fn tick() -> ()\n}\n\ntype Holder(logger: use Logger)\n\nhandler Filled(start: Int): Counter {\n  init(start: Int, log: use Logger, holder: Holder, slow: use Slow) {\n    each(1, |_| log.info(\"late\"))\n    each(2, |_| {\n      log.info(\"late\")\n      holder.logger.info(\"late\")\n    })\n    each_now(3, |_| log.info(\"now\"))\n    each_now(4, |_| slow.tick())\n    soon(|| log.info(\"soon\"))\n    soon(|| slow.tick())\n    _ = count(|_| log.info(\"late\"))\n    _ = count_now(|_| log.info(\"now\"))\n    _ = count_now(|_| slow.tick())\n    Self(start:)\n  }\n  fn next() { self.start }\n}\n\neffect Logged {\n  handler Open(log: use Logger): Counter\n}\n\nhandler Logs: Logged {\n  handler Open: Counter {\n    init(log: use Logger) {\n      each(1, |_| log.info(\"late\"))\n      each_now(2, |_| log.info(\"now\"))\n      Self\n    }\n    fn next() { 1 }\n  }\n}\n\nfn passed(log: use Logger, holder: Holder, slow: use Slow) {\n  each(1, |_| log.info(\"late\"))\n  each(2, |_| holder.logger.info(\"late\"))\n  each_now(3, |_| log.info(\"now\"))\n  each_now(4, |_| slow.tick())\n  soon(|| log.info(\"soon\"))\n  _ = count(|_| log.info(\"late\"))\n  _ = count_now(|_| log.info(\"now\"))\n  _ = count_now(|_| slow.tick())\n}\n\nfn local(log: use Logger) {\n  fn inner(given: use Logger) { each(1, |_| given.info(\"late\")) }\n  inner(log)\n}\n\"#)"
+---
+each: ∀ E(f), R(f): Immediate. fn(Int, fn(Int) -> () fails E(f) uses { R(f) }) -> () fails E(f) uses { Io, Main.External, R(f) }
+each_now: ∀ E(f), R(f): Immediate. fn(Int, fn(Int) -> () fails E(f) uses { R(f) }) -> () fails E(f) uses { Io, Main.External, R(f) }
+count: ∀ E(f), R(f): Pure. fn(fn(Int) -> () fails E(f) uses { R(f) }) -> Int fails E(f) uses { R(f) }
+count_now: ∀ E(f), R(f): Pure. fn(fn(Int) -> () fails E(f) uses { R(f) }) -> Int fails E(f) uses { R(f) }
+soon: ∀ R: Immediate, E(f). fn(fn() -> () fails E(f) uses { R }) -> () fails E(f)
+  f: fn() -> () fails '1 uses { '0 }
+passed: fn(use Logger, Holder, use Slow) -> () uses { Io, Main.External, log, holder, slow }
+  log: use Logger
+  holder: Holder
+  slow: use Slow
+  _: Int
+  _: Int
+  _: Int
+  _: Int
+  _: Int
+  _: Int
+  _: Int
+local: fn(use Logger) -> () uses { Io, Main.External, log }
+  log: use Logger
+  inner: fn(use Logger) -> () uses { Io, Main.External, '0 }
+  given: use Logger
+  _: Int
+`@borrowed` BorrowedOnPure { function: "count_now", form: Keyword }
+`each` CallbackCapabilities { caps: ["log"], callee: "each" }
+`each` CallbackCapabilities { caps: ["log", "holder"], callee: "each" }
+`each_now` NotImmediate { effects: ["Slow"], sets: [], required: ExternalCallback { callee: "each_now" } }
+`soon` NotImmediate { effects: ["Slow"], sets: [], required: Bound { param: "R", callee: "soon" } }
+`count` CallbackCapabilities { caps: ["log"], callee: "count" }
+`count_now` NotPure { effects: [], caps: ["log"], sets: [], required: Callback { callee: "count_now", form: Keyword } }
+`count_now` NotImmediate { effects: ["Slow"], sets: [], required: ExternalCallback { callee: "count_now" } }
+`each` CallbackCapabilities { caps: ["log"], callee: "each" }
+`each` CallbackCapabilities { caps: ["log"], callee: "each" }
+`each` CallbackCapabilities { caps: ["holder"], callee: "each" }
+`each_now` NotImmediate { effects: ["Slow"], sets: [], required: ExternalCallback { callee: "each_now" } }
+`count` CallbackCapabilities { caps: ["log"], callee: "count" }
+`count_now` NotPure { effects: [], caps: ["log"], sets: [], required: Callback { callee: "count_now", form: Keyword } }
+`count_now` NotImmediate { effects: ["Slow"], sets: [], required: ExternalCallback { callee: "count_now" } }
+`each` CallbackCapabilities { caps: ["log"], callee: "each" }

@@ -140,12 +140,58 @@ fn process_with_system_tcp_runs_under_wasmtime() {
     if !have_wasmtime() {
         return;
     }
-    let main = "import Std.Console.{Console}\nimport Std.Process.{Process}\n\nfn main() {\n  with Process {\n    console <- Console\n    console.print_line(\"ok\")\n  }\n}\n";
+    let main = "import Std.Console.{Console}\nimport Std.Process.{Process}\n\nfn main() {\n  with Process() {\n    console <- Console\n    console.print_line(\"ok\")\n  }\n}\n";
     let (analysis, output) = run_wasm("process-tcp", main);
     assert!(!analysis.has_errors(), "{:?}", analysis.diagnostics);
     let output = output.unwrap();
     assert_eq!(output.code, 0);
     assert_eq!(text(&output.stdout), "ok\n");
+}
+
+/// WASI 0.3 cannot start a program (`[target.wasm.external]`), so calling the operation of
+/// `SystemCommand` is E5001, also through `Process`. A `with Process()` that does not call it builds
+/// (`process_with_system_tcp_runs_under_wasmtime`).
+#[test]
+fn command_run_is_e5001() {
+    for (name, module, with) in [
+        ("command", "Command.{SystemCommand}", "SystemCommand"),
+        ("command-process", "Process.{Process}", "Process()"),
+    ] {
+        let main = format!(
+            r#"import Std.Command
+import Std.Command.{{Command}}
+import Std.{module}
+
+fn main() {{
+  with {with} {{
+    cmd <- Command
+    cmd.run(Command.new("true", []))
+    ()
+  }} escape {{
+    _ -> ()
+  }}
+}}
+"#
+        );
+        let (analysis, output) = run_wasm(name, &main);
+        assert!(output.is_none());
+        let found: Vec<_> = analysis
+            .diagnostics
+            .iter()
+            .map(|d| (d.code, d.message.as_str()))
+            .collect();
+        assert!(
+            found.contains(&(
+                Some("E5001"),
+                "external function `host_run` has no `@external(wasm, ...)` for target `wasm`"
+            )),
+            "{found:?}"
+        );
+        assert!(
+            found.iter().all(|(code, _)| *code == Some("E5001")),
+            "{found:?}"
+        );
+    }
 }
 
 #[test]
@@ -303,7 +349,7 @@ fn a_release_defect_keeps_the_first_defect() {
            1 / zero\n\
          }\n\
          fn main() {\n\
-           with Outer { dbg(work()) }\n\
+           with Outer() { dbg(work()) }\n\
          }\n",
     );
     assert!(!analysis.has_errors(), "{:?}", analysis.diagnostics);
@@ -324,7 +370,7 @@ fn a_release_defect_keeps_the_first_defect() {
            fn get() { self.n }\n\
          }\n\
          fn main() {\n\
-           with Outer { dbg((use Pool).get()) }\n\
+           with Outer() { dbg((use Pool).get()) }\n\
          }\n",
     );
     assert!(!analysis.has_errors(), "{:?}", analysis.diagnostics);
@@ -412,7 +458,7 @@ fn tasks_are_supported() {
     // `[target.wasm.unsupported]` lists no construct: a group emits and runs.
     let (analysis, output) = run_wasm(
         "tasks",
-        "import Std.Task.{Task}\nfn main() -> () uses { Async } {\n  with tasks = Task.Group { () }\n}\n",
+        "import Std.Task.{Task, Tasks}\nfn main() -> () uses { Async } {\n  with tasks = Tasks() { () }\n}\n",
     );
     assert!(!analysis.has_errors(), "{:?}", analysis.diagnostics);
     let output = output.expect("the program ran");

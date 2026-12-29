@@ -1,0 +1,111 @@
+# `any` and `all` of Map and Set (`[api.std.map]`, `[api.std.set]`): `f` is called in key order, at
+# most once per element, and not after the element that decides the result or after `f` fails
+# (`[lib.api-rules]`). The order in which the keys were inserted does not matter.
+
+import Std.Map.{Map}
+import Std.Set.{Set}
+
+error Stop(at: Int)
+
+effect Log {
+  fn log(msg: String) -> ()
+}
+
+handler DbgLog: Log {
+  fn log(msg) {
+    dbg(msg)
+    ()
+  }
+}
+
+fn numbers() -> Map[Int, String] {
+  Map.from_list([(6, "f"), (2, "b"), (4, "d"), (7, "g"), (1, "a"), (3, "c"), (5, "e")])
+}
+
+# The calls of `f`, then the result.
+fn asked(name: String, result: Bool) -> () uses { Log } {
+  log <- Log
+  log.log("#{name} = #{result}")
+}
+
+fn map_calls() -> () uses { Log } {
+  log <- Log
+  m = numbers()
+  is = |at: Int| |key: Int, value: String| {
+    log.log("#{key}#{value}")
+    key == at
+  }
+  is_not = |at: Int| |key: Int, value: String| {
+    log.log("#{key}#{value}")
+    key != at
+  }
+  asked("any first", m.any(is(1)))
+  asked("any middle", m.any(is(4)))
+  asked("any last", m.any(is(7)))
+  asked("any never", Map.any(m, is(8)))
+  asked("all first", m.all(is_not(1)))
+  asked("all middle", m.all(is_not(4)))
+  asked("all last", m.all(is_not(7)))
+  asked("all always", Map.all(m, is_not(8)))
+  asked("any by value", m.any(|_, value| value == "c"))
+}
+
+fn set_calls() -> () uses { Log } {
+  log <- Log
+  s = Set.from_list([3, 1, 2, 3, 1])
+  is = |at: Int| |x: Int| {
+    log.log("#{x}")
+    x == at
+  }
+  is_not = |at: Int| |x: Int| {
+    log.log("#{x}")
+    x != at
+  }
+  asked("any first", s.any(is(1)))
+  asked("any middle", s.any(is(2)))
+  asked("any last", s.any(is(3)))
+  asked("any never", Set.any(s, is(4)))
+  asked("all first", s.all(is_not(1)))
+  asked("all middle", s.all(is_not(2)))
+  asked("all last", s.all(is_not(3)))
+  asked("all always", Set.all(s, is_not(4)))
+}
+
+fn empty() -> () uses { Log } {
+  log <- Log
+  m: Map[Int, Int] = Map.empty()
+  s: Set[Int] = Set.empty()
+  called = |answer: Bool| |x: Int| {
+    log.log("called with #{x}")
+    answer
+  }
+  asked("empty Map any", m.any(|key, _| called(True)(key)))
+  asked("empty Map all", m.all(|key, _| called(False)(key)))
+  asked("empty Set any", s.any(called(True)))
+  asked("empty Set all", s.all(called(False)))
+}
+
+fn upto_three(x: Int, answer: Bool) -> Bool fails Stop uses { Log } {
+  log <- Log
+  if x == 3 { fail Stop(at: x) }
+  log.log("#{x}")
+  answer
+}
+
+fn failures() -> () uses { Log } {
+  m = numbers()
+  s = Set.from_list([4, 3, 2, 1])
+  asked("Map any", m.any(|key, _| upto_three(key, False)) escape { Stop(at:) -> at == 3 })
+  asked("Map all", m.all(|key, _| upto_three(key, True)) escape { Stop(at:) -> at != 3 })
+  asked("Set any", s.any(|x| upto_three(x, False)) escape { Stop(at:) -> at == 3 })
+  asked("Set all", s.all(|x| upto_three(x, True)) escape { Stop(at:) -> at != 3 })
+}
+
+fn main() {
+  with DbgLog {
+    map_calls()
+    set_calls()
+    empty()
+    failures()
+  }
+}

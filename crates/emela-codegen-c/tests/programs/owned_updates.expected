@@ -9,6 +9,12 @@ Array.from_list([1, 1, 2, 3])
 (Array.from_list([99, 2, 4, 6, 8]), Array.from_list([0, 2, 4, 6, 8]))
 0
 Array.from_list([0, 0, 0, 0, 0])
+Array.from_list([8, 6, 4, 2, 0])
+Array.from_list([0, 2, 4, 6, 8])
+Array.from_list([2, 4, 6, 8, 0])
+Array.from_list([0, 2, 4, 6, 8])
+(Array.from_list([0, 0, 0, 0, 7]), 21)
+Array.from_list([0, 2, 4, 6, 8])
 "x"
 "x01234"
 "x01234012"

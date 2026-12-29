@@ -179,6 +179,15 @@
     "declarations": {
       "patterns": [
         {
+          "comment": "`fn name by e` in an impl or a handler ([kw.contextual]).",
+          "match": "\\b(fn)\\s+([a-z_][A-Za-z0-9_]*)\\s+(by)\\b",
+          "captures": {
+            "1": { "name": "storage.type.function.emela" },
+            "2": { "name": "entity.name.function.emela" },
+            "3": { "name": "keyword.other.emela" }
+          }
+        },
+        {
           "match": "\\b(fn)\\s+([a-z_][A-Za-z0-9_]*)",
           "captures": {
             "1": { "name": "storage.type.function.emela" },
@@ -204,7 +213,7 @@
     "keywords": {
       "patterns": [
         {
-          "match": "\\b(if|else|match|where)\\b",
+          "match": "\\b(if|else|match|where|ensure|instead)\\b",
           "name": "keyword.control.conditional.emela"
         },
         {
@@ -220,11 +229,11 @@
           "name": "storage.type.emela"
         },
         {
-          "match": "\\b(pub|opaque|suspend)\\b",
+          "match": "\\b(pub|opaque|suspend)\\b|\\bpure\\b(?=\\s+(?:suspend\\s+)?fn\\b)",
           "name": "storage.modifier.emela"
         },
         {
-          "match": "\\bloop\\b",
+          "match": "\\b(loop|for|break)\\b",
           "name": "keyword.control.loop.emela"
         },
         {
@@ -250,7 +259,7 @@
         },
         {
           "comment": "Reserved words without syntax ([kw.reserved], [kw.future]).",
-          "match": "\\b(as|var|return|while|let|mut|in|do|try|catch|throw|async|yield|defer|macro|mod|finally|break|continue|for|null|nil|typeof)\\b",
+          "match": "\\b(as|var|return|while|let|mut|in|do|try|catch|throw|async|defer|macro|mod|finally|continue|null|nil|typeof)\\b",
           "name": "invalid.illegal.reserved.emela"
         }
       ]

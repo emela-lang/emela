@@ -17,7 +17,7 @@ fn quote(prefix: String) -> () fails InvalidInput | StdinFailure uses { Console,
 }
 
 fn main() {
-  with Process {
+  with Process() {
     args <- Args
     prefix = args.get(0) match {
       Some(p) -> p

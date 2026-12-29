@@ -25,10 +25,10 @@ fn forever(i: Int) -> () uses { Stdout } {
 }
 
 fn main() -> () uses { Async } {
-  with Process {
+  with Process() {
     clock <- Clock
     clock.sleep(1)
-    _ = Exit.attempt(|| with Released { forever(0) })
+    _ = Exit.attempt(|| with Released() { forever(0) })
     stderr <- Stderr
     stderr.print_line("caught")
   }

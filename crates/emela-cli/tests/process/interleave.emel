@@ -4,7 +4,7 @@
 import Std.Console.{Console}
 import Std.Process.{Process, Stderr, Stdout}
 
-fn lines(i: Int, n: Int) -> () uses { Console, Stdout, Stderr } {
+fn lines(i: Int, n: Int) -> () uses { Console, Io, Stdout, Stderr } {
   if i < n {
     stdout <- Stdout
     stdout.print("out #{i}")
@@ -26,5 +26,5 @@ fn lines(i: Int, n: Int) -> () uses { Console, Stdout, Stderr } {
 }
 
 fn main() {
-  with Process { lines(0, 5000) }
+  with Process() { lines(0, 5000) }
 }

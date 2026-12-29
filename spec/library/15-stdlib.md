@@ -1,10 +1,10 @@
 # 15. Scope of the standard library `[lib]`
 
-The Prelude contains only pure things. Features that touch the host are provided in two parts: an effect declaration and handlers for each target. This chapter defines the scope of the standard library, how it is divided into layers, and the API conventions. `[api]` (`library/api.md`) defines the declarations, signatures, and behavior of the individual modules.
+The Prelude contains only pure things, except `dbg` (`[lib.prelude]`). Features that touch the host are provided in two parts: an effect declaration and handlers for each target. This chapter defines the scope of the standard library, how it is divided into layers, and the API conventions. `[api]` (`library/api.md`) defines the declarations, signatures, and behavior of the individual modules.
 
 ## 15.1 Prelude `[lib.prelude]`
 
-The Prelude is visible from every module without an import. It contains only pure things, so a function written with the Prelude alone is pure.
+The Prelude is visible from every module without an import. It contains only pure things except `dbg`, which has `Io` in its type, so a function written with the Prelude alone, without calling `dbg`, is pure.
 
 | Category | Contents |
 |---|---|
@@ -15,7 +15,7 @@ The Prelude is visible from every module without an import. It contains only pur
 
 Other functions are called qualified by their module name, as in `List.map`.
 
-- `dbg[A](value: A) -> A` writes the debug representation (10.6) of value to standard error as one line and returns value unchanged. It does not require Show. The output is a side effect, but as an exception for debugging it is not listed in R, and the function is treated as pure.
+- `dbg[A](value: A) -> A uses { Io }` writes the debug representation (10.6) of value to standard error as one line and returns value unchanged. It does not require Show. The output is a side effect, and dbg writes it in every build, so a call adds the host effect `Io` to R (`[effect.host-access]`). dbg cannot be called where only pure functions are accepted, such as the value of a const (E4301).
 - `inspect[A: Show](value: A) -> String` returns the result of the Show implementation. A String is enclosed in `"` (10.6).
 - Bool (`False < True`) and Ordering satisfy Eq, Ord, and Show. Option satisfies whatever `A` satisfies.
 - Experimental (`option-error-operators`). The Prelude also includes the type `Result` with constructors `Ok` and `Err` (`[api.prelude]`, `[api.result]`). `Result[A, E]` satisfies `Eq`, `Ord`, or `Show` when both `A` and `E` do. The error that postfix `!` raises on `None`, `Option.Missing`, is in the module `Option`, not in the Prelude (`[api.option]`).
@@ -29,7 +29,7 @@ The standard library is divided into two parts: core, which cannot be separated 
 |---|---|---|
 | core | Short names (`List`, `String`). Usable without an import | The Prelude and the modules of the types the compiler knows as syntax (numbers, String, List, Option, Bool; literals, interpolation, `..`, and so on). They correspond one to one with the table of built-in functions, so they work only with the same version of the compiler |
 | core, for the bundled sources only | Under `Rootstock` (`Rootstock.Runtime`). Used through an import, by the modules of core and std only (`[module.resolution]`) | What core and std are built on and a program must not have. Not specified, and MAY change in any release: the specification describes what a program observes through the other modules |
-| std | Under `Std` (`Std.Console`). Used through an import | Everything else. Modules that can be written in pure Emela and the platform handlers can be distributed separately from the compiler. The modules that have `@intrinsic` (State, Task) work only with the same version of the runtime. A new `@intrinsic` is declared in core, not in std |
+| std | Under `Std` (`Std.Console`). Used through an import | Everything else. Modules that can be written in pure Emela and the platform handlers can be distributed separately from the compiler. The modules that have `@intrinsic` (State, Task) work only with the same version of the runtime. An `@intrinsic` that programs do not use by name is declared under `Rootstock`; one that they use by name (`Generator`, `Queue`) can be in std |
 
 The compiler does not bundle `Std.Embedded.*` modules.
 
@@ -38,28 +38,30 @@ Within std, modules are divided into four layers by their nature.
 | Layer | Nature | Contents |
 |---|---|---|
 | value | Pure and independent of the host | Instant, Duration, Path, Bytes, Array, Dynamic (values in no particular format, and Encode and Decode), Shape (the shapes of types, and Shaped), Json. Collections (Map, Set) in 0.24 |
-| effect | Concurrency and state | State, Task, Exit, Cause, Deferred (0.20), Semaphore, Queue. Schedule and Stream come in later versions |
-| platform | Effect declarations and the host handlers, and the value types used only with them | Console, Process (Args, Stdin, Stdout, Stderr, ExitCode), Clock, Random, Env, FileSystem, Http, Tcp |
-| test | Replacements for testing | Handlers such as TestClock and TestConsole. They keep their state in State (8.8), so they are used inside `State.run`. Value comparison helpers, generators, and property testing are not placed in std (below) |
+| effect | Concurrency and state | State, Task, Exit, Cause, Semaphore, Queue, Generator, Seq. Schedule and Stream come in later versions |
+| platform | Effect declarations and the host handlers, and the value types used only with them | Console, Process (Args, Stdin, Stdout, Stderr, ExitCode), Clock, Random, Env, FileSystem, Http, Tcp, Command |
+| test | Replacements for testing | Handlers such as TestClock and TestConsole. They keep their state in State (8.8), so they are listed together with an item `State(...)` that provides it. Value comparison helpers, generators, and property testing are not placed in std (below) |
 
 - A module of the platform layer MAY declare value types that are independent of the host but have meaning only together with its effects (`Request` and `Response` of Http, `ExitCode` of Process). They are not listed in the value layer, which holds values that are useful on their own.
 - Tcp (`Std.Tcp`) is a TCP client. An open connection can be upgraded to TLS in place. Its declarations are in `[api.std.tcp]`. It does not listen for connections.
+- Command (`Std.Command`) runs another program and waits until it ends. Its declarations are in `[api.std.command]`. It does not give access to a program while it runs.
 
 - The helpers for test assertions (comparison helpers that take the contents out of an Option, generators, property testing) are distributed as the Pome `github.com/emela-lang/brix` and used as a test dependency (4.7). The test layer of std has only the replacement handlers, placed in the same module as their effect. Assertion helpers are a matter of style on which people differ, and a running program does not need them, so they grow separately from the compiler version.
 - Modules are placed under `Std` so that adding a module to std does not turn a user's file name into a reserved name (4.1). A user can write `http.emel` without conflicting with `Std.Http`.
 - A platform handler does not expose target names such as Js or Wasm in user code. One handler lists the `@external` of its external functions for each target (12.1), and the target being built decides which one is used. An external function reachable from the entry that has no annotation for that target is a compile error (E5001).
 - A platform handler also lists `@external(c, ...)` for the native target. The operations of a suspend fn are also mapped to C in the form of 12.6. A handler that has no C implementation yet (Http) has no `c` annotation, and calling its operations is a compile error (E5001). The same holds for an operation that has no C implementation yet (`upgrade_tls` of Tcp) (as in 12.1, operations that are not called are not checked).
-- A system handler that uses the host has a name prefixed with `System` (`SystemConsole`, `SystemArgs`, `SystemStdin`, `SystemStdout`, `SystemStderr`, `SystemClock`, `SystemRandom`, `SystemEnv`, `SystemFileSystem`, `SystemHttp`, `SystemTcp`). A test handler is prefixed with `Test` (`TestClock`, `TestConsole`, `TestStdin`, `TestStdout`, `TestStderr`). Both are placed in the same module as their effect (`import Std.Clock.{Clock, SystemClock, TestClock}`).
+- A system handler that uses the host has a name prefixed with `System` (`SystemConsole`, `SystemArgs`, `SystemStdin`, `SystemStdout`, `SystemStderr`, `SystemClock`, `SystemRandom`, `SystemEnv`, `SystemFileSystem`, `SystemHttp`, `SystemTcp`, `SystemCommand`). A test handler is prefixed with `Test` (`TestClock`, `TestConsole`, `TestStdin`, `TestStdout`, `TestStderr`, `TestCommand`). Both are placed in the same module as their effect (`import Std.Clock.{Clock, SystemClock, TestClock}`).
 - A platform module usually declares one effect and has the name of that effect (`Std.Clock`). `Std.Process` declares several effects, one for each thing the process has exactly one of (its arguments, its standard input, its standard output and its standard error), and their handlers (`import Std.Process.{Args, Stdin, SystemStdin}`).
-- The external functions of `SystemArgs`, `SystemStdin`, `SystemStdout`, `SystemStderr`, `SystemEnv`, `SystemFileSystem` and `SystemTcp` are declared with `uses { ProcessHost }`, so these handlers require the host kind ProcessHost (`[effect.host-kind]`). `SystemConsole`, `SystemClock`, `SystemRandom` and `SystemHttp` require no host kind.
-- The layer `Platform`, placed in `Std.Platform`, bundles the System handlers that every host has: SystemConsole, SystemClock, SystemRandom and SystemHttp. It requires no host kind, so it can be written in main, a test, an exported fn and a page. The layer `Process`, placed in `Std.Process`, bundles Platform and the System handlers that need a process: SystemArgs, SystemStdin, SystemStdout, SystemStderr, SystemEnv, SystemFileSystem and SystemTcp. It requires ProcessHost. main is usually written `with Platform { ... }`, or `with Process { ... }` when it uses arguments, the standard streams, environment variables, files or TCP. To replace some of them, the replacements are listed after it, as in `with Platform, TestClock { ... }` (8.3). No bundle of test handlers is provided (TestClock and TestConsole require separate States, so bundling them only nests `State.run` and makes nothing easier).
+- The external functions of `SystemArgs`, `SystemStdin`, `SystemStdout`, `SystemStderr`, `SystemEnv`, `SystemFileSystem`, `SystemTcp` and `SystemCommand` are declared with `uses { ProcessHost }`, so these handlers require the host kind ProcessHost (`[effect.host-kind]`). `SystemConsole`, `SystemClock`, `SystemRandom` and `SystemHttp` require no host kind.
+- Every System handler calls external functions that are not pure fns, so it requires the host effect `Io` (`[effect.host-access]`), and `Io` remains in the R of a with that lists it. The test handlers call none, and do not require `Io`.
+- The layer `Platform`, placed in `Std.Platform`, bundles the System handlers that every host has: SystemConsole, SystemClock, SystemRandom and SystemHttp. It requires no host kind, so it can be written in main, a test, an exported fn and a page. The layer `Process`, placed in `Std.Process`, bundles Platform and the System handlers that need a process: SystemArgs, SystemStdin, SystemStdout, SystemStderr, SystemEnv, SystemFileSystem, SystemTcp and SystemCommand. It requires ProcessHost. main is usually written `with Platform() { ... }`, or `with Process() { ... }` when it uses arguments, the standard streams, environment variables, files, TCP or other programs. To replace some of them, the replacements are listed after it, as in `with Platform(), TestClock { ... }` (8.3). No bundle of test handlers is provided.
 
 ```emel
 import Std.Platform.{Platform}
 import Std.Console.{Console}
 
 fn main() {
-  with Platform {
+  with Platform() {
     console <- Console
     console.print_line("hi")
   }
@@ -152,7 +154,7 @@ pub effect FileSystem {
   - A relative path is resolved from the current directory of the process. A path is represented as a String, and there is no normalization (resolving `..`), conversion to an absolute path, or expansion of `~`.
   - The system handler SystemFileSystem uses `node:fs/promises` on JS and is bundled in Process.
   - The test handler TestFileSystem keeps its state in `State[TestFiles]` and resumes immediately. With `pub type TestFiles(files: List[(String, String)], directories: List[String])`, files keeps pairs of a path and its contents in path order. The ancestors of a file are treated as directories. Paths are compared as strings. Errors are raised under the same rules as SystemFileSystem. FileAccessDenied, InvalidText, and FileSystemFailure cannot be raised, so to test them, the user writes a small handler.
-  - The R of FileSystem is not Immediate, so it cannot be used inside the callback of an external function (9.5). This is because a JS callback cannot wait. From a callback, signal a task with a Deferred (11.8), and handle the files on the task's side.
+  - The R of FileSystem is not Immediate, so it cannot be used inside the callback of an external function (9.5). This is because a JS callback cannot wait. To handle files when something happens on the host, wait for it with an `@external suspend fn` (`[ext.call]`) in place of a callback.
 - Http (`Std.Http`) has a client, and the entry adapter `serve` for HTTP services (`[lib.http-service]`). The client has one operation, `send`, and requests and responses are values. Common forms are functions on top of send. A handler author only has to implement send, and the code that builds requests can be tested as ordinary functions. Requests are in the module `Std.Http.Request` and responses in `Std.Http.Response`, each with the functions on them (`[api.std.http.request]`, `[api.std.http.response]`).
 
 ```emel
@@ -191,11 +193,11 @@ pub fn post(url: String, body: String) -> Response fails InvalidUrl | Connection
   - The method is an enum, and a method not in the list cannot be sent.
   - A URL whose scheme is neither `http:` nor `https:` is InvalidUrl (it cannot be sent, so it is distinguished from ConnectionFailed, which means the request did not arrive). An empty body for GET and HEAD is sent as no body. A non-empty body for GET or HEAD, and an invalid header, are ConnectionFailed. header and headers compare names case-insensitively within the ASCII range.
   - 4xx and 5xx are not failures and are returned in status. This is because there are many situations where code needs to branch on 404 or 409. To make them failures, insert require_ok. send fails only when it could not receive a response: name resolution, connection, TLS, and exceeding the redirect limit are all collected into ConnectionFailed. The detailed reason goes in message. Redirects are followed automatically.
-  - There is no timeout option. Write it with `Task.timeout` (11.4) or race. When a task waiting on send is interrupted, the request is aborted (the AbortSignal of 12.2).
+  - There is no timeout option. Write it with `Task.timeout` (11.4) or race. When a task waiting on send is interrupted, the request is canceled (`[ext.call]`).
   - encode_query converts each name and value to a UTF-8 byte sequence, replaces every byte other than ASCII letters and digits and `-` `_` `.` `!` `~` `*` `'` `(` `)` with `%` and two uppercase hexadecimal digits (percent-encoding), and then joins the `name=value` pairs with `&`. There is no type that splits a URL into parts.
   - The system handler SystemHttp uses JS `fetch` and is bundled in Platform. It does not store cookies and does not use the proxy environment variables.
   - The test handler TestHttp keeps its state in `State[TestServer]` and resumes immediately. With `pub type TestServer(respond: fn(Request, Int) -> Option[Response], sent: List[Request])`, respond is a pure function that takes a request and its count (from 0) and returns a response; None means ConnectionFailed. The requests sent are appended to sent in order. InvalidUrl and ResponseNotText cannot be raised. Slow responses cannot be produced, and tests involving time rely on TestClock (15.2).
-- `Std.Path` has pure functions that build path strings: `join(a, b)`, `parent(path)`, `file_name(path)`, and `extension(path)`. Only `/` is handled as a separator. The hosts of the JS target accept `/` as a separator on Windows as well. `parent`, `file_name`, and `extension` return an Option (`Path.parent("a.txt")` is None).
+- `Std.Path` has pure functions that build path strings: `join(a, b)`, `parent(path)`, `file_name(path)`, and `extension(path)`. Only `/` is handled as a separator, on every platform: `\` and a drive letter (`C:`) are ordinary characters of a segment, so the results do not depend on the platform. The hosts of the JS target accept `/` as a separator on Windows as well. `parent`, `file_name`, and `extension` return an Option (`Path.parent("a.txt")` is None).
 - Values that go out of and come into a program are converted through `Dynamic` (`Std.Dynamic`), a value in no particular format: Null, Bool, Number, Text, Items, Fields and Binary. Encode turns a value into a Dynamic and Decode builds a value from one; both are derivable (`[trait.derive]`). A format only parses into and writes from Dynamic. JSON is provided by `Std.Json`; other formats (TOML, YAML) are provided outside std until they settle.
 - The shape of a type (`Std.Shape`) describes all the values of the type without a value: its fields, its variants and the types inside them. Shaped gives it and is derivable. A shape carries notes for its readers; `Std.Shape` names the notes it defines (`[api.std.shape]`), and a reader passes on the notes it does not know.
 - The Prelude and the core modules are `.emel` sources bundled with the compiler. std is bundled too. For developing them, `EMELA_LIB_DIR` makes the compiler read them from a directory (`[cmd.lib-dir]`). This is because the central platform and effect layers of std are tied to the host and the runtime, and can be distributed only together with the compiler. std can grow large, but it includes only things that most programs use and that have a single settled form (the host boundary, concurrency and state, basic value types, formats such as JSON, test handlers). The helpers for test assertions are distributed in brix (15.2). Pure Emela components whose form is not yet settled are released first in the Pome `github.com/emela-lang/x` (root name `X`; `X.Random` and so on) and are taken into std once they settle through use. Things on which preferences differ, such as frameworks, are not put in std and become independent Pomes. A function that cannot be written in Emela is declared in that source as an fn without a body, marked with `@intrinsic`, with its signature in Emela syntax. `@external` is not used so that the boundary type restriction of 12.4 (List and similar cannot be passed) does not apply.
@@ -205,7 +207,7 @@ pub fn post(url: String, body: String) -> Response fails InvalidUrl | Connection
 ```emel
 @entry(Http.serve)
 pub fn app(request: Request) -> Response {
-  with Platform { route(request) }
+  with Platform() { route(request) }
 }
 ```
 
@@ -219,7 +221,7 @@ pub fn app(request: Request) -> Response uses { Spawn[{}, { Async }] } {
 ```
 
 - A program whose entry module has an fn with `@entry(Http.serve)` is an HTTP service. The host calls that fn once for each request it receives, and each call is one launch. Launches share no state: a `with` inside the fn runs its init and release once per request.
-- The host MAY call the fn again before an earlier call has returned. Launches in progress switch only at suspension points (`[task.basic]`).
+- The host MAY call the fn again before an earlier call has returned. Launches in progress switch only where they wait (`[task.basic]`).
 - The request is converted to a `Request` as follows.
   - A method that is not one of `Method` is answered with status 405 and the header `allow: GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS`, without calling the fn.
   - `url` is the absolute URL of the request, `<scheme>://<authority><path-with-query>`, as the host parsed it. On JS the host parses it by the URL Standard, so it is normalized there: the scheme and the host are lowercase, `.` and `..` segments are removed from the path, and characters outside ASCII in the path and the query are percent-encoded. On WASM the path and the query are as the host received them, and the scheme and the authority are what the host gives: `http` when it gives no scheme, and empty when it gives no authority (`wasmtime serve` gives neither, so `url` is `http:///<path-with-query>` there). `url`, and `Request.path`, `Request.segments` and `Request.query`, of the same request can therefore differ between the targets.
@@ -233,12 +235,11 @@ pub fn app(request: Request) -> Response uses { Spawn[{}, { Async }] } {
   - `status <status> cannot have a body`: the status is 204, 205 or 304 and the body is not empty.
   - ``header name `<name>` ``: a header name is empty or has a character that is not an ASCII letter, a digit, or one of ``!#$%&'*+-.^_`|~``.
   - ``header value of `<name>` ``: a header value has a character other than a tab and the printable ASCII characters (U+0020 to U+007E). The Headers of the JS Fetch API take only Latin-1, and `wasi:http` rejects control characters, so this is what both accept.
-- The R of the fn MAY contain Spawn besides Async. `serve` provides Spawn by name with a `Task.Background` (`[task.background]`) for each request, and calls the fn inside it. When the fn returns, the response is handed to the host at once, and the launch ends when the release of that background ends. A task started with Spawn MAY start further tasks after the fn has returned, and the release waits for them too. Its `on_failure` writes `Cause.to_string` of the cause to standard error as one line. On a host that calls the entry once per request and waits for its promise (`fetch` of the default export), the promise of the response is resolved first, and the end of the launch is passed to the host's way of extending the lifetime of the request where it has one (`waitUntil` of the context on Cloudflare Workers).
+- The R of the fn MAY contain Spawn besides Async. The tasks started with it MAY have Async in their R, and `Io` with it (`[effect.host-access]`), so a task can open the System handlers it uses. `serve` provides Spawn by name with a `Task.Background` (`[task.background]`) for each request, and calls the fn inside it. When the fn returns, the response is handed to the host at once, and the launch ends when the release of that background ends. A task started with Spawn cannot start further tasks with it (`[task.background]`). It opens a group or a background of its own, and the release waits for it. Its `on_failure` writes `Cause.to_string` of the cause to standard error as one line. On a host that calls the entry once per request and waits for its promise (`fetch` of the default export), the promise of the response is resolved first, and the end of the launch is passed to the host's way of extending the lifetime of the request where it has one (`waitUntil` of the context on Cloudflare Workers).
 - When the fn ends with an error or a defect, one line describing the cause (`Cause.to_string`) is written to standard error, and the response has status 500. The cause is not written in the response.
-- When the launch ends with an interruption (it stalled, `[dyn.suspend]`), no response is made, and the host gets an error: on JS the Promise that `fetch` returned rejects (`[target.js.module]`). `serve.mjs` then writes `interrupted` to standard error and answers with status 500.
 - The responses with status 405, 400 and 500 above have the body `Method Not Allowed`, `Bad Request` and `Internal Server Error`, with `content-type: text/plain;charset=UTF-8`.
 - On JS, `serve` is the property `fetch` of the default export of `main.mjs` (`[target.js.module]`). On WASM, `main.wasm` is a component of the world `wasi:http/service@0.3.0` that exports `handle` of `wasi:http/handler@0.3.0` (`[target.wasm.output]`). The native target does not support HTTP services yet (`[target.native.unsupported]`).
-- `Http.serve` provides the host kind ProcessHost (`[effect.host-kind]`). An HTTP service runs in a process, so `with Process { ... }` can be written in the fn.
+- `Http.serve` provides the host kind ProcessHost (`[effect.host-kind]`). An HTTP service runs in a process, so `with Process() { ... }` can be written in the fn.
 
 ## 15.4 API conventions `[lib.api-rules]`
 

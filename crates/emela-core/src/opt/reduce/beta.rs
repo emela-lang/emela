@@ -55,7 +55,7 @@
 //! value keeps that value alive until the closure is dropped; if the capture's type owns a
 //! finalizer, dropping it runs the finalizer, and the expansion would move that point to the end
 //! of the capture's own scope. Plan §3.1 preserves drop points, so a lambda whose body reads a
-//! free local of type `Handler`, `Evidence`, `Cell`, `FiberScope` or `Any` stays bound, and the
+//! free local of type `Handler`, `Evidence`, `Cell` or `Any` stays bound, and the
 //! site counts in [`RuleStats::deopt`]. The check reads the top-level type of each free local
 //! only: an aggregate whose elements carry a finalizer is not inspected, as in ζ. Locals bound
 //! inside the lambda body (a nested `let`, a nested lambda's parameters, a pattern bind) are not
@@ -157,7 +157,7 @@ fn beta_let(m: &Module, e: &mut Expr, stats: &mut RuleStats) {
         && m.locals[last].ty == TypeId::EVIDENCE
         && matches!(arg, Expr::Var(_) | Expr::Lit(_))
     {
-        replace_var(&mut expanded, last, arg);
+        subst::replace(&mut expanded, last, arg);
         params.pop();
         args.pop();
     }
@@ -181,16 +181,6 @@ fn beta_let(m: &Module, e: &mut Expr, stats: &mut RuleStats) {
     );
     *e = *body;
     stats.applied += 1;
-}
-
-/// Replaces every read of `var` in `e` by `value`, a variable or a literal. Locals are unique in a
-/// module, so no binder inside `e` can capture `value`.
-fn replace_var(e: &mut Expr, var: Local, value: &Expr) {
-    if matches!(e, Expr::Var(v) if *v == var) {
-        *e = value.clone();
-        return;
-    }
-    crate::tail::for_each_child_mut(e, &mut |c| replace_var(c, var, value));
 }
 
 /// Whether the `let` at `e` has the shape of β and its expansion is safe and within budget.
@@ -340,14 +330,14 @@ fn reads_finalizer(m: &Module, e: &Expr, bound: &FxHashSet<Local>) -> bool {
 /// Whether a value of `ty` owns a finalizer, or an untracked representation, which β must not move.
 ///
 /// `Handler` owns the handler value, `Evidence` the table it points at, `Cell` its contents,
-/// `FiberScope` the scope it opens, and `Any` is not tracked by a type at all. Dropping one of
+/// `Any` is not tracked by a type at all. Dropping one of
 /// them runs that finalizer, so expanding a lambda that captured one would move its last drop
 /// (plan §3.1). The check reads the top-level type only; an aggregate's elements are not
 /// inspected (see "Captured finalizers"). ζ uses the same set for a copy value.
 fn has_finalizer(m: &Module, ty: TypeId) -> bool {
     matches!(
         m.ty(ty),
-        Type::Handler(_) | Type::Evidence | Type::Cell(_) | Type::FiberScope | Type::Any
+        Type::Handler(..) | Type::Evidence | Type::Cell(_) | Type::Any
     )
 }
 

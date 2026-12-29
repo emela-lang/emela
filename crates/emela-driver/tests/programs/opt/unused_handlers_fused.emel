@@ -1,0 +1,65 @@
+# A mutation pair for the removal of handlers that nothing uses: `Process` opens handlers whose
+# operations wait, and this program calls none of them, so it runs without a scheduler. A handler
+# with an init and a release keeps both, in their order, whether or not its operations are called;
+# a failure and a value that leaves early pass through the releases.
+import Std.Console.{Console}
+import Std.Process.{Process}
+
+effect Num {
+  fn add(x: Int) -> Int
+}
+
+effect Slow {
+  suspend fn wait(x: Int) -> Int
+}
+
+error Stopped(at: Int)
+
+handler Plus(n: Int): Num {
+  init(n: Int) {
+    dbg("open #{n}")
+    Self(n:)
+  }
+  release {
+    dbg("close #{self.n}")
+    ()
+  }
+  fn add(x) { x + self.n }
+}
+
+handler Waits(n: Int): Slow {
+  init(n: Int) {
+    dbg("open slow #{n}")
+    Self(n:)
+  }
+  release {
+    n <- Num
+    dbg("close slow #{n.add(self.n)}")
+    ()
+  }
+  fn wait(x) { x + self.n }
+}
+
+fn one(x: Int) -> Int uses { Num } {
+  n <- Num
+  n.add(x)
+}
+
+fn stops(at: Int) -> Int fails Stopped {
+  with Plus(at), Waits(at) {
+    if one(at) > 4 { fail Stopped(at:) } else { one(at) }
+  }
+}
+
+fn main() {
+  with Process(), Plus(1), Waits(5) {
+    console <- Console
+    console.print_line("sum #{one(2)}")
+    dbg(List.map([1, 2, 3], |x| one(x)))
+    with Plus(10) { dbg(one(2)) }
+    dbg(stops(1) escape { Stopped(at:) -> -at })
+    dbg(stops(3) escape { Stopped(at:) -> -at })
+  }
+  dbg("end")
+  ()
+}

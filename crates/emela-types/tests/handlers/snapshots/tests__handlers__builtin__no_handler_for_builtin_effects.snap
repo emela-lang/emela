@@ -1,13 +1,15 @@
 ---
 source: crates/emela-types/tests/handlers/builtin.rs
-expression: "render(r#\"\nimport Std.Deferred.{Deferred}\nimport Std.Queue.{Queue}\nimport Std.Semaphore.{Semaphore, Permit}\n\nhandler MyDeferred: Deferred[Int] {\n  fn complete(value) { True }\n  suspend fn await(resume) { resume(1) }\n  fn poll() { None }\n}\n\nhandler MyQueue: Queue[Int] {\n  suspend fn offer(value, resume) { resume(()) }\n  suspend fn take(resume) { resume(1) }\n  fn try_offer(value) { True }\n  fn poll() { None }\n  fn size() { 0 }\n  fn close() { () }\n}\n\nhandler MySemaphore: Semaphore {\n  fn available() { 0 }\n}\n\nhandler MyPermit: Permit {\n  fn count() { 1 }\n}\n\"#)"
+expression: "render(r#\"\nimport Std.Generator.{Generator, Yield}\nimport Std.Queue.{Queue}\nimport Std.Semaphore.{Semaphore, Permit}\n\nhandler MyQueue: Queue[Int] {\n  fn offer(value) { () }\n  fn take() { 1 }\n  fn try_offer(value) { True }\n  fn try_take() { None }\n  fn size() { 0 }\n  fn close() { () }\n  fn is_closed() { False }\n}\n\nhandler MySemaphore: Semaphore {\n  fn available() { 0 }\n}\n\nhandler MyPermit: Permit {\n  fn count() { 1 }\n}\n\nhandler MyGenerator: Generator[Int, (), (), ()] {\n  fn next(input) { panic(\"x\") }\n}\n\nhandler MyYield: Yield[Int, ()] {\n  fn yield(value) { () }\n}\n\"#)"
 ---
-handler MyDeferred: use {}
 handler MyQueue: use {}
 handler MySemaphore: use {}
 handler MyPermit: use {}
-`MyDeferred` IntrinsicHandler { handler: "MyDeferred", effect: "Deferred", provider: "Deferred", is_member: false }
+handler MyGenerator: use {}
+handler MyYield: use {}
 `MyQueue` IntrinsicHandler { handler: "MyQueue", effect: "Queue", provider: "Queue", is_member: false }
 `MySemaphore` IntrinsicHandler { handler: "MySemaphore", effect: "Semaphore", provider: "Semaphore", is_member: false }
 `MyPermit` IntrinsicHandler { handler: "MyPermit", effect: "Permit", provider: "Semaphore", is_member: false }
+`MyGenerator` IntrinsicHandler { handler: "MyGenerator", effect: "Generator", provider: "Generator", is_member: false }
+`MyYield` IntrinsicHandler { handler: "MyYield", effect: "Yield", provider: "Generator", is_member: false }
 --- R

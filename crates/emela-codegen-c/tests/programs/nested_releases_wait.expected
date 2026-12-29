@@ -1,0 +1,263 @@
+exit: 0
+--- stdout
+close c
+close b
+close a
+-2 0: error: Stop(at: 2)
+close c
+close b
+close a
+-2 1: defect: cannot close a
+close c
+close b
+close a
+-2 2: defect: cannot close b
+close c
+close b
+close a
+-2 3: defect: cannot close b
+note: the release of handler Open also failed: cannot close a
+close c
+close b
+close a
+-2 4: defect: cannot close c
+close c
+close b
+close a
+-2 5: defect: cannot close c
+note: the release of handler Open also failed: cannot close a
+close c
+close b
+close a
+-2 6: defect: cannot close c
+note: the release of handler Open also failed: cannot close b
+close c
+close b
+close a
+-2 7: defect: cannot close c
+note: the release of handler Open also failed: cannot close b
+note: the release of handler Open also failed: cannot close a
+close c
+close b
+close a
+0 0: 11
+close c
+close b
+close a
+0 1: defect: cannot close a
+close c
+close b
+close a
+0 2: defect: cannot close b
+close c
+close b
+close a
+0 3: defect: cannot close b
+note: the release of handler Open also failed: cannot close a
+close c
+close b
+close a
+0 4: defect: cannot close c
+close c
+close b
+close a
+0 5: defect: cannot close c
+note: the release of handler Open also failed: cannot close a
+close c
+close b
+close a
+0 6: defect: cannot close c
+note: the release of handler Open also failed: cannot close b
+close c
+close b
+close a
+0 7: defect: cannot close c
+note: the release of handler Open also failed: cannot close b
+note: the release of handler Open also failed: cannot close a
+close a
+1 0: defect: step 1
+close a
+1 1: defect: step 1
+note: the release of handler Open also failed: cannot close a
+close a
+1 2: defect: step 1
+close a
+1 3: defect: step 1
+note: the release of handler Open also failed: cannot close a
+close a
+1 4: defect: step 1
+close a
+1 5: defect: step 1
+note: the release of handler Open also failed: cannot close a
+close a
+1 6: defect: step 1
+close a
+1 7: defect: step 1
+note: the release of handler Open also failed: cannot close a
+close c
+close b
+close a
+2 0: defect: step 2
+close c
+close b
+close a
+2 1: defect: step 2
+note: the release of handler Open also failed: cannot close a
+close c
+close b
+close a
+2 2: defect: step 2
+note: the release of handler Open also failed: cannot close b
+close c
+close b
+close a
+2 3: defect: step 2
+note: the release of handler Open also failed: cannot close b
+note: the release of handler Open also failed: cannot close a
+close c
+close b
+close a
+2 4: defect: step 2
+note: the release of handler Open also failed: cannot close c
+close c
+close b
+close a
+2 5: defect: step 2
+note: the release of handler Open also failed: cannot close c
+note: the release of handler Open also failed: cannot close a
+close c
+close b
+close a
+2 6: defect: step 2
+note: the release of handler Open also failed: cannot close c
+note: the release of handler Open also failed: cannot close b
+close c
+close b
+close a
+2 7: defect: step 2
+note: the release of handler Open also failed: cannot close c
+note: the release of handler Open also failed: cannot close b
+note: the release of handler Open also failed: cannot close a
+close c
+close b
+close a
+3 0: defect: division by zero
+close c
+close b
+close a
+3 1: defect: division by zero
+note: the release of handler Open also failed: cannot close a
+close c
+close b
+close a
+3 2: defect: division by zero
+note: the release of handler Open also failed: cannot close b
+close c
+close b
+close a
+3 3: defect: division by zero
+note: the release of handler Open also failed: cannot close b
+note: the release of handler Open also failed: cannot close a
+close c
+close b
+close a
+3 4: defect: division by zero
+note: the release of handler Open also failed: cannot close c
+close c
+close b
+close a
+3 5: defect: division by zero
+note: the release of handler Open also failed: cannot close c
+note: the release of handler Open also failed: cannot close a
+close c
+close b
+close a
+3 6: defect: division by zero
+note: the release of handler Open also failed: cannot close c
+note: the release of handler Open also failed: cannot close b
+close c
+close b
+close a
+3 7: defect: division by zero
+note: the release of handler Open also failed: cannot close c
+note: the release of handler Open also failed: cannot close b
+note: the release of handler Open also failed: cannot close a
+close c
+close b
+close a
+4 0: defect: step 4
+close c
+close b
+close a
+4 1: defect: step 4
+note: the release of handler Open also failed: cannot close a
+close c
+close b
+close a
+4 2: defect: step 4
+note: the release of handler Open also failed: cannot close b
+close c
+close b
+close a
+4 3: defect: step 4
+note: the release of handler Open also failed: cannot close b
+note: the release of handler Open also failed: cannot close a
+close c
+close b
+close a
+4 4: defect: cannot close c
+close c
+close b
+close a
+4 5: defect: cannot close c
+note: the release of handler Open also failed: cannot close a
+close c
+close b
+close a
+4 6: defect: cannot close c
+note: the release of handler Open also failed: cannot close b
+close c
+close b
+close a
+4 7: defect: cannot close c
+note: the release of handler Open also failed: cannot close b
+note: the release of handler Open also failed: cannot close a
+close c
+close b
+close a
+5 0: defect: step 5
+close c
+close b
+close a
+5 1: defect: step 5
+note: the release of handler Open also failed: cannot close a
+close c
+close b
+close a
+5 2: defect: cannot close b
+close c
+close b
+close a
+5 3: defect: cannot close b
+note: the release of handler Open also failed: cannot close a
+close c
+close b
+close a
+5 4: defect: cannot close c
+close c
+close b
+close a
+5 5: defect: cannot close c
+note: the release of handler Open also failed: cannot close a
+close c
+close b
+close a
+5 6: defect: cannot close c
+note: the release of handler Open also failed: cannot close b
+close c
+close b
+close a
+5 7: defect: cannot close c
+note: the release of handler Open also failed: cannot close b
+note: the release of handler Open also failed: cannot close a
+--- stderr

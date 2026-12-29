@@ -64,9 +64,20 @@ pub const FEATURES: &[Feature] = &[
     Feature {
         name: emela_resolve::UNSIGNED_INT,
         since: "0.29.2",
+        stage: Stage::Stable,
+        summary: "Stable in 0.30: the unsigned integer types `UInt8`, `UInt` and `UInt64`",
+    },
+    Feature {
+        name: emela_syntax::ENSURE,
+        since: "0.30.0",
         stage: Stage::Experimental,
-        summary: "The unsigned integer types `UInt8`, `UInt` and `UInt64`, their core modules, \
-                  and the functions of std and the variants of `Shape` for them",
+        summary: "The ensure statement and the reserved words `ensure` and `instead`",
+    },
+    Feature {
+        name: emela_syntax::MARKUP,
+        since: "0.30.0",
+        stage: Stage::Experimental,
+        summary: "`.emelx` files, in which markup can be written",
     },
 ];
 

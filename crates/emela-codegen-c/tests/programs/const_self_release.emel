@@ -1,3 +1,7 @@
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+pure fn print(s: String) -> ()
+
 effect Pool {
   fn get() -> Int
 }
@@ -9,11 +13,11 @@ handler PoolH: Pool {
 }
 
 fn probe() -> Bool {
-  dbg("probe")
+  print("probe")
   True
 }
 
-const SELF: Int = with PoolH { if probe() { SELF } else { 0 } }
+const SELF: Int = with PoolH() { if probe() { SELF } else { 0 } }
 
 fn main() {
   dbg(SELF)

@@ -1,0 +1,395 @@
+# What tasks wait for, on `Rootstock.Scheduler`: Queue, Semaphore and Generator. Lowering calls
+# these functions for the operations of the built-in handlers (`lower/builtin_handler.rs`), so a
+# program does not see their names.
+
+import Rootstock.Kernel.{Cell, cell, read, write}
+import Rootstock.Line.{Line, line, push, shift}
+import Rootstock.Scheduler
+import Rootstock.Scheduler.{Owner, Waiter}
+import Std.Cause
+import Std.Exit.{Exit, Failure, Success}
+import Std.Generator.{Done, Step, Yielded}
+
+# ---- Waiting ----
+
+## The tasks that wait for the same thing, in the order they started to wait. `ids` counts them.
+type Waits[A, B](ids: Cell[Int], line: Line[Waiting[A, B]])
+
+## A task that waits in a line. `value` is what it brought, and `answer` what its wait returns.
+type Waiting[A, B](id: Int, waiter: Waiter, value: A, answer: Cell[B])
+
+fn waits[A, B]() -> Waits[A, B] {
+  Waits(ids: cell(0), line: line())
+}
+
+## Returns what `now` gives. If that is `None`, waits at the end of the line until `serve` takes the
+## task out, and returns what it was given, or `unanswered` if it was given nothing.
+##
+## This is the only place where a task stops: the task is in the line exactly while it counts as
+## waiting, and an interruption takes it out of both. Then `left` runs, for what the others in the
+## line can do now.
+fn now_or_wait[A, B](
+  waits: Waits[A, B],
+  owner: Owner,
+  op: String,
+  value: A,
+  unanswered: B,
+  now: fn() -> Option[B],
+  left: fn() -> () fails {} uses {},
+) -> B uses { Async } {
+  Scheduler.checkpoint()
+  now() match {
+    Some(answer) -> answer
+    None -> {
+      id = read(waits.ids)
+      write(waits.ids, id + 1)
+      me = Waiting(id:, waiter: Scheduler.waiter(), value:, answer: cell(unanswered))
+      push(waits.line, me)
+      Scheduler.wait_for(me.waiter, owner, op, || {
+        leave(waits.line, id)
+        left()
+      })
+      read(me.answer)
+    }
+  }
+}
+
+fn leave[A, B](line: Line[Waiting[A, B]], id: Int) -> () {
+  left = read(line.front).append(read(line.back).reverse()).filter(|w| w.id != id)
+  write(line.front, left)
+  write(line.back, [])
+  write(line.size, left.length())
+}
+
+## Wakes `waiting`, which was taken out of its line, with `answer`.
+fn serve[A, B](waiting: Waiting[A, B], answer: B) -> () {
+  write(waiting.answer, answer)
+  Scheduler.serve(waiting.waiter)
+}
+
+# ---- Queue (`[task.queue]`) ----
+
+## `takers` wait only while `items` is empty, and `offerers` only while it is full.
+pub type Queue[A](
+  owner: Owner,
+  capacity: Int,
+  closed: Cell[Bool],
+  items: Line[A],
+  takers: Waits[(), Option[A]],
+  offerers: Waits[A, Bool],
+)
+
+## The init of the built-in handler `Queue`.
+pub fn queue[A](owner: Owner, capacity: Int) -> Queue[A] {
+  if capacity < 1 {
+    panic("queue needs a capacity of at least 1, but got #{capacity}")
+  } else {
+    Queue(owner:, capacity:, closed: cell(False), items: line(), takers: waits(), offerers: waits())
+  }
+}
+
+## Adds `value` at the end, and waits while the queue is full. False if the queue is closed.
+pub fn offer[A](q: Queue[A], value: A) -> Bool uses { Async } {
+  now_or_wait(
+    q.offerers,
+    q.owner,
+    "offer",
+    value,
+    False,
+    || {
+      if try_offer(q, value) {
+        Some(True)
+      } else {
+        if read(q.closed) { Some(False) } else { None }
+      }
+    },
+    || (),
+  )
+}
+
+## Takes the first value, and waits while the queue is empty. `None` if it is closed and empty.
+pub fn take[A](q: Queue[A]) -> Option[A] uses { Async } {
+  now_or_wait(
+    q.takers,
+    q.owner,
+    "take",
+    (),
+    None,
+    || {
+      try_take(q) match {
+        Some(value) -> Some(Some(value))
+        None        -> if read(q.closed) { Some(None) } else { None }
+      }
+    },
+    || (),
+  )
+}
+
+## Adds `value` if the queue is neither full nor closed: the first task that waits to take gets it.
+pub fn try_offer[A](q: Queue[A], value: A) -> Bool {
+  if read(q.closed) || read(q.items.size) >= q.capacity {
+    False
+  } else {
+    shift(q.takers.line) match {
+      Some(taker) -> serve(taker, Some(value))
+      None        -> push(q.items, value)
+    }
+    True
+  }
+}
+
+## Takes the first value if there is one. The value of the first task that waits to offer takes the
+## place that is free now.
+pub fn try_take[A](q: Queue[A]) -> Option[A] {
+  first = shift(q.items)
+  first match {
+    Some(_) -> shift(q.offerers.line) match {
+      Some(offerer) -> {
+        push(q.items, offerer.value)
+        serve(offerer, True)
+      }
+      None -> ()
+    }
+    None -> ()
+  }
+  first
+}
+
+pub fn size[A](q: Queue[A]) -> Int {
+  read(q.items.size)
+}
+
+pub fn is_closed[A](q: Queue[A]) -> Bool {
+  read(q.closed)
+}
+
+## The tasks that wait go on without an answer.
+pub fn close[A](q: Queue[A]) -> () {
+  if read(q.closed) {
+    ()
+  } else {
+    write(q.closed, True)
+    wake_all(q.takers.line)
+    wake_all(q.offerers.line)
+  }
+}
+
+fn wake_all[A, B](line: Line[Waiting[A, B]]) -> () {
+  shift(line) match {
+    Some(waiting) -> {
+      Scheduler.serve(waiting.waiter)
+      wake_all(line)
+    }
+    None -> ()
+  }
+}
+
+# ---- Semaphore (`[task.semaphore]`) ----
+
+## `free` counts the permits that no task holds. A task in the line brought the number it asks for.
+pub type Semaphore(owner: Owner, permits: Int, free: Cell[Int], waits: Waits[Int, ()])
+
+## The init of the built-in handler `Semaphore`.
+pub fn semaphore(owner: Owner, permits: Int) -> Semaphore {
+  if permits < 1 {
+    panic("semaphore needs at least 1 permit, but got #{permits}")
+  } else {
+    Semaphore(owner:, permits:, free: cell(permits), waits: waits())
+  }
+}
+
+## The init of `Permits`: takes `n` permits, and waits until they are free and no task is ahead.
+pub fn acquire(s: Semaphore, n: Int) -> () uses { Async } {
+  now_or_wait(
+    s.waits,
+    s.owner,
+    "Permits",
+    n,
+    (),
+    || if take_permits(s, n, "Permits") { Some(()) } else { None },
+    || grant(s),
+  )
+}
+
+## The init of `TryPermits`: takes `n` permits if they are free and no task waits.
+pub fn try_acquire(s: Semaphore, n: Int) -> Bool {
+  take_permits(s, n, "TryPermits")
+}
+
+fn take_permits(s: Semaphore, n: Int, by: String) -> Bool {
+  if n < 1 { panic("`#{by}` needs at least 1 permit, but got #{n}") } else { () }
+  if n > s.permits {
+    panic("`#{by}` asked for #{n} permits of a semaphore with #{s.permits}")
+  } else {
+    ()
+  }
+  free = read(s.free)
+  if read(s.waits.line.size) > 0 || free < n {
+    False
+  } else {
+    write(s.free, free - n)
+    True
+  }
+}
+
+## The release of both.
+pub fn release(s: Semaphore, n: Int) -> () {
+  write(s.free, read(s.free) + n)
+  grant(s)
+}
+
+pub fn available(s: Semaphore) -> Int {
+  read(s.free)
+}
+
+## Gives permits to the tasks at the front of the line while enough are free for the first.
+fn grant(s: Semaphore) -> () {
+  read(s.waits.line.front) match {
+    [first, ..] where first.value <= read(s.free) -> {
+      shift(s.waits.line)
+      write(s.free, read(s.free) - first.value)
+      serve(first, ())
+      grant(s)
+    }
+    _ -> ()
+  }
+}
+
+# ---- Generator (`[api.std.generator]`) ----
+
+## What the code of a generator uses. `calls` are the calls of `next` that wait, with their inputs,
+## and `stops` the code that is stopped at a `yield`, with its values. `returned` is the `id` of the
+## stop whose value a `next` returned: it is the first of `stops`, and goes on with the next input.
+pub type Yields[Y, I](
+  owner: Owner,
+  calls: Waits[I, Option[Y]],
+  stops: Waits[Y, Option[I]],
+  returned: Cell[Int],
+)
+
+## `result` is how the body ended.
+pub type Generator[Y, I, A, E](
+  yields: Yields[Y, I],
+  body: fn(Yields[Y, I], I) -> A fails E uses { Async },
+  begun: Cell[Bool],
+  result: Cell[Option[Exit[A, E]]],
+)
+
+## The init of the built-in handler `Generator`. `body` runs its body, which yields to its argument.
+pub fn generator[Y, I, A, E](
+  owner: Owner,
+  body: fn(Yields[Y, I], I) -> A fails E uses { Async },
+) -> Generator[Y, I, A, E] {
+  Generator(
+    yields: Yields(owner:, calls: waits(), stops: waits(), returned: cell(-1)),
+    body:,
+    begun: cell(False),
+    result: cell(None),
+  )
+}
+
+## Gives the code `input`, and returns the first value that was yielded and not returned yet, or how
+## the body ended, whose failure the operation raises. Waits behind the calls made before.
+pub fn next[Y, I, A, E](g: Generator[Y, I, A, E], input: I) -> Exit[Step[Y, A], E] uses { Async } {
+  calls = g.yields.calls
+  answer = now_or_wait(
+    calls,
+    g.yields.owner,
+    "next",
+    input,
+    None,
+    || if read(calls.line.size) > 0 { None } else { step(g, Scheduler.waiter(), input) },
+    || serve_calls(g),
+  )
+  answer match {
+    Some(value) -> Success(Yielded(value))
+    None -> read(g.result) match {
+      Some(Success(value)) -> Success(Done(value))
+      Some(Failure(cause)) -> Failure(cause)
+      None                 -> panic("a generator ended without a result")
+    }
+  }
+}
+
+## Serves the calls at the front while there is something to give them. The first one gives its
+## input when the one before it has returned.
+fn serve_calls[Y, I, A, E](g: Generator[Y, I, A, E]) -> () {
+  calls = g.yields.calls.line
+  read(calls.front) match {
+    [call, ..] -> step(g, call.waiter, call.value) match {
+      Some(answer) -> {
+        shift(calls)
+        serve(call, answer)
+        serve_calls(g)
+      }
+      None -> ()
+    }
+    [] -> ()
+  }
+}
+
+## Runs the code for the call `caller`, whose turn it is, until it stops, and returns the answer of
+## the call if there is one. `input` goes to the code whose value was returned last. If that was
+## interrupted, or an interrupted call gave it its input, the code is not stopped and `input` is
+## discarded.
+fn step[Y, I, A, E](g: Generator[Y, I, A, E], caller: Waiter, input: I) -> Option[Option[Y]] {
+  y = g.yields
+  if read(g.begun) {
+    Scheduler.resume(
+      y.owner,
+      caller,
+      returned_stop(y) match {
+        Some(stop) -> {
+          shift(y.stops.line)
+          write(stop.answer, Some(input))
+          stop.waiter
+        }
+        None -> Scheduler.waiter()
+      },
+    )
+  } else {
+    write(g.begun, True)
+    Scheduler.begin(y.owner, caller, || run_body(g, input), || serve_calls(g))
+  }
+  read(y.stops.line.front) match {
+    [stop, ..] -> {
+      write(y.returned, stop.id)
+      Some(Some(stop.value))
+    }
+    [] -> read(g.result) match {
+      Some(_) -> Some(None)
+      None    -> None
+    }
+  }
+}
+
+## Raises a defect again, since it is one of the release if that ends the body.
+fn run_body[Y, I, A, E](g: Generator[Y, I, A, E], input: I) -> () fails E uses { Async } {
+  result = Scheduler.attempt_kept(|| (g.body)(g.yields, input))
+  write(g.result, Some(result))
+  result match {
+    Success(_)     -> ()
+    Failure(cause) -> Cause.raise(cause)
+  }
+}
+
+## The code whose value was returned last, if it is still stopped.
+fn returned_stop[Y, I](y: Yields[Y, I]) -> Option[Waiting[Y, Option[I]]] {
+  read(y.stops.line.front) match {
+    [stop, ..] where stop.id == read(y.returned) -> Some(stop)
+    _                                            -> None
+  }
+}
+
+## `yield value`: stops until the `next` after the one that returns `value`.
+pub fn yield_value[Y, I](y: Yields[Y, I], value: Y) -> I uses { Async } {
+  now_or_wait(y.stops, y.owner, "yield", value, None, || None, || ()) match {
+    Some(input) -> input
+    None        -> panic("a yield went on without an input")
+  }
+}
+
+## The release: a body that has not ended is interrupted.
+pub fn close_generator[Y, I, A, E](g: Generator[Y, I, A, E]) -> () uses { Async } {
+  Scheduler.close(g.yields.owner)
+}

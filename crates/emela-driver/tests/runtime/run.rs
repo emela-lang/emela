@@ -1,4 +1,4 @@
-//! Plugs hand-written JS in place of the output stage and runs node through the `emela run`
+//! Plugs hand-written JS in place of the output stage and runs the JS host through the `emela run`
 //! path.
 
 use std::path::{Path, PathBuf};
@@ -8,9 +8,10 @@ use emela_core::{BinOp, Builtin, Expr, FnId, OpTy, TypeId};
 use emela_driver::{
     Analysis, Backend, BuildOutput, Checked, CoreJs, DEFECT_EXIT_CODE, Diagnostic, FileId,
     Frontend, Input, LexOnly, Lower, MemoryFiles, Output, OutputFile, Parsed, RunOptions,
-    RunOutput, SourceFile, build, run,
+    RunOutput, SourceFile, build, js_host_program, run,
 };
 use emela_resolve::ModuleId;
+use emela_syntax::SyntaxFeatures;
 
 mod effects;
 mod stdlib;
@@ -58,7 +59,7 @@ fn run_js(
     js: &str,
     args: &[&str],
 ) -> (Analysis, Option<RunOutput>) {
-    run_with(name, sources, js, args, PathBuf::from("node"))
+    run_with(name, sources, js, args, js_host_program())
 }
 
 fn run_with(
@@ -215,7 +216,7 @@ struct HandBuiltIr(emela_core::Module);
 impl Frontend for HandBuiltIr {
     type Program = emela_core::Module;
 
-    fn parse(&mut self, _: ModuleId, _: FileId, _: &SourceFile) -> Parsed {
+    fn parse(&mut self, _: ModuleId, _: FileId, _: &SourceFile, _: SyntaxFeatures) -> Parsed {
         Parsed::default()
     }
 
@@ -262,7 +263,7 @@ fn run_ir(name: &str, module: emela_core::Module) -> RunOutput {
     let input = Input::resolve(&fs, Path::new("app")).unwrap();
     let options = RunOptions {
         out_dir: out_dir(name),
-        js_host: emela_driver::js_host_program(),
+        js_host: js_host_program(),
         args: Vec::new(),
         output: Output::Capture,
     };
@@ -389,10 +390,10 @@ fn run_source(name: &str, main: &str) -> RunOutput {
 }
 
 fn run_source_with(name: &str, main: &str, frontend: &mut Lower) -> RunOutput {
-    run_source_in(name, main, frontend, PathBuf::from("node"))
+    run_source_in(name, main, frontend, js_host_program())
 }
 
-/// Like `run_source_with`, with a given node executable.
+/// Like `run_source_with`, with a given JS host.
 fn run_source_in(name: &str, main: &str, frontend: &mut Lower, js_host: PathBuf) -> RunOutput {
     let sources = [("app/Pome.toml", ""), ("app/src/main.emel", main)];
     let fs = MemoryFiles::new(sources.iter().copied());
@@ -415,6 +416,132 @@ fn run_source_in(name: &str, main: &str, frontend: &mut Lower, js_host: PathBuf)
         analysis.diagnostics
     );
     output.unwrap()
+}
+
+#[test]
+fn a_value_that_shares_its_parts_is_compared_part_by_part() {
+    // Each tree has 1,001 objects, and 2^1000 paths lead to its leaf.
+    let output = run_source(
+        "shared-parts",
+        r#"
+enum Tree {
+  Leaf(Float)
+  Node(Tree, Tree)
+} derive Eq
+
+fn doubled(depth: Int, x: Float) -> Tree {
+  if depth == 0 {
+    Leaf(x)
+  } else {
+    tree = doubled(depth - 1, x)
+    Node(tree, tree)
+  }
+}
+
+fn compare(text: String) -> () {
+  x = Float.parse(text) escape { ParseError(_) -> 0.0 }
+  tree = doubled(1000, x)
+  dbg((tree == tree, tree != tree, tree == Leaf(x)))
+  other = doubled(1000, x)
+  dbg((tree == other, (tree, 0) == (other, 1), tree == doubled(1000, x + 1.0)))
+  ()
+}
+
+fn main() {
+  compare("1.5")
+  compare("NaN")
+}
+"#,
+    );
+    assert_eq!(
+        text(&output.stderr),
+        "(True, False, False)\n(True, False, False)\n(False, True, False)\n(False, False, False)\n"
+    );
+    assert_eq!(output.code, 0);
+}
+
+#[test]
+fn equality_opens_an_object_only_when_it_has_to() {
+    // `tree(d, x)` has 2^d paths to its leaf, and `opened` counts how often one of its nodes is read.
+    let (_, output) = run_js(
+        "equality-walk",
+        MAIN,
+        r#"
+import { $eq } from "./emela_runtime.mjs";
+let opened = 0;
+const pair = (left, right) => ({ get left() { opened++; return left; }, right });
+const deep = (depth, t) => depth === 0 ? t : ((t) => pair(t, t))(deep(depth - 1, t));
+const tree = (depth, x) => deep(depth, { x });
+const list = (head, tail) => ({ h: head, t: tail });
+const rows = (n, t) => { let all = null; for (; n > 0; n--) all = list(t, all); return all; };
+const show = (what, equal, most) => {
+  console.log(what, equal, opened <= most ? "few" : opened);
+  opened = 0;
+};
+const one = tree(20, 1.5);
+show("itself", $eq(one, one, true), 2000);
+show("itself, no Float", $eq(one, one), 0);
+show("a copy", $eq(one, tree(20, 1.5), true), 2000);
+show("a copy, no Float", $eq(one, tree(20, 1.5)), 2000);
+show("another leaf", $eq(one, tree(20, 2.5), true), 50);
+show("another second", $eq([one, 0], [tree(20, 1.5), 1], true), 2000);
+show("another head", $eq(list(0, one), list(1, one), true), 0);
+show("another head and tail", $eq(list(0, one), list(1, tree(20, 1.5)), true), 0);
+// One has 2^10 objects at the top and shares those below, the other the other way round.
+const wide = (depth, t) => depth === 0 ? t() : pair(wide(depth - 1, t), wide(depth - 1, t));
+const top = wide(10, () => tree(10, 1.5));
+const bottom = deep(10, wide(10, () => ({ x: 1.5 })));
+show("shared at other depths", $eq(top, bottom, true), 1_000_000);
+// What is known of the shared leaf on one side says nothing of the two on the other, however many
+// objects are opened before it.
+const wrap = (n, t) => n === 0 ? t : { t: wrap(n - 1, t) };
+const [a, b, c] = [{ x: 1.5 }, { x: 1.5 }, { x: 2.5 }];
+let wrong = 0;
+for (let n = 0; n < 200; n++) {
+  if ($eq(wrap(n, pair(a, a)), wrap(n, pair(b, c)), true)) wrong++;
+  if ($eq(wrap(n, pair(a, c)), wrap(n, pair(b, b)), true)) wrong++;
+}
+// `a` and `b` are known to be equal, and so are `c` and `d`: that says nothing of `a` and `d`.
+const d = { x: 2.5 };
+if ($eq([rows(999, a), rows(999, c), a], [rows(999, b), rows(999, d), d], true)) wrong++;
+console.log("wrong", wrong);
+// Each row has one object of its own and shares a chain of n. If one object in n + 1 were remembered, it
+// would always be one that no other row has.
+const chain = (n) => n === 0 ? null : pair(chain(n - 1), 1.5);
+opened = 0;
+let most = 0;
+for (let n = 0; n < 200; n++) {
+  const [one, other] = [0, 1].map(() => wrap(n, rows(999, chain(n))));
+  for (const right of [one, other]) {
+    if (!$eq(one, right, true)) wrong++;
+    most = Math.max(most, opened);
+    opened = 0;
+  }
+}
+show("rows that share a chain", wrong === 0, 0);
+console.log(most < 5_000 ? "few" : most);
+"#,
+        &[],
+    );
+    let output = output.unwrap();
+    assert_eq!(text(&output.stderr), "");
+    assert_eq!(
+        text(&output.stdout),
+        "\
+itself true few
+itself, no Float true few
+a copy true few
+a copy, no Float true few
+another leaf false few
+another second false few
+another head false few
+another head and tail false few
+shared at other depths true few
+wrong 0
+rows that share a chain true few
+few
+"
+    );
 }
 
 #[test]
@@ -614,6 +741,121 @@ console.log(p instanceof Promise, await p);
 await m.late_boom(0).catch((e) => console.log(e.name, e.message));
 "#;
     std::fs::write(dir.join("harness.mjs"), harness).unwrap();
+    let out = std::process::Command::new(js_host_program())
+        .arg("harness.mjs")
+        .current_dir(&dir)
+        .output()
+        .expect("cannot start the JS host");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        (text(&out.stdout), text(&out.stderr)),
+        (
+            "5 9 21 add,run\nhello, ann!\nundefined undefined undefined\n\
+             Defect division by zero\ntrue 10\nDefect division by zero\n",
+            ""
+        )
+    );
+}
+
+/// `dbg` of a value of the runtime shows nothing of what it is made of.
+#[test]
+fn dbg_hides_the_values_of_the_runtime() {
+    let main = r#"import Std.Queue.{Queue}
+import Std.Semaphore.{Semaphore}
+import Std.Task.{Tasks}
+
+fn main() {
+  with tasks = Tasks(), queue = Queue[Int](1), permits = Semaphore(1) {
+    task = tasks.start(|| 1)
+    dbg(task)
+    dbg(Some([task]))
+    dbg(queue)
+    dbg(permits)
+    ()
+  }
+}
+"#;
+    let output = run_source("dbg-runtime-values", main);
+    assert_eq!(
+        (output.code, text(&output.stderr)),
+        (0, "undefined\nSome([])\n<queue>\n<semaphore>\n")
+    );
+}
+
+/// Every call of an exported fn is a launch with a state of its own: the tasks, the waits and the
+/// exhaustion of one call do not touch another that is waiting for the host.
+#[test]
+fn js_exports_run_side_by_side() {
+    let main = r##"import Std.Exit.{Exit, Failure, Success}
+import Std.Cause
+import Std.Queue.{Queue}
+import Std.Task.{Tasks}
+
+@external(js, "console.log")
+pure fn print(s: String) -> ()
+
+@external(js, "globalThis.answer")
+suspend fn answer(name: String) -> Int
+
+effect Host {
+  suspend fn ask(name: String) -> Int
+}
+
+handler JsHost: Host {
+  fn ask(name) { answer(name) }
+}
+
+@export(js, "twice")
+fn twice(name: String) -> Int {
+  with JsHost, tasks = Tasks() {
+    answered = tasks.start(|| {
+      n = (use Host).ask(name)
+      print("#{name} answered")
+      n
+    })
+    answered.join() * 2
+  }
+}
+
+@export(js, "stuck")
+fn stuck(name: String) -> String {
+  with queue = Queue[Int](1) {
+    Exit.attempt(|| {
+      with inner = Queue[Int](1) { inner.take() escape { _ -> 0 } }
+    }) match {
+      Success(_) -> "took"
+      Failure(c) -> {
+        queue.try_offer(1) escape { _ -> False }
+        "#{name}: #{Cause.to_string(c)}"
+      }
+    }
+  }
+}
+
+fn main() { () }
+"##;
+    let sources = [("app/Pome.toml", ""), ("app/src/main.emel", main)];
+    let fs = MemoryFiles::new(sources.iter().copied());
+    let input = Input::resolve(&fs, Path::new("app")).unwrap();
+    let dir = out_dir("js-exports-side-by-side");
+    let (analysis, entry) = build(&fs, &input, &mut Lower::default(), &mut CoreJs, &dir);
+    assert!(entry.is_some(), "{:?}", analysis.diagnostics);
+    // `stuck` is exhausted while `a` and `b` wait for the host, which answers `b` and `d` before `a`.
+    let harness = r#"import * as m from "./main.mjs";
+const answers = {};
+globalThis.answer = (name) => new Promise((resolve) => { answers[name] = resolve; });
+const a = m.twice("a");
+const b = m.twice("b");
+console.log(await m.stuck("c"));
+answers.b(5);
+console.log(await b);
+const d = m.twice("d");
+answers.d(5);
+console.log(await d);
+answers.a(40);
+console.log(await a);
+"#;
+    std::fs::write(dir.join("harness.mjs"), harness).unwrap();
     let out = std::process::Command::new("node")
         .arg("harness.mjs")
         .current_dir(&dir)
@@ -623,8 +865,7 @@ await m.late_boom(0).catch((e) => console.log(e.name, e.message));
     assert_eq!(
         (text(&out.stdout), text(&out.stderr)),
         (
-            "5 9 21 add,run\nhello, ann!\nundefined undefined undefined\n\
-             Defect division by zero\ntrue 10\nDefect division by zero\n",
+            "c: defect: deadlock\nnote: the body waits in `take` of `inner`\nb answered\n10\nd answered\n10\na answered\n80\n",
             ""
         )
     );
@@ -639,23 +880,23 @@ fn js_bytes_cross_as_uint8_array() {
     let main = r##"import Std.Bytes.{Bytes}
 
 @external(js, "globalThis.hostBytes")
-fn host_bytes() -> Bytes uses {}
+pure fn host_bytes() -> Bytes
 
 @external(js, "globalThis.laterBytes")
 suspend fn later_bytes() -> Bytes
 
 @external(js, "globalThis.mutate")
-fn mutate() -> () uses {}
+pure fn mutate() -> ()
 
 @external(js, "globalThis.apply")
-fn apply(f: fn(Bytes) -> Int) -> Int uses {}
+pure fn apply(f: fn(Bytes) -> Int) -> Int
 
 effect Source {
   suspend fn next() -> Bytes
 }
 
 handler HostSource: Source {
-  suspend fn next(resume) { resume(later_bytes()) }
+  fn next() { later_bytes() }
 }
 
 @export(js, "size")
@@ -729,11 +970,11 @@ globalThis.laterBytes = async () => 7;
 await m.later().catch((e) => console.log(e.name, e.message));
 "#;
     std::fs::write(dir.join("harness.mjs"), harness).unwrap();
-    let out = std::process::Command::new("node")
+    let out = std::process::Command::new(js_host_program())
         .arg("harness.mjs")
         .current_dir(&dir)
         .output()
-        .expect("cannot start node");
+        .expect("cannot start the JS host");
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(
         (text(&out.stdout), text(&out.stderr)),
@@ -762,19 +1003,19 @@ fn js_unsigned_values_are_checked_from_the_host() {
     let main = r##"import Std.Array.{Array}
 
 @external(js, "globalThis.hostByte")
-fn host_byte() -> UInt8 uses {}
+pure fn host_byte() -> UInt8
 
 @external(js, "globalThis.hostLevels")
-fn host_levels() -> Array[UInt8] uses {}
+pure fn host_levels() -> Array[UInt8]
 
 @external(js, "globalThis.hostWord")
-fn host_word() -> UInt uses {}
+pure fn host_word() -> UInt
 
 @external(js, "globalThis.hostLong")
-fn host_long() -> UInt64 uses {}
+pure fn host_long() -> UInt64
 
 @external(js, "globalThis.apply")
-fn apply(f: fn(UInt) -> UInt) -> UInt uses {}
+pure fn apply(f: fn(UInt) -> UInt) -> UInt
 
 @export(js, "byte")
 fn byte() -> UInt8 { host_byte() }
@@ -798,10 +1039,7 @@ fn main() {
   ()
 }
 "##;
-    let sources = [
-        ("app/Pome.toml", "[experimental]\nunsigned-int = true\n"),
-        ("app/src/main.emel", main),
-    ];
+    let sources = [("app/Pome.toml", ""), ("app/src/main.emel", main)];
     let fs = MemoryFiles::new(sources.iter().copied());
     let input = Input::resolve(&fs, Path::new("app")).unwrap();
     let dir = out_dir("js-unsigned");
@@ -852,11 +1090,11 @@ globalThis.hostLevels = () => [0, 256];
 show(() => m.levels());
 "#;
     std::fs::write(dir.join("harness.mjs"), harness).unwrap();
-    let out = std::process::Command::new("node")
+    let out = std::process::Command::new(js_host_program())
         .arg("harness.mjs")
         .current_dir(&dir)
         .output()
-        .expect("cannot start node");
+        .expect("cannot start the JS host");
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(
         (text(&out.stdout), text(&out.stderr)),
@@ -909,35 +1147,35 @@ fn js_arrays_cross_as_js_arrays() {
 import Std.Bytes.{Bytes}
 
 @external(js, "globalThis.hostRows")
-fn host_rows() -> Array[String] uses {}
+pure fn host_rows() -> Array[String]
 
 @external(js, "globalThis.hostGrid")
-fn host_grid() -> Array[Array[Int]] uses {}
+pure fn host_grid() -> Array[Array[Int]]
 
 @external(js, "globalThis.hostChunks")
-fn host_chunks() -> Array[Bytes] uses {}
+pure fn host_chunks() -> Array[Bytes]
 
 @external(js, "globalThis.hostUnits")
-fn host_units() -> Array[()] uses {}
+pure fn host_units() -> Array[()]
 
 @external(js, "globalThis.laterRows")
 suspend fn later_rows() -> Array[String]
 
 @external(js, "globalThis.mutate")
-fn mutate() -> () uses {}
+pure fn mutate() -> ()
 
 @external(js, "globalThis.sum")
-fn sum(xs: Array[Int]) -> Int uses {}
+pure fn sum(xs: Array[Int]) -> Int
 
 @external(js, "globalThis.apply")
-fn apply(f: fn(Array[Int]) -> Int) -> Int uses {}
+pure fn apply(f: fn(Array[Int]) -> Int) -> Int
 
 effect Source {
   suspend fn next() -> Array[String]
 }
 
 handler HostSource: Source {
-  suspend fn next(resume) { resume(later_rows()) }
+  fn next() { later_rows() }
 }
 
 @export(js, "size")
@@ -1040,11 +1278,11 @@ globalThis.laterRows = async () => "later";
 await m.later().catch((e) => console.log(e.name, e.message));
 "#;
     std::fs::write(dir.join("harness.mjs"), harness).unwrap();
-    let out = std::process::Command::new("node")
+    let out = std::process::Command::new(js_host_program())
         .arg("harness.mjs")
         .current_dir(&dir)
         .output()
-        .expect("cannot start node");
+        .expect("cannot start the JS host");
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(
         (text(&out.stdout), text(&out.stderr)),
@@ -1166,4 +1404,24 @@ fn lowered_int_arithmetic_wraps() {
         (output.code, text(&output.stdout), text(&output.stderr)),
         (0, "", "-2147483648\n")
     );
+}
+
+/// The formatter makes the line breaks LF (`[fmt.io]`), also in a multiline string, whose value stays
+/// the same (`[fmt.literal]`): there a CR LF is one line break (`[lex.source]`), and any other CR is
+/// part of the value.
+#[test]
+fn formatting_crlf_keeps_the_value_of_a_multiline_string() {
+    let written = "fn main() {\r\n  dbg(\"\"\"\r\n    x\r\r\n    y\r#{1}\r\n    z\r\n    \"\"\")\r\n  ()\r\n}\r\n";
+    let formatted = emela_driver::format_source(Path::new("main.emel"), written)
+        .unwrap()
+        .unwrap();
+    assert!(formatted.contains("    z\n"), "{formatted:?}");
+    for (name, source) in [("crlf", written), ("crlf-formatted", &formatted)] {
+        let output = run_source(name, source);
+        assert_eq!(
+            (output.code, text(&output.stdout), text(&output.stderr)),
+            (0, "", "\"x\\r\\ny\\r1\\nz\"\n"),
+            "{name}"
+        );
+    }
 }

@@ -3,8 +3,8 @@
 use std::path::Path;
 
 use emela_driver::{
-    Dependencies, DependencyPome, DependencyRef, Features, Input, MemoryFiles, Target, Typecheck,
-    check, check_dependency_targets,
+    Dependencies, DependencyPome, DependencyRef, Features, Frontend, Input, MemoryFiles, Target,
+    Typecheck, check, check_dependency_targets,
 };
 
 // The project depends on quince (github.com/acme/quince); quince depends on http-kit, which it
@@ -145,6 +145,13 @@ fn checks_root_names() {
         check("Util")
     );
     assert!(check("Std")[0].starts_with("E2002"), "{:?}", check("Std"));
+    assert!(
+        check("Rootstock")[0].starts_with(
+            "E2002 `Rootstock` is reserved and cannot be the root name of `github.com/acme/quince`"
+        ),
+        "{:?}",
+        check("Rootstock")
+    );
     assert!(check("List")[0].starts_with("E2002"), "{:?}", check("List"));
     assert!(
         check("lower")[0].starts_with("E2305"),
@@ -153,9 +160,29 @@ fn checks_root_names() {
     );
 }
 
+/// `[module.pome]`: a Pome whose own root name is `Rootstock` is E2002, unless the depending side
+/// gives it another one.
+#[test]
+fn a_pome_named_rootstock_needs_another_root_name() {
+    let app = "import Quin\nimport Quin.Router\n\nfn main() {\n  Quin.answer() + Router.route()\n  ()\n}\n";
+    let named = |module| {
+        let mut dependencies = dependencies(module, COMPILER);
+        dependencies.pomes[0].name = "github.com/acme/rootstock".into();
+        dependencies.pomes[0].last_element = "rootstock".into();
+        diagnostics(&files(app, ROUTER), dependencies)
+    };
+    let found = named(None);
+    assert!(
+        found[0].starts_with("E2002 `Rootstock` is reserved"),
+        "{found:?}"
+    );
+    assert_eq!(named(Some("Quin")), Vec::<String>::new());
+}
+
 #[test]
 fn allows_external_only_when_the_project_says_so() {
-    let router = "@external(js, \"./x.mjs\", \"f\")\nfn f() -> Int uses {}\n\npub fn route() -> Int { f() }\n";
+    let router =
+        "@external(js, \"./x.mjs\", \"f\")\npure fn f() -> Int\n\npub fn route() -> Int { f() }\n";
     let app = "import Quince\n\nfn main() {\n  Quince.answer()\n  ()\n}\n";
     let found = diagnostics(&files(app, router), dependencies(None, COMPILER));
     assert!(
@@ -171,9 +198,9 @@ fn allows_external_only_when_the_project_says_so() {
         Vec::<String>::new()
     );
 
-    // A `pub` external fn MAY be in a dependency (`[ext.decl]`). One declared
-    // with `uses {}` is called from the depending side as any pub fn.
-    let public = "@external(js, \"./x.mjs\", \"f\")\npub fn f() -> Int uses {}\n\npub fn route() -> Int { f() }\n";
+    // A `pub` external fn MAY be in a dependency (`[ext.decl]`). A pure
+    // fn is called from the depending side as any pub fn.
+    let public = "@external(js, \"./x.mjs\", \"f\")\npub pure fn f() -> Int\n\npub fn route() -> Int { f() }\n";
     let app_calls = "import Quince.Router\n\nfn main() {\n  Router.f()\n  ()\n}\n";
     assert_eq!(
         diagnostics(&files(app_calls, public), allowed.clone()),
@@ -195,7 +222,7 @@ fn allows_external_only_when_the_project_says_so() {
 /// host for them.
 #[test]
 fn external_functions_of_a_dependency_keep_their_external() {
-    let router = "@external(js, \"./x.mjs\", \"f\")\npub fn f() -> Int\n\npub fn route() -> Int { 1 }\n\npub effect Raw {\n  fn read() -> Int\n}\n\npub handler RawHost: Raw {\n  fn read() { f() }\n}\n\npub effect Run {\n  fn run(g: fn() -> Int uses { External }) -> Int\n}\n\npub handler Runner: Run {\n  fn run(g) { g() }\n}\n";
+    let router = "@external(js, \"./x.mjs\", \"f\")\npub fn f() -> Int\n\npub fn route() -> Int { 1 }\n\npub effect Raw {\n  fn read() -> Int\n}\n\npub handler RawHost: Raw {\n  fn read() { f() }\n}\n\npub effect Run {\n  fn run(g: fn() -> Int uses { External, Io }) -> Int\n}\n\npub handler Runner: Run {\n  fn run(g) { g() }\n}\n";
     let mut allowed = dependencies(None, COMPILER);
     allowed.allow_external = vec!["github.com/acme/quince".into()];
 
@@ -480,91 +507,68 @@ fn option_error_operators_follow_each_pome() {
     );
 }
 
-/// `[intro.experimental]`, `[module.pome]`: `unsigned-int` hides only names. quince enables it
-/// and returns and takes a UInt; the project does not, so it cannot write `UInt` or `UInt.to_int`,
-/// but a UInt from quince is typed as usual and passed back to quince. Its match on `Shape`
-/// without the unsigned variants is exhaustive.
+/// `[intro.experimental]`, `[module.pome]`: each Pome is read with its own features. quince enables
+/// `ensure` and writes an ensure statement; in the project, which does not, one is E1109, and
+/// `ensure` and `instead` are names (W1001, `[kw.future]`).
 #[test]
-fn unsigned_int_values_cross_pomes() {
+fn ensure_follows_each_pome() {
+    let main = "import Quince\n\nfn main() {\n  instead = Quince.first([1])\n  ensure instead > 0 instead { () }\n  ()\n}\n";
     let fs = MemoryFiles::new([
         ("app/Pome.toml", ""),
-        (
-            "app/src/main.emel",
-            r#"import Quince
-import Std.Shape.{Shape}
-
-fn kind(s: Shape) -> String {
-  s match {
-    Shape.Bool -> "Bool"
-    Shape.Int -> "Int"
-    Shape.Int64 -> "Int64"
-    Shape.Float -> "Float"
-    Shape.String -> "String"
-    Shape.Bytes -> "Bytes"
-    Shape.Any -> "Dynamic"
-    Shape.List(_) -> "List"
-    Shape.Option(_) -> "Option"
-    Shape.Map(key: _, value: _) -> "Map"
-    Shape.Record(name:, fields: _) -> name
-    Shape.Variants(name:, variants: _) -> name
-    Shape.Ref(name) -> name
-    Shape.Named(name:, shape: _) -> name
-    Shape.Annotated(shape: _, notes: _) -> "annotated"
-  }
-}
-
-fn main() {
-  n = Quince.seconds()
-  m = Quince.twice(n)
-  dbg(m)
-  a: UInt = n
-  b = UInt.to_int(m)
-  ()
-}
-"#,
-        ),
+        ("app/src/main.emel", main),
         ("deps/quince/Pome.toml", ""),
         (
             "deps/quince/src/lib.emel",
-            "pub fn seconds() -> UInt { 3 }\n\npub fn twice(n: UInt) -> UInt { n * 2 }\n",
+            "pub fn first(xs: List[Int]) -> Int {\n  ensure [x, ..] = xs instead { 0 }\n  x\n}\n",
         ),
         ("deps/http-kit/Pome.toml", ""),
         ("deps/http-kit/src/lib.emel", "pub fn get() -> Int { 3 }\n"),
     ]);
     let mut deps = dependencies(None, COMPILER);
-    deps.pomes[0].experimental = Features::new([emela_resolve::UNSIGNED_INT]);
+    deps.pomes[0].experimental = Features::new(["ensure"]);
     assert_eq!(
         diagnostics(&fs, deps),
         [
-            "E2101 cannot find type `UInt` in this scope",
-            "E2101 cannot find module or trait `UInt` in this scope",
+            "E1109 `ensure` is an experimental statement",
+            "W1001 `instead` will be a reserved word",
+            "W1001 `instead` will be a reserved word",
         ]
     );
 }
 
-/// `[data.basic]`: a module that does not enable `unsigned-int` does not find the functions of
-/// the core module `UInt` by a method call either, on a UInt from a Pome that enables it. The
-/// functions of traits are found as for any other type.
+/// Renaming writes the new name in every Pome that uses it, so a word that the feature `ensure`
+/// reserves in one of them is refused, wherever the renaming starts (`[kw.reserved]`).
 #[test]
-fn methods_of_unsigned_int_values_are_hidden() {
+fn renaming_follows_the_reserved_words_of_each_pome() {
+    let main = "import Quince\n\nfn main() {\n  one = Quince.first()\n  dbg(one)\n  ()\n}\n";
+    let quince = "pub fn first() -> Int { 1 }\n";
     let fs = MemoryFiles::new([
         ("app/Pome.toml", ""),
-        (
-            "app/src/main.emel",
-            "import Quince\n\nfn main() {\n  n = Quince.seconds()\n  dbg(n.show())\n  dbg(n.to_int64())\n  ()\n}\n",
-        ),
+        ("app/src/main.emel", main),
         ("deps/quince/Pome.toml", ""),
-        (
-            "deps/quince/src/lib.emel",
-            "pub fn seconds() -> UInt { 3 }\n\npub fn wide() -> Int64 { seconds().to_int64() }\n",
-        ),
+        ("deps/quince/src/lib.emel", quince),
         ("deps/http-kit/Pome.toml", ""),
         ("deps/http-kit/src/lib.emel", "pub fn get() -> Int { 3 }\n"),
     ]);
-    let mut deps = dependencies(None, COMPILER);
-    deps.pomes[0].experimental = Features::new([emela_resolve::UNSIGNED_INT]);
-    assert_eq!(
-        diagnostics(&fs, deps),
-        ["E3107 type `UInt` has no field or function `to_int64`"]
-    );
+    let renames = |app: &[&str], dependency: &[&str], path: &str, text: &str, name: &str| {
+        let mut input = Input::resolve(&fs, Path::new("app")).unwrap();
+        input.dependencies = dependencies(None, COMPILER);
+        input.dependencies.pomes[0].experimental = Features::new(dependency.iter().copied());
+        input.experimental = app.iter().map(|name| (*name).to_owned()).collect();
+        let (analysis, program) = check(&fs, &input, &mut Typecheck::default());
+        let file = analysis.sources.file_id(Path::new(path)).unwrap();
+        let at = u32::try_from(text.find(name).unwrap()).unwrap().into();
+        <Typecheck>::rename(&program.unwrap(), &analysis, file, at, "instead").is_ok()
+    };
+    let from_main = ("/app/src/main.emel", main);
+    let from_quince = ("/deps/quince/src/lib.emel", quince);
+    for (path, text) in [from_main, from_quince] {
+        assert!(renames(&[], &[], path, text, "first"), "{path}");
+        assert!(!renames(&["ensure"], &[], path, text, "first"), "{path}");
+        assert!(!renames(&[], &["ensure"], path, text, "first"), "{path}");
+    }
+    // A name that only a Pome without the feature uses.
+    let (path, text) = from_main;
+    assert!(renames(&[], &["ensure"], path, text, "one"));
+    assert!(!renames(&["ensure"], &[], path, text, "one"));
 }

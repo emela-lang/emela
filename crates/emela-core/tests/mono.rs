@@ -2,7 +2,10 @@
 
 use crate::support;
 
-use emela_core::{Module, Roots, Type, dump, monomorphize, monomorphize_from, verify_monomorphic};
+use emela_core::{
+    Module, Roots, Type, dump, monomorphize, monomorphize_from, monomorphize_traced,
+    verify_monomorphic,
+};
 use support::{lower_files, try_lower_off};
 
 /// Monomorphizes from the exported functions and checks the result with the verifier.
@@ -184,7 +187,8 @@ fn main() {
 }
 
 /// A generic function with State[S] in its R: the evidence table key `State[$modify.0]` becomes
-/// the caller's `State[Int]` and `State[String]`, and State.run's handler is built per state type.
+/// the caller's `State[Int]` and `State[String]`, and `State.run`, a function written with the handler State, is copied per
+/// state type.
 #[test]
 fn state_run_and_effects_with_type_arguments() {
     let m = mono(&lower_files(&[(
@@ -217,7 +221,14 @@ fn main() {
     )]));
     insta::assert_snapshot!(parts(
         &m,
-        &["fn main(", "fn modify[", "fn twice[", "fn both(", "effect "]
+        &[
+            "fn main(",
+            "fn modify[",
+            "fn twice[",
+            "fn both(",
+            "fn Std.State.run[",
+            "effect "
+        ]
     ));
 }
 
@@ -341,8 +352,60 @@ enum Node[T] {
         effects(
             "  n = Leaf(1)\n  n match {\n    Leaf(x) -> { _ = dbg(x) }\n    Inner(_) -> ()\n  }\n"
         ),
-        ["Cell[Node[Int]]"]
+        Vec::<String>::new()
     );
+}
+
+/// An enum that contains itself at a different type argument (`Nest[List[T]]` in `Nest[T]`) with a
+/// generic capability field (`use Cell[T]`), and a 9-step cyclic enum with `Queue[A]`, monomorphize
+/// cleanly without adding synthetic type parameters to the enum (#1168).
+#[test]
+fn polymorphic_recursive_enum_with_capability_fields() {
+    let src = "\
+import Std.Queue.{Queue}
+
+effect Cell[T] {
+  fn get() -> T
+}
+
+enum Nest[T] {
+  End(use Cell[T])
+  More(Nest[List[T]])
+}
+
+enum Ring[A, B, C, D, E, F, G, H, I] {
+  Stop(use Queue[A])
+  Step(Ring[B, C, D, E, F, G, H, I, A])
+}
+
+handler Seven: Cell[Int] {
+  fn get() { 7 }
+}
+
+handler Singleton: Cell[List[Int]] {
+  fn get() { [42] }
+}
+
+fn main() {
+  with c = Seven, s = Singleton, q = Queue(4) {
+    a = End(c)
+    a match {
+      End(d) -> { _ = dbg(d.get()) }
+      More(_) -> ()
+    }
+    b: Nest[Int] = More(End(s))
+    b match {
+      More(End(d)) -> { _ = dbg(d.get()) }
+      _ -> ()
+    }
+    r: Ring[Int, Bool, String, Int, Bool, String, Int, Bool, String] = Stop(q)
+    _ = dbg(r)
+  }
+}
+";
+    let m = mono(&lower_files(&[("main.emel", src)]));
+    assert!(dump(&m).contains("End(handler Cell[A])"));
+    assert!(dump(&m).contains("Stop(handler Std.Queue.Queue[A])"));
 }
 
 /// An exported fn with a type parameter that its boundary types do not use is instantiated at
@@ -364,6 +427,226 @@ fn main() {
 ",
     )]));
     insta::assert_snapshot!(parts(&m, &["fn main(", "fn count"]));
+}
+
+/// A `main` whose inferred type has a type parameter is instantiated at `Never` under its own name.
+/// Lowering a trait function that takes a `Self` for `Never` leaves no call without an impl: the
+/// function is never called.
+#[test]
+fn a_generic_main_is_instantiated_at_never() {
+    let m = lower_files(&[("main.emel", "fn main() {\n  dbg(List.sort([]))\n}\n")]);
+    insta::assert_snapshot!(parts(&mono(&m), &["fn main(", "fn Ord.compare["]));
+    let roots: Vec<_> = (m.functions.iter())
+        .filter(|(_, f)| f.exported)
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(monomorphize_traced(&m, &roots).missing_impls, []);
+}
+
+/// The calls without an impl that monomorphizing the exported functions of `text` finds.
+fn missing_impls(text: &str) -> Vec<(String, String)> {
+    let m = lower_files(&[("main.emel", text)]);
+    let roots: Vec<_> = (m.functions.iter())
+        .filter(|(_, f)| f.exported)
+        .map(|(id, _)| id)
+        .collect();
+    let out = monomorphize_traced(&m, &roots);
+    assert_monomorphic(&out.module);
+    out.missing_impls
+}
+
+/// `Never` has no impl of a trait it satisfies, which is an error only where the impl can be asked
+/// for: not in what takes a value of `Never`, or of a type that needs one, not after a call that
+/// never returns, and not in the `show` of an error that nothing fails with.
+#[test]
+fn an_impl_of_never_is_missing_only_where_it_can_be_called() {
+    let decls = "\
+trait Make {
+  fn make() -> Self
+  fn again(self) -> Self { Make.make() }
+}
+
+trait Work {
+  fn work(self) -> Self
+}
+
+impl Never: Work {
+  fn work(self) { Make.make() }
+}
+
+type Box[A](x: A, n: Int)
+
+trait Tag {
+  fn pair(p: (Self, Int)) -> Self
+  fn box(b: Box[Self]) -> Self
+}
+
+error Bad
+
+error Holds(x: Option[Never])
+
+error Shown
+
+impl Shown: Show {
+  fn show(self) { missing() }
+}
+
+fn missing() -> Never { Make.make() }
+
+fn hold() -> Int fails Holds { fail Holds(x: None) }
+
+fn show_none(x: Never) -> Int fails Shown {
+  _ = x
+  fail Shown
+}
+
+fn show_one() -> Int fails Shown { fail Shown }
+
+fn stop() -> Never fails Bad { fail Bad }
+
+fn remake[A: Make](x: A) -> A {
+  _ = x
+  Make.make()
+}
+
+fn each[A: Make](xs: List[A]) -> List[A] { List.map(xs, |_| Make.make()) }
+
+fn fill[A: Make](xs: List[A]) -> List[A] {
+  xs match {
+    []        -> []
+    [_, ..ys] -> [Make.make(), ..fill(ys)]
+  }
+}
+
+fn has[A: Make](x: Option[A]) -> Bool { [x, Some(Make.make())].length() > 0 }
+
+fn guarded[A: Make](x: Option[A]) -> List[A] {
+  x match {
+    Some(_) where has(x) -> [Make.make()]
+    _                    -> []
+  }
+}
+
+fn after[A: Make]() -> List[A] fails Bad {
+  x = (1, stop())
+  _ = x
+  [Make.make()]
+}
+
+fn beside[A: Make](n: Int) -> List[A] fails Bad {
+  if n == 0 { (stop(), [Make.make()]) match { (_, xs) -> xs } } else {
+    [stop(), Make.make(), ..[Make.make()]]
+  }
+}
+
+fn shown[A: Make](x: Option[A]) -> List[A] fails Bad {
+  _ = \"#{stop()} #{has(x)}\"
+  []
+}
+
+fn compared[A: Make](x: Option[A]) -> List[A] fails Bad {
+  _ = has(Some(stop())) == has(x)
+  []
+}
+
+fn made[A: Make]() -> List[A] { [Make.make()] }
+
+fn empty[A: Make](xs: List[A]) -> List[A] {
+  xs match {
+    [] -> [Make.make()]
+    _  -> xs
+  }
+}
+
+fn before[A: Make](xs: List[A]) -> List[A] fails Bad {
+  _ = [Make.make(), ..xs]
+  stop()
+}
+
+fn first[A: Make]() -> List[A] fails Bad {
+  ([Make.make()], stop()) match { (xs, _) -> xs }
+}
+
+fn caught[A: Make]() -> List[A] { stop() escape { Bad -> [Make.make()] } }
+
+fn either[A: Make](n: Int) -> List[A] {
+  if n > 0 { [] } else { [Make.make()] }
+}
+
+fn both[A: Make](n: Int, x: Option[A]) -> Option[A] {
+  _ = n > 0 && has(x)
+  x
+}
+";
+    let make = ("Make.make".to_owned(), "Never".to_owned());
+    for (main, missing) in [
+        ("List.map([], Work.work)", vec![]),
+        ("List.map([], Make.again)", vec![]),
+        ("List.map([], Tag.pair)", vec![]),
+        ("List.map([], Tag.box)", vec![]),
+        ("List.map([], remake)", vec![]),
+        ("each([])", vec![]),
+        ("fill([])", vec![]),
+        ("guarded(None)", vec![]),
+        ("after()", vec![]),
+        ("beside(0)", vec![]),
+        ("shown(None)", vec![]),
+        ("compared(None)", vec![]),
+        ("hold() escape { Holds(Some(_)) -> missing() }", vec![]),
+        ("List.map([], show_none)", vec![]),
+        ("made()", vec![make.clone()]),
+        ("empty([])", vec![make.clone()]),
+        ("before([])", vec![make.clone()]),
+        ("first()", vec![make.clone()]),
+        ("caught()", vec![make.clone()]),
+        ("either(0)", vec![make.clone()]),
+        ("both(0, None)", vec![make.clone()]),
+        (
+            "hold() escape { Holds(None) -> missing() }",
+            vec![make.clone()],
+        ),
+        ("show_one()", vec![make]),
+    ] {
+        let text = format!("{decls}\nfn main() {{\n  {main}\n}}\n");
+        assert_eq!(missing_impls(&text), missing, "{main}");
+    }
+}
+
+/// A type has values if one can be made in finitely many steps, whatever holds what and whichever
+/// type is looked at first. The program makes the values in `made`, at other types.
+#[test]
+fn which_types_need_a_value_of_never() {
+    let chain = "enum Chain[A] {\n  Link(Chain[A])\n  End(A)\n}\n";
+    let ended = "enum Chain[A] {\n  Link(Chain[A])\n  End(A)\n  Empty\n}\n";
+    let even = "enum Even[A] {\n  Even(Odd[A])\n  Zero\n}\n\nenum Odd[A] {\n  Odd(Even[A])\n}\n";
+    let boxed = "type Box[A](x: A)\n";
+    // Holds itself with ever larger arguments.
+    let grown = "enum Tree[A] {\n  Branch(Tree[List[A]], Tree[Option[A]])\n  Leaf(A)\n}\n";
+    // Need a value of `Never` too. The target makes values of them.
+    let given = "@external(c, \"./host.c\", \"tree\")\nfn given() -> List[Tree[Int]]\n";
+    let first = format!("enum Tree[A] {{\n  Branch(Never, Tree[List[A]])\n}}\n\n{given}");
+    let last = format!("enum Tree[A] {{\n  Branch(Tree[List[A]], Never)\n}}\n\n{given}");
+    for (decls, made, ty, has_values) in [
+        (chain, "Link(End(1))", "Chain[A]", false),
+        (chain, "Link(End(1))", "(Int, Chain[(A, Int)])", false),
+        (chain, "Link(End(None))", "Chain[Option[A]]", true),
+        (ended, "[Link(End(1)), Empty]", "Chain[A]", true),
+        (even, "Even(Odd(Zero))", "Even[A]", true),
+        (even, "Even(Odd(Zero))", "(Even[A], Odd[A])", true),
+        (even, "Even(Odd(Zero))", "(Odd[A], Even[A])", true),
+        (boxed, "Box(Box(1))", "Box[Box[Box[Box[A]]]]", false),
+        (boxed, "Box(|x: Int| x)", "Box[fn(A) -> A]", true),
+        (grown, "Branch(Leaf([1]), Leaf(None))", "Tree[A]", true),
+        (&first, "given()", "Tree[A]", false),
+        (&last, "given()", "Tree[A]", false),
+    ] {
+        let text = format!(
+            "trait Make {{\n  fn make() -> Self\n}}\n\n{decls}\n\
+             fn remake[A: Make](x: {ty}) -> A {{\n  _ = x\n  Make.make()\n}}\n\n\
+             fn main() {{\n  _ = {made}\n  List.map([], remake)\n}}\n"
+        );
+        assert_eq!(!missing_impls(&text).is_empty(), has_values, "{decls}{ty}");
+    }
 }
 
 /// Build, run and test hand monomorphized IR to the C and WASM pipelines, which monomorphize it
@@ -405,7 +688,7 @@ effect Clock {
 }
 
 handler InstantClock: Clock {
-  suspend fn sleep(ms, resume) { resume(ms) }
+  fn sleep(ms) { ms }
 }
 
 fn naps(xs: List[Int]) -> List[Int] uses { Clock } {
@@ -422,23 +705,23 @@ fn main() {
     insta::assert_snapshot!(parts(&m, &["fn main(", "fn naps(", "fn List.map"]));
 }
 
-/// Tasks: TaskGroup's generic operation keeps its own type parameter, and start and attempt get
+/// Tasks: Tasks's generic operation keeps its own type parameter, and start and attempt get
 /// concrete types.
 #[test]
 fn tasks() {
     let m = mono(&lower_files(&[(
         "main.emel",
         "\
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.Exit.{Exit}
-import Std.Deferred.{Deferred}
+import Std.Queue.{Queue}
 
 fn main() -> Int uses { Async } {
-  with d = Deferred {
-    with s = Task.Group {
+  with d = Queue(capacity: 1) {
+    with s = Tasks() {
       a = s.start(|| [1])
       b = s.start(|| 2)
-      d.complete(\"x\")
+      d.try_offer(\"x\")
       e = Exit.attempt(|| 3)
       List.length(a.join()) + b.join()
     }
@@ -490,9 +773,9 @@ fn generic_roots_are_instantiated() {
     let m = try_lower_off(
         &[(
             "main.emel",
-            "import Std.Task.{Task}\n\
+            "import Std.Task.{Task, Tasks}\n\
              fn child_defect() {\n\
-               with tasks = Task.Group {\n\
+               with tasks = Tasks() {\n\
                  h = tasks.start(|| panic(\"child\"))\n\
                  h.join()\n\
                }\n\
@@ -540,6 +823,73 @@ fn every_core_function_monomorphizes() {
     }
     let distinct: std::collections::HashSet<_> = new_roots.iter().flatten().collect();
     assert_eq!(distinct.len(), new_roots.iter().flatten().count());
+}
+
+/// Monomorphizing trait calls on a type with error and effect set type parameters binds the
+/// impl's set parameters from `Self` and verifies cleanly (issue #1132).
+#[test]
+fn impl_with_set_type_params() {
+    let m = try_lower_off(
+        &[(
+            "main.emel",
+            r##"
+error Timeout
+
+effect Clock {
+  suspend fn tick() -> ()
+}
+
+trait Describe {
+  fn describe(self) -> String
+}
+
+trait Runner {
+  fn with_fn[E2](self, f: fn() -> () fails E2) -> () fails E2
+}
+
+type Job[E](name: String, run: fn() -> () fails E)
+
+impl Job[E]: Describe {
+  fn describe(self) { self.name }
+}
+
+impl Job[E]: Runner {
+  fn with_fn(self, f) { f() }
+}
+
+type Server[A, E, R](meta: A, run: fn() -> () fails E uses { R })
+
+impl Server[A: Show, E, R]: Show {
+  fn show(self) { "#{self.meta}" }
+}
+
+fn call_generic[T: Describe](x: T) -> String { x.describe() }
+
+fn main() -> String {
+  job = Job(name: "a", run: || fail Timeout)
+  a = job.describe()
+  b = call_generic(job)
+  _ = job.with_fn(|| fail Timeout) escape { Timeout -> () }
+  srv = Server(meta: 42, run: || {
+    (use Clock).tick()
+    fail Timeout
+  })
+  _ = dbg(srv)
+  "#{a}-#{b}-#{srv}"
+}
+"##,
+        )],
+        Roots::Exported,
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    let main = m
+        .functions
+        .iter()
+        .find(|(_, f)| f.exported)
+        .map(|(id, _)| id)
+        .unwrap();
+    let (out, _) = monomorphize_from(&m, &[main]);
+    assert_monomorphic(&out);
 }
 
 /// Prints function counts and times for lowering and monomorphizing the program at

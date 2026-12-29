@@ -13,7 +13,7 @@ use emela_fmt::FormatError;
 use emela_resolve::EXTENSION;
 
 use crate::diagnostic::code;
-use crate::diagnostic::render::{render_one, summary};
+use crate::diagnostic::render::{render_with, source_cache, summary};
 use crate::diagnostic::{Diagnostic, Location};
 use crate::project::{Input, TEST_DIR};
 use crate::source::{FileSystem, SourceDb};
@@ -70,11 +70,17 @@ impl FmtReport {
         let mut out = String::new();
         let mut all = Vec::new();
         for failure in &self.failures {
+            let mut cache = source_cache(&failure.sources);
             for diagnostic in &failure.diagnostics {
                 if !all.is_empty() {
                     out.push('\n');
                 }
-                out.push_str(&render_one(diagnostic, &failure.sources, color));
+                out.push_str(&render_with(
+                    diagnostic,
+                    &failure.sources,
+                    &mut cache,
+                    color,
+                ));
                 all.push(diagnostic.clone());
             }
         }

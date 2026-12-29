@@ -1,0 +1,6 @@
+exit: 0
+--- stdout
+--- stderr
+"released"
+"closed from outside"
+"escaped"
