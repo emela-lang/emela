@@ -223,11 +223,14 @@ function $cancel(call) {
 // Runs the generator `gen` that called a suspending function to completion, as one launch. `done(ok, value)` is called with
 // `(true, return value)` when it finishes and `(false, exception)` on a defect. It is not called while it stays
 // suspended.
-// Returns the function the launcher calls when the event loop runs dry (`stalled` of the scheduler), which ends what waits
-// for the host with a defect, or unwinds the launch as interrupted if nothing does.
+// Returns two functions of the launcher. `stalled` is for when the event loop runs dry (`stalled` of the scheduler): it
+// ends what waits for the host with a defect, or unwinds the launch as interrupted if nothing does. `crash` is for an
+// exception that a callback of the host threw after the call that got the callback returned: it unwinds the launch, which
+// runs its releases, and `done` is then called with `(false, exception)` of the first one.
 function $start(gen, done) {
   let ok = true;
   let value;
+  let crashed;
   const launch = $s.start(
     function* () {
       try {
@@ -240,13 +243,29 @@ function $start(gen, done) {
     () => {
       $endedLaunches.add($state);
       $launches.delete($state);
+      if (crashed !== undefined) {
+        $s.crashed($state, $thrown(ok ? undefined : value));
+        ok = false;
+        value = crashed.error;
+      }
       done(ok, value);
     },
   );
-  return () => $s.stalled(launch);
+  return {
+    stalled: () => $s.stalled(launch),
+    crash: (error) => {
+      // The launch is still the running one, so the exception left the scheduler itself: it cannot unwind.
+      if ($state === launch) {
+        done(false, error);
+        return;
+      }
+      crashed ??= { error };
+      $s.crash(launch, $causeOf(error));
+    },
+  };
 }
 
-// The stall functions (`$start`'s result) of the launches of exported functions that have not ended.
+// The `stalled` functions (`$start`) of the launches of exported functions that have not ended.
 const $exportLaunches = new Set();
 let $exportWatching = false;
 
@@ -257,15 +276,15 @@ let $exportWatching = false;
 function $export(gen) {
   return new Promise((resolve, reject) => {
     let ended = false;
-    let stalled;
-    stalled = $start(gen, (ok, value) => {
+    let launch;
+    launch = $start(gen, (ok, value) => {
       ended = true;
-      $exportLaunches.delete(stalled);
+      $exportLaunches.delete(launch?.stalled);
       if (ok) resolve(value);
       else reject(value);
     });
     if (ended) return;
-    $exportLaunches.add(stalled);
+    $exportLaunches.add(launch.stalled);
     if (!$exportWatching && typeof globalThis.process?.on === "function") {
       $exportWatching = true;
       globalThis.process.on("beforeExit", () => {
@@ -690,7 +709,7 @@ function $launchMain(proc, main) {
       proc.exitCode = 1;
     }
   }
-  function crash(error) {
+  function fail(error) {
     if (over) return;
     over = true;
     if (error instanceof Error && error.name === "Interrupted") {
@@ -701,12 +720,16 @@ function $launchMain(proc, main) {
       stop(1, `${error?.stack ?? String(error)}\n`);
     }
   }
-  let cancel;
-  proc.on("uncaughtException", crash);
+  let launch;
+  // A callback that the host called later threw. What `main` has open is released before the program ends.
+  proc.on("uncaughtException", (error) => {
+    if (launch !== undefined && !over) launch.crash(error);
+    else fail(error);
+  });
   proc.on("beforeExit", () => {
     if (over) return;
-    if (cancel !== undefined) {
-      cancel();
+    if (launch !== undefined) {
+      launch.stalled();
       return;
     }
     over = true;
@@ -718,12 +741,12 @@ function $launchMain(proc, main) {
   try {
     const value = main();
     if (Object.prototype.toString.call(value) === "[object Generator]") {
-      cancel = $start(value, (ok, result) => (ok ? finish(result) : crash(result)));
+      launch = $start(value, (ok, result) => (ok ? finish(result) : fail(result)));
     } else {
       finish(value);
     }
   } catch (error) {
-    crash(error);
+    fail(error);
   }
 }
 

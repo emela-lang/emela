@@ -3108,6 +3108,16 @@ static void em_main_run(em_ref self, em_ref ev) {
 static void em_main_done(em_ref self, em_ref ev) {
   (void)self;
   em_drop(ev);
+  em_ref thrown = em_run_result.mode == EM_THROW ? em_thrown(em_run_result.value.p) : EM_NONE;
+  em_dup(em_state);
+  em_ref crash = em_sched->crashed(em_state, thrown);
+  /* The code of Emela has a `None` of its own, so the constructor is compared, not the address. */
+  if (crash->hdr.desc->tag != em_desc_none.tag) {
+    em_ref defect = crash->slots[0].p->slots[1].p;
+    em_dup(defect);
+    em_run_end(em_in_ref(EM_THROW, defect));
+  }
+  em_drop(crash);
   em_run_over = true;
 }
 
@@ -3118,18 +3128,16 @@ static struct {
 } em_main_run_value = {EM_STATIC_HDR(&em_desc_main), {.fn = (em_fnptr)em_main_run}},
   em_main_done_value = {EM_STATIC_HDR(&em_desc_main), {.fn = (em_fnptr)em_main_done}};
 
-/* Ends the run with a defect: a second completion after the first one was delivered. What waits is
- * dropped. */
+/* Ends the run with a defect: a second completion after the first one was delivered. The main code
+ * unwinds first, which runs its releases. */
 static void em_task_fail_run(em_ref message) {
   em_ref state = em_run_state != NULL ? em_run_state : em_state;
   if (!em_in_run || em_run_over || state == NULL) {
     em_drop(message);
     return;
   }
-  em_run_end(em_in_defect(message));
-  em_run_over = true;
   em_dup(state);
-  em_sched->abandon(state);
+  em_sched->crash(state, em_cause_of(em_defect_new(&em_desc_defect, message, NULL)));
 }
 
 /* Calls what `Kernel.later` was given before the turn of the event loop. */
