@@ -49,7 +49,10 @@
 //! Postconditions: the operation or `if` and its constant operand or literal condition are gone;
 //!                 the remaining expression is the side that was already there, unchanged and of
 //!                 the same type — or, for `if c then false else true`, that condition under a
-//!                 single `OpTy::Bool` `Not`. A second run changes nothing.
+//!                 single `OpTy::Bool` `Not`. The replacement is not reduced again in the
+//!                 same sweep: for `if !x then false else true` it is `!!x`, which the next
+//!                 sweep reduces to `x`. The pipeline runs sweeps to a fixed point, so its
+//!                 output contains no such `!!e` built this way.
 //! Preserves: evaluation order, effects, failures, suspension points, drop points. The removed
 //!            side was either a literal, never evaluated because of the short-circuit, or trivial
 //!            by the precondition. The kept side is evaluated exactly once, at the same point:
