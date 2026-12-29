@@ -1,0 +1,106 @@
+# `fn name by e` where the types are those of a generic declaration, impl or handler, where e is a
+# constructor, a trait function or an expression of a block, and where the operation that e names
+# suspends (`[trait.impl]`, `[effect.handler]`).
+import Std.Queue.{Queue, QueueClosed}
+import Std.Seq
+import Std.Task.{Tasks}
+
+type Box[A](list: List[A])
+
+fn is_same[A: Eq](a: Box[A], b: Box[A]) -> Bool { a.list == b.list }
+
+impl Box[A: Eq]: Eq {
+  fn eq by is_same
+}
+
+trait Convert {
+  fn convert[B](self, seed: B, f: fn(Int, B) -> B) -> B
+}
+
+trait Make {
+  fn make(n: Int) -> Self
+}
+
+type Leaf(n: Int)
+
+fn convert_leaf[B](leaf: Leaf, seed: B, f: fn(Int, B) -> B) -> B { f(leaf.n, seed) }
+
+impl Leaf: Convert {
+  fn convert by convert_leaf
+}
+
+impl Leaf: Make {
+  fn make by Leaf
+}
+
+type Node(leaf: Leaf)
+
+impl Node: Convert {
+  fn convert by self.leaf.convert
+}
+
+effect Store[K, V] {
+  fn get(key: K) -> Option[V]
+  suspend fn wait(key: K) -> V fails QueueClosed
+}
+
+handler Memory[V](values: use Queue[V], first: V): Store[Int, V] {
+  init(values: use Queue[V], first: V) { Self(values:, first:) }
+
+  fn get(key) { if key == 0 { None } else { Some(self.first) } }
+
+  fn wait(_) { self.values.take() }
+}
+
+handler Through[K, V](inner: use Store[K, V]): Store[K, V] {
+  init(inner: use Store[K, V]) { Self(inner:) }
+
+  fn get by self.inner.get
+  fn wait by (self.inner.wait)
+}
+
+effect Pick {
+  fn some(n: Int) -> Option[Int]
+  fn text(n: Int) -> String
+  fn pick(a: Int, b: Int) -> Int
+}
+
+handler Picks(first: Bool): Pick {
+  init(first: Bool) { Self(first:) }
+
+  fn some by Some
+  fn text by Show.show
+  fn pick by if self.first { |a, _| a } else { |_, b| b }
+}
+
+fn run(store: use Store[Int, String], values: use Queue[String]) {
+  dbg(store.get(1))
+  dbg(store.get(0))
+  with tasks = Tasks() {
+    task = tasks.start(|| store.wait(1) escape { QueueClosed -> "closed" })
+    dbg("before")
+    values.offer("given") escape { QueueClosed -> () }
+    dbg(task.join())
+  }
+}
+
+fn main() {
+  dbg(Box([1]) == Box([1]))
+  dbg(Node(Leaf(4)).convert("s", |i, s| "#{s}#{i}"))
+  dbg(Node(Leaf(4)).convert(1, |i, s| i + s))
+  made: Leaf = Make.make(3)
+  dbg(made.n)
+  for first <- Seq.from_list([True, False]) {
+    with p = Picks(first) {
+      dbg(p.some(1))
+      dbg(p.text(2))
+      dbg(p.pick(1, 2))
+    }
+  }
+  with values = Queue[String](capacity: 1) {
+    with memory = Memory(values, "v") {
+      with through = Through(memory) { run(through, values) }
+    }
+  }
+  ()
+}

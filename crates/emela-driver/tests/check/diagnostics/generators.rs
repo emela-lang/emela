@@ -123,8 +123,8 @@ fn main() {
     ));
 }
 
-/// `suspend fn name by e` is E4017 only. `fn name by e` (`[effect.handler]`) is not implemented,
-/// which is one diagnostic.
+/// `suspend fn name by e` is E4017 only. `fn name by e` is an implementation (`[trait.impl]`,
+/// `[effect.handler]`).
 #[test]
 fn delegated_implementations() {
     insta::assert_snapshot!(rendered(

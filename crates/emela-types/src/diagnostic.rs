@@ -138,6 +138,10 @@ pub enum DiagnosticKind {
         name: SmolStr,
         receiver: Option<SmolStr>,
     },
+    /// `self` on the right of `by` in an fn of an impl, outside the receiver of a method reference
+    /// (E2108, `[trait.impl]`). `name` is the fn, and `params` the names of the parameters that the
+    /// trait declares.
+    SelfInDelegation { name: SmolStr, params: Vec<SmolStr> },
     /// A field access or a method call on a type without fields, where no function is found:
     /// enums, primitives, tuples, ... (E3107).
     NoFields { ty: Ty, field: SmolStr },

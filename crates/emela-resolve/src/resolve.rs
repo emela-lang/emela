@@ -13,6 +13,7 @@
 //! positions only types, and for type names in expressions and patterns only constructors. So a
 //! module `Email` and a type `Email` inside it (spec 4.4) do not collide.
 
+mod delegations;
 mod lower;
 
 use emela_syntax::ast::{self, AstNode, HasAttrs};
@@ -178,6 +179,7 @@ pub fn resolve(
     for pending in labels.into_iter().chain(others) {
         lower::lower_item(&mut resolver, pending);
     }
+    resolver.declare_delegations();
     resolver.check_fn_field_names();
     resolver.reject_old_names(files);
     let Resolver {

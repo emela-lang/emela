@@ -1,0 +1,17 @@
+# `fn name by e` (`[fmt.decl]`).
+impl MyFloat:Ord { fn compare   by   compare_my_float }
+
+impl Wrapper: Service {
+  fn query by self . inner.query  # delegates
+  fn   by by |a,by|a.run( by )
+
+
+  fn pick by if self.first_is_the_one_to_use_for_the_answer { |first, _| first } else { |_, second| second }
+  fn long by choose_the_function_to_call_for_this_operation("the first argument", "the second argument", 3)
+}
+
+handler Logging( inner : use Files ): Files {
+  init(inner: use Files) { Self(inner:) }
+  fn read by ( self.inner.read )
+  handler Open(file: use File): File { fn next by self.file.next }
+}

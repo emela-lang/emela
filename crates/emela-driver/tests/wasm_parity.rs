@@ -1807,6 +1807,16 @@ fn main() {
         include_str!("../../emela-codegen-c/tests/programs/generic_handler_loop_bounds.emel"),
     ),
     // Patterns as parameters of the fns of impls and handlers (`[fn.decl]`).
+    // `fn name by e` in impls and handlers: when e is evaluated (#1080).
+    (
+        "delegation_by",
+        include_str!("../../emela-codegen-c/tests/programs/delegation_by.emel"),
+    ),
+    // `fn name by e` in impls and handlers, with type parameters and suspending operations (#1080).
+    (
+        "delegation_by_generic",
+        include_str!("../../emela-codegen-c/tests/programs/delegation_by_generic.emel"),
+    ),
     (
         "impl_handler_param_patterns",
         include_str!("../../emela-codegen-c/tests/programs/impl_handler_param_patterns.emel"),

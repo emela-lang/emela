@@ -1,0 +1,17 @@
+exit: 0
+--- stdout
+--- stderr
+True
+"s4"
+5
+3
+Some(1)
+"2"
+1
+Some(1)
+"2"
+2
+Some("v")
+None
+"before"
+"given"

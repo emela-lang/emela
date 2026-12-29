@@ -613,3 +613,67 @@ fn ensure_in_ide_queries() {
         assert_eq!(renamed.is_err(), reserved, "{renamed:?}");
     }
 }
+
+/// The right of `by` (`[trait.impl]`, `[effect.handler]`) has hover, go-to-definition and
+/// completion as any expression. The parameters that such an fn takes from the declaration are not
+/// written: they get no inlay hint, no completion, and are not found at the start of the expression.
+#[test]
+fn delegations_in_ide_queries() {
+    let text = "trait Service {\n  fn run(self, times: Int) -> Int\n}\n\ntype Inner(n: Int)\n\nfn repeat(inner: Inner, times: Int) -> Int { inner.n * times }\n\ntype Wrapper(inner: Inner)\n\nimpl Wrapper: Service {\n  fn run by self.inner.repeat\n}\n\neffect Repo {\n  fn query(sql: String) -> Int\n}\n\nfn length(sql: String) -> Int { String.length(sql) }\n\nhandler Memory: Repo {\n  fn query by length\n}\n\nhandler Through(inner: use Repo): Repo {\n  init(inner: use Repo) { Self(inner:) }\n  fn query by self.inner.query\n}\n";
+    let (analysis, program) = checked(&[("/app/Pome.toml", ""), ("/app/src/main.emel", text)]);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{}",
+        emela_driver::render(&analysis.diagnostics, &analysis.sources, false)
+    );
+    let file = analysis
+        .sources
+        .file_id(Path::new("/app/src/main.emel"))
+        .unwrap();
+    let in_by = |needle: &str, name: &str| at(text, needle) + at(needle, name);
+    let hover = |offset: TextSize| {
+        Typecheck::hover(&program, &analysis, file, offset)
+            .unwrap()
+            .contents
+    };
+    let shown = hover(in_by("by self.inner.repeat", "self"));
+    assert!(shown.contains("self: Wrapper"), "{shown}");
+    let shown = hover(in_by("by self.inner.repeat", "repeat"));
+    assert!(shown.contains("fn repeat("), "{shown}");
+    let shown = hover(in_by("by length", "length"));
+    assert!(shown.contains("fn length("), "{shown}");
+    let shown = hover(in_by("by self.inner.query", "query"));
+    assert!(shown.contains("query(sql: String)"), "{shown}");
+
+    let goes_to = |offset: TextSize, declaration: &str| {
+        let target = Typecheck::definition(&program, &analysis, file, offset).unwrap();
+        assert_eq!(
+            target.range.start(),
+            at(text, declaration) + TextSize::of("fn "),
+            "{declaration}"
+        );
+    };
+    goes_to(in_by("by self.inner.repeat", "repeat"), "fn repeat(");
+    goes_to(in_by("by length", "length"), "fn length(");
+    goes_to(in_by("by self.inner.query", "query"), "fn query(sql");
+
+    let labels: Vec<String> =
+        Typecheck::complete(&program, &analysis, file, in_by("by length", "length"))
+            .into_iter()
+            .map(|c| c.label)
+            .collect();
+    assert!(labels.iter().any(|l| l == "length"), "{labels:?}");
+    assert!(!labels.iter().any(|l| l == "sql"), "{labels:?}");
+
+    let hints: Vec<String> = Typecheck::inlay_hints(
+        &program,
+        &analysis,
+        file,
+        TextRange::up_to(TextSize::of(text)),
+    )
+    .into_iter()
+    .map(|h| h.label)
+    .filter(|l| l.starts_with(": "))
+    .collect();
+    assert!(hints.is_empty(), "{hints:?}");
+}
