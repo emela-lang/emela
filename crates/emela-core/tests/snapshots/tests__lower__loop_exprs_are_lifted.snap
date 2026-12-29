@@ -402,6 +402,57 @@ enum Std.Tcp.SystemTcp {
   SystemTcp(registry: Std.Tcp.Registry)
 }
 
+enum Std.Command.EnvChange {
+  EnvChange(name: String, value: Option[String])
+}
+
+enum Std.Command.Request {
+  Request(program_name: String, arguments: List[String], directory: Option[String], inherit_env: Bool, env: List[Std.Command.EnvChange], stdin: Bytes, max_output: Int)
+}
+
+enum Std.Command.ExitStatus {
+  Exited(code: Int)
+  Signaled(signal: Int)
+}
+
+enum Std.Command.Output {
+  Output(status: Std.Command.ExitStatus, stdout: Bytes, stderr: Bytes)
+}
+
+error enum Std.Command.ProgramNotFound {
+  ProgramNotFound(program: String)
+}
+
+error enum Std.Command.OutputTooLarge {
+  OutputTooLarge(program: String, limit: Int)
+}
+
+error enum Std.Command.CommandFailure {
+  CommandFailure(program: String, message: String)
+}
+
+error enum Std.Command.UnexpectedExit {
+  UnexpectedExit(program: String, status: Std.Command.ExitStatus, stderr: String)
+}
+
+external enum Std.Command.Child {
+}
+
+enum Std.Command.SystemChildProcess {
+  SystemChildProcess(child: Std.Command.Child)
+}
+
+enum Std.Command.Answer {
+  Ran(output: Std.Command.Output)
+  NotFound
+  TooLarge
+  CannotStart(message: String)
+}
+
+enum Std.Command.CommandScript {
+  CommandScript(respond: fn(Std.Command.Request, Int) -> Option[Std.Command.Answer] ev, received: List[Std.Command.Request])
+}
+
 enum Std.Cause.Cause[A] {
   Cause(failure: fn() -> Never fails ev (E {A}, R {}))
 }

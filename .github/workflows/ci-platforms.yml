@@ -1,0 +1,68 @@
+name: CI / Platforms
+
+# The compiler on what it is released for besides Linux: the browser and Windows (macOS is in
+# macos.yml). Each job builds the compiler for its platform and runs programs with it. Called from
+# ci.yml.
+#
+# They use nothing of ci-build.yml, so they start at once and do not wait for it.
+#
+# A push to main only builds, to refill the caches (ci.yml): the merge queue already ran the
+# programs on the same commit. Only main saves the caches.
+
+on:
+  workflow_call:
+
+jobs:
+  # The compiler for the browser (crates/emela-playground), which the playground of the docs
+  # site runs: it still builds for wasm32, and what it compiles runs without node.
+  playground:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: playground
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - id: bindgen
+        name: Read the wasm-bindgen version
+        run: awk '/^name = "wasm-bindgen"$/ { getline; gsub(/"/, "", $3); print "version=" $3; exit }' Cargo.lock >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@${{ steps.bindgen.outputs.version }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - name: Build
+        run: scripts/build-playground.sh
+      - name: Compile and run a program with it
+        if: github.event_name != 'push'
+        run: node crates/emela-playground/smoke.mjs
+
+  # The compiler is released for Windows too. The merge queue builds it there and runs the
+  # examples on the JS target, so main does not break the Windows build. The test suite is not
+  # run: many of its tests start fake programs written as shell scripts. A pull request skips
+  # this job.
+  windows:
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Check out with LF line endings, as on the other runners, so `emela fmt --check` compares
+      # the files as they are in the repository.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - name: Build
+        run: cargo build --bin emela --locked
+      - name: Check, test and fmt every example
+        if: github.event_name != 'push'
+        run: scripts/ci/examples.sh target/debug/emela.exe

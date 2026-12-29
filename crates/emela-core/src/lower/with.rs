@@ -338,7 +338,8 @@ impl<'a> Lowerer<'a> {
                     continue;
                 }
                 // The provider of an effect already in scope: a handler in the same `with`
-                // initialized earlier, or the one the outer table holds (issue #255).
+                // initialized earlier, or the one the outer table holds (issue #255). An item
+                // `x = E` is bound to it, and makes no handler and no release (`[effect.with]`).
                 Supplier::Effect(tag) => {
                     let key = self.key_here(tag);
                     let found = (0..i).find(|&j| named[j] && hs[j].1 == key);
