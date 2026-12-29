@@ -50,20 +50,24 @@ impl Library {
     ///
     /// Reads the file of each module that the compiler bundles, and the host files that the
     /// `@external`s of these sources name. Every file that cannot be read has its diagnostic:
-    /// E9001 when it is missing, and E9002 otherwise. When the directory itself is missing, there
-    /// is one for the directory.
+    /// E9001 when it is missing, and E9002 otherwise. When the directory itself is missing or cannot
+    /// be looked at, there is one for the directory.
     pub fn load(fs: &dyn FileSystem, dir: Option<&Path>) -> Result<Library, Vec<Diagnostic>> {
         let Some(dir) = dir else {
             return Ok(Library::default());
         };
         let path = absolute_path(dir);
         if !fs.is_dir(&path) {
-            let kind = if fs.is_file(&path) {
-                io::ErrorKind::NotADirectory
-            } else {
-                io::ErrorKind::NotFound
+            let err = match fs.absolute(&path) {
+                Ok(_) => io::ErrorKind::NotADirectory.into(),
+                // A parent is a file, so nothing is at the path.
+                Err(err) if err.kind() == io::ErrorKind::NotADirectory => {
+                    io::ErrorKind::NotFound.into()
+                }
+                // Not always a missing directory: a parent may not be searchable.
+                Err(err) => err,
             };
-            return Err(vec![unreadable(&path, &kind.into())]);
+            return Err(vec![unreadable(&path, &err)]);
         }
         let mut diagnostics = Vec::new();
         let mut read = |file: &Path| match fs.read_to_string(file) {

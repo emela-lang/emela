@@ -8,6 +8,7 @@ use emela_syntax::{Parse, SyntaxKind};
 use line_index::TextRange;
 
 use crate::check::analysis::Analysis;
+use crate::check::attributes::may_annotate;
 use crate::diagnostic::code;
 use crate::diagnostic::{Diagnostic, Span};
 use crate::source::FileId;
@@ -48,6 +49,9 @@ pub fn collect_tests<'p>(
         let (Some(&file), Some(parse)) = (analysis.files.get(module), parse_of(module)) else {
             continue;
         };
+        if !may_annotate(analysis.sources[file].text(), &[TEST_ANNOTATION]) {
+            continue;
+        }
         let error = |message: String, range: TextRange| {
             Diagnostic::error(message)
                 .with_code(code::INVALID_TEST)

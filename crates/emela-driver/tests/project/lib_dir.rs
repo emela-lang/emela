@@ -283,6 +283,51 @@ fn a_missing_directory_is_an_error() {
             format!("path `{}` not found", shown(""))
         )]
     );
+    // So is one under a file.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("file"), "").unwrap();
+    let diagnostics = Library::load(&OsFs, Some(&dir.path().join("file/lib"))).unwrap_err();
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].code, Some(code::PATH_NOT_FOUND));
+}
+
+/// A directory that cannot be looked at is one E9002, not a missing one: a symbolic link to itself,
+/// and a directory whose parent cannot be searched.
+#[cfg(unix)]
+#[test]
+fn a_directory_that_cannot_be_looked_at_is_an_error() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let assert_cannot_read = |dir: &Path, result: Result<Library, Vec<Diagnostic>>| {
+        let diagnostics = result.unwrap_err();
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert_eq!(diagnostics[0].code, Some(code::CANNOT_READ));
+        let start = format!("cannot read `{}`: ", dir.display());
+        let message = &diagnostics[0].message;
+        assert!(message.starts_with(&start), "{message}");
+    };
+    let temp = tempfile::tempdir().unwrap();
+
+    // This one fails for every user, root included.
+    let link = temp.path().join("link");
+    symlink(&link, &link).unwrap();
+    assert_cannot_read(&link, Library::load(&OsFs, Some(&link)));
+
+    let parent = temp.path().join("parent");
+    let lib = parent.join("lib");
+    std::fs::create_dir_all(&lib).unwrap();
+    let set_mode = |mode| {
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    set_mode(0o000);
+    let searchable = std::fs::metadata(&lib).is_ok();
+    let result = Library::load(&OsFs, Some(&lib));
+    // The temporary directory is removed at the end.
+    set_mode(0o755);
+    if searchable {
+        eprintln!("skipping the parent: permissions do not apply to this user");
+        return;
+    }
+    assert_cannot_read(&lib, result);
 }
 
 /// A file that is there and cannot be read is E9002: a directory in its place, and contents that
@@ -306,17 +351,20 @@ fn an_unreadable_file_is_an_error() {
     );
 }
 
-/// An error in the sources of the directory is shown in its file.
+/// An error in the sources of the directory is shown in its file, also in a module of std that no
+/// source imports.
 #[test]
 fn a_diagnostic_points_into_the_file() {
-    let library = Lib::new()
-        .append("core/option.emel", "\nfn broken() -> Int { \"x\" }\n")
-        .load()
-        .unwrap();
-    let analysis = checked(&library, "fn main() {}\n");
-    let text = rendered(&analysis);
-    assert_eq!(analysis.error_count(), 1, "{text}");
-    assert!(text.contains(&shown("core/option.emel")), "{text}");
+    for file in ["core/option.emel", "std/clock.emel"] {
+        let library = Lib::new()
+            .append(file, "\nfn broken() -> Int { \"x\" }\n")
+            .load()
+            .unwrap();
+        let analysis = checked(&library, "fn main() {}\n");
+        let text = rendered(&analysis);
+        assert_eq!(analysis.error_count(), 1, "{text}");
+        assert!(text.contains(&shown(file)), "{text}");
+    }
 }
 
 /// A file in the directory that is checked by itself gets the diagnostics it gets without the
