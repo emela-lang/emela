@@ -1069,7 +1069,7 @@ fn ownership_by_position(m: &Module, f: FnId) -> BTreeMap<usize, BTreeMap<String
             ownership::facts_after(&refs, f, statement).map(|facts| {
                 let by_hint = facts
                     .iter()
-                    .map(|(&v, &fact)| (function.vars[v].hint.clone(), fact))
+                    .map(|(v, fact)| (function.vars[v].hint.clone(), fact))
                     .collect();
                 (index, by_hint)
             })
@@ -1269,7 +1269,7 @@ fn check_ownership(m: &Module, refs: &UniqueRefs, name: &str) {
                 matches!(f.stmts[statement], Stmt::Let { .. }),
                 "{name}: ownership is keyed by a non-let statement"
             );
-            for v in by_var.keys() {
+            for (v, _) in by_var.iter() {
                 assert!(
                     (u32::from(v.into_raw()) as usize) < f.vars.len(),
                     "{name}: an ownership fact names a variable outside its function"
