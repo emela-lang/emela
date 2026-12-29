@@ -769,3 +769,285 @@ fn single_file_does_not_read_a_license() {
         analysis.diagnostics
     );
 }
+
+/// [diag.list]: mark the exact primary span, even if the same name occurs elsewhere.
+fn only_at(analysis: &Analysis, path: &str, marked: &str, code: &str) {
+    let (before, rest) = marked.split_once('«').unwrap();
+    let (focus, after) = rest.split_once('»').unwrap();
+    let file = analysis.sources.file_id(Path::new(path)).unwrap();
+    assert_eq!(
+        analysis.sources[file].text(),
+        format!("{before}{focus}{after}")
+    );
+    let start = TextSize::of(before);
+    let range = TextRange::at(start, TextSize::of(focus));
+    let found: Vec<_> = analysis
+        .diagnostics
+        .iter()
+        .map(|d| (d.code, d.location.clone()))
+        .collect();
+    assert_eq!(
+        found,
+        [(Some(code), Some(Location::Span(Span::new(file, range))))],
+        "{marked}"
+    );
+}
+
+/// [module.name], [module.import]: the shortest cycle can start at the second
+/// import. The item list and the preceding UTF-8 comment are outside the span.
+#[test]
+fn shortest_cycle_at_selected_path() {
+    let marked = "# λ\r\nimport Long\r\nimport «Net.Short».{get}\r\n";
+    let src = marked.replace(['«', '»'], "");
+    let analysis = check_files(
+        &[
+            ("app/Pome.toml", ""),
+            ("app/src/base.emel", &src),
+            ("app/src/long.emel", "import Middle\n"),
+            ("app/src/middle.emel", "import Net.Short\n"),
+            (
+                "app/src/net/short.emel",
+                "import Base\npub fn get() { 0 }\n",
+            ),
+        ],
+        "app",
+        &mut ParseOnly::new(),
+    );
+    only_at(&analysis, "/app/src/base.emel", marked, "E2005");
+    assert!(
+        analysis.diagnostics[0]
+            .message
+            .contains("Base → Net.Short → Base")
+    );
+}
+
+/// [module.name]: duplicates are reported on the later path even when
+/// the files are supplied in reverse order.
+#[test]
+fn duplicate_path_after_digit_conversion() {
+    let analysis = check_files(
+        &[
+            ("app/Pome.toml", ""),
+            ("app/src/http_2.emel", ""),
+            ("app/src/http2.emel", ""),
+            ("app/src/main.emel", "import Http2\n"),
+        ],
+        "app",
+        &mut ParseOnly::new(),
+    );
+    let [d] = analysis.diagnostics.as_slice() else {
+        panic!("{:?}", analysis.diagnostics);
+    };
+    assert_eq!(d.code, Some("E2003"));
+    assert_eq!(
+        d.location,
+        Some(Location::Path("/app/src/http_2.emel".into()))
+    );
+}
+
+/// [module.resolution], [kw.annotation], [diag.list]: distinguish an ambiguous
+/// qualifier from its member, and a misplaced attribute from a forbidden one.
+#[test]
+fn resolution_diagnostic_spans() {
+    for (code, marked, accepted) in [
+        (
+            "E2107",
+            "import Codec\ntrait Codec { fn encode(self) -> String }\nfn f() { «Codec».encode() }\n",
+            "import Codec\ntrait Encoder { fn encode(self) -> String }\nfn f() { Codec.encode() }\n",
+        ),
+        (
+            "E2112",
+            "type Pair(x: Int, y: Int)\nfn f(p: Pair) { Pair(«42», ..p) }\n",
+            "type Pair(x: Int, y: Int)\nfn f(p: Pair) { Pair(x: 42, ..p) }\n",
+        ),
+        (
+            "E2202",
+            "«@intrinsic»\nfn f() -> Int { 1 }\n",
+            "fn f() -> Int { 1 }\n",
+        ),
+        (
+            "E2201",
+            "«@intrinsic»\nfn f() -> Int\n",
+            "fn f() -> Int { 1 }\n",
+        ),
+    ] {
+        let check_main = |src: &str| {
+            check_files(
+                &[
+                    ("home/main.emel", src),
+                    ("home/codec.emel", "pub fn encode() { 1 }\n"),
+                ],
+                "home/main.emel",
+                &mut Resolve::default(),
+            )
+        };
+        let analysis = check_main(&marked.replace(['«', '»'], ""));
+        only_at(&analysis, "/home/main.emel", marked, code);
+        assert_eq!(check_main(accepted).diagnostics, [], "{accepted}");
+    }
+}
+
+/// [diag.list], [module.resolution]: a reference in ordinary code survives
+/// removal of test functions, whereas a reference inside another test does not.
+#[test]
+fn test_reference_span() {
+    let marked = "@test\nfn first() { () }\nfn second() { «first»() }\n";
+    let src = marked.replace(['«', '»'], "");
+    let check_main = |src: &str| {
+        check_files(
+            &[("home/main.emel", src)],
+            "home/main.emel",
+            &mut Typecheck::default(),
+        )
+    };
+    only_at(&check_main(&src), "/home/main.emel", marked, "E2204");
+    assert_eq!(
+        check_main(&src.replace("fn second", "@test\nfn second")).diagnostics,
+        []
+    );
+}
+
+/// [module.import], [module.resolution]: listing an item twice brings in
+/// the same definition, but does not make it a member of the importing module.
+#[test]
+fn repeated_import_is_not_reexported() {
+    let check_main = |src: &str| {
+        check_files(
+            &[
+                ("app/Pome.toml", ""),
+                ("app/src/data.emel", "pub fn read() { 1 }\n"),
+                (
+                    "app/src/client.emel",
+                    "import Data.{read}\nimport Data.{read}\npub fn run() { read() + Data.read() }\n",
+                ),
+                ("app/src/main.emel", src),
+            ],
+            "app",
+            &mut Resolve::default(),
+        )
+    };
+    let marked = "import Client\nfn f() { Client.«read»() }\n";
+    only_at(
+        &check_main(&marked.replace(['«', '»'], "")),
+        "/app/src/main.emel",
+        marked,
+        "E2102",
+    );
+    assert_eq!(
+        check_main("import Client\nfn f() { Client.run() }\n").diagnostics,
+        []
+    );
+}
+
+/// [module.name], [module.pome]: the test root is visible only to tests.
+#[test]
+fn test_only_import_path() {
+    let marked = "import «Support.Gen».{one}\n";
+    let src = marked.replace(['«', '»'], "");
+    for root in ["src", "test"] {
+        let path = format!("app/{root}/caller.emel");
+        let fs = MemoryFiles::new([
+            ("app/Pome.toml", ""),
+            ("app/src/main.emel", ""),
+            ("app/test/support/gen.emel", "pub fn one() { 1 }\n"),
+            (&path, &src),
+        ]);
+        let input = Input::resolve(&fs, Path::new("app"))
+            .unwrap()
+            .with_tests(&fs);
+        let (analysis, _) = check(&fs, &input, &mut Resolve::default());
+        if root == "src" {
+            only_at(&analysis, "/app/src/caller.emel", marked, "E2010");
+        } else {
+            assert_eq!(analysis.diagnostics, []);
+        }
+    }
+}
+
+/// [diag.list]: the cycle starts at the definition, not at the reference.
+#[test]
+fn self_referential_const_span() {
+    let marked = "const «VALUE»: Int = VALUE\n";
+    let check_main = |src: &str| {
+        check_files(
+            &[("home/main.emel", src)],
+            "home/main.emel",
+            &mut Typecheck::default(),
+        )
+    };
+    only_at(
+        &check_main(&marked.replace(['«', '»'], "")),
+        "/home/main.emel",
+        marked,
+        "E2113",
+    );
+    assert_eq!(check_main("const VALUE: Int = 1\n").diagnostics, []);
+}
+
+/// [module.pub-signature]: the lint belongs to the public name, including
+/// when the only omitted annotation is a nonempty uses clause.
+#[test]
+fn public_signature_lint_span() {
+    for (marked, explicit) in [
+        ("pub fn «read»() { 1 }\n", "pub fn read() -> Int { 1 }\n"),
+        (
+            "effect Store { fn get() -> Int }\npub fn «read»() -> Int {\n  s <- Store\n  s.get()\n}\n",
+            "effect Store { fn get() -> Int }\npub fn read() -> Int uses { Store } {\n  s <- Store\n  s.get()\n}\n",
+        ),
+    ] {
+        let lint = |src: &str| {
+            let fs = MemoryFiles::new([("home/main.emel", src)]);
+            let input = Input::resolve(&fs, Path::new("home/main.emel")).unwrap();
+            emela_driver::lint(&fs, &input, &mut Typecheck::default(), &[]).0
+        };
+        only_at(
+            &lint(&marked.replace(['«', '»'], "")),
+            "/home/main.emel",
+            marked,
+            "W3003",
+        );
+        assert_eq!(lint(explicit).diagnostics, []);
+    }
+}
+
+/// [effect.label], [diag.list]: a use of the underlying effect does not use
+/// the provider of its label.
+#[test]
+fn unused_label_span() {
+    let marked = "effect Log { fn log() -> () }\neffect Audit of Log\nhandler Sink: Log { fn log() { () } }\nfn f() {\n  with Sink, «Audit by Sink» {\n    l <- Log\n    l.log()\n  }\n}\n";
+    let src = marked.replace(['«', '»'], "");
+    let check_main = |src: &str| {
+        check_files(
+            &[("home/main.emel", src)],
+            "home/main.emel",
+            &mut Typecheck::default(),
+        )
+    };
+    only_at(&check_main(&src), "/home/main.emel", marked, "W4201");
+    assert_eq!(
+        check_main(&src.replace("l <- Log", "l <- Audit")).diagnostics,
+        []
+    );
+}
+
+/// [module.pome], [diag.list]: an unused permission belongs to the project's
+/// manifest even when the entry was given as a source file.
+#[test]
+fn unused_external_permission_location() {
+    let fs = MemoryFiles::new([
+        (
+            "app/Pome.toml",
+            "[external]\nallow = [\"github.com/acme/old\"]\n",
+        ),
+        ("app/src/main.emel", ""),
+    ]);
+    let mut input = Input::resolve(&fs, Path::new("app/src/main.emel")).unwrap();
+    input.dependencies.manifest = "/app/Pome.toml".into();
+    input.dependencies.allow_external = vec!["github.com/acme/old".into()];
+    let (analysis, _) = check(&fs, &input, &mut Resolve::default());
+    let [d] = analysis.diagnostics.as_slice() else {
+        panic!("{:?}", analysis.diagnostics);
+    };
+    assert_eq!(d.code, Some("W2302"));
+    assert_eq!(d.location, Some(Location::Path("/app/Pome.toml".into())));
+}

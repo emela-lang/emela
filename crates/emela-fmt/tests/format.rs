@@ -721,3 +721,14 @@ fn uses_nothing_external_is_rewritten_as_pure_fn() {
     let out = check("comment", comment, 100);
     assert!(out.contains("# why") && !out.contains("pure"), "{out}");
 }
+
+/// [fmt.block], [lex.continuation]: a trailing comment prevents joining
+/// else to the preceding brace, even inside a string interpolation.
+#[test]
+fn else_after_comment_in_interpolation() {
+    for (gap, expected_gap) in [("\n", " "), ("  # why\n", " # why\n  ")] {
+        let src = format!("fn f() {{\n  \"#{{if ok {{ 1 }}{gap}else {{ 2 }}}}\"\n}}\n");
+        let out = check("interpolated if", &src, 100);
+        assert!(out.contains(&format!("}}{expected_gap}else {{")), "{out}");
+    }
+}
