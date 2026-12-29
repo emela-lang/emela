@@ -988,3 +988,73 @@ fn completion_hides_the_names_of_disabled_features() {
         client.shutdown();
     }
 }
+
+/// `[lsp.completion]` (experimental `markup`): `#` in the text is not a comment, so the interpolation
+/// after it is completed, and an opening tag offers the attributes that it does not have yet.
+#[test]
+fn completion_in_markup() {
+    const PATH: &str = "/app/src/main.emelx";
+    let src = "\
+effect Count {
+  fn get() -> Int
+}
+
+fn text(s: String) -> String { s }
+fn button(on_click: fn() -> Int, title: fn() -> String, children: List[fn() -> String]) -> String {
+  \"\"
+}
+
+fn f(count: use Count) -> String {
+  <button title=\"t\" >#{count.}</button>
+}
+fn g(name: String) -> String {
+  <>uses {nam}</>
+}
+fn fragment(children: List[fn() -> String]) -> String { \"\" }
+fn main() {}
+";
+    let enabled = "[experimental]\nmarkup = true\n";
+    let files = [("/app/Pome.toml", enabled), (PATH, src)];
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    client.open(PATH, 1, src);
+    let line = |text: &str| src.lines().position(|l| l.contains(text)).unwrap() as u32;
+    let row = line("<button title");
+    let col = |text: &str| {
+        let l = src.lines().nth(row as usize).unwrap();
+        (l.find(text).unwrap() + text.len()) as u32
+    };
+    let items = client.complete(PATH, row, col("count.")).unwrap();
+    assert_eq!(labels(&items), ["get"]);
+    let items = client.complete(PATH, row, col("\"t\" ")).unwrap();
+    assert_eq!(labels(&items), ["on_click"]);
+    // The text before a hole is not code.
+    let items = client.complete(PATH, line("uses {nam}"), 13).unwrap();
+    assert!(labels(&items).contains(&"name"));
+    client.shutdown();
+}
+
+/// `[lsp.completion]` (experimental `markup`): in a tag that has no end yet, the names in the code
+/// after it are not attributes that are written.
+#[test]
+fn completion_in_an_unfinished_tag() {
+    const PATH: &str = "/app/src/main.emelx";
+    let complete = |tag: &str, column: u32| {
+        let src = format!(
+            "fn b(size: fn() -> Int, title: fn() -> Int) -> Int {{ size() + title() }}\nfn f() -> Int {{\n  {tag}\n}}\nfn title() -> Int {{ 1 }}\nfn main() {{}}\n"
+        );
+        let enabled = "[experimental]\nmarkup = true\n";
+        let files = [("/app/Pome.toml", enabled), (PATH, src.as_str())];
+        let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+        client.open(PATH, 1, &src);
+        let items = client.complete(PATH, 2, column).unwrap();
+        let found: Vec<String> = labels(&items).iter().map(|l| l.to_string()).collect();
+        client.shutdown();
+        found
+    };
+    assert_eq!(complete("<b ", 5), ["size", "title"]);
+    assert_eq!(complete("<b ti", 7), ["size", "title"]);
+    assert_eq!(complete("<b size={1} ti", 16), ["title"]);
+    // The attributes after the cursor in the tag count.
+    assert_eq!(complete("<b  size={1}", 5), ["title"]);
+    assert_eq!(complete("<b  size={1} />", 5), ["title"]);
+}

@@ -242,6 +242,11 @@ impl InferCtx {
         self.scopes.fits(cap, self.scopes.row_var(v))
     }
 
+    /// The span of the function that the skolem `i` was made for.
+    pub(crate) fn skolem_span(&self, i: u32) -> Option<Span> {
+        self.scopes.skolem_span(i)
+    }
+
     /// Where the set variable `v` was made.
     pub(crate) fn row_var_span(&self, v: RowVar) -> Option<Span> {
         self.scopes.row_span(v)
@@ -1008,7 +1013,7 @@ impl InferCtx {
                         if skolem {
                             let mut skolems = Vec::new();
                             let opened = ty.open_quant(&mut |_: u32, c: &crate::ty::CapElem| {
-                                let skolem = this.scopes.new_skolem();
+                                let skolem = this.scopes.new_skolem(this.origin.0);
                                 skolems.push(skolem);
                                 Row::from_elems([RowElem::Cap(crate::ty::CapElem {
                                     id: crate::ty::CapId::Skolem(skolem),

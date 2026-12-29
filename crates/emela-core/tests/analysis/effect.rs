@@ -910,3 +910,35 @@ fn main() {
         "h inherits g's stderr write"
     );
 }
+
+/// A cycle is known to diverge before any body is visited. Later changes
+/// must still reach earlier callers, including a caller outside the cycle.
+#[test]
+fn a_late_defect_propagates_through_a_cycle() {
+    let m = module(
+        "\
+fn outer(x: Int) -> Int { first(x) }
+
+fn first(x: Int) -> Int {
+  if x == 0 { 0 } else { second(x - 1) }
+}
+
+fn second(x: Int) -> Int {
+  if x == 0 { divide(x) } else { first(x - 1) }
+}
+
+fn divide(x: Int) -> Int { 1 / x }
+
+fn main() { dbg(outer(2)) }
+",
+    );
+    let summaries = effect::of_module(&m);
+    for name in ["outer", "first", "second"] {
+        assert_eq!(
+            summaries[&function(&m, name)],
+            only(false, false, false, true, true),
+            "{name}"
+        );
+    }
+    assert!(!summaries[&function(&m, "divide")].may_diverge);
+}

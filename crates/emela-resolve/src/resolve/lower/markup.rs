@@ -73,6 +73,19 @@ impl Lower<'_, '_> {
                 name: SmolStr::new(name.text()),
                 span: self.span(name.text_range()),
             };
+            let callee = match self.r.expr(callee).kind {
+                ExprKind::Path(Res::Def(def)) => Some(RefTarget::Def(def)),
+                ExprKind::Path(Res::Local(local)) => Some(RefTarget::Local(local)),
+                _ => None,
+            };
+            if let Some(callee) = callee {
+                self.r.program.markup_attributes.push(MarkupAttribute {
+                    callee,
+                    name: label.name.clone(),
+                    span: label.span,
+                    punned: attr.children().next().is_none(),
+                });
+            }
             let attr_range = attr.text_range();
             let value = self.thunk(attr_range, |this| {
                 if let Some(string) = attr.children().find(|c| c.kind() == STRING) {
