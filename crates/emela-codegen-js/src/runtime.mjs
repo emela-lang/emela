@@ -500,12 +500,14 @@ export function $list(items, tail = null) {
 }
 
 // Structural equality. Walks with an explicit stack so long lists do not use up the call stack.
-export function $eq(a, b) {
+// `floats`: the type may have a Float in it. Then an object is also compared with itself, since it is
+// not equal to itself if it holds a NaN.
+export function $eq(a, b, floats = false) {
   const stack = [a, b];
   while (stack.length > 0) {
     const y = stack.pop();
     const x = stack.pop();
-    if (x === y) continue;
+    if (x === y && !(floats && typeof x === "object" && x !== null)) continue;
     if (typeof x !== "object" || typeof y !== "object" || x === null || y === null) {
       // NaN is not equal to NaN (as in IEEE).
       return false;
