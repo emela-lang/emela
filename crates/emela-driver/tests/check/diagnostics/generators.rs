@@ -123,8 +123,9 @@ fn main() {
     ));
 }
 
-/// `suspend fn name by e` is E4017 only. `fn name by e` (`[effect.handler]`) is not implemented,
-/// which is one diagnostic.
+/// `suspend fn name by e` is E4017 only. `fn name by e` is an implementation (`[trait.impl]`,
+/// `[effect.handler]`). An anonymous function is a function value, whose R has the effect of the
+/// operation that it calls: with a `suspend fn` in that effect, it is E4303 in an fn operation.
 #[test]
 fn delegated_implementations() {
     insta::assert_snapshot!(rendered(

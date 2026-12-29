@@ -982,7 +982,10 @@ impl Lower<'_, '_> {
                 let self_local = self.implicit_self(def);
                 self.push_scope();
                 let (params, lets) = self.pattern_params(f.param_list(), LocalKind::Param);
-                let body = f.body().map(|b| self.fn_body(&b, lets));
+                let body = match f.delegation() {
+                    Some(by) => Some(self.delegate(&by, None)),
+                    None => f.body().map(|b| self.fn_body(&b, lets)),
+                };
                 self.pop_scope();
                 self.pop_scope();
                 Some(HandlerOp {
@@ -992,7 +995,6 @@ impl Lower<'_, '_> {
                     },
                     op,
                     is_suspend: f.is_suspend(),
-                    is_delegated: f.is_delegated(),
                     self_local,
                     params,
                     body,
@@ -1013,6 +1015,20 @@ impl Lower<'_, '_> {
             member: None,
             is_intrinsic,
         })
+    }
+
+    /// The body of an fn written `by e`: a call of e whose arguments
+    /// [`Resolver::declare_delegations`] adds. `self_local` is the `self` of an fn of an impl.
+    fn delegate(&mut self, by: &ast::Delegation, self_local: Option<LocalId>) -> ExprId {
+        let callee = self.opt_expr(by.callee(), by.syntax().text_range());
+        let range = self.r.expr(callee).span.range;
+        let kind = ExprKind::Call {
+            callee,
+            args: Vec::new(),
+        };
+        let call = self.alloc_expr(kind, range);
+        self.r.add_delegation(call, self_local);
+        call
     }
 
     /// The implicit `self` of handler operations and `release`, located at the handler's name.
@@ -1234,7 +1250,22 @@ impl Lower<'_, '_> {
                         .alloc_def(self.module, name.clone(), range, DefKind::ImplFn, Some(def));
                 self.push_scope();
                 let (params, lets) = self.pattern_params(f.param_list(), LocalKind::Param);
-                let body = f.body().map(|b| self.fn_body(&b, lets));
+                let body = match f.delegation() {
+                    // Whether e can use `self` depends on its type, so the name always resolves.
+                    Some(by) => {
+                        let local = self.alloc_local(
+                            "self".into(),
+                            LocalKind::SelfParam,
+                            TextRange::empty(range.start()),
+                        );
+                        self.locals
+                            .last_mut()
+                            .expect("a scope is pushed")
+                            .insert("self".into(), local);
+                        Some(self.delegate(&by, Some(local)))
+                    }
+                    None => f.body().map(|b| self.fn_body(&b, lets)),
+                };
                 self.pop_scope();
                 Some(ImplFn {
                     def: fn_def,
@@ -1243,7 +1274,6 @@ impl Lower<'_, '_> {
                         span: self.span(range),
                     },
                     trait_fn,
-                    is_delegated: f.is_delegated(),
                     params,
                     body,
                 })

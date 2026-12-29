@@ -1364,8 +1364,8 @@ fn old_names_of_std_are_rewritten() {
 }
 
 /// E4017 (`[effect.handler]`): an implementation that calls `resume` directly once at the end
-/// is rewritten to return the value, one written `suspend fn` without `resume` loses the keyword,
-/// and any other use of `resume` has no quick fix.
+/// is rewritten to return the value, one written `suspend fn` without `resume` loses the keyword
+/// (also with `by`), and any other use of `resume` has no quick fix.
 #[test]
 fn suspend_implementations_are_rewritten_to_return() {
     let program = |op: &str| {
@@ -1405,6 +1405,11 @@ fn suspend_implementations_are_rewritten_to_return() {
     let old = format!("  suspend fn wait(ms) {{ ms }}\n{all}");
     let new = program(&format!("{wait}{all}"));
     assert_eq!(fixed(&old, "wait(ms) {").as_deref(), Some(new.as_str()));
+
+    let old = format!("  suspend fn wait by |ms| ms + 1\n{all}");
+    let new = program(&format!("  fn wait by |ms| ms + 1\n{all}"));
+    assert_eq!(fixed(&old, "wait by").as_deref(), Some(new.as_str()));
+    assert_clean(&new, &[]);
 
     let later = format!(
         "  suspend fn wait(ms, resume) {{ if ms > 0 {{ resume(1) }} else {{ resume(2) }} }}\n{all}"

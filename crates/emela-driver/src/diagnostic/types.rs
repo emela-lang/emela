@@ -318,6 +318,17 @@ impl Diagnostic {
                     format!("no field `{name}` for type {}", show(ty)),
                 )
             }
+            TypeDiagnosticKind::SelfInDelegation { name, params } => {
+                help = Some(format!(
+                    "write the parameters: `fn {name}({}) {{ ... }}`",
+                    params.join(", ")
+                ));
+                (
+                    Severity::Error,
+                    Some(code::SELF_OUTSIDE),
+                    "`self` cannot be used on the right of `by` here".to_owned(),
+                )
+            }
             TypeDiagnosticKind::NoFields { ty, field } => (
                 Severity::Error,
                 Some(code::NO_FIELDS),

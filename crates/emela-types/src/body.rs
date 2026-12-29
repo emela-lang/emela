@@ -33,6 +33,7 @@ use crate::infer::{InferCtx, Origin, SetKind, TypeError, TypeErrorKind};
 mod args;
 mod calls;
 mod capabilities;
+mod delegations;
 mod effects;
 mod errors;
 mod handlers;
@@ -222,6 +223,9 @@ pub(crate) struct BodyInfer<'a> {
     /// their unknown sets ([`CapId::Rigid`]) are removed from the R of the body, since the R of
     /// such a type has them.
     quantified_lambdas: FxHashMap<ExprId, Vec<CapElem>>,
+    /// The bodies of fns written `by e` → the type of the declaration, from when the fn is
+    /// inferred until its body is (`body/delegations.rs`).
+    delegated: FxHashMap<ExprId, crate::FnTy>,
     /// Lambda expressions → the set variables of their type's error and effect sets, which
     /// include the body's E and R (`body/errors.rs`, `body/effects.rs`).
     lambda_rows: SparseMap<ExprId, (RowVar, RowVar)>,
@@ -474,6 +478,7 @@ impl<'a> BodyInfer<'a> {
             defs: Vec::new(),
             lambda_rows: SparseMap::new(),
             quantified_lambdas: FxHashMap::default(),
+            delegated: FxHashMap::default(),
             local_fns: SparseMap::new(),
             pending_handlers: Vec::new(),
             handler_bodies: Vec::new(),
@@ -744,6 +749,9 @@ impl<'a> BodyInfer<'a> {
             self.set_local(p.local, ty);
         }
         if let Some(body) = body {
+            if self.program.delegations.contains_idx(body) {
+                self.delegated.insert(body, crate::FnTy::clone(f));
+            }
             self.check_expr(body, &f.ret);
         }
     }
@@ -1200,7 +1208,10 @@ impl<'a> BodyInfer<'a> {
             }
             ExprKind::Path(Res::Err) => Ty::Error,
             ExprKind::Block(block) => self.infer_block(block, e.span, expected),
-            ExprKind::Call { callee, args } => self.infer_call(expr, *callee, args, e.span),
+            ExprKind::Call { callee, args } => match program.delegations.get(expr) {
+                Some(&by) => self.infer_delegation(expr, by, *callee, args, e.span),
+                None => self.infer_call(expr, *callee, args, e.span),
+            },
             ExprKind::If {
                 cond,
                 then_branch,
