@@ -177,7 +177,7 @@ impl Lower<'_, '_> {
         let seq = self.in_function(|cx| cx.child_or_missing(seq, range));
         self.region = region;
         let unit = self.alloc_type(TypeKind::Unit, seq_range);
-        let input = self.alloc_local("_".into(), LocalKind::PatParam, seq_range);
+        let input = self.alloc_local("_".into(), LocalKind::ForSource, seq_range);
         let input = Param {
             local: input,
             ty: Some(unit),
@@ -236,7 +236,7 @@ impl Lower<'_, '_> {
         };
 
         let word = node.first_token().map_or(range, |t| t.text_range());
-        let g = self.alloc_local("_".into(), LocalKind::PatParam, word);
+        let g = self.alloc_local("_".into(), LocalKind::ForSource, word);
         let step = self.alloc_local(SmolStr::new("for"), LocalKind::Loop, word);
         let next = {
             let g = self.alloc_expr(ExprKind::Path(Res::Local(g)), seq_range);
@@ -249,7 +249,7 @@ impl Lower<'_, '_> {
             cx.call_expr(step, Vec::new(), word)
         };
 
-        let x = self.alloc_local("_".into(), LocalKind::PatParam, seq_range);
+        let x = self.alloc_local("_".into(), LocalKind::ForSource, seq_range);
         let bind_x = self.alloc_pat(PatKind::Bind(x), seq_range);
         let value = self.alloc_expr(ExprKind::Path(Res::Local(x)), seq_range);
         let again = call_step(self);
