@@ -1352,6 +1352,215 @@ fn timers_registered_in_turn_callbacks_wait_for_next_iteration() {
     );
 }
 
+/// Host code for [`turn_stops_firing_callbacks_once_run_ends`]: when an earlier event in the same
+/// `em_loop_turn` ends the launch (from `em_on_readable`, `em_after`, or `em_loop_inbox`),
+/// remaining ready fd and due timer registrations are discarded instead of firing (`[ext.c-host]`).
+const RUN_OVER_TURN_C: &str = r#"#define _POSIX_C_SOURCE 200809L
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+#include "emela.h"
+
+static void make_ready_pipe(int fds[2]) {
+  if (pipe(fds) != 0) abort();
+  char b = 'x';
+  if (write(fds[1], &b, 1) != 1) abort();
+}
+
+static void on_finish_fd(em_task *task, void *ctx) {
+  int *fds = ctx;
+  close(fds[0]);
+  close(fds[1]);
+  free(fds);
+  em_complete_unit(task);
+}
+
+void host_finish_fd(em_task *task) {
+  int *fds = malloc(2 * sizeof(int));
+  if (fds == NULL) abort();
+  make_ready_pipe(fds);
+  em_on_readable(fds[0], task, on_finish_fd, fds);
+}
+
+static void on_finish_timer(em_task *task, void *ctx) {
+  (void)ctx;
+  em_complete_unit(task);
+}
+
+void host_finish_timer(em_task *task) {
+  em_after(0, task, on_finish_timer, NULL);
+}
+
+static void *complete_from_worker(void *arg) {
+  em_complete_unit((em_task *)arg);
+  return NULL;
+}
+
+static void never_cb(em_task *task, void *ctx) {
+  (void)task;
+  (void)ctx;
+}
+
+void host_finish_inbox(em_task *task) {
+  em_after(60000, task, never_cb, NULL);
+  pthread_t thread;
+  if (pthread_create(&thread, NULL, complete_from_worker, task) != 0) abort();
+  /* Joining guarantees the completion is already queued in the inbox before the turn starts. */
+  if (pthread_join(thread, NULL) != 0) abort();
+}
+
+static void on_linger_fd(em_task *task, void *ctx) {
+  (void)task;
+  fprintf(stderr, "unexpected fd callback after run ended: %s\n", (const char *)ctx);
+  fflush(stderr);
+  abort();
+}
+
+static void on_linger_timer(em_task *task, void *ctx) {
+  (void)task;
+  fprintf(stderr, "unexpected timer callback after run ended: %s\n", (const char *)ctx);
+  fflush(stderr);
+  abort();
+}
+
+static void on_linger_cancel(em_task *task, void *ctx) {
+  (void)task;
+  int *fds = ctx;
+  /* Close the pipe without completing synchronously (modeling an async cancellation). */
+  close(fds[0]);
+  close(fds[1]);
+  free(fds);
+}
+
+void host_linger_fd_and_timer(const char *label, em_task *task) {
+  int *fds = malloc(2 * sizeof(int));
+  if (fds == NULL) abort();
+  make_ready_pipe(fds);
+  em_on_cancel(task, on_linger_cancel, fds);
+  em_on_readable(fds[0], task, on_linger_fd, (void *)label);
+  em_after(0, task, on_linger_timer, (void *)label);
+}
+
+void host_linger_timer(const char *label, em_task *task) {
+  em_after(0, task, on_linger_timer, (void *)label);
+}
+"#;
+
+const RUN_OVER_TURN_EMEL: &str = r##"import Std.Task.{Task}
+
+@external(c, "./host.c", "host_finish_fd")
+suspend fn host_finish_fd() -> ()
+
+@external(c, "./host.c", "host_finish_timer")
+suspend fn host_finish_timer() -> ()
+
+@external(c, "./host.c", "host_finish_inbox")
+suspend fn host_finish_inbox() -> ()
+
+@external(c, "./host.c", "host_linger_fd_and_timer")
+suspend fn host_linger_fd_and_timer(label: String) -> ()
+
+@external(c, "./host.c", "host_linger_timer")
+suspend fn host_linger_timer(label: String) -> ()
+
+effect RunOverHost {
+  suspend fn finish_fd() -> ()
+  suspend fn finish_timer() -> ()
+  suspend fn finish_inbox() -> ()
+  suspend fn linger_fd_and_timer(label: String) -> ()
+  suspend fn linger_timer(label: String) -> ()
+}
+
+handler CRunOverHost: RunOverHost {
+  fn finish_fd() { host_finish_fd() }
+  fn finish_timer() { host_finish_timer() }
+  fn finish_inbox() { host_finish_inbox() }
+  fn linger_fd_and_timer(label) { host_linger_fd_and_timer(label) }
+  fn linger_timer(label) { host_linger_timer(label) }
+}
+
+@test
+fn fd_end_discards_remaining_fd_and_timer() {
+  with CRunOverHost {
+    host <- RunOverHost
+    _ = Task.race([|| host.finish_fd(), || host.linger_fd_and_timer("from_fd")])
+    ()
+  }
+}
+
+@test
+fn timer_end_discards_remaining_timer() {
+  with CRunOverHost {
+    host <- RunOverHost
+    _ = Task.race([|| host.finish_timer(), || host.linger_timer("from_timer")])
+    ()
+  }
+}
+
+@test
+fn inbox_end_discards_remaining_fd_and_timer() {
+  with CRunOverHost {
+    host <- RunOverHost
+    _ = Task.race([|| host.finish_inbox(), || host.linger_fd_and_timer("from_inbox")])
+    ()
+  }
+}
+"##;
+
+#[test]
+fn turn_stops_firing_callbacks_once_run_ends() {
+    if !have_cc() {
+        return;
+    }
+    let (dir, input) = disk_project("run-over-turn", RUN_OVER_TURN_EMEL, RUN_OVER_TURN_C);
+    let options = TestOptions {
+        out_dir: dir.join("out"),
+        js_host: emela_driver::js_host_program(),
+        filter: None,
+        output: Output::Capture,
+        reporter: emela_driver::Reporter::Plain,
+        color: false,
+    };
+    let mut out = Vec::new();
+    let (analysis, report) = test(
+        &OsFs,
+        &input,
+        &mut LowerTests::default().with_target(Target::Native),
+        &mut sanitized(),
+        &options,
+        |_| {},
+        &mut out,
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(codes(&analysis), []);
+    let report = report.unwrap();
+    assert_eq!(text(&report.stderr), "");
+    let results: Vec<(String, TestOutcome)> = report
+        .results
+        .into_iter()
+        .map(|r| (r.name, r.outcome))
+        .collect();
+    assert_eq!(
+        results,
+        [
+            (
+                "fd_end_discards_remaining_fd_and_timer".to_owned(),
+                TestOutcome::Passed
+            ),
+            (
+                "timer_end_discards_remaining_timer".to_owned(),
+                TestOutcome::Passed
+            ),
+            (
+                "inbox_end_discards_remaining_fd_and_timer".to_owned(),
+                TestOutcome::Passed
+            ),
+        ]
+    );
+}
+
 /// The host side of [`EXPORT_EMEL`]: a constructor calls the exports before main starts, so the
 /// first call starts the runtime, and `host_calls_back` calls one while main runs.
 const EXPORT_C: &str = r#"#include <stdbool.h>
