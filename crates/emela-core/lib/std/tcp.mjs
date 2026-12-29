@@ -206,39 +206,30 @@ function abortable(promise, signal) {
   });
 }
 
-/**
- * Marks `conn` as being read or written (`what` is "reading" or "writing"), until the function it
- * returns is called or `signal` aborts. The mark ends in the abort itself, because the program may
- * start the next operation before the aborted wait goes on.
- */
-function hold(conn, what, signal) {
-  let held = true;
-  conn[what] = true;
-  const release = () => {
-    if (held) conn[what] = false;
-    held = false;
-  };
-  signal?.addEventListener("abort", release, { once: true });
-  return release;
+/** Marks `conn` as being read, until `endRead`. */
+export function startRead(registry, conn) {
+  if (foreign(registry, conn)) return failed("Foreign");
+  if (conn.reading) return failed("ReadBusy");
+  conn.reading = true;
+  return outcome({});
+}
+
+/** Ends the mark of `startRead`. An interrupted `waitRead` of it does not go on. */
+export function endRead(conn) {
+  conn.reading = false;
+  conn.wake = undefined;
 }
 
 /** Waits until `read` has something to give: bytes, the end of the stream or a failure. */
-export async function waitRead(registry, conn, signal) {
-  if (foreign(registry, conn)) return failed("Foreign");
-  if (conn.reading) return failed("ReadBusy");
-  const release = hold(conn, "reading", signal);
-  try {
-    if (await settle(conn, signal)) return failed("TcpFailure", "aborted");
-    while (conn.size === 0 && !conn.ended && broken(conn) === undefined) {
-      const arrived = new Promise((resolve) => {
-        conn.wake = resolve;
-      });
-      if (await abortable(arrived, signal)) return failed("TcpFailure", "aborted");
-    }
-    return outcome({});
-  } finally {
-    release();
+export async function waitRead(conn, signal) {
+  if (await settle(conn, signal)) return failed("TcpFailure", "aborted");
+  while (conn.size === 0 && !conn.ended && broken(conn) === undefined) {
+    const arrived = new Promise((resolve) => {
+      conn.wake = resolve;
+    });
+    if (await abortable(arrived, signal)) return failed("TcpFailure", "aborted");
   }
+  return outcome({});
 }
 
 /** At least 1 and at most `max` bytes of `conn`, "End" at the end of the stream, or "NotYet". */
@@ -264,7 +255,15 @@ function take(conn, max) {
 export async function write(registry, conn, data, signal) {
   if (foreign(registry, conn)) return failed("Foreign");
   if (conn.writing) return failed("WriteBusy");
-  const release = hold(conn, "writing", signal);
+  let held = true;
+  conn.writing = true;
+  const release = () => {
+    if (held) conn.writing = false;
+    held = false;
+  };
+  // The mark ends in the abort itself, because the program may start the next operation before the
+  // aborted wait goes on.
+  signal?.addEventListener("abort", release, { once: true });
   try {
     if (await settle(conn, signal)) return failed("TcpFailure", "aborted");
     const b = broken(conn);

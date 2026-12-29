@@ -122,13 +122,20 @@ fn host_release_registry(registry: Registry) -> () uses { ProcessHost }
 @external(js, "./tcp.mjs", "connect")
 suspend fn host_connect(registry: Registry, host: String, port: Int) -> Outcome uses { ProcessHost }
 
+## Marks the connection as being read, until `host_end_read`.
+@external(js, "./tcp.mjs", "startRead")
+fn host_start_read(registry: Registry, conn: Connection) -> Outcome uses { ProcessHost }
+
+@external(js, "./tcp.mjs", "endRead")
+fn host_end_read(conn: Connection) -> () uses { ProcessHost }
+
 ## Completes once `host_read` has something to give: bytes, the end of the stream or a failure. It
 ## takes nothing, so a fiber interrupted while it waits leaves what has arrived to the next `read`.
 @external(js, "./tcp.mjs", "waitRead")
-suspend fn host_wait_read(registry: Registry, conn: Connection) -> Outcome uses { ProcessHost }
+suspend fn host_wait_read(conn: Connection) -> Outcome uses { ProcessHost }
 
 ## Takes at most `max` of the bytes that have arrived, without suspending. The error is `NotYet` when
-## there is nothing to give (another fiber took what completed the wait).
+## there is nothing to give.
 @external(js, "./tcp.mjs", "read")
 fn host_read(registry: Registry, conn: Connection, max: Int) -> Outcome uses { ProcessHost }
 
@@ -165,11 +172,29 @@ pure fn outcome_connection(o: Outcome) -> Connection
 @external(js, "./tcp.mjs", "bytes")
 pure fn outcome_bytes(o: Outcome) -> Bytes
 
+effect Reading {
+  fn reading() -> ()
+}
+
+## One `read` of the connection. The connection counts as being read until the bytes are taken, and not
+## only while the host waits for them: another fiber can run in between. The release ends it for an
+## interrupted fiber too.
+handler Reader(conn: Connection): Reading {
+  init(registry: Registry, conn: Connection) {
+    check_defect(outcome_error(host_start_read(registry, conn)))
+    Self(conn:)
+  }
+
+  release { host_end_read(self.conn) }
+
+  fn reading() { () }
+}
+
 ## Waits until `host_read` has something to give, and takes it. It calls external functions, so it has
 ## External in R; the operation of SystemTcp removes it (`[effect.external]`).
 fn next_read(registry: Registry, conn: Connection, max: Int) -> Outcome
   uses { Async, External, ProcessHost } {
-  check_defect(outcome_error(host_wait_read(registry, conn)))
+  host_wait_read(conn)
   o = host_read(registry, conn, max)
   if outcome_error(o) == "NotYet" { next_read(registry, conn, max) } else { o }
 }
@@ -234,7 +259,9 @@ pub handler SystemTcp(registry: Registry): Tcp {
   }
   fn read(conn, max) {
     if max < 1 { panic("Tcp.read was given max #{max}, which is less than 1") }
-    o = next_read(self.registry, conn, max)
+    o = with _reader = Reader(registry: self.registry, conn:) {
+      next_read(self.registry, conn, max)
+    }
     code = outcome_error(o)
     check_transfer(code, outcome_message(o))
     if code == "End" { None } else { Some(outcome_bytes(o)) }

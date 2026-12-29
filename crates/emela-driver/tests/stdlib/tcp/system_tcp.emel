@@ -219,13 +219,14 @@ fn an_interrupted_read_takes_nothing() {
     clock <- Clock
     one = tcp.connect("127.0.0.1", ECHO)
     two = tcp.connect("127.0.0.1", ECHO)
-    send(one, "one")
-    send(two, "two")
+    # One byte each, which cannot arrive in parts.
+    send(one, "1")
+    send(two, "2")
     # Both have an answer to read when the race starts, and only one read wins.
     clock.sleep(200)
-    won = Task.race([|| Tcp.read_exact(one, 3), || Tcp.read_exact(two, 3)])
-    (other, left) = if text(won) == "one" { (two, "two") } else { (one, "one") }
-    assert Task.timeout(5000, || text(Tcp.read_exact(other, 3))) == Some(left)
+    won = Task.race([|| tcp.read(one, 1), || tcp.read(two, 1)])
+    (other, left) = if won.map(text) == Some("1") { (two, "2") } else { (one, "1") }
+    assert Task.timeout(5000, || text(Tcp.read_exact(other, 1))) == Some(left)
   }
 }
 
@@ -378,6 +379,25 @@ fn defect_two_reads() {
     tcp <- Tcp
     conn = tcp.connect("127.0.0.1", ECHO)
     Task.both(|| tcp.read(conn, 1), || tcp.read(conn, 1))
+  }
+}
+
+# The bytes for the first read have arrived, but it has not taken them yet when the other begins.
+@test
+fn defect_read_before_the_other_has_taken() {
+  with SystemTcp(), SystemClock {
+    tcp <- Tcp
+    clock <- Clock
+    conn = tcp.connect("127.0.0.1", ECHO)
+    send(conn, "ab")
+    clock.sleep(200)
+    Task.both(
+      || {
+        send(conn, "")
+        tcp.read(conn, 1)
+      },
+      || tcp.read(conn, 1),
+    )
   }
 }
 
