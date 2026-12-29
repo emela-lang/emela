@@ -10,12 +10,13 @@ const $err$Oops = Object.freeze({ show: () => "Oops" });
 const Oops$Oops = Object.freeze({ $tag: $err$Oops });
 
 function* main() {
+  let $y;
   const c$0 = JsClock();
   const _$1 = log("init A");
   const a$2 = { name: (() => ("A")) };
   let $t0;
   try {
-    const _$3 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$0.sleep(1))));
+    const _$3 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), ($isGenerator($y = c$0.sleep(1)) ? yield* $y : $y));
     const _$4 = log("waited");
     return 42;
   } catch ($e) {

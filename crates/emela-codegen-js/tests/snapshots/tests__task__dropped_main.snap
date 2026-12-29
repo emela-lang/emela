@@ -45,11 +45,12 @@ function* main$gen0(n$1, s$4, ev$5) {
 }
 
 function* main$gen1(n$1, ev$6) {
+  let $y;
   const _$7 = log("init A");
   const h$8 = { name: (() => ("A")) };
   let $t1;
   try {
-    return (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(n$1.sleep(1))));
+    return (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), ($isGenerator($y = n$1.sleep(1)) ? yield* $y : $y));
   } catch ($e) {
     $t1 = $e;
     throw $e;

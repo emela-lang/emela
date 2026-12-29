@@ -34,7 +34,8 @@ function* main$gen0(c$0, w$2, s$3, ev$4) {
 }
 
 function* main$gen1(c$0, w$2, ev$5) {
-  const _$6 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$0.sleep(10))));
+  let $y;
+  const _$6 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), ($isGenerator($y = c$0.sleep(10)) ? yield* $y : $y));
   const _$7 = log("wakes");
   const _$8 = Rootstock_Scheduler_serve(w$2);
   const _$9 = log("still runs");

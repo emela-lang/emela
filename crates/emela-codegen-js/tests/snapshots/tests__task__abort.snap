@@ -25,17 +25,19 @@ function* main() {
 }
 
 function* main$gen0(c$0, s$1, ev$2) {
+  let $y;
   const _$6 = Rootstock_Scheduler_fork$any_fails(s$1, ((ev$3) => main$gen1(c$0, ev$3)));
-  const _$7 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$0.sleep(1))));
+  const _$7 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), ($isGenerator($y = c$0.sleep(1)) ? yield* $y : $y));
   return 0;
 }
 
 function* main$gen1(c$0, ev$3) {
+  let $y;
   const _$4 = log("init A");
   const h$5 = { name: (() => ("A")) };
   let $t0;
   try {
-    return (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$0.sleep(10000))));
+    return (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), ($isGenerator($y = c$0.sleep(10000)) ? yield* $y : $y));
   } catch ($e) {
     $t0 = $e;
     throw $e;
