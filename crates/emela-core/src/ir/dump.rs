@@ -702,7 +702,15 @@ pub(crate) fn type_name(m: &Module, types: &TypeTable, ty: TypeId) -> String {
             parts.extend(set.params.iter().map(|&p| type_name(m, types, p)));
             format!("{{{}}}", parts.join(", "))
         }
-        Type::Handler(e) => format!("handler {}", m.effects[*e].name),
+        Type::Handler(decl, args) => {
+            let name = &m.effect_decls[*decl].name;
+            if args.is_empty() {
+                format!("handler {name}")
+            } else {
+                let parts: Vec<String> = args.iter().map(|&t| type_name(m, types, t)).collect();
+                format!("handler {name}[{}]", parts.join(", "))
+            }
+        }
         Type::Evidence => "evidence".into(),
         Type::Cell(t) => format!("cell {}", type_name(m, types, *t)),
         Type::Any => "any".into(),
