@@ -1327,6 +1327,11 @@ fn main() {
         "each",
         include_str!("../../emela-codegen-c/tests/programs/each.emel"),
     ),
+    // `[lib.api-rules]`: `any` and `all` of Map and Set, in key order, until the result is decided.
+    (
+        "any_all",
+        include_str!("../../emela-codegen-c/tests/programs/any_all.emel"),
+    ),
     (
         "call_order",
         include_str!("../../emela-codegen-c/tests/programs/call_order.emel"),
