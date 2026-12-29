@@ -2519,3 +2519,47 @@ fn main() {
     );
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
+
+/// A function bound inside a function, placed where it receives a capability and used elsewhere too,
+/// is E4405 where it was placed, and the help says how to write it (`[type.rules]`, #1179).
+#[test]
+fn function_for_one_capability() {
+    let main = "\
+effect Counter {
+  fn next() -> Int
+}
+
+handler One: Counter {
+  fn next() { 1 }
+}
+
+fn fresh[T](g: fn(use Counter) -> T) -> T {
+  with c = One {
+    g(c)
+  }
+}
+
+fn local() -> Int {
+  fn h(c: use Counter) -> Int { c.next() }
+  fresh(h) + fresh(h)
+}
+
+fn inside() -> Int {
+  h = |c: use Counter| c.next()
+  k = || fresh(h)
+  k()
+}
+
+fn main() {
+  h = |c: use Counter| c.next()
+  _ = fresh(h) + fresh(h)
+  ()
+}
+";
+    let analysis = check_files(
+        &[("app/Pome.toml", ""), ("app/src/main.emel", main)],
+        "app",
+        &mut Typecheck::default(),
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
