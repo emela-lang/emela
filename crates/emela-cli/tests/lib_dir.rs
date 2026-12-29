@@ -119,6 +119,21 @@ fn build_run_and_test_read_the_directory() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
 }
 
+/// `emela lint --fix` writes no file of the directory.
+#[test]
+fn lint_reads_the_directory() {
+    let fixture = Fixture::new();
+    let option = fixture.path("lib/core/option.emel");
+    let before = std::fs::read_to_string(&option).unwrap();
+    for args in [&["lint"][..], &["lint", "--fix"]] {
+        let output = fixture.emela(Some("../lib"), args);
+        let text = stderr(&output);
+        assert!(!text.contains("error"), "{args:?}: {text}");
+        assert!(!text.contains("option.emel"), "{args:?}: {text}");
+    }
+    assert_eq!(std::fs::read_to_string(&option).unwrap(), before);
+}
+
 #[test]
 fn doc_std_reads_the_directory() {
     let fixture = Fixture::new();
@@ -146,6 +161,8 @@ fn a_missing_file_stops_the_command() {
         &["build"],
         &["run"],
         &["test"],
+        &["lint"],
+        &["lint", "--fix"],
         &["doc"],
         &["doc", "--std"],
         &["lsp"],
