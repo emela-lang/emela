@@ -2,9 +2,10 @@
 //!
 //! Handlers are passed as arguments and called directly (spec 16.5). The evidence table is an
 //! object mapping effect names to handler values, passed as the last argument of functions and
-//! lambdas whose R is not empty. `with` creates a new object extending the table via `__proto__`
-//! (the outer table is left unchanged). A handler value is an object mapping operation names to
-//! functions.
+//! lambdas whose R is not empty. The empty table is `null`: every call that passes a function without
+//! effects to one that is generic in them makes one. `with` creates a new object extending the table
+//! via `__proto__` (the outer table is left unchanged). A handler value is an object mapping operation
+//! names to functions.
 //!
 //! An external function becomes a wrapper that calls the host function. Thrown exceptions become
 //! defects (spec 12.5), lone surrogates in strings received from the host are replaced with
@@ -138,7 +139,7 @@ pub(crate) fn module_specifier(module: &str) -> String {
 }
 
 impl Emitter<'_> {
-    /// `{ __proto__: base, Console: h }`．
+    /// `{ __proto__: base, Console: h }`, or the base itself (`null` if there is none) without bindings.
     ///
     /// Each `with` makes a new table chained to the outer one instead of writing into it. A
     /// capability taken out of the outer table, or a closure that captured the outer table, keeps
@@ -151,6 +152,9 @@ impl Emitter<'_> {
             Some(_) => vs.remove(0),
             None => "null".to_owned(),
         };
+        if bindings.is_empty() {
+            return base;
+        }
         let mut s = format!("{{ __proto__: {base}");
         for ((effect, _), v) in bindings.iter().zip(vs) {
             s.push_str(&format!(", {}: {v}", effect_key(self.m, *effect)));
