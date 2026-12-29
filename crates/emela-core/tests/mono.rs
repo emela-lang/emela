@@ -2,7 +2,10 @@
 
 use crate::support;
 
-use emela_core::{Module, Roots, Type, dump, monomorphize, monomorphize_from, verify_monomorphic};
+use emela_core::{
+    Module, Roots, Type, dump, monomorphize, monomorphize_from, monomorphize_traced,
+    verify_monomorphic,
+};
 use support::{lower_files, try_lower_off};
 
 /// Monomorphizes from the exported functions and checks the result with the verifier.
@@ -424,6 +427,20 @@ fn main() {
 ",
     )]));
     insta::assert_snapshot!(parts(&m, &["fn main(", "fn count"]));
+}
+
+/// A `main` whose inferred type has a type parameter is instantiated at `Never` under its own name.
+/// Lowering a trait function that takes a `Self` for `Never` leaves no call without an impl: the
+/// function is never called.
+#[test]
+fn a_generic_main_is_instantiated_at_never() {
+    let m = lower_files(&[("main.emel", "fn main() {\n  dbg(List.sort([]))\n}\n")]);
+    insta::assert_snapshot!(parts(&mono(&m), &["fn main(", "fn Ord.compare["]));
+    let roots: Vec<_> = (m.functions.iter())
+        .filter(|(_, f)| f.exported)
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(monomorphize_traced(&m, &roots).missing_impls, []);
 }
 
 /// Build, run and test hand monomorphized IR to the C and WASM pipelines, which monomorphize it
