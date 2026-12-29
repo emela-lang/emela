@@ -2976,6 +2976,8 @@ static void em_reg_fire(em_reg *g) {
   cb(h, ctx);
 }
 
+static bool em_run_over;
+
 /* One turn of the event loop: waits (unless `block` is false) for the first timer, a file
  * descriptor or a completion from another thread, and runs what is ready. */
 static void em_loop_turn(bool block) {
@@ -3015,7 +3017,7 @@ static void em_loop_turn(bool block) {
    * wait for the next turn. */
   uint64_t limit = em_reg_seq;
   em_loop_inbox();
-  for (size_t i = 1; ready > 0 && i < n; i++) {
+  for (size_t i = 1; !em_run_over && ready > 0 && i < n; i++) {
     if (pfds[i].revents == 0) continue;
     /* Still registered? An earlier callback may have completed its task. */
     for (size_t k = 0; k < em_fds.len; k++) {
@@ -3027,7 +3029,7 @@ static void em_loop_turn(bool block) {
   }
   free(pfds);
   free(seqs);
-  while (em_timers.len > 0) {
+  while (!em_run_over && em_timers.len > 0) {
     em_reg *g = em_timers.items[0];
     if (g->at > em_loop_now || g->seq >= limit) break;
     em_reg_fire(g);
