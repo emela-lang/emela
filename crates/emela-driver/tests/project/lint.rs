@@ -138,6 +138,322 @@ pub fn host(n: Int) -> Int
     assert_eq!(linted(&fs, &input(&fs)), Vec::<String>::new());
 }
 
+/// The declarations that the programs with W3102 use.
+const SCOPES: &str = "effect Logger {
+  fn info(msg: String) -> ()
+}
+
+handler Quiet: Logger {
+  fn info(msg) { () }
+}
+
+error Stop()
+
+error Again()
+
+fn work(n: Int) -> Int fails Stop | Again {
+  if n == 0 { fail Stop() } else { fail Again() }
+}
+
+";
+
+/// The W3102 of a project of one file, as the text of the call and the first line of the construct
+/// that the label points at. Every diagnostic is one.
+fn self_calls(manifest: &str, text: &str) -> Vec<(String, String)> {
+    let text = format!("{SCOPES}{text}");
+    let fs = MemoryFiles::new([
+        ("/app/Pome.toml", manifest),
+        ("/app/src/main.emel", text.as_str()),
+    ]);
+    let (analysis, _) = lint(&fs, &input(&fs), &mut Typecheck::default(), &[]);
+    analysis
+        .diagnostics
+        .iter()
+        .map(|d| {
+            assert_eq!(d.code, Some("W3102"), "{:?}", shown(&analysis));
+            assert_eq!(d.severity, emela_driver::Severity::Warning);
+            let Some(emela_driver::Location::Span(call)) = &d.location else {
+                panic!("no location");
+            };
+            let [label] = d.labels.as_slice() else {
+                panic!("not one label: {d:?}");
+            };
+            let at = |span: &emela_driver::Span| &analysis.sources[span.file].text()[span.range];
+            let construct = at(&label.span).lines().next().unwrap();
+            (at(call).to_owned(), construct.to_owned())
+        })
+        .collect()
+}
+
+fn pairs(found: &[(String, String)]) -> Vec<(&str, &str)> {
+    found
+        .iter()
+        .map(|(call, construct)| (call.as_str(), construct.as_str()))
+        .collect()
+}
+
+/// `[fn.loop]`: W3102 in the target of an `escape` and in the body of a `with`, with its message,
+/// label and help. It is a lint, so the check that the other commands make does not have it.
+#[test]
+fn a_self_call_that_is_not_guaranteed_is_reported() {
+    let text = format!(
+        "{SCOPES}fn count(n: Int) -> Int fails Stop {{
+  if n < 0 {{ fail Stop() }}
+  if n == 0 {{ 0 }} else {{ count(n - 1) escape {{ Stop() -> 0 }} }}
+}}
+
+pub fn walk(n: Int) -> Int {{
+  if n == 0 {{ 0 }} else {{ with Quiet {{ walk(n - 1) }} }}
+}}
+"
+    );
+    let fs = project(&[("/app/src/main.emel", &text)]);
+    let (analysis, _) = lint(&fs, &input(&fs), &mut Typecheck::default(), &[]);
+    let found: Vec<_> = analysis
+        .diagnostics
+        .iter()
+        .map(|d| (d.message.as_str(), d.labels[0].message.as_str(), &d.notes))
+        .collect();
+    let help = |construct: &str| {
+        vec![format!(
+            "help: write the `{construct}` outside the recursion, or bind the result of the call \
+             to a name if the recursion is not meant as a loop"
+        )]
+    };
+    assert_eq!(
+        found,
+        [
+            (
+                "self call to `count` is not guaranteed to run in constant stack space",
+                "the arms of this `escape` can run after it",
+                &help("escape")
+            ),
+            (
+                "self call to `walk` is not guaranteed to run in constant stack space",
+                "the release of this `with` runs after it",
+                &help("with")
+            ),
+        ]
+    );
+    let (analysis, _) = check(&fs, &input(&fs), &mut Typecheck::default());
+    assert_eq!(shown(&analysis), Vec::<String>::new());
+}
+
+/// `[fn.loop]`: a call looks like a tail call through every construct that hands on its tail
+/// position. The innermost `escape` or `with` around it is the one shown.
+#[test]
+fn what_looks_like_a_tail_call() {
+    let found = self_calls(
+        "",
+        "fn arms(n: Int) -> Int {
+  with Quiet {
+    n match {
+      0 -> 0
+      1 -> arms(n - 1)
+      _ -> if n > 9 { arms(n - 2) } else { arms(n - 3) }
+    }
+  }
+}
+
+fn both(n: Int) -> Bool {
+  with Quiet { n == 0 || n > 0 && both(n - 1) }
+}
+
+fn piped(n: Int) -> Int {
+  with Quiet { if n > 9 { n - 1 |> piped } else { n - 1 |> piped() } }
+}
+
+fn nested(n: Int) -> Int fails Stop {
+  if n == 0 { fail Stop() }
+  with Quiet { nested(n - 1) escape { Stop() -> nested(n - 2) } }
+}
+
+fn arm_in_target(n: Int) -> Int fails Stop {
+  { work(n) escape { Again() -> arm_in_target(n - 1) } } escape { Stop() -> 0 }
+}
+
+type Box(n: Int)
+
+fn method(b: Box, n: Int) -> Int {
+  with Quiet { if n == 0 { b.n } else { b.method(n - 1) } }
+}
+",
+    );
+    assert_eq!(
+        pairs(&found),
+        [
+            ("arms(n - 1)", "with Quiet {"),
+            ("arms(n - 2)", "with Quiet {"),
+            ("arms(n - 3)", "with Quiet {"),
+            (
+                "both(n - 1)",
+                "with Quiet { n == 0 || n > 0 && both(n - 1) }"
+            ),
+            (
+                "n - 1 |> piped",
+                "with Quiet { if n > 9 { n - 1 |> piped } else { n - 1 |> piped() } }"
+            ),
+            (
+                "piped()",
+                "with Quiet { if n > 9 { n - 1 |> piped } else { n - 1 |> piped() } }"
+            ),
+            (
+                "nested(n - 1)",
+                "nested(n - 1) escape { Stop() -> nested(n - 2) }"
+            ),
+            (
+                "nested(n - 2)",
+                "with Quiet { nested(n - 1) escape { Stop() -> nested(n - 2) } }"
+            ),
+            (
+                "arm_in_target(n - 1)",
+                "{ work(n) escape { Again() -> arm_in_target(n - 1) } } escape { Stop() -> 0 }"
+            ),
+            (
+                "b.method(n - 1)",
+                "with Quiet { if n == 0 { b.n } else { b.method(n - 1) } }"
+            ),
+        ]
+    );
+}
+
+/// `[fn.loop]`: a local fn is a function whose own calls are looked at, wherever it is declared. A
+/// call to it from outside its body, or to the enclosing fn from inside it, is not a self call.
+#[test]
+fn self_calls_of_local_fns() {
+    let found = self_calls(
+        "",
+        "impl Box: Show {
+  fn show(self) {
+    fn go(n: Int) -> String { with Quiet { if n == 0 { \"\" } else { go(n - 1) } } }
+    with Quiet { go(self.n) }
+  }
+}
+
+type Box(n: Int)
+
+fn outer(n: Int) -> Int {
+  fn inner(m: Int) -> Int { with Quiet { if m == 0 { 0 } else { outer(m - 1) } } }
+  with Quiet { inner(n) }
+}
+",
+    );
+    assert_eq!(
+        pairs(&found),
+        [(
+            "go(n - 1)",
+            "with Quiet { if n == 0 { \"\" } else { go(n - 1) } }"
+        )]
+    );
+}
+
+/// `[fn.loop]`: what is a tail call, what does not look like one, and what is not a self call.
+#[test]
+fn self_calls_that_are_not_reported() {
+    let found = self_calls(
+        "",
+        "fn tail(n: Int) -> Int {
+  work(n) escape {
+    Stop() -> 0
+    Again() -> tail(n - 1)
+  }
+}
+
+fn bound(n: Int) -> Int {
+  with Quiet {
+    rest = if n == 0 { 0 } else { bound(n - 1) }
+    rest
+  }
+}
+
+fn used(n: Int) -> Int {
+  with Quiet { if n == 0 { 0 } else { 1 + used(n - 1) } }
+}
+
+fn argument(n: Int) -> Int {
+  with Quiet { if n == 0 { 0 } else { Int.abs(argument(n - 1)) } }
+}
+
+fn scrutinee(n: Int) -> Int {
+  with Quiet { if n == 0 { 0 } else { scrutinee(n - 1) match { m -> m } } }
+}
+
+fn statement(n: Int) -> () {
+  with Quiet {
+    if n > 0 { statement(n - 1) }
+    ()
+  }
+}
+
+fn lambda(n: Int) -> fn(Int) -> Int {
+  with Quiet { |m| if m == 0 { n } else { lambda(m - 1)(m) } }
+}
+
+fn in_loop(n: Int) -> Int {
+  with Quiet { loop go(m: n) { if m > 9 { go(m - 1) } else { if m == 0 { 0 } else { in_loop(m - 1) } } } }
+}
+
+fn even(n: Int) -> Bool { with Quiet { if n == 0 { True } else { odd(n - 1) } } }
+
+fn odd(n: Int) -> Bool { with Quiet { if n == 0 { False } else { even(n - 1) } } }
+",
+    );
+    assert_eq!(pairs(&found), []);
+}
+
+/// `[fn.loop]`: a call to the name of a loop expression there stays E3111.
+#[test]
+fn a_call_to_a_loop_in_a_with_is_an_error() {
+    let fs = project(&[(
+        "/app/src/main.emel",
+        &format!(
+            "{SCOPES}fn f(n: Int) -> Int {{\n  loop go(m: n) {{ with Quiet {{ if m == 0 {{ 0 }} else {{ go(m - 1) }} }} }}\n}}\n"
+        ),
+    )]);
+    assert_eq!(
+        linted(&fs, &input(&fs)),
+        ["E3111 call to `go` is not in tail position"]
+    );
+}
+
+/// `[fn.loop]`: the rest of a block after an ensure statement and the instead block hand on the
+/// tail position (Experimental `ensure`).
+#[test]
+fn self_calls_after_an_ensure_statement() {
+    let found = self_calls(
+        "[experimental]\nensure = true\n",
+        "fn down(n: Int) -> Int {
+  with Quiet {
+    ensure n < 100 instead { down(n - 10) }
+    ensure n > 0 instead { 0 }
+    down(n - 1)
+  }
+}
+",
+    );
+    assert_eq!(
+        pairs(&found),
+        [
+            ("down(n - 10)", "with Quiet {"),
+            ("down(n - 1)", "with Quiet {"),
+        ]
+    );
+}
+
+/// The lints of a file are in the order of their positions, whatever their codes are.
+#[test]
+fn lints_are_in_the_order_of_their_positions() {
+    let text = format!(
+        "{SCOPES}pub fn walk(n: Int) -> Int {{ with Quiet {{ if n == 0 {{ 0 }} else {{ walk(n - 1) }} }} }}\n\npub fn one() {{ 1 }}\n"
+    );
+    let fs = project(&[("/app/src/main.emel", &text)]);
+    let codes: Vec<_> = linted(&fs, &input(&fs))
+        .iter()
+        .map(|d| d[..5].to_owned())
+        .collect();
+    assert_eq!(codes, ["W3102", "W3003"]);
+}
+
 /// `[diag]`: lints are not reported by the check that the other commands make.
 #[test]
 fn the_check_has_no_lints() {

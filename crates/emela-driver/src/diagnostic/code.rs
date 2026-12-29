@@ -127,6 +127,9 @@ pub const LOOP_AS_VALUE: &str = "E3112";
 /// `break` outside a `for` (`[fn.for]`).
 pub const BREAK_OUTSIDE_FOR: &str = "E3113";
 pub const UNREACHABLE_MATCH_ARM: &str = "W3101";
+/// A lint (`[fn.loop]`): a call of a fn to itself that looks like a tail call, inside the target of
+/// an `escape` or the body of a `with`.
+pub const SELF_CALL_NOT_GUARANTEED: &str = "W3102";
 
 // E32xx: error types (E)
 /// The E of a body or of a function value is not included in the declared or expected E
