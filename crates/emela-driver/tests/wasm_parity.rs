@@ -117,6 +117,51 @@ fn main() -> ExitCode {
 "#,
     ),
     (
+        "polymorphic_enum_capability",
+        r#"
+import Std.Queue.{Queue}
+
+effect Cell[T] {
+  fn get() -> T
+}
+
+enum Nest[T] {
+  End(use Cell[T])
+  More(Nest[List[T]])
+}
+
+enum Ring[A, B, C, D, E, F, G, H, I] {
+  Stop(use Queue[A])
+  Step(Ring[B, C, D, E, F, G, H, I, A])
+}
+
+handler Seven: Cell[Int] {
+  fn get() { 7 }
+}
+
+handler Singleton: Cell[List[Int]] {
+  fn get() { [42] }
+}
+
+fn main() {
+  with c = Seven, s = Singleton, q = Queue(4) {
+    a = End(c)
+    a match {
+      End(d) -> { _ = dbg(d.get()) }
+      More(_) -> ()
+    }
+    b: Nest[Int] = More(End(s))
+    b match {
+      More(End(d)) -> { _ = dbg(d.get()) }
+      _ -> ()
+    }
+    r: Ring[Int, Bool, String, Int, Bool, String, Int, Bool, String] = Stop(q)
+    _ = dbg(r)
+  }
+}
+"#,
+    ),
+    (
         "exit_code_zero",
         r#"
 import Std.Process.{EXIT_SUCCESS, ExitCode}
@@ -1322,10 +1367,20 @@ fn main() {
         "array_set_negative",
         include_str!("../../emela-codegen-c/tests/programs/array_set_negative.emel"),
     ),
+    // A value that holds a NaN is not equal to itself (`[trait.builtin]`).
+    (
+        "structural_nan",
+        include_str!("../../emela-codegen-c/tests/programs/structural_nan.emel"),
+    ),
     // `[lib.api-rules]`: `each`, and the order in which the standard library calls `f`.
     (
         "each",
         include_str!("../../emela-codegen-c/tests/programs/each.emel"),
+    ),
+    // `[lib.api-rules]`: `any` and `all` of Map and Set, in key order, until the result is decided.
+    (
+        "any_all",
+        include_str!("../../emela-codegen-c/tests/programs/any_all.emel"),
     ),
     (
         "call_order",

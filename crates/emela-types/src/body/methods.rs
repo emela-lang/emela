@@ -59,6 +59,10 @@ impl BodyInfer<'_> {
         name: &Label,
         call: bool,
     ) -> Dot {
+        // `x.` without a name is a syntax error.
+        if name.name.is_empty() {
+            return Dot::Value(Ty::Error);
+        }
         let base_ty = self.ctx.shallow_resolve(base_ty);
         match &base_ty {
             Ty::Cap(tags, _) => return Dot::Value(self.infer_op(expr, base, tags, name)),
