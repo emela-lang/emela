@@ -15,6 +15,7 @@
 //! conversion, explicit defect paths, the suspend state machines and reference counting.
 
 pub mod analysis;
+pub mod array;
 mod build;
 mod dump;
 mod from_core;
@@ -24,8 +25,10 @@ pub mod opt;
 mod pipeline;
 pub mod prepare;
 mod repr;
+pub mod symbols;
 mod verify;
 
+pub use array::{ArrayElementForm, ArrayElementLayout};
 pub use build::FnBuilder;
 pub use dump::{core_ty, dump, dump_function};
 pub use from_core::{FromCoreError, from_core};
@@ -37,4 +40,5 @@ pub use ir::*;
 pub use opt::borrow_signature::{BorrowReport, insert_borrow_signature};
 pub use pipeline::{to_heap, to_heap_with, to_heap_with_options};
 pub use repr::{Repr, enum_repr, repr_of, repr_of_subst};
+pub use symbols::{Symbol, Symbols};
 pub use verify::{ErrorKind, VerifyError, verify, verify_function};
