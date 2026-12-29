@@ -369,12 +369,13 @@ fn main() {
     assert_eq!(calls, 2, "{calls} calls");
 }
 
-/// Remembering a call takes fuel by the length of the strings it is given: these 22,500 calls are
-/// evaluated with a short string, and take more than the fuel with a long one.
+/// The calls of a recursion are remembered by a long string that they are given, and take no more fuel
+/// for it than for a short one.
 #[test]
-fn a_recursion_over_a_long_string_stays() {
-    let doublings = if cfg!(debug_assertions) { "15" } else { "20" };
-    let main = "\
+fn a_recursion_over_a_long_string_is_evaluated() {
+    let files = [(
+        "main.emel",
+        "\
 fn grow(n: Int, s: String) -> String {
   if n == 0 { s } else { grow(n - 1, \"#{s}#{s}\") }
 }
@@ -388,43 +389,119 @@ fn paths(s: String, i: Int, j: Int) -> Int {
 }
 
 fn main() {
-  dbg(paths(\"ab\", 150, 150) - 5000)
-  dbg(paths(grow(DOUBLINGS, \"x\"), 150, 150))
-  ()
-}
-"
-    .replace("DOUBLINGS", doublings);
-    let (m, _) = lower_files_mono_with_stats(&[("main.emel", main.as_str())], "c", true);
-    let main = body(&m, "main");
-    let evaluated = count(
-        main,
-        &|e| matches!(e, Expr::Lit(Lit::Int(n)) if (-5000..-4000).contains(n)),
-    );
-    let calls = count(main, &|e| matches!(e, Expr::Call { .. }));
-    assert_eq!((evaluated, calls), (1, 2), "{}", dump(&m));
-}
-
-/// A comparison of two lists takes fuel for each element.
-#[test]
-fn comparisons_over_the_fuel_stay() {
-    let files = [(
-        "main.emel",
-        "\
-fn same(n: Int, xs: List[Int], ys: List[Int], k: Int) -> Int {
-  if n == 0 { k } else { same(n - 1, xs, ys, if xs == ys { k + 1 } else { k }) }
-}
-
-fn main() {
-  dbg(same(100, List.range(0, 100), List.range(0, 100), 7))
-  dbg(same(100000, List.range(0, 1000), List.range(0, 1000), 7))
+  dbg(paths(\"ab\", 100, 100))
+  dbg(paths(grow(15, \"x\"), 100, 100))
   ()
 }
 ",
     )];
     let (m, _) = lower_files_mono_with_stats(&files, "c", true);
+    assert!(!has_call(body(&m, "main")), "{}", dump(&m));
+}
+
+/// A comparison of two lists takes fuel for each element.
+#[test]
+fn comparisons_over_the_fuel_stay() {
+    let times = FUEL / 100;
+    let source = format!(
+        "\
+fn same(n: Int, xs: List[Int], ys: List[Int], k: Int) -> Int {{
+  if n == 0 {{ k }} else {{ same(n - 1, xs, ys, if xs == ys {{ k + 1 }} else {{ k }}) }}
+}}
+
+fn main() {{
+  dbg(same(100, List.range(0, 100), List.range(0, 100), 7))
+  dbg(same({times}, List.range(0, 1000), List.range(0, 1000), 7))
+  ()
+}}
+"
+    );
+    let (m, _) = lower_files_mono_with_stats(&[("main.emel", source.as_str())], "c", true);
     let main = body(&m, "main");
     assert!(has_lit(main, &Lit::Int(107)), "{}", dump(&m));
-    assert!(!has_lit(main, &Lit::Int(100_007)), "{}", dump(&m));
+    assert!(!has_lit(main, &Lit::Int(times as i32 + 7)), "{}", dump(&m));
+}
+
+/// The text of a number takes fuel like any other string: with the 16 of each step, this loop takes
+/// more than all of it.
+#[test]
+fn the_text_of_a_number_takes_fuel() {
+    let text = "#{v}".repeat(16);
+    let source = format!(
+        "\
+fn total(n: Int, v: Int64, acc: Int) -> Int {{
+  if n == 0 {{ acc }} else {{ total(n - 1, v, acc + String.byte_size(\"{text}\")) }}
+}}
+
+fn main() {{
+  dbg(total(10, 9223372036854775807, 0))
+  dbg(total({}, 9223372036854775807, 0))
+  ()
+}}
+",
+        FUEL / 100
+    );
+    let (m, _) = lower_files_mono_with_stats(&[("main.emel", source.as_str())], "c", true);
+    let main = body(&m, "main");
+    assert!(has_lit(main, &Lit::Int(3040)), "{}", dump(&m));
+    let answer = Lit::Int((FUEL / 100) as i32 * 304);
+    assert!(!has_lit(main, &answer), "{}", dump(&m));
+}
+
+/// A list that is too long for an array of it takes fuel for the way to its end each time. The array
+/// and the list take all of the fuel but for two such ways, so nothing is left for the last line.
+#[test]
+fn a_list_too_long_for_an_array_takes_fuel() {
+    let source = format!(
+        "\
+import Std.Array.{{Array}}
+
+fn main() {{
+  xs = Array.to_list(Array.repeat(7, {}))
+  dbg(Array.size(Array.from_list(xs)))
+  dbg(Array.size(Array.from_list(xs)))
+  dbg(Array.size(Array.from_list(xs)))
+  dbg(String.byte_size(String.append(\"ab\", \"cde\")))
+  ()
+}}
+",
+        FUEL / 26
+    );
+    let (m, _) = lower_files_mono_with_stats(&[("main.emel", source.as_str())], "c", true);
+    let main = body(&m, "main");
+    assert!(!has_lit(main, &Lit::Int(5)), "{}", dump(&m));
+}
+
+/// Whether a string starts or ends with a longer one, or is one of another length, takes no reading.
+#[test]
+fn a_longer_string_is_not_read() {
+    let doublings = if cfg!(debug_assertions) { 15 } else { 20 };
+    let source = format!(
+        "\
+fn grow(n: Int, s: String) -> String {{
+  if n == 0 {{ s }} else {{ grow(n - 1, \"#{{s}}#{{s}}\") }}
+}}
+
+fn count(n: Int, long: String, k: Int) -> Int {{
+  if n == 0 {{
+    k
+  }} else {{
+    same = String.starts_with(\"x\", long) || String.ends_with(\"x\", long) || \"x\" == long
+    count(n - 1, long, if same {{ k }} else {{ k + 1 }})
+  }}
+}}
+
+fn main() {{
+  dbg(count({}, grow({doublings}, \"x\"), 0))
+  ()
+}}
+",
+        FUEL / 100
+    );
+    let (m, _) = lower_files_mono_with_stats(&[("main.emel", source.as_str())], "c", true);
+    let main = body(&m, "main");
+    let answer = Lit::Int((FUEL / 100) as i32);
+    assert!(has_lit(main, &answer) && !has_call(main), "{}", dump(&m));
 }
 
 /// Each node of this tree holds the same subtree twice, so there are 60 nodes and 2^60 paths. The

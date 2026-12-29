@@ -38,12 +38,12 @@
 //! # Memoisation
 //!
 //! A call of a function is pure in everything the interpreter evaluates, so the interpreter
-//! remembers the result of each call by its callee and arguments (scalars and strings by value,
-//! data by identity) for the evaluation of one expression. A recursion that recomputes the same
-//! calls (a naive Fibonacci, a tree built from equal subtrees) then costs the number of distinct
-//! calls, not the number of calls. Such a tree holds each subtree several times, so a walk over a
-//! value either visits a shared part once ([`reaches`]) or pays for each visit ([`equal`],
-//! [`reify`]).
+//! remembers the result of each call by its callee and arguments (scalars and short strings by
+//! value, the rest by identity) for the evaluation of one expression. A recursion that recomputes
+//! the same calls (a naive Fibonacci, a tree built from equal subtrees) then costs the number of
+//! distinct calls, not the number of calls. Such a tree holds each subtree several times, so a walk
+//! over a value takes fuel for each visit ([`equal`], [`Interp::holds_cell`]) or ends at MAX_NODES
+//! ([`reify`]).
 //!
 //! # Arrays written in place
 //!
@@ -84,8 +84,11 @@ const FILLED: u64 = 12;
 /// The bytes of a new string that take one step. Copying them is far quicker than a step, so this is
 /// for their memory too: all of FUEL makes strings of a few hundred megabytes.
 const BYTES_MADE: u64 = 2;
-/// The bytes of a string that are hashed, compared or searched in about the time of one step.
+/// The bytes of a string that are compared or searched in about the time of one step.
 const BYTES_READ: u64 = 64;
+/// The bytes of the longest string that a memo key holds by value: it is hashed and compared in about
+/// the time of one step.
+const BY_VALUE: usize = BYTES_READ as usize;
 /// The most results remembered in the evaluation of one expression.
 const MAX_MEMO: usize = 4_000_000;
 /// The deepest nesting of evaluations, which bounds the interpreter's stack. A debug build's
@@ -138,7 +141,8 @@ enum Stop {
 
 type R<T> = Result<T, Stop>;
 
-/// A memo key: a scalar or string by value, anything else by identity (the key keeps it alive).
+/// A memo key: a scalar or a short string by value, anything else by identity (the key keeps it
+/// alive).
 #[derive(Clone)]
 struct Key(V);
 
@@ -149,7 +153,8 @@ impl PartialEq for Key {
             (V::I64(a), V::I64(b)) => a == b,
             (V::F(a), V::F(b)) => a.to_bits() == b.to_bits(),
             (V::B(a), V::B(b)) => a == b,
-            (V::S(a), V::S(b)) => a == b,
+            (V::S(a), V::S(b)) if a.len() <= BY_VALUE => a == b,
+            (V::S(a), V::S(b)) => Rc::ptr_eq(a, b),
             (V::Unit, V::Unit) | (V::Nil, V::Nil) => true,
             (V::Ctor(c, a), V::Ctor(d, b)) => c == d && Rc::ptr_eq(a, b),
             (V::Tup(a), V::Tup(b)) => Rc::ptr_eq(a, b),
@@ -174,7 +179,8 @@ impl std::hash::Hash for Key {
             V::I64(a) => a.hash(h),
             V::F(a) => a.to_bits().hash(h),
             V::B(a) => a.hash(h),
-            V::S(a) => a.hash(h),
+            V::S(a) if a.len() <= BY_VALUE => a.hash(h),
+            V::S(a) => (Rc::as_ptr(a) as *const u8 as usize).hash(h),
             V::Unit | V::Nil => 0u8.hash(h),
             V::Ctor(c, a) => {
                 c.variant.hash(h);
@@ -207,6 +213,8 @@ struct Interp<'a> {
     /// A cell was made: a call may now read or write state, so its result is no longer a function
     /// of its arguments, and nothing more is remembered.
     stateful: bool,
+    /// A closure was made.
+    closures: bool,
 }
 
 /// The values of the locals of one activation. Activations have few locals, so a vector searched
@@ -276,6 +284,12 @@ impl<'a> Interp<'a> {
     /// Pays for `n` more bytes of a new string.
     fn make_bytes(&mut self, n: usize) -> R<()> {
         self.make(n as u64 / BYTES_MADE)
+    }
+
+    /// The text of a number as a new string.
+    fn digits(&mut self, text: &str) -> R<V> {
+        self.make_bytes(text.len())?;
+        Ok(V::S(text.into()))
     }
 
     fn eval(&mut self, e: &Expr, env: &mut Env) -> R<V> {
@@ -420,6 +434,7 @@ impl<'a> Interp<'a> {
                 for x in free.iter() {
                     captured.push((*x, env.get(x).cloned().ok_or(Stop::Bail)?));
                 }
+                self.closures = true;
                 Ok(V::Clo(Rc::new(Clo {
                     params: params.as_slice() as *const [Local],
                     body: body.as_ref() as *const Expr,
@@ -434,16 +449,17 @@ impl<'a> Interp<'a> {
                             self.make_bytes(s.len())?;
                             out.push_str(s);
                         }
-                        StrPart::Value(e, _) => match self.eval(e, env)? {
-                            V::S(s) => {
-                                self.make_bytes(s.len())?;
-                                out.push_str(&s);
-                            }
-                            V::Int(i) => out.push_str(&i.to_string()),
-                            V::I64(i) => out.push_str(&i.to_string()),
-                            V::B(b) => out.push_str(if b { "True" } else { "False" }),
-                            _ => return Err(Stop::Bail),
-                        },
+                        StrPart::Value(e, _) => {
+                            let s: Rc<str> = match self.eval(e, env)? {
+                                V::S(s) => s,
+                                V::Int(i) => i.to_string().into(),
+                                V::I64(i) => i.to_string().into(),
+                                V::B(b) => if b { "True" } else { "False" }.into(),
+                                _ => return Err(Stop::Bail),
+                            };
+                            self.make_bytes(s.len())?;
+                            out.push_str(&s);
+                        }
                     }
                 }
                 Ok(V::S(out.into()))
@@ -561,6 +577,33 @@ impl<'a> Interp<'a> {
             .map(Some)
     }
 
+    /// Whether `v` is or holds a cell, through data, closures, handlers and evidence, a step for each
+    /// part. A part that several others hold is visited once: the paths to it can be exponentially
+    /// many.
+    fn holds_cell(&mut self, v: &V) -> R<bool> {
+        /// Whether this is the first visit of `part`. One that a single value holds has no other.
+        fn first<T: ?Sized>(seen: &mut FxHashSet<*const ()>, part: &Rc<T>) -> bool {
+            Rc::strong_count(part) == 1 || seen.insert(Rc::as_ptr(part).cast())
+        }
+        let mut seen = FxHashSet::default();
+        let mut next = vec![v];
+        while let Some(v) = next.pop() {
+            self.tick()?;
+            match v {
+                V::Cell(_) => return Ok(true),
+                V::Ctor(_, vs) | V::Tup(vs) | V::Handler(vs) if first(&mut seen, vs) => {
+                    next.extend(vs.iter());
+                }
+                V::Arr(vs) if first(&mut seen, vs) => next.extend(vs.iter()),
+                V::Cons(c) if first(&mut seen, c) => next.extend([&c.1, &c.0]),
+                V::Ev(t) if first(&mut seen, t) => next.extend(t.iter().map(|(_, h)| h)),
+                V::Clo(c) if first(&mut seen, c) => next.extend(c.captured.iter().map(|(_, v)| v)),
+                _ => {}
+            }
+        }
+        Ok(false)
+    }
+
     /// The free variables of `e`, computed once per expression.
     fn free_of(&mut self, e: &Expr) -> Rc<[Local]> {
         let key = e as *const Expr;
@@ -589,14 +632,6 @@ impl<'a> Interp<'a> {
                     .or_insert_with(|| calls(&self.m.functions[id].body, id));
                 let key = (recursive && !self.stateful)
                     .then(|| (id, args.iter().cloned().map(Key).collect::<Vec<_>>()));
-                // A string is hashed and compared as a whole.
-                if key.is_some() {
-                    for a in &args {
-                        if let V::S(s) = a {
-                            self.read(s.len())?;
-                        }
-                    }
-                }
                 if let Some(v) = key.as_ref().and_then(|k| self.memo.get(k)) {
                     return Ok(v.clone());
                 }
@@ -695,15 +730,15 @@ impl<'a> Interp<'a> {
                 Ok(V::B(x.contains(&**y)))
             }
             (StringStartsWith, [V::S(x), V::S(y)]) => {
-                self.read(y.len())?;
+                self.read(x.len().min(y.len()))?;
                 Ok(V::B(x.starts_with(&**y)))
             }
             (StringEndsWith, [V::S(x), V::S(y)]) => {
-                self.read(y.len())?;
+                self.read(x.len().min(y.len()))?;
                 Ok(V::B(x.ends_with(&**y)))
             }
-            (IntToString, [V::Int(i)]) => Ok(V::S(i.to_string().into())),
-            (Int64ToString, [V::I64(i)]) => Ok(V::S(i.to_string().into())),
+            (IntToString, [V::Int(i)]) => self.digits(&i.to_string()),
+            (Int64ToString, [V::I64(i)]) => self.digits(&i.to_string()),
             (Int64FromInt, [V::Int(i)]) => Ok(V::I64(i64::from(*i))),
             (Int64ToInt, [V::I64(i)]) => Ok(V::Int(*i as i32)),
             (IntBitAnd, [V::Int(x), V::Int(y)]) => Ok(V::Int(x & y)),
@@ -760,10 +795,12 @@ impl<'a> Interp<'a> {
                 let mut n = 0;
                 let mut rest = l;
                 while let V::Cons(c) = rest {
+                    self.tick()?;
                     n += 1;
                     rest = &c.1;
                 }
-                self.make(n * FILLED)?;
+                // Without the steps taken to count them.
+                self.make(n * (FILLED - 1))?;
                 Ok(V::Arr(Rc::new(list_vec(l)?)))
             }
             (ArrayToList, [V::Arr(a)]) => {
@@ -870,8 +907,14 @@ fn lit(it: &mut Interp<'_>, l: &Lit) -> R<V> {
         Lit::String(s) => {
             // The literal is in the module or in the expression being evaluated, and neither
             // changes nor moves during the evaluation (see `try_eval`).
-            let string = it.literals.entry(s).or_insert_with(|| s.as_str().into());
-            V::S(string.clone())
+            let key: *const String = s;
+            if let Some(string) = it.literals.get(&key) {
+                return Ok(V::S(string.clone()));
+            }
+            it.make_bytes(s.len())?;
+            let string: Rc<str> = s.as_str().into();
+            it.literals.insert(key, string.clone());
+            V::S(string)
         }
         Lit::Unit => V::Unit,
         // The evaluator has no unsigned values: an expression that reaches one is left to run.
@@ -976,7 +1019,9 @@ fn equal(it: &mut Interp<'_>, a: &V, b: &V) -> R<bool> {
         (V::F(x), V::F(y)) => x == y,
         (V::B(x), V::B(y)) => x == y,
         (V::S(x), V::S(y)) => {
-            it.read(x.len().min(y.len()))?;
+            if x.len() == y.len() {
+                it.read(x.len())?;
+            }
             x == y
         }
         (V::Unit, V::Unit) | (V::Nil, V::Nil) => true,
@@ -1255,7 +1300,7 @@ struct Cx<'s> {
     count: u32,
     /// Whether a call of each function gives no value ([`Cx::gives_no_value`]).
     no_value: FxHashMap<FnId, bool>,
-    /// The copies of the evaluated expressions whose values hold closures: a closure points into
+    /// The copies of the evaluated expressions in which closures were made: a closure points into
     /// the expression it was made in, so the copy lives as long as the pass, longer than every
     /// value that may hold the closure. A boxed expression does not move when the vector grows.
     // The box is what keeps the address: an `Expr` stored inline would move when the vector grows.
@@ -1335,8 +1380,9 @@ fn try_eval(cx: &mut Cx<'_>, e: &Expr, known: &Known) -> Option<V> {
     if free.iter().any(|x| !known.contains_key(x)) {
         return None;
     }
-    // The closures made during the evaluation point into `site` and into `snapshot`. A value that
-    // holds one keeps `site` alive in `cx.sites` (see `Cx::sites`).
+    // The closures made during the evaluation point into `site` and into `snapshot`, and the value
+    // may hold some of them, so `site` then stays in `cx.sites`. The pass does not go into an
+    // expression that has a value, so together they are no larger than the module.
     let site = Box::new(e.clone());
     let mut it = Interp {
         m: cx.snapshot,
@@ -1348,51 +1394,27 @@ fn try_eval(cx: &mut Cx<'_>, e: &Expr, known: &Known) -> Option<V> {
         loops: Vec::new(),
         recursive: FxHashMap::default(),
         stateful: false,
+        closures: false,
     };
     let mut env: Env = free.iter().map(|x| (*x, known[x].clone())).collect();
-    let r = it.eval(&site, &mut env);
+    let r = it.eval(&site, &mut env).and_then(|v| {
+        // State made during this evaluation must not outlive it: a later evaluation could change it
+        // at compile time while the program changes its own copy at run time. So the known values
+        // hold no cell, and one can be here only if it was made now.
+        if it.stateful && it.holds_cell(&v)? {
+            return Err(Stop::Bail);
+        }
+        Ok(v)
+    });
     cx.fuel = it.fuel;
+    let closures = it.closures;
     drop(env);
     drop(it);
-    match r {
-        // State made during this evaluation must not outlive it: a later evaluation could change
-        // it at compile time while the program changes its own copy at run time.
-        Ok(v) if reaches(&v, |v| matches!(v, V::Cell(_))) => None,
-        Ok(v) => {
-            if reaches(&v, |v| matches!(v, V::Clo(_) | V::Handler(_) | V::Ev(_))) {
-                cx.sites.push(site);
-            }
-            Some(v)
-        }
-        Err(_) => None,
+    let v = r.ok()?;
+    if closures {
+        cx.sites.push(site);
     }
-}
-
-/// Whether `v` is or holds a value that `p` accepts, through data, closures, handlers and evidence.
-/// A part that several others hold is visited once: the paths to it can be exponentially many.
-fn reaches(v: &V, p: fn(&V) -> bool) -> bool {
-    /// Whether this is the first visit of `part`. One that a single value holds has no other.
-    fn first<T: ?Sized>(seen: &mut FxHashSet<*const ()>, part: &Rc<T>) -> bool {
-        Rc::strong_count(part) == 1 || seen.insert(Rc::as_ptr(part).cast())
-    }
-    let mut seen = FxHashSet::default();
-    let mut next = vec![v];
-    while let Some(v) = next.pop() {
-        if p(v) {
-            return true;
-        }
-        match v {
-            V::Ctor(_, vs) | V::Tup(vs) | V::Handler(vs) if first(&mut seen, vs) => {
-                next.extend(vs.iter());
-            }
-            V::Arr(vs) if first(&mut seen, vs) => next.extend(vs.iter()),
-            V::Cons(c) if first(&mut seen, c) => next.extend([&c.1, &c.0]),
-            V::Ev(t) if first(&mut seen, t) => next.extend(t.iter().map(|(_, h)| h)),
-            V::Clo(c) if first(&mut seen, c) => next.extend(c.captured.iter().map(|(_, v)| v)),
-            _ => {}
-        }
-    }
-    false
+    Some(v)
 }
 
 fn type_of(m: &Module, e: &Expr) -> TypeId {
