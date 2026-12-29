@@ -5,6 +5,13 @@
 //! if c { x } else { match E(v) { E(y) -> e } }
 //! ```
 //!
+//! A guard puts its failure in the value of a `let`. What follows moves into the one branch that
+//! returns, so that the failure is in tail position:
+//!
+//! ```text
+//! let x = if c { a } else { fail v }; k   becomes   if c { let x = a; k } else { fail v }
+//! ```
+//!
 //! # Contract
 //!
 //! ```text
@@ -12,9 +19,13 @@
 //! Theory: case-of-known-constructor for the failure channel, with the arms commuted into the
 //!         tail positions of the body
 //! Equation: C[fail v] escape { arms } → C[match v { arm }], where `arm` is the first arm that
-//!           catches `v`; C[fail v] if no arm does
+//!           catches `v`; C[fail v] if no arm does.
+//!           let x = B[a] in k → B[let x = a in k], in the body of such an `escape`
 //! Preconditions: every failure of the body is a `Fail` in tail position (through `let`, `if` and
-//!                `match` only) whose operand cannot fail and has a known error type. The arms
+//!                `match` only) whose operand cannot fail and has a known error type. The value of
+//!                a `let` that may fail is B[a]: a cannot fail, and every other branch of B has the
+//!                type `Never`. k does not read the variables that B binds, because only branches
+//!                of one choice may bind the same local. The arms
 //!                above the selected one are for other errors. The selected arm has no guard, and
 //!                its fields are `Pat::Wild` or `Pat::Bind`. An arm selected more than once has at
 //!                most `MAX_SHARED_ARM_NODES` nodes. The body and the selected arms have the type
@@ -111,7 +122,8 @@ fn select_arms(m: &Module, e: &Expr, arms: &[Arm], selected: &mut [u32]) -> bool
             }
         }
         Expr::Let { value, body, .. } => {
-            !may_fail(m, value) && select_arms(m, body, arms, selected)
+            (!may_fail(m, value) || can_lift(m, value) && select_arms(m, value, arms, selected))
+                && select_arms(m, body, arms, selected)
         }
         Expr::If { cond, then, else_ } => {
             !may_fail(m, cond)
@@ -134,6 +146,64 @@ fn select_arms(m: &Module, e: &Expr, arms: &[Arm], selected: &mut [u32]) -> bool
 
 fn may_fail(m: &Module, e: &Expr) -> bool {
     effect::of_expr(m, e).may_fail
+}
+
+fn never(m: &Module, e: &Expr) -> bool {
+    crate::Typer::new(m).type_of(e) == TypeId::NEVER
+}
+
+/// Whether [`lift`] can move what follows `value` into the one branch of it that returns.
+fn can_lift(m: &Module, value: &Expr) -> bool {
+    if !may_fail(m, value) {
+        return true;
+    }
+    match value {
+        Expr::Let { body, .. } => can_lift(m, body),
+        Expr::If { then, else_, .. } => match (never(m, then), never(m, else_)) {
+            (true, false) => can_lift(m, else_),
+            (false, true) => can_lift(m, then),
+            _ => false,
+        },
+        Expr::Match { arms, .. } => {
+            let mut returning = arms.iter().filter(|arm| !never(m, &arm.body));
+            let (Some(arm), None) = (returning.next(), returning.next()) else {
+                return false;
+            };
+            can_lift(m, &arm.body)
+        }
+        _ => false,
+    }
+}
+
+/// `let x = B[a]; k` → `B[let x = a; k]`, for a value that [`can_lift`] accepted.
+fn lift(m: &Module, e: &mut Expr) {
+    let Expr::Let {
+        var,
+        mut value,
+        body,
+    } = std::mem::replace(e, Expr::Lit(Lit::Unit))
+    else {
+        unreachable!("only a `let` is lifted")
+    };
+    let mut at = &mut *value;
+    while may_fail(m, at) {
+        at = match at {
+            Expr::Let { body, .. } => body,
+            Expr::If { then, else_, .. } if never(m, then) => else_,
+            Expr::If { then, .. } => then,
+            Expr::Match { arms, .. } => {
+                let returning = arms.iter_mut().find(|arm| !never(m, &arm.body));
+                &mut returning.expect("`can_lift` found it").body
+            }
+            _ => unreachable!("`can_lift` checked the shape"),
+        };
+    }
+    *at = Expr::Let {
+        var,
+        value: Box::new(std::mem::replace(at, Expr::Lit(Lit::Unit))),
+        body,
+    };
+    *e = *value;
 }
 
 /// The error a failure with `value` raises, if its type says it.
@@ -177,6 +247,10 @@ fn select(arms: &[Arm], error: EnumId) -> Selected {
 
 /// Replaces the failures that [`select_arms`] found by a copy of their arm.
 fn inline_arms(m: &mut Module, e: &mut Expr, arms: &[Arm]) {
+    // Before the arms of the value are inlined: a branch that fails has the type `Never` until then.
+    while matches!(e, Expr::Let { value, .. } if may_fail(m, value)) {
+        lift(m, e);
+    }
     match e {
         Expr::Fail(value) => {
             let error = error_type(m, value).expect("`select_arms` knew the error");
@@ -222,7 +296,10 @@ fn inline_arms(m: &mut Module, e: &mut Expr, arms: &[Arm]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::build::{self, arm, arm_if, bin, ctor, fail, if_, int, lambda, let_, p_ctor, var};
+    use crate::build::{
+        self, arm, arm_if, bin, ctor, fail, if_, int, lambda, let_, match_, p_ctor, var,
+    };
+    use crate::intrinsics::Builtin;
     use crate::ir::{BinOp, CtorRef, EnumDef, FnId, FnType, Local, OpTy, VariantDef};
 
     fn add(a: Expr, b: Expr) -> Expr {
@@ -355,13 +432,63 @@ mod tests {
         let failure = |t: &Fixture| t.body(fail(t.error(t.a)));
         let caught = |body| build::escape(body, vec![arm(Pat::Wild, int(1))]);
 
-        let v = t.m.local("v", TypeId::INT);
-        let bound = let_(v, failure(&t), var(v));
+        // Both branches return: the type of the first is Int, although it panics.
+        let (u, v) = (t.m.local("u", TypeId::NEVER), t.m.local("v", TypeId::INT));
+        let panic = || build::builtin(Builtin::Panic, vec![build::string("no")]);
+        let panics = let_(u, panic(), int(5));
+        let bound = let_(v, if_(var(t.c), panics, failure(&t)), var(v));
         t.kept(caught(bound));
+
+        // Neither branch returns: `if c { fail } else { panic }` is declined symmetrically.
+        let n = t.m.local("n", TypeId::NEVER);
+        let neither = let_(n, if_(var(t.c), fail(t.error(t.a)), panic()), int(1));
+        t.kept(caught(neither));
 
         // `fail (if c { A(x) } else { fail B(x) })`: the inner failure comes first.
         let operand = if_(var(t.c), t.error(t.a), fail(t.error(t.b)));
         t.kept(caught(fail(operand)));
+    }
+
+    /// What follows a guard moves into its branch that returns, past the bindings of a copied check.
+    #[test]
+    fn a_failure_of_a_guard_is_lifted_out_of_its_let() {
+        let mut t = Fixture::new();
+        let [u, v, w] = ["u", "v", "w"].map(|name| t.m.local(name, TypeId::INT));
+        let failure = || fail(t.error(t.a));
+        let choose = |then, else_| {
+            let arms = vec![arm(Pat::Lit(Lit::Int(0)), then), arm(Pat::Wild, else_)];
+            match_(var(t.x), arms)
+        };
+        let next = || add(var(u), var(v));
+        let guards = let_(
+            u,
+            if_(var(t.c), failure(), int(1)),
+            let_(v, let_(w, int(2), choose(failure(), var(w))), next()),
+        );
+        let lifted = let_(w, int(2), choose(failure(), let_(v, var(w), next())));
+        let lifted = if_(var(t.c), failure(), let_(u, int(1), lifted));
+        // No arm is for the error, so only the guards change.
+        let body = build::escape(guards, vec![arm(p_ctor(t.b, vec![Pat::Wild]), int(1))]);
+        assert_eq!(t.run(body), (RuleStats::applied(1), lifted));
+    }
+
+    /// A failing `let` inside a `let` value lifts across both levels.
+    #[test]
+    fn a_nested_failing_let_lifts_repeatedly() {
+        let mut t = Fixture::new();
+        let (v, w) = (t.m.local("v", TypeId::INT), t.m.local("w", TypeId::INT));
+        let failure = || fail(t.error(t.a));
+        let inner = let_(w, if_(var(t.c), failure(), int(1)), var(w));
+        let body = build::escape(
+            let_(v, inner, var(v)),
+            vec![arm(p_ctor(t.b, vec![Pat::Wild]), int(1))],
+        );
+        let lifted = if_(
+            var(t.c),
+            failure(),
+            let_(w, int(1), let_(v, var(w), var(v))),
+        );
+        assert_eq!(t.run(body), (RuleStats::applied(1), lifted));
     }
 
     #[test]
@@ -420,7 +547,8 @@ mod tests {
             build::escape(body, vec![arm(p_ctor(t.a, vec![Pat::Wild]), next)])
         };
         let attempt = t.body(fail(t.error(t.a)));
-        let mut e = caught(&t, attempt.clone());
+        let v = t.m.local("v", TypeId::INT);
+        let mut e = caught(&t, let_(v, attempt.clone(), var(v)));
         let mut stats = RuleStats::default();
         rewrite(&mut t.m, &mut e, &mut stats);
         assert_eq!(stats, RuleStats::applied(1));

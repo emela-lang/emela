@@ -222,7 +222,10 @@ is then the last thing the target does, and its arm is known, `escape` puts the 
 the failure and removes the `escape`. The error was an argument of the check, so the success path
 would still make it; `sink` moves it into the branch that fails.
 
-A failure in the value of a `let`, in a `loop` or in a `with` keeps the `escape`. After
+A guard such as `if bad { fail E }` with more after it has its failure in the value of a `let`. If only
+one branch of that value returns, `escape` moves what follows into it, which puts the failure last.
+It does so only where the `escape` then disappears: elsewhere the `let`s stay in one chain for the
+fusions. The `escape` stays if any other `let` value may fail, or if a `loop` or `with` in it may. After
 monomorphisation δ does not copy a function that fails, because the other two rules do not run
 again: with those copies, a derived decoder was about 5% slower on native.
 
