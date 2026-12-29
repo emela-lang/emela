@@ -214,6 +214,30 @@ either build, shared by the test functions and their dependencies. Tests take no
 so even a large computation may be closed. The smaller budget leaves such work to the target
 while still folding inexpensive calls.
 
+### Failures that are handled where they are raised
+
+Three rules work together on a small check such as `Option.or_fail` with an `escape` around its call.
+δ copies the check into its caller, although it fails. If every failure in the target of the `escape`
+is then the last thing the target does, and its arm is known, `escape` puts the arm in the place of
+the failure and removes the `escape`. The error was an argument of the check, so the success path
+would still make it; `sink` moves it into the branch that fails.
+
+A failure in the value of a `let`, in a `loop` or in a `with` keeps the `escape`. After
+monomorphisation δ does not copy a function that fails, because the other two rules do not run
+again: with those copies, a derived decoder was about 5% slower on native.
+
+Speedup on loops of such calls (x86-64, gcc 14, wasmtime, Node 26):
+
+| | native | WASM | JS |
+|---|---|---|---|
+| `or_fail` with an `escape` around it | 1.8 | 2.0 | 1.8 |
+| a chain of small checks with one `escape` | 1.0 | 1.6 | 1.6 |
+| three `Dynamic.index` | 2.9 | 1.8 | 1.1 |
+| a derived decoder of a record | 1.0 | 1.1 | 1.0 |
+
+The output of the 285 programs measured shrinks by 0.1% on JS in total, and by less on WASM. A
+function that calls such checks many times in a row grows, by up to 34% on JS and 17% on WASM.
+
 ### Representation and runtime: linear growth
 
 - C: `String.append(a, b)` directly followed by the drop of `a` is emitted as
