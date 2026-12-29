@@ -62,7 +62,16 @@ impl BodyInfer<'_> {
         let base_ty = self.ctx.shallow_resolve(base_ty);
         match &*base_ty {
             Ty::Cap(tags, _) => return Dot::Value(self.infer_op(expr, base, tags, name)),
-            Ty::Error | Ty::Never => return Dot::Value(Ty::Error),
+            Ty::Error => return Dot::Value(Ty::Error),
+            // `Never` satisfies the bound of every trait, but has no impl, and no module defines it,
+            // so there is no function to find.
+            Ty::Never => {
+                let kind = DiagnosticKind::NoFields {
+                    ty: Ty::Never,
+                    field: name.name.clone(),
+                };
+                return Dot::Value(self.field_error(name, kind));
+            }
             Ty::Var(_) => {
                 let kind = DiagnosticKind::FieldOnUnknownType {
                     field: name.name.clone(),
