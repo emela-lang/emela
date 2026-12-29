@@ -1502,6 +1502,94 @@ mod tests {
         assert!(!facts.in_range(x, i));
     }
 
+    /// The bound of the guard is a variable let-bound in the loop body to another loop variable
+    /// that moves (`n` counts down from the size of `x`): the bound expression itself reads no
+    /// loop variable, but the bound does not stand still, and no order relates it to the size
+    /// read in any turn. The counter is not proved, so the test stays.
+    #[test]
+    fn a_counter_bounded_by_a_let_bound_loop_variable_is_not_proved() {
+        let mut a = Arrays::new();
+        let (x, i, acc, n, b, u) = (
+            a.array("x"),
+            a.int("i"),
+            a.number("acc"),
+            a.int("n"),
+            a.int("b"),
+            a.number("u"),
+        );
+        let step = bin(BinOp::Add, OpTy::Int, var(i), int(1));
+        let down = bin(BinOp::Sub, OpTy::Int, var(n), int(1));
+        let guard = bin(BinOp::Lt, OpTy::Int, var(i), var(b));
+        let then = let_(
+            u,
+            a.get(x, i),
+            Expr::Recur(vec![step, add(var(acc), var(u)), down]),
+        );
+        let body = Expr::Loop {
+            vars: vec![i, acc, n],
+            inits: vec![int(0), float(0.0), a.size(var(x))],
+            body: Box::new(let_(b, var(n), if_(guard, then, var(acc)))),
+        };
+        let facts = loop_facts(&mut a, vec![x], body);
+        assert!(
+            !facts.in_range(x, i),
+            "the bound is let-bound to a loop variable that moves"
+        );
+    }
+
+    /// A default-giving read in the branch that leaves the loop is at the counter value that
+    /// failed the guard, so the guard proves nothing there: the read blocks the pair even
+    /// though the read in the continuing branch is proved. The control, with the exit branch
+    /// reading no element, is decided.
+    #[test]
+    fn a_get_or_in_the_exit_branch_blocks_the_loop_counter_pair() {
+        for blocked in [true, false] {
+            let mut a = Arrays::new();
+            let (x, y, i, acc, u) = (
+                a.array("x"),
+                a.array("y"),
+                a.int("i"),
+                a.number("acc"),
+                a.number("u"),
+            );
+            let step = bin(BinOp::Add, OpTy::Int, var(i), int(1));
+            let then = let_(
+                u,
+                add(a.get(x, i), a.get(y, i)),
+                Expr::Recur(vec![step, add(var(acc), var(u))]),
+            );
+            let guard = bin(BinOp::Lt, OpTy::Int, var(i), a.size(var(x)));
+            let exit = if blocked {
+                builtin_ty(
+                    Builtin::ArrayGetOr,
+                    vec![TypeId::FLOAT],
+                    vec![var(x), var(i), float(0.0)],
+                )
+            } else {
+                var(acc)
+            };
+            let body = Expr::Loop {
+                vars: vec![i, acc],
+                inits: vec![int(0), float(0.0)],
+                body: Box::new(if_(guard, then, exit)),
+            };
+            let body = a.then(
+                require(bin(BinOp::Le, OpTy::Int, a.size(var(x)), a.size(var(y)))),
+                body,
+            );
+            let facts = loop_facts(&mut a, vec![x, y], body);
+            assert_eq!(
+                facts.in_range(x, i),
+                !blocked,
+                "the exit-branch read blocks the pair for x"
+            );
+            assert!(
+                facts.in_range(y, i),
+                "the exit branch reads no element of y, so its pair is decided"
+            );
+        }
+    }
+
     /// A lambda made in the continuing branch captures the counter by value, so the guard the
     /// branch stands under bounds the captured value too: a read of the guarded (and of the
     /// checked) array inside the lambda is proved, and with no other read at the pair the pair
