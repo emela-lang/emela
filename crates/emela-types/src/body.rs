@@ -905,6 +905,16 @@ impl<'a> BodyInfer<'a> {
                                 ensure: self.sees_feature(emela_resolve::ENSURE),
                             },
                         });
+                        continue;
+                    }
+                    // A binding compares nothing, so it has no const either (`[data.const]`).
+                    for (def, span) in crate::check::pat_consts(self.program, pat) {
+                        self.diags.push(Diagnostic {
+                            span: Some(span),
+                            kind: DiagnosticKind::ConstInBinding {
+                                name: self.program.defs[def].name.clone(),
+                            },
+                        });
                     }
                 }
             }
