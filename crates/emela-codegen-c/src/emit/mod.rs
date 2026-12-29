@@ -27,9 +27,9 @@
 use emela_core::{Builtin, EnumId, FiberOp, HostModule, HostRef, KernelOp, Type, TypeId};
 use emela_lir::analysis::owned_append::owned_append;
 use emela_lir::{
-    Callee, CaseKey, Const, DropKind, FnId, Function, LabelId, Module, OnFail, Operand, PrimOp,
-    PrimTy, Repr, RuntimeOp, SeqId, Stage, Stmt, StmtId, Suspend, SwitchOn, Term, Unpack, Value,
-    VarId, enum_repr, repr_of,
+    ArrayElementForm, ArrayElementLayout, Callee, CaseKey, Const, DropKind, FnId, Function,
+    LabelId, Module, OnFail, Operand, PrimOp, PrimTy, Repr, RuntimeOp, SeqId, Stage, Stmt, StmtId,
+    Suspend, SwitchOn, Term, Unpack, Value, VarId, enum_repr, repr_of,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -46,50 +46,8 @@ mod entry;
 mod external;
 mod value;
 
-/// What the generated `main` runs.
-pub(crate) enum Run {
-    /// The entry's `main` (its monomorphized copy), if any, and the exported fns (their copies)
-    /// with their host names (`[target.native.export]`).
-    Main(Option<FnId>, Vec<(FnId, Vec<String>)>),
-    /// Test functions, with their names.
-    Tests(Vec<(String, FnId)>),
-}
-
-impl Run {
-    /// The functions the output calls first: `main`, then the exports, or the tests in order.
-    pub(crate) fn roots(&self) -> Vec<FnId> {
-        match self {
-            Run::Main(main, exports) => main
-                .iter()
-                .copied()
-                .chain(exports.iter().map(|(id, _)| *id))
-                .collect(),
-            Run::Tests(tests) => tests.iter().map(|&(_, id)| id).collect(),
-        }
-    }
-
-    /// Replaces the roots with their indices after
-    /// [`prune_functions`](emela_lir::analysis::reach::prune_functions), in the same order as
-    /// [`Run::roots`] returned them.
-    pub(crate) fn set_roots(&mut self, roots: &[FnId]) {
-        let mut roots = roots.iter().copied();
-        match self {
-            Run::Main(main, exports) => {
-                if main.is_some() {
-                    *main = roots.next();
-                }
-                for (id, _) in exports {
-                    *id = roots.next().expect("an export is a root");
-                }
-            }
-            Run::Tests(tests) => {
-                for (_, id) in tests {
-                    *id = roots.next().expect("a test is a root");
-                }
-            }
-        }
-    }
-}
+/// What the generated `main` runs, shared with [`emela_lir::prepare`].
+pub(crate) use emela_lir::prepare::Run;
 
 /// `scheduler` is the functions of `Rootstock.Scheduler` that the runtime calls, in the order of
 /// `Scheduler::NAMES`; empty in a program without one.
@@ -275,6 +233,36 @@ struct DescKey {
     value_size: u32,
 }
 
+/// The descriptor fields of an array element form, per the fixed runtime's contract in
+/// `emela_runtime.h`: `(refs[0], value_size)`. An inline all-scalar element has `refs[0] =
+/// false` and `value_size = 8 * slots`; a one-word element keeps `value_size = 0`.
+fn array_descriptor_fields(form: &ArrayElementForm) -> (bool, u32) {
+    (form.refs(), form.value_size())
+}
+
+/// The runtime descriptor fields of the box of one inline element: fixed fields, one slot
+/// per scalar leaf, no references, and `value_size = 8 * slots`.
+struct ArrayElementDesc {
+    tag: u32,
+    name: String,
+    refs: Vec<bool>,
+    value_size: u32,
+}
+
+/// The descriptor fields of the box of an inline element, or `None` for a one-word element
+/// (which the runtime stores directly rather than through a box of this shape).
+fn array_element_descriptor(form: &ArrayElementForm) -> Option<ArrayElementDesc> {
+    let ArrayElementForm::Inline(layout) = form else {
+        return None;
+    };
+    Some(ArrayElementDesc {
+        tag: layout.tag,
+        name: layout.name.clone(),
+        refs: vec![false; layout.slots()],
+        value_size: layout.size as u32,
+    })
+}
+
 struct Emitter<'m> {
     m: &'m Module,
     /// The C names of the functions. The text has a [`names::placeholder`] in their place.
@@ -282,8 +270,9 @@ struct Emitter<'m> {
     /// The types that are held by value, and their C structs.
     values: Values<'m>,
     descs: FxHashMap<DescKey, usize>,
-    /// The descriptor of an array of a value layout, by layout.
-    array_descs: FxHashMap<usize, usize>,
+    /// The descriptor of an array of inline values, by `value_size` (the only field that differs
+    /// between them).
+    array_descs: FxHashMap<u32, usize>,
     lits: FxHashMap<Vec<u8>, usize>,
     /// Static objects of constructors without fields, by descriptor.
     nullary: FxHashMap<usize, usize>,
@@ -514,6 +503,20 @@ impl Cx<'_> {
     }
 }
 
+/// How one element of an array is stored in the C backend, from the shared
+/// [`ArrayElementForm`] and the C by-value layouts.
+#[derive(Debug, Clone)]
+pub(super) enum ElemStorage {
+    /// One word: a scalar or a reference to a heap object.
+    Word { refs: bool },
+    /// An inline all-scalar record or tuple: `index` is its C by-value layout, and `layout` is
+    /// the shared layout used for the descriptors and the stride.
+    Inline {
+        index: usize,
+        layout: ArrayElementLayout,
+    },
+}
+
 /// The C type of a value: a scalar by representation, or the struct of a layout
 /// ([`crate::layout`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -712,13 +715,30 @@ impl<'m> Emitter<'m> {
         })
     }
 
-    /// The descriptor of an array whose element is layout `i`.
-    fn array_desc(&mut self, i: usize) -> usize {
-        if let Some(&n) = self.array_descs.get(&i) {
+    /// The descriptor of the box of one inline element, from the shared layout.
+    fn elem_layout_desc(&mut self, layout: &ArrayElementLayout) -> usize {
+        let form = ArrayElementForm::Inline(layout.clone());
+        let desc = array_element_descriptor(&form)
+            .expect("an inline element has an element box descriptor");
+        self.desc(DescKey {
+            tag: desc.tag,
+            enum_id: -1,
+            name: desc.name,
+            show: None,
+            refs: desc.refs,
+            value_size: desc.value_size,
+        })
+    }
+
+    /// The descriptor of an array of inline elements of `layout`.
+    fn array_desc(&mut self, layout: &ArrayElementLayout) -> usize {
+        let form = ArrayElementForm::Inline(layout.clone());
+        let (refs, size) = array_descriptor_fields(&form);
+        debug_assert!(!refs);
+        if let Some(&n) = self.array_descs.get(&size) {
             return n;
         }
         let n = self.array_descs.len();
-        let size = self.values.get(i).size;
         self.statics
             .decl("static const uint8_t", &format!("em_ar{n}[]"), Some("{0}"));
         self.statics.decl(
@@ -735,7 +755,7 @@ impl<'m> Emitter<'m> {
                 size.to_string(),
             ])),
         );
-        self.array_descs.insert(i, n);
+        self.array_descs.insert(size, n);
         n
     }
 
@@ -1534,12 +1554,30 @@ impl<'m> Emitter<'m> {
         }
     }
 
-    /// The layout of the elements of the array type `ty`, if they are held by value.
-    fn elem_of(&self, f: &Function, o: &Operand) -> Option<usize> {
-        let Type::Array(elem) = self.core().ty(Self::operand_ty(f, o)) else {
-            return None;
-        };
-        self.values.index(*elem)
+    /// The C representation of the elements of an array of `elem_ty`, derived from the shared
+    /// [`ArrayElementForm`]. A shared inline form is used when the C backend holds the element
+    /// type by value (the same form as its struct layout); otherwise the elements stay words.
+    fn elem_storage(&self, elem_ty: TypeId) -> ElemStorage {
+        let refs = self.repr(elem_ty) == Repr::Ref;
+        if self.values.enabled()
+            && let ArrayElementForm::Inline(layout) =
+                ArrayElementForm::of_element(self.core(), elem_ty)
+            && let Some(index) = self.values.index(elem_ty)
+        {
+            return ElemStorage::Inline { index, layout };
+        }
+        ElemStorage::Word { refs }
+    }
+
+    fn array_elem_storage(&self, array_ty: TypeId) -> ElemStorage {
+        match self.core().ty(array_ty) {
+            Type::Array(elem) => self.elem_storage(*elem),
+            _ => ElemStorage::Word { refs: false },
+        }
+    }
+
+    fn elem_storage_of(&self, f: &Function, o: &Operand) -> ElemStorage {
+        self.array_elem_storage(Self::operand_ty(f, o))
     }
 
     /// The `ref` argument of a word array read, which is told whether its elements are references
@@ -1562,24 +1600,19 @@ impl<'m> Emitter<'m> {
     /// The descriptor of an array of `ty` (values are held inline; other elements are words,
     /// references or not).
     fn array_of(&mut self, ty: Option<TypeId>) -> String {
-        let elem = ty.and_then(|ty| match self.core().ty(ty) {
-            Type::Array(elem) => Some(*elem),
-            _ => None,
-        });
-        if let Some(i) = elem.and_then(|e| self.values.index(e)) {
-            let n = self.array_desc(i);
-            return format!("&em_ad{n}");
-        }
-        if elem.is_some_and(|e| self.repr(e) == Repr::Ref) {
-            "&em_desc_array_ref".to_owned()
-        } else {
-            "&em_desc_array_val".to_owned()
+        match ty.map(|ty| self.array_elem_storage(ty)) {
+            Some(ElemStorage::Inline { layout, .. }) => {
+                let n = self.array_desc(&layout);
+                format!("&em_ad{n}")
+            }
+            Some(ElemStorage::Word { refs: true }) => "&em_desc_array_ref".to_owned(),
+            _ => "&em_desc_array_val".to_owned(),
         }
     }
 
-    /// The descriptor of a box of layout `i`, as a C expression.
-    fn elem_desc(&mut self, i: usize) -> String {
-        let n = self.layout_desc(i);
+    /// The descriptor of the box of an inline element, as a C expression.
+    fn elem_desc(&mut self, layout: &ArrayElementLayout) -> String {
+        let n = self.elem_layout_desc(layout);
         format!("&em_d{n}")
     }
 

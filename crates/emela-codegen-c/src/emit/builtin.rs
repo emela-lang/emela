@@ -54,13 +54,16 @@ impl Emitter<'_> {
             // itself can stay in registers.
             Builtin::ArrayFill => {
                 let desc = self.array_of(dst.map(|d| f.vars[d].ty));
+                let storage = dst
+                    .map(|d| self.array_elem_storage(f.vars[d].ty))
+                    .unwrap_or(ElemStorage::Word { refs: false });
                 match args {
-                    [value, _] => match self.values.index(Self::operand_ty(f, value)) {
-                        Some(i) => {
-                            let copy = format!("({}[1]){{{}}}", self.values.get(i).c_ty, a[0]);
+                    [value, _] => match storage {
+                        ElemStorage::Inline { index, .. } => {
+                            let copy = format!("({}[1]){{{}}}", self.values.get(index).c_ty, a[0]);
                             call("em_array_fill_agg", [copy, a[1].clone(), desc])
                         }
-                        None => {
+                        ElemStorage::Word { .. } => {
                             let value = self.word(f, value);
                             call("em_array_fill", [value, a[1].clone(), desc])
                         }
@@ -72,32 +75,32 @@ impl Emitter<'_> {
                     }
                 }
             }
-            Builtin::ArrayToList => match self.elem_of(f, &args[0]) {
-                Some(i) => {
-                    let elem = self.elem_desc(i);
+            Builtin::ArrayToList => match self.elem_storage_of(f, &args[0]) {
+                ElemStorage::Inline { layout, .. } => {
+                    let elem = self.elem_desc(&layout);
                     call("em_array_to_list_agg", [a[0].clone(), elem])
                 }
-                None => named("em_array_to_list"),
+                ElemStorage::Word { .. } => named("em_array_to_list"),
             },
             Builtin::ArraySize => named("em_array_size"),
-            Builtin::ArrayGet => match self.elem_of(f, &args[0]) {
-                Some(i) => {
-                    let elem = self.elem_desc(i);
+            Builtin::ArrayGet => match self.elem_storage_of(f, &args[0]) {
+                ElemStorage::Inline { layout, .. } => {
+                    let elem = self.elem_desc(&layout);
                     call("em_array_get_agg", [a[0].clone(), a[1].clone(), elem])
                 }
-                None => named("em_array_get"),
+                ElemStorage::Word { .. } => named("em_array_get"),
             },
             // The Core IR fusions of `Option.or(Array.get(..), d)` and `match Array.get(..)`.
             // They return a word, unpacked into the destination's representation; a value is
             // written to the destination directly.
-            Builtin::ArrayGetOr => match self.elem_of(f, &args[0]) {
-                Some(i) => {
+            Builtin::ArrayGetOr => match self.elem_storage_of(f, &args[0]) {
+                ElemStorage::Inline { index, .. } => {
                     let Some(dst) = dst else {
                         self.internal(format!("get_or without a destination in {}", f.name));
                         return;
                     };
                     let d = self.operand(&args[2]);
-                    let c_ty = self.values.get(i).c_ty.clone();
+                    let c_ty = self.values.get(index).c_ty.clone();
                     let (arr, idx) = (&a[0], &a[1]);
                     cx.w.assign(
                         &var(dst),
@@ -108,7 +111,7 @@ impl Emitter<'_> {
                     );
                     return;
                 }
-                None => {
+                ElemStorage::Word { .. } => {
                     // A word array: `ref` is the static answer the inline read would otherwise
                     // read from the descriptor (see `elem_refs`).
                     let refs = self.elem_refs(f, args, &a[0]);
@@ -120,13 +123,13 @@ impl Emitter<'_> {
                     }
                 }
             },
-            Builtin::ArrayLoadUnchecked => match self.elem_of(f, &args[0]) {
-                Some(i) => {
+            Builtin::ArrayLoadUnchecked => match self.elem_storage_of(f, &args[0]) {
+                ElemStorage::Inline { index, .. } => {
                     let Some(dst) = dst else {
                         self.internal(format!("a load without a destination in {}", f.name));
                         return;
                     };
-                    let c_ty = self.values.get(i).c_ty.clone();
+                    let c_ty = self.values.get(index).c_ty.clone();
                     cx.w.assign(
                         &var(dst),
                         &format!(
@@ -136,7 +139,7 @@ impl Emitter<'_> {
                     );
                     return;
                 }
-                None => match dst.map(|d| f.vars[d].repr) {
+                ElemStorage::Word { .. } => match dst.map(|d| f.vars[d].repr) {
                     // A number is read through a pointer to numbers rather than as a word (see
                     // `EM_ARRAY_F64`).
                     Some(Repr::F64) => {
@@ -176,11 +179,11 @@ impl Emitter<'_> {
                 a[0].clone()
             }
             // Consumes the array (`heap::rc`); the value is passed as a word, or as the struct.
-            Builtin::ArraySet => match self.elem_of(f, &args[0]) {
+            Builtin::ArraySet => match self.elem_storage_of(f, &args[0]) {
                 // The write in place is inline and typed. The runtime gets the address of a copy,
                 // so the value itself can stay in registers.
-                Some(i) if dst.is_some() => {
-                    let c_ty = self.values.get(i).c_ty.clone();
+                ElemStorage::Inline { index, .. } if dst.is_some() => {
+                    let c_ty = self.values.get(index).c_ty.clone();
                     let value = self.operand(&args[2]);
                     let to = dst.map(var).unwrap_or_default();
                     cx.w.if_begin(&call("em_array_owned_at", [&a[0], &a[1]]));
@@ -201,14 +204,14 @@ impl Emitter<'_> {
                     cx.w.end();
                     return;
                 }
-                Some(_) => {
+                ElemStorage::Inline { .. } => {
                     let value = self.operand(&args[2]);
                     call(
                         "em_array_set_agg",
                         [a[0].clone(), a[1].clone(), format!("&{value}")],
                     )
                 }
-                None => {
+                ElemStorage::Word { .. } => {
                     let refs = self.elem_refs(f, args, &a[0]);
                     // A `()` has no representation and is not among the arguments.
                     let value = match args.get(2) {
