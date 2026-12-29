@@ -30,8 +30,10 @@ use super::LawRun;
 /// Rewrites `Option.or(Array.get(a, i), d)` to `ArrayGetOr(a, i, d)`.
 ///
 /// Preconditions: the callee is the bundled core `Option.or` ([`CoreFn::OptionOr`]), the call
-/// neither fails nor suspends, its one type argument is the element type of the `Array.get`, and
-/// that type is known to have a representation ([`has_repr`]).
+/// neither fails nor suspends, its element type is the element type of the `Array.get` (the
+/// call's one type argument before monomorphisation; after it, calls carry none and the
+/// element type is the callee copy's result type), and that type is known to have a
+/// representation ([`has_repr`]).
 /// Postconditions: the value is the element at `i`, or `d`; each of `a`, `i`, `d` is evaluated
 /// once, in that order. `d` is evaluated even when `i` is in range, as before.
 /// Preserves: evaluation order, failures and effects of the arguments, and drop points. The
@@ -164,9 +166,17 @@ fn fuse_option_or(
     else {
         return None;
     };
-    if core_fns.get(f) != Some(&CoreFn::OptionOr) || ty_args.len() != 1 || args.len() != 2 {
+    if core_fns.get(f) != Some(&CoreFn::OptionOr) || args.len() != 2 {
         return None;
     }
+    // Before monomorphisation the element type is the call's single type argument. After it,
+    // calls carry no type arguments (the instantiation is in the callee's identity), and the
+    // element type is the callee copy's result type.
+    let elem = match ty_args.as_slice() {
+        [elem] => *elem,
+        [] => m.functions[*f].ret,
+        _ => return None,
+    };
     let Expr::Builtin {
         op,
         ty_args: get_ty_args,
@@ -175,7 +185,6 @@ fn fuse_option_or(
     else {
         return None;
     };
-    let elem = ty_args[0];
     if *op != get || get_args.len() != 2 || read_elem(m, get, get_ty_args) != Some(elem) {
         return None;
     }

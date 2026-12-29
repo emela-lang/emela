@@ -31,12 +31,16 @@ Monomorphic Core IR (after monomorphisation)
   5 handlers        a function that gets a handler known at compile time is
                     copied for it, and the lookup of the handler and the call
                     of its closure become a direct call
-  5 δ stage         one pass over the monomorphic copies: the fusion of a
-                    match on Array.get, whose element type is concrete only
-                    here, with ζ for the bindings it leaves, and then δ, the
-                    rule of 1 with the same budget, run where a callee that
-                    was effect-polymorphic before (a higher-order wrapper) is
-                    concrete. The CoreFns identity map is rebuilt through
+  5 δ stage         one pass over the monomorphic copies: forwarding of a
+                    let-bound read to its use and the Option fusions on
+                    Array.get and Bytes.get, whose element type is concrete
+                    only here, with ζ for the bindings they leave, and then
+                    δ, the rule of 1 with the same budget, run where a callee
+                    that was effect-polymorphic before (a higher-order
+                    wrapper) is concrete. ζ then removes the parameter
+                    bindings δ left, the same forwarding and Option fusions
+                    run on the reads δ copied in, and ζ removes the copies
+                    they bind. The CoreFns identity map is rebuilt through
                     Monomorphized::origins, so the reserved bundled functions
                     stay calls. No other rule or fusion law runs here;
                     compile-time evaluation (below) follows it.

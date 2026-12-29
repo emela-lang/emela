@@ -258,15 +258,43 @@ pub fn run(m: &mut Module, core_fns: &CoreFns, laws: Laws, stats: &mut Stats) ->
     run_with_budget(m, core_fns, laws, stats, MAX_FUSIONS_PER_SWEEP)
 }
 
-/// Runs the laws `array_get_match` and `array_map` once more, for the stage after monomorphisation.
-/// Both make a loop that loads elements, and decline a type parameter as the element, which may be
-/// instantiated with a type without a representation. The element type of a generic function is
-/// concrete only there. The other laws and the forwarding of bindings match calls of the bundled
-/// functions, which [`run`] has already seen.
+/// Runs forwarding and the laws `option_or`, `array_get_match`, `bytes_option_or`,
+/// `bytes_get_match` and `array_map` once more, for the stage after monomorphisation.
+/// `array_get_match`, `option_or` and `array_map` decline a type parameter as the element, which
+/// may be instantiated with a type without representation; the element type of a generic
+/// function is concrete only there, so a read they declined before monomorphisation fuses here.
+/// The byte laws need no such check (a byte is an `Int`), but they match the same forwarded
+/// shapes. Forwarding runs first because handler resolution, the monomorphic copies and δ (see
+/// [`crate::opt::after_monomorphization`], which calls this stage again after δ) can put a read
+/// behind a binding or a parameter binding that the sweeps before monomorphisation never saw.
+///
+/// Every step keeps its own contract at this stage: forwarding moves a single read to the first
+/// non-inert evaluation after its binding, and each law re-checks its preconditions, `has_repr`
+/// included, on the monomorphic types (a type parameter is gone there; `()` and `Never` still
+/// deopt). Running the stage twice around δ is therefore two applications of the same contracts,
+/// not a new rule; the second run matches only what δ copied in, as a fused shape is not one of
+/// the shapes the laws match.
 pub(super) fn after_monomorphization(m: &mut Module, core_fns: &CoreFns, laws: Laws) -> Stats {
     let mut stats = Stats::default();
+    if laws.option_or || laws.array_get_match || laws.bytes_option_or || laws.bytes_get_match {
+        let mut forwarded = 0;
+        crate::opt::each_body(m, &mut |_, e| forwarded += forward::forward(e, core_fns));
+        stats.forward += forwarded;
+    }
+    if laws.option_or {
+        stats.merge(option::option_or(m, core_fns).stats);
+        super::check(m);
+    }
     if laws.array_get_match {
         stats.merge(option::array_get_match(m, core_fns).stats);
+        super::check(m);
+    }
+    if laws.bytes_option_or {
+        stats.merge(option::bytes_option_or(m, core_fns).stats);
+        super::check(m);
+    }
+    if laws.bytes_get_match {
+        stats.merge(option::bytes_get_match(m, core_fns).stats);
         super::check(m);
     }
     if laws.array_map {
