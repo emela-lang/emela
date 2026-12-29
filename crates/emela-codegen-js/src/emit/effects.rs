@@ -1,17 +1,18 @@
-//! Emits effects (spec chapter 8) and external functions (spec chapter 12).
+//! Emits effects (`[effect]`) and external functions (`[ext]`).
 //!
-//! Handlers are passed as arguments and called directly (spec 16.5). The evidence table is an
-//! object mapping effect names to handler values, passed as the last argument of functions and
-//! lambdas whose R is not empty. `with` creates a new object extending the table via `__proto__`
-//! (the outer table is left unchanged). A handler value is an object mapping operation names to
-//! functions.
+//! Handlers are passed as arguments and called directly (`[target.impl-hint]`). The evidence
+//! table is an object mapping effect names to handler values, passed as the last argument of functions and
+//! lambdas whose R is not empty. The empty table is `null`: every call that passes a function without
+//! effects to one that is generic in them makes one. `with` creates a new object extending the table
+//! via `__proto__` (the outer table is left unchanged). A handler value is an object mapping operation
+//! names to functions.
 //!
 //! An external function becomes a wrapper that calls the host function. Thrown exceptions become
-//! defects (spec 12.5), lone surrogates in strings received from the host are replaced with
-//! U+FFFD (spec 12.5), an unsigned integer received from the host is checked to be in the range of
-//! its type, and a Bytes received from the host is checked to be a `Uint8Array` and copied
+//! defects (`[ext.exception]`), lone surrogates in strings received from the host are replaced with
+//! U+FFFD (`[ext.exception]`), an unsigned integer received from the host is checked to be in the
+//! range of its type, and a Bytes received from the host is checked to be a `Uint8Array` and copied
 //! (`[target.js.value]`). The wrapper for an `@external suspend fn` is a generator that awaits the
-//! Promise the host returns, passing an AbortSignal as the last argument (spec 12.2).
+//! Promise the host returns, passing an AbortSignal as the last argument (`[ext.call]`).
 
 use std::collections::HashSet;
 
@@ -25,21 +26,7 @@ use super::{
     source_name,
 };
 
-/// Whether evaluating `e` may suspend (a suspending call or fiber operation outside lambdas).
-fn may_suspend(e: &Expr) -> bool {
-    match e {
-        Expr::Lambda { .. } => false,
-        Expr::Call { suspends: true, .. } => true,
-        Expr::Fiber { op, .. } if op.suspends() => true,
-        _ => {
-            let mut found = false;
-            e.for_each_child(&mut |c| found = found || may_suspend(c));
-            found
-        }
-    }
-}
-
-/// The evidence table key. For an effect with type arguments (`State.State[Int]`, spec 8.1),
+/// The evidence table key. For an effect with type arguments (`State.State[Int]`, `[effect.decl]`),
 /// turning the name into an identifier could collapse the type argument delimiters and collide,
 /// so the IR effect index is appended to keep keys distinct.
 ///
@@ -152,7 +139,7 @@ pub(crate) fn module_specifier(module: &str) -> String {
 }
 
 impl Emitter<'_> {
-    /// `{ __proto__: base, Console: h }`．
+    /// `{ __proto__: base, Console: h }`, or the base itself (`null` if there is none) without bindings.
     ///
     /// Each `with` makes a new table chained to the outer one instead of writing into it. A
     /// capability taken out of the outer table, or a closure that captured the outer table, keeps
@@ -165,6 +152,9 @@ impl Emitter<'_> {
             Some(_) => vs.remove(0),
             None => "null".to_owned(),
         };
+        if bindings.is_empty() {
+            return base;
+        }
         let mut s = format!("{{ __proto__: {base}");
         for ((effect, _), v) in bindings.iter().zip(vs) {
             s.push_str(&format!(", {}: {v}", effect_key(self.m, *effect)));
@@ -210,7 +200,7 @@ impl Emitter<'_> {
         name
     }
 
-    /// Statements that pass the value of a `with` to `dest` (spec 14.2, 14.4).
+    /// Statements that pass the value of a `with` to `dest` (`[dyn.with]`, `[dyn.defect]`).
     ///
     /// For each binding with release, the later bindings and the body are wrapped in `try`, and
     /// release is evaluated in `finally`. A failure of a later binding (init) or of the body leaves
@@ -229,7 +219,7 @@ impl Emitter<'_> {
     ///   $t0 = $e;
     ///   throw $e;
     /// } finally {
-    ///   $hold();                       // only when the release may suspend (spec 11.4)
+    ///   $hold();                       // only when the release may suspend (`[task.interrupt]`)
     ///   try {
     ///     …                            // release
     ///   } catch ($e) {
@@ -259,16 +249,16 @@ impl Emitter<'_> {
             self.line("  throw $e;");
             self.line("} finally {");
             self.indent += 1;
-            // A release that may suspend is not interrupted until it ends (spec 11.4).
-            let holds = may_suspend(&r.body);
+            // A release that may suspend is not interrupted until it ends (`[task.interrupt]`).
+            let holds = r.body.may_suspend();
             if holds {
                 let f = self.rt("$hold");
                 self.line(&format!("{f}();"));
             }
             self.line("try {");
             self.indent += 1;
-            // The release value is discarded. It cannot fail (E is empty, spec 8.4), so it needs
-            // no target.
+            // The release value is discarded. It cannot fail (E is empty, `[effect.handler]`), so it
+            // needs no target.
             let v = self.value(&r.body);
             if !super::is_atom(&r.body) {
                 self.line(&format!("{v};"));
@@ -296,7 +286,7 @@ impl Emitter<'_> {
     /// The wrapper of an `@external suspend fn` (`Function::suspends`) is a generator: it awaits
     /// the host function's return value (a Promise) with `yield $await(…)` and converts the
     /// resolved value by the same rules as a return value. On rejection, the driver turns the
-    /// reason into a defect with `$foreign` and throws it at the waiting point (spec 12.5).
+    /// reason into a defect with `$foreign` and throws it at the waiting point (`[ext.exception]`).
     pub(super) fn external_fn(&mut self, id: FnId, f: &Function, ext: &External) {
         let params: Vec<String> = f.params.iter().map(|&p| self.local(p)).collect();
         let param_tys: Vec<TypeId> = f.params.iter().map(|&p| self.m.locals[p].ty).collect();
@@ -414,7 +404,7 @@ impl Emitter<'_> {
     }
 
     /// Calls the host function `callee` with `args` (converted JS expressions) and an AbortSignal
-    /// as the last argument (spec 12.2). The runtime aborts it when the waiting fiber is
+    /// as the last argument (`[ext.call]`). The runtime aborts it when the waiting fiber is
     /// interrupted.
     fn suspending_external(
         &mut self,
@@ -474,8 +464,8 @@ impl Emitter<'_> {
     }
 
     /// The JS expression converting `v` (a JS expression, used once) of type `ty` across the
-    /// boundary in direction `dir` (spec 12.4, 12.5). Strings from the host are made well formed,
-    /// unsigned integers from the host are checked to be in the range of their type, Bytes and
+    /// boundary in direction `dir` (`[ext.boundary]`, `[ext.exception]`). Strings from the host are
+    /// made well formed, unsigned integers from the host are checked to be in the range of their type, Bytes and
     /// Arrays from the host are checked and copied, an Array's elements converted one by one
     /// (`[target.js.value]`), and callbacks are wrapped to convert their arguments and results;
     /// other values pass as is. `site` says what `v` is, for the defect message of a

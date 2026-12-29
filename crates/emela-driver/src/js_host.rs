@@ -1,10 +1,12 @@
 //! The JS host: the command that runs the JS output, chosen from the environment, and the check
 //! of its version before a run (`[cmd.build]`, `[target]`).
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, PoisonError};
 
 use crate::diagnostic::Diagnostic;
 use crate::diagnostic::code;
@@ -152,18 +154,31 @@ pub(crate) fn probe(program: &Path) -> io::Result<Option<Probed>> {
 /// E9101 when the JS host is older than the minimum of its host (`[cmd.build]`). Nothing is
 /// reported when the version cannot be read: a host that does not start is reported by the run
 /// itself.
+///
+/// A host that was new enough is not started again by this process. A command checks its host
+/// once, but the tests run many programs in one process.
 pub(crate) fn check_version(program: &Path) -> Result<(), Diagnostic> {
-    match probe(program) {
-        Ok(Some(probed)) if probed.too_old() => Err(Diagnostic::error(format!(
+    static NEW_ENOUGH: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+    // Held while the host runs, so that threads that check the same host start it once.
+    let mut new_enough = NEW_ENOUGH.lock().unwrap_or_else(PoisonError::into_inner);
+    if new_enough.contains(program) {
+        return Ok(());
+    }
+    let Ok(Some(probed)) = probe(program) else {
+        return Ok(());
+    };
+    if probed.too_old() {
+        return Err(Diagnostic::error(format!(
             "`{}` is {}, but target `js` needs {} or later",
             program.display(),
             probed.describe(),
             probed.kind.minimum_text(),
         ))
         .with_code(code::TOOL_UNAVAILABLE)
-        .with_note(too_old_help())),
-        _ => Ok(()),
+        .with_note(too_old_help()));
     }
+    new_enough.insert(program.to_owned());
+    Ok(())
 }
 
 /// A diagnostic about failing to start the JS host.
@@ -400,12 +415,34 @@ mod process_tests {
 
     #[test]
     fn a_host_that_is_new_enough_or_unknown_or_cannot_start_passes() {
-        let dir = tempfile::tempdir().unwrap();
         for line in ["node 22.0.0", "bun 1.4.3", "bun 1.4.4", "hello"] {
+            // Another path each time: a host that passed is not started again.
+            let dir = tempfile::tempdir().unwrap();
             assert!(check_version(&host(dir.path(), line)).is_ok(), "{line}");
         }
+        let dir = tempfile::tempdir().unwrap();
         let broken = fake(dir.path(), "broken", "#!/nonexistent/sh\n");
         assert!(check_version(&broken).is_ok());
         assert!(check_version(&dir.path().join("missing")).is_ok());
+    }
+
+    /// Only a host that was new enough is remembered: another one may have been replaced.
+    #[test]
+    fn a_host_that_is_new_enough_is_started_once() {
+        let starts = |line: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("log");
+            let script = format!(
+                "#!/bin/sh\necho start >> '{}'\necho '{line}'\n",
+                log.display()
+            );
+            let host = fake(dir.path(), "host", &script);
+            let results = [(); 3].map(|()| check_version(&host).is_ok());
+            assert!(results.windows(2).all(|pair| pair[0] == pair[1]), "{line}");
+            std::fs::read_to_string(&log).unwrap().lines().count()
+        };
+        assert_eq!(starts("node 22.0.0"), 1);
+        assert_eq!(starts("node 20.11.1"), 3);
+        assert_eq!(starts("hello"), 3);
     }
 }

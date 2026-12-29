@@ -63,7 +63,7 @@ impl BodyInfer<'_> {
                     let Some(body) = parts.body else {
                         continue;
                     };
-                    let declared = match self.def_ty(def).map(|ty| self.ctx.shallow_resolve(&ty)) {
+                    let declared = match self.def_ty(def).map(|ty| self.ctx.shallow_resolved(ty)) {
                         Some(Ty::Fn(f)) => f.uses,
                         _ => continue,
                     };
@@ -297,9 +297,9 @@ impl BodyInfer<'_> {
     }
 
     pub(super) fn callee_uses(&mut self, callee: ExprId) -> Row {
-        let ty = self.exprs.get(callee).cloned().unwrap_or(Ty::Error);
-        match self.ctx.shallow_resolve(&ty) {
-            Ty::Fn(f) => f.uses,
+        let ty = self.exprs.get(callee);
+        match ty.map(|ty| self.ctx.shallow_resolve(ty)).as_deref() {
+            Some(Ty::Fn(f)) => f.uses.clone(),
             _ => Row::empty(),
         }
     }
@@ -360,7 +360,8 @@ impl BodyInfer<'_> {
                     }
                     let deps = self.handler_deps(*h);
                     let rows = self.item_cap_rows(expr, e);
-                    self.instantiate_facts(deps, &e.ty_args, &rows, SetKind::Effects)
+                    let at = (*h, self.entry_span(expr, e));
+                    self.instantiate_facts(deps, at, &e.ty_args, &rows, SetKind::Effects)
                 }
                 Supplier::Effect(t) => Row::of_tag(t.clone()),
                 Supplier::Member { item, .. } => e

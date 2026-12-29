@@ -1,5 +1,5 @@
 import Std.Bytes.{Bytes}
-import Std.Clock.{SystemClock}
+import Std.Clock.{Clock, SystemClock}
 import Std.Task
 import Std.Process.{Process}
 import Std.Tcp.{
@@ -212,6 +212,56 @@ fn an_interrupted_read_leaves_the_connection_open() {
   }
 }
 
+## A connection to the server that echoes, with `s` to read at once: it came with the byte before it.
+fn with_answer(s: String) -> Connection
+  fails ConnectionClosed | ConnectionRefused | HostNotFound | TcpFailure
+  uses { Tcp } {
+  tcp <- Tcp
+  conn = tcp.connect("127.0.0.1", ECHO)
+  send(conn, ".#{s}")
+  assert text(Tcp.read_exact(conn, 1)) == "."
+  conn
+}
+
+@test
+fn an_interrupted_read_takes_nothing() {
+  with SystemTcp(), SystemClock {
+    tcp <- Tcp
+    one = with_answer("1")
+    two = with_answer("2")
+    # Both have an answer to read when the race starts, and only one read wins.
+    won = Task.race([|| tcp.read(one, 1), || tcp.read(two, 1)])
+    (other, left) = if won.map(text) == Some("1") { (two, "2") } else { (one, "1") }
+    assert Task.timeout(5000, || text(Tcp.read_exact(other, 1))) == Some(left)
+  }
+}
+
+## Starts `run`, and interrupts it when it first waits.
+fn interrupted[E, R](run: fn() -> () fails E uses { R }) -> () fails E uses { R } {
+  Task.race([run, || ()])
+}
+
+fn read_some(conn: Connection) -> () fails ConnectionClosed | TcpFailure uses { Tcp } {
+  tcp <- Tcp
+  tcp.read(conn, 1)
+  ()
+}
+
+@test
+fn an_operation_can_follow_an_interrupted_one_at_once() {
+  with SystemTcp() {
+    tcp <- Tcp
+    conn = tcp.connect("127.0.0.1", TLS)
+    interrupted(|| send(conn, ""))
+    send(conn, "")
+    interrupted(|| read_some(conn))
+    tcp.upgrade_tls(conn, "localhost", NoVerification)
+    interrupted(|| read_some(conn))
+    (got, _) = Task.both(|| text(Tcp.read_exact(conn, 5)), || send(conn, "after"))
+    assert got == "after"
+  }
+}
+
 ## TLS from the first byte, checked with `verify`.
 fn tls_echo(server_name: String, verify: Verify) -> String
   fails ConnectionClosed | TlsFailure | TcpFailure | HostNotFound | ConnectionRefused
@@ -335,6 +385,22 @@ fn defect_two_reads() {
     tcp <- Tcp
     conn = tcp.connect("127.0.0.1", ECHO)
     Task.both(|| tcp.read(conn, 1), || tcp.read(conn, 1))
+  }
+}
+
+# The bytes for the first read have arrived, but it has not taken them yet when the other begins.
+@test
+fn defect_read_before_the_other_has_taken() {
+  with SystemTcp() {
+    tcp <- Tcp
+    conn = with_answer("ab")
+    Task.both(
+      || {
+        send(conn, "")
+        tcp.read(conn, 1)
+      },
+      || tcp.read(conn, 1),
+    )
   }
 }
 

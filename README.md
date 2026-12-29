@@ -418,17 +418,18 @@ liftoff
 
 The bundled std lives under `Std` and is imported: the platform effects
 `Std.Console`, `Std.Clock`, `Std.Random`, `Std.Env`, `Std.FileSystem`,
-`Std.Http`, `Std.Tcp` and `Std.Process` (`Args`, `Stdin`, `Stdout`, `Stderr`),
+`Std.Http`, `Std.Tcp`, `Std.Command` and `Std.Process` (`Args`, `Stdin`, `Stdout`, `Stderr`),
 each with its host handler (`SystemConsole`, `SystemClock`, `SystemRandom`,
-`SystemEnv`, `SystemFileSystem`, `SystemHttp`, `SystemTcp`, `SystemArgs`,
+`SystemEnv`, `SystemFileSystem`, `SystemHttp`, `SystemTcp`, `SystemCommand`, `SystemArgs`,
 `SystemStdin`, `SystemStdout`, `SystemStderr`), the layer `Std.Platform.Platform` that bundles the ones every
 host has (`SystemConsole`, `SystemClock`, `SystemRandom`, `SystemHttp`), the
 layer `Std.Process.Process` that adds the ones that need a process,
-`Std.State`, `Std.Task`, `Std.Exit`, `Std.Cause`, `Std.Queue`, `Std.Semaphore`, the values
+`Std.State`, `Std.Task`, `Std.Exit`, `Std.Cause`, `Std.Queue`, `Std.Semaphore`,
+`Std.Generator`, `Std.Seq`, the values
 `Std.Map`, `Std.Set`, `Std.Array`, `Std.Bytes`, `Std.Dynamic`, `Std.Shape`,
 `Std.Json`, `Std.Path`, `Std.Instant` and `Std.Duration`, and
 `Std.Http.Request` and `Std.Http.Response`. The test handlers `TestConsole`,
-`TestClock`, `TestFileSystem`, `TestHttp`, `TestStdin`, `TestStdout` and
+`TestClock`, `TestFileSystem`, `TestHttp`, `TestCommand`, `TestStdin`, `TestStdout` and
 `TestStderr` keep their state in `State`. The core modules (`List`, `Option`,
 `String`, `Int`, `Int64`, `UInt8`, `UInt`, `UInt64`, `Float`, `Bool`) need no
 import.
@@ -729,6 +730,8 @@ Set.from_list(["a", "b"])
 
 - `Std.Tcp` runs on JS only so far: on native and WASM, calling its
   operations is E5001 ([`tcp`](https://github.com/emela-lang/spec/blob/main/proposals/tcp.md) is implemented in steps).
+- `Std.Command` starts programs on POSIX systems, on JS and native: on WASM,
+  calling its operation is E5001, and on Windows it fails.
 - `FileSystem` and `Http` handle UTF-8 text only; `Std.Bytes` exists, but they
   do not read or write it yet.
 - Only `Eq`, `Ord`, `Show`, `Encode`, `Decode`, `ObjectKey` and `Shaped` can be

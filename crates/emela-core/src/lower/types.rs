@@ -128,7 +128,7 @@ impl<'a> Lowerer<'a> {
         let data = &self.hir.defs[def];
         data.name == "Cell"
             && matches!(&data.module, DefModule::Source(m)
-                if self.modules[*m].name.to_string() == "Rootstock.Kernel")
+                if self.module_names[*m] == "Rootstock.Kernel")
     }
 
     /// Converts a type checker type to an IR type.

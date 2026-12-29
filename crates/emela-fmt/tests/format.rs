@@ -193,6 +193,17 @@ fn 複数行の文字列の中身は変えない() {
     }
 }
 
+/// In a multiline string, only a CR LF is a line break. A CR before it, or before `#{`, is part of
+/// the value.
+#[test]
+fn a_cr_in_a_multiline_string_is_kept() {
+    let src = "fn a() {\r\n  s = \"\"\"\r\n    x\r\r\n    y\r#{1}\r\n    z\r\n    \"\"\"\r\n}\r\n";
+    let expected = "fn a() {\n  s = \"\"\"\n    x\r\r\n    y\r#{1}\n    z\n    \"\"\"\n}\n";
+    for width in [100, 10] {
+        assert_eq!(check("cr", src, width), expected, "width {width}");
+    }
+}
+
 /// Whether the pipe on the left of the arms breaks is asked once per position. Asked again for every
 /// level around it, these 40 levels would take 2^40 times as long as one.
 #[test]

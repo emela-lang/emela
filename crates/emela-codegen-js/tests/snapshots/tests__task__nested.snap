@@ -12,93 +12,7 @@ const Oops$Oops = Object.freeze({ $tag: $err$Oops });
 function* main() {
   const c$0 = JsClock();
   const n$1 = NeverClock();
-  const $t8 = (yield* Rootstock_Scheduler_scope$any(false, Option$None, (function* (s$2, ev$3) {
-    const o$9 = Rootstock_Scheduler_fork$any_fails(s$2, (function* (ev$4) {
-      const _$5 = log("init O");
-      const h$6 = { name: (() => ("O")) };
-      let $t0;
-      try {
-        const _$7 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$0.sleep(300))));
-        const _$8 = log("outer child done");
-        return undefined;
-      } catch ($e) {
-        $t0 = $e;
-        throw $e;
-      } finally {
-        try {
-          log("release O");
-        } catch ($e) {
-          throw $releaseDefect($t0, $e, "O");
-        } finally {
-        }
-      }
-    }));
-    let $t1;
-    const $t5 = (yield* Rootstock_Scheduler_attempt$suspend4$any_fails_suspends_ev((function* (ev$10) {
-      const $t3 = (yield* Rootstock_Scheduler_scope$any_fails(false, Option$None, (function* (s2$11, ev$12) {
-        const _$15 = Rootstock_Scheduler_fork$any_fails(s2$11, (function* (ev$13) {
-          const _$14 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$0.sleep(5))));
-          return new $Fail(Oops$Oops);
-        }));
-        const _$16 = log("init I");
-        const h$17 = { name: (() => ("I")) };
-        let $t2;
-        try {
-          return (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(n$1.sleep(1))));
-        } catch ($e) {
-          $t2 = $e;
-          throw $e;
-        } finally {
-          try {
-            log("release I");
-          } catch ($e) {
-            throw $releaseDefect($t2, $e, "I");
-          } finally {
-          }
-        }
-      })));
-      if ($t3.$tag === 0) {
-        const v$18 = $t3.$0;
-        return v$18;
-      }
-      if ($t3.$tag === 1) {
-        const c$19 = $t3.$0;
-        const $t4 = $causeRaise(c$19);
-        if ($t4 instanceof $Fail) return $t4;
-        return $t4;
-      }
-      $unreachable();
-    }), { __proto__: null }));
-    $m0: {
-      if ($t5.$tag === 0) {
-        const v$20 = $t5.$0;
-        $t1 = `Success ${v$20}`;
-        break $m0;
-      }
-      if ($t5.$tag === 1) {
-        const c$21 = $t5.$0;
-        let $t6;
-        const $t7 = $causeKind(c$21);
-        $m1: {
-          if ($t7.$tag === 0) {
-            $t6 = "Fail";
-            break $m1;
-          }
-          if ($t7.$tag === 1) {
-            $t6 = "Die";
-            break $m1;
-          }
-          $unreachable();
-        }
-        $t1 = `${$t6} ${$causeToString(c$21)}`;
-        break $m0;
-      }
-      $unreachable();
-    }
-    const _$22 = log($t1);
-    const _$23 = (yield* Rootstock_Scheduler_join$any(o$9));
-    return "end";
-  })));
+  const $t8 = (yield* Rootstock_Scheduler_scope$any(false, Option$None, ((s$2, ev$3) => main$gen0(c$0, n$1, s$2, ev$3))));
   if ($t8.$tag === 0) {
     const v$24 = $t8.$0;
     return v$24;
@@ -110,16 +24,119 @@ function* main() {
   $unreachable();
 }
 
+function* main$gen0(c$0, n$1, s$2, ev$3) {
+  const o$9 = Rootstock_Scheduler_fork$any_fails(s$2, ((ev$4) => main$gen1(c$0, ev$4)));
+  let $t1;
+  const $t5 = (yield* Rootstock_Scheduler_attempt$suspend4$any_fails_suspends_ev(((ev$10) => main$gen2(c$0, n$1, ev$10)), null));
+  $m0: {
+    if ($t5.$tag === 0) {
+      const v$20 = $t5.$0;
+      $t1 = `Success ${v$20}`;
+      break $m0;
+    }
+    if ($t5.$tag === 1) {
+      const c$21 = $t5.$0;
+      let $t6;
+      const $t7 = $causeKind(c$21);
+      $m1: {
+        if ($t7.$tag === 0) {
+          $t6 = "Fail";
+          break $m1;
+        }
+        if ($t7.$tag === 1) {
+          $t6 = "Die";
+          break $m1;
+        }
+        $unreachable();
+      }
+      $t1 = `${$t6} ${$causeToString(c$21)}`;
+      break $m0;
+    }
+    $unreachable();
+  }
+  const _$22 = log($t1);
+  const _$23 = (yield* Rootstock_Scheduler_join$any(o$9));
+  return "end";
+}
+
+function* main$gen1(c$0, ev$4) {
+  let $y;
+  const _$5 = log("init O");
+  const h$6 = { name: (() => ("O")) };
+  let $t0;
+  try {
+    const _$7 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), ($isGenerator($y = c$0.sleep(300)) ? yield* $y : $y));
+    const _$8 = log("outer child done");
+    return undefined;
+  } catch ($e) {
+    $t0 = $e;
+    throw $e;
+  } finally {
+    try {
+      log("release O");
+    } catch ($e) {
+      throw $releaseDefect($t0, $e, "O");
+    } finally {
+    }
+  }
+}
+
+function* main$gen2(c$0, n$1, ev$10) {
+  const $t3 = (yield* Rootstock_Scheduler_scope$any_fails(false, Option$None, ((s2$11, ev$12) => main$gen3(c$0, n$1, s2$11, ev$12))));
+  if ($t3.$tag === 0) {
+    const v$18 = $t3.$0;
+    return v$18;
+  }
+  if ($t3.$tag === 1) {
+    const c$19 = $t3.$0;
+    const $t4 = $causeRaise(c$19);
+    if ($t4 instanceof $Fail) return $t4;
+    return $t4;
+  }
+  $unreachable();
+}
+
+function* main$gen3(c$0, n$1, s2$11, ev$12) {
+  let $y;
+  const _$15 = Rootstock_Scheduler_fork$any_fails(s2$11, ((ev$13) => main$gen4(c$0, ev$13)));
+  const _$16 = log("init I");
+  const h$17 = { name: (() => ("I")) };
+  let $t2;
+  try {
+    return (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), ($isGenerator($y = n$1.sleep(1)) ? yield* $y : $y));
+  } catch ($e) {
+    $t2 = $e;
+    throw $e;
+  } finally {
+    try {
+      log("release I");
+    } catch ($e) {
+      throw $releaseDefect($t2, $e, "I");
+    } finally {
+    }
+  }
+}
+
+function* main$gen4(c$0, ev$13) {
+  let $y;
+  const _$14 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), ($isGenerator($y = c$0.sleep(5)) ? yield* $y : $y));
+  return new $Fail(Oops$Oops);
+}
+
 function JsClock() {
-  return { sleep: (function* (ms$0) {
-    return (yield* wait(ms$0));
-  }) };
+  return { sleep: JsClock$gen0 };
+}
+
+function* JsClock$gen0(ms$0) {
+  return (yield* wait(ms$0));
 }
 
 function NeverClock() {
-  return { sleep: (function* (ms$0) {
-    return (yield* never(ms$0));
-  }) };
+  return { sleep: NeverClock$gen0 };
+}
+
+function* NeverClock$gen0(ms$0) {
+  return (yield* never(ms$0));
 }
 
 function log(x$0) {
@@ -172,6 +189,6 @@ function Int64__Ord_compare(self$0, other$1) {
   return ((self$0 === other$1) ? Prelude_Ordering$Equal : ((self$0 < other$1) ? Prelude_Ordering$Less : Prelude_Ordering$Greater));
 }
 
-$scheduler({ start: Rootstock_Scheduler_start, stalled: Rootstock_Scheduler_stalled, abandon: Rootstock_Scheduler_abandon, interrupt_launch: Rootstock_Scheduler_interrupt_launch, is_interrupting: Rootstock_Scheduler_is_interrupting, checkpoint: Rootstock_Scheduler_checkpoint, host_wait: Rootstock_Scheduler_host_wait, hold: Rootstock_Scheduler_hold, released: Rootstock_Scheduler_released, release_failed: Rootstock_Scheduler_release_failed });
+$scheduler({ start: Rootstock_Scheduler_start, stalled: Rootstock_Scheduler_stalled, crash: Rootstock_Scheduler_crash, crashed: Rootstock_Scheduler_crashed, interrupt_launch: Rootstock_Scheduler_interrupt_launch, is_interrupting: Rootstock_Scheduler_is_interrupting, checkpoint: Rootstock_Scheduler_checkpoint, host_wait: Rootstock_Scheduler_host_wait, hold: Rootstock_Scheduler_hold, released: Rootstock_Scheduler_released, release_failed: Rootstock_Scheduler_release_failed });
 
 export { main, $start };

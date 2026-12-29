@@ -57,7 +57,7 @@ pub enum NotTail {
     /// The operand of postfix `?` (`?T?` when `named`), inside the target of the escape it stands
     /// for (Experimental `option-error-operators`).
     Rejoin { named: bool },
-    /// The body of a `with`, whose handlers' release runs after it.
+    /// The body of a `with`, whether or not its handlers have a release.
     WithBody,
     /// The body of an anonymous function.
     Lambda,
@@ -82,7 +82,12 @@ pub enum DiagnosticKind {
     /// Two files map to the same module name. `first` is the one kept in the module map.
     DuplicateModule { name: ModuleName, first: PathBuf },
     /// The imported module does not exist.
-    UndefinedModule { name: ModuleName },
+    UndefinedModule {
+        name: ModuleName,
+        /// The experimental feature `markup`, which is not enabled, would give it: there is a
+        /// `.emelx` file of that name.
+        needs_markup: bool,
+    },
     /// E2010. A module of the source root imports a module of the test root or a
     /// `[dev-dependencies]` Pome, which only the test root may import (spec 4.7, 13.1).
     TestOnlyModule { name: ModuleName },
@@ -228,7 +233,7 @@ pub enum DiagnosticKind {
     /// `option-error-operators` (`[intro.experimental]`). Without it the grammar has no such
     /// operator, so the driver reports it as the end of a statement that was expected (E1109).
     DisabledOperator { op: &'static str },
-    /// `break` outside a `for` (`[fn.for]`). `in_function`: a `for`
+    /// `break` outside a `for` (`[fn.loop]`). `in_function`: a `for`
     /// encloses it, but an anonymous function, a local fn or the right side of `<-` lies between.
     BreakOutsideFor { in_function: bool },
     /// The name between the two `?` of `?T?` is not an error type: a type parameter, or a name
@@ -374,7 +379,7 @@ impl fmt::Display for DiagnosticKind {
                 "duplicate module `{name}` (already defined by `{}`)",
                 shown_path(first)
             ),
-            DiagnosticKind::UndefinedModule { name } => {
+            DiagnosticKind::UndefinedModule { name, .. } => {
                 write!(f, "undefined module `{name}`")
             }
             DiagnosticKind::TestOnlyModule { name } => {

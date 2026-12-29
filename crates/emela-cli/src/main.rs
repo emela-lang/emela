@@ -823,12 +823,12 @@ fn doc(path: Option<PathBuf>, std: bool, format: DocFormat, out_dir: Option<Path
     };
     let mut frontend = Typecheck::default().with_library(&library);
     let (analysis, program, title, default_out_dir) = if std {
-        // The core and std modules are read for any input, so an empty single file is enough.
+        // Every module of core and std is read, whatever the input is: an empty file is enough.
         let fs = MemoryFiles::new([("std/doc.emel", "")]);
         let Some(input) = resolve_input(&fs, Path::new("std/doc.emel"), false, Vec::new()) else {
             return ExitCode::from(DIAGNOSTIC_FAILURE);
         };
-        let (analysis, program) = emela_driver::check(&fs, &input, &mut frontend);
+        let (analysis, program) = emela_driver::check_with_all_std(&fs, &input, &mut frontend);
         let title = "Emela core and std".to_string();
         (
             analysis,
@@ -1007,7 +1007,9 @@ fn compiler_answer(stage: CompilerStage, experimental: Vec<String>) -> (String, 
                 fs.depends_on_more();
             }
             return match emela_driver::dependency_diagnostic(&error) {
-                Some(diagnostic) => request.failure(Some(&input), &[diagnostic], &SourceDb::new()),
+                Some(diagnostic) => {
+                    request.failure(Some(&input), &[diagnostic], &project_sources(&input))
+                }
                 None => request.line_failure(&input, &error.to_string()),
             };
         }
@@ -1124,11 +1126,10 @@ fn try_resolve_input(
     experimental: Vec<String>,
     progress: impl FnOnce() -> progress::StatusLine,
 ) -> Result<Input, InputError> {
-    let mut input = Input::resolve(fs, path).map_err(InputError::Path)?;
+    let mut input = Input::resolve_with(fs, path, experimental).map_err(InputError::Path)?;
     if tests {
         input = input.with_tests(fs);
     }
-    input.experimental = experimental;
     if !input.single_file {
         match pome::dependencies(fs, &input.base, tests, progress()) {
             Ok(dependencies) => input.dependencies = dependencies,
@@ -1236,10 +1237,18 @@ fn print_diagnostics(diagnostics: &[Diagnostic], sources: &SourceDb) {
 /// An error of the manifest, the lockfile or a dependency: a diagnostic when it has a code, and
 /// otherwise one line, without the number of errors after it.
 fn print_dependency_error(error: &emela_pome::project::PomeError) {
-    match emela_driver::dependency_diagnostic(error) {
-        Some(diagnostic) => print_diagnostics(&[diagnostic], &SourceDb::new()),
-        None => eprintln!("error: {error}"),
+    let Some(diagnostic) = emela_driver::dependency_diagnostic(error) else {
+        eprintln!("error: {error}");
+        return;
+    };
+    // It is at the `Pome.toml` of the project, and paths are shown relative to the project.
+    let mut sources = SourceDb::new();
+    if let Some(emela_driver::Location::Path(manifest)) = &diagnostic.location
+        && let Some(base) = manifest.parent()
+    {
+        sources.set_base(base);
     }
+    print_diagnostics(&[diagnostic], &sources);
 }
 
 fn print_rendered(text: &str) {

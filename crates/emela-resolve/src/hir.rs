@@ -125,8 +125,9 @@ pub enum LocalKind {
     /// display. Also a parameter of an fn written `by e` ([`Program::delegations`]), named as the
     /// declaration names it.
     PatParam,
-    /// The capability that a `for` passes to its right side, which is a function of it
-    /// (`[fn.loop]`). It has no name in scope.
+    /// What a `for` makes (`[fn.loop]`): the capability that it passes to its right side, which is a
+    /// function of it, the input of that function, the generator, and each value taken from the
+    /// generator. It is not written and has no name in scope.
     ForSource,
     /// A binding `x = ...` and the variables in its pattern.
     Binding,
@@ -150,6 +151,14 @@ pub struct LocalData {
     pub name: SmolStr,
     pub kind: LocalKind,
     pub span: Span,
+}
+
+impl LocalData {
+    /// Whether a `for` makes the local (`[fn.loop]`): a hidden one ([`LocalKind::ForSource`]), or
+    /// its loop, which is named with the reserved word.
+    pub fn is_made_by_for(&self) -> bool {
+        self.kind == LocalKind::ForSource || self.name == "for"
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -480,7 +489,7 @@ pub struct WithItem {
     pub by_label: Option<DefId>,
     /// As `cap`, for a handler member of a capability right of `by` (`Source by fs.Open(p)`).
     pub by_cap: Option<(ExprId, Label)>,
-    /// The generator that a `for` makes (`[fn.for]`), not an item that is written. The `for` drops
+    /// The generator that a `for` makes (`[fn.loop]`), not an item that is written. The `for` drops
     /// its result, so the type of the result need not be determined.
     pub of_for: bool,
 }
@@ -996,6 +1005,14 @@ pub struct Program {
     /// rest }⏎ _ -> { b } }`. The span of such a pattern is from `instead` to the end of its
     /// block, so the names of P, which are visible in the rest, are visible after it.
     pub instead_pats: ArenaMap<PatId, ()>,
+    /// The left side of a binding, or the pattern of an ensure statement → the expressions in it
+    /// that are no patterns (E1111), without those inside another one. A line that is being
+    /// written gives such a left side: `dbg(xs.` before a line `n = 1` is the binding
+    /// `dbg(xs.n) = 1`.
+    ///
+    /// They are in no body, and nothing in them is reported ([`Self::is_in_non_pattern`]). Type
+    /// inference gives them types for the editor.
+    pub non_patterns: ArenaMap<PatId, Vec<ExprId>>,
     /// The bodies of the fns written `fn name by e` (`[trait.impl]`, `[effect.handler]`): each is a
     /// call with e as the callee and every parameter of the declaration as an argument, `self`
     /// included. Its parameters are not in scope in e. The form of the call depends on the type of
@@ -1016,6 +1033,15 @@ pub struct Program {
 }
 
 impl Program {
+    /// Whether `span` is in one of [`Self::non_patterns`].
+    pub fn is_in_non_pattern(&self, span: Span) -> bool {
+        self.non_patterns
+            .iter()
+            .flat_map(|(_, exprs)| exprs)
+            .map(|&e| self.exprs[e].span)
+            .any(|e| e.module == span.module && e.range.contains_range(span.range))
+    }
+
     /// Whether `def` is a definition of the bundled core that only an experimental feature
     /// provides, and `module` does not see that feature (`[intro.experimental]`,
     /// [`crate::experimental_feature`]). For `module`, `def` is as if it were not declared:

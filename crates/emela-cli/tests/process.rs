@@ -173,6 +173,10 @@ macro_rules! on_targets {
     };
 }
 
+/// After the macro, which it uses.
+#[cfg(unix)]
+mod command;
+
 fn assert_tests_pass(name: &str, source: &str, target: &str) {
     let project = Project::new(name, source);
     let out = project.run(&["test", "--target", target], b"");
@@ -607,6 +611,101 @@ fn run_until_stdout_closes(
     command.extend_from_slice(args);
     let command = project.emela(&command.iter().map(std::ffi::OsStr::new).collect::<Vec<_>>());
     run_command_until_stdout_closes(command, target, &format!("{args:?}"))
+}
+
+#[cfg(unix)]
+on_targets!(streams_closed_at_the_start_do_not_matter, js, native);
+
+/// A program that is started with standard streams closed (`<&-` in a shell) reads an empty input, and
+/// what it writes to them is discarded.
+#[cfg(unix)]
+fn streams_closed_at_the_start_do_not_matter(target: &str) {
+    let project = Project::new(
+        "closed-streams",
+        include_str!("process/closed_streams.emel"),
+    );
+    let out = project.run(&["run", "--target", target], b"");
+    assert_eq!(
+        text(&out.stdout),
+        "None\n",
+        "{target}: {}",
+        text(&out.stderr)
+    );
+
+    let program = project.built_command(target, &[]);
+    for closed in 0..8 {
+        let is_open = |fd: u32| closed & (1 << fd) == 0;
+        let redirects: String = (0..3)
+            .filter(|&fd| !is_open(fd))
+            .map(|fd| format!(" {fd}>&-"))
+            .collect();
+        let child = Command::new("sh")
+            .args(["-c", &format!("exec \"$0\" \"$@\"{redirects}")])
+            .arg(program.get_program())
+            .args(program.get_args())
+            .current_dir(&project.dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let out = wait(child, Duration::from_secs(60), target);
+        let written = |fd: u32, text: &str| {
+            if is_open(fd) {
+                text.into()
+            } else {
+                String::new()
+            }
+        };
+        assert_eq!(
+            (out.status.code(), text(&out.stdout), text(&out.stderr)),
+            (Some(0), written(1, "None\n"), written(2, "read\n")),
+            "{target}:{redirects}"
+        );
+    }
+}
+
+#[cfg(unix)]
+on_targets!(streams_closed_at_the_start_are_the_null_device, native);
+
+/// Each standard stream that is closed at the start is `/dev/null`, and the ones that are open stay as
+/// they are.
+#[cfg(unix)]
+fn streams_closed_at_the_start_are_the_null_device(target: &str) {
+    let project = Project::new(
+        "null-streams",
+        "@external(c, \"./streams.c\", \"exit_with_null_streams\")
+pure fn exit_with_null_streams() -> ()
+
+fn main() { exit_with_null_streams() }
+",
+    );
+    std::fs::write(
+        project.dir.join("src/streams.c"),
+        include_str!("process/streams.c"),
+    )
+    .unwrap();
+    let program = |redirects: &str| {
+        let program = project.built_command(target, &[]);
+        let child = Command::new("sh")
+            .args(["-c", &format!("exec \"$0\"{redirects}")])
+            .arg(program.get_program())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        wait(child, Duration::from_secs(60), target).status.code()
+    };
+    let out = project.run(&["run", "--target", target], b"");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    for closed in 0..8 {
+        let redirects: String = (0..3)
+            .filter(|fd| closed & (1 << fd) != 0)
+            .map(|fd| format!(" {fd}>&-"))
+            .collect();
+        assert_eq!(program(&redirects), Some(closed), "{redirects}");
+    }
 }
 
 on_targets!(a_closed_stdout_ends_the_program_with_141, js, native, wasm);

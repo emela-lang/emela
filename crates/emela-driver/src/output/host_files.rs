@@ -7,7 +7,7 @@
 //! <out>/emela_pomes/<source path>@<version>/<path under src>  a dependency's files
 //! ```
 //!
-//! Every file under a source root other than `.emel` is copied, so that a host file may import
+//! Every file under a source root other than the sources is copied, so that a host file may import
 //! its neighbours. A single file has no source root of its own (its directory may be anything), so
 //! only the files `@external` points to are copied.
 
@@ -33,21 +33,26 @@ pub struct HostRoot {
     pub src: PathBuf,
     /// Relative to the output directory, `/`-separated.
     pub out: String,
-    /// Copy every file under `src` other than `.emel`, not only the ones pointed to.
+    /// Copy every file under `src` other than the sources, not only the ones pointed to.
     pub copy_all: bool,
+    /// Whether `.emelx` files are sources, which are not copied (`[target.js.module]`).
+    pub markup: bool,
 }
 
-pub(crate) fn roots(input: &Input) -> Vec<HostRoot> {
+/// `markup` is whether the project enables the experimental feature of that name.
+pub(crate) fn roots(input: &Input, markup: bool) -> Vec<HostRoot> {
     let mut roots = vec![HostRoot {
         src: input.root.clone(),
         out: PROJECT_DIR.into(),
         copy_all: !input.single_file,
+        markup,
     }];
     if let Some(tests) = &input.tests {
         roots.push(HostRoot {
             src: tests.clone(),
             out: TESTS_DIR.into(),
             copy_all: true,
+            markup,
         });
     }
     for pome in &input.dependencies.pomes {
@@ -55,6 +60,7 @@ pub(crate) fn roots(input: &Input) -> Vec<HostRoot> {
             src: pome.dir.join(SOURCE_DIR),
             out: format!("{POMES_DIR}/{}@{}", pome.name, pome.version),
             copy_all: true,
+            markup: pome.experimental.is_enabled(emela_syntax::MARKUP),
         });
     }
     roots
@@ -101,7 +107,7 @@ pub(crate) fn place(
     let mut errors = Vec::new();
     for i in used {
         let root = &host_roots[i];
-        match host_files_under(&roots[i]) {
+        match host_files_under(&roots[i], root.markup) {
             Ok(found) => {
                 for (relative, contents) in found {
                     files.push(OutputFile::new(
@@ -180,13 +186,13 @@ pub(crate) fn record(
         }
     }
     for i in used {
-        record_tree(fs, &host_roots[i].src);
+        record_tree(fs, &host_roots[i].src, host_roots[i].markup);
     }
 }
 
 // What `host_files_under` reads. A file added anywhere in the tree is copied too, so every
 // directory counts.
-fn record_tree(fs: &Recording, dir: &Path) {
+fn record_tree(fs: &Recording, dir: &Path, markup: bool) {
     let Ok(entries) = fs.read_dir(dir) else {
         return;
     };
@@ -196,16 +202,16 @@ fn record_tree(fs: &Recording, dir: &Path) {
         }
         let path = dir.join(&entry.name);
         if entry.is_dir && !path.is_symlink() {
-            record_tree(fs, &path);
-        } else if path.extension().is_none_or(|e| e != "emel") {
+            record_tree(fs, &path, markup);
+        } else if !emela_resolve::is_source_file(&path, markup) {
             fs.file_read(&path);
         }
     }
 }
 
-// Every file under `dir` other than `.emel` and hidden ones, as (`/`-separated relative path,
+// Every file under `dir` other than sources and hidden ones, as (`/`-separated relative path,
 // contents), sorted.
-fn host_files_under(dir: &Path) -> std::io::Result<Vec<(String, Vec<u8>)>> {
+fn host_files_under(dir: &Path, markup: bool) -> std::io::Result<Vec<(String, Vec<u8>)>> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -217,7 +223,7 @@ fn host_files_under(dir: &Path) -> std::io::Result<Vec<(String, Vec<u8>)>> {
             }
             if entry.file_type()?.is_dir() {
                 stack.push(path);
-            } else if path.extension().is_none_or(|e| e != "emel") {
+            } else if !emela_resolve::is_source_file(&path, markup) {
                 let relative = slash(path.strip_prefix(dir).expect("under dir"));
                 out.push((relative, std::fs::read(&path)?));
             }

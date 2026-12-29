@@ -443,7 +443,7 @@ pub struct Function {
 }
 
 /// The Emela function that a function of the IR comes from.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Origin {
     /// Its path in the program: the module and the names inside it, separated by `.`
     /// (`Main.fib`, `List.map`). A function of an impl is under the type and the trait
@@ -1288,12 +1288,11 @@ pub enum Expr {
     },
     /// Arguments are in positional order; use `named::call_in_written_order` to reorder named
     /// arguments. `fails` tells whether the callee may fail (the function type's E is not empty,
-    /// spec 7.2). If false, the result need not be checked; if true, it does not always fail.
+    /// `[error.fail]`). If false, the result need not be checked; if true, it does not always fail.
     ///
-    /// `suspends` tells whether the call may suspend (spec 8.1, 14.5). Inside a non-suspending
-    /// function, a true call occurs only inside a `with` of a handler that does not wait
-    /// (spec 8.7). Backends run it to completion on the spot, and if it stays suspended, treat it as
-    /// unwound while suspended. Rules per callee:
+    /// `suspends` tells whether the call may suspend (`[effect.decl]`, `[dyn.suspend]`). Inside a
+    /// non-suspending function, lowering gives a true call to the scheduler, which runs it in place
+    /// (`lower/place.rs`), so a backend meets one only inside code that suspends. Rules per callee:
     ///
     /// - `Callee::Direct`: must equal the called function's `Function::suspends`.
     /// - `Callee::Indirect`: true if the R of the callee expression's type may suspend. When true,
@@ -1560,6 +1559,22 @@ impl Expr {
             Expr::Fiber { args, .. } => args.iter().for_each(f),
         }
     }
+
+    /// Whether evaluating the expression may suspend: it makes a suspending call or concurrency
+    /// operation outside of its lambdas. A release for which this holds is not interrupted until it
+    /// ends (spec 11.4), so the target calls the scheduler around it ([`Scheduler::for_hold`]).
+    pub fn may_suspend(&self) -> bool {
+        match self {
+            Expr::Lambda { .. } => false,
+            Expr::Call { suspends: true, .. } => true,
+            Expr::Fiber { op, .. } if op.suspends() => true,
+            _ => {
+                let mut found = false;
+                self.for_each_child(&mut |c| found = found || c.may_suspend());
+                found
+            }
+        }
+    }
 }
 
 /// Concurrency operations (spec chapter 11). The `args` of `Expr::Fiber` are in the order given
@@ -1652,14 +1667,21 @@ impl KernelOp {
 }
 
 /// The functions of `Rootstock.Scheduler` that the target calls ([`Module::scheduler`]).
+///
+/// The target calls some of them for every launch ([`Scheduler::for_launch`]) and the others only for
+/// what the program does. A function that the program gives no reason to call may have a body that
+/// ends in a defect ([`crate::opt::unmade`]), so a target that calls one of them for another reason
+/// must add it to the methods below.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Scheduler {
     /// `start(run, done) -> Launch`: a launch.
     pub start: FnId,
     /// `stalled(launch)`: the host will complete nothing more.
     pub stalled: FnId,
-    /// `abandon(launch)`: nothing in it goes on.
-    pub abandon: FnId,
+    /// `crash(launch, cause)`: a defect that no fiber raised ends it.
+    pub crash: FnId,
+    /// `crashed(launch, thrown) -> Option[Cause]`: that defect, once the main code ended.
+    pub crashed: FnId,
     /// `interrupt_launch(launch)`: the reader of standard output has closed it.
     pub interrupt_launch: FnId,
     /// `is_interrupting() -> Bool` and `checkpoint()`: a suspension point.
@@ -1676,10 +1698,11 @@ pub struct Scheduler {
 
 impl Scheduler {
     /// Their names in `Rootstock.Scheduler`, in the order of [`Scheduler::functions`].
-    pub const NAMES: [&'static str; 10] = [
+    pub const NAMES: [&'static str; 11] = [
         "start",
         "stalled",
-        "abandon",
+        "crash",
+        "crashed",
         "interrupt_launch",
         "is_interrupting",
         "checkpoint",
@@ -1689,11 +1712,12 @@ impl Scheduler {
         "release_failed",
     ];
 
-    pub fn new(functions: [FnId; 10]) -> Self {
+    pub fn new(functions: [FnId; 11]) -> Self {
         let [
             start,
             stalled,
-            abandon,
+            crash,
+            crashed,
             interrupt_launch,
             is_interrupting,
             checkpoint,
@@ -1705,7 +1729,8 @@ impl Scheduler {
         Scheduler {
             start,
             stalled,
-            abandon,
+            crash,
+            crashed,
             interrupt_launch,
             is_interrupting,
             checkpoint,
@@ -1721,11 +1746,12 @@ impl Scheduler {
         Scheduler::new(self.functions().map(f))
     }
 
-    pub fn functions(&self) -> [FnId; 10] {
+    pub fn functions(&self) -> [FnId; 11] {
         [
             self.start,
             self.stalled,
-            self.abandon,
+            self.crash,
+            self.crashed,
             self.interrupt_launch,
             self.is_interrupting,
             self.checkpoint,
@@ -1734,6 +1760,38 @@ impl Scheduler {
             self.released,
             self.release_failed,
         ]
+    }
+
+    /// Those that the target calls for a launch, whatever it runs.
+    pub fn for_launch(&self) -> [FnId; 5] {
+        [
+            self.start,
+            self.stalled,
+            self.crash,
+            self.crashed,
+            self.interrupt_launch,
+        ]
+    }
+
+    /// Those of a suspension point, which comes before a call of a `suspend fn` operation.
+    pub fn for_point(&self) -> [FnId; 2] {
+        [self.is_interrupting, self.checkpoint]
+    }
+
+    /// Those of a call of an `@external suspend fn`. A call that the host completes at once does not
+    /// wait, and ends with a suspension point.
+    pub fn for_host_call(&self) -> [FnId; 3] {
+        [self.host_wait, self.is_interrupting, self.checkpoint]
+    }
+
+    /// The one that the target calls when the code of a release raised.
+    pub fn for_release(&self) -> [FnId; 1] {
+        [self.release_failed]
+    }
+
+    /// Those around a release that may suspend ([`Expr::may_suspend`]).
+    pub fn for_hold(&self) -> [FnId; 2] {
+        [self.hold, self.released]
     }
 }
 

@@ -34,7 +34,7 @@ impl Lowerer<'_> {
         let data = &self.hir.defs[def];
         data.name == "State"
             && matches!(data.module, DefModule::Source(m)
-                if self.modules[m].name.to_string() == "Std.State")
+                if self.module_names[m] == "Std.State")
     }
 
     /// The handler value of a new state for an item that provides `effect` (`State[S]` or a label

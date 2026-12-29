@@ -46,7 +46,7 @@ fn run_with_core(files: &[(&str, &str)], core: &[(&str, &str)]) -> String {
 /// programs here still use the deprecated forms.
 fn run_impl(files: &[(&str, &str)], core: &[(&str, &str)], deprecated: bool) -> String {
     let fs = MemoryFs::new(files.iter().map(|(path, _)| format!("src/{path}")));
-    let (mut modules, diagnostics) = collect_modules(&fs, Path::new("src"));
+    let (mut modules, diagnostics) = collect_modules(&fs, Path::new("src"), false);
     assert_eq!(diagnostics, []);
     for (file, _) in core {
         let stem = file.strip_suffix(".emel").unwrap();
@@ -809,7 +809,7 @@ fn ambiguous_module_and_trait() {
 fn spans_point_at_source() {
     let text = "fn f(x: Int) -> Int { x + 1 }\n";
     let fs = MemoryFs::new(["src/main.emel"]);
-    let (modules, _) = collect_modules(&fs, Path::new("src"));
+    let (modules, _) = collect_modules(&fs, Path::new("src"), false);
     let (id, _) = modules.iter().next().unwrap();
     let mut trees = ArenaMap::default();
     trees.insert(id, emela_syntax::parse(text).tree());
@@ -1191,7 +1191,7 @@ fn update(p: Point) -> Point {
 /// Resolves one `main.emel` with no syntax or resolution errors.
 fn program(src: &str) -> emela_resolve::hir::Program {
     let fs = MemoryFs::new(["src/main.emel"]);
-    let (modules, _) = collect_modules(&fs, Path::new("src"));
+    let (modules, _) = collect_modules(&fs, Path::new("src"), false);
     let mut trees = ArenaMap::default();
     for (id, _) in modules.iter() {
         let parse = emela_syntax::parse(src);
@@ -1545,7 +1545,7 @@ fn program_with_core(
     core: &[(&str, &str)],
 ) -> (emela_resolve::hir::Program, emela_resolve::ModuleMap) {
     let fs = MemoryFs::new(files.iter().map(|(path, _)| format!("src/{path}")));
-    let (mut modules, _) = collect_modules(&fs, Path::new("src"));
+    let (mut modules, _) = collect_modules(&fs, Path::new("src"), false);
     for (file, _) in core {
         let stem = file.strip_suffix(".emel").unwrap();
         let name = ModuleName::new([to_type_name(stem).unwrap()]);

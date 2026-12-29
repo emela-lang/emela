@@ -40,7 +40,12 @@ impl Writer {
 
     /// Appends what `other` wrote, as it is.
     pub(crate) fn append(&mut self, other: Writer) {
-        self.out.push_str(&other.out);
+        self.append_text(&other.out);
+    }
+
+    /// Appends whole lines of C, as they are.
+    pub(crate) fn append_text(&mut self, lines: &str) {
+        self.out.push_str(lines);
     }
 
     pub(crate) fn finish(self) -> String {

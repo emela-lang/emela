@@ -63,11 +63,11 @@ impl Emitter<'_> {
                 }
                 match self.ct(f.vars[d].ty) {
                     CTy::Scalar(r) => {
-                        cx.w.assign(&var(d), &format!("{}->{}", var(*base), slot(*index, r)));
+                        cx.w.assign(&var(d), &slot(&var(*base), *index, r));
                     }
                     // The field of an enum value, which holds a box of the value.
                     CTy::Agg(i) => {
-                        let e = self.unboxed(i, &format!("{}->slots[{index}].p", var(*base)));
+                        let e = self.unboxed(i, &slot(&var(*base), *index, Repr::Ref));
                         cx.w.assign(&var(d), &e);
                     }
                 }
@@ -125,21 +125,21 @@ impl Emitter<'_> {
                 if let Some(d) = dst {
                     match self.ct(f.vars[d].ty) {
                         CTy::Scalar(r) => {
-                            cx.w.assign(&var(d), &format!("{}->{}", var(*v), slot(0, r)));
+                            cx.w.assign(&var(d), &slot(&var(*v), 0, r));
                         }
                         CTy::Agg(i) => {
-                            let e = self.unboxed(i, &format!("{}->slots[0].p", var(*v)));
+                            let e = self.unboxed(i, &slot(&var(*v), 0, Repr::Ref));
                             cx.w.assign(&var(d), &e);
                         }
                     }
                 }
             }
-            Value::ListTail(v) => Self::assign(cx, dst, &format!("{}->slots[1].p", var(*v))),
+            Value::ListTail(v) => Self::assign(cx, dst, &slot(&var(*v), 1, Repr::Ref)),
             Value::FnRef(_) | Value::Closure(_) => {
                 self.internal(format!("unconverted closure in {}", f.name));
             }
             Value::MakeClosure { function, captures } => {
-                let fname = self.fn_names[ix(*function)].clone();
+                let fname = names::placeholder(ix(*function));
                 if captures.is_empty() {
                     let obj = self.static_closure(*function);
                     Self::assign(cx, dst, &obj);
@@ -168,10 +168,10 @@ impl Emitter<'_> {
                 if let Some(d) = dst {
                     match self.ct(f.vars[d].ty) {
                         CTy::Scalar(r) => {
-                            cx.w.assign(&var(d), &format!("{}->{}", var(*env), slot(index + 1, r)));
+                            cx.w.assign(&var(d), &slot(&var(*env), index + 1, r));
                         }
                         CTy::Agg(i) => {
-                            let from = format!("{}->slots[{}].p", var(*env), index + 1);
+                            let from = slot(&var(*env), index + 1, Repr::Ref);
                             let e = self.unboxed(i, &from);
                             cx.w.assign(&var(d), &e);
                         }
@@ -293,14 +293,14 @@ impl Emitter<'_> {
                         }
                     }
                     (CTy::Scalar(Repr::Ref), CTy::Agg(i)) => {
-                        let e = self.unboxed(i, &format!("{}->slots[0].p", var(*v)));
+                        let e = self.unboxed(i, &slot(&var(*v), 0, Repr::Ref));
                         cx.w.assign(&var(d), &e);
                     }
                     (CTy::Scalar(a), CTy::Scalar(b)) => {
                         let e = if b == Repr::Ref {
                             call("em_box", [word_of(a, &var(*v))])
                         } else {
-                            format!("{}->{}", var(*v), slot(0, b))
+                            slot(&var(*v), 0, b)
                         };
                         cx.w.assign(&var(d), &e);
                     }

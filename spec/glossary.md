@@ -52,7 +52,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 | English | 日本語 |
 |---|---|
-| capability, capability value (a handler after its init has run and before its release; each item of a with that opens a handler makes one) | capability |
+| capability, capability value (a handler after its init has run and until its release has ended; each item of a with that opens a handler makes one) | capability |
 | identity (what types and R tell apart among capabilities: the item that opens a capability makes one, and each item `x = E` that binds it makes another, which ends with that with) | identity |
 | capability type (the type `use E` of a capability), capability parameter (a parameter of type `use E`) | capability type、capability parameter |
 | capability-bound type (a type declared with `uses E`, whose values live only while a capability of E does) | capability-bound type |

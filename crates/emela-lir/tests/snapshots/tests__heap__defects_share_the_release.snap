@@ -1,0 +1,65 @@
+---
+source: crates/emela-lir/tests/heap.rs
+expression: "parts(&m, &[\"main\"])"
+---
+export fn main() -> i32 (Int) defects {
+  self%0: ref (Open) = call Open$init(0)
+  dup self%0
+  h%1: ref (handler Pool) = call Open(self%0)
+  t%11: i32 (Int) = block 'protect%5 {
+    block 'unwind%6 {
+      self%2: ref (Open) = call Open$init(1)
+      dup self%2
+      h%3: ref (handler Pool) = call Open(self%2)
+      drop h%3
+      t%9: i32 (Int) = block 'protect%1 {
+        block 'unwind%2 {
+          t%4: i32 (Int) = call half(4) on_defect {
+            drop h%1
+            break 'unwind%2
+          }
+          t%5: i32 (Int) = call_op h%1.Pool#get() on_defect {
+            drop h%1
+            break 'unwind%2
+          }
+          drop h%1
+          t%6: i32 (Int) = call half(t%5) on_defect { break 'unwind%2 }
+          t%7: i32 (Int) = t%4 +[i32] t%6
+          block 'cleanup%0 {
+            call Open$release(self%2) on_defect {
+              runtime release_raised("Open")
+              break 'unwind%6
+            }
+          }
+          break 'protect%1(t%7)
+        }
+        defect%8: ref (any) = runtime defect_take()
+        block 'cleanup%3 {
+          call Open$release(self%2) on_defect {
+            runtime release_failed(defect%8, "Open")
+            break 'unwind%6
+          }
+        }
+        runtime defect_resume(defect%8)
+        break 'unwind%6
+      }
+      block 'cleanup%4 {
+        call Open$release(self%0) on_defect {
+          runtime release_raised("Open")
+          unwind
+        }
+      }
+      break 'protect%5(t%9)
+    }
+    defect%10: ref (any) = runtime defect_take()
+    block 'cleanup%7 {
+      call Open$release(self%0) on_defect {
+        runtime release_failed(defect%10, "Open")
+        unwind
+      }
+    }
+    runtime defect_resume(defect%10)
+    unwind
+  }
+  return t%11
+}

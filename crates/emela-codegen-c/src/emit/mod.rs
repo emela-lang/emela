@@ -18,6 +18,9 @@
 //!   value of a type in that form. It boxes the value where the Heap IR makes it a reference (a
 //!   list element, a closure environment slot, a field of an enum value, `Any`), so the IR's
 //!   `Repr::Ref` and its `dup` and `drop` still describe the program.
+//! - Copies of an Emela function whose C is the same are one C function: [`crate::merge`] says
+//!   which, once the bodies are written. Until then, the text has a [`names::placeholder`] where
+//!   it names a function.
 //!
 //! [`CTy`] is the C type of a value: a scalar by representation, or the struct of a layout.
 
@@ -31,6 +34,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::check::display_name;
 use crate::layout::Values;
+use crate::merge;
 use crate::names;
 use crate::symbols::Symbols;
 use crate::writer::{Writer, call, init_list, param, signature};
@@ -130,9 +134,27 @@ pub(crate) fn emit(
         symbols: profiling.then(Symbols::default),
     };
     e.values.declare(&mut e.types);
+    // The bodies come first: the output has a function once for all that are the same.
+    let bodies: Vec<String> = m
+        .functions
+        .iter()
+        .map(|(id, f)| {
+            let mut out = Writer::new();
+            if let Some(ext) = &f.external {
+                e.external(&mut out, id, f, ext);
+            } else {
+                e.function(&mut out, id, f);
+            }
+            out.finish()
+        })
+        .collect();
+    let origins = m.functions.iter().map(|(_, f)| f.origin.as_deref());
+    let merged = merge::representatives(origins.zip(bodies.iter().map(String::as_str)));
     let mut protos = Writer::new();
-    let mut bodies = Writer::new();
     for (id, f) in m.functions.iter() {
+        if merged[ix(id)] != ix(id) {
+            continue;
+        }
         let machine = is_machine(f);
         if f.constant {
             let sig = e.signature(id, f, "_init");
@@ -143,26 +165,19 @@ pub(crate) fn emit(
         if machine {
             let sig = e.machine_signature(id, f);
             e.labelled_proto(&mut protos, id, "sm", false, &sig);
-            let name = &e.fn_names[ix(id)];
+            let name = names::placeholder(ix(id));
             let sig = signature("em_word", &format!("{name}_resume"), ["em_ref", "em_word"]);
             e.labelled_proto(&mut protos, id, "resume", true, &sig);
         }
     }
-    for (id, f) in m.functions.iter() {
-        if let Some(ext) = &f.external {
-            e.external(&mut bodies, id, f, ext);
-        } else {
-            e.function(&mut bodies, id, f);
-        }
-        bodies.blank();
-    }
-    e.scheduler(&mut bodies, scheduler);
+    let mut run = Writer::new();
+    e.scheduler(&mut run, scheduler);
     match entry {
         Run::Main(main, exports) => {
-            e.c_exports(&mut bodies, exports);
-            e.c_main(&mut bodies, *main);
+            e.c_exports(&mut run, exports);
+            e.c_main(&mut run, *main);
         }
-        Run::Tests(tests) => e.c_test_main(&mut bodies, tests),
+        Run::Tests(tests) => e.c_test_main(&mut run, tests),
     }
     if !e.errors.is_empty() {
         return Err(e.errors);
@@ -184,7 +199,7 @@ pub(crate) fn emit(
     out.blank();
     out.append(std::mem::take(&mut e.types));
     if !e.host_protos.is_empty() {
-        out.comment("Host functions (spec 12.4).");
+        out.comment("Host functions (`[ext.boundary]`).");
         out.append(std::mem::take(&mut e.host_protos));
         out.blank();
     }
@@ -192,7 +207,24 @@ pub(crate) fn emit(
     out.blank();
     out.append(std::mem::take(&mut e.statics));
     out.blank();
-    out.append(bodies);
+    let mut copies = vec![Vec::new(); bodies.len()];
+    for ((_, f), &first) in m.functions.iter().zip(&merged) {
+        copies[first].push(f);
+    }
+    for (body, copies) in bodies.iter().zip(copies) {
+        if copies.is_empty() {
+            continue;
+        }
+        for f in copies {
+            match &f.external {
+                Some(_) => out.comment(&format!("external {}", f.name)),
+                None => out.comment(&f.name),
+            }
+        }
+        out.append_text(body);
+        out.blank();
+    }
+    out.append(run);
     let bundled = m
         .core
         .bundled_files
@@ -201,7 +233,7 @@ pub(crate) fn emit(
         .map(|file| (file.path.clone(), file.contents.clone()))
         .collect();
     Ok(COutput {
-        main: out.finish(),
+        main: names::resolve(&out.finish(), |i| &e.fn_names[merged[i]]),
         bundled,
         host_files: e.host_files,
         symbols: e.symbols.map(Symbols::finish).unwrap_or_default(),
@@ -244,6 +276,7 @@ struct DescKey {
 
 struct Emitter<'m> {
     m: &'m Module,
+    /// The C names of the functions. The text has a [`names::placeholder`] in their place.
     fn_names: Vec<String>,
     /// The types that are held by value, and their C structs.
     values: Values<'m>,
@@ -347,6 +380,9 @@ struct ResumePoint {
 /// The most statements a function may have to be marked `inline`.
 const MAX_INLINE_STMTS: usize = 64;
 
+/// The number of references to release from which on the runtime takes a value apart.
+const UNPACK_CALL: usize = 3;
+
 /// The functions to mark `inline`: small, without a loop, and called by a function that has one.
 ///
 /// A step of a loop is often a helper of a few comparisons, each of which may stop the program. A
@@ -407,12 +443,12 @@ fn unboxed(c_ty: &str, boxed: &str) -> String {
 /// frees the frame, takes the input as the suspended value's result and jumps after it.
 fn resume_dispatch(w: &mut Writer, f: &Function, resumes: &[ResumePoint]) {
     w.if_("em_fr != NULL", |w| {
-        w.switch("em_fr->slots[1].i", |w| {
+        w.switch(&slot("em_fr", 1, Repr::I32), |w| {
             for r in resumes {
                 w.case(&r.state.to_string(), |w| {
                     for (i, (v, c_ty)) in r.saved.iter().enumerate() {
                         let v = *v;
-                        let from = format!("em_fr->{}", slot(i + 3, f.vars[v].repr));
+                        let from = slot("em_fr", i + 3, f.vars[v].repr);
                         if let Some(c_ty) = c_ty {
                             // The frame owns the box; the struct is its bytes and owns nothing.
                             w.assign(&var(v), &unboxed(c_ty, &from));
@@ -507,9 +543,15 @@ fn dummy(t: CTy, values: &Values<'_>) -> Option<String> {
     }
 }
 
-/// `slots[i].a`: the member of a slot holding a value of the representation.
-fn slot(i: usize, r: Repr) -> String {
-    format!("slots[{i}].{}", acc(r))
+/// `EM_SLOT(object, i, a)`: a slot of an object, read as a value of the representation.
+fn slot(object: &str, i: usize, r: Repr) -> String {
+    call("EM_SLOT", [object, &i.to_string(), acc(r)])
+}
+
+/// `EM_SET_SLOT(object, i, word);`: stores a word ([`word_of`]) in a slot of an object. `i` is an
+/// expression.
+fn set_slot(w: &mut Writer, object: &str, i: &str, word: &str) {
+    w.stmt(&call("EM_SET_SLOT", [object, i, word]));
 }
 
 /// `(em_word){.a = value}`: a word holding a value of the representation.
@@ -720,7 +762,7 @@ impl<'m> Emitter<'m> {
             .map(|&p| param(self.ty_cty(f.vars[p].ty), &var(p)));
         signature(
             self.ty_cty(f.ret),
-            &format!("{}{suffix}", self.fn_names[ix(id)]),
+            &format!("{}{suffix}", names::placeholder(ix(id))),
             params,
         )
     }
@@ -816,7 +858,7 @@ impl<'m> Emitter<'m> {
             format!("em_r{n}")
         };
         let show = match key.show {
-            Some(f) => self.fn_names[ix(f)].clone(),
+            Some(f) => names::placeholder(ix(f)),
             None => "NULL".to_owned(),
         };
         let mut init = vec![
@@ -848,7 +890,7 @@ impl<'m> Emitter<'m> {
             return;
         };
         let ret = self.ct(f.ret);
-        let machine = is_machine(f).then(|| self.fn_names[ix(id)].clone());
+        let machine = is_machine(f).then(|| names::placeholder(ix(id)));
         let (view_slots, views_by_source) = self.view_slots(f);
         let view_slot_count = view_slots.len();
         let mut cx = Cx {
@@ -883,7 +925,6 @@ impl<'m> Emitter<'m> {
                 )
             })
             .collect();
-        out.comment(&f.name);
         let write = |w: &mut Writer| {
             for (ct, v, init) in &locals {
                 w.decl(ct, v, Some(init));
@@ -920,7 +961,7 @@ impl<'m> Emitter<'m> {
         );
         signature(
             self.ty_cty(f.ret),
-            &format!("{}_sm", self.fn_names[ix(id)]),
+            &format!("{}_sm", names::placeholder(ix(id))),
             params,
         )
     }
@@ -965,7 +1006,7 @@ impl<'m> Emitter<'m> {
     }
 
     /// The function a const's callers call: evaluates the body once and remembers the value or
-    /// the defect (spec 5.6).
+    /// the defect (`[data.const]`).
     fn const_wrapper(&mut self, out: &mut Writer, id: FnId, f: &Function, ret: CTy) {
         // A value is remembered as a box, whose bytes every reader copies out.
         let (ret, value) = match ret {
@@ -973,7 +1014,7 @@ impl<'m> Emitter<'m> {
             CTy::Agg(i) => (Repr::Ref, Some((i, self.cty(ret).to_owned()))),
         };
         let n = ix(id);
-        let name = &self.fn_names[n];
+        let name = names::placeholder(n);
         self.statics.decl(
             "static em_const",
             &format!("em_c{n}"),
@@ -1357,7 +1398,7 @@ impl<'m> Emitter<'m> {
         cx.w.decl("em_ref", "fr", Some(&frame));
         for (i, &v) in edge.saved.iter().enumerate() {
             let w = self.word(f, &Operand::Var(v));
-            cx.w.assign(&format!("fr->slots[{}]", i + 3), &w);
+            set_slot(&mut cx.w, "fr", &(i + 3).to_string(), &w);
         }
         cx.w.stmt("em_frame_push(fr)");
         cx.dummy_return();
@@ -1429,12 +1470,12 @@ impl<'m> Emitter<'m> {
         cx.w.assign(&target, &new);
         let mut slot = 0;
         if let Some(first) = first {
-            cx.w.assign(&format!("{target}->slots[0]"), &first);
+            set_slot(&mut cx.w, &target, "0", &first);
             slot = 1;
         }
         for a in args {
             let w = self.word(cx.f, a);
-            cx.w.assign(&format!("{target}->slots[{slot}]"), &w);
+            set_slot(&mut cx.w, &target, &slot.to_string(), &w);
             slot += 1;
         }
     }
@@ -1460,6 +1501,10 @@ impl<'m> Emitter<'m> {
     }
 
     /// A `drop` that takes its value apart (`opt::reuse`, [`Unpack`]).
+    ///
+    /// It is written out here, where cc sees the count of a cell with few references (a list cell,
+    /// `Some`) and what becomes of it. For a cell with [`UNPACK_CALL`] references to release, those
+    /// releases are most of the code, and the runtime makes them (`em_unpack`).
     fn unpack(&mut self, cx: &mut Cx<'_>, v: VarId, unpack: &Unpack) {
         let f = cx.f;
         let v = var(v);
@@ -1471,9 +1516,15 @@ impl<'m> Emitter<'m> {
         let mut rest = unpack.rest.clone();
         rest.extend(boxed.iter().map(|&(slot, _)| slot));
         rest.sort_unstable();
+        if let ([(slot, _)], None) = (&moved[..], unpack.cell)
+            && rest.len() >= UNPACK_CALL
+        {
+            cx.w.stmt(&call("em_unpack", [v, slot.to_string()]));
+            return;
+        }
         cx.w.if_begin(&call("em_unique", [v.clone()]));
-        for slot in rest {
-            cx.w.stmt(&call("em_drop", [format!("{v}->slots[{slot}].p")]));
+        for i in rest {
+            cx.w.stmt(&call("em_drop", [slot(&v, i, Repr::Ref)]));
         }
         match unpack.cell {
             Some(cell) => cx.w.assign(&var(cell), &v),
@@ -1621,7 +1672,7 @@ impl<'m> Emitter<'m> {
                     refs: vec![false],
                     value_size: 0,
                 });
-                let fn_word = format!("{{.fn = (em_fnptr){}}}", self.fn_names[ix(function)]);
+                let fn_word = format!("{{.fn = (em_fnptr){}}}", names::placeholder(ix(function)));
                 self.statics.decl(
                     "static struct { em_hdr hdr; em_word fn; }",
                     &format!("em_k{n}"),
@@ -1638,7 +1689,7 @@ impl<'m> Emitter<'m> {
         let a: Vec<String> = args.iter().map(|o| self.operand(o)).collect();
         match callee {
             Callee::Direct(g) => {
-                let e = call(&self.fn_names[ix(*g)], &a);
+                let e = call(&names::placeholder(ix(*g)), &a);
                 Self::assign(cx, dst, &e);
             }
             Callee::Indirect(c) => {
@@ -1661,7 +1712,7 @@ impl<'m> Emitter<'m> {
                 let def = &self.core().effects[*effect].ops[*op];
                 let ret = self.ct(def.ret);
                 let h = var(*handler);
-                let closure = format!("{h}->slots[{}].p", op + 1);
+                let closure = slot(&h, op + 1, Repr::Ref);
                 cx.w.block_begin();
                 let e = self.closure_call(&closure, ret, f, args, &a);
                 Self::assign(cx, dst, &e);

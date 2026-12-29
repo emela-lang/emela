@@ -11,12 +11,14 @@
 //!
 //! Suspending functions are emitted from the Heap IR's state machines. The scheduler is written in
 //! Emela (`Rootstock.Scheduler`); the runtime runs, stops and continues code for it
-//! (`Rootstock.Kernel`) and calls it (`em_sched`). `suspend fn` external functions complete a task later, through the runtime's event loop ([`EMELA_H_FILE`], spec 12.6). There are
-//! no callbacks to host functions; reaching one is a [`CError`].
+//! (`Rootstock.Kernel`) and calls it (`em_sched`). `suspend fn` external functions complete a
+//! task later, through the runtime's event loop ([`EMELA_H_FILE`], `[ext.c-host]`). There are no
+//! callbacks to host functions; reaching one is a [`CError`].
 
 mod check;
 mod emit;
 mod layout;
+mod merge;
 mod names;
 mod symbols;
 mod writer;
@@ -25,7 +27,7 @@ use emela_core::FnId;
 
 pub use symbols::Symbol;
 
-/// The public header for host C files (spec 12.6: tasks, completions, the event loop). The
+/// The public header for host C files (`[ext.c-host]`: tasks, completions, the event loop). The
 /// runtime header includes it, and host C files include it as `"emela.h"` (the caller compiles
 /// with `-I` the output directory).
 pub const EMELA_H_FILE: &str = "emela.h";
@@ -60,8 +62,8 @@ pub enum Entry {
     /// The entry module's `main` (an exported fn named `main`). Without one, the program does
     /// nothing.
     Main,
-    /// Test functions (spec 13.4), called one by one in order. Each result is written to stdout
-    /// as a line of [`TEST_EVENT_PREFIX`] and JSON, the protocol of the JS test runner: `{"event":
+    /// Test functions (`[test.command]`), called one by one in order. Each result is written to
+    /// stdout as a line of [`TEST_EVENT_PREFIX`] and JSON, the protocol of the JS test runner: `{"event":
     /// "result", "name": …, "outcome": "ok" | "defect" | "error" | "interrupted", "message": …}`,
     /// then `{"event": "done"}`. The defect of a failed assert also has `"location"`
     /// (`[test.assert]`).

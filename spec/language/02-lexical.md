@@ -5,6 +5,7 @@ The kind of a name is determined by case, and the end of a statement is determin
 ## 2.1 Source files `[lex.source]`
 
 - The file extension is `.emel` and the encoding is UTF-8.
+- Experimental (`markup`). A file with the extension `.emelx` is a source file too. It has everything that a `.emel` file has, and markup besides (`[fn.markup]`). What this document says of `.emel` files holds for `.emelx` files, unless it says otherwise.
 - Semicolons are not used. A statement ends at a line break (2.5).
 - Whitespace is the space and the tab. A line break is `\n` or `\r\n`, and either one is treated as a single line break. A lone `\r` and Unicode whitespace (such as the ideographic space) are unrecognized characters.
 

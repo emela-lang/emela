@@ -212,7 +212,7 @@ An if, `&&` and `||` are evaluated as a match (`[fn.if]`, `[fn.operator]`), so b
 
 Experimental (`ensure`). An ensure statement and the rest of its block are evaluated as an if or a match (`[fn.ensure]`), so in a block in tail position, the last expression of the rest and the last expression of the instead block are also tail positions.
 
-- Experimental (`option-error-operators`). The operand of postfix `!` is not a tail position, because the match on its value runs after it. The operand of postfix `?` or `?T?` is inside the target of the escape that the operator stands for (`[error.escape]`), so it is not a tail position either, and the linter treats a call there as a call inside the target of an escape. A call to the name of a loop expression in any of these operands is E3111 (`onto(..)!`, `onto(..)?`, `onto(..)?T?`).
+- Experimental (`option-error-operators`). The operand of postfix `!` is not a tail position, because the match on its value runs after it. The operand of postfix `?` or `?T?` is inside the target of the escape that the operator stands for (`[error.escape]`), so it is not a tail position either. A call to the function itself there does not look like a tail call, because the type of the whole is not the type of the call. A call to the name of a loop expression in any of these operands is E3111 (`onto(..)!`, `onto(..)?`, `onto(..)?T?`).
 
 The following are not tail positions.
 
@@ -220,7 +220,17 @@ The following are not tail positions.
 - The target expression of `escape` (the escape arms can run after it)
 - The body of `with` (the handler's release runs after it)
 
-The linter warns that a call to the function itself that looks like a tail call inside the target of an escape or the body of a with is "not guaranteed".
+A call to the function itself looks like a tail call when it would be in tail position if the target of an `escape` were in the position of the `escape`, and the body of a `with` in the position of the `with`, at any depth of nesting. `emela lint` reports such a call that is not in tail position, because it is not guaranteed not to consume stack (W3102, `[cmd.lint]`).
+
+```emel
+fn walk(n: Int) -> Int {
+  if n == 0 { 0 } else { with Quiet { walk(n - 1) } } # W3102
+}
+```
+
+- The rule is for top-level fns and local fns. The call can be written with the name, with a pipe into the name (6.7), or as a method call that calls the function (9.4). A call to the name of a loop expression in these positions is E3111 and not W3102. A call inside a function of an impl or a handler to the trait function or the operation that it implements is not reported.
+- Whether the handlers of the `with` have a release makes no difference.
+- A call whose result is bound to a name (`rest = walk(n - 1)`, then `rest`) does not look like a tail call. A recursion that is meant to nest an `escape` or a `with` in each call is written in this way.
 
 A loop expression defines a function that calls itself only in tail position, and calls it in place with initial values.
 
@@ -331,3 +341,32 @@ fn build[K, V](pairs: List[(K, V)], count: Int) -> (Map[K, V], List[(K, V)]) {
   - `c` or `v` is evaluated first. In the pattern form, `g` is evaluated only when `v` matches `P`. Only one of the rest and `B` is evaluated (`[dyn.order]`).
   - The tail positions in the rest and in `B` are those of the block (`[fn.loop]`). A call to the name of a loop expression as the last expression of the rest is a call in tail position.
   - The match of the pattern form is exhaustive by its `_` arm. When `P` always matches and there is no guard, the `_` arm is redundant (W3101). With a guard it is not: `ensure n = count(xs) where n > 0 instead { B }` binds and checks at once.
+
+## 6.11 Markup `[fn.markup]`
+
+Experimental (`markup`). In a `.emelx` file, a tree of calls can be written as markup (`[grammar.markup]`). An element is a call of the fn that its tag names.
+
+```emel
+fn page(user: String) -> String {
+  <div class="page">
+    <h1>Hello, #{user}</h1>
+    <br />
+  </div>
+}
+
+# the same as
+fn page(user: String) -> String {
+  div(class: || "page", children: [
+    || h1(children: [|| text("Hello, #{user}")]),
+    || br(),
+  ])
+}
+```
+
+- `<f a="s" b={e} c />` is the call `f(a: || "s", b: || e, c: || c)`. A tag is looked up as the name of a value, and an attribute is a named argument (`[fn.args]`). An attribute without a value is short for one whose value is the variable of its name.
+- `<f>...</f>` also passes `children`, the list of its children in order, which is empty for `<f></f>`. `<f />` does not pass `children`.
+- `<>...</>` is a call of the fn `fragment` with `children`.
+- A child that is an element `<g />` is `|| g()`, a hole `{e}` is `|| e`, and a run of text is `|| text("...")`, where `#{}` is the interpolation of strings. The names `fragment` and `text` are looked up in scope where the markup is written. If they are not found, it is E2101 at the opening `<>` or at the text.
+- In a run of text, white space that contains a line break is removed at the start and at the end of the run, and becomes one space inside it. Other white space is kept. A run that is empty then is not a child. A hole with only comments (`{# comment` and a `}` on the next line) is as if it were not written: it is not a child, and the text before and after it, with the white space around it, is one run. `"`, `\` and `#` that is not followed by `{` are ordinary characters.
+- The opening and the closing tag have the same name (E1502). The names of tags and attributes are lower names, so they have no `-` and are not reserved words (`[kw.reserved]`, `[kw.future]`): `<input type="text" />` is E1503, and a parameter named `type_` is written `type_="text"`.
+- The types, E, R, the order of evaluation and the diagnostics are those of the calls. An error of an argument is reported at its attribute, and a missing argument at the element.

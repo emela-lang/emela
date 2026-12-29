@@ -4,7 +4,8 @@ use std::path::Path;
 
 use emela_driver::{
     Analysis, Dependencies, DependencyPome, DependencyRef, FoldKind, Frontend, Input, MemoryFiles,
-    NavTarget, TypedProgram, check, folding_ranges, selection_ranges, workspace_symbols,
+    NavTarget, TypedProgram, check_with_all_std, folding_ranges, selection_ranges,
+    workspace_symbols,
 };
 use line_index::{TextRange, TextSize};
 
@@ -13,7 +14,7 @@ type Typecheck = emela_driver::Typecheck;
 fn checked(files: &[(&str, &str)]) -> (Analysis, TypedProgram) {
     let fs = MemoryFiles::new(files.iter().copied());
     let input = Input::resolve(&fs, Path::new("/app")).unwrap();
-    let (analysis, program) = check(&fs, &input, &mut Typecheck::default());
+    let (analysis, program) = check_with_all_std(&fs, &input, &mut Typecheck::default());
     (analysis, program.unwrap())
 }
 
@@ -56,6 +57,50 @@ fn highlights_respect_binding_identity_and_file() {
             .len(),
         2
     );
+}
+
+/// The name of a built-in handler and its effect is the handler where an item opens it
+/// (`[module.resolution]`): at an item of a `with` or a layer, and with parentheses in a named item
+/// and on the right of `by`.
+#[test]
+fn definition_of_a_handler_with_the_name_of_its_effect() {
+    let text = "\
+import Std.State.{State}
+
+effect Hits of State[Int]
+
+layer Kept { State(0) }
+
+fn main() {
+  with State(1) {
+    with Hits by State[Int] { (use Hits).get() }
+    with same = State[Int] { same.get() }
+  }
+  with x = State(2) { x.get() }
+  with Hits by State(3) { (use Hits).get() }
+}
+";
+    let (analysis, program) = checked(&[("/app/Pome.toml", ""), ("/app/src/main.emel", text)]);
+    assert!(!analysis.has_errors());
+    let file = analysis
+        .sources
+        .file_id(Path::new("/app/src/main.emel"))
+        .unwrap();
+    for (needle, declared) in [
+        ("State[Int]\n\nlayer", "pub effect "),
+        ("State(0)", "pub handler "),
+        ("State(1)", "pub handler "),
+        ("State[Int] { (use", "pub effect "),
+        ("State[Int] { same", "pub effect "),
+        ("State(2)", "pub handler "),
+        ("State(3)", "pub handler "),
+    ] {
+        let target = Typecheck::definition(&program, &analysis, file, at(text, needle)).unwrap();
+        assert_eq!(spelling(&analysis, &target), "State");
+        let source = analysis.sources[target.file].text();
+        let before = &source[..usize::from(target.range.start())];
+        assert!(before.ends_with(declared), "{needle}: {before}");
+    }
 }
 
 #[test]
@@ -154,7 +199,7 @@ fn workspace_symbols_exclude_dependencies_and_core() {
         }],
         ..Dependencies::default()
     };
-    let (analysis, _) = check(&fs, &input, &mut Typecheck::default());
+    let (analysis, _) = check_with_all_std(&fs, &input, &mut Typecheck::default());
     let symbols = workspace_symbols(&analysis, "");
     assert_eq!(
         symbols.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
@@ -168,7 +213,7 @@ fn workspace_symbols_exclude_dependencies_and_core() {
 #[test]
 fn folds_bodies_records_imports_and_comments_without_checking() {
     let text = "import First\nimport Second\n\n# first\n## second\ntype User(\n  id: Int,\n  name: String,\n)\nenum Choice {\n  One\n  Two\n}\nfn broken() {\n  missing match {\n    _ -> {\n      unknown\n    }\n  }\n}\nfn unfinished(\n";
-    let folds = folding_ranges(text);
+    let folds = folding_ranges(Path::new("main.emel"), text);
     assert_eq!(
         folds.iter().filter(|f| f.kind == FoldKind::Imports).count(),
         1
@@ -184,8 +229,35 @@ fn folds_bodies_records_imports_and_comments_without_checking() {
         .collect();
     assert_eq!(regions.len(), 5, "{regions:?}");
     assert!(regions.iter().any(|r| r.starts_with("(\n  id:")));
-    assert!(folding_ranges("# one\n\n# two\nfn empty() {}\n").is_empty());
-    assert!(folding_ranges("const TEXT = \"# not a comment\"\n").is_empty());
+    assert!(folding_ranges(Path::new("main.emel"), "# one\n\n# two\nfn empty() {}\n").is_empty());
+    assert!(
+        folding_ranges(Path::new("main.emel"), "const TEXT = \"# not a comment\"\n").is_empty()
+    );
+}
+
+/// A `.emelx` is read with markup (experimental `markup`): `#` in the text of markup is a
+/// character, not a comment, so the lines below fold as the element, not as comments, and the
+/// symbols after the markup are found.
+#[test]
+fn emelx_text_is_not_a_comment() {
+    let text = "fn view() {\n  <p>\n    # one\n    # two\n  </p>\n}\n\nfn after() {}\n";
+    let folds = folding_ranges(Path::new("view.emelx"), text);
+    assert_eq!(
+        folds.iter().filter(|f| f.kind == FoldKind::Comment).count(),
+        0,
+        "{folds:?}"
+    );
+    let plain = folding_ranges(Path::new("view.emel"), text);
+    assert_eq!(
+        plain.iter().filter(|f| f.kind == FoldKind::Comment).count(),
+        1,
+        "{plain:?}"
+    );
+    let symbols = emela_driver::document_symbols(Path::new("view.emelx"), text);
+    assert_eq!(
+        symbols.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+        ["view", "after"]
+    );
 }
 
 #[test]
@@ -196,7 +268,7 @@ fn selections_are_strictly_nested_and_handle_empty_or_broken_files() {
         TextSize::of(text),
         at(text, "# comment"),
     ];
-    let chains = selection_ranges(text, &offsets);
+    let chains = selection_ranges(Path::new("main.emel"), text, &offsets);
     assert_eq!(chains.len(), offsets.len());
     for (chain, offset) in chains.iter().zip(offsets) {
         assert!(!chain.is_empty());
@@ -209,7 +281,7 @@ fn selections_are_strictly_nested_and_handle_empty_or_broken_files() {
         assert_eq!(chain.last(), Some(&TextRange::up_to(TextSize::of(text))));
     }
     assert_eq!(
-        selection_ranges("", &[0.into()]),
+        selection_ranges(Path::new("main.emel"), "", &[0.into()]),
         [vec![TextRange::empty(0.into())]]
     );
 }
@@ -221,7 +293,11 @@ fn selections_at_the_end_of_a_line_start_from_its_last_token() {
     for newline in ["\n", "\r\n"] {
         let text = "fn f() {\n  x = foo\n  x # c\n}\n".replace('\n', newline);
         let end_of = |needle: &str| at(&text, needle) + TextSize::of(needle);
-        let chains = selection_ranges(&text, &[end_of("foo"), end_of("}"), end_of("f() {")]);
+        let chains = selection_ranges(
+            Path::new("main.emel"),
+            &text,
+            &[end_of("foo"), end_of("}"), end_of("f() {")],
+        );
         let found: Vec<Vec<&str>> = chains
             .iter()
             .map(|chain| chain.iter().take(2).map(|r| &text[*r]).collect())
@@ -232,7 +308,7 @@ fn selections_at_the_end_of_a_line_start_from_its_last_token() {
             [vec!["foo", "x = foo"], vec!["}", body], vec!["{", body],]
         );
         // Between two of whitespace, a newline and a comment, the one on the right.
-        let chains = selection_ranges(&text, &[end_of("# c")]);
+        let chains = selection_ranges(Path::new("main.emel"), &text, &[end_of("# c")]);
         assert_eq!(&text[chains[0][0]], newline);
     }
 }
@@ -476,7 +552,7 @@ fn local_fns_in_ide_queries() {
         assert!(shown.contains("Counts up."), "{shown}");
     }
 
-    let symbols = emela_driver::document_symbols(text);
+    let symbols = emela_driver::document_symbols(Path::new("main.emel"), text);
     let main = &symbols[0];
     assert_eq!(main.name, "main");
     let children: Vec<&str> = main.children.iter().map(|c| c.name.as_str()).collect();

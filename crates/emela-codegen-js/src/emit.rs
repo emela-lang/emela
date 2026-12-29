@@ -21,9 +21,16 @@ mod equality;
 mod errors;
 mod fiber;
 mod floats;
+mod reached;
 mod suspend;
 
 use errors::FailTarget;
+use reached::Reached;
+
+/// The most elements of a list expression that are written as cells, one inside the other. The
+/// runtime makes the cells of a longer one in a loop, since a JS engine parses nested literals
+/// recursively.
+const MAX_CELLS: usize = 8;
 
 #[derive(Clone)]
 enum Dest {
@@ -44,10 +51,12 @@ struct LoopCtx {
 
 pub(crate) struct Emitter<'m> {
     m: &'m Module,
+    reached: Reached,
     out: String,
     indent: usize,
     next_tmp: u32,
     next_label: u32,
+    next_lifted: u32,
     /// Per-function numbering of IR locals, so changes in other functions do not shift names.
     local_ids: HashMap<Local, u32>,
     used: BTreeSet<&'static str>,
@@ -65,8 +74,14 @@ pub(crate) struct Emitter<'m> {
     /// Imports of external function modules (module, name, JS local name), in emission order.
     imports: Vec<(String, String, String)>,
     /// Whether the function being emitted (top level or lambda) is a generator (may suspend,
-    /// spec 16.5).
+    /// `[target.impl-hint]`).
     generator: bool,
+    /// Whether the generator being emitted uses its `$y` ([`Emitter::maybe`]).
+    asks: bool,
+    /// The name of the top-level function being emitted, and the generators of its lambdas, which
+    /// follow it (`suspending_lambda`).
+    function: String,
+    lifted: Vec<String>,
     /// JS names of the top-level functions, by `FnId` index ([`function_names`]).
     fn_names: Vec<String>,
     /// All top-level JS names emitted for functions and unit variants, used by
@@ -83,12 +98,26 @@ pub(crate) fn emit_module(
 ) -> String {
     let exported = |id: FnId, f: &Function| f.exported || extra_exports.contains(&id);
     let (fn_names, top_level_names) = function_names(m);
+    // What the host and the runtime call. An external function is here too, called or not: its
+    // import loads the module of the host.
+    let roots = m
+        .functions
+        .iter()
+        .filter(|&(id, f)| {
+            exported(id, f)
+                || f.external.is_some()
+                || f.host_exports.iter().any(|x| x.target == "js")
+        })
+        .map(|(id, _)| id)
+        .chain(m.scheduler.iter().flat_map(Scheduler::functions));
     let mut e = Emitter {
         m,
+        reached: Reached::from(m, roots),
         out: String::new(),
         indent: 0,
         next_tmp: 0,
         next_label: 0,
+        next_lifted: 0,
         local_ids: HashMap::new(),
         used: BTreeSet::new(),
         loops: Vec::new(),
@@ -99,6 +128,9 @@ pub(crate) fn emit_module(
         fail_targets: Vec::new(),
         imports: Vec::new(),
         generator: false,
+        asks: false,
+        function: String::new(),
+        lifted: Vec::new(),
         fn_names,
         top_level_names,
     };
@@ -107,6 +139,7 @@ pub(crate) fn emit_module(
     e.error_descriptors();
 
     // Variants without fields share a single value.
+    let mut any = false;
     for (id, def) in m.enums.iter() {
         if m.option == Some(id) {
             // Prelude's Option None is the same value the runtime returns.
@@ -114,28 +147,31 @@ pub(crate) fn emit_module(
                 def.variants.len() == 2 && def.variants[OPTION_NONE].fields.is_empty(),
                 "invalid IR: Prelude's Option has the wrong shape"
             );
-            let none = e.rt("$None");
-            e.line(&format!(
-                "const {} = {none};",
-                unit_variant_name(&def.name, &def.variants[OPTION_NONE].name)
-            ));
-            continue;
         }
         for (k, v) in def.variants.iter().enumerate() {
-            if v.fields.is_empty() {
-                let tag = e.tag(id, k);
-                e.line(&format!(
-                    "const {} = Object.freeze({{ $tag: {tag} }});",
-                    unit_variant_name(&def.name, &v.name)
-                ));
+            if !v.fields.is_empty() || !e.reached.ctor(id, k) {
+                continue;
             }
+            let value = if m.option == Some(id) {
+                e.rt("$None").to_owned()
+            } else {
+                format!("Object.freeze({{ $tag: {} }})", e.tag(id, k))
+            };
+            e.line(&format!(
+                "const {} = {value};",
+                unit_variant_name(&def.name, &v.name)
+            ));
+            any = true;
         }
     }
-    if !m.enums.is_empty() {
+    if any {
         e.line("");
     }
 
     for (id, f) in m.functions.iter() {
+        if !e.reached.function(id) {
+            continue;
+        }
         e.reset_fn_ids();
         if let Some(ext) = &f.external {
             e.external_fn(id, f, ext);
@@ -145,7 +181,7 @@ pub(crate) fn emit_module(
         let name = e.fn_js(id).to_owned();
         if f.constant {
             // The function returns the remembered value and evaluates the body (`X$init`) only on the
-            // first call (spec 5.6).
+            // first call (`[data.const]`).
             let constant = e.rt("$constant");
             e.line(&format!(
                 "const {name}$cell = {{ state: 0, value: undefined }};"
@@ -170,11 +206,20 @@ pub(crate) fn emit_module(
         e.generator = f.suspends;
         e.held_as_numbers.clear();
         floats::held_as_numbers(m, &f.body, &mut e.held_as_numbers);
+        e.function = name;
+        let start = e.out.len();
         e.stmt(&f.body, &Dest::Return);
+        if std::mem::take(&mut e.asks) {
+            e.out.insert_str(start, "  let $y;\n");
+        }
         e.generator = false;
         e.indent -= 1;
         e.line("}");
         e.line("");
+        for generator in std::mem::take(&mut e.lifted) {
+            e.line(&generator);
+            e.line("");
+        }
     }
 
     // The runtime calls the scheduler written in Emela.
@@ -339,7 +384,9 @@ impl Emitter<'_> {
 
     /// The JS name of a top-level function.
     fn fn_js(&self, f: FnId) -> &str {
-        &self.fn_names[f.into_raw().into_u32() as usize]
+        let name = &self.fn_names[f.into_raw().into_u32() as usize];
+        debug_assert!(self.reached.function(f), "{name} is not declared");
+        name
     }
 
     fn rt(&mut self, name: &'static str) -> &'static str {
@@ -350,6 +397,7 @@ impl Emitter<'_> {
     fn reset_fn_ids(&mut self) {
         self.next_tmp = 0;
         self.next_label = 0;
+        self.next_lifted = 0;
         self.local_ids.clear();
     }
 
@@ -490,6 +538,12 @@ impl Emitter<'_> {
                     variant.name
                 );
                 if variant.fields.is_empty() {
+                    debug_assert!(
+                        self.reached.ctor(ctor.enum_id, ctor.variant),
+                        "{} of {} is not declared",
+                        variant.name,
+                        def.name
+                    );
                     return unit_variant_name(&def.name, &variant.name);
                 }
                 let es: Vec<&Expr> = args.iter().collect();
@@ -516,8 +570,13 @@ impl Emitter<'_> {
                 es.extend(tail.as_deref());
                 let mut vs = self.values_in_order(&es);
                 let tail = tail.as_ref().map(|_| vs.pop().unwrap());
-                if vs.is_empty() {
-                    return tail.unwrap_or_else(|| "null".to_owned());
+                if vs.len() <= MAX_CELLS {
+                    return vs
+                        .iter()
+                        .rev()
+                        .fold(tail.unwrap_or_else(|| "null".to_owned()), |t, h| {
+                            format!("{{ h: {h}, t: {t} }}")
+                        });
                 }
                 let list = self.rt("$list");
                 match tail {
@@ -711,7 +770,7 @@ impl Emitter<'_> {
             // Only the capabilities of Queue and Semaphore are shown (`[task.queue]`).
             Type::Handler(decl, _) => match self.m.effect_decls[*decl].display {
                 Some(text) => format!("(() => {})", js_string(text)),
-                None => panic!("invalid IR: capability values cannot be shown (spec 8.2)"),
+                None => panic!("invalid IR: capability values cannot be shown (`[effect.use]`)"),
             },
             Type::Evidence | Type::Cell(_) | Type::Any => {
                 panic!("invalid IR: {t:?} values cannot be shown")
@@ -883,9 +942,7 @@ impl Emitter<'_> {
         let fail_targets = std::mem::take(&mut self.fail_targets);
         let generator = std::mem::replace(&mut self.generator, suspends);
         let s = if suspends {
-            // Arrow functions cannot `yield`, so use a generator function expression.
-            let body = self.function_body(body);
-            format!("(function* ({ps}) {{\n{body}}})")
+            self.suspending_lambda(params, &ps, body)
         } else if is_simple(body) {
             let v = self.value(body);
             format!("(({ps}) => ({v}))")
@@ -1218,7 +1275,7 @@ fn is_simple(e: &Expr) -> bool {
     }
 }
 
-/// Suspending functions become generators (spec 16.5).
+/// Suspending functions become generators (`[target.impl-hint]`).
 pub(crate) fn function_keyword(suspends: bool) -> &'static str {
     if suspends { "function*" } else { "function" }
 }

@@ -16,8 +16,8 @@ use crate::source::{FileId, SourceDb};
 pub struct Analysis {
     pub sources: SourceDb,
     pub modules: ModuleMap,
-    /// Files of read modules. Files that could not be read and, for a single file, modules
-    /// unreachable from the entry are absent.
+    /// Files of read modules. Files that could not be read, modules of std that no import reaches
+    /// ([`crate::check`]) and, for a single file, modules unreachable from the entry are absent.
     pub files: ArenaMap<ModuleId, FileId>,
     pub graph: ImportGraph,
     /// `None` if there is no entry or it is not a module.
