@@ -1502,6 +1502,86 @@ mod tests {
         assert!(!facts.in_range(x, i));
     }
 
+    /// A lambda made in the continuing branch captures the counter by value, so the guard the
+    /// branch stands under bounds the captured value too: a read of the guarded (and of the
+    /// checked) array inside the lambda is proved, and with no other read at the pair the pair
+    /// is decided.
+    #[test]
+    fn a_lambda_in_the_continuing_branch_capturing_the_counter_is_proved() {
+        let mut a = Arrays::new();
+        let (x, y, i, acc) = (a.array("x"), a.array("y"), a.int("i"), a.number("acc"));
+        let fn_ty = a.m.fn_type(vec![], TypeId::FLOAT);
+        let f = a.m.local("f", fn_ty);
+        let step = bin(BinOp::Add, OpTy::Int, var(i), int(1));
+        let element = add(a.get(x, i), a.get(y, i));
+        let then = let_(
+            f,
+            lambda(vec![], fn_ty, element),
+            Expr::Recur(vec![step, var(acc)]),
+        );
+        let guard = bin(BinOp::Lt, OpTy::Int, var(i), a.size(var(x)));
+        let body = Expr::Loop {
+            vars: vec![i, acc],
+            inits: vec![int(0), float(0.0)],
+            body: Box::new(if_(guard, then, var(acc))),
+        };
+        let body = a.then(
+            require(bin(BinOp::Le, OpTy::Int, a.size(var(x)), a.size(var(y)))),
+            body,
+        );
+        let facts = loop_facts(&mut a, vec![x, y], body);
+        assert!(
+            facts.in_range(x, i),
+            "the in-lambda read of the guarded array"
+        );
+        assert!(
+            facts.in_range(y, i),
+            "the in-lambda read of the checked array"
+        );
+    }
+
+    /// A lambda made before the loop guard captures the counter by value as the value of that
+    /// turn, which the guard has not bounded: the exit turn's captured value can be at the
+    /// bound. Its in-lambda read of `y` is not proved, so it blocks the pair for `y` even
+    /// though the reads in the continuing branch are proved (the pair for `x`, which the
+    /// lambda does not read, is decided).
+    #[test]
+    fn a_lambda_before_the_loop_guard_capturing_the_counter_is_not_proved() {
+        let mut a = Arrays::new();
+        let (x, y, i, acc, u) = (
+            a.array("x"),
+            a.array("y"),
+            a.int("i"),
+            a.number("acc"),
+            a.number("u"),
+        );
+        let fn_ty = a.m.fn_type(vec![], TypeId::FLOAT);
+        let f = a.m.local("f", fn_ty);
+        let step = bin(BinOp::Add, OpTy::Int, var(i), int(1));
+        let captured = lambda(vec![], fn_ty, a.get(y, i));
+        let element = add(a.get(x, i), a.get(y, i));
+        let then = let_(u, element, Expr::Recur(vec![step, add(var(acc), var(u))]));
+        let guard = bin(BinOp::Lt, OpTy::Int, var(i), a.size(var(x)));
+        let body = Expr::Loop {
+            vars: vec![i, acc],
+            inits: vec![int(0), float(0.0)],
+            body: Box::new(let_(f, captured, if_(guard, then, var(acc)))),
+        };
+        let body = a.then(
+            require(bin(BinOp::Le, OpTy::Int, a.size(var(x)), a.size(var(y)))),
+            body,
+        );
+        let facts = loop_facts(&mut a, vec![x, y], body);
+        assert!(
+            facts.in_range(x, i),
+            "the continuing branch reads x under the guard"
+        );
+        assert!(
+            !facts.in_range(y, i),
+            "the lambda made before the guard is not bounded by it"
+        );
+    }
+
     /// Two counters moving towards each other, each the bound of the other: neither bound is
     /// a value that stands still while the loop runs, so neither counter is proved. This is
     /// the shape of reversing an array between two positions.
