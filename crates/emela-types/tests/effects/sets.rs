@@ -871,6 +871,59 @@ fn fits_its_sets[E, R](f: fn() -> Int fails E uses { R }) -> () uses {
     ));
 }
 
+/// The type argument of an effect that a body requires can be determined only by the declared
+/// `uses` (`Slot[A]` for `taken()`). The sets that come with the type are compared as well: what
+/// is taken out of one effect fits the other only with equal sets.
+#[test]
+fn sets_of_a_type_that_the_declared_uses_determines() {
+    insta::assert_snapshot!(render_effects(
+        r#"
+error Late
+
+error Oops
+
+effect Cell[A] {
+  fn put(value: A) -> ()
+}
+
+effect Slot[A] {
+  fn take() -> A
+}
+
+effect Clock {
+  fn now() -> Int
+}
+
+fn put[A](value: A) -> () uses { Cell[A] } {
+  cell <- Cell[A]
+  cell.put(value)
+}
+
+fn taken[A]() -> A uses { Slot[A] } {
+  slot <- Slot[A]
+  slot.take()
+}
+
+fn moved() -> () uses { Cell[fn() -> Int], Slot[fn() -> Int uses { Clock }] } {
+  f = taken()
+  put(f)
+}
+
+fn moved_in_a_list() -> () uses { Cell[List[fn() -> Int]], Slot[fn() -> Int uses { Clock }] } {
+  put([taken()])
+}
+
+fn may_fail_otherwise() -> () uses { Cell[fn() -> Int fails Late], Slot[fn() -> Int fails Oops] } {
+  put(taken())
+}
+
+fn fits() -> () uses { Cell[fn() -> Int uses { Clock }], Slot[fn() -> Int uses { Clock }] } {
+  put(taken())
+}
+"#
+    ));
+}
+
 /// A capability that leaves the `with` that made it through a set inside the type arguments of a
 /// declared effect. It is reported as that (E4405), and not again as sets that do not fit.
 #[test]

@@ -51,7 +51,7 @@ type_written: fn() -> Int
   h: fn(use Counter) -> Int
 top_level: fn() -> Int
   c1: use Counter
-`<no span>` effect set mismatch: expected `uses { any }`, found `uses { any, any }`
+`<no span>` effect set mismatch: expected `uses { any, any }`, found `uses { any }`
 `h` CapabilityLeak { cap: "Counter", from: QuantifiedReuse, made_at: None }
 `h` CapabilityLeak { cap: "Counter", from: QuantifiedReuse, made_at: None }
 `h` CapabilityLeak { cap: "Counter", from: QuantifiedReuse, made_at: None }

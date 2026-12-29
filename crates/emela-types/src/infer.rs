@@ -46,9 +46,9 @@ pub(crate) enum Origin {
         swapped: bool,
     },
     /// The sets inside the type arguments of an effect that a body requires fit those of the
-    /// declared one. Comparing the two effects adds this while solving; an index into
-    /// `BodyInfer::inner_sets`, which has the effect.
-    InnerSets(usize),
+    /// declared one. Comparing the two effects adds this while solving. `index` is into
+    /// `BodyInfer::inner_sets`, which has the effect; `swapped` is as for `Coerce`.
+    InnerSets { index: usize, swapped: bool },
     /// The E (R) of a definition's body is contained in the declared E (R).
     Body(DefId),
     /// The E of the body of a handler's `index`-th operation is contained in the E of the effect's
@@ -451,10 +451,11 @@ impl InferCtx {
         self.subsets.len()
     }
 
-    /// Gives the constraints after the first `count` the origin `origin`.
-    pub(crate) fn set_origins_after(&mut self, count: usize, origin: &Origin) {
+    /// Gives the constraints after the first `count`, which [`Self::same_tag`] added, the origin
+    /// that `origin` makes of whether they are swapped ([`Origin::Coerce`]).
+    pub(crate) fn set_origins_after(&mut self, count: usize, origin: impl Fn(bool) -> Origin) {
         for c in &mut self.subsets[count..] {
-            c.origin = origin.clone();
+            c.origin = origin(matches!(c.origin, Origin::Coerce { swapped: true, .. }));
         }
     }
 
@@ -685,13 +686,10 @@ impl InferCtx {
             self.table.commit(snapshot);
             self.commit_scopes();
             self.solving_quant.append(&mut self.pending_quant);
-            let origin = Origin::Coerce {
-                span: self.origin.0,
-                def: self.origin.1,
-                swapped: false,
-            };
-            for (sub, sup, kind, _) in std::mem::take(&mut self.row_buffer) {
-                self.add_subset_of(kind, sub, sup, origin.clone());
+            let (span, def) = self.origin;
+            for (sub, sup, kind, swapped) in std::mem::take(&mut self.row_buffer) {
+                let origin = Origin::Coerce { span, def, swapped };
+                self.add_subset_of(kind, sub, sup, origin);
             }
         } else {
             self.row_buffer.clear();
@@ -703,8 +701,6 @@ impl InferCtx {
         ok
     }
 
-    /// Whether `row` has a tag that is the same as `tag` ([`Self::same_tag`]). If `row` has
-    /// several tags of the same effect, the first one that unifies is taken (an approximation).
     /// Whether [`Self::same_tag`] would hold, without unifying anything.
     pub(crate) fn could_be_same_tag(&mut self, a: &Tag, b: &Tag) -> bool {
         debug_assert!(!self.solving);
@@ -722,6 +718,8 @@ impl InferCtx {
         ok
     }
 
+    /// Whether `row` has a tag that is the same as `tag` ([`Self::same_tag`]). If `row` has
+    /// several tags of the same effect, the first one that unifies is taken (an approximation).
     pub(crate) fn row_has_tag(&mut self, row: &Row, tag: &Tag) -> bool {
         let tags: Vec<Tag> = row.tags().cloned().collect();
         tags.iter().any(|t| t == tag) || tags.iter().any(|t| self.same_tag(t, tag))

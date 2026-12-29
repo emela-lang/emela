@@ -682,10 +682,15 @@ impl BodyInfer<'_> {
         let collected = self.ctx.subset_count();
         let row_diffs = std::mem::take(&mut self.row_diffs);
         let mut growing = Vec::new();
+        // The elements with a type that is not determined are compared when no new constraint
+        // appears without them, and the rounds go on with what that determines. `decided` is how
+        // many there were the last time.
+        let mut decide = false;
+        let mut decided = 0;
         loop {
             let count = self.ctx.subset_count();
             let limits = self.growth_limits(collected, &row_diffs);
-            self.solve_round(&row_diffs);
+            let undecided = self.solve_round(&row_diffs, decide);
             if let Err(found) = self.place_instance_sets(limits.as_ref(), &growing) {
                 // This round may have determined a type variable, which the limits did not count.
                 if self.growth_limits(collected, &row_diffs) != limits {
@@ -695,11 +700,17 @@ impl BodyInfer<'_> {
                 // reported wherever the set goes.
                 growing.push(found);
                 self.ctx.restart_solving(collected);
+                decided = 0;
                 continue;
             }
-            if self.ctx.subset_count() == count {
+            if std::mem::take(&mut decide) || self.ctx.subset_count() > count {
+                continue;
+            }
+            if undecided == decided {
                 break;
             }
+            decide = true;
+            decided = undecided;
         }
         let subsets = self.ctx.finish_solving();
         self.report_growing(&growing);
@@ -823,8 +834,11 @@ impl BodyInfer<'_> {
     }
 
     /// Computes the least solution of the constraints collected so far. Also records where each
-    /// capability first entered each set variable ([`BodyInfer::cap_provenance`]).
-    fn solve_round(&mut self, row_diffs: &[RowDiff]) {
+    /// capability first entered each set variable ([`BodyInfer::cap_provenance`]). Returns how many
+    /// elements were left out of the comparison with a fixed set, or without `decide` would be
+    /// ([`Self::compare_inner_sets`]).
+    fn solve_round(&mut self, row_diffs: &[RowDiff], decide: bool) -> usize {
+        let mut undecided = 0;
         // Start from the set variables, not from the previous round's solution.
         let subsets = self.ctx.start_round();
 
@@ -881,7 +895,7 @@ impl BodyInfer<'_> {
                                 own: Vec::new(),
                                 keep: Keep::All,
                                 span: match &c.origin {
-                                    Origin::Coerce { .. } | Origin::InnerSets(_) => {
+                                    Origin::Coerce { .. } | Origin::InnerSets { .. } => {
                                         self.origin_span(&c.origin)
                                     }
                                     _ => None,
@@ -904,7 +918,7 @@ impl BodyInfer<'_> {
                             ceilings.entry(v).or_default().push((c.kind, sup.clone()));
                         }
                     }
-                    self.compare_inner_sets(c, &sub, &sup);
+                    undecided += self.compare_inner_sets(c, &sub, &sup, decide);
                     if sub.vars().next().is_some() {
                         fixed.push((c, sub, sup));
                     }
@@ -1063,7 +1077,7 @@ impl BodyInfer<'_> {
         for (c, sub, sup) in fixed {
             for v in sub.vars() {
                 if let Some(row) = solution.get(&v) {
-                    self.compare_inner_sets(c, row, &sup);
+                    undecided += self.compare_inner_sets(c, row, &sup, decide);
                 }
             }
         }
@@ -1083,6 +1097,7 @@ impl BodyInfer<'_> {
                 }
             }
         }
+        undecided
     }
 
     /// Compares the elements of `sub` that have sets inside their type arguments with `sup`, for a
@@ -1092,18 +1107,28 @@ impl BodyInfer<'_> {
     /// `Tasks[E, R]` when they are contained in those (`InferCtx::same_tag`). Comparing them adds
     /// constraints on the inner sets. They have to be added while solving: only those are solved
     /// and checked.
-    fn compare_inner_sets(&mut self, c: &Subset, sub: &Row, sup: &Row) {
+    ///
+    /// The comparison determines the types that are not yet (`State[?A]`), which can turn out to
+    /// have sets. It is made only with `decide`, when nothing else determines them. Returns how
+    /// many elements have such a type.
+    fn compare_inner_sets(&mut self, c: &Subset, sub: &Row, sup: &Row, decide: bool) -> usize {
+        let mut undecided = 0;
         for e in sub.elems() {
-            let has_sets = |t: &Tag| {
-                let mut found = false;
-                for arg in &t.args {
-                    arg.visit(&mut |ty| {
-                        found |= matches!(ty, Ty::Set(..) | Ty::Fn(_) | Ty::Cap(..));
-                    });
-                }
-                found
+            let Some(tag) = e.effect_tag() else {
+                continue;
             };
-            if !e.effect_tag().is_some_and(has_sets) || sup.contains(e) {
+            let (mut sets, mut open) = (false, false);
+            for arg in &tag.args {
+                arg.visit(&mut |ty| {
+                    sets |= matches!(ty, Ty::Set(..) | Ty::Fn(_) | Ty::Cap(..));
+                    open |= matches!(ty, Ty::Var(_));
+                });
+            }
+            if !(sets || open) || sup.contains(e) {
+                continue;
+            }
+            undecided += usize::from(open);
+            if open && !decide {
                 continue;
             }
             let saved = self.ctx.origin();
@@ -1118,8 +1143,9 @@ impl BodyInfer<'_> {
             if self.ctx.subset_count() == count {
                 continue;
             }
-            let origin = match (&c.origin, self.origin_body(&c.origin)) {
-                (Origin::InnerSets(_), _) => c.origin.clone(),
+            // A constraint whose subset is the set of the expected side compares the other way.
+            let (index, outer) = match (&c.origin, self.origin_body(&c.origin)) {
+                (&Origin::InnerSets { index, swapped }, _) => (index, swapped),
                 (_, Some((body, def))) => {
                     self.inner_sets.push(InnerSets {
                         kind: c.kind,
@@ -1127,12 +1153,26 @@ impl BodyInfer<'_> {
                         body,
                         def,
                     });
-                    Origin::InnerSets(self.inner_sets.len() - 1)
+                    (self.inner_sets.len() - 1, false)
+                }
+                (&Origin::Coerce { span, def, swapped }, None) => {
+                    let origin = |inner| Origin::Coerce {
+                        span,
+                        def,
+                        swapped: swapped != inner,
+                    };
+                    self.ctx.set_origins_after(count, origin);
+                    continue;
                 }
                 (_, None) => continue,
             };
-            self.ctx.set_origins_after(count, &origin);
+            let origin = |inner| Origin::InnerSets {
+                index,
+                swapped: outer != inner,
+            };
+            self.ctx.set_origins_after(count, origin);
         }
+        undecided
     }
 
     /// The body whose E or R is the subset of a constraint with this origin, and the definition
@@ -1163,7 +1203,7 @@ impl BodyInfer<'_> {
             Origin::MemberInit(handler) => part(handler, false),
             Origin::LayerArg { arg, .. } => Some((arg, None)),
             Origin::Coerce { .. }
-            | Origin::InnerSets(_)
+            | Origin::InnerSets { .. }
             | Origin::HandlerPart
             | Origin::Lambda
             | Origin::Instance => None,
@@ -1210,7 +1250,11 @@ impl BodyInfer<'_> {
                 continue;
             }
             let origin = match c.origin {
-                Origin::InnerSets(i) => &self.locate_inner_sets(i, &mut rows),
+                Origin::InnerSets { index, swapped } => &Origin::Coerce {
+                    span: Some(self.locate_inner_sets(index, &mut rows)),
+                    def: self.inner_sets[index].def,
+                    swapped,
+                },
                 _ => &c.origin,
             };
             if c.kind == SetKind::Caps {
@@ -1341,7 +1385,10 @@ impl BodyInfer<'_> {
                 // Lambda types' E and R, handler dependencies and the E and R of references
                 // within the group are set variables, so these always hold.
                 (
-                    Origin::Lambda | Origin::HandlerPart | Origin::Instance | Origin::InnerSets(_),
+                    Origin::Lambda
+                    | Origin::HandlerPart
+                    | Origin::Instance
+                    | Origin::InnerSets { .. },
                     _,
                 )
                 | (Origin::HandlerOp { .. }, SetKind::Effects)
@@ -1773,18 +1820,18 @@ impl BodyInfer<'_> {
         rows
     }
 
-    /// The origin to report the mismatch of [`Self::inner_sets`]`[i]` at: the expression that the
+    /// The place to report a mismatch of [`Self::inner_sets`]`[i]` at: the expression that the
     /// element comes from ([`Self::origin_of`]). `rows` has the resolved rows made so far.
     fn locate_inner_sets(
         &mut self,
         i: usize,
         rows: &mut Vec<(SetKind, SparseMap<ExprId, Row>)>,
-    ) -> Origin {
+    ) -> Span {
         let InnerSets {
             kind,
             ref elem,
             body,
-            def,
+            ..
         } = self.inner_sets[i];
         let elem = self.ctx.resolve_row(&Row::from_elems([elem.clone()]));
         if !rows.iter().any(|(k, _)| *k == kind) {
@@ -1793,11 +1840,7 @@ impl BodyInfer<'_> {
         let at = (rows.iter().find(|(k, _)| *k == kind))
             .zip(elem.elems().first())
             .map_or(body, |((_, rows), e)| self.origin_of(rows, body, e));
-        Origin::Coerce {
-            span: Some(self.program.exprs[at].span),
-            def,
-            swapped: false,
-        }
+        self.program.exprs[at].span
     }
 
     /// Groups missing elements by the expression that raised them ([`Self::origin_of`]).
@@ -2170,7 +2213,9 @@ impl BodyInfer<'_> {
         let program = self.program;
         match origin {
             Origin::Coerce { span, .. } => *span,
-            Origin::InnerSets(i) => Some(program.exprs[self.inner_sets[*i].body].span),
+            Origin::InnerSets { index, .. } => {
+                Some(program.exprs[self.inner_sets[*index].body].span)
+            }
             Origin::Body(def) | Origin::Closed(def) => fn_parts(program, *def)
                 .and_then(|p| p.body)
                 .map(|b| program.exprs[b].span)

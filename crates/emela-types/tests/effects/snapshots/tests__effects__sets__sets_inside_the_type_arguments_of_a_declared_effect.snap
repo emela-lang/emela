@@ -28,7 +28,7 @@ fits_its_sets: ∀ E, R. fn(fn() -> Int fails E uses { R }) -> () uses { Cell[fn
 `put([|n| n + now()])` effect set mismatch: expected `uses {}`, found `uses { Clock }`
 `inferred()` effect set mismatch: expected `uses {}`, found `uses { Clock }`
 `put(|| now())` effect set mismatch: expected `uses {}`, found `uses { Clock }`
-`read()` error set mismatch: expected `fails {}`, found `fails Oops`
+`read()` error set mismatch: expected `fails Oops`, found `fails {}`
 `|| put(|| now())` effect set mismatch: expected `uses {}`, found `uses { Clock }`
 `put(|| self + now())` effect set mismatch: expected `uses {}`, found `uses { Clock }`
 --- R
