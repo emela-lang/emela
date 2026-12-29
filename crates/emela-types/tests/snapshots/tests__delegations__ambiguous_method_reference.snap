@@ -2,4 +2,4 @@
 source: crates/emela-types/tests/delegations.rs
 expression: "render_bodies(\n    r##\"\ntrait Left {\n  fn run(self) -> Int\n}\n\ntrait Right {\n  fn run(self) -> Int\n}\n\ntype Inner(n: Int)\n\nimpl Inner: Left {\n  fn run(self) { 1 }\n}\n\nimpl Inner: Right {\n  fn run(self) { 2 }\n}\n\ntype Wrapper(inner: Inner)\n\nimpl Wrapper: Left {\n  fn run by self.inner.run\n}\n\"##,\n)"
 ---
-`run` AmbiguousMethod { ty: Named(Idx::<TyConData>(3), []), name: "run", field: false, qualified: ["Left.run", "Right.run"], receiver: None }
+`run` ambiguous method `run` on type `Inner`: Left.run, Right.run (receiver: None)
