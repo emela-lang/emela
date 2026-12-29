@@ -54,7 +54,7 @@ pub fn join[A](task: Task[A]) -> A
 - `with tasks = Tasks() { body }` makes a group. Its E and R are inferred from the tasks started in it (`[effect.with]`).
 - `tasks.start(f)` starts f as a task of the group and returns a `Task[A]`. start is not a suspension point (it is a fn operation). A task interrupted before it starts running ends without calling f.
 - The E and R of f MUST be included in the E and R of the group. The R of the group is fixed outside its with, so it cannot contain the capability of the group itself, and neither can the R of f (E4405, `[effect.escape]`). The same holds for the name Tasks that a group without a name provides. A task therefore does not start siblings, and does not join a Task of its own group. The body joins the tasks, and passes a value that one of them needs to the task that it starts next. A task that needs more tasks asks the body for them, for example through a Queue (11.9), or opens a group of its own. A task can use a group outside its own.
-- A `use` expression and an effect alias of Tasks MAY omit its type arguments (`use Tasks`, `tasks <- Tasks`); they are inferred. A uses clause, the type of a parameter and the other type positions MUST write them (E4008, the same rule as for State in 8.1).
+- A `use` expression, an effect alias and a named item of Tasks MAY omit its type arguments (`use Tasks`, `tasks <- Tasks`, `with tasks = Tasks`, `[effect.with]`); they are inferred. A uses clause, the type of a parameter and the other type positions MUST write them (E4008, the same rule as for State in 8.1).
 - A requirement `Tasks[E1, R1]` in an R is satisfied by a group `Tasks[E2, R2]` with E1 ⊆ E2 and R1 ⊆ R2. A function that starts tasks in a group it does not make writes the type arguments with type parameters, and puts the effects its tasks use in the set, so that another task can add a different error or effect to the same group:
 
 ```emel
@@ -111,7 +111,7 @@ pub handler Background[E, R]: Spawn[E, R] {
 }
 ```
 
-- Spawn is a built-in effect, and only `Task.Background` implements it (E4003). Its type arguments are treated as those of Tasks (11.2): they MAY be omitted in a `use` expression and an effect alias, and a requirement `Spawn[E1, R1]` is satisfied by a provided `Spawn[E2, R2]` with E1 ⊆ E2 and R1 ⊆ R2.
+- Spawn is a built-in effect, and only `Task.Background` implements it (E4003). Its type arguments are treated as those of Tasks (11.2): they MAY be omitted in a `use` expression, an effect alias and a named item `x = Spawn` (`[effect.with]`), and a requirement `Spawn[E1, R1]` is satisfied by a provided `Spawn[E2, R2]` with E1 ⊆ E2 and R1 ⊆ R2.
 - `bg.start(f)` starts f as a task and returns `()`. f returns `()`: a task whose value is wanted is started in a group. As in 11.2, start is not a suspension point, and a task interrupted before it starts running ends without calling f. The rules of 11.2 on the E and R of f and on where R is provided apply to a background as they are.
 - A background does not close. `bg.start(f)` is allowed wherever its capability can be used: in the body, also after a task has failed, and in the items written after the background in the same with, up to the end of their releases. A task cannot use its own background (11.2), so no task is started while the release of the background waits. A start on a background is never a defect.
 - The release of a background waits until all its tasks have ended. It does not interrupt them, whether the body ended with a value or a failure. The value or failure of the with is that of the body.
