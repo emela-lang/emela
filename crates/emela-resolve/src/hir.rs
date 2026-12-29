@@ -996,6 +996,14 @@ pub struct Program {
     /// rest }⏎ _ -> { b } }`. The span of such a pattern is from `instead` to the end of its
     /// block, so the names of P, which are visible in the rest, are visible after it.
     pub instead_pats: ArenaMap<PatId, ()>,
+    /// The left side of a binding, or the pattern of an ensure statement → the expressions in it
+    /// that are no patterns (E1111), without those inside another one. A line that is being
+    /// written gives such a left side: `dbg(xs.` before a line `n = 1` is the binding
+    /// `dbg(xs.n) = 1`.
+    ///
+    /// They are in no body, and nothing in them is reported ([`Self::is_in_non_pattern`]). Type
+    /// inference gives them types for the editor.
+    pub non_patterns: ArenaMap<PatId, Vec<ExprId>>,
     /// The bodies of the fns written `fn name by e` (`[trait.impl]`, `[effect.handler]`): each is a
     /// call with e as the callee and every parameter of the declaration as an argument, `self`
     /// included. Its parameters are not in scope in e. The form of the call depends on the type of
@@ -1016,6 +1024,15 @@ pub struct Program {
 }
 
 impl Program {
+    /// Whether `span` is in one of [`Self::non_patterns`].
+    pub fn is_in_non_pattern(&self, span: Span) -> bool {
+        self.non_patterns
+            .iter()
+            .flat_map(|(_, exprs)| exprs)
+            .map(|&e| self.exprs[e].span)
+            .any(|e| e.module == span.module && e.range.contains_range(span.range))
+    }
+
     /// Whether `def` is a definition of the bundled core that only an experimental feature
     /// provides, and `module` does not see that feature (`[intro.experimental]`,
     /// [`crate::experimental_feature`]). For `module`, `def` is as if it were not declared:

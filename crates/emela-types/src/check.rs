@@ -18,6 +18,7 @@ use smol_str::SmolStr;
 use crate::body::{BodyInfer, HandlerFacts};
 use crate::check::program_types::ProgramTypes;
 use crate::check::scc::strongly_connected;
+use crate::decl::builtin::Builtins;
 use crate::decl::layer;
 use crate::decl::lower::TyTable;
 use crate::decl::signature::Signatures;
@@ -86,7 +87,7 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
         closed.insert(e.def, EffectContext::Export { name, hosts });
     }
     let ty_table = TyTable::new(program);
-    let builtins = crate::decl::builtin::Builtins::new(program);
+    let builtins = Builtins::new(program);
     let mut diags = Vec::new();
     let mut sigs = Signatures::collect_with_builtins(program, &ty_table, &builtins, &mut diags);
     let traits = crate::decl::traits::collect(program, &ty_table, &mut sigs, &mut diags);
@@ -132,22 +133,9 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
 
     let mut waiting_parts = Vec::new();
     let mut non_suspending_bodies = Vec::new();
+    let mut non_patterns = Vec::new();
     for group in groups(program, &sigs) {
-        let mut infer = BodyInfer::new(
-            program,
-            &types.ty_table,
-            &sigs,
-            HandlerFacts {
-                uses: &types.handler_uses,
-                fails: &types.handler_fails,
-                layer_ty_args: &types.layer_ty_args,
-                layer_members: &types.layer_members,
-                layer_cap_args: &types.layer_cap_args,
-            },
-            &closed,
-            &builtins,
-            &types.traits,
-        );
+        let mut infer = body_infer(program, &types, &sigs, &closed, &builtins);
         for &def in &group {
             if sigs.get(def).is_none() {
                 infer.declare(def);
@@ -191,6 +179,7 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
         types.diags.extend(body.diags);
         waiting_parts.extend(body.waiting_parts);
         non_suspending_bodies.extend(body.non_suspending_bodies);
+        non_patterns.extend(body.non_patterns);
     }
 
     types.waiting_parts = waiting_handlers::check(
@@ -230,8 +219,49 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
         &types.layer_cap_args,
         &mut types.diags,
     );
+    if !non_patterns.is_empty() {
+        let body = body_infer(program, &types, &sigs, &closed, &builtins)
+            .infer_non_patterns(non_patterns, &types);
+        types.exprs.extend(body.exprs);
+        types.pats.extend(body.pats);
+        types.locals.extend(body.locals);
+        types.local_owner.extend(body.local_owner);
+        types.fields.extend(body.fields);
+        types.calls.extend(body.calls);
+        types.type_args.extend(body.type_args);
+        types.type_rows.extend(body.type_rows);
+        types.pat_fields.extend(body.pat_fields);
+        types.ops.extend(body.ops);
+        types.members.extend(body.members);
+        types.methods.extend(body.methods);
+    }
     types.sigs = sigs;
     types
+}
+
+/// Inference that starts from what is known of the program.
+fn body_infer<'a>(
+    program: &'a Program,
+    types: &'a ProgramTypes,
+    sigs: &'a Signatures,
+    closed: &'a FxHashMap<DefId, EffectContext>,
+    builtins: &'a Builtins,
+) -> BodyInfer<'a> {
+    BodyInfer::new(
+        program,
+        &types.ty_table,
+        sigs,
+        HandlerFacts {
+            uses: &types.handler_uses,
+            fails: &types.handler_fails,
+            layer_ty_args: &types.layer_ty_args,
+            layer_members: &types.layer_members,
+            layer_cap_args: &types.layer_cap_args,
+        },
+        closed,
+        builtins,
+        &types.traits,
+    )
 }
 
 /// Orders the definitions to infer (fns with bodies, consts, handlers, layers, trait default

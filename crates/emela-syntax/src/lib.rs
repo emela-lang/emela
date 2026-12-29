@@ -17,7 +17,7 @@ use rowan::{GreenNode, NodeOrToken};
 pub use diagnostic::{Diagnostic, DiagnosticCode};
 pub use lexer::{Lexed, Token, lex, lex_with};
 pub use syntax_kind::SyntaxKind;
-pub use validation::loop_init_type_help;
+pub use validation::{has_pattern_shape, loop_init_type_help};
 
 /// The experimental feature of the ensure statement (`[intro.experimental]`, `[fn.ensure]`).
 pub const ENSURE: &str = "ensure";

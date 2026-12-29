@@ -3,7 +3,7 @@
 
 use emela_syntax::SyntaxKind::{self, *};
 use emela_syntax::ast::{self, AstNode};
-use emela_syntax::{SyntaxNode, SyntaxToken};
+use emela_syntax::{SyntaxNode, SyntaxToken, has_pattern_shape};
 use rowan::{TextRange, TextSize};
 use smol_str::SmolStr;
 
@@ -348,7 +348,7 @@ impl Lower<'_, '_> {
         for (i, child) in children.iter().enumerate() {
             let last = i + 1 == children.len();
             if child.kind() == BINDING {
-                self.binding(child, &mut stmts);
+                stmts.push(self.binding(child));
             } else if let Some(alias) = ast::EffectAlias::cast(child.clone()) {
                 self.effect_alias(&alias, end);
             } else if let Some(f) = ast::LocalFn::cast(child.clone()) {
@@ -393,6 +393,7 @@ impl Lower<'_, '_> {
             Some(pattern) => self.expr_pat(pattern.syntax(), &mut binder),
             None => self.alloc_pat(PatKind::Missing, stmt),
         };
+        self.keep_non_patterns(pat, &mut binder);
         for (_, local) in &binder.names {
             self.r.set_local_kind(*local, LocalKind::ArmBinding);
         }
@@ -571,7 +572,7 @@ impl Lower<'_, '_> {
 
     /// `pat: ty = value`. The right side is resolved first and the pattern's names are bound
     /// after, so `count = count + 1` works.
-    fn binding(&mut self, node: &SyntaxNode, stmts: &mut Vec<Stmt>) {
+    fn binding(&mut self, node: &SyntaxNode) -> Stmt {
         let binding = ast::Binding::cast(node.clone()).expect("BINDING");
         let ty = binding.ty().map(|t| self.lower_type(&t));
         let value = self.opt_expr(binding.value(), node.text_range());
@@ -580,16 +581,7 @@ impl Lower<'_, '_> {
             Some(lhs) => self.expr_pat(lhs.syntax(), &mut binder),
             None => self.alloc_pat(PatKind::Missing, node.text_range()),
         };
-        // They get types, as statements do, for the editor: the `=` may be of the line after an
-        // expression that is being written.
-        for value in std::mem::take(&mut binder.not_patterns) {
-            let pat = self.alloc_pat(PatKind::Wild, node.text_range());
-            stmts.push(Stmt::Let {
-                pat,
-                ty: None,
-                value,
-            });
-        }
+        self.keep_non_patterns(pat, &mut binder);
         self.bind_all(binder);
         if let PatKind::Bind(local) = self.r.pat(pat).kind
             && binding
@@ -598,8 +590,7 @@ impl Lower<'_, '_> {
         {
             if ty.is_some() {
                 self.set_use_form(value, UseForm::Annotated(local));
-                stmts.push(Stmt::Let { pat, ty, value });
-                return;
+                return Stmt::Let { pat, ty, value };
             }
             self.set_use_form(value, UseForm::Binding(local));
             self.use_binds.insert(
@@ -610,7 +601,7 @@ impl Lower<'_, '_> {
                 },
             );
         }
-        stmts.push(Stmt::Let { pat, ty, value });
+        Stmt::Let { pat, ty, value }
     }
 
     /// A local fn (`[fn.local]`). Its name is bound in the block's scope before the body is
@@ -1590,8 +1581,20 @@ impl Lower<'_, '_> {
 
     /// The left side of a binding was parsed as an expression, so it is reinterpreted as a
     /// pattern (spec 17.6). Shapes that are not patterns are already reported by the syntax checks.
+    ///
+    /// Names are bound also in parentheses and in the arguments of a call that is no pattern, so
+    /// that where they are used is not reported too.
     fn expr_pat(&mut self, node: &SyntaxNode, binder: &mut Binder) -> PatId {
         let range = node.text_range();
+        let in_non_pattern = binder.in_non_pattern;
+        let reported = self.r.diagnostics.len();
+        if node.kind() != PAREN_EXPR && !has_pattern_shape(node) {
+            self.non_pattern(node, binder);
+            if node.kind() != CALL_EXPR {
+                return self.alloc_pat(PatKind::Missing, range);
+            }
+            binder.in_non_pattern = true;
+        }
         let kind = match node.kind() {
             UNDERSCORE_EXPR => PatKind::Wild,
             NAME_REF => match node.first_token() {
@@ -1606,10 +1609,7 @@ impl Lower<'_, '_> {
                 let e = self.expr(node);
                 match &self.r.expr(e).kind {
                     ExprKind::Lit(lit) => PatKind::Lit(lit.clone()),
-                    _ => {
-                        binder.not_patterns.push(e);
-                        PatKind::Missing
-                    }
+                    _ => PatKind::Missing,
                 }
             }
             // `-1`: the syntax checks accept only `-` before a number literal (E1111).
@@ -1645,7 +1645,12 @@ impl Lower<'_, '_> {
                         match arg.kind() {
                             // The `..` of `User(name:, ..)` on the left is parsed as a
                             // SPREAD_ARG without an expression.
-                            SPREAD_ARG => rest = true,
+                            SPREAD_ARG => {
+                                rest = true;
+                                if let Some(base) = arg.children().find(|c| is_expr(c.kind())) {
+                                    self.non_pattern(&base, binder);
+                                }
+                            }
                             NAMED_ARG => {
                                 let Some(token) = child_token(&arg, LOWER_NAME) else {
                                     continue;
@@ -1688,9 +1693,14 @@ impl Lower<'_, '_> {
                 let mut rest = None;
                 for child in node.children() {
                     if child.kind() == REST_EXPR {
-                        let binding = child
-                            .children()
-                            .find(|c| c.kind() == NAME_REF)
+                        let written = child.children().find(|c| is_expr(c.kind()));
+                        if let Some(written) = &written
+                            && !has_pattern_shape(&child)
+                        {
+                            self.non_pattern(written, binder);
+                        }
+                        let binding = written
+                            .filter(|c| c.kind() == NAME_REF)
                             .and_then(|c| c.first_token())
                             .filter(|t| t.kind() == LOWER_NAME)
                             .map(|t| {
@@ -1707,17 +1717,36 @@ impl Lower<'_, '_> {
                 }
                 PatKind::List { elems, rest }
             }
-            kind if is_expr(kind) => {
-                // It is E1111 as a whole, so nothing else in it is reported.
-                let (reported, uses) = (self.r.diagnostics.len(), self.uses.len());
-                binder.not_patterns.push(self.expr(node));
-                self.r.diagnostics.truncate(reported);
-                self.uses.truncate(uses);
-                PatKind::Missing
-            }
             _ => PatKind::Missing,
         };
+        if binder.in_non_pattern && !in_non_pattern {
+            self.r.diagnostics.truncate(reported);
+            binder.in_non_pattern = false;
+        }
         self.alloc_pat(kind, range)
+    }
+
+    /// An expression in the left side of a binding that is no pattern ([`Program::non_patterns`]).
+    /// It is E1111 as a whole, so nothing in it is reported, and it changes nothing of what is
+    /// reported outside it.
+    fn non_pattern(&mut self, node: &SyntaxNode, binder: &mut Binder) {
+        if binder.in_non_pattern {
+            return;
+        }
+        let (reported, uses) = (self.r.diagnostics.len(), self.uses.len());
+        let (use_binds, fors) = (self.use_binds.clone(), self.fors.clone());
+        binder.non_patterns.push(self.expr(node));
+        self.r.diagnostics.truncate(reported);
+        self.uses.truncate(uses);
+        (self.use_binds, self.fors) = (use_binds, fors);
+    }
+
+    /// Records those that `binder` has from the left side `pat`.
+    fn keep_non_patterns(&mut self, pat: PatId, binder: &mut Binder) {
+        let exprs = std::mem::take(&mut binder.non_patterns);
+        if !exprs.is_empty() {
+            self.r.set_non_patterns(pat, exprs);
+        }
     }
 }
 

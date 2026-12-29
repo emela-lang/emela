@@ -42,6 +42,7 @@ mod items;
 mod lambdas;
 mod members;
 mod methods;
+mod non_patterns;
 mod operators;
 mod patterns;
 mod pure;
@@ -50,6 +51,7 @@ mod suspend;
 mod with;
 
 /// The result of inferring one group of definitions. Types have unification bindings followed.
+#[derive(Default)]
 pub(crate) struct BodyTypes {
     pub(crate) exprs: SparseMap<ExprId, Ty>,
     pub(crate) pats: SparseMap<PatId, Ty>,
@@ -115,6 +117,8 @@ pub(crate) struct BodyTypes {
     pub(crate) layer_cap_args: Vec<(DefId, Vec<Vec<Row>>)>,
     pub(crate) waiting_parts: Vec<WaitingPart>,
     pub(crate) non_suspending_bodies: Vec<NonSuspendingBody>,
+    /// See [`BodyInfer::non_patterns`].
+    pub(crate) non_patterns: Vec<(DefId, ExprId)>,
 }
 
 /// An init or a release whose R is not Immediate, for [`crate::check::waiting_handlers`].
@@ -391,6 +395,9 @@ pub(crate) struct BodyInfer<'a> {
     pures: Vec<pure::PureObligation>,
     /// Set variables that get a `Pure` bound when generalized.
     pure_vars: rustc_hash::FxHashSet<RowVar>,
+    /// The expressions of the left sides of bindings that are no patterns, each with the
+    /// definition it is in (`body/non_patterns.rs`).
+    non_patterns: Vec<(DefId, ExprId)>,
 }
 
 /// A set variable `dst` that receives the solution of `src` minus `minus`, of the elements that
@@ -546,6 +553,7 @@ impl<'a> BodyInfer<'a> {
             immediate_vars: Default::default(),
             pures: Vec::new(),
             pure_vars: Default::default(),
+            non_patterns: Vec::new(),
         }
     }
 
@@ -1118,6 +1126,7 @@ impl<'a> BodyInfer<'a> {
             layer_cap_args,
             waiting_parts: self.waiting_parts,
             non_suspending_bodies: self.non_suspending_bodies,
+            non_patterns: self.non_patterns,
         }
     }
 
