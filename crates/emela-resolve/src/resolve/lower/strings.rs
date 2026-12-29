@@ -1,5 +1,7 @@
 //! String literals and the string arguments of attributes.
 
+use std::borrow::Cow;
+
 use emela_syntax::SyntaxKind::*;
 use emela_syntax::SyntaxToken;
 use emela_syntax::ast::{self, HasAttrs};
@@ -70,8 +72,11 @@ pub(super) fn string_text(token: &SyntaxToken) -> String {
         .filter(|t| t.kind() == TRIPLE_QUOTE)
         .and_then(|t| t.text().strip_suffix("\"\"\""))
         .unwrap_or("");
-    let text = token.text().replace("\r\n", "\n");
-    let mut text = text.as_str();
+    let mut text = Cow::Borrowed(token.text());
+    if text.contains("\r\n") {
+        text = Cow::Owned(text.replace("\r\n", "\n"));
+    }
+    let mut text = &*text;
     if first {
         text = text.strip_prefix('\n').unwrap_or(text);
     }
@@ -188,8 +193,8 @@ mod tests {
 
     #[test]
     fn 複数行文字列の改行は保存形式によらない() {
-        let lf = "fn f() {\n  s = \"\"\"\n    a\n\n      b#{1}\n    c\\r\n    \"\"\"\n}";
-        let expected = ["a\n\n  b", "\nc\r"];
+        let lf = "fn f() {\n  s = \"\"\"\n    a\n\n      b#{1}\n    c\\r\n    d\\r\n    \"\"\"\n}";
+        let expected = ["a\n\n  b", "\nc\r\nd\r"];
         assert_eq!(texts(lf), expected);
         assert_eq!(texts(&lf.replace('\n', "\r\n")), expected);
     }
