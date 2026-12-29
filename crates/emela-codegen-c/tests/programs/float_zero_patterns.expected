@@ -1,0 +1,13 @@
+exit: 0
+--- stdout
+--- stderr
+"0.0: [\"zero, 1\", \"minus zero, 2\", \"zero, 3\", \"other\"]"
+"0.0: minus zero, zero"
+"-0.0: [\"zero, 1\", \"minus zero, 2\", \"zero, 3\", \"other\"]"
+"-0.0: minus zero, zero"
+"1.5: [\"1.5\", \"1.5\", \"1.5\", \"1.5\"]"
+"1.5: 1.5, other"
+"2.0: [\"other\", \"other\", \"other\", \"other\"]"
+"2.0: other, other"
+"NaN: [\"other\", \"other\", \"other\", \"other\"]"
+"NaN: other, other"

@@ -125,7 +125,8 @@ fn handlers_are_passed_as_evidence() {
             lambda(vec![], boom_ty, fail(ctor(oops, vec![]))),
         ],
     };
-    m.define(doubler, vec![], Type::Handler(counter), handler);
+    let counter_ty = m.handler(counter);
+    m.define(doubler, vec![], counter_ty, handler);
 
     // fn use_it(ev) = (use Counter).add(21)
     let use_it = m.declare("use_it", false);
@@ -157,7 +158,7 @@ fn handlers_are_passed_as_evidence() {
     );
 
     // with Doubler { use_it() + (h.boom() escape { Oops -> 1 }) + js_max(1, 2) }
-    let h = m.local("h", Type::Handler(counter));
+    let h = m.local("h", counter_ty);
     let ctx = m.local("ev", TypeId::EVIDENCE);
     let body = int_op(
         BinOp::Add,
@@ -203,7 +204,8 @@ fn the_empty_evidence_table_is_null() {
     // fn doubled(ev) = with handler Counter { add(n) = n * 2 } { (use Counter).add(21) }
     let doubled = m.declare("doubled", false);
     let outer = m.local("ev", TypeId::EVIDENCE);
-    let h = m.local("h", Type::Handler(counter));
+    let counter_ty = m.handler(counter);
+    let h = m.local("h", counter_ty);
     let inner = m.local("ev", TypeId::EVIDENCE);
     let n = m.local("n", TypeId::INT);
     let add_ty = m.fn_type(vec![TypeId::INT], TypeId::INT);

@@ -487,6 +487,7 @@ dependencies = [
  "libtest-mimic",
  "line-index",
  "pulldown-cmark",
+ "same-file",
  "serde",
  "serde_json",
  "smol_str",

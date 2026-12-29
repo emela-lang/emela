@@ -111,6 +111,19 @@ int main(void) {
   }
   em_drop(list);
 
+  /* `em_box_ref` owns the reference in slot 0: an extra `em_dup` keeps both boxes alive until
+   * the second `em_drop`, which releases the outer and inner boxes together. */
+  int64_t live_before = em_live;
+  em_ref inner = em_box((em_word){.l = 42});
+  em_ref outer = em_box_ref((em_word){.p = inner});
+  check(em_live == live_before + 2, "outer and inner boxes are both live");
+  em_dup(outer);
+  em_drop(outer);
+  check(em_live == live_before + 2, "one reference keeps both boxes alive");
+  check(outer->slots[0].p == inner && inner->slots[0].l == 42, "inner value stays readable");
+  em_drop(outer);
+  check(em_live == live_before, "final drop releases both the outer and inner boxes");
+
   if (failures != 0) return 1;
   /* The leak check runs here: 99 if any allocation is still live. */
   return em_exit(NULL);

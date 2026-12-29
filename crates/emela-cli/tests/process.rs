@@ -374,6 +374,25 @@ fn open_stdin_does_not_keep_the_program_running(target: &str) {
     );
 }
 
+/// The buffer of SystemStdin on JS is as long as the longest line needs, not as long as the input:
+/// what has been read is not kept.
+#[test]
+fn the_stdin_buffer_on_js_does_not_grow_with_the_input() {
+    let project = Project::new("stdin-buffer", include_str!("process/quote.emel"));
+    let built = project.run(&["build", "--target", "js"], b"");
+    assert!(built.status.success(), "{}", text(&built.stderr));
+    let script = project.dir.join("stdin_buffer.mjs");
+    std::fs::write(&script, include_str!("process/stdin_buffer.mjs")).unwrap();
+    let out = Command::new(emela_driver::js_host_program())
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert_eq!(
+        (text(&out.stdout), text(&out.stderr)),
+        ("100000 lines, short arrays\n".into(), "".into())
+    );
+}
+
 // ---- Stdout and Stderr ----
 
 /// What the program wrote to standard error, without the `running` line of `emela run`
