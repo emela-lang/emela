@@ -327,7 +327,7 @@ fn functions_inside_the_call() {
         &["effect set mismatch: expected `uses {}`, found `uses { l }`"],
     );
     reports(
-        "fn f() uses { Logger } {\n  log <- Logger\n  with tasks = Tasks() {\n    give(log, |l| ignore(tasks.start(|| l.info(\"a\"))))\n  }\n}\n",
+        "fn f() uses { Logger } {\n  log <- Logger\n  with tasks = Tasks() { give(log, |l| ignore(tasks.start(|| l.info(\"a\")))) }\n}\n",
         &["CapabilityLeak"],
     );
 }
