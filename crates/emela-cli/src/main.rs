@@ -1007,7 +1007,9 @@ fn compiler_answer(stage: CompilerStage, experimental: Vec<String>) -> (String, 
                 fs.depends_on_more();
             }
             return match emela_driver::dependency_diagnostic(&error) {
-                Some(diagnostic) => request.failure(Some(&input), &[diagnostic], &SourceDb::new()),
+                Some(diagnostic) => {
+                    request.failure(Some(&input), &[diagnostic], &project_sources(&input))
+                }
                 None => request.line_failure(&input, &error.to_string()),
             };
         }
@@ -1235,10 +1237,18 @@ fn print_diagnostics(diagnostics: &[Diagnostic], sources: &SourceDb) {
 /// An error of the manifest, the lockfile or a dependency: a diagnostic when it has a code, and
 /// otherwise one line, without the number of errors after it.
 fn print_dependency_error(error: &emela_pome::project::PomeError) {
-    match emela_driver::dependency_diagnostic(error) {
-        Some(diagnostic) => print_diagnostics(&[diagnostic], &SourceDb::new()),
-        None => eprintln!("error: {error}"),
+    let Some(diagnostic) = emela_driver::dependency_diagnostic(error) else {
+        eprintln!("error: {error}");
+        return;
+    };
+    // It is at the `Pome.toml` of the project, and paths are shown relative to the project.
+    let mut sources = SourceDb::new();
+    if let Some(emela_driver::Location::Path(manifest)) = &diagnostic.location
+        && let Some(base) = manifest.parent()
+    {
+        sources.set_base(base);
     }
+    print_diagnostics(&[diagnostic], &sources);
 }
 
 fn print_rendered(text: &str) {

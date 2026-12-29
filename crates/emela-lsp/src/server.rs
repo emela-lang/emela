@@ -13,6 +13,7 @@ use std::rc::Rc;
 use emela_driver::{
     Analysis, CodeActionKind, Diagnostic, FileId, FileSystem, Frontend, Input, NavTarget,
 };
+use emela_pome::project::PomeError;
 use lsp_server::{
     Connection, ErrorCode, Message, Notification, ProtocolError, Request, RequestId, Response,
 };
@@ -1192,7 +1193,7 @@ fn with_dependencies(fs: &dyn FileSystem, input: Input) -> (Input, Option<Diagno
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from);
     let result = emela_pome::fetch::config::Config::from_env(|k| std::env::var(k).ok(), home)
-        .map_err(emela_pome::project::PomeError::Usage)
+        .map_err(PomeError::Usage)
         .and_then(|mut config| {
             config.sources.clear();
             let fetcher = emela_pome::fetch::Fetcher::new(config, Offline);
@@ -1205,10 +1206,16 @@ fn with_dependencies(fs: &dyn FileSystem, input: Input) -> (Input, Option<Diagno
         }
         Err(e) => {
             let diagnostic = emela_driver::dependency_diagnostic(&e).unwrap_or_else(|| {
-                Diagnostic::error(format!("the dependencies cannot be used: {e}"))
+                let unusable = Diagnostic::error(format!("the dependencies cannot be used: {e}"))
                     .with_code(emela_driver::code::DEPENDENCIES_NOT_READY)
-                    .with_note("run `emela pome install` to get them")
-                    .at(emela_driver::Location::Path(input.base.join(PROJECT_FILE)))
+                    .at(emela_driver::Location::Path(input.base.join(PROJECT_FILE)));
+                match e {
+                    PomeError::Lock(_) | PomeError::Fetch(_) => {
+                        unusable.with_note("run `emela pome install` to get them")
+                    }
+                    // It stops at the others too, such as a mistake in `Pome.toml`.
+                    _ => unusable,
+                }
             });
             (input, Some(diagnostic))
         }
