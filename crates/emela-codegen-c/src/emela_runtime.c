@@ -252,6 +252,7 @@ const em_desc em_desc_string = {EM_KIND_STRING, 0, 0, -1, "String", NULL, em_ref
 const em_desc em_desc_cons_val = {EM_KIND_FIELDS, 2, 0, -1, "cons", NULL, em_refs_cons_val};
 const em_desc em_desc_cons_ref = {EM_KIND_FIELDS, 2, 0, -1, "cons", NULL, em_refs_cons_ref};
 const em_desc em_desc_box_val = {EM_KIND_FIELDS, 1, 0, -1, "box", NULL, em_refs_none};
+const em_desc em_desc_box_ref = {EM_KIND_FIELDS, 1, 0, -1, "box", NULL, em_refs_one};
 const em_desc em_desc_cell_val = {EM_KIND_FIELDS, 1, 0, -1, "cell", NULL, em_refs_none};
 const em_desc em_desc_cell_ref = {EM_KIND_FIELDS, 1, 0, -1, "cell", NULL, em_refs_one};
 static const em_desc em_desc_evidence = {EM_KIND_EVIDENCE, 0, 0, -1, "evidence", NULL,
@@ -280,6 +281,14 @@ static em_ref em_some(em_word w, bool ref) {
 
 em_ref em_box(em_word w) {
   em_ref o = em_alloc(&em_desc_box_val, 1);
+  o->slots[0] = w;
+  return o;
+}
+
+/* An `Any` box whose slot 0 is a reference it owns. A value held by value is boxed into its own
+ * object before it is wrapped for `Any`; this box releases that object when it is dropped. */
+em_ref em_box_ref(em_word w) {
+  em_ref o = em_alloc(&em_desc_box_ref, 1);
   o->slots[0] = w;
   return o;
 }
@@ -2922,8 +2931,7 @@ em_word em_task_end(em_task *h) {
     em_frame_push(fr);
     return em_zero();
   }
-  /* Interrupted before it waited. */
-  em_kernel_cancel(call);
+  /* Interrupted before it waited: `host_wait` has cancelled the call. */
   em_drop(call);
   return em_zero();
 }
@@ -2976,6 +2984,8 @@ static void em_reg_fire(em_reg *g) {
   cb(h, ctx);
 }
 
+static bool em_run_over;
+
 /* One turn of the event loop: waits (unless `block` is false) for the first timer, a file
  * descriptor or a completion from another thread, and runs what is ready. */
 static void em_loop_turn(bool block) {
@@ -3015,7 +3025,7 @@ static void em_loop_turn(bool block) {
    * wait for the next turn. */
   uint64_t limit = em_reg_seq;
   em_loop_inbox();
-  for (size_t i = 1; ready > 0 && i < n; i++) {
+  for (size_t i = 1; !em_run_over && ready > 0 && i < n; i++) {
     if (pfds[i].revents == 0) continue;
     /* Still registered? An earlier callback may have completed its task. */
     for (size_t k = 0; k < em_fds.len; k++) {
@@ -3027,7 +3037,7 @@ static void em_loop_turn(bool block) {
   }
   free(pfds);
   free(seqs);
-  while (em_timers.len > 0) {
+  while (!em_run_over && em_timers.len > 0) {
     em_reg *g = em_timers.items[0];
     if (g->at > em_loop_now || g->seq >= limit) break;
     em_reg_fire(g);
@@ -3093,6 +3103,16 @@ static void em_main_run(em_ref self, em_ref ev) {
 static void em_main_done(em_ref self, em_ref ev) {
   (void)self;
   em_drop(ev);
+  em_ref thrown = em_run_result.mode == EM_THROW ? em_thrown(em_run_result.value.p) : EM_NONE;
+  em_dup(em_state);
+  em_ref crash = em_sched->crashed(em_state, thrown);
+  /* The code of Emela has a `None` of its own, so the constructor is compared, not the address. */
+  if (crash->hdr.desc->tag != em_desc_none.tag) {
+    em_ref defect = crash->slots[0].p->slots[1].p;
+    em_dup(defect);
+    em_run_end(em_in_ref(EM_THROW, defect));
+  }
+  em_drop(crash);
   em_run_over = true;
 }
 
@@ -3103,18 +3123,16 @@ static struct {
 } em_main_run_value = {EM_STATIC_HDR(&em_desc_main), {.fn = (em_fnptr)em_main_run}},
   em_main_done_value = {EM_STATIC_HDR(&em_desc_main), {.fn = (em_fnptr)em_main_done}};
 
-/* Ends the run with a defect: a second completion after the first one was delivered. What waits is
- * dropped. */
+/* Ends the run with a defect: a second completion after the first one was delivered. The main code
+ * unwinds first, which runs its releases. */
 static void em_task_fail_run(em_ref message) {
   em_ref state = em_run_state != NULL ? em_run_state : em_state;
   if (!em_in_run || em_run_over || state == NULL) {
     em_drop(message);
     return;
   }
-  em_run_end(em_in_defect(message));
-  em_run_over = true;
   em_dup(state);
-  em_sched->abandon(state);
+  em_sched->crash(state, em_cause_of(em_defect_new(&em_desc_defect, message, NULL)));
 }
 
 /* Calls what `Kernel.later` was given before the turn of the event loop. */

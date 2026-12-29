@@ -56,9 +56,7 @@ use crate::ir::{
     Arm, Callee, CtorRef, EXIT_FAILURE, EXIT_SUCCESS, EffectId, EnumId, Expr, FiberOp, FnId,
     FnType, KernelOp, Lit, Local, Pat, Scheduler, SetSummary, Type, TypeId, WithBind,
 };
-
-/// The module of the scheduler written in Emela.
-const SCHEDULER: &str = "Rootstock.Scheduler";
+use crate::opt::suspension::SCHEDULER;
 
 /// `@intrinsic` functions that lowering maps to `Expr::Fiber`.
 #[derive(Clone, Copy, PartialEq, Eq)]

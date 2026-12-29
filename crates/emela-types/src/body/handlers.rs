@@ -301,7 +301,7 @@ impl BodyInfer<'_> {
                 continue;
             };
             let params = f.params.clone();
-            if hop.params.len() != params.len() && old_resume.is_none() && !hop.is_delegated {
+            if hop.params.len() != params.len() && old_resume.is_none() {
                 self.diags.push(Diagnostic {
                     span: Some(hop.name.span),
                     kind: DiagnosticKind::HandlerOpArgCount {
@@ -334,6 +334,9 @@ impl BodyInfer<'_> {
             };
             if !rigid.is_empty() {
                 self.quantified_lambdas.insert(body, rigid);
+            }
+            if program.delegations.contains_idx(body) {
+                self.delegated.insert(body, f.clone());
             }
             if old_resume.is_some() {
                 self.infer_expr(body);

@@ -225,7 +225,11 @@ impl Hints<'_> {
             locals.extend(
                 params
                     .into_iter()
-                    .filter(|p| p.ty.is_none() && hir.locals[p.local].span.module == self.module)
+                    .filter(|p| {
+                        // Those of an fn written `by e` are not written (`[trait.impl]`).
+                        let span = hir.locals[p.local].span;
+                        p.ty.is_none() && span.module == self.module && !span.range.is_empty()
+                    })
                     .map(|p| p.local),
             );
         }

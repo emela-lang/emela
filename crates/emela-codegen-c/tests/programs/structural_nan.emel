@@ -1,0 +1,90 @@
+# `==` compares by structure, and a Float by IEEE 754: NaN is not equal to itself
+# (`[trait.builtin]`). So a value that holds a NaN is not equal to itself either, whether both sides
+# are the same object or not. The NaN comes from `Float.parse`, so that the program compares and not
+# the compiler.
+import Std.Array.{Array}
+import Std.Cause.{Cause}
+import Std.Exit.{Exit, Failure, Success}
+
+type Point(x: Float, y: Float) derive Eq
+
+enum Tree {
+  Leaf
+  Node(value: Float, left: Tree, right: Tree)
+} derive Eq
+
+error Bad(at: Float) derive Eq
+
+fn read(s: String) -> Float {
+  Float.parse(s) escape { ParseError(_) -> 0.0 }
+}
+
+fn same[A: Eq](x: A) -> (Bool, Bool, Bool) { (x == x, x != x, x.eq(x)) }
+
+fn compare(x: Float) -> () {
+  other = read(Float.to_string(x))
+  xs = [1.0, x]
+  dbg((xs == xs, xs != xs, xs == [1.0, other], same(xs)))
+  some = Some(x)
+  dbg((some == some, some == Some(other), same(some)))
+  pair = (x, "a")
+  dbg((pair == pair, pair == (other, "a"), same(pair)))
+  point = Point(x: 0.5, y: x)
+  dbg((point == point, point == Point(x: 0.5, y: other), same(point)))
+  tree = Node(value: 1.0, left: Leaf, right: Node(value: x, left: Leaf, right: Leaf))
+  dbg((tree == tree, same(tree)))
+  array = Array.from_list([x])
+  dbg((array == array, same(array)))
+  bad = Bad(at: x)
+  dbg((bad == bad, bad == Bad(at: other), same(bad)))
+  # The lists share their tails.
+  dbg(([2.0, ..xs] == [2.0, ..xs], [xs, xs] == [xs, xs]))
+  ()
+}
+
+fn asserts(x: Float) -> () {
+  xs = [x]
+  dbg(
+    Exit.attempt(|| assert xs == xs) match {
+      Success(_) -> "equal"
+      Failure(c) -> Cause.to_string(c)
+    },
+  )
+  assert xs != [0.0]
+}
+
+# Long lists use no stack, also when they are the same object.
+fn long(x: Float) -> () {
+  xs = List.range(0, 200000)
+  dbg((xs == xs, xs == List.range(0, 200000)))
+  ys = xs.map(|n| if n == 199999 { x } else { 0.5 })
+  dbg((ys == ys, [1.0, ..ys] == [2.0, ..ys]))
+  ()
+}
+
+# Every tree is both children of the next, so 13 objects are reached by 4,096 paths.
+fn doubled(depth: Int, x: Float) -> Tree {
+  if depth == 0 {
+    Node(value: x, left: Leaf, right: Leaf)
+  } else {
+    tree = doubled(depth - 1, x)
+    Node(value: 1.0, left: tree, right: tree)
+  }
+}
+
+fn shared(x: Float) -> () {
+  tree = doubled(12, x)
+  dbg((tree == tree, tree == Node(value: 1.0, left: tree, right: tree)))
+  ()
+}
+
+fn main() {
+  compare(read("NaN"))
+  compare(read("1.5"))
+  asserts(read("NaN"))
+  asserts(read("1.5"))
+  long(read("NaN"))
+  long(read("1.5"))
+  shared(read("NaN"))
+  shared(read("1.5"))
+}

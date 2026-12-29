@@ -19,10 +19,6 @@ pub(crate) use types::{ENSURE_NOTE, OPTION_ERROR_OPERATORS_NOTE};
 /// The prefix of notes that are help.
 pub const HELP_PREFIX: &str = "help: ";
 
-/// The part of the helps of W4401 and E4404 that suggests a bound item. The help is left out
-/// where a bound item would change meaning ([`emela_types::ProgramTypes::bound_item_redirects`]).
-pub(crate) const NAMED_ITEM_SUGGESTION: &str = "a named item `with x = H`";
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Severity {
     Error,

@@ -173,6 +173,10 @@ macro_rules! on_targets {
     };
 }
 
+/// After the macro, which it uses.
+#[cfg(unix)]
+mod command;
+
 fn assert_tests_pass(name: &str, source: &str, target: &str) {
     let project = Project::new(name, source);
     let out = project.run(&["test", "--target", target], b"");
@@ -371,6 +375,25 @@ fn open_stdin_does_not_keep_the_program_running(target: &str) {
         (Some(0), "Some(\"first\")\n".into()),
         "{target}: {}",
         text(&out.stderr)
+    );
+}
+
+/// The buffer of SystemStdin on JS is as long as the longest line needs, not as long as the input:
+/// what has been read is not kept.
+#[test]
+fn the_stdin_buffer_on_js_does_not_grow_with_the_input() {
+    let project = Project::new("stdin-buffer", include_str!("process/quote.emel"));
+    let built = project.run(&["build", "--target", "js"], b"");
+    assert!(built.status.success(), "{}", text(&built.stderr));
+    let script = project.dir.join("stdin_buffer.mjs");
+    std::fs::write(&script, include_str!("process/stdin_buffer.mjs")).unwrap();
+    let out = Command::new(emela_driver::js_host_program())
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert_eq!(
+        (text(&out.stdout), text(&out.stderr)),
+        ("100000 lines, short arrays\n".into(), "".into())
     );
 }
 

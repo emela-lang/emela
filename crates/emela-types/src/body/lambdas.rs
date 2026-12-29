@@ -175,8 +175,8 @@ impl BodyInfer<'_> {
         span: Span,
         expected: Option<&Ty>,
     ) -> Ty {
-        let expected_fn = match expected.map(|ty| self.ctx.shallow_resolve(ty)) {
-            Some(Ty::Fn(f)) if f.params.len() == params.len() => Some(*f),
+        let expected_fn = match expected.map(|ty| self.ctx.shallow_resolve(ty)).as_deref() {
+            Some(Ty::Fn(f)) if f.params.len() == params.len() => Some(crate::FnTy::clone(f)),
             _ => None,
         };
         // Checked against a function type that quantifies capability sets, the closure receives
@@ -261,8 +261,8 @@ impl BodyInfer<'_> {
                         self.unify_contra_at(span, &from_context, &ty);
                         // An annotation `use E` cannot say which capabilities it holds: they are
                         // those of the function type that the closure is checked against.
-                        if matches!(self.ctx.shallow_resolve(&ty), Ty::Cap(..))
-                            && matches!(self.ctx.shallow_resolve(&from_context), Ty::Cap(..))
+                        if matches!(*self.ctx.shallow_resolve(&ty), Ty::Cap(..))
+                            && matches!(*self.ctx.shallow_resolve(&from_context), Ty::Cap(..))
                         {
                             from_context
                         } else {

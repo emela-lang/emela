@@ -1,0 +1,13 @@
+---
+source: crates/emela-types/tests/effects/declaration_sets.rs
+expression: "render_bodies(r#\"\nerror Missing\n\nerror Late\n\ntype Try[E](run: fn() -> Int fails E uses {})\n\ntype Split[F, E](first: Try[F], second: Try[E])\n\nfn same[E](run: fn() -> Int fails E uses {}) -> Try[E] {\n  Try(run: run)\n}\n\nfn split[F, E](t: Try[Late | F | E]) -> Split[F, E] {\n  Split(first: Try(run: || 1), second: Try(run: || 2))\n}\n\nfn bounded(t: Try[Late | Missing]) -> Int {\n  1\n}\n\nfn parts(late: Bool) -> Split[{}, Missing] {\n  t = same(|| if late { fail Late } else { fail Missing })\n  _ = bounded(t)\n  split(t)\n}\n\"#)"
+---
+same: ∀ E. fn(fn() -> Int fails E uses {}) -> Try[E]
+  run: fn() -> Int fails '0
+split: ∀ F, E. fn(Try[Late | F | E]) -> Split[F, E]
+  t: Try[Late | '0 | '1]
+bounded: fn(Try[Missing | Late]) -> Int
+  t: Try[Missing | Late]
+parts: fn(Bool) -> Split[{}, Missing]
+  late: Bool
+  t: Try[Missing | Late]

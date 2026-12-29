@@ -21,12 +21,13 @@
 //!                them, or a handler value written where it is bound; the operation has no type
 //!                parameters of its own. f has a body and is not a const.
 //! Postconditions: the call is marked as failing and suspending exactly when the operation's body
-//!                 does. A copy takes no parameter that it does not read. A second run changes
-//!                 nothing that the first could decide.
+//!                 does. A copy takes no parameter that it does not read. A handler that no call
+//!                 can reach is gone, and so are the functions only it refers to. A second run
+//!                 changes nothing that the first could decide.
 //! Preserves: evaluation order, effects, failures, suspension points, and the order and count of
 //!            the releases of `with`. A handler value and a table are made without an effect, and
 //!            the captured values are variables in scope, so passing them does nothing. The
-//!            binding of a handler with a release stays where it was, with its value.
+//!            binding of a handler with a release stays where it was, for the release.
 //! Deopt: a table or a handler that is not known (the table a function value gets when it is
 //!        called, a handler chosen by a branch, a handler member) stays a lookup and a closure
 //!        call. An effect whose handler is not known is left out of the known part of the table,
@@ -163,11 +164,19 @@ enum Work {
     },
 }
 
-/// Resolves the handlers of `m` that are known at compile time, from `roots`. Returns how many
-/// calls of an operation became direct calls.
-///
-/// The functions that nothing calls any more stay in the module; the caller drops them.
-pub(crate) fn static_handlers(m: &mut Module, roots: &[FnId]) -> u32 {
+/// What [`static_handlers`] did.
+#[derive(Default)]
+pub(crate) struct Resolved {
+    /// How many calls of an operation became direct calls.
+    pub calls: u32,
+    /// Whether the module has functions that nothing calls any more. Their bodies are not
+    /// well-formed, so the caller drops them.
+    pub changed: bool,
+}
+
+/// Resolves the handlers of `m` that are known at compile time, from `roots`, and removes the
+/// handlers that nothing uses.
+pub(crate) fn static_handlers(m: &mut Module, roots: &[FnId]) -> Resolved {
     let mut roots = roots.to_vec();
     roots.extend(m.scheduler.iter().flat_map(crate::ir::Scheduler::functions));
     roots.extend(m.error_display.values().filter_map(|d| match d {
@@ -185,27 +194,21 @@ pub(crate) fn static_handlers(m: &mut Module, roots: &[FnId]) -> u32 {
     crate::opt::each_body(m, &mut |m, body| name_parts(m, body, &makers));
     let mut pass = Pass::new(m, &makers);
     if pass.sites.is_empty() {
-        return 0;
+        return Resolved::default();
     }
-    for f in roots {
+    for &f in &roots {
         pass.reach(f);
     }
     while let Some(work) = pass.work.pop_front() {
         pass.rewrite(work);
     }
-    let Pass {
-        copies,
-        resolved,
-        reached,
-        ..
-    } = pass;
-    if !copies.is_empty() {
-        let mut bodies: Vec<FnId> = reached.into_iter().collect();
-        bodies.extend(&copies);
-        bodies.sort_unstable();
-        Unread::remove(m, &bodies, &copies.into_iter().collect(), &makers);
+    let calls = pass.resolved;
+    let copies: FxHashSet<FnId> = pass.copies.into_iter().collect();
+    let removed = Used::keep(m, &roots, &copies, &makers);
+    Resolved {
+        calls,
+        changed: removed || !copies.is_empty(),
     }
-    resolved
 }
 
 /// The functions that return a handler value, or a tuple of them, and do nothing else.
@@ -1091,122 +1094,116 @@ fn node_count(e: &Expr) -> usize {
     count
 }
 
-/// Removal of the tables and handlers that nothing reads after the resolution: the parameters of
-/// the copies with their arguments, and the variables of loops and bindings that hold a table or a
-/// handler.
+/// Removal of the tables and handlers that nothing uses after the resolution: the parameters of the
+/// copies with their arguments, the variables of loops and bindings that hold a table or a handler,
+/// and the entries of a table for an effect that is not looked up.
 ///
-/// A variable that is only given to variables that nothing reads is not read either, so the
-/// variables start as not read, and reads are followed back.
-struct Unread<'a> {
+/// The analysis starts from the roots and follows what is used. The value of a variable that may be
+/// removed is followed once something reads the variable, the handler in a table once its effect is
+/// looked up somewhere, and a function once something refers to it. What was not followed is not
+/// used, however its parts refer to one another.
+struct Used<'a> {
     m: &'a Module,
     copies: &'a FxHashSet<FnId>,
     makers: &'a FxHashSet<FnId>,
     /// The variables that may be removed.
     removable: FxHashSet<Local>,
-    /// Variable → the variables its value is given to.
-    given: FxHashMap<Local, Vec<Local>>,
     read: FxHashSet<Local>,
+    /// The values given to a variable that nothing has read so far.
+    values: FxHashMap<Local, Vec<&'a Expr>>,
+    looked_up: FxHashSet<EffectId>,
+    /// The handlers in tables for an effect that nothing has looked up so far.
+    offered: FxHashMap<EffectId, Vec<&'a Expr>>,
+    functions: FxHashSet<FnId>,
+    work: Vec<&'a Expr>,
 }
 
-impl Unread<'_> {
-    fn remove(m: &mut Module, bodies: &[FnId], copies: &FxHashSet<FnId>, makers: &FxHashSet<FnId>) {
-        let mut cx = Unread {
+impl<'a> Used<'a> {
+    /// Removes what is not used in the functions that `roots` reach. Returns whether it removed
+    /// something. The bodies of the other functions are not kept well-formed.
+    fn keep(
+        m: &mut Module,
+        roots: &[FnId],
+        copies: &FxHashSet<FnId>,
+        makers: &FxHashSet<FnId>,
+    ) -> bool {
+        let mut cx = Used {
             m,
             copies,
             makers,
             removable: FxHashSet::default(),
-            given: FxHashMap::default(),
             read: FxHashSet::default(),
+            values: FxHashMap::default(),
+            looked_up: FxHashSet::default(),
+            offered: FxHashMap::default(),
+            functions: FxHashSet::default(),
+            work: Vec::new(),
         };
         for &f in copies {
             cx.removable.extend(&cx.m.functions[f].params);
         }
-        for &f in bodies {
-            cx.binders(&cx.m.functions[f].body);
+        for (_, f) in cx.m.functions.iter() {
+            cx.binders(&f.body);
         }
-        for &f in bodies {
-            cx.reads(&cx.m.functions[f].body, None, &mut Vec::new());
+        for &f in roots {
+            cx.function(f);
         }
-        // A variable is read if one that it is given to is.
-        let mut givers: FxHashMap<Local, Vec<Local>> = FxHashMap::default();
-        for (&from, to) in &cx.given {
-            for &to in to {
-                givers.entry(to).or_default().push(from);
-            }
+        while let Some(e) = cx.work.pop() {
+            cx.follow(e, &mut Vec::new());
         }
-        let Unread {
-            mut read,
+        let Used {
             removable,
+            read,
+            looked_up,
+            functions,
             ..
         } = cx;
-        let mut work: Vec<Local> = read.iter().copied().collect();
-        while let Some(l) = work.pop() {
-            for &from in givers.get(&l).map_or(&[][..], Vec::as_slice) {
-                if read.insert(from) {
-                    work.push(from);
-                }
-            }
+        let mut remove = Remove {
+            unread: removable.difference(&read).copied().collect(),
+            looked_up,
+            kept: FxHashMap::default(),
+            makers,
+            removed: false,
+        };
+        for &f in copies {
+            let params = &m.functions[f].params;
+            let kept = params.iter().map(|p| !remove.unread.contains(p)).collect();
+            remove.kept.insert(f, kept);
         }
-        let unread: FxHashSet<Local> = removable.difference(&read).copied().collect();
-        if unread.is_empty() {
-            return;
-        }
-        // Per copy, which parameters stay.
-        let kept: FxHashMap<FnId, Vec<bool>> = copies
-            .iter()
-            .map(|&f| {
-                let params = &m.functions[f].params;
-                (f, params.iter().map(|p| !unread.contains(p)).collect())
-            })
-            .collect();
-        for &f in bodies {
+        let mut functions: Vec<FnId> = functions.into_iter().collect();
+        functions.sort_unstable();
+        for f in functions {
             let mut body = std::mem::replace(&mut m.functions[f].body, Expr::Lit(Lit::Unit));
-            drop_unread(&mut body, &unread, &kept, &mut Vec::new());
+            remove.expr(m, &mut body, &mut Vec::new());
             m.functions[f].body = body;
         }
         for &f in copies {
-            m.functions[f].params.retain(|p| !unread.contains(p));
+            m.functions[f].params.retain(|p| !remove.unread.contains(p));
         }
-    }
-
-    /// Whether the evaluation of `e` does nothing but make a table or a handler value.
-    fn is_inert(&self, e: &Expr) -> bool {
-        match e {
-            Expr::Var(_) | Expr::Lit(_) | Expr::Handler { .. } => true,
-            Expr::Use { ctx, .. } => self.is_inert(ctx),
-            Expr::Provide { base, bindings } => {
-                base.as_ref().is_none_or(|b| self.is_inert(b))
-                    && bindings.iter().all(|(_, h)| self.is_inert(h))
-            }
-            Expr::Call {
-                callee: Callee::Direct { f, .. },
-                args,
-                ..
-            } => self.makers.contains(f) && args.iter().all(|a| self.is_inert(a)),
-            Expr::Match { scrutinee, arms } => {
-                projection(arms).is_some() && self.is_inert(scrutinee)
-            }
-            _ => false,
-        }
+        remove.removed
     }
 
     /// Whether `var` holds a table, a handler or a tuple of handlers.
     fn is_evidence(&self, var: Local) -> bool {
         match self.m.ty(self.m.locals[var].ty) {
-            Type::Evidence | Type::Handler(_) => true,
-            Type::Tuple(ts) => ts.iter().all(|&t| matches!(self.m.ty(t), Type::Handler(_))),
+            Type::Evidence | Type::Handler(..) => true,
+            Type::Tuple(ts) => ts
+                .iter()
+                .all(|&t| matches!(self.m.ty(t), Type::Handler(..))),
             _ => false,
         }
     }
 
     fn binders(&mut self, e: &Expr) {
         match e {
-            Expr::Let { var, value, .. } if self.is_evidence(*var) && self.is_inert(value) => {
+            Expr::Let { var, value, .. }
+                if self.is_evidence(*var) && is_inert(value, self.makers) =>
+            {
                 self.removable.insert(*var);
             }
             Expr::With { binds, .. } => {
                 for b in binds {
-                    if b.release.is_none() && self.is_evidence(b.var) && self.is_inert(&b.value) {
+                    if self.is_evidence(b.var) && is_inert(&b.value, self.makers) {
                         self.removable.insert(b.var);
                     }
                 }
@@ -1223,111 +1220,204 @@ impl Unread<'_> {
         e.for_each_child(&mut |c| self.binders(c));
     }
 
-    /// Records the reads in `e`, whose value is given to `to`: only read if `to` is.
-    fn reads(&mut self, e: &Expr, to: Option<Local>, loops: &mut Vec<Vec<Local>>) {
+    fn function(&mut self, f: FnId) {
+        if self.functions.insert(f) {
+            self.work.push(&self.m.functions[f].body);
+        }
+    }
+
+    fn read(&mut self, l: Local) {
+        if self.read.insert(l) {
+            self.work.extend(self.values.remove(&l).unwrap_or_default());
+        }
+    }
+
+    /// Follows `e`, which is evaluated. `loops` are the variables of the enclosing loops.
+    fn follow(&mut self, e: &'a Expr, loops: &mut Vec<&'a [Local]>) {
         match e {
-            Expr::Var(l) => match to {
-                Some(to) => self.given.entry(*l).or_default().push(to),
-                None => {
-                    self.read.insert(*l);
-                }
-            },
+            Expr::Var(l) => self.read(*l),
+            Expr::Fn { f, .. } => self.function(*f),
             Expr::Let { var, value, body } => {
-                self.give(value, *var, to, loops);
-                self.reads(body, to, loops);
+                self.give(value, *var, loops);
+                self.follow(body, loops);
             }
             Expr::With { binds, body } => {
                 for b in binds {
-                    self.give(&b.value, b.var, to, loops);
+                    self.give(&b.value, b.var, loops);
                     if let Some(r) = &b.release {
-                        self.reads(&r.body, to, loops);
+                        self.follow(&r.body, loops);
                     }
                 }
-                self.reads(body, to, loops);
+                self.follow(body, loops);
+            }
+            Expr::Use { ctx, effect } => {
+                self.follow(ctx, loops);
+                if self.looked_up.insert(*effect) {
+                    self.work
+                        .extend(self.offered.remove(effect).unwrap_or_default());
+                }
+            }
+            Expr::Provide { base, bindings } => {
+                if let Some(base) = base {
+                    self.follow(base, loops);
+                }
+                for (effect, h) in bindings {
+                    if self.looked_up.contains(effect) || !is_inert(h, self.makers) {
+                        self.follow(h, loops);
+                    } else {
+                        self.offered.entry(*effect).or_default().push(h);
+                    }
+                }
             }
             Expr::Call {
                 callee: Callee::Direct { f, .. },
                 args,
                 ..
-            } if self.copies.contains(f) => {
-                let params = self.m.functions[*f].params.clone();
-                for (arg, p) in args.iter().zip(params) {
-                    self.give(arg, p, to, loops);
+            } => {
+                self.function(*f);
+                if self.copies.contains(f) {
+                    for (arg, &p) in args.iter().zip(&self.m.functions[*f].params) {
+                        self.give(arg, p, loops);
+                    }
+                } else {
+                    args.iter().for_each(|a| self.follow(a, loops));
                 }
             }
             Expr::Loop { vars, inits, body } => {
                 for (init, &v) in inits.iter().zip(vars) {
-                    self.give(init, v, to, loops);
+                    self.give(init, v, loops);
                 }
-                loops.push(vars.clone());
-                self.reads(body, to, loops);
+                loops.push(vars);
+                self.follow(body, loops);
                 loops.pop();
             }
             Expr::Recur(args) => {
-                let vars = loops.last().cloned().unwrap_or_default();
-                for (arg, v) in args.iter().zip(vars) {
-                    self.give(arg, v, to, loops);
+                let vars = loops.last().copied().unwrap_or_default();
+                for (arg, &v) in args.iter().zip(vars) {
+                    self.give(arg, v, loops);
                 }
             }
-            _ => e.for_each_child(&mut |c| self.reads(c, to, loops)),
+            _ => e.for_each_child(&mut |c| self.follow(c, loops)),
         }
     }
 
-    /// Records the reads in `value`, which `var` gets. A value whose evaluation does something is
-    /// evaluated even if nothing reads `var`, so then `var` stays.
-    fn give(&mut self, value: &Expr, var: Local, to: Option<Local>, loops: &mut Vec<Vec<Local>>) {
-        if self.removable.contains(&var) && self.is_inert(value) {
-            self.reads(value, Some(var), loops);
+    /// `var` gets `value`. A value whose evaluation does something is evaluated even if nothing
+    /// reads `var`, so then `var` stays.
+    fn give(&mut self, value: &'a Expr, var: Local, loops: &mut Vec<&'a [Local]>) {
+        if self.removable.contains(&var) && is_inert(value, self.makers) {
+            if self.read.contains(&var) {
+                self.follow(value, loops);
+            } else {
+                self.values.entry(var).or_default().push(value);
+            }
         } else {
-            self.read.insert(var);
-            self.reads(value, to, loops);
+            self.read(var);
+            self.follow(value, loops);
         }
     }
 }
 
-/// Removes the variables in `unread` where they are bound, and the values they get.
-fn drop_unread(
-    e: &mut Expr,
-    unread: &FxHashSet<Local>,
-    kept: &FxHashMap<FnId, Vec<bool>>,
-    loops: &mut Vec<Vec<bool>>,
-) {
-    while let Expr::Let { var, body, .. } = e
-        && unread.contains(var)
-    {
-        *e = std::mem::replace(&mut **body, Expr::Lit(Lit::Unit));
-    }
+/// Whether the evaluation of `e` does nothing but make a table or a handler value.
+fn is_inert(e: &Expr, makers: &FxHashSet<FnId>) -> bool {
     match e {
-        Expr::With { binds, .. } => binds.retain(|b| !unread.contains(&b.var)),
+        Expr::Var(_) | Expr::Lit(_) | Expr::Handler { .. } => true,
+        Expr::Tuple(es) => es.iter().all(|e| matches!(e, Expr::Handler { .. })),
+        Expr::Use { ctx, .. } => is_inert(ctx, makers),
+        Expr::Provide { base, bindings } => {
+            base.as_ref().is_none_or(|b| is_inert(b, makers))
+                && bindings.iter().all(|(_, h)| is_inert(h, makers))
+        }
         Expr::Call {
             callee: Callee::Direct { f, .. },
             args,
             ..
-        } => {
-            if let Some(kept) = kept.get(f) {
-                keep(args, kept);
-            }
+        } => makers.contains(f) && args.iter().all(|a| is_inert(a, makers)),
+        Expr::Match { scrutinee, arms } => {
+            projection(arms).is_some() && is_inert(scrutinee, makers)
         }
-        Expr::Recur(args) => {
-            if let Some(kept) = loops.last() {
-                keep(args, kept);
-            }
-        }
-        Expr::Loop { vars, inits, body } => {
-            let stays: Vec<bool> = vars.iter().map(|v| !unread.contains(v)).collect();
-            keep(vars, &stays);
-            keep(inits, &stays);
-            for init in inits {
-                drop_unread(init, unread, kept, loops);
-            }
-            loops.push(stays);
-            drop_unread(body, unread, kept, loops);
-            loops.pop();
-            return;
-        }
-        _ => {}
+        _ => false,
     }
-    for_each_child_mut(e, &mut |c| drop_unread(c, unread, kept, loops));
+}
+
+/// What [`Used`] found not to be used, and its removal.
+struct Remove<'a> {
+    unread: FxHashSet<Local>,
+    looked_up: FxHashSet<EffectId>,
+    /// Per copy, which parameters stay.
+    kept: FxHashMap<FnId, Vec<bool>>,
+    makers: &'a FxHashSet<FnId>,
+    removed: bool,
+}
+
+impl Remove<'_> {
+    /// Removes from `e` the variables that nothing reads where they are bound, with the values
+    /// they get, and the handlers of effects that are not looked up. `loops` tells which variables
+    /// of the enclosing loops stay.
+    fn expr(&mut self, m: &mut Module, e: &mut Expr, loops: &mut Vec<Vec<bool>>) {
+        while let Expr::Let { var, body, .. } = e
+            && self.unread.contains(var)
+        {
+            self.removed = true;
+            *e = std::mem::replace(&mut **body, Expr::Lit(Lit::Unit));
+        }
+        match e {
+            Expr::With { binds, .. } => binds.retain_mut(|b| self.bind(m, b)),
+            Expr::Provide { bindings, .. } => {
+                let before = bindings.len();
+                bindings.retain(|(effect, h)| {
+                    self.looked_up.contains(effect) || !is_inert(h, self.makers)
+                });
+                self.removed |= bindings.len() < before;
+            }
+            Expr::Call {
+                callee: Callee::Direct { f, .. },
+                args,
+                ..
+            } => {
+                if let Some(kept) = self.kept.get(f) {
+                    keep(args, kept);
+                }
+            }
+            Expr::Recur(args) => {
+                if let Some(kept) = loops.last() {
+                    keep(args, kept);
+                }
+            }
+            Expr::Loop { vars, inits, body } => {
+                let stays: Vec<bool> = vars.iter().map(|v| !self.unread.contains(v)).collect();
+                self.removed |= stays.contains(&false);
+                keep(vars, &stays);
+                keep(inits, &stays);
+                for init in inits {
+                    self.expr(m, init, loops);
+                }
+                loops.push(stays);
+                self.expr(m, body, loops);
+                loops.pop();
+                return;
+            }
+            _ => {}
+        }
+        for_each_child_mut(e, &mut |c| self.expr(m, c, loops));
+    }
+
+    /// Whether the binding stays. One with a release stays for it, without the handler: the release
+    /// reads what the init made, not the handler.
+    fn bind(&mut self, m: &mut Module, b: &mut WithBind) -> bool {
+        if !self.unread.contains(&b.var) {
+            return true;
+        }
+        self.removed = true;
+        match &mut b.release {
+            Some(release) if release.body != Expr::Lit(Lit::Unit) => {
+                release.mark = false;
+                b.var = m.local("h", TypeId::UNIT);
+                b.value = Expr::Lit(Lit::Unit);
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Keeps the elements of `items` for which `kept` is true.

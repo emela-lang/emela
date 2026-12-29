@@ -7,7 +7,8 @@
 //! checking quadratic in the number of definitions. [`SparseMap`] costs only the group's entries
 //! and iterates in index order like `ArenaMap`, so passes that walk it keep their order.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map};
+use std::iter::Map;
 use std::marker::PhantomData;
 
 use la_arena::{Idx, RawIdx};
@@ -55,12 +56,13 @@ impl<T, V> SparseMap<Idx<T>, V> {
     }
 }
 
-impl<IDX, V: Clone> Clone for SparseMap<IDX, V> {
-    fn clone(&self) -> Self {
-        SparseMap {
-            map: self.map.clone(),
-            _ty: PhantomData,
-        }
+/// Entries in index order.
+impl<T, V> IntoIterator for SparseMap<Idx<T>, V> {
+    type Item = (Idx<T>, V);
+    type IntoIter = Map<btree_map::IntoIter<u32, V>, fn((u32, V)) -> (Idx<T>, V)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.map.into_iter().map(|(k, v)| (idx(k), v))
     }
 }
 

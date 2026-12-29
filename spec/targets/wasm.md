@@ -46,6 +46,7 @@ This section defines what can be observed about the component emitted with `--ta
 - On WASM, `SystemRoots` of `Std.Tcp` is the set of root certificates bundled with emela, which is the list of certificate authorities trusted by Mozilla at the release of that version of emela. The roots that the operating system trusts are not read.
 - An `@export(wasm, ...)` written by a user is a compile error with no code: `` exported function `f` has a `wasm` export, which the WASI 0.3 component target does not support yet ``. The entry adapters of the bundled `Std` are exposed by the runtime.
 - `SystemClock.sleep`, `SystemStdin`, `Std.FileSystem` and the client of `Std.Http` (`SystemHttp`) are not available on WASM yet. The entry adapter `Http.serve` is (`[lib.http-service]`).
+- `SystemCommand` is not available on WASM: WASI 0.3 cannot start a program.
 
 ## 16.8.4 Constructs not supported yet `[target.wasm.unsupported]`
 

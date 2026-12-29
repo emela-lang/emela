@@ -92,13 +92,13 @@ pub fn allow_external(text: &str, paths: &[SourcePath]) -> Result<String, Manife
         .or_insert_with(|| Item::Table(Table::new()));
     let table = external
         .as_table_like_mut()
-        .ok_or_else(|| ManifestError("`external` must be a table".into()))?;
+        .ok_or_else(|| ManifestError::Invalid("`external` must be a table".into()))?;
     let allow = table
         .entry("allow")
         .or_insert(value(toml_edit::Array::new()));
     let array = allow
         .as_array_mut()
-        .ok_or_else(|| ManifestError("`external.allow` must be an array".into()))?;
+        .ok_or_else(|| ManifestError::Invalid("`external.allow` must be an array".into()))?;
     for path in paths {
         if !array.iter().any(|v| v.as_str() == Some(path.as_str())) {
             array.push(path.as_str());
@@ -109,7 +109,7 @@ pub fn allow_external(text: &str, paths: &[SourcePath]) -> Result<String, Manife
 
 fn parse(text: &str) -> Result<DocumentMut, ManifestError> {
     text.parse()
-        .map_err(|e: toml_edit::TomlError| ManifestError(e.to_string()))
+        .map_err(|e: toml_edit::TomlError| ManifestError::Invalid(e.to_string()))
 }
 
 fn dependencies<'a>(doc: &'a mut DocumentMut, table: &str) -> Result<&'a mut Table, ManifestError> {
@@ -117,7 +117,7 @@ fn dependencies<'a>(doc: &'a mut DocumentMut, table: &str) -> Result<&'a mut Tab
         .entry(table)
         .or_insert_with(|| Item::Table(Table::new()));
     item.as_table_mut()
-        .ok_or_else(|| ManifestError(format!("`{table}` must be a table")))
+        .ok_or_else(|| ManifestError::Invalid(format!("`{table}` must be a table")))
 }
 
 #[cfg(test)]

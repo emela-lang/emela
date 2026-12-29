@@ -75,7 +75,7 @@ sep          = "," | NL
 const_decl   = "const" upper_name [ ":" type ] "=" expr
 
 effect_decl  = "effect" type_name [ type_params ] "{" { effect_member NL } "}"
-             | "effect" type_name "of" type_ref [ "[" type { "," type } "]" ] [ "default" ]   (* label; 8.9 *)
+             | "effect" type_name "of" type_ref [ "[" type { "," type } "]" ]   (* label; 8.9 *)
 effect_member = op_sig | member_sig
 op_sig       = [ "suspend" ] "fn" lower_name [ type_params ] "(" [ params ] ")"
                "->" type [ "fails" error_set ]     (* type_params only for built-in effects; 8.1 *)
@@ -92,7 +92,7 @@ handler_item = "init" [ "(" [ params ] ")" ] [ block ]
              | handler_decl                                      (* inner handler; 8.4 *)
 
 layer_decl   = "layer" type_name [ "(" [ params ] ")" ] "{" supply { sep supply } "}"
-supply       = type_ref [ "." type_name ] [ "[" type { "," type } "]" ] [ "(" [ args ] ")" ]
+supply       = type_ref [ "." type_name ] [ "[" type_arg { "," type_arg } "]" ] [ "(" [ args ] ")" ]
              | lower_name "." type_name "(" [ args ] ")"          (* a handler member of a capability; 8.3 *)
 
 trait_decl   = "trait" type_name [ ":" bound { "+" bound } ] "{" { trait_item NL } "}"
@@ -115,8 +115,8 @@ The following restrictions apply outside the grammar.
 - `opaque` can be applied only to type and enum.
 - Each parameter of init or of a layer is a lower_name with a type (8.4, 8.5).
 - The type_params of a handler_decl are not allowed on an inner handler (E1213).
-- The type arguments of a supply can be written only when it names a handler with type parameters, or an effect on the right of `by`.
-- Whether a supply has parentheses is decided by what it names (`[effect.with]`). A layer, a handler member, a built-in handler and a handler that has an init, fields or a release have them. Any other handler, a label, and an effect on the right of `by` do not (E4104). Until 0.30, required parentheses MAY be left out where no argument is needed (W4101); from 0.30 it is a compile error (E4108).
+- The type arguments of a supply can be written only when it names a handler with type parameters, or an effect with type parameters (on the right of `by` or in a named item, `[effect.label]`, `[effect.with]`). A set (`{ ... }`, `E1 | E2`) can be written only for a set type parameter of a built-in effect or built-in handler (Tasks, Spawn, Background, Generator, 8.1, 11.2).
+- Whether a supply has parentheses is decided by what it names (`[effect.with]`). A layer, a handler member, a built-in handler and a handler that has an init, fields or a release have them. Any other handler, and an effect or a label on the right of `by` or in a named item, do not (E4104). Until 0.30, required parentheses MAY be left out where no argument is needed (W4101); from 0.30 it is a compile error (E4108).
 - A type_decl without fields is allowed only when it has `@external` (or `@intrinsic` in the bundled sources, 3.5).
 - A handler_decl without a body, and an init without a block, are allowed only in a top-level handler_decl with `@intrinsic` in the bundled sources (a built-in handler, 3.5). Elsewhere the missing `{` is a syntax error (E1101).
 - An enum_decl has at least one variant. Never is the only type with no values.
@@ -192,8 +192,10 @@ with_expr  = "with" ( with_items | "(" with_items ")" ) block
 with_items = with_item { "," with_item }
 loop_expr  = "loop" lower_name "(" [ loop_param { "," loop_param } ] ")" [ signature ] block   (* 6.8 *)
 loop_param = lower_name ":" [ expr ]
-with_item  = [ lower_name "=" ] supply [ "by" by_right ]                 (* by is in 8.9 *)
-by_right   = supply
+with_item  = [ lower_name "=" ] supply
+           | type_ref [ "[" type_arg { "," type_arg } "]" ] "by" source   (* 8.9 *)
+source     = supply | cap_path
+cap_path   = ( lower_name | "self" ) { "." lower_name }
 lambda     = ( "||" | "|" [ lambda_param { "," lambda_param } ] "|" ) expr
 lambda_param = pattern [ ":" type ]
 ```
@@ -214,7 +216,7 @@ lambda_param = pattern [ ":" type ]
 - To call an operation of `use X` in place, wrap it in parentheses: `(use X).op(...)`. Writing `.` or `(` directly after `use X` is a compile error (E1108).
 - In an argument list, a positional argument cannot follow a named argument.
 - Until 0.30, the guard of an arm MAY be written after `if` instead of `where`, with the same meaning (W1401). From 0.30 it is a compile error (E1406).
-- The type arguments on the right of `by` can be written when it names an effect (`Hits by State[Int]`) or a handler with type parameters (`Hits by Memory[Int](initial: 0)`). Parentheses can be written only when it names a handler or opens a handler member (`Source by Files.Open(p)`, `[effect.label]`).
+- In an item `X by S` (`[effect.label]`), X is an effect, with its type arguments, or a label, and the source S is a supply or a cap_path. A cap_path names a capability: a variable, `self`, or a field reached from one of them. The type arguments on the right of `by` can be written when it names an effect (`Hits by State[Int]`) or a handler with type parameters (`Hits by Memory[Int](initial: 0)`). Parentheses can be written only when it names a handler or opens a handler member (`Source by Files.Open(p)`, `[effect.label]`).
 - `Self` as an expression is the value of a handler, and can be written only inside the init of a handler, called with its fields or alone (8.4).
 - A trailing `..expr` in an argument list is a record update of a constructor (5.3). Writing it in a function call is a compile error (E2111). Writing an argument after `..` is a compile error (E1104).
 - A `..expr` in a list literal can appear only once, at the end. `[x, y, ..rest]` is the list `rest` with `x` and `y` added in front. What follows `..` is not limited to a name and can be any expression (`[x, ..List.tail(xs)]`). `[..rest]` with no elements, and `..` in the middle or more than once (`[..a, ..b]`), cannot be written.
@@ -237,3 +239,24 @@ pat_args = ".."
          | pat_arg { "," pat_arg } [ "," ".." ]
 pat_arg  = pattern | lower_name ":" [ pattern ]
 ```
+
+## 17.7 Markup `[grammar.markup]`
+
+Experimental (`markup`). In a `.emelx` file, `primary` has the alternative `markup` (`[fn.markup]`).
+
+```ebnf
+markup    = "<" lower_name { attribute } "/>"
+          | "<" lower_name { attribute } ">" { child } "</" lower_name ">"
+          | "<" ">" { child } "</" ">"
+attribute = lower_name [ "=" ( string | hole ) ]
+child     = text_run | hole | markup
+text_run  = text_part { text_part }
+text_part = markup_text | "#{" expr "}" | comment_hole
+hole      = "{" expr "}"
+comment_hole = "{" comment { comment } "}"
+```
+
+- A `<` begins markup when a letter, `_` or `>` follows it directly and the token before it cannot end an operand, or is a line break that ends a statement. Otherwise it is the operator of `cmp_expr`.
+- `markup_text` is a longest sequence of characters without `<`, `>`, `{`, `}` and `#{`. It includes line breaks. A `>`, a `}` or a `<` that begins no tag among the children is E1501.
+- A `comment_hole` has one or more comments (`[lex.comment]`) and no token between its braces. `{}` without a comment is E1102. The hole of an attribute has an expression.
+- In a tag, white space and line breaks separate tokens and have no other meaning (rule 2 of `[lex.continuation]`). A comment cannot be written there.

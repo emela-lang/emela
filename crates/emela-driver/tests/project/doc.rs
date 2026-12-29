@@ -4,8 +4,8 @@ use std::fmt::Write;
 use std::path::Path;
 
 use emela_driver::{
-    DocKind, DocModule, Input, MemoryFiles, Typecheck, check, collect_docs, render_html,
-    render_markdown,
+    DocKind, DocModule, Input, MemoryFiles, Typecheck, check_with_all_std, collect_docs,
+    render_html, render_markdown,
 };
 
 /// Type checks a project with these files under `app/src` and collects its docs.
@@ -18,7 +18,7 @@ fn docs(files: &[(&str, &str)], core: bool) -> Vec<DocModule> {
     );
     let fs = MemoryFiles::new(sources.iter().map(|(p, t)| (p.as_str(), t.as_str())));
     let input = Input::resolve(&fs, Path::new("app")).unwrap();
-    let (analysis, program) = check(&fs, &input, &mut Typecheck::default());
+    let (analysis, program) = check_with_all_std(&fs, &input, &mut Typecheck::default());
     assert!(
         !analysis.has_errors(),
         "{}",

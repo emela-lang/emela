@@ -336,6 +336,95 @@ fn main() {
 "#));
 }
 
+/// The fields given to `Self(...)` cannot record a handler member opened through the handlers of a
+/// with inside the init, however the capability reaches the opening (E4405, `[effect.handler]`,
+/// #1552): through another local, a field, the result of a call, an identity, or a match that may
+/// give it. One opened inside such a with through an argument of the init can be stored.
+#[test]
+fn members_opened_through_an_alias_cannot_be_stored() {
+    let out = run(r#"
+type Box(counters: use Counters)
+
+fn same(cs: use Counters) -> use Counters { cs }
+
+handler Alias(c: use Counter): Logger {
+  init() {
+    with p = Plain {
+      g = p
+      x = g.Open(1)
+      y = x
+      Self(c: y)
+    }
+  }
+  fn info(msg) { () }
+}
+
+handler Field(c: use Counter): Logger {
+  init() {
+    with p = Plain {
+      box = Box(counters: p)
+      Self(c: box.counters.Open(2))
+    }
+  }
+  fn info(msg) { () }
+}
+
+handler Returned(c: use Counter): Logger {
+  init() {
+    with p = Plain { Self(c: same(p).Open(3)) }
+  }
+  fn info(msg) { () }
+}
+
+handler Identity(c: use Counter): Logger {
+  init() {
+    with Plain, p = Counters {
+      g = p
+      Self(c: g.Open(4))
+    }
+  }
+  fn info(msg) { () }
+}
+
+handler Chosen(c: use Counter): Logger {
+  init(cs: use Counters, first: Bool) {
+    with p = Plain {
+      g = if first { cs } else { p }
+      Self(c: g.Open(5))
+    }
+  }
+  fn info(msg) { () }
+}
+
+handler Kept(c: use Counter): Logger {
+  init(cs: use Counters) {
+    with _p = Plain {
+      g = cs
+      Self(c: g.Open(6))
+    }
+  }
+  fn info(msg) { () }
+}
+"#);
+    let leaks: Vec<&str> = out
+        .lines()
+        .filter(|l| l.contains("CapabilityLeak { cap: \"Open\", from: With"))
+        .filter_map(|l| l.split('`').nth(1))
+        .collect();
+    assert_eq!(
+        leaks,
+        [
+            "Self(c: y)",
+            "Self(c: box.counters.Open(2))",
+            "Self(c: same(p).Open(3))",
+            "Self(c: g.Open(4))",
+            "Self(c: g.Open(5))",
+        ],
+        "{out}"
+    );
+    assert_eq!(out.matches("CapabilityLeak").count(), leaks.len(), "{out}");
+}
+
 /// The capabilities that an init receives as arguments are captured by the item of a with that runs
 /// the init, whatever the init does with them (`[effect.use]`, `[type.rules]`): the with that made
 /// them removes them, and a capability parameter of the caller stays in the caller's R. A capability
@@ -1075,6 +1164,58 @@ fn ticket_contra_supply_via_binding() -> Int {
     tk = t.issue()
     h = |g| g(tk)
     feed_ticket_quant(h)
+  }
+}
+"#));
+}
+
+/// The type of an `if` or a `match` whose branches are functions of a quantified type is quantified
+/// too, and where only one branch is, it is instantiated (`[type.rules]`, `[fn.if]`).
+#[test]
+fn quantified_functions_in_branches() {
+    insta::assert_snapshot!(run(r#"
+effect Desk {
+  fn stamp() -> Ticket
+}
+
+type Ticket(n: Int) uses Desk
+
+handler Clerk: Desk {
+  fn stamp() { Ticket(1) }
+}
+
+fn called[Q](
+  first: Bool,
+  f: fn(Ticket) -> Int fails {} uses { Q },
+  g: fn(Ticket) -> Int fails {} uses { Q },
+) -> Int uses { Q } {
+  with desk = Clerk {
+    (if first { f } else { g })(desk.stamp())
+  }
+}
+
+fn passed[Q](
+  which: Int,
+  f: fn(use Counter) -> Int fails {} uses { Q },
+  g: fn(use Counter) -> Int fails {} uses { Q },
+) -> Int uses { Q, Counters } {
+  chosen = which match {
+    0 -> f
+    1 -> g
+    _ -> f
+  }
+  with one = Counters.Open(1), two = Counters.Open(2) {
+    chosen(one) + chosen(two)
+  }
+}
+
+fn one_quantified[Q](first: Bool, f: fn(Ticket) -> Int fails {} uses { Q }) -> Int uses { Q } {
+  with desk = Clerk {
+    own = |t| {
+      _ = t
+      desk.stamp().n
+    }
+    (if first { f } else { own })(desk.stamp()) + (if first { own } else { f })(desk.stamp())
   }
 }
 "#));

@@ -1,35 +1,47 @@
 //! Diagnostic-linked edits. All locations refer to the current analysis snapshot.
 
 use emela_resolve::ModuleId;
-use emela_resolve::hir::{DefId, DefKind, DefModule, ExprKind, Item, RefTarget, Span};
+use emela_resolve::hir::{
+    DefId, DefKind, DefModule, ExprId, ExprKind, Item, LocalFn, RefTarget, Res, Span, Stmt,
+};
 use emela_syntax::ast::{self, AstNode};
 use emela_syntax::{DiagnosticCode, SyntaxKind, SyntaxNode, rewrite};
-use emela_types::{DiagnosticKind, EffectContext, Ty};
+use emela_types::{DiagnosticKind, EffectContext, FnTy, Row, RowElem, Ty, TyParam};
 use line_index::{TextRange, TextSize};
+use std::cell::OnceCell;
+use std::collections::HashMap;
 
-use super::edit::{Edit, Fix, append, indent};
-use super::{CodeAction, CodeActionKind, Names, clause_edit, visible};
+use super::edit::{Edit, Fix, append, indent, newline};
+use super::{CodeAction, CodeActionKind, Names, clause_edit, mentions_hidden};
 use crate::check::analysis::Analysis;
 use crate::check::program::TypedProgram;
 use crate::diagnostic::code;
 use crate::diagnostic::{Diagnostic, Location};
+use crate::ide::hover::enclosing_def;
 use crate::source::FileId;
 
+/// The quick fixes of the diagnostics of `file` that touch `range`. Without a range, only those of
+/// the diagnostics whose fix can be automatic, in the whole file.
 pub(super) fn quickfixes(
     program: &TypedProgram,
     analysis: &Analysis,
     module: ModuleId,
     file: FileId,
-    range: TextRange,
+    range: Option<TextRange>,
 ) -> Vec<CodeAction> {
     let text = analysis.sources[file].text();
     let tree = emela_syntax::parse(text).tree();
+    let local_fns = OnceCell::new();
     let mut actions = Vec::new();
     for diagnostic in &analysis.diagnostics {
         let Some(Location::Span(span)) = diagnostic.location else {
             continue;
         };
-        if span.file != file || !touches(span.range, range) {
+        let asked = match range {
+            Some(range) => touches(span.range, range),
+            None => has_automatic_fix(diagnostic),
+        };
+        if span.file != file || !asked {
             continue;
         }
         let edits = match diagnostic.code {
@@ -40,7 +52,7 @@ pub(super) fn quickfixes(
                 super::impls::insert_stubs(&program.hir, module, span.range, &tree, text)
             }
             Some(code::UNDECLARED_ERRORS | code::UNDECLARED_EFFECTS) => {
-                extend_annotation(program, analysis, module, diagnostic, &tree)
+                extend_annotation(program, analysis, module, diagnostic, &tree, &local_fns)
             }
             Some(c) if c == DiagnosticCode::OldImplHead.as_str() => {
                 old_impl_head(tree.syntax(), span.range)
@@ -56,6 +68,9 @@ pub(super) fn quickfixes(
             }
             Some(c) if c == DiagnosticCode::GuardAfterIf.as_str() => {
                 guard_after_if(tree.syntax(), span.range)
+            }
+            Some(code::OMITTED_ANNOTATIONS) => {
+                super::omitted_annotations(program, analysis, module, span.range, &tree)
             }
             Some(code::EXTERNAL_USES_NOTHING) => uses_nothing_external(tree.syntax(), span.range),
             Some(code::RENAMED_IN_STD) => renamed_in_std(analysis, tree.syntax(), diagnostic, file),
@@ -93,6 +108,12 @@ pub(super) fn quickfixes(
         if let Some((title, edits)) = edits {
             actions.push(fix(title, diagnostic, edits));
         }
+        if diagnostic.code == Some(code::DEPRECATED_USE)
+            && let Some((title, edits)) =
+                bind_deprecated_use(program, module, tree.syntax(), diagnostic, span.range, text)
+        {
+            actions.push(fix(title, diagnostic, edits));
+        }
         if diagnostic.code == Some(code::MISSING_PATTERN_FIELDS) {
             actions.extend(
                 super::cleanup::missing_pattern_fields(program, module, span.range, tree.syntax())
@@ -110,18 +131,58 @@ pub(super) fn quickfixes(
             Some(code::UNDEFINED_NAME | code::UNDEFINED_MEMBER)
         ) && let Some(name) = nearby_name(program, analysis, file, span.range)
         {
-            actions.push(fix(
-                format!("Replace with `{name}`"),
-                diagnostic,
-                vec![(span.range, name.to_string())],
-            ));
+            // The name of a punned argument is also its label. A label that the callee has stays;
+            // for one that it does not have (E3103), the name is what is misspelled.
+            let label = !analysis
+                .diagnostics
+                .iter()
+                .any(|d| d.code == Some(code::UNKNOWN_LABEL) && d.location == diagnostic.location);
+            let colon = punned_colon(tree.syntax(), span.range).filter(|_| label);
+            let (new, edit) = match colon {
+                Some(colon) => (
+                    format!("{}: {name}", &text[span.range]),
+                    (TextRange::empty(colon.end()), format!(" {name}")),
+                ),
+                None => (name.clone(), (span.range, name)),
+            };
+            actions.push(fix(format!("Replace with `{new}`"), diagnostic, vec![edit]));
         }
     }
     actions
 }
 
+/// Whether the quick fix of a diagnostic is automatic (`[lsp.code-action]`): there is one way to
+/// fix it, the edit keeps the meaning of the program, and the edit does not hide a sign of a
+/// mistake.
+fn has_automatic_fix(diagnostic: &Diagnostic) -> bool {
+    const FORMS: [DiagnosticCode; 5] = [
+        DiagnosticCode::OldImplHead,
+        DiagnosticCode::OldHandlerHead,
+        DiagnosticCode::OldUseClause,
+        DiagnosticCode::OldLambda,
+        DiagnosticCode::GuardAfterIf,
+    ];
+    diagnostic.code.is_some_and(|c| {
+        FORMS.iter().any(|form| form.as_str() == c)
+            || matches!(
+                c,
+                code::OMITTED_ANNOTATIONS
+                    | code::RENAMED_IN_STD
+                    | code::DEPRECATED_HANDLER_NAME_AS_VALUE
+                    | code::HANDLER_NAME_AS_VALUE
+                    | code::ITEM_WITHOUT_PARENS
+                    | code::DEPRECATED_USE
+                    | code::EXTERNAL_USES_NOTHING
+            )
+    })
+}
+
 fn fix(title: String, diagnostic: &Diagnostic, edits: Vec<Edit>) -> CodeAction {
+    // Of the fixes of W4401, only the one that writes an effect alias is automatic. The title tells
+    // it apart from the one that encloses statements in a `with`, which is manual.
+    let alias = diagnostic.code != Some(code::DEPRECATED_USE) || title.starts_with("Rewrite as `");
     CodeAction {
+        automatic: alias && has_automatic_fix(diagnostic),
         title,
         kind: CodeActionKind::QuickFix,
         diagnostics: vec![diagnostic.clone()],
@@ -359,6 +420,93 @@ fn new_name(diagnostic: &Diagnostic) -> Option<&str> {
         .strip_suffix('`')
 }
 
+/// `x = use E` whose x is not only a receiver (W4401, `[lsp.code-action]`): the statements after
+/// it, up to the end of its block, go into `with x = E { ... }`. This fix is applied only when
+/// it is chosen: x may leave the block, and then the result is E4405. It is not offered when no
+/// statement follows, nor when E lacks type arguments that a named item needs (E4008).
+fn bind_deprecated_use(
+    program: &TypedProgram,
+    module: ModuleId,
+    root: &SyntaxNode,
+    diagnostic: &Diagnostic,
+    range: TextRange,
+    text: &str,
+) -> Option<Fix> {
+    let hir = &program.hir;
+    let use_expr = root
+        .descendants()
+        .find(|n| n.kind() == SyntaxKind::USE_EXPR && n.text_range() == range)?;
+    let binding = ast::Binding::cast(use_expr.parent()?)?;
+    if binding.ty().is_some() {
+        return None;
+    }
+    let name = binding.lhs()?.syntax().text().to_string();
+    let effect = use_expr
+        .text()
+        .to_string()
+        .trim_start_matches("use")
+        .trim()
+        .to_owned();
+    // The help names x only when it is a single name that an effect alias cannot replace.
+    let help = format!("help: write `{name} <- {effect}`, or bind it: `with {name} = ");
+    if !diagnostic.notes.iter().any(|n| n.starts_with(&help)) {
+        return None;
+    }
+    let (def, args) = hir.exprs.iter().find_map(|(_, e)| match &e.kind {
+        ExprKind::Use {
+            effect: Res::Def(def),
+            args,
+        } if e.span.module == module && e.span.range == range => Some((*def, args)),
+        _ => None,
+    })?;
+    let Some(Item::Effect(item)) = hir.item(def) else {
+        return None;
+    };
+    let may_omit = ["Tasks", "Spawn"]
+        .iter()
+        .any(|name| hir.std_def("Task", name) == Some(def));
+    if hir.is_provided_by_host(def)
+        || (args.is_empty() && !item.type_params.is_empty() && !may_omit)
+    {
+        return None;
+    }
+    let binding = binding.syntax();
+    let block = binding
+        .parent()
+        .filter(|p| p.kind() == SyntaxKind::BLOCK_EXPR)?;
+    binding.next_sibling()?;
+    let close = block
+        .children_with_tokens()
+        .filter(|e| e.kind() == SyntaxKind::R_BRACE)
+        .last()?
+        .text_range()
+        .start();
+    let start = binding.text_range().end();
+    // Comments after the last statement stay in the block with it.
+    let rest = text[usize::from(start)..usize::from(close)].trim_end();
+    let end = start + TextSize::of(rest);
+    let head = format!("with {name} = {effect}");
+    let mut edits = vec![(binding.text_range(), format!("{head} {{"))];
+    for (i, _) in rest.match_indices('\n') {
+        let at = start + TextSize::try_from(i + 1).ok()?;
+        let blank = text[usize::from(at)..]
+            .lines()
+            .next()
+            .is_none_or(|line| line.trim().is_empty());
+        // The lines of a string are its value.
+        let in_string = root.token_at_offset(at).right_biased().is_some_and(|t| {
+            t.parent_ancestors()
+                .any(|n| n.kind() == SyntaxKind::STRING && n.text_range().start() < at)
+        });
+        if !blank && !in_string {
+            edits.push((TextRange::empty(at), "  ".to_owned()));
+        }
+    }
+    let line = indent(text, binding.text_range().start());
+    edits.push((TextRange::empty(end), format!("{}{line}}}", newline(text))));
+    Some((format!("Bind `{name}` with `{head}`"), edits))
+}
+
 /// `use E` written as an expression (W4401, `[effect.use]`), rewritten to an effect alias when
 /// the help names one: name resolution gives that help only where the alias means the same.
 ///
@@ -434,10 +582,11 @@ fn deprecated_use(root: &SyntaxNode, diagnostic: &Diagnostic, range: TextRange) 
         .rsplit('\n')
         .next()
         .is_some_and(|before| before.chars().all(|c| matches!(c, ' ' | '\t')));
+    let newline = newline(&text);
     let inserted = if starts_line {
-        format!("{name} <- {effect}\n{line}")
+        format!("{name} <- {effect}{newline}{line}")
     } else {
-        format!("{name} <- {effect}\n{line}  ")
+        format!("{name} <- {effect}{newline}{line}  ")
     };
     // When the statement starts with `(use E)`, one edit does both, so that they do not touch.
     let edits = if paren.text_range().start() == at {
@@ -561,6 +710,22 @@ fn nearby_name(
             .map(|c| c.label.into())
             .collect();
     emela_resolve::best_match(name, &candidates).map(|s| s.to_string())
+}
+
+/// The `:` after the name at `range`, when the name is an argument written without its value: the
+/// `name` of `User(name:)` (`[fn.args]`), or an initial value of a loop expression (`[fn.loop]`).
+fn punned_colon(root: &SyntaxNode, range: TextRange) -> Option<TextRange> {
+    let name = root.covering_element(range).into_token()?;
+    let argument = name
+        .parent()
+        .filter(|n| matches!(n.kind(), SyntaxKind::NAMED_ARG | SyntaxKind::LOOP_PARAM))?;
+    if argument.children().next().is_some() {
+        return None;
+    }
+    argument
+        .children_with_tokens()
+        .find(|e| e.kind() == SyntaxKind::COLON)
+        .map(|colon| colon.text_range())
 }
 
 fn touches(target: TextRange, range: TextRange) -> bool {
@@ -721,12 +886,128 @@ fn qualify_pattern(
     Some(result)
 }
 
-fn extend_annotation(
-    program: &TypedProgram,
+/// A function whose `fails` and `uses` clauses the program writes: a top-level fn, a local fn
+/// (`[fn.local]`) or a loop expression (`[fn.loop]`).
+struct Function<'a> {
+    /// FN_DECL, LOCAL_FN or LOOP_EXPR.
+    node: SyntaxNode,
+    body: ExprId,
+    ty: &'a FnTy,
+    /// The type parameters of the top-level fn that it is or is in, whose first `declared` ones
+    /// are written and can be named in a clause.
+    params: &'a [TyParam],
+    declared: u32,
+}
+
+/// The local fns and the loop expressions of a module by the ranges of their names, collected when
+/// the first one is looked up.
+type LocalFns<'a> = OnceCell<HashMap<TextRange, &'a LocalFn>>;
+
+/// The innermost function whose body contains `range`. An E3201 or E4301 there is about its
+/// clauses: that of a function around it is at the call that the error or the effect comes from.
+fn function_around<'a>(
+    program: &'a TypedProgram,
+    module: ModuleId,
+    root: &SyntaxNode,
+    range: TextRange,
+    local_fns: &LocalFns<'a>,
+) -> Option<Function<'a>> {
+    let hir = &program.hir;
+    let types = &program.types;
+    // The initial values of a loop expression are not in its body.
+    let node = root.covering_element(range).ancestors().find(|n| {
+        matches!(
+            n.kind(),
+            SyntaxKind::FN_DECL | SyntaxKind::LOCAL_FN | SyntaxKind::LOOP_EXPR
+        ) && n
+            .children()
+            .any(|c| c.kind() == SyntaxKind::BLOCK_EXPR && c.text_range().contains_range(range))
+    })?;
+    let (body, ty) = if node.kind() == SyntaxKind::FN_DECL {
+        // The fns of traits, impls and handlers are not items: their clauses are not written there.
+        let def = enclosing_def(program, module, range.start())?;
+        let Some(Item::Fn(item)) = hir.item(def) else {
+            return None;
+        };
+        (item.body?, &types.sigs.get(def)?.scheme.ty)
+    } else {
+        let name = node
+            .children_with_tokens()
+            .find(|e| e.kind() == SyntaxKind::LOWER_NAME)?;
+        let local_fns = local_fns.get_or_init(|| {
+            let blocks = hir.exprs.iter().filter_map(|(_, e)| match &e.kind {
+                ExprKind::Block(block) if e.span.module == module => Some(&block.stmts),
+                _ => None,
+            });
+            blocks
+                .flatten()
+                .filter_map(|stmt| match stmt {
+                    Stmt::LocalFn(f) => Some((hir.locals[f.local].span.range, &**f)),
+                    _ => None,
+                })
+                .collect()
+        });
+        let local = local_fns.get(&name.text_range())?;
+        (local.body, types.locals.get(local.local)?)
+    };
+    let (params, declared) = type_params_at(program, module, range.start());
+    let Ty::Fn(ty) = ty else {
+        return None;
+    };
+    Some(Function {
+        node,
+        body,
+        ty,
+        params,
+        declared,
+    })
+}
+
+/// The type parameters of the definition whose body contains `offset`, and how many of them, from
+/// the first, are written and can be named there.
+fn type_params_at(program: &TypedProgram, module: ModuleId, offset: TextSize) -> (&[TyParam], u32) {
+    let hir = &program.hir;
+    let types = &program.types;
+    let around = |body: ExprId| {
+        let span = hir.exprs[body].span;
+        span.module == module && span.range.contains(offset)
+    };
+    let sig = |def| types.sigs.get(def).map_or(&[][..], |s| &s.scheme.params);
+    let found = hir.defs.iter().find_map(|(def, _)| match hir.item(def)? {
+        Item::Fn(item) if item.body.is_some_and(around) => {
+            Some((sig(def), item.sig.type_params.len()))
+        }
+        // `Self`, and those of the fn.
+        Item::TraitFn(item) if item.body.is_some_and(around) => {
+            Some((sig(def), 1 + item.sig.type_params.len()))
+        }
+        // Those of the impl. The trait names the others, which follow.
+        Item::Impl(item) => {
+            let f = item.fns.iter().find(|f| f.body.is_some_and(around))?;
+            Some((sig(f.def), item.type_params.len()))
+        }
+        Item::Handler(item) => {
+            let release = item.release.map(|(_, body)| body);
+            let mut bodies = item.ops.iter().filter_map(|op| op.body);
+            if !(item.init.into_iter().chain(release).any(around) || bodies.any(around)) {
+                return None;
+            }
+            let params = &types.ty_table.cons[types.ty_table.con(def)?].params;
+            Some((&params[..], params.len()))
+        }
+        _ => None,
+    });
+    let (params, declared) = found.unwrap_or_default();
+    (params, declared as u32)
+}
+
+fn extend_annotation<'a>(
+    program: &'a TypedProgram,
     analysis: &Analysis,
     module: ModuleId,
     diagnostic: &Diagnostic,
     tree: &ast::SourceFile,
+    local_fns: &LocalFns<'a>,
 ) -> Option<Fix> {
     let Some(Location::Span(span)) = diagnostic.location else {
         return None;
@@ -735,72 +1016,138 @@ fn extend_annotation(
     // main, tests, constants, and handler operations cannot propagate effects this way, and the
     // same codes are given to a function value whose E or R does not fit, which has no clause to
     // extend.
-    if !program.types.diags.iter().any(|d| {
+    let missing = program.types.diags.iter().find_map(|d| {
         d.span
-            .is_some_and(|s| s.module == module && s.range == span.range)
-            && if effects {
-                matches!(
-                    d.kind,
-                    DiagnosticKind::UnhandledEffects {
-                        context: EffectContext::Declared,
-                        ..
-                    }
-                )
-            } else {
-                matches!(d.kind, DiagnosticKind::UnhandledErrors { .. })
-            }
-    }) {
-        return None;
-    }
-    let f = tree
-        .fn_decls()
-        .find(|f| f.syntax().text_range().contains_range(span.range))?;
-    let name = f.name()?;
-    let def = program.hir.defs.iter().find_map(|(def, data)| {
-        data.span
-            .is_some_and(|s| s.module == module && s.range == name.text_range())
-            .then_some(def)
+            .filter(|s| s.module == module && s.range == span.range)?;
+        match &d.kind {
+            DiagnosticKind::UnhandledEffects {
+                effects: missing,
+                context: EffectContext::Declared,
+                ..
+            } if effects => Some(missing),
+            DiagnosticKind::UnhandledErrors {
+                errors: missing, ..
+            } if !effects => Some(missing),
+            _ => None,
+        }
     })?;
-    let Item::Fn(item) = program.hir.item(def)? else {
-        return None;
-    };
-    let body = item.body?;
-    let sig = program.types.sigs.get(def)?;
-    let Ty::Fn(ty) = &sig.scheme.ty else {
-        return None;
-    };
-    let (body_row, declared_row, kind, clause) = if effects {
+    let f = function_around(program, module, tree.syntax(), span.range, local_fns)?;
+    let (body_row, declared_row, kind) = if effects {
         (
-            program.types.effects.get(body)?,
-            &ty.uses,
+            program.types.effects.get(f.body)?,
+            &f.ty.uses,
             SyntaxKind::USES_CLAUSE,
-            "uses",
         )
     } else {
         (
-            program.types.errors.get(body)?,
-            &ty.fails,
+            program.types.errors.get(f.body)?,
+            &f.ty.fails,
             SyntaxKind::FAILS_CLAUSE,
-            "fails",
         )
     };
-    let row = visible(
-        &body_row.union(declared_row),
-        item.sig.type_params.len() as u32,
-    );
-    if row.is_empty() || !Names::new(program, analysis, module).writable_row(&row) {
+    let cons = &program.types.ty_table.cons;
+    let names = Names::new(program, analysis, module);
+    let mut added = Vec::new();
+    // The declared set has the sets of the function-typed parameters too, which no clause names.
+    for e in body_row.elems() {
+        if declared_row.contains(e) || !in_clause(program, e, f.declared) {
+            continue;
+        }
+        let e = Row::from_elems([e.clone()]);
+        if !names.writable_row(&e) {
+            return None;
+        }
+        added.push(if effects {
+            e.display_effects(cons, f.params).to_string()
+        } else {
+            e.display_with(cons, f.params).to_string()
+        });
+    }
+    // The clause of a local fn cannot name a capability that the fn captures, nor the hidden set
+    // of a parameter of the fn around it.
+    if !added.iter().any(|a| missing.iter().any(|m| m == a)) {
         return None;
     }
-    let cons = &program.types.ty_table.cons;
-    let params = &sig.scheme.params;
-    let value = if effects {
-        row.display_uses(cons, params).to_string()
+    added.sort();
+    let (edit, clause) = add_to_clause(&f.node, kind, &added)?;
+    let name = if effects { "uses" } else { "fails" };
+    Some((format!("Add missing {name}: `{clause}`"), vec![edit]))
+}
+
+/// Whether a clause can name `e`, an element of the E or R of a body. The hidden set of a
+/// function-typed parameter has no name. In a local fn, whose type is not generalized, it is a set
+/// variable, and R has the capabilities themselves. The E of a loop expression also has the
+/// `break`s that leave it, which are no errors (`[fn.loop]`).
+fn in_clause(program: &TypedProgram, e: &RowElem, declared: u32) -> bool {
+    match e {
+        RowElem::Tag(tag) => {
+            Some(tag.def) != program.hir.std_def("Generator", "Break")
+                && !tag.args.iter().any(|t| mentions_hidden(t, declared))
+        }
+        RowElem::Of(ty) => !mentions_hidden(ty, declared),
+        RowElem::Bound(i) => *i < declared,
+        RowElem::Var(_) | RowElem::Cap(_) => false,
+    }
+}
+
+/// Adds `names` to the `fails` or `uses` clause of `f` (a FN_DECL, LOCAL_FN or LOOP_EXPR), after
+/// what it says, which stays as it is written, comments included. Also returns what the clause then
+/// says, on one line.
+fn add_to_clause(f: &SyntaxNode, kind: SyntaxKind, names: &[String]) -> Option<(Edit, String)> {
+    let effects = kind == SyntaxKind::USES_CLAUSE;
+    let (keyword, separator) = if effects {
+        ("uses", ", ")
     } else {
-        row.display_with(cons, params).to_string()
+        ("fails", " | ")
     };
-    let replacement = format!("{clause} {value}");
-    let edit = clause_edit(&f, kind, &replacement)?;
-    Some((format!("Add missing {clause}: `{replacement}`"), vec![edit]))
+    let clause_of = |names: &[String]| match names.join(separator) {
+        names if effects => format!("{keyword} {{ {names} }}"),
+        names => format!("{keyword} {names}"),
+    };
+    let Some(clause) = f.children().find(|n| n.kind() == kind) else {
+        let text = clause_of(names);
+        return Some((clause_edit(f, kind, &text)?, text));
+    };
+    let set = clause.children().next()?;
+    let token = |kind| set.children_with_tokens().find(|e| e.kind() == kind);
+    let added = names.join(separator);
+    let elements: Vec<SyntaxNode> = set.children().collect();
+    // Where they go in the text of the set, and with what.
+    let (at, inserted) = match elements.last() {
+        Some(last) => (last.text_range().end(), format!("{separator}{added}")),
+        None if token(SyntaxKind::COMMENT).is_none() => {
+            let text = clause_of(names);
+            return Some(((clause.text_range(), text.clone()), text));
+        }
+        None if effects => {
+            let brace = token(SyntaxKind::L_BRACE)?;
+            (brace.text_range().end(), format!(" {added}"))
+        }
+        // `fails` takes no braces around errors.
+        None => return None,
+    };
+    // The keyword is written anew: an old clause may say `use` (E1404).
+    let source = clause.text();
+    let start = clause.text_range().start();
+    let after_keyword = clause.first_token()?.text_range().end() - start;
+    let (from, at) = (set.text_range().start() - start, at - start);
+    let (open, close) = if effects && token(SyntaxKind::L_BRACE).is_none() {
+        ("{ ", " }")
+    } else {
+        ("", "")
+    };
+    let text = format!(
+        "{keyword}{}{open}{}{inserted}{}{close}",
+        source.slice(after_keyword..from),
+        source.slice(from..at),
+        source.slice(at..),
+    );
+    let written = elements.iter().map(|e| {
+        let text = e.text().to_string();
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    });
+    let all: Vec<String> = written.chain(names.iter().cloned()).collect();
+    Some(((clause.text_range(), text), clause_of(&all)))
 }
 
 fn imports(
@@ -825,7 +1172,13 @@ fn imports(
             ))
         })
         .collect();
-    let at = tree.imports().last().map(|i| i.syntax().text_range().end());
+    // After the last import, past a comment on its line.
+    let at = tree.imports().last().map(|i| {
+        let end = usize::from(i.syntax().text_range().end());
+        let rest = text[end..].split(['\r', '\n']).next().unwrap_or("");
+        TextSize::try_from(end + rest.len()).expect("a position in the file")
+    });
+    let newline = newline(text);
     let mut paths = Vec::new();
     if qualified {
         for (target, data) in analysis.modules.iter() {
@@ -857,8 +1210,8 @@ fn imports(
         .into_iter()
         .map(|path| {
             let (at, inserted) = match at {
-                Some(at) => (at, format!("\nimport {path}")),
-                None => (TextSize::from(0), format!("import {path}\n")),
+                Some(at) => (at, format!("{newline}import {path}")),
+                None => (TextSize::from(0), format!("import {path}{newline}")),
             };
             fix(
                 format!("Import `{path}`"),
