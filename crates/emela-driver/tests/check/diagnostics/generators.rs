@@ -41,7 +41,7 @@ fn implementations() {
     insta::assert_snapshot!(rendered(IMPLEMENTATIONS));
 }
 
-/// `break` belongs to the innermost `for` that encloses it in the same function (`[fn.for]`). The
+/// `break` belongs to the innermost `for` that encloses it in the same function (`[fn.loop]`). The
 /// body of a loop is not a function; an anonymous function, a local fn and the right side of `<-`
 /// are.
 #[test]
@@ -384,7 +384,7 @@ fn main() { () }
 
 /// The capability of Yield is an ordinary one: it cannot leave the body (E4405), and a function bound
 /// to a variable is not generalized over the capability it takes, so a `for` cannot use it
-/// (`[effect.escape]`, `[fn.for]`).
+/// (`[effect.escape]`, `[fn.loop]`).
 #[test]
 fn capability_that_leaves() {
     insta::assert_snapshot!(rendered(

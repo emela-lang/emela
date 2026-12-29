@@ -392,21 +392,24 @@ impl<'a> Verifier<'a> {
         self.path.pop();
     }
 
-    /// Checks arguments against parameter types.
-    fn args(&mut self, args: &'a [Expr], params: &[TypeId]) {
-        if args.len() != params.len() {
-            self.error(format!(
-                "{} arguments for {} parameters",
-                args.len(),
-                params.len()
-            ));
+    /// Checks arguments against `n` parameters, whose types `param` gives. The types are asked for
+    /// one at a time: this runs for every call of every check, so it makes no list of them.
+    fn args(
+        &mut self,
+        args: &'a [Expr],
+        n: usize,
+        param: &dyn Fn(&mut Typer<'a>, usize) -> TypeId,
+    ) {
+        if args.len() != n {
+            self.error(format!("{} arguments for {n} parameters", args.len()));
         }
         for (i, arg) in args.iter().enumerate() {
-            match params.get(i) {
-                Some(&p) => self.sub_expect(Seg::Index("arg", i), arg, p),
-                None => {
-                    self.sub(Seg::Index("arg", i), arg);
-                }
+            let seg = Seg::Index("arg", i);
+            if i < n {
+                let expected = param(&mut self.t, i);
+                self.sub_expect(seg, arg, expected);
+            } else {
+                self.sub(seg, arg);
             }
         }
     }
@@ -471,9 +474,10 @@ impl<'a> Verifier<'a> {
                         info.ty_params
                     ));
                 }
-                let (params, ret) = self.t.builtin_sig(*op, ty_args);
-                self.args(args, &params);
-                ret
+                self.args(args, info.params.len(), &|t, i| {
+                    t.builtin_param(*op, i, ty_args)
+                });
+                self.t.builtin_ret(*op, ty_args)
             }
             Expr::Ctor {
                 ctor,
@@ -494,8 +498,8 @@ impl<'a> Verifier<'a> {
                     self.error(format!("no constructor {} in {}", ctor.variant, def.name));
                     return TypeId::ANY;
                 }
-                let fields = self.t.field_types(*ctor, ty_args);
-                self.args(args, &fields);
+                let fields = &m.variant(*ctor).tys;
+                self.args(args, fields.len(), &|t, i| t.subst(fields[i], ty_args));
                 self.t.intern(Type::Enum(ctor.enum_id, ty_args.clone()))
             }
             Expr::Field { base, ctor, index } => {
@@ -660,10 +664,9 @@ impl<'a> Verifier<'a> {
             }
             Expr::Recur(args) => {
                 match self.loops.last() {
-                    Some(vars) => {
-                        let tys: Vec<TypeId> = vars.iter().map(|&v| m.locals[v].ty).collect();
+                    Some(&vars) => {
                         self.path.push(Seg::Name("recur"));
-                        self.args(args, &tys);
+                        self.args(args, vars.len(), &|_, i| m.locals[vars[i]].ty);
                         self.path.pop();
                     }
                     None => self.error("recur outside a loop".to_owned()),
@@ -884,13 +887,15 @@ impl<'a> Verifier<'a> {
                         func.name, func.suspends
                     ));
                 }
-                let (params, ret) = self.t.direct_sig(*f, ty_args);
-                self.args(args, &params);
-                ret
+                // The evidence table is one of the parameters.
+                self.args(args, func.params.len(), &|t, i| {
+                    t.subst(m.locals[func.params[i]].ty, ty_args)
+                });
+                self.t.subst(func.ret, ty_args)
             }
             Callee::Indirect(c) => {
                 let ct = self.sub(Seg::Name("callee"), c);
-                let Type::Fn(f) = self.t.ty(ct).clone() else {
+                let Type::Fn(f) = self.t.ty(ct) else {
                     if !matches!(ct, TypeId::ANY | TypeId::NEVER) {
                         let message = format!("calling a {}", self.name(ct));
                         self.error(message);
@@ -904,20 +909,22 @@ impl<'a> Verifier<'a> {
                         TypeId::ANY
                     };
                 };
-                if f.fails && !fails {
+                let (declared, ret, ev) = (f.params.len(), f.ret, f.ev);
+                let (may_fail, may_suspend) = (f.fails, f.suspends);
+                if may_fail && !fails {
                     self.error("a call to a fallible function value not marked fails".to_owned());
                 }
-                if f.suspends && !suspends {
+                if may_suspend && !suspends {
                     self.error(
                         "a call to a suspending function value not marked suspends".to_owned(),
                     );
                 }
-                let mut params = f.params.clone();
-                if f.ev {
-                    params.push(TypeId::EVIDENCE);
-                }
-                self.args(args, &params);
-                f.ret
+                let params = declared + usize::from(ev);
+                self.args(args, params, &|t, i| match t.ty(ct) {
+                    Type::Fn(f) if i < declared => f.params[i],
+                    _ => TypeId::EVIDENCE,
+                });
+                ret
             }
             Callee::Op {
                 handler,
@@ -958,9 +965,8 @@ impl<'a> Verifier<'a> {
                         o.type_params
                     ));
                 }
-                let (params, ret) = self.t.op_sig(*effect, *op, ty_args);
-                self.args(args, &params);
-                ret
+                self.args(args, o.params.len(), &|t, i| t.subst(o.params[i], ty_args));
+                self.t.subst(o.ret, ty_args)
             }
         }
     }
@@ -1013,12 +1019,9 @@ impl<'a> Verifier<'a> {
             Pat::Bind(l) => self.expect(ty, m.locals[*l].ty, "binding"),
             Pat::Lit(lit) => self.expect(lit_type(lit), ty, "literal pattern"),
             Pat::Ctor { ctor, fields } => {
-                let fields_tys = match self.t.ty(ty) {
-                    Type::Enum(id, args) if *id == ctor.enum_id => {
-                        let args = args.clone();
-                        Some(self.t.field_types(*ctor, &args))
-                    }
-                    _ if unknown => None,
+                let known = match self.t.ty(ty) {
+                    Type::Enum(id, _) if *id == ctor.enum_id => true,
+                    _ if unknown => false,
                     _ => {
                         let message = format!(
                             "pattern {}.{} against {}",
@@ -1027,24 +1030,21 @@ impl<'a> Verifier<'a> {
                             self.name(ty)
                         );
                         self.error(message);
-                        None
+                        false
                     }
                 };
-                if let Some(tys) = &fields_tys
-                    && tys.len() != fields.len()
-                {
+                let declared = m.variant(*ctor).tys.len();
+                if known && declared != fields.len() {
                     self.error(format!(
-                        "{} field patterns for {} fields",
-                        fields.len(),
-                        tys.len()
+                        "{} field patterns for {declared} fields",
+                        fields.len()
                     ));
                 }
                 for (i, f) in fields.iter().enumerate() {
-                    let t = fields_tys
-                        .as_ref()
-                        .and_then(|tys| tys.get(i).copied())
-                        .unwrap_or(TypeId::ANY);
-                    self.pat(f, t);
+                    if !matches!(f, Pat::Wild) {
+                        let t = self.t.field_type(ty, *ctor, i).unwrap_or(TypeId::ANY);
+                        self.pat(f, t);
+                    }
                 }
             }
             Pat::Tuple(ps) => {
