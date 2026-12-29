@@ -296,9 +296,13 @@ pub(crate) struct BodyInfer<'a> {
     /// an element of the set, or recorded by an error tag in the set (`[type.rules]`).
     cap_provenance: FxHashMap<(RowVar, crate::ty::CapId), Option<Span>>,
     /// The skolems that reached the R of a definition or of an expression outside the call that
-    /// made them, and those reported as leaving through a value ([`Self::report_reused`]).
-    reused_skolems: Vec<(u32, crate::ty::CapElem)>,
+    /// made them, with the place to report when the function that received one has no span, and
+    /// those reported as leaving through a value ([`Self::report_reused`]).
+    reused_skolems: Vec<(u32, crate::ty::CapElem, Option<Span>)>,
     leaked_skolems: Vec<u32>,
+    /// The skolems in the types of the definitions referred to, with the first reference. They were
+    /// made when those definitions were inferred, so their numbers mean nothing here.
+    foreign_skolems: FxHashMap<u32, Span>,
     /// `escape` inner expressions, the errors their arms catch and their arm `_`, for the W3201
     /// check.
     escapes: Vec<errors::Escape>,
@@ -539,6 +543,7 @@ impl<'a> BodyInfer<'a> {
             cap_provenance: FxHashMap::default(),
             reused_skolems: Vec::new(),
             leaked_skolems: Vec::new(),
+            foreign_skolems: FxHashMap::default(),
             expr_effects: SparseMap::new(),
             ops: SparseMap::new(),
             member_opens: SparseMap::new(),
@@ -1438,6 +1443,15 @@ impl<'a> BodyInfer<'a> {
             self.require_immediate(def, &sig.scheme.params, &rows, span);
             self.require_traits(&sig.scheme.params, &tys, span);
             self.require_known_self(def, &sig.scheme, &tys, span);
+            sig.scheme.ty.visit(&mut |t| {
+                if let Ty::Fn(f) = t {
+                    for c in f.uses.caps() {
+                        if let crate::ty::CapId::Skolem(i) = c.id {
+                            self.foreign_skolems.entry(i).or_insert(span);
+                        }
+                    }
+                }
+            });
             let ty = substitute(&sig.scheme.ty, &tys, &rows);
             return (self.anchor_names(&ty), tys, rows);
         }

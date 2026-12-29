@@ -2539,6 +2539,17 @@ fn fresh[T](g: fn(use Counter) -> T) -> T {
   }
 }
 
+fn local() -> Int {
+  fn h(c: use Counter) -> Int { c.next() }
+  fresh(h) + fresh(h)
+}
+
+fn inside() -> Int {
+  h = |c: use Counter| c.next()
+  k = || fresh(h)
+  k()
+}
+
 fn main() {
   h = |c: use Counter| c.next()
   _ = fresh(h) + fresh(h)

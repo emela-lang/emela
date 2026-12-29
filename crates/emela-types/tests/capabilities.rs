@@ -1777,7 +1777,7 @@ fn allowed() -> Int {
 
 /// A function bound inside a function is not generalized over the capability that it takes
 /// (`[fn.block]`): one placed at a quantified function type and used elsewhere too is E4405 where it
-/// was placed, once. One whose type is written, or a top-level fn, can be used any number of times
+/// each place where it was placed. One whose type is written, or a top-level fn, can be used any number of times
 /// (#1179).
 #[test]
 fn quantified_function_used_elsewhere() {
@@ -1814,6 +1814,41 @@ fn local_fn() -> Int {
 fn uses_written() -> Int uses { Counters } {
   h = |c: use Counter| c.next()
   fresh(h) + fresh(h)
+}
+
+fn inside_a_lambda() -> Int {
+  with Plain {
+    h = |c: use Counter| c.next()
+    k = || fresh(h) + fresh(h)
+    k()
+  }
+}
+
+fn bound_outside_the_with() -> Int {
+  h = |c: use Counter| c.next()
+  with Plain {
+    fresh(h)
+  }
+}
+
+fn through_a_type_argument() -> Int {
+  with Plain {
+    h = |c: use Counter| c.next()
+    (n, _) = State.run(h, || {
+      s <- State[fn(use Counter) -> Int]
+      fresh(s.get())
+    })
+    n + fresh(h)
+  }
+}
+
+fn left_in_r() -> Int {
+  h = |c: use Counter| c.next()
+  fresh(h) + fresh(h)
+}
+
+fn calls_it() -> Int uses { Counters } {
+  fresh(top) + left_in_r()
 }
 
 fn returned_too() {

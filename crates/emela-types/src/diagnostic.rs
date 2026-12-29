@@ -827,8 +827,13 @@ pub enum LeakFrom {
     Call(SmolStr),
     /// An operation, the init or the release of the handler whose `self` it is.
     Handler(SmolStr),
-    /// A function placed at a quantified function type, which receives the capability.
+    /// A function placed at a quantified function type, which receives the capability and returns
+    /// it, or fails with it.
     Quantified,
+    /// The same, when the capability goes into a type fixed outside the function: the function puts
+    /// it in a value outside, or the function is bound to a name outside, and its parameter has the
+    /// one type of that name.
+    QuantifiedKept,
     /// The same, when the function neither returns the capability nor keeps it: it is bound to a
     /// name and used elsewhere too, and its type is not generalized over the capability that it
     /// takes (`[fn.block]`), so the other use has the capability in its R.

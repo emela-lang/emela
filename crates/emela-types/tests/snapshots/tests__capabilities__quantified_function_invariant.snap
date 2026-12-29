@@ -46,7 +46,7 @@ inv_consumer_with_c1: fn() -> Int uses { any }
   g: fn(use Counter) -> Int uses { any }
   k: fn(Holder[fn(use Counter) -> Int fails {} uses { any }]) -> Int uses { any, c1 }
 `|xs| [c, ..xs]` effect set mismatch: expected `uses {}`, found `uses { any }`
-`Holder(val: h)` CapabilityLeak { cap: "Counter", from: Quantified, made_at: None }
+`Holder(val: h)` CapabilityLeak { cap: "Counter", from: QuantifiedKept, made_at: None }
 `|xs| [c, ..xs]` effect set mismatch: expected `uses {}`, found `uses { any }`
-`take_holder` CapabilityLeak { cap: "Counter", from: Quantified, made_at: None }
+`take_holder` CapabilityLeak { cap: "Counter", from: QuantifiedKept, made_at: None }
 `k` CapabilityLeak { cap: "c1", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 2091..2104 }) }

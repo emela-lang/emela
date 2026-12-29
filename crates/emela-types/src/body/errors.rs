@@ -1163,7 +1163,9 @@ impl BodyInfer<'_> {
                                 continue;
                             };
                             match cap.id {
-                                CapId::Skolem(i) => self.reused_skolems.push((i, cap.clone())),
+                                CapId::Skolem(i) => {
+                                    self.reused_skolems.push((i, cap.clone(), span))
+                                }
                                 _ => self.push_leak(cap, span),
                             }
                         }
@@ -2053,9 +2055,13 @@ impl BodyInfer<'_> {
     /// where it leaves.
     pub(super) fn push_leak(&mut self, cap: &CapElem, span: Option<Span>) {
         let program = self.program;
-        if let CapId::Skolem(i) = cap.id {
-            self.leaked_skolems.push(i);
-        }
+        let span = match cap.id {
+            CapId::Skolem(i) => {
+                self.leaked_skolems.push(i);
+                span.or_else(|| self.skolem_place(i))
+            }
+            _ => span,
+        };
         let (from, made_at) = match cap.id {
             CapId::Item { with, item } => {
                 let made_at = match &program.exprs[with].kind {
@@ -2089,7 +2095,7 @@ impl BodyInfer<'_> {
                 LeakFrom::Call(self.receiving_callee(binder)),
                 Some(program.exprs[binder].span),
             ),
-            CapId::Quant(_) | CapId::Skolem(_) => (LeakFrom::Quantified, None),
+            CapId::Quant(_) | CapId::Skolem(_) => (LeakFrom::QuantifiedKept, None),
         };
         let name = match cap.id {
             // The set has no name in the source: the effect says what leaves.
@@ -2181,7 +2187,8 @@ impl BodyInfer<'_> {
                 }
                 if !self.ctx.may_hold(v, c) {
                     if effects && let CapId::Skolem(i) = c.id {
-                        self.reused_skolems.push((i, c.clone()));
+                        let span = self.ctx.row_var_span(v);
+                        self.reused_skolems.push((i, c.clone(), span));
                         continue;
                     }
                     let span = self
@@ -2203,25 +2210,52 @@ impl BodyInfer<'_> {
     pub(super) fn report_reused(&mut self) {
         let leaked = std::mem::take(&mut self.leaked_skolems);
         let mut reused = std::mem::take(&mut self.reused_skolems);
-        reused.sort_by_key(|&(i, _)| i);
-        reused.dedup_by_key(|&mut (i, _)| i);
-        for (i, cap) in reused {
-            let span = self.ctx.skolem_span(i);
+        // Of one skolem, the entry that has a place comes first.
+        reused.sort_by_key(|&(i, _, span)| (i, span.is_none()));
+        reused.dedup_by_key(|&mut (i, ..)| i);
+        for (i, cap, place) in reused {
+            let span = self.skolem_place(i).or(place);
+            if leaked.contains(&i) {
+                // The leak through the value may have been found where nothing has a span.
+                for d in &mut self.diags {
+                    if let DiagnosticKind::CapabilityLeak {
+                        from: LeakFrom::QuantifiedKept,
+                        ..
+                    } = d.kind
+                    {
+                        d.span = d.span.or(span);
+                    }
+                }
+                continue;
+            }
             let reported = |d: &Diagnostic| {
                 d.span == span && matches!(d.kind, DiagnosticKind::CapabilityLeak { .. })
             };
-            if leaked.contains(&i) || self.diags.iter().any(reported) {
+            if span.is_some() && self.diags.iter().any(reported) {
                 continue;
             }
             self.diags.push(Diagnostic {
                 span,
                 kind: DiagnosticKind::CapabilityLeak {
                     cap: self.program.defs[cap.tag.def].name.clone(),
-                    from: LeakFrom::QuantifiedReuse,
+                    from: if self.foreign_skolems.contains_key(&i) {
+                        LeakFrom::QuantifiedKept
+                    } else {
+                        LeakFrom::QuantifiedReuse
+                    },
                     made_at: None,
                 },
             });
         }
+    }
+
+    /// Where the skolem `i` comes from: the reference to the definition whose type has it, or the
+    /// function that it was made for.
+    fn skolem_place(&self, i: u32) -> Option<Span> {
+        self.foreign_skolems
+            .get(&i)
+            .copied()
+            .or_else(|| self.ctx.skolem_span(i))
     }
 
     /// Reports the set variables whose solutions contain themselves (E3002,
