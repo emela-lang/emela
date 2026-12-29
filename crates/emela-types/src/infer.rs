@@ -45,6 +45,10 @@ pub(crate) enum Origin {
         def: Option<DefId>,
         swapped: bool,
     },
+    /// The sets inside the type arguments of an effect that a body requires fit those of the
+    /// declared one. Comparing the two effects adds this while solving; an index into
+    /// `BodyInfer::inner_sets`, which has the effect.
+    InnerSets(usize),
     /// The E (R) of a definition's body is contained in the declared E (R).
     Body(DefId),
     /// The E of the body of a handler's `index`-th operation is contained in the E of the effect's
@@ -440,6 +444,13 @@ impl InferCtx {
     /// How many inclusion constraints there are. Solving repeats until a round adds none.
     pub(crate) fn subset_count(&self) -> usize {
         self.subsets.len()
+    }
+
+    /// Gives the constraints after the first `count` the origin `origin`.
+    pub(crate) fn set_origins_after(&mut self, count: usize, origin: &Origin) {
+        for c in &mut self.subsets[count..] {
+            c.origin = origin.clone();
+        }
     }
 
     #[cfg(test)]

@@ -64,6 +64,16 @@ struct Lower {
     span: Option<Span>,
 }
 
+/// An element of the E or R of a body that has sets inside its type arguments, compared with a
+/// declared set ([`Origin::InnerSets`]).
+pub(super) struct InnerSets {
+    kind: SetKind,
+    elem: RowElem,
+    body: ExprId,
+    /// The definition whose type parameters the sets name.
+    def: Option<DefId>,
+}
+
 /// An `escape`, kept for the W3201 check after the error sets are solved.
 pub(super) struct Escape {
     /// The inner expression.
@@ -847,6 +857,8 @@ impl BodyInfer<'_> {
         // Set variables with an upper bound (contained in a set without set variables, or in a
         // declared set of a local fn that does not hold them). Not generalized.
         let mut upper: FxHashSet<RowVar> = FxHashSet::default();
+        // The constraints on those sets, with a set variable in `sub`.
+        let mut fixed: Vec<(&Subset, Row, Row)> = Vec::new();
         for c in &subsets {
             let sub = self.ctx.resolve_row(&c.sub);
             let sup = self.ctx.resolve_row(&c.sup);
@@ -869,7 +881,9 @@ impl BodyInfer<'_> {
                                 own: Vec::new(),
                                 keep: Keep::All,
                                 span: match &c.origin {
-                                    Origin::Coerce { span, .. } => *span,
+                                    Origin::Coerce { .. } | Origin::InnerSets(_) => {
+                                        self.origin_span(&c.origin)
+                                    }
                                     _ => None,
                                 },
                             };
@@ -890,25 +904,9 @@ impl BodyInfer<'_> {
                             ceilings.entry(v).or_default().push((c.kind, sup.clone()));
                         }
                     }
-                    // A tag with set type arguments is contained when its sets are contained in
-                    // those of the other tag (`InferCtx::same_tag`). Comparing them adds those
-                    // constraints; add them here too, so that they are solved and checked like
-                    // the others, also when this set has no set variable.
-                    let nested = sub.elems().iter().any(|e| {
-                        e.effect_tag()
-                            .is_some_and(|t| t.args.iter().any(|a| matches!(a, Ty::Set(..))))
-                    });
-                    if nested {
-                        let saved = self.ctx.origin();
-                        let (span, def) = match &c.origin {
-                            Origin::Coerce { span, def, .. } => (*span, *def),
-                            origin => (self.origin_span(origin), None),
-                        };
-                        self.ctx.set_origin(span, def);
-                        for e in sub.elems() {
-                            self.contains_elem(c.kind, &sup, e);
-                        }
-                        self.ctx.set_origin(saved.0, saved.1);
+                    self.compare_inner_sets(c, &sub, &sup);
+                    if sub.vars().next().is_some() {
+                        fixed.push((c, sub, sup));
                     }
                 }
             }
@@ -1062,6 +1060,13 @@ impl BodyInfer<'_> {
                 break;
             }
         }
+        for (c, sub, sup) in fixed {
+            for v in sub.vars() {
+                if let Some(row) = solution.get(&v) {
+                    self.compare_inner_sets(c, row, &sup);
+                }
+            }
+        }
         self.ctx.set_row_solution(solution);
         // The capabilities that an error tag records in its set type arguments (`[type.rules]`)
         // are known once those sets are solved. They entered the set variable where the first tag
@@ -1077,6 +1082,91 @@ impl BodyInfer<'_> {
                     }
                 }
             }
+        }
+    }
+
+    /// Compares the elements of `sub` that have sets inside their type arguments with `sup`, for a
+    /// constraint `c` whose `sup` takes no more elements.
+    ///
+    /// `State[fn() -> Int]` is contained when its sets are those of the other tag, and
+    /// `Tasks[E, R]` when they are contained in those (`InferCtx::same_tag`). Comparing them adds
+    /// constraints on the inner sets. They have to be added while solving: only those are solved
+    /// and checked.
+    fn compare_inner_sets(&mut self, c: &Subset, sub: &Row, sup: &Row) {
+        for e in sub.elems() {
+            let has_sets = |t: &Tag| {
+                let mut found = false;
+                for arg in &t.args {
+                    arg.visit(&mut |ty| {
+                        found |= matches!(ty, Ty::Set(..) | Ty::Fn(_) | Ty::Cap(..));
+                    });
+                }
+                found
+            };
+            if !e.effect_tag().is_some_and(has_sets) || sup.contains(e) {
+                continue;
+            }
+            let saved = self.ctx.origin();
+            let def = match &c.origin {
+                Origin::Coerce { def, .. } => *def,
+                _ => None,
+            };
+            self.ctx.set_origin(self.origin_span(&c.origin), def);
+            let count = self.ctx.subset_count();
+            self.contains_elem(c.kind, sup, e);
+            self.ctx.set_origin(saved.0, saved.1);
+            if self.ctx.subset_count() == count {
+                continue;
+            }
+            let origin = match (&c.origin, self.origin_body(&c.origin)) {
+                (Origin::InnerSets(_), _) => c.origin.clone(),
+                (_, Some((body, def))) => {
+                    self.inner_sets.push(InnerSets {
+                        kind: c.kind,
+                        elem: e.clone(),
+                        body,
+                        def,
+                    });
+                    Origin::InnerSets(self.inner_sets.len() - 1)
+                }
+                (_, None) => continue,
+            };
+            self.ctx.set_origins_after(count, &origin);
+        }
+    }
+
+    /// The body whose E or R is the subset of a constraint with this origin, and the definition
+    /// whose type parameters it names.
+    fn origin_body(&self, origin: &Origin) -> Option<(ExprId, Option<DefId>)> {
+        let program = self.program;
+        let part = |handler: DefId, release: bool| {
+            (self.handler_parts.iter())
+                .find(|p| p.handler == handler && p.release == release)
+                .map(|p| (p.body, Some(handler)))
+        };
+        match *origin {
+            Origin::Body(def) | Origin::Closed(def) => {
+                let body = match program.item(def) {
+                    Some(Item::Const(item)) => Some(item.value),
+                    _ => fn_parts(program, def).and_then(|p| p.body),
+                };
+                Some((body?, Some(def)))
+            }
+            Origin::LocalFn(local) => {
+                let body = self.local_fns.get(local)?.body;
+                Some((body, self.local_owner.get(local).copied()))
+            }
+            Origin::HandlerOp { handler, index } => (self.handler_bodies.iter())
+                .find(|b| b.handler == handler && b.index == index)
+                .map(|b| (b.body, Some(handler))),
+            Origin::Release(handler) => part(handler, true),
+            Origin::MemberInit(handler) => part(handler, false),
+            Origin::LayerArg { arg, .. } => Some((arg, None)),
+            Origin::Coerce { .. }
+            | Origin::InnerSets(_)
+            | Origin::HandlerPart
+            | Origin::Lambda
+            | Origin::Instance => None,
         }
     }
 
@@ -1106,6 +1196,7 @@ impl BodyInfer<'_> {
 
     /// Pushes diagnostics for constraints the solution does not satisfy.
     fn check_subsets(&mut self, subsets: &[Subset]) {
+        let mut rows = Vec::new();
         for c in subsets {
             let sub = self.ctx.resolve_row(&c.sub);
             let sup = self.ctx.resolve_row(&c.sup);
@@ -1118,8 +1209,12 @@ impl BodyInfer<'_> {
             if missing.is_empty() {
                 continue;
             }
+            let origin = match c.origin {
+                Origin::InnerSets(i) => &self.locate_inner_sets(i, &mut rows),
+                _ => &c.origin,
+            };
             if c.kind == SetKind::Caps {
-                self.report_caps(c, &sup, &missing);
+                self.report_caps(origin, &sup, &missing);
                 continue;
             }
             // In R, the name of an effect is the effect (`[type.rules]`).
@@ -1134,7 +1229,7 @@ impl BodyInfer<'_> {
                 .into_iter()
                 .partition(|e| matches!(e, RowElem::Cap(_)));
             if !caps.is_empty() {
-                match &c.origin {
+                match origin {
                     Origin::Coerce { span, def, swapped } => {
                         let params = def.map(|d| self.def_params(d)).unwrap_or_default();
                         let cons = &self.ty_table.cons;
@@ -1169,7 +1264,7 @@ impl BodyInfer<'_> {
                     continue;
                 }
             }
-            match (&c.origin, c.kind) {
+            match (origin, c.kind) {
                 (Origin::Body(def), SetKind::Errors) => self.report_unhandled(*def, &missing),
                 (Origin::HandlerOp { handler, index }, SetKind::Errors) => {
                     self.report_unhandled_op(*handler, *index, &missing)
@@ -1232,7 +1327,10 @@ impl BodyInfer<'_> {
                 }
                 // Lambda types' E and R, handler dependencies and the E and R of references
                 // within the group are set variables, so these always hold.
-                (Origin::Lambda | Origin::HandlerPart | Origin::Instance, _)
+                (
+                    Origin::Lambda | Origin::HandlerPart | Origin::Instance | Origin::InnerSets(_),
+                    _,
+                )
                 | (Origin::HandlerOp { .. }, SetKind::Effects)
                 | (_, SetKind::Caps) => {}
             }
@@ -1662,6 +1760,33 @@ impl BodyInfer<'_> {
         rows
     }
 
+    /// The origin to report the mismatch of [`Self::inner_sets`]`[i]` at: the expression that the
+    /// element comes from ([`Self::origin_of`]). `rows` has the resolved rows made so far.
+    fn locate_inner_sets(
+        &mut self,
+        i: usize,
+        rows: &mut Vec<(SetKind, SparseMap<ExprId, Row>)>,
+    ) -> Origin {
+        let InnerSets {
+            kind,
+            ref elem,
+            body,
+            def,
+        } = self.inner_sets[i];
+        let elem = self.ctx.resolve_row(&Row::from_elems([elem.clone()]));
+        if !rows.iter().any(|(k, _)| *k == kind) {
+            rows.push((kind, self.resolved_rows(kind)));
+        }
+        let at = (rows.iter().find(|(k, _)| *k == kind))
+            .zip(elem.elems().first())
+            .map_or(body, |((_, rows), e)| self.origin_of(rows, body, e));
+        Origin::Coerce {
+            span: Some(self.program.exprs[at].span),
+            def,
+            swapped: false,
+        }
+    }
+
     /// Groups missing elements by the expression that raised them ([`Self::origin_of`]).
     fn group_by_origin(
         &self,
@@ -1987,8 +2112,8 @@ impl BodyInfer<'_> {
     /// Reports a capability set `missing` that is not contained in `sup` (`[type.rules]`): a
     /// capability that goes into a set fixed outside what made it leaks (E4405); a name or the set
     /// of a parameter is a mismatch of sets.
-    fn report_caps(&mut self, c: &Subset, sup: &Row, missing: &[RowElem]) {
-        let span = self.origin_span(&c.origin);
+    fn report_caps(&mut self, origin: &Origin, sup: &Row, missing: &[RowElem]) {
+        let span = self.origin_span(origin);
         let mut others = Vec::new();
         for e in missing {
             match e {
@@ -1999,7 +2124,7 @@ impl BodyInfer<'_> {
         if others.is_empty() {
             return;
         }
-        let params = match &c.origin {
+        let params = match origin {
             Origin::Coerce { def: Some(d), .. } => self.def_params(*d),
             _ => Vec::new(),
         };
@@ -2032,6 +2157,7 @@ impl BodyInfer<'_> {
         let program = self.program;
         match origin {
             Origin::Coerce { span, .. } => *span,
+            Origin::InnerSets(i) => Some(program.exprs[self.inner_sets[*i].body].span),
             Origin::Body(def) | Origin::Closed(def) => fn_parts(program, *def)
                 .and_then(|p| p.body)
                 .map(|b| program.exprs[b].span)

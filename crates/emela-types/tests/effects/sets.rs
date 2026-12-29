@@ -778,3 +778,95 @@ fn wider_accepted_via_binding() -> () uses { Log } {
 "#
     ));
 }
+
+/// In a function type inside a type argument of an effect, omitted `fails` and `uses` are empty
+/// (`[effect.decl]`), and type arguments are equal, not contained (`[type.rules]`). The sets of
+/// the function that the body gives are compared with those of a declared `uses` too, whether the
+/// type argument is known from the call or only once the sets are solved. The mistake is reported
+/// at the expression that requires the effect.
+#[test]
+fn sets_inside_the_type_arguments_of_a_declared_effect() {
+    insta::assert_snapshot!(render_effects(
+        r#"
+error Oops
+
+effect Cell[A] {
+  fn get() -> A
+  fn put(value: A) -> ()
+}
+
+effect Clock {
+  fn now() -> Int
+}
+
+fn put[A](value: A) -> () uses { Cell[A] } {
+  cell <- Cell[A]
+  cell.put(value)
+}
+
+fn now() -> Int uses { Clock } {
+  clock <- Clock
+  clock.now()
+}
+
+fn oops() -> Int fails Oops { fail Oops }
+
+fn needs_clock() -> () uses { Cell[fn() -> Int] } {
+  _ = 1
+  put(|| now())
+}
+
+fn may_fail() -> () uses { Cell[fn() -> Int] } { put(|| oops()) }
+
+fn named() -> () uses { Cell[fn() -> Int] } { put(oops) }
+
+fn parameter(f: fn() -> Int) -> () uses { Cell[fn() -> Int] } { put(f) }
+
+fn in_a_list() -> () uses { Cell[List[fn(Int) -> Int]] } { put([|n| n + now()]) }
+
+fn inferred() { put(|| now()) }
+
+fn through_inferred() -> () uses { Cell[fn() -> Int] } { inferred() }
+
+fn local() {
+  fn install() -> () uses { Cell[fn() -> Int] } { put(|| now()) }
+  install()
+}
+
+fn read() -> Int uses { Cell[fn() -> Int] } {
+  cell <- Cell[fn() -> Int]
+  f = cell.get()
+  f()
+}
+
+fn reads_what_fails() -> Int uses { Cell[fn() -> Int fails Oops] } { read() }
+
+fn run(f: fn() -> () uses { Cell[fn() -> Int] }) -> () uses { Cell[fn() -> Int] } { f() }
+
+fn argument() { run(|| put(|| now())) }
+
+trait Installs {
+  fn install(self) -> () uses { Cell[fn() -> Int] }
+}
+
+impl Int: Installs {
+  fn install(self) { put(|| self + now()) }
+}
+
+fn fits() -> () uses { Cell[fn() -> Int] } { put(|| 5) }
+
+fn fits_what_fails() -> () uses { Cell[fn() -> Int fails Oops] } {
+  put(|| 5)
+  put(|| oops())
+  put(oops)
+}
+
+fn fits_its_sets[E, R](f: fn() -> Int fails E uses { R }) -> () uses {
+  Cell[fn() -> Int fails E uses { R }]
+} {
+  put(f)
+  put(|| f() + 1)
+}
+"#
+    ));
+}

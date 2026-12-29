@@ -1,0 +1,39 @@
+# A function that never fails, put by a function with a declared `uses` into a `State` whose
+# functions may fail: it is called as one that may (`[effect.decl]`).
+
+import Std.State.{State}
+
+error Late(by: Int)
+
+fn put[S](value: S) -> () uses { State[S] } {
+  st <- State[S]
+  st.set(value)
+}
+
+fn five() -> Int { 5 }
+
+fn late(by: Int) -> Int fails Late { fail Late(by:) }
+
+fn never_late() -> () uses { State[fn() -> Int fails Late] } { put(|| 4) }
+
+fn by_name() -> () uses { State[fn() -> Int fails Late] } { put(five) }
+
+fn always_late(by: Int) -> () uses { State[fn() -> Int fails Late] } { put(|| late(by)) }
+
+fn call() -> Int uses { State[fn() -> Int fails Late] } {
+  st <- State[fn() -> Int fails Late]
+  f = st.get()
+  f() escape { Late(by:) -> 0 - by }
+}
+
+fn main() {
+  with State[fn() -> Int fails Late](|| fail Late(by: 1)) {
+    first = call()
+    never_late()
+    second = call()
+    by_name()
+    third = call()
+    always_late(7)
+    _ = dbg((first, second, third, call()))
+  }
+}
