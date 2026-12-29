@@ -67,8 +67,20 @@ fn pipeline(seed: u32, n: i32, expected: &mut String) -> String {
     format!("fn case_{seed}(n: Int) -> Int {{\n  Array.fold({array}, 0, |s, x| s * 3 - x)\n}}\n")
 }
 
+/// The generated program gives the model's output on JS with `--no-opt` and by default. Its name
+/// ends in `_on_js` so that the run on Bun takes it as well (`tests/opt/mod.rs`).
 #[test]
-fn generated_programs_agree_across_targets_and_optimisation_modes() {
+fn generated_programs_agree_across_optimisation_modes_on_js() {
+    check_generated(&[Platform::Js]);
+}
+
+/// [`generated_programs_agree_across_optimisation_modes_on_js`] on WASM and native C.
+#[test]
+fn generated_programs_agree_across_optimisation_modes_on_wasm_and_native() {
+    check_generated(&[Platform::Wasm, Platform::Native]);
+}
+
+fn check_generated(platforms: &[Platform]) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("main.emel");
     let mut source = String::from("import Std.Array.{Array}\n");
@@ -93,7 +105,7 @@ fn generated_programs_agree_across_targets_and_optimisation_modes() {
     std::fs::write(&path, &source).unwrap();
     let expected = (0, String::new(), expected);
     let mut failures = Vec::new();
-    for platform in [Platform::Js, Platform::Wasm, Platform::Native] {
+    for &platform in platforms {
         if !platform.available() {
             continue;
         }
