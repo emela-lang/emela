@@ -271,6 +271,15 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// x in the callee `x.f` of a method call: `x.f(a)` is `M.f(x, a)` (`[type.rules]`).
+    fn receiver(&self, callee: ExprId) -> Option<ExprId> {
+        self.types.methods.get(callee)?;
+        match self.hir.exprs[callee].kind {
+            ExprKind::Field { base, .. } => Some(base),
+            _ => None,
+        }
+    }
+
     pub(super) fn expr_kind(&mut self, id: ExprId) -> Expr {
         // `self.hir` is `&'a Program`, so a copy lets us read the HIR without borrowing `self`.
         let hir = self.hir;
@@ -279,13 +288,12 @@ impl<'a> Lowerer<'a> {
             ExprKind::Lit(lit) => self.lit(id, lit),
             ExprKind::Path(res) => self.path(id, *res, e.span),
             ExprKind::Call { callee, args } => {
-                let mut written: Vec<ExprId> = args.iter().map(|a| a.value).collect();
-                // A method call `x.f(a)` is `M.f(x, a)` (`[type.rules]`).
-                if let ExprKind::Field { base, .. } = &hir.exprs[*callee].kind
-                    && self.types.methods.get(*callee).is_some()
-                {
-                    written.insert(0, *base);
-                }
+                let receiver = self.receiver(*callee);
+                // A method reference on the right of `by` does not pass `self` (`[trait.impl]`).
+                let by = hir.delegations.get(id);
+                let skip = receiver.is_some() && by.is_some_and(|by| by.takes_self);
+                let args = args.iter().skip(usize::from(skip)).map(|a| a.value);
+                let written = receiver.into_iter().chain(args).collect();
                 self.call(id, *callee, written)
             }
             ExprKind::Binary {
@@ -294,16 +302,19 @@ impl<'a> Lowerer<'a> {
                 rhs,
             } => {
                 // `x |> f(a)` is `f(x, a)`, and `x |> f` is `f(x)` (spec 6.7).
-                let (callee, mut written) = match &hir.exprs[*rhs].kind {
-                    ExprKind::Call { callee, args } => {
-                        (*callee, args.iter().map(|a| a.value).collect())
-                    }
-                    _ => (*rhs, Vec::new()),
+                // `x |> y.f(a)` is `y.f(x, a)`, and x comes first in the source.
+                let (callee, args) = match &hir.exprs[*rhs].kind {
+                    ExprKind::Call { callee, args } => (*callee, args.as_slice()),
+                    _ => (*rhs, &[][..]),
                 };
-                written.insert(0, *lhs);
+                let written = std::iter::once(*lhs)
+                    .chain(self.receiver(callee))
+                    .chain(args.iter().map(|a| a.value))
+                    .collect();
                 self.call(id, callee, written)
             }
             ExprKind::Binary { op, lhs, rhs } => self.binary(*op, *lhs, *rhs, e.span),
+            ExprKind::Unary { operand, .. } if self.never_returns(*operand) => self.expr(*operand),
             ExprKind::Unary { op, operand } => {
                 let (op, ty) = match op {
                     UnaryOp::Neg => (UnOp::Neg, self.op_ty(*operand)),
@@ -504,6 +515,9 @@ impl<'a> Lowerer<'a> {
     }
 
     pub(super) fn binary(&mut self, op: BinaryOp, lhs: ExprId, rhs: ExprId, span: Span) -> Expr {
+        if self.never_returns(lhs) {
+            return self.expr(lhs);
+        }
         let operand = self.op_ty(lhs);
         let (op, ty) = match op {
             BinaryOp::Add => (BinOp::Add, operand),
@@ -538,6 +552,13 @@ impl<'a> Lowerer<'a> {
             lhs: Box::new(self.expr(lhs)),
             rhs: Box::new(self.expr(rhs)),
         }
+    }
+
+    /// Whether the type of the first operand of an operator is `Never`. Nothing after such an
+    /// operand is evaluated, so the operand stands for the whole expression: there are no
+    /// operators on `Never`.
+    fn never_returns(&self, operand: ExprId) -> bool {
+        matches!(self.expr_ty(operand), Ty::Never)
     }
 
     /// The operand type of `==` on values whose primitive operand type is `operand`:
@@ -620,6 +641,7 @@ impl<'a> Lowerer<'a> {
         let text = self.source_text(c.span);
         if let ExprKind::Binary { op, lhs, rhs } = &c.kind
             && let Some(bin) = comparison(*op)
+            && !self.never_returns(*lhs)
         {
             let ty = self.ty(self.expr_ty(*lhs));
             let op_ty = match (self.op_ty(*lhs), bin) {

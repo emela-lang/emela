@@ -1,0 +1,33 @@
+---
+source: crates/emela-types/tests/effects/type_params.rs
+expression: "render(r#\"\nimport Std.State.{State}\n\nfn seen[A](n: Int, x: A) -> Int {\n  s <- State[A]\n  s.set(x)\n  next(n, x)\n}\n\nfn next[A](n: Int, x: A) -> Int {\n  if n <= 0 { 0 } else { seen(n - 1, [x]) }\n}\n\nfn twice[A](n: Int, x: A) -> Int {\n  s <- State[A]\n  s.set(x)\n  pair(n, x)\n}\n\nfn pair[A](n: Int, x: A) -> Int {\n  if n <= 0 { 0 } else { (|k| twice(k, (x, x)))(n - 1) }\n}\n\nfn main() {\n  with State(1) {\n    seen(1, 2) + twice(1, 2)\n  }\n}\n\"#)"
+---
+seen: ∀ A. fn(Int, A) -> Int uses { State[A] }
+  n: Int
+  x: '0
+next: ∀ A. fn(Int, A) -> Int
+  n: Int
+  x: '0
+twice: ∀ A. fn(Int, A) -> Int uses { State[A] }
+  n: Int
+  x: '0
+pair: ∀ A. fn(Int, A) -> Int
+  n: Int
+  x: '0
+  k: Int
+main: fn() -> Int
+`seen` effect set mismatch: expected `uses { State[A] }`, found `uses { State[List[A]] }`
+`twice` effect set mismatch: expected `uses { State[A] }`, found `uses { State[(A, A)] }`
+--- R
+{   s <- State[A]   s.set(x)   next(n, x) }: State['0]
+s.set(x): State['0]
+s.set: State['0]
+s: State['0]
+{   s <- State[A]   s.set(x)   pair(n, x) }: State['0]
+s.set(x): State['0]
+s.set: State['0]
+s: State['0]
+{     seen(1, 2) + twice(1, 2)   }: State[Int]
+seen(1, 2) + twice(1, 2): State[Int]
+seen(1, 2): State[Int]
+twice(1, 2): State[Int]

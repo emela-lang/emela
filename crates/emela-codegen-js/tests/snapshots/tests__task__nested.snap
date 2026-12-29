@@ -68,7 +68,7 @@ function* main() {
         return $t4;
       }
       $unreachable();
-    }), { __proto__: null }));
+    }), null));
     $m0: {
       if ($t5.$tag === 0) {
         const v$20 = $t5.$0;

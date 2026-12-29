@@ -6,7 +6,7 @@
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
-use emela_resolve::{DiagnosticKind, DirEntry, Import, ModuleId, SourceFs};
+use emela_resolve::{DiagnosticKind, DirEntry, Import, ModuleId, ModuleName, SourceFs};
 use emela_syntax::SyntaxFeatures;
 use la_arena::ArenaMap;
 
@@ -40,6 +40,9 @@ pub struct CoreSource {
     /// The module name (`List`, `Prelude`), as given by `emela_core::core_sources()`.
     pub module: String,
     pub text: String,
+    /// The file the text was read from (`[cmd.lib-dir]`). `None` for a source built into the
+    /// compiler.
+    pub file: Option<PathBuf>,
 }
 
 impl CoreSource {
@@ -50,14 +53,18 @@ impl CoreSource {
             .map(|(module, text)| CoreSource {
                 module: (*module).to_owned(),
                 text: (*text).to_owned(),
+                file: None,
             })
             .collect()
     }
 
-    /// The virtual path in the source table: `<core>/list.emel` for `List`, `<core>/int64.emel`
-    /// for `Int64`, and `<core>/std/console.emel` for `Std.Console` (module name segments become
-    /// directories).
+    /// The path in the source table: the file of the source, else a virtual path:
+    /// `<core>/list.emel` for `List`, `<core>/int64.emel` for `Int64`, and
+    /// `<core>/std/console.emel` for `Std.Console` (module name segments become directories).
     fn path(&self) -> PathBuf {
+        if let Some(file) = &self.file {
+            return file.clone();
+        }
         let mut path = PathBuf::from(CORE_DIR);
         push_module_path(&mut path, &self.module);
         path
@@ -105,6 +112,9 @@ fn push_module_path(path: &mut PathBuf, module: &str) {
 #[derive(Debug, Default)]
 pub struct Parsed {
     pub imports: Vec<Import>,
+    /// The modules of the imports with a syntax error, which are not in `imports`. They are read
+    /// too, so that the names in such an import are not reported as missing.
+    pub broken_imports: Vec<ModuleName>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -146,9 +156,8 @@ pub trait Frontend {
     /// is no dependency order.
     fn check(&mut self, analysis: &Analysis, order: &[ModuleId]) -> Checked<Self::Program>;
 
-    /// Core sources bundled with the compiler. The pipeline adds them to the module table and,
-    /// like source modules, always reads them (even for a single file) and passes them to
-    /// [`Frontend::parse`].
+    /// Core sources bundled with the compiler. The pipeline adds them to the module table and
+    /// passes those it reads ([`check`]) to [`Frontend::parse`], like source modules.
     fn core_sources(&self) -> Vec<CoreSource> {
         Vec::new()
     }
@@ -255,6 +264,22 @@ pub trait Frontend {
         _file: FileId,
         _range: line_index::TextRange,
     ) -> Vec<CodeAction> {
+        Vec::new()
+    }
+
+    /// The automatic quick fixes of `file` as one edit, whose parts do not overlap (LSP
+    /// `source.fixAll.emela`, and one round of `emela lint --fix`). `None` when there is none.
+    fn fix_all(
+        _program: &Self::Program,
+        _analysis: &Analysis,
+        _file: FileId,
+    ) -> Option<CodeAction> {
+        None
+    }
+
+    /// The lints of the project's files (`[cmd.lint]`), for a program without errors. Only
+    /// [`lint`] asks for them: they are no diagnostics of [`Frontend::check`].
+    fn lints(_program: &Self::Program, _analysis: &Analysis) -> Vec<Diagnostic> {
         Vec::new()
     }
 
@@ -367,12 +392,12 @@ impl Frontend for LexOnly {
     ) -> Parsed {
         let lexed = emela_syntax::lex_with(source.text(), features);
         Parsed {
-            imports: Vec::new(),
             diagnostics: lexed
                 .diagnostics
                 .iter()
                 .map(|d| Diagnostic::from_syntax(file, d))
                 .collect(),
+            ..Parsed::default()
         }
     }
 
@@ -398,11 +423,36 @@ impl<P> Backend<P> for NoJsBackend {
 /// checks.
 ///
 /// The module table is always complete. A project reads and analyzes every module; a single file
-/// only those reachable from the entry through imports.
+/// only those reachable from the entry through imports. Of the bundled modules, those of std are
+/// read only when an import reaches them. The others always are: a source uses them without an
+/// import (`[module.resolution]`), and so does the compiler. A module that no import reaches adds
+/// nothing to the others: an impl is in the module of its trait or its type (`[trait.impl]`).
+///
+/// Every module of std is read when they come from a directory (`[cmd.lib-dir]`). Who names one is
+/// developing them, and gets their errors whatever the input imports.
 pub fn check<F: Frontend>(
     fs: &dyn FileSystem,
     input: &Input,
     frontend: &mut F,
+) -> (Analysis, Option<F::Program>) {
+    check_reading(fs, input, frontend, false)
+}
+
+/// [`check`], but reads every module of std. For the documentation and the language server, which
+/// show modules that no source imports; what is reported about the sources is the same.
+pub fn check_with_all_std<F: Frontend>(
+    fs: &dyn FileSystem,
+    input: &Input,
+    frontend: &mut F,
+) -> (Analysis, Option<F::Program>) {
+    check_reading(fs, input, frontend, true)
+}
+
+fn check_reading<F: Frontend>(
+    fs: &dyn FileSystem,
+    input: &Input,
+    frontend: &mut F,
+    all_std: bool,
 ) -> (Analysis, Option<F::Program>) {
     let mut analysis = Analysis::default();
     analysis.library_only = input.library_only;
@@ -420,7 +470,9 @@ pub fn check<F: Frontend>(
     // Bundled core sources. A source module with the same name is hidden, and a reserved name
     // diagnostic is reported.
     let mut core_texts: ArenaMap<ModuleId, String> = ArenaMap::default();
+    let mut all_std = all_std;
     for source in frontend.core_sources() {
+        all_std |= source.file.is_some();
         let name = emela_resolve::ModuleName::parse(&source.module);
         let (id, shadowed) = analysis.modules.add_core(name, source.path());
         resolve_diagnostics.extend(shadowed);
@@ -487,21 +539,25 @@ pub fn check<F: Frontend>(
         analysis.entry = analysis
             .modules
             .iter()
-            .find(|(_, data)| same_path(&data.file, entry))
+            // A bundled module read from the file of the entry (`[cmd.lib-dir]`) is not the entry.
+            .find(|&(id, data)| !analysis.modules.is_core(id) && same_path(&data.file, entry))
             .map(|(id, _)| id);
     }
 
-    // The work list. For a single file it starts at the entry and grows as imports are found.
-    let mut work: Vec<ModuleId> = if input.single_file {
-        let core = analysis
-            .modules
-            .iter()
-            .map(|(id, _)| id)
-            .filter(|&id| analysis.modules.is_core(id));
-        analysis.entry.into_iter().chain(core).collect()
-    } else {
-        analysis.modules.iter().map(|(id, _)| id).collect()
-    };
+    // The work list. It grows as imports are found: by the modules of std and, for a single file,
+    // by those next to it.
+    let mut work: Vec<ModuleId> = analysis
+        .modules
+        .iter()
+        .map(|(id, _)| id)
+        .filter(|&id| {
+            if analysis.modules.is_core(id) {
+                all_std || !analysis.modules.is_std(id)
+            } else {
+                !input.single_file || analysis.entry == Some(id)
+            }
+        })
+        .collect();
     let mut queued: ArenaMap<ModuleId, ()> = ArenaMap::default();
     for &id in &work {
         queued.insert(id, ());
@@ -534,14 +590,13 @@ pub fn check<F: Frontend>(
         let features = analysis.modules.syntax_features(module);
         let parsed = frontend.parse(module, file, &analysis.sources[file], features);
         file_diagnostics.insert(module, parsed.diagnostics);
-        if input.single_file {
-            for import in &parsed.imports {
-                if let Some(target) = analysis.modules.lookup(&import.path)
-                    && !queued.contains_idx(target)
-                {
-                    queued.insert(target, ());
-                    work.push(target);
-                }
+        let imported = parsed.imports.iter().map(|import| &import.path);
+        for name in imported.chain(&parsed.broken_imports) {
+            if let Some(target) = analysis.modules.lookup(name)
+                && !queued.contains_idx(target)
+            {
+                queued.insert(target, ());
+                work.push(target);
             }
         }
         imports.insert(module, parsed.imports);
@@ -606,9 +661,50 @@ pub fn check<F: Frontend>(
     (analysis, checked.program)
 }
 
+/// The `emela lint` stage: [`check`], and the lints when it has no error (`[cmd.lint]`).
+///
+/// `found` are the diagnostics found before the check (an unknown target in `Pome.toml`). They are
+/// reported first, and an error among them leaves out the lints as an error of the check does.
+pub fn lint<F: Frontend>(
+    fs: &dyn FileSystem,
+    input: &Input,
+    frontend: &mut F,
+    found: &[Diagnostic],
+) -> (Analysis, Option<F::Program>) {
+    with_lints::<F>(check(fs, input, frontend), found)
+}
+
+/// [`lint`], but reads every module of std, as [`check_with_all_std`] does. This is the check of the
+/// language server (`[lsp.project]`).
+pub fn lint_with_all_std<F: Frontend>(
+    fs: &dyn FileSystem,
+    input: &Input,
+    frontend: &mut F,
+) -> (Analysis, Option<F::Program>) {
+    with_lints::<F>(check_with_all_std(fs, input, frontend), &[])
+}
+
+fn with_lints<F: Frontend>(
+    (mut analysis, program): (Analysis, Option<F::Program>),
+    found: &[Diagnostic],
+) -> (Analysis, Option<F::Program>) {
+    analysis.diagnostics.splice(0..0, found.iter().cloned());
+    if let Some(program) = &program
+        && !analysis.has_errors()
+    {
+        let lints = F::lints(program, &analysis);
+        analysis.diagnostics.extend(lints);
+    }
+    (analysis, program)
+}
+
 /// For a single file, whether a name resolution diagnostic concerns the entry or a reached
 /// module. Name errors only count for the entry file, and duplicates only when that module name
 /// was reached.
+///
+/// The module is looked up, not only the path in the source table: with `EMELA_LIB_DIR`
+/// (`[cmd.lib-dir]`), a bundled module that was read may have the path of a file beside the entry,
+/// which was not reached.
 fn concerns_reached(
     diagnostic: &emela_resolve::Diagnostic,
     input: &Input,
@@ -625,7 +721,9 @@ fn concerns_reached(
         .entry
         .as_deref()
         .is_some_and(|entry| same_path(&diagnostic.file, entry))
-        || analysis.sources.file_id(&diagnostic.file).is_some()
+        || analysis.files.iter().any(|(module, _)| {
+            !analysis.modules.is_core(module) && analysis.modules[module].file == diagnostic.file
+        })
 }
 
 /// The `emela build` stage: emits JS if checks pass and writes it to `out_dir`. Returns the path
@@ -674,6 +772,27 @@ pub(crate) fn emit_with<F: Frontend, B: Backend<F::Program>>(
     out_dir: &Path,
     require_main: bool,
 ) -> (Analysis, Option<(BuildOutput, PathBuf)>) {
+    let (mut analysis, output) = emit_output(fs, input, frontend, backend, require_main);
+    let Some(output) = output else {
+        return (analysis, None);
+    };
+    match write_output(out_dir, &output) {
+        Ok(entry) => (analysis, Some((output, entry))),
+        Err(diagnostic) => {
+            analysis.diagnostics.push(diagnostic);
+            (analysis, None)
+        }
+    }
+}
+
+/// [`emit_with`] up to [`Backend::emit`], without writing the output to disk.
+pub(crate) fn emit_output<F: Frontend, B: Backend<F::Program>>(
+    fs: &dyn FileSystem,
+    input: &Input,
+    frontend: &mut F,
+    backend: &mut B,
+    require_main: bool,
+) -> (Analysis, Option<BuildOutput>) {
     let (mut analysis, program) = check(fs, input, frontend);
     if input.entry.is_none() {
         analysis.diagnostics.push(
@@ -722,13 +841,7 @@ pub(crate) fn emit_with<F: Frontend, B: Backend<F::Program>>(
             return (analysis, None);
         }
     };
-    match write_output(out_dir, &output) {
-        Ok(entry) => (analysis, Some((output, entry))),
-        Err(diagnostic) => {
-            analysis.diagnostics.push(diagnostic);
-            (analysis, None)
-        }
-    }
+    (analysis, Some(output))
 }
 
 /// How `emela run` runs the program.

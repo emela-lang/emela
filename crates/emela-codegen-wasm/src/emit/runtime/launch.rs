@@ -367,7 +367,8 @@ fn sleep_start(b: &mut Builder, ins: &mut InstructionSink) {
     ins.local_get(CALL);
     cell(b, ins, |p| p.calls);
     ins.i32_store(mem(CALL_NEXT, 4));
-    // The list has a reference of its own, and so has this function.
+    // The list has a reference of its own, and so has `host_wait`, which cancels the call when an
+    // interruption has arrived already.
     set_cell(
         b,
         ins,
@@ -377,17 +378,9 @@ fn sleep_start(b: &mut Builder, ins: &mut InstructionSink) {
         },
     );
     call_on(b, ins, "dup", CALL);
-    call_on(b, ins, "dup", CALL);
     ins.i32_const(name as i32);
     ins.local_set(NAME);
     scheduled(b, ins, "host_wait", &[CALL, NAME]);
-    ins.global_get(G_SUSPENDING);
-    ins.i32_eqz();
-    ins.if_(BlockType::Empty);
-    // Interrupted before it waited.
-    call_on(b, ins, "kernel_cancel", CALL);
-    ins.end();
-    call_on(b, ins, "drop", CALL);
 }
 
 fn cancel(b: &mut Builder, ins: &mut InstructionSink) {

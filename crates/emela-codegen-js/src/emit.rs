@@ -17,12 +17,18 @@ use crate::{Options, RUNTIME_FILE, RuntimeMode, inline_runtime};
 mod assert;
 mod builtins;
 mod effects;
+mod equality;
 mod errors;
 mod fiber;
 mod floats;
 mod suspend;
 
 use errors::FailTarget;
+
+/// The most elements of a list expression that are written as cells, one inside the other. The
+/// runtime makes the cells of a longer one in a loop, since a JS engine parses nested literals
+/// recursively.
+const MAX_CELLS: usize = 8;
 
 #[derive(Clone)]
 enum Dest {
@@ -515,8 +521,13 @@ impl Emitter<'_> {
                 es.extend(tail.as_deref());
                 let mut vs = self.values_in_order(&es);
                 let tail = tail.as_ref().map(|_| vs.pop().unwrap());
-                if vs.is_empty() {
-                    return tail.unwrap_or_else(|| "null".to_owned());
+                if vs.len() <= MAX_CELLS {
+                    return vs
+                        .iter()
+                        .rev()
+                        .fold(tail.unwrap_or_else(|| "null".to_owned()), |t, h| {
+                            format!("{{ h: {h}, t: {t} }}")
+                        });
                 }
                 let list = self.rt("$list");
                 match tail {
@@ -708,7 +719,7 @@ impl Emitter<'_> {
             // interpolation and `inspect` of one never get here.
             Type::Fn(_) => self.rt("$showFn").to_owned(),
             // Only the capabilities of Queue and Semaphore are shown (`[task.queue]`).
-            Type::Handler(e) => match self.m.effects[*e].display {
+            Type::Handler(decl, _) => match self.m.effect_decls[*decl].display {
                 Some(text) => format!("(() => {})", js_string(text)),
                 None => panic!("invalid IR: capability values cannot be shown (spec 8.2)"),
             },
@@ -810,10 +821,16 @@ impl Emitter<'_> {
         }
 
         let vs = self.values_in_order(&[lhs, rhs]);
+        if ty == OpTy::Structural {
+            let mut typer = Typer::new(self.m);
+            let ty = typer.type_of(lhs);
+            return self.structural_js(op, &mut typer, ty, &vs[0], &vs[1]);
+        }
         self.binary_js(op, ty, &vs[0], &vs[1])
     }
 
-    /// `a` and `b` are evaluated JS expressions. Does not handle `&&` and `||`.
+    /// `a` and `b` are evaluated JS expressions. Does not handle `&&`, `||` and structural equality
+    /// ([`equality`]).
     fn binary_js(&mut self, op: BinOp, ty: OpTy, a: &str, b: &str) -> String {
         let cmp = |js: &str| format!("({a} {js} {b})");
         match (ty, op) {
@@ -848,8 +865,6 @@ impl Emitter<'_> {
             (OpTy::Float, BinOp::Mul) => cmp("*"),
             (OpTy::Float, BinOp::Div) => cmp("/"),
             (OpTy::Float, BinOp::Rem) => cmp("%"),
-            (OpTy::Structural, BinOp::Eq) => format!("{}({a}, {b})", self.rt("$eq")),
-            (OpTy::Structural, BinOp::Ne) => format!("(!{}({a}, {b}))", self.rt("$eq")),
             (OpTy::String, BinOp::Eq) => cmp("==="),
             (OpTy::String, BinOp::Ne) => cmp("!=="),
             (OpTy::String, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) => {

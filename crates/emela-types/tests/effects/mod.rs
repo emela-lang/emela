@@ -14,6 +14,7 @@ use emela_types::{CheckOptions, Supplier, check_program_with};
 
 use common::{resolve_main, write_diagnostics};
 
+mod bind_by_name;
 mod declaration_sets;
 mod external;
 mod handlers;

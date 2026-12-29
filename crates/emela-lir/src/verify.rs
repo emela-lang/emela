@@ -1564,7 +1564,7 @@ impl Checker<'_> {
                 let r = self.use_var(*handler);
                 self.expect(r, Repr::Ref, "operation handler");
                 let def = &self.core.effects[*effect];
-                if self.core.ty(self.f.vars[*handler].ty) != &Type::Handler(*effect) {
+                if !self.core.is_handler_of(self.f.vars[*handler].ty, *effect) {
                     self.error(
                         ErrorKind::WrongType,
                         format!("{} is not a handler of {}", self.name(*handler), def.name),
