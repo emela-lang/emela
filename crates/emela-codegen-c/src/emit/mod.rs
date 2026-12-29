@@ -380,6 +380,9 @@ struct ResumePoint {
 /// The most statements a function may have to be marked `inline`.
 const MAX_INLINE_STMTS: usize = 64;
 
+/// The number of references to release from which on the runtime takes a value apart.
+const UNPACK_CALL: usize = 3;
+
 /// The functions to mark `inline`: small, without a loop, and called by a function that has one.
 ///
 /// A step of a loop is often a helper of a few comparisons, each of which may stop the program. A
@@ -1498,6 +1501,10 @@ impl<'m> Emitter<'m> {
     }
 
     /// A `drop` that takes its value apart (`opt::reuse`, [`Unpack`]).
+    ///
+    /// It is written out here, where cc sees the count of a cell with few references (a list cell,
+    /// `Some`) and what becomes of it. For a cell with [`UNPACK_CALL`] references to release, those
+    /// releases are most of the code, and the runtime makes them (`em_unpack`).
     fn unpack(&mut self, cx: &mut Cx<'_>, v: VarId, unpack: &Unpack) {
         let f = cx.f;
         let v = var(v);
@@ -1509,6 +1516,12 @@ impl<'m> Emitter<'m> {
         let mut rest = unpack.rest.clone();
         rest.extend(boxed.iter().map(|&(slot, _)| slot));
         rest.sort_unstable();
+        if let ([(slot, _)], None) = (&moved[..], unpack.cell)
+            && rest.len() >= UNPACK_CALL
+        {
+            cx.w.stmt(&call("em_unpack", [v, slot.to_string()]));
+            return;
+        }
         cx.w.if_begin(&call("em_unique", [v.clone()]));
         for i in rest {
             cx.w.stmt(&call("em_drop", [slot(&v, i, Repr::Ref)]));
