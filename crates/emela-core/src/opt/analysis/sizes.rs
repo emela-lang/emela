@@ -176,6 +176,13 @@ enum Key {
     Field(Term, CtorRef, usize),
 }
 
+/// One order fact between two terms: `from < to` when `strict`, `from <= to` otherwise.
+struct Order {
+    from: Term,
+    to: Term,
+    strict: bool,
+}
+
 /// The terms and their classes: a union-find structure whose joins can be undone.
 #[derive(Default)]
 struct Terms {
@@ -187,6 +194,10 @@ struct Terms {
     natural: Vec<bool>,
     made: FxHashMap<Key, Term>,
     joins: Vec<Join>,
+    /// The order facts recorded, in the order they were learned. A fact is read through the
+    /// classes of its ends, so a join made after it still applies. Undoing takes facts back
+    /// with the joins, exactly as a branch takes back what its test said only there.
+    orders: Vec<Order>,
 }
 
 /// What one join changed.
@@ -199,7 +210,10 @@ struct Join {
 
 /// A point to return to with [`Terms::undo`].
 #[derive(Clone, Copy)]
-struct Mark(usize);
+struct Mark {
+    joins: usize,
+    orders: usize,
+}
 
 impl Terms {
     /// A new term, equal to no other.
@@ -275,18 +289,77 @@ impl Terms {
     }
 
     fn mark(&self) -> Mark {
-        Mark(self.joins.len())
+        Mark {
+            joins: self.joins.len(),
+            orders: self.orders.len(),
+        }
     }
 
-    /// Takes back every join since `mark`. The terms made since then stay, alone in their class.
+    /// Takes back every join and order fact since `mark`. The terms made since then stay, alone
+    /// in their class.
     fn undo(&mut self, mark: Mark) {
-        while self.joins.len() > mark.0 {
+        while self.joins.len() > mark.joins {
             let Some(join) = self.joins.pop() else { break };
             let r = join.root.0 as usize;
             self.parent[join.child.0 as usize] = join.child;
             self.rank[r] = join.rank;
             self.natural[r] = join.natural;
         }
+        self.orders.truncate(mark.orders);
+    }
+
+    /// Records that the value of `a` is at most the value of `b`, or below it when `strict`.
+    /// Terms already known equal need no fact, and a strict fact between them would be false.
+    fn le(&mut self, a: Term, b: Term, strict: bool) {
+        if self.find(a) == self.find(b) {
+            return;
+        }
+        self.orders.push(Order {
+            from: a,
+            to: b,
+            strict,
+        });
+    }
+
+    /// Whether `a <= b` follows from the order facts now recorded, through the classes of the
+    /// terms. The facts are read between representatives, so a join made after a fact was
+    /// recorded still carries it.
+    fn prove_le(&self, a: Term, b: Term) -> bool {
+        let (a, b) = (self.find(a), self.find(b));
+        a == b || self.reachable(a, b, false)
+    }
+
+    /// Whether `a < b` follows: a path from `a` to `b` of which at least one step is strict.
+    /// Equal terms are never below each other.
+    fn prove_lt(&self, a: Term, b: Term) -> bool {
+        let (a, b) = (self.find(a), self.find(b));
+        a != b && self.reachable(a, b, true)
+    }
+
+    /// Whether `to` is reachable from `from` over the facts between representatives. With
+    /// `strict`, only a path with a strict step counts.
+    fn reachable(&self, from: Term, to: Term, strict: bool) -> bool {
+        let mut seen: FxHashSet<(Term, bool)> = FxHashSet::default();
+        let mut stack = vec![(from, false)];
+        while let Some((at, was_strict)) = stack.pop() {
+            if at == to && (!strict || was_strict) {
+                return true;
+            }
+            if !seen.insert((at, was_strict)) {
+                continue;
+            }
+            for edge in &self.orders {
+                if self.find(edge.from) != at {
+                    continue;
+                }
+                let next = self.find(edge.to);
+                if next == at {
+                    continue;
+                }
+                stack.push((next, was_strict || edge.strict));
+            }
+        }
+        false
     }
 }
 
@@ -566,7 +639,10 @@ impl<'a> Walk<'a> {
         for asked in self.asked.split_off(first) {
             if asked.counter != counter {
                 self.asked.push(asked);
-            } else if self.terms.equal(asked.size, end) {
+            } else if self.terms.prove_le(end, asked.size) {
+                // The counter counts up to `end` and `end` is at most the size, so it is
+                // below the size in every iteration. Equality is the case `prove_le` sees
+                // through one class.
                 self.facts.in_range.insert((asked.array, asked.index));
             }
         }
@@ -647,16 +723,37 @@ impl<'a> Walk<'a> {
     }
 
     fn compare(&mut self, op: BinOp, ty: OpTy, lhs: &Expr, rhs: &Expr, holds: bool) {
+        if ty != OpTy::Int {
+            return;
+        }
         let equal = match op {
             BinOp::Eq => holds,
             BinOp::Ne => !holds,
             _ => false,
         };
-        if !equal || ty != OpTy::Int {
+        if equal {
+            if let (Some(a), Some(b)) = (self.term(lhs), self.term(rhs)) {
+                self.terms.join(a, b);
+            }
             return;
         }
-        if let (Some(a), Some(b)) = (self.term(lhs), self.term(rhs)) {
-            self.terms.join(a, b);
+        // The order the comparison being `holds` says between its operands: `a < b` is strict
+        // in one direction, `a <= b` in the other, and the negations exchange the directions.
+        // `Eq` and `Ne` that do not say the values are equal say no order.
+        let (lhs_first, strict) = match (op, holds) {
+            (BinOp::Lt, true) | (BinOp::Ge, false) => (true, true),
+            (BinOp::Le, true) | (BinOp::Gt, false) => (true, false),
+            (BinOp::Gt, true) | (BinOp::Le, false) => (false, true),
+            (BinOp::Ge, true) | (BinOp::Lt, false) => (false, false),
+            _ => return,
+        };
+        let (Some(a), Some(b)) = (self.term(lhs), self.term(rhs)) else {
+            return;
+        };
+        if lhs_first {
+            self.terms.le(a, b, strict);
+        } else {
+            self.terms.le(b, a, strict);
         }
     }
 
@@ -741,6 +838,26 @@ mod tests {
 
         fn differ(&self) -> Expr {
             ne(self.a.size(var(self.x)), self.a.size(var(self.y)))
+        }
+
+        /// `Array.size(x) <= Array.size(y)`.
+        fn le(&self) -> Expr {
+            bin(
+                BinOp::Le,
+                OpTy::Int,
+                self.a.size(var(self.x)),
+                self.a.size(var(self.y)),
+            )
+        }
+
+        /// `Array.size(y) <= Array.size(x)`: the wrong direction for a loop up to `size(x)`.
+        fn le_swapped(&self) -> Expr {
+            bin(
+                BinOp::Le,
+                OpTy::Int,
+                self.a.size(var(self.y)),
+                self.a.size(var(self.x)),
+            )
         }
 
         /// The loop.
@@ -833,6 +950,22 @@ mod tests {
             let check = check(&mut t);
             assert!(!t.known_after(check), "{name}");
         }
+    }
+
+    /// An order check before the loop also counts: the counter is below the loop end, and the
+    /// end is at most the size read, so it is below that size in every iteration.
+    #[test]
+    fn a_size_order_check_makes_the_loop_read_in_range() {
+        let t = Two::new();
+        let check = require(t.le());
+        assert!(t.known_after(check), "size(x) <= size(y)");
+
+        let t = Two::new();
+        let check = require(t.le_swapped());
+        assert!(
+            !t.known_after(check),
+            "size(y) <= size(x) says nothing about a loop up to size(x) reading y"
+        );
     }
 
     /// `assert Array.size(x) == Array.size(y)` is a check.
@@ -1005,6 +1138,32 @@ mod tests {
         let facts = t.facts(ret, body);
         assert!(facts.in_range(x, i));
         assert!(!facts.in_range(x, j));
+    }
+
+    /// An order fact is transitive, keeps whether any step was strict, and can be undone.
+    #[test]
+    fn an_order_is_transitive_and_can_be_undone() {
+        let mut terms = Terms::default();
+        let (a, b, c) = (terms.fresh(false), terms.fresh(false), terms.fresh(false));
+        terms.le(a, b, false);
+        terms.le(b, c, true);
+        assert!(terms.prove_le(a, c));
+        assert!(
+            terms.prove_lt(a, c),
+            "one strict step makes the path strict"
+        );
+        assert!(!terms.prove_lt(c, a));
+        assert!(!terms.prove_le(c, a));
+        assert!(terms.prove_le(a, a));
+        assert!(!terms.prove_lt(a, a));
+
+        let mark = terms.mark();
+        let d = terms.fresh(false);
+        terms.le(c, d, false);
+        assert!(terms.prove_lt(a, d));
+        terms.undo(mark);
+        assert!(!terms.prove_le(a, d), "the undone step is gone");
+        assert!(terms.prove_lt(a, c), "an earlier order survives the undo");
     }
 
     /// Undoing a join takes the mark and the class back, and leaves an earlier join alone.
