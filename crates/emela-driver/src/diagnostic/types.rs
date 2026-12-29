@@ -422,6 +422,14 @@ impl Diagnostic {
                     ),
                 )
             }
+            TypeDiagnosticKind::ConstInBinding { name } => {
+                help = Some("use `match` to compare a value with a const".to_owned());
+                (
+                    Severity::Error,
+                    Some(code::REFUTABLE_BINDING),
+                    format!("cannot write const `{name}` in the pattern of a binding"),
+                )
+            }
             TypeDiagnosticKind::UnusedDerive { trait_name, ty } => {
                 // dbg and a failed assert show a value by its Show if it has one (spec 10.6,
                 // 13.2), and do not count as uses.

@@ -534,6 +534,13 @@ fn collect_block_refs(program: &Program, block: &Block, out: &mut Refs) {
     }
 }
 
+/// The consts that a pattern refers to.
+pub(crate) fn pat_consts(program: &Program, pat: PatId) -> Vec<(DefId, Span)> {
+    let mut refs = Refs::default();
+    collect_pat_refs(program, pat, &mut refs);
+    refs.defs
+}
+
 /// Collects the consts referred to in a pattern.
 fn collect_pat_refs(program: &Program, pat: PatId, out: &mut Refs) {
     let p = &program.pats[pat];
