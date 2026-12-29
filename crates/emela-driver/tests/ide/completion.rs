@@ -84,6 +84,38 @@ fn operations_after_the_dot_of_an_effect_alias() {
     }
 }
 
+/// The types of the variables name the type parameters of the definition around: in the default
+/// function of a trait, a function of an impl, and an init, whose capabilities are numbered apart.
+#[test]
+fn types_of_variables_name_the_type_parameters_around() {
+    let detail = |text: &str, name: &str| {
+        let found = complete(text).into_iter().find(|c| c.label == name);
+        found.unwrap().detail.unwrap()
+    };
+    let shows = "trait Shows {\n  fn shows(self) -> String\n}\n\n";
+    let texts = [
+        (
+            "trait Twice {\n  fn twice(self) -> (Self, Self) {\n    it = (self, self)\n    ‸\n    it\n  }\n}\n",
+            "(Self, Self)",
+        ),
+        (
+            "type Box[A](val: A)\n\nimpl Box[A: Shows]: Shows {\n  fn shows(self) {\n    it = [self.val]\n    ‸\n    self.val.shows()\n  }\n}\n",
+            "List[A]",
+        ),
+        (
+            "effect Cell[S] {\n  fn get() -> S\n}\n\neffect Db {\n  fn query() -> Int\n}\n\nhandler Kept[S](val: S, db: use Db): Cell[S] {\n  init(val: S, db: use Db) {\n    it = [val]\n    ‸\n    Self(val:, db:)\n  }\n  fn get() { self.val }\n}\n",
+            "List[S]",
+        ),
+        (
+            "effect Cell[S] {\n  fn get() -> S\n}\n\nhandler Kept[S](val: S): Cell[S] {\n  init(val: S) { Self(val:) }\n  fn get() {\n    it = [self.val]\n    ‸\n    self.val\n  }\n}\n",
+            "List[S]",
+        ),
+    ];
+    for (text, expected) in texts {
+        assert_eq!(detail(&format!("{shows}{text}"), "it"), expected, "{text}");
+    }
+}
+
 #[test]
 fn functions_after_the_dot_of_an_imported_trait() {
     assert_eq!(

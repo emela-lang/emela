@@ -11,11 +11,12 @@ use emela_resolve::hir::{
 use emela_resolve::{ModuleId, ModuleName};
 use emela_syntax::SyntaxKind;
 use emela_syntax::ast::AstNode;
-use emela_types::{Ty, TyParam};
+use emela_types::Ty;
 use line_index::{TextRange, TextSize};
 
 use crate::check::analysis::Analysis;
 use crate::check::program::TypedProgram;
+use crate::ide::hover::DisplayScope;
 use crate::source::FileId;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -487,9 +488,10 @@ impl Context<'_> {
         };
         let mut items = self.fields_of(ty);
         // Then the functions that can be called as methods (`[type.rules]`).
-        let env = self.enclosing_params(dot);
+        let scope = DisplayScope::at(self.program, self.module, dot);
+        let ty = &scope.shift_ty(ty);
         let cons = &types.ty_table.cons;
-        for def in emela_types::methods_of(hir, types, self.module, ty, &env) {
+        for def in emela_types::methods_of(hir, types, self.module, ty, &scope.params) {
             let Some(sig) = types.sigs.get(def) else {
                 continue;
             };
@@ -563,11 +565,12 @@ impl Context<'_> {
         let all = want(DefKind::Fn) && want(DefKind::Type);
         let mut items = Vec::new();
         if all {
-            let params = self.enclosing_params(offset);
+            let scope = DisplayScope::at(self.program, self.module, offset);
             for local in visible_locals(hir, self.module, self.text, offset) {
                 let data = &hir.locals[local];
                 let detail = self.program.types.locals.get(local).map(|ty| {
-                    ty.display_with(&self.program.types.ty_table.cons, &params)
+                    let ty = scope.shift_ty(ty);
+                    ty.display_with(&self.program.types.ty_table.cons, &scope.params)
                         .to_string()
                 });
                 items.push(Completion {
@@ -703,15 +706,6 @@ impl Context<'_> {
             documentation: self.docs.definition(self.program, self.analysis, def),
             insert_text: None,
         })
-    }
-
-    /// Type parameters of the definition whose body contains the position (names of `Bound(i)`
-    /// in local types).
-    fn enclosing_params(&self, offset: TextSize) -> Vec<TyParam> {
-        crate::ide::hover::enclosing_def(self.program, self.module, offset)
-            .and_then(|def| self.program.types.sigs.get(def))
-            .map(|sig| sig.scheme.params.clone())
-            .unwrap_or_default()
     }
 
     fn source_text(&self, span: emela_resolve::hir::Span) -> Option<String> {
@@ -1215,7 +1209,7 @@ fn visible_locals(hir: &Program, module: ModuleId, text: &str, offset: TextSize)
                         // pattern of a parameter or of a `for` is bound to a hidden local, before
                         // the block that is written.
                         let end = span_of(*value).end();
-                        let start = if is_pat_param(hir, *value) {
+                        let start = if is_hidden(hir, *value) {
                             end
                         } else {
                             written_end(text, end)
@@ -1248,7 +1242,7 @@ fn visible_locals(hir: &Program, module: ModuleId, text: &str, offset: TextSize)
                 if let ExprKind::Block(block) = &hir.exprs[*body].kind {
                     for stmt in &block.stmts {
                         if let Stmt::Let { pat, value, .. } = stmt
-                            && is_pat_param(hir, *value)
+                            && is_hidden(hir, *value)
                         {
                             names.extend(pat_locals(hir, *pat));
                         }
@@ -1282,10 +1276,11 @@ fn visible_locals(hir: &Program, module: ModuleId, text: &str, offset: TextSize)
     visible
 }
 
-/// Whether `value` is the parameter that a pattern in place of a name stands for.
-fn is_pat_param(hir: &Program, value: ExprId) -> bool {
+/// Whether `value` is a hidden local: the parameter that a pattern in place of a name stands for, or
+/// a value that a `for` takes from its generator.
+fn is_hidden(hir: &Program, value: ExprId) -> bool {
     matches!(hir.exprs[value].kind, ExprKind::Path(Res::Local(local))
-        if hir.locals[local].kind == LocalKind::PatParam)
+        if matches!(hir.locals[local].kind, LocalKind::PatParam | LocalKind::ForSource))
 }
 
 /// Where the place to write an expression ends, for one whose range ends at `end`: the end of the

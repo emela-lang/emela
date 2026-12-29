@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use emela_driver::{FileSystem, Frontend, MemoryFiles};
+use emela_driver::{FileSystem, Frontend, Input, MemoryFiles, Typecheck};
 use emela_resolve::{DirEntry, SourceFs};
 use lsp_server::{Connection, Message, Notification, Request, RequestId};
 use lsp_types::notification::{
@@ -671,6 +671,15 @@ impl FileSystem for Disk {
     fn is_dir(&self, path: &Path) -> bool {
         self.now().is_dir(path)
     }
+}
+
+/// Checks that the program at `/app` has no errors. The server publishes nothing for such a
+/// program, and answers requests before it checks the program.
+fn assert_no_errors(files: &[(&str, &str)]) {
+    let fs = MemoryFiles::new(files.iter().copied());
+    let input = Input::resolve(&fs, Path::new("/app")).unwrap();
+    let (analysis, _) = emela_driver::check(&fs, &input, &mut Typecheck::default());
+    assert!(!analysis.has_errors(), "{:#?}", analysis.diagnostics);
 }
 
 fn codes(params: &lsp::PublishDiagnosticsParams) -> Vec<String> {

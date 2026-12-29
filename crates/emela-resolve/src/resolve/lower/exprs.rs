@@ -1206,18 +1206,7 @@ impl Lower<'_, '_> {
         }
         let p = s.path()?;
         self.member_label = None;
-        let mut res = self.resolve_type_ns(&p, expected);
-        // On the right of `by` and in a named item, the name of a built-in handler and its effect
-        // is the handler only with parentheses (`[module.resolution]`): `Hits by State(0)` and
-        // `x = State(0)` open a state, and `Hits by State[Int]` and `x = State[Int]` take the
-        // capability that provides the effect.
-        if matches!(expected, Expected::HandlerOrEffect | Expected::BoundItem)
-            && s.arg_list().is_some()
-            && let Res::Def(effect) = res
-            && let Some(handler) = self.r.twin_handler(effect)
-        {
-            res = Res::Def(handler);
-        }
+        let res = self.resolve_type_ns(&p, expected);
         let label = self.member_label.take();
         let args = self.supply_args(s, res);
         let ty_args = self.type_arg_list(s.type_args());

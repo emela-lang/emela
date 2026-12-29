@@ -125,8 +125,9 @@ pub enum LocalKind {
     /// display. Also a parameter of an fn written `by e` ([`Program::delegations`]), named as the
     /// declaration names it.
     PatParam,
-    /// The capability that a `for` passes to its right side, which is a function of it
-    /// (`[fn.loop]`). It has no name in scope.
+    /// What a `for` makes (`[fn.loop]`): the capability that it passes to its right side, which is a
+    /// function of it, the input of that function, the generator, and each value taken from the
+    /// generator. It is not written and has no name in scope.
     ForSource,
     /// A binding `x = ...` and the variables in its pattern.
     Binding,
@@ -150,6 +151,14 @@ pub struct LocalData {
     pub name: SmolStr,
     pub kind: LocalKind,
     pub span: Span,
+}
+
+impl LocalData {
+    /// Whether a `for` makes the local (`[fn.loop]`): a hidden one ([`LocalKind::ForSource`]), or
+    /// its loop, which is named with the reserved word.
+    pub fn is_made_by_for(&self) -> bool {
+        self.kind == LocalKind::ForSource || self.name == "for"
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
