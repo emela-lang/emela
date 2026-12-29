@@ -38,8 +38,8 @@ function main() {
       break $x0;
     }
     if ($t3.$tag === $err$NotFound) {
-      const id$1 = $t3.id;
-      if (id$1 > 0) {
+      const id$0 = $t3.id;
+      if (id$0 > 0) {
         $t0 = 2;
         break $x0;
       }

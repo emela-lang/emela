@@ -53,6 +53,8 @@ struct Lower {
     elem: RowElem,
     /// Tags and capabilities.
     minus: Vec<RowElem>,
+    /// Effects that `minus` does not remove ([`RowDiff`]).
+    own: Vec<Tag>,
     /// The elements of a solution that it stands for ([`RowDiff`]).
     keep: Keep,
     /// Where the constraint comes from, for a capability that leaves (`[effect.escape]`).
@@ -469,12 +471,13 @@ impl BodyInfer<'_> {
             match e {
                 RowElem::Tag(t) if tags.contains(&t.def) => {}
                 RowElem::Var(v) if !tags.is_empty() => {
-                    let d = self.ctx.new_row_var();
+                    let d = self.ctx.new_row_var_in_scope_of(*v);
                     let minus = tags.iter().map(|&t| RowElem::Tag(Tag::new(t))).collect();
                     self.row_diffs.push(RowDiff {
                         dst: d,
                         src: *v,
                         minus,
+                        own: Vec::new(),
                         keep: Keep::All,
                     });
                     out.insert(RowElem::Var(d));
@@ -622,8 +625,14 @@ impl BodyInfer<'_> {
         }
     }
 
-    /// Whether `minus` removes the element `a` of a lower bound ([`Lower`]).
-    fn removed(&mut self, a: &RowElem, minus: &[RowElem]) -> bool {
+    /// Whether `minus` removes the element `a` of a lower bound ([`Lower`]), which is not a
+    /// requirement on one of the effects `own` ([`Self::on_own_effect`]). The comparison with `minus`
+    /// may determine the type arguments of `a`, and only then show that it is one.
+    pub(super) fn removed(&mut self, a: &RowElem, minus: &[RowElem], own: &[Tag]) -> bool {
+        !self.on_own_effect(a, own) && self.in_minus(a, minus) && !self.on_own_effect(a, own)
+    }
+
+    fn in_minus(&mut self, a: &RowElem, minus: &[RowElem]) -> bool {
         match a {
             RowElem::Tag(t) => minus
                 .iter()
@@ -744,7 +753,7 @@ impl BodyInfer<'_> {
                             Keep::All => true,
                             Keep::NotQuantified => !is_quantified(a),
                         };
-                        if !kept || self.removed(a, &lower.minus) {
+                        if !kept || self.removed(a, &lower.minus, &lower.own) {
                             continue;
                         }
                         let target = solution.entry(*v).or_default();
@@ -788,6 +797,7 @@ impl BodyInfer<'_> {
             lowers.entry(diff.dst).or_default().push(Lower {
                 elem: RowElem::Var(diff.src),
                 minus: diff.minus,
+                own: diff.own,
                 keep: diff.keep,
                 span: None,
             });
@@ -814,6 +824,7 @@ impl BodyInfer<'_> {
                             let lower = Lower {
                                 elem: e.clone(),
                                 minus: minus.clone(),
+                                own: Vec::new(),
                                 keep: Keep::All,
                                 span: match &c.origin {
                                     Origin::Coerce { span, .. } => *span,
@@ -910,7 +921,7 @@ impl BodyInfer<'_> {
                         RowElem::Var(w) => (ceilings.get(w).into_iter().flatten())
                             .map(|(kind, row)| {
                                 let left = (row.elems().iter())
-                                    .filter(|e| !self.removed(e, &lower.minus))
+                                    .filter(|e| !self.removed(e, &lower.minus, &lower.own))
                                     .cloned();
                                 (*kind, Row::from_elems(left))
                             })
@@ -974,7 +985,7 @@ impl BodyInfer<'_> {
                         if !keep {
                             continue;
                         }
-                        if self.removed(a, &lower.minus) {
+                        if self.removed(a, &lower.minus, &lower.own) {
                             continue;
                         }
                         let target = solution.entry(v).or_default();
@@ -1814,6 +1825,7 @@ impl BodyInfer<'_> {
             program: self.program,
             ty_table: self.ty_table,
             sigs: self.sigs,
+            module: &self.module,
         };
         let mut tags: Vec<DefId> = Vec::new();
         for &(_, def) in caught {
@@ -2197,6 +2209,71 @@ impl BodyInfer<'_> {
                 };
                 self.push_leak(&cap, span);
                 self.leaked_items.insert(v);
+            }
+        }
+        // An unnamed group or background with explicit set type arguments
+        // (`Tasks[{}, { Tasks[{}, {}] }]()`) has no set variable in `item_set_vars`; check its
+        // fixed R for its own effect here too.
+        let fixed_with: Vec<(ExprId, u32, Span, DefId, Row)> = self
+            .withs
+            .iter()
+            .flat_map(|w| {
+                w.entries.iter().filter_map(|e| {
+                    if e.from_layer || !e.named || !self.is_group(e.effect.def) {
+                        return None;
+                    }
+                    let crate::decl::layer::Supplier::Handler(h) = e.supplier else {
+                        return None;
+                    };
+                    let row = self.builtin_handler_sets(h, &e.ty_args, SetKind::Effects)?;
+                    if matches!(row.elems(), [RowElem::Var(_)]) {
+                        return None;
+                    }
+                    Some((w.expr, e.origin as u32, e.span, e.effect.def, row))
+                })
+            })
+            .collect();
+        for (with, i, span, own, row) in fixed_with {
+            let row = self.ctx.resolve_row(&row);
+            if let Some(t) = row.tags().find(|t| t.def == own) {
+                let cap = CapElem {
+                    id: CapId::Item { with, item: i },
+                    name: program.defs[t.def].name.clone(),
+                    tag: t.clone(),
+                };
+                self.push_leak(&cap, Some(span));
+            }
+        }
+        // A group or background inside a layer provides its effect by name; check its explicit R
+        // once at the layer declaration (`[effect.layer]`, `[task.group]`).
+        let fixed_layer: Vec<(Option<Span>, DefId, Row)> = self
+            .layer_insts
+            .iter()
+            .flat_map(|(_, insts)| {
+                insts.iter().filter_map(|inst| {
+                    let h = inst.handler?;
+                    let own = self
+                        .sigs
+                        .handler_effects(h)
+                        .iter()
+                        .find(|t| self.is_group(t.def))?
+                        .def;
+                    let row = self.builtin_handler_sets(h, &inst.args, SetKind::Effects)?;
+                    Some((inst.span, own, row))
+                })
+            })
+            .collect();
+        for (span, own, row) in fixed_layer {
+            let row = self.ctx.resolve_row(&row);
+            if let Some(t) = row.tags().find(|t| t.def == own) {
+                self.diags.push(Diagnostic {
+                    span,
+                    kind: DiagnosticKind::CapabilityLeak {
+                        cap: program.defs[t.def].name.clone(),
+                        from: LeakFrom::With,
+                        made_at: span,
+                    },
+                });
             }
         }
     }

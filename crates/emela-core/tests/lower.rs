@@ -1653,3 +1653,81 @@ fn f(xs: List[Int], n: Int) -> Int {
         assert_eq!(lowered(written), lowered(rewritten));
     }
 }
+
+/// A `const` holding a function value returns that function type itself, takes no parameters
+/// (including no evidence table), and never fails or suspends when referenced (issue #1335,
+/// `[data.const]`).
+#[test]
+fn const_fn_value() {
+    let src = r#"
+error Negative
+
+effect Prefix {
+  fn get() -> String
+}
+
+handler FixedPrefix(s: String): Prefix {
+  init(s: String) { Self(s:) }
+  fn get() { self.s }
+}
+
+effect AsyncTick {
+  suspend fn next() -> Int
+}
+
+handler FixedTick(n: Int): AsyncTick {
+  init(n: Int) { Self(n:) }
+  fn next() { self.n }
+}
+
+fn inc(n: Int) -> Int { n + 1 }
+fn adder(k: Int) -> fn(Int) -> Int { |n| n + k }
+
+const LAMBDA = |n: Int| n + 1
+const NAMED = inc
+const CLOSURE = adder(10)
+const ANNOTATED: fn(Int) -> Int = |n| n * 2
+const FAILING: fn(Int) -> Int fails Negative = |n| if n < 0 { fail Negative } else { n }
+const USING_EFFECT: fn(String) -> String uses { Prefix } = |s| {
+  p <- Prefix
+  p.get()
+}
+const SUSPENDING: fn() -> Int uses { AsyncTick } = || {
+  t <- AsyncTick
+  t.next()
+}
+
+fn main() {
+  _ = dbg(LAMBDA(3))
+  _ = dbg(NAMED(3))
+  _ = dbg(CLOSURE(3))
+  _ = dbg(ANNOTATED(3))
+  _ = dbg(List.map([1, 2], LAMBDA))
+  _ = dbg(FAILING(5) escape { Negative -> -1 })
+  with FixedPrefix(s: "hi") { _ = dbg(USING_EFFECT("ok")) }
+  with FixedTick(n: 9) { _ = dbg(SUSPENDING()) }
+}
+"#;
+    for optimize in [false, true] {
+        let m = lower_files_with(&[("main.emel", src)], optimize);
+        for name in [
+            "LAMBDA",
+            "NAMED",
+            "CLOSURE",
+            "ANNOTATED",
+            "FAILING",
+            "USING_EFFECT",
+            "SUSPENDING",
+        ] {
+            let f = m
+                .functions
+                .values()
+                .find(|f| f.name == name)
+                .unwrap_or_else(|| panic!("missing const {name} (optimize={optimize})"));
+            assert!(f.constant, "{name} should be constant");
+            assert!(f.params.is_empty(), "{name} should take no params");
+            assert!(!f.fails, "{name} should not fail");
+            assert!(!f.suspends, "{name} should not suspend");
+        }
+    }
+}

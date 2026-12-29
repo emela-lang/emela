@@ -6,18 +6,20 @@
 //! Three kinds of test:
 //!
 //! - Every program of `crates/emela-driver/tests/programs/opt/` is built and run both ways on
-//!   every target: native C (with the runtime's leak check, `-DEMELA_LEAK_CHECK`, which makes a
-//!   leak an observable difference), WASM and JS. The directory is the corpus of effect, fail,
-//!   `with` release and fusion shapes; it is enumerated, so a fixture added there is picked up
-//!   without editing this file. The WASM and JS tests are skipped with a message when wasmtime or
-//!   the JS host is missing. The three codegen programs the WASM test used before are still run.
+//!   WASM and JS (and on native C with the leak check `-DEMELA_LEAK_CHECK` inside the mutation pair
+//!   test below, which runs both forms with and without optimisation). The directory is the corpus
+//!   of effect, fail, `with` release and fusion shapes; it is enumerated, so a fixture added there
+//!   is picked up without editing this file. The WASM and JS tests are skipped with a message when
+//!   wasmtime or the JS host is missing. The three codegen programs the WASM test used before are
+//!   still run.
 //!   The switch reaches the Core IR passes on every target, and the LIR passes (SRA, rc cleanup)
 //!   on C and WASM, which are the targets that lower through the LIR; the JS backend emits from
 //!   Core IR and has no LIR stage.
 //! - Mutation tests (T02, so that T11 and T12 have something to check): each `*_fused.emel` is a
 //!   program written as an optimisation's input and `*_expanded.emel` is the same program with
-//!   the expansion written by hand. Both forms give the same output with optimisation on, which
-//!   is what an optimisation must preserve, and the fused form changes when the pass runs.
+//!   the expansion written by hand. Every file in `programs/opt/` belongs to a pair, and all four
+//!   combinations (fused/expanded, `--no-opt`/default) run on native C with the leak check and
+//!   must agree.
 //! - A corpus of the C codegen programs and the example projects, both ways on native C. By
 //!   default a representative subset runs; set `EMELA_OPT_DIFF_FULL=1` to run every codegen
 //!   program. The law tests of `tests/laws` are behind `--ignored`.
@@ -149,15 +151,14 @@ type Outcome = (i32, String, String);
 /// Builds and runs the program at `path` on `platform`, with the optimisation passes on or off.
 ///
 /// `path` is a source file or a project directory. The result is the program's exit code, stdout
-/// and stderr, or the diagnostics that stopped it. `c` is the native backend, configured with a
-/// cached runtime object (`c_common`) so the runtime is not compiled again for every program; the
-/// other targets make their backend per program.
+/// and stderr, or the diagnostics that stopped it. `c` is required for [`Platform::Native`]
+/// (configured with a cached runtime object from `c_common`) and ignored for the other targets.
 fn run_program(
     platform: Platform,
     path: &Path,
     optimize: bool,
     name: &str,
-    c: &mut CoreC,
+    c: Option<&mut CoreC>,
 ) -> Result<Outcome, Box<Analysis>> {
     let input = Input::resolve(&OsFs, path).unwrap();
     let options = RunOptions {
@@ -173,7 +174,14 @@ fn run_program(
         .with_target(platform.target())
         .with_optimize(optimize);
     let (analysis, output) = match platform {
-        Platform::Native => run(&OsFs, &input, &mut frontend, c, &options, |_, _| {}),
+        Platform::Native => run(
+            &OsFs,
+            &input,
+            &mut frontend,
+            c.expect("native target needs a C backend"),
+            &options,
+            |_, _| {},
+        ),
         Platform::Wasm => run(
             &OsFs,
             &input,
@@ -279,8 +287,8 @@ fn compare_program(
     platform: Platform,
     path: &Path,
     name: &str,
-    off: &mut CoreC,
-    on: &mut CoreC,
+    off: Option<&mut CoreC>,
+    on: Option<&mut CoreC>,
 ) -> Option<String> {
     let without = run_program(platform, path, false, name, off);
     let with = run_program(platform, path, true, name, on);
@@ -301,21 +309,53 @@ fn compare_program(
     }
 }
 
-/// Calls `f` on every item from as many threads as there are CPUs, each with its own pair of C
-/// backends (the native target uses them; the others make their backend per program), and returns
-/// the failures in the order of `items`.
-fn in_parallel<T: Sync>(
-    items: &[T],
-    f: impl Fn(&T, &mut CoreC, &mut CoreC) -> Option<String> + Sync,
-) -> Vec<String> {
+/// Calls `f` on every item from as many threads as there are CPUs, without touching the C
+/// compiler, and returns the failures in the order of `items`.
+fn in_parallel<T: Sync>(items: &[T], f: impl Fn(&T) -> Option<String> + Sync) -> Vec<String> {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     let next = AtomicUsize::new(0);
     let mut results: Vec<(usize, Option<String>)> = std::thread::scope(|s| {
         let workers: Vec<_> = (0..threads.min(items.len()))
             .map(|_| {
                 s.spawn(|| {
-                    let mut off = c_backend(false);
-                    let mut on = c_backend(true);
+                    let mut results = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(item) = items.get(i) else { break };
+                        results.push((i, f(item)));
+                    }
+                    results
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+            .collect()
+    });
+    results.sort_by_key(|(i, _)| *i);
+    results.into_iter().filter_map(|(_, r)| r).collect()
+}
+
+/// Calls `f` on every item from as many threads as there are CPUs, warming the cached native
+/// backends once on the calling thread before cloning them into each worker, and returns the
+/// failures in the order of `items`.
+fn in_parallel_native<T: Sync>(
+    items: &[T],
+    f: impl Fn(&T, &mut CoreC, &mut CoreC) -> Option<String> + Sync,
+) -> Vec<String> {
+    let off = c_backend(false);
+    let on = c_backend(true);
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let next = AtomicUsize::new(0);
+    let mut results: Vec<(usize, Option<String>)> = std::thread::scope(|s| {
+        let workers: Vec<_> = (0..threads.min(items.len()))
+            .map(|_| {
+                let mut off = off.clone();
+                let mut on = on.clone();
+                let next = &next;
+                let f = &f;
+                s.spawn(move || {
                     let mut results = Vec::new();
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
@@ -442,35 +482,21 @@ fn selected_programs() -> Vec<PathBuf> {
 }
 
 /// Every program of the differential corpus gives the same stdout, stderr and exit code with
-/// `--no-opt` and by default on native C, leak check included.
-#[test]
-fn opt_fixtures_are_the_same_with_and_without_optimisation_on_native() {
-    if !Platform::Native.available() {
-        return;
-    }
-    let programs = opt_programs();
-    let failures = in_parallel(&programs, |path, off, on| {
-        let name = path.file_stem().unwrap().to_string_lossy();
-        compare_program(Platform::Native, path, &name, off, on)
-    });
-    report(&failures);
-}
-
-/// [`opt_fixtures_are_the_same_with_and_without_optimisation_on_native`] on WASM.
+/// `--no-opt` and by default on WASM.
 #[test]
 fn opt_fixtures_are_the_same_with_and_without_optimisation_on_wasm() {
     if !Platform::Wasm.available() {
         return;
     }
     let programs = opt_programs();
-    let failures = in_parallel(&programs, |path, off, on| {
+    let failures = in_parallel(&programs, |path| {
         let name = path.file_stem().unwrap().to_string_lossy();
-        compare_program(Platform::Wasm, path, &name, off, on)
+        compare_program(Platform::Wasm, path, &name, None, None)
     });
     report(&failures);
 }
 
-/// [`opt_fixtures_are_the_same_with_and_without_optimisation_on_native`] on JS.
+/// [`opt_fixtures_are_the_same_with_and_without_optimisation_on_wasm`] on JS.
 ///
 /// The switch reaches the Core IR passes here. The LIR passes have no JS counterpart: the JS
 /// backend emits from Core IR, so there is nothing for `--no-opt` to switch off after lowering.
@@ -480,9 +506,9 @@ fn opt_fixtures_are_the_same_with_and_without_optimisation_on_js() {
         return;
     }
     let programs = opt_programs();
-    let failures = in_parallel(&programs, |path, off, on| {
+    let failures = in_parallel(&programs, |path| {
         let name = path.file_stem().unwrap().to_string_lossy();
-        compare_program(Platform::Js, path, &name, off, on)
+        compare_program(Platform::Js, path, &name, None, None)
     });
     report(&failures);
 }
@@ -496,9 +522,15 @@ fn codegen_programs_are_the_same_with_and_without_optimisation() {
     }
     let programs = selected_programs();
     assert!(!programs.is_empty());
-    let failures = in_parallel(&programs, |path, off, on| {
+    let failures = in_parallel_native(&programs, |path, off, on| {
         let name = path.file_stem().unwrap().to_string_lossy();
-        compare_program(Platform::Native, path, &format!("program-{name}"), off, on)
+        compare_program(
+            Platform::Native,
+            path,
+            &format!("program-{name}"),
+            Some(off),
+            Some(on),
+        )
     });
     report(&failures);
 }
@@ -512,8 +544,14 @@ fn examples_are_the_same_with_and_without_optimisation() {
     }
     let examples = root().join("examples");
     let names = ["hello", "errors", "traits"];
-    let failures = in_parallel(&names, |name, off, on| {
-        compare_program(Platform::Native, &examples.join(name), name, off, on)
+    let failures = in_parallel_native(&names, |name, off, on| {
+        compare_program(
+            Platform::Native,
+            &examples.join(name),
+            name,
+            Some(off),
+            Some(on),
+        )
     });
     report(&failures);
 }
@@ -533,33 +571,37 @@ fn wasm_programs_are_the_same_with_and_without_optimisation() {
         .iter()
         .map(|name| dir.join(format!("{name}.emel")))
         .collect();
-    let failures = in_parallel(&programs, |path, off, on| {
+    let failures = in_parallel(&programs, |path| {
         let name = path.file_stem().unwrap().to_string_lossy();
-        compare_program(Platform::Wasm, path, &format!("program-{name}"), off, on)
+        compare_program(Platform::Wasm, path, &format!("program-{name}"), None, None)
     });
     report(&failures);
 }
 
 /// An optimisation must keep the output of the program it rewrites: the four combinations of the
 /// two forms (the optimisation's input and its hand-written expansion) and the two modes give the
-/// same output, and the optimised input gives the same output as its hand-written expansion.
+/// same output on native C with the leak check, and the optimised input gives the same output as
+/// its hand-written expansion.
+///
+/// [`mutation_pairs`] asserts that every fixture in `programs/opt/` belongs to a pair, so this
+/// test also covers `--no-opt` vs default parity for every opt fixture on native C.
 #[test]
 fn mutation_pairs_keep_the_output_of_their_expansion() {
     if !Platform::Native.available() {
         return;
     }
     let pairs = mutation_pairs();
-    let failures = in_parallel(&pairs, |(fused, expanded), off, on| {
+    let failures = in_parallel_native(&pairs, |(fused, expanded), off, on| {
         let stem = fused
             .file_stem()
             .unwrap()
             .to_string_lossy()
             .trim_end_matches("_fused")
             .to_owned();
-        let fused_off = run_program(Platform::Native, fused, false, &stem, off);
-        let fused_on = run_program(Platform::Native, fused, true, &stem, on);
-        let expanded_off = run_program(Platform::Native, expanded, false, &stem, off);
-        let expanded_on = run_program(Platform::Native, expanded, true, &stem, on);
+        let fused_off = run_program(Platform::Native, fused, false, &stem, Some(off));
+        let fused_on = run_program(Platform::Native, fused, true, &stem, Some(on));
+        let expanded_off = run_program(Platform::Native, expanded, false, &stem, Some(off));
+        let expanded_on = run_program(Platform::Native, expanded, true, &stem, Some(on));
         match (fused_off, fused_on, expanded_off, expanded_on) {
             (Ok(fused_off), Ok(fused_on), Ok(expanded_off), Ok(expanded_on))
                 if fused_off == fused_on

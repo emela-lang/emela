@@ -1,0 +1,51 @@
+---
+source: crates/emela-types/tests/task.rs
+expression: "render(r#\"import Std.Generator.{Generator}\nimport Std.Task.{Background, Tasks}\n\nerror Boom\nerror Other\n\neffect Http {\n  fn get() -> Int\n}\n\neffect Log {\n  fn info(msg: String) -> ()\n}\n\nlayer GroupLayer {\n  Tasks[Boom, { Http }]()\n}\n\nfn ok_group() -> Int fails Boom uses { Http } {\n  with t = Tasks[Boom, { Http }]() {\n    t.start(|| {\n      h <- Http\n      if h.get() == 0 { fail Boom } else { 1 }\n    }).join()\n  }\n}\n\nfn ok_group_unused() {\n  with t = Tasks[Boom, { Http }]() {\n    t.start(|| 1).join()\n  }\n}\n\nfn ok_layer() -> Int fails Boom uses { Http } {\n  with GroupLayer() {\n    t <- Tasks\n    t.start(|| {\n      h <- Http\n      if h.get() == 0 { fail Boom } else { 1 }\n    }).join()\n  }\n}\n\nfn ok_background() -> () uses { Http } {\n  with b = Background[Boom, { Http }](on_failure: |_| ()) {\n    b.start(|| {\n      h <- Http\n      if h.get() == 0 { fail Boom } else { () }\n    })\n  }\n}\n\nfn ok_generator() -> () fails Boom uses { Http } {\n  with g = Generator[Int, (), (), Boom, { Http }](|out, _| {\n    h <- Http\n    if h.get() == 0 { fail Boom } else { out.yield(1) }\n  }) {\n    _ = g.next(())\n    ()\n  }\n}\n\nfn ok_generic[E, R](f: fn() -> Int fails E uses { R }) -> Int fails E uses { R } {\n  with t = Tasks[E, R]() {\n    t.start(f).join()\n  }\n}\n\nfn reject_error() -> Int {\n  with t = Tasks[{}, {}]() {\n    t.start(|| fail Boom).join()\n  }\n}\n\nfn reject_effect() -> Int {\n  with t = Tasks[{}, {}]() {\n    t.start(|| {\n      h <- Http\n      h.get()\n    }).join()\n  }\n}\n\nfn reject_background_error() -> () {\n  with b = Background[{}, {}](on_failure: |_| ()) {\n    b.start(|| fail Other)\n  }\n}\n\nfn reject_layer_effect() -> Int fails Boom uses { Http } {\n  with GroupLayer() {\n    t <- Tasks\n    t.start(|| {\n      l <- Log\n      l.info(\"hi\")\n      1\n    }).join()\n  }\n}\n\nfn reject_generator_error() -> () {\n  with g = Generator[Int, (), (), {}, {}](|out, _| {\n    fail Boom\n    out.yield(1)\n  }) {\n    _ = g.next(())\n    ()\n  }\n}\n\nfn wrong_set_kinds() -> () {\n  with _t = Tasks[{ Http }, Boom]() { () }\n  with _t2 = Tasks[Int, String]() { () }\n  with _t3 = Tasks[{ Http }]() { () }\n}\n\"#)"
+---
+ok_group: fn() -> Int fails Boom uses { Http }
+  t: use Tasks[Boom, Http]
+ok_group_unused: fn() -> Int fails Boom uses { Http }
+  t: use Tasks[Boom, Http]
+ok_layer: fn() -> Int fails Boom uses { Http }
+ok_background: fn() -> () uses { Http }
+  _: Cause[Boom]
+  b: use Spawn[Boom, Http]
+ok_generator: fn() -> () fails Boom uses { Http }
+  out: use Yield[Int, ()]
+  _: ()
+  g: use Generator[Int, (), (), Boom]
+ok_generic: ∀ E, R. fn(fn() -> Int fails E uses { R }) -> Int fails E uses { R }
+  f: fn() -> Int fails '0 uses { '1 }
+  t: use Tasks['0, '1]
+reject_error: fn() -> Int
+  t: use Tasks[{}, {}]
+reject_effect: fn() -> Int
+  t: use Tasks[{}, {}]
+reject_background_error: fn() -> ()
+  _: Cause[{}]
+  b: use Spawn[{}, {}]
+reject_layer_effect: fn() -> Int fails Boom uses { Http }
+reject_generator_error: fn() -> ()
+  out: use Yield[Int, ()]
+  _: ()
+  g: use Generator[Int, (), (), {}]
+wrong_set_kinds: fn() -> ()
+  _t: use Tasks[{}, {}]
+  _t2: use Tasks[{}, {}]
+  _t3: use Tasks[{}, {}]
+`<no span>` effect set mismatch: expected `uses { Http }`, found `uses { Log }`
+`|| fail Boom` error set mismatch: expected `fails {}`, found `fails Boom`
+`|| {
+      h <- Http
+      h.get()
+    }` effect set mismatch: expected `uses {}`, found `uses { Http }`
+`|| fail Other` error set mismatch: expected `fails {}`, found `fails Other`
+`|out, _| {
+    fail Boom
+    out.yield(1)
+  }` error set mismatch: expected `fails {}`, found `fails Boom`
+`{ Http }` SetArgMismatch { param: "E", ty: "Tasks", effects: false, found: "an effect set" }
+`Boom` SetArgMismatch { param: "R", ty: "Tasks", effects: true, found: "error `Boom`" }
+`Int` SetArgMismatch { param: "E", ty: "Tasks", effects: false, found: "type `Int`" }
+`String` SetArgMismatch { param: "R", ty: "Tasks", effects: true, found: "type `String`" }
+`Tasks` WrongTypeArgCount { name: "Tasks", expected: 2, found: 1 }

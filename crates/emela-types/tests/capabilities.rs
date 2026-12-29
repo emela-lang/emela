@@ -1080,6 +1080,58 @@ fn ticket_contra_supply_via_binding() -> Int {
 "#));
 }
 
+/// The type of an `if` or a `match` whose branches are functions of a quantified type is quantified
+/// too, and where only one branch is, it is instantiated (`[type.rules]`, `[fn.if]`).
+#[test]
+fn quantified_functions_in_branches() {
+    insta::assert_snapshot!(run(r#"
+effect Desk {
+  fn stamp() -> Ticket
+}
+
+type Ticket(n: Int) uses Desk
+
+handler Clerk: Desk {
+  fn stamp() { Ticket(1) }
+}
+
+fn called[Q](
+  first: Bool,
+  f: fn(Ticket) -> Int fails {} uses { Q },
+  g: fn(Ticket) -> Int fails {} uses { Q },
+) -> Int uses { Q } {
+  with desk = Clerk {
+    (if first { f } else { g })(desk.stamp())
+  }
+}
+
+fn passed[Q](
+  which: Int,
+  f: fn(use Counter) -> Int fails {} uses { Q },
+  g: fn(use Counter) -> Int fails {} uses { Q },
+) -> Int uses { Q, Counters } {
+  chosen = which match {
+    0 -> f
+    1 -> g
+    _ -> f
+  }
+  with one = Counters.Open(1), two = Counters.Open(2) {
+    chosen(one) + chosen(two)
+  }
+}
+
+fn one_quantified[Q](first: Bool, f: fn(Ticket) -> Int fails {} uses { Q }) -> Int uses { Q } {
+  with desk = Clerk {
+    own = |t| {
+      _ = t
+      desk.stamp().n
+    }
+    (if first { f } else { own })(desk.stamp()) + (if first { own } else { f })(desk.stamp())
+  }
+}
+"#));
+}
+
 /// Inside an invariant position (a type argument of a named type or of an effect), unifying a
 /// quantified function type with a non-quantified one skolemizes whichever side is quantified
 /// (`[type.rules]`, `[effect.escape]`, #1137).
@@ -1483,6 +1535,67 @@ fn bound_quantified() -> Int {
     a = with c1 = Counters.Open(1) { k(c1) }
     b = with c2 = Counters.Open(2) { k(c2) }
     a + b
+  }
+}
+"#));
+}
+
+/// A nested `escape` inside a `with` that catches an error carrying a capability does not leak
+/// that capability: the difference set variable created by `without_tags` stays in the source
+/// variable's scope rather than the root scope. When the error is not caught, E4405 is still
+/// reported.
+#[test]
+fn nested_escape_does_not_leak_capability() {
+    insta::assert_snapshot!(run(r#"
+type Handle(id: Int) uses Sink
+
+error Boom(h: Handle)
+
+error Other
+
+effect Sink[A] {
+  fn make() -> Handle
+  fn put(value: A) -> Bool
+}
+
+handler Ignore[A]: Sink[A] {
+  fn make() { Handle(id: 0) }
+  fn put(value) { True }
+}
+
+fn nested_escape_inside_with() -> () {
+  with s = Ignore[fn() -> Never uses {}] {
+    h = s.make()
+    f = || fail Boom(h:)
+    (f() escape {
+      Other -> ()
+    }) escape {
+      Boom(_) -> ()
+    }
+  }
+}
+
+fn uncaught_escape_leaks() {
+  with s = Ignore[fn() -> Never uses {}] {
+    h = s.make()
+    f = || fail Boom(h:)
+    f() escape {
+      Other -> ()
+    }
+  }
+}
+
+fn leak_through_sink_put() {
+  with s = Ignore[fn() -> Never fails Other uses {}] {
+    h = s.make()
+    f = || fail Boom(h:)
+    _ = s.put(|| {
+      f() escape {
+        Other -> ()
+      }
+      fail Other
+    })
+    ()
   }
 }
 "#));

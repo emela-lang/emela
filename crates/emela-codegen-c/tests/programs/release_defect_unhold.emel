@@ -1,0 +1,62 @@
+import Std.Clock.{Clock, TestClock}
+import Std.Exit.{Exit, Failure, Success}
+import Std.Instant.{Instant}
+import Std.State
+import Std.Task.{Tasks}
+
+effect Named {
+  fn name() -> String
+}
+
+handler Bad: Named {
+  init { Self }
+
+  fn name() { "bad" }
+
+  release {
+    clock <- Clock
+    clock.sleep(1)
+    panic("release failed")
+  }
+}
+
+error Boom derive Show
+
+fn check_interrupt() -> () uses { Clock, Io } {
+  r = Exit.attempt(|| {
+    with tasks = Tasks() {
+      _ = tasks.start(|| if 1 + 1 == 2 { fail Boom } else { () })
+      clock <- Clock
+      clock.sleep(20)
+      clock.sleep(20)
+      _ = dbg("not interrupted")
+      ()
+    }
+  })
+  _ = dbg(
+    r match {
+      Success(_) -> "ok"
+      Failure(_) -> "interrupted"
+    },
+  )
+  ()
+}
+
+fn main() -> () uses { Io } {
+  start = Instant.from_unix_milliseconds(Int64.from_int(0))
+  _ = State.run(start, || {
+    with TestClock {
+      # Body returns, suspending release panics (ReleaseRaised).
+      _ = Exit.attempt(|| with Bad() { 1 })
+      check_interrupt()
+
+      # Body panics and suspending release also panics (ReleaseFailed).
+      _ = Exit.attempt(|| with Bad() { panic("body failed") })
+      check_interrupt()
+
+      # Nested suspending releases both panic.
+      _ = Exit.attempt(|| with Bad() { with Bad() { 1 } })
+      check_interrupt()
+    }
+  })
+}

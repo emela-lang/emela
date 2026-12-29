@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use emela_core::build::*;
-use emela_core::{Assert, BinOp, Builtin, Expr, Module, OpTy, Type, TypeId, WithBind};
+use emela_core::{Assert, BinOp, Builtin, Expr, Module, OpTy, TypeId, WithBind};
 use emela_driver::{
     AGENT_ENV_VARS, Analysis, BuildOutput, Checked, CoreJs, CoreWasm, Dependencies, DependencyPome,
     DependencyRef, Diagnostic, FileId, Frontend, Input, LowerTests, MemoryFiles, Output,
@@ -749,8 +749,37 @@ fn escapes() {
     insta::assert_snapshot!(out);
 }
 
-#[test]
-fn an_error_without_show_is_named_in_a_test_result() {
+/// Declares `$check` as one test per target: `$check::js`, `$check::native` and `$check::wasm`.
+///
+/// The run on Bun in `.github/workflows/ci-rust.yml` leaves out
+/// `runtime::test_runner::.*::(native|wasm)$`, which start no JS host.
+macro_rules! on_targets {
+    ($check:ident, $($target:ident),+) => {
+        mod $check {
+            $(
+                #[test]
+                fn $target() {
+                    let target = match stringify!($target) {
+                        "js" => super::Target::Js,
+                        "native" => super::Target::Native,
+                        "wasm" => super::Target::Wasm,
+                        other => panic!("unknown target `{other}`"),
+                    };
+                    super::$check(target);
+                }
+            )+
+        }
+    };
+}
+
+on_targets!(
+    an_error_without_show_is_named_in_a_test_result,
+    js,
+    native,
+    wasm
+);
+
+fn an_error_without_show_is_named_in_a_test_result(target: Target) {
     // The display of an error in a test result is the same as for an error reaching main
     // (`[cmd.test.outcome]`, `[dyn.error]`): the name only when the type does not satisfy Show.
     // Every target shows the same.
@@ -775,11 +804,16 @@ fn passes() {
     ];
     let fs = MemoryFiles::new(sources.iter().copied());
     let input = Input::resolve(&fs, Path::new("app")).unwrap();
-    let (out, _) = run_everywhere("error-name", &fs, &input);
-    assert!(out.contains("---- fails ----\nerror: Nope\n"), "{out}");
+    let Some((out, _)) = run_on_target("error-name", &fs, &input, target, Reporter::Plain) else {
+        return;
+    };
+    assert!(
+        out.contains("---- fails ----\nerror: Nope\n"),
+        "{target}: {out}"
+    );
     assert!(
         out.contains("test result: FAILED. 1 passed; 1 failed"),
-        "{out}"
+        "{target}: {out}"
     );
 }
 
@@ -878,14 +912,14 @@ fn suspended_tests_are_awaited_or_exhausted() {
         "resolve(1) == 1",
     );
     case(&mut m, "awaits", true, awaited);
-    let h = m.local("h", Type::Handler(wait));
+    let h = m.local("h", m.handler_type(wait));
     let forever = Expr::With {
         binds: vec![WithBind::new(h, call(never, vec![]))],
         body: Box::new(suspend::forever(wait, h)),
     };
     case(&mut m, "waits_forever", true, forever);
     let (h, x) = (
-        m.local("h", Type::Handler(wait)),
+        m.local("h", m.handler_type(wait)),
         m.local("_", TypeId::UNIT),
     );
     let late = Expr::With {
@@ -910,8 +944,8 @@ fn suspended_tests_are_awaited_or_exhausted() {
     case(&mut m, "plain", false, unit());
     let log = suspend::log(&mut m);
     let (h, r) = (
-        m.local("h", Type::Handler(wait)),
-        m.local("r", Type::Handler(wait)),
+        m.local("h", m.handler_type(wait)),
+        m.local("r", m.handler_type(wait)),
     );
     let pool = suspend::released(&mut m, log, r, "Pool", "released");
     let releasing = Expr::With {
@@ -1256,49 +1290,33 @@ fn run_on(
     Some((analysis, report, String::from_utf8(out).unwrap()))
 }
 
-/// Runs the tests on every target, checks that they print the same and give the same results,
-/// and returns the JS output and each result's (name, location).
-fn run_everywhere(
+type TargetOutput = (String, Vec<(String, Option<String>)>);
+
+/// Runs the tests on `target` and returns its output and each result's (name, location), or
+/// `None` when the target's tool (the C compiler, wasmtime) cannot start.
+fn run_on_target(
     name: &str,
     fs: &MemoryFiles,
     input: &Input,
-) -> (String, Vec<(String, Option<String>)>) {
-    run_everywhere_with(name, fs, input, Reporter::Plain)
+    target: Target,
+    reporter: Reporter,
+) -> Option<TargetOutput> {
+    let (analysis, report, out) = run_on(name, fs, input, target, reporter)?;
+    assert!(
+        !analysis.has_errors(),
+        "{target}: {:?}",
+        analysis.diagnostics
+    );
+    let locations: Vec<_> = report
+        .unwrap()
+        .results
+        .into_iter()
+        .map(|r| (r.name, r.location))
+        .collect();
+    Some((out, locations))
 }
 
-/// [`run_everywhere`] with another reporter.
-fn run_everywhere_with(
-    name: &str,
-    fs: &MemoryFiles,
-    input: &Input,
-    reporter: Reporter,
-) -> (String, Vec<(String, Option<String>)>) {
-    let mut first: Option<(String, Vec<_>)> = None;
-    for target in [Target::Js, Target::Native, Target::Wasm] {
-        let Some((analysis, report, out)) = run_on(name, fs, input, target, reporter) else {
-            continue;
-        };
-        assert!(
-            !analysis.has_errors(),
-            "{target}: {:?}",
-            analysis.diagnostics
-        );
-        let locations: Vec<_> = report
-            .unwrap()
-            .results
-            .into_iter()
-            .map(|r| (r.name, r.location))
-            .collect();
-        match &first {
-            None => first = Some((out, locations)),
-            Some((js_out, js_locations)) => {
-                assert_eq!(&out, js_out, "{target}");
-                assert_eq!(&locations, js_locations, "{target}");
-            }
-        }
-    }
-    first.expect("the JS target always runs")
-}
+on_targets!(failures_show_where_the_assert_is, js, native, wasm);
 
 /// A defect from a failed assert has the location of the assert expression, and the test runner
 /// shows it after the name of the failed test (`[test.assert]`, `[cmd.test.outcome]`,
@@ -1307,8 +1325,7 @@ fn run_everywhere_with(
 /// an assert in a generic function. Columns are counted in characters, as in diagnostics. A
 /// panic has no location. The location stays when the runtime adds to the message (a release
 /// that also failed, a const that remembers the defect), also at a later reference to that const.
-#[test]
-fn failures_show_where_the_assert_is() {
+fn failures_show_where_the_assert_is(target: Target) {
     let fs = MemoryFiles::new([
         ("app/Pome.toml", ""),
         (
@@ -1413,7 +1430,10 @@ fn in_a_const_again() {
         ),
     ]);
     let input = Input::resolve(&fs, Path::new("app")).unwrap();
-    let (out, locations) = run_everywhere("locations", &fs, &input);
+    let Some((out, locations)) = run_on_target("locations", &fs, &input, target, Reporter::Plain)
+    else {
+        return;
+    };
     let location = |l: &str| Some(l.to_owned());
     assert_eq!(
         locations,
@@ -1449,18 +1469,31 @@ fn in_a_const_again() {
                 location("src/main.emel:30:3")
             ),
             ("Util.in_util".to_owned(), location("src/util.emel:3:3")),
-        ]
+        ],
+        "{target}"
     );
-    insta::assert_snapshot!(out);
+    insta::with_settings!(
+        {
+            prepend_module_to_snapshot => false,
+            snapshot_path => "snapshots",
+        },
+        {
+            insta::assert_snapshot!(
+                "tests__runtime__test_runner__failures_show_where_the_assert_is",
+                out
+            );
+        }
+    );
 }
+
+on_targets!(agent_failures_show_where_the_assert_is, js, native, wasm);
 
 /// In single-file mode the path is relative to the directory that contains the file
 /// (`[cmd.test.outcome]`).
 /// `[cmd.test.output]` agent: a failure with a location prints it after the name
 /// (`FAIL <name> <location>`); a failure without one prints `FAIL <name>` alone. The same on every
 /// target.
-#[test]
-fn agent_failures_show_where_the_assert_is() {
+fn agent_failures_show_where_the_assert_is(target: Target) {
     let fs = MemoryFiles::new([
         ("app/Pome.toml", ""),
         (
@@ -1469,7 +1502,10 @@ fn agent_failures_show_where_the_assert_is() {
         ),
     ]);
     let input = Input::resolve(&fs, Path::new("app")).unwrap();
-    let (out, _) = run_everywhere_with("agent-location", &fs, &input, Reporter::Agent);
+    let Some((out, _)) = run_on_target("agent-location", &fs, &input, target, Reporter::Agent)
+    else {
+        return;
+    };
     assert_eq!(
         out,
         "FAIL compares src/main.emel:8:3\n\
@@ -1478,14 +1514,21 @@ fn agent_failures_show_where_the_assert_is() {
          FAIL panics\n\
          defect: boom\n\
          \n\
-         test result: FAILED. 1 passed; 2 failed; 0 filtered out\n"
+         test result: FAILED. 1 passed; 2 failed; 0 filtered out\n",
+        "{target}"
     );
 }
 
+on_targets!(
+    an_attempt_after_a_stalled_test_catches_a_defect,
+    js,
+    native,
+    wasm
+);
+
 /// Each test is a run of its own: after a test that stalls and unwinds, the next test's
 /// `Exit.attempt` catches a defect again (`[task.cause]`). The same on every target.
-#[test]
-fn an_attempt_after_a_stalled_test_catches_a_defect() {
+fn an_attempt_after_a_stalled_test_catches_a_defect(target: Target) {
     let fs = MemoryFiles::new([
         ("app/Pome.toml", ""),
         (
@@ -1518,47 +1561,61 @@ fn catches() -> () uses { Async } {
         ),
     ]);
     let input = Input::resolve(&fs, Path::new("app")).unwrap();
-    for target in [Target::Js, Target::Native, Target::Wasm] {
-        let Some((analysis, _, out)) =
-            run_on("attempt-after-stall", &fs, &input, target, Reporter::Agent)
-        else {
-            continue;
-        };
-        assert!(
-            !analysis.has_errors(),
-            "{target}: {:?}",
-            analysis.diagnostics
-        );
-        assert_eq!(
-            out,
-            "FAIL stalls\n\
-             defect: deadlock\n\
-             note: the body waits in `take` of `Queue[Int]`\n\
-             \n\
-             test result: FAILED. 1 passed; 1 failed; 0 filtered out\n",
-            "{target}"
-        );
-    }
+    let Some((analysis, _, out)) =
+        run_on("attempt-after-stall", &fs, &input, target, Reporter::Agent)
+    else {
+        return;
+    };
+    assert!(
+        !analysis.has_errors(),
+        "{target}: {:?}",
+        analysis.diagnostics
+    );
+    assert_eq!(
+        out,
+        "FAIL stalls\n\
+         defect: deadlock\n\
+         note: the body waits in `take` of `Queue[Int]`\n\
+         \n\
+         test result: FAILED. 1 passed; 1 failed; 0 filtered out\n",
+        "{target}"
+    );
 }
 
-#[test]
-fn single_file_locations_are_relative_to_its_directory() {
+on_targets!(
+    single_file_locations_are_relative_to_its_directory,
+    js,
+    native,
+    wasm
+);
+
+fn single_file_locations_are_relative_to_its_directory(target: Target) {
     let fs = MemoryFiles::new([(
         "scripts/check.emel",
         "@test\nfn fails() {\n  assert 1 == 2\n}\n",
     )]);
     let input = Input::resolve(&fs, Path::new("scripts/check.emel")).unwrap();
-    let (_, locations) = run_everywhere("single-file", &fs, &input);
+    let Some((_, locations)) = run_on_target("single-file", &fs, &input, target, Reporter::Plain)
+    else {
+        return;
+    };
     assert_eq!(
         locations,
-        [("fails".to_owned(), Some("check.emel:3:3".to_owned()))]
+        [("fails".to_owned(), Some("check.emel:3:3".to_owned()))],
+        "{target}"
     );
 }
 
+on_targets!(
+    an_assert_in_a_dependency_has_its_source_path,
+    js,
+    native,
+    wasm
+);
+
 /// For an assert in a dependency Pome, the path is the path of the Pome's source file, shown as
 /// diagnostics show it (`[cmd.test.outcome]`).
-#[test]
-fn an_assert_in_a_dependency_has_its_source_path() {
+fn an_assert_in_a_dependency_has_its_source_path(target: Target) {
     let fs = MemoryFiles::new([
         ("app/Pome.toml", ""),
         (
@@ -1592,21 +1649,31 @@ fn an_assert_in_a_dependency_has_its_source_path() {
         manifest: "/app/Pome.toml".into(),
         allow_external: Vec::new(),
     };
-    let (_, locations) = run_everywhere("dependency", &fs, &input);
+    let Some((_, locations)) = run_on_target("dependency", &fs, &input, target, Reporter::Plain)
+    else {
+        return;
+    };
     assert_eq!(
         locations,
         [(
             "checks".to_owned(),
             Some("/deps/quince/src/lib.emel:2:3".to_owned())
-        )]
+        )],
+        "{target}"
     );
 }
+
+on_targets!(
+    calling_main_from_a_test_returns_its_exit_code,
+    js,
+    native,
+    wasm
+);
 
 /// `main` is an ordinary fn: a test that calls a `main` returning an `ExitCode` gets the value,
 /// and the process does not end (`[api.std.process]`, `[dyn.error]`). The test after it still
 /// runs, on every target.
-#[test]
-fn calling_main_from_a_test_returns_its_exit_code() {
+fn calling_main_from_a_test_returns_its_exit_code(target: Target) {
     let fs = MemoryFiles::new([
         ("app/Pome.toml", ""),
         (
@@ -1632,8 +1699,14 @@ fn runs_after() {
         ),
     ]);
     let input = Input::resolve(&fs, Path::new("app")).unwrap();
-    let (out, _) = run_everywhere("exit-code-test", &fs, &input);
-    assert!(out.contains("test result: ok. 2 passed; 0 failed"), "{out}");
+    let Some((out, _)) = run_on_target("exit-code-test", &fs, &input, target, Reporter::Plain)
+    else {
+        return;
+    };
+    assert!(
+        out.contains("test result: ok. 2 passed; 0 failed"),
+        "{target}: {out}"
+    );
 }
 
 /// The diagnostics but W4401: the programs still write `use E` as an expression (deprecated).

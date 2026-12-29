@@ -8,7 +8,7 @@ use crate::decl::lower::{Omitted, Scope};
 use crate::decl::signature::param_labels;
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::infer::{Origin, SetKind};
-use crate::ty::{CapElem, CapId, Row, RowElem, Ty};
+use crate::ty::{CapElem, CapId, Row, RowElem, Tag, Ty};
 
 impl BodyInfer<'_> {
     /// A local fn (`[fn.local]`), checked at its position in the block. Its name is bound to its
@@ -110,7 +110,15 @@ impl BodyInfer<'_> {
                     .lower_error_set(program, &scope, set, &mut self.diags),
                 None => Row::empty(),
             };
-            written.union(&hidden_fails)
+            let mut declared = written.union(&hidden_fails);
+            // A `break` that leaves the loop is no error (`[fn.loop]`), so the signature does not
+            // declare it. It is still in E, for the `for` around the loop to catch.
+            if f.breaks
+                && let Some(break_) = program.std_def("Generator", "Break")
+            {
+                declared.insert(RowElem::Tag(Tag::new(break_)));
+            }
+            declared
         } else {
             Row::var(self.ctx.new_row_var())
         };

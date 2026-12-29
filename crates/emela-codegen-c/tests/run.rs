@@ -15,7 +15,7 @@ mod grapheme_break_test;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use common::{PRELUDE, cc, run, run_c, to_c};
+use common::{PRELUDE, cc, out_dir, run, run_c, to_c};
 use emela_codegen_c::CErrorKind;
 use libtest_mimic::{Arguments, Trial};
 
@@ -27,6 +27,10 @@ fn main() -> ExitCode {
         }),
         Trial::test("callbacks_to_c_are_rejected", || {
             callbacks_to_c_are_rejected();
+            Ok(())
+        }),
+        Trial::test("unicode_tables_header_is_self_contained", || {
+            unicode_tables_header_is_self_contained();
             Ok(())
         }),
     ];
@@ -187,6 +191,30 @@ fn official_grapheme_break_test() {
         failed.len(),
         cases.len(),
         failed.join("\n")
+    );
+}
+
+/// The generated tables are a header that a C compiler accepts with nothing before it.
+fn unicode_tables_header_is_self_contained() {
+    let Some(cc) = cc() else {
+        return;
+    };
+    let dir = out_dir("unicode-tables-header");
+    let header = "emela_unicode_tables.h";
+    std::fs::write(
+        dir.join(header),
+        include_str!("../src/emela_unicode_tables.h"),
+    )
+    .unwrap();
+    let output = std::process::Command::new(cc)
+        .args(["-std=c11", "-fsyntax-only", "-x", "c", header])
+        .current_dir(&dir)
+        .output()
+        .expect("cannot start cc");
+    assert!(
+        output.status.success(),
+        "cc rejects {header} on its own:\n{}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }
 

@@ -21,8 +21,9 @@ use crate::diagnostic::{
     Diagnostic, HELP_PREFIX, Location, Severity, Span, error_count, render::render,
 };
 use crate::frontend::{Lower, Typecheck};
-use crate::output::{BuildOutput, host_files, imports};
-use crate::pipeline::{Backend, CORE_DIR, Frontend, check, emit_with};
+use crate::output::lock::OutputLock;
+use crate::output::{BuildOutput, host_files, imports, write_output};
+use crate::pipeline::{Backend, CORE_DIR, Frontend, check, emit_output};
 use crate::project::{Input, project_target};
 use crate::run::{wasmtime_run_args, wasmtime_serve_args};
 use crate::source::{Recording, SourceDb, absolute_path};
@@ -183,18 +184,26 @@ fn emit<B: Backend<emela_core::Module> + TestBackend<TestModule>>(
     };
     let Some(tests) = &request.tests else {
         let mut frontend = Lower::default().with_target(target);
-        let (analysis, emitted) = emit_with(
-            fs,
-            input,
-            &mut frontend,
-            &mut backend,
-            &request.out_dir,
-            request.require_main,
-        );
-        let emitted = emitted.map(|(output, _)| Emitted {
-            output,
-            http_service: frontend.is_http_service(),
-            tests: None,
+        let (mut analysis, output) =
+            emit_output(fs, input, &mut frontend, &mut backend, request.require_main);
+        let emitted = output.and_then(|output| {
+            let _lock = OutputLock::take(&request.out_dir, || {
+                eprintln!(
+                    "waiting for another `emela` that uses `{}`",
+                    request.out_dir.display()
+                );
+            });
+            match write_output(&request.out_dir, &output) {
+                Ok(_) => Some(Emitted {
+                    output,
+                    http_service: frontend.is_http_service(),
+                    tests: None,
+                }),
+                Err(diagnostic) => {
+                    analysis.diagnostics.push(diagnostic);
+                    None
+                }
+            }
         });
         return (analysis, emitted);
     };

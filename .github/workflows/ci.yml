@@ -13,10 +13,10 @@ name: CI
 # decides which of them a change needs and sums them up. `needs` cannot reach
 # across workflows, so they are called from here rather than triggered alone.
 #
-# A pull request runs the tests on Linux only; the merge queue runs them on
-# macOS too, and builds and runs the examples on Windows, so main is checked on
-# all three before a change lands. Changes that touch only documentation skip
-# everything but `ci-ok`.
+# The tests run on Linux; the merge queue also builds and runs the examples on
+# Windows. The tests on macOS are not part of the gate, since its runners are
+# scarce: macos.yml runs them on main every three hours. Changes that touch only
+# documentation skip everything but `ci-ok`.
 
 on:
   pull_request:
@@ -47,25 +47,32 @@ jobs:
           QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
         run: scripts/ci/changes.sh
 
-  # The compiler and its tests for Linux, built once for `rust` and `emela`.
+  # Formatting and clippy.
+  lint:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    uses: ./.github/workflows/ci-lint.yml
+
+  # The compiler built for the browser and for Windows, and programs run with it.
+  platforms:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    uses: ./.github/workflows/ci-platforms.yml
+
+  # The compiler and its tests for Linux, built once for `rust` and `emela`. A job that uses
+  # neither is not in those two, so that it does not wait for the build.
   build:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     uses: ./.github/workflows/ci-build.yml
 
-  # The compiler's Rust code: lint and the test suite on Linux.
+  # The test suite of the compiler, on Linux.
   rust:
     needs: [changes, build]
     if: needs.changes.outputs.code == 'true'
     uses: ./.github/workflows/ci-rust.yml
 
-  # The test suite on macOS. It builds its own tests, so it does not wait for `build`.
-  macos:
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    uses: ./.github/workflows/ci-macos.yml
-
-  # Emela programs run by the compiler: the examples, the laws, the playground, Windows.
+  # Emela programs run by the compiler: the examples and the laws.
   emela:
     needs: [changes, build]
     if: needs.changes.outputs.code == 'true'
@@ -94,10 +101,11 @@ jobs:
     uses: ./.github/workflows/ci-grammar.yml
 
   # The one check branch protection requires. A skipped job (documentation only)
-  # counts as passed; a failed or cancelled one does not.
+  # counts as passed; any other result does not. The passing results are listed, not the failing
+  # ones: a job that no runner picked up ends as `abandoned`, neither `failure` nor `cancelled`.
   ci-ok:
     if: always()
-    needs: [changes, build, rust, macos, emela, spec, nix]
+    needs: [changes, lint, platforms, build, rust, emela, spec, nix]
     runs-on: ubuntu-latest
     steps:
       - name: Sum up the jobs
@@ -105,6 +113,9 @@ jobs:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
           echo "$RESULTS"
-          case " $RESULTS " in
-            *" failure "* | *" cancelled "*) exit 1 ;;
-          esac
+          for result in $RESULTS; do
+            case "$result" in
+              success | skipped) ;;
+              *) exit 1 ;;
+            esac
+          done

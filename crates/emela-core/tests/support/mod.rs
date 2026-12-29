@@ -23,6 +23,24 @@ pub fn experimental_of(src: &str) -> Vec<String> {
         .collect()
 }
 
+/// Parses a bundled core module once per process, reusing the tree and its import list across
+/// tests in the same binary. Keyed by source text, as core modules always see every feature
+/// (`[intro.experimental]`, `ModuleMap::syntax_features`).
+fn parse_core(text: &str) -> (emela_syntax::Parse, Vec<emela_resolve::Import>) {
+    static PARSES: std::sync::Mutex<
+        std::collections::BTreeMap<String, (emela_syntax::Parse, Vec<emela_resolve::Import>)>,
+    > = std::sync::Mutex::new(std::collections::BTreeMap::new());
+    let mut parses = PARSES.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(cached) = parses.get(text) {
+        return cached.clone();
+    }
+    let parse = emela_syntax::parse_with(text, emela_syntax::SyntaxFeatures::new(|_| true));
+    let import_list = imports(&parse.tree());
+    let entry = (parse, import_list);
+    parses.insert(text.to_owned(), entry.clone());
+    entry
+}
+
 pub fn resolve_files<'s>(
     files: &[(&str, &'s str)],
     core: &[(&str, &'s str)],
@@ -62,9 +80,15 @@ pub fn resolve_files<'s>(
     let mut trees = ArenaMap::default();
     let mut import_lists = ArenaMap::default();
     for (id, text) in texts.iter() {
-        let parse = emela_syntax::parse_with(text, modules.syntax_features(id));
+        let (parse, import_list) = if modules.is_core(id) {
+            parse_core(text)
+        } else {
+            let parse = emela_syntax::parse_with(text, modules.syntax_features(id));
+            let import_list = imports(&parse.tree());
+            (parse, import_list)
+        };
         assert!(parse.diagnostics().is_empty(), "{:?}", parse.diagnostics());
-        import_lists.insert(id, imports(&parse.tree()));
+        import_lists.insert(id, import_list);
         trees.insert(id, parse.tree());
     }
     let (_, graph_diagnostics) = build_import_graph(&modules, &import_lists);

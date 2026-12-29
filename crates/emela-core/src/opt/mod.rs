@@ -188,7 +188,8 @@
 //!
 //! A build checks the module and monomorphizes it after [`run`] (`crate::mono`). It then resolves the
 //! handlers that are known at compile time (`handlers`, [`Stats::handlers`]), which copies functions
-//! for the handlers they get, and drops the functions that nothing calls any more. After that it runs one
+//! for the handlers they get, and drops what nothing uses any more: the handlers, the
+//! functions, and the scheduler if nothing can suspend (`suspension`). After that it runs one
 //! further stage on the monomorphic module, through `after_monomorphization`: the fusion law
 //! `array_get_match`, ζ for the bindings it leaves, δ reduction, and compile-time evaluation. This
 //! is not a second pipeline and it has no fixed point of its own; each runs once, with its
@@ -257,6 +258,7 @@ pub mod fusion;
 pub(crate) mod handlers;
 pub mod r#loop;
 pub mod reduce;
+pub(crate) mod suspension;
 #[cfg(test)]
 mod testing;
 

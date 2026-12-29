@@ -11,10 +11,10 @@ mod common;
 use std::process::{Command, Output};
 use std::time::Duration;
 
-use common::{PRELUDE, build_and_run, cc, out_dir, run_with_timeout, to_c, to_c_with_laws};
-use emela_codegen_c::{
-    EMELA_H, EMELA_H_FILE, RUNTIME_C, RUNTIME_C_FILE, RUNTIME_H, RUNTIME_H_FILE,
+use common::{
+    PRELUDE, build_and_run, cc, out_dir, run_with_timeout, to_c, to_c_with_laws, write_runtime,
 };
+use emela_codegen_c::RUNTIME_C_FILE;
 
 /// Checks the bins and the empty evidence table. It allocates and frees through the runtime
 /// itself, then ends with `em_exit`, whose leak check (the runtime is compiled with
@@ -111,6 +111,19 @@ int main(void) {
   }
   em_drop(list);
 
+  /* `em_box_ref` owns the reference in slot 0: an extra `em_dup` keeps both boxes alive until
+   * the second `em_drop`, which releases the outer and inner boxes together. */
+  int64_t live_before = em_live;
+  em_ref inner = em_box((em_word){.l = 42});
+  em_ref outer = em_box_ref((em_word){.p = inner});
+  check(em_live == live_before + 2, "outer and inner boxes are both live");
+  em_dup(outer);
+  em_drop(outer);
+  check(em_live == live_before + 2, "one reference keeps both boxes alive");
+  check(outer->slots[0].p == inner && inner->slots[0].l == 42, "inner value stays readable");
+  em_drop(outer);
+  check(em_live == live_before, "final drop releases both the outer and inner boxes");
+
   if (failures != 0) return 1;
   /* The leak check runs here: 99 if any allocation is still live. */
   return em_exit(NULL);
@@ -123,9 +136,7 @@ fn run_c_output(name: &str, main_c: &str) -> Output {
     let cc = cc().expect("checked by the caller");
     let dir = out_dir(name);
     std::fs::write(dir.join("main.c"), main_c).unwrap();
-    std::fs::write(dir.join(RUNTIME_C_FILE), RUNTIME_C).unwrap();
-    std::fs::write(dir.join(RUNTIME_H_FILE), RUNTIME_H).unwrap();
-    std::fs::write(dir.join(EMELA_H_FILE), EMELA_H).unwrap();
+    write_runtime(&dir);
     let built = Command::new(cc)
         .args([
             "-std=c11",

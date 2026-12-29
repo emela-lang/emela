@@ -296,6 +296,21 @@ impl InferCtx {
         v
     }
 
+    /// A new set variable in the same scope as `other`, used for set differences (`without_tags`)
+    /// created after expression inference when the active scope has returned to the root.
+    pub(crate) fn new_row_var_in_scope_of(&mut self, other: RowVar) -> RowVar {
+        let v = RowVar(self.next_row_var);
+        self.next_row_var += 1;
+        let scope = self.scopes.row_var(other);
+        let span = self
+            .origin
+            .0
+            .or(self.hint())
+            .or_else(|| self.scopes.row_span(other));
+        self.scopes.new_row_var_in(v, scope, span);
+        v
+    }
+
     /// A new set variable that records `span`, where a capability it cannot have is reported.
     pub(crate) fn new_row_var_at(&mut self, span: Span) -> RowVar {
         let v = self.new_row_var();
@@ -709,7 +724,8 @@ impl InferCtx {
                         .iter()
                         .filter(|e| !matches!(e, RowElem::Var(_)))
                         .cloned(),
-                ),
+                )
+                .map_tys(|t| self.resolve_for_report(t)),
             ),
             // The capability set is not shown in the type.
             Ty::Cap(tags, _) => Ty::Cap(
@@ -745,7 +761,8 @@ impl InferCtx {
     /// On failure, reports `a` as the expected type and `b` as the actual type.
     ///
     /// If both are function types, the error and effect sets become fresh set variables that
-    /// contain both E and both R.
+    /// contain both E and both R. The common type quantifies capability sets (`[type.rules]`) if both
+    /// do.
     pub fn join(&mut self, a: &Ty, b: &Ty) -> Result<Ty, TypeError> {
         let a = self.shallow_resolve(a);
         let b = self.shallow_resolve(b);
@@ -753,10 +770,24 @@ impl InferCtx {
             (Ty::Never, _) => Ok(b),
             (_, Ty::Never) => Ok(a),
             (Ty::Fn(f), Ty::Fn(g)) if f.params.len() == g.params.len() => {
+                let (f, a, b) = match (f.quantifies(), g.quantifies()) {
+                    // The two take one of the capabilities that the other takes.
+                    (true, false) => match self.instantiate_quant(&a) {
+                        Ty::Fn(f) => (f.clone(), Ty::Fn(f), b.clone()),
+                        _ => unreachable!("a function type stays one"),
+                    },
+                    (false, true) => (f.clone(), a.clone(), self.instantiate_quant(&b)),
+                    _ => (f.clone(), a.clone(), b.clone()),
+                };
                 let e = self.new_row_var();
-                let r = self.new_row_var();
-                let joined =
-                    Ty::func_sets(f.params.clone(), f.ret.clone(), Row::var(e), Row::var(r));
+                let mut uses = Row::var(self.new_row_var());
+                // What quantifies the sets in the parameters is that R has them.
+                for c in f.uses.caps() {
+                    if matches!(c.id, crate::ty::CapId::Quant(_)) {
+                        uses.insert(RowElem::Cap(c.clone()));
+                    }
+                }
+                let joined = Ty::func_sets(f.params.clone(), f.ret.clone(), Row::var(e), uses);
                 self.unify(&joined, &a)?;
                 self.unify(&joined, &b).map_err(|mut e| {
                     e.expected = self.resolve_for_report(&a);
@@ -769,6 +800,12 @@ impl InferCtx {
                 Ok(a)
             }
         }
+    }
+
+    /// `ty`, a function type that quantifies capability sets, with a fresh set variable in place
+    /// of each.
+    fn instantiate_quant(&mut self, ty: &Ty) -> Ty {
+        ty.open_quant(&mut |_, _| Row::var(self.new_row_var()))
     }
 
     /// Records a `join` failure as an error, taking `a` as the overall type.

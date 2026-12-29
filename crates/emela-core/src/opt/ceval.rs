@@ -62,9 +62,10 @@ use crate::ir::*;
 /// it gets less; the fuel decides only how much is folded, never what the program does.
 #[cfg(not(debug_assertions))]
 pub const FUEL: u64 = 100_000_000;
-/// Interpreter steps for one module (a debug build of the compiler).
+/// Interpreter steps for one module (a debug build of the compiler). No program of the tests gets a
+/// value for which it needs more. One that runs out takes the time for all of them, for nothing.
 #[cfg(debug_assertions)]
-pub const FUEL: u64 = 5_000_000;
+pub const FUEL: u64 = 1_000_000;
 /// The largest value written back, in expression nodes.
 pub const MAX_NODES: usize = 4096;
 /// The longest array the interpreter makes from a range. The length of a range is a number, not
@@ -296,7 +297,9 @@ impl<'a> Interp<'a> {
                 for a in args {
                     vs.push(self.eval(a, env)?);
                 }
-                self.builtin(*op, vs)
+                let v = self.builtin(*op, vs)?;
+                debug_assert!(implemented(*op), "{op:?} is not in `implemented`");
+                Ok(v)
             }
             Expr::Ctor { ctor, args, .. } => {
                 let mut vs = Vec::with_capacity(args.len());
@@ -741,6 +744,52 @@ impl<'a> Interp<'a> {
     }
 }
 
+/// Whether [`Interp::builtin`] has a value for some arguments of `op`.
+fn implemented(op: Builtin) -> bool {
+    use Builtin::*;
+    matches!(
+        op,
+        StringByteSize
+            | StringLength
+            | StringAppend
+            | StringContains
+            | StringStartsWith
+            | StringEndsWith
+            | IntToString
+            | Int64ToString
+            | Int64FromInt
+            | Int64ToInt
+            | IntBitAnd
+            | IntBitOr
+            | IntBitXor
+            | IntBitNot
+            | Int64BitAnd
+            | Int64BitOr
+            | Int64BitXor
+            | Int64BitNot
+            | IntShiftLeft
+            | IntShiftRight
+            | IntShiftRightUnsigned
+            | Int64ShiftLeft
+            | Int64ShiftRight
+            | Int64ShiftRightUnsigned
+            | FloatFromInt
+            | CellNew
+            | CellGet
+            | CellSet
+            | ArrayFromList
+            | ArrayToList
+            | ArrayFill
+            | ArraySize
+            | ArrayGet
+            | ArrayGetOr
+            | ArrayLoadUnchecked
+            | ArraySlice
+            | ArrayMapRange
+            | ArraySet
+    )
+}
+
 fn lit(l: &Lit) -> R<V> {
     Ok(match l {
         Lit::Int(i) => V::Int(*i),
@@ -1068,7 +1117,11 @@ fn mentions_param(m: &Module, ty: TypeId) -> bool {
     match m.ty(ty) {
         Type::Param(_) => true,
         Type::Array(t) | Type::List(t) | Type::Cell(t) => mentions_param(m, *t),
-        Type::Tuple(ts) | Type::Enum(_, ts) => ts.iter().any(|t| mentions_param(m, *t)),
+        Type::Tuple(ts) | Type::Enum(_, ts) | Type::Handler(_, ts) => {
+            ts.iter().any(|t| mentions_param(m, *t))
+        }
+        // A set type argument (`Item[{R}]`) names its parameters in the summary.
+        Type::Set(s) => !s.params.is_empty(),
         Type::Fn(_) => true,
         _ => false,
     }
@@ -1094,6 +1147,7 @@ fn ceval_on_this_thread(m: &mut Module) -> u32 {
         snapshot: &snapshot,
         fuel: FUEL,
         count: 0,
+        no_value: FxHashMap::default(),
         sites: Vec::new(),
     };
     super::each_body(m, &mut |m, body| {
@@ -1108,6 +1162,8 @@ struct Cx<'s> {
     snapshot: &'s Module,
     fuel: u64,
     count: u32,
+    /// Whether a call of each function gives no value ([`Cx::gives_no_value`]).
+    no_value: FxHashMap<FnId, bool>,
     /// The copies of the evaluated expressions whose values hold closures: a closure points into
     /// the expression it was made in, so the copy lives as long as the pass, longer than every
     /// value that may hold the closure. A boxed expression does not move when the vector grows.
@@ -1116,9 +1172,72 @@ struct Cx<'s> {
     sites: Vec<Box<Expr>>,
 }
 
+impl Cx<'_> {
+    /// Whether the evaluation of `e` gives no value, whatever the values of its variables are: every
+    /// way through it comes to something that the interpreter does not go past, or to a `recur`.
+    /// Evaluating the rest of `e` would then only take fuel, and take it again when the pass comes
+    /// to the parts of `e`.
+    ///
+    /// What has a value is up to the interpreter ([`Interp::eval_inner`]). This only has to be right
+    /// when it says that there is none, so it says so of what is listed here and of nothing else.
+    fn has_no_value(&mut self, e: &Expr) -> bool {
+        match e {
+            Expr::Lambda { suspends, .. } => *suspends,
+            Expr::Recur(_)
+            | Expr::Assert(_)
+            | Expr::Fail(_)
+            | Expr::Escape { .. }
+            | Expr::Fiber { .. } => true,
+            Expr::If { cond, then, else_ } => {
+                self.has_no_value(cond) || (self.has_no_value(then) && self.has_no_value(else_))
+            }
+            Expr::Match { scrutinee, arms } => {
+                self.has_no_value(scrutinee) || arms.iter().all(|arm| self.has_no_value(&arm.body))
+            }
+            Expr::Binary {
+                op: BinOp::And | BinOp::Or,
+                lhs,
+                ..
+            } => self.has_no_value(lhs),
+            Expr::With { binds, .. } if binds.iter().any(|b| b.release.is_some()) => true,
+            Expr::Builtin { op, .. } if !implemented(*op) => true,
+            Expr::Call {
+                callee,
+                fails,
+                suspends,
+                ..
+            } if *fails
+                || *suspends
+                || matches!(callee, Callee::Direct { f, .. } if self.gives_no_value(*f)) =>
+            {
+                true
+            }
+            _ => {
+                let mut found = false;
+                e.for_each_child(&mut |c| found = found || self.has_no_value(c));
+                found
+            }
+        }
+    }
+
+    /// Whether a call of `f` gives no value ([`Self::has_no_value`]).
+    fn gives_no_value(&mut self, f: FnId) -> bool {
+        if let Some(&answer) = self.no_value.get(&f) {
+            return answer;
+        }
+        // The answer for a call of `f` inside `f`: it is not known yet.
+        self.no_value.insert(f, false);
+        let func = &self.snapshot.functions[f];
+        let answer =
+            func.external.is_some() || func.fails || func.suspends || self.has_no_value(&func.body);
+        self.no_value.insert(f, answer);
+        answer
+    }
+}
+
 /// Evaluates `e` with the known values, within the remaining fuel.
 fn try_eval(cx: &mut Cx<'_>, e: &Expr, known: &Known) -> Option<V> {
-    if cx.fuel == 0 {
+    if cx.fuel == 0 || cx.has_no_value(e) {
         return None;
     }
     let free = free_vars(e);
@@ -1191,7 +1310,7 @@ fn walk(cx: &mut Cx<'_>, m: &mut Module, e: &mut Expr, known: &mut Known) {
                     }
                     known.insert(var, v);
                 }
-                None => walk(cx, m, value, known),
+                None => walk_parts(cx, m, value, known),
             }
             walk(cx, m, body, known);
             if known.contains_key(&var) && crate::opt::reduce::subst::use_count(body, var) == 0 {
@@ -1200,9 +1319,7 @@ fn walk(cx: &mut Cx<'_>, m: &mut Module, e: &mut Expr, known: &mut Known) {
                 cx.count += 1;
             }
         }
-        Expr::Lambda { .. } => {
-            e.for_each_child_mut_compat(&mut |c| walk(cx, m, c, known));
-        }
+        Expr::Lambda { .. } => walk_parts(cx, m, e, known),
         _ => {
             if has_work(e)
                 && let Some(v) = try_eval(cx, e, known)
@@ -1217,8 +1334,16 @@ fn walk(cx: &mut Cx<'_>, m: &mut Module, e: &mut Expr, known: &mut Known) {
                 // evaluating them again one by one would repeat the work.
                 return;
             }
-            e.for_each_child_mut_compat(&mut |c| walk(cx, m, c, known));
+            walk_parts(cx, m, e, known);
         }
+    }
+}
+
+/// Walks the parts of `e`, which has no value as a whole.
+fn walk_parts(cx: &mut Cx<'_>, m: &mut Module, e: &mut Expr, known: &mut Known) {
+    match e {
+        Expr::Let { .. } => walk(cx, m, e, known),
+        _ => e.for_each_child_mut_compat(&mut |c| walk(cx, m, c, known)),
     }
 }
 

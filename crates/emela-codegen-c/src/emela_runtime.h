@@ -285,6 +285,7 @@ extern const em_desc em_desc_string;
 extern const em_desc em_desc_cons_val;
 extern const em_desc em_desc_cons_ref;
 extern const em_desc em_desc_box_val;
+extern const em_desc em_desc_box_ref;
 extern const em_desc em_desc_cell_val;
 extern const em_desc em_desc_cell_ref;
 
@@ -309,8 +310,10 @@ static inline void em_ev_set(em_ref ev, int64_t n, int64_t i, int32_t effect, em
 }
 em_ref em_ev_lookup(em_ref ev, int32_t effect);
 
-/* Boxes for `Any` and for host values. */
+/* Boxes for `Any` and for host values. `em_box` owns no reference in its slot; `em_box_ref` owns
+ * the reference in slot 0, as an `Any` box of a value held by value does. */
 em_ref em_box(em_word w);
+em_ref em_box_ref(em_word w);
 em_ref em_host_box(void *h);
 static inline void *em_host_get(em_ref o) { return o->slots[0].h; }
 
@@ -355,7 +358,7 @@ int64_t em_lushr(int64_t a, int32_t by);
 int32_t em_str_eq(em_ref a, em_ref b);
 /* Code point order (the same as UTF-8 byte order): negative, 0 or positive. */
 int32_t em_str_cmp(em_ref a, em_ref b);
-/* `String.length`: the number of grapheme clusters (emela_unicode.c). */
+/* `String.length`: the number of grapheme clusters (emela_unicode.inc). */
 int32_t em_string_length(em_ref s);
 int32_t em_string_byte_size(em_ref s);
 em_ref em_string_append(em_ref a, em_ref b);
@@ -367,7 +370,7 @@ int32_t em_string_contains(em_ref s, em_ref sub);
 int32_t em_string_starts_with(em_ref s, em_ref prefix);
 int32_t em_string_ends_with(em_ref s, em_ref suffix);
 em_ref em_string_split(em_ref s, em_ref sep);
-/* `String.chars`: one String per grapheme cluster (emela_unicode.c). */
+/* `String.chars`: one String per grapheme cluster (emela_unicode.inc). */
 em_ref em_string_chars(em_ref s);
 em_ref em_string_join(em_ref parts, em_ref sep);
 em_ref em_string_trim(em_ref s);

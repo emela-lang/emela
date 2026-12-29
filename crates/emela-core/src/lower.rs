@@ -365,26 +365,32 @@ pub fn lower_with(
 
 /// Resolves the handlers known at compile time ([`crate::opt::handlers`]) in the monomorphic
 /// module, and drops the functions that nothing calls after it by monomorphizing again from the
-/// same roots.
+/// same roots. The scheduler goes too if nothing that may suspend is left
+/// ([`crate::opt::suspension`]). Returns how many calls it resolved.
 fn resolve_handlers(mono: &mut crate::mono::Monomorphized) -> u32 {
     let resolved = crate::opt::handlers::static_handlers(&mut mono.module, &mono.roots);
-    crate::opt::check(&mono.module);
-    if resolved == 0 {
-        return 0;
+    if !resolved.changed {
+        return resolved.calls;
     }
     let mut roots = mono.roots.clone();
     let program_roots = roots.len();
-    roots.extend((mono.module.scheduler.iter()).flat_map(crate::ir::Scheduler::functions));
     let mut new = crate::mono::monomorphize_traced(&mono.module, &roots);
-    if let Ok(functions) = new.roots.split_off(program_roots).try_into() {
-        new.module.scheduler = Some(crate::ir::Scheduler::new(functions));
+    if let Some(scheduler) = &mono.module.scheduler
+        && !crate::opt::suspension::clear_unused_marks(&mut new.module)
+    {
+        roots.extend(scheduler.functions());
+        new = crate::mono::monomorphize_traced(&mono.module, &roots);
+        if let Ok(functions) = new.roots.split_off(program_roots).try_into() {
+            new.module.scheduler = Some(crate::ir::Scheduler::new(functions));
+        }
     }
+    crate::opt::check(&new.module);
     // From the new functions to those lowering made. A copy for a handler has none.
     new.origins = (new.origins.iter())
         .filter_map(|(f, &old)| Some((f, *mono.origins.get(old)?)))
         .collect();
     *mono = new;
-    resolved
+    resolved.calls
 }
 
 /// The [`CoreFns`] map of the monomorphic module: every output function whose input lowering
@@ -712,7 +718,7 @@ impl<'a> Lowerer<'a> {
             .filter(|&i| matches!(params[i].kind, emela_types::ParamKind::Set))
             .collect();
         let ret = match &sig.scheme.ty {
-            Ty::Fn(f) => self.ty(&f.ret),
+            Ty::Fn(f) if !matches!(self.hir.item(def), Some(Item::Const(_))) => self.ty(&f.ret),
             ty => self.ty(ty),
         };
         (ret, params.len(), sets)
@@ -834,7 +840,8 @@ impl<'a> Lowerer<'a> {
     /// also need it, to pass it on to function arguments. Async is provided by the runtime
     /// (spec 8.3, 13.3) and has no handler value, so it needs no table.
     fn takes_ev(&self, def: DefId) -> bool {
-        matches!(self.types.sigs.get(def).map(|s| &s.scheme.ty), Some(Ty::Fn(f)) if self.row_needs_ev(&f.uses))
+        !matches!(self.hir.item(def), Some(Item::Const(_)))
+            && matches!(self.types.sigs.get(def).map(|s| &s.scheme.ty), Some(Ty::Fn(f)) if self.row_needs_ev(&f.uses))
     }
 
     /// Whether to pass the evidence table when calling a value of function type: always, whatever

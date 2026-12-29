@@ -7,7 +7,7 @@
 //! after them, so those left arguments are bound to temporaries first to keep left-to-right
 //! evaluation order.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use emela_core::*;
@@ -17,6 +17,7 @@ use crate::{Options, RUNTIME_FILE, RuntimeMode, inline_runtime};
 mod assert;
 mod builtins;
 mod effects;
+mod equality;
 mod errors;
 mod fiber;
 mod floats;
@@ -47,6 +48,8 @@ pub(crate) struct Emitter<'m> {
     indent: usize,
     next_tmp: u32,
     next_label: u32,
+    /// Per-function numbering of IR locals, so changes in other functions do not shift names.
+    local_ids: HashMap<Local, u32>,
     used: BTreeSet<&'static str>,
     loops: Vec<LoopCtx>,
     /// The Float variables, of the loops of the function being emitted, that are held as numbers
@@ -86,6 +89,7 @@ pub(crate) fn emit_module(
         indent: 0,
         next_tmp: 0,
         next_label: 0,
+        local_ids: HashMap::new(),
         used: BTreeSet::new(),
         loops: Vec::new(),
         held_as_numbers: BTreeSet::new(),
@@ -132,6 +136,7 @@ pub(crate) fn emit_module(
     }
 
     for (id, f) in m.functions.iter() {
+        e.reset_fn_ids();
         if let Some(ext) = &f.external {
             e.external_fn(id, f, ext);
             e.line("");
@@ -188,6 +193,7 @@ pub(crate) fn emit_module(
     while e.shows_done < e.shows.len() {
         let id = e.shows[e.shows_done];
         e.shows_done += 1;
+        e.reset_fn_ids();
         e.show_enum_fn(id);
         e.line("");
     }
@@ -207,6 +213,7 @@ pub(crate) fn emit_module(
             && js_exports
                 .iter()
                 .any(|x| x.interface.as_deref() == Some("default") && x.name == "fetch");
+        e.reset_fn_ids();
         e.host_export_fn(id, f, &wrapper, serve);
         e.line("");
         for x in js_exports {
@@ -340,6 +347,12 @@ impl Emitter<'_> {
         name
     }
 
+    fn reset_fn_ids(&mut self) {
+        self.next_tmp = 0;
+        self.next_label = 0;
+        self.local_ids.clear();
+    }
+
     fn tmp(&mut self) -> String {
         let t = format!("$t{}", self.next_tmp);
         self.next_tmp += 1;
@@ -352,7 +365,7 @@ impl Emitter<'_> {
         l
     }
 
-    fn local(&self, l: Local) -> String {
+    fn local(&mut self, l: Local) -> String {
         let hint: String = self.m.locals[l]
             .hint
             .chars()
@@ -364,7 +377,9 @@ impl Emitter<'_> {
                 }
             })
             .collect();
-        format!("{hint}${}", l.into_raw().into_u32())
+        let next = self.local_ids.len() as u32;
+        let id = *self.local_ids.entry(l).or_insert(next);
+        format!("{hint}${id}")
     }
 
     fn emit_dest(&mut self, dest: &Dest, v: &str) {
@@ -694,7 +709,7 @@ impl Emitter<'_> {
             // interpolation and `inspect` of one never get here.
             Type::Fn(_) => self.rt("$showFn").to_owned(),
             // Only the capabilities of Queue and Semaphore are shown (`[task.queue]`).
-            Type::Handler(e) => match self.m.effects[*e].display {
+            Type::Handler(decl, _) => match self.m.effect_decls[*decl].display {
                 Some(text) => format!("(() => {})", js_string(text)),
                 None => panic!("invalid IR: capability values cannot be shown (spec 8.2)"),
             },
@@ -796,10 +811,16 @@ impl Emitter<'_> {
         }
 
         let vs = self.values_in_order(&[lhs, rhs]);
+        if ty == OpTy::Structural {
+            let mut typer = Typer::new(self.m);
+            let ty = typer.type_of(lhs);
+            return self.structural_js(op, &typer, ty, &vs[0], &vs[1]);
+        }
         self.binary_js(op, ty, &vs[0], &vs[1])
     }
 
-    /// `a` and `b` are evaluated JS expressions. Does not handle `&&` and `||`.
+    /// `a` and `b` are evaluated JS expressions. Does not handle `&&`, `||` and structural equality
+    /// ([`equality`]).
     fn binary_js(&mut self, op: BinOp, ty: OpTy, a: &str, b: &str) -> String {
         let cmp = |js: &str| format!("({a} {js} {b})");
         match (ty, op) {
@@ -834,8 +855,6 @@ impl Emitter<'_> {
             (OpTy::Float, BinOp::Mul) => cmp("*"),
             (OpTy::Float, BinOp::Div) => cmp("/"),
             (OpTy::Float, BinOp::Rem) => cmp("%"),
-            (OpTy::Structural, BinOp::Eq) => format!("{}({a}, {b})", self.rt("$eq")),
-            (OpTy::Structural, BinOp::Ne) => format!("(!{}({a}, {b}))", self.rt("$eq")),
             (OpTy::String, BinOp::Eq) => cmp("==="),
             (OpTy::String, BinOp::Ne) => cmp("!=="),
             (OpTy::String, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) => {

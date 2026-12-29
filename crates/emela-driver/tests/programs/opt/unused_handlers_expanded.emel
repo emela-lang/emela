@@ -1,0 +1,39 @@
+# The hand-written expansion of `unused_handlers_fused.emel`: the operations are functions, and
+# what the init and the release of a handler do is written where they run.
+import Std.Console.{Console, SystemConsole}
+
+error Stopped(at: Int)
+
+fn note(msg: String) -> () {
+  dbg(msg)
+  ()
+}
+
+fn stops(at: Int) -> Int fails Stopped {
+  note("open #{at}")
+  note("open slow #{at}")
+  sum = at + at
+  note("close slow #{sum}")
+  note("close #{at}")
+  if sum > 4 { fail Stopped(at:) } else { sum }
+}
+
+fn main() {
+  with SystemConsole {
+    note("open 1")
+    note("open slow 5")
+    console <- Console
+    console.print_line("sum 3")
+    dbg(List.map([1, 2, 3], |x| x + 1))
+    note("open 10")
+    twelve = 12
+    dbg(twelve)
+    note("close 10")
+    dbg(stops(1) escape { Stopped(at:) -> -at })
+    dbg(stops(3) escape { Stopped(at:) -> -at })
+    note("close slow 6")
+    note("close 1")
+  }
+  dbg("end")
+  ()
+}

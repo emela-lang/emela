@@ -1,0 +1,55 @@
+error Negative
+
+effect Prefix {
+  fn get() -> String
+}
+
+handler FixedPrefix(s: String): Prefix {
+  init(s: String) { Self(s:) }
+
+  fn get() { self.s }
+}
+
+effect AsyncTick {
+  suspend fn next() -> Int
+}
+
+handler FixedTick(n: Int): AsyncTick {
+  init(n: Int) { Self(n:) }
+
+  fn next() { self.n }
+}
+
+fn inc(n: Int) -> Int { n + 1 }
+
+fn adder(k: Int) -> fn(Int) -> Int { |n| n + k }
+
+const LAMBDA = |n: Int| n + 1
+const NAMED = inc
+const CLOSURE = adder(10)
+const ANNOTATED: fn(Int) -> Int = |n| n * 2
+const FAILING: fn(Int) -> Int fails Negative = |n| if n < 0 { fail Negative } else { n }
+const USING_EFFECT: fn(String) -> String uses { Prefix } = |s| {
+  p <- Prefix
+  "#{p.get()}:#{s}"
+}
+const SUSPENDING: fn() -> Int uses { AsyncTick } = || {
+  t <- AsyncTick
+  t.next()
+}
+
+fn main() {
+  _ = dbg(LAMBDA(3))
+  _ = dbg(NAMED(3))
+  _ = dbg(CLOSURE(3))
+  _ = dbg(ANNOTATED(3))
+  _ = dbg(List.map([1, 2, 3], LAMBDA))
+  _ = dbg(FAILING(5) escape { Negative -> -1 })
+  _ = dbg(FAILING(-1) escape { Negative -> -1 })
+  with FixedPrefix(s: "hi") {
+    _ = dbg(USING_EFFECT("ok"))
+  }
+  with FixedTick(n: 9) {
+    _ = dbg(SUSPENDING())
+  }
+}

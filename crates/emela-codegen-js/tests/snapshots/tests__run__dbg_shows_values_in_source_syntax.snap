@@ -10,24 +10,24 @@ const Tree$Leaf = Object.freeze({ $tag: 0 });
 const Option$None = $None;
 
 function main() {
-  const _$16 = $dbg({ $tag: 0, radius: 1.0 }, $show$Shape);
-  const _$15 = $dbg({ $tag: 1, $0: 1.0, $1: 2.5 }, $show$Shape);
-  const _$14 = $dbg(Shape$Empty, $show$Shape);
-  const _$13 = $dbg({ $tag: 0, x: (-1), y: 2 }, $show$Point);
-  const _$12 = $dbg($list([1, 2, 3]), (($x) => $showList($x, $showInt)));
-  const _$11 = $dbg(null, (($x) => $showList($x, $showInt)));
-  const _$10 = $dbg([1, "a"], (($x) => $showTuple($x, [$showInt, $showString])));
-  const _$9 = $dbg("say \"hi\"\n\\ #{x} # \t", $showString);
+  const _$0 = $dbg({ $tag: 0, radius: 1.0 }, $show$Shape);
+  const _$1 = $dbg({ $tag: 1, $0: 1.0, $1: 2.5 }, $show$Shape);
+  const _$2 = $dbg(Shape$Empty, $show$Shape);
+  const _$3 = $dbg({ $tag: 0, x: (-1), y: 2 }, $show$Point);
+  const _$4 = $dbg($list([1, 2, 3]), (($x) => $showList($x, $showInt)));
+  const _$5 = $dbg(null, (($x) => $showList($x, $showInt)));
+  const _$6 = $dbg([1, "a"], (($x) => $showTuple($x, [$showInt, $showString])));
+  const _$7 = $dbg("say \"hi\"\n\\ #{x} # \t", $showString);
   const _$8 = $dbg("", $showString);
-  const _$7 = $dbg(true, $showBool);
-  const _$6 = $dbg(3.0, $showFloat);
-  const _$5 = $dbg(9223372036854775807n, $showInt64);
-  const _$4 = $dbg(undefined, $showUnit);
-  const _$3 = $dbg($list([{ $tag: 0, $0: $list(["a", "b"]) }, Option$None]), (($x) => $showList($x, (($x) => $show$Option($x, (($x) => $showList($x, $showString)))))));
-  const _$2 = $dbg({ $tag: 1, $0: { $tag: 1, $0: Tree$Leaf, $1: "l", $2: Tree$Leaf }, $1: "root", $2: Tree$Leaf }, (($x) => $show$Tree($x, $showString)));
-  const _$1 = $dbg($list([[Shape$Empty, $list([false])]]), (($x) => $showList($x, (($x) => $showTuple($x, [$show$Shape, (($x) => $showList($x, $showBool))])))));
-  const x$0 = $dbg("héllo", $showString);
-  return $strlen(x$0);
+  const _$9 = $dbg(true, $showBool);
+  const _$10 = $dbg(3.0, $showFloat);
+  const _$11 = $dbg(9223372036854775807n, $showInt64);
+  const _$12 = $dbg(undefined, $showUnit);
+  const _$13 = $dbg($list([{ $tag: 0, $0: $list(["a", "b"]) }, Option$None]), (($x) => $showList($x, (($x) => $show$Option($x, (($x) => $showList($x, $showString)))))));
+  const _$14 = $dbg({ $tag: 1, $0: { $tag: 1, $0: Tree$Leaf, $1: "l", $2: Tree$Leaf }, $1: "root", $2: Tree$Leaf }, (($x) => $show$Tree($x, $showString)));
+  const _$15 = $dbg($list([[Shape$Empty, $list([false])]]), (($x) => $showList($x, (($x) => $showTuple($x, [$show$Shape, (($x) => $showList($x, $showBool))])))));
+  const x$16 = $dbg("héllo", $showString);
+  return $strlen(x$16);
 }
 
 function $show$Shape(v) {

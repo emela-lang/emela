@@ -574,6 +574,11 @@ pub struct LocalFn {
     pub local: LocalId,
     pub sig: FnSig,
     pub body: ExprId,
+    /// Whether a `break` in the body leaves a `for` around the declaration. False for a
+    /// declaration written `fn`, whose body a `break` cannot leave (E3113, `[fn.loop]`). The `fail
+    /// Break` that a `break` is lowered to is in the E of the body, but is no error that a
+    /// signature could declare.
+    pub breaks: bool,
     /// The declaration, from `fn` (or its doc comment) to the end of the body.
     pub span: Span,
 }
@@ -972,6 +977,9 @@ pub struct Program {
     /// The right side E of each effect alias `x <- E` (`[effect.use]`), used or not: an alias
     /// itself has no expression.
     pub effect_aliases: Vec<EffectRef>,
+    /// Where each effect alias is in scope: from after its declaration, which is not a statement
+    /// of the HIR, to the end of its block.
+    pub alias_scopes: ArenaMap<LocalId, TextRange>,
     /// The `_` patterns that the pattern form of an ensure statement stands for (`[fn.ensure]`):
     /// `ensure P = v instead { b }` and the rest of its block are lowered to `v match { P -> {
     /// rest }⏎ _ -> { b } }`. The span of such a pattern is from `instead` to the end of its
