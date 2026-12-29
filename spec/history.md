@@ -2,6 +2,10 @@
 
 This is the record of changes to the specification. New entries are added at the top. Each entry names the sections it changed. A number without a repository (`#1034`) is a pull request of emela-lang/emela, where the specification was kept until 2026-12; later entries name the pull request of emela-lang/spec.
 
+## 2026-12-29 (Markup, trees of calls in .emelx files)
+
+- `[intro.experimental]`, `[lex.source]`, `[module.name]`, `[fn.markup]`, `[grammar.markup]`, `[fmt.markup]`, `[lsp.capabilities]`, `[lsp.navigation]`, `[lsp.completion]`, `[target.js.module]`, `[pome.lock]`, `[diag.bands]`, `[diag.list]`: In a file with the extension `.emelx`, a tree of calls can be written as markup. An element is a call of the fn that its tag names, and nothing else. The compiler knows no tag, no attribute and no library. It lands as the experimental feature `markup`. ```emel import Html.{a, div, each, h1, li, text, ul} fn page(user: String, items: List[String]) -> String { <div class="page"> <h1>Hello, #{user}</h1> <ul>{each(items, |item| <li>#{item}</li>)}</ul> <a href="/about">About</a> </div> } ``` means ```emel fn page(user: String, items: List[String]) -> String { div(class: || "page", children: [ || h1(children: [|| text("Hello, #{user}")]), || ul(children: [|| each(items, |item| li(children: [|| text("#{item}")]))]), || a(href: || "/about", children: [|| text("About")]), ]) } ``` The design and most of the implementation are those of the branch `experiment-emelx` of emela-lang/emela, by Alliana. This proposal puts them into the form of the specification. Adopted in the proposal `markup` (emela-lang/spec#106).
+
 ## 2026-12-29 (Std.Command, running other programs)
 
 - `[lib.layers]`, `[api.std.command]`, `[api.std.process]`, `[target.wasm.external]`: Adds `Std.Command` to the platform layer of std. Its effect `Command` has one operation, `run`, which starts another program, waits until it ends, and returns how it ended and what it wrote. ```emel import Std.Bytes import Std.Command.{Command, CommandFailure, OutputTooLarge, ProgramNotFound, UnexpectedExit} Adopted in the proposal `std-command` (emela-lang/spec#39).

@@ -85,9 +85,7 @@ impl Analysis for Liveness {
     const ID: AnalysisId = AnalysisId::Liveness;
 
     fn analyze(&self, m: &Module) -> Self::Output {
-        // Before defects are explicit, a `protect` cleanup can run on a terminator that the walk
-        // sees only as its operands (see the module contract). Do not guess there.
-        if m.stage < Stage::DefectsExplicit {
+        if !answers(m) {
             return Fact::Unknown;
         }
         let mut sets = LiveSets::default();
@@ -98,9 +96,27 @@ impl Analysis for Liveness {
     }
 }
 
+/// Whether the analysis answers for a module at this stage.
+///
+/// Before defects are explicit, a `protect` cleanup can run on a terminator that the walk sees only
+/// as its operands (see the module contract). It does not guess there.
+pub(crate) fn answers(m: &Module) -> bool {
+    m.stage >= Stage::DefectsExplicit
+}
+
 /// The live sets of `m`, or `Unknown` (see the module contract).
 pub fn analyze(m: &Module) -> Fact<LiveSets> {
     Liveness.analyze(m)
+}
+
+/// The sets of one function, or `Unknown`: what [`analyze`] has under `f`, for a consumer that asks
+/// about few functions.
+pub fn of_function(m: &Module, f: FnId) -> Fact<FxHashMap<StmtId, FxHashSet<VarId>>> {
+    if answers(m) {
+        Fact::Known(live_on_lets(&m.functions[f]))
+    } else {
+        Fact::Unknown
+    }
 }
 
 /// The variables live after `s` in `f`, or `None` if the analysis did not key `s`.

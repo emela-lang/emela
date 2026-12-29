@@ -823,12 +823,12 @@ fn doc(path: Option<PathBuf>, std: bool, format: DocFormat, out_dir: Option<Path
     };
     let mut frontend = Typecheck::default().with_library(&library);
     let (analysis, program, title, default_out_dir) = if std {
-        // The core and std modules are read for any input, so an empty single file is enough.
+        // Every module of core and std is read, whatever the input is: an empty file is enough.
         let fs = MemoryFiles::new([("std/doc.emel", "")]);
         let Some(input) = resolve_input(&fs, Path::new("std/doc.emel"), false, Vec::new()) else {
             return ExitCode::from(DIAGNOSTIC_FAILURE);
         };
-        let (analysis, program) = emela_driver::check(&fs, &input, &mut frontend);
+        let (analysis, program) = emela_driver::check_with_all_std(&fs, &input, &mut frontend);
         let title = "Emela core and std".to_string();
         (
             analysis,

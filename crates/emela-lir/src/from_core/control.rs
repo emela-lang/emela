@@ -32,7 +32,7 @@ impl<'s> Lower<'s> {
             // The release cannot fail (spec 8.4), so it has no failure target.
             let fail = std::mem::take(&mut self.fail);
             // A release that may suspend is not interrupted until it ends (spec 11.4).
-            let hold = may_suspend(&release.body);
+            let hold = release.body.may_suspend();
             self.open();
             self.let_(
                 TMP,
@@ -153,20 +153,5 @@ fn op_text(op: BinOp) -> &'static str {
         BinOp::Gt => ">",
         BinOp::Ge => ">=",
         _ => "?",
-    }
-}
-
-/// Whether evaluating `e` may suspend: a suspending call or concurrency operation outside
-/// lambdas (the same test as the JS backend's for a release, spec 11.4).
-fn may_suspend(e: &Expr) -> bool {
-    match e {
-        Expr::Lambda { .. } => false,
-        Expr::Call { suspends: true, .. } => true,
-        Expr::Fiber { op, .. } if op.suspends() => true,
-        _ => {
-            let mut found = false;
-            e.for_each_child(&mut |c| found = found || may_suspend(c));
-            found
-        }
     }
 }
