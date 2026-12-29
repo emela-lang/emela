@@ -66,8 +66,10 @@ pub handler SystemClock: Clock {
 ## host has nothing pending, the time moves forward to the earliest time a sleeper waits for, and
 ## that sleeper wakes (sleepers with the same time wake in the order they called `sleep`). With one
 ## task this is the same as moving the time forward by `ms` at once. A negative `ms` is the same
-## as 0. `now` returns the time in `State[Instant]`. TestClock requires neither Async nor Io: in a with
-## that nothing outside can continue, the time moves when no code inside it can go on.
+## as 0. `sleep(0)` lets the other tasks run and does not move the time, also when a task repeats it
+## without waiting for anything else. `now` returns the time in `State[Instant]`.
+## TestClock requires neither Async nor Io: in a with that nothing outside can continue, the time moves
+## when no code inside it can go on.
 pub handler TestClock: Clock {
   fn sleep(ms) {
     st <- State[Instant]

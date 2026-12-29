@@ -1313,7 +1313,7 @@ fn unused_derives_are_removed() {
 
 /// The old names of `Tasks` (E2115) are rewritten everywhere in the file
 /// at once, and an import does not list the new name twice. `poll` of a Queue becomes `try_take`.
-/// Queue is replaced by operations of Queue, so it has an error and no edit.
+/// Deferred is replaced by operations of Queue, so it has an error and no edit.
 #[test]
 fn old_names_of_std_are_rewritten() {
     let checked = |text: &str| {

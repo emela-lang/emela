@@ -186,7 +186,7 @@ pub fn run_success(request: Request) -> Output
 fn decode_lossy(b: Bytes) -> String {
   Bytes.decode_utf8(b) match {
     Some(text) -> text
-    None       -> String.join(decode_onto(b, 0, 0, []).reverse(), "")
+    None       -> List.join(decode_onto(b, 0, 0, []).reverse(), "")
   }
 }
 
@@ -463,7 +463,7 @@ pub handler TestCommand: Command {
       Some(TooLarge)              -> fail OutputTooLarge(program:, limit: request.max_output)
       Some(CannotStart(message:)) -> fail CommandFailure(program:, message:)
       None -> {
-        command = String.join(List.map([program, ..request.arguments], quoted), " ")
+        command = List.join(List.map([program, ..request.arguments], quoted), " ")
         panic("TestCommand has no answer for `#{command}`")
       }
     }
@@ -475,7 +475,7 @@ fn quoted(word: String) -> String {
   if word != "" && Bytes.to_list(Bytes.encode_utf8(word)).all(is_plain) {
     word
   } else {
-    "'#{String.join(String.split(word, "'"), "'\\''")}'"
+    "'#{List.join(String.split(word, "'"), "'\\''")}'"
   }
 }
 

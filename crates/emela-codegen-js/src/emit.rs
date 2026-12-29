@@ -70,7 +70,7 @@ pub(crate) struct Emitter<'m> {
     /// Imports of external function modules (module, name, JS local name), in emission order.
     imports: Vec<(String, String, String)>,
     /// Whether the function being emitted (top level or lambda) is a generator (may suspend,
-    /// spec 16.5).
+    /// `[target.impl-hint]`).
     generator: bool,
     /// JS names of the top-level functions, by `FnId` index ([`function_names`]).
     fn_names: Vec<String>,
@@ -150,7 +150,7 @@ pub(crate) fn emit_module(
         let name = e.fn_js(id).to_owned();
         if f.constant {
             // The function returns the remembered value and evaluates the body (`X$init`) only on the
-            // first call (spec 5.6).
+            // first call (`[data.const]`).
             let constant = e.rt("$constant");
             e.line(&format!(
                 "const {name}$cell = {{ state: 0, value: undefined }};"
@@ -721,7 +721,7 @@ impl Emitter<'_> {
             // Only the capabilities of Queue and Semaphore are shown (`[task.queue]`).
             Type::Handler(decl, _) => match self.m.effect_decls[*decl].display {
                 Some(text) => format!("(() => {})", js_string(text)),
-                None => panic!("invalid IR: capability values cannot be shown (spec 8.2)"),
+                None => panic!("invalid IR: capability values cannot be shown (`[effect.use]`)"),
             },
             Type::Evidence | Type::Cell(_) | Type::Any => {
                 panic!("invalid IR: {t:?} values cannot be shown")
@@ -1228,7 +1228,7 @@ fn is_simple(e: &Expr) -> bool {
     }
 }
 
-/// Suspending functions become generators (spec 16.5).
+/// Suspending functions become generators (`[target.impl-hint]`).
 pub(crate) fn function_keyword(suspends: bool) -> &'static str {
     if suspends { "function*" } else { "function" }
 }

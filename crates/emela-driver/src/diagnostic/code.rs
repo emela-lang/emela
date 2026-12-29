@@ -124,7 +124,7 @@ pub const AMBIGUOUS_METHOD: &str = "E3110";
 pub const LOOP_CALL_NOT_TAIL: &str = "E3111";
 /// The name of a loop expression written as a value (`[fn.loop]`).
 pub const LOOP_AS_VALUE: &str = "E3112";
-/// `break` outside a `for` (`[fn.for]`).
+/// `break` outside a `for` (`[fn.loop]`).
 pub const BREAK_OUTSIDE_FOR: &str = "E3113";
 pub const UNREACHABLE_MATCH_ARM: &str = "W3101";
 
