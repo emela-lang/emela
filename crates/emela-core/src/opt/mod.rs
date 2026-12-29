@@ -168,7 +168,8 @@
 //! [`run_with`] asserts that the sweep converged, so a pass that never settles fails the tests
 //! instead of stopping quietly. [`Stats::passes`] records how many sweeps changed the module,
 //! counting one when the first sweep already changed nothing. A rule's [`Stats::deopt`] is not a
-//! change and does not keep the sweep going.
+//! change and does not keep the sweep going. δ runs only in the first [`MAX_DELTA_PASSES`] sweeps,
+//! because a program can give it new candidates in any number of them.
 //!
 //! One sweep is not enough, because the order itself creates work for earlier passes:
 //!
@@ -454,12 +455,9 @@ pub enum CoreFn {
     /// the range fusion matches some of them, and copying them into every caller would grow the
     /// output for no gain.
     Collection,
-    /// `Std.Array.map`, which the array pipeline laws match (D4/PR-031). Its body fails (its
-    /// function parameter is effect-polymorphic), so δ never copied it; recording it only makes
-    /// its identity visible.
+    /// `Std.Array.map`, which the array pipeline laws match (D4/PR-031).
     ArrayMap,
-    /// `Std.Array.fold`, which the array fold law matches (D4/PR-031). As with [`CoreFn::ArrayMap`],
-    /// δ already left it as a call.
+    /// `Std.Array.fold`, which the array fold law matches (D4/PR-031).
     ArrayFold,
     /// A function of the scheduler whose calls [`suspension`] answers in a program that cannot
     /// suspend. It is only recorded until then.
@@ -713,6 +711,11 @@ pub type PassStats = Stats;
 /// one expensive.
 const MAX_PASSES: u32 = 8;
 
+/// The sweeps in which δ runs. In a chain of functions that each handle the failure of the next one,
+/// every sweep removes one `escape` and so makes one more function a candidate. The chain can be
+/// longer than [`MAX_PASSES`]; what is left of it stays calls, and the last sweeps settle.
+const MAX_DELTA_PASSES: u32 = MAX_PASSES / 2;
+
 /// Runs the Core IR optimisation passes on `m` if `optimize`, and returns what they changed.
 ///
 /// This is [`run_with`] with [`Options::default`] (every implemented reduction rule on and the
@@ -740,7 +743,7 @@ pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
     let mut stats = Stats::default();
     let mut changed_sweeps = 0;
     let mut converged = false;
-    for _ in 0..MAX_PASSES {
+    for pass in 0..MAX_PASSES {
         let mut sweep = Stats::default();
         // The reduction rules run in the table's order; a rule whose flag is off is skipped and
         // contributes nothing to the sweep.
@@ -773,8 +776,8 @@ pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
         // δ keeps the inliner's place after the fusions, for the reason in the pipeline docs. β
         // runs after it so that it applies the lambdas that survive the expansion and the ones a
         // copy brought in.
-        if rules.delta {
-            let done = reduce::delta(m, core_fns);
+        if rules.delta && pass < MAX_DELTA_PASSES {
+            let done = reduce::delta(m, core_fns, true);
             sweep.delta += done.applied;
             sweep.deopt += done.deopt;
             check_after(m, done.applied > 0);
@@ -890,7 +893,7 @@ pub(crate) fn after_monomorphization(
         check_after(m, done.applied > 0);
     }
     if rules.delta {
-        let done = reduce::delta(m, core_fns);
+        let done = reduce::delta(m, core_fns, false);
         stats.delta += done.applied;
         stats.deopt += done.deopt;
         check_after(m, done.applied > 0);

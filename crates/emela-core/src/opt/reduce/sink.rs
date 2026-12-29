@@ -105,7 +105,6 @@ fn is_total(e: &Expr) -> bool {
         Expr::List { elems, tail, .. } => {
             elems.iter().all(is_total) && tail.as_deref().is_none_or(is_total)
         }
-        Expr::Field { base, .. } => is_total(base),
         // A division may be a defect, and a structural comparison calls the `Eq` of the type.
         Expr::Binary { op, ty, lhs, rhs } => {
             !matches!(op, BinOp::Div | BinOp::Rem)
