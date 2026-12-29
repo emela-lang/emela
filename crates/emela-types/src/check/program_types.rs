@@ -129,6 +129,9 @@ pub struct ProgramTypes {
     /// Layers → per member, the capability-set arguments instantiated when checking that member's
     /// arguments (used for nested layers; empty for members without capability parameters).
     pub layer_cap_args: ArenaMap<DefId, Vec<Vec<Row>>>,
+    /// Whether the tables have the expressions in the bundled core, which lowering reads. They do
+    /// not if [`crate::check_program_knowing`] took what is in its bodies from an earlier check.
+    pub has_core: bool,
     /// Supertraits and impls (spec 10.1–10.2).
     pub traits: Traits,
     pub diags: Vec<Diagnostic>,
