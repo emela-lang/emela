@@ -1,0 +1,279 @@
+## `[effect.handler]`: a handler member that an init opens through a handler that a with inside the
+## init provides is released at the end of that with, before that handler and in the reverse order
+## of opening, however the capability reaches the opening (#1552). One opened through an argument or
+## a requirement of the init lives as long as the handler whose init opened it.
+
+effect Reader {
+  fn read() -> String
+}
+
+effect Folder {
+  handler File(name: String): Reader
+}
+
+effect Files {
+  handler Open(path: String): Reader
+  handler Enter(path: String): Folder
+}
+
+effect Config {
+  fn text() -> String
+}
+
+type Box(files: use Files)
+
+handler Disk(name: String): Files {
+  init(name: String) { Self(name:) }
+
+  release {
+    _ = dbg("release #{self.name}")
+    ()
+  }
+
+  handler Enter(path: String): Folder {
+    init(path: String) { Self(path:) }
+
+    release {
+      _ = dbg("leave #{self.path}")
+      ()
+    }
+
+    handler File(name: String): Reader {
+      init(name: String) { Self(name:) }
+
+      fn read() { self.name }
+
+      release {
+        _ = dbg("close #{self.name}")
+        ()
+      }
+    }
+  }
+
+  handler Open(path: String): Reader {
+    init(path: String) { Self(path:) }
+
+    fn read() { self.path }
+
+    release {
+      _ = dbg("close #{self.path}")
+      ()
+    }
+  }
+}
+
+fn same(files: use Files) -> use Files { files }
+
+handler Direct(text: String): Config {
+  init() {
+    text = with fs = Disk(name: "disk") { fs.Open("direct").read() }
+    _ = dbg("after the with")
+    Self(text:)
+  }
+
+  fn text() { self.text }
+}
+
+handler Alias(text: String): Config {
+  init() {
+    text = with fs = Disk(name: "disk") {
+      g = fs
+      h = g
+      a = g.Open("alias 1")
+      b = fs.Open("alias 2")
+      c = h.Open("alias 3")
+      "#{a.read()}, #{b.read()}, #{c.read()}"
+    }
+    _ = dbg("after the with")
+    Self(text:)
+  }
+
+  fn text() { self.text }
+}
+
+handler Field(text: String): Config {
+  init() {
+    text = with fs = Disk(name: "disk") {
+      box = Box(files: fs)
+      box.files.Open("field").read()
+    }
+    _ = dbg("after the with")
+    Self(text:)
+  }
+
+  fn text() { self.text }
+}
+
+handler Returned(text: String): Config {
+  init() {
+    text = with fs = Disk(name: "disk") {
+      g = fs
+      same(g).Open("returned").read()
+    }
+    _ = dbg("after the with")
+    Self(text:)
+  }
+
+  fn text() { self.text }
+}
+
+handler Matched(text: String): Config {
+  init() {
+    text = with fs = Disk(name: "disk") {
+      Some(fs) match {
+        Some(g) -> g.Open("matched").read()
+        None    -> ""
+      }
+    }
+    _ = dbg("after the with")
+    Self(text:)
+  }
+
+  fn text() { self.text }
+}
+
+handler Identity(text: String): Config {
+  init() {
+    text = with Disk(name: "disk"), fs = Files {
+      g = fs
+      g.Open("identity").read()
+    }
+    _ = dbg("after the with")
+    Self(text:)
+  }
+
+  fn text() { self.text }
+}
+
+# The with of the identity ends before that of the handler that it refers to.
+handler IdentityInside(text: String): Config {
+  init() {
+    text = with Disk(name: "disk") {
+      text = with fs = Files {
+        g = fs
+        g.Open("identity").read()
+      }
+      _ = dbg("after the inner with")
+      text
+    }
+    Self(text:)
+  }
+
+  fn text() { self.text }
+}
+
+handler Nested(text: String): Config {
+  init() {
+    text = with outer = Disk(name: "outer") {
+      with inner = Disk(name: "inner") {
+        g = outer
+        h = inner
+        a = g.Open("outer 1")
+        b = h.Open("inner 1")
+        c = g.Open("outer 2")
+        d = h.Open("inner 2")
+        _ = dbg("#{a.read()}, #{b.read()}, #{c.read()}, #{d.read()}")
+        ()
+      }
+      _ = dbg("after the inner with")
+      "nested"
+    }
+    _ = dbg("after the outer with")
+    Self(text:)
+  }
+
+  fn text() { self.text }
+}
+
+handler Closure(text: String): Config {
+  init() {
+    text = with fs = Disk(name: "disk") {
+      g = fs
+      open = |path| g.Open(path).read()
+      open("closure")
+    }
+    _ = dbg("after the with")
+    Self(text:)
+  }
+
+  fn text() { self.text }
+}
+
+# A member opened through a member that the init opened ends with the same with.
+handler Entered(text: String): Config {
+  init() {
+    text = with fs = Disk(name: "disk") {
+      g = fs
+      folder = g.Enter("folder")
+      f = folder
+      f.File("file").read()
+    }
+    _ = dbg("after the with")
+    Self(text:)
+  }
+
+  fn text() { self.text }
+}
+
+# The capability may be that of either with.
+handler Chosen(text: String): Config {
+  init(first: Bool) {
+    text = with outer = Disk(name: "outer") {
+      with inner = Disk(name: "inner") {
+        g = first match {
+          True  -> outer
+          False -> inner
+        }
+        g.Open("chosen").read()
+      }
+    }
+    _ = dbg("after the with")
+    Self(text:)
+  }
+
+  fn text() { self.text }
+}
+
+handler Kept(argument: use Reader, required: use Reader): Config {
+  init(files: use Files) {
+    text = with fs = Disk(name: "disk") {
+      g = fs
+      g.Open("inside").read()
+    }
+    _ = dbg("after the with")
+    f = files
+    with _other = Disk(name: "unrelated") {
+      a = f.Open("argument")
+      Self(argument: a, required: Files.Open("required"))
+    }
+  }
+
+  fn text() { "#{self.argument.read()}, #{self.required.read()}" }
+
+  release {
+    _ = dbg("release Kept")
+    ()
+  }
+}
+
+fn show(config: use Config) {
+  _ = dbg(config.text())
+  ()
+}
+
+fn main() {
+  with c = Direct() { show(c) }
+  with c = Alias() { show(c) }
+  with c = Field() { show(c) }
+  with c = Returned() { show(c) }
+  with c = Matched() { show(c) }
+  with c = Identity() { show(c) }
+  with c = IdentityInside() { show(c) }
+  with c = Nested() { show(c) }
+  with c = Closure() { show(c) }
+  with c = Entered() { show(c) }
+  with c = Chosen(first: False) { show(c) }
+  with files = Disk(name: "argument"), Disk(name: "requirement") {
+    with c = Kept(files:) { show(c) }
+  }
+}

@@ -38,6 +38,8 @@ impl<P> Clone for Checked<P> {
 
 struct Entry<P> {
     input: Input,
+    /// Whether the check was asked for lints (`[lsp.project]`).
+    lints: bool,
     reads: Vec<Read>,
     checked: Checked<P>,
 }
@@ -56,15 +58,21 @@ impl<P> Default for CheckCache<P> {
 }
 
 impl<P> CheckCache<P> {
-    /// The result for `input`, from the cache if every read of the cached check gives the same
-    /// answer on `fs` now, otherwise from `check`, which is given a file system to read through.
+    /// The result for `input`, with lints or without, from the cache if every read of the cached
+    /// check gives the same answer on `fs` now, otherwise from `check`, which is given a file
+    /// system to read through.
     pub(crate) fn get_or_check(
         &mut self,
         fs: &dyn FileSystem,
         input: &Input,
+        lints: bool,
         check: impl FnOnce(&dyn FileSystem) -> (Analysis, Option<P>),
     ) -> Checked<P> {
-        if let Some(i) = self.entries.iter().position(|e| &e.input == input) {
+        if let Some(i) = self
+            .entries
+            .iter()
+            .position(|e| &e.input == input && e.lints == lints)
+        {
             let entry = self.entries.remove(i);
             if entry.reads.iter().all(|read| read.same_on(fs)) {
                 let checked = entry.checked.clone();
@@ -82,6 +90,7 @@ impl<P> CheckCache<P> {
             0,
             Entry {
                 input: input.clone(),
+                lints,
                 reads: recorder.into_reads(),
                 checked: checked.clone(),
             },
@@ -222,10 +231,21 @@ mod tests {
         let fs = MemoryFiles::new([("/p/main.emel", "a")]);
         let mut cache = CheckCache::default();
         let mut count = 0;
-        let first = cache.get_or_check(&fs, &input(), |fs| check(fs, &mut count));
-        let second = cache.get_or_check(&fs, &input(), |fs| check(fs, &mut count));
+        let first = cache.get_or_check(&fs, &input(), true, |fs| check(fs, &mut count));
+        let second = cache.get_or_check(&fs, &input(), true, |fs| check(fs, &mut count));
         assert_eq!(count, 1);
         assert!(Rc::ptr_eq(&first.analysis, &second.analysis));
+    }
+
+    #[test]
+    fn keeps_the_check_with_lints_apart() {
+        let fs = MemoryFiles::new([("/p/main.emel", "a")]);
+        let mut cache = CheckCache::default();
+        let mut count = 0;
+        for lints in [true, false, true, false] {
+            cache.get_or_check(&fs, &input(), lints, |fs| check(fs, &mut count));
+        }
+        assert_eq!(count, 2);
     }
 
     #[test]
@@ -233,9 +253,9 @@ mod tests {
         let mut cache = CheckCache::default();
         let mut count = 0;
         let fs = MemoryFiles::new([("/p/main.emel", "a")]);
-        cache.get_or_check(&fs, &input(), |fs| check(fs, &mut count));
+        cache.get_or_check(&fs, &input(), true, |fs| check(fs, &mut count));
         let fs = MemoryFiles::new([("/p/main.emel", "b")]);
-        let checked = cache.get_or_check(&fs, &input(), |fs| check(fs, &mut count));
+        let checked = cache.get_or_check(&fs, &input(), true, |fs| check(fs, &mut count));
         assert_eq!(count, 2);
         assert_eq!(checked.program.as_deref().map(String::as_str), Some("b"));
     }

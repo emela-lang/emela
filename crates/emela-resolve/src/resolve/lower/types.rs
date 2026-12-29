@@ -280,8 +280,8 @@ impl Lower<'_, '_> {
         };
         // A built-in handler with the name of its effect is named where a handler is expected
         // (`[module.resolution]`). Without the parentheses that have to follow the name, the type
-        // checker reports E4108. On the right of `by`, where an effect fits too, the parentheses
-        // decide (`Self::supplied`).
+        // checker reports E4108. On the right of `by` and in a named item, where an effect fits too,
+        // the parentheses decide (`Self::supplied`).
         let def = match expected {
             Expected::WithItem | Expected::HandlerOrLayer => {
                 self.r.twin_handler(def).unwrap_or(def)
@@ -307,7 +307,7 @@ impl Lower<'_, '_> {
             Expected::HandlerOrLayer => {
                 matches!(kind, DefKind::Handler | DefKind::Layer | DefKind::Member)
             }
-            Expected::WithItem => matches!(
+            Expected::WithItem | Expected::BoundItem => matches!(
                 kind,
                 DefKind::Handler | DefKind::Layer | DefKind::Effect | DefKind::Member
             ),

@@ -1,0 +1,118 @@
+---
+source: crates/emela-resolve/tests/resolve.rs
+expression: "run(&[(\n    \"main.emel\",\n    r##\"trait Merge {\n  fn merge(self, other: Int, extra: Int) -> Int\n  fn make(n: Int) -> Self\n}\n\ntype Inner(n: Int)\n\ntype Box(inner: Inner)\n\nfn compare_boxes(a: Box, b: Box) -> Ordering { Ord.compare(a.inner.n, b.inner.n) }\n\nimpl Box: Merge {\n  fn merge by self.inner.merge\n  fn make by |n| Box(Inner(n))\n}\n\nimpl Box: Ord {\n  fn compare by compare_boxes\n}\n\nhandler Store(inner: use Kv): Kv {\n  init(inner: use Kv) { Self(inner:) }\n\n  fn insert by self.inner.insert\n  fn unknown by self.inner.insert\n\n  handler Cursor(from: Int): Rows {\n    fn next by self.from.step\n  }\n}\n\neffect Kv {\n  fn insert(key: String, value: Int) -> Int\n  handler Cursor(from: Int): Rows\n}\n\neffect Rows {\n  fn next(count: Int) -> Int\n}\n\"##,\n)])"
+---
+== Main (src/main.emel)
+trait Main.Merge
+  fn Main.Merge.merge
+    param self#0
+    param other#1: Int
+    param extra#2: Int
+    ret Int
+  fn Main.Merge.make
+    param n#3: Int
+    ret Self
+type Main.Inner
+  field n: Int
+  ctor Main.Inner.Inner
+type Main.Box
+  field inner: Main.Inner
+  ctor Main.Box.Box
+fn Main.compare_boxes
+  param a#4: Main.Box
+  param b#5: Main.Box
+  ret Ordering
+  body
+    block
+      call
+        Ord.compare
+        field .n
+          field .inner
+            a#4
+        field .n
+          field .inner
+            b#5
+impl Main.Box: Main.Merge
+  fn merge -> Main.Merge.merge
+    param self#6
+    param other#7
+    param extra#8
+    body
+      delegate
+        field .merge
+          field .inner
+            self#6
+        self#6
+        other#7
+        extra#8
+  fn make -> Main.Merge.make
+    param n#9
+    body
+      delegate
+        lambda(n#10)
+          call
+            Main.Box.Box
+            call
+              Main.Inner.Inner
+              n#10
+        n#9
+impl Main.Box: Ord
+  fn compare -> Ord.compare
+    param self#11
+    param other#12
+    body
+      delegate
+        Main.compare_boxes
+        self#11
+        other#12
+handler Main.Store: Main.Kv
+  field inner: use Main.Kv
+  ctor Main.Store.Store
+  init
+    param inner#13: use Main.Kv
+    block
+      call
+        Main.Store.Store
+        inner: (punned)
+          inner#13
+  fn insert -> Main.Kv.insert self#14
+    param key#15
+    param value#16
+    body
+      delegate
+        field .insert
+          field .inner
+            self#14
+        key#15
+        value#16
+  fn unknown -> <error> self#17
+    body
+      delegate
+        field .insert
+          field .inner
+            self#17
+  handler Main.Store.Cursor: Main.Rows
+    field from: Int
+    ctor Main.Store.Cursor.Cursor
+    fn next -> Main.Rows.next self#18
+      param count#19
+      body
+        delegate
+          field .step
+            field .from
+              self#18
+          count#19
+    implements Main.Kv.Cursor
+effect Main.Kv
+  op Main.Kv.insert
+    param key#20: String
+    param value#21: Int
+    ret Int
+  handler member Main.Kv.Cursor: Main.Rows
+    param from#22: Int
+effect Main.Rows
+  op Main.Rows.next
+    param count#23: Int
+    ret Int
+== diagnostics
+error src/main.emel@464..471 `unknown`: `Kv` has no `unknown`

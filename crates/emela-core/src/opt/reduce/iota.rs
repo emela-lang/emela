@@ -400,7 +400,7 @@ fn fields_have_finalizer(m: &mut Module, scrutinee: &Expr) -> bool {
 fn has_finalizer(m: &Module, ty: TypeId) -> bool {
     matches!(
         m.ty(ty),
-        Type::Handler(_) | Type::Evidence | Type::Cell(_) | Type::Any
+        Type::Handler(..) | Type::Evidence | Type::Cell(_) | Type::Any
     )
 }
 

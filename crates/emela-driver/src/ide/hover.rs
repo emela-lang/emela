@@ -4,7 +4,8 @@
 //! E (error sets) and R (effect sets) do not normally appear in source, so they are shown here
 //! (spec 9.3).
 
-use emela_resolve::hir::{DefId, ExprKind, Item, LocalKind, RefTarget, Res};
+use emela_resolve::ModuleId;
+use emela_resolve::hir::{DefId, DefKind, ExprKind, Item, LocalKind, RefTarget, Res};
 use emela_types::{CapId, Row, RowElem, SetKind, Supplier, Ty, TyParam};
 use line_index::{TextRange, TextSize};
 
@@ -29,8 +30,10 @@ pub struct HoverInfo {
 ///   (shows whether Async remains).
 /// - A layer name: `layer L { handlers in initialization order }`, plus `uses { R }` for dependencies
 ///   unmet inside the layer.
-/// - A label name, or a reference to one: its declaration, `effect Debug of Log default`.
-/// - A reference to a definition or local: likewise `name: type`.
+/// - A label name: its declaration, `effect Debug of Log default`.
+/// - A name that refers to a definition, wherever it is written (an import, a pattern, an item of
+///   a `with`): as the name of that definition.
+/// - A local, or a reference to one: likewise `name: type`.
 /// - Any other expression: its type, plus `fails E` if E is not empty and `uses { R }` if R is not
 ///   empty.
 /// - A function, a local variable or an expression that may hold capabilities: a line
@@ -48,40 +51,10 @@ pub(crate) fn hover(
     let module = analysis.files.iter().find(|(_, f)| **f == file)?.0;
     let hir = &program.hir;
     let docs = crate::ide::documentation::Documentation::default();
-    let target = hir
-        .refs
-        .iter()
-        .find_map(|r| match r.target {
-            RefTarget::Def(def) if r.span.module == module && r.span.range.contains(offset) => {
-                Some((def, r.span.range))
-            }
-            _ => None,
-        })
-        .or_else(|| {
-            hir.defs.iter().find_map(|(def, data)| {
-                let span = data.span?;
-                (span.module == module && span.range.contains(offset)).then_some((def, span.range))
-            })
-        });
     let mut doc = None;
-    if let Some((def, range)) = target {
-        // Types and traits do not have value signatures. Supply a declaration when there
-        // is no existing type display (for example, on a type annotation).
-        let kind = match hir.item(def) {
-            Some(Item::Type(_)) => Some("type"),
-            Some(Item::Enum(_)) => Some("enum"),
-            Some(Item::Trait(_)) => Some("trait"),
-            Some(Item::Effect(_)) if label_text(program, def).is_none() => Some("effect"),
-            _ => None,
-        };
-        if info.is_none()
-            && let Some(kind) = kind
-        {
-            info = Some(HoverInfo {
-                range,
-                contents: code(&format!("{kind} {}", hir.defs[def].name)),
-            });
-        }
+    if let Some((def, range)) =
+        declared_at(program, module, offset).or_else(|| referred_at(program, module, offset))
+    {
         if matches!(hir.item(def), Some(Item::Fn(_) | Item::TraitFn(_)))
             && program.types.sigs.get(def).is_none()
             && let Some(span) = hir.defs[def].span
@@ -157,8 +130,9 @@ pub(crate) fn hover(
         })
         .min_by_key(|(_, e, _, _)| e.span.range.len())
     {
-        if let Some(&op) = program.types.ops.get(expr) {
-            doc = docs.definition(program, analysis, op);
+        let types = &program.types;
+        if let Some(&def) = types.ops.get(expr).or_else(|| types.methods.get(expr)) {
+            doc = docs.definition(program, analysis, def);
         } else if let Some(Ty::Named(con, _)) = program.types.exprs.get(base) {
             let owner = program.types.ty_table.def(*con);
             doc = docs.field(program, analysis, owner, &name.name);
@@ -299,66 +273,17 @@ fn hover_type(
     let cons = &types.ty_table.cons;
     let contains = |range: TextRange| range.contains(offset);
 
-    // Definition names.
-    let def = hir.defs.iter().find(|(_, data)| {
-        data.span
-            .is_some_and(|s| s.module == module && contains(s.range))
-    });
-    if let Some((def, data)) = def
-        && let Some(sig) = types.sigs.get(def)
-    {
-        let text = format!(
-            "{}: {}{}",
-            data.name,
-            suspend_prefix(hir, def),
-            sig.scheme.display(cons),
-        );
-        return Some(HoverInfo {
-            range: data.span?.range,
-            contents: code(&text),
-        });
-    }
-    // Handler names (spec 8.4).
-    if let Some((def, data)) = def
-        && let Some(text) = handler_text(program, def, None)
+    if let Some((def, range)) = declared_at(program, module, offset)
+        && let Some(text) = definition_text(program, def)
     {
         return Some(HoverInfo {
-            range: data.span?.range,
-            contents: code(&text),
-        });
-    }
-    // Layer names (spec 8.5).
-    if let Some((def, data)) = def
-        && let Some(text) = layer_text(program, def)
-    {
-        return Some(HoverInfo {
-            range: data.span?.range,
-            contents: code(&text),
-        });
-    }
-    // Label names, and references to labels (`uses { Audit }`, `with Audit by H`, issue #255).
-    if let Some((def, data)) = def
-        && let Some(text) = label_text(program, def)
-    {
-        return Some(HoverInfo {
-            range: data.span?.range,
+            range,
             contents: code(&text),
         });
     }
     // A handler with type parameters named at an item of a `with`, of a layer or on the right
     // of `by`: with the type arguments of that item (`[lsp.hover]`).
     if let Some((range, text)) = item_handler(program, module, offset) {
-        return Some(HoverInfo {
-            range,
-            contents: code(&text),
-        });
-    }
-    if let Some((range, text)) = hir.refs.iter().find_map(|r| match r.target {
-        RefTarget::Def(def) if r.span.module == module && contains(r.span.range) => {
-            Some((r.span.range, label_text(program, def)?))
-        }
-        _ => None,
-    }) {
         return Some(HoverInfo {
             range,
             contents: code(&text),
@@ -389,6 +314,22 @@ fn hover_type(
         .iter()
         .filter(|(_, e)| e.span.module == module && contains(e.span.range))
         .min_by_key(|(_, e)| e.span.range.len());
+
+    // A name that refers to a definition is no expression in an import, a pattern, a type or an
+    // item of a `with`, and is then inside the expression or the local found above, if any.
+    // `Color.Red` is an expression that names `Red`, and the name `Color` is inside it.
+    if let Some((def, range)) = referred_at(program, module, offset)
+        && local.is_none_or(|(_, data)| range.len() < data.span.range.len())
+        && expr.is_none_or(|(_, e)| {
+            range.len() < e.span.range.len() && e.kind != ExprKind::Path(Res::Def(def))
+        })
+        && let Some(text) = definition_text(program, def)
+    {
+        return Some(HoverInfo {
+            range,
+            contents: code(&text),
+        });
+    }
 
     match (local, expr) {
         (Some((local, data)), e)
@@ -471,6 +412,83 @@ fn hover_type(
         }
         _ => None,
     }
+}
+
+/// The definition whose name is at `offset`, with the range of the name. That of an inner handler
+/// also refers to the handler member it implements ([`referred_at`]).
+fn declared_at(
+    program: &TypedProgram,
+    module: ModuleId,
+    offset: TextSize,
+) -> Option<(DefId, TextRange)> {
+    program.hir.defs.iter().find_map(|(def, data)| {
+        // An impl's span covers the whole block, not a definition name.
+        let span = data.span.filter(|_| data.kind != DefKind::Impl)?;
+        (span.module == module && span.range.contains(offset)).then_some((def, span.range))
+    })
+}
+
+/// The definition that the name at `offset` refers to, with the range of the name: a name that
+/// name resolution found, or a handler member opened through a capability (the `Open` of
+/// `with fs.Open(p)`, `[effect.with]`), which type inference looks up.
+fn referred_at(
+    program: &TypedProgram,
+    module: ModuleId,
+    offset: TextSize,
+) -> Option<(DefId, TextRange)> {
+    let hir = &program.hir;
+    let resolved = hir.refs.iter().find_map(|r| match r.target {
+        RefTarget::Def(def) if r.span.module == module && r.span.range.contains(offset) => {
+            Some((def, r.span.range))
+        }
+        _ => None,
+    });
+    resolved.or_else(|| {
+        let withs = hir.exprs.iter().filter_map(|(_, e)| match &e.kind {
+            ExprKind::With { handlers, .. } => Some(handlers),
+            _ => None,
+        });
+        let layers = hir.items.iter().filter_map(|(_, item)| match item {
+            Item::Layer(layer) => Some(&layer.members),
+            _ => None,
+        });
+        let (cap, name) = withs
+            .flatten()
+            .filter_map(|item| item.supplier_cap())
+            .chain(layers.flatten().filter_map(|m| m.cap.as_ref()))
+            .find(|(_, name)| name.span.module == module && name.span.range.contains(offset))?;
+        Some((*program.types.members.get(*cap)?, name.span.range))
+    })
+}
+
+/// What the name of `def` shows, at its declaration and where it is referred to
+/// (`[lsp.hover]`): `name: type`, the text of a handler, a layer or a label, or for a definition
+/// without a type the form of its declaration (`type Point`). `None` for a type parameter, and
+/// for a function that type checking has given no type.
+fn definition_text(program: &TypedProgram, def: DefId) -> Option<String> {
+    let hir = &program.hir;
+    let types = &program.types;
+    let name = &hir.defs[def].name;
+    if let Some(sig) = types.sigs.get(def) {
+        return Some(format!(
+            "{name}: {}{}",
+            suspend_prefix(hir, def),
+            sig.scheme.display(&types.ty_table.cons),
+        ));
+    }
+    handler_text(program, def, None)
+        .or_else(|| layer_text(program, def))
+        .or_else(|| label_text(program, def))
+        .or_else(|| {
+            let kind = match hir.item(def)? {
+                Item::Type(_) => "type",
+                Item::Enum(_) => "enum",
+                Item::Trait(_) => "trait",
+                Item::Effect(_) => "effect",
+                _ => return None,
+            };
+            Some(format!("{kind} {name}"))
+        })
 }
 
 /// `handler H(fields): E` (`E[Int]` with type arguments), plus `init(params) fails E` if init
@@ -814,9 +832,12 @@ impl DisplayScope {
         }
     }
 
+    /// In an operation body and in `release`, the sets are those of the type of `self`: the type
+    /// parameters of the handler, then the capability sets of its fields, named by the fields.
     fn for_handler(program: &TypedProgram, handler: DefId) -> Self {
-        let outer = program.hir.outermost_handler(handler);
-        Self::from_params(program.types.ty_table.handler_params(outer).to_vec())
+        let table = &program.types.ty_table;
+        let params = table.con(handler).map(|con| table.cons[con].params.clone());
+        Self::from_params(params.unwrap_or_default())
     }
 
     fn for_init(program: &TypedProgram, handler: DefId) -> Self {
