@@ -112,7 +112,8 @@ const OPENED: &[(&str, &str, &[Place])] = &[
     ("Blank[Int]", "Blank", &[With, Named, Layer]),
     ("App", "App", &[With, Layer]),
     ("AppParens", "AppParens", &[With, Layer]),
-    ("Tasks", "Tasks", &[With, Named, Layer]),
+    // In a named item, the name without parentheses is the effect (`bind_by_name.rs`).
+    ("Tasks", "Tasks", &[With, Layer]),
     (
         "Files.Scratch",
         "Files.Scratch",
@@ -263,8 +264,8 @@ fn f() {
 }
 
 /// `[module.resolution]`: the name of a built-in handler that is also the name of its effect is
-/// the handler where parentheses follow, and the effect everywhere else. In a place that opens a
-/// handler, the name without parentheses is reported as that of the handler.
+/// the handler where parentheses follow, and the effect everywhere else, a named item included. In
+/// an item without a name, the name without parentheses is reported as that of the handler.
 #[test]
 fn the_name_of_a_built_in_handler_and_its_effect() {
     insta::assert_snapshot!(render_effects(

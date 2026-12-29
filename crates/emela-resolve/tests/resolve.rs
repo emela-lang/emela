@@ -587,6 +587,56 @@ handler Store: Kv {
     )]));
 }
 
+/// The body of an fn written `by e` is one call with e as the callee and the parameters of the
+/// declaration as the arguments, `self` included, also for a trait of the prelude and an effect
+/// declared later (`[trait.impl]`, `[effect.handler]`).
+#[test]
+fn impl_and_handler_delegations() {
+    insta::assert_snapshot!(run(&[(
+        "main.emel",
+        r##"trait Merge {
+  fn merge(self, other: Int, extra: Int) -> Int
+  fn make(n: Int) -> Self
+}
+
+type Inner(n: Int)
+
+type Box(inner: Inner)
+
+fn compare_boxes(a: Box, b: Box) -> Ordering { Ord.compare(a.inner.n, b.inner.n) }
+
+impl Box: Merge {
+  fn merge by self.inner.merge
+  fn make by |n| Box(Inner(n))
+}
+
+impl Box: Ord {
+  fn compare by compare_boxes
+}
+
+handler Store(inner: use Kv): Kv {
+  init(inner: use Kv) { Self(inner:) }
+
+  fn insert by self.inner.insert
+  fn unknown by self.inner.insert
+
+  handler Cursor(from: Int): Rows {
+    fn next by self.from.step
+  }
+}
+
+effect Kv {
+  fn insert(key: String, value: Int) -> Int
+  handler Cursor(from: Int): Rows
+}
+
+effect Rows {
+  fn next(count: Int) -> Int
+}
+"##,
+    )]));
+}
+
 /// Names bound by different parameters of an fn of an impl or a handler clash (E2109,
 /// `[fn.decl]`).
 #[test]

@@ -167,6 +167,12 @@ contexts:
     - include: punctuation
 
   declarations:
+    # `fn name by e` in an impl or a handler ([kw.contextual]).
+    - match: '\b(fn)\s+({{ident}})\s+(by)\b'
+      captures:
+        1: storage.type.function.emela
+        2: entity.name.function.emela
+        3: keyword.other.emela
     - match: '\b(fn)\s+({{ident}})'
       captures:
         1: storage.type.function.emela

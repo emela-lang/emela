@@ -1,0 +1,29 @@
+---
+source: crates/emela-fmt/tests/format.rs
+expression: "check(&name, &src, 100)\ntest snapshots ... FAILED\n\nfailures:\n\nfailures:\n    snapshots\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 26 filtered out; finished in 1.53s\n\n  stderr ───\nsnapshot assertion from glob for 'snapshots@delegation_by.emel' failed in line 59\n\n"
+input_file: crates/emela-fmt/test_data/delegation_by.emel
+---
+# `fn name by e` (`[fmt.decl]`).
+impl MyFloat: Ord { fn compare by compare_my_float }
+
+impl Wrapper: Service {
+  fn query by self.inner.query # delegates
+  fn by by |a, by| a.run(by)
+
+  fn pick by if self.first_is_the_one_to_use_for_the_answer {
+    |first, _| first
+  } else {
+    |_, second| second
+  }
+  fn long by choose_the_function_to_call_for_this_operation(
+    "the first argument",
+    "the second argument",
+    3,
+  )
+}
+
+handler Logging(inner: use Files): Files {
+  init(inner: use Files) { Self(inner:) }
+  fn read by (self.inner.read)
+  handler Open(file: use File): File { fn next by self.file.next }
+}

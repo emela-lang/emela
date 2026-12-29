@@ -1,0 +1,170 @@
+## `[effect.with]`: an item `x = E` or `x = L` binds the capability that provides E or L by name.
+## It opens no handler, so no init and no release runs for it (`[dyn.with]`).
+
+import Std.Queue.{Queue, QueueClosed}
+import Std.State.{State}
+import Std.Task.{Tasks}
+
+effect Logger {
+  fn info(msg: String) -> ()
+}
+
+effect Reader {
+  fn read() -> String
+}
+
+effect Files {
+  handler Open(path: String): Reader
+}
+
+effect Audit of Logger
+
+effect Counts of State[Int]
+
+handler Tagged(tag: String): Logger {
+  init(tag: String) {
+    _ = dbg("open #{tag}")
+    Self(tag:)
+  }
+
+  fn info(msg) {
+    _ = dbg("#{self.tag}: #{msg}")
+    ()
+  }
+
+  release {
+    _ = dbg("release #{self.tag}")
+    ()
+  }
+}
+
+handler Disk(name: String): Files {
+  init(name: String) { Self(name:) }
+
+  handler Open(line: String): Reader {
+    init(path: String) {
+      _ = dbg("open #{path}")
+      Self(line: "line of #{path}")
+    }
+
+    fn read() { self.line }
+
+    release {
+      _ = dbg("close #{self.line}")
+      ()
+    }
+  }
+}
+
+# Its operation binds the capability that `log <- Logger` reaches there: that of the outer handler.
+handler Polite: Logger {
+  fn info(msg) {
+    with outer = Logger { audit(outer, "please, #{msg}") }
+  }
+}
+
+# Requires Logger, and gives it to the init as a capability.
+handler Kept(log: use Logger): Reader {
+  init(log: use Logger) { Self(log:) }
+
+  fn read() {
+    self.log.info("kept")
+    "read"
+  }
+}
+
+# A handler member opened through an identity is released at the end of its with.
+handler Lines(first: String): Reader {
+  init {
+    first = with fs = Files {
+      f = fs.Open("init")
+      f.read()
+    }
+    _ = dbg("after the with of the init")
+    Self(first:)
+  }
+
+  fn read() { self.first }
+}
+
+fn audit(log: use Logger, msg: String) { log.info("audit: #{msg}") }
+
+fn by_name(msg: String) uses { Logger } {
+  log <- Logger
+  log.info(msg)
+}
+
+# The capability that the caller provides.
+fn handle(msg: String) uses { Logger, Io } {
+  with log = Logger {
+    log.info(msg)
+    audit(log, msg)
+    # It keeps referring to that capability where another with provides Logger.
+    with Tagged(tag: "inner") {
+      by_name(msg)
+      audit(log, "still outer")
+      List.each([1, 2], |n| log.info("in a closure #{n}"))
+    }
+  }
+}
+
+fn bump(count: use State[Int]) -> Int {
+  count.update(|n| n + 1)
+  count.get()
+}
+
+fn labelled() uses { Audit, Logger } {
+  with a = Audit, l = Logger {
+    audit(a, "label")
+    audit(l, "effect")
+  }
+}
+
+fn main() {
+  with Tagged(tag: "outer") {
+    handle("hello")
+    with Polite { by_name("bow") }
+    # The provider in the same with, written before the item or after it.
+    with Tagged(tag: "same"), log = Logger { audit(log, "before") }
+    with log = Logger, Tagged(tag: "same") { audit(log, "after") }
+    # A label, and the item that provides it in the same with.
+    with Audit by Tagged(tag: "audit") { labelled() }
+    with Audit by Tagged(tag: "file"), a = Audit { audit(a, "same with") }
+    # Two identities of one capability.
+    with a = Logger {
+      with b = Logger {
+        audit(a, "a")
+        audit(b, "b")
+      }
+    }
+    with log = Logger {
+      with r = Kept(log:) { _ = dbg(r.read()) }
+    }
+  }
+  with Disk(name: "disk") {
+    with r = Lines() { _ = dbg(r.read()) }
+    with fs = Files {
+      with f = fs.Open("member") { _ = dbg(f.read()) }
+    }
+  }
+  # Built-in handlers with the name of their effect.
+  with State(10) {
+    with s = State[Int] { _ = dbg(bump(s)) }
+    with Counts by State[Int], c = Counts { _ = dbg(bump(c)) }
+    s <- State[Int]
+    _ = dbg(s.get())
+  }
+  with Queue[Int](capacity: 2) {
+    with q = Queue[Int] {
+      q.offer(7) escape { QueueClosed -> () }
+      _ = dbg(q.take() escape { QueueClosed -> 0 })
+    }
+  }
+  with Tasks() {
+    with tasks = Tasks { _ = dbg(tasks.start(|| 1).join()) }
+  }
+  # A group whose tasks use an identity is released before the handler that it refers to.
+  with log = Logger, Tagged(tag: "tasks"), tasks = Tasks() {
+    tasks.start(|| audit(log, "from a task")).join()
+  }
+}
