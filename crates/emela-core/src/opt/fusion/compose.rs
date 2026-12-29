@@ -244,7 +244,7 @@ impl<'a> Collect<'a, '_> {
                 if self.index.contains_key(b) =>
             {
                 let producer = &mut self.producers[self.index[b]];
-                if self.facts.in_range(*b, *i)
+                if self.facts.in_step_range(*b, *i)
                     && self.loops.get(i).is_some_and(|l| l.body == self.at.frame)
                 {
                     producer.loads.push(*i);

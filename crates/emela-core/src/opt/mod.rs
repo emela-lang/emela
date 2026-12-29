@@ -708,6 +708,7 @@ pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
     let mut stats = Stats::default();
     let mut changed_sweeps = 0;
     let mut converged = false;
+    let mut licm_budget = r#loop::LicmBudget::default();
     for _ in 0..MAX_PASSES {
         let mut sweep = Stats::default();
         // The reduction rules run in the table's order; a rule whose flag is off is skipped and
@@ -790,7 +791,7 @@ pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
             check_after(m, done.applied > 0);
         }
         if rules.zeta && rules.algebra {
-            let done = r#loop::licm(m);
+            let done = r#loop::licm_with_budget(m, &mut licm_budget);
             sweep.merge(done);
             check_after(m, !done.is_empty());
         }

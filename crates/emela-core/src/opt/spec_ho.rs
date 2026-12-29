@@ -1277,18 +1277,6 @@ fn postorder_fns(m: &Module) -> Vec<FnId> {
         e.for_each_child(&mut |c| collect_direct(c, out));
     }
 
-    fn dfs(i: usize, ids: &[FnId], graph: &[Vec<usize>], state: &mut [u8], out: &mut Vec<FnId>) {
-        if state[i] != 0 {
-            return;
-        }
-        state[i] = 1;
-        for &callee in &graph[i] {
-            dfs(callee, ids, graph, state, out);
-        }
-        state[i] = 2;
-        out.push(ids[i]);
-    }
-
     let ids: Vec<FnId> = m.functions.iter().map(|(id, _)| id).collect();
     let mut graph = vec![Vec::new(); ids.len()];
     for (i, &id) in ids.iter().enumerate() {
@@ -1298,10 +1286,28 @@ fn postorder_fns(m: &Module) -> Vec<FnId> {
         calls.dedup();
         graph[i] = calls;
     }
-    let mut state = vec![0u8; ids.len()];
+    let mut visited = vec![false; ids.len()];
     let mut out = Vec::with_capacity(ids.len());
-    for i in 0..ids.len() {
-        dfs(i, &ids, &graph, &mut state, &mut out);
+    let mut stack = Vec::new();
+    for start in 0..ids.len() {
+        if visited[start] {
+            continue;
+        }
+        visited[start] = true;
+        // (node, next edge to visit), matching recursive DFS postorder without recursion.
+        stack.push((start, 0usize));
+        while let Some((v, next)) = stack.pop() {
+            if next < graph[v].len() {
+                stack.push((v, next + 1));
+                let w = graph[v][next];
+                if !visited[w] {
+                    visited[w] = true;
+                    stack.push((w, 0));
+                }
+            } else {
+                out.push(ids[v]);
+            }
+        }
     }
     out
 }
@@ -2334,5 +2340,25 @@ fn main() {
         verify_monomorphic(&m).unwrap();
         assert_eq!(run(&mut m), 0);
         verify_monomorphic(&m).unwrap();
+    }
+
+    /// `postorder_fns` uses an explicit stack so a deep linear call chain cannot overflow the
+    /// call stack, while still returning callees before callers in exact DFS postorder.
+    #[test]
+    fn postorder_fns_handles_deep_call_chain_without_stack_overflow() {
+        const DEPTH: usize = 20_000;
+        let mut m = Module::new();
+        let ids: Vec<FnId> = (0..DEPTH)
+            .map(|i| m.declare(&format!("f{i}"), false))
+            .collect();
+        for i in 0..DEPTH - 1 {
+            let body = call(ids[i + 1], Vec::new());
+            m.define(ids[i], Vec::new(), TypeId::INT, body);
+        }
+        m.define(ids[DEPTH - 1], Vec::new(), TypeId::INT, int(0));
+        let order = postorder_fns(&m);
+        assert_eq!(order.len(), DEPTH);
+        let expected: Vec<FnId> = ids.into_iter().rev().collect();
+        assert_eq!(order, expected);
     }
 }

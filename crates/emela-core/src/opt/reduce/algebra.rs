@@ -125,7 +125,9 @@ fn law(e: &Expr) -> Outcome {
                 ty: OpTy::Bool,
                 operand: cond.clone(),
             }),
-            _ if subst::is_trivial(cond) && then == else_ => Outcome::Rewritten((**then).clone()),
+            _ if subst::is_trivial(cond) && subst::expr_eq_exact(then, else_) => {
+                Outcome::Rewritten((**then).clone())
+            }
             _ => Outcome::Keep,
         },
         Expr::Binary {
@@ -373,6 +375,42 @@ mod tests {
         assert!(matches!(
             law(&binary(BinOp::Or, OpTy::Bool, bool(true), bool(false))),
             Outcome::Rewritten(Expr::Lit(Lit::Bool(true)))
+        ));
+    }
+
+    /// `if c { 0.0 } else { -0.0 }` must NOT collapse: signed zeros have distinct bit patterns.
+    #[test]
+    fn if_preserves_distinct_signed_zeros() {
+        let mut m = Module::new();
+        let c = m.local("c", crate::ir::TypeId::BOOL);
+        let e = if_(
+            Expr::Var(c),
+            Expr::Lit(Lit::Float(0.0)),
+            Expr::Lit(Lit::Float(-0.0)),
+        );
+        assert!(
+            matches!(law(&e), Outcome::Keep),
+            "if c {{ 0.0 }} else {{ -0.0 }} must be preserved"
+        );
+
+        let same_pos = if_(
+            Expr::Var(c),
+            Expr::Lit(Lit::Float(0.0)),
+            Expr::Lit(Lit::Float(0.0)),
+        );
+        assert!(matches!(
+            law(&same_pos),
+            Outcome::Rewritten(Expr::Lit(Lit::Float(v))) if v.to_bits() == 0.0f64.to_bits()
+        ));
+
+        let same_neg = if_(
+            Expr::Var(c),
+            Expr::Lit(Lit::Float(-0.0)),
+            Expr::Lit(Lit::Float(-0.0)),
+        );
+        assert!(matches!(
+            law(&same_neg),
+            Outcome::Rewritten(Expr::Lit(Lit::Float(v))) if v.to_bits() == (-0.0f64).to_bits()
         ));
     }
 }

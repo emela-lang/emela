@@ -82,7 +82,7 @@ mod licm;
 mod split;
 
 pub(in crate::opt) use invariant::invariant_vars;
-pub(in crate::opt) use licm::licm;
+pub(in crate::opt) use licm::{LicmBudget, licm, licm_with_budget};
 pub(in crate::opt) use split::split_vars;
 
 /// The largest loop body the pass unswitches, in expressions. The body is copied once, so the

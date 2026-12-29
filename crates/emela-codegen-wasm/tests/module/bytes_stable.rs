@@ -112,8 +112,8 @@ fn main() {
   }
 }
 "#,
-        94062,
-        0xbf06_9940_1632_9322,
+        93927,
+        0x3bb1_35b7_a266_01e8,
     ),
     (
         "state_and_options",
@@ -179,8 +179,8 @@ pub fn fails_with_an_error() -> Int fails Nope { half(3) }
 pub fn raises_a_defect() { panic("boom") }
 "#,
     &["passes", "fails_with_an_error", "raises_a_defect"],
-    89801,
-    0x1452_0097_d618_d778,
+    89666,
+    0xbf2d_71f2_d6a7_6e98,
 )];
 
 /// Compares each `(name, bytes, expected length, expected FNV-1a)` and fails once, listing the new
