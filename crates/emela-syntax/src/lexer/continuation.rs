@@ -10,6 +10,9 @@ pub(super) fn mark_continuations(src: &str, tokens: &mut [Token]) {
     let mut stack = Vec::new();
     // Rule 5: where the current line stands in the error set of a fails clause.
     let mut error_set = ErrorSet::Outside;
+    // The first token after the last NEWLINE that is not trivia or a newline. The newlines of the
+    // blank lines and comments before it share it.
+    let mut next = 0;
 
     for i in 0..tokens.len() {
         let kind = tokens[i].kind;
@@ -17,20 +20,31 @@ pub(super) fn mark_continuations(src: &str, tokens: &mut [Token]) {
             error_set = error_set.next(src, tokens[i]);
         }
         match kind {
-            L_PAREN | L_BRACK | L_BRACE | INTERP_START => stack.push(kind),
-            R_PAREN | R_BRACK | R_BRACE | INTERP_END => {
+            L_PAREN | L_BRACK | L_BRACE | INTERP_START | MARKUP_HOLE_START => stack.push(kind),
+            R_PAREN | R_BRACK | R_BRACE | INTERP_END | MARKUP_HOLE_END => {
                 stack.pop();
             }
-            NEWLINE if matches!(stack.last(), Some(L_PAREN | L_BRACK | INTERP_START)) => {
+            // A hole of markup (`.emelx`) continues lines as `(` does.
+            NEWLINE
+                if matches!(
+                    stack.last(),
+                    Some(L_PAREN | L_BRACK | INTERP_START | MARKUP_HOLE_START)
+                ) =>
+            {
                 tokens[i].kind = NEWLINE_CONT;
             }
             NEWLINE => {
-                let next = next_significant(tokens, i).copied();
-                let continues = next.is_some_and(|t| starts_continuation(t.kind))
-                    || postfix_match_follows(tokens, i)
-                    || instead_block_follows(src, tokens, i)
-                    || starts_clause(src, tokens, i)
-                    || (error_set == ErrorSet::AfterItem && next.is_some_and(|t| t.kind == PIPE));
+                if next <= i {
+                    let skipped = tokens[i + 1..].iter().take_while(|t| is_skipped(t.kind));
+                    next = i + 1 + skipped.count();
+                }
+                let line = &tokens[next..];
+                let first = line.first().map(|t| t.kind);
+                let continues = first.is_some_and(starts_continuation)
+                    || starts_postfix_match(line)
+                    || starts_instead_block(src, line)
+                    || starts_clause(src, line)
+                    || (error_set == ErrorSet::AfterItem && first == Some(PIPE));
                 if continues {
                     tokens[i].kind = NEWLINE_CONT;
                 } else {
@@ -73,61 +87,45 @@ impl ErrorSet {
     }
 }
 
-/// The first token after `tokens[i]` that is not trivia or a newline.
-fn next_significant(tokens: &[Token], i: usize) -> Option<&Token> {
-    tokens[i + 1..]
-        .iter()
-        .find(|t| !t.kind.is_trivia() && !matches!(t.kind, SyntaxKind::NEWLINE))
+/// Whether a token between the end of a line and the token that decides its continuation is
+/// skipped: trivia, and the newlines of blank lines and comments.
+fn is_skipped(kind: SyntaxKind) -> bool {
+    kind.is_trivia() || kind == SyntaxKind::NEWLINE
+}
+
+/// The kind of the token after the first of `line`, on the same line: a NEWLINE in between ends it.
+fn second_on_line(line: &[Token]) -> Option<SyntaxKind> {
+    let mut rest = line.iter().skip(1).map(|t| t.kind);
+    rest.find(|kind| !kind.is_trivia())
 }
 
 /// Rule 1 of spec 2.5 for `match`: a line starting with `match {` continues the previous one.
 /// When something other than `{` follows, the line is a prefix match (E1401); it starts a new
 /// statement so that the parser can report it as such.
-fn postfix_match_follows(tokens: &[Token], i: usize) -> bool {
-    let mut rest = tokens[i + 1..]
-        .iter()
-        .filter(|t| !t.kind.is_trivia() && !matches!(t.kind, SyntaxKind::NEWLINE));
-    rest.next().is_some_and(|t| t.kind == SyntaxKind::MATCH_KW)
-        && rest.next().is_some_and(|t| t.kind == SyntaxKind::L_BRACE)
+fn starts_postfix_match(line: &[Token]) -> bool {
+    let mut kinds = line.iter().map(|t| t.kind);
+    kinds.next() == Some(SyntaxKind::MATCH_KW)
+        && kinds.find(|&kind| !is_skipped(kind)) == Some(SyntaxKind::L_BRACE)
 }
 
 /// Rule 3 of `[lex.continuation]` for `instead` without the feature `ensure`, where it is a name:
 /// a line starting with `instead {` continues the previous one, so that an ensure statement
 /// written there is read as one (E1109, `[diag.list]`). A statement never starts with a name
 /// followed by `{` on its line, so this changes no program without a syntax error.
-fn instead_block_follows(src: &str, tokens: &[Token], i: usize) -> bool {
-    use SyntaxKind::*;
-    let mut rest = tokens[i + 1..]
-        .iter()
-        .skip_while(|t| t.kind.is_trivia() || t.kind == NEWLINE);
-    rest.next()
-        .is_some_and(|t| t.kind == LOWER_NAME && &src[t.range] == "instead")
-        && rest
-            .find(|t| !t.kind.is_trivia())
-            .is_some_and(|t| t.kind == L_BRACE)
+fn starts_instead_block(src: &str, line: &[Token]) -> bool {
+    line.first()
+        .is_some_and(|t| t.kind == SyntaxKind::LOWER_NAME && &src[t.range] == "instead")
+        && second_on_line(line) == Some(SyntaxKind::L_BRACE)
 }
 
 /// Rule 4 of spec 2.5: a line starting with `fails` or `uses` followed, on that line, by a type
 /// name, an uppercase name or `{` continues the previous one. Both are contextual words, lexed as
 /// lower names. As identifiers they are never followed by a name or `{`, so this holds anywhere.
-fn starts_clause(src: &str, tokens: &[Token], i: usize) -> bool {
+fn starts_clause(src: &str, line: &[Token]) -> bool {
     use SyntaxKind::*;
-    let mut rest = tokens[i + 1..]
-        .iter()
-        .filter(|t| !t.kind.is_trivia() && t.kind != NEWLINE);
-    let Some(first) = rest.next() else {
-        return false;
-    };
-    if first.kind != LOWER_NAME || !matches!(&src[first.range], "fails" | "uses") {
-        return false;
-    }
-    // The next token on the same line: a NEWLINE in between ends it.
-    let after = tokens[i + 1..]
-        .iter()
-        .skip_while(|t| t.range != first.range)
-        .skip(1)
-        .find(|t| !t.kind.is_trivia());
-    after.is_some_and(|t| matches!(t.kind, TYPE_NAME | UPPER_NAME | L_BRACE))
+    line.first()
+        .is_some_and(|t| t.kind == LOWER_NAME && matches!(&src[t.range], "fails" | "uses"))
+        && matches!(second_on_line(line), Some(TYPE_NAME | UPPER_NAME | L_BRACE))
 }
 
 /// Rules 1 and 3 of `[lex.continuation]`. `-` and `||` are binary operators that can also start
@@ -253,7 +251,15 @@ mod tests {
     /// never starts a statement.
     #[test]
     fn 行頭の_instead_は続き() {
-        let newlines = |src: &str| newlines_with(src, SyntaxFeatures { ensure: true });
+        let newlines = |src: &str| {
+            newlines_with(
+                src,
+                SyntaxFeatures {
+                    ensure: true,
+                    ..Default::default()
+                },
+            )
+        };
         assert_eq!(newlines("ensure a\ninstead { b }"), [NEWLINE_CONT]);
         assert_eq!(
             newlines("ensure a # c\n  # d\n  instead\n{ b }"),

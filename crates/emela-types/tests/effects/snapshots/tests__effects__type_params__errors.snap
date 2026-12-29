@@ -13,10 +13,10 @@ handler Generic: use {}
 handler TooMany: use {}
 resolve: effect `State` cannot be used as a type
 `E` EffectParamNotType { effect: "Raise", param: "E" }
-`Generic` MissingEffectTypeArgs { effect: "State", params: ["S"], handler: Some("Generic") }
+`Generic` MissingEffectTypeArgs { effect: "State", params: ["S"], handler: Some("Generic"), open: None }
 `TooMany` WrongTypeArgCount { name: "State", expected: 1, found: 2 }
-`use State` MissingEffectTypeArgs { effect: "State", params: ["S"], handler: None }
-`State` MissingEffectTypeArgs { effect: "State", params: ["S"], handler: None }
+`use State` MissingEffectTypeArgs { effect: "State", params: ["S"], handler: None, open: None }
+`State` MissingEffectTypeArgs { effect: "State", params: ["S"], handler: None, open: None }
 `use Logger[Int]` WrongTypeArgCount { name: "Logger", expected: 0, found: 1 }
 `"a"` mismatch: expected `Int`, found `String`
 `use State[String]` unhandled effects State[String] (Declared)

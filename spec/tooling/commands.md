@@ -1,6 +1,6 @@
 # Appendix B. Commands `[cmd]`
 
-This appendix defines the externally visible behavior of the `emela` command. `emela test` is in 13.4 and `[cmd.test]`, `emela pome` is in `[cmd.pome]`, `emela doctor` is in `[cmd.doctor]`, and `emela compiler` is in `[cmd.compiler]`.
+This appendix defines the externally visible behavior of the `emela` command. `emela test` is in 13.4 and `[cmd.test]`, `emela pome` is in `[cmd.pome]`, `emela doctor` is in `[cmd.doctor]`, `emela lint` is in `[cmd.lint]`, and `emela compiler` is in `[cmd.compiler]`.
 
 ## emela check, build, run `[cmd.build]`
 
@@ -15,7 +15,7 @@ This appendix defines the externally visible behavior of the `emela` command. `e
 - The exit code is as follows.
   - 1 if the diagnostics include an error. 0 if there are only warnings.
   - When `run` reaches the program, the exit code of the program: 0, or the value of the `ExitCode` that `main` returned (`[dyn.error]`), when main ends with a value; 1 for an error (14.3); 101 for a defect (7.5); 141 for a write to a closed standard output (`[api.std.process]`).
-  - 128 + the signal number when stopped by a signal.
+  - 128 + the signal number when stopped by a signal. On Windows, where a process is not stopped by a signal, the exit code that Windows reports for the program.
 
 Experimental features:
 
@@ -46,6 +46,7 @@ Starting the program:
 - Before starting the program, `run` writes one line ``running `<command>` `` to standard error, for every build target. The line comes after the diagnostics and before any output of the program. It is not written when the program is not started (an error in the diagnostics, the JS host too old (E9101), or wasmtime too old (E9101)). When the command is written but cannot be started (the JS host or the executable not found), the diagnostic about it follows the line.
 - `<command>` is the program that is started followed by its arguments, separated by single spaces: the JS host with its options for `js`, the executable `main` for `native`, and wasmtime with its options for `wasm` (`[target.wasm.output]`), each followed by the arguments after `--`.
 - Each word is written as is when it is not empty and consists only of ASCII letters, digits and the characters `-_./=:@%+,`. Otherwise it is enclosed in single quotes, and each `'` inside it is written as `'\''`. Pasting the line into a POSIX shell starts the same command.
+- The rule above is the same on every platform. Paths that the command builds (the entry module, `main.wasm`, the executable) are written with `/` as the separator.
 - For `js`, the command is the JS host followed by the path of `main.mjs`, or of `serve.mjs` for an HTTP service (``running `node target/emela/js/main.mjs` ``).
 
 Running the program (JS):
@@ -255,6 +256,25 @@ Output of `emit`:
 - Diagnostics for syntax errors are reported with a code. A failed formatter verification (`[fmt.io]`) is reported as an `internal error: …` diagnostic without a code, and the file is not rewritten.
 - A file whose formatted result is the same as the original is not written to (its modification time does not change).
 - A file that cannot be read is E9002, and a file that cannot be written is E9003.
+
+## emela lint `[cmd.lint]`
+
+`emela lint [path]` checks a project and reports lints (`[diag]`) besides the diagnostics of `emela check`. With `--fix`, it also applies the automatic quick fixes.
+
+- The path, what is checked, and the flags `--experimental-<name>` are as for `emela check` (`[cmd.build]`).
+- Lints are reported for the files of the project, those under the test root included, and not for dependencies, core or std. They are reported only when the check has no error.
+- Without `--fix`, no file is written.
+- The exit code is 1 if any diagnostic is reported, warnings and lints included, and 0 otherwise. It is 2 for an argument error.
+
+With `--fix`:
+
+- The command checks the project and applies the automatic quick fixes (`[lsp.code-action]`) of all the diagnostics reported. It repeats this on the result until no automatic quick fix is left.
+- When the ranges of two fixes overlap, the one that starts first is applied, and the other waits for the next round. Of two that start at the same position, the one of the diagnostic reported first is applied.
+- Only `.emel` files of the project are rewritten, those under the test root included. In single-file mode, only the given file is rewritten.
+- Files are written after the last round. A file that does not change is not written to. A file that cannot be written is E9003.
+- When the first check had no error and the check of the result has one, the command reports an `internal error: …` diagnostic without a code and writes no file.
+- The rewritten files are not formatted. `emela fmt` does that (`[cmd.fmt]`).
+- The diagnostics reported, and the exit code, are those of the last check.
 
 ## emela pome `[cmd.pome]`
 

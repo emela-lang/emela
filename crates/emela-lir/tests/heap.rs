@@ -316,6 +316,52 @@ fn main() -> Int {
     insta::assert_snapshot!(parts(&m, &["main", "pick", "Strict$release"]));
 }
 
+/// `main` with `depth` handlers inside one another, whose releases may raise a defect.
+fn nested_withs(depth: usize) -> String {
+    let items: Vec<String> = (0..depth).map(|i| format!("p{i} = Open({i})")).collect();
+    format!(
+        "\
+effect Pool {{
+  fn get() -> Int
+}}
+
+handler Open(n: Int): Pool {{
+  init(n: Int) {{ Self(n:) }}
+  release {{ if self.n == 9 {{ panic(\"stuck\") }} else {{ () }} }}
+  fn get() {{ self.n }}
+}}
+
+fn half(n: Int) -> Int {{ if n % 2 == 1 {{ panic(\"odd\") }} else {{ n / 2 }} }}
+
+fn main() -> Int {{
+  with {} {{
+    half(4) + half(p0.get())
+  }}
+}}
+",
+        items.join(", "),
+    )
+}
+
+/// The ways out of a `with` with a defect share one copy of its release, which they `break` to. The
+/// release raising one goes on to the release of the `with` around it.
+#[test]
+fn defects_share_the_release() {
+    let m = program(&nested_withs(2));
+    insta::assert_snapshot!(parts(&m, &["main"]));
+}
+
+/// Each `with` has a copy of its release for the way out with a value and one for the ways out with
+/// a defect, however many handlers there are around it.
+#[test]
+fn the_copies_of_a_release_do_not_multiply_with_the_depth() {
+    for depth in [1, 2, 6] {
+        let main = parts(&program(&nested_withs(depth)), &["main"]);
+        let copies = main.matches("call Open$release(").count();
+        assert_eq!(copies, 2 * depth, "{depth} handlers:\n{main}");
+    }
+}
+
 /// `Cause.raise` of a `Cause[{}]` cannot fail, so a body that cannot fail may call it (spec
 /// 11.5): the raise has no failure edge there.
 #[test]

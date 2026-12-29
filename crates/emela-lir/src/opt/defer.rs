@@ -61,13 +61,15 @@ pub(crate) fn run(m: &mut Module) -> u32 {
             labels: FxHashMap::default(),
             joins: Vec::new(),
             removed: 0,
+            moved: false,
             balanced: true,
         };
         d.seq(body, state, None);
-        if d.balanced {
+        if d.moved && d.balanced {
             removed += d.removed;
             let f = d.f;
             m.functions[id] = f;
+            super::check_function(m, id);
         }
     }
     removed
@@ -96,6 +98,8 @@ struct Defer<'a> {
     labels: FxHashMap<LabelId, usize>,
     joins: Vec<Vec<Edge>>,
     removed: u32,
+    /// Whether a `dup` was taken from its place. A function where none was is as it was.
+    moved: bool,
     /// Whether every reference taken was there. A function where one was not is left as it was.
     balanced: bool,
 }
@@ -149,6 +153,7 @@ impl Defer<'_> {
                     && self.kept(st, v)
                 {
                     st.pending.push(v);
+                    self.moved = true;
                     self.f.rc_local_bases.insert(v);
                 } else {
                     *st.tokens.entry(v).or_insert(0) += 1;

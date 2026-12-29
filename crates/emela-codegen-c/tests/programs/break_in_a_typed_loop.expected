@@ -1,0 +1,16 @@
+exit: 0
+--- stdout
+--- stderr
+10
+20
+"done 1"
+"bad 1"
+"open 1"
+"close 1"
+"open 2"
+"close 2"
+11
+12
+12
+13
+"end"

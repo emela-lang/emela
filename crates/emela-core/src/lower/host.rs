@@ -37,7 +37,7 @@ impl<'a> Lowerer<'a> {
                         HostModule::Named(module.clone())
                     } else if is_core {
                         let lib_dir = module_id
-                            .map(|m| crate::lib_dir(&self.modules[m].name.to_string()))
+                            .map(|m| crate::lib_dir(&self.module_names[m]))
                             .unwrap_or("core");
                         HostModule::Bundled(self.bundled_file(lib_dir, module, span))
                     } else if let Some(dir) = dir {
@@ -337,7 +337,7 @@ pub(super) fn normalize(path: &Path) -> String {
 
 /// Turns a specifier relative to `lib/` (`./a/../b.mjs`) into a path from `lib/` with `.` and `..`
 /// collapsed (`b.mjs`). `None` if it leaves `lib/`.
-pub(super) fn lib_relative(spec: &str) -> Option<String> {
+pub fn lib_relative(spec: &str) -> Option<String> {
     let mut parts: Vec<&str> = Vec::new();
     for part in spec.split('/') {
         match part {

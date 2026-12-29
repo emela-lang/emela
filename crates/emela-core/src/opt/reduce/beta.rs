@@ -157,7 +157,7 @@ fn beta_let(m: &Module, e: &mut Expr, stats: &mut RuleStats) {
         && m.locals[last].ty == TypeId::EVIDENCE
         && matches!(arg, Expr::Var(_) | Expr::Lit(_))
     {
-        subst::replace(&mut expanded, last, arg, &mut 0);
+        subst::replace(&mut expanded, last, arg);
         params.pop();
         args.pop();
     }
@@ -337,7 +337,7 @@ fn reads_finalizer(m: &Module, e: &Expr, bound: &FxHashSet<Local>) -> bool {
 fn has_finalizer(m: &Module, ty: TypeId) -> bool {
     matches!(
         m.ty(ty),
-        Type::Handler(_) | Type::Evidence | Type::Cell(_) | Type::Any
+        Type::Handler(..) | Type::Evidence | Type::Cell(_) | Type::Any
     )
 }
 

@@ -27,6 +27,9 @@ export const argAt = (index) => argList()[index];
 let bytes = new Uint8Array(0);
 let start = 0;
 let end = 0;
+// There is no newline in `bytes[start..searched]`, so that each byte of a long line is searched
+// once and not again for every chunk.
+let searched = 0;
 let ended = false;
 // The message of a read error of the host, until an operation reports it.
 let failure = null;
@@ -42,12 +45,20 @@ const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const NEWLINE = 0x0a;
 const RETURN = 0x0d;
 
+// When the end of the buffer is reached, what is kept moves to the front, over what has been taken.
+// The buffer grows only when half of it is not enough. So its length depends on the longest line (or
+// text) and not on the length of the input, and the moves cost constant time per byte on average.
 function append(chunk) {
   if (end + chunk.length > bytes.length) {
     const kept = end - start;
-    const grown = new Uint8Array(Math.max(kept + chunk.length, bytes.length * 2, 4096));
-    grown.set(bytes.subarray(start, end));
-    bytes = grown;
+    if (kept + chunk.length <= bytes.length / 2) {
+      bytes.copyWithin(0, start, end);
+    } else {
+      const grown = new Uint8Array(Math.max(kept + chunk.length, bytes.length * 2, 4096));
+      grown.set(bytes.subarray(start, end));
+      bytes = grown;
+    }
+    searched = Math.max(searched - start, 0);
     start = 0;
     end = kept;
   }
@@ -55,7 +66,15 @@ function append(chunk) {
   end += chunk.length;
 }
 
-const hasLine = () => bytes.subarray(start, end).includes(NEWLINE);
+// The index of the first newline in `bytes[start..end]`, or -1.
+function newline() {
+  const from = Math.max(start, searched);
+  const at = bytes.subarray(from, end).indexOf(NEWLINE);
+  searched = at < 0 ? end : from + at;
+  return at < 0 ? -1 : searched;
+}
+
+const hasLine = () => newline() >= 0;
 
 const ready = (line) => ended || failure !== null || (line && hasLine());
 
@@ -143,10 +162,9 @@ function failed() {
 }
 
 export function takeLine() {
-  const at = bytes.subarray(start, end).indexOf(NEWLINE);
-  if (at >= 0) {
+  const to = newline();
+  if (to >= 0) {
     const from = start;
-    const to = start + at;
     start = to + 1;
     return decode(from, to > from && bytes[to - 1] === RETURN ? to - 1 : to);
   }

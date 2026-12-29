@@ -2,6 +2,11 @@
 
 use std::fmt::Write as _;
 
+/// The mark on both sides of the index in a [`placeholder`]. No other text of the emitter has it:
+/// names are ASCII letters, digits and punctuation, and [`string_literal`] escapes what is not
+/// printable.
+const MARK: char = '\u{1}';
+
 /// A C identifier for the IR function `index` named `name`: `e12_show_List_Int_`. The index makes
 /// it unique; the name is for reading.
 pub(crate) fn function(index: usize, name: &str) -> String {
@@ -12,7 +17,44 @@ pub(crate) fn function(index: usize, name: &str) -> String {
     out
 }
 
-/// Whether `name` can be used as a C identifier (a host function name, spec 12.1).
+/// What the emitter writes where the C names the IR function `index`. The function that the name
+/// belongs to is known only after every body is written ([`crate::merge`]); [`resolve`] puts the
+/// name in.
+pub(crate) fn placeholder(index: usize) -> String {
+    format!("{MARK}{index}{MARK}")
+}
+
+/// A part of a text with placeholders.
+pub(crate) enum Part<'a> {
+    Text(&'a str),
+    /// The placeholder of the function with this index.
+    Function(usize),
+}
+
+/// The parts of `text`, in order.
+pub(crate) fn parts(text: &str) -> impl Iterator<Item = Part<'_>> {
+    text.split(MARK).enumerate().map(|(i, part)| {
+        if i % 2 == 0 {
+            Part::Text(part)
+        } else {
+            Part::Function(part.parse().expect("a placeholder holds an index"))
+        }
+    })
+}
+
+/// `text` with `name(index)` for every placeholder.
+pub(crate) fn resolve<'n>(text: &str, name: impl Fn(usize) -> &'n str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for part in parts(text) {
+        out.push_str(match part {
+            Part::Text(text) => text,
+            Part::Function(index) => name(index),
+        });
+    }
+    out
+}
+
+/// Whether `name` can be used as a C identifier (a host function name, `[ext.decl]`).
 pub(crate) fn is_c_identifier(name: &str) -> bool {
     let mut chars = name.chars();
     chars
@@ -96,5 +138,13 @@ mod tests {
         assert_eq!(function(3, "show$List[Int]"), "e3_show_List_Int_");
         assert!(is_c_identifier("emela_print_line"));
         assert!(!is_c_identifier("console.log"));
+    }
+
+    #[test]
+    fn placeholders() {
+        let text = format!("{0}_sm(NULL, {1}(1));", placeholder(0), placeholder(12));
+        let resolved = resolve(&text, |i| if i == 0 { "e0_f" } else { "e12_g" });
+        assert_eq!(resolved, "e0_f_sm(NULL, e12_g(1));");
+        assert_eq!(resolve("", |_| unreachable!()), "");
     }
 }

@@ -1,0 +1,17 @@
+---
+source: crates/emela-types/tests/body.rs
+expression: "run(r##\"\nerror Timeout\n\neffect Clock {\n  suspend fn tick() -> ()\n}\n\ntrait Describe {\n  fn describe(self) -> String\n}\n\ntrait Runner {\n  fn with_fn[E2](self, f: fn() -> () fails E2) -> () fails E2\n}\n\ntype Job[E](name: String, run: fn() -> () fails E)\n\nimpl Job[E]: Describe {\n  fn describe(self) {\n    f: fn() -> () fails E = self.run\n    _ = f\n    self.name\n  }\n}\n\nimpl Job[E]: Runner {\n  fn with_fn(self, f) { f() }\n}\n\ntype Server[A, E, R](meta: A, run: fn() -> () fails E uses { R })\n\nimpl Server[A: Show, E, R]: Show {\n  fn show(self) {\n    f: fn() -> () fails E uses { R } = self.run\n    _ = f\n    \"#{self.meta}\"\n  }\n}\n\ntype ImmServer[E, R: Immediate](run: fn() -> () fails E uses { R })\n\nfn take_imm[E, R: Immediate](f: fn() -> () fails E uses { R }) -> () { _ = f }\n\nimpl ImmServer[E, R]: Describe {\n  fn describe(self) {\n    take_imm(self.run)\n    \"imm\"\n  }\n}\n\ntype PureServer[E, R: Pure](run: fn() -> () fails E uses { R })\n\nimpl PureServer[E, R: Immediate]: Describe {\n  fn describe(self) { \"pure\" }\n}\n\nfn call_generic[T: Describe](x: T) -> String { x.describe() }\n\nfn use_impls() -> String fails Timeout {\n  job = Job(name: \"a\", run: || fail Timeout)\n  _ = job.describe()\n  _ = call_generic(job)\n  job.with_fn(|| fail Timeout)\n  srv = Server(meta: 1, run: || {\n    (use Clock).tick()\n    fail Timeout\n  })\n  Show.show(srv)\n}\n\ntrait Bad1 {\n  fn bad1(self) -> ()\n}\n\ntrait Bad2 {\n  fn bad2(self) -> ()\n}\n\ntrait Bad3 {\n  fn bad3(self) -> ()\n}\n\nimpl Job[E: Immediate]: Bad1 {\n  fn bad1(self) { () }\n}\n\nimpl Job[E: Capability]: Bad2 {\n  fn bad2(self) { () }\n}\n\nimpl Job[E: Show]: Bad3 {\n  fn bad3(self) { () }\n}\n\nimpl Server[A, E, R: Immediate]: Bad1 {\n  fn bad1(self) { () }\n}\n\nimpl Server[A, E, R: Show]: Bad2 {\n  fn bad2(self) { () }\n}\n\ntype Plain[A](value: A)\n\nimpl Plain[A: Immediate]: Bad1 {\n  fn bad1(self) { () }\n}\n\"##)"
+---
+take_imm: ∀ E, R: Immediate. fn(fn() -> () fails E uses { R }) -> ()
+  f: fn() -> () fails '0 uses { '1 }
+call_generic: ∀ T: Describe. fn(T) -> String
+  x: '0
+use_impls: fn() -> String fails Timeout
+  job: Job[Timeout]
+  srv: Server[Int, Timeout, Clock]
+`Immediate` SetConstraintOnNonEffect { constraint: "Immediate", param: "E" }
+`Capability` CapabilityOnSet { param: "E", set: Errors }
+`Show` not supported yet: trait bounds on error sets
+`Immediate` not supported yet: effect set constraints on impl type parameters
+`Show` not supported yet: trait bounds on effect sets
+`Immediate` SetConstraintOnNonEffect { constraint: "Immediate", param: "A" }

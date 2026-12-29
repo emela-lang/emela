@@ -1399,3 +1399,142 @@ fn recovered_none() {
 "#
     ));
 }
+
+/// A fn takes named arguments also where it calls itself or a fn of the same group, whose types are
+/// not inferred yet (`[fn.args]`): with and without a written return type.
+#[test]
+fn named_arguments_inside_a_group() {
+    insta::assert_snapshot!(run(r#"
+fn count(n: Int, acc: Int) -> Int {
+  if n == 0 { acc } else { count(n - 1, acc: acc + 1) }
+}
+
+fn even(n: Int, yes: String, no: String) {
+  if n == 0 { yes } else { odd(n - 1, no:, yes:) }
+}
+
+fn odd(n: Int, yes: String, no: String) {
+  if n == 0 { no } else { even(no:, yes:, n: n - 1) }
+}
+
+fn wrong(n: Int, acc: Int) -> Int {
+  if n == 0 { acc } else { wrong(n - 1, sum: acc) }
+}
+"#));
+}
+
+/// An impl of a type with error or effect set type parameters reads those parameters in its head
+/// and body as sets (`[type.fn]`, `[trait.impl]`, issue #1132). Bounds written on set parameters
+/// in an impl head are checked as on fns, and effect set constraints not already on the type's
+/// declaration are rejected as not supported yet.
+#[test]
+fn impl_with_set_type_params() {
+    insta::assert_snapshot!(run(r##"
+error Timeout
+
+effect Clock {
+  suspend fn tick() -> ()
+}
+
+trait Describe {
+  fn describe(self) -> String
+}
+
+trait Runner {
+  fn with_fn[E2](self, f: fn() -> () fails E2) -> () fails E2
+}
+
+type Job[E](name: String, run: fn() -> () fails E)
+
+impl Job[E]: Describe {
+  fn describe(self) {
+    f: fn() -> () fails E = self.run
+    _ = f
+    self.name
+  }
+}
+
+impl Job[E]: Runner {
+  fn with_fn(self, f) { f() }
+}
+
+type Server[A, E, R](meta: A, run: fn() -> () fails E uses { R })
+
+impl Server[A: Show, E, R]: Show {
+  fn show(self) {
+    f: fn() -> () fails E uses { R } = self.run
+    _ = f
+    "#{self.meta}"
+  }
+}
+
+type ImmServer[E, R: Immediate](run: fn() -> () fails E uses { R })
+
+fn take_imm[E, R: Immediate](f: fn() -> () fails E uses { R }) -> () { _ = f }
+
+impl ImmServer[E, R]: Describe {
+  fn describe(self) {
+    take_imm(self.run)
+    "imm"
+  }
+}
+
+type PureServer[E, R: Pure](run: fn() -> () fails E uses { R })
+
+impl PureServer[E, R: Immediate]: Describe {
+  fn describe(self) { "pure" }
+}
+
+fn call_generic[T: Describe](x: T) -> String { x.describe() }
+
+fn use_impls() -> String fails Timeout {
+  job = Job(name: "a", run: || fail Timeout)
+  _ = job.describe()
+  _ = call_generic(job)
+  job.with_fn(|| fail Timeout)
+  srv = Server(meta: 1, run: || {
+    (use Clock).tick()
+    fail Timeout
+  })
+  Show.show(srv)
+}
+
+trait Bad1 {
+  fn bad1(self) -> ()
+}
+
+trait Bad2 {
+  fn bad2(self) -> ()
+}
+
+trait Bad3 {
+  fn bad3(self) -> ()
+}
+
+impl Job[E: Immediate]: Bad1 {
+  fn bad1(self) { () }
+}
+
+impl Job[E: Capability]: Bad2 {
+  fn bad2(self) { () }
+}
+
+impl Job[E: Show]: Bad3 {
+  fn bad3(self) { () }
+}
+
+impl Server[A, E, R: Immediate]: Bad1 {
+  fn bad1(self) { () }
+}
+
+impl Server[A, E, R: Show]: Bad2 {
+  fn bad2(self) { () }
+}
+
+type Plain[A](value: A)
+
+impl Plain[A: Immediate]: Bad1 {
+  fn bad1(self) { () }
+}
+"##));
+}

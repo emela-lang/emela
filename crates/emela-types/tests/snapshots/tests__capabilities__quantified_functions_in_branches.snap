@@ -1,0 +1,22 @@
+---
+source: crates/emela-types/tests/capabilities.rs
+expression: "run(r#\"\neffect Desk {\n  fn stamp() -> Ticket\n}\n\ntype Ticket(n: Int) uses Desk\n\nhandler Clerk: Desk {\n  fn stamp() { Ticket(1) }\n}\n\nfn called[Q](\n  first: Bool,\n  f: fn(Ticket) -> Int fails {} uses { Q },\n  g: fn(Ticket) -> Int fails {} uses { Q },\n) -> Int uses { Q } {\n  with desk = Clerk {\n    (if first { f } else { g })(desk.stamp())\n  }\n}\n\nfn passed[Q](\n  which: Int,\n  f: fn(use Counter) -> Int fails {} uses { Q },\n  g: fn(use Counter) -> Int fails {} uses { Q },\n) -> Int uses { Q, Counters } {\n  chosen = which match {\n    0 -> f\n    1 -> g\n    _ -> f\n  }\n  with one = Counters.Open(1), two = Counters.Open(2) {\n    chosen(one) + chosen(two)\n  }\n}\n\nfn one_quantified[Q](first: Bool, f: fn(Ticket) -> Int fails {} uses { Q }) -> Int uses { Q } {\n  with desk = Clerk {\n    own = |t| {\n      _ = t\n      desk.stamp().n\n    }\n    (if first { f } else { own })(desk.stamp()) + (if first { own } else { f })(desk.stamp())\n  }\n}\n\"#)"
+---
+called: ∀ Q. fn(Bool, fn(Ticket) -> Int fails {} uses { Q }, fn(Ticket) -> Int fails {} uses { Q }) -> Int uses { Q }
+  first: Bool
+  f: fn(Ticket) -> Int uses { '0 }
+  g: fn(Ticket) -> Int uses { '0 }
+  desk: use Desk
+passed: ∀ Q. fn(Int, fn(use Counter) -> Int fails {} uses { Q }, fn(use Counter) -> Int fails {} uses { Q }) -> Int uses { Counters, Q }
+  which: Int
+  f: fn(use Counter) -> Int uses { '0 }
+  g: fn(use Counter) -> Int uses { '0 }
+  chosen: fn(use Counter) -> Int uses { '0 }
+  one: use Counter
+  two: use Counter
+one_quantified: ∀ Q. fn(Bool, fn(Ticket) -> Int fails {} uses { Q }) -> Int uses { Q }
+  first: Bool
+  f: fn(Ticket) -> Int uses { '0 }
+  desk: use Desk
+  t: Ticket
+  own: fn(Ticket) -> Int uses { desk }

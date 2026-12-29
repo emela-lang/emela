@@ -41,7 +41,7 @@ fn implementations() {
     insta::assert_snapshot!(rendered(IMPLEMENTATIONS));
 }
 
-/// `break` belongs to the innermost `for` that encloses it in the same function (`[fn.for]`). The
+/// `break` belongs to the innermost `for` that encloses it in the same function (`[fn.loop]`). The
 /// body of a loop is not a function; an anonymous function, a local fn and the right side of `<-`
 /// are.
 #[test]
@@ -123,8 +123,9 @@ fn main() {
     ));
 }
 
-/// `suspend fn name by e` is E4017 only. `fn name by e` (`[effect.handler]`) is not implemented,
-/// which is one diagnostic.
+/// `suspend fn name by e` is E4017 only. `fn name by e` is an implementation (`[trait.impl]`,
+/// `[effect.handler]`). An anonymous function is a function value, whose R has the effect of the
+/// operation that it calls: with a `suspend fn` in that effect, it is E4303 in an fn operation.
 #[test]
 fn delegated_implementations() {
     insta::assert_snapshot!(rendered(
@@ -180,6 +181,54 @@ fn main() {
   # The right side has an error of its own.
   for x <- nope { dbg(x) }
   for x <- { break } { dbg(x) }
+}
+"#
+    ));
+}
+
+/// Of a List whose elements have a type that nothing determines, only the right side is reported
+/// (E3001). What is known of that type is checked in the body.
+#[test]
+fn wrong_source_with_undetermined_elements() {
+    insta::assert_snapshot!(rendered(
+        r#"fn main() {
+  for _ <- [] { () }
+  for x <- [] { x.name }
+  for _ <- [[]] { () }
+  for _ <- [None] { () }
+  for (n, rest) <- [(1, [])] {
+    dbg(n + 1)
+    dbg(rest)
+  }
+  for (n, _) <- [(1, [])] { n.name }
+}
+"#
+    ));
+}
+
+/// What is known of the elements is checked in the body also inside a set that is a type argument:
+/// `Read[String]` is not `Read[Int]`.
+#[test]
+fn wrong_source_with_a_set_in_the_elements() {
+    insta::assert_snapshot!(rendered(
+        r#"effect Read[A] {
+  fn read() -> A
+}
+
+type Action[R](run: fn() -> () uses { R })
+
+fn make[A](value: A) -> Action[Read[A]] {
+  Action(run: || {
+    r <- Read[A]
+    _ = r.read()
+    ()
+  })
+}
+
+fn need_int(action: Action[Read[Int]]) -> () { () }
+
+fn main() {
+  for a <- [make("s")] { need_int(a) }
 }
 "#
     ));
@@ -249,6 +298,34 @@ fn main() {
     ));
 }
 
+/// A loop expression with a return type or `fails` declares its errors, and a `break` in it that leaves
+/// the `for` around it is none (`[fn.loop]`): only the errors of the program are missing (E3201).
+#[test]
+fn break_in_a_loop_with_a_signature() {
+    insta::assert_snapshot!(rendered(
+        r#"import Std.Seq
+
+error Bad
+error Worse
+
+fn may(x: Int) -> Int fails Bad { if x > 5 { fail Bad } else { x } }
+
+fn run() -> () fails Worse {
+  for x <- Seq.from_list([1, 2]) {
+    loop typed(i: 0) -> Int { if i == x { break } else { typed(i + may(i)) } }
+    loop declared(i: 0) -> () fails Worse {
+      if i == x { break }
+      if i > 5 { fail Worse }
+      declared(i + may(i))
+    }
+  }
+}
+
+fn main() { run() escape { Worse -> () } }
+"#
+    ));
+}
+
 /// A `for` drops the result of its generator, so only the type of that result may be left
 /// undetermined. What it gives has to have a type, and so has the result of any other generator and
 /// the type arguments of the handlers in the right side (E4107, `[effect.with]`).
@@ -307,7 +384,7 @@ fn main() { () }
 
 /// The capability of Yield is an ordinary one: it cannot leave the body (E4405), and a function bound
 /// to a variable is not generalized over the capability it takes, so a `for` cannot use it
-/// (`[effect.escape]`, `[fn.for]`).
+/// (`[effect.escape]`, `[fn.loop]`).
 #[test]
 fn capability_that_leaves() {
     insta::assert_snapshot!(rendered(

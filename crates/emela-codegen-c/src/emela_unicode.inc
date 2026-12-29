@@ -1,16 +1,17 @@
 /* Grapheme clusters (UAX #29, Unicode 17.0.0): `String.length`, `String.chars` and
  * `String.split` with an empty separator (spec 16.2).
  *
- * Appended to emela_runtime.c after the generated emela_unicode_tables.c (`RUNTIME_C` in
- * lib.rs), so it reads the runtime's static helpers and the tables directly. The rules are those
- * of the WASM runtime (crates/emela-codegen-wasm/src/emit/runtime/text/unicode.rs), whose Rust
- * reference model is tested against the whole GraphemeBreakTest.txt; this file follows that
- * model step for step.
+ * Included at the end of emela_runtime.c, so it reads the runtime's static helpers directly. The
+ * rules are those of the WASM runtime
+ * (crates/emela-codegen-wasm/src/emit/runtime/text/unicode.rs), whose Rust reference model is
+ * tested against the whole GraphemeBreakTest.txt; this file follows that model step for step.
  *
  * `em_grapheme_end` walks the code points from a boundary and applies GB3 to GB13, carrying the
  * state the rules need: the previous `Grapheme_Cluster_Break` class, the
  * `Extended_Pictographic` run of GB11, the regional indicator run of GB12/GB13, and the
  * `Indic_Conjunct_Break` chain of GB9c. */
+
+#include "emela_unicode_tables.h"
 
 /* The class of `cp` in a table with `count` entries, or 0 if no range has it. The search finds
  * the last entry whose `first` is at most `cp`; `cp` is in that range when it is at most `last`. */

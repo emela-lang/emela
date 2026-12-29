@@ -22,13 +22,13 @@ function find(id$0) {
   }
 }
 
-function apply(f$1, x$2) {
-  return f$1(x$2);
+function apply(f$0, x$1) {
+  return f$0(x$1);
 }
 
 function main() {
-  const $t1 = apply(((y$3) => {
-    const $t0 = find(y$3);
+  const $t1 = apply(((y$0) => {
+    const $t0 = find(y$0);
     if ($t0 instanceof $Fail) return $t0;
     return Math.imul($t0, 10);
   }), 3);
@@ -38,8 +38,8 @@ function main() {
   let $t4;
   $x0: {
     $e1: {
-      const $t6 = apply(((y$3) => {
-        const $t5 = find(y$3);
+      const $t6 = apply(((y$0) => {
+        const $t5 = find(y$0);
         if ($t5 instanceof $Fail) return $t5;
         return Math.imul($t5, 10);
       }), 0);
@@ -49,7 +49,7 @@ function main() {
     }
     const $t7 = $t4.error;
     if ($t7.$tag === $err$NotFound) {
-      const id$4 = $t7.id;
+      const id$1 = $t7.id;
       $t3 = 7;
       break $x0;
     }

@@ -1,0 +1,12 @@
+fn f() {
+  <p>
+    Hello,
+    {# to the user
+    }
+    world{
+      # one
+      # two
+    }{a # with an expression
+    }
+  </p>
+}

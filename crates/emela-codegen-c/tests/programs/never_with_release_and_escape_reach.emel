@@ -1,0 +1,49 @@
+import Std.Queue.{Queue}
+import Std.Task.{Tasks}
+
+effect Held {
+  fn name() -> String
+}
+
+handler Holder: Held {
+  init { Self }
+
+  release {
+    _ = dbg("released")
+    ()
+  }
+
+  fn name() { "held" }
+}
+
+error Boom
+
+fn fail_always() -> Int fails Boom { fail Boom }
+
+fn only_in_escape() -> String { "escaped" }
+
+fn forever(q: use Queue[Int]) -> Never uses { Io } {
+  with Holder() {
+    loop next() {
+      _ = q.take() escape { _ -> 0 }
+      next()
+    }
+  }
+}
+
+fn main() {
+  with q = Queue(capacity: 1), tasks = Tasks() {
+    _ = tasks.start(|| forever(q))
+    tasks.start(|| ()).join()
+  }
+  _ = dbg("closed from outside")
+  _ = dbg(
+    ({
+      _ = fail_always()
+      "ok"
+    }) escape {
+      Boom -> only_in_escape()
+    },
+  )
+  ()
+}

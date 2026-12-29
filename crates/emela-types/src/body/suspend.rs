@@ -140,6 +140,8 @@ impl BodyInfer<'_> {
             // shown with its module (`Log.External`, `[effect.external]`).
             let mut callback: Vec<SmolStr> = Vec::new();
             let mut callback_defs: Vec<DefId> = Vec::new();
+            // The first of them, with its type arguments, for the help.
+            let mut first: Option<SmolStr> = None;
             let mut externals: Vec<SmolStr> = Vec::new();
             if let ImmediateSource::ExternalCallback { .. } = &ob.source {
                 for e in row.elems() {
@@ -157,6 +159,12 @@ impl BodyInfer<'_> {
                             }
                             None => program.defs[effect.def].name.clone(),
                         };
+                        first.get_or_insert_with(|| {
+                            Row::of_tag(effect.clone())
+                                .display_effects(&self.ty_table.cons, &params)
+                                .to_string()
+                                .into()
+                        });
                         if !callback.contains(&name) {
                             callback.push(name);
                             callback_defs.push(effect.def);
@@ -199,14 +207,13 @@ impl BodyInfer<'_> {
                 let ImmediateSource::ExternalCallback { callee } = &ob.source else {
                     unreachable!("only callbacks are collected");
                 };
-                let bound_item = !self.callback_redirects(ob.owner, ob.span, &callback_defs);
                 self.diags.push(Diagnostic {
                     span: Some(ob.span),
                     kind: DiagnosticKind::CallbackEffects {
                         externals,
                         effects: callback.clone(),
                         callee: Some(callee.clone()),
-                        bound_item,
+                        first: first.unwrap_or_default(),
                     },
                 });
             }
@@ -217,8 +224,9 @@ impl BodyInfer<'_> {
                     RowElem::Tag(effect) | RowElem::Cap(CapElem { tag: effect, .. })
                         if !is_immediate_effect(program, effect.def) =>
                     {
-                        if !effects.contains(&program.defs[effect.def].name) {
-                            effects.push(program.defs[effect.def].name.clone());
+                        let name = &program.defs[effect.def].name;
+                        if !effects.contains(name) {
+                            effects.push(name.clone());
                         }
                     }
                     // So does a capability of a field or a parameter.
@@ -583,7 +591,7 @@ impl<'a> BodyInfer<'a> {
             });
         }
         let ty = self.exprs.get(callee).cloned().unwrap_or(Ty::Error);
-        let Ty::Fn(f) = self.ctx.shallow_resolve(&ty) else {
+        let Ty::Fn(f) = self.ctx.shallow_resolved(ty) else {
             return None;
         };
         let row = self.ctx.resolve_row(&f.uses);

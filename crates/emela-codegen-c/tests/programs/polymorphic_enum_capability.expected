@@ -1,0 +1,9 @@
+exit: 0
+--- stdout
+--- stderr
+7
+[42]
+7
+7
+7
+Stop(<queue>)

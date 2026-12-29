@@ -19,6 +19,8 @@ enum T {
     Tree,
     /// `enum Json { Null, Arr(List[Option[Json]]) }`．
     Json,
+    /// An opaque enum of another module, with this many constructors without fields.
+    Opaque(usize),
 }
 
 struct Table;
@@ -27,6 +29,7 @@ fn variant(name: &str, fields: Vec<T>) -> VariantShape<T> {
     VariantShape {
         name: name.into(),
         fields,
+        hidden: false,
     }
 }
 
@@ -58,6 +61,14 @@ impl CtorTable for Table {
                 variant("Null", vec![]),
                 variant("Arr", vec![T::List(Box::new(T::Option(Box::new(T::Json))))]),
             ]),
+            T::Opaque(n) => TyShape::Enum(
+                (0..*n)
+                    .map(|i| VariantShape {
+                        hidden: true,
+                        ..variant(&format!("Hidden{i}"), vec![])
+                    })
+                    .collect(),
+            ),
         }
     }
 }
@@ -483,6 +494,7 @@ fn witness_display() {
         (Witness::Lit(Lit::Str("a\"b".into())), r#""a\"b""#),
         (
             Witness::Variant {
+                variant: 0,
                 name: "Empty".into(),
                 args: vec![],
             },
@@ -492,6 +504,37 @@ fn witness_display() {
     for (w, expected) in cases {
         assert_eq!(w.to_string(), expected);
     }
+}
+
+/// The value of a const of an opaque type.
+fn hidden(i: usize) -> Pat {
+    Pat::variant(i, vec![])
+}
+
+/// Examples with `_` for different hidden constructors overlap. One that those before it cover is
+/// left out: as an arm, it would be redundant.
+#[test]
+fn hidden_constructors_in_columns() {
+    let ty = || T::Tuple(vec![T::Opaque(3), T::Bool]);
+    // (RED, True) -> ... and (GREEN, False) -> ... of `enum Color { Red, Green, Blue }`.
+    let arms = || {
+        vec![
+            arm(tuple(vec![hidden(0), tru()])),
+            arm(tuple(vec![hidden(1), fals()])),
+        ]
+    };
+    assert_eq!(missing(ty(), arms()), ["(_, False)", "(_, True)"]);
+    let mut arms = arms();
+    arms.push(arm(tuple(vec![W, fals()])));
+    arms.push(arm(tuple(vec![W, tru()])));
+    assert_eq!(redundant(ty(), arms), [0usize; 0]);
+}
+
+/// The hidden constructors are one example, however many they are, so the limit is left for others.
+#[test]
+fn hidden_constructors_do_not_use_up_the_limit() {
+    let ty = option(T::Opaque(WITNESS_LIMIT + 1));
+    assert_eq!(missing(ty, vec![arm(some(hidden(0)))]), ["Some(_)", "None"]);
 }
 
 #[test]

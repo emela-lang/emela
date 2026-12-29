@@ -1,0 +1,65 @@
+error Timeout
+
+effect Counter {
+  fn next() -> Int
+}
+
+handler Fixed(n: Int): Counter {
+  init(n: Int) { Self(n:) }
+
+  fn next() { self.n }
+}
+
+trait Describe {
+  fn describe(self) -> String
+}
+
+trait Runner {
+  fn with_fn[E2](self, f: fn() -> String fails E2) -> String fails E2
+}
+
+type Job[E](name: String, run: fn() -> () fails E)
+
+impl Job[E]: Describe {
+  fn describe(self) { self.name }
+}
+
+impl Job[E]: Runner {
+  fn with_fn(self, f) { f() }
+}
+
+type Server[A, E, R](meta: A, run: fn() -> () fails E uses { R })
+
+impl Server[A: Show, E, R]: Show {
+  fn show(self) { "Server(#{self.meta})" }
+}
+
+type CapJob[E](counter: use Counter, run: fn() -> () fails E)
+
+impl CapJob[E]: Describe {
+  fn describe(self) { "cap:#{self.counter.next()}" }
+}
+
+fn call_generic[T: Describe](x: T) -> String { x.describe() }
+
+fn main() {
+  job = Job(name: "a", run: || fail Timeout)
+  _ = dbg(job.describe())
+  _ = dbg(call_generic(job))
+  _ = dbg(job.with_fn(|| fail Timeout) escape { Timeout -> "caught" })
+
+  srv = Server(meta: 42, run: || {
+    counter <- Counter
+    _ = counter.next()
+    fail Timeout
+  })
+  _ = dbg(Show.show(srv))
+  _ = dbg("#{srv}")
+  _ = dbg(srv)
+
+  with c = Fixed(n: 7) {
+    cj = CapJob(counter: c, run: || fail Timeout)
+    _ = dbg(cj.describe())
+    _ = dbg(call_generic(cj))
+  }
+}
