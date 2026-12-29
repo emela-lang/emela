@@ -146,7 +146,7 @@ fn a_missing_program() {
 fn the_path_given_to_the_program_is_searched() {
   with SystemCommand {
     hello = Command.new("hello", [])
-    assert outcome(hello) == "ProgramNotFound hello"
+    assert outcome(hello.with_env("PATH", "/nowhere")) == "ProgramNotFound hello"
     found = "Exited(code: 0)|hello\n|"
     assert outcome(hello.with_env("PATH", "/nowhere:#{ROOT}/sub")) == found
     assert outcome(hello.clear_env().with_env("PATH", "#{ROOT}/sub:/nowhere")) == found
@@ -231,6 +231,8 @@ fn what_the_system_cannot_start() {
       "other-elf",
       "by-text",
       "by-other-elf",
+      "many-headers",
+      "by-many-headers",
       "unreadable",
       "by-unreadable",
     ].each(|name| failed("sub/#{name}"))
@@ -245,6 +247,8 @@ fn what_starts_a_shell_itself_runs() {
   with SystemCommand {
     assert outcome(Command.new("sub/by-env", []).in_dir(ROOT)) == "Exited(code: 0)|env\n|"
     assert outcome(Command.new("sub/secret", []).in_dir(ROOT)) == "Exited(code: 0)||"
+    assert stdout(Command.new("sub/by-secret", ["a", "b c"]).in_dir(ROOT))
+      == "#{ROOT}/sub/by-secret|a b c\n"
   }
 }
 
@@ -313,7 +317,7 @@ fn the_directory() {
 @test
 fn the_environment() {
   with SystemCommand {
-    show = sh("echo \"$A|$B|${HOME+home}\"")
+    show = sh("echo \"$A|$B|${HOME+home}\"").without_env("A").without_env("B")
     assert stdout(show) == "||home\n"
     assert stdout(show.with_env("A", "1").with_env("B", "x=y z")) == "1|x=y z|home\n"
     assert stdout(show.with_env("A", "'a'\n\"b\"").with_env("B", "日本"))
@@ -476,7 +480,8 @@ fn many_at_once() {
 # ---- Interruption ----
 
 ## Fails unless each of the `count` processes whose ids are in the file `name` has ended. A process
-## whose parent has ended is collected by the system, which may take a moment.
+## whose parent has ended is collected by the system, which may take a moment or, in a container,
+## not happen at all, so one that has ended and was not collected (state `Z`) counts as ended.
 fn assert_gone(name: String, count: Int) -> ()
   fails ProgramNotFound | OutputTooLarge | CommandFailure
   uses { Command } {
@@ -484,7 +489,7 @@ fn assert_gone(name: String, count: Int) -> ()
     "[ $(wc -l < #{name}) -eq #{count} ] || { cat #{name}; exit 1; }",
     "for pid in $(cat #{name}); do",
     "  n=0",
-    "  while kill -0 $pid 2> /dev/null; do",
+    "  while case $(ps -o stat= -p $pid) in ''|Z*) false;; esac; do",
     "    n=$((n + 1))",
     "    [ $n -lt 50 ] || { echo $pid is left; exit 1; }",
     "    sleep 0.02",

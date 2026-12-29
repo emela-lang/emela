@@ -112,6 +112,9 @@ fn failures_on(name: &str, main: &str, target: Target) -> Vec<(Target, String, T
     );
     let report = report.unwrap();
     assert!(!report.results.is_empty());
+    // The leak check runs after the last test, so it is not the outcome of one.
+    let stderr = String::from_utf8_lossy(&report.stderr);
+    assert!(!stderr.contains("emela: leak check"), "{stderr}");
     report
         .results
         .into_iter()

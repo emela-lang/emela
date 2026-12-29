@@ -52,17 +52,22 @@ fn runs(pid: &str) -> bool {
 }
 
 /// Starts `command`, waits until its program has written `pids`, and sends the signal `name`.
-/// Returns how the process ended and the processes of `pids`.
+/// Then makes the file `sent`. Returns how the process ended and the processes of `pids`.
 fn signalled(project: &Project, mut command: Command, name: &str) -> (Output, Vec<String>) {
-    for file in ["pids", "went-on"] {
+    for file in ["pids", "went-on", "sent"] {
         let _ = std::fs::remove_file(project.dir.join(file));
     }
-    let mut process = command
+    let process = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    let mut started = Started {
+        process: Some(process),
+        dir: &project.dir,
+    };
+    let process = started.process.as_mut().unwrap();
     let pids = poll("pids", || {
         std::fs::read_to_string(project.dir.join("pids"))
             .ok()
@@ -73,9 +78,37 @@ fn signalled(project: &Project, mut command: Command, name: &str) -> (Output, Ve
         .status()
         .unwrap();
     assert!(kill.success());
+    std::fs::write(project.dir.join("sent"), "").unwrap();
     poll("end of the process", || process.try_wait().unwrap());
     let pids = pids.split_whitespace().map(str::to_owned).collect();
+    let process = started.process.take().unwrap();
     (process.wait_with_output().unwrap(), pids)
+}
+
+/// The process of a test, which is ended with the programs that it runs when the test fails.
+struct Started<'a> {
+    process: Option<std::process::Child>,
+    /// Where the programs write their ids, each the leader of a group.
+    dir: &'a Path,
+}
+
+impl Drop for Started<'_> {
+    fn drop(&mut self) {
+        let Some(process) = &mut self.process else {
+            return;
+        };
+        let _ = process.kill();
+        let _ = process.wait();
+        for file in ["pids.tmp", "pids"] {
+            let pids = std::fs::read_to_string(self.dir.join(file)).unwrap_or_default();
+            for group in pids.lines().filter_map(|l| l.split_whitespace().next()) {
+                let _ = Command::new("kill")
+                    .args(["-s", "KILL", "--", &format!("-{group}")])
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        }
+    }
 }
 
 /// Two programs at once, each with one that it has started, and what would come after them.
@@ -140,7 +173,7 @@ fn main() {
   with Process() {
     cmd <- Command
     stdout <- Stdout
-    script = "echo $$ > pids.tmp; mv pids.tmp pids; sleep 1; echo whole"
+    script = "echo $$ > pids.tmp; mv pids.tmp pids; while ! [ -e sent ]; do sleep 0.01; done; echo whole"
     stdout.print(inspect(cmd.run(Command.new("sh", ["-c", script])).success()))
   }
 }

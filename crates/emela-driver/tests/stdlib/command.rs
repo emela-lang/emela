@@ -25,14 +25,15 @@ fn set_mode(path: &Path, mode: u32) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
-/// A well-formed ELF executable for a machine that does not exist, with one empty program header.
-fn elf_of_no_machine() -> Vec<u8> {
-    let mut elf = vec![0; 120];
+/// An ELF executable for `machine` with `headers` empty program headers, and with `text` after them.
+fn elf(machine: u16, headers: u16, text: &str) -> Vec<u8> {
+    let mut elf = vec![0; 64 + 56 * usize::from(headers)];
     elf[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
     // e_type, e_machine, e_phoff, e_phentsize and e_phnum.
-    for (at, value) in [(16, 2), (18, 0xfff0_u16), (32, 64), (54, 56), (56, 1)] {
+    for (at, value) in [(16, 2), (18, machine), (32, 64), (54, 56), (56, headers)] {
         elf[at..at + 2].copy_from_slice(&value.to_le_bytes());
     }
+    elf.extend_from_slice(text.as_bytes());
     elf
 }
 
@@ -53,9 +54,18 @@ fn write_unknown_formats(dir: &Path) {
         &dir.join("bad-elf"),
         format!("\x7fELF\x02\x01\x01\0;{runs}"),
     );
-    write_program(&dir.join("other-elf"), elf_of_no_machine());
+    // For a machine that does not exist.
+    write_program(&dir.join("other-elf"), elf(0xfff0, 1, ""));
+    // For this machine, with more program headers than the system takes.
+    let machine = if cfg!(target_arch = "x86_64") {
+        62
+    } else {
+        183
+    };
+    let many = elf(machine, 1200, &format!("\n{runs}"));
+    write_program(&dir.join("many-headers"), many);
     // The interpreter is itself such a file.
-    for name in ["text", "other-elf"] {
+    for name in ["text", "other-elf", "many-headers"] {
         let interpreter = dir.join(name);
         write_program(
             &dir.join(format!("by-{name}")),
@@ -97,6 +107,20 @@ fn system_command(target: Target) {
     } else {
         write_program(&secret, "#!/bin/sh\n");
     }
+    // Neither does an interpreter have to be readable. It gets its argument, the path of the script
+    // and the arguments. (The system of macOS does not run a script by another one.)
+    let shell = sub.join("shell");
+    let by_secret = if cfg!(target_os = "linux") {
+        std::fs::copy("/bin/sh", &shell).unwrap();
+        set_mode(&shell, 0o111);
+        shell.display().to_string()
+    } else {
+        "/bin/sh".to_owned()
+    };
+    write_program(
+        &sub.join("by-secret"),
+        format!("#! {by_secret} -e \ncase $- in *e*) echo \"$0|$*\";; esac\n"),
+    );
     // `pwd -P` prints the path without symbolic links (`/var` on macOS is one).
     let real = root.canonicalize().unwrap();
     let main = include_str!("command/system_command.emel")

@@ -130,11 +130,12 @@ function locate({ program, dir }, env) {
     const path = resolve(program);
     return exists(path) ? path : undefined;
   }
-  return (env.get("PATH") ?? "")
-    .split(":")
-    .filter((entry) => entry !== "")
-    .map((entry) => `${resolve(entry)}/${program}`)
-    .find(isProgram);
+  for (const entry of (env.get("PATH") ?? "").split(":")) {
+    if (entry === "") continue;
+    const path = `${resolve(entry)}/${program}`;
+    if (isProgram(path)) return path;
+  }
+  return undefined;
 }
 
 // ---- Keeping files away from the shell ----
@@ -152,11 +153,12 @@ function locate({ program, dir }, env) {
 //
 // - A file that cannot be read (one with only the execute permission, as sudo is on some systems). The
 //   shell cannot read it either, so nothing of it runs.
-// - An executable of another CPU where /proc does not show what is registered, as in a container, and
-//   a 32-bit one that the kernel may be built without. The shell gets a binary and not a script.
+// - An executable of another CPU where /proc does not show what is registered, as in a container, a
+//   32-bit one that the kernel may be built without, and one with headers that not every kernel takes.
+//   The shell gets a binary and not a script.
 //
-// Such a file as the interpreter of a script is refused, although the system may run it: otherwise the
-// shell could run the script, which it can read.
+// When such a file is the interpreter of a script, the shell would run the script, which it can read.
+// So the interpreter is started itself, with the arguments that the kernel gives it (`direct`).
 
 const usesExecvp =
   globalThis.Bun === undefined &&
@@ -165,17 +167,16 @@ const usesExecvp =
 /** The bytes of a file that the kernel looks at to tell its format. */
 const HEAD = 256;
 
-/** The first `HEAD` bytes and the size of the file at `path`, or undefined when it cannot be read. */
-function readHead(path) {
+/** `length` bytes of the file at `path`, or fewer at its end, or undefined when it cannot be read. */
+function readAt(path, offset, length) {
   let fd;
   try {
     // Opening a pipe could wait.
     const stat = fs.statSync(path);
     if (!stat.isFile()) return undefined;
     fd = fs.openSync(path, "r");
-    const bytes = Buffer.alloc(HEAD);
-    const read = fs.readSync(fd, bytes, 0, HEAD, 0);
-    return { bytes: bytes.subarray(0, read), size: stat.size };
+    const bytes = Buffer.alloc(length);
+    return bytes.subarray(0, fs.readSync(fd, bytes, 0, length, offset));
   } catch {
     return undefined;
   } finally {
@@ -193,24 +194,73 @@ function isExecutable(path) {
   }
 }
 
-/** What an ELF executable is for, or undefined when `head` is not a well-formed one. */
-function elf({ bytes, size }) {
+/** Reads the numbers of an ELF file at places in `bytes`. */
+const numbers = (bytes, little) => ({
+  u16: (at) => (little ? bytes.readUInt16LE(at) : bytes.readUInt16BE(at)),
+  u32: (at) => (little ? bytes.readUInt32LE(at) : bytes.readUInt32BE(at)),
+  u64: (at) => Number(little ? bytes.readBigUInt64LE(at) : bytes.readBigUInt64BE(at)),
+});
+
+/**
+ * What the ELF executable at `path`, which starts with `bytes`, is for. Undefined when it is none, or
+ * one that every kernel refuses. `sure` is whether every kernel for its machine takes its headers.
+ */
+function elf(path, bytes) {
   if (bytes.length < 52 || bytes.toString("latin1", 0, 4) !== "\x7fELF") return undefined;
   const wide = bytes[4] === 2;
   const little = bytes[5] === 1;
   if ((!wide && bytes[4] !== 1) || (!little && bytes[5] !== 2) || (wide && bytes.length < 64)) return undefined;
-  const u16 = (at) => (little ? bytes.readUInt16LE(at) : bytes.readUInt16BE(at));
-  const u32 = (at) => (little ? bytes.readUInt32LE(at) : bytes.readUInt32BE(at));
-  const u64 = (at) => Number(little ? bytes.readBigUInt64LE(at) : bytes.readBigUInt64BE(at));
+  const { u16, u32, u64 } = numbers(bytes, little);
   const type = u16(16);
-  // The program headers: where they are, the size of one, and how many.
+  // The program headers: where they are, the size of one, and the size of all.
   const at = wide ? u64(32) : u32(28);
   const entry = u16(wide ? 54 : 42);
-  const count = u16(wide ? 56 : 44);
+  const size = entry * u16(wide ? 56 : 44);
   // Executables are of the type ET_EXEC or ET_DYN.
-  if ((type !== 2 && type !== 3) || entry !== (wide ? 56 : 32) || count === 0) return undefined;
-  if (at + entry * count > size) return undefined;
-  return { wide, little, machine: u16(18) };
+  if ((type !== 2 && type !== 3) || entry !== (wide ? 56 : 32) || size === 0 || size > 65536) return undefined;
+  const table = readAt(path, at, size);
+  if (table?.length !== size) return undefined;
+  // Some kernels take no more than a page.
+  let sure = size <= 4096;
+  let linked = false;
+  const header = numbers(table, little);
+  for (let i = 0; i < size; i += entry) {
+    const kind = header.u32(i);
+    const offset = wide ? header.u64(i + 8) : header.u32(i + 4);
+    const length = wide ? header.u64(i + 32) : header.u32(i + 16);
+    if (kind === 3 && !linked) {
+      // PT_INTERP, of which the first counts: the path of the dynamic linker, which ends with a zero.
+      linked = true;
+      if (length < 2 || length > 4096) return undefined;
+      const name = readAt(path, offset, length);
+      if (name?.length !== length || name[length - 1] !== 0) return undefined;
+    } else if (kind === 0x6474e553) {
+      sure &&= length <= 1024 && isPropertyNote(readAt(path, offset, length), wide, little);
+    }
+  }
+  return { wide, little, machine: u16(18), sure };
+}
+
+/** Whether `note` is a well-formed PT_GNU_PROPERTY, which some kernels check. */
+function isPropertyNote(note, wide, little) {
+  if (note === undefined || note.length < 16) return false;
+  const { u32 } = numbers(note, little);
+  // The size of the name, the size of the properties, NT_GNU_PROPERTY_TYPE_0 and the name.
+  const end = 16 + u32(4);
+  if (u32(0) !== 4 || u32(8) !== 5 || note.toString("latin1", 12, 16) !== "GNU\0" || end > note.length) return false;
+  let last = -1;
+  let at = 16;
+  while (at < end) {
+    if (at + 8 > end) return false;
+    const kind = u32(at);
+    const size = u32(at + 4);
+    // In ascending order. 0xc0000000 is that of AArch64 (and none of x86), with 4 bytes.
+    if (kind <= last || at + 8 + size > end || (kind === 0xc0000000 && size !== 4)) return false;
+    last = kind;
+    const unit = wide ? 8 : 4;
+    at += 8 + Math.ceil(size / unit) * unit;
+  }
+  return at === end;
 }
 
 /** The 32-bit machines (`e_machine`) whose programs the kernel of a 64-bit one may run too. */
@@ -222,20 +272,23 @@ const COMPAT = new Map([
 ]);
 
 /**
- * Whether an ELF executable is for this machine, which is that of the host. Undefined when that
- * depends on how the kernel is built.
+ * Whether the system runs an ELF executable without help, by the machine of the host. Undefined when
+ * that depends on the kernel.
  */
 function isOfThisMachine(file) {
-  const self = readHead("/proc/self/exe");
-  const own = self && elf(self);
-  if (!own) return undefined;
+  const path = "/proc/self/exe";
+  const self = readAt(path, 0, HEAD);
+  const own = self && elf(path, self);
+  // Other kernels also look at the flags of the file.
+  if (!own || !COMPAT.has(own.machine)) return undefined;
   if (file.little !== own.little) return false;
-  if (file.wide === own.wide) return file.machine === own.machine;
-  return own.wide && COMPAT.get(own.machine)?.includes(file.machine) ? undefined : false;
+  if (file.wide !== own.wide) return COMPAT.get(own.machine).includes(file.machine) ? undefined : false;
+  if (file.machine !== own.machine) return false;
+  return file.sure ? true : undefined;
 }
 
 /** Whether binfmt_misc has an interpreter for the file, or undefined when it does not show. */
-function isRegistered(path, { bytes }) {
+function isRegistered(path, bytes) {
   const dir = "/proc/sys/fs/binfmt_misc";
   try {
     if (!fs.readFileSync(`${dir}/status`, "utf8").startsWith("enabled")) return false;
@@ -259,17 +312,27 @@ function isRegistered(path, { bytes }) {
   }
 }
 
-/** The interpreter that a file starting with `#!` names, or undefined when it names none. */
+/**
+ * The interpreter that a file starting with `#!` names, and its argument if there is one. Undefined
+ * when it names none, or one that is not UTF-8, whose file this host cannot look at.
+ */
 function interpreter(bytes) {
   const text = bytes.toString("latin1", 2);
   const end = text.indexOf("\n");
-  const line = (end === -1 ? text : text.slice(0, end)).replace(/^[ \t]+/, "");
+  const line = (end === -1 ? text : text.slice(0, end)).replace(/^[ \t]+/, "").replace(/[ \t]+$/, "");
+  if (line === "") return undefined;
   const name = /^[^ \t\0]*/.exec(line)[0];
   // A name that goes on after what the kernel looks at.
-  if (end === -1 && bytes.length === HEAD && name.length === line.length) return undefined;
-  if (line === "") return undefined;
-  return Buffer.from(name, "latin1").toString();
+  if (end === -1 && bytes.length === HEAD && text.endsWith(name)) return undefined;
+  const decode = (part) => Buffer.from(part, "latin1").toString();
+  const path = decode(name);
+  if (Buffer.from(path).toString("latin1") !== name) return undefined;
+  // All the rest is one argument, up to a zero.
+  const argument = line[name.length] === "\0" ? "" : line.slice(name.length).replace(/^[ \t]+/, "").split("\0")[0];
+  return { name: path, argument: argument === "" ? undefined : decode(argument) };
 }
+
+const isScript = (bytes) => bytes?.[0] === 0x23 && bytes[1] === 0x21;
 
 /** The first bytes of a Mach-O executable, for one machine or for several. */
 const MACH_O = new Set(["cefaedfe", "cffaedfe", "cafebabe", "cafebabf"]);
@@ -282,21 +345,37 @@ const MACH_O = new Set(["cefaedfe", "cffaedfe", "cafebabe", "cafebabf"]);
 function canExecute(path, resolve, depth = 0) {
   // More interpreters than the kernel follows (ELOOP).
   if (depth > 5) return true;
-  const head = readHead(path);
-  if (head === undefined) return isExecutable(path) ? undefined : true;
-  const { bytes } = head;
-  const registered = globalThis.process.platform === "linux" ? isRegistered(path, head) : false;
+  const bytes = readAt(path, 0, HEAD);
+  if (bytes === undefined) return isExecutable(path) ? undefined : true;
+  const registered = globalThis.process.platform === "linux" ? isRegistered(path, bytes) : false;
   if (registered) return true;
-  if (bytes[0] === 0x23 && bytes[1] === 0x21) {
-    const name = interpreter(bytes);
-    if (name === undefined) return false;
-    return name === "" || (canExecute(resolve(name), resolve, depth + 1) ?? false);
+  if (isScript(bytes)) {
+    const by = interpreter(bytes);
+    if (by === undefined) return false;
+    return by.name === "" || canExecute(resolve(by.name), resolve, depth + 1);
   }
   if (globalThis.process.platform !== "linux") return MACH_O.has(bytes.toString("hex", 0, 4));
-  const file = elf(head);
+  const file = elf(path, bytes);
   if (file === undefined) return false;
   const own = isOfThisMachine(file);
   return own === false && registered === undefined ? undefined : own;
+}
+
+/**
+ * The start of `file` with its interpreter in the place of a script, for a file of which `canExecute`
+ * cannot tell: the file that is no script, and the arguments as the kernel makes them.
+ */
+function direct(file, argv0, args, resolve) {
+  // The kernel gives the first script by its path, and an interpreter that is one as it is named.
+  let named = file;
+  for (;;) {
+    const bytes = readAt(file, 0, HEAD);
+    const by = isScript(bytes) ? interpreter(bytes) : undefined;
+    if (by === undefined) return { file, argv0, args };
+    args = [...(by.argument === undefined ? [] : [by.argument]), named, ...args];
+    argv0 = named = by.name;
+    file = resolve(by.name);
+  }
 }
 
 /** What the kernel shows of a process, or undefined: its name, its state and its arguments. */
@@ -480,18 +559,21 @@ function start(child) {
       return false;
     }
     fs.accessSync(file, fs.constants.X_OK);
-    const known = usesExecvp ? canExecute(file, (path) => resolveIn(child.dir, path)) : true;
+    const resolve = (path) => resolveIn(child.dir, path);
+    const known = usesExecvp ? canExecute(file, resolve) : true;
     if (known === false) throw new Error(`spawn ${file} ENOEXEC`);
     listen();
-    child.process = childProcess.spawn(file, child.args, {
-      argv0: child.program,
+    const given = { file, argv0: child.program, args: child.args };
+    const started = known === undefined ? direct(file, given.argv0, given.args, resolve) : given;
+    child.process = childProcess.spawn(started.file, started.args, {
+      argv0: started.argv0,
       cwd: child.dir,
       env: Object.fromEntries(env),
       stdio: ["pipe", "pipe", "pipe"],
       detached: true,
       shell: false,
     });
-    if (known === undefined && child.process.pid !== undefined && becameShell(child.process.pid, file)) {
+    if (known === undefined && child.process.pid !== undefined && becameShell(child.process.pid, started.file)) {
       signalGroup(child, "SIGKILL");
       fail(child, "CommandFailure", `spawn ${file} ENOEXEC`);
     }
