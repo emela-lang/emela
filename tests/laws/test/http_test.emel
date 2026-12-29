@@ -25,8 +25,8 @@ fn path_and_query_keep_their_own_separators() {
 @test
 fn query_encoding_uses_uppercase_utf8_bytes() {
   safe = "AZaz09-_.!~*'()"
-  pairs = [(safe, " +%&=/{"), ("\u{7f}\u{80}\u{7ff}\u{800}", "\u{ffff}\u{10000}\u{10ffff}")]
-  encoded = "#{safe}=%20%2B%25%26%3D%2F%7B&%7F%C2%80%DF%BF%E0%A0%80=%EF%BF%BF%F0%90%80%80%F4%8F%BF%BF"
+  pairs = [(safe, " +%&=/:{"), ("\u{7f}\u{80}\u{7ff}\u{800}", "\u{ffff}\u{10000}\u{10ffff}")]
+  encoded = "#{safe}=%20%2B%25%26%3D%2F%3A%7B&%7F%C2%80%DF%BF%E0%A0%80=%EF%BF%BF%F0%90%80%80%F4%8F%BF%BF"
   assert Request.encode_query([("東", "🙂")]) == "%E6%9D%B1=%F0%9F%99%82"
   assert Request.encode_query(pairs) == encoded
   assert Request.decode_query(encoded) == pairs

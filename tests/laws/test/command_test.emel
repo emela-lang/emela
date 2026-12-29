@@ -94,7 +94,7 @@ fn test_command_records_every_answer() {
 # [api.std.command], [cmd.build] Each word is quoted independently.
 @test
 fn no_answer_shows_the_quoted_command() {
-  req = Command.new("aAzZ09-_./=:@%+,", ["", "a b", "it's", "é"])
+  req = Command.new("aAzZ09-_./=:@%+,", ["", "a b", "it's", "é", "["])
   with State(CommandScript(respond: |_, _| None, received: [])), TestCommand {
     cmd <- Command
     message = Exit.attempt(|| cmd.run(req)) match {
@@ -102,7 +102,7 @@ fn no_answer_shows_the_quoted_command() {
       Exit.Failure(c) -> Cause.to_string(c)
     }
     assert message
-      == "defect: TestCommand has no answer for `aAzZ09-_./=:@%+, '' 'a b' 'it'\\''s' 'é'`"
+      == "defect: TestCommand has no answer for `aAzZ09-_./=:@%+, '' 'a b' 'it'\\''s' 'é' '['`"
   }
 }
 
@@ -152,4 +152,5 @@ fn stderr_replaces_each_maximal_invalid_subsequence_once() {
   failed_output("e09fbf61eda08062f08fbfbf63f4908080", "���a���b����c����")
   failed_output("f580808061c28080", "����a\u{80}�")
   failed_output("e0a0c0", "��")
+  failed_output("c2c0", "��")
 }
