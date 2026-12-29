@@ -285,6 +285,10 @@ fn main() -> Int {
     let scratch = at(text, "handler Scratch(): Reader {", 8);
     let hover = Ide::hover(&program, &analysis, file, scratch).unwrap();
     assert!(!hover.contents.contains("---"), "{hover:?}");
+    // The signature help of a method shows its comment too.
+    let sig = Ide::signature_help(&program, &analysis, file, at(text, ".double()", 8)).unwrap();
+    assert_eq!(sig.label, "double() -> Point");
+    assert_eq!(sig.documentation.as_deref(), Some("Doubles the point."));
 }
 
 #[test]
