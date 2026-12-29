@@ -870,6 +870,71 @@ fn main() {}
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
+/// A const cannot be written in a binding pattern, or in the pattern of a parameter or a `for`, even
+/// one whose value always matches (E3108 at the const, `[data.const]`). A pattern that can fail is
+/// reported as a whole, and a match may compare with either const.
+#[test]
+fn consts_in_binding_patterns() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"import Std.Generator.{Yield}
+
+type Origin(at: ())
+
+const UNIT = ()
+
+const ORIGIN = Origin(UNIT)
+
+const LIMIT = 5
+
+trait Place {
+  fn place(self, at: ()) -> Int
+}
+
+impl Origin: Place {
+  fn place(self, UNIT) { 1 }
+}
+
+effect Mark {
+  fn mark(at: ()) -> Int
+}
+
+handler Marks: Mark {
+  fn mark(UNIT) { 1 }
+}
+
+fn units(out: use Yield[(), ()]) { out.yield(()) }
+
+fn bindings() {
+  UNIT = ()
+  (ORIGIN, x) = (Origin(()), 1)
+  Origin(at: UNIT) = Origin(())
+  (LIMIT, UNIT) = (5, ())
+  x
+}
+
+fn parameters() {
+  for UNIT <- units { () }
+  |UNIT| 1
+}
+
+fn matches(at: ()) -> Int {
+  at match {
+    UNIT -> 1
+  }
+}
+
+fn main() {}
+"#,
+        )],
+        "home/main.emel",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
 /// A type written on a parameter of an fn of an impl or a handler MUST be the type the declaration
 /// gives (`[trait.impl]`, `[effect.handler]`): it is not placed where the declared type is
 /// expected, so `Never` is no exception (E3001), and the E and R written in a function type are
