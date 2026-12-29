@@ -76,6 +76,8 @@ pub(crate) struct Emitter<'m> {
     /// Whether the function being emitted (top level or lambda) is a generator (may suspend,
     /// spec 16.5).
     generator: bool,
+    /// Whether the generator being emitted uses its `$y` ([`Emitter::maybe`]).
+    asks: bool,
     /// The name of the top-level function being emitted, and the generators of its lambdas, which
     /// follow it (`suspending_lambda`).
     function: String,
@@ -126,6 +128,7 @@ pub(crate) fn emit_module(
         fail_targets: Vec::new(),
         imports: Vec::new(),
         generator: false,
+        asks: false,
         function: String::new(),
         lifted: Vec::new(),
         fn_names,
@@ -204,7 +207,11 @@ pub(crate) fn emit_module(
         e.held_as_numbers.clear();
         floats::held_as_numbers(m, &f.body, &mut e.held_as_numbers);
         e.function = name;
+        let start = e.out.len();
         e.stmt(&f.body, &Dest::Return);
+        if std::mem::take(&mut e.asks) {
+            e.out.insert_str(start, "  let $y;\n");
+        }
         e.generator = false;
         e.indent -= 1;
         e.line("}");

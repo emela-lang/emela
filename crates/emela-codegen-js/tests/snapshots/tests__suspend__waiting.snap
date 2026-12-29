@@ -20,7 +20,8 @@ function* JsClock$gen0(ms$0) {
 }
 
 function* wait(ev$0) {
-  return (((Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(ev$0.Clock.sleep(5)))) + (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(ev$0.Clock.sleep(7))))) | 0);
+  let $y;
+  return (((Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), ($isGenerator($y = ev$0.Clock.sleep(5)) ? yield* $y : $y)) + (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), ($isGenerator($y = ev$0.Clock.sleep(7)) ? yield* $y : $y))) | 0);
 }
 
 function* resolve(x$0) {

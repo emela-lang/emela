@@ -6,6 +6,7 @@ expression: shown
 import { … } from "./emela_runtime.mjs";
 
 function* main() {
+  let $y;
   const c$0 = NeverClock();
   const _$1 = log("init A");
   const a$2 = { name: (() => ("A")) };
@@ -14,7 +15,7 @@ function* main() {
     const b$3 = { name: (() => ("B")) };
     let $t1;
     try {
-      return (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$0.sleep(1))));
+      return (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), ($isGenerator($y = c$0.sleep(1)) ? yield* $y : $y));
     } catch ($e) {
       $t1 = $e;
       throw $e;

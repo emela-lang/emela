@@ -22,8 +22,9 @@ function* main() {
 }
 
 function* main$gen0(c$0, w$2, s$3, ev$4) {
+  let $y;
   const _$9 = Rootstock_Scheduler_fork$any_fails(s$3, ((ev$5) => main$gen1(w$2, ev$5)));
-  const _$10 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$0.sleep(10))));
+  const _$10 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), ($isGenerator($y = c$0.sleep(10)) ? yield* $y : $y));
   const _$11 = log("body done");
   return 0;
 }

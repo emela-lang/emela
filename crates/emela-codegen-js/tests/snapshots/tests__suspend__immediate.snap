@@ -15,6 +15,7 @@ function InstantClock() {
 }
 
 function* count(h$0, n$1, acc$2) {
+  let $y;
   let $t0 = h$0, $t1 = n$1, $t2 = acc$2;
   $L0: for (;;) {
     const h$3 = $t0;
@@ -25,7 +26,7 @@ function* count(h$0, n$1, acc$2) {
     } else {
       $t0 = h$3;
       $t1 = ((n$4 - 1) | 0);
-      $t2 = ((acc$5 + (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(h$3.sleep(1))))) | 0);
+      $t2 = ((acc$5 + (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), ($isGenerator($y = h$3.sleep(1)) ? yield* $y : $y))) | 0);
       continue $L0;
     }
   }

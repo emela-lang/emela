@@ -20,6 +20,7 @@ function* main() {
 }
 
 function* main$gen0(c$0, s$1, ev$2) {
+  let $y;
   const _$6 = Rootstock_Scheduler_fork$any_fails(s$1, ((ev$3) => main$gen1(c$0, ev$3)));
   const _$10 = Rootstock_Scheduler_fork$any_fails(s$1, ((ev$7) => main$gen2(c$0, ev$7)));
   const _$14 = Rootstock_Scheduler_fork$any_fails(s$1, ((ev$11) => main$gen3(c$0, ev$11)));
@@ -39,37 +40,42 @@ function* main$gen0(c$0, s$1, ev$2) {
     $unreachable();
   }
   const _$24 = $t0;
-  const _$25 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$0.sleep(40))));
+  const _$25 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), ($isGenerator($y = c$0.sleep(40)) ? yield* $y : $y));
   const _$26 = log("body at 40");
   return 0;
 }
 
 function* main$gen1(c$0, ev$3) {
-  const _$4 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$0.sleep(30))));
+  let $y;
+  const _$4 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), ($isGenerator($y = c$0.sleep(30)) ? yield* $y : $y));
   const _$5 = log("A at 30");
   return undefined;
 }
 
 function* main$gen2(c$0, ev$7) {
-  const _$8 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$0.sleep(10))));
+  let $y;
+  const _$8 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), ($isGenerator($y = c$0.sleep(10)) ? yield* $y : $y));
   const _$9 = log("B at 10");
   return undefined;
 }
 
 function* main$gen3(c$0, ev$11) {
-  const _$12 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$0.sleep(10))));
+  let $y;
+  const _$12 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), ($isGenerator($y = c$0.sleep(10)) ? yield* $y : $y));
   const _$13 = log("C at 10");
   return undefined;
 }
 
 function* main$gen4(c$0, inner$15, ev$16) {
+  let $y;
   const _$20 = Rootstock_Scheduler_fork$any_fails(inner$15, ((ev$17) => main$gen5(c$0, ev$17)));
-  const _$21 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$0.sleep(1))));
+  const _$21 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), ($isGenerator($y = c$0.sleep(1)) ? yield* $y : $y));
   return undefined;
 }
 
 function* main$gen5(c$0, ev$17) {
-  const _$18 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$0.sleep(5))));
+  let $y;
+  const _$18 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), ($isGenerator($y = c$0.sleep(5)) ? yield* $y : $y));
   const _$19 = log("D at 5");
   return undefined;
 }
