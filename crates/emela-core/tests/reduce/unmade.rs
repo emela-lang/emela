@@ -1,0 +1,312 @@
+//! Tests of the removal of the code for values that nothing makes (`emela_core::opt::unmade`), on
+//! the monomorphic module a build makes.
+//!
+//! The observable behaviour is checked on every target by the corpus: each of its programs that
+//! waits goes through this pass.
+//!
+//! The code that a test asks about has a number of its own in it.
+
+use crate::support;
+
+use emela_core::opt::Stats;
+use emela_core::{Module, dump};
+use support::lower_files_mono_with_stats;
+
+/// An effect with an operation that the host completes later, so a program that calls it has the
+/// scheduler, and one that it completes at once.
+const HOST: &str = "\
+@external(c, \"./host.c\", \"test_wait\")
+suspend fn host_wait() -> Int
+
+@external(c, \"./host.c\", \"test_find\")
+fn host_find() -> Option[Int]
+
+effect Host {
+  suspend fn wait() -> Int
+  fn find() -> Option[Int]
+}
+
+handler TestHost: Host {
+  fn wait() { host_wait() }
+  fn find() { host_find() }
+}
+";
+
+/// Lowers `decls` with a `main` that runs `body` with a `Host`.
+fn lower(decls: &str, body: &str) -> (Module, Stats) {
+    let (imports, decls): (Vec<_>, Vec<_>) =
+        (decls.lines()).partition(|l| l.starts_with("import "));
+    let src = format!(
+        "{}\n{HOST}\n{}\nfn main() -> () uses {{ Async }} {{\n  with TestHost {{\n{body}\n  }}\n  ()\n}}\n",
+        imports.join("\n"),
+        decls.join("\n"),
+    );
+    lower_files_mono_with_stats(&[("main.emel", &src)], "c", true)
+}
+
+fn has(m: &Module, code: &str) -> bool {
+    dump(m).contains(code)
+}
+
+const SHAPES: &str = "\
+enum Shape {
+  Circle(Int)
+  Square(Int)
+  Line(Int)
+}
+
+fn size(s: Shape) -> Int {
+  s match {
+    Circle(r) -> r * 10001
+    Square(a) -> a * 10002
+    Line(l)   -> l * 10003
+  }
+}
+";
+
+/// The arm of a constructor that the program does not apply goes, the others stay.
+#[test]
+fn an_arm_for_a_constructor_that_nothing_applies_goes() {
+    let (m, stats) = lower(
+        SHAPES,
+        "\
+    n = (use Host).wait()
+    dbg(size(if n > 1 { Circle(n) } else { Square(n) }))",
+    );
+    assert!(m.scheduler.is_some());
+    assert!(stats.unmade > 0);
+    assert!(has(&m, "10001"));
+    assert!(has(&m, "10002"));
+    assert!(!has(&m, "10003"));
+}
+
+/// The same program without a wait has no scheduler, and the pass does not run.
+#[test]
+fn a_program_that_does_not_wait_stays() {
+    let (m, stats) = lower(
+        SHAPES,
+        "\
+    n = Option.or((use Host).find(), 3)
+    dbg(size(if n > 1 { Circle(n) } else { Square(n) }))",
+    );
+    assert!(m.scheduler.is_none());
+    assert_eq!(stats.unmade, 0);
+    assert!(has(&m, "10003"));
+}
+
+/// The scheduler handles tasks and waits for a time, for the programs that have them.
+#[test]
+fn the_code_for_a_wait_that_the_program_does_not_make_goes() {
+    // The map of the waits for a time, and the end of a task.
+    let handles = |m: &Module| {
+        [
+            "Std.Map.balance[(Int64, Int),",
+            "Rootstock.Scheduler.task_ended",
+        ]
+        .map(|name| (m.functions.iter()).any(|(_, f)| f.name.starts_with(name)))
+    };
+    let (host, _) = lower("", "    dbg((use Host).wait())");
+    assert!(host.scheduler.is_some());
+    assert_eq!(handles(&host), [false, false]);
+    let (time, _) = lower(
+        "\
+import Std.Clock.{Clock, TestClock}
+import Std.Instant.{Instant}
+import Std.State.{State}",
+        "\
+    start = Instant.from_unix_milliseconds(Int64.from_int(0))
+    with (State(start), TestClock) {
+      (use Clock).sleep(5)
+    }",
+    );
+    assert_eq!(handles(&time), [true, false]);
+    let (task, _) = lower(
+        "import Std.Task.{Task}",
+        "    dbg(Task.both(|| (use Host).wait(), || 1))",
+    );
+    assert_eq!(handles(&task), [false, true]);
+}
+
+/// A constructor that only its own arm applies is never applied.
+#[test]
+fn a_constructor_applied_only_in_its_own_arm_is_not_made() {
+    let (m, _) = lower(
+        "\
+enum Chain {
+  End(Int)
+  Link(Int, Chain)
+}
+
+fn grow(c: Chain, n: Int) -> Chain {
+  c match {
+    End(x)        -> if n == 0 { End(x) } else { grow(End(x + 10001), n - 1) }
+    Link(x, rest) -> Link(x * 10002, grow(Link(x, rest), n - 1))
+  }
+}
+",
+        "\
+    n = (use Host).wait()
+    grow(End(n), n) match {
+      End(x)     -> dbg(x)
+      Link(x, _) -> dbg(x * 10003)
+    }",
+    );
+    assert!(has(&m, "10001"));
+    assert!(!has(&m, "10002"));
+    assert!(!has(&m, "10003"));
+}
+
+/// Without a value of the type of its parameter, a function value is not called, and what only its
+/// body calls goes too.
+#[test]
+fn a_body_that_gets_a_value_that_nothing_makes_goes() {
+    let program = |shapes: &str| {
+        lower(
+            SHAPES,
+            &format!(
+                "\
+    n = (use Host).wait()
+    dbg(List.map(if n > 1 {{ [] }} else {{ {shapes} }}, |s| size(s) + 10004))"
+            ),
+        )
+    };
+    let (m, _) = program("[Line(n), Line(1)]");
+    assert!(has(&m, "10004"));
+    assert!(has(&m, "10003"));
+    let (m, _) = program("[]");
+    assert!(!has(&m, "10004"));
+    assert!(!has(&m, "10003"));
+}
+
+/// The host makes values of the types in the signature of an external function, and a builtin makes
+/// an `Option`.
+#[test]
+fn the_values_of_the_target_count() {
+    let (m, _) = lower(
+        "",
+        "\
+    n = (use Host).wait()
+    dbg((use Host).find() match {
+      Some(x) -> x * 10001
+      None    -> 10002
+    })
+    dbg(Int.checked_add(n, 1) match {
+      Some(x) -> x * 10003
+      None    -> 10004
+    })",
+    );
+    for number in ["10001", "10002", "10003", "10004"] {
+        assert!(has(&m, number), "{number}");
+    }
+}
+
+/// Constructors are told apart by the type they are applied at.
+#[test]
+fn a_constructor_counts_for_its_own_instance() {
+    let (m, _) = lower(
+        "\
+enum Tree[A] {
+  Leaf
+  Node(Tree[A], A, Tree[A])
+}
+
+fn sum[A](t: Tree[A], each: fn(A) -> Int) -> Int {
+  t match {
+    Leaf              -> 0
+    Node(low, x, high) -> sum(low, each) + each(x) + sum(high, each)
+  }
+}
+",
+        "\
+    n = (use Host).wait()
+    dbg(sum(if n > 1 { Leaf } else { Node(Leaf, n, Leaf) }, |x| x * 10001))
+    dbg(sum(if n > 1 { Leaf } else { dbg(Leaf) }, |x: Bool| if x { 10002 } else { 1 }))",
+    );
+    assert!(has(&m, "10001"));
+    assert!(!has(&m, "10002"));
+}
+
+/// A function value that does not suspend may stand where one that may suspend is expected, so a
+/// constructor applied to the one counts for the other.
+#[test]
+fn a_constructor_counts_for_a_function_type_with_other_effects() {
+    let (m, _) = lower(
+        "\
+enum Job {
+  Now(Int)
+  Later(Option[fn(Int) -> Int uses { Host }])
+}
+
+fn run(job: Job) -> Int uses { Host } {
+  job match {
+    Now(x)         -> x
+    Later(Some(f)) -> f(10001)
+    Later(None)    -> 10002
+  }
+}
+
+fn add(x: Int) -> Int { x + 10003 }
+",
+        "\
+    n = (use Host).wait()
+    dbg(run(if n > 1 { Now(n) } else { Later(Some(add)) }))",
+    );
+    assert!(has(&m, "10001"));
+    assert!(has(&m, "10003"));
+}
+
+/// The body of an operation that nothing calls goes from the handlers that a branch picks.
+#[test]
+fn an_operation_that_nothing_calls_goes() {
+    let (m, _) = lower(
+        "\
+effect Count {
+  fn once(n: Int) -> Int
+  fn never(n: Int) -> Int
+}
+
+handler Up: Count {
+  fn once(n) { n + 10001 }
+  fn never(n) { n + 10002 }
+}
+
+handler Down: Count {
+  fn once(n) { n - 10003 }
+  fn never(n) { n - 10004 }
+}
+
+fn picked(first: Bool, a: use Count, b: use Count) -> Int {
+  c = if first { a } else { b }
+  c.once(1)
+}
+",
+        "\
+    n = (use Host).wait()
+    with Up {
+      a = use Count
+      with Down { dbg(picked(n > 1, a, use Count)) }
+    }",
+    );
+    assert!(has(&m, "10001"));
+    assert!(has(&m, "10003"));
+    assert!(!has(&m, "10002"));
+    assert!(!has(&m, "10004"));
+}
+
+/// A guard runs before the body of its arm, so an arm whose guard gives no value stays.
+#[test]
+fn an_arm_stays_for_its_guard() {
+    let (m, _) = lower(
+        "\
+fn check(n: Int) -> Int {
+  n match {
+    1 where panic(\"stopped by the guard\") -> 10001
+    _                                      -> n * 10002
+  }
+}
+",
+        "    dbg(check((use Host).wait()))",
+    );
+    assert!(has(&m, "stopped by the guard"));
+    assert!(has(&m, "10002"));
+}
