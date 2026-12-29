@@ -230,7 +230,7 @@ pub fn walk(n: Int) -> Int {{
             ),
             (
                 "self call to `walk` is not guaranteed to run in constant stack space",
-                "the release of this `with` runs after it",
+                "the body of a `with` is not in tail position",
                 &help("with")
             ),
         ]

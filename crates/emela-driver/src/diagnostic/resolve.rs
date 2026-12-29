@@ -539,7 +539,7 @@ pub(crate) fn why_not_tail(reason: &NotTail) -> String {
         NotTail::Rejoin { named: true } => {
             "it is inside the target of the escape that this `?T?` stands for".to_owned()
         }
-        NotTail::WithBody => "the release of this `with` runs after it".to_owned(),
+        NotTail::WithBody => "the body of a `with` is not in tail position".to_owned(),
         NotTail::Lambda => "it is inside this anonymous function".to_owned(),
         NotTail::LocalFn => "it is inside this local function".to_owned(),
         NotTail::Loop(inner) => format!("it is inside loop `{inner}`"),
