@@ -11,7 +11,8 @@ function* main() {
 }
 
 function* main$gen0(h$0) {
-  return (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(h$0.sleep(4))));
+  let $y;
+  return (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), ($isGenerator($y = h$0.sleep(4)) ? yield* $y : $y));
 }
 
 function AwaitingClock() {
@@ -23,7 +24,8 @@ function* AwaitingClock$gen0(ms$0) {
 }
 
 function* apply(f$0) {
-  return (yield* $maybe(f$0()));
+  let $y;
+  return ($isGenerator($y = f$0()) ? yield* $y : $y);
 }
 
 function* resolve(x$0) {

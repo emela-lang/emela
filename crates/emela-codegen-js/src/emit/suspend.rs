@@ -2,17 +2,23 @@
 //!
 //! Suspending functions and lambdas (`Function::suspends`, `Expr::Lambda::suspends`) become
 //! generators, and suspending calls (`Expr::Call::suspends`) are chained with `yield*`. An operation
-//! is called like a function value (`yield* $maybe(h.op(args))`); its implementation returns its
-//! result. An `@external suspend fn` waits in `host_wait` of the scheduler written in Emela, which
-//! stops the generator with a `yield` that reaches the runtime (`$runCode`).
+//! is called like a function value; its implementation returns its result. An `@external suspend fn`
+//! waits in `host_wait` of the scheduler written in Emela, which stops the generator with a `yield`
+//! that reaches the runtime (`$runCode`).
 //!
 //! ```js
 //! function* greet(ev) {
+//!   let $y;
 //!   const clock = ev.Clock;
-//!   (yield* $maybe(clock.sleep(1000)));      // a suspend fn operation
-//!   return (yield* fetch_name());            // a suspending function
+//!   ($isGenerator($y = clock.sleep(1000)) ? yield* $y : $y);   // a suspend fn operation
+//!   return (yield* fetch_name());                              // a suspending function
 //! }
 //! ```
+//!
+//! The implementation of an operation and a function value may turn out not to suspend, and return
+//! the value itself. The test is in the place of the call: a generator of the runtime that made it
+//! would be one more generator to make for every such call, and one more to go through whenever the
+//! fiber goes on.
 //!
 //! A suspending call in a non-suspending function (R is Immediate, inside a `with` of a handler that
 //! does not wait) does not get here: lowering gives it to the scheduler (`in_place`).
@@ -62,14 +68,30 @@ impl Emitter<'_> {
         let place = self.lifted.len();
         self.lifted.push(String::new());
         let indent = std::mem::take(&mut self.indent);
+        let asks = std::mem::take(&mut self.asks);
         let body = self.function_body(body);
         self.indent = indent;
-        self.lifted[place] = format!("function* {name}({all}) {{\n{body}}}");
+        let temporary = if std::mem::replace(&mut self.asks, asks) {
+            "  let $y;\n"
+        } else {
+            ""
+        };
+        self.lifted[place] = format!("function* {name}({all}) {{\n{temporary}{body}}}");
         if captured.is_empty() {
             name
         } else {
             format!("(({ps}) => {name}({all}))")
         }
+    }
+
+    /// The result of `call`, which returns a generator if what it calls suspends, and the value if not.
+    /// `$y` is a variable of the generator that is emitted: it holds what `call` returned until the
+    /// next step of the expression, so one is enough for nested calls.
+    pub(super) fn maybe(&mut self, call: &str) -> String {
+        self.in_generator();
+        self.asks = true;
+        let is_generator = self.rt("$isGenerator");
+        format!("({is_generator}($y = {call}) ? yield* $y : $y)")
     }
 
     /// A new name for a generator of the function that is emitted.
@@ -107,8 +129,7 @@ impl Emitter<'_> {
                 self.in_generator();
                 format!("(yield* {call})")
             }
-            // Function values and implementations of operations may turn out not to suspend;
-            // `$maybe` tells them apart.
+            // Function values and implementations of operations may turn out not to suspend.
             Callee::Indirect(_) | Callee::Op { .. } => {
                 let point = match callee {
                     Callee::Op { effect, op, .. } => {
@@ -127,9 +148,7 @@ impl Emitter<'_> {
                 if !suspends {
                     return call;
                 }
-                self.in_generator();
-                let maybe = self.rt("$maybe");
-                let call = format!("(yield* {maybe}({call}))");
+                let call = self.maybe(&call);
                 if point {
                     let point = self.scheduler_fn(|s| s.is_interrupting);
                     let checkpoint = self.scheduler_fn(|s| s.checkpoint);
