@@ -953,7 +953,8 @@ type Marks(
   after: Cell[Int],
   ## The handler whose release raised it.
   release: Cell[Option[String]],
-  ## The host will complete nothing more, so releases do not wait.
+  ## The host will complete nothing more, so releases do not wait. When the program goes on after one
+  ## of the copies of the defect, that holds for none of them.
   global: Cell[Bool],
   ## The exhaustion it is the defect of.
   of: Cell[Option[Exhaustion]],
@@ -977,7 +978,7 @@ fn copy_marks(marks: Marks) -> Marks {
     carries: cell(read(marks.carries)),
     after: cell(read(marks.after)),
     release: cell(read(marks.release)),
-    global: cell(read(marks.global)),
+    global: marks.global,
     of: cell(read(marks.of)),
     target: cell(read(marks.target)),
   )

@@ -105,6 +105,16 @@ fn host_exhaustion() {
     ));
 }
 
+/// The program goes on after that defect: a later `next` raises an ordinary one, and interrupts no
+/// tasks around it (`[task.background]`).
+#[test]
+fn host_exhaustion_again() {
+    insta::assert_snapshot!(run_js(
+        "host_again",
+        include_str!("generators/host_exhaustion_again.emel")
+    ));
+}
+
 /// Tasks started in a body are joined, fail and are closed across its steps, also when the `for`
 /// is in a function that does not suspend (`[task.group]`).
 #[test]

@@ -373,7 +373,11 @@ export function $copyCause(c) {
   }
   const first = $foreign(c.value);
   const defect = new $Defect(first.message, first.location);
-  defect.stack = first.stack;
+  try {
+    defect.stack = first.stack;
+  } catch {
+    // JS code that the defect went through can have made its stack unreadable.
+  }
   if (first.$selfReference) defect.$selfReference = true;
   return new $Cause(c.kind, defect);
 }

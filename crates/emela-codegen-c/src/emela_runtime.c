@@ -1963,7 +1963,7 @@ static em_ref em_notes_of(em_ref error) {
   return NULL;
 }
 
-/* Another object for the error `e` (dropped), with the lines (not NULL) noted about it. */
+/* Another object for the error `e`, with the lines noted about it. Takes both. */
 static em_ref em_noted(em_ref e, em_ref lines) {
   const em_desc *d = e->hdr.desc;
   em_ref copy = em_alloc(d, d->nfields);
@@ -1973,14 +1973,14 @@ static em_ref em_noted(em_ref e, em_ref lines) {
   }
   em_drop(e);
   em_dup(copy);
-  em_dup(lines);
   em_vec_push(&em_note_errors, copy);
   em_vec_push(&em_note_lines, lines);
   return copy;
 }
 
-/* Adds the note to the error in `*slot`. The first note replaces the error by another object, so that
- * the notes stay with this failure: the program may fail with the same value again. */
+/* Adds the note to the error in `*slot`. The notes stay with this failure, so the error is replaced by
+ * another object if another failure may have the same one: the program may fail with the same value
+ * again, and `em_kernel_copy` gives the error of a cause to another. */
 static void em_notes_add(em_ref *slot, em_ref note) {
   em_ref e = *slot;
   for (size_t i = 0; i < em_note_errors.len; i++) {
@@ -1990,11 +1990,18 @@ static void em_notes_add(em_ref *slot, em_ref note) {
       em_buf_put(&b, EM_STR_BYTES(old), EM_STR_LEN(old));
       em_buf_puts(&b, "\n");
       em_buf_put(&b, EM_STR_BYTES(note), EM_STR_LEN(note));
-      em_note_lines.items[i] = em_buf_finish(&b);
-      em_drop(old);
+      em_ref lines = em_buf_finish(&b);
+      if (e->hdr.u.h.rc == 2) {
+        /* Only `*slot` and the table have it. */
+        em_note_lines.items[i] = lines;
+        em_drop(old);
+      } else {
+        *slot = em_noted(e, lines);
+      }
       return;
     }
   }
+  em_dup(note);
   *slot = em_noted(e, note);
 }
 
@@ -2071,10 +2078,9 @@ void em_kernel_add_note(em_ref c, em_ref note) {
 em_ref em_kernel_copy(em_ref c) {
   em_ref v = c->slots[1].p;
   if (c->slots[0].i == EM_CAUSE_FAIL) {
-    em_ref notes = em_notes_of(v);
+    /* The error is copied when one of the two gets a note (`em_notes_add`). */
     em_dup(v);
-    /* An error without notes is copied when it gets one (`em_notes_add`). */
-    return em_cause_new(EM_CAUSE_FAIL, notes == NULL ? v : em_noted(v, notes));
+    return em_cause_new(EM_CAUSE_FAIL, v);
   }
   em_dup(em_defect_message(v));
   em_ref copy = em_defect_new(v->hdr.desc, em_defect_message(v), v->slots[EM_DEFECT_LOCATION].p);

@@ -69,12 +69,10 @@ pub(super) const FUNCS: &[Sig] = &[
 pub(super) fn locals(name: &str) -> Vec<(u32, ValType)> {
     match name {
         "frame_new" | "frame_push" | "frames_take" | "kernel_code" | "captured" | "cause_new"
-        | "capture_resume" | "thrown" | "kernel_copy" | "kernel_marks" | "unhold" | "released" => {
-            i32s(2)
-        }
+        | "capture_resume" | "thrown" | "kernel_marks" | "unhold" | "released" => i32s(2),
         "kernel_run_code" => vec![(3, ValType::I32), (1, ValType::I64)], // run, chain, frame, word
         "cause_to_string" => i32s(2),
-        "notes_of" => i32s(1),
+        "notes_of" | "kernel_copy" => i32s(1),
         "notes_add" => i32s(4),
         "noted" => i32s(3),
         _ => Vec::new(),
@@ -598,11 +596,10 @@ fn add_note(b: &mut Builder, ins: &mut InstructionSink) {
     ins.end();
 }
 
-/// `kernel_copy(cause) -> cause`: with a copy of the defect. An error is copied with its notes, or when
-/// it gets the first one (`notes_add`).
+/// `kernel_copy(cause) -> cause`: with a copy of the defect. An error is copied when one of the two
+/// gets a note (`notes_add`).
 fn copy(b: &mut Builder, ins: &mut InstructionSink) {
     const V: u32 = 1;
-    const LINES: u32 = 2;
     load(ins, 0, HDR);
     ins.local_set(V);
     load(ins, 0, AUX);
@@ -610,13 +607,6 @@ fn copy(b: &mut Builder, ins: &mut InstructionSink) {
     ins.i32_eq();
     ins.if_(BlockType::Empty);
     call_on(b, ins, "dup", V);
-    call_on(b, ins, "notes_of", V);
-    ins.local_tee(LINES);
-    ins.if_(BlockType::Empty);
-    ins.local_get(V);
-    call_on(b, ins, "noted", LINES);
-    ins.local_set(V);
-    ins.end();
     ins.else_();
     call_on(b, ins, "defect_copy", V);
     ins.local_set(V);
@@ -687,9 +677,9 @@ fn each_note(
     ins.end();
 }
 
-/// `notes_add(cause, note)`: notes a line about the error of a cause. The first note replaces the error
-/// by another object, so that the notes stay with this failure: the program may fail with the same
-/// value again.
+/// `notes_add(cause, note)`: notes a line about the error of a cause. The notes stay with this failure,
+/// so the error is replaced by another object if another failure may have the same one: the program may
+/// fail with the same value again, and `kernel_copy` gives the error of a cause to another.
 fn notes_add(b: &mut Builder, ins: &mut InstructionSink) {
     const E: u32 = 2;
     const N: u32 = 3;
@@ -703,13 +693,23 @@ fn notes_add(b: &mut Builder, ins: &mut InstructionSink) {
         ins.local_tee(OLD);
         ins.i32_const(newline as i32);
         call(b, ins, "str_append");
-        ins.local_set(LINE);
-        ins.local_get(N);
-        ins.local_get(LINE);
+        ins.local_tee(LINE);
         call_on(b, ins, "str_append", 1);
-        ins.i32_store(mem(NOTE_LINES, 4));
         call_on(b, ins, "drop", LINE);
+        ins.local_set(LINE);
+        // Only the cause and this list have the error.
+        load(ins, E, 0);
+        ins.i32_const(2);
+        ins.i32_eq();
+        ins.if_(BlockType::Empty);
+        store(ins, N, NOTE_LINES, LINE);
         call_on(b, ins, "drop", OLD);
+        ins.else_();
+        ins.local_get(0);
+        ins.local_get(E);
+        call_on(b, ins, "noted", LINE);
+        ins.i32_store(mem(HDR, 4));
+        ins.end();
         ins.return_();
     });
     ins.local_get(0);
