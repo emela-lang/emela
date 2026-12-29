@@ -526,11 +526,11 @@ function $eq(a, b, floats = false) {
       continue;
     }
     if (x === y && !floats) continue;
-    const group = groups && groupOf(groups, x);
-    if (group !== undefined && (x === y || group === groupOf(groups, y))) continue;
+    const group = groups && $groupOf(groups, x);
+    if (group !== undefined && (x === y || group === $groupOf(groups, y))) continue;
     if (++opened % 61 === 0) {
       groups ??= new Map();
-      const other = groupOf(groups, y) ?? y;
+      const other = $groupOf(groups, y) ?? y;
       groups.set(other, other);
       groups.set(group ?? x, other);
     }
@@ -552,7 +552,7 @@ function $eq(a, b, floats = false) {
 
 // The object that stands for the group of `x`, or undefined if `x` is in none. Each object of a group
 // leads to another one, and the one that stands for the group to itself. Shortens the way there.
-function groupOf(groups, x) {
+function $groupOf(groups, x) {
   let up = groups.get(x);
   while (up !== undefined && up !== x) {
     const next = groups.get(up);
