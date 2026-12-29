@@ -785,9 +785,9 @@ fn missing_arms(
             ))
         })
         .collect::<Option<Vec<_>>>()
-        .unwrap_or_else(|| vec!["_ -> todo()".to_owned()]);
+        .unwrap_or_default();
     // Witnesses are examples, not necessarily an exhaustive list (spec 6.5).
-    if missing.len() >= emela_types::WITNESS_LIMIT {
+    if arms.is_empty() || missing.len() >= emela_types::WITNESS_LIMIT {
         arms.push("_ -> todo()".to_owned());
     }
     Some((

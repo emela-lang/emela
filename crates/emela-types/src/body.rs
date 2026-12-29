@@ -283,8 +283,8 @@ pub(crate) struct BodyInfer<'a> {
     /// Numeric type constraints, checked when the body is done ([`Self::check_numbers`]).
     numbers: Vec<NumConstraint>,
     /// Matches and bindings to check for coverage once types are settled
-    /// ([`Self::check_coverage`]).
-    coverage: Vec<CoverageSite>,
+    /// ([`Self::check_coverage`]), each with its module.
+    coverage: Vec<(DefModule, CoverageSite)>,
     /// Each expression's error set, computed after body inference (`body/errors.rs`).
     expr_rows: SparseMap<ExprId, Row>,
     /// Set variables that remove elements from a set variable's solution (`δ ⊇ v ∖ elems`): the
@@ -844,17 +844,24 @@ impl<'a> BodyInfer<'a> {
         }
     }
 
+    /// Leaves `site`, of the definition being inferred, to [`Self::check_coverage`].
+    fn cover(&mut self, site: CoverageSite) {
+        self.coverage.push((self.module.clone(), site));
+    }
+
     /// Checks match exhaustiveness, redundant arms, and that binding patterns always succeed
     /// (spec 6.3, 6.5). Skipped when the scrutinee type is `Ty::Error`, since another error has
     /// been reported.
     fn check_coverage(&mut self) {
-        let shapes = Shapes {
-            program: self.program,
-            ty_table: self.ty_table,
-            sigs: self.sigs,
-            module: &self.module,
-        };
-        for site in std::mem::take(&mut self.coverage) {
+        // The definitions inferred together can be of several modules.
+        for (module, site) in std::mem::take(&mut self.coverage) {
+            self.module = module;
+            let shapes = Shapes {
+                program: self.program,
+                ty_table: self.ty_table,
+                sigs: self.sigs,
+                module: &self.module,
+            };
             match site {
                 CoverageSite::Match {
                     scrutinee,
@@ -1370,7 +1377,7 @@ impl<'a> BodyInfer<'a> {
                         None => self.infer_expr(*value),
                     };
                     self.bind_pat(*pat, &bound_ty);
-                    self.coverage.push(CoverageSite::Binding {
+                    self.cover(CoverageSite::Binding {
                         pat: *pat,
                         ty: bound_ty,
                     });
@@ -1648,7 +1655,7 @@ impl<'a> BodyInfer<'a> {
                 (ty.clone(), ty)
             }
         };
-        self.coverage.push(CoverageSite::Match {
+        self.cover(CoverageSite::Match {
             scrutinee,
             ty: coverage_ty,
             arms: arms.to_vec(),
@@ -1810,7 +1817,7 @@ impl<'a> BodyInfer<'a> {
             let span = program.exprs[arm.body].span;
             result = self.join_at(span, &result, &body_ty);
         }
-        self.coverage.push(CoverageSite::Escape {
+        self.cover(CoverageSite::Escape {
             groups: groups.into_iter().map(|(_, ty, arms)| (ty, arms)).collect(),
         });
         result

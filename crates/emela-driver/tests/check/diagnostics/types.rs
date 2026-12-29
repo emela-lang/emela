@@ -905,6 +905,81 @@ fn main() {}
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
+/// `step` of two modules are inferred together, since either can be the method that the other calls.
+/// The constructors that a match cannot write are still those of the module that the match is in.
+#[test]
+fn examples_follow_the_module_of_the_match() {
+    let color = r#"pub opaque enum Color {
+  Red
+  Green
+}
+
+pub const RED: Color = Red
+
+fn step(c: Color, n: Int) {
+  if n > 0 {
+    c.step(n - 1)
+  } else {
+    c match {
+      Red -> 1
+    }
+  }
+}
+"#;
+    let main = r#"import Color.{Color, RED}
+
+type Box(value: Color)
+
+fn step(b: Box, n: Int) {
+  if n > 0 {
+    b.step(n - 1)
+  } else {
+    b.value match {
+      RED -> 1
+    }
+  }
+}
+
+fn main() {}
+"#;
+    // Whichever of the two is inferred last.
+    for name in ["color", "zcolor"] {
+        let module = if name == "color" { "Color" } else { "Zcolor" };
+        let main = main.replace("import Color", &format!("import {module}"));
+        let path = format!("app/src/{name}.emel");
+        let mut frontend = Typecheck::default();
+        let analysis = check_files(
+            &[
+                ("app/Pome.toml", ""),
+                (&path, color),
+                ("app/src/main.emel", &main),
+            ],
+            "app/src/main.emel",
+            &mut frontend,
+        );
+        let mut messages: Vec<(bool, &str)> = analysis
+            .diagnostics
+            .iter()
+            .map(|d| {
+                let Some(emela_driver::Location::Span(span)) = d.location else {
+                    panic!("no location: {d:?}");
+                };
+                let inside = !analysis.sources[span.file].text().contains("fn main");
+                (inside, d.message.as_str())
+            })
+            .collect();
+        messages.sort();
+        assert_eq!(
+            messages,
+            [
+                (false, "non-exhaustive match: pattern `_` not covered"),
+                (true, "non-exhaustive match: pattern `Green` not covered"),
+            ],
+            "{name}"
+        );
+    }
+}
+
 /// The parameters of the fns of impls and handlers are patterns (`[fn.decl]`): a refutable one is
 /// E3108 at the pattern, a name bound twice is E2109, a written type that is not the declared one
 /// is E3001 at the type, a type parameter of the trait fn itself cannot be written (E2101), and the
