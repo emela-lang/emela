@@ -6,7 +6,7 @@
 
 use crate::support;
 
-use emela_core::{Callee, Expr, Function, Module, TypeId};
+use emela_core::{Callee, Expr, Function, Lit, Module, TypeId};
 use support::lower_files_mono_with_stats;
 
 /// An effect with a handler that has a state, and one that uses the effect from outside.
@@ -325,13 +325,14 @@ fn main() {{ with Plus(2) {{ {attempt} }} }}"
         ["attempt", "attempt_kept", "goes_on", "is_unwound"]
             .map(|f| format!("Rootstock.Scheduler.{f}"))
     );
-    let constant = |name: &str| {
+    let body = |name: &str| {
         let [f] = functions(&m, &format!("Rootstock.Scheduler.{name}"))[..] else {
             panic!("one function {name}");
         };
-        matches!(f.body, Expr::Lit(_))
+        &f.body
     };
-    assert!(constant("is_unwound") && constant("goes_on"));
+    assert!(matches!(body("is_unwound"), Expr::Lit(Lit::Bool(false))));
+    assert!(matches!(body("goes_on"), Expr::Lit(Lit::Unit)));
 
     // With something that waits, the attempt is interrupted by the scheduler.
     let (m, _) = lower(&format!(
