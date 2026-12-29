@@ -1782,6 +1782,10 @@ fn main() {
         "generic_type_capability_field",
         include_str!("../../emela-codegen-c/tests/programs/generic_type_capability_field.emel"),
     ),
+    (
+        "two_set_params",
+        include_str!("../../emela-codegen-c/tests/programs/two_set_params.emel"),
+    ),
     // The capability sets that a type hides (`[type.rules]`) are not type arguments at run time.
     (
         "hidden_capability_sets",
