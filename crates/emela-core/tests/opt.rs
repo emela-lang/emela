@@ -871,6 +871,120 @@ fn main() {
     assert!(!conditional.contains("load_unchecked"), "{conditional}");
 }
 
+/// A let-bound read read only on the right of `||` is not forwarded into that operand: the right
+/// operand runs only when the left does not hold, so the read and its index would run fewer times
+/// than at the binding. The flag is `dbg(False)` so that δ copying the function into `main`
+/// cannot decide the disjunction there and make the read unconditional in the copy.
+#[test]
+fn a_let_bound_read_in_a_disjunction_operand_is_not_forwarded() {
+    let files = [(
+        "main.emel",
+        "\
+import Std.Array.{Array}
+
+fn disjunction(a: Array[Int], i: Int, flag: Bool) -> Bool {
+  t = Array.get(a, dbg(i))
+  flag || (t match {
+    Some(_) -> True
+    None -> False
+  })
+}
+
+fn main() {
+  dbg(disjunction(Array.from_list([10]), 0, dbg(False)))
+}
+",
+    )];
+    let (m, stats) = lower_files_with_stats(&files, true);
+    assert_eq!(stats.forward, 0, "{stats:?}");
+    assert_eq!(stats.array_get_match, 0, "{stats:?}");
+    let ir = dump(&m);
+    let disjunction = ir
+        .split("fn disjunction")
+        .nth(1)
+        .expect("disjunction is in the dump");
+    let disjunction = disjunction.split("\nfn ").next().unwrap();
+    assert!(disjunction.contains("@Std.Array.get["), "{disjunction}");
+    assert!(!disjunction.contains("load_unchecked"), "{disjunction}");
+}
+
+/// A let-bound byte read read only in a branch is not forwarded into that branch: the branch
+/// runs only when its condition selects it, so the read and its index would run fewer times
+/// than at the binding. The flag is `dbg(True)` so that δ copying the function into `main`
+/// cannot select the branch there and make the read unconditional in the copy.
+#[test]
+fn a_let_bound_byte_read_in_a_branch_is_not_forwarded() {
+    let files = [(
+        "main.emel",
+        "\
+import Std.Bytes.{Bytes}
+
+fn in_branch(b: Bytes, i: Int, flag: Bool) -> Int {
+  t = Bytes.get(b, dbg(i))
+  if flag {
+    t match {
+      Some(x) -> x
+      None -> -1
+    }
+  } else {
+    0
+  }
+}
+
+fn main() {
+  b = Bytes.encode_utf8(\"ab\")
+  dbg(in_branch(b, 1, dbg(True)))
+}
+",
+    )];
+    let (m, stats) = lower_files_with_stats(&files, true);
+    assert_eq!(stats.forward, 0, "{stats:?}");
+    assert_eq!(stats.bytes_get_match, 0, "{stats:?}");
+    let ir = dump(&m);
+    let in_branch = ir
+        .split("fn in_branch")
+        .nth(1)
+        .expect("in_branch is in the dump");
+    let in_branch = in_branch.split("\nfn ").next().unwrap();
+    assert!(in_branch.contains("@Std.Bytes.get("), "{in_branch}");
+    assert!(!in_branch.contains("get_or"), "{in_branch}");
+}
+
+/// A let-bound byte read read only inside a lambda is not forwarded into the lambda: the lambda
+/// body does not run when it is made, so the read and its index would run at the call, not at
+/// the binding (and the lambda here is called twice).
+#[test]
+fn a_let_bound_byte_read_in_a_lambda_is_not_forwarded() {
+    let files = [(
+        "main.emel",
+        "\
+import Std.Bytes.{Bytes}
+
+fn in_lambda(b: Bytes, i: Int) -> Int {
+  t = Bytes.get(b, dbg(i))
+  f = |j| Option.or(t, j)
+  f(1) + f(2)
+}
+
+fn main() {
+  b = Bytes.encode_utf8(\"ab\")
+  dbg(in_lambda(b, 1))
+}
+",
+    )];
+    let (m, stats) = lower_files_with_stats(&files, true);
+    assert_eq!(stats.forward, 0, "{stats:?}");
+    assert_eq!(stats.bytes_option_or, 0, "{stats:?}");
+    let ir = dump(&m);
+    let in_lambda = ir
+        .split("fn in_lambda")
+        .nth(1)
+        .expect("in_lambda is in the dump");
+    let in_lambda = in_lambda.split("\nfn ").next().unwrap();
+    assert!(in_lambda.contains("@Std.Bytes.get("), "{in_lambda}");
+    assert!(!in_lambda.contains("get_or"), "{in_lambda}");
+}
+
 /// The passes run before monomorphisation, so the element type of a generic `Array[A]` is still
 /// open when they see it: the instantiation may be `()`. The fused builtins produce the element,
 /// so they need a representation (`ArrayGetOr` would carry a value without one, and
