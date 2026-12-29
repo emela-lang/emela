@@ -1299,6 +1299,7 @@ effect Audit of Log
 handler Quiet: Log {
   fn info(msg) { () }
 }
+layer App { Quiet }
 fn helper() { 1 }
 
 fn f[Eff]() -> Int uses { Eff } {
@@ -1306,6 +1307,8 @@ fn f[Eff]() -> Int uses { Eff } {
   with User by Quiet { 1 }
   with Audit by User { 1 }
   with Audit by Quiet { 1 }
+  with Quiet by Audit { 1 }
+  with Audit by App { 1 }
   use Eff
   xs: List[Quiet] = []
   1
@@ -1314,6 +1317,81 @@ fn f[Eff]() -> Int uses { Eff } {
 trait Named: User {}
 impl User: User {}
 fn g[A: User](a: A) -> Int { 1 }
+"##,
+    )]));
+}
+
+/// An effect or a label as an item of a with on its own, a label as a capability type, and an X of
+/// `X by S` that only the host provides, are E2106 (`[effect.label]`). In a layer, an effect is
+/// E2106 without those helps.
+#[test]
+fn effects_and_labels_in_with_items() {
+    insta::assert_snapshot!(diagnostics(&[(
+        "main.emel",
+        r##"effect Log {
+  fn info(msg: String) -> ()
+}
+effect Audit of Log
+effect Hits of Pair[Int]
+effect Pair[A] {
+  fn get() -> A
+}
+handler Quiet: Log {
+  fn info(msg) { () }
+}
+
+fn alone() {
+  with Log { () }
+  with Quiet, Audit { () }
+  with Hits { () }
+  with Async { () }
+}
+
+fn host() {
+  with Async by Quiet { () }
+  with Io by Quiet { () }
+  with External by Quiet { () }
+}
+
+fn types(a: use Audit, h: use Hits, b: use Log + Audit) -> Audit { () }
+
+fn aliases(log: use Log) {
+  a <- Audit
+  b = use Audit
+  with Log by a { b.info("a") }
+  with c = Audit { c.info("a") }
+}
+"##,
+    )]));
+}
+
+/// The items of a with are evaluated outside it: a name that an item of the same with binds is not
+/// in scope in the arguments of an item, nor right of `by` (E2101, `[effect.with]`). One of an outer
+/// with of the same name is.
+#[test]
+fn names_of_the_items_of_the_same_with() {
+    insta::assert_snapshot!(diagnostics(&[(
+        "main.emel",
+        r##"effect Log {
+  fn info(msg: String) -> ()
+}
+effect Audit of Log
+handler Kept(log: use Log): Log {
+  init(log: use Log) { Self(log:) }
+  fn info(msg) { self.log.info(msg) }
+}
+
+fn f(outer: use Log) {
+  with log = Kept(log: outer), Audit by log { () }
+  with Audit by log, log = Kept(log: outer) { () }
+  with log = Kept(log: outer), Kept(log:) { () }
+  with log = Kept(log: outer), Kept(log: with Audit by log { log }) { () }
+  with outer = Kept(log: outer), Audit by outer { outer.info("a") }
+  with log = Kept(log: outer) {
+    with Audit by log { log.info("a") }
+  }
+  with Audit by logs { () }
+}
 "##,
     )]));
 }
@@ -2096,6 +2174,10 @@ effect Audit of Files
 
 effect Source of ReadFile
 
+effect Sink of ReadFile
+
+type Pair(first: use Files, second: use ReadFile)
+
 fn open_in(fs: use Files, path: String) -> Int {
   with Files.Open(path), fs.Open("b"), Audit.Open("c") {
     file <- ReadFile
@@ -2104,9 +2186,16 @@ fn open_in(fs: use Files, path: String) -> Int {
 }
 
 fn plugged(fs: use Files, path: String) -> Int {
-  with Source by Files.Open(path), s = Source by fs.Open("b"), Source by Audit.Open("c") {
-    file <- Source
+  with Source by Files.Open(path), Sink by fs.Open("b"), ReadFile by Audit.Open("c"), s = Source {
+    file <- Sink
     s.read(file.read(1))
+  }
+}
+
+fn by_capability(fs: use Files, pair: Pair) -> Int {
+  with Audit by fs, Files by pair.first, Source by pair.second {
+    file <- Source
+    file.read(1)
   }
 }
 "##,

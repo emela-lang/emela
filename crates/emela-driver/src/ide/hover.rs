@@ -30,7 +30,7 @@ pub struct HoverInfo {
 ///   (shows whether Async remains).
 /// - A layer name: `layer L { handlers in initialization order }`, plus `uses { R }` for dependencies
 ///   unmet inside the layer.
-/// - A label name: its declaration, `effect Debug of Log default`.
+/// - A label name: its declaration, `effect Debug of Log`.
 /// - A name that refers to a definition, wherever it is written (an import, a pattern, an item of
 ///   a `with`): as the name of that definition.
 /// - A local, or a reference to one: likewise `name: type`.
@@ -974,9 +974,8 @@ pub(crate) fn layer_text(program: &TypedProgram, def: DefId) -> Option<String> {
     Some(text)
 }
 
-/// The declaration of a label as written: `effect Debug of Log default` (issue #255). Whether
-/// it falls back to its base is read from the declaration; types keep showing the label itself.
-/// `None` if `def` is not a label.
+/// The declaration of a label as written: `effect Debug of Log` (`[lsp.hover]`). Types keep showing the
+/// label itself. `None` if `def` is not a label.
 pub(crate) fn label_text(program: &TypedProgram, def: DefId) -> Option<String> {
     let hir = &program.hir;
     let Some(Item::Effect(effect)) = hir.item(def) else {
@@ -991,8 +990,7 @@ pub(crate) fn label_text(program: &TypedProgram, def: DefId) -> Option<String> {
         (None, Res::Def(base)) => hir.defs[base].name.to_string(),
         (None, _) => "?".to_owned(),
     };
-    let default = if label.default { " default" } else { "" };
-    Some(format!("effect {} of {base}{default}", hir.defs[def].name))
+    Some(format!("effect {} of {base}", hir.defs[def].name))
 }
 
 /// The top-level definition (fn or const) whose body contains `offset`.

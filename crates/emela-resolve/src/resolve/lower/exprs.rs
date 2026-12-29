@@ -272,8 +272,16 @@ impl Lower<'_, '_> {
                 ExprKind::Escape { expr, arms }
             }
             WITH_EXPR => {
+                let outer = self.item_names.len();
+                self.item_names.extend(
+                    node.children()
+                        .filter(|c| c.kind() == WITH_BIND)
+                        .filter_map(|c| child_token(&c, LOWER_NAME))
+                        .map(|t| token_name(&t).0),
+                );
                 let items: Vec<(WithItem, Option<(SmolStr, TextRange)>)> =
                     node.children().filter_map(|c| self.with_item(&c)).collect();
+                self.item_names.truncate(outer);
                 // A bound name (`src = Files.Open(path)`, `[effect.with]`) is in scope in the
                 // body only; the arguments of the items are evaluated outside the `with`.
                 self.push_scope();
@@ -768,6 +776,11 @@ impl Lower<'_, '_> {
             );
             return Res::Err;
         }
+        if self.item_names.contains(name) {
+            let name = name.clone();
+            self.error(range, DiagnosticKind::ItemNameInItems { name });
+            return Res::Err;
+        }
         let mut candidates: Vec<SmolStr> =
             self.locals.iter().flat_map(|s| s.keys().cloned()).collect();
         candidates.extend(self.r.candidates(self.module, Ns::Value));
@@ -1092,49 +1105,50 @@ impl Lower<'_, '_> {
             let inner = c
                 .children()
                 .find(|n| n.kind() == WITH_BY || ast::Supply::can_cast(n.kind()))?;
-            let item = match ast::Supply::cast(inner.clone()) {
+            // `x = X by S` is a syntax error (E1101). It is read as `x = S`, as its help says, so
+            // that x is bound and the body is checked.
+            let supply = match inner.kind() {
+                WITH_BY => inner.children().skip(1).find_map(ast::Supply::cast),
+                _ => ast::Supply::cast(inner.clone()),
+            };
+            let item = match supply {
                 Some(s) => self.supply_item(&s, Expected::BoundItem)?,
-                None => self.with_item(&inner)?.0,
+                None => WithItem::unknown(self.span(inner.text_range())),
             };
             return Some((item, name));
         }
         if c.kind() == WITH_BY {
-            let mut supplies = c.children().filter_map(ast::Supply::cast);
-            let label = supplies.next()?;
-            let res = match label.path() {
-                Some(p) => self.resolve_type_ns(&p, Expected::Label),
+            let mut sides = c.children();
+            let provided = sides.next().and_then(ast::Supply::cast)?;
+            let res = match provided.path() {
+                Some(p) => self.resolve_type_ns(&p, Expected::Provided),
                 None => Res::Err,
             };
-            let args = self.supply_args(&label, res);
-            let ty_args = self.type_arg_list(label.type_args());
-            // The right of `by` is read as the left of an item (`[grammar.expr]`): a handler, an
-            // effect, or a handler member (`Source by Files.Open(p)`, `Source by fs.Open(p)`).
-            let by = supplies
-                .next()
-                .and_then(|s| self.supplied(&s, Expected::HandlerOrEffect));
             let span = self.span(c.text_range());
-            let (by, by_args, by_init_args, by_label, by_cap) = match by {
-                Some(b) => ((b.res, b.name_span), b.ty_args, b.args, b.label, b.cap),
-                None => ((Res::Err, span), Vec::new(), None, None, None),
+            let mut item = WithItem {
+                res,
+                args: self.supply_args(&provided, res),
+                ty_args: self.type_arg_list(provided.type_args()),
+                by: Some((Res::Err, span)),
+                ..WithItem::unknown(span)
             };
-            return Some((
-                WithItem {
-                    res,
-                    span,
-                    bind: None,
-                    label: None,
-                    cap: None,
-                    args,
-                    ty_args,
-                    by: Some(by),
-                    by_args,
-                    by_init_args,
-                    by_label,
-                    by_cap,
-                    of_for: false,
-                },
-                None,
-            ));
+            // The source is read as an item is (`[grammar.expr]`): a handler, an effect, or a
+            // handler member (`Source by Files.Open(p)`, `Source by fs.Open(p)`); or it is a
+            // capability (`Source by fs`, `Source by self.inner`).
+            let source = sides.next();
+            if let Some(s) = source.clone().and_then(ast::Supply::cast) {
+                if let Some(s) = self.supplied(&s, Expected::HandlerOrEffect) {
+                    item.by = Some((s.res, s.name_span));
+                    item.by_args = s.ty_args;
+                    item.by_init_args = s.args;
+                    item.by_label = s.label;
+                    item.by_cap = s.cap;
+                }
+            } else if let Some(s) = source.filter(|s| is_expr(s.kind())) {
+                item.by = Some((Res::Err, self.span(s.text_range())));
+                item.by_value = Some(self.expr(&s));
+            }
+            return Some((item, None));
         }
         let s = ast::Supply::cast(c.clone())?;
         Some((self.supply_item(&s, Expected::WithItem)?, None))
@@ -1146,18 +1160,11 @@ impl Lower<'_, '_> {
         let item = self.supplied(s, expected)?;
         Some(WithItem {
             res: item.res,
-            span: item.span,
-            bind: None,
             label: item.label,
             cap: item.cap,
             args: item.args,
             ty_args: item.ty_args,
-            by: None,
-            by_args: Vec::new(),
-            by_init_args: None,
-            by_label: None,
-            by_cap: None,
-            of_for: false,
+            ..WithItem::unknown(item.span)
         })
     }
 

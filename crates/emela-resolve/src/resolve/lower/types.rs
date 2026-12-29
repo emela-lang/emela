@@ -7,7 +7,7 @@ use rowan::TextRange;
 use smol_str::SmolStr;
 
 use super::Lower;
-use crate::diagnostic::{DiagnosticKind, Expected};
+use crate::diagnostic::{DiagnosticKind, EffectItemHelp, Expected};
 use crate::hir::*;
 use crate::resolve::{DotLeft, ModRef, Ns, child_token, token_name};
 use crate::suggest::best_match;
@@ -119,6 +119,18 @@ impl Lower<'_, '_> {
                                 expected: Expected::Effect,
                                 found: DefKind::TypeParam.describe(),
                             },
+                        );
+                        ok = false;
+                    }
+                    // A capability is one of the effect that its handler implements, whatever
+                    // name the handler is provided under (`[effect.label]`).
+                    if let Res::Def(def) = effect.res
+                        && let Some(base) = self.r.label_base_text(def)
+                    {
+                        let name = self.r.def(def).name.clone();
+                        self.error(
+                            effect.span.range,
+                            DiagnosticKind::LabelAsCapability { name, base },
                         );
                         ok = false;
                     }
@@ -307,12 +319,15 @@ impl Lower<'_, '_> {
             Expected::HandlerOrLayer => {
                 matches!(kind, DefKind::Handler | DefKind::Layer | DefKind::Member)
             }
-            Expected::WithItem | Expected::BoundItem => matches!(
+            Expected::WithItem => {
+                matches!(kind, DefKind::Handler | DefKind::Layer | DefKind::Member)
+            }
+            Expected::BoundItem => matches!(
                 kind,
                 DefKind::Handler | DefKind::Layer | DefKind::Effect | DefKind::Member
             ),
-            Expected::Label => kind == DefKind::Effect,
-            // A handler member opens a handler to plug into the label (`[effect.label]`).
+            Expected::Provided => kind == DefKind::Effect,
+            // A handler member opens a handler that serves the left of `by` (`[effect.label]`).
             Expected::HandlerOrEffect => {
                 matches!(kind, DefKind::Handler | DefKind::Effect | DefKind::Member)
             }
@@ -325,7 +340,24 @@ impl Lower<'_, '_> {
                 && kind == DefKind::TypeParam
                 && path_in_use_expr(path));
         if !fits && expected == Expected::Type && kind == DefKind::Effect {
-            self.error(range, DiagnosticKind::EffectAsType { name });
+            let capability = self.r.label_base_text(def).unwrap_or_else(|| name.clone());
+            self.error(range, DiagnosticKind::EffectAsType { name, capability });
+            return Res::Err;
+        }
+        if expected == Expected::WithItem && kind == DefKind::Effect {
+            let label = self.r.label_base_text(def);
+            let (found, help) = match (self.r.host_provided(def), label) {
+                (Some(found), _) => (found, EffectItemHelp::Host),
+                (None, Some(base)) => ("label", EffectItemHelp::Label(base)),
+                (None, None) => (kind.describe(), EffectItemHelp::Handler),
+            };
+            self.error(range, DiagnosticKind::EffectAsItem { name, found, help });
+            return Res::Err;
+        }
+        if expected == Expected::Provided
+            && let Some(found) = self.r.host_provided(def)
+        {
+            self.error(range, DiagnosticKind::HostEffectProvided { name, found });
             return Res::Err;
         }
         if !fits {

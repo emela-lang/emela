@@ -434,8 +434,8 @@ pub enum ExprKind {
         effect: Res,
         args: Vec<TypeId>,
     },
-    /// `with H1, H2 { body }`. `handlers` are the listed items: handlers, layers, labels, and
-    /// `L by P` (issue #255).
+    /// `with H1, H2 { body }`. `handlers` are the listed items: handlers, layers, handler members
+    /// and `X by S` (`[effect.with]`, `[effect.label]`).
     With {
         handlers: Vec<WithItem>,
         body: ExprId,
@@ -446,8 +446,9 @@ pub enum ExprKind {
     },
 }
 
-/// An item listed in `with`. `res` is a handler, a layer, or a label (an effect declared `of`
-/// another); with `by`, `res` is the label and `by` the handler or effect plugged into it.
+/// An item listed in `with`. `res` is a handler, a layer or a handler member, or, for a named item,
+/// also an effect or a label; with `by` (`X by S`), `res` is the effect or the label X, and `by`
+/// the source S that serves it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WithItem {
     /// For a handler member of a capability (`fs.Open(path)`), `Res::Err`; see `cap`.
@@ -461,14 +462,15 @@ pub struct WithItem {
     /// For a handler member of a capability (`fs.Open(path)`), the capability expression and the
     /// name of the member, which type inference looks up in the capability's effect.
     pub cap: Option<(ExprId, Label)>,
-    /// The arguments written after `res` (`WorkerKv(binding: "KV")`). With `by`, they follow the
-    /// label, which takes none.
+    /// The arguments written after `res` (`WorkerKv(binding: "KV")`). With `by`, they follow X,
+    /// which takes none.
     pub args: Option<SupplyArgs>,
-    /// The type arguments written after `res` (`Memory[Int]`, `[effect.with]`). Empty when none
-    /// are written. With `by`, they follow the label, which takes none.
+    /// The type arguments written after `res` (`Memory[Int]`, `[effect.with]`; `Queue[Int]` left
+    /// of `by`). Empty when none are written.
     pub ty_args: Vec<TypeId>,
     /// The right of `by` (`AuditLog by FileLog`, `[effect.label]`), with where it is written.
-    /// For a handler member of a capability (`Source by fs.Open(p)`), `Res::Err`; see `by_cap`.
+    /// For a handler member of a capability (`Source by fs.Open(p)`) and for a capability
+    /// (`Source by fs`), `Res::Err`; see `by_cap` and `by_value`.
     pub by: Option<(Res, Span)>,
     /// Type arguments of an effect or a handler with type parameters right of `by`
     /// (`Counter by State[Int]`, `Hits by Memory[Int](initial: 0)`).
@@ -480,12 +482,35 @@ pub struct WithItem {
     pub by_label: Option<DefId>,
     /// As `cap`, for a handler member of a capability right of `by` (`Source by fs.Open(p)`).
     pub by_cap: Option<(ExprId, Label)>,
+    /// The capability right of `by` (`Console by log`, `Console by self.inner`): a variable,
+    /// `self`, or a field reached from one of them.
+    pub by_value: Option<ExprId>,
     /// The generator that a `for` makes (`[fn.loop]`), not an item that is written. The `for` drops
     /// its result, so the type of the result need not be determined.
     pub of_for: bool,
 }
 
 impl WithItem {
+    /// An item at `span` that names nothing found.
+    pub fn unknown(span: Span) -> Self {
+        WithItem {
+            res: Res::Err,
+            span,
+            bind: None,
+            label: None,
+            cap: None,
+            args: None,
+            ty_args: Vec::new(),
+            by: None,
+            by_args: Vec::new(),
+            by_init_args: None,
+            by_label: None,
+            by_cap: None,
+            by_value: None,
+            of_for: false,
+        }
+    }
+
     /// The effect or the label whose provider the item binds to its name (`x = E`, `x = L`,
     /// `[effect.with]`). Such an item opens nothing: it gives the capability that provides the
     /// effect by name another identity.
@@ -781,15 +806,13 @@ pub struct EffectItem {
     pub label: Option<LabelOf>,
 }
 
-/// The `of Console default` of a label.
+/// The `of Console` of a label.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LabelOf {
     pub base: Res,
     pub span: Span,
     /// Type arguments of the base (`of State[Int]`).
     pub args: Vec<TypeId>,
-    /// `default`: a `with` providing the base also provides the label (issue #255).
-    pub default: bool,
 }
 
 /// No body.
@@ -1261,6 +1284,7 @@ impl Program {
                 for item in handlers {
                     out.extend(item.cap.as_ref().map(|(cap, _)| *cap));
                     out.extend(item.by_cap.as_ref().map(|(cap, _)| *cap));
+                    out.extend(item.by_value);
                     for args in [&item.args, &item.by_init_args].into_iter().flatten() {
                         out.extend(args.args.iter().map(|a| a.value));
                     }

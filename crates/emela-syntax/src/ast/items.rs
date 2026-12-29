@@ -328,14 +328,14 @@ impl EffectDecl {
     pub fn members(&self) -> impl Iterator<Item = MemberSig> {
         items(&self.0)
     }
-    /// `of Console default` of a label (an effect declared `of` another).
+    /// `of Console` of a label (an effect declared `of` another).
     pub fn label(&self) -> Option<EffectLabel> {
         child(&self.0)
     }
 }
 
 ast_node!(
-    /// `of Console default`: the effect a label stands for, and whether it falls back to it.
+    /// `of Console`: the effect a label stands for.
     EffectLabel,
     EFFECT_LABEL
 );
@@ -348,13 +348,6 @@ impl EffectLabel {
     /// The type argument list of the base (`[Int]` in `of State[Int]`).
     pub fn base_type_args(&self) -> Option<SyntaxNode> {
         self.0.children().find(|n| n.kind() == TYPE_ARG_LIST)
-    }
-    /// Whether `default` is written.
-    pub fn is_default(&self) -> bool {
-        self.0
-            .children_with_tokens()
-            .filter_map(|e| e.into_token())
-            .any(|t| t.kind() == LOWER_NAME && t.text() == "default")
     }
 }
 
@@ -503,7 +496,7 @@ impl LayerDecl {
     }
 }
 
-/// A handler, a layer, a label or a handler member named as an item of `with` or `layer`, or on
+/// A handler, a layer, an effect, a label or a handler member named as an item of `with` or `layer`, or on
 /// the right of `by`: a PATH, or a SUPPLY when the arguments of init are written
 /// (`WorkerKv(binding: "KV")`) or it opens a handler member of a capability (`fs.Open(path)`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -912,21 +905,19 @@ mod tests {
 
     #[test]
     fn 効果のラベル() {
-        let items = items("effect Audit of State[Int]\neffect Debug of Console default");
+        let items = items("effect Audit of State[Int]\neffect Debug of Console");
         let Item::Effect(audit) = &items[0] else {
             unreachable!()
         };
         let label = audit.label().unwrap();
         assert_eq!(label.base().unwrap().syntax().text().to_string(), "State");
         assert_eq!(label.base_type_args().unwrap().text().to_string(), "[Int]");
-        assert!(!label.is_default());
 
         let Item::Effect(debug) = &items[1] else {
             unreachable!()
         };
         let label = debug.label().unwrap();
         assert!(label.base_type_args().is_none());
-        assert!(label.is_default());
     }
 
     #[test]

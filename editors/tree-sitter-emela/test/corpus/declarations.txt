@@ -263,7 +263,7 @@ effect Users {
   suspend fn find(id: Int) -> User fails NotFound | DbError
 }
 
-effect AuditLog of Logger default
+effect AuditLog of Logger
 
 handler PostgresUsers(conn: Connection): Users {
   init {
@@ -492,20 +492,20 @@ fn h(x: Handler[NotFound | Timeout, { Db, Log }], y: (Int, String), z: ()) -> fn
             (type_reference
               (type_identifier))))
         (with_item
-          (supply
-            (type_reference
-              (type_identifier)))
-          (type_reference
-            (type_identifier)))
-        (with_item
-          (supply
-            (type_reference
-              (type_identifier)))
           (type_reference
             (type_identifier))
-          (type_arguments
+          (supply
             (type_reference
               (type_identifier))))
+        (with_item
+          (type_reference
+            (type_identifier))
+          (supply
+            (type_reference
+              (type_identifier))
+            (type_arguments
+              (type_reference
+                (type_identifier)))))
         (block
           (call_expression
             (identifier)
@@ -778,7 +778,8 @@ fn copy(src: use ReadFile, dst: use ReadFile + WriteFile) -> () {
 Handler members without a name and on the right of `by`
 ==================
 fn f(fs: use Files) {
-  with Files.Open(p), fs.Open(p), Source by Files.Open(p), s = Sink by fs.Open(p) { () }
+  with Files.Open(p), fs.Open(p), Source by Files.Open(p), Sink by fs.Open(p) { () }
+  with Log by log, State[Int] by self.a.b, Std.Log by by { by }
 }
 
 ---
@@ -808,26 +809,47 @@ fn f(fs: use Files) {
             (arguments
               (identifier))))
         (with_item
-          (supply
-            (type_reference
-              (type_identifier)))
           (type_reference
-            (type_identifier)
             (type_identifier))
-          (arguments
-            (identifier)))
-        (with_item
-          (identifier)
           (supply
             (type_reference
-              (type_identifier)))
+              (type_identifier)
+              (type_identifier))
+            (arguments
+              (identifier))))
+        (with_item
+          (type_reference
+            (type_identifier))
           (member_supply
             (identifier)
             (type_identifier)
             (arguments
               (identifier))))
         (block
-          (unit))))))
+          (unit)))
+      (with_expression
+        (with_item
+          (type_reference
+            (type_identifier))
+          (identifier))
+        (with_item
+          (type_reference
+            (type_identifier))
+          (type_arguments
+            (type_reference
+              (type_identifier)))
+          (field_expression
+            (field_expression
+              (self)
+              (identifier))
+            (identifier)))
+        (with_item
+          (type_reference
+            (type_identifier)
+            (type_identifier))
+          (identifier))
+        (block
+          (identifier))))))
 
 ==================
 Capability-bound types and borrowed parameters
@@ -988,18 +1010,18 @@ fn main() {
                 (identifier)
                 (integer)))))
         (with_item
-          (supply
-            (type_reference
-              (type_identifier)))
           (type_reference
             (type_identifier))
-          (type_arguments
+          (supply
             (type_reference
-              (type_identifier)))
-          (arguments
-            (named_argument
-              (identifier)
-              (integer))))
+              (type_identifier))
+            (type_arguments
+              (type_reference
+                (type_identifier)))
+            (arguments
+              (named_argument
+                (identifier)
+                (integer)))))
         (block
           (unit))))))
 

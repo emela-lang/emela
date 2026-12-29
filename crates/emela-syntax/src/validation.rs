@@ -19,11 +19,13 @@
 //! - Report an ensure statement as the last statement of its block (E1116).
 //! - Report an element of the parentheses of a loop expression that is not a name followed by
 //!   `:`, with the form to write (E1101, `[grammar.expr]`).
+//! - Report `by` after a named item of a `with`, and `default` after the declaration of a label
+//!   (E1101, `[effect.label]`), with the form to write.
 
 use rowan::{TextRange, TextSize};
 
 use crate::SyntaxKind::*;
-use crate::ast::{AstNode, EnsureStmt};
+use crate::ast::{AstNode, EffectDecl, EnsureStmt, Supply};
 use crate::diagnostic::{Diagnostic, DiagnosticCode};
 use crate::{SyntaxKind, SyntaxNode, Token};
 
@@ -233,6 +235,8 @@ fn walk(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
             return;
         }
         LOOP_PARAM => loop_param(node, out),
+        WITH_BIND => named_by_item(node, out),
+        EFFECT_LABEL => label_default(node, out),
         UNDERSCORE_EXPR => error(
             out,
             node.text_range(),
@@ -304,6 +308,67 @@ fn loop_param(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
         code: DiagnosticCode::ExpectedToken,
         message: message.to_owned(),
         help: Some(help),
+    });
+}
+
+/// E1101 for `by` after a named item of a `with` (`x = AuditLog by FileLog`, `[effect.label]`): the
+/// parser read the item as if it could be named. The message is what follows a named item. The
+/// help binds the source, when it can be bound (`x = FileLog`); a capability already has a name.
+fn named_by_item(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
+    let Some(item) = child_kind(node, WITH_BY) else {
+        return;
+    };
+    let word = |node: &SyntaxNode| {
+        node.children_with_tokens()
+            .filter_map(|e| e.into_token())
+            .find(|t| t.kind() == LOWER_NAME)
+    };
+    let Some(by) = word(&item) else {
+        return;
+    };
+    let source = item.children().filter_map(Supply::cast).nth(1);
+    let help = word(node)
+        .zip(source)
+        .map(|(name, source)| format!("write `{} = {}`", name.text(), source.syntax().text()));
+    let in_parens = node.parent().is_some_and(|with| has_token(&with, L_PAREN));
+    out.push(Diagnostic {
+        range: by.text_range(),
+        code: DiagnosticCode::ExpectedToken,
+        message: format!("expected `{}`", if in_parens { ")" } else { "{" }),
+        help,
+    });
+}
+
+/// E1101 for `default` after the declaration of a label (`effect DebugLog of Console default`,
+/// `[effect.label]`).
+fn label_default(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
+    let Some(word) = node
+        .children_with_tokens()
+        .filter_map(|e| e.into_token())
+        .filter(|t| t.kind() == LOWER_NAME)
+        .find(|t| t.text() == "default")
+    else {
+        return;
+    };
+    let base: String = node
+        .children()
+        .filter(|c| matches!(c.kind(), PATH | TYPE_ARG_LIST))
+        .map(|c| c.text().to_string())
+        .collect();
+    let label = node
+        .parent()
+        .and_then(EffectDecl::cast)
+        .and_then(|e| e.name());
+    out.push(Diagnostic {
+        range: word.text_range(),
+        code: DiagnosticCode::ExpectedToken,
+        message: "expected newline after declaration".to_owned(),
+        help: label.map(|label| {
+            let label = label.text();
+            format!(
+                "remove `default`, and write `{label} by {base}` in the `with` that provides `{base}`"
+            )
+        }),
     });
 }
 

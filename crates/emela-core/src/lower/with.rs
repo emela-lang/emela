@@ -30,8 +30,9 @@ impl<'a> Lowerer<'a> {
     /// handler value built from the state a binding with release (`WithBind::managed`). Without a
     /// release function, release is `()`.
     ///
-    /// The arguments of init (`H(url: ...)`) come first, as bindings without release, in the
-    /// order the items are written and with the outer table (`[dyn.with]`). A failure there ends
+    /// The arguments of init (`H(url: ...)`) and the capabilities that serve an effect
+    /// (`Console by c`) come first, as bindings without release, in the order the items are
+    /// written and with the outer table (`[dyn.with]`, `[effect.label]`). A failure there ends
     /// the `with` before any init runs, so nothing is released. The arguments of a handler a
     /// later item overrides are not evaluated.
     pub(super) fn with(
@@ -65,19 +66,13 @@ impl<'a> Lowerer<'a> {
                         return self.unsupported("this kind of handler", span);
                     }
                 }
-                Supplier::Effect(_) | Supplier::Member { .. } => {}
+                Supplier::Effect(_) | Supplier::Cap(_) | Supplier::Member { .. } => {}
             }
             hs.push((bind.supplier.clone(), own));
         }
         // Whether each provider provides its effect by name; a bound item is reached only through
         // its name (`[effect.with]`).
         let named: Vec<bool> = info.binds.iter().map(|b| b.named).collect();
-        // Labels declared `default`, provided by the provider of their base (issue #255).
-        let defaults: Vec<(EffectKey, usize)> = info
-            .defaults
-            .iter()
-            .map(|(tag, i)| (self.key_here(tag), *i))
-            .collect();
         let outer = self.ev;
         let mut locals: Vec<Local> = Vec::with_capacity(hs.len());
         let mut binds = Vec::new();
@@ -102,12 +97,13 @@ impl<'a> Lowerer<'a> {
                 continue;
             }
             let (_, args) = item.supplier();
-            for arg in args.iter().flat_map(|a| &a.args) {
-                let ty = self.value_ty(arg.value);
+            let args = args.iter().flat_map(|a| &a.args).map(|a| a.value);
+            for arg in args.chain(item.by_value) {
+                let ty = self.value_ty(arg);
                 let l = self.module.local("arg", ty);
-                let value = self.expr(arg.value);
+                let value = self.expr(arg);
                 binds.push(WithBind::new(l, value));
-                written_args.insert(arg.value, l);
+                written_args.insert(arg, l);
             }
         }
         // Step 1 of `[dyn.with]` for items expanded from layers: evaluate nested layer arguments
@@ -309,8 +305,7 @@ impl<'a> Lowerer<'a> {
                     // A handler member of several effects opens the tuple of their handlers
                     // (`[effect.handler]`): the tuple gets the release, and each handler in it is
                     // marked released, as at an item of a handler of several effects. Each bind
-                    // refers to the handler of its effect; a name bound to the item is the tuple
-                    // unless it is bound through a label (below).
+                    // refers to the handler of its effect; a name bound to the item is the tuple.
                     if let Type::Tuple(tys) = self.module.ty(h_ty).clone() {
                         binds.push(WithBind::cleanup(l, value, &op.name, release));
                         let n = tys.len();
@@ -335,6 +330,17 @@ impl<'a> Lowerer<'a> {
                     }
                     locals.push(l);
                     binds.push(WithBind::managed(l, value, &op.name, release));
+                    continue;
+                }
+                // The handler of a capability, evaluated above: nothing is made or released
+                // (`[effect.label]`).
+                Supplier::Cap(cap) => {
+                    let Some(&value) = written_args.get(cap) else {
+                        return self.unsupported("capability that was not evaluated", span);
+                    };
+                    let l = self.module.local("h", handler_ty);
+                    locals.push(l);
+                    binds.push(WithBind::new(l, Expr::Var(value)));
                     continue;
                 }
                 // The provider of an effect already in scope: a handler in the same `with`
@@ -448,16 +454,19 @@ impl<'a> Lowerer<'a> {
             {
                 // Dependencies satisfied by handlers of other effects initialized earlier in the
                 // same `with`. Those on any of the handler's own effects are met from outside
-                // (`[effect.handler]`). A handler plugged into a label (`L by H`) provides only
-                // L, so its dependency on the underlying effect is met in the same `with` too
-                // (`[effect.label]`, issue #679), as `layer::with_entries` orders it.
+                // (`[effect.handler]`). A handler that is the source of an item (`X by H`)
+                // provides only X, so its dependencies on the other effects it implements, and on
+                // the underlying effect of a label X, are met in the same `with` too
+                // (`[effect.label]`), as `layer::with_entries` orders it.
                 let row = self.types.handler_uses.get(h).cloned().unwrap_or_default();
                 let row = row.map_tys(|t| emela_types::substitute_bound(t, &bind.ty_args));
-                let effects = self.handler_tags(h, &bind.ty_args);
-                let owns: Vec<EffectKey> = if effects.contains(&info.binds[i].effect) {
-                    effects.iter().map(|t| self.key_here(t)).collect()
-                } else {
+                let source = bind.layer_path.is_empty()
+                    && items.get(bind.origin).is_some_and(|item| item.by.is_some());
+                let owns: Vec<EffectKey> = if source {
                     Vec::new()
+                } else {
+                    let effects = self.handler_tags(h, &bind.ty_args);
+                    effects.iter().map(|t| self.key_here(t)).collect()
                 };
                 let keys: Vec<EffectKey> = row
                     .tags()
@@ -587,15 +596,13 @@ impl<'a> Lowerer<'a> {
             ));
         }
         // A name bound to an item is the handler value of that item (`[effect.with]`): the tuple
-        // of a handler of several effects. Through a label (`x = L by H`), it is the capability
-        // of L, the handler of the bind's effect (`[effect.label]`).
+        // of a handler of several effects.
         for (b, &l) in info.binds.iter().zip(&locals) {
             if let ArgsSource::Item(origin) = b.args
                 && let Some(item) = items.get(origin)
                 && let Some(local) = item.bind
             {
                 let value = match &b.supplier {
-                    _ if item.by.is_some() => l,
                     Supplier::Handler(h) => tuples
                         .iter()
                         .find(|(k, _, _)| *k == (*h, b.origin, b.args))
@@ -604,7 +611,7 @@ impl<'a> Lowerer<'a> {
                         .iter()
                         .find(|(k, _, _)| *k == (b.origin, b.args))
                         .map_or(l, |(_, all, _)| *all),
-                    Supplier::Effect(_) => l,
+                    Supplier::Effect(_) | Supplier::Cap(_) => l,
                 };
                 self.locals.insert(local, value);
             }
@@ -637,9 +644,6 @@ impl<'a> Lowerer<'a> {
         for (((_, effect), &l), _) in hs.iter().zip(&locals).zip(&named).filter(|(_, n)| **n) {
             self.bound.push((effect.clone(), l));
         }
-        for (label, i) in &defaults {
-            self.bound.push((label.clone(), locals[*i]));
-        }
         self.ev = Some(ctx);
         let body = self.expr(body);
         self.ev = outer;
@@ -656,7 +660,6 @@ impl<'a> Lowerer<'a> {
                 .zip(&named)
                 .filter(|(_, n)| **n)
                 .map(|(((_, effect), &l), _)| (effect, l))
-                .chain(defaults.iter().map(|(label, i)| (label, locals[*i])))
                 .map(|(effect, l)| (self.effect_id(effect), Expr::Var(l)))
                 .collect();
             binds.push(WithBind::new(

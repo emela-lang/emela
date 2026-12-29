@@ -33,7 +33,15 @@ impl<'a> Lowerer<'a> {
         let [tag] = tags.as_slice() else {
             return self.unsupported("`use` of several effects", span);
         };
-        let key = self.key_here(tag);
+        // The capability that provides a label is one of its underlying effect (`[effect.label]`).
+        let label = match self.hir.exprs[id].kind {
+            ExprKind::Use {
+                effect: Res::Def(effect),
+                ..
+            } if self.types.sigs.label_base(effect).is_some() => Some(Tag::new(effect)),
+            _ => None,
+        };
+        let key = self.key_here(label.as_ref().unwrap_or(tag));
         match self.lookup_effect(&key) {
             Some(e) => e,
             // Unreachable once type checking has checked R.

@@ -101,9 +101,16 @@ pub(crate) fn complete(
         let tokens = Tokens::new(&before[..start]);
         match tokens.texts.last() {
             Some(&("use" | "uses")) => cx.in_scope(offset, |kind| kind == DefKind::Effect),
-            Some(&"with") => cx.in_scope(offset, |kind| {
-                matches!(kind, DefKind::Handler | DefKind::Layer)
-            }),
+            Some(&"with") => cx.items(cx.scope_defs().into_iter().filter(|&def| {
+                let hir = cx.hir();
+                match hir.defs[def].kind {
+                    DefKind::Handler | DefKind::Layer => true,
+                    // The X of an item `X by S` (`[effect.label]`).
+                    DefKind::Effect => !hir.is_provided_by_host(def),
+                    _ => false,
+                }
+            })),
+            _ if let Some(provided) = tokens.provided() => cx.sources(offset, &provided),
             _ => match tokens.slot() {
                 Some(Slot::Effect) => cx.in_scope(offset, |kind| kind == DefKind::Effect),
                 Some(Slot::Error) => cx.in_scope(offset, |kind| kind == DefKind::Error),
@@ -563,22 +570,79 @@ impl Context<'_> {
         let all = want(DefKind::Fn) && want(DefKind::Type);
         let mut items = Vec::new();
         if all {
-            let params = self.enclosing_params(offset);
-            for local in visible_locals(hir, self.module, self.text, offset) {
-                let data = &hir.locals[local];
-                let detail = self.program.types.locals.get(local).map(|ty| {
+            items.extend(self.locals(offset, |_| true));
+        }
+        let defs = self.scope_defs().into_iter();
+        items.extend(self.items(defs.filter(|&def| want(hir.defs[def].kind))));
+        if all {
+            items.extend(self.modules(&imports(self.text), None));
+        }
+        items
+    }
+
+    /// The variables visible from the position (innermost first) for which `want` holds.
+    fn locals(&self, offset: TextSize, want: impl Fn(LocalId) -> bool) -> Vec<Completion> {
+        let hir = self.hir();
+        let params = self.enclosing_params(offset);
+        visible_locals(hir, self.module, self.text, offset)
+            .into_iter()
+            .filter(|&local| want(local))
+            .map(|local| Completion {
+                label: hir.locals[local].name.to_string(),
+                kind: CompletionKind::Local,
+                documentation: None,
+                detail: self.program.types.locals.get(local).map(|ty| {
                     ty.display_with(&self.program.types.ty_table.cons, &params)
                         .to_string()
-                });
-                items.push(Completion {
-                    label: data.name.to_string(),
-                    kind: CompletionKind::Local,
-                    documentation: None,
-                    detail,
-                    insert_text: None,
-                });
-            }
-        }
+                }),
+                insert_text: None,
+            })
+            .collect()
+    }
+
+    fn items(&self, defs: impl Iterator<Item = DefId>) -> Vec<Completion> {
+        defs.filter_map(|def| self.def_item(def)).collect()
+    }
+
+    /// What can be the source S of an item `X by S` whose X is written `provided`
+    /// (`[effect.label]`): the handlers that implement the effect of X, that effect and its labels
+    /// other than X, and the variables that are capabilities of that effect.
+    fn sources(&self, offset: TextSize, provided: &[&str]) -> Vec<Completion> {
+        let types = &self.program.types;
+        let x = match provided {
+            [name] => self.in_scope_named(name, DefKind::Effect),
+            [.., module, name] => self
+                .imported_module(module)
+                .and_then(|m| self.pub_named(m, name, DefKind::Effect)),
+            [] => None,
+        };
+        let Some(x) = x else {
+            return Vec::new();
+        };
+        let base = |def: DefId| types.sigs.label_base(def).map_or(def, |tag| tag.def);
+        let effect = base(x);
+        let mut items =
+            self.items(self.scope_defs().into_iter().filter(
+                |&def| match self.hir().defs[def].kind {
+                    DefKind::Handler => {
+                        let effects = types.sigs.handler_effects(def);
+                        effects.iter().any(|tag| tag.def == effect)
+                    }
+                    DefKind::Effect => def != x && base(def) == effect,
+                    _ => false,
+                },
+            ));
+        items.extend(self.locals(offset, |local| {
+            matches!(types.locals.get(local), Some(Ty::Cap(effects, _))
+                if effects.iter().any(|tag| tag.def == effect))
+        }));
+        items
+    }
+
+    /// The definitions that can be written unqualified, with the variants of enums: this module's,
+    /// the imported ones, and those of the Prelude, in that order.
+    fn scope_defs(&self) -> Vec<DefId> {
+        let hir = self.hir();
         let mut defs: Vec<DefId> = Vec::new();
         if let Some(own) = hir.modules.get(self.module) {
             for &def in &own.items {
@@ -588,8 +652,7 @@ impl Context<'_> {
                 }
             }
         }
-        let imports = imports(self.text);
-        for (path, names) in &imports {
+        for (path, names) in &imports(self.text) {
             let Some(target) = self.module_named(path) else {
                 continue;
             };
@@ -608,15 +671,7 @@ impl Context<'_> {
             }));
         }
         defs.extend(hir.prelude.defs.iter().copied());
-        items.extend(
-            defs.into_iter()
-                .filter(|&def| want(hir.defs[def].kind))
-                .filter_map(|def| self.def_item(def)),
-        );
-        if all {
-            items.extend(self.modules(&imports, None));
-        }
-        items
+        defs
     }
 
     /// Imported modules, and core modules that can be written left of `.` without an import.
@@ -959,6 +1014,30 @@ impl<'a> Tokens<'a> {
             }
             _ => None,
         }
+    }
+
+    /// The X of an item of a `with` whose `by` ends these tokens (`with X by `,
+    /// `with (H, X[A] by `), as the names of its path. `by` after the name of a function
+    /// (`[grammar.decl]`) has no type name before it.
+    fn provided(&self) -> Option<Vec<&'a str>> {
+        use SyntaxKind as K;
+        let end = self.kinds.len();
+        if !self.word_before(end, "by") {
+            return None;
+        }
+        let by = end - 1;
+        let name_end = match self.kind(by.wrapping_sub(1)) {
+            Some(K::R_BRACK) => self.group_before(by)?,
+            _ => by,
+        };
+        let start = self.type_ref_before(name_end)?;
+        let starts_item = match self.kind(start.wrapping_sub(1))? {
+            K::WITH_KW | K::COMMA => true,
+            K::L_PAREN => self.kind(start.wrapping_sub(2)) == Some(K::WITH_KW),
+            _ => false,
+        };
+        let names = (start..name_end).step_by(2);
+        starts_item.then(|| names.map(|i| self.texts[i]).collect())
     }
 
     /// The kind at `i`, if there is a token there (an index below zero wraps and is out of range).

@@ -4,7 +4,8 @@ use emela_resolve::ModuleId;
 use emela_resolve::hir::PureForm;
 use emela_types::{
     DiagnosticKind as TypeDiagnosticKind, EffectContext, ImmediateSource, InnerHandlerMismatch,
-    IoSource, PureSource, SetKind, SuspendingCall, Ty, TyCons, TypeError, TypeErrorKind,
+    IoSource, PureSource, SetKind, SourceMismatchReason, SuspendingCall, Ty, TyCons, TypeError,
+    TypeErrorKind,
 };
 use la_arena::ArenaMap;
 use smol_str::SmolStr;
@@ -21,6 +22,11 @@ pub(crate) const OPTION_ERROR_OPERATORS_NOTE: &str =
 
 /// The note of the diagnostics of the experimental feature `ensure` (`[intro.experimental]`).
 pub(crate) const ENSURE_NOTE: &str = "experimental feature `ensure`";
+
+/// The kind of the X of an item `X by S`, as messages call it (`[effect.label]`).
+fn label_or_effect(is_label: bool) -> &'static str {
+    if is_label { "label" } else { "effect" }
+}
 
 impl Diagnostic {
     /// E4405: a capability leaves what made it (`[effect.escape]`, `[diag.list]`).
@@ -552,10 +558,13 @@ impl Diagnostic {
                 Some(code::UNRAISED_ERROR),
                 "no error is raised here".to_owned(),
             ),
-            TypeDiagnosticKind::UnusedLabelProvider { label } => (
+            TypeDiagnosticKind::UnusedProvider { effect, is_label } => (
                 Severity::Warning,
-                Some(code::UNUSED_LABEL_PROVIDER),
-                format!("label `{label}` is listed here but never used"),
+                Some(code::UNUSED_PROVIDER),
+                format!(
+                    "{} `{effect}` is listed here but never used",
+                    label_or_effect(*is_label)
+                ),
             ),
             TypeDiagnosticKind::ExportOutsideEntry { attr } => (
                 Severity::Error,
@@ -834,16 +843,6 @@ impl Diagnostic {
                     "layer `{layer}` cannot be bound to a name: it provides more than one effect"
                 ),
             ),
-            TypeDiagnosticKind::BoundLabelItem { item, name, effect } => {
-                help = Some(format!(
-                    "list it without a name, and write `{name} <- {effect}` in the body"
-                ));
-                (
-                    Severity::Error,
-                    Some(code::MEMBER_ITEM_FORM),
-                    format!("label item `{item}` cannot be bound to a name: it makes no handler"),
-                )
-            }
             TypeDiagnosticKind::MemberOutsideInit { member, effect } => {
                 help = Some(format!(
                     "open it as an item of `with`: `with x = {effect}.{member}(...) {{ ... }}`"
@@ -1223,42 +1222,37 @@ impl Diagnostic {
                     format!("label `{label}` cannot stand for `{base}`: {why}"),
                 )
             }
-            TypeDiagnosticKind::NotALabel { name, by } => {
-                if *by {
-                    (
-                        Severity::Error,
-                        Some(code::NOT_A_LABEL),
-                        format!("only a label can take `by`, but `{name}` is not a label"),
-                    )
-                } else {
-                    help = Some(format!(
-                        "list a handler of `{name}`, or declare a label with `effect L of {name}`"
-                    ));
-                    (
-                        Severity::Error,
-                        Some(code::NOT_A_LABEL),
-                        format!(
-                            "effect `{name}` is not a label: `with` takes a handler, a layer or a label"
-                        ),
-                    )
-                }
+            TypeDiagnosticKind::SourceMismatch {
+                effect,
+                label_of,
+                source,
+                reason,
+            } => {
+                let x = label_or_effect(label_of.is_some());
+                let message = match (reason, label_of) {
+                    (SourceMismatchReason::Provides(provided), Some(base)) => format!(
+                        "label `{effect}` stands for `{base}`, but `{source}` provides `{provided}`"
+                    ),
+                    (SourceMismatchReason::Provides(provided), None) => format!(
+                        "effect `{effect}` cannot be served by `{source}`: it provides `{provided}`"
+                    ),
+                    (SourceMismatchReason::Type(ty), _) => format!(
+                        "{x} `{effect}` cannot be served by `{source}`: its type is `{}`",
+                        ty.display(cons)
+                    ),
+                    (SourceMismatchReason::Itself, _) => {
+                        format!("{x} `{effect}` cannot be served by itself")
+                    }
+                };
+                (Severity::Error, Some(code::SOURCE_MISMATCH), message)
             }
-            TypeDiagnosticKind::LabelMismatch {
-                label,
-                base,
-                provider,
-                provided,
-            } => (
+            TypeDiagnosticKind::ProvidedTwice { effect, is_label } => (
                 Severity::Error,
-                Some(code::LABEL_MISMATCH),
+                Some(code::PROVIDED_TWICE),
                 format!(
-                    "label `{label}` stands for `{base}`, but `{provider}` provides `{provided}`"
+                    "{} `{effect}` is given a provider more than once in this `with`",
+                    label_or_effect(*is_label)
                 ),
-            ),
-            TypeDiagnosticKind::LabelProvidedTwice { label } => (
-                Severity::Error,
-                Some(code::LABEL_PROVIDED_TWICE),
-                format!("label `{label}` is given a provider more than once in this `with`"),
             ),
             TypeDiagnosticKind::HandlerOfLabel {
                 handler,

@@ -1587,7 +1587,7 @@ impl BodyInfer<'_> {
     }
 
     /// The handler or the layer that an item of a with lists, as named there: the one after `by`
-    /// for a label item.
+    /// for an item `X by S`.
     fn item_name(&self, item: &WithItem) -> Option<SmolStr> {
         match item.supplier().0 {
             Res::Def(d) => Some(self.program.defs[d].name.clone()),
@@ -1763,7 +1763,11 @@ impl BodyInfer<'_> {
                 let found = entries.iter().find_map(|e| {
                     let item = &handlers[e.origin];
                     let local = item.bind?;
-                    let opens = !matches!(e.supplier, crate::decl::layer::Supplier::Effect(_));
+                    let opens = !matches!(
+                        e.supplier,
+                        crate::decl::layer::Supplier::Effect(_)
+                            | crate::decl::layer::Supplier::Cap(_)
+                    );
                     (opens && !e.named && e.effect.def == tag.def).then(|| BoundItem {
                         span: item.span,
                         name: program.locals[local].name.clone(),

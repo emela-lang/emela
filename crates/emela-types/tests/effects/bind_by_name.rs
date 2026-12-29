@@ -175,9 +175,9 @@ fn the_same_with_provides_the_effect() {
         one("a = Audit, Audit by Quiet"),
         "[Audit by Quiet, Logger <- Audit]"
     );
-    // So is one listed alone, which provides its underlying effect.
+    // So is one that serves its underlying effect.
     assert_eq!(
-        one("Audit by Quiet, Audit, log = Logger"),
+        one("Audit by Quiet, Logger by Audit, log = Logger"),
         "[Audit by Quiet, Logger <- Audit, Logger <- Logger]"
     );
     // The type arguments of a handler are inferred from the requirement.

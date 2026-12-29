@@ -225,10 +225,9 @@ pub enum DiagnosticKind {
     /// `Option.Missing` (`error`) in the E of a public declaration `decl` (W3203,
     /// Experimental `option-error-operators`, `[error.fails]`). A warning.
     PublicAbsence { error: SmolStr, decl: SmolStr },
-    /// A label item of `with` (`with L`, `L by P`) whose provided effect the body never uses
-    /// (W4201, issue #255). `label` is the label written. Only when the body's R is fully known
-    /// (no sets with unknown contents).
-    UnusedLabelProvider { label: SmolStr },
+    /// An item `X by S` of a `with` whose X (`effect`) neither the body nor another item uses
+    /// (W4201, `[effect.label]`). Only when the body's R is fully known (no hidden set).
+    UnusedProvider { effect: SmolStr, is_label: bool },
     /// The capability's effect has no operation of that name (E4401, spec 8.2).
     UnknownOperation { effect: SmolStr, op: SmolStr },
     /// The body's R not contained in the R allowed by the declaration or context (E4301, spec
@@ -284,14 +283,6 @@ pub enum DiagnosticKind {
     /// A layer bound to a name in `with` (E4105, `[effect.with]`): it provides more than one
     /// effect.
     BoundLayer { layer: SmolStr },
-    /// A label item that makes no handler (`L by P` where P is an effect) bound to a name (E4105,
-    /// `[effect.with]`). `item` is the item as written without its name, `name` the name it is
-    /// bound to, and `effect` the effect it provides when it has no name.
-    BoundLabelItem {
-        item: SmolStr,
-        name: SmolStr,
-        effect: SmolStr,
-    },
     /// A handler member opened outside a `with` item and an init (E4106, `[effect.use]`,
     /// `[effect.handler]`).
     MemberOutsideInit { member: SmolStr, effect: SmolStr },
@@ -403,19 +394,17 @@ pub enum DiagnosticKind {
         base: SmolStr,
         reason: LabelBaseReason,
     },
-    /// An effect that is not a label written where one is needed (E4202, issue #255): listed in
-    /// `with` (`with Console`), or left of `by` (`Console by H`).
-    NotALabel { name: SmolStr, by: bool },
-    /// The provider plugged into a label provides another effect (E4203, issue #255).
-    /// `provided` is what `provider` provides.
-    LabelMismatch {
-        label: SmolStr,
-        base: SmolStr,
-        provider: SmolStr,
-        provided: SmolStr,
+    /// The source of an item `X by S` cannot serve X (E4203, `[effect.label]`). `effect` is X, and
+    /// `label_of` its underlying effect if it is a label. `source` is S as written, without
+    /// arguments.
+    SourceMismatch {
+        effect: SmolStr,
+        label_of: Option<SmolStr>,
+        source: SmolStr,
+        reason: SourceMismatchReason,
     },
-    /// The same label is given a provider twice in one `with` (E4204, issue #255).
-    LabelProvidedTwice { label: SmolStr },
+    /// Two items `X by S` for the same X in one `with` (E4204, `[effect.label]`).
+    ProvidedTwice { effect: SmolStr, is_label: bool },
     /// A handler or a handler member written for a label (E4003, `[effect.label]`,
     /// `[effect.decl]`). A label takes a handler of its base with `by`. `owner` is `Some` with the
     /// enclosing effect's name for a handler member declaration. `item` is how the right of `by`
@@ -663,6 +652,17 @@ pub enum SuspendingCall {
     },
 }
 
+/// Why the source of an item `X by S` cannot serve X ([`DiagnosticKind::SourceMismatch`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SourceMismatchReason {
+    /// These effects are what the source provides.
+    Provides(SmolStr),
+    /// The source is a value of this type, not a capability.
+    Type(Ty),
+    /// The source is X itself.
+    Itself,
+}
+
 /// Why a label's base cannot be used (E4201).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LabelBaseReason {
@@ -797,7 +797,7 @@ impl DiagnosticKind {
                 | DiagnosticKind::NoErrorRaised
                 | DiagnosticKind::RejoinUnraised { .. }
                 | DiagnosticKind::PublicAbsence { .. }
-                | DiagnosticKind::UnusedLabelProvider { .. }
+                | DiagnosticKind::UnusedProvider { .. }
                 | DiagnosticKind::UnusedDerive { .. }
                 | DiagnosticKind::MainValueDiscarded { .. }
                 | DiagnosticKind::UnusedTypeParam { .. }

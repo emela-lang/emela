@@ -300,7 +300,6 @@ module.exports = grammar({
       'of',
       field('effect', $.type_reference),
       optional(field('type_arguments', $.type_arguments)),
-      optional('default'),
     ),
 
     _operation_list: $ => itemList($, choice($.operation, $.handler_member)),
@@ -746,23 +745,33 @@ module.exports = grammar({
 
     loop_parameters: $ => seq('(', commaSep($.named_argument), ')'),
 
-    // `src = Files.Open(path)`, `f = fs.Open(path)` ([effect.with]). The provider after `by` is
-    // read as the item before it: `Source by Files.Open(path)` and `Source by fs.Open(path)`
+    // `src = Files.Open(path)`, `f = fs.Open(path)` ([effect.with]), or an effect or a label with
+    // its source, `Source by Files.Open(path)`, `Source by fs.Open(path)`, `Log by self.log`
     // ([effect.label]).
-    with_item: $ => seq(
-      optional(seq(field('name', $.identifier), '=')),
-      choice($.supply, $.member_supply),
-      optional(seq(
+    with_item: $ => choice(
+      seq(
+        optional(seq(field('name', $.identifier), '=')),
+        choice($.supply, $.member_supply),
+      ),
+      seq(
+        field('effect', $.type_reference),
+        optional(field('type_arguments', $.type_arguments)),
         'by',
-        choice(
-          seq(
-            field('provider', $.type_reference),
-            optional(field('type_arguments', $.type_arguments)),
-            optional(field('arguments', $.arguments)),
-          ),
-          field('provider', $.member_supply),
-        ),
-      )),
+        field('source', choice($.supply, $.member_supply, $._capability_path)),
+      ),
+    ),
+
+    // A capability: a variable, `self`, or a path of fields that starts with one.
+    _capability_path: $ => choice(
+      $.identifier,
+      $.self,
+      alias($.capability_field, $.field_expression),
+    ),
+
+    capability_field: $ => seq(
+      field('value', choice($.identifier, $.self, alias($.capability_field, $.field_expression))),
+      '.',
+      field('field', $.identifier),
     ),
 
     // `|x| e`, `|a, b| e` and `|| e` ([grammar.expr]). The body is an expression and takes

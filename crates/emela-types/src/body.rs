@@ -1314,6 +1314,12 @@ impl<'a> BodyInfer<'a> {
             } => match self.effect_tag_written(*effect, args, e.span) {
                 Some(tag) => {
                     let caps = self.use_caps(expr, &tag);
+                    // A value is a capability of the effect that its handler implements, also
+                    // when a label names it (`[effect.label]`).
+                    let tag = match program.alias_uses.get(expr) {
+                        Some(_) => tag,
+                        None => self.sigs.base_of(&tag).clone(),
+                    };
                     Ty::cap([tag], caps)
                 }
                 None => Ty::Error,

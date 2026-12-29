@@ -96,6 +96,23 @@ pub enum DiagnosticKind {
         expected: Expected,
         suggestion: Option<SmolStr>,
     },
+    /// A value that is not defined, written in an item of a `with` that binds a name `name`
+    /// (`with log = H, Audit by log`, E2101): the items are evaluated outside the `with`
+    /// (`[effect.with]`).
+    ItemNameInItems { name: SmolStr },
+    /// An effect or a label written as an item of a `with` on its own (E2106, `[effect.label]`).
+    /// `found` is its kind for the message.
+    EffectAsItem {
+        name: SmolStr,
+        found: &'static str,
+        help: EffectItemHelp,
+    },
+    /// The X of an item `X by S` is a host effect, a host kind or External, which only the host
+    /// provides (E2106, `[effect.label]`). `found` is its kind for the message.
+    HostEffectProvided { name: SmolStr, found: &'static str },
+    /// A label written in a capability type (`use AuditLog`, E2106, `[effect.label]`). `base` is
+    /// its underlying effect as written in its declaration.
+    LabelAsCapability { name: SmolStr, base: SmolStr },
     /// A module, trait or effect has no item with that name (E2102). Used for import lists,
     /// `Module.f`, `Trait.f`, handler operations and impl functions.
     UndefinedMember {
@@ -201,7 +218,9 @@ pub enum DiagnosticKind {
     },
     /// An effect name in a type position (E2110, spec 8.2). The type of a capability of the effect
     /// is written `use E`, which the help suggests.
-    EffectAsType { name: SmolStr },
+    /// `capability` is what to write after `use`: the effect, or the underlying effect of a
+    /// label.
+    EffectAsType { name: SmolStr, capability: SmolStr },
     /// The same name bound twice in one pattern or parameter list (E2109).
     DuplicateBinding {
         name: SmolStr,
@@ -258,16 +277,16 @@ pub enum Expected {
     Effect,
     /// The contents of a layer.
     HandlerOrLayer,
-    /// `with X`: a handler, a layer, or a label. Any effect fits here: whether it is a label is
-    /// left to type checking (E4202).
+    /// `with X`: a handler or a layer, or a handler member, which is not named in the message. An
+    /// effect or a label has a help of its own ([`DiagnosticKind::EffectAsItem`]).
     WithItem,
     /// `with x = X`: a handler, a layer (E4105, left to type checking), an effect or a label, which
     /// binds the capability that provides it by name (`[effect.with]`), or a handler member, which
     /// is not named in the message, as for `WithItem`.
     BoundItem,
-    /// The left of `by` in `with L by P`.
-    Label,
-    /// The right of `by` in `with L by P`: a handler, an effect, or a handler member
+    /// The X of an item `X by S`.
+    Provided,
+    /// The source S of an item `X by S`: a handler, an effect, or a handler member
     /// (`[effect.label]`). A handler member is not named in the message, as for `WithItem`.
     HandlerOrEffect,
     /// `fail e`, escape arms, the `fails` clause.
@@ -288,15 +307,26 @@ impl Expected {
             Expected::ModuleOrTrait => "module or trait",
             Expected::Effect => "effect",
             Expected::HandlerOrLayer => "handler or layer",
-            Expected::WithItem => "handler, layer or label",
+            Expected::WithItem => "handler or layer",
             Expected::BoundItem => "handler, effect or label",
-            Expected::Label => "label",
+            Expected::Provided => "an effect or a label",
             Expected::HandlerOrEffect => "handler or effect",
             Expected::Error => "error",
             Expected::Trait => "trait",
             Expected::Const => "constant",
         }
     }
+}
+
+/// What to write for an effect or a label listed on its own ([`DiagnosticKind::EffectAsItem`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EffectItemHelp {
+    /// An effect: a handler of it, or an item that provides it.
+    Handler,
+    /// A label of this effect, as written in its declaration: an item in which it is the source.
+    Label(SmolStr),
+    /// Only the host provides it.
+    Host,
 }
 
 /// What replaces a deprecated `use E` ([`DiagnosticKind::DeprecatedUse`]).
@@ -399,6 +429,20 @@ impl fmt::Display for DiagnosticKind {
                 write!(f, "undefined {} `{name}`", expected.describe())?;
                 suggest(f, suggestion)
             }
+            DiagnosticKind::ItemNameInItems { name } => write!(f, "undefined value `{name}`"),
+            DiagnosticKind::EffectAsItem { name, found, .. } => write!(
+                f,
+                "expected {}, found {found} `{name}`",
+                Expected::WithItem.describe()
+            ),
+            DiagnosticKind::HostEffectProvided { name, found } => write!(
+                f,
+                "expected {}, found {found} `{name}`",
+                Expected::Provided.describe()
+            ),
+            DiagnosticKind::LabelAsCapability { name, .. } => {
+                write!(f, "expected an effect, found label `{name}`")
+            }
             DiagnosticKind::UndefinedMember {
                 name,
                 owner,
@@ -482,7 +526,7 @@ impl fmt::Display for DiagnosticKind {
                 f,
                 "handler member `{member}` cannot be opened through effect alias `{alias}`"
             ),
-            DiagnosticKind::EffectAsType { name } => {
+            DiagnosticKind::EffectAsType { name, .. } => {
                 write!(f, "effect `{name}` cannot be used as a type")
             }
             DiagnosticKind::DuplicateBinding { name, .. } => {

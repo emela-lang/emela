@@ -124,6 +124,56 @@ fn names_of_with_items_and_effect_aliases() {
     );
 }
 
+/// `[lsp.completion]`: right after `with`, the handlers, the layers, and the effects and labels that
+/// `X by S` can provide, which are not those of the host.
+#[test]
+fn what_an_item_of_a_with_starts_with() {
+    let decls = format!("{LOG}effect Audit of Log\n\nlayer App {{\n  Quiet\n}}\n\n");
+    for line in ["with ‸", "with Qu‸"] {
+        let found = labels(&format!("{decls}fn main() {{\n  xs = 1\n  {line}\n}}\n"));
+        for name in ["Log", "Audit", "Quiet", "App"] {
+            assert!(found.contains(&name.to_owned()), "{name} in {found:?}");
+        }
+        for name in ["xs", "main", "Async", "Io", "Int", "if"] {
+            assert!(!found.contains(&name.to_owned()), "{name} in {found:?}");
+        }
+    }
+}
+
+/// `[lsp.completion]`: right after `X by`, what can serve X: the handlers of its effect, the
+/// effect and its other labels, and the capabilities in scope.
+#[test]
+fn sources_after_by() {
+    let decls = format!(
+        "{LOG}effect Audit of Log\n\neffect Trace of Log\n\neffect Store {{\n  fn get() -> Int\n}}\n\nhandler Zero: Store {{\n  fn get() {{ 0 }}\n}}\n\nhandler Both: Log + Store {{\n  fn log(msg) {{ () }}\n  fn get() {{ 0 }}\n}}\n\nlayer App {{\n  Quiet\n}}\n\n"
+    );
+    let at = |line: &str| {
+        let mut found = labels(&format!(
+            "{decls}fn f(log: use Log, store: use Store, both: use Log + Store, n: Int) {{\n  {line}\n}}\n"
+        ));
+        found.sort();
+        found
+    };
+    let of_log = ["Both", "Quiet", "Trace", "both", "log"];
+    for line in [
+        "with Audit by ‸",
+        "with Audit by Qu‸",
+        "with (Zero, Audit by ‸",
+        "with Zero, Audit by ‸",
+        "with Audit by ‸ { () }",
+    ] {
+        let mut expected = vec!["Log"];
+        expected.extend(of_log);
+        expected.sort_unstable();
+        assert_eq!(at(line), expected, "{line}");
+    }
+    let mut expected = vec!["Audit"];
+    expected.extend(of_log);
+    expected.sort_unstable();
+    assert_eq!(at("with Log by ‸"), expected);
+    assert_eq!(at("with Store by ‸"), ["Both", "Zero", "both", "store"]);
+}
+
 /// The names of an anonymous function, an arm and a `for`, before their body is written.
 #[test]
 fn names_in_a_body_that_is_not_written() {

@@ -358,7 +358,8 @@ fn arm(p: &mut Parser<'_>) {
 }
 
 /// `"with" ( with_items | "(" with_items ")" ) block`, `with_items = with_item { "," with_item }`,
-/// `with_item = [ lower_name "=" ] supply [ "by" by_right ]`, `by_right = supply`
+/// `with_item = [ lower_name "=" ] supply | type_ref [ type_args ] "by" source`,
+/// `source = supply | cap_path`
 ///
 /// The parentheses around the item list, when written, are tokens of the WITH_EXPR itself, so
 /// the items are its child nodes in both forms. A trailing comma is accepted in both forms
@@ -369,6 +370,10 @@ fn arm(p: &mut Parser<'_>) {
 /// WITH_BIND that holds the name, `=` and the item. A handler member of a capability
 /// (`fs.Open(path)`) is a SUPPLY whose first child is a CAP_MEMBER instead of a PATH, on either
 /// side of `by` (`Source by fs.Open(path)`, `[effect.label]`).
+///
+/// An item `X by S` is a WITH_BY that holds X, `by` and the source S: a PATH, a SUPPLY, or, for a
+/// capability (`Console by self.inner`), the expression that [`cap_path`] reads. `by` after a named
+/// item is read too, and validation reports it (E1101).
 fn with_expr(p: &mut Parser<'_>) {
     p.bump_kind(WITH_KW);
     if p.eat(L_PAREN) {
@@ -394,12 +399,14 @@ fn with_items(p: &mut Parser<'_>, end: SyntaxKind) {
             cap_member_supply(p);
         } else if p.at(TYPE_NAME) {
             let target = supply(p);
-            // `AuditLog by HandlerA` plugs a provider into a label.
+            // `AuditLog by HandlerA` provides an effect or a label with a source.
             if p.at_contextual_kw("by") {
                 let m = target.precede(p);
                 p.bump();
-                if p.at(LOWER_NAME) && p.nth(1) == DOT {
+                if p.at(LOWER_NAME) && p.nth(1) == DOT && p.nth(2) == TYPE_NAME {
                     cap_member_supply(p);
+                } else if p.at(LOWER_NAME) || p.at(SELF_KW) {
+                    cap_path(p);
                 } else if p.at(TYPE_NAME) {
                     supply(p);
                 } else {
@@ -416,6 +423,30 @@ fn with_items(p: &mut Parser<'_>, end: SyntaxKind) {
         if !p.eat(COMMA) || p.at(end) {
             break;
         }
+    }
+}
+
+/// `cap_path = ( lower_name | "self" ) { "." lower_name }`: a capability as the source of an item
+/// `X by S` (`[grammar.expr]`), read into the nodes of the same expression (NAME_REF, FIELD_EXPR).
+///
+/// A handler member after the last `.` (`self.inner.Open(path)`), which only a variable can have
+/// here, is kept in an ERROR node with its arguments, so that the rest of the items is read.
+fn cap_path(p: &mut Parser<'_>) {
+    let m = p.start();
+    p.bump();
+    let mut path = m.complete(p, NAME_REF);
+    while p.at(DOT) {
+        let m = path.precede(p);
+        p.bump();
+        if !p.expect(LOWER_NAME) && p.at(TYPE_NAME) {
+            let e = p.start();
+            p.bump();
+            if p.at(L_PAREN) {
+                arg_list(p);
+            }
+            e.complete(p, ERROR);
+        }
+        path = m.complete(p, FIELD_EXPR);
     }
 }
 
@@ -490,9 +521,9 @@ pub(super) fn cap_member_supply(p: &mut Parser<'_>) {
     m.complete(p, SUPPLY);
 }
 
-/// `supply = type_ref [ "[" type { "," type } "]" ] [ "(" [ args ] ")" ]`: a handler, a layer or
-/// a label, with the type arguments of a handler with type parameters (`Memory[Int]`) or of an
-/// effect right of `by` (`State[Int]`), and the arguments of a handler's init
+/// `supply = type_ref [ "[" type { "," type } "]" ] [ "(" [ args ] ")" ]`: a handler, a layer, an
+/// effect or a label, with the type arguments of a handler with type parameters (`Memory[Int]`) or of an
+/// effect on either side of `by` (`State[Int]`), and the arguments of a handler's init
 /// (`WorkerKv(binding: "KV")`). With either, the PATH, the TYPE_ARG_LIST and the ARG_LIST are
 /// wrapped in a SUPPLY; without, the item is the PATH itself.
 pub(super) fn supply(p: &mut Parser<'_>) -> CompletedMarker {

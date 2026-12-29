@@ -377,7 +377,12 @@ fn labelled(s: use Slow) {
   }
 }
 
-fn labelled_through(src: use Sources, s: use Slow) { with i = Input by src.Open(s, 1) { 0 } }
+fn labelled_through(src: use Sources, s: use Slow) {
+  with Input by src.Open(s, 1) {
+    i <- Input
+    i.wait()
+  }
+}
 
 fn several(c: use Counter) { with Pairs.Both(c) { 0 } }
 
