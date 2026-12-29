@@ -94,7 +94,12 @@ impl Lexer<'_> {
                 pos + 1
             }
             _ if is_name_start(c) => self.markup_name(pos),
-            _ => self.markup_bad_char(pos, "unexpected character in a markup tag"),
+            _ => {
+                if self.tag_errors.last().is_none_or(|&error| error < open) {
+                    self.tag_errors.push(pos);
+                }
+                self.markup_bad_char(pos, "unexpected character in a markup tag")
+            }
         }
     }
 

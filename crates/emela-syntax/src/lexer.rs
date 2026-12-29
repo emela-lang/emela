@@ -37,6 +37,7 @@ pub fn lex_with(src: &str, features: SyntaxFeatures) -> Lexed {
         modes: vec![Mode::Code],
         multi_lines: Vec::new(),
         brackets: Vec::new(),
+        tag_errors: Vec::new(),
     };
     let mut pos = 0;
     while pos < src.len() {
@@ -65,10 +66,16 @@ pub fn lex_with(src: &str, features: SyntaxFeatures) -> Lexed {
                 "unterminated interpolation",
             ),
             // Validation reports the element that is not closed (E1502). The code after it was
-            // read as its text, so what was wrong with that text says nothing more.
+            // read as its text, so what was wrong with that text says nothing more. The first
+            // character that is wrong in a tag stays: it may be why the element is not closed
+            // (`<br/ >`).
             Mode::MarkupTag { open } | Mode::MarkupContent { open } => {
+                let tag_errors = &lexer.tag_errors;
                 (lexer.lexed.diagnostics).retain(|d| {
-                    d.code != DiagnosticCode::MarkupText || usize::from(d.range.start()) < open
+                    let start = usize::from(d.range.start());
+                    d.code != DiagnosticCode::MarkupText
+                        || start < open
+                        || tag_errors.binary_search(&start).is_ok()
                 });
             }
             Mode::MarkupClose => {}
@@ -134,6 +141,8 @@ struct Lexer<'a> {
     multi_lines: Vec<Vec<usize>>,
     /// The brackets open here, of any kind, the innermost last.
     brackets: Vec<SyntaxKind>,
+    /// The position of the first character in each tag of markup that cannot be written there.
+    tag_errors: Vec<usize>,
 }
 
 impl Lexer<'_> {
