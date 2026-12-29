@@ -1130,3 +1130,30 @@ fn main() {
     );
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
+
+/// `self` on the right of `by` outside the receiver of a method reference is E2108, whose help
+/// writes the parameters of the trait function (`[trait.impl]`).
+#[test]
+fn self_on_the_right_of_by() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"type Id(value: Int, order: fn(Id, Id) -> Ordering)
+
+impl Id: Eq {
+  fn eq by |a, b| a.value == b.value
+}
+
+impl Id: Ord {
+  fn compare by self.order
+}
+
+fn main() { () }
+"#,
+        )],
+        "home/main.emel",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}

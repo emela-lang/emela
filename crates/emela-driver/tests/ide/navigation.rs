@@ -619,7 +619,7 @@ fn ensure_in_ide_queries() {
 /// written: they get no inlay hint, no completion, and are not found at the start of the expression.
 #[test]
 fn delegations_in_ide_queries() {
-    let text = "trait Service {\n  fn run(self, times: Int) -> Int\n}\n\ntype Inner(n: Int)\n\nfn repeat(inner: Inner, times: Int) -> Int { inner.n * times }\n\ntype Wrapper(inner: Inner)\n\nimpl Wrapper: Service {\n  fn run by self.inner.repeat\n}\n\neffect Repo {\n  fn query(sql: String) -> Int\n}\n\nfn length(sql: String) -> Int { String.length(sql) }\n\nhandler Memory: Repo {\n  fn query by length\n}\n\nhandler Through(inner: use Repo): Repo {\n  init(inner: use Repo) { Self(inner:) }\n  fn query by self.inner.query\n}\n\nfn written(w: Wrapper, repo: use Repo) -> Int {\n  w.inner.repeat(2) + length(\"a\") + repo.query(\"b\")\n}\n";
+    let text = "trait Service {\n  fn run(self, times: Int) -> Int\n}\n\ntype Inner(n: Int)\n\nfn repeat(inner: Inner, times: Int) -> Int { inner.n * times }\n\ntype Wrapper(inner: Inner)\n\nimpl Wrapper: Service {\n  fn run by self.inner.repeat\n}\n\neffect Repo {\n  fn query(sql: String) -> Int\n}\n\nfn length(sql: String) -> Int { String.length(sql) }\n\nhandler Memory: Repo {\n  fn query by length\n}\n\nhandler Through(inner: use Repo): Repo {\n  init(inner: use Repo) { Self(inner:) }\n  fn query by self.inner.query\n}\n\nhandler Written(inner: use Repo): Repo {\n  init(inner: use Repo) { Self(inner:) }\n  fn query(sql) { self.inner.query(sql) }\n}\n\nfn written(w: Wrapper) -> Int { w.inner.repeat(2) + length(\"a\") }\n";
     let (analysis, program) = checked(&[("/app/Pome.toml", ""), ("/app/src/main.emel", text)]);
     assert!(
         analysis.diagnostics.is_empty(),
@@ -642,10 +642,15 @@ fn delegations_in_ide_queries() {
     for (by, call, name) in [
         ("by self.inner.repeat", "w.inner.repeat(2)", "repeat"),
         ("by length", "length(\"a\")", "length"),
-        ("by self.inner.query", "repo.query(\"b\")", "query"),
+        ("by self.inner.query", "self.inner.query(sql)", "query"),
     ] {
         assert_eq!(hover(in_by(by, name)), hover(in_by(call, name)), "{by}");
     }
+    // The capability is named by the field that holds it (`[lsp.hover]`).
+    assert_eq!(
+        hover(in_by("by self.inner.query", "query")),
+        "```emela\nfn(String) -> Int uses { inner }\n```"
+    );
 
     let goes_to = |offset: TextSize, declaration: &str| {
         let target = Typecheck::definition(&program, &analysis, file, offset).unwrap();
@@ -678,4 +683,34 @@ fn delegations_in_ide_queries() {
     .filter(|l| l.starts_with(": "))
     .collect();
     assert!(hints.is_empty(), "{hints:?}");
+}
+
+/// In the bodies of a handler, the hover names a capability of a field by the field, after the type
+/// parameters of the handler, also in `release` and in an inner handler (`[lsp.hover]`).
+#[test]
+fn capabilities_of_fields_are_named_in_handler_bodies() {
+    let text = "effect Repo[K, V] {\n  fn query(key: K) -> V\n  handler Cursor(rows: use Rows[V]): Rows[V]\n}\n\neffect Rows[V] {\n  fn next(n: Int) -> V\n}\n\neffect Sink {\n  fn put(n: Int) -> ()\n}\n\nhandler Both[K, V](first: use Repo[K, V], sink: use Sink): Repo[K, V] {\n  init(given: use Repo[K, V], sink: use Sink) { Self(first: given, sink:) }\n  release { self.sink.put(1) }\n  fn query(key) { self.first.query(key) }\n\n  handler Cursor(rows: use Rows[V]): Rows[V] {\n    init(rows: use Rows[V]) { Self(rows:) }\n    fn next by self.rows.next\n  }\n}\n";
+    let (analysis, program) = checked(&[("/app/Pome.toml", ""), ("/app/src/main.emel", text)]);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{}",
+        emela_driver::render(&analysis.diagnostics, &analysis.sources, false)
+    );
+    let file = analysis
+        .sources
+        .file_id(Path::new("/app/src/main.emel"))
+        .unwrap();
+    for (needle, name, shown) in [
+        ("self.first.query", "query", "fn(K) -> V uses { first }"),
+        ("self.sink.put", "put", "fn(Int) -> () uses { sink }"),
+        ("self.rows.next", "next", "fn(Int) -> V uses { rows }"),
+    ] {
+        let offset = at(text, needle) + at(needle, name);
+        assert_eq!(
+            Typecheck::hover(&program, &analysis, file, offset)
+                .unwrap()
+                .contents,
+            format!("```emela\n{shown}\n```")
+        );
+    }
 }
