@@ -1,0 +1,77 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/types.rs
+expression: "render(&analysis.diagnostics, &analysis.sources, false)"
+---
+error[E3108]: cannot write const `UNIT` in the pattern of a binding
+    ╭─[ main.emel:16:18 ]
+    │
+ 16 │   fn place(self, UNIT) { 1 }
+    │                  ──┬─  
+    │                    ╰─── 
+────╯
+   = help: use `match` to compare a value with a const
+
+error[E3108]: cannot write const `UNIT` in the pattern of a binding
+    ╭─[ main.emel:24:11 ]
+    │
+ 24 │   fn mark(UNIT) { 1 }
+    │           ──┬─  
+    │             ╰─── 
+────╯
+   = help: use `match` to compare a value with a const
+
+error[E3108]: cannot write const `UNIT` in the pattern of a binding
+    ╭─[ main.emel:30:3 ]
+    │
+ 30 │   UNIT = ()
+    │   ──┬─  
+    │     ╰─── 
+────╯
+   = help: use `match` to compare a value with a const
+
+error[E3108]: cannot write const `ORIGIN` in the pattern of a binding
+    ╭─[ main.emel:31:4 ]
+    │
+ 31 │   (ORIGIN, x) = (Origin(()), 1)
+    │    ───┬──  
+    │       ╰──── 
+────╯
+   = help: use `match` to compare a value with a const
+
+error[E3108]: cannot write const `UNIT` in the pattern of a binding
+    ╭─[ main.emel:32:14 ]
+    │
+ 32 │   Origin(at: UNIT) = Origin(())
+    │              ──┬─  
+    │                ╰─── 
+────╯
+   = help: use `match` to compare a value with a const
+
+error[E3108]: refutable pattern in binding: pattern `(_, _)` not covered
+    ╭─[ main.emel:33:3 ]
+    │
+ 33 │   (LIMIT, UNIT) = (5, ())
+    │   ──────┬──────  
+    │         ╰──────── 
+────╯
+   = help: use `match` to handle the other cases
+
+error[E3108]: cannot write const `UNIT` in the pattern of a binding
+    ╭─[ main.emel:38:7 ]
+    │
+ 38 │   for UNIT <- units { () }
+    │       ──┬─  
+    │         ╰─── 
+────╯
+   = help: use `match` to compare a value with a const
+
+error[E3108]: cannot write const `UNIT` in the pattern of a binding
+    ╭─[ main.emel:39:4 ]
+    │
+ 39 │   |UNIT| 1
+    │    ──┬─  
+    │      ╰─── 
+────╯
+   = help: use `match` to compare a value with a const
+
+8 errors

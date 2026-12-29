@@ -1,0 +1,21 @@
+---
+source: crates/emela-types/tests/effects/declaration_sets.rs
+expression: "render_bodies(r#\"\neffect Screen {\n  fn draw(text: String) -> ()\n}\n\neffect Clock {\n  suspend fn wait() -> ()\n}\n\ntype Node[M](mount: fn() -> () fails {} uses { M })\n\nfn label[R: Immediate, M](text: fn() -> String fails {} uses { R }) -> Node[{ Screen, R, M }] {\n  Node(mount: || {\n    screen <- Screen\n    screen.draw(text())\n  })\n}\n\nfn ticking() -> Node[{ Screen, Clock }] {\n  Node(mount: || {\n    clock <- Clock\n    clock.wait()\n  })\n}\n\nfn mixed() -> List[Node[{ Screen, Clock }]] {\n  [ticking(), label(|| \"a\")]\n}\n\nfn container[M, R: Immediate](\n  title: fn() -> String fails {} uses { R },\n  children: List[fn() -> Node[M] fails {} uses { R }],\n) -> Node[{ Screen, M, R }] {\n  Node(mount: || {\n    screen <- Screen\n    screen.draw(title())\n    children.each(|child| {\n      node = child()\n      (node.mount)()\n    })\n  })\n}\n\nfn section[M, R: Immediate](\n  title: fn() -> String fails {} uses { R },\n  children: List[fn() -> Node[M] fails {} uses { R }],\n) -> Node[{ Screen, M, R }] {\n  container(|| \"section #{title()}\", children)\n}\n\nfn widen[M, R](node: Node[M]) -> Node[{ M, R }] {\n  Node(mount: || (node.mount)())\n}\n\nfn widened[M, R](node: Node[M]) -> Node[{ M, R }] {\n  same = widen(node)\n  same\n}\n\"#)"
+---
+label: ∀ R: Immediate, M. fn(fn() -> String fails {} uses { R }) -> Node[{ Screen, R, M }]
+  text: fn() -> String uses { '0 }
+ticking: fn() -> Node[{ Screen, Clock }]
+mixed: fn() -> List[Node[{ Screen, Clock }]]
+container: ∀ M, R: Immediate. fn(fn() -> String fails {} uses { R }, List[fn() -> Node[M] fails {} uses { R }]) -> Node[{ Screen, M, R }]
+  title: fn() -> String uses { '1 }
+  children: List[fn() -> Node['0] uses { '1 }]
+  child: fn() -> Node['0] uses { '1 }
+  node: Node['0]
+section: ∀ M, R: Immediate. fn(fn() -> String fails {} uses { R }, List[fn() -> Node[M] fails {} uses { R }]) -> Node[{ Screen, M, R }]
+  title: fn() -> String uses { '1 }
+  children: List[fn() -> Node['0] uses { '1 }]
+widen: ∀ M, R. fn(Node[M]) -> Node[{ M, R }]
+  node: Node['0]
+widened: ∀ M, R. fn(Node[M]) -> Node[{ M, R }]
+  node: Node['0]
+  same: Node[{ '0, '1 }]

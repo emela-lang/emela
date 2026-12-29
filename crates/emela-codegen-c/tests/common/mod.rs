@@ -28,7 +28,9 @@ use emela_core::Roots;
 pub const HELPER: &str = r#"#include <stdio.h>
 #include <stdint.h>
 #include "emela.h"
+extern int64_t em_live;
 void emela_test_print(const char *s) { puts(s); }
+int64_t emela_test_live(void) { return em_live; }
 uint8_t emela_test_half8(uint8_t n) { return n >> 1; }
 uint32_t emela_test_half32(uint32_t n) { return n >> 1; }
 uint64_t emela_test_half64(uint64_t n) { return n >> 1; }
