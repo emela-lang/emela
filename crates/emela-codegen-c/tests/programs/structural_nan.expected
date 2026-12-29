@@ -20,3 +20,8 @@ exit: 0
 "defect: assertion failed: xs == xs\n  left: [NaN]\n right: [NaN]"
 "equal"
 (True, True)
+(False, False)
+(True, True)
+(True, False)
+(False, False)
+(True, False)
