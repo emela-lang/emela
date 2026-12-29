@@ -48,6 +48,7 @@ pub(crate) struct Emitter<'m> {
     indent: usize,
     next_tmp: u32,
     next_label: u32,
+    next_lifted: u32,
     /// Per-function numbering of IR locals, so changes in other functions do not shift names.
     local_ids: HashMap<Local, u32>,
     used: BTreeSet<&'static str>,
@@ -67,6 +68,10 @@ pub(crate) struct Emitter<'m> {
     /// Whether the function being emitted (top level or lambda) is a generator (may suspend,
     /// spec 16.5).
     generator: bool,
+    /// The name of the top-level function being emitted, and the generators of its lambdas, which
+    /// follow it (`suspending_lambda`).
+    function: String,
+    lifted: Vec<String>,
     /// JS names of the top-level functions, by `FnId` index ([`function_names`]).
     fn_names: Vec<String>,
     /// All top-level JS names emitted for functions and unit variants, used by
@@ -89,6 +94,7 @@ pub(crate) fn emit_module(
         indent: 0,
         next_tmp: 0,
         next_label: 0,
+        next_lifted: 0,
         local_ids: HashMap::new(),
         used: BTreeSet::new(),
         loops: Vec::new(),
@@ -99,6 +105,8 @@ pub(crate) fn emit_module(
         fail_targets: Vec::new(),
         imports: Vec::new(),
         generator: false,
+        function: String::new(),
+        lifted: Vec::new(),
         fn_names,
         top_level_names,
     };
@@ -170,11 +178,16 @@ pub(crate) fn emit_module(
         e.generator = f.suspends;
         e.held_as_numbers.clear();
         floats::held_as_numbers(m, &f.body, &mut e.held_as_numbers);
+        e.function = name;
         e.stmt(&f.body, &Dest::Return);
         e.generator = false;
         e.indent -= 1;
         e.line("}");
         e.line("");
+        for generator in std::mem::take(&mut e.lifted) {
+            e.line(&generator);
+            e.line("");
+        }
     }
 
     // The runtime calls the scheduler written in Emela.
@@ -350,6 +363,7 @@ impl Emitter<'_> {
     fn reset_fn_ids(&mut self) {
         self.next_tmp = 0;
         self.next_label = 0;
+        self.next_lifted = 0;
         self.local_ids.clear();
     }
 
@@ -883,9 +897,7 @@ impl Emitter<'_> {
         let fail_targets = std::mem::take(&mut self.fail_targets);
         let generator = std::mem::replace(&mut self.generator, suspends);
         let s = if suspends {
-            // Arrow functions cannot `yield`, so use a generator function expression.
-            let body = self.function_body(body);
-            format!("(function* ({ps}) {{\n{body}}})")
+            self.suspending_lambda(params, &ps, body)
         } else if is_simple(body) {
             let v = self.value(body);
             format!("(({ps}) => ({v}))")

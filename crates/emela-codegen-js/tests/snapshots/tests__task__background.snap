@@ -12,31 +12,7 @@ const Oops$Oops = Object.freeze({ $tag: $err$Oops });
 function* main() {
   const c$0 = JsClock();
   const n$1 = NeverClock();
-  const $t1 = (yield* Rootstock_Scheduler_scope$any(true, Option$None, (function* (s$2, ev$3) {
-    const _$9 = Rootstock_Scheduler_fork$any_fails(s$2, (function* (ev$4) {
-      const _$5 = log("init A");
-      const h$6 = { name: (() => ("A")) };
-      let $t0;
-      try {
-        const _$7 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$0.sleep(300))));
-        const _$8 = log("task ends");
-        return undefined;
-      } catch ($e) {
-        $t0 = $e;
-        throw $e;
-      } finally {
-        try {
-          log("release A");
-        } catch ($e) {
-          throw $releaseDefect($t0, $e, "A");
-        } finally {
-        }
-      }
-    }));
-    const _$10 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$0.sleep(1))));
-    const _$11 = log("body ends");
-    return 0;
-  })));
+  const $t1 = (yield* Rootstock_Scheduler_scope$any(true, Option$None, ((s$2, ev$3) => main$gen0(c$0, s$2, ev$3))));
   if ($t1.$tag === 0) {
     const v$12 = $t1.$0;
     return v$12;
@@ -48,16 +24,48 @@ function* main() {
   $unreachable();
 }
 
+function* main$gen0(c$0, s$2, ev$3) {
+  const _$9 = Rootstock_Scheduler_fork$any_fails(s$2, ((ev$4) => main$gen1(c$0, ev$4)));
+  const _$10 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$0.sleep(1))));
+  const _$11 = log("body ends");
+  return 0;
+}
+
+function* main$gen1(c$0, ev$4) {
+  const _$5 = log("init A");
+  const h$6 = { name: (() => ("A")) };
+  let $t0;
+  try {
+    const _$7 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$0.sleep(300))));
+    const _$8 = log("task ends");
+    return undefined;
+  } catch ($e) {
+    $t0 = $e;
+    throw $e;
+  } finally {
+    try {
+      log("release A");
+    } catch ($e) {
+      throw $releaseDefect($t0, $e, "A");
+    } finally {
+    }
+  }
+}
+
 function JsClock() {
-  return { sleep: (function* (ms$0) {
-    return (yield* wait(ms$0));
-  }) };
+  return { sleep: JsClock$gen0 };
+}
+
+function* JsClock$gen0(ms$0) {
+  return (yield* wait(ms$0));
 }
 
 function NeverClock() {
-  return { sleep: (function* (ms$0) {
-    return (yield* never(ms$0));
-  }) };
+  return { sleep: NeverClock$gen0 };
+}
+
+function* NeverClock$gen0(ms$0) {
+  return (yield* never(ms$0));
 }
 
 function log(x$0) {

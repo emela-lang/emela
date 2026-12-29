@@ -12,28 +12,7 @@ const Oops$Oops = Object.freeze({ $tag: $err$Oops });
 
 function* main() {
   const c$0 = HostClock();
-  const $t1 = (yield* Rootstock_Scheduler_scope$any(false, Option$None, (function* (s$1, ev$2) {
-    const _$6 = Rootstock_Scheduler_fork$any_fails(s$1, (function* (ev$3) {
-      const _$4 = log("init A");
-      const h$5 = { name: (() => ("A")) };
-      let $t0;
-      try {
-        return (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$0.sleep(10000))));
-      } catch ($e) {
-        $t0 = $e;
-        throw $e;
-      } finally {
-        try {
-          log("release A");
-        } catch ($e) {
-          throw $releaseDefect($t0, $e, "A");
-        } finally {
-        }
-      }
-    }));
-    const _$7 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$0.sleep(1))));
-    return 0;
-  })));
+  const $t1 = (yield* Rootstock_Scheduler_scope$any(false, Option$None, ((s$1, ev$2) => main$gen0(c$0, s$1, ev$2))));
   if ($t1.$tag === 0) {
     const v$8 = $t1.$0;
     return v$8;
@@ -45,10 +24,37 @@ function* main() {
   $unreachable();
 }
 
+function* main$gen0(c$0, s$1, ev$2) {
+  const _$6 = Rootstock_Scheduler_fork$any_fails(s$1, ((ev$3) => main$gen1(c$0, ev$3)));
+  const _$7 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$0.sleep(1))));
+  return 0;
+}
+
+function* main$gen1(c$0, ev$3) {
+  const _$4 = log("init A");
+  const h$5 = { name: (() => ("A")) };
+  let $t0;
+  try {
+    return (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$0.sleep(10000))));
+  } catch ($e) {
+    $t0 = $e;
+    throw $e;
+  } finally {
+    try {
+      log("release A");
+    } catch ($e) {
+      throw $releaseDefect($t0, $e, "A");
+    } finally {
+    }
+  }
+}
+
 function HostClock() {
-  return { sleep: (function* (ms$0) {
-    return (yield* timer_sleep(ms$0));
-  }) };
+  return { sleep: HostClock$gen0 };
+}
+
+function* HostClock$gen0(ms$0) {
+  return (yield* timer_sleep(ms$0));
 }
 
 function log(x$0) {

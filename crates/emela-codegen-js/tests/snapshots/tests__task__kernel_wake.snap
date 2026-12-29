@@ -13,19 +13,7 @@ function* main() {
   const c$0 = JsClock();
   const n$1 = NeverClock();
   const w$2 = Rootstock_Scheduler_waiter();
-  const $t0 = (yield* Rootstock_Scheduler_scope$any(false, Option$None, (function* (s$3, ev$4) {
-    const _$10 = Rootstock_Scheduler_fork$any_fails(s$3, (function* (ev$5) {
-      const _$6 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$0.sleep(10))));
-      const _$7 = log("wakes");
-      const _$8 = Rootstock_Scheduler_serve(w$2);
-      const _$9 = log("still runs");
-      return undefined;
-    }));
-    const _$11 = log("waits");
-    const _$13 = (yield* Rootstock_Scheduler_wait_for(w$2, Rootstock_Scheduler_owner("line", false), "take", ((ev$12) => (log("left")))));
-    const _$14 = log("goes on");
-    return 0;
-  })));
+  const $t0 = (yield* Rootstock_Scheduler_scope$any(false, Option$None, ((s$3, ev$4) => main$gen0(c$0, w$2, s$3, ev$4))));
   if ($t0.$tag === 0) {
     const v$15 = $t0.$0;
     return v$15;
@@ -37,16 +25,36 @@ function* main() {
   $unreachable();
 }
 
+function* main$gen0(c$0, w$2, s$3, ev$4) {
+  const _$10 = Rootstock_Scheduler_fork$any_fails(s$3, ((ev$5) => main$gen1(c$0, w$2, ev$5)));
+  const _$11 = log("waits");
+  const _$13 = (yield* Rootstock_Scheduler_wait_for(w$2, Rootstock_Scheduler_owner("line", false), "take", ((ev$12) => (log("left")))));
+  const _$14 = log("goes on");
+  return 0;
+}
+
+function* main$gen1(c$0, w$2, ev$5) {
+  const _$6 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$0.sleep(10))));
+  const _$7 = log("wakes");
+  const _$8 = Rootstock_Scheduler_serve(w$2);
+  const _$9 = log("still runs");
+  return undefined;
+}
+
 function JsClock() {
-  return { sleep: (function* (ms$0) {
-    return (yield* wait(ms$0));
-  }) };
+  return { sleep: JsClock$gen0 };
+}
+
+function* JsClock$gen0(ms$0) {
+  return (yield* wait(ms$0));
 }
 
 function NeverClock() {
-  return { sleep: (function* (ms$0) {
-    return (yield* never(ms$0));
-  }) };
+  return { sleep: NeverClock$gen0 };
+}
+
+function* NeverClock$gen0(ms$0) {
+  return (yield* never(ms$0));
 }
 
 function log(x$0) {
