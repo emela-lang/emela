@@ -1316,6 +1316,70 @@ fn run_on_target(
     Some((out, locations))
 }
 
+const CLOSED_CALLS: &str = "\
+fn count(i: Int, n: Int) -> Int {
+  if i == n { i } else { count(i + 1, n) }
+}
+
+@test
+fn counts() {
+  assert count(0, 3) == count(0, 50000)
+}
+
+@test
+fn after() {
+  assert count(0, 50000) == 50000
+}
+";
+
+/// The small call still folds. The other fits the normal build budget even in
+/// debug, but exceeds the budget for a test module.
+#[test]
+fn test_lowering_leaves_expensive_calls_for_the_target() {
+    use emela_core::{AssertCond, Lit};
+
+    let fs = MemoryFiles::new([("app/Pome.toml", ""), ("app/src/main.emel", CLOSED_CALLS)]);
+    let input = Input::resolve(&fs, Path::new("app")).unwrap();
+    let (analysis, program) = check(&fs, &input, &mut LowerTests::default());
+    assert!(errors(&analysis).is_empty(), "{:?}", analysis.diagnostics);
+    let program = program.unwrap();
+    let body = &program.module.functions[program.tests[0].function].body;
+    let Expr::Assert(assertion) = body else {
+        panic!("{body:?}");
+    };
+    assert!(
+        matches!(
+            &assertion.cond,
+            AssertCond::Compare {
+                lhs: Expr::Lit(Lit::Int(3)),
+                rhs: Expr::Call { .. },
+                ..
+            }
+        ),
+        "{body:?}"
+    );
+}
+
+on_targets!(closed_calls_keep_the_assert_location, js, native, wasm);
+
+/// [cmd.test.outcome] and [test.assert]: after ceval stops, the target
+/// computes the other operand and reports both values at the original site.
+fn closed_calls_keep_the_assert_location(target: Target) {
+    let fs = MemoryFiles::new([("app/Pome.toml", ""), ("app/src/main.emel", CLOSED_CALLS)]);
+    let input = Input::resolve(&fs, Path::new("app")).unwrap();
+    let Some((out, _)) = run_on_target("closed-calls", &fs, &input, target, Reporter::Agent) else {
+        return;
+    };
+    assert_eq!(
+        out,
+        "FAIL counts src/main.emel:7:3\n\
+         defect: assertion failed: count(0, 3) == count(0, 50000)\n  left: 3\n right: 50000\n\
+         \n\
+         test result: FAILED. 1 passed; 1 failed; 0 filtered out\n",
+        "{target}"
+    );
+}
+
 on_targets!(failures_show_where_the_assert_is, js, native, wasm);
 
 /// A defect from a failed assert has the location of the assert expression, and the test runner
