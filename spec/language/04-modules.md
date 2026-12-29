@@ -15,6 +15,7 @@ Details of the conversion:
 - Two files that map to the same module name are a compile error. Files that differ only in case (`Foo.emel` and `foo.emel`) are also treated as duplicates.
 - The files inside a directory with an invalid name do not become modules.
 - Files and directories that start with `.`, and files other than `.emel` files, are ignored.
+- Experimental (`markup`). `.emelx` files become modules by the same rules. `view.emel` and `view.emelx` in one directory are duplicates (E2003). `main.emelx` and `lib.emelx` can be the entry and the library root. Where the feature is not enabled, `.emelx` files are ignored as any other file, and a diagnostic that a module or an entry is not found (E2004, E2007) names the feature when a `.emelx` file would give it.
 - `prelude.emel` directly under the source root, files with the same name as a core module (`string.emel`, `list.emel`, and so on), `std.emel`, `std/`, `rootstock.emel`, and `rootstock/` are reserved names and cannot be placed there (E2002). The modules of the std layers are placed under `Std`, so adding a module to std does not add reserved names (15.2).
 - A directory with an invalid name gets exactly one diagnostic, on that directory.
 - Directories are traversed in name order so that the order of diagnostics is deterministic.
@@ -34,7 +35,7 @@ Projects and source roots:
 - `<project>/test` is the test root, which holds modules used only by tests (13.1). Module names are determined by the path from the test root, using the same rules as the source root, and go into the same table as the modules of the source root. A module with the same name in both is a duplicate (E2003). Reserved names are the same, and in addition `main.emel` and `lib.emel` cannot be placed there (E2002). Single-file mode has no test root.
 - The test root is read by `check`, `test`, and the language server, and not by `build`, `run`, or `doc`. When it is not read, the modules of the test root are not part of the normal build.
 - The output directory is `<project>/target/emela/<target>` (`js`, `native`, `wasm`) for a project, and `target/emela/<target>` in the file's directory for a single file.
-- Paths in diagnostics are relative to the project (for a single file, to the file's directory).
+- Paths in diagnostics are relative to the project (for a single file, to the file's directory). They are written with `/` as the separator on every platform, including absolute paths (`C:/Users/me/.emela/pomes/...` on Windows).
 
 ## 4.2 import `[module.import]`
 
@@ -88,7 +89,14 @@ From other modules, a value can be created only through `Email.parse(...)`. Havi
 
 ## 4.5 Type annotations on public functions `[module.pub-signature]`
 
-The return type, fails, and uses annotations on a public function are optional (parameter types are required by 6.1). When they are omitted, the linter warns, and an LSP code action can insert the inferred result.
+The return type, fails, and uses annotations on a public function are optional (parameter types are required by 6.1). When they are omitted, the inferred result is used (`[type.inference]`), `emela lint` reports W3003 (`[cmd.lint]`), and a quick fix can insert the inferred result (`[lsp.code-action]`).
+
+W3003 is reported for a top-level `pub fn` with a body in the following cases. Hidden sets (`[lsp.code-action]`) do not count as part of the inferred R.
+
+- It omits its return type.
+- It omits its uses clause, and the inferred R is not empty.
+
+Writing the return type and omitting only fails is not reported: it declares that there are no errors (`[type.inference]`).
 
 ## 4.6 Name resolution `[module.resolution]`
 
@@ -126,7 +134,7 @@ fn main() {
 
 - A duplicate in the same namespace is a compile error (E2103). Declaring the same name twice among effect operations, trait functions, fields, or a list of type parameters is the same compile error. Two enums in the same module MAY have variants with the same name; a variant does not collide with a variant of another enum. A variant still collides with any other constructor of the module (a type with fields, an error, a handler with fields) and with a type of the same name: `type Green` and a variant `Green` are duplicates.
 - When a name V is a variant of two or more enums of a module M that are visible at that place, the unqualified V and `M.V` are a compile error (E2114), and `import M.{V}` imports two different definitions with the same name (E2103). Variants that are not pub do not count outside their module. `E.V` is never ambiguous.
-- A built-in handler (marked `@intrinsic` in the bundled sources) MAY have the same name as the one effect it implements (`State`, `Tasks`, `Semaphore`, `Queue`, 8.8, 11.2, 11.8, 11.9, and `Generator`, `[api.std.generator]`). The name refers to the handler where it is followed by parentheses in an item of a with or a layer or on the right of `by` (`with q = Queue(capacity: 1)`), and to the effect everywhere else (a uses clause, `use E`, `x <- E`, `L of E`, the E of `E.M(...)`). Until 0.30, it also refers to the handler in those items without parentheses (`with tasks = Tasks`, W4101, `[effect.with]`). A handler written by a user with the name of an effect in the same module is still E2103.
+- A built-in handler (marked `@intrinsic` in the bundled sources) MAY have the same name as the one effect it implements (`State`, `Tasks`, `Semaphore`, `Queue`, 8.8, 11.2, 11.8, 11.9, and `Generator`, `[api.std.generator]`). The name refers to the handler where it is followed by parentheses in an item of a with or a layer or on the right of `by` (`with q = Queue(capacity: 1)`), and to the effect everywhere else (a uses clause, `use E`, `x <- E`, `L of E`, the E of `E.M(...)`, a named item `x = E` without parentheses). Until 0.30, it also refers to the handler in those items without parentheses (`with tasks = Tasks`, W4101, `[effect.with]`). A handler written by a user with the name of an effect in the same module is still E2103.
 - A module's definitions and imports MAY shadow a name with the same name in the Prelude. The compiler warns (W2102). This keeps existing code from breaking when names are added to the Prelude (the same idea as type parameters in 2.3).
 - Built-in modules (String, List, and so on) can be written on the left of `.` without an import. When a name X in a type position is found nowhere, and a built-in module X has a type X with the same name, the name resolves to that type (`Option[List[User]]` can be written without an import). This rule does not apply to source modules.
 - Immediate and Pure (9.5), Async (8.7) and `Io` (`[effect.host-access]`) are visible without an import.
@@ -141,7 +149,7 @@ fn main() {
 - Importing two different definitions with the same name is E2103.
 - When `M.x` looks up a definition that is not pub, E2104 is reported, and checking continues as if the name resolved to that definition.
 - Writing a module name in a type position is E2106, "a module, not a type" (for example, writing `fn f(e: Email)` with only `import Email`).
-- Writing a handler, layer, or trait in a type position is E2106, and writing an effect there is E2110. A `fails` clause accepts only errors and type parameters. A `uses` clause accepts only effects and type parameters. A `use X` expression accepts only effects. `with` and the contents of a layer accept only handlers or layers (and label items, `[effect.label]`). Constraints, derive, impl, and supertraits accept only traits. Anything else is E2106.
+- Writing a handler, layer, or trait in a type position is E2106, and writing an effect there is E2110. A `fails` clause accepts only errors and type parameters. A `uses` clause accepts only effects and type parameters. A `use X` expression accepts only effects. `with` and the contents of a layer accept only handlers or layers (and, in a with, items `X by S`, `[effect.label]`, and, in a named item of a with, an effect or a label, `[effect.with]`). Constraints, derive, impl, and supertraits accept only traits. Anything else is E2106.
 - Inside the modules of the bundled core, the warning for shadowing the Prelude (W2102) is not reported.
 
 ## 4.7 Pome `[module.pome]`
@@ -301,7 +309,7 @@ Fetching and the lock:
 - `direct` fetches with the machine's `git` (`git ls-remote --tags` for the tag list, and a shallow clone of the tag for fetching). The hash is computed locally.
 - A fetched version is checked against the sumdb record regardless of the route. The sumdb is set by the environment variable `EMELA_POMESUMDB` (the default is `https://sum.emela.dev` with its public key embedded in the compiler. The key name stays `sum.emela.ab2m.link`). Setting it to `off` skips the check.
 - When the environment variable `EMELA_POMEPRIVATE` is set to a comma-separated list of source path prefixes, matching Pomes are fetched with `direct` without using the proxy or the sumdb. Prefixes are compared segment by segment (`github.com/acme` matches `github.com/acme/x` but not `github.com/acmex`). This keeps the source paths of unpublished repositories from being sent to the proxy and the sumdb.
-- Fetched versions are extracted to `~/.emela/pomes/<source path>@<version>/` and kept read-only. The source path in the cache is escaped by the same rule as in proxy URLs (each uppercase letter becomes `!` followed by the lowercase letter), so that it does not collide on case-insensitive file systems. The location can be changed with the environment variable `EMELA_POME_CACHE`.
+- Fetched versions are extracted to `~/.emela/pomes/<source path>@<version>/` and kept read-only. `~` is the home directory of the user (`%USERPROFILE%` on Windows). The source path in the cache is escaped by the same rule as in proxy URLs (each uppercase letter becomes `!` followed by the lowercase letter), so that it does not collide on case-insensitive file systems. The location can be changed with the environment variable `EMELA_POME_CACHE`.
 - For each dependency, `Pome.lock` records the source path, version, commit, the `h1:` of the contents, the `h1:` of `Pome.toml`, and the list of files that contain `@external` (omitted if there are none). A Pome reachable only from the test dependency graph gets `dev = true`, and `build` and `run` do not fetch it. The `emela pome` commands write it, and it is not edited by hand. An application (a Pome with `main.emel`) has a lock, and a library MAY have one. The depending side does not use the lock of a dependency.
 - The sumdb is checked when a version not yet in the lock is written to the lock (by the `emela pome` commands). If it does not match the sumdb record, the version is not written to the lock and the command fails with an error.
 - `check`, `build`, `run`, and `test` fetch a dependency listed in the lock if it is not in the cache, and use it after verifying the hash in the lock. They do not rewrite the lock and do not query the sumdb. A dependency in `Pome.toml` but not in the lock is an error, and the message points to `emela pome install`. A hash mismatch is an error, as suspected tampering. The language server does not access the network and reports missing dependencies as diagnostics.

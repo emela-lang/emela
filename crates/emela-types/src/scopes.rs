@@ -99,12 +99,16 @@ impl Scopes {
     }
 
     pub(crate) fn new_row_var(&mut self, v: RowVar, span: Option<Span>) {
+        self.new_row_var_in(v, self.current, span);
+    }
+
+    pub(crate) fn new_row_var_in(&mut self, v: RowVar, scope: ScopeId, span: Option<Span>) {
         let i = v.index() as usize;
         if self.row_vars.len() <= i {
             self.row_vars.resize(i + 1, 0);
             self.row_spans.resize(i + 1, None);
         }
-        self.row_vars[i] = self.current;
+        self.row_vars[i] = scope;
         self.row_spans[i] = span;
     }
 

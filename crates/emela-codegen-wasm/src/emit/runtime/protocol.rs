@@ -55,8 +55,8 @@ const TEST_DONE_LINE: &[u8] = b"\x1eemela-test {\"event\":\"done\"}\n";
 ///
 /// Showing can raise a defect (a `show` that panics, or a failed assert in it). This function
 /// leaves that defect in `G_DEFECT` and leaves the decision to its caller: `test_result` takes it
-/// and reports it for the running test; `cause_to_string` leaves it pending, so the program
-/// reports it as a defect at the end; `finish` reports the failure as an empty `error: ` line and
+/// and reports it for the running test; `cause_to_string` leaves it pending, and the call of
+/// `Cause.to_string` unwinds with it; `finish` reports the failure as an empty `error: ` line and
 /// exits with 1, leaving that defect pending, like the C runtime's `em_exit`.
 ///
 /// `e` is borrowed: the caller keeps its reference and releases it itself.

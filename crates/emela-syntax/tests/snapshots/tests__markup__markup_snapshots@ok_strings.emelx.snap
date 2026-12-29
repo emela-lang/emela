@@ -1,0 +1,50 @@
+---
+source: crates/emela-syntax/tests/markup.rs
+expression: parse.debug_dump()
+input_file: crates/emela-syntax/test_data/parser/markup/ok_strings.emelx
+---
+ROOT@0..67
+  FN_DECL@0..66
+    FN_KW@0..2 "fn"
+    WHITESPACE@2..3 " "
+    LOWER_NAME@3..4 "f"
+    PARAM_LIST@4..6
+      L_PAREN@4..5 "("
+      R_PAREN@5..6 ")"
+    WHITESPACE@6..7 " "
+    BLOCK_EXPR@7..66
+      L_BRACE@7..8 "{"
+      NEWLINE@8..9 "\n"
+      WHITESPACE@9..11 "  "
+      MARKUP_ELEMENT@11..64
+        MARKUP_L_ANGLE@11..12 "<"
+        MARKUP_NAME@12..13 "p"
+        WHITESPACE@13..14 " "
+        MARKUP_ATTR@14..49
+          MARKUP_NAME@14..19 "title"
+          EQ@19..20 "="
+          STRING@20..49
+            TRIPLE_QUOTE@20..23 "\"\"\""
+            STRING_TEXT@23..34 "\n    hello "
+            INTERP@34..41
+              INTERP_START@34..36 "#{"
+              NAME_REF@36..40
+                LOWER_NAME@36..40 "name"
+              INTERP_END@40..41 "}"
+            STRING_TEXT@41..42 "\n"
+            TRIPLE_QUOTE@42..49 "    \"\"\""
+        NEWLINE_CONT@49..50 "\n"
+        WHITESPACE@50..54 "    "
+        MARKUP_ATTR@54..59
+          MARKUP_NAME@54..55 "b"
+          EQ@55..56 "="
+          STRING@56..59
+            STRING_QUOTE@56..57 "\""
+            STRING_TEXT@57..58 "c"
+            STRING_QUOTE@58..59 "\""
+        NEWLINE_CONT@59..60 "\n"
+        WHITESPACE@60..62 "  "
+        MARKUP_SLASH_R_ANGLE@62..64 "/>"
+      NEWLINE@64..65 "\n"
+      R_BRACE@65..66 "}"
+  NEWLINE@66..67 "\n"

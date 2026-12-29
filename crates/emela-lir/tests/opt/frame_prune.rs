@@ -110,12 +110,34 @@ fn stale_frame_slots_on_the_c_corpus() {
         .collect();
     programs.sort();
     assert!(!programs.is_empty());
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut scanned: Vec<(usize, String, Report, Stats)> = std::thread::scope(|s| {
+        let workers: Vec<_> = (0..threads.min(programs.len()))
+            .map(|_| {
+                s.spawn(|| {
+                    let mut results = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(path) = programs.get(i) else { break };
+                        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+                        let src = std::fs::read_to_string(path).unwrap();
+                        let (m, stats) = heap(&[("main.emel", src.as_str())], Roots::Exported);
+                        results.push((i, name, frame_prune::scan(&m), stats));
+                    }
+                    results
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+            .collect()
+    });
+    scanned.sort_by_key(|(i, _, _, _)| *i);
     let mut total = Totals::default();
-    for path in programs {
-        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
-        let src = std::fs::read_to_string(&path).unwrap();
-        let (m, stats) = heap(&[("main.emel", src.as_str())], Roots::Exported);
-        total.add(&name, frame_prune::scan(&m), stats);
+    for (_, name, report, stats) in scanned {
+        total.add(&name, report, stats);
     }
     total.show("the C corpus");
     // 803 suspension edges, 1,344 saved slots, none stale (2026-11-19). The obstacle is the

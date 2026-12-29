@@ -35,8 +35,7 @@ impl<'a> Lowerer<'a> {
             .into_iter()
             .zip(written)
             .map(|(pos, arg)| {
-                let ty = self.expr_ty(arg);
-                let ty = self.ty(ty);
+                let ty = self.value_ty(arg);
                 (pos, self.expr(arg), ty)
             })
             .collect();
@@ -241,11 +240,11 @@ impl<'a> Lowerer<'a> {
                     return target;
                 }
                 let data = &hir.defs[def];
-                let module = match &data.module {
-                    DefModule::Source(m) => self.modules[*m].name.to_string(),
-                    _ => String::new(),
+                let module = match data.module {
+                    DefModule::Source(m) => self.module_names[m].as_str(),
+                    _ => "",
                 };
-                let Some(op) = Builtin::lookup_intrinsic(&module, &data.name) else {
+                let Some(op) = Builtin::lookup_intrinsic(module, &data.name) else {
                     return Err(self.unsupported(&format!("{module}.{}", data.name), span));
                 };
                 let ty_args = match self.types.type_args.get(callee) {
@@ -275,8 +274,7 @@ impl<'a> Lowerer<'a> {
             }
             Some(Item::Ctor(_) | Item::Error(_)) => match self.ctors.get(def) {
                 Some(&ctor) => {
-                    let mut ty_args = self.ty_args(def, callee);
-                    ty_args.truncate(self.visible_params(def));
+                    let ty_args = self.ctor_ty_args(def, callee);
                     Ok(Target::Ctor(ctor, ty_args))
                 }
                 None => Err(self.unsupported("this constructor", span)),

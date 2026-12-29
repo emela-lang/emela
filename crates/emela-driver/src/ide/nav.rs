@@ -459,7 +459,10 @@ fn symbol_at(program: &TypedProgram, module: ModuleId, offset: TextSize) -> Opti
         }
     }
     for (local, data) in hir.locals.iter() {
-        add(data.span, Symbol::Local(local));
+        // The parameters of an fn written `by e` are not written (`[trait.impl]`).
+        if !data.span.range.is_empty() {
+            add(data.span, Symbol::Local(local));
+        }
     }
     found
         .iter()
@@ -558,8 +561,8 @@ pub enum SymbolKind {
 
 /// Declarations in source order. Declarations that parsed are returned even with syntax errors;
 /// those whose name cannot be read are skipped.
-pub fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
-    let parse = emela_syntax::parse(text);
+pub fn document_symbols(path: &std::path::Path, text: &str) -> Vec<DocumentSymbol> {
+    let parse = emela_syntax::parse_file(path, text);
     parse
         .tree()
         .items()
@@ -611,7 +614,7 @@ pub fn workspace_symbols(analysis: &Analysis, query: &str) -> Vec<WorkspaceSymbo
             continue;
         }
         flatten(
-            document_symbols(analysis.sources[file].text()),
+            document_symbols(analysis.sources[file].path(), analysis.sources[file].text()),
             file,
             &analysis.module(module).name.to_string(),
             &query,

@@ -5,18 +5,21 @@
 //! `(Eq, Pair)`). The head has only distinct type parameters (E3303), so one key has one impl and
 //! impls never overlap (spec 10.2).
 
-use emela_resolve::hir::{DefId, DefKind, DefModule, ImplItem, Item, Program, Res, Span, TypeKind};
+use emela_resolve::hir::{
+    DefId, DefKind, DefModule, ImplItem, Item, Program, Res, Span, TypeKind, TypeParam,
+};
 use std::cell::{Cell, RefCell};
 
 use la_arena::ArenaMap;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smol_str::SmolStr;
 
-use crate::decl::lower::{TyTable, with_traits};
+use crate::decl::lower::{TyTable, prelude_bounds, with_traits};
 use crate::decl::signature::{Signature, Signatures, param_labels};
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::ty::{
-    CAPABILITY, ParamKind, Prim, Row, RowElem, Scheme, TRANSFERABLE, Ty, TyParam, substitute,
+    CAPABILITY, IMMEDIATE, PURE, ParamKind, Prim, Row, RowElem, Scheme, SetKind, TRANSFERABLE, Ty,
+    TyParam, substitute,
 };
 
 /// The traits of the Prelude (spec 10.6) whose implementations for the primitive types and tuples
@@ -315,7 +318,7 @@ pub fn head_def(program: &Program, ty_table: &TyTable, ty: &Ty) -> Option<DefId>
 
 /// Whether a definition of `module` belongs to the bundled core (the Prelude, the built-in modules
 /// and the core sources).
-fn in_core(program: &Program, module: &DefModule) -> bool {
+pub(crate) fn in_core(program: &Program, module: &DefModule) -> bool {
     match module {
         DefModule::Source(m) => program.modules.get(*m).is_some_and(|m| m.is_core),
         DefModule::Prelude | DefModule::Builtin(_) => true,
@@ -764,17 +767,50 @@ fn register(
     };
     let span = head_span(program, def, item);
     let param_defs: Vec<DefId> = item.type_params.iter().map(|tp| tp.def).collect();
-    let self_ty = ty_table.lower(program, &param_defs, self_ref, diags);
+    let kinds = ty_table.impl_param_kinds(program, item);
+    let self_ty = ty_table.lower_head(program, &param_defs, &kinds, self_ref, diags);
     if self_ty == Ty::Error {
         return;
     }
+    let declared: &[TyParam] = match ty_table.con(ty_def) {
+        Some(con) => &ty_table.cons[con].params,
+        None => &[],
+    };
     let params: Vec<TyParam> = item
         .type_params
         .iter()
-        .map(|tp| {
-            let mut p = TyParam::new(program.defs[tp.def].name.clone());
-            with_traits(program, &mut p, tp);
-            p
+        .zip(&kinds)
+        .enumerate()
+        .map(|(i, (tp, &kind))| {
+            let name = program.defs[tp.def].name.clone();
+            match kind {
+                ParamKind::Type => {
+                    for constraint in [IMMEDIATE, PURE] {
+                        for span in prelude_bounds(program, tp, constraint) {
+                            diags.push(Diagnostic {
+                                span: Some(span),
+                                kind: DiagnosticKind::SetConstraintOnNonEffect {
+                                    constraint,
+                                    param: name.clone(),
+                                },
+                            });
+                        }
+                    }
+                    let mut p = TyParam::new(name);
+                    with_traits(program, &mut p, tp);
+                    p
+                }
+                // Every value of the type has the constraints that its declaration puts on the set.
+                ParamKind::Set => {
+                    let set = ty_table.set_kind(ty_def, i).unwrap_or(SetKind::Errors);
+                    let decl_bounds = declared.get(i).map_or(&[][..], |p| p.bounds.as_slice());
+                    check_impl_set_bounds(program, tp, &name, set, decl_bounds, diags);
+                    TyParam {
+                        bounds: decl_bounds.to_vec(),
+                        ..TyParam::set(name)
+                    }
+                }
+            }
         })
         .collect();
     let ty_name = || SmolStr::new(self_ty.display_with(&ty_table.cons, &params).to_string());
@@ -819,7 +855,7 @@ fn register(
         let Ty::Fn(fn_ty) = &sig.scheme.ty else {
             continue;
         };
-        if fn_ty.params.len() != f.params.len() && !f.is_delegated {
+        if fn_ty.params.len() != f.params.len() {
             diags.push(Diagnostic {
                 span: Some(f.name.span),
                 kind: DiagnosticKind::ImplFnParamCount {
@@ -862,4 +898,94 @@ fn register(
             params,
         },
     );
+}
+
+/// Checks the bounds written on a set type parameter in an impl head (`impl Server[E, R: ...]: T`).
+///
+/// - `Capability` and `Transferable` are E4408 (`[trait.builtin]`).
+/// - `Immediate` and `Pure` on an error set are E4304 (`[type.effect-bound]`).
+/// - `Immediate` and `Pure` on an effect set are accepted when the type's own declaration already
+///   puts them on that parameter, and otherwise `not supported yet` (impls are not conditional on
+///   effect set constraints).
+/// - Trait bounds on set type parameters are `not supported yet` (`[type.effect-bound]`).
+fn check_impl_set_bounds(
+    program: &Program,
+    tp: &TypeParam,
+    name: &SmolStr,
+    set: SetKind,
+    decl_bounds: &[SmolStr],
+    diags: &mut Vec<Diagnostic>,
+) {
+    let capability = program.prelude_def(CAPABILITY);
+    let transferable = program.prelude_def(TRANSFERABLE);
+    let immediate = program.prelude_def(IMMEDIATE);
+    let pure = program.prelude_def(PURE);
+    for &(res, span) in &tp.bounds {
+        let Res::Def(d) = res else {
+            continue;
+        };
+        if program.defs[d].kind != DefKind::Trait {
+            continue;
+        }
+        let value_constraint = if Some(d) == capability {
+            Some(CAPABILITY)
+        } else if Some(d) == transferable {
+            Some(TRANSFERABLE)
+        } else {
+            None
+        };
+        if let Some(constraint) = value_constraint {
+            diags.push(Diagnostic {
+                span: Some(span),
+                kind: DiagnosticKind::ValueConstraintOnSet {
+                    constraint,
+                    param: name.clone(),
+                    set,
+                },
+            });
+            continue;
+        }
+        let constraint = if Some(d) == immediate {
+            Some(IMMEDIATE)
+        } else if Some(d) == pure {
+            Some(PURE)
+        } else {
+            None
+        };
+        if let Some(constraint) = constraint {
+            if set != SetKind::Effects {
+                diags.push(Diagnostic {
+                    span: Some(span),
+                    kind: DiagnosticKind::SetConstraintOnNonEffect {
+                        constraint,
+                        param: name.clone(),
+                    },
+                });
+            } else {
+                let implied = if constraint == PURE {
+                    decl_bounds.iter().any(|b| b == PURE)
+                } else {
+                    decl_bounds.iter().any(|b| b == IMMEDIATE || b == PURE)
+                };
+                if !implied {
+                    diags.push(Diagnostic {
+                        span: Some(span),
+                        kind: DiagnosticKind::Unsupported {
+                            what: "effect set constraints on impl type parameters",
+                        },
+                    });
+                }
+            }
+            continue;
+        }
+        diags.push(Diagnostic {
+            span: Some(span),
+            kind: DiagnosticKind::Unsupported {
+                what: match set {
+                    SetKind::Effects | SetKind::Caps => "trait bounds on effect sets",
+                    SetKind::Errors => "trait bounds on error sets",
+                },
+            },
+        });
+    }
 }

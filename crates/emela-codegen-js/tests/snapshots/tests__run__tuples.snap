@@ -11,21 +11,21 @@ function swap(t$0) {
   return [b$2, a$1];
 }
 
-function classify(t$3) {
-  if (t$3[0] === 0) {
+function classify(t$0) {
+  if (t$0[0] === 0) {
     return "zero first";
   }
-  if (t$3[1] === "x") {
+  if (t$0[1] === "x") {
     return "x second";
   }
-  const n$4 = t$3[0];
-  const s$5 = t$3[1];
-  return `${n$4} ${s$5}`;
+  const n$1 = t$0[0];
+  const s$2 = t$0[1];
+  return `${n$1} ${s$2}`;
 }
 
 function main() {
-  const p$6 = swap(["y", 5]);
-  return `${classify(p$6)}\n${classify([0, "q"])}\n${classify([1, "x"])}\n${$showBool($eq(p$6, [5, "y"]))}`;
+  const p$0 = swap(["y", 5]);
+  return `${classify(p$0)}\n${classify([0, "q"])}\n${classify([1, "x"])}\n${$showBool($eq(p$0, [5, "y"]))}`;
 }
 
 export { main };

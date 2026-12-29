@@ -35,10 +35,11 @@ use crate::ir::{
     BinOp, BundledFile, Callee, CtorRef, EffectDef, EffectId, EnumId, Expr, FiberOp, FnId,
     HostExport, Lit, Local, Module, OpDef, OpTy, Origin, Pat, Type, TypeId,
 };
-use crate::opt::{CoreFn, CoreFns};
+use crate::opt::{CoreFn, CoreFns, suspension, unmade};
 
 mod builtin_handler;
 mod builtin_impls;
+mod bundled;
 mod call;
 mod derive_std;
 mod expr;
@@ -46,6 +47,7 @@ mod fiber;
 mod generator;
 mod handler;
 mod host;
+pub use host::lib_relative;
 mod local_fn;
 mod member;
 mod operators;
@@ -56,6 +58,7 @@ mod traits;
 mod types;
 mod with;
 
+use bundled::Bundled;
 use fiber::{OnFailure, RuntimeCall, StartCall, TaskItem};
 use local_fn::Lifted;
 use suspend::Specialization;
@@ -179,10 +182,14 @@ pub fn lower_with(
     optimize: bool,
 ) -> Result<Lowered, Vec<LowerError>> {
     let hir = input.hir;
+    let modules = input.modules.iter();
+    let module_names = modules.map(|(id, m)| (id, m.name.to_string())).collect();
     let mut cx = Lowerer {
         hir,
         types: input.types,
         modules: input.modules,
+        module_names: &module_names,
+        bundled: Bundled::new(hir, input.modules, &module_names),
         sources: &input.sources,
         entry: input.entry,
         tests: &input.tests,
@@ -220,7 +227,7 @@ pub fn lower_with(
         fn_name: String::new(),
         fn_origin: None,
         line_starts: ArenaMap::default(),
-        derive_std: derive_std::Lookups::default(),
+        derive_std: derive_std::Names::default(),
         core_fns: FxHashMap::default(),
     };
     if roots == Roots::Exported {
@@ -344,12 +351,16 @@ pub fn lower_with(
     // f(x) }`) becomes a candidate; δ left it alone before monomorphisation because of its set
     // type parameters. The rule keeps its budget and counter; see `opt::reduce::delta`.
     if optimize {
-        stats.handlers += resolve_handlers(&mut mono);
+        resolve_handlers(&mut mono, &mut stats);
         let core_fns = post_mono_core_fns(&mono.origins, &cx.core_fns);
         stats.merge(crate::opt::after_monomorphization(
             &mut mono.module,
             &core_fns,
             crate::opt::Options::default(),
+            match roots {
+                Roots::Tests => crate::opt::ceval::TEST_FUEL,
+                _ => crate::opt::ceval::FUEL,
+            },
         ));
     }
     let tests = match roots {
@@ -365,26 +376,37 @@ pub fn lower_with(
 
 /// Resolves the handlers known at compile time ([`crate::opt::handlers`]) in the monomorphic
 /// module, and drops the functions that nothing calls after it by monomorphizing again from the
-/// same roots.
-fn resolve_handlers(mono: &mut crate::mono::Monomorphized) -> u32 {
+/// same roots. The scheduler goes too if nothing that may suspend is left
+/// ([`crate::opt::suspension`]). If it stays, the code for the values that this program does not
+/// make goes first ([`crate::opt::unmade`]).
+fn resolve_handlers(mono: &mut crate::mono::Monomorphized, stats: &mut crate::opt::Stats) {
     let resolved = crate::opt::handlers::static_handlers(&mut mono.module, &mono.roots);
-    crate::opt::check(&mono.module);
-    if resolved == 0 {
-        return 0;
+    stats.handlers += resolved.calls;
+    let scheduler = mono.module.scheduler;
+    if !resolved.changed && scheduler.is_none() {
+        return;
     }
     let mut roots = mono.roots.clone();
     let program_roots = roots.len();
-    roots.extend((mono.module.scheduler.iter()).flat_map(crate::ir::Scheduler::functions));
+    let used = scheduler.filter(|_| suspension::can_suspend(&mono.module, &roots));
+    if let Some(scheduler) = used {
+        stats.unmade += unmade::remove(&mut mono.module, &roots);
+        roots.extend(scheduler.functions());
+    } else if scheduler.is_some() {
+        suspension::answer(&mut mono.module);
+    }
     let mut new = crate::mono::monomorphize_traced(&mono.module, &roots);
     if let Ok(functions) = new.roots.split_off(program_roots).try_into() {
         new.module.scheduler = Some(crate::ir::Scheduler::new(functions));
+    } else if scheduler.is_some() {
+        suspension::clear_marks(&mut new.module);
     }
+    crate::opt::check(&new.module);
     // From the new functions to those lowering made. A copy for a handler has none.
     new.origins = (new.origins.iter())
         .filter_map(|(f, &old)| Some((f, *mono.origins.get(old)?)))
         .collect();
     *mono = new;
-    resolved
 }
 
 /// The [`CoreFns`] map of the monomorphic module: every output function whose input lowering
@@ -392,11 +414,12 @@ fn resolve_handlers(mono: &mut crate::mono::Monomorphized) -> u32 {
 /// is followed through [`Monomorphized::origins`] (output function → the input function it copies)
 /// and lowering's map (input function → [`CoreFn`]). Without the rebuild, δ would treat a
 /// monomorphised `List.fold` or `List.reverse` as an ordinary function and copy it into every
-/// caller.
+/// caller. The calls of a [`CoreFn::Answered`] have been answered by now.
 fn post_mono_core_fns(origins: &ArenaMap<FnId, FnId>, core_fns: &CoreFns) -> CoreFns {
     origins
         .iter()
         .filter_map(|(new, &old)| core_fns.get(&old).map(|&kind| (new, kind)))
+        .filter(|&(_, kind)| kind != CoreFn::Answered)
         .collect()
 }
 
@@ -404,6 +427,10 @@ struct Lowerer<'a> {
     hir: &'a Program,
     types: &'a ProgramTypes,
     modules: &'a ModuleMap,
+    /// The names of the modules (`Std.Task`).
+    module_names: &'a ArenaMap<ModuleId, String>,
+    /// The definitions of the bundled modules by name (`lower/bundled.rs`).
+    bundled: Bundled<'a>,
     sources: &'a ArenaMap<ModuleId, &'a str>,
     entry: Option<ModuleId>,
     tests: &'a [DefId],
@@ -487,8 +514,8 @@ struct Lowerer<'a> {
     fn_origin: Option<Arc<Origin>>,
     /// The offsets of the line starts of the modules that [`Lowerer::source_line`] has read.
     line_starts: ArenaMap<ModuleId, Vec<usize>>,
-    /// What the derived impls of std traits look up, once (`derive_std.rs`).
-    derive_std: derive_std::Lookups,
+    /// The names that the derived impls of std traits cannot take (`derive_std.rs`).
+    derive_std: derive_std::Names,
     /// The bundled core functions a Core IR pass recognises by identity (`opt::CoreFn`), by IR
     /// function. [`Lowerer::fn_id`] records every copy, `$suspend` ones too. Passed to
     /// [`crate::opt::run`]; not stored in the module, which monomorphization rebuilds.
@@ -712,7 +739,7 @@ impl<'a> Lowerer<'a> {
             .filter(|&i| matches!(params[i].kind, emela_types::ParamKind::Set))
             .collect();
         let ret = match &sig.scheme.ty {
-            Ty::Fn(f) => self.ty(&f.ret),
+            Ty::Fn(f) if !matches!(self.hir.item(def), Some(Item::Const(_))) => self.ty(&f.ret),
             ty => self.ty(ty),
         };
         (ret, params.len(), sets)
@@ -834,7 +861,8 @@ impl<'a> Lowerer<'a> {
     /// also need it, to pass it on to function arguments. Async is provided by the runtime
     /// (spec 8.3, 13.3) and has no handler value, so it needs no table.
     fn takes_ev(&self, def: DefId) -> bool {
-        matches!(self.types.sigs.get(def).map(|s| &s.scheme.ty), Some(Ty::Fn(f)) if self.row_needs_ev(&f.uses))
+        !matches!(self.hir.item(def), Some(Item::Const(_)))
+            && matches!(self.types.sigs.get(def).map(|s| &s.scheme.ty), Some(Ty::Fn(f)) if self.row_needs_ev(&f.uses))
     }
 
     /// Whether to pass the evidence table when calling a value of function type: always, whatever
@@ -951,10 +979,7 @@ impl<'a> Lowerer<'a> {
         let name = self.hir.defs[op].name.to_string();
         let suspend = matches!(self.hir.item(op), Some(Item::Op(o)) if o.sig.is_suspend);
         let types = self.types;
-        let Some((Ty::Fn(f), n)) = types
-            .sigs
-            .get(op)
-            .map(|s| (&s.scheme.ty, s.scheme.params.len()))
+        let Some((Ty::Fn(f), scheme)) = types.sigs.get(op).map(|s| (&s.scheme.ty, &s.scheme))
         else {
             return OpDef {
                 suspend,
@@ -964,9 +989,20 @@ impl<'a> Lowerer<'a> {
         // The scheme's parameters are the effect's, then the operation's own. A declared type has
         // no type variables, and its set parameters are read as possibly suspending (as in a
         // generic signature).
-        let own = n.saturating_sub(args.len());
+        // The capability sets that the types of a declaration hide (`[type.rules]`) are not among
+        // the operation's own: a call gives no type for them, so they are summarized here.
+        let mut own = 0;
         let mut subst = args.to_vec();
-        subst.extend((0..own).map(|i| self.module.type_param(i)));
+        for p in scheme.params.iter().skip(args.len()) {
+            let arg = match &p.caps {
+                Some(tags) => Type::Set(self.caps_summary(tags)),
+                None => {
+                    own += 1;
+                    Type::Param(own - 1)
+                }
+            };
+            subst.push(self.module.intern(arg));
+        }
         let outer = (self.current_def.take(), self.spec);
         self.spec = Specialization::MAX;
         let mut params: Vec<TypeId> = f.params.iter().map(|t| self.ty(t)).collect();
@@ -1260,9 +1296,8 @@ impl<'a> Lowerer<'a> {
         if !self.modules.is_core(module) {
             return None;
         }
-        let module = self.modules[module].name.to_string();
         let name = self.hir.defs[def].name.as_str();
-        match (module.as_str(), name) {
+        match (self.module_names[module].as_str(), name) {
             ("Option", "or") => Some(CoreFn::OptionOr),
             ("List", "fold") => Some(CoreFn::ListFold),
             ("List", "map") => Some(CoreFn::ListMap),
@@ -1277,6 +1312,7 @@ impl<'a> Lowerer<'a> {
             // a user's.
             ("Std.Array", "map") => Some(CoreFn::ArrayMap),
             ("Std.Array", "fold") => Some(CoreFn::ArrayFold),
+            (suspension::SCHEDULER, _) if suspension::is_answered(name) => Some(CoreFn::Answered),
             _ => None,
         }
     }
@@ -1325,7 +1361,7 @@ impl<'a> Lowerer<'a> {
         };
         match &data.module {
             DefModule::Source(m) if Some(*m) == self.entry => name,
-            DefModule::Source(m) => format!("{}.{name}", self.modules[*m].name),
+            DefModule::Source(m) => format!("{}.{name}", self.module_names[*m]),
             DefModule::Prelude => name,
             DefModule::Builtin(m) => format!("{m}.{name}"),
         }
@@ -1338,7 +1374,7 @@ impl<'a> Lowerer<'a> {
         // `User: Show.show`.
         let name = match self.hir.defs[def].module {
             DefModule::Source(m) if Some(m) == self.entry => {
-                format!("{}.{name}", self.modules[m].name)
+                format!("{}.{name}", self.module_names[m])
             }
             _ => name,
         };

@@ -2,7 +2,7 @@
  *
  * Builtins follow the JS runtime (crates/emela-codegen-js/src/runtime.mjs) exactly: the same
  * results, the same defect messages. */
-/* poll(2), pipe(2), clock_gettime and pthreads for the event loop (spec 12.6). */
+/* poll(2), pipe(2), clock_gettime and pthreads for the event loop (`[ext.c-host]`). */
 #define _POSIX_C_SOURCE 200809L
 #if defined(__APPLE__)
 #define _DARWIN_C_SOURCE
@@ -23,12 +23,12 @@
 #include <time.h>
 #include <unistd.h>
 
-/* The exit codes of spec appendix B. */
+/* The exit codes of `[cmd]`. */
 #define EM_EXIT_ERROR 1
 #define EM_EXIT_DEFECT 101
 /* A leak found by the check at exit (EMELA_LEAK_CHECK). */
 #define EM_EXIT_LEAK 99
-/* The run was unwound as interrupted (spec 14.5). */
+/* The run was unwound as interrupted. */
 #define EM_EXIT_INTERRUPTED 130
 /* A write to a standard output whose reader has closed it ended the program
  * (`[api.std.process]`): 128 + SIGPIPE, which the runtime ignores. */
@@ -252,6 +252,7 @@ const em_desc em_desc_string = {EM_KIND_STRING, 0, 0, -1, "String", NULL, em_ref
 const em_desc em_desc_cons_val = {EM_KIND_FIELDS, 2, 0, -1, "cons", NULL, em_refs_cons_val};
 const em_desc em_desc_cons_ref = {EM_KIND_FIELDS, 2, 0, -1, "cons", NULL, em_refs_cons_ref};
 const em_desc em_desc_box_val = {EM_KIND_FIELDS, 1, 0, -1, "box", NULL, em_refs_none};
+const em_desc em_desc_box_ref = {EM_KIND_FIELDS, 1, 0, -1, "box", NULL, em_refs_one};
 const em_desc em_desc_cell_val = {EM_KIND_FIELDS, 1, 0, -1, "cell", NULL, em_refs_none};
 const em_desc em_desc_cell_ref = {EM_KIND_FIELDS, 1, 0, -1, "cell", NULL, em_refs_one};
 static const em_desc em_desc_evidence = {EM_KIND_EVIDENCE, 0, 0, -1, "evidence", NULL,
@@ -280,6 +281,14 @@ static em_ref em_some(em_word w, bool ref) {
 
 em_ref em_box(em_word w) {
   em_ref o = em_alloc(&em_desc_box_val, 1);
+  o->slots[0] = w;
+  return o;
+}
+
+/* An `Any` box whose slot 0 is a reference it owns. A value held by value is boxed into its own
+ * object before it is wrapped for `Any`; this box releases that object when it is dropped. */
+em_ref em_box_ref(em_word w) {
+  em_ref o = em_alloc(&em_desc_box_ref, 1);
   o->slots[0] = w;
   return o;
 }
@@ -425,7 +434,7 @@ int32_t em_str_eq(em_ref a, em_ref b) {
   return n == EM_STR_LEN(b) && memcmp(EM_STR_BYTES(a), EM_STR_BYTES(b), n) == 0;
 }
 
-/* By bytes: the order of UTF-8 bytes is the order of code points (spec 16.2). */
+/* By bytes: the order of UTF-8 bytes is the order of code points (`[target.string]`). */
 int32_t em_str_cmp(em_ref a, em_ref b) {
   size_t na = EM_STR_LEN(a), nb = EM_STR_LEN(b);
   int c = memcmp(EM_STR_BYTES(a), EM_STR_BYTES(b), na < nb ? na : nb);
@@ -570,7 +579,7 @@ em_ref em_string_split(em_ref s, em_ref sep) {
   em_list_builder b = {NULL, NULL};
   size_t n = EM_STR_LEN(s), m = EM_STR_LEN(sep);
   const char *bytes = EM_STR_BYTES(s);
-  /* Grapheme clusters (spec 16.2), the same as `String.chars`. */
+  /* Grapheme clusters (`[target.string]`), the same as `String.chars`. */
   if (m == 0) return em_string_chars(s);
   size_t start = 0;
   for (;;) {
@@ -593,7 +602,7 @@ em_ref em_string_join(em_ref parts, em_ref sep) {
   return em_buf_finish(&b);
 }
 
-/* The 25 characters with the Unicode White_Space property (spec 16.2). */
+/* The 25 characters with the Unicode White_Space property (`[target.string]`). */
 static bool em_is_white_space(uint32_t c) {
   return (c >= 0x09 && c <= 0x0D) || c == 0x20 || c == 0x85 || c == 0xA0 || c == 0x1680 ||
          (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F ||
@@ -1171,7 +1180,7 @@ static void em_next_decimal(const char *s, char *out, size_t size) {
 }
 
 /* JS `Number.prototype.toString` (the shortest digits that read back as the same number), with
- * `.0` added to a finite integral value (spec 10.6). For a precision p, `%.*e` writes the
+ * `.0` added to a finite integral value (`[trait.builtin]`). For a precision p, `%.*e` writes the
  * nearest p-digit decimal, but that is not always the shortest round-tripping one. At a power
  * of two x the rounding interval reaches half an ulp above x and only a quarter of an ulp
  * below, so the nearest p-digit decimal can sit just below x while the p-digit decimal one
@@ -1315,7 +1324,7 @@ static int32_t em_float_to_int(double x, double r) {
 
 int32_t em_float_to_int_defect(double x) { return em_float_to_int(x, NAN); }
 int32_t em_float_ceil(double x) { return em_float_to_int(x, ceil(x)); }
-/* 0.5 rounds away from zero (spec 16.1). */
+/* 0.5 rounds away from zero (`[target.number]`). */
 int32_t em_float_round(double x) { return em_float_to_int(x, round(x)); }
 int32_t em_float_truncate(double x) { return em_float_to_int(x, trunc(x)); }
 
@@ -1361,8 +1370,8 @@ int64_t em_lushr(int64_t a, int32_t by) {
 
 /* ---- Showing ---- */
 
-/* A string as written in source (spec 10.6): `"`, `\`, `#` before `{`, and control characters
- * are escaped as the JS runtime's `$showString` does. */
+/* A string as written in source (`[trait.builtin]`): `"`, `\`, `#` before `{`, and control
+ * characters are escaped as the JS runtime's `$showString` does. */
 em_ref em_show_string(em_ref s) {
   em_buf b = {NULL, 0, 0};
   const char *p = EM_STR_BYTES(s);
@@ -1417,9 +1426,9 @@ enum {
   EM_DEFECT_MESSAGE,
   /* What the scheduler notes about it, or NULL. */
   EM_DEFECT_MARKS,
-  /* The location of a failed assert (spec 13.2), a static String, or NULL. */
+  /* The location of a failed assert (`[test.assert]`), a static String, or NULL. */
   EM_DEFECT_LOCATION,
-  /* Whether it is a const's reference to itself (spec 5.6). */
+  /* Whether it is a const's reference to itself (`[data.const]`). */
   EM_DEFECT_SELF_REFERENCE,
   EM_DEFECT_SLOTS,
 };
@@ -1427,8 +1436,8 @@ enum {
 static const uint8_t em_refs_defect[EM_DEFECT_SLOTS] = {1, 1, 0, 0};
 static const em_desc em_desc_defect = {EM_KIND_FIELDS, EM_DEFECT_SLOTS, 0, -1, "defect", NULL,
                                        em_refs_defect, 0, NULL};
-/* A continuation unwound as interrupted (11.4, 14.5), without a message. It unwinds like a defect,
- * but `Exit.attempt` does not catch it. */
+/* A continuation unwound as interrupted (`[task.interrupt]`), without a message. It unwinds like
+ * a defect, but `Exit.attempt` does not catch it. */
 static const em_desc em_desc_interrupted = {EM_KIND_FIELDS, EM_DEFECT_SLOTS, 0, -1, "interrupted",
                                             NULL, em_refs_defect, 0, NULL};
 
@@ -1670,7 +1679,7 @@ em_ref em_from_host_bytes(em_bytes r, const char *function) {
   return b;
 }
 
-/* ---- Suspension (spec 14.5) ----
+/* ---- Suspension (`[dyn.suspend]`) ----
  *
  * The rules of tasks, interruptions and exhaustion are in the scheduler written in Emela
  * (`Rootstock.Scheduler`), whose functions the program gives in `em_sched`. What it needs of the
@@ -1950,7 +1959,7 @@ static em_ref em_exit_new(int32_t tag, em_word value, bool ref) {
   return o;
 }
 
-/* Notes of later failures shown after a failure (spec 11.2): the error values they belong to,
+/* Notes of later failures shown after a failure (`[task.group]`): the error values they belong to,
  * and the lines, for the rest of the run. JS keeps them in the `$Fail` wrapper, which C does
  * not have. */
 static em_vec em_note_errors;
@@ -2030,12 +2039,17 @@ static em_ref em_show_failure(em_ref e) {
   return em_buf_finish(&b);
 }
 
+/* NULL when the `show` of the error raised a defect, which stays pending for the caller. */
 em_ref em_cause_to_string(em_ref c) {
   em_buf b = {NULL, 0, 0};
   em_ref v = c->slots[1].p;
   if (c->slots[0].i == EM_CAUSE_FAIL) {
     em_dup(v);
     em_ref shown = em_show_failure(v);
+    if (em_defect != NULL) {
+      em_drop(shown);
+      return NULL;
+    }
     em_buf_puts(&b, "error: ");
     if (shown != NULL) em_buf_put(&b, EM_STR_BYTES(shown), EM_STR_LEN(shown));
     em_drop(shown);
@@ -2168,7 +2182,7 @@ void em_release_failed(em_ref d, em_ref name) { em_release_ended(d, name); }
 
 void em_release_raised(em_ref name) { em_release_ended(NULL, name); }
 
-/* ---- `suspend fn` external functions and the event loop (spec 12.6) ----
+/* ---- `suspend fn` external functions and the event loop (`[ext.c-host]`) ----
  *
  * A task (`em_task`) stands for a call of a `suspend fn` external function. The wrapper makes it,
  * calls the host function and then `em_task_end`: a task completed in place gives its value at
@@ -2277,8 +2291,8 @@ static pthread_mutex_t em_inbox_lock = PTHREAD_MUTEX_INITIALIZER;
 static em_htask *em_inbox_head = NULL, *em_inbox_tail = NULL;
 static em_twice *em_inbox_twice = NULL;
 
-/* The task table (the handles of spec 12.6). Guarded by `em_inbox_lock`: completions look handles
- * up from any thread. */
+/* The task table (the handles of `[ext.c-host]`). Guarded by `em_inbox_lock`: completions look
+ * handles up from any thread. */
 typedef struct em_slot {
   /* The task, or NULL when the slot is free. */
   em_htask *task;
@@ -2473,7 +2487,7 @@ static em_htask *em_slot_find(em_task *h, const char **function, const char *cal
 
 /* Frees the retired tasks (back in the event loop). Their slots become free, after the others.
  * The arguments they kept are dropped then: a retired task has completed, so the host no longer
- * uses their bytes (spec 12.4). */
+ * uses their bytes (`[ext.boundary]`). */
 static void em_loop_collect(void) {
   if (em_retired == NULL) return;
   em_htask *freed = em_retired;
@@ -2922,8 +2936,7 @@ em_word em_task_end(em_task *h) {
     em_frame_push(fr);
     return em_zero();
   }
-  /* Interrupted before it waited. */
-  em_kernel_cancel(call);
+  /* Interrupted before it waited: `host_wait` has cancelled the call. */
   em_drop(call);
   return em_zero();
 }
@@ -2976,6 +2989,8 @@ static void em_reg_fire(em_reg *g) {
   cb(h, ctx);
 }
 
+static bool em_run_over;
+
 /* One turn of the event loop: waits (unless `block` is false) for the first timer, a file
  * descriptor or a completion from another thread, and runs what is ready. */
 static void em_loop_turn(bool block) {
@@ -3011,8 +3026,11 @@ static void em_loop_turn(bool block) {
     abort();
   }
   em_loop_now = em_now_ms();
+  /* Timers registered during this turn (from inbox delivery, fd callbacks or timer callbacks)
+   * wait for the next turn. */
+  uint64_t limit = em_reg_seq;
   em_loop_inbox();
-  for (size_t i = 1; ready > 0 && i < n; i++) {
+  for (size_t i = 1; !em_run_over && ready > 0 && i < n; i++) {
     if (pfds[i].revents == 0) continue;
     /* Still registered? An earlier callback may have completed its task. */
     for (size_t k = 0; k < em_fds.len; k++) {
@@ -3024,9 +3042,7 @@ static void em_loop_turn(bool block) {
   }
   free(pfds);
   free(seqs);
-  /* Timers registered by these callbacks wait for the next turn. */
-  uint64_t limit = em_reg_seq;
-  while (em_timers.len > 0) {
+  while (!em_run_over && em_timers.len > 0) {
     em_reg *g = em_timers.items[0];
     if (g->at > em_loop_now || g->seq >= limit) break;
     em_reg_fire(g);
@@ -3092,6 +3108,16 @@ static void em_main_run(em_ref self, em_ref ev) {
 static void em_main_done(em_ref self, em_ref ev) {
   (void)self;
   em_drop(ev);
+  em_ref thrown = em_run_result.mode == EM_THROW ? em_thrown(em_run_result.value.p) : EM_NONE;
+  em_dup(em_state);
+  em_ref crash = em_sched->crashed(em_state, thrown);
+  /* The code of Emela has a `None` of its own, so the constructor is compared, not the address. */
+  if (crash->hdr.desc->tag != em_desc_none.tag) {
+    em_ref defect = crash->slots[0].p->slots[1].p;
+    em_dup(defect);
+    em_run_end(em_in_ref(EM_THROW, defect));
+  }
+  em_drop(crash);
   em_run_over = true;
 }
 
@@ -3102,18 +3128,16 @@ static struct {
 } em_main_run_value = {EM_STATIC_HDR(&em_desc_main), {.fn = (em_fnptr)em_main_run}},
   em_main_done_value = {EM_STATIC_HDR(&em_desc_main), {.fn = (em_fnptr)em_main_done}};
 
-/* Ends the run with a defect: a second completion after the first one was delivered. What waits is
- * dropped. */
+/* Ends the run with a defect: a second completion after the first one was delivered. The main code
+ * unwinds first, which runs its releases. */
 static void em_task_fail_run(em_ref message) {
   em_ref state = em_run_state != NULL ? em_run_state : em_state;
   if (!em_in_run || em_run_over || state == NULL) {
     em_drop(message);
     return;
   }
-  em_run_end(em_in_defect(message));
-  em_run_over = true;
   em_dup(state);
-  em_sched->abandon(state);
+  em_sched->crash(state, em_cause_of(em_defect_new(&em_desc_defect, message, NULL)));
 }
 
 /* Calls what `Kernel.later` was given before the turn of the event loop. */
@@ -3174,8 +3198,8 @@ void em_run(em_word (*entry)(void), int32_t repr, bool suspends) {
  * with EPIPE instead of ending the process. `stdout` is buffered, so the failure shows up at the
  * write or flush that hands the buffer to the host, which may be a later write than the one whose
  * text was lost, or the flush before a write to standard error. Either way, that write does not
- * return normally: the main code of the launch is interrupted (11.4), the code that wrote
- * unwinds as interrupted, and later writes to standard output are discarded. `em_exit` then
+ * return normally: the main code of the launch is interrupted (`[task.interrupt]`), the code that
+ * wrote unwinds as interrupted, and later writes to standard output are discarded. `em_exit` then
  * writes nothing and exits with 141. A closed standard error discards the write. Other write
  * errors are ignored, as they were before these streams were specified. */
 
@@ -3254,6 +3278,20 @@ void em_write_stderr(const char *bytes, size_t n, bool newline) {
 
 static bool em_started = false;
 
+/* Opens `/dev/null` for each standard stream that is closed: reading it gives an empty input, and what
+ * is written to it is discarded. Otherwise the wake pipe, or a file opened later, would get its
+ * number. */
+static void em_open_closed_streams(void) {
+  for (int fd = STDIN_FILENO; fd <= STDERR_FILENO; fd++) {
+    if (fcntl(fd, F_GETFD) != -1 || errno != EBADF) continue;
+    /* The streams below are open, so this is the lowest free number, which `open` gives. */
+    if (open("/dev/null", O_RDWR) < 0) {
+      perror("emela: /dev/null");
+      abort();
+    }
+  }
+}
+
 /* The arguments of the process after the name of the program (`Args` of `Std.Process`). */
 static int em_argc = 0;
 static char **em_argv = NULL;
@@ -3261,8 +3299,10 @@ static char **em_argv = NULL;
 void em_start(int argc, char **argv) {
   if (em_started) return;
   em_started = true;
-  /* A write to a closed pipe fails with EPIPE instead (`[target.native.run]`). */
+  /* A write to a closed pipe fails with EPIPE instead (`[target.native.run]`), also of the messages
+   * below. */
   signal(SIGPIPE, SIG_IGN);
+  em_open_closed_streams();
   if (argc > 1 && argv != NULL) {
     em_argc = argc - 1;
     em_argv = argv + 1;
@@ -3349,7 +3389,7 @@ char *em_to_export_string(em_ref s) {
   return copy;
 }
 
-/* ---- Tests (spec 13.4) ---- */
+/* ---- Tests (`[test.command]`) ---- */
 
 #define EM_TEST_EVENT "\x1e" "emela-test "
 
@@ -3476,3 +3516,6 @@ int em_exit(void (*cleanup)(void)) {
   fflush(stderr);
   return code;
 }
+
+/* Last, since it uses the static helpers above. */
+#include "emela_unicode.inc"

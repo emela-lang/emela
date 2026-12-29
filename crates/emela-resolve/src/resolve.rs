@@ -13,6 +13,7 @@
 //! positions only types, and for type names in expressions and patterns only constructors. So a
 //! module `Email` and a type `Email` inside it (spec 4.4) do not collide.
 
+mod delegations;
 mod lower;
 
 use emela_syntax::ast::{self, AstNode, HasAttrs};
@@ -33,7 +34,7 @@ use crate::source::{ModuleId, ModuleMap};
 use crate::suggest::best_match;
 use crate::{Import, ModuleName};
 
-pub use lower::{string_attr, string_attr_value};
+pub use lower::{alias_name, string_attr, string_attr_value};
 
 /// Module names live separately, in [`ModuleScope::modules`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -178,6 +179,7 @@ pub fn resolve(
     for pending in labels.into_iter().chain(others) {
         lower::lower_item(&mut resolver, pending);
     }
+    resolver.declare_delegations();
     resolver.check_fn_field_names();
     resolver.reject_old_names(files);
     let Resolver {
@@ -427,6 +429,9 @@ impl<'a> Resolver<'a> {
             };
             let module = r.span.module;
             if (def != tasks && Some(def) != handler) || self.modules.is_core(module) {
+                continue;
+            }
+            if self.program.is_in_non_pattern(r.span) {
                 continue;
             }
             let token = files.get(module).and_then(|f| {
@@ -1575,9 +1580,19 @@ impl Resolver<'_> {
         self.program.effect_aliases.push(effect);
     }
 
+    /// Records into [`Program::alias_scopes`].
+    pub(crate) fn set_alias_scope(&mut self, alias: LocalId, scope: TextRange) {
+        self.program.alias_scopes.insert(alias, scope);
+    }
+
     /// Records into [`Program::instead_pats`].
     pub(crate) fn set_instead_pat(&mut self, pat: PatId) {
         self.program.instead_pats.insert(pat, ());
+    }
+
+    /// Records into [`Program::non_patterns`].
+    pub(crate) fn set_non_patterns(&mut self, pat: PatId, exprs: Vec<ExprId>) {
+        self.program.non_patterns.insert(pat, exprs);
     }
 
     /// Puts `stmts` before the statements of `expr` if it is a block; otherwise hands them back.

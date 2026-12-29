@@ -792,6 +792,48 @@ fn greets() -> Bool {
     ));
 }
 
+/// `[api.std.command]`: the example of the proposal (`proposals/std-command.md` in emela-lang/spec),
+/// and the test of it with TestCommand.
+#[test]
+fn spec_api_std_command() {
+    insta::assert_snapshot!(render_bodies(
+        r##"
+import Std.Bytes
+import Std.Command.{
+  Command,
+  CommandFailure,
+  CommandScript,
+  OutputTooLarge,
+  ProgramNotFound,
+  SystemCommand,
+  TestCommand,
+  TooLarge,
+  UnexpectedExit,
+}
+import Std.State.{State}
+
+pub fn branch() -> String
+  fails UnexpectedExit | ProgramNotFound | OutputTooLarge | CommandFailure
+  uses { Command } {
+  output = Command.run_success(Command.new("git", ["branch", "--show-current"]))
+  output.stdout |> Bytes.decode_utf8 |> Option.or("") |> String.trim
+}
+
+fn main() {
+  with SystemCommand { branch() }
+}
+
+fn tried() -> Int {
+  with State(CommandScript(respond: |_, _| Some(TooLarge), received: [])), TestCommand {
+    branch() escape { _ -> "" }
+    script <- State[CommandScript]
+    script.get().received.length()
+  }
+}
+"##
+    ));
+}
+
 /// `[effect.state]`, `[api.std.state]`: the built-in handler State with a name, without one, in a
 /// layer and on the right of `by`.
 #[test]

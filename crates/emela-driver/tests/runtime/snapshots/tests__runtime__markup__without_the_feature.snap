@@ -1,0 +1,23 @@
+---
+source: crates/emela-driver/tests/runtime/markup.rs
+expression: "rendered(&[(\"app/src/main.emel\", import), (\"app/src/view.emelx\", view)],\n\"app\")"
+---
+error[E2004]: undefined module `View`
+   ╭─[ src/main.emel:1:8 ]
+   │
+ 1 │ import View
+   │        ──┬─  
+   │          ╰─── 
+───╯
+   = note: experimental feature `markup`
+   = help: enable it with `markup = true` in the `[experimental]` of `Pome.toml`, or with `--experimental-markup`
+
+error[E2004]: undefined module `Other`
+   ╭─[ src/main.emel:2:8 ]
+   │
+ 2 │ import Other
+   │        ──┬──  
+   │          ╰──── 
+───╯
+
+2 errors

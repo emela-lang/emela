@@ -206,13 +206,13 @@ scores
 The tail positions are the following.
 
 - The last expression of the block of a function body, and the last expression of the body of a loop expression
-- The body of each arm of a match in tail position, and the last expression of a block in tail position
+- The body of each arm of a match or an escape in tail position, and the last expression of a block in tail position
 
 An if, `&&` and `||` are evaluated as a match (`[fn.if]`, `[fn.operator]`), so both branches of an if in tail position and the right-hand side of `&&` and `||` in tail position are also tail positions.
 
 Experimental (`ensure`). An ensure statement and the rest of its block are evaluated as an if or a match (`[fn.ensure]`), so in a block in tail position, the last expression of the rest and the last expression of the instead block are also tail positions.
 
-- Experimental (`option-error-operators`). The operand of postfix `!` is not a tail position, because the match on its value runs after it. The operand of postfix `?` or `?T?` is inside the target of the escape that the operator stands for (`[error.escape]`), so it is not a tail position either, and the linter treats a call there as a call inside the target of an escape. A call to the name of a loop expression in any of these operands is E3111 (`onto(..)!`, `onto(..)?`, `onto(..)?T?`).
+- Experimental (`option-error-operators`). The operand of postfix `!` is not a tail position, because the match on its value runs after it. The operand of postfix `?` or `?T?` is inside the target of the escape that the operator stands for (`[error.escape]`), so it is not a tail position either. A call to the function itself there does not look like a tail call, because the type of the whole is not the type of the call. A call to the name of a loop expression in any of these operands is E3111 (`onto(..)!`, `onto(..)?`, `onto(..)?T?`).
 
 The following are not tail positions.
 
@@ -220,7 +220,17 @@ The following are not tail positions.
 - The target expression of `escape` (the escape arms can run after it)
 - The body of `with` (the handler's release runs after it)
 
-The linter warns that a call to the function itself that looks like a tail call inside the target of an escape or the body of a with is "not guaranteed".
+A call to the function itself looks like a tail call when it would be in tail position if the target of an `escape` were in the position of the `escape`, and the body of a `with` in the position of the `with`, at any depth of nesting. `emela lint` reports such a call that is not in tail position, because it is not guaranteed not to consume stack (W3102, `[cmd.lint]`).
+
+```emel
+fn walk(n: Int) -> Int {
+  if n == 0 { 0 } else { with Quiet { walk(n - 1) } } # W3102
+}
+```
+
+- The rule is for top-level fns and local fns. The call can be written with the name, with a pipe into the name (6.7), or as a method call that calls the function (9.4). A call to the name of a loop expression in these positions is E3111 and not W3102. A call inside a function of an impl or a handler to the trait function or the operation that it implements is not reported.
+- Whether the handlers of the `with` have a release makes no difference.
+- A call whose result is bound to a name (`rest = walk(n - 1)`, then `rest`) does not look like a tail call. A recursion that is meant to nest an `escape` or a `with` in each call is written in this way.
 
 A loop expression defines a function that calls itself only in tail position, and calls it in place with initial values.
 
@@ -236,7 +246,7 @@ pub fn range(from: Int, to: Int) -> List[Int] {
 - The initial values are evaluated from left to right, in the scope outside the loop expression, before the body runs. The parameters are not visible in them: in `loop go(a: 1, b: a)`, the `a` of `b: a` is the `a` outside. The body then runs with each parameter bound to its initial value, and the value of the loop expression is the value of the body.
 - A call to the name runs the body again with the parameters bound to its arguments. It follows the rules of calls (6.2): the arguments are positional, in the order of the parentheses, or named by the parameter names.
 - The name is visible only inside the body, not in the parentheses and not after the loop expression. The body can refer to the variables visible at the loop expression. A parameter, binding or local fn of the same name inside the body hides the name, as in 6.9, and the rules on the name below do not apply to what the hiding name refers to.
-- The name can be written only as the callee of a call in tail position of the body. A call anywhere else is a compile error (E3111): a call not in tail position (`onto(..) + 1`, an argument of another call, the right-hand side of a binding, a statement that is not the last of its block), and a call inside the target or an arm of an `escape`, the body of a `with`, an anonymous function, a local fn or another loop expression that is itself in the body. An `escape` or `with` around the whole loop expression does not count: `loop go(..) { .. } escape { .. }` is allowed. The name written as a value (`List.map(xs, onto)`, `f = onto`) is a compile error (E3112). A pipe into the name (`acc |> onto(n)`, `n |> onto`) is a call to it (6.7). The name is not found by a method call (9.4).
+- The name can be written only as the callee of a call in tail position of the body. A call anywhere else is a compile error (E3111): a call not in tail position (`onto(..) + 1`, an argument of another call, the right-hand side of a binding, a statement that is not the last of its block), and a call inside the target of an `escape`, the body of a `with`, an anonymous function, a local fn or another loop expression that is itself in the body. An `escape` or `with` around the whole loop expression does not count: `loop go(..) { .. } escape { .. }` is allowed. The name written as a value (`List.map(xs, onto)`, `f = onto`) is a compile error (E3112). A pipe into the name (`acc |> onto(n)`, `n |> onto`) is a call to it (6.7). The name is not found by a method call (9.4).
 - The type of each parameter is the monomorphic type that its initial value and the arguments of the calls to the name determine. It is not generalized (6.3). A type that they leave open, or that is needed before they determine it (a field access, 9.4), is given by the return type or by a binding with a type before the loop expression (`empty: List[Int] = []`, then `acc: empty`).
 
 `for` runs its body for each value that a generator yields (`[api.std.generator]`).
@@ -331,3 +341,32 @@ fn build[K, V](pairs: List[(K, V)], count: Int) -> (Map[K, V], List[(K, V)]) {
   - `c` or `v` is evaluated first. In the pattern form, `g` is evaluated only when `v` matches `P`. Only one of the rest and `B` is evaluated (`[dyn.order]`).
   - The tail positions in the rest and in `B` are those of the block (`[fn.loop]`). A call to the name of a loop expression as the last expression of the rest is a call in tail position.
   - The match of the pattern form is exhaustive by its `_` arm. When `P` always matches and there is no guard, the `_` arm is redundant (W3101). With a guard it is not: `ensure n = count(xs) where n > 0 instead { B }` binds and checks at once.
+
+## 6.11 Markup `[fn.markup]`
+
+Experimental (`markup`). In a `.emelx` file, a tree of calls can be written as markup (`[grammar.markup]`). An element is a call of the fn that its tag names.
+
+```emel
+fn page(user: String) -> String {
+  <div class="page">
+    <h1>Hello, #{user}</h1>
+    <br />
+  </div>
+}
+
+# the same as
+fn page(user: String) -> String {
+  div(class: || "page", children: [
+    || h1(children: [|| text("Hello, #{user}")]),
+    || br(),
+  ])
+}
+```
+
+- `<f a="s" b={e} c />` is the call `f(a: || "s", b: || e, c: || c)`. A tag is looked up as the name of a value, and an attribute is a named argument (`[fn.args]`). An attribute without a value is short for one whose value is the variable of its name.
+- `<f>...</f>` also passes `children`, the list of its children in order, which is empty for `<f></f>`. `<f />` does not pass `children`.
+- `<>...</>` is a call of the fn `fragment` with `children`.
+- A child that is an element `<g />` is `|| g()`, a hole `{e}` is `|| e`, and a run of text is `|| text("...")`, where `#{}` is the interpolation of strings. The names `fragment` and `text` are looked up in scope where the markup is written. If they are not found, it is E2101 at the opening `<>` or at the text.
+- In a run of text, white space that contains a line break is removed at the start and at the end of the run, and becomes one space inside it. Other white space is kept. A run that is empty then is not a child. A hole with only comments (`{# comment` and a `}` on the next line) is as if it were not written: it is not a child, and the text before and after it, with the white space around it, is one run. `"`, `\` and `#` that is not followed by `{` are ordinary characters.
+- The opening and the closing tag have the same name (E1502). The names of tags and attributes are lower names, so they have no `-` and are not reserved words (`[kw.reserved]`, `[kw.future]`): `<input type="text" />` is E1503, and a parameter named `type_` is written `type_="text"`.
+- The types, E, R, the order of evaluation and the diagnostics are those of the calls. An error of an argument is reported at its attribute, and a missing argument at the element.

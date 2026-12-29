@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::diagnostic::code;
 use crate::diagnostic::{Diagnostic, Location};
 use crate::project::experimental::Features;
-use crate::source::FileSystem;
+use crate::source::{FileSystem, SourceDb};
 use crate::target::Target;
 
 pub(crate) mod dependencies;
@@ -23,6 +23,33 @@ pub const SOURCE_DIR: &str = "src";
 pub const TEST_DIR: &str = "test";
 /// The project entry, relative to the source root.
 pub const ENTRY_FILE: &str = "main.emel";
+
+/// The library root, relative to the source root.
+const LIBRARY_FILE: &str = "lib.emel";
+
+/// `file`, the entry or the library root, under `root`: the `.emel` file, or else the `.emelx` file
+/// where the experimental feature `markup` is enabled (`[module.name]`).
+fn root_module(fs: &dyn FileSystem, root: &Path, file: &str, markup: bool) -> Option<PathBuf> {
+    let emel = root.join(file);
+    let emelx = emel.with_extension(emela_syntax::MARKUP_EXTENSION);
+    if fs.is_file(&emel) {
+        Some(emel)
+    } else {
+        (markup && fs.is_file(&emelx)).then_some(emelx)
+    }
+}
+
+/// Whether the project at `base` enables the experimental feature `markup`, with the names
+/// `experimental` of the flags of the command.
+fn enables_markup(fs: &dyn FileSystem, base: &Path, experimental: &[String]) -> bool {
+    let path = base.join(PROJECT_FILE);
+    let text = fs.read_to_string(&path);
+    let manifest = text.as_deref().ok().map(|text| (text, path.as_path()));
+    // What is wrong with the table is reported when the project is checked.
+    let (features, _) =
+        experimental::project_features(manifest, experimental, &mut SourceDb::new());
+    features.is_enabled(emela_syntax::MARKUP)
+}
 /// The default JS output directory, relative to the project (or to the file's directory for a
 /// single file).
 pub const JS_OUT_DIR: &str = "target/emela/js";
@@ -121,6 +148,15 @@ impl Input {
     /// - With `Pome.toml`, a file outside `<project>/src` and `<project>/test`, or a directory
     ///   that is neither the project directory nor under one of them, is an error (E2006).
     pub fn resolve(fs: &dyn FileSystem, path: &Path) -> Result<Input, Diagnostic> {
+        Input::resolve_with(fs, path, Vec::new())
+    }
+
+    /// [`Input::resolve`] with [`Input::experimental`].
+    pub fn resolve_with(
+        fs: &dyn FileSystem,
+        path: &Path,
+        experimental: Vec<String>,
+    ) -> Result<Input, Diagnostic> {
         let not_found = || {
             Diagnostic::error(format!("`{}` not found", path.display()))
                 .with_code(code::PATH_NOT_FOUND)
@@ -160,21 +196,22 @@ impl Input {
                         "source files of a project (the directory with {PROJECT_FILE}) go under {SOURCE_DIR}/, and those only the tests use under {TEST_DIR}/; pass the project directory, or a file or directory under one of them"
                     )));
                 }
-                let entry = if is_file {
-                    Some(absolute)
+                let (entry, library_only) = if is_file {
+                    (Some(absolute), false)
                 } else {
-                    let entry = root.join(ENTRY_FILE);
-                    if fs.is_file(&entry) {
-                        Some(entry)
-                    } else {
+                    let markup = enables_markup(fs, &project, &experimental);
+                    match root_module(fs, &root, ENTRY_FILE, markup) {
+                        Some(main) => (Some(main), false),
                         // A library-only project still has an entry module for checking and
                         // test discovery. It is not an executable entry, even if it defines
                         // a fn named `main`; `run` will report E2009.
-                        let library = root.join("lib.emel");
-                        fs.is_file(&library).then_some(library)
+                        None => {
+                            let library = root_module(fs, &root, LIBRARY_FILE, markup);
+                            let library_only = library.is_some();
+                            (library, library_only)
+                        }
                     }
                 };
-                let library_only = !is_file && entry.as_deref() == Some(&root.join("lib.emel"));
                 Ok(Input {
                     root,
                     entry,
@@ -183,7 +220,7 @@ impl Input {
                     single_file: false,
                     dependencies: Dependencies::default(),
                     tests: None,
-                    experimental: Vec::new(),
+                    experimental,
                 })
             }
             (None, true) => {
@@ -196,7 +233,7 @@ impl Input {
                     single_file: true,
                     dependencies: Dependencies::default(),
                     tests: None,
-                    experimental: Vec::new(),
+                    experimental,
                 })
             }
             (None, false) => Err(Diagnostic::error(format!(
@@ -208,6 +245,15 @@ impl Input {
                 "put a {PROJECT_FILE} (it may be empty) in the project directory, or pass a single file"
             ))),
         }
+    }
+
+    /// Whether a project without an entry has one in a `.emelx` file, which is no source where the
+    /// experimental feature `markup` is not enabled.
+    pub(crate) fn has_entry_with_markup(&self, fs: &dyn FileSystem) -> bool {
+        self.entry.is_none()
+            && [ENTRY_FILE, LIBRARY_FILE]
+                .into_iter()
+                .any(|file| root_module(fs, &self.root, file, true).is_some())
     }
 
     /// Reads the test root too, if the project has one (check, test and the language server).

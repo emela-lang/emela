@@ -56,11 +56,11 @@ process.on("beforeExit", () => {
 try {
   const v = m.main();
   if (Object.prototype.toString.call(v) === "[object Generator]") {
-    stalled = m.$start(v, (ok, r) => {
+    ({ stalled } = m.$start(v, (ok, r) => {
       if (over) return;
       over = true;
       out((sync ? "sync " : "async ") + (ok ? show(r) : describe(r)));
-    });
+    }));
   } else {
     over = true;
     out(show(v));
@@ -154,7 +154,7 @@ fn clock_handler(
     m.define(
         f,
         vec![],
-        Type::Handler(clock),
+        m.handler_type(clock),
         Expr::Handler {
             name: name.into(),
             effect: clock,
@@ -220,7 +220,7 @@ fn suspend_main(
     handler: FnId,
     body: impl FnOnce(&mut Module, Local) -> Expr,
 ) {
-    let h = m.local("h", Type::Handler(clock));
+    let h = m.local("h", m.handler_type(clock));
     let body = body(m, h);
     let main = m.declare("main", true);
     m.functions[main].suspends = true;
@@ -247,7 +247,7 @@ fn an_implementation_that_does_not_wait_does_not_suspend() {
     let count = m.declare("count", false);
     m.functions[count].suspends = true;
     let (h, n, acc) = (
-        m.local("h", Type::Handler(clock)),
+        m.local("h", m.handler_type(clock)),
         m.local("n", TypeId::INT),
         m.local("acc", TypeId::INT),
     );
@@ -483,7 +483,7 @@ fn immediate_contexts_run_suspending_calls_in_place() {
     // suspend fn twice(h) = h.sleep(20) + h.sleep(1)
     let twice = m.declare("twice", false);
     m.functions[twice].suspends = true;
-    let h = m.local("h", Type::Handler(clock_effect));
+    let h = m.local("h", m.handler_type(clock_effect));
     m.define(
         twice,
         vec![h],
@@ -494,7 +494,7 @@ fn immediate_contexts_run_suspending_calls_in_place() {
             sleep(h, clock_effect, 1),
         ),
     );
-    let h = m.local("h", Type::Handler(clock_effect));
+    let h = m.local("h", m.handler_type(clock_effect));
     let twice = scheduled::in_place(&mut m, TypeId::INT, call_suspends(twice, vec![var(h)]));
     let once = scheduled::in_place(&mut m, TypeId::INT, sleep(h, clock_effect, 21));
     let main = m.declare("main", true);
@@ -515,7 +515,7 @@ fn immediate_contexts_run_suspending_calls_in_place() {
     let never = clock_handler(&mut m, clock_effect, "NeverClock", true, |_, _| {
         call_suspends(never, vec![])
     });
-    let h = m.local("h", Type::Handler(clock_effect));
+    let h = m.local("h", m.handler_type(clock_effect));
     let waits = scheduled::in_place(&mut m, TypeId::INT, sleep(h, clock_effect, 1));
     let main = m.declare("main", true);
     m.define(
@@ -531,4 +531,60 @@ fn immediate_contexts_run_suspending_calls_in_place() {
         run("sync_never_ends", m),
         "defect: deadlock\nnote: a task waits for `never`\n"
     );
+}
+
+/// Inside a suspending external wrapper (`function*`), `@external(js, "yield")` must become
+/// `globalThis["yield"](...)` rather than a `yield (...)` expression.
+#[test]
+fn external_suspend_global_yield_is_called_via_global_this() {
+    let mut m = scheduled::module();
+    let f = m.declare("call_yield", false);
+    m.functions[f].suspends = true;
+    let p = m.local("x", TypeId::INT);
+    m.define_external(
+        f,
+        vec![p],
+        TypeId::INT,
+        External {
+            bindings: vec![ExternalBinding {
+                target: "js".into(),
+                host: HostRef::Global("yield".into()),
+            }],
+        },
+    );
+    let main = m.declare("main", true);
+    m.functions[main].suspends = true;
+    m.define(main, vec![], TypeId::INT, call_suspends(f, vec![int(41)]));
+
+    tail::loopify(&mut m);
+    assert_well_typed(&m);
+    let m = scheduled::reached(&m);
+    let js = emit_module(
+        &m,
+        &Options {
+            runtime: RuntimeMode::Import(None),
+        },
+    );
+    assert!(js.contains(r#"globalThis["yield"]("#), "{js}");
+
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("codegen-js-suspend")
+        .join("external_suspend_yield");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("main.mjs"), &js).unwrap();
+    std::fs::write(dir.join(RUNTIME_FILE), RUNTIME).unwrap();
+    let harness = format!("globalThis[\"yield\"] = async (n) => n + 1;\n{HARNESS}");
+    std::fs::write(dir.join("harness.mjs"), harness).unwrap();
+    let out = Command::new("node")
+        .arg("harness.mjs")
+        .current_dir(&dir)
+        .output()
+        .expect("cannot start node");
+    assert!(
+        out.status.success(),
+        "node failed:\n{}\n{}",
+        String::from_utf8_lossy(&out.stderr),
+        js
+    );
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "async 42\n");
 }

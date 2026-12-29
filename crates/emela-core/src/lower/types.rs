@@ -2,7 +2,7 @@
 //! enums and their constructors, and the parts of a function's signature.
 
 use emela_resolve::hir::{DefId, DefModule, ExprId, Fields, Item};
-use emela_types::{Prim, Row, RowElem, Ty};
+use emela_types::{Prim, Row, RowElem, Tag, Ty};
 
 use crate::ir::{
     CtorRef, EnumDef, EnumId, FnSets, FnType, SetSummary, Type, TypeId, VariantDef, VariantFields,
@@ -128,7 +128,7 @@ impl<'a> Lowerer<'a> {
         let data = &self.hir.defs[def];
         data.name == "Cell"
             && matches!(&data.module, DefModule::Source(m)
-                if self.modules[*m].name.to_string() == "Rootstock.Kernel")
+                if self.module_names[*m] == "Rootstock.Kernel")
     }
 
     /// Converts a type checker type to an IR type.
@@ -251,8 +251,9 @@ impl<'a> Lowerer<'a> {
                 // (`RowElem::Cap` below).
                 RowElem::Bound(i) => match self.held_set(*i) {
                     Some(tags) => {
-                        set.ev |= tags.iter().any(|t| !hir.is_provided_by_host(t.def));
-                        set.suspends |= self.tags_suspend(tags);
+                        let held = self.caps_summary(tags);
+                        set.ev |= held.ev;
+                        set.suspends |= held.suspends;
                     }
                     None => set.params.push(self.module.type_param(*i as usize)),
                 },
@@ -284,6 +285,15 @@ impl<'a> Lowerer<'a> {
         set.params.sort();
         set.params.dedup();
         self.module.intern(Type::Set(set))
+    }
+
+    /// The summary of a set of capabilities of the effects `tags`, whichever ones it holds.
+    pub(super) fn caps_summary(&self, tags: &[Tag]) -> SetSummary {
+        SetSummary {
+            ev: tags.iter().any(|t| !self.hir.is_provided_by_host(t.def)),
+            suspends: self.tags_suspend(tags),
+            ..SetSummary::default()
+        }
     }
 
     /// The type parameter that the set variable `v` was generalized to in the definition being
@@ -319,19 +329,6 @@ impl<'a> Lowerer<'a> {
     /// the type variables that become type parameters, so each parameter of `def` is its generalized
     /// variable seen from the definition being lowered, and a self reference passes on its own
     /// parameters.
-    /// The number of type arguments a constructor `def` gives its type at run time: the hidden
-    /// capability sets of the type (`[type.rules]`) are left out.
-    pub(super) fn visible_params(&self, def: DefId) -> usize {
-        let owner = match self.hir.item(def) {
-            Some(Item::Ctor(c)) => c.owner,
-            _ => def,
-        };
-        match self.types.ty_table.decl_caps(owner) {
-            Some(caps) => caps.visible,
-            None => usize::MAX,
-        }
-    }
-
     pub(super) fn ty_args(&mut self, def: DefId, expr: ExprId) -> Vec<TypeId> {
         let types = self.types;
         let n = types.sigs.get(def).map_or(0, |s| s.scheme.params.len());
@@ -401,6 +398,21 @@ impl<'a> Lowerer<'a> {
             *slot = self.set_ty(&row);
         }
         out
+    }
+
+    /// The type arguments that the reference `expr` to the constructor `def` gives its type: the
+    /// hidden capability sets of the type (`[type.rules]`), which the enum has no parameters for
+    /// ([`Lowerer::ty`]), are left out.
+    pub(super) fn ctor_ty_args(&mut self, def: DefId, expr: ExprId) -> Vec<TypeId> {
+        let mut args = self.ty_args(def, expr);
+        let owner = match self.hir.item(def) {
+            Some(Item::Ctor(c)) => c.owner,
+            _ => def,
+        };
+        if let Some(caps) = self.types.ty_table.decl_caps(owner) {
+            args.truncate(caps.visible);
+        }
+        args
     }
 
     /// The type arguments of the const `def` compared with a value of type `ty` (a const pattern

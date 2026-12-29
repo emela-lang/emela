@@ -63,6 +63,37 @@ impl Project {
         child.stdin.take().unwrap().write_all(input).unwrap();
         child.wait_with_output().unwrap()
     }
+
+    /// Runs the artifact already built by `emela run --target <target>` with `args`, avoiding a
+    /// redundant rebuild.
+    fn built_command(&self, target: &str, args: &[&str]) -> Command {
+        let mut command = match target {
+            "js" => {
+                let mut command = Command::new(emela_driver::js_host_program());
+                command.arg(self.dir.join("target/emela/js/main.mjs"));
+                command
+            }
+            "native" => Command::new(self.dir.join("target/emela/native").join(format!(
+                "{}{}",
+                emela_driver::C_EXECUTABLE,
+                std::env::consts::EXE_SUFFIX
+            ))),
+            "wasm" => {
+                let mut command = Command::new(emela_driver::wasmtime_program());
+                command
+                    .args(["run", "-S", "p3=y", "--dir"])
+                    .arg(&self.dir)
+                    .arg(self.dir.join("target/emela/wasm/main.wasm"));
+                command
+            }
+            other => panic!("unknown target `{other}`"),
+        };
+        command
+            .args(args)
+            .current_dir(&self.dir)
+            .env("NO_COLOR", "1");
+        command
+    }
 }
 
 impl Drop for Project {
@@ -141,6 +172,10 @@ macro_rules! on_targets {
         }
     };
 }
+
+/// After the macro, which it uses.
+#[cfg(unix)]
+mod command;
 
 fn assert_tests_pass(name: &str, source: &str, target: &str) {
     let project = Project::new(name, source);
@@ -230,8 +265,21 @@ fn quote_reads_each_line(target: &str) {
         "{target}: {}",
         text(&out.stderr)
     );
-    let out = project.run(&["run", "--target", target], b"");
-    assert_eq!(text(&out.stdout), "", "{target}");
+    let mut child = project
+        .built_command(target, &[])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdin.take());
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(
+        (out.status.code(), text(&out.stdout)),
+        (Some(0), "".into()),
+        "{target}: {}",
+        text(&out.stderr)
+    );
 }
 
 /// Waits for `child` up to `limit`; kills it and fails when it is still running.
@@ -330,6 +378,84 @@ fn open_stdin_does_not_keep_the_program_running(target: &str) {
     );
 }
 
+on_targets!(lines_longer_than_a_read_are_whole, js, native);
+
+/// Lines of different lengths and contents, some longer than what one read gives (64 KiB). What is
+/// left of a read moves to the front of the buffer, and the search for the end of a line goes on
+/// from where it was.
+fn lines_longer_than_a_read_are_whole(target: &str) {
+    let project = Project::new("long-lines", include_str!("process/quote.emel"));
+    let built = project.run(&["build", "--target", target], b"");
+    assert!(built.status.success(), "{target}: {}", text(&built.stderr));
+
+    let lengths = [
+        3, 70_000, 0, 65_535, 1, 65_536, 200_000, 5, 131_071, 40, 300_000, 7,
+    ];
+    let lines: Vec<String> = lengths
+        .iter()
+        .enumerate()
+        .map(|(i, length)| {
+            let mut line = String::new();
+            while line.len() < *length {
+                line += &format!("{i}・{}", line.len());
+            }
+            line
+        })
+        .collect();
+    let input = lines.join("\n");
+    let mut child = project
+        .built_command(target, &["# "])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    // The program writes while it reads, so the input is written beside the reading of the output.
+    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
+    let out = child.wait_with_output().unwrap();
+    writer.join().unwrap().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{target}: {}",
+        text(&out.stderr)
+    );
+    let stdout = text(&out.stdout);
+    let read: Vec<&str> = stdout.lines().collect();
+    assert_eq!(read.len(), lines.len(), "{target}");
+    for (i, (read, line)) in read.iter().zip(&lines).enumerate() {
+        assert!(
+            read.strip_prefix("# ") == Some(line),
+            "{target}: line {i} of {} bytes was read as {} bytes",
+            line.len(),
+            read.len() - 2
+        );
+    }
+}
+
+/// The buffer of SystemStdin on JS is as long as the longest line needs, not as long as the input:
+/// what has been read is not kept. The end of a long line is looked for once in each byte.
+#[test]
+fn the_stdin_buffer_on_js_does_not_grow_with_the_input() {
+    let project = Project::new("stdin-buffer", include_str!("process/quote.emel"));
+    let built = project.run(&["build", "--target", "js"], b"");
+    assert!(built.status.success(), "{}", text(&built.stderr));
+    let script = project.dir.join("stdin_buffer.mjs");
+    std::fs::write(&script, include_str!("process/stdin_buffer.mjs")).unwrap();
+    let out = Command::new(emela_driver::js_host_program())
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert_eq!(
+        (text(&out.stdout), text(&out.stderr)),
+        (
+            "100000 lines, short arrays\na line of 1048576 bytes, searched once\n".into(),
+            "".into()
+        )
+    );
+}
+
 // ---- Stdout and Stderr ----
 
 /// What the program wrote to standard error, without the `running` line of `emela run`
@@ -399,8 +525,6 @@ fn mixed_writes_keep_their_order(target: &str) {
     const N: usize = 5000;
     let project = Project::new("interleave", include_str!("process/interleave.emel"));
     let (out, err, both) = interleaved(N);
-    let built = project.run(&["build", "--target", target], b"");
-    assert!(built.status.success(), "{target}: {}", text(&built.stderr));
 
     let separate = project.run(&["run", "--target", target], b"");
     assert_eq!(
@@ -410,12 +534,13 @@ fn mixed_writes_keep_their_order(target: &str) {
             program_stderr(&separate.stderr)
         ),
         (Some(0), out.clone(), err.clone()),
-        "{target}"
+        "{target}: {}",
+        text(&separate.stderr)
     );
 
     let (mut reader, writer) = std::io::pipe().unwrap();
     let mut child = project
-        .emela(&["run", "--target", target].map(std::ffi::OsStr::new))
+        .built_command(target, &[])
         .stdin(Stdio::null())
         .stdout(writer.try_clone().unwrap())
         .stderr(writer)
@@ -467,8 +592,6 @@ on_targets!(a_prompt_is_written_before_reading, js, native);
 /// What is written with `print` reaches the host before SystemStdin waits for input.
 fn a_prompt_is_written_before_reading(target: &str) {
     let project = Project::new("prompt", include_str!("process/prompt.emel"));
-    let built = project.run(&["build", "--target", target], b"");
-    assert!(built.status.success(), "{target}: {}", text(&built.stderr));
     let mut child = project
         .emela(&["run", "--target", target].map(std::ffi::OsStr::new))
         .stdin(Stdio::piped())
@@ -478,7 +601,22 @@ fn a_prompt_is_written_before_reading(target: &str) {
         .unwrap();
     let stdout = chunks(child.stdout.take().unwrap());
     // The input is written only once the prompt has been read.
-    assert_eq!(receive_until(&stdout, "name? ", target), "name? ");
+    let mut seen = Vec::new();
+    while !seen.ends_with(b"name? ") {
+        match stdout.recv_timeout(Duration::from_secs(60)) {
+            Ok(chunk) => seen.extend(chunk),
+            Err(_) => {
+                let _ = child.kill();
+                let out = child.wait_with_output().unwrap();
+                panic!(
+                    "{target}: no `name? `: {}\n{}",
+                    text(&seen),
+                    text(&out.stderr)
+                );
+            }
+        }
+    }
+    assert_eq!(text(&seen), "name? ", "{target}");
     let mut stdin = child.stdin.take().unwrap();
     stdin.write_all(b"bob\n").unwrap();
     drop(stdin);
@@ -492,6 +630,35 @@ fn a_prompt_is_written_before_reading(target: &str) {
     );
 }
 
+/// Runs `command`, reads the first line of standard output, closes it, and returns the exit code
+/// and what the program wrote to standard error.
+fn run_command_until_stdout_closes(
+    mut command: Command,
+    target: &str,
+    label: &str,
+) -> (Option<i32>, String) {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut first = String::new();
+    stdout.read_line(&mut first).unwrap();
+    if first != "line 0\n" {
+        drop(stdout);
+        let out = wait(child, Duration::from_secs(60), target);
+        panic!(
+            "{target} {label}: expected `line 0\\n`, got {first:?}\n{}",
+            text(&out.stderr)
+        );
+    }
+    drop(stdout);
+    let out = wait(child, Duration::from_secs(60), target);
+    (out.status.code(), program_stderr(&out.stderr))
+}
+
 /// Runs `emela run --target <target> -- <args>`, reads the first line of standard output, closes
 /// it, and returns the exit code and what the program wrote to standard error.
 fn run_until_stdout_closes(
@@ -501,20 +668,103 @@ fn run_until_stdout_closes(
 ) -> (Option<i32>, String) {
     let mut command = vec!["run", "--target", target, "--"];
     command.extend_from_slice(args);
-    let mut child = project
-        .emela(&command.iter().map(std::ffi::OsStr::new).collect::<Vec<_>>())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
-    let mut first = String::new();
-    stdout.read_line(&mut first).unwrap();
-    assert_eq!(first, "line 0\n", "{target} {args:?}");
-    drop(stdout);
-    let out = wait(child, Duration::from_secs(60), target);
-    (out.status.code(), program_stderr(&out.stderr))
+    let command = project.emela(&command.iter().map(std::ffi::OsStr::new).collect::<Vec<_>>());
+    run_command_until_stdout_closes(command, target, &format!("{args:?}"))
+}
+
+#[cfg(unix)]
+on_targets!(streams_closed_at_the_start_do_not_matter, js, native);
+
+/// A program that is started with standard streams closed (`<&-` in a shell) reads an empty input, and
+/// what it writes to them is discarded.
+#[cfg(unix)]
+fn streams_closed_at_the_start_do_not_matter(target: &str) {
+    let project = Project::new(
+        "closed-streams",
+        include_str!("process/closed_streams.emel"),
+    );
+    let out = project.run(&["run", "--target", target], b"");
+    assert_eq!(
+        text(&out.stdout),
+        "None\n",
+        "{target}: {}",
+        text(&out.stderr)
+    );
+
+    let program = project.built_command(target, &[]);
+    for closed in 0..8 {
+        let is_open = |fd: u32| closed & (1 << fd) == 0;
+        let redirects: String = (0..3)
+            .filter(|&fd| !is_open(fd))
+            .map(|fd| format!(" {fd}>&-"))
+            .collect();
+        let child = Command::new("sh")
+            .args(["-c", &format!("exec \"$0\" \"$@\"{redirects}")])
+            .arg(program.get_program())
+            .args(program.get_args())
+            .current_dir(&project.dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let out = wait(child, Duration::from_secs(60), target);
+        let written = |fd: u32, text: &str| {
+            if is_open(fd) {
+                text.into()
+            } else {
+                String::new()
+            }
+        };
+        assert_eq!(
+            (out.status.code(), text(&out.stdout), text(&out.stderr)),
+            (Some(0), written(1, "None\n"), written(2, "read\n")),
+            "{target}:{redirects}"
+        );
+    }
+}
+
+#[cfg(unix)]
+on_targets!(streams_closed_at_the_start_are_the_null_device, native);
+
+/// Each standard stream that is closed at the start is `/dev/null`, and the ones that are open stay as
+/// they are.
+#[cfg(unix)]
+fn streams_closed_at_the_start_are_the_null_device(target: &str) {
+    let project = Project::new(
+        "null-streams",
+        "@external(c, \"./streams.c\", \"exit_with_null_streams\")
+pure fn exit_with_null_streams() -> ()
+
+fn main() { exit_with_null_streams() }
+",
+    );
+    std::fs::write(
+        project.dir.join("src/streams.c"),
+        include_str!("process/streams.c"),
+    )
+    .unwrap();
+    let program = |redirects: &str| {
+        let program = project.built_command(target, &[]);
+        let child = Command::new("sh")
+            .args(["-c", &format!("exec \"$0\"{redirects}")])
+            .arg(program.get_program())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        wait(child, Duration::from_secs(60), target).status.code()
+    };
+    let out = project.run(&["run", "--target", target], b"");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    for closed in 0..8 {
+        let redirects: String = (0..3)
+            .filter(|fd| closed & (1 << fd) != 0)
+            .map(|fd| format!(" {fd}>&-"))
+            .collect();
+        assert_eq!(program(&redirects), Some(closed), "{redirects}");
+    }
 }
 
 on_targets!(a_closed_stdout_ends_the_program_with_141, js, native, wasm);
@@ -526,15 +776,20 @@ on_targets!(a_closed_stdout_ends_the_program_with_141, js, native, wasm);
 /// stopped by SIGPIPE, whose exit code is also 141.
 fn a_closed_stdout_ends_the_program_with_141(target: &str) {
     let project = Project::new("closed-stdout", include_str!("process/closed_stdout.emel"));
-    let built = project.run(&["build", "--target", target], b"");
-    assert!(built.status.success(), "{target}: {}", text(&built.stderr));
-    for how in ["stdout", "console"] {
-        assert_eq!(
-            run_until_stdout_closes(&project, target, &[how]),
-            (Some(141), "released\nreleased\n".into()),
-            "{target} {how}"
-        );
-    }
+    assert_eq!(
+        run_until_stdout_closes(&project, target, &["stdout"]),
+        (Some(141), "released\nreleased\n".into()),
+        "{target} stdout"
+    );
+    assert_eq!(
+        run_command_until_stdout_closes(
+            project.built_command(target, &["console"]),
+            target,
+            "console",
+        ),
+        (Some(141), "released\nreleased\n".into()),
+        "{target} console"
+    );
 }
 
 on_targets!(a_closed_stdout_is_not_caught_by_attempt, js, native, wasm);
@@ -553,12 +808,6 @@ fn a_closed_stdout_is_not_caught_by_attempt(target: &str) {
         ),
     ] {
         let project = Project::new(name, source);
-        let built = project.run(&["build", "--target", target], b"");
-        assert!(
-            built.status.success(),
-            "{name} {target}: {}",
-            text(&built.stderr)
-        );
         assert_eq!(
             run_until_stdout_closes(&project, target, &[]),
             (Some(141), "released\n".into()),
@@ -572,8 +821,6 @@ on_targets!(a_closed_stderr_is_discarded, js, native, wasm);
 /// Writes to a standard error whose reader has closed it are discarded, and the program goes on.
 fn a_closed_stderr_is_discarded(target: &str) {
     let project = Project::new("closed-stderr", include_str!("process/closed_stderr.emel"));
-    let built = project.run(&["build", "--target", target], b"");
-    assert!(built.status.success(), "{target}: {}", text(&built.stderr));
     let mut child = project
         .emela(&["run", "--target", target].map(std::ffi::OsStr::new))
         .stdin(Stdio::null())

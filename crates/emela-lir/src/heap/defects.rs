@@ -23,24 +23,50 @@
 //!   the function.
 //! - `protect { body } cleanup { c }` becomes a block of `body` in which a copy of `c` runs on
 //!   every way out of `body`: before its final `yield`, before a `break` to a block outside it,
-//!   before `return` and `fail` (including those of failure landings), and before `unwind`. On the
-//!   way out with a defect, the copy runs with the defect taken out of the pending slot
-//!   (`runtime defect_take()`) and put back afterwards (`runtime defect_resume(d)`), so that the
-//!   calls in the cleanup can raise and detect their own defects; a defect raised by the cleanup
-//!   becomes a note of the first one (spec 14.4) and the unwinding goes on. A defect raised by the
-//!   cleanup on another way out replaces that way out. The runtime is told when a release ended or
-//!   raised one, and of which handler (`released`, `release_failed`, `release_raised`). The cleanup is copied once per way out
-//!   rather than gathering the ways out into one place with a variable telling which: copying is
-//!   simpler and gives a plainer shape after reference counting, and cleanups are small (a call
-//!   of the release).
+//!   before `return` and `fail` (including those of failure landings), and before the unwinding
+//!   goes on. On the way out with a defect, the copy runs with the defect taken out of the pending
+//!   slot (`runtime defect_take()`) and put back afterwards (`runtime defect_resume(d)`), so that
+//!   the calls in the cleanup can raise and detect their own defects; a defect raised by the
+//!   cleanup becomes a note of the first one (spec 14.4) and the unwinding goes on. A defect raised
+//!   by the cleanup on another way out replaces that way out. The runtime is told when a release
+//!   ended or raised one, and of which handler (`released`, `release_failed`, `release_raised`).
+//!
+//! # Where the copies of a cleanup are
+//!
+//! The ways out without a defect have a copy each, rather than one place with a variable telling
+//! which: copying gives a plainer shape after reference counting, and cleanups are small (a call
+//! of the release).
+//!
+//! The ways out with a defect go on in the same way whichever call raised it, so they share one
+//! copy:
+//!
+//! ```text
+//! block 'protect {
+//!   block 'unwind {
+//!     a = call f() on_defect { break 'unwind }
+//!     b = call g() on_defect { break 'unwind }
+//!     …c…
+//!     break 'protect(b)
+//!   }
+//!   d = runtime defect_take()
+//!   block 'cleanup { …c… }
+//!   runtime defect_resume(d)
+//!   unwind
+//! }
+//! ```
+//!
+//! The last `unwind` is a way out of the `protect` around this one, and so is each call in the
+//! cleanup that may raise a defect. A copy per way out would therefore double, with each `protect`,
+//! the copies of the ones around it, and their number would be exponential in the depth. A body with
+//! a single way out with a defect has the copy there, without the blocks.
 
 use emela_core::{Builtin, FiberOp, TypeId};
 use rustc_hash::FxHashMap;
 
 use super::copy::{Copier, empty_like};
 use crate::ir::{
-    Callee, Const, FnId, Function, LabelId, Module, OnFail, Operand, PrimOp, PrimTy, RuntimeOp,
-    Seq, SeqId, Stage, Stmt, StmtId, Term, Value, VarData, VarId,
+    Callee, Const, FnId, Function, LabelData, LabelId, Module, OnFail, Operand, PrimOp, PrimTy,
+    RuntimeOp, Seq, SeqId, Stage, Stmt, StmtId, Term, Value, VarData, VarId,
 };
 use crate::repr::Repr;
 
@@ -250,8 +276,9 @@ pub fn builtin_may_defect(op: Builtin) -> bool {
 
 /// Whether the concurrency operation may raise a defect in the current fiber.
 pub fn fiber_may_defect(op: FiberOp) -> bool {
-    // What `Capture` runs ends there, and so does what runs in other code.
-    matches!(op, FiberOp::CauseRaise { .. })
+    // What `Capture` runs ends there, and so does what runs in other code. `CauseToString` calls the
+    // `show` of the error.
+    matches!(op, FiberOp::CauseRaise { .. } | FiberOp::CauseToString)
 }
 
 /// Whether an integer division or remainder needs a test for a zero divisor.
@@ -379,10 +406,15 @@ fn may_defect_without_flags(v: &Value) -> bool {
 }
 
 /// What encloses the code being rebuilt, innermost last.
-#[derive(Clone, Copy)]
 enum Encl {
-    /// The body of a `protect` with this cleanup (of the source function).
-    Protect(SeqId),
+    /// The body of a `protect`.
+    Protect {
+        /// The cleanup, a sequence of the source function.
+        cleanup: SeqId,
+        /// The sequences that leave the body with the defect pending. They get their cleanup and
+        /// their terminators when the body is done ([`Explicit::unwind_through`]).
+        unwinds: Vec<SeqId>,
+    },
     /// A cleanup running on the way out with a defect, which was taken into this variable.
     Stash(VarId),
     /// The release of a handler, running on the way out with the defect of the variable, if any. A
@@ -447,9 +479,9 @@ impl<'a> Explicit<'a> {
     }
 
     /// A sequence that runs the code `exit` puts before `term`.
-    fn exit_seq(&mut self, from: usize, unwind: bool, term: Term) -> SeqId {
+    fn exit_seq(&mut self, from: usize, term: Term) -> SeqId {
         let mut stmts = Vec::new();
-        self.exit(from, unwind, &mut stmts);
+        self.exit(from, &mut stmts);
         self.out.seqs.alloc(Seq { stmts, term })
     }
 
@@ -462,76 +494,173 @@ impl<'a> Explicit<'a> {
         for &s in &seq.stmts {
             self.stmt(s, &mut stmts);
         }
+        if let Term::Defect(msg, at) = &seq.term {
+            let msg = self.c.operand(&mut self.out, msg);
+            match at {
+                Some(at) => self.runtime(
+                    &mut stmts,
+                    RuntimeOp::DefectAt,
+                    vec![msg, Const::String(at.clone()).into()],
+                ),
+                None => self.runtime(&mut stmts, RuntimeOp::Defect, vec![msg]),
+            }
+            return self.unwinding(stmts);
+        }
         let term = self.term(&seq.term, protect_top, &mut stmts);
         self.out.seqs.alloc(Seq { stmts, term })
     }
 
     /// Appends the cleanups run when leaving the enclosing statements from index `from` of the
-    /// stack on, innermost first.
-    fn exit(&mut self, from: usize, unwind: bool, stmts: &mut Vec<StmtId>) {
-        let mut i = self.stack.len();
-        while i > from {
-            i -= 1;
+    /// stack on without a defect, innermost first.
+    fn exit(&mut self, from: usize, stmts: &mut Vec<StmtId>) {
+        for i in (from..self.stack.len()).rev() {
+            let Encl::Protect { cleanup, .. } = self.stack[i] else {
+                unreachable!("only a defect leaves a cleanup");
+            };
+            let saved = self.stack.split_off(i);
+            let release = self.release_of(cleanup);
+            self.stack.extend(release.map(|r| Encl::Release(None, r)));
+            let block = self.cleanup(cleanup);
+            stmts.push(block);
+            self.stack.truncate(i);
+            if release.is_some_and(|r| r.hold) {
+                self.runtime(stmts, RuntimeOp::Unhold, Vec::new());
+            }
+            self.stack.extend(saved);
+        }
+    }
+
+    /// A sequence that runs `stmts` and leaves with the defect that is pending then.
+    fn unwinding(&mut self, stmts: Vec<StmtId>) -> SeqId {
+        let seq = self.out.seqs.alloc(Seq {
+            stmts,
+            term: Term::Unwind,
+        });
+        self.unwind(seq);
+        seq
+    }
+
+    /// Makes the sequence, whose statements leave a defect pending, a way out of the innermost
+    /// `protect`, or out of the function if there is none. It ends the cleanups that it is in first.
+    fn unwind(&mut self, seq: SeqId) {
+        let mut stmts = std::mem::take(&mut self.out.seqs[seq].stmts);
+        for i in (0..self.stack.len()).rev() {
             match self.stack[i] {
-                Encl::Protect(cleanup) => {
-                    let saved = self.stack.split_off(i);
-                    let release = self.release_of(cleanup);
-                    if unwind {
-                        let d = self.out.vars.alloc(VarData {
-                            hint: "defect".into(),
-                            repr: Repr::Ref,
-                            ty: TypeId::ANY,
-                        });
-                        let take = self.let_(
-                            Some(d),
-                            Value::Runtime {
-                                op: RuntimeOp::DefectTake,
-                                args: Vec::new(),
-                            },
-                        );
-                        stmts.push(take);
-                        self.stack.push(match release {
-                            Some(r) => Encl::Release(Some(d), r),
-                            None => Encl::Stash(d),
-                        });
-                        let block = self.cleanup(cleanup);
-                        stmts.push(block);
-                        self.stack.pop();
-                        if let Some(r) = release.filter(|r| r.hold) {
-                            let name = self.handler_name(r);
-                            self.runtime(stmts, RuntimeOp::Released, vec![d.into(), name]);
-                        }
-                        self.runtime(stmts, RuntimeOp::DefectResume, vec![d.into()]);
-                    } else {
-                        self.stack.extend(release.map(|r| Encl::Release(None, r)));
-                        let block = self.cleanup(cleanup);
-                        stmts.push(block);
-                        self.stack.truncate(i);
-                        if release.is_some_and(|r| r.hold) {
-                            self.runtime(stmts, RuntimeOp::Unhold, Vec::new());
-                        }
-                    }
-                    self.stack.extend(saved);
+                Encl::Protect {
+                    ref mut unwinds, ..
+                } => {
+                    unwinds.push(seq);
+                    break;
                 }
                 Encl::Stash(d) => {
-                    debug_assert!(unwind, "only unwinding leaves a cleanup");
-                    self.runtime(stmts, RuntimeOp::DefectResume, vec![d.into()]);
+                    self.runtime(&mut stmts, RuntimeOp::DefectResume, vec![d.into()]);
                 }
-                Encl::Release(d, r) => {
-                    debug_assert!(unwind, "only unwinding leaves a release");
-                    let name = self.handler_name(r);
-                    match d {
-                        Some(d) => {
-                            self.runtime(stmts, RuntimeOp::ReleaseFailed, vec![d.into(), name]);
-                        }
-                        None => self.runtime(stmts, RuntimeOp::ReleaseRaised, vec![name]),
-                    }
-                    if r.hold {
-                        self.runtime(stmts, RuntimeOp::Unhold, Vec::new());
-                    }
-                }
+                Encl::Release(d, r) => self.end_raised(d, r, &mut stmts),
             }
         }
+        self.out.seqs[seq].stmts = stmts;
+    }
+
+    /// Appends what follows a defect raised by the release `r`, which ran with the defect `d` taken
+    /// out, if any.
+    fn end_raised(&mut self, d: Option<VarId>, r: ReleaseOf, stmts: &mut Vec<StmtId>) {
+        let name = self.handler_name(r);
+        match d {
+            Some(d) => self.runtime(stmts, RuntimeOp::ReleaseFailed, vec![d.into(), name]),
+            None => self.runtime(stmts, RuntimeOp::ReleaseRaised, vec![name]),
+        }
+        if r.hold {
+            // `ReleaseFailed` / `ReleaseRaised` leaves the resulting defect pending; stash it so
+            // `Unhold` (which calls `Rootstock.Scheduler.released`) does not immediately unwind on
+            // it (#1336).
+            let defect = self.take_defect(stmts);
+            self.runtime(stmts, RuntimeOp::Unhold, Vec::new());
+            self.runtime(stmts, RuntimeOp::DefectResume, vec![defect.into()]);
+        }
+    }
+
+    fn take_defect(&mut self, stmts: &mut Vec<StmtId>) -> VarId {
+        let d = self.out.vars.alloc(VarData {
+            hint: "defect".into(),
+            repr: Repr::Ref,
+            ty: TypeId::ANY,
+        });
+        let take = self.let_(
+            Some(d),
+            Value::Runtime {
+                op: RuntimeOp::DefectTake,
+                args: Vec::new(),
+            },
+        );
+        stmts.push(take);
+        d
+    }
+
+    /// Runs the cleanup of a `protect`, no longer on the stack, on the ways out of its body with a
+    /// defect, `unwinds`. `body` is the body that the block `label` is made of; gives the one it has
+    /// with the cleanup.
+    fn unwind_through(
+        &mut self,
+        label: LabelId,
+        body: SeqId,
+        cleanup: SeqId,
+        unwinds: &[SeqId],
+    ) -> SeqId {
+        match *unwinds {
+            [] => body,
+            [only] => {
+                self.defect_cleanup(cleanup, only);
+                body
+            }
+            _ => {
+                let unwind = self.out.labels.alloc(LabelData {
+                    hint: "unwind".into(),
+                });
+                for &s in unwinds {
+                    self.out.seqs[s].term = Term::Break {
+                        label: unwind,
+                        value: None,
+                    };
+                }
+                let end = &mut self.out.seqs[body].term;
+                if let Term::Yield(value) = end {
+                    let value = value.take();
+                    *end = Term::Break { label, value };
+                }
+                let block = self.out.stmts.alloc(Stmt::Block {
+                    dst: None,
+                    label: unwind,
+                    body,
+                });
+                let seq = self.out.seqs.alloc(Seq {
+                    stmts: vec![block],
+                    term: Term::Unwind,
+                });
+                self.defect_cleanup(cleanup, seq);
+                seq
+            }
+        }
+    }
+
+    /// Runs the cleanup at the end of the sequence, which a defect leaves, and goes on unwinding.
+    fn defect_cleanup(&mut self, cleanup: SeqId, seq: SeqId) {
+        let mut stmts = std::mem::take(&mut self.out.seqs[seq].stmts);
+        let release = self.release_of(cleanup);
+        let d = self.take_defect(&mut stmts);
+        self.stack.push(match release {
+            Some(r) => Encl::Release(Some(d), r),
+            None => Encl::Stash(d),
+        });
+        let block = self.cleanup(cleanup);
+        stmts.push(block);
+        self.stack.pop();
+        if let Some(r) = release.filter(|r| r.hold) {
+            let name = self.handler_name(r);
+            self.runtime(&mut stmts, RuntimeOp::Released, vec![d.into(), name]);
+        }
+        self.runtime(&mut stmts, RuntimeOp::DefectResume, vec![d.into()]);
+        self.out.seqs[seq].stmts = stmts;
+        self.unwind(seq);
     }
 
     /// The release that the cleanup of the source function is, if it is one.
@@ -562,7 +691,7 @@ impl<'a> Explicit<'a> {
 
     /// A copy of the cleanup, as a block without value.
     fn cleanup(&mut self, cleanup: SeqId) -> StmtId {
-        let label = self.out.labels.alloc(crate::ir::LabelData {
+        let label = self.out.labels.alloc(LabelData {
             hint: "cleanup".into(),
         });
         let body = self.seq(cleanup, false);
@@ -579,46 +708,31 @@ impl<'a> Explicit<'a> {
             Term::Yield(v) => {
                 let v = v.as_ref().map(|v| self.c.operand(out, v));
                 if protect_top {
-                    self.exit(self.stack.len() - 1, false, stmts);
+                    self.exit(self.stack.len() - 1, stmts);
                 }
                 Term::Yield(v)
             }
             Term::Return(v) => {
                 let v = v.as_ref().map(|v| self.c.operand(out, v));
-                self.exit(0, false, stmts);
+                self.exit(0, stmts);
                 Term::Return(v)
             }
             Term::Fail(v) => {
                 let v = self.c.operand(out, v);
-                self.exit(0, false, stmts);
+                self.exit(0, stmts);
                 Term::Fail(v)
             }
             Term::Break { label, value } => {
                 let value = value.as_ref().map(|v| self.c.operand(out, v));
                 let to = self.depth[label];
                 let label = self.c.label(out, *label);
-                self.exit(to, false, stmts);
+                self.exit(to, stmts);
                 Term::Break { label, value }
             }
             Term::Recur(args) => Term::Recur(self.c.operands(out, args)),
-            Term::Defect(msg, at) => {
-                let msg = self.c.operand(out, msg);
-                match at {
-                    Some(at) => self.runtime(
-                        stmts,
-                        RuntimeOp::DefectAt,
-                        vec![msg, Const::String(at.clone()).into()],
-                    ),
-                    None => self.runtime(stmts, RuntimeOp::Defect, vec![msg]),
-                }
-                self.exit(0, true, stmts);
-                Term::Unwind
-            }
-            Term::Unwind => {
-                self.exit(0, true, stmts);
-                Term::Unwind
-            }
             Term::Unreachable => Term::Unreachable,
+            Term::Defect(..) => unreachable!("`seq` rebuilds a sequence that raises a defect"),
+            Term::Unwind => unreachable!("unwinding is explicit only after this pass"),
         }
     }
 
@@ -655,8 +769,7 @@ impl<'a> Explicit<'a> {
                         *on_fail = Some(handle);
                     }
                 }
-                let on_defect =
-                    may_defect(self.m, &value).then(|| self.exit_seq(0, true, Term::Unwind));
+                let on_defect = may_defect(self.m, &value).then(|| self.unwinding(Vec::new()));
                 Stmt::Let {
                     dst: self.fresh_dst(*dst),
                     value,
@@ -741,12 +854,18 @@ impl<'a> Explicit<'a> {
             Stmt::Dup(v) => Stmt::Dup(self.c.var(&mut self.out, *v)),
             Stmt::Drop(v) => Stmt::Drop(self.c.var(&mut self.out, *v)),
             Stmt::Protect { dst, body, cleanup } => {
-                self.stack.push(Encl::Protect(*cleanup));
+                self.stack.push(Encl::Protect {
+                    cleanup: *cleanup,
+                    unwinds: Vec::new(),
+                });
                 let body = self.seq(*body, true);
-                self.stack.pop();
-                let label = self.out.labels.alloc(crate::ir::LabelData {
+                let Some(Encl::Protect { unwinds, .. }) = self.stack.pop() else {
+                    unreachable!("the `protect` pushed above");
+                };
+                let label = self.out.labels.alloc(LabelData {
                     hint: "protect".into(),
                 });
+                let body = self.unwind_through(label, body, *cleanup, &unwinds);
                 Stmt::Block {
                     dst: self.fresh_dst(*dst),
                     label,
@@ -771,14 +890,13 @@ impl<'a> Explicit<'a> {
                 let label = self.c.label(&mut self.out, l);
                 self.exit_seq(
                     to,
-                    false,
                     Term::Break {
                         label,
                         value: Some(error.into()),
                     },
                 )
             }
-            OnFail::Propagate => self.exit_seq(0, false, Term::Fail(error.into())),
+            OnFail::Propagate => self.exit_seq(0, Term::Fail(error.into())),
             OnFail::Handle { .. } => unreachable!("failure landings come from this pass"),
         };
         OnFail::Handle { error, body }
@@ -811,11 +929,7 @@ impl<'a> Explicit<'a> {
             RuntimeOp::Defect,
             vec![Const::String("division by zero".into()).into()],
         );
-        self.exit(0, true, &mut raise);
-        let then = self.out.seqs.alloc(Seq {
-            stmts: raise,
-            term: Term::Unwind,
-        });
+        let then = self.unwinding(raise);
         let else_ = self.out.seqs.alloc(Seq {
             stmts: Vec::new(),
             term: Term::Yield(None),

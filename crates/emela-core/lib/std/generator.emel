@@ -26,7 +26,7 @@ pub enum Step[Y, A] {
 ## `Generator` provides it, to its body, and a release cannot use it.
 @intrinsic
 pub effect Yield[Y, I] {
-  ## Gives `value`. The result is the input of the `next` after the one that returned `x`.
+  ## Gives `value`. The result is the input of the `next` after the one that returned `value`.
   suspend fn yield(value: Y) -> I
 }
 

@@ -74,6 +74,12 @@ pub const FEATURES: &[Feature] = &[
         summary: "The ensure statement and the reserved words `ensure` and `instead`",
     },
     Feature {
+        name: emela_syntax::MARKUP,
+        since: "0.30.0",
+        stage: Stage::Experimental,
+        summary: "`.emelx` files, in which markup can be written",
+    },
+    Feature {
         name: emela_resolve::TRANSFERABLE,
         since: "0.30.0",
         stage: Stage::Experimental,

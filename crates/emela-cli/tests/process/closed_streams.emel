@@ -1,0 +1,14 @@
+# Uses each of the standard streams once (`[api.std.process]`).
+
+import Std.Process.{InvalidInput, Process, Stderr, Stdin, StdinFailure, Stdout}
+
+fn main() -> () fails InvalidInput | StdinFailure uses { Async } {
+  with Process() {
+    stdin <- Stdin
+    line = stdin.read_line()
+    stdout <- Stdout
+    stdout.print_line(inspect(line))
+    stderr <- Stderr
+    stderr.print_line("read")
+  }
+}

@@ -45,8 +45,11 @@ GITHUB_TOKEN で開いた PR では CI が動かず、merge queue に入れな�
    どれが破壊的かは下の「バージョンの意味」で決める。
 2. `main` への push で release-plz が `release/vX.Y.Z` PR を自動で開く。
    中身は Cargo.toml/Cargo.lock の bump と CHANGELOG の追記。内容を確認する。
-3. その `release/vX.Y.Z` PR をマージする。
-4. `release-plz.yml` が続けて動く。
+3. `main` の最新のコミットで macOS のテストが通っていることを確かめる。merge queue では走らず、
+   `macos.yml` が3時間ごとに `main` で走らせている。まだなら
+   `gh workflow run macos.yml --ref main` で走らせる。
+4. その `release/vX.Y.Z` PR をマージする。
+5. `release-plz.yml` が続けて動く。
    1. release-plz が `vX.Y.Z` タグを打ち、下書きの GitHub Release を作る
       （タグを打つのは `emela-cli` パッケージだけ）。
    2. `build` が Linux と macOS で tarball を、Windows で zip を作り、Release に載せる。

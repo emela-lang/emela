@@ -17,10 +17,11 @@ pub(crate) fn check(program: &Program, diags: &mut Vec<Diagnostic>) {
     for effect in written.chain(&program.effect_aliases) {
         if let Res::Def(def) = effect.res
             && program.is_provided_by_host(def)
+            && !program.is_in_non_pattern(effect.span)
         {
             diags.push(Diagnostic {
                 span: Some(effect.span),
-                kind: DiagnosticKind::use_host_effect(program, def),
+                kind: DiagnosticKind::use_host_effect(program, def, false),
             });
         }
     }

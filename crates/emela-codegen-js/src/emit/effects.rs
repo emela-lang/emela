@@ -1,17 +1,20 @@
-//! Emits effects (spec chapter 8) and external functions (spec chapter 12).
+//! Emits effects (`[effect]`) and external functions (`[ext]`).
 //!
-//! Handlers are passed as arguments and called directly (spec 16.5). The evidence table is an
-//! object mapping effect names to handler values, passed as the last argument of functions and
-//! lambdas whose R is not empty. `with` creates a new object extending the table via `__proto__`
-//! (the outer table is left unchanged). A handler value is an object mapping operation names to
-//! functions.
+//! Handlers are passed as arguments and called directly (`[target.impl-hint]`). The evidence
+//! table is an object mapping effect names to handler values, passed as the last argument of functions and
+//! lambdas whose R is not empty. The empty table is `null`: every call that passes a function without
+//! effects to one that is generic in them makes one. `with` creates a new object extending the table
+//! via `__proto__` (the outer table is left unchanged). A handler value is an object mapping operation
+//! names to functions.
 //!
 //! An external function becomes a wrapper that calls the host function. Thrown exceptions become
-//! defects (spec 12.5), lone surrogates in strings received from the host are replaced with
-//! U+FFFD (spec 12.5), an unsigned integer received from the host is checked to be in the range of
-//! its type, and a Bytes received from the host is checked to be a `Uint8Array` and copied
+//! defects (`[ext.exception]`), lone surrogates in strings received from the host are replaced with
+//! U+FFFD (`[ext.exception]`), an unsigned integer received from the host is checked to be in the
+//! range of its type, and a Bytes received from the host is checked to be a `Uint8Array` and copied
 //! (`[target.js.value]`). The wrapper for an `@external suspend fn` is a generator that awaits the
-//! Promise the host returns, passing an AbortSignal as the last argument (spec 12.2).
+//! Promise the host returns, passing an AbortSignal as the last argument (`[ext.call]`).
+
+use std::collections::HashSet;
 
 use emela_core::{
     EffectId, Expr, External, FnId, Function, HostModule, HostRef, Module, Release, Type, TypeId,
@@ -19,24 +22,11 @@ use emela_core::{
 };
 
 use super::{
-    Dest, Emitter, function_keyword, is_identifier_name, js_string, sanitize, source_name,
+    Dest, Emitter, JS_RESERVED, function_keyword, is_identifier_name, js_string, sanitize,
+    source_name,
 };
 
-/// Whether evaluating `e` may suspend (a suspending call or fiber operation outside lambdas).
-fn may_suspend(e: &Expr) -> bool {
-    match e {
-        Expr::Lambda { .. } => false,
-        Expr::Call { suspends: true, .. } => true,
-        Expr::Fiber { op, .. } if op.suspends() => true,
-        _ => {
-            let mut found = false;
-            e.for_each_child(&mut |c| found = found || may_suspend(c));
-            found
-        }
-    }
-}
-
-/// The evidence table key. For an effect with type arguments (`State.State[Int]`, spec 8.1),
+/// The evidence table key. For an effect with type arguments (`State.State[Int]`, `[effect.decl]`),
 /// turning the name into an identifier could collapse the type argument delimiters and collide,
 /// so the IR effect index is appended to keep keys distinct.
 ///
@@ -69,25 +59,87 @@ fn op_key(name: &str) -> String {
     }
 }
 
-/// An import specifier. Absolute paths (rewritten by lowering to files next to the source) become
-/// `file:` URLs; anything else (`node:fs`, package names) is kept as written.
-pub(crate) fn module_specifier(module: &str) -> String {
-    if !module.starts_with('/') {
-        return module.to_owned();
-    }
-    let mut url = String::from("file://");
-    for b in module.bytes() {
+/// Percent-encodes a `file:` URL path segment sequence (`[target.js.external]`).
+fn push_url_path_bytes(url: &mut String, s: &str, convert_backslash: bool) {
+    for mut b in s.bytes() {
+        if convert_backslash && b == b'\\' {
+            b = b'/';
+        }
         if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
             url.push(b as char);
         } else {
             url.push_str(&format!("%{b:02X}"));
         }
     }
+}
+
+fn is_windows_drive_path(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')
+}
+
+fn windows_drive_url(s: &str) -> String {
+    let mut url = String::from("file:///");
+    url.push_str(&s[..2]);
+    push_url_path_bytes(&mut url, &s[2..], true);
     url
 }
 
+fn unc_url(rest: &str) -> Option<String> {
+    let sep = rest.find(['\\', '/'])?;
+    let host = &rest[..sep];
+    let path = &rest[sep..];
+    if host.is_empty() {
+        return None;
+    }
+    let mut url = String::from("file://");
+    for b in host.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            url.push(b as char);
+        } else {
+            url.push_str(&format!("%{b:02X}"));
+        }
+    }
+    push_url_path_bytes(&mut url, path, true);
+    Some(url)
+}
+
+/// An import specifier. Absolute paths (rewritten by lowering to files next to the source) become
+/// `file:` URLs; anything else (`node:fs`, package names) is kept as written.
+pub(crate) fn module_specifier(module: &str) -> String {
+    if module.starts_with('/') {
+        let mut url = String::from("file://");
+        push_url_path_bytes(&mut url, module, false);
+        return url;
+    }
+    if let Some(verbatim) = module.strip_prefix(r"\\?\") {
+        if verbatim
+            .get(..4)
+            .is_some_and(|p| p.eq_ignore_ascii_case(r"UNC\") || p.eq_ignore_ascii_case("UNC/"))
+            && let Some(url) = unc_url(&verbatim[4..])
+        {
+            return url;
+        }
+        if is_windows_drive_path(verbatim) {
+            return windows_drive_url(verbatim);
+        }
+        return module.to_owned();
+    }
+    if is_windows_drive_path(module) {
+        return windows_drive_url(module);
+    }
+    if let Some(rest) = module.strip_prefix(r"\\")
+        && !rest.starts_with(r".\")
+        && !rest.starts_with("./")
+        && let Some(url) = unc_url(rest)
+    {
+        return url;
+    }
+    module.to_owned()
+}
+
 impl Emitter<'_> {
-    /// `{ __proto__: base, Console: h }`．
+    /// `{ __proto__: base, Console: h }`, or the base itself (`null` if there is none) without bindings.
     ///
     /// Each `with` makes a new table chained to the outer one instead of writing into it. A
     /// capability taken out of the outer table, or a closure that captured the outer table, keeps
@@ -100,6 +152,9 @@ impl Emitter<'_> {
             Some(_) => vs.remove(0),
             None => "null".to_owned(),
         };
+        if bindings.is_empty() {
+            return base;
+        }
         let mut s = format!("{{ __proto__: {base}");
         for ((effect, _), v) in bindings.iter().zip(vs) {
             s.push_str(&format!(", {}: {v}", effect_key(self.m, *effect)));
@@ -145,7 +200,7 @@ impl Emitter<'_> {
         name
     }
 
-    /// Statements that pass the value of a `with` to `dest` (spec 14.2, 14.4).
+    /// Statements that pass the value of a `with` to `dest` (`[dyn.with]`, `[dyn.defect]`).
     ///
     /// For each binding with release, the later bindings and the body are wrapped in `try`, and
     /// release is evaluated in `finally`. A failure of a later binding (init) or of the body leaves
@@ -164,7 +219,7 @@ impl Emitter<'_> {
     ///   $t0 = $e;
     ///   throw $e;
     /// } finally {
-    ///   $hold();                       // only when the release may suspend (spec 11.4)
+    ///   $hold();                       // only when the release may suspend (`[task.interrupt]`)
     ///   try {
     ///     …                            // release
     ///   } catch ($e) {
@@ -194,16 +249,16 @@ impl Emitter<'_> {
             self.line("  throw $e;");
             self.line("} finally {");
             self.indent += 1;
-            // A release that may suspend is not interrupted until it ends (spec 11.4).
-            let holds = may_suspend(&r.body);
+            // A release that may suspend is not interrupted until it ends (`[task.interrupt]`).
+            let holds = r.body.may_suspend();
             if holds {
                 let f = self.rt("$hold");
                 self.line(&format!("{f}();"));
             }
             self.line("try {");
             self.indent += 1;
-            // The release value is discarded. It cannot fail (E is empty, spec 8.4), so it needs
-            // no target.
+            // The release value is discarded. It cannot fail (E is empty, `[effect.handler]`), so it
+            // needs no target.
             let v = self.value(&r.body);
             if !super::is_atom(&r.body) {
                 self.line(&format!("{v};"));
@@ -231,7 +286,7 @@ impl Emitter<'_> {
     /// The wrapper of an `@external suspend fn` (`Function::suspends`) is a generator: it awaits
     /// the host function's return value (a Promise) with `yield $await(…)` and converts the
     /// resolved value by the same rules as a return value. On rejection, the driver turns the
-    /// reason into a defect with `$foreign` and throws it at the waiting point (spec 12.5).
+    /// reason into a defect with `$foreign` and throws it at the waiting point (`[ext.exception]`).
     pub(super) fn external_fn(&mut self, id: FnId, f: &Function, ext: &External) {
         let params: Vec<String> = f.params.iter().map(|&p| self.local(p)).collect();
         let param_tys: Vec<TypeId> = f.params.iter().map(|&p| self.m.locals[p].ty).collect();
@@ -243,7 +298,7 @@ impl Emitter<'_> {
         ));
         self.indent += 1;
         let callee = ext.binding("js").map(|b| match &b.host {
-            HostRef::Global(path) => global_ref(path),
+            HostRef::Global(path) => global_ref(path, &self.top_level_names),
             HostRef::Import { module, name } => {
                 let specifier = match module {
                     HostModule::Named(m) | HostModule::File(m) => m.clone(),
@@ -349,7 +404,7 @@ impl Emitter<'_> {
     }
 
     /// Calls the host function `callee` with `args` (converted JS expressions) and an AbortSignal
-    /// as the last argument (spec 12.2). The runtime aborts it when the waiting fiber is
+    /// as the last argument (`[ext.call]`). The runtime aborts it when the waiting fiber is
     /// interrupted.
     fn suspending_external(
         &mut self,
@@ -409,8 +464,8 @@ impl Emitter<'_> {
     }
 
     /// The JS expression converting `v` (a JS expression, used once) of type `ty` across the
-    /// boundary in direction `dir` (spec 12.4, 12.5). Strings from the host are made well formed,
-    /// unsigned integers from the host are checked to be in the range of their type, Bytes and
+    /// boundary in direction `dir` (`[ext.boundary]`, `[ext.exception]`). Strings from the host are
+    /// made well formed, unsigned integers from the host are checked to be in the range of their type, Bytes and
     /// Arrays from the host are checked and copied, an Array's elements converted one by one
     /// (`[target.js.value]`), and callbacks are wrapped to convert their arguments and results;
     /// other values pass as is. `site` says what `v` is, for the defect message of a
@@ -533,11 +588,21 @@ impl Dir {
     }
 }
 
-/// A global reference (`console.log`). Non-identifier segments become `globalThis["…"]`
-/// subscripts.
-fn global_ref(path: &str) -> String {
+/// A global reference (`console.log`). Falls back to `globalThis["…"]` subscripts when any segment
+/// is not an ASCII identifier name, or when the leading segment could be shadowed or misparsed as a
+/// bare identifier:
+/// - it contains `$` (parameters `{hint}$<digits>`, temporaries `$…`, runtime/external imports,
+///   unit variants, error descriptors, enum show functions, constant cells/inits, host wrappers),
+/// - it is a JS keyword, literal, or strict-mode restricted identifier (`arguments`, `eval`),
+/// - it matches a top-level JS binding in the module (`top_level_names`).
+fn global_ref(path: &str, top_level_names: &HashSet<String>) -> String {
     let parts: Vec<&str> = path.split('.').collect();
-    if parts.iter().all(|p| is_identifier_name(p)) {
+    let head = parts[0];
+    if !head.contains('$')
+        && !JS_RESERVED.contains(&head)
+        && !top_level_names.contains(head)
+        && parts.iter().all(|p| is_identifier_name(p))
+    {
         return path.to_owned();
     }
     let mut s = String::from("globalThis");
@@ -545,4 +610,124 @@ fn global_ref(path: &str) -> String {
         s.push_str(&format!("[{}]", js_string(p)));
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::{global_ref, module_specifier};
+
+    fn names(xs: &[&str]) -> HashSet<String> {
+        xs.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn global_ref_keeps_safe_paths_bare() {
+        let empty = HashSet::new();
+        assert_eq!(global_ref("console.log", &empty), "console.log");
+        assert_eq!(global_ref("Math.max", &empty), "Math.max");
+        assert_eq!(global_ref("globalThis.foo", &empty), "globalThis.foo");
+        assert_eq!(global_ref("obj.delete", &empty), "obj.delete");
+        assert_eq!(global_ref("obj.fn$0", &empty), "obj.fn$0");
+    }
+
+    #[test]
+    fn global_ref_falls_back_on_non_identifiers_and_dollars() {
+        let empty = HashSet::new();
+        assert_eq!(global_ref("a-b.c", &empty), r#"globalThis["a-b"]["c"]"#);
+        assert_eq!(global_ref("", &empty), r#"globalThis[""]"#);
+        assert_eq!(global_ref("x$0", &empty), r#"globalThis["x$0"]"#);
+        assert_eq!(
+            global_ref("x$0.call", &empty),
+            r#"globalThis["x$0"]["call"]"#
+        );
+        assert_eq!(global_ref("$c", &empty), r#"globalThis["$c"]"#);
+    }
+
+    #[test]
+    fn global_ref_falls_back_on_js_reserved_leading_segment() {
+        let empty = HashSet::new();
+        for kw in [
+            "delete",
+            "class",
+            "return",
+            "void",
+            "typeof",
+            "yield",
+            "await",
+            "let",
+            "static",
+            "this",
+            "true",
+            "null",
+            "arguments",
+            "eval",
+        ] {
+            assert_eq!(global_ref(kw, &empty), format!(r#"globalThis["{kw}"]"#));
+            assert_eq!(
+                global_ref(&format!("{kw}.foo"), &empty),
+                format!(r#"globalThis["{kw}"]["foo"]"#)
+            );
+        }
+    }
+
+    #[test]
+    fn global_ref_falls_back_on_top_level_shadowing() {
+        let top = names(&["atob", "console", "HOST_VAL"]);
+        assert_eq!(global_ref("atob", &top), r#"globalThis["atob"]"#);
+        assert_eq!(
+            global_ref("console.log", &top),
+            r#"globalThis["console"]["log"]"#
+        );
+        assert_eq!(
+            global_ref("HOST_VAL.get", &top),
+            r#"globalThis["HOST_VAL"]["get"]"#
+        );
+        // A top-level name matching only a later segment does not shadow the leading segment.
+        assert_eq!(global_ref("other.atob", &top), "other.atob");
+    }
+
+    #[test]
+    fn module_specifier_turns_absolute_paths_into_file_urls() {
+        assert_eq!(
+            module_specifier("/tmp/a b/c#1.mjs"),
+            "file:///tmp/a%20b/c%231.mjs"
+        );
+        assert_eq!(
+            module_specifier(r"C:\Users\me\space dir\outside.mjs"),
+            "file:///C:/Users/me/space%20dir/outside.mjs"
+        );
+        assert_eq!(
+            module_specifier("D:/work/a%20b/ffi.mjs"),
+            "file:///D:/work/a%2520b/ffi.mjs"
+        );
+        assert_eq!(
+            module_specifier(r"\\?\C:\Users\me\space dir\outside.mjs"),
+            "file:///C:/Users/me/space%20dir/outside.mjs"
+        );
+        assert_eq!(
+            module_specifier(r"\\server\share\a b\ffi.mjs"),
+            "file://server/share/a%20b/ffi.mjs"
+        );
+        assert_eq!(
+            module_specifier(r"\\?\UNC\server\share\a b\ffi.mjs"),
+            "file://server/share/a%20b/ffi.mjs"
+        );
+    }
+
+    #[test]
+    fn module_specifier_keeps_non_absolute_specifiers() {
+        for spec in [
+            "node:fs",
+            "lodash",
+            "@scope/pkg",
+            "./emela_project/ffi.mjs",
+            "../outside.mjs",
+            "file:///C:/already.mjs",
+            "c:relative",
+        ] {
+            assert_eq!(module_specifier(spec), spec);
+        }
+    }
 }

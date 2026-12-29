@@ -619,16 +619,17 @@ impl<'a> Walk<'a> {
     /// Records what `test` being `holds` says.
     fn assume(&mut self, test: &'a Expr, holds: bool) {
         match test {
+            // A false conjunction or a true disjunction tells us neither operand's value.
+            Expr::Binary { op: BinOp::And, .. } if !holds => {}
+            Expr::Binary { op: BinOp::Or, .. } if holds => {}
             Expr::Binary {
-                op: op @ (BinOp::And | BinOp::Or),
+                op: BinOp::And | BinOp::Or,
                 lhs,
                 rhs,
                 ..
             } => {
-                if holds == (*op == BinOp::And) {
-                    self.assume(lhs, holds);
-                    self.assume(rhs, holds);
-                }
+                self.assume(lhs, holds);
+                self.assume(rhs, holds);
             }
             Expr::Binary { op, ty, lhs, rhs } => self.compare(*op, *ty, lhs, rhs, holds),
             Expr::Unary {

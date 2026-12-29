@@ -38,7 +38,7 @@ impl Found {
 
 /// An external function with `@external(c, ...)`: E5201 for callbacks and E5204 for Arrays,
 /// whose C form is not decided yet (`[ext.boundary]`). A `suspend fn` external function completes
-/// its task later (spec 12.6).
+/// its task later (`[ext.c-host]`).
 fn external(m: &Module, f: &Function, found: &mut Found) {
     let name = display_name(&f.name);
     let params = f.params.iter().map(|&p| (f.vars[p].ty, "takes"));
