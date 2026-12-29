@@ -359,25 +359,6 @@ impl<'a> Writer<'a> {
     }
 
     fn wide_number(&mut self, p: &Poly) -> Operand {
-        // Evaluate linear polynomials directly in 64-bit arithmetic so sums like `lo_0 + hi_0`
-        // cannot wrap in 32 bits before widening.
-        if p.terms().all(|(f, _)| f.len() <= 1) {
-            let (rest, constant) = p.split_constant();
-            let mut terms: Vec<(Atom, i32)> = rest.terms().map(|(f, c)| (f[0], c)).collect();
-            terms.sort_by_key(|(_, c)| *c == -1);
-            let mut sum = int64(0);
-            for (atom, c) in terms {
-                let x = self.atom(atom);
-                let x = self.wide(x);
-                sum = if c == -1 {
-                    self.early(PrimOp::Sub, PrimTy::I64, sum, x)
-                } else {
-                    let x = self.early(PrimOp::Mul, PrimTy::I64, x, int64(i64::from(c)));
-                    self.early(PrimOp::Add, PrimTy::I64, sum, x)
-                };
-            }
-            return self.early(PrimOp::Add, PrimTy::I64, sum, int64(i64::from(constant)));
-        }
         let n = self.number(p);
         self.wide(n)
     }
@@ -494,13 +475,20 @@ impl<'a> Writer<'a> {
         for floor in &plan.floors {
             let low = floor.low.as_constant().map(i64::from);
             let min = floor.min.as_constant().map(i64::from);
-            if let (Some(j), Some(low), Some(min)) = (least, low, min)
-                && j + low >= min
+            let max_min = min.unwrap_or(i64::from(i32::MAX));
+            if let (Some(j), Some(low)) = (least, low)
+                && j + low >= max_min + floor.extra
             {
                 continue;
             }
             let (low, min) = (self.wide_number(&floor.low), self.wide_number(&floor.min));
+            let min = self.early(PrimOp::Add, PrimTy::I64, min, int64(floor.extra));
             let sum = self.early(PrimOp::Add, PrimTy::I64, first.clone(), low);
+            if let Operand::Const(Const::Int64(s)) = sum
+                && s >= max_min + floor.extra
+            {
+                continue;
+            }
             let c = self.early(PrimOp::Le, PrimTy::I64, min, sum);
             ok = self.and(ok, c);
         }

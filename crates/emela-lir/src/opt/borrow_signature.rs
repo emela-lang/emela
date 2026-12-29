@@ -137,7 +137,10 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::ir::{Callee, FnId, Function, Module, Operand, Stage, Stmt, Value, VarId};
+use crate::ir::{
+    Callee, FnId, Function, LabelId, Module, Operand, SeqId, Stage, Stmt, StmtId, SwitchOn, Term,
+    Value, VarId,
+};
 use crate::opt::analysis::borrow;
 
 /// What [`insert_borrow_signature`] wrote: how many functions and parameter slots got a borrowed
@@ -283,29 +286,46 @@ fn infer_borrowed_loop_vars(m: &mut Module, reuse: bool) {
 }
 
 fn find_borrowed_loop_vars(m: &Module, f: &Function, reuse: bool) -> FxHashSet<VarId> {
-    let views = view_bases(f);
     let mut borrowed_vars = FxHashSet::default();
+    let Some(root_body) = f.body else {
+        return borrowed_vars;
+    };
+    let has_counted_loop_init = f.stmts.iter().any(|(_, s)| {
+        matches!(
+            s,
+            Stmt::Loop { vars, inits, .. }
+                if vars.iter().zip(inits).any(|(&v, init)| {
+                    crate::heap::rc::counted(f, v)
+                        && matches!(init, Operand::Var(u) if crate::heap::rc::counted(f, *u))
+                })
+        )
+    });
+    if !has_counted_loop_init {
+        return borrowed_vars;
+    }
+    let views = view_bases(f);
     let borrowed_params: FxHashSet<VarId> = f
         .params
         .iter()
         .copied()
         .filter(|&p| crate::heap::rc::borrowed_param(f, p))
         .collect();
-    let Some(root_body) = f.body else {
-        return borrowed_vars;
-    };
-    // Collect loops in source order (outer loops before inner loops) together with whether each
-    // loop's init variable is still live after the loop (so borrowing does not add a post-loop
-    // drop walk over a uniquely owned structure).
+    // Compute exact post-loop liveness for each loop's counted init variables in O(n) via
+    // structured backward liveness (avoiding O(n^2) suffix-set cloning and properly excluding
+    // variables defined inside an outer loop or rebound by its loop variables from its back-edge).
+    let live_inits = loop_inits_live_after(f, root_body);
+    // Process loops in source order (outer loops before inner loops) so an inner loop sees
+    // whether an outer loop variable was marked borrowed.
     let mut loops = Vec::new();
-    collect_loops_with_live_after(f, root_body, &FxHashSet::default(), &mut loops);
-    for (stmt_id, live_after) in loops {
+    collect_loop_order(f, root_body, &mut loops);
+    for stmt_id in loops {
         let Stmt::Loop {
             vars, inits, body, ..
         } = &f.stmts[stmt_id]
         else {
             continue;
         };
+        let live_after = live_inits.get(&stmt_id);
         for (i, (&v, init_op)) in vars.iter().zip(inits).enumerate() {
             if !crate::heap::rc::counted(f, v) {
                 continue;
@@ -328,7 +348,7 @@ fn find_borrowed_loop_vars(m: &Module, f: &Function, reuse: bool) -> FxHashSet<V
             }
             // Cost model: only borrow when `init` stays alive after the loop (or is already
             // borrowed), so we never turn a single-pass destructive walk into two traversals.
-            if !init_is_borrowed && !live_after.contains(&init) {
+            if !init_is_borrowed && !live_after.is_some_and(|s| s.contains(&init)) {
                 continue;
             }
             if loop_var_can_borrow(m, f, *body, v, init, i, &views, reuse) {
@@ -339,58 +359,393 @@ fn find_borrowed_loop_vars(m: &Module, f: &Function, reuse: bool) -> FxHashSet<V
     borrowed_vars
 }
 
-/// Collects every `Stmt::Loop` in `seq_id` together with the set of variables that may be read
-/// after that loop exits (including on enclosing loop back-edges).
-fn collect_loops_with_live_after(
-    f: &Function,
-    seq_id: crate::ir::SeqId,
-    outer_after: &FxHashSet<VarId>,
-    out: &mut Vec<(crate::ir::StmtId, FxHashSet<VarId>)>,
-) {
-    let seq = &f.seqs[seq_id];
-    // Precompute variables read in each suffix of `seq` (plus `outer_after`).
-    let n = seq.stmts.len();
-    let mut suffix_reads = vec![FxHashSet::default(); n + 1];
-    suffix_reads[n] = outer_after.clone();
-    for x in crate::heap::rc::term_uses(f, &seq.term) {
-        suffix_reads[n].insert(x);
+/// Summary of a [`Stmt::Loop`] collected in Pass 1 of linear-time backward liveness.
+struct LoopSummary {
+    /// Free variables of the loop body live on entry (excluding the loop's own `vars` and all
+    /// variables defined inside the body).
+    head: FxHashSet<VarId>,
+    /// Whether control inside the loop body can reach a `Term::Yield` out of the loop.
+    reaches_yield: bool,
+    /// Enclosing block labels that the loop body can exit to via `Term::Break`.
+    breaks_out: FxHashSet<LabelId>,
+}
+
+struct Pass1Result {
+    live: FxHashSet<VarId>,
+    reaches_yield: bool,
+    breaks_out: FxHashSet<LabelId>,
+}
+
+/// Pass 1 of O(n) structured backward liveness: computes each loop's free live-in set and exit
+/// shape in a single reverse walk without fixpoint iteration or per-statement set cloning.
+fn analyze_loops(f: &Function, root: SeqId) -> FxHashMap<StmtId, LoopSummary> {
+    struct Pass1<'a> {
+        f: &'a Function,
+        block_after: FxHashMap<LabelId, FxHashSet<VarId>>,
+        summaries: FxHashMap<StmtId, LoopSummary>,
     }
-    for i in (0..n).rev() {
-        let mut s = suffix_reads[i + 1].clone();
-        collect_stmt_reads(f, seq.stmts[i], &mut s);
-        suffix_reads[i] = s;
+
+    impl Pass1<'_> {
+        fn seq(&mut self, seq_id: SeqId, yield_live: &FxHashSet<VarId>) -> Pass1Result {
+            let seq = &self.f.seqs[seq_id];
+            let (mut live, mut reaches_yield, mut breaks_out) = match &seq.term {
+                Term::Yield(_) => (yield_live.clone(), true, FxHashSet::default()),
+                Term::Break { label, .. } => {
+                    let mut breaks = FxHashSet::default();
+                    breaks.insert(*label);
+                    (
+                        self.block_after.get(label).cloned().unwrap_or_default(),
+                        false,
+                        breaks,
+                    )
+                }
+                Term::Recur(_)
+                | Term::Return(_)
+                | Term::Fail(_)
+                | Term::Defect(..)
+                | Term::Unwind
+                | Term::Unreachable => (FxHashSet::default(), false, FxHashSet::default()),
+            };
+            for x in crate::heap::rc::term_uses(self.f, &seq.term) {
+                live.insert(x);
+            }
+            let empty = FxHashSet::default();
+            for &sid in seq.stmts.iter().rev() {
+                let stmt = &self.f.stmts[sid];
+                if let Some(d) = stmt.dst() {
+                    live.remove(&d);
+                }
+                match stmt {
+                    Stmt::Let {
+                        value, on_defect, ..
+                    } => {
+                        if let Value::Call {
+                            on_fail: Some(crate::ir::OnFail::Handle { error, body }),
+                            ..
+                        }
+                        | Value::Fiber {
+                            on_fail: Some(crate::ir::OnFail::Handle { error, body }),
+                            ..
+                        } = value
+                        {
+                            let mut h = self.seq(*body, &empty);
+                            h.live.remove(error);
+                            live.extend(h.live);
+                            breaks_out.extend(h.breaks_out);
+                        }
+                        if let Some(d) = on_defect {
+                            let h = self.seq(*d, &empty);
+                            live.extend(h.live);
+                            breaks_out.extend(h.breaks_out);
+                        }
+                        value.for_each_var(|v| {
+                            live.insert(v);
+                        });
+                    }
+                    Stmt::If {
+                        cond, then, else_, ..
+                    } => {
+                        let a = self.seq(*then, &live);
+                        let b = self.seq(*else_, &live);
+                        live = a.live;
+                        live.extend(b.live);
+                        if let Operand::Var(v) = cond {
+                            live.insert(*v);
+                        }
+                        reaches_yield = (a.reaches_yield || b.reaches_yield) && reaches_yield;
+                        breaks_out.extend(a.breaks_out);
+                        breaks_out.extend(b.breaks_out);
+                    }
+                    Stmt::Switch {
+                        on, cases, default, ..
+                    } => {
+                        let mut combined = FxHashSet::default();
+                        let mut arm_yields = false;
+                        for c in cases {
+                            let r = self.seq(c.body, &live);
+                            combined.extend(r.live);
+                            arm_yields |= r.reaches_yield;
+                            breaks_out.extend(r.breaks_out);
+                        }
+                        if let Some(d) = default {
+                            let r = self.seq(*d, &live);
+                            combined.extend(r.live);
+                            arm_yields |= r.reaches_yield;
+                            breaks_out.extend(r.breaks_out);
+                        }
+                        let (SwitchOn::Tag(v) | SwitchOn::Lit(v)) = on;
+                        combined.insert(*v);
+                        live = combined;
+                        reaches_yield = arm_yields && reaches_yield;
+                    }
+                    Stmt::Block { label, body, .. } => {
+                        self.block_after.insert(*label, live.clone());
+                        let mut r = self.seq(*body, &live);
+                        self.block_after.remove(label);
+                        let broke_here = r.breaks_out.remove(label);
+                        live = r.live;
+                        reaches_yield = (r.reaches_yield || broke_here) && reaches_yield;
+                        breaks_out.extend(r.breaks_out);
+                    }
+                    Stmt::Loop {
+                        vars, inits, body, ..
+                    } => {
+                        let mut r = self.seq(*body, &live);
+                        for v in vars {
+                            r.live.remove(v);
+                        }
+                        self.summaries.insert(
+                            sid,
+                            LoopSummary {
+                                head: r.live.clone(),
+                                reaches_yield: r.reaches_yield,
+                                breaks_out: r.breaks_out.clone(),
+                            },
+                        );
+                        live = r.live;
+                        for o in inits {
+                            if let Operand::Var(v) = o {
+                                live.insert(*v);
+                            }
+                        }
+                        reaches_yield = r.reaches_yield && reaches_yield;
+                        breaks_out.extend(r.breaks_out);
+                    }
+                    Stmt::Protect { body, cleanup, .. } => {
+                        let c = self.seq(*cleanup, &live);
+                        let b = self.seq(*body, &c.live);
+                        live = b.live;
+                        live.extend(c.live);
+                        reaches_yield = b.reaches_yield && c.reaches_yield && reaches_yield;
+                        breaks_out.extend(b.breaks_out);
+                        breaks_out.extend(c.breaks_out);
+                    }
+                    Stmt::Dup(v) | Stmt::Drop(v) => {
+                        live.insert(*v);
+                    }
+                }
+            }
+            Pass1Result {
+                live,
+                reaches_yield,
+                breaks_out,
+            }
+        }
     }
-    for (i, &sid) in seq.stmts.iter().enumerate() {
-        let after = &suffix_reads[i + 1];
+
+    let mut pass = Pass1 {
+        f,
+        block_after: FxHashMap::default(),
+        summaries: FxHashMap::default(),
+    };
+    let empty = FxHashSet::default();
+    let _ = pass.seq(root, &empty);
+    pass.summaries
+}
+
+/// Computes the exact back-edge live set (`head`) for `Stmt::Loop` `sid` in Pass 2.
+fn loop_back_edge_live(
+    summaries: &FxHashMap<StmtId, LoopSummary>,
+    block_after: &FxHashMap<LabelId, FxHashSet<VarId>>,
+    sid: StmtId,
+    vars: &[VarId],
+    after: &FxHashSet<VarId>,
+) -> FxHashSet<VarId> {
+    let Some(summary) = summaries.get(&sid) else {
+        return FxHashSet::default();
+    };
+    let mut head = summary.head.clone();
+    if summary.reaches_yield {
+        head.extend(after.iter().copied());
+    }
+    for lbl in &summary.breaks_out {
+        if let Some(b_after) = block_after.get(lbl) {
+            head.extend(b_after.iter().copied());
+        }
+    }
+    for v in vars {
+        head.remove(v);
+    }
+    head
+}
+
+/// For every `Stmt::Loop` in `f`, returns the subset of its `inits` variables that remain live
+/// after that loop exits (including across enclosing loop back-edges, but never leaking variables
+/// defined inside an outer loop or rebound by an outer loop's own `vars`).
+fn loop_inits_live_after(f: &Function, root: SeqId) -> FxHashMap<StmtId, FxHashSet<VarId>> {
+    struct Walk<'a> {
+        f: &'a Function,
+        summaries: FxHashMap<StmtId, LoopSummary>,
+        block_after: FxHashMap<LabelId, FxHashSet<VarId>>,
+        live_inits: FxHashMap<StmtId, FxHashSet<VarId>>,
+    }
+
+    impl Walk<'_> {
+        fn seq(
+            &mut self,
+            seq_id: SeqId,
+            yield_live: &FxHashSet<VarId>,
+            loop_live: &FxHashSet<VarId>,
+        ) -> FxHashSet<VarId> {
+            let seq = &self.f.seqs[seq_id];
+            let mut live = match &seq.term {
+                Term::Yield(_) => yield_live.clone(),
+                Term::Recur(_) => loop_live.clone(),
+                Term::Break { label, .. } => {
+                    self.block_after.get(label).cloned().unwrap_or_default()
+                }
+                Term::Return(_)
+                | Term::Fail(_)
+                | Term::Defect(..)
+                | Term::Unwind
+                | Term::Unreachable => FxHashSet::default(),
+            };
+            for x in crate::heap::rc::term_uses(self.f, &seq.term) {
+                live.insert(x);
+            }
+            let empty = FxHashSet::default();
+            for &sid in seq.stmts.iter().rev() {
+                let stmt = &self.f.stmts[sid];
+                if let Some(d) = stmt.dst() {
+                    live.remove(&d);
+                }
+                match stmt {
+                    Stmt::Let {
+                        value, on_defect, ..
+                    } => {
+                        if let Value::Call {
+                            on_fail: Some(crate::ir::OnFail::Handle { error, body }),
+                            ..
+                        }
+                        | Value::Fiber {
+                            on_fail: Some(crate::ir::OnFail::Handle { error, body }),
+                            ..
+                        } = value
+                        {
+                            let mut h = self.seq(*body, &empty, loop_live);
+                            h.remove(error);
+                            live.extend(h);
+                        }
+                        if let Some(d) = on_defect {
+                            live.extend(self.seq(*d, &empty, loop_live));
+                        }
+                        value.for_each_var(|v| {
+                            live.insert(v);
+                        });
+                    }
+                    Stmt::If {
+                        cond, then, else_, ..
+                    } => {
+                        let mut a = self.seq(*then, &live, loop_live);
+                        a.extend(self.seq(*else_, &live, loop_live));
+                        if let Operand::Var(v) = cond {
+                            a.insert(*v);
+                        }
+                        live = a;
+                    }
+                    Stmt::Switch {
+                        on, cases, default, ..
+                    } => {
+                        let mut combined = FxHashSet::default();
+                        for c in cases {
+                            combined.extend(self.seq(c.body, &live, loop_live));
+                        }
+                        if let Some(d) = default {
+                            combined.extend(self.seq(*d, &live, loop_live));
+                        }
+                        let (SwitchOn::Tag(v) | SwitchOn::Lit(v)) = on;
+                        combined.insert(*v);
+                        live = combined;
+                    }
+                    Stmt::Block { label, body, .. } => {
+                        self.block_after.insert(*label, live.clone());
+                        live = self.seq(*body, &live, loop_live);
+                        self.block_after.remove(label);
+                    }
+                    Stmt::Loop {
+                        vars, inits, body, ..
+                    } => {
+                        let kept: FxHashSet<VarId> = inits
+                            .iter()
+                            .filter_map(|o| match o {
+                                Operand::Var(v) if live.contains(v) => Some(*v),
+                                _ => None,
+                            })
+                            .collect();
+                        if !kept.is_empty() {
+                            self.live_inits.insert(sid, kept);
+                        }
+                        let head = loop_back_edge_live(
+                            &self.summaries,
+                            &self.block_after,
+                            sid,
+                            vars,
+                            &live,
+                        );
+                        let mut l = self.seq(*body, &live, &head);
+                        for v in vars {
+                            l.remove(v);
+                        }
+                        for o in inits {
+                            if let Operand::Var(v) = o {
+                                l.insert(*v);
+                            }
+                        }
+                        live = l;
+                    }
+                    Stmt::Protect { body, cleanup, .. } => {
+                        let c = self.seq(*cleanup, &live, loop_live);
+                        let mut b = self.seq(*body, &c, loop_live);
+                        b.extend(c);
+                        live = b;
+                    }
+                    Stmt::Dup(v) | Stmt::Drop(v) => {
+                        live.insert(*v);
+                    }
+                }
+            }
+            live
+        }
+    }
+
+    let summaries = analyze_loops(f, root);
+    let mut walk = Walk {
+        f,
+        summaries,
+        block_after: FxHashMap::default(),
+        live_inits: FxHashMap::default(),
+    };
+    let empty = FxHashSet::default();
+    let _ = walk.seq(root, &empty, &empty);
+    walk.live_inits
+}
+
+/// Collects every `Stmt::Loop` in pre-order (outer loops before inner loops).
+fn collect_loop_order(f: &Function, seq_id: SeqId, out: &mut Vec<StmtId>) {
+    for &sid in &f.seqs[seq_id].stmts {
         match &f.stmts[sid] {
             Stmt::Loop { body, .. } => {
-                out.push((sid, after.clone()));
-                // Any variable read anywhere inside this loop is live after any nested loop inside
-                // it on the outer loop's next iteration.
-                let mut inner_after = after.clone();
-                collect_seq_reads(f, *body, &mut inner_after);
-                collect_loops_with_live_after(f, *body, &inner_after, out);
+                out.push(sid);
+                collect_loop_order(f, *body, out);
             }
             Stmt::If { then, else_, .. } => {
-                collect_loops_with_live_after(f, *then, after, out);
-                collect_loops_with_live_after(f, *else_, after, out);
+                collect_loop_order(f, *then, out);
+                collect_loop_order(f, *else_, out);
             }
             Stmt::Switch { cases, default, .. } => {
                 for c in cases {
-                    collect_loops_with_live_after(f, c.body, after, out);
+                    collect_loop_order(f, c.body, out);
                 }
                 if let Some(d) = default {
-                    collect_loops_with_live_after(f, *d, after, out);
+                    collect_loop_order(f, *d, out);
                 }
             }
-            Stmt::Block { body, .. } => {
-                collect_loops_with_live_after(f, *body, after, out);
-            }
+            Stmt::Block { body, .. } => collect_loop_order(f, *body, out),
             Stmt::Let {
                 value, on_defect, ..
             } => {
                 if let Some(d) = on_defect {
-                    collect_loops_with_live_after(f, *d, &FxHashSet::default(), out);
+                    collect_loop_order(f, *d, out);
                 }
                 if let Value::Call {
                     on_fail: Some(crate::ir::OnFail::Handle { body, .. }),
@@ -401,81 +756,15 @@ fn collect_loops_with_live_after(
                     ..
                 } = value
                 {
-                    collect_loops_with_live_after(f, *body, &FxHashSet::default(), out);
+                    collect_loop_order(f, *body, out);
                 }
             }
-            Stmt::Dup(_) | Stmt::Drop(_) | Stmt::Protect { .. } => {}
+            Stmt::Protect { body, cleanup, .. } => {
+                collect_loop_order(f, *body, out);
+                collect_loop_order(f, *cleanup, out);
+            }
+            Stmt::Dup(_) | Stmt::Drop(_) => {}
         }
-    }
-}
-
-fn collect_seq_reads(f: &Function, seq_id: crate::ir::SeqId, out: &mut FxHashSet<VarId>) {
-    let seq = &f.seqs[seq_id];
-    for &sid in &seq.stmts {
-        collect_stmt_reads(f, sid, out);
-    }
-    for x in crate::heap::rc::term_uses(f, &seq.term) {
-        out.insert(x);
-    }
-}
-
-fn collect_stmt_reads(f: &Function, sid: crate::ir::StmtId, out: &mut FxHashSet<VarId>) {
-    match &f.stmts[sid] {
-        Stmt::Let {
-            value, on_defect, ..
-        } => {
-            value.for_each_var(|v| {
-                out.insert(v);
-            });
-            if let Some(d) = on_defect {
-                collect_seq_reads(f, *d, out);
-            }
-            if let Value::Call {
-                on_fail: Some(crate::ir::OnFail::Handle { body, .. }),
-                ..
-            }
-            | Value::Fiber {
-                on_fail: Some(crate::ir::OnFail::Handle { body, .. }),
-                ..
-            } = value
-            {
-                collect_seq_reads(f, *body, out);
-            }
-        }
-        Stmt::If {
-            cond, then, else_, ..
-        } => {
-            if let Operand::Var(v) = cond {
-                out.insert(*v);
-            }
-            collect_seq_reads(f, *then, out);
-            collect_seq_reads(f, *else_, out);
-        }
-        Stmt::Switch {
-            on, cases, default, ..
-        } => {
-            let (crate::ir::SwitchOn::Tag(v) | crate::ir::SwitchOn::Lit(v)) = on;
-            out.insert(*v);
-            for c in cases {
-                collect_seq_reads(f, c.body, out);
-            }
-            if let Some(d) = default {
-                collect_seq_reads(f, *d, out);
-            }
-        }
-        Stmt::Block { body, .. } => collect_seq_reads(f, *body, out),
-        Stmt::Loop { inits, body, .. } => {
-            for o in inits {
-                if let Operand::Var(v) = o {
-                    out.insert(*v);
-                }
-            }
-            collect_seq_reads(f, *body, out);
-        }
-        Stmt::Dup(v) | Stmt::Drop(v) => {
-            out.insert(*v);
-        }
-        Stmt::Protect { body, .. } => collect_seq_reads(f, *body, out),
     }
 }
 
@@ -780,52 +1069,71 @@ fn justified_by_callers(
     ids: &[FnId],
     signatures: &FxHashMap<FnId, Vec<bool>>,
 ) -> FxHashSet<(FnId, usize)> {
+    let mut out = FxHashSet::default();
+    if signatures.values().all(|sig| !sig.contains(&true)) {
+        return out;
+    }
+
     struct CallerWalk<'a> {
         m: &'a Module,
         signatures: &'a FxHashMap<FnId, Vec<bool>>,
         caller_id: FnId,
         caller: &'a Function,
         views: FxHashMap<VarId, VarId>,
-        block_after: FxHashMap<crate::ir::LabelId, FxHashSet<VarId>>,
+        loop_summaries: FxHashMap<StmtId, LoopSummary>,
+        block_after: FxHashMap<LabelId, FxHashSet<VarId>>,
         out: &'a mut FxHashSet<(FnId, usize)>,
     }
 
     impl CallerWalk<'_> {
         fn walk_seq(
             &mut self,
-            seq_id: crate::ir::SeqId,
+            seq_id: SeqId,
             fallthrough_after: &FxHashSet<VarId>,
             loop_after: &FxHashSet<VarId>,
-        ) {
+        ) -> FxHashSet<VarId> {
             let seq = &self.caller.seqs[seq_id];
-            let n = seq.stmts.len();
-            let mut suffix_reads = vec![FxHashSet::default(); n + 1];
-            suffix_reads[n] = match &seq.term {
-                crate::ir::Term::Yield(_) => fallthrough_after.clone(),
-                crate::ir::Term::Recur(_) => loop_after.clone(),
-                crate::ir::Term::Break { label, .. } => {
+            let mut live = match &seq.term {
+                Term::Yield(_) => fallthrough_after.clone(),
+                Term::Recur(_) => loop_after.clone(),
+                Term::Break { label, .. } => {
                     self.block_after.get(label).cloned().unwrap_or_default()
                 }
-                crate::ir::Term::Return(_)
-                | crate::ir::Term::Fail(_)
-                | crate::ir::Term::Defect(..)
-                | crate::ir::Term::Unwind
-                | crate::ir::Term::Unreachable => FxHashSet::default(),
+                Term::Return(_)
+                | Term::Fail(_)
+                | Term::Defect(..)
+                | Term::Unwind
+                | Term::Unreachable => FxHashSet::default(),
             };
             for x in crate::heap::rc::term_uses(self.caller, &seq.term) {
-                suffix_reads[n].insert(x);
+                live.insert(x);
             }
-            for i in (0..n).rev() {
-                let mut s = suffix_reads[i + 1].clone();
-                collect_stmt_reads(self.caller, seq.stmts[i], &mut s);
-                suffix_reads[i] = s;
-            }
-            for (idx, &sid) in seq.stmts.iter().enumerate() {
-                let after = &suffix_reads[idx + 1];
-                match &self.caller.stmts[sid] {
+            let empty = FxHashSet::default();
+            for &sid in seq.stmts.iter().rev() {
+                let stmt = &self.caller.stmts[sid];
+                if let Some(d) = stmt.dst() {
+                    live.remove(&d);
+                }
+                match stmt {
                     Stmt::Let {
                         value, on_defect, ..
                     } => {
+                        if let Value::Call {
+                            on_fail: Some(crate::ir::OnFail::Handle { error, body }),
+                            ..
+                        }
+                        | Value::Fiber {
+                            on_fail: Some(crate::ir::OnFail::Handle { error, body }),
+                            ..
+                        } = value
+                        {
+                            let mut h = self.walk_seq(*body, &empty, loop_after);
+                            h.remove(error);
+                            live.extend(h);
+                        }
+                        if let Some(d) = on_defect {
+                            live.extend(self.walk_seq(*d, &empty, loop_after));
+                        }
                         if let Value::Call {
                             callee: Callee::Direct(g),
                             args,
@@ -853,62 +1161,110 @@ fn justified_by_callers(
                                         self.caller,
                                         *v,
                                     )
-                                    || after.contains(v)
+                                    || live.contains(v)
                                     || dup_in_args
                                 {
                                     self.out.insert((*g, i));
                                 }
                             }
                         }
-                        if let Some(d) = on_defect {
-                            let empty = FxHashSet::default();
-                            self.walk_seq(*d, &empty, loop_after);
-                        }
-                        if let Value::Call {
-                            on_fail: Some(crate::ir::OnFail::Handle { body, .. }),
-                            ..
-                        }
-                        | Value::Fiber {
-                            on_fail: Some(crate::ir::OnFail::Handle { body, .. }),
-                            ..
-                        } = value
-                        {
-                            self.walk_seq(*body, after, loop_after);
-                        }
+                        value.for_each_var(|v| {
+                            live.insert(v);
+                        });
                     }
-                    Stmt::Loop { body, .. } => {
-                        let mut inner_loop = after.clone();
-                        collect_seq_reads(self.caller, *body, &mut inner_loop);
-                        self.walk_seq(*body, after, &inner_loop);
+                    Stmt::Loop {
+                        vars, inits, body, ..
+                    } => {
+                        let inner_loop = loop_back_edge_live(
+                            &self.loop_summaries,
+                            &self.block_after,
+                            sid,
+                            vars,
+                            &live,
+                        );
+                        let mut l = self.walk_seq(*body, &live, &inner_loop);
+                        for v in vars {
+                            l.remove(v);
+                        }
+                        for o in inits {
+                            if let Operand::Var(v) = o {
+                                l.insert(*v);
+                            }
+                        }
+                        live = l;
                     }
-                    Stmt::If { then, else_, .. } => {
-                        self.walk_seq(*then, after, loop_after);
-                        self.walk_seq(*else_, after, loop_after);
+                    Stmt::If {
+                        cond, then, else_, ..
+                    } => {
+                        let mut a = self.walk_seq(*then, &live, loop_after);
+                        a.extend(self.walk_seq(*else_, &live, loop_after));
+                        if let Operand::Var(v) = cond {
+                            a.insert(*v);
+                        }
+                        live = a;
                     }
-                    Stmt::Switch { cases, default, .. } => {
+                    Stmt::Switch {
+                        on, cases, default, ..
+                    } => {
+                        let mut combined = FxHashSet::default();
                         for c in cases {
-                            self.walk_seq(c.body, after, loop_after);
+                            combined.extend(self.walk_seq(c.body, &live, loop_after));
                         }
                         if let Some(d) = default {
-                            self.walk_seq(*d, after, loop_after);
+                            combined.extend(self.walk_seq(*d, &live, loop_after));
                         }
+                        let (SwitchOn::Tag(v) | SwitchOn::Lit(v)) = on;
+                        combined.insert(*v);
+                        live = combined;
                     }
                     Stmt::Block { label, body, .. } => {
-                        self.block_after.insert(*label, after.clone());
-                        self.walk_seq(*body, after, loop_after);
+                        self.block_after.insert(*label, live.clone());
+                        live = self.walk_seq(*body, &live, loop_after);
                         self.block_after.remove(label);
                     }
-                    Stmt::Dup(_) | Stmt::Drop(_) | Stmt::Protect { .. } => {}
+                    Stmt::Protect { body, cleanup, .. } => {
+                        let c = self.walk_seq(*cleanup, &live, loop_after);
+                        let mut b = self.walk_seq(*body, &c, loop_after);
+                        b.extend(c);
+                        live = b;
+                    }
+                    Stmt::Dup(v) | Stmt::Drop(v) => {
+                        live.insert(*v);
+                    }
                 }
             }
+            live
         }
     }
 
-    let mut out = FxHashSet::default();
     for &caller_id in ids {
         let caller = &m.functions[caller_id];
         let Some(root_body) = caller.body else {
             continue;
+        };
+        let has_candidate_call = caller.stmts.iter().any(|(_, s)| {
+            matches!(
+                s,
+                Stmt::Let {
+                    value: Value::Call {
+                        callee: Callee::Direct(g),
+                        ..
+                    },
+                    ..
+                } if signatures.get(g).is_some_and(|sig| sig.contains(&true))
+            )
+        });
+        if !has_candidate_call {
+            continue;
+        }
+        let has_loop = caller
+            .stmts
+            .iter()
+            .any(|(_, s)| matches!(s, Stmt::Loop { .. }));
+        let loop_summaries = if has_loop {
+            analyze_loops(caller, root_body)
+        } else {
+            FxHashMap::default()
         };
         let empty = FxHashSet::default();
         let mut walk = CallerWalk {
@@ -917,10 +1273,11 @@ fn justified_by_callers(
             caller_id,
             caller,
             views: view_bases(caller),
+            loop_summaries,
             block_after: FxHashMap::default(),
             out: &mut out,
         };
-        walk.walk_seq(root_body, &empty, &empty);
+        let _ = walk.walk_seq(root_body, &empty, &empty);
     }
     out
 }

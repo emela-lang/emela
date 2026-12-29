@@ -36,11 +36,12 @@ pub(super) struct Limit {
     pub half: bool,
 }
 
-/// `start + low >= min`, in exact arithmetic on the 32-bit values of `low` and `min`.
+/// `start + low >= min + extra`, in exact arithmetic on the 32-bit values of `low` and `min`.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Floor {
     pub low: Poly,
     pub min: Poly,
+    pub extra: i64,
 }
 
 /// The positions `slope * counter + base + n` of one array, for `n` from `low` to `high`, that
@@ -190,15 +191,12 @@ impl Plan {
                             self.limit(b.clone(), low, i64::from(!strict));
                         } else if let Some((-1, rest)) = unit_slope(a) {
                             // rest - counter < b: once it holds on turn 0, it keeps holding as
-                            // counter grows, as long as `rest - counter >= i32::MIN`.
+                            // counter grows, as long as `i32::MIN <= rest - counter <= i32::MAX`.
+                            self.floor(Poly::constant(i32::MAX), rest.clone());
                             self.limit(rest.clone(), Poly::constant(i32::MIN), 1);
                             if !in_region {
-                                // `rest - start < b` -> test via floor `start + b >= rest (+1)`
-                                // (conservatively require `rest - start <= b` via entry or floor).
-                                self.floor(
-                                    b.plus(&rest, -1),
-                                    Poly::constant(if strict { 1 } else { 0 }),
-                                );
+                                // `rest - start < b` (or `<=`)  <=>  `start + b >= rest (+ 1)`.
+                                self.floor_extra(b.clone(), rest, i64::from(strict));
                             }
                         }
                     }
@@ -215,7 +213,9 @@ impl Plan {
                                 self.limit(Poly::constant(i32::MAX), low, 1);
                             }
                         } else if let Some((-1, rest)) = unit_slope(b) {
-                            // a < rest - counter  <=>  counter < rest - a (+ 1 if Le)
+                            // a < rest - counter  <=>  counter < rest - a (+ 1 if Le),
+                            // while `i32::MIN <= rest - counter <= i32::MAX`.
+                            self.floor(Poly::constant(i32::MAX), rest.clone());
                             self.limit(rest.clone(), Poly::constant(i32::MIN), 1);
                             self.limit(rest, a.clone(), i64::from(!strict));
                         }
@@ -227,6 +227,7 @@ impl Plan {
                             // counter + a_rest < b_rest - counter  <=>  2*counter < b_rest - a_rest
                             self.floor(a_rest.clone(), Poly::constant(i32::MIN));
                             self.limit(Poly::constant(i32::MAX), a_rest.clone(), 1);
+                            self.floor(Poly::constant(i32::MAX), b_rest.clone());
                             self.limit(b_rest.clone(), Poly::constant(i32::MIN), 1);
                             self.half_limit(b_rest, a_rest, if strict { 1 } else { 2 });
                         }
@@ -279,23 +280,42 @@ impl Plan {
     }
 
     fn floor(&mut self, low: Poly, min: Poly) {
-        let least = Some(i32::MIN);
+        self.floor_extra(low, min, 0);
+    }
+
+    fn floor_extra(&mut self, low: Poly, mut min: Poly, mut extra: i64) {
+        if let Some(n) = min.as_constant() {
+            extra += i64::from(n);
+            min = Poly::default();
+        }
+        let least = i64::from(i32::MIN);
         // A sum with a number that is not negative is not below the least `Int`.
-        if min.as_constant() == least && low.as_constant().is_some_and(|n| n >= 0) {
+        if min.as_constant() == Some(0)
+            && extra <= least
+            && low.as_constant().is_some_and(|n| n >= 0)
+        {
             return;
         }
         // The highest floor under the same sum.
-        if let Some(f) = self.floors.iter_mut().find(|f| f.low == low) {
-            match (f.min.as_constant(), min.as_constant()) {
-                (Some(a), Some(b)) => f.min = Poly::constant(a.max(b)),
-                (a, _) if a == least => f.min = min,
-                (_, b) if b == least => {}
-                _ if f.min == min => {}
-                _ => self.floors.push(Floor { low, min }),
-            }
+        if let Some(f) = self
+            .floors
+            .iter_mut()
+            .find(|f| f.low == low && f.min == min)
+        {
+            f.extra = f.extra.max(extra);
             return;
         }
-        self.floors.push(Floor { low, min });
+        if min.as_constant() == Some(0)
+            && extra <= least
+            && self.floors.iter().any(|f| f.low == low)
+        {
+            return;
+        }
+        if min.as_constant() != Some(0) || extra > least {
+            self.floors
+                .retain(|f| !(f.low == low && f.min.as_constant() == Some(0) && f.extra <= least));
+        }
+        self.floors.push(Floor { low, min, extra });
     }
 
     /// Adds the position `at` of `array` to those that every turn uses.
