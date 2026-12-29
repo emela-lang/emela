@@ -142,7 +142,6 @@ fn check(program: &Program, options: &CheckOptions, known: Option<&KnownTypes>) 
         narrowings: ArenaMap::default(),
         self_caps: Default::default(),
         member_open_withs: ArenaMap::default(),
-        bound_item_redirects: Vec::new(),
         layer_args: ArenaMap::default(),
         with_ty_args: ArenaMap::default(),
         layer_ty_args: ArenaMap::default(),
@@ -228,7 +227,6 @@ fn check(program: &Program, options: &CheckOptions, known: Option<&KnownTypes>) 
         types
             .member_open_withs
             .extend(body.member_open_withs.iter().map(|(id, &w)| (id, w)));
-        types.bound_item_redirects.extend(body.bound_item_redirects);
         types
             .methods
             .extend(body.methods.iter().map(|(id, &def)| (id, def)));

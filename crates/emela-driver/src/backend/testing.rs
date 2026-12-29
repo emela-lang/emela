@@ -31,6 +31,7 @@ use crate::backend::js::{CoreJs, JS_ENTRY_FILE, bundled_outputs};
 use crate::check::analysis::Analysis;
 use crate::diagnostic::Diagnostic;
 use crate::frontend::{Typecheck, lower_typed};
+use crate::library::Library;
 use crate::output::lock::OutputLock;
 use crate::output::{BuildOutput, OutputFile, write_output};
 use crate::pipeline::{
@@ -91,7 +92,13 @@ impl Default for LowerTests<NoBuiltins> {
     }
 }
 
-impl<B> LowerTests<B> {
+impl<B: BuiltinModules> LowerTests<B> {
+    /// Reads the bundled core, std and their host files from `library` (`[cmd.lib-dir]`).
+    pub fn with_library(mut self, library: &Library) -> Self {
+        self.typecheck = self.typecheck.with_library(library);
+        self
+    }
+
     /// Checks external functions against `target` (spec 12.1) instead of JS.
     pub fn with_target(mut self, target: Target) -> Self {
         self.target = target;
@@ -129,6 +136,7 @@ impl<B: BuiltinModules> Frontend for LowerTests<B> {
             let lowered = lower_typed(
                 analysis,
                 &typed,
+                self.typecheck.library(),
                 Roots::Tests,
                 self.target,
                 self.optimize,

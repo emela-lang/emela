@@ -10,6 +10,8 @@ mod doc_command;
 mod doctor_command;
 mod fmt_command;
 mod host_files;
+mod lib_dir;
+mod lint_command;
 mod pome_command;
 mod process;
 mod readme;

@@ -975,6 +975,7 @@ impl TyTable {
                         .map(|tp| program.defs[tp.def].name.clone())
                         .collect(),
                     handler,
+                    open: None,
                 },
             });
             return Some(Tag::with_args(effect, vec![Ty::Error; params.len()]));
