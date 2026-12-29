@@ -1708,10 +1708,11 @@ impl Lower<'_, '_> {
                 PatKind::List { elems, rest }
             }
             kind if is_expr(kind) => {
-                // It is E1111 as a whole, so its names are not reported.
-                let reported = self.r.diagnostics.len();
+                // It is E1111 as a whole, so nothing else in it is reported.
+                let (reported, uses) = (self.r.diagnostics.len(), self.uses.len());
                 binder.not_patterns.push(self.expr(node));
                 self.r.diagnostics.truncate(reported);
+                self.uses.truncate(uses);
                 PatKind::Missing
             }
             _ => PatKind::Missing,

@@ -3,7 +3,7 @@
 
 use emela_driver::{Typecheck, render};
 
-use super::check_files;
+use super::{check_files, check_files_with_deprecated};
 
 #[test]
 fn type_checking_reports_in_source_order() {
@@ -52,9 +52,13 @@ fn main() {
 #[test]
 fn an_expression_in_place_of_a_pattern_is_only_e1111() {
     let codes = |line: &str| {
-        let text = format!("fn main() {{\n  xs = [1, 2]\n  {line}\n}}\n");
+        let text = format!(
+            "effect Log {{\n  fn write(line: String) -> ()\n}}\n\n\
+             fn main() {{\n  xs = [1, 2]\n  {line}\n}}\n"
+        );
         let files = [("home/main.emel", text.as_str())];
-        let analysis = check_files(&files, "home/main.emel", &mut Typecheck::default());
+        let analysis =
+            check_files_with_deprecated(&files, "home/main.emel", &mut Typecheck::default());
         let codes = analysis.diagnostics.iter().filter_map(|d| d.code);
         let mut codes: Vec<_> = codes.map(|c| c.to_string()).collect();
         codes.dedup();
@@ -66,6 +70,7 @@ fn an_expression_in_place_of_a_pattern_is_only_e1111() {
         "1 + no = 2",
         "no.map(|x| x + \"a\") = 2",
         "(n, if 1 { 2 } else { \"a\" }) = (1, 2)",
+        "(use Log) = 2",
         "\"#{xs.size}\" = \"2\"",
     ] {
         assert_eq!(codes(line), ["E1111"], "{line}");
