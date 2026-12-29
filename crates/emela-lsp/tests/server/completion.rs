@@ -1032,3 +1032,29 @@ fn main() {}
     assert!(labels(&items).contains(&"name"));
     client.shutdown();
 }
+
+/// `[lsp.completion]` (experimental `markup`): in a tag that has no end yet, the names in the code
+/// after it are not attributes that are written.
+#[test]
+fn completion_in_an_unfinished_tag() {
+    const PATH: &str = "/app/src/main.emelx";
+    let complete = |tag: &str, column: u32| {
+        let src = format!(
+            "fn b(size: fn() -> Int, title: fn() -> Int) -> Int {{ size() + title() }}\nfn f() -> Int {{\n  {tag}\n}}\nfn title() -> Int {{ 1 }}\nfn main() {{}}\n"
+        );
+        let enabled = "[experimental]\nmarkup = true\n";
+        let files = [("/app/Pome.toml", enabled), (PATH, src.as_str())];
+        let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+        client.open(PATH, 1, &src);
+        let items = client.complete(PATH, 2, column).unwrap();
+        let found: Vec<String> = labels(&items).iter().map(|l| l.to_string()).collect();
+        client.shutdown();
+        found
+    };
+    assert_eq!(complete("<b ", 5), ["size", "title"]);
+    assert_eq!(complete("<b ti", 7), ["size", "title"]);
+    assert_eq!(complete("<b size={1} ti", 16), ["title"]);
+    // The attributes after the cursor in the tag count.
+    assert_eq!(complete("<b  size={1}", 5), ["title"]);
+    assert_eq!(complete("<b  size={1} />", 5), ["title"]);
+}

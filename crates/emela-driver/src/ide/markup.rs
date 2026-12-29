@@ -16,7 +16,7 @@ use crate::source::FileId;
 pub(crate) struct StartTag {
     /// The fn the tag names.
     pub callee: RefTarget,
-    /// The attributes written in the tag.
+    /// The attributes written in the tag, also those after the cursor.
     pub written: Vec<String>,
     /// The attribute name under the cursor.
     pub name: Option<(String, TextRange)>,
@@ -67,9 +67,17 @@ pub(crate) fn start_tag(
         r.span.module == module && r.span.range == tag.text_range()
     };
     let callee = program.hir.refs.iter().find(at_tag)?.target;
+    // While the tag is being written and has no end yet, the code after it is read as a part of it.
+    // What comes after the first thing that cannot be in a tag is that code, not attributes.
+    let tag_end = element
+        .children_with_tokens()
+        .filter(|e| matches!(e.kind(), ERROR_TOKEN | ERROR))
+        .map(|e| e.text_range().start())
+        .find(|&start| start >= offset)
+        .unwrap_or(element.text_range().end());
     let written = element
         .children()
-        .filter(|n| n.kind() == MARKUP_ATTR)
+        .filter(|n| n.kind() == MARKUP_ATTR && n.text_range().start() < tag_end)
         .filter_map(|attr| attr_name(&attr))
         .map(|t| t.text().to_owned())
         .collect();
