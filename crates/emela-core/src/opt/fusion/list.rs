@@ -692,8 +692,8 @@ const MAX_COMPOSED_PER_BODY: u32 = 16;
 /// lambda literal nor a reference to a top-level function; an effect, failure or suspension in `f`
 /// or `g`; a site over the code-size budget.
 /// Measures: the map pipelines of the benchmarks (the intermediate list's cons cells).
-pub(super) fn map_map(m: &mut Module, core_fns: &CoreFns) -> LawRun {
-    let run = compose_all(m, core_fns, fuse_map_map);
+pub(super) fn map_map(m: &mut Module, core_fns: &CoreFns, summaries: &EffectSummaries) -> LawRun {
+    let run = compose_all(m, core_fns, summaries, fuse_map_map);
     LawRun {
         applied: run.applied,
         stats: PassStats {
@@ -719,8 +719,8 @@ pub(super) fn map_map(m: &mut Module, core_fns: &CoreFns) -> LawRun {
 /// reason in [`map_map`]. `xs`, `init` and the function values are evaluated once, before the fold.
 /// Deopt: the same refusals as [`map_map`], with `List.fold` as the outer call.
 /// Measures: the fold pipelines of the benchmarks (the intermediate list's cons cells).
-pub(super) fn fold_map(m: &mut Module, core_fns: &CoreFns) -> LawRun {
-    let run = compose_all(m, core_fns, fuse_fold_map);
+pub(super) fn fold_map(m: &mut Module, core_fns: &CoreFns, summaries: &EffectSummaries) -> LawRun {
+    let run = compose_all(m, core_fns, summaries, fuse_fold_map);
     LawRun {
         applied: run.applied,
         stats: PassStats {
@@ -757,8 +757,12 @@ pub(super) fn fold_map(m: &mut Module, core_fns: &CoreFns) -> LawRun {
 /// site over the code-size budget.
 /// Measures: the filter-then-map pipelines of the benchmarks (one of the two intermediate lists and
 /// one of the two reverse passes).
-pub(super) fn filter_map(m: &mut Module, core_fns: &CoreFns) -> LawRun {
-    let run = compose_all(m, core_fns, fuse_filter_map);
+pub(super) fn filter_map(
+    m: &mut Module,
+    core_fns: &CoreFns,
+    summaries: &EffectSummaries,
+) -> LawRun {
+    let run = compose_all(m, core_fns, summaries, fuse_filter_map);
     LawRun {
         applied: run.applied,
         stats: PassStats {
@@ -787,21 +791,70 @@ pub(super) struct Tally {
 /// The body of a pipeline law: the per-site transform.
 pub(super) type FuseFn = fn(&mut Module, &Expr, &CoreFns, &EffectSummaries) -> Option<Outcome>;
 
-/// Runs one pipeline law over every function body, with the effect summaries of the module.
+/// The core function that `e` calls directly, with the arguments.
+fn called<'a>(e: &'a Expr, core_fns: &CoreFns) -> Option<(CoreFn, &'a [Expr])> {
+    match e {
+        Expr::Call {
+            callee: Callee::Direct { f, .. },
+            args,
+            ..
+        } => Some((*core_fns.get(f)?, args)),
+        _ => None,
+    }
+}
+
+/// Whether `e` is a call that a pipeline law may match: a traversal of the list or array that
+/// another traversal makes.
 ///
-/// The summaries are computed once, before any rewrite. A rewrite only ever adds calls of functions
-/// the law proved effect-free, so the summaries of the module's functions cannot become less
-/// conservative while the law runs: using the table of the start of the sweep is sound for every
-/// site, including a site in a function an earlier site rewrote.
+/// It looks only at the two functions. The law decides about the rest of its shape.
+fn is_pipeline(e: &Expr, core_fns: &CoreFns) -> bool {
+    use CoreFn::{ArrayFold, ArrayMap, ListFilter, ListFold, ListMap};
+    let Some((consumer, [collection, ..])) = called(e, core_fns) else {
+        return false;
+    };
+    matches!(
+        consumer,
+        ListMap | ListFold | ListFilter | ArrayMap | ArrayFold
+    ) && matches!(
+        called(collection, core_fns),
+        Some((ListMap | ListFilter | ArrayMap, _))
+    )
+}
+
+/// The effect summaries of the functions of `m`, for the pipeline laws to read. `None` if no
+/// function has a call that one of them may match ([`is_pipeline`]), as in most modules: then none
+/// of the laws rewrites or declines anything, so none has to run.
+pub(super) fn pipeline_summaries(m: &Module, core_fns: &CoreFns) -> Option<EffectSummaries> {
+    fn has_pipeline(e: &Expr, core_fns: &CoreFns) -> bool {
+        let mut found = is_pipeline(e, core_fns);
+        e.for_each_child(&mut |c| found = found || has_pipeline(c, core_fns));
+        found
+    }
+    m.functions
+        .iter()
+        .any(|(_, f)| has_pipeline(&f.body, core_fns))
+        .then(|| effect::of_module(m))
+}
+
+/// Runs one pipeline law over every function body.
+///
+/// `summaries` are the effect summaries of the module's functions before the law. A rewrite only
+/// ever adds calls of functions the law proved effect-free, so the summaries of the module's
+/// functions cannot become less conservative while the law runs: using the table of the start of
+/// the law is sound for every site, including a site in a function an earlier site rewrote.
 ///
 /// The budget is [`MAX_COMPOSED_PER_BODY`] compositions per function body: [`each_body`] calls the
 /// closure once per body, so the count starts again at each.
-pub(super) fn compose_all(m: &mut Module, core_fns: &CoreFns, fuse: FuseFn) -> Tally {
-    let summaries = effect::of_module(m);
+pub(super) fn compose_all(
+    m: &mut Module,
+    core_fns: &CoreFns,
+    summaries: &EffectSummaries,
+    fuse: FuseFn,
+) -> Tally {
     let mut total = Tally::default();
     each_body(m, &mut |m, e| {
         let mut body = Tally::default();
-        compose(m, e, core_fns, &summaries, fuse, &mut body);
+        compose(m, e, core_fns, summaries, fuse, &mut body);
         total.applied += body.applied;
         total.deopt += body.deopt;
     });
@@ -816,7 +869,13 @@ fn compose(
     fuse: FuseFn,
     tally: &mut Tally,
 ) {
-    match fuse(m, e, core_fns, summaries) {
+    // `pipeline_summaries` looked for the same calls, so a law can match no other.
+    let outcome = if is_pipeline(e, core_fns) {
+        fuse(m, e, core_fns, summaries)
+    } else {
+        None
+    };
+    match outcome {
         None => {}
         Some(Outcome::Declined) => tally.deopt += 1,
         Some(Outcome::Rewritten(fused)) => {
@@ -1348,8 +1407,12 @@ fn fuse_filter_map(
 /// fused form interleaves them, which is unobservable when they are quiet and at most one may stop.
 /// Deopt: the same refusals as [`fold_map`], with `List.filter` as the inner call.
 /// Measures: a filter followed by a fold (the filtered list's cons cells and its reverse pass).
-pub(super) fn fold_filter(m: &mut Module, core_fns: &CoreFns) -> LawRun {
-    let run = compose_all(m, core_fns, fuse_fold_filter);
+pub(super) fn fold_filter(
+    m: &mut Module,
+    core_fns: &CoreFns,
+    summaries: &EffectSummaries,
+) -> LawRun {
+    let run = compose_all(m, core_fns, summaries, fuse_fold_filter);
     LawRun {
         applied: run.applied,
         stats: PassStats {
@@ -1464,8 +1527,12 @@ fn fuse_fold_filter(
 /// reason in [`map_map`].
 /// Deopt: the same refusals as [`filter_map`], with the two calls swapped.
 /// Measures: a map followed by a filter (the mapped list's cons cells and its reverse pass).
-pub(super) fn map_filter(m: &mut Module, core_fns: &CoreFns) -> LawRun {
-    let run = compose_all(m, core_fns, fuse_map_filter);
+pub(super) fn map_filter(
+    m: &mut Module,
+    core_fns: &CoreFns,
+    summaries: &EffectSummaries,
+) -> LawRun {
+    let run = compose_all(m, core_fns, summaries, fuse_map_filter);
     LawRun {
         applied: run.applied,
         stats: PassStats {

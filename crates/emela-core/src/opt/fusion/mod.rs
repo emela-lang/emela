@@ -58,6 +58,8 @@
 use crate::ir::Module;
 use crate::opt::{CoreFns, PassStats, Stats};
 
+use law::Stage;
+
 mod array;
 mod compose;
 mod forward;
@@ -74,6 +76,7 @@ pub use law::{Law, LawId};
 ///
 /// It is here, not in [`law`], because the bodies of the laws return it and the registry in
 /// [`law`] names the bodies.
+#[derive(Default)]
 struct LawRun {
     /// Sites the law rewrote. A law that only declines sites reports zero.
     applied: u32,
@@ -296,19 +299,31 @@ pub fn run_with_budget(
         applied += forwarded;
         stats.forward += forwarded;
     }
+    // What `list::pipeline_summaries` answered for the first pipeline law. The others read it too,
+    // until a law rewrites the module.
+    let mut summaries = None;
     for law in self::laws() {
-        let Some(body) = law.body() else {
-            // Reserved, or a law of the stage after monomorphisation.
-            continue;
-        };
-        if !laws.is_enabled(law.id) {
+        // The others are reserved, or laws of the stage after monomorphisation.
+        if !law.in_sweeps() || !laws.is_enabled(law.id) {
             continue;
         }
         if applied >= budget {
             stats.deopt += 1;
             continue;
         }
-        let done = body(m, core_fns);
+        let done = match law.stage {
+            Stage::Sweep(body) => body(m, core_fns),
+            Stage::Pipeline(body) => {
+                match summaries.get_or_insert_with(|| list::pipeline_summaries(m, core_fns)) {
+                    Some(summaries) => body(m, core_fns, summaries),
+                    None => LawRun::default(),
+                }
+            }
+            Stage::Monomorphic | Stage::Reserved => continue,
+        };
+        if done.applied > 0 {
+            summaries = None;
+        }
         applied += done.applied;
         stats.merge(done.stats);
         super::check(m);
