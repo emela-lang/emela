@@ -672,17 +672,15 @@ fn delegations_in_ide_queries() {
     assert!(labels.iter().any(|l| l == "length"), "{labels:?}");
     assert!(!labels.iter().any(|l| l == "sql"), "{labels:?}");
 
-    let hints: Vec<String> = Typecheck::inlay_hints(
-        &program,
-        &analysis,
-        file,
-        TextRange::up_to(TextSize::of(text)),
-    )
-    .into_iter()
-    .map(|h| h.label)
-    .filter(|l| l.starts_with(": "))
-    .collect();
-    assert!(hints.is_empty(), "{hints:?}");
+    // The only parameter without a type that is written: that of the handler without `by`.
+    let range = TextRange::up_to(TextSize::of(text));
+    let hints: Vec<(TextSize, String)> = Typecheck::inlay_hints(&program, &analysis, file, range)
+        .into_iter()
+        .filter(|h| h.label.starts_with(": "))
+        .map(|h| (h.offset, h.label))
+        .collect();
+    let written = at(text, "query(sql) {") + TextSize::of("query(sql");
+    assert_eq!(hints, [(written, ": String".to_owned())]);
 }
 
 /// In the bodies of a handler, the hover names a capability of a field by the field, after the type
