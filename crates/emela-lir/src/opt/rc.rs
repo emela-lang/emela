@@ -129,16 +129,18 @@
 //!         `Stats::rc_borrow_deopts`.
 //! Budget: one pass over the statements of each function, repeated until a round removes nothing.
 //!         The walk of a `dup` reads the statements up to its `drop`s, and each block and loop on
-//!         the way once more for the jumps to it. The two analyses run once per module when the
-//!         flag is on.
+//!         the way once more for the jumps to it. The two analyses run once for each function with a
+//!         candidate for the local-base proof.
 //! Measures: Stats::rc_pairs (all pairs), Stats::rc_borrow_pairs (the local-base pairs),
 //!         Stats::rc_borrow_deopts (pairs left alone because B4/B6 answered Unknown).
 //! ```
 
+use std::cell::OnceCell;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::Stats;
-use super::analysis::{Fact, liveness, ownership};
+use super::analysis::{Fact, borrow, liveness, ownership};
 use crate::heap::compact;
 use crate::heap::rc::{Bases, Mode, counted, value_uses};
 use crate::heap::suspend::children;
@@ -156,27 +158,21 @@ use crate::ir::{
 /// met.
 ///
 /// `borrow` is [`LirRules::rc_borrow`](super::LirRules::rc_borrow): when it is off, only the pairs
-/// the pass has always removed. When it is on, the analyses the local-base proof needs are computed
-/// once for the module. A removed `dup`/`drop` pair is two fewer references; it can only remove a
-/// "not unique" event, so a fact from the module before the round stays sound (it may be more
-/// conservative than the rewritten function).
+/// the pass has always removed. When it is on, the local-base proof reads the facts of the function
+/// as it was before the first round ([`Facts`]). A removed `dup`/`drop` pair is two fewer
+/// references; it can only remove a "not unique" event, so a fact from the function before the round
+/// stays sound (it may be more conservative than the rewritten function).
 pub(crate) fn run(m: &mut Module, borrow: bool) -> Stats {
     let mut stats = Stats::default();
-    let (live, own) = if borrow {
-        (liveness::analyze(m).known(), ownership::analyze(m).known())
-    } else {
-        (None, None)
-    };
+    // The borrow facts are of the module before any function changes.
+    let borrows = borrow.then(|| borrow::analyze(m));
     let functions: Vec<FnId> = m.functions.iter().map(|(id, _)| id).collect();
     for id in functions {
-        if m.functions[id].body.is_none() {
+        let f = &m.functions[id];
+        if f.body.is_none() || !f.stmts.iter().any(|(_, s)| matches!(s, Stmt::Dup(_))) {
             continue;
         }
-        let ctx = Ctx {
-            borrow,
-            live: live.as_ref().and_then(|sets| sets.get(&id)),
-            own: own.as_ref().and_then(|sets| sets.get(&id)),
-        };
+        let facts = borrows.as_ref().map(|borrows| Facts::new(m, id, borrows));
         let mut f = m.functions[id].clone();
         let mut removed = 0;
         let mut borrowed = 0;
@@ -184,7 +180,7 @@ pub(crate) fn run(m: &mut Module, borrow: bool) -> Stats {
         // survives a round survives every later round, so the deopts are counted once.
         let mut first = true;
         loop {
-            let plan = plan(m, &f, ctx);
+            let plan = plan(m, &f, facts.as_ref());
             if first {
                 stats.rc_borrow_deopts += plan.deopts;
                 first = false;
@@ -223,15 +219,42 @@ struct Plan {
     deopts: u32,
 }
 
-/// What the pass knows about the function it plans.
-#[derive(Clone, Copy, Default)]
-struct Ctx<'a> {
-    /// Whether to elide the reference of a view of a live local base.
-    borrow: bool,
-    /// The variables live after each `let` of the function (B4).
-    live: Option<&'a FxHashMap<StmtId, FxHashSet<VarId>>>,
-    /// The ownership facts after each `let` of the function (B6).
-    own: Option<&'a FxHashMap<StmtId, ownership::StatementFacts>>,
+/// The facts of a function that the proof for a view of a live local base reads. Each analysis runs
+/// when the proof first asks for it: many functions have no such view, and few have one whose root
+/// is unique, which is when the proof goes on to ask for liveness.
+struct Facts<'a> {
+    m: &'a Module,
+    id: FnId,
+    borrows: &'a Fact<borrow::BorrowFacts>,
+    live: OnceCell<Fact<FxHashMap<StmtId, FxHashSet<VarId>>>>,
+    own: OnceCell<Fact<FxHashMap<StmtId, ownership::StatementFacts>>>,
+}
+
+impl<'a> Facts<'a> {
+    fn new(m: &'a Module, id: FnId, borrows: &'a Fact<borrow::BorrowFacts>) -> Self {
+        Self {
+            m,
+            id,
+            borrows,
+            live: OnceCell::new(),
+            own: OnceCell::new(),
+        }
+    }
+
+    /// The variables live after the `let` (B4).
+    fn live(&self, s: StmtId) -> Option<&FxHashSet<VarId>> {
+        let live = || liveness::of_function(self.m, self.id);
+        self.live.get_or_init(live).as_known()?.get(&s)
+    }
+
+    /// The ownership facts after the `let` (B6).
+    fn own(&self, s: StmtId) -> Option<&ownership::StatementFacts> {
+        let own = || match self.borrows {
+            Fact::Known(borrows) => ownership::of_function(self.m, self.id, borrows),
+            Fact::Unknown => Fact::Unknown,
+        };
+        self.own.get_or_init(own).as_known()?.get(&s)
+    }
 }
 
 /// The base a local view reads out of, as far as the flag's proof got.
@@ -253,8 +276,9 @@ impl Plan {
     }
 }
 
-/// The pairs of `f` that can be removed in one round.
-fn plan(m: &Module, f: &Function, ctx: Ctx<'_>) -> Plan {
+/// The pairs of `f` that can be removed in one round. Without `facts`, the reference of a view of a
+/// live local base stays.
+fn plan(m: &Module, f: &Function, facts: Option<&Facts<'_>>) -> Plan {
     let bases = Bases::new(f);
     let mut plan = Plan::default();
     for (seq, s) in f.seqs.iter() {
@@ -265,10 +289,10 @@ fn plan(m: &Module, f: &Function, ctx: Ctx<'_>) -> Plan {
             // A view of the closure record, or a variable that keeps its value alive by itself,
             // needs no further proof. A view of anything else needs the local-base proof below.
             let guard = if bases.view_base(v).is_some() && !bases.borrows_from_a_borrowed(v) {
-                if !ctx.borrow {
+                let Some(facts) = facts else {
                     continue;
-                }
-                match local_base(f, &bases, seq, i, v, ctx) {
+                };
+                match local_base(f, &bases, seq, i, v, facts) {
                     Base::Root(root) => Some(root),
                     Base::Unsafe => continue,
                     Base::Unknown => {
@@ -310,7 +334,14 @@ fn plan(m: &Module, f: &Function, ctx: Ctx<'_>) -> Plan {
 /// view; a borrowed parameter is not one (a pair that borrows from it is the pass's original
 /// case). A view of a root that is not counted, or a `dup` that does not immediately follow the
 /// view's definition, is a shape the proof does not cover.
-fn local_base(f: &Function, bases: &Bases, seq: SeqId, i: usize, v: VarId, ctx: Ctx<'_>) -> Base {
+fn local_base(
+    f: &Function,
+    bases: &Bases,
+    seq: SeqId,
+    i: usize,
+    v: VarId,
+    facts: &Facts<'_>,
+) -> Base {
     let mut root = v;
     let mut found = false;
     for _ in 0..=f.vars.len() {
@@ -337,22 +368,16 @@ fn local_base(f: &Function, bases: &Bases, seq: SeqId, i: usize, v: VarId, ctx: 
         return Base::Unsafe;
     }
     // B6: the root owns the only reference to its value after the view is defined.
-    let Some(own) = ctx.own else {
+    let Some(own) = facts.own(prev) else {
         return Base::Unknown;
     };
-    let Some(facts) = own.get(&prev) else {
-        return Base::Unknown;
-    };
-    match facts.get(&root) {
+    match own.get(&root) {
         Some(Fact::Known(true)) => {}
         Some(Fact::Known(false)) => return Base::Unsafe,
         Some(Fact::Unknown) | None => return Base::Unknown,
     }
     // B4: the root is live where the region starts.
-    let Some(live) = ctx.live else {
-        return Base::Unknown;
-    };
-    let Some(after) = live.get(&prev) else {
+    let Some(after) = facts.live(prev) else {
         return Base::Unknown;
     };
     if !after.contains(&root) {
@@ -694,12 +719,7 @@ mod tests {
         /// The pairs the pass would remove from `function` (a unit of the analysis, without
         /// needing a module the verifier accepts).
         fn pairs(&self, function: &Function) -> u32 {
-            plan(&self.m, function, Ctx::default()).count
-        }
-
-        /// The plan of `function` under `ctx`, without applying it.
-        fn plan_of(&self, function: &Function, ctx: Ctx<'_>) -> Plan {
-            plan(&self.m, function, ctx)
+            plan(&self.m, function, None).count
         }
     }
 
@@ -1008,7 +1028,7 @@ mod tests {
         let mut f = b.finish();
         f.env = Some(vec![list]);
         f.defects = true;
-        assert_eq!(plan(&fx.m, &f, Ctx::default()).count, 0);
+        assert_eq!(plan(&fx.m, &f, None).count, 0);
     }
 
     /// A frame that may save the environment parameter makes it owned (`heap::rc` dup's it at the
@@ -1047,7 +1067,7 @@ mod tests {
             !bases.borrows_from_a_borrowed(d),
             "a view of an owned environment is not borrowed"
         );
-        assert_eq!(plan(&fx.m, &f, Ctx::default()).count, 0);
+        assert_eq!(plan(&fx.m, &f, None).count, 0);
     }
 
     /// A second run changes nothing.
@@ -1128,15 +1148,8 @@ mod tests {
             b.term(Term::Return(Some(h.into())));
         });
         fx.m.stage = Stage::RefCounted;
-        let f = fx.m.functions[id].clone();
-        let plan = fx.plan_of(
-            &f,
-            Ctx {
-                borrow: true,
-                live: None,
-                own: None,
-            },
-        );
+        let facts = Facts::new(&fx.m, id, &Fact::Unknown);
+        let plan = plan(&fx.m, &fx.m.functions[id], Some(&facts));
         assert_eq!(plan.count, 0, "an unknown fact removed a pair");
         assert_eq!(plan.deopts, 1);
     }
