@@ -126,7 +126,7 @@ pub(crate) fn local_fn_doc(analysis: &Analysis, span: Span) -> Option<String> {
 }
 
 /// A written function signature when type checking has not produced one yet (trait/impl
-/// functions in particular). Comments, annotations and the body are left out.
+/// functions in particular). Comments, annotations and the body (`{ ... }` or `by e`) are left out.
 pub(crate) fn written_signature(analysis: &Analysis, span: Span) -> Option<String> {
     let &file = analysis.files.get(span.module)?;
     let text = analysis.sources[file].text();
@@ -148,9 +148,10 @@ pub(crate) fn written_signature(analysis: &Analysis, span: Span) -> Option<Strin
         })?
         .text_range()
         .start();
-    let end = decl.body().map_or(decl.syntax().text_range().end(), |b| {
-        b.syntax().text_range().start()
-    });
+    let body = decl.body().map(|b| b.syntax().text_range().start());
+    let end = body
+        .or_else(|| Some(decl.delegation()?.syntax().text_range().start()))
+        .unwrap_or_else(|| decl.syntax().text_range().end());
     Some(text[usize::from(start)..usize::from(end)].trim().to_owned())
 }
 

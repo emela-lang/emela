@@ -288,8 +288,12 @@ impl<'a> Lowerer<'a> {
             ExprKind::Lit(lit) => self.lit(id, lit),
             ExprKind::Path(res) => self.path(id, *res, e.span),
             ExprKind::Call { callee, args } => {
-                let args = args.iter().map(|a| a.value);
-                let written = self.receiver(*callee).into_iter().chain(args).collect();
+                let receiver = self.receiver(*callee);
+                // A method reference on the right of `by` does not pass `self` (`[trait.impl]`).
+                let by = hir.delegations.get(id);
+                let skip = receiver.is_some() && by.is_some_and(|by| by.takes_self);
+                let args = args.iter().skip(usize::from(skip)).map(|a| a.value);
+                let written = receiver.into_iter().chain(args).collect();
                 self.call(id, *callee, written)
             }
             ExprKind::Binary {

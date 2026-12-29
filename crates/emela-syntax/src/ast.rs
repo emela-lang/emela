@@ -84,9 +84,9 @@ impl FnDecl {
     pub fn is_suspend(&self) -> bool {
         token(&self.0, SUSPEND_KW).is_some()
     }
-    /// Whether it is `fn name by e`, which is not implemented.
-    pub fn is_delegated(&self) -> bool {
-        crate::validation::delegation(&self.0).is_some()
+    /// The `by e` of `fn name by e` (`[trait.impl]`, `[effect.handler]`).
+    pub fn delegation(&self) -> Option<Delegation> {
+        child(&self.0)
     }
     pub fn name(&self) -> Option<SyntaxToken> {
         token(&self.0, LOWER_NAME)
@@ -104,9 +104,23 @@ impl FnDecl {
             .find(|n| n.kind() == RET_TYPE)?
             .first_child()
     }
-    /// `None` for an `@external` declaration.
+    /// `None` for an `@external` declaration, and for a [`Self::delegation`].
     pub fn body(&self) -> Option<BlockExpr> {
         child(&self.0)
+    }
+}
+
+ast_node!(
+    /// `by e` in `fn name by e`, an fn of an impl or a handler (`[trait.impl]`,
+    /// `[effect.handler]`).
+    Delegation,
+    DELEGATION
+);
+
+impl Delegation {
+    /// The e. `None` when it is not written, which the parser reports.
+    pub fn callee(&self) -> Option<Expr> {
+        self.0.children().find_map(Expr::cast)
     }
 }
 

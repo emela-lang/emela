@@ -1,5 +1,6 @@
 //! Renders diagnostics as terminal text (ariadne).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -64,9 +65,38 @@ pub(crate) fn source_cache(sources: &SourceDb) -> impl Cache<String> {
     FnCache::new(move |path: &String| {
         texts
             .get(path)
-            .copied()
+            .map(|text| with_line_breaks_of_emela(text))
             .ok_or_else(|| format!("no source `{path}`"))
     })
+}
+
+/// `text` as ariadne has to see it for the lines to be those of Emela.
+///
+/// ariadne also ends a line at a CR without an LF and at U+000B, U+000C, U+0085, U+2028 and U+2029,
+/// none of which ends a line of a source (`[lex.source]`). Each is replaced by a space of the same
+/// length in bytes, because positions are counted in bytes.
+fn with_line_breaks_of_emela(text: &str) -> Cow<'_, str> {
+    const SEPARATORS: [char; 6] = ['\r', '\x0B', '\x0C', '\u{85}', '\u{2028}', '\u{2029}'];
+    let mut out = String::new();
+    let mut kept = 0;
+    for (at, separator) in text.match_indices(SEPARATORS) {
+        let end = at + separator.len();
+        if separator == "\r" && text[end..].starts_with('\n') {
+            continue;
+        }
+        out.push_str(&text[kept..at]);
+        out.push(match separator.len() {
+            1 => ' ',
+            2 => '\u{A0}',
+            _ => '\u{2003}',
+        });
+        kept = end;
+    }
+    if kept == 0 {
+        return Cow::Borrowed(text);
+    }
+    out.push_str(&text[kept..]);
+    Cow::Owned(out)
 }
 
 /// [`render_one`] with the [`source_cache`] of `sources`.
@@ -190,6 +220,26 @@ fn strip_ansi(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only LF and CR LF end a line (`[lex.source]`). The other characters that some tools take as
+    /// the end of a line leave the line numbers and the columns after them as they are.
+    #[test]
+    fn only_a_newline_ends_a_line() {
+        for separator in ["\r", "\u{b}", "\u{c}", "\u{85}", "\u{2028}", "\u{2029}"] {
+            let text =
+                format!("# {separator} {separator}\r\nfn a() {{\n  f(\"a{separator}b\", y)\n}}\n");
+            let mut sources = SourceDb::new();
+            let file = sources.add("/p/a.emel", &text);
+            let at = u32::try_from(text.find('y').unwrap()).unwrap();
+            let span = Span::new(file, line_index::TextRange::new(at.into(), (at + 1).into()));
+            let out = render_one(&Diagnostic::error("here").with_span(span), &sources, false);
+            assert!(out.contains("a.emel:3:12 ]"), "{separator:?}: {out}");
+            assert!(
+                out.contains("3 │   f(\"a b\", y)\n"),
+                "{separator:?}: {out}"
+            );
+        }
+    }
 
     /// The cache that the diagnostics of a report share must not carry anything from one to the
     /// next: files alternate, a label is in another file, and one diagnostic has no position.

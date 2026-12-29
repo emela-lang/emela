@@ -820,6 +820,11 @@ fn main() {
 }
 "##,
     ),
+    // `[effect.with]`: `x = E` and `x = L` bind the capability that provides E or L by name.
+    (
+        "bind_by_name_provider",
+        include_str!("../../emela-codegen-c/tests/programs/bind_by_name_provider.emel"),
+    ),
     // `[effect.with]`: the item list in parentheses has the meaning of the list without them.
     (
         "with_parenthesized_items",
