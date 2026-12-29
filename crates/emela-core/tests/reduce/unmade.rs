@@ -226,6 +226,111 @@ fn sum[A](t: Tree[A], each: fn(A) -> Int) -> Int {
     assert!(!has(&m, "10002"));
 }
 
+/// A type has a value if one can be made in finitely many steps, whichever of the types that hold
+/// each other is looked at first. Each `Mine` is made by a function that only the arm for the one
+/// before calls, so the pass finds `size` last, when nothing makes it look again.
+#[test]
+fn types_that_hold_each_other_have_values() {
+    let last = "size(Pair(Even(Odd(Zero)), Odd(Zero)), n)".to_owned();
+    let calls = ["Int", "Bool", "String", "Float", "Int64", "UInt8"]
+        .iter()
+        .fold(last, |next, ty| {
+            format!("{{\n  t: Turn[{ty}] = turn(n)\n  t match {{\n    Mine -> {next}\n    Yours -> n\n  }}\n}}")
+        });
+    let (m, _) = lower(
+        "\
+enum Even {
+  Even(Odd)
+  Zero
+}
+
+enum Odd { Odd(Even) }
+
+enum Pair { Pair(Even, Odd) }
+
+fn size(p: Pair, n: Int) -> Int {
+  if n == 0 { p match { Pair(_, _) -> 10001 } } else { size(p, n - 1) + 1 }
+}
+
+enum Turn[A] {
+  Mine
+  Yours
+}
+
+fn turn[A](n: Int) -> Turn[A] {
+  if n == 0 { Mine } else { turn(n - 1) match {
+    Mine  -> Yours
+    Yours -> Mine
+  } }
+}
+",
+        &format!("    n = (use Host).wait()\n    dbg({calls})"),
+    );
+    assert!(has(&m, "10001"));
+}
+
+/// A type that holds itself with larger arguments in two ways leads to exponentially many types,
+/// and so do the ways between the instances of a type that shifts its arguments. The pass looks at
+/// few of them.
+#[test]
+fn a_type_that_leads_to_many_types_takes_no_time() {
+    let (m, _) = lower(
+        "\
+enum Tree[A] {
+  Branch(Tree[List[A]], Tree[Option[A]])
+  Leaf(A)
+}
+
+fn count[A](t: Tree[A]) -> Int {
+  t match {
+    Branch(_, _) -> 10001
+    Leaf(_)      -> 10002
+  }
+}
+",
+        "\
+    n = (use Host).wait()
+    add = |x: Int| x + n
+    dbg(count(Branch(Leaf([add]), Leaf(Some(add)))))",
+    );
+    assert!(has(&m, "10001"));
+
+    let (m, _) = lower(
+        "\
+enum Shift[A, B, C] {
+  One(Shift[B, C, Never])
+  Two(Shift[B, C, (Never, Int)])
+  Three(Shift[B, C, (Never, Bool)])
+  Four(Shift[B, C, (Never, Float)])
+  End(A)
+}
+
+fn one[A, B, C](s: Shift[B, C, Never]) -> Shift[A, B, C] { One(s) }
+
+fn two[A, B, C](s: Shift[B, C, (Never, Int)]) -> Shift[A, B, C] { Two(s) }
+
+fn three[A, B, C](s: Shift[B, C, (Never, Bool)]) -> Shift[A, B, C] { Three(s) }
+
+fn four[A, B, C](s: Shift[B, C, (Never, Float)]) -> Shift[A, B, C] { Four(s) }
+
+fn size[A, B, C](s: Shift[A, B, C]) -> Int {
+  s match {
+    End(_) -> 10001
+    _      -> 10002
+  }
+}
+
+fn none(s: Shift[Never, Never, Never]) -> Int { size(s) + 10003 }
+",
+        "\
+    n = (use Host).wait()
+    dbg([one(End(n)), two(End(n)), three(End(n)), four(End(n))].map(|s| size(s)))
+    dbg(List.map([], none))",
+    );
+    assert!(has(&m, "10001"));
+    assert!(!has(&m, "10003"));
+}
+
 /// A function value that does not suspend may stand where one that may suspend is expected, so a
 /// constructor applied to the one counts for the other.
 #[test]

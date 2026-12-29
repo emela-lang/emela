@@ -60,9 +60,9 @@ use crate::ir::{
 };
 use crate::tail::for_each_child_mut;
 
-/// How many enum types [`Live::has_value`] looks through before it says that there is a value. Only
-/// a type that contains ever larger instances of itself is that deep.
-const MAX_DEPTH: usize = 64;
+/// How many enum types [`Live::has_value`] looks at before it says that there is a value. Only a
+/// type that contains ever larger instances of itself leads to that many.
+const MAX_LOOKED: usize = 256;
 
 /// Removes the code for values that nothing makes from the functions that `roots` and the functions
 /// of the scheduler reach. Returns how many arms and bodies it removed.
@@ -114,8 +114,8 @@ struct Live<'a> {
     version: u32,
     /// The types known to have a value.
     with_value: FxHashSet<TypeId>,
-    /// The enum types that [`Live::has_value`] is looking at.
-    looking: Vec<TypeId>,
+    /// The enum types that [`Live::look`] has looked at in this round of [`Live::has_value`].
+    looked: FxHashSet<TypeId>,
     plain: FxHashMap<TypeId, bool>,
     /// The enums in types whose values the target makes.
     given: FxHashSet<EnumId>,
@@ -137,7 +137,7 @@ impl<'a> Live<'a> {
             made: FxHashSet::default(),
             version: 0,
             with_value: FxHashSet::default(),
-            looking: Vec::new(),
+            looked: FxHashSet::default(),
             plain: FxHashMap::default(),
             given: FxHashSet::default(),
             open: false,
@@ -323,23 +323,36 @@ impl<'a> Live<'a> {
 
     /// Whether a value of type `ty` may be made.
     fn has_value(&mut self, ty: TypeId) -> bool {
-        if self.with_value.contains(&ty) || self.looking.len() == MAX_DEPTH {
+        // `look` answers no for a type it has looked at before. That is right if no type got a value
+        // since: the first value of a type does not contain a value of that type. If one did, some
+        // of the answers may have come too early.
+        loop {
+            let found = self.with_value.len();
+            let has = self.look(ty);
+            self.looked.clear();
+            if has || self.with_value.len() == found {
+                return has;
+            }
+        }
+    }
+
+    /// The answer of this round for `ty`. It looks at each enum type once, since exponentially many
+    /// ways may lead through them.
+    fn look(&mut self, ty: TypeId) -> bool {
+        if self.with_value.contains(&ty) || self.looked.len() == MAX_LOOKED {
             return true;
         }
         let has = match self.typer.ty(ty).clone() {
             Type::Never => false,
-            Type::Tuple(ts) => ts.into_iter().all(|t| self.has_value(t)),
-            Type::Cell(t) => self.has_value(t),
+            Type::Tuple(ts) => ts.into_iter().all(|t| self.look(t)),
+            Type::Cell(t) => self.look(t),
             Type::Enum(id, _) if !self.m.enums[id].external => {
-                // The first value of a type does not contain a value of that type.
-                if self.looking.contains(&ty) {
-                    return false;
-                }
-                self.looking.push(ty);
                 let variants = self.m.enums[id].variants.len();
-                let has = (0..variants).any(|v| self.can_be(ty, v));
-                self.looking.pop();
-                has
+                self.looked.insert(ty)
+                    && (0..variants).any(|v| {
+                        (self.made_fields(ty, v))
+                            .is_some_and(|ts| ts.into_iter().all(|t| self.look(t)))
+                    })
             }
             _ => true,
         };
@@ -353,9 +366,14 @@ impl<'a> Live<'a> {
 
     /// Whether a value of the enum type `ty` with its constructor `variant` may be made.
     fn can_be(&mut self, ty: TypeId, variant: usize) -> bool {
+        (self.made_fields(ty, variant)).is_some_and(|ts| ts.into_iter().all(|t| self.has_value(t)))
+    }
+
+    /// [`Live::fields`], if the constructor is applied ([`Live::is_made`]).
+    fn made_fields(&mut self, ty: TypeId, variant: usize) -> Option<Vec<TypeId>> {
         let made = self.is_made(ty, variant);
         self.open |= !made;
-        made && (self.fields(ty, variant).into_iter()).all(|t| self.has_value(t))
+        made.then(|| self.fields(ty, variant))
     }
 
     /// The types of what a value of the enum type `ty` with its constructor `variant` holds.
