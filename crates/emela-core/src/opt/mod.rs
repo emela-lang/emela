@@ -155,9 +155,11 @@
 //! whatever the flags say.
 //! The flags are a programmatic API only: no command-line flag is added.
 //!
-//! [`fusion::Laws::default`] turns on the five fusion laws that existed before D3/D5 and leaves the
-//! three pipeline laws (`map_map`, `fold_map`, `filter_map`, D3/PR-030), the new string law
-//! (D5/PR-032) and the reserved one off. A disabled law is skipped entirely and contributes nothing
+//! [`fusion::Laws::default`] turns on every implemented fusion law: the laws that were opt-in when
+//! they were added (the D3/PR-030 pipeline laws, the D4/PR-031 array laws and the D5/PR-032 string
+//! law) have run on the corpus and the differential tests since, so the default pipeline runs them
+//! too. Only the reserved `array_pipeline` is off, and it has no body, so it never runs whatever its
+//! flag says. A disabled law is skipped entirely and contributes nothing
 //! to [`Stats`], not even a deopt;
 //! [`fusion::Laws::none`] therefore turns the fusions off without touching the rest of the
 //! pipeline. The reserved laws have no body and never run, whatever their flag says.
