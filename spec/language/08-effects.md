@@ -59,7 +59,9 @@ fn greet(id: Int) {
 - `x <- E` is a statement that declares x as an effect alias of E for the rest of the block. It does not make a value. E is an effect, with its type arguments, or a label. A type annotation cannot be written on it.
 - `x.op(arguments)` calls the operation op of the innermost handler that provides E by name at the time the call is evaluated (a named item provides nothing by name, `[effect.with]`), and adds E to the R of the innermost function that contains the call. Inside an anonymous function or a local fn, the withs that enclose the function do not provide E to the call; the side that calls the function provides it.
 - `x.op` without a call gives a function value whose R contains E. E is resolved each time the function value is called.
-- x can be written only as the receiver of `x.op(...)` or `x.op`. Writing x anywhere else is a compile error (E4404); to pass the capability that provides E by name, bind it with `with x = E` (`[effect.with]`). A handler member cannot be opened through x (E4404).
+- x can be written as an argument of a call, by position (`f(x)`), with a label (`f(log: x)`), with the label alone (`f(log:)`), or on the left side of `|>` (`x |> f(a)` is `f(x, a)`, 6.7). A call `f(..., x, ...)` means `with h = E { f(..., h, ...) }`, where h is a fresh name and E is what the alias names, an effect or a label (`[effect.with]`). Only the arguments of the call itself are replaced: an x in a call or a function inside an argument belongs to that call or function. The arguments that are aliases of the same effect, with the same type arguments, or of the same label share one h; for the others, the with has one item each. Messages name h by the alias, the first one written when several share it.
+- Since the call is in the body of a with, its value and its error cannot hold the capability (E4405, 8.6), and it is not in tail position (6.8).
+- x can be written only as the receiver of `x.op(...)` or `x.op`, and as an argument of a call. Writing x anywhere else is a compile error (E4404), which includes an initial value of a loop expression (6.8), and an argument of an item of a with or a layer, of the right of `by`, or of a handler member that is opened. To use the capability that provides E by name there, bind it with `with x = E` (`[effect.with]`). A handler member cannot be opened through x (E4404).
 - `(use E).op(arguments)` means `{ h <- E; h.op(arguments) }`, where h is a fresh name. `(use E).op` without a call is expanded in the same way, and gives a function value that resolves E each time it is called.
 - `(use E).M(arguments)` that opens a handler member is not expanded into an effect alias. It opens the handler member M of the innermost handler that provides E by name at that position.
 - `use E` written anywhere else is a capability value. It refers to the handler that provides E by name at that position, and keeps referring to it.
@@ -328,6 +330,16 @@ fn make_greeter() {
 - A type fixed outside the with (the type argument of an outer `State`, the parameter types of an operation of a handler provided outside) cannot contain the capability, so other paths out do not type check. They are reported as E4405 too, at the place where the capability enters the type fixed outside.
 - A closure that is used up inside the with (`List.map(names, |n| log.info(n))`) is fine.
 - An effect alias (8.2) is not a capability. A closure that captures it has E in its R, which the caller provides.
+- An effect alias written as an argument of a call is bound by a with around that call (8.2), so the capability cannot leave the call.
+
+```emel
+fn hold(log: use Logger) { || log.info("late") }
+
+fn make() uses { Logger } {
+  log <- Logger
+  hold(log) # E4405: the R of the closure contains the capability, which leaves the call
+}
+```
 
 ## 8.7 Async `[effect.async]`
 

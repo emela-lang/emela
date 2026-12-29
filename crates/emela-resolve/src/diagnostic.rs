@@ -57,7 +57,7 @@ pub enum NotTail {
     /// The operand of postfix `?` (`?T?` when `named`), inside the target of the escape it stands
     /// for (Experimental `option-error-operators`).
     Rejoin { named: bool },
-    /// The body of a `with`, whose handlers' release runs after it.
+    /// The body of a `with`, whether or not its handlers have a release.
     WithBody,
     /// The body of an anonymous function.
     Lambda,

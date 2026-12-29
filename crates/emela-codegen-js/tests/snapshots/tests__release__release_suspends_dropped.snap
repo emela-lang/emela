@@ -6,13 +6,14 @@ expression: shown
 import { … } from "./emela_runtime.mjs";
 
 function* main() {
+  let $y;
   const c$0 = JsClock();
   const n$1 = NeverClock();
   const _$2 = log("init A");
   const a$3 = { name: (() => ("A")) };
   let $t0;
   try {
-    return (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(n$1.sleep(1))));
+    return (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), ($isGenerator($y = n$1.sleep(1)) ? yield* $y : $y));
   } catch ($e) {
     $t0 = $e;
     throw $e;
@@ -20,7 +21,7 @@ function* main() {
     $hold();
     try {
       const _$4 = log("release A");
-      const _$5 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$0.sleep(1))));
+      const _$5 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), ($isGenerator($y = c$0.sleep(1)) ? yield* $y : $y));
       log("slept");
     } catch ($e) {
       throw $releaseDefect($t0, $e, "A");
@@ -31,15 +32,19 @@ function* main() {
 }
 
 function JsClock() {
-  return { sleep: (function* (ms$0) {
-    return (yield* wait(ms$0));
-  }) };
+  return { sleep: JsClock$gen0 };
+}
+
+function* JsClock$gen0(ms$0) {
+  return (yield* wait(ms$0));
 }
 
 function NeverClock() {
-  return { sleep: (function* (ms$0) {
-    return (yield* never(ms$0));
-  }) };
+  return { sleep: NeverClock$gen0 };
+}
+
+function* NeverClock$gen0(ms$0) {
+  return (yield* never(ms$0));
 }
 
 function log(x$0) {

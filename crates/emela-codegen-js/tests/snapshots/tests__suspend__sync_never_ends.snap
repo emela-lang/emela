@@ -7,9 +7,7 @@ import { … } from "./emela_runtime.mjs";
 
 function main() {
   const h$0 = NeverClock();
-  const $t0 = Rootstock_Scheduler_in_place$Int((function* (ev$1) {
-    return (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(h$0.sleep(1))));
-  }));
+  const $t0 = Rootstock_Scheduler_in_place$Int(((ev$1) => main$gen0(h$0, ev$1)));
   if ($t0.$tag === 0) {
     const value$2 = $t0.$0;
     return value$2;
@@ -21,10 +19,17 @@ function main() {
   $unreachable();
 }
 
+function* main$gen0(h$0, ev$1) {
+  let $y;
+  return (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), ($isGenerator($y = h$0.sleep(1)) ? yield* $y : $y));
+}
+
 function NeverClock() {
-  return { sleep: (function* (ms$0) {
-    return (yield* never());
-  }) };
+  return { sleep: NeverClock$gen0 };
+}
+
+function* NeverClock$gen0(ms$0) {
+  return (yield* never());
 }
 
 function* never() {
