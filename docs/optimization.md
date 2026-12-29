@@ -35,21 +35,24 @@ Monomorphic Core IR (after monomorphisation)
   5 unmade values   in a program that waits, the code that only a value that
                     nothing makes would reach is removed
   5 δ stage         one pass over the monomorphic copies: forwarding of a
-                    let-bound read to its use and the Option fusions on
-                    Array.get and Bytes.get, whose element type is concrete
-                    only here, with ζ for the bindings they leave, and then
-                    δ, the rule of 1 with the same budget, run where a callee
-                    that was effect-polymorphic before (a higher-order
-                    wrapper) is concrete. ζ then removes the parameter
-                    bindings δ left, β applies a let-bound lambda δ copied
-                    in with a wrapper body (each argument bound once, in
-                    order, before the body, as β's contract in layer 1),
-                    the same forwarding and Option fusions run on the reads
-                    δ and β exposed, and ζ removes the copies
-                    they bind. The CoreFns identity map is rebuilt through
-                    Monomorphized::origins, so the reserved bundled functions
-                    stay calls. No other rule or fusion law runs here;
-                    compile-time evaluation (below) follows it.
+                    let-bound read to its use, the Option fusions on
+                    Array.get and Bytes.get and `array_map`, whose element
+                    type is concrete only here, with ζ for the bindings they
+                    leave, and then δ, the rule of 1 with the same budget,
+                    run where a callee that was effect-polymorphic before
+                    (a higher-order wrapper) is concrete. ζ then removes
+                    the parameter bindings δ left, β applies a let-bound
+                    lambda δ copied in with a wrapper body (each argument
+                    bound once, in order, before the body, as β's contract
+                    in layer 1), the same forwarding, Option fusions and
+                    `array_map` run on the reads δ and β exposed, and ζ
+                    removes the copies they bind. The CoreFns identity map
+                    is rebuilt through Monomorphized::origins, so the
+                    reserved bundled functions stay calls. Apart from the
+                    `elementwise` group (below), which also runs in this
+                    stage after δ and before compile-time evaluation, no
+                    other rule or fusion law runs here; compile-time
+                    evaluation (below) follows it.
 LIR (after lowering; heap passes after reference counting)
   5 LIR             analyses: escape, liveness, borrow, ownership;
                     passes: loops over arrays without the tests that are
