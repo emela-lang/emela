@@ -1,0 +1,6 @@
+fn f() {
+  a = <p {x} b="1"/>
+  b = <p "s"></p>
+  c = <p = d/>
+  d = <Self Self="a"/>
+}

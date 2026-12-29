@@ -20,11 +20,17 @@ pub(super) fn mark_continuations(src: &str, tokens: &mut [Token]) {
             error_set = error_set.next(src, tokens[i]);
         }
         match kind {
-            L_PAREN | L_BRACK | L_BRACE | INTERP_START => stack.push(kind),
-            R_PAREN | R_BRACK | R_BRACE | INTERP_END => {
+            L_PAREN | L_BRACK | L_BRACE | INTERP_START | MARKUP_HOLE_START => stack.push(kind),
+            R_PAREN | R_BRACK | R_BRACE | INTERP_END | MARKUP_HOLE_END => {
                 stack.pop();
             }
-            NEWLINE if matches!(stack.last(), Some(L_PAREN | L_BRACK | INTERP_START)) => {
+            // A hole of markup (`.emelx`) continues lines as `(` does.
+            NEWLINE
+                if matches!(
+                    stack.last(),
+                    Some(L_PAREN | L_BRACK | INTERP_START | MARKUP_HOLE_START)
+                ) =>
+            {
                 tokens[i].kind = NEWLINE_CONT;
             }
             NEWLINE => {
@@ -245,7 +251,15 @@ mod tests {
     /// never starts a statement.
     #[test]
     fn 行頭の_instead_は続き() {
-        let newlines = |src: &str| newlines_with(src, SyntaxFeatures { ensure: true });
+        let newlines = |src: &str| {
+            newlines_with(
+                src,
+                SyntaxFeatures {
+                    ensure: true,
+                    ..Default::default()
+                },
+            )
+        };
         assert_eq!(newlines("ensure a\ninstead { b }"), [NEWLINE_CONT]);
         assert_eq!(
             newlines("ensure a # c\n  # d\n  instead\n{ b }"),

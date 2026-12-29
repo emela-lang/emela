@@ -1,0 +1,43 @@
+---
+source: crates/emela-syntax/tests/markup.rs
+expression: parse.debug_dump()
+input_file: crates/emela-syntax/test_data/parser/markup/warn_names.emelx
+---
+ROOT@0..35
+  FN_DECL@0..34
+    FN_KW@0..2 "fn"
+    WHITESPACE@2..3 " "
+    LOWER_NAME@3..4 "f"
+    PARAM_LIST@4..6
+      L_PAREN@4..5 "("
+      R_PAREN@5..6 ")"
+    WHITESPACE@6..7 " "
+    BLOCK_EXPR@7..34
+      L_BRACE@7..8 "{"
+      NEWLINE@8..9 "\n"
+      WHITESPACE@9..11 "  "
+      MARKUP_ELEMENT@11..32
+        MARKUP_L_ANGLE@11..12 "<"
+        MARKUP_NAME@12..16 "null"
+        WHITESPACE@16..17 " "
+        MARKUP_ATTR@17..24
+          MARKUP_NAME@17..20 "nil"
+          EQ@20..21 "="
+          STRING@21..24
+            STRING_QUOTE@21..22 "\""
+            STRING_TEXT@22..23 "a"
+            STRING_QUOTE@23..24 "\""
+        MARKUP_R_ANGLE@24..25 ">"
+        MARKUP_CLOSE@25..32
+          MARKUP_L_ANGLE_SLASH@25..27 "</"
+          MARKUP_NAME@27..31 "null"
+          MARKUP_R_ANGLE@31..32 ">"
+      NEWLINE@32..33 "\n"
+      R_BRACE@33..34 "}"
+  NEWLINE@34..35 "\n"
+warning[W1001]@12..16: `null` will be a reserved word
+  = help: rename it; `null` is reserved from 0.30
+warning[W1001]@17..20: `nil` will be a reserved word
+  = help: rename it; `nil` is reserved from 0.30
+warning[W1001]@27..31: `null` will be a reserved word
+  = help: rename it; `null` is reserved from 0.30

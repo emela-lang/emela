@@ -1,0 +1,8 @@
+fn f() {
+  a = <input type="text" data-x="a" Big="b" A-b="c" _="d" />
+  b = <for>a</for>
+  c = <my-list></my-list>
+  d = <while />
+  e = <p>a</>
+  f = <>a</p>
+}
