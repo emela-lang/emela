@@ -602,7 +602,13 @@ fn definitions_go_to_the_directory_of_core_and_std() {
     std::fs::write(dir.join(console_rel), "").unwrap();
     client.save(&console);
     assert_eq!(client.definition(&console, line, column + 1), effect);
+    // The warning in `MAIN` (the unused value of `List.map`) shows that the analysis, which also
+    // finds the error in `core/int.emel`, was published. Without waiting for it, `shutdown` can
+    // come before the analysis. One analysis publishes all its files before the server answers.
     client.open(MAIN, 1, SRC);
+    let published = client.diagnostics();
+    assert_eq!(published.uri, super::uri(MAIN), "{published:?}");
+    assert_eq!(super::codes(&published), ["W3001"], "{published:?}");
     client.shutdown_with(|n| {
         let params: lsp::PublishDiagnosticsParams = serde_json::from_value(n.params).unwrap();
         assert!(!is_under(&params.uri, &dir), "{params:?}");
@@ -618,6 +624,8 @@ fn another_file_in_the_directory_is_a_document() {
     let path = uri_path(&lib.path().join("std/scratch.emel"));
     client.open(&path, 1, "fn broken() -> Int { \"x\" }\n");
     let published = client.diagnostics();
+    // `core/int.emel` has an error with the same code.
+    assert_eq!(published.uri, super::uri(&path), "{published:?}");
     assert_eq!(super::codes(&published), ["E3001"], "{published:?}");
     client.shutdown();
 }
