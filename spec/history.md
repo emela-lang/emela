@@ -2,6 +2,10 @@
 
 This is the record of changes to the specification. New entries are added at the top. Each entry names the sections it changed. A number without a repository (`#1034`) is a pull request of emela-lang/emela, where the specification was kept until 2026-12; later entries name the pull request of emela-lang/spec.
 
+## 2026-12-30 (Which set type parameter receives an element)
+
+- `[type.rules]`, `[open.list]`: When a set with two or more set type parameters (`Node[{ M, R }]`, `fails E | F`) has to contain an element that is not written out in it, the element goes into the first parameter whose limits allow it, unless another constraint already puts it into one, and not always into the first one. This decides `[open.list]` #28 and accepts correct programs that are now rejected with E3201, E4301 or E4302. Adopted in the proposal `set-parameter-choice` (emela-lang/spec#139).
+
 ## 2026-12-30 (Std.Command, how long the end of this process waits after SIGKILL)
 
 - `[api.std.command]`: When a signal ends this process, or when the launch ends, `SystemCommand` MAY stop waiting for a program an implementation-defined time after it has sent SIGKILL. When a fiber is interrupted, it waits until all of the program has ended, as today. Adopted in the proposal `command-exit-wait` (emela-lang/spec#119).

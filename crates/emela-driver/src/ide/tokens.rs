@@ -50,6 +50,8 @@ pub(crate) fn semantic_tokens(
         .iter()
         .filter(|(_, ty)| matches!(ty, Ty::Cap(..)))
         .map(|(local, _)| local)
+        // The generator of a `for` is not written (`[fn.loop]`).
+        .filter(|&local| !hir.locals[local].is_made_by_for())
         .collect();
     for (_, expr) in hir.exprs.iter() {
         let ExprKind::Block(block) = &expr.kind else {

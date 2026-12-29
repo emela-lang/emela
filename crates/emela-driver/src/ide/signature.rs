@@ -7,13 +7,14 @@
 
 use std::ops::Range;
 
-use emela_resolve::hir::{BinaryOp, DefId, ExprId, ExprKind, Item, Res};
+use emela_resolve::hir::{BinaryOp, DefId, ExprId, ExprKind, Res};
 use emela_syntax::{SyntaxFeatures, SyntaxKind};
 use emela_types::{Ty, TyParam};
 use line_index::TextSize;
 
 use crate::check::analysis::Analysis;
 use crate::check::program::TypedProgram;
+use crate::ide::hover::DisplayScope;
 use crate::source::FileId;
 
 /// `label` looks like `find(id: Int) -> User fails NotFound`.
@@ -200,62 +201,12 @@ pub(crate) fn callee_type(program: &TypedProgram, callee: ExprId) -> Option<Call
     Some((name, ty, params, Vec::new()))
 }
 
-/// The type `ty` of the expression `expr`, and the names of its `Bound(i)`.
-///
-/// In the body of an init, `Ty::Bound(i)` is a type parameter of the handler, or of its outer
-/// handler for an inner handler, and `RowElem::Bound(k)` is the set of a capability parameter of
-/// the init ([`emela_types::InitParams`]). The two are numbered apart, so the type parameters are
-/// moved after the sets to be named as declared, and each set is named by its parameter
-/// (`uses { fs }`), as hover names it (`[lsp.hover]`). Elsewhere, the names are the type
-/// parameters of the enclosing fn or const.
+/// The type `ty` of the expression `expr`, and the names of its `Bound(i)`, as hover names them
+/// (`[lsp.hover]`).
 fn display_scope(program: &TypedProgram, expr: ExprId, ty: Ty) -> (Ty, Vec<TyParam>) {
-    let hir = &program.hir;
-    let types = &program.types;
-    let span = hir.exprs[expr].span;
-    let inside = |body: ExprId| {
-        let b = hir.exprs[body].span;
-        b.module == span.module && b.range.contains_range(span.range)
-    };
-    let init_of = hir
-        .defs
-        .iter()
-        .filter(|&(def, _)| {
-            matches!(hir.item(def), Some(Item::Handler(h)) if h.init.is_some_and(inside))
-        })
-        .min_by_key(|(_, data)| data.span.map_or(u32::MAX.into(), |s| s.range.len()))
-        .map(|(def, _)| def);
-    if let Some(handler) = init_of {
-        let own = types.ty_table.handler_params(handler);
-        // An inner handler is read with the type parameters of its outer handler.
-        let params = match hir.defs[handler].parent {
-            Some(outer) if own.is_empty() && matches!(hir.item(outer), Some(Item::Handler(_))) => {
-                types.ty_table.handler_params(outer)
-            }
-            _ => own,
-        };
-        let cap_names = types
-            .sigs
-            .init_params(handler)
-            .map_or(&[][..], |p| p.cap_names.as_slice());
-        if params.is_empty() && cap_names.is_empty() {
-            return (ty, Vec::new());
-        }
-        let sets = cap_names.len();
-        let moved: Vec<Ty> = (0..params.len())
-            .map(|i| Ty::Bound((sets + i) as u32))
-            .collect();
-        let names = cap_names
-            .iter()
-            .map(|name| TyParam::set(name.clone()))
-            .chain(params.iter().cloned())
-            .collect();
-        return (emela_types::substitute_bound(&ty, &moved), names);
-    }
-    let params = crate::ide::hover::enclosing_def(program, span.module, span.range.start())
-        .and_then(|def| types.sigs.get(def))
-        .map(|sig| sig.scheme.params.clone())
-        .unwrap_or_default();
-    (ty, params)
+    let span = program.hir.exprs[expr].span;
+    let scope = DisplayScope::at(program, span.module, span.range.start());
+    (scope.shift_ty(&ty), scope.params)
 }
 
 /// The definition of a named callee, including capability operations and handler members opened

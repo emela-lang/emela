@@ -281,13 +281,17 @@ impl Lower<'_, '_> {
         // A built-in handler with the name of its effect is named where a handler is expected
         // (`[module.resolution]`). Without the parentheses that have to follow the name, the type
         // checker reports E4108. On the right of `by` and in a named item, where an effect fits too,
-        // the parentheses decide (`Self::supplied`).
-        let def = match expected {
-            Expected::WithItem | Expected::HandlerOrLayer => {
-                self.r.twin_handler(def).unwrap_or(def)
-            }
-            _ => def,
+        // the parentheses decide: `Hits by State(0)` and `x = State(0)` open a state, and `Hits by
+        // State[Int]` and `x = State[Int]` take the capability that provides the effect.
+        let names_handler = match expected {
+            Expected::WithItem | Expected::HandlerOrLayer => true,
+            Expected::HandlerOrEffect | Expected::BoundItem => path_has_args(path),
+            _ => false,
         };
+        let def = names_handler
+            .then(|| self.r.twin_handler(def))
+            .flatten()
+            .unwrap_or(def);
         let kind = self.r.def(def).kind;
         let fits = match expected {
             Expected::Type => {
@@ -540,6 +544,14 @@ impl Lower<'_, '_> {
             }
         }
     }
+}
+
+/// Whether an item of a `with` or a layer has parentheses after its name (`State(0)`).
+fn path_has_args(path: &ast::Path) -> bool {
+    path.syntax()
+        .parent()
+        .and_then(ast::Supply::cast)
+        .is_some_and(|supply| supply.arg_list().is_some())
 }
 
 /// The `X` of `use X` (not an element of a `uses` clause).
