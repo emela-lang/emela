@@ -13,7 +13,7 @@ function main() {
   let $t0;
   const $t1 = Rootstock_Scheduler_attempt$any_fails_ev(((ev$0) => {
     return new $Fail(Oops$Oops);
-  }), { __proto__: null });
+  }), null);
   $m0: {
     if ($t1.$tag === 0) {
       const v$1 = $t1.$0;
@@ -42,7 +42,7 @@ function main() {
   }
   const _$3 = log($t0);
   let $t4;
-  const $t5 = Rootstock_Scheduler_attempt$any_fails_ev(((ev$4) => ($panic("boom"))), { __proto__: null });
+  const $t5 = Rootstock_Scheduler_attempt$any_fails_ev(((ev$4) => ($panic("boom"))), null);
   $m2: {
     if ($t5.$tag === 0) {
       const v$5 = $t5.$0;
@@ -71,7 +71,7 @@ function main() {
   }
   const _$7 = log($t4);
   let $t8;
-  const $t9 = Rootstock_Scheduler_attempt$any_fails_ev(((ev$8) => (5)), { __proto__: null });
+  const $t9 = Rootstock_Scheduler_attempt$any_fails_ev(((ev$8) => (5)), null);
   $m4: {
     if ($t9.$tag === 0) {
       const v$9 = $t9.$0;
@@ -101,7 +101,7 @@ function main() {
   const _$11 = log($t8);
   const e$13 = Rootstock_Scheduler_attempt$any_fails_ev(((ev$12) => {
     return new $Fail(Oops$Oops);
-  }), { __proto__: null });
+  }), null);
   let $t12;
   $m6: {
     if (e$13.$tag === 1) {
