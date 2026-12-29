@@ -396,7 +396,7 @@ export function $copyCause(c) {
   const first = $foreign(c.value);
   const defect = new $Defect(first.message, first.location);
   try {
-    defect.stack = first.stack;
+    defect.stack = c.value.stack;
   } catch {
     // JS code that the defect went through can have made its stack unreadable.
   }

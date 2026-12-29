@@ -671,6 +671,55 @@ await m.late_boom(0).catch((e) => console.log(e.name, e.message));
     );
 }
 
+/// `Cause.raise` throws a copy, which keeps the stack of what was thrown first: of a defect of the
+/// program, and of an exception of JS code that is not one.
+#[test]
+fn a_raised_cause_keeps_its_first_stack() {
+    let main = r#"import Std.Cause
+import Std.Exit.{Success, Failure}
+
+fn again(f: fn() -> Int fails {} uses {}) -> Int {
+  Exit.attempt(f) match {
+    Success(n) -> n
+    Failure(cause) -> Cause.raise(cause)
+  }
+}
+
+@export(js, "ask")
+fn ask(n: Int, f: fn(Int) -> Int fails {} uses {}) -> Int { again(|| f(n)) }
+
+@export(js, "half")
+fn half(n: Int) -> Int { again(|| 10 / n) }
+
+fn main() { () }
+"#;
+    let sources = [("app/Pome.toml", ""), ("app/src/main.emel", main)];
+    let fs = MemoryFiles::new(sources.iter().copied());
+    let input = Input::resolve(&fs, Path::new("app")).unwrap();
+    let dir = out_dir("js-first-stack");
+    let (analysis, entry) = build(&fs, &input, &mut Lower::default(), &mut CoreJs, &dir);
+    assert!(entry.is_some(), "{:?}", analysis.diagnostics);
+    let harness = r#"import * as m from "./main.mjs";
+function origin() { return null.length; }
+const caught = (f) => { try { f(); } catch (e) { return e; } };
+const foreign = caught(() => m.ask(1, () => origin()));
+console.log(foreign.name, foreign.stack.includes("origin"), foreign.stack.includes("copyCause"));
+const defect = caught(() => m.half(0));
+console.log(defect.name, defect.message, defect.stack.includes("copyCause"));
+"#;
+    std::fs::write(dir.join("harness.mjs"), harness).unwrap();
+    let out = std::process::Command::new(js_host_program())
+        .arg("harness.mjs")
+        .current_dir(&dir)
+        .output()
+        .expect("cannot start the JS host");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        (text(&out.stdout), text(&out.stderr)),
+        ("Defect true false\nDefect division by zero false\n", "")
+    );
+}
+
 /// `dbg` of a value of the runtime shows nothing of what it is made of.
 #[test]
 fn dbg_hides_the_values_of_the_runtime() {
