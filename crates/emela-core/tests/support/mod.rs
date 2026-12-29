@@ -53,7 +53,7 @@ pub fn resolve_files<'s>(
     all: bool,
 ) -> (Program, ModuleMap, ModuleId, ArenaMap<ModuleId, &'s str>) {
     let fs = MemoryFs::new(files.iter().map(|(path, _)| format!("src/{path}")));
-    let (mut modules, diagnostics) = collect_modules(&fs, Path::new("src"));
+    let (mut modules, diagnostics) = collect_modules(&fs, Path::new("src"), false);
     assert_eq!(diagnostics, []);
     let mut texts: ArenaMap<ModuleId, &str> = ArenaMap::default();
     for (path, src) in files {

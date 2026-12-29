@@ -6,6 +6,7 @@
 mod exprs;
 mod generators;
 mod loops;
+mod markup;
 mod strings;
 mod types;
 
@@ -159,6 +160,7 @@ enum UseForm {
 /// A variable bound to `use E` (`x = use E`), and whether `x <- E` means the same: x is used only
 /// as the receiver of operations, in the same function and not inside a `with` that starts after
 /// the binding, where an effect alias could reach another handler.
+#[derive(Clone)]
 struct UseBind {
     region: u32,
     receiver_only: bool,
@@ -237,6 +239,11 @@ struct CallUpdate {
 #[derive(Default)]
 struct Binder {
     names: Vec<(SmolStr, LocalId)>,
+    /// The expressions in the left side of a binding that are no patterns
+    /// ([`Program::non_patterns`]).
+    non_patterns: Vec<ExprId>,
+    /// Whether what is being lowered is in one of them.
+    in_non_pattern: bool,
 }
 
 impl Lower<'_, '_> {

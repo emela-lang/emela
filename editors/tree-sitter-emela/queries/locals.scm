@@ -58,6 +58,13 @@
   pattern: (_
     (identifier) @local.definition.var))
 
+(for_expression
+  pattern: (identifier) @local.definition.var)
+
+(for_expression
+  pattern: (_
+    (identifier) @local.definition.var))
+
 (ensure_statement
   pattern: (identifier) @local.definition.var)
 

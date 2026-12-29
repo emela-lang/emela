@@ -111,6 +111,17 @@ struct SolvingQuant {
     opened: (Ty, Ty),
 }
 
+/// A function type that quantifies capability sets and what met it: a function that must work for
+/// any set. What it returns and its errors are made outside what the sets are of, so they do not
+/// have the skolems (`[type.rules]`).
+#[derive(Clone)]
+pub(crate) struct SkolemizedFn {
+    pub(crate) skolems: Vec<u32>,
+    pub(crate) ret: Ty,
+    pub(crate) fails: Row,
+    pub(crate) span: Option<Span>,
+}
+
 /// Holds the type variable table and the collected type errors.
 #[derive(Default)]
 pub struct InferCtx {
@@ -141,6 +152,8 @@ pub struct InferCtx {
     solving_quant: Vec<SolvingQuant>,
     /// Quantified openings from a unification not yet committed while solving.
     pending_quant: Vec<SolvingQuant>,
+    /// Function types opened with skolems, for [`Self::take_skolemized`].
+    skolemized: Vec<SkolemizedFn>,
     /// Where each variable was made (`[effect.escape]`).
     scopes: crate::scopes::Scopes,
     /// Bindings and unions of type variables made by a unification not yet committed; their
@@ -406,6 +419,22 @@ impl InferCtx {
     pub(crate) fn start_round(&mut self) -> Vec<Subset> {
         self.row_solution = None;
         self.subsets.clone()
+    }
+
+    /// Solves again from the first `count` constraints, those collected before solving.
+    pub(crate) fn restart_solving(&mut self, count: usize) {
+        self.subsets.truncate(count);
+        self.start_solving();
+    }
+
+    /// Forgets the solution: [`Self::resolve`] leaves set variables as they are.
+    pub(crate) fn forget_row_solution(&mut self) {
+        self.row_solution = None;
+    }
+
+    /// The first `count` constraints.
+    pub(crate) fn first_subsets(&self, count: usize) -> &[Subset] {
+        &self.subsets[..count]
     }
 
     /// How many inclusion constraints there are. Solving repeats until a round adds none.
@@ -959,42 +988,47 @@ impl InferCtx {
             (Ty::Fn(f), Ty::Fn(g))
                 if f.params.len() == g.params.len() && f.quantifies() != g.quantifies() =>
             {
-                let (expected, actual) =
-                    if let Some(opened) = self.cached_solving_quant(&e, &a, variance) {
-                        opened
-                    } else {
-                        let open = |this: &mut Self, ty: &Ty, skolem: bool| {
-                            if skolem {
-                                ty.open_quant(&mut |_: u32, c: &crate::ty::CapElem| {
-                                    let id = crate::ty::CapId::Skolem(this.scopes.new_skolem());
-                                    Row::from_elems([RowElem::Cap(crate::ty::CapElem {
-                                        id,
-                                        ..c.clone()
-                                    })])
-                                })
-                            } else {
-                                ty.open_quant(&mut |_: u32, _: &crate::ty::CapElem| {
-                                    Row::var(this.new_row_var())
-                                })
-                            }
-                        };
-                        let opened = if f.quantifies() {
-                            let skolem = matches!(variance, Variance::Co | Variance::Inv);
-                            (open(self, &e, skolem), Ty::clone(&a))
-                        } else {
-                            let skolem = matches!(variance, Variance::Contra | Variance::Inv);
-                            (Ty::clone(&e), open(self, &a, skolem))
-                        };
-                        if self.solving {
-                            self.pending_quant.push(SolvingQuant {
-                                expected: Ty::clone(&e),
-                                actual: Ty::clone(&a),
-                                variance,
-                                opened: opened.clone(),
+                let (expected, actual) = if let Some(opened) =
+                    self.cached_solving_quant(&e, &a, variance)
+                {
+                    opened
+                } else {
+                    let open = |this: &mut Self, ty: &Ty, skolem: bool| {
+                        if skolem {
+                            let mut skolems = Vec::new();
+                            let opened = ty.open_quant(&mut |_: u32, c: &crate::ty::CapElem| {
+                                let skolem = this.scopes.new_skolem();
+                                skolems.push(skolem);
+                                Row::from_elems([RowElem::Cap(crate::ty::CapElem {
+                                    id: crate::ty::CapId::Skolem(skolem),
+                                    ..c.clone()
+                                })])
                             });
+                            this.note_skolemized(&opened, skolems);
+                            opened
+                        } else {
+                            ty.open_quant(&mut |_: u32, _: &crate::ty::CapElem| {
+                                Row::var(this.new_row_var())
+                            })
                         }
-                        opened
                     };
+                    let opened = if f.quantifies() {
+                        let skolem = matches!(variance, Variance::Co | Variance::Inv);
+                        (open(self, &e, skolem), Ty::clone(&a))
+                    } else {
+                        let skolem = matches!(variance, Variance::Contra | Variance::Inv);
+                        (Ty::clone(&e), open(self, &a, skolem))
+                    };
+                    if self.solving {
+                        self.pending_quant.push(SolvingQuant {
+                            expected: Ty::clone(&e),
+                            actual: Ty::clone(&a),
+                            variance,
+                            opened: opened.clone(),
+                        });
+                    }
+                    opened
+                };
                 self.unify_inner(&expected, &actual, variance)
             }
             (Ty::Fn(f), Ty::Fn(g)) if f.params.len() == g.params.len() => {
@@ -1017,6 +1051,38 @@ impl InferCtx {
             (Ty::List(x), Ty::List(y)) => self.unify_inner(x, y, variance),
             _ => Err(mismatch(&e, &a)),
         }
+    }
+
+    /// Records `opened`, a function type opened with `skolems`, unless what it returns says that it
+    /// has the sets (`use` alone, experimental).
+    fn note_skolemized(&mut self, opened: &Ty, skolems: Vec<u32>) {
+        let Ty::Fn(f) = opened else {
+            return;
+        };
+        let mut said = false;
+        f.ret.visit(&mut |t| {
+            let row = match t {
+                Ty::Cap(_, row) | Ty::Set(SetKind::Caps, row) => row,
+                Ty::Fn(f) => &f.uses,
+                _ => return,
+            };
+            said |= row
+                .caps()
+                .any(|c| matches!(c.id, crate::ty::CapId::Skolem(i) if skolems.contains(&i)));
+        });
+        if !said {
+            self.skolemized.push(SkolemizedFn {
+                skolems,
+                ret: f.ret.clone(),
+                fails: f.fails.clone(),
+                span: self.origin.0,
+            });
+        }
+    }
+
+    /// The function types opened with skolems so far. Empties the list.
+    pub(crate) fn take_skolemized(&mut self) -> Vec<SkolemizedFn> {
+        std::mem::take(&mut self.skolemized)
     }
 
     /// Reuses an opening made earlier while solving for the same pair of function types and

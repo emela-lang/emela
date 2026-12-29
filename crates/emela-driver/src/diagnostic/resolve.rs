@@ -51,28 +51,35 @@ impl Diagnostic {
                 ),
             ),
             // `Std.Fiber` was removed when tasks replaced fibers (`[task]`).
-            DiagnosticKind::UndefinedModule { name } if name.to_string() == "Std.Fiber" => {
+            DiagnosticKind::UndefinedModule { name, .. } if name.to_string() == "Std.Fiber" => {
                 return Diagnostic::error(format!("undefined module `{name}`"))
                     .with_code(code::UNDEFINED_MODULE)
                     .with_help("`Std.Fiber` was replaced by `Std.Task` (`[task]`)")
                     .at(location);
             }
             // Removed: `[task.queue]`.
-            DiagnosticKind::UndefinedModule { name } if name.to_string() == "Std.Deferred" => {
+            DiagnosticKind::UndefinedModule { name, .. } if name.to_string() == "Std.Deferred" => {
                 return Diagnostic::error("Deferred was replaced by Queue".to_owned())
                     .with_code(code::RENAMED_IN_STD)
                     .with_help(DEFERRED_HELP)
                     .at(location);
             }
             // It exists for the bundled core and std only (`[module.resolution]`).
-            DiagnosticKind::UndefinedModule { name } if name.is_under_rootstock() => {
+            DiagnosticKind::UndefinedModule { name, .. } if name.is_under_rootstock() => {
                 return Diagnostic::error(format!("undefined module `{name}`"))
                     .with_code(code::UNDEFINED_MODULE)
                     .with_note("the modules under `Rootstock` are only for the standard library")
                     .at(location);
             }
-            DiagnosticKind::UndefinedModule { name } => {
-                (code::UNDEFINED_MODULE, format!("undefined module `{name}`"))
+            DiagnosticKind::UndefinedModule { name, needs_markup } => {
+                let out = Diagnostic::error(format!("undefined module `{name}`"))
+                    .with_code(code::UNDEFINED_MODULE)
+                    .at(location);
+                return if *needs_markup {
+                    out.without_feature(emela_syntax::MARKUP)
+                } else {
+                    out
+                };
             }
             DiagnosticKind::TestOnlyModule { name } => {
                 return Diagnostic::error(format!(
@@ -474,30 +481,7 @@ impl Diagnostic {
                 )
             }
             DiagnosticKind::LoopCallNotTail { name, reason, at } => {
-                let why = match reason {
-                    NotTail::Operator(op) => format!("`{op}` is applied to its result"),
-                    NotTail::Argument => "its result is an argument of this call".to_owned(),
-                    NotTail::LoopInit => "its result is an initial value of this loop".to_owned(),
-                    NotTail::Binding => "its result is bound here".to_owned(),
-                    NotTail::LaterStatement => "this statement runs after it".to_owned(),
-                    NotTail::EscapeTarget => {
-                        "the arms of this `escape` can run after it".to_owned()
-                    }
-                    NotTail::Divert => "postfix `!` matches on its result".to_owned(),
-                    NotTail::Rejoin { named: false } => {
-                        "it is inside the target of the escape that this `?` stands for".to_owned()
-                    }
-                    NotTail::Rejoin { named: true } => {
-                        "it is inside the target of the escape that this `?T?` stands for"
-                            .to_owned()
-                    }
-                    NotTail::WithBody => "the release of this `with` runs after it".to_owned(),
-                    NotTail::Lambda => "it is inside this anonymous function".to_owned(),
-                    NotTail::LocalFn => "it is inside this local function".to_owned(),
-                    NotTail::Loop(inner) => format!("it is inside loop `{inner}`"),
-                    NotTail::Used => "its result is used here".to_owned(),
-                };
-                label = first_here(&Some(*at)).map(|span| (span, why));
+                label = first_here(&Some(*at)).map(|span| (span, why_not_tail(reason)));
                 if matches!(reason, NotTail::Divert | NotTail::Rejoin { .. }) {
                     note = Some(crate::diagnostic::OPTION_ERROR_OPERATORS_NOTE.to_owned());
                 }
@@ -542,5 +526,30 @@ fn name_error(error: &NameError) -> String {
         NameError::NotTypeName { converted } => {
             format!("the converted name `{converted}` is not a valid type name")
         }
+    }
+}
+
+/// Why a position is not a tail position (`[fn.loop]`), as the label at the construct that makes
+/// it so. Shared by E3111 and W3102.
+pub(crate) fn why_not_tail(reason: &NotTail) -> String {
+    match reason {
+        NotTail::Operator(op) => format!("`{op}` is applied to its result"),
+        NotTail::Argument => "its result is an argument of this call".to_owned(),
+        NotTail::LoopInit => "its result is an initial value of this loop".to_owned(),
+        NotTail::Binding => "its result is bound here".to_owned(),
+        NotTail::LaterStatement => "this statement runs after it".to_owned(),
+        NotTail::EscapeTarget => "the arms of this `escape` can run after it".to_owned(),
+        NotTail::Divert => "postfix `!` matches on its result".to_owned(),
+        NotTail::Rejoin { named: false } => {
+            "it is inside the target of the escape that this `?` stands for".to_owned()
+        }
+        NotTail::Rejoin { named: true } => {
+            "it is inside the target of the escape that this `?T?` stands for".to_owned()
+        }
+        NotTail::WithBody => "the body of a `with` is not in tail position".to_owned(),
+        NotTail::Lambda => "it is inside this anonymous function".to_owned(),
+        NotTail::LocalFn => "it is inside this local function".to_owned(),
+        NotTail::Loop(inner) => format!("it is inside loop `{inner}`"),
+        NotTail::Used => "its result is used here".to_owned(),
     }
 }

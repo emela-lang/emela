@@ -431,6 +431,9 @@ impl<'a> Resolver<'a> {
             if (def != tasks && Some(def) != handler) || self.modules.is_core(module) {
                 continue;
             }
+            if self.program.is_in_non_pattern(r.span) {
+                continue;
+            }
             let token = files.get(module).and_then(|f| {
                 f.syntax()
                     .token_at_offset(r.span.range.start())
@@ -1585,6 +1588,11 @@ impl Resolver<'_> {
     /// Records into [`Program::instead_pats`].
     pub(crate) fn set_instead_pat(&mut self, pat: PatId) {
         self.program.instead_pats.insert(pat, ());
+    }
+
+    /// Records into [`Program::non_patterns`].
+    pub(crate) fn set_non_patterns(&mut self, pat: PatId, exprs: Vec<ExprId>) {
+        self.program.non_patterns.insert(pat, exprs);
     }
 
     /// Puts `stmts` before the statements of `expr` if it is a block; otherwise hands them back.

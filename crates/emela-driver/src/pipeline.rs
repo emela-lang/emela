@@ -460,27 +460,6 @@ fn check_reading<F: Frontend>(
     let mut analysis = Analysis::default();
     analysis.library_only = input.library_only;
     analysis.sources.set_base(&input.base);
-    analysis.host_roots = crate::output::host_files::roots(input);
-    let (modules, mut resolve_diagnostics) = if input.single_file {
-        emela_resolve::collect_modules(&Shallow(fs), &input.root)
-    } else {
-        emela_resolve::collect_modules(fs, &input.root)
-    };
-    analysis.modules = modules;
-    if let Some(tests) = &input.tests {
-        resolve_diagnostics.extend(analysis.modules.add_test_root(fs, tests));
-    }
-    // Bundled core sources. A source module with the same name is hidden, and a reserved name
-    // diagnostic is reported.
-    let mut core_texts: ArenaMap<ModuleId, String> = ArenaMap::default();
-    let mut all_std = all_std;
-    for source in frontend.core_sources() {
-        all_std |= source.file.is_some();
-        let name = emela_resolve::ModuleName::parse(&source.module);
-        let (id, shadowed) = analysis.modules.add_core(name, source.path());
-        resolve_diagnostics.extend(shadowed);
-        core_texts.insert(id, source.text);
-    }
     // A single file has no `Pome.toml`; only the flags enable features for it (`[cmd.build]`).
     let manifest = input.base.join(PROJECT_FILE);
     let manifest_text = if input.single_file {
@@ -496,8 +475,30 @@ fn check_reading<F: Frontend>(
         &input.experimental,
         &mut analysis.sources,
     );
+    let markup = features.is_enabled(emela_syntax::MARKUP);
     analysis.set_experimental(features);
     analysis.diagnostics.extend(diagnostics);
+    analysis.host_roots = crate::output::host_files::roots(input, markup);
+    let (modules, mut resolve_diagnostics) = if input.single_file {
+        emela_resolve::collect_modules(&Shallow(fs), &input.root, markup)
+    } else {
+        emela_resolve::collect_modules(fs, &input.root, markup)
+    };
+    analysis.modules = modules;
+    if let Some(tests) = &input.tests {
+        resolve_diagnostics.extend(analysis.modules.add_test_root(fs, tests, markup));
+    }
+    // Bundled core sources. A source module with the same name is hidden, and a reserved name
+    // diagnostic is reported.
+    let mut core_texts: ArenaMap<ModuleId, String> = ArenaMap::default();
+    let mut all_std = all_std;
+    for source in frontend.core_sources() {
+        all_std |= source.file.is_some();
+        let name = emela_resolve::ModuleName::parse(&source.module);
+        let (id, shadowed) = analysis.modules.add_core(name, source.path());
+        resolve_diagnostics.extend(shadowed);
+        core_texts.insert(id, source.text);
+    }
     if !input.single_file {
         let (dependency_diagnostics, more) =
             crate::project::dependencies::add(fs, &mut analysis.modules, &input.dependencies);
@@ -643,14 +644,19 @@ fn check_reading<F: Frontend>(
         );
     } else if let (Some(entry), None) = (&input.entry, analysis.entry) {
         // Not a module (a bad name, ...). The resolver has already reported why.
-        analysis.diagnostics.push(
-            Diagnostic::error(format!(
-                "the entry `{}` is not a module",
-                analysis.sources.display_path(entry)
-            ))
-            .with_code(code::ENTRY_NOT_MODULE)
-            .at(Location::Path(entry.clone())),
-        );
+        let mut diagnostic = Diagnostic::error(format!(
+            "the entry `{}` is not a module",
+            analysis.sources.display_path(entry)
+        ))
+        .with_code(code::ENTRY_NOT_MODULE)
+        .at(Location::Path(entry.clone()));
+        if !markup
+            && emela_resolve::is_source_file(entry, true)
+            && !emela_resolve::is_source_file(entry, false)
+        {
+            diagnostic = diagnostic.without_feature(emela_syntax::MARKUP);
+        }
+        analysis.diagnostics.push(diagnostic);
     }
 
     let (graph, graph_diagnostics) = emela_resolve::build_import_graph(&analysis.modules, &imports);
@@ -808,13 +814,15 @@ pub(crate) fn emit_output<F: Frontend, B: Backend<F::Program>>(
 ) -> (Analysis, Option<BuildOutput>) {
     let (mut analysis, program) = check(fs, input, frontend);
     if input.entry.is_none() {
-        analysis.diagnostics.push(
-            Diagnostic::error(format!(
-                "the entry `{}` does not exist",
-                analysis.sources.display_path(&input.root.join(ENTRY_FILE))
-            ))
-            .with_code(code::ENTRY_NOT_FOUND),
-        );
+        let mut diagnostic = Diagnostic::error(format!(
+            "the entry `{}` does not exist",
+            analysis.sources.display_path(&input.root.join(ENTRY_FILE))
+        ))
+        .with_code(code::ENTRY_NOT_FOUND);
+        if input.has_entry_with_markup(fs) {
+            diagnostic = diagnostic.without_feature(emela_syntax::MARKUP);
+        }
+        analysis.diagnostics.push(diagnostic);
     }
     if analysis.has_errors() {
         return (analysis, None);
