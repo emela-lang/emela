@@ -1,7 +1,7 @@
 # A mutation pair: these are the forms the fusions `bytes_get_match` and `bytes_option_or` take as
 # their input, a `match` on `Bytes.get(b, i)` and `Option.or(Bytes.get(b, i), d)`.
 # `bytes_get_expanded.emel` is the same program with each read bound to a name first, which the
-# fusions leave alone. Both must print the same.
+# fusions now take too, by forwarding. Both must print the same.
 
 import Std.Bytes.{Bytes}
 

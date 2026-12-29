@@ -242,6 +242,122 @@ fn a_generic_read_of_units_is_left_after_monomorphisation() {
     assert_eq!(builtins_in(&m, "count", Builtin::ArrayLoadUnchecked), 0);
 }
 
+/// A trait method whose body binds the read it returns. Before monomorphisation the call in
+/// `read` is a dispatch entry, so δ leaves it and no fusion sees an `Array.get` scrutinee:
+/// `read` matches on the call's result. After monomorphisation the call is to the impl
+/// function, δ copies its body into `read`, and the match is on the copied read behind the
+/// parameter bindings δ left. Forwarding and the Option fusions run again after δ, so the
+/// copied read fuses instead of making a `Some` in `read`.
+#[test]
+fn a_trait_read_copied_by_delta_is_fused_after_monomorphisation() {
+    let files = [(
+        "main.emel",
+        "\
+import Std.Array.{Array}
+
+type Box(a: Array[Int])
+
+trait Getter {
+  fn get(self, i: Int) -> Option[Int]
+}
+
+impl Box: Getter {
+  fn get(self, i) {
+    t = Array.get(self.a, i)
+    t
+  }
+}
+
+fn read(b: Box, i: Int) -> Int {
+  t = Getter.get(b, i)
+  t match {
+    Some(x) -> x
+    None -> -1
+  }
+}
+
+fn main() {
+  b = Box(a: Array.from_list([dbg(10), dbg(20)]))
+  dbg(read(b, 1))
+  dbg(read(b, 5))
+}
+",
+    )];
+    let (before, before_stats) = lower_files_with_stats(&files, true);
+    assert_eq!(before_stats.array_get_match, 0, "{before_stats:?}");
+    assert_eq!(
+        builtins_in(&before, "read", Builtin::ArrayGet),
+        0,
+        "{}",
+        dump(&before)
+    );
+
+    let (m, stats) = lower_files_mono_with_stats(&files, "c", true);
+    assert!(stats.array_get_match > 0, "{stats:?}\n{}", dump(&m));
+    // δ also copies `read` into `main`, so both call sites fuse there; the impl function's own
+    // body still returns the read.
+    assert_eq!(
+        builtins_in(&m, "main", Builtin::ArrayGet),
+        0,
+        "{}",
+        dump(&m)
+    );
+    assert_eq!(
+        builtins_in(&m, "main", Builtin::ArrayLoadUnchecked),
+        2,
+        "{}",
+        dump(&m)
+    );
+}
+
+/// A generic `Option.or` on a let-bound read. Forwarding moves the read into the call before
+/// monomorphisation, but the element type is still a type parameter there, so `option_or`
+/// declines it. The recursion keeps δ from copying the body to the call site, where the type
+/// argument would already be concrete. In the monomorphic copy the element type is concrete and
+/// the read fuses.
+#[test]
+fn a_generic_let_bound_read_or_is_fused_after_monomorphisation() {
+    let files = [(
+        "main.emel",
+        "\
+import Std.Array.{Array}
+
+fn or_default[A](a: Array[A], i: Int, d: A) -> A {
+  t = Array.get(a, i)
+  r = Option.or(t, d)
+  if i == 0 { r } else { or_default(a, i - 1, r) }
+}
+
+fn main() {
+  dbg(or_default(Array.from_list([dbg(7)]), 5, -1))
+}
+",
+    )];
+    let (before, before_stats) = lower_files_with_stats(&files, true);
+    assert_eq!(before_stats.option_or, 0, "{before_stats:?}");
+    assert_eq!(
+        builtins_in(&before, "or_default", Builtin::ArrayGetOr),
+        0,
+        "{}",
+        dump(&before)
+    );
+
+    let (m, stats) = lower_files_mono_with_stats(&files, "c", true);
+    assert!(stats.option_or > 0, "{stats:?}\n{}", dump(&m));
+    assert_eq!(
+        builtins_in(&m, "or_default", Builtin::ArrayGet),
+        0,
+        "{}",
+        dump(&m)
+    );
+    assert_eq!(
+        builtins_in(&m, "or_default", Builtin::ArrayGetOr),
+        1,
+        "{}",
+        dump(&m)
+    );
+}
+
 /// The merge sort of the std is generic; its copy wraps no element in a `Some`.
 #[test]
 fn the_sort_of_an_array_reads_without_options() {

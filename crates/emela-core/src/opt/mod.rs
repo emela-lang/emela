@@ -202,15 +202,18 @@
 //! functions, and the scheduler if nothing can suspend (`suspension`). If the scheduler stays, the
 //! code that only a value that nothing makes would reach goes as well (`unmade`,
 //! [`Stats::unmade`]). After that it runs one
-//! further stage on the monomorphic module, through `after_monomorphization`: the fusion law
-//! `array_get_match`, ζ for the bindings it leaves, δ reduction, and compile-time evaluation. This
-//! is not a second pipeline and it has no fixed point of its own; each runs once, with its
-//! existing contract, budget and counter.
+//! further stage on the monomorphic module, through `after_monomorphization`: forwarding and the
+//! Option fusion laws, ζ for the bindings they leave, δ reduction, ζ again for the parameter
+//! bindings δ leaves, the same forwarding and Option fusions on what δ copied in, ζ once more,
+//! and compile-time evaluation. This is not a second pipeline and it has no fixed point of its
+//! own; each runs once, with its existing contract, budget and counter.
 //!
-//! `array_get_match` runs there because it declines an element type that is a type parameter,
-//! which may be instantiated with a type without representation. A generic function such as
-//! `Array.sort_by` therefore keeps its `match Array.get(a, i)` until its copy has a concrete
-//! element type; without the second run every element it reads is wrapped in a `Some`.
+//! `array_get_match` and `option_or` run there because they decline an element type that is a
+//! type parameter, which may be instantiated with a type without representation. A generic
+//! function such as `Array.sort_by` therefore keeps its `match Array.get(a, i)` until its copy
+//! has a concrete element type; without the second run every element it reads is wrapped in a
+//! `Some`. The run after δ is for the reads δ copies into a caller behind its parameter
+//! bindings, which no earlier sweep saw in that function.
 //!
 //! The reason for δ is the rule's `set_params` precondition. Before monomorphisation a callee whose E or
 //! R still mentions a set type parameter is left as a call, because its evidence and type
@@ -858,9 +861,9 @@ pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
     stats
 }
 
-/// Runs the stage after monomorphisation: the laws `array_get_match` and `array_map`, ζ and δ
-/// reduction, the group [`elementwise`] and the compile-time evaluation, once each, on a
-/// monomorphic module.
+/// Runs the stage after monomorphisation: forwarding and the Option fusion laws and `array_map`,
+/// ζ and δ reduction, ζ and the same forwarding and Option fusions again on what δ copied in,
+/// the group [`elementwise`] and the compile-time evaluation, once each, on a monomorphic module.
 ///
 /// The input must be the module [`crate::mono`] produced, with `core_fns` rebuilt for its function
 /// ids. Every rule keeps its existing budget, and there is no fixed-point loop over the stage. The
@@ -870,7 +873,9 @@ pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
 ///
 /// The fusion laws come first, so that δ measures and copies a body without the `Some` and the
 /// call. ζ runs only when one of them changed something: it removes the copies of the array and
-/// the index they bind, which would otherwise count a reference per read.
+/// the index they bind, which would otherwise count a reference per read. After δ, ζ removes the
+/// parameter bindings δ left around a copied body when δ changed something, the Option fusions
+/// run again on the reads those bindings hid, and ζ removes the copies they bind.
 ///
 /// δ keeps its contract and is not a different rule here; the only difference is that the module
 /// is monomorphic, so a callee with no set type parameters (an effect-polymorphic wrapper before
@@ -900,6 +905,26 @@ pub(crate) fn after_monomorphization(
         stats.delta += done.applied;
         stats.deopt += done.deopt;
         check_after(m, done.applied > 0);
+        if done.applied > 0 {
+            // δ leaves a parameter binding around every value it copies in. ζ removes the
+            // copies, so a read δ copied behind them reaches its match or `Option.or`, and the
+            // Option fusions run again on what δ exposed (see [`fusion::after_monomorphization`]).
+            if rules.zeta {
+                let done = reduce::zeta(m);
+                stats.zeta += done.applied;
+                stats.deopt += done.deopt;
+                check_after(m, done.applied > 0);
+            }
+            let fused = fusion::after_monomorphization(m, core_fns, options.laws);
+            let changed = !fused.is_empty();
+            stats.merge(fused);
+            if changed && rules.zeta {
+                let done = reduce::zeta(m);
+                stats.zeta += done.applied;
+                stats.deopt += done.deopt;
+                check_after(m, done.applied > 0);
+            }
+        }
     }
     let done = elementwise::run(m, options);
     stats.merge(done);

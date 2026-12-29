@@ -194,9 +194,10 @@ pub(super) const LAWS: &[Law] = &[
                  or a default, and the two can be one operation (plan §2.2).",
         equation: "Option.or(Array.get(a, i), d) → Array.get_or(a, i, d)",
         preconditions: "The callee is the core Option.or; the call neither fails nor suspends; the \
-                        Array.get's element type is the call's single type argument and is known to \
-                        have a representation. The Array.get may be bound to a name first when \
-                        forwarding moves it into this call (see `forward`).",
+                        Array.get's element type is the call's element type (its single type \
+                        argument before monomorphisation, its callee copy's result type after) \
+                        and is known to have a representation. The Array.get may be bound to a \
+                        name first when forwarding moves it into this call (see `forward`).",
         postconditions: "The result is the element at i, or d when i is out of range. a, i and d \
                          are evaluated once each, in that order; d is evaluated even when i is in \
                          range. No Some is made.",
