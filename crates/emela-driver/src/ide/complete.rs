@@ -486,8 +486,7 @@ impl Context<'_> {
         let ty = base.and_then(|base| match hir.exprs[base].kind {
             // The `.` after an integer literal is a decimal point.
             ExprKind::Lit(Literal::Int(_)) => None,
-            // Also where the expression was read as a pattern, which has no types: `dbg("#{x.`
-            // before a line `y = 1`.
+            // Also where type inference does not reach the expression: `dbg(x., ..y)`.
             ExprKind::Path(Res::Local(local)) => types.locals.get(local),
             _ => types.exprs.get(base),
         });
