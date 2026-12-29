@@ -15,8 +15,11 @@
 //! Transfer: `let x = v` makes x the term of v when v is a variable, an Int literal, a field read
 //!           or an Array.size, and a new term otherwise. ArrayMapRange(0, n, f) has the size n
 //!           when n is marked, and Array.set(a, i, v) has the size of a. A test `x == y` on Int
-//!           that is known to have been true joins the classes of x and y (see "What a test
-//!           says").
+//!           that is known to have been true joins the classes of x and y, and an order test
+//!           `x < y` that is known to have been true records that order between the classes; both
+//!           are taken back where the test stops holding (see "What a test says"). The counter of
+//!           an `Expr::Loop` counts up from an init known to be at least 0 by one under a guard
+//!           `i < bound` (see `Walk::loop_counter_of`); its term is marked at least 0.
 //! Soundness: two terms in one class have the same value, and a marked class is at least 0, at
 //!            every point the walk reaches with that state. Every value is immutable, so what
 //!            holds when a lambda is made or a loop starts still holds inside it.
@@ -53,11 +56,18 @@
 //! the answer holds in every iteration and at every point of it. A consumer may therefore move the
 //! read of the element to the start of the iteration.
 //!
+//! The counter of an `Expr::Loop` is decided at the read itself, with the branch the read stands
+//! in: the loop's guard is part of what holds there, and only there. A pair is reported only when
+//! every test or default-giving read at it was proved where it stands, so a consumer that removes
+//! any of them stays sound. A load behind its own test is not decided there; the test is.
+//!
 //! # Not done
 //!
-//! Only equalities are tracked: `i + 1 < n`, the smaller of two sizes and the counter of a
-//! `loop` need an order on the terms. A `loop` over an array is a possible consumer; it needs the
-//! bound of its counter, which [`super::ranges`] works out for a loop with a literal bound.
+//! Counters a loop counts down, counters bounded by another variable of the same loop (the two
+//! ends of a reversal), counters whose init is a parameter of a loopified helper, and the values
+//! an array holds are not tracked. A decreasing counter or a moving bound would need the order
+//! facts of more than one variable of the loop; a parameter init would need what every caller
+//! passes.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -66,6 +76,8 @@ use crate::ir::{
     AssertCond, BinOp, Callee, CtorRef, Expr, FnId, Lit, Local, Module, OpTy, Pat, TypeId, UnOp,
 };
 
+use super::ranges::{loop_guard, step_of};
+use super::uses;
 use super::{Analysis, AnalysisId, Fact};
 
 /// What the analysis proved about one function body.
@@ -127,10 +139,23 @@ pub fn of_body(m: &Module, body: &Expr) -> SizeFacts {
         values: FxHashMap::default(),
         tests: FxHashMap::default(),
         counters: FxHashSet::default(),
+        loop_counters: FxHashSet::default(),
         asked: Vec::new(),
         facts: SizeFacts::default(),
     };
     walk.expr(body);
+    // A pair is in range when every read at it was proved: a consumer removes the test at any
+    // of them, so one unproved read keeps the fact, and with it every test at the pair.
+    let mut proven: FxHashMap<(Local, Local), bool> = FxHashMap::default();
+    for asked in &walk.asked {
+        let entry = proven.entry((asked.array, asked.index)).or_insert(true);
+        *entry &= asked.proven == Some(true);
+    }
+    for (pair, ok) in proven {
+        if ok {
+            walk.facts.in_range.insert(pair);
+        }
+    }
     walk.facts
 }
 
@@ -363,12 +388,27 @@ impl Terms {
     }
 }
 
-/// A read of an array at a counter, to be decided when the walk is back at the start of the loop.
+/// A read of an array at a counter. What decides it depends on the counter: a counter of an
+/// `ArrayMapRange` is decided when the walk is back at the start of its loop, a counter of an
+/// `Expr::Loop` at the read itself, whose branch is part of what the read knows.
 struct Asked {
     array: Local,
     size: Term,
     index: Local,
     counter: Term,
+    /// Whether the read is in range, once decided. `None` until the loop that counts the
+    /// index has been walked back to its start.
+    proven: Option<bool>,
+}
+
+/// What kind of read asked: the bounds test itself, a load behind it, or a read that gives a
+/// default instead. A load behind a test is covered by the test's own answer; deciding it where
+/// it stands would read the test's own assumption back as proof.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ask {
+    Test,
+    LoadUnchecked,
+    GetOr,
 }
 
 /// The walk over one body, in evaluation order.
@@ -382,6 +422,9 @@ struct Walk<'a> {
     /// The counters of the enclosing `ArrayMapRange`s that start at 0 or above and whose end is a
     /// term.
     counters: FxHashSet<Term>,
+    /// The counters of the enclosing `Expr::Loop`s recognised by [`Walk::loop_counter_of`]. A
+    /// read at one is decided where it stands, not at the start of its loop.
+    loop_counters: FxHashSet<Term>,
     asked: Vec<Asked>,
     facts: SizeFacts,
 }
@@ -432,7 +475,7 @@ impl<'a> Walk<'a> {
                     w.expr(rhs);
                 });
                 if let Some((Expr::Var(i), a)) = crate::opt::r#loop::in_range(e) {
-                    self.ask(a, i);
+                    self.ask(a, i, Ask::Test);
                 }
             }
             Expr::Match { scrutinee, arms } => {
@@ -459,13 +502,29 @@ impl<'a> Walk<'a> {
                 for init in inits {
                     self.expr(init);
                 }
-                // A variable stands for its value in any one iteration, not for its init.
-                for &x in vars {
-                    self.bind(x, None);
+                let recognised = self.loop_counters_of(vars, inits, body);
+                for (x, counter) in vars.iter().zip(&recognised) {
+                    match counter {
+                        // A recognised counter stands for its value in any one iteration: a
+                        // term known to be at least 0, and below its guard's bound in the
+                        // branch that continues the loop.
+                        Some(t) => {
+                            self.bind(*x, Some(*t));
+                            self.counters.insert(*t);
+                            self.loop_counters.insert(*t);
+                        }
+                        // Any other variable stands for its value in any one iteration, not
+                        // for its init.
+                        None => self.bind(*x, None),
+                    }
                 }
                 self.within(|w| {
                     w.expr(body);
                 });
+                for counter in recognised.iter().flatten() {
+                    self.counters.remove(counter);
+                    self.loop_counters.remove(counter);
+                }
             }
             Expr::Escape { body, arms } => {
                 self.within(|w| {
@@ -593,7 +652,7 @@ impl<'a> Walk<'a> {
                 self.expr(a);
                 self.expr(i);
                 if let (Expr::Var(a), Expr::Var(i)) = (a, i) {
-                    self.ask(*a, *i);
+                    self.ask(*a, *i, Ask::LoadUnchecked);
                 }
                 None
             }
@@ -602,7 +661,7 @@ impl<'a> Walk<'a> {
                 self.expr(i);
                 self.expr(d);
                 if let (Expr::Var(a), Expr::Var(i)) = (a, i) {
-                    self.ask(*a, *i);
+                    self.ask(*a, *i, Ask::GetOr);
                 }
                 None
             }
@@ -624,7 +683,6 @@ impl<'a> Walk<'a> {
             (Some(lo), Some(hi)) if self.terms.is_natural(lo) => Some(hi),
             _ => None,
         };
-        let first = self.asked.len();
         if end.is_some() {
             self.counters.insert(counter);
         }
@@ -635,33 +693,140 @@ impl<'a> Walk<'a> {
             return;
         };
         self.counters.remove(&counter);
-        // The state is the one at the start of the loop again.
-        for asked in self.asked.split_off(first) {
-            if asked.counter != counter {
-                self.asked.push(asked);
-            } else if self.terms.prove_le(end, asked.size) {
-                // The counter counts up to `end` and `end` is at most the size, so it is
-                // below the size in every iteration. Equality is the case `prove_le` sees
-                // through one class.
-                self.facts.in_range.insert((asked.array, asked.index));
+        // The state is the one at the start of the loop again: what the reads in the body
+        // asked is decided with what was known there, never with a test inside the loop. The
+        // counter counts up to `end`, so the read is in range when `end` is at most the size;
+        // equality is the case `prove_le` sees through one class. Reads at an outer counter
+        // keep their own answer, to be decided by their loop.
+        for asked in &mut self.asked {
+            if asked.counter == counter && asked.proven.is_none() {
+                let proven = self.terms.prove_le(end, asked.size);
+                asked.proven = Some(proven);
             }
         }
     }
 
     /// Asks whether `i` is a position of `a`, if `i` is a counter.
-    fn ask(&mut self, a: Local, i: Local) {
+    ///
+    /// A counter of an `Expr::Loop` is decided here, with the branch the read stands in: its
+    /// guard is part of what holds there. A load behind its own test is not recorded for such
+    /// a counter: deciding it where it stands would read the test's own assumption back as
+    /// proof, and the test itself is the site a consumer rewrites. A counter of an
+    /// `ArrayMapRange` is decided at the start of its loop instead (see [`Walk::counted`]).
+    fn ask(&mut self, a: Local, i: Local, kind: Ask) {
         let counter = self.value(i);
-        if !self.counters.contains(&counter) {
-            return;
+        if self.loop_counters.contains(&counter) {
+            if kind == Ask::LoadUnchecked {
+                return;
+            }
+            let a_term = self.value(a);
+            let size = self.terms.size(a_term);
+            let proven = self.terms.is_natural(counter) && self.terms.prove_lt(counter, size);
+            self.asked.push(Asked {
+                array: a,
+                size,
+                index: i,
+                counter,
+                proven: Some(proven),
+            });
+        } else if self.counters.contains(&counter) {
+            let a_term = self.value(a);
+            let size = self.terms.size(a_term);
+            self.asked.push(Asked {
+                array: a,
+                size,
+                index: i,
+                counter,
+                proven: None,
+            });
         }
-        let a_term = self.value(a);
-        let size = self.terms.size(a_term);
-        self.asked.push(Asked {
-            array: a,
-            size,
-            index: i,
-            counter,
-        });
+    }
+
+    /// The recognised counters of a loop, one entry per variable: `Some(term)` for a variable
+    /// the loop counts up from its init under a guard that bounds it, `None` for any other.
+    fn loop_counters_of(
+        &mut self,
+        vars: &[Local],
+        inits: &[Expr],
+        body: &Expr,
+    ) -> Vec<Option<Term>> {
+        let mut sites = Vec::new();
+        if !recur_sites(body, &mut sites) {
+            return vec![None; vars.len()];
+        }
+        vars.iter()
+            .enumerate()
+            .map(|(index, &var)| {
+                self.loop_counter_of(vars, index, var, inits.get(index), body, &sites)
+            })
+            .collect()
+    }
+
+    /// The term of `var` as a counter of this loop, when the loop's own shape proves one:
+    ///
+    /// - the init is at least 0, by a natural class or an order fact `0 <= init`;
+    /// - the body is the let-wrapped `if` of [`super::ranges::loop_guard`] whose continuing
+    ///   branch is the single `Recur` of the loop, taken exactly when `var < bound`, with a
+    ///   bound that reads no variable of the loop, so the bound stands still while the loop
+    ///   runs (the checks of the ranges analysis, with the bound independence widened from
+    ///   the counter to every variable of the loop, because a bound on another variable that
+    ///   moves would move with it);
+    /// - every `Recur` argument for `var` is `var + 1` ([`step_of`]).
+    ///
+    /// Then `var` is at least 0 in every iteration: its values are the init and that value
+    /// plus one, taken only under `var < bound`, and Int values are at most `Int::MAX`, so the
+    /// plus one never wraps. The caller reads the term as natural and asks below the size
+    /// with the guard's own order fact. A `<=` guard is not recognised: the counter could be
+    /// `Int::MAX` there and the plus one would wrap.
+    fn loop_counter_of(
+        &mut self,
+        vars: &[Local],
+        index: usize,
+        var: Local,
+        init: Option<&Expr>,
+        body: &Expr,
+        sites: &[&[Expr]],
+    ) -> Option<Term> {
+        if self.m.locals[var].ty != TypeId::INT {
+            return None;
+        }
+        let init = self.term(init?)?;
+        let zero = self.terms.int(0);
+        if !(self.terms.is_natural(init) || self.terms.prove_le(zero, init)) {
+            return None;
+        }
+        if sites.len() != 1 || step_of(sites[0].get(index)?, var) != Some(1) {
+            return None;
+        }
+        let (cond, recur_in_then) = loop_guard(body)?;
+        let Expr::Binary {
+            op,
+            ty: OpTy::Int,
+            lhs,
+            rhs,
+        } = cond
+        else {
+            return None;
+        };
+        let (bound, var_on_left) = if matches!(&**lhs, Expr::Var(v) if *v == var) {
+            (rhs, true)
+        } else if matches!(&**rhs, Expr::Var(v) if *v == var) {
+            (lhs, false)
+        } else {
+            return None;
+        };
+        if vars.iter().any(|v| uses::of_expr(bound, *v) != 0) {
+            return None;
+        }
+        let mut continues = if recur_in_then { *op } else { negate(*op) };
+        if !var_on_left {
+            continues = swap(continues);
+        }
+        if continues != BinOp::Lt {
+            return None;
+        }
+        // A known invariant, marked natural: at least 0 in every iteration.
+        Some(self.terms.fresh(true))
     }
 
     fn branches(&mut self, cond: &'a Expr, then: &'a Expr, else_: &'a Expr) -> Option<Term> {
@@ -808,12 +973,72 @@ impl<'a> Walk<'a> {
     }
 }
 
+/// The `Recur` sites of the loop whose body is `body`, with their arguments. A nested loop
+/// has its own sites, so only its inits are walked: they are evaluated outside it, and a
+/// `Recur` there continues this loop. False when a `Recur` sits under a lambda, where it would
+/// update a variable of this loop from a call the walk cannot see.
+fn recur_sites<'a>(body: &'a Expr, sites: &mut Vec<&'a [Expr]>) -> bool {
+    fn walk<'a>(e: &'a Expr, under_lambda: bool, sites: &mut Vec<&'a [Expr]>) -> bool {
+        match e {
+            Expr::Recur(args) => {
+                if under_lambda {
+                    return false;
+                }
+                sites.push(args);
+                true
+            }
+            Expr::Lambda { body, .. } => walk(body, true, sites),
+            Expr::Loop { inits, .. } => inits.iter().all(|init| walk(init, under_lambda, sites)),
+            _ => {
+                let mut ok = true;
+                e.for_each_child(&mut |c| ok &= walk(c, under_lambda, sites));
+                ok
+            }
+        }
+    }
+    walk(body, false, sites)
+}
+
+/// The comparison that holds when `op` does not.
+fn negate(op: BinOp) -> BinOp {
+    match op {
+        BinOp::Lt => BinOp::Ge,
+        BinOp::Le => BinOp::Gt,
+        BinOp::Gt => BinOp::Le,
+        BinOp::Ge => BinOp::Lt,
+        BinOp::Eq => BinOp::Ne,
+        BinOp::Ne => BinOp::Eq,
+        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem | BinOp::And | BinOp::Or => {
+            op
+        }
+    }
+}
+
+/// `op` with its operands exchanged.
+fn swap(op: BinOp) -> BinOp {
+    match op {
+        BinOp::Lt => BinOp::Gt,
+        BinOp::Le => BinOp::Ge,
+        BinOp::Gt => BinOp::Lt,
+        BinOp::Ge => BinOp::Le,
+        BinOp::Eq
+        | BinOp::Ne
+        | BinOp::Add
+        | BinOp::Sub
+        | BinOp::Mul
+        | BinOp::Div
+        | BinOp::Rem
+        | BinOp::And
+        | BinOp::Or => op,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::build::*;
     use crate::ir::Assert;
-    use crate::opt::testing::{Arrays, eq, ne, panic, require};
+    use crate::opt::testing::{Arrays, add, eq, ne, panic, require};
 
     /// Two arrays, a flag and a loop that counts up to `Array.size(x)` and reads `y`.
     struct Two {
@@ -1164,6 +1389,160 @@ mod tests {
         terms.undo(mark);
         assert!(!terms.prove_le(a, d), "the undone step is gone");
         assert!(terms.prove_lt(a, c), "an earlier order survives the undo");
+    }
+
+    /// A loop over an array in one function: `loop(i = init, acc = 0.0) { if i < size(x) {
+    /// recur(step, acc + x[i] + y[i]) } else { acc } }`, the reads as the fused test and load.
+    /// With `flipped` the branches exchange, so the test is `size(x) <= i`.
+    #[allow(clippy::too_many_arguments)]
+    fn dot_body(
+        a: &mut Arrays,
+        x: Local,
+        y: Local,
+        i: Local,
+        acc: Local,
+        init: Expr,
+        step: Expr,
+        flipped: bool,
+    ) -> Expr {
+        let element = add(a.get(x, i), a.get(y, i));
+        let next = add(var(acc), element);
+        let guard = if flipped {
+            bin(BinOp::Ge, OpTy::Int, var(i), a.size(var(x)))
+        } else {
+            bin(BinOp::Lt, OpTy::Int, var(i), a.size(var(x)))
+        };
+        let recur = Expr::Recur(vec![step, next]);
+        let body = if flipped {
+            if_(guard, var(acc), recur)
+        } else {
+            if_(guard, recur, var(acc))
+        };
+        Expr::Loop {
+            vars: vec![i, acc],
+            inits: vec![init, float(0.0)],
+            body: Box::new(body),
+        }
+    }
+
+    /// The facts of `body` as a function of `params`.
+    fn loop_facts(a: &mut Arrays, params: Vec<Local>, body: Expr) -> SizeFacts {
+        let ret = TypeId::FLOAT;
+        let f = a.define("f", params, ret, body);
+        if let Err(errors) = crate::ir::verify(&a.m) {
+            panic!("{errors:?}");
+        }
+        of_body(&a.m, &a.m.functions[f].body)
+    }
+
+    /// The counter of a loop that starts at 0 and counts up to a size is in range in its
+    /// continuing branch, for that array and for a second one the program checked to be at
+    /// least as long. Every way of writing the guard says the same.
+    #[test]
+    fn a_loop_counter_at_zero_is_in_range_under_its_guard() {
+        for flipped in [false, true] {
+            let mut a = Arrays::new();
+            let (x, y, i, acc) = (a.array("x"), a.array("y"), a.int("i"), a.number("acc"));
+            let step = bin(BinOp::Add, OpTy::Int, var(i), int(1));
+            let body = dot_body(&mut a, x, y, i, acc, int(0), step, flipped);
+            let body = a.then(
+                require(bin(BinOp::Le, OpTy::Int, a.size(var(x)), a.size(var(y)))),
+                body,
+            );
+            let facts = loop_facts(&mut a, vec![x, y], body);
+            assert!(facts.in_range(x, i), "flipped={flipped}");
+            assert!(facts.in_range(y, i), "flipped={flipped}");
+        }
+
+        let mut a = Arrays::new();
+        let (x, y, i, acc) = (a.array("x"), a.array("y"), a.int("i"), a.number("acc"));
+        let step = bin(BinOp::Add, OpTy::Int, var(i), int(1));
+        let body = dot_body(&mut a, x, y, i, acc, int(0), step, false);
+        let facts = loop_facts(&mut a, vec![x, y], body);
+        assert!(facts.in_range(x, i), "the guarded array");
+        assert!(!facts.in_range(y, i), "no check relates the sizes");
+    }
+
+    /// A counter whose start is not known to be at least 0, or whose step is not 1, is not a
+    /// counter the analysis can count: the test stays.
+    #[test]
+    fn a_loop_counter_with_an_unknown_start_or_step_is_not_proved() {
+        let mut a = Arrays::new();
+        let (x, y, i, acc, n) = (
+            a.array("x"),
+            a.array("y"),
+            a.int("i"),
+            a.number("acc"),
+            a.int("n"),
+        );
+        let step = bin(BinOp::Add, OpTy::Int, var(i), int(1));
+        let body = dot_body(&mut a, x, y, i, acc, var(n), step, false);
+        let facts = loop_facts(&mut a, vec![x, y, n], body);
+        assert!(!facts.in_range(x, i), "the start is a parameter");
+        assert!(!facts.in_range(y, i));
+
+        let mut a = Arrays::new();
+        let (x, y, i, acc) = (a.array("x"), a.array("y"), a.int("i"), a.number("acc"));
+        let step = bin(BinOp::Add, OpTy::Int, var(i), int(2));
+        let body = dot_body(&mut a, x, y, i, acc, int(0), step, false);
+        let facts = loop_facts(&mut a, vec![x, y], body);
+        assert!(!facts.in_range(x, i), "the step is 2, not 1");
+    }
+
+    /// A read in the branch that leaves the loop is at the counter value that failed the
+    /// guard, so the guard proves nothing there.
+    #[test]
+    fn a_read_in_the_exit_branch_is_not_proved() {
+        let mut a = Arrays::new();
+        let (x, i, acc) = (a.array("x"), a.int("i"), a.number("acc"));
+        let guard = bin(BinOp::Lt, OpTy::Int, var(i), a.size(var(x)));
+        let step = bin(BinOp::Add, OpTy::Int, var(i), int(1));
+        let body = Expr::Loop {
+            vars: vec![i, acc],
+            inits: vec![int(0), float(0.0)],
+            body: Box::new(if_(guard, Expr::Recur(vec![step, var(acc)]), a.get(x, i))),
+        };
+        let facts = loop_facts(&mut a, vec![x], body);
+        assert!(!facts.in_range(x, i));
+    }
+
+    /// Two counters moving towards each other, each the bound of the other: neither bound is
+    /// a value that stands still while the loop runs, so neither counter is proved. This is
+    /// the shape of reversing an array between two positions.
+    #[test]
+    fn a_counter_bounded_by_another_counter_is_not_proved() {
+        let mut a = Arrays::new();
+        let (x, lo, hi, n) = (a.array("x"), a.int("lo"), a.int("hi"), a.int("n"));
+        let u = a.number("u");
+        let step_lo = bin(BinOp::Add, OpTy::Int, var(lo), int(1));
+        let step_hi = bin(BinOp::Sub, OpTy::Int, var(hi), int(1));
+        let guard = bin(BinOp::Lt, OpTy::Int, var(lo), var(hi));
+        let body = Expr::Loop {
+            vars: vec![lo, hi],
+            inits: vec![int(0), var(n)],
+            body: Box::new(if_(
+                guard,
+                let_(
+                    u,
+                    add(a.get(x, lo), a.get(x, hi)),
+                    Expr::Recur(vec![step_lo, step_hi]),
+                ),
+                unit(),
+            )),
+        };
+        let f = a.define("f", vec![x, n], TypeId::UNIT, body);
+        if let Err(errors) = crate::ir::verify(&a.m) {
+            panic!("{errors:?}");
+        }
+        let facts = of_body(&a.m, &a.m.functions[f].body);
+        assert!(
+            !facts.in_range(x, lo),
+            "the bound moves: it is the other counter"
+        );
+        assert!(
+            !facts.in_range(x, hi),
+            "the bound moves, and the step is -1"
+        );
     }
 
     /// Undoing a join takes the mark and the class back, and leaves an earlier join alone.
