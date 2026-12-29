@@ -2,30 +2,38 @@
 //!
 //! The laws match a nested call (`List.fold(List.filter(xs, p), …)`), but a program often names
 //! each stage: `ys = List.map(xs, f)` and then `List.filter(ys, p)`. This step moves the value of
-//! such a binding into its use when nothing observable can tell the two apart.
+//! such a binding into its use when nothing observable can tell the two apart. It does the same
+//! for a read of an array or of bytes (`t = Array.get(a, i)` and then a `match` on `t`, or an
+//! `Option.or`), so the Option fusions ([`super::option`]) reach those bindings too.
 //!
 //! # Contract
 //!
 //! ```text
 //! Rule ID: forward
 //! Equation: let x = v in E[x] → E[v]
-//! Preconditions: v is a direct call of a bundled collection function (any `CoreFn`); x occurs
+//! Preconditions: v is a direct call of a bundled collection function (any `CoreFn`), or a direct
+//!                `Array.get` or `Bytes.get` builtin with its two arguments; x occurs
 //!                exactly once in the body; and that occurrence is the first evaluation of the
 //!                body that is not inert: every expression the body evaluates before it is a
 //!                literal, a variable, a function reference or a lambda (whose body does not run),
 //!                and the path to it goes only through evaluation positions that run first (the
 //!                value of a `let`, an argument after inert ones, the condition of an `if`, the
 //!                scrutinee of a `match`, the left operand of an operator, …), never into a lambda,
-//!                a branch, a loop or a handler.
+//!                a branch, a loop, a handler, or the right operand of `&&` or `||`, which runs
+//!                only when the left operand does not decide the result.
 //! Postconditions: the binding is gone and v is evaluated where x was read.
 //! Preserves: evaluation order, effects, failures, suspension points and drop points. Between the
 //!            binding and the read, the original evaluates only inert expressions, which have no
 //!            effect, cannot fail, defect or diverge, and drop nothing; so v runs at the same point
 //!            of every observable sequence. v is moved, not copied, so no local is bound twice.
+//!            An `Array.get` or `Bytes.get` itself has no effect, failure, suspension or defect
+//!            (it gives `None` out of range); its arguments move with it, once each and in their
+//!            order, so an effect or defect in them keeps its place in the observable sequence.
 //! Deopt: any other shape is left alone.
 //! Budget: non-increasing: the `let` node and the variable read disappear.
 //! ```
 
+use crate::intrinsics::Builtin;
 use crate::ir::{BinOp, Callee, Expr, Lit, Local, OpTy};
 use crate::opt::CoreFns;
 
@@ -38,7 +46,7 @@ pub(super) fn forward(e: &mut Expr, core_fns: &CoreFns) -> u32 {
 
 fn walk(e: &mut Expr, core_fns: &CoreFns, count: &mut u32) {
     while let Expr::Let { var, value, body } = e {
-        if !is_core_call(value, core_fns)
+        if !is_producer(value, core_fns)
             || crate::opt::reduce::subst::use_count(body, *var) != 1
             || !first_hole(body, *var)
         {
@@ -56,12 +64,20 @@ fn walk(e: &mut Expr, core_fns: &CoreFns, count: &mut u32) {
     crate::tail::for_each_child_mut(e, &mut |c| walk(c, core_fns, count));
 }
 
-/// Whether `e` is a direct call of a bundled function the laws know.
-fn is_core_call(e: &Expr, core_fns: &CoreFns) -> bool {
-    matches!(
-        e,
-        Expr::Call { callee: Callee::Direct { f, .. }, .. } if core_fns.contains_key(f)
-    )
+/// Whether `e` is a producer a fusion law consumes at its use: a direct call of a bundled
+/// function the laws know, or a direct `Array.get` / `Bytes.get` builtin, which the Option
+/// fusions match at a `match` scrutinee or as the first argument of `Option.or`.
+fn is_producer(e: &Expr, core_fns: &CoreFns) -> bool {
+    match e {
+        Expr::Call {
+            callee: Callee::Direct { f, .. },
+            ..
+        } => core_fns.contains_key(f),
+        Expr::Builtin { op, args, .. } => {
+            matches!(op, Builtin::ArrayGet | Builtin::BytesGet) && args.len() == 2
+        }
+        _ => false,
+    }
 }
 
 /// Whether evaluating `e` is unobservable and cannot stop: no effect, failure, defect, divergence,
@@ -103,7 +119,17 @@ fn first_hole(e: &Expr, var: Local) -> bool {
         Expr::Builtin { args, .. } | Expr::Ctor { args, .. } | Expr::Tuple(args) => {
             first_in(&args.iter().collect::<Vec<_>>(), var)
         }
-        Expr::Binary { lhs, rhs, .. } => first_in(&[lhs, rhs], var),
+        Expr::Binary { op, lhs, rhs, .. } => {
+            // The right operand of `&&` / `||` runs only when the left one does not decide the
+            // result, so a read there is not the first evaluation: moving the producer into it
+            // would run it fewer times than the binding did, effects and defects included.
+            if matches!(op, BinOp::And | BinOp::Or)
+                && crate::opt::reduce::subst::use_count(rhs, var) > 0
+            {
+                return false;
+            }
+            first_in(&[lhs, rhs], var)
+        }
         Expr::Unary { operand, .. } => first_hole(operand, var),
         Expr::If { cond, .. } => first_hole(cond, var),
         Expr::Match { scrutinee, .. } => first_hole(scrutinee, var),
