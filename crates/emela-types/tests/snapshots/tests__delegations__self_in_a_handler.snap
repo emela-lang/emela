@@ -1,0 +1,8 @@
+---
+source: crates/emela-types/tests/delegations.rs
+expression: "render_bodies(\n    r##\"\ntype Steps(size: Int)\n\nfn after(steps: Steps, n: Int) -> Int { steps.size + n }\n\neffect Repo {\n  fn next(n: Int) -> Int\n  handler Cursor(from: Int): Rows\n}\n\neffect Rows {\n  fn next(n: Int) -> Int\n  fn outer(n: Int) -> Int\n}\n\nhandler Memory(steps: Steps): Repo {\n  init(steps: Steps) { Self(steps:) }\n\n  fn next by self.steps.after\n\n  handler Cursor(from: Int, own: Steps): Rows {\n    init(from: Int) { Self(from:, own: Steps(from)) }\n\n    fn next by self.own.after\n    fn outer by self.steps.after\n  }\n}\n\"##,\n)"
+---
+after: fn(Steps, Int) -> Int
+  steps: Steps
+  n: Int
+`steps` no field or function `steps` for type `Cursor`

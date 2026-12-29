@@ -97,13 +97,18 @@ impl BuiltinModules for BuiltinTable {
 const PRELUDE_TYPES: &[&str] = &[
     "Int", "Int64", "UInt8", "UInt", "UInt64", "Float", "String", "Never", "List",
 ];
+/// A trait: its functions with the names of their parameters.
+type PreludeTrait = (
+    &'static str,
+    &'static [(&'static str, &'static [&'static str])],
+);
 /// The traits of spec 15.1 and the built-in traits determined automatically, `Immediate`, `Pure`
-/// and `Capability` (spec 9.5, `[trait.builtin]`), with their function names. The
-/// function signatures belong to type inference.
-const PRELUDE_TRAITS: &[(&str, &[&str])] = &[
-    ("Eq", &["eq"]),
-    ("Ord", &["compare"]),
-    ("Show", &["show"]),
+/// and `Capability` (spec 9.5, `[trait.builtin]`), with their functions and the
+/// names of their parameters. The function types belong to type inference.
+const PRELUDE_TRAITS: &[PreludeTrait] = &[
+    ("Eq", &[("eq", &["self", "other"])]),
+    ("Ord", &[("compare", &["self", "other"])]),
+    ("Show", &[("show", &["self"])]),
     ("Immediate", &[]),
     ("Pure", &[]),
     ("Capability", &[]),
@@ -112,6 +117,15 @@ const PRELUDE_TRAITS: &[(&str, &[&str])] = &[
 const PRELUDE_FNS: &[&str] = &["panic", "todo", "dbg", "inspect"];
 /// Built-in effects: the host effects and the host kinds.
 const PRELUDE_EFFECTS: &[&str] = crate::hir::HOST_EFFECTS;
+
+/// The names of the parameters of the function `name` of a Prelude trait, which has no item.
+pub(crate) fn prelude_trait_fn_params(name: &str) -> Option<&'static [&'static str]> {
+    PRELUDE_TRAITS
+        .iter()
+        .flat_map(|(_, fns)| fns.iter())
+        .find(|(f, _)| *f == name)
+        .map(|(_, params)| *params)
+}
 
 /// Called once, while `Program` is empty.
 pub(crate) fn build_prelude(program: &mut Program) {
@@ -183,7 +197,7 @@ pub(crate) fn build_prelude(program: &mut Program) {
         let def = add(program, name, DefKind::Trait, None);
         let fns = fns
             .iter()
-            .map(|f| add(program, f, DefKind::TraitFn, Some(def)))
+            .map(|(f, _)| add(program, f, DefKind::TraitFn, Some(def)))
             .collect();
         program.items.insert(
             def,
