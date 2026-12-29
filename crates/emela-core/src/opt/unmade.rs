@@ -46,6 +46,10 @@
 //! code makes until nothing changes, so a `Node` that only the code under a `Node` arm makes does
 //! not count.
 //!
+//! A type may lead to ever larger instances of itself, as `Tree[A]` does if it holds a
+//! `Tree[(A, A)]`. Whether an instance has a value depends on little of its arguments ([`Arg`]), so
+//! the instances to tell apart are few.
+//!
 //! # What the target calls
 //!
 //! The target calls some functions of the scheduler for every launch, and the others for something
@@ -69,9 +73,10 @@ use crate::ir::{
 };
 use crate::tail::for_each_child_mut;
 
-/// How many enum types [`Live::has_value`] looks at before it says that there is a value. Only a
-/// type that contains ever larger instances of itself leads to that many.
-const MAX_LOOKED: usize = 256;
+/// How many enum, tuple and cell types [`Live::has_value`] looks at before it says that there is a
+/// value. It bounds the depth of the recursion, and the time for a type that leads to exponentially
+/// many instances (one that permutes its parameters, say).
+const MAX_LOOKS: usize = 1000;
 
 /// Removes the code for values that nothing makes from the functions that `roots` and the functions
 /// of the scheduler reach, and the bodies of the functions of the scheduler that nothing calls.
@@ -125,6 +130,21 @@ struct Walked {
     dead: Vec<*const Expr>,
 }
 
+/// What matters of an argument `T` of a type. A value of the type may hold a `T`, and is made by the
+/// constructors applied at that very type or at any type ([`Live::is_made`]). So two types whose
+/// arguments are the same in this have values alike.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Arg {
+    /// `T`, if it is in [`Live::parts`].
+    part: Option<TypeId>,
+    /// [`Live::is_plain`].
+    plain: bool,
+    has_value: bool,
+}
+
+/// An enum type, with what matters of its arguments.
+type Instance = (EnumId, Vec<Arg>);
+
 /// What the code that can run reaches and makes. The sets only grow.
 struct Live<'a> {
     m: &'a Module,
@@ -136,6 +156,8 @@ struct Live<'a> {
     performed: FxHashSet<(EffectId, usize)>,
     /// The constructors applied at a plain type ([`Live::is_plain`]), by that type.
     made_at: FxHashSet<(TypeId, usize)>,
+    /// The types of [`Live::made_at`] and those in them.
+    parts: FxHashSet<TypeId>,
     /// The constructors applied at another type, or by the target: they may make a value of every
     /// type of their enum.
     made_loose: FxHashSet<CtorRef>,
@@ -145,8 +167,11 @@ struct Live<'a> {
     version: u32,
     /// The types known to have a value.
     with_value: FxHashSet<TypeId>,
-    /// The enum types that [`Live::look`] has looked at in this round of [`Live::has_value`].
-    looked: FxHashSet<TypeId>,
+    enums_with_value: FxHashSet<Instance>,
+    /// The enum types that [`Live::look`] has looked at in this round of [`Live::has_value`], and how
+    /// many types there were with those of other kinds ([`MAX_LOOKS`]).
+    looked: FxHashSet<Instance>,
+    looks: usize,
     plain: FxHashMap<TypeId, bool>,
     /// The enums in types whose values the target makes.
     given: FxHashSet<EnumId>,
@@ -164,11 +189,14 @@ impl<'a> Live<'a> {
             reached: FxHashSet::default(),
             performed: FxHashSet::default(),
             made_at: FxHashSet::default(),
+            parts: FxHashSet::default(),
             made_loose: FxHashSet::default(),
             made: FxHashSet::default(),
             version: 0,
             with_value: FxHashSet::default(),
+            enums_with_value: FxHashSet::default(),
             looked: FxHashSet::default(),
+            looks: 0,
             plain: FxHashMap::default(),
             given: FxHashSet::default(),
             open: false,
@@ -304,8 +332,22 @@ impl<'a> Live<'a> {
         if !self.is_plain(ty) {
             self.make_loose(ctor);
         } else if self.made_at.insert((ty, variant)) {
+            self.add_parts(ty);
             self.made.insert(ctor);
             self.version += 1;
+        }
+    }
+
+    /// Adds `ty` and the types in it to [`Live::parts`].
+    fn add_parts(&mut self, ty: TypeId) {
+        if self.parts.insert(ty) {
+            match self.typer.ty(ty).clone() {
+                Type::Tuple(ts) | Type::Enum(_, ts) => {
+                    ts.into_iter().for_each(|t| self.add_parts(t));
+                }
+                Type::List(t) | Type::Array(t) | Type::Cell(t) => self.add_parts(t),
+                _ => {}
+            }
         }
     }
 
@@ -315,9 +357,16 @@ impl<'a> Live<'a> {
         let Type::Enum(enum_id, _) = *self.typer.ty(ty) else {
             return true;
         };
-        let ctor = CtorRef { enum_id, variant };
-        if self.is_plain(ty) {
-            self.made_at.contains(&(ty, variant)) || self.made_loose.contains(&ctor)
+        let plain = self.is_plain(ty);
+        self.is_made_at(CtorRef { enum_id, variant }, plain, Some(ty))
+    }
+
+    /// [`Live::is_made`] for the constructor of an enum type that is plain or not. `ty` is the type, if
+    /// it may be in [`Live::made_at`].
+    fn is_made_at(&self, ctor: CtorRef, plain: bool, ty: Option<TypeId>) -> bool {
+        if plain {
+            ty.is_some_and(|ty| self.made_at.contains(&(ty, ctor.variant)))
+                || self.made_loose.contains(&ctor)
         } else {
             self.made.contains(&ctor)
         }
@@ -363,41 +412,108 @@ impl<'a> Live<'a> {
         // since: the first value of a type does not contain a value of that type. If one did, some
         // of the answers may have come too early.
         loop {
-            let found = self.with_value.len();
-            let has = self.look(ty);
+            let found = self.enums_with_value.len();
+            let has = self.look(ty, &[]);
             self.looked.clear();
-            if has || self.with_value.len() == found {
+            self.looks = 0;
+            if has || self.enums_with_value.len() == found {
                 return has;
             }
         }
     }
 
-    /// The answer of this round for `ty`. It looks at each enum type once, since exponentially many
-    /// ways may lead through them.
-    fn look(&mut self, ty: TypeId) -> bool {
-        if self.with_value.contains(&ty) || self.looked.len() == MAX_LOOKED {
+    /// The answer of this round for `ty`, with `args` for its parameters.
+    fn look(&mut self, ty: TypeId, args: &[Arg]) -> bool {
+        if args.is_empty() && self.with_value.contains(&ty) {
             return true;
         }
-        let has = match self.typer.ty(ty).clone() {
+        let m = self.m;
+        let kind = self.typer.ty(ty).clone();
+        if matches!(kind, Type::Tuple(_) | Type::Cell(_) | Type::Enum(..)) {
+            self.looks += 1;
+            if self.looks > MAX_LOOKS {
+                return true;
+            }
+        }
+        let has = match kind {
             Type::Never => false,
-            Type::Tuple(ts) => ts.into_iter().all(|t| self.look(t)),
-            Type::Cell(t) => self.look(t),
-            Type::Enum(id, _) if !self.m.enums[id].external => {
-                let variants = self.m.enums[id].variants.len();
-                self.looked.insert(ty)
-                    && (0..variants).any(|v| {
-                        (self.made_fields(ty, v))
-                            .is_some_and(|ts| ts.into_iter().all(|t| self.look(t)))
-                    })
+            Type::Param(i) => args.get(i).is_none_or(|a| a.has_value),
+            Type::Tuple(ts) => ts.into_iter().all(|t| self.look(t, args)),
+            Type::Cell(t) => self.look(t, args),
+            Type::Enum(id, ts) if !m.enums[id].external => {
+                let args = ts.into_iter().map(|t| self.arg(t, args)).collect();
+                self.look_at_enum((id, args))
             }
             _ => true,
         };
-        if has {
+        if has && args.is_empty() {
             self.with_value.insert(ty);
-        } else {
-            self.open = true;
+        }
+        self.open |= !has;
+        has
+    }
+
+    /// [`Live::look`] for an enum type. It looks at each once, since exponentially many ways may lead
+    /// through them.
+    fn look_at_enum(&mut self, instance: Instance) -> bool {
+        if self.enums_with_value.contains(&instance) {
+            return true;
+        }
+        if !self.looked.insert(instance.clone()) {
+            return false;
+        }
+        let (enum_id, args) = &instance;
+        let plain = args.iter().all(|a| a.plain);
+        let parts: Option<Vec<TypeId>> = args.iter().map(|a| a.part).collect();
+        let ty = parts.map(|ts| self.typer.intern(Type::Enum(*enum_id, ts)));
+        let variants = &self.m.enums[*enum_id].variants;
+        let has = variants.iter().enumerate().any(|(variant, v)| {
+            let enum_id = *enum_id;
+            let made = self.is_made_at(CtorRef { enum_id, variant }, plain, ty);
+            self.open |= !made;
+            made && v.tys.iter().all(|&t| self.look(t, args))
+        });
+        if has {
+            self.enums_with_value.insert(instance);
         }
         has
+    }
+
+    /// The argument `ty` of a type, with `args` for its parameters.
+    fn arg(&mut self, ty: TypeId, args: &[Arg]) -> Arg {
+        if let Type::Param(i) = *self.typer.ty(ty)
+            && let Some(&arg) = args.get(i)
+        {
+            return arg;
+        }
+        let plain = self.is_plain_with(ty, args);
+        // Where no part stands for a parameter, it becomes `Never`, which is in no part.
+        let part = plain.then(|| {
+            let args: Vec<TypeId> = (args.iter())
+                .map(|a| a.part.unwrap_or(TypeId::NEVER))
+                .collect();
+            self.typer.subst(ty, &args)
+        });
+        Arg {
+            part: part.filter(|t| self.parts.contains(t)),
+            plain,
+            has_value: self.look(ty, args),
+        }
+    }
+
+    /// [`Live::is_plain`] with `args` for the parameters of `ty`.
+    fn is_plain_with(&mut self, ty: TypeId, args: &[Arg]) -> bool {
+        if args.is_empty() {
+            return self.is_plain(ty);
+        }
+        match self.typer.ty(ty).clone() {
+            Type::Param(i) => args.get(i).is_some_and(|a| a.plain),
+            Type::Tuple(ts) | Type::Enum(_, ts) => {
+                ts.into_iter().all(|t| self.is_plain_with(t, args))
+            }
+            Type::List(t) | Type::Array(t) | Type::Cell(t) => self.is_plain_with(t, args),
+            _ => self.is_plain(ty),
+        }
     }
 
     /// Whether a value of the enum type `ty` with its constructor `variant` may be made.

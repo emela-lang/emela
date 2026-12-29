@@ -442,6 +442,89 @@ fn none(s: Shift[Never, Never, Never]) -> Int { size(s) + 10003 }
     assert!(!has(&m, "10003"));
 }
 
+/// Instances of a type that differ only in types that nothing is made at have values alike, and the
+/// pass looks at one of them. So a type may lead to the next instance of itself through many tuples,
+/// have an argument twice in the next one, or lead to 2^12 others.
+#[test]
+fn many_instances_of_a_type_count_as_one() {
+    let deep = (0..60).fold("Deep[List[A]]".to_owned(), |ty, _| format!("({ty}, Int)"));
+    let tiers: String = (0..12)
+        .map(|i| {
+            let next = i + 1;
+            format!(
+                "enum Tier{i}[A] {{\n  Left{i}(Tier{next}[(A, Int)])\n  Right{i}(Tier{next}[(A, Bool)])\n}}\n\n"
+            )
+        })
+        .collect();
+    let tier = |side: &str, more: &str| {
+        let held = (0..12).fold("add".to_owned(), |held, _| format!("({held}, {more})"));
+        (0..12)
+            .rev()
+            .fold(format!("End({held})"), |t, i| format!("{side}{i}({t})"))
+    };
+    let (left, right) = (tier("Left", "n"), tier("Right", "True"));
+    let (m, _) = lower(
+        &format!(
+            "\
+enum Deep[A] {{
+  Further({deep})
+  Here(A)
+}}
+
+fn here[A](t: Deep[A]) -> Int {{
+  t match {{
+    Here(_)    -> 10001
+    Further(_) -> 10002
+  }}
+}}
+
+effect Sink[A] {{
+  fn put(x: A) -> ()
+}}
+
+enum Pairs[A] {{
+  Next(Pairs[(A, A)], Option[use Sink[A]])
+  Last(A)
+}}
+
+fn last[A](t: Pairs[A]) -> Int {{
+  t match {{
+    Last(_)    -> 10003
+    Next(_, _) -> 10004
+  }}
+}}
+
+{tiers}enum Tier12[A] {{ End(A) }}
+
+fn left[A](t: Tier0[A]) -> Int {{
+  t match {{
+    Left0(_)  -> 10005
+    Right0(_) -> 10006
+  }}
+}}
+
+fn none(t: Tier0[Never]) -> Int {{ left(t) + 10007 }}
+"
+        ),
+        &format!(
+            "\
+    n = (use Host).wait()
+    add = |x: Int| x + n
+    dbg(here(Here(add)))
+    dbg(last(Next(Last((add, add)), None)))
+    dbg(left(if n > 1 {{ {left} }} else {{ {right} }}))
+    dbg(List.map([], none))"
+        ),
+    );
+    assert!(has(&m, "10001"));
+    assert!(!has(&m, "10002"));
+    assert!(has(&m, "10003"));
+    assert!(has(&m, "10004"));
+    assert!(has(&m, "10005"));
+    assert!(has(&m, "10006"));
+    assert!(!has(&m, "10007"));
+}
+
 /// A function value that does not suspend may stand where one that may suspend is expected, so a
 /// constructor applied to the one counts for the other.
 #[test]
