@@ -1406,7 +1406,6 @@ function $showTuple(t, shows) {
 
 const $err$Callback = Object.freeze({ show: () => "Callback" });
 
-
 function main() {
   return new $Fail({ $tag: $err$Callback, f: (() => (1)) });
 }
