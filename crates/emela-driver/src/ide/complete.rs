@@ -98,16 +98,13 @@ pub(crate) fn complete(
     } else if before[..start].ends_with('.') {
         cx.after_dot(&before[..start - 1])
     } else {
-        match before[..start]
-            .trim_end()
-            .rsplit(|c: char| !is_name_char(c))
-            .next()
-        {
-            Some("use" | "uses") => cx.in_scope(offset, |kind| kind == DefKind::Effect),
-            Some("with") => cx.in_scope(offset, |kind| {
+        let tokens = Tokens::new(&before[..start]);
+        match tokens.texts.last() {
+            Some(&("use" | "uses")) => cx.in_scope(offset, |kind| kind == DefKind::Effect),
+            Some(&"with") => cx.in_scope(offset, |kind| {
                 matches!(kind, DefKind::Handler | DefKind::Layer)
             }),
-            _ => match Tokens::new(&before[..start]).slot() {
+            _ => match tokens.slot() {
                 Some(Slot::Effect) => cx.in_scope(offset, |kind| kind == DefKind::Effect),
                 Some(Slot::Error) => cx.in_scope(offset, |kind| kind == DefKind::Error),
                 Some(Slot::Trait) => cx.in_scope(offset, |kind| kind == DefKind::Trait),
@@ -118,7 +115,8 @@ pub(crate) fn complete(
                 }
                 None => {
                     // At the start of a call argument, offer labels not yet written first.
-                    let mut items = labels(program, analysis, file, offset, start, &cx.docs);
+                    let start = TextSize::of(&before[..start]);
+                    let mut items = labels(program, analysis, file, start, &cx.docs);
                     items.extend(cx.in_scope(offset, |_| true));
                     let ensure = if analysis.modules.syntax_features(module).ensure {
                         ENSURE_KEYWORDS
@@ -229,31 +227,24 @@ fn lexical(analysis: &Analysis, module: ModuleId, before: &str) -> Option<Vec<Co
 
 /// At the start of a call argument (after `f(` or a comma, with only a partial name), the
 /// callee's labels not yet written. Choosing one inserts `label: `; the detail is the parameter
-/// type.
+/// type. `start` is before the partial name.
 fn labels(
     program: &TypedProgram,
     analysis: &Analysis,
     file: FileId,
-    offset: TextSize,
-    start: usize,
+    start: TextSize,
     docs: &crate::ide::documentation::Documentation,
 ) -> Vec<Completion> {
-    let text = analysis.sources[file].text();
-    let Some(call) = crate::ide::signature::call_at(program, analysis, file, offset) else {
+    let Some(call) = crate::ide::signature::call_at(program, analysis, file, start) else {
         return Vec::new();
     };
-    let Some(args) = text.get(usize::from(call.open) + 1..start) else {
+    let Some((current, written)) = call.args.split_last() else {
         return Vec::new();
     };
-    let parts = crate::ide::signature::split_args(args);
-    let (current, written) = parts.split_last().expect("there is at least one part");
-    if !current.trim().is_empty() {
+    if !current.is_empty() {
         return Vec::new();
     }
-    let written: Vec<&str> = written
-        .iter()
-        .filter_map(|a| crate::ide::signature::arg_label(a))
-        .collect();
+    let written: Vec<&str> = written.iter().filter_map(|arg| arg.label()).collect();
     let Some((_, Ty::Fn(mut f), params, labels)) =
         crate::ide::signature::callee_type(program, call.callee)
     else {
