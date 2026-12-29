@@ -280,10 +280,6 @@ impl Terms {
         t
     }
 
-    fn equal(&self, a: Term, b: Term) -> bool {
-        self.find(a) == self.find(b)
-    }
-
     fn is_natural(&self, t: Term) -> bool {
         self.natural[self.find(t).0 as usize]
     }
@@ -1554,11 +1550,11 @@ mod tests {
         assert!(!terms.is_natural(a));
         let mark = terms.mark();
         terms.join(b, n);
-        assert!(terms.equal(a, n));
+        assert!(terms.prove_le(a, n) && terms.prove_le(n, a), "one class");
         assert!(terms.is_natural(a));
         terms.undo(mark);
-        assert!(terms.equal(a, b));
-        assert!(!terms.equal(a, n));
+        assert!(terms.prove_le(a, b) && terms.prove_le(b, a), "one class");
+        assert!(!terms.prove_le(a, n), "the join is undone");
         assert!(!terms.is_natural(a));
         assert!(terms.is_natural(n));
     }
