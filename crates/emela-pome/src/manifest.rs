@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
-use serde::Deserialize;
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{self, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 
 use crate::license::is_license_expression;
 use crate::source_path::SourcePath;
@@ -56,12 +58,61 @@ pub struct Requirement {
     pub module: Option<String>,
 }
 
+/// `"v0.2.0"`, or `{ version = "v1.4.0", module = "AcmeHttp" }`. The form is chosen by the type of
+/// the value, so a mistake inside it is reported as what it is.
+impl<'de> Deserialize<'de> for Requirement {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Table {
+            version: Version,
+            module: Option<String>,
+        }
+
+        struct Entry;
+
+        impl<'de> Visitor<'de> for Entry {
+            type Value = Requirement;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a version such as `v1.2.3`, or a table with `version`")
+            }
+
+            fn visit_str<E: de::Error>(self, version: &str) -> Result<Requirement, E> {
+                Ok(Requirement {
+                    version: Version::parse(version).map_err(E::custom)?,
+                    module: None,
+                })
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Requirement, A::Error> {
+                let Table { version, module } =
+                    Table::deserialize(MapAccessDeserializer::new(map))?;
+                Ok(Requirement { version, module })
+            }
+        }
+
+        deserializer.deserialize_any(Entry)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ManifestError(pub String);
+pub enum ManifestError {
+    /// The same Pome is in both `[dependencies]` and `[dev-dependencies]` (E2308).
+    InBoth(SourcePath),
+    Invalid(String),
+}
 
 impl fmt::Display for ManifestError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        match self {
+            ManifestError::InBoth(path) => {
+                write!(
+                    f,
+                    "`{path}` is in both [dependencies] and [dev-dependencies]"
+                )
+            }
+            ManifestError::Invalid(message) => f.write_str(message),
+        }
     }
 }
 
@@ -72,9 +123,9 @@ impl std::error::Error for ManifestError {}
 struct File {
     pome: PomeSection,
     #[serde(default)]
-    dependencies: BTreeMap<SourcePath, RequirementEntry>,
+    dependencies: BTreeMap<SourcePath, Requirement>,
     #[serde(default, rename = "dev-dependencies")]
-    dev_dependencies: BTreeMap<SourcePath, RequirementEntry>,
+    dev_dependencies: BTreeMap<SourcePath, Requirement>,
     #[serde(default)]
     replace: BTreeMap<SourcePath, ReplaceEntry>,
     #[serde(default)]
@@ -101,44 +152,39 @@ struct PomeSection {
 }
 
 #[derive(Deserialize)]
-#[serde(untagged)]
-enum RequirementEntry {
-    Version(Version),
-    Table {
-        version: Version,
-        module: Option<String>,
-    },
-}
-
-#[derive(Deserialize)]
 struct ReplaceEntry {
     path: PathBuf,
 }
 
 impl Manifest {
     pub fn parse(text: &str) -> Result<Manifest, ManifestError> {
-        let file: File = toml::from_str(text).map_err(|e| ManifestError(e.to_string()))?;
+        let file: File = toml::from_str(text).map_err(|e| ManifestError::Invalid(e.to_string()))?;
         let version = Version::parse(&format!("v{}", file.pome.version)).map_err(|_| {
-            ManifestError(format!(
+            ManifestError::Invalid(format!(
                 "`[pome].version` `{}` is not a semver such as `0.3.2`",
                 file.pome.version
             ))
         })?;
         if !file.pome.name.is_version_of(&version) {
-            return Err(ManifestError(format!(
+            return Err(ManifestError::Invalid(format!(
                 "`[pome].version` {} does not match the major of `{}` (v2 and above end in `/vN`)",
                 file.pome.version, file.pome.name
             )));
         }
-        let dependencies = requirements(file.dependencies)?;
-        let dev_dependencies = requirements(file.dev_dependencies)?;
+        let (dependencies, dev_dependencies) = (file.dependencies, file.dev_dependencies);
+        for (path, requirement) in dependencies.iter().chain(&dev_dependencies) {
+            if !path.is_version_of(&requirement.version) {
+                return Err(ManifestError::Invalid(format!(
+                    "`{path}` = \"{}\": the major does not match the path (v2 and above end in `/vN`)",
+                    requirement.version
+                )));
+            }
+        }
         if let Some(both) = dev_dependencies
             .keys()
             .find(|p| dependencies.contains_key(*p))
         {
-            return Err(ManifestError(format!(
-                "`{both}` is in both [dependencies] and [dev-dependencies]"
-            )));
+            return Err(ManifestError::InBoth(both.clone()));
         }
         if let Some(unknown) = file
             .pome
@@ -147,7 +193,7 @@ impl Manifest {
             .flatten()
             .find(|t| !TARGETS.contains(&t.as_str()))
         {
-            return Err(ManifestError(format!(
+            return Err(ManifestError::Invalid(format!(
                 "`[pome].targets`: unknown target `{unknown}` (expected one of {})",
                 TARGETS.join(", ")
             )));
@@ -177,29 +223,6 @@ impl Manifest {
                 .collect(),
         })
     }
-}
-
-fn requirements(
-    entries: BTreeMap<SourcePath, RequirementEntry>,
-) -> Result<BTreeMap<SourcePath, Requirement>, ManifestError> {
-    let mut requirements = BTreeMap::new();
-    for (path, entry) in entries {
-        let requirement = match entry {
-            RequirementEntry::Version(version) => Requirement {
-                version,
-                module: None,
-            },
-            RequirementEntry::Table { version, module } => Requirement { version, module },
-        };
-        if !path.is_version_of(&requirement.version) {
-            return Err(ManifestError(format!(
-                "`{path}` = \"{}\": the major does not match the path (v2 and above end in `/vN`)",
-                requirement.version
-            )));
-        }
-        requirements.insert(path, requirement);
-    }
-    Ok(requirements)
 }
 
 #[cfg(test)]
@@ -337,7 +360,32 @@ target = "native"
             "{base}[dependencies]\n\"github.com/emela-lang/brix\" = \"v0.2.0\"\n\n[dev-dependencies]\n\"github.com/emela-lang/brix\" = \"v0.2.0\"\n"
         ))
         .unwrap_err();
-        assert!(both.0.contains("in both"), "{both}");
+        assert_eq!(both, ManifestError::InBoth(brix));
+    }
+
+    /// Each form of a dependency reports its own mistakes.
+    #[test]
+    fn reports_what_is_wrong_in_a_dependency() {
+        let base = "[pome]\nname = \"github.com/acme/x\"\nversion = \"0.1.0\"\nemela = \"0.22.0\"\n\n[dependencies]\n";
+        let not_a_tag = "invalid version `1.2.0`: expected a semver tag such as `v1.2.3`";
+        for (value, expected) in [
+            ("\"1.2.0\"", not_a_tag),
+            ("{ version = \"1.2.0\" }", not_a_tag),
+            ("{ module = \"Http\" }", "missing field `version`"),
+            (
+                "{ version = \"v1.2.0\", module = 1 }",
+                "invalid type: integer `1`, expected a string",
+            ),
+            (
+                "[\"v1.2.0\"]",
+                "expected a version such as `v1.2.3`, or a table with `version`",
+            ),
+        ] {
+            let error = Manifest::parse(&format!("{base}\"github.com/acme/http\" = {value}\n"))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(expected), "{value}: {error}");
+        }
     }
 
     /// `[pome.manifest]`: the values of `[experimental]` are booleans; a value that is not a

@@ -73,21 +73,83 @@ fn op_key(name: &str) -> String {
     }
 }
 
-/// An import specifier. Absolute paths (rewritten by lowering to files next to the source) become
-/// `file:` URLs; anything else (`node:fs`, package names) is kept as written.
-pub(crate) fn module_specifier(module: &str) -> String {
-    if !module.starts_with('/') {
-        return module.to_owned();
-    }
-    let mut url = String::from("file://");
-    for b in module.bytes() {
+/// Percent-encodes a `file:` URL path segment sequence (`[target.js.external]`).
+fn push_url_path_bytes(url: &mut String, s: &str, convert_backslash: bool) {
+    for mut b in s.bytes() {
+        if convert_backslash && b == b'\\' {
+            b = b'/';
+        }
         if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
             url.push(b as char);
         } else {
             url.push_str(&format!("%{b:02X}"));
         }
     }
+}
+
+fn is_windows_drive_path(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')
+}
+
+fn windows_drive_url(s: &str) -> String {
+    let mut url = String::from("file:///");
+    url.push_str(&s[..2]);
+    push_url_path_bytes(&mut url, &s[2..], true);
     url
+}
+
+fn unc_url(rest: &str) -> Option<String> {
+    let sep = rest.find(['\\', '/'])?;
+    let host = &rest[..sep];
+    let path = &rest[sep..];
+    if host.is_empty() {
+        return None;
+    }
+    let mut url = String::from("file://");
+    for b in host.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            url.push(b as char);
+        } else {
+            url.push_str(&format!("%{b:02X}"));
+        }
+    }
+    push_url_path_bytes(&mut url, path, true);
+    Some(url)
+}
+
+/// An import specifier. Absolute paths (rewritten by lowering to files next to the source) become
+/// `file:` URLs; anything else (`node:fs`, package names) is kept as written.
+pub(crate) fn module_specifier(module: &str) -> String {
+    if module.starts_with('/') {
+        let mut url = String::from("file://");
+        push_url_path_bytes(&mut url, module, false);
+        return url;
+    }
+    if let Some(verbatim) = module.strip_prefix(r"\\?\") {
+        if verbatim
+            .get(..4)
+            .is_some_and(|p| p.eq_ignore_ascii_case(r"UNC\") || p.eq_ignore_ascii_case("UNC/"))
+            && let Some(url) = unc_url(&verbatim[4..])
+        {
+            return url;
+        }
+        if is_windows_drive_path(verbatim) {
+            return windows_drive_url(verbatim);
+        }
+        return module.to_owned();
+    }
+    if is_windows_drive_path(module) {
+        return windows_drive_url(module);
+    }
+    if let Some(rest) = module.strip_prefix(r"\\")
+        && !rest.starts_with(r".\")
+        && !rest.starts_with("./")
+        && let Some(url) = unc_url(rest)
+    {
+        return url;
+    }
+    module.to_owned()
 }
 
 impl Emitter<'_> {
@@ -568,7 +630,7 @@ fn global_ref(path: &str, top_level_names: &HashSet<String>) -> String {
 mod tests {
     use std::collections::HashSet;
 
-    use super::global_ref;
+    use super::{global_ref, module_specifier};
 
     fn names(xs: &[&str]) -> HashSet<String> {
         xs.iter().map(|s| (*s).to_owned()).collect()
@@ -638,5 +700,48 @@ mod tests {
         );
         // A top-level name matching only a later segment does not shadow the leading segment.
         assert_eq!(global_ref("other.atob", &top), "other.atob");
+    }
+
+    #[test]
+    fn module_specifier_turns_absolute_paths_into_file_urls() {
+        assert_eq!(
+            module_specifier("/tmp/a b/c#1.mjs"),
+            "file:///tmp/a%20b/c%231.mjs"
+        );
+        assert_eq!(
+            module_specifier(r"C:\Users\me\space dir\outside.mjs"),
+            "file:///C:/Users/me/space%20dir/outside.mjs"
+        );
+        assert_eq!(
+            module_specifier("D:/work/a%20b/ffi.mjs"),
+            "file:///D:/work/a%2520b/ffi.mjs"
+        );
+        assert_eq!(
+            module_specifier(r"\\?\C:\Users\me\space dir\outside.mjs"),
+            "file:///C:/Users/me/space%20dir/outside.mjs"
+        );
+        assert_eq!(
+            module_specifier(r"\\server\share\a b\ffi.mjs"),
+            "file://server/share/a%20b/ffi.mjs"
+        );
+        assert_eq!(
+            module_specifier(r"\\?\UNC\server\share\a b\ffi.mjs"),
+            "file://server/share/a%20b/ffi.mjs"
+        );
+    }
+
+    #[test]
+    fn module_specifier_keeps_non_absolute_specifiers() {
+        for spec in [
+            "node:fs",
+            "lodash",
+            "@scope/pkg",
+            "./emela_project/ffi.mjs",
+            "../outside.mjs",
+            "file:///C:/already.mjs",
+            "c:relative",
+        ] {
+            assert_eq!(module_specifier(spec), spec);
+        }
     }
 }

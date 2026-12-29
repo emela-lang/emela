@@ -945,7 +945,10 @@ fn compiler_answer(stage: CompilerStage, experimental: Vec<String>) -> (String, 
             if matches!(error, emela_pome::project::PomeError::Fetch(_)) {
                 fs.depends_on_more();
             }
-            return request.line_failure(&input, &error.to_string());
+            return match emela_driver::dependency_diagnostic(&error) {
+                Some(diagnostic) => request.failure(Some(&input), &[diagnostic], &SourceDb::new()),
+                None => request.line_failure(&input, &error.to_string()),
+            };
         }
     };
     let CompilerStage::Emit {
@@ -1011,7 +1014,7 @@ fn resolve_input(
             None
         }
         Err(InputError::Dependencies(_, error)) => {
-            eprintln!("error: {error}");
+            print_dependency_error(&error);
             None
         }
     }
@@ -1139,6 +1142,15 @@ fn print_diagnostics(diagnostics: &[Diagnostic], sources: &SourceDb) {
         return;
     }
     print_rendered(&emela_driver::render(diagnostics, sources, stderr_color()));
+}
+
+/// An error of the manifest, the lockfile or a dependency: a diagnostic when it has a code, and
+/// otherwise one line, without the number of errors after it.
+fn print_dependency_error(error: &emela_pome::project::PomeError) {
+    match emela_driver::dependency_diagnostic(error) {
+        Some(diagnostic) => print_diagnostics(&[diagnostic], &SourceDb::new()),
+        None => eprintln!("error: {error}"),
+    }
 }
 
 fn print_rendered(text: &str) {

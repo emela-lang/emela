@@ -74,7 +74,7 @@ pub use pipeline::{
     Runner, build, bundled_path, check, check_with_all_std, run,
 };
 pub use profile::{PROFILE_FILE, Profiler, SYMBOLS_FILE};
-pub use project::pome::project_dependencies;
+pub use project::pome::{dependency_diagnostic, project_dependencies};
 pub use project::{
     DOC_OUT_DIR, Dependencies, DependencyPome, DependencyRef, ENTRY_FILE, Input, JS_OUT_DIR,
     NATIVE_OUT_DIR, SOURCE_DIR, TEST_DIR, WASM_OUT_DIR, enclosing_project_target, project_target,

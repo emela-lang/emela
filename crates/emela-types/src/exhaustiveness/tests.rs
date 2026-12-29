@@ -27,6 +27,7 @@ fn variant(name: &str, fields: Vec<T>) -> VariantShape<T> {
     VariantShape {
         name: name.into(),
         fields,
+        hidden: false,
     }
 }
 

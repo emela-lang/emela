@@ -1117,7 +1117,9 @@ fn mentions_param(m: &Module, ty: TypeId) -> bool {
     match m.ty(ty) {
         Type::Param(_) => true,
         Type::Array(t) | Type::List(t) | Type::Cell(t) => mentions_param(m, *t),
-        Type::Tuple(ts) | Type::Enum(_, ts) => ts.iter().any(|t| mentions_param(m, *t)),
+        Type::Tuple(ts) | Type::Enum(_, ts) | Type::Handler(_, ts) => {
+            ts.iter().any(|t| mentions_param(m, *t))
+        }
         // A set type argument (`Item[{R}]`) names its parameters in the summary.
         Type::Set(s) => !s.params.is_empty(),
         Type::Fn(_) => true,

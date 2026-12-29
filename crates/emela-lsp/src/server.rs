@@ -1161,10 +1161,12 @@ fn with_dependencies(fs: &dyn FileSystem, input: Input) -> (Input, Option<Diagno
             (input, None)
         }
         Err(e) => {
-            let diagnostic = Diagnostic::error(format!("the dependencies cannot be used: {e}"))
-                .with_code(emela_driver::code::DEPENDENCIES_NOT_READY)
-                .with_note("run `emela pome install` to get them")
-                .at(emela_driver::Location::Path(input.base.join(PROJECT_FILE)));
+            let diagnostic = emela_driver::dependency_diagnostic(&e).unwrap_or_else(|| {
+                Diagnostic::error(format!("the dependencies cannot be used: {e}"))
+                    .with_code(emela_driver::code::DEPENDENCIES_NOT_READY)
+                    .with_note("run `emela pome install` to get them")
+                    .at(emela_driver::Location::Path(input.base.join(PROJECT_FILE)))
+            });
             (input, Some(diagnostic))
         }
     }

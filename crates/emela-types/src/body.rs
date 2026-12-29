@@ -832,6 +832,7 @@ impl<'a> BodyInfer<'a> {
             program: self.program,
             ty_table: self.ty_table,
             sigs: self.sigs,
+            module: &self.module,
         };
         for site in std::mem::take(&mut self.coverage) {
             match site {
@@ -902,6 +903,16 @@ impl<'a> BodyInfer<'a> {
                             kind: DiagnosticKind::RefutableBinding {
                                 missing: witnesses(&result.missing),
                                 ensure: self.sees_feature(emela_resolve::ENSURE),
+                            },
+                        });
+                        continue;
+                    }
+                    // A binding compares nothing, so it has no const either (`[data.const]`).
+                    for (def, span) in crate::check::pat_consts(self.program, pat) {
+                        self.diags.push(Diagnostic {
+                            span: Some(span),
+                            kind: DiagnosticKind::ConstInBinding {
+                                name: self.program.defs[def].name.clone(),
                             },
                         });
                     }

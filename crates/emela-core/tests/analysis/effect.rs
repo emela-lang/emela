@@ -679,6 +679,50 @@ fn main() {
     );
 }
 
+/// String interpolation of a type without a builtin Show lowers to a Show impl call at
+/// monomorphization, so the summary cannot prove it pure before monomorphization.
+#[test]
+fn interpolation_of_a_non_basic_type_may_defect_and_diverge() {
+    let m = module(
+        "\
+type User(name: String) derive Show
+
+fn greet(x: User) -> String {
+  \"hi #{x}\"
+}
+
+fn greet_any[T: Show](x: T) -> String {
+  \"hi #{x}\"
+}
+
+fn greet_int(x: Int) -> String {
+  \"hi #{x}\"
+}
+
+fn main() {
+  dbg(greet(User(name: \"a\")))
+  dbg(greet_any(1))
+  dbg(greet_int(1))
+}
+",
+    );
+    assert_eq!(
+        summary(&m, "greet"),
+        only(false, false, false, true, true),
+        "a derived Show impl is invisible before monomorphization"
+    );
+    assert_eq!(
+        summary(&m, "greet_any"),
+        only(false, false, false, true, true),
+        "an open type parameter may instantiate to a non-basic Show impl"
+    );
+    assert_eq!(
+        summary(&m, "greet_int"),
+        EffectSummary::pure(),
+        "a basic type is interpolated without a Show impl"
+    );
+}
+
 /// An impl that calls its trait function back through dispatch is on a cycle, so both the trait
 /// function and the impl may diverge.
 #[test]

@@ -713,6 +713,27 @@ pub(crate) fn emit_with<F: Frontend, B: Backend<F::Program>>(
     out_dir: &Path,
     require_main: bool,
 ) -> (Analysis, Option<(BuildOutput, PathBuf)>) {
+    let (mut analysis, output) = emit_output(fs, input, frontend, backend, require_main);
+    let Some(output) = output else {
+        return (analysis, None);
+    };
+    match write_output(out_dir, &output) {
+        Ok(entry) => (analysis, Some((output, entry))),
+        Err(diagnostic) => {
+            analysis.diagnostics.push(diagnostic);
+            (analysis, None)
+        }
+    }
+}
+
+/// [`emit_with`] up to [`Backend::emit`], without writing the output to disk.
+pub(crate) fn emit_output<F: Frontend, B: Backend<F::Program>>(
+    fs: &dyn FileSystem,
+    input: &Input,
+    frontend: &mut F,
+    backend: &mut B,
+    require_main: bool,
+) -> (Analysis, Option<BuildOutput>) {
     let (mut analysis, program) = check(fs, input, frontend);
     if input.entry.is_none() {
         analysis.diagnostics.push(
@@ -761,13 +782,7 @@ pub(crate) fn emit_with<F: Frontend, B: Backend<F::Program>>(
             return (analysis, None);
         }
     };
-    match write_output(out_dir, &output) {
-        Ok(entry) => (analysis, Some((output, entry))),
-        Err(diagnostic) => {
-            analysis.diagnostics.push(diagnostic);
-            (analysis, None)
-        }
-    }
+    (analysis, Some(output))
 }
 
 /// How `emela run` runs the program.

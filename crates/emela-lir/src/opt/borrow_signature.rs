@@ -67,7 +67,8 @@
 //!         borrow removes no `dup` at any call site. An external function has no body and no
 //!         signature.
 //! Budget: one borrow analysis of the module, one walk of every value to find the functions whose
-//!         value is taken, and the suspension cascade plus the C2 fixpoint. Each fixpoint round
+//!         value is taken, and the suspension cascade and the C2 fixpoint, in turn until neither
+//!         clears a slot (each can enable the other). Each fixpoint round
 //!         walks the statements of every function once to collect the call sites that justify a
 //!         position and once more for the functions with a borrowed position, and clears at least
 //!         one slot, so there are at most as many rounds as borrowed slots.
@@ -244,14 +245,47 @@ pub(crate) fn insert_borrow_signature_with(m: &mut Module, reuse: bool) -> Borro
         }
         signatures.insert(id, borrowed);
     }
-    // A borrowed argument is not consumed, so it stays owned in the caller across the call. A
-    // suspension frame was built before this pass, under the owned convention, and does not save
-    // it. Clear a borrowed position wherever a counted argument the caller owns is passed to a
-    // call that may suspend; the call site then consumes it as before. Clearing a caller's own
-    // signature can make more of its arguments owned, so repeat until nothing changes.
+    // Each rule can enable the other: an owned parameter is a counted argument the caller owns, and
+    // a cleared position makes the argument at its call sites consumed. Both only clear positions,
+    // so alternating them ends, and the last cascade sees the final signatures.
+    loop {
+        clear_borrows_at_suspending_calls(m, &ids, &mut signatures);
+        if !clear_borrows_that_save_nothing(m, &ids, &mut signatures) {
+            break;
+        }
+    }
+    let mut report = BorrowReport::default();
+    for id in ids {
+        let Some(borrowed) = signatures.get(&id) else {
+            continue;
+        };
+        if borrowed.contains(&true) {
+            report.functions += 1;
+            report.params += borrowed.iter().filter(|&&b| b).count() as u32;
+            m.functions[id].borrowed = borrowed.clone();
+        } else {
+            m.functions[id].borrowed.clear();
+        }
+    }
+    report.args = borrowed_args(m);
+    report
+}
+
+/// Clears the borrowed positions that a suspension frame does not save (the suspension cascade).
+///
+/// A borrowed argument is not consumed, so it stays owned in the caller across the call. A
+/// suspension frame was built before this pass, under the owned convention, and does not save it.
+/// Clear a borrowed position wherever a counted argument the caller owns is passed to a call that
+/// may suspend; the call site then consumes it as before. Clearing a caller's own signature can
+/// make more of its arguments owned, so repeat until nothing changes.
+fn clear_borrows_at_suspending_calls(
+    m: &Module,
+    ids: &[FnId],
+    signatures: &mut FxHashMap<FnId, Vec<bool>>,
+) {
     loop {
         let mut changed = false;
-        for &caller_id in &ids {
+        for &caller_id in ids {
             let caller = &m.functions[caller_id];
             if caller.body.is_none() {
                 continue;
@@ -277,7 +311,7 @@ pub(crate) fn insert_borrow_signature_with(m: &mut Module, reuse: bool) -> Borro
                         continue;
                     };
                     if !crate::heap::rc::counted(caller, *v)
-                        || !caller_owns(&signatures, caller_id, caller, *v)
+                        || !caller_owns(signatures, caller_id, caller, *v)
                     {
                         continue;
                     }
@@ -294,22 +328,6 @@ pub(crate) fn insert_borrow_signature_with(m: &mut Module, reuse: bool) -> Borro
             break;
         }
     }
-    clear_borrows_that_save_nothing(m, &ids, &mut signatures);
-    let mut report = BorrowReport::default();
-    for id in ids {
-        let Some(borrowed) = signatures.get(&id) else {
-            continue;
-        };
-        if borrowed.contains(&true) {
-            report.functions += 1;
-            report.params += borrowed.iter().filter(|&&b| b).count() as u32;
-            m.functions[id].borrowed = borrowed.clone();
-        } else {
-            m.functions[id].borrowed.clear();
-        }
-    }
-    report.args = borrowed_args(m);
-    report
 }
 
 /// Clears the borrowed positions that do not remove reference counting work inside their function
@@ -338,13 +356,16 @@ pub(crate) fn insert_borrow_signature_with(m: &mut Module, reuse: bool) -> Borro
 /// from the tentative signatures; it only shrinks as slots are cleared. The number of positions is
 /// finite and every round clears at least one, so the loop terminates; the rounds are bounded by
 /// the total number of borrowed slots.
+///
+/// Answers whether any position was cleared.
 fn clear_borrows_that_save_nothing(
     m: &mut Module,
     ids: &[FnId],
     signatures: &mut FxHashMap<FnId, Vec<bool>>,
-) {
+) -> bool {
     // `value_uses` reads the tentative signatures to decide which call arguments are consumed.
     write_signatures(m, ids, signatures);
+    let mut changed = false;
     loop {
         let justified = justified_by_callers(m, ids, signatures);
         let mut to_clear: Vec<(FnId, Vec<usize>)> = Vec::new();
@@ -387,8 +408,9 @@ fn clear_borrows_that_save_nothing(
             }
         }
         if to_clear.is_empty() {
-            break;
+            return changed;
         }
+        changed = true;
         for (id, clear) in to_clear {
             if let Some(sig) = signatures.get_mut(&id) {
                 for i in clear {
