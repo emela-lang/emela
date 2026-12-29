@@ -175,11 +175,19 @@ inserts, does not keep the code that balances a map of sleepers, into which only
 a value may get another type (a function type stands for one with more effects, and `Any` for every
 type) it counts for the whole enum.
 
+The target calls some functions of the scheduler for every launch, and the others only for something
+that the program does: a release that raised, a release that may suspend, a call of the host that
+suspends, a suspension point (`Scheduler` in `ir.rs` says which). The pass counts one of these as
+called once code that can run does it, and gives the others a body that is never run. So a program
+without a release loses the code that notes the failure of one.
+
 Measured on the 124 programs of the tests that wait: the output shrank by 16% on JS, 12% on C and 9%
 on WASM, and by up to 31%, 29% and 23% for a program that only waits for the host. The compiler
 executed 4% to 8% fewer instructions for five of them on C, since the later passes and the backend get a
 smaller module, and clang 10% to 25% fewer at `-O0`. In a program without the scheduler the pass found
-next to nothing (0.0% to 0.1% of the output), so it does not run there.
+next to nothing (0.0% to 0.1% of the output), so it does not run there. Following the program for the
+calls that the target makes took away another 4% of the output on JS, 5% on C and 7% on WASM, and up
+to 36%, 43% and 44% for a program that waits for the host and has no release.
 
 ### Compile-time evaluation (ceval)
 

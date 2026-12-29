@@ -26,20 +26,6 @@ use super::{
     source_name,
 };
 
-/// Whether evaluating `e` may suspend (a suspending call or fiber operation outside lambdas).
-fn may_suspend(e: &Expr) -> bool {
-    match e {
-        Expr::Lambda { .. } => false,
-        Expr::Call { suspends: true, .. } => true,
-        Expr::Fiber { op, .. } if op.suspends() => true,
-        _ => {
-            let mut found = false;
-            e.for_each_child(&mut |c| found = found || may_suspend(c));
-            found
-        }
-    }
-}
-
 /// The evidence table key. For an effect with type arguments (`State.State[Int]`, spec 8.1),
 /// turning the name into an identifier could collapse the type argument delimiters and collide,
 /// so the IR effect index is appended to keep keys distinct.
@@ -264,7 +250,7 @@ impl Emitter<'_> {
             self.line("} finally {");
             self.indent += 1;
             // A release that may suspend is not interrupted until it ends (spec 11.4).
-            let holds = may_suspend(&r.body);
+            let holds = r.body.may_suspend();
             if holds {
                 let f = self.rt("$hold");
                 self.line(&format!("{f}();"));
