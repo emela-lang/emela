@@ -43,6 +43,31 @@ static const em_desc big_desc = {EM_KIND_FIELDS, 40, 0, -1, "big", NULL, big_ref
 static const uint8_t trio_refs[3] = {0};
 static const em_desc trio_desc = {EM_KIND_FIELDS, 3, 0, -1, "trio", NULL, trio_refs};
 
+/* References in all slots but the second. */
+static const uint8_t mixed_refs[4] = {1, 0, 1, 1};
+static const em_desc mixed_desc = {EM_KIND_FIELDS, 4, 0, -1, "mixed", NULL, mixed_refs};
+
+/* Moves the box in slot 2 out of a cell that is held once or twice. */
+static void take_apart(bool shared) {
+  int64_t live = em_live;
+  em_ref cell = em_alloc(&mixed_desc, 4);
+  for (int i = 0; i < 4; i++) {
+    cell->slots[i] = (em_word){.i = i};
+    if (mixed_refs[i]) cell->slots[i] = (em_word){.p = em_box((em_word){.i = i})};
+  }
+  if (shared) em_dup(cell);
+  em_ref moved = cell->slots[2].p;
+  em_unpack(cell, 2);
+  if (shared) {
+    check(moved->hdr.u.h.rc == 2, "the slot and the caller each have a reference");
+    check(cell->hdr.u.h.rc == 1 && em_live == live + 4, "the rest of the cell stays");
+    em_drop(cell);
+  }
+  check(moved->hdr.u.h.rc == 1 && moved->slots[0].i == 2, "what was moved is the caller's");
+  check(em_live == live + 1, "and all that is left");
+  em_drop(moved);
+}
+
 int main(void) {
   /* The empty evidence table is one static object: never counted, never freed. */
   em_ref e1 = em_ev_new(NULL, 0);
@@ -123,6 +148,9 @@ int main(void) {
   check(outer->slots[0].p == inner && inner->slots[0].l == 42, "inner value stays readable");
   em_drop(outer);
   check(em_live == live_before, "final drop releases both the outer and inner boxes");
+
+  take_apart(false);
+  take_apart(true);
 
   if (failures != 0) return 1;
   /* The leak check runs here: 99 if any allocation is still live. */
@@ -401,6 +429,41 @@ fn main() {{
     let count = |n: &str| counts.iter().find(|(name, _)| name == n).map(|(_, c)| *c);
     // Only `Int.to_string(0)` makes a String.
     assert_eq!(count("String"), Some(1), "empty pieces allocate no String");
+}
+
+/// The runtime takes a record with many references apart, whether it is held once or `main` still
+/// holds it.
+#[test]
+fn a_record_with_many_references_is_taken_apart_in_a_call() {
+    // The evaluation at compile time gives up on so many steps.
+    let src = format!(
+        r##"{PRELUDE}
+type Parts(a: String, b: String, c: String, d: String)
+
+fn turned(p: Parts, n: Int) -> Parts {{
+  if n == 0 {{ p }} else {{ turned(Parts(p.b, p.c, p.d, "#{{p.a}}"), n - 1) }}
+}}
+
+fn last(p: Parts, n: Int) -> String {{
+  if n == 0 {{ p.c }} else {{ last(turned(p, 1), n - 1) }}
+}}
+
+fn main() {{
+  p = turned(Parts("a", "b", "c", "d"), 100000)
+  print(last(p, 0))
+  print(last(p, 100001))
+  print("#{{p.a}}#{{p.b}}#{{p.c}}#{{p.d}}")
+}}
+"##
+    );
+    let out = to_c(&src).expect("the program compiles");
+    assert!(out.main.contains(" em_unpack("), "{}", out.main);
+    if cc().is_none() {
+        return;
+    }
+    let got = build_and_run(&out_dir("unpack-call"), &out, &["-O1"]);
+    assert_eq!((got.code, got.stderr.as_str()), (0, ""));
+    assert_eq!(got.stdout, "c\nd\nabcd\n");
 }
 
 #[test]

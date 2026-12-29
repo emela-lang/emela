@@ -601,10 +601,10 @@ fn ensure_pattern(ensure: &SyntaxNode, pattern: &SyntaxNode, out: &mut Vec<Diagn
     }
 }
 
-/// Accepts only the expression shapes that correspond to spec 17.6 patterns.
-fn binding_target(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
-    let ok = match node.kind() {
-        UNDERSCORE_EXPR | PATH_EXPR | UNIT_EXPR | LITERAL => true,
+/// Whether an expression has the shape of a pattern (spec 17.6), apart from the expressions in it.
+pub fn has_pattern_shape(node: &SyntaxNode) -> bool {
+    match node.kind() {
+        UNDERSCORE_EXPR | PATH_EXPR | UNIT_EXPR | LITERAL | TUPLE_EXPR | LIST_EXPR => true,
         // `self` and `Self` are not patterns (`[effect.handler]`).
         NAME_REF => !has_token(node, SELF_KW) && !has_token(node, SELF_TYPE_KW),
         // `-1` `-1.5`: a negative number is a pattern (spec 17.6).
@@ -615,34 +615,36 @@ fn binding_target(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
                 && node.first_child().is_some_and(|c| c.kind() == LITERAL)
         }
         STRING => node.children().all(|c| c.kind() != INTERP),
-        TUPLE_EXPR | LIST_EXPR => {
-            node.children().for_each(|c| binding_target(&c, out));
-            true
-        }
         // Only a name may follow `..`.
         REST_EXPR => match node.first_child() {
             None => true,
             Some(c) => c.kind() == NAME_REF && has_token(&c, LOWER_NAME),
         },
+        // Only a bare `..` is a pattern; `..expr` is the partial update syntax.
+        SPREAD_ARG => node.first_child().is_none(),
         // `Circle(radius:)` `User(name: n, ..)`. The callee must be a type reference.
+        CALL_EXPR => node.first_child().is_some_and(|c| c.kind() == PATH_EXPR),
+        _ => false,
+    }
+}
+
+/// Accepts only the expression shapes that correspond to spec 17.6 patterns.
+fn binding_target(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
+    match node.kind() {
+        TUPLE_EXPR | LIST_EXPR => node.children().for_each(|c| binding_target(&c, out)),
         CALL_EXPR => {
-            let mut children = node.children();
-            let callee_ok = children.next().is_some_and(|c| c.kind() == PATH_EXPR);
-            for args in children {
+            for args in node.children().skip(1) {
                 for arg in args.children() {
                     match arg.kind() {
                         NAMED_ARG => arg.children().for_each(|c| binding_target(&c, out)),
-                        // Only a bare `..` is a pattern; `..expr` is the partial update syntax.
-                        SPREAD_ARG if arg.first_child().is_none() => {}
                         _ => binding_target(&arg, out),
                     }
                 }
             }
-            callee_ok
         }
-        _ => false,
-    };
-    if !ok {
+        _ => {}
+    }
+    if !has_pattern_shape(node) {
         error(
             out,
             node.text_range(),

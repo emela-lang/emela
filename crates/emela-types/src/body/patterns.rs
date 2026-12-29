@@ -15,6 +15,7 @@ impl BodyInfer<'_> {
     /// cannot be placed (an extra field) get `Ty::Error`.
     pub(super) fn bind_pat(&mut self, pat: PatId, ty: &Ty) {
         self.pats.insert(pat, ty.clone());
+        self.find_non_patterns(pat);
 
         let program = self.program;
         let p = &program.pats[pat];
