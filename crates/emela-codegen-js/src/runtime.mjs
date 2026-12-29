@@ -503,14 +503,16 @@ export function $list(items, tail = null) {
 // first element or field is compared first: a difference at the head is found before the tail is walked.
 // `floats`: the type may have a Float in it. Then an object is also compared with itself, since it is
 // not equal to itself if it holds a NaN.
-// Many paths may lead to the same objects (`Node(t, t) == Node(u, u)`), so every 61st pair opened is
-// remembered: its objects go into one group. The objects of a group are equal unless the walk has yet
-// to find a difference, so a pair within a group is not opened again. Each pair remembered joins two
-// groups, or puts an object compared with itself into its own, so the pairs opened stay in proportion
-// to the objects there are, however they are shared.
+// Many paths may lead to the same objects (`Node(t, t) == Node(u, u)`), so one in about 64 of the pairs
+// opened is remembered: its objects go into one group. The objects of a group are equal unless the walk
+// has yet to find a difference, so a pair within a group is not opened again. Each pair remembered joins
+// two groups, or puts an object compared with itself into its own, so the pairs opened stay in proportion
+// to the objects there are, however they are shared. The steps from one pair remembered to the next vary:
+// equal steps could keep time with a value that repeats, and miss the part that is shared.
 export function $eq(a, b, floats = false) {
   const stack = [a, b];
-  let opened = 0;
+  let left = 64;
+  let seed = 0;
   let groups;
   while (stack.length > 0) {
     const y = stack.pop();
@@ -523,7 +525,9 @@ export function $eq(a, b, floats = false) {
     if (x === y && !floats) continue;
     const group = groups && $groupOf(groups, x);
     if (group !== undefined && (x === y || group === $groupOf(groups, y))) continue;
-    if (++opened % 61 === 0) {
+    if (--left === 0) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
+      left = (seed >>> 25) + 1;
       groups ??= new Map();
       const other = $groupOf(groups, y) ?? y;
       groups.set(other, other);

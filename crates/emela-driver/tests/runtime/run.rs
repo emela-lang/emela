@@ -473,6 +473,7 @@ const pair = (left, right) => ({ get left() { opened++; return left; }, right })
 const deep = (depth, t) => depth === 0 ? t : ((t) => pair(t, t))(deep(depth - 1, t));
 const tree = (depth, x) => deep(depth, { x });
 const list = (head, tail) => ({ h: head, t: tail });
+const rows = (n, t) => { let all = null; for (; n > 0; n--) all = list(t, all); return all; };
 const show = (what, equal, most) => {
   console.log(what, equal, opened <= most ? "few" : opened);
   opened = 0;
@@ -500,7 +501,25 @@ for (let n = 0; n < 200; n++) {
   if ($eq(wrap(n, pair(a, a)), wrap(n, pair(b, c)), true)) wrong++;
   if ($eq(wrap(n, pair(a, c)), wrap(n, pair(b, b)), true)) wrong++;
 }
+// `a` and `b` are known to be equal, and so are `c` and `d`: that says nothing of `a` and `d`.
+const d = { x: 2.5 };
+if ($eq([rows(999, a), rows(999, c), a], [rows(999, b), rows(999, d), d], true)) wrong++;
 console.log("wrong", wrong);
+// Each row has one object of its own and shares a chain of n. If one object in n + 1 were remembered, it
+// would always be one that no other row has.
+const chain = (n) => n === 0 ? null : pair(chain(n - 1), 1.5);
+opened = 0;
+let most = 0;
+for (let n = 0; n < 200; n++) {
+  const [one, other] = [0, 1].map(() => wrap(n, rows(999, chain(n))));
+  for (const right of [one, other]) {
+    if (!$eq(one, right, true)) wrong++;
+    most = Math.max(most, opened);
+    opened = 0;
+  }
+}
+show("rows that share a chain", wrong === 0, 0);
+console.log(most < 5_000 ? "few" : most);
 "#,
         &[],
     );
@@ -519,6 +538,8 @@ another head false few
 another head and tail false few
 shared at other depths true few
 wrong 0
+rows that share a chain true few
+few
 "
     );
 }
