@@ -637,10 +637,7 @@ impl<'a, 't> Walker<'a, 't> {
                 summary.may_fail |= op.fails();
                 summary.may_suspend |= op.suspends();
                 summary.may_defect |= fiber_may_defect(*op);
-                if fiber_waits(*op) {
-                    // A child that does not finish, or a body that does not return.
-                    summary.may_diverge = true;
-                }
+                summary.may_diverge |= fiber_may_diverge(*op);
                 if mode == Mode::Expr {
                     // The operations that run a function value now: its body is not the
                     // allocation of the lambda.
@@ -804,10 +801,14 @@ fn fiber_may_defect(op: FiberOp) -> bool {
     !matches!(op, FiberOp::CauseKind { .. })
 }
 
-/// Whether a concurrency operation waits for work that may never finish.
-fn fiber_waits(op: FiberOp) -> bool {
+/// Whether a concurrency operation may not finish.
+///
+/// It waits for a child that may not finish, for a body that may not return, or for the `show` of an
+/// error.
+fn fiber_may_diverge(op: FiberOp) -> bool {
     matches!(
         op,
-        FiberOp::Kernel(KernelOp::Capture { .. } | KernelOp::RunCode | KernelOp::Stop)
+        FiberOp::CauseToString
+            | FiberOp::Kernel(KernelOp::Capture { .. } | KernelOp::RunCode | KernelOp::Stop)
     )
 }

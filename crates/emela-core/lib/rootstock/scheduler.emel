@@ -1495,9 +1495,7 @@ pub type Child[A](fiber: Fiber, scope: Scope, value: Cell[Option[Value]])
 ## and later ones are notes on it. In a background it stops nothing.
 fn failed(scope: Scope, cause: Cause[{}]) -> () {
   read(scope.first) match {
-    Some(first) -> {
-      Kernel.add_note(first, "note: another task also failed: #{Cause.to_string(cause)}")
-    }
+    Some(first) -> Kernel.add_note(first, "note: another task also failed: #{shown(cause)}")
     None -> {
       write(scope.first, Some(cause))
       if scope.background {
@@ -1512,6 +1510,15 @@ fn failed(scope: Scope, cause: Cause[{}]) -> () {
         }
       }
     }
+  }
+}
+
+## What `cause` shows. A defect in the `show` of its error is shown in place of the error: here it
+## would unwind the scheduler, which has the tasks to take care of.
+fn shown(cause: Cause[{}]) -> String {
+  Kernel.capture(|| Cause.to_string(cause)) match {
+    Success(text)   -> text
+    Failure(defect) -> Cause.to_string(defect)
   }
 }
 
