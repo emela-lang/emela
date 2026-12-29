@@ -69,6 +69,9 @@ static unsigned char *emela_stdin_buffer = NULL;
 static size_t emela_stdin_capacity = 0;
 static size_t emela_stdin_start = 0;
 static size_t emela_stdin_end = 0;
+/* There is no newline in `buffer[start..searched]`, so that each byte of a long line is searched
+ * once and not again for every read. */
+static size_t emela_stdin_searched = 0;
 static bool emela_stdin_ended = false;
 /* The message of a read error, until an operation reports it (`malloc`ed). */
 static char *emela_stdin_failure = NULL;
@@ -81,13 +84,18 @@ enum { EMELA_STDIN_TAKEN, EMELA_STDIN_ENDED, EMELA_STDIN_INVALID, EMELA_STDIN_FA
 /* What a waiting operation needs: a whole line, or the end of the input. */
 enum { EMELA_STDIN_LINE = 1, EMELA_STDIN_END = 2 };
 
-static bool emela_stdin_has_line(void) {
-  return memchr(emela_stdin_buffer + emela_stdin_start, '\n', emela_stdin_end - emela_stdin_start) != NULL;
+/* The first newline in `buffer[start..end]`, or NULL. */
+static const unsigned char *emela_stdin_newline(void) {
+  size_t from = emela_stdin_searched > emela_stdin_start ? emela_stdin_searched : emela_stdin_start;
+  const unsigned char *nl =
+      from < emela_stdin_end ? memchr(emela_stdin_buffer + from, '\n', emela_stdin_end - from) : NULL;
+  emela_stdin_searched = nl == NULL ? emela_stdin_end : (size_t)(nl - emela_stdin_buffer);
+  return nl;
 }
 
 static bool emela_stdin_ready(int need) {
   if (emela_stdin_ended || emela_stdin_failure != NULL) return true;
-  return need == EMELA_STDIN_LINE && emela_stdin_end > emela_stdin_start && emela_stdin_has_line();
+  return need == EMELA_STDIN_LINE && emela_stdin_newline() != NULL;
 }
 
 /* Room for `n` more bytes at the end of the buffer. */
@@ -105,6 +113,7 @@ static void emela_stdin_reserve(size_t n) {
     emela_stdin_buffer = grown;
     emela_stdin_capacity = capacity;
   }
+  emela_stdin_searched = emela_stdin_searched > emela_stdin_start ? emela_stdin_searched - emela_stdin_start : 0;
   emela_stdin_start = 0;
   emela_stdin_end = kept;
 }
@@ -244,8 +253,7 @@ static int32_t emela_stdin_failed(void) {
 
 int32_t emela_stdin_take_line(void) {
   size_t from = emela_stdin_start;
-  const unsigned char *nl =
-      from < emela_stdin_end ? memchr(emela_stdin_buffer + from, '\n', emela_stdin_end - from) : NULL;
+  const unsigned char *nl = emela_stdin_newline();
   if (nl != NULL) {
     size_t to = (size_t)(nl - emela_stdin_buffer);
     emela_stdin_start = to + 1;

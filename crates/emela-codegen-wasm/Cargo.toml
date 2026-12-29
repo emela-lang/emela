@@ -12,6 +12,7 @@ emela-lir.workspace = true
 la-arena.workspace = true
 rustc-hash.workspace = true
 wasm-encoder.workspace = true
+wasmparser.workspace = true
 wit-component.workspace = true
 wit-parser.workspace = true
 
@@ -19,7 +20,6 @@ wit-parser.workspace = true
 emela-resolve.workspace = true
 emela-syntax.workspace = true
 emela-types.workspace = true
-wasmparser.workspace = true
 insta.workspace = true
 
 [[test]]

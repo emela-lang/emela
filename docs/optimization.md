@@ -60,7 +60,8 @@ Lowering and code generation
   6 representation  string concat, value records (on by default in the
                     WASM backend since E1 step 6), unboxed arrays (opt-in,
                     E2), tagging, dead code and import pruning, switches,
-                    one C function for the copies whose C is the same
+                    one C function for the copies whose C is the same,
+                    one WASM function for those whose code is the same
 Runtime
   A fixed implementation of reference counting, allocation, strings and
   the scheduler. It is not an optimisation layer: no JIT, no runtime
@@ -208,9 +209,11 @@ time. Work on a whole array, string or value (a copy, an `Array.repeat`, a compa
 its size, and a string counts by its length in the size of a value written back.
 
 This moves work from run time to compile time, which the non-goals above exclude for runtime
-profiling and JIT but not for evaluation at compile time. The fuel bounds the cost: 10^8 steps in
-a release build of the compiler (about two seconds at most), 10^6 in a debug build. A program
-whose result depends on its input, or whose closed work exceeds the fuel, runs as before.
+profiling and JIT but not for evaluation at compile time. The module budget is 10^8 steps in
+a release build of the compiler and 10^6 in a debug build. For `emela test` it is 10^5 steps in
+either build, shared by the test functions and their dependencies. Tests take no arguments,
+so even a large computation may be closed. The smaller budget leaves such work to the target
+while still folding inexpensive calls.
 
 ### Representation and runtime: linear growth
 
@@ -539,7 +542,7 @@ changing behaviour is not.
 | [`crates/emela-lir/src/opt/`](../crates/emela-lir/src/opt/) | The LIR passes: loops over arrays without the tests that are known to hold (`array_loops`), SRA of tuples and records, reads of a product moved before a field of it is consumed (`field_reads`), rc cleanup with the borrow elision, DCE, borrow inference and switch normalisation (E4), on by default. Switch normalisation writes the canonical case form the backends read: sorted and distinct keys, one case for the bodies that are the same sequence, and a direct block when every arm is that body. Drop specialisation is opt-in: with it on the M3 measurement grew the native binary by up to 7.5% and the C source by up to 3.7%, with no measured runtime gain. Reuse (`defer` and `reuse`, C4) is on by default. Closure devirtualisation (E5/PR-037) and closure SRA of a record's scalar captures (C5/PR-043, after E5) are on by default as of the default change recorded above; suspension frame pruning is reserved. |
 | [`crates/emela-lir/src/analysis/reach.rs`](../crates/emela-lir/src/analysis/reach.rs) | The target-independent reachability analysis: called and referenced functions, performed handler operations and reachable externals, on the Flow and Heap IR. `prune_functions` removes neither-called-nor-referenced functions behind `LirRules::prune` (off by default). Both backends read the same analysis for bodies and host imports. |
 | [`crates/emela-codegen-c/`](../crates/emela-codegen-c/) | The C backend: representation and layout; a canonical switch is one C `switch` with a label per key; the copies of a function whose C is the same are one C function (`merge.rs`). |
-| [`crates/emela-codegen-wasm/`](../crates/emela-codegen-wasm/) | The WASM backend: representation (records and tuples by value by default, array elements inline only with E2), dead code elimination, and the switch encoding (`br_table` or the chain of `if`s, chosen from the canonical keys). `WasmOptions::boxed()` restores the pre-E1-step-6 representation. |
+| [`crates/emela-codegen-wasm/`](../crates/emela-codegen-wasm/) | The WASM backend: representation (records and tuples by value by default, array elements inline only with E2), dead code elimination, and the switch encoding (`br_table` or the chain of `if`s, chosen from the canonical keys); the functions whose code is the same are one function (`emit/merge.rs`). `WasmOptions::boxed()` restores the pre-E1-step-6 representation. |
 | [`crates/emela-codegen-js/src/emit/reached.rs`](../crates/emela-codegen-js/src/emit/reached.rs) | What the JS output declares: the functions that the host and the runtime may call, what those reach, and the constructors and errors in their bodies. |
 
 A pass's rustdoc states the contract; the module rustdoc states the pipeline and the fixed

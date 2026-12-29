@@ -535,23 +535,36 @@ export function $list(items, tail = null) {
 // Structural equality. Walks with an explicit stack so long lists do not use up the call stack. The
 // first element or field is compared first: a difference at the head is found before the tail is walked.
 // `floats`: the type may have a Float in it. Then an object is also compared with itself, since it is
-// not equal to itself if it holds a NaN. Many paths may lead to one object (`Node(t, t)`), so every
-// eighth object walked that way is remembered and not walked again. The number of objects walked is
-// then at most eight times the number of objects there are.
+// not equal to itself if it holds a NaN.
+// Many paths may lead to the same objects (`Node(t, t) == Node(u, u)`), so one in about 64 of the pairs
+// opened is remembered: its objects go into one group. The objects of a group are equal unless the walk
+// has yet to find a difference, so a pair within a group is not opened again. Each pair remembered joins
+// two groups, or puts an object compared with itself into its own, so the pairs opened stay in proportion
+// to the objects there are, however they are shared. The steps from one pair remembered to the next vary:
+// equal steps could keep time with a value that repeats, and miss the part that is shared.
 export function $eq(a, b, floats = false) {
   const stack = [a, b];
-  let walked = 0;
-  let seen;
+  let left = 64;
+  let seed = 0;
+  let groups;
   while (stack.length > 0) {
     const y = stack.pop();
     const x = stack.pop();
-    if (x === y) {
-      if (!floats || typeof x !== "object" || x === null || seen?.has(x)) continue;
-      if (++walked % 8 === 0) (seen ??= new Set()).add(x);
-    }
     if (typeof x !== "object" || typeof y !== "object" || x === null || y === null) {
       // NaN is not equal to NaN (as in IEEE).
-      return false;
+      if (x !== y) return false;
+      continue;
+    }
+    if (x === y && !floats) continue;
+    const group = groups && $groupOf(groups, x);
+    if (group !== undefined && (x === y || group === $groupOf(groups, y))) continue;
+    if (--left === 0) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
+      left = (seed >>> 25) + 1;
+      groups ??= new Map();
+      const other = $groupOf(groups, y) ?? y;
+      groups.set(other, other);
+      groups.set(group ?? x, other);
     }
     if (Array.isArray(x)) {
       if (!Array.isArray(y) || x.length !== y.length) return false;
@@ -567,6 +580,19 @@ export function $eq(a, b, floats = false) {
     }
   }
   return true;
+}
+
+// The object that stands for the group of `x`, or undefined if `x` is in none. Each object of a group
+// leads to another one, and the one that stands for the group to itself. Shortens the way there.
+function $groupOf(groups, x) {
+  let up = groups.get(x);
+  while (up !== undefined && up !== x) {
+    const next = groups.get(up);
+    groups.set(x, next);
+    x = up;
+    up = next;
+  }
+  return up;
 }
 
 // Strings are ordered lexicographically by code point. Returns a negative number, 0, or a positive number.

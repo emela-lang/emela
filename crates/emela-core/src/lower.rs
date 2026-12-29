@@ -357,6 +357,10 @@ pub fn lower_with(
             &mut mono.module,
             &core_fns,
             crate::opt::Options::default(),
+            match roots {
+                Roots::Tests => crate::opt::ceval::TEST_FUEL,
+                _ => crate::opt::ceval::FUEL,
+            },
         ));
     }
     let tests = match roots {

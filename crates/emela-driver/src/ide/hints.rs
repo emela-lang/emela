@@ -5,7 +5,8 @@
 
 use emela_resolve::ModuleId;
 use emela_resolve::hir::{
-    BinaryOp, DefKind, ExprId, ExprKind, FnSig, Item, LocalId, LocalKind, PatKind, Stmt,
+    BinaryOp, Block, DefKind, Expr, ExprId, ExprKind, FnSig, Item, LocalId, LocalKind, PatKind,
+    Program, Res, Stmt,
 };
 use emela_syntax::ast::{self, AstNode};
 use emela_syntax::{SyntaxKind, SyntaxNode};
@@ -14,6 +15,7 @@ use line_index::{TextRange, TextSize};
 
 use crate::check::analysis::Analysis;
 use crate::check::program::TypedProgram;
+use crate::ide::hover::DisplayScope;
 use crate::source::FileId;
 
 /// Shows `label` after `offset`.
@@ -130,8 +132,11 @@ impl Hints<'_> {
             let Some(Ty::Fn(fn_ty)) = types.locals.get(local) else {
                 continue;
             };
-            let params = self.params(name.text_range().start());
-            self.signature(f.syntax(), sig, fn_ty, &params);
+            let scope = self.scope(name.text_range().start());
+            let Ty::Fn(fn_ty) = scope.shift_ty(&Ty::Fn(fn_ty.clone())) else {
+                continue;
+            };
+            self.signature(f.syntax(), sig, &fn_ty, &scope.params);
         }
     }
 
@@ -199,14 +204,11 @@ impl Hints<'_> {
                             Stmt::Expr(e) => calls.push(*e),
                         }
                     }
-                    // The call that starts a loop expression (`[fn.loop]`) is not written.
-                    let starts_loop = matches!(
-                        block.stmts.as_slice(),
-                        [Stmt::LocalFn(f)] if hir.locals[f.local].kind == LocalKind::Loop
+                    calls.extend(
+                        block
+                            .tail
+                            .filter(|&tail| !is_made_tail(hir, expr, block, tail)),
                     );
-                    if !starts_loop {
-                        calls.extend(block.tail);
-                    }
                 }
                 ExprKind::Lambda { params, .. } => {
                     locals.extend(params.iter().filter(|p| p.ty.is_none()).map(|p| p.local));
@@ -247,13 +249,14 @@ impl Hints<'_> {
         let Some(ty) = self.program.types.locals.get(local) else {
             return;
         };
-        if !shows(ty) {
+        if !shows(ty) || data.is_made_by_for() {
             return;
         }
-        let params = self.params(data.span.range.start());
+        let scope = DisplayScope::of_local(self.program, local);
+        let ty = scope.shift_ty(ty);
         let label = format!(
             ": {}",
-            ty.display_with(&self.program.types.ty_table.cons, &params)
+            ty.display_with(&self.program.types.ty_table.cons, &scope.params)
         );
         self.push(data.span.range.end(), label, HintKind::Type);
     }
@@ -280,14 +283,22 @@ impl Hints<'_> {
         if errors.is_empty() && effects.is_empty() {
             return;
         }
-        let params = self.params(e.span.range.start());
+        let scope = self.scope(e.span.range.start());
         let cons = &types.ty_table.cons;
         let mut parts = Vec::new();
         if !errors.is_empty() {
-            parts.push(format!("fails {}", errors.display_with(cons, &params)));
+            let errors = scope.shift_row(errors);
+            parts.push(format!(
+                "fails {}",
+                errors.display_with(cons, &scope.params)
+            ));
         }
         if !effects.is_empty() {
-            parts.push(format!("uses {}", effects.display_uses(cons, &params)));
+            let effects = scope.shift_row(effects);
+            parts.push(format!(
+                "uses {}",
+                effects.display_uses(cons, &scope.params)
+            ));
         }
         self.push(e.span.range.end(), parts.join(" "), HintKind::Effect);
     }
@@ -306,10 +317,14 @@ impl Hints<'_> {
             if !args.iter().all(determined) {
                 continue;
             }
-            let params = self.params(item.range.start());
+            let scope = self.scope(item.range.start());
             let shown: Vec<String> = args
                 .iter()
-                .map(|t| t.display_with(&types.ty_table.cons, &params).to_string())
+                .map(|t| scope.shift_ty(t))
+                .map(|t| {
+                    t.display_with(&types.ty_table.cons, &scope.params)
+                        .to_string()
+                })
                 .collect();
             self.push(
                 item.range.end(),
@@ -319,13 +334,9 @@ impl Hints<'_> {
         }
     }
 
-    /// Type parameters of the definition whose body contains the position (names of
-    /// `Bound(i)`).
-    fn params(&self, offset: TextSize) -> Vec<TyParam> {
-        crate::ide::hover::enclosing_def(self.program, self.module, offset)
-            .and_then(|def| self.program.types.sigs.get(def))
-            .map(|sig| sig.scheme.params.clone())
-            .unwrap_or_default()
+    /// The names of the type parameters in the types of the bodies at `offset`.
+    fn scope(&self, offset: TextSize) -> DisplayScope {
+        DisplayScope::at(self.program, self.module, offset)
     }
 
     fn push(&mut self, offset: TextSize, label: String, kind: HintKind) {
@@ -334,6 +345,29 @@ impl Hints<'_> {
             label,
             kind,
         });
+    }
+}
+
+/// Whether the tail of `block`, whose expression is `expr`, is not in statement position as
+/// written.
+fn is_made_tail(hir: &Program, expr: &Expr, block: &Block, tail: ExprId) -> bool {
+    match block.stmts.as_slice() {
+        // The call that starts a loop expression (`[fn.loop]`).
+        [Stmt::LocalFn(f)] => hir.locals[f.local].kind == LocalKind::Loop,
+        [Stmt::Let { value, .. }, ..] => {
+            let ExprKind::Path(Res::Local(value)) = hir.exprs[*value].kind else {
+                return false;
+            };
+            match hir.locals[value].kind {
+                // The next round of a `for`.
+                LocalKind::ForSource => true,
+                // The pattern of a parameter is bound at the head of the body. Around a body that
+                // is not a block (`|(a, b)| f(a)`), a block is made with its span.
+                LocalKind::PatParam => hir.exprs[tail].span == expr.span,
+                _ => false,
+            }
+        }
+        _ => false,
     }
 }
 

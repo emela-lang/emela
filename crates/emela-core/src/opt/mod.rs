@@ -843,6 +843,7 @@ pub(crate) fn after_monomorphization(
     m: &mut Module,
     core_fns: &CoreFns,
     options: Options,
+    ceval_fuel: u64,
 ) -> Stats {
     let rules = options.rules;
     let mut stats = fusion::after_monomorphization(m, core_fns, options.laws);
@@ -861,7 +862,7 @@ pub(crate) fn after_monomorphization(
     let done = elementwise::run(m, options);
     stats.merge(done);
     check_after(m, !done.is_empty());
-    stats.ceval += ceval::ceval(m);
+    stats.ceval += ceval::ceval(m, ceval_fuel);
     check(m);
     stats
 }

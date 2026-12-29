@@ -3301,6 +3301,20 @@ void em_write_stderr(const char *bytes, size_t n, bool newline) {
 
 static bool em_started = false;
 
+/* Opens `/dev/null` for each standard stream that is closed: reading it gives an empty input, and what
+ * is written to it is discarded. Otherwise the wake pipe, or a file opened later, would get its
+ * number. */
+static void em_open_closed_streams(void) {
+  for (int fd = STDIN_FILENO; fd <= STDERR_FILENO; fd++) {
+    if (fcntl(fd, F_GETFD) != -1 || errno != EBADF) continue;
+    /* The streams below are open, so this is the lowest free number, which `open` gives. */
+    if (open("/dev/null", O_RDWR) < 0) {
+      perror("emela: /dev/null");
+      abort();
+    }
+  }
+}
+
 /* The arguments of the process after the name of the program (`Args` of `Std.Process`). */
 static int em_argc = 0;
 static char **em_argv = NULL;
@@ -3308,8 +3322,10 @@ static char **em_argv = NULL;
 void em_start(int argc, char **argv) {
   if (em_started) return;
   em_started = true;
-  /* A write to a closed pipe fails with EPIPE instead (`[target.native.run]`). */
+  /* A write to a closed pipe fails with EPIPE instead (`[target.native.run]`), also of the messages
+   * below. */
   signal(SIGPIPE, SIG_IGN);
+  em_open_closed_streams();
   if (argc > 1 && argv != NULL) {
     em_argc = argc - 1;
     em_argv = argv + 1;
