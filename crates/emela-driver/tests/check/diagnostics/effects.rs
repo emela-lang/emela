@@ -1112,6 +1112,30 @@ fn not_an_effect() {
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
+/// `log.` whose operation is not written yet is a syntax error only: the alias is not a value
+/// there (E4404).
+#[test]
+fn effect_alias_before_a_dot_without_a_name() {
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"effect Logger {
+  fn info(msg: String) -> ()
+}
+
+fn write() -> () uses { Logger } {
+  log <- Logger
+  log.
+}
+"#,
+        )],
+        "home/main.emel",
+        &mut Typecheck::default(),
+    );
+    let codes: Vec<_> = analysis.diagnostics.iter().map(|d| d.code).collect();
+    assert_eq!(codes, [Some("E1101")]);
+}
+
 /// E2106 (`[effect.use]`): calling an operation directly on an effect name suggests declaring an
 /// effect alias (`x <- Effect`), not the deprecated `(use Effect).op(...)` form.
 #[test]

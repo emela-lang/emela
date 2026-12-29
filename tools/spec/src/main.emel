@@ -6,10 +6,20 @@
 # its copy of `spec/`. Paths of a decision file and of a proposal given by path are read from the
 # current directory.
 
-import Std.FileSystem.{FileSystem}
+import Std.FileSystem.{FileSystem, SystemFileSystem}
 import Std.Map
 import Std.Path
-import Std.Process.{Process, Args, Stdout, Stderr, ExitCode, EXIT_SUCCESS, EXIT_FAILURE}
+import Std.Process.{
+  Args,
+  SystemArgs,
+  Stdout,
+  SystemStdout,
+  Stderr,
+  SystemStderr,
+  ExitCode,
+  EXIT_SUCCESS,
+  EXIT_FAILURE,
+}
 import Proposal
 import Sections
 import Sections.{Section}
@@ -40,7 +50,9 @@ const USAGE: List[String] = [
 type Entry(file: String, fields: List[(String, Proposal.Value)], text: String, local: Bool)
 
 fn main() {
-  with Process {
+  # The handlers are listed one by one: 0.29.0, which CI uses, opens the layer `Process` only without
+  # parentheses, and 0.30 only with them.
+  with SystemArgs, SystemStdout, SystemStderr, SystemFileSystem {
     args <- Args
     run(args.list())
   }

@@ -520,7 +520,7 @@ impl<'s> Lower<'s> {
             let v = self.expr(op)?;
             vs.push(self.must_var(&v, "an operation's implementation"));
         }
-        let ty = self.intern(Type::Handler(effect));
+        let ty = self.intern(self.sh.core.handler_type(effect));
         self.emit(
             ty,
             Value::Handler {

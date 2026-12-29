@@ -103,6 +103,7 @@ pub(crate) fn module_docs(tree: &ast::SourceFile) -> HashMap<TextRange, String> 
             ast::LayerDecl,
             ast::TraitDecl,
             ast::OpSig,
+            ast::MemberSig,
             ast::Variant,
             ast::Field,
         );

@@ -100,7 +100,7 @@ fn runs(
 }
 
 /// Token then enclosing syntax nodes, innermost first, without duplicate ranges.
-/// At token boundaries prefer the token to the right, except for trivia.
+/// At token boundaries prefer the token to the right, except for whitespace, newlines and comments.
 pub fn selection_ranges(text: &str, offsets: &[TextSize]) -> Vec<Vec<TextRange>> {
     let root = emela_syntax::parse(text).syntax();
     offsets
@@ -117,7 +117,7 @@ fn selection(root: &SyntaxNode, offset: TextSize) -> Vec<TextRange> {
     let token = tokens
         .iter()
         .rev()
-        .find(|t| !t.kind().is_trivia())
+        .find(|t| !t.kind().is_trivia() && t.kind() != SyntaxKind::NEWLINE)
         .or_else(|| tokens.last());
     let mut ranges = match token {
         Some(token) => std::iter::once(token.text_range())

@@ -2922,8 +2922,7 @@ em_word em_task_end(em_task *h) {
     em_frame_push(fr);
     return em_zero();
   }
-  /* Interrupted before it waited. */
-  em_kernel_cancel(call);
+  /* Interrupted before it waited: `host_wait` has cancelled the call. */
   em_drop(call);
   return em_zero();
 }
