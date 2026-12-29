@@ -192,6 +192,63 @@ fn handlers_are_passed_as_evidence() {
     assert_eq!(run("evidence", m), "45\n");
 }
 
+/// The empty table is `null`, and a function that is given it extends it with its own handler.
+#[test]
+fn the_empty_evidence_table_is_null() {
+    let mut m = Module::new();
+    let counter = m.add_effect(EffectDef::new(
+        "Counter",
+        vec![OpDef::new("add", vec![TypeId::INT], TypeId::INT)],
+    ));
+
+    // fn doubled(ev) = with handler Counter { add(n) = n * 2 } { (use Counter).add(21) }
+    let doubled = m.declare("doubled", false);
+    let outer = m.local("ev", TypeId::EVIDENCE);
+    let counter_ty = m.handler(counter);
+    let h = m.local("h", counter_ty);
+    let inner = m.local("ev", TypeId::EVIDENCE);
+    let n = m.local("n", TypeId::INT);
+    let add_ty = m.fn_type(vec![TypeId::INT], TypeId::INT);
+    let handler = Expr::Handler {
+        name: "Doubler".into(),
+        effect: counter,
+        ops: vec![lambda(vec![n], add_ty, int_op(BinOp::Mul, var(n), int(2)))],
+    };
+    let add = Expr::Call {
+        callee: Callee::Op {
+            handler: Box::new(Expr::Use {
+                ctx: Box::new(var(inner)),
+                effect: counter,
+            }),
+            effect: counter,
+            op: 0,
+            ty_args: Vec::new(),
+        },
+        args: vec![int(21)],
+        fails: false,
+        suspends: false,
+    };
+    let table = Expr::Provide {
+        base: Some(Box::new(var(outer))),
+        bindings: vec![(counter, var(h))],
+    };
+    m.define(
+        doubled,
+        vec![outer],
+        TypeId::INT,
+        Expr::With {
+            binds: vec![WithBind::new(h, handler), WithBind::new(inner, table)],
+            body: Box::new(add),
+        },
+    );
+    let empty = Expr::Provide {
+        base: None,
+        bindings: Vec::new(),
+    };
+    main_fn(&mut m, TypeId::INT, call(doubled, vec![empty]));
+    assert_eq!(run("empty_evidence", m), "42\n");
+}
+
 #[test]
 fn host_strings_are_well_formed() {
     // `String.fromCharCode(0xD800)` returns a lone surrogate (spec 12.5).

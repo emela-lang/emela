@@ -15,6 +15,7 @@ Details of the conversion:
 - Two files that map to the same module name are a compile error. Files that differ only in case (`Foo.emel` and `foo.emel`) are also treated as duplicates.
 - The files inside a directory with an invalid name do not become modules.
 - Files and directories that start with `.`, and files other than `.emel` files, are ignored.
+- Experimental (`markup`). `.emelx` files become modules by the same rules. `view.emel` and `view.emelx` in one directory are duplicates (E2003). `main.emelx` and `lib.emelx` can be the entry and the library root. Where the feature is not enabled, `.emelx` files are ignored as any other file, and a diagnostic that a module or an entry is not found (E2004, E2007) names the feature when a `.emelx` file would give it.
 - `prelude.emel` directly under the source root, files with the same name as a core module (`string.emel`, `list.emel`, and so on), `std.emel`, `std/`, `rootstock.emel`, and `rootstock/` are reserved names and cannot be placed there (E2002). The modules of the std layers are placed under `Std`, so adding a module to std does not add reserved names (15.2).
 - A directory with an invalid name gets exactly one diagnostic, on that directory.
 - Directories are traversed in name order so that the order of diagnostics is deterministic.

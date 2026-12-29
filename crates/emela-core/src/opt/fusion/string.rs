@@ -22,7 +22,7 @@
 //! [`super::law`].
 
 use crate::intrinsics::Builtin;
-use crate::ir::{Expr, Module, StrPart, TypeId};
+use crate::ir::{Expr, Lit, Module, StrPart, TypeId};
 use crate::opt::{CoreFns, PassStats, each_body};
 
 use super::LawRun;
@@ -57,42 +57,40 @@ pub(super) fn concat(m: &mut Module, _core_fns: &CoreFns) -> LawRun {
 /// chain inside a leaf (for example inside a `let` body), which a second run would otherwise
 /// have to find, so the law is idempotent.
 fn rewrite(e: &mut Expr, changed: &mut u32) {
-    if let Some(fused) = fuse(e) {
-        *e = fused;
+    if leaves(e) >= 3 {
+        let mut parts = Vec::new();
+        flatten(std::mem::replace(e, Expr::Lit(Lit::Unit)), &mut parts);
+        *e = Expr::Concat(parts);
         *changed += 1;
     }
     crate::tail::for_each_child_mut(e, &mut |c| rewrite(c, changed));
 }
 
-/// The one concat for the append tree at `e`, or `None` if `e` is not a long enough chain.
-fn fuse(e: &Expr) -> Option<Expr> {
-    let mut leaves = Vec::new();
-    flatten(e, &mut leaves);
-    if leaves.len() < 3 {
-        return None;
+/// How many leaves the `String.append` tree at `e` has. An expression that is not an append is a
+/// tree of one leaf.
+fn leaves(e: &Expr) -> usize {
+    match e {
+        Expr::Builtin {
+            op: Builtin::StringAppend,
+            args,
+            ..
+        } => args.iter().map(leaves).sum(),
+        _ => 1,
     }
-    Some(Expr::Concat(
-        leaves
-            .into_iter()
-            .map(|leaf| StrPart::Value(leaf, TypeId::STRING))
-            .collect(),
-    ))
 }
 
-/// Collects the leaves of the `String.append` tree at `e`, in evaluation order.
-fn flatten(e: &Expr, leaves: &mut Vec<Expr>) {
-    if let Expr::Builtin {
-        op: Builtin::StringAppend,
-        ty_args,
-        args,
-    } = e
-    {
-        // The intrinsic takes no type arguments; a call of it always has exactly two arguments.
-        if ty_args.is_empty() && args.len() == 2 {
-            flatten(&args[0], leaves);
-            flatten(&args[1], leaves);
-            return;
+/// Moves the leaves of the `String.append` tree `e` to `parts`, in evaluation order.
+fn flatten(e: Expr, parts: &mut Vec<StrPart>) {
+    match e {
+        Expr::Builtin {
+            op: Builtin::StringAppend,
+            args,
+            ..
+        } => {
+            for operand in args {
+                flatten(operand, parts);
+            }
         }
+        leaf => parts.push(StrPart::Value(leaf, TypeId::STRING)),
     }
-    leaves.push(e.clone());
 }
