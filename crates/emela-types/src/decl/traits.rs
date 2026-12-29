@@ -824,7 +824,7 @@ fn register(
         let Ty::Fn(fn_ty) = &sig.scheme.ty else {
             continue;
         };
-        if fn_ty.params.len() != f.params.len() && !f.is_delegated {
+        if fn_ty.params.len() != f.params.len() {
             diags.push(Diagnostic {
                 span: Some(f.name.span),
                 kind: DiagnosticKind::ImplFnParamCount {

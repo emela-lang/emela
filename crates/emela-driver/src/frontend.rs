@@ -1,13 +1,14 @@
 //! Frontends plugging in emela-syntax's parser, name resolution and type checking.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use emela_resolve::hir::{DefId, DefKind, Program};
 use emela_resolve::{BuiltinModules, Import, ModuleId, ModuleName, NoBuiltins};
 use emela_syntax::ast::{self, AstNode};
 use emela_syntax::{Parse, SyntaxFeatures, SyntaxKind};
-use emela_types::{CheckOptions, ProgramTypes, check_program_with};
+use emela_types::{CheckOptions, check_program_with};
 use la_arena::ArenaMap;
 
 use crate::check::analysis::Analysis;
@@ -22,6 +23,7 @@ use crate::ide::hover::HoverInfo;
 use crate::ide::nav::{NavTarget, RenameError};
 use crate::ide::signature::SignatureInfo;
 use crate::ide::tokens::SemanticToken;
+use crate::library::Library;
 use crate::pipeline::{CORE_DIR, Checked, CoreSource, Frontend, Parsed};
 use crate::source::{FileId, SourceFile};
 use crate::target::Target;
@@ -31,6 +33,9 @@ use crate::target::Target;
 #[derive(Debug, Default)]
 pub struct ParseOnly {
     parses: ArenaMap<ModuleId, Parse>,
+    /// The files of the core when it is read from a directory (`[cmd.lib-dir]`); its other
+    /// sources are under [`CORE_DIR`].
+    core_files: HashSet<PathBuf>,
 }
 
 impl ParseOnly {
@@ -54,7 +59,11 @@ impl Frontend for ParseOnly {
         source: &SourceFile,
         features: SyntaxFeatures,
     ) -> Parsed {
-        let parse = if source.path().starts_with(CORE_DIR) {
+        // A file of the directory may also be read as the entry of a single file, which sees no
+        // feature of its own.
+        let is_core = source.path().starts_with(CORE_DIR)
+            || (self.core_files.contains(source.path()) && features == core_features());
+        let parse = if is_core {
             parse_core(source.text())
         } else {
             emela_syntax::parse_with(source.text(), features)
@@ -95,9 +104,13 @@ fn parse_core(text: &str) -> Parse {
     if let Some(parse) = parses.get(text) {
         return parse.clone();
     }
-    let parse = emela_syntax::parse_with(text, SyntaxFeatures::new(|_| true));
+    let parse = emela_syntax::parse_with(text, core_features());
     parses.insert(text.to_owned(), parse.clone());
     parse
+}
+
+fn core_features() -> SyntaxFeatures {
+    SyntaxFeatures::new(|_| true)
 }
 
 /// A frontend that resolves names after parsing ([`ParseOnly`]) and returns the resolver's
@@ -108,12 +121,14 @@ pub struct Resolve<B = NoBuiltins> {
     parse: ParseOnly,
     builtins: B,
     core: Vec<CoreSource>,
+    /// Where the host files of the core come from (its sources are `core`).
+    library: Library,
 }
 
 /// Reads the bundled core sources (`emela_core::core_sources()`). The compiler's default.
 impl Default for Resolve<NoBuiltins> {
     fn default() -> Self {
-        Resolve::new(NoBuiltins).with_core(CoreSource::bundled())
+        Resolve::new(NoBuiltins).with_library(&Library::default())
     }
 }
 
@@ -123,6 +138,7 @@ impl<B: BuiltinModules> Resolve<B> {
             parse: ParseOnly::new(),
             builtins,
             core: Vec::new(),
+            library: Library::default(),
         }
     }
 
@@ -133,8 +149,15 @@ impl<B: BuiltinModules> Resolve<B> {
 
     /// Passes the bundled core sources ([`Frontend::core_sources`]).
     pub fn with_core(mut self, core: Vec<CoreSource>) -> Self {
+        self.parse.core_files = core.iter().filter_map(|c| c.file.clone()).collect();
         self.core = core;
         self
+    }
+
+    /// Reads the bundled core, std and their host files from `library` (`[cmd.lib-dir]`).
+    pub fn with_library(mut self, library: &Library) -> Self {
+        self.library = library.clone();
+        self.with_core(library.sources())
     }
 }
 
@@ -250,6 +273,16 @@ impl<B: BuiltinModules> Typecheck<B> {
         }
     }
 
+    /// Reads the bundled core, std and their host files from `library` (`[cmd.lib-dir]`).
+    pub fn with_library(mut self, library: &Library) -> Self {
+        self.resolve = self.resolve.with_library(library);
+        self
+    }
+
+    pub(crate) fn library(&self) -> &Library {
+        &self.resolve.library
+    }
+
     /// `None` for modules that were not read.
     pub fn parse_of(&self, module: ModuleId) -> Option<&Parse> {
         self.resolve.parse_of(module)
@@ -353,6 +386,14 @@ impl<B: BuiltinModules> Frontend for Typecheck<B> {
         crate::ide::actions::code_actions(program, analysis, file, range)
     }
 
+    fn fix_all(program: &TypedProgram, analysis: &Analysis, file: FileId) -> Option<CodeAction> {
+        crate::ide::actions::fix_all(program, analysis, file)
+    }
+
+    fn lints(program: &TypedProgram, analysis: &Analysis) -> Vec<Diagnostic> {
+        crate::check::lints::lints(program, analysis)
+    }
+
     fn signature_help(
         program: &TypedProgram,
         analysis: &Analysis,
@@ -444,7 +485,6 @@ impl<B: BuiltinModules> Frontend for Typecheck<B> {
         self.http_service = emela_types::is_http_service(&hir);
         let mut types = check_program_with(&hir, &options);
         types.diags.extend(export_diagnostics);
-        drop_bound_item_helps(&mut diagnostics, &types, analysis);
         // Inference proceeds in call order, so sort by file and position like name resolution.
         let mut type_diagnostics: Vec<Diagnostic> = types
             .diags
@@ -528,6 +568,12 @@ impl<B: BuiltinModules> Lower<B> {
         }
     }
 
+    /// Reads the bundled core, std and their host files from `library` (`[cmd.lib-dir]`).
+    pub fn with_library(mut self, library: &Library) -> Self {
+        self.typecheck = self.typecheck.with_library(library);
+        self
+    }
+
     /// Selects the build target whose external functions are checked during lowering (spec 12.1).
     pub fn with_target(mut self, target: Target) -> Self {
         self.target = target;
@@ -578,6 +624,7 @@ impl<B: BuiltinModules> Frontend for Lower<B> {
             lower_typed(
                 analysis,
                 &typed,
+                self.typecheck.library(),
                 emela_core::Roots::Exported,
                 self.target,
                 self.optimize,
@@ -609,6 +656,7 @@ impl<B: BuiltinModules> Frontend for Lower<B> {
 pub(crate) fn lower_typed(
     analysis: &Analysis,
     typed: &TypedProgram,
+    library: &Library,
     roots: emela_core::Roots,
     target: Target,
     optimize: bool,
@@ -632,6 +680,7 @@ pub(crate) fn lower_typed(
         paths.insert(module, source.path());
         shown_paths.insert(module, analysis.sources.display_path(source.path()));
     }
+    let host_files = library.host_files();
     let input = emela_core::LowerInput {
         hir: &typed.hir,
         types: &typed.types,
@@ -641,7 +690,7 @@ pub(crate) fn lower_typed(
         tests: typed.tests.iter().map(|t| t.def).collect(),
         paths,
         shown_paths,
-        bundled_files: emela_core::bundled_files(),
+        bundled_files: &host_files,
         language: Some(target.language()),
     };
     match emela_core::lower_with(&input, roots, optimize) {
@@ -784,42 +833,6 @@ fn with_match_on_logical(
             .with_help(format!(
                 "to match on the right operand of `{op}` only, enclose it and the `match` in parentheses"
             )),
-    }
-}
-
-/// Leaves out the help of W4401 and E4404 that suggests a bound item where the body of the
-/// `with` that provides the effect also uses it by name: a bound item provides nothing by name,
-/// so the rewrite would send those uses to an outer handler (`[effect.with]`).
-fn drop_bound_item_helps(
-    diagnostics: &mut [Diagnostic],
-    types: &ProgramTypes,
-    analysis: &Analysis,
-) {
-    if types.bound_item_redirects.is_empty() {
-        return;
-    }
-    let redirects: Vec<crate::Span> = types
-        .bound_item_redirects
-        .iter()
-        .filter_map(|s| {
-            let &file = analysis.files.get(s.module)?;
-            Some(crate::Span::new(file, s.range))
-        })
-        .collect();
-    for d in diagnostics {
-        let suggests = matches!(
-            d.code,
-            Some(
-                crate::diagnostic::code::DEPRECATED_USE
-                    | crate::diagnostic::code::EFFECT_ALIAS_MISUSE
-            )
-        );
-        if suggests && matches!(&d.location, Some(Location::Span(s)) if redirects.contains(s)) {
-            d.notes.retain(|n| {
-                !(n.starts_with(crate::diagnostic::HELP_PREFIX)
-                    && n.contains(crate::diagnostic::NAMED_ITEM_SUGGESTION))
-            });
-        }
     }
 }
 
