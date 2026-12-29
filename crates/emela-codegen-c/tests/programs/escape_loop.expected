@@ -20,3 +20,4 @@ Array.from_list([4, 1, 2, 3])
 7
 "0 tick 1 [1, 2]"
 "0 tick 1 0"
+"0 got 2 then 1 [1, 2, 3]"

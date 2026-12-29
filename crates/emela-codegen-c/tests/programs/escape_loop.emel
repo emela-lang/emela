@@ -3,6 +3,8 @@
 # arm, with heap values in the errors and the loop variables, and in functions that suspend.
 
 import Std.Array.{Array}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Tasks}
 
 error Timeout
 error Rejected(reason: String, rest: List[Int])
@@ -169,6 +171,34 @@ fn poll_twice(n: Int, last: String) -> String uses { Tick } {
   }
 }
 
+## Waits for the next number of another task, which offers one at a time, and fails with it.
+fn receive(q: use Queue[Int]) -> Int fails Timeout | Rejected | QueueClosed uses { Io } {
+  n = q.take()
+  if n == 0 {
+    0
+  } else if n % 3 == 0 {
+    fail Timeout
+  } else {
+    fail Rejected(reason: "got #{n}", rest: [n, n + 1])
+  }
+}
+
+## Waits in the target, and in an arm with the caught fields and the loop variables held.
+fn waits(q: use Queue[Int], last: String, seen: List[Int]) -> String fails QueueClosed uses { Io } {
+  "#{receive(q)} #{last} #{seen}" escape {
+    Timeout -> waits(q, last, seen)
+    Rejected(reason:, rest:) -> {
+      next = q.take()
+      waits(q, "#{reason} then #{next}", [next, ..rest])
+    }
+  }
+}
+
+fn offer_down(q: use Queue[Int], n: Int) -> () fails QueueClosed uses { Io } {
+  q.offer(n)
+  if n > 0 { offer_down(q, n - 1) } else { () }
+}
+
 fn main() {
   _ = dbg(retry(1000000))
   _ = dbg(drain(200, "", []) escape { Fatal(at:) -> "fatal #{at}" })
@@ -185,6 +215,10 @@ fn main() {
   with Ticks {
     _ = dbg(poll(200000))
     _ = dbg(poll_twice(200000, "none"))
+  }
+  with q = Queue(capacity: 1), tasks = Tasks() {
+    _ = tasks.start(|| offer_down(q, 99999) escape { _ -> () })
+    _ = dbg(waits(q, "none", []) escape { _ -> "closed" })
   }
   ()
 }

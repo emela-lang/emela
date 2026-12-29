@@ -149,6 +149,21 @@ fn loopify_through_let_and_match() {
     );
 }
 
+/// `error Boom(Int)`
+fn boom_error(m: &mut Module) -> CtorRef {
+    let enum_id = m.add_enum(EnumDef {
+        name: "Boom".to_owned(),
+        params: 0,
+        variants: vec![VariantDef::positional("Boom", vec![TypeId::INT])],
+        error: true,
+        external: false,
+    });
+    CtorRef {
+        enum_id,
+        variant: 0,
+    }
+}
+
 /// The body of each arm of an `escape` in tail position is a tail position; its target and the
 /// guards of its arms are not (`[fn.loop]`).
 #[test]
@@ -160,16 +175,7 @@ fn loopify_through_escape_arms() {
     //   _ -> 1 + f(3)
     // }
     let mut m = Module::new();
-    let boom = CtorRef {
-        enum_id: m.add_enum(EnumDef {
-            name: "Boom".to_owned(),
-            params: 0,
-            variants: vec![VariantDef::positional("Boom", vec![TypeId::INT])],
-            error: true,
-            external: false,
-        }),
-        variant: 0,
-    };
+    let boom = boom_error(&mut m);
     let f = m.declare("f", true);
     let n = m.local("n", TypeId::INT);
     let at = m.local("at", TypeId::INT);
@@ -196,7 +202,9 @@ fn loopify_through_escape_arms() {
     };
     let body = program(n, &|l| call_f(var(l)));
     m.define(f, vec![n], TypeId::INT, body);
+    assert_eq!(verify(&m), Ok(()));
     assert!(tail::loopify_function(&mut m, f));
+    assert_eq!(verify(&m), Ok(()));
     let Expr::Loop { vars, body, .. } = &m.functions[f].body else {
         panic!()
     };
@@ -208,14 +216,19 @@ fn loopify_through_escape_arms() {
 #[test]
 fn loopify_leaves_escape_targets_and_guards() {
     let mut m = Module::new();
+    let boom = boom_error(&mut m);
     let f = m.declare("f", true);
     let n = m.local("n", TypeId::INT);
     let is_zero = bin(BinOp::Eq, OpTy::Int, call_fails(f, vec![int(0)]), int(0));
     let body = escape(
         call_fails(f, vec![var(n)]),
-        vec![arm_if(Pat::Wild, is_zero, int(0)), arm(Pat::Wild, int(1))],
+        vec![
+            arm_if(p_ctor(boom, vec![Pat::Wild]), is_zero, int(0)),
+            arm(Pat::Wild, int(1)),
+        ],
     );
     m.define(f, vec![n], TypeId::INT, body.clone());
+    assert_eq!(verify(&m), Ok(()));
     assert!(!tail::loopify_function(&mut m, f));
     assert_eq!(m.functions[f].body, body);
 }
