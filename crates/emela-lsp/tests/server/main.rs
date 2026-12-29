@@ -554,11 +554,19 @@ impl Client {
 
     /// Returns hints for the whole file as (line, column, label, left padding).
     fn inlay_hints(&mut self, path: &str) -> Option<Vec<(u32, u32, String, bool)>> {
+        self.inlay_hints_in(path, range((0, 0), (10_000, 0)))
+    }
+
+    fn inlay_hints_in(
+        &mut self,
+        path: &str,
+        requested: lsp::Range,
+    ) -> Option<Vec<(u32, u32, String, bool)>> {
         let id = self.request(
             InlayHintRequest::METHOD,
             json!({
                 "textDocument": { "uri": uri(path) },
-                "range": range((0, 0), (10_000, 0)),
+                "range": requested,
             }),
         );
         let result: Option<Vec<lsp::InlayHint>> =

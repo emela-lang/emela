@@ -3,10 +3,12 @@
 //! Shows types, E (error sets) and R (effect sets) that are not written in source, inline
 //! (spec 9.3).
 
+use std::collections::HashMap;
+
 use emela_resolve::ModuleId;
 use emela_resolve::hir::{
-    BinaryOp, Block, DefKind, Expr, ExprId, ExprKind, FnSig, Item, LocalId, LocalKind, PatKind,
-    Program, Res, Stmt,
+    BinaryOp, Block, Expr, ExprId, ExprKind, FnSig, Item, LocalId, LocalKind, PatKind, Program,
+    Res, Stmt,
 };
 use emela_syntax::ast::{self, AstNode};
 use emela_syntax::{SyntaxKind, SyntaxNode};
@@ -84,23 +86,22 @@ impl Hints<'_> {
                 continue;
             }
             let Some(name) = f.name() else { continue };
-            let Some(def) = hir.defs.iter().find_map(|(def, data)| {
-                (data.kind == DefKind::Fn
-                    && data
-                        .span
-                        .is_some_and(|s| s.module == self.module && s.range == name.text_range()))
-                .then_some(def)
-            }) else {
+            let range = name.text_range();
+            let Some(def) =
+                crate::ide::hover::preceding_item(self.program, self.module, range.start())
+            else {
                 continue;
             };
+            if hir.defs[def].span.map(|s| s.range) != Some(range) {
+                continue;
+            }
             let (Some(Item::Fn(item)), Some(sig)) = (hir.item(def), types.sigs.get(def)) else {
                 continue;
             };
             let Ty::Fn(fn_ty) = &sig.scheme.ty else {
                 continue;
             };
-            let params = sig.scheme.params.clone();
-            self.signature(f.syntax(), &item.sig, fn_ty, &params);
+            self.signature(f.syntax(), &item.sig, fn_ty, &sig.scheme.params);
         }
         self.local_fn_signatures(&tree);
     }
@@ -110,7 +111,7 @@ impl Hints<'_> {
     fn local_fn_signatures(&mut self, tree: &ast::SourceFile) {
         let hir = &self.program.hir;
         let types = &self.program.types;
-        let mut sigs: Vec<(TextRange, &FnSig, LocalId)> = Vec::new();
+        let mut sigs = HashMap::new();
         for (_, expr) in hir.exprs.iter() {
             if expr.span.module != self.module {
                 continue;
@@ -118,15 +119,18 @@ impl Hints<'_> {
             if let ExprKind::Block(block) = &expr.kind {
                 for stmt in &block.stmts {
                     if let Stmt::LocalFn(f) = stmt {
-                        sigs.push((hir.locals[f.local].span.range, &f.sig, f.local));
+                        sigs.entry(hir.locals[f.local].span.range)
+                            .or_insert((&f.sig, f.local));
                     }
                 }
             }
         }
+        if sigs.is_empty() {
+            return;
+        }
         for f in tree.syntax().descendants().filter_map(ast::LocalFn::cast) {
             let Some(name) = f.name() else { continue };
-            let Some(&(_, sig, local)) = sigs.iter().find(|(r, _, _)| *r == name.text_range())
-            else {
+            let Some(&(sig, local)) = sigs.get(&name.text_range()) else {
                 continue;
             };
             let Some(Ty::Fn(fn_ty)) = types.locals.get(local) else {

@@ -286,6 +286,44 @@ fn selections_are_strictly_nested_and_handle_empty_or_broken_files() {
     );
 }
 
+#[test]
+fn inlay_hints_use_the_enclosing_generic_function_even_in_a_partial_range() {
+    let text = "fn first[A](x: A) {
+  y = x
+  y
+}
+
+type Mark(value: Int)
+
+fn second[B](x: B) {
+  fn inner(z: B) { z }
+  y = inner(x)
+  y
+}
+";
+    let (analysis, program) = checked(&[("/app/Pome.toml", ""), ("/app/src/main.emel", text)]);
+    let file = analysis
+        .sources
+        .file_id(Path::new("/app/src/main.emel"))
+        .unwrap();
+    let hints = |range| {
+        Typecheck::inlay_hints(&program, &analysis, file, range)
+            .into_iter()
+            .map(|h| (h.offset, h.label))
+            .collect::<Vec<_>>()
+    };
+    let start = at(text, " { z }");
+    let end = at(text, " = inner(x)");
+    assert_eq!(
+        hints(TextRange::new(start, end)),
+        [(start, "-> B".to_owned()), (end, ": B".to_owned())]
+    );
+    assert_eq!(
+        hints(TextRange::empty(at(text, " = x"))),
+        [(at(text, " = x"), ": A".to_owned())]
+    );
+}
+
 /// At the end of a line, the token before the newline is selected, as before other whitespace
 /// (`[lsp.structure]`, issue #1421).
 #[test]

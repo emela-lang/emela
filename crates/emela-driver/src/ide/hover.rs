@@ -1132,6 +1132,24 @@ pub(crate) fn label_text(program: &TypedProgram, def: DefId) -> Option<String> {
     Some(format!("effect {} of {base}{default}", hir.defs[def].name))
 }
 
+/// The last top-level declaration starting at or before `offset`. The resolver records
+/// module items in source order, with a name span (the whole item for an impl).
+/// The caller checks the exact name or body, since the offset can be between items.
+pub(super) fn preceding_item(
+    program: &TypedProgram,
+    module: emela_resolve::ModuleId,
+    offset: TextSize,
+) -> Option<DefId> {
+    let hir = &program.hir;
+    let items = &hir.modules.get(module)?.items;
+    let end = items.partition_point(|&def| {
+        hir.defs[def]
+            .span
+            .is_some_and(|span| span.range.start() <= offset)
+    });
+    items[..end].last().copied()
+}
+
 /// The definition whose body contains `offset`: a top-level fn or const, a default function of a
 /// trait, or a function of an impl.
 pub(crate) fn enclosing_def(
@@ -1140,18 +1158,24 @@ pub(crate) fn enclosing_def(
     offset: TextSize,
 ) -> Option<DefId> {
     let hir = &program.hir;
-    hir.defs.iter().map(|(def, _)| def).find(|&def| {
-        let body = match hir.item(def) {
-            Some(Item::Fn(item) | Item::TraitFn(item)) => item.body,
-            Some(Item::Const(item)) => Some(item.value),
-            Some(_) => None,
-            None => hir.impl_fn(def).and_then(|(_, f)| f.body),
-        };
-        body.is_some_and(|body| {
-            let span = hir.exprs[body].span;
-            span.module == module && span.range.contains(offset)
-        })
-    })
+    let contains = |body: emela_resolve::hir::ExprId| {
+        let span = hir.exprs[body].span;
+        span.module == module && span.range.contains(offset)
+    };
+    let def = preceding_item(program, module, offset)?;
+    match hir.item(def)? {
+        Item::Fn(item) => item.body.filter(|&body| contains(body)).map(|_| def),
+        Item::Const(item) => contains(item.value).then_some(def),
+        Item::Trait(tr) => tr.fns.iter().copied().find(|&f| {
+            matches!(hir.item(f), Some(Item::TraitFn(item)) if item.body.is_some_and(contains))
+        }),
+        Item::Impl(imp) => imp
+            .fns
+            .iter()
+            .find(|f| f.body.is_some_and(contains))
+            .map(|f| f.def),
+        _ => None,
+    }
 }
 
 /// The marker placed before the type of a suspend fn (effect operations and
