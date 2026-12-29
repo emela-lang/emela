@@ -434,6 +434,7 @@ impl Walk<'_> {
 fn reads_argument(op: Builtin, index: usize) -> bool {
     match op {
         Builtin::ArraySet | Builtin::ArrayStoreUnchecked => index == 1,
+        Builtin::ArraySwap => index >= 1,
         // The array and the index; the default of `get_or` is argument 2.
         Builtin::ArrayGet | Builtin::ArrayGetOr | Builtin::ArrayLoadUnchecked => index <= 1,
         Builtin::ArraySize

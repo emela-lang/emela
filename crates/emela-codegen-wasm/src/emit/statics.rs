@@ -274,6 +274,50 @@ impl Builder<'_> {
         o
     }
 
+    /// A promoted static constant heap object (`rc == 0`) with compile-time constant slot words.
+    pub(crate) fn static_obj(&mut self, desc: u32, slots: &[StaticSlot]) -> u32 {
+        let key = (desc, slots.to_vec());
+        if let Some(&o) = self.static_objs.get(&key) {
+            return o;
+        }
+        let o = self.alloc_static(HDR + slots.len() as u32 * 8);
+        self.write_u32(o + 8, desc);
+        for (i, slot) in slots.iter().enumerate() {
+            let off = (o + HDR + i as u32 * 8) as usize;
+            match *slot {
+                StaticSlot::I32(n) => self.data[off..off + 4].copy_from_slice(&n.to_le_bytes()),
+                StaticSlot::Ptr(p) => self.data[off..off + 4].copy_from_slice(&p.to_le_bytes()),
+                StaticSlot::I64(n) => self.data[off..off + 8].copy_from_slice(&n.to_le_bytes()),
+                StaticSlot::F64(b) => self.data[off..off + 8].copy_from_slice(&b.to_le_bytes()),
+            }
+        }
+        self.static_objs.insert(key, o);
+        o
+    }
+
+    pub(crate) fn static_const(&mut self, c: &Const) -> StaticSlot {
+        match c {
+            Const::Int(n) => StaticSlot::I32(*n),
+            Const::Int64(n) => StaticSlot::I64(*n),
+            Const::Float(x) => StaticSlot::F64(x.to_bits()),
+            Const::Bool(b) => StaticSlot::I32(i32::from(*b)),
+            Const::String(s) => StaticSlot::Ptr(self.string_literal(s.as_bytes())),
+            Const::Unit => StaticSlot::I32(0),
+        }
+    }
+
+    pub(super) fn static_slot_of(&mut self, cx: &FnCtx, o: &Operand) -> Option<StaticSlot> {
+        match o {
+            Operand::Const(c) => Some(self.static_const(c)),
+            Operand::Var(v) => {
+                if cx.aggregate(*v).is_some() {
+                    return None;
+                }
+                cx.static_vars.get(v).copied()
+            }
+        }
+    }
+
     /// A static closure record (rc == 0) without captures.
     pub(crate) fn static_closure(&mut self, function: FnId) -> u32 {
         if let Some(&o) = self.static_closures.get(&function) {

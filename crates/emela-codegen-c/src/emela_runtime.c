@@ -191,20 +191,45 @@ em_ref em_alloc_slow(const em_desc *desc, size_t nslots) {
 void em_free(em_ref o) {
   em_ref stack = NULL;
   em_ref x = o;
+  int64_t freed = 0;
   for (;;) {
     const em_desc *d = x->hdr.desc;
+    em_ref next = NULL;
 #define EM_RELEASE_CHILD(c)                                           \
   do {                                                               \
     em_ref c_ = (c);                                                 \
     if (c_ != NULL && c_->hdr.u.h.rc != 0 && --c_->hdr.u.h.rc == 0) { \
-      c_->hdr.u.next = stack;                                        \
-      stack = c_;                                                    \
+      if (next == NULL) {                                            \
+        next = c_;                                                   \
+      } else {                                                       \
+        c_->hdr.u.next = stack;                                      \
+        stack = c_;                                                  \
+      }                                                              \
     }                                                                \
   } while (0)
     switch (d->kind) {
       case EM_KIND_FIELDS: {
         const uint8_t *refs = d->refs;
         uint32_t n = d->nfields;
+        if (EM_LIKELY(n == 2)) {
+          if (refs[0]) EM_RELEASE_CHILD(x->slots[0].p);
+          if (refs[1]) EM_RELEASE_CHILD(x->slots[1].p);
+          x->hdr.u.next = em_bins[2];
+          em_bins[2] = x;
+          EM_POISON(x, 2);
+          freed++;
+          if (next != NULL) {
+            x = next;
+            continue;
+          }
+          if (stack == NULL) {
+            em_live -= freed;
+            return;
+          }
+          x = stack;
+          stack = x->hdr.u.next;
+          continue;
+        }
         for (uint32_t i = 0; i < n; i++) {
           if (refs[i]) EM_RELEASE_CHILD(x->slots[i].p);
         }
@@ -229,8 +254,15 @@ void em_free(em_ref o) {
     }
 #undef EM_RELEASE_CHILD
     em_release_block(x);
-    em_live--;
-    if (stack == NULL) return;
+    freed++;
+    if (next != NULL) {
+      x = next;
+      continue;
+    }
+    if (stack == NULL) {
+      em_live -= freed;
+      return;
+    }
     x = stack;
     stack = x->hdr.u.next;
   }
@@ -888,6 +920,38 @@ em_ref em_array_set(em_ref a, int32_t index, em_word value) {
   }
   if (ref) em_dup(value.p);
   out->slots[1 + index] = value;
+  return out;
+}
+
+em_ref em_array_swap(em_ref a, int32_t i, int32_t j) {
+  int64_t n = EM_ARRAY_LEN(a);
+  if (i < 0 || i >= n || j < 0 || j >= n) {
+    int32_t bad = (i < 0 || i >= n) ? i : j;
+    char msg[96];
+    snprintf(msg, sizeof msg, "Array.swap was given position %" PRId32 " in an array of size %" PRId64,
+             bad, n);
+    em_drop(a);
+    em_raise_cstr(msg);
+    return NULL;
+  }
+  if (i == j) return a;
+  em_ref out;
+  if (a->hdr.u.h.rc == 1) {
+    out = a;
+  } else {
+    out = em_array_copy(a, 0, n);
+    em_drop(a);
+  }
+  /* Swapping two elements in place preserves the multiset of references in `out`, so no reference
+   * counts change for either 1-word elements or inline value-aggregates. */
+  size_t nwords = EM_ARRAY_STRIDE(out) / sizeof(em_word);
+  em_word *pa = (em_word *)em_array_at(out, i);
+  em_word *pb = (em_word *)em_array_at(out, j);
+  for (size_t k = 0; k < nwords; k++) {
+    em_word tmp = pa[k];
+    pa[k] = pb[k];
+    pb[k] = tmp;
+  }
   return out;
 }
 

@@ -377,28 +377,10 @@ impl Rules {
 }
 
 impl Default for Rules {
-    /// Every rule of the default pipeline on; `bounds` and `cse` off.
-    ///
-    /// This is the default pipeline (A10/PR-019). [`Rules::all`] differs only in the two flags
-    /// that are not in the default pipeline yet (A11/PR-040, A12/PR-041).
+    /// Every implemented rule of the pipeline on, including `bounds` (A11/PR-040) and `cse`
+    /// (A12/PR-041).
     fn default() -> Self {
-        Self {
-            zeta: true,
-            beta: true,
-            eta: true,
-            iota: true,
-            rebuild: true,
-            delta: true,
-            fold: true,
-            algebra: true,
-            bounds: false,
-            cse: false,
-            flatten: true,
-            project: true,
-            copy: true,
-            dead: true,
-            in_range: true,
-        }
+        Self::all()
     }
 }
 
@@ -445,6 +427,9 @@ pub enum CoreFn {
     /// `Std.Array.fold`, which the array fold law matches (D4/PR-031). As with [`CoreFn::ArrayMap`],
     /// δ already left it as a call.
     ArrayFold,
+    /// `Std.Array.generate`, which the range-array fusion lowers directly to `ArrayMapRange` when
+    /// its callback is pure.
+    ArrayGenerate,
     /// A function of the scheduler whose calls [`suspension`] answers in a program that cannot
     /// suspend. It is only recorded until then.
     Answered,
@@ -467,6 +452,8 @@ pub struct Stats {
     /// guards. The historical name; it no longer counts a `let` copied out of a loop, because copy
     /// propagation is ζ reduction.
     pub hoist: u32,
+    /// Pure, total, allocation-free loop-invariant expressions hoisted by [`r#loop::licm`].
+    pub licm: u32,
     /// `Option.or(Array.get(a, i), d)` rewritten to the internal `ArrayGetOr`.
     pub option_or: u32,
     /// Loop variables removed by [`r#loop::invariant_vars`] because every `Recur` of their loop
@@ -583,6 +570,7 @@ impl Stats {
     /// the sweep count alone; merging the results of two runs adds their sweeps.
     pub fn merge(&mut self, other: Stats) {
         self.hoist += other.hoist;
+        self.licm += other.licm;
         self.invariant_vars += other.invariant_vars;
         self.split_vars += other.split_vars;
         self.option_or += other.option_or;
@@ -634,6 +622,7 @@ impl Stats {
     /// a change either: a rule that declines every site did not rewrite the module.
     pub fn is_empty(&self) -> bool {
         self.hoist == 0
+            && self.licm == 0
             && self.invariant_vars == 0
             && self.split_vars == 0
             && self.option_or == 0
@@ -786,12 +775,21 @@ pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
             sweep.algebra += done.applied;
             sweep.deopt += done.deopt;
             check_after(m, done.applied > 0);
+            let done = reduce::strength(m);
+            sweep.algebra += done.applied;
+            sweep.deopt += done.deopt;
+            check_after(m, done.applied > 0);
         }
         if rules.cse {
             let done = reduce::cse(m);
             sweep.cse += done.applied;
             sweep.deopt += done.deopt;
             check_after(m, done.applied > 0);
+        }
+        if rules.zeta && rules.algebra {
+            let done = r#loop::licm(m);
+            sweep.merge(done);
+            check_after(m, !done.is_empty());
         }
         if rules.eta {
             let done = reduce::eta(m);
@@ -853,6 +851,12 @@ pub(crate) fn after_monomorphization(
         stats.deopt += done.deopt;
         check_after(m, done.applied > 0);
     }
+    if rules.bounds {
+        let done = reduce::bounds(m);
+        stats.bounds += done.applied;
+        stats.deopt += done.deopt;
+        check_after(m, done.applied > 0);
+    }
     if rules.delta {
         let done = reduce::delta(m, core_fns);
         stats.delta += done.applied;
@@ -862,6 +866,11 @@ pub(crate) fn after_monomorphization(
     let done = elementwise::run(m, options);
     stats.merge(done);
     check_after(m, !done.is_empty());
+    if rules.zeta && rules.algebra {
+        let done = r#loop::licm(m);
+        stats.merge(done);
+        check_after(m, !done.is_empty());
+    }
     stats.ceval += ceval::ceval(m, ceval_fuel);
     check(m);
     stats
@@ -1031,16 +1040,8 @@ mod tests {
                 || none.cse)
         );
 
-        assert_eq!(
-            Rules::default(),
-            Rules {
-                bounds: false,
-                cse: false,
-                ..all
-            }
-        );
+        assert_eq!(Rules::default(), all);
         assert_ne!(Rules::default(), none);
-        assert_ne!(Rules::default(), all);
     }
 
     /// The empty rules do not change the convergence of the pipeline: an empty module takes one

@@ -449,12 +449,18 @@ impl Cloner {
                 on_suspend,
             } => {
                 value.for_each_var_mut(|v| *v = self.use_(*v));
-                if let Value::Call { on_fail, .. } | Value::Fiber { on_fail, .. } = &mut value
-                    && let Some(OnFail::Handle { error, body }) = on_fail
-                {
-                    let e = self.def(f, *error);
-                    let b = self.seq(f, *body);
-                    *on_fail = Some(OnFail::Handle { error: e, body: b });
+                if let Value::Call { on_fail, .. } | Value::Fiber { on_fail, .. } = &mut value {
+                    match on_fail {
+                        Some(OnFail::Handle { error, body }) => {
+                            let e = self.def(f, *error);
+                            let b = self.seq(f, *body);
+                            *on_fail = Some(OnFail::Handle { error: e, body: b });
+                        }
+                        Some(OnFail::Break(l)) => {
+                            *l = self.labels.get(l).copied().unwrap_or(*l);
+                        }
+                        Some(OnFail::Propagate) | None => {}
+                    }
                 }
                 let on_suspend = on_suspend.map(|s| Suspend {
                     state: s.state,

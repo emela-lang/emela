@@ -1316,6 +1316,7 @@ impl<'a> Lowerer<'a> {
             // a user's.
             ("Std.Array", "map") => Some(CoreFn::ArrayMap),
             ("Std.Array", "fold") => Some(CoreFn::ArrayFold),
+            ("Std.Array", "generate") => Some(CoreFn::ArrayGenerate),
             (suspension::SCHEDULER, _) if suspension::is_answered(name) => Some(CoreFn::Answered),
             _ => None,
         }

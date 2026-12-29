@@ -32,6 +32,12 @@ pub fn repeat[A](value: A, count: Int) -> Array[A] {
   fill(value, count)
 }
 
+## Calls `f` for each position from `0` to `count - 1` in order, collecting the results into an
+## array. Empty if `count` is not positive.
+pub fn generate[A](count: Int, f: fn(Int) -> A) -> Array[A] {
+  from_list(List.map(List.range(0, count), f))
+}
+
 # `repeat` as a builtin. Written over `from_list`, it would make a list of the copies first. The
 # optimiser can remove that list (`range_map_array`), but on native and WASM the loop it leaves
 # calls a function for each element and may raise a defect, so each call of a function that
@@ -53,10 +59,15 @@ pub fn is_empty[A](a: Array[A]) -> Bool {
 pub fn get[A](a: Array[A], index: Int) -> Option[A]
 
 ## The elements of `a` with the one at `index` replaced by `value`. A defect if `index` is out of
-## range or negative. On WASM and C, it updates `a` in place when `a` is referred to from nowhere
-## else.
+## range or negative. Updates `a` in place when `a` is referred to from nowhere else.
 @intrinsic
 pub fn set[A](a: Array[A], index: Int, value: A) -> Array[A]
+
+## The elements of `a` with the elements at `i` and `j` exchanged. A defect if `i` or `j` is out
+## of range or negative (checking `i` first). Updates `a` in place in O(1) without refcounting
+## when `a` is referred to from nowhere else.
+@intrinsic
+pub fn swap[A](a: Array[A], i: Int, j: Int) -> Array[A]
 
 ## The elements from `from` inclusive to `to` exclusive. Both are clamped to 0 to `size(a)`; empty
 ## if `from` is not less than `to`.

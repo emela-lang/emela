@@ -244,6 +244,15 @@ const DESC_STRIDE: u32 = 32;
 /// The descriptor kind of an array.
 const DESC_KIND_ARRAY: u32 = 2;
 
+/// Compile-time constant slot value inside a promoted static WASM heap object (`rc == 0`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum StaticSlot {
+    I32(i32),
+    I64(i64),
+    F64(u64),
+    Ptr(u32),
+}
+
 pub(crate) struct Builder<'m> {
     pub(crate) m: &'m Module,
     /// The representation options (see [`WasmOptions`]).
@@ -287,6 +296,7 @@ pub(crate) struct Builder<'m> {
     strs: FxHashMap<Vec<u8>, u32>,
     nullary: FxHashMap<u32, u32>,
     static_closures: FxHashMap<FnId, u32>,
+    static_objs: FxHashMap<(u32, Vec<StaticSlot>), u32>,
     /// The function index of a const's body (the wrapper has `fn_index`).
     const_inits: FxHashMap<FnId, u32>,
     /// The static cell of a const.
@@ -349,6 +359,7 @@ impl<'m> Builder<'m> {
             strs: FxHashMap::default(),
             nullary: FxHashMap::default(),
             static_closures: FxHashMap::default(),
+            static_objs: FxHashMap::default(),
             const_inits: FxHashMap::default(),
             const_cells: FxHashMap::default(),
             errors: Vec::new(),
@@ -490,6 +501,7 @@ impl<'m> Builder<'m> {
                     | Builtin::ArrayLoadUnchecked
                     | Builtin::ArrayStoreUnchecked
                     | Builtin::ArraySet
+                    | Builtin::ArraySwap
                     | Builtin::ArraySlice
                     | Builtin::ArrayConcat
                     | Builtin::ArrayMapRange
@@ -1087,8 +1099,12 @@ impl<'m> Builder<'m> {
     ) {
         match value {
             Value::Const(c) => {
+                let slot = self.static_const(c);
                 self.const_val(ins, c);
                 self.assign(cx, ins, dst, c.repr());
+                if let Some(d) = dst {
+                    cx.record_static(d, slot);
+                }
             }
             Value::Prim { op, ty, args } => {
                 for a in args {
@@ -1106,6 +1122,7 @@ impl<'m> Builder<'m> {
                     if let Some(d) = dst {
                         ins.i32_const(ctor.variant as i32);
                         ins.local_set(cx.local(d));
+                        cx.record_static(d, StaticSlot::I32(ctor.variant as i32));
                     }
                     return;
                 }
@@ -1119,6 +1136,7 @@ impl<'m> Builder<'m> {
                     self.assign(cx, ins, Some(d), Repr::Ref);
                     return;
                 }
+                let is_error = def.error;
                 let refs: Vec<bool> = args
                     .iter()
                     .map(|a| Self::operand_repr(cx.f, a) == Repr::Ref)
@@ -1126,13 +1144,13 @@ impl<'m> Builder<'m> {
                 let key = DescKey {
                     kind: 0,
                     tag: ctor.variant as u32,
-                    enum_id: if def.error {
+                    enum_id: if is_error {
                         ix(ctor.enum_id) as i32
                     } else {
                         -1
                     },
                     name: def.variants[ctor.variant].name.clone(),
-                    show: if def.error {
+                    show: if is_error {
                         self.error_shows.get(&ctor.enum_id).copied()
                     } else {
                         None
@@ -1146,7 +1164,20 @@ impl<'m> Builder<'m> {
                     if let Some(d) = dst {
                         ins.i32_const(o as i32);
                         ins.local_set(cx.local(d));
+                        cx.record_static(d, StaticSlot::Ptr(o));
                     }
+                } else if !is_error
+                    && cx.cell.is_none()
+                    && let Some(d) = dst
+                    && let Some(slots) = args
+                        .iter()
+                        .map(|a| self.static_slot_of(cx, a))
+                        .collect::<Option<Vec<_>>>()
+                {
+                    let o = self.static_obj(desc, &slots);
+                    ins.i32_const(o as i32);
+                    ins.local_set(cx.local(d));
+                    cx.record_static(d, StaticSlot::Ptr(o));
                 } else {
                     self.alloc_value(cx, ins, dst, desc, args);
                 }
@@ -1211,13 +1242,58 @@ impl<'m> Builder<'m> {
                     stride: 0,
                 });
                 let elems = elems.clone();
-                self.alloc_value(cx, ins, dst, desc, &elems);
+                if !elems.is_empty()
+                    && cx.cell.is_none()
+                    && let Some(d) = dst
+                    && let Some(slots) = elems
+                        .iter()
+                        .map(|a| self.static_slot_of(cx, a))
+                        .collect::<Option<Vec<_>>>()
+                {
+                    let o = self.static_obj(desc, &slots);
+                    ins.i32_const(o as i32);
+                    ins.local_set(cx.local(d));
+                    cx.record_static(d, StaticSlot::Ptr(o));
+                } else {
+                    self.alloc_value(cx, ins, dst, desc, &elems);
+                }
             }
             Value::List { elems, tail } => {
                 let Some(d) = dst else {
                     self.internal(format!("list without a destination in {}", cx.f.name));
                     return;
                 };
+                if elems.is_empty() && tail.is_none() {
+                    ins.i32_const(0);
+                    ins.local_set(cx.local(d));
+                    cx.record_static(d, StaticSlot::Ptr(0));
+                    return;
+                }
+                if cx.cell.is_none() {
+                    let static_tail = match tail {
+                        None => Some(0u32),
+                        Some(t) => match self.static_slot_of(cx, t) {
+                            Some(StaticSlot::Ptr(p)) => Some(p),
+                            _ => None,
+                        },
+                    };
+                    if let Some(mut acc) = static_tail
+                        && let Some(slots) = elems
+                            .iter()
+                            .map(|e| self.static_slot_of(cx, e))
+                            .collect::<Option<Vec<_>>>()
+                    {
+                        for (e, s) in elems.iter().zip(slots).rev() {
+                            let head_ref = Self::operand_repr(cx.f, e) == Repr::Ref;
+                            let desc = self.list_desc(head_ref);
+                            acc = self.static_obj(desc, &[s, StaticSlot::Ptr(acc)]);
+                        }
+                        ins.i32_const(acc as i32);
+                        ins.local_set(cx.local(d));
+                        cx.record_static(d, StaticSlot::Ptr(acc));
+                        return;
+                    }
+                }
                 // The tail lives in a scratch local while the cells are built; `List` and the
                 // operations below are ANF, so one temporary is enough.
                 let tmp = cx.scratch(Repr::Ref, 0);
@@ -1279,6 +1355,7 @@ impl<'m> Builder<'m> {
                     if let Some(d) = dst {
                         ins.i32_const(o as i32);
                         ins.local_set(cx.local(d));
+                        cx.record_static(d, StaticSlot::Ptr(o));
                     }
                     return;
                 }
@@ -1633,6 +1710,10 @@ struct FnCtx<'a> {
     /// The cell that the next allocation of the statement being emitted writes into
     /// ([`Function::reuse`]).
     cell: Option<VarId>,
+    /// SSA variables in the current dominating scope whose values are compile-time constants or
+    /// static heap objects (`rc == 0`).
+    static_vars: FxHashMap<VarId, StaticSlot>,
+    static_trail: Vec<VarId>,
 }
 
 impl<'a> FnCtx<'a> {
@@ -1723,6 +1804,23 @@ impl<'a> FnCtx<'a> {
             decls,
             labels: Vec::new(),
             cell: None,
+            static_vars: FxHashMap::default(),
+            static_trail: Vec::new(),
+        }
+    }
+
+    fn record_static(&mut self, v: VarId, slot: StaticSlot) {
+        if let std::collections::hash_map::Entry::Vacant(e) = self.static_vars.entry(v) {
+            e.insert(slot);
+            self.static_trail.push(v);
+        }
+    }
+
+    fn pop_statics(&mut self, mark: usize) {
+        while self.static_trail.len() > mark {
+            if let Some(v) = self.static_trail.pop() {
+                self.static_vars.remove(&v);
+            }
         }
     }
 

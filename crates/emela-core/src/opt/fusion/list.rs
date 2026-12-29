@@ -167,8 +167,52 @@ fn rewrite_map_array(m: &mut Module, e: &mut Expr, core_fns: &CoreFns, changed: 
     crate::tail::for_each_child_mut(e, &mut |c| rewrite_map_array(m, c, core_fns, changed));
 }
 
-/// `Array.from_list(List.map(List.range(lo, hi), f))` as the internal `ArrayMapRange(lo, hi, f)`.
+/// `Array.from_list(List.map(List.range(lo, hi), f))` or `Array.generate(count, f)` as the
+/// internal `ArrayMapRange(lo, hi, f)`.
 fn fuse_map_array(m: &mut Module, e: &Expr, core_fns: &CoreFns) -> Option<Expr> {
+    if let Expr::Call {
+        callee: Callee::Direct { f, ty_args },
+        args,
+        fails: false,
+        suspends: false,
+    } = e
+        && core_fns.get(f) == Some(&CoreFn::ArrayGenerate)
+    {
+        let (b, count, step_expr, ev) = if ty_args.len() == 3 && args.len() == 3 {
+            (ty_args[0], &args[0], &args[1], Some(&args[2]))
+        } else if ty_args.is_empty() && args.len() == 2 {
+            let Type::Array(b) = *m.ty(m.functions[*f].ret) else {
+                return None;
+            };
+            (b, &args[0], &args[1], None)
+        } else {
+            return None;
+        };
+        if matches!(m.ty(b), Type::Unit | Type::Never) {
+            return None;
+        }
+        let f_ty = param_type(m, *f, 1, ty_args);
+        let Type::Fn(ft) = m.ty(f_ty) else {
+            return None;
+        };
+        if ft.fails || ft.suspends || ft.uses || ft.params != [TypeId::INT] || ft.ret != b {
+            return None;
+        }
+        let step = if ft.ev {
+            step_without_ev(m, step_expr, ev?, b)?
+        } else {
+            step_expr.clone()
+        };
+        let step_ty = match &step {
+            Expr::Lambda { ty, .. } => *ty,
+            _ => f_ty,
+        };
+        return Some(Expr::Builtin {
+            op: Builtin::ArrayMapRange,
+            ty_args: vec![b, step_ty],
+            args: vec![Expr::Lit(Lit::Int(0)), count.clone(), step],
+        });
+    }
     let Expr::Builtin {
         op: Builtin::ArrayFromList,
         ty_args: array_ty_args,

@@ -134,6 +134,147 @@ pub fn of_body(m: &Module, body: &Expr) -> SizeFacts {
     walk.facts
 }
 
+/// Recognizes a simple 0-based (or natural-start) unit-step counted loop:
+/// `loop(i = lo, ...) { if i < hi { step_branch } else { exit_branch } }`
+/// (or with `hi > i`, `i >= hi`, `hi <= i`), where `hi` does not mention any loop variable,
+/// `exit_branch` has no `Recur` of this loop, and every `Recur` in `step_branch` passes `i + 1`
+/// at `i`'s slot.
+pub(in crate::opt) fn counted_loop<'a>(
+    vars: &'a [Local],
+    inits: &'a [Expr],
+    body: &'a Expr,
+) -> Option<(Local, &'a Expr, &'a Expr, &'a Expr, &'a Expr)> {
+    let Expr::If { cond, then, else_ } = body else {
+        return None;
+    };
+    let Expr::Binary {
+        op,
+        ty: OpTy::Int,
+        lhs,
+        rhs,
+    } = cond.as_ref()
+    else {
+        return None;
+    };
+    let (counter, hi, step_branch, exit_branch) = match (op, lhs.as_ref(), rhs.as_ref()) {
+        (BinOp::Lt, Expr::Var(i), hi) => (*i, hi, then.as_ref(), else_.as_ref()),
+        (BinOp::Gt, hi, Expr::Var(i)) => (*i, hi, then.as_ref(), else_.as_ref()),
+        (BinOp::Ge, Expr::Var(i), hi) => (*i, hi, else_.as_ref(), then.as_ref()),
+        (BinOp::Le, hi, Expr::Var(i)) => (*i, hi, else_.as_ref(), then.as_ref()),
+        _ => return None,
+    };
+    let slot = vars.iter().position(|&v| v == counter)?;
+    if vars.iter().any(|&v| mentions_local(hi, v)) {
+        return None;
+    }
+    if has_own_recur(exit_branch) {
+        return None;
+    }
+    if !every_own_recur_steps_by_one(step_branch, slot, counter) {
+        return None;
+    }
+    Some((counter, &inits[slot], hi, step_branch, exit_branch))
+}
+
+/// Mutable variant of [`counted_loop`] returning `(counter, step_branch_mut)` for rewriting.
+pub(in crate::opt) fn counted_loop_mut<'a>(
+    vars: &'a [Local],
+    inits: &'a [Expr],
+    body: &'a mut Expr,
+) -> Option<(Local, &'a mut Expr)> {
+    let (counter, then_is_step) = {
+        let Expr::If { cond, then, else_ } = &*body else {
+            return None;
+        };
+        let Expr::Binary {
+            op,
+            ty: OpTy::Int,
+            lhs,
+            rhs,
+        } = cond.as_ref()
+        else {
+            return None;
+        };
+        let (counter, hi, step_branch, exit_branch, then_is_step) =
+            match (op, lhs.as_ref(), rhs.as_ref()) {
+                (BinOp::Lt, Expr::Var(i), hi) => (*i, hi, then.as_ref(), else_.as_ref(), true),
+                (BinOp::Gt, hi, Expr::Var(i)) => (*i, hi, then.as_ref(), else_.as_ref(), true),
+                (BinOp::Ge, Expr::Var(i), hi) => (*i, hi, else_.as_ref(), then.as_ref(), false),
+                (BinOp::Le, hi, Expr::Var(i)) => (*i, hi, else_.as_ref(), then.as_ref(), false),
+                _ => return None,
+            };
+        let slot = vars.iter().position(|&v| v == counter)?;
+        if inits.get(slot).is_none()
+            || vars.iter().any(|&v| mentions_local(hi, v))
+            || has_own_recur(exit_branch)
+            || !every_own_recur_steps_by_one(step_branch, slot, counter)
+        {
+            return None;
+        }
+        (counter, then_is_step)
+    };
+    let Expr::If { then, else_, .. } = body else {
+        unreachable!()
+    };
+    Some((
+        counter,
+        if then_is_step {
+            then.as_mut()
+        } else {
+            else_.as_mut()
+        },
+    ))
+}
+
+fn mentions_local(e: &Expr, target: Local) -> bool {
+    if matches!(e, Expr::Var(x) if *x == target) {
+        return true;
+    }
+    let mut found = false;
+    e.for_each_child(&mut |c| found |= mentions_local(c, target));
+    found
+}
+
+fn has_own_recur(e: &Expr) -> bool {
+    match e {
+        Expr::Recur(_) => true,
+        Expr::Loop { inits, .. } => inits.iter().any(has_own_recur),
+        Expr::Lambda { .. } => false,
+        _ => {
+            let mut found = false;
+            e.for_each_child(&mut |c| found |= has_own_recur(c));
+            found
+        }
+    }
+}
+
+fn every_own_recur_steps_by_one(e: &Expr, slot: usize, counter: Local) -> bool {
+    match e {
+        Expr::Recur(args) => matches!(
+            args.get(slot),
+            Some(Expr::Binary {
+                op: BinOp::Add,
+                ty: OpTy::Int,
+                lhs,
+                rhs,
+            }) if matches!(
+                (lhs.as_ref(), rhs.as_ref()),
+                (Expr::Var(x), Expr::Lit(Lit::Int(1))) | (Expr::Lit(Lit::Int(1)), Expr::Var(x))
+                    if *x == counter
+            )
+        ),
+        Expr::Loop { inits, .. } => inits
+            .iter()
+            .all(|init| every_own_recur_steps_by_one(init, slot, counter)),
+        Expr::Lambda { .. } => true,
+        _ => {
+            let mut ok = true;
+            e.for_each_child(&mut |c| ok &= every_own_recur_steps_by_one(c, slot, counter));
+            ok
+        }
+    }
+}
+
 /// Whether `e` never returns to the expression around it: it ends in a defect or a failure, or
 /// passes control on with `recur`. False when that is not known.
 pub(in crate::opt) fn never_returns(m: &Module, e: &Expr) -> bool {
@@ -383,16 +524,31 @@ impl<'a> Walk<'a> {
                 });
             }
             Expr::Loop { vars, inits, body } => {
-                for init in inits {
-                    self.expr(init);
+                let init_terms: Vec<Option<Term>> =
+                    inits.iter().map(|init| self.expr(init)).collect();
+                if let Some((counter, _lo_expr, hi_expr, step_branch, exit_branch)) =
+                    counted_loop(vars, inits, body)
+                {
+                    let slot = vars.iter().position(|&v| v == counter).expect("in vars");
+                    let lo = init_terms[slot];
+                    let hi = self.expr(hi_expr);
+                    // A variable stands for its value in any one iteration, not for its init.
+                    for &x in vars {
+                        self.bind(x, None);
+                    }
+                    self.counted(counter, lo, hi, step_branch);
+                    self.within(|w| {
+                        w.expr(exit_branch);
+                    });
+                } else {
+                    // A variable stands for its value in any one iteration, not for its init.
+                    for &x in vars {
+                        self.bind(x, None);
+                    }
+                    self.within(|w| {
+                        w.expr(body);
+                    });
                 }
-                // A variable stands for its value in any one iteration, not for its init.
-                for &x in vars {
-                    self.bind(x, None);
-                }
-                self.within(|w| {
-                    w.expr(body);
-                });
             }
             Expr::Escape { body, arms } => {
                 self.within(|w| {
@@ -487,7 +643,7 @@ impl<'a> Walk<'a> {
                 };
                 Some(self.terms.size(a))
             }
-            (Builtin::ArraySet, [a, i, v]) => {
+            (Builtin::ArraySet | Builtin::ArraySwap, [a, i, v]) => {
                 let a = self.expr(a);
                 self.expr(i);
                 self.expr(v);

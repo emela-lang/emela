@@ -121,6 +121,7 @@ pub(crate) fn emit(
         lits: FxHashMap::default(),
         nullary: FxHashMap::default(),
         closures: FxHashMap::default(),
+        static_objs: FxHashMap::default(),
         inline: inline_functions(m),
         statics: Writer::new(),
         types: Writer::new(),
@@ -274,6 +275,38 @@ struct DescKey {
     value_size: u32,
 }
 
+/// Reference to a compile-time static C heap object (`rc == 0`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum StaticRef {
+    Null,
+    Lit(usize),
+    Nullary(usize),
+    Closure(usize),
+    Obj(usize),
+}
+
+/// Compile-time constant slot value inside a promoted static C heap object.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum StaticWord {
+    I32(i32),
+    I64(i64),
+    F64(u64),
+    Ref(StaticRef),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum StaticDesc {
+    User(usize),
+    ConsVal,
+    ConsRef,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct StaticObjKey {
+    desc: StaticDesc,
+    slots: Vec<StaticWord>,
+}
+
 struct Emitter<'m> {
     m: &'m Module,
     /// The C names of the functions. The text has a [`names::placeholder`] in their place.
@@ -288,6 +321,9 @@ struct Emitter<'m> {
     nullary: FxHashMap<usize, usize>,
     /// Static closure records without captures, by function.
     closures: FxHashMap<FnId, usize>,
+    /// Promoted static constant heap objects (constructors, tuples, cons cells with all-constant
+    /// fields, `rc == 0`), deduplicated by descriptor and slot contents.
+    static_objs: FxHashMap<StaticObjKey, usize>,
     /// The functions to mark `inline` ([`inline_functions`]).
     inline: FxHashSet<FnId>,
     /// Descriptors, literals and other static data, in order of first use.
@@ -365,6 +401,11 @@ struct Cx<'a> {
     view_slot_count: usize,
     /// The view slot of the `Agg -> Any` statement currently being emitted, if any.
     view_slot: Option<usize>,
+    /// SSA variables in the current dominating scope whose values are compile-time constants or
+    /// static heap objects, for promoting compound constant objects to static storage (`rc == 0`).
+    static_vars: FxHashMap<VarId, StaticWord>,
+    /// Trail of variables inserted into `static_vars` so exiting a `seq` rolls them back in O(1).
+    static_trail: Vec<VarId>,
 }
 
 /// A resume point of a state machine: what the frame of `state` restores, and where the input
@@ -815,9 +856,9 @@ impl<'m> Emitter<'m> {
         }
     }
 
-    /// A static string object.
-    fn literal(&mut self, bytes: &[u8]) -> String {
-        let n = match self.lits.get(bytes) {
+    /// A static string object, returning its `em_s{n}` index.
+    fn literal_id(&mut self, bytes: &[u8]) -> usize {
+        match self.lits.get(bytes) {
             Some(&n) => n,
             None => {
                 let n = self.lits.len();
@@ -836,8 +877,84 @@ impl<'m> Emitter<'m> {
                 );
                 n
             }
-        };
+        }
+    }
+
+    /// A static string object.
+    fn literal(&mut self, bytes: &[u8]) -> String {
+        let n = self.literal_id(bytes);
         format!("((em_ref)&em_s{n})")
+    }
+
+    /// Returns a compile-time [`StaticWord`] for `o` when `o` is a constant scalar, string literal,
+    /// nullary constructor, static closure, or previously promoted static object (and not a
+    /// by-value aggregate that would require boxing).
+    fn static_word_of(&mut self, cx: &Cx<'_>, o: &Operand) -> Option<StaticWord> {
+        if self.values.index(Self::operand_ty(cx.f, o)).is_some() {
+            return None;
+        }
+        match o {
+            Operand::Const(c) => Some(self.static_const(c)),
+            Operand::Var(v) => cx.static_vars.get(v).cloned(),
+        }
+    }
+
+    fn static_const(&mut self, c: &Const) -> StaticWord {
+        match c {
+            Const::Int(n) => StaticWord::I32(*n),
+            Const::Int64(n) => StaticWord::I64(*n),
+            Const::Float(x) => StaticWord::F64(x.to_bits()),
+            Const::Bool(b) => StaticWord::I32(i32::from(*b)),
+            Const::String(s) => StaticWord::Ref(StaticRef::Lit(self.literal_id(s.as_bytes()))),
+            Const::Unit => StaticWord::I32(0),
+        }
+    }
+
+    fn static_obj(&mut self, desc: StaticDesc, slots: Vec<StaticWord>) -> usize {
+        let key = StaticObjKey { desc, slots };
+        if let Some(&n) = self.static_objs.get(&key) {
+            return n;
+        }
+        let n = self.static_objs.len();
+        let desc_expr = match key.desc {
+            StaticDesc::User(d) => format!("&em_d{d}"),
+            StaticDesc::ConsVal => "&em_desc_cons_val".to_owned(),
+            StaticDesc::ConsRef => "&em_desc_cons_ref".to_owned(),
+        };
+        let slot_inits: Vec<String> = key
+            .slots
+            .iter()
+            .map(|w| match w {
+                StaticWord::I32(v) => format!("{{.i = {}}}", names::int32(*v)),
+                StaticWord::I64(v) => format!("{{.l = {}}}", names::int64(*v)),
+                // Use the integer union member so NaN / +/-Inf / -0.0 are exact C11 static
+                // constant expressions with identical bit patterns.
+                StaticWord::F64(bits) => format!("{{.l = {}}}", names::int64(*bits as i64)),
+                StaticWord::Ref(r) => {
+                    let p = match r {
+                        StaticRef::Null => "NULL".to_owned(),
+                        StaticRef::Lit(k) => format!("(em_ref)&em_s{k}"),
+                        StaticRef::Nullary(k) => format!("(em_ref)&em_n{k}"),
+                        StaticRef::Closure(k) => format!("(em_ref)&em_k{k}"),
+                        StaticRef::Obj(k) => format!("(em_ref)&em_o{k}"),
+                    };
+                    format!("{{.p = {p}}}")
+                }
+            })
+            .collect();
+        self.statics.decl(
+            &format!(
+                "static struct {{ em_hdr hdr; em_word slots[{}]; }}",
+                key.slots.len()
+            ),
+            &format!("em_o{n}"),
+            Some(&init_list([
+                format!("EM_STATIC_HDR({desc_expr})"),
+                init_list(slot_inits),
+            ])),
+        );
+        self.static_objs.insert(key, n);
+        n
     }
 
     /// The descriptor's C name.
@@ -907,6 +1024,8 @@ impl<'m> Emitter<'m> {
             views_by_source,
             view_slot_count,
             view_slot: None,
+            static_vars: FxHashMap::default(),
+            static_trail: Vec::new(),
         };
         self.seq(&mut cx, body, None);
         let sig = match &machine {
@@ -1069,6 +1188,7 @@ impl<'m> Emitter<'m> {
     }
 
     fn seq(&mut self, cx: &mut Cx<'_>, id: SeqId, y: Option<&Yield>) {
+        let mark = cx.static_trail.len();
         let f = cx.f;
         let seq = &f.seqs[id];
         let mut i = 0;
@@ -1083,6 +1203,11 @@ impl<'m> Emitter<'m> {
             i += 1;
         }
         self.term(cx, &seq.term, y);
+        while cx.static_trail.len() > mark {
+            if let Some(v) = cx.static_trail.pop() {
+                cx.static_vars.remove(&v);
+            }
+        }
     }
 
     fn term(&mut self, cx: &mut Cx<'_>, term: &Term, y: Option<&Yield>) {
@@ -1225,7 +1350,16 @@ impl<'m> Emitter<'m> {
                 if let Some(edge) = on_suspend {
                     self.suspend_edge(cx, edge, *dst);
                 }
-                if let Some(landing) = on_defect {
+                let skip_defect = matches!(
+                    value,
+                    Value::Call {
+                        callee: Callee::Direct(g),
+                        ..
+                    } if self.c_external_cannot_defect(&self.m.functions[*g])
+                );
+                if let Some(landing) = on_defect
+                    && !skip_defect
+                {
                     cx.w.if_begin("em_defect != NULL");
                     self.seq(cx, *landing, None);
                     cx.w.end();
@@ -1641,8 +1775,8 @@ impl<'m> Emitter<'m> {
         Self::assign(cx, dst, &call(name, &a[..n]));
     }
 
-    fn nullary(&mut self, desc: usize) -> String {
-        let n = match self.nullary.get(&desc) {
+    fn nullary_id(&mut self, desc: usize) -> usize {
+        match self.nullary.get(&desc) {
             Some(&n) => n,
             None => {
                 let n = self.nullary.len();
@@ -1654,12 +1788,11 @@ impl<'m> Emitter<'m> {
                 );
                 n
             }
-        };
-        format!("((em_ref)&em_n{n})")
+        }
     }
 
-    fn static_closure(&mut self, function: FnId) -> String {
-        let n = match self.closures.get(&function) {
+    fn static_closure_id(&mut self, function: FnId) -> usize {
+        match self.closures.get(&function) {
             Some(&n) => n,
             None => {
                 let n = self.closures.len();
@@ -1680,8 +1813,7 @@ impl<'m> Emitter<'m> {
                 );
                 n
             }
-        };
-        format!("((em_ref)&em_k{n})")
+        }
     }
 
     fn call(&mut self, cx: &mut Cx<'_>, dst: Option<VarId>, callee: &Callee, args: &[Operand]) {

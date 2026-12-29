@@ -796,6 +796,7 @@ fn builtin_summary(op: Builtin) -> EffectSummary {
             | Builtin::FloatTruncate
             // A position out of range (`[api.std.array]`).
             | Builtin::ArraySet
+            | Builtin::ArraySwap
             // The explicit defects.
             | Builtin::Panic
             | Builtin::Todo

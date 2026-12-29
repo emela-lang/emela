@@ -159,22 +159,50 @@ impl Emitter<'_> {
                 },
             },
             // The position is in range and nothing else holds the array (`opt::array_loops`), so
-            // this is the store alone. The elements are numbers. The array itself is the value.
-            Builtin::ArrayStoreUnchecked => {
-                let repr = Self::operand_repr(f, &args[2]);
-                let at = call("EM_WRITE_AT", [&a[0], &a[1]]);
-                let to = match repr {
-                    Repr::F64 => format!("EM_ARRAY_F64({})[{at}]", a[0]),
-                    Repr::I64 => format!("EM_ARRAY_I64({})[{at}]", a[0]),
-                    Repr::I32 => format!("{}->slots[1 + {at}].i", a[0]),
-                    Repr::Ref | Repr::Void => {
-                        self.internal(format!("an unchecked store of a `{repr}` in {}", f.name));
-                        return;
+            // this is the store alone. Handles 1-word numbers, inline value-aggregates (`Body`),
+            // and boxed ref-free aggregates (when kept boxed by `layout.rs`).
+            Builtin::ArrayStoreUnchecked => match self.elem_of(f, &args[0]) {
+                Some(i) => {
+                    let c_ty = self.values.get(i).c_ty.clone();
+                    let at = call("EM_WRITE_AT", [&a[0], &a[1]]);
+                    cx.w.assign(
+                        &format!("*({c_ty} *)em_array_at_agg({}, {at}, sizeof({c_ty}))", a[0]),
+                        &a[2],
+                    );
+                    a[0].clone()
+                }
+                None => {
+                    let repr = Self::operand_repr(f, &args[2]);
+                    let at = call("EM_WRITE_AT", [&a[0], &a[1]]);
+                    match repr {
+                        Repr::F64 => {
+                            cx.w.assign(&format!("EM_ARRAY_F64({})[{at}]", a[0]), &a[2]);
+                        }
+                        Repr::I64 => {
+                            cx.w.assign(&format!("EM_ARRAY_I64({})[{at}]", a[0]), &a[2]);
+                        }
+                        Repr::I32 => {
+                            cx.w.assign(&format!("{}->slots[1 + {at}].i", a[0]), &a[2]);
+                        }
+                        Repr::Ref => {
+                            // Borrowed reference per `heap::rc`: dup incoming, drop overwritten.
+                            cx.w.stmt(&call("em_dup", [&a[2]]));
+                            cx.w.stmt(&format!(
+                                "{{ em_ref em_old = {}->slots[1 + {at}].p; {}->slots[1 + {at}].p = {}; em_drop(em_old); }}",
+                                a[0], a[0], a[2]
+                            ));
+                        }
+                        Repr::Void => {
+                            self.internal(format!(
+                                "an unchecked store of a `{repr}` in {}",
+                                f.name
+                            ));
+                            return;
+                        }
                     }
-                };
-                cx.w.assign(&to, &a[2]);
-                a[0].clone()
-            }
+                    a[0].clone()
+                }
+            },
             // Consumes the array (`heap::rc`); the value is passed as a word, or as the struct.
             Builtin::ArraySet => match self.elem_of(f, &args[0]) {
                 // The write in place is inline and typed. The runtime gets the address of a copy,
@@ -230,6 +258,46 @@ impl Emitter<'_> {
                         _ => slow,
                     }
                 }
+            },
+            // Consumes the array (`heap::rc`) and swaps positions `i` and `j` without altering
+            // element reference counts.
+            Builtin::ArraySwap => match (self.elem_of(f, &args[0]), dst) {
+                (Some(idx), Some(d)) => {
+                    let c_ty = self.values.get(idx).c_ty.clone();
+                    let to = var(d);
+                    let pi = format!(
+                        "*({c_ty} *)em_array_at_agg({}, {}, sizeof({c_ty}))",
+                        a[0], a[1]
+                    );
+                    let pj = format!(
+                        "*({c_ty} *)em_array_at_agg({}, {}, sizeof({c_ty}))",
+                        a[0], a[2]
+                    );
+                    cx.w.if_begin(&call("em_array_owned_at2", [&a[0], &a[1], &a[2]]));
+                    cx.w.decl(&c_ty, "tmp", Some(&pi));
+                    cx.w.assign(&pi, &pj);
+                    cx.w.assign(&pj, "tmp");
+                    cx.w.assign(&to, &a[0]);
+                    cx.w.else_begin();
+                    cx.w.assign(&to, &call("em_array_swap", [&a[0], &a[1], &a[2]]));
+                    cx.w.end();
+                    return;
+                }
+                (None, Some(d)) => {
+                    let to = var(d);
+                    let si = format!("{}->slots[1 + {}]", a[0], a[1]);
+                    let sj = format!("{}->slots[1 + {}]", a[0], a[2]);
+                    cx.w.if_begin(&call("em_array_owned_at2", [&a[0], &a[1], &a[2]]));
+                    cx.w.decl("em_word", "tmp", Some(&si));
+                    cx.w.assign(&si, &sj);
+                    cx.w.assign(&sj, "tmp");
+                    cx.w.assign(&to, &a[0]);
+                    cx.w.else_begin();
+                    cx.w.assign(&to, &call("em_array_swap", [&a[0], &a[1], &a[2]]));
+                    cx.w.end();
+                    return;
+                }
+                (_, None) => named("em_array_swap"),
             },
             // The Core IR fusion of `Array.from_list(List.map(List.range(lo, hi), f))`: one array,
             // filled by calling `f` for each position. `f` is pure and takes one `Int`, so the
@@ -418,6 +486,7 @@ impl Emitter<'_> {
             Builtin::FloatCeil => named("em_float_ceil"),
             Builtin::FloatRound => named("em_float_round"),
             Builtin::FloatTruncate => named("em_float_truncate"),
+            Builtin::FloatSqrt => format!("sqrt({})", a[0]),
             Builtin::CellNew => {
                 let Some(d) = dst else { return };
                 let content = args

@@ -23,12 +23,16 @@ use super::poly::{ArrayId, Atom, Cond, Poly};
 use super::turn::{Role, Sym, Turn};
 use crate::ir::{Const, Function, Operand, SeqId, Stmt, StmtId, Term, Value, VarId};
 
-/// `counter < high - low + extra`, in exact arithmetic on the 32-bit values of `high` and `low`.
+/// `counter < high - low + extra` (or when `half`, `counter < ((high - low + extra) >> 1)`), in
+/// exact 64-bit arithmetic on the 32-bit values of `high` and `low`.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Limit {
     pub high: Poly,
     pub low: Poly,
     pub extra: i64,
+    /// When true, encodes `2 * counter < high - low + extra - 1`, solved as
+    /// `counter < ((high - low + extra) >> 1)` (exact floor division by 2 in 64-bit arithmetic).
+    pub half: bool,
 }
 
 /// `start + low >= min`, in exact arithmetic on the 32-bit values of `low` and `min`.
@@ -132,8 +136,14 @@ pub(super) fn lasting(c: &Cond, in_region: bool) -> Lasting {
             None => Lasting::No,
         },
         Cond::Lt(a, b) | Cond::Le(a, b) => match (a.has_counter(), b.has_counter()) {
-            (true, false) if matches!(unit_slope(a), Some((1, _))) => Lasting::Yes,
-            (false, true) if matches!(unit_slope(b), Some((1, _))) => Lasting::Yes,
+            (true, false) if matches!(unit_slope(a), Some((1 | -1, _))) => Lasting::Yes,
+            (false, true) if matches!(unit_slope(b), Some((1 | -1, _))) => Lasting::Yes,
+            (true, true)
+                if matches!(unit_slope(a), Some((1, _)))
+                    && matches!(unit_slope(b), Some((-1, _))) =>
+            {
+                Lasting::Yes
+            }
             _ => Lasting::No,
         },
         _ => Lasting::No,
@@ -167,21 +177,56 @@ impl Plan {
         match &c {
             Cond::Lt(a, b) | Cond::Le(a, b) => {
                 let strict = matches!(c, Cond::Lt(..));
-                if let Some((1, low)) = unit_slope(a) {
-                    // counter + low < b
-                    self.floor(low.clone(), Poly::constant(i32::MIN));
-                    self.limit(b.clone(), low, i64::from(!strict));
-                } else if let Some((1, low)) = unit_slope(b) {
-                    // a < counter + low: it goes on holding while the sum does not wrap.
-                    if !(in_region && low.as_constant() == Some(0)) {
-                        self.floor(low.clone(), a.clone());
-                        // `a` itself is not enough, and a floor has no strict form.
-                        self.hopeless |= strict;
+                match (a.has_counter(), b.has_counter()) {
+                    (true, false) => {
+                        if let Some((1, low)) = unit_slope(a) {
+                            // counter + low < b
+                            self.floor(low.clone(), Poly::constant(i32::MIN));
+                            self.limit(b.clone(), low, i64::from(!strict));
+                        } else if let Some((-1, rest)) = unit_slope(a) {
+                            // rest - counter < b: once it holds on turn 0, it keeps holding as
+                            // counter grows, as long as `rest - counter >= i32::MIN`.
+                            self.limit(rest.clone(), Poly::constant(i32::MIN), 1);
+                            if !in_region {
+                                // `rest - start < b` -> test via floor `start + b >= rest (+1)`
+                                // (conservatively require `rest - start <= b` via entry or floor).
+                                self.floor(
+                                    b.plus(&rest, -1),
+                                    Poly::constant(if strict { 1 } else { 0 }),
+                                );
+                            }
+                        }
                     }
-                    // A sum with a number that is not positive stays in range with the counter.
-                    if low.as_constant().is_none_or(|n| n > 0) {
-                        self.limit(Poly::constant(i32::MAX), low, 1);
+                    (false, true) => {
+                        if let Some((1, low)) = unit_slope(b) {
+                            // a < counter + low: it goes on holding while the sum does not wrap.
+                            if !(in_region && low.as_constant() == Some(0)) {
+                                self.floor(low.clone(), a.clone());
+                                // `a` itself is not enough, and a floor has no strict form.
+                                self.hopeless |= strict;
+                            }
+                            // A sum with a number that is not positive stays in range with the counter.
+                            if low.as_constant().is_none_or(|n| n > 0) {
+                                self.limit(Poly::constant(i32::MAX), low, 1);
+                            }
+                        } else if let Some((-1, rest)) = unit_slope(b) {
+                            // a < rest - counter  <=>  counter < rest - a (+ 1 if Le)
+                            self.limit(rest.clone(), Poly::constant(i32::MIN), 1);
+                            self.limit(rest, a.clone(), i64::from(!strict));
+                        }
                     }
+                    (true, true) => {
+                        if let (Some((1, a_rest)), Some((-1, b_rest))) =
+                            (unit_slope(a), unit_slope(b))
+                        {
+                            // counter + a_rest < b_rest - counter  <=>  2*counter < b_rest - a_rest
+                            self.floor(a_rest.clone(), Poly::constant(i32::MIN));
+                            self.limit(Poly::constant(i32::MAX), a_rest.clone(), 1);
+                            self.limit(b_rest.clone(), Poly::constant(i32::MIN), 1);
+                            self.half_limit(b_rest, a_rest, if strict { 1 } else { 2 });
+                        }
+                    }
+                    (false, false) => {}
                 }
             }
             Cond::Ne(a, b) => {
@@ -194,7 +239,15 @@ impl Plan {
         self.facts.push(c);
     }
 
-    fn limit(&mut self, high: Poly, low: Poly, mut extra: i64) {
+    fn limit(&mut self, high: Poly, low: Poly, extra: i64) {
+        self.add_limit(high, low, extra, false);
+    }
+
+    fn half_limit(&mut self, high: Poly, low: Poly, extra: i64) {
+        self.add_limit(high, low, extra, true);
+    }
+
+    fn add_limit(&mut self, high: Poly, low: Poly, mut extra: i64, half: bool) {
         // An exact constant can move to the constant side.
         let (mut high, mut low) = (high, low);
         if let Some(n) = high.as_constant() {
@@ -208,10 +261,15 @@ impl Plan {
         match self
             .limits
             .iter_mut()
-            .find(|l| l.high == high && l.low == low)
+            .find(|l| l.high == high && l.low == low && l.half == half)
         {
             Some(l) => l.extra = l.extra.min(extra),
-            None => self.limits.push(Limit { high, low, extra }),
+            None => self.limits.push(Limit {
+                high,
+                low,
+                extra,
+                half,
+            }),
         }
     }
 
@@ -392,6 +450,16 @@ pub(super) fn plan(
             plan.floor(low.clone(), Poly::constant(0));
             let size = Poly::atom(Atom::Size(p.array));
             plan.limit(size, low, -(i64::from(p.high) - i64::from(p.low)));
+        }
+    }
+    // Keep every opposite-stepping variable `rest - counter` from underflowing `i32::MIN` (even on
+    // the final decrement that hands off to the fallback loop).
+    for (slot, role) in turn.roles.iter().enumerate() {
+        if *role == Role::Opposite
+            && let Some(p) = turn.infos.get(&turn.start.vars[slot]).and_then(|i| i.int())
+            && let Some((-1, rest)) = unit_slope(p)
+        {
+            plan.limit(rest, Poly::constant(i32::MIN), 1 - i64::from(turn.step));
         }
     }
     // Without a number to stop at, the new loop would try to run to the largest `Int`.

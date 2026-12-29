@@ -1,0 +1,4 @@
+exit: 101
+--- stdout
+--- stderr
+defect: Array.swap was given position 3 in an array of size 3

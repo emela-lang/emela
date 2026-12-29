@@ -47,12 +47,14 @@ impl Builder<'_> {
         id: SeqId,
         yield_dst: Option<VarId>,
     ) {
+        let mark = cx.static_trail.len();
         let stmts = cx.f.seqs[id].stmts.clone();
         for s in stmts {
             self.stmt(cx, ins, s);
         }
         let term = cx.f.seqs[id].term.clone();
         self.term(cx, ins, &term, yield_dst);
+        cx.pop_statics(mark);
     }
 
     pub(super) fn term(

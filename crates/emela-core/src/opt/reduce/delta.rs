@@ -146,6 +146,13 @@ const MAX_CALLEE_NODES: usize = 24;
 /// and the pass is idempotent.
 const MAX_EXPANDED_NODES: usize = 128;
 
+/// Limits for inlining a private, non-recursive, loop-containing function whose ONLY call site in
+/// the entire module sits inside an enclosing `Expr::Loop` (zero code duplication, unlocks cross-
+/// loop bounds elimination, LICM, enum deforestation, and linear array ownership).
+const MAX_LOOP_CALLEE_PARAMS: usize = 8;
+const MAX_LOOP_CALLEE_NODES: usize = 256;
+const MAX_LOOP_EXPANDED_NODES: usize = 512;
+
 /// Replaces calls to small, non-recursive functions by copies of their bodies.
 ///
 /// See the module docs for the contract. `core_fns` identifies the bundled functions that the
@@ -153,10 +160,16 @@ const MAX_EXPANDED_NODES: usize = 128;
 pub(in crate::opt) fn delta(m: &mut Module, core_fns: &CoreFns) -> RuleStats {
     let graph = call_graph(m);
     let cyclic = cyclic_functions(&graph);
+    let site_counts = count_call_sites(m);
+    let reserved = reserved_fns(m);
     let mut candidates: FxHashSet<FnId> = FxHashSet::default();
+    let mut loop_candidates: FxHashSet<FnId> = FxHashSet::default();
     for (id, _) in m.functions.iter() {
         if is_candidate(m, id, core_fns, &cyclic) {
             candidates.insert(id);
+        } else if is_single_caller_loop_candidate(m, id, core_fns, &cyclic, &site_counts, &reserved)
+        {
+            loop_candidates.insert(id);
         }
     }
     // A call to an external, bundled or trait function is left as a call by design, not because a
@@ -166,6 +179,7 @@ pub(in crate::opt) fn delta(m: &mut Module, core_fns: &CoreFns) -> RuleStats {
     let mut rejected: FxHashSet<FnId> = FxHashSet::default();
     for (id, func) in m.functions.iter() {
         if candidates.contains(&id)
+            || loop_candidates.contains(&id)
             || func.external.is_some()
             || core_fns.contains_key(&id)
             || m.dispatch.contains_key(&id)
@@ -186,21 +200,174 @@ pub(in crate::opt) fn delta(m: &mut Module, core_fns: &CoreFns) -> RuleStats {
             _ => None,
         })
         .collect();
-    crate::opt::each_body(m, &mut |m, body| {
+    // Rewrite callees before callers so nested single-caller loops (e.g. `attract` -> `velocities`
+    // -> `simulate`, or `shift` -> `next` -> `run`) collapse in a single sweep.
+    for id in postorder_fns(m, &graph) {
+        let mut body = std::mem::replace(&mut m.functions[id].body, Expr::Lit(Lit::Unit));
         rewrite(
             m,
-            body,
+            &mut body,
             &candidates,
+            &loop_candidates,
             &rejected,
             &literal_consts,
             &mut changed,
             &mut deopt,
-        )
-    });
+        );
+        m.functions[id].body = body;
+    }
     RuleStats {
         applied: changed,
         deopt,
     }
+}
+
+#[derive(Default, Clone, Copy)]
+struct SiteCount {
+    direct: usize,
+    in_loop: usize,
+    as_value: usize,
+}
+
+fn count_call_sites(m: &Module) -> Vec<SiteCount> {
+    fn walk(e: &Expr, in_loop: bool, counts: &mut [SiteCount]) {
+        match e {
+            Expr::Call {
+                callee: Callee::Direct { f, .. },
+                args,
+                ..
+            } => {
+                let c = &mut counts[index(*f)];
+                c.direct += 1;
+                if in_loop {
+                    c.in_loop += 1;
+                }
+                for a in args {
+                    walk(a, in_loop, counts);
+                }
+                return;
+            }
+            Expr::Fn { f, .. } => {
+                counts[index(*f)].as_value += 1;
+                return;
+            }
+            Expr::Loop { inits, body, .. } => {
+                for init in inits {
+                    walk(init, in_loop, counts);
+                }
+                walk(body, true, counts);
+                return;
+            }
+            _ => {}
+        }
+        e.for_each_child(&mut |c| walk(c, in_loop, counts));
+    }
+    let mut counts = vec![SiteCount::default(); m.functions.len()];
+    for (_, func) in m.functions.iter() {
+        walk(&func.body, false, &mut counts);
+    }
+    counts
+}
+
+fn reserved_fns(m: &Module) -> FxHashSet<FnId> {
+    let mut out = FxHashSet::default();
+    if let Some(sched) = &m.scheduler {
+        out.extend(sched.functions());
+    }
+    for d in m.error_display.values() {
+        if let crate::ir::ErrorDisplay::Impl(f) = *d {
+            out.insert(f);
+        }
+    }
+    out
+}
+
+fn postorder_fns(m: &Module, graph: &[Vec<usize>]) -> Vec<FnId> {
+    fn dfs(i: usize, ids: &[FnId], graph: &[Vec<usize>], state: &mut [u8], out: &mut Vec<FnId>) {
+        if state[i] != 0 {
+            return;
+        }
+        state[i] = 1;
+        for &callee in &graph[i] {
+            dfs(callee, ids, graph, state, out);
+        }
+        state[i] = 2;
+        out.push(ids[i]);
+    }
+    let ids: Vec<FnId> = m.functions.iter().map(|(id, _)| id).collect();
+    let mut state = vec![0u8; ids.len()];
+    let mut out = Vec::with_capacity(ids.len());
+    for i in 0..ids.len() {
+        dfs(i, &ids, graph, &mut state, &mut out);
+    }
+    out
+}
+
+fn is_single_caller_loop_candidate(
+    m: &Module,
+    f: FnId,
+    core_fns: &CoreFns,
+    cyclic: &[bool],
+    counts: &[SiteCount],
+    reserved: &FxHashSet<FnId>,
+) -> bool {
+    let func = &m.functions[f];
+    if func.exported
+        || !func.host_exports.is_empty()
+        || func.external.is_some()
+        || func.constant
+        || func.fails
+        || func.suspends
+        || !func.set_params.is_empty()
+        || func.params.len() > MAX_LOOP_CALLEE_PARAMS
+        || func.name.contains('$')
+        || cyclic[index(f)]
+        || core_fns.contains_key(&f)
+        || m.dispatch.contains_key(&f)
+        || reserved.contains(&f)
+    {
+        return false;
+    }
+    let c = counts[index(f)];
+    if c.direct != 1 || c.in_loop != 1 || c.as_value != 0 {
+        return false;
+    }
+    has_loop(&func.body)
+        && !forbidden_except_loop(&func.body)
+        && node_count(&func.body) <= MAX_LOOP_CALLEE_NODES
+}
+
+fn has_loop(e: &Expr) -> bool {
+    if matches!(e, Expr::Loop { .. }) {
+        return true;
+    }
+    let mut found = false;
+    e.for_each_child(&mut |c| found |= has_loop(c));
+    found
+}
+
+fn forbidden_except_loop(e: &Expr) -> bool {
+    match e {
+        Expr::Provide {
+            base: None,
+            bindings,
+        } if bindings.is_empty() => return false,
+        Expr::Fail(_)
+        | Expr::Escape { .. }
+        | Expr::With { .. }
+        | Expr::Handler { .. }
+        | Expr::Provide { .. }
+        | Expr::Use { .. }
+        | Expr::Fiber { .. } => return true,
+        Expr::Call {
+            callee: Callee::Op { .. },
+            ..
+        } => return true,
+        _ => {}
+    }
+    let mut found = false;
+    e.for_each_child(&mut |c| found |= forbidden_except_loop(c));
+    found
 }
 
 /// Whether the call to `f` may be copied: the checks that do not depend on the call itself.
@@ -287,17 +454,28 @@ fn node_count(e: &Expr) -> usize {
 /// and was rejected for a reason a caller can act on. A direct call to a bundled, external or trait
 /// function, or an indirect call, is not counted; those are left as calls by design. Counting here
 /// is one set lookup per call node, and a deopt does not keep the fixed-point loop going.
+#[allow(clippy::too_many_arguments)]
 fn rewrite(
     m: &mut Module,
     e: &mut Expr,
     candidates: &FxHashSet<FnId>,
+    loop_candidates: &FxHashSet<FnId>,
     rejected: &FxHashSet<FnId>,
     literal_consts: &FxHashMap<FnId, Lit>,
     changed: &mut u32,
     deopt: &mut u32,
 ) {
     crate::tail::for_each_child_mut(e, &mut |c| {
-        rewrite(m, c, candidates, rejected, literal_consts, changed, deopt)
+        rewrite(
+            m,
+            c,
+            candidates,
+            loop_candidates,
+            rejected,
+            literal_consts,
+            changed,
+            deopt,
+        )
     });
     // A const whose initializer is a literal: evaluating it cannot raise a defect or refer to
     // itself, and it gives the same value every time, so the guarded cell is not observable and
@@ -323,7 +501,8 @@ fn rewrite(
     else {
         return;
     };
-    if !candidates.contains(f) {
+    let is_loop_cand = loop_candidates.contains(f);
+    if !candidates.contains(f) && !is_loop_cand {
         if rejected.contains(f) {
             *deopt += 1;
         }
@@ -333,8 +512,17 @@ fn rewrite(
         *deopt += 1;
         return;
     }
-    let mut budget = MAX_EXPANDED_NODES;
-    match expand(m, e, candidates, &mut budget) {
+    let mut budget = if is_loop_cand {
+        MAX_LOOP_EXPANDED_NODES
+    } else {
+        MAX_EXPANDED_NODES
+    };
+    let active = if is_loop_cand {
+        loop_candidates
+    } else {
+        candidates
+    };
+    match expand(m, e, active, candidates, &mut budget) {
         Expansion::Done => *changed += 1,
         Expansion::NotEligible | Expansion::Exhausted => *deopt += 1,
     }
@@ -354,7 +542,8 @@ enum Expansion {
 fn expand(
     m: &mut Module,
     call: &mut Expr,
-    candidates: &FxHashSet<FnId>,
+    top_candidates: &FxHashSet<FnId>,
+    nested_candidates: &FxHashSet<FnId>,
     budget: &mut usize,
 ) -> Expansion {
     let Expr::Call {
@@ -367,7 +556,7 @@ fn expand(
         return Expansion::NotEligible;
     };
     let f = *f;
-    if !candidates.contains(&f)
+    if !top_candidates.contains(&f)
         || m.functions[f].params.len() != args.len()
         || m.functions[f].type_params != ty_args.len()
     {
@@ -388,7 +577,7 @@ fn expand(
     for &p in &params {
         vars.push(copy_local(m, p, ty_args, &mut map));
     }
-    let Some(mut body) = copy_expr(m, &body, ty_args, &mut map, candidates, budget) else {
+    let Some(mut body) = copy_expr(m, &body, ty_args, &mut map, nested_candidates, budget) else {
         return Expansion::Exhausted;
     };
     // The arguments are bound left to right before the body: `let p0 = a0; let p1 = a1; body`.
@@ -641,7 +830,7 @@ fn copy_expr(
     };
     if matches!(copied, Expr::Call { .. })
         && matches!(
-            expand(m, &mut copied, candidates, budget),
+            expand(m, &mut copied, candidates, candidates, budget),
             Expansion::Exhausted
         )
     {

@@ -101,9 +101,11 @@ pub mod dce;
 pub(crate) mod defer;
 pub mod devirt;
 pub mod drop_spec;
+mod enum_sra;
 pub(crate) mod escape;
 mod field_reads;
 pub mod frame_prune;
+mod lvn;
 mod rc;
 pub mod reuse;
 mod sra;
@@ -134,6 +136,10 @@ pub struct Stats {
     pub sra_records: u32,
     /// Record candidates SRA left alone (a deopt), one per `make` bound by a `let`.
     pub sra_deopts: u32,
+    /// Producer-to-switch enum allocations eliminated by [`enum_sra`].
+    pub enum_sra: u32,
+    /// Duplicate pure scalar expressions and constants folded by [`lvn`].
+    pub lvn: u32,
     /// Reads of a field that [`field_reads`] moved up, or replaced by an earlier read of the field.
     pub field_reads: u32,
     /// Closure records replaced by their captures (closure SRA, C5/PR-043), one per record.
@@ -199,6 +205,8 @@ impl Stats {
         self.sra_tuples += other.sra_tuples;
         self.sra_records += other.sra_records;
         self.sra_deopts += other.sra_deopts;
+        self.enum_sra += other.enum_sra;
+        self.lvn += other.lvn;
         self.field_reads += other.field_reads;
         self.sra_closures += other.sra_closures;
         self.sra_closure_deopts += other.sra_closure_deopts;
@@ -490,6 +498,9 @@ pub fn run_mid_with(m: &mut Module, options: Options) -> Stats {
     let mut stats = Stats::default();
     if options.rules.sra {
         stats.merge(sra::run(m, options.rules.sra_records));
+        if options.rules.sra_records {
+            stats.enum_sra += enum_sra::run(m);
+        }
     }
     if options.rules.devirt {
         stats.merge(devirt::run(m));
@@ -498,6 +509,9 @@ pub fn run_mid_with(m: &mut Module, options: Options) -> Stats {
     // Without E5 every candidate has an indirect callee and is left alone.
     if options.rules.sra_closures {
         stats.merge(closure_sra::run(m));
+    }
+    if options.rules.sra && options.rules.dce {
+        stats.lvn += lvn::run(m);
     }
     if options.rules.field_reads {
         stats.field_reads += field_reads::run(m);
@@ -776,6 +790,8 @@ mod tests {
             sra_tuples: 2,
             sra_records: 1,
             sra_deopts: 1,
+            enum_sra: 2,
+            lvn: 1,
             field_reads: 1,
             sra_closures: 1,
             sra_closure_deopts: 2,
@@ -804,6 +820,8 @@ mod tests {
             sra_tuples: 3,
             sra_records: 4,
             sra_deopts: 2,
+            enum_sra: 3,
+            lvn: 4,
             field_reads: 2,
             sra_closures: 3,
             sra_closure_deopts: 1,
@@ -833,6 +851,8 @@ mod tests {
         assert_eq!(total.sra_records, 5);
         assert_eq!(total.field_reads, 3);
         assert_eq!(total.sra_deopts, 3);
+        assert_eq!(total.enum_sra, 5);
+        assert_eq!(total.lvn, 5);
         assert_eq!(total.sra_closures, 4);
         assert_eq!(total.sra_closure_deopts, 3);
         assert_eq!(total.rc_pairs, 5);

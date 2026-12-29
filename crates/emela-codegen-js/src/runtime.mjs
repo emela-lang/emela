@@ -1076,6 +1076,34 @@ export function $arraySet(a, i, value) {
   return out;
 }
 
+// `Array.swap` of an array that the loop calling it owns: swaps positions `i` and `j` in place.
+export function $arraySwapInPlace(a, i, j) {
+  if (!(i >= 0 && i < a.length)) {
+    throw new $Defect(`Array.swap was given position ${i} in an array of size ${a.length}`);
+  }
+  if (!(j >= 0 && j < a.length)) {
+    throw new $Defect(`Array.swap was given position ${j} in an array of size ${a.length}`);
+  }
+  const tmp = a[i];
+  a[i] = a[j];
+  a[j] = tmp;
+  return a;
+}
+
+export function $arraySwap(a, i, j) {
+  if (!(i >= 0 && i < a.length)) {
+    throw new $Defect(`Array.swap was given position ${i} in an array of size ${a.length}`);
+  }
+  if (!(j >= 0 && j < a.length)) {
+    throw new $Defect(`Array.swap was given position ${j} in an array of size ${a.length}`);
+  }
+  const out = a.slice();
+  const tmp = out[i];
+  out[i] = out[j];
+  out[j] = tmp;
+  return out;
+}
+
 // Both ends are clamped to 0 to the size; empty if `from` is not less than `to`.
 export function $arraySlice(a, from, to) {
   const f = Math.min(Math.max(from, 0), a.length);
@@ -1282,6 +1310,10 @@ export function $fround(x) {
 
 export function $ftrunc(x) {
   return $ftoi(x, Math.trunc(x));
+}
+
+export function $fsqrt(x) {
+  return Math.sqrt(x);
 }
 
 // ---- Bitwise operations (`[fn.operator]`) ----

@@ -167,6 +167,7 @@ pub fn builtin_may_defect(op: Builtin) -> bool {
         | Builtin::AssertFail
         // A position out of range (`[api.std.array]`).
         | Builtin::ArraySet
+        | Builtin::ArraySwap
         // Calls the user's function once per element. A defect is not part of the function's
         // type, so a pure `f` can still raise one (spec 16), as it can through a closure call.
         | Builtin::ArrayMapRange => true,
@@ -262,6 +263,7 @@ pub fn builtin_may_defect(op: Builtin) -> bool {
         | Builtin::UInt64BitNot
         | Builtin::FloatToString
         | Builtin::FloatFromInt
+        | Builtin::FloatSqrt
         | Builtin::FloatParse
         | Builtin::Dbg
         | Builtin::Inspect

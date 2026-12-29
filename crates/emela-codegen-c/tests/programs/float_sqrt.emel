@@ -1,0 +1,31 @@
+# experimental: float-math
+# `Float.sqrt` across special IEEE 754 values, constant folding, runtime calls, and first-class use.
+
+fn apply(f: fn(Float) -> Float, x: Float) -> Float {
+  f(x)
+}
+
+fn dyn_val(n: Int) -> Float {
+  if n == 0 { 0.0 } else { 1.0 + dyn_val(n - 1) }
+}
+
+fn main() {
+  # Constant-folded values
+  dbg(Float.sqrt(4.0))
+  dbg(Float.sqrt(2.0))
+  dbg(Float.sqrt(0.0))
+  dbg(1.0 / Float.sqrt(-0.0))
+  dbg(Float.sqrt(-1.0))
+  dbg(Float.sqrt(1.0 / 0.0))
+  dbg(Float.sqrt(-1.0 / 0.0))
+  dbg(Float.sqrt(0.0 / 0.0))
+
+  # Runtime-computed values (non-constant)
+  four = dyn_val(4)
+  neg_zero = -dyn_val(0)
+  dbg(Float.sqrt(four))
+  dbg(1.0 / Float.sqrt(neg_zero))
+  dbg(Float.sqrt(-four))
+  dbg(apply(Float.sqrt, four + 5.0))
+  ()
+}

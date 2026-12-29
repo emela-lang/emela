@@ -840,10 +840,12 @@ fn main() {
             .find(|line| line.starts_with(&format!("emela-alloc {name} ")))
             .map(|line| line.rsplit_once(' ').unwrap().1.parse::<u64>().unwrap())
     };
+    // Static promotion hoists the 2 constant list elements and the 1000 constant `Option.or`
+    // defaults, leaving the 100 `$Array.map_range` elements and the 1000 `step` updates.
     assert_eq!(
         count("Body"),
-        Some(2102),
-        "the boxed form boxes the 100 `$Array.map_range` elements and every read"
+        Some(1100),
+        "the boxed form boxes the 100 `$Array.map_range` elements and the 1000 `step` results"
     );
 }
 

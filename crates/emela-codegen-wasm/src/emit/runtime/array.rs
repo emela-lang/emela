@@ -110,6 +110,26 @@ pub(super) const FUNCS: &[Sig] = &[
     ),
 ];
 
+/// Trimmable `Array.swap` helper, appended at the end of `runtime::MODULES` so modules that do
+/// not call `Array.swap` keep identical function indices and bytes.
+pub(super) const SWAP_FUNCS: &[Sig] = &[(
+    "array_swap",
+    &[ValType::I32, ValType::I32, ValType::I32],
+    &[ValType::I32],
+)];
+
+pub(super) fn swap_used(b: &Builder) -> bool {
+    b.reaches_builtin(|op| op == emela_core::Builtin::ArraySwap)
+}
+
+pub(super) fn swap_locals(name: &str) -> Vec<(u32, ValType)> {
+    match name {
+        // n, out, bad, shown, msg, size, pa, pb, k, tmp
+        "array_swap" => vec![(9, ValType::I32), (1, ValType::I64)],
+        _ => Vec::new(),
+    }
+}
+
 pub(super) fn locals(name: &str) -> Vec<(u32, ValType)> {
     match name {
         "array_from_list" => i32s(5),          // n, p, a, at, refs
@@ -150,6 +170,7 @@ pub(super) fn emit(b: &mut Builder, name: &str, ins: &mut InstructionSink) -> bo
         "array_set_agg" => array_set_agg(b, ins),
         "array_get_or_agg" => array_get_or_agg(b, ins),
         "array_load_unchecked_agg" => array_load_unchecked_agg(b, ins),
+        "array_swap" => array_swap(b, ins),
         _ => return false,
     }
     true
@@ -1048,4 +1069,136 @@ fn array_load_unchecked_agg(b: &Builder, ins: &mut InstructionSink) {
     elem_bytes(ins, 0);
     ins.memory_copy(0, 0);
     ins.local_get(BOX);
+}
+
+/// `array_swap(a, i, j)`: consumes `a` and swaps elements `i` and `j`, checking `i` first then
+/// `j`. Swaps in place when `a`'s reference count is 1 (and returns `a` directly when `i == j`
+/// after bounds checking); otherwise copies `a` first and drops `a`. Handles both 1-word elements
+/// (scalars or references, with zero extra reference counting) and multi-slot inline aggregates.
+fn array_swap(b: &mut Builder, ins: &mut InstructionSink) {
+    const N: u32 = 3;
+    const OUT: u32 = 4;
+    const BAD: u32 = 5;
+    const SHOWN: u32 = 6;
+    const MSG: u32 = 7;
+    const SIZE: u32 = 8;
+    const PA: u32 = 9;
+    const PB: u32 = 10;
+    const K: u32 = 11;
+    const TMP: u32 = 12;
+    len(ins, 0);
+    ins.local_set(N);
+    // Unsigned compare rejects negative indices too. Check `i` before `j`.
+    ins.local_get(1);
+    ins.local_get(N);
+    ins.i32_ge_u();
+    ins.local_get(2);
+    ins.local_get(N);
+    ins.i32_ge_u();
+    ins.i32_or();
+    ins.if_(BlockType::Empty);
+    ins.local_get(1);
+    ins.local_get(2);
+    ins.local_get(1);
+    ins.local_get(N);
+    ins.i32_ge_u();
+    ins.select();
+    ins.local_set(BAD);
+    let prefix = b.string_literal(b"Array.swap was given position ");
+    let middle = b.string_literal(b" in an array of size ");
+    ins.local_get(BAD);
+    ins.call(rt(b, "int_to_string"));
+    ins.local_set(SHOWN);
+    ins.i32_const(prefix as i32);
+    ins.local_get(SHOWN);
+    ins.call(rt(b, "str_append"));
+    ins.local_set(MSG);
+    ins.local_get(SHOWN);
+    ins.call(rt(b, "drop"));
+    ins.local_get(MSG);
+    ins.i32_const(middle as i32);
+    ins.call(rt(b, "str_append"));
+    ins.local_set(SHOWN);
+    ins.local_get(MSG);
+    ins.call(rt(b, "drop"));
+    ins.local_get(N);
+    ins.call(rt(b, "int_to_string"));
+    ins.local_set(SIZE);
+    ins.local_get(SHOWN);
+    ins.local_get(SIZE);
+    ins.call(rt(b, "str_append"));
+    ins.local_set(MSG);
+    ins.local_get(MSG);
+    ins.call(rt(b, "raise"));
+    for l in [SHOWN, SIZE, MSG] {
+        ins.local_get(l);
+        ins.call(rt(b, "drop"));
+    }
+    ins.local_get(0);
+    ins.call(rt(b, "drop"));
+    ins.i32_const(0);
+    ins.return_();
+    ins.end();
+    // Swapping an element with itself is a no-op once both indices are known in bounds.
+    ins.local_get(1);
+    ins.local_get(2);
+    ins.i32_eq();
+    ins.if_(BlockType::Empty);
+    ins.local_get(0);
+    ins.return_();
+    ins.end();
+    // Uniquely owned: swap in place. Static data (rc == 0) or shared (rc > 1) copies first.
+    ins.local_get(0);
+    ins.i32_load(mem(0, 4));
+    ins.i32_const(1);
+    ins.i32_eq();
+    ins.if_(BlockType::Empty);
+    ins.local_get(0);
+    ins.local_set(OUT);
+    ins.else_();
+    ins.local_get(0);
+    ins.i32_const(0);
+    ins.local_get(N);
+    ins.call(rt(b, "array_copy"));
+    ins.local_set(OUT);
+    ins.local_get(0);
+    ins.call(rt(b, "drop"));
+    ins.end();
+    elem_at(ins, OUT, 1);
+    ins.local_set(PA);
+    elem_at(ins, OUT, 2);
+    ins.local_set(PB);
+    stride_of(ins, OUT);
+    ins.local_set(K);
+    ins.block(BlockType::Empty);
+    ins.loop_(BlockType::Empty);
+    ins.local_get(K);
+    ins.i32_eqz();
+    ins.br_if(1);
+    ins.local_get(PA);
+    ins.i64_load(mem(0, 8));
+    ins.local_set(TMP);
+    ins.local_get(PA);
+    ins.local_get(PB);
+    ins.i64_load(mem(0, 8));
+    ins.i64_store(mem(0, 8));
+    ins.local_get(PB);
+    ins.local_get(TMP);
+    ins.i64_store(mem(0, 8));
+    ins.local_get(PA);
+    ins.i32_const(8);
+    ins.i32_add();
+    ins.local_set(PA);
+    ins.local_get(PB);
+    ins.i32_const(8);
+    ins.i32_add();
+    ins.local_set(PB);
+    ins.local_get(K);
+    ins.i32_const(1);
+    ins.i32_sub();
+    ins.local_set(K);
+    ins.br(0);
+    ins.end();
+    ins.end();
+    ins.local_get(OUT);
 }

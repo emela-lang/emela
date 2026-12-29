@@ -173,6 +173,8 @@ pub enum Builtin {
     /// Ties round away from zero.
     FloatRound,
     FloatTruncate,
+    /// `Float.sqrt` (experimental `float-math`): correctly rounded IEEE 754 square root.
+    FloatSqrt,
 
     // Std.Bytes (`[api.std.bytes]`). The rest of the module is written in Emela over these.
     /// `Bytes.from_list`. `None` if an element is outside 0 to 255.
@@ -207,6 +209,10 @@ pub enum Builtin {
     /// other builtin, it consumes its array argument (`heap::rc` in `emela-lir`): when that was the
     /// last reference, the runtime updates the array in place instead of copying it.
     ArraySet,
+    /// `Array.swap(a, i, j)`. Exchanges the elements at `i` and `j`, raising a defect if either is
+    /// out of range (checking `i` first). Consumes `a` like [`Builtin::ArraySet`] and swaps in
+    /// place without reference counting when `a` is uniquely owned.
+    ArraySwap,
     /// `Array.slice(a, from, to)`. Both ends are clamped to 0 to the size; empty if `from` is not
     /// less than `to`.
     ArraySlice,
@@ -487,6 +493,7 @@ impl Builtin {
         Builtin::FloatCeil,
         Builtin::FloatRound,
         Builtin::FloatTruncate,
+        Builtin::FloatSqrt,
         Builtin::BytesFromList,
         Builtin::BytesToList,
         Builtin::BytesSize,
@@ -501,6 +508,7 @@ impl Builtin {
         Builtin::ArraySize,
         Builtin::ArrayGet,
         Builtin::ArraySet,
+        Builtin::ArraySwap,
         Builtin::ArraySlice,
         Builtin::ArrayConcat,
         Builtin::Panic,
@@ -611,6 +619,7 @@ impl Builtin {
             Builtin::FloatCeil => info(F, "ceil", &[Float], Int),
             Builtin::FloatRound => info(F, "round", &[Float], Int),
             Builtin::FloatTruncate => info(F, "truncate", &[Float], Int),
+            Builtin::FloatSqrt => info(F, "sqrt", &[Float], Float),
             Builtin::BytesFromList => info(B, "from_list", &[List(&Int)], Option(&Bytes)),
             Builtin::BytesToList => info(B, "to_list", &[Bytes], List(&Int)),
             Builtin::BytesSize => info(B, "size", &[Bytes], Int),
@@ -633,6 +642,7 @@ impl Builtin {
             Builtin::ArraySize => array("size", &[ARR], Int),
             Builtin::ArrayGet => array("get", &[ARR, Int], Option(&Param(0))),
             Builtin::ArraySet => array("set", &[ARR, Int, Param(0)], ARR),
+            Builtin::ArraySwap => array("swap", &[ARR, Int, Int], ARR),
             Builtin::ArraySlice => array("slice", &[ARR, Int, Int], ARR),
             Builtin::ArrayConcat => array("concat", &[List(&ARR)], ARR),
             Builtin::Panic => info(None, "panic", &[String], Never),

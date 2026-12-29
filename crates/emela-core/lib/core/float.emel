@@ -43,6 +43,10 @@ pub fn round(x: Float) -> Int
 @intrinsic
 pub fn truncate(x: Float) -> Int
 
+## Correctly rounded IEEE 754 square root (experimental `float-math`).
+@intrinsic
+pub fn sqrt(x: Float) -> Float
+
 ## True only for NaN, the only Float unequal to itself under IEEE comparison.
 pub fn is_nan(x: Float) -> Bool {
   x != x

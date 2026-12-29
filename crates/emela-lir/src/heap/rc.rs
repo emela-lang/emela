@@ -237,7 +237,7 @@ pub(crate) fn value_uses(m: &Module, f: &Function, v: &Value, use_: &mut dyn FnM
     match v {
         Value::Const(_) | Value::FnRef(_) => {}
         Value::Builtin {
-            op: Builtin::ArraySet | Builtin::ArrayStoreUnchecked,
+            op: Builtin::ArraySet | Builtin::ArraySwap | Builtin::ArrayStoreUnchecked,
             args,
         } => {
             each(&args[..1], Mode::Consume, use_);

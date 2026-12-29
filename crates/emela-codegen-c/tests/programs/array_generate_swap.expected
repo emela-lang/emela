@@ -1,0 +1,20 @@
+exit: 0
+--- stdout
+--- stderr
+Array.from_list([])
+Array.from_list([])
+Array.from_list([0, 10, 20, 30, 40])
+385
+"g0"
+"g1"
+"g2"
+Array.from_list([-2])
+Array.from_list([0, 30, 20, 10, 40])
+Array.from_list([0, 10, 20, 30, 40])
+Array.from_list([0, 10, 20, 30, 40])
+Array.from_list(["w3", "w2", "w1", "w0"])
+Array.from_list(["w0", "w1", "w2", "w3"])
+Array.from_list([Point(x: 2.0, y: 20.0), Point(x: 1.0, y: 10.0), Point(x: 0.0, y: 0.0)])
+Array.from_list([Point(x: 0.0, y: 0.0), Point(x: 1.0, y: 10.0), Point(x: 2.0, y: 20.0)])
+Array.from_list([(), (), ()])
+Array.from_list([30, 20, 10])

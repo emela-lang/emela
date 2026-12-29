@@ -7,6 +7,14 @@ import { $eq, $showBool, $showFloat, $unreachable } from "./emela_runtime.mjs";
 
 const Shape$Empty = Object.freeze({ $tag: 2 });
 
+const $c0 = Object.freeze({ $tag: 0, $0: 12.0 });
+const $c1 = Object.freeze({ $tag: 0, $0: 1.5 });
+const $c2 = Object.freeze({ $tag: 1, w: 2.0, h: 2.0 });
+const $c3 = Object.freeze({ $tag: 1, w: 2.0, h: 3.0 });
+const $c4 = Object.freeze({ $tag: 0, x: 3, y: (-4) });
+const $c5 = Object.freeze({ $tag: 1, w: 1.0, h: 2.0 });
+const $c6 = Object.freeze({ $tag: 0, $0: 0.0 });
+
 function describe(s$0) {
   if (s$0.$tag === 0) {
     const r$1 = s$0.$0;
@@ -40,7 +48,7 @@ function norm1(p$0) {
 }
 
 function main() {
-  return `${describe({ $tag: 0, $0: 12.0 })}\n${describe({ $tag: 0, $0: 1.5 })}\n${describe({ $tag: 1, w: 2.0, h: 2.0 })}\n${describe({ $tag: 1, w: 2.0, h: 3.0 })}\n${describe(Shape$Empty)}\n${norm1({ $tag: 0, x: 3, y: (-4) })}\n${$showBool($eq({ $tag: 1, w: 1.0, h: 2.0 }, { $tag: 1, w: 1.0, h: 2.0 }, true))}\n${$showBool((!$eq(Shape$Empty, { $tag: 0, $0: 0.0 }, true)))}`;
+  return `${describe($c0)}\n${describe($c1)}\n${describe($c2)}\n${describe($c3)}\n${describe(Shape$Empty)}\n${norm1($c4)}\n${$showBool($eq($c5, $c5, true))}\n${$showBool((!$eq(Shape$Empty, $c6, true)))}`;
 }
 
 export { main };

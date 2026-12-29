@@ -551,9 +551,96 @@ impl<'m> Builder<'m> {
                 ins.end();
             }
             // The position is in range and nothing else holds the array (`array_loops` in the low
-            // IR), so this is the store alone; the elements are numbers. The value is the array.
+            // IR), so this is the store alone. Handles 1-word numbers, inline value-aggregates
+            // (writing each leaf directly without boxing), and boxed reference-free aggregates.
             ArrayStoreUnchecked => {
+                let inline = match &args[0] {
+                    Operand::Var(v) => self.inline_array_elem(cx.f.vars[*v].ty),
+                    Operand::Const(_) => None,
+                };
+                if let Some(layout) = inline {
+                    let slots = layout.slots();
+                    let base = cx.scratch(Repr::I32, 0);
+                    self.operand(cx, ins, &args[0]);
+                    ins.i32_const((HDR + 8) as i32);
+                    ins.i32_add();
+                    self.operand(cx, ins, &args[1]);
+                    ins.i32_const((slots * 8) as i32);
+                    ins.i32_mul();
+                    ins.i32_add();
+                    ins.local_set(base);
+                    if let Operand::Var(v) = &args[2]
+                        && cx.aggregate(*v).is_some()
+                    {
+                        let leaves = match self.leaves(cx.f.vars[*v].ty) {
+                            Some(leaves) => leaves.to_vec(),
+                            None => {
+                                self.internal(format!(
+                                    "an inline store has no layout in {}",
+                                    cx.f.name
+                                ));
+                                return;
+                            }
+                        };
+                        for (k, &r) in leaves.iter().enumerate() {
+                            ins.local_get(base);
+                            ins.local_get(cx.leaf(*v, k as u32));
+                            Self::store_mem(ins, k as u32 * 8, r);
+                        }
+                    } else {
+                        // Boxed value: copy each 8-byte slot into the inline array slot.
+                        let src = cx.scratch(Repr::Ref, 0);
+                        self.operand(cx, ins, &args[2]);
+                        ins.local_set(src);
+                        for k in 0..slots {
+                            ins.local_get(base);
+                            ins.local_get(src);
+                            ins.i64_load(mem(HDR + k as u32 * 8, 8));
+                            ins.i64_store(mem(k as u32 * 8, 8));
+                        }
+                    }
+                    self.operand(cx, ins, &args[0]);
+                    self.assign(cx, ins, dst, Repr::Ref);
+                    return;
+                }
                 let repr = Self::operand_repr(cx.f, &args[2]);
+                if repr == Repr::Ref {
+                    let slot_addr = cx.scratch(Repr::Ref, 0);
+                    let old_ref = cx.scratch(Repr::I32, 0);
+                    self.operand(cx, ins, &args[0]);
+                    ins.i32_const((HDR + 8) as i32);
+                    ins.i32_add();
+                    self.operand(cx, ins, &args[1]);
+                    ins.i32_const(3);
+                    ins.i32_shl();
+                    ins.i32_add();
+                    ins.local_set(slot_addr);
+                    ins.local_get(slot_addr);
+                    ins.i32_load(mem(0, 4));
+                    ins.local_set(old_ref);
+                    if let Operand::Var(v) = &args[2]
+                        && cx.aggregate(*v).is_some()
+                    {
+                        ins.local_get(slot_addr);
+                        self.box_value(cx, ins, *v);
+                        ins.i32_store(mem(0, 4));
+                    } else {
+                        if let Operand::Var(v) = &args[2] {
+                            ins.local_get(cx.local(*v));
+                            let dup = self.rt("dup");
+                            ins.call(dup);
+                        }
+                        ins.local_get(slot_addr);
+                        self.operand(cx, ins, &args[2]);
+                        ins.i32_store(mem(0, 4));
+                    }
+                    ins.local_get(old_ref);
+                    let drop = self.rt("drop");
+                    ins.call(drop);
+                    self.operand(cx, ins, &args[0]);
+                    self.assign(cx, ins, dst, Repr::Ref);
+                    return;
+                }
                 self.operand(cx, ins, &args[0]);
                 ins.i32_const((HDR + 8) as i32);
                 ins.i32_add();
@@ -634,6 +721,76 @@ impl<'m> Builder<'m> {
                 }
                 self.word(cx, ins, value);
                 let f = self.rt("array_set");
+                ins.call(f);
+                self.assign(cx, ins, dst, Repr::Ref);
+            }
+            ArraySwap => {
+                let agg = match &args[0] {
+                    Operand::Var(v) => self.inline_array_elem(cx.f.vars[*v].ty).is_some(),
+                    Operand::Const(_) => false,
+                };
+                if !agg && dst.is_some() {
+                    // Inline fast-path for uniquely owned 1-word arrays (scalars or references):
+                    // avoids the runtime call while preserving exact refcounts (0 dup/drop).
+                    let pa = cx.scratch(Repr::Ref, 0);
+                    let pb = cx.scratch(Repr::I32, 0);
+                    let tmp = cx.scratch(Repr::I64, 0);
+                    self.operand(cx, ins, &args[0]);
+                    ins.i32_load(mem(0, 4));
+                    ins.i32_const(1);
+                    ins.i32_eq();
+                    self.operand(cx, ins, &args[1]);
+                    self.operand(cx, ins, &args[0]);
+                    ins.i32_load(mem(HDR, 4));
+                    ins.i32_lt_u();
+                    ins.i32_and();
+                    self.operand(cx, ins, &args[2]);
+                    self.operand(cx, ins, &args[0]);
+                    ins.i32_load(mem(HDR, 4));
+                    ins.i32_lt_u();
+                    ins.i32_and();
+                    ins.if_(BlockType::Result(ValType::I32));
+                    self.operand(cx, ins, &args[0]);
+                    ins.i32_const((HDR + 8) as i32);
+                    ins.i32_add();
+                    self.operand(cx, ins, &args[1]);
+                    ins.i32_const(3);
+                    ins.i32_shl();
+                    ins.i32_add();
+                    ins.local_set(pa);
+                    self.operand(cx, ins, &args[0]);
+                    ins.i32_const((HDR + 8) as i32);
+                    ins.i32_add();
+                    self.operand(cx, ins, &args[2]);
+                    ins.i32_const(3);
+                    ins.i32_shl();
+                    ins.i32_add();
+                    ins.local_set(pb);
+                    ins.local_get(pa);
+                    ins.i64_load(mem(0, 8));
+                    ins.local_set(tmp);
+                    ins.local_get(pa);
+                    ins.local_get(pb);
+                    ins.i64_load(mem(0, 8));
+                    ins.i64_store(mem(0, 8));
+                    ins.local_get(pb);
+                    ins.local_get(tmp);
+                    ins.i64_store(mem(0, 8));
+                    self.operand(cx, ins, &args[0]);
+                    ins.else_();
+                    for a in args {
+                        self.operand(cx, ins, a);
+                    }
+                    let f = self.rt("array_swap");
+                    ins.call(f);
+                    ins.end();
+                    self.assign(cx, ins, dst, Repr::Ref);
+                    return;
+                }
+                for a in args {
+                    self.operand(cx, ins, a);
+                }
+                let f = self.rt("array_swap");
                 ins.call(f);
                 self.assign(cx, ins, dst, Repr::Ref);
             }
@@ -934,6 +1091,11 @@ impl<'m> Builder<'m> {
             FloatFromInt => {
                 self.operand(cx, ins, &args[0]);
                 ins.f64_convert_i32_s();
+                self.assign(cx, ins, dst, Repr::F64);
+            }
+            FloatSqrt => {
+                self.operand(cx, ins, &args[0]);
+                ins.f64_sqrt();
                 self.assign(cx, ins, dst, Repr::F64);
             }
             CellNew => {

@@ -7,8 +7,15 @@ impl Emitter<'_> {
         let f = cx.f;
         match value {
             Value::Const(c) => {
+                let w = self.static_const(c);
                 let c = self.constant(c);
                 Self::assign(cx, dst, &c);
+                if let Some(d) = dst
+                    && !cx.static_vars.contains_key(&d)
+                {
+                    cx.static_vars.insert(d, w);
+                    cx.static_trail.push(d);
+                }
             }
             Value::Prim { op, ty, args } => {
                 let a: Vec<String> = args.iter().map(|o| self.operand(o)).collect();
@@ -22,6 +29,13 @@ impl Emitter<'_> {
                 let def = &core.enums[ctor.enum_id];
                 if enum_repr(core, ctor.enum_id) == Repr::I32 {
                     Self::assign(cx, dst, &ctor.variant.to_string());
+                    if let Some(d) = dst
+                        && !cx.static_vars.contains_key(&d)
+                    {
+                        cx.static_vars
+                            .insert(d, StaticWord::I32(ctor.variant as i32));
+                        cx.static_trail.push(d);
+                    }
                     return;
                 }
                 // A record held by value is a struct, without an allocation.
@@ -29,15 +43,16 @@ impl Emitter<'_> {
                     self.aggregate(cx, dst, i, args);
                     return;
                 }
+                let is_error = def.error;
                 let key = DescKey {
                     tag: ctor.variant as u32,
-                    enum_id: if def.error {
+                    enum_id: if is_error {
                         ix(ctor.enum_id) as i32
                     } else {
                         -1
                     },
                     name: def.variants[ctor.variant].name.clone(),
-                    show: if def.error {
+                    show: if is_error {
                         self.error_shows.get(&ctor.enum_id).copied()
                     } else {
                         None
@@ -47,8 +62,29 @@ impl Emitter<'_> {
                 };
                 let desc = self.desc(key);
                 if args.is_empty() {
-                    let obj = self.nullary(desc);
-                    Self::assign(cx, dst, &obj);
+                    let n = self.nullary_id(desc);
+                    Self::assign(cx, dst, &format!("((em_ref)&em_n{n})"));
+                    if let Some(d) = dst
+                        && !cx.static_vars.contains_key(&d)
+                    {
+                        cx.static_vars
+                            .insert(d, StaticWord::Ref(StaticRef::Nullary(n)));
+                        cx.static_trail.push(d);
+                    }
+                } else if !is_error
+                    && cx.cell.is_none()
+                    && let Some(d) = dst
+                    && let Some(words) = args
+                        .iter()
+                        .map(|a| self.static_word_of(cx, a))
+                        .collect::<Option<Vec<_>>>()
+                {
+                    let n = self.static_obj(StaticDesc::User(desc), words);
+                    Self::assign(cx, Some(d), &format!("((em_ref)&em_o{n})"));
+                    if let std::collections::hash_map::Entry::Vacant(e) = cx.static_vars.entry(d) {
+                        e.insert(StaticWord::Ref(StaticRef::Obj(n)));
+                        cx.static_trail.push(d);
+                    }
                 } else {
                     self.alloc(cx, dst, desc, None, args);
                 }
@@ -96,13 +132,77 @@ impl Emitter<'_> {
                     refs: Self::refs_of(f, elems),
                     value_size: 0,
                 });
-                self.alloc(cx, dst, desc, None, elems);
+                if !elems.is_empty()
+                    && cx.cell.is_none()
+                    && let Some(d) = dst
+                    && let Some(words) = elems
+                        .iter()
+                        .map(|a| self.static_word_of(cx, a))
+                        .collect::<Option<Vec<_>>>()
+                {
+                    let n = self.static_obj(StaticDesc::User(desc), words);
+                    Self::assign(cx, Some(d), &format!("((em_ref)&em_o{n})"));
+                    if let std::collections::hash_map::Entry::Vacant(e) = cx.static_vars.entry(d) {
+                        e.insert(StaticWord::Ref(StaticRef::Obj(n)));
+                        cx.static_trail.push(d);
+                    }
+                } else {
+                    self.alloc(cx, dst, desc, None, elems);
+                }
             }
             Value::List { elems, tail } => {
                 let Some(d) = dst else {
                     self.internal(format!("list without a destination in {}", f.name));
                     return;
                 };
+                if elems.is_empty() && tail.is_none() {
+                    cx.w.assign(&var(d), "NULL");
+                    if let std::collections::hash_map::Entry::Vacant(e) = cx.static_vars.entry(d) {
+                        e.insert(StaticWord::Ref(StaticRef::Null));
+                        cx.static_trail.push(d);
+                    }
+                    return;
+                }
+                if cx.cell.is_none() {
+                    let static_tail = match tail {
+                        None => Some(StaticRef::Null),
+                        Some(t) => match self.static_word_of(cx, t) {
+                            Some(StaticWord::Ref(r)) => Some(r),
+                            _ => None,
+                        },
+                    };
+                    if let Some(mut acc) = static_tail
+                        && let Some(words) = elems
+                            .iter()
+                            .map(|e| self.static_word_of(cx, e))
+                            .collect::<Option<Vec<_>>>()
+                    {
+                        for (e, w) in elems.iter().zip(words).rev() {
+                            let desc = if Self::operand_repr(f, e) == Repr::Ref {
+                                StaticDesc::ConsRef
+                            } else {
+                                StaticDesc::ConsVal
+                            };
+                            let n = self.static_obj(desc, vec![w, StaticWord::Ref(acc)]);
+                            acc = StaticRef::Obj(n);
+                        }
+                        let expr = match acc {
+                            StaticRef::Null => "NULL".to_owned(),
+                            StaticRef::Lit(k) => format!("((em_ref)&em_s{k})"),
+                            StaticRef::Nullary(k) => format!("((em_ref)&em_n{k})"),
+                            StaticRef::Closure(k) => format!("((em_ref)&em_k{k})"),
+                            StaticRef::Obj(k) => format!("((em_ref)&em_o{k})"),
+                        };
+                        cx.w.assign(&var(d), &expr);
+                        if let std::collections::hash_map::Entry::Vacant(e) =
+                            cx.static_vars.entry(d)
+                        {
+                            e.insert(StaticWord::Ref(acc));
+                            cx.static_trail.push(d);
+                        }
+                        return;
+                    }
+                }
                 let tail = match tail {
                     Some(t) => self.operand(t),
                     None => "NULL".to_owned(),
@@ -141,8 +241,15 @@ impl Emitter<'_> {
             Value::MakeClosure { function, captures } => {
                 let fname = names::placeholder(ix(*function));
                 if captures.is_empty() {
-                    let obj = self.static_closure(*function);
-                    Self::assign(cx, dst, &obj);
+                    let n = self.static_closure_id(*function);
+                    Self::assign(cx, dst, &format!("((em_ref)&em_k{n})"));
+                    if let Some(d) = dst
+                        && !cx.static_vars.contains_key(&d)
+                    {
+                        cx.static_vars
+                            .insert(d, StaticWord::Ref(StaticRef::Closure(n)));
+                        cx.static_trail.push(d);
+                    }
                     return;
                 }
                 let args: Vec<Operand> = captures.iter().map(|&c| Operand::Var(c)).collect();

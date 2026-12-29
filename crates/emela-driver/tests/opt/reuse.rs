@@ -36,7 +36,7 @@ type Body(v: Int, w: Int)
 
 fn rebuild(i: Int) -> Slot {
   j = i + 1
-  stale = Full(x: 0, y: 0)
+  stale = Full(x: i, y: 0)
   r = Full(x: j, y: i)
   r
 }

@@ -692,6 +692,23 @@ impl<'a> Interp<'a> {
             Rc::make_mut(&mut a)[i] = v;
             return Ok(V::Arr(a));
         }
+        if op == ArraySwap {
+            let (Some(V::Int(j)), Some(V::Int(i)), Some(V::Arr(mut a)), None) =
+                (a.pop(), a.pop(), a.pop(), a.pop())
+            else {
+                return Err(Stop::Bail);
+            };
+            let i = usize::try_from(i).map_err(|_| Stop::Bail)?;
+            let j = usize::try_from(j).map_err(|_| Stop::Bail)?;
+            if i >= a.len() || j >= a.len() {
+                return Err(Stop::Bail);
+            }
+            if Rc::strong_count(&a) > 1 {
+                self.copy(a.len())?;
+            }
+            Rc::make_mut(&mut a).swap(i, j);
+            return Ok(V::Arr(a));
+        }
         let some = |v: V| -> R<V> {
             let id = self.m.option.ok_or(Stop::Bail)?;
             Ok(V::Ctor(
@@ -793,6 +810,7 @@ impl<'a> Interp<'a> {
                 }))
             }
             (FloatFromInt, [V::Int(i)]) => Ok(V::F(f64::from(*i))),
+            (FloatSqrt, [V::F(x)]) => Ok(V::F(x.sqrt())),
             (CellNew, [v]) => {
                 self.stateful = true;
                 Ok(V::Cell(Rc::new(std::cell::RefCell::new(v.clone()))))
@@ -906,6 +924,8 @@ fn implemented(op: Builtin) -> bool {
             | ArraySlice
             | ArrayMapRange
             | ArraySet
+            | ArraySwap
+            | FloatSqrt
     )
 }
 

@@ -96,6 +96,7 @@ pub(crate) fn run(m: &mut Module) -> Stats {
         "loops over arrays are rewritten before closure conversion"
     );
     let mut stats = Stats::default();
+    let pure_externals = turn::pure_scalar_externals(m);
     let functions: Vec<FnId> = m.functions.iter().map(|(id, _)| id).collect();
     for id in functions {
         let f = &m.functions[id];
@@ -106,7 +107,7 @@ pub(crate) fn run(m: &mut Module) -> Stats {
             continue;
         }
         let mut f = f.clone();
-        if (Pass::new(&m.core, &mut f, body)).run(&mut stats) {
+        if (Pass::new(&m.core, &mut f, body, &pure_externals)).run(&mut stats) {
             m.functions[id] = compact(&f);
             super::check_function(m, id);
         }
@@ -131,6 +132,7 @@ struct Pass<'a> {
     core: &'a emela_core::Module,
     f: &'a mut Function,
     body: SeqId,
+    pure_externals: &'a [bool],
     defs: Defs,
     /// The sequence that holds each statement that the function had.
     holder: FxHashMap<StmtId, SeqId>,
@@ -149,12 +151,18 @@ struct Found {
 }
 
 impl<'a> Pass<'a> {
-    fn new(core: &'a emela_core::Module, f: &'a mut Function, body: SeqId) -> Self {
+    fn new(
+        core: &'a emela_core::Module,
+        f: &'a mut Function,
+        body: SeqId,
+        pure_externals: &'a [bool],
+    ) -> Self {
         let defs = turn::definitions(f);
         let mut pass = Pass {
             core,
             f,
             body,
+            pure_externals,
             defs,
             holder: FxHashMap::default(),
             uses: FxHashMap::default(),
@@ -244,6 +252,7 @@ impl<'a> Pass<'a> {
         let search = Search {
             core: self.core,
             f: self.f,
+            pure_externals: self.pure_externals,
             defs: &self.defs,
             vars,
             inits,
@@ -279,7 +288,7 @@ impl<'a> Pass<'a> {
     /// Puts the new loop in front of the old one, which goes on where the new one stops.
     fn before(&mut self, id: StmtId, found: &Found) {
         let turn = &found.turn;
-        let start = turn.start.values[turn.counter].clone();
+        let start = turn.counter_start();
         let mut w = self.writer(found);
         let entry = w.entry();
         let to_int = Value::Builtin {
@@ -303,12 +312,14 @@ impl<'a> Pass<'a> {
             inits.push(match turn.roles[slot] {
                 Role::Same => value.clone(),
                 Role::Steps => w.moved(slot, Operand::Var(vars[0]), &mut rest),
-                Role::Carried => Operand::Var(*now.next().expect("one for each carried slot")),
+                Role::Carried | Role::Opposite => {
+                    Operand::Var(*now.next().expect("one for each carried/opposite slot"))
+                }
             });
         }
         let mut front = std::mem::take(&mut w.before);
         let mut firsts = vec![start];
-        for (slot, &v) in turn.carried().zip(&vars[1..]) {
+        for (slot, &v) in turn.loop_vars().zip(&vars[1..]) {
             let first = turn.start.values[slot].clone();
             firsts.push(if found.in_place.contains(&slot) {
                 let held = held(self.f, v);
@@ -345,7 +356,7 @@ impl<'a> Pass<'a> {
     /// does not run.
     fn within(&mut self, found: &Found) {
         let turn = &found.turn;
-        let start = turn.start.values[turn.counter].clone();
+        let start = turn.counter_start();
         let mut w = self.writer(found);
         let entry = w.entry();
         let mut front = std::mem::take(&mut w.before);
@@ -434,7 +445,7 @@ impl<'a> Pass<'a> {
         };
         if c.suspends
             || !turn::holds_numbers(self.core, self.f.vars[dst].ty)
-            || !turn::copies_seq(self.f, body, &mut MAX_TURN.clone())
+            || !turn::copies_seq(self.f, body, self.pure_externals, &mut MAX_TURN.clone())
             || !returns(self.f, body)
         {
             return false;
@@ -573,6 +584,7 @@ fn returns(f: &Function, id: SeqId) -> bool {
 struct Search<'a> {
     core: &'a emela_core::Module,
     f: &'a Function,
+    pure_externals: &'a [bool],
     defs: &'a Defs,
     vars: &'a [VarId],
     inits: &'a [Operand],
@@ -610,8 +622,8 @@ impl Search<'_> {
 
     fn region(&self, way: Way, in_region: bool) -> Option<Found> {
         let mut left = MAX_TURN;
-        if !(way.stmts.iter()).all(|&s| turn::copies(self.f, s, &mut left))
-            || !turn::copies_seq(self.f, way.region, &mut left)
+        if !(way.stmts.iter()).all(|&s| turn::copies(self.f, s, self.pure_externals, &mut left))
+            || !turn::copies_seq(self.f, way.region, self.pure_externals, &mut left)
         {
             return None;
         }
@@ -627,7 +639,9 @@ impl Search<'_> {
         };
         let turn = turn::read(self.core, self.f, self.defs, &way, &start)?;
         if in_region
-            && (turn.carried().count() > 1
+            && (turn.counter.is_none()
+                || turn.roles.contains(&Role::Opposite)
+                || turn.carried().count() > 1
                 || turn.step != 1
                 || !self.stays(turn.way.region)
                 || turn.way.stmts.iter().any(|&s| self.writes(s)))
@@ -638,12 +652,12 @@ impl Search<'_> {
             .carried()
             .filter(|&slot| {
                 plan::hands_on(&turn, slot)
-                    && turn::holds_numbers(self.core, self.f.vars[self.vars[slot]].ty)
+                    && turn::holds_inline_values(self.core, self.f.vars[self.vars[slot]].ty)
                     && plan::written_in_place(self.f, &turn, slot)
             })
             .collect();
         let mut facts = Vec::new();
-        if let Operand::Const(Const::Int(n)) = turn.start.values[turn.counter] {
+        if let Operand::Const(Const::Int(n)) = turn.counter_start() {
             facts.push(Cond::le(Poly::constant(n), Poly::atom(Atom::Counter)));
         }
         let plan = plan::plan(

@@ -1,0 +1,15 @@
+exit: 0
+--- stdout
+--- stderr
+2.0
+1.4142135623730951
+0.0
+-Infinity
+NaN
+Infinity
+NaN
+NaN
+2.0
+-Infinity
+NaN
+3.0

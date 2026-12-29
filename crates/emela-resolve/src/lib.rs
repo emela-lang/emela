@@ -51,6 +51,9 @@ pub const OPTION_ERROR_OPERATORS: &str = "option-error-operators";
 /// The experimental feature `ensure` (`[fn.ensure]`), which the parser reads.
 pub use emela_syntax::ENSURE;
 
+/// The experimental feature `float-math` (`[intro.experimental]`, proposal #44): `Float.sqrt`.
+pub const FLOAT_MATH: &str = "float-math";
+
 /// The experimental feature of the unsigned integer types (`[intro.experimental]`), stable since
 /// 0.30: its name is still accepted, with W2304.
 pub const UNSIGNED_INT: &str = "unsigned-int";
@@ -65,6 +68,7 @@ pub fn experimental_feature(owner: Option<&[SmolStr]>, name: &str) -> Option<&'s
         None => &[(OPTION_ERROR_OPERATORS, &["Result", "Ok", "Err"])],
         Some([m]) if m == PRELUDE => &[(OPTION_ERROR_OPERATORS, &["Result", "Ok", "Err"])],
         Some([m]) if m == "Option" => &[(OPTION_ERROR_OPERATORS, &["Missing"])],
+        Some([m]) if m == "Float" => &[(FLOAT_MATH, &["sqrt"])],
         _ => return None,
     };
     names

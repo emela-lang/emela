@@ -262,6 +262,14 @@ const MODULES: &[RuntimeModule] = &[
         emit: alloc::emit,
         used: alloc::unpack_used,
     },
+    // `Array.swap`, appended last so programs without `Array.swap` keep identical bytes.
+    RuntimeModule {
+        funcs: array::SWAP_FUNCS,
+        locals: array::swap_locals,
+        setup: no_setup,
+        emit: array::emit,
+        used: array::swap_used,
+    },
 ];
 
 /// Reserves the runtime functions in the function index space.
@@ -314,6 +322,11 @@ pub(crate) fn emit(b: &mut Builder) {
     // runtime modules before this one). A trimmable module keeps the closure of these roots over
     // the calls its own bodies make.
     let mut roots: FxHashSet<&'static str> = b.rt_used.clone();
+    // `array_swap` lives in a later module (to preserve function indices for programs that do not
+    // call it) and calls `array_copy` in the earlier trimmable `array` module.
+    if roots.contains("array_swap") {
+        roots.insert("array_copy");
+    }
     for module in MODULES {
         if !(module.used)(b) {
             continue;

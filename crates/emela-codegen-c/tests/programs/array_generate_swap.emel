@@ -1,0 +1,79 @@
+# `Array.generate` and `Array.swap` across scalars, references, inline records, effects, and loops.
+import Std.Array.{Array}
+
+type Point(x: Float, y: Float)
+
+error Stop(at: Int)
+
+effect Log {
+  fn log(msg: String) -> ()
+}
+
+handler Console: Log {
+  fn log(msg) {
+    dbg(msg)
+    ()
+  }
+}
+
+fn rev_step[A](arr: Array[A], lo: Int, hi: Int) -> Array[A] {
+  if lo >= hi {
+    arr
+  } else {
+    rev_step(Array.swap(arr, lo, hi), lo + 1, hi - 1)
+  }
+}
+
+fn reverse_in_place[A](a: Array[A]) -> Array[A] {
+  rev_step(a, 0, Array.size(a) - 1)
+}
+
+fn apply_swap[A](f: fn(Array[A], Int, Int) -> Array[A], a: Array[A], i: Int, j: Int) -> Array[A] {
+  f(a, i, j)
+}
+
+fn main() {
+  # generate: empty, negative, normal, fused pipeline
+  dbg(Array.generate(0, |i| i * 2))
+  dbg(Array.generate(-3, |i| i * 2))
+  xs = Array.generate(5, |i| i * 10)
+  dbg(xs)
+  sum = Array.generate(10, |i| i + 1)
+    |> Array.map(|x| x * x)
+    |> Array.fold(0, |acc, x| acc + x)
+  dbg(sum)
+
+  # generate with effects and failures: runs in order and stops on failure
+  with Console {
+    r = Array.generate(4, |i| {
+      (use Log).log("g#{i}")
+      if i == 2 { fail Stop(at: i) }
+      i * 100
+    }) escape {
+      Stop(at:) -> Array.from_list([-at])
+    }
+    dbg(r)
+  }
+
+  # swap on Int: shared keeps original intact; self-swap is a no-op
+  sw = Array.swap(xs, 1, 3)
+  dbg(sw)
+  dbg(xs)
+  dbg(Array.swap(xs, 2, 2))
+
+  # swap on String (references) in a loop (unique ownership, leak-checked on C)
+  words = Array.generate(4, |i| "w#{i}")
+  rev_words = reverse_in_place(words)
+  dbg(rev_words)
+  dbg(words)
+
+  # swap on inline value-aggregate record
+  pts = Array.generate(3, |i| Point(x: Float.from_int(i), y: Float.from_int(i * 10)))
+  dbg(Array.swap(pts, 0, 2))
+  dbg(pts)
+
+  # swap on Unit elements and as a first-class function value
+  dbg(Array.swap(Array.repeat((), 3), 0, 2))
+  dbg(apply_swap(Array.swap, Array.from_list([10, 20, 30]), 0, 2))
+  ()
+}

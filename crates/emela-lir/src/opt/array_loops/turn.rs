@@ -7,8 +7,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::poly::{ArrayId, Atom, Cond, Poly};
 use crate::heap::builtin_may_defect;
 use crate::ir::{
-    Const, Function, OnFail, Operand, PrimOp, PrimTy, RuntimeOp, SeqId, Stmt, StmtId, SwitchOn,
-    Term, Value, VarId,
+    Callee, Const, Function, Module, OnFail, Operand, PrimOp, PrimTy, RuntimeOp, SeqId, Stmt,
+    StmtId, SwitchOn, Term, Value, VarId,
 };
 use crate::repr::{Repr, repr_of};
 
@@ -42,9 +42,12 @@ pub(super) struct Way {
 pub(super) enum Role {
     /// The next turn gets the same value.
     Same,
-    /// It moves by the step of the counter. The first such variable is the counter; the others
-    /// differ from it by the same number in every turn.
+    /// It moves by `+step` each turn. The first such variable is the counter; the others differ
+    /// from it by the same number in every turn.
     Steps,
+    /// It moves by `-step` each turn (either paired with a positive counter as in `flip(lo+1,
+    /// hi-1)`, or driven by a virtual 0-based trip counter as in `refill(r-1)`).
+    Opposite,
     /// Anything else.
     Carried,
 }
@@ -125,8 +128,9 @@ pub(super) struct Turn {
     pub way: Way,
     pub start: Start,
     pub roles: Vec<Role>,
-    /// The slot of the counter in the loop's variables.
-    pub counter: usize,
+    /// The slot of the positive-stepping counter in the loop's variables, or `None` when every
+    /// stepping variable moves backwards and the new loop uses a virtual 0-based trip counter.
+    pub counter: Option<usize>,
     pub step: i32,
     pub infos: FxHashMap<VarId, Info>,
     /// The statements of the way that do the same in every turn, when they have run before the
@@ -136,7 +140,26 @@ pub(super) struct Turn {
 }
 
 impl Turn {
-    /// The slots of the variables that the new loop has besides the counter.
+    /// The initial value of the new loop's counter (`0` for a virtual trip counter).
+    pub(super) fn counter_start(&self) -> Operand {
+        match self.counter {
+            Some(c) => self.start.values[c].clone(),
+            None => Operand::Const(Const::Int(0)),
+        }
+    }
+
+    /// The slots of the variables that the new loop carries as loop variables besides the counter
+    /// (both `Carried` and `Opposite`, in slot order).
+    pub(super) fn loop_vars(&self) -> impl Iterator<Item = usize> + '_ {
+        self.roles
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| matches!(r, Role::Carried | Role::Opposite))
+            .map(|(i, _)| i)
+    }
+
+    /// The slots of the variables that the new loop has besides the counter (excluding stepping
+    /// and opposite-stepping counters).
     pub(super) fn carried(&self) -> impl Iterator<Item = usize> + '_ {
         self.roles
             .iter()
@@ -331,19 +354,20 @@ impl<'a> Reader<'a> {
                     Some(a) => Info::ready(Sym::Int(Poly::atom(Atom::Size(a)))),
                     None => other,
                 },
-                (Builtin::ArraySet | Builtin::ArrayStoreUnchecked, [a, ..]) => {
-                    match self.info(a).array() {
-                        Some(a @ ArrayId::Carried(_)) => Info {
-                            sym: Sym::Array(a),
-                            steady: false,
-                            ready: false,
-                        },
-                        _ => Info {
-                            sym: Sym::Other,
-                            ..other
-                        },
-                    }
-                }
+                (
+                    Builtin::ArraySet | Builtin::ArraySwap | Builtin::ArrayStoreUnchecked,
+                    [a, ..],
+                ) => match self.info(a).array() {
+                    Some(a @ ArrayId::Carried(_)) => Info {
+                        sym: Sym::Array(a),
+                        steady: false,
+                        ready: false,
+                    },
+                    _ => Info {
+                        sym: Sym::Other,
+                        ..other
+                    },
+                },
                 _ => other,
             },
             _ => other,
@@ -440,9 +464,28 @@ pub(super) fn is_removable(value: &Value) -> bool {
     }
 }
 
-/// Whether a value may be copied into the new loop. A call is not: it costs more than the tests
-/// the pass removes, and it may do anything.
-fn is_copied(value: &Value) -> bool {
+/// Precomputes which functions in `m` are non-failing, non-suspending external functions with a
+/// pure scalar signature (`I32 | I64 | F64` params and return), such as `sqrt(Float) -> Float`.
+/// They cannot touch arrays or Emela heap references, so copying calls to them into the fast loop
+/// preserves all bounds and ownership proofs.
+pub(super) fn pure_scalar_externals(m: &Module) -> Vec<bool> {
+    let is_num = |r: Repr| matches!(r, Repr::I32 | Repr::I64 | Repr::F64);
+    m.functions
+        .iter()
+        .map(|(_, f)| {
+            f.external.is_some()
+                && !f.fails
+                && !f.suspends
+                && is_num(repr_of(&m.core, f.ret))
+                && f.params.iter().all(|&p| is_num(f.vars[p].repr))
+        })
+        .collect()
+}
+
+/// Whether a value may be copied into the new loop. Ordinary calls are not: they cost more than
+/// the tests the pass removes, and may do anything; pure scalar external calls (such as `sqrt`)
+/// are allowed.
+fn is_copied(value: &Value, pure_externals: &[bool]) -> bool {
     match value {
         Value::Const(_)
         | Value::Prim { .. }
@@ -458,6 +501,15 @@ fn is_copied(value: &Value) -> bool {
         | Value::IsError { .. }
         | Value::AsError { .. }
         | Value::Coerce(_) => true,
+        Value::Call {
+            callee: Callee::Direct(f),
+            on_fail: None,
+            suspends: false,
+            ..
+        } => pure_externals
+            .get(f.into_raw().into_u32() as usize)
+            .copied()
+            .unwrap_or(false),
         Value::Builtin { op, .. } => {
             op.info().pure
                 && !matches!(
@@ -477,7 +529,12 @@ fn is_copied(value: &Value) -> bool {
 }
 
 /// Whether the statement may be copied into the new loop; subtracts its size from `budget`.
-pub(super) fn copies(f: &Function, id: StmtId, budget: &mut usize) -> bool {
+pub(super) fn copies(
+    f: &Function,
+    id: StmtId,
+    pure_externals: &[bool],
+    budget: &mut usize,
+) -> bool {
     let Some(left) = budget.checked_sub(1) else {
         return false;
     };
@@ -488,16 +545,25 @@ pub(super) fn copies(f: &Function, id: StmtId, budget: &mut usize) -> bool {
             on_defect: None,
             on_suspend: None,
             ..
-        } => is_copied(value),
+        } => is_copied(value, pure_externals),
         Stmt::If { then, else_, .. } => {
-            copies_seq(f, *then, budget) && copies_seq(f, *else_, budget)
+            copies_seq(f, *then, pure_externals, budget)
+                && copies_seq(f, *else_, pure_externals, budget)
         }
         _ => false,
     }
 }
 
-pub(super) fn copies_seq(f: &Function, id: SeqId, budget: &mut usize) -> bool {
-    f.seqs[id].stmts.iter().all(|&s| copies(f, s, budget))
+pub(super) fn copies_seq(
+    f: &Function,
+    id: SeqId,
+    pure_externals: &[bool],
+    budget: &mut usize,
+) -> bool {
+    f.seqs[id]
+        .stmts
+        .iter()
+        .all(|&s| copies(f, s, pure_externals, budget))
 }
 
 pub(super) fn each_operand(t: &Term, mut f: impl FnMut(&Operand)) {
@@ -552,7 +618,8 @@ fn recurs_of(f: &Function, id: StmtId, out: &mut Vec<Vec<Operand>>) {
 /// The largest step of a counter: a loop that takes several elements in a turn.
 const MAX_STEP: i32 = 1 << 12;
 
-/// By how much every `recur` moves the variable `v`, in this slot of its arguments.
+/// By how much every `recur` moves the variable `v`, in this slot of its arguments (positive or
+/// negative, within `1..=MAX_STEP` in magnitude).
 fn step(f: &Function, defs: &Defs, v: VarId, slot: usize, recurs: &[Vec<Operand>]) -> Option<i32> {
     let one = |args: &Vec<Operand>| {
         let Some(Operand::Var(next)) = args.get(slot) else {
@@ -561,7 +628,7 @@ fn step(f: &Function, defs: &Defs, v: VarId, slot: usize, recurs: &[Vec<Operand>
         let Stmt::Let {
             value:
                 Value::Prim {
-                    op: PrimOp::Add,
+                    op,
                     ty: PrimTy::I32 | PrimTy::Pos,
                     args,
                 },
@@ -570,12 +637,16 @@ fn step(f: &Function, defs: &Defs, v: VarId, slot: usize, recurs: &[Vec<Operand>
         else {
             return None;
         };
-        match args.as_slice() {
-            [Operand::Var(a), Operand::Const(Const::Int(n))]
-            | [Operand::Const(Const::Int(n)), Operand::Var(a)]
+        match (op, args.as_slice()) {
+            (
+                PrimOp::Add,
+                [Operand::Var(a), Operand::Const(Const::Int(n))]
+                | [Operand::Const(Const::Int(n)), Operand::Var(a)],
+            ) if *a == v && *n != 0 && n.abs() <= MAX_STEP => Some(*n),
+            (PrimOp::Sub, [Operand::Var(a), Operand::Const(Const::Int(n))])
                 if *a == v && (1..=MAX_STEP).contains(n) =>
             {
-                Some(*n)
+                Some(-*n)
             }
             _ => None,
         }
@@ -610,8 +681,13 @@ pub(super) fn read(
         .enumerate()
         .map(|(slot, &v)| step(f, defs, v, slot, &args))
         .collect();
-    let counter = steps.iter().position(Option::is_some)?;
-    let step = steps[counter]?;
+    let (counter, step) = if let Some(c) = steps.iter().position(|s| s.is_some_and(|n| n > 0)) {
+        (Some(c), steps[c]?)
+    } else if let Some(neg) = steps.iter().flatten().find(|&&n| n < 0).copied() {
+        (None, -neg)
+    } else {
+        return None;
+    };
     let roles: Vec<Role> = start
         .vars
         .iter()
@@ -621,6 +697,8 @@ pub(super) fn read(
                 Role::Same
             } else if steps[slot] == Some(step) {
                 Role::Steps
+            } else if steps[slot] == Some(-step) {
+                Role::Opposite
             } else {
                 Role::Carried
             }
@@ -680,13 +758,13 @@ pub(super) fn read_call(
         in_region: false,
     };
     let roles = vec![Role::Steps];
-    let reader = read_with(core, f, defs, &way, &start, &roles, 0, &[false]);
+    let reader = read_with(core, f, defs, &way, &start, &roles, Some(0), &[false]);
     let hi = reader.info(hi).int().cloned();
     let turn = Turn {
         way,
         start,
         roles,
-        counter: 0,
+        counter: Some(0),
         step: 1,
         infos: reader.infos,
         done: reader.done,
@@ -702,7 +780,7 @@ fn read_with<'a>(
     way: &Way,
     start: &Start,
     roles: &[Role],
-    counter: usize,
+    counter: Option<usize>,
     handed: &[bool],
 ) -> Reader<'a> {
     let mut r = Reader::new(core, f, defs);
@@ -724,7 +802,7 @@ impl Reader<'_> {
         &self,
         start: &Start,
         roles: &[Role],
-        counter: usize,
+        counter: Option<usize>,
         handed: &[bool],
     ) -> Vec<(VarId, Info)> {
         let first = |slot: usize| match self.info(&start.values[slot]).sym {
@@ -735,8 +813,21 @@ impl Reader<'_> {
         };
         let count = |slot: usize| {
             let mut p = Poly::atom(Atom::Counter);
-            if slot != counter {
-                p = p.plus(&first(slot), 1).plus(&first(counter), -1);
+            if let Some(c) = counter
+                && slot != c
+            {
+                p = p.plus(&first(slot), 1).plus(&first(c), -1);
+            }
+            Info {
+                sym: Sym::Int(p),
+                steady: false,
+                ready: false,
+            }
+        };
+        let opposite = |slot: usize| {
+            let mut p = first(slot).plus(&Poly::atom(Atom::Counter), -1);
+            if let Some(c) = counter {
+                p = p.plus(&first(c), 1);
             }
             Info {
                 sym: Sym::Int(p),
@@ -751,6 +842,7 @@ impl Reader<'_> {
                 Role::Same if start.in_region => continue,
                 Role::Same => self.info(&start.values[slot]),
                 Role::Steps => count(slot),
+                Role::Opposite => opposite(slot),
                 Role::Carried if handed[slot] => Info {
                     sym: Sym::Array(ArrayId::Carried(slot)),
                     steady: false,
@@ -838,11 +930,49 @@ fn used_vars(f: &Function, id: StmtId, out: &mut FxHashSet<VarId>) {
     }
 }
 
-/// Whether the elements of the array are numbers held in one word: the arrays the pass writes
-/// without reference counts.
+/// Whether the elements of the array are numbers held in one word (for `ArrayMapRange` fills).
 pub(super) fn holds_numbers(core: &emela_core::Module, ty: TypeId) -> bool {
     match core.ty(ty) {
         Type::Array(t) => matches!(repr_of(core, *t), Repr::I32 | Repr::I64 | Repr::F64),
+        _ => false,
+    }
+}
+
+/// Whether the elements of the array are either 1-word numbers or reference-free value aggregates
+/// (records / tuples whose fields recursively hold only numbers/Bools, such as `Body` in `n-body`),
+/// which `ArrayStoreUnchecked` can overwrite in place without leaking or touching reference counts.
+pub(super) fn holds_inline_values(core: &emela_core::Module, ty: TypeId) -> bool {
+    match core.ty(ty) {
+        Type::Array(t) => is_ref_free_value(core, *t, 0),
+        _ => false,
+    }
+}
+
+fn is_ref_free_value(core: &emela_core::Module, ty: TypeId, depth: usize) -> bool {
+    if matches!(repr_of(core, ty), Repr::I32 | Repr::I64 | Repr::F64) {
+        return true;
+    }
+    if depth >= 4 {
+        return false;
+    }
+    match core.ty(ty) {
+        Type::Tuple(tys) => {
+            !tys.is_empty()
+                && tys.len() <= 16
+                && tys.iter().all(|&t| is_ref_free_value(core, t, depth + 1))
+        }
+        Type::Enum(id, _) => {
+            let def = &core.enums[*id];
+            !def.external
+                && !def.error
+                && def.variants.len() == 1
+                && !def.variants[0].tys.is_empty()
+                && def.variants[0].tys.len() <= 16
+                && def.variants[0]
+                    .tys
+                    .iter()
+                    .all(|&t| is_ref_free_value(core, t, depth + 1))
+        }
         _ => false,
     }
 }

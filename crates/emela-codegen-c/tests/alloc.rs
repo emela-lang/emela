@@ -524,8 +524,9 @@ handler Res: Name {{
 }}
 
 fn main() {{
-  xs = [1, 2, 3] |> List.map(|x| x + 1)
-  dbg(Int.to_string(List.fold(xs, 0, |acc, x| acc + x)))
+  xs = List.range(1, 4)
+  sum = List.fold(xs, 0, |acc, x| acc + x)
+  dbg(Int.to_string(sum + List.length(xs)))
   with Res() {{
     dbg((use Name).name())
   }}
