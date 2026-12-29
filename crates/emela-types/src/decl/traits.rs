@@ -297,7 +297,7 @@ pub fn head_def(program: &Program, ty_table: &TyTable, ty: &Ty) -> Option<DefId>
 
 /// Whether a definition of `module` belongs to the bundled core (the Prelude, the built-in modules
 /// and the core sources).
-fn in_core(program: &Program, module: &DefModule) -> bool {
+pub(crate) fn in_core(program: &Program, module: &DefModule) -> bool {
     match module {
         DefModule::Source(m) => program.modules.get(*m).is_some_and(|m| m.is_core),
         DefModule::Prelude | DefModule::Builtin(_) => true,
