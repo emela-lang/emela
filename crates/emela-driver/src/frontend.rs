@@ -1,6 +1,7 @@
 //! Frontends plugging in emela-syntax's parser, name resolution and type checking.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use emela_resolve::hir::{DefId, DefKind, Program};
@@ -22,6 +23,7 @@ use crate::ide::hover::HoverInfo;
 use crate::ide::nav::{NavTarget, RenameError};
 use crate::ide::signature::SignatureInfo;
 use crate::ide::tokens::SemanticToken;
+use crate::library::Library;
 use crate::pipeline::{CORE_DIR, Checked, CoreSource, Frontend, Parsed};
 use crate::source::{FileId, SourceFile};
 use crate::target::Target;
@@ -31,6 +33,9 @@ use crate::target::Target;
 #[derive(Debug, Default)]
 pub struct ParseOnly {
     parses: ArenaMap<ModuleId, Parse>,
+    /// The files of the core when it is read from a directory (`[cmd.lib-dir]`); its other
+    /// sources are under [`CORE_DIR`].
+    core_files: HashSet<PathBuf>,
 }
 
 impl ParseOnly {
@@ -54,7 +59,9 @@ impl Frontend for ParseOnly {
         source: &SourceFile,
         features: SyntaxFeatures,
     ) -> Parsed {
-        let parse = if source.path().starts_with(CORE_DIR) {
+        let is_core =
+            source.path().starts_with(CORE_DIR) || self.core_files.contains(source.path());
+        let parse = if is_core {
             parse_core(source.text())
         } else {
             emela_syntax::parse_with(source.text(), features)
@@ -108,12 +115,14 @@ pub struct Resolve<B = NoBuiltins> {
     parse: ParseOnly,
     builtins: B,
     core: Vec<CoreSource>,
+    /// Where the host files of the core come from (its sources are `core`).
+    library: Library,
 }
 
 /// Reads the bundled core sources (`emela_core::core_sources()`). The compiler's default.
 impl Default for Resolve<NoBuiltins> {
     fn default() -> Self {
-        Resolve::new(NoBuiltins).with_core(CoreSource::bundled())
+        Resolve::new(NoBuiltins).with_library(&Library::default())
     }
 }
 
@@ -123,6 +132,7 @@ impl<B: BuiltinModules> Resolve<B> {
             parse: ParseOnly::new(),
             builtins,
             core: Vec::new(),
+            library: Library::default(),
         }
     }
 
@@ -133,8 +143,15 @@ impl<B: BuiltinModules> Resolve<B> {
 
     /// Passes the bundled core sources ([`Frontend::core_sources`]).
     pub fn with_core(mut self, core: Vec<CoreSource>) -> Self {
+        self.parse.core_files = core.iter().filter_map(|c| c.file.clone()).collect();
         self.core = core;
         self
+    }
+
+    /// Reads the bundled core, std and their host files from `library` (`[cmd.lib-dir]`).
+    pub fn with_library(mut self, library: &Library) -> Self {
+        self.library = library.clone();
+        self.with_core(library.sources())
     }
 }
 
@@ -248,6 +265,16 @@ impl<B: BuiltinModules> Typecheck<B> {
             entry_main: None,
             http_service: false,
         }
+    }
+
+    /// Reads the bundled core, std and their host files from `library` (`[cmd.lib-dir]`).
+    pub fn with_library(mut self, library: &Library) -> Self {
+        self.resolve = self.resolve.with_library(library);
+        self
+    }
+
+    pub(crate) fn library(&self) -> &Library {
+        &self.resolve.library
     }
 
     /// `None` for modules that were not read.
@@ -528,6 +555,12 @@ impl<B: BuiltinModules> Lower<B> {
         }
     }
 
+    /// Reads the bundled core, std and their host files from `library` (`[cmd.lib-dir]`).
+    pub fn with_library(mut self, library: &Library) -> Self {
+        self.typecheck = self.typecheck.with_library(library);
+        self
+    }
+
     /// Selects the build target whose external functions are checked during lowering (spec 12.1).
     pub fn with_target(mut self, target: Target) -> Self {
         self.target = target;
@@ -578,6 +611,7 @@ impl<B: BuiltinModules> Frontend for Lower<B> {
             lower_typed(
                 analysis,
                 &typed,
+                self.typecheck.library(),
                 emela_core::Roots::Exported,
                 self.target,
                 self.optimize,
@@ -609,6 +643,7 @@ impl<B: BuiltinModules> Frontend for Lower<B> {
 pub(crate) fn lower_typed(
     analysis: &Analysis,
     typed: &TypedProgram,
+    library: &Library,
     roots: emela_core::Roots,
     target: Target,
     optimize: bool,
@@ -632,6 +667,7 @@ pub(crate) fn lower_typed(
         paths.insert(module, source.path());
         shown_paths.insert(module, analysis.sources.display_path(source.path()));
     }
+    let host_files = library.host_files();
     let input = emela_core::LowerInput {
         hir: &typed.hir,
         types: &typed.types,
@@ -641,7 +677,7 @@ pub(crate) fn lower_typed(
         tests: typed.tests.iter().map(|t| t.def).collect(),
         paths,
         shown_paths,
-        bundled_files: emela_core::bundled_files(),
+        bundled_files: &host_files,
         language: Some(target.language()),
     };
     match emela_core::lower_with(&input, roots, optimize) {
