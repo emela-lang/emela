@@ -54,9 +54,27 @@ fn asserts(x: Float) -> () {
 }
 
 # Long lists use no stack, also when they are the same object.
-fn long() -> () {
+fn long(x: Float) -> () {
   xs = List.range(0, 200000)
   dbg((xs == xs, xs == List.range(0, 200000)))
+  ys = xs.map(|n| if n == 199999 { x } else { 0.5 })
+  dbg((ys == ys, [1.0, ..ys] == [2.0, ..ys]))
+  ()
+}
+
+# Every tree is both children of the next, so 13 objects are reached by 4,096 paths.
+fn doubled(depth: Int, x: Float) -> Tree {
+  if depth == 0 {
+    Node(value: x, left: Leaf, right: Leaf)
+  } else {
+    tree = doubled(depth - 1, x)
+    Node(value: 1.0, left: tree, right: tree)
+  }
+}
+
+fn shared(x: Float) -> () {
+  tree = doubled(12, x)
+  dbg((tree == tree, tree == Node(value: 1.0, left: tree, right: tree)))
   ()
 }
 
@@ -65,5 +83,8 @@ fn main() {
   compare(read("1.5"))
   asserts(read("NaN"))
   asserts(read("1.5"))
-  long()
+  long(read("NaN"))
+  long(read("1.5"))
+  shared(read("NaN"))
+  shared(read("1.5"))
 }

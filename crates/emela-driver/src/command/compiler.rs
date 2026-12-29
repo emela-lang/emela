@@ -21,6 +21,7 @@ use crate::diagnostic::{
     Diagnostic, HELP_PREFIX, Location, Severity, Span, error_count, render::render,
 };
 use crate::frontend::{Lower, Typecheck};
+use crate::library::Library;
 use crate::output::lock::OutputLock;
 use crate::output::{BuildOutput, host_files, imports, write_output};
 use crate::pipeline::{Backend, CORE_DIR, Frontend, check, emit_output};
@@ -60,8 +61,9 @@ pub struct CompilerRequest<'a> {
 
 impl CompilerRequest<'_> {
     /// `emela compiler check`.
-    pub fn check(&self, input: &Input) -> (String, bool) {
-        let (mut analysis, _) = check(self.fs, input, &mut Typecheck::default());
+    pub fn check(&self, input: &Input, library: &Library) -> (String, bool) {
+        let mut frontend = Typecheck::default().with_library(library);
+        let (mut analysis, _) = check(self.fs, input, &mut frontend);
         if let Err(diagnostic) = project_target(self.fs, input) {
             analysis.diagnostics.insert(0, diagnostic);
         }
@@ -69,12 +71,12 @@ impl CompilerRequest<'_> {
     }
 
     /// `emela compiler emit`: writes the output that `request` asks for.
-    pub fn emit(&self, input: &Input, request: &EmitRequest) -> (String, bool) {
+    pub fn emit(&self, input: &Input, library: &Library, request: &EmitRequest) -> (String, bool) {
         let mut c = CoreC::default();
         let (analysis, emitted) = match request.target {
-            Target::Js => emit(self.fs, input, request, &mut CoreJs),
-            Target::Native => emit(self.fs, input, request, &mut c),
-            Target::Wasm => emit(self.fs, input, request, &mut CoreWasm::default()),
+            Target::Js => emit(self.fs, input, library, request, &mut CoreJs),
+            Target::Native => emit(self.fs, input, library, request, &mut c),
+            Target::Wasm => emit(self.fs, input, library, request, &mut CoreWasm::default()),
         };
         if analysis
             .diagnostics
@@ -173,6 +175,7 @@ struct Emitted {
 fn emit<B: Backend<emela_core::Module> + TestBackend<TestModule>>(
     fs: &Recording,
     input: &Input,
+    library: &Library,
     request: &EmitRequest,
     backend: &mut B,
 ) -> (Analysis, Option<Emitted>) {
@@ -183,7 +186,7 @@ fn emit<B: Backend<emela_core::Module> + TestBackend<TestModule>>(
         backend,
     };
     let Some(tests) = &request.tests else {
-        let mut frontend = Lower::default().with_target(target);
+        let mut frontend = Lower::default().with_library(library).with_target(target);
         let (mut analysis, output) =
             emit_output(fs, input, &mut frontend, &mut backend, request.require_main);
         let emitted = output.and_then(|output| {
@@ -207,7 +210,9 @@ fn emit<B: Backend<emela_core::Module> + TestBackend<TestModule>>(
         });
         return (analysis, emitted);
     };
-    let mut frontend = LowerTests::default().with_target(target);
+    let mut frontend = LowerTests::default()
+        .with_library(library)
+        .with_target(target);
     let (mut analysis, program) = check(fs, input, &mut frontend);
     let emitted = emit_selected(
         &mut analysis,

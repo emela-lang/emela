@@ -47,6 +47,12 @@ impl Analysis {
         &self.modules[id]
     }
 
+    /// Whether a module is of a dependency, core or std, not of the project (or, in single-file
+    /// mode, of the directory of the file).
+    pub(crate) fn is_bundled_or_dependency(&self, id: ModuleId) -> bool {
+        self.modules.is_core(id) || self.modules.is_dependency(id)
+    }
+
     /// The bundled modules that were read, as (path of the copy, source), in the order of the
     /// module table. The path is [`crate::bundled_path`] (`[lsp.bundled-source]`).
     pub fn bundled_sources(&self) -> Vec<(std::path::PathBuf, &str)> {

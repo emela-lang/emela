@@ -301,6 +301,9 @@ pub enum SyntaxKind {
     ERROR_SET,
     /// The contextual keyword `pure` before a top-level `fn` (`[ext.decl]`).
     PURE_MARK,
+    /// `by e` after the name of an fn in an impl or a handler (`[trait.impl]`,
+    /// `[effect.handler]`), in place of the parameters and the body.
+    DELEGATION,
     /// `uses { R }`. Also the old clause `uses { R }` (E1404), read as the same node.
     USES_CLAUSE,
     /// `{ Io, Clock }` `Users` `R`

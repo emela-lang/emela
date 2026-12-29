@@ -24,6 +24,7 @@ fn only_dce(dce: bool) -> Options {
             sra_records: false,
             devirt: false,
             sra_closures: false,
+            field_reads: false,
             rc_cleanup: false,
             rc_borrow: false,
             dce,

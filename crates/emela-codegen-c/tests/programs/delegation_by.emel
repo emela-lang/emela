@@ -1,0 +1,147 @@
+# `fn name by e` in an impl, a handler and an inner handler: its body is one call with e as the
+# callee and the parameters of the declaration as the arguments, and e is evaluated each time the fn
+# is called (`[trait.impl]`, `[effect.handler]`).
+type Inner(weight: Int)
+
+fn scaled(inner: Inner, by: Int, plus: Int) -> Int { inner.weight * by + plus }
+
+type Wrapper(inner: Inner, name: String)
+
+fn inner_of(w: Wrapper) -> Inner {
+  dbg("inner_of #{w.name}")
+  w.inner
+}
+
+fn compare_wrapper(a: Wrapper, b: Wrapper) -> Ordering {
+  Ord.compare(a.inner.weight, b.inner.weight)
+}
+
+trait Service {
+  fn scaled(self, by: Int, plus: Int) -> Int uses { Io }
+  fn label(self) -> String
+  fn weigh(self, other: Self) -> Int uses { Io }
+  fn make(weight: Int) -> Self
+}
+
+fn chosen(name: String) -> fn(Wrapper, Wrapper) -> Int {
+  dbg("chosen #{name}")
+  |a, b| a.inner.weight - b.inner.weight
+}
+
+impl Wrapper: Service {
+  # A method reference: (2) of the method lookup, without `self`. The receiver is evaluated at each
+  # call.
+  fn scaled by inner_of(self).scaled
+  # A method reference: (3) of the method lookup, a trait function.
+  fn label by self.name.show
+  # A function value, evaluated at each call.
+  fn weigh by chosen("weigh")
+  # The trait function takes no `self`.
+  fn make by |weight| Wrapper(inner: Inner(weight), name: "made")
+}
+
+impl Wrapper: Ord {
+  fn compare by compare_wrapper
+}
+
+impl Wrapper: Eq {
+  fn eq by |a, b| a.inner.weight == b.inner.weight
+}
+
+error Refused(reason: String)
+
+effect Repo {
+  fn query(sql: String, limit: Int) -> Int fails Refused
+  suspend fn load(key: String) -> String
+  fn count() -> Int
+  handler Cursor(from: Int): Rows
+}
+
+effect Rows {
+  fn next(step: Int) -> Int
+  fn twice(n: Int) -> Int
+}
+
+handler Memory(base: Int): Repo {
+  init(base: Int) { Self(base:) }
+
+  fn query(sql, limit) {
+    if limit < 0 { fail Refused(sql) }
+    String.length(sql) + limit + self.base
+  }
+
+  fn load(key) { "#{key}=#{self.base}" }
+
+  fn count() { self.base }
+
+  handler Cursor(from: Int): Rows {
+    init(from: Int) { Self(from:) }
+
+    fn next(step) { self.from + step }
+
+    fn twice(n) { n * 2 }
+  }
+}
+
+fn double(n: Int) -> Int { n * 2 }
+
+type Steps(size: Int)
+
+fn after(steps: Steps, n: Int) -> Int { steps.size + n }
+
+handler Logging(inner: use Repo, callback: fn() -> Int): Repo {
+  init(inner: use Repo) { Self(inner:, callback: || 41) }
+
+  # Operations of a capability, one of them a suspend fn.
+  fn query by self.inner.query
+  fn load by self.inner.load
+  # A field of function type is a function value.
+  fn count by self.callback
+
+  handler Cursor(from: Int, steps: Steps): Rows {
+    init(from: Int) { Self(from:, steps: Steps(from * 100)) }
+
+    # In an inner handler, `self` is the inner handler.
+    fn next by self.steps.after
+    fn twice by double
+  }
+}
+
+fn run(repo: use Repo) {
+  dbg(repo.query("select", 10) escape { Refused(..) -> -1 })
+  dbg(
+    repo.query(limit: -1, sql: "drop") escape {
+      Refused(reason) -> {
+        dbg(reason)
+        -2
+      }
+    },
+  )
+  dbg(repo.load("k"))
+  dbg(repo.count())
+  with rows = repo.Cursor(3) {
+    dbg(rows.next(4))
+    dbg(rows.twice(21))
+  }
+}
+
+fn main() {
+  a = Wrapper(inner: Inner(3), name: "a")
+  b = Wrapper(inner: Inner(5), name: "b")
+  dbg(a.scaled(by: 10, plus: 1))
+  dbg(a.scaled(plus: 2, by: 100))
+  dbg(b.label())
+  dbg(a.weigh(b))
+  dbg(b.weigh(a))
+  made: Wrapper = Service.make(9)
+  dbg(made.inner.weight)
+  dbg(a < b)
+  dbg(a == b)
+  with memory = Memory(base: 7) {
+    run(memory)
+    with logging = Logging(inner: memory) {
+      run(logging)
+    }
+  }
+  ()
+}
