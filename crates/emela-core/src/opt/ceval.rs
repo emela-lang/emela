@@ -725,16 +725,22 @@ impl<'a> Interp<'a> {
                 self.make_bytes(x.len().saturating_add(y.len()))?;
                 Ok(V::S(format!("{x}{y}").into()))
             }
+            // The lengths alone tell that no part of a string is longer than it.
+            (StringContains | StringStartsWith | StringEndsWith, [V::S(x), V::S(y)])
+                if y.len() > x.len() =>
+            {
+                Ok(V::B(false))
+            }
             (StringContains, [V::S(x), V::S(y)]) => {
                 self.read(x.len())?;
                 Ok(V::B(x.contains(&**y)))
             }
             (StringStartsWith, [V::S(x), V::S(y)]) => {
-                self.read(x.len().min(y.len()))?;
+                self.read(y.len())?;
                 Ok(V::B(x.starts_with(&**y)))
             }
             (StringEndsWith, [V::S(x), V::S(y)]) => {
-                self.read(x.len().min(y.len()))?;
+                self.read(y.len())?;
                 Ok(V::B(x.ends_with(&**y)))
             }
             (IntToString, [V::Int(i)]) => self.digits(&i.to_string()),

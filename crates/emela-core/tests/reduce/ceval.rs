@@ -472,7 +472,7 @@ fn main() {{
     assert!(!has_lit(main, &Lit::Int(5)), "{}", dump(&m));
 }
 
-/// Whether a string starts or ends with a longer one, or is one of another length, takes no reading.
+/// Whether a string has a longer one in it, starts or ends with it, or is it, takes no reading.
 #[test]
 fn a_longer_string_is_not_read() {
     let doublings = if cfg!(debug_assertions) { 15 } else { 20 };
@@ -482,20 +482,22 @@ fn grow(n: Int, s: String) -> String {{
   if n == 0 {{ s }} else {{ grow(n - 1, \"#{{s}}#{{s}}\") }}
 }}
 
-fn count(n: Int, long: String, k: Int) -> Int {{
+fn count(n: Int, short: String, long: String, k: Int) -> Int {{
   if n == 0 {{
     k
   }} else {{
-    same = String.starts_with(\"x\", long) || String.ends_with(\"x\", long) || \"x\" == long
-    count(n - 1, long, if same {{ k }} else {{ k + 1 }})
+    part = String.contains(short, long) || String.starts_with(short, long) || String.ends_with(short, long)
+    count(n - 1, short, long, if part || short == long {{ k }} else {{ k + 1 }})
   }}
 }}
 
 fn main() {{
-  dbg(count({}, grow({doublings}, \"x\"), 0))
+  short = grow({}, \"x\")
+  dbg(count({}, short, \"#{{short}}#{{short}}\", 0))
   ()
 }}
 ",
+        doublings - 1,
         FUEL / 100
     );
     let (m, _) = lower_files_mono_with_stats(&[("main.emel", source.as_str())], "c", true);
