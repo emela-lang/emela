@@ -398,6 +398,10 @@ cancels out. Three passes over the Heap IR remove it:
   value is held once. If it is, the slots are moved out, and the first constructor with the same
   number of slots on each path writes into the cell. A path without one gives the cell back. If it
   is not, the references are counted as before and the constructor allocates.
+  The WASM backend leaves the test and the two ways to a function of its runtime (`unpack`) when one
+  slot is moved out, no constructor gets the cell, and at least three references are to be released.
+  Such cells are records with many fields. The components that contain the scheduler of
+  `lib/rootstock`, which has several, get 3.6% to 8.8% smaller.
 
 The cell has a variable that owns it like any reference, so the balance check of the verifier covers
 it on every path, including the landings of defects and failures. A function that suspends is left

@@ -94,7 +94,7 @@ static em_ref e2_find(em_ref v0) {
   v1 = em_str_eq(v0, ((em_ref)&em_s2));
   if (v1) {
     v2 = em_alloc(&em_d0, 1);
-    v2->slots[0] = (em_word){.p = v0};
+    EM_SET_SLOT(v2, 0, (em_word){.p = v0});
     em_failure = v2;
     return 0;
   } else {

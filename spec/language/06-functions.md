@@ -212,7 +212,7 @@ An if, `&&` and `||` are evaluated as a match (`[fn.if]`, `[fn.operator]`), so b
 
 Experimental (`ensure`). An ensure statement and the rest of its block are evaluated as an if or a match (`[fn.ensure]`), so in a block in tail position, the last expression of the rest and the last expression of the instead block are also tail positions.
 
-- Experimental (`option-error-operators`). The operand of postfix `!` is not a tail position, because the match on its value runs after it. The operand of postfix `?` or `?T?` is inside the target of the escape that the operator stands for (`[error.escape]`), so it is not a tail position either, and the linter treats a call there as a call inside the target of an escape. A call to the name of a loop expression in any of these operands is E3111 (`onto(..)!`, `onto(..)?`, `onto(..)?T?`).
+- Experimental (`option-error-operators`). The operand of postfix `!` is not a tail position, because the match on its value runs after it. The operand of postfix `?` or `?T?` is inside the target of the escape that the operator stands for (`[error.escape]`), so it is not a tail position either. A call to the function itself there does not look like a tail call, because the type of the whole is not the type of the call. A call to the name of a loop expression in any of these operands is E3111 (`onto(..)!`, `onto(..)?`, `onto(..)?T?`).
 
 The following are not tail positions.
 
@@ -220,7 +220,17 @@ The following are not tail positions.
 - The target expression of `escape` (the escape arms can run after it)
 - The body of `with` (the handler's release runs after it)
 
-The linter warns that a call to the function itself that looks like a tail call inside the target of an escape or the body of a with is "not guaranteed".
+A call to the function itself looks like a tail call when it would be in tail position if the target of an `escape` were in the position of the `escape`, and the body of a `with` in the position of the `with`, at any depth of nesting. `emela lint` reports such a call that is not in tail position, because it is not guaranteed not to consume stack (W3102, `[cmd.lint]`).
+
+```emel
+fn walk(n: Int) -> Int {
+  if n == 0 { 0 } else { with Quiet { walk(n - 1) } } # W3102
+}
+```
+
+- The rule is for top-level fns and local fns. The call can be written with the name, with a pipe into the name (6.7), or as a method call that calls the function (9.4). A call to the name of a loop expression in these positions is E3111 and not W3102. A call inside a function of an impl or a handler to the trait function or the operation that it implements is not reported.
+- Whether the handlers of the `with` have a release makes no difference.
+- A call whose result is bound to a name (`rest = walk(n - 1)`, then `rest`) does not look like a tail call. A recursion that is meant to nest an `escape` or a `with` in each call is written in this way.
 
 A loop expression defines a function that calls itself only in tail position, and calls it in place with initial values.
 

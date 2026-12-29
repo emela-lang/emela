@@ -119,6 +119,27 @@ struct em_obj {
   em_word slots[];
 };
 
+/* Slot `n` of the object `o` in the generated code: the member `m` of `em_word` in it, and the
+ * store of a whole word (the last argument, whose braces may hold commas).
+ *
+ * A sanitizer tests an access where the access is written, and a program has thousands of them:
+ * most of the time of a build with ASan and UBSan went to compiling those tests. With
+ * `EM_SLOT_CALLS` (the tests of the compiler) the accesses are in functions, so each test is
+ * compiled once and still made at every access. A report then names the function, not the line of
+ * the access. */
+#ifdef EM_SLOT_CALLS
+static inline int32_t em_slot_i(em_ref o, size_t n) { return o->slots[n].i; }
+static inline int64_t em_slot_l(em_ref o, size_t n) { return o->slots[n].l; }
+static inline double em_slot_f(em_ref o, size_t n) { return o->slots[n].f; }
+static inline em_ref em_slot_p(em_ref o, size_t n) { return o->slots[n].p; }
+static inline void em_set_slot(em_ref o, size_t n, em_word w) { o->slots[n] = w; }
+#define EM_SLOT(o, n, m) em_slot_##m((o), (n))
+#define EM_SET_SLOT(o, n, ...) em_set_slot((o), (n), __VA_ARGS__)
+#else
+#define EM_SLOT(o, n, m) ((o)->slots[n].m)
+#define EM_SET_SLOT(o, n, ...) ((o)->slots[n] = __VA_ARGS__)
+#endif
+
 /* The static header of a constant object (string literals, constructors without fields,
  * closures without captures). The emitter declares each static object as a struct of its own
  * shape and the runtime reads it as an `em_obj`, which is why the C is compiled with

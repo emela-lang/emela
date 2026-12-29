@@ -10,9 +10,7 @@ function main() {
   const a$1 = { name: (() => ("A")) };
   let $t0;
   try {
-    const $t1 = Rootstock_Scheduler_in_place$((function* (ev$2) {
-      return (yield* inner());
-    }));
+    const $t1 = Rootstock_Scheduler_in_place$(main$gen0);
     if ($t1.$tag === 0) {
       const value$3 = $t1.$0;
       return value$3;
@@ -35,6 +33,10 @@ function main() {
   }
 }
 
+function* main$gen0(ev$2) {
+  return (yield* inner());
+}
+
 function log(x$0) {
   try {
     console.log(x$0);
@@ -45,12 +47,13 @@ function log(x$0) {
 }
 
 function* inner() {
+  let $y;
   const c$0 = NeverClock();
   const _$1 = log("init B");
   const b$2 = { name: (() => ("B")) };
   let $t0;
   try {
-    return (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$0.sleep(1))));
+    return (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), ($isGenerator($y = c$0.sleep(1)) ? yield* $y : $y));
   } catch ($e) {
     $t0 = $e;
     throw $e;
@@ -65,9 +68,11 @@ function* inner() {
 }
 
 function NeverClock() {
-  return { sleep: (function* (ms$0) {
-    return (yield* never(ms$0));
-  }) };
+  return { sleep: NeverClock$gen0 };
+}
+
+function* NeverClock$gen0(ms$0) {
+  return (yield* never(ms$0));
 }
 
 function* never(x$0) {
