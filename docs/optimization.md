@@ -38,8 +38,11 @@ Monomorphic Core IR (after monomorphisation)
                     δ, the rule of 1 with the same budget, run where a callee
                     that was effect-polymorphic before (a higher-order
                     wrapper) is concrete. ζ then removes the parameter
-                    bindings δ left, the same forwarding and Option fusions
-                    run on the reads δ copied in, and ζ removes the copies
+                    bindings δ left, β applies a let-bound lambda δ copied
+                    in with a wrapper body (each argument bound once, in
+                    order, before the body, as β's contract in layer 1),
+                    the same forwarding and Option fusions run on the reads
+                    δ and β exposed, and ζ removes the copies
                     they bind. The CoreFns identity map is rebuilt through
                     Monomorphized::origins, so the reserved bundled functions
                     stay calls. No other rule or fusion law runs here;
