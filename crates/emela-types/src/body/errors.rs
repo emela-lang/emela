@@ -1408,6 +1408,14 @@ impl BodyInfer<'_> {
         let cons = &self.ty_table.cons;
         let async_io = cons.async_io;
         for (origin, mut elems) in self.group_by_origin(&rows, body, missing) {
+            // The mistake in the type arguments of the effect is already reported.
+            elems.retain(|e| match e {
+                RowElem::Tag(t) => !t.args.contains(&Ty::Error),
+                _ => true,
+            });
+            if elems.is_empty() {
+                continue;
+            }
             // Async has Io (`[effect.async]`), so it is reported alone.
             let has = |def: DefId| {
                 elems
@@ -1686,10 +1694,10 @@ impl BodyInfer<'_> {
         }
     }
 
-    /// The first bound item of the effect of `elem` in a `with` on the way from `expr` to the
+    /// The first bound item that opens a handler of the effect of `elem` in a `with` on the way from `expr` to the
     /// origin of `elem` ([`Self::origin_of`]), searched for as [`Self::under_platform`] does. A
-    /// bound item provides nothing by name (`[effect.with]`), so E4301 names it. The search stays
-    /// inside the body being reported.
+    /// bound item provides nothing by name (`[effect.with]`), so E4301 names it, but not an item
+    /// `x = E`, which requires the effect. The search stays inside the body being reported.
     fn bound_provider(
         &self,
         rows: &SparseMap<ExprId, Row>,
@@ -1714,7 +1722,8 @@ impl BodyInfer<'_> {
                 let found = entries.iter().find_map(|e| {
                     let item = &handlers[e.origin];
                     let local = item.bind?;
-                    (!e.named && e.effect.def == tag.def).then(|| BoundItem {
+                    let opens = !matches!(e.supplier, crate::decl::layer::Supplier::Effect(_));
+                    (opens && !e.named && e.effect.def == tag.def).then(|| BoundItem {
                         span: item.span,
                         name: program.locals[local].name.clone(),
                         effect: program.defs[tag.def].name.clone(),

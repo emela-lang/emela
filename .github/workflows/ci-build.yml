@@ -10,15 +10,29 @@ name: CI / Build
 # out at the same path, and the test jobs unpack the archive into the checkout, so `target/`
 # is where the tests look for it.
 #
-# A push to main builds the same thing without uploading it, to refill the cache: the merge queue
-# already tested the same commit. Only main saves the cache.
+# A push to main builds the same thing to refill the cache: the merge queue already tested the same
+# commit. Only main saves the cache. It uploads the `emela` binary, not the tests.
+#
+# A pull request that changes only the Emela sources of core and std and the laws takes that binary,
+# from the push of its base commit, and builds nothing. When there is none, or it does not work, the
+# pull request builds like any other: the push may have been cancelled by the next one or still be
+# building, or the binary expired. This job passes the binary on under the same name, so it is the
+# only one that reads another run.
 
 on:
   workflow_call:
+    outputs:
+      compiler:
+        description: >-
+          Where the `emela` binary of the artifact `emela-linux` comes from: `built` from the checkout,
+          or `base`, built by main from the base commit. Empty when the change needs none.
+        value: ${{ jobs.build.outputs.compiler }}
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      compiler: ${{ steps.compiler.outputs.compiler }}
     # No debug info: on Linux it is in the executables, and each test binary links the whole
     # compiler, so even line tables made the archive about 900 MB, which every test job downloads.
     # A panic still names its file and line; a backtrace names the functions. Set on the job, not
@@ -45,19 +59,50 @@ jobs:
           EVENT: ${{ github.event_name }}
           QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
         run: scripts/ci/changes.sh
-      - uses: Swatinem/rust-cache@v2
+      - name: Look for the compiler of the base commit
+        id: base
+        if: steps.changes.outputs.library == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ steps.changes.outputs.base }}
+        run: scripts/ci/base-compiler.sh find "$BASE"
+      - uses: actions/download-artifact@v8
+        id: download
+        if: steps.base.outputs.run != ''
+        continue-on-error: true
+        with:
+          name: emela-linux
+          path: base-compiler
+          run-id: ${{ steps.base.outputs.run }}
+          github-token: ${{ github.token }}
+      - name: Choose the compiler
+        id: compiler
         if: steps.changes.outputs.code == 'true'
+        env:
+          DOWNLOAD: ${{ steps.download.outcome }}
+          BASE: ${{ steps.changes.outputs.base }}
+        run: |
+          compiler=built
+          if [ "$DOWNLOAD" = success ] &&
+            scripts/ci/base-compiler.sh check base-compiler/emela "$BASE" "$PWD/crates/emela-core/lib"; then
+            compiler=base
+          fi
+          echo "compiler: $compiler"
+          echo "compiler=$compiler" >> "$GITHUB_OUTPUT"
+      - uses: Swatinem/rust-cache@v2
+        if: steps.compiler.outputs.compiler == 'built'
         with:
           shared-key: test
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
-        if: steps.changes.outputs.code == 'true'
+        if: steps.compiler.outputs.compiler == 'built'
         with:
           tool: cargo-nextest
       # Set on the step, not the job: rust-cache would key the cache on it, but it caches only the
       # dependencies, which are not compiled through the wrapper.
       - name: Build the tests
-        if: steps.changes.outputs.code == 'true'
+        if: steps.compiler.outputs.compiler == 'built'
         env:
           RUSTC_WORKSPACE_WRAPPER: ${{ github.workspace }}/scripts/ci/rustc-optimize-libraries.sh
         run: cargo nextest archive --workspace --locked --archive-file tests.tar.zst
@@ -65,22 +110,25 @@ jobs:
       # default. Long distance matching finds it. A window of 2^27 bytes is the largest a decoder
       # accepts without being told, so nextest still reads the archive.
       - name: Compress the tests again
-        if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
+        if: steps.compiler.outputs.compiler == 'built' && github.event_name != 'push'
         run: |
           zstd -dc tests.tar.zst | zstd -q --long=27 -T0 -3 -o tests-long.tar.zst
           mv tests-long.tar.zst tests.tar.zst
           ls -l tests.tar.zst
       # The archive is already compressed with zstd; compressing it again only costs time.
       - uses: actions/upload-artifact@v7
-        if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
+        if: steps.compiler.outputs.compiler == 'built' && github.event_name != 'push'
         with:
           name: tests-linux
           path: tests.tar.zst
           compression-level: 0
           retention-days: 1
       - uses: actions/upload-artifact@v7
-        if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
+        if: steps.compiler.outputs.compiler != ''
         with:
           name: emela-linux
-          path: target/debug/emela
-          retention-days: 1
+          path: ${{ steps.compiler.outputs.compiler == 'base' && 'base-compiler/emela' || 'target/debug/emela' }}
+          if-no-files-found: error
+          # That of main (11 MB) serves the pull requests whose base it is. The next push replaces
+          # it, usually within hours.
+          retention-days: ${{ github.event_name == 'push' && 3 || 1 }}

@@ -1,0 +1,120 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/effects.rs
+expression: "render(&analysis.diagnostics, &analysis.sources, false)"
+---
+error[E4404]: `state` is an effect alias, not a value: only `state.op(...)` and `state.op` can be written
+    ╭─[ main.emel:34:12 ]
+    │
+ 34 │   _ = show(state)
+    │            ──┬──  
+    │              ╰──── 
+────╯
+   = help: to pass the capability that provides `State[Int]`, bind it: `with state = State[Int] { ... }`
+
+warning[W4401]: `use State[Int]` as an expression is deprecated
+    ╭─[ main.emel:35:11 ]
+    │
+ 35 │   fixed = use State[Int]
+    │           ───────┬──────  
+    │                  ╰──────── 
+────╯
+   = help: write `fixed <- State[Int]`, or bind it: `with fixed = State[Int] { ... }`
+
+warning[W4401]: `use State[Int]` as an expression is deprecated
+    ╭─[ main.emel:37:27 ]
+    │
+ 37 │   typed: use State[Int] = use State[Int]
+    │                           ───────┬──────  
+    │                                  ╰──────── 
+────╯
+   = help: write `typed <- State[Int]`, or bind it: `with typed = State[Int] { ... }`
+
+error[E5003]: effect `State` cannot be in the `uses` of a callback: the host calls it without handlers
+    ╭─[ main.emel:14:18 ]
+    │
+ 14 │ pure fn every(f: fn() -> () uses { State[List[Int]] }) -> ()
+    │                  ──────────────────┬─────────────────  
+    │                                    ╰─────────────────── 
+────╯
+   = help: bind the capability that provides `State[List[Int]]` (`with state = State[List[Int]] { ... }`) and call its operations
+
+error[E4008]: missing type arguments for effect `Queue[A]`
+    ╭─[ main.emel:24:12 ]
+    │
+ 24 │   with q = Queue { () }
+    │            ──┬──  
+    │              ╰──── 
+────╯
+   = help: write the types, like `Queue[...]`, or open a new one: `Queue(capacity: ...)`
+
+error[E4008]: missing type arguments for effect `State[S]`
+    ╭─[ main.emel:25:12 ]
+    │
+ 25 │   with s = State { () }
+    │            ──┬──  
+    │              ╰──── 
+────╯
+   = help: write the types, like `State[...]`, or open a new one: `State(initial: ...)`
+
+error[E4104]: effect `AuditLog` takes no arguments
+    ╭─[ main.emel:26:20 ]
+    │
+ 26 │   with a = AuditLog() { () }
+    │                    ─┬  
+    │                     ╰── 
+────╯
+   = help: write `AuditLog` without parentheses
+
+error[E4104]: label `Audit` takes no arguments
+    ╭─[ main.emel:27:17 ]
+    │
+ 27 │   with l = Audit() { () }
+    │                 ─┬  
+    │                  ╰── 
+────╯
+   = help: write `Audit` without parentheses
+
+error[E4402]: `Async` is a host effect and cannot be bound
+    ╭─[ main.emel:28:12 ]
+    │
+ 28 │   with h = Async { () }
+    │            ──┬──  
+    │              ╰──── 
+────╯
+
+error[E4402]: `External` cannot be bound
+    ╭─[ main.emel:29:12 ]
+    │
+ 29 │   with e = External { () }
+    │            ────┬───  
+    │                ╰───── 
+────╯
+
+error[E5003]: effect `AuditLog` cannot be used by a callback of external function `later`: the host calls it without handlers
+    ╭─[ main.emel:42:3 ]
+    │
+ 42 │   later(|| write())
+    │   ──┬──  
+    │     ╰──── 
+────╯
+   = help: bind the capability that provides `AuditLog` (`with audit_log = AuditLog { ... }`) and call its operations
+
+error[E5003]: effect `State` cannot be used by a callback of external function `later`: the host calls it without handlers
+    ╭─[ main.emel:43:3 ]
+    │
+ 43 │   later(|| {
+    │   ──┬──  
+    │     ╰──── 
+────╯
+   = help: bind the capability that provides `State[Int]` (`with state = State[Int] { ... }`) and call its operations
+
+error[E4301]: effect `AuditLog` is not provided in `main`
+    ╭─[ main.emel:50:3 ]
+    │
+ 50 │   with log = AuditLog { log.info("a") }
+    │   ──────────────────┬──────────────────  
+    │                     ╰──────────────────── 
+────╯
+   = help: provide it with `with`
+
+11 errors, 2 warnings

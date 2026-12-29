@@ -832,9 +832,12 @@ impl DisplayScope {
         }
     }
 
+    /// In an operation body and in `release`, the sets are those of the type of `self`: the type
+    /// parameters of the handler, then the capability sets of its fields, named by the fields.
     fn for_handler(program: &TypedProgram, handler: DefId) -> Self {
-        let outer = program.hir.outermost_handler(handler);
-        Self::from_params(program.types.ty_table.handler_params(outer).to_vec())
+        let table = &program.types.ty_table;
+        let params = table.con(handler).map(|con| table.cons[con].params.clone());
+        Self::from_params(params.unwrap_or_default())
     }
 
     fn for_init(program: &TypedProgram, handler: DefId) -> Self {

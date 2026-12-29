@@ -1,0 +1,12 @@
+---
+source: crates/emela-types/tests/delegations.rs
+expression: "render_bodies(\n    r##\"\ntype Wrapper(n: Int, callback: fn(Wrapper, Int) -> Int)\n\ntrait Service {\n  fn field(self, other: Int) -> Int\n  fn closure(self, other: Int) -> Int\n  fn param(self, other: Int) -> Int\n  fn called(self, other: Int) -> Int\n  fn value(self) -> Int\n  fn without(n: Int) -> String\n}\n\nfn bound(w: Wrapper) -> fn(Wrapper, Int) -> Int { w.callback }\n\nimpl Wrapper: Service {\n  fn field by self.callback\n  fn closure by |w, other| self.n + w.n + other\n  fn param by |self, other| other\n  fn called by bound(self)\n  fn value by self\n  fn without by self.n.show\n}\n\"##,\n)"
+---
+bound: fn(Wrapper) -> fn(Wrapper, Int) -> Int
+  w: Wrapper
+`self` SelfInDelegation { name: "field", params: ["self", "other"] }
+`self` SelfInDelegation { name: "closure", params: ["self", "other"] }
+`self` SelfInDelegation { name: "param", params: ["self", "other"] }
+`self` SelfInDelegation { name: "called", params: ["self", "other"] }
+`self` SelfInDelegation { name: "value", params: ["self"] }
+`self` SelfInDelegation { name: "without", params: ["n"] }

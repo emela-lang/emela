@@ -189,7 +189,9 @@
 //! A build checks the module and monomorphizes it after [`run`] (`crate::mono`). It then resolves the
 //! handlers that are known at compile time (`handlers`, [`Stats::handlers`]), which copies functions
 //! for the handlers they get, and drops what nothing uses any more: the handlers, the
-//! functions, and the scheduler if nothing can suspend (`suspension`). After that it runs one
+//! functions, and the scheduler if nothing can suspend (`suspension`). If the scheduler stays, the
+//! code that only a value that nothing makes would reach goes as well (`unmade`,
+//! [`Stats::unmade`]). After that it runs one
 //! further stage on the monomorphic module, through `after_monomorphization`: the fusion law
 //! `array_get_match`, ζ for the bindings it leaves, δ reduction, and compile-time evaluation. This
 //! is not a second pipeline and it has no fixed point of its own; each runs once, with its
@@ -261,6 +263,7 @@ pub mod reduce;
 pub(crate) mod suspension;
 #[cfg(test)]
 mod testing;
+pub(crate) mod unmade;
 
 /// The result of one reduction rule over one module.
 ///
@@ -555,6 +558,9 @@ pub struct Stats {
     /// Calls of an operation of a handler known at compile time turned into direct calls
     /// ([`handlers`]).
     pub handlers: u32,
+    /// Arms and bodies removed because only a value that nothing makes would reach them
+    /// ([`unmade`]).
+    pub unmade: u32,
     /// Sites a rule examined and left alone: a failed precondition, or an analysis that answered
     /// `Unknown`. A deopt is not a rewrite and does not keep the fixed-point loop going.
     pub deopt: u32,
@@ -611,6 +617,7 @@ impl Stats {
         self.in_range += other.in_range;
         self.array_compose += other.array_compose;
         self.handlers += other.handlers;
+        self.unmade += other.unmade;
         self.deopt += other.deopt;
         self.passes += other.passes;
     }
@@ -661,6 +668,7 @@ impl Stats {
             && self.in_range == 0
             && self.array_compose == 0
             && self.handlers == 0
+            && self.unmade == 0
     }
 }
 

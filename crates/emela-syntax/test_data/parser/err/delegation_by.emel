@@ -1,0 +1,22 @@
+# `by` is a keyword only after the name of an fn of an impl or a handler (`[kw.contextual]`), and an
+# expression follows it on the same line (`[lex.continuation]`).
+impl Wrapper: Service {
+  fn query by
+  fn stop(self) by self.inner.stop
+  fn next by
+    self.inner.next
+}
+
+fn top by other
+
+trait Service {
+  fn query by other
+}
+
+effect Log {
+  fn info by other
+}
+
+impl Wrapper: Both {
+  fn both by self.inner.both { () }
+}

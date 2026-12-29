@@ -133,6 +133,7 @@ override any of them. The groups are split by meaning:
 | `emelaException` | `fail` `escape` | `Exception` |
 | `emelaStatement` | `assert` | `Statement` |
 | `emelaSelf` | `self` `Self` | `Special` |
+| `emelaDelegationBy` | `by` in `fn name by e` | `Keyword` |
 | `emelaContextual` | `fails` `derive` `init` `release` in their positions | `Keyword` |
 | `emelaReserved` | `as` and the words reserved for the future (`let` `return` ...) | `Error` |
 | `emelaAnnotation` | `@external` `@test` `@intrinsic` `@deprecated` | `PreProc` |
