@@ -257,6 +257,26 @@ fn valid_tests_run() {
     }
 }
 
+/// The type of the last expression of a test need not be determined: a test not written yet reports
+/// its defect, and an empty value is shown.
+#[test]
+fn tests_ending_in_a_value_of_an_open_type_run() {
+    let project = Project::new(
+        "open-type",
+        &[
+            ("Pome.toml", ""),
+            (
+                "src/main.emel",
+                "@test\nfn unwritten() {\n  dbg(todo())\n}\n\n@test\nfn empty() {\n  dbg([])\n}\n",
+            ),
+        ],
+    );
+    let (code, stdout, stderr) = project.emela(&["test", "--reporter", "agent"]);
+    assert_eq!((code, stderr.as_str()), (Some(1), "[]\n"), "{stdout}");
+    assert!(stdout.contains("defect: not yet implemented"), "{stdout}");
+    assert!(stdout.contains("1 passed; 1 failed"), "{stdout}");
+}
+
 const FAILING: &[(&str, &str)] = &[
     ("Pome.toml", ""),
     (
@@ -373,4 +393,27 @@ fn diagnostics_go_to_stderr_with_every_reporter() {
         assert_eq!(stdout, "", "{reporter}");
         assert_eq!(stderr, plain_err, "{reporter}");
     }
+}
+
+/// Two runs at the same time that write to one output directory each report their own tests, also
+/// when the names of the tests are the same.
+#[test]
+fn runs_in_one_directory_report_their_own_tests() {
+    let project = Project::new(
+        "same-directory",
+        &[
+            ("passing.emel", "@test\nfn works() { assert 1 == 1 }\n"),
+            ("failing.emel", "@test\nfn works() { assert 1 == 2 }\n"),
+        ],
+    );
+    let run = |file| project.emela(&["test", "--reporter", "plain", file]);
+    let (passing, failing) = std::thread::scope(|scope| {
+        let passing = scope.spawn(|| run("passing.emel"));
+        let failing = run("failing.emel");
+        (passing.join().unwrap(), failing)
+    });
+    assert_eq!(passing.0, Some(0), "{passing:?}");
+    assert!(passing.1.contains("test works ... ok"), "{passing:?}");
+    assert_eq!(failing.0, Some(1), "{failing:?}");
+    assert!(failing.1.contains("test works ... FAILED"), "{failing:?}");
 }

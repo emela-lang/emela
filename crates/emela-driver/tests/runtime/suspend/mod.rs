@@ -77,7 +77,7 @@ pub fn never(m: &mut Module) -> (FnId, EffectId) {
     m.define(
         f,
         vec![],
-        Type::Handler(wait),
+        m.handler_type(wait),
         Expr::Handler {
             name: "Never".into(),
             effect: wait,

@@ -313,7 +313,7 @@ fn is_refused_copy(m: &Module, value: &Expr, owners: &Owners, depth: u32) -> boo
 pub(in crate::opt) fn has_finalizer(m: &Module, ty: TypeId) -> bool {
     matches!(
         m.ty(ty),
-        Type::Handler(_) | Type::Evidence | Type::Cell(_) | Type::Any
+        Type::Handler(..) | Type::Evidence | Type::Cell(_) | Type::Any
     )
 }
 
@@ -360,7 +360,7 @@ pub(in crate::opt) fn may_hold_finalizer(m: &Module, ty: TypeId) -> bool {
             }
             Type::Param(_)
             | Type::Fn(_)
-            | Type::Handler(_)
+            | Type::Handler(..)
             | Type::Evidence
             | Type::Cell(_)
             | Type::Any => return true,

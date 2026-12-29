@@ -205,6 +205,34 @@ fn wrong_source_with_undetermined_elements() {
     ));
 }
 
+/// What is known of the elements is checked in the body also inside a set that is a type argument:
+/// `Read[String]` is not `Read[Int]`.
+#[test]
+fn wrong_source_with_a_set_in_the_elements() {
+    insta::assert_snapshot!(rendered(
+        r#"effect Read[A] {
+  fn read() -> A
+}
+
+type Action[R](run: fn() -> () uses { R })
+
+fn make[A](value: A) -> Action[Read[A]] {
+  Action(run: || {
+    r <- Read[A]
+    _ = r.read()
+    ()
+  })
+}
+
+fn need_int(action: Action[Read[Int]]) -> () { () }
+
+fn main() {
+  for a <- [make("s")] { need_int(a) }
+}
+"#
+    ));
+}
+
 /// A `for` in the implementation of a fn operation may suspend, also when it goes through a List, so
 /// it is E4303 where the R of the body is not Immediate (`[effect.decl]`). A function with the `for`
 /// is Immediate.
