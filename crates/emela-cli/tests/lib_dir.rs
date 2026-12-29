@@ -187,15 +187,18 @@ fn compiler_lists_the_files_of_the_directory() {
         assert_eq!(stderr(&output), "");
         serde_json::from_slice(&output.stdout).unwrap()
     };
-    // The files of the inputs under the directory, relative to it.
-    let lib = std::fs::canonicalize(fixture.path("lib")).unwrap();
+    // The files of the inputs under the directory, relative to it. The path before the name of the
+    // temporary directory may be spelled in more than one way (symbolic links, `\\?\` on Windows).
+    let lib = fixture.path("lib");
+    let root = lib.parent().unwrap().file_name().unwrap();
+    let lib = format!("/{}/lib/", root.to_str().unwrap());
     let files = |answer: &serde_json::Value| -> Vec<String> {
         let files: Vec<PathBuf> =
             serde_json::from_value(answer["inputs"]["files"].clone()).unwrap();
         files
             .iter()
-            .filter_map(|file| file.strip_prefix(&lib).ok())
             .map(|file| file.to_str().unwrap().replace('\\', "/"))
+            .filter_map(|file| Some(file.split_once(&lib)?.1.to_owned()))
             .collect()
     };
     let answer = ask(Some("../lib"));

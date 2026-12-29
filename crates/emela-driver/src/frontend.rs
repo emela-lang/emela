@@ -59,8 +59,10 @@ impl Frontend for ParseOnly {
         source: &SourceFile,
         features: SyntaxFeatures,
     ) -> Parsed {
-        let is_core =
-            source.path().starts_with(CORE_DIR) || self.core_files.contains(source.path());
+        // A file of the directory may also be read as the entry of a single file, which sees no
+        // feature of its own.
+        let is_core = source.path().starts_with(CORE_DIR)
+            || (self.core_files.contains(source.path()) && features == core_features());
         let parse = if is_core {
             parse_core(source.text())
         } else {
@@ -102,9 +104,13 @@ fn parse_core(text: &str) -> Parse {
     if let Some(parse) = parses.get(text) {
         return parse.clone();
     }
-    let parse = emela_syntax::parse_with(text, SyntaxFeatures::new(|_| true));
+    let parse = emela_syntax::parse_with(text, core_features());
     parses.insert(text.to_owned(), parse.clone());
     parse
+}
+
+fn core_features() -> SyntaxFeatures {
+    SyntaxFeatures::new(|_| true)
 }
 
 /// A frontend that resolves names after parsing ([`ParseOnly`]) and returns the resolver's

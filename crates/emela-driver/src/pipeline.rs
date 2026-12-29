@@ -510,7 +510,8 @@ pub fn check<F: Frontend>(
         analysis.entry = analysis
             .modules
             .iter()
-            .find(|(_, data)| same_path(&data.file, entry))
+            // A bundled module read from the file of the entry (`[cmd.lib-dir]`) is not the entry.
+            .find(|&(id, data)| !analysis.modules.is_core(id) && same_path(&data.file, entry))
             .map(|(id, _)| id);
     }
 
@@ -654,6 +655,10 @@ pub fn lint<F: Frontend>(
 /// For a single file, whether a name resolution diagnostic concerns the entry or a reached
 /// module. Name errors only count for the entry file, and duplicates only when that module name
 /// was reached.
+///
+/// The module is looked up, not only the path in the source table: with `EMELA_LIB_DIR`
+/// (`[cmd.lib-dir]`), a bundled module that was read may have the path of a file beside the entry,
+/// which was not reached.
 fn concerns_reached(
     diagnostic: &emela_resolve::Diagnostic,
     input: &Input,
@@ -670,7 +675,9 @@ fn concerns_reached(
         .entry
         .as_deref()
         .is_some_and(|entry| same_path(&diagnostic.file, entry))
-        || analysis.sources.file_id(&diagnostic.file).is_some()
+        || analysis.files.iter().any(|(module, _)| {
+            !analysis.modules.is_core(module) && analysis.modules[module].file == diagnostic.file
+        })
 }
 
 /// The `emela build` stage: emits JS if checks pass and writes it to `out_dir`. Returns the path

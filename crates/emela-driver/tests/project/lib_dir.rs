@@ -318,3 +318,40 @@ fn a_diagnostic_points_into_the_file() {
     assert_eq!(analysis.error_count(), 1, "{text}");
     assert!(text.contains(&shown("core/option.emel")), "{text}");
 }
+
+/// A file in the directory that is checked by itself gets the diagnostics it gets without the
+/// variable. The other files beside it are not reached, though the bundled modules read from them
+/// have the same paths, and the bundled module of its own path is not the entry. Only the order
+/// may differ: diagnostics in one file are sorted together.
+#[test]
+fn a_file_of_the_directory_checked_by_itself() {
+    let lib = Lib::new().set("core/scratch.emel", "pub fn f(x: Int) -> Int { x }\n");
+    let library = lib.load().unwrap();
+    let files = lib.0.iter().map(|(p, t)| (format!("/lib/{p}"), t.clone()));
+    let fs = MemoryFiles::new(files);
+    // The library's paths are absolute, with a drive on Windows, and so is the entry here.
+    let dir = library.dir().unwrap();
+    let single = |library: &Library, file: &str| {
+        let input = Input {
+            root: dir.join("core"),
+            entry: Some(dir.join("core").join(file)),
+            base: dir.join("core"),
+            ..Input::resolve(&fs, Path::new("/lib/core/scratch.emel")).unwrap()
+        };
+        assert!(input.single_file);
+        let mut frontend = Typecheck::default().with_library(library);
+        let (analysis, _) = check(&fs, &input, &mut frontend);
+        let mut found: Vec<_> = messages(&analysis.diagnostics)
+            .into_iter()
+            .map(|(code, message)| (code.map(str::to_owned), message))
+            .collect();
+        found.sort();
+        found
+    };
+    assert_eq!(single(&library, "scratch.emel"), []);
+    for file in ["option.emel", "prelude.emel"] {
+        let bundled = single(&Library::default(), file);
+        assert!(!bundled.is_empty(), "{file}");
+        assert_eq!(single(&library, file), bundled, "{file}");
+    }
+}
