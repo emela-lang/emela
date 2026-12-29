@@ -207,9 +207,11 @@ time. Work on a whole array, string or value (a copy, an `Array.repeat`, a compa
 its size, and a string counts by its length in the size of a value written back.
 
 This moves work from run time to compile time, which the non-goals above exclude for runtime
-profiling and JIT but not for evaluation at compile time. The fuel bounds the cost: 10^8 steps in
-a release build of the compiler (about two seconds at most), 10^6 in a debug build. A program
-whose result depends on its input, or whose closed work exceeds the fuel, runs as before.
+profiling and JIT but not for evaluation at compile time. The module budget is 10^8 steps in
+a release build of the compiler and 10^6 in a debug build. For `emela test` it is 10^5 steps in
+either build, shared by the test functions and their dependencies. Tests take no arguments,
+so even a large computation may be closed. The smaller budget leaves such work to the target
+while still folding inexpensive calls.
 
 ### Representation and runtime: linear growth
 
