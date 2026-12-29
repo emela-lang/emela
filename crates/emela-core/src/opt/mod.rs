@@ -194,9 +194,10 @@
 //! functions, and the scheduler if nothing can suspend (`suspension`). After that it runs one
 //! further stage on the monomorphic module, through `after_monomorphization`: forwarding and the
 //! Option fusion laws, ζ for the bindings they leave, δ reduction, ζ again for the parameter
-//! bindings δ leaves, the same forwarding and Option fusions on what δ copied in, ζ once more,
-//! and compile-time evaluation. This is not a second pipeline and it has no fixed point of its
-//! own; each runs once, with its existing contract, budget and counter.
+//! bindings δ leaves, β for the let-bound lambdas δ copied in, the same forwarding and Option
+//! fusions on what δ and β exposed, ζ once more, and compile-time evaluation. This is not a
+//! second pipeline and it has no fixed point of its own; each runs once, with its existing
+//! contract, budget and counter.
 //!
 //! `array_get_match` and `option_or` run there because they decline an element type that is a
 //! type parameter, which may be instantiated with a type without representation. A generic
@@ -805,8 +806,9 @@ pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
 }
 
 /// Runs the stage after monomorphisation: forwarding and the Option fusion laws and `array_map`,
-/// ζ and δ reduction, ζ and the same forwarding and Option fusions again on what δ copied in,
-/// the group [`elementwise`] and the compile-time evaluation, once each, on a monomorphic module.
+/// ζ and δ reduction, ζ, β and the same forwarding and Option fusions again on what δ copied
+/// in, the group [`elementwise`] and the compile-time evaluation, once each, on a monomorphic
+/// module.
 ///
 /// The input must be the module [`crate::mono`] produced, with `core_fns` rebuilt for its function
 /// ids. Every rule keeps its existing budget, and there is no fixed-point loop over the stage. The
@@ -817,8 +819,17 @@ pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
 /// The fusion laws come first, so that δ measures and copies a body without the `Some` and the
 /// call. ζ runs only when one of them changed something: it removes the copies of the array and
 /// the index they bind, which would otherwise count a reference per read. After δ, ζ removes the
-/// parameter bindings δ left around a copied body when δ changed something, the Option fusions
-/// run again on the reads those bindings hid, and ζ removes the copies they bind.
+/// parameter bindings δ left around a copied body when δ changed something, β applies the
+/// let-bound lambdas those copies brought in, the Option fusions run again on the reads those
+/// bindings hid, and ζ removes the copies they bind.
+///
+/// β keeps its contract here unchanged ([`reduce::beta`]): it runs after the ζ above, which
+/// substitutes a parameter binding `let f = g` to the variable a lambda is bound to, the shape
+/// a copied wrapper body (`f(x)`, with the caller's lambda passed for `f`) becomes; it binds
+/// each argument once, left to right, before the body, so an effectful or defecting argument
+/// keeps its place and count; and the ζ after the fusions removes the parameter bindings β
+/// leaves when the argument is a variable or a literal. β runs once and δ does not run again
+/// after it, so there is no β↔δ cycle; a lambda bound to a parameter by β itself is left alone.
 ///
 /// δ keeps its contract and is not a different rule here; the only difference is that the module
 /// is monomorphic, so a callee with no set type parameters (an effect-polymorphic wrapper before
@@ -857,8 +868,20 @@ pub(crate) fn after_monomorphization(
                 stats.deopt += done.deopt;
                 check(m);
             }
+            // A wrapper body δ copied in calls its parameter; at a call site that parameter is
+            // bound to the caller's lambda, and ζ above substituted the binding when the caller
+            // passed a variable. β applies that let-bound lambda where the call was (see the
+            // stage documentation), before the fusions run again on what it exposes.
+            let mut beta_changed = false;
+            if rules.beta {
+                let done = reduce::beta(m);
+                beta_changed = done.applied > 0;
+                stats.beta += done.applied;
+                stats.deopt += done.deopt;
+                check(m);
+            }
             let fused = fusion::after_monomorphization(m, core_fns, options.laws);
-            let changed = !fused.is_empty();
+            let changed = !fused.is_empty() || beta_changed;
             stats.merge(fused);
             if changed && rules.zeta {
                 let done = reduce::zeta(m);
