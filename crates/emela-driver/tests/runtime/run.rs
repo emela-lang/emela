@@ -469,8 +469,9 @@ fn equality_opens_an_object_only_when_it_has_to() {
         r#"
 import { $eq } from "./emela_runtime.mjs";
 let opened = 0;
-const node = (child) => ({ get left() { opened++; return child; }, right: child });
-const tree = (depth, x) => depth === 0 ? { x } : node(tree(depth - 1, x));
+const pair = (left, right) => ({ get left() { opened++; return left; }, right });
+const deep = (depth, t) => depth === 0 ? t : ((t) => pair(t, t))(deep(depth - 1, t));
+const tree = (depth, x) => deep(depth, { x });
 const list = (head, tail) => ({ h: head, t: tail });
 const show = (what, equal, most) => {
   console.log(what, equal, opened <= most ? "few" : opened);
@@ -485,6 +486,21 @@ show("another leaf", $eq(one, tree(20, 2.5), true), 50);
 show("another second", $eq([one, 0], [tree(20, 1.5), 1], true), 2000);
 show("another head", $eq(list(0, one), list(1, one), true), 0);
 show("another head and tail", $eq(list(0, one), list(1, tree(20, 1.5)), true), 0);
+// One has 2^10 objects at the top and shares those below, the other the other way round.
+const wide = (depth, t) => depth === 0 ? t() : pair(wide(depth - 1, t), wide(depth - 1, t));
+const top = wide(10, () => tree(10, 1.5));
+const bottom = deep(10, wide(10, () => ({ x: 1.5 })));
+show("shared at other depths", $eq(top, bottom, true), 1_000_000);
+// What is known of the shared leaf on one side says nothing of the two on the other, however many
+// objects are opened before it.
+const wrap = (n, t) => n === 0 ? t : { t: wrap(n - 1, t) };
+const [a, b, c] = [{ x: 1.5 }, { x: 1.5 }, { x: 2.5 }];
+let wrong = 0;
+for (let n = 0; n < 200; n++) {
+  if ($eq(wrap(n, pair(a, a)), wrap(n, pair(b, c)), true)) wrong++;
+  if ($eq(wrap(n, pair(a, c)), wrap(n, pair(b, b)), true)) wrong++;
+}
+console.log("wrong", wrong);
 "#,
         &[],
     );
@@ -501,6 +517,8 @@ another leaf false few
 another second false few
 another head false few
 another head and tail false few
+shared at other depths true few
+wrong 0
 "
     );
 }
