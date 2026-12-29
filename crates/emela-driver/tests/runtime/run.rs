@@ -420,7 +420,7 @@ fn run_source_in(name: &str, main: &str, frontend: &mut Lower, js_host: PathBuf)
 
 #[test]
 fn a_value_that_shares_its_parts_is_compared_part_by_part() {
-    // The tree has 1,001 objects, and 2^1000 paths lead to its leaf.
+    // Each tree has 1,001 objects, and 2^1000 paths lead to its leaf.
     let output = run_source(
         "shared-parts",
         r#"
@@ -442,6 +442,8 @@ fn compare(text: String) -> () {
   x = Float.parse(text) escape { ParseError(_) -> 0.0 }
   tree = doubled(1000, x)
   dbg((tree == tree, tree != tree, tree == Leaf(x)))
+  other = doubled(1000, x)
+  dbg((tree == other, (tree, 0) == (other, 1), tree == doubled(1000, x + 1.0)))
   ()
 }
 
@@ -453,9 +455,54 @@ fn main() {
     );
     assert_eq!(
         text(&output.stderr),
-        "(True, False, False)\n(False, True, False)\n"
+        "(True, False, False)\n(True, False, False)\n(False, True, False)\n(False, False, False)\n"
     );
     assert_eq!(output.code, 0);
+}
+
+#[test]
+fn equality_opens_an_object_only_when_it_has_to() {
+    // `tree(d, x)` has 2^d paths to its leaf, and `opened` counts how often one of its nodes is read.
+    let (_, output) = run_js(
+        "equality-walk",
+        MAIN,
+        r#"
+import { $eq } from "./emela_runtime.mjs";
+let opened = 0;
+const node = (child) => ({ get left() { opened++; return child; }, right: child });
+const tree = (depth, x) => depth === 0 ? { x } : node(tree(depth - 1, x));
+const list = (head, tail) => ({ h: head, t: tail });
+const show = (what, equal, most) => {
+  console.log(what, equal, opened <= most ? "few" : opened);
+  opened = 0;
+};
+const one = tree(20, 1.5);
+show("itself", $eq(one, one, true), 2000);
+show("itself, no Float", $eq(one, one), 0);
+show("a copy", $eq(one, tree(20, 1.5), true), 2000);
+show("a copy, no Float", $eq(one, tree(20, 1.5)), 2000);
+show("another leaf", $eq(one, tree(20, 2.5), true), 50);
+show("another second", $eq([one, 0], [tree(20, 1.5), 1], true), 2000);
+show("another head", $eq(list(0, one), list(1, one), true), 0);
+show("another head and tail", $eq(list(0, one), list(1, tree(20, 1.5)), true), 0);
+"#,
+        &[],
+    );
+    let output = output.unwrap();
+    assert_eq!(text(&output.stderr), "");
+    assert_eq!(
+        text(&output.stdout),
+        "\
+itself true few
+itself, no Float true few
+a copy true few
+a copy, no Float true few
+another leaf false few
+another second false few
+another head false few
+another head and tail false few
+"
+    );
 }
 
 #[test]

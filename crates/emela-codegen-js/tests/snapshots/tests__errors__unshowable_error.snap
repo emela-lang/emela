@@ -507,9 +507,11 @@ function $list(items, tail = null) {
 // Structural equality. Walks with an explicit stack so long lists do not use up the call stack. The
 // first element or field is compared first: a difference at the head is found before the tail is walked.
 // `floats`: the type may have a Float in it. Then an object is also compared with itself, since it is
-// not equal to itself if it holds a NaN. Many paths may lead to one object (`Node(t, t)`), so every
-// eighth object walked that way is remembered and not walked again. The number of objects walked is
-// then at most eight times the number of objects there are.
+// not equal to itself if it holds a NaN.
+// Many paths may lead to the same pair of objects (`Node(t, t) == Node(u, u)`), so every 32nd pair
+// walked is remembered and not walked again: a pair that comes up again was equal, or the walk has yet
+// to find where it is not. The number of pairs walked is then at most 32 times the number of pairs
+// there are.
 function $eq(a, b, floats = false) {
   const stack = [a, b];
   let walked = 0;
@@ -517,13 +519,17 @@ function $eq(a, b, floats = false) {
   while (stack.length > 0) {
     const y = stack.pop();
     const x = stack.pop();
-    if (x === y) {
-      if (!floats || typeof x !== "object" || x === null || seen?.has(x)) continue;
-      if (++walked % 8 === 0) (seen ??= new Set()).add(x);
-    }
     if (typeof x !== "object" || typeof y !== "object" || x === null || y === null) {
       // NaN is not equal to NaN (as in IEEE).
-      return false;
+      if (x !== y) return false;
+      continue;
+    }
+    if (x === y && !floats) continue;
+    const others = seen?.get(x);
+    if (others?.has(y)) continue;
+    if (++walked % 32 === 0) {
+      if (others === undefined) (seen ??= new Map()).set(x, new Set([y]));
+      else others.add(y);
     }
     if (Array.isArray(x)) {
       if (!Array.isArray(y) || x.length !== y.length) return false;
