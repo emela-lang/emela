@@ -190,7 +190,7 @@ fn the_same_with_provides_the_effect() {
     // An item that requires Logger does not get it from `log = Logger`.
     reports(
         "fn main() {\n  with log = Logger { by_name() }\n}\n",
-        &["UnhandledEffects"],
+        &["unhandled effects Logger"],
     );
 }
 
@@ -209,16 +209,7 @@ fn the_identity_ends_with_the_with() {
     }
     // A task of an outer group outlives the with.
     reports(
-        r#"
-fn f() uses { Logger } {
-  with tasks = Tasks() {
-    with log = Logger {
-      _ = tasks.start(|| log.info("a"))
-      ()
-    }
-  }
-}
-"#,
+        "fn f() {\n  with tasks = Tasks() { with log = Logger { tasks.start(|| log.info(\"a\")).join() } }\n}\n",
         &["CapabilityLeak"],
     );
     // Passed down, stored, and called in a closure that stays inside.
@@ -338,6 +329,11 @@ fn type_arguments() {
     reports(&named("State[Int]"), &[]);
     reports(&named("Cell[Int]"), &[]);
     reports(&named("Queue"), &["open: Some(\"Queue(capacity: ...)\")"]);
+    // The requirement of an effect whose type arguments are missing is not reported as well.
+    reports(
+        "fn main() {\n  with q = Queue { () }\n}\n",
+        &["MissingEffectTypeArgs"],
+    );
     reports(&named("State"), &["open: Some(\"State(initial: ...)\")"]);
     reports(&named("Cell"), &["MissingEffectTypeArgs"]);
     reports(&named("Cell[Int, Int]"), &["WrongTypeArgCount"]);

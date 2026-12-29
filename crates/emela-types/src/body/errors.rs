@@ -1408,6 +1408,14 @@ impl BodyInfer<'_> {
         let cons = &self.ty_table.cons;
         let async_io = cons.async_io;
         for (origin, mut elems) in self.group_by_origin(&rows, body, missing) {
+            // The mistake in the type arguments of the effect is already reported.
+            elems.retain(|e| match e {
+                RowElem::Tag(t) => !t.args.contains(&Ty::Error),
+                _ => true,
+            });
+            if elems.is_empty() {
+                continue;
+            }
             // Async has Io (`[effect.async]`), so it is reported alone.
             let has = |def: DefId| {
                 elems

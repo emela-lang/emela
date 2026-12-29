@@ -1429,7 +1429,7 @@ fn main() {
   with AppBase { () }
   with Disk, Files.Scratch { () }
   with Cell[Int] { () }
-  with tasks = Task.Tasks { () }
+  with Task.Tasks { () }
   with Cache by FakeKv { cached() }
   with FakeKv(1) { () }
   with AppBase(1) { () }

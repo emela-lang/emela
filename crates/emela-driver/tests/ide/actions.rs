@@ -904,12 +904,8 @@ fn a_deprecated_use_is_bound_by_a_named_item() {
         ),
     ] {
         let text = format!("{prelude}fn f() {{\n{body}}}\n");
-        let actions = fixes(&text, "use Logger\n", &[]);
-        let actions = if actions.is_empty() {
-            fixes(&text, "use State[Int]\n", &[])
-        } else {
-            actions
-        };
+        let written = title.split_once(" = ").unwrap().1.trim_end_matches('`');
+        let actions = fixes(&text, &format!("= use {written}\n"), &[]);
         assert_eq!(actions.len(), 1, "{text}");
         assert_eq!(actions[0].title, title);
         let edited = apply(&text, &actions[0]);

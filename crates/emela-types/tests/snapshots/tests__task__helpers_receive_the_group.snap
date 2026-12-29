@@ -16,5 +16,5 @@ both_helpers: fn() -> Int uses { Async, Log }
 omitted: fn(use Tasks[{unknown}, {unknown}]) -> ()
   tasks: use Tasks[{unknown}, {unknown}]
 omitted_uses: fn() -> () uses { Tasks[{unknown}, {unknown}] }
-`Tasks` MissingEffectTypeArgs { effect: "Tasks", params: ["E", "R"], handler: None }
-`Tasks` MissingEffectTypeArgs { effect: "Tasks", params: ["E", "R"], handler: None }
+`Tasks` MissingEffectTypeArgs { effect: "Tasks", params: ["E", "R"], handler: None, open: None }
+`Tasks` MissingEffectTypeArgs { effect: "Tasks", params: ["E", "R"], handler: None, open: None }
