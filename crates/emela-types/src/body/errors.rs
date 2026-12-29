@@ -1159,8 +1159,12 @@ impl BodyInfer<'_> {
                     origin => {
                         let span = self.origin_span(origin);
                         for e in &caps {
-                            if let RowElem::Cap(cap) = e {
-                                self.push_leak(cap, span);
+                            let RowElem::Cap(cap) = e else {
+                                continue;
+                            };
+                            match cap.id {
+                                CapId::Skolem(i) => self.reused_skolems.push((i, cap.clone())),
+                                _ => self.push_leak(cap, span),
                             }
                         }
                     }
@@ -2049,6 +2053,9 @@ impl BodyInfer<'_> {
     /// where it leaves.
     pub(super) fn push_leak(&mut self, cap: &CapElem, span: Option<Span>) {
         let program = self.program;
+        if let CapId::Skolem(i) = cap.id {
+            self.leaked_skolems.push(i);
+        }
         let (from, made_at) = match cap.id {
             CapId::Item { with, item } => {
                 let made_at = match &program.exprs[with].kind {
@@ -2084,8 +2091,13 @@ impl BodyInfer<'_> {
             ),
             CapId::Quant(_) | CapId::Skolem(_) => (LeakFrom::Quantified, None),
         };
+        let name = match cap.id {
+            // The set has no name in the source: the effect says what leaves.
+            CapId::Quant(_) | CapId::Skolem(_) => program.defs[cap.tag.def].name.clone(),
+            _ => cap.name.clone(),
+        };
         let kind = DiagnosticKind::CapabilityLeak {
-            cap: cap.name.clone(),
+            cap: name,
             from,
             made_at,
         };
@@ -2168,6 +2180,10 @@ impl BodyInfer<'_> {
                     continue;
                 }
                 if !self.ctx.may_hold(v, c) {
+                    if effects && let CapId::Skolem(i) = c.id {
+                        self.reused_skolems.push((i, c.clone()));
+                        continue;
+                    }
                     let span = self
                         .cap_provenance
                         .get(&(v, c.id))
@@ -2177,6 +2193,34 @@ impl BodyInfer<'_> {
                     self.push_leak(c, span);
                 }
             }
+        }
+    }
+
+    /// E4405 for each function that was placed at a quantified function type, where it receives a
+    /// skolem, and whose R brings the skolem to another use ([`LeakFrom::QuantifiedReuse`]).
+    /// Reported where the function was placed, unless the skolem leaves through a value or a leak
+    /// is reported there already: that is the cause.
+    pub(super) fn report_reused(&mut self) {
+        let leaked = std::mem::take(&mut self.leaked_skolems);
+        let mut reused = std::mem::take(&mut self.reused_skolems);
+        reused.sort_by_key(|&(i, _)| i);
+        reused.dedup_by_key(|&mut (i, _)| i);
+        for (i, cap) in reused {
+            let span = self.ctx.skolem_span(i);
+            let reported = |d: &Diagnostic| {
+                d.span == span && matches!(d.kind, DiagnosticKind::CapabilityLeak { .. })
+            };
+            if leaked.contains(&i) || self.diags.iter().any(reported) {
+                continue;
+            }
+            self.diags.push(Diagnostic {
+                span,
+                kind: DiagnosticKind::CapabilityLeak {
+                    cap: self.program.defs[cap.tag.def].name.clone(),
+                    from: LeakFrom::QuantifiedReuse,
+                    made_at: None,
+                },
+            });
         }
     }
 

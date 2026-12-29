@@ -1774,3 +1774,75 @@ fn allowed() -> Int {
 }
 "#));
 }
+
+/// A function bound inside a function is not generalized over the capability that it takes
+/// (`[fn.block]`): one placed at a quantified function type and used elsewhere too is E4405 where it
+/// was placed, once. One whose type is written, or a top-level fn, can be used any number of times
+/// (#1179).
+#[test]
+fn quantified_function_used_elsewhere() {
+    insta::assert_snapshot!(run(r#"
+fn fresh[T](g: fn(use Counter) -> T) -> T uses { Counters } {
+  with c2 = Counters.Open(2) {
+    g(c2)
+  }
+}
+
+fn top(c: use Counter) -> Int { c.next() }
+
+fn then_called() -> Int {
+  with Plain, c1 = Counters.Open(1) {
+    h = |c: use Counter| c.next()
+    fresh(h) + h(c1)
+  }
+}
+
+fn placed_twice() -> Int {
+  with Plain {
+    h = |c: use Counter| c.next()
+    fresh(h) + fresh(h)
+  }
+}
+
+fn local_fn() -> Int {
+  with Plain, c1 = Counters.Open(1) {
+    fn h(c: use Counter) -> Int { c.next() }
+    h(c1) + fresh(h)
+  }
+}
+
+fn uses_written() -> Int uses { Counters } {
+  h = |c: use Counter| c.next()
+  fresh(h) + fresh(h)
+}
+
+fn returned_too() {
+  with Plain {
+    h = |c| c
+    _ = fresh(h)
+    _ = fresh(h).next()
+    ()
+  }
+}
+
+fn once() -> Int {
+  with Plain {
+    h = |c: use Counter| c.next()
+    fresh(h)
+  }
+}
+
+fn type_written() -> Int {
+  with Plain, c1 = Counters.Open(1) {
+    h: fn(use Counter) -> Int = |c| c.next()
+    fresh(h) + fresh(h) + h(c1)
+  }
+}
+
+fn top_level() -> Int {
+  with Plain, c1 = Counters.Open(1) {
+    fresh(top) + fresh(top) + top(c1)
+  }
+}
+"#));
+}

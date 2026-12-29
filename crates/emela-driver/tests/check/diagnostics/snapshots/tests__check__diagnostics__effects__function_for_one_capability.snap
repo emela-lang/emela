@@ -1,0 +1,23 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/effects.rs
+expression: "render(&analysis.diagnostics, &analysis.sources, false)"
+---
+error[E4405]: this function receives a capability of `Counter` here, and is used elsewhere too: a function bound inside a function is for one capability only
+    ╭─[ src/main.emel:17:13 ]
+    │
+ 17 │   _ = fresh(h) + fresh(h)
+    │             ┬  
+    │             ╰── 
+────╯
+   = help: write its type where it is bound (`f: fn(...) -> ... = |x| ...`), or make it a top-level fn
+
+error[E4405]: this function receives a capability of `Counter` here, and is used elsewhere too: a function bound inside a function is for one capability only
+    ╭─[ src/main.emel:17:24 ]
+    │
+ 17 │   _ = fresh(h) + fresh(h)
+    │                        ┬  
+    │                        ╰── 
+────╯
+   = help: write its type where it is bound (`f: fn(...) -> ... = |x| ...`), or make it a top-level fn
+
+2 errors

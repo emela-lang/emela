@@ -829,4 +829,8 @@ pub enum LeakFrom {
     Handler(SmolStr),
     /// A function placed at a quantified function type, which receives the capability.
     Quantified,
+    /// The same, when the function neither returns the capability nor keeps it: it is bound to a
+    /// name and used elsewhere too, and its type is not generalized over the capability that it
+    /// takes (`[fn.block]`), so the other use has the capability in its R.
+    QuantifiedReuse,
 }

@@ -295,6 +295,10 @@ pub(crate) struct BodyInfer<'a> {
     /// Where each capability first entered each set variable, for E4405 (`[effect.escape]`): as
     /// an element of the set, or recorded by an error tag in the set (`[type.rules]`).
     cap_provenance: FxHashMap<(RowVar, crate::ty::CapId), Option<Span>>,
+    /// The skolems that reached the R of a definition or of an expression outside the call that
+    /// made them, and those reported as leaving through a value ([`Self::report_reused`]).
+    reused_skolems: Vec<(u32, crate::ty::CapElem)>,
+    leaked_skolems: Vec<u32>,
     /// `escape` inner expressions, the errors their arms catch and their arm `_`, for the W3201
     /// check.
     escapes: Vec<errors::Escape>,
@@ -533,6 +537,8 @@ impl<'a> BodyInfer<'a> {
             rejoins: Vec::new(),
             named_rejoins: Vec::new(),
             cap_provenance: FxHashMap::default(),
+            reused_skolems: Vec::new(),
+            leaked_skolems: Vec::new(),
             expr_effects: SparseMap::new(),
             ops: SparseMap::new(),
             member_opens: SparseMap::new(),
@@ -997,6 +1003,7 @@ impl<'a> BodyInfer<'a> {
         self.check_rejoins();
         self.check_result_errors();
         self.check_leaks();
+        self.report_reused();
         self.check_infinite_sets();
         self.check_immediates();
         self.check_pures();

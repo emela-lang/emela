@@ -1,0 +1,43 @@
+---
+source: crates/emela-types/tests/capabilities.rs
+expression: "run(r#\"\nfn fresh[T](g: fn(use Counter) -> T) -> T uses { Counters } {\n  with c2 = Counters.Open(2) {\n    g(c2)\n  }\n}\n\nfn top(c: use Counter) -> Int { c.next() }\n\nfn then_called() -> Int {\n  with Plain, c1 = Counters.Open(1) {\n    h = |c: use Counter| c.next()\n    fresh(h) + h(c1)\n  }\n}\n\nfn placed_twice() -> Int {\n  with Plain {\n    h = |c: use Counter| c.next()\n    fresh(h) + fresh(h)\n  }\n}\n\nfn local_fn() -> Int {\n  with Plain, c1 = Counters.Open(1) {\n    fn h(c: use Counter) -> Int { c.next() }\n    h(c1) + fresh(h)\n  }\n}\n\nfn uses_written() -> Int uses { Counters } {\n  h = |c: use Counter| c.next()\n  fresh(h) + fresh(h)\n}\n\nfn returned_too() {\n  with Plain {\n    h = |c| c\n    _ = fresh(h)\n    _ = fresh(h).next()\n    ()\n  }\n}\n\nfn once() -> Int {\n  with Plain {\n    h = |c: use Counter| c.next()\n    fresh(h)\n  }\n}\n\nfn type_written() -> Int {\n  with Plain, c1 = Counters.Open(1) {\n    h: fn(use Counter) -> Int = |c| c.next()\n    fresh(h) + fresh(h) + h(c1)\n  }\n}\n\nfn top_level() -> Int {\n  with Plain, c1 = Counters.Open(1) {\n    fresh(top) + fresh(top) + top(c1)\n  }\n}\n\"#)"
+---
+fresh: ∀ T, E(g), R(g). fn(fn(use Counter) -> T fails E(g) uses { R(g) }) -> T fails E(g) uses { Counters, R(g) }
+  g: fn(use Counter) -> '0 fails '1 uses { '2 }
+  c2: use Counter
+top: fn(use Counter) -> Int uses { c }
+  c: use Counter
+then_called: fn() -> Int uses { any }
+  c1: use Counter
+  c: use Counter
+  h: fn(use Counter) -> Int uses { any, c1 }
+placed_twice: fn() -> Int uses { any, any }
+  c: use Counter
+  h: fn(use Counter) -> Int uses { any, any }
+local_fn: fn() -> Int uses { any }
+  c1: use Counter
+  h: fn(use Counter) -> Int uses { any, c1 }
+  c: use Counter
+uses_written: fn() -> Int uses { Counters }
+  c: use Counter
+  h: fn(use Counter) -> Int uses { any, any }
+returned_too: fn() -> () uses { any }
+  c: use Counter
+  h: fn(use Counter) -> use Counter
+once: fn() -> Int
+  c: use Counter
+  h: fn(use Counter) -> Int uses { any }
+type_written: fn() -> Int
+  c1: use Counter
+  c: use Counter
+  h: fn(use Counter) -> Int
+top_level: fn() -> Int
+  c1: use Counter
+`h` CapabilityLeak { cap: "Counter", from: QuantifiedReuse, made_at: None }
+`h` CapabilityLeak { cap: "Counter", from: QuantifiedReuse, made_at: None }
+`h` CapabilityLeak { cap: "Counter", from: QuantifiedReuse, made_at: None }
+`h` CapabilityLeak { cap: "Counter", from: QuantifiedReuse, made_at: None }
+`h` CapabilityLeak { cap: "Counter", from: QuantifiedReuse, made_at: None }
+`h` CapabilityLeak { cap: "Counter", from: QuantifiedReuse, made_at: None }
+`h` CapabilityLeak { cap: "Counter", from: Quantified, made_at: None }
+`h` CapabilityLeak { cap: "Counter", from: Quantified, made_at: None }
