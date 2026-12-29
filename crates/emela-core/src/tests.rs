@@ -149,6 +149,90 @@ fn loopify_through_let_and_match() {
     );
 }
 
+/// `error Boom(Int)`
+fn boom_error(m: &mut Module) -> CtorRef {
+    let enum_id = m.add_enum(EnumDef {
+        name: "Boom".to_owned(),
+        params: 0,
+        variants: vec![VariantDef::positional("Boom", vec![TypeId::INT])],
+        error: true,
+        external: false,
+    });
+    CtorRef {
+        enum_id,
+        variant: 0,
+    }
+}
+
+/// The body of each arm of an `escape` in tail position is a tail position; its target and the
+/// guards of its arms are not (`[fn.loop]`).
+#[test]
+fn loopify_through_escape_arms() {
+    // error Boom(Int)
+    // fn f(n) = f(1) escape {
+    //   Boom(at) where f(at) > 0 -> f(at)
+    //   Boom(_) -> f(2) escape { _ -> f(n) }
+    //   _ -> 1 + f(3)
+    // }
+    let mut m = Module::new();
+    let boom = boom_error(&mut m);
+    let f = m.declare("f", true);
+    let n = m.local("n", TypeId::INT);
+    let at = m.local("at", TypeId::INT);
+    let call_f = |arg: Expr| call_fails(f, vec![arg]);
+    let program = |n: Local, tail_call: &dyn Fn(Local) -> Expr| {
+        escape(
+            call_f(int(1)),
+            vec![
+                arm_if(
+                    p_ctor(boom, vec![Pat::Bind(at)]),
+                    bin(BinOp::Gt, OpTy::Int, call_f(var(at)), int(0)),
+                    tail_call(at),
+                ),
+                arm(
+                    p_ctor(boom, vec![Pat::Wild]),
+                    escape(call_f(int(2)), vec![arm(Pat::Wild, tail_call(n))]),
+                ),
+                arm(
+                    Pat::Wild,
+                    bin(BinOp::Add, OpTy::Int, int(1), call_f(int(3))),
+                ),
+            ],
+        )
+    };
+    let body = program(n, &|l| call_f(var(l)));
+    m.define(f, vec![n], TypeId::INT, body);
+    assert_eq!(verify(&m), Ok(()));
+    assert!(tail::loopify_function(&mut m, f));
+    assert_eq!(verify(&m), Ok(()));
+    let Expr::Loop { vars, body, .. } = &m.functions[f].body else {
+        panic!()
+    };
+    assert_eq!(**body, program(vars[0], &|l| Expr::Recur(vec![var(l)])));
+}
+
+/// A function whose self calls are all in the target of an `escape` or in the guard of an arm is
+/// not a loop.
+#[test]
+fn loopify_leaves_escape_targets_and_guards() {
+    let mut m = Module::new();
+    let boom = boom_error(&mut m);
+    let f = m.declare("f", true);
+    let n = m.local("n", TypeId::INT);
+    let is_zero = bin(BinOp::Eq, OpTy::Int, call_fails(f, vec![int(0)]), int(0));
+    let body = escape(
+        call_fails(f, vec![var(n)]),
+        vec![
+            arm_if(p_ctor(boom, vec![Pat::Wild]), is_zero, int(0)),
+            arm(Pat::Wild, int(1)),
+        ],
+    );
+    m.define(f, vec![n], TypeId::INT, body.clone());
+    assert_eq!(verify(&m), Ok(()));
+    assert!(!tail::loopify_function(&mut m, f));
+    assert_eq!(m.functions[f].body, body);
+}
+
 #[test]
 fn named_args_in_positional_order_are_untouched() {
     let mut m = Module::new();

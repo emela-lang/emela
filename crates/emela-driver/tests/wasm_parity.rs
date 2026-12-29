@@ -3,6 +3,9 @@
 //! write to stderr (JS `console.error`, WASM `wasi:cli/stderr.write-via-stream`), so their output
 //! can be compared without host functions.
 //!
+//! The programs are written here. Those of emela-codegen-c's tests are not repeated: `wasm_corpus`
+//! compares every one of them on WASM with its `.expected`, and `parity` on JS with the same file.
+//!
 //! Needs node (`EMELA_JS_HOST` or `node`) and wasmtime (`EMELA_WASMTIME` or `wasmtime`); without
 //! wasmtime the tests are skipped with a message, like the C tests without a C compiler.
 //!
@@ -113,6 +116,51 @@ fn main() -> ExitCode {
   dbg((EXIT_SUCCESS, EXIT_FAILURE, Process.exit_code(255).exit_code_to_int()))
   dbg(EXIT_SUCCESS == Process.exit_code(0))
   Process.exit_code(42)
+}
+"#,
+    ),
+    (
+        "polymorphic_enum_capability",
+        r#"
+import Std.Queue.{Queue}
+
+effect Cell[T] {
+  fn get() -> T
+}
+
+enum Nest[T] {
+  End(use Cell[T])
+  More(Nest[List[T]])
+}
+
+enum Ring[A, B, C, D, E, F, G, H, I] {
+  Stop(use Queue[A])
+  Step(Ring[B, C, D, E, F, G, H, I, A])
+}
+
+handler Seven: Cell[Int] {
+  fn get() { 7 }
+}
+
+handler Singleton: Cell[List[Int]] {
+  fn get() { [42] }
+}
+
+fn main() {
+  with c = Seven, s = Singleton, q = Queue(4) {
+    a = End(c)
+    a match {
+      End(d) -> { _ = dbg(d.get()) }
+      More(_) -> ()
+    }
+    b: Nest[Int] = More(End(s))
+    b match {
+      More(End(d)) -> { _ = dbg(d.get()) }
+      _ -> ()
+    }
+    r: Ring[Int, Bool, String, Int, Bool, String, Int, Bool, String] = Stop(q)
+    _ = dbg(r)
+  }
 }
 "#,
     ),
@@ -772,6 +820,11 @@ fn main() {
 }
 "##,
     ),
+    // `[effect.with]`: `x = E` and `x = L` bind the capability that provides E or L by name.
+    (
+        "bind_by_name_provider",
+        include_str!("../../emela-codegen-c/tests/programs/bind_by_name_provider.emel"),
+    ),
     // `[effect.with]`: the item list in parentheses has the meaning of the list without them.
     (
         "with_parenthesized_items",
@@ -1098,10 +1151,6 @@ fn main() {
 "#,
     ),
     (
-        "float_loops",
-        include_str!("../../emela-codegen-c/tests/programs/float_loops.emel"),
-    ),
-    (
         "floats",
         r#"
 fn parse(s: String) -> String {
@@ -1193,40 +1242,6 @@ fn main() {
 }
 "##,
     ),
-    // `[fn.operator]`, `[api.uint8]`, `[api.uint]`, `[api.uint64]`: shared with the C programs,
-    // so the three targets compute the same unsigned values.
-    (
-        "unsigned",
-        include_str!("../../emela-codegen-c/tests/programs/unsigned.emel"),
-    ),
-    (
-        "unsigned_div_zero",
-        include_str!("../../emela-codegen-c/tests/programs/unsigned_div_zero.emel"),
-    ),
-    (
-        "unsigned64_rem_zero",
-        include_str!("../../emela-codegen-c/tests/programs/unsigned64_rem_zero.emel"),
-    ),
-    (
-        "unsigned_shift_negative",
-        include_str!("../../emela-codegen-c/tests/programs/unsigned_shift_negative.emel"),
-    ),
-    (
-        "http_values",
-        // Shared with the C programs, so the three targets run the same requests and responses.
-        include_str!("../../emela-codegen-c/tests/programs/http_values.emel"),
-    ),
-    (
-        "variant_qualified",
-        // Shared with the C programs: variants with the same name in two enums, qualified by
-        // their enum (`[data.enum]`), are distinct constructors on the three targets.
-        include_str!("../../emela-codegen-c/tests/programs/variant_qualified.emel"),
-    ),
-    (
-        "method_calls",
-        // Shared with the C programs: method calls run the same on the three targets.
-        include_str!("../../emela-codegen-c/tests/programs/method_calls.emel"),
-    ),
     (
         "deep_recursion",
         "fn count(n: Int, acc: Int) -> Int {\n  if n == 0 { acc } else { count(n - 1, acc + 1) }\n}\nfn main() {\n  dbg(count(100000, 0))\n}\n",
@@ -1274,118 +1289,6 @@ fn main() {
   }))
 }
 "#,
-    ),
-    // `[api.std.bytes]`: the same program as the JS and C parity test.
-    (
-        "bytes",
-        include_str!("../../emela-codegen-c/tests/programs/bytes.emel"),
-    ),
-    (
-        "bytes_get",
-        include_str!("../../emela-codegen-c/tests/programs/bytes_get.emel"),
-    ),
-    (
-        "bytes_hex_defect",
-        include_str!("../../emela-codegen-c/tests/programs/bytes_hex_defect.emel"),
-    ),
-    // `[grammar.expr]`, `[fn.match]`: guards after `where`, and after `if` (W1401).
-    (
-        "match_guard",
-        include_str!("../../emela-codegen-c/tests/programs/match_guard.emel"),
-    ),
-    // `[effect.with]`, `[effect.label]`: items that open a handler member without a name and on
-    // the right of `by`, the same program as the JS and C parity tests.
-    (
-        "member_items_without_a_name",
-        include_str!("../../emela-codegen-c/tests/programs/member_items_without_a_name.emel"),
-    ),
-    // `[effect.layer]`, `[dyn.with]`: parameterized layers, nested layers, partial/full
-    // overriding, and handler member items (`E.M(...)`, `c.M(...)`).
-    (
-        "layer_parameters",
-        include_str!("../../emela-codegen-c/tests/programs/layer_parameters.emel"),
-    ),
-    // `[api.std.array]`: the same programs as the JS and C parity tests.
-    (
-        "array",
-        include_str!("../../emela-codegen-c/tests/programs/array.emel"),
-    ),
-    (
-        "array_repeat",
-        include_str!("../../emela-codegen-c/tests/programs/array_repeat.emel"),
-    ),
-    (
-        "array_set_defect",
-        include_str!("../../emela-codegen-c/tests/programs/array_set_defect.emel"),
-    ),
-    (
-        "array_set_negative",
-        include_str!("../../emela-codegen-c/tests/programs/array_set_negative.emel"),
-    ),
-    // A defect of `show` under `Cause.to_string` is the defect of that call.
-    (
-        "cause_show_defect",
-        include_str!("../../emela-codegen-c/tests/programs/cause_show_defect.emel"),
-    ),
-    // `[lib.api-rules]`: `each`, and the order in which the standard library calls `f`.
-    (
-        "each",
-        include_str!("../../emela-codegen-c/tests/programs/each.emel"),
-    ),
-    (
-        "call_order",
-        include_str!("../../emela-codegen-c/tests/programs/call_order.emel"),
-    ),
-    // `[api.list]`: the costs of List, and no deeper stack for a longer list.
-    (
-        "list_costs",
-        include_str!("../../emela-codegen-c/tests/programs/list_costs.emel"),
-    ),
-    // `[task.semaphore]` and `[task.queue]`: the lines of waiting tasks, interruption while
-    // waiting, and the end of the group.
-    (
-        "task_semaphore",
-        include_str!("../../emela-codegen-c/tests/programs/task_semaphore.emel"),
-    ),
-    (
-        "task_queue",
-        include_str!("../../emela-codegen-c/tests/programs/task_queue.emel"),
-    ),
-    // `[task.queue]`, `[task.semaphore]`: the built-in handlers as items of a
-    // with, Permits and TryPermits, their defects, and dbg of the capabilities.
-    (
-        "builtin_handlers",
-        include_str!("../../emela-codegen-c/tests/programs/builtin_handlers.emel"),
-    ),
-    // `[task.background]`: the release waits without interrupting, on_failure, a defect in it, and
-    // an interruption from outside passed on to the tasks.
-    (
-        "task_background",
-        include_str!("../../emela-codegen-c/tests/programs/task_background.emel"),
-    ),
-    // `[task.background]`: a background does not close. Tasks open backgrounds of their own after
-    // the body has ended, the body starts tasks after a task failed, `on_failure` starts a task, and a
-    // task started after the with was interrupted from outside is interrupted before it starts
-    // running.
-    (
-        "task_background_open",
-        include_str!("../../emela-codegen-c/tests/programs/task_background_open.emel"),
-    ),
-    // Records and tuples of numbers as the results of task functions that nothing joins.
-    (
-        "task_value_result",
-        include_str!("../../emela-codegen-c/tests/programs/task_value_result.emel"),
-    ),
-    // `[trait.derive]`: derived Encode, Decode, ObjectKey and Shaped, with `@key` and `@tag`.
-    (
-        "derive_encode_decode",
-        include_str!("../../emela-codegen-c/tests/programs/derive_encode_decode.emel"),
-    ),
-    // `[trait.derive]`, `[api.std.dynamic.presence]`: a missing key and null in derived Encode
-    // and Decode.
-    (
-        "field_presence",
-        include_str!("../../emela-codegen-c/tests/programs/field_presence.emel"),
     ),
     (
         "local_fns",
@@ -1582,11 +1485,6 @@ fn main() {
 }
 "#,
     ),
-    // `[effect.state]`: the built-in handler State in a with, in a layer and on the right of `by`.
-    (
-        "state_handler",
-        include_str!("../../emela-codegen-c/tests/programs/state_handler.emel"),
-    ),
     // `[effect.handler]`, `[effect.with]`, `[effect.layer]`, `[effect.label]`: handlers with type
     // parameters, copied for the type arguments of each item.
     (
@@ -1707,101 +1605,6 @@ fn main() {
   }
 }
 "##,
-    ),
-    // Capability types with a type parameter in the fields of handlers and types (`[effect.use]`,
-    // `[effect.handler]`).
-    (
-        "unused_generic_handler_capability_field",
-        include_str!(
-            "../../emela-codegen-c/tests/programs/unused_generic_handler_capability_field.emel"
-        ),
-    ),
-    (
-        "generic_handler_capability_field",
-        include_str!("../../emela-codegen-c/tests/programs/generic_handler_capability_field.emel"),
-    ),
-    (
-        "generic_handler_queue_field",
-        include_str!("../../emela-codegen-c/tests/programs/generic_handler_queue_field.emel"),
-    ),
-    (
-        "generic_handler_opens_member",
-        include_str!("../../emela-codegen-c/tests/programs/generic_handler_opens_member.emel"),
-    ),
-    (
-        "generic_type_capability_field",
-        include_str!("../../emela-codegen-c/tests/programs/generic_type_capability_field.emel"),
-    ),
-    // The capability sets that a type hides (`[type.rules]`) are not type arguments at run time.
-    (
-        "hidden_capability_sets",
-        include_str!("../../emela-codegen-c/tests/programs/hidden_capability_sets.emel"),
-    ),
-    // `[effect.handler]`: loops and local fns inside a handler with type parameters, in its init,
-    // release, operations and inner handlers, and the functions of its bounds called in them.
-    (
-        "generic_handler_loop",
-        include_str!("../../emela-codegen-c/tests/programs/generic_handler_loop.emel"),
-    ),
-    (
-        "generic_handler_loop_bounds",
-        include_str!("../../emela-codegen-c/tests/programs/generic_handler_loop_bounds.emel"),
-    ),
-    // Patterns as parameters of the fns of impls and handlers (`[fn.decl]`).
-    (
-        "impl_handler_param_patterns",
-        include_str!("../../emela-codegen-c/tests/programs/impl_handler_param_patterns.emel"),
-    ),
-    // Records and tuples as arguments of `suspend fn` operations that are state machines (#1151).
-    (
-        "suspend_record_argument",
-        include_str!("../../emela-codegen-c/tests/programs/suspend_record_argument.emel"),
-    ),
-    // Suspension points in arms that nothing reaches (#1182).
-    (
-        "suspend_unreachable",
-        include_str!("../../emela-codegen-c/tests/programs/suspend_unreachable.emel"),
-    ),
-    // The capabilities in the fields of handlers are in R (`[type.rules]`).
-    (
-        "handler_field_capability",
-        include_str!("../../emela-codegen-c/tests/programs/handler_field_capability.emel"),
-    ),
-    (
-        "recursive_set_params",
-        include_str!("../../emela-codegen-c/tests/programs/recursive_set_params.emel"),
-    ),
-    (
-        "captured_capabilities",
-        include_str!("../../emela-codegen-c/tests/programs/captured_capabilities.emel"),
-    ),
-    (
-        "init_captures",
-        include_str!("../../emela-codegen-c/tests/programs/init_captures.emel"),
-    ),
-    (
-        "held_captures",
-        include_str!("../../emela-codegen-c/tests/programs/held_captures.emel"),
-    ),
-    // A capability of several effects passed as fewer of them (`[effect.use]`).
-    (
-        "narrowed_capability_arguments",
-        include_str!("../../emela-codegen-c/tests/programs/narrowed_capability_arguments.emel"),
-    ),
-    (
-        "written_back_set_params",
-        include_str!("../../emela-codegen-c/tests/programs/written_back_set_params.emel"),
-    ),
-    // A record and a tuple as results of a call through a function value that may suspend, where
-    // no function with that result does.
-    (
-        "suspend_value_record_result",
-        include_str!("../../emela-codegen-c/tests/programs/suspend_value_record_result.emel"),
-    ),
-    // An impl on a type with set type parameters (`[trait.impl]`, issue #1132).
-    (
-        "impl_set_params",
-        include_str!("../../emela-codegen-c/tests/programs/impl_set_params.emel"),
     ),
 ];
 

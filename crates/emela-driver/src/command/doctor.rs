@@ -6,6 +6,7 @@ use std::process::{Command, Stdio};
 
 use crate::Target;
 use crate::backend::c::CC_ARGS_ENV;
+use crate::library::LIB_DIR_ENV;
 use crate::run::wasmtime_version;
 use crate::version::{Version, number};
 use emela_pome::fetch::config::{Config, Source};
@@ -69,6 +70,8 @@ struct PomeReport {
 }
 
 struct Report {
+    /// The value of `EMELA_LIB_DIR` as it is written, when it is set (`[cmd.lib-dir]`).
+    lib_dir: Option<String>,
     targets: Vec<TargetReport>,
     pome: PomeReport,
 }
@@ -526,6 +529,7 @@ fn report(required: Option<Target>, env: &dyn Fn(&str) -> Option<OsString>) -> R
         .collect();
 
     Report {
+        lib_dir: crate::library::lib_dir(env).map(|dir| dir.to_string_lossy().into_owned()),
         targets,
         pome: pome_report(env),
     }
@@ -615,7 +619,11 @@ fn program_result(out: &mut String, color: bool, p: &ProgramCheck) {
 /// The report for a person at a terminal (`[cmd.doctor]`).
 fn render_text(report: &Report, version: &str, color: bool) -> String {
     let mut out = String::new();
-    writeln!(out, "emela {version}\n").unwrap();
+    writeln!(out, "emela {version}").unwrap();
+    if let Some(dir) = &report.lib_dir {
+        writeln!(out, "{LIB_DIR_ENV}={dir}").unwrap();
+    }
+    writeln!(out).unwrap();
     for target in &report.targets {
         heading(&mut out, color, target.target.name(), target.required);
         for p in &target.programs {
@@ -678,6 +686,7 @@ fn render_json(report: &Report, version: &str) -> String {
     let settings = report.pome.settings.as_ref().ok();
     let value = serde_json::json!({
         "emela": version,
+        "lib_dir": report.lib_dir,
         "targets": targets,
         "pome": {
             "proxy": settings.map(|s| &s.proxy),
@@ -1740,6 +1749,28 @@ mod process_tests {
         ");
     }
 
+    /// `[cmd.doctor]`: the value as it is written, on the line after the version, and in `lib_dir`.
+    /// An empty value is the same as none (`[cmd.lib-dir]`).
+    #[test]
+    fn the_directory_of_core_and_std() {
+        let empty = tempfile::tempdir().unwrap();
+        let with = |value: &str| report(None, &on_path(empty.path(), &[(LIB_DIR_ENV, value)]));
+        let json = |report: &Report| -> serde_json::Value {
+            serde_json::from_str(&render_json(report, EMELA)).unwrap()
+        };
+        let set = with("../emela/lib");
+        let text = render_text(&set, EMELA, false);
+        assert!(
+            text.starts_with("emela 0.28.0+4e84642\nEMELA_LIB_DIR=../emela/lib\n\njs\n"),
+            "{text}"
+        );
+        assert_eq!(json(&set)["lib_dir"], "../emela/lib");
+        let unset = with("");
+        let text = render_text(&unset, EMELA, false);
+        assert!(text.starts_with("emela 0.28.0+4e84642\n\njs\n"), "{text}");
+        assert_eq!(json(&unset)["lib_dir"], serde_json::Value::Null);
+    }
+
     #[test]
     fn no_marks_without_colors() {
         let text = some_installed(|report| render_text(report, EMELA, false));
@@ -1764,6 +1795,7 @@ mod process_tests {
             json,
             serde_json::json!({
                 "emela": "0.28.0+4e84642",
+                "lib_dir": null,
                 "targets": [
                     {
                         "target": "js",

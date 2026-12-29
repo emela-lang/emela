@@ -179,6 +179,15 @@
     "declarations": {
       "patterns": [
         {
+          "comment": "`fn name by e` in an impl or a handler ([kw.contextual]).",
+          "match": "\\b(fn)\\s+([a-z_][A-Za-z0-9_]*)\\s+(by)\\b",
+          "captures": {
+            "1": { "name": "storage.type.function.emela" },
+            "2": { "name": "entity.name.function.emela" },
+            "3": { "name": "keyword.other.emela" }
+          }
+        },
+        {
           "match": "\\b(fn)\\s+([a-z_][A-Za-z0-9_]*)",
           "captures": {
             "1": { "name": "storage.type.function.emela" },
