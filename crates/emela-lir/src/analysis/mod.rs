@@ -10,4 +10,6 @@
 //! reachability walk takes the entry roots as an argument, so it is a free function rather than
 //! an `Analysis` with `analyze(&Module)`.
 
+pub mod owned_append;
 pub mod reach;
+pub mod values;
