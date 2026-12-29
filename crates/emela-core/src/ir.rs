@@ -1288,12 +1288,11 @@ pub enum Expr {
     },
     /// Arguments are in positional order; use `named::call_in_written_order` to reorder named
     /// arguments. `fails` tells whether the callee may fail (the function type's E is not empty,
-    /// spec 7.2). If false, the result need not be checked; if true, it does not always fail.
+    /// `[error.fail]`). If false, the result need not be checked; if true, it does not always fail.
     ///
-    /// `suspends` tells whether the call may suspend (spec 8.1, 14.5). Inside a non-suspending
-    /// function, a true call occurs only inside a `with` of a handler that does not wait
-    /// (spec 8.7). Backends run it to completion on the spot, and if it stays suspended, treat it as
-    /// unwound while suspended. Rules per callee:
+    /// `suspends` tells whether the call may suspend (`[effect.decl]`, `[dyn.suspend]`). Inside a
+    /// non-suspending function, lowering gives a true call to the scheduler, which runs it in place
+    /// (`lower/place.rs`), so a backend meets one only inside code that suspends. Rules per callee:
     ///
     /// - `Callee::Direct`: must equal the called function's `Function::suspends`.
     /// - `Callee::Indirect`: true if the R of the callee expression's type may suspend. When true,
@@ -1679,8 +1678,10 @@ pub struct Scheduler {
     pub start: FnId,
     /// `stalled(launch)`: the host will complete nothing more.
     pub stalled: FnId,
-    /// `abandon(launch)`: nothing in it goes on.
-    pub abandon: FnId,
+    /// `crash(launch, cause)`: a defect that no fiber raised ends it.
+    pub crash: FnId,
+    /// `crashed(launch, thrown) -> Option[Cause]`: that defect, once the main code ended.
+    pub crashed: FnId,
     /// `interrupt_launch(launch)`: the reader of standard output has closed it.
     pub interrupt_launch: FnId,
     /// `is_interrupting() -> Bool` and `checkpoint()`: a suspension point.
@@ -1697,10 +1698,11 @@ pub struct Scheduler {
 
 impl Scheduler {
     /// Their names in `Rootstock.Scheduler`, in the order of [`Scheduler::functions`].
-    pub const NAMES: [&'static str; 10] = [
+    pub const NAMES: [&'static str; 11] = [
         "start",
         "stalled",
-        "abandon",
+        "crash",
+        "crashed",
         "interrupt_launch",
         "is_interrupting",
         "checkpoint",
@@ -1710,11 +1712,12 @@ impl Scheduler {
         "release_failed",
     ];
 
-    pub fn new(functions: [FnId; 10]) -> Self {
+    pub fn new(functions: [FnId; 11]) -> Self {
         let [
             start,
             stalled,
-            abandon,
+            crash,
+            crashed,
             interrupt_launch,
             is_interrupting,
             checkpoint,
@@ -1726,7 +1729,8 @@ impl Scheduler {
         Scheduler {
             start,
             stalled,
-            abandon,
+            crash,
+            crashed,
             interrupt_launch,
             is_interrupting,
             checkpoint,
@@ -1742,11 +1746,12 @@ impl Scheduler {
         Scheduler::new(self.functions().map(f))
     }
 
-    pub fn functions(&self) -> [FnId; 10] {
+    pub fn functions(&self) -> [FnId; 11] {
         [
             self.start,
             self.stalled,
-            self.abandon,
+            self.crash,
+            self.crashed,
             self.interrupt_launch,
             self.is_interrupting,
             self.checkpoint,
@@ -1758,11 +1763,12 @@ impl Scheduler {
     }
 
     /// Those that the target calls for a launch, whatever it runs.
-    pub fn for_launch(&self) -> [FnId; 4] {
+    pub fn for_launch(&self) -> [FnId; 5] {
         [
             self.start,
             self.stalled,
-            self.abandon,
+            self.crash,
+            self.crashed,
             self.interrupt_launch,
         ]
     }

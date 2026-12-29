@@ -42,7 +42,7 @@ const LOCK_FILE: &str = "Pome.lock";
 
 /// The files whose contents on disk can change a check, as glob patterns for the client's file
 /// watcher: sources, manifests and locks at any depth (nested projects included).
-const WATCHED_GLOBS: [&str; 3] = ["**/*.emel", "**/Pome.toml", "**/Pome.lock"];
+const WATCHED_GLOBS: [&str; 4] = ["**/*.emel", "**/*.emelx", "**/Pome.toml", "**/Pome.lock"];
 
 /// The id of the one request the server sends. A string, so it never collides with the client's
 /// own numbering in logs.
@@ -747,7 +747,7 @@ where
         let path = self.path_of(uri)?;
         let text = self.fs.read_to_string(&path).ok()?;
         let index = line_index::LineIndex::new(&text);
-        let symbols = emela_driver::document_symbols(&text)
+        let symbols = emela_driver::document_symbols(&path, &text)
             .iter()
             .map(|symbol| convert::document_symbol(&index, symbol))
             .collect();
@@ -984,7 +984,9 @@ where
         let Some(path) = uri_to_path(&event.uri) else {
             return false;
         };
-        let read_by_check = path.extension().is_some_and(|ext| ext == "emel")
+        let read_by_check = path
+            .extension()
+            .is_some_and(|ext| ext == "emel" || ext == "emelx")
             || path
                 .file_name()
                 .is_some_and(|name| name == PROJECT_FILE || name == LOCK_FILE);

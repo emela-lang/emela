@@ -1074,6 +1074,99 @@ fn suspend_externals_misbehaving() {
     );
 }
 
+/// A second completion that comes later, while the program waits with handlers open: `Slow` waits in
+/// its release, and the release of `Broken` is a defect.
+const TWICE_EMEL: &str = r##"import Std.Task.{Tasks}
+
+@external(c, "./host.c", "host_double")
+suspend fn host_double(n: Int, ms: Int) -> Int
+
+@external(c, "./host.c", "host_twice_later")
+suspend fn host_twice_later() -> Int
+
+effect Host {
+  suspend fn double(n: Int, ms: Int) -> Int
+  suspend fn twice_later() -> Int
+}
+
+handler CHost: Host {
+  fn double(n, ms) { host_double(n, ms) }
+  fn twice_later() { host_twice_later() }
+}
+
+effect Open {
+  fn name() -> String
+}
+
+handler Slow(text: String): Open {
+  init(text: String) { Self(text:) }
+  release {
+    _ = host_double(1, 20)
+    _ = dbg("released #{self.text}")
+  }
+  fn name() { self.text }
+}
+
+handler Broken(text: String): Open {
+  init(text: String) { Self(text:) }
+  release { panic("#{self.text} is stuck") }
+  fn name() { self.text }
+}
+
+fn main() {
+  with CHost, tasks = Tasks() {
+    _ = tasks.start(|| {
+      with Slow("in the task") {
+        host <- Host
+        host.double(2, 60000)
+      }
+    })
+    with Slow("in the body") {
+      with Broken("the inner one") {
+        host <- Host
+        _ = host.double(host.twice_later(), 60000)
+        ()
+      }
+    }
+  }
+}
+"##;
+
+/// The defect of a second completion that comes later is one of the program (`[ext.c-host]`): what is
+/// open is released before it ends (`[error.defect]`, `[dyn.with]`).
+#[test]
+fn a_late_second_completion_runs_the_releases() {
+    if !have_cc() {
+        return;
+    }
+    let (dir, input) = disk_project("host-twice", TWICE_EMEL, HOST_C);
+    let options = RunOptions {
+        out_dir: dir.join("out"),
+        js_host: emela_driver::js_host_program(),
+        args: Vec::new(),
+        output: Output::Capture,
+    };
+    let (analysis, output) = run(
+        &OsFs,
+        &input,
+        &mut Lower::default().with_target(Target::Native),
+        &mut sanitized(),
+        &options,
+        |_, _| {},
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(codes(&analysis), []);
+    let output = output.unwrap();
+    assert_eq!(
+        text(&output.stderr),
+        "\"released in the body\"\n\"released in the task\"\n\
+         defect: the task of external function `host_twice_later` was completed twice\n\
+         note: the release of handler Broken also failed: the inner one is stuck\n"
+    );
+    assert_eq!(text(&output.stdout), "cancelled 1\ncancelled 2\n");
+    assert_eq!(output.code, 101);
+}
+
 /// Host code for [`timers_registered_in_turn_callbacks_wait_for_next_iteration`]: exercises timers
 /// registered from `em_on_readable`, `em_on_writable`, `em_after`, and fibers resumed from
 /// `em_loop_inbox` or an fd callback. Each case also registers a ready pipe fd alongside the 0 ms

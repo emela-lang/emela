@@ -5,6 +5,7 @@ mod generators;
 mod scheduled;
 mod suspend;
 
+mod markup;
 mod run;
 mod task;
 mod test_runner;

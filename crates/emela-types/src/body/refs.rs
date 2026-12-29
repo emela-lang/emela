@@ -22,8 +22,15 @@ impl BodyInfer<'_> {
     /// definition's type parameters and invisible sets, so they are placed with the reference's
     /// arguments once solved ([`InstanceSet`]) instead of being shared.
     ///
-    /// `ty` is the referenced definition's monomorphic type, resolved.
-    pub(super) fn instance_sets(&mut self, ty: &Ty, instance: Ty, args: &[Ty], rows: &[Row]) -> Ty {
+    /// `ty` is the monomorphic type of `def`, resolved.
+    pub(super) fn instance_sets(
+        &mut self,
+        (def, span): (DefId, Span),
+        ty: &Ty,
+        instance: Ty,
+        args: &[Ty],
+        rows: &[Row],
+    ) -> Ty {
         let (Ty::Fn(def_fn), Ty::Fn(f)) = (ty, &instance) else {
             return instance;
         };
@@ -31,6 +38,9 @@ impl BodyInfer<'_> {
             inferred.vars().next()?;
             let v = this.ctx.new_row_var();
             this.instance_sets.push(InstanceSet {
+                of: def,
+                by: this.current,
+                span,
                 inferred: inferred.clone(),
                 instance: v,
                 kind,

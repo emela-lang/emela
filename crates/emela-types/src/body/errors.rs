@@ -29,6 +29,8 @@
 //! Constraints on effect sets R (`body/effects.rs`) go into the same table and are solved here
 //! together. E and R get separate set variables, so they never mix.
 
+use std::borrow::Cow;
+
 use crate::sparse::SparseMap;
 use crate::ty::{
     CapElem, CapId, Row, RowElem, RowVar, Tag, Ty, TyParam, is_quantified, substitute_row,
@@ -40,6 +42,7 @@ use emela_resolve::hir::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use smol_str::SmolStr;
 
+use super::growth::{Growing, Limits};
 use super::suspend::SetsOf;
 use super::{BodyInfer, FnParts, Keep, RowDiff, fn_parts};
 use crate::diagnostic::LeakFrom;
@@ -422,8 +425,10 @@ impl BodyInfer<'_> {
                         // argument's capability at the item, as in requires(H).
                         let fails = self.handler_init_fails(h);
                         let rows = self.item_cap_rows(expr, &entry);
+                        let at = (h, self.entry_span(expr, &entry));
                         let fails = self.instantiate_facts(
                             fails,
+                            at,
                             &entry.ty_args,
                             &rows,
                             crate::ty::SetKind::Errors,
@@ -664,16 +669,30 @@ impl BodyInfer<'_> {
         // ([`Self::place_instance_sets`]) add constraints while solving, so solve again until no
         // new constraint appears.
         self.ctx.start_solving();
+        let collected = self.ctx.subset_count();
         let row_diffs = std::mem::take(&mut self.row_diffs);
+        let mut growing = Vec::new();
         loop {
             let count = self.ctx.subset_count();
+            let limits = self.growth_limits(collected, &row_diffs);
             self.solve_round(&row_diffs);
-            self.place_instance_sets();
+            if let Err(found) = self.place_instance_sets(limits.as_ref(), &growing) {
+                // This round may have determined a type variable, which the limits did not count.
+                if self.growth_limits(collected, &row_diffs) != limits {
+                    continue;
+                }
+                // Start again without what grows, so that its larger and larger elements are not
+                // reported wherever the set goes.
+                growing.push(found);
+                self.ctx.restart_solving(collected);
+                continue;
+            }
             if self.ctx.subset_count() == count {
                 break;
             }
         }
         let subsets = self.ctx.finish_solving();
+        self.report_growing(&growing);
 
         self.check_subsets(&subsets);
         self.check_releases_yield();
@@ -728,13 +747,35 @@ impl BodyInfer<'_> {
     ///
     /// The solution can name the referenced definition's type parameters and invisible sets
     /// (`Bound(i)`), which mean nothing in the referring definition, so it is placed with the
-    /// arguments rather than included as is. Each round's solution only grows, so the rounds end.
-    fn place_instance_sets(&mut self) {
-        for set in self.instance_sets.clone() {
-            let solved = self.ctx.resolve_row(&set.inferred);
-            let placed = substitute_row(&solved, &set.args, &set.rows);
+    /// arguments rather than included as is. Each round's solution only grows. It has an end
+    /// unless a reference makes the type arguments of an element larger each time, which `limits`
+    /// finds (`body/growth.rs`): that is the `Err`, and is left out once it is in `growing`.
+    fn place_instance_sets(
+        &mut self,
+        limits: Option<&Limits>,
+        growing: &[Growing],
+    ) -> Result<(), Growing> {
+        for (index, set) in self.instance_sets.clone().into_iter().enumerate() {
+            let placed = match limits {
+                Some(limits) => self.place_limited(index, limits, growing)?,
+                None => {
+                    let solved = self.ctx.resolve_row(&set.inferred);
+                    substitute_row(&solved, &set.args, &set.rows)
+                }
+            };
             self.ctx
                 .add_subset_of(set.kind, placed, Row::var(set.instance), Origin::Instance);
+        }
+        Ok(())
+    }
+
+    /// What a lower bound with `keep` stands for in place of the element `a` of a solution, if
+    /// anything.
+    fn kept<'a>(&self, keep: Keep, a: &'a RowElem) -> Option<Cow<'a, RowElem>> {
+        match keep {
+            Keep::All => Some(Cow::Borrowed(a)),
+            Keep::NotQuantified => (!is_quantified(a)).then_some(Cow::Borrowed(a)),
+            Keep::Opened(site) => self.open_sites[site].opened(a).map(Cow::Owned),
         }
     }
 
@@ -750,11 +791,11 @@ impl BodyInfer<'_> {
                         e => self.ctx.resolve_row(&Row::from_elems([e.clone()])),
                     };
                     for a in atoms.elems() {
-                        let kept = match lower.keep {
-                            Keep::All => true,
-                            Keep::NotQuantified => !is_quantified(a),
+                        let Some(a) = self.kept(lower.keep, a) else {
+                            continue;
                         };
-                        if !kept || self.removed(a, &lower.minus, &lower.own) {
+                        let a = &*a;
+                        if self.removed(a, &lower.minus, &lower.own) {
                             continue;
                         }
                         let target = solution.entry(*v).or_default();
@@ -881,7 +922,9 @@ impl BodyInfer<'_> {
                     let Some(above) = ceilings.get(v) else {
                         continue;
                     };
-                    for lower in entries.iter().filter(|l| l.minus.is_empty()) {
+                    let same =
+                        |l: &&Lower| l.minus.is_empty() && !matches!(l.keep, Keep::Opened(_));
+                    for lower in entries.iter().filter(same) {
                         if let RowElem::Var(w) = lower.elem {
                             let below = ceilings.get(&w);
                             let new = above
@@ -979,13 +1022,10 @@ impl BodyInfer<'_> {
                         e => (self.ctx.resolve_row(&Row::from_elems([e.clone()])), None),
                     };
                     for a in atoms.elems() {
-                        let keep = match lower.keep {
-                            Keep::All => true,
-                            Keep::NotQuantified => !is_quantified(a),
-                        };
-                        if !keep {
+                        let Some(a) = self.kept(lower.keep, a) else {
                             continue;
-                        }
+                        };
+                        let a = &*a;
                         if self.removed(a, &lower.minus, &lower.own) {
                             continue;
                         }
@@ -2097,6 +2137,7 @@ impl BodyInfer<'_> {
     pub(super) fn check_leaks(&mut self) {
         self.check_task_items();
         self.check_with_values();
+        self.check_skolemized();
         for (cap, span) in self.ctx.take_escapes() {
             self.push_leak(&cap, span);
         }
@@ -2302,6 +2343,40 @@ impl BodyInfer<'_> {
         ["Tasks", "Spawn"]
             .iter()
             .any(|name| self.program.std_def("Task", name) == Some(effect))
+    }
+
+    /// A function placed at a quantified function type does not return what it receives, nor fail
+    /// with it (`[type.rules]`): `pressed(same)` with `fn same(t: Ticket) -> Ticket { t }`.
+    fn check_skolemized(&mut self) {
+        for f in self.ctx.take_skolemized() {
+            let mut found = Vec::new();
+            caps_of(&self.ctx.resolve(&f.ret), &mut found);
+            let fails = self.ctx.resolve_row(&f.fails);
+            for a in fails.tags().flat_map(|t| &t.args) {
+                caps_of(a, &mut found);
+            }
+            let leaving = found.into_iter().find_map(|e| match e {
+                RowElem::Cap(c) if matches!(c.id, CapId::Skolem(i) if f.skolems.contains(&i)) => {
+                    Some(c)
+                }
+                _ => None,
+            });
+            let Some(cap) = leaving else {
+                continue;
+            };
+            let diag = Diagnostic {
+                span: f.span,
+                kind: DiagnosticKind::CapabilityLeak {
+                    // The set has no name in the source: the effect says what leaves.
+                    cap: self.program.defs[cap.tag.def].name.clone(),
+                    from: LeakFrom::Quantified,
+                    made_at: None,
+                },
+            };
+            if !self.diags.contains(&diag) {
+                self.diags.push(diag);
+            }
+        }
     }
 
     /// The value of a `with` body cannot have a capability that the `with` made, nor the name of

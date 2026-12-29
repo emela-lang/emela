@@ -1,4 +1,4 @@
-/* emela.h: the API for C host functions of `suspend fn` external functions (spec 12.6).
+/* emela.h: the API for C host functions of `suspend fn` external functions (`[ext.c-host]`).
  *
  * The compiler writes this header to the output directory, and a `.c` file that
  * `@external(c, "./file.c", "name")` points to includes it:
@@ -11,10 +11,10 @@
  *     // suspend fn host_sleep(ms: Int) -> ()
  *     void host_sleep(int32_t ms, em_task *task) { em_after(ms, task, on_timer, NULL); }
  *
- * The C function of a `suspend fn` external function takes the arguments of the table of spec
- * 12.4, then `em_task *task`, and returns `void`. The task stands for the fiber waiting for the
- * result. Complete it exactly once with the function for the return type: right away inside the
- * C function, or later (from a callback, or from another thread). A second completion is a
+ * The C function of a `suspend fn` external function takes the arguments of the table of
+ * `[ext.boundary]`, then `em_task *task`, and returns `void`. The task stands for the fiber waiting
+ * for the result. Complete it exactly once with the function for the return type: right away inside
+ * the C function, or later (from a callback, or from another thread). A second completion is a
  * defect. The completion functions may be called from any thread; every other `em_` function
  * only on the runtime's thread (inside the external function and inside the callbacks the
  * runtime calls).
@@ -23,13 +23,15 @@
  * runtime's thread, and usually complete the task. Completing a task removes what is still
  * registered for it (its callbacks are not called any more).
  *
- * When the waiting fiber is interrupted (spec 11.4), the callback registered with `em_on_cancel`
- * is called. The task must still be completed exactly once afterwards (the value is discarded),
- * which frees it. When fibers only wait for tasks and nothing is registered with the event loop
- * (no timer, no file descriptor), the run has stalled: the waiting continuations are abandoned
- * (spec 14.5) and the tasks are cancelled. A host function that hands its task to another thread
- * keeps the event loop waiting with a registration of its own (`em_after` with a long time),
- * which completing the task removes.
+ * When the waiting fiber is interrupted (`[task.interrupt]`), the callback registered with
+ * `em_on_cancel` is called. The task must still be completed exactly once afterwards (the value is
+ * discarded), which frees it. When fibers only wait for tasks and nothing is registered with the
+ * event loop (no timer, no file descriptor), the run has stalled (`[target.native.event-loop]`). If
+ * no fiber sleeps on TestClock either, each call that waits for a task ends with the defect "the
+ * host will not complete `f`" (`[dyn.suspend]`), and its task is cancelled: the callback registered
+ * with `em_on_cancel` is called. A host function that hands its task to another thread keeps the
+ * event loop waiting with a registration of its own (`em_after` with a long time), which completing
+ * the task removes.
  *
  * When a task pointer stays valid: an `em_task *` is a handle, not the address of memory the host
  * may read (never dereference it). From the call of the external function until the task is
@@ -49,8 +51,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* A Bytes returned by a host function (spec 12.4), or by an exported fn to the host. `data` is
- * allocated with `malloc`, or NULL when `len` is 0. The runtime copies a returned one and frees
+/* A Bytes returned by a host function (`[ext.boundary]`), or by an exported fn to the host. `data`
+ * is allocated with `malloc`, or NULL when `len` is 0. The runtime copies a returned one and frees
  * `data`; the host frees the `data` of one an exported fn returned. A Bytes parameter is not an
  * `em_bytes` but two parameters, `const uint8_t *data, size_t len`: the bytes belong to the
  * runtime, and stay valid until the host function returns, and for a `suspend fn` until its task

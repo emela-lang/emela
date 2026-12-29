@@ -1,0 +1,67 @@
+---
+source: crates/emela-driver/tests/runtime/markup.rs
+expression: "checked(&[(\"app/src/main.emelx\", main)])"
+---
+error[E1501]: `<`, `>` and `}` cannot be written in markup text; write them in a string hole such as `{text(">")}`
+   ╭─[ src/main.emelx:2:35 ]
+   │
+ 2 │   <input type="text" data-x="a">a > b</div>
+   │                                   ┬  
+   │                                   ╰── 
+───╯
+   = note: experimental feature `markup`
+
+error[E1503]: attribute `type` is not a lower name: it is the name of a parameter
+   ╭─[ src/main.emelx:2:10 ]
+   │
+ 2 │   <input type="text" data-x="a">a > b</div>
+   │          ──┬─  
+   │            ╰─── 
+───╯
+   = note: experimental feature `markup`
+   = help: `type` is a reserved word; name the parameter `type_`
+
+error[E1503]: attribute `data-x` is not a lower name: it is the name of a parameter
+   ╭─[ src/main.emelx:2:22 ]
+   │
+ 2 │   <input type="text" data-x="a">a > b</div>
+   │                      ───┬──  
+   │                         ╰──── 
+───╯
+   = note: experimental feature `markup`
+   = help: write `data_x`
+
+error[E1502]: expected `</input>`, found `</div>`
+   ╭─[ src/main.emelx:2:38 ]
+   │
+ 2 │   <input type="text" data-x="a">a > b</div>
+   │                                      ───┬──  
+   │                                         ╰──── 
+───╯
+   = note: experimental feature `markup`
+
+error[E2101]: cannot find value `input` in this scope
+   ╭─[ src/main.emelx:2:4 ]
+   │
+ 2 │   <input type="text" data-x="a">a > b</div>
+   │    ──┬──  
+   │      ╰──── 
+───╯
+
+error[E2101]: cannot find value `text` in this scope
+   ╭─[ src/main.emelx:2:33 ]
+   │
+ 2 │   <input type="text" data-x="a">a > b</div>
+   │                                 ─┬  
+   │                                  ╰── 
+───╯
+
+error[E2101]: cannot find value `text` in this scope
+   ╭─[ src/main.emelx:2:36 ]
+   │
+ 2 │   <input type="text" data-x="a">a > b</div>
+   │                                    ─┬  
+   │                                     ╰── 
+───╯
+
+7 errors

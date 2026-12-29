@@ -33,6 +33,7 @@ pub(crate) fn add(
             pome.name.as_str().into(),
             preferred,
             &pome.dir.join(SOURCE_DIR),
+            pome.experimental.is_enabled(emela_syntax::MARKUP),
         );
         resolve_diagnostics.extend(found);
         ids.push(id);

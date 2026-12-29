@@ -1,0 +1,8 @@
+---
+source: crates/emela-driver/tests/runtime/markup.rs
+expression: checked(&twice)
+---
+error[E2003]: duplicate module `Main` (already defined by `src/main.emel`)
+   ─[ src/main.emelx ]
+
+1 error

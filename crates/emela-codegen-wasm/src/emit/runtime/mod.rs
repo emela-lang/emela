@@ -254,6 +254,14 @@ const MODULES: &[RuntimeModule] = &[
         emit: number::unsigned::emit,
         used: number::unsigned::used,
     },
+    // Taking an object with many references apart, appended last for the same reason.
+    RuntimeModule {
+        funcs: alloc::UNPACK_FUNCS,
+        locals: alloc::locals,
+        setup: no_setup,
+        emit: alloc::emit,
+        used: alloc::unpack_used,
+    },
 ];
 
 /// Reserves the runtime functions in the function index space.

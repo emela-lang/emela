@@ -30,7 +30,7 @@ pub fn document_links(fs: &dyn FileSystem, path: &Path, text: &str) -> Vec<Docum
     let Some(dir) = path.parent() else {
         return Vec::new();
     };
-    external_files(text)
+    external_files(path, text)
         .into_iter()
         .filter_map(|(range, value)| {
             let target = fs.absolute(&dir.join(&value)).ok()?;
@@ -42,8 +42,8 @@ pub fn document_links(fs: &dyn FileSystem, path: &Path, text: &str) -> Vec<Docum
 
 /// The file arguments of [`document_links`] as (range of the contents, value), whether or not the
 /// files exist.
-pub(crate) fn external_files(text: &str) -> Vec<(TextRange, String)> {
-    let root = emela_syntax::parse(text).syntax();
+pub(crate) fn external_files(path: &Path, text: &str) -> Vec<(TextRange, String)> {
+    let root = emela_syntax::parse_file(path, text).syntax();
     root.descendants()
         .filter_map(ast::Annotation::cast)
         .filter(|annotation| annotation.name().is_some_and(|n| n.text() == "external"))

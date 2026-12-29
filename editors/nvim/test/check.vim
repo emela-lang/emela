@@ -100,7 +100,6 @@ call s:Expect('pure fn sin', 'pure', 'emelaStorageClass')
 call s:Expect('pure fn sin', 'fn', 'emelaKeyword')
 call s:Expect('pure fn sin', 'sin', 'emelaFuncDecl')
 call s:Expect('suspend fn find', 'suspend', 'emelaStorageClass')
-call s:Expect('pure fn sin', 'pure', 'emelaStorageClass')
 call s:Expect('suspend fn find', 'find', 'emelaFuncDecl')
 call s:Expect('suspend fn find', 'fails', 'emelaContextual')
 call s:Expect('suspend fn find', 'NotFound', 'emelaType')
@@ -217,6 +216,11 @@ call s:Expect('first = users', 'u|', 'emelaClosureParam')
 call s:Expect('flags = True', '||', 'emelaOperator')
 call s:Expect('first = users', 'match', 'emelaConditional')
 call s:Expect('first = users', 'None', 'emelaPreludeConstructor')
+call s:Expect('for user <-', 'for', 'emelaRepeat')
+call s:Expect('for user <-', '<-', 'emelaOperator')
+call s:Expect('    break', 'break', 'emelaRepeat')
+" `yield` is not reserved: it is an ordinary name.
+call s:Expect('out.yield(user)', 'yield', 'emelaFunctionCall')
 
 " Declaration keywords and modifiers get the same color as `fn`.
 function! s:ExpectLinked(group, target) abort

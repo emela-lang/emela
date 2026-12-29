@@ -189,7 +189,10 @@ fn pure_fn() {
     }
 }
 
-const ENSURE: SyntaxFeatures = SyntaxFeatures { ensure: true };
+const ENSURE: SyntaxFeatures = SyntaxFeatures {
+    ensure: true,
+    markup: false,
+};
 
 /// The tree of a source without its tokens' kinds, which differ for `ensure` and `instead`.
 fn nodes(parse: &Parse) -> Vec<(SyntaxKind, rowan::TextRange)> {
