@@ -982,6 +982,592 @@ fn suspend_externals_complete_later() {
     assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
 }
 
+/// Runs `main` with the host code `host`, and checks that nothing is left allocated.
+fn run_with_host(name: &str, main: &str, host: &str) -> RunOutput {
+    let (dir, input) = disk_project(name, main, host);
+    let options = RunOptions {
+        out_dir: dir.join("out"),
+        js_host: emela_driver::js_host_program(),
+        args: Vec::new(),
+        output: Output::Capture,
+    };
+    let (analysis, output) = run(
+        &OsFs,
+        &input,
+        &mut Lower::default().with_target(Target::Native),
+        &mut leak_checked(),
+        &options,
+        |_, _| {},
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(codes(&analysis), []);
+    output.unwrap()
+}
+
+/// A host with an event loop of its own, that of a window for example: it runs inside a callback of
+/// `em_after`, and the program goes on inside it.
+const LOOP_C: &str = r#"#include <poll.h>
+#include <stdio.h>
+
+#include "emela.h"
+
+static em_task *waiting = NULL;
+static int told = 0;
+static bool left = false;
+
+void host_happens(em_task *task) { waiting = task; }
+
+void host_leave(void) { left = true; }
+
+static void its_loop(em_task *task, void *ctx) {
+  (void)ctx;
+  while (em_run_ready() && !left) {
+    if (waiting != NULL && told < 3) {
+      em_task *t = waiting;
+      waiting = NULL;
+      em_complete_int(t, ++told);
+      continue;
+    }
+    em_wait waits[8];
+    struct pollfd fds[8];
+    int64_t ms;
+    size_t n = em_waits(waits, 8, &ms);
+    if (n != 1 || waits[0].writes || ms < 0) printf("%zu descriptors, %d ms\n", n, (int)ms);
+    for (size_t i = 0; i < n; i++) {
+      fds[i] = (struct pollfd){waits[i].fd, waits[i].writes ? POLLOUT : POLLIN, 0};
+    }
+    poll(fds, (nfds_t)n, (int)ms);
+  }
+  printf("left the loop\n");
+  fflush(stdout);
+  em_complete_unit(task);
+}
+
+void host_loop(em_task *task) { em_after(0, task, its_loop, NULL); }
+"#;
+
+const LOOP_EMEL: &str = r##"import Std.Clock.{Clock, SystemClock}
+import Std.Console.{Console, SystemConsole}
+import Std.Task.{Tasks}
+
+@external(c, "./host.c", "host_loop")
+suspend fn host_loop() -> ()
+
+@external(c, "./host.c", "host_happens")
+suspend fn host_happens() -> Int
+
+@external(c, "./host.c", "host_leave")
+fn host_leave() -> ()
+
+effect Host {
+  suspend fn its_loop() -> ()
+  suspend fn happens() -> Int
+  fn leave() -> ()
+}
+
+handler HostLoop: Host {
+  fn its_loop() { host_loop() }
+  fn happens() { host_happens() }
+  fn leave() { host_leave() }
+}
+
+fn main() {
+  with SystemConsole, SystemClock, HostLoop, tasks = Tasks() {
+    console <- Console
+    clock <- Clock
+    host <- Host
+    window = tasks.start(|| host.its_loop())
+    events = tasks.start(|| {
+      loop next() {
+        n = host.happens()
+        console.print_line("event #{n}")
+        if n < 3 { next() }
+      }
+    })
+    clock.sleep(20)
+    events.join()
+    console.print_line("slept")
+    host.leave()
+    window.join()
+    console.print_line("done")
+  }
+}
+"##;
+
+#[test]
+fn a_host_can_have_a_loop_of_its_own() {
+    if !have_cc() {
+        return;
+    }
+    let output = run_with_host("host-loop", LOOP_EMEL, LOOP_C);
+    assert_eq!(text(&output.stderr), "");
+    assert_eq!(
+        text(&output.stdout),
+        "event 1\nevent 2\nevent 3\nslept\nleft the loop\ndone\n"
+    );
+    assert_eq!(output.code, 0);
+}
+
+/// Two fibers that always have something to do, so that the host only gets turns between them. The
+/// loop of the window goes on meanwhile, and so does that of a dialog that a callback opens in it.
+const NESTED_C: &str = r#"#include <poll.h>
+#include <stdio.h>
+#include <time.h>
+
+#include "emela.h"
+
+static int64_t now(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+static const char *asked = "";
+
+void host_ask(const char *what) {
+  asked = what[0] == 'd' ? "dialog" : "window";
+}
+
+/* The window has not been asked to close. */
+bool host_goes(void) { return asked[0] != 'w'; }
+
+/* Until it is asked to, or too long. */
+static void its_loop(em_task *task, void *ctx) {
+  const char *name = ctx;
+  int64_t end = now() + 20000;
+  int turns = 0;
+  bool more = false;
+  printf("%s opens\n", name);
+  while (em_run_ready() && asked != name && now() < end) {
+    em_wait waits[8];
+    struct pollfd fds[8];
+    int64_t ms;
+    size_t n = em_waits(waits, 8, &ms);
+    turns++;
+    if (ms == 0) more = true;
+    for (size_t i = 0; i < n; i++) {
+      fds[i] = (struct pollfd){waits[i].fd, waits[i].writes ? POLLOUT : POLLIN, 0};
+    }
+    poll(fds, (nfds_t)n, ms < 0 || ms > 1000 ? 1000 : (int)ms);
+  }
+  printf("%s closes%s%s\n", name, now() < end ? "" : ", too late", turns > 1 && more ? "" : ", no turns");
+  em_complete_unit(task);
+}
+
+void host_window(em_task *task) { em_after(0, task, its_loop, "window"); }
+void host_dialog(em_task *task) { em_after(5, task, its_loop, "dialog"); }
+"#;
+
+const NESTED_EMEL: &str = r##"import Std.Clock.{Clock, SystemClock}
+import Std.Console.{Console, SystemConsole}
+import Std.Queue.{Queue}
+import Std.Task.{Tasks}
+
+@external(c, "./host.c", "host_window")
+suspend fn host_window() -> ()
+
+@external(c, "./host.c", "host_dialog")
+suspend fn host_dialog() -> ()
+
+@external(c, "./host.c", "host_ask")
+fn host_ask(name: String) -> ()
+
+@external(c, "./host.c", "host_goes")
+fn host_goes() -> Bool
+
+effect Host {
+  suspend fn window() -> ()
+  suspend fn dialog() -> ()
+  fn ask(name: String) -> ()
+  fn goes() -> Bool
+}
+
+handler HostLoop: Host {
+  fn window() { host_window() }
+  fn dialog() { host_dialog() }
+  fn ask(name) { host_ask(name) }
+  fn goes() { host_goes() }
+}
+
+fn main() {
+  with SystemConsole, SystemClock, HostLoop {
+    console <- Console
+    clock <- Clock
+    host <- Host
+    with ping = Queue(capacity: 1), pong = Queue(capacity: 1), tasks = Tasks() {
+      tasks.start(|| {
+        loop next(goes: True) {
+          ping.offer(goes)
+          if pong.take() { next(host.goes()) }
+        }
+      })
+      tasks.start(|| {
+        loop next() {
+          goes = ping.take()
+          pong.offer(goes)
+          if goes { next() }
+        }
+      })
+      window = tasks.start(|| host.window())
+      dialog = tasks.start(|| host.dialog())
+      clock.sleep(40)
+      console.print_line("slept")
+      host.ask("dialog")
+      dialog.join()
+      clock.sleep(20)
+      host.ask("window")
+      window.join()
+    }
+    console.print_line("done")
+  }
+}
+"##;
+
+#[test]
+fn loops_of_the_host_nest_and_leave_no_fiber_behind() {
+    if !have_cc() {
+        return;
+    }
+    let output = run_with_host("host-loops", NESTED_EMEL, NESTED_C);
+    assert_eq!(text(&output.stderr), "");
+    assert_eq!(
+        text(&output.stdout),
+        "window opens\ndialog opens\nslept\ndialog closes\nwindow closes\ndone\n"
+    );
+    assert_eq!(output.code, 0);
+}
+
+const ALONE_EMEL: &str = r##"import Std.Clock.{Clock, SystemClock}
+import Std.Task
+
+@external(c, "./host.c", "host_now")
+suspend fn host_now() -> ()
+
+effect Host {
+  suspend fn now() -> ()
+}
+
+handler HostNow: Host {
+  fn now() { host_now() }
+}
+
+fn main() {
+  with HostNow, SystemClock {
+    host <- Host
+    _ = Task.timeout(20, || host.now())
+  }
+}
+"##;
+
+/// The host cannot run fibers, nor wait for what they wait for, from inside Emela code: in an
+/// external function and in a callback of `em_on_cancel`, also when that is called on the spot.
+#[test]
+fn a_loop_of_the_host_does_not_begin_inside_emela_code() {
+    if !have_cc() {
+        return;
+    }
+    let places = [
+        (
+            "external",
+            "void host_now(em_task *task) { CALL; em_complete_unit(task); }",
+        ),
+        (
+            "cancel",
+            "static void ends(em_task *task, void *ctx) { (void)ctx; CALL; em_complete_unit(task); }
+static void never(em_task *task, void *ctx) { (void)ctx; em_complete_unit(task); }
+void host_now(em_task *task) { em_on_cancel(task, ends, NULL); em_after(60000, task, never, NULL); }",
+        ),
+        (
+            "cancelled-before",
+            "static void ends(em_task *task, void *ctx) { (void)ctx; CALL; em_complete_unit(task); }
+static void late(em_task *task, void *ctx) { (void)ctx; em_on_cancel(task, ends, NULL); }
+void host_now(em_task *task) { em_after(60, task, late, NULL); em_after(60000, task, late, NULL); }",
+        ),
+    ];
+    for (place, host) in places {
+        for (function, call) in [
+            ("em_run_ready", "em_run_ready()"),
+            ("em_waits", "{ int64_t ms; em_waits(NULL, 0, &ms); }"),
+        ] {
+            let host = format!("#include \"emela.h\"\n\n{}\n", host.replace("CALL", call));
+            let main = if place == "cancelled-before" {
+                // The program goes on until the callback after the cancellation.
+                ALONE_EMEL.replace(
+                    "|| host.now())\n",
+                    "|| host.now())\n    clock <- Clock\n    clock.sleep(200)\n",
+                )
+            } else {
+                ALONE_EMEL.to_owned()
+            };
+            let output = run_with_host(&format!("host-loop-{place}-{function}"), &main, &host);
+            assert_eq!(
+                text(&output.stderr),
+                format!("emela: {function} was called while Emela code is running\n"),
+                "{place}"
+            );
+            assert_ne!(output.code, 0, "{place}");
+        }
+    }
+}
+
+/// What `em_waits` tells, and what one call of `em_run_ready` does.
+const WAITS_C: &str = r#"#include <poll.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <unistd.h>
+
+#include "emela.h"
+
+static em_task *other = NULL;
+static int ends[2];
+
+void host_other(em_task *task) { other = task; }
+
+/* What there is to wait for, with room for `cap` descriptors. */
+static void show(size_t cap) {
+  em_wait waits[8];
+  for (int i = 0; i < 8; i++) waits[i].fd = -7;
+  int64_t ms = 99;
+  size_t n = em_waits(waits, cap, &ms);
+  int written = 0;
+  for (int i = 0; i < 8; i++) written += waits[i].fd != -7;
+  printf("%zu, %d written", n, written);
+  for (size_t i = 1; i < n && i < cap; i++) {
+    printf(", %s", waits[i].fd == ends[0] && !waits[i].writes  ? "to read"
+                   : waits[i].fd == ends[1] && waits[i].writes ? "to write"
+                                                               : "another");
+  }
+  printf(", %s\n", ms < 0 ? "no timer" : ms == 0 ? "at once" : ms <= 60000 ? "later" : "too late");
+}
+
+static void timer(em_task *task, void *ctx) {
+  (void)task;
+  printf("timer %s\n", (const char *)ctx);
+}
+
+static void can_write(em_task *task, void *ctx) {
+  (void)task;
+  (void)ctx;
+  printf("can write\n");
+}
+
+static void can_read(em_task *task, void *ctx) {
+  (void)ctx;
+  char c;
+  if (read(ends[0], &c, 1) == 1) printf("can read %c\n", c);
+  em_after(0, task, timer, "of the callback");
+}
+
+static void *complete(void *task) {
+  em_complete_int(task, 7);
+  return NULL;
+}
+
+static void its_loop(em_task *task, void *ctx) {
+  (void)ctx;
+  em_run_ready();
+  show(8);
+  if (pipe(ends) != 0) return;
+  em_on_readable(ends[0], task, can_read, NULL);
+  show(8);
+  em_on_writable(ends[1], task, can_write, NULL);
+  em_after(60000, task, timer, "too early");
+  show(8);
+  show(1);
+  show(0);
+  em_run_ready();
+  show(8);
+  /* The timer that the callback registers waits for the next iteration. */
+  if (write(ends[1], "x", 1) != 1) return;
+  em_run_ready();
+  show(8);
+  em_run_ready();
+  show(8);
+  /* In the order of their deadlines, and then in that of `em_after`. */
+  em_after(2, task, timer, "3");
+  em_after(1, task, timer, "1");
+  em_after(1, task, timer, "2");
+  poll(NULL, 0, 5);
+  show(8);
+  em_run_ready();
+  /* Another thread completes a task: the first descriptor becomes readable. */
+  em_wait first;
+  int64_t ms;
+  em_waits(&first, 1, &ms);
+  struct pollfd fd = {first.fd, POLLIN, 0};
+  printf("%d ready\n", poll(&fd, 1, 0));
+  pthread_t thread;
+  pthread_create(&thread, NULL, complete, other);
+  printf("%d ready\n", poll(&fd, 1, 10000));
+  pthread_join(thread, NULL);
+  em_run_ready();
+  printf("%d ready\n", poll(&fd, 1, 0));
+  fflush(stdout);
+  em_complete_unit(task);
+}
+
+void host_now(em_task *task) { em_after(0, task, its_loop, NULL); }
+"#;
+
+const WAITS_EMEL: &str = r##"import Std.Console.{Console, SystemConsole}
+import Std.Task.{Tasks}
+
+@external(c, "./host.c", "host_now")
+suspend fn host_now() -> ()
+
+@external(c, "./host.c", "host_other")
+suspend fn host_other() -> Int
+
+effect Host {
+  suspend fn now() -> ()
+  suspend fn other() -> Int
+}
+
+handler CHost: Host {
+  fn now() { host_now() }
+  fn other() { host_other() }
+}
+
+fn main() {
+  with SystemConsole, CHost, tasks = Tasks() {
+    console <- Console
+    host <- Host
+    tasks.start(|| {
+      n = host.other()
+      console.print_line("completed with #{n}")
+    })
+    host.now()
+  }
+}
+"##;
+
+#[test]
+fn a_loop_of_the_host_knows_what_to_wait_for() {
+    if !have_cc() {
+        return;
+    }
+    let output = run_with_host("host-waits", WAITS_EMEL, WAITS_C);
+    assert_eq!(text(&output.stderr), "");
+    assert_eq!(
+        text(&output.stdout),
+        "1, 1 written, no timer
+2, 2 written, to read, no timer
+3, 3 written, to read, to write, later
+3, 1 written, later
+3, 0 written, later
+can write
+2, 2 written, to read, later
+can read x
+1, 1 written, at once
+timer of the callback
+1, 1 written, later
+1, 1 written, at once
+timer 1
+timer 2
+timer 3
+0 ready
+1 ready
+completed with 7
+0 ready
+"
+    );
+    assert_eq!(output.code, 0);
+}
+
+/// The launch ends while the host is in a loop inside a loop.
+const ENDS_C: &str = r#"#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "emela.h"
+
+static void outside(const char *where) {
+  em_wait wait = {-7, true};
+  int64_t ms = 99;
+  bool goes = em_run_ready();
+  size_t n = em_waits(&wait, 1, &ms);
+  printf("%s: %s, %zu, %d ms%s\n", where, goes ? "goes on" : "over", n, (int)ms,
+         wait.fd == -7 ? "" : ", written");
+  fflush(stdout);
+}
+
+static void after_main(void) { outside("exit"); }
+
+static void its_loop(em_task *task, void *ctx) {
+  const char *name = ctx;
+  if (name[0] == 'o') em_after(0, task, its_loop, "inner");
+  while (em_run_ready()) {
+    em_wait waits[8];
+    struct pollfd fds[8];
+    int64_t ms;
+    size_t n = em_waits(waits, 8, &ms);
+    for (size_t i = 0; i < n; i++) {
+      fds[i] = (struct pollfd){waits[i].fd, waits[i].writes ? POLLOUT : POLLIN, 0};
+    }
+    poll(fds, (nfds_t)n, (int)ms);
+  }
+  outside(name);
+  if (name[0] == 'o') em_complete_unit(task);
+}
+
+void host_now(em_task *task) {
+  atexit(after_main);
+  em_after(0, task, its_loop, "outer");
+}
+"#;
+
+#[test]
+fn the_end_of_the_launch_ends_the_loops_of_the_host() {
+    if !have_cc() {
+        return;
+    }
+    let output = run_with_host("host-loop-ends", ALONE_EMEL, ENDS_C);
+    assert_eq!(text(&output.stderr), "");
+    assert_eq!(
+        text(&output.stdout),
+        "inner: over, 0, -1 ms\nouter: over, 0, -1 ms\nexit: over, 0, -1 ms\n"
+    );
+    assert_eq!(output.code, 0);
+}
+
+/// Both functions are for the thread of the runtime.
+#[test]
+fn a_loop_of_the_host_is_on_the_thread_of_the_runtime() {
+    if !have_cc() {
+        return;
+    }
+    for (function, call) in [
+        ("em_run_ready", "em_run_ready()"),
+        ("em_waits", "{ int64_t ms; em_waits(NULL, 0, &ms); }"),
+    ] {
+        let host = r#"#include <pthread.h>
+
+#include "emela.h"
+
+static void *elsewhere(void *ctx) {
+  CALL;
+  return ctx;
+}
+
+static void its_loop(em_task *task, void *ctx) {
+  pthread_t thread;
+  pthread_create(&thread, NULL, elsewhere, ctx);
+  pthread_join(thread, NULL);
+  em_complete_unit(task);
+}
+
+void host_now(em_task *task) { em_after(0, task, its_loop, NULL); }
+"#
+        .replace("CALL", call);
+        let output = run_with_host(&format!("host-loop-thread-{function}"), ALONE_EMEL, &host);
+        assert_eq!(
+            text(&output.stderr),
+            format!("emela: {function} was called outside the runtime's thread\n")
+        );
+        assert_ne!(output.code, 0);
+    }
+}
+
 #[test]
 fn suspend_externals_misbehaving() {
     if !have_cc() {
