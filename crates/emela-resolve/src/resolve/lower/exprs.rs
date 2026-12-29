@@ -23,7 +23,7 @@ impl Lower<'_, '_> {
     }
 
     /// `Missing` if absent.
-    fn child_expr(&mut self, node: &SyntaxNode, nth: usize) -> ExprId {
+    pub(super) fn child_expr(&mut self, node: &SyntaxNode, nth: usize) -> ExprId {
         match node.children().filter(|c| is_expr(c.kind())).nth(nth) {
             Some(c) => self.expr(&c),
             None => self.alloc_expr(ExprKind::Missing, node.text_range()),
@@ -175,6 +175,7 @@ impl Lower<'_, '_> {
                 ExprKind::List { elems, rest }
             }
             CALL_EXPR => self.call(node),
+            MARKUP_ELEMENT | MARKUP_FRAGMENT => return self.markup(node),
             FIELD_EXPR => self.field(node),
             PREFIX_EXPR => {
                 let op = match node.first_token().map(|t| t.kind()) {
@@ -1027,6 +1028,11 @@ impl Lower<'_, '_> {
 
     /// The value of the shorthand `name:` of a named argument, short for `name: name`.
     pub(super) fn punned_value(&mut self, name: &SmolStr, range: TextRange) -> ExprId {
+        self.name_expr(name, range).1
+    }
+
+    /// The lower name `name` as an expression, and what it names.
+    pub(super) fn name_expr(&mut self, name: &SmolStr, range: TextRange) -> (Res, ExprId) {
         let res = self.value(name, range, LOWER_NAME);
         let value = match res {
             Res::Local(local) => {
@@ -1035,7 +1041,8 @@ impl Lower<'_, '_> {
             }
             _ => None,
         };
-        value.unwrap_or_else(|| self.alloc_expr(ExprKind::Path(res), range))
+        let value = value.unwrap_or_else(|| self.alloc_expr(ExprKind::Path(res), range));
+        (res, value)
     }
 
     /// The arguments in an ARG_LIST, and the expression after a trailing `..`.
@@ -1744,6 +1751,8 @@ fn is_expr(kind: SyntaxKind) -> bool {
             | LOOP_EXPR
             | FOR_EXPR
             | BREAK_EXPR
+            | MARKUP_ELEMENT
+            | MARKUP_FRAGMENT
     )
 }
 

@@ -8,7 +8,7 @@
 use std::ops::Range;
 
 use emela_resolve::hir::{BinaryOp, DefId, ExprId, ExprKind, Res};
-use emela_syntax::SyntaxKind;
+use emela_syntax::{SyntaxFeatures, SyntaxKind};
 use emela_types::{Ty, TyParam};
 use line_index::TextSize;
 
@@ -98,6 +98,7 @@ pub(crate) fn call_at<'a>(
         .map(|(m, _)| m)?;
     let hir = &program.hir;
     let text = analysis.sources[file].text();
+    let features = analysis.modules.syntax_features(module);
     hir.exprs
         .iter()
         .filter_map(|(id, e)| {
@@ -108,8 +109,14 @@ pub(crate) fn call_at<'a>(
             if e.span.module != module || !range.contains_inclusive(offset) {
                 return None;
             }
-            let after = hir.exprs[*callee].span.range.end();
-            let args = open_args(text.get(usize::from(after)..usize::from(offset))?)?;
+            let callee_range = hir.exprs[*callee].span.range;
+            // The call of `fragment` that `<>` stands for has no parentheses: a `(` after it is
+            // text (`[fn.markup]`).
+            if text.get(std::ops::Range::<usize>::from(callee_range)) == Some("<>") {
+                return None;
+            }
+            let after = usize::from(callee_range.end());
+            let args = open_args(text.get(after..usize::from(offset))?, features)?;
             Some((id, *callee, args, range.len()))
         })
         .min_by_key(|&(_, _, _, len)| len)
@@ -237,9 +244,10 @@ impl<'a> Arg<'a> {
 
 /// The arguments in `text`, which starts after the callee of a call: split at the commas outside
 /// nested brackets. `None` when the end of `text` is not inside the parentheses of the call.
-fn open_args(text: &str) -> Option<Vec<Arg<'_>>> {
+/// `features` are those of the file: a comma in the text of markup divides no arguments.
+fn open_args(text: &str, features: SyntaxFeatures) -> Option<Vec<Arg<'_>>> {
     use SyntaxKind as K;
-    let mut tokens = emela_syntax::lex(text)
+    let mut tokens = emela_syntax::lex_with(text, features)
         .tokens
         .into_iter()
         .filter(|t| !t.kind.is_trivia() && !matches!(t.kind, K::NEWLINE | K::EOF));
@@ -255,8 +263,12 @@ fn open_args(text: &str) -> Option<Vec<Arg<'_>>> {
                 args.push(Arg::default());
                 continue;
             }
-            K::L_PAREN | K::L_BRACK | K::L_BRACE | K::INTERP_START => depth += 1,
-            K::R_PAREN | K::R_BRACK | K::R_BRACE | K::INTERP_END => depth = depth.checked_sub(1)?,
+            K::L_PAREN | K::L_BRACK | K::L_BRACE | K::INTERP_START | K::MARKUP_HOLE_START => {
+                depth += 1;
+            }
+            K::R_PAREN | K::R_BRACK | K::R_BRACE | K::INTERP_END | K::MARKUP_HOLE_END => {
+                depth = depth.checked_sub(1)?;
+            }
             _ => {}
         }
         let text = &text[std::ops::Range::<usize>::from(token.range)];

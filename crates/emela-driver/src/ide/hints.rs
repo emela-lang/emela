@@ -56,7 +56,7 @@ pub(crate) fn inlay_hints(
         module,
         hints: Vec::new(),
     };
-    cx.signatures(analysis.sources[file].text());
+    cx.signatures(analysis.sources[file].path(), analysis.sources[file].text());
     cx.bodies();
     cx.item_type_args();
     let mut hints = cx.hints;
@@ -74,10 +74,10 @@ struct Hints<'a> {
 impl Hints<'_> {
     /// Omitted annotations of top-level fns and local fns ([`Self::signature`]). Hidden sets are
     /// shown as is (as in hover).
-    fn signatures(&mut self, text: &str) {
+    fn signatures(&mut self, path: &std::path::Path, text: &str) {
         let hir = &self.program.hir;
         let types = &self.program.types;
-        let tree = emela_syntax::parse(text).tree();
+        let tree = emela_syntax::parse_file(path, text).tree();
         for item in tree.items() {
             let ast::Item::Fn(f) = item else { continue };
             if f.body().is_none() {

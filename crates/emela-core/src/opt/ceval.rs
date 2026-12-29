@@ -58,6 +58,7 @@ use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::analysis::uses::free_vars;
 use crate::intrinsics::Builtin;
 use crate::ir::*;
 
@@ -1124,58 +1125,6 @@ fn binary(it: &mut Interp<'_>, op: BinOp, ty: OpTy, l: V, r: V) -> R<V> {
         },
         _ => return Err(Stop::Bail),
     })
-}
-
-/// The variables `e` reads that it does not bind itself (locals are unique in a module).
-fn free_vars(e: &Expr) -> FxHashSet<Local> {
-    let mut used = FxHashSet::default();
-    let mut bound = FxHashSet::default();
-    collect(e, &mut used, &mut bound);
-    used.retain(|x| !bound.contains(x));
-    used
-}
-
-fn collect(e: &Expr, used: &mut FxHashSet<Local>, bound: &mut FxHashSet<Local>) {
-    match e {
-        Expr::Var(x) => {
-            used.insert(*x);
-        }
-        Expr::Let { var, .. } => {
-            bound.insert(*var);
-        }
-        Expr::Lambda { params, .. } => bound.extend(params.iter().copied()),
-        Expr::Loop { vars, .. } => bound.extend(vars.iter().copied()),
-        Expr::Match { arms, .. } | Expr::Escape { arms, .. } => {
-            for arm in arms {
-                pat_binds(&arm.pat, bound);
-            }
-        }
-        Expr::With { binds, .. } => {
-            for b in binds {
-                bound.insert(b.var);
-            }
-        }
-        _ => {}
-    }
-    e.for_each_child(&mut |c| collect(c, used, bound));
-}
-
-fn pat_binds(p: &Pat, bound: &mut FxHashSet<Local>) {
-    match p {
-        Pat::Bind(x) => {
-            bound.insert(*x);
-        }
-        Pat::Ctor { fields: ps, .. } | Pat::Tuple(ps) => {
-            ps.iter().for_each(|p| pat_binds(p, bound))
-        }
-        Pat::List { elems, rest } => {
-            elems.iter().for_each(|p| pat_binds(p, bound));
-            if let Some(r) = rest {
-                pat_binds(r, bound);
-            }
-        }
-        Pat::Wild | Pat::Lit(_) => {}
-    }
 }
 
 /// Whether evaluating `e` could be worth doing at compile time: it calls something or loops.

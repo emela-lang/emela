@@ -8,6 +8,7 @@ use crate::diagnostic::{Diagnostic, DiagnosticCode};
 use crate::{SyntaxFeatures, SyntaxKind};
 
 mod continuation;
+mod markup;
 mod name;
 mod string;
 
@@ -35,13 +36,18 @@ pub fn lex_with(src: &str, features: SyntaxFeatures) -> Lexed {
         lexed: Lexed::default(),
         modes: vec![Mode::Code],
         multi_lines: Vec::new(),
+        brackets: Vec::new(),
+        tag_errors: Vec::new(),
     };
     let mut pos = 0;
     while pos < src.len() {
         pos = match lexer.modes.last().copied().unwrap_or(Mode::Code) {
             Mode::Str { open } => lexer.string_step(pos, open),
             Mode::MultiStr { .. } => lexer.multi_string_step(pos),
-            Mode::Code | Mode::Interp { .. } => lexer.code_step(pos),
+            Mode::Code | Mode::Interp { .. } | Mode::MarkupHole { .. } => lexer.code_step(pos),
+            Mode::MarkupTag { open } => lexer.markup_tag_step(pos, open),
+            Mode::MarkupClose => lexer.markup_close_step(pos),
+            Mode::MarkupContent { .. } => lexer.markup_content_step(pos),
         };
     }
     // Report what is still open at the end of the input, innermost first.
@@ -58,6 +64,26 @@ pub fn lex_with(src: &str, features: SyntaxFeatures) -> Lexed {
                 src.len(),
                 DiagnosticCode::UnterminatedInterpolation,
                 "unterminated interpolation",
+            ),
+            // Validation reports the element that is not closed (E1502). The code after it was
+            // read as its text, so what was wrong with that text says nothing more. The first
+            // character that is wrong in a tag stays: it may be why the element is not closed
+            // (`<br/ >`).
+            Mode::MarkupTag { open } | Mode::MarkupContent { open } => {
+                let tag_errors = &lexer.tag_errors;
+                (lexer.lexed.diagnostics).retain(|d| {
+                    let start = usize::from(d.range.start());
+                    d.code != DiagnosticCode::MarkupText
+                        || start < open
+                        || tag_errors.binary_search(&start).is_ok()
+                });
+            }
+            Mode::MarkupClose => {}
+            Mode::MarkupHole { open, .. } => lexer.error(
+                open,
+                src.len(),
+                DiagnosticCode::MarkupUnclosed,
+                "unclosed `{` in markup",
             ),
             Mode::Code => {}
         }
@@ -88,6 +114,21 @@ enum Mode {
         open: usize,
         depth: u32,
     },
+    /// Inside the opening tag of an element, after `<`, which is at `open`.
+    MarkupTag {
+        open: usize,
+    },
+    /// Inside a closing tag, after `</`.
+    MarkupClose,
+    /// Between the opening tag of an element, which is at `open`, and the closing tag.
+    MarkupContent {
+        open: usize,
+    },
+    /// Code inside a `{}` hole of markup. `depth` counts the `{` open inside it.
+    MarkupHole {
+        open: usize,
+        depth: u32,
+    },
 }
 
 struct Lexer<'a> {
@@ -98,6 +139,10 @@ struct Lexer<'a> {
     /// For each open multiline string, the start of each body line, used to check indentation on
     /// close.
     multi_lines: Vec<Vec<usize>>,
+    /// The brackets open here, of any kind, the innermost last.
+    brackets: Vec<SyntaxKind>,
+    /// The position of the first character in each tag of markup that cannot be written there.
+    tag_errors: Vec<usize>,
 }
 
 impl Lexer<'_> {
@@ -109,12 +154,23 @@ impl Lexer<'_> {
             return self.src.len();
         };
         let end = pos + raw_lexer.span().end;
+        if raw == Ok(RawToken::Lt) && self.markup_starts(pos) {
+            self.token(SyntaxKind::MARKUP_L_ANGLE, pos, end);
+            self.modes.push(Mode::MarkupTag { open: pos });
+            return end;
+        }
         let (mut kind, error) = classify(raw, &self.src[pos..end], self.features);
         match (raw, self.modes.last_mut()) {
+            (Ok(RawToken::LBrace), Some(Mode::MarkupHole { depth, .. })) => *depth += 1,
+            (Ok(RawToken::RBrace), Some(Mode::MarkupHole { depth: 0, .. })) => {
+                kind = SyntaxKind::MARKUP_HOLE_END;
+                self.modes.pop();
+            }
+            (Ok(RawToken::RBrace), Some(Mode::MarkupHole { depth, .. })) => *depth -= 1,
             (Ok(RawToken::Quote), _) => self.modes.push(Mode::Str { open: pos }),
             (Ok(RawToken::TripleQuote), _) => {
-                self.modes.push(Mode::MultiStr { open: pos });
-                self.multi_lines.push(Vec::new());
+                self.open_multi_string(pos, end);
+                return end;
             }
             (Ok(RawToken::LBrace), Some(Mode::Interp { depth, .. })) => *depth += 1,
             (Ok(RawToken::RBrace), Some(Mode::Interp { depth: 0, .. })) => {
@@ -128,7 +184,15 @@ impl Lexer<'_> {
         if let Some((code, message)) = error {
             self.error(pos, end, code, message);
         }
-        if raw == Ok(RawToken::TripleQuote) && !self.src[end..].starts_with(['\n', '\r']) {
+        end
+    }
+
+    /// The `"""` at `pos..end` that opens a multiline string.
+    fn open_multi_string(&mut self, pos: usize, end: usize) {
+        self.modes.push(Mode::MultiStr { open: pos });
+        self.multi_lines.push(Vec::new());
+        self.token(SyntaxKind::TRIPLE_QUOTE, pos, end);
+        if !self.src[end..].starts_with(['\n', '\r']) {
             self.error(
                 pos,
                 end,
@@ -136,7 +200,6 @@ impl Lexer<'_> {
                 "expected a newline after the opening `\"\"\"`",
             );
         }
-        end
     }
 
     fn multi_string_step(&mut self, pos: usize) -> usize {
@@ -234,6 +297,16 @@ impl Lexer<'_> {
     }
 
     fn token(&mut self, kind: SyntaxKind, start: usize, end: usize) {
+        use SyntaxKind::*;
+        match kind {
+            L_PAREN | L_BRACK | L_BRACE | INTERP_START | MARKUP_HOLE_START => {
+                self.brackets.push(kind);
+            }
+            R_PAREN | R_BRACK | R_BRACE | INTERP_END | MARKUP_HOLE_END => {
+                self.brackets.pop();
+            }
+            _ => {}
+        }
         self.lexed.tokens.push(Token {
             kind,
             range: range(start, end),
@@ -254,6 +327,13 @@ impl Lexer<'_> {
             help: None,
         });
     }
+}
+
+/// The kind of `word` alone, as [`lex_with`] gives it. `None` if no class matches, as for a name
+/// with a `-`.
+pub(crate) fn classify_word(word: &str, features: SyntaxFeatures) -> Option<SyntaxKind> {
+    let word_like = word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    (word_like.then(|| name::classify_name(word, features))).flatten()
 }
 
 fn range(start: usize, end: usize) -> TextRange {

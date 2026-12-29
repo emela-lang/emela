@@ -81,13 +81,15 @@ pub(crate) fn complete(
     let Some(before) = text.get(..usize::from(offset)) else {
         return Vec::new();
     };
-    if let Some(items) = lexical(analysis, module, before) {
+    let features = analysis.modules.syntax_features(module);
+    if let Some(items) = lexical(analysis, module, before, features) {
         return items;
     }
     let cx = Context {
         program,
         analysis,
         module,
+        path: analysis.sources[file].path(),
         text,
         docs: crate::ide::documentation::Documentation::default(),
     };
@@ -169,9 +171,15 @@ const LANGUAGES: &[&str] = &["js", "wasm", "c"];
 /// the input with a range ending there, so the innermost open one (the one opened last) tells
 /// whether the cursor is in string text or in the code of an interpolation (`#{ }`). A single-line
 /// string closed by a line break is reported with a range ending at that break, not at the end.
-fn lexical(analysis: &Analysis, module: ModuleId, before: &str) -> Option<Vec<Completion>> {
+fn lexical(
+    analysis: &Analysis,
+    module: ModuleId,
+    before: &str,
+    features: emela_syntax::SyntaxFeatures,
+) -> Option<Vec<Completion>> {
     use emela_syntax::{DiagnosticCode, SyntaxKind};
-    let lexed = emela_syntax::lex(before);
+    // In a `.emelx` file, a `#` in the text of markup is a character and begins no comment.
+    let lexed = emela_syntax::lex_with(before, features);
     let end = TextSize::of(before);
     let in_comment = lexed
         .tokens
@@ -276,6 +284,7 @@ struct Context<'a> {
     program: &'a TypedProgram,
     analysis: &'a Analysis,
     module: ModuleId,
+    path: &'a std::path::Path,
     text: &'a str,
     docs: crate::ide::documentation::Documentation,
 }
@@ -390,7 +399,7 @@ impl Context<'_> {
         if let Some(def) = own.find(|&d| is_it(d)) {
             return Some(def);
         }
-        for (path, names) in imports(self.text) {
+        for (path, names) in imports(self.path, self.text) {
             if !names.iter().any(|n| n == name) {
                 continue;
             }
@@ -425,7 +434,7 @@ impl Context<'_> {
 
     /// The module `B` brought in by this file's `import A.B`.
     fn imported_module(&self, alias: &str) -> Option<ModuleId> {
-        imports(self.text)
+        imports(self.path, self.text)
             .into_iter()
             .find(|(path, _)| path.last() == alias)
             .and_then(|(path, _)| self.module_named(&path))
@@ -591,7 +600,7 @@ impl Context<'_> {
                 }
             }
         }
-        let imports = imports(self.text);
+        let imports = imports(self.path, self.text);
         for (path, names) in &imports {
             let Some(target) = self.module_named(path) else {
                 continue;
@@ -668,7 +677,7 @@ impl Context<'_> {
                 })
             })
         };
-        self.modules(&imports(self.text), Some(&has_types))
+        self.modules(&imports(self.path, self.text), Some(&has_types))
     }
 
     /// Definitions without a kind (impls and their functions, type parameters) are not offered,
@@ -1107,8 +1116,8 @@ fn module_of(analysis: &Analysis, file: FileId) -> Option<ModuleId> {
 }
 
 /// The file's imports: module names and the names listed in braces.
-fn imports(text: &str) -> Vec<(ModuleName, Vec<String>)> {
-    emela_syntax::parse(text)
+fn imports(path: &std::path::Path, text: &str) -> Vec<(ModuleName, Vec<String>)> {
+    emela_syntax::parse_file(path, text)
         .tree()
         .imports()
         .filter_map(|import| {
