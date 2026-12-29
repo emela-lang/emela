@@ -581,7 +581,8 @@ impl Dumper<'_> {
                 self.expr(depth + 2, *base);
             }
             ExprKind::Call { callee, args } => {
-                self.line(depth, "call");
+                let delegated = self.program.delegations.get(expr).is_some();
+                self.line(depth, if delegated { "delegate" } else { "call" });
                 self.expr(depth + 1, *callee);
                 self.args(depth + 1, args);
             }

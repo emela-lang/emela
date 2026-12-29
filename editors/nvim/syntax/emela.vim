@@ -50,7 +50,7 @@ syntax keyword emelaStructure    type enum error trait nextgroup=emelaTypeDecl s
 syntax keyword emelaEffectDecl   effect handler layer nextgroup=emelaTypeDecl skipwhite
 
 syntax match emelaModulePath "\<\u[A-Za-z0-9]*\%(\.\u[A-Za-z0-9]*\)*" contained
-syntax match emelaFuncDecl   "\<[a-z_]\w*\>" contained nextgroup=emelaTypeParams
+syntax match emelaFuncDecl   "\<[a-z_]\w*\>" contained nextgroup=emelaTypeParams,emelaDelegationBy skipwhite
 syntax match emelaConstDecl  "\<\u[A-Z0-9_]*\>" contained
 syntax match emelaTypeDecl   "\<\u\w*\>" contained nextgroup=emelaTypeParams
 
@@ -86,6 +86,8 @@ syntax match emelaContextual "\<\%(fails\|uses\)\ze\s\+[A-Z{]"
 syntax match emelaContextual "\<derive\ze\s\+\u"
 "   init { ... } and release { ... } in a handler
 syntax match emelaContextual "\<\%(init\|release\)\ze\s*{"
+"   fn name by e in an impl or a handler
+syntax match emelaDelegationBy "\<by\>" contained
 
 " Bool constructors (spec 3.4) and the empty tuple.
 syntax keyword emelaBoolean True False
@@ -185,6 +187,7 @@ highlight default link emelaStructure          Keyword
 highlight default link emelaEffectDecl         Keyword
 highlight default link emelaModulePath         Type
 highlight default link emelaFuncDecl           Function
+highlight default link emelaDelegationBy       Keyword
 highlight default link emelaConstDecl          Constant
 highlight default link emelaTypeDecl           Typedef
 highlight default link emelaTypeParamDecl      emelaTypeParam

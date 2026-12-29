@@ -1,0 +1,15 @@
+---
+source: crates/emela-core/tests/mono.rs
+expression: "parts(&mono(&m), &[\"fn main(\", \"fn Ord.compare[\"])"
+---
+export fn main() -> List[Never] {
+  @dbg[List[Never]](List.sort[Never]([]: List[Never]))
+}
+
+fn Ord.compare[Never](self%0: Never, other%1: Never) -> Prelude.Ordering {
+  @panic("no impl of `Ord.compare`")
+}
+
+fn Ord.compare[Never]$ev(self%0: Never, other%1: Never, ev%2: evidence) -> Prelude.Ordering {
+  Ord.compare[Never](self%0, other%1)
+}

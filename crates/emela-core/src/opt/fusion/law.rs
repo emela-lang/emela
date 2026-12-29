@@ -21,6 +21,7 @@
 
 use crate::ir::Module;
 use crate::opt::CoreFns;
+use crate::opt::analysis::effect::EffectSummaries;
 
 use super::LawRun;
 
@@ -31,11 +32,20 @@ use super::LawRun;
 /// its body decides what one application is.
 pub(super) type LawFn = fn(&mut Module, &CoreFns) -> LawRun;
 
+/// The body of a pipeline law: a [`LawFn`] that also reads the effect summaries of the module.
+///
+/// [`super::run`] computes the summaries once for all of these laws, and does not call their
+/// bodies when the module has no call that one of them matches ([`super::list::is_pipeline`]).
+pub(super) type PipelineFn = fn(&mut Module, &CoreFns, &EffectSummaries) -> LawRun;
+
 /// Where a law runs.
 #[derive(Debug, Clone, Copy)]
-enum Stage {
+pub(super) enum Stage {
     /// In every sweep of the pipeline before monomorphisation, through [`super::run`].
     Sweep(LawFn),
+    /// As [`Stage::Sweep`], for a law that composes a traversal with the one that consumes its
+    /// result.
+    Pipeline(PipelineFn),
     /// Once, after monomorphisation, in the group [`crate::opt::elementwise`]. The group calls the
     /// body with the function it works on and the facts it has about it, so the body is not here.
     Monomorphic,
@@ -133,7 +143,7 @@ pub struct Law {
     /// The identity the flags and the reports use.
     pub id: LawId,
     /// Where the law runs, with its body if [`super::run`] calls it.
-    stage: Stage,
+    pub(super) stage: Stage,
     /// Where the equation comes from.
     pub theory: &'static str,
     /// The rewrite, as an equation.
@@ -168,13 +178,9 @@ impl Law {
         matches!(self.stage, Stage::Monomorphic)
     }
 
-    /// The body [`super::run`] calls in a sweep. `None` for a law that runs after
-    /// monomorphisation and for a reserved one.
-    pub(super) const fn body(&self) -> Option<LawFn> {
-        match self.stage {
-            Stage::Sweep(body) => Some(body),
-            Stage::Monomorphic | Stage::Reserved => None,
-        }
+    /// Whether [`super::run`] calls the body of the law in a sweep.
+    pub(super) const fn in_sweeps(&self) -> bool {
+        matches!(self.stage, Stage::Sweep(_) | Stage::Pipeline(_))
     }
 }
 
@@ -270,7 +276,7 @@ pub(super) const LAWS: &[Law] = &[
     },
     Law {
         id: LawId::MapMap,
-        stage: Stage::Sweep(super::list::map_map),
+        stage: Stage::Pipeline(super::list::map_map),
         theory: "Map fusion: a producer map and a consumer map compose into one traversal (plan \
                  §2.2, deforestation of the pipeline a list function declares).",
         equation: "List.map(List.map(xs, f), g) → List.map(xs, λx. g(f x))",
@@ -311,7 +317,7 @@ pub(super) const LAWS: &[Law] = &[
     },
     Law {
         id: LawId::FoldFilter,
-        stage: Stage::Sweep(super::list::fold_filter),
+        stage: Stage::Pipeline(super::list::fold_filter),
         theory: "Fold and filter fusion: the filter that feeds a fold becomes a test in the fold's \
                  step (plan §2.2), so the filtered list is never built.",
         equation: "List.fold(List.filter(xs, p), init, g) → \
@@ -340,7 +346,7 @@ pub(super) const LAWS: &[Law] = &[
     },
     Law {
         id: LawId::FoldMap,
-        stage: Stage::Sweep(super::list::fold_map),
+        stage: Stage::Pipeline(super::list::fold_map),
         theory: "Fold fusion: the map that feeds a fold is fused into the fold's step (plan §2.2), \
                  so the mapped list is never built.",
         equation: "List.fold(List.map(xs, f), init, g) → \
@@ -380,7 +386,7 @@ pub(super) const LAWS: &[Law] = &[
     },
     Law {
         id: LawId::MapFilter,
-        stage: Stage::Sweep(super::list::map_filter),
+        stage: Stage::Pipeline(super::list::map_filter),
         theory: "Map and filter fusion: the map that feeds a filter becomes one fold that maps each \
                  element and tests the mapped value (plan §2.2), so the mapped list is never built.",
         equation: "List.filter(List.map(xs, f), p) → \
@@ -408,7 +414,7 @@ pub(super) const LAWS: &[Law] = &[
     },
     Law {
         id: LawId::FilterMap,
-        stage: Stage::Sweep(super::list::filter_map),
+        stage: Stage::Pipeline(super::list::filter_map),
         theory: "Filter and map fusion: the filter that feeds a map becomes one fold that tests and \
                  maps each element (plan §2.2), the shape the library's own filter and map build.",
         equation: "List.map(List.filter(xs, p), f) → \
@@ -447,7 +453,7 @@ pub(super) const LAWS: &[Law] = &[
     },
     Law {
         id: LawId::ArrayMapMap,
-        stage: Stage::Sweep(super::array::map_map),
+        stage: Stage::Pipeline(super::array::map_map),
         theory: "Array map fusion: two maps of an array each walk the whole array and the first \
                  one's array is only walked by the second, so the two functions compose into one \
                  traversal (plan §2.2 and D4).",
@@ -488,7 +494,7 @@ pub(super) const LAWS: &[Law] = &[
     },
     Law {
         id: LawId::ArrayFoldMap,
-        stage: Stage::Sweep(super::array::fold_map),
+        stage: Stage::Pipeline(super::array::fold_map),
         theory: "Array fold fusion: the map that feeds a fold walks the array to build an array \
                  the fold then walks, so the map's function can be composed into the fold's step \
                  (plan §2.2 and D4).",

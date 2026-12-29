@@ -29,7 +29,7 @@ handler HostDice: use Io
 `sort_by` NotPure { effects: [], caps: ["d"], sets: [], required: Callback { callee: "sort_by", form: Keyword } }
 `sort_with` CallbackCapabilities { caps: ["d"], callee: "sort_with" }
 `sort_by` NotPure { effects: [], caps: ["d"], sets: [], required: Callback { callee: "sort_by", form: Keyword } }
-`sort_with` CallbackEffects { effects: ["Dice"], callee: Some("sort_with"), bound_item: true, externals: [] }
+`sort_with` CallbackEffects { effects: ["Dice"], callee: Some("sort_with"), first: "Dice", externals: [] }
 `sort_with` NotImmediate { effects: ["Async"], sets: [], required: ExternalCallback { callee: "sort_with" } }
 `sort_with` NotPure { effects: ["Main.External"], caps: [], sets: [], required: Callback { callee: "sort_with", form: Keyword } }
 `sort_with` NotPure { effects: [], caps: [], sets: ["R"], required: Callback { callee: "sort_with", form: Keyword } }

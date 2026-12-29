@@ -154,7 +154,7 @@ fn clock_handler(
     m.define(
         f,
         vec![],
-        Type::Handler(clock),
+        m.handler_type(clock),
         Expr::Handler {
             name: name.into(),
             effect: clock,
@@ -220,7 +220,7 @@ fn suspend_main(
     handler: FnId,
     body: impl FnOnce(&mut Module, Local) -> Expr,
 ) {
-    let h = m.local("h", Type::Handler(clock));
+    let h = m.local("h", m.handler_type(clock));
     let body = body(m, h);
     let main = m.declare("main", true);
     m.functions[main].suspends = true;
@@ -247,7 +247,7 @@ fn an_implementation_that_does_not_wait_does_not_suspend() {
     let count = m.declare("count", false);
     m.functions[count].suspends = true;
     let (h, n, acc) = (
-        m.local("h", Type::Handler(clock)),
+        m.local("h", m.handler_type(clock)),
         m.local("n", TypeId::INT),
         m.local("acc", TypeId::INT),
     );
@@ -483,7 +483,7 @@ fn immediate_contexts_run_suspending_calls_in_place() {
     // suspend fn twice(h) = h.sleep(20) + h.sleep(1)
     let twice = m.declare("twice", false);
     m.functions[twice].suspends = true;
-    let h = m.local("h", Type::Handler(clock_effect));
+    let h = m.local("h", m.handler_type(clock_effect));
     m.define(
         twice,
         vec![h],
@@ -494,7 +494,7 @@ fn immediate_contexts_run_suspending_calls_in_place() {
             sleep(h, clock_effect, 1),
         ),
     );
-    let h = m.local("h", Type::Handler(clock_effect));
+    let h = m.local("h", m.handler_type(clock_effect));
     let twice = scheduled::in_place(&mut m, TypeId::INT, call_suspends(twice, vec![var(h)]));
     let once = scheduled::in_place(&mut m, TypeId::INT, sleep(h, clock_effect, 21));
     let main = m.declare("main", true);
@@ -515,7 +515,7 @@ fn immediate_contexts_run_suspending_calls_in_place() {
     let never = clock_handler(&mut m, clock_effect, "NeverClock", true, |_, _| {
         call_suspends(never, vec![])
     });
-    let h = m.local("h", Type::Handler(clock_effect));
+    let h = m.local("h", m.handler_type(clock_effect));
     let waits = scheduled::in_place(&mut m, TypeId::INT, sleep(h, clock_effect, 1));
     let main = m.declare("main", true);
     m.define(

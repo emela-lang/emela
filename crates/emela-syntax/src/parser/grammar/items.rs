@@ -250,7 +250,8 @@ fn handler_effects(p: &mut Parser<'_>) {
 ///
 /// With `patterns` (an fn in an impl or a handler), each parameter is a pattern with an optional
 /// type (`pat_param`, `[fn.decl]`); otherwise it is a name (`param`). `pure` is read by [`decl`],
-/// since only a top-level fn has it.
+/// since only a top-level fn has it. An fn in an impl or a handler can also be a delegation,
+/// `"fn" lower_name "by" expr`.
 fn fn_decl(p: &mut Parser<'_>, m: Marker, patterns: bool) {
     fn_head_and_body(p, patterns);
     m.complete(p, FN_DECL);
@@ -272,12 +273,11 @@ pub(super) fn fn_head_and_body(p: &mut Parser<'_>, patterns: bool) -> bool {
             param_list(p);
         }
     } else if patterns && p.at_contextual_kw("by") {
-        // `fn name by e` (`[effect.handler]`, `[trait.impl]`) is not implemented. It is read as a
-        // whole, so that validation reports only that.
+        // `fn name by e` (`[effect.handler]`, `[trait.impl]`): no parameters and no body.
         let by = p.start();
         p.bump();
         expr(p);
-        by.complete(p, ERROR);
+        by.complete(p, DELEGATION);
         return false;
     } else {
         p.expect(L_PAREN);
@@ -845,7 +845,7 @@ fn trait_decl(p: &mut Parser<'_>, m: Marker) {
 }
 
 /// `"impl" type_ref [ type_params ] ":" type_ref "{" { impl_item NL } "}"`．
-/// `impl_item = "fn" lower_name "(" [ impl_param { "," impl_param } ] ")" block`,
+/// `impl_item = "fn" lower_name ( "(" [ impl_param { "," impl_param } ] ")" block | "by" expr )`,
 /// `impl_param = "self" | pat_param` (`[trait.impl]`)
 ///
 /// The type and its type parameters (`Map[K: Eq, V: Eq]`) become an IMPL_TYPE; the trait is the

@@ -114,6 +114,9 @@ pub enum TyShape<T> {
 pub struct VariantShape<T> {
     pub name: SmolStr,
     pub fields: Vec<T>,
+    /// Whether the constructor cannot be written where the match is (that of an opaque type of
+    /// another module). An example shows `_` in its place (`[fn.match]`).
+    pub hidden: bool,
 }
 
 /// Implemented by type inference.
@@ -224,11 +227,14 @@ pub fn check_match<C: CtorTable>(table: &C, ty: &C::Ty, arms: &[Arm]) -> MatchCh
             rows.push(vec![&arm.pat]);
         }
     }
-    let missing = cx
-        .useful(&rows, &[&WILD], &tys, WITNESS_LIMIT)
-        .into_iter()
-        .map(|mut ws| ws.pop().expect("a one-column witness"))
-        .collect();
+    let mut missing = Vec::new();
+    for mut ws in cx.useful(&rows, &[&WILD], &tys, WITNESS_LIMIT) {
+        let witness = ws.pop().expect("a one-column witness");
+        // Those of two hidden constructors are the same.
+        if !missing.contains(&witness) {
+            missing.push(witness);
+        }
+    }
     MatchCheck { missing, redundant }
 }
 
@@ -448,6 +454,7 @@ fn specialize<'p>(row: &[&'p Pat], ctor: &Ctor<'_>, arity: usize) -> Row<'p> {
 fn wrap<T>(shape: &TyShape<T>, ctor: &Ctor<'_>, mut ws: Vec<Witness>) -> Vec<Witness> {
     let rest = ws.split_off(arity(shape, ctor));
     let head = match (shape, ctor) {
+        (TyShape::Enum(variants), Ctor::Variant(v)) if variants[*v].hidden => Witness::Wild,
         (TyShape::Enum(variants), Ctor::Variant(v)) => Witness::Variant {
             name: variants[*v].name.clone(),
             args: ws,
