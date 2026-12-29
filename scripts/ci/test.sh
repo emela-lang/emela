@@ -87,6 +87,9 @@ code grammar|pull_request|git mv $lib/core/list.emel docs/list.md
 code|pull_request|mkdir many; for i in \$(seq 3000); do echo > many/a-long-name-for-a-file-\$i; done; edit README.md
 |pull_request|edit docs/a.md README.md tests/laws/README.md
 spec|pull_request|edit spec/a.md
+spec|pull_request|mkdir -p scripts; echo x > scripts/spec.cmd
+code spec|pull_request|echo x > mise.toml
+code spec|pull_request|echo x > .github/workflows/ci-spec.yml
 nix|pull_request|edit flake.nix
 code|pull_request|:
 code grammar|merge_group|edit $lib/core/list.emel

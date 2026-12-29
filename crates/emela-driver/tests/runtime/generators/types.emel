@@ -1,6 +1,6 @@
 # The types of a generator are known where its body has been checked: what `for` binds and what
 # `next` returns, from what the body gives; the input of a `yield`, from the type of the capability first
-# (`[api.std.generator]`, `[fn.for]`).
+# (`[api.std.generator]`, `[fn.loop]`).
 import Std.Exit.{Exit}
 import Std.Generator.{Done, Generator, Yield, Yielded}
 import Std.Seq

@@ -46,9 +46,9 @@
 //! `Known` counts for a well-formed module, and [`of_function`], [`of_module`] and [`of_expr`]
 //! expose the same facts to a rule that wants one function or one expression.
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::ir::{Expr, FnId, Local, Module};
+use crate::ir::{Expr, FnId, Local, Module, Pat};
 
 use super::{Analysis, AnalysisId, Fact};
 
@@ -135,6 +135,60 @@ fn count_reads(e: &Expr, counts: &mut UseCounts) {
         return;
     }
     e.for_each_child(&mut |child| count_reads(child, counts));
+}
+
+/// The variables that `e` reads and does not bind itself: what a lambda with the body `e` captures,
+/// apart from its parameters. A local is bound at most once in a module, so where it is bound in `e`
+/// does not matter.
+pub fn free_vars(e: &Expr) -> FxHashSet<Local> {
+    let mut used = FxHashSet::default();
+    let mut bound = FxHashSet::default();
+    collect_free(e, &mut used, &mut bound);
+    used.retain(|x| !bound.contains(x));
+    used
+}
+
+fn collect_free(e: &Expr, used: &mut FxHashSet<Local>, bound: &mut FxHashSet<Local>) {
+    match e {
+        Expr::Var(x) => {
+            used.insert(*x);
+        }
+        Expr::Let { var, .. } => {
+            bound.insert(*var);
+        }
+        Expr::Lambda { params, .. } => bound.extend(params.iter().copied()),
+        Expr::Loop { vars, .. } => bound.extend(vars.iter().copied()),
+        Expr::Match { arms, .. } | Expr::Escape { arms, .. } => {
+            for arm in arms {
+                pat_binds(&arm.pat, bound);
+            }
+        }
+        Expr::With { binds, .. } => {
+            for b in binds {
+                bound.insert(b.var);
+            }
+        }
+        _ => {}
+    }
+    e.for_each_child(&mut |c| collect_free(c, used, bound));
+}
+
+fn pat_binds(p: &Pat, bound: &mut FxHashSet<Local>) {
+    match p {
+        Pat::Bind(x) => {
+            bound.insert(*x);
+        }
+        Pat::Ctor { fields: ps, .. } | Pat::Tuple(ps) => {
+            ps.iter().for_each(|p| pat_binds(p, bound))
+        }
+        Pat::List { elems, rest } => {
+            elems.iter().for_each(|p| pat_binds(p, bound));
+            if let Some(r) = rest {
+                pat_binds(r, bound);
+            }
+        }
+        Pat::Wild | Pat::Lit(_) => {}
+    }
 }
 
 #[cfg(test)]

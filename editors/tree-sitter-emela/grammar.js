@@ -733,7 +733,7 @@ module.exports = grammar({
       field('body', $.block),
     ),
 
-    // `for x <- items(url) { ... }` ([fn.for]).
+    // `for x <- items(url) { ... }` ([fn.loop]).
     for_expression: $ => seq(
       'for',
       field('pattern', $._pattern),

@@ -183,7 +183,7 @@ impl<'m> Values<'m> {
             return;
         }
         w.comment(
-            "Records and tuples held by value (spec 16.4: the representation is \
+            "Records and tuples held by value (`[target.unspecified]`: the representation is \
              implementation-defined).",
         );
         for l in &self.layouts {

@@ -111,13 +111,11 @@ where
         &self,
         params: &lsp::FoldingRangeParams,
     ) -> Option<Vec<lsp::FoldingRange>> {
-        let text = self
-            .fs
-            .read_to_string(&self.path_of(&params.text_document.uri)?)
-            .ok()?;
+        let path = self.path_of(&params.text_document.uri)?;
+        let text = self.fs.read_to_string(&path).ok()?;
         let index = line_index::LineIndex::new(&text);
         Some(
-            emela_driver::folding_ranges(&text)
+            emela_driver::folding_ranges(&path, &text)
                 .into_iter()
                 .map(|fold| {
                     let range = convert::range(&index, fold.range);
@@ -142,17 +140,15 @@ where
         &self,
         params: &lsp::SelectionRangeParams,
     ) -> Option<Vec<lsp::SelectionRange>> {
-        let text = self
-            .fs
-            .read_to_string(&self.path_of(&params.text_document.uri)?)
-            .ok()?;
+        let path = self.path_of(&params.text_document.uri)?;
+        let text = self.fs.read_to_string(&path).ok()?;
         let index = line_index::LineIndex::new(&text);
         let offsets: Option<Vec<_>> = params
             .positions
             .iter()
             .map(|&p| convert::offset(&index, p))
             .collect();
-        emela_driver::selection_ranges(&text, &offsets?)
+        emela_driver::selection_ranges(&path, &text, &offsets?)
             .into_iter()
             .map(|ranges| {
                 let mut parent = None;

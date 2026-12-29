@@ -87,7 +87,7 @@ impl Library {
             // Lowering resolves a name in the same way, and reports one that leaves the directory.
             let dir = emela_core::lib_dir(module);
             named.extend(
-                external_files(&text)
+                external_files(&file, &text)
                     .into_iter()
                     .filter_map(|(_, name)| emela_core::lib_relative(&format!("{dir}/{name}"))),
             );

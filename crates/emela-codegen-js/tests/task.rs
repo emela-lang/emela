@@ -22,7 +22,7 @@ fn assert_well_typed(m: &Module) {
 
 /// Calls `main`, steps it with `$start` if it is a generator, and prints one result line. Like the
 /// entry module (emela-driver), when the event loop empties, it unwinds with the
-/// function `$start` returned.
+/// function `stalled` that `$start` returned.
 ///
 /// - a value: `42` (a suspending main prints `async 42`); an error: `error: Oops`; a defect:
 ///   `defect: …`
@@ -62,11 +62,11 @@ process.on("beforeExit", () => {
 try {
   const v = m.main();
   if (Object.prototype.toString.call(v) === "[object Generator]") {
-    cancel = m.$start(v, (ok, r) => {
+    ({ stalled: cancel } = m.$start(v, (ok, r) => {
       if (over) return;
       over = true;
       out((sync ? "sync " : "async ") + (ok ? show(r) : describe(r)));
-    });
+    }));
   } else {
     over = true;
     out(show(v));

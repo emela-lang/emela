@@ -1,0 +1,55 @@
+---
+source: crates/emela-driver/tests/runtime/markup.rs
+expression: "checked(&[(\"app/src/html.emel\", HTML), (\"app/src/main.emelx\", main)])"
+---
+error[E2101]: cannot find value `span` in this scope
+   ╭─[ src/main.emelx:5:6 ]
+   │
+ 5 │     <span>x</span>
+   │      ──┬─  
+   │        ╰─── 
+───╯
+
+error[E2101]: cannot find value `fragment` in this scope
+   ╭─[ src/main.emelx:8:5 ]
+   │
+ 8 │     <>x</>
+   │     ─┬  
+   │      ╰── 
+───╯
+
+error[E3101]: wrong number of arguments: `div` takes 2, found 1
+   ╭─[ src/main.emelx:4:3 ]
+   │
+ 4 │ ╭─▶   <div>
+   ┆ ┆   
+ 9 │ ├─▶   </div>
+   │ │              
+   │ ╰────────────── 
+───╯
+
+error[E3001]: type mismatch: expected `String`, found `Int`
+   ╭─[ src/main.emelx:6:14 ]
+   │
+ 6 │     <a href={1} target="_blank">go</a>
+   │              ┬  
+   │              ╰── 
+───╯
+
+error[E3103]: no parameter named `target` in `a`
+   ╭─[ src/main.emelx:6:17 ]
+   │
+ 6 │     <a href={1} target="_blank">go</a>
+   │                 ───┬──  
+   │                    ╰──── 
+───╯
+
+error[E3103]: no parameter named `children` in `br`
+   ╭─[ src/main.emelx:7:9 ]
+   │
+ 7 │     <br></br>
+   │         ──┬──  
+   │           ╰──── 
+───╯
+
+6 errors

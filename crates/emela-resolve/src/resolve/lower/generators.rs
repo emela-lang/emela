@@ -1,4 +1,4 @@
-//! `for` and `break` (`[fn.for]`): each is lowered to what it means in terms of `Std.Generator`, so
+//! `for` and `break` (`[fn.loop]`): each is lowered to what it means in terms of `Std.Generator`, so
 //! the passes after name resolution do not see them. Type inference has one rule for the effect
 //! `Yield`: E4016 (`body/errors.rs` of emela-types).
 //!
@@ -33,6 +33,7 @@ use crate::module_name::ModuleName;
 use crate::resolve::Ns;
 
 /// What `break` finds around it ([`Lower::fors`]).
+#[derive(Clone)]
 pub(super) enum ForScope {
     /// The body of a `for`, and whether a `break` leaves it.
     Body { breaks: bool },
