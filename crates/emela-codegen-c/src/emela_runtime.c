@@ -252,6 +252,7 @@ const em_desc em_desc_string = {EM_KIND_STRING, 0, 0, -1, "String", NULL, em_ref
 const em_desc em_desc_cons_val = {EM_KIND_FIELDS, 2, 0, -1, "cons", NULL, em_refs_cons_val};
 const em_desc em_desc_cons_ref = {EM_KIND_FIELDS, 2, 0, -1, "cons", NULL, em_refs_cons_ref};
 const em_desc em_desc_box_val = {EM_KIND_FIELDS, 1, 0, -1, "box", NULL, em_refs_none};
+const em_desc em_desc_box_ref = {EM_KIND_FIELDS, 1, 0, -1, "box", NULL, em_refs_one};
 const em_desc em_desc_cell_val = {EM_KIND_FIELDS, 1, 0, -1, "cell", NULL, em_refs_none};
 const em_desc em_desc_cell_ref = {EM_KIND_FIELDS, 1, 0, -1, "cell", NULL, em_refs_one};
 static const em_desc em_desc_evidence = {EM_KIND_EVIDENCE, 0, 0, -1, "evidence", NULL,
@@ -280,6 +281,14 @@ static em_ref em_some(em_word w, bool ref) {
 
 em_ref em_box(em_word w) {
   em_ref o = em_alloc(&em_desc_box_val, 1);
+  o->slots[0] = w;
+  return o;
+}
+
+/* An `Any` box whose slot 0 is a reference it owns. A value held by value is boxed into its own
+ * object before it is wrapped for `Any`; this box releases that object when it is dropped. */
+em_ref em_box_ref(em_word w) {
+  em_ref o = em_alloc(&em_desc_box_ref, 1);
   o->slots[0] = w;
   return o;
 }
