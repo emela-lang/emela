@@ -80,10 +80,11 @@ jobs:
         if: steps.changes.outputs.code == 'true'
         env:
           DOWNLOAD: ${{ steps.download.outcome }}
+          BASE: ${{ steps.changes.outputs.base }}
         run: |
           compiler=built
           if [ "$DOWNLOAD" = success ] &&
-            scripts/ci/base-compiler.sh check base-compiler/emela "$PWD/crates/emela-core/lib"; then
+            scripts/ci/base-compiler.sh check base-compiler/emela "$BASE" "$PWD/crates/emela-core/lib"; then
             compiler=base
           fi
           echo "compiler: $compiler"

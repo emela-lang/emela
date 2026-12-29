@@ -33,7 +33,7 @@ for job in $(jq -r 'keys[]' <<< "$NEEDS"); do
   esac
 done
 
-needs changes build
+needs changes scripts build
 for name in code library spec nix; do
   case "$(output changes "$name")" in
     true | false) ;;

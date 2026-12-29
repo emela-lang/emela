@@ -47,15 +47,21 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 2
-      # What they decide is what is tested, so they are tested before anything relies on them.
-      - name: Test the scripts that decide what runs
-        run: scripts/ci/test.sh
       - name: Look for changes beyond the documentation
         id: filter
         env:
           EVENT: ${{ github.event_name }}
           QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
         run: scripts/ci/changes.sh
+
+  # The scripts that decide what runs and whether it passed. It runs on every change, whatever they
+  # decide about it, and beside `changes`, so that no job waits for it.
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test the scripts
+        run: scripts/ci/test.sh
 
   # Formatting and clippy.
   lint:
@@ -127,7 +133,7 @@ jobs:
   # succeeded (scripts/ci/ok.sh). A job that the change does not need is skipped.
   ci-ok:
     if: always()
-    needs: [changes, lint, platforms, build, platforms-late, rust, emela, spec, nix]
+    needs: [changes, scripts, lint, platforms, build, platforms-late, rust, emela, spec, nix]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

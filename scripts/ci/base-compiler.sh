@@ -5,8 +5,10 @@
 #
 #   scripts/ci/base-compiler.sh find <commit>        writes `run`, the id of the run of CI that has
 #                                                    the binary, to $GITHUB_OUTPUT; empty if none
-#   scripts/ci/base-compiler.sh check <emela> <lib>  fails unless the binary runs and reads core and
-#                                                    std from the directory <lib> (absolute)
+#   scripts/ci/base-compiler.sh check <emela> <commit> <lib>
+#                                                    fails unless the binary runs, was built from the
+#                                                    commit, and reads core and std from the
+#                                                    directory <lib> (absolute)
 #
 # `find` reads GITHUB_REPOSITORY and GH_TOKEN, which needs `actions: read`.
 set -euo pipefail
@@ -49,14 +51,21 @@ case "${1:-}" in
   check)
     # An artifact does not keep the executable bit.
     chmod +x "$2"
-    "$2" --version
+    # `emela --version` ends with the short hash of the commit it was built from.
+    version="$("$2" --version)"
+    echo "$version"
+    hash="${version##*+}"
+    if ! [[ "$hash" =~ ^[0-9a-f]{7,40}$ && "$3" == "$hash"* ]]; then
+      echo "it was not built from $3" >&2
+      exit 1
+    fi
     # A compiler that ignored the variable would check its own core and std. `doctor` also fails
     # when a tool is missing, which does not matter here.
-    report="$(EMELA_LIB_DIR="$3" "$2" doctor --format json || true)"
-    jq -e --arg lib "$3" '.lib_dir == $lib' <<< "$report" > /dev/null
+    report="$(EMELA_LIB_DIR="$4" "$2" doctor --format json || true)"
+    jq -e --arg lib "$4" '.lib_dir == $lib' <<< "$report" > /dev/null
     ;;
   *)
-    echo "usage: $0 find <commit> | check <emela> <lib>" >&2
+    echo "usage: $0 find <commit> | check <emela> <commit> <lib>" >&2
     exit 2
     ;;
 esac

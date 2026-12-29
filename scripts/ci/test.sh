@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests the scripts that decide what CI runs and whether it passed: changes.sh, base-compiler.sh and
-# ok.sh. The job `changes` of ci.yml runs it. Needs git and jq; uses no network.
+# ok.sh. The job `scripts` of ci.yml runs it. Needs git and jq; uses no network.
 set -euo pipefail
 
 scripts="$(cd "$(dirname "$0")" && pwd)"
@@ -145,18 +145,27 @@ expect "find: an answer that is not JSON" run= "$(find_run "$(run 7)" 'oops')"
 expect "find: the second run has it" run=8 "$(find_run "$(run 7; run 8)" '{"artifacts":[]}')"
 expect "find: not a commit" run= "$(find_run "$(run 7)" "$artifact" main)"
 
-check() { # check <the lib_dir that the compiler reports, as JSON> <its exit code>
-  # shellcheck disable=SC2016 # expanded by the script it writes
-  printf '#!/bin/sh\n[ "$1" = --version ] || { echo '"'"'{"lib_dir": %s}'"'"'; exit %s; }\n' "$1" "$2" > "$tmp/emela"
-  if "$scripts/base-compiler.sh" check "$tmp/emela" /lib > /dev/null 2>&1; then echo yes; else echo no; fi
+accepts() { # accepts: whether `check` takes $tmp/emela
+  if "$scripts/base-compiler.sh" check "$tmp/emela" $commit /lib > /dev/null 2>&1; then echo yes; else echo no; fi
 }
-expect "check: reads the directory" yes "$(check '"/lib"' 0)"
-expect "check: a tool is missing" yes "$(check '"/lib"' 1)"
-expect "check: ignores the variable" no "$(check null 0)"
-expect "check: does not run" no "$(
-  echo 'not a program' > "$tmp/emela"
-  if "$scripts/base-compiler.sh" check "$tmp/emela" /lib > /dev/null 2>&1; then echo yes; else echo no; fi
-)"
+check() { # check <its version> <the lib_dir that it reports, as JSON> <the exit code of doctor>
+  cat > "$tmp/emela" << STUB
+#!/bin/sh
+if [ "\$1" = --version ]; then echo 'emela $1'; exit; fi
+echo '{"lib_dir": $2}'
+exit $3
+STUB
+  accepts
+}
+expect "check: reads the directory" yes "$(check 0.1.0+1111111 '"/lib"' 0)"
+expect "check: a build after a release" yes "$(check 0.1.1-dev+1111111 '"/lib"' 0)"
+expect "check: a tool is missing" yes "$(check 0.1.0+1111111 '"/lib"' 1)"
+expect "check: ignores the variable" no "$(check 0.1.0+1111111 null 0)"
+expect "check: another commit" no "$(check 0.1.0+2222222 '"/lib"' 0)"
+expect "check: does not name its commit" no "$(check 0.1.0 '"/lib"' 0)"
+expect "check: names no commit" no "$(check 0.1.0+ '"/lib"' 0)"
+echo 'not a program' > "$tmp/emela"
+expect "check: does not run" no "$(accepts)"
 
 ### ok.sh
 
@@ -167,11 +176,11 @@ ok() {
   shift 3
   needs="$(jq -cn --arg flags "$flags" --arg compiler "$compiler" --args '
     ($flags | split(" ")) as $true
-    | reduce ("changes", "lint", "platforms", "build", "platforms-late", "rust", "emela", "spec", "nix")
+    | reduce ("changes", "scripts", "lint", "platforms", "build", "platforms-late", "rust", "emela", "spec", "nix")
         as $job ({}; .[$job] = {result: "skipped", outputs: {}})
     | reduce ("code", "library", "spec", "grammar", "nix") as $flag
         (.; .changes.outputs[$flag] = ($flag | IN($true[]) | tostring))
-    | .build.outputs.compiler = $compiler
+    | .build.outputs.compiler = $compiler | .scripts.result = "success"
     | reduce ($ARGS.positional[] | split("=")) as [$job, $result] (.; .[$job].result = $result)
   ' "$@")"
   if EVENT="$event" NEEDS="$needs" "$scripts/ok.sh" > /dev/null; then echo passes; else echo fails; fi
@@ -193,6 +202,8 @@ fails|pull_request|||changes=success
 fails|pull_request|||build=success
 fails|pull_request|||changes=failure build=success
 fails|pull_request|||changes=success build=cancelled
+fails|pull_request|||changes=success build=success scripts=failure
+fails|pull_request|||changes=success build=success scripts=skipped
 fails|pull_request|spec||changes=success build=success
 fails|pull_request|nix||changes=success build=success nix=failure
 fails|pull_request|code||changes=success build=success
@@ -214,7 +225,7 @@ fails|pull_request|code library|built|changes=success build=success lint=success
 fails|pull_request|code|base|changes=success build=success lint=success platforms=success emela=success
 fails|merge_group|code library|base|changes=success build=success lint=success emela=success
 TABLE
-lost='{"changes":{"result":"success","outputs":{}},"build":{"result":"success","outputs":{}}}'
+lost='{"scripts":{"result":"success"},"changes":{"result":"success","outputs":{}},"build":{"result":"success","outputs":{}}}'
 expect "ok.sh: the outputs of changes got lost" fails \
   "$(if EVENT=pull_request NEEDS="$lost" "$scripts/ok.sh" > /dev/null; then echo passes; else echo fails; fi)"
 
