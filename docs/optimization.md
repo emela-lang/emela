@@ -399,6 +399,14 @@ The test and the two ways after it cost code. The programs pinned in `bytes_stab
 to 1.7%, and the two that contain the scheduler by 4.9% and 5.1%. The C source of the five programs
 above grows by 1.7% to 6.3%.
 
+The C backend leaves the two ways to a function of the runtime (`em_unpack`) when one slot is moved
+out, no constructor gets the cell, and at least three references are to be released. Such cells are
+records with many fields, of which the scheduler of `lib/rootstock` has several. For a cell with
+fewer references (a list cell, `Some`), the code stays written out, where the C compiler sees the
+count of the cell. The C source of 461 programs of this repository shrinks by 5.3% in total, and
+none grows. Six programs of tasks, lists and maps execute between 0.2% fewer and 0.1% more
+instructions (arm64, clang -O2).
+
 ### A product that holds its fields
 
 A tuple or record holds a reference to each of its fields for as long as it remains live. While the
