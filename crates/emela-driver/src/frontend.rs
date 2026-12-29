@@ -74,10 +74,11 @@ impl Frontend for ParseOnly {
             .chain(parse.warnings())
             .map(|d| Diagnostic::from_syntax(file, d))
             .collect();
-        let imports = imports(&parse);
+        let (imports, broken_imports) = imports(&parse);
         self.parses.insert(module, parse);
         Parsed {
             imports,
+            broken_imports,
             diagnostics,
         }
     }
@@ -92,8 +93,8 @@ impl Frontend for ParseOnly {
 
 /// Parses a module of the core, reusing the tree from an earlier check in the process.
 ///
-/// Every check reads the whole bundled core, and the language server checks again after each
-/// edit, so parsing it would otherwise be repeated each time. Keyed by the text, since a parse
+/// Every check reads bundled modules, and the language server checks again after each edit, so
+/// parsing them would otherwise be repeated each time. Keyed by the text, since a parse
 /// depends on nothing else: a frontend may be given other core sources, and the core sees every
 /// feature (`[intro.experimental]`), as [`emela_resolve::ModuleMap::syntax_features`] says.
 fn parse_core(text: &str) -> Parse {
@@ -201,20 +202,23 @@ impl<B: BuiltinModules> Frontend for Resolve<B> {
 /// Turns the tree's imports into pairs of module name and path range.
 ///
 /// Both `import A.B` and `import A.B.{x, Y}` name the module `A.B`. Unreadable imports are
-/// skipped (a syntax diagnostic has been reported).
-fn imports(parse: &Parse) -> Vec<Import> {
-    parse
-        .tree()
-        .imports()
-        .filter(|import| !is_broken(import))
-        .filter_map(|import| {
-            let path = import.path()?;
-            Some(Import {
-                path: ModuleName::new(path.segments().map(|t| t.text().to_owned())),
+/// set apart (a syntax diagnostic has been reported), with the module only.
+fn imports(parse: &Parse) -> (Vec<Import>, Vec<ModuleName>) {
+    let mut imports = Vec::new();
+    let mut broken = Vec::new();
+    for import in parse.tree().imports() {
+        let Some(path) = import.path() else { continue };
+        let name = ModuleName::new(path.segments().map(|t| t.text().to_owned()));
+        if is_broken(&import) {
+            broken.push(name);
+        } else {
+            imports.push(Import {
+                path: name,
                 range: path.syntax().text_range(),
-            })
-        })
-        .collect()
+            });
+        }
+    }
+    (imports, broken)
 }
 
 /// An import unreadable due to syntax errors: it contains an ERROR, its `.{` is unclosed, or
@@ -858,7 +862,8 @@ mod tests {
 
     /// (module name, range text) for each import.
     fn imports_of(src: &str) -> Vec<(String, String)> {
-        imports(&emela_syntax::parse(src))
+        let (imports, _) = imports(&emela_syntax::parse(src));
+        imports
             .into_iter()
             .map(|i| (i.path.to_string(), src[i.range].to_owned()))
             .collect()
@@ -877,10 +882,16 @@ mod tests {
     }
 
     #[test]
-    fn broken_imports_are_skipped() {
+    fn broken_imports_are_set_apart() {
         let src = "import http\nimport Http.\nimport\nimport Json.{x\nimport Ok\n";
-        assert!(!emela_syntax::parse(src).diagnostics().is_empty());
+        let parse = emela_syntax::parse(src);
+        assert!(!parse.diagnostics().is_empty());
         assert_eq!(imports_of(src), [("Ok".into(), "Ok".into())]);
+        let (_, broken) = imports(&parse);
+        assert_eq!(
+            broken,
+            [ModuleName::parse("Http"), ModuleName::parse("Json")]
+        );
     }
 
     #[test]

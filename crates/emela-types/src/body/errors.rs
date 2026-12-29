@@ -40,6 +40,7 @@ use emela_resolve::hir::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use smol_str::SmolStr;
 
+use super::growth::{Growing, Limits};
 use super::suspend::SetsOf;
 use super::{BodyInfer, FnParts, Keep, RowDiff, fn_parts};
 use crate::diagnostic::LeakFrom;
@@ -83,7 +84,7 @@ impl BodyInfer<'_> {
                     let Some(body) = fn_parts(program, def).and_then(|p| p.body) else {
                         continue;
                     };
-                    let declared = match self.def_ty(def).map(|ty| self.ctx.shallow_resolve(&ty)) {
+                    let declared = match self.def_ty(def).map(|ty| self.ctx.shallow_resolved(ty)) {
                         Some(Ty::Fn(f)) => f.fails,
                         _ => continue,
                     };
@@ -422,8 +423,10 @@ impl BodyInfer<'_> {
                         // argument's capability at the item, as in requires(H).
                         let fails = self.handler_init_fails(h);
                         let rows = self.item_cap_rows(expr, &entry);
+                        let at = (h, self.entry_span(expr, &entry));
                         let fails = self.instantiate_facts(
                             fails,
+                            at,
                             &entry.ty_args,
                             &rows,
                             crate::ty::SetKind::Errors,
@@ -555,12 +558,13 @@ impl BodyInfer<'_> {
     /// The callee function type's E. If a single-error type parameter is instantiated with a
     /// non-error type, pushes E3202 at `span` (the call expression).
     fn callee_fails(&mut self, callee: ExprId, span: Span) -> Row {
-        let ty = self.exprs.get(callee).cloned().unwrap_or(Ty::Error);
-        let Ty::Fn(f) = self.ctx.shallow_resolve(&ty) else {
-            return Row::empty();
+        let ty = self.exprs.get(callee);
+        let fails = match ty.map(|ty| self.ctx.shallow_resolve(ty)).as_deref() {
+            Some(Ty::Fn(f)) => f.fails.clone(),
+            _ => return Row::empty(),
         };
         let mut row = Row::empty();
-        for e in f.fails.elems() {
+        for e in fails.elems() {
             if let RowElem::Of(ty) = e {
                 let ty = self.ctx.resolve(ty);
                 if !self.is_error_ty(&ty) {
@@ -663,16 +667,30 @@ impl BodyInfer<'_> {
         // ([`Self::place_instance_sets`]) add constraints while solving, so solve again until no
         // new constraint appears.
         self.ctx.start_solving();
+        let collected = self.ctx.subset_count();
         let row_diffs = std::mem::take(&mut self.row_diffs);
+        let mut growing = Vec::new();
         loop {
             let count = self.ctx.subset_count();
+            let limits = self.growth_limits(collected, &row_diffs);
             self.solve_round(&row_diffs);
-            self.place_instance_sets();
+            if let Err(found) = self.place_instance_sets(limits.as_ref(), &growing) {
+                // This round may have determined a type variable, which the limits did not count.
+                if self.growth_limits(collected, &row_diffs) != limits {
+                    continue;
+                }
+                // Start again without what grows, so that its larger and larger elements are not
+                // reported wherever the set goes.
+                growing.push(found);
+                self.ctx.restart_solving(collected);
+                continue;
+            }
             if self.ctx.subset_count() == count {
                 break;
             }
         }
         let subsets = self.ctx.finish_solving();
+        self.report_growing(&growing);
 
         self.check_subsets(&subsets);
         self.check_releases_yield();
@@ -727,14 +745,26 @@ impl BodyInfer<'_> {
     ///
     /// The solution can name the referenced definition's type parameters and invisible sets
     /// (`Bound(i)`), which mean nothing in the referring definition, so it is placed with the
-    /// arguments rather than included as is. Each round's solution only grows, so the rounds end.
-    fn place_instance_sets(&mut self) {
-        for set in self.instance_sets.clone() {
-            let solved = self.ctx.resolve_row(&set.inferred);
-            let placed = substitute_row(&solved, &set.args, &set.rows);
+    /// arguments rather than included as is. Each round's solution only grows. It has an end
+    /// unless a reference makes the type arguments of an element larger each time, which `limits`
+    /// finds (`body/growth.rs`): that is the `Err`, and is left out once it is in `growing`.
+    fn place_instance_sets(
+        &mut self,
+        limits: Option<&Limits>,
+        growing: &[Growing],
+    ) -> Result<(), Growing> {
+        for (index, set) in self.instance_sets.clone().into_iter().enumerate() {
+            let placed = match limits {
+                Some(limits) => self.place_limited(index, limits, growing)?,
+                None => {
+                    let solved = self.ctx.resolve_row(&set.inferred);
+                    substitute_row(&solved, &set.args, &set.rows)
+                }
+            };
             self.ctx
                 .add_subset_of(set.kind, placed, Row::var(set.instance), Origin::Instance);
         }
+        Ok(())
     }
 
     /// The least sets that satisfy `lowers`.
@@ -1203,7 +1233,7 @@ impl BodyInfer<'_> {
     /// Collects set variables in negative positions (the E and R of function-typed parameters).
     /// Inside type arguments of named types, both positions count.
     fn negative_row_vars(&mut self, ty: &Ty, positive: bool, out: &mut Vec<RowVar>) {
-        match self.ctx.shallow_resolve(ty) {
+        match &*self.ctx.shallow_resolve(ty) {
             Ty::Fn(f) => {
                 if !positive {
                     for v in f.fails.vars().chain(f.uses.vars()) {
@@ -1218,7 +1248,7 @@ impl BodyInfer<'_> {
                 self.negative_row_vars(&f.ret, positive, out);
             }
             Ty::Named(_, args) => {
-                for a in &args {
+                for a in args {
                     self.negative_row_vars(a, false, out);
                     self.negative_row_vars(a, true, out);
                 }
@@ -1232,9 +1262,9 @@ impl BodyInfer<'_> {
                     }
                 }
             }
-            Ty::List(elem) => self.negative_row_vars(&elem, positive, out),
+            Ty::List(elem) => self.negative_row_vars(elem, positive, out),
             Ty::Tuple(elems) => {
-                for e in &elems {
+                for e in elems {
                     self.negative_row_vars(e, positive, out);
                 }
             }
@@ -1611,10 +1641,10 @@ impl BodyInfer<'_> {
     /// Each expression's E (R if `kind` says so), with set variables solved.
     pub(super) fn resolved_rows(&mut self, kind: SetKind) -> SparseMap<ExprId, Row> {
         let table = match kind {
-            SetKind::Errors => self.expr_rows.clone(),
-            SetKind::Effects | SetKind::Caps => self.expr_effects.clone(),
+            SetKind::Errors => &self.expr_rows,
+            SetKind::Effects | SetKind::Caps => &self.expr_effects,
         };
-        let mut rows: SparseMap<ExprId, Row> = SparseMap::default();
+        let mut rows = SparseMap::default();
         for (expr, row) in table.iter() {
             rows.insert(expr, self.ctx.resolve_row(row));
         }

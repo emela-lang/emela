@@ -38,7 +38,7 @@ error[E2003]: duplicate module `Http.Client`
 
 | Band | Stage | Subjects |
 |---|---|---|
-| E1xxx | Lexing and parsing | E10xx lexical, E11xx syntax of expressions, patterns and types, E12xx syntax of declarations, E13xx syntax of attributes, E14xx forms that are no longer written |
+| E1xxx | Lexing and parsing | E10xx lexical, E11xx syntax of expressions, patterns and types, E12xx syntax of declarations, E13xx syntax of attributes, E14xx forms that are no longer written, E15xx markup |
 | E2xxx | Modules, names, projects | E20xx files and modules, E21xx name resolution, E22xx definitions restricted to the bundled core or to tests, E23xx `Pome.toml` and dependencies |
 | E3xxx | Types | E30xx types in general, E31xx calls and patterns, E32xx error types (E), E33xx traits, impls and derive |
 | E4xxx | Effects | E40xx declarations of effects and handlers, E41xx with, layers and handler members, E42xx effect labels, E43xx R, Immediate, Pure and suspension, E44xx capabilities |
@@ -103,6 +103,9 @@ The column Earlier lists the codes of the earlier bands that a code replaces; a 
 | E1404 | E0147 | `use` written in the place of the uses clause (a signature, a function type, an effect operation) (9.2) | ``write `uses { Http }` instead of `use Http` `` |
 | E1405 | E0148 | `fn(...)` written as an expression (6.1) | ``anonymous functions are written `\|x\| body` `` with ``= help: write `\|x\| ...` `` showing the rewrite. The language server offers the rewrite as a quick fix |
 | E1406 | | From 0.30, the guard of an arm written after `if` (6.5). At `if`. The help is ``= help: write `where` instead of `if` ``. The formatter rewrites it, and the language server offers the rewrite as a quick fix | ``write `where` before a guard, not `if` `` |
+| E1501 | | Experimental (`markup`). A character that cannot be written in the text of markup (`>`, `}`, or a `<` that begins no tag) or in a tag (`[grammar.markup]`) | `` `<`, `>` and `}` cannot be written in markup text; write them in a string hole such as `{text(">")}` `` |
+| E1502 | | Experimental (`markup`). An element that is not closed, or that is closed by another name (`[fn.markup]`) | ``expected `</p>`, found `</b>` `` / `this element is not closed` |
+| E1503 | | Experimental (`markup`). A tag or an attribute whose name is not a lower name (`[fn.markup]`). For an attribute whose name has a `-`, the help is ``= help: write `data_x` ``. For a reserved word, the help is ``= help: `type` is a reserved word; name the parameter `type_` `` for an attribute, and ``= help: `for` is a reserved word; name the fn `for_` `` for a tag | `` tag `P` is not a lower name`` / ``attribute `data-x` is not a lower name: it is the name of a parameter`` |
 | W1401 | | Until 0.30, the guard of an arm written after `if` (6.5). The arm keeps its meaning. At `if`. The help is ``= help: write `where` instead of `if` ``. The formatter rewrites it, and the language server offers the rewrite as a quick fix | ``a guard written after `if` is deprecated`` |
 | E2001 | E0201, E0202 | A file name (4.1) or a directory name does not form a module name | ``file name `Foo` cannot be a module name: not lower snake_case`` / ``directory name `My-Dir` cannot be a module name: not lower snake_case`` |
 | E2002 | E0203 | A reserved module name (`prelude.emel` directly under the root, the module names of core, `std`, `rootstock`, and `main.emel` and `lib.emel` directly under the test root). Includes a dependency whose root name is a reserved name (4.7) | ``module name `Prelude` is reserved`` |

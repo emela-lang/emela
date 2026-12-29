@@ -74,7 +74,7 @@ pub use library::{LIB_DIR_ENV, Library, lib_dir};
 pub use output::{BuildOutput, OutputFile, write_files, write_output};
 pub use pipeline::{
     Backend, CORE_DIR, Checked, CoreSource, Frontend, LexOnly, NoJsBackend, Parsed, RunOptions,
-    Runner, build, bundled_path, check, lint, run,
+    Runner, build, bundled_path, check, check_with_all_std, lint, lint_with_all_std, run,
 };
 pub use profile::{PROFILE_FILE, Profiler, SYMBOLS_FILE};
 pub use project::pome::{dependency_diagnostic, project_dependencies};

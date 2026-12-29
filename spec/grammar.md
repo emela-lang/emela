@@ -239,3 +239,24 @@ pat_args = ".."
          | pat_arg { "," pat_arg } [ "," ".." ]
 pat_arg  = pattern | lower_name ":" [ pattern ]
 ```
+
+## 17.7 Markup `[grammar.markup]`
+
+Experimental (`markup`). In a `.emelx` file, `primary` has the alternative `markup` (`[fn.markup]`).
+
+```ebnf
+markup    = "<" lower_name { attribute } "/>"
+          | "<" lower_name { attribute } ">" { child } "</" lower_name ">"
+          | "<" ">" { child } "</" ">"
+attribute = lower_name [ "=" ( string | hole ) ]
+child     = text_run | hole | markup
+text_run  = text_part { text_part }
+text_part = markup_text | "#{" expr "}" | comment_hole
+hole      = "{" expr "}"
+comment_hole = "{" comment { comment } "}"
+```
+
+- A `<` begins markup when a letter, `_` or `>` follows it directly and the token before it cannot end an operand, or is a line break that ends a statement. Otherwise it is the operator of `cmp_expr`.
+- `markup_text` is a longest sequence of characters without `<`, `>`, `{`, `}` and `#{`. It includes line breaks. A `>`, a `}` or a `<` that begins no tag among the children is E1501.
+- A `comment_hole` has one or more comments (`[lex.comment]`) and no token between its braces. `{}` without a comment is E1102. The hole of an attribute has an expression.
+- In a tag, white space and line breaks separate tokens and have no other meaning (rule 2 of `[lex.continuation]`). A comment cannot be written there.

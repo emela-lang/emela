@@ -71,7 +71,7 @@ impl BodyInfer<'_> {
         };
         // An error about `recv.f` is reported; `self` in it could be that of a method reference.
         if let Some(ty) = &callee_ty
-            && matches!(self.ctx.shallow_resolve(ty), Ty::Error)
+            && matches!(*self.ctx.shallow_resolve(ty), Ty::Error)
         {
             return Ty::Error;
         }
@@ -89,7 +89,7 @@ impl BodyInfer<'_> {
         if self.ops.get(callee).is_some()
             && let Some(ty) = &callee_ty
         {
-            return self.infer_value_call(expr, callee, ty, None, None, args, span);
+            return self.infer_value_call(expr, callee, ty.clone(), None, None, args, span);
         }
 
         let FnTy { params, ret, .. } = declared;
