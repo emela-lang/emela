@@ -1,7 +1,8 @@
 //! What a check found in the bodies of the bundled core, for the check of another program
 //! ([`KnownTypes`]).
 
-use emela_resolve::hir::{DefId, DefKind, DefModule, Item, Program};
+use emela_resolve::ModuleName;
+use emela_resolve::hir::{DefId, DefKind, DefModule, Item, NameRef, Program, RefTarget};
 use la_arena::ArenaMap;
 use smol_str::SmolStr;
 
@@ -17,8 +18,9 @@ use crate::ty::{CapElem, CapId, Row, RowElem, Scheme, SetKind, Tag, Ty, TyConId,
 /// inferred types of fns and consts, what handlers require, and which parts of handlers may
 /// suspend ([`crate::check_program_knowing`]).
 ///
-/// The core refers to nothing outside it, so the answers are the same in every program that reads
-/// the same modules of it.
+/// The bundled core refers to nothing outside it, so the answers are the same in every program
+/// that reads the same modules of it. A core read from a directory (`[cmd.lib-dir]`) may name a
+/// module of the program; nothing is kept of such a core.
 ///
 /// The types of the expressions in the bodies are not kept. Only what looks into the core itself
 /// reads them.
@@ -26,7 +28,7 @@ pub struct KnownTypes {
     /// The definitions of the core, in the order of their ids. Another program gives them other
     /// ids, in the same order, since name resolution goes through the modules, and through the
     /// items of a module, in order.
-    defs: Vec<(DefId, SmolStr, DefKind)>,
+    defs: Vec<CoreDef>,
     /// The named types in the types here → their definitions.
     cons: ArenaMap<TyConId, DefId>,
     sigs: Vec<(DefId, Signature)>,
@@ -38,13 +40,15 @@ pub struct KnownTypes {
 
 impl KnownTypes {
     /// What `types`, the check of `program`, found in the core. `None` if it reported something
-    /// there, or if a type has the id of an expression, which no other program has.
+    /// there, if the core names something outside it, or if a type has the id of an expression,
+    /// which no other program has.
     pub fn new(program: &Program, types: &ProgramTypes) -> Option<Self> {
         let reported = |d: &Diagnostic| {
             d.span
                 .is_some_and(|s| in_core(program, &DefModule::Source(s.module)))
         };
-        if types.diags.iter().any(reported) {
+        if types.diags.iter().any(reported) || program.refs.iter().any(|r| leaves_core(program, r))
+        {
             return None;
         }
         let defs = core_definitions(program)?;
@@ -134,7 +138,7 @@ impl KnownTypes {
     fn ids_in(&self, program: &Program, ty_table: &TyTable) -> Option<Ids> {
         let now = core_definitions(program)?;
         let same = self.defs.len() == now.len()
-            && (self.defs.iter().zip(&now)).all(|(a, b)| (&a.1, a.2) == (&b.1, b.2));
+            && (self.defs.iter().zip(&now)).all(|(a, b)| (&a.1, &a.2, a.3) == (&b.1, &b.2, b.3));
         if !same {
             return None;
         }
@@ -153,20 +157,38 @@ impl KnownTypes {
     }
 }
 
+/// A definition of the core: its id, its module, its name and its kind.
+type CoreDef = (DefId, ModuleName, SmolStr, DefKind);
+
 /// The definitions of the core that have a source, in the order of their ids. `None` if the
 /// program names something of a builtin module ([`emela_resolve::BuiltinModules`]): that gets its
 /// id where it is first named, which depends on the other modules.
-fn core_definitions(program: &Program) -> Option<Vec<(DefId, SmolStr, DefKind)>> {
+fn core_definitions(program: &Program) -> Option<Vec<CoreDef>> {
     let mut defs = Vec::new();
     for (def, data) in program.defs.iter() {
         match &data.module {
             DefModule::Builtin(_) => return None,
             DefModule::Prelude => {}
-            module if in_core(program, module) => defs.push((def, data.name.clone(), data.kind)),
+            DefModule::Source(module) if in_core(program, &data.module) => {
+                let module = program.modules[*module].name.clone();
+                defs.push((def, module, data.name.clone(), data.kind));
+            }
             DefModule::Source(_) => {}
         }
     }
     Some(defs)
+}
+
+/// Whether `name`, written in the core, names a definition or a module outside it.
+fn leaves_core(program: &Program, name: &NameRef) -> bool {
+    if !in_core(program, &DefModule::Source(name.span.module)) {
+        return false;
+    }
+    match name.target {
+        RefTarget::Def(def) => !in_core(program, &program.defs[def].module),
+        RefTarget::Module(module) => !in_core(program, &DefModule::Source(module)),
+        RefTarget::Local(_) => false,
+    }
 }
 
 /// Whether a capability in `ty` is told apart by an expression of a body.

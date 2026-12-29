@@ -3,11 +3,11 @@
 
 use crate::common;
 
-use emela_resolve::ModuleId;
 use emela_resolve::hir::{DefData, DefKind, DefModule, Program};
+use emela_resolve::{ModuleId, ModuleName};
 use emela_types::{CheckOptions, KnownTypes, ProgramTypes, check_program, check_program_knowing};
 
-use common::resolve_main;
+use common::{resolve_main, resolve_main_with};
 
 /// Uses fns, handlers and layers of the core whose types, requirements and waiting parts are
 /// inferred, in definitions of every kind, with errors among them.
@@ -186,6 +186,41 @@ fn a_program_that_reads_another_core_is_inferred() {
     let types = check_program_knowing(&program, &CheckOptions::default(), &core);
     assert!(types.has_core);
     assert!(types.sigs.get(other).is_some());
+}
+
+/// Types known from a core whose definitions have the same names in other modules are not used
+/// either.
+#[test]
+fn a_program_that_reads_other_modules_of_the_core_is_inferred() {
+    let src = "fn f() { 1 }";
+    let core = core_of(src);
+    let (mut program, _, _) = resolve_main(src);
+    let (other, data) = program
+        .defs
+        .iter()
+        .find(|(_, data)| is_core_fn(&program, data))
+        .unwrap();
+    let DefModule::Source(module) = data.module else {
+        unreachable!()
+    };
+    program.modules[module].name = ModuleName::parse("Other");
+    let types = check_program_knowing(&program, &CheckOptions::default(), &core);
+    assert!(types.has_core);
+    assert!(types.sigs.get(other).is_some());
+}
+
+/// Nothing is kept of a core that names a module of the program (a core read from a directory,
+/// `[cmd.lib-dir]`): what it infers changes with that module.
+#[test]
+fn a_core_that_names_the_program_is_not_known() {
+    let (program, _, diagnostics) = resolve_main_with(
+        "pub fn value() { 1 }",
+        &[("Extra", "import Main\n\npub fn value() { Main.value() }\n")],
+    );
+    assert_eq!(diagnostics, []);
+    let types = check_program(&program);
+    assert_eq!(types.diags, []);
+    assert!(KnownTypes::new(&program, &types).is_none());
 }
 
 /// Nothing is kept of a core with an error in it, which the next check has to report again.
