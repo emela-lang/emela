@@ -560,3 +560,52 @@ fn compact_witnesses_for_wide_tuple() {
         ["(True, True, False)", "(True, False, _)", "(False, _, _)"]
     );
 }
+
+/// [fn.match] Compare usefulness with direct enumeration. Each bit represents one
+/// value of (Option[Bool], Bool), in pairs for Some(True), Some(False), None.
+/// Within each pair the low bit is True and the high bit is False.
+#[test]
+fn overlapping_rows_on_six_values() {
+    let ty = T::Tuple(vec![option(T::Bool), T::Bool]);
+    let rows = [
+        (tuple(vec![some(tru()), W]), 0b00_00_11),
+        (tuple(vec![some(W), fals()]), 0b00_10_10),
+        (tuple(vec![W, tru()]), 0b01_01_01),
+        (tuple(vec![none(), W]), 0b11_00_00),
+        (tuple(vec![some(fals()), W]), 0b00_11_00),
+        (tuple(vec![W, fals()]), 0b10_10_10),
+    ];
+
+    // Try each row absent, guarded or unguarded. Probe every pattern again
+    // with a guard so that the probes cannot fill any remaining holes.
+    for mut choices in 0..3_usize.pow(rows.len() as u32) {
+        let mut arms = Vec::new();
+        let mut covered = 0;
+        let mut expected = Vec::new();
+        for (pat, values) in &rows {
+            let choice = choices % 3;
+            choices /= 3;
+            if choice == 0 {
+                continue;
+            }
+            if values & !covered == 0 {
+                expected.push(arms.len());
+            }
+            if choice == 2 {
+                covered |= values;
+                arms.push(arm(pat.clone()));
+            } else {
+                arms.push(guarded(pat.clone()));
+            }
+        }
+        for (pat, values) in &rows {
+            if values & !covered == 0 {
+                expected.push(arms.len());
+            }
+            arms.push(guarded(pat.clone()));
+        }
+        let result = check_match(&Table, &ty, &arms);
+        assert_eq!(result.is_exhaustive(), covered == 0b11_11_11, "{arms:?}");
+        assert_eq!(result.redundant, expected, "{arms:?}");
+    }
+}
