@@ -1,0 +1,17 @@
+---
+source: crates/emela-types/tests/effects/declaration_sets.rs
+expression: "render_bodies(r#\"\neffect Log {\n  fn info(text: String) -> ()\n}\n\neffect Clock {\n  suspend fn wait() -> ()\n}\n\ntype Node[M](mount: fn() -> () fails {} uses { M })\n\nfn pure_first[Q: Pure, R: Immediate](node: Node[{ Q, R }]) -> () {\n  ()\n}\n\nfn pure_last[R: Immediate, Q: Pure](node: Node[{ Q, R }]) -> () {\n  ()\n}\n\nfn unconstrained[Q: Pure, R: Immediate, M](node: Node[{ Q, R, M }]) -> () {\n  ()\n}\n\nfn logs(node: Node[Log]) -> () {\n  pure_first(node)\n  pure_last(node)\n}\n\nfn waits(node: Node[Clock]) -> () {\n  unconstrained(node)\n}\n\nfn neither(node: Node[Clock]) -> () {\n  pure_first(node)\n}\n\"#)"
+---
+pure_first: ∀ Q: Pure, R: Immediate. fn(Node[{ Q, R }]) -> ()
+  node: Node[{ '0, '1 }]
+pure_last: ∀ R: Immediate, Q: Pure. fn(Node[{ R, Q }]) -> ()
+  node: Node[{ '0, '1 }]
+unconstrained: ∀ Q: Pure, R: Immediate, M. fn(Node[{ Q, R, M }]) -> ()
+  node: Node[{ '0, '1, '2 }]
+logs: fn(Node[Log]) -> ()
+  node: Node[Log]
+waits: fn(Node[Clock]) -> ()
+  node: Node[Clock]
+neither: fn(Node[Clock]) -> ()
+  node: Node[Clock]
+`pure_first` NotImmediate { effects: ["Clock"], sets: [], required: Bound { param: "R", callee: "pure_first" } }

@@ -13,10 +13,11 @@
 //!   become lower bounds of a set variable in `sup`, minus the tags of `sup` (passing a function
 //!   to a parameter of type `fails Timeout | E` puts everything but Timeout into `E`, spec 7.4).
 //!   Of more than one (`{ M, R }`) it is the first, unless another constraint already puts the
-//!   element into one of them, or the first cannot take it: it has to be `Immediate` or `Pure`,
-//!   or is contained in a fixed set without the element. The declared E and R of a local fn are
-//!   the exception: the set variables in them are the sets of its parameters, which get only what
-//!   the calls pass, so the constraint is only checked (`BodyInfer::is_declared_local_set`).
+//!   element into one of them, or the first is contained in a fixed set without the element.
+//!   Those that have to be `Immediate` come after the others, and those that have to be `Pure`
+//!   last. The declared E and R of a local fn are the exception: the set variables in them are the
+//!   sets of its parameters, which get only what the calls pass, so the constraint is only checked
+//!   (`BodyInfer::is_declared_local_set`).
 //! - `escape` removes from the inner expression's E the tags whose values the arms fully catch.
 //!   Set variables are replaced with fresh set variables whose solutions exclude those tags.
 //!   Nothing is removed from set type parameters (sets with unknown contents) (spec 7.3).
@@ -779,6 +780,13 @@ impl BodyInfer<'_> {
         }
     }
 
+    /// The set variables that are still in `rows`.
+    fn vars_of(&mut self, rows: Vec<Row>) -> FxHashSet<RowVar> {
+        (rows.iter())
+            .flat_map(|row| self.ctx.resolve_row(row).vars().collect::<Vec<_>>())
+            .collect()
+    }
+
     /// The least sets that satisfy `lowers`.
     fn settled(&mut self, lowers: &FxHashMap<RowVar, Vec<Lower>>) -> FxHashMap<RowVar, Row> {
         let mut solution: FxHashMap<RowVar, Row> = FxHashMap::default();
@@ -818,15 +826,17 @@ impl BodyInfer<'_> {
         // Start from the set variables, not from the previous round's solution.
         let subsets = self.ctx.start_round();
 
-        // The set variables that must stay Immediate. In `Node[{ M, R }]` with `R: Immediate`, what
-        // the other set has more goes to `M`.
-        let rows = (self.immediates.iter().map(|ob| &ob.row))
-            .chain(self.pures.iter().map(|ob| &ob.row))
-            .cloned()
-            .collect::<Vec<_>>();
-        let restrained: FxHashSet<RowVar> = (rows.iter())
-            .flat_map(|row| self.ctx.resolve_row(row).vars().collect::<Vec<_>>())
-            .collect();
+        // The set variables that must stay Immediate or Pure. In `Node[{ M, R }]` with
+        // `R: Immediate`, what the other set has more goes to `M`.
+        let immediate = self.vars_of(self.immediates.iter().map(|ob| ob.row.clone()).collect());
+        let pure = self.vars_of(self.pures.iter().map(|ob| ob.row.clone()).collect());
+        // The weakest constraint first. A set that is Pure is Immediate, so what the first one that
+        // is not limited cannot take for its constraint, none after it can.
+        let strictness = |v: &RowVar| match (pure.contains(v), immediate.contains(v)) {
+            (true, _) => 2,
+            (false, true) => 1,
+            (false, false) => 0,
+        };
 
         // Lower bounds of set variables.
         let mut lowers: FxHashMap<RowVar, Vec<Lower>> = FxHashMap::default();
@@ -852,7 +862,7 @@ impl BodyInfer<'_> {
             let sup = self.ctx.resolve_row(&c.sup);
             let declared = self.is_declared_local_set(c);
             let mut vars: Vec<RowVar> = sup.vars().filter(|_| !declared).collect();
-            vars.sort_by_key(|v| restrained.contains(v));
+            vars.sort_by_key(strictness);
             match vars.first().copied() {
                 Some(v) => {
                     let minus: Vec<RowElem> = sup
