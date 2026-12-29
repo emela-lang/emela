@@ -139,7 +139,7 @@ impl Emitter<'_> {
                 self.internal(format!("unconverted closure in {}", f.name));
             }
             Value::MakeClosure { function, captures } => {
-                let fname = self.fn_names[ix(*function)].clone();
+                let fname = names::placeholder(ix(*function));
                 if captures.is_empty() {
                     let obj = self.static_closure(*function);
                     Self::assign(cx, dst, &obj);

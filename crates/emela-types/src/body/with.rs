@@ -339,7 +339,7 @@ impl BodyInfer<'_> {
             }
             (_, Some((cap, name))) => {
                 let cap_ty = self.infer_expr(*cap);
-                let tags = match self.ctx.shallow_resolve(&cap_ty) {
+                let tags = match self.ctx.shallow_resolved(cap_ty) {
                     Ty::Cap(tags, _) => tags,
                     Ty::Error => return None,
                     ty => {
@@ -401,7 +401,7 @@ impl BodyInfer<'_> {
             }
             (_, Some((cap, name))) => {
                 let cap_ty = self.infer_expr(*cap);
-                let tags = match self.ctx.shallow_resolve(&cap_ty) {
+                let tags = match self.ctx.shallow_resolved(cap_ty) {
                     Ty::Cap(tags, _) => tags,
                     Ty::Error => None?,
                     ty => {
