@@ -31,6 +31,8 @@ Monomorphic Core IR (after monomorphisation)
   5 handlers        a function that gets a handler known at compile time is
                     copied for it, and the lookup of the handler and the call
                     of its closure become a direct call
+  5 unmade values   in a program that waits, the code that only a value that
+                    nothing makes would reach is removed
   5 δ stage         one pass over the monomorphic copies: the fusion of a
                     match on Array.get, whose element type is concrete only
                     here, with ζ for the bindings it leaves, and then δ, the
@@ -43,15 +45,16 @@ Monomorphic Core IR (after monomorphisation)
 LIR (after lowering; heap passes after reference counting)
   5 LIR             analyses: escape, liveness, borrow, ownership;
                     passes: loops over arrays without the tests that are
-                    known to hold (before reference counting), SRA of tuples, rc cleanup with the borrow
+                    known to hold (before reference counting), SRA of
+                    tuples and records, reads of a product moved before
+                    a field of it is consumed, rc cleanup with the borrow
                     elision, DCE, borrow inference, switch normalisation,
                     and closure devirtualisation with closure SRA.
                     Drop specialisation is implemented but opt-in because
                     its measured size cost has no measured runtime gain.
                     Reuse (C4) moves what a match binds out of a value held
                     once and writes the next constructor of the same size
-                    into its cell; it is on by default. Record
-                    SRA rewrites nothing on the corpus and stays off.
+                    into its cell; it is on by default.
                     Suspension frame pruning is reserved.
 Lowering and code generation
   6 representation  string concat, value records (on by default in the
@@ -92,8 +95,7 @@ unchanged, and a build that sets the flags off gets exactly the previous output.
 because, with both on, the `effects` benchmark measured 0.86–0.91x on WASM and 0.85x on C across
 the isolated and integrated runs,
 the WASM output of the other 16 benchmark cases was byte-identical, and the passes are covered end to
-end by `crates/emela-driver/tests/opt/closure_sra.rs`. Record SRA stays off because it rewrites
-nothing on the corpus.
+end by `crates/emela-driver/tests/opt/closure_sra.rs`.
 
 The same shape, `|n| n + 1` made and only called in one function, is what E5 turns into a direct call
 and what closure SRA removes the record of; the lifted function is specialised on its scalar
@@ -148,6 +150,28 @@ the functions, and the program has no scheduler. The layer `Process` opens the h
 TCP, whose operations wait, so before this every program that opens it had the scheduler. A program
 that opens `Process` and only prints went from 154 KB to 8 KB on JS, from 126 KB to 16 KB on WASM,
 and from 18,257 to 342 lines of C.
+
+### Code for values that nothing makes
+
+The scheduler is a module of the library written in Emela. The same queues and waits serve tasks,
+withs, clocks and calls of the host, so a program that only waited for the host had the code for all
+of them. `opt::unmade` runs on a program that keeps the scheduler, after its handlers are resolved.
+It starts with the roots and no value, and follows the code that can run: a constructor that this code
+applies makes a value, and an arm can run only if a value that it matches is made. What the fixed
+point leaves out cannot run. The pass removes those arms, the bodies of functions with a parameter
+that has no value, and the bodies of operations that nothing calls; the functions that only they
+called go when the module is monomorphized again.
+
+A constructor counts for the type it is applied at. So a map of tasks, into which the scheduler
+inserts, does not keep the code that balances a map of sleepers, into which only a clock does. Where
+a value may get another type (a function type stands for one with more effects, and `Any` for every
+type) it counts for the whole enum.
+
+Measured on the 124 programs of the tests that wait: the output shrank by 16% on JS, 12% on C and 9%
+on WASM, and by up to 31%, 29% and 23% for a program that only waits for the host. The compiler
+executed 4% to 8% fewer instructions for five of them on C, since the later passes and the backend get a
+smaller module, and clang 10% to 25% fewer at `-O0`. In a program without the scheduler the pass found
+next to nothing (0.0% to 0.1% of the output), so it does not run there.
 
 ### Compile-time evaluation (ceval)
 
@@ -375,6 +399,51 @@ The test and the two ways after it cost code. The programs pinned in `bytes_stab
 to 1.7%, and the two that contain the scheduler by 4.9% and 5.1%. The C source of the five programs
 above grows by 1.7% to 6.3%.
 
+### A product that holds its fields
+
+A tuple or record holds a reference to each of its fields for as long as it remains live. While the
+product is live, any field read from it has at least two references, which forces `Array.set` to
+copy the array and stops `reuse` from claiming cells.
+
+SRA removes local tuples and records that are built only to be read (such as `(xs, ys) match`),
+including those with reference fields. Because reference counting runs later, ownership is computed
+directly from the remaining field variables; aggregates that may hold a finalizer stay intact so
+finalizers run at the same point. Record SRA was previously off by default because no corpus program
+had an all-scalar record; with reference fields it replaces 35 records across 18 of 212 programs
+with no size growth, so it is now on by default.
+
+Measured on x86-64 (ms before and after, medians of 7 alternating runs with startup subtracted,
+gcc 14 / clang / WASM): a merge sort using `(xs, ys) match` drops from 308 to 109, 315 to 111, and
+646 to 153 (allocations drop from 938,000 to 80,000); a `List` pipeline with `List.sort` drops from
+210 to 139, 203 to 126, and 337 to 187. Removing the tuple leaves no cell for a constructor to
+reuse, yet expression-tree rewriting still improves (128 to 113, 127 to 117, 195 to 165). The
+measured binaries shrink by 1% to 2%.
+
+Products passed in from outside keep their own cell, so a record update such as
+`S(cells: Array.set(s.cells, i, v), ..s)` still reads the remaining fields of `s` after the call and
+keeps `s` live across it. `field_reads` runs at the end of `run_mid` (before `state_machines`) and
+hoists those later reads in front of the first consuming statement after the last non-read use of
+`s`, on sequences where control reaches a later read. `s` is then dead before the call, letting
+reference counting, `defer`, and `reuse` move the fields out of its cell and allowing `Array.set` to
+write in place. Because values are immutable and a one-variant product always has its fields,
+hoisting is safe for any type that holds no finalizer. Where a read moves across a suspension point,
+the frame saves the later-read fields instead of the whole product.
+
+Measured in the same way, on programs where SRA alone makes no change:
+
+| Program | gcc | clang | WASM |
+|---|---|---|---|
+| record with an `Array` of 1,024 elements, one element set | 216 to 4 | 253 to 4 | 1337 to 12 |
+| same inside a suspending function | 360 to 9 | 370 to 7 | 2080 to 26 |
+| nested record with an `Array` | 280 to 8 | 291 to 6 | 1388 to 18 |
+| record with a `Map`, one entry replaced | 129 to 56 | 130 to 51 | 225 to 117 |
+| response with a `List` of headers, entries prepended | 103 to 56 | 146 to 53 | 198 to 95 |
+| order with a `List` of lines, each line rewritten | 152 to 108 | 132 to 90 | 208 to 157 |
+
+Hoisting field reads can leave a parameter with no unconsumed view. Borrow inference then keeps that
+parameter owned, so a caller that retains the value emits an extra `dup` (JSON writing makes 2% to
+6% more `dup`s, with no measured change in runtime).
+
 ## Terms
 
 | Term | Meaning |
@@ -425,12 +494,13 @@ changing behaviour is not.
 | [`crates/emela-core/src/opt/elementwise.rs`](../crates/emela-core/src/opt/elementwise.rs) | The group that makes one loop of a chain of array operations, after monomorphisation. |
 | [`crates/emela-core/src/opt/handlers.rs`](../crates/emela-core/src/opt/handlers.rs) | The static resolution of handlers and the removal of those that nothing uses, after monomorphisation. |
 | [`crates/emela-core/src/opt/suspension.rs`](../crates/emela-core/src/opt/suspension.rs) | Whether a program can still suspend once its handlers are resolved. |
+| [`crates/emela-core/src/opt/unmade.rs`](../crates/emela-core/src/opt/unmade.rs) | The removal of the code for values that nothing makes, in a program that can suspend. |
 | [`crates/emela-core/src/opt/fusion/`](../crates/emela-core/src/opt/fusion/) | The fusion laws: the registry, their order and their budget. |
 | [`crates/emela-core/src/opt/loop/`](../crates/emela-core/src/opt/loop/) | Loop transformations: the unswitch, the removal of loop-invariant loop variables and the split of loop variables that are enums of numbers, tuples or records; LICM and induction variables are reserved. |
 | [`crates/emela-core/src/opt/analysis/`](../crates/emela-core/src/opt/analysis/) | The shared Core IR analyses: effects and defects, uses, call graph, ranges, equal sizes of arrays. |
 | [`crates/emela-lir/src/opt/mod.rs`](../crates/emela-lir/src/opt/mod.rs) | The LIR stages (`run_flow`, `run_mid`, `run_heap`), `Stats`, the shared analyses. |
 | [`crates/emela-lir/src/opt/analysis/`](../crates/emela-lir/src/opt/analysis/) | The shared LIR analyses: escape, liveness, borrow, ownership. |
-| [`crates/emela-lir/src/opt/`](../crates/emela-lir/src/opt/) | The LIR passes: loops over arrays without the tests that are known to hold (`array_loops`), SRA of tuples (records behind a flag), rc cleanup with the borrow elision, DCE, borrow inference and switch normalisation (E4), on by default. Switch normalisation writes the canonical case form the backends read: sorted and distinct keys, one case for the bodies that are the same sequence, and a direct block when every arm is that body. Drop specialisation is opt-in: with it on the M3 measurement grew the native binary by up to 7.5% and the C source by up to 3.7%, with no measured runtime gain. Reuse (`defer` and `reuse`, C4) is on by default. Record SRA rewrites nothing on the corpus and is off by default. Closure devirtualisation (E5/PR-037) and closure SRA of a record's scalar captures (C5/PR-043, after E5) are on by default as of the default change recorded above; suspension frame pruning is reserved. |
+| [`crates/emela-lir/src/opt/`](../crates/emela-lir/src/opt/) | The LIR passes: loops over arrays without the tests that are known to hold (`array_loops`), SRA of tuples and records, reads of a product moved before a field of it is consumed (`field_reads`), rc cleanup with the borrow elision, DCE, borrow inference and switch normalisation (E4), on by default. Switch normalisation writes the canonical case form the backends read: sorted and distinct keys, one case for the bodies that are the same sequence, and a direct block when every arm is that body. Drop specialisation is opt-in: with it on the M3 measurement grew the native binary by up to 7.5% and the C source by up to 3.7%, with no measured runtime gain. Reuse (`defer` and `reuse`, C4) is on by default. Closure devirtualisation (E5/PR-037) and closure SRA of a record's scalar captures (C5/PR-043, after E5) are on by default as of the default change recorded above; suspension frame pruning is reserved. |
 | [`crates/emela-lir/src/analysis/reach.rs`](../crates/emela-lir/src/analysis/reach.rs) | The target-independent reachability analysis: called and referenced functions, performed handler operations and reachable externals, on the Flow and Heap IR. `prune_functions` removes neither-called-nor-referenced functions behind `LirRules::prune` (off by default). Both backends read the same analysis for bodies and host imports. |
 | [`crates/emela-codegen-c/`](../crates/emela-codegen-c/) | The C backend: representation and layout; a canonical switch is one C `switch` with a label per key. |
 | [`crates/emela-codegen-wasm/`](../crates/emela-codegen-wasm/) | The WASM backend: representation (records and tuples by value by default, array elements inline only with E2), dead code elimination, and the switch encoding (`br_table` or the chain of `if`s, chosen from the canonical keys). `WasmOptions::boxed()` restores the pre-E1-step-6 representation. |

@@ -40,6 +40,9 @@ pub struct CoreSource {
     /// The module name (`List`, `Prelude`), as given by `emela_core::core_sources()`.
     pub module: String,
     pub text: String,
+    /// The file the text was read from (`[cmd.lib-dir]`). `None` for a source built into the
+    /// compiler.
+    pub file: Option<PathBuf>,
 }
 
 impl CoreSource {
@@ -50,14 +53,18 @@ impl CoreSource {
             .map(|(module, text)| CoreSource {
                 module: (*module).to_owned(),
                 text: (*text).to_owned(),
+                file: None,
             })
             .collect()
     }
 
-    /// The virtual path in the source table: `<core>/list.emel` for `List`, `<core>/int64.emel`
-    /// for `Int64`, and `<core>/std/console.emel` for `Std.Console` (module name segments become
-    /// directories).
+    /// The path in the source table: the file of the source, else a virtual path:
+    /// `<core>/list.emel` for `List`, `<core>/int64.emel` for `Int64`, and
+    /// `<core>/std/console.emel` for `Std.Console` (module name segments become directories).
     fn path(&self) -> PathBuf {
+        if let Some(file) = &self.file {
+            return file.clone();
+        }
         let mut path = PathBuf::from(CORE_DIR);
         push_module_path(&mut path, &self.module);
         path
@@ -420,6 +427,9 @@ impl<P> Backend<P> for NoJsBackend {
 /// read only when an import reaches them. The others always are: a source uses them without an
 /// import (`[module.resolution]`), and so does the compiler. A module that no import reaches adds
 /// nothing to the others: an impl is in the module of its trait or its type (`[trait.impl]`).
+///
+/// Every module of std is read when they come from a directory (`[cmd.lib-dir]`). Who names one is
+/// developing them, and gets their errors whatever the input imports.
 pub fn check<F: Frontend>(
     fs: &dyn FileSystem,
     input: &Input,
@@ -460,7 +470,9 @@ fn check_reading<F: Frontend>(
     // Bundled core sources. A source module with the same name is hidden, and a reserved name
     // diagnostic is reported.
     let mut core_texts: ArenaMap<ModuleId, String> = ArenaMap::default();
+    let mut all_std = all_std;
     for source in frontend.core_sources() {
+        all_std |= source.file.is_some();
         let name = emela_resolve::ModuleName::parse(&source.module);
         let (id, shadowed) = analysis.modules.add_core(name, source.path());
         resolve_diagnostics.extend(shadowed);
@@ -527,7 +539,8 @@ fn check_reading<F: Frontend>(
         analysis.entry = analysis
             .modules
             .iter()
-            .find(|(_, data)| same_path(&data.file, entry))
+            // A bundled module read from the file of the entry (`[cmd.lib-dir]`) is not the entry.
+            .find(|&(id, data)| !analysis.modules.is_core(id) && same_path(&data.file, entry))
             .map(|(id, _)| id);
     }
 
@@ -688,6 +701,10 @@ fn with_lints<F: Frontend>(
 /// For a single file, whether a name resolution diagnostic concerns the entry or a reached
 /// module. Name errors only count for the entry file, and duplicates only when that module name
 /// was reached.
+///
+/// The module is looked up, not only the path in the source table: with `EMELA_LIB_DIR`
+/// (`[cmd.lib-dir]`), a bundled module that was read may have the path of a file beside the entry,
+/// which was not reached.
 fn concerns_reached(
     diagnostic: &emela_resolve::Diagnostic,
     input: &Input,
@@ -704,7 +721,9 @@ fn concerns_reached(
         .entry
         .as_deref()
         .is_some_and(|entry| same_path(&diagnostic.file, entry))
-        || analysis.sources.file_id(&diagnostic.file).is_some()
+        || analysis.files.iter().any(|(module, _)| {
+            !analysis.modules.is_core(module) && analysis.modules[module].file == diagnostic.file
+        })
 }
 
 /// The `emela build` stage: emits JS if checks pass and writes it to `out_dir`. Returns the path

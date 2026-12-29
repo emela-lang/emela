@@ -337,7 +337,7 @@ pub(super) fn normalize(path: &Path) -> String {
 
 /// Turns a specifier relative to `lib/` (`./a/../b.mjs`) into a path from `lib/` with `.` and `..`
 /// collapsed (`b.mjs`). `None` if it leaves `lib/`.
-pub(super) fn lib_relative(spec: &str) -> Option<String> {
+pub fn lib_relative(spec: &str) -> Option<String> {
     let mut parts: Vec<&str> = Vec::new();
     for part in spec.split('/') {
         match part {

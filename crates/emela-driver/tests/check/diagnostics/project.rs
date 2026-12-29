@@ -378,10 +378,12 @@ fn test_core() -> Vec<CoreSource> {
         CoreSource {
             module: "String".into(),
             text: "@intrinsic\npub fn length(s: String) -> Int\n".into(),
+            file: None,
         },
         CoreSource {
             module: "Prelude".into(),
             text: "pub fn identity[A](x: A) -> A { x }\n".into(),
+            file: None,
         },
     ]
 }
@@ -444,6 +446,7 @@ fn test_core_with_std() -> Vec<CoreSource> {
     .map(|(module, text)| CoreSource {
         module: module.into(),
         text: text.into(),
+        file: None,
     })
     .into()
 }

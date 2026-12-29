@@ -1222,3 +1222,95 @@ fn pure(pure: Int) -> Int {
         (identifier)
         (identifier))
       (identifier))))
+
+==================
+fn-level delegation with `by`, and `by` as a name
+==================
+
+impl Wrapper: Service {
+  fn total by self.inner.total
+  fn label by |w| w.name
+}
+
+handler Logging(inner: use Repo): Repo {
+  fn find by self.inner.find
+
+  handler Cursor(rows: use Rows): Rows {
+    fn next by self.rows.next
+  }
+}
+
+fn by(by: Int) -> Int { by }
+
+---
+
+(source_file
+  (impl_declaration
+    (type_reference
+      (type_identifier))
+    (type_reference
+      (type_identifier))
+    (declaration_list
+      (function_declaration
+        (identifier)
+        (field_expression
+          (field_expression
+            (self)
+            (identifier))
+          (identifier)))
+      (function_declaration
+        (identifier)
+        (lambda
+          (lambda_parameters
+            (lambda_parameter
+              (identifier)))
+          (field_expression
+            (identifier)
+            (identifier))))))
+  (handler_declaration
+    (type_identifier)
+    (field_list
+      (field
+        (identifier)
+        (capability_type
+          (type_reference
+            (type_identifier)))))
+    (type_reference
+      (type_identifier))
+    (declaration_list
+      (function_declaration
+        (identifier)
+        (field_expression
+          (field_expression
+            (self)
+            (identifier))
+          (identifier)))
+      (handler_declaration
+        (type_identifier)
+        (field_list
+          (field
+            (identifier)
+            (capability_type
+              (type_reference
+                (type_identifier)))))
+        (type_reference
+          (type_identifier))
+        (declaration_list
+          (function_declaration
+            (identifier)
+            (field_expression
+              (field_expression
+                (self)
+                (identifier))
+              (identifier)))))))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_reference
+          (type_identifier))))
+    (type_reference
+      (type_identifier))
+    (block
+      (identifier))))

@@ -6,7 +6,7 @@ use std::path::Path;
 use emela_resolve::{DiagnosticKind, NameError, NotTail};
 use line_index::TextRange;
 
-use super::{Diagnostic, Location, NAMED_ITEM_SUGGESTION, Severity, Span};
+use super::{Diagnostic, Location, Severity, Span};
 use crate::diagnostic::code;
 use crate::source::SourceDb;
 
@@ -257,13 +257,15 @@ impl Diagnostic {
             }
             DiagnosticKind::DeprecatedUse { effect, rewrite } => {
                 help = Some(match rewrite {
-                    Some(emela_resolve::DeprecatedRewrite::InPlace { alias, op }) => format!(
+                    emela_resolve::DeprecatedRewrite::InPlace { alias, op } => format!(
                         "write `{alias} <- {effect}` before the statement, and call `{alias}.{op}` here"
                     ),
-                    Some(emela_resolve::DeprecatedRewrite::Binding { alias }) => {
+                    emela_resolve::DeprecatedRewrite::Binding { alias } => {
                         format!("write `{alias} <- {effect}`")
                     }
-                    None => format!("write `x <- {effect}`, or {NAMED_ITEM_SUGGESTION}"),
+                    emela_resolve::DeprecatedRewrite::Named { name } => format!(
+                        "write `{name} <- {effect}`, or bind it: `with {name} = {effect} {{ ... }}`"
+                    ),
                 });
                 (
                     Severity::Warning,
@@ -279,8 +281,10 @@ impl Diagnostic {
                     format!("`{old}` was renamed `{new}`"),
                 )
             }
-            DiagnosticKind::EffectAliasAsValue { name } => {
-                help = Some(format!("for a fixed value, use {NAMED_ITEM_SUGGESTION}"));
+            DiagnosticKind::EffectAliasAsValue { name, effect } => {
+                help = Some(format!(
+                    "to pass the capability that provides `{effect}`, bind it: `with {name} = {effect} {{ ... }}`"
+                ));
                 (
                     Severity::Error,
                     code::EFFECT_ALIAS_MISUSE,
@@ -479,7 +483,6 @@ impl Diagnostic {
                     NotTail::EscapeTarget => {
                         "the arms of this `escape` can run after it".to_owned()
                     }
-                    NotTail::EscapeArm => "it is in an arm of this `escape`".to_owned(),
                     NotTail::Divert => "postfix `!` matches on its result".to_owned(),
                     NotTail::Rejoin { named: false } => {
                         "it is inside the target of the escape that this `?` stands for".to_owned()

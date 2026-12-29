@@ -17,6 +17,7 @@ mod diagnostic;
 mod frontend;
 mod ide;
 mod js_host;
+mod library;
 mod output;
 mod pipeline;
 mod profile;
@@ -69,6 +70,7 @@ pub use ide::signature::SignatureInfo;
 pub use ide::structure::{FoldKind, FoldRange, folding_ranges, selection_ranges};
 pub use ide::tokens::{SemanticToken, TokenKind};
 pub use js_host::{JS_HOST_ENV, JsHost, NODE_ENV, js_host, js_host_program};
+pub use library::{LIB_DIR_ENV, Library, lib_dir};
 pub use output::{BuildOutput, OutputFile, write_files, write_output};
 pub use pipeline::{
     Backend, CORE_DIR, Checked, CoreSource, Frontend, LexOnly, NoJsBackend, Parsed, RunOptions,
