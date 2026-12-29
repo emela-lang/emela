@@ -98,6 +98,155 @@ fn tickers() {
     ));
 }
 
+/// Two set type parameters in one set of a type (`Node[{ M, R }]`): an element that either could
+/// take goes to one that can. `mixed` puts `Clock` into `M`, since `R` has to be `Immediate`;
+/// `section` gives `container` the `M` of the children only; the `M` of `widen` is decided by its
+/// argument, also through a binding, so the rest is its `R`.
+#[test]
+fn an_element_goes_to_the_set_parameter_that_can_take_it() {
+    insta::assert_snapshot!(render_bodies(
+        r#"
+effect Screen {
+  fn draw(text: String) -> ()
+}
+
+effect Clock {
+  suspend fn wait() -> ()
+}
+
+type Node[M](mount: fn() -> () fails {} uses { M })
+
+fn label[R: Immediate, M](text: fn() -> String fails {} uses { R }) -> Node[{ Screen, R, M }] {
+  Node(mount: || {
+    screen <- Screen
+    screen.draw(text())
+  })
+}
+
+fn ticking() -> Node[{ Screen, Clock }] {
+  Node(mount: || {
+    clock <- Clock
+    clock.wait()
+  })
+}
+
+fn mixed() -> List[Node[{ Screen, Clock }]] {
+  [ticking(), label(|| "a")]
+}
+
+fn container[M, R: Immediate](
+  title: fn() -> String fails {} uses { R },
+  children: List[fn() -> Node[M] fails {} uses { R }],
+) -> Node[{ Screen, M, R }] {
+  Node(mount: || {
+    screen <- Screen
+    screen.draw(title())
+    children.each(|child| {
+      node = child()
+      (node.mount)()
+    })
+  })
+}
+
+fn section[M, R: Immediate](
+  title: fn() -> String fails {} uses { R },
+  children: List[fn() -> Node[M] fails {} uses { R }],
+) -> Node[{ Screen, M, R }] {
+  container(|| "section #{title()}", children)
+}
+
+fn widen[M, R](node: Node[M]) -> Node[{ M, R }] {
+  Node(mount: || (node.mount)())
+}
+
+fn widened[M, R](node: Node[M]) -> Node[{ M, R }] {
+  same = widen(node)
+  same
+}
+"#
+    ));
+}
+
+/// What a set type parameter gets of another set is compared without what is written out next to
+/// it: `split` takes `Late` itself, so only `Missing` has to fit, and it goes to `E`, since the
+/// result type says that `F` is empty.
+#[test]
+fn an_element_written_out_does_not_have_to_fit_a_set_parameter() {
+    insta::assert_snapshot!(render_bodies(
+        r#"
+error Missing
+
+error Late
+
+type Try[E](run: fn() -> Int fails E uses {})
+
+type Split[F, E](first: Try[F], second: Try[E])
+
+fn same[E](run: fn() -> Int fails E uses {}) -> Try[E] {
+  Try(run: run)
+}
+
+fn split[F, E](t: Try[Late | F | E]) -> Split[F, E] {
+  Split(first: Try(run: || 1), second: Try(run: || 2))
+}
+
+fn bounded(t: Try[Late | Missing]) -> Int {
+  1
+}
+
+fn parts(late: Bool) -> Split[{}, Missing] {
+  t = same(|| if late { fail Late } else { fail Missing })
+  _ = bounded(t)
+  split(t)
+}
+"#
+    ));
+}
+
+/// What no set type parameter can take is still an error: `Clock` with only an `Immediate` one
+/// (E4302), and an effect that the result type does not have (E4301).
+#[test]
+fn an_element_that_no_set_parameter_can_take() {
+    insta::assert_snapshot!(render_bodies(
+        r#"
+effect Clock {
+  suspend fn wait() -> ()
+}
+
+effect Log {
+  fn info(text: String) -> ()
+}
+
+type Node[M](mount: fn() -> () fails {} uses { M })
+
+fn quiet[Q: Immediate, R: Immediate](
+  f: fn() -> () fails {} uses { Q },
+  g: fn() -> () fails {} uses { R },
+) -> Node[{ Q, R }] {
+  Node(mount: || {
+    f()
+    g()
+  })
+}
+
+fn waits() -> Node[Clock] {
+  quiet(|| (), || {
+    clock <- Clock
+    clock.wait()
+  })
+}
+
+fn widen[M, R](node: Node[M]) -> Node[{ M, R }] {
+  Node(mount: || (node.mount)())
+}
+
+fn narrowed(node: Node[{ Clock, Log }]) -> Node[Clock] {
+  widen(node)
+}
+"#
+    ));
+}
+
 /// Sets written in type argument positions (spec 9.2). Error sets are joined with `|`; effect sets
 /// are wrapped in braces. An empty `{}` fits either position. A set in a non-set type argument
 /// position is E3008.
