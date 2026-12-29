@@ -4,10 +4,10 @@
 use crate::common;
 
 use emela_resolve::ModuleId;
-use emela_resolve::hir::{DefModule, Program};
+use emela_resolve::hir::{DefData, DefKind, DefModule, Program};
 use emela_types::{CheckOptions, KnownTypes, ProgramTypes, check_program, check_program_knowing};
 
-use common::{resolve_main, resolve_main_with};
+use common::resolve_main;
 
 /// Uses fns, handlers and layers of the core whose types, requirements and waiting parts are
 /// inferred, in definitions of every kind, with errors among them.
@@ -80,14 +80,23 @@ fn main() {
 }
 "##;
 
-/// What is in the core, from the check of a program with nothing of its own.
-fn core() -> KnownTypes {
-    let (program, _, _) = resolve_main("");
+/// What is in the core that `src` reads, from the check of a program with only the imports of `src`.
+fn core_of(src: &str) -> KnownTypes {
+    let imports = src
+        .split_inclusive('\n')
+        .filter(|line| line.starts_with("import "));
+    let (program, _, _) = resolve_main(&imports.collect::<String>());
     KnownTypes::new(&program, &check_program(&program)).expect("the core has no diagnostics")
 }
 
 fn in_core(program: &Program, module: ModuleId) -> bool {
     program.modules[module].is_core
+}
+
+/// Whether `data` is a fn that the core defines.
+fn is_core_fn(program: &Program, data: &DefData) -> bool {
+    let core = matches!(data.module, DefModule::Source(module) if in_core(program, module));
+    core && data.kind == DefKind::Fn
 }
 
 /// Everything the tables have about definitions, and about the expressions outside the core.
@@ -122,7 +131,7 @@ fn tables(program: &Program, types: &ProgramTypes) -> Vec<String> {
 
 #[test]
 fn known_types_are_what_inference_finds() {
-    let core = core();
+    let core = core_of(PROGRAM);
     let (program, main, _) = resolve_main(PROGRAM);
     let options = CheckOptions {
         entry: Some(main),
@@ -147,8 +156,9 @@ fn known_types_are_what_inference_finds() {
 /// The tables have nothing for the expressions in the core.
 #[test]
 fn the_bodies_of_the_core_are_not_inferred() {
-    let (program, _, _) = resolve_main("fn f() { [1].map(|x| x) }");
-    let types = check_program_knowing(&program, &CheckOptions::default(), &core());
+    let src = "fn f() { [1].map(|x| x) }";
+    let (program, _, _) = resolve_main(src);
+    let types = check_program_knowing(&program, &CheckOptions::default(), &core_of(src));
     let typed = |core: bool| {
         types
             .exprs
@@ -160,29 +170,36 @@ fn the_bodies_of_the_core_are_not_inferred() {
     assert!(typed(false) > 0);
 }
 
-/// Types known from other modules of the core are not used: their definitions would be taken for
-/// those of this program.
+/// Types known from a core with other definitions are not used: they would be taken for the types
+/// of the definitions here.
 #[test]
 fn a_program_that_reads_another_core_is_inferred() {
-    let core = core();
-    let (program, _, _) = resolve_main_with("fn f() { 1 }", &[("Extra", "pub fn g() { 2 }")]);
-    let types = check_program_knowing(&program, &CheckOptions::default(), &core);
-    assert!(types.has_core);
-    let g = program
+    let src = "fn f() { 1 }";
+    let core = core_of(src);
+    let (mut program, _, _) = resolve_main(src);
+    let (other, _) = program
         .defs
         .iter()
-        .find(|(_, d)| {
-            d.name == "g" && matches!(d.module, DefModule::Source(m) if in_core(&program, m))
-        })
+        .find(|(_, data)| is_core_fn(&program, data))
         .unwrap();
-    assert!(types.sigs.get(g.0).is_some());
+    program.defs[other].name = "other".into();
+    let types = check_program_knowing(&program, &CheckOptions::default(), &core);
+    assert!(types.has_core);
+    assert!(types.sigs.get(other).is_some());
 }
 
 /// Nothing is kept of a core with an error in it, which the next check has to report again.
 #[test]
 fn a_core_with_diagnostics_is_not_known() {
-    let (program, _, _) = resolve_main_with("", &[("Extra", "pub fn g() -> String { 2 }")]);
-    let types = check_program(&program);
+    let (program, _, _) = resolve_main("fn f() -> String { 2 }");
+    let mut types = check_program(&program);
     assert_eq!(types.diags.len(), 1);
+    assert!(KnownTypes::new(&program, &types).is_some());
+    types.diags[0].span = program
+        .defs
+        .values()
+        .find(|data| is_core_fn(&program, data))
+        .unwrap()
+        .span;
     assert!(KnownTypes::new(&program, &types).is_none());
 }
