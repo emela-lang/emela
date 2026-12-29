@@ -36,6 +36,7 @@ mod capabilities;
 mod delegations;
 mod effects;
 mod errors;
+mod growth;
 mod handlers;
 mod items;
 mod lambdas;
@@ -1420,7 +1421,7 @@ impl<'a> BodyInfer<'a> {
             self.require_traits(&params, &args, span);
             let mut fresh = FxHashMap::default();
             let instance = self.freshen(&substitute(&ty, &args, &rows), &mut fresh);
-            let instance = self.instance_sets(&ty, instance, &args, &rows);
+            let instance = self.instance_sets((def, span), &ty, instance, &args, &rows);
             self.deferred.push(DeferredRef {
                 def,
                 args: args.clone(),
@@ -2094,6 +2095,12 @@ struct DeferredRef {
 /// (`body/errors.rs`).
 #[derive(Clone)]
 pub(crate) struct InstanceSet {
+    /// The definition referred to.
+    pub(crate) of: DefId,
+    /// The definition that has the reference.
+    pub(crate) by: Option<DefId>,
+    /// The reference.
+    pub(crate) span: Span,
     pub(crate) inferred: Row,
     pub(crate) instance: RowVar,
     pub(crate) kind: SetKind,
