@@ -456,8 +456,8 @@ fn missing_impls(text: &str) -> Vec<(String, String)> {
 }
 
 /// `Never` has no impl of a trait it satisfies, which is an error only where the impl can be asked
-/// for: not in what takes a value of `Never`, or of a type that needs one, and not after a call
-/// that never returns.
+/// for: not in what takes a value of `Never`, or of a type that needs one, not after a call that
+/// never returns, and not in the `show` of an error that nothing fails with.
 #[test]
 fn an_impl_of_never_is_missing_only_where_it_can_be_called() {
     let decls = "\
@@ -482,6 +482,25 @@ trait Tag {
 }
 
 error Bad
+
+error Holds(x: Option[Never])
+
+error Shown
+
+impl Shown: Show {
+  fn show(self) { missing() }
+}
+
+fn missing() -> Never { Make.make() }
+
+fn hold() -> Int fails Holds { fail Holds(x: None) }
+
+fn show_none(x: Never) -> Int fails Shown {
+  _ = x
+  fail Shown
+}
+
+fn show_one() -> Int fails Shown { fail Shown }
 
 fn stop() -> Never fails Bad { fail Bad }
 
@@ -550,12 +569,19 @@ fn both[A: Make](n: Int, x: Option[A]) -> Option[A] {
         ("fill([])", vec![]),
         ("guarded(None)", vec![]),
         ("after()", vec![]),
+        ("hold() escape { Holds(Some(_)) -> missing() }", vec![]),
+        ("List.map([], show_none)", vec![]),
         ("made()", vec![make.clone()]),
         ("empty([])", vec![make.clone()]),
         ("before([])", vec![make.clone()]),
         ("caught()", vec![make.clone()]),
         ("either(0)", vec![make.clone()]),
-        ("both(0, None)", vec![make]),
+        ("both(0, None)", vec![make.clone()]),
+        (
+            "hold() escape { Holds(None) -> missing() }",
+            vec![make.clone()],
+        ),
+        ("show_one()", vec![make]),
     ] {
         let text = format!("{decls}\nfn main() {{\n  {main}\n}}\n");
         assert_eq!(missing_impls(&text), missing, "{main}");
@@ -563,41 +589,31 @@ fn both[A: Make](n: Int, x: Option[A]) -> Option[A] {
 }
 
 /// A type has values if one can be made in finitely many steps, whatever holds what and whichever
-/// type is looked at first.
+/// type is looked at first. The program makes the values in `made`, at other types.
 #[test]
 fn which_types_need_a_value_of_never() {
     let chain = "enum Chain[A] {\n  Link(Chain[A])\n  End(A)\n}\n";
     let ended = "enum Chain[A] {\n  Link(Chain[A])\n  End(A)\n  Empty\n}\n";
-    let pair = "type Outer[A](inner: Inner[A], x: A)\n\ntype Inner[A](outer: Outer[A])\n";
     let even = "enum Even[A] {\n  Even(Odd[A])\n  Zero\n}\n\nenum Odd[A] {\n  Odd(Even[A])\n}\n";
     let boxed = "type Box[A](x: A)\n";
     // Holds itself with ever larger arguments.
     let grown = "enum Tree[A] {\n  Branch(Tree[List[A]], Tree[Option[A]])\n  Leaf(A)\n}\n";
-    let grown_pair = "enum Tree[A] {\n  Branch(Tree[List[A]], Tree[(A, Int)])\n  Leaf(A)\n}\n";
-    for (decls, ty, has_values) in [
-        (chain, "Chain[A]", false),
-        (chain, "(Int, Chain[(A, Int)])", false),
-        (chain, "Chain[Option[A]]", true),
-        (ended, "Chain[A]", true),
-        (pair, "Outer[A]", false),
-        (pair, "Inner[A]", false),
-        (pair, "List[Inner[A]]", true),
-        (even, "Even[A]", true),
-        (even, "(Even[A], Odd[A])", true),
-        (even, "(Odd[A], Even[A])", true),
-        (
-            boxed,
-            "Box[Box[Box[Box[Box[Box[Box[Box[Box[Box[A]]]]]]]]]]",
-            false,
-        ),
-        (boxed, "Box[fn(A) -> A]", true),
-        (grown, "Tree[A]", true),
-        (grown_pair, "Tree[A]", false),
+    for (decls, made, ty, has_values) in [
+        (chain, "Link(End(1))", "Chain[A]", false),
+        (chain, "Link(End(1))", "(Int, Chain[(A, Int)])", false),
+        (chain, "Link(End(None))", "Chain[Option[A]]", true),
+        (ended, "[Link(End(1)), Empty]", "Chain[A]", true),
+        (even, "Even(Odd(Zero))", "Even[A]", true),
+        (even, "Even(Odd(Zero))", "(Even[A], Odd[A])", true),
+        (even, "Even(Odd(Zero))", "(Odd[A], Even[A])", true),
+        (boxed, "Box(Box(1))", "Box[Box[Box[Box[A]]]]", false),
+        (boxed, "Box(|x: Int| x)", "Box[fn(A) -> A]", true),
+        (grown, "Branch(Leaf([1]), Leaf(None))", "Tree[A]", true),
     ] {
         let text = format!(
             "trait Make {{\n  fn make() -> Self\n}}\n\n{decls}\n\
              fn remake[A: Make](x: {ty}) -> A {{\n  _ = x\n  Make.make()\n}}\n\n\
-             fn main() {{\n  List.map([], remake)\n}}\n"
+             fn main() {{\n  _ = {made}\n  List.map([], remake)\n}}\n"
         );
         assert_eq!(!missing_impls(&text).is_empty(), has_values, "{decls}{ty}");
     }

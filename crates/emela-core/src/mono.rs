@@ -63,7 +63,6 @@
 
 mod debug;
 mod derive;
-mod reach;
 
 use std::collections::VecDeque;
 
@@ -120,12 +119,16 @@ pub struct Monomorphized {
     pub roots: Vec<FnId>,
     /// Per function of `module`, the function of the input it copies.
     pub origins: ArenaMap<FnId, FnId>,
-    /// Trait functions that can be called for a type without an impl ([`reach`]), as `Show.show`
+    /// Trait functions that code that can run may call for a type without an impl, as `Show.show`
     /// and the type's name. The type checker accepts only types with an impl, and `Never`, so this
     /// guards against the two disagreeing: such a call reaches the trait function's body, which
     /// panics. A generic root instantiated at `Any` is an exported fn, whose parameters and return
     /// value are boundary types (E5101), so it gets no value of a type parameter to call a trait
     /// function on.
+    ///
+    /// `Never` has no impl, and code that needs a value of it does not run: `List.map([], f)` makes
+    /// a copy of `f` that takes a `Never`, which nothing calls. So what can run is found on the
+    /// finished module ([`crate::opt::unmade::called`]), and only if an impl is missing.
     pub missing_impls: Vec<(String, String)>,
 }
 
@@ -147,7 +150,14 @@ pub fn monomorphize_traced(m: &Module, roots: &[FnId]) -> Monomorphized {
     let missing_impls = if mono.missing.is_empty() {
         Vec::new()
     } else {
-        reach::reached(&mono.out, &roots, mono.missing)
+        let called = crate::opt::unmade::called(&mono.out, &roots);
+        let mut calls = Vec::new();
+        for (f, call) in mono.missing {
+            if called.contains(&f) && !calls.contains(&call) {
+                calls.push(call);
+            }
+        }
+        calls
     };
     Monomorphized {
         module: mono.out,
@@ -243,8 +253,9 @@ struct Mono<'a> {
     memo: FxHashMap<TypeId, TypeId>,
     /// The variable types of the enclosing loops in the copy being defined, innermost last.
     loops: Vec<Vec<TypeId>>,
-    /// The copies of trait functions for types without an impl ([`Monomorphized::missing_impls`]).
-    missing: Vec<reach::Missing>,
+    /// The copies of trait functions for types without an impl, with what to say if they can be
+    /// called ([`Monomorphized::missing_impls`]).
+    missing: Vec<(FnId, (String, String))>,
     /// Derived impl functions whose bodies are not generated yet ([`Mono::derived_target`]).
     derived_work: Vec<derive::DerivedSpec>,
     /// Error enums whose display ([`Mono::error_display`]) is decided.
@@ -585,8 +596,7 @@ impl<'a> Mono<'a> {
         self.origins.insert(new, f);
         if missing {
             let ty = type_name(&self.out, &self.out.types, args[0]);
-            let call = (old.name.clone(), ty);
-            self.missing.push(reach::Missing { f: new, call });
+            self.missing.push((new, (old.name.clone(), ty)));
         }
         let t = Target {
             f: new,

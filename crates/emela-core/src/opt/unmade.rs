@@ -80,6 +80,19 @@ pub(crate) fn remove(m: &mut Module, roots: &[FnId]) -> u32 {
     removed
 }
 
+/// The functions of `m` that code that can run may call, with values for all their parameters.
+/// Monomorphization asks for them when an impl is missing
+/// ([`crate::mono::Monomorphized::missing_impls`]), in any program and before the handlers are
+/// resolved.
+pub(crate) fn called(m: &Module, roots: &[FnId]) -> FxHashSet<FnId> {
+    let mut live = Live::new(m);
+    live.roots(roots);
+    live.run();
+    (std::mem::take(&mut live.functions).into_iter())
+        .filter(|&f| live.arrive(&m.functions[f].params))
+        .collect()
+}
+
 /// Bodies that cannot run, by address. Nothing in the module moves between the analysis and
 /// [`cut`], which looks a body up before it changes what contains it, so an address names one body.
 type Dead = FxHashSet<*const Expr>;
@@ -162,11 +175,6 @@ impl<'a> Live<'a> {
                         self.give(m.locals[p].ty);
                     }
                 }
-            }
-        }
-        for display in m.error_display.values() {
-            if let ErrorDisplay::Impl(f) = *display {
-                self.reach(f);
             }
         }
         let traits = [m.traits.eq, m.traits.compare, m.traits.show];
@@ -395,10 +403,15 @@ impl<'a> Live<'a> {
         }
     }
 
+    /// Whether there may be values for all of `vars`.
+    fn arrive(&mut self, vars: &[Local]) -> bool {
+        let m = self.m;
+        vars.iter().all(|&x| self.has_value(m.locals[x].ty))
+    }
+
     /// Walks a body that runs once `vars` are bound. Whether it can end with a value.
     fn body(&mut self, vars: &[Local], body: &'a Expr) -> bool {
-        let m = self.m;
-        let runs = vars.iter().all(|&x| self.has_value(m.locals[x].ty));
+        let runs = self.arrive(vars);
         self.expr_if(runs, body)
     }
 
@@ -559,7 +572,15 @@ impl<'a> Live<'a> {
                 false
             }
             Expr::Fail(error) => {
-                self.expr(error);
+                if self.expr(error) {
+                    // The target shows it if it reaches the entry or a test.
+                    let ty = self.typer.type_of(error);
+                    if let Type::Enum(id, _) = *self.typer.ty(ty)
+                        && let Some(&ErrorDisplay::Impl(f)) = m.error_display.get(&id)
+                    {
+                        self.reach(f);
+                    }
+                }
                 false
             }
             _ => {
