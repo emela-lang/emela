@@ -49,8 +49,9 @@
 //!
 //! - **A loop with an accumulator as the reader.** `Array.fold` and a dot product are an
 //!   [`Expr::Loop`], and a temporary they read stays. The law would need the bound of the loop's
-//!   counter ([`sizes`] knows only counters of `ArrayMapRange`) and a place at the start of the
-//!   iteration for the element.
+//!   counter ([`sizes`] proves a counter that counts up from a known start under its guard, for
+//!   removing its tests; a loopified helper's counter starts at its parameter) and a place at
+//!   the start of the iteration for the element, inside the guard that bounds the counter.
 //! - **A size check in a function that is still called.** `sizes` reads one body. A check δ did not
 //!   copy, because the function is too large, says nothing.
 //! - **A producer that may stop the program.** An element that divides by an Int, or that still
