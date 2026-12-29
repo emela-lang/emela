@@ -36,9 +36,10 @@
 //! | [`analysis`] (`escape`, `liveness`, `borrow`, `ownership`) | — | every stage | `escape` and its parameter summary implemented (B3/PR-022); the others answer `Unknown` until B4/PR-023 and B6/PR-024 |
 //! | [`array_loops`] | [`Stats::array_loops`], [`Stats::array_fills`], [`Stats::array_loop_deopts`] | [`run_flow`] | the turns of a loop over arrays whose tests are known to hold run in a loop without them; `$Array.map_range` becomes a loop. [`LirRules::array_loops`], on by default |
 //! | borrow inference | [`Stats::borrow_functions`], [`Stats::borrow_params`], [`Stats::borrow_args`] | between `state_machines` and `insert_rc` | [`LirRules::borrow`], on by default (C2/PR-026). Not a rewrite: it writes the calling convention reference counting follows |
-//! | [`sra`] | [`Stats::sra_tuples`], [`Stats::sra_records`] | [`run_mid`] | scalar tuples; scalar records behind [`LirRules::sra_records`], off by default (C5/PR-043) |
+//! | [`sra`] | [`Stats::sra_tuples`], [`Stats::sra_records`] | [`run_mid`] | tuples, and records with [`LirRules::sra_records`] (C5/PR-043), on by default |
 //! | [`devirt`] | [`Stats::devirt`] | [`run_mid`] | closure records only called in their function (E5/PR-037), on by default |
 //! | [`closure_sra`] | [`Stats::sra_closures`] | [`run_mid`] | scalar captures of a closure record that E5 made direct, behind [`LirRules::sra_closures`], on by default (C5/PR-043) |
+//! | [`field_reads`] | [`Stats::field_reads`] | [`run_mid`] | the reads of a record or tuple move in front of the first statement that consumes one of its fields. [`LirRules::field_reads`], on by default |
 //! | [`rc`] cleanup | [`Stats::rc_pairs`], [`Stats::rc_borrow_pairs`] | [`run_heap`] | `dup`/`drop` pairs, with the local-base borrow elision on by default ([`LirRules::rc_borrow`], C1/PR-025) |
 //! | drop specialisation | [`Stats::drop_specialized`], [`Stats::drop_deopts`] | [`run_heap`] | a type-directed block drop for reference-free values behind [`LirRules::drop_spec`], opt-in (C3/PR-027) until its measured size cost pays for a runtime gain |
 //! | reuse / FBIP ([`defer`], [`reuse`]) | [`Stats::reuse`], [`Stats::unpacked`], [`Stats::rc_deferred`] | [`run_heap`] | the slots a `match` binds are moved out of a value held once, and its cell is written again by a constructor of the same size. [`LirRules::reuse`], on by default (C4) |
@@ -63,7 +64,7 @@
 //!
 //! [`LirRules`] has one flag per LIR pass that exists today ([`array_loops`], [`sra`] with its
 //! record half, its [`devirt`] extension and its closure half ([`LirRules::sra_closures`],
-//! [`closure_sra`]), the `rc` cleanup with its local-base borrow elision ([`LirRules::rc_borrow`]), [`dce`], drop
+//! [`closure_sra`]), [`field_reads`], the `rc` cleanup with its local-base borrow elision ([`LirRules::rc_borrow`]), [`dce`], drop
 //! specialisation ([`LirRules::drop_spec`], [`drop_spec`]), borrow inference
 //! ([`LirRules::borrow`], run by
 //! [`to_heap_with_options`](crate::to_heap_with_options) between `state_machines` and `insert_rc`),
@@ -71,7 +72,7 @@
 //! [`switch`]), and [`Options`] holds them. [`run_flow_with`], [`run_mid_with`] and
 //! [`run_heap_with`] take the options; [`run_flow`], [`run_mid`] and [`run_heap`] use
 //! [`Options::default`], which runs the loops over arrays, the M3 memory passes that pay for
-//! themselves — SRA, the `rc` cleanup with the local-base borrow elision, DCE and
+//! themselves — SRA, [`field_reads`], the `rc` cleanup with the local-base borrow elision, DCE and
 //! borrow inference — and the switch normalisation, which only joins identical bodies or removes
 //! a dispatch whose arms are all one body.
 //! Drop specialisation stays opt-in: with it on, the default build's native binary grew by up to
@@ -82,16 +83,14 @@
 //! code and 31% of C source in the linear algebra measured in `docs/optimization.md`. The reason
 //! for it is that the matrix product there takes a quarter to a sixth of the time at `n = 64`, and
 //! the programs that existed before the pass grow by about 0.1% of C source together.
-//! Record SRA, closure devirtualisation and closure SRA were off by default until M5/M6. That is
-//! now a default change, not a rule change: closure devirtualisation and closure SRA run by default
+//! Closure devirtualisation and closure SRA were off by default until M5/M6. That is now a default
+//! change, not a rule change: closure devirtualisation and closure SRA run by default
 //! because the `effects` benchmark measured 0.892–0.906x on WASM and 0.849–0.852x on C with both
 //! on, the WASM output of the other 16 benchmark cases was byte-identical, and the passes are
 //! covered end to end by `tests/opt/closure_sra.rs`. Frame pruning has no pass and no flag:
 //! [`frame_prune`] reports no stale saved slot on the corpus.
 //!
-//! [`LirRules::sra_records`] is off by default so that a default build's output, the WASM byte pins
-//! and the differential tests stay what they were. It only takes part when [`LirRules::sra`] is on
-//! too. [`LirRules::sra_closures`] only takes part when [`LirRules::devirt`] made the calls direct:
+//! [`LirRules::sra_records`] only takes part when [`LirRules::sra`] is on too. [`LirRules::sra_closures`] only takes part when [`LirRules::devirt`] made the calls direct:
 //! it removes the record E5 left as the environment of its own calls.
 
 pub mod analysis;
@@ -103,6 +102,7 @@ pub(crate) mod defer;
 pub mod devirt;
 pub mod drop_spec;
 pub(crate) mod escape;
+mod field_reads;
 pub mod frame_prune;
 mod rc;
 pub mod reuse;
@@ -134,6 +134,8 @@ pub struct Stats {
     pub sra_records: u32,
     /// Record candidates SRA left alone (a deopt), one per `make` bound by a `let`.
     pub sra_deopts: u32,
+    /// Reads of a field that [`field_reads`] moved up, or replaced by an earlier read of the field.
+    pub field_reads: u32,
     /// Closure records replaced by their captures (closure SRA, C5/PR-043), one per record.
     pub sra_closures: u32,
     /// Closure records left alone (a deopt), one per `make_closure` bound by a `let`.
@@ -197,6 +199,7 @@ impl Stats {
         self.sra_tuples += other.sra_tuples;
         self.sra_records += other.sra_records;
         self.sra_deopts += other.sra_deopts;
+        self.field_reads += other.field_reads;
         self.sra_closures += other.sra_closures;
         self.sra_closure_deopts += other.sra_closure_deopts;
         self.rc_pairs += other.rc_pairs;
@@ -230,11 +233,10 @@ pub struct LirRules {
     /// without them, and `$Array.map_range` of a function written in place becomes a loop
     /// ([`array_loops`]). On by default.
     pub array_loops: bool,
-    /// SRA at [`run_mid`]: non-escaping scalar tuples replaced by their fields.
+    /// SRA at [`run_mid`]: non-escaping tuples replaced by their fields.
     pub sra: bool,
-    /// SRA of records at [`run_mid`]: a non-escaping record whose fields are scalars is replaced
-    /// by its fields (C5/PR-043). Off by default, so a default build's output is unchanged. It has
-    /// no effect when [`sra`](Self::sra) is off. Closure records are the other half of C5:
+    /// SRA of records at [`run_mid`]: a non-escaping record is replaced by its fields (C5/PR-043).
+    /// On by default. It has no effect when [`sra`](Self::sra) is off. Closure records are the other half of C5:
     /// [`sra_closures`](Self::sra_closures) replaces them after the closure devirtualisation of
     /// E5/PR-037.
     pub sra_records: bool,
@@ -249,6 +251,10 @@ pub struct LirRules {
     /// [`devirt`](Self::devirt), whose direct calls it needs to find candidates. A reference
     /// capture or a suspending function is not covered (see the pass contract).
     pub sra_closures: bool,
+    /// Field-level ownership at [`run_mid`]: the reads of a record or tuple move in front of the
+    /// first statement that consumes one of its fields, so that only the variable of the field
+    /// holds it there ([`field_reads`]). On by default.
+    pub field_reads: bool,
     /// `rc` cleanup at [`run_heap`]: `dup`/`drop` pairs removed.
     pub rc_cleanup: bool,
     /// The `rc` cleanup's local-base borrow elision at [`run_heap`]: also remove the pair of a view
@@ -305,6 +311,7 @@ impl LirRules {
             sra_records: true,
             devirt: true,
             sra_closures: true,
+            field_reads: true,
             rc_cleanup: true,
             rc_borrow: true,
             dce: true,
@@ -324,6 +331,7 @@ impl LirRules {
             sra_records: false,
             devirt: false,
             sra_closures: false,
+            field_reads: false,
             rc_cleanup: false,
             rc_borrow: false,
             dce: false,
@@ -337,8 +345,8 @@ impl LirRules {
 }
 
 impl Default for LirRules {
-    /// The passes that are on by default: SRA, the `rc` cleanup with the local-base borrow
-    /// elision, DCE, borrow inference (the M3 memory passes that pay for themselves), the switch
+    /// The passes that are on by default: SRA, the moves of [`field_reads`], the `rc` cleanup with
+    /// the local-base borrow elision, DCE, borrow inference (the M3 memory passes that pay for themselves), the switch
     /// normalisation (E4), which only joins structurally identical bodies or removes a dispatch
     /// whose arms all run one body, and closure devirtualisation (E5) with closure SRA (C5). The
     /// last two are a default change, not a rule change: the `effects` benchmark runs 0.892–0.906x
@@ -346,7 +354,7 @@ impl Default for LirRules {
     /// is byte-identical, and the passes are covered by `tests/opt/closure_sra.rs` end to end. Drop
     /// specialisation stays opt-in because its default-build size cost has no measured runtime
     /// gain; reuse is on because programs that rebuild lists and trees run in 0.2 to 0.7 of
-    /// the time (`docs/optimization.md`); record SRA stays off because it rewrites nothing on the corpus; frame pruning has no pass, because
+    /// the time (`docs/optimization.md`); frame pruning has no pass, because
     /// [`frame_prune::scan`] finds no stale saved slot on the corpus. Reachability function
     /// pruning is off: it changes the C source and the WASM function indices, so the default
     /// output and the byte pins stay what they were.
@@ -354,9 +362,10 @@ impl Default for LirRules {
         Self {
             array_loops: true,
             sra: true,
-            sra_records: false,
+            sra_records: true,
             devirt: true,
             sra_closures: true,
+            field_reads: true,
             rc_cleanup: true,
             rc_borrow: true,
             dce: true,
@@ -372,10 +381,9 @@ impl Default for LirRules {
 /// The options of [`run_flow_with`], [`run_mid_with`] and [`run_heap_with`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Options {
-    /// Which LIR passes to run. [`LirRules::default`] by default: SRA, the `rc` cleanup with the
-    /// borrow elision, DCE, borrow inference, reuse, switch normalisation, and closure
-    /// devirtualisation with closure SRA, with record SRA, drop specialisation and reachability
-    /// pruning off.
+    /// Which LIR passes to run. [`LirRules::default`] by default: SRA, the moves of
+    /// [`field_reads`], the `rc` cleanup with the borrow elision, DCE, borrow inference, reuse, switch normalisation, and closure
+    /// devirtualisation with closure SRA, with drop specialisation and reachability pruning off.
     pub rules: LirRules,
 }
 
@@ -428,26 +436,28 @@ pub fn run_flow_with(m: &mut Module, options: Options) -> Stats {
 /// Postconditions: `m` is still at [`Stage::ClosuresConverted`]. No `Suspend` has been made, so a
 /// pass may rewrite a value without changing a frame.
 ///
-/// Preserves: evaluation order, effects, failure edges, drop points and the evidence tables.
+/// Preserves: evaluation order, effects, failure edges, the points at which a finalizer runs, and
+/// the evidence tables. Reference counting comes later, so a value without a finalizer may be
+/// released at another point than without the passes.
 ///
 /// Deopt: an aggregate or closure record whose value escapes
 /// ([`escape::escaping`]) is left alone. So are values with a finalizer (`Any`, a handler, an
 /// evidence table, a cell, a runtime object), values stored in a container, a handler or an
-/// evidence table, captured values, and values live across a suspension point. [`devirt`] also
+/// evidence table, captured values, and (except in [`field_reads`]) values live across a suspension
+/// point. [`devirt`] also
 /// leaves a closure record alone when a use other than a call through it remains; [`closure_sra`]
 /// leaves a record alone when a capture is a reference, when its function fails or suspends, or
 /// when its function's environment is used beyond the capture reads; and [`sra`] leaves a tuple
 /// alone when a field, a read or a use does not fit its rule (each lists its own).
 ///
-/// [`sra`] replaces non-escaping scalar tuples here, and scalar records when
+/// [`sra`] replaces non-escaping tuples here, and records when
 /// [`LirRules::sra_records`] is set; [`devirt`] makes the call of a closure record that is created
 /// and only called in the same function direct, and [`closure_sra`] then replaces such a record by
-/// its scalar captures when [`LirRules::sra_closures`] is set; `rc_cleanup` and [`dce`] run later,
-/// in [`run_heap`].
+/// its scalar captures when [`LirRules::sra_closures`] is set; [`field_reads`] runs last, on the
+/// reads the others leave; `rc_cleanup` and [`dce`] run later, in [`run_heap`].
 ///
-/// This stage is the only one where SRA, closure devirtualisation and closure scalar replacement
-/// are sound: running them after `state_machines` would also have to rewrite `Suspend::saved`,
-/// which this stage fixes.
+/// This stage is the only one where these passes are sound: running them after `state_machines`
+/// would also have to rewrite `Suspend::saved`, which this stage fixes.
 ///
 /// This is [`run_mid_with`] with [`Options::default`] (SRA, closure devirtualisation and closure
 /// SRA on; the Heap IR passes are not here).
@@ -490,6 +500,10 @@ pub fn run_mid_with(m: &mut Module, options: Options) -> Stats {
     // Without E5 every candidate has an indirect callee and is left alone.
     if options.rules.sra_closures {
         stats.merge(closure_sra::run(m));
+        check(m);
+    }
+    if options.rules.field_reads {
+        stats.field_reads += field_reads::run(m);
         check(m);
     }
     stats
@@ -734,6 +748,7 @@ mod tests {
             sra_tuples: 2,
             sra_records: 1,
             sra_deopts: 1,
+            field_reads: 1,
             sra_closures: 1,
             sra_closure_deopts: 2,
             rc_pairs: 1,
@@ -761,6 +776,7 @@ mod tests {
             sra_tuples: 3,
             sra_records: 4,
             sra_deopts: 2,
+            field_reads: 2,
             sra_closures: 3,
             sra_closure_deopts: 1,
             rc_pairs: 4,
@@ -787,6 +803,7 @@ mod tests {
         assert_eq!(total.array_loop_deopts, 7);
         assert_eq!(total.sra_tuples, 5);
         assert_eq!(total.sra_records, 5);
+        assert_eq!(total.field_reads, 3);
         assert_eq!(total.sra_deopts, 3);
         assert_eq!(total.sra_closures, 4);
         assert_eq!(total.sra_closure_deopts, 3);
@@ -812,8 +829,7 @@ mod tests {
     /// `LirRules::all` turns every flag on; `none` turns every flag off. The default turns on the
     /// M3 memory passes that pay for themselves (the `rc` cleanup with the borrow elision, DCE and
     /// borrow inference), the E4 switch normalisation, and E5 closure devirtualisation with C5
-    /// closure SRA, keeps drop specialisation opt-in for its size cost and record SRA off because
-    /// it rewrites nothing on the corpus.
+    /// closure SRA, and keeps drop specialisation opt-in for its size cost.
     #[test]
     fn the_lir_rule_flags_have_the_m3_defaults() {
         let all = LirRules::all();
@@ -826,17 +842,24 @@ mod tests {
                 && all.devirt
                 && all.dce
                 && all.sra_closures
+                && all.field_reads
                 && all.drop_spec
                 && all.borrow
                 && all.reuse
                 && all.switch
         );
         let default = LirRules::default();
-        assert!(default.array_loops && default.sra && default.rc_cleanup);
-        assert!(default.rc_borrow && default.dce && default.borrow && default.switch);
-        assert!(default.devirt && default.sra_closures);
+        assert!(default.array_loops && default.sra && default.sra_records);
+        assert!(
+            default.rc_cleanup
+                && default.rc_borrow
+                && default.dce
+                && default.borrow
+                && default.switch
+        );
+        assert!(default.devirt && default.sra_closures && default.field_reads);
         assert!(default.reuse);
-        assert!(!default.sra_records && !default.drop_spec);
+        assert!(!default.drop_spec);
         let none = LirRules::none();
         assert!(
             !none.array_loops
@@ -846,6 +869,7 @@ mod tests {
                 && !none.rc_borrow
                 && !none.devirt
                 && !none.sra_closures
+                && !none.field_reads
                 && !none.drop_spec
                 && !none.borrow
                 && !none.reuse

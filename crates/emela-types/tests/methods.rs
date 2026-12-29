@@ -165,8 +165,8 @@ fn main() -> Int {
 }
 
 /// Errors at a method call: a wrong number of arguments (E3101), a function written without a
-/// call (E3106), no field or function (E3106), a type without fields (E3107), and an undetermined
-/// type (E3005).
+/// call (E3106), no field or function (E3106), a type without fields (E3107), which `Never` is
+/// too, and an undetermined type (E3005).
 #[test]
 fn method_call_errors() {
     insta::assert_snapshot!(render_bodies(
@@ -191,6 +191,19 @@ fn misspelled(u: User) {
 
 fn tuple(p: (Int, Int)) {
   p.first()
+}
+
+fn never() {
+  user = todo()
+  user.rename("a")
+}
+
+fn never_shown() {
+  panic("a").show()
+}
+
+fn never_field() {
+  todo().name
 }
 
 fn unknown() {

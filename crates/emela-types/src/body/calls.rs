@@ -1,9 +1,11 @@
 //! Calls of functions, constructors and capability operations.
 
 use emela_resolve::hir::{Arg, ExprId, ExprKind, LocalKind, Res, Span};
+use smol_str::SmolStr;
 
-use super::{BodyInfer, methods};
+use super::{BodyInfer, fn_parts, methods};
 use crate::FnTy;
+use crate::decl::signature::param_labels;
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::ty::{Row, Ty};
 
@@ -29,10 +31,18 @@ impl BodyInfer<'_> {
                 .map(|info| (&program.locals[*local].name, info.labels.clone())),
             _ => None,
         };
+        // A fn of the same group without a declared type has no signature yet; its labels are
+        // those of its declaration.
+        let own_labels = match &program.exprs[callee].kind {
+            ExprKind::Path(Res::Def(def)) if sigs.get(*def).is_none() => {
+                fn_parts(program, *def).map(|p| param_labels(program, p.params))
+            }
+            _ => None,
+        };
         let (callee_name, labels) = match (&program.exprs[callee].kind, &local_labels) {
             (ExprKind::Path(Res::Def(def)), _) => (
                 Some(&program.defs[*def].name),
-                sigs.get(*def).map(|sig| sig.labels.as_slice()),
+                (sigs.get(*def).map(|sig| sig.labels.as_slice())).or(own_labels.as_deref()),
             ),
             (_, Some((name, labels))) => (Some(*name), Some(labels.as_slice())),
             _ => (None, None),
@@ -61,6 +71,24 @@ impl BodyInfer<'_> {
             self.report_for_source(callee, &callee_ty, args);
             return Ty::Error;
         }
+        self.infer_value_call(expr, callee, callee_ty, callee_name, labels, args, span)
+    }
+
+    /// Types the call `expr` of `callee`, already inferred as `callee_ty`, that is not a method
+    /// call. `callee_name` and `labels` are those of a definition or a local fn called by its name.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn infer_value_call(
+        &mut self,
+        expr: ExprId,
+        callee: ExprId,
+        callee_ty: Ty,
+        callee_name: Option<&SmolStr>,
+        labels: Option<&[Option<SmolStr>]>,
+        args: &[Arg],
+        span: Span,
+    ) -> Ty {
+        let program = self.program;
+        let sigs = self.sigs;
         // Capability operations (`log.info(...)`) and handler members opened through a capability
         // (`fs.Open(...)`) use the parameter names of the declared operation or member as labels.
         let through_cap = self
@@ -76,18 +104,7 @@ impl BodyInfer<'_> {
             _ => (callee_name, labels),
         };
 
-        let f: FnTy = match self.ctx.shallow_resolved(callee_ty) {
-            // A function of a quantified type takes the sets of its arguments, as a capability
-            // parameter does (`[type.rules]`): each call puts a fresh set variable in their place.
-            // The callee's type is recorded opened, so that its R names them.
-            Ty::Fn(f) if f.quantifies() => {
-                let opened = Ty::Fn(f).open_quant(&mut |_, _| Row::var(self.ctx.new_row_var()));
-                self.exprs.insert(callee, opened.clone());
-                match opened {
-                    Ty::Fn(f) => *f,
-                    _ => unreachable!("a function type stays one"),
-                }
-            }
+        let f: FnTy = match self.open_callee(callee, callee_ty) {
             Ty::Fn(f) => *f,
             Ty::Error => {
                 for arg in args {
@@ -118,6 +135,20 @@ impl BodyInfer<'_> {
         self.calls.insert(expr, slots);
 
         f.ret
+    }
+
+    /// The type `ty` of `callee`, resolved. A function of a quantified type takes the sets of its
+    /// arguments, as a capability parameter does (`[type.rules]`): each call puts a fresh set
+    /// variable in their place. The callee's type is recorded opened, so that its R names them.
+    pub(super) fn open_callee(&mut self, callee: ExprId, ty: Ty) -> Ty {
+        match self.ctx.shallow_resolved(ty) {
+            Ty::Fn(f) if f.quantifies() => {
+                let opened = Ty::Fn(f).open_quant(&mut |_, _| Row::var(self.ctx.new_row_var()));
+                self.exprs.insert(callee, opened.clone());
+                opened
+            }
+            ty => ty,
+        }
     }
 
     /// Whether this is the call that a `for` makes of its right side, of type `ty`, and it is not

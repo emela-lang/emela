@@ -57,6 +57,7 @@ fn source(module: &str, text: &str) -> CoreSource {
     CoreSource {
         module: module.into(),
         text: text.into(),
+        file: None,
     }
 }
 

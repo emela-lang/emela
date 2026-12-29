@@ -1,4 +1,8 @@
-//! The copies of the sources of the bundled core and std (`[lsp.bundled-source]`).
+//! The files of the sources of the bundled core and std (`[lsp.bundled-source]`): copies that the
+//! server writes, or the files of the directory that `EMELA_LIB_DIR` names, which it only reads
+//! (`[cmd.lib-dir]`).
+//!
+//! The copies:
 //!
 //! ```text
 //! <root>/<version>/core/list.emel     a copy, read-only
@@ -14,21 +18,50 @@ use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Where the server writes the copies, and the version they are of.
+use emela_driver::Library;
+
+/// Where the files of the bundled core and std are.
 #[derive(Debug, Clone)]
-pub struct Bundled {
-    /// `None` when there is no home directory: every write then fails.
-    root: Option<PathBuf>,
-    version: String,
+pub struct Bundled(Files);
+
+#[derive(Debug, Clone)]
+enum Files {
+    /// Copies that the server writes.
+    Copies {
+        /// `None` when there is no home directory: every write then fails.
+        root: Option<PathBuf>,
+        /// The version they are of.
+        version: String,
+    },
+    /// The files that core and std were read from.
+    Directory {
+        dir: PathBuf,
+        /// The path of each bundled module, relative to `dir`. Another file in the directory is
+        /// a document like any other.
+        modules: Vec<PathBuf>,
+    },
 }
 
 impl Bundled {
     /// The copies of `version` go to `root/<version>/`.
     pub fn new(root: PathBuf, version: &str) -> Bundled {
-        Bundled {
+        Bundled(Files::Copies {
             root: Some(root),
             version: version.to_owned(),
-        }
+        })
+    }
+
+    /// The directory that `library` was read from. `None` when it is the one built into the
+    /// compiler, which has no files.
+    pub fn in_directory(library: &Library) -> Option<Bundled> {
+        Some(Bundled(Files::Directory {
+            dir: library.dir()?.to_owned(),
+            modules: library
+                .sources()
+                .iter()
+                .map(|source| emela_driver::bundled_path(&source.module))
+                .collect(),
+        }))
     }
 
     /// Under `~/.emela/bundled/`, next to the cache of Pomes (`[pome.fetch]`). `version` is the
@@ -37,17 +70,18 @@ impl Bundled {
         let home = std::env::var_os("HOME")
             .or_else(|| std::env::var_os("USERPROFILE"))
             .map(PathBuf::from);
-        Bundled {
+        Bundled(Files::Copies {
             root: home.map(|home| home.join(".emela").join("bundled")),
             version: version.to_owned(),
-        }
+        })
     }
 }
 
-/// Where a path is with respect to the copies.
+/// Where a path is with respect to the copies, or to the directory that stands for them.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Place {
-    /// Under the directory of the running version, at this relative path.
+    /// Under the directory of the running version, at this relative path, or the file of a
+    /// bundled module in the directory of `EMELA_LIB_DIR`.
     Copy(PathBuf),
     /// Under `<root>` but not in the directory of the running version.
     Other,
@@ -74,41 +108,61 @@ impl Copies {
     }
 
     pub(crate) fn dir(&self) -> Option<PathBuf> {
-        Some(self.bundled.root.as_ref()?.join(&self.bundled.version))
+        match &self.bundled.0 {
+            Files::Copies { root, version } => Some(root.as_ref()?.join(version)),
+            Files::Directory { dir, .. } => Some(dir.clone()),
+        }
     }
 
     /// Where `path` is. `normalize` is how the server spells paths with symlinks resolved; a
     /// path is compared both as the editor sent it and resolved.
     pub(crate) fn place(&self, path: &Path, normalize: impl Fn(&Path) -> PathBuf) -> Place {
-        let Some(root) = &self.bundled.root else {
-            return Place::Outside;
+        let root = match &self.bundled.0 {
+            Files::Copies { root: None, .. } => return Place::Outside,
+            Files::Copies {
+                root: Some(root), ..
+            } => root,
+            Files::Directory { dir, .. } => dir,
         };
-        let version = Path::new(&self.bundled.version);
         let resolved_root = normalize(root);
         let resolved = normalize(path);
         let rest = path
             .strip_prefix(root)
             .ok()
             .or_else(|| resolved.strip_prefix(&resolved_root).ok());
-        match rest {
-            None => Place::Outside,
-            Some(rest) => match rest.strip_prefix(version) {
+        let Some(rest) = rest else {
+            return Place::Outside;
+        };
+        match &self.bundled.0 {
+            Files::Copies { version, .. } => match rest.strip_prefix(version) {
                 Ok(rel) if !rel.as_os_str().is_empty() => Place::Copy(rel.to_path_buf()),
                 _ => Place::Other,
             },
+            Files::Directory { modules, .. } if modules.iter().any(|module| module == rest) => {
+                Place::Copy(rest.to_path_buf())
+            }
+            Files::Directory { .. } => Place::Outside,
         }
     }
 
     /// The directory of copies of the running version, written from `sources` (relative path,
     /// text) if it is missing or differs. `None` if it cannot be written: the reason goes to
-    /// standard error the first time, and the next call tries again.
+    /// standard error the first time, and the next call tries again. A directory that core and std
+    /// were read from is returned as it is.
     pub(crate) fn ensure(&self, sources: &[(PathBuf, &str)]) -> Option<PathBuf> {
         let dir = self.dir();
         if self.ready.get() {
             return dir;
         }
-        let result = match (&self.bundled.root, &dir) {
-            (Some(root), Some(dir)) => write(root, dir, &self.bundled.version, sources),
+        let result = match (&self.bundled.0, &dir) {
+            (Files::Directory { .. }, _) => return dir,
+            (
+                Files::Copies {
+                    root: Some(root),
+                    version,
+                },
+                Some(dir),
+            ) => write(root, dir, version, sources),
             _ => Err("cannot find the home directory".to_owned()),
         };
         match result {
@@ -232,14 +286,19 @@ fn make_read_only(dir: &Path) -> std::io::Result<()> {
     set_read_only(dir, true)
 }
 
+/// Removes `dir`, whose files and directories are read-only. No symlink is followed, `dir`
+/// itself included: the link is removed, and what it points to is left as it is.
 fn remove_read_only(dir: &Path) -> std::io::Result<()> {
-    set_read_only(dir, false)?;
-    for entry in fs::read_dir(dir)? {
-        let path = entry?.path();
-        if path.is_dir() {
-            remove_read_only(&path)?;
-        } else {
-            set_read_only(&path, false)?;
+    if !fs::symlink_metadata(dir)?.is_symlink() {
+        set_read_only(dir, false)?;
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                remove_read_only(&entry.path())?;
+            } else if kind.is_file() {
+                set_read_only(&entry.path(), false)?;
+            }
         }
     }
     fs::remove_dir_all(dir)

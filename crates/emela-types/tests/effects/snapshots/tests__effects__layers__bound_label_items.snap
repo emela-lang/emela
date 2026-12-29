@@ -20,7 +20,6 @@ with Side by PrimaryDb, Side by ReplicaDb: init [Side by ReplicaDb]
 with side = Side by PrimaryDb: init [Side by PrimaryDb]
 `Side by Db` BoundLabelItem { item: "Side by Db", name: "side", effect: "Side" }
 `Side by Other` BoundLabelItem { item: "Side by Other", name: "side", effect: "Side" }
-`Side` BoundLabelItem { item: "Side", name: "db", effect: "Db" }
 `Side by ReplicaDb` LabelProvidedTwice { label: "Side" }
 --- R
 {   with side = Side by Db { side.name() } }: Db

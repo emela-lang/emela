@@ -47,8 +47,8 @@ fn main() {
   dbg("ab" == "ab")
 }
 "#,
-        13446,
-        0x302d_51d1_d97c_94bd,
+        13695,
+        0x846c_e714_8284_5616,
     ),
     (
         "lists_enums_strings",
@@ -82,8 +82,8 @@ fn main() {
   dbg(String.trim("  hi  "))
 }
 "#,
-        24669,
-        0x6aa1_732d_3e94_9753,
+        24918,
+        0x00de_8fac_ca24_3dcc,
     ),
     (
         "floats",
@@ -97,8 +97,8 @@ fn main() {
   dbg(Float.to_string(Float.parse("2.5") escape { ParseError(_) -> 0.0 }))
 }
 "#,
-        23100,
-        0x1917_0dea_8b0e_9a83,
+        23349,
+        0xb060_7a86_e29b_6dd2,
     ),
     (
         "platform_console",
@@ -112,8 +112,8 @@ fn main() {
   }
 }
 "#,
-        121909,
-        0x8153_b7ed_44af_6955,
+        122378,
+        0x08f3_58bd_3448_8d84,
     ),
     (
         "state_and_options",
@@ -132,8 +132,8 @@ fn main() {
   dbg(String.from_code_point(65))
 }
 "#,
-        16808,
-        0xe51e_56ae_77b4_b36e,
+        17057,
+        0x1237_18ac_1ed3_8051,
     ),
     (
         "numeric",
@@ -159,8 +159,8 @@ fn main() {
   dbg(Float.from_int(7) % Float.from_int(2) > 0.5)
 }
 "#,
-        13761,
-        0x48ab_cb64_4de2_323a,
+        14010,
+        0xf761_4569_d30f_512f,
     ),
 ];
 
@@ -179,8 +179,8 @@ pub fn fails_with_an_error() -> Int fails Nope { half(3) }
 pub fn raises_a_defect() { panic("boom") }
 "#,
     &["passes", "fails_with_an_error", "raises_a_defect"],
-    117295,
-    0x5655_da94_763c_18ce,
+    117822,
+    0x053b_f41e_9ae8_cb77,
 )];
 
 /// Compares each `(name, bytes, expected length, expected FNV-1a)` and fails once, listing the new
@@ -247,5 +247,5 @@ fn main() {
     );
     wasmparser::validate(&output.module).expect("the inline-array module is valid");
     // The C2 profitability rule changes the borrows of the call sites in this program.
-    check([("inline_array", output.module, 16680, 0x3b42_d3e9_74b4_059f)]);
+    check([("inline_array", output.module, 16929, 0x1b7d_e2e7_26c3_b456)]);
 }

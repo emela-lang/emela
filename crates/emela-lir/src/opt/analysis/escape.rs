@@ -249,7 +249,7 @@ fn escape_set(m: &Module, f: &Function, seed: Seed, calls: Calls<'_>) -> Set {
 fn has_finalizer_or_untracked(m: &Module, ty: TypeId) -> bool {
     matches!(
         m.core.ty(ty),
-        Type::Any | Type::Handler(_) | Type::Evidence | Type::Cell(_)
+        Type::Any | Type::Handler(..) | Type::Evidence | Type::Cell(_)
     )
 }
 

@@ -2,7 +2,7 @@
 //! arguments of their init (`[effect.with]`, `[effect.layer]`).
 
 use emela_resolve::hir::{
-    DefId, DefKind, ExprId, Item, LayerMember, Res, Span, SupplyArgs, WithItem,
+    DefId, DefKind, ExprId, Item, LayerMember, Program, Res, Span, SupplyArgs, WithItem,
 };
 use smol_str::SmolStr;
 
@@ -20,8 +20,10 @@ impl BodyInfer<'_> {
     /// `by` in `Source by Files.Open(p)`) takes the arguments of the member's init, and is
     /// recorded with effects(M) ([`crate::decl::layer::OpenedMember`]), so that it provides them
     /// as the other items do (`[effect.with]`, `[effect.label]`). Bound to x, it binds x to the
-    /// capability of effects(M), or of the label left of `by`. Another bound item binds x to the
-    /// capability of the effect it provides.
+    /// capability of effects(M), or of the label left of `by`. An item `x = E` binds x to the
+    /// capability that provides E by name, under an identity of its own
+    /// ([`Self::bound_provider_inst`]). Another bound item binds x to the capability of the effect
+    /// it provides.
     ///
     /// The handler with type parameters that supplies an item is instantiated first
     /// (`body/items.rs`), so that the effects the item provides, the type of a name bound to it
@@ -37,6 +39,9 @@ impl BodyInfer<'_> {
                 }
                 if crate::decl::layer::is_member_item(program, item) {
                     return items::ItemInst::default();
+                }
+                if let Some(effect) = item.bound_effect(program) {
+                    return self.bound_provider_inst(item, effect);
                 }
                 let (target, _) = item.supplier();
                 let span = item.by.map_or(item.span, |(_, s)| s);
@@ -222,6 +227,38 @@ impl BodyInfer<'_> {
         self.check_item_overrides(expr, &entries);
         if !opened.is_empty() {
             self.with_members.insert(expr, opened);
+        }
+    }
+
+    /// An item `x = E` or `x = L`, where `effect` is E or L (`[effect.with]`). E is written as in
+    /// `use E`: with its type arguments, which only Tasks and Spawn may omit (`[task.group]`,
+    /// `[task.background]`); the others are E4008, whose help also names opening the built-in
+    /// handler with the name of the effect. An effect that only the host provides is E4402.
+    fn bound_provider_inst(&mut self, item: &WithItem, effect: DefId) -> items::ItemInst {
+        let program = self.program;
+        if program.is_provided_by_host(effect) {
+            self.diags.push(Diagnostic {
+                span: Some(item.span),
+                kind: DiagnosticKind::use_host_effect(program, effect, true),
+            });
+            return items::ItemInst::default();
+        }
+        let reported = self.diags.len();
+        let bound = if item.ty_args.is_empty() && self.is_group(effect) {
+            Some(self.effect_tag_omitted(effect))
+        } else {
+            self.effect_tag_written(effect, &item.ty_args, item.span)
+        };
+        if let Some(handler) = program.twin_handler(effect) {
+            for d in &mut self.diags[reported..] {
+                if let DiagnosticKind::MissingEffectTypeArgs { open, .. } = &mut d.kind {
+                    *open = Some(item_with_params(program, handler));
+                }
+            }
+        }
+        items::ItemInst {
+            bound,
+            ..items::ItemInst::default()
         }
     }
 
@@ -706,4 +743,25 @@ impl BodyInfer<'_> {
             );
         }
     }
+}
+
+/// How an item opens the built-in handler `handler`, with the names of the parameters of its init
+/// (`Queue(capacity: ...)`), for a help.
+fn item_with_params(program: &Program, handler: DefId) -> SmolStr {
+    let name = &program.defs[handler].name;
+    let params: Vec<String> = match program.item(handler) {
+        // The fields of a built-in handler without a written init are the parameters of its init.
+        Some(Item::Handler(h)) if h.init_params.is_empty() => h
+            .fields
+            .iter()
+            .map(|f| format!("{}: ...", f.name))
+            .collect(),
+        Some(Item::Handler(h)) => h
+            .init_params
+            .iter()
+            .map(|p| format!("{}: ...", program.locals[p.local].name))
+            .collect(),
+        _ => Vec::new(),
+    };
+    SmolStr::new(format!("{name}({})", params.join(", ")))
 }
