@@ -1,10 +1,10 @@
 //! The reduction kernel of the Core IR.
 //!
 //! A reduction is an equation between a Core IR expression and the expression that replaces it.
-//! Every module here holds one reduction (`zeta`, `beta`, `eta`, `escape`, `iota`, `rebuild`,
-//! `delta`, `fold`, `algebra`, `cse`), or the shared substitution engine they build on (`subst`). The file order
-//! below is the order of plan §4; the order [`crate::opt::run_with`] applies them in is in the
-//! rustdoc of [`crate::opt`].
+//! Every module here holds one reduction (`zeta`, `beta`, `eta`, `escape`, `sink`, `iota`,
+//! `rebuild`, `delta`, `fold`, `algebra`, `cse`), or the shared substitution engine they build on
+//! (`subst`). The file order below is the order of plan §4; the order [`crate::opt::run_with`]
+//! applies them in is in the rustdoc of [`crate::opt`].
 //!
 //! `flatten`, `project`, `copy`, `dead` and `in_range` run only after monomorphisation, on one
 //! function body at a time, as part of the group [`crate::opt::elementwise`]. They need what holds
@@ -44,6 +44,7 @@ mod in_range;
 mod iota;
 mod project;
 mod rebuild;
+mod sink;
 mod zeta;
 
 // The rules are visible to the pipeline in [`crate::opt`], which owns the order. They are not part
@@ -63,6 +64,7 @@ pub(super) use in_range::in_range;
 pub(super) use iota::iota;
 pub(super) use project::project;
 pub(super) use rebuild::rebuild;
+pub(super) use sink::sink;
 pub(super) use zeta::zeta;
 // The guards of ζ's copy, which the loop-invariant variable rewrite of [`crate::opt::r#loop`] applies
 // to the same kind of copy.

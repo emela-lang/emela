@@ -18,8 +18,9 @@ to observable behaviour. Optimisation never appears in `spec/` as a guarantee.
 
 ```text
 Core IR (target-neutral, before monomorphisation)
-  1 reductions      β ζ η ι δ, elimination of an escape, reuse of a matched
-                    value, constant folding, algebra
+  1 reductions      β ζ η ι δ, elimination of an escape, sinking of an
+                    allocation into the branch that reads it, reuse of a
+                    matched value, constant folding, algebra
   2 fusion          range / map / fold / filter over List and Array, Option
                     and Array.get or Bytes.get, strings
   3 loops           unswitching, removal of loop-invariant loop variables,

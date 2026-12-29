@@ -48,6 +48,7 @@
 //! | `reduce::delta` | [`Stats::delta`] | δ reduction (A8/PR-017) |
 //! | `reduce::beta` | [`Stats::beta`] | β reduction (A3/PR-012) |
 //! | `reduce::escape` | [`Stats::escape`] | elimination of an `escape` |
+//! | `reduce::sink` | [`Stats::sink`] | an allocation only one branch reads |
 //! | `reduce::iota` | [`Stats::iota`] | ι reduction (A5/PR-014) |
 //! | `reduce::rebuild` | [`Stats::rebuild`] | reuse of a matched value |
 //! | `loop::split_vars` | [`Stats::split_vars`] | loop variables that are an `Option` of numbers or a product |
@@ -96,6 +97,8 @@
 //!   the fusions.
 //! - **The elimination of `escape` after δ and β, before ι.** The two put the failures of a callee
 //!   inside the `escape` of its caller. The arm becomes a `match` of the error, which ι removes.
+//! - **Sinking after that.** The error that δ bound in front of the test of a callee is now read by
+//!   the branch that fails only, and is made there.
 //! - **ι, then constant folding and algebra.** δ and β expose a known constructor and a constant
 //!   condition; ι removes the match, and folding and the algebraic laws simplify the values and
 //!   conditions it leaves in the same sweep.
@@ -144,9 +147,9 @@
 //! [`Options::default`].
 //!
 //! [`Rules::default`] turns every reduction rule of the default pipeline on: `zeta`, `beta`,
-//! `eta`, `escape`, `iota`, `rebuild`, `delta`, `fold` and `algebra`. `bounds` (A11/PR-040) and `cse` (A12/PR-041) are
-//! implemented but off until their integrations; [`Rules::all`] turns every flag on and
-//! [`Rules::none`] turns every flag off. `loop::unswitch`,
+//! `eta`, `escape`, `sink`, `iota`, `rebuild`, `delta`, `fold` and `algebra`. `bounds` (A11/PR-040)
+//! and `cse` (A12/PR-041) are implemented but off until their integrations; [`Rules::all`] turns
+//! every flag on and [`Rules::none`] turns every flag off. `loop::unswitch`,
 //! `loop::invariant_vars` and `loop::split_vars` are loop transformations, not reduction rules, and have no flag: they run
 //! whatever the flags say.
 //! The flags are a programmatic API only: no command-line flag is added.
@@ -307,6 +310,8 @@ pub struct Rules {
     pub eta: bool,
     /// Elimination of an `escape` whose failures all have a statically known arm.
     pub escape: bool,
+    /// An allocation that one branch reads is made in that branch.
+    pub sink: bool,
     /// ι reduction: a match of a known constructor.
     pub iota: bool,
     /// A constructor of exactly the fields an enclosing `match` bound is the matched value.
@@ -345,6 +350,7 @@ impl Rules {
             beta: true,
             eta: true,
             escape: true,
+            sink: true,
             iota: true,
             rebuild: true,
             delta: true,
@@ -367,6 +373,7 @@ impl Rules {
             beta: false,
             eta: false,
             escape: false,
+            sink: false,
             iota: false,
             rebuild: false,
             delta: false,
@@ -394,6 +401,7 @@ impl Default for Rules {
             beta: true,
             eta: true,
             escape: true,
+            sink: true,
             iota: true,
             rebuild: true,
             delta: true,
@@ -539,6 +547,8 @@ pub struct Stats {
     pub eta: u32,
     /// `escape` expressions removed, with their arms moved to the failures they catch.
     pub escape: u32,
+    /// Allocations moved into the one branch that reads them.
+    pub sink: u32,
     /// ι reductions: matches of a known constructor removed.
     pub iota: u32,
     /// Constructors of the fields an enclosing `match` bound replaced by the matched value.
@@ -619,6 +629,7 @@ impl Stats {
         self.beta += other.beta;
         self.eta += other.eta;
         self.escape += other.escape;
+        self.sink += other.sink;
         self.iota += other.iota;
         self.rebuild += other.rebuild;
         self.delta += other.delta;
@@ -671,6 +682,7 @@ impl Stats {
             && self.beta == 0
             && self.eta == 0
             && self.escape == 0
+            && self.sink == 0
             && self.iota == 0
             && self.rebuild == 0
             && self.delta == 0
@@ -776,6 +788,12 @@ pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
         if rules.escape {
             let done = reduce::escape(m);
             sweep.escape += done.applied;
+            sweep.deopt += done.deopt;
+            check(m);
+        }
+        if rules.sink {
+            let done = reduce::sink(m);
+            sweep.sink += done.applied;
             sweep.deopt += done.deopt;
             check(m);
         }
