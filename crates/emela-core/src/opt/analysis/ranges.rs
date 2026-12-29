@@ -1167,8 +1167,8 @@ fn is_var(e: &Expr, local: Local) -> bool {
 }
 
 /// The constant a `Recur` argument adds to `var`, if it has the shape `var + c`, `c + var` or
-/// `var - c`.
-fn step_of(e: &Expr, var: Local) -> Option<i128> {
+/// `var - c`. Shared with the `sizes` analysis, which reads the same step for a loop counter.
+pub(in crate::opt) fn step_of(e: &Expr, var: Local) -> Option<i128> {
     let Expr::Binary { op, lhs, rhs, .. } = e else {
         return None;
     };
@@ -1227,8 +1227,9 @@ fn constant_step(sites: &[RecurSite<'_>], index: usize, var: Local) -> Option<i1
 /// Only a `let*`-wrapped `if` is recognised: any other shape has no provable trip count. The
 /// continuing branch must be the `Recur` itself (behind `let`s): a branch that reaches the back
 /// edge only on some of its paths can also leave the loop early, and then the guard does not
-/// determine how many back edges are taken.
-fn loop_guard(body: &Expr) -> Option<(&Expr, bool)> {
+/// determine how many back edges are taken. Shared with the `sizes` analysis, which reads the
+/// same guard shape for a loop counter.
+pub(in crate::opt) fn loop_guard(body: &Expr) -> Option<(&Expr, bool)> {
     let mut current = body;
     while let Expr::Let { body, .. } = current {
         current = body;
