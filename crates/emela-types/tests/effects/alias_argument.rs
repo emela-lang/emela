@@ -58,6 +58,8 @@ fn same[C: Capability](a: C, b: C) { () }
 
 fn id[A](a: A) -> A { a }
 
+fn ignore[A](a: A) { () }
+
 fn second[A](log: use Logger, a: A) -> A { a }
 
 fn hold(log: use Logger) { || log.info("late") }
@@ -134,11 +136,11 @@ fn every_argument_of_a_call() {
     // An operation of a capability, through an effect alias and through a capability value.
     assert_eq!(
         ty("log <- Logger\n  clock <- Clock\n  clock.tell(log)"),
-        "fn() -> () uses { Clock, Logger }"
+        "fn() -> () uses { Logger, Clock }"
     );
     assert_eq!(
         ty("log <- Logger\n  with clock = Clock { clock.tell(log) }"),
-        "fn() -> () uses { Clock, Logger }"
+        "fn() -> () uses { Logger, Clock }"
     );
     // A parameter that is a function.
     reports(
@@ -153,7 +155,7 @@ fn what_the_alias_names() {
     assert_eq!(ty("a <- Audit\n  audit(a)"), "fn() -> () uses { Audit }");
     assert_eq!(
         ty("a <- Audit\n  log <- Logger\n  copy(a, log)"),
-        "fn() -> () uses { Audit, Logger }"
+        "fn() -> () uses { Logger, Audit }"
     );
     assert_eq!(
         ty(
@@ -233,12 +235,12 @@ fn the_rest_of_the_call_keeps_its_type() {
     );
     assert_eq!(
         ty("log <- Logger\n  clock <- Clock\n  second(log, clock.now())"),
-        "fn() -> Int uses { Clock, Logger }"
+        "fn() -> Int uses { Logger, Clock }"
     );
     // An alias declared in an argument.
     assert_eq!(
         ty("log <- Logger\n  second(log, {\n    log <- Audit\n    size(log)\n  })"),
-        "fn() -> Int uses { Audit, Logger }"
+        "fn() -> Int uses { Logger, Audit }"
     );
     // A capability of the caller goes through the call.
     reports(
@@ -325,7 +327,7 @@ fn functions_inside_the_call() {
         &["effect set mismatch: expected `uses {}`, found `uses { l }`"],
     );
     reports(
-        "fn f() uses { Logger } {\n  log <- Logger\n  with tasks = Tasks() {\n    give(log, |l| {\n      _ = tasks.start(|| l.info(\"a\"))\n      ()\n    })\n  }\n}\n",
+        "fn f() uses { Logger } {\n  log <- Logger\n  with tasks = Tasks() {\n    give(log, |l| ignore(tasks.start(|| l.info(\"a\"))))\n  }\n}\n",
         &["CapabilityLeak"],
     );
 }
@@ -376,7 +378,7 @@ fn an_alias_that_is_wrong() {
     );
     reports(
         "fn f() {\n  x <- Nope\n  audit(x)\n}\n",
-        &["cannot find effect `Nope`"],
+        &["undefined effect `Nope`"],
     );
 }
 
