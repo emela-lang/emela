@@ -117,7 +117,7 @@ test result: FAILED. 1 passed; 1 failed; 0 filtered out
 - On an early exit (when an external function terminates the process and so on), the test that was running fails. If tests after it did not run, `; 1 test after it did not run` or `; N tests after it did not run` is appended after the details line. Tests that did not run get no result line.
 - After a test with defect or error, the remaining tests continue.
 - A failure has a location when it is a defect from a failed assert (`[test.assert]`). Other failures have no location.
-- A location is shown as `<path>:<line>:<column>`. The path is relative to the project directory, and in single-file mode to the directory that contains the file. For an assert in a dependency Pome, the path is the path of its source file, not of the build output.
+- A location is shown as `<path>:<line>:<column>`. The path is relative to the project directory, and in single-file mode to the directory that contains the file, and is written with `/` as the separator on every platform. For an assert in a dependency Pome, the path is the path of its source file, not of the build output.
 - The location is shown only by the test runner. A defect that reaches `main` is displayed as in `[error.defect]`, without a location. Lines and columns are counted from 1, as in diagnostics (`[diag]`).
 
 ## Result lines `[cmd.test.events]`

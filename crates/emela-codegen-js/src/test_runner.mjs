@@ -1,4 +1,4 @@
-// The Emela test runner (spec chapter 13). Embedded at the top of the test entry module.
+// The Emela test runner (`[test]`). Embedded at the top of the test entry module.
 //
 // Calls the test functions one by one and writes one result per line to stdout. Each line is `\x1eemela-test ` followed by JSON.
 // Displaying the results (`test name ... ok`) is up to the caller (emela-driver).
@@ -33,7 +33,7 @@ function $testDescribe(error) {
 }
 
 // Ties tests left suspended without resume (14.5), and exceptions thrown inside host callbacks,
-// to the running test. `$testCurrent` is the running test's `{ defect, interrupt }`.
+// to the running test. `$testCurrent` is the running test's `{ crash, interrupt }`.
 let $testCurrent = null;
 
 // If the event loop is empty but the running test has not finished, that test is left suspended.
@@ -43,7 +43,7 @@ process.on("beforeExit", () => {
 
 process.on("uncaughtException", (error) => {
   if ($testCurrent !== null) {
-    $testCurrent.defect(error);
+    $testCurrent.crash(error);
   } else {
     process.stderr.write(`${error?.stack ?? String(error)}\n`, () => process.exit(1));
   }
@@ -60,12 +60,11 @@ function $testIsGenerator(value) {
 function $runTest(test, start) {
   return new Promise((resolve) => {
     let over = false;
-    let stop;
+    let launch;
     const finish = (result) => {
       if (over) return;
       over = true;
       $testCurrent = null;
-      stop?.();
       resolve(result);
     };
     const value = (v) => {
@@ -81,10 +80,12 @@ function $runTest(test, start) {
             ? { outcome: "defect", message: $testDescribe(error), location: error.location }
             : { outcome: "defect", message: $testDescribe(error) },
       );
-    // Left suspended: unwind it through `stop`, which runs the releases of its open withs (14.5) and then
+    // Left suspended: unwind it through `stalled`, which runs the releases of its open withs (14.5) and then
     // reports `$Interrupted` (or a defect a release raised) to `defect`.
-    const interrupt = () => (stop === undefined ? finish({ outcome: "interrupted" }) : stop());
-    $testCurrent = { defect, interrupt };
+    const interrupt = () => (launch === undefined ? finish({ outcome: "interrupted" }) : launch.stalled());
+    // A host callback threw: the test ends, with this defect, once the releases of its open withs have run.
+    const crash = (error) => (launch === undefined ? defect(error) : launch.crash(error));
+    $testCurrent = { crash, interrupt };
     let v;
     try {
       v = test();
@@ -93,7 +94,7 @@ function $runTest(test, start) {
       return;
     }
     if (typeof start === "function" && $testIsGenerator(v)) {
-      stop = start(v, (ok, result) => (ok ? value(result) : defect(result)));
+      launch = start(v, (ok, result) => (ok ? value(result) : defect(result)));
     } else {
       value(v);
     }

@@ -109,7 +109,7 @@ fn program_behaves_as_on_js(name: &str, path: &Path, expected: &str) {
     let got = run(name, &src).expect("cc is available");
     assert!(
         (got.code, &got.stdout, &got.stderr) == (expected.code, &expected.stdout, &expected.stderr),
-        "\n{name}: expected exit {}\n{}{}\ngot exit {}\n{}{}",
+        "\n{name}: expected exit {}\n--- stdout\n{}--- stderr\n{}\ngot exit {}\n--- stdout\n{}--- stderr\n{}",
         expected.code,
         expected.stdout,
         expected.stderr,

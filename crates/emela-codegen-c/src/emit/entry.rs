@@ -25,8 +25,8 @@ impl Emitter<'_> {
 
     /// The function the run calls for the entry `id` (main or a test function, which take no
     /// arguments): it calls it and returns its value as a word. `em_run` runs it as the root
-    /// fiber (spec 14.5) and drops the value. A value held by value is boxed: `em_run` knows a
-    /// word and its representation, which a struct is not.
+    /// fiber (`[dyn.suspend]`) and drops the value. A value held by value is boxed: `em_run` knows
+    /// a word and its representation, which a struct is not.
     pub(super) fn entry_thunk(&mut self, out: &mut Writer, id: FnId) -> (String, CTy) {
         let f = &self.m.functions[id];
         let name = self.fn_names[ix(id)].clone();
