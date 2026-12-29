@@ -1682,8 +1682,10 @@ pub struct Scheduler {
     pub start: FnId,
     /// `stalled(launch)`: the host will complete nothing more.
     pub stalled: FnId,
-    /// `abandon(launch)`: nothing in it goes on.
-    pub abandon: FnId,
+    /// `crash(launch, cause)`: a defect that no fiber raised ends it.
+    pub crash: FnId,
+    /// `crashed(launch, thrown) -> Option[Cause]`: that defect, once the main code ended.
+    pub crashed: FnId,
     /// `interrupt_launch(launch)`: the reader of standard output has closed it.
     pub interrupt_launch: FnId,
     /// `is_interrupting() -> Bool` and `checkpoint()`: a suspension point.
@@ -1700,10 +1702,11 @@ pub struct Scheduler {
 
 impl Scheduler {
     /// Their names in `Rootstock.Scheduler`, in the order of [`Scheduler::functions`].
-    pub const NAMES: [&'static str; 10] = [
+    pub const NAMES: [&'static str; 11] = [
         "start",
         "stalled",
-        "abandon",
+        "crash",
+        "crashed",
         "interrupt_launch",
         "is_interrupting",
         "checkpoint",
@@ -1713,11 +1716,12 @@ impl Scheduler {
         "release_failed",
     ];
 
-    pub fn new(functions: [FnId; 10]) -> Self {
+    pub fn new(functions: [FnId; 11]) -> Self {
         let [
             start,
             stalled,
-            abandon,
+            crash,
+            crashed,
             interrupt_launch,
             is_interrupting,
             checkpoint,
@@ -1729,7 +1733,8 @@ impl Scheduler {
         Scheduler {
             start,
             stalled,
-            abandon,
+            crash,
+            crashed,
             interrupt_launch,
             is_interrupting,
             checkpoint,
@@ -1745,11 +1750,12 @@ impl Scheduler {
         Scheduler::new(self.functions().map(f))
     }
 
-    pub fn functions(&self) -> [FnId; 10] {
+    pub fn functions(&self) -> [FnId; 11] {
         [
             self.start,
             self.stalled,
-            self.abandon,
+            self.crash,
+            self.crashed,
             self.interrupt_launch,
             self.is_interrupting,
             self.checkpoint,
@@ -1761,11 +1767,12 @@ impl Scheduler {
     }
 
     /// Those that the target calls for a launch, whatever it runs.
-    pub fn for_launch(&self) -> [FnId; 4] {
+    pub fn for_launch(&self) -> [FnId; 5] {
         [
             self.start,
             self.stalled,
-            self.abandon,
+            self.crash,
+            self.crashed,
             self.interrupt_launch,
         ]
     }

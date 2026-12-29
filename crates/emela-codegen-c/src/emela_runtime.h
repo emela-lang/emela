@@ -643,7 +643,8 @@ void em_release_raised(em_ref name);
 typedef struct em_scheduler {
   em_ref (*start)(em_ref run, em_ref done);
   void (*stalled)(em_ref launch);
-  void (*abandon)(em_ref launch);
+  void (*crash)(em_ref launch, em_ref cause);
+  em_ref (*crashed)(em_ref launch, em_ref thrown);
   void (*interrupt_launch)(em_ref launch);
   int32_t (*is_interrupting)(void);
   void (*checkpoint)(void);
