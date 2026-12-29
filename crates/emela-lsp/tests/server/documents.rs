@@ -288,6 +288,24 @@ fn closing_a_single_file_clears_it() {
     client.shutdown();
 }
 
+/// A Pome in both `[dependencies]` and `[dev-dependencies]` is E2308, as in the commands.
+#[test]
+fn reports_a_dependency_in_both_tables() {
+    let x = "\"github.com/acme/x\" = \"v1.0.0\"\n";
+    let manifest = format!(
+        "[pome]\nname = \"github.com/me/app\"\nversion = \"0.1.0\"\nemela = \"0.21.0\"\n\n[dependencies]\n{x}\n[dev-dependencies]\n{x}"
+    );
+    let files = [
+        ("/app/Pome.toml", manifest.as_str()),
+        ("/app/src/main.emel", "const X = 1\n"),
+    ];
+    let client = Client::initialize(&files, Some("/app"), ParseOnly::new);
+    let published = client.diagnostics();
+    assert_eq!(published.uri, uri("/app/Pome.toml"));
+    assert_eq!(codes(&published), ["E2308"]);
+    client.shutdown();
+}
+
 /// Files changed on disk without the editor (a checkout, another tool) are checked again when
 /// the editor reports them. An open file keeps its unsaved contents, so a change to it on disk is
 /// ignored. A deleted file's diagnostics are cleared.

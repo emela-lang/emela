@@ -1080,6 +1080,58 @@ fn ticket_contra_supply_via_binding() -> Int {
 "#));
 }
 
+/// The type of an `if` or a `match` whose branches are functions of a quantified type is quantified
+/// too, and where only one branch is, it is instantiated (`[type.rules]`, `[fn.if]`).
+#[test]
+fn quantified_functions_in_branches() {
+    insta::assert_snapshot!(run(r#"
+effect Desk {
+  fn stamp() -> Ticket
+}
+
+type Ticket(n: Int) uses Desk
+
+handler Clerk: Desk {
+  fn stamp() { Ticket(1) }
+}
+
+fn called[Q](
+  first: Bool,
+  f: fn(Ticket) -> Int fails {} uses { Q },
+  g: fn(Ticket) -> Int fails {} uses { Q },
+) -> Int uses { Q } {
+  with desk = Clerk {
+    (if first { f } else { g })(desk.stamp())
+  }
+}
+
+fn passed[Q](
+  which: Int,
+  f: fn(use Counter) -> Int fails {} uses { Q },
+  g: fn(use Counter) -> Int fails {} uses { Q },
+) -> Int uses { Q, Counters } {
+  chosen = which match {
+    0 -> f
+    1 -> g
+    _ -> f
+  }
+  with one = Counters.Open(1), two = Counters.Open(2) {
+    chosen(one) + chosen(two)
+  }
+}
+
+fn one_quantified[Q](first: Bool, f: fn(Ticket) -> Int fails {} uses { Q }) -> Int uses { Q } {
+  with desk = Clerk {
+    own = |t| {
+      _ = t
+      desk.stamp().n
+    }
+    (if first { f } else { own })(desk.stamp()) + (if first { own } else { f })(desk.stamp())
+  }
+}
+"#));
+}
+
 /// Inside an invariant position (a type argument of a named type or of an effect), unifying a
 /// quantified function type with a non-quantified one skolemizes whichever side is quantified
 /// (`[type.rules]`, `[effect.escape]`, #1137).

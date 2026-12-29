@@ -536,6 +536,51 @@ fn failed_unify_drops_row_constraints() {
     assert!(cx.subsets().is_empty());
 }
 
+/// Also where a set loses an element: two tags that differ by a type variable are one once it is
+/// bound.
+#[test]
+fn resolve_in_place_gives_what_resolve_gives() {
+    let (mut cons, pair, _) = cons();
+    let state = tag(&mut cons, 0, "State");
+    let clock = tag(&mut cons, 1, "Clock");
+    let mut cx = InferCtx::new();
+    let (a, b, unbound) = (cx.new_var(), cx.new_var(), cx.new_var());
+    let (v, unsolved) = (cx.new_row_var(), cx.new_row_var());
+    cx.unify(&a, &Ty::list(b.clone())).unwrap();
+    cx.unify(&b, &Ty::INT).unwrap();
+    let state_of = |ty: &Ty| RowElem::Tag(Tag::with_args(state, vec![ty.clone()]));
+    let uses = Row::from_elems([
+        state_of(&a),
+        state_of(&Ty::list(Ty::INT)),
+        RowElem::Var(v),
+        RowElem::Var(unsolved),
+    ]);
+    let f = Ty::func_sets([a.clone()], unbound.clone(), Row::tag(clock), uses.clone());
+    let tys = [
+        Ty::INT,
+        unbound.clone(),
+        a.clone(),
+        Ty::named(pair, [a.clone(), Ty::tuple([b, Ty::STRING])]),
+        Ty::Set(SetKind::Effects, uses.clone()),
+        Ty::cap([Tag::with_args(state, vec![a])], uses),
+        Ty::list(f.clone()),
+    ];
+    for solution in [None, Some(Row::tag(clock))] {
+        if let Some(row) = solution {
+            cx.set_row_solution([(v, row)].into_iter().collect());
+        }
+        for ty in &tys {
+            let mut in_place = ty.clone();
+            cx.resolve_in_place(&mut in_place);
+            assert_eq!(in_place, cx.resolve(ty));
+        }
+    }
+    assert_eq!(
+        show(&mut cx, &cons, &f),
+        "fn(List[Int]) -> ?2 fails Clock uses { State[List[Int]], Clock }"
+    );
+}
+
 #[test]
 fn display_vars() {
     let (cons, _, _) = cons();

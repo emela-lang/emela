@@ -116,11 +116,11 @@ impl BodyInfer<'_> {
             substitute(&sig.scheme.ty, &tys, &rows)
         });
         if let Some(row) = receiver
-            && let Some(Ty::Cap(_, caps)) =
-                self.exprs.get(base).map(|t| self.ctx.shallow_resolve(t))
+            && let Some(ty) = self.exprs.get(base)
+            && let Ty::Cap(_, caps) = &*self.ctx.shallow_resolve(ty)
         {
             self.ctx
-                .add_subset_of(SetKind::Caps, caps, row, Origin::Lambda);
+                .add_subset_of(SetKind::Caps, caps.clone(), row, Origin::Lambda);
         }
         // The capabilities the receiver may be (`[effect.use]`): each counts as the effect of
         // the operation for whether the call may suspend. The name of an effect is the effect.
@@ -207,15 +207,16 @@ impl BodyInfer<'_> {
             // A local's own type: a reference to it has a fresh set that contains it.
             Some(base) => match (&self.program.exprs[base].kind, self.exprs.get(base)) {
                 (ExprKind::Path(Res::Local(l)), _) if self.locals.get(*l).is_some() => {
-                    match self.locals.get(*l).map(|t| self.ctx.shallow_resolve(t)) {
+                    let ty = self.locals.get(*l);
+                    match ty.map(|t| self.ctx.shallow_resolve(t)).as_deref() {
                         Some(Ty::Cap(_, caps)) => {
-                            self.ctx.resolve_row(&caps).caps().cloned().collect()
+                            self.ctx.resolve_row(caps).caps().cloned().collect()
                         }
                         _ => Vec::new(),
                     }
                 }
-                (_, Some(t)) => match self.ctx.shallow_resolve(t) {
-                    Ty::Cap(_, caps) => self.ctx.resolve_row(&caps).caps().cloned().collect(),
+                (_, Some(t)) => match &*self.ctx.shallow_resolve(t) {
+                    Ty::Cap(_, caps) => self.ctx.resolve_row(caps).caps().cloned().collect(),
                     _ => Vec::new(),
                 },
                 _ => Vec::new(),
@@ -331,7 +332,8 @@ impl BodyInfer<'_> {
     /// it may be (`[effect.use]`). Each counts as `tag` for whether the call may suspend. The
     /// name of an effect is the effect itself in R.
     pub(super) fn receiver_uses(&mut self, base: ExprId, tag: &Tag) -> Row {
-        match self.exprs.get(base).map(|t| self.ctx.shallow_resolve(t)) {
+        let ty = self.exprs.get(base);
+        match ty.map(|t| self.ctx.shallow_resolve(t)).as_deref() {
             Some(Ty::Cap(_, caps)) => Row::from_elems(caps.elems().iter().map(|e| match e {
                 RowElem::Cap(c) if matches!(c.id, CapId::Named { .. }) => {
                     RowElem::Tag(c.tag.clone())
@@ -413,7 +415,7 @@ impl BodyInfer<'_> {
             self.infer_expr(base);
             return Ty::Error;
         };
-        let Ty::Fn(made) = self.ctx.shallow_resolve(&ctor_ty) else {
+        let Ty::Fn(made) = self.ctx.shallow_resolve(&ctor_ty).into_owned() else {
             // A constructor without fields (or without a declared type).
             self.check_expr(base, &ctor_ty);
             for field in fields {

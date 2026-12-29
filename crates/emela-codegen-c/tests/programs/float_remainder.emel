@@ -1,0 +1,63 @@
+# The remainder of Float (`[expr.operators]`) is exact: neither the quotient nor the product is
+# rounded. It has the sign of the dividend, and is NaN for a zero divisor and an infinite dividend.
+# The operands go through `Float.parse`, so that the program computes and not the compiler.
+fn read(s: String) -> Float {
+  Float.parse(s) escape { ParseError(_) -> 0.0 }
+}
+
+# `1.0 / x` tells the zeros apart.
+fn show(x: String, y: String) -> () {
+  r = read(x) % read(y)
+  dbg("#{x} % #{y} = #{r} (#{1.0 / r})")
+  ()
+}
+
+fn signs(x: String, y: String) -> () {
+  show(x, y)
+  show("-#{x}", y)
+  show(x, "-#{y}")
+  show("-#{x}", "-#{y}")
+}
+
+# The same operands many times: a loop keeps the values in registers.
+fn sum(i: Int, x: Float, acc: Float) -> Float {
+  if i == 0 { acc } else { sum(i - 1, x * 1.1, acc + x % 0.7) }
+}
+
+fn main() {
+  signs("5.5", "2.0")
+  signs("6.0", "2.0")
+  signs("0.0", "3.0")
+  # Rounding the quotient gives the next integer, and the difference vanishes.
+  signs("1.0", "0.1")
+  show("0.3", "0.1")
+  show("1.0e20", "3.0")
+  show("9007199254740993.0", "2.5")
+  # An infinite divisor leaves the dividend.
+  signs("5.5", "Infinity")
+  show("0.0", "Infinity")
+  # The exponents are as far apart as they can be.
+  show("1.7976931348623157e308", "5.0e-324")
+  show("1.7976931348623157e308", "1.5e-323")
+  show("1.7976931348623157e308", "2.2250738585072014e-308")
+  show("1.7976931348623157e308", "3.0")
+  show("1.7976931348623157e308", "1.7976931348623155e308")
+  # Subnormal operands and results.
+  show("2.2250738585072014e-308", "2.225073858507201e-308")
+  show("2.225073858507201e-308", "1.5e-323")
+  show("3.0e-308", "2.2250738585072014e-308")
+  show("1.5e-323", "1.0e-323")
+  # Equal, and one step below and above the divisor.
+  show("1.0", "1.0")
+  show("0.9999999999999999", "1.0")
+  show("1.0000000000000002", "1.0")
+  # NaN.
+  show("1.0", "0.0")
+  show("0.0", "0.0")
+  show("Infinity", "2.0")
+  show("Infinity", "Infinity")
+  show("NaN", "1.0")
+  show("1.0", "NaN")
+  dbg(sum(1000, 1.0, 0.0))
+  ()
+}

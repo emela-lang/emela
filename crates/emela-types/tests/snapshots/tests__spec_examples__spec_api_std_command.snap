@@ -1,0 +1,10 @@
+---
+source: crates/emela-types/tests/spec_examples.rs
+expression: "render_bodies(r##\"\nimport Std.Bytes\nimport Std.Command.{\n  Command,\n  CommandFailure,\n  CommandScript,\n  OutputTooLarge,\n  ProgramNotFound,\n  SystemCommand,\n  TestCommand,\n  TooLarge,\n  UnexpectedExit,\n}\nimport Std.State.{State}\n\npub fn branch() -> String\n  fails UnexpectedExit | ProgramNotFound | OutputTooLarge | CommandFailure\n  uses { Command } {\n  output = Command.run_success(Command.new(\"git\", [\"branch\", \"--show-current\"]))\n  output.stdout |> Bytes.decode_utf8 |> Option.or(\"\") |> String.trim\n}\n\nfn main() {\n  with SystemCommand { branch() }\n}\n\nfn tried() -> Int {\n  with State(CommandScript(respond: |_, _| Some(TooLarge), received: [])), TestCommand {\n    branch() escape { _ -> \"\" }\n    script <- State[CommandScript]\n    script.get().received.length()\n  }\n}\n\"##)"
+---
+branch: fn() -> String fails ProgramNotFound | OutputTooLarge | CommandFailure | UnexpectedExit uses { Command }
+  output: Output
+main: fn() -> String fails ProgramNotFound | OutputTooLarge | CommandFailure | UnexpectedExit uses { Async, ProcessHost }
+tried: fn() -> Int
+  _: Request
+  _: Int

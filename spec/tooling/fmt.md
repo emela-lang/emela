@@ -96,3 +96,13 @@ pub fn get(url: String) -> Response
 - A comment attached before a declaration, statement, arm, sequence element, operator, or closing bracket is placed in front of it, at that line's indentation.
 - A comment in any other position (before `.` or `escape`, inside type arguments, and so on) is output as is before or after the token it is attached to, with a line break inserted if needed. Those positions are inside brackets or in a continuation position, so inserting a line break does not change how the code is read.
 - `##` documentation comments (`[lex.comment]`) are handled the same as `#` comments.
+
+## Markup `[fmt.markup]`
+
+Experimental (`markup`). `emela fmt` formats `.emelx` files as `.emel` files, and markup as follows.
+
+- The value of a run of text (`[fn.markup]`) does not change. The formatter adds no line break next to text.
+- An opening tag is written on one line, or, when it does not fit, with one attribute on each line, indented one level, and its `>` or `/>` on a line of its own.
+- When there is no line break among the children, they stay on the line of the tags. Otherwise, each line of them is indented one level inside the element.
+- An element that has a comment inside a hole that has an expression is kept as written, and only indented.
+- A hole with only comments stays at its place among the children. The first comment follows the `{`, each further one is on a line of its own, indented one level inside the hole, and the `}` is on a line of its own.

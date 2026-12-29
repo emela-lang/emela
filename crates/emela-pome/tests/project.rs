@@ -505,7 +505,7 @@ fn dev_dependencies_share_the_selection_and_are_marked() {
 
     assert!(matches!(
         project.add(&f, "github.com/acme/router@v0.1.0", false, true),
-        Err(PomeError::Usage(m)) if m.contains("[dependencies]")
+        Err(PomeError::InBoth { message, .. }) if message.contains("[dependencies]")
     ));
 
     // Without --dev, it moves to [dependencies].

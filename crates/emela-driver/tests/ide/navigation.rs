@@ -4,7 +4,8 @@ use std::path::Path;
 
 use emela_driver::{
     Analysis, Dependencies, DependencyPome, DependencyRef, FoldKind, Frontend, Input, MemoryFiles,
-    NavTarget, TypedProgram, check, folding_ranges, selection_ranges, workspace_symbols,
+    NavTarget, TypedProgram, check_with_all_std, folding_ranges, selection_ranges,
+    workspace_symbols,
 };
 use line_index::{TextRange, TextSize};
 
@@ -13,7 +14,7 @@ type Typecheck = emela_driver::Typecheck;
 fn checked(files: &[(&str, &str)]) -> (Analysis, TypedProgram) {
     let fs = MemoryFiles::new(files.iter().copied());
     let input = Input::resolve(&fs, Path::new("/app")).unwrap();
-    let (analysis, program) = check(&fs, &input, &mut Typecheck::default());
+    let (analysis, program) = check_with_all_std(&fs, &input, &mut Typecheck::default());
     (analysis, program.unwrap())
 }
 
@@ -154,7 +155,7 @@ fn workspace_symbols_exclude_dependencies_and_core() {
         }],
         ..Dependencies::default()
     };
-    let (analysis, _) = check(&fs, &input, &mut Typecheck::default());
+    let (analysis, _) = check_with_all_std(&fs, &input, &mut Typecheck::default());
     let symbols = workspace_symbols(&analysis, "");
     assert_eq!(
         symbols.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
@@ -212,6 +213,29 @@ fn selections_are_strictly_nested_and_handle_empty_or_broken_files() {
         selection_ranges("", &[0.into()]),
         [vec![TextRange::empty(0.into())]]
     );
+}
+
+/// At the end of a line, the token before the newline is selected, as before other whitespace
+/// (`[lsp.structure]`, issue #1421).
+#[test]
+fn selections_at_the_end_of_a_line_start_from_its_last_token() {
+    for newline in ["\n", "\r\n"] {
+        let text = "fn f() {\n  x = foo\n  x # c\n}\n".replace('\n', newline);
+        let end_of = |needle: &str| at(&text, needle) + TextSize::of(needle);
+        let chains = selection_ranges(&text, &[end_of("foo"), end_of("}"), end_of("f() {")]);
+        let found: Vec<Vec<&str>> = chains
+            .iter()
+            .map(|chain| chain.iter().take(2).map(|r| &text[*r]).collect())
+            .collect();
+        let body = &text[usize::from(at(&text, "{"))..usize::from(end_of("}"))];
+        assert_eq!(
+            found,
+            [vec!["foo", "x = foo"], vec!["}", body], vec!["{", body],]
+        );
+        // Between two of whitespace, a newline and a comment, the one on the right.
+        let chains = selection_ranges(&text, &[end_of("# c")]);
+        assert_eq!(&text[chains[0][0]], newline);
+    }
 }
 
 /// A pattern in place of a lambda parameter (spec 6.1): its names are hovered and completed like
@@ -588,5 +612,104 @@ fn ensure_in_ide_queries() {
         assert_eq!(items.iter().any(|c| c.label == "instead"), reserved);
         let renamed = Typecheck::rename(&program, &analysis, file, o, "instead");
         assert_eq!(renamed.is_err(), reserved, "{renamed:?}");
+    }
+}
+
+/// The right of `by` (`[trait.impl]`, `[effect.handler]`) has hover, go-to-definition and
+/// completion as any expression. The parameters that such an fn takes from the declaration are not
+/// written: they get no inlay hint, no completion, and are not found at the start of the expression.
+#[test]
+fn delegations_in_ide_queries() {
+    let text = "trait Service {\n  fn run(self, times: Int) -> Int\n}\n\ntype Inner(n: Int)\n\nfn repeat(inner: Inner, times: Int) -> Int { inner.n * times }\n\ntype Wrapper(inner: Inner)\n\nimpl Wrapper: Service {\n  fn run by self.inner.repeat\n}\n\neffect Repo {\n  fn query(sql: String) -> Int\n}\n\nfn length(sql: String) -> Int { String.length(sql) }\n\nhandler Memory: Repo {\n  fn query by length\n}\n\nhandler Through(inner: use Repo): Repo {\n  init(inner: use Repo) { Self(inner:) }\n  fn query by self.inner.query\n}\n\nhandler Written(inner: use Repo): Repo {\n  init(inner: use Repo) { Self(inner:) }\n  fn query(sql) { self.inner.query(sql) }\n}\n\nfn written(w: Wrapper) -> Int { w.inner.repeat(2) + length(\"a\") }\n";
+    let (analysis, program) = checked(&[("/app/Pome.toml", ""), ("/app/src/main.emel", text)]);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{}",
+        emela_driver::render(&analysis.diagnostics, &analysis.sources, false)
+    );
+    let file = analysis
+        .sources
+        .file_id(Path::new("/app/src/main.emel"))
+        .unwrap();
+    let in_by = |needle: &str, name: &str| at(text, needle) + at(needle, name);
+    let hover = |offset: TextSize| {
+        Typecheck::hover(&program, &analysis, file, offset)
+            .unwrap()
+            .contents
+    };
+    let shown = hover(in_by("by self.inner.repeat", "self"));
+    assert!(shown.contains("self: Wrapper"), "{shown}");
+    // The same as at a call that is written out.
+    for (by, call, name) in [
+        ("by self.inner.repeat", "w.inner.repeat(2)", "repeat"),
+        ("by length", "length(\"a\")", "length"),
+        ("by self.inner.query", "self.inner.query(sql)", "query"),
+    ] {
+        assert_eq!(hover(in_by(by, name)), hover(in_by(call, name)), "{by}");
+    }
+    // The capability is named by the field that holds it (`[lsp.hover]`).
+    assert_eq!(
+        hover(in_by("by self.inner.query", "query")),
+        "```emela\nfn(String) -> Int uses { inner }\n```"
+    );
+
+    let goes_to = |offset: TextSize, declaration: &str| {
+        let target = Typecheck::definition(&program, &analysis, file, offset).unwrap();
+        assert_eq!(
+            target.range.start(),
+            at(text, declaration) + TextSize::of("fn "),
+            "{declaration}"
+        );
+    };
+    goes_to(in_by("by self.inner.repeat", "repeat"), "fn repeat(");
+    goes_to(in_by("by length", "length"), "fn length(");
+    goes_to(in_by("by self.inner.query", "query"), "fn query(sql");
+
+    let labels: Vec<String> =
+        Typecheck::complete(&program, &analysis, file, in_by("by length", "length"))
+            .into_iter()
+            .map(|c| c.label)
+            .collect();
+    assert!(labels.iter().any(|l| l == "length"), "{labels:?}");
+    assert!(!labels.iter().any(|l| l == "sql"), "{labels:?}");
+
+    // The only parameter without a type that is written: that of the handler without `by`.
+    let range = TextRange::up_to(TextSize::of(text));
+    let hints: Vec<(TextSize, String)> = Typecheck::inlay_hints(&program, &analysis, file, range)
+        .into_iter()
+        .filter(|h| h.label.starts_with(": "))
+        .map(|h| (h.offset, h.label))
+        .collect();
+    let written = at(text, "query(sql) {") + TextSize::of("query(sql");
+    assert_eq!(hints, [(written, ": String".to_owned())]);
+}
+
+/// In the bodies of a handler, the hover names a capability of a field by the field, after the type
+/// parameters of the handler, also in `release` and in an inner handler (`[lsp.hover]`).
+#[test]
+fn capabilities_of_fields_are_named_in_handler_bodies() {
+    let text = "effect Repo[K, V] {\n  fn query(key: K) -> V\n  handler Cursor(rows: use Rows[V]): Rows[V]\n}\n\neffect Rows[V] {\n  fn next(n: Int) -> V\n}\n\neffect Sink {\n  fn put(n: Int) -> ()\n}\n\nhandler Both[K, V](first: use Repo[K, V], sink: use Sink): Repo[K, V] {\n  init(given: use Repo[K, V], sink: use Sink) { Self(first: given, sink:) }\n  release { self.sink.put(1) }\n  fn query(key) { self.first.query(key) }\n\n  handler Cursor(rows: use Rows[V]): Rows[V] {\n    init(rows: use Rows[V]) { Self(rows:) }\n    fn next by self.rows.next\n  }\n}\n";
+    let (analysis, program) = checked(&[("/app/Pome.toml", ""), ("/app/src/main.emel", text)]);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{}",
+        emela_driver::render(&analysis.diagnostics, &analysis.sources, false)
+    );
+    let file = analysis
+        .sources
+        .file_id(Path::new("/app/src/main.emel"))
+        .unwrap();
+    for (needle, name, shown) in [
+        ("self.first.query", "query", "fn(K) -> V uses { first }"),
+        ("self.sink.put", "put", "fn(Int) -> () uses { sink }"),
+        ("self.rows.next", "next", "fn(Int) -> V uses { rows }"),
+    ] {
+        let offset = at(text, needle) + at(needle, name);
+        assert_eq!(
+            Typecheck::hover(&program, &analysis, file, offset)
+                .unwrap()
+                .contents,
+            format!("```emela\n{shown}\n```")
+        );
     }
 }
