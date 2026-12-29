@@ -19,7 +19,8 @@
 //! Preserves: evaluation order, effects, failures and suspension points, because `v` has none.
 //!            Drop points of values with a finalizer.
 //! Deopt: anything else stays where it is and is not counted.
-//! Budget: none; the size of the program does not change.
+//! Budget: `SCAN_BUDGET_PER_NODE` node visits per function node (plus a small floor), so the pass
+//!         stays linear in function size even on deeply nested branch chains.
 //! Measures: [`crate::opt::Stats::sink`]; the error that a check gets as an argument, which δ
 //!           binds in front of the test.
 //! ```
@@ -28,19 +29,30 @@
 //! `with`.
 
 use crate::ir::{BinOp, Expr, Lit, Local, Module, OpTy, StrPart, has_builtin_show};
-use crate::opt::reduce::{may_hold_finalizer, subst::use_count};
+use crate::opt::reduce::{may_hold_finalizer, subst};
 use crate::opt::{RuleStats, each_body};
+
+const SCAN_BUDGET_PER_NODE: usize = 8;
+const MIN_SCAN_BUDGET: usize = 1024;
 
 /// Moves every allocation that one branch reads into that branch.
 pub(in crate::opt) fn sink(m: &mut Module) -> RuleStats {
     let mut stats = RuleStats::default();
-    each_body(m, &mut |m, body| rewrite(m, body, &mut stats));
+    each_body(m, &mut |m, body| {
+        let mut budget = (subst::size(body) as usize)
+            .saturating_mul(SCAN_BUDGET_PER_NODE)
+            .max(MIN_SCAN_BUDGET);
+        rewrite(m, body, &mut budget, &mut stats);
+    });
     stats
 }
 
 /// Children first, so that one walk moves a value together with the values made from it.
-fn rewrite(m: &Module, e: &mut Expr, stats: &mut RuleStats) {
-    crate::tail::for_each_child_mut(e, &mut |child| rewrite(m, child, stats));
+fn rewrite(m: &Module, e: &mut Expr, budget: &mut usize, stats: &mut RuleStats) {
+    crate::tail::for_each_child_mut(e, &mut |child| rewrite(m, child, budget, stats));
+    if *budget == 0 {
+        return;
+    }
     if let Expr::Let { var, value, .. } = e
         && matches!(
             **value,
@@ -49,20 +61,40 @@ fn rewrite(m: &Module, e: &mut Expr, stats: &mut RuleStats) {
         && is_total(value)
         && !may_hold_finalizer(m, m.locals[*var].ty)
         && !reads_finalizer(m, value)
-        && sink_let(e)
+        && sink_let(e, budget)
     {
         stats.applied += 1;
     }
 }
 
-/// Moves the binding at `e` as far as it goes. Returns whether it moved.
-fn sink_let(e: &mut Expr) -> bool {
+#[derive(Clone, Copy)]
+enum Step {
+    LetBody,
+    IfThen,
+    IfElse,
+    MatchArm(usize),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Use {
+    None,
+    /// Used outside any single sinkable branch (or budget exhausted).
+    Here,
+    /// Used only inside the branch recorded in `path`.
+    Below,
+}
+
+/// Moves the binding at `e` to the innermost single reading branch in one scan.
+fn sink_let(e: &mut Expr, budget: &mut usize) -> bool {
     let Expr::Let { var, value, body } = e else {
         return false;
     };
-    let Some(branch) = reading_branch(body, *var) else {
+    let mut path = Vec::new();
+    if find_path(body, *var, budget, &mut path) != Use::Below {
         return false;
-    };
+    }
+    path.reverse();
+    let branch = follow_path(body, &path);
     let unit = || Expr::Lit(Lit::Unit);
     let rest = std::mem::replace(branch, unit());
     *branch = Expr::Let {
@@ -70,31 +102,137 @@ fn sink_let(e: &mut Expr) -> bool {
         value: std::mem::replace(value, Box::new(unit())),
         body: Box::new(rest),
     };
-    sink_let(branch);
     *e = std::mem::replace(body, unit());
     true
 }
 
-/// The branch of the choice at the end of the `let` chain `e`, if nothing else in `e` reads `var`.
-fn reading_branch(e: &mut Expr, var: Local) -> Option<&mut Expr> {
-    let reads = |e: &Expr| use_count(e, var) > 0;
-    match e {
-        Expr::Let { value, body, .. } if !reads(value) => reading_branch(body, var),
-        Expr::If { cond, then, else_ } if !reads(cond) => match (reads(then), reads(else_)) {
-            (true, false) => Some(then),
-            (false, true) => Some(else_),
-            _ => None,
-        },
-        Expr::Match { scrutinee, arms } if arms.len() > 1 && !reads(scrutinee) => {
-            if arms.iter().filter_map(|arm| arm.guard.as_ref()).any(reads) {
-                return None;
-            }
-            let mut reading = arms.iter_mut().filter(|arm| reads(&arm.body));
-            let arm = reading.next()?;
-            reading.next().is_none().then_some(&mut arm.body)
-        }
-        _ => None,
+/// Single-pass search for the innermost branch that alone reads `var`.
+/// Records steps in reverse order (innermost first) when returning [`Use::Below`].
+fn find_path(e: &Expr, var: Local, budget: &mut usize, path: &mut Vec<Step>) -> Use {
+    if !spend(budget) {
+        return Use::Here;
     }
+    match e {
+        Expr::Var(v) => {
+            if *v == var {
+                Use::Here
+            } else {
+                Use::None
+            }
+        }
+        Expr::Let { value, body, .. } => {
+            if contains_var(value, var, budget) {
+                return Use::Here;
+            }
+            let r = find_path(body, var, budget, path);
+            if r == Use::Below {
+                path.push(Step::LetBody);
+            }
+            r
+        }
+        Expr::If { cond, then, else_ } => {
+            if contains_var(cond, var, budget) {
+                return Use::Here;
+            }
+            let saved = path.len();
+            let t = find_path(then, var, budget, path);
+            let after_t = path.len();
+            let f = find_path(else_, var, budget, path);
+            match (t, f) {
+                (Use::None, Use::None) => Use::None,
+                (Use::Here | Use::Below, Use::None) => {
+                    path.truncate(after_t);
+                    path.push(Step::IfThen);
+                    Use::Below
+                }
+                (Use::None, Use::Here | Use::Below) => {
+                    path.push(Step::IfElse);
+                    Use::Below
+                }
+                _ => {
+                    path.truncate(saved);
+                    Use::Here
+                }
+            }
+        }
+        Expr::Match { scrutinee, arms } if arms.len() > 1 => {
+            if contains_var(scrutinee, var, budget)
+                || arms
+                    .iter()
+                    .filter_map(|arm| arm.guard.as_ref())
+                    .any(|g| contains_var(g, var, budget))
+            {
+                return Use::Here;
+            }
+            let saved = path.len();
+            let mut reading: Option<usize> = None;
+            for (i, arm) in arms.iter().enumerate() {
+                let r = find_path(&arm.body, var, budget, path);
+                if r != Use::None {
+                    if reading.is_some() {
+                        path.truncate(saved);
+                        return Use::Here;
+                    }
+                    reading = Some(i);
+                }
+            }
+            match reading {
+                None => Use::None,
+                Some(i) => {
+                    path.push(Step::MatchArm(i));
+                    Use::Below
+                }
+            }
+        }
+        _ => {
+            if contains_var_children(e, var, budget) {
+                Use::Here
+            } else {
+                Use::None
+            }
+        }
+    }
+}
+
+fn spend(budget: &mut usize) -> bool {
+    if *budget == 0 {
+        return false;
+    }
+    *budget -= 1;
+    true
+}
+
+fn contains_var(e: &Expr, var: Local, budget: &mut usize) -> bool {
+    if !spend(budget) {
+        return true;
+    }
+    if let Expr::Var(v) = e {
+        return *v == var;
+    }
+    contains_var_children(e, var, budget)
+}
+
+fn contains_var_children(e: &Expr, var: Local, budget: &mut usize) -> bool {
+    let mut found = false;
+    e.for_each_child(&mut |child| {
+        if !found {
+            found = contains_var(child, var, budget);
+        }
+    });
+    found
+}
+
+fn follow_path<'a>(mut e: &'a mut Expr, path: &[Step]) -> &'a mut Expr {
+    for &step in path {
+        e = match (e, step) {
+            (Expr::Let { body, .. }, Step::LetBody) => body,
+            (Expr::If { then, .. }, Step::IfThen) => then,
+            (Expr::If { else_, .. }, Step::IfElse) => else_,
+            (Expr::Match { arms, .. }, Step::MatchArm(i)) => &mut arms[i].body,
+            _ => unreachable!("path came from `find_path`"),
+        };
+    }
+    e
 }
 
 /// Whether evaluating `e` always gives a value and does nothing else.
