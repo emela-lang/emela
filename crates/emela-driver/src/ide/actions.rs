@@ -10,8 +10,8 @@ mod quickfix;
 
 use emela_resolve::hir::{DefId, DefKind, DefModule, Item, Program};
 use emela_resolve::{ModuleId, ModuleName};
-use emela_syntax::SyntaxKind;
 use emela_syntax::ast::{self, AstNode};
+use emela_syntax::{SyntaxKind, SyntaxNode};
 use emela_types::{Row, RowElem, Ty};
 use line_index::{TextRange, TextSize};
 
@@ -155,7 +155,7 @@ fn insert_annotations(
         edits.push((after_params, head));
     }
     if let Some(text) = uses_text {
-        let (range, _) = clause_edit(f, SyntaxKind::USES_CLAUSE, &text)?;
+        let (range, _) = clause_edit(node, SyntaxKind::USES_CLAUSE, &text)?;
         let at = range.start();
         match edits.iter_mut().find(|(p, _)| *p == at) {
             Some((_, head)) => head.push_str(&format!(" {text}")),
@@ -173,18 +173,19 @@ fn insert_annotations(
     })
 }
 
-/// Replace a written clause, or insert it in header order after the preceding annotation.
-fn clause_edit(f: &ast::FnDecl, kind: SyntaxKind, text: &str) -> Option<(TextRange, String)> {
-    if let Some(node) = f.syntax().children().find(|n| n.kind() == kind) {
+/// Replace a written clause of `f` (a FN_DECL, LOCAL_FN or LOOP_EXPR), or insert it in header order
+/// after the preceding annotation.
+fn clause_edit(f: &SyntaxNode, kind: SyntaxKind, text: &str) -> Option<(TextRange, String)> {
+    if let Some(node) = f.children().find(|n| n.kind() == kind) {
         return Some((node.text_range(), text.to_owned()));
     }
     let after = f
-        .syntax()
         .children()
         .filter(|n| {
-            n.kind() == SyntaxKind::PARAM_LIST
-                || n.kind() == SyntaxKind::RET_TYPE
-                || (kind == SyntaxKind::USES_CLAUSE && n.kind() == SyntaxKind::FAILS_CLAUSE)
+            matches!(
+                n.kind(),
+                SyntaxKind::PARAM_LIST | SyntaxKind::LOOP_PARAM_LIST | SyntaxKind::RET_TYPE
+            ) || (kind == SyntaxKind::USES_CLAUSE && n.kind() == SyntaxKind::FAILS_CLAUSE)
         })
         .last()?;
     Some((

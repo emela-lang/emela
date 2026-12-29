@@ -148,7 +148,7 @@ fn main() {
 - Importing two different definitions with the same name is E2103.
 - When `M.x` looks up a definition that is not pub, E2104 is reported, and checking continues as if the name resolved to that definition.
 - Writing a module name in a type position is E2106, "a module, not a type" (for example, writing `fn f(e: Email)` with only `import Email`).
-- Writing a handler, layer, or trait in a type position is E2106, and writing an effect there is E2110. A `fails` clause accepts only errors and type parameters. A `uses` clause accepts only effects and type parameters. A `use X` expression accepts only effects. `with` and the contents of a layer accept only handlers or layers (and label items, `[effect.label]`). Constraints, derive, impl, and supertraits accept only traits. Anything else is E2106.
+- Writing a handler, layer, or trait in a type position is E2106, and writing an effect there is E2110. A `fails` clause accepts only errors and type parameters. A `uses` clause accepts only effects and type parameters. A `use X` expression accepts only effects. `with` and the contents of a layer accept only handlers or layers (and, in a with, items `X by S`, `[effect.label]`). Constraints, derive, impl, and supertraits accept only traits. Anything else is E2106.
 - Inside the modules of the bundled core, the warning for shadowing the Prelude (W2102) is not reported.
 
 ## 4.7 Pome `[module.pome]`

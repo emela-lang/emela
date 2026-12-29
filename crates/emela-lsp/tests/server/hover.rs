@@ -929,3 +929,123 @@ fn hover_shows_pure_fn() {
     }
     client.shutdown();
 }
+
+/// A name that refers to a definition shows the definition wherever it is written, with the range
+/// of the name, and not the type of the expression around it (`[lsp.hover]`, issue #1419): in an
+/// import, a `fails` clause, a type, a pattern, an item of a `with` or a layer, and an effect
+/// alias.
+#[test]
+fn hover_on_names_that_refer_to_definitions() {
+    let shapes = "\
+pub type Pt(x: Int)
+
+pub enum Color {
+  Red
+  Tint(level: Int)
+}
+
+pub error Boom(why: String)
+
+pub effect Log {
+  fn log(msg: String) -> ()
+}
+
+pub handler Quiet(tag: String): Log {
+  fn log(msg) { () }
+}
+
+pub layer Base { Quiet(tag: \"a\") }
+
+pub fn twice(n: Int) -> Int { n * 2 }
+
+pub const LIMIT = 3
+";
+    let src = "\
+import Shapes.{Base, Boom, Color, LIMIT, Log, Pt, Quiet, Red, Tint, twice}
+
+layer Both { Quiet(tag: \"b\") }
+
+fn level(color: Color) -> Int fails Boom {
+  color match {
+    Red -> fail Boom(why: \"red\")
+    Tint(n) -> twice(n)
+  }
+}
+
+fn run() -> Int {
+  with Quiet(tag: \"c\") {
+    log <- Log
+    log.log(\"a\")
+  }
+  with Base() {
+    log <- Log
+    log.log(\"b\")
+  }
+  corner: Pt = Pt(x: LIMIT)
+  level(Color.Red) escape { Boom(_) -> corner.x }
+}
+";
+    let files = [
+        ("/app/Pome.toml", ""),
+        ("/app/src/main.emel", src),
+        ("/app/src/shapes.emel", shapes),
+    ];
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    let mut hover = |line: &str, name: &str| {
+        let (row, text) = src
+            .lines()
+            .enumerate()
+            .find(|(_, text)| text.contains(line))
+            .unwrap_or_else(|| panic!("no line {line}"));
+        let start = text.find(line).unwrap() + line.find(name).unwrap();
+        let hover = client
+            .hover("/app/src/main.emel", row as u32, start as u32)
+            .unwrap_or_else(|| panic!("no hover: {name} in {line}"));
+        let lsp::HoverContents::Markup(contents) = hover.contents else {
+            panic!("{hover:?}");
+        };
+        let shown = contents
+            .value
+            .strip_prefix("```emela\n")
+            .and_then(|text| text.strip_suffix("\n```"))
+            .unwrap_or_else(|| panic!("{contents:?}"))
+            .to_owned();
+        let named = range(
+            (row as u32, start as u32),
+            (row as u32, (start + name.len()) as u32),
+        );
+        (shown, hover.range == Some(named))
+    };
+    let import = src.lines().next().unwrap();
+    for (line, name, expected) in [
+        (import, "Base", "layer Base { Quiet }"),
+        (import, "Boom", "Boom: fn(String) -> Boom"),
+        (import, "Color", "enum Color"),
+        (import, "LIMIT", "LIMIT: Int"),
+        (import, "Log", "effect Log"),
+        (import, "Pt", "type Pt"),
+        (import, "Quiet", "handler Quiet(tag: String): Log"),
+        (import, "Red", "Red: Color"),
+        (import, "Tint", "Tint: fn(Int) -> Color"),
+        (import, "twice", "twice: fn(Int) -> Int"),
+        ("Both { Quiet", "Quiet", "handler Quiet(tag: String): Log"),
+        ("fails Boom", "Boom", "Boom: fn(String) -> Boom"),
+        ("Red ->", "Red", "Red: Color"),
+        ("Tint(n)", "Tint", "Tint: fn(Int) -> Color"),
+        ("with Quiet", "Quiet", "handler Quiet(tag: String): Log"),
+        ("<- Log", "Log", "effect Log"),
+        ("with Base", "Base", "layer Base { Quiet }"),
+        ("corner: Pt", "Pt", "type Pt"),
+        ("Color.Red", "Color", "enum Color"),
+        ("Boom(_)", "Boom", "Boom: fn(String) -> Boom"),
+    ] {
+        assert_eq!(
+            hover(line, name),
+            (expected.to_owned(), true),
+            "{name} in {line}"
+        );
+    }
+    // `Color.Red` as a whole is an expression that names the variant.
+    assert_eq!(hover("Color.Red", "Red"), ("Red: Color".to_owned(), false));
+    client.shutdown();
+}
