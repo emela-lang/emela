@@ -88,6 +88,7 @@ pub(crate) fn run(m: &mut Module) -> u32 {
             moved += h.moved;
             let f = h.finish();
             m.functions[id] = f;
+            super::check_function(m, id);
         }
     }
     moved

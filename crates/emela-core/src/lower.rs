@@ -35,7 +35,7 @@ use crate::ir::{
     BinOp, BundledFile, Callee, CtorRef, EffectDef, EffectId, EnumId, Expr, FiberOp, FnId,
     HostExport, Lit, Local, Module, OpDef, OpTy, Origin, Pat, Type, TypeId,
 };
-use crate::opt::{CoreFn, CoreFns};
+use crate::opt::{CoreFn, CoreFns, suspension, unmade};
 
 mod builtin_handler;
 mod builtin_impls;
@@ -371,7 +371,6 @@ pub fn lower_with(
 /// ([`crate::opt::suspension`]). If it stays, the code for the values that this program does not
 /// make goes first ([`crate::opt::unmade`]).
 fn resolve_handlers(mono: &mut crate::mono::Monomorphized, stats: &mut crate::opt::Stats) {
-    use crate::opt::{suspension, unmade};
     let resolved = crate::opt::handlers::static_handlers(&mut mono.module, &mono.roots);
     stats.handlers += resolved.calls;
     let scheduler = mono.module.scheduler;
@@ -384,6 +383,8 @@ fn resolve_handlers(mono: &mut crate::mono::Monomorphized, stats: &mut crate::op
     if let Some(scheduler) = used {
         stats.unmade += unmade::remove(&mut mono.module, &roots);
         roots.extend(scheduler.functions());
+    } else if scheduler.is_some() {
+        suspension::answer(&mut mono.module);
     }
     let mut new = crate::mono::monomorphize_traced(&mono.module, &roots);
     if let Ok(functions) = new.roots.split_off(program_roots).try_into() {
@@ -404,11 +405,12 @@ fn resolve_handlers(mono: &mut crate::mono::Monomorphized, stats: &mut crate::op
 /// is followed through [`Monomorphized::origins`] (output function → the input function it copies)
 /// and lowering's map (input function → [`CoreFn`]). Without the rebuild, δ would treat a
 /// monomorphised `List.fold` or `List.reverse` as an ordinary function and copy it into every
-/// caller.
+/// caller. The calls of a [`CoreFn::Answered`] have been answered by now.
 fn post_mono_core_fns(origins: &ArenaMap<FnId, FnId>, core_fns: &CoreFns) -> CoreFns {
     origins
         .iter()
         .filter_map(|(new, &old)| core_fns.get(&old).map(|&kind| (new, kind)))
+        .filter(|&(_, kind)| kind != CoreFn::Answered)
         .collect()
 }
 
@@ -1298,6 +1300,7 @@ impl<'a> Lowerer<'a> {
             // a user's.
             ("Std.Array", "map") => Some(CoreFn::ArrayMap),
             ("Std.Array", "fold") => Some(CoreFn::ArrayFold),
+            (suspension::SCHEDULER, _) if suspension::is_answered(name) => Some(CoreFn::Answered),
             _ => None,
         }
     }

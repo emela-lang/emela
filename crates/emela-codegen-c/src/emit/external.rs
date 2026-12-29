@@ -87,7 +87,6 @@ impl Emitter<'_> {
         f: &Function,
         ext: &emela_core::External,
     ) {
-        out.comment(&format!("external {}", f.name));
         let sig = self.signature(id, f, "");
         out.static_func(&sig, |w| self.external_body(w, f, ext));
     }

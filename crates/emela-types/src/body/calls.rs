@@ -71,7 +71,7 @@ impl BodyInfer<'_> {
             self.report_for_source(callee, &callee_ty, args);
             return Ty::Error;
         }
-        self.infer_value_call(expr, callee, &callee_ty, callee_name, labels, args, span)
+        self.infer_value_call(expr, callee, callee_ty, callee_name, labels, args, span)
     }
 
     /// Types the call `expr` of `callee`, already inferred as `callee_ty`, that is not a method
@@ -81,7 +81,7 @@ impl BodyInfer<'_> {
         &mut self,
         expr: ExprId,
         callee: ExprId,
-        callee_ty: &Ty,
+        callee_ty: Ty,
         callee_name: Option<&SmolStr>,
         labels: Option<&[Option<SmolStr>]>,
         args: &[Arg],
@@ -104,7 +104,7 @@ impl BodyInfer<'_> {
             _ => (callee_name, labels),
         };
 
-        let f: FnTy = match self.open_callee(callee, callee_ty.clone()) {
+        let f: FnTy = match self.open_callee(callee, callee_ty) {
             Ty::Fn(f) => *f,
             Ty::Error => {
                 for arg in args {
@@ -112,7 +112,7 @@ impl BodyInfer<'_> {
                 }
                 return Ty::Error;
             }
-            _ => {
+            callee_ty => {
                 let params: Vec<Ty> = (0..args.len()).map(|_| self.ctx.new_var()).collect();
                 let ret = self.ctx.new_var();
                 let fails = Row::var(self.ctx.new_row_var());
@@ -120,7 +120,7 @@ impl BodyInfer<'_> {
                 let expected =
                     Ty::func_sets(params.clone(), ret.clone(), fails.clone(), uses.clone());
                 let callee_span = program.exprs[callee].span;
-                self.coerce_at(callee_span, &expected, callee_ty);
+                self.coerce_at(callee_span, &expected, &callee_ty);
                 FnTy {
                     params,
                     ret,
@@ -141,7 +141,7 @@ impl BodyInfer<'_> {
     /// arguments, as a capability parameter does (`[type.rules]`): each call puts a fresh set
     /// variable in their place. The callee's type is recorded opened, so that its R names them.
     pub(super) fn open_callee(&mut self, callee: ExprId, ty: Ty) -> Ty {
-        match self.ctx.shallow_resolve(&ty) {
+        match self.ctx.shallow_resolved(ty) {
             Ty::Fn(f) if f.quantifies() => {
                 let opened = Ty::Fn(f).open_quant(&mut |_, _| Row::var(self.ctx.new_row_var()));
                 self.exprs.insert(callee, opened.clone());
@@ -162,12 +162,12 @@ impl BodyInfer<'_> {
         if program.locals[local].kind != LocalKind::ForSource {
             return false;
         }
-        match self.ctx.shallow_resolve(ty) {
-            Ty::Var(v) => self.ctx.is_int_var(v),
+        match &*self.ctx.shallow_resolve(ty) {
+            Ty::Var(v) => self.ctx.is_int_var(*v),
             Ty::Never => false,
             Ty::Fn(f) => match f.params.as_slice() {
-                [param] => match self.ctx.shallow_resolve(param) {
-                    Ty::Var(v) => self.ctx.is_int_var(v),
+                [param] => match &*self.ctx.shallow_resolve(param) {
+                    Ty::Var(v) => self.ctx.is_int_var(*v),
                     Ty::Error => false,
                     Ty::Cap(tags, _) => {
                         let yield_ = program.std_def("Generator", "Yield");
@@ -193,7 +193,7 @@ impl BodyInfer<'_> {
         };
         for arg in args {
             let out = self.infer_expr(arg.value);
-            if let Ty::Cap(tags, _) = self.ctx.shallow_resolve(&out) {
+            if let Ty::Cap(tags, _) = self.ctx.shallow_resolved(out) {
                 for given in tags.iter().filter_map(|t| t.args.first()) {
                     let _ = self.ctx.unify(given, &value);
                 }

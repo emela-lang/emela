@@ -38,11 +38,15 @@ impl SourceFs for OsFs {
         std::fs::read_dir(dir)?
             .map(|entry| {
                 let entry = entry?;
-                // Symlinks are classified by what they point to.
-                let is_dir = std::fs::metadata(entry.path())?.is_dir();
+                // The listing says what each entry is. Symlinks are classified by what they point
+                // to, and only for them is the file system asked again.
+                let mut file_type = entry.file_type()?;
+                if file_type.is_symlink() {
+                    file_type = std::fs::metadata(entry.path())?.file_type();
+                }
                 Ok(DirEntry {
                     name: entry.file_name(),
-                    is_dir,
+                    is_dir: file_type.is_dir(),
                 })
             })
             .collect()
@@ -785,6 +789,29 @@ mod tests {
         assert_eq!(diagnostics, []);
         let names: Vec<_> = map.iter().map(|(_, m)| m.name.to_string()).collect();
         assert_eq!(names, ["Http.Client", "Main"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn os_fs_classifies_a_symlink_by_what_it_points_to() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("emela-resolve-links-{}", std::process::id()));
+        let elsewhere = root.join("elsewhere");
+        std::fs::create_dir_all(elsewhere.join("http")).unwrap();
+        std::fs::write(elsewhere.join("main.emel"), "").unwrap();
+        std::fs::write(elsewhere.join("http/client.emel"), "").unwrap();
+        let src = root.join("src");
+        std::fs::create_dir(&src).unwrap();
+        symlink(elsewhere.join("http"), src.join("http")).unwrap();
+        symlink(elsewhere.join("main.emel"), src.join("main.emel")).unwrap();
+        let (map, diagnostics) = collect_modules(&OsFs, &src);
+        symlink(elsewhere.join("missing.emel"), src.join("missing.emel")).unwrap();
+        let missing = OsFs.read_dir(&src);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(diagnostics, []);
+        let names: Vec<_> = map.iter().map(|(_, m)| m.name.to_string()).collect();
+        assert_eq!(names, ["Http.Client", "Main"]);
+        assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::NotFound);
     }
 
     // The project depends on quince (as `Quince`); quince depends on http (as `Web`). Both have
