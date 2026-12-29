@@ -484,6 +484,48 @@ fn a_suspending_call_keeps_an_owned_argument_owned() {
     check(&m);
 }
 
+/// Clearing a borrow that saves nothing can make a parameter an argument that the caller owns at a
+/// suspending call. `keep` consumes the only view of `p`, so `p` goes back to the owned convention;
+/// the frame of the call of `size` does not save `p`, so `size` must own it too.
+#[test]
+fn a_parameter_that_goes_back_to_owned_clears_the_suspending_callee() {
+    let src = "\
+effect Clock {
+  suspend fn sleep(ms: Int) -> Int
+}
+
+fn size(p: (List[Int], Int)) -> Int uses { Clock } {
+  (xs, n) = p
+  first = xs match {
+    [] -> n
+    [x, ..] -> x
+  }
+  first + (use Clock).sleep(n)
+}
+
+fn keep(p: (List[Int], Int)) -> (List[Int], Int) uses { Clock } {
+  (xs, _) = p
+  n = size(p)
+  (xs, n)
+}
+";
+    let mut m = to_state_machines(flow(&[("main.emel", src)], Roots::All));
+    let size = function(&m, "size");
+    let keep = function(&m, "keep");
+    let facts = borrow::analyze(&m)
+        .known()
+        .expect("a well-formed module has borrow facts");
+    assert!(
+        facts.borrowed_params[&size][0] && facts.borrowed_params[&keep][0],
+        "both parameters start borrowed"
+    );
+    insert_borrow_signature(&mut m);
+    assert_ne!(m.functions[keep].borrowed.first(), Some(&true));
+    assert_ne!(m.functions[size].borrowed.first(), Some(&true));
+    insert_rc(&mut m);
+    check(&m);
+}
+
 /// `Array.set` writes the array in place when its actual count is one, so its array argument must
 /// stay owned. B6 blocks it and the signature keeps the argument owned.
 #[test]

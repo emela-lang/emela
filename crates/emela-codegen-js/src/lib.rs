@@ -26,7 +26,8 @@
 //! error value           { $tag: $err$Name, … }  ($tag is a per-error descriptor)
 //! failure               the runtime's $Fail (`error` holds the error value)
 //! handler value         an object of functions keyed by operation name
-//! evidence table        an object of handler values keyed by effect, chained by __proto__
+//! evidence table        an object of handler values keyed by effect, chained by __proto__; the
+//!                       empty table is null
 //! ```
 //!
 //! - List is cons cells rather than an array, so both the pattern `[x, ..rest]` and the

@@ -52,7 +52,8 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 | English | 日本語 |
 |---|---|
-| capability, capability value (a handler after its init has run and before its release; each item of a with makes one) | capability |
+| capability, capability value (a handler after its init has run and until its release has ended; each item of a with that opens a handler makes one) | capability |
+| identity (what types and R tell apart among capabilities: the item that opens a capability makes one, and each item `x = E` that binds it makes another, which ends with that with) | identity |
 | capability type (the type `use E` of a capability), capability parameter (a parameter of type `use E`) | capability type、capability parameter |
 | capability-bound type (a type declared with `uses E`, whose values live only while a capability of E does) | capability-bound type |
 | borrowed callback (a callback passed to a `@borrowed` parameter of an external function) | borrowed callback |
@@ -61,7 +62,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 | widen (treating a capability in R as the name of its effect) | 広げる |
 | operation | 操作 |
 | provide, provides(H) | 供給する、供給(H) |
-| leak (a value whose type or effect set contains a capability leaves the with that made the capability) | 持ち出す |
+| leak (a value whose type or effect set contains a capability, or an identity, leaves the with that made it) | 持ち出す |
 | provider (the handler that provides an effect or a label by name) | 担い手 |
 | source (the `S` of an item `X by S`) | 中身 |
 | underlying effect (of a label) | 元のエフェクト |

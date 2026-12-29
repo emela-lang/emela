@@ -6,7 +6,7 @@ This section defines the contents of the responses that `emela lsp` (`[cmd.lsp]`
 
 - The server reads and writes JSON-RPC with `Content-Length` over standard input and output. On `exit` after `shutdown`, it ends with exit code 0.
 - Text is synchronized in full (`TextDocumentSyncKind::FULL`). The server receives the open, change, save, and close notifications. It does not ask for the text in the save notification (`includeText: false`), but uses the text if it arrives.
-- The server receives `workspace/didChangeWatchedFiles` (`[lsp.diagnostics]`). If the client declares `workspace.didChangeWatchedFiles.dynamicRegistration`, the server sends `client/registerCapability` after `initialized`, asking to watch `**/*.emel`, `**/Pome.toml`, and `**/Pome.lock` for creation, change, and deletion. Otherwise it registers nothing, and handles the notification if the client sends it anyway. The response to the registration does not change the server's behavior, whether it succeeds or fails.
+- The server receives `workspace/didChangeWatchedFiles` (`[lsp.diagnostics]`). If the client declares `workspace.didChangeWatchedFiles.dynamicRegistration`, the server sends `client/registerCapability` after `initialized`, asking to watch `**/*.emel`, `**/Pome.toml`, and `**/Pome.lock` (and `**/*.emelx`, for the experimental feature `markup`) for creation, change, and deletion. Otherwise it registers nothing, and handles the notification if the client sends it anyway. The response to the registration does not change the server's behavior, whether it succeeds or fails.
 - The server answers the following requests.
   - `textDocument/formatting` (`[lsp.formatting]`)
   - `textDocument/hover` (`[lsp.hover]`)
@@ -103,6 +103,7 @@ capabilities: x, y
 - In an import path, each segment points to the module with the name up to that segment, if it exists (the `Util` of `import Util.Log` points to nothing if that module does not exist). The names in `{x, Y}` point to all of the imported definitions (for a type, the type and the constructor).
 - The name of a handler operation and the name of a function in an impl point to the operation of the implemented effect and the function of the Trait.
 - A method call is a reference of the function it calls. Go to definition, references and rename treat `x.f(...)` as `M.f(x, ...)`.
+- Experimental (`markup`). The opening and the closing tag of an element are references of the fn, and the name of an attribute is one of the parameter. The names that markup implies (`text`, `fragment`, `children`) are not references.
 - The location of a module's definition is the start of its file (an empty range).
 - When finding references, definitions with the same name position (a type and its constructor, an error and its constructor) are treated as the same. The results are returned in order of file and position. References to a module do not include the location of the definition.
 
@@ -162,6 +163,7 @@ capabilities: x, y
 ## Completion and signature help `[lsp.completion]`
 
 - `textDocument/completion` returns all candidates for names that can be written at that position. Filtering by the partially typed name is left to the editor. The order of candidates is kept by putting sequential numbers in `sortText`.
+- Experimental (`markup`). At the place of an attribute, the candidates are the parameters of the fn of the tag that are not written yet, except `children`.
 - The kinds of candidates are as follows.
 
 | Candidate | Kind |
@@ -227,7 +229,7 @@ capabilities: x, y
   - If the requested range is empty, the diagnostics that contain the cursor (excluding the end of the range) are chosen. If it is not empty, the diagnostics whose ranges overlap are chosen.
 - Each quick fix is automatic or manual. `emela lint --fix` (`[cmd.lint]`) and `source.fixAll.emela` apply the automatic ones.
   - A quick fix is automatic when there is one way to fix the diagnostic, the edit keeps the meaning of the program (for a form that is no longer written, the meaning it had), and the edit does not hide a sign of a mistake.
-  - The quick fixes of W3003, E1402, E1403, E1404, E1405, W1401, E1406, E2115, W4001, E4014, W4101, E4108, W4401, W5001 and E5002 are automatic. The others are manual.
+  - The quick fixes of W3003, E1402, E1403, E1404, E1405, W1401, E1406, E2115, W4001, E4014, W4101, E4108, W4401 (effect alias fixes only), W5001 and E5002 are automatic. The others are manual.
 - `source.fixAll.emela` applies the automatic quick fixes of the whole document in one edit, whatever the requested range is. It is offered only when `context.only` asks for it (`source`, `source.fixAll` or `source.fixAll.emela`) and there is such a fix. When the ranges of two fixes overlap, one is left out by the rule of `[cmd.lint]`. The fixes are not repeated. The title is ``Apply all automatic fixes``. The server does not apply it by itself when a document is saved.
 - The fixes are as follows.
   - W3003 (a `pub fn` omits annotations): inserts the inferred annotations, with the edit and the title of `refactor.rewrite` above. It is not offered when no clause can be written.
@@ -247,7 +249,7 @@ capabilities: x, y
   - E4001 (a handler is missing operations): adds the missing operations together at the end of the handler body, in the order of the diagnostic. Each takes the parameter names of the operation's declaration, and its body is `todo()` (`fn sleep(ms) { todo() }`). Missing handler members are not added; when only handler members are missing, no fix is offered. The title is ``Implement missing operations``.
   - E4006 (a handler with fields has no init): adds `init { Self(f: todo(), ...) }`, with every field in declaration order, at the start of the handler body. It is not offered for an inner handler, whose init takes the parameters of its handler member. The title is ``Add `init` ``.
   - E4017 (an implementation written `suspend fn`): writes `fn`, removes the parameter `resume` if there is one, and replaces the call `resume(x)` with `x`. When the implementation takes `resume`, it is offered only when the only use of `resume` is a direct call at the end of the body. The title has the form ``Write `fn sleep`, which returns its result``.
-  - W4401 (`use E` written as an expression, `[effect.use]`): applies the rewrite that the help names, when it is an effect alias. `x = use E` becomes `x <- E`. For `(use E).op(...)`, an effect alias is inserted before the statement and the operation is called on it; if its name is taken in the function, a number is added to it. No fix is offered for the other help.
+  - W4401 (`use E` written as an expression, `[effect.use]`): applies the rewrite that the help names, when it is an effect alias (`x = use E` becomes `x <- E`, and for `(use E).op(...)` an effect alias is inserted before the statement and the operation is called on it; if its name is taken in the function, a number is added to it). Where its last help names `with x = E` for `x = use E` whose x is a single name without a type annotation, offers a manual quick fix that encloses the statements after it up to the end of its block in `with x = E { ... }`, with the type arguments of E as written, and removes `x = use E`. That fix is not offered when no statement follows, nor when E omits type arguments that a named item needs (E4008, `[effect.with]`). Its title has the form ``Bind `log` with `with log = Logger` ``, with the type arguments as written.
   - W4101 and E4108 (an item that opens without parentheses, `[effect.with]`): adds `()` after the name, and after its type arguments if there are any. The title has the form ``Write `FakeKv()` ``.
   - E3105 (a constructor pattern omits named fields): offers two fixes. One adds `..` after the fields written (``Ignore the remaining fields with `..` ``). The other adds the missing fields after the fields written, in declaration order, each as a field that binds its name (`User(id:)` becomes `User(id:, name:)`; ``Add missing fields `name:` ``).
   - W3101 (an unreachable arm): removes the arm, in a match or an escape. When nothing else is on its lines, the lines are removed with it. The title is ``Remove unreachable arm``.

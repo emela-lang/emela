@@ -104,10 +104,12 @@ pub fn run(m: &mut Module) -> Stats {
     }
     let ids: Vec<FnId> = m.functions.iter().map(|(id, _)| id).collect();
     for id in ids {
-        if m.functions[id].body.is_none() {
+        let f = &m.functions[id];
+        let has_switch = |(_, s): (_, &Stmt)| matches!(s, Stmt::Switch { .. });
+        if f.body.is_none() || !f.stmts.iter().any(has_switch) {
             continue;
         }
-        let mut f = m.functions[id].clone();
+        let mut f = f.clone();
         let reachable = reachable_seqs(&f);
         let mut changed = false;
         for sid in reachable {
@@ -162,6 +164,7 @@ pub fn run(m: &mut Module) -> Stats {
             // left; no map keyed by a statement or variable ID has been written yet in this stage
             // (drop specialisation and reuse run after this pass).
             m.functions[id] = compact(&f);
+            super::check_function(m, id);
         }
     }
     stats

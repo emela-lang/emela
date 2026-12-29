@@ -16,8 +16,8 @@ use crate::source::{FileId, SourceDb};
 pub struct Analysis {
     pub sources: SourceDb,
     pub modules: ModuleMap,
-    /// Files of read modules. Files that could not be read and, for a single file, modules
-    /// unreachable from the entry are absent.
+    /// Files of read modules. Files that could not be read, modules of std that no import reaches
+    /// ([`crate::check`]) and, for a single file, modules unreachable from the entry are absent.
     pub files: ArenaMap<ModuleId, FileId>,
     pub graph: ImportGraph,
     /// `None` if there is no entry or it is not a module.
@@ -45,6 +45,12 @@ impl Analysis {
 
     pub fn module(&self, id: ModuleId) -> &ModuleData {
         &self.modules[id]
+    }
+
+    /// Whether a module is of a dependency, core or std, not of the project (or, in single-file
+    /// mode, of the directory of the file).
+    pub(crate) fn is_bundled_or_dependency(&self, id: ModuleId) -> bool {
+        self.modules.is_core(id) || self.modules.is_dependency(id)
     }
 
     /// The bundled modules that were read, as (path of the copy, source), in the order of the

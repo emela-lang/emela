@@ -104,7 +104,8 @@ pub fn parse_with(src: &str, features: SyntaxFeatures) -> Parse {
     let mut p = parser::Parser::new(src, &lexed.tokens);
     parser::root(&mut p);
     let (green, mut parse_diagnostics) = parser::build(src, &lexed.tokens, p.finish());
-    parse_diagnostics.extend(validation::validate(&SyntaxNode::new_root(green.clone())));
+    let root = SyntaxNode::new_root(green.clone());
+    parse_diagnostics.extend(validation::validate(&root, src, &lexed.tokens));
     // Parser and validation diagnostics are sorted by position, keeping emission order for ties.
     parse_diagnostics.sort_by_key(|d| (d.range.start(), d.range.end()));
     let (warnings, parse_diagnostics): (Vec<_>, Vec<_>) = parse_diagnostics

@@ -587,6 +587,56 @@ handler Store: Kv {
     )]));
 }
 
+/// The body of an fn written `by e` is one call with e as the callee and the parameters of the
+/// declaration as the arguments, `self` included, also for a trait of the prelude and an effect
+/// declared later (`[trait.impl]`, `[effect.handler]`).
+#[test]
+fn impl_and_handler_delegations() {
+    insta::assert_snapshot!(run(&[(
+        "main.emel",
+        r##"trait Merge {
+  fn merge(self, other: Int, extra: Int) -> Int
+  fn make(n: Int) -> Self
+}
+
+type Inner(n: Int)
+
+type Box(inner: Inner)
+
+fn compare_boxes(a: Box, b: Box) -> Ordering { Ord.compare(a.inner.n, b.inner.n) }
+
+impl Box: Merge {
+  fn merge by self.inner.merge
+  fn make by |n| Box(Inner(n))
+}
+
+impl Box: Ord {
+  fn compare by compare_boxes
+}
+
+handler Store(inner: use Kv): Kv {
+  init(inner: use Kv) { Self(inner:) }
+
+  fn insert by self.inner.insert
+  fn unknown by self.inner.insert
+
+  handler Cursor(from: Int): Rows {
+    fn next by self.from.step
+  }
+}
+
+effect Kv {
+  fn insert(key: String, value: Int) -> Int
+  handler Cursor(from: Int): Rows
+}
+
+effect Rows {
+  fn next(count: Int) -> Int
+}
+"##,
+    )]));
+}
+
 /// Names bound by different parameters of an fn of an impl or a handler clash (E2109,
 /// `[fn.decl]`).
 #[test]
@@ -1732,7 +1782,7 @@ fn not_tail(n: Int) -> Int {
 
 fn not_tail_constructs(n: Int) -> Int {
   a = loop go(i: n) { go(i) escape { Boom -> 0 } }
-  b = loop go(i: n) { boom() escape { Boom -> go(i) } }
+  b = loop go(i: n) { boom() escape { Boom where go(i) > 0 -> 0 } }
   c = loop go(i: n) { with Quiet { go(i) } }
   d = loop go(i: n) { (|| go(i))() }
   e = loop go(i: n) {
@@ -1760,6 +1810,67 @@ fn as_value(xs: List[Int]) -> Int {
 
 fn boom() -> Int fails Boom { fail Boom }
 fn g(go: Int) -> Int { go }
+handler Quiet: Log {
+  fn info() { () }
+}
+effect Log {
+  fn info() -> ()
+}
+"##,
+    )]));
+}
+
+/// The body of each arm of an `escape` in tail position is a tail position (`[fn.loop]`): of an arm
+/// with a guard, a partial pattern, `_`, and of an `escape` in an arm of another. When the `escape`
+/// itself is not in tail position, a call in an arm is E3111 with the reason of the `escape`.
+#[test]
+fn loop_calls_in_escape_arms() {
+    insta::assert_snapshot!(diagnostics(&[(
+        "main.emel",
+        r##"error Boom(at: Int)
+error Other
+
+fn tail(n: Int) -> Int {
+  a = loop go(i: n) {
+    boom(i) escape {
+      Boom(at: 1) -> go(0)
+      Boom(at:) where at > 5 -> go(at - 1)
+      Boom(at:) -> {
+        x = at - 1
+        x |> go()
+      }
+      _ -> if i > 0 { go(i - 1) } else { 0 }
+    }
+  }
+  b = loop go(i: n) {
+    boom(i) escape {
+      Boom(_) -> boom(i) escape { _ -> go(i - 1) }
+      Other -> i match {
+        0 -> 0
+        _ -> go(i - 1)
+      }
+    }
+  }
+  c = loop go(i: n) {
+    with Quiet { boom(i) } escape { _ -> go(i - 1) }
+  }
+  a + b + c
+}
+
+fn not_tail(n: Int) -> Int {
+  a = loop go(i: n) { with Quiet { boom(i) escape { _ -> go(i) } } }
+  b = loop go(i: n) { boom(i) escape { _ -> with Quiet { go(i) } } }
+  c = loop go(i: n) { { boom(i) escape { Other -> go(i) } } escape { _ -> 0 } }
+  d = loop go(i: n) { (boom(i) escape { _ -> go(i) }) + 1 }
+  e = loop go(i: n) {
+    x = boom(i) escape { _ -> go(i) }
+    x
+  }
+  f = loop go(i: n) { boom(i) escape { _ -> go(i) + 1 } }
+  a + b + c + d + e + f
+}
+
+fn boom(n: Int) -> Int fails Boom | Other { fail Boom(at: n) }
 handler Quiet: Log {
   fn info() { () }
 }

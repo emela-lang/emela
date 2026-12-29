@@ -1,0 +1,46 @@
+exit: 0
+--- stdout
+--- stderr
+"open outer"
+"outer: hello"
+"outer: audit: hello"
+"open inner"
+"inner: hello"
+"outer: audit: still outer"
+"outer: in a closure 1"
+"outer: in a closure 2"
+"release inner"
+"outer: audit: please, bow"
+"open same"
+"same: audit: before"
+"release same"
+"open same"
+"same: audit: after"
+"release same"
+"open audit"
+"audit: audit: label"
+"outer: audit: effect"
+"release audit"
+"open file"
+"file: audit: same with"
+"release file"
+"outer: audit: a"
+"outer: audit: b"
+"outer: kept"
+"read"
+"release outer"
+"open init"
+"close line of init"
+"after the with of the init"
+"line of init"
+"open member"
+"line of member"
+"close line of member"
+11
+12
+12
+7
+1
+"open tasks"
+"tasks: audit: from a task"
+"release tasks"
