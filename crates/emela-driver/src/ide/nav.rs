@@ -5,11 +5,11 @@
 //! members (`ProgramTypes::ops`, `ProgramTypes::methods`, `ProgramTypes::members`). Document
 //! symbols come from the syntax tree alone.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use emela_resolve::ModuleId;
 use emela_resolve::hir::{
-    Arg, DefId, DefKind, ExprId, ExprKind, Item, Label, LocalId, LocalKind, Param, PatKind,
+    DefId, DefKind, ExprId, ExprKind, HandlerItem, Item, Label, LocalId, LocalKind, Param, PatKind,
     Program, RefTarget, Res, Span, Stmt, SupplyArgs,
 };
 use emela_syntax::ast::{self, AstNode};
@@ -19,6 +19,7 @@ use line_index::{TextRange, TextSize};
 
 use crate::check::analysis::Analysis;
 use crate::check::program::TypedProgram;
+use crate::ide::complete::visible_locals;
 use crate::source::FileId;
 
 /// A position in source: a navigation target or a reference.
@@ -65,7 +66,7 @@ pub(crate) fn definition(
     offset: TextSize,
 ) -> Option<NavTarget> {
     let module = module_of(analysis, file)?;
-    match symbol_at(program, module, offset)? {
+    match Names::new(program).at(module, offset)? {
         Symbol::Def(def) => destination(analysis, program.hir.defs[def].span?),
         Symbol::Local(local) => destination(analysis, program.hir.locals[local].span),
         Symbol::Module(m) => destination(
@@ -90,10 +91,12 @@ pub(crate) fn references(
     let Some(module) = module_of(analysis, file) else {
         return Vec::new();
     };
-    let Some(symbol) = symbol_at(program, module, offset) else {
+    let names = Names::new(program);
+    let Some(symbol) = names.at(module, offset) else {
         return Vec::new();
     };
-    let mut targets: Vec<NavTarget> = occurrences(program, symbol)
+    let mut targets: Vec<NavTarget> = names
+        .of(symbol)
         .filter(|name| declaration || name.place != Place::Declaration)
         .filter_map(|name| target(analysis, name.span))
         .collect();
@@ -128,8 +131,12 @@ pub(crate) fn type_definition(
 ) -> Option<NavTarget> {
     let module = module_of(analysis, file)?;
     let types = &program.types;
-    let ty = match symbol_at(program, module, offset) {
-        Some(Symbol::Local(local)) => types.locals.get(local),
+    let symbol = Names::new(program).at(module, offset);
+    let ty = match symbol {
+        Some(Symbol::Local(local)) => types
+            .locals
+            .get(local)
+            .or_else(|| declared_ty(program, local)),
         Some(Symbol::Def(def))
             if matches!(
                 program.hir.defs[def].kind,
@@ -155,7 +162,7 @@ pub(crate) fn type_definition(
                 .min_by_key(|(_, e)| e.span.range.len())
                 .and_then(|(expr, _)| types.exprs.get(expr))
         })
-        .or_else(|| match symbol_at(program, module, offset)? {
+        .or_else(|| match symbol? {
             Symbol::Def(def) => Some(&types.sigs.get(def)?.scheme.ty),
             _ => None,
         })?;
@@ -166,6 +173,20 @@ pub(crate) fn type_definition(
         _ => return None,
     };
     destination(analysis, program.hir.defs[def].span?)
+}
+
+/// The type written for a parameter of a declaration without a body (an effect operation, a
+/// handler member), whose variables inference does not type.
+fn declared_ty(program: &TypedProgram, local: LocalId) -> Option<&Ty> {
+    let hir = &program.hir;
+    let (def, at) = hir.items.iter().find_map(|(def, _)| {
+        let mut params = params(hir, def).iter();
+        Some((def, params.position(|p| p.local == local)?))
+    })?;
+    match &program.types.sigs.get(def)?.scheme.ty {
+        Ty::Fn(f) => f.params.get(at),
+        _ => None,
+    }
 }
 
 /// Explicit impls of a trait, or the matching methods for a trait method. An omitted default
@@ -179,7 +200,7 @@ pub(crate) fn implementations(
     let Some(module) = module_of(analysis, file) else {
         return Vec::new();
     };
-    let Some(Symbol::Def(def)) = symbol_at(program, module, offset) else {
+    let Some(Symbol::Def(def)) = Names::new(program).at(module, offset) else {
         return Vec::new();
     };
     let data = &program.hir.defs[def];
@@ -221,39 +242,101 @@ pub(crate) fn implementations(
 }
 
 /// Every name written in the program: the resolver's references, the names that type inference
-/// looks up, the labels of named arguments, and the declarations.
-fn names(program: &TypedProgram) -> impl Iterator<Item = Name> + '_ {
-    let hir = &program.hir;
-    let name = |span, symbol, place| Name {
-        span,
-        symbol,
-        place,
-    };
-    let refs = hir.refs.iter().map(|r| (r.span, to_symbol(r.target)));
-    let inferred = inferred_names(program).map(|(span, def)| (span, Symbol::Def(def)));
-    let labels = labels(program).into_iter();
-    // An impl's span covers the whole block, not a definition name.
-    let defs = hir
-        .defs
-        .iter()
-        .filter(|(_, data)| data.kind != DefKind::Impl)
-        .filter_map(|(def, data)| Some((data.span?, Symbol::Def(def))));
-    // A pattern in place of a parameter is not a name, nor are the parameter and the loop that a
-    // `for` makes; the loop has the reserved word as its name.
-    let locals = hir
-        .locals
-        .iter()
-        .filter(|(_, data)| {
-            !matches!(data.kind, LocalKind::PatParam | LocalKind::ForSource) && data.name != "for"
-        })
-        .map(|(local, data)| (data.span, Symbol::Local(local)));
-    refs.chain(inferred)
-        .map(move |(span, symbol)| name(span, symbol, Place::Use))
-        .chain(labels.map(move |(span, param)| name(span, Symbol::Local(param), Place::Label)))
-        .chain(
-            defs.chain(locals)
-                .map(move |(span, symbol)| name(span, symbol, Place::Declaration)),
-        )
+/// looks up, the labels of named arguments, and the declarations. A request makes it once.
+struct Names<'a> {
+    hir: &'a Program,
+    names: Vec<Name>,
+    puns: HashMap<Span, Pun>,
+}
+
+impl<'a> Names<'a> {
+    fn new(program: &'a TypedProgram) -> Self {
+        let hir = &program.hir;
+        let name = |span, symbol, place| Name {
+            span,
+            symbol,
+            place,
+        };
+        let refs = hir.refs.iter().map(|r| (r.span, to_symbol(r.target)));
+        let inferred = inferred_names(program).map(|(span, def)| (span, Symbol::Def(def)));
+        let labels = labels(program).into_iter();
+        // An impl's span covers the whole block, not a definition name.
+        let defs = hir
+            .defs
+            .iter()
+            .filter(|(_, data)| data.kind != DefKind::Impl)
+            .filter_map(|(def, data)| Some((data.span?, Symbol::Def(def))));
+        // A pattern in place of a parameter is not a name, nor are the `self` of a handler, which
+        // has the span of the handler's name, and the parameter and the loop that a `for` makes;
+        // the loop has the reserved word as its name.
+        let implicit_self: HashSet<LocalId> = hir
+            .items
+            .iter()
+            .filter_map(|(_, item)| match item {
+                Item::Handler(handler) => Some(handler),
+                _ => None,
+            })
+            .flat_map(|handler| {
+                let ops = handler.ops.iter().map(|op| op.self_local);
+                ops.chain(handler.release.map(|(local, _)| local))
+            })
+            .collect();
+        let locals = hir
+            .locals
+            .iter()
+            .filter(|(local, data)| {
+                !matches!(data.kind, LocalKind::PatParam | LocalKind::ForSource)
+                    && !implicit_self.contains(local)
+                    && data.name != "for"
+            })
+            .map(|(local, data)| (data.span, Symbol::Local(local)));
+        let names = refs
+            .chain(inferred)
+            .map(|(span, symbol)| name(span, symbol, Place::Use))
+            .chain(labels.map(|(span, param)| name(span, Symbol::Local(param), Place::Label)))
+            .chain(
+                defs.chain(locals)
+                    .map(|(span, symbol)| name(span, symbol, Place::Declaration)),
+            )
+            .collect();
+        Names {
+            hir,
+            names,
+            puns: puns(program),
+        }
+    }
+
+    /// What the shortest name at the position refers to or declares. The end of a name (a cursor
+    /// right after it) counts too, but names that contain the position are preferred. The word of
+    /// a shorthand is the variable that it passes, and nothing if there is no such variable.
+    fn at(&self, module: ModuleId, offset: TextSize) -> Option<Symbol> {
+        let name = self
+            .names
+            .iter()
+            .filter(|name| name.span.module == module && name.span.range.contains_inclusive(offset))
+            .min_by_key(|name| (!name.span.range.contains(offset), name.span.range.len()))?;
+        (!self.is_label_of_pun(name)).then_some(name.symbol)
+    }
+
+    /// Whether the name is the label, and not the variable, of a shorthand argument.
+    fn is_label_of_pun(&self, name: &Name) -> bool {
+        name.place != Place::Use && self.puns.get(&name.span) == Some(&Pun::Arg)
+    }
+
+    /// Every place where the symbol is written.
+    fn of(&self, symbol: Symbol) -> impl Iterator<Item = &Name> {
+        let locals = match symbol {
+            Symbol::Local(local) => same_locals(self.hir, local),
+            _ => HashSet::new(),
+        };
+        self.names
+            .iter()
+            .filter(move |name| match (symbol, name.symbol) {
+                (Symbol::Def(a), Symbol::Def(b)) => same_def(self.hir, a, b),
+                (Symbol::Local(_), Symbol::Local(local)) => locals.contains(&local),
+                (a, b) => a == b,
+            })
+    }
 }
 
 /// The names that type inference looks up: effect operations (the `info` of `log.info`), the
@@ -319,44 +402,60 @@ fn supplied(hir: &Program) -> impl Iterator<Item = Supplied<'_>> {
 fn labels(program: &TypedProgram) -> Vec<(Span, LocalId)> {
     let hir = &program.hir;
     let types = &program.types;
-    let inferred = |expr: ExprId| {
-        let tables = [&types.ops, &types.methods, &types.members];
-        let def = tables.into_iter().find_map(|table| table.get(expr));
-        def.map_or(Res::Err, |&def| Res::Def(def))
+    let local_fns: HashMap<LocalId, &[Param]> = hir
+        .exprs
+        .iter()
+        .filter_map(|(_, expr)| match &expr.kind {
+            ExprKind::Block(block) => Some(&block.stmts),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|stmt| match stmt {
+            Stmt::LocalFn(f) => Some((f.local, f.sig.params.as_slice())),
+            _ => None,
+        })
+        .collect();
+    let resolved = |res: Res| match res {
+        Res::Local(local) => local_fns.get(&local).copied().unwrap_or_default(),
+        Res::Def(def) => params(hir, def),
+        Res::Err => &[],
     };
-    let mut local_fns: HashMap<LocalId, &[Param]> = HashMap::new();
-    let mut calls: Vec<(Res, &[Arg])> = Vec::new();
-    for (_, expr) in hir.exprs.iter() {
-        match &expr.kind {
-            ExprKind::Block(block) => {
-                local_fns.extend(block.stmts.iter().filter_map(|stmt| match stmt {
-                    Stmt::LocalFn(f) => Some((f.local, f.sig.params.as_slice())),
-                    _ => None,
-                }));
-            }
-            ExprKind::Call { callee, args } if args.iter().any(|a| a.label.is_some()) => {
-                let res = match hir.exprs[*callee].kind {
-                    ExprKind::Path(res) => res,
-                    _ => inferred(*callee),
-                };
-                calls.push((res, args));
-            }
-            _ => {}
+    let inferred = |expr: ExprId| {
+        // The receiver of a method call is the first argument (`[type.rules]`).
+        let method = types.methods.get(expr);
+        method
+            .and_then(|&def| params(hir, def).get(1..))
+            .or_else(|| {
+                let def = types.ops.get(expr).or_else(|| types.members.get(expr));
+                def.map(|&def| params(hir, def))
+            })
+            .unwrap_or_default()
+    };
+    let calls = hir.exprs.iter().filter_map(|(_, expr)| match &expr.kind {
+        ExprKind::Call { callee, args } if args.iter().any(|a| a.label.is_some()) => {
+            let params = match hir.exprs[*callee].kind {
+                ExprKind::Path(res) => resolved(res),
+                _ => inferred(*callee),
+            };
+            Some((params, args.as_slice()))
         }
-    }
-    calls.extend(supplied(hir).filter_map(|item| {
-        let res = item.cap.map_or(item.res, |(cap, _)| inferred(*cap));
-        Some((res, item.args?.args.as_slice()))
-    }));
-    let mut labels = Vec::new();
-    for (res, args) in calls {
-        let params = match res {
-            Res::Local(local) => local_fns.get(&local).copied().unwrap_or_default(),
-            Res::Def(def) => params(hir, def),
-            Res::Err => &[],
+        _ => None,
+    });
+    let items = supplied(hir).filter_map(|item| {
+        let params = match item.cap {
+            Some((cap, _)) => inferred(*cap),
+            None => resolved(item.res),
         };
+        Some((params, item.args?.args.as_slice()))
+    });
+    let mut labels = Vec::new();
+    for (params, args) in calls.chain(items) {
+        let by_name: HashMap<&str, LocalId> = params
+            .iter()
+            .map(|p| (hir.locals[p.local].name.as_str(), p.local))
+            .collect();
         for label in args.iter().filter_map(|arg| arg.label.as_ref()) {
-            if let Some(param) = param_named(hir, params, &label.name)
+            if let Some(&param) = by_name.get(label.name.as_str())
                 && hir.locals[param].span != label.span
             {
                 labels.push((label.span, param));
@@ -385,7 +484,7 @@ fn param_named(hir: &Program, params: &[Param], name: &str) -> Option<LocalId> {
 
 /// The locals that are one name with `local`, itself included. The init of an inner handler takes
 /// the parameters of its handler member, with the same names (E4011, `[effect.handler]`).
-fn same_locals(hir: &Program, local: LocalId) -> Vec<LocalId> {
+fn same_locals(hir: &Program, local: LocalId) -> HashSet<LocalId> {
     let name = &hir.locals[local].name;
     let of_members = || {
         hir.items.iter().filter_map(|(def, item)| {
@@ -405,22 +504,8 @@ fn same_locals(hir: &Program, local: LocalId) -> Vec<LocalId> {
             .filter(|&(member, _)| member == of)
             .map(|(_, param)| param)
             .collect(),
-        None => vec![local],
+        None => HashSet::from([local]),
     }
-}
-
-/// Every place where the symbol is written.
-fn occurrences(program: &TypedProgram, symbol: Symbol) -> impl Iterator<Item = Name> + '_ {
-    let hir = &program.hir;
-    let locals = match symbol {
-        Symbol::Local(local) => same_locals(hir, local),
-        _ => Vec::new(),
-    };
-    names(program).filter(move |name| match (symbol, name.symbol) {
-        (Symbol::Def(a), Symbol::Def(b)) => same_def(hir, a, b),
-        (Symbol::Local(_), Symbol::Local(local)) => locals.contains(&local),
-        (a, b) => a == b,
-    })
 }
 
 // ---------------------------------------------------------------------------
@@ -434,10 +519,12 @@ pub(crate) fn prepare_rename(
     offset: TextSize,
 ) -> Option<TextRange> {
     let module = module_of(analysis, file)?;
-    let symbol = symbol_at(program, module, offset)?;
+    let names = Names::new(program);
+    let symbol = names.at(module, offset)?;
     renamable(program, analysis, symbol)?;
     // The range of the name at the position, whether a reference or a definition.
-    occurrences(program, symbol)
+    names
+        .of(symbol)
         .map(|name| name.span)
         .find(|span| span.module == module && span.range.contains_inclusive(offset))
         .filter(|&span| !is_self_keyword(analysis, span))
@@ -448,16 +535,15 @@ pub(crate) fn prepare_rename(
 /// (`[effect.handler]`). It is not the handler's name, so renaming neither starts from it nor
 /// rewrites it.
 fn is_self_keyword(analysis: &Analysis, span: Span) -> bool {
-    analysis
-        .files
-        .get(span.module)
-        .and_then(|&file| {
-            analysis.sources[file]
-                .text()
-                .get(std::ops::Range::<usize>::from(span.range))
-        })
-        .and_then(|text| lex_one(text, SyntaxFeatures::default()))
+    written(analysis, span).and_then(|text| lex_one(text, SyntaxFeatures::default()))
         == Some(SyntaxKind::SELF_TYPE_KW)
+}
+
+/// The text at `span`.
+fn written(analysis: &Analysis, span: Span) -> Option<&str> {
+    let file = *analysis.files.get(span.module)?;
+    let text = analysis.sources[file].text();
+    text.get(std::ops::Range::<usize>::from(span.range))
 }
 
 /// The message is shown in the editor.
@@ -469,6 +555,9 @@ pub enum RenameError {
     /// The new name is not in the same lexical class as the old one (spec 2.3: lowercase name,
     /// type name, uppercase name).
     InvalidName { name: String, class: &'static str },
+    /// The new name has a meaning in an init that is renamed along with its handler member, and
+    /// the init would come to do something else. `init` is the handler of the init, as displayed.
+    Taken { name: String, init: String },
 }
 
 impl std::fmt::Display for RenameError {
@@ -477,6 +566,12 @@ impl std::fmt::Display for RenameError {
             RenameError::NotRenamable => write!(f, "this name cannot be renamed"),
             RenameError::InvalidName { name, class } => {
                 write!(f, "`{name}` is not a valid {class}")
+            }
+            RenameError::Taken { name, init } => {
+                write!(
+                    f,
+                    "`{name}` already means something else in the init of {init}"
+                )
             }
         }
     }
@@ -493,9 +588,11 @@ pub(crate) fn rename(
     new_name: &str,
 ) -> Result<Vec<(NavTarget, String)>, RenameError> {
     let module = module_of(analysis, file).ok_or(RenameError::NotRenamable)?;
-    let symbol = symbol_at(program, module, offset).ok_or(RenameError::NotRenamable)?;
+    let names = Names::new(program);
+    let symbol = names.at(module, offset).ok_or(RenameError::NotRenamable)?;
     let kind = renamable(program, analysis, symbol).ok_or(RenameError::NotRenamable)?;
-    let at_self = occurrences(program, symbol).any(|Name { span, .. }| {
+    let places: Vec<&Name> = names.of(symbol).collect();
+    let at_self = places.iter().any(|&&Name { span, .. }| {
         span.module == module
             && span.range.contains_inclusive(offset)
             && is_self_keyword(analysis, span)
@@ -505,7 +602,7 @@ pub(crate) fn rename(
     }
     // The new name has to be a name in every module that would write it: a feature of a module
     // may reserve the word there.
-    let is_name = occurrences(program, symbol).all(|name| {
+    let is_name = places.iter().all(|name| {
         let features = analysis.modules.syntax_features(name.span.module);
         lex_one(new_name, features) == Some(kind)
     });
@@ -520,19 +617,25 @@ pub(crate) fn rename(
             class,
         });
     }
+    if let Some(init) = misread_init(&program.hir, analysis, &places, new_name) {
+        return Err(RenameError::Taken {
+            name: new_name.to_owned(),
+            init,
+        });
+    }
     // Of the two names that the word of a shorthand stands for, those that are renamed.
     #[derive(Default)]
     struct Renamed {
         label: bool,
         variable: bool,
     }
-    let puns = puns(program);
     let mut words: HashMap<Span, Renamed> = HashMap::new();
-    for name in occurrences(program, symbol) {
+    for name in places {
         let word = words.entry(name.span).or_default();
-        match puns.get(&name.span) {
-            Some(Pun::Arg) if name.place != Place::Use => word.label = true,
-            _ => word.variable = true,
+        if names.is_label_of_pun(name) {
+            word.label = true;
+        } else {
+            word.variable = true;
         }
     }
     let mut edits: Vec<(NavTarget, String)> = Vec::new();
@@ -545,7 +648,8 @@ pub(crate) fn rename(
         }
         let text = analysis.sources[at.file].text();
         let old = &text[std::ops::Range::<usize>::from(at.range)];
-        let after = puns
+        let after = names
+            .puns
             .contains_key(&span)
             .then(|| after_colon(text, at.range.end()))
             .flatten();
@@ -562,6 +666,58 @@ pub(crate) fn rename(
     }
     edits.sort_by_key(|(t, _)| (t.file, t.range.start()));
     Ok(edits)
+}
+
+/// The init of an inner handler, as displayed, that would come to do something else if its
+/// parameter took the new name along with the handler member: a use of the parameter would read a
+/// variable that the init binds, or a use of a function would read the parameter. The person who
+/// renames sees one of the places, and the names would match again (E4011), so nothing shows it.
+fn misread_init(
+    hir: &Program,
+    analysis: &Analysis,
+    places: &[&Name],
+    new_name: &str,
+) -> Option<String> {
+    hir.items.iter().find_map(|(def, item)| {
+        let Item::Handler(HandlerItem {
+            member: Some(_),
+            init: Some(body),
+            ..
+        }) = item
+        else {
+            return None;
+        };
+        let body = hir.exprs[*body].span;
+        let inside =
+            |span: Span| span.module == body.module && body.range.contains_range(span.range);
+        let binds = |local: LocalId| {
+            let data = &hir.locals[local];
+            data.name == new_name && inside(data.span)
+        };
+        let mut uses = places
+            .iter()
+            .filter(|name| name.place == Place::Use && inside(name.span))
+            .peekable();
+        uses.peek()?;
+        let is_misread = (hir.locals.iter().any(|(local, _)| binds(local))
+            && uses.any(|name| {
+                visible_locals(hir, body.module, name.span.range.start())
+                    .into_iter()
+                    .any(binds)
+            }))
+            || hir.exprs.iter().any(|(_, expr)| {
+                matches!(expr.kind, ExprKind::Path(Res::Def(_)))
+                    && inside(expr.span)
+                    && written(analysis, expr.span) == Some(new_name)
+            });
+        is_misread.then(|| {
+            let name = &hir.defs[def].name;
+            match hir.defs[def].parent {
+                Some(outer) => format!("`{name}` in `{}`", hir.defs[outer].name),
+                None => format!("`{name}`"),
+            }
+        })
+    })
 }
 
 /// If renamable, the lexical kind of the old name.
@@ -588,12 +744,10 @@ fn renamable(program: &TypedProgram, analysis: &Analysis, symbol: Symbol) -> Opt
         }
         Symbol::Module(_) => return None,
     };
-    let file = *analysis.files.get(span.module)?;
     if analysis.modules.is_core(span.module) {
         return None;
     }
-    let text = analysis.sources[file].text();
-    let name = text.get(std::ops::Range::<usize>::from(span.range))?;
+    let name = written(analysis, span)?;
     let kind = lex_one(name, analysis.modules.syntax_features(span.module))?;
     matches!(
         kind,
@@ -666,15 +820,6 @@ fn after_colon(text: &str, name_end: TextSize) -> Option<TextSize> {
     }
     let after = rest.strip_prefix(':')?;
     Some(TextSize::of(text) - TextSize::of(after))
-}
-
-/// What the shortest name at the position refers to or declares. The end of a name (a cursor right
-/// after it) counts too, but names that contain the position are preferred.
-fn symbol_at(program: &TypedProgram, module: ModuleId, offset: TextSize) -> Option<Symbol> {
-    names(program)
-        .filter(|name| name.span.module == module && name.span.range.contains_inclusive(offset))
-        .min_by_key(|name| (!name.span.range.contains(offset), name.span.range.len()))
-        .map(|name| name.symbol)
 }
 
 /// Definitions sharing a name position (a type and its constructor, an error tag and its

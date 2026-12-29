@@ -659,3 +659,55 @@ fn main() {
     );
     assert_eq!(definition("path: \"a\""), Some(at(text, "path: String")));
 }
+
+/// The `self` of a handler has no place where it is written first, and the label of an argument
+/// has the type of the parameter that it names.
+#[test]
+fn navigation_of_self_and_labels_in_handlers() {
+    let text = "type Request(value: Int)
+
+type Reply(n: Int)
+
+effect Api {
+  fn send(req: Request) -> Reply
+}
+
+handler Local(base: Int): Api {
+  init(base: Int) { Self(base:) }
+  fn send(input) { Reply(self.base + input.value + self.base) }
+}
+
+fn main() {
+  with api = Local(base: 1) { _ = dbg(api.send(req: Request(1)).n) }
+}
+";
+    let main = "/app/src/main.emel";
+    let (analysis, program) = checked(&[("/app/Pome.toml", ""), (main, text)]);
+    assert!(!analysis.has_errors(), "{:?}", analysis.diagnostics);
+    let file = analysis.sources.file_id(Path::new(main)).unwrap();
+    let highlights = |needle: &str| -> Vec<TextSize> {
+        Typecheck::document_highlights(&program, &analysis, file, at(text, needle))
+            .iter()
+            .map(|range| range.start())
+            .collect()
+    };
+    assert_eq!(
+        highlights("self.base +"),
+        [at(text, "self.base +"), at(text, "self.base)")]
+    );
+    assert_eq!(
+        highlights("Local(base: Int)"),
+        [
+            at(text, "Local(base: Int)"),
+            at(text, "Self(base:)"),
+            at(text, "Local(base: 1)")
+        ]
+    );
+    let type_definition = |needle: &str| {
+        Typecheck::type_definition(&program, &analysis, file, at(text, needle))
+            .map(|target| spelling(&analysis, &target).to_owned())
+    };
+    assert_eq!(type_definition("req: Request(1)"), Some("Request".into()));
+    assert_eq!(type_definition("req: Request)"), Some("Request".into()));
+    assert_eq!(type_definition("base: 1"), None);
+}

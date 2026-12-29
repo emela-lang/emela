@@ -375,3 +375,173 @@ fn main() {
         }
     }
 }
+
+/// An init is renamed along with its handler member, whichever of them the renaming starts from.
+/// It is refused if a use of the parameter would come to read a variable that the init binds, or
+/// a use of a function the parameter: the names would match again, so that no error shows it.
+#[test]
+fn an_init_keeps_what_it_reads() {
+    let main = |init: &str| {
+        format!(
+            "effect Reader {{
+  fn read() -> String
+}}
+
+effect Files {{
+  handler Open($path: String): Reader
+}}
+
+fn key() -> String {{ \"key\" }}
+
+handler Plain: Files {{
+  handler Open(path: String): Reader {{
+    init($path: String) {{ Self(path: $path) }}
+    fn read() {{ self.path }}
+  }}
+}}
+
+handler Mem: Files {{
+  handler Open(path: String): Reader {{
+    init($path: String) {{
+      {init}
+    }}
+    fn read() {{ self.path }}
+  }}
+}}
+
+fn open(files: use Files) -> String {{
+  with reader = files.Open($path: \"a\") {{ reader.read() }}
+}}
+
+fn main() {{
+  with files = Mem {{ _ = dbg(open(files)) }}
+  with files = Plain {{ _ = dbg(open(files)) }}
+}}
+"
+        )
+    };
+    for init in [
+        "key = \"b\"
+      Self(path: \"#{key}#{$path}\")",
+        "key = \"b\"
+      Self($path:)",
+        "both = |key: String| \"#{key}#{$path}\"
+      Self(path: both(\"b\"))",
+        "Some(\"b\") match {
+        None -> Self(path: $path)
+        Some(key) -> Self(path: \"#{key}#{$path}\")
+      }",
+        "Self(path: \"#{key()}#{$path}\")",
+    ] {
+        let marked = main(init);
+        let (analysis, program) = checked(&marked.replace('$', ""));
+        let file = analysis.sources.file_id(Path::new(MAIN)).unwrap();
+        for (before, (at, _)) in marked.match_indices('$').enumerate() {
+            let offset = TextSize::try_from(at - before).unwrap();
+            let rename = |name: &str| Typecheck::rename(&program, &analysis, file, offset, name);
+            assert_eq!(
+                rename("key").unwrap_err().to_string(),
+                "`key` already means something else in the init of `Open` in `Mem`",
+                "from the `$` number {before} of {marked}"
+            );
+            assert!(rename("other").is_ok());
+        }
+    }
+    for init in [
+        "key = \"#{$path}b\"
+      Self(path: key)",
+        "twice = |key: String| \"#{key}#{key}\"
+      Self(path: twice($path))",
+    ] {
+        renames(&main(init), "key", &[]);
+    }
+}
+
+/// A label that names no parameter is not a name, and the word of a shorthand without its variable
+/// cannot be renamed: it would be the name of the parameter, which is another one.
+#[test]
+fn labels_without_a_parameter_are_not_renamed() {
+    let text = "type Box(n: Int)
+
+fn scale(box: Box, by: Int) -> Int { box.n * by }
+
+fn size(width: Int) -> Int { width }
+
+fn main() {
+  obj = Box(1)
+  _ = dbg(obj.scale(box: 2))
+  _ = dbg(obj.scale(by: 2))
+  _ = dbg(size(width:))
+}
+";
+    let fs = MemoryFiles::new([("/app/Pome.toml", ""), (MAIN, text)]);
+    let input = Input::resolve(&fs, Path::new("/app")).unwrap();
+    let (analysis, program) = check(&fs, &input, &mut Typecheck::default());
+    let program = program.unwrap();
+    let codes: Vec<_> = analysis.diagnostics.iter().map(|d| d.code).collect();
+    assert_eq!(codes, [Some("E2101"), Some("E3103")]);
+    let file = analysis.sources.file_id(Path::new(MAIN)).unwrap();
+    let rename = |needle: &str, new_name: &str| {
+        let offset = TextSize::try_from(text.find(needle).unwrap()).unwrap();
+        let edits = Typecheck::rename(&program, &analysis, file, offset, new_name)?;
+        let mut renamed = text.to_owned();
+        for (target, new_text) in edits.iter().rev() {
+            renamed.replace_range(std::ops::Range::<usize>::from(target.range), new_text);
+        }
+        Ok(renamed)
+    };
+    for needle in ["box: 2", "width:)"] {
+        assert_eq!(rename(needle, "other"), Err(RenameError::NotRenamable));
+    }
+    assert_eq!(
+        rename("box: Box", "b").unwrap(),
+        text.replace("(box: Box", "(b: Box").replace("box.n", "b.n")
+    );
+    assert_eq!(
+        rename("width: Int", "wide").unwrap(),
+        text.replace("width: Int) -> Int { width }", "wide: Int) -> Int { wide }")
+            .replace("size(width:)", "size(wide: width)")
+    );
+    assert_eq!(rename("by: 2", "to").unwrap().matches("to").count(), 3);
+}
+
+/// The labels of a function are renamed in the other modules of the project too.
+#[test]
+fn labels_in_other_modules_are_renamed() {
+    let main = "import Shapes.{area}
+
+fn main() {
+  width = 2
+  _ = dbg(area(width:, height: 3))
+  _ = dbg(Shapes.area(width: 1, height: 3))
+}
+";
+    let shapes = "pub fn area(width: Int, height: Int) -> Int { width * height }\n";
+    let other = "/app/src/shapes.emel";
+    let checked = |main: &str, shapes: &str| {
+        let fs = MemoryFiles::new([("/app/Pome.toml", ""), (MAIN, main), (other, shapes)]);
+        let input = Input::resolve(&fs, Path::new("/app")).unwrap();
+        let (analysis, program) = check(&fs, &input, &mut Typecheck::default());
+        assert!(!analysis.has_errors(), "{:?}", analysis.diagnostics);
+        (analysis, program.unwrap())
+    };
+    let (analysis, program) = checked(main, shapes);
+    for (path, needle) in [(MAIN, "width: 1"), (other, "width *")] {
+        let file = analysis.sources.file_id(Path::new(path)).unwrap();
+        let text = if path == MAIN { main } else { shapes };
+        let offset = TextSize::try_from(text.find(needle).unwrap()).unwrap();
+        let edits = Typecheck::rename(&program, &analysis, file, offset, "wide").unwrap();
+        let mut texts = [main.to_owned(), shapes.to_owned()];
+        for (target, new_text) in edits.iter().rev() {
+            let at = usize::from(analysis.sources[target.file].path() == Path::new(other));
+            texts[at].replace_range(std::ops::Range::<usize>::from(target.range), new_text);
+        }
+        assert_eq!(
+            texts[0],
+            main.replace("area(width:,", "area(wide: width,")
+                .replace("width: 1", "wide: 1")
+        );
+        assert_eq!(texts[1], shapes.replace("width", "wide"));
+        checked(&texts[0], &texts[1]);
+    }
+}

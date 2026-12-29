@@ -1218,7 +1218,7 @@ fn imports(text: &str) -> Vec<(ModuleName, Vec<String>)> {
 
 /// Locals visible from the position, innermost (bound later) first. Only the innermost of each
 /// name.
-fn visible_locals(
+pub(super) fn visible_locals(
     hir: &Program,
     module: emela_resolve::ModuleId,
     offset: TextSize,
