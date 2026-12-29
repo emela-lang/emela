@@ -220,11 +220,31 @@ fn what_the_system_cannot_start() {
     failed("./sub")
     failed("early/again")
     # Not the format of a program. No shell runs it.
-    failed("sub/text")
-    failed("sub/empty")
+    [
+      "text",
+      "empty",
+      "no-interpreter",
+      "blank-interpreter",
+      "long-interpreter",
+      "text-with-zero",
+      "bad-elf",
+      "other-elf",
+      "by-text",
+      "by-other-elf",
+      "unreadable",
+      "by-unreadable",
+    ].each(|name| failed("sub/#{name}"))
     # The interpreter is missing, not the program.
     failed("sub/lost")
     assert outcome(Command.new("text", []).with_env("PATH", "#{ROOT}/sub")) == "CommandFailure text"
+  }
+}
+
+@test
+fn what_starts_a_shell_itself_runs() {
+  with SystemCommand {
+    assert outcome(Command.new("sub/by-env", []).in_dir(ROOT)) == "Exited(code: 0)|env\n|"
+    assert outcome(Command.new("sub/secret", []).in_dir(ROOT)) == "Exited(code: 0)||"
   }
 }
 

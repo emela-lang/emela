@@ -16,9 +16,59 @@ use emela_driver::Target;
 
 use super::{c_backend, failures_on, on_targets, temp_dir};
 
-fn write_program(path: &Path, text: &str) {
-    std::fs::write(path, text).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+fn write_program(path: &Path, contents: impl AsRef<[u8]>) {
+    std::fs::write(path, contents).unwrap();
+    set_mode(path, 0o755);
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// A well-formed ELF executable for a machine that does not exist, with one empty program header.
+fn elf_of_no_machine() -> Vec<u8> {
+    let mut elf = vec![0; 120];
+    elf[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+    // e_type, e_machine, e_phoff, e_phentsize and e_phnum.
+    for (at, value) in [(16, 2), (18, 0xfff0_u16), (32, 64), (54, 56), (56, 1)] {
+        elf[at..at + 2].copy_from_slice(&value.to_le_bytes());
+    }
+    elf
+}
+
+/// Files that may be executed and whose format the system does not know, in `dir`. The host of JS may
+/// give such a file to a shell, which would then write `a shell ran it`.
+fn write_unknown_formats(dir: &Path) {
+    let runs = "echo a shell ran it\n";
+    write_program(&dir.join("text"), runs);
+    write_program(&dir.join("empty"), "");
+    write_program(&dir.join("no-interpreter"), format!("#!\n{runs}"));
+    write_program(&dir.join("blank-interpreter"), format!("#! \t\n{runs}"));
+    write_program(
+        &dir.join("long-interpreter"),
+        format!("#!/{}\n{runs}", "a".repeat(600)),
+    );
+    write_program(&dir.join("text-with-zero"), format!("{runs}#\0\n"));
+    write_program(
+        &dir.join("bad-elf"),
+        format!("\x7fELF\x02\x01\x01\0;{runs}"),
+    );
+    write_program(&dir.join("other-elf"), elf_of_no_machine());
+    // The interpreter is itself such a file.
+    for name in ["text", "other-elf"] {
+        let interpreter = dir.join(name);
+        write_program(
+            &dir.join(format!("by-{name}")),
+            format!("#!{}\n{runs}", interpreter.display()),
+        );
+    }
+    let unreadable = dir.join("unreadable");
+    write_program(&unreadable, runs);
+    set_mode(&unreadable, 0o111);
+    write_program(
+        &dir.join("by-unreadable"),
+        format!("#!{}\n{runs}", unreadable.display()),
+    );
 }
 
 on_targets!(system_command, js, native);
@@ -35,10 +85,18 @@ fn system_command(target: Target) {
     std::fs::write(early.join("again"), "#!/bin/sh\necho wrong\n").unwrap();
     write_program(&sub.join("hello"), "#!/bin/sh\necho hello\n");
     write_program(&sub.join("again"), "#!/bin/sh\necho again\n");
-    // Files that may be executed and that the system cannot start.
-    write_program(&sub.join("text"), "echo a shell ran it\n");
-    write_program(&sub.join("empty"), "");
+    write_unknown_formats(&sub);
     write_program(&sub.join("lost"), "#!/no/such/interpreter\n");
+    // `env` turns into `sh`, which is not the shell of the host.
+    write_program(&sub.join("by-env"), "#! /usr/bin/env sh\necho env\n");
+    // An executable that cannot be read runs. (macOS may refuse a copy of a program of the system.)
+    let secret = sub.join("secret");
+    if cfg!(target_os = "linux") {
+        std::fs::copy("/bin/true", &secret).unwrap();
+        set_mode(&secret, 0o111);
+    } else {
+        write_program(&secret, "#!/bin/sh\n");
+    }
     // `pwd -P` prints the path without symbolic links (`/var` on macOS is one).
     let real = root.canonicalize().unwrap();
     let main = include_str!("command/system_command.emel")

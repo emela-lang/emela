@@ -116,11 +116,16 @@ const exists = (path) => {
 
 const under = (base, path) => (path.startsWith("/") ? path : `${base}/${path}`);
 
+/** The absolute path of `path`, which is relative to the directory the program runs in. */
+function resolveIn(dir, path) {
+  // The working directory may have been removed, which matters only to a relative path.
+  if (path.startsWith("/")) return path;
+  return under(dir?.startsWith("/") ? dir : under(globalThis.process.cwd(), dir ?? "."), path);
+}
+
 /** The absolute path of the file to run, or undefined when there is none. */
 function locate({ program, dir }, env) {
-  // The working directory may have been removed, which matters only to a relative path.
-  const base = () => (dir?.startsWith("/") ? dir : under(globalThis.process.cwd(), dir ?? "."));
-  const resolve = (path) => (path.startsWith("/") ? path : under(base(), path));
+  const resolve = (path) => resolveIn(dir, path);
   if (program.includes("/")) {
     const path = resolve(program);
     return exists(path) ? path : undefined;
@@ -132,28 +137,201 @@ function locate({ program, dir }, env) {
     .find(isProgram);
 }
 
-/**
- * Fails for a text file that does not start with `#!`, which the system cannot execute. The host may
- * start it with execvp(3), which gives such a file to a shell.
- */
-function refuseText(path) {
-  const head = new Uint8Array(256);
-  let size;
+// ---- Keeping files away from the shell ----
+//
+// Node.js on Linux, and Deno, start a program with execvp(3). When the system answers ENOEXEC (it does
+// not know the format of the file), that function gives the file to `/bin/sh`. No option of
+// `node:child_process` turns this off, and the host has no other way to start a program, so the
+// files that the system would answer so are refused before (`canExecute`). Node.js on macOS and Bun
+// start programs without such a function, and do not need this.
+//
+// `canExecute` follows what the kernel accepts: `#!` with an interpreter that it accepts too, the
+// executables of this machine, and what is registered with binfmt_misc, such as the binaries of
+// another CPU under emulation. For some files it cannot tell. They are started, and on Linux
+// `becameShell` then finds the ones that the system refused:
+//
+// - A file that cannot be read (one with only the execute permission, as sudo is on some systems). The
+//   shell cannot read it either, so nothing of it runs.
+// - An executable of another CPU where /proc does not show what is registered, as in a container, and
+//   a 32-bit one that the kernel may be built without. The shell gets a binary and not a script.
+//
+// Such a file as the interpreter of a script is refused, although the system may run it: otherwise the
+// shell could run the script, which it can read.
+
+const usesExecvp =
+  globalThis.Bun === undefined &&
+  (globalThis.Deno !== undefined || globalThis.process?.platform === "linux");
+
+/** The bytes of a file that the kernel looks at to tell its format. */
+const HEAD = 256;
+
+/** The first `HEAD` bytes and the size of the file at `path`, or undefined when it cannot be read. */
+function readHead(path) {
   let fd;
   try {
-    // Something else than a file, as a pipe, is the host's to refuse: opening it could wait.
-    if (!fs.statSync(path).isFile()) return;
+    // Opening a pipe could wait.
+    const stat = fs.statSync(path);
+    if (!stat.isFile()) return undefined;
     fd = fs.openSync(path, "r");
-    size = fs.readSync(fd, head, 0, head.length, 0);
+    const bytes = Buffer.alloc(HEAD);
+    const read = fs.readSync(fd, bytes, 0, HEAD, 0);
+    return { bytes: bytes.subarray(0, read), size: stat.size };
   } catch {
-    // It may be executed but not read.
-    return;
+    return undefined;
   } finally {
     if (fd !== undefined) fs.closeSync(fd);
   }
-  if (head[0] === 0x23 && head[1] === 0x21) return;
-  // Every format of an executable has a zero byte in its header.
-  if (!head.subarray(0, size).includes(0)) throw new Error(`spawn ${path} ENOEXEC`);
+}
+
+/** Whether `path` is a file that this process may execute. */
+function isExecutable(path) {
+  try {
+    fs.accessSync(path, fs.constants.X_OK);
+    return fs.statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** What an ELF executable is for, or undefined when `head` is not a well-formed one. */
+function elf({ bytes, size }) {
+  if (bytes.length < 52 || bytes.toString("latin1", 0, 4) !== "\x7fELF") return undefined;
+  const wide = bytes[4] === 2;
+  const little = bytes[5] === 1;
+  if ((!wide && bytes[4] !== 1) || (!little && bytes[5] !== 2) || (wide && bytes.length < 64)) return undefined;
+  const u16 = (at) => (little ? bytes.readUInt16LE(at) : bytes.readUInt16BE(at));
+  const u32 = (at) => (little ? bytes.readUInt32LE(at) : bytes.readUInt32BE(at));
+  const u64 = (at) => Number(little ? bytes.readBigUInt64LE(at) : bytes.readBigUInt64BE(at));
+  const type = u16(16);
+  // The program headers: where they are, the size of one, and how many.
+  const at = wide ? u64(32) : u32(28);
+  const entry = u16(wide ? 54 : 42);
+  const count = u16(wide ? 56 : 44);
+  // Executables are of the type ET_EXEC or ET_DYN.
+  if ((type !== 2 && type !== 3) || entry !== (wide ? 56 : 32) || count === 0) return undefined;
+  if (at + entry * count > size) return undefined;
+  return { wide, little, machine: u16(18) };
+}
+
+/** The 32-bit machines (`e_machine`) whose programs the kernel of a 64-bit one may run too. */
+const COMPAT = new Map([
+  // x86-64: i386 and x32.
+  [62, [3, 62]],
+  // AArch64: ARM.
+  [183, [40]],
+]);
+
+/**
+ * Whether an ELF executable is for this machine, which is that of the host. Undefined when that
+ * depends on how the kernel is built.
+ */
+function isOfThisMachine(file) {
+  const self = readHead("/proc/self/exe");
+  const own = self && elf(self);
+  if (!own) return undefined;
+  if (file.little !== own.little) return false;
+  if (file.wide === own.wide) return file.machine === own.machine;
+  return own.wide && COMPAT.get(own.machine)?.includes(file.machine) ? undefined : false;
+}
+
+/** Whether binfmt_misc has an interpreter for the file, or undefined when it does not show. */
+function isRegistered(path, { bytes }) {
+  const dir = "/proc/sys/fs/binfmt_misc";
+  try {
+    if (!fs.readFileSync(`${dir}/status`, "utf8").startsWith("enabled")) return false;
+    return fs.readdirSync(dir).some((name) => {
+      if (name === "status" || name === "register") return false;
+      const entry = fs.readFileSync(`${dir}/${name}`, "utf8");
+      if (!entry.startsWith("enabled")) return false;
+      const field = (key) => new RegExp(`^${key} (.*)$`, "m").exec(entry)?.[1];
+      const extension = field("extension");
+      if (extension !== undefined) return path.slice(path.lastIndexOf("/") + 1).endsWith(extension);
+      const magic = Buffer.from(field("magic") ?? "", "hex");
+      const mask = Buffer.from(field("mask") ?? "", "hex");
+      const offset = Number(field("offset") ?? 0);
+      return (
+        magic.length > 0 &&
+        magic.every((byte, i) => (((bytes[offset + i] ?? 0) ^ byte) & (mask[i] ?? 0xff)) === 0)
+      );
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+/** The interpreter that a file starting with `#!` names, or undefined when it names none. */
+function interpreter(bytes) {
+  const text = bytes.toString("latin1", 2);
+  const end = text.indexOf("\n");
+  const line = (end === -1 ? text : text.slice(0, end)).replace(/^[ \t]+/, "");
+  const name = /^[^ \t\0]*/.exec(line)[0];
+  // A name that goes on after what the kernel looks at.
+  if (end === -1 && bytes.length === HEAD && name.length === line.length) return undefined;
+  if (line === "") return undefined;
+  return Buffer.from(name, "latin1").toString();
+}
+
+/** The first bytes of a Mach-O executable, for one machine or for several. */
+const MACH_O = new Set(["cefaedfe", "cffaedfe", "cafebabe", "cafebabf"]);
+
+/**
+ * Whether the system knows the format of the file at `path`, or undefined when that cannot be told.
+ * Also true when it answers with another error than ENOEXEC, which the host then reports. `resolve`
+ * gives the path of a relative one.
+ */
+function canExecute(path, resolve, depth = 0) {
+  // More interpreters than the kernel follows (ELOOP).
+  if (depth > 5) return true;
+  const head = readHead(path);
+  if (head === undefined) return isExecutable(path) ? undefined : true;
+  const { bytes } = head;
+  const registered = globalThis.process.platform === "linux" ? isRegistered(path, head) : false;
+  if (registered) return true;
+  if (bytes[0] === 0x23 && bytes[1] === 0x21) {
+    const name = interpreter(bytes);
+    if (name === undefined) return false;
+    return name === "" || (canExecute(resolve(name), resolve, depth + 1) ?? false);
+  }
+  if (globalThis.process.platform !== "linux") return MACH_O.has(bytes.toString("hex", 0, 4));
+  const file = elf(head);
+  if (file === undefined) return false;
+  const own = isOfThisMachine(file);
+  return own === false && registered === undefined ? undefined : own;
+}
+
+/** What the kernel shows of a process, or undefined: its name, its state and its arguments. */
+function look(pid) {
+  try {
+    // `pid (name) state ...`. A process that has ended is still there, without its arguments, until
+    // the host collects it in its event loop.
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "latin1");
+    const end = stat.lastIndexOf(")");
+    const args = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+    return { name: stat.slice(stat.indexOf("(") + 1, end), ended: stat[end + 2] === "Z", args };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Whether execvp(3) has given `file` to the shell, called right after the start for a file of which
+ * `canExecute` could not tell. The shell is then started as `/bin/sh <file> ...`. The kernel names a
+ * process after the file that it executes, which is the script and not `sh` for one with `#!`.
+ */
+function becameShell(pid, file) {
+  if (globalThis.process.platform !== "linux" || file.endsWith("/sh")) return false;
+  const own = look("self")?.name;
+  // The host goes on a moment before the kernel has set the name, which is that of this process until
+  // then, and the arguments.
+  for (let i = 0; i < 1000; i++) {
+    const seen = look(pid);
+    if (seen === undefined) return false;
+    const unset = seen.name === own && !file.endsWith(`/${own}`);
+    if (seen.ended || (!unset && seen.args.length > 1)) {
+      return seen.name === "sh" && (seen.ended || (seen.args[0] === "/bin/sh" && seen.args[1] === file));
+    }
+  }
+  return false;
 }
 
 /**
@@ -169,11 +347,28 @@ let listening = [];
 /** Waits without running anything else of this program. */
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
-/** Signals the process group of the program. False if nothing of it is left. */
-function signalGroup(process, signal) {
-  if (process.pid === undefined) return false;
+/** Whether there is a process of this id, also one that this process may not signal. */
+function processExists(pid) {
   try {
-    globalThis.process.kill(-process.pid, signal);
+    globalThis.process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e?.code !== "ESRCH";
+  }
+}
+
+/** Signals the process group of the program. False if nothing of it is left. */
+function signalGroup(child, signal) {
+  const pid = child.process?.pid;
+  if (pid === undefined || child.groupEnded) return false;
+  // The host has collected the program. While something of its group is left, the system gives its id
+  // to no other process, so a process of that id is a new one, whose group is not that of the program.
+  if (child.exited && processExists(pid)) {
+    child.groupEnded = true;
+    return false;
+  }
+  try {
+    globalThis.process.kill(-pid, signal);
     return true;
   } catch {
     // ESRCH, or EPERM when only processes that have ended and were not collected are left (macOS).
@@ -182,15 +377,15 @@ function signalGroup(process, signal) {
 }
 
 /**
- * Whether something of the group of `process` still runs. On Linux a process that has ended can be
+ * Whether something of the group of the program still runs. On Linux a process that has ended can be
  * signaled until its parent has collected it, which this process does not do while `onEnding` waits
  * and which nothing may do in a container, so the state of each process is read there.
  */
-function groupRuns(process) {
-  if (!signalGroup(process, 0)) return false;
+function groupRuns(child) {
+  if (!signalGroup(child, 0)) return false;
   if (globalThis.process.platform !== "linux") return true;
   // Twice, since a process may end after it has started another one that the first look missed.
-  return procHasGroup(process.pid) || procHasGroup(process.pid);
+  return procHasGroup(child.process.pid) || procHasGroup(child.process.pid);
 }
 
 /** Whether /proc has a process of `group` that has not ended. True where there is no /proc. */
@@ -221,15 +416,15 @@ function procHasGroup(group) {
 function onEnding(name) {
   // Another listener decides what the signal does, and this process does not end by it.
   if (globalThis.process.listenerCount(name) > 1) return;
-  const left = () => [...running].filter((child) => groupRuns(child.process));
-  for (const child of running) signalGroup(child.process, "SIGTERM");
+  const left = () => [...running].filter((child) => groupRuns(child));
+  for (const child of running) signalGroup(child, "SIGTERM");
   let deadline = performance.now() + GRACE;
   let still = left();
   while (still.length > 0 && performance.now() < deadline) {
     pause(TICK);
     still = left();
   }
-  for (const child of still) signalGroup(child.process, "SIGKILL");
+  for (const child of still) signalGroup(child, "SIGKILL");
   // What does not even end by SIGKILL (it waits in the kernel) does not hold this process for ever.
   deadline = performance.now() + GRACE;
   while (left().length > 0 && performance.now() < deadline) pause(TICK);
@@ -285,7 +480,8 @@ function start(child) {
       return false;
     }
     fs.accessSync(file, fs.constants.X_OK);
-    refuseText(file);
+    const known = usesExecvp ? canExecute(file, (path) => resolveIn(child.dir, path)) : true;
+    if (known === false) throw new Error(`spawn ${file} ENOEXEC`);
     listen();
     child.process = childProcess.spawn(file, child.args, {
       argv0: child.program,
@@ -295,6 +491,10 @@ function start(child) {
       detached: true,
       shell: false,
     });
+    if (known === undefined && child.process.pid !== undefined && becameShell(child.process.pid, file)) {
+      signalGroup(child, "SIGKILL");
+      fail(child, "CommandFailure", `spawn ${file} ENOEXEC`);
+    }
   } catch (e) {
     fail(child, "CommandFailure", describe(e));
   }
@@ -327,8 +527,10 @@ export function run(child, stdin, signal) {
     process.on("exit", (code, name) => {
       child.exited = true;
       child.code = code ?? 0;
+      // Node.js gives code 0 and no name for a signal that it has no name for (SIGRTMIN on Linux), which
+      // is what it gives for a program that exited with 0: the two cannot be told apart.
       child.signal = name === null || name === undefined ? 0 : (os.constants.signals[name] ?? 0);
-      if (!signalGroup(process, 0)) {
+      if (!signalGroup(child, 0)) {
         child.groupEnded = true;
         removeRunning(child);
       }
@@ -359,7 +561,8 @@ export function run(child, stdin, signal) {
     // The program may end or close its standard input before it has read all of it (EPIPE).
     process.stdin?.on("error", () => {});
     process.stdin?.end(stdin);
-    if (signal?.aborted) finish();
+    // `start` has found that this is not the program.
+    if (child.error !== "" || signal?.aborted) finish();
     else signal?.addEventListener("abort", finish, { once: true });
   });
 }
@@ -374,11 +577,8 @@ export function stop(child, signal) {
   if (process === undefined || child.closed) return undefined;
   return new Promise((resolve) => {
     let timer;
-    const send = (name) => {
-      if (!child.groupEnded) signalGroup(process, name);
-    };
     const look = () => {
-      if (!child.exited || (!child.groupEnded && groupRuns(process))) return;
+      if (!child.exited || groupRuns(child)) return;
       clearInterval(timer);
       child.onExit = undefined;
       removeRunning(child);
@@ -389,14 +589,14 @@ export function stop(child, signal) {
       resolve(undefined);
     };
     const onAbort = () => {
-      send("SIGKILL");
+      signalGroup(child, "SIGKILL");
       look();
     };
     process.stdin?.destroy();
-    send("SIGTERM");
+    signalGroup(child, "SIGTERM");
     const deadline = performance.now() + GRACE;
     timer = setInterval(() => {
-      if (performance.now() >= deadline) send("SIGKILL");
+      if (performance.now() >= deadline) signalGroup(child, "SIGKILL");
       look();
     }, TICK);
     child.onExit = look;

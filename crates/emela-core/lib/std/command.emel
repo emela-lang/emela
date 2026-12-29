@@ -49,7 +49,9 @@ pub opaque type Request(
 pub enum ExitStatus {
   ## The program exited with this code.
   Exited(code: Int)
-  ## The program was ended by this signal: its number on the system that ran the program.
+  ## The program was ended by this signal: its number on the system that ran the program. On JS, a
+  ## signal that Node.js has no name for (a real-time signal on Linux, SIGEMT on macOS) gives
+  ## `Exited(code: 0)` instead: the host does not tell the two apart.
   Signaled(signal: Int)
 }
   derive Eq, Show
