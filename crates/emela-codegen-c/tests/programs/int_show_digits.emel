@@ -1,0 +1,40 @@
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+pure fn print(s: String) -> ()
+
+fn u8(s: String) -> UInt8 {
+  UInt8.parse(s) escape { ParseError(_) -> 0 }
+}
+
+fn u32(s: String) -> UInt {
+  UInt.parse(s) escape { ParseError(_) -> 0 }
+}
+
+fn u64(s: String) -> UInt64 {
+  UInt64.parse(s) escape { ParseError(_) -> 0 }
+}
+
+fn main() {
+  # Both ends of each type, and the numbers next to a change of the digit count.
+  [0, 9, 10, 99, 100, 1000000000, 2147483647, -1, -9, -10, -2147483647, -2147483647 - 1].each(
+    |n| print(Int.to_string(n)),
+  )
+  max = Int64.from_int(2147483647)
+  one = Int64.from_int(1)
+  two = Int64.from_int(2)
+  # 2^62 - 1, twice, plus one: 2^63 - 1.
+  half = (max + one) * (max + one) - one
+  top = half * two + one
+  [Int64.from_int(0), max + one, -max - two, half, top, -top, -top - one].each(
+    |n| print(Int64.to_string(n)),
+  )
+  ["0", "9", "10", "4294967295"].each(|s| print(u32(s).to_string()))
+  [
+    "0",
+    "9223372036854775808",
+    "9999999999999999999",
+    "10000000000000000000",
+    "18446744073709551615",
+  ].each(|s| print(u64(s).to_string()))
+  ["0", "10", "255"].each(|s| print(u8(s).to_string()))
+}

@@ -13,7 +13,8 @@ use emela_resolve::{
     imports, resolve,
 };
 use emela_types::{
-    Diagnostic as TypeDiagnostic, DiagnosticKind, Signatures, TyCons, TyTable, check_program,
+    Diagnostic as TypeDiagnostic, DiagnosticKind, IoSource, Signatures, TyCons, TyTable,
+    check_program,
 };
 use la_arena::ArenaMap;
 
@@ -34,6 +35,24 @@ pub fn resolve_main_with(
     (program, main, diagnostics)
 }
 
+/// Parses a bundled core module once per process, reusing the tree and its import list across
+/// tests in the same binary. Keyed by source text, as core modules always see every feature
+/// (`[intro.experimental]`, `ModuleMap::syntax_features`).
+fn parse_core(text: &str) -> (emela_syntax::Parse, Vec<emela_resolve::Import>) {
+    static PARSES: std::sync::Mutex<
+        std::collections::BTreeMap<String, (emela_syntax::Parse, Vec<emela_resolve::Import>)>,
+    > = std::sync::Mutex::new(std::collections::BTreeMap::new());
+    let mut parses = PARSES.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(cached) = parses.get(text) {
+        return cached.clone();
+    }
+    let parse = emela_syntax::parse_with(text, emela_syntax::SyntaxFeatures::new(|_| true));
+    let import_list = imports(&parse.tree());
+    let entry = (parse, import_list);
+    parses.insert(text.to_owned(), entry.clone());
+    entry
+}
+
 /// Resolves `main.emel` and the bundled sources. The bundled sources must have no syntax error;
 /// the syntax errors of `main.emel` are returned.
 fn resolve_sources(
@@ -46,7 +65,7 @@ fn resolve_sources(
     Vec<emela_syntax::Diagnostic>,
 ) {
     let fs = MemoryFs::new(["src/main.emel".to_string()]);
-    let (mut modules, diagnostics) = collect_modules(&fs, Path::new("src"));
+    let (mut modules, diagnostics) = collect_modules(&fs, Path::new("src"), false);
     assert_eq!(diagnostics, []);
     let (main, _) = modules.iter().next().unwrap();
     let mut texts: ArenaMap<ModuleId, &str> = ArenaMap::default();
@@ -70,18 +89,22 @@ fn resolve_sources(
     let mut import_lists = ArenaMap::default();
     let mut syntax = Vec::new();
     for (id, text) in texts.iter() {
-        let parse = emela_syntax::parse(text);
-        if id == main {
-            syntax = parse.diagnostics().to_vec();
-        } else {
+        let (parse, import_list) = if modules.is_core(id) {
+            let (parse, import_list) = parse_core(text);
             assert!(
                 parse.diagnostics().is_empty(),
                 "{}: {:?}",
                 modules[id].file.display(),
                 parse.diagnostics()
             );
-        }
-        import_lists.insert(id, imports(&parse.tree()));
+            (parse, import_list)
+        } else {
+            let parse = emela_syntax::parse_with(text, modules.syntax_features(id));
+            syntax = parse.diagnostics().to_vec();
+            let import_list = imports(&parse.tree());
+            (parse, import_list)
+        };
+        import_lists.insert(id, import_list);
         trees.insert(id, parse.tree());
     }
     let (_, graph_diagnostics) = build_import_graph(&modules, &import_lists);
@@ -140,13 +163,18 @@ pub fn describe(src: &str, cons: &TyCons, d: &TypeDiagnostic) -> String {
                 missing.join(", ")
             )
         }
-        DiagnosticKind::RefutableBinding { missing } => {
+        DiagnosticKind::RefutableBinding { missing, ensure } => {
             format!(
-                "`{text}` refutable pattern in binding: {} not covered",
-                missing.join(", ")
+                "`{text}` refutable pattern in binding: {} not covered{}",
+                missing.join(", "),
+                if *ensure { " (or `ensure`)" } else { "" }
             )
         }
+        DiagnosticKind::ConstInBinding { name } => format!("`{text}` const `{name}` in a binding"),
         DiagnosticKind::UnreachableArm => format!("`{text}` warning: unreachable match arm"),
+        DiagnosticKind::UnreachableInstead => {
+            format!("`{text}` warning: unreachable instead block")
+        }
         DiagnosticKind::MissingPatternFields { ctor, fields } => {
             format!(
                 "`{text}` pattern `{ctor}` does not mention {}",
@@ -197,6 +225,7 @@ pub fn describe(src: &str, cons: &TyCons, d: &TypeDiagnostic) -> String {
             process,
             bound,
             external,
+            io,
         } => {
             let mut note = if *in_task {
                 " [provide outside the group]".to_owned()
@@ -214,6 +243,13 @@ pub fn describe(src: &str, cons: &TyCons, d: &TypeDiagnostic) -> String {
             }
             if let Some(module) = external {
                 note.push_str(&format!(" [External of {module}]"));
+            }
+            if let Some(io) = io {
+                let from = match &**io {
+                    IoSource::Named(name) => format!("`{name}`"),
+                    IoSource::Call => "this call".to_owned(),
+                };
+                note.push_str(&format!(" [Io from {from}]"));
             }
             format!(
                 "`{text}` unhandled effects {} ({context:?}){note}",
@@ -233,16 +269,6 @@ pub fn describe(src: &str, cons: &TyCons, d: &TypeDiagnostic) -> String {
             format!(
                 "`{text}` effect set mismatch: expected `uses {expected}`, found `uses {found}`{note}"
             )
-        }
-        DiagnosticKind::SuspendAfterResume {
-            call,
-            resume,
-            passed,
-        } => {
-            let range = resume.range;
-            let at = &src[usize::from(range.start())..usize::from(range.end())];
-            let how = if *passed { "passed on at" } else { "called at" };
-            format!("`{text}` {call:?} after resume {how} `{at}`")
         }
         DiagnosticKind::InfiniteSet { set, .. } => format!(
             "`{text}` infinite type: the set occurs in `{}`",

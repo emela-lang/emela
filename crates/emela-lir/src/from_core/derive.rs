@@ -137,9 +137,9 @@ impl Lower<'_> {
             // Debug display (`inspect`, spec 10.6). Interpolation of a function is rejected in
             // lowering.
             Type::Fn(_) => string("<fn>"),
-            // Only the capabilities of Deferred, Queue and Semaphore are shown (`[task.deferred]`).
-            Type::Handler(e) if self.sh.core.effects[e].display.is_some() => {
-                string(self.sh.core.effects[e].display.unwrap_or_default())
+            // Only the capabilities of Queue and Semaphore are shown (`[task.queue]`).
+            Type::Handler(decl, _) if self.sh.core.effect_decls[decl].display.is_some() => {
+                string(self.sh.core.effect_decls[decl].display.unwrap_or_default())
             }
             _ => {
                 let name = crate::core_ty(&self.sh.core, ty);
@@ -234,10 +234,6 @@ impl Lower<'_> {
             Type::Enum(id, args) => {
                 let def = &self.sh.core.enums[id];
                 let (count, external, name) = (def.variants.len(), def.external, def.name.clone());
-                if let Some(text) = def.runtime_display() {
-                    self.term(Term::Return(Some(string(text))));
-                    return;
-                }
                 let body = |l: &mut Self, k| {
                     let ctor = CtorRef {
                         enum_id: id,

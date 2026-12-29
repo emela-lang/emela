@@ -550,6 +550,37 @@ impl<'m> Builder<'m> {
                 ins.end();
                 ins.end();
             }
+            // The position is in range and nothing else holds the array (`array_loops` in the low
+            // IR), so this is the store alone; the elements are numbers. The value is the array.
+            ArrayStoreUnchecked => {
+                let repr = Self::operand_repr(cx.f, &args[2]);
+                self.operand(cx, ins, &args[0]);
+                ins.i32_const((HDR + 8) as i32);
+                ins.i32_add();
+                self.operand(cx, ins, &args[1]);
+                ins.i32_const(3);
+                ins.i32_shl();
+                ins.i32_add();
+                self.operand(cx, ins, &args[2]);
+                match repr {
+                    Repr::I32 => {
+                        ins.i32_store(mem(0, 4));
+                    }
+                    Repr::I64 => {
+                        ins.i64_store(mem(0, 8));
+                    }
+                    Repr::F64 => {
+                        ins.f64_store(mem(0, 8));
+                    }
+                    Repr::Ref | Repr::Void => {
+                        let name = &cx.f.name;
+                        self.internal(format!("an unchecked store of a `{repr}` in {name}"));
+                        return;
+                    }
+                }
+                self.operand(cx, ins, &args[0]);
+                self.assign(cx, ins, dst, Repr::Ref);
+            }
             // Consumes the array (`heap::rc`); the value goes as an 8-byte word.
             ArraySet => {
                 // A `()` has no representation and is not among the arguments; its word is 0.
@@ -963,14 +994,6 @@ impl<'m> Builder<'m> {
                 } else {
                     self.store_slot(cx, ins, d, 0, &Operand::Const(Const::Unit));
                 }
-                // The cell keeps a reference of its own, so the caller can still give up its own
-                // (the C runtime dups in `em_cell_new`).
-                if content == Repr::Ref {
-                    let a = args.first().expect("a reference has a value");
-                    self.operand(cx, ins, a);
-                    let dup = self.rt("dup");
-                    ins.call(dup);
-                }
             }
             CellGet => {
                 if let Some(d) = dst {
@@ -1014,11 +1037,7 @@ impl<'m> Builder<'m> {
                 };
                 match Self::operand_repr(cx.f, &args[1]) {
                     Repr::Ref => {
-                        // Take the cell's own reference before replacing the old value, then
-                        // release it (the C runtime dups and drops in `em_cell_set`).
-                        self.operand(cx, ins, &args[1]);
-                        let dup = self.rt("dup");
-                        ins.call(dup);
+                        // The cell takes the reference to the new value, and gives up the old one.
                         let old = cx.scratch(Repr::Ref, 0);
                         ins.local_get(cx.local(base));
                         ins.i32_load(mem(HDR, 4));

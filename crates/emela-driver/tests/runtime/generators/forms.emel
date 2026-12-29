@@ -1,0 +1,29 @@
+# `for` where an expression is expected, what starts no generator, and `yield` as a name (`[fn.loop]`,
+# `[api.std.generator]`, `[api.std.seq]`).
+import Std.Generator.{Done, Generator, Step, Yield, Yielded}
+import Std.Seq
+
+fn noisy(out: use Yield[Int, ()]) -> () uses { Io } {
+  dbg("started")
+  out.yield(1)
+}
+
+fn yield(n: Int) -> Int { n + 1 }
+
+fn main() {
+  dbg(Seq.to_list(Seq.take(noisy, 0)))
+  dbg(Seq.to_list(Seq.take(noisy, -1)))
+  # The body of a generator that no `next` starts does not run.
+  with g = Generator(|out, _: ()| noisy(out)) { () }
+  dbg(yield(1))
+  step: Step[Int, ()] = Yielded(1)
+  dbg((step == Yielded(1), step == Done(())))
+  # The body of an anonymous function and of an arm.
+  show = |xs: List[Int]| for x <- Seq.from_list(xs) { dbg(x) }
+  show([1, 2])
+  Some(3) match {
+    Some(n) -> for x <- Seq.from_list([n]) { dbg(x) }
+    None    -> ()
+  }
+  for (i, x) <- Seq.from_list([(1, "a"), (2, "b")]) { dbg("#{i}#{x}") }
+}

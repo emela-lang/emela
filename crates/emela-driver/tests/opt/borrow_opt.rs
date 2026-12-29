@@ -18,8 +18,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use emela_driver::{
-    Analysis, CoreC, CoreWasm, Input, Lower, OsFs, Output, RunOptions, RunOutput, Target,
-    cc_command, js_host_program, run, wasmtime_program,
+    Analysis, CoreWasm, Input, Lower, OsFs, Output, RunOptions, RunOutput, Target, cc_command,
+    js_host_program, run, wasmtime_program,
 };
 use emela_lir::opt::{LirRules, Options};
 
@@ -94,21 +94,23 @@ fn main() {
 }
 ";
 
-/// The default LIR options with borrow inference on.
+/// The default LIR options without reuse, which decides on borrowing too, with borrow inference on.
 fn borrow_options() -> Options {
     Options {
         rules: LirRules {
             borrow: true,
+            reuse: false,
             ..LirRules::default()
         },
     }
 }
 
-/// The default LIR options with borrow inference explicitly off (the owned calling convention).
+/// The default LIR options without reuse, which decides on borrowing too, with borrow inference explicitly off (the owned calling convention).
 fn owned_options() -> Options {
     Options {
         rules: LirRules {
             borrow: false,
+            reuse: false,
             ..LirRules::default()
         },
     }
@@ -195,7 +197,7 @@ fn run_native(path: &Path, options: Options, name: &str) -> (Outcome, String) {
     let (cc, mut flags) = cc_command();
     flags.push("-DEMELA_LEAK_CHECK".to_owned());
     let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
-    let mut backend = CoreC::with_cc(cc, &flags).with_lir_options(options);
+    let mut backend = crate::c_common::with_cached_runtime(&cc, &flags).with_lir_options(options);
     let input = Input::resolve(&OsFs, path).unwrap();
     let dir = out_dir(name);
     let run_options = RunOptions {

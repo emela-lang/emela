@@ -7,6 +7,7 @@ mod grammar;
 mod sink;
 
 use std::cell::Cell;
+use std::collections::HashSet;
 
 use crate::SyntaxKind::{self, *};
 use crate::Token;
@@ -48,13 +49,21 @@ pub(crate) struct Parser<'t> {
     /// Every `{` of the input has a matching `}` and every `}` a matching `{`. Then the grammar
     /// alone decides where a block ends ([`Parser::at_deeper_line`]).
     pub(crate) braces_balance: bool,
+    /// The positions of names `ensure` at the start of a statement that were found not to start
+    /// an ensure statement ([`grammar::expressions::stmt`]). Finding it out reads the statement,
+    /// so without this a statement inside others would be read again for each of them.
+    names_ensure: HashSet<usize>,
 }
 
-/// The width of the leading spaces and tabs of the line that contains `offset`.
-fn line_indent(src: &str, offset: usize) -> usize {
-    let line_start = src[..offset].rfind('\n').map_or(0, |i| i + 1);
-    src[line_start..]
-        .bytes()
+/// Where [`Parser::rewind`] goes back to.
+pub(crate) struct Checkpoint {
+    pos: usize,
+    events: usize,
+}
+
+/// The width of the leading spaces and tabs of `line`.
+fn indent_width(line: &str) -> usize {
+    line.bytes()
         .take_while(|b| matches!(b, b' ' | b'\t'))
         .count()
 }
@@ -81,8 +90,18 @@ impl<'t> Parser<'t> {
     pub(crate) fn new(src: &'t str, tokens: &[Token]) -> Self {
         let mut line_start = true;
         let mut doc_before = false;
-        let mut parser_tokens = Vec::new();
+        // The indentation of the line that the next token starts in.
+        let mut indent = indent_width(src);
+        let mut parser_tokens = Vec::with_capacity(tokens.len());
         for t in tokens {
+            let text = &src[t.range];
+            let line_indent = indent;
+            // Besides a newline, only the text of a multiline string has one.
+            if matches!(t.kind, NEWLINE | NEWLINE_CONT | STRING_TEXT)
+                && let Some(newline) = text.rfind('\n')
+            {
+                indent = indent_width(&src[usize::from(t.range.start()) + newline + 1..]);
+            }
             match t.kind {
                 NEWLINE_CONT => line_start = true,
                 DOC_COMMENT => doc_before = true,
@@ -93,10 +112,10 @@ impl<'t> Parser<'t> {
             }
             parser_tokens.push(ParserToken {
                 kind: t.kind,
-                text: &src[t.range],
+                text,
                 line_start,
                 doc_before,
-                line_indent: line_indent(src, usize::from(t.range.start())),
+                line_indent,
             });
             line_start = t.kind == NEWLINE;
             doc_before = false;
@@ -119,7 +138,34 @@ impl<'t> Parser<'t> {
             fuel: Cell::new(FUEL),
             in_closure_params: false,
             braces_balance,
+            names_ensure: HashSet::new(),
         }
+    }
+
+    /// The current position, to read ahead from and go back to. Take it before starting a node,
+    /// and complete or abandon every node started after it before [`Parser::rewind`].
+    pub(crate) fn checkpoint(&self) -> Checkpoint {
+        Checkpoint {
+            pos: self.pos,
+            events: self.events.len(),
+        }
+    }
+
+    /// Forgets what was read since `checkpoint`, diagnostics included.
+    pub(crate) fn rewind(&mut self, checkpoint: Checkpoint) {
+        self.pos = checkpoint.pos;
+        self.events.truncate(checkpoint.events);
+        self.fuel.set(FUEL);
+    }
+
+    /// Whether the name `ensure` here was found not to start an ensure statement.
+    pub(crate) fn is_name_ensure(&self) -> bool {
+        self.names_ensure.contains(&self.pos)
+    }
+
+    /// Records that the name `ensure` here does not start an ensure statement.
+    pub(crate) fn set_name_ensure(&mut self) {
+        self.names_ensure.insert(self.pos);
     }
 
     /// Runs `f` on the parameter list of an anonymous function, where a `|` outside brackets
@@ -188,8 +234,17 @@ impl<'t> Parser<'t> {
     /// recovery from a broken declaration finds the next one.
     pub(crate) fn at_decl_start(&self) -> bool {
         let kind = self.current();
+        if self.at_line_start() && self.at_pure_fn() {
+            return true;
+        }
         let line_start = self.tokens.get(self.pos).is_some_and(|t| t.line_start);
         line_start && DECL_START.contains(&kind) && !(kind == FN_KW && self.nth(1) == L_PAREN)
+    }
+
+    /// At `pure fn` or `pure suspend fn`: elsewhere `pure` is a name (`[kw.contextual]`).
+    pub(crate) fn at_pure_fn(&self) -> bool {
+        self.at_contextual_kw("pure")
+            && (self.nth(1) == FN_KW || (self.nth(1) == SUSPEND_KW && self.nth(2) == FN_KW))
     }
 
     /// The indentation of the current token's line.
@@ -209,7 +264,7 @@ impl<'t> Parser<'t> {
     /// in a declaration body start with `fn` at the start of a line, so inside a body this is the
     /// recovery sync point.
     pub(crate) fn at_top_decl_start(&self) -> bool {
-        self.at_decl_start() && !matches!(self.current(), FN_KW | SUSPEND_KW)
+        self.at_decl_start() && !matches!(self.current(), FN_KW | SUSPEND_KW) && !self.at_pure_fn()
     }
 
     pub(crate) fn at_line_start(&self) -> bool {

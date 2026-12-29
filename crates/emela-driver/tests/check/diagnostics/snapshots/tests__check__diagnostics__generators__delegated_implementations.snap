@@ -1,0 +1,23 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/generators.rs
+expression: "rendered(r#\"effect Wait {\n  suspend fn wait(ms: Int) -> Int\n  fn now(zone: Int) -> Int\n}\n\nhandler Outer(inner: use Wait): Wait {\n  init(inner: use Wait) { Self(inner:) }\n  suspend fn wait by self.inner.wait\n  fn now by |zone| self.inner.now(zone)\n}\n\ntype Id(value: Int)\n\nimpl Id: Show {\n  fn show by |id| id.value.show()\n}\n\nfn main() { () }\n\"#)"
+---
+error[E4017]: the implementation of `wait` cannot be written `suspend fn`
+   ╭─[ src/main.emel:8:14 ]
+   │
+ 8 │   suspend fn wait by self.inner.wait
+   │              ──┬─  
+   │                ╰─── 
+───╯
+   = help: write `fn wait`
+
+error[E4303]: this call may suspend because it uses effect `Wait`, but operation `now` is not a `suspend fn`
+   ╭─[ src/main.emel:9:13 ]
+   │
+ 9 │   fn now by |zone| self.inner.now(zone)
+   │             ─────────────┬─────────────  
+   │                          ╰─────────────── 
+───╯
+   = help: declare `now` as a `suspend fn` in the effect, or call the `fn` operations of `Wait` directly instead of through a function
+
+2 errors

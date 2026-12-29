@@ -2,7 +2,7 @@ import Std.State.{State}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
-fn print(s: String) -> () uses {}
+pure fn print(s: String) -> ()
 
 effect Log {
   fn log(msg: String) -> ()
@@ -50,9 +50,9 @@ fn count(n: Int) -> Int {
 }
 
 fn main() {
-  with PrintLog, Prefixed {
+  with PrintLog, Prefixed() {
     print("#{lookup(["a", "b"])}")
-    with Counter {
+    with Counter() {
       print("#{lookup(["c"])}")
     }
     print((use Store).get("d"))

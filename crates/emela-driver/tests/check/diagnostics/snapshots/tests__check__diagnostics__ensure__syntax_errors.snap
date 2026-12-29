@@ -1,0 +1,84 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/ensure.rs
+expression: "rendered(ENABLED,\nr#\"fn names(ensure: Bool) -> Int {\n  0\n}\n\nfn parts(o: Option[Int]) -> Int {\n  ensure o == None\n  ensure x: Int = 1 instead { 0 }\n  ensure 1 + x = 1 instead { 0 }\n  x\n}\n\nfn last(c: Bool) -> Int {\n  ensure c instead { 0 }\n}\n\nfn main() {\n  ()\n}\n\"#)"
+---
+error[E1204]: a function without a body must be `@external`
+   ╭─[ src/main.emel:1:4 ]
+   │
+ 1 │ fn names(ensure: Bool) -> Int {
+   │    ──┬──  
+   │      ╰──── 
+───╯
+
+error[E1101]: expected parameter name
+   ╭─[ src/main.emel:1:10 ]
+   │
+ 1 │ fn names(ensure: Bool) -> Int {
+   │          ───┬──  
+   │             ╰──── 
+───╯
+
+error[E1101]: expected `)`
+   ╭─[ src/main.emel:1:16 ]
+   │
+ 1 │ fn names(ensure: Bool) -> Int {
+   │                ┬  
+   │                ╰── 
+───╯
+
+error[E1109]: expected newline after declaration
+   ╭─[ src/main.emel:1:16 ]
+   │
+ 1 │ fn names(ensure: Bool) -> Int {
+   │                ┬  
+   │                ╰── 
+───╯
+
+error[E1101]: expected `instead`
+   ╭─[ src/main.emel:6:19 ]
+   │
+ 6 │   ensure o == None
+   │                   ┬  
+   │                   ╰── 
+───╯
+   = note: experimental feature `ensure`
+
+error[E1101]: expected `=`
+   ╭─[ src/main.emel:7:11 ]
+   │
+ 7 │   ensure x: Int = 1 instead { 0 }
+   │           ┬  
+   │           ╰── 
+───╯
+   = note: experimental feature `ensure`
+
+error[E1111]: invalid left-hand side of binding: expected a pattern
+   ╭─[ src/main.emel:8:10 ]
+   │
+ 8 │   ensure 1 + x = 1 instead { 0 }
+   │          ──┬──  
+   │            ╰──── 
+───╯
+   = note: experimental feature `ensure`
+
+error[E1116]: this `ensure` has nothing after it
+    ╭─[ src/main.emel:13:3 ]
+    │
+ 13 │   ensure c instead { 0 }
+    │   ───┬──  
+    │      ╰──── 
+────╯
+   = note: experimental feature `ensure`
+   = help: write after it the statements that run when the condition holds
+
+warning[W3101]: unreachable `instead` block
+   ╭─[ src/main.emel:7:21 ]
+   │
+ 7 │   ensure x: Int = 1 instead { 0 }
+   │                     ──────┬──────  
+   │                           ╰──────── 
+───╯
+   = note: experimental feature `ensure`
+   = help: the pattern always matches; write it as a binding
+
+8 errors, 1 warning

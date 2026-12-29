@@ -1,0 +1,98 @@
+# A with whose R is Immediate runs to its end before anything outside runs, also where the function
+# around it waits for something else.
+
+import Std.Cause
+import Std.Clock.{Clock, SystemClock, TestClock}
+import Std.Exit
+import Std.Exit.{Failure, Success}
+import Std.Instant.{Instant}
+import Std.Queue.{Queue, QueueClosed}
+import Std.State.{State}
+import Std.Task.{Tasks}
+
+error Boom derive Show
+
+fn say(s: String) -> () uses { Io } {
+  dbg(s)
+  ()
+}
+
+# Its tasks switch among themselves, and it gives its value.
+fn queue(wall: use Clock) -> () {
+  n = with q = Queue[Int](capacity: 1), inner = Tasks() {
+    t = inner.start(|| {
+      dbg("offers")
+      q.offer(1) escape { QueueClosed -> () }
+    })
+    dbg("in")
+    n = q.take() escape { QueueClosed -> 0 }
+    t.join()
+    n
+  }
+  dbg("out #{n}")
+  wall.sleep(1)
+}
+
+# A failure of one of its tasks leaves it.
+fn failing(wall: use Clock) -> () {
+  with inner = Tasks() {
+    t = inner.start(|| fail Boom)
+    t.join()
+  } escape { Boom -> say("boom") }
+  wall.sleep(1)
+}
+
+# Nothing outside can give what it waits for.
+fn exhausted(wall: use Clock) -> () {
+  Exit.attempt(
+    || with q = Queue[Int](capacity: 1) {
+      q.take() escape { QueueClosed -> 0 }
+    },
+  ) match {
+    Success(n) -> say("#{n}")
+    Failure(c) -> say(Cause.to_string(c))
+  }
+  wall.sleep(1)
+}
+
+fn beside(run: fn(use Clock) -> () uses { Async, Io }) -> () uses { Async, Io } {
+  with wall = SystemClock, tasks = Tasks() {
+    a = tasks.start(|| run(wall))
+    b = tasks.start(|| {
+      dbg("other")
+      wall.sleep(1)
+    })
+    a.join()
+    b.join()
+  }
+}
+
+# Each TestClock moves the time by itself.
+fn clocks() -> () uses { Async, Io } {
+  _ = State.run(Instant.from_unix_milliseconds(Int64.from_int(0)), || {
+    with wall = SystemClock, tasks = Tasks() {
+      a = tasks.start(|| {
+        with inner = TestClock { inner.sleep(10) }
+        st <- State[Instant]
+        dbg("a #{st.get().to_unix_milliseconds()}")
+        wall.sleep(1)
+      })
+      b = tasks.start(|| {
+        with inner = TestClock { inner.sleep(5) }
+        st <- State[Instant]
+        dbg("b #{st.get().to_unix_milliseconds()}")
+        wall.sleep(1)
+      })
+      a.join()
+      b.join()
+    }
+  })
+  ()
+}
+
+fn main() {
+  beside(queue)
+  beside(failing)
+  beside(exhausted)
+  clocks()
+}

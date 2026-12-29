@@ -1,0 +1,9 @@
+---
+source: crates/emela-types/tests/handlers/builtin.rs
+expression: "render(r#\"\nimport Std.Queue.{Queue}\n\nfn unknown() -> () {\n  with d = Queue(capacity: 1) { () }\n}\n\"#)"
+---
+unknown: fn() -> ()
+  d: use Queue[?0]
+item Queue: [?0]
+`Queue` HandlerArgsUnknown { handler: "Queue[A]", reason: Unknown }
+--- R

@@ -91,7 +91,7 @@ suspend fn host_wait() -> ()
 
 handler WasmHost: Host {
   fn each(f) { host_each(f) }
-  suspend fn wait(resume) { resume(host_wait()) }
+  fn wait() { host_wait() }
 }
 
 fn main() {
@@ -115,10 +115,9 @@ fn main() {
 }
 
 #[test]
-fn the_scheduler_hook_is_not_a_user_host() {
-    // `emela:runtime/scheduler@0.1.0`/`when-stalled` is the bundled TestClock's idle hook, not a
-    // WIT import. The runtime implements it only for the bundled declaration, so a program's own
-    // binding to the same name is an unsupported `wasm` import, reported once.
+fn the_runtime_is_not_a_user_host() {
+    // The runtime gives a program no host of its own: a binding to a name of `emela:runtime` is an
+    // unsupported `wasm` import, reported once.
     let Err(errors) = to_wasm(
         r#"
 @external(wasm, "emela:runtime/scheduler@0.1.0", "when-stalled")
@@ -129,9 +128,9 @@ effect Hook {
 }
 
 handler Hooked: Hook {
-  suspend fn stall(resume) {
+  fn stall() {
     poke(Int64.from_int(5))
-    resume(())
+    ()
   }
 }
 
@@ -142,7 +141,7 @@ fn main() {
 }
 "#,
     ) else {
-        panic!("a user binding to the scheduler hook must not compile");
+        panic!("a user binding to the runtime must not compile");
     };
     let about: Vec<_> = errors
         .iter()

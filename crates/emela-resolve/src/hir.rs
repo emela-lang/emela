@@ -13,8 +13,9 @@ use smol_str::SmolStr;
 use crate::module_name::ModuleName;
 use crate::source::ModuleId;
 
-/// The host effects (`[effect.host]`): effects without operations whose only handler is the host.
-pub(crate) const HOST_EFFECTS: &[&str] = &["Async", "ProcessHost", "PageHost"];
+/// The host effects and the host kinds (`[effect.host]`): effects without operations whose only
+/// handler is the host.
+pub(crate) const HOST_EFFECTS: &[&str] = &["Async", "Io", "ProcessHost", "PageHost"];
 
 pub type DefId = Idx<DefData>;
 pub type LocalId = Idx<LocalData>;
@@ -121,8 +122,13 @@ pub enum LocalKind {
     /// The parameter in place of a pattern of a lambda (`|(a, b)| ...`) or of an fn of an impl
     /// or a handler (`fn insert((key, value), m)`, `[fn.decl]`). It has no name in scope; the
     /// body starts with a binding of the pattern to it. The name is the pattern's text, for
-    /// display.
+    /// display. Also a parameter of an fn written `by e` ([`Program::delegations`]), named as the
+    /// declaration names it.
     PatParam,
+    /// What a `for` makes (`[fn.loop]`): the capability that it passes to its right side, which is a
+    /// function of it, the input of that function, the generator, and each value taken from the
+    /// generator. It is not written and has no name in scope.
+    ForSource,
     /// A binding `x = ...` and the variables in its pattern.
     Binding,
     /// The name of a local fn (`[fn.local]`). Its parameters are [`LocalKind::Param`].
@@ -145,6 +151,14 @@ pub struct LocalData {
     pub name: SmolStr,
     pub kind: LocalKind,
     pub span: Span,
+}
+
+impl LocalData {
+    /// Whether a `for` makes the local (`[fn.loop]`): a hidden one ([`LocalKind::ForSource`]), or
+    /// its loop, which is named with the reserved word.
+    pub fn is_made_by_for(&self) -> bool {
+        self.kind == LocalKind::ForSource || self.name == "for"
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -475,9 +489,24 @@ pub struct WithItem {
     pub by_label: Option<DefId>,
     /// As `cap`, for a handler member of a capability right of `by` (`Source by fs.Open(p)`).
     pub by_cap: Option<(ExprId, Label)>,
+    /// The generator that a `for` makes (`[fn.loop]`), not an item that is written. The `for` drops
+    /// its result, so the type of the result need not be determined.
+    pub of_for: bool,
 }
 
 impl WithItem {
+    /// The effect or the label whose provider the item binds to its name (`x = E`, `x = L`,
+    /// `[effect.with]`). Such an item opens nothing: it gives the capability that provides the
+    /// effect by name another identity.
+    pub fn bound_effect(&self, program: &Program) -> Option<DefId> {
+        match (self.bind, self.by, self.res) {
+            (Some(_), None, Res::Def(def)) if program.defs[def].kind == DefKind::Effect => {
+                Some(def)
+            }
+            _ => None,
+        }
+    }
+
     /// The handler or layer that supplies the item (the right of `by`, else `res`), with the
     /// arguments written after it.
     pub fn supplier(&self) -> (Res, Option<&SupplyArgs>) {
@@ -567,6 +596,11 @@ pub struct LocalFn {
     pub local: LocalId,
     pub sig: FnSig,
     pub body: ExprId,
+    /// Whether a `break` in the body leaves a `for` around the declaration. False for a
+    /// declaration written `fn`, whose body a `break` cannot leave (E3113, `[fn.loop]`). The `fail
+    /// Break` that a `break` is lowered to is in the E of the body, but is no error that a
+    /// signature could declare.
+    pub breaks: bool,
     /// The declaration, from `fn` (or its doc comment) to the end of the body.
     pub span: Span,
 }
@@ -630,6 +664,9 @@ pub struct FnItem {
     /// Absent for `@external` functions and trait functions without a default implementation.
     pub body: Option<ExprId>,
     pub is_external: bool,
+    /// `pure` is written before `fn` (`[ext.decl]`). Read through [`FnItem::pure_form`]: where it
+    /// cannot be written, the syntax stage reports it (E5005) and it means nothing.
+    pub is_pure: bool,
     /// The arguments of `@external(js, "console.log")`, in source order. An `@external` without
     /// arguments is not included.
     pub externals: Vec<ExternalAttr>,
@@ -640,6 +677,31 @@ pub struct FnItem {
     pub exports: Vec<ExternalAttr>,
     /// The `@entry(Http.serve)` attributes (spec 12.8), in source order.
     pub entries: Vec<EntryAttr>,
+}
+
+/// How an external function is declared to be a pure fn (`[ext.decl]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PureForm {
+    /// `pure fn`.
+    Keyword,
+    /// `uses {}` on an external function that is not a `suspend fn`, which is deprecated (W5001).
+    UsesNothing,
+}
+
+impl FnItem {
+    /// How the function is declared to be a pure fn: an external function without host side
+    /// effects, whose calls add nothing to R (`[ext.call]`). `None` for any other function.
+    pub fn pure_form(&self) -> Option<PureForm> {
+        if !self.is_external || self.sig.is_suspend {
+            None
+        } else if self.is_pure {
+            Some(PureForm::Keyword)
+        } else if self.sig.uses.as_ref().is_some_and(|u| u.items.is_empty()) {
+            Some(PureForm::UsesNothing)
+        } else {
+            None
+        }
+    }
 }
 
 /// One `@entry(T)` on a fn (spec 12.8).
@@ -719,7 +781,7 @@ pub struct EffectItem {
     pub ops: Vec<DefId>,
     /// The handler members (`[effect.decl]`), in declaration order.
     pub members: Vec<DefId>,
-    /// A built-in effect of the bundled sources, marked with `@intrinsic` (`TaskGroup`, `[task.group]`).
+    /// A built-in effect of the bundled sources, marked with `@intrinsic` (`Tasks`, `[task.group]`).
     /// Only built-in effects may have set type parameters and operation type parameters
     /// (spec 8.1).
     pub is_intrinsic: bool,
@@ -780,7 +842,7 @@ pub struct HandlerItem {
     /// matched by name. `None` for a top-level handler; `Res::Err` when no member has its name.
     pub member: Option<Res>,
     /// A built-in handler of the bundled sources, marked with `@intrinsic` and without a body
-    /// (`Deferred`, `[kw.annotation]`). The runtime implements its init, release and operations;
+    /// (`Queue`, `[kw.annotation]`). The runtime implements its init, release and operations;
     /// the fields declared after its name are the parameters of its init.
     pub is_intrinsic: bool,
 }
@@ -791,9 +853,11 @@ pub struct HandlerOp {
     pub name: Label,
     /// The effect operation implemented.
     pub op: Res,
+    /// Written `suspend fn`, the form before 0.30 (E4017).
     pub is_suspend: bool,
     /// The implicit `self`.
     pub self_local: LocalId,
+    /// For `fn name by e`, the parameters of the declaration ([`Program::delegations`]).
     pub params: Vec<Param>,
     pub body: Option<ExprId>,
 }
@@ -851,6 +915,7 @@ pub struct ImplFn {
     pub name: Label,
     /// The trait function implemented.
     pub trait_fn: Res,
+    /// For `fn name by e`, the parameters of the declaration ([`Program::delegations`]).
     pub params: Vec<Param>,
     pub body: Option<ExprId>,
 }
@@ -877,7 +942,7 @@ pub enum Item {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModuleItems {
-    /// The module's name (`Std.Task`). Used to name definitions in diagnostics (`Task.Group`).
+    /// The module's name (`Std.Task`). Used to name definitions in diagnostics (`Tasks`).
     pub name: ModuleName,
     /// In source order.
     pub items: Vec<DefId>,
@@ -929,8 +994,34 @@ pub struct Program {
     /// `{ h <- E; h.op(...) }`). Such a `use E` is not a capability value: it makes no root
     /// (`[effect.escape]`), and `x.op` without a call resolves E each time it is called.
     pub alias_uses: ArenaMap<ExprId, Option<LocalId>>,
-    /// Built-in handlers with the name of the one effect they implement (`Deferred`, `Queue`,
-    /// `Semaphore`, `[module.resolution]`): the effect → the handler. Only the effect is in the
+    /// The right side E of each effect alias `x <- E` (`[effect.use]`), used or not: an alias
+    /// itself has no expression.
+    pub effect_aliases: Vec<EffectRef>,
+    /// Where each effect alias is in scope: from after its declaration, which is not a statement
+    /// of the HIR, to the end of its block.
+    pub alias_scopes: ArenaMap<LocalId, TextRange>,
+    /// The `_` patterns that the pattern form of an ensure statement stands for (`[fn.ensure]`):
+    /// `ensure P = v instead { b }` and the rest of its block are lowered to `v match { P -> {
+    /// rest }⏎ _ -> { b } }`. The span of such a pattern is from `instead` to the end of its
+    /// block, so the names of P, which are visible in the rest, are visible after it.
+    pub instead_pats: ArenaMap<PatId, ()>,
+    /// The left side of a binding, or the pattern of an ensure statement → the expressions in it
+    /// that are no patterns (E1111), without those inside another one. A line that is being
+    /// written gives such a left side: `dbg(xs.` before a line `n = 1` is the binding
+    /// `dbg(xs.n) = 1`.
+    ///
+    /// They are in no body, and nothing in them is reported ([`Self::is_in_non_pattern`]). Type
+    /// inference gives them types for the editor.
+    pub non_patterns: ArenaMap<PatId, Vec<ExprId>>,
+    /// The bodies of the fns written `fn name by e` (`[trait.impl]`, `[effect.handler]`): each is a
+    /// call with e as the callee and every parameter of the declaration as an argument, `self`
+    /// included. Its parameters are not in scope in e. The form of the call depends on the type of
+    /// e: type inference leaves `self` out of the arguments of a method reference.
+    ///
+    /// The call and its arguments have the span of e, and the parameters an empty one.
+    pub delegations: ArenaMap<ExprId, Delegation>,
+    /// Built-in handlers with the name of the one effect they implement (`Queue`, `Semaphore`,
+    /// `[module.resolution]`): the effect → the handler. Only the effect is in the
     /// type namespace; the name means the handler at an item of a with or a layer and on the
     /// right of `by`.
     pub twin_handlers: ArenaMap<DefId, DefId>,
@@ -942,6 +1033,15 @@ pub struct Program {
 }
 
 impl Program {
+    /// Whether `span` is in one of [`Self::non_patterns`].
+    pub fn is_in_non_pattern(&self, span: Span) -> bool {
+        self.non_patterns
+            .iter()
+            .flat_map(|(_, exprs)| exprs)
+            .map(|&e| self.exprs[e].span)
+            .any(|e| e.module == span.module && e.range.contains_range(span.range))
+    }
+
     /// Whether `def` is a definition of the bundled core that only an experimental feature
     /// provides, and `module` does not see that feature (`[intro.experimental]`,
     /// [`crate::experimental_feature`]). For `module`, `def` is as if it were not declared:
@@ -960,13 +1060,6 @@ impl Program {
             _ => None,
         };
         feature.is_some_and(|feature| self.lacks_feature(module, feature))
-    }
-
-    /// Whether the bundled core module `name` is one that only `unsigned-int` provides, and
-    /// `module` does not see that feature (`[intro.experimental]`).
-    pub fn hides_core_module(&self, module: ModuleId, name: &str) -> bool {
-        crate::UNSIGNED_INT_MODULES.contains(&name)
-            && self.lacks_feature(module, crate::UNSIGNED_INT)
     }
 
     fn lacks_feature(&self, module: ModuleId, feature: &str) -> bool {
@@ -1006,6 +1099,17 @@ impl Program {
     }
 }
 
+/// How the body of an fn written `fn name by e` ([`Program::delegations`]) treats `self`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Delegation {
+    /// The `self` that e refers to in an fn of an impl, also when the trait function takes none:
+    /// where e can use it depends on the form of the call (E2108), which type inference decides.
+    /// `None` in a handler, where `self` is [`HandlerOp::self_local`].
+    pub self_local: Option<LocalId>,
+    /// Whether the first argument is `self`: the trait function takes it.
+    pub takes_self: bool,
+}
+
 /// The fn that `@entry(T)` on `f` exposes for each `@export` of `T` (spec 12.8): a top-level fn
 /// [`EntryExport::def`] in the entry module, with the parameters of `T` after the first and the
 /// body `T(f, ...)`. It has no name in scope and no span. Its expressions and parameters have an
@@ -1033,9 +1137,18 @@ impl Program {
     /// The definition `name` of the bundled core module `module` (`Option.Missing`). `None` when
     /// the core was not read.
     pub fn core_def(&self, module: &str, name: &str) -> Option<DefId> {
+        self.def_in(&[module], name)
+    }
+
+    /// The definition `name` of the bundled module `Std.<module>`.
+    pub fn std_def(&self, module: &str, name: &str) -> Option<DefId> {
+        self.def_in(&[crate::STD, module], name)
+    }
+
+    fn def_in(&self, module: &[&str], name: &str) -> Option<DefId> {
         self.modules
             .values()
-            .find(|m| m.is_core && m.name.segments() == [module])?
+            .find(|m| m.is_core && m.name.segments() == module)?
             .items
             .iter()
             .copied()
@@ -1057,7 +1170,12 @@ impl Program {
             .find(|&def| self.defs[def].name == name)
     }
 
-    /// Whether `def` is a host effect (`Async`, `ProcessHost` or `PageHost`, `[effect.host]`):
+    /// Whether `def` is a host kind (`ProcessHost`, `PageHost`, `[effect.host-kind]`).
+    pub fn is_host_kind(&self, def: DefId) -> bool {
+        self.is_host_effect(def) && !matches!(self.defs[def].name.as_str(), "Async" | "Io")
+    }
+
+    /// Whether `def` is a host effect (`Async`, `Io`, `ProcessHost` or `PageHost`, `[effect.host]`):
     /// an effect of the Prelude that only the entry of a launch provides.
     pub fn is_host_effect(&self, def: DefId) -> bool {
         self.defs[def].module == DefModule::Prelude

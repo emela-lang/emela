@@ -58,7 +58,7 @@ pub fn adapter_hosts(program: &Program, def: DefId) -> Vec<DefId> {
     uses.items
         .iter()
         .filter_map(|e| match e.res {
-            Res::Def(d) if program.is_host_effect(d) && program.defs[d].name != "Async" => Some(d),
+            Res::Def(d) if program.is_host_kind(d) => Some(d),
             _ => None,
         })
         .collect()
@@ -256,6 +256,7 @@ fn entry_fn(program: &mut Program, f: DefId, adapter: DefId, attr: Span) -> Opti
             },
             body: Some(body),
             is_external: false,
+            is_pure: false,
             externals: Vec::new(),
             is_intrinsic: false,
             exports: Vec::new(),

@@ -8,9 +8,10 @@
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use emela_driver::{
-    Analysis, Backend, BuildOutput, CoreC, CoreJs, CoreWasm, Diagnostic, DoctorFormat, FileSystem,
-    Input, Lower, LowerTests, MemoryFiles, OsFs, Output, Profiler, Reporter, RunOptions, Runner,
-    SourceDb, Target, TestBackend, TestModule, TestOptions, Typecheck,
+    Analysis, Backend, BuildOutput, CoreC, CoreJs, CoreWasm, Diagnostic, DoctorFormat, EmitRequest,
+    FileSystem, Input, Library, Lower, LowerTests, MemoryFiles, OsFs, Output, Profiler, Reporter,
+    RunOptions, Runner, SourceDb, Target, TestBackend, TestModule, TestOptions, TestSelection,
+    Typecheck,
 };
 use std::ffi::OsString;
 use std::io::{IsTerminal, Read, Write};
@@ -20,9 +21,8 @@ use std::process::ExitCode;
 mod pome;
 mod progress;
 
-/// The version `--version` prints: the workspace version, then `+<short hash>` when built from a
-/// git checkout (see `build.rs`).
-const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), env!("EMELA_VERSION_SUFFIX"));
+/// The version `--version` prints: the release or the next version, and the commit (see `build.rs`).
+const VERSION: &str = env!("EMELA_VERSION");
 
 /// Compile, run, test, and format Emela programs.
 #[derive(Parser)]
@@ -46,6 +46,14 @@ enum Command {
     Check {
         /// Entry file or project directory [default: .]
         path: Option<PathBuf>,
+    },
+    /// Report diagnostics and lints: remarks on how a correct program is written
+    Lint {
+        /// Entry file or project directory [default: .]
+        path: Option<PathBuf>,
+        /// Apply the quick fixes that are safe to apply without asking, and report what remains
+        #[arg(long)]
+        fix: bool,
     },
     /// Compile to the output of `--target` (`target/emela/js` for JS; an executable for native;
     /// `main.wasm` for WASM)
@@ -142,6 +150,11 @@ enum Command {
     },
     /// Start the language server over standard input and output
     Lsp,
+    /// Run the stages of the compiler for a build tool, and write the result as one JSON object
+    Compiler {
+        #[command(subcommand)]
+        stage: CompilerStage,
+    },
     /// Report whether the programs each build target uses can be found and are new enough
     Doctor {
         /// A path in the project [default: .]
@@ -152,6 +165,37 @@ enum Command {
         /// Output format
         #[arg(long, value_enum, default_value_t = DoctorFormatArg::Text)]
         format: DoctorFormatArg,
+    },
+}
+
+/// The stages `emela compiler` runs (`[cmd.compiler]`). Neither starts another program: the C
+/// compiler and the hosts are left to the build tool.
+#[derive(Subcommand)]
+enum CompilerStage {
+    /// Report diagnostics without compiling
+    Check {
+        /// Entry file or project directory [default: .]
+        path: Option<PathBuf>,
+    },
+    /// Write the output of the compiler: JS modules, C sources or a WASM component
+    Emit {
+        /// Entry file or project directory [default: .]
+        path: Option<PathBuf>,
+        /// Output directory [default: the one of `emela build`, or of `emela test` with `--tests`]
+        #[arg(long)]
+        out_dir: Option<PathBuf>,
+        /// The target [default: `[build].target` of Pome.toml, or js]
+        #[arg(long, value_enum)]
+        target: Option<TargetArg>,
+        /// Report an entry without `main` as `emela run` does
+        #[arg(long, conflicts_with = "tests")]
+        require_main: bool,
+        /// Write a program that runs the functions marked `@test`
+        #[arg(long)]
+        tests: bool,
+        /// Only the tests whose name contains this string
+        #[arg(long, requires = "tests")]
+        filter: Option<String>,
     },
 }
 
@@ -224,8 +268,11 @@ impl From<DoctorFormatArg> for DoctorFormat {
 
 const DIAGNOSTIC_FAILURE: u8 = 1;
 
-/// The commands that take the flags `--experimental-<name>` (`[cmd.build]`, `[cmd.test]`).
-const EXPERIMENTAL_COMMANDS: [&str; 4] = ["check", "build", "run", "test"];
+/// The commands that take the flags `--experimental-<name>` (`[cmd.build]`, `[cmd.lint]`,
+/// `[cmd.test]`).
+const EXPERIMENTAL_COMMANDS: [&str; 5] = ["check", "lint", "build", "run", "test"];
+/// The command whose stages take them too (`[cmd.compiler]`).
+const COMPILER_COMMAND: &str = "compiler";
 
 fn main() -> ExitCode {
     let (args, experimental) = take_experimental_flags(std::env::args_os().collect());
@@ -238,6 +285,7 @@ fn main() -> ExitCode {
     match cli.command {
         Command::New { name, lib } => new_pome(&name, lib),
         Command::Check { path } => check(&path_or_current(path), experimental),
+        Command::Lint { path, fix } => lint(&path_or_current(path), fix, experimental),
         Command::Build {
             path,
             out_dir,
@@ -295,6 +343,7 @@ fn main() -> ExitCode {
         } => doc(path, std, format, out_dir),
         Command::Pome { command } => pome::pome(command),
         Command::Lsp => lsp(),
+        Command::Compiler { stage } => compiler(stage, experimental),
         Command::Doctor {
             path,
             target,
@@ -349,9 +398,9 @@ fn new_pome(name: &str, lib: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Takes the flags `--experimental-<name>` out of the arguments of `check`, `build`, `run` and
-/// `test`, and returns the rest with the names. The names are taken before clap sees them, so
-/// that a flag of a feature this compiler does not know is the warning W2304 instead of an
+/// Takes the flags `--experimental-<name>` out of the arguments of `check`, `lint`, `build`,
+/// `run`, `test` and `compiler`, and returns the rest with the names. The names are taken before
+/// clap sees them, so that a flag of a feature this compiler does not know is the warning W2304 instead of an
 /// unknown-argument error (`[cmd.build]`); the pipeline reports it. Arguments after `--` belong
 /// to the program, and the other commands do not take the flags.
 fn take_experimental_flags(args: Vec<OsString>) -> (Vec<OsString>, Vec<String>) {
@@ -363,6 +412,7 @@ fn take_experimental_flags(args: Vec<OsString>) -> (Vec<OsString>, Vec<String>) 
     let Some(command) = command.filter(|&i| {
         EXPERIMENTAL_COMMANDS
             .iter()
+            .chain(&[COMPILER_COMMAND])
             .any(|c| args[i].to_str() == Some(c))
     }) else {
         return (args, Vec::new());
@@ -387,30 +437,33 @@ fn take_experimental_flags(args: Vec<OsString>) -> (Vec<OsString>, Vec<String>) 
     (rest, names)
 }
 
-/// Adds a flag `--experimental-<name>` to `check`, `build`, `run` and `test` for each feature, so
-/// that `--help` lists them (`[cmd.build]`). The flags themselves are taken out of the arguments
+/// Adds a flag `--experimental-<name>` to `check`, `lint`, `build`, `run`, `test` and the stages of
+/// `compiler` for each feature, so that `--help` lists them (`[cmd.build]`). The flags themselves are taken out of the arguments
 /// by [`take_experimental_flags`] before parsing.
 fn with_experimental_flags(
     mut command: clap::Command,
     features: &[&emela_driver::Feature],
 ) -> clap::Command {
+    let with_flags = |mut command: clap::Command| {
+        for feature in features {
+            command = command.arg(
+                clap::Arg::new(format!("experimental-{}", feature.name))
+                    .long(format!("experimental-{}", feature.name))
+                    .action(clap::ArgAction::SetTrue)
+                    .help(format!(
+                        "Enable the experimental feature `{}` (since {}): {}",
+                        feature.name, feature.since, feature.summary
+                    )),
+            );
+        }
+        command
+    };
     for name in EXPERIMENTAL_COMMANDS {
-        command = command.mut_subcommand(name, |mut sub| {
-            for feature in features {
-                sub = sub.arg(
-                    clap::Arg::new(format!("experimental-{}", feature.name))
-                        .long(format!("experimental-{}", feature.name))
-                        .action(clap::ArgAction::SetTrue)
-                        .help(format!(
-                            "Enable the experimental feature `{}` (since {}): {}",
-                            feature.name, feature.since, feature.summary
-                        )),
-                );
-            }
-            sub
-        });
+        command = command.mut_subcommand(name, with_flags);
     }
-    command
+    command.mut_subcommand(COMPILER_COMMAND, |compiler| {
+        compiler.mut_subcommands(with_flags)
+    })
 }
 
 fn path_or_current(path: Option<PathBuf>) -> PathBuf {
@@ -421,7 +474,11 @@ fn check(path: &Path, experimental: Vec<String>) -> ExitCode {
     let Some(input) = resolve_input(&OsFs, path, true, experimental) else {
         return ExitCode::from(DIAGNOSTIC_FAILURE);
     };
-    let (mut analysis, _) = emela_driver::check(&OsFs, &input, &mut Typecheck::default());
+    let Some(library) = library() else {
+        return ExitCode::from(DIAGNOSTIC_FAILURE);
+    };
+    let mut frontend = Typecheck::default().with_library(&library);
+    let (mut analysis, _) = emela_driver::check(&OsFs, &input, &mut frontend);
     // `[build].target` is the default target of `check` too (spec 4.7), so an unknown one is
     // E2302 here, reported together with the other diagnostics.
     if let Err(diagnostic) = emela_driver::project_target(&OsFs, &input) {
@@ -430,26 +487,62 @@ fn check(path: &Path, experimental: Vec<String>) -> ExitCode {
     report(&analysis)
 }
 
+/// `emela lint` (`[cmd.lint]`). Warnings alone make the exit code 1.
+fn lint(path: &Path, fix: bool, experimental: Vec<String>) -> ExitCode {
+    let Some(input) = resolve_input(&OsFs, path, true, experimental) else {
+        return ExitCode::from(DIAGNOSTIC_FAILURE);
+    };
+    let Some(library) = library() else {
+        return ExitCode::from(DIAGNOSTIC_FAILURE);
+    };
+    let frontend = || Typecheck::default().with_library(&library);
+    // As in `check`.
+    let found: Vec<Diagnostic> = emela_driver::project_target(&OsFs, &input)
+        .err()
+        .into_iter()
+        .collect();
+    let analysis = if fix {
+        let mut write = |path: &Path, text: &str| std::fs::write(path, text);
+        emela_driver::lint_fix(&OsFs, &input, frontend, &found, &mut write)
+    } else {
+        emela_driver::lint(&OsFs, &input, &mut frontend(), &found).0
+    };
+    print_diagnostics(&analysis.diagnostics, &analysis.sources);
+    if analysis.diagnostics.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(DIAGNOSTIC_FAILURE)
+    }
+}
+
 /// The target: `--target`, else `[build].target` of Pome.toml (spec 4.7), else `default`. `None`
 /// after printing E2302 for an unknown target in Pome.toml.
 /// Also `None` after printing E2307 when a dependency does not support the target (spec 4.7).
 fn resolve_target(input: &Input, flag: Option<TargetArg>, default: Target) -> Option<Target> {
+    try_resolve_target(&OsFs, input, flag, default)
+        .map_err(|diagnostics| print_diagnostics(&diagnostics, &project_sources(input)))
+        .ok()
+}
+
+/// [`resolve_target`] without printing.
+fn try_resolve_target(
+    fs: &dyn FileSystem,
+    input: &Input,
+    flag: Option<TargetArg>,
+    default: Target,
+) -> Result<Target, Vec<Diagnostic>> {
     let target = match flag {
         Some(flag) => flag.select(),
-        None => match emela_driver::project_target(&OsFs, input) {
-            Ok(target) => target.unwrap_or(default),
-            Err(diagnostic) => {
-                print_diagnostics(&[diagnostic], &project_sources(input));
-                return None;
-            }
-        },
+        None => emela_driver::project_target(fs, input)
+            .map_err(|diagnostic| vec![diagnostic])?
+            .unwrap_or(default),
     };
     let unsupported = emela_driver::check_dependency_targets(&input.dependencies, target);
-    if !unsupported.is_empty() {
-        print_diagnostics(&unsupported, &project_sources(input));
-        return None;
+    if unsupported.is_empty() {
+        Ok(target)
+    } else {
+        Err(unsupported)
     }
-    Some(target)
 }
 
 /// Ends the command `name` when `--profile` is given with a target other than `native`: an error in
@@ -502,7 +595,13 @@ fn build(
         check_profile_target("build", target);
     }
     let out_dir = out_dir.unwrap_or_else(|| input.default_out_dir_for(target));
-    let mut frontend = Lower::default().with_target(target).with_optimize(optimize);
+    let Some(library) = library() else {
+        return ExitCode::from(DIAGNOSTIC_FAILURE);
+    };
+    let mut frontend = Lower::default()
+        .with_library(&library)
+        .with_target(target)
+        .with_optimize(optimize);
     let (analysis, _) = match target {
         Target::Js => emela_driver::build(&OsFs, &input, &mut frontend, &mut CoreJs, &out_dir),
         Target::Native => emela_driver::build(
@@ -573,6 +672,9 @@ fn run_with<B: Backend<emela_driver::CoreModule>>(
     backend: &mut B,
     optimize: bool,
 ) -> ExitCode {
+    let Some(library) = library() else {
+        return ExitCode::from(DIAGNOSTIC_FAILURE);
+    };
     // Diagnostics go out before the program starts, so warnings show first even if it never
     // ends. The command follows them, so it is the last line before the program's own output.
     let mut diagnostics_code = ExitCode::SUCCESS;
@@ -580,7 +682,10 @@ fn run_with<B: Backend<emela_driver::CoreModule>>(
     let (analysis, output) = emela_driver::run(
         &OsFs,
         input,
-        &mut Lower::default().with_target(target).with_optimize(optimize),
+        &mut Lower::default()
+            .with_library(&library)
+            .with_target(target)
+            .with_optimize(optimize),
         backend,
         options,
         |analysis, command| {
@@ -671,6 +776,9 @@ fn test_with<B: TestBackend<TestModule>>(
     backend: &mut B,
     optimize: bool,
 ) -> ExitCode {
+    let Some(library) = library() else {
+        return ExitCode::from(DIAGNOSTIC_FAILURE);
+    };
     // Results go to stdout, diagnostics to stderr. Diagnostics go out before the tests start.
     let mut diagnostics_code = ExitCode::SUCCESS;
     let mut reported = 0;
@@ -679,6 +787,7 @@ fn test_with<B: TestBackend<TestModule>>(
         &OsFs,
         input,
         &mut LowerTests::default()
+            .with_library(&library)
             .with_target(target)
             .with_optimize(optimize),
         backend,
@@ -709,13 +818,17 @@ fn test_with<B: TestBackend<TestModule>>(
 /// Documents the project at `path`, or the bundled core and std with `std`. Nothing is written
 /// if there are errors, since broken types would show up in the signatures.
 fn doc(path: Option<PathBuf>, std: bool, format: DocFormat, out_dir: Option<PathBuf>) -> ExitCode {
+    let Some(library) = library() else {
+        return ExitCode::from(DIAGNOSTIC_FAILURE);
+    };
+    let mut frontend = Typecheck::default().with_library(&library);
     let (analysis, program, title, default_out_dir) = if std {
-        // The core and std modules are read for any input, so an empty single file is enough.
+        // Every module of core and std is read, whatever the input is: an empty file is enough.
         let fs = MemoryFiles::new([("std/doc.emel", "")]);
         let Some(input) = resolve_input(&fs, Path::new("std/doc.emel"), false, Vec::new()) else {
             return ExitCode::from(DIAGNOSTIC_FAILURE);
         };
-        let (analysis, program) = emela_driver::check(&fs, &input, &mut Typecheck::default());
+        let (analysis, program) = emela_driver::check_with_all_std(&fs, &input, &mut frontend);
         let title = "Emela core and std".to_string();
         (
             analysis,
@@ -727,7 +840,7 @@ fn doc(path: Option<PathBuf>, std: bool, format: DocFormat, out_dir: Option<Path
         let Some(input) = resolve_input(&OsFs, &path_or_current(path), false, Vec::new()) else {
             return ExitCode::from(DIAGNOSTIC_FAILURE);
         };
-        let (analysis, program) = emela_driver::check(&OsFs, &input, &mut Typecheck::default());
+        let (analysis, program) = emela_driver::check(&OsFs, &input, &mut frontend);
         // Pome.toml is not read yet, so the project is named after its directory.
         let title = input.base.file_name().map_or_else(
             || "docs".to_string(),
@@ -857,15 +970,122 @@ fn doctor(path: &Path, target: Option<TargetArg>, format: DoctorFormatArg) -> Ex
     ExitCode::from(code)
 }
 
+/// `emela compiler` (`[cmd.compiler]`): writes the answer to standard output, whether or not there
+/// are errors.
+fn compiler(stage: CompilerStage, experimental: Vec<String>) -> ExitCode {
+    let (answer, ok) = compiler_answer(stage, experimental);
+    let _ = writeln!(std::io::stdout().lock(), "{answer}");
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(DIAGNOSTIC_FAILURE)
+    }
+}
+
+fn compiler_answer(stage: CompilerStage, experimental: Vec<String>) -> (String, bool) {
+    // Everything the command reads goes through `fs`, which lists it in the answer (`inputs`).
+    let fs = emela_driver::Recording::default();
+    let request = emela_driver::CompilerRequest {
+        version: VERSION,
+        fs: &fs,
+    };
+    let (path, with_tests) = match &stage {
+        CompilerStage::Check { path } => (path, true),
+        CompilerStage::Emit { path, tests, .. } => (path, *tests),
+    };
+    let path = path_or_current(path.clone());
+    // Nothing is written to standard error, on a terminal either.
+    let progress = progress::StatusLine::hidden;
+    let input = match try_resolve_input(&fs, &path, with_tests, experimental, progress) {
+        Ok(input) => input,
+        Err(InputError::Path(diagnostic)) => {
+            return request.failure(None, &[diagnostic], &SourceDb::new());
+        }
+        Err(InputError::Dependencies(input, error)) => {
+            // The next fetch may pass without any file changing.
+            if matches!(error, emela_pome::project::PomeError::Fetch(_)) {
+                fs.depends_on_more();
+            }
+            return match emela_driver::dependency_diagnostic(&error) {
+                Some(diagnostic) => {
+                    request.failure(Some(&input), &[diagnostic], &project_sources(&input))
+                }
+                None => request.line_failure(&input, &error.to_string()),
+            };
+        }
+    };
+    // Its files are inputs as well.
+    let library = match try_library(&fs) {
+        Ok(library) => library,
+        Err(diagnostics) => {
+            return request.failure(Some(&input), &diagnostics, &SourceDb::new());
+        }
+    };
+    let CompilerStage::Emit {
+        out_dir,
+        target,
+        require_main,
+        tests,
+        filter,
+        ..
+    } = stage
+    else {
+        return request.check(&input, &library);
+    };
+    let target = match try_resolve_target(&fs, &input, target, Target::default()) {
+        Ok(target) => target,
+        Err(diagnostics) => {
+            return request.failure(Some(&input), &diagnostics, &project_sources(&input));
+        }
+    };
+    let out_dir = out_dir.unwrap_or_else(|| {
+        if tests {
+            emela_driver::default_test_out_dir_for(&input, target)
+        } else {
+            input.default_out_dir_for(target)
+        }
+    });
+    request.emit(
+        &input,
+        &library,
+        &EmitRequest {
+            target,
+            out_dir,
+            require_main,
+            tests: tests.then_some(TestSelection { filter }),
+        },
+    )
+}
+
 fn lsp() -> ExitCode {
+    // Read once: a change to the files takes effect when the server starts again
+    // (`[lsp.bundled-source]`).
+    let Some(library) = library() else {
+        return ExitCode::from(DIAGNOSTIC_FAILURE);
+    };
     // Use the same frontend as `check` so the diagnostics are the same.
-    match emela_lsp::run_stdio(VERSION, Typecheck::default) {
+    let frontend = || Typecheck::default().with_library(&library);
+    match emela_lsp::run_stdio(VERSION, &library, frontend) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("emela lsp: {err}");
             ExitCode::FAILURE
         }
     }
+}
+
+/// The bundled core and std, from the directory that `EMELA_LIB_DIR` names when it is set
+/// (`[cmd.lib-dir]`). `None` after printing E9001 and E9002 for the files that cannot be read.
+fn library() -> Option<Library> {
+    try_library(&OsFs)
+        .map_err(|diagnostics| print_diagnostics(&diagnostics, &SourceDb::new()))
+        .ok()
+}
+
+/// [`library`] without printing.
+fn try_library(fs: &dyn FileSystem) -> Result<Library, Vec<Diagnostic>> {
+    let dir = emela_driver::lib_dir(|name| std::env::var_os(name));
+    Library::load(fs, dir.as_deref())
 }
 
 /// The input of check, build, run, test and doc, with the project's dependencies from
@@ -878,25 +1098,45 @@ fn resolve_input(
     tests: bool,
     experimental: Vec<String>,
 ) -> Option<Input> {
-    let mut input = match Input::resolve(fs, path) {
-        Ok(input) if tests => input.with_tests(fs),
-        Ok(input) => input,
-        Err(diagnostic) => {
+    match try_resolve_input(fs, path, tests, experimental, progress::StatusLine::stderr) {
+        Ok(input) => Some(input),
+        Err(InputError::Path(diagnostic)) => {
             print_diagnostics(&[diagnostic], &SourceDb::new());
-            return None;
+            None
         }
-    };
-    input.experimental = experimental;
-    if !input.single_file {
-        match pome::dependencies(&input.base, tests) {
-            Ok(dependencies) => input.dependencies = dependencies,
-            Err(e) => {
-                eprintln!("error: {e}");
-                return None;
-            }
+        Err(InputError::Dependencies(_, error)) => {
+            print_dependency_error(&error);
+            None
         }
     }
-    Some(input)
+}
+
+/// Why [`try_resolve_input`] has no input.
+enum InputError {
+    Path(Diagnostic),
+    /// The project, without its dependencies, and why it does not have them.
+    Dependencies(Box<Input>, emela_pome::project::PomeError),
+}
+
+/// [`resolve_input`] without printing. The fetch of the dependencies shows on `progress`.
+fn try_resolve_input(
+    fs: &dyn FileSystem,
+    path: &Path,
+    tests: bool,
+    experimental: Vec<String>,
+    progress: impl FnOnce() -> progress::StatusLine,
+) -> Result<Input, InputError> {
+    let mut input = Input::resolve_with(fs, path, experimental).map_err(InputError::Path)?;
+    if tests {
+        input = input.with_tests(fs);
+    }
+    if !input.single_file {
+        match pome::dependencies(fs, &input.base, tests, progress()) {
+            Ok(dependencies) => input.dependencies = dependencies,
+            Err(error) => return Err(InputError::Dependencies(Box::new(input), error)),
+        }
+    }
+    Ok(input)
 }
 
 /// [`CoreC`] with progress while the C compiler runs: the only slow step of a native build.
@@ -994,6 +1234,23 @@ fn print_diagnostics(diagnostics: &[Diagnostic], sources: &SourceDb) {
     print_rendered(&emela_driver::render(diagnostics, sources, stderr_color()));
 }
 
+/// An error of the manifest, the lockfile or a dependency: a diagnostic when it has a code, and
+/// otherwise one line, without the number of errors after it.
+fn print_dependency_error(error: &emela_pome::project::PomeError) {
+    let Some(diagnostic) = emela_driver::dependency_diagnostic(error) else {
+        eprintln!("error: {error}");
+        return;
+    };
+    // It is at the `Pome.toml` of the project, and paths are shown relative to the project.
+    let mut sources = SourceDb::new();
+    if let Some(emela_driver::Location::Path(manifest)) = &diagnostic.location
+        && let Some(base) = manifest.parent()
+    {
+        sources.set_base(base);
+    }
+    print_diagnostics(&[diagnostic], &sources);
+}
+
 fn print_rendered(text: &str) {
     let _ = std::io::stderr().lock().write_all(text.as_bytes());
 }
@@ -1025,10 +1282,10 @@ mod tests {
         )
     }
 
-    /// `[cmd.build]`: the flags of `check`, `build`, `run` and `test` are taken out wherever they
+    /// `[cmd.build]`: the flags of the commands that take them are taken out wherever they
     /// are, except after `--`; other commands keep them, so clap rejects them.
     #[test]
-    fn takes_the_flags_of_the_four_commands() {
+    fn takes_the_flags_of_the_commands() {
         assert_eq!(
             take(&[
                 "emela",
@@ -1067,7 +1324,7 @@ mod tests {
         );
     }
 
-    /// `[cmd.build]`: `--help` of `check`, `build`, `run` and `test` lists a flag for each
+    /// `[cmd.build]`: `--help` of the commands that take them lists a flag for each
     /// experimental feature; other commands do not.
     #[test]
     fn help_lists_the_flags_of_the_features() {

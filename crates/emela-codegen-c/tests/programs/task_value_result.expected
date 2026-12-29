@@ -1,0 +1,14 @@
+exit: 0
+--- stdout
+--- stderr
+"pair"
+"flags"
+"meters"
+"a tuple"
+4.5
+6
+"steps"
+7
+"pair"
+3
+(Point(x: 0.5, y: 1.0), 4)

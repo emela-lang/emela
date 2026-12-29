@@ -1,0 +1,61 @@
+---
+source: crates/emela-driver/tests/runtime/generators.rs
+expression: "run_js(\"exhaustion\", include_str!(\"generators/exhaustion.emel\"))"
+---
+exit 0
+--- stdout
+got 1
+released body
+waits: defect: deadlock
+note: the body waits in `join`
+note: a task waits in `take` of `d`
+released inner task
+stopped: defect: deadlock
+note: a task waits in `yield`
+note: the body waits in `take` of `q`
+note: a task waits in `take` of `d`
+moves: 71
+resumed: defect: deadlock
+note: the body waits in `take` of `d`
+caller: defect: deadlock
+note: the body waits in `take` of `d`
+slept
+at once: 0
+tasks: 1
+two calls: defect: deadlock
+note: the body waits in `join`
+note: a task waits in `take` of `d`
+note: a task waits in `next` of `g`
+released generator
+next: defect: deadlock
+note: the body waits in `join`
+note: a task waits in `take` of `d`
+again: defect: deadlock
+note: the body waits in `join`
+note: a task waits in `take` of `d`
+slept
+driver: 7
+continued: 8
+opened inside: defect: deadlock
+note: the body waits in `join`
+note: a task waits in `take` of `d`
+closing: defect: deadlock
+note: the body waits in `take` of `d`
+closing with: defect: deadlock
+note: a task waits in `take` of `d`
+released yielding
+no next: defect: deadlock
+note: a task waits in `join`
+note: a task waits in `yield`
+note: a task waits in `yield`
+note: the body waits in `take` of `q`
+beside: 6
+fed in place: 8
+in std: defect: deadlock
+note: the body waits in `take` of `d`
+note: a task waits in `Task.race`
+note: a task waits in `take` of `d`
+in place: defect: deadlock
+note: the body waits in `take` of `d`
+--- stderr
+5

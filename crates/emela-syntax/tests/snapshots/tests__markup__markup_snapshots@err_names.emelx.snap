@@ -1,0 +1,168 @@
+---
+source: crates/emela-syntax/tests/markup.rs
+expression: parse.debug_dump()
+input_file: crates/emela-syntax/test_data/parser/markup/err_names.emelx
+---
+ROOT@0..161
+  FN_DECL@0..160
+    FN_KW@0..2 "fn"
+    WHITESPACE@2..3 " "
+    LOWER_NAME@3..4 "f"
+    PARAM_LIST@4..6
+      L_PAREN@4..5 "("
+      R_PAREN@5..6 ")"
+    WHITESPACE@6..7 " "
+    BLOCK_EXPR@7..160
+      L_BRACE@7..8 "{"
+      NEWLINE@8..9 "\n"
+      WHITESPACE@9..11 "  "
+      BINDING@11..69
+        NAME_REF@11..12
+          LOWER_NAME@11..12 "a"
+        WHITESPACE@12..13 " "
+        EQ@13..14 "="
+        WHITESPACE@14..15 " "
+        MARKUP_ELEMENT@15..69
+          MARKUP_L_ANGLE@15..16 "<"
+          MARKUP_NAME@16..21 "input"
+          WHITESPACE@21..22 " "
+          MARKUP_ATTR@22..33
+            MARKUP_NAME@22..26 "type"
+            EQ@26..27 "="
+            STRING@27..33
+              STRING_QUOTE@27..28 "\""
+              STRING_TEXT@28..32 "text"
+              STRING_QUOTE@32..33 "\""
+          WHITESPACE@33..34 " "
+          MARKUP_ATTR@34..44
+            MARKUP_NAME@34..40 "data-x"
+            EQ@40..41 "="
+            STRING@41..44
+              STRING_QUOTE@41..42 "\""
+              STRING_TEXT@42..43 "a"
+              STRING_QUOTE@43..44 "\""
+          WHITESPACE@44..45 " "
+          MARKUP_ATTR@45..52
+            MARKUP_NAME@45..48 "Big"
+            EQ@48..49 "="
+            STRING@49..52
+              STRING_QUOTE@49..50 "\""
+              STRING_TEXT@50..51 "b"
+              STRING_QUOTE@51..52 "\""
+          WHITESPACE@52..53 " "
+          MARKUP_ATTR@53..60
+            MARKUP_NAME@53..56 "A-b"
+            EQ@56..57 "="
+            STRING@57..60
+              STRING_QUOTE@57..58 "\""
+              STRING_TEXT@58..59 "c"
+              STRING_QUOTE@59..60 "\""
+          WHITESPACE@60..61 " "
+          MARKUP_ATTR@61..66
+            MARKUP_NAME@61..62 "_"
+            EQ@62..63 "="
+            STRING@63..66
+              STRING_QUOTE@63..64 "\""
+              STRING_TEXT@64..65 "d"
+              STRING_QUOTE@65..66 "\""
+          WHITESPACE@66..67 " "
+          MARKUP_SLASH_R_ANGLE@67..69 "/>"
+      NEWLINE@69..70 "\n"
+      WHITESPACE@70..72 "  "
+      BINDING@72..88
+        NAME_REF@72..73
+          LOWER_NAME@72..73 "b"
+        WHITESPACE@73..74 " "
+        EQ@74..75 "="
+        WHITESPACE@75..76 " "
+        MARKUP_ELEMENT@76..88
+          MARKUP_L_ANGLE@76..77 "<"
+          MARKUP_NAME@77..80 "for"
+          MARKUP_R_ANGLE@80..81 ">"
+          MARKUP_TEXT_RUN@81..82
+            MARKUP_TEXT@81..82 "a"
+          MARKUP_CLOSE@82..88
+            MARKUP_L_ANGLE_SLASH@82..84 "</"
+            MARKUP_NAME@84..87 "for"
+            MARKUP_R_ANGLE@87..88 ">"
+      NEWLINE@88..89 "\n"
+      WHITESPACE@89..91 "  "
+      BINDING@91..114
+        NAME_REF@91..92
+          LOWER_NAME@91..92 "c"
+        WHITESPACE@92..93 " "
+        EQ@93..94 "="
+        WHITESPACE@94..95 " "
+        MARKUP_ELEMENT@95..114
+          MARKUP_L_ANGLE@95..96 "<"
+          MARKUP_NAME@96..103 "my-list"
+          MARKUP_R_ANGLE@103..104 ">"
+          MARKUP_CLOSE@104..114
+            MARKUP_L_ANGLE_SLASH@104..106 "</"
+            MARKUP_NAME@106..113 "my-list"
+            MARKUP_R_ANGLE@113..114 ">"
+      NEWLINE@114..115 "\n"
+      WHITESPACE@115..117 "  "
+      BINDING@117..130
+        NAME_REF@117..118
+          LOWER_NAME@117..118 "d"
+        WHITESPACE@118..119 " "
+        EQ@119..120 "="
+        WHITESPACE@120..121 " "
+        MARKUP_ELEMENT@121..130
+          MARKUP_L_ANGLE@121..122 "<"
+          MARKUP_NAME@122..127 "while"
+          WHITESPACE@127..128 " "
+          MARKUP_SLASH_R_ANGLE@128..130 "/>"
+      NEWLINE@130..131 "\n"
+      WHITESPACE@131..133 "  "
+      BINDING@133..144
+        NAME_REF@133..134
+          LOWER_NAME@133..134 "e"
+        WHITESPACE@134..135 " "
+        EQ@135..136 "="
+        WHITESPACE@136..137 " "
+        MARKUP_ELEMENT@137..144
+          MARKUP_L_ANGLE@137..138 "<"
+          MARKUP_NAME@138..139 "p"
+          MARKUP_R_ANGLE@139..140 ">"
+          MARKUP_TEXT_RUN@140..141
+            MARKUP_TEXT@140..141 "a"
+          MARKUP_CLOSE@141..144
+            MARKUP_L_ANGLE_SLASH@141..143 "</"
+            MARKUP_R_ANGLE@143..144 ">"
+      NEWLINE@144..145 "\n"
+      WHITESPACE@145..147 "  "
+      BINDING@147..158
+        NAME_REF@147..148
+          LOWER_NAME@147..148 "f"
+        WHITESPACE@148..149 " "
+        EQ@149..150 "="
+        WHITESPACE@150..151 " "
+        MARKUP_FRAGMENT@151..158
+          MARKUP_L_ANGLE@151..152 "<"
+          MARKUP_R_ANGLE@152..153 ">"
+          MARKUP_TEXT_RUN@153..154
+            MARKUP_TEXT@153..154 "a"
+          MARKUP_CLOSE@154..158
+            MARKUP_L_ANGLE_SLASH@154..156 "</"
+            MARKUP_NAME@156..157 "p"
+            MARKUP_R_ANGLE@157..158 ">"
+      NEWLINE@158..159 "\n"
+      R_BRACE@159..160 "}"
+  NEWLINE@160..161 "\n"
+error[E1503]@22..26: attribute `type` is not a lower name: it is the name of a parameter
+  = help: `type` is a reserved word; name the parameter `type_`
+error[E1503]@34..40: attribute `data-x` is not a lower name: it is the name of a parameter
+  = help: write `data_x`
+error[E1503]@45..48: attribute `Big` is not a lower name: it is the name of a parameter
+error[E1503]@53..56: attribute `A-b` is not a lower name: it is the name of a parameter
+error[E1503]@61..62: attribute `_` is not a lower name: it is the name of a parameter
+error[E1503]@77..80: tag `for` is not a lower name
+  = help: `for` is a reserved word; name the fn `for_`
+error[E1503]@96..103: tag `my-list` is not a lower name
+  = help: write `my_list`
+error[E1503]@122..127: tag `while` is not a lower name
+  = help: `while` is a reserved word; name the fn `while_`
+error[E1502]@141..144: expected `</p>`, found `</>`
+error[E1502]@154..158: expected `</>`, found `</p>`

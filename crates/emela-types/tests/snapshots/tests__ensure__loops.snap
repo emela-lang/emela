@@ -1,0 +1,18 @@
+---
+source: crates/emela-types/tests/ensure.rs
+expression: "render_bodies(r##\"\n# experimental: ensure\nfn index_of(xs: List[Int], x: Int) -> Int {\n  loop go(rest: xs, i: 0) {\n    ensure [first, ..after] = rest instead { -1 }\n    ensure first == x instead { go(after, i + 1) }\n    i\n  }\n}\n\nfn collatz(from: Int) -> Int {\n  loop go(n: from, steps: 0) {\n    ensure n > 1 instead { steps }\n    next = if n % 2 == 0 { n / 2 } else { 3 * n + 1 }\n    go(next, steps + 1)\n  }\n}\n\"##)"
+---
+index_of: fn(List[Int], Int) -> Int
+  xs: List[Int]
+  x: Int
+  go: fn(List[Int], Int) -> Int
+  rest: List[Int]
+  i: Int
+  first: Int
+  after: List[Int]
+collatz: fn(Int) -> Int
+  from: Int
+  go: fn(Int, Int) -> Int
+  n: Int
+  steps: Int
+  next: Int

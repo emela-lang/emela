@@ -1,0 +1,15 @@
+exit: 0
+--- stdout
+fetched 2
+fetched 1
+all [10, 20]
+fetched 4
+race 40
+fetched 5
+both 50 x
+fetched 3
+fetched 2
+fetched 1
+map [10, 20, 30]
+race failed -1
+--- stderr

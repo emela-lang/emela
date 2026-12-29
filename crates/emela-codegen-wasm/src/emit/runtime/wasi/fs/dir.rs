@@ -60,6 +60,7 @@ pub(super) fn names_push(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     const CAP: u32 = 2;
     let p = plan(b);
     let alloc = b.rt("alloc");
+    let drop = b.rt("drop");
     // Grow when full. The first push starts with room for four names.
     ins.i32_const(p.count as i32);
     ins.i32_load(mem(0, 4));
@@ -93,6 +94,9 @@ pub(super) fn names_push(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.i32_const(3);
     ins.i32_shl();
     ins.memory_copy(0, 0);
+    ins.i32_const(p.names as i32);
+    ins.i32_load(mem(0, 4));
+    ins.call(drop);
     ins.end();
     ins.i32_const(p.names as i32);
     ins.local_get(NEW);

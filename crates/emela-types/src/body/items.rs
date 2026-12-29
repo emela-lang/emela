@@ -19,7 +19,9 @@
 //!   generalized with it ([`BodyInfer::check_items_determined`]). A layer infers them only from
 //!   the arguments of init.
 
-use emela_resolve::hir::{DefId, DefKind, ExprId, Item, Program, Res, Span, TypeId, WithItem};
+use emela_resolve::hir::{
+    DefId, DefKind, ExprId, ExprKind, Item, Program, Res, Span, TypeId, WithItem,
+};
 use rustc_hash::FxHashSet;
 use smol_str::SmolStr;
 
@@ -44,12 +46,19 @@ pub(crate) struct ItemInst {
     pub(crate) owner: Option<DefId>,
     /// An item of a layer, which infers its type arguments only from the arguments of init.
     pub(crate) in_layer: bool,
+    /// The generator that a `for` makes ([`WithItem::of_for`]).
+    pub(crate) of_for: bool,
     /// E4107 has been reported for it.
     pub(crate) reported: bool,
     /// The handler member that the item opens, once it is found
     /// ([`crate::decl::layer::OpenedMember`]).
     pub(crate) member: Option<crate::decl::layer::OpenedMember>,
+    /// The effect or the label whose provider the item binds (`x = E`, `[effect.with]`).
+    pub(crate) bound: Option<Tag>,
 }
+
+/// The place of `A` in `Generator[Y, I, A, E, R]` (`[api.std.generator]`).
+const GENERATOR_RESULT: usize = 2;
 
 impl BodyInfer<'_> {
     /// Instantiates the handler named by `target` at an item, and unifies its type arguments with
@@ -83,17 +92,28 @@ impl BodyInfer<'_> {
                     found: written.len(),
                 },
             });
-            for &t in written {
-                self.lower_type(t);
+            for (i, &t) in written.iter().enumerate() {
+                if self.ty_table.set_kind(def, i).is_none()
+                    && !matches!(
+                        program.types[t].kind,
+                        emela_resolve::hir::TypeKind::ErrorSet(_)
+                            | emela_resolve::hir::TypeKind::EffectSet(_)
+                    )
+                {
+                    self.lower_type(t);
+                }
             }
             if params.is_empty() {
                 return ItemInst::default();
             }
         }
-        // A set type parameter of a built-in handler (`Group[E, R]`, `[task.group]`) is a set
-        // variable, solved from what the body starts.
+        // A set type parameter of a built-in handler (`Tasks[E, R]`, `[task.group]`) is fixed to
+        // the written set when type arguments are given, and otherwise a set variable solved from
+        // what the body starts.
+        let determined = written.len() == params.len();
         let args: Vec<Ty> = (0..params.len())
             .map(|i| match self.ty_table.set_kind(def, i) {
+                Some(kind) if determined => self.lower_item_set(def, i, kind, written[i]),
                 Some(kind) => {
                     // A capability that a task cannot use is reported at the item.
                     let v = self.ctx.new_row_var_at(span);
@@ -102,9 +122,11 @@ impl BodyInfer<'_> {
                 None => self.ctx.new_var(),
             })
             .collect();
-        let determined = written.len() == params.len();
         if determined {
-            for (arg, &t) in args.iter().zip(written) {
+            for (i, (arg, &t)) in args.iter().zip(written).enumerate() {
+                if self.ty_table.set_kind(def, i).is_some() {
+                    continue;
+                }
                 let ty = self.lower_type(t);
                 let at = program.types[t].span.unwrap_or(span);
                 self.coerce_at(at, arg, &ty);
@@ -123,8 +145,10 @@ impl BodyInfer<'_> {
             determined,
             owner: self.current,
             in_layer,
+            of_for: false,
             reported: false,
             member: None,
+            bound: None,
         }
     }
 
@@ -150,8 +174,7 @@ impl BodyInfer<'_> {
 
     /// The E (`SetKind::Errors`) or the R (`SetKind::Effects`) that the built-in handler
     /// `handler` adds to its `with`, at an item with the type arguments `ty_args`: the sets of
-    /// its set type parameters of that kind, and Async for the R (`[task.group]`,
-    /// `[task.background]`). The errors of the tasks of a handler whose init takes parameters
+    /// its set type parameters of that kind. The errors of the tasks of a handler whose init takes parameters
     /// (`Background(on_failure:)`) go to them, not to the `with`. `None` for other handlers.
     pub(super) fn builtin_handler_sets(
         &self,
@@ -184,11 +207,6 @@ impl BodyInfer<'_> {
         if !any {
             return None;
         }
-        if kind == crate::ty::SetKind::Effects
-            && let Some(async_) = program.prelude_def("Async")
-        {
-            row.insert(RowElem::Tag(Tag::new(async_)));
-        }
         Some(row)
     }
 
@@ -217,6 +235,18 @@ impl BodyInfer<'_> {
         }
     }
 
+    /// The span of the item of `entry` in the `with` `expr`: of the whole `with` for a handler
+    /// expanded from a layer, whose item is not in it.
+    pub(super) fn entry_span(&self, expr: ExprId, entry: &Entry) -> Span {
+        let with = &self.program.exprs[expr];
+        match (&with.kind, &entry.args) {
+            (ExprKind::With { handlers, .. }, ArgsSource::Item(i)) => {
+                handlers.get(*i).map_or(with.span, |item| item.span)
+            }
+            _ => with.span,
+        }
+    }
+
     /// requires(H) (`uses`) or the E of init (`fails`) of `handler`, instantiated with the type
     /// arguments of an item (`[type.rules]`) and with the capability sets `rows` that the item
     /// gives the parameters of init (`Bound(i)`, [`crate::decl::signature::InitParams`]): a
@@ -225,10 +255,11 @@ impl BodyInfer<'_> {
     /// parameters and sets are replaced. For one of this group it is a set variable not solved
     /// yet: a fresh set variable stands for it, which contains its solution with the type
     /// arguments and sets placed once solved, as for a reference to a definition of the same
-    /// group (`InstanceSet`).
+    /// group (`InstanceSet`). `at` is the handler and the span of the item.
     pub(super) fn instantiate_facts(
         &mut self,
         facts: Row,
+        at: (DefId, Span),
         ty_args: &[Ty],
         rows: &[Row],
         kind: crate::ty::SetKind,
@@ -241,6 +272,9 @@ impl BodyInfer<'_> {
         }
         let v = self.ctx.new_row_var();
         self.instance_sets.push(super::InstanceSet {
+            of: at.0,
+            by: self.current,
+            span: at.1,
             inferred: facts,
             instance: v,
             kind,
@@ -323,9 +357,9 @@ impl BodyInfer<'_> {
     }
 
     /// E4107 for an unbound item none of whose type arguments the arguments of init
-    /// determine, when two or more effects of `candidates` (the R of the body and the
-    /// requirements of the other items) fit an effect it provides (`[effect.with]`). The item
-    /// does not pick one.
+    /// determine, when two or more effects of the R of the body and of the requirements of the other
+    /// items that it can meet, which are not on their own effects ([`Self::on_own_effect`]), fit an
+    /// effect it provides (`[effect.with]`). The item does not pick one.
     pub(super) fn check_several_fits(
         &mut self,
         expr: ExprId,
@@ -353,7 +387,9 @@ impl BodyInfer<'_> {
             add(body, &mut self.ctx);
             for (entry, d) in entries.iter().zip(deps) {
                 if entry.origin != i {
-                    add(d, &mut self.ctx);
+                    let mut met = self.ctx.resolve_row(d).elems().to_vec();
+                    met.retain(|e| !self.on_own_effect(e, &entry.own));
+                    add(&Row::from_elems(met), &mut self.ctx);
                 }
             }
             for entry in entries.iter().filter(|e| e.origin == i) {
@@ -376,6 +412,10 @@ impl BodyInfer<'_> {
     /// inferred and its definitions generalized (`[effect.with]`): one that appears in the type
     /// of the enclosing declaration is generalized with it (`generalized`), the others are not
     /// determined. A layer has nothing to generalize into.
+    ///
+    /// A `for` drops the result of its generator, so what is left only in the type of that result is
+    /// not an error (`[fn.loop]`): it becomes `()`, after every item is checked, so that an item
+    /// that shares it is still reported.
     pub(super) fn check_items_determined(&mut self, generalized: &[(DefId, Vec<(TyVar, u32)>)]) {
         let mut sites: Vec<(Option<ExprId>, usize, ItemInst)> = Vec::new();
         for (expr, insts) in self.item_insts.iter() {
@@ -388,6 +428,7 @@ impl BodyInfer<'_> {
                 sites.push((None, i, inst.clone()));
             }
         }
+        let mut dropped: Vec<TyVar> = Vec::new();
         for (expr, i, inst) in sites {
             if inst.args.is_empty() || inst.reported {
                 continue;
@@ -397,10 +438,17 @@ impl BodyInfer<'_> {
                 .filter(|(d, _)| Some(*d) == inst.owner && !inst.in_layer)
                 .flat_map(|(_, vs)| vs.iter().map(|(v, _)| *v))
                 .collect();
-            let left = inst.args.iter().any(|t| {
-                let t = self.ctx.resolve(t);
-                self.ctx.free_vars(&t).iter().any(|v| !kept.contains(v))
-            });
+            let mut left = false;
+            for (n, arg) in inst.args.iter().enumerate() {
+                let arg = self.ctx.resolve(arg);
+                let vars = self.ctx.free_vars(&arg);
+                let vars = vars.into_iter().filter(|v| !kept.contains(v));
+                if inst.of_for && n == GENERATOR_RESULT {
+                    dropped.extend(vars);
+                } else {
+                    left |= vars.count() > 0;
+                }
+            }
             if !left {
                 continue;
             }
@@ -414,6 +462,27 @@ impl BodyInfer<'_> {
                 None => self.push_unknown(&inst, reason),
             }
         }
+        if dropped.is_empty() {
+            return;
+        }
+        for v in dropped {
+            let _ = self.ctx.unify(&Ty::Var(v), &Ty::UNIT);
+        }
+        // Recorded when the sets were solved (`body/effects.rs`).
+        let mut infos = std::mem::take(&mut self.with_handlers);
+        for info in infos.values_mut() {
+            for bind in &mut info.binds {
+                bind.effect = bind.effect.map_args(|t| self.ctx.resolve(t));
+                bind.supplier = self.resolve_supplier(&bind.supplier);
+                for t in &mut bind.ty_args {
+                    *t = self.ctx.resolve(t);
+                }
+            }
+            for (tag, _) in &mut info.defaults {
+                *tag = tag.map_args(|t| self.ctx.resolve(t));
+            }
+        }
+        self.with_handlers = infos;
     }
 
     /// Reports E4107 for the `i`-th item of the `with` `expr`, once.
@@ -510,6 +579,11 @@ impl ItemsInsts<'_> {
             .items
             .get(expr)
             .map(|insts| insts.iter().map(|i| i.member.clone()).collect())
+            .unwrap_or_default();
+        insts.bound = self
+            .items
+            .get(expr)
+            .map(|insts| insts.iter().map(|i| i.bound.clone()).collect())
             .unwrap_or_default();
         insts.with_layer_caps = self.with_layer_caps.get(expr).cloned().unwrap_or_default();
         insts

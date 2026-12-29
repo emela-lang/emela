@@ -15,7 +15,7 @@ fn system_stdin_is_empty_under_test() {
 
 @test
 fn platform_provides_args_and_stdin() {
-  with Process {
+  with Process() {
     args <- Args
     assert args.list() == []
     stdin <- Stdin

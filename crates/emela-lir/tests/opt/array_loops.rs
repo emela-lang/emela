@@ -1,0 +1,411 @@
+//! Tests for the loops over arrays that run without the tests of every turn
+//! (`emela_lir::opt::array_loops`).
+//!
+//! Programs are lowered with the Core IR optimisations on, monomorphised, converted to the Flow IR, and given to `opt::run_flow_with` with only this pass on. A test looks at the
+//! counters and at the operations the pass makes: `$Array.store_unchecked` and `array_own` for an
+//! array written in place, `array_new` for one that a loop fills. Every result must pass the
+//! verifier, and once more after reference counting, which checks that every copy of a turn
+//! releases what it holds.
+//!
+//! That the programs still do the same is tested where they run:
+//! `emela-codegen-c/tests/programs/array_loops_*.emel`.
+
+use crate::support;
+
+use emela_core::{Builtin, Roots, monomorphize_from};
+use emela_lir::opt::{self, LirRules, Options, Stats};
+use emela_lir::{
+    Const, Module, Operand, PrimOp, PrimTy, RuntimeOp, Stmt, Value, dump, from_core, to_heap_with,
+    verify,
+};
+use support::try_lower_with_opt;
+
+/// `at` stops at a position outside of the array, as an index does.
+const AT: &str = "\
+import Std.Array.{Array}
+
+fn at(a: Array[Float], i: Int) -> Float {
+  Array.get(a, i) match {
+    Some(x) -> x
+    None -> panic(\"no element\")
+  }
+}
+";
+
+/// Every function of the program, for the arguments its types allow rather than those of a `main`.
+fn flow(src: &str) -> Module {
+    let src = format!("{AT}{src}");
+    let core = try_lower_with_opt(
+        &[("main.emel", &src)],
+        Roots::All,
+        emela_core::core_sources(),
+        emela_core::bundled_files(),
+        true,
+    )
+    .unwrap_or_else(|e| panic!("{e:#?}"));
+    // Those of the bundled modules have a qualified name.
+    let own = core.functions.iter().filter(|(_, f)| !f.name.contains('.'));
+    let roots: Vec<_> = own.map(|(id, _)| id).collect();
+    let (core, _) = monomorphize_from(&core, &roots);
+    from_core(core).unwrap_or_else(|errors| {
+        let lines: Vec<String> = errors.iter().map(ToString::to_string).collect();
+        panic!("conversion errors:\n{}", lines.join("\n"));
+    })
+}
+
+fn only_array_loops(on: bool) -> Options {
+    let mut rules = LirRules::none();
+    rules.array_loops = on;
+    Options { rules }
+}
+
+fn check(m: &Module) {
+    if let Err(errors) = verify(m) {
+        let lines: Vec<String> = errors.iter().map(ToString::to_string).collect();
+        panic!("invalid LIR:\n{}\n{}", lines.join("\n"), dump(m));
+    }
+}
+
+/// The module after the pass, with what the pass counted.
+fn looped(src: &str) -> (Module, Stats) {
+    let mut m = flow(src);
+    let stats = opt::run_flow_with(&mut m, only_array_loops(true));
+    check(&m);
+    let mut heap = m.clone();
+    to_heap_with(&mut heap, false);
+    check(&heap);
+    (m, stats)
+}
+
+fn count(m: &Module, is: impl Fn(&Value) -> bool) -> usize {
+    m.functions
+        .iter()
+        .flat_map(|(_, f)| f.stmts.iter())
+        .filter(|(_, s)| matches!(s, Stmt::Let { value, .. } if is(value)))
+        .count()
+}
+
+fn builtins(m: &Module, wanted: Builtin) -> usize {
+    count(
+        m,
+        |v| matches!(v, Value::Builtin { op, .. } if *op == wanted),
+    )
+}
+
+fn runtime(m: &Module, wanted: RuntimeOp) -> usize {
+    count(
+        m,
+        |v| matches!(v, Value::Runtime { op, .. } if *op == wanted),
+    )
+}
+
+/// Whether a loop counts a position without wrapping, which only the new loops do.
+fn counts_positions(m: &Module) -> bool {
+    count(m, |v| {
+        matches!(
+            v,
+            Value::Prim {
+                ty: PrimTy::Pos,
+                ..
+            }
+        )
+    }) > 0
+}
+
+/// Asserts that the new loops write no array in place.
+fn writes_nothing_in_place(m: &Module) {
+    assert_eq!(builtins(m, Builtin::ArrayStoreUnchecked), 0, "{}", dump(m));
+    assert_eq!(runtime(m, RuntimeOp::ArrayOwn), 0, "{}", dump(m));
+}
+
+const SUM: &str = "
+fn sum(a: Array[Float], lo: Int, hi: Int) -> Float {
+  loop go(i: lo, s: 0.0) { if i < hi { go(i + 1, s + at(a, i)) } else { s } }
+}
+";
+
+/// A loop whose turns are one region gets the new loop in front of it.
+#[test]
+fn a_loop_that_reads_gets_a_loop_in_front() {
+    let (m, stats) = looped(SUM);
+    assert_eq!((stats.array_loops, stats.array_fills), (1, 0));
+    assert_eq!(stats.array_loop_deopts, 0);
+    assert!(counts_positions(&m), "{}", dump(&m));
+    writes_nothing_in_place(&m);
+}
+
+/// With the flag off, and without optimisation, the stage changes nothing.
+#[test]
+fn the_flag_turns_the_pass_off() {
+    let mut m = flow(SUM);
+    let before = dump(&m);
+    let stats = opt::run_flow_with(&mut m, only_array_loops(false));
+    assert_eq!((stats.array_loops, stats.array_loop_deopts), (0, 0));
+    assert_eq!(opt::run_flow(&mut m, false).array_loops, 0);
+    assert_eq!(dump(&m), before);
+}
+
+/// The array is taken once, in front of the loop, and then written without a test. The old loop
+/// keeps its `Array.set` for the turns that are left to it.
+#[test]
+fn a_loop_that_writes_in_every_turn_writes_in_place() {
+    let (m, stats) = looped(
+        "
+fn axpy(y: Array[Float], x: Array[Float], k: Float, n: Int) -> Array[Float] {
+  loop go(i: 0, y:) {
+    if i == n { y } else { go(i + 1, Array.set(y, i, at(y, i) + k * at(x, i))) }
+  }
+}
+",
+    );
+    assert_eq!(stats.array_loops, 1);
+    assert_eq!(runtime(&m, RuntimeOp::ArrayOwn), 1, "{}", dump(&m));
+    assert_eq!(builtins(&m, Builtin::ArrayStoreUnchecked), 1);
+    assert_eq!(builtins(&m, Builtin::ArraySet), 1);
+}
+
+/// One loop for a nest of two: the inner turns get a loop of their own, inside the old one.
+#[test]
+fn the_inner_turns_of_a_flat_nest_get_a_loop() {
+    let (m, stats) = looped(
+        "
+fn scale(a: Array[Float], rows: Int, columns: Int) -> Array[Float] {
+  loop go(i: 0, j: 0, a:) {
+    if i == rows {
+      a
+    } else if j == columns {
+      go(i + 1, 0, a)
+    } else {
+      p = i * columns + j
+      go(i, j + 1, Array.set(a, p, at(a, p) * 2.0))
+    }
+  }
+}
+",
+    );
+    assert_eq!((stats.array_loops, stats.array_loop_deopts), (1, 0));
+    assert_eq!(runtime(&m, RuntimeOp::ArrayOwn), 1, "{}", dump(&m));
+    assert_eq!(builtins(&m, Builtin::ArrayStoreUnchecked), 1);
+}
+
+/// `$Array.map_range` of a function that needs no check becomes a loop, and the builtin goes.
+#[test]
+fn a_range_without_checks_is_only_a_loop() {
+    let (m, stats) = looped(
+        "
+fn squares(n: Int) -> Array[Int] {
+  Array.from_list(List.range(0, n).map(|i| i * i))
+}
+",
+    );
+    assert_eq!((stats.array_loops, stats.array_fills), (1, 1));
+    assert_eq!(runtime(&m, RuntimeOp::ArrayNew), 1, "{}", dump(&m));
+    assert_eq!(builtins(&m, Builtin::ArrayMapRange), 0, "{}", dump(&m));
+}
+
+/// The builtin stays for a range that the checks turn down.
+#[test]
+fn a_range_with_checks_keeps_the_builtin() {
+    let (m, stats) = looped(
+        "
+fn rest(a: Array[Float], from: Int, n: Int) -> Array[Float] {
+  Array.from_list(List.range(0, n).map(|i| at(a, from + i)))
+}
+",
+    );
+    assert_eq!((stats.array_loops, stats.array_fills), (1, 1));
+    assert_eq!(runtime(&m, RuntimeOp::ArrayNew), 1, "{}", dump(&m));
+    assert_eq!(builtins(&m, Builtin::ArrayMapRange), 1, "{}", dump(&m));
+}
+
+/// Elements that are references are counted, so no loop fills or writes their array by itself.
+#[test]
+fn an_array_of_references_is_not_written_in_place() {
+    let (m, stats) = looped(
+        "
+fn names(n: Int) -> Array[String] {
+  Array.from_list(List.range(0, n).map(|i| \"n#{i}\"))
+}
+
+fn replaced(a: Array[String], b: Array[Float], n: Int) -> Array[String] {
+  loop go(i: 0, a:) {
+    if i == n { a } else { go(i + 1, Array.set(a, i, if at(b, i) > 0.0 { \"p\" } else { \"n\" })) }
+  }
+}
+",
+    );
+    assert_eq!(stats.array_fills, 0);
+    assert_eq!(builtins(&m, Builtin::ArrayMapRange), 1);
+    writes_nothing_in_place(&m);
+}
+
+/// After `b = Array.set(a, …)` in place, `a` would show the new element.
+#[test]
+fn a_turn_that_reads_the_old_state_does_not_write_in_place() {
+    let (m, _) = looped(
+        "
+fn both(a: Array[Float], n: Int) -> (Array[Float], Float) {
+  loop go(i: 0, s: 0.0, a:) {
+    if i == n {
+      (a, s)
+    } else {
+      b = Array.set(a, i, at(a, i) * 2.0)
+      go(i + 1, s + at(a, i), b)
+    }
+  }
+}
+",
+    );
+    writes_nothing_in_place(&m);
+}
+
+/// The old state lives on in another variable of the loop.
+#[test]
+fn a_turn_that_hands_on_the_old_state_does_not_write_in_place() {
+    let (m, _) = looped(
+        "
+fn previous(a: Array[Float], n: Int) -> (Array[Float], Array[Float]) {
+  loop go(i: 0, old: a, a:) {
+    if i == n { (old, a) } else { go(i + 1, a, Array.set(a, i, at(a, i) + 1.0)) }
+  }
+}
+",
+    );
+    writes_nothing_in_place(&m);
+}
+
+/// Taking the array in front of the loop would copy one that this loop may never write.
+#[test]
+fn a_turn_that_can_leave_without_a_write_does_not_write_in_place() {
+    let (m, _) = looped(
+        "
+fn until(a: Array[Float], stop: Float, n: Int) -> (Array[Float], Int) {
+  loop go(i: 0, a:) {
+    if i == n {
+      (a, -1)
+    } else {
+      x = at(a, i)
+      if x > stop { (a, i) } else { go(i + 1, Array.set(a, i, x + 1.0)) }
+    }
+  }
+}
+
+fn some(a: Array[Float], n: Int) -> Array[Float] {
+  loop go(i: 0, a:) {
+    if i == n {
+      a
+    } else if at(a, i) > 1.0 {
+      go(i + 1, Array.set(a, i, 1.0))
+    } else {
+      go(i + 1, a)
+    }
+  }
+}
+",
+    );
+    writes_nothing_in_place(&m);
+}
+
+/// Asserts that the only loop of the program stays the only one.
+fn left_alone(src: &str) {
+    let mut m = flow(src);
+    let before = dump(&m);
+    let stats = opt::run_flow_with(&mut m, only_array_loops(true));
+    assert_eq!(
+        (stats.array_loops, stats.array_loop_deopts),
+        (0, 1),
+        "{before}"
+    );
+    assert_eq!(dump(&m), before);
+}
+
+/// A call may do anything, and costs more than the tests.
+#[test]
+fn a_turn_that_calls_is_left_alone() {
+    left_alone(
+        "
+fn sum(a: Array[Float], n: Int, f: fn(Float) -> Float fails {} uses {}) -> Float {
+  loop go(i: 0, s: 0.0) { if i < n { go(i + 1, s + f(at(a, i))) } else { s } }
+}
+",
+    );
+}
+
+/// The step is not a number known at compile time, or not the same on every way.
+#[test]
+fn a_counter_without_one_step_is_left_alone() {
+    left_alone(
+        "
+fn sum(a: Array[Float], n: Int, step: Int) -> Float {
+  loop go(i: 0, s: 0.0) { if i < n { go(i + step, s + at(a, i)) } else { s } }
+}
+",
+    );
+    left_alone(
+        "
+fn sum(a: Array[Float], n: Int) -> Float {
+  loop go(i: 0, s: 0.0) {
+    if i < n {
+      x = at(a, i)
+      if x > 0.0 { go(i + 1, s + x) } else { go(i + 2, s) }
+    } else {
+      s
+    }
+  }
+}
+",
+    );
+}
+
+/// A loop that counts down has no number to stop at that the plan can use.
+#[test]
+fn a_loop_from_the_end_is_left_alone() {
+    left_alone(
+        "
+fn sum(a: Array[Float], n: Int) -> Float {
+  loop go(i: n - 1, s: 0.0) { if i < 0 { s } else { go(i - 1, s + at(a, i)) } }
+}
+",
+    );
+}
+
+/// A loop that has nothing to do with arrays is not counted either.
+#[test]
+fn a_loop_without_arrays_is_not_looked_at() {
+    let (_, stats) = looped(
+        "
+fn sum(n: Int) -> Int {
+  loop go(i: 0, s: 0) { if i < n { go(i + 1, s + i * i) } else { s } }
+}
+",
+    );
+    assert_eq!((stats.array_loops, stats.array_loop_deopts), (0, 0));
+}
+
+/// A turn that goes on only where the position is in the array says nothing about the first turn:
+/// the checks before the new loop compare its counter with 0.
+#[test]
+fn a_position_that_ends_the_loop_is_checked_in_front_of_it() {
+    let (m, stats) = looped(
+        "
+fn sum(a: Array[Float], lo: Int, hi: Int) -> Float {
+  loop go(i: lo, s: 0.0) {
+    if i >= hi {
+      s
+    } else {
+      Array.get(a, i) match {
+        Some(x) -> go(i + 1, s + x)
+        None -> 0.0 - s
+      }
+    }
+  }
+}
+",
+    );
+    assert_eq!(stats.array_loops, 1);
+    let floors = count(&m, |v| {
+        matches!(v, Value::Prim { op: PrimOp::Le, ty: PrimTy::I64, args }
+            if args[0] == Operand::Const(Const::Int64(0)))
+    });
+    assert_eq!(floors, 1, "{}", dump(&m));
+}

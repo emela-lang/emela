@@ -167,6 +167,12 @@ contexts:
     - include: punctuation
 
   declarations:
+    # `fn name by e` in an impl or a handler ([kw.contextual]).
+    - match: '\b(fn)\s+({{ident}})\s+(by)\b'
+      captures:
+        1: storage.type.function.emela
+        2: entity.name.function.emela
+        3: keyword.other.emela
     - match: '\b(fn)\s+({{ident}})'
       captures:
         1: storage.type.function.emela
@@ -181,17 +187,17 @@ contexts:
         2: variable.other.constant.emela
 
   keywords:
-    - match: '\b(if|else|match|where)\b'
+    - match: '\b(if|else|match|where|ensure|instead)\b'
       scope: keyword.control.conditional.emela
     - match: '\b(fail|escape)\b'
       scope: keyword.control.exception.emela
-    - match: '\bloop\b'
+    - match: '\b(loop|for|break)\b'
       scope: keyword.control.loop.emela
     - match: '\bfn\b'
       scope: storage.type.function.emela
     - match: '\b(type|enum|error|effect|handler|layer|trait|const)\b'
       scope: storage.type.emela
-    - match: '\b(pub|opaque|suspend)\b'
+    - match: '\b(pub|opaque|suspend)\b|\bpure\b(?=\s+(?:suspend\s+)?fn\b)'
       scope: storage.modifier.emela
     - match: '\b(impl|use|with|assert)\b'
       scope: keyword.other.emela
@@ -206,7 +212,7 @@ contexts:
     - match: '\bSelf\b'
       scope: storage.type.self.emela
     # Reserved words without syntax ([kw.reserved], [kw.future]).
-    - match: '\b(as|var|return|while|let|mut|in|do|try|catch|throw|async|yield|defer|macro|mod|finally|break|continue|for|null|nil|typeof)\b'
+    - match: '\b(as|var|return|while|let|mut|in|do|try|catch|throw|async|defer|macro|mod|finally|continue|null|nil|typeof)\b'
       scope: invalid.illegal.reserved.emela
 
   types:

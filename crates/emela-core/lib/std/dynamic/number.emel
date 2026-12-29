@@ -1,6 +1,9 @@
 # Numbers of `Dynamic` (`[api.std.dynamic.number]`): a sign, decimal digits and an exponent, of any
 # size and precision, so that a number read from text keeps every digit.
 
+import Rootstock.Repr
+import Std.Bytes.{Bytes}
+
 ## A decimal number of any size and precision: a sign, digits and an exponent. Two numbers that
 ## denote the same value are equal (`1.0` and `1e0`).
 pub opaque type Number(negative: Bool, digits: String, exponent: Int) derive Eq, Show
@@ -12,56 +15,74 @@ pub error OutOfRange(number: Number) derive Show
 ## an optional `.` and fraction, and an optional `e` or `E` with an optional sign and digits.
 ## Fails also when the normalized exponent is outside the range of Int.
 pub fn parse(s: String) -> Number fails ParseError {
-  chars = characters(s)
-  (negative, after_sign) = chars match {
-    ["-", ..rest] -> (True, rest)
-    _             -> (False, chars)
-  }
-  (whole, after_whole) = span_digits(after_sign)
-  whole match {
-    []           -> fail ParseError(input: s)
-    ["0", _, ..] -> fail ParseError(input: s)
-    _            -> ()
-  }
-  (fraction, after_fraction) = after_whole match {
-    [".", ..rest] -> span_digits(rest)
-    _             -> ([], after_whole)
-  }
-  if after_whole != after_fraction && fraction == [] {
+  b = Bytes.encode_utf8(s)
+  size = Bytes.size(b)
+  start = if byte(b, 0) == MINUS { 1 } else { 0 }
+  point = skip_digits(b, start)
+  if point == start || byte(b, start) == ZERO && point > start + 1 {
     fail ParseError(input: s)
   }
-  exponent = after_fraction match {
-    []                                     -> 0
-    [e, ..rest] where e == "e" || e == "E" -> exponent_part(s, rest)
-    _                                      -> fail ParseError(input: s)
+  end = if byte(b, point) == POINT { skip_digits(b, point + 1) } else { point }
+  if end == point + 1 {
+    fail ParseError(input: s)
   }
-  shifted = exponent.checked_add(-fraction.length()) match {
-    Some(e) -> normalize(negative, whole.append(fraction), e)
-    None    -> None
+  exponent = if end == size {
+    0
+  } else if byte(b, end) == 0x65 || byte(b, end) == 0x45 {
+    exponent_part(s, b, end + 1)
+  } else {
+    fail ParseError(input: s)
   }
-  shifted match {
-    Some(n) -> n
-    None    -> fail ParseError(input: s)
+  if start == 0 && point == size && byte(b, size - 1) != ZERO {
+    Number(negative: False, digits: s, exponent: 0)
+  } else {
+    fraction = if end == point { 0 } else { end - point - 1 }
+    exponent.checked_add(-fraction).and_then(|e| normalize(b, start, point, end, e)) match {
+      Some(n) -> n
+      None    -> fail ParseError(input: s)
+    }
   }
 }
 
-# Reads the sign and digits after `e`, which must run to the end of the input `s`.
-fn exponent_part(s: String, chars: List[String]) -> Int fails ParseError {
-  (sign, after_sign) = chars match {
-    ["-", ..rest] -> ("-", rest)
-    ["+", ..rest] -> ("", rest)
-    _             -> ("", chars)
-  }
-  (digits, after) = span_digits(after_sign)
-  if digits == [] || after != [] {
+const MINUS = 0x2D
+const POINT = 0x2E
+const ZERO = 0x30
+
+# -1 outside `b`.
+fn byte(b: Bytes, i: Int) -> Int {
+  Bytes.get(b, i).or(-1)
+}
+
+fn skip_digits(b: Bytes, i: Int) -> Int {
+  c = byte(b, i)
+  if c >= 0x30 && c <= 0x39 { skip_digits(b, i + 1) } else { i }
+}
+
+# Reads the sign and digits from `i`, after `e`, which must run to the end of the input `s`.
+fn exponent_part(s: String, b: Bytes, i: Int) -> Int fails ParseError {
+  c = byte(b, i)
+  from = if c == MINUS || c == 0x2B { i + 1 } else { i }
+  end = skip_digits(b, from)
+  if end == from || end != Bytes.size(b) {
     fail ParseError(input: s)
   }
-  Int.parse("#{sign}#{String.concat(digits)}")
+  sign = if c == MINUS { "-" } else { "" }
+  Int.parse("#{sign}#{digits(b, from, end)}")
 }
 
 ## The number `n`, exactly.
 pub fn from_int(n: Int) -> Number {
-  read(n.to_string())
+  if n == 0 { Number(negative: False, digits: "0", exponent: 0) } else { from_nonzero(n, 0) }
+}
+
+fn from_nonzero(n: Int, exponent: Int) -> Number {
+  if n % 10 == 0 {
+    from_nonzero(n / 10, exponent + 1)
+  } else {
+    # The magnitude of the minimum Int is outside the range of Int.
+    digits = if n < 0 { (-Int64.from_int(n)).to_string() } else { n.to_string() }
+    Number(negative: n < 0, digits:, exponent:)
+  }
 }
 
 ## The number `n`, exactly.
@@ -100,9 +121,7 @@ pub fn to_int(n: Number) -> Int fails OutOfRange {
     fail OutOfRange(n)
   }
 
-  sign = if n.negative { "-" } else { "" }
-
-  Int.parse("#{sign}#{n.digits}#{zeros(n.exponent)}") escape {
+  Int.parse(signed(n, append_zeros(n.digits, n.exponent))) escape {
     ParseError(..) -> fail OutOfRange(n)
   }
 }
@@ -113,18 +132,24 @@ pub fn to_int64(n: Number) -> Int64 fails OutOfRange {
     fail OutOfRange(n)
   }
 
-  s = "#{n.digits}#{zeros(n.exponent)}"
+  s = append_zeros(n.digits, n.exponent)
   limit = if n.negative { "9223372036854775808" } else { "9223372036854775807" }
-  length = s.code_points().length()
+  length = s.byte_size()
   if length > 19 || length == 19 && s > limit {
     fail OutOfRange(n)
   }
 
-  # Accumulates downwards so that the minimum value, which has no positive counterpart, fits.
-  below = s.code_points().fold(0, |acc: Int64, c| {
-    acc * 10 - Int64.from_int(c - 48)
-  })
+  below = negated(Bytes.encode_utf8(s), 0, 0)
   if n.negative { below } else { -below }
+}
+
+# The negated value of the digits of `b` from `i` on, after `acc`. Accumulates downwards so that
+# the minimum value, which has no positive counterpart, fits.
+fn negated(b: Bytes, i: Int, acc: Int64) -> Int64 {
+  Bytes.get(b, i) match {
+    Some(c) -> negated(b, i + 1, acc * 10 - Int64.from_int(c - ZERO))
+    None    -> acc
+  }
 }
 
 ## `n` as a UInt8. Fails if `n` is not an integer or is outside 0 to 255.
@@ -156,7 +181,7 @@ fn unsigned_digits(n: Number, longest: Int) -> String fails OutOfRange {
   if n.negative || n.exponent < 0 || n.exponent > longest {
     fail OutOfRange(n)
   }
-  "#{n.digits}#{zeros(n.exponent)}"
+  append_zeros(n.digits, n.exponent)
 }
 
 ## The Float nearest to `n`.
@@ -169,28 +194,49 @@ pub fn to_float(n: Number) -> Float {
 ## Integral values up to 21 digits are written in full (`1500`), values with a short enough
 ## fraction with a point (`0.25`), and the rest with an exponent (`1.5e300`).
 pub fn to_string(n: Number) -> String {
-  sign = if n.negative { "-" } else { "" }
-  chars = characters(n.digits)
-  length = chars.length()
+  length = n.digits.byte_size()
   # The conditions compare the exponent instead of `length + exponent`, which leaves the range of
   # Int for an exponent near its maximum.
   body = if n.exponent >= 0 && n.exponent <= 21 - length {
-    "#{n.digits}#{zeros(n.exponent)}"
+    append_zeros(n.digits, n.exponent)
   } else if n.exponent < 0 && n.exponent > -length {
+    b = Bytes.encode_utf8(n.digits)
     point = length + n.exponent
-    "#{chars.take(point).join("")}.#{chars.drop(point).join("")}"
+    "#{digits(b, 0, point)}.#{digits(b, point, length)}"
   } else if n.exponent < 0 && n.exponent > -6 - length {
-    "0.#{zeros(-(length + n.exponent))}#{n.digits}"
+    "#{append_zeros("0.", -(length + n.exponent))}#{n.digits}"
   } else {
-    fraction = if length == 1 { "" } else { ".#{chars.drop(1).join("")}" }
+    b = Bytes.encode_utf8(n.digits)
+    fraction = if length == 1 { "" } else { ".#{digits(b, 1, length)}" }
     scale = Int64.from_int(n.exponent) + Int64.from_int(length - 1)
-    "#{chars.take(1).join("")}#{fraction}e#{scale.to_string()}"
+    "#{digits(b, 0, 1)}#{fraction}e#{scale.to_string()}"
   }
-  "#{sign}#{body}"
+  signed(n, body)
 }
 
-fn zeros(count: Int) -> String {
-  List.range(0, count).map(|_| "0").join("")
+fn signed(n: Number, body: String) -> String {
+  if n.negative { "-#{body}" } else { body }
+}
+
+fn append_zeros(s: String, count: Int) -> String {
+  if count <= 0 { s } else { append_zeros("#{s}0", count - 1) }
+}
+
+# The digits from `from` to `to`, at least one. Any 9 digits fit an Int, and on JS and WASM writing
+# an Int is faster than decoding a slice.
+fn digits(b: Bytes, from: Int, to: Int) -> String {
+  if to - from > 9 {
+    # Digits and the point are ASCII, so the slice needs no check.
+    Repr.decode_valid_utf8(Bytes.slice(b, from, to))
+  } else {
+    first = skip_zeros(b, from, to - 1)
+    value = int_value(b, first, to, 0).to_string()
+    if first == from { value } else { "#{append_zeros("", first - from)}#{value}" }
+  }
+}
+
+fn int_value(b: Bytes, i: Int, end: Int, acc: Int) -> Int {
+  if i == end { acc } else { int_value(b, i + 1, end, acc * 10 + byte(b, i) - ZERO) }
 }
 
 # Reads what the `to_string` of the integer types and `Float.to_string` write, which is always in
@@ -201,40 +247,36 @@ fn read(s: String) -> Number {
   }
 }
 
-# Splits off the leading digits of `chars`.
-fn span_digits(chars: List[String]) -> (List[String], List[String]) {
-  chars match {
-    [c, ..rest] where c >= "0" && c <= "9" -> {
-      (digits, after) = span_digits(rest)
-      ([c, ..digits], after)
+# Drops leading zeros of the digits from `start` to `end`, and moves trailing zeros into the
+# exponent. `point` is the position of the `.`, or `end`. `None` when the exponent leaves the range
+# of Int.
+fn normalize(b: Bytes, start: Int, point: Int, end: Int, exponent: Int) -> Option[Number] {
+  first = skip_zeros(b, start, end)
+  if first == end {
+    Some(Number(negative: False, digits: "0", exponent: 0))
+  } else {
+    last = trim_zeros(b, end)
+    dropped = if point < end && last <= point { end - last - 1 } else { end - last }
+    significant = if first < point && point < last {
+      "#{digits(b, first, point)}#{digits(b, point + 1, last)}"
+    } else {
+      digits(b, first, last)
     }
-    _ -> ([], chars)
+    exponent.checked_add(dropped).map(
+      |e| Number(negative: byte(b, 0) == MINUS, digits: significant, exponent: e),
+    )
   }
 }
 
-# Drops leading zeros of `digits`, and moves trailing zeros into the exponent. `None` when the
-# exponent leaves the range of Int.
-fn normalize(negative: Bool, digits: List[String], exponent: Int) -> Option[Number] {
-  significant = drop_zeros(digits)
-  trailing = significant.length() - drop_zeros(significant.reverse()).length()
-  kept = significant.take(significant.length() - trailing)
-  kept match {
-    [] -> Some(Number(negative: False, digits: "0", exponent: 0))
-    _ -> exponent.checked_add(trailing).map(|e| {
-      Number(negative:, digits: String.concat(kept), exponent: e)
-    })
-  }
+fn skip_zeros(b: Bytes, i: Int, end: Int) -> Int {
+  if i < end && is_zero_or_point(byte(b, i)) { skip_zeros(b, i + 1, end) } else { i }
 }
 
-fn drop_zeros(digits: List[String]) -> List[String] {
-  digits match {
-    ["0", ..rest] -> drop_zeros(rest)
-    _             -> digits
-  }
+# A digit other than 0 comes before `end`.
+fn trim_zeros(b: Bytes, end: Int) -> Int {
+  if is_zero_or_point(byte(b, end - 1)) { trim_zeros(b, end - 1) } else { end }
 }
 
-# The characters of `s` one code point each. The grammar is ASCII, so no character joins another
-# into one grapheme cluster.
-fn characters(s: String) -> List[String] {
-  s.code_points().filter_map(String.from_code_point)
+fn is_zero_or_point(c: Int) -> Bool {
+  c == ZERO || c == POINT
 }

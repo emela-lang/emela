@@ -1,0 +1,303 @@
+# Loops that write arrays: the array is shared or not, one or several are handed on, positions fit,
+# are out of the array in the first turn, in the last one, or in between.
+import Std.Array.{Array}
+import Std.Cause
+import Std.Exit.{Exit, Success, Failure}
+
+fn at[T](values: Array[T], index: Int) -> T {
+  Array.get(values, index) match {
+    Some(x) -> x
+    None    -> panic("no element #{index}")
+  }
+}
+
+fn tried(f: fn() -> String) -> String {
+  Exit.attempt(f) match {
+    Success(s) -> s
+    Failure(c) -> Cause.to_string(c)
+  }
+}
+
+fn number(s: String) -> Int {
+  Int.parse(s) escape { _ -> 0 }
+}
+
+fn numbers(n: Int) -> Array[Float] {
+  Array.from_list(List.map(List.range(0, n), |i| Float.from_int(i * i % 7) + 0.5))
+}
+
+fn show(a: Array[Float]) -> String {
+  Array.fold(a, "", |s, x| "#{s} #{x}")
+}
+
+fn show_ints(a: Array[Int]) -> String {
+  Array.fold(a, "", |s, x| "#{s} #{x}")
+}
+
+# `y + k * x`, into `y`.
+fn axpy(y: Array[Float], p: Int, x: Array[Float], q: Int, k: Float, n: Int) -> Array[Float] {
+  loop go(i: 0, y:) {
+    if i == n { y } else { go(i + 1, Array.set(y, p + i, at(y, p + i) + k * at(x, q + i))) }
+  }
+}
+
+# From one place of an array to another one of the same array.
+fn move(a: Array[Float], from: Int, to: Int, n: Int) -> Array[Float] {
+  loop go(i: 0, a:) { if i == n { a } else { go(i + 1, Array.set(a, to + i, at(a, from + i))) } }
+}
+
+# Writes in the first turn whatever the size is.
+fn fill(a: Array[Float], lo: Int, hi: Int) -> Array[Float] {
+  loop go(i: lo, a:) { if i >= hi { a } else { go(i + 1, Array.set(a, i, Float.from_int(i))) } }
+}
+
+# Writes in some turns only, so a loop with an array that something else holds may copy nothing.
+fn fill_some(a: Array[Float], n: Int, every: Int) -> Array[Float] {
+  loop go(i: 0, a:) {
+    if i == n {
+      a
+    } else if i % every == 1 {
+      go(i + 1, Array.set(a, i, -1.0))
+    } else {
+      go(i + 1, a)
+    }
+  }
+}
+
+# Reads the element that the turn has just written.
+fn write_then_read(a: Array[Float], n: Int) -> (Array[Float], Float) {
+  loop go(i: 0, s: 0.0, a:) {
+    if i == n {
+      (a, s)
+    } else {
+      b = Array.set(a, i, at(a, i) * 2.0)
+      go(i + 1, s + at(b, i), b)
+    }
+  }
+}
+
+# Reads the old state after the write.
+fn write_and_read_old(a: Array[Float], n: Int) -> (Array[Float], Float) {
+  loop go(i: 0, s: 0.0, a:) {
+    if i == n {
+      (a, s)
+    } else {
+      b = Array.set(a, i, at(a, i) * 2.0)
+      go(i + 1, s + at(a, i), b)
+    }
+  }
+}
+
+# Hands on the old state in one variable and the new one in the other.
+fn previous(a: Array[Float], n: Int) -> (Array[Float], Array[Float]) {
+  loop go(i: 0, old: a, a:) {
+    if i == n { (old, a) } else { go(i + 1, a, Array.set(a, i, Float.from_int(i) + 0.25)) }
+  }
+}
+
+# Two arrays, exchanged in every turn.
+fn weave(a: Array[Float], b: Array[Float], n: Int) -> (Array[Float], Array[Float]) {
+  loop go(i: 0, a:, b:) {
+    if i == n { (a, b) } else { go(i + 1, Array.set(b, i, at(a, i) + 1.0), a) }
+  }
+}
+
+# Two arrays, each kept in its place.
+fn split(a: Array[Float], b: Array[Float], n: Int) -> (Array[Float], Array[Float]) {
+  loop go(i: 0, a:, b:) {
+    if i == n {
+      (a, b)
+    } else {
+      x = at(a, i)
+      go(i + 1, Array.set(a, i, x + at(b, i)), Array.set(b, i, x - at(b, i)))
+    }
+  }
+}
+
+# Leaves the loop from the middle without a write, and with one.
+fn until(a: Array[Float], stop: Float, n: Int) -> (Array[Float], Int) {
+  loop go(i: 0, a:) {
+    if i == n {
+      (a, -1)
+    } else {
+      x = at(a, i)
+      if x > stop { (a, i) } else { go(i + 1, Array.set(a, i, x + 1.0)) }
+    }
+  }
+}
+
+# All elements of a matrix, by rows in one loop.
+fn scale_rows(a: Array[Float], rows: Int, columns: Int) -> Array[Float] {
+  loop go(i: 0, j: 0, a:) {
+    if i == rows {
+      a
+    } else if j == columns {
+      go(i + 1, 0, a)
+    } else {
+      p = i * columns + j
+      go(i, j + 1, Array.set(a, p, at(a, p) * Float.from_int(i + 1)))
+    }
+  }
+}
+
+# The part above the diagonal, with an element of the row above.
+fn upper(a: Array[Float], n: Int, k: Int) -> Array[Float] {
+  loop go(i: k + 1, j: k, m: 0.0, a:) {
+    if i == n {
+      a
+    } else if j == n {
+      go(i + 1, k, m, a)
+    } else if j == k {
+      found = at(a, i * n + k) / at(a, k * n + k)
+      go(i, j + 1, found, Array.set(a, i * n + k, found))
+    } else {
+      go(i, j + 1, m, Array.set(a, i * n + j, at(a, i * n + j) - m * at(a, k * n + j)))
+    }
+  }
+}
+
+fn product(a: Array[Float], b: Array[Float], n: Int, m: Int, l: Int) -> Array[Float] {
+  loop go(i: 0, k: 0, j: 0, c: Array.repeat(0.0, n * l)) {
+    if i == n {
+      c
+    } else if k == m {
+      go(i + 1, 0, 0, c)
+    } else if j == l {
+      go(i, k + 1, 0, c)
+    } else {
+      p = i * l + j
+      go(i, k, j + 1, Array.set(c, p, at(c, p) + at(a, i * m + k) * at(b, k * l + j)))
+    }
+  }
+}
+
+fn transpose(a: Array[Float], n: Int, m: Int) -> Array[Float] {
+  loop go(i: 0, j: 0, t: Array.repeat(0.0, n * m)) {
+    if i == n {
+      t
+    } else if j == m {
+      go(i + 1, 0, t)
+    } else {
+      go(i, j + 1, Array.set(t, j * n + i, at(a, i * m + j)))
+    }
+  }
+}
+
+# The elements of a loop that changes other numbers too.
+fn running(a: Array[Int], n: Int) -> (Array[Int], Int) {
+  loop go(i: 0, s: 1, a:) {
+    if i == n {
+      (a, s)
+    } else {
+      t = s * 31 + at(a, i)
+      go(i + 1, t, Array.set(a, i, t))
+    }
+  }
+}
+
+type Point(x: Float, y: Float)
+
+fn moved(a: Array[Point], n: Int) -> Array[Point] {
+  loop go(i: 0, a:) {
+    if i == n {
+      a
+    } else {
+      p = at(a, i)
+      go(i + 1, Array.set(a, i, Point(x: p.y, y: p.x + 1.0)))
+    }
+  }
+}
+
+fn named(a: Array[String], n: Int) -> Array[String] {
+  loop go(i: 0, a:) {
+    if i == n { a } else { go(i + 1, Array.set(a, i, "#{at(a, i)}#{i}")) }
+  }
+}
+
+fn ranges() -> List[(Int, Int)] {
+  [
+    (0, 0),
+    (0, 1),
+    (0, 9),
+    (0, 10),
+    (0, 11),
+    (3, 7),
+    (9, 10),
+    (10, 10),
+    (10, 11),
+    (11, 11),
+    (-1, 4),
+    (-1, 0),
+    (-3, 2),
+    (2147483647, 1),
+    (2147483640, 20),
+    (-2147483647 - 1, 3),
+    (5, 5),
+  ]
+}
+
+fn each_range(name: String, f: fn(Int, Int) -> String) {
+  List.each(ranges(), |r| {
+    (p, n) = r
+    dbg("#{name} #{p} #{n}: #{tried(|| f(p, n))}")
+    ()
+  })
+}
+
+fn pair(p: (Array[Float], Array[Float])) -> String {
+  (a, b) = p
+  "#{show(a)} |#{show(b)}"
+}
+
+fn main() {
+  a = numbers(number("10"))
+  b = numbers(number("12"))
+  each_range("axpy", |p, n| show(axpy(a, p, b, 2, 0.5, n)))
+  each_range("axpy other", |p, n| show(axpy(a, 0, b, p, 0.5, n)))
+  each_range("axpy same", |p, n| show(axpy(a, 0, a, p, 2.0, n)))
+  each_range("axpy itself", |p, n| show(axpy(a, p, a, 0, 2.0, n)))
+  each_range("move", |p, n| show(move(a, 0, p, n)))
+  each_range("move back", |p, n| show(move(a, p, 0, n)))
+  each_range("fill", |p, n| show(fill(a, p, n)))
+  each_range("fill some", |p, n| if p == 0 { show(fill_some(a, n, 3)) } else { "skipped" })
+  each_range("fill none", |p, n| if p == 0 { show(fill_some(a, n, 1)) } else { "skipped" })
+  each_range("write then read", |_, n| {
+    (c, s) = write_then_read(a, n)
+    "#{show(c)} |#{s}"
+  })
+  each_range("write and read old", |_, n| {
+    (c, s) = write_and_read_old(a, n)
+    "#{show(c)} |#{s}"
+  })
+  each_range("previous", |_, n| pair(previous(a, n)))
+  each_range("weave", |_, n| pair(weave(a, b, n)))
+  each_range("weave same", |_, n| pair(weave(a, a, n)))
+  each_range("split", |_, n| pair(split(a, b, n)))
+  each_range("split same", |_, n| pair(split(a, a, n)))
+  each_range("until", |p, n| {
+    (c, i) = until(a, Float.from_int(p), n)
+    "#{show(c)} |#{i}"
+  })
+  each_range(
+    "scale rows",
+    |_, n| if n > 5 { show(scale_rows(a, 5, n - 9)) } else { show(scale_rows(a, n, 2)) },
+  )
+  each_range("upper", |p, n| if p < 0 || p >= n { "skipped" } else { show(upper(b, n, p)) })
+  each_range("product", |_, n| show(product(a, b, 2, n, 2)))
+  each_range("product 2", |_, n| show(product(a, b, n, 2, 3)))
+  each_range("transpose", |_, n| show(transpose(b, 3, n)))
+  each_range("running", |_, n| {
+    (c, s) = running(Array.from_list([3, 1, 4, 1, 5, 9, 2, 6, 5, 3]), n)
+    "#{show_ints(c)} |#{s}"
+  })
+  points = Array.from_list(List.map(List.range(0, 10), |i| Point(x: Float.from_int(i), y: 0.5)))
+  each_range("points", |_, n| Array.fold(moved(points, n), "", |s, p| "#{s} #{p.x},#{p.y}"))
+  names = Array.from_list(List.map(List.range(0, 10), |i| "n#{i}"))
+  each_range("names", |_, n| Array.fold(named(names, n), "", |s, p| "#{s} #{p}"))
+  # Nothing above has changed these.
+  dbg(show(a))
+  dbg(show(b))
+  dbg(Array.fold(points, "", |s, p| "#{s} #{p.x},#{p.y}"))
+  dbg(Array.fold(names, "", |s, p| "#{s} #{p}"))
+  ()
+}

@@ -1,0 +1,191 @@
+# An item captures the capabilities in the types of the arguments it gives to an init, and what
+# the init does with them does not matter: none of the items of the same with provides them, and
+# they do not decide the order of the inits. What an init needs of its own is provided by them.
+type Ticket(n: Int) uses Desk
+
+effect Desk {
+  fn issue() -> Ticket
+}
+
+effect Label {
+  fn label() -> Int
+}
+
+effect Shop {
+  handler Open(): Label
+}
+
+effect Resale {
+  handler Resell(t: Ticket): Label
+}
+
+effect Cell[A] {
+  fn put(v: A) -> Int
+}
+
+handler Outside: Desk {
+  fn issue() { Ticket(n: 1) }
+}
+
+handler Loud: Desk {
+  fn issue() {
+    l <- Label
+    Ticket(n: l.label())
+  }
+}
+
+handler Noisy(n: Int): Desk {
+  init() {
+    _ = dbg("init of Noisy")
+    Self(n: 5)
+  }
+
+  fn issue() { Ticket(n: self.n) }
+}
+
+handler Named(t: Ticket): Label {
+  init(t: Ticket) { Self(t:) }
+
+  fn label() { self.t.n + 1 }
+}
+
+# Uses its argument to open another handler, and keeps nothing of it.
+handler Cached(n: Int): Label {
+  init(t: Ticket) {
+    _ = dbg("init of Cached")
+    with Named(t:) {
+      l <- Label
+      Self(n: l.label())
+    }
+  }
+
+  fn label() { self.n }
+}
+
+handler CachedByFn(n: Int): Label {
+  init(t: Ticket) { Self(n: named(t)) }
+
+  fn label() { self.n }
+}
+
+# Its closure captures the argument.
+handler CachedByClosure(n: Int): Label {
+  init(t: Ticket) {
+    _ = dbg("init of CachedByClosure")
+    read = || t.n + 1
+    Self(n: read())
+  }
+
+  fn label() { self.n }
+}
+
+handler CachedByLocalFn(n: Int): Label {
+  init(t: Ticket) {
+    fn read() { with x = Named(t:) { x.label() } }
+    Self(n: twice(read) - read())
+  }
+
+  fn label() { self.n }
+}
+
+# Keeps the argument and uses it in the init.
+handler Both(t: Ticket, n: Int): Label {
+  init(t: Ticket) { Self(t:, n: named(t)) }
+
+  fn label() { self.t.n + self.n }
+}
+
+# Requires Desk, which an item of the same with provides.
+handler Keeper(t: Ticket): Label {
+  init() {
+    d <- Desk
+    Self(t: d.issue())
+  }
+
+  fn label() { self.t.n + 10 }
+}
+
+handler Counter: Shop + Resale {
+  handler Open(t: Ticket): Label {
+    init() {
+      d <- Desk
+      Self(t: d.issue())
+    }
+
+    fn label() { self.t.n + 10 }
+  }
+
+  handler Resell(t: Ticket): Label {
+    init(t: Ticket) { Self(t:) }
+
+    fn label() { self.t.n + 10 }
+  }
+}
+
+handler Reseller(inner: use Label): Label {
+  init() {
+    d <- Desk
+    Self(inner: Resale.Resell(d.issue()))
+  }
+
+  fn label() { self.inner.label() }
+}
+
+handler Slot[A](vs: List[A]): Cell[A] {
+  init() { Self(vs: []) }
+
+  fn put(_) { 0 }
+}
+
+layer Loudly(t: Ticket) {
+  Loud
+  CachedByClosure(t:)
+}
+
+fn named(t: Ticket) -> Int {
+  with Named(t:) {
+    l <- Label
+    l.label()
+  }
+}
+
+fn twice[R](f: fn() -> Int uses { R }) -> Int uses { R } { f() + f() }
+
+fn issued() -> Int {
+  d <- Desk
+  d.issue().n
+}
+
+fn labelled() -> Int {
+  l <- Label
+  l.label()
+}
+
+fn slot(t: Ticket) -> Int {
+  with x = Slot() { x.put(t) }
+}
+
+fn main() -> () uses { Io } {
+  with Outside {
+    d <- Desk
+    t = d.issue()
+    _ = dbg(with Loud, Named(t:) { issued() }) # 2
+    _ = dbg(with Loud, Cached(t:) { issued() }) # 2
+    _ = dbg(with Loud, CachedByFn(t:) { issued() }) # 2
+    _ = dbg(with Loud, CachedByClosure(t:) { issued() }) # 2
+    _ = dbg(with Loud, CachedByLocalFn(t:) { issued() }) # 2
+    _ = dbg(with Loudly(t:) { issued() }) # 2
+    _ = dbg(with Loud, Both(t:) { issued() }) # 3
+    # The inits run in the order of the items: Cached does not need Noisy.
+    _ = dbg(with Cached(t:), Noisy() { issued() + labelled() }) # 7
+    _ = dbg(with CachedByClosure(t:), Noisy() { issued() + labelled() }) # 7
+    _ = dbg(slot(t)) # 0
+  }
+  _ = dbg(with Outside, Keeper() { labelled() }) # 11
+  _ = dbg(
+    with Outside, Counter {
+      with Shop.Open() { labelled() }
+    },
+  ) # 11
+  _ = dbg(with Outside, Counter, Reseller() { labelled() }) # 11
+}

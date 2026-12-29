@@ -136,18 +136,45 @@ impl Emitter<'_> {
                     );
                     return;
                 }
-                None => {
-                    let refs = self.elem_refs(f, args, &a[0]);
-                    let value = call(
-                        "em_array_load_unchecked",
-                        [a[0].clone(), a[1].clone(), refs],
-                    );
-                    match dst {
-                        Some(d) => format!("{value}.{}", acc(f.vars[d].repr)),
-                        None => value,
+                None => match dst.map(|d| f.vars[d].repr) {
+                    // A number is read through a pointer to numbers rather than as a word (see
+                    // `EM_ARRAY_F64`).
+                    Some(Repr::F64) => {
+                        format!("EM_ARRAY_F64({0})[EM_READ_AT({0}, {1})]", a[0], a[1])
                     }
-                }
+                    Some(Repr::I64) => {
+                        format!("EM_ARRAY_I64({0})[EM_READ_AT({0}, {1})]", a[0], a[1])
+                    }
+                    repr => {
+                        let refs = self.elem_refs(f, args, &a[0]);
+                        let value = call(
+                            "em_array_load_unchecked",
+                            [a[0].clone(), a[1].clone(), refs],
+                        );
+                        match repr {
+                            Some(repr) => format!("{value}.{}", acc(repr)),
+                            None => value,
+                        }
+                    }
+                },
             },
+            // The position is in range and nothing else holds the array (`opt::array_loops`), so
+            // this is the store alone. The elements are numbers. The array itself is the value.
+            Builtin::ArrayStoreUnchecked => {
+                let repr = Self::operand_repr(f, &args[2]);
+                let at = call("EM_WRITE_AT", [&a[0], &a[1]]);
+                let to = match repr {
+                    Repr::F64 => format!("EM_ARRAY_F64({})[{at}]", a[0]),
+                    Repr::I64 => format!("EM_ARRAY_I64({})[{at}]", a[0]),
+                    Repr::I32 => format!("{}->slots[1 + {at}].i", a[0]),
+                    Repr::Ref | Repr::Void => {
+                        self.internal(format!("an unchecked store of a `{repr}` in {}", f.name));
+                        return;
+                    }
+                };
+                cx.w.assign(&to, &a[2]);
+                a[0].clone()
+            }
             // Consumes the array (`heap::rc`); the value is passed as a word, or as the struct.
             Builtin::ArraySet => match self.elem_of(f, &args[0]) {
                 // The write in place is inline and typed. The runtime gets the address of a copy,
@@ -193,7 +220,7 @@ impl Emitter<'_> {
                         // Scalar elements own nothing, so the write in place is one store.
                         Some(d) if refs == "false" => {
                             cx.w.if_begin(&call("em_array_owned_at", [&a[0], &a[1]]));
-                            cx.w.assign(&format!("{}->slots[1 + {}]", a[0], a[1]), &value);
+                            set_slot(&mut cx.w, &a[0], &format!("1 + {}", a[1]), &value);
                             cx.w.assign(&var(d), &a[0]);
                             cx.w.else_begin();
                             cx.w.assign(&var(d), &slow);
@@ -411,16 +438,13 @@ impl Emitter<'_> {
                     "&em_desc_cell_val"
                 };
                 cx.w.assign(&var(d), &call("em_alloc", [desc, "1"]));
-                cx.w.assign(&format!("{}->slots[0]", var(d)), &w);
-                if content == Repr::Ref {
-                    cx.w.stmt(&call("em_dup", &a[..1]));
-                }
+                set_slot(&mut cx.w, &var(d), "0", &w);
                 return;
             }
             Builtin::CellGet => {
                 if let Some(d) = dst {
                     let r = f.vars[d].repr;
-                    cx.w.assign(&var(d), &format!("{}->{}", a[0], slot(0, r)));
+                    cx.w.assign(&var(d), &slot(&a[0], 0, r));
                     if r == Repr::Ref {
                         cx.w.stmt(&call("em_dup", [var(d)]));
                     }
@@ -431,15 +455,16 @@ impl Emitter<'_> {
                 let Some(v) = args.get(1) else { return };
                 match Self::operand_repr(f, v) {
                     Repr::Ref => {
-                        cx.w.stmt(&call("em_dup", &a[1..2]));
                         cx.w.block(|w| {
-                            w.decl("em_ref", "old", Some(&format!("{}->slots[0].p", a[0])));
+                            w.decl("em_ref", "old", Some(&slot(&a[0], 0, Repr::Ref)));
                             w.assign(&format!("{}->slots[0].p", a[0]), &a[1]);
                             w.stmt("em_drop(old)");
                         });
                     }
                     Repr::Void => {}
-                    r => cx.w.assign(&format!("{}->{}", a[0], slot(0, r)), &a[1]),
+                    r => {
+                        cx.w.assign(&format!("{}->slots[0].{}", a[0], acc(r)), &a[1])
+                    }
                 }
                 return;
             }

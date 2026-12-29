@@ -22,7 +22,8 @@
 //! `bodies` the function bodies and the assembled module, and `lower` the IR statements and the
 //! rest of the values; `builtins` lowers `Builtin`; `external` handles the host imports and their
 //! stubs; `runtimeop` lowers `RuntimeOp`; `suspend` emits the state machines of suspending
-//! functions and begins a `suspend fn` operation call.
+//! functions and begins a `suspend fn` operation call; `merge` leaves out the functions whose code
+//! is the same as that of another.
 
 mod bodies;
 mod builtins;
@@ -30,16 +31,17 @@ mod external;
 mod imports;
 pub mod layout;
 mod lower;
+mod merge;
 mod runtime;
 mod runtimeop;
 mod statics;
 mod suspend;
 mod values;
 
-use emela_core::{Builtin, EnumId, FiberOp, OPTION_NONE, OPTION_SOME, Type, TypeId};
+use emela_core::{Builtin, EnumId, FiberOp, KernelOp, OPTION_NONE, OPTION_SOME, Type, TypeId};
 use emela_lir::{
     Callee, CaseKey, Const, FnId, Function, LabelId, Module, OnFail, Operand, PrimOp, PrimTy, Repr,
-    SeqId, Stage, Stmt, StmtId, SwitchOn, Term, Value, VarId, enum_repr, repr_of, repr_of_subst,
+    SeqId, Stage, Stmt, StmtId, SwitchOn, Term, Value, VarId, enum_repr, repr_of,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use wasm_encoder::{
@@ -108,6 +110,7 @@ pub(crate) struct OutputImports {
 pub(crate) fn emit(
     m: &Module,
     entry: &Run,
+    scheduler: &[FnId],
     options: WasmOptions,
 ) -> Result<WasmOutput, Vec<WasmError>> {
     assert_eq!(
@@ -115,7 +118,9 @@ pub(crate) fn emit(
         Stage::RefCounted,
         "the WASM emitter reads the Heap IR"
     );
-    let mut b = Builder::new(m, options, &entry.roots());
+    let mut roots = entry.roots();
+    roots.extend(scheduler);
+    let mut b = Builder::new(m, options, &roots, scheduler);
     b.build(entry)?;
     let (core, layout) = b.finish();
     let optional = crate::component::OptionalImports {
@@ -171,18 +176,6 @@ fn repr_val(r: Repr) -> Option<ValType> {
     (r != Repr::Void).then(|| val(r))
 }
 
-/// The index of a representation in the runtime's thunk tables and the fiber operations' repr
-/// argument (the order of `emit::suspend::repr_index`).
-fn repr_code(r: Repr) -> i32 {
-    match r {
-        Repr::Void => 0,
-        Repr::I32 => 1,
-        Repr::I64 => 2,
-        Repr::F64 => 3,
-        Repr::Ref => 4,
-    }
-}
-
 // ---- global indices ----
 const G_HEAP: u32 = 0;
 /// Head of the free list for blocks larger than `MAX_CLASS` (256 bytes).
@@ -196,8 +189,7 @@ const G_HEAP: u32 = 0;
 const G_FREE: u32 = 1;
 const G_DEFECT: u32 = 2;
 const G_FAILURE: u32 = 3;
-/// Set while a suspending function unwinds (used by the state-machine passes; not yet).
-#[allow(dead_code)]
+/// Set while code that stopped returns its frames (`runtime/kernel.rs`).
 const G_SUSPENDING: u32 = 4;
 const G_STRDESC: u32 = 5;
 /// The output streams and the waitable set of the WASI 0.3 host calls (`runtime/wasi/host.rs`).
@@ -209,23 +201,23 @@ const G_WAITSET: u32 = 10;
 /// The value of `G_STDOUT` once a write found standard output closed by its reader (`DROPPED`);
 /// -1 is a stream the program closed itself, at its end.
 const STDOUT_LOST: i32 = -2;
-/// The name of the handler retired last (spec 14.4: the release note names it).
-pub(crate) const G_LAST_RETIRED: u32 = 11;
 /// Whether `Std.Env` has fetched the environment list, and the list's pointer and length. The
 /// WIT contract makes `get-environment` a value import, so the list is fetched once per command.
-const G_ENV_LOADED: u32 = 12;
-const G_ENV_PTR: u32 = 13;
-const G_ENV_LEN: u32 = 14;
+const G_ENV_LOADED: u32 = 11;
+const G_ENV_PTR: u32 = 12;
+const G_ENV_LEN: u32 = 13;
 /// Whether `Std.Process` has fetched the argument list, and the list's pointer and length (the
 /// first element, the name of the program, included). `get-arguments` is a value import too.
-const G_ARGS_LOADED: u32 = 15;
-const G_ARGS_PTR: u32 = 16;
-const G_ARGS_LEN: u32 = 17;
-const GLOBALS: u32 = 18;
+const G_ARGS_LOADED: u32 = 14;
+const G_ARGS_PTR: u32 = 15;
+const G_ARGS_LEN: u32 = 16;
+const GLOBALS: u32 = 17;
 
 /// Object header: rc at 0, `aux` at 4, the descriptor pointer at 8, the size of a heap object's
 /// block at 12, slots at 16. A `rc` of 0 marks static data (never counted).
 const HDR: u32 = 16;
+/// The `aux` word of the header.
+const AUX: u32 = 4;
 
 // A const's cell (spec 5.6; see `runtime/constant.rs`). The state is 0 (not evaluated), 1 (being
 // evaluated), 2 (the value is in the cell) or 3 (the defect is in the cell). The last two words
@@ -313,14 +305,17 @@ pub(crate) struct Builder<'m> {
     /// Whether the output is an HTTP service ([`Run::Service`]): it exports `handle` of
     /// `wasi:http/handler@0.3.0` instead of `run` of `wasi:cli/run@0.3.0`.
     pub(crate) service: bool,
+    /// The cell of the request that a service answers.
+    request_cell: u32,
     /// Whether the output runs the tests ([`Run::Tests`]).
     pub(crate) tests: bool,
-    /// The fiber scheduler's cells and descriptors, when the program suspends.
-    pub(crate) fiber_plan: Option<runtime::fiber::Plan>,
+    /// The functions of the scheduler written in Emela, in the order of `Scheduler::NAMES`, or
+    /// nothing.
+    pub(crate) scheduler: Vec<FnId>,
 }
 
 impl<'m> Builder<'m> {
-    fn new(m: &'m Module, options: WasmOptions, roots: &[FnId]) -> Self {
+    fn new(m: &'m Module, options: WasmOptions, roots: &[FnId], scheduler: &[FnId]) -> Self {
         let mut b = Builder {
             m,
             options,
@@ -364,8 +359,9 @@ impl<'m> Builder<'m> {
             fs_plan: None,
             http_plan: None,
             service: false,
+            request_cell: 0,
             tests: false,
-            fiber_plan: None,
+            scheduler: scheduler.to_vec(),
         };
         b.str_desc = b.string_desc();
         b.cons_ref_desc = b.list_desc(true);
@@ -479,10 +475,6 @@ impl<'m> Builder<'m> {
         self.uses_std_host(StdHost::is_clock)
     }
 
-    pub(crate) fn uses_sleep(&self) -> bool {
-        self.uses_std_host(StdHost::is_sleep)
-    }
-
     /// Whether reachable code uses an Array builtin. A program without arrays keeps the same bytes:
     /// the functions of `runtime::array` are left out, and so is the branch of `drop` for arrays.
     pub(crate) fn uses_arrays(&self) -> bool {
@@ -496,6 +488,7 @@ impl<'m> Builder<'m> {
                     | Builtin::ArrayGet
                     | Builtin::ArrayGetOr
                     | Builtin::ArrayLoadUnchecked
+                    | Builtin::ArrayStoreUnchecked
                     | Builtin::ArraySet
                     | Builtin::ArraySlice
                     | Builtin::ArrayConcat
@@ -504,73 +497,10 @@ impl<'m> Builder<'m> {
         })
     }
 
-    /// Whether the program uses `Exit.attempt` or an operation of `Std.Cause`, the only concurrency
-    /// operations the target supports (`check::value`).
-    pub(crate) fn uses_attempt(&self) -> bool {
-        self.m.functions.iter().any(|(_, f)| {
-            f.stmts.iter().any(|(_, s)| {
-                matches!(
-                    s,
-                    Stmt::Let {
-                        value: Value::Fiber { .. },
-                        ..
-                    }
-                )
-            })
-        })
-    }
-
-    /// Whether some `Exit.attempt` runs a function that may suspend, so the scheduler needs the
-    /// resume function of its frame.
-    pub(crate) fn attempt_suspends(&self) -> bool {
-        self.m.functions.iter().any(|(_, f)| {
-            f.stmts.iter().any(|(_, s)| {
-                matches!(
-                    s,
-                    Stmt::Let {
-                        value: Value::Fiber {
-                            op: FiberOp::Attempt { suspends: true, .. },
-                            ..
-                        },
-                        ..
-                    }
-                )
-            })
-        })
-    }
-
-    /// Whether the program forks, scopes or shares a Deferred: the operations that need the
-    /// scheduler. `Exit.attempt` and the operations of `Std.Cause` run on the current fiber and need
-    /// none of this.
-    pub(crate) fn uses_fibers(&self) -> bool {
-        self.m.functions.iter().any(|(_, f)| {
-            f.stmts.iter().any(|(_, s)| {
-                matches!(
-                    s,
-                    Stmt::Let {
-                        value: Value::Fiber { op, .. },
-                        ..
-                    } if !matches!(
-                        op,
-                        FiberOp::Attempt { .. }
-                            | FiberOp::CauseKind { .. }
-                            | FiberOp::CauseToString
-                            | FiberOp::CauseRaise { .. }
-                    )
-                )
-            })
-        })
-    }
-
-    /// The cell that says the run already ended, when the program has the fiber runtime.
-    pub(crate) fn run_over_cell(&self) -> Option<u32> {
-        self.fiber_plan.as_ref().map(|p| p.run_over)
-    }
-
     /// The wasm parameters and results of `f`. A parameter held by value is its leaves, and a
     /// result held by value is one wasm result per leaf (multi-value). The layout predicate keeps
     /// a function whose signature another calling convention sees (the entry, an external host, a
-    /// fiber thunk, the table, an exporting thunk) boxed, so the flattened form is used by every
+    /// call by the runtime, the table, an exporting thunk) boxed, so the flattened form is used by every
     /// call of a function type that agrees on it: a direct `call`, `call_indirect`, a lifted
     /// closure, an operation implementation, and a suspending function's wrapper, body and
     /// trampoline.
@@ -658,7 +588,9 @@ impl<'m> Builder<'m> {
         // stage and a handler operation's body is deferred until it is performed. The same set
         // decides which host imports are emitted, so a body pruned here never needs an import the
         // analysis did not count.
-        let reach = emela_lir::analysis::reach::Reachability::walk(self.m, &entry.roots());
+        let mut roots = entry.roots();
+        roots.extend(&self.scheduler);
+        let reach = emela_lir::analysis::reach::Reachability::walk(self.m, &roots);
         self.reachable = self
             .m
             .functions
@@ -709,6 +641,8 @@ impl<'m> Builder<'m> {
             // A `$root` intrinsic, not a WIT import: used to drop a completed or cancelled
             // subtask. Only the real monotonic clock starts one.
             self.subtask_drop();
+            self.waitable_set_poll();
+            self.thread_yield();
         }
         if self.uses_std_host(StdHost::is_fs) {
             // The file system runtime waits on its own subtasks and stream operations.
@@ -783,7 +717,6 @@ impl<'m> Builder<'m> {
         }
         if suspend::used(self) {
             suspend::prepare(self);
-            runtime::fiber::prepare(self);
         }
         // The async-lifted `wasi:cli/run@0.3.0#run` export (or `handle` of
         // `wasi:http/handler@0.3.0`, which takes the request) and its callback. Both return the
@@ -802,12 +735,14 @@ impl<'m> Builder<'m> {
         );
         self.callback_index = self.imports.len() as u32 + self.defs.len() as u32;
         self.defs.push(ty);
+        let thunks = self.entry_thunks(entry);
 
         self.emit_ir_bodies();
         suspend::emit_machines(self);
         runtime::emit(self);
-        self.emit_entry(entry);
+        self.emit_entry(entry, &thunks);
         self.emit_callback();
+        self.emit_entry_thunks(entry);
         if self.errors.is_empty() {
             Ok(())
         } else {
@@ -1119,10 +1054,27 @@ impl<'m> Builder<'m> {
         desc: u32,
         nslots: usize,
     ) {
-        ins.i32_const(nslots as i32);
-        ins.i32_const(desc as i32);
         let alloc = self.rt("alloc");
-        ins.call(alloc);
+        let new = |ins: &mut InstructionSink| {
+            ins.i32_const(nslots as i32);
+            ins.i32_const(desc as i32);
+            ins.call(alloc);
+        };
+        if let Some(cell) = cx.cell.take() {
+            // The count of a cell is 1, and its block is at least as large as the new object's.
+            let cell = cx.local(cell);
+            ins.local_get(cell);
+            ins.if_(BlockType::Result(ValType::I32));
+            ins.local_get(cell);
+            ins.i32_const(desc as i32);
+            ins.i32_store(mem(8, 4));
+            ins.local_get(cell);
+            ins.else_();
+            new(ins);
+            ins.end();
+        } else {
+            new(ins);
+        }
         ins.local_set(cx.local(dst));
     }
 
@@ -1678,6 +1630,9 @@ struct FnCtx<'a> {
     box_ref: Option<u32>,
     decls: Vec<(u32, ValType)>,
     labels: Vec<Lbl>,
+    /// The cell that the next allocation of the statement being emitted writes into
+    /// ([`Function::reuse`]).
+    cell: Option<VarId>,
 }
 
 impl<'a> FnCtx<'a> {
@@ -1767,6 +1722,7 @@ impl<'a> FnCtx<'a> {
             box_ref,
             decls,
             labels: Vec::new(),
+            cell: None,
         }
     }
 

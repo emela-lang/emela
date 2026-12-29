@@ -5,7 +5,7 @@
 //! variant, and the tags of the variants of one enum, are distinct once the attributes are applied
 //! (E3309). Name resolution reads their values into the HIR (`emela_resolve::string_attr_value`)
 //! for the derivations; these checks only need the syntax, so they run beside the checks of
-//! `@test` and `@internal`.
+//! `@test`.
 
 use emela_resolve::ModuleId;
 use emela_syntax::ast::{self, AstNode};
@@ -20,6 +20,19 @@ use crate::diagnostic::{Diagnostic, Span};
 const KEY: &str = "key";
 const TAG: &str = "tag";
 
+/// Whether `text` may have an annotation with one of `names`: `false` only if it has none.
+///
+/// Finding the annotations of a syntax tree makes a node for everything in the module, and these
+/// annotations are in few modules, so the checks look at the text first.
+pub(crate) fn may_annotate(text: &str, names: &[&str]) -> bool {
+    text.match_indices('@').any(|(at, _)| {
+        let name = &text[at + 1..];
+        // Spaces and comments may come before the name.
+        !name.starts_with(|c: char| c.is_ascii_lowercase())
+            || names.iter().any(|n| name.starts_with(n))
+    })
+}
+
 /// E3310 for each misplaced `@key` or `@tag` or invalid argument, and E3309 for each key or tag
 /// that a field or variant before it in the same declaration already has.
 pub(crate) fn check_key_tag<'p>(
@@ -31,6 +44,10 @@ pub(crate) fn check_key_tag<'p>(
         let (Some(&file), Some(parse)) = (analysis.files.get(module), parse_of(module)) else {
             continue;
         };
+        // Without them the keys and the tags are the names, and the same name twice is E2103.
+        if !may_annotate(analysis.sources[file].text(), &[KEY, TAG]) {
+            continue;
+        }
         let tree = parse.tree();
         let error = |message: String, code: &'static str, node: &SyntaxNode| {
             Diagnostic::error(message)
@@ -166,4 +183,30 @@ fn repeated(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn may_annotate_misses_no_annotation() {
+        for text in [
+            "@test\nfn a() {}",
+            "@ test\nfn a() {}",
+            "@\ntest\nfn a() {}",
+            "@# a comment\ntest\nfn a() {}",
+            "@external(\"a\")\nfn b()\n@test\nfn a() {}",
+        ] {
+            assert!(may_annotate(text, &[TAG, "test"]), "{text}");
+        }
+        for text in [
+            "",
+            "fn test() {}",
+            "@external(\"@std/a\")\nfn b()",
+            "\"@key\"",
+        ] {
+            assert!(!may_annotate(text, &[TAG, "test"]), "{text}");
+        }
+    }
 }

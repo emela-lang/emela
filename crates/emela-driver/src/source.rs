@@ -3,9 +3,10 @@
 //! File reading goes through [`FileSystem`]. Tests and unsaved LSP buffers use
 //! [`MemoryFiles`].
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
 
 use emela_resolve::{DirEntry, OsFs, SourceFs};
 use line_index::{LineCol, LineIndex, TextSize};
@@ -151,6 +152,189 @@ impl FileSystem for OsFs {
 
     fn is_dir(&self, path: &Path) -> bool {
         path.is_dir()
+    }
+}
+
+/// The files of the machine, remembering what was asked of them: the `inputs` of `emela compiler`
+/// (`[cmd.compiler]`).
+///
+/// A directory is listed when its entries were read, not when it was only found to exist: the
+/// project directory holds the output directory, so its entries change with every first build.
+#[derive(Default)]
+pub struct Recording {
+    seen: Mutex<Seen>,
+}
+
+#[derive(Default)]
+struct Seen {
+    files: BTreeSet<PathBuf>,
+    dirs: BTreeSet<PathBuf>,
+    /// The answer depends on more than the files and directories ([`Recording::depends_on_more`]).
+    more: bool,
+}
+
+/// What a [`Recording`] saw, as absolute paths, sorted and without duplicates.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Inputs {
+    pub files: Vec<PathBuf>,
+    pub dirs: Vec<PathBuf>,
+}
+
+/// What is at a path, following symbolic links.
+enum Found {
+    File,
+    Dir,
+    Missing,
+    /// It cannot be told (no permission to look).
+    Unknown,
+}
+
+fn find(path: &Path) -> Found {
+    match std::fs::metadata(path) {
+        Ok(metadata) if metadata.is_dir() => Found::Dir,
+        Ok(_) => Found::File,
+        Err(err) if is_missing(&err) => Found::Missing,
+        Err(_) => Found::Unknown,
+    }
+}
+
+fn is_missing(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
+impl Recording {
+    /// Lists a file: its contents, or that it does not exist.
+    pub fn file(&self, path: &Path) {
+        self.seen.lock().unwrap().files.insert(absolute_path(path));
+    }
+
+    /// Lists a directory: the names of its entries, or that it does not exist.
+    fn dir(&self, path: &Path) {
+        self.seen.lock().unwrap().dirs.insert(absolute_path(path));
+    }
+
+    /// Lists a file that is read as bytes, without this file system.
+    pub fn file_read(&self, path: &Path) {
+        self.file(path);
+        if let Err(err) = std::fs::File::open(path)
+            && !is_missing(&err)
+        {
+            self.depends_on_more();
+        }
+    }
+
+    /// Says that the answer depends on something that is not listed (the network, permissions),
+    /// so that there are no [`Recording::inputs`].
+    pub fn depends_on_more(&self) {
+        self.seen.lock().unwrap().more = true;
+    }
+
+    /// `None` when the answer depends on more than these.
+    pub fn inputs(&self) -> Option<Inputs> {
+        let seen = self.seen.lock().unwrap();
+        (!seen.more).then(|| Inputs {
+            files: seen.files.iter().cloned().collect(),
+            dirs: seen.dirs.iter().cloned().collect(),
+        })
+    }
+}
+
+/// `path` as an absolute path without `..`, so that a file is listed once whatever path reached it
+/// (`[replace]` paths are written with `..`). What comes before the last `..` is resolved on the
+/// file system, since the parent of a symbolic link is not the one its path shows. The rest stays
+/// as written: a link is listed as itself, and reading through it notices when it points elsewhere.
+pub(crate) fn absolute_path(path: &Path) -> PathBuf {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let components: Vec<Component> = path.components().collect();
+    let Some(last) = components
+        .iter()
+        .rposition(|c| matches!(c, Component::ParentDir))
+    else {
+        return path;
+    };
+    let head: PathBuf = components[..=last].iter().collect();
+    let head = std::fs::canonicalize(&head).unwrap_or_else(|_| {
+        let mut out = PathBuf::new();
+        for component in head.components() {
+            match component {
+                Component::ParentDir => {
+                    out.pop();
+                }
+                other => out.push(other),
+            }
+        }
+        out
+    });
+    components[last + 1..]
+        .iter()
+        .fold(head, |path, component| path.join(component))
+}
+
+impl SourceFs for Recording {
+    fn read_dir(&self, dir: &Path) -> io::Result<Vec<DirEntry>> {
+        let entries = OsFs.read_dir(dir);
+        match (&entries, find(dir)) {
+            (Ok(_), _) | (Err(_), Found::Missing) => self.dir(dir),
+            (Err(_), Found::File) => self.file(dir),
+            // Also when only an entry could not be looked at (a link to nothing).
+            (Err(_), Found::Dir | Found::Unknown) => self.depends_on_more(),
+        }
+        entries
+    }
+}
+
+impl FileSystem for Recording {
+    fn absolute(&self, path: &Path) -> io::Result<PathBuf> {
+        let absolute = OsFs.absolute(path);
+        match &absolute {
+            Ok(_) => {}
+            // It may become a file or a directory.
+            Err(err) if is_missing(err) => {
+                self.file(path);
+                self.dir(path);
+            }
+            Err(_) => self.depends_on_more(),
+        }
+        absolute
+    }
+
+    fn read_to_string(&self, path: &Path) -> io::Result<String> {
+        let text = OsFs.read_to_string(path);
+        self.file(path);
+        if let Err(err) = &text {
+            match find(path) {
+                Found::Missing => {}
+                // Contents that are not UTF-8 were read.
+                Found::File if err.kind() == io::ErrorKind::InvalidData => {}
+                Found::Dir => self.dir(path),
+                Found::File | Found::Unknown => self.depends_on_more(),
+            }
+        }
+        text
+    }
+
+    fn is_file(&self, path: &Path) -> bool {
+        let found = find(path);
+        match found {
+            Found::File | Found::Missing => self.file(path),
+            Found::Dir => self.dir(path),
+            Found::Unknown => self.depends_on_more(),
+        }
+        matches!(found, Found::File)
+    }
+
+    fn is_dir(&self, path: &Path) -> bool {
+        let found = find(path);
+        match found {
+            Found::Dir => {}
+            Found::File => self.file(path),
+            Found::Missing => self.dir(path),
+            Found::Unknown => self.depends_on_more(),
+        }
+        matches!(found, Found::Dir)
     }
 }
 

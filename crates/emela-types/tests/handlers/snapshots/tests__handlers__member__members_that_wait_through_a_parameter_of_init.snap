@@ -1,0 +1,8 @@
+---
+source: crates/emela-types/tests/handlers/member.rs
+expression: "run(r#\"\neffect Clock {\n  suspend fn sleep(ms: Int) -> ()\n  fn now() -> Int\n}\n\neffect Quick {\n  handler Open(clock: use Clock): ReadFile\n}\n\nfn wait(clock: use Clock) { clock.sleep(1) }\n\nhandler Sleeps: Quick {\n  handler Open: ReadFile {\n    init(clock: use Clock) {\n      clock.sleep(1)\n      wait(clock)\n      Self\n    }\n    fn read(max) { max }\n  }\n}\n\nhandler Reads: Quick {\n  handler Open(at: Int): ReadFile {\n    init(clock: use Clock) { Self(at: clock.now()) }\n    fn read(max) { max }\n  }\n}\n\"#)"
+---
+wait: fn(use Clock) -> () uses { clock }
+  clock: use Clock
+`clock.sleep(1)` SuspendingMemberPart { member: "Open", effect: "Quick", call: Op { effect: "Clock", op: "sleep" } }
+`wait(clock)` SuspendingMemberPart { member: "Open", effect: "Quick", call: Fn { callee: Some("wait"), effects: ["Clock"] } }

@@ -1,6 +1,7 @@
 //! Programs compiled to C, built with cc and run. Each `tests/programs/NAME.emel` has the output
 //! of the JS target in `NAME.expected` (the exit code, stdout and stderr, written by running the
-//! program with `emela run`), and the C build must give the same. Every run checks for leaked
+//! program with `emela run`), and the C build must give the same. So must it for the programs of the
+//! generator tests of `emela-driver`, whose snapshots hold that output. Every run checks for leaked
 //! allocations, and runs again with ASan and UBSan when cc supports them.
 //!
 //! The harness is libtest-mimic (`harness = false`), so each program is a test of its own: the
@@ -14,7 +15,7 @@ mod grapheme_break_test;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use common::{PRELUDE, cc, run, to_c};
+use common::{PRELUDE, cc, out_dir, run, run_c, to_c};
 use emela_codegen_c::CErrorKind;
 use libtest_mimic::{Arguments, Trial};
 
@@ -28,12 +29,38 @@ fn main() -> ExitCode {
             callbacks_to_c_are_rejected();
             Ok(())
         }),
+        Trial::test("unicode_tables_header_is_self_contained", || {
+            unicode_tables_header_is_self_contained();
+            Ok(())
+        }),
+        Trial::test("sanitizers_report_undefined_behaviour", || {
+            sanitizers_report_undefined_behaviour();
+            Ok(())
+        }),
     ];
-    for (name, path) in programs() {
+    for (name, path) in emel_files("tests/programs") {
         trials.push(Trial::test(
             format!("programs_behave_as_on_js::{name}"),
             move || {
-                program_behaves_as_on_js(&name, &path);
+                let expected = std::fs::read_to_string(path.with_extension("expected"))
+                    .unwrap_or_else(|_| panic!("{name}.expected is missing"));
+                program_behaves_as_on_js(&name, &path, &expected);
+                Ok(())
+            },
+        ));
+    }
+    for (name, path) in emel_files("../emela-driver/tests/runtime/generators") {
+        trials.push(Trial::test(
+            format!("generators_behave_as_on_js::{name}"),
+            move || {
+                let snapshot = path
+                    .parent()
+                    .unwrap()
+                    .with_file_name(format!("snapshots/tests__runtime__generators__{name}.snap"));
+                let snapshot = std::fs::read_to_string(&snapshot)
+                    .unwrap_or_else(|e| panic!("{}: {e}", snapshot.display()));
+                let expected = snapshot.splitn(3, "---\n").nth(2).expect("a header");
+                program_behaves_as_on_js(&format!("generators_{name}"), &path, expected);
                 Ok(())
             },
         ));
@@ -52,7 +79,8 @@ fn parse_expected(text: &str) -> Expected {
     let (stdout, stderr) = rest.split_once("--- stderr\n").expect("a stderr section");
     Expected {
         code: head
-            .trim_start_matches("exit: ")
+            .trim_start_matches("exit")
+            .trim_start_matches([':', ' '])
             .parse()
             .expect("an exit code"),
         stdout: stdout.to_owned(),
@@ -60,9 +88,9 @@ fn parse_expected(text: &str) -> Expected {
     }
 }
 
-/// The programs of `tests/programs`, sorted by name.
-fn programs() -> Vec<(String, PathBuf)> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs");
+/// The programs of `dir` (relative to this crate), sorted by name.
+fn emel_files(dir: &str) -> Vec<(String, PathBuf)> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(dir);
     let mut programs: Vec<(String, PathBuf)> = std::fs::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -75,20 +103,17 @@ fn programs() -> Vec<(String, PathBuf)> {
 }
 
 /// The program `name` at `path`, built plainly and with the sanitizers in its own directory,
-/// gives its `.expected` result.
-fn program_behaves_as_on_js(name: &str, path: &Path) {
+/// gives the result `expected`.
+fn program_behaves_as_on_js(name: &str, path: &Path, expected: &str) {
     if cc().is_none() {
         return;
     }
     let src = std::fs::read_to_string(path).unwrap();
-    let expected = parse_expected(
-        &std::fs::read_to_string(path.with_extension("expected"))
-            .unwrap_or_else(|_| panic!("{name}.expected is missing")),
-    );
+    let expected = parse_expected(expected);
     let got = run(name, &src).expect("cc is available");
     assert!(
         (got.code, &got.stdout, &got.stderr) == (expected.code, &expected.stdout, &expected.stderr),
-        "\n{name}: expected exit {}\n{}{}\ngot exit {}\n{}{}",
+        "\n{name}: expected exit {}\n--- stdout\n{}--- stderr\n{}\ngot exit {}\n--- stdout\n{}--- stderr\n{}",
         expected.code,
         expected.stdout,
         expected.stderr,
@@ -152,7 +177,8 @@ fn official_grapheme_break_test() {
         ));
     }
     src.push_str("}\n");
-    let got = run("grapheme_break_test", &format!("{PRELUDE}{src}")).expect("cc is available");
+    let out = to_c(&format!("{PRELUDE}{src}")).expect("the program compiles");
+    let got = run_c("grapheme_break_test", &out);
     let failed: Vec<String> = got
         .stdout
         .lines()
@@ -172,11 +198,71 @@ fn official_grapheme_break_test() {
     );
 }
 
+/// The generated tables are a header that a C compiler accepts with nothing before it.
+fn unicode_tables_header_is_self_contained() {
+    let Some(cc) = cc() else {
+        return;
+    };
+    let dir = out_dir("unicode-tables-header");
+    let header = "emela_unicode_tables.h";
+    std::fs::write(
+        dir.join(header),
+        include_str!("../src/emela_unicode_tables.h"),
+    )
+    .unwrap();
+    let output = std::process::Command::new(cc)
+        .args(["-std=c11", "-fsyntax-only", "-x", "c", header])
+        .current_dir(&dir)
+        .output()
+        .expect("cannot start cc");
+    assert!(
+        output.status.success(),
+        "cc rejects {header} on its own:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A build with the sanitizers fails at undefined behaviour, and its stderr says what was wrong,
+/// and where in `main.c`.
+fn sanitizers_report_undefined_behaviour() {
+    let Some(sanitizers) = common::sanitizers() else {
+        return;
+    };
+    let wrong = [
+        (
+            "volatile int n = 2147483647;\n  n = n + 1;",
+            "signed integer overflow",
+        ),
+        (
+            "em_ref volatile o = NULL;\n  volatile int n = EM_SLOT(o, 1, i);",
+            "member access within null pointer",
+        ),
+    ];
+    for (statements, error) in wrong {
+        let mut out = to_c("fn main() { () }\n").unwrap();
+        let main = "int main(int argc, char **argv) {\n";
+        assert_eq!(out.main.matches(main).count(), 1, "{}", out.main);
+        out.main = out.main.replace(main, &format!("{main}  {statements}\n"));
+        let got = common::build_and_run(
+            &out_dir("undefined-behaviour-san"),
+            &out,
+            &["-O0", sanitizers, "-fno-sanitize-recover=all"],
+        );
+        assert_ne!(got.code, 0, "{got:?}");
+        assert!(
+            got.stderr
+                .lines()
+                .any(|line| line.starts_with("main.c:") && line.contains(error)),
+            "the stderr does not name the error of `{statements}`: {got:?}"
+        );
+    }
+}
+
 fn callbacks_to_c_are_rejected() {
     let (kind, message) = error_of(
         r#"
 @external(c, "emela_on")
-fn on(f: fn(Int) -> Int) -> () uses {}
+pure fn on(f: fn(Int) -> Int) -> ()
 
 fn main() { on(|x| x) }
 "#,

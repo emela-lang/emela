@@ -14,30 +14,30 @@ export suspend fn main() -> List[Int] {
   } {
     @dbg[List[Int]](naps([1, 2]: List[Int], ev%2)!)
   }
-  let _%3: Int = with {
-    let h%4: handler Clock = InstantClock()
-  } {
-    @dbg[Int](h%4.Clock#sleep(1)!)
+  let _%3: Int = match Rootstock.Scheduler.in_place[Int, {}](suspend fn(ev%4: evidence) -> Int {
+    with {
+      let h%5: handler Clock = InstantClock()
+    } {
+      @dbg[Int](h%5.Clock#sleep(1)!)
+    }
+  }) {
+    Std.Exit.Exit.Success(value%6) -> value%6
+    Std.Exit.Exit.Failure(cause%7) -> fiber#cause_raise(cause%7)
   }
-  let _%5: Int = with {
-    let h%6: handler Clock = FetchingClock()
+  let _%8: Int = with {
+    let h%9: handler Clock = FetchingClock()
   } {
-    @dbg[Int](h%6.Clock#sleep(1)!)
+    @dbg[Int](h%9.Clock#sleep(1)!)
   }
-  @dbg[List[Int]](List.map[Int, Int, {}, {}]([1]: List[Int], fn(x%7: Int, ev%8: evidence) -> Int {
-    x%7
+  @dbg[List[Int]](List.map[Int, Int, {}, {}]([1]: List[Int], fn(x%10: Int, ev%11: evidence) -> Int {
+    x%10
   }, ()))
 }
 
 fn SystemClock() -> handler Clock {
   handler SystemClock: Clock {
-    sleep: fn(ms%0: Int, resume%1: fn(Int) -> ()) -> () {
-      let resume%2: fn(Int) -> () ev = fn(x%3: Int, ev%4: evidence) -> () {
-        (resume%1)(x%3)
-      }
-      after[{}, {}](ms%0, fn(ev%5: evidence) -> () {
-        (resume%2)(ms%0, ev%5)
-      })
+    sleep: suspend fn(ms%0: Int) -> Int {
+      after(ms%0)!
     }
     now: fn() -> Int {
       0
@@ -54,11 +54,8 @@ suspend fn naps(xs%0: List[Int], ev%1: evidence) -> List[Int] {
 
 fn InstantClock() -> handler Clock {
   handler InstantClock: Clock {
-    sleep: fn(ms%0: Int, resume%1: fn(Int) -> ()) -> () {
-      let resume%2: fn(Int) -> () ev = fn(x%3: Int, ev%4: evidence) -> () {
-        (resume%1)(x%3)
-      }
-      (resume%2)(0, ())
+    sleep: fn(ms%0: Int) -> Int {
+      0
     }
     now: fn() -> Int {
       0
@@ -68,11 +65,8 @@ fn InstantClock() -> handler Clock {
 
 fn FetchingClock() -> handler Clock {
   handler FetchingClock: Clock {
-    sleep: suspend fn(ms%0: Int, resume%1: fn(Int) -> ()) -> () {
-      let resume%2: fn(Int) -> () ev = fn(x%3: Int, ev%4: evidence) -> () {
-        (resume%1)(x%3)
-      }
-      (resume%2)(@String.length(fetch_text("x")!), ())
+    sleep: suspend fn(ms%0: Int) -> Int {
+      @String.length(fetch_text("x")!)
     }
     now: fn() -> Int {
       0

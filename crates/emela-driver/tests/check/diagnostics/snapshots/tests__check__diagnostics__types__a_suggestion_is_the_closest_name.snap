@@ -1,0 +1,50 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/types.rs
+expression: "render(&analysis.diagnostics, &analysis.sources, false)"
+---
+error[E2102]: module `Std.Shape` has no `Uint64`
+   ╭─[ main.emel:2:26 ]
+   │
+ 2 │ import Std.Shape.{Shape, Uint64}
+   │                          ───┬──  
+   │                             ╰──── 
+───╯
+   = help: did you mean `UInt64`?
+
+error[E2101]: cannot find type `Uint64` in this scope
+   ╭─[ main.emel:5:6 ]
+   │
+ 5 │   a: Uint64 = 1
+   │      ───┬──  
+   │         ╰──── 
+───╯
+   = help: did you mean `UInt64`?
+
+error[E2102]: module `Std.Dynamic` has no `uin`
+   ╭─[ main.emel:6:15 ]
+   │
+ 6 │   b = Dynamic.uin
+   │               ─┬─  
+   │                ╰─── 
+───╯
+   = help: did you mean `uint`?
+
+error[E2102]: module `Std.Shape` has no `Uint64`
+   ╭─[ main.emel:7:13 ]
+   │
+ 7 │   c = Shape.Uint64
+   │             ───┬──  
+   │                ╰──── 
+───╯
+   = help: did you mean `UInt64`?
+
+error[E2102]: enum `Shape` has no `Uint64`
+   ╭─[ main.emel:8:19 ]
+   │
+ 8 │   d = Shape.Shape.Uint64
+   │                   ───┬──  
+   │                      ╰──── 
+───╯
+   = help: did you mean `UInt64`?
+
+5 errors

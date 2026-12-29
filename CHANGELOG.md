@@ -7,6 +7,46 @@ bump may include breaking language changes while the language stabilizes).
 
 ## [Unreleased]
 
+## [0.29.3](https://github.com/emela-lang/emela/compare/v0.29.2...v0.29.3) - 2026-12-26
+
+### Added
+
+- with と layer の項目で，何かを作る・走らせるものに () を書けるようにする ([#1241](https://github.com/emela-lang/emela/pull/1241)) (by @Allianaab2m)
+- emela build / run / test に --profile を足し，時間の使われ方を Emela の関数ごとに出す ([#1205](https://github.com/emela-lang/emela/pull/1205)) (by @Allianaab2m)
+
+### Fixed
+
+- *(resolve)* 有効にしていない experimental の名前を「did you mean」で勧めないようにする ([#1225](https://github.com/emela-lang/emela/pull/1225)) (by @Nyanziba)
+- *(types)* 有効にしていない experimental の関数を method call と補完から隠す ([#1173](https://github.com/emela-lang/emela/pull/1173)) (by @Nyanziba)
+- *(types)* 同じ with の初期化順で，推論した型引数と task の capability による依存を見落とさないようにする ([#1160](https://github.com/emela-lang/emela/pull/1160)) (by @somnicattus)
+- *(types)* テストで位置のない型診断を捨てず，エラータグ経由の E4405 に位置を付ける ([#1159](https://github.com/emela-lang/emela/pull/1159)) (by @somnicattus)
+- *(types)* 要素が 2 つに満たないタプルで型検査が panic しないようにする ([#1155](https://github.com/emela-lang/emela/pull/1155)) (by @somnicattus)
+- *(wasm)* Std.FileSystem が読み込みに使ったメモリを返すようにする ([#1229](https://github.com/emela-lang/emela/pull/1229)) (by @Nyanziba)
+- State.run の body に if や match を直に書いても，選んだ関数の失敗と中断を見落とさないようにする ([#1211](https://github.com/emela-lang/emela/pull/1211)) (by @Nyanziba)
+- *(core)* accept branches that share a binder when a copy is renamed ([#1187](https://github.com/emela-lang/emela/pull/1187)) (by @Nyanziba)
+- *(core)* 型パラメータを型引数に含む capability のフィールドを単相化できるようにする ([#1165](https://github.com/emela-lang/emela/pull/1165)) (by @Allianaab2m)
+- *(core)* 型パラメータを持つ handler の loop と local fn に，handler の型パラメータを引き継ぐ ([#1163](https://github.com/emela-lang/emela/pull/1163)) (by @Allianaab2m)
+- *(lir)* 腕の多い match で ownership の解析がデバッグ版を止めないようにする ([#1222](https://github.com/emela-lang/emela/pull/1222)) (by @Nyanziba)
+- *(js)* ループを抜ける式の `Array.set` で，前の配列を書き換えないようにする ([#1186](https://github.com/emela-lang/emela/pull/1186)) (by @Nyanziba)
+- 中断された呼び出し側が，操作の実装の release が終わるのを待つようにする ([#1158](https://github.com/emela-lang/emela/pull/1158)) (by @Allianaab2m)
+- tasks.start に渡した関数が，数だけのレコードや組を返しても，native と WASM が落ちないようにする ([#1213](https://github.com/emela-lang/emela/pull/1213)) (by @Nyanziba)
+- *(core)* 値で持つレコードを引数に取る状態機械の resume 関数で，空の値を複合リテラルで書く ([#1164](https://github.com/emela-lang/emela/pull/1164)) (by @Allianaab2m)
+- *(driver)* native の build で Float の積と和を 1 回の丸めにまとめさせない ([#1184](https://github.com/emela-lang/emela/pull/1184)) (by @Nyanziba)
+
+### Other
+
+- *(lir)* 配列のループを，確認の要らない回だけ別のループで回す ([#1188](https://github.com/emela-lang/emela/pull/1188)) (by @Nyanziba)
+- Bytes.get をすぐに match か Option.or で読むとき，Option を作らないようにする ([#1203](https://github.com/emela-lang/emela/pull/1203)) (by @Nyanziba)
+- Array.repeat で，配列に写すだけのリストを作らないようにする ([#1202](https://github.com/emela-lang/emela/pull/1202)) (by @Nyanziba)
+- *(core)* 配列の演算の連なりを 1 つのループにまとめる ([#1197](https://github.com/emela-lang/emela/pull/1197)) (by @Allianaab2m)
+- 数値だけの Option を持ち回る fold で，箱を作らないようにする ([#1196](https://github.com/emela-lang/emela/pull/1196)) (by @Allianaab2m)
+- Array の走査と並べ替えで，リストと箱を作らないようにする ([#1175](https://github.com/emela-lang/emela/pull/1175)) (by @Nyanziba)
+- *(lir)* 捕獲した配列を確認つきで読むとき，要素ごとに参照カウントを増減しないようにする ([#1189](https://github.com/emela-lang/emela/pull/1189)) (by @Nyanziba)
+- *(js)* $scmp を charCodeAt ベースにして割り当てをなくす ([#1223](https://github.com/emela-lang/emela/pull/1223)) (by @TwoSquirrels)
+- *(js)* ループで持ち回る Float を，V8 が数のまま持てるようにする ([#1204](https://github.com/emela-lang/emela/pull/1204)) (by @Nyanziba)
+- *(c)* Float.to_string の桁数を 15 桁から試す ([#1227](https://github.com/emela-lang/emela/pull/1227)) (by @Nyanziba)
+- *(driver)* profile の E9104 のテストが -O2 で終わらないのを直す ([#1217](https://github.com/emela-lang/emela/pull/1217)) (by @Allianaab2m)
+
 ## [0.29.2](https://github.com/emela-lang/emela/compare/v0.29.1...v0.29.2) - 2026-12-19
 
 ### Added

@@ -1,6 +1,6 @@
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
-fn print(s: String) -> () uses {}
+pure fn print(s: String) -> ()
 
 effect Log {
   fn log(msg: String) -> ()
@@ -46,13 +46,13 @@ handler Plain(): Log {
 }
 
 fn main() {
-  with Tagged(tag: "a"), Counter {
+  with Tagged(tag: "a"), Counter() {
     (use Log).log("next #{(use Count).next()}")
   }
-  with Quiet {
+  with Quiet() {
     (use Log).log("hi")
   }
-  with Plain {
+  with Plain() {
     (use Log).log("hi")
   }
 }

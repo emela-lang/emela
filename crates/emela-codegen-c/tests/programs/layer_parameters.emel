@@ -158,7 +158,7 @@ layer InnerCap(f: use Files) {
 }
 
 layer AppFiles(conf: String, fs: use Files) {
-  InnerFiles
+  InnerFiles()
   Files.Open(path: conf)
   InnerCap(f: fs)
 }
@@ -188,7 +188,7 @@ fn main() {
     _ = dbg(db.url())
     _ = dbg(cache.info())
   }
-  with EmptyParens {
+  with EmptyParens() {
     db <- Db
     _ = dbg(db.url())
   }
@@ -208,14 +208,14 @@ fn main() {
   }
 
   # 4. Handler members in a layer: E.M uses inner InnerFiles (or override), c.M uses outer cap.
-  with outer = OuterFiles {
+  with outer = OuterFiles() {
     with AppFiles(conf: "a.toml", fs: outer) {
       rf <- ReadFile
       sf <- ScratchFile
       _ = dbg(rf.read())
       _ = dbg(sf.name())
     }
-    with AppFiles(conf: "b.toml", fs: outer), AltFiles {
+    with AppFiles(conf: "b.toml", fs: outer), AltFiles() {
       rf <- ReadFile
       sf <- ScratchFile
       _ = dbg(rf.read())

@@ -1,15 +1,13 @@
-//! Perceus reuse end to end (C4/PR-042): with `LirRules::reuse` on, native C and WASM build and
+//! Perceus reuse end to end (C4): with `LirRules::reuse` on, native C and WASM build and
 //! run the same program with the same observable result as the build without reuse, the C build
 //! allocates fewer objects, and the emitted code differs (the reuse reached the backends).
 //!
-//! The program rebuilds a record in a tail function; the old record is read by nothing but its
-//! drop. A second function rebuilds a single-variant record whose scalar fields the C backend
-//! holds by value: the LIR marks it too, but there is no block to reuse on C, so the emitted
-//! struct copy must not change. A third rebuilds a record with a `String` field, which tests that
-//! the old reference field is released before it is overwritten. The native build compiles the
-//! runtime with its leak check (`-DEMELA_LEAK_CHECK`), so a block kept alive or released twice
-//! shows up as an observable failure, and with the allocation report (`-DEMELA_ALLOC_STATS`), so
-//! the number of allocations is measured, not guessed.
+//! The programs rebuild a record that nothing reads any more, one with scalar fields and one with a
+//! `String` field (an old field that reuse forgot to release would leak), and update trees and
+//! lists that are held once and held twice: a value held twice must come out unchanged. The native
+//! build compiles the runtime with its leak check (`-DEMELA_LEAK_CHECK`), so a block kept alive or
+//! released twice shows up as an observable failure, and with the allocation report
+//! (`-DEMELA_ALLOC_STATS`), so the number of allocations is measured, not guessed.
 //!
 //! Needs a C compiler (`EMELA_CC` or `cc`) and wasmtime (`EMELA_WASMTIME` or `wasmtime`); a test is
 //! skipped with a message when its toolchain is missing.
@@ -18,8 +16,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use emela_driver::{
-    Analysis, CoreC, CoreWasm, Input, Lower, OsFs, Output, RunOptions, RunOutput, Target,
-    cc_command, js_host_program, run, wasmtime_program,
+    Analysis, CoreWasm, Input, Lower, OsFs, Output, RunOptions, RunOutput, Target, cc_command,
+    js_host_program, run, wasmtime_program,
 };
 use emela_lir::opt::{LirRules, Options};
 
@@ -98,6 +96,89 @@ fn go(i: Int, total: Int) -> Int {
 fn main() {
   dbg(go(0, 0))
   ()
+}
+";
+
+/// Trees and lists with `String`s, updated while they are held once and while a second reference
+/// holds the whole or a part of them. The old versions are printed after the update.
+const SHARED_PROGRAM: &str = "\
+enum Tree {
+  Leaf
+  Node(left: Tree, key: Int, label: String, right: Tree)
+}
+
+fn insert(t: Tree, k: Int, label: String) -> Tree {
+  t match {
+    Leaf -> Node(left: Leaf, key: k, label: label, right: Leaf)
+    Node(left:, key:, label: old, right:) -> if k < key {
+      Node(left: insert(left, k, label), key: key, label: old, right: right)
+    } else if key < k {
+      Node(left: left, key: key, label: old, right: insert(right, k, label))
+    } else {
+      Node(left: left, key: key, label: label, right: right)
+    }
+  }
+}
+
+fn swap(t: Tree) -> Tree {
+  t match {
+    Node(left: Node(left: a, key: x, label: s, right: b), key: y, label: u, right: c) -> {
+      Node(left: a, key: x, label: s, right: Node(left: b, key: y, label: u, right: c))
+    }
+    other -> other
+  }
+}
+
+fn show(t: Tree) -> String {
+  t match {
+    Leaf -> \".\"
+    Node(left:, key:, label:, right:) -> \"(#{show(left)} #{key}#{label} #{show(right)})\"
+  }
+}
+
+fn fill(t: Tree, i: Int, n: Int) -> Tree {
+  if n <= i {
+    t
+  } else {
+    fill(insert(t, i * 37 % 101, \"v#{i}\"), i + 1, n)
+  }
+}
+
+fn mark(xs: List[String], drop_short: Bool) -> List[String] {
+  xs match {
+    [] -> []
+    [x, ..rest] -> if drop_short && String.byte_size(x) < 3 {
+      mark(rest, drop_short)
+    } else {
+      [\"#{x}!\", ..mark(rest, drop_short)]
+    }
+  }
+}
+
+fn pairs(xs: List[(Int, String)]) -> List[(String, Int)] {
+  xs match {
+    [] -> []
+    [(n, s), ..rest] -> [(s, n + 1), ..pairs(rest)]
+  }
+}
+
+fn main() {
+  once = fill(Leaf, 0, 200)
+  dbg(show(once))
+  before = fill(Leaf, 0, 20)
+  after = insert(insert(before, 37, \"new\"), 500, \"added\")
+  dbg(show(before))
+  dbg(show(after))
+  dbg(show(swap(after)))
+  dbg(show(after))
+  xs = [\"a#{1}\", \"long#{2}\", \"b#{3}\"]
+  dbg(mark(xs, True))
+  dbg(mark(xs, False))
+  dbg(xs)
+  dbg(mark(mark([\"c#{4}\", \"longer#{5}\"], False), True))
+  ps = [(1, \"p#{1}\"), (2, \"q#{2}\")]
+  dbg(pairs(ps))
+  dbg(ps)
 }
 ";
 
@@ -197,7 +278,7 @@ fn run_native(path: &Path, options: Options, name: &str) -> (Outcome, String) {
     flags.push("-DEMELA_LEAK_CHECK".to_owned());
     flags.push("-DEMELA_ALLOC_STATS".to_owned());
     let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
-    let mut backend = CoreC::with_cc(cc, &flags).with_lir_options(options);
+    let mut backend = crate::c_common::with_cached_runtime(&cc, &flags).with_lir_options(options);
     let input = Input::resolve(&OsFs, path).unwrap();
     let dir = out_dir(name);
     let run_options = RunOptions {
@@ -394,4 +475,41 @@ fn reuse_releases_a_reference_field_on_wasm() {
     assert_eq!(on.0, 0, "the build with reuse fails: {on:?}");
     assert_eq!(off, on, "reuse changed what the program observes");
     assert_ne!(off_wasm, on_wasm, "reuse did not reach the WASM backend");
+}
+
+/// Values held once are updated in place and values held twice are not: every version prints the
+/// same with and without reuse, nothing leaks, and fewer objects are allocated.
+#[test]
+fn reuse_never_writes_into_a_value_held_twice() {
+    if !have_cc() {
+        return;
+    }
+    let path = source_of(SHARED_PROGRAM, "native-shared");
+    let (off, _) = run_native(&path, no_reuse_options(), "native-shared-off");
+    let (on, _) = run_native(&path, reuse_options(), "native-shared-on");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+
+    assert_eq!(off.0, 0, "the build without reuse fails: {off:?}");
+    assert_eq!(on.0, 0, "the build with reuse fails: {on:?}");
+    assert_eq!(off.1, on.1, "reuse changed stdout");
+    let (off_total, on_total) = (allocations(&off.2), allocations(&on.2));
+    assert!(
+        on_total < off_total,
+        "{on_total} of {off_total} allocations"
+    );
+}
+
+/// The same on WASM, where the cells of trees, lists and tuples have different sizes.
+#[test]
+fn reuse_never_writes_into_a_value_held_twice_on_wasm() {
+    if !have_wasmtime() {
+        return;
+    }
+    let path = source_of(SHARED_PROGRAM, "wasm-shared");
+    let (off, _) = run_wasm(&path, no_reuse_options(), "wasm-shared-off");
+    let (on, _) = run_wasm(&path, reuse_options(), "wasm-shared-on");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+
+    assert_eq!(off.0, 0, "the build without reuse fails: {off:?}");
+    assert_eq!(off, on, "reuse changed what the program observes");
 }

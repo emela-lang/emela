@@ -1,0 +1,29 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/generators.rs
+expression: "rendered(r#\"import Std.Generator.{Generator, Yield}\n\nfn kept() {\n  with g = Generator(|out, _: ()| {\n    out.yield(1)\n    out\n  }) {\n    _ = g.next(())\n    ()\n  }\n}\n\nfn bound() {\n  source = |out: use Yield[Int, ()]| out.yield(1)\n  for x <- source { dbg(x) }\n}\n\nfn main() { () }\n\"#)"
+---
+error[E4405]: capability `out` leaves the function that received it
+   ╭─[ src/main.emel:6:5 ]
+   │
+ 4 │ ╭─▶   with g = Generator(|out, _: ()| {
+   ┆ ┆   
+ 7 │ ├─▶   }) {
+   │ │            
+   │ ╰──────────── received by this function
+   │
+   ├─[ src/main.emel:6:5 ]
+   │
+ 6 │     out
+   │     ─┬─  
+   │      ╰─── 
+───╯
+
+error[E4405]: capability `out` leaves the function that received it
+    ╭─[ src/main.emel:15:12 ]
+    │
+ 15 │   for x <- source { dbg(x) }
+    │            ───┬──  
+    │               ╰──── received by this function
+────╯
+
+2 errors

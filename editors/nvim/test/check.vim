@@ -96,6 +96,9 @@ call s:Expect('fn abs', 'abs', 'emelaFuncDecl')
 " Effects and handlers
 call s:Expect('effect Users', 'effect', 'emelaEffectDecl')
 call s:Expect('effect Users', 'Users', 'emelaTypeDecl')
+call s:Expect('pure fn sin', 'pure', 'emelaStorageClass')
+call s:Expect('pure fn sin', 'fn', 'emelaKeyword')
+call s:Expect('pure fn sin', 'sin', 'emelaFuncDecl')
 call s:Expect('suspend fn find', 'suspend', 'emelaStorageClass')
 call s:Expect('suspend fn find', 'find', 'emelaFuncDecl')
 call s:Expect('suspend fn find', 'fails', 'emelaContextual')
@@ -107,6 +110,9 @@ call s:Expect('handler PostgresUsers', 'PostgresUsers', 'emelaTypeDecl')
 call s:Expect('handler PostgresUsers', 'Users', 'emelaType', 2)
 call s:Expect('  init {', 'init', 'emelaContextual')
 call s:Expect('  release {', 'release', 'emelaContextual')
+call s:Expect('fn query by', 'query', 'emelaFuncDecl')
+call s:Expect('fn query by', 'by', 'emelaDelegationBy')
+call s:Expect('fn by(self', 'by', 'emelaFuncDecl')
 call s:Expect('Self(conn: connect', 'Self', 'emelaSelf')
 call s:Expect('Self(conn: connect', 'connect', 'emelaFunctionCall')
 call s:Expect('close(self', 'self', 'emelaSelf')
@@ -187,7 +193,7 @@ call s:Expect('r = x escape', 'fail', 'emelaException')
 call s:Expect('assert self', 'assert', 'emelaStatement')
 call s:Expect('assert self', 'Self', 'emelaSelf')
 
-" `await` is not reserved (spec 3.3): it is the name of an operation of Deferred.
+" `await` is not reserved (spec 3.3): it is an ordinary name.
 call s:Expect('waited = ', 'await', 'emelaFunctionCall')
 call s:Expect('waited = ', 'await', 'emelaFunctionCall', 2)
 call s:Expect('awaiting = ', 'await', '')
@@ -197,6 +203,10 @@ call s:Expect('greeting = load(id) match', 'load', 'emelaFunctionCall')
 call s:Expect('greeting = load(id) match', 'match', 'emelaConditional')
 " The guard of an arm is written after `where` (spec 6.5).
 call s:Expect('Some(user) where', 'where', 'emelaConditional')
+" An ensure statement (Experimental `ensure`).
+call s:Expect('ensure Some(limit)', 'ensure', 'emelaConditional')
+call s:Expect('ensure Some(limit)', 'where', 'emelaConditional')
+call s:Expect('ensure Some(limit)', 'instead', 'emelaConditional')
 call s:Expect('Some(user) ->', 'Some', 'emelaPreludeConstructor')
 call s:Expect('Some(user) ->', '->', 'emelaOperator')
 call s:Expect('None -> "guest"', '"guest"', 'emelaString')
@@ -206,6 +216,11 @@ call s:Expect('first = users', 'u|', 'emelaClosureParam')
 call s:Expect('flags = True', '||', 'emelaOperator')
 call s:Expect('first = users', 'match', 'emelaConditional')
 call s:Expect('first = users', 'None', 'emelaPreludeConstructor')
+call s:Expect('for user <-', 'for', 'emelaRepeat')
+call s:Expect('for user <-', '<-', 'emelaOperator')
+call s:Expect('    break', 'break', 'emelaRepeat')
+" `yield` is not reserved: it is an ordinary name.
+call s:Expect('out.yield(user)', 'yield', 'emelaFunctionCall')
 
 " Declaration keywords and modifiers get the same color as `fn`.
 function! s:ExpectLinked(group, target) abort

@@ -1,8 +1,8 @@
 //! Errors, handlers, stateful handlers and suspension through the `emela run` path.
 
 use emela_core::build::*;
-use emela_core::{BinOp, Builtin, Expr, OpTy, Type, TypeId, WithBind};
-use emela_driver::{DEFECT_EXIT_CODE, INTERRUPTED_EXIT_CODE, RunOutput};
+use emela_core::{BinOp, Builtin, Expr, OpTy, TypeId, WithBind};
+use emela_driver::{DEFECT_EXIT_CODE, RunOutput};
 
 use super::{run_ir, run_source, text};
 
@@ -252,7 +252,8 @@ fn main() {
 
 /// Declarations for end-to-end checks of stateful handlers and layers (spec 8.4, 8.5). `Pool`
 /// prints to `Console` on init and release. `Fragile` panics on release.
-const STATEFUL: &str = r#"import Std.Console.{Console, SystemConsole}
+const STATEFUL: &str = r#"import Std.Queue.{Queue, QueueClosed}
+import Std.Console.{Console, SystemConsole}
 import Std.Clock.{Clock, SystemClock}
 
 error DbDown
@@ -305,15 +306,15 @@ handler Spare: Users {
 
 handler Fragile: Wait {
   release { panic("close failed") }
-  suspend fn forever(resume) { resume(()) }
+  fn forever() { () }
 }
 
 handler Stuck: Wait {
-  suspend fn forever(resume) { () }
+  fn forever() { (use Queue[()]).take() escape { QueueClosed -> panic("closed") } }
 }
 
 layer AppLive {
-  Pool
+  Pool()
   EnvConfig
 }
 "#;
@@ -330,10 +331,10 @@ fn stateful_handlers_and_layers_run() {
     let output = run_stateful(
         "stateful",
         r#"fn main() {
-  with SystemConsole, AppLive {
+  with SystemConsole, AppLive() {
     (use Console).print_line((use Users).find(1))
   }
-  with SystemConsole, AppLive, Spare {
+  with SystemConsole, AppLive(), Spare() {
     (use Console).print_line((use Users).find(2))
   }
 }
@@ -366,7 +367,7 @@ fn failing_init_releases_what_was_initialized() {
 }
 
 fn main() {
-  with SystemConsole, SpareFirst, Pool {
+  with SystemConsole, SpareFirst(), Pool() {
     (use Console).print_line("body")
   }
 }
@@ -385,7 +386,7 @@ fn release_defects_follow_the_body() {
     let output = run_stateful(
         "stateful-release-defect",
         r#"fn main() {
-  with SystemConsole, EnvConfig, Pool, Fragile {
+  with SystemConsole, EnvConfig, Pool(), Fragile() {
     (use Wait).forever()
   }
 }
@@ -405,7 +406,7 @@ fn release_defects_follow_the_body() {
     let output = run_stateful(
         "stateful-release-note",
         r#"fn main() {
-  with SystemConsole, Fragile { panic("boom") }
+  with SystemConsole, Fragile() { panic("boom") }
 }
 "#,
     );
@@ -419,27 +420,27 @@ fn release_defects_follow_the_body() {
 }
 
 #[test]
-fn interrupted_main_releases_first() {
+fn exhausted_main_releases_first() {
     // A main unwound while suspended also runs the releases of open `with`s from the inside out,
-    // then ends as `interrupted` (spec 14.5). The same holds for a non-suspending main ($sync) and
-    // a main that could be resumed later.
+    // then ends with the defect of the exhaustion. The same holds for a non-suspending main ($sync) and
+    // a main that could wait.
     for (name, main) in [
         (
             "stateful-interrupted",
-            "fn main() {\n  with SystemConsole, AppLive, Stuck { (use Wait).forever() }\n}\n",
+            "fn main() {\n  with SystemConsole, AppLive(), Queue[()](capacity: 1), Stuck { (use Wait).forever() }\n}\n",
         ),
         (
             "stateful-interrupted-async",
-            "fn main() {\n  with SystemConsole, SystemClock, AppLive, Stuck {\n    (use Clock).sleep(1)\n    (use Wait).forever()\n  }\n}\n",
+            "fn main() {\n  with SystemConsole, SystemClock, AppLive(), Queue[()](capacity: 1), Stuck {\n    (use Clock).sleep(1)\n    (use Wait).forever()\n  }\n}\n",
         ),
     ] {
         let output = run_stateful(name, main);
         assert_eq!(
             (output.code, text(&output.stdout), text(&output.stderr)),
             (
-                INTERRUPTED_EXIT_CODE,
+                DEFECT_EXIT_CODE,
                 "open db://app\nclose db://app\n",
-                "interrupted\n"
+                "defect: deadlock\nnote: the body waits in `take` of `Queue[()]`\n"
             ),
             "{name}"
         );
@@ -544,12 +545,12 @@ fn main() {
     insta::assert_snapshot!(text(&output.stdout));
 }
 
-use crate::runtime::suspend;
+use crate::runtime::{scheduled, suspend};
 
 #[test]
 fn suspended_main_waits_for_promises() {
     // A suspended main waits on the event loop, resumes and finishes.
-    let mut m = emela_core::Module::new();
+    let mut m = scheduled::module();
     let resolve = suspend::resolve(&mut m);
     suspend::main(
         &mut m,
@@ -565,7 +566,7 @@ fn suspended_main_waits_for_promises() {
             )],
         ),
     );
-    let output = run_ir("suspend-promise", m);
+    let output = run_ir("suspend-promise", scheduled::reached(&m));
     assert_eq!(
         (output.code, text(&output.stdout), text(&output.stderr)),
         (0, "", "42\n")
@@ -573,11 +574,11 @@ fn suspended_main_waits_for_promises() {
 }
 
 #[test]
-fn dropped_resume_interrupts_main() {
-    // A main that ends without a resume gives `interrupted` and exit code 130 (spec 14.5).
-    let mut m = emela_core::Module::new();
+fn a_wait_that_never_ends_is_a_defect() {
+    // A main whose wait the host never completes ends with a defect and exit code 101.
+    let mut m = scheduled::module();
     let (never, wait) = suspend::never(&mut m);
-    let h = m.local("h", Type::Handler(wait));
+    let h = m.local("h", m.handler_type(wait));
     suspend::main(
         &mut m,
         TypeId::UNIT,
@@ -586,23 +587,27 @@ fn dropped_resume_interrupts_main() {
             body: Box::new(suspend::forever(wait, h)),
         },
     );
-    let output = run_ir("suspend-interrupted", m);
+    let output = run_ir("suspend-interrupted", scheduled::reached(&m));
     assert_eq!(
         (output.code, text(&output.stdout), text(&output.stderr)),
-        (INTERRUPTED_EXIT_CODE, "", "interrupted\n")
+        (
+            DEFECT_EXIT_CODE,
+            "",
+            "defect: the host will not complete `pending`\nnote: a task waits for `pending`\n"
+        )
     );
 }
 
 #[test]
-fn dropped_main_releases_before_interrupted() {
-    // A main unwound while suspended also runs the releases of open `with`s, then ends as
-    // `interrupted` (spec 14.5).
-    let mut m = emela_core::Module::new();
+fn exhausted_main_releases_before_the_defect() {
+    // A main unwound while suspended also runs the releases of open `with`s, then ends with the
+    // defect of the exhaustion.
+    let mut m = scheduled::module();
     let (never, wait) = suspend::never(&mut m);
     let log = suspend::log(&mut m);
     let (h, r) = (
-        m.local("h", Type::Handler(wait)),
-        m.local("r", Type::Handler(wait)),
+        m.local("h", m.handler_type(wait)),
+        m.local("r", m.handler_type(wait)),
     );
     let pool = suspend::released(&mut m, log, r, "Pool", "released");
     suspend::main(
@@ -613,10 +618,14 @@ fn dropped_main_releases_before_interrupted() {
             body: Box::new(suspend::forever(wait, h)),
         },
     );
-    let output = run_ir("release-interrupted", m);
+    let output = run_ir("release-interrupted", scheduled::reached(&m));
     assert_eq!(
         (output.code, text(&output.stdout), text(&output.stderr)),
-        (INTERRUPTED_EXIT_CODE, "released\n", "interrupted\n")
+        (
+            DEFECT_EXIT_CODE,
+            "released\n",
+            "defect: the host will not complete `pending`\nnote: a task waits for `pending`\n"
+        )
     );
 }
 
@@ -624,7 +633,7 @@ fn dropped_main_releases_before_interrupted() {
 fn defects_after_resuming_and_in_callbacks() {
     // A defect after resuming and a defect inside a host callback both end as defects
     // (spec 7.5).
-    let mut m = emela_core::Module::new();
+    let mut m = scheduled::module();
     let resolve = suspend::resolve(&mut m);
     let x = m.local("_", TypeId::INT);
     suspend::main(
@@ -636,19 +645,19 @@ fn defects_after_resuming_and_in_callbacks() {
             builtin(Builtin::Panic, vec![string("after")]),
         ),
     );
-    let output = run_ir("suspend-defect", m);
+    let output = run_ir("suspend-defect", scheduled::reached(&m));
     assert_eq!(
         (output.code, text(&output.stderr)),
         (DEFECT_EXIT_CODE, "defect: after\n")
     );
 
     // main stays suspended while a setTimeout callback panics. This is not `interrupted`.
-    let mut m = emela_core::Module::new();
+    let mut m = scheduled::module();
     let set_timeout = suspend::set_timeout(&mut m);
     let (never, wait) = suspend::never(&mut m);
     let callback = m.fn_type(vec![], TypeId::UNIT);
     let (h, x) = (
-        m.local("h", Type::Handler(wait)),
+        m.local("h", m.handler_type(wait)),
         m.local("_", TypeId::UNIT),
     );
     suspend::main(
@@ -673,7 +682,7 @@ fn defects_after_resuming_and_in_callbacks() {
             )),
         },
     );
-    let output = run_ir("suspend-callback-defect", m);
+    let output = run_ir("suspend-callback-defect", scheduled::reached(&m));
     assert_eq!(
         (output.code, text(&output.stderr)),
         (DEFECT_EXIT_CODE, "defect: late\n")
@@ -741,7 +750,7 @@ handler Keeps(inner: use ReadFile): Holder {
 }
 
 fn main() {
-  with SystemConsole, SystemClock, SlowFiles, Keeps {
+  with SystemConsole, SystemClock, SlowFiles, Keeps() {
     (use Console).print_line("#{(use Holder).total()}")
   }
 }

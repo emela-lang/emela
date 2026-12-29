@@ -1,7 +1,6 @@
 //! Tests for the scalar replacement of records on lowered programs (C5/PR-043): a non-escaping
-//! record of scalars loses its allocation behind `LirRules::sra_records`, while a record that
-//! leaves the function, has a reference field or is nested stays. The flag is off by default, so
-//! the same program keeps its allocation when it is not set.
+//! record loses its allocation behind `LirRules::sra_records`, while a record that leaves the
+//! function or has a field that nothing reads stays, and so does every record without the flag.
 //!
 //! A tag switch on a single-variant record, a record whose construction has a defect or suspension
 //! edge and an escape analysis that answers `Unknown` cannot be produced by lowering: they are
@@ -54,10 +53,12 @@ fn mid(files: &[(&str, &str)], roots: Roots) -> Module {
 fn sra(records: bool) -> Options {
     Options {
         rules: LirRules {
+            array_loops: false,
             sra: true,
             sra_records: records,
             devirt: false,
             sra_closures: false,
+            field_reads: false,
             rc_cleanup: false,
             rc_borrow: false,
             dce: false,
@@ -198,7 +199,7 @@ fn main() { dbg(capture(1)) }
 }
 
 #[test]
-fn a_record_with_a_reference_field_keeps_its_allocation() {
+fn a_record_with_a_reference_field_loses_its_allocation() {
     let mut m = mid(
         &[(
             "main.emel",
@@ -216,10 +217,9 @@ fn main() { dbg(len(\"abc\")) }
         Roots::Exported,
     );
     let stats = opt::run_mid_with(&mut m, sra(true));
-    assert_eq!(stats.sra_records, 0);
-    assert!(stats.sra_deopts > 0);
+    assert!(stats.sra_records > 0);
     verify(&m).expect("SRA left invalid LIR");
-    assert!(text(&m, "len").contains("make"), "{}", text(&m, "len"));
+    assert!(!text(&m, "len").contains("make"), "{}", text(&m, "len"));
 }
 
 #[test]

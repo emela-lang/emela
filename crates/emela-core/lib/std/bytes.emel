@@ -10,6 +10,8 @@
 # (Unicode 17.0, Table 3-7), the hexadecimal digits, and the impls. Loops are self tail calls
 # (`[fn.loop]`), so long sequences do not use the stack.
 
+import Rootstock.Repr
+
 ## An immutable sequence of bytes.
 @intrinsic
 pub opaque type Bytes
@@ -61,12 +63,8 @@ pub fn encode_utf8(s: String) -> Bytes
 ## The string that `b` encodes in UTF-8. `None` if `b` is not valid UTF-8. A leading BOM is kept
 ## as U+FEFF.
 pub fn decode_utf8(b: Bytes) -> Option[String] {
-  if valid_utf8_from(b, 0) { Some(decode_valid_utf8(b)) } else { None }
+  if valid_utf8_from(b, 0) { Some(Repr.decode_valid_utf8(b)) } else { None }
 }
-
-# The string of bytes already checked to be valid UTF-8.
-@intrinsic
-fn decode_valid_utf8(b: Bytes) -> String
 
 fn valid_utf8_from(b: Bytes, i: Int) -> Bool {
   get(b, i) match {

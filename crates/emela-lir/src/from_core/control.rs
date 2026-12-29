@@ -13,15 +13,13 @@ use crate::ir::{Const, Operand, RuntimeOp, Stmt, Term, Value};
 
 impl<'s> Lower<'s> {
     /// `with`: the bindings in order; each binding with release puts the rest inside `protect`,
-    /// whose cleanup evaluates the release and then marks the handler value released (also when
-    /// the release ends in a defect).
+    /// whose cleanup evaluates the release.
     pub(super) fn with_(&mut self, binds: &[WithBind], body: &Expr) -> R {
         for (i, b) in binds.iter().enumerate() {
             self.bind(b.var, &b.value)?;
             let Some(release) = &b.release else {
                 continue;
             };
-            let handler = self.locals[&b.var].clone();
             self.open();
             let ty = match self.with_(&binds[i + 1..], body) {
                 Ok(v) => {
@@ -34,36 +32,20 @@ impl<'s> Lower<'s> {
             // The release cannot fail (spec 8.4), so it has no failure target.
             let fail = std::mem::take(&mut self.fail);
             // A release that may suspend is not interrupted until it ends (spec 11.4).
-            let hold = may_suspend(&release.body);
+            let hold = release.body.may_suspend();
             self.open();
+            self.let_(
+                TMP,
+                TypeId::UNIT,
+                Value::Runtime {
+                    op: RuntimeOp::Release,
+                    args: vec![Operand::Const(Const::String(release.handler.clone()))],
+                },
+            );
             if hold {
                 self.runtime(RuntimeOp::Hold);
             }
-            self.open();
             let _ = self.expr(&release.body);
-            let released = self.close();
-            self.open();
-            if release.mark
-                && let Some(h) = handler
-            {
-                self.let_(
-                    TMP,
-                    TypeId::UNIT,
-                    Value::Runtime {
-                        op: RuntimeOp::Retire,
-                        args: vec![h, Operand::Const(Const::String(release.handler.clone()))],
-                    },
-                );
-            }
-            if hold {
-                self.runtime(RuntimeOp::Unhold);
-            }
-            let retire = self.close();
-            self.push(Stmt::Protect {
-                dst: None,
-                body: released,
-                cleanup: retire,
-            });
             let cleanup = self.close();
             self.fail = fail;
             let dst = ty.and_then(|t| self.new_var(TMP, t));
@@ -171,20 +153,5 @@ fn op_text(op: BinOp) -> &'static str {
         BinOp::Gt => ">",
         BinOp::Ge => ">=",
         _ => "?",
-    }
-}
-
-/// Whether evaluating `e` may suspend: a suspending call or concurrency operation outside
-/// lambdas (the same test as the JS backend's for a release, spec 11.4).
-fn may_suspend(e: &Expr) -> bool {
-    match e {
-        Expr::Lambda { .. } => false,
-        Expr::Call { suspends: true, .. } => true,
-        Expr::Fiber { op, .. } if op.suspends() => true,
-        _ => {
-            let mut found = false;
-            e.for_each_child(&mut |c| found = found || may_suspend(c));
-            found
-        }
     }
 }

@@ -27,9 +27,9 @@ handler Forward[T](inner: use Cell[T]): Cell[T] {
 handler QueueSink[M](queue: use Queue[M]): Sink[M] {
   init(queue: use Queue[M]) { Self(queue:) }
 
-  suspend fn put(message, resume) {
+  fn put(message) {
     self.queue.offer(message)
-    resume(())
+    ()
   }
 }
 
@@ -39,9 +39,9 @@ type Held[T](cell: use Cell[T])
 handler IntQueueSink(queue: use Queue[Int]): IntSink {
   init(queue: use Queue[Int]) { Self(queue:) }
 
-  suspend fn put_int(message, resume) {
+  fn put_int(message) {
     self.queue.offer(message)
-    resume(())
+    ()
   }
 }
 

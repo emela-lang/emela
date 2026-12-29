@@ -9,10 +9,18 @@ use emela_types::{Prim, Row, Tag, Ty};
 use la_arena::ArenaMap;
 
 use crate::ir::{
-    Arm, Assert, BinOp, Callee, CtorRef, Expr, Lit, Local, OpTy, Pat, StrPart, TypeId, UnOp,
+    Arm, Assert, BinOp, Callee, CtorRef, Expr, Lit, Local, OpTy, Pat, StrPart, Type, TypeId, UnOp,
 };
 
 use super::{Bind, Lowerer, comparison, is_atomic, prim_op_ty};
+
+/// A capability passed as fewer effects (`[effect.use]`).
+struct Narrowed {
+    /// The effects of the capability.
+    have: Vec<Tag>,
+    /// The handlers it is passed as, each with the position of its effect in `have`.
+    picks: Vec<(usize, TypeId)>,
+}
 
 impl<'a> Lowerer<'a> {
     /// `use X` (spec 8.2, 8.3). The handler of the innermost `with` providing X in the same
@@ -142,7 +150,7 @@ impl<'a> Lowerer<'a> {
                 },
             }
         };
-        // start of TaskGroup and Spawn wraps the task function, as at a call (`fiber.rs`).
+        // start of Tasks and Spawn wraps the task function, as at a call (`fiber.rs`).
         if self.is_start_op(tag.def, op) {
             let op_ty = self.expr_ty(id).clone();
             let Some(fork) = self.start_call(Expr::Var(h), &tag, &op_ty, id) else {
@@ -204,23 +212,49 @@ impl<'a> Lowerer<'a> {
         })
     }
 
-    /// A capability passed as fewer effects (`[effect.use]`): the handlers of `wanted`, taken
-    /// from the tuple `value` holds. The other handlers are dropped, so the operations of the
-    /// other effects cannot be reached through the result.
-    pub(super) fn narrow(&mut self, id: ExprId, value: Expr, wanted: &[Tag]) -> Expr {
-        let Some(Ty::Cap(have, _)) = self.types.exprs.get(id).cloned() else {
-            return value;
+    /// What the capability `id` gives when it is passed as the effects `wanted`. `None` when `id` is
+    /// no capability or lacks one of them (the type checker allows neither).
+    fn narrowed(&mut self, id: ExprId, wanted: &[Tag]) -> Option<Narrowed> {
+        let Ty::Cap(have, _) = self.types.exprs.get(id)?.clone() else {
+            return None;
         };
-        let n = have.len();
-        let mut picks: Vec<(usize, TypeId)> = Vec::with_capacity(wanted.len());
+        let mut picks = Vec::with_capacity(wanted.len());
         for w in wanted {
-            let Some(k) = have.iter().position(|h| h.def == w.def) else {
-                return self.unsupported("narrowing a capability", self.hir.exprs[id].span);
-            };
+            let k = have.iter().position(|h| h.def == w.def)?;
             let effect = self.effect_id(&self.key_here(&have[k]));
             let effect = self.module.handler_effect(effect);
             picks.push((k, self.module.handler(effect)));
         }
+        Some(Narrowed { have, picks })
+    }
+
+    /// The type of the value [`Lowerer::expr`] makes for the expression. It is the type of the
+    /// expression, except for a capability passed as fewer effects: that is the value
+    /// [`Lowerer::narrow`] makes of it. What binds an argument to a local takes the local's type
+    /// from here.
+    pub(super) fn value_ty(&mut self, id: ExprId) -> TypeId {
+        if let Some(wanted) = self.types.narrowings.get(id).cloned()
+            && let Some(Narrowed { picks, .. }) = self.narrowed(id, &wanted)
+        {
+            return match picks.as_slice() {
+                [(_, ty)] => *ty,
+                _ => {
+                    let tys = picks.into_iter().map(|(_, ty)| ty).collect();
+                    self.module.tuple(tys)
+                }
+            };
+        }
+        self.ty(self.expr_ty(id))
+    }
+
+    /// A capability passed as fewer effects (`[effect.use]`): the handlers of `wanted`, taken
+    /// from the tuple `value` holds. The other handlers are dropped, so the operations of the
+    /// other effects cannot be reached through the result.
+    pub(super) fn narrow(&mut self, id: ExprId, value: Expr, wanted: &[Tag]) -> Expr {
+        let Some(Narrowed { have, picks }) = self.narrowed(id, wanted) else {
+            return self.unsupported("narrowing a capability", self.hir.exprs[id].span);
+        };
+        let n = have.len();
         if let [(k, ty)] = picks.as_slice() {
             return super::member::tuple_project(value, *k, n, *ty, &mut self.module);
         }
@@ -237,6 +271,15 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// x in the callee `x.f` of a method call: `x.f(a)` is `M.f(x, a)` (`[type.rules]`).
+    fn receiver(&self, callee: ExprId) -> Option<ExprId> {
+        self.types.methods.get(callee)?;
+        match self.hir.exprs[callee].kind {
+            ExprKind::Field { base, .. } => Some(base),
+            _ => None,
+        }
+    }
+
     pub(super) fn expr_kind(&mut self, id: ExprId) -> Expr {
         // `self.hir` is `&'a Program`, so a copy lets us read the HIR without borrowing `self`.
         let hir = self.hir;
@@ -245,13 +288,12 @@ impl<'a> Lowerer<'a> {
             ExprKind::Lit(lit) => self.lit(id, lit),
             ExprKind::Path(res) => self.path(id, *res, e.span),
             ExprKind::Call { callee, args } => {
-                let mut written: Vec<ExprId> = args.iter().map(|a| a.value).collect();
-                // A method call `x.f(a)` is `M.f(x, a)` (`[type.rules]`).
-                if let ExprKind::Field { base, .. } = &hir.exprs[*callee].kind
-                    && self.types.methods.get(*callee).is_some()
-                {
-                    written.insert(0, *base);
-                }
+                let receiver = self.receiver(*callee);
+                // A method reference on the right of `by` does not pass `self` (`[trait.impl]`).
+                let by = hir.delegations.get(id);
+                let skip = receiver.is_some() && by.is_some_and(|by| by.takes_self);
+                let args = args.iter().skip(usize::from(skip)).map(|a| a.value);
+                let written = receiver.into_iter().chain(args).collect();
                 self.call(id, *callee, written)
             }
             ExprKind::Binary {
@@ -260,16 +302,19 @@ impl<'a> Lowerer<'a> {
                 rhs,
             } => {
                 // `x |> f(a)` is `f(x, a)`, and `x |> f` is `f(x)` (spec 6.7).
-                let (callee, mut written) = match &hir.exprs[*rhs].kind {
-                    ExprKind::Call { callee, args } => {
-                        (*callee, args.iter().map(|a| a.value).collect())
-                    }
-                    _ => (*rhs, Vec::new()),
+                // `x |> y.f(a)` is `y.f(x, a)`, and x comes first in the source.
+                let (callee, args) = match &hir.exprs[*rhs].kind {
+                    ExprKind::Call { callee, args } => (*callee, args.as_slice()),
+                    _ => (*rhs, &[][..]),
                 };
-                written.insert(0, *lhs);
+                let written = std::iter::once(*lhs)
+                    .chain(self.receiver(callee))
+                    .chain(args.iter().map(|a| a.value))
+                    .collect();
                 self.call(id, callee, written)
             }
             ExprKind::Binary { op, lhs, rhs } => self.binary(*op, *lhs, *rhs, e.span),
+            ExprKind::Unary { operand, .. } if self.never_returns(*operand) => self.expr(*operand),
             ExprKind::Unary { op, operand } => {
                 let (op, ty) = match op {
                     UnaryOp::Neg => (UnOp::Neg, self.op_ty(*operand)),
@@ -440,7 +485,7 @@ impl<'a> Lowerer<'a> {
             Some(Item::Ctor(_) | Item::Error(_)) => match self.ctors.get(def) {
                 Some(&ctor) if self.module.variant(ctor).fields.is_empty() => Expr::Ctor {
                     ctor,
-                    ty_args: self.ty_args(def, id),
+                    ty_args: self.ctor_ty_args(def, id),
                     args: Vec::new(),
                 },
                 _ => self.wrap_in_lambda(id, span),
@@ -470,6 +515,9 @@ impl<'a> Lowerer<'a> {
     }
 
     pub(super) fn binary(&mut self, op: BinaryOp, lhs: ExprId, rhs: ExprId, span: Span) -> Expr {
+        if self.never_returns(lhs) {
+            return self.expr(lhs);
+        }
         let operand = self.op_ty(lhs);
         let (op, ty) = match op {
             BinaryOp::Add => (BinOp::Add, operand),
@@ -504,6 +552,13 @@ impl<'a> Lowerer<'a> {
             lhs: Box::new(self.expr(lhs)),
             rhs: Box::new(self.expr(rhs)),
         }
+    }
+
+    /// Whether the type of the first operand of an operator is `Never`. Nothing after such an
+    /// operand is evaluated, so the operand stands for the whole expression: there are no
+    /// operators on `Never`.
+    fn never_returns(&self, operand: ExprId) -> bool {
+        matches!(self.expr_ty(operand), Ty::Never)
     }
 
     /// The operand type of `==` on values whose primitive operand type is `operand`:
@@ -586,6 +641,7 @@ impl<'a> Lowerer<'a> {
         let text = self.source_text(c.span);
         if let ExprKind::Binary { op, lhs, rhs } = &c.kind
             && let Some(bin) = comparison(*op)
+            && !self.never_returns(*lhs)
         {
             let ty = self.ty(self.expr_ty(*lhs));
             let op_ty = match (self.op_ty(*lhs), bin) {
@@ -718,8 +774,9 @@ impl<'a> Lowerer<'a> {
             })
             .collect();
         // The update has the constructed type, whose arguments are the enum's.
-        let ty_args = match self.expr_ty(id) {
-            Ty::Named(_, tys) => tys.iter().map(|t| self.ty(t)).collect(),
+        let ty = self.ty(self.expr_ty(id));
+        let ty_args = match self.module.ty(ty) {
+            Type::Enum(_, args) => args.clone(),
             _ => Vec::new(),
         };
         let value = Expr::Ctor {

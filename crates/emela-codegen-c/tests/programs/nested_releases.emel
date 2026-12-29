@@ -1,0 +1,60 @@
+# Every way out of a with inside other ones, whose releases may fail too: with a value, with an error, and with
+# a defect raised at one of several points.
+import Std.Cause.{Cause}
+import Std.Exit.{Exit, Failure, Success}
+
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+pure fn print(s: String) -> ()
+
+error Stop(at: Int) derive Show
+
+effect Res {
+  fn size() -> Int
+}
+
+handler Open(name: String, breaks: Bool): Res {
+  init(name: String, breaks: Bool) { Self(name:, breaks:) }
+  fn size() { String.length(self.name) }
+  release {
+    print("close #{self.name}")
+    if self.breaks { panic("cannot close #{self.name}") } else { () }
+  }
+}
+
+## Raises a defect at step `at`, or fails at step `-at`.
+fn step(at: Int, n: Int) -> Int fails Stop {
+  if at == n { panic("step #{n}") } else { () }
+  if at + n == 0 { fail Stop(n) } else { () }
+  n
+}
+
+## The bits of `broken` say which releases fail.
+fn nested(at: Int, broken: Int) -> Int fails Stop {
+  with a = Open("a", broken % 2 == 1) {
+    one = step(at, 1)
+    two = with b = Open("b", broken / 2 % 2 == 1) {
+      three = with c = Open("c", broken / 4 == 1) {
+        step(at, 2) + 12 / (at - 3) + c.size()
+      }
+      three + step(at, 4) + b.size()
+    }
+    one + two + step(at, 5) + a.size()
+  }
+}
+
+fn show(at: Int, broken: Int) -> () {
+  if broken == 8 {
+    ()
+  } else {
+    Exit.attempt(|| nested(at, broken)) match {
+      Success(n) -> print("#{at} #{broken}: #{n}")
+      Failure(c) -> print("#{at} #{broken}: #{Cause.to_string(c)}")
+    }
+    show(at, broken + 1)
+  }
+}
+
+fn main() {
+  List.each([-2, 0, 1, 2, 3, 4, 5], |at| show(at, 0))
+}

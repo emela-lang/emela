@@ -5,7 +5,7 @@ import Std.Console.{Console}
 import Std.Process.{Process, Stdin}
 
 fn main() {
-  with Process {
+  with Process() {
     stdin <- Stdin
     console <- Console
     console.print_line("#{stdin.read_line()}")

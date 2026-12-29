@@ -254,7 +254,7 @@ effect Logger {
 
 fn nothing() { with Pass { () } }
 
-fn unknown() { with Blank { () } }
+fn unknown() { with Blank() { () } }
 
 fn declared() -> () uses { State[Int] } { with Pass { () } }
 
@@ -295,7 +295,22 @@ layer Missing {
 
 fn count() -> Int uses { State[Int] } { (use State[Int]).get() }
 
-fn main() { State.run([], || with AppTest { count() }) }
+fn main() { State.run([], || with AppTest() { count() }) }
+"#
+    ));
+}
+
+/// A layer whose item has undetermined type arguments (E4107) is opened by a definition of a
+/// later group: the error is reported once, at the layer.
+#[test]
+fn opened_layer_not_determined() {
+    insta::assert_snapshot!(repo(
+        r#"
+layer Empty {
+  Constant(value: [])
+}
+
+fn main() { with Empty() { () } }
 "#
     ));
 }

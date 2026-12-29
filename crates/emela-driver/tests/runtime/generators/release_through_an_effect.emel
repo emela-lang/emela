@@ -1,0 +1,48 @@
+# A release reaches a `yield` through an operation of another effect, whose handler has the capability
+# (`[api.std.generator]`, `[dyn.suspend]`).
+import Std.Cause
+import Std.Exit
+import Std.Exit.{Failure, Success}
+import Std.Generator.{Yield}
+
+effect Log { suspend fn log(n: Int) -> () }
+
+handler Yielding(out: use Yield[Int, ()]): Log {
+  init(out: use Yield[Int, ()]) { Self(out:) }
+  fn log(n) { self.out.yield(n) }
+}
+
+effect Mark { fn mark() -> () }
+
+handler Logs: Mark {
+  fn mark() { () }
+  release {
+    l <- Log
+    l.log(9)
+    dbg("logged")
+    ()
+  }
+}
+
+fn body(out: use Yield[Int, ()]) -> () uses { Io } {
+  with Yielding(out) {
+    with Logs() { out.yield(1) }
+  }
+}
+
+fn main() {
+  # The body runs to its end: the value of the release goes to `next`.
+  for x <- body { dbg(x) }
+  # The generator is closed: no `next` comes for the `yield` of the release.
+  closed = Exit.attempt(
+    || for x <- body {
+      dbg(x)
+      break
+    },
+  )
+  closed match {
+    Success(_) -> dbg("ended")
+    Failure(c) -> dbg(Cause.to_string(c))
+  }
+  ()
+}

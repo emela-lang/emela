@@ -14,37 +14,36 @@ fn greet(name: String) -> () uses { Stdout, Stderr } {
 
 @test
 fn greets() {
-  ((_, err), out) = State.run(StdoutText(text: ""), || {
-    State.run(StderrText(text: ""), || with TestStdout, TestStderr { greet("alice") })
-  })
-  assert out.text == "Hello, alice!\n"
-  assert err.text == "greeted alice\n"
+  with State(StdoutText(text: "")), State(StderrText(text: "")), TestStdout, TestStderr {
+    greet("alice")
+    out <- State[StdoutText]
+    assert out.get().text == "Hello, alice!\n"
+    err <- State[StderrText]
+    assert err.get().text == "greeted alice\n"
+  }
 }
 
 @test
 fn print_appends_as_is_and_print_line_appends_a_newline() {
-  (_, out) = State.run(StdoutText(text: "x"), || {
-    with TestStdout {
-      s <- Stdout
-      s.print("a")
-      s.print_line("b")
-      s.print("")
-      s.print_line("")
-      s.print("c\r\nd\n")
-    }
-  })
-  assert out.text == "xab\n\nc\r\nd\n"
+  with State(StdoutText(text: "x")), TestStdout {
+    s <- Stdout
+    s.print("a")
+    s.print_line("b")
+    s.print("")
+    s.print_line("")
+    s.print("c\r\nd\n")
+    out <- State[StdoutText]
+    assert out.get().text == "xab\n\nc\r\nd\n"
+  }
 }
 
 @test
 fn stderr_has_its_own_state() {
-  (_, err) = State.run(StderrText(text: ""), || {
-    with TestStderr {
-      stderr <- Stderr
-      stderr.print("e")
-      stderr <- Stderr
-      stderr.print_line("f")
-    }
-  })
-  assert err.text == "ef\n"
+  with State(StderrText(text: "")), TestStderr {
+    stderr <- Stderr
+    stderr.print("e")
+    stderr.print_line("f")
+    err <- State[StderrText]
+    assert err.get().text == "ef\n"
+  }
 }

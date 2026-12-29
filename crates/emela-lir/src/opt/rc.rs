@@ -18,9 +18,11 @@
 //! - every path from the `dup` reaches a `drop v` before it consumes the variable or leaves for
 //!   `recur`, `break`, `return`, `fail` or `unwind`. The walk follows the sequence and descends
 //!   into every arm of a compound statement (`if`, `switch`, `block`, `loop`) and into the failure
-//!   and defect landings of a statement; an arm that flows back into the sequence makes the walk
-//!   go on after the statement, which is the form the counting pass emits when the last use is
-//!   inside the arms;
+//!   and defect landings of a statement; an arm that flows back into the sequence with the
+//!   reference makes the walk go on after the statement;
+//! - no path that has given the reference back comes back to a point that another path reaches with
+//!   it ([below](#where-paths-meet)). An arm that gives it back and leaves, such as the panicking
+//!   arm of a bounds check, comes back nowhere and does not keep the pair;
 //! - the value cannot die in between: either the variable owns a reference itself (a parameter, a
 //!   `let` of a value that is not a view, a loop variable, a compound statement's result), which
 //!   the region neither consumes nor drops, or the value lives in a borrowed parameter
@@ -28,6 +30,39 @@
 //!
 //! A view of anything else is left alone by default: the reference the `dup` takes may be the only
 //! thing keeping its base alive.
+//!
+//! # Where paths meet
+//!
+//! Call a point *held* on a path that has passed the `dup` and not yet a paired `drop`. Removing
+//! the statements of the pair lowers the count of the variable by one at the held points and
+//! changes it nowhere else. This is sound when each point is held on every path that reaches it or
+//! on none:
+//!
+//! - The edges into a join point bring equal counts before (the verifier's balance check). Either
+//!   all of them are lowered or none is, so they stay equal.
+//! - A held point only borrows the variable, and what kept the value alive before the `dup` still
+//!   does. At the other points nothing changed.
+//!
+//! No point outside the sequence of the `dup` is held: control enters the sequence above the `dup`,
+//! and the walk gives up at a path that leaves it with the reference. Inside the sequence, paths
+//! meet in three places:
+//!
+//! - The end of an `if` or a `switch`, where only an arm that ends with `yield` arrives. An arm
+//!   that gives the reference back and ends in another way does not: `return`, `fail` and `unwind`
+//!   leave the function, nothing runs after `unreachable`, and `break` and `recur` go to one of the
+//!   two places below or out of the sequence. So after `if c { … } else { drop v; defect; unwind }`
+//!   the arm that holds the reference goes on alone. The pair is left alone when an arm that holds
+//!   the reference and one that has given it back both end with `yield`.
+//! - The end of a `block`, where the `yield` of its body and every `break` to its label arrive. The
+//!   walk gives up at a `break` that holds the reference, so any that is left has given it back.
+//!   The pair is left alone when there is one and the `yield` holds the reference.
+//! - The head of a `loop`, where control arrives from above with the reference, and from every
+//!   `recur` of the loop. The walk gives up at a `recur` that holds the reference, and any other
+//!   has given it back, so a loop that can run again is always left alone.
+//!
+//! Reference counting drops a variable only where it is dead and does not duplicate it after that,
+//! so in what it emits a path that has given the reference back never meets one that holds it. The
+//! pass checks it all the same, so that it is sound for every balanced function.
 //!
 //! # A view of a live local base (`LirRules::rc_borrow`)
 //!
@@ -65,9 +100,12 @@
 //!         When the base is uniquely owned and not released in the region, the base's reference
 //!         is enough, and the `dup`/`drop` pair is counting work with no keep-alive function.
 //! Equation: dup v; …; drop v  ⇒  …            (v a view, base live and unique on every path)
-//! Preconditions: the module is at Stage::RefCounted (`insert_rc` has run); the pass runs in
-//!         `run_heap`. For a local-base pair (flag on): the analyses answer for the function and
-//!         prove the root unique and live; the view's definition is the statement before the dup.
+//!         dup v; if c { a } else { drop v; b }; …; drop v  ⇒  if c { a } else { b }; …
+//!                                             (b leaves: it does not end with `yield`)
+//! Preconditions: the module is at Stage::RefCounted (`insert_rc` has run) and balanced: the edges
+//!         into a join point bring equal counts. The pass runs in `run_heap`. For a local-base pair
+//!         (flag on): the analyses answer for the function and prove the root unique and live; the
+//!         view's definition is the statement before the dup.
 //! Postconditions: the module is still at Stage::RefCounted and passes the verifier: every
 //!         remaining `dup` has its `drop` on every path, and the variables of a removed pair are
 //!         still used and still owned by what owns them. A pair the local-base rule removed leaves
@@ -83,22 +121,32 @@
 //!         holds; a variable that is consumed (a call, `Array.set`, a container, a terminator) or
 //!         duplicated inside the region; the root being dropped, duplicated, consumed or saved by
 //!         a frame inside the region; a path that leaves the sequence without giving the reference
-//!         back (`recur`, `break`, `return`, `fail`, `unwind`, or the end of the body); a statement
-//!         the pass does not model (`protect`, which the Heap IR does not have); and `Unknown` from
-//!         B4/B6, which is counted as `Stats::rc_borrow_deopts`.
-//! Budget: one pass over the statements of each function, repeated until a round removes nothing;
-//!         the two analyses run once per module when the flag is on.
+//!         back (`recur`, `break`, `return`, `fail`, `unwind`, or the end of the body); a path that
+//!         has given it back and arrives where another path holds it (the `yield` of an arm beside
+//!         an arm that holds it, a `break` to a block inside the region), and a loop inside the
+//!         region that can run again; a statement the pass does not model (`protect`, which the
+//!         Heap IR does not have); and `Unknown` from B4/B6, which is counted as
+//!         `Stats::rc_borrow_deopts`.
+//! Budget: one pass over the statements of each function, repeated until a round removes nothing.
+//!         The walk of a `dup` reads the statements up to its `drop`s, and each block and loop on
+//!         the way once more for the jumps to it. The two analyses run once for each function with a
+//!         candidate for the local-base proof.
 //! Measures: Stats::rc_pairs (all pairs), Stats::rc_borrow_pairs (the local-base pairs),
 //!         Stats::rc_borrow_deopts (pairs left alone because B4/B6 answered Unknown).
 //! ```
 
+use std::cell::OnceCell;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::Stats;
-use super::analysis::{Fact, liveness, ownership};
+use super::analysis::{Fact, borrow, liveness, ownership};
 use crate::heap::compact;
 use crate::heap::rc::{Bases, Mode, counted, value_uses};
-use crate::ir::{FnId, Function, Module, Operand, SeqId, Stmt, StmtId, Term, Value, VarId};
+use crate::heap::suspend::children;
+use crate::ir::{
+    FnId, Function, LabelId, Module, Operand, SeqId, Stmt, StmtId, Term, Value, VarId,
+};
 
 /// Removes every `dup`/`drop` pair of every function that the contract allows.
 ///
@@ -110,27 +158,21 @@ use crate::ir::{FnId, Function, Module, Operand, SeqId, Stmt, StmtId, Term, Valu
 /// met.
 ///
 /// `borrow` is [`LirRules::rc_borrow`](super::LirRules::rc_borrow): when it is off, only the pairs
-/// the pass has always removed. When it is on, the analyses the local-base proof needs are computed
-/// once for the module. A removed `dup`/`drop` pair is two fewer references; it can only remove a
-/// "not unique" event, so a fact from the module before the round stays sound (it may be more
-/// conservative than the rewritten function).
+/// the pass has always removed. When it is on, the local-base proof reads the facts of the function
+/// as it was before the first round ([`Facts`]). A removed `dup`/`drop` pair is two fewer
+/// references; it can only remove a "not unique" event, so a fact from the function before the round
+/// stays sound (it may be more conservative than the rewritten function).
 pub(crate) fn run(m: &mut Module, borrow: bool) -> Stats {
     let mut stats = Stats::default();
-    let (live, own) = if borrow {
-        (liveness::analyze(m).known(), ownership::analyze(m).known())
-    } else {
-        (None, None)
-    };
+    // The borrow facts are of the module before any function changes.
+    let borrows = borrow.then(|| borrow::analyze(m));
     let functions: Vec<FnId> = m.functions.iter().map(|(id, _)| id).collect();
     for id in functions {
-        if m.functions[id].body.is_none() {
+        let f = &m.functions[id];
+        if f.body.is_none() || !f.stmts.iter().any(|(_, s)| matches!(s, Stmt::Dup(_))) {
             continue;
         }
-        let ctx = Ctx {
-            borrow,
-            live: live.as_ref().and_then(|sets| sets.get(&id)),
-            own: own.as_ref().and_then(|sets| sets.get(&id)),
-        };
+        let facts = borrows.as_ref().map(|borrows| Facts::new(m, id, borrows));
         let mut f = m.functions[id].clone();
         let mut removed = 0;
         let mut borrowed = 0;
@@ -138,7 +180,7 @@ pub(crate) fn run(m: &mut Module, borrow: bool) -> Stats {
         // survives a round survives every later round, so the deopts are counted once.
         let mut first = true;
         loop {
-            let plan = plan(m, &f, ctx);
+            let plan = plan(m, &f, facts.as_ref());
             if first {
                 stats.rc_borrow_deopts += plan.deopts;
                 first = false;
@@ -152,6 +194,7 @@ pub(crate) fn run(m: &mut Module, borrow: bool) -> Stats {
         }
         if removed > 0 {
             m.functions[id] = compact(&f);
+            super::check_function(m, id);
             stats.rc_pairs += removed;
             stats.rc_borrow_pairs += borrowed;
         }
@@ -176,15 +219,42 @@ struct Plan {
     deopts: u32,
 }
 
-/// What the pass knows about the function it plans.
-#[derive(Clone, Copy, Default)]
-struct Ctx<'a> {
-    /// Whether to elide the reference of a view of a live local base.
-    borrow: bool,
-    /// The variables live after each `let` of the function (B4).
-    live: Option<&'a FxHashMap<StmtId, FxHashSet<VarId>>>,
-    /// The ownership facts after each `let` of the function (B6).
-    own: Option<&'a FxHashMap<StmtId, ownership::StatementFacts>>,
+/// The facts of a function that the proof for a view of a live local base reads. Each analysis runs
+/// when the proof first asks for it: many functions have no such view, and few have one whose root
+/// is unique, which is when the proof goes on to ask for liveness.
+struct Facts<'a> {
+    m: &'a Module,
+    id: FnId,
+    borrows: &'a Fact<borrow::BorrowFacts>,
+    live: OnceCell<Fact<FxHashMap<StmtId, FxHashSet<VarId>>>>,
+    own: OnceCell<Fact<FxHashMap<StmtId, ownership::StatementFacts>>>,
+}
+
+impl<'a> Facts<'a> {
+    fn new(m: &'a Module, id: FnId, borrows: &'a Fact<borrow::BorrowFacts>) -> Self {
+        Self {
+            m,
+            id,
+            borrows,
+            live: OnceCell::new(),
+            own: OnceCell::new(),
+        }
+    }
+
+    /// The variables live after the `let` (B4).
+    fn live(&self, s: StmtId) -> Option<&FxHashSet<VarId>> {
+        let live = || liveness::of_function(self.m, self.id);
+        self.live.get_or_init(live).as_known()?.get(&s)
+    }
+
+    /// The ownership facts after the `let` (B6).
+    fn own(&self, s: StmtId) -> Option<&ownership::StatementFacts> {
+        let own = || match self.borrows {
+            Fact::Known(borrows) => ownership::of_function(self.m, self.id, borrows),
+            Fact::Unknown => Fact::Unknown,
+        };
+        self.own.get_or_init(own).as_known()?.get(&s)
+    }
 }
 
 /// The base a local view reads out of, as far as the flag's proof got.
@@ -206,8 +276,9 @@ impl Plan {
     }
 }
 
-/// The pairs of `f` that can be removed in one round.
-fn plan(m: &Module, f: &Function, ctx: Ctx<'_>) -> Plan {
+/// The pairs of `f` that can be removed in one round. Without `facts`, the reference of a view of a
+/// live local base stays.
+fn plan(m: &Module, f: &Function, facts: Option<&Facts<'_>>) -> Plan {
     let bases = Bases::new(f);
     let mut plan = Plan::default();
     for (seq, s) in f.seqs.iter() {
@@ -218,10 +289,10 @@ fn plan(m: &Module, f: &Function, ctx: Ctx<'_>) -> Plan {
             // A view of the closure record, or a variable that keeps its value alive by itself,
             // needs no further proof. A view of anything else needs the local-base proof below.
             let guard = if bases.view_base(v).is_some() && !bases.borrows_from_a_borrowed(v) {
-                if !ctx.borrow {
+                let Some(facts) = facts else {
                     continue;
-                }
-                match local_base(f, &bases, seq, i, v, ctx) {
+                };
+                match local_base(f, &bases, seq, i, v, facts) {
                     Base::Root(root) => Some(root),
                     Base::Unsafe => continue,
                     Base::Unknown => {
@@ -263,7 +334,14 @@ fn plan(m: &Module, f: &Function, ctx: Ctx<'_>) -> Plan {
 /// view; a borrowed parameter is not one (a pair that borrows from it is the pass's original
 /// case). A view of a root that is not counted, or a `dup` that does not immediately follow the
 /// view's definition, is a shape the proof does not cover.
-fn local_base(f: &Function, bases: &Bases, seq: SeqId, i: usize, v: VarId, ctx: Ctx<'_>) -> Base {
+fn local_base(
+    f: &Function,
+    bases: &Bases,
+    seq: SeqId,
+    i: usize,
+    v: VarId,
+    facts: &Facts<'_>,
+) -> Base {
     let mut root = v;
     let mut found = false;
     for _ in 0..=f.vars.len() {
@@ -290,22 +368,16 @@ fn local_base(f: &Function, bases: &Bases, seq: SeqId, i: usize, v: VarId, ctx: 
         return Base::Unsafe;
     }
     // B6: the root owns the only reference to its value after the view is defined.
-    let Some(own) = ctx.own else {
+    let Some(own) = facts.own(prev) else {
         return Base::Unknown;
     };
-    let Some(facts) = own.get(&prev) else {
-        return Base::Unknown;
-    };
-    match facts.get(&root) {
+    match own.get(&root) {
         Some(Fact::Known(true)) => {}
         Some(Fact::Known(false)) => return Base::Unsafe,
         Some(Fact::Unknown) | None => return Base::Unknown,
     }
     // B4: the root is live where the region starts.
-    let Some(live) = ctx.live else {
-        return Base::Unknown;
-    };
-    let Some(after) = live.get(&prev) else {
+    let Some(after) = facts.live(prev) else {
         return Base::Unknown;
     };
     if !after.contains(&root) {
@@ -324,12 +396,12 @@ enum Action {
     Borrow,
 }
 
-/// Whether the walk still has paths that must reach the `drop`.
+/// Whether the paths that go on after a sequence or a statement hold the reference. A path that
+/// goes anywhere else is not one of them: it has reached its `drop`, or the walk gave up.
 enum Ends {
-    /// Every path has reached its `drop`: the region ends before the rest of the sequence, which is
-    /// only reachable without the reference being given back.
+    /// None of them does: each has reached its `drop`, and the region ends here.
     Closed,
-    /// A path flows on past the statement: the scan continues after it.
+    /// Each of them does: the scan continues after the statement.
     Open,
 }
 
@@ -450,9 +522,9 @@ fn region(
 }
 
 /// What the paths inside a statement do with the variable. A `let` continues on its own path after
-/// the statement, whatever its landings do; the arms of an `if`, a `switch`, a `block` or a `loop`
-/// are its paths, and they must agree (`None` when one of them closes the region and another flows
-/// on, which the counting pass never emits: the references of a join point match).
+/// the statement, whatever its landings do. The arms of an `if`, a `switch`, a `block` or a `loop`
+/// are its paths, and those that go on after the statement must agree: `None` when one of them
+/// holds the reference and another has given it back ([where paths meet](self#where-paths-meet)).
 fn statement(
     m: &Module,
     f: &Function,
@@ -490,7 +562,16 @@ fn statement(
             seqs.extend(default.iter().copied());
             false
         }
-        Stmt::Block { body, .. } | Stmt::Loop { body, .. } => {
+        Stmt::Block { body, .. } => {
+            seqs.push(*body);
+            false
+        }
+        Stmt::Loop { body, .. } => {
+            // Control arrives at the head of the loop with the reference from above. The walk gives
+            // up at a `recur` that holds it, and one that has given it back must not arrive there.
+            if recurs(f, *body) {
+                return None;
+            }
             seqs.push(*body);
             false
         }
@@ -512,23 +593,62 @@ fn statement(
     if seqs.is_empty() {
         return Some(Ends::Open);
     }
-    let mut all_closed = true;
-    let mut all_open = true;
+    // Whether a path that goes on after the statement holds the reference, and whether one has
+    // given it back.
+    let mut open = false;
+    let mut closed = false;
     for s in seqs {
         match region(m, f, s, 0, v, guard, drops)? {
-            Ends::Closed => all_open = false,
-            Ends::Open => all_closed = false,
+            Ends::Open => open = true,
+            Ends::Closed => closed |= goes_on(&f.seqs[s].term),
         }
     }
-    if all_closed {
-        Some(Ends::Closed)
-    } else if all_open {
-        Some(Ends::Open)
-    } else {
-        // One arm closes the region and another flows on: their join point would not carry the
-        // same references after the removal, so the counting pass cannot have emitted this.
-        None
+    if open && let Stmt::Block { label, body, .. } = &f.stmts[id] {
+        // A `break` to the block goes on after it too, and has given the reference back: the walk
+        // gave up at one that holds it.
+        closed |= breaks_to(f, *body, *label);
     }
+    match (open, closed) {
+        (true, true) => None,
+        (true, false) => Some(Ends::Open),
+        (false, _) => Some(Ends::Closed),
+    }
+}
+
+/// Whether an arm with this terminator goes on after the statement that holds the arm.
+fn goes_on(t: &Term) -> bool {
+    match t {
+        Term::Yield(_) => true,
+        // These leave the function, or nothing runs after them.
+        Term::Return(_) | Term::Fail(_) | Term::Unwind | Term::Defect(..) | Term::Unreachable => {
+            false
+        }
+        // These go on at the end of a block or the head of a loop that holds the statement. If that
+        // is inside the region, `statement` looks for them there.
+        Term::Break { .. } | Term::Recur(_) => false,
+    }
+}
+
+/// Whether a path of the sequence breaks to the block `label`.
+fn breaks_to(f: &Function, seq: SeqId, label: LabelId) -> bool {
+    let s = &f.seqs[seq];
+    matches!(&s.term, Term::Break { label: to, .. } if *to == label)
+        || s.stmts.iter().any(|&id| {
+            children(&f.stmts[id])
+                .into_iter()
+                .any(|c| breaks_to(f, c, label))
+        })
+}
+
+/// Whether a path of a loop's body goes back to the head of the loop. The `recur`s of an inner loop
+/// are its own.
+fn recurs(f: &Function, seq: SeqId) -> bool {
+    let s = &f.seqs[seq];
+    matches!(&s.term, Term::Recur(_))
+        || s.stmts.iter().any(|&id| {
+            let stmt = &f.stmts[id];
+            !matches!(stmt, Stmt::Loop { .. }) && children(stmt).into_iter().any(|c| recurs(f, c))
+        })
 }
 
 #[cfg(test)]
@@ -599,12 +719,7 @@ mod tests {
         /// The pairs the pass would remove from `function` (a unit of the analysis, without
         /// needing a module the verifier accepts).
         fn pairs(&self, function: &Function) -> u32 {
-            plan(&self.m, function, Ctx::default()).count
-        }
-
-        /// The plan of `function` under `ctx`, without applying it.
-        fn plan_of(&self, function: &Function, ctx: Ctx<'_>) -> Plan {
-            plan(&self.m, function, ctx)
+            plan(&self.m, function, None).count
         }
     }
 
@@ -913,7 +1028,7 @@ mod tests {
         let mut f = b.finish();
         f.env = Some(vec![list]);
         f.defects = true;
-        assert_eq!(plan(&fx.m, &f, Ctx::default()).count, 0);
+        assert_eq!(plan(&fx.m, &f, None).count, 0);
     }
 
     /// A frame that may save the environment parameter makes it owned (`heap::rc` dup's it at the
@@ -952,7 +1067,7 @@ mod tests {
             !bases.borrows_from_a_borrowed(d),
             "a view of an owned environment is not borrowed"
         );
-        assert_eq!(plan(&fx.m, &f, Ctx::default()).count, 0);
+        assert_eq!(plan(&fx.m, &f, None).count, 0);
     }
 
     /// A second run changes nothing.
@@ -1033,15 +1148,8 @@ mod tests {
             b.term(Term::Return(Some(h.into())));
         });
         fx.m.stage = Stage::RefCounted;
-        let f = fx.m.functions[id].clone();
-        let plan = fx.plan_of(
-            &f,
-            Ctx {
-                borrow: true,
-                live: None,
-                own: None,
-            },
-        );
+        let facts = Facts::new(&fx.m, id, &Fact::Unknown);
+        let plan = plan(&fx.m, &fx.m.functions[id], Some(&facts));
         assert_eq!(plan.count, 0, "an unknown fact removed a pair");
         assert_eq!(plan.deopts, 1);
     }

@@ -89,3 +89,25 @@ fn reads_by_code_point() {
   assert failure("\"e\u{301}\" x") == ("expected the end of input", 5)
   assert failure("[1,\r\nx]") == ("expected a value", 5)
 }
+
+@test
+fn reads_escapes_between_characters() {
+  assert Json.parse("\"あ\\n😀\\u3042é\\ud83d\\ude00\\\\\"") == Text("あ\n😀あé😀\\")
+  assert Json.parse("\"\\uDBFF\\uDFFF\\u0000\"") == Text("\u{10ffff}\u{0}")
+  assert Json.parse("\"\u{feff}a\"") == Text("\u{feff}a")
+}
+
+@test
+fn counts_offsets_in_code_points() {
+  assert failure("\"あ😀\n\"") == ("control character in a string", 3)
+  assert failure("\"é😀") == ("unterminated string", 3)
+  assert failure("\"あ\\") == ("invalid escape", 3)
+  assert failure("\"あ\\u00あ0\"") == ("expected 4 hexadecimal digits", 4)
+  assert failure("\"あ\\ud83d\\u12\"") == ("expected 4 hexadecimal digits", 10)
+  assert failure("\"あ\\ud83d\\ud83d\"") == ("expected a low surrogate", 8)
+  assert failure("\"あ\\ude00\"") == ("invalid code point", 2)
+  assert failure("[\"あ😀\",1-2]") == ("invalid number", 6)
+  assert failure("[\"あ\",あ]") == ("expected a value", 5)
+  assert failure("{\"あ\"あ") == ("expected `:`", 4)
+  assert failure("\u{feff}1") == ("expected a value", 0)
+}

@@ -1,0 +1,11 @@
+fn view(n: Int) -> String {
+  a = <p class="x" on_click={inc} disabled>Count: #{n} and {text("!")}</p>
+  b = n < 3
+  c = n <m
+  <div>
+    <br />
+    <>
+      <span>it's 100% # not a comment</span>
+    </>
+  </div>
+}

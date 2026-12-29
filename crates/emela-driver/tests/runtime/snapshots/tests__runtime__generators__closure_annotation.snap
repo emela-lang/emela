@@ -1,0 +1,9 @@
+---
+source: crates/emela-driver/tests/runtime/generators.rs
+expression: "run_js(\"closure\", include_str!(\"generators/closure_annotation.emel\"))"
+---
+exit 0
+--- stdout
+--- stderr
+3
+3

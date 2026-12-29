@@ -10,7 +10,10 @@ body:
 
         Before opening, please search existing issues to avoid duplicates. If
         this is a language-design or specification question rather than a
-        compiler bug, please raise it in `emela-lang/specification` instead.
+        compiler bug, please raise it in `emela-lang/spec` instead.
+
+        Do not report a security vulnerability here. [Report it
+        privately](https://github.com/emela-lang/emela/security/advisories/new) instead.
 
   - type: textarea
     id: summary
@@ -28,7 +31,7 @@ body:
       options:
         - "check (type-checking)"
         - "build (code generation)"
-        - "run (embedded WASI runtime)"
+        - "run (running the program)"
         - "ir (typed IR output)"
         - "lsp (editor support)"
         - "pome (dependencies / packaging)"
@@ -42,10 +45,12 @@ body:
     id: backend
     attributes:
       label: Backend
-      description: If relevant, which backend were you targeting?
+      description: If relevant, which backends does it happen on? Select all that apply.
+      multiple: true
       options:
-        - "wasm-wasi (Tier 1)"
-        - "js-node (Tier 2)"
+        - "js (Tier 1)"
+        - "wasm (Tier 1)"
+        - "native (Tier 2)"
         - "Not applicable"
     validations:
       required: false

@@ -1,6 +1,8 @@
 # Functions on Option. Option itself is the Prelude enum (prelude.emel).
 # The Option comes first as `opt`, so calls read as `opt.map(f)`.
 
+import Rootstock.Repr
+
 ## Applies `f` to the contents of a `Some`. `None` stays `None`.
 pub fn map[A, B](opt: Option[A], f: fn(A) -> B) -> Option[B] {
   opt match {
@@ -79,7 +81,7 @@ impl Option[A: Ord]: Ord {
 impl Option[A: Show]: Show {
   fn show(self) {
     self match {
-      Some(x) -> "Some(#{String.show_nested(x)})"
+      Some(x) -> "Some(#{Repr.show_nested(x)})"
       None    -> "None"
     }
   }

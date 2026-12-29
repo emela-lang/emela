@@ -28,10 +28,10 @@
 //!   operations (their parameters are owned; the environment argument of a lifted function is the
 //!   exception, below), the fields of `make`, the elements of `tuple` and `list`, the captures of
 //!   `make_closure`, the table and handlers of `ev_extend`, the operations of `handler`, the
-//!   argument of `runtime defect_resume`, the initial values of loops, the values of `yield`,
-//!   `break`, `return`, `fail` and `recur`, and the variables a suspension edge saves (moved into
-//!   the frame). A call consumes its arguments however it comes back (value, failure, defect or
-//!   suspended).
+//!   argument of `runtime defect_resume`, the defect of `runtime release_failed` (and not the name
+//!   of the handler), the initial values of loops, the values of `yield`, `break`, `return`, `fail`
+//!   and `recur`, and the variables a suspension edge saves (moved into the frame). A call consumes
+//!   its arguments however it comes back (value, failure, defect or suspended).
 //! - Borrowed (the owner keeps it): the callee of `call_indirect` and the environment argument of
 //!   a direct call of a lifted function (the closure record the call dispatches through, or would
 //!   dispatch through), an argument passed at a parameter position the callee's `borrowed`
@@ -39,11 +39,13 @@
 //!   builtins, `runtime` operations and concurrency operations (the runtime dups what it keeps),
 //!   primitive operations, the base of views, and what `tag`, `list_is_empty`, `is_error` and
 //!   `switch` look at. Builtins borrow so that the runtime written in C need not care about
-//!   ownership, with one exception: `Array.set` consumes its array (the first argument). When the
+//!   ownership, with two exceptions. A cell takes the value that is put in it (`CellNew`,
+//!   `CellSet`), as `make` takes its fields. `Array.set` consumes its array (the first argument). When the
 //!   variable passed is not live after the call, the pass moves its reference into the call, so the
 //!   runtime sees a count of 1 and updates the array in place (`[api.std.array]`); otherwise a
 //!   `dup` before the call leaves the count above 1 and the runtime copies. The other arguments of
-//!   `set` are borrowed.
+//!   `set` are borrowed. `$Array.store_unchecked` and `array_own`, which `opt::array_loops` makes
+//!   of an `Array.set` in a loop, consume their array as well.
 //!
 //! Where the pass puts `dup` and `drop`, from liveness (a backward analysis over the structured
 //! control, with a fixpoint at loops):
@@ -235,11 +237,22 @@ pub(crate) fn value_uses(m: &Module, f: &Function, v: &Value, use_: &mut dyn FnM
     match v {
         Value::Const(_) | Value::FnRef(_) => {}
         Value::Builtin {
-            op: Builtin::ArraySet,
+            op: Builtin::ArraySet | Builtin::ArrayStoreUnchecked,
             args,
         } => {
             each(&args[..1], Mode::Consume, use_);
             each(&args[1..], Mode::Borrow, use_);
+        }
+        Value::Builtin {
+            op: Builtin::CellNew,
+            args,
+        } => each(args, Mode::Consume, use_),
+        Value::Builtin {
+            op: Builtin::CellSet,
+            args,
+        } => {
+            each(&args[..1], Mode::Borrow, use_);
+            each(&args[1..], Mode::Consume, use_);
         }
         Value::Prim { args, .. } | Value::Builtin { args, .. } | Value::Fiber { args, .. } => {
             each(args, Mode::Borrow, use_)
@@ -315,9 +328,18 @@ pub(crate) fn value_uses(m: &Module, f: &Function, v: &Value, use_: &mut dyn FnM
                 .for_each(|&(_, x)| one(x, Mode::Consume, use_));
         }
         Value::Handler { ops, .. } => ops.iter().for_each(|&x| one(x, Mode::Consume, use_)),
+        // The defect taken out, and not the name of the handler.
+        Value::Runtime {
+            op: RuntimeOp::ReleaseFailed,
+            args,
+        } => {
+            let (defect, name) = args.split_at(1);
+            each(defect, Mode::Consume, use_);
+            each(name, Mode::Borrow, use_);
+        }
         Value::Runtime { op, args } => {
             let mode = match op {
-                RuntimeOp::DefectResume => Mode::Consume,
+                RuntimeOp::DefectResume | RuntimeOp::ArrayOwn => Mode::Consume,
                 _ => Mode::Borrow,
             };
             each(args, mode, use_);
@@ -860,5 +882,30 @@ impl<'a> Counter<'a> {
             .filter(|v| after.contains(v) && Some(**v) != dst)
             .copied()
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build::FnBuilder;
+    use emela_core::TypeId;
+
+    /// `runtime release_failed` takes the defect, and only reads the name of the handler. The
+    /// lowering gives it a literal, which is not counted, so no program shows the difference.
+    #[test]
+    fn release_failed_borrows_the_name() {
+        let m = Module::new(emela_core::Module::new());
+        let mut b = FnBuilder::new(&m.core, "f");
+        let defect = b.param("defect", TypeId::STRING);
+        let name = b.param("name", TypeId::STRING);
+        let f = b.finish();
+        let value = Value::Runtime {
+            op: RuntimeOp::ReleaseFailed,
+            args: vec![Operand::Var(defect), Operand::Var(name)],
+        };
+        let mut uses = Vec::new();
+        value_uses(&m, &f, &value, &mut |v, mode| uses.push((v, mode)));
+        assert_eq!(uses, [(defect, Mode::Consume), (name, Mode::Borrow)]);
     }
 }

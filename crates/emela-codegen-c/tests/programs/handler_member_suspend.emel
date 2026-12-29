@@ -11,9 +11,9 @@ effect Files {
 }
 
 handler Ticks: Tick {
-  suspend fn tick(label, resume) {
+  fn tick(label) {
     _ = dbg("tick #{label}")
-    resume(())
+    ()
   }
 }
 
@@ -45,9 +45,9 @@ handler Base: Streams {
       (use Tick).tick("open stream #{n}")
       Self(n:)
     }
-    suspend fn next(resume) {
+    fn next() {
       (use Tick).tick("next #{self.n}")
-      resume(self.n)
+      self.n
     }
   }
 }
@@ -56,7 +56,7 @@ handler Base: Streams {
 handler Wrap: Streams {
   handler Open(inner: use Stream): Stream {
     init(n: Int) { Self(inner: Streams.Open(n + 1)) }
-    suspend fn next(resume) { resume(self.inner.next() * 10) }
+    fn next() { self.inner.next() * 10 }
   }
 }
 

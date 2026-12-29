@@ -7,7 +7,7 @@ use crate::support;
 use emela_core::{Roots, monomorphize_from, verify_monomorphic};
 use emela_lir::{
     Callee, ErrorKind, Module, Stage, Stmt, Value, dump_function, from_core, to_heap, to_heap_with,
-    verify,
+    to_heap_with_options, verify,
 };
 use support::try_lower_with_opt;
 
@@ -124,7 +124,8 @@ fn every_example_converts() {
 /// `List.map`'s closure reads a capture out of its environment and passes it on, and reference
 /// counting gives that view a reference of its own; `rc_cleanup` takes the reference back, so the
 /// two dumps differ only in `dup`/`drop` statements. SRA (the other pass) has nothing to replace
-/// here, so the rest of the Heap IR is identical.
+/// here, and reuse, which turns constructors into writes, is off, so the rest of the Heap IR is
+/// identical.
 #[test]
 fn the_optimize_switch_reaches_the_heap_passes() {
     let files = [(
@@ -138,7 +139,12 @@ fn main() {
     let mut off = flow(&files, Roots::Exported);
     let mut on = flow(&files, Roots::Exported);
     let none: emela_lir::opt::Stats = to_heap_with(&mut off, false);
-    let stats: emela_lir::opt::Stats = to_heap_with(&mut on, true);
+    let rules = emela_lir::opt::LirRules {
+        reuse: false,
+        ..Default::default()
+    };
+    let stats: emela_lir::opt::Stats =
+        to_heap_with_options(&mut on, true, emela_lir::opt::Options { rules });
     assert_eq!(none.rc_pairs, 0);
     assert_eq!(none.sra_tuples, 0);
     assert!(stats.rc_pairs > 0, "{stats:?}");
@@ -271,7 +277,7 @@ fn work(k: Int) -> Int fails Empty uses { Pool } {
 }
 
 fn main() {
-  with Counted {
+  with Counted() {
     dbg(work(1)) escape { Empty -> 0 }
   }
 }
@@ -301,13 +307,59 @@ fn pick(xs: List[Int]) -> Int uses { Pool } {
 }
 
 fn main() -> Int {
-  with Strict {
+  with Strict() {
     pick([1])
   }
 }
 ",
     );
     insta::assert_snapshot!(parts(&m, &["main", "pick", "Strict$release"]));
+}
+
+/// `main` with `depth` handlers inside one another, whose releases may raise a defect.
+fn nested_withs(depth: usize) -> String {
+    let items: Vec<String> = (0..depth).map(|i| format!("p{i} = Open({i})")).collect();
+    format!(
+        "\
+effect Pool {{
+  fn get() -> Int
+}}
+
+handler Open(n: Int): Pool {{
+  init(n: Int) {{ Self(n:) }}
+  release {{ if self.n == 9 {{ panic(\"stuck\") }} else {{ () }} }}
+  fn get() {{ self.n }}
+}}
+
+fn half(n: Int) -> Int {{ if n % 2 == 1 {{ panic(\"odd\") }} else {{ n / 2 }} }}
+
+fn main() -> Int {{
+  with {} {{
+    half(4) + half(p0.get())
+  }}
+}}
+",
+        items.join(", "),
+    )
+}
+
+/// The ways out of a `with` with a defect share one copy of its release, which they `break` to. The
+/// release raising one goes on to the release of the `with` around it.
+#[test]
+fn defects_share_the_release() {
+    let m = program(&nested_withs(2));
+    insta::assert_snapshot!(parts(&m, &["main"]));
+}
+
+/// Each `with` has a copy of its release for the way out with a value and one for the ways out with
+/// a defect, however many handlers there are around it.
+#[test]
+fn the_copies_of_a_release_do_not_multiply_with_the_depth() {
+    for depth in [1, 2, 6] {
+        let main = parts(&program(&nested_withs(depth)), &["main"]);
+        let copies = main.matches("call Open$release(").count();
+        assert_eq!(copies, 2 * depth, "{depth} handlers:\n{main}");
+    }
 }
 
 /// `Cause.raise` of a `Cause[{}]` cannot fail, so a body that cannot fail may call it (spec
@@ -363,7 +415,7 @@ fn report(x: Int) -> Int uses { Log } {
 }
 
 fn main() {
-  with Prefixed {
+  with Prefixed() {
     dbg(report(1))
   }
 }
@@ -372,8 +424,8 @@ fn main() {
     insta::assert_snapshot!(parts(&m, &["main", "report", "Prefixed"]));
 }
 
-/// Suspending functions become state machines: a fairness yield before each suspending call, and
-/// a suspension edge on each value that may suspend, saving what is needed after it (in a loop,
+/// Suspending functions become state machines: a suspension point before each call of a
+/// `suspend fn` operation, and a suspension edge on each value that may suspend, saving what is needed after it (in a loop,
 /// across a release that may suspend, and in a lifted closure, which owns its environment).
 #[test]
 fn suspending_functions_become_state_machines() {
@@ -384,17 +436,17 @@ effect Clock {
 }
 
 handler InstantClock: Clock {
-  suspend fn sleep(ms, resume) { resume(ms) }
+  fn sleep(ms) { ms }
 }
 
 handler Napper: Clock {
   init { Self }
   release { (use Clock).sleep(0) }
-  suspend fn sleep(ms, resume) { resume(ms) }
+  fn sleep(ms) { ms }
 }
 
-fn nap(ms: Int, label: String) -> Int uses { Clock } {
-  with Napper { dbg(label) }
+fn nap(ms: Int, label: String) -> Int uses { Clock, Io } {
+  with Napper() { dbg(label) }
   (use Clock).sleep(ms) + 1
 }
 
@@ -402,7 +454,7 @@ fn count(i: Int, acc: Int) -> Int uses { Clock } {
   if i == 0 { acc } else { count(i - 1, acc + (use Clock).sleep(i)) }
 }
 
-fn twice(f: fn() -> Int uses { Clock }) -> Int uses { Clock } {
+fn twice(f: fn() -> Int uses { Clock, Io }) -> Int uses { Clock, Io } {
   f() + f()
 }
 
@@ -414,6 +466,74 @@ fn main() {
     );
     assert!(m.functions.iter().any(|(_, f)| f.suspends));
     insta::assert_snapshot!(parts(&m, &["nap", "count", "main$closure0"]));
+}
+
+/// A suspending function keeps no code that nothing reaches: the arm that the arms above it leave
+/// nothing to and the arm for an error that is never raised have no suspension edge. The arms that
+/// are reached keep theirs, and the code after a `match` that some arm leaves stays.
+#[test]
+fn unreachable_code_of_suspending_functions_is_cut() {
+    let m = program(
+        "\
+error Lost
+
+effect Clock {
+  suspend fn sleep(ms: Int) -> Int
+}
+
+handler InstantClock: Clock {
+  fn sleep(ms) { ms }
+}
+
+fn last_arm(w: Option[Int], n: Int) -> Int uses { Clock } {
+  clock <- Clock
+  w match {
+    Some(x) -> x
+    None -> 0
+    _ -> clock.sleep(n)
+  }
+}
+
+fn escape_arm(n: Int) -> Int uses { Clock } {
+  clock <- Clock
+  { n } escape { Lost -> clock.sleep(n) }
+}
+
+fn reached(w: Option[Int], n: Int) -> Int uses { Clock } {
+  clock <- Clock
+  a = w match {
+    Some(x) where x > 0 -> x
+    Some(_) -> clock.sleep(n)
+    _ -> clock.sleep(n + 1)
+  }
+  a + clock.sleep(a)
+}
+
+fn main() {
+  with InstantClock {
+    dbg(last_arm(Some(1), 2) + escape_arm(3) + reached(None, 4))
+  }
+}
+",
+    );
+    let edges = |name: &str| {
+        let (_, f) = m.functions.iter().find(|(_, f)| f.name == name).unwrap();
+        f.stmts
+            .iter()
+            .filter(|(_, s)| {
+                matches!(
+                    s,
+                    Stmt::Let {
+                        on_suspend: Some(_),
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    assert_eq!(edges("last_arm"), 0);
+    assert_eq!(edges("escape_arm"), 0);
+    assert_eq!(edges("reached"), 3);
 }
 
 #[test]
@@ -444,12 +564,13 @@ effect Clock {
 }
 
 handler InstantClock: Clock {
-  suspend fn sleep(ms, resume) { resume(ms) }
+  fn sleep(ms) { ms }
 }
 
 fn nap(ms: Int, label: String) -> String uses { Clock } {
   n = (use Clock).sleep(ms)
-  \"#{label} #{ms} #{n}\"
+  m = (use Clock).sleep(ms)
+  \"#{label} #{ms} #{n} #{m}\"
 }
 
 fn main() {
@@ -507,9 +628,9 @@ fn the_verifier_checks_suspension_edges() {
         tampered(|f, s| *edge(f, s) = None),
         [ErrorKind::SuspendEdge]
     );
-    // The state of the fairness yield before the call.
+    // The state of the second call.
     assert_eq!(
-        tampered(|f, s| edge(f, s).as_mut().unwrap().state = 0),
+        tampered(|f, s| edge(f, s).as_mut().unwrap().state = 1),
         [ErrorKind::SuspendEdge]
     );
     // `ms` (an `i32`) is needed after the call.
@@ -544,12 +665,12 @@ fn the_verifier_checks_suspension_edges() {
             matches!(
                 s,
                 Stmt::Let {
-                    value: Value::Call { suspends: true, .. },
+                    value: Value::Call { .. },
                     ..
                 }
             )
         })
-        .expect("the call of nap");
+        .expect("a call");
     if let Stmt::Let { on_suspend, .. } = stmt {
         *on_suspend = Some(emela_lir::Suspend {
             state: 0,

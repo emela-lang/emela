@@ -158,6 +158,9 @@ impl Dumper<'_> {
                 if f.sig.is_suspend {
                     header.push_str(" suspend");
                 }
+                if f.is_pure {
+                    header.push_str(" pure");
+                }
                 if f.is_external {
                     header.push_str(" external");
                 }
@@ -578,7 +581,8 @@ impl Dumper<'_> {
                 self.expr(depth + 2, *base);
             }
             ExprKind::Call { callee, args } => {
-                self.line(depth, "call");
+                let delegated = self.program.delegations.get(expr).is_some();
+                self.line(depth, if delegated { "delegate" } else { "call" });
                 self.expr(depth + 1, *callee);
                 self.args(depth + 1, args);
             }

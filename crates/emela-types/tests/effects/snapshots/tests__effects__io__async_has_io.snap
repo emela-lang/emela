@@ -1,0 +1,67 @@
+---
+source: crates/emela-types/tests/effects/io.rs
+expression: "render_effects(r#\"\nimport Std.Task.{Tasks}\n\n@external(js, \"./x.mjs\", \"wait\")\nsuspend fn host_wait() -> Int\n\n@external(js, \"./x.mjs\", \"say\")\nfn host_say() -> Int\n\neffect Host {\n  suspend fn wait() -> Int\n}\n\neffect Voice {\n  fn say() -> Int\n}\n\nhandler JsHost: Host {\n  fn wait() { host_wait() }\n}\n\nhandler JsVoice: Voice {\n  fn say() { host_say() }\n}\n\nfn wait() {\n  with JsHost {\n    host <- Host\n    host.wait()\n  }\n}\n\nfn say() {\n  with JsVoice {\n    voice <- Voice\n    voice.say()\n  }\n}\n\nfn both() { wait() + say() }\n\nfn declared() -> Int uses { Async } { wait() + say() }\n\nfn takes(f: fn() -> Int uses { Async }) -> Int uses { Async } { f() }\n\nfn gives() { takes(|| say()) + takes(|| wait()) }\n\nfn starts(tasks: use Tasks[{}, { Async }]) { tasks.start(|| say()) }\n\nfn io_only() -> Int uses { Io } { wait() }\n\nfn nothing() -> Int uses {} { wait() }\n\nfn takes_io(f: fn() -> Int uses { Io }) -> Int uses { Io } { f() }\n\nfn too_much() { takes_io(|| wait()) }\n\"#)"
+---
+host_wait: fn() -> Int uses { Async, Main.External }
+host_say: fn() -> Int uses { Io, Main.External }
+wait: fn() -> Int uses { Async }
+say: fn() -> Int uses { Io }
+both: fn() -> Int uses { Async }
+declared: fn() -> Int uses { Async }
+takes: ∀ E(f). fn(fn() -> Int fails E(f) uses { Async }) -> Int fails E(f) uses { Async }
+gives: fn() -> Int uses { Async }
+starts: fn(use Tasks[{}, Async]) -> Task[Int] uses { tasks }
+io_only: fn() -> Int uses { Io }
+nothing: fn() -> Int
+takes_io: ∀ E(f). fn(fn() -> Int fails E(f) uses { Io }) -> Int fails E(f) uses { Io }
+too_much: fn() -> Int uses { Io }
+handler JsHost: use Async
+handler JsVoice: use Io
+`wait()` unhandled effects Async (Declared) [host Async]
+`wait()` unhandled effects Async (Declared) [host Async]
+`|| wait()` effect set mismatch: expected `uses { Io }`, found `uses { Async }`
+--- R
+{ host_wait() }: { Async, Main.External }
+host_wait(): { Async, Main.External }
+{ host_say() }: { Io, Main.External }
+host_say(): { Io, Main.External }
+{   with JsHost {     host <- Host     host.wait()   } }: Async
+with JsHost {     host <- Host     host.wait()   }: Async
+{     host <- Host     host.wait()   }: Host
+host.wait(): Host
+host.wait: Host
+host: Host
+{   with JsVoice {     voice <- Voice     voice.say()   } }: Io
+with JsVoice {     voice <- Voice     voice.say()   }: Io
+{     voice <- Voice     voice.say()   }: Voice
+voice.say(): Voice
+voice.say: Voice
+voice: Voice
+{ wait() + say() }: Async
+wait() + say(): Async
+wait(): Async
+say(): Io
+{ wait() + say() }: Async
+wait() + say(): Async
+wait(): Async
+say(): Io
+{ f() }: Async
+f(): Async
+{ takes(|| say()) + takes(|| wait()) }: Async
+takes(|| say()) + takes(|| wait()): Async
+takes(|| say()): Async
+say(): Io
+takes(|| wait()): Async
+wait(): Async
+{ tasks.start(|| say()) }: '0
+tasks.start(|| say()): '0
+say(): Io
+{ wait() }: Async
+wait(): Async
+{ wait() }: Async
+wait(): Async
+{ f() }: Io
+f(): Io
+{ takes_io(|| wait()) }: Io
+takes_io(|| wait()): Io
+wait(): Async

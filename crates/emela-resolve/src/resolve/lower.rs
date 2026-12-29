@@ -4,7 +4,9 @@
 //! The declarations are lowered here; their types in [`types`], their bodies in [`exprs`].
 
 mod exprs;
+mod generators;
 mod loops;
+mod markup;
 mod strings;
 mod types;
 
@@ -44,6 +46,7 @@ pub(crate) fn lower_item(resolver: &mut Resolver<'_>, pending: Pending) {
         init_of: None,
         inner_names: Vec::new(),
         call_update: None,
+        fors: Vec::new(),
     };
     let item = match &pending.item {
         ast::Item::Import(_) => return,
@@ -113,9 +116,10 @@ pub(crate) fn lower_item(resolver: &mut Resolver<'_>, pending: Pending) {
     lower.report_deprecated_uses();
 }
 
-/// The name of an effect alias made for `use E` called in place: the effect's name in
-/// lower snake case (`log_store` for `LogStore`, `state` for `State[Int]`).
-pub(crate) fn alias_name(effect: &str) -> SmolStr {
+/// The name of an effect alias made for `use E` called in place, or of a variable that a
+/// diagnostic binds to the capability of an effect: the effect's name in lower snake case
+/// (`log_store` for `LogStore`, `state` for `State[Int]`).
+pub fn alias_name(effect: &str) -> SmolStr {
     let name = effect.split('[').next().unwrap_or(effect);
     let name = name.rsplit('.').next().unwrap_or(name).trim();
     let mut out = String::new();
@@ -146,6 +150,8 @@ enum UseForm {
     InPlace { op: SmolStr },
     /// `x = use E`.
     Binding(LocalId),
+    /// `x: T = use E`.
+    Annotated(LocalId),
     /// Anywhere else: an argument, an element, a return value.
     Value,
 }
@@ -153,6 +159,7 @@ enum UseForm {
 /// A variable bound to `use E` (`x = use E`), and whether `x <- E` means the same: x is used only
 /// as the receiver of operations, in the same function and not inside a `with` that starts after
 /// the binding, where an effect alias could reach another handler.
+#[derive(Clone)]
 struct UseBind {
     region: u32,
     receiver_only: bool,
@@ -181,8 +188,8 @@ struct Lower<'r, 'a> {
     /// `[effect.label]`); taken by the expression or the item of `with` that names it.
     member_label: Option<DefId>,
     /// The effect aliases declared in the item (`x <- E`), with the effect and its type
-    /// arguments (`[effect.use]`).
-    effect_aliases: FxHashMap<LocalId, (Res, Vec<TypeId>)>,
+    /// arguments (`[effect.use]`), and both as written.
+    effect_aliases: FxHashMap<LocalId, (Res, Vec<TypeId>, SmolStr)>,
     /// Set while the base of `x.op` is lowered: a reference to an effect alias is allowed there.
     alias_receiver: bool,
     /// The `use E` expressions of the item, reported at its end (W4401).
@@ -203,6 +210,9 @@ struct Lower<'r, 'a> {
     /// The callee of the record update being lowered and the update as written, taken by the
     /// callee when it names the handler of [`Self::init_of`] (W4001, E4014).
     call_update: Option<(TextRange, CallUpdate)>,
+    /// The bodies of `for`s and of functions around the expression, innermost last
+    /// (`lower/generators.rs`).
+    fors: Vec<generators::ForScope>,
 }
 
 /// The handler whose init is being lowered ([`Lower::init_of`]).
@@ -228,6 +238,11 @@ struct CallUpdate {
 #[derive(Default)]
 struct Binder {
     names: Vec<(SmolStr, LocalId)>,
+    /// The expressions in the left side of a binding that are no patterns
+    /// ([`Program::non_patterns`]).
+    non_patterns: Vec<ExprId>,
+    /// Whether what is being lowered is in one of them.
+    in_non_pattern: bool,
 }
 
 impl Lower<'_, '_> {
@@ -439,6 +454,7 @@ impl Lower<'_, '_> {
             sig,
             body,
             is_external: f.has_annotation("external"),
+            is_pure: f.is_pure(),
             externals: attrs(f, "external", self.module),
             is_intrinsic: f.has_annotation("intrinsic"),
             exports: attrs(f, "export", self.module),
@@ -625,9 +641,7 @@ impl Lower<'_, '_> {
                     ty,
                     borrowed: None,
                 });
-                // `_` binds nothing and always matches, so it needs no binding. Without one, a
-                // `_` in place of resume (`suspend fn get(_, _)`) leaves resume unmentioned, as a
-                // name the body does not use does (`[effect.handler]`).
+                // `_` binds nothing and always matches, so it needs no binding.
                 if !matches!(self.r.pat(pat).kind, PatKind::Wild) {
                     let value = self.alloc_expr(ExprKind::Path(Res::Local(local)), range);
                     lets.push(Stmt::Let {
@@ -975,7 +989,10 @@ impl Lower<'_, '_> {
                 let self_local = self.implicit_self(def);
                 self.push_scope();
                 let (params, lets) = self.pattern_params(f.param_list(), LocalKind::Param);
-                let body = f.body().map(|b| self.fn_body(&b, lets));
+                let body = match f.delegation() {
+                    Some(by) => Some(self.delegate(&by, None)),
+                    None => f.body().map(|b| self.fn_body(&b, lets)),
+                };
                 self.pop_scope();
                 self.pop_scope();
                 Some(HandlerOp {
@@ -1005,6 +1022,20 @@ impl Lower<'_, '_> {
             member: None,
             is_intrinsic,
         })
+    }
+
+    /// The body of an fn written `by e`: a call of e whose arguments
+    /// [`Resolver::declare_delegations`] adds. `self_local` is the `self` of an fn of an impl.
+    fn delegate(&mut self, by: &ast::Delegation, self_local: Option<LocalId>) -> ExprId {
+        let callee = self.opt_expr(by.callee(), by.syntax().text_range());
+        let range = self.r.expr(callee).span.range;
+        let kind = ExprKind::Call {
+            callee,
+            args: Vec::new(),
+        };
+        let call = self.alloc_expr(kind, range);
+        self.r.add_delegation(call, self_local);
+        call
     }
 
     /// The implicit `self` of handler operations and `release`, located at the handler's name.
@@ -1226,7 +1257,22 @@ impl Lower<'_, '_> {
                         .alloc_def(self.module, name.clone(), range, DefKind::ImplFn, Some(def));
                 self.push_scope();
                 let (params, lets) = self.pattern_params(f.param_list(), LocalKind::Param);
-                let body = f.body().map(|b| self.fn_body(&b, lets));
+                let body = match f.delegation() {
+                    // Whether e can use `self` depends on its type, so the name always resolves.
+                    Some(by) => {
+                        let local = self.alloc_local(
+                            "self".into(),
+                            LocalKind::SelfParam,
+                            TextRange::empty(range.start()),
+                        );
+                        self.locals
+                            .last_mut()
+                            .expect("a scope is pushed")
+                            .insert("self".into(), local);
+                        Some(self.delegate(&by, Some(local)))
+                    }
+                    None => f.body().map(|b| self.fn_body(&b, lets)),
+                };
                 self.pop_scope();
                 Some(ImplFn {
                     def: fn_def,

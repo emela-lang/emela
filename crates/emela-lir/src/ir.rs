@@ -55,14 +55,15 @@ pub enum Stage {
     ClosuresConverted,
     /// Defects and cleanups made explicit control: calls that may raise a defect have a landing
     /// (`on_defect`), failure edges have landings ([`OnFail::Handle`]), [`Term::Unwind`] leaves a
-    /// function with the pending defect, and the cleanups of `protect` are copied onto every way
-    /// out of its body. No [`Stmt::Protect`], [`Term::Defect`], [`OnFail::Break`] or
-    /// [`OnFail::Propagate`].
+    /// function with the pending defect, and the cleanups of `protect` are copied onto the ways out
+    /// of its body: onto each one without a defect, and once for all the ones with a defect, which
+    /// a landing may [`Term::Break`] to. No [`Stmt::Protect`], [`Term::Defect`], [`OnFail::Break`]
+    /// or [`OnFail::Propagate`].
     DefectsExplicit,
     /// Suspending functions made resumable state machines: every value of a suspending function
     /// that may come back suspended has an `on_suspend` edge ([`Suspend`]) that saves the
-    /// variables still needed into a heap frame, and fairness yields ([`RuntimeOp::Yield`],
-    /// [`RuntimeOp::YieldPerform`]) come before suspending calls.
+    /// variables still needed into a heap frame, and a
+    /// [`RuntimeOp::Point`] comes before each call of a `suspend fn` operation.
     StateMachines,
     /// Reference counts explicit: [`Stmt::Dup`] and [`Stmt::Drop`] make every owned reference be
     /// consumed exactly once on every path (see `heap::rc` for who owns what).
@@ -158,15 +159,16 @@ pub struct Function {
     /// The keys are the statements of this function. A copy that renumbers its statements does
     /// not keep the map: `heap::copy::compact` clears it, and the pass runs last.
     pub drop_kinds: FxHashMap<StmtId, DropKind>,
-    /// Heap IR, from [`reuse`](crate::opt::reuse) (C4/PR-042): for each `let` whose value is a
-    /// [`Value::Make`] that reuses a block, the variable whose block it reuses. The `drop` that
-    /// released that variable is gone; the `Make` consumes it, and the backends give the
-    /// destination the old block, release the references its fields held, and write the new
-    /// fields into it, instead of allocating.
-    ///
-    /// A missing entry means an ordinary allocation. Like [`drop_kinds`](Self::drop_kinds) the
-    /// keys are statements of this function, and a copy that renumbers statements
-    /// ([`heap::copy::compact`](crate::heap)) clears it.
+    /// Heap IR, from [`reuse`](crate::opt::reuse): the `drop`s that take a value apart instead of
+    /// releasing it as a whole. Like [`drop_kinds`](Self::drop_kinds) the keys are statements of
+    /// this function, and a copy that renumbers statements ([`heap::copy::compact`](crate::heap))
+    /// clears it.
+    pub unpacks: FxHashMap<StmtId, Unpack>,
+    /// Heap IR, from [`reuse`](crate::opt::reuse): for each `let` whose value (a
+    /// [`Value::Make`], [`Value::Tuple`] or [`Value::List`]) may write into a cell that an entry
+    /// of [`unpacks`](Self::unpacks) kept, the variable of the cell ([`Unpack::cell`]). The
+    /// statement consumes the variable. At run time the variable may be null; the statement then
+    /// allocates. The keys are statements, as in [`unpacks`](Self::unpacks).
     pub reuse: FxHashMap<StmtId, VarId>,
     /// Heap IR, from [`rc`](crate::opt::rc)'s local-base rule (`LirRules::rc_borrow`): the view
     /// variables whose `dup`/`drop` pair the rule removed because the base chain ends at a local
@@ -203,6 +205,30 @@ pub enum DropKind {
     /// The value's type proves that its payload holds no reference and has no finalizer: check
     /// the count, give the block back, and walk nothing.
     Block,
+    /// The value is known to be static data or the empty list: there is nothing to release.
+    Static,
+    /// The variable is an [`Unpack::cell`]: null, or a cell of so many slots without contents to
+    /// give back.
+    Cell(usize),
+}
+
+/// A `drop v` that takes the value apart ([`Function::unpacks`]).
+///
+/// When `v` holds the only reference, the references in the slots `moved` become those of the
+/// variables, the ones in the slots `rest` are released, and the cell is kept in `cell`, or given
+/// back without one. Otherwise each variable of `moved` gets a reference of its own, `v` gives up
+/// its reference, and `cell` is null.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unpack {
+    /// The number of slots of the cell.
+    pub slots: usize,
+    /// The slots whose reference a view takes over, in slot order. The variable was defined by a
+    /// read of the slot and owns nothing before the `drop`.
+    pub moved: Vec<(usize, VarId)>,
+    /// The other slots that hold a reference.
+    pub rest: Vec<usize>,
+    /// The variable this statement defines for the cell, if a constructor may write into it.
+    pub cell: Option<VarId>,
 }
 
 impl Function {
@@ -221,6 +247,7 @@ impl Function {
             external: None,
             env: None,
             drop_kinds: FxHashMap::default(),
+            unpacks: FxHashMap::default(),
             reuse: FxHashMap::default(),
             rc_local_bases: FxHashSet::default(),
             defects: false,
@@ -379,8 +406,7 @@ impl Stmt {
 /// The suspension edge of a value in a suspending function (Heap IR, from
 /// [`Stage::StateMachines`]): a resume point of the function's state machine.
 ///
-/// The value (a suspending call, a waiting concurrency operation or a fairness yield) either comes
-/// back as usual (fast path: nothing is allocated, the variables stay in locals), or comes back
+/// The value (a suspending call or a waiting concurrency operation) either comes back as usual (fast path: nothing is allocated, the variables stay in locals), or comes back
 /// suspended. Then a frame of the function is allocated with `state` and the `saved` variables
 /// (moved into it), pushed onto the continuation being captured, and the function returns
 /// (suspended) to its caller, which does the same up to the runtime's driver loop. When the
@@ -755,10 +781,10 @@ pub enum RuntimeOp {
     Concat,
     /// `(String) -> ()`: writes the line to stderr (`dbg`).
     DebugPrint,
-    /// `(handler, String) -> ()`: marks the handler value released, so that each of its operations
-    /// is the defect `handler <name> was used after release` from then on (spec 8.6). The string
-    /// is the handler's name.
-    Retire,
+    /// `(String) -> ()`: the cleanup it begins is the release of the handler with that name. Only
+    /// before the defect paths are explicit, which turns the ends of the release into
+    /// [`RuntimeOp::Released`], [`RuntimeOp::ReleaseFailed`] and [`RuntimeOp::ReleaseRaised`].
+    Release,
     /// `(String) -> ()`: makes the message the pending defect. If a defect is already pending (a
     /// release failing while unwinding, spec 14.4), the message becomes a note of it instead.
     /// Heap IR; a [`Term::Unwind`] (through the cleanups) follows.
@@ -777,16 +803,32 @@ pub enum RuntimeOp {
     /// `() -> ()`: marks the start of a release that may suspend: the current fiber is not
     /// interrupted until [`RuntimeOp::Unhold`] (spec 11.4).
     Hold,
-    /// `() -> ()`: the end of a release started with [`RuntimeOp::Hold`].
+    /// `() -> ()`: the end of a release started with [`RuntimeOp::Hold`], unless it is
+    /// [`RuntimeOp::Released`].
     Unhold,
-    /// `() -> ()`: a fairness yield before a suspending call (spec 11.1). Spends one unit of the
-    /// running fiber's budget; when it runs out, the fiber suspends and goes to the end of the
-    /// queue (and a pending interruption is delivered instead, as a defect). Heap IR, in
-    /// suspending functions only.
-    Yield,
-    /// `() -> ()`: [`RuntimeOp::Yield`] before a call of a `suspend fn` operation, which also
-    /// delivers a pending interruption (spec 11.4: the call is a suspension point). Heap IR.
-    YieldPerform,
+    /// `(ref, String) -> ()`: the end of a release started with [`RuntimeOp::Hold`] that ran with the
+    /// defect `ref` taken out (`[dyn.inside]`). The string is the handler's name. Heap IR.
+    Released,
+    /// `(ref, String) -> ()`: the pending defect is that of the release of the handler with that
+    /// name, which ran with the defect `ref` taken out. Leaves the one the with ends with pending
+    /// (spec 14.4). Consumes the first argument. Heap IR.
+    ReleaseFailed,
+    /// `(String) -> ()`: [`RuntimeOp::ReleaseFailed`] for a release that ran after a value or an
+    /// error. Heap IR.
+    ReleaseRaised,
+    /// `() -> ()`: a call of a `suspend fn` operation follows, where a pending interruption takes
+    /// effect (`[task.interrupt]`): it is delivered as a defect. The task does not stop here. Heap
+    /// IR, in suspending functions only.
+    Point,
+    /// `(Array[A]) -> Array[A]`: the same array, held by the result alone: the argument itself when
+    /// nothing else holds it, and a copy otherwise. Consumes the argument. What
+    /// [`array_loops`](crate::opt::array_loops) puts in front of a loop that writes the array in
+    /// place.
+    ArrayOwn,
+    /// `(Int, Int) -> Array[A]`: a new array of `max(0, hi - lo)` elements whose contents are not
+    /// set. Made by [`array_loops`](crate::opt::array_loops) for elements that are numbers, which
+    /// the loop after it writes one by one.
+    ArrayNew,
 }
 
 impl RuntimeOp {
@@ -795,15 +837,19 @@ impl RuntimeOp {
             RuntimeOp::ShowString => "show_string",
             RuntimeOp::Concat => "concat",
             RuntimeOp::DebugPrint => "debug_print",
-            RuntimeOp::Retire => "retire",
+            RuntimeOp::Release => "release",
             RuntimeOp::Defect => "defect",
             RuntimeOp::DefectAt => "defect_at",
             RuntimeOp::DefectTake => "defect_take",
             RuntimeOp::DefectResume => "defect_resume",
             RuntimeOp::Hold => "hold",
             RuntimeOp::Unhold => "unhold",
-            RuntimeOp::Yield => "yield",
-            RuntimeOp::YieldPerform => "yield_perform",
+            RuntimeOp::Released => "released",
+            RuntimeOp::ReleaseFailed => "release_failed",
+            RuntimeOp::ReleaseRaised => "release_raised",
+            RuntimeOp::Point => "point",
+            RuntimeOp::ArrayOwn => "array_own",
+            RuntimeOp::ArrayNew => "array_new",
         }
     }
 
@@ -814,12 +860,17 @@ impl RuntimeOp {
             RuntimeOp::ShowString => (&[Repr::Ref], Repr::Ref),
             RuntimeOp::Concat => return None,
             RuntimeOp::DebugPrint => (&[Repr::Ref], Repr::Void),
-            RuntimeOp::Retire | RuntimeOp::DefectAt => (&[Repr::Ref, Repr::Ref], Repr::Void),
-            RuntimeOp::Defect | RuntimeOp::DefectResume => (&[Repr::Ref], Repr::Void),
-            RuntimeOp::DefectTake => (&[], Repr::Ref),
-            RuntimeOp::Hold | RuntimeOp::Unhold | RuntimeOp::Yield | RuntimeOp::YieldPerform => {
-                (&[], Repr::Void)
+            RuntimeOp::ArrayOwn => (&[Repr::Ref], Repr::Ref),
+            RuntimeOp::ArrayNew => (&[Repr::I32, Repr::I32], Repr::Ref),
+            RuntimeOp::DefectAt | RuntimeOp::Released | RuntimeOp::ReleaseFailed => {
+                (&[Repr::Ref, Repr::Ref], Repr::Void)
             }
+            RuntimeOp::Defect
+            | RuntimeOp::DefectResume
+            | RuntimeOp::Release
+            | RuntimeOp::ReleaseRaised => (&[Repr::Ref], Repr::Void),
+            RuntimeOp::DefectTake => (&[], Repr::Ref),
+            RuntimeOp::Hold | RuntimeOp::Unhold | RuntimeOp::Point => (&[], Repr::Void),
         })
     }
 }
@@ -928,6 +979,12 @@ impl PrimOp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrimTy {
     I32,
+    /// The counter of a loop, or a position in an array: an `i32` for which
+    /// [`array_loops`](crate::opt::array_loops) has proved that `+`, `-` and `*` give the exact
+    /// result, inside the range of `i32`. The operations are those of [`PrimTy::I32`]; what the
+    /// type adds is that a backend need not make them wrap, so that the C compiler can see that
+    /// positions follow one another.
+    Pos,
     I64,
     /// UInt8: a value from 0 to 255 in an `i32`. `+`, `-` and `*` keep the low 8 bits; `/`, `%`
     /// and the comparisons are those of `i32`, which agree on these values (`[fn.operator]`).
@@ -945,7 +1002,7 @@ pub enum PrimTy {
 impl PrimTy {
     pub fn repr(self) -> Repr {
         match self {
-            PrimTy::I32 | PrimTy::U8 | PrimTy::U32 => Repr::I32,
+            PrimTy::I32 | PrimTy::Pos | PrimTy::U8 | PrimTy::U32 => Repr::I32,
             PrimTy::I64 | PrimTy::U64 => Repr::I64,
             PrimTy::F64 => Repr::F64,
             PrimTy::String => Repr::Ref,
@@ -955,6 +1012,7 @@ impl PrimTy {
     pub fn name(self) -> &'static str {
         match self {
             PrimTy::I32 => "i32",
+            PrimTy::Pos => "pos",
             PrimTy::I64 => "i64",
             PrimTy::U8 => "u8",
             PrimTy::U32 => "u32",

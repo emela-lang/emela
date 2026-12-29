@@ -9,7 +9,8 @@ use crate::support;
 
 use emela_core::opt::analysis::effect::{self, EffectSummary};
 use emela_core::{
-    Arm, BinOp, CtorRef, EnumDef, Expr, Lit, Module, OpTy, Pat, TypeId, VariantDef, dump,
+    Arm, BinOp, CtorRef, EnumDef, Expr, FiberOp, KernelOp, Lit, Module, OpTy, Pat, TypeId,
+    VariantDef, dump,
 };
 use support::lower_files;
 
@@ -120,8 +121,7 @@ fn main() {
     assert!(effect::of_expr(&m, body).is_pure());
 }
 
-/// `dbg` writes to stderr. The builtin table calls it pure as a debugging exception; the summary
-/// treats the write as the observable effect it is.
+/// `dbg` writes to stderr, which the summary treats as the observable effect it is.
 #[test]
 fn dbg_is_an_effect_and_nothing_else() {
     let m = module(
@@ -193,7 +193,7 @@ effect Clock {
 }
 
 handler InstantClock: Clock {
-  suspend fn sleep(ms, resume) { resume(ms) }
+  fn sleep(ms) { ms }
 }
 
 fn nap() -> Int uses { Clock } {
@@ -481,7 +481,7 @@ fn an_external_call_is_conservative_but_cannot_fail() {
 fn a_lambda_allocation_is_pure_but_its_body_belongs_to_the_function() {
     let m = module(
         "\
-fn make() -> fn() -> Int fails {} uses {} {
+fn make() -> fn() -> Int fails {} uses { Io } {
   || dbg(1)
 }
 
@@ -595,7 +595,7 @@ fn a_trait_function_summary_joins_its_impls() {
     let m = module(
         "\
 trait Describe {
-  fn describe(self) -> Int {
+  fn describe(self) -> Int uses { Io } {
     0
   }
 }
@@ -679,6 +679,50 @@ fn main() {
     );
 }
 
+/// String interpolation of a type without a builtin Show lowers to a Show impl call at
+/// monomorphization, so the summary cannot prove it pure before monomorphization.
+#[test]
+fn interpolation_of_a_non_basic_type_may_defect_and_diverge() {
+    let m = module(
+        "\
+type User(name: String) derive Show
+
+fn greet(x: User) -> String {
+  \"hi #{x}\"
+}
+
+fn greet_any[T: Show](x: T) -> String {
+  \"hi #{x}\"
+}
+
+fn greet_int(x: Int) -> String {
+  \"hi #{x}\"
+}
+
+fn main() {
+  dbg(greet(User(name: \"a\")))
+  dbg(greet_any(1))
+  dbg(greet_int(1))
+}
+",
+    );
+    assert_eq!(
+        summary(&m, "greet"),
+        only(false, false, false, true, true),
+        "a derived Show impl is invisible before monomorphization"
+    );
+    assert_eq!(
+        summary(&m, "greet_any"),
+        only(false, false, false, true, true),
+        "an open type parameter may instantiate to a non-basic Show impl"
+    );
+    assert_eq!(
+        summary(&m, "greet_int"),
+        EffectSummary::pure(),
+        "a basic type is interpolated without a Show impl"
+    );
+}
+
 /// An impl that calls its trait function back through dispatch is on a cycle, so both the trait
 /// function and the impl may diverge.
 #[test]
@@ -716,6 +760,75 @@ fn main() {
         summary(&m, "Box2: Count.count").may_diverge,
         "the impl calls the trait function back"
     );
+}
+
+/// A kernel operation that calls a function may do what the function may do: `launch` calls its first
+/// argument, and `marks` its second, `make`. Only the scheduler has them, so they are hand-built.
+#[test]
+fn a_kernel_operation_may_do_what_the_function_it_calls_may_do() {
+    let m = module(
+        "\
+fn one() -> Int { 1 }
+fn fib(n: Int) -> Int {
+  if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+}
+fn endless() -> Int { fib(5) }
+
+fn main() {
+  dbg(one() + endless())
+}
+",
+    );
+    let summaries = effect::of_module(&m);
+    let may_diverge = |op: KernelOp, called: &str| {
+        let called = Expr::Fn {
+            f: function(&m, called),
+            ty_args: vec![],
+        };
+        let args = match op {
+            KernelOp::Marks => vec![Expr::Lit(Lit::Unit), called],
+            _ => vec![called],
+        };
+        let op = FiberOp::Kernel(op);
+        effect::of_expr_in(&m, &Expr::Fiber { op, args }, &summaries).may_diverge
+    };
+    for op in [KernelOp::Launch, KernelOp::Marks] {
+        assert!(may_diverge(op, "endless"), "{op:?} calls `endless`");
+        assert!(!may_diverge(op, "one"), "{op:?} calls `one`");
+    }
+}
+
+/// `Cause.to_string` calls the `show` of the error, which may panic and may not finish. The kind of a
+/// cause is a field of it.
+#[test]
+fn showing_a_cause_may_defect_and_diverge() {
+    let m = module(
+        "\
+import Std.Cause
+import Std.Cause.{Cause, CauseKind, Fail}
+import Std.Exit
+import Std.Exit.{Failure, Success}
+
+error Bad derive Show
+
+fn render(cause: Cause[Bad]) -> String { Cause.to_string(cause) }
+fn kind(cause: Cause[Bad]) -> CauseKind { Cause.kind(cause) }
+
+fn main() {
+  Exit.attempt(|| if True { fail Bad }) match {
+    Success(_) -> ()
+    Failure(cause) -> {
+      dbg((render(cause), kind(cause) == Fail))
+      ()
+    }
+  }
+}
+",
+    );
+    let render = summary(&m, "render");
+    assert!(render.may_defect && render.may_diverge, "{render:?}");
+    let kind = summary(&m, "kind");
+    assert!(!kind.may_defect && !kind.may_diverge, "{kind:?}");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -796,4 +909,36 @@ fn main() {
         summary(&loud, "h").may_use_effect,
         "h inherits g's stderr write"
     );
+}
+
+/// A cycle is known to diverge before any body is visited. Later changes
+/// must still reach earlier callers, including a caller outside the cycle.
+#[test]
+fn a_late_defect_propagates_through_a_cycle() {
+    let m = module(
+        "\
+fn outer(x: Int) -> Int { first(x) }
+
+fn first(x: Int) -> Int {
+  if x == 0 { 0 } else { second(x - 1) }
+}
+
+fn second(x: Int) -> Int {
+  if x == 0 { divide(x) } else { first(x - 1) }
+}
+
+fn divide(x: Int) -> Int { 1 / x }
+
+fn main() { dbg(outer(2)) }
+",
+    );
+    let summaries = effect::of_module(&m);
+    for name in ["outer", "first", "second"] {
+        assert_eq!(
+            summaries[&function(&m, name)],
+            only(false, false, false, true, true),
+            "{name}"
+        );
+    }
+    assert!(!summaries[&function(&m, "divide")].may_diverge);
 }

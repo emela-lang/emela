@@ -2,11 +2,10 @@
 
 use super::render_effects;
 
-/// suspend fn operations and implementations (spec 8.1, 8.4, 8.7). An implementation takes resume
-/// as its last parameter (a function taking the operation's return type and returning `()`).
-/// Using resume other than by calling it directly (storing it, capturing it in a closure, passing
-/// it) puts Async in the handler's dependencies. Only Async may remain in the R of `main` and test
-/// functions.
+/// suspend fn operations and implementations (`[effect.handler]`, spec 8.1, 8.7). An implementation
+/// takes the parameters of the declaration and returns the result. One written `suspend fn`, with or
+/// without `resume`, is E4017. What needs the host puts Async in the handler's dependencies. Only
+/// Async may remain in the R of `main` and test functions.
 #[test]
 fn suspend_operations() {
     insta::assert_snapshot!(render_effects(
@@ -20,20 +19,16 @@ effect Ask {
   suspend fn ask() -> Int
 }
 
-@external(js, "setTimeout")
-fn set_timeout(ms: Int, f: fn() -> ()) -> ()
-
-fn later(f: fn(()) -> ()) { () }
+@external(js, "./ffi.mjs", "sleep")
+suspend fn set_timeout(ms: Int) -> ()
 
 handler InstantClock: Clock {
-  suspend fn sleep(ms, resume) { resume(()) }
+  fn sleep(ms) { () }
   fn now() { 0 }
 }
 
 handler SystemClock: Clock {
-  suspend fn sleep(ms, resume) {
-    set_timeout(ms, || resume(()))
-  }
+  fn sleep(ms) { set_timeout(ms) }
   fn now() { 0 }
 }
 
@@ -42,33 +37,24 @@ handler Stored: Clock {
     r = resume
     r(())
   }
-  fn now() { 0 }
-}
-
-handler Passed: Clock {
-  suspend fn sleep(ms, resume) { later(resume) }
-  fn now() { 0 }
-}
-
-handler Piped: Ask {
-  suspend fn ask(resume) { 42 |> resume }
+  suspend fn now() { 0 }
 }
 
 handler WrongValue: Ask {
-  suspend fn ask(resume) { resume("x") }
+  fn ask() { "x" }
 }
 
 handler ReturnsValue: Ask {
-  suspend fn ask(resume) { 42 }
+  suspend fn ask() { 42 }
 }
 
-handler NoResume: Ask {
-  suspend fn ask() { () }
+handler TakesResume: Ask {
+  fn ask(resume) { 42 }
 }
 
 handler Mismatched: Clock {
   fn sleep(ms) { () }
-  suspend fn now(resume) { resume(0) }
+  fn now() { 0 }
 }
 
 fn nap() {
@@ -113,6 +99,94 @@ fn main() {
     ));
 }
 
+/// `use` of a host effect, a host kind or External is E4402 wherever a type is written, once at
+/// each place, and so is an effect alias of one, at its declaration, whether it is used or not
+/// (`[effect.host]`, `[effect.external]`). They can be written in a uses clause.
+#[test]
+fn use_of_host_effects() {
+    insta::assert_snapshot!(render_effects(
+        r#"
+effect Logger {
+  fn info(msg: String) -> ()
+}
+
+effect Slot[A] {
+  fn put(value: A) -> ()
+}
+
+effect Opens {
+  fn give(io: use Io) -> ()
+  handler Open(io: use Io): Logger
+}
+
+type Alone(io: use Io)
+
+enum Either {
+  Left(use Async)
+  Right(other: use PageHost)
+}
+
+error Failed(io: use Io)
+
+trait Shown {
+  fn shown(self, io: use Io) -> ()
+}
+
+handler Held(io: use Io): Logger {
+  init(given: use Async) { fail Failed(io: given) }
+  fn info(msg) { () }
+}
+
+layer Live(io: use Io) {
+  Held(io)
+}
+
+const NONE: Option[use Io] = None
+
+@external(js, "./x.mjs", "x")
+fn host(f: fn(use Io) -> ()) -> ()
+
+fn params(a: use Async, b: use Io, c: use ProcessHost, d: use External) -> () { () }
+
+fn result(io: Int) -> use Io { panic("x") }
+
+fn nested(
+  a: List[use Io],
+  b: (Int, use Io),
+  c: fn(use Io) -> use Async,
+  d: use Slot[use Io],
+  e: use Logger + Io,
+) -> () uses { Slot[use Io] } {
+  ()
+}
+
+fn body() {
+  x: Option[use Io] = None
+  f = |io: use Io| ()
+  fn g(io: use Io) { () }
+  h <- Slot[use Io]
+  ()
+}
+
+fn called(io: use Io) { io.read() }
+
+fn aliases() {
+  unused <- Async
+  called <- Io
+  called.read()
+  called.write()
+  value <- ProcessHost
+  value
+  external <- External
+  slot <- Logger
+  ()
+}
+
+fn allowed(f: fn() -> () uses { Async, Io, ProcessHost, External }) -> () uses { Io } { () }
+"#
+    ));
+}
+
 /// The body of an fn operation implementation must either have an Immediate R or contain no call
 /// that may suspend (E4303, spec 8.1), the latter judged per call. Operation calls are decided by
 /// the operation's declaration, so the fn operation `now` of Clock (which has a suspend fn) may be
@@ -120,7 +194,7 @@ fn main() {
 /// function values are decided by their type's R, so going through a function that only calls fn
 /// operations, a closure capturing the capability, or an operation taken out as a value stays
 /// E4303. Calls of suspend fn operations are E4303 too. But if the body's R is Immediate, the
-/// calls are not looked at (sleep inside a `with` of PureClock, which resumes immediately). Mixing
+/// calls are not looked at (sleep inside a `with` of PureClock, which does not wait). Mixing
 /// the outer Clock's now with sleep inside the inner `with` satisfies neither and is E4303.
 #[test]
 fn fn_op_bodies_are_checked_per_call() {
@@ -136,12 +210,12 @@ effect Logger {
 }
 
 handler InstantClock: Clock {
-  suspend fn sleep(ms, resume) { resume(()) }
+  fn sleep(ms) { () }
   fn now() { (use Clock).now() }
 }
 
 handler CapturedClock: Clock {
-  suspend fn sleep(ms, resume) { resume(()) }
+  fn sleep(ms) { () }
   fn now() {
     clock = use Clock
     (use Logger).info("now")
@@ -150,7 +224,7 @@ handler CapturedClock: Clock {
 }
 
 handler LazyClock: Clock {
-  suspend fn sleep(ms, resume) { resume(()) }
+  fn sleep(ms) { () }
   fn now() {
     clock = use Clock
     later = || clock.sleep(1)
@@ -161,12 +235,12 @@ handler LazyClock: Clock {
 fn stamp() -> Int uses { Clock } { (use Clock).now() }
 
 handler ViaFn: Clock {
-  suspend fn sleep(ms, resume) { resume(()) }
+  fn sleep(ms) { () }
   fn now() { stamp() }
 }
 
 handler ViaClosure: Clock {
-  suspend fn sleep(ms, resume) { resume(()) }
+  fn sleep(ms) { () }
   fn now() {
     clock = use Clock
     f = || clock.now()
@@ -175,7 +249,7 @@ handler ViaClosure: Clock {
 }
 
 handler ViaValue: Clock {
-  suspend fn sleep(ms, resume) { resume(()) }
+  fn sleep(ms) { () }
   fn now() {
     clock = use Clock
     g = clock.now
@@ -184,7 +258,7 @@ handler ViaValue: Clock {
 }
 
 handler Sleeping: Clock {
-  suspend fn sleep(ms, resume) { resume(()) }
+  fn sleep(ms) { () }
   fn now() {
     (use Clock).sleep(1)
     0
@@ -192,12 +266,12 @@ handler Sleeping: Clock {
 }
 
 handler PureClock: Clock {
-  suspend fn sleep(ms, resume) { resume(()) }
+  fn sleep(ms) { () }
   fn now() { 0 }
 }
 
 handler LocalSleep: Clock {
-  suspend fn sleep(ms, resume) { resume(()) }
+  fn sleep(ms) { () }
   fn now() {
     with PureClock { (use Clock).sleep(1) }
     0
@@ -205,7 +279,7 @@ handler LocalSleep: Clock {
 }
 
 handler MixedSleep: Clock {
-  suspend fn sleep(ms, resume) { resume(()) }
+  fn sleep(ms) { () }
   fn now() {
     t = (use Clock).now()
     with PureClock { (use Clock).sleep(1) }

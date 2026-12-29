@@ -1,0 +1,15 @@
+---
+source: crates/emela-types/tests/handlers/field_capability.rs
+expression: "run(&format!(\"{DESK}{}\",\nr#\"\nhandler Cached(n: Int): Label {\n  init(t: Ticket) {\n    with Named(t:) {\n      l <- Label\n      Self(n: l.label())\n    }\n  }\n  fn label() { self.n }\n}\n\nhandler ByClosure(n: Int): Label {\n  init(t: Ticket) {\n    read = || t.n\n    Self(n: read())\n  }\n  fn label() { self.n }\n}\n\nhandler Kept(t: Ticket, n: Int): Label {\n  init(t: Ticket) { Self(t:, n: named(t)) }\n  fn label() { self.n }\n}\n\nfn named(t: Ticket) { with x = Named(t:) { x.label() } }\n\nfn cached(t: Ticket) { with Loud, Cached(t:) { 0 } }\n\nfn by_closure(t: Ticket) { with Loud, ByClosure(t:) { 0 } }\n\nfn kept(t: Ticket) { with Loud, Kept(t:) { 0 } }\n\"#))"
+---
+on_click: ∀ R: Immediate, E(f). fn(fn() -> Int fails E(f) uses { R }) -> Int fails E(f) uses { R }
+  f: fn() -> Int fails '1 uses { '0 }
+named: fn(Ticket) -> Int uses { t }
+  t: Ticket
+  x: use Label
+cached: fn(Ticket) -> Int uses { t }
+  t: Ticket
+by_closure: fn(Ticket) -> Int uses { t }
+  t: Ticket
+kept: fn(Ticket) -> Int uses { t }
+  t: Ticket

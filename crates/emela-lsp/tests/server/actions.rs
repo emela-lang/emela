@@ -248,17 +248,17 @@ fn impl_stubs_are_quickfixes_linked_to_published_diagnostics() {
 
 #[test]
 fn quickfixes_insert_imports_and_extend_effect_and_error_annotations() {
-    let main = "error Missing\neffect Log { fn log() -> () }\nfn io() -> () { Io.print(\"hi\") }\nfn fails() -> () uses {} { fail Missing }\nfn effects() -> () uses {} {\n  log <- Log\n  log.log()\n}\n";
+    let main = "error Missing\neffect Log { fn log() -> () }\nfn io() -> () { Out.print(\"hi\") }\nfn fails() -> () uses {} { fail Missing }\nfn effects() -> () uses {} {\n  log <- Log\n  log.log()\n}\n";
     let files = [
         ("/app/Pome.toml", ""),
         (MAIN, main),
-        ("/app/src/io.emel", "pub fn print(s: String) -> () {}\n"),
+        ("/app/src/out.emel", "pub fn print(s: String) -> () {}\n"),
     ];
     let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
     let published = client.diagnostics();
     assert_eq!(codes(&published), ["E2101", "E3201", "E4301"]);
     for (at, code, inserted) in [
-        ((2, 16), "E2101", "import Io\n"),
+        ((2, 16), "E2101", "import Out\n"),
         ((3, 27), "E3201", " fails Missing"),
         ((6, 4), "E4301", "uses { Log }"),
     ] {
@@ -330,5 +330,125 @@ fn guard_after_if_has_a_rewriting_quickfix() {
     assert_eq!(edits[0].new_text, "where");
     assert_eq!(edits[0].range.start, lsp::Position::new(2, 12));
     assert_eq!(edits[0].range.end, lsp::Position::new(2, 14));
+    client.shutdown();
+}
+
+const LINTED: &str = "effect Logger {
+  fn info(msg: String) -> ()
+}
+
+pub fn greet() {
+  (use Logger).info(\"a\")
+  1
+}
+";
+
+/// The actions of one kind, or of every kind that needs no asking.
+fn actions_of(client: &mut Client, at: (u32, u32), only: Option<&str>) -> Vec<lsp::CodeAction> {
+    let mut context = json!({ "diagnostics": [] });
+    if let Some(only) = only {
+        context["only"] = json!([only]);
+    }
+    let id = client.request(
+        CodeActionRequest::METHOD,
+        json!({
+            "textDocument": { "uri": uri(MAIN) },
+            "range": range(at, at),
+            "context": context,
+        }),
+    );
+    serde_json::from_value(client.response(&id).response_result.unwrap()).unwrap()
+}
+
+/// `[lsp.project]`, `[lsp.code-action]`: W3003 is published, and its quick fix takes the place of
+/// the refactoring of the same fn in a response that has it.
+#[test]
+fn omitted_annotations_are_published_with_a_quickfix() {
+    let files = [("/app/Pome.toml", ""), (MAIN, LINTED)];
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    let published = client.diagnostics();
+    assert_eq!(codes(&published), ["W4401", "W3003"]);
+    assert_eq!(published.diagnostics[1].range, range((4, 7), (4, 12)));
+
+    let title = "Add inferred `-> Int uses { Logger }`";
+    let on_name = actions_of(&mut client, (4, 8), None);
+    assert_eq!(on_name.len(), 1, "{on_name:?}");
+    assert_eq!(on_name[0].title, title);
+    assert_eq!(on_name[0].kind, Some(lsp::CodeActionKind::QUICKFIX));
+    assert_eq!(
+        on_name[0].diagnostics.as_deref(),
+        Some(&published.diagnostics[1..])
+    );
+    // The diagnostic is at the name; the header around it has the refactoring, and so has the name
+    // when quick fixes are not asked for.
+    for (at, only) in [((4, 0), None), ((4, 8), Some("refactor"))] {
+        let actions = actions_of(&mut client, at, only);
+        assert_eq!(actions.len(), 1, "{actions:?}");
+        assert_eq!(actions[0].title, title);
+        assert_eq!(actions[0].kind, Some(lsp::CodeActionKind::REFACTOR_REWRITE));
+        assert_eq!(actions[0].edit, on_name[0].edit);
+    }
+    client.shutdown();
+}
+
+/// `[lsp.code-action]`: `source.fixAll.emela` is one edit with the automatic quick fixes of the
+/// document, whatever the range is, and only when it is asked for.
+#[test]
+fn fix_all_applies_the_automatic_quickfixes() {
+    let files = [("/app/Pome.toml", ""), (MAIN, LINTED)];
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    let Some(lsp::CodeActionProviderCapability::Options(options)) =
+        emela_lsp::capabilities().code_action_provider
+    else {
+        panic!("code action options")
+    };
+    let kind = lsp::CodeActionKind::from("source.fixAll.emela".to_owned());
+    assert!(options.code_action_kinds.unwrap().contains(&kind));
+    for only in ["source", "source.fixAll", "source.fixAll.emela"] {
+        // The second position is outside the document.
+        for at in [(0, 0), (100, 0)] {
+            let actions = actions_of(&mut client, at, Some(only));
+            assert_eq!(actions.len(), 1, "{actions:?}");
+            assert_eq!(actions[0].title, "Apply all automatic fixes");
+            assert_eq!(actions[0].kind, Some(kind.clone()));
+            let edits: Vec<_> = actions[0].edit.as_ref().unwrap().changes.as_ref().unwrap()
+                [&uri(MAIN)]
+                .iter()
+                .map(|e| (e.range, e.new_text.as_str()))
+                .collect();
+            assert_eq!(
+                edits,
+                [
+                    (range((4, 14), (4, 14)), " -> Int uses { Logger }"),
+                    (range((5, 2), (5, 14)), "logger <- Logger\n  logger"),
+                ]
+            );
+        }
+    }
+    for only in [
+        None,
+        Some("quickfix"),
+        Some("source.organizeImports"),
+        Some(""),
+    ] {
+        let actions = actions_of(&mut client, (4, 8), only);
+        assert!(
+            actions.iter().all(|a| a.kind != Some(kind.clone())),
+            "{only:?}: {actions:?}"
+        );
+    }
+    client.open(MAIN, 1, "fn main() { () }\n");
+    assert_eq!(actions_of(&mut client, (0, 0), Some("source.fixAll")), []);
+    client.shutdown();
+}
+
+/// `[cmd.lint]`: with an error in the project there are no lints, nor their quick fix.
+#[test]
+fn lints_are_not_published_with_an_error() {
+    let main = "pub fn one() { 1 }\n\nfn two() -> Int { \"two\" }\n";
+    let files = [("/app/Pome.toml", ""), (MAIN, main)];
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    assert_eq!(codes(&client.diagnostics()), ["E3001"]);
+    assert!(client.quickfixes(MAIN, (0, 8), (0, 8)).is_empty());
     client.shutdown();
 }

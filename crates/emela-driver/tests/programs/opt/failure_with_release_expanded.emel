@@ -35,7 +35,7 @@ fn go(i: Int, n: Int, stop: Int, acc: Int) -> Int fails Stop uses { Log } {
 }
 
 fn main() {
-  with Session {
+  with Session() {
     dbg(visit(5, 2))
     ()
   } escape {

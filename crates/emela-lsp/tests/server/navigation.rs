@@ -643,7 +643,7 @@ fn rename_across_files() {
 /// the handler keeps `Self`, and `Self` itself cannot be renamed.
 #[test]
 fn self_in_init_refers_to_the_handler() {
-    let src = "effect Log {\n  fn log(msg: String) -> ()\n}\n\nhandler Tagged(tag: String): Log {\n  init { Self(tag: \"a\") }\n  fn log(msg) { () }\n}\n\nfn main() {\n  with Tagged { (use Log).log(\"x\") }\n}\n";
+    let src = "effect Log {\n  fn log(msg: String) -> ()\n}\n\nhandler Tagged(tag: String): Log {\n  init { Self(tag: \"a\") }\n  fn log(msg) { () }\n}\n\nfn main() {\n  with Tagged() { (use Log).log(\"x\") }\n}\n";
     let path = "/tmp/main.emel";
     let mut client = Client::initialize(&[(path, src)], None, Typecheck::default);
     assert_eq!(

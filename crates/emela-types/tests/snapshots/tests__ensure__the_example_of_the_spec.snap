@@ -1,0 +1,15 @@
+---
+source: crates/emela-types/tests/ensure.rs
+expression: "render_bodies(r##\"\n# experimental: ensure\nenum Tree[K, V] {\n  Empty\n  Node(K, V, Tree[K, V], Tree[K, V])\n}\n\nfn build[K, V](pairs: List[(K, V)], count: Int) -> (Tree[K, V], List[(K, V)]) {\n  ensure count > 0 instead { (Empty, pairs) }\n  left_count = (count - 1) / 2\n  (left, rest) = build(pairs, left_count)\n  ensure [(key, value), ..after] = rest instead { panic(\"Map: build ran out of pairs\") }\n  (right, remaining) = build(after, count - 1 - left_count)\n  (Node(key, value, left, right), remaining)\n}\n\"##)"
+---
+build: ∀ K, V. fn(List[(K, V)], Int) -> (Tree[K, V], List[(K, V)])
+  pairs: List[('0, '1)]
+  count: Int
+  left_count: Int
+  left: Tree['0, '1]
+  rest: List[('0, '1)]
+  key: '0
+  value: '1
+  after: List[('0, '1)]
+  right: Tree['0, '1]
+  remaining: List[('0, '1)]

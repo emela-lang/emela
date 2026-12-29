@@ -3,6 +3,8 @@
 # type. Only conversion, extraction and predicates are provided; the standard library keeps
 # reporting failures with `fails` (`[lib.api-rules]`).
 
+import Rootstock.Repr
+
 ## `Some(v)` for `Ok(v)`, `None` for `Err(_)`.
 pub fn ok[A, E](r: Result[A, E]) -> Option[A] {
   r match {
@@ -71,8 +73,8 @@ impl Result[A: Ord, E: Ord]: Ord {
 impl Result[A: Show, E: Show]: Show {
   fn show(self) {
     self match {
-      Ok(v)  -> "Ok(#{String.show_nested(v)})"
-      Err(e) -> "Err(#{String.show_nested(e)})"
+      Ok(v)  -> "Ok(#{Repr.show_nested(v)})"
+      Err(e) -> "Err(#{Repr.show_nested(e)})"
     }
   }
 }

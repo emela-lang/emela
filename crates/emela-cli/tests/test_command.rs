@@ -98,24 +98,33 @@ fn const_memoisation_and_release_notes_agree_on_targets() {
         eprintln!("skipping: need node, cc and wasmtime");
         return;
     }
-    let project = Project::new(
-        "const-notes",
-        &[
-            ("Pome.toml", ""),
-            (
-                "src/main.emel",
-                r#"
+    // `trace` is a `pure fn` although it writes, so that the test sees when a const is evaluated:
+    // `dbg` has Io in its R, which a const cannot have. WASM takes no external function of a
+    // program (`[target.wasm.external]`), so there `trace` does nothing, and the evaluations are
+    // counted in the tests of emela-codegen-wasm.
+    let external = "@external(js, \"./trace.mjs\", \"trace\")\n@external(c, \"./trace.c\", \"trace\")\npure fn trace(text: String) -> ()\n";
+    let nothing = "fn trace(_text: String) -> () { () }\n";
+    let project = |name: &str, trace: &str| {
+        Project::new(
+            name,
+            &[
+                ("Pome.toml", ""),
+                (
+                    "src/main.emel",
+                    &format!(
+                        "{trace}{}",
+                        r#"
 const BROKEN = 1 / zero()
 
 fn zero() -> Int {
-  dbg("eval zero")
+  trace("eval zero\n")
   0
 }
 
 const SELF: Int = if probe() { SELF } else { 0 }
 
 fn probe() -> Bool {
-  dbg("probe")
+  trace("probe\n")
   True
 }
 
@@ -129,10 +138,10 @@ handler PoolH: Pool {
   fn get() { 0 }
 }
 
-const SELF_REL: Int = with PoolH { if probe_rel() { SELF_REL } else { 0 } }
+const SELF_REL: Int = with PoolH() { if probe_rel() { SELF_REL } else { 0 } }
 
 fn probe_rel() -> Bool {
-  dbg("probe rel")
+  trace("probe rel\n")
   True
 }
 
@@ -153,12 +162,24 @@ fn self_rel_first() { dbg(SELF_REL) }
 
 @test
 fn self_rel_second() { dbg(SELF_REL) }
-"#,
-            ),
-        ],
-    );
+"#
+                    ),
+                ),
+                (
+                    "src/trace.mjs",
+                    "import { writeSync } from \"node:fs\";\nexport const trace = (text) => { writeSync(2, text); };\n",
+                ),
+                (
+                    "src/trace.c",
+                    "#include <stdbool.h>\n#include <stddef.h>\n#include <string.h>\nvoid em_write_stderr(const char *bytes, size_t n, bool newline);\nvoid trace(const char *text) { em_write_stderr(text, strlen(text), false); }\n",
+                ),
+            ],
+        )
+    };
+    let traced = project("const-notes", external);
+    let silent = project("const-notes-wasm", nothing);
     let mut outputs = Vec::new();
-    for target in ["js", "native", "wasm"] {
+    for (target, project) in [("js", &traced), ("native", &traced), ("wasm", &silent)] {
         let (code, stdout, stderr) = project.emela(&["test", "--target", target]);
         assert_eq!(code, Some(1), "{target}: {stdout}\n{stderr}");
         outputs.push((target, stdout, stderr));
@@ -166,21 +187,15 @@ fn self_rel_second() { dbg(SELF_REL) }
     let (_, js_stdout, js_stderr) = &outputs[0];
     for (target, stdout, stderr) in &outputs {
         assert_eq!(stdout, js_stdout, "{target}: stdout");
-        assert_eq!(stderr, js_stderr, "{target}: stderr");
+        if *target != "wasm" {
+            assert_eq!(stderr, js_stderr, "{target}: stderr");
+        }
     }
 
-    assert_eq!(
-        js_stderr.matches("\"eval zero\"\n").count(),
-        1,
-        "{js_stderr}"
-    );
-    assert_eq!(js_stderr.matches("\"probe\"\n").count(), 2, "{js_stderr}");
-    assert_eq!(
-        js_stderr.matches("\"probe rel\"\n").count(),
-        2,
-        "{js_stderr}"
-    );
-    // The report writes the defect messages to stdout; `dbg` wrote the stderr lines above.
+    assert_eq!(js_stderr.matches("eval zero\n").count(), 1, "{js_stderr}");
+    assert_eq!(js_stderr.matches("probe\n").count(), 2, "{js_stderr}");
+    assert_eq!(js_stderr.matches("probe rel\n").count(), 2, "{js_stderr}");
+    // The report writes the defect messages to stdout; `trace` wrote the stderr lines above.
     assert_eq!(
         js_stdout
             .matches("defect: while evaluating const BROKEN: division by zero\n")
@@ -240,6 +255,26 @@ fn valid_tests_run() {
         );
         assert!(stdout.contains("test adds ... ok"), "{stdout}");
     }
+}
+
+/// The type of the last expression of a test need not be determined: a test not written yet reports
+/// its defect, and an empty value is shown.
+#[test]
+fn tests_ending_in_a_value_of_an_open_type_run() {
+    let project = Project::new(
+        "open-type",
+        &[
+            ("Pome.toml", ""),
+            (
+                "src/main.emel",
+                "@test\nfn unwritten() {\n  dbg(todo())\n}\n\n@test\nfn empty() {\n  dbg([])\n}\n",
+            ),
+        ],
+    );
+    let (code, stdout, stderr) = project.emela(&["test", "--reporter", "agent"]);
+    assert_eq!((code, stderr.as_str()), (Some(1), "[]\n"), "{stdout}");
+    assert!(stdout.contains("defect: not yet implemented"), "{stdout}");
+    assert!(stdout.contains("1 passed; 1 failed"), "{stdout}");
 }
 
 const FAILING: &[(&str, &str)] = &[
@@ -358,4 +393,27 @@ fn diagnostics_go_to_stderr_with_every_reporter() {
         assert_eq!(stdout, "", "{reporter}");
         assert_eq!(stderr, plain_err, "{reporter}");
     }
+}
+
+/// Two runs at the same time that write to one output directory each report their own tests, also
+/// when the names of the tests are the same.
+#[test]
+fn runs_in_one_directory_report_their_own_tests() {
+    let project = Project::new(
+        "same-directory",
+        &[
+            ("passing.emel", "@test\nfn works() { assert 1 == 1 }\n"),
+            ("failing.emel", "@test\nfn works() { assert 1 == 2 }\n"),
+        ],
+    );
+    let run = |file| project.emela(&["test", "--reporter", "plain", file]);
+    let (passing, failing) = std::thread::scope(|scope| {
+        let passing = scope.spawn(|| run("passing.emel"));
+        let failing = run("failing.emel");
+        (passing.join().unwrap(), failing)
+    });
+    assert_eq!(passing.0, Some(0), "{passing:?}");
+    assert!(passing.1.contains("test works ... ok"), "{passing:?}");
+    assert_eq!(failing.0, Some(1), "{failing:?}");
+    assert!(failing.1.contains("test works ... FAILED"), "{failing:?}");
 }

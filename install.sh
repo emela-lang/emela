@@ -104,10 +104,63 @@ if [ -z "$asset_url" ]; then
   exit 1
 fi
 
+# Prints the SHA-256 of a file in hex.
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum <"$1" | cut -d ' ' -f 1
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 <"$1" | cut -d ' ' -f 1
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 <"$1" | sed 's/^.*= *//'
+  else
+    echo "cannot verify the download: install sha256sum, shasum or openssl" >&2
+    return 1
+  fi
+}
+
+# Succeeds for v0.29.2 and older, which were released without SHA256SUMS. Fails for a tag that is
+# not a version, so an unexpected tag is never exempt from the verification.
+predates_checksums() {
+  printf '%s\n' "$1" | awk '
+    !/^v[0-9]+\.[0-9]+\.[0-9]+(-.*)?$/ { exit 1 }
+    {
+      split(substr($0, 2), part, /[.-]/)
+      exit !(part[1] == 0 && (part[2] < 29 || (part[2] == 29 && part[3] <= 2)))
+    }
+  '
+}
+
+asset="${asset_url##*/}"
+release_url="${asset_url%/*}"
+
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT HUP INT TERM
 
 curl -fsSL "$asset_url" -o "$tmp_dir/emela.tar.gz"
+
+# Verify the tarball against the SHA256SUMS of the same release before unpacking it. No -f, to
+# tell a release without the file (404) from a failed download.
+sums_status="$(curl -sSL -o "$tmp_dir/SHA256SUMS" -w '%{http_code}' "$release_url/SHA256SUMS")"
+if [ "$sums_status" = 200 ]; then
+  expected="$(awk -v asset="$asset" '$2 == asset { print $1; exit }' "$tmp_dir/SHA256SUMS")"
+  if [ -z "$expected" ]; then
+    echo "SHA256SUMS of the release has no entry for $asset; not installing" >&2
+    exit 1
+  fi
+  actual="$(sha256_of "$tmp_dir/emela.tar.gz")"
+  if [ "$actual" != "$expected" ]; then
+    echo "checksum mismatch for $asset; not installing" >&2
+    echo "  expected $expected" >&2
+    echo "  actual   $actual" >&2
+    exit 1
+  fi
+elif [ "$sums_status" = 404 ] && predates_checksums "${release_url##*/}"; then
+  echo "warning: ${release_url##*/} was released without checksums; $asset is not verified" >&2
+else
+  echo "could not download $release_url/SHA256SUMS (HTTP $sums_status); not installing" >&2
+  exit 1
+fi
+
 tar -xzf "$tmp_dir/emela.tar.gz" -C "$tmp_dir"
 
 mkdir -p "$install_dir"

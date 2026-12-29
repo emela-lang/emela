@@ -1,0 +1,29 @@
+# A `with` in a lambda that is called where no handler is provided (#1209, #1123).
+import Std.Exit
+import Std.Exit.{Failure, Success}
+import Std.State.{State}
+
+effect Ask {
+  fn ask() -> Int
+}
+
+handler One: Ask {
+  fn ask() { 1 }
+}
+
+fn ask_next(n: Int) -> Int uses { Ask } {
+  a <- Ask
+  a.ask() + n
+}
+
+fn main() {
+  Exit.attempt(|| with One { ask_next(1) }) match {
+    Success(n) -> dbg(n)
+    Failure(_) -> dbg(-1)
+  }
+  f = |n| with One { ask_next(n) }
+  dbg(f(2))
+  runner = State.run
+  dbg(runner(0, || 42))
+  ()
+}

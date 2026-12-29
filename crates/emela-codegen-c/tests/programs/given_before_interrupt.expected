@@ -1,0 +1,12 @@
+exit: 0
+--- stdout
+--- stderr
+True
+"took 5"
+"left 0"
+Some(1)
+"offered"
+"left Some(2)"
+"given"
+"permitted, left 0"
+"left 1"

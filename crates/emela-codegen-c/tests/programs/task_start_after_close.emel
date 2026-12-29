@@ -1,0 +1,39 @@
+# A start on a group that has closed is a defect, which goes into the notes when it happens while
+# unwinding (`[task.group]`): a task failed, and a release of the body starts another.
+import Std.Cause
+import Std.Exit
+import Std.Exit.{Failure, Success}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Tasks}
+
+error Boom derive Show
+
+effect Mark {
+  fn mark() -> ()
+}
+
+handler Starts(tasks: use Tasks[Boom, {}]): Mark {
+  init(tasks: use Tasks[Boom, {}]) { Self(tasks:) }
+  fn mark() { () }
+  release { _ = self.tasks.start(|| 1) }
+}
+
+fn run() -> Int fails Boom {
+  with q = Queue[Int](capacity: 1), tasks = Tasks() {
+    with Starts(tasks) {
+      tasks.start(|| {
+        if True { fail Boom }
+        1
+      })
+      q.take() escape { QueueClosed -> 0 }
+    }
+  }
+}
+
+fn main() {
+  Exit.attempt(run) match {
+    Success(n) -> dbg("#{n}")
+    Failure(c) -> dbg(Cause.to_string(c))
+  }
+  ()
+}

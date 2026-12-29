@@ -1,8 +1,8 @@
 //! Integration tests for suspend and Async (spec 8.4, 8.7, 14.5) through `emela run` and
 //! `emela test`.
 //!
-//! The JsClock of spec 8.4 (a `suspend fn sleep` resumed later by `setTimeout`) is written in an
-//! `.mjs` next to the source. The same program also uses InstantClock, which resumes immediately.
+//! The JsClock of spec 8.4 (a `suspend fn sleep` that waits for `setTimeout`) is written in an
+//! `.mjs` next to the source. The same program also uses InstantClock, which does not wait.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -71,34 +71,44 @@ impl Drop for Project {
     }
 }
 
-/// The bundled Console that the programs print with (spec 15.2).
-const IMPORTS: &str = "import Std.Console.{Console, SystemConsole}\n";
+/// The bundled Console that the programs print with (spec 15.2), and what they wait with.
+const IMPORTS: &str = "import Std.Clock.{TestClock}
+import Std.Console.{Console, SystemConsole}
+import Std.Exit
+import Std.Instant.{Instant}
+import Std.Queue.{Queue, QueueClosed}
+import Std.State.{State}
+import Std.Task.{Tasks}
+";
 
-const CLOCK_MJS: &str = "export function after(ms, f) { setTimeout(f, ms); }\n";
+const CLOCK_MJS: &str =
+    "export function after(ms) { return new Promise((f) => setTimeout(() => f(ms), ms)); }
+export function later(ms, f) { setTimeout(f, ms); }
+export function throwLater(ms) { setTimeout(() => { throw new RangeError(\"host\"); }, ms); }
+";
 
-/// The JsClock of spec 8.4, and InstantClock, which resumes immediately.
+/// The JsClock of spec 8.4, and InstantClock, which does not wait.
 const CLOCK: &str = r#"effect Clock {
   suspend fn sleep(ms: Int) -> Int
 }
 
 @external(js, "./clock.mjs", "after")
-fn after(ms: Int, f: fn() -> ()) -> ()
+suspend fn after(ms: Int) -> Int
 
 handler JsClock: Clock {
-  suspend fn sleep(ms, resume) {
-    after(ms, || resume(ms))
-  }
+  fn sleep(ms) { after(ms) }
 }
 
 handler InstantClock: Clock {
-  suspend fn sleep(ms, resume) { resume(0) }
+  fn sleep(ms) { 0 }
 }
 "#;
 
 #[test]
-fn clocks_resume_later_and_in_place() {
-    // JsClock's sleep resumes after setTimeout; InstantClock never suspends. List.map calls its
-    // suspending copy when given a suspending lambda, and the original otherwise.
+fn clocks_wait_or_return_at_once() {
+    // JsClock's sleep waits for setTimeout; InstantClock never suspends. List.map calls its
+    // suspending copy when given a suspending lambda, and the original otherwise. The list that it
+    // doubles has a value of the host, so the call is not evaluated by the compiler.
     let project = Project::new(
         "clocks",
         r#"fn total(xs: List[Int]) -> Int uses { Clock } {
@@ -115,11 +125,11 @@ fn main() {
       slept = clock.sleep(20)
       console.print_line("slept #{slept}")
       console.print_line("total #{total([3, 1, 2])}")
+      console.print_line("doubled #{List.map([slept, 1], |n| n * 2)}")
     }
     with InstantClock {
       console.print_line("instant #{total([5, 5])}")
     }
-    console.print_line("doubled #{List.map([1, 2], |n| n * 2)}")
   }
 }
 "#,
@@ -129,7 +139,7 @@ fn main() {
         (code, stdout.as_str(), stderr.as_str()),
         (
             Some(0),
-            "start\nslept 20\ntotal 6\ninstant 0\ndoubled [2, 4]\n",
+            "start\nslept 20\ntotal 6\ndoubled [40, 2]\ninstant 0\n",
             ""
         )
     );
@@ -141,48 +151,20 @@ fn main() {
 }
 
 #[test]
-fn resuming_twice_is_a_defect() {
-    let project = Project::new(
-        "twice",
-        r#"handler TwiceClock: Clock {
-  suspend fn sleep(ms, resume) {
-    resume(1)
-    resume(2)
-  }
-}
-
-fn main() {
-  with TwiceClock {
-    clock <- Clock
-    clock.sleep(1)
-  }
-  ()
-}
-"#,
-    );
-    let (code, stdout, stderr) = project.emela(&["run"]);
-    assert_eq!(
-        (code, stdout.as_str(), stderr.as_str()),
-        (
-            Some(101),
-            "",
-            "defect: resume called twice in operation `sleep` of handler `TwiceClock`\n"
-        )
-    );
-}
-
-#[test]
-fn dropped_resume_interrupts_main() {
+fn a_wait_that_never_ends_is_a_defect() {
     let project = Project::new(
         "dropped",
         r#"handler NeverClock: Clock {
-  suspend fn sleep(ms, resume) { () }
+  fn sleep(ms) {
+    q <- Queue[Int]
+    q.take() escape { QueueClosed -> panic("closed") }
+  }
 }
 
 fn main() {
   with SystemConsole {
     console <- Console
-    with NeverClock {
+    with Queue[Int](capacity: 1), NeverClock {
       console.print_line("before")
       clock <- Clock
       clock.sleep(1)
@@ -195,17 +177,24 @@ fn main() {
     let (code, stdout, stderr) = project.emela(&["run"]);
     assert_eq!(
         (code, stdout.as_str(), stderr.as_str()),
-        (Some(130), "before\n", "interrupted\n")
+        (
+            Some(101),
+            "before\n",
+            "defect: deadlock\nnote: the body waits in `take` of `Queue[Int]`\n"
+        )
     );
 }
 
 #[test]
 fn tests_wait_for_clocks() {
-    // The test runner provides Async in a test's R (spec 13.3). A test that is never resumed fails.
+    // The test runner provides Async in a test's R (spec 13.3). A test whose wait never ends fails.
     let project = Project::new(
         "test",
         r#"handler NeverClock: Clock {
-  suspend fn sleep(ms, resume) { () }
+  fn sleep(ms) {
+    q <- Queue[Int]
+    q.take() escape { QueueClosed -> panic("closed") }
+  }
 }
 
 @test
@@ -225,8 +214,8 @@ fn instant() {
 }
 
 @test
-fn never_resumed() {
-  with NeverClock {
+fn never_ends() {
+  with Queue[Int](capacity: 1), NeverClock {
     clock <- Clock
     clock.sleep(1)
   }
@@ -236,11 +225,11 @@ fn never_resumed() {
     let (code, stdout, stderr) = project.emela(&["test"]);
     assert_eq!(code, Some(1), "{stdout}{stderr}");
     assert!(
-        stdout.contains("test sleeps ... ok\ntest instant ... ok\ntest never_resumed ... FAILED\n"),
+        stdout.contains("test sleeps ... ok\ntest instant ... ok\ntest never_ends ... FAILED\n"),
         "{stdout}"
     );
     assert!(
-        stdout.contains("---- never_resumed ----\ninterrupted\n"),
+        stdout.contains("---- never_ends ----\ndefect: deadlock\n"),
         "{stdout}"
     );
 }
@@ -258,14 +247,12 @@ fn fn_op_calls_outer_fn_op() {
 }
 
 handler JsTimer: Timer {
-  suspend fn wait(ms, resume) {
-    after(ms, || resume(ms))
-  }
+  fn wait(ms) { after(ms) }
   fn now() { 42 }
 }
 
 handler InstantTimer: Timer {
-  suspend fn wait(ms, resume) { resume(0) }
+  fn wait(ms) { 0 }
   fn now() {
     timer <- Timer
     timer.now() + 1
@@ -273,12 +260,12 @@ handler InstantTimer: Timer {
 }
 
 handler PureTimer: Timer {
-  suspend fn wait(ms, resume) { resume(ms * 2) }
+  fn wait(ms) { ms * 2 }
   fn now() { 0 }
 }
 
 handler LocalWait: Timer {
-  suspend fn wait(ms, resume) { resume(0) }
+  fn wait(ms) { 0 }
   fn now() {
     with PureTimer {
       timer <- Timer
@@ -310,6 +297,287 @@ fn main() {
         (Some(0), "now 43 after 5\nlocal 14\n", "")
     );
     let js = std::fs::read_to_string(project.dir.join("target/emela/js/main.mjs")).unwrap();
-    assert!(!js.contains("now: (function*"), "{js}");
-    assert!(js.contains("now: (() => (((ev$"), "{js}");
+    // The handlers are known, so `now` is a function of its own: not a generator, although `wait` of
+    // `JsTimer` is.
+    assert!(js.contains("function* JsTimer_wait("), "{js}");
+    assert!(js.contains("function LocalWait_now("), "{js}");
+    assert!(!js.contains("function* InstantTimer_now"), "{js}");
+}
+
+/// Calls of the host that call back after they returned, and handlers whose release prints.
+/// `Slow` waits in it, and the release of `Broken` is a defect.
+const LATER: &str = r##"@external(js, "./clock.mjs", "later")
+fn later(ms: Int, f: fn() -> ()) -> ()
+
+@external(js, "./clock.mjs", "throwLater")
+fn throw_later(ms: Int) -> ()
+
+effect Host {
+  suspend fn wait(ms: Int) -> Int
+  fn later(ms: Int, f: fn() -> ()) -> ()
+  fn throw_later(ms: Int) -> ()
+}
+
+handler JsHost: Host {
+  fn wait(ms) { after(ms) }
+  fn later(ms, f) { later(ms, f) }
+  fn throw_later(ms) { throw_later(ms) }
+}
+
+effect Open {
+  fn name() -> String
+}
+
+handler Plain(text: String): Open {
+  init(text: String) { Self(text:) }
+  release { _ = dbg("released #{self.text}") }
+  fn name() { self.text }
+}
+
+handler Slow(text: String): Open {
+  init(text: String) { Self(text:) }
+  release {
+    _ = after(20)
+    _ = dbg("released #{self.text}")
+  }
+  fn name() { self.text }
+}
+
+handler Broken(text: String): Open {
+  init(text: String) { Self(text:) }
+  release { panic("#{self.text} is stuck") }
+  fn name() { self.text }
+}
+
+"##;
+
+/// A defect in a callback that the host calls later ends the program like a defect of `main`
+/// (`[cmd.build]`): what is open is released first (`[error.defect]`, `[dyn.with]`).
+#[test]
+fn a_defect_in_a_later_callback_runs_the_releases() {
+    let cases = [
+        // The releases of the body and of a task, also those that wait.
+        (
+            "body-and-task",
+            r#"fn main() {
+  with JsHost, Plain("main"), tasks = Tasks() {
+    _ = tasks.start(|| {
+      with Slow("in the task") {
+        host <- Host
+        host.wait(5000)
+      }
+    })
+    with Slow("in the body") {
+      host <- Host
+      host.later(5, || panic("boom"))
+      _ = host.wait(5000)
+      _ = dbg("not reached")
+      ()
+    }
+  }
+}
+"#,
+            "\"released in the body\"\n\"released in the task\"\n\"released main\"\ndefect: boom\n",
+        ),
+        // It arrives while a release waits, which goes on, and `main` ends without waiting again.
+        (
+            "in-a-release",
+            r#"fn main() {
+  with JsHost, Slow("main") {
+    host <- Host
+    host.later(5, || panic("boom"))
+  }
+  _ = dbg("after the with")
+  ()
+}
+"#,
+            "\"released main\"\n\"after the with\"\ndefect: boom\n",
+        ),
+        // Releases that fail are notes on it (`[dyn.defect]`), and a later defect changes nothing.
+        (
+            "failing-releases",
+            r#"fn main() {
+  with JsHost, Slow("main") {
+    with Broken("outer") {
+      with Broken("inner") {
+        host <- Host
+        host.later(5, || panic("boom"))
+        host.later(10, || panic("again"))
+        _ = host.wait(5000)
+        ()
+      }
+    }
+  }
+}
+"#,
+            "\"released main\"\ndefect: boom\nnote: the release of handler Broken also failed: inner is stuck\nnote: the release of handler Broken also failed: outer is stuck\n",
+        ),
+        // Releases that fail after a body defect that followed a held release are still notes on
+        // the outside defect (`[dyn.defect]`).
+        (
+            "body-defect-then-failing-release",
+            r#"fn main() {
+  with JsHost, Broken("outer") {
+    with Slow("inner") {
+      host <- Host
+      host.later(5, || panic("boom"))
+    }
+    panic("second")
+  }
+}
+"#,
+            "\"released inner\"\ndefect: boom\nnote: the release of handler Broken also failed: outer is stuck\n",
+        ),
+        // `Exit.attempt` does not catch it.
+        (
+            "attempt",
+            r#"fn main() {
+  _ = Exit.attempt(|| {
+    with JsHost, Plain("main") {
+      host <- Host
+      host.later(5, || panic("boom"))
+      host.wait(5000)
+    }
+  })
+  _ = dbg("not reached")
+  ()
+}
+"#,
+            "\"released main\"\ndefect: boom\n",
+        ),
+    ];
+    std::thread::scope(|scope| {
+        for (name, main, expected) in cases {
+            scope.spawn(move || {
+                let project = Project::new(name, &format!("{LATER}{main}"));
+                let (code, stdout, stderr) = project.emela(&["run"]);
+                assert_eq!(
+                    (code, stdout.as_str(), stderr.as_str()),
+                    (Some(101), "", expected),
+                    "{name}"
+                );
+            });
+        }
+    });
+}
+
+/// An exception of the host that is not a defect prints its stack and ends with 1 (`[cmd.build]`),
+/// after the releases.
+#[test]
+fn an_exception_in_a_later_callback_runs_the_releases() {
+    let project = Project::new(
+        "host-exception",
+        &format!(
+            "{LATER}{}",
+            r#"fn main() {
+  with JsHost, Slow("main") {
+    host <- Host
+    host.throw_later(5)
+    _ = host.wait(5000)
+    ()
+  }
+}
+"#
+        ),
+    );
+    let (code, stdout, stderr) = project.emela(&["run"]);
+    assert_eq!((code, stdout.as_str()), (Some(1), ""), "{stderr}");
+    assert!(
+        stderr.starts_with("\"released main\"\nRangeError: host\n    at "),
+        "{stderr}"
+    );
+}
+
+/// The defect ends the running test, which the next one waits for, also when the test has a wait for
+/// the time of TestClock.
+#[test]
+fn a_defect_in_a_later_callback_ends_the_test_after_the_releases() {
+    let project = Project::new(
+        "later-callback-tests",
+        &format!(
+            "{LATER}{}",
+            r#"@test
+fn waits_in_a_release() {
+  with JsHost, Slow("the first") {
+    host <- Host
+    host.later(5, || panic("boom"))
+    _ = host.wait(5000)
+    ()
+  }
+}
+
+@test
+fn waits_for_a_virtual_time() {
+  with JsHost, State(Instant.from_unix_milliseconds(0)), clock = TestClock, tasks = Tasks() {
+    with Plain("the second") {
+      _ = tasks.start(|| {
+        clock.sleep(100)
+        _ = dbg("not reached")
+        ()
+      })
+      host <- Host
+      host.later(5, || panic("boom"))
+      _ = host.wait(5000)
+      ()
+    }
+  }
+}
+
+@test
+fn passes() {
+  _ = dbg("the third")
+  ()
+}
+"#
+        ),
+    );
+    let (code, stdout, stderr) = project.emela(&["test", "--reporter", "plain"]);
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert_eq!(
+        stderr,
+        "\"released the first\"\n\"released the second\"\n\"the third\"\n"
+    );
+    for line in [
+        "test waits_in_a_release ... FAILED",
+        "test waits_for_a_virtual_time ... FAILED",
+        "test passes ... ok",
+    ] {
+        assert!(stdout.contains(line), "{stdout}");
+    }
+}
+
+/// An exception that leaves the scheduler itself, which is a mistake of the compiler, cannot be
+/// answered by unwinding: it is shown at once, and the program does not wait for ever.
+#[test]
+fn an_exception_of_the_scheduler_ends_the_program() {
+    let project = Project::new(
+        "scheduler-exception",
+        &format!(
+            "{LATER}{}",
+            r#"fn main() {
+  with JsHost {
+    host <- Host
+    _ = host.wait(5)
+    ()
+  }
+}
+"#
+        ),
+    );
+    let (code, _, stderr) = project.emela(&["build"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let main = project.dir.join("target/emela/js/main.mjs");
+    let js = std::fs::read_to_string(&main).unwrap();
+    // The first job starts `main`, and the second resumes it.
+    let head = "\nfunction Rootstock_Scheduler_run_job(";
+    let (before, after) = js.split_once(head).expect("the function that runs a job");
+    let (params, body) = after.split_once('{').unwrap();
+    let broken = format!(
+        "{before}\nlet jobs = 0;\nsetTimeout(() => process.exit(99), 20000);{head}{params}{{ if (++jobs === 2) throw new Error(\"broken\");{body}"
+    );
+    std::fs::write(&main, broken).unwrap();
+    let out = Command::new("node").arg(&main).output().unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.starts_with("Error: broken\n    at "), "{stderr}");
 }

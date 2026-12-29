@@ -418,13 +418,17 @@ fn build_writes_js() {
     assert!(js.contains("export { main };"), "{js}");
 }
 
+/// Sources of a `src/lib.emel` without `src/main.emel`: no test, a test, and a test with a `main`
+/// that no command runs.
+const LIBRARY_ONLY: &[&str] = &[
+    "pub fn f() -> Int { 1 }\n",
+    "pub fn f() -> Int { 1 }\n\n@test\nfn works() { assert f() == 1 }\n",
+    "pub fn f() -> Int { 1 }\n\n@test\nfn works() { assert f() == 1 }\n\nfn main() { panic(\"must not run\") }\n",
+];
+
 #[test]
-fn library_only_project_uses_lib_as_entry_for_check_and_test() {
-    for source in [
-        "pub fn f() -> Int { 1 }\n",
-        "pub fn f() -> Int { 1 }\n\n@test\nfn works() { assert f() == 1 }\n",
-        "pub fn f() -> Int { 1 }\n\n@test\nfn works() { assert f() == 1 }\n\nfn main() { panic(\"must not run\") }\n",
-    ] {
+fn library_only_project_uses_lib_as_entry_for_check_build_and_run() {
+    for source in LIBRARY_ONLY {
         let project = Project::new(
             "library-only",
             &[("Pome.toml", ""), ("src/lib.emel", source)],
@@ -432,7 +436,6 @@ fn library_only_project_uses_lib_as_entry_for_check_and_test() {
         let check = project.emela(&["check"]);
         assert_eq!((check.code, check.stderr.as_str()), (Some(0), ""));
 
-        // Build before running tests so their output cannot mask an unwanted build artifact.
         for target in ["js", "native", "wasm"] {
             for path in [".", "src"] {
                 let build = project.emela(&["build", path, "--target", target]);
@@ -454,6 +457,16 @@ fn library_only_project_uses_lib_as_entry_for_check_and_test() {
                 assert!(!project.path().join("target").exists());
             }
         }
+    }
+}
+
+#[test]
+fn library_only_project_uses_lib_as_entry_for_test() {
+    for source in LIBRARY_ONLY {
+        let project = Project::new(
+            "library-only-test",
+            &[("Pome.toml", ""), ("src/lib.emel", source)],
+        );
         let test = project.emela(&["test"]);
         assert_eq!((test.code, test.stderr.as_str()), (Some(0), ""));
         if source.contains("@test") {
@@ -1142,12 +1155,16 @@ fn constants_are_evaluated_once() {
             ("Pome.toml", ""),
             (
                 "src/main.emel",
-                r#"const ANSWER = traced("ANSWER", 21)
+                r#"# `pure` although it writes, so that the test sees when a const is evaluated.
+@external(js, "console.error")
+pure fn trace(line: String) -> ()
+
+const ANSWER = traced("ANSWER", 21)
 const BROKEN = traced("BROKEN", 1) / zero()
 const UNUSED = 1 / zero()
 
 fn traced(name: String, n: Int) -> Int {
-  dbg("evaluating #{name}")
+  trace("evaluating #{name}")
   n
 }
 
@@ -1177,7 +1194,7 @@ fn main() {
     let run = project.emela(&["run"]);
     assert_eq!(
         (run.code, run.stdout.as_str(), run.stderr.as_str()),
-        (Some(0), "", "\"evaluating ANSWER\"\n42\n21\n")
+        (Some(0), "", "evaluating ANSWER\n42\n21\n")
     );
     let run = project.emela(&["test"]);
     assert_eq!(run.code, Some(1), "{run:?}");
@@ -1190,11 +1207,7 @@ fn main() {
     );
     let traces = format!("{}{}", run.stdout, run.stderr);
     assert_eq!(traces.matches("evaluating ANSWER").count(), 1, "{run:?}");
-    assert_eq!(
-        traces.matches("\"evaluating BROKEN\"").count(),
-        1,
-        "{run:?}"
-    );
+    assert_eq!(traces.matches("evaluating BROKEN\n").count(), 1, "{run:?}");
 }
 
 /// Referring to a const while it is being evaluated is a defect, and consts that refer to each

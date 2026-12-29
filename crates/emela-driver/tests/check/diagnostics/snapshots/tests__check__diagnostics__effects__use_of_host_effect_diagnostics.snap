@@ -1,0 +1,61 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/effects.rs
+expression: "render(&analysis.diagnostics, &analysis.sources, false)"
+---
+error[E4402]: `Io` is a host effect and cannot be used with `use`
+   ╭─[ main.emel:3:20 ]
+   │
+ 3 │   fn give() -> use Io
+   │                    ─┬  
+   │                     ╰── 
+───╯
+
+error[E4402]: `Async` is a host effect and cannot be used with `use`
+   ╭─[ main.emel:6:13 ]
+   │
+ 6 │ fn a(x: use Async) -> () { () }
+   │             ──┬──  
+   │               ╰──── 
+───╯
+
+error[E4402]: `Io` is a host effect and cannot be used with `use`
+   ╭─[ main.emel:8:13 ]
+   │
+ 8 │ fn b(x: use Io) -> () { x.read() }
+   │             ─┬  
+   │              ╰── 
+───╯
+
+error[E4402]: `ProcessHost` is a host kind and cannot be used with `use`
+    ╭─[ main.emel:10:13 ]
+    │
+ 10 │ fn c(x: use ProcessHost) -> () { () }
+    │             ─────┬─────  
+    │                  ╰─────── 
+────╯
+
+error[E4402]: `External` cannot be used with `use`
+    ╭─[ main.emel:12:19 ]
+    │
+ 12 │ fn d(x: use Log + External) -> () { () }
+    │                   ────┬───  
+    │                       ╰───── 
+────╯
+
+error[E4402]: `Async` is a host effect and cannot be used with `use`
+    ╭─[ main.emel:15:13 ]
+    │
+ 15 │   unused <- Async
+    │             ──┬──  
+    │               ╰──── 
+────╯
+
+error[E4402]: `Io` is a host effect and cannot be used with `use`
+    ╭─[ main.emel:16:9 ]
+    │
+ 16 │   io <- Io
+    │         ─┬  
+    │          ╰── 
+────╯
+
+7 errors

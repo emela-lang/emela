@@ -1,6 +1,6 @@
 // Loads the built compiler for the browser (scripts/build-playground.sh), compiles a program and
 // runs its output without `process`, as a browser Worker would: the runtime then writes through
-// `console.log`, and `with Process` loads although there is no file system.
+// `console.log`, and `with Process()` loads although there is no file system.
 //
 // Usage: node crates/emela-playground/smoke.mjs [DIR]   (default: target/playground)
 
@@ -25,7 +25,7 @@ fn find(id: Int) -> String fails NotFound {
 }
 
 fn main() {
-  with Process {
+  with Process() {
     console = use Console
     console.print_line("Hello, #{find(1)}!")
     console.print_line(find(2) escape { NotFound(_) -> "guest" })

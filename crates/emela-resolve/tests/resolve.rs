@@ -46,7 +46,7 @@ fn run_with_core(files: &[(&str, &str)], core: &[(&str, &str)]) -> String {
 /// programs here still use the deprecated forms.
 fn run_impl(files: &[(&str, &str)], core: &[(&str, &str)], deprecated: bool) -> String {
     let fs = MemoryFs::new(files.iter().map(|(path, _)| format!("src/{path}")));
-    let (mut modules, diagnostics) = collect_modules(&fs, Path::new("src"));
+    let (mut modules, diagnostics) = collect_modules(&fs, Path::new("src"), false);
     assert_eq!(diagnostics, []);
     for (file, _) in core {
         let stem = file.strip_suffix(".emel").unwrap();
@@ -82,7 +82,7 @@ fn run_impl(files: &[(&str, &str)], core: &[(&str, &str)], deprecated: bool) -> 
     for (id, data) in modules.iter() {
         let path = data.file.to_str().unwrap();
         let text = text_of(&data.file);
-        let parse = emela_syntax::parse(text);
+        let parse = emela_syntax::parse_with(text, modules.syntax_features(id));
         assert!(
             parse.diagnostics().is_empty(),
             "{path}: {:?}",
@@ -373,8 +373,8 @@ pub handler EnvConfig: Config {
 }
 
 pub handler JsClock: Clock {
-  suspend fn sleep(ms, resume) {
-    resume(())
+  fn sleep(ms) {
+    ()
   }
   fn now() { todo() }
 }
@@ -587,6 +587,56 @@ handler Store: Kv {
     )]));
 }
 
+/// The body of an fn written `by e` is one call with e as the callee and the parameters of the
+/// declaration as the arguments, `self` included, also for a trait of the prelude and an effect
+/// declared later (`[trait.impl]`, `[effect.handler]`).
+#[test]
+fn impl_and_handler_delegations() {
+    insta::assert_snapshot!(run(&[(
+        "main.emel",
+        r##"trait Merge {
+  fn merge(self, other: Int, extra: Int) -> Int
+  fn make(n: Int) -> Self
+}
+
+type Inner(n: Int)
+
+type Box(inner: Inner)
+
+fn compare_boxes(a: Box, b: Box) -> Ordering { Ord.compare(a.inner.n, b.inner.n) }
+
+impl Box: Merge {
+  fn merge by self.inner.merge
+  fn make by |n| Box(Inner(n))
+}
+
+impl Box: Ord {
+  fn compare by compare_boxes
+}
+
+handler Store(inner: use Kv): Kv {
+  init(inner: use Kv) { Self(inner:) }
+
+  fn insert by self.inner.insert
+  fn unknown by self.inner.insert
+
+  handler Cursor(from: Int): Rows {
+    fn next by self.from.step
+  }
+}
+
+effect Kv {
+  fn insert(key: String, value: Int) -> Int
+  handler Cursor(from: Int): Rows
+}
+
+effect Rows {
+  fn next(count: Int) -> Int
+}
+"##,
+    )]));
+}
+
 /// Names bound by different parameters of an fn of an impl or a handler clash (E2109,
 /// `[fn.decl]`).
 #[test]
@@ -759,7 +809,7 @@ fn ambiguous_module_and_trait() {
 fn spans_point_at_source() {
     let text = "fn f(x: Int) -> Int { x + 1 }\n";
     let fs = MemoryFs::new(["src/main.emel"]);
-    let (modules, _) = collect_modules(&fs, Path::new("src"));
+    let (modules, _) = collect_modules(&fs, Path::new("src"), false);
     let (id, _) = modules.iter().next().unwrap();
     let mut trees = ArenaMap::default();
     trees.insert(id, emela_syntax::parse(text).tree());
@@ -1141,7 +1191,7 @@ fn update(p: Point) -> Point {
 /// Resolves one `main.emel` with no syntax or resolution errors.
 fn program(src: &str) -> emela_resolve::hir::Program {
     let fs = MemoryFs::new(["src/main.emel"]);
-    let (modules, _) = collect_modules(&fs, Path::new("src"));
+    let (modules, _) = collect_modules(&fs, Path::new("src"), false);
     let mut trees = ArenaMap::default();
     for (id, _) in modules.iter() {
         let parse = emela_syntax::parse(src);
@@ -1495,7 +1545,7 @@ fn program_with_core(
     core: &[(&str, &str)],
 ) -> (emela_resolve::hir::Program, emela_resolve::ModuleMap) {
     let fs = MemoryFs::new(files.iter().map(|(path, _)| format!("src/{path}")));
-    let (mut modules, _) = collect_modules(&fs, Path::new("src"));
+    let (mut modules, _) = collect_modules(&fs, Path::new("src"), false);
     for (file, _) in core {
         let stem = file.strip_suffix(".emel").unwrap();
         let name = ModuleName::new([to_type_name(stem).unwrap()]);
@@ -1732,7 +1782,7 @@ fn not_tail(n: Int) -> Int {
 
 fn not_tail_constructs(n: Int) -> Int {
   a = loop go(i: n) { go(i) escape { Boom -> 0 } }
-  b = loop go(i: n) { boom() escape { Boom -> go(i) } }
+  b = loop go(i: n) { boom() escape { Boom where go(i) > 0 -> 0 } }
   c = loop go(i: n) { with Quiet { go(i) } }
   d = loop go(i: n) { (|| go(i))() }
   e = loop go(i: n) {
@@ -1760,6 +1810,67 @@ fn as_value(xs: List[Int]) -> Int {
 
 fn boom() -> Int fails Boom { fail Boom }
 fn g(go: Int) -> Int { go }
+handler Quiet: Log {
+  fn info() { () }
+}
+effect Log {
+  fn info() -> ()
+}
+"##,
+    )]));
+}
+
+/// The body of each arm of an `escape` in tail position is a tail position (`[fn.loop]`): of an arm
+/// with a guard, a partial pattern, `_`, and of an `escape` in an arm of another. When the `escape`
+/// itself is not in tail position, a call in an arm is E3111 with the reason of the `escape`.
+#[test]
+fn loop_calls_in_escape_arms() {
+    insta::assert_snapshot!(diagnostics(&[(
+        "main.emel",
+        r##"error Boom(at: Int)
+error Other
+
+fn tail(n: Int) -> Int {
+  a = loop go(i: n) {
+    boom(i) escape {
+      Boom(at: 1) -> go(0)
+      Boom(at:) where at > 5 -> go(at - 1)
+      Boom(at:) -> {
+        x = at - 1
+        x |> go()
+      }
+      _ -> if i > 0 { go(i - 1) } else { 0 }
+    }
+  }
+  b = loop go(i: n) {
+    boom(i) escape {
+      Boom(_) -> boom(i) escape { _ -> go(i - 1) }
+      Other -> i match {
+        0 -> 0
+        _ -> go(i - 1)
+      }
+    }
+  }
+  c = loop go(i: n) {
+    with Quiet { boom(i) } escape { _ -> go(i - 1) }
+  }
+  a + b + c
+}
+
+fn not_tail(n: Int) -> Int {
+  a = loop go(i: n) { with Quiet { boom(i) escape { _ -> go(i) } } }
+  b = loop go(i: n) { boom(i) escape { _ -> with Quiet { go(i) } } }
+  c = loop go(i: n) { { boom(i) escape { Other -> go(i) } } escape { _ -> 0 } }
+  d = loop go(i: n) { (boom(i) escape { _ -> go(i) }) + 1 }
+  e = loop go(i: n) {
+    x = boom(i) escape { _ -> go(i) }
+    x
+  }
+  f = loop go(i: n) { boom(i) escape { _ -> go(i) + 1 } }
+  a + b + c + d + e + f
+}
+
+fn boom(n: Int) -> Int fails Boom | Other { fail Boom(at: n) }
 handler Quiet: Log {
   fn info() { () }
 }
@@ -2394,6 +2505,102 @@ fn f[E](o: Option[Int], g: fn() -> Int fails Boom) {
         ),
         ("off.emel", "fn h(o: Option[Int]) {\n  { o! }?\n}\n"),
     ]));
+}
+
+/// Experimental `ensure` (`[fn.ensure]`): an ensure statement and its rest are an if (the Bool
+/// form) or a match with a `_` arm (the pattern form), as the last statement of the block, and
+/// several of them nest. The names of the pattern are visible in the guard and in the rest, and
+/// hide the same names there; the value and the instead block see the names from before. The rest
+/// is in tail position when the block is (`[fn.loop]`).
+#[test]
+fn ensure_statements() {
+    insta::assert_snapshot!(run(&[(
+        "main.emel",
+        r#"# experimental: ensure
+const MAX = 9
+
+fn bool_form(n: Int) -> Int {
+  before = n
+  ensure n > 0 instead { before }
+  after = before
+  after
+}
+
+fn pattern_form(x: Option[Int]) -> Int {
+  ensure Some(x) = x where x > 0 instead {
+    y = x
+    0
+  }
+  ensure (a, _) = (x, x) instead { x }
+  a + x
+}
+
+fn nested(x: Int, y: Int) -> Int {
+  ensure x > 0 instead {
+    ensure y > 0 instead { 0 }
+    y
+  }
+  ensure MAX = x instead { 1 }
+  y
+}
+
+fn count(xs: List[Int], n: Int) -> Int {
+  loop go(i: 0) {
+    ensure i < n instead { i }
+    ensure [x, ..] = xs instead { go(i + 1) }
+    go(i + x)
+  }
+}
+
+fn declarations(n: Int) -> Int {
+  fn twice(k: Int) -> Int { k * 2 }
+  ensure n > 0 instead { twice(n) }
+  fn thrice(k: Int) -> Int { twice(k) + k }
+  thrice(n)
+}
+"#,
+    )]));
+}
+
+/// Names that an ensure statement does not bring into scope (`[fn.ensure]`): those of the pattern
+/// in the value and in the instead block, those of the rest in the instead block, and any name of
+/// an inner block after that block. A name bound twice in the pattern is E2109, as in every pattern.
+#[test]
+fn ensure_scope_errors() {
+    insta::assert_snapshot!(diagnostics(&[(
+        "main.emel",
+        r#"# experimental: ensure
+fn f(o: Option[(Int, Int)], c: Bool) -> Int {
+  ensure Some((a, b)) = pair(a) instead { b }
+  ensure c instead { later }
+  later = a
+  ensure Some((d, d)) = o instead { 0 }
+  if c {
+    first = 1
+    ensure Some((inner, _)) = o instead { () }
+    second = 2
+  }
+  if c {
+    third = 3
+    ensure c instead { () }
+    fourth = 4
+  }
+  (first, inner, second, third, fourth)
+}
+
+fn pair(n: Int) -> Option[(Int, Int)] { Some((n, n)) }
+"#,
+    )]), @r"
+    error src/main.emel@98..99 `a`: undefined value `a` (did you mean `o`?)
+    error src/main.emel@111..112 `b`: undefined value `b` (did you mean `o`?)
+    error src/main.emel@136..141 `later`: undefined value `later`
+    error src/main.emel@174..175 `d`: `d` is bound twice
+    error src/main.emel@358..363 `first`: undefined value `first`
+    error src/main.emel@365..370 `inner`: undefined value `inner`
+    error src/main.emel@372..378 `second`: undefined value `second`
+    error src/main.emel@380..385 `third`: undefined value `third`
+    error src/main.emel@387..393 `fourth`: undefined value `fourth`
+    ");
 }
 
 /// A variant qualified by its enum (`[data.enum]`, `[module.resolution]`): `E.V` in an expression

@@ -1,0 +1,12 @@
+---
+source: crates/emela-driver/tests/runtime/generators.rs
+expression: "run_js(\"input\", include_str!(\"generators/discarded_input.emel\"))"
+---
+exit 0
+--- stdout
+--- stderr
+1
+2
+[3, 4]
+Yielded(1)
+Yielded(2)

@@ -1,0 +1,135 @@
+# Code that nothing reaches, but that suspends: the arms below the ones that take every value, and
+# the arm for an error that is never raised.
+
+import Std.Clock.{Clock, SystemClock}
+
+error Empty
+error Lost
+
+fn constructors(w: Option[Int], other: Option[Int]) -> Option[Int] uses { Clock } {
+  clock <- Clock
+  w match {
+    Some(_) -> w
+    None    -> None
+    _ -> {
+      clock.sleep(0)
+      other
+    }
+  }
+}
+
+fn tuples(w: Option[Int], b: Bool, other: Option[Int]) -> Option[Int] uses { Clock } {
+  clock <- Clock
+  (w, b) match {
+    (Some(_), True)  -> w
+    (Some(_), False) -> None
+    (None, _)        -> Some(0)
+    _ -> {
+      clock.sleep(0)
+      other
+    }
+  }
+}
+
+fn lists(xs: List[Int], other: Option[Int]) -> Option[Int] uses { Clock } {
+  clock <- Clock
+  xs match {
+    []      -> None
+    [x, ..] -> Some(x)
+    _ -> {
+      clock.sleep(0)
+      other
+    }
+  }
+}
+
+fn never_raised(n: Int, other: Option[Int]) -> Option[Int] uses { Clock } {
+  clock <- Clock
+  { Some(n) } escape {
+    Lost -> {
+      clock.sleep(0)
+      other
+    }
+  }
+}
+
+# Only the arm that nothing reaches gives a value, so nothing after the `match` runs either.
+fn no_value(w: Option[Int], other: Option[Int]) -> Option[Int] fails Empty | Lost uses { Clock } {
+  clock <- Clock
+  r = w match {
+    Some(_) -> fail Lost
+    None    -> fail Empty
+    _       -> other
+  }
+  clock.sleep(0)
+  r match {
+    Some(_) -> r
+    None    -> other
+  }
+}
+
+# The same inside a branch: no branch of the `if` gives a value.
+fn no_branch(w: Option[Int], b: Bool, other: Option[Int]) -> Option[Int] fails Lost uses { Clock } {
+  clock <- Clock
+  r = if b {
+    w match {
+      Some(_) -> fail Lost
+      None    -> fail Lost
+      _       -> other
+    }
+  } else {
+    fail Lost
+  }
+  clock.sleep(0)
+  r match {
+    Some(_) -> r
+    None    -> other
+  }
+}
+
+# The arms that are reached suspend as well, and what they need is still there afterwards.
+fn both(w: Option[Int], other: Option[Int]) -> Option[Int] uses { Clock } {
+  clock <- Clock
+  w match {
+    Some(n) -> {
+      clock.sleep(0)
+      Some(n + Option.or(other, 0))
+    }
+    None -> {
+      clock.sleep(0)
+      other
+    }
+    _ -> {
+      clock.sleep(0)
+      w
+    }
+  }
+}
+
+fn main() {
+  one = Some(dbg(1))
+  two = Some(dbg(2))
+  with SystemClock {
+    _ = dbg(constructors(one, two))
+    _ = dbg(constructors(None, two))
+    _ = dbg(tuples(one, True, two))
+    _ = dbg(tuples(one, False, two))
+    _ = dbg(tuples(None, False, two))
+    _ = dbg(lists([], two))
+    _ = dbg(lists([dbg(4), 5], two))
+    _ = dbg(never_raised(dbg(6), two))
+    _ = dbg(
+      { no_value(one, two) } escape {
+        Lost  -> Some(7)
+        Empty -> Some(8)
+      },
+    )
+    _ = dbg(
+      { no_branch(one, True, two) } escape {
+        Lost -> Some(9)
+      },
+    )
+    _ = dbg(both(one, two))
+    _ = dbg(both(None, two))
+  }
+}

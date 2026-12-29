@@ -1,0 +1,6 @@
+---
+source: crates/emela-types/tests/methods.rs
+expression: "render_bodies(r#\"\nimport Std.Dynamic.{Dynamic}\n\nfn found(d: Dynamic) {\n  d.uint()\n}\n\"#)"
+---
+found: fn(Dynamic) -> UInt fails DecodeError
+  d: Dynamic

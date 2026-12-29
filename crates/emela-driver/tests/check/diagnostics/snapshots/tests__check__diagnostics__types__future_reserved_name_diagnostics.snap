@@ -14,25 +14,25 @@ warning[W1001]: `nil` will be a reserved word
 warning[W1001]: `typeof` will be a reserved word
    ╭─[ main.emel:3:4 ]
    │
- 3 │ fn typeof(for: Int) -> Int {
+ 3 │ fn typeof(finally: Int) -> Int {
    │    ───┬──  
    │       ╰──── 
 ───╯
    = help: rename it; `typeof` is reserved from 0.30
 
-warning[W1001]: `for` will be a reserved word
+warning[W1001]: `finally` will be a reserved word
    ╭─[ main.emel:3:11 ]
    │
- 3 │ fn typeof(for: Int) -> Int {
-   │           ─┬─  
-   │            ╰─── 
+ 3 │ fn typeof(finally: Int) -> Int {
+   │           ───┬───  
+   │              ╰───── 
 ───╯
-   = help: rename it; `for` is reserved from 0.30
+   = help: rename it; `finally` is reserved from 0.30
 
 warning[W1001]: `null` will be a reserved word
    ╭─[ main.emel:4:3 ]
    │
- 4 │   null = Box(nil: for)
+ 4 │   null = Box(nil: finally)
    │   ──┬─  
    │     ╰─── 
 ───╯
@@ -41,20 +41,20 @@ warning[W1001]: `null` will be a reserved word
 warning[W1001]: `nil` will be a reserved word
    ╭─[ main.emel:4:14 ]
    │
- 4 │   null = Box(nil: for)
+ 4 │   null = Box(nil: finally)
    │              ─┬─  
    │               ╰─── 
 ───╯
    = help: rename it; `nil` is reserved from 0.30
 
-warning[W1001]: `for` will be a reserved word
+warning[W1001]: `finally` will be a reserved word
    ╭─[ main.emel:4:19 ]
    │
- 4 │   null = Box(nil: for)
-   │                   ─┬─  
-   │                    ╰─── 
+ 4 │   null = Box(nil: finally)
+   │                   ───┬───  
+   │                      ╰───── 
 ───╯
-   = help: rename it; `for` is reserved from 0.30
+   = help: rename it; `finally` is reserved from 0.30
 
 warning[W1001]: `null` will be a reserved word
    ╭─[ main.emel:5:3 ]
@@ -77,19 +77,19 @@ warning[W1001]: `nil` will be a reserved word
 warning[W1001]: `typeof` will be a reserved word
    ╭─[ main.emel:9:7 ]
    │
- 9 │   dbg(typeof(for: 1))
+ 9 │   dbg(typeof(finally: 1))
    │       ───┬──  
    │          ╰──── 
 ───╯
    = help: rename it; `typeof` is reserved from 0.30
 
-warning[W1001]: `for` will be a reserved word
+warning[W1001]: `finally` will be a reserved word
    ╭─[ main.emel:9:14 ]
    │
- 9 │   dbg(typeof(for: 1))
-   │              ─┬─  
-   │               ╰─── 
+ 9 │   dbg(typeof(finally: 1))
+   │              ───┬───  
+   │                 ╰───── 
 ───╯
-   = help: rename it; `for` is reserved from 0.30
+   = help: rename it; `finally` is reserved from 0.30
 
 10 warnings

@@ -227,7 +227,7 @@ fn work() -> Int uses { Pool } {
 }
 
 fn main() {
-  with Counted {
+  with Counted() {
     dbg(work())
   }
 }
@@ -275,7 +275,7 @@ effect Clock {
 }
 
 handler InstantClock: Clock {
-  suspend fn sleep(ms, resume) { resume(ms) }
+  fn sleep(ms) { ms }
 }
 
 fn nap(ms: Int) -> Int uses { Clock } {
@@ -294,15 +294,15 @@ fn main() {
 fn tasks() {
     let m = program(
         "\
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.Exit.{Exit}
-import Std.Deferred.{Deferred}
+import Std.Queue.{Queue}
 
 fn main() -> Int uses { Async } {
-  with d = Deferred {
-    with s = Task.Group {
+  with d = Queue(capacity: 1) {
+    with s = Tasks() {
       a = s.start(|| [1])
-      d.complete(())
+      d.try_offer(())
       e = Exit.attempt(|| 3)
       List.length(a.join())
     }
@@ -319,7 +319,7 @@ fn main() -> Int uses { Async } {
 fn start_boxes_and_suspending_releases_hold() {
     let m = program(
         "\
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 
 effect Wait {
   suspend fn wait() -> ()
@@ -328,12 +328,12 @@ effect Wait {
 handler Later: Wait {
   init { Self }
   release { (use Wait).wait() }
-  suspend fn wait(resume) { resume(()) }
+  fn wait() { () }
 }
 
 fn main() -> Int uses { Async, Wait } {
-  with Later { () }
-  with s = Task.Group {
+  with Later() { () }
+  with s = Tasks() {
     a = s.start(|| 1)
     a.join()
   }
@@ -411,4 +411,17 @@ fn main() {
 ",
     );
     insta::assert_snapshot!(parts(&m, &["same", "main", "eq$", "show$"]));
+}
+
+/// `Kernel.marks` gives what its second argument, `make`, returns: its first is the cause.
+#[test]
+fn marks_have_the_type_that_make_returns() {
+    let m = program(
+        "import Std.Task.{Tasks}\n\nfn main() {\n  with tasks = Tasks() { tasks.start(|| ()).join() }\n}\n",
+    );
+    let marks = parts(&m, &["Rootstock.Scheduler.marks"]);
+    assert!(
+        marks.contains(": ref (Rootstock.Scheduler.Marks) = fiber marks("),
+        "{marks}"
+    );
 }

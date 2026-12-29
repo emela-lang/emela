@@ -20,9 +20,9 @@ thread_local! {
     static PROGRAM_TIMEOUT: Cell<Option<Duration>> = const { Cell::new(None) };
 }
 
-/// Runs `f` with `dir` as the working directory of the node/wasmtime child it starts on this
-/// thread. The test harnesses use it to give each example a directory of its own, so examples
-/// that write files run in parallel and leave the source tree alone.
+/// Runs `f` with `dir` as the working directory of the child process (node, wasmtime or native)
+/// it starts on this thread. The test harnesses use it to give each example a directory of its
+/// own, so examples that write files run in parallel and leave the source tree alone.
 ///
 /// Only the child process changes directory; the driver's own filesystem stays where it was, so
 /// a relative `entry` is made absolute before the child starts.
@@ -250,19 +250,34 @@ pub fn wasmtime_program() -> PathBuf {
 /// The preopen is the sandbox root, not a view of the host's `/`: the guest can name only
 /// paths below it, and an absolute path or a `..` step that leaves it fails with WASI's
 /// `not-permitted` (reported by `Std.FileSystem` as `FileAccessDenied`). The directory is
-/// preopened for every wasm run because `Std.Process` constructs `SystemFileSystem` even when
-/// the program uses only `Console`; a component that does not import the file system cannot
-/// reach it.
+/// preopened for every wasm run, whether or not the program uses files: a component imports the
+/// file system only when the program can reach an operation of `SystemFileSystem`, and one that
+/// does not import it cannot reach the directory.
 pub(crate) fn wasmtime_run_command(wasmtime: &Path, entry: &Path) -> Command {
     let mut command = Command::new(wasmtime);
-    command.arg("run").arg("-S").arg("p3=y");
+    command
+        .args(wasmtime_run_args())
+        .arg(entry_for_child(entry));
+    apply_program_cwd(&mut command);
+    command
+}
+
+/// The arguments of wasmtime before the component, starting with the subcommand
+/// (`[target.wasm.run]`). `emela compiler emit` hands them over (`[cmd.compiler]`).
+pub(crate) fn wasmtime_run_args() -> Vec<OsString> {
     // The child's work directory is the root `Std.FileSystem` resolves relative paths
     // against. It is passed as an absolute path (see `preopen_dir`) so changing the child's
     // directory cannot resolve it a second time.
-    command.arg("--dir").arg(preopen_dir());
-    command.arg(entry_for_child(entry));
-    apply_program_cwd(&mut command);
-    command
+    ["run", "-S", "p3=y", "--dir"]
+        .into_iter()
+        .map(OsString::from)
+        .chain([preopen_dir().into_os_string()])
+        .collect()
+}
+
+/// [`wasmtime_run_args`] for an HTTP service. The arguments written after `--` follow them.
+pub(crate) fn wasmtime_serve_args() -> Vec<OsString> {
+    ["serve", "-S", "p3=y,cli=y"].map(OsString::from).to_vec()
 }
 
 /// The oldest wasmtime major version that runs WASI 0.3 components with `-S p3=y`.
@@ -472,9 +487,7 @@ pub(crate) fn wasmtime_serve_command(
     check_wasmtime_version(&wasmtime)?;
     let mut command = Command::new(&wasmtime);
     command
-        .arg("serve")
-        .arg("-S")
-        .arg("p3=y,cli=y")
+        .args(wasmtime_serve_args())
         .args(args)
         .arg(entry_for_child(entry))
         .stdin(Stdio::inherit());
@@ -546,8 +559,9 @@ pub(crate) fn wasmtime_version(out: &str) -> Option<Version> {
 
 /// The command that runs the executable `program` with `args`.
 pub(crate) fn native_command(program: &Path, args: &[OsString]) -> ProgramCommand {
-    let mut command = Command::new(program);
+    let mut command = Command::new(entry_for_child(program));
     command.args(args).stdin(Stdio::inherit());
+    apply_program_cwd(&mut command);
     let program = program.to_path_buf();
     ProgramCommand::new(command, move |err| {
         Diagnostic::error(format!("cannot start `{}`: {err}", program.display()))

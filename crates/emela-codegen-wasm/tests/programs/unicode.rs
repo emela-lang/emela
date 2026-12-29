@@ -231,6 +231,8 @@ process.stdout.write(out.join("\n"));
     )
 }
 
+/// The run on Bun in `.github/workflows/ci-rust.yml` selects this test by its name: change the
+/// name there too when renaming it, or the test silently stops running on Bun.
 #[test]
 fn intl_segmenter_agrees_on_wasm() {
     let Some(cases) = segment_with_node(SAMPLES) else {

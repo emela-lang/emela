@@ -254,6 +254,9 @@ pub(super) fn list_directory(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.i32_const((p.buf + 4) as i32);
     ins.i32_load(mem(0, 4));
     ins.local_set(FUTURE);
+    ins.i32_const(p.listing as i32);
+    ins.i32_const(1);
+    ins.i32_store(mem(0, 4));
     ins.block(BlockType::Empty);
     ins.loop_(BlockType::Empty);
     ins.local_get(STREAM);
@@ -304,6 +307,11 @@ pub(super) fn list_directory(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.local_get(NAME_LEN);
     ins.call(str_from_raw);
     ins.call(push);
+    // The host's own copy of the name. `cabi_realloc` makes no block for an empty string.
+    ins.local_get(NAME_LEN);
+    ins.if_(BlockType::Empty);
+    drop_raw(b, ins, NAME_PTR);
+    ins.end();
     ins.local_get(I);
     ins.i32_const(1);
     ins.i32_add();
@@ -321,6 +329,9 @@ pub(super) fn list_directory(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.br(0);
     ins.end();
     ins.end();
+    ins.i32_const(p.listing as i32);
+    ins.i32_const(0);
+    ins.i32_store(mem(0, 4));
     // The future carries the listing error, if any.
     ins.local_get(FUTURE);
     ins.i32_const(p.buf as i32);
@@ -559,6 +570,52 @@ pub(super) fn remove(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.i32_store(mem(0, 4));
     ins.end();
     ins.call(outcome);
+}
+
+/// `fs_release_outcome(o)`: drops the outcome with its strings and its listing.
+pub(super) fn release_outcome(b: &mut Builder<'_>, ins: &mut InstructionSink) {
+    const NAMES: u32 = 1;
+    const COUNT: u32 = 2;
+    const I: u32 = 3;
+    let drop = b.rt("drop");
+    // The error name, the message and an absent text are static, which `drop` leaves alone.
+    for slot in [OUT_ERR, OUT_MSG, OUT_TEXT] {
+        ins.local_get(0);
+        ins.i32_load(mem(slot, 4));
+        ins.call(drop);
+    }
+    ins.local_get(0);
+    ins.i32_load(mem(OUT_NAMES, 4));
+    ins.local_set(NAMES);
+    ins.local_get(0);
+    ins.i32_load(mem(OUT_COUNT, 4));
+    ins.local_set(COUNT);
+    ins.i32_const(0);
+    ins.local_set(I);
+    ins.block(BlockType::Empty);
+    ins.loop_(BlockType::Empty);
+    ins.local_get(I);
+    ins.local_get(COUNT);
+    ins.i32_ge_u();
+    ins.br_if(1);
+    ins.local_get(NAMES);
+    ins.local_get(I);
+    ins.i32_const(3);
+    ins.i32_shl();
+    ins.i32_add();
+    ins.i32_load(mem(HDR, 4));
+    ins.call(drop);
+    ins.local_get(I);
+    ins.i32_const(1);
+    ins.i32_add();
+    ins.local_set(I);
+    ins.br(0);
+    ins.end();
+    ins.end();
+    ins.local_get(NAMES);
+    ins.call(drop);
+    ins.local_get(0);
+    ins.call(drop);
 }
 
 /// `outcome_error(o)` / `outcome_message(o)` / `outcome_text(o)`: a fresh reference to the string
