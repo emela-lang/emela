@@ -832,6 +832,7 @@ impl<'a> BodyInfer<'a> {
             program: self.program,
             ty_table: self.ty_table,
             sigs: self.sigs,
+            module: &self.module,
         };
         for site in std::mem::take(&mut self.coverage) {
             match site {

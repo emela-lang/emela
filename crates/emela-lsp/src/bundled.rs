@@ -232,14 +232,19 @@ fn make_read_only(dir: &Path) -> std::io::Result<()> {
     set_read_only(dir, true)
 }
 
+/// Removes `dir`, whose files and directories are read-only. No symlink is followed, `dir`
+/// itself included: the link is removed, and what it points to is left as it is.
 fn remove_read_only(dir: &Path) -> std::io::Result<()> {
-    set_read_only(dir, false)?;
-    for entry in fs::read_dir(dir)? {
-        let path = entry?.path();
-        if path.is_dir() {
-            remove_read_only(&path)?;
-        } else {
-            set_read_only(&path, false)?;
+    if !fs::symlink_metadata(dir)?.is_symlink() {
+        set_read_only(dir, false)?;
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                remove_read_only(&entry.path())?;
+            } else if kind.is_file() {
+                set_read_only(&entry.path(), false)?;
+            }
         }
     }
     fs::remove_dir_all(dir)

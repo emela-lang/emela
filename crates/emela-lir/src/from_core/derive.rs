@@ -138,8 +138,8 @@ impl Lower<'_> {
             // lowering.
             Type::Fn(_) => string("<fn>"),
             // Only the capabilities of Queue and Semaphore are shown (`[task.queue]`).
-            Type::Handler(e) if self.sh.core.effects[e].display.is_some() => {
-                string(self.sh.core.effects[e].display.unwrap_or_default())
+            Type::Handler(decl, _) if self.sh.core.effect_decls[decl].display.is_some() => {
+                string(self.sh.core.effect_decls[decl].display.unwrap_or_default())
             }
             _ => {
                 let name = crate::core_ty(&self.sh.core, ty);

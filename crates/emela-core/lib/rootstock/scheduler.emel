@@ -744,10 +744,17 @@ pub fn serve(waiter: Waiter) -> () {
 }
 
 ## Waits until the host has completed `call`, of the `@external suspend fn` `name`. The caller then takes
-## its result, or raises the exception it ended with, also when an interruption arrived meanwhile.
+## its result, or raises the exception it ended with, also when an interruption arrived meanwhile. The
+## host has started `call` before this, so an interruption that has arrived already cancels it.
 pub fn host_wait(call: HostCall, name: String) -> () uses { Async } {
-  checkpoint()
-  wait = new_wait(current(), Host(name:, call:), None, None, False, || (), None)
+  fiber = current()
+  if interrupting(fiber) {
+    Kernel.cancel(call)
+    Kernel.raise(deliver(fiber))
+  } else {
+    ()
+  }
+  wait = new_wait(fiber, Host(name:, call:), None, None, False, || (), None)
   l = launch()
   Kernel.when_done(call, |_| within(l, || wake(wait, True)))
   park(wait)

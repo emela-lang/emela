@@ -193,6 +193,114 @@ fn signature_help_in_calls() {
     client.shutdown();
 }
 
+/// The text without its `~`, which marks the cursor, and the position of the cursor.
+fn cursor(text: &str) -> (String, u32, u32) {
+    let (before, after) = text.split_once('~').unwrap();
+    let line = before.matches('\n').count();
+    let column = before.rsplit('\n').next().unwrap().len();
+    (format!("{before}{after}"), line as u32, column as u32)
+}
+
+const TWO: &str = "fn two(first: String, second: String) -> String { \"#{first}#{second}\" }\n";
+
+/// The arguments before the cursor are read from the tokens, so nothing inside a string or a
+/// comment is a comma, a bracket or a label (issue #1421).
+#[test]
+fn strings_and_comments_do_not_move_the_active_argument() {
+    let mut client = Client::initialize(&nav_files(), Some("/app"), Typecheck::default);
+    client.open(MAIN, 1, TWO);
+    for (i, (call, active)) in [
+        // A string that ends with a backslash, one with a quote in it, and a multiline one.
+        ("two(\"a\\\\\", ~)", Some(1)),
+        ("two(\"#{two(\"x,\", \"y\")}\", ~)", Some(1)),
+        (
+            "two(\"\"\"\n    say \"hi, you\", ok\n    \"\"\", ~)",
+            Some(1),
+        ),
+        // Comments with a comma, a bracket, a quote and a label.
+        ("two(\n    # one, two, three\n    ~\n  )", Some(0)),
+        ("two(\n    # (\n    \"a\", ~\n  )", Some(1)),
+        ("two(\n    # say \"\n    \"a\", ~\n  )", Some(1)),
+        ("two(\n    # first: a\n    second: ~\n  )", Some(1)),
+        // The parentheses are those of the call.
+        ("two (\"a\", ~)", Some(1)),
+        ("(two)(\"a\", ~)", Some(1)),
+        ("two(two(\"a\", \"b\")~", Some(0)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (text, line, column) = cursor(&format!("{TWO}fn main() {{\n  _ = {call}\n}}\n"));
+        client.change(MAIN, i as i32 + 2, &text);
+        let found = client.signature(MAIN, line, column).map(|s| s.2);
+        assert_eq!(found, Some(active), "{call}");
+    }
+    // Neither the body of a loop expression nor the space before `(` is inside the parentheses.
+    for (i, call) in [
+        "loop go(n: 3) -> Int { if n == 0 { ~1 } else { go(n - 1) } }",
+        "two ~(\"a\", \"b\")",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (text, line, column) = cursor(&format!("{TWO}fn main() {{\n  _ = {call}\n}}\n"));
+        client.change(MAIN, i as i32 + 20, &text);
+        assert_eq!(client.signature(MAIN, line, column), None, "{call}");
+    }
+    client.shutdown();
+}
+
+/// The labels offered in a call, and the kind of names offered after `use` and `with`, do not
+/// depend on the comments before the cursor.
+#[test]
+fn comments_do_not_change_the_candidates() {
+    let mut client = Client::initialize(&nav_files(), Some("/app"), Typecheck::default);
+    client.open(MAIN, 1, TWO);
+    for (i, (body, expected)) in [
+        (
+            "two(\n    # the first\n    ~\n  )",
+            &["first:", "second:"][..],
+        ),
+        (
+            "two(\n    # the first\n    fi~\n  )",
+            &["first:", "second:"],
+        ),
+        (
+            "two(\n    # a\n    first: \"a\\\\\", # x: y, z\n    ~\n  )",
+            &["second:"],
+        ),
+        (
+            "two(\n    # what to use\n    ~\n  )",
+            &["first:", "second:"],
+        ),
+        ("two (~)", &["first:", "second:"]),
+        ("two(first: ~)", &[]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (text, line, column) = cursor(&format!("{TWO}fn main() {{\n  {body}\n}}\n"));
+        client.change(MAIN, i as i32 + 2, &text);
+        let items = client.complete(MAIN, line, column).unwrap();
+        let found: Vec<&str> = labels(&items)
+            .into_iter()
+            .filter(|label| label.ends_with(':'))
+            .collect();
+        assert_eq!(found, expected, "{body}");
+        assert!(labels(&items).contains(&"two"), "{body}: {items:?}");
+    }
+    for (i, comment) in ["# what to use", "# what it uses", "# what to start with"]
+        .into_iter()
+        .enumerate()
+    {
+        let (text, line, column) = cursor(&format!("{TWO}fn main() {{\n  {comment}\n  ~\n}}\n"));
+        client.change(MAIN, i as i32 + 20, &text);
+        let items = client.complete(MAIN, line, column).unwrap();
+        assert!(labels(&items).contains(&"two"), "{comment}: {items:?}");
+    }
+    client.shutdown();
+}
+
 const PIPE_MAIN: &str = "effect Logger {
   fn info(msg: String) -> ()
 }

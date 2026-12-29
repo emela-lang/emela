@@ -1,5 +1,9 @@
 //! Expressions (spec 17.5), types (spec 17.4) and patterns (spec 17.6).
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use emela_syntax::SyntaxKind::{self, *};
 use emela_syntax::{SyntaxElement, SyntaxNode, SyntaxToken, rewrite};
 use pretty::RcDoc;
@@ -120,21 +124,35 @@ impl Printer {
             .clone()
             .append(RcDoc::hardline().append(rest).nest(INDENT));
         let width = self.width();
+        // Whether the pipe breaks, by the column and the indentation of the left side. The left side
+        // may hold arms of a pipe as well: each level would render the levels inside it twice, once
+        // to ask this and once to print them.
+        let answers = Rc::new(RefCell::new(HashMap::new()));
         RcDoc::column(move |col| {
-            let (lhs, inline, broken, keyword) =
-                (lhs.clone(), inline.clone(), broken.clone(), keyword.clone());
+            let (lhs, inline, broken, keyword, answers) = (
+                lhs.clone(),
+                inline.clone(),
+                broken.clone(),
+                keyword.clone(),
+                answers.clone(),
+            );
             RcDoc::nesting(move |indent| {
-                // Render the left side where it stands, followed by the keyword, and see whether
-                // the pipe breaks.
-                let probe = text(&" ".repeat(col))
-                    .append(lhs.clone())
-                    .append(text(&format!(" {keyword} {{")))
-                    .nest(indent as isize);
-                let link = " ".repeat(indent + INDENT as usize) + "|>";
-                let broke = render(&probe, width)
-                    .lines()
-                    .skip(1)
-                    .any(|l| l.starts_with(&link));
+                let known = answers.borrow().get(&(col, indent)).copied();
+                let broke = known.unwrap_or_else(|| {
+                    // Render the left side where it stands, followed by the keyword, and see
+                    // whether the pipe breaks.
+                    let probe = text(&" ".repeat(col))
+                        .append(lhs.clone())
+                        .append(text(&format!(" {keyword} {{")))
+                        .nest(indent as isize);
+                    let link = " ".repeat(indent + INDENT as usize) + "|>";
+                    let broke = render(&probe, width)
+                        .lines()
+                        .skip(1)
+                        .any(|l| l.starts_with(&link));
+                    answers.borrow_mut().insert((col, indent), broke);
+                    broke
+                });
                 if broke {
                     broken.clone()
                 } else {
