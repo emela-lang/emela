@@ -46,6 +46,7 @@ mod fiber;
 mod generator;
 mod handler;
 mod host;
+pub use host::lib_relative;
 mod local_fn;
 mod member;
 mod operators;

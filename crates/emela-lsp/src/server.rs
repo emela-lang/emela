@@ -118,7 +118,7 @@ pub fn capabilities() -> lsp::ServerCapabilities {
 /// Performs the initialize handshake, then keeps publishing diagnostics until `exit`.
 ///
 /// `frontend` is called for every analysis to make a fresh frontend (pass the same one as
-/// `emela check`). `bundled` is where the copies of the bundled core and std go
+/// `emela check`). `bundled` is where the files of the bundled core and std are
 /// (`[lsp.bundled-source]`); without it, a definition in them is `null`.
 pub fn serve<Fs, F>(
     connection: &Connection,
@@ -788,8 +788,8 @@ where
         };
         let dir = self.copies.as_ref()?.dir()?;
         // Every check reads the bundled modules, so a check of nothing gives them. Its root is
-        // the directory of copies, read shallowly as a single file's directory is, which holds
-        // no `.emel` of its own; the contents of the copies are not read.
+        // the directory of copies, read shallowly as a single file's directory is; the contents
+        // of the copies are not read, nor is an `.emel` directly in it, since there is no entry.
         let input = Input {
             root: dir.clone(),
             entry: None,
@@ -1061,6 +1061,10 @@ where
                 .unwrap_or_else(|| input.base.join(PROJECT_FILE));
             for diagnostic in analysis.diagnostics.iter().chain(&problem) {
                 let (path, lsp) = self.convert(diagnostic, &analysis.sources, &anchor);
+                // Nothing is published for the files of core and std.
+                if self.place(&path) != Place::Outside {
+                    continue;
+                }
                 // Several standalone files open in the same directory would duplicate the
                 // diagnostic.
                 let entry = result.entry(path).or_default();

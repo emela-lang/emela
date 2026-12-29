@@ -9,7 +9,7 @@
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use emela_driver::{
     Analysis, Backend, BuildOutput, CoreC, CoreJs, CoreWasm, Diagnostic, DoctorFormat, EmitRequest,
-    FileSystem, Input, Lower, LowerTests, MemoryFiles, OsFs, Output, Profiler, Reporter,
+    FileSystem, Input, Library, Lower, LowerTests, MemoryFiles, OsFs, Output, Profiler, Reporter,
     RunOptions, Runner, SourceDb, Target, TestBackend, TestModule, TestOptions, TestSelection,
     Typecheck,
 };
@@ -474,7 +474,11 @@ fn check(path: &Path, experimental: Vec<String>) -> ExitCode {
     let Some(input) = resolve_input(&OsFs, path, true, experimental) else {
         return ExitCode::from(DIAGNOSTIC_FAILURE);
     };
-    let (mut analysis, _) = emela_driver::check(&OsFs, &input, &mut Typecheck::default());
+    let Some(library) = library() else {
+        return ExitCode::from(DIAGNOSTIC_FAILURE);
+    };
+    let mut frontend = Typecheck::default().with_library(&library);
+    let (mut analysis, _) = emela_driver::check(&OsFs, &input, &mut frontend);
     // `[build].target` is the default target of `check` too (spec 4.7), so an unknown one is
     // E2302 here, reported together with the other diagnostics.
     if let Err(diagnostic) = emela_driver::project_target(&OsFs, &input) {
@@ -488,6 +492,10 @@ fn lint(path: &Path, fix: bool, experimental: Vec<String>) -> ExitCode {
     let Some(input) = resolve_input(&OsFs, path, true, experimental) else {
         return ExitCode::from(DIAGNOSTIC_FAILURE);
     };
+    let Some(library) = library() else {
+        return ExitCode::from(DIAGNOSTIC_FAILURE);
+    };
+    let frontend = || Typecheck::default().with_library(&library);
     // As in `check`.
     let found: Vec<Diagnostic> = emela_driver::project_target(&OsFs, &input)
         .err()
@@ -495,9 +503,9 @@ fn lint(path: &Path, fix: bool, experimental: Vec<String>) -> ExitCode {
         .collect();
     let analysis = if fix {
         let mut write = |path: &Path, text: &str| std::fs::write(path, text);
-        emela_driver::lint_fix(&OsFs, &input, Typecheck::default, &found, &mut write)
+        emela_driver::lint_fix(&OsFs, &input, frontend, &found, &mut write)
     } else {
-        emela_driver::lint(&OsFs, &input, &mut Typecheck::default(), &found).0
+        emela_driver::lint(&OsFs, &input, &mut frontend(), &found).0
     };
     print_diagnostics(&analysis.diagnostics, &analysis.sources);
     if analysis.diagnostics.is_empty() {
@@ -587,7 +595,13 @@ fn build(
         check_profile_target("build", target);
     }
     let out_dir = out_dir.unwrap_or_else(|| input.default_out_dir_for(target));
-    let mut frontend = Lower::default().with_target(target).with_optimize(optimize);
+    let Some(library) = library() else {
+        return ExitCode::from(DIAGNOSTIC_FAILURE);
+    };
+    let mut frontend = Lower::default()
+        .with_library(&library)
+        .with_target(target)
+        .with_optimize(optimize);
     let (analysis, _) = match target {
         Target::Js => emela_driver::build(&OsFs, &input, &mut frontend, &mut CoreJs, &out_dir),
         Target::Native => emela_driver::build(
@@ -658,6 +672,9 @@ fn run_with<B: Backend<emela_driver::CoreModule>>(
     backend: &mut B,
     optimize: bool,
 ) -> ExitCode {
+    let Some(library) = library() else {
+        return ExitCode::from(DIAGNOSTIC_FAILURE);
+    };
     // Diagnostics go out before the program starts, so warnings show first even if it never
     // ends. The command follows them, so it is the last line before the program's own output.
     let mut diagnostics_code = ExitCode::SUCCESS;
@@ -665,7 +682,10 @@ fn run_with<B: Backend<emela_driver::CoreModule>>(
     let (analysis, output) = emela_driver::run(
         &OsFs,
         input,
-        &mut Lower::default().with_target(target).with_optimize(optimize),
+        &mut Lower::default()
+            .with_library(&library)
+            .with_target(target)
+            .with_optimize(optimize),
         backend,
         options,
         |analysis, command| {
@@ -756,6 +776,9 @@ fn test_with<B: TestBackend<TestModule>>(
     backend: &mut B,
     optimize: bool,
 ) -> ExitCode {
+    let Some(library) = library() else {
+        return ExitCode::from(DIAGNOSTIC_FAILURE);
+    };
     // Results go to stdout, diagnostics to stderr. Diagnostics go out before the tests start.
     let mut diagnostics_code = ExitCode::SUCCESS;
     let mut reported = 0;
@@ -764,6 +787,7 @@ fn test_with<B: TestBackend<TestModule>>(
         &OsFs,
         input,
         &mut LowerTests::default()
+            .with_library(&library)
             .with_target(target)
             .with_optimize(optimize),
         backend,
@@ -794,13 +818,17 @@ fn test_with<B: TestBackend<TestModule>>(
 /// Documents the project at `path`, or the bundled core and std with `std`. Nothing is written
 /// if there are errors, since broken types would show up in the signatures.
 fn doc(path: Option<PathBuf>, std: bool, format: DocFormat, out_dir: Option<PathBuf>) -> ExitCode {
+    let Some(library) = library() else {
+        return ExitCode::from(DIAGNOSTIC_FAILURE);
+    };
+    let mut frontend = Typecheck::default().with_library(&library);
     let (analysis, program, title, default_out_dir) = if std {
         // The core and std modules are read for any input, so an empty single file is enough.
         let fs = MemoryFiles::new([("std/doc.emel", "")]);
         let Some(input) = resolve_input(&fs, Path::new("std/doc.emel"), false, Vec::new()) else {
             return ExitCode::from(DIAGNOSTIC_FAILURE);
         };
-        let (analysis, program) = emela_driver::check(&fs, &input, &mut Typecheck::default());
+        let (analysis, program) = emela_driver::check(&fs, &input, &mut frontend);
         let title = "Emela core and std".to_string();
         (
             analysis,
@@ -812,7 +840,7 @@ fn doc(path: Option<PathBuf>, std: bool, format: DocFormat, out_dir: Option<Path
         let Some(input) = resolve_input(&OsFs, &path_or_current(path), false, Vec::new()) else {
             return ExitCode::from(DIAGNOSTIC_FAILURE);
         };
-        let (analysis, program) = emela_driver::check(&OsFs, &input, &mut Typecheck::default());
+        let (analysis, program) = emela_driver::check(&OsFs, &input, &mut frontend);
         // Pome.toml is not read yet, so the project is named after its directory.
         let title = input.base.file_name().map_or_else(
             || "docs".to_string(),
@@ -984,6 +1012,13 @@ fn compiler_answer(stage: CompilerStage, experimental: Vec<String>) -> (String, 
             };
         }
     };
+    // Its files are inputs as well.
+    let library = match try_library(&fs) {
+        Ok(library) => library,
+        Err(diagnostics) => {
+            return request.failure(Some(&input), &diagnostics, &SourceDb::new());
+        }
+    };
     let CompilerStage::Emit {
         out_dir,
         target,
@@ -993,7 +1028,7 @@ fn compiler_answer(stage: CompilerStage, experimental: Vec<String>) -> (String, 
         ..
     } = stage
     else {
-        return request.check(&input);
+        return request.check(&input, &library);
     };
     let target = match try_resolve_target(&fs, &input, target, Target::default()) {
         Ok(target) => target,
@@ -1010,6 +1045,7 @@ fn compiler_answer(stage: CompilerStage, experimental: Vec<String>) -> (String, 
     });
     request.emit(
         &input,
+        &library,
         &EmitRequest {
             target,
             out_dir,
@@ -1020,14 +1056,34 @@ fn compiler_answer(stage: CompilerStage, experimental: Vec<String>) -> (String, 
 }
 
 fn lsp() -> ExitCode {
+    // Read once: a change to the files takes effect when the server starts again
+    // (`[lsp.bundled-source]`).
+    let Some(library) = library() else {
+        return ExitCode::from(DIAGNOSTIC_FAILURE);
+    };
     // Use the same frontend as `check` so the diagnostics are the same.
-    match emela_lsp::run_stdio(VERSION, Typecheck::default) {
+    let frontend = || Typecheck::default().with_library(&library);
+    match emela_lsp::run_stdio(VERSION, &library, frontend) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("emela lsp: {err}");
             ExitCode::FAILURE
         }
     }
+}
+
+/// The bundled core and std, from the directory that `EMELA_LIB_DIR` names when it is set
+/// (`[cmd.lib-dir]`). `None` after printing E9001 and E9002 for the files that cannot be read.
+fn library() -> Option<Library> {
+    try_library(&OsFs)
+        .map_err(|diagnostics| print_diagnostics(&diagnostics, &SourceDb::new()))
+        .ok()
+}
+
+/// [`library`] without printing.
+fn try_library(fs: &dyn FileSystem) -> Result<Library, Vec<Diagnostic>> {
+    let dir = emela_driver::lib_dir(|name| std::env::var_os(name));
+    Library::load(fs, dir.as_deref())
 }
 
 /// The input of check, build, run, test and doc, with the project's dependencies from
