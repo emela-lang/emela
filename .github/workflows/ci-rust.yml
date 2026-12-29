@@ -70,6 +70,11 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
+      # The `nm` that the tests of `--profile` start loads every plugin in this directory. Those of
+      # LLVM bring in the whole of LLVM, and the first start waited up to 10 s for the disk. They
+      # read LLVM bitcode, which no test makes.
+      - name: Remove the LLVM plugins of the binutils
+        run: sudo rm -f /usr/lib/bfd-plugins/LLVMgold-*.so
       # Unpack into the checkout, where the tests were built: they start `target/debug/emela` by
       # the path built into them. The run on Bun unpacks over the first.
       #
