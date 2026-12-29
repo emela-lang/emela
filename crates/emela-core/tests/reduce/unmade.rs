@@ -146,15 +146,15 @@ fn called(m: &Module) -> Vec<&'static str> {
         .collect()
 }
 
-const LAUNCH: [&str; 4] = ["start", "stalled", "abandon", "interrupt_launch"];
+const LAUNCH: [&str; 5] = ["start", "stalled", "crash", "crashed", "interrupt_launch"];
 
 /// A launch that waits for the host has no code for releases.
 #[test]
 fn the_code_for_a_release_goes_from_a_program_without_one() {
     let (m, _) = lower("", "    dbg((use Host).wait())");
-    assert_eq!(called(&m)[..4], LAUNCH);
+    assert_eq!(called(&m)[..5], LAUNCH);
     assert_eq!(
-        called(&m)[4..],
+        called(&m)[5..],
         ["is_interrupting", "checkpoint", "host_wait"]
     );
     let notes = |m: &Module| {
@@ -187,9 +187,9 @@ handler Open: Get {{
         .0
     };
     let m = opened("dbg(2)\n    ()");
-    assert_eq!(called(&m)[..4], LAUNCH);
+    assert_eq!(called(&m)[..5], LAUNCH);
     assert_eq!(
-        called(&m)[4..],
+        called(&m)[5..],
         [
             "is_interrupting",
             "checkpoint",
@@ -234,8 +234,8 @@ fn picked(first: Bool, a: use Later, b: use Later) -> Int uses { Async } {
       with Two { dbg(picked(first, a, use Later)) }
     }",
     );
-    assert_eq!(called(&m)[..4], LAUNCH);
-    assert_eq!(called(&m)[4..], ["is_interrupting", "checkpoint"]);
+    assert_eq!(called(&m)[..5], LAUNCH);
+    assert_eq!(called(&m)[5..], ["is_interrupting", "checkpoint"]);
 }
 
 /// A constructor that only its own arm applies is never applied.

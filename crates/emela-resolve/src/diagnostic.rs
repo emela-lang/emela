@@ -228,7 +228,7 @@ pub enum DiagnosticKind {
     /// `option-error-operators` (`[intro.experimental]`). Without it the grammar has no such
     /// operator, so the driver reports it as the end of a statement that was expected (E1109).
     DisabledOperator { op: &'static str },
-    /// `break` outside a `for` (`[fn.for]`). `in_function`: a `for`
+    /// `break` outside a `for` (`[fn.loop]`). `in_function`: a `for`
     /// encloses it, but an anonymous function, a local fn or the right side of `<-` lies between.
     BreakOutsideFor { in_function: bool },
     /// The name between the two `?` of `?T?` is not an error type: a type parameter, or a name

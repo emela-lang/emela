@@ -44,16 +44,16 @@ Write tests from the list of rules, and see them fail before implementing. Put e
 | Syntax, the parse tree | `crates/emela-syntax/tests/parser.rs` (and `ast.rs`) |
 | Names and scopes | `crates/emela-resolve/tests/resolve.rs` |
 | Types, E and R, a compile error | `crates/emela-types/tests/` (`effects.rs`, `errors.rs`, `body.rs`, ...); code that the specification shows goes in `spec_examples.rs` |
-| A diagnostic as the user sees it (code, message, help, position) | `crates/emela-driver/tests/diagnostics.rs` |
+| A diagnostic as the user sees it (code, message, help, position) | `crates/emela-driver/tests/check/diagnostics/` |
 | Lowering | `crates/emela-core/tests/lower.rs` |
 | A result at run time, an order of evaluation | a program `crates/emela-codegen-c/tests/programs/<name>.emel` with its `.expected` output |
 | Formatting of the new syntax | `crates/emela-fmt/tests/format.rs` |
-| The language server | `crates/emela-lsp/tests/server.rs` |
+| The language server | `crates/emela-lsp/tests/server/` |
 
-- The files in a crate's `tests/` are modules of one test binary, `tests/main.rs`. A new file there is declared in `tests/main.rs` with `mod <name>;`; until it is, its tests are not built and `every_file_is_a_module` fails.
+- The files in a crate's `tests/` are modules of one test binary, `tests/main.rs`. A new file there is declared in `tests/main.rs` with `mod <name>;`, and one in a directory below it in the file of that directory (`tests/check/diagnostics.rs` for `tests/check/diagnostics/`); until it is, its tests are not built and `every_file_is_a_module` fails. The tests of the language server are declared in `crates/emela-lsp/tests/server/main.rs`, where no test finds a file that is not declared.
 - For every compile error in the rules, write the smallest program that MUST be rejected, and assert the code.
 - For every construct that MUST be accepted, write a program that uses it in each place the grammar allows it.
-- A result at run time MUST be the same on every target (spec chapter 16). A program under `emela-codegen-c/tests/programs/` runs on every target, and each result is compared with its `.expected`: on C in `crates/emela-codegen-c/tests/run.rs`, on JS in `crates/emela-driver/tests/parity.rs` and on WASM in `crates/emela-driver/tests/wasm_corpus.rs`. Do not add it to `PROGRAMS` in `crates/emela-driver/tests/wasm_parity.rs` as well: that list is for small programs without an `.expected`, whose results on JS and WASM are compared with each other. Do not leave a target out: a target that cannot run the new construct yet is a defect to report, not a reason to skip it.
+- A result at run time MUST be the same on every target (`[target]`). A program under `emela-codegen-c/tests/programs/` runs on every target, and each result is compared with its `.expected`: on C in `crates/emela-codegen-c/tests/run.rs`, on JS in `crates/emela-driver/tests/parity.rs` and on WASM in `crates/emela-driver/tests/wasm_corpus.rs`. Do not add it to `PROGRAMS` in `crates/emela-driver/tests/wasm_parity.rs` as well: that list is for small programs without an `.expected`, whose results on JS and WASM are compared with each other. Do not leave a target out: a target that cannot run the new construct yet is a defect to report, not a reason to skip it.
 - Code examples in `spec/` that use the new construct MUST type-check: add them to `spec_examples.rs`.
 
 ## 3. Implement, crate by crate
@@ -66,7 +66,7 @@ Skip the crates the change does not reach, but check each one: new syntax almost
 
 - Diagnostics:
   - A diagnostic marked "code to be assigned" gets the next free code of its subject band (`[diag.bands]`: E1xxx parsing, E2xxx modules and names, E3xxx types, E4xxx effects, E5xxx external functions and targets, E9xxx tools; W for warnings). A number is never reused. A form of a mistake that is fixed in the same way as an existing code gets that code (`[diag]`).
-  - Add it to the table in `spec/diagnostics.md` (`[diag.list]`) with its message, help and the section, and to the copy in the code (`crates/emela-driver/src/code.rs`, or `DiagnosticCode` in `emela-syntax` for E1xxx).
+  - Add it to the table in `spec/diagnostics.md` (`[diag.list]`) with its message, help and the section, and to the copy in the code (`crates/emela-driver/src/diagnostic/code.rs`, or `DiagnosticCode` in `emela-syntax` for E1xxx).
   - Write the code back into the proposal's "Diagnostics" in place of "code to be assigned".
 - Decisions inside the implementation (a data structure, an approximation, an order that the specification leaves open) are written as rustdoc or comments in English where they are made. Refer to sections by name (`[effect.with]`). Observable behavior belongs in `spec/`, not only in the code.
 - Do not explain by analogy with other languages in comments either. Name the concept.
@@ -93,7 +93,7 @@ The parity tests need node, a C compiler and wasmtime; without them they are ski
 1. The pull request that completes the implementation closes the implementation issue; emela-bot then sets the proposal's `status` to `implemented` in emela-lang/spec. If the work is split into several pull requests, or the proposal lands as an experimental feature first, the others refer to the issue with `Refs #<issue>` and say "Part of emela-lang/spec/proposals/<slug>.md".
 2. Commits follow the repository's convention (Conventional Commits, `feat:` for the language change, subject in Japanese). Do not put a bare `@name` in a commit message.
    - Use `feat!:` (or `fix!:`) only when a program that uses only stable features stops compiling or changes meaning. It makes the next release a minor one (`docs/release.md`). A change of an experimental feature, a new warning or a deprecation stays `feat:`.
-   - If the proposal says the change first lands as an experimental feature, gate it on that feature (`crates/emela-driver/src/experimental.rs`) and keep the title `feat:`.
+   - If the proposal says the change first lands as an experimental feature, gate it on that feature (`crates/emela-driver/src/project/experimental.rs`) and keep the title `feat:`.
 3. Open the pull request:
    - Title: `feat: <what users can now write>` (`feat!:` under the rule above)
    - Body: the first line is `Implements: emela-lang/spec/proposals/<slug>.md`, then `Closes #<issue>` for the implementation issue, the list of rules from step 1.3 with the test that checks each one, the diagnostic codes assigned, and anything skipped or reported.

@@ -408,6 +408,22 @@ impl InferCtx {
         self.subsets.clone()
     }
 
+    /// Solves again from the first `count` constraints, those collected before solving.
+    pub(crate) fn restart_solving(&mut self, count: usize) {
+        self.subsets.truncate(count);
+        self.start_solving();
+    }
+
+    /// Forgets the solution: [`Self::resolve`] leaves set variables as they are.
+    pub(crate) fn forget_row_solution(&mut self) {
+        self.row_solution = None;
+    }
+
+    /// The first `count` constraints.
+    pub(crate) fn first_subsets(&self, count: usize) -> &[Subset] {
+        &self.subsets[..count]
+    }
+
     /// How many inclusion constraints there are. Solving repeats until a round adds none.
     pub(crate) fn subset_count(&self) -> usize {
         self.subsets.len()

@@ -92,7 +92,6 @@ expect("fn abs(x: Int) -> Int", "x", "variable.parameter")
 expect("fn abs(x: Int) -> Int", "->", "operator")
 expect("pure fn sin", "pure", "keyword.modifier")
 expect("  suspend fn find(id: Int)", "suspend", "keyword.modifier")
-expect("pure fn sin", "pure", "keyword.modifier")
 expect("  suspend fn find(id: Int)", "fails", "keyword")
 expect("  suspend fn find(id: Int)", "|", "operator")
 expect("handler PostgresUsers(conn: Connection): Users", "handler", "keyword.type")
@@ -135,6 +134,10 @@ expect("  greeting = load(id) match {", "match", "keyword.conditional")
 expect("    Some(user) where user.active", "where", "keyword.conditional")
 expect("    Some(user) -> user.name", "Some", "constructor")
 expect("    None ->", "None", "constructor")
+expect("  for user <- active(users) {", "for", "keyword.repeat")
+expect("  for user <- active(users) {", "user", "variable")
+expect("    break", "break", "keyword.repeat")
+expect("    out.yield(user)", "yield", "function.method.call")
 
 -- Files that must parse without errors: everything but the compiler's error cases, the
 -- statement-level lexer inputs, and the formatter's input in the old form of anonymous functions

@@ -202,7 +202,8 @@ not change; only running time, code size and compile time do. An expression that
 these whatever its variables are is not started, so that the closed expressions in it are evaluated
 once. Calls of self-recursive functions are remembered by their arguments within one evaluation,
 until a cell is made. An `Array.set` writes in place when nothing else holds the array, as at run
-time. A copy and an `Array.repeat` take fuel by their length.
+time. Work on a whole array, string or value (a copy, an `Array.repeat`, a comparison) takes fuel by
+its size, and a string counts by its length in the size of a value written back.
 
 This moves work from run time to compile time, which the non-goals above exclude for runtime
 profiling and JIT but not for evaluation at compile time. The fuel bounds the cost: 10^8 steps in
@@ -395,6 +396,10 @@ cancels out. Three passes over the Heap IR remove it:
   value is held once. If it is, the slots are moved out, and the first constructor with the same
   number of slots on each path writes into the cell. A path without one gives the cell back. If it
   is not, the references are counted as before and the constructor allocates.
+  The WASM backend leaves the test and the two ways to a function of its runtime (`unpack`) when one
+  slot is moved out, no constructor gets the cell, and at least three references are to be released.
+  Such cells are records with many fields. The components that contain the scheduler of
+  `lib/rootstock`, which has several, get 3.6% to 8.8% smaller.
 
 The cell has a variable that owns it like any reference, so the balance check of the verifier covers
 it on every path, including the landings of defects and failures. A function that suspends is left
@@ -520,6 +525,7 @@ changing behaviour is not.
 | [`crates/emela-lir/src/analysis/reach.rs`](../crates/emela-lir/src/analysis/reach.rs) | The target-independent reachability analysis: called and referenced functions, performed handler operations and reachable externals, on the Flow and Heap IR. `prune_functions` removes neither-called-nor-referenced functions behind `LirRules::prune` (off by default). Both backends read the same analysis for bodies and host imports. |
 | [`crates/emela-codegen-c/`](../crates/emela-codegen-c/) | The C backend: representation and layout; a canonical switch is one C `switch` with a label per key; the copies of a function whose C is the same are one C function (`merge.rs`). |
 | [`crates/emela-codegen-wasm/`](../crates/emela-codegen-wasm/) | The WASM backend: representation (records and tuples by value by default, array elements inline only with E2), dead code elimination, and the switch encoding (`br_table` or the chain of `if`s, chosen from the canonical keys). `WasmOptions::boxed()` restores the pre-E1-step-6 representation. |
+| [`crates/emela-codegen-js/src/emit/reached.rs`](../crates/emela-codegen-js/src/emit/reached.rs) | What the JS output declares: the functions that the host and the runtime may call, what those reach, and the constructors and errors in their bodies. |
 
 A pass's rustdoc states the contract; the module rustdoc states the pipeline and the fixed
 point.

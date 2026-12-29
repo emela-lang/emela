@@ -1,0 +1,54 @@
+# `[task.group]`: the `show` of the second failure panics. The first failure stays the result, with the
+# defect as its note, the release of `Log` runs, and later groups work.
+import Std.Cause
+import Std.Exit
+import Std.Exit.{Failure, Success}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Tasks}
+
+error Bad
+
+impl Bad: Show {
+  fn show(self) { panic("show panicked") }
+}
+
+effect Mark {
+  fn mark() -> ()
+}
+
+# The release waits until the other task has put a value.
+handler Slow(go: use Queue[()]): Mark {
+  init(go: use Queue[()]) { Self(go:) }
+  fn mark() { () }
+  release { self.go.take() escape { QueueClosed -> () } }
+}
+
+handler Log: Mark {
+  fn mark() { () }
+  release { _ = dbg("released") }
+}
+
+fn two_failures(go: use Queue[()]) -> () fails Bad uses { Async } {
+  with _log = Log() {
+    with tasks = Tasks() {
+      bad = tasks.start(|| with _slow = Slow(go) { fail Bad })
+      tasks.start(|| {
+        _ = go.try_offer(())
+        panic("first")
+      })
+      bad.join()
+    }
+  }
+}
+
+fn main() {
+  with go = Queue(capacity: 1) {
+    Exit.attempt(|| two_failures(go)) match {
+      Success(_)     -> dbg("no failure")
+      Failure(cause) -> dbg(Cause.to_string(cause))
+    }
+  }
+  with tasks = Tasks() { dbg(tasks.start(|| 123).join()) }
+  dbg("end")
+  ()
+}

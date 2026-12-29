@@ -199,7 +199,7 @@ pub(crate) fn emit(
     out.blank();
     out.append(std::mem::take(&mut e.types));
     if !e.host_protos.is_empty() {
-        out.comment("Host functions (spec 12.4).");
+        out.comment("Host functions (`[ext.boundary]`).");
         out.append(std::mem::take(&mut e.host_protos));
         out.blank();
     }
@@ -997,7 +997,7 @@ impl<'m> Emitter<'m> {
     }
 
     /// The function a const's callers call: evaluates the body once and remembers the value or
-    /// the defect (spec 5.6).
+    /// the defect (`[data.const]`).
     fn const_wrapper(&mut self, out: &mut Writer, id: FnId, f: &Function, ret: CTy) {
         // A value is remembered as a box, whose bytes every reader copies out.
         let (ret, value) = match ret {

@@ -1,4 +1,4 @@
-//! Emits suspension and resumption (spec 8.4, 14.5, 16.5).
+//! Emits suspension and resumption (`[effect.handler]`, `[dyn.suspend]`, `[target.impl-hint]`).
 //!
 //! Suspending functions and lambdas (`Function::suspends`, `Expr::Lambda::suspends`) become
 //! generators, and suspending calls (`Expr::Call::suspends`) are chained with `yield*`. An operation
@@ -43,7 +43,7 @@
 //!
 //! Why generators and not CPS: functions without suspending calls are emitted unchanged. A
 //! `$Fail` comes back as the generator's return value just the same, and self tail call loops
-//! (spec 16.3) need no `yield*` because `Recur` has replaced the call.
+//! (`[target.tail-call]`) need no `yield*` because `Recur` has replaced the call.
 
 use emela_core::opt::analysis::uses::free_vars;
 use emela_core::{Callee, Expr, Local};

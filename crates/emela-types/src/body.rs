@@ -36,6 +36,7 @@ mod capabilities;
 mod delegations;
 mod effects;
 mod errors;
+mod growth;
 mod handlers;
 mod items;
 mod lambdas;
@@ -282,8 +283,8 @@ pub(crate) struct BodyInfer<'a> {
     /// Numeric type constraints, checked when the body is done ([`Self::check_numbers`]).
     numbers: Vec<NumConstraint>,
     /// Matches and bindings to check for coverage once types are settled
-    /// ([`Self::check_coverage`]).
-    coverage: Vec<CoverageSite>,
+    /// ([`Self::check_coverage`]), each with its module.
+    coverage: Vec<(DefModule, CoverageSite)>,
     /// Each expression's error set, computed after body inference (`body/errors.rs`).
     expr_rows: SparseMap<ExprId, Row>,
     /// Set variables that remove elements from a set variable's solution (`δ ⊇ v ∖ elems`): the
@@ -316,6 +317,8 @@ pub(crate) struct BodyInfer<'a> {
     member_opens: SparseMap<ExprId, DefId>,
     /// See [`BodyResult::member_open_withs`].
     member_open_withs: SparseMap<ExprId, ExprId>,
+    /// Openings of handler members inside a `with` inside an init ([`Self::finish_opens`]).
+    open_sites: Vec<OpenSite>,
     /// The `with`s inside the init being inferred, outermost first.
     init_withs: Vec<ExprId>,
     /// See [`BodyResult::narrowings`].
@@ -393,8 +396,9 @@ pub(crate) struct BodyInfer<'a> {
 }
 
 /// A set variable `dst` that receives the solution of `src` minus `minus`, of the elements that
-/// `keep` keeps. For the requirements of an item of a `with`, `own` has the effects of the item:
-/// `minus`, what the other items provide, does not remove those (`[effect.with]`).
+/// `keep` keeps or gives in place of them. For the requirements of an item of a `with`, `own` has
+/// the effects of the item: `minus`, what the other items provide, does not remove those
+/// (`[effect.with]`).
 #[derive(Clone)]
 struct RowDiff {
     dst: RowVar,
@@ -404,13 +408,30 @@ struct RowDiff {
     keep: Keep,
 }
 
-/// The elements of a solution that a [`RowDiff`] keeps.
+/// The elements that a [`RowDiff`] takes from a solution.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Keep {
     All,
     /// Not the quantified sets and skolems (`CapId::Quant`, `CapId::Skolem`): for the capability
     /// sets inside the parameters of a function type in the type of a captured value.
     NotQuantified,
+    /// For the capability of a handler member opened at an [`OpenSite`], by its index: in place of
+    /// each capability of the provider, what [`OpenSite::opened`] gives for it.
+    Opened(usize),
+}
+
+/// The opening of a handler member as an expression inside a `with` inside an init
+/// (`[effect.handler]`).
+struct OpenSite {
+    /// The callee of the opening ([`BodyTypes::members`]).
+    expr: ExprId,
+    /// The `with`s inside the init that it is in, outermost first.
+    withs: Vec<ExprId>,
+    /// The capabilities that may be its provider.
+    providers: Row,
+    /// The name of the member, and the first effect it opens.
+    name: SmolStr,
+    tag: Tag,
 }
 
 /// The parameters and body of a function definition: a top-level fn, a trait's function or an
@@ -516,6 +537,7 @@ impl<'a> BodyInfer<'a> {
             ops: SparseMap::new(),
             member_opens: SparseMap::new(),
             member_open_withs: SparseMap::new(),
+            open_sites: Vec::new(),
             init_withs: Vec::new(),
             narrowings: SparseMap::new(),
             self_caps: FxHashSet::default(),
@@ -822,17 +844,24 @@ impl<'a> BodyInfer<'a> {
         }
     }
 
+    /// Leaves `site`, of the definition being inferred, to [`Self::check_coverage`].
+    fn cover(&mut self, site: CoverageSite) {
+        self.coverage.push((self.module.clone(), site));
+    }
+
     /// Checks match exhaustiveness, redundant arms, and that binding patterns always succeed
     /// (spec 6.3, 6.5). Skipped when the scrutinee type is `Ty::Error`, since another error has
     /// been reported.
     fn check_coverage(&mut self) {
-        let shapes = Shapes {
-            program: self.program,
-            ty_table: self.ty_table,
-            sigs: self.sigs,
-            module: &self.module,
-        };
-        for site in std::mem::take(&mut self.coverage) {
+        // The definitions inferred together can be of several modules.
+        for (module, site) in std::mem::take(&mut self.coverage) {
+            self.module = module;
+            let shapes = Shapes {
+                program: self.program,
+                ty_table: self.ty_table,
+                sigs: self.sigs,
+                module: &self.module,
+            };
             match site {
                 CoverageSite::Match {
                     scrutinee,
@@ -964,6 +993,7 @@ impl<'a> BodyInfer<'a> {
         self.trait_obligations = std::mem::take(&mut self.item_obligations);
         self.check_traits();
         self.solve_errors();
+        self.finish_opens();
         self.check_rejoins();
         self.check_result_errors();
         self.check_leaks();
@@ -1180,7 +1210,6 @@ impl<'a> BodyInfer<'a> {
                 let made_by = self.check_bound_ctor(*def, e.span);
                 if program.defs[*def].kind == DefKind::Member {
                     self.check_member_open(expr, *def, e.span);
-                    self.record_open_with(expr, *def, None);
                 }
                 let (ty, args, rows) = self.instantiate_def(*def, e.span);
                 if let Some(cap) = made_by {
@@ -1191,7 +1220,7 @@ impl<'a> BodyInfer<'a> {
                     None => ty,
                 };
                 let ty = if program.defs[*def].kind == DefKind::Member {
-                    self.opened_in_init(expr, *def, ty)
+                    self.opened_in_init(expr, *def, None, ty)
                 } else {
                     ty
                 };
@@ -1348,7 +1377,7 @@ impl<'a> BodyInfer<'a> {
                         None => self.infer_expr(*value),
                     };
                     self.bind_pat(*pat, &bound_ty);
-                    self.coverage.push(CoverageSite::Binding {
+                    self.cover(CoverageSite::Binding {
                         pat: *pat,
                         ty: bound_ty,
                     });
@@ -1420,7 +1449,7 @@ impl<'a> BodyInfer<'a> {
             self.require_traits(&params, &args, span);
             let mut fresh = FxHashMap::default();
             let instance = self.freshen(&substitute(&ty, &args, &rows), &mut fresh);
-            let instance = self.instance_sets(&ty, instance, &args, &rows);
+            let instance = self.instance_sets((def, span), &ty, instance, &args, &rows);
             self.deferred.push(DeferredRef {
                 def,
                 args: args.clone(),
@@ -1626,7 +1655,7 @@ impl<'a> BodyInfer<'a> {
                 (ty.clone(), ty)
             }
         };
-        self.coverage.push(CoverageSite::Match {
+        self.cover(CoverageSite::Match {
             scrutinee,
             ty: coverage_ty,
             arms: arms.to_vec(),
@@ -1788,7 +1817,7 @@ impl<'a> BodyInfer<'a> {
             let span = program.exprs[arm.body].span;
             result = self.join_at(span, &result, &body_ty);
         }
-        self.coverage.push(CoverageSite::Escape {
+        self.cover(CoverageSite::Escape {
             groups: groups.into_iter().map(|(_, ty, arms)| (ty, arms)).collect(),
         });
         result
@@ -2094,6 +2123,12 @@ struct DeferredRef {
 /// (`body/errors.rs`).
 #[derive(Clone)]
 pub(crate) struct InstanceSet {
+    /// The definition referred to.
+    pub(crate) of: DefId,
+    /// The definition that has the reference.
+    pub(crate) by: Option<DefId>,
+    /// The reference.
+    pub(crate) span: Span,
     pub(crate) inferred: Row,
     pub(crate) instance: RowVar,
     pub(crate) kind: SetKind,
