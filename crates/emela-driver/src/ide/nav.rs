@@ -6,7 +6,9 @@
 //! symbols come from the syntax tree alone.
 
 use emela_resolve::ModuleId;
-use emela_resolve::hir::{DefId, DefKind, ExprKind, Item, LocalId, PatKind, RefTarget, Res, Span};
+use emela_resolve::hir::{
+    DefId, DefKind, ExprKind, Item, LocalId, MarkupAttribute, PatKind, RefTarget, Res, Span,
+};
 use emela_syntax::ast::{self, AstNode};
 use emela_syntax::{SyntaxFeatures, SyntaxKind, SyntaxNode, SyntaxToken};
 use emela_types::Ty;
@@ -221,6 +223,13 @@ fn occurrences(program: &TypedProgram, symbol: Symbol, declaration: bool) -> Vec
                 _ => None,
             }),
     );
+    if let Symbol::Local(local) = symbol {
+        spans.extend(
+            attributes(program)
+                .filter(|&(_, param)| param == local)
+                .map(|(attribute, _)| attribute.span),
+        );
+    }
     if declaration {
         match symbol {
             Symbol::Def(_) => spans.extend(
@@ -234,6 +243,19 @@ fn occurrences(program: &TypedProgram, symbol: Symbol, declaration: bool) -> Vec
         }
     }
     spans
+}
+
+/// The attributes of markup with the parameters that they name (`[lsp.navigation]`).
+fn attributes(program: &TypedProgram) -> impl Iterator<Item = (&MarkupAttribute, LocalId)> {
+    let hir = &program.hir;
+    hir.markup_attributes.iter().filter_map(|attribute| {
+        let Some(Item::Fn(item)) = hir.item(attribute.callee) else {
+            return None;
+        };
+        let mut params = item.sig.params.iter().map(|p| p.local);
+        let param = params.find(|&p| hir.locals[p].name == attribute.name)?;
+        Some((attribute, param))
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -296,7 +318,9 @@ impl std::fmt::Display for RenameError {
 }
 
 /// Replacement text for each definition and reference. Punned named arguments and field patterns
-/// (`NotFound(id:)`, `User(name:)`) keep the label and become `id: new_name`.
+/// (`NotFound(id:)`, `User(name:)`) keep the label and become `id: new_name`. An attribute of
+/// markup without a value (`id`) becomes `id={new_name}`, or `new_name={id}` when the parameter is
+/// renamed.
 pub(crate) fn rename(
     program: &TypedProgram,
     analysis: &Analysis,
@@ -337,10 +361,19 @@ pub(crate) fn rename(
         .into_iter()
         .filter(|&span| !is_self_keyword(analysis, span))
         .filter_map(|span| {
-            let text = if puns.contains(&span) {
-                let label = &analysis.sources[*analysis.files.get(span.module)?].text()
-                    [std::ops::Range::<usize>::from(span.range)];
-                format!("{label}: {new_name}")
+            let written = || {
+                let file = *analysis.files.get(span.module)?;
+                Some(&analysis.sources[file].text()[std::ops::Range::<usize>::from(span.range)])
+            };
+            let attribute = attributes(program).find(|(a, _)| a.punned && a.span == span);
+            let text = if let Some((_, param)) = attribute {
+                if symbol == Symbol::Local(param) {
+                    format!("{new_name}={{{}}}", written()?)
+                } else {
+                    format!("{}={{{new_name}}}", written()?)
+                }
+            } else if puns.contains(&span) {
+                format!("{}: {new_name}", written()?)
             } else {
                 new_name.to_owned()
             };
@@ -436,6 +469,12 @@ fn puns(program: &TypedProgram) -> std::collections::HashSet<Span> {
 /// are preferred.
 fn symbol_at(program: &TypedProgram, module: ModuleId, offset: TextSize) -> Option<Symbol> {
     let hir = &program.hir;
+    // Before the variable that an attribute without a value names too.
+    let attribute = attributes(program)
+        .find(|(a, _)| a.span.module == module && a.span.range.contains_inclusive(offset));
+    if let Some((_, param)) = attribute {
+        return Some(Symbol::Local(param));
+    }
     let mut found: Vec<(TextRange, Symbol)> = Vec::new();
     let mut add = |span: Span, symbol: Symbol| {
         if span.module == module && span.range.contains_inclusive(offset) {

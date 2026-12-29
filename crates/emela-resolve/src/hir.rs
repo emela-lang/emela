@@ -168,6 +168,17 @@ pub struct NameRef {
     pub target: RefTarget,
 }
 
+/// An attribute in markup ([`Program::markup_attributes`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkupAttribute {
+    /// The fn that the tag names.
+    pub callee: DefId,
+    pub name: SmolStr,
+    pub span: Span,
+    /// Written without a value: the name is that of a variable too.
+    pub punned: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RefTarget {
     Def(DefId),
@@ -973,6 +984,9 @@ pub struct Program {
     /// [`LocalData::span`]). Effect operations (`log.info`) are looked up by type inference, so
     /// they are not here either.
     pub refs: Vec<NameRef>,
+    /// The attributes of markup whose tag names a fn (`[fn.markup]`): references of its parameters
+    /// (`[lsp.navigation]`), which are only known once that fn is resolved.
+    pub markup_attributes: Vec<MarkupAttribute>,
     /// The exports made by `@entry` (spec 12.8), added after name resolution by
     /// `emela_types::add_entry_exports`, which knows the entry module. Empty until then.
     pub entry_exports: Vec<EntryExport>,

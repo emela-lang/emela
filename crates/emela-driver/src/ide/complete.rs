@@ -84,6 +84,25 @@ pub(crate) fn complete(
     if let Some(items) = lexical(analysis, module, before, features) {
         return items;
     }
+    // In an opening tag of markup, the parameters of its fn that are not written yet. The children
+    // are what is between the tags, not an attribute.
+    if let Some(tag) = crate::ide::markup::start_tag(program, analysis, file, offset) {
+        let current = tag.name.map(|(name, _)| name);
+        return crate::ide::markup::params(program, tag.callee)
+            .into_iter()
+            .filter(|(label, _)| {
+                label != "children"
+                    && (Some(label) == current.as_ref() || !tag.written.contains(label))
+            })
+            .map(|(label, ty)| Completion {
+                label,
+                kind: CompletionKind::Label,
+                detail: Some(ty),
+                insert_text: None,
+                documentation: None,
+            })
+            .collect();
+    }
     let cx = Context {
         program,
         analysis,

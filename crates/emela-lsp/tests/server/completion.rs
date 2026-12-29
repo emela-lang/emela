@@ -988,3 +988,40 @@ fn completion_hides_the_names_of_disabled_features() {
         client.shutdown();
     }
 }
+
+/// `[lsp.completion]` (experimental `markup`): `#` in the text is not a comment, so the interpolation
+/// after it is completed, and an opening tag offers the attributes that it does not have yet.
+#[test]
+fn completion_in_markup() {
+    const PATH: &str = "/app/src/main.emelx";
+    let src = "\
+effect Count {
+  fn get() -> Int
+}
+
+fn text(s: String) -> String { s }
+fn button(on_click: fn() -> Int, title: fn() -> String, children: List[fn() -> String]) -> String {
+  \"\"
+}
+
+fn f(count: use Count) -> String {
+  <button title=\"t\" >#{count.}</button>
+}
+fn main() {}
+";
+    let enabled = "[experimental]\nmarkup = true\n";
+    let files = [("/app/Pome.toml", enabled), (PATH, src)];
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    client.open(PATH, 1, src);
+    let line = |text: &str| src.lines().position(|l| l.contains(text)).unwrap() as u32;
+    let row = line("<button title");
+    let col = |text: &str| {
+        let l = src.lines().nth(row as usize).unwrap();
+        (l.find(text).unwrap() + text.len()) as u32
+    };
+    let items = client.complete(PATH, row, col("count.")).unwrap();
+    assert_eq!(labels(&items), ["get"]);
+    let items = client.complete(PATH, row, col("\"t\" ")).unwrap();
+    assert_eq!(labels(&items), ["on_click"]);
+    client.shutdown();
+}

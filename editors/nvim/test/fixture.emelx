@@ -1,0 +1,21 @@
+# Places that check.vim looks at. The file need not compile.
+import AntiWebUI.{column, label}
+
+fn page(count: Int, limit: Int) -> Node {
+  small = count <limit
+  column_of(
+    <column class="wide #{count}" gap={8}>
+      <label>It's "quoted": #{count} of {limit} = all</label>
+      <button on_click={|t| if count < 3 { { go(t) } } else { stop() }}>+1</button>
+      <image source="a.png" />
+      {if small {
+        <label>small</label>
+      } else {
+        <><label>large</label></>
+      }}
+    </column>,
+  )
+  <label>last</label>
+}
+
+fn after() { "a string" }

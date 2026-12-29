@@ -74,6 +74,14 @@ impl Lower<'_, '_> {
                 name: SmolStr::new(name.text()),
                 span: self.span(name.text_range()),
             };
+            if let ExprKind::Path(Res::Def(callee)) = self.r.expr(callee).kind {
+                self.r.program.markup_attributes.push(MarkupAttribute {
+                    callee,
+                    name: label.name.clone(),
+                    span: label.span,
+                    punned: attr.children().next().is_none(),
+                });
+            }
             let attr_range = attr.text_range();
             let value = self.thunk(attr_range, |this| {
                 if let Some(string) = attr.children().find(|c| c.kind() == STRING) {

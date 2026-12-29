@@ -6,6 +6,9 @@ the same files work in Vim 9 and Neovim. In Neovim, the tree-sitter parser in
 
 - `ftdetect/emela.vim`: `*.emel` is the `emela` filetype
 - `syntax/emela.vim`: highlighting
+- `syntax/emelx.vim`, `ftplugin/emelx.vim`: `*.emelx`, Emela with markup (the experimental feature
+  `markup`), is the `emelx` filetype: the same as `emela`, and tags are highlighted. It does not use
+  tree-sitter. In the examples below, write `{ "emela", "emelx" }` for `"emela"` to have both
 - `ftplugin/emela.vim`: `#` comments, two-space indentation as `emela fmt` writes it, and `gf` on
   a module path (`Http.Client` opens `src/http/client.emel`)
 - `plugin/emela.vim`: in Neovim, underlines capability values reported by the language server
