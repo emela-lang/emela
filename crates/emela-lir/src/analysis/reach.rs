@@ -84,8 +84,10 @@ impl Reachability {
     /// The functions, handler operations and external calls reachable from `roots`.
     ///
     /// The error `show` functions of [`Module::error_shows`] and every const function of the
-    /// module are roots too: a backend evaluates a const eagerly and names an error's `show`
-    /// function from its descriptor, so neither is called from the entry.
+    /// module are roots too. A backend names an error's `show` function from its descriptor, so it
+    /// is not called from the entry. A const is evaluated at its first reference (`[data.const]`),
+    /// but a backend emits every const of the module, referenced or not, so what its body calls has
+    /// to stay.
     pub fn walk(m: &Module, roots: &[FnId]) -> Self {
         let mut walk = Walk {
             m,

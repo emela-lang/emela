@@ -44,7 +44,7 @@ impl BodyInfer<'_> {
                 // have provides that effect by name to the argument (`[effect.escape]`).
                 if let Some(own) = &own
                     && matches!(self.program.exprs[*arg].kind, ExprKind::Lambda { .. })
-                    && let Ty::Fn(f) = self.ctx.shallow_resolve(param_ty)
+                    && let Ty::Fn(f) = &*self.ctx.shallow_resolve(param_ty)
                 {
                     let provided: Vec<Tag> = f
                         .uses
@@ -56,8 +56,8 @@ impl BodyInfer<'_> {
                         self.provided_to_lambda = Some(provided);
                     }
                 }
-                if let Ty::Cap(wanted, _) = self.ctx.shallow_resolve(param_ty) {
-                    self.check_cap_arg(*arg, &wanted, param_ty);
+                if let Ty::Cap(wanted, _) = &*self.ctx.shallow_resolve(param_ty) {
+                    self.check_cap_arg(*arg, wanted, param_ty);
                 } else {
                     self.check_expr(*arg, param_ty);
                 }
@@ -78,12 +78,12 @@ impl BodyInfer<'_> {
         let actual = self.infer_expr(arg);
         let actual = self.self_as_capability(arg, actual);
         let span = self.program.exprs[arg].span;
-        let Ty::Cap(have, have_caps) = self.ctx.shallow_resolve(&actual) else {
+        let Ty::Cap(have, have_caps) = self.ctx.shallow_resolve(&actual).into_owned() else {
             self.coerce_at(span, param_ty, &actual);
             return;
         };
-        let wanted_caps = match self.ctx.shallow_resolve(param_ty) {
-            Ty::Cap(_, caps) => caps,
+        let wanted_caps = match &*self.ctx.shallow_resolve(param_ty) {
+            Ty::Cap(_, caps) => caps.clone(),
             _ => Row::empty(),
         };
         let mut missing = Vec::new();

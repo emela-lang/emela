@@ -23,12 +23,14 @@ use emela_codegen_c::{
 };
 use emela_core::Roots;
 
-/// The host side of `print`, of `sleep` and `never` (`tests/programs/sleep.c` and `never.c`, each a
-/// `suspend fn`), and of the functions of `tests/programs/unsigned.c`.
+/// The host side of `print`, of `sleep`, `never` and `refuse` (`tests/programs/sleep.c`, `never.c`
+/// and `refuse.c`, each a `suspend fn`), and of the functions of `tests/programs/unsigned.c`.
 pub const HELPER: &str = r#"#include <stdio.h>
 #include <stdint.h>
 #include "emela.h"
+extern int64_t em_live;
 void emela_test_print(const char *s) { puts(s); }
+int64_t emela_test_live(void) { return em_live; }
 uint8_t emela_test_half8(uint8_t n) { return n >> 1; }
 uint32_t emela_test_half32(uint32_t n) { return n >> 1; }
 uint64_t emela_test_half64(uint64_t n) { return n >> 1; }
@@ -44,6 +46,15 @@ void emela_test_sleep(int32_t ms, em_task *task) {
   em_on_cancel(task, emela_test_wake, (void *)(intptr_t)ms);
 }
 void emela_test_never(em_task *task) { (void)task; }
+static void emela_test_refused(em_task *task, void *ctx) {
+  (void)ctx;
+  puts("canceled");
+  em_complete_defect(task, "refused");
+}
+void emela_test_refuse(em_task *task) {
+  puts("started");
+  em_on_cancel(task, emela_test_refused, NULL);
+}
 "#;
 
 /// Declares `print` for the test programs.

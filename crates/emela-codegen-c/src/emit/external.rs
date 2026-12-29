@@ -1,8 +1,9 @@
-//! External functions (spec 12.4): how their values cross to C and the bodies that call the host.
+//! External functions (`[ext.boundary]`): how their values cross to C and the bodies that
+//! call the host.
 
 use super::*;
 
-/// How an external function's value crosses to C (spec 12.4).
+/// How an external function's value crosses to C (`[ext.boundary]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum HostTy {
     Int,
@@ -79,7 +80,7 @@ impl HostTy {
 
 impl Emitter<'_> {
     /// An external function: converts the arguments for C, calls the host function and converts
-    /// the result back (spec 12.4). The arguments are borrowed.
+    /// the result back (`[ext.boundary]`). The arguments are borrowed.
     pub(super) fn external(
         &mut self,
         out: &mut Writer,
@@ -87,7 +88,6 @@ impl Emitter<'_> {
         f: &Function,
         ext: &emela_core::External,
     ) {
-        out.comment(&format!("external {}", f.name));
         let sig = self.signature(id, f, "");
         out.static_func(&sig, |w| self.external_body(w, f, ext));
     }
@@ -167,7 +167,7 @@ impl Emitter<'_> {
                 .iter()
                 .flat_map(|(_, t)| t.params().iter().copied())
                 .collect();
-            // A `suspend fn` takes the task last and completes it later (spec 12.6).
+            // A `suspend fn` takes the task last and completes it later (`[ext.c-host]`).
             if f.suspends {
                 ps.push("em_task *");
             }

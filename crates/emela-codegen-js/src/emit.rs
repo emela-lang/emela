@@ -17,12 +17,20 @@ use crate::{Options, RUNTIME_FILE, RuntimeMode, inline_runtime};
 mod assert;
 mod builtins;
 mod effects;
+mod equality;
 mod errors;
 mod fiber;
 mod floats;
+mod reached;
 mod suspend;
 
 use errors::FailTarget;
+use reached::Reached;
+
+/// The most elements of a list expression that are written as cells, one inside the other. The
+/// runtime makes the cells of a longer one in a loop, since a JS engine parses nested literals
+/// recursively.
+const MAX_CELLS: usize = 8;
 
 #[derive(Clone)]
 enum Dest {
@@ -43,6 +51,7 @@ struct LoopCtx {
 
 pub(crate) struct Emitter<'m> {
     m: &'m Module,
+    reached: Reached,
     out: String,
     indent: usize,
     next_tmp: u32,
@@ -64,7 +73,7 @@ pub(crate) struct Emitter<'m> {
     /// Imports of external function modules (module, name, JS local name), in emission order.
     imports: Vec<(String, String, String)>,
     /// Whether the function being emitted (top level or lambda) is a generator (may suspend,
-    /// spec 16.5).
+    /// `[target.impl-hint]`).
     generator: bool,
     /// JS names of the top-level functions, by `FnId` index ([`function_names`]).
     fn_names: Vec<String>,
@@ -82,8 +91,21 @@ pub(crate) fn emit_module(
 ) -> String {
     let exported = |id: FnId, f: &Function| f.exported || extra_exports.contains(&id);
     let (fn_names, top_level_names) = function_names(m);
+    // What the host and the runtime call. An external function is here too, called or not: its
+    // import loads the module of the host.
+    let roots = m
+        .functions
+        .iter()
+        .filter(|&(id, f)| {
+            exported(id, f)
+                || f.external.is_some()
+                || f.host_exports.iter().any(|x| x.target == "js")
+        })
+        .map(|(id, _)| id)
+        .chain(m.scheduler.iter().flat_map(Scheduler::functions));
     let mut e = Emitter {
         m,
+        reached: Reached::from(m, roots),
         out: String::new(),
         indent: 0,
         next_tmp: 0,
@@ -106,6 +128,7 @@ pub(crate) fn emit_module(
     e.error_descriptors();
 
     // Variants without fields share a single value.
+    let mut any = false;
     for (id, def) in m.enums.iter() {
         if m.option == Some(id) {
             // Prelude's Option None is the same value the runtime returns.
@@ -113,28 +136,31 @@ pub(crate) fn emit_module(
                 def.variants.len() == 2 && def.variants[OPTION_NONE].fields.is_empty(),
                 "invalid IR: Prelude's Option has the wrong shape"
             );
-            let none = e.rt("$None");
-            e.line(&format!(
-                "const {} = {none};",
-                unit_variant_name(&def.name, &def.variants[OPTION_NONE].name)
-            ));
-            continue;
         }
         for (k, v) in def.variants.iter().enumerate() {
-            if v.fields.is_empty() {
-                let tag = e.tag(id, k);
-                e.line(&format!(
-                    "const {} = Object.freeze({{ $tag: {tag} }});",
-                    unit_variant_name(&def.name, &v.name)
-                ));
+            if !v.fields.is_empty() || !e.reached.ctor(id, k) {
+                continue;
             }
+            let value = if m.option == Some(id) {
+                e.rt("$None").to_owned()
+            } else {
+                format!("Object.freeze({{ $tag: {} }})", e.tag(id, k))
+            };
+            e.line(&format!(
+                "const {} = {value};",
+                unit_variant_name(&def.name, &v.name)
+            ));
+            any = true;
         }
     }
-    if !m.enums.is_empty() {
+    if any {
         e.line("");
     }
 
     for (id, f) in m.functions.iter() {
+        if !e.reached.function(id) {
+            continue;
+        }
         e.reset_fn_ids();
         if let Some(ext) = &f.external {
             e.external_fn(id, f, ext);
@@ -144,7 +170,7 @@ pub(crate) fn emit_module(
         let name = e.fn_js(id).to_owned();
         if f.constant {
             // The function returns the remembered value and evaluates the body (`X$init`) only on the
-            // first call (spec 5.6).
+            // first call (`[data.const]`).
             let constant = e.rt("$constant");
             e.line(&format!(
                 "const {name}$cell = {{ state: 0, value: undefined }};"
@@ -338,7 +364,9 @@ impl Emitter<'_> {
 
     /// The JS name of a top-level function.
     fn fn_js(&self, f: FnId) -> &str {
-        &self.fn_names[f.into_raw().into_u32() as usize]
+        let name = &self.fn_names[f.into_raw().into_u32() as usize];
+        debug_assert!(self.reached.function(f), "{name} is not declared");
+        name
     }
 
     fn rt(&mut self, name: &'static str) -> &'static str {
@@ -489,6 +517,12 @@ impl Emitter<'_> {
                     variant.name
                 );
                 if variant.fields.is_empty() {
+                    debug_assert!(
+                        self.reached.ctor(ctor.enum_id, ctor.variant),
+                        "{} of {} is not declared",
+                        variant.name,
+                        def.name
+                    );
                     return unit_variant_name(&def.name, &variant.name);
                 }
                 let es: Vec<&Expr> = args.iter().collect();
@@ -515,8 +549,13 @@ impl Emitter<'_> {
                 es.extend(tail.as_deref());
                 let mut vs = self.values_in_order(&es);
                 let tail = tail.as_ref().map(|_| vs.pop().unwrap());
-                if vs.is_empty() {
-                    return tail.unwrap_or_else(|| "null".to_owned());
+                if vs.len() <= MAX_CELLS {
+                    return vs
+                        .iter()
+                        .rev()
+                        .fold(tail.unwrap_or_else(|| "null".to_owned()), |t, h| {
+                            format!("{{ h: {h}, t: {t} }}")
+                        });
                 }
                 let list = self.rt("$list");
                 match tail {
@@ -708,9 +747,9 @@ impl Emitter<'_> {
             // interpolation and `inspect` of one never get here.
             Type::Fn(_) => self.rt("$showFn").to_owned(),
             // Only the capabilities of Queue and Semaphore are shown (`[task.queue]`).
-            Type::Handler(e) => match self.m.effects[*e].display {
+            Type::Handler(decl, _) => match self.m.effect_decls[*decl].display {
                 Some(text) => format!("(() => {})", js_string(text)),
-                None => panic!("invalid IR: capability values cannot be shown (spec 8.2)"),
+                None => panic!("invalid IR: capability values cannot be shown (`[effect.use]`)"),
             },
             Type::Evidence | Type::Cell(_) | Type::Any => {
                 panic!("invalid IR: {t:?} values cannot be shown")
@@ -810,10 +849,16 @@ impl Emitter<'_> {
         }
 
         let vs = self.values_in_order(&[lhs, rhs]);
+        if ty == OpTy::Structural {
+            let mut typer = Typer::new(self.m);
+            let ty = typer.type_of(lhs);
+            return self.structural_js(op, &mut typer, ty, &vs[0], &vs[1]);
+        }
         self.binary_js(op, ty, &vs[0], &vs[1])
     }
 
-    /// `a` and `b` are evaluated JS expressions. Does not handle `&&` and `||`.
+    /// `a` and `b` are evaluated JS expressions. Does not handle `&&`, `||` and structural equality
+    /// ([`equality`]).
     fn binary_js(&mut self, op: BinOp, ty: OpTy, a: &str, b: &str) -> String {
         let cmp = |js: &str| format!("({a} {js} {b})");
         match (ty, op) {
@@ -848,8 +893,6 @@ impl Emitter<'_> {
             (OpTy::Float, BinOp::Mul) => cmp("*"),
             (OpTy::Float, BinOp::Div) => cmp("/"),
             (OpTy::Float, BinOp::Rem) => cmp("%"),
-            (OpTy::Structural, BinOp::Eq) => format!("{}({a}, {b})", self.rt("$eq")),
-            (OpTy::Structural, BinOp::Ne) => format!("(!{}({a}, {b}))", self.rt("$eq")),
             (OpTy::String, BinOp::Eq) => cmp("==="),
             (OpTy::String, BinOp::Ne) => cmp("!=="),
             (OpTy::String, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) => {
@@ -1213,7 +1256,7 @@ fn is_simple(e: &Expr) -> bool {
     }
 }
 
-/// Suspending functions become generators (spec 16.5).
+/// Suspending functions become generators (`[target.impl-hint]`).
 pub(crate) fn function_keyword(suspends: bool) -> &'static str {
     if suspends { "function*" } else { "function" }
 }

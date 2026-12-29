@@ -1,0 +1,12 @@
+---
+source: crates/emela-types/tests/methods.rs
+expression: "render_bodies(r#\"\ntype Box(size: Int)\n\nfn reverse(b: Box) {\n  (sizes, _) = b.map(\"a\")\n  sizes.length()\n}\n\nfn map[X](b: Box, x: X) {\n  sizes = [b.size].flat_map(|n| [n, n])\n  (sizes, x)\n}\n\"#)"
+---
+reverse: fn(Box) -> Int
+  b: Box
+  sizes: List[Int]
+map: ∀ X. fn(Box, X) -> (List[Int], X)
+  b: Box
+  x: '0
+  n: Int
+  sizes: List[Int]

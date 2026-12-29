@@ -21,6 +21,7 @@ use crate::check::scc::strongly_connected;
 use crate::decl::layer;
 use crate::decl::lower::TyTable;
 use crate::decl::signature::Signatures;
+use crate::decl::traits::in_core;
 use crate::diagnostic::EffectContext;
 
 mod const_cycle;
@@ -121,7 +122,6 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
         narrowings: ArenaMap::default(),
         self_caps: Default::default(),
         member_open_withs: ArenaMap::default(),
-        bound_item_redirects: Vec::new(),
         layer_args: ArenaMap::default(),
         with_ty_args: ArenaMap::default(),
         layer_ty_args: ArenaMap::default(),
@@ -161,70 +161,31 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
         for (def, sig) in body.inferred {
             sigs.insert(def, sig);
         }
-        types
-            .exprs
-            .extend(body.exprs.iter().map(|(id, ty)| (id, ty.clone())));
-        types
-            .pats
-            .extend(body.pats.iter().map(|(id, ty)| (id, ty.clone())));
-        types
-            .locals
-            .extend(body.locals.iter().map(|(id, ty)| (id, ty.clone())));
-        types
-            .local_owner
-            .extend(body.local_owner.iter().map(|(id, &def)| (id, def)));
-        types
-            .fields
-            .extend(body.fields.iter().map(|(id, &i)| (id, i)));
-        types
-            .calls
-            .extend(body.calls.iter().map(|(id, args)| (id, args.clone())));
-        types
-            .type_args
-            .extend(body.type_args.iter().map(|(id, args)| (id, args.clone())));
-        types
-            .type_rows
-            .extend(body.type_rows.iter().map(|(id, rows)| (id, rows.clone())));
+        types.exprs.extend(body.exprs);
+        types.pats.extend(body.pats);
+        types.locals.extend(body.locals);
+        types.local_owner.extend(body.local_owner);
+        types.fields.extend(body.fields);
+        types.calls.extend(body.calls);
+        types.type_args.extend(body.type_args);
+        types.type_rows.extend(body.type_rows);
         types.generalized_rows.extend(body.generalized_rows);
         types.generalized_tys.extend(body.generalized_tys);
-        types
-            .pat_fields
-            .extend(body.pat_fields.iter().map(|(id, pats)| (id, pats.clone())));
-        types
-            .errors
-            .extend(body.errors.iter().map(|(id, row)| (id, row.clone())));
-        types
-            .effects
-            .extend(body.effects.iter().map(|(id, row)| (id, row.clone())));
-        types.ops.extend(body.ops.iter().map(|(id, &op)| (id, op)));
-        types
-            .members
-            .extend(body.members.iter().map(|(id, &m)| (id, m)));
-        types
-            .member_open_withs
-            .extend(body.member_open_withs.iter().map(|(id, &w)| (id, w)));
-        types.bound_item_redirects.extend(body.bound_item_redirects);
-        types
-            .methods
-            .extend(body.methods.iter().map(|(id, &def)| (id, def)));
+        types.pat_fields.extend(body.pat_fields);
+        types.errors.extend(body.errors);
+        types.effects.extend(body.effects);
+        types.ops.extend(body.ops);
+        types.members.extend(body.members);
+        types.member_open_withs.extend(body.member_open_withs);
+        types.methods.extend(body.methods);
         types.handler_uses.extend(body.handler_uses);
         types.handler_fails.extend(body.handler_fails);
-        types
-            .with_handlers
-            .extend(body.with_handlers.iter().map(|(id, hs)| (id, hs.clone())));
-        types
-            .with_args
-            .extend(body.with_args.iter().map(|(id, args)| (id, args.clone())));
-        types
-            .narrowings
-            .extend(body.narrowings.iter().map(|(id, tags)| (id, tags.clone())));
-        types.self_caps.extend(body.self_caps.iter().copied());
+        types.with_handlers.extend(body.with_handlers);
+        types.with_args.extend(body.with_args);
+        types.narrowings.extend(body.narrowings);
+        types.self_caps.extend(body.self_caps);
         types.layer_args.extend(body.layer_args);
-        types.with_ty_args.extend(
-            body.with_ty_args
-                .iter()
-                .map(|(id, args)| (id, args.clone())),
-        );
+        types.with_ty_args.extend(body.with_ty_args);
         types.layer_ty_args.extend(body.layer_ty_args);
         types.layer_members.extend(body.layer_members);
         types.layer_cap_args.extend(body.layer_cap_args);
@@ -304,6 +265,11 @@ fn groups(program: &Program, sigs: &Signatures) -> Vec<Vec<DefId>> {
     // method (its first parameter is written as a named type of its own module). This can put
     // definitions that do not call each other into one group, inferred together and not
     // generalized between them: the cost of not knowing the callee before inference.
+    //
+    // The bundled core imports nothing outside it, so a method call there gets edges to fns of the
+    // core only. Otherwise the name of a fn alone would decide whether a program has an error:
+    // `reverse` would be in a group with every fn that it reaches through `List.map`, which calls
+    // `reverse` of a list.
     let mut methods: FxHashMap<&SmolStr, Vec<DefId>> = FxHashMap::default();
     for &def in &nodes {
         if sigs.get(def).is_none() && may_be_method(program, def) {
@@ -327,10 +293,12 @@ fn groups(program: &Program, sigs: &Signatures) -> Vec<Vec<DefId>> {
                 _ => vec![r],
             })
             .collect();
+        let is_core = |def: DefId| in_core(program, &program.defs[def].module);
         refs.extend(
             body.methods
                 .iter()
-                .flat_map(|name| methods.get(name).into_iter().flatten()),
+                .flat_map(|name| methods.get(name).into_iter().flatten())
+                .filter(|&&callee| !is_core(def) || is_core(callee)),
         );
         refs.retain(|r| is_node.contains_key(r));
         refs.dedup();
@@ -532,6 +500,13 @@ fn collect_block_refs(program: &Program, block: &Block, out: &mut Refs) {
     if let Some(tail) = block.tail {
         collect_expr_refs(program, tail, out);
     }
+}
+
+/// The consts that a pattern refers to.
+pub(crate) fn pat_consts(program: &Program, pat: PatId) -> Vec<(DefId, Span)> {
+    let mut refs = Refs::default();
+    collect_pat_refs(program, pat, &mut refs);
+    refs.defs
 }
 
 /// Collects the consts referred to in a pattern.

@@ -114,6 +114,9 @@ pub enum TyShape<T> {
 pub struct VariantShape<T> {
     pub name: SmolStr,
     pub fields: Vec<T>,
+    /// Whether the constructor cannot be written where the match is (that of an opaque type of
+    /// another module). An example shows `_` in its place (`[fn.match]`).
+    pub hidden: bool,
 }
 
 /// Implemented by type inference.
@@ -134,7 +137,9 @@ pub struct Arm {
 /// diagnostics where it connects the check (`coverage.rs`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct MatchCheck {
-    /// Examples of missing values; empty if exhaustive. Truncated at [`WITNESS_LIMIT`].
+    /// Examples of missing values; empty if exhaustive. As the patterns of further arms, below the
+    /// given ones and in this order, none is redundant, and they make the match exhaustive unless
+    /// truncated at [`WITNESS_LIMIT`].
     pub missing: Vec<Witness>,
     /// Indices of redundant arms (arms fully covered by the arms above them).
     pub redundant: Vec<usize>,
@@ -154,6 +159,8 @@ pub enum Witness {
     Wild,
     Lit(Lit),
     Variant {
+        /// The constructor's index in [`TyShape::Enum`].
+        variant: usize,
         name: SmolStr,
         args: Vec<Witness>,
     },
@@ -163,6 +170,23 @@ pub enum Witness {
         elems: Vec<Witness>,
         rest: bool,
     },
+}
+
+impl Witness {
+    /// The pattern that is displayed.
+    fn pat(&self) -> Pat {
+        let pats = |ws: &[Witness]| ws.iter().map(Witness::pat).collect();
+        match self {
+            Witness::Wild => Pat::Wild,
+            Witness::Lit(lit) => Pat::Lit(lit.clone()),
+            Witness::Variant { variant, args, .. } => Pat::variant(*variant, pats(args)),
+            Witness::Tuple(ws) => Pat::Tuple(pats(ws)),
+            Witness::List { elems, rest } => Pat::List {
+                prefix: pats(elems),
+                rest: *rest,
+            },
+        }
+    }
 }
 
 impl fmt::Display for Witness {
@@ -179,7 +203,7 @@ impl fmt::Display for Witness {
         match self {
             Witness::Wild => f.write_str("_"),
             Witness::Lit(lit) => write!(f, "{lit}"),
-            Witness::Variant { name, args } => {
+            Witness::Variant { name, args, .. } => {
                 f.write_str(name)?;
                 if !args.is_empty() {
                     f.write_str("(")?;
@@ -224,11 +248,7 @@ pub fn check_match<C: CtorTable>(table: &C, ty: &C::Ty, arms: &[Arm]) -> MatchCh
             rows.push(vec![&arm.pat]);
         }
     }
-    let missing = cx
-        .useful(&rows, &[&WILD], &tys, WITNESS_LIMIT)
-        .into_iter()
-        .map(|mut ws| ws.pop().expect("a one-column witness"))
-        .collect();
+    let missing = cx.examples(&rows, &tys);
     MatchCheck { missing, redundant }
 }
 
@@ -257,6 +277,39 @@ struct Cx<'a, C> {
 }
 
 impl<C: CtorTable> Cx<'_, C> {
+    /// Examples of the values that no row of `rows` matches ([`MatchCheck::missing`]).
+    fn examples(&self, rows: &[Row<'_>], tys: &[C::Ty]) -> Vec<Witness> {
+        let mut missing: Vec<Witness> = Vec::new();
+        loop {
+            let limit = WITNESS_LIMIT - missing.len();
+            let given: Vec<Pat> = missing.iter().map(Witness::pat).collect();
+            let mut rows: Vec<Row<'_>> = rows.to_vec();
+            rows.extend(given.iter().map(|pat| vec![pat]));
+            let found: Vec<(Witness, Pat)> = self
+                .useful(&rows, &[&WILD], tys, limit)
+                .into_iter()
+                .map(|mut ws| {
+                    let witness = ws.pop().expect("a one-column witness");
+                    let pat = witness.pat();
+                    (witness, pat)
+                })
+                .collect();
+            for (witness, pat) in &found {
+                // The `_` of a hidden constructor matches the others of its type too, so the
+                // examples before this one can cover it.
+                if !self.useful(&rows, &[pat], tys, 1).is_empty() {
+                    rows.push(vec![pat]);
+                    missing.push(witness.clone());
+                }
+            }
+            // Those that were left out may have taken the place of others: look again, below the
+            // examples so far.
+            if found.len() < limit || missing.len() == WITNESS_LIMIT {
+                return missing;
+            }
+        }
+    }
+
     /// If `q` is useful against `rows`, returns examples of values that match `q` but no row of
     /// `rows`; otherwise empty. At most `limit` examples.
     fn useful<'p>(
@@ -448,7 +501,9 @@ fn specialize<'p>(row: &[&'p Pat], ctor: &Ctor<'_>, arity: usize) -> Row<'p> {
 fn wrap<T>(shape: &TyShape<T>, ctor: &Ctor<'_>, mut ws: Vec<Witness>) -> Vec<Witness> {
     let rest = ws.split_off(arity(shape, ctor));
     let head = match (shape, ctor) {
+        (TyShape::Enum(variants), Ctor::Variant(v)) if variants[*v].hidden => Witness::Wild,
         (TyShape::Enum(variants), Ctor::Variant(v)) => Witness::Variant {
+            variant: *v,
             name: variants[*v].name.clone(),
             args: ws,
         },

@@ -1,4 +1,4 @@
-# `for` where an expression is expected, what starts no generator, and `yield` as a name (`[fn.for]`,
+# `for` where an expression is expected, what starts no generator, and `yield` as a name (`[fn.loop]`,
 # `[api.std.generator]`, `[api.std.seq]`).
 import Std.Generator.{Done, Generator, Step, Yield, Yielded}
 import Std.Seq

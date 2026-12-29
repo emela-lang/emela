@@ -76,6 +76,8 @@ pub const INVALID_ROOT_NAME: &str = "E2305";
 pub const DEPENDENCIES_NOT_READY: &str = "E2306";
 /// A dependency whose `[pome].targets` does not include the build target (spec 4.7).
 pub const UNSUPPORTED_TARGET: &str = "E2307";
+/// The same Pome in both `[dependencies]` and `[dev-dependencies]` (spec 4.7).
+pub const DEPENDENCY_IN_BOTH: &str = "E2308";
 /// A dependency written for an older minor version of the compiler (`[pome].emela`, spec 4.7).
 pub const OLDER_COMPILER_DEPENDENCY: &str = "W2301";
 /// A Pome in `[external] allow` that is not depended on (spec 4.7).
@@ -101,6 +103,9 @@ pub const SET_AS_TYPE: &str = "E3008";
 pub const MAIN_VALUE_DISCARDED: &str = "W3001";
 /// `[fn.decl]`: a type parameter of a fn does not appear in the type of the fn.
 pub const UNUSED_TYPE_PARAM: &str = "W3002";
+/// A lint (`[module.pub-signature]`): a top-level `pub fn` with a body omits its return type, or
+/// its uses clause when the inferred R is not empty.
+pub const OMITTED_ANNOTATIONS: &str = "W3003";
 
 // E31xx: calls and patterns
 /// The wrong number of type arguments, arguments, fields of a constructor pattern, or
@@ -119,7 +124,7 @@ pub const AMBIGUOUS_METHOD: &str = "E3110";
 pub const LOOP_CALL_NOT_TAIL: &str = "E3111";
 /// The name of a loop expression written as a value (`[fn.loop]`).
 pub const LOOP_AS_VALUE: &str = "E3112";
-/// `break` outside a `for` (`[fn.for]`).
+/// `break` outside a `for` (`[fn.loop]`).
 pub const BREAK_OUTSIDE_FOR: &str = "E3113";
 pub const UNREACHABLE_MATCH_ARM: &str = "W3101";
 

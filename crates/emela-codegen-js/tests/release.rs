@@ -21,7 +21,7 @@ fn assert_well_typed(m: &Module) {
 
 /// Calls `main`, steps it with `$start` if it is a generator, and prints one result line. Like the
 /// entry module (emela-driver), when the event loop empties, it unwinds with the
-/// function `$start` returned.
+/// function `stalled` that `$start` returned.
 ///
 /// - a value: `42` (a suspending main prints `sync 42` / `async 42`); an error: `error: Oops`;
 ///   a defect: `defect: …`
@@ -61,11 +61,11 @@ process.on("beforeExit", () => {
 try {
   const v = m.main();
   if (Object.prototype.toString.call(v) === "[object Generator]") {
-    cancel = m.$start(v, (ok, r) => {
+    ({ stalled: cancel } = m.$start(v, (ok, r) => {
       if (over) return;
       over = true;
       out((sync ? "sync " : "async ") + (ok ? show(r) : describe(r)));
-    });
+    }));
   } else {
     over = true;
     out(show(v));
@@ -288,7 +288,7 @@ fn clock_handler(m: &mut Module, clock: EffectId, name: &str, wait: FnId) -> FnI
     m.define(
         f,
         vec![],
-        Type::Handler(clock),
+        m.handler_type(clock),
         Expr::Handler {
             name: name.into(),
             effect: clock,
@@ -314,8 +314,8 @@ fn releases_run_in_reverse_order_after_a_value() {
     let mut m = Module::new();
     let k = Kit::new(&mut m);
     let (a, b) = (
-        m.local("a", Type::Handler(k.res)),
-        m.local("b", Type::Handler(k.res)),
+        m.local("a", m.handler_type(k.res)),
+        m.local("b", m.handler_type(k.res)),
     );
     let binds = vec![k.managed(&mut m, a, "A"), k.managed(&mut m, b, "B")];
     let body = k.log_then(&mut m, "body", int(42));
@@ -333,8 +333,8 @@ fn releases_run_when_the_body_fails() {
     let mut m = Module::new();
     let k = Kit::new(&mut m);
     let (a, b) = (
-        m.local("a", Type::Handler(k.res)),
-        m.local("b", Type::Handler(k.res)),
+        m.local("a", m.handler_type(k.res)),
+        m.local("b", m.handler_type(k.res)),
     );
     let inner = with(
         vec![k.managed(&mut m, a, "A")],
@@ -358,8 +358,8 @@ fn releases_run_when_the_body_defects() {
     let mut m = Module::new();
     let k = Kit::new(&mut m);
     let (a, b) = (
-        m.local("a", Type::Handler(k.res)),
-        m.local("b", Type::Handler(k.res)),
+        m.local("a", m.handler_type(k.res)),
+        m.local("b", m.handler_type(k.res)),
     );
     let binds = vec![k.managed(&mut m, a, "A"), k.managed(&mut m, b, "B")];
     main_fn(
@@ -382,11 +382,11 @@ fn failing_init_releases_only_the_initialized_handlers() {
     let k = Kit::new(&mut m);
     let init_b = m.declare("init_b", false);
     let failing = k.log_then(&mut m, "init B", k.oops());
-    m.define(init_b, vec![], Type::Handler(k.res), failing);
+    m.define(init_b, vec![], m.handler_type(k.res), failing);
     let (a, b, c) = (
-        m.local("a", Type::Handler(k.res)),
-        m.local("b", Type::Handler(k.res)),
-        m.local("c", Type::Handler(k.res)),
+        m.local("a", m.handler_type(k.res)),
+        m.local("b", m.handler_type(k.res)),
+        m.local("c", m.handler_type(k.res)),
     );
     let binds = vec![
         k.managed(&mut m, a, "A"),
@@ -408,8 +408,8 @@ fn a_release_defect_replaces_a_value_or_an_error() {
     let mut m = Module::new();
     let k = Kit::new(&mut m);
     let (a, b) = (
-        m.local("a", Type::Handler(k.res)),
-        m.local("b", Type::Handler(k.res)),
+        m.local("a", m.handler_type(k.res)),
+        m.local("b", m.handler_type(k.res)),
     );
     let binds = vec![
         k.managed(&mut m, a, "A"),
@@ -424,7 +424,7 @@ fn a_release_defect_replaces_a_value_or_an_error() {
     // Same when it ended with an error.
     let mut m = Module::new();
     let k = Kit::new(&mut m);
-    let a = m.local("a", Type::Handler(k.res));
+    let a = m.local("a", m.handler_type(k.res));
     let binds = vec![k.breaking(&mut m, a, "A", "A broke")];
     main_fn(&mut m, false, TypeId::NEVER, with(binds, k.oops()));
     assert_eq!(
@@ -440,8 +440,8 @@ fn the_first_defect_wins_and_later_ones_are_noted() {
     let mut m = Module::new();
     let k = Kit::new(&mut m);
     let (a, b) = (
-        m.local("a", Type::Handler(k.res)),
-        m.local("b", Type::Handler(k.res)),
+        m.local("a", m.handler_type(k.res)),
+        m.local("b", m.handler_type(k.res)),
     );
     let binds = vec![
         k.breaking(&mut m, a, "A", "A broke"),
@@ -464,8 +464,8 @@ fn the_first_defect_wins_and_later_ones_are_noted() {
     let mut m = Module::new();
     let k = Kit::new(&mut m);
     let (a, b) = (
-        m.local("a", Type::Handler(k.res)),
-        m.local("b", Type::Handler(k.res)),
+        m.local("a", m.handler_type(k.res)),
+        m.local("b", m.handler_type(k.res)),
     );
     let binds = vec![
         k.breaking(&mut m, a, "A", "A broke"),
@@ -487,8 +487,8 @@ fn releases_run_after_a_wait() {
     let clock = clock(&mut m);
     let js_clock = js_clock(&mut m, clock);
     let (c, a) = (
-        m.local("c", Type::Handler(clock)),
-        m.local("a", Type::Handler(k.res)),
+        m.local("c", m.handler_type(clock)),
+        m.local("a", m.handler_type(k.res)),
     );
     let binds = vec![
         WithBind::new(c, call(js_clock, vec![])),
@@ -512,8 +512,8 @@ fn dropped_continuations_release_from_the_inside() {
     let inner = m.declare("inner", false);
     m.functions[inner].suspends = true;
     let (c, b) = (
-        m.local("c", Type::Handler(clock)),
-        m.local("b", Type::Handler(k.res)),
+        m.local("c", m.handler_type(clock)),
+        m.local("b", m.handler_type(k.res)),
     );
     let inner_body = with(
         vec![
@@ -523,7 +523,7 @@ fn dropped_continuations_release_from_the_inside() {
         sleep(c, clock, 1),
     );
     m.define(inner, vec![], TypeId::UNIT, inner_body);
-    let a = m.local("a", Type::Handler(k.res));
+    let a = m.local("a", m.handler_type(k.res));
     let body = with(
         vec![k.managed(&mut m, a, "A")],
         call_suspends(inner, vec![]),
@@ -549,8 +549,8 @@ fn immediate_contexts_release_when_dropped() {
     let inner = m.declare("inner", false);
     m.functions[inner].suspends = true;
     let (c, b) = (
-        m.local("c", Type::Handler(clock)),
-        m.local("b", Type::Handler(k.res)),
+        m.local("c", m.handler_type(clock)),
+        m.local("b", m.handler_type(k.res)),
     );
     let inner_body = with(
         vec![
@@ -560,7 +560,7 @@ fn immediate_contexts_release_when_dropped() {
         sleep(c, clock, 1),
     );
     m.define(inner, vec![], TypeId::UNIT, inner_body);
-    let a = m.local("a", Type::Handler(k.res));
+    let a = m.local("a", m.handler_type(k.res));
     let waits = scheduled::in_place(&mut m, TypeId::UNIT, call_suspends(inner, vec![]));
     let body = with(vec![k.managed(&mut m, a, "A")], waits);
     main_fn(&mut m, false, TypeId::UNIT, body);
@@ -593,9 +593,9 @@ fn releases_may_suspend() {
         let js_clock = js_clock(&mut m, clock);
         let never = never_clock(&mut m, clock);
         let (c, n, a) = (
-            m.local("c", Type::Handler(clock)),
-            m.local("n", Type::Handler(clock)),
-            m.local("a", Type::Handler(k.res)),
+            m.local("c", m.handler_type(clock)),
+            m.local("n", m.handler_type(clock)),
+            m.local("a", m.handler_type(k.res)),
         );
         let x = m.local("_", TypeId::UNIT);
         let release = k.log_then(
@@ -627,9 +627,9 @@ fn a_release_defect_while_unwinding_is_a_note() {
     let clock = clock(&mut m);
     let never = never_clock(&mut m, clock);
     let (c, a, b) = (
-        m.local("c", Type::Handler(clock)),
-        m.local("a", Type::Handler(k.res)),
-        m.local("b", Type::Handler(k.res)),
+        m.local("c", m.handler_type(clock)),
+        m.local("a", m.handler_type(k.res)),
+        m.local("b", m.handler_type(k.res)),
     );
     let binds = vec![
         WithBind::new(c, call(never, vec![])),

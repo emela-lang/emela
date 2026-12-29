@@ -50,7 +50,7 @@ enum Rootstock.Line.Line[A] {
 }
 
 enum Rootstock.Scheduler.Launch {
-  Launch(ids: cell Int, exhaustions: cell Int, current: cell Rootstock.Scheduler.Fiber, roots: cell List[Rootstock.Scheduler.Root])
+  Launch(ids: cell Int, exhaustions: cell Int, current: cell Rootstock.Scheduler.Fiber, roots: cell List[Rootstock.Scheduler.Root], outside_defect: cell Option[Std.Cause.Cause[{}]])
 }
 
 enum Rootstock.Scheduler.Root {
@@ -116,7 +116,11 @@ enum Rootstock.Scheduler.With {
 }
 
 enum Rootstock.Scheduler.Marks {
-  Marks(carries: cell List[Int], after: cell Int, release: cell Option[String], global: cell Bool, of: cell Option[Rootstock.Scheduler.Exhaustion], target: cell Rootstock.Scheduler.Target)
+  Marks(carries: cell List[Int], after: cell Int, release: cell Option[Rootstock.Scheduler.FailedRelease], release_notes: cell List[String], global: cell Bool, of: cell Option[Rootstock.Scheduler.Exhaustion], target: cell Rootstock.Scheduler.Target)
+}
+
+enum Rootstock.Scheduler.FailedRelease {
+  FailedRelease(name: String)
 }
 
 enum Rootstock.Scheduler.Scope {
@@ -410,6 +414,57 @@ external enum Std.Tcp.Outcome {
 
 enum Std.Tcp.SystemTcp {
   SystemTcp(registry: Std.Tcp.Registry)
+}
+
+enum Std.Command.EnvChange {
+  EnvChange(name: String, value: Option[String])
+}
+
+enum Std.Command.Request {
+  Request(program_name: String, arguments: List[String], directory: Option[String], inherit_env: Bool, env: List[Std.Command.EnvChange], stdin: Bytes, max_output: Int)
+}
+
+enum Std.Command.ExitStatus {
+  Exited(code: Int)
+  Signaled(signal: Int)
+}
+
+enum Std.Command.Output {
+  Output(status: Std.Command.ExitStatus, stdout: Bytes, stderr: Bytes)
+}
+
+error enum Std.Command.ProgramNotFound {
+  ProgramNotFound(program: String)
+}
+
+error enum Std.Command.OutputTooLarge {
+  OutputTooLarge(program: String, limit: Int)
+}
+
+error enum Std.Command.CommandFailure {
+  CommandFailure(program: String, message: String)
+}
+
+error enum Std.Command.UnexpectedExit {
+  UnexpectedExit(program: String, status: Std.Command.ExitStatus, stderr: String)
+}
+
+external enum Std.Command.Child {
+}
+
+enum Std.Command.SystemChildProcess {
+  SystemChildProcess(child: Std.Command.Child)
+}
+
+enum Std.Command.Answer {
+  Ran(output: Std.Command.Output)
+  NotFound
+  TooLarge
+  CannotStart(message: String)
+}
+
+enum Std.Command.CommandScript {
+  CommandScript(respond: fn(Std.Command.Request, Int) -> Option[Std.Command.Answer] ev, received: List[Std.Command.Request])
 }
 
 enum Std.Cause.Cause[A] {

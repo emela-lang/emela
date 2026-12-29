@@ -1,4 +1,4 @@
-//! The test entry module (spec chapter 13).
+//! The test entry module (`[test]`).
 //!
 //! Imports the emitted module, calls test functions one by one, and writes the results to stdout.
 //!

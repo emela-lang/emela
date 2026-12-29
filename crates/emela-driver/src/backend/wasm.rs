@@ -25,7 +25,7 @@ pub struct CoreWasm {
     optimize: bool,
     /// Which LIR passes run (see [`emela_lir::opt::Options`]). The default: the M3 memory passes
     /// that pay for themselves run, as do switch normalisation and closure devirtualisation with
-    /// closure SRA; drop specialisation, reuse and record SRA do not.
+    /// closure SRA; drop specialisation does not.
     lir_options: emela_lir::opt::Options,
     /// The emitter's representation choices (see [`WasmOptions`]). The default holds eligible
     /// records and tuples by value (E1 step 6); [`WasmOptions::boxed`] is the representation from

@@ -8,8 +8,8 @@
 //!
 //! Each program of `emela-codegen-c`'s tests also has a JS-only test
 //! (`codegen_programs_match_expected_on_js`) that checks JS against the recorded `NAME.expected`
-//! without starting a C compiler. CI's run on Bun uses it instead of rebuilding C, which the run
-//! on Node already checked, and it also runs in environments without cc.
+//! without starting a C compiler. CI uses it instead of rebuilding C on Bun and in pull requests
+//! (ci-rust.yml says why), and it also runs in environments without cc.
 //!
 //! Needs a JS host (`EMELA_JS_HOST` or `node`) and, for the C comparisons, a C compiler
 //! (`EMELA_CC` or `cc`); without cc the C comparisons are skipped with a message.

@@ -120,19 +120,18 @@ static void e5_main_closure0_sm(em_ref em_fr, em_word em_in, em_ref v0, em_ref v
   em_ref v5 = 0;
   em_ref v6 = 0;
   em_ref v7 = 0;
-  em_ref v8 = 0;
-  int32_t v9 = 0;
-  em_ref v10 = 0;
+  int32_t v8 = 0;
+  em_ref v9 = 0;
+  int32_t v10 = 0;
   em_ref v11 = 0;
   int32_t v12 = 0;
-  int32_t v13 = 0;
-  em_ref v14 = 0;
+  em_ref v13 = 0;
   if (em_fr != NULL) {
     switch (EM_SLOT(em_fr, 1, i)) {
     case 0:
       v4 = EM_SLOT(em_fr, 3, p);
       em_frame_free(em_fr);
-      v8 = em_in.p;
+      v7 = em_in.p;
       goto em_r0;
     default:
       em_unreachable();
@@ -144,87 +143,82 @@ static void e5_main_closure0_sm(em_ref em_fr, em_word em_in, em_ref v0, em_ref v
   em_ev_set(v3, 1, 0, 0, v2);
   v4 = e6_Rootstock_Scheduler_with_begin();
   {
-    v5 = ((em_ref)&em_n0);
-    v6 = em_alloc(&em_d2, 2);
-    EM_SET_SLOT(v6, 0, (em_word){.fn = (em_fnptr)e7_main_closure0_closure0});
-    EM_SET_SLOT(v6, 1, (em_word){.p = v3});
-    v8 = e8_Rootstock_Scheduler_scope_Int_____(0, v5, v6);
-    if (em_suspending) {
-      em_ref fr = em_frame_new(&em_d3, e5_main_closure0_resume, 0, 1);
-      EM_SET_SLOT(fr, 3, (em_word){.p = v4});
-      em_frame_push(fr);
-      return;
-    }
+    {
+      v5 = ((em_ref)&em_n0);
+      v6 = em_alloc(&em_d2, 2);
+      EM_SET_SLOT(v6, 0, (em_word){.fn = (em_fnptr)e7_main_closure0_closure0});
+      EM_SET_SLOT(v6, 1, (em_word){.p = v3});
+      v7 = e8_Rootstock_Scheduler_scope_Int_____(0, v5, v6);
+      if (em_suspending) {
+        em_ref fr = em_frame_new(&em_d3, e5_main_closure0_resume, 0, 1);
+        EM_SET_SLOT(fr, 3, (em_word){.p = v4});
+        em_frame_push(fr);
+        return;
+      }
 em_r0:;
-    if (em_defect != NULL) {
-      v7 = em_defect_take();
+      if (em_defect != NULL) {
+        goto s14_end;
+      }
+      {
+        switch (em_tag(v7)) {
+        case 0: {
+          v8 = EM_SLOT(v7, 0, i);
+          em_drop(v7);
+          v10 = v8;
+          goto s10_end;
+        }
+        case 1: {
+          v9 = EM_SLOT(v7, 0, p);
+          em_dup(v9);
+          em_drop(v7);
+          em_cause_raise(v9);
+          if (em_defect != NULL) {
+            em_drop(v9);
+            goto s14_end;
+          }
+          em_drop(v4);
+          em_drop(v9);
+          em_unreachable();
+        }
+        default: em_unreachable();
+        }
+        em_unreachable();
+      }
+      s10_end:;
       {
         e9_Rootstock_Scheduler_with_end(v4);
         if (em_defect != NULL) {
           em_drop(v4);
-          em_release_failed(v7, ((em_ref)&em_s0));
+          em_release_raised(((em_ref)&em_s1));
           return;
         }
         em_drop(v4);
       }
-      em_defect_resume(v7);
-      return;
+      v12 = v10;
+      goto s20_end;
     }
-    {
-      switch (em_tag(v8)) {
-      case 0: {
-        v9 = EM_SLOT(v8, 0, i);
-        em_drop(v8);
-        v12 = v9;
-        goto s20_end;
-      }
-      case 1: {
-        v10 = EM_SLOT(v8, 0, p);
-        em_dup(v10);
-        em_drop(v8);
-        em_cause_raise(v10);
-        if (em_defect != NULL) {
-          em_drop(v10);
-          v11 = em_defect_take();
-          {
-            e9_Rootstock_Scheduler_with_end(v4);
-            if (em_defect != NULL) {
-              em_drop(v4);
-              em_release_failed(v11, ((em_ref)&em_s0));
-              return;
-            }
-            em_drop(v4);
-          }
-          em_defect_resume(v11);
-          return;
-        }
-        em_drop(v4);
-        em_drop(v10);
-        em_unreachable();
-      }
-      default: em_unreachable();
-      }
-      em_unreachable();
-    }
-    s20_end:;
+    s14_end:;
+    v11 = em_defect_take();
     {
       e9_Rootstock_Scheduler_with_end(v4);
       if (em_defect != NULL) {
         em_drop(v4);
-        em_release_raised(((em_ref)&em_s0));
+        em_release_failed(v11, ((em_ref)&em_s1));
         return;
       }
       em_drop(v4);
     }
-    v13 = v12;
-  }
-  v14 = em_int_to_string(v13);
-  e10_print(v14);
-  if (em_defect != NULL) {
-    em_drop(v14);
+    em_defect_resume(v11);
     return;
   }
-  em_drop(v14);
+  s20_end:;
+  v13 = em_int_to_string(v12);
+  e10_print(v13);
+  if (em_defect != NULL) {
+    em_drop(v13);
+    return;
+  }
+  em_drop(v13);
   return;
 }
 static void e5_main_closure0(em_ref v0, em_ref v1) {

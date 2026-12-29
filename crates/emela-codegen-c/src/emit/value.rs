@@ -139,7 +139,7 @@ impl Emitter<'_> {
                 self.internal(format!("unconverted closure in {}", f.name));
             }
             Value::MakeClosure { function, captures } => {
-                let fname = self.fn_names[ix(*function)].clone();
+                let fname = names::placeholder(ix(*function));
                 if captures.is_empty() {
                     let obj = self.static_closure(*function);
                     Self::assign(cx, dst, &obj);
@@ -275,11 +275,22 @@ impl Emitter<'_> {
                 }
                 match (from, to) {
                     // A value held by value, boxed for `Any`: the box of the value inside the
-                    // box of `Any`.
+                    // box of `Any`, whose descriptor owns slot 0 so dropping the `Any` releases
+                    // it. The LIR reference counting treats this conversion as a view of the
+                    // by-value source, whose drop the C backend does not emit; the per-conversion
+                    // view slot holds the creation reference until this conversion runs again,
+                    // its source ends, or the function returns.
                     (CTy::Agg(i), CTy::Scalar(Repr::Ref)) => {
                         let boxed = self.box_of(&var(*v), i);
-                        let e = call("em_box", [word_of(Repr::Ref, &boxed)]);
-                        cx.w.assign(&var(d), &e);
+                        let e = call("em_box_ref", [word_of(Repr::Ref, &boxed)]);
+                        if let Some(slot) = cx.view_slot.take() {
+                            let local = view_slot(slot);
+                            cx.w.stmt(&call("em_drop", [local.clone()]));
+                            cx.w.assign(&var(d), &e);
+                            cx.w.assign(&local, &var(d));
+                        } else {
+                            cx.w.assign(&var(d), &e);
+                        }
                     }
                     (CTy::Scalar(Repr::Ref), CTy::Agg(i)) => {
                         let e = self.unboxed(i, &slot(&var(*v), 0, Repr::Ref));

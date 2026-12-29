@@ -1,7 +1,7 @@
-/* The Emela C runtime (target c, spec 16, 16.5).
+/* The Emela C runtime (target native, `[target.native]`).
  *
  * The generated `main.c` includes only this header, so that the prototypes it writes for host
- * functions (`@external(c, ...)`, spec 12.4) do not clash with the C library headers.
+ * functions (`@external(c, ...)`, `[ext.boundary]`) do not clash with the C library headers.
  *
  * Values:
  *
@@ -37,7 +37,7 @@
  * inbox): no atomics. Defects and failures are passed back through the pending slots
  * `em_defect` and `em_failure`, which callers test after each call that may set them. They hold a
  * value only while a call returns (never at a suspension point), so one pair serves all code.
- * An interruption is pending as a defect of its own kind (spec 11.4). */
+ * An interruption is pending as a defect of its own kind (`[task.interrupt]`). */
 #ifndef EMELA_RUNTIME_H
 #define EMELA_RUNTIME_H
 
@@ -67,10 +67,10 @@ enum {
   EM_KIND_FIELDS = 0,
   /* Slot 0 the byte length, then the UTF-8 bytes and a NUL. */
   EM_KIND_STRING = 1,
-  /* An evidence table (spec 16.5): slot 0 the binding count n, then n pairs of an effect index
-   * and a handler. */
+  /* An evidence table (`[target.impl-hint]`): slot 0 the binding count n, then n pairs of an effect
+   * index and a handler. */
   EM_KIND_EVIDENCE = 2,
-  /* A host value of an `@external type` (spec 12.3) in slot 0. Never freed by Emela. Boxed
+  /* A host value of an `@external type` (`[ext.host-type]`) in slot 0. Never freed by Emela. Boxed
    * because the Heap IR dups and drops it as a reference: a raw host pointer would get its first
    * bytes written as a count. */
   EM_KIND_HOST = 3,
@@ -255,7 +255,7 @@ extern em_ref em_failure;
 void em_raise(em_ref msg);
 void em_raise_cstr(const char *msg);
 /* RuntimeOp::DefectAt: em_raise for a failed assert, whose defect carries the location `at` (a
- * static String) outside its message (spec 13.2). */
+ * static String) outside its message (`[test.assert]`). */
 void em_raise_at(em_ref msg, em_ref at);
 /* RuntimeOp::DefectTake and DefectResume. */
 em_ref em_defect_take(void);
@@ -263,7 +263,7 @@ void em_defect_resume(em_ref d);
 
 _Noreturn void em_unreachable(void);
 
-/* ---- Constants (spec 5.6) ---- */
+/* ---- Constants (`[data.const]`) ---- */
 
 typedef struct em_const {
   /* 0 not evaluated, 1 being evaluated, 2 has the value, 3 has the defect. */
@@ -306,6 +306,7 @@ extern const em_desc em_desc_string;
 extern const em_desc em_desc_cons_val;
 extern const em_desc em_desc_cons_ref;
 extern const em_desc em_desc_box_val;
+extern const em_desc em_desc_box_ref;
 extern const em_desc em_desc_cell_val;
 extern const em_desc em_desc_cell_ref;
 
@@ -330,8 +331,10 @@ static inline void em_ev_set(em_ref ev, int64_t n, int64_t i, int32_t effect, em
 }
 em_ref em_ev_lookup(em_ref ev, int32_t effect);
 
-/* Boxes for `Any` and for host values. */
+/* Boxes for `Any` and for host values. `em_box` owns no reference in its slot; `em_box_ref` owns
+ * the reference in slot 0, as an `Any` box of a value held by value does. */
 em_ref em_box(em_word w);
+em_ref em_box_ref(em_word w);
 em_ref em_host_box(void *h);
 static inline void *em_host_get(em_ref o) { return o->slots[0].h; }
 
@@ -341,7 +344,7 @@ static inline void *em_host_get(em_ref o) { return o->slots[0].h; }
  * objects do. */
 #define EM_UNBOX(type, o) (*(const type *)(o)->slots)
 
-/* ---- Integers (spec 16.1): wrapping, without undefined behavior ---- */
+/* ---- Integers (`[target.number]`): wrapping, without undefined behavior ---- */
 
 static inline int32_t em_iadd(int32_t a, int32_t b) { return (int32_t)((uint32_t)a + (uint32_t)b); }
 static inline int32_t em_isub(int32_t a, int32_t b) { return (int32_t)((uint32_t)a - (uint32_t)b); }
@@ -572,7 +575,7 @@ void em_debug_print(em_ref s);
 void em_write_stdout(const char *bytes, size_t n, bool newline);
 void em_write_stderr(const char *bytes, size_t n, bool newline);
 
-/* ---- The host boundary (spec 12.4, 12.5) ---- */
+/* ---- The host boundary (`[ext.boundary]`, `[ext.exception]`) ---- */
 
 /* The bytes of a String for C, or NULL (with a pending defect) if it contains U+0000. */
 const char *em_cstr(em_ref s);
@@ -587,7 +590,7 @@ size_t em_bytes_len(em_ref b);
  * NULL. */
 em_ref em_from_host_bytes(em_bytes r, const char *function);
 
-/* ---- `suspend fn` external functions (spec 12.6) ----
+/* ---- `suspend fn` external functions (`[ext.c-host]`) ----
  *
  * The wrapper of such a function makes a task (`em_task_new`, with the kind of host value it
  * returns and the function's name), calls the host function with it and then calls
@@ -610,11 +613,11 @@ enum {
 
 em_task *em_task_new(int32_t kind, const char *function);
 /* Keeps `s` (a String or Bytes argument, borrowed) alive until the task is freed after its
- * completion: the host may use its bytes until then (spec 12.4). */
+ * completion: the host may use its bytes until then (`[ext.boundary]`). */
 void em_task_keep(em_task *task, em_ref s);
 em_word em_task_end(em_task *task);
 
-/* ---- Suspension (spec 14.5; the Heap IR's state machines) ----
+/* ---- Suspension (`[dyn.suspend]`; the Heap IR's state machines) ----
  *
  * A suspending function returns as usual, or comes back suspended: then `em_suspending` is set
  * and each suspending function on the way out pushes a frame of its own (`em_frame_push`) onto
@@ -644,8 +647,8 @@ void em_frame_free(em_ref frame);
 /* RuntimeOp::Point: a call of a `suspend fn` operation follows, where a pending interruption
  * takes effect (`[task.interrupt]`). */
 void em_point(void);
-/* RuntimeOp::Hold, Unhold and Released: a release that may suspend is not interrupted (spec 11.4).
- * `defect` is what the code inside ended with. */
+/* RuntimeOp::Hold, Unhold and Released: a release that may suspend is not interrupted
+ * (`[task.interrupt]`). `defect` is what the code inside ended with. */
 void em_hold(void);
 void em_unhold(void);
 void em_released(em_ref defect, em_ref name);
@@ -654,14 +657,15 @@ void em_released(em_ref defect, em_ref name);
 void em_release_failed(em_ref defect, em_ref name);
 void em_release_raised(em_ref name);
 
-/* ---- The scheduler (`Rootstock.Scheduler`, spec chapter 11) ----
+/* ---- The scheduler (`Rootstock.Scheduler`, `[task]`) ----
  *
  * The functions of the scheduler that the runtime calls (`Scheduler` of emela-core). They consume
  * their arguments. */
 typedef struct em_scheduler {
   em_ref (*start)(em_ref run, em_ref done);
   void (*stalled)(em_ref launch);
-  void (*abandon)(em_ref launch);
+  void (*crash)(em_ref launch, em_ref cause);
+  em_ref (*crashed)(em_ref launch, em_ref thrown);
   void (*interrupt_launch)(em_ref launch);
   int32_t (*is_interrupting)(void);
   void (*checkpoint)(void);
@@ -693,8 +697,8 @@ em_ref em_cause_to_string(em_ref c);
 void em_cause_raise(em_ref c);
 
 /* Runs `entry` (main or a test function, returning a value of representation `repr`) as the
- * main code of a launch until it ends (spec 14.5). `suspends`: whether it may wait. Afterwards a failure or defect that ended
- * it is pending (an interruption is a defect of its own kind). */
+ * main code of a launch until it ends (`[dyn.suspend]`). `suspends`: whether it may wait.
+ * Afterwards a failure or defect that ended it is pending (an interruption is a defect of its own kind). */
 void em_run(em_word (*entry)(void), int32_t repr, bool suspends);
 
 /* ---- The program ---- */

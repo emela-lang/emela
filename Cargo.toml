@@ -76,6 +76,8 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 flate2 = "1"
 tar = "0.4"
 tempfile = "3"
+# Whether two open files are one file, on every platform.
+same-file = "1"
 # The harness of the tests that run a corpus: one test per program, so the test runner spreads
 # them over the CPUs and the CI shards.
 libtest-mimic = "0.8"
