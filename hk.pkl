@@ -1,7 +1,7 @@
 amends "hk:/Config.pkl"
 
 // Git hooks for this repository. They run only the fast checks that CI also runs
-// (.github/workflows/ci-rust.yml and ci-spec.yml); the test suite is left to CI.
+// (.github/workflows/ci-lint.yml and ci-spec.yml); the test suite is left to CI.
 
 local fast = new Mapping<String, Step | Group> {
   // Not Builtins.cargo_fmt: it passes the nearest Cargo.toml as --manifest-path, and the root one

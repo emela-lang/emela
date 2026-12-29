@@ -35,7 +35,7 @@ use crate::ir::{
     BinOp, BundledFile, Callee, CtorRef, EffectDef, EffectId, EnumId, Expr, FiberOp, FnId,
     HostExport, Lit, Local, Module, OpDef, OpTy, Origin, Pat, Type, TypeId,
 };
-use crate::opt::{CoreFn, CoreFns};
+use crate::opt::{CoreFn, CoreFns, suspension, unmade};
 
 mod builtin_handler;
 mod builtin_impls;
@@ -46,6 +46,7 @@ mod fiber;
 mod generator;
 mod handler;
 mod host;
+pub use host::lib_relative;
 mod local_fn;
 mod member;
 mod operators;
@@ -344,7 +345,7 @@ pub fn lower_with(
     // f(x) }`) becomes a candidate; δ left it alone before monomorphisation because of its set
     // type parameters. The rule keeps its budget and counter; see `opt::reduce::delta`.
     if optimize {
-        stats.handlers += resolve_handlers(&mut mono);
+        resolve_handlers(&mut mono, &mut stats);
         let core_fns = post_mono_core_fns(&mono.origins, &cx.core_fns);
         stats.merge(crate::opt::after_monomorphization(
             &mut mono.module,
@@ -366,23 +367,29 @@ pub fn lower_with(
 /// Resolves the handlers known at compile time ([`crate::opt::handlers`]) in the monomorphic
 /// module, and drops the functions that nothing calls after it by monomorphizing again from the
 /// same roots. The scheduler goes too if nothing that may suspend is left
-/// ([`crate::opt::suspension`]). Returns how many calls it resolved.
-fn resolve_handlers(mono: &mut crate::mono::Monomorphized) -> u32 {
+/// ([`crate::opt::suspension`]). If it stays, the code for the values that this program does not
+/// make goes first ([`crate::opt::unmade`]).
+fn resolve_handlers(mono: &mut crate::mono::Monomorphized, stats: &mut crate::opt::Stats) {
     let resolved = crate::opt::handlers::static_handlers(&mut mono.module, &mono.roots);
-    if !resolved.changed {
-        return resolved.calls;
+    stats.handlers += resolved.calls;
+    let scheduler = mono.module.scheduler;
+    if !resolved.changed && scheduler.is_none() {
+        return;
     }
     let mut roots = mono.roots.clone();
     let program_roots = roots.len();
-    let mut new = crate::mono::monomorphize_traced(&mono.module, &roots);
-    if let Some(scheduler) = &mono.module.scheduler
-        && !crate::opt::suspension::clear_unused_marks(&mut new.module)
-    {
+    let used = scheduler.filter(|_| suspension::can_suspend(&mono.module, &roots));
+    if let Some(scheduler) = used {
+        stats.unmade += unmade::remove(&mut mono.module, &roots);
         roots.extend(scheduler.functions());
-        new = crate::mono::monomorphize_traced(&mono.module, &roots);
-        if let Ok(functions) = new.roots.split_off(program_roots).try_into() {
-            new.module.scheduler = Some(crate::ir::Scheduler::new(functions));
-        }
+    } else if scheduler.is_some() {
+        suspension::answer(&mut mono.module);
+    }
+    let mut new = crate::mono::monomorphize_traced(&mono.module, &roots);
+    if let Ok(functions) = new.roots.split_off(program_roots).try_into() {
+        new.module.scheduler = Some(crate::ir::Scheduler::new(functions));
+    } else if scheduler.is_some() {
+        suspension::clear_marks(&mut new.module);
     }
     crate::opt::check(&new.module);
     // From the new functions to those lowering made. A copy for a handler has none.
@@ -390,7 +397,6 @@ fn resolve_handlers(mono: &mut crate::mono::Monomorphized) -> u32 {
         .filter_map(|(f, &old)| Some((f, *mono.origins.get(old)?)))
         .collect();
     *mono = new;
-    resolved.calls
 }
 
 /// The [`CoreFns`] map of the monomorphic module: every output function whose input lowering
@@ -398,11 +404,12 @@ fn resolve_handlers(mono: &mut crate::mono::Monomorphized) -> u32 {
 /// is followed through [`Monomorphized::origins`] (output function → the input function it copies)
 /// and lowering's map (input function → [`CoreFn`]). Without the rebuild, δ would treat a
 /// monomorphised `List.fold` or `List.reverse` as an ordinary function and copy it into every
-/// caller.
+/// caller. The calls of a [`CoreFn::Answered`] have been answered by now.
 fn post_mono_core_fns(origins: &ArenaMap<FnId, FnId>, core_fns: &CoreFns) -> CoreFns {
     origins
         .iter()
         .filter_map(|(new, &old)| core_fns.get(&old).map(|&kind| (new, kind)))
+        .filter(|&(_, kind)| kind != CoreFn::Answered)
         .collect()
 }
 
@@ -1315,6 +1322,7 @@ impl<'a> Lowerer<'a> {
             // a user's.
             ("Std.Array", "map") => Some(CoreFn::ArrayMap),
             ("Std.Array", "fold") => Some(CoreFn::ArrayFold),
+            (suspension::SCHEDULER, _) if suspension::is_answered(name) => Some(CoreFn::Answered),
             _ => None,
         }
     }

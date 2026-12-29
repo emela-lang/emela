@@ -285,6 +285,7 @@ extern const em_desc em_desc_string;
 extern const em_desc em_desc_cons_val;
 extern const em_desc em_desc_cons_ref;
 extern const em_desc em_desc_box_val;
+extern const em_desc em_desc_box_ref;
 extern const em_desc em_desc_cell_val;
 extern const em_desc em_desc_cell_ref;
 
@@ -309,8 +310,10 @@ static inline void em_ev_set(em_ref ev, int64_t n, int64_t i, int32_t effect, em
 }
 em_ref em_ev_lookup(em_ref ev, int32_t effect);
 
-/* Boxes for `Any` and for host values. */
+/* Boxes for `Any` and for host values. `em_box` owns no reference in its slot; `em_box_ref` owns
+ * the reference in slot 0, as an `Any` box of a value held by value does. */
 em_ref em_box(em_word w);
+em_ref em_box_ref(em_word w);
 em_ref em_host_box(void *h);
 static inline void *em_host_get(em_ref o) { return o->slots[0].h; }
 

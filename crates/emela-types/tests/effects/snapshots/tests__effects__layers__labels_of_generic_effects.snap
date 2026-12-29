@@ -14,13 +14,13 @@ with IntBox: init [IntBox]
 with Hits by StrBox: init []
 with IntBox, Hits by Box[String]: init [IntBox]
 with IntBox, Hits by Box: init [IntBox]
-`of Box` MissingEffectTypeArgs { effect: "Box", params: ["T"], handler: None }
+`of Box` MissingEffectTypeArgs { effect: "Box", params: ["T"], handler: None, open: None }
 `main` MainValueDiscarded { ty: "Int" }
 `name()` unhandled effects Names (Main)
 `StrBox` LabelMismatch { label: "Hits", base: "Box[Int]", provider: "StrBox", provided: "Box[String]" }
 `hits()` unhandled effects Hits (Main)
 `Box` LabelMismatch { label: "Hits", base: "Box[Int]", provider: "Box", provided: "Box[String]" }
-`Box` MissingEffectTypeArgs { effect: "Box", params: ["T"], handler: None }
+`Box` MissingEffectTypeArgs { effect: "Box", params: ["T"], handler: None, open: None }
 --- R
 { (use Hits).get() + 1 }: Hits
 (use Hits).get() + 1: Hits

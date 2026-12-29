@@ -4,7 +4,7 @@ use std::path::Path;
 
 use emela_driver::{
     Analysis, Dependencies, DependencyPome, DependencyRef, Frontend, Input, MemoryFiles, Typecheck,
-    TypedProgram, check,
+    TypedProgram, check_with_all_std,
 };
 use line_index::TextSize;
 
@@ -14,7 +14,7 @@ type Ide = Typecheck;
 fn checked(fs: &MemoryFiles, dependencies: Dependencies) -> (Analysis, TypedProgram) {
     let mut input = Input::resolve(fs, Path::new("/app")).unwrap();
     input.dependencies = dependencies;
-    let (analysis, program) = check(fs, &input, &mut Typecheck::default());
+    let (analysis, program) = check_with_all_std(fs, &input, &mut Typecheck::default());
     (analysis, program.unwrap())
 }
 
@@ -198,6 +198,93 @@ fn private_declarations_children_and_references() {
     let sig =
         Ide::signature_help(&program, &analysis, file, at(PRIVATE, "log.write(p.x)", 10)).unwrap();
     assert_eq!(sig.documentation.as_deref(), Some("Logs a value."));
+}
+
+/// The doc comments of names that are neither defined nor called as a plain name (issue #1419): a
+/// handler member, at its declaration and at an item of a `with` that opens it, and a method. An
+/// inner handler shows its own (`[lsp.hover]`).
+#[test]
+fn handler_members_and_methods() {
+    let text = r#"import Std.Semaphore.{Semaphore}
+
+effect Reader {
+  fn read() -> String
+}
+
+## Files on a disk.
+effect Files {
+  ## Opens the file at `path`.
+  handler Open(path: String): Reader
+  ## Makes an empty file.
+  handler Scratch(): Reader
+}
+
+handler Mem: Files {
+  ## Opens a file in memory.
+  handler Open(path: String): Reader {
+    init(path: String) { Self(path:) }
+    fn read() { self.path }
+  }
+  handler Scratch(): Reader {
+    init() { Self() }
+    fn read() { "" }
+  }
+}
+
+type Point(x: Int)
+
+## Doubles the point.
+fn double(p: Point) -> Point { Point(x: p.x * 2) }
+
+fn main() -> Int {
+  with files = Mem {
+    with r = files.Open("a") { r.read() }
+  }
+  with Mem {
+    with r = Files.Scratch() { r.read() }
+  }
+  with s = Semaphore(permits: 2) {
+    with p = s.Permits(n: 1) { p.count() }
+  }
+  [1, 2].map(|n| Point(x: n).double().x).length()
+}
+"#;
+    let fs = MemoryFiles::new([("/app/Pome.toml", ""), (MAIN, text)]);
+    let (analysis, program) = checked(&fs, Dependencies::default());
+    assert!(!analysis.has_errors(), "{:?}", analysis.diagnostics);
+    for (needle, within, expected) in [
+        (
+            "handler Open(path: String): Reader\n",
+            8,
+            "Opens the file at `path`.",
+        ),
+        ("files.Open", 6, "Opens the file at `path`."),
+        (
+            "handler Open(path: String): Reader {",
+            8,
+            "Opens a file in memory.",
+        ),
+        ("Files.Scratch", 0, "Files on a disk."),
+        ("Files.Scratch", 6, "Makes an empty file."),
+        (".double()", 1, "Doubles the point."),
+        (".map(", 1, "Applies `f` to each element."),
+    ] {
+        assert_eq!(
+            hover_doc(&analysis, &program, text, needle, within),
+            expected,
+            "{needle}"
+        );
+    }
+    let permits = hover_doc(&analysis, &program, text, "s.Permits", 2);
+    assert!(
+        permits.starts_with("Waits until `n` permits are free"),
+        "{permits}"
+    );
+    // An inner handler without a comment does not show that of the member it implements.
+    let file = analysis.sources.file_id(Path::new(MAIN)).unwrap();
+    let scratch = at(text, "handler Scratch(): Reader {", 8);
+    let hover = Ide::hover(&program, &analysis, file, scratch).unwrap();
+    assert!(!hover.contents.contains("---"), "{hover:?}");
 }
 
 #[test]

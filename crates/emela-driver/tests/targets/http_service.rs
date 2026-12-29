@@ -298,14 +298,17 @@ impl Server {
     /// status line, the headers other than date, connection, keep-alive and content-length, and
     /// the body.
     fn send(&self, request: &str) -> String {
-        let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
         let (head, body) = request.split_once("\r\n\r\n").unwrap_or((request, ""));
-        write!(
-            stream,
+        self.send_as_is(&format!(
             "{head}\r\nhost: 127.0.0.1\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
             body.len()
-        )
-        .unwrap();
+        ))
+    }
+
+    /// `send` for a request with all of its headers.
+    fn send_as_is(&self, request: &str) -> String {
+        let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
         let mut response = String::new();
         stream.read_to_string(&mut response).unwrap();
         let (head, body) = response.split_once("\r\n\r\n").unwrap();
@@ -363,6 +366,43 @@ fn serve_mjs_passes_requests_to_fetch() {
     assert_eq!(
         defect,
         "HTTP/1.1 500 Internal Server Error\ncontent-type: text/plain;charset=UTF-8\nInternal Server Error"
+    );
+}
+
+/// `[lib.http-service]`: a method that is not one of `Method` is answered with 405 and `allow`,
+/// also CONNECT and the methods node does not know, for which it does not call the listener of
+/// requests. Other requests the server cannot pass on are answered with the status of their
+/// failure, and the server goes on.
+#[test]
+fn serve_mjs_answers_requests_it_cannot_pass_on() {
+    let dir = build_service("serve-refused", APP);
+    let server = Server::start(&dir, &["--addr", "127.0.0.1:0"], &[]);
+    let connect = server.send("CONNECT h.test:80 HTTP/1.1");
+    let unknown = server.send("FOO /echo HTTP/1.1");
+    let known = server.send("PROPFIND /echo HTTP/1.1");
+    let host = server.send_as_is("GET /echo HTTP/1.1\r\nhost: a b\r\nconnection: close\r\n\r\n");
+    let malformed = server.send("GET /echo HTTP/1.1\r\nno colon");
+    let large = server.send(&format!("GET /echo HTTP/1.1\r\nx: {}", "x".repeat(20000)));
+    let echo = server.send("POST /echo HTTP/1.1\r\n\r\nstill here");
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+    let not_allowed = "HTTP/1.1 405 Method Not Allowed\n\
+         allow: GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS\n\
+         content-type: text/plain;charset=UTF-8\nMethod Not Allowed";
+    assert_eq!(connect, not_allowed);
+    assert_eq!(unknown, not_allowed);
+    assert_eq!(known, not_allowed);
+    let bad = "HTTP/1.1 400 Bad Request\ncontent-type: text/plain;charset=UTF-8\nBad Request";
+    assert_eq!(host, bad);
+    assert_eq!(malformed, bad);
+    assert_eq!(
+        large,
+        "HTTP/1.1 431 Request Header Fields Too Large\ncontent-type: text/plain;charset=UTF-8\n\
+         Request Header Fields Too Large"
+    );
+    assert_eq!(
+        echo,
+        "HTTP/1.1 200 OK\ncontent-type: text/plain;charset=UTF-8\nstill here"
     );
 }
 

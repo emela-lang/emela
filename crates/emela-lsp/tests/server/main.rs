@@ -88,7 +88,7 @@ impl Client {
         connection: Connection,
         fs: Fs,
         bundled: Option<emela_lsp::Bundled>,
-        make_frontend: fn() -> F,
+        make_frontend: impl FnMut() -> F + Send + 'static,
     ) {
         self.server = Some(std::thread::spawn(move || {
             emela_lsp::serve(&connection, fs, bundled, make_frontend).unwrap();
@@ -144,7 +144,7 @@ impl Client {
         root: Option<&str>,
         capabilities: serde_json::Value,
         bundled: Option<emela_lsp::Bundled>,
-        make_frontend: fn() -> F,
+        make_frontend: impl FnMut() -> F + Send + 'static,
     ) -> Client {
         let (mut client, server) = Client::new();
         client.send_initialize_with(root, capabilities);

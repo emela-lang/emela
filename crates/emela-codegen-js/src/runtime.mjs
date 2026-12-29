@@ -178,9 +178,12 @@ class $HostCall {
     return typeof this.promise?.then === "function";
   }
 
+  // Nothing takes what the host gives from now on. A rejection must not end the process as an unhandled one, also when
+  // the call was not waited for yet (`$whenDone`).
   cancel() {
     this.live = false;
     this.#controller.abort();
+    if (this.waits()) Promise.resolve(this.promise).catch(() => {});
   }
 
   // What the function gave, once it is not waited for any more.
@@ -514,25 +517,36 @@ export function $list(items, tail = null) {
   return list;
 }
 
-// Structural equality. Walks with an explicit stack so long lists do not use up the call stack.
-export function $eq(a, b) {
+// Structural equality. Walks with an explicit stack so long lists do not use up the call stack. The
+// first element or field is compared first: a difference at the head is found before the tail is walked.
+// `floats`: the type may have a Float in it. Then an object is also compared with itself, since it is
+// not equal to itself if it holds a NaN. Many paths may lead to one object (`Node(t, t)`), so every
+// eighth object walked that way is remembered and not walked again. The number of objects walked is
+// then at most eight times the number of objects there are.
+export function $eq(a, b, floats = false) {
   const stack = [a, b];
+  let walked = 0;
+  let seen;
   while (stack.length > 0) {
     const y = stack.pop();
     const x = stack.pop();
-    if (x === y) continue;
+    if (x === y) {
+      if (!floats || typeof x !== "object" || x === null || seen?.has(x)) continue;
+      if (++walked % 8 === 0) (seen ??= new Set()).add(x);
+    }
     if (typeof x !== "object" || typeof y !== "object" || x === null || y === null) {
       // NaN is not equal to NaN (as in IEEE).
       return false;
     }
     if (Array.isArray(x)) {
       if (!Array.isArray(y) || x.length !== y.length) return false;
-      for (let i = 0; i < x.length; i++) stack.push(x[i], y[i]);
+      for (let i = x.length - 1; i >= 0; i--) stack.push(x[i], y[i]);
       continue;
     }
-    const kx = Object.keys(x);
-    if (kx.length !== Object.keys(y).length) return false;
-    for (const k of kx) {
+    const keys = Object.keys(x);
+    if (keys.length !== Object.keys(y).length) return false;
+    for (let i = keys.length - 1; i >= 0; i--) {
+      const k = keys[i];
       if (!Object.hasOwn(y, k)) return false;
       stack.push(x[k], y[k]);
     }

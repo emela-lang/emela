@@ -252,6 +252,7 @@ const em_desc em_desc_string = {EM_KIND_STRING, 0, 0, -1, "String", NULL, em_ref
 const em_desc em_desc_cons_val = {EM_KIND_FIELDS, 2, 0, -1, "cons", NULL, em_refs_cons_val};
 const em_desc em_desc_cons_ref = {EM_KIND_FIELDS, 2, 0, -1, "cons", NULL, em_refs_cons_ref};
 const em_desc em_desc_box_val = {EM_KIND_FIELDS, 1, 0, -1, "box", NULL, em_refs_none};
+const em_desc em_desc_box_ref = {EM_KIND_FIELDS, 1, 0, -1, "box", NULL, em_refs_one};
 const em_desc em_desc_cell_val = {EM_KIND_FIELDS, 1, 0, -1, "cell", NULL, em_refs_none};
 const em_desc em_desc_cell_ref = {EM_KIND_FIELDS, 1, 0, -1, "cell", NULL, em_refs_one};
 static const em_desc em_desc_evidence = {EM_KIND_EVIDENCE, 0, 0, -1, "evidence", NULL,
@@ -280,6 +281,14 @@ static em_ref em_some(em_word w, bool ref) {
 
 em_ref em_box(em_word w) {
   em_ref o = em_alloc(&em_desc_box_val, 1);
+  o->slots[0] = w;
+  return o;
+}
+
+/* An `Any` box whose slot 0 is a reference it owns. A value held by value is boxed into its own
+ * object before it is wrapped for `Any`; this box releases that object when it is dropped. */
+em_ref em_box_ref(em_word w) {
+  em_ref o = em_alloc(&em_desc_box_ref, 1);
   o->slots[0] = w;
   return o;
 }
@@ -2945,8 +2954,7 @@ em_word em_task_end(em_task *h) {
     em_frame_push(fr);
     return em_zero();
   }
-  /* Interrupted before it waited. */
-  em_kernel_cancel(call);
+  /* Interrupted before it waited: `host_wait` has cancelled the call. */
   em_drop(call);
   return em_zero();
 }
@@ -2999,6 +3007,8 @@ static void em_reg_fire(em_reg *g) {
   cb(h, ctx);
 }
 
+static bool em_run_over;
+
 /* One turn of the event loop: waits (unless `block` is false) for the first timer, a file
  * descriptor or a completion from another thread, and runs what is ready. */
 static void em_loop_turn(bool block) {
@@ -3038,7 +3048,7 @@ static void em_loop_turn(bool block) {
    * wait for the next turn. */
   uint64_t limit = em_reg_seq;
   em_loop_inbox();
-  for (size_t i = 1; ready > 0 && i < n; i++) {
+  for (size_t i = 1; !em_run_over && ready > 0 && i < n; i++) {
     if (pfds[i].revents == 0) continue;
     /* Still registered? An earlier callback may have completed its task. */
     for (size_t k = 0; k < em_fds.len; k++) {
@@ -3050,7 +3060,7 @@ static void em_loop_turn(bool block) {
   }
   free(pfds);
   free(seqs);
-  while (em_timers.len > 0) {
+  while (!em_run_over && em_timers.len > 0) {
     em_reg *g = em_timers.items[0];
     if (g->at > em_loop_now || g->seq >= limit) break;
     em_reg_fire(g);

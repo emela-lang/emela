@@ -1,0 +1,210 @@
+# The functions of `Std.Command` and TestCommand (`[api.std.command]`), which run on every target:
+# a request, `run_success`, and the answers of `respond`. It starts no program.
+
+import Std.Bytes
+import Std.Cause
+import Std.Command.{
+  Answer,
+  CannotStart,
+  Command,
+  CommandFailure,
+  CommandScript,
+  Exited,
+  NotFound,
+  Output,
+  OutputTooLarge,
+  ProgramNotFound,
+  Ran,
+  Request,
+  Signaled,
+  TestCommand,
+  TooLarge,
+  UnexpectedExit,
+}
+import Std.Console.{Console, SystemConsole}
+import Std.Exit
+import Std.State.{State}
+
+fn say(text: String) -> () uses { Console } {
+  console <- Console
+  console.print_line(text)
+}
+
+fn output(code: Int, stderr: List[Int]) -> Output {
+  Output(
+    status: Exited(code:),
+    stdout: Bytes.encode_utf8("out"),
+    stderr: Bytes.from_list(stderr).or(Bytes.empty()),
+  )
+}
+
+## The state after `f` has run with a TestCommand that answers with `respond`.
+fn received(
+  respond: fn(Request, Int) -> Option[Answer] fails {} uses {},
+  f: fn() -> () uses { Command, Console },
+) -> List[Request] uses { Console } {
+  with State(CommandScript(respond:, received: [])), TestCommand {
+    f()
+    script <- State[CommandScript]
+    script.get().received
+  }
+}
+
+## How `run_success` of `request` ends.
+fn outcome(request: Request) -> String uses { Command } {
+  {
+    inspect(Command.run_success(request))
+  } escape {
+    UnexpectedExit(program:, status:, stderr:) -> {
+      "UnexpectedExit #{program} #{status} #{inspect(stderr)}"
+    }
+    ProgramNotFound(program:)          -> "ProgramNotFound #{program}"
+    OutputTooLarge(program:, limit:)   -> "OutputTooLarge #{program} #{limit}"
+    CommandFailure(program:, message:) -> "CommandFailure #{program} #{message}"
+  }
+}
+
+fn cause(f: fn() -> ()) -> String {
+  Exit.attempt(f) match {
+    Exit.Success(_) -> "no defect"
+    Exit.Failure(c) -> Cause.to_string(c)
+  }
+}
+
+fn requests() -> () uses { Console } {
+  git = Command.new("git", ["status", "-s"])
+  say("#{git.program()} #{git.args()} #{git.dir()}")
+  say("#{git.with_args(["log"]).args()} #{git.in_dir("a").in_dir("b").dir()}")
+  changed = git.in_dir("a").with_env("A", "1").with_stdin(Bytes.encode_utf8("i"))
+  say("#{changed.with_args(["log"]) == changed} #{changed.with_args(["status", "-s"]) == changed}")
+
+  say("new")
+  say("#{git == Command.new("git", ["status", "-s"])} #{git == Command.new("git", ["status"])}")
+  say("#{git == git.in_dir(".")} #{git == git.with_stdin(Bytes.encode_utf8("i"))}")
+  say("#{git == git.with_stdin(Bytes.empty())} #{git == git.with_max_output(1)}")
+  say("#{git == git.with_max_output(67108864)}")
+
+  say("environment")
+  ab = git.with_env("A", "1").with_env("B", "2")
+  say("#{ab == git.with_env("B", "2").with_env("A", "1")} #{ab == git.with_env("A", "1")}")
+  say("#{ab == git.with_env("A", "0").without_env("B").with_env("B", "2").with_env("A", "1")}")
+  say("#{git.without_env("A") == git} #{git.with_env("A", "1").without_env("A") == git}")
+  say("#{git.with_env("A", "1").without_env("A") == git.without_env("A")}")
+  say("#{git.clear_env() == git} #{ab.clear_env() == git.clear_env()}")
+  say("#{ab.clear_env().with_env("A", "1") == git.clear_env().with_env("A", "1")}")
+
+  say("defects")
+  say(
+    cause(|| {
+      git.with_max_output(0)
+      ()
+    }),
+  )
+  say(
+    cause(|| {
+      git.with_max_output(-3)
+      ()
+    }),
+  )
+}
+
+fn answers() -> () uses { Console } {
+  say("answers")
+  respond = |request: Request, count: Int| {
+    (request.program(), count) match {
+      ("git", 0) -> Some(NotFound)
+      ("git", _) -> Some(Ran(output: output(0, [])))
+      ("yes", _) -> Some(TooLarge)
+      ("sh", _)  -> Some(CannotStart(message: "no"))
+      ("cc", _)  -> Some(Ran(output: output(count, [0x65, 0x0A])))
+      _          -> None
+    }
+  }
+  got = received(respond, || {
+    say(outcome(Command.new("git", [])))
+    say(outcome(Command.new("git", ["a"]).in_dir("d")))
+    say(outcome(Command.new("yes", [])))
+    say(outcome(Command.new("yes", []).with_max_output(7)))
+    say(outcome(Command.new("sh", [])))
+    say(outcome(Command.new("cc", [])))
+  })
+  programs = [
+    Command.new("git", []),
+    Command.new("git", ["a"]).in_dir("d"),
+    Command.new("yes", []),
+    Command.new("yes", []).with_max_output(7),
+    Command.new("sh", []),
+    Command.new("cc", []),
+  ]
+  say("#{got == programs}")
+
+  # What no host can start is for `respond` to answer too.
+  got = received(|_, _| Some(Ran(output: output(0, []))), || {
+    say(outcome(Command.new("", ["\u{0}"]).with_env("=", "")))
+  })
+  say("#{got.length()}")
+
+  # An exit code other than 0 is not a failure of `run`.
+  received(|_, _| Some(Ran(output: Output(status: Signaled(signal: 9), ..output(0, [])))), || {
+    cmd <- Command
+    {
+      out = cmd.run(Command.new("a", []))
+      say("#{out.status} #{out.success()}")
+    } escape {
+      _ -> say("failed")
+    }
+    say(outcome(Command.new("a", [])))
+  })
+  say("#{output(0, []).success()} #{output(1, []).success()}")
+}
+
+fn no_answer() -> () uses { Console } {
+  say("no answer")
+  [
+    Command.new("git", ["log", "-1", "--format=%H", "a@b:c+d,e_f/g.h"]),
+    Command.new("a b", ["", "it's", "$HOME", "é"]),
+  ].each(|request| {
+    say(
+      cause(|| {
+        received(|_, _| None, || {
+          outcome(request)
+          ()
+        })
+        ()
+      }),
+    )
+  })
+}
+
+## The standard error of a failure, as text.
+fn decoded(stderr: List[Int]) -> () uses { Console } {
+  received(|_, _| Some(Ran(output: output(1, stderr))), || {
+    {
+      Command.run_success(Command.new("a", []))
+      ()
+    } escape {
+      UnexpectedExit(stderr:, ..) -> say(inspect(stderr))
+      _                           -> say("another failure")
+    }
+  })
+  ()
+}
+
+fn main() {
+  with SystemConsole {
+    requests()
+    answers()
+    no_answer()
+    say("decoded")
+    decoded([])
+    decoded([0x61, 0xC3, 0xA9, 0xE6, 0x97, 0xA5, 0xF0, 0x9F, 0x8E, 0x89, 0x0A])
+    # A byte that starts nothing, at the start, in the middle and at the end.
+    decoded([0xFF, 0x61, 0x80, 0x62, 0xC0])
+    # The start of a sequence is replaced as one.
+    decoded([0xE6, 0x97, 0x61, 0xF0, 0x9F, 0x8E, 0x62, 0xF0, 0x9F])
+    # Overlong encodings, a surrogate and a value above U+10FFFF: each byte is replaced.
+    decoded([0xE0, 0x80, 0x80, 0x61, 0xED, 0xA0, 0x80, 0x62, 0xF4, 0x90, 0x80, 0x80])
+    # A lead byte after the start of another sequence.
+    decoded([0xE6, 0xE6, 0x97, 0xA5, 0xC3, 0xC3, 0xA9])
+  }
+}

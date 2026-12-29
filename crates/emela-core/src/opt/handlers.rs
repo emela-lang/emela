@@ -1186,8 +1186,10 @@ impl<'a> Used<'a> {
     /// Whether `var` holds a table, a handler or a tuple of handlers.
     fn is_evidence(&self, var: Local) -> bool {
         match self.m.ty(self.m.locals[var].ty) {
-            Type::Evidence | Type::Handler(_) => true,
-            Type::Tuple(ts) => ts.iter().all(|&t| matches!(self.m.ty(t), Type::Handler(_))),
+            Type::Evidence | Type::Handler(..) => true,
+            Type::Tuple(ts) => ts
+                .iter()
+                .all(|&t| matches!(self.m.ty(t), Type::Handler(..))),
             _ => false,
         }
     }

@@ -3,8 +3,8 @@ name: CI
 # The merge gate: runs on every pull request and on each group of the merge
 # queue. Branch protection requires `ci-ok` alone, which sums up the other jobs.
 #
-# A push to main runs too, but only builds: the merge queue already tested the
-# same commit. It is the one run that saves the Rust caches (`save-if`), since
+# A push to main runs too, but only builds, and keeps the `emela` binary for the
+# short path below: the merge queue already tested the same commit. It is the one run that saves the Rust caches (`save-if`), since
 # a cache saved on another ref is read only by that ref, while every ref reads
 # the caches of main. Saving them anywhere else only fills the 10 GB the
 # repository has for caches and pushes main's out.
@@ -17,6 +17,12 @@ name: CI
 # Windows. The tests on macOS are not part of the gate, since its runners are
 # scarce: macos.yml runs them on main every three hours. Changes that touch only
 # documentation skip everything but `ci-ok`.
+#
+# A pull request that changes only the Emela sources of core and std and the laws (`library`) takes
+# a short path: it runs the laws and the examples with the compiler that main built from its base
+# commit, which reads core and std from the checkout (`EMELA_LIB_DIR`, `[cmd.lib-dir]`). It skips
+# the build, the Rust tests and the playground. The merge queue runs them, so a snapshot that the
+# change breaks is caught there. Without that compiler, the pull request takes the full path.
 
 on:
   pull_request:
@@ -33,6 +39,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       code: ${{ steps.filter.outputs.code }}
+      library: ${{ steps.filter.outputs.library }}
       spec: ${{ steps.filter.outputs.spec }}
       grammar: ${{ steps.filter.outputs.grammar }}
       nix: ${{ steps.filter.outputs.nix }}
@@ -47,23 +54,58 @@ jobs:
           QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
         run: scripts/ci/changes.sh
 
-  # The compiler and its tests for Linux, built once for `rust` and `emela`.
-  build:
+  # The scripts that decide what runs and whether it passed. It runs on every change, whatever they
+  # decide about it, and beside `changes`, so that no job waits for it.
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test the scripts
+        run: scripts/ci/test.sh
+
+  # Formatting and clippy.
+  lint:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    uses: ./.github/workflows/ci-build.yml
+    uses: ./.github/workflows/ci-lint.yml
 
-  # The compiler's Rust code: lint and the test suite on Linux.
+  # The compiler built for the browser and for Windows, and programs run with it.
+  platforms:
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.library != 'true'
+    uses: ./.github/workflows/ci-platforms.yml
+
+  # The compiler and its tests for Linux, built once for `rust` and `emela`. A job that uses
+  # neither is not in those two, so that it does not wait for the build. The build does not wait for
+  # `changes` either: it looks at the change itself. Its output `compiler` is `base` when the change
+  # takes the short path, with the compiler of the base commit, and `built` when it built one.
+  build:
+    uses: ./.github/workflows/ci-build.yml
+    permissions:
+      contents: read
+      # Lists the runs of main and downloads the compiler one of them built.
+      actions: read
+
+  # `platforms` for a change that could have taken the short path, but had to build the compiler.
+  # Only `build` knows that, and the other changes do not wait for it.
+  platforms-late:
+    needs: [changes, build]
+    if: needs.changes.outputs.library == 'true' && needs.build.outputs.compiler == 'built'
+    uses: ./.github/workflows/ci-platforms.yml
+
+  # The test suite of the compiler, on Linux.
   rust:
     needs: [changes, build]
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.build.outputs.compiler == 'built'
     uses: ./.github/workflows/ci-rust.yml
 
-  # Emela programs run by the compiler: the examples, the laws, the playground, Windows.
+  # Emela programs run by the compiler: the examples and the laws.
   emela:
     needs: [changes, build]
     if: needs.changes.outputs.code == 'true'
     uses: ./.github/workflows/ci-emela.yml
+    with:
+      compiler: ${{ needs.build.outputs.compiler }}
 
   # The specification.
   spec:
@@ -87,22 +129,16 @@ jobs:
     if: needs.changes.outputs.grammar == 'true'
     uses: ./.github/workflows/ci-grammar.yml
 
-  # The one check branch protection requires. A skipped job (documentation only)
-  # counts as passed; any other result does not. The passing results are listed, not the failing
-  # ones: a job that no runner picked up ends as `abandoned`, neither `failure` nor `cancelled`.
+  # The one check branch protection requires. It passes when every job that the change needs
+  # succeeded (scripts/ci/ok.sh). A job that the change does not need is skipped.
   ci-ok:
     if: always()
-    needs: [changes, build, rust, emela, spec, nix]
+    needs: [changes, scripts, lint, platforms, build, platforms-late, rust, emela, spec, nix]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v7
       - name: Sum up the jobs
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: |
-          echo "$RESULTS"
-          for result in $RESULTS; do
-            case "$result" in
-              success | skipped) ;;
-              *) exit 1 ;;
-            esac
-          done
+          EVENT: ${{ github.event_name }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: scripts/ci/ok.sh

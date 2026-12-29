@@ -9,12 +9,12 @@
 //! Rule ID: subst (helper, not a rule)
 //! Theory: substitution in the let calculus, with capture avoidance and fresh locals
 //! Equation: e[x := v]
-//! Preconditions: v is trivial (a literal, a variable read, a function reference or a lambda) and
-//!                binds no local.
+//! Preconditions: v is trivial (a literal, a variable read or a function reference), so replacing
+//!                an occurrence does not move, duplicate or drop an evaluation; and v binds no
+//!                local, which a copy would bind a second time. The calling rule checks both.
 //! Postconditions: every free occurrence of x in e is v, and no other local changed.
 //! Preserves: evaluation order, effects, failures, suspension points, drop points.
-//! Deopt: v is not trivial, so replacing an occurrence could move, duplicate or drop its
-//!        evaluation; or v binds a local, which a copy would bind a second time.
+//! Deopt: none of its own.
 //! Budget: the size of the expression substituted, so a rule can refuse an unbounded copy.
 //! Measures: none of its own; the calling rule counts what it rewrote.
 //! ```
@@ -23,13 +23,13 @@
 //!
 //! A `Local` is bound at most once in the whole module ([`crate::ir`]). A module-wide unique name
 //! cannot be shadowed, so replacing reads of `x` in `e` can never be captured by a binder inside
-//! `e`: such a binder would be a second binding site for a local that already has one. Substitution
-//! needs no alpha-renaming of `e` itself, and [`Subst`] never allocates.
+//! `e`: such a binder would be a second binding site for a local that already has one. [`replace`]
+//! needs no alpha-renaming of `e` itself, and never allocates a local.
 //!
 //! Copying a tree *into another context* (β, δ, the range fusion) is the other direction: the
 //! copy's binders must not be the same locals as the original's, or the module would again have two
 //! binding sites. [`freshen`] is that mechanism: one old→new map, because uniqueness means there is
-//! no shadowing to track. [`subst`] refuses a value that binds a local instead of duplicating it.
+//! no shadowing to track.
 //!
 //! # Status
 //!
@@ -41,18 +41,6 @@
 use rustc_hash::FxHashMap;
 
 use crate::ir::{Expr, Lit, Local, Module, Pat, StrPart, TypeId};
-
-/// What one [`subst`] call changed.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct Subst {
-    /// Occurrences of the variable replaced.
-    pub replaced: u32,
-    /// Fresh locals allocated for copied binders. Always zero: [`subst`] allocates nothing, and a
-    /// caller that copies binders calls [`freshen`].
-    pub fresh: u32,
-    /// Whether the call was abandoned, leaving the expression unchanged.
-    pub deopt: bool,
-}
 
 /// Whether `e` may be evaluated more than once without changing the observable behaviour.
 ///
@@ -290,52 +278,14 @@ fn freshen_pat(p: &mut Pat, map: &FxHashMap<Local, Local>) {
     }
 }
 
-/// Replaces every occurrence of `var` in `e` by `value`, when that is conservative and sound.
-///
-/// The module that owns the locals is taken but not changed: substitution allocates nothing
-/// (`Subst::fresh` stays zero), and a caller that copies a tree with binders calls [`freshen`] on
-/// the copy.
-///
-/// The call deopts (`Subst::deopt`, expression unchanged) when `value` is not [`is_trivial`], and
-/// when it binds a local: copying it to a use would bind that [`Local`] a second time, which breaks
-/// the invariant that makes substitution capture-free. A trivial value is a literal, a variable
-/// read, a function reference or a lambda, so moving it to an occurrence never moves, duplicates or
-/// drops an evaluation. A variable with several uses is handled; with no occurrence the call
-/// changes nothing and does not deopt, because whether the binding may be removed (the dead-let
-/// half of ζ) is the calling rule's decision.
-pub fn subst(_m: &mut Module, e: &mut Expr, var: Local, value: &Expr) -> Subst {
-    if !is_trivial(value) {
-        return Subst {
-            deopt: true,
-            ..Subst::default()
-        };
-    }
-    if use_count(e, var) == 0 {
-        return Subst::default();
-    }
-    if binds_local(value) {
-        return Subst {
-            deopt: true,
-            ..Subst::default()
-        };
-    }
-    let mut replaced = 0;
-    replace(e, var, value, &mut replaced);
-    Subst {
-        replaced,
-        fresh: 0,
-        deopt: false,
-    }
-}
-
-/// The replacement of [`subst`], for a `value` that the caller knows it may copy.
+/// Replaces every read of `var` in `e` by `value`, an expression that the caller knows it may copy:
+/// no program can observe that it is evaluated again, and it binds no local.
 ///
 /// `()` stands for an evidence table where the callee uses none (`crate::ir::verify`), but it is no
 /// table to extend: a `provide` whose base becomes `()` extends the empty table instead.
-pub(in crate::opt) fn replace(e: &mut Expr, var: Local, value: &Expr, replaced: &mut u32) {
+pub(in crate::opt) fn replace(e: &mut Expr, var: Local, value: &Expr) {
     if matches!(e, Expr::Var(v) if *v == var) {
         *e = value.clone();
-        *replaced += 1;
         return;
     }
     if let Expr::Provide { base, .. } = e
@@ -343,48 +293,13 @@ pub(in crate::opt) fn replace(e: &mut Expr, var: Local, value: &Expr, replaced: 
         && matches!(base.as_deref(), Some(Expr::Var(v)) if *v == var)
     {
         *base = None;
-        *replaced += 1;
     }
-    crate::tail::for_each_child_mut(e, &mut |child| replace(child, var, value, replaced));
-}
-
-/// Whether `e` binds a local anywhere, so a copy of it would bind that local twice.
-///
-/// Only a lambda can appear inside a trivial value, but every binder form is checked so that this
-/// stays correct if [`is_trivial`] grows.
-fn binds_local(e: &Expr) -> bool {
-    match e {
-        Expr::Let { .. } | Expr::Lambda { .. } | Expr::Loop { .. } | Expr::With { .. } => {
-            return true;
-        }
-        Expr::Match { arms, .. } | Expr::Escape { arms, .. }
-            if arms.iter().any(|a| pat_binds(&a.pat)) =>
-        {
-            return true;
-        }
-        _ => {}
-    }
-    let mut found = false;
-    e.for_each_child(&mut |child| found |= binds_local(child));
-    found
-}
-
-fn pat_binds(p: &Pat) -> bool {
-    match p {
-        Pat::Bind(_) => true,
-        Pat::Ctor { fields, .. } => fields.iter().any(pat_binds),
-        Pat::Tuple(ps) => ps.iter().any(pat_binds),
-        Pat::List { elems, rest } => {
-            elems.iter().any(pat_binds) || rest.as_deref().is_some_and(pat_binds)
-        }
-        Pat::Wild | Pat::Lit(_) => false,
-    }
+    crate::tail::for_each_child_mut(e, &mut |child| replace(child, var, value));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::intrinsics::Builtin;
     use crate::ir::{Arm, BinOp, Callee, Lit, OpTy};
 
     /// `let var = value; body`.
@@ -437,30 +352,21 @@ mod tests {
         assert_eq!(use_count(&e, other), 0);
     }
 
-    /// `subst` replaces the reads and leaves the binding alone: locals are unique, so a read is the
-    /// only place the replacement can go.
+    /// `replace` replaces the reads and leaves the binding alone: locals are unique, so a read is
+    /// the only place the replacement can go.
     #[test]
-    fn subst_replaces_reads_only() {
+    fn replace_replaces_reads_only() {
         let mut m = Module::new();
         let x = m.local("x", TypeId::INT);
         let y = m.local("y", TypeId::INT);
         let mut e = add(Expr::Var(x), Expr::Var(x));
-        let done = subst(&mut m, &mut e, x, &Expr::Var(y));
-        assert_eq!(
-            done,
-            Subst {
-                replaced: 2,
-                fresh: 0,
-                deopt: false
-            }
-        );
+        replace(&mut e, x, &Expr::Var(y));
         assert_eq!(use_count(&e, x), 0);
         assert_eq!(use_count(&e, y), 2);
 
         // The binder is not a read, so substituting the bound variable cannot capture the binder.
         let mut binder = let_(x, Expr::Lit(Lit::Int(0)), Expr::Var(x));
-        let done = subst(&mut m, &mut binder, x, &Expr::Lit(Lit::Int(1)));
-        assert_eq!(done.replaced, 1);
+        replace(&mut binder, x, &Expr::Lit(Lit::Int(1)));
         let Expr::Let { var, value, body } = &binder else {
             panic!("the binding stayed a binding");
         };
@@ -479,88 +385,8 @@ mod tests {
             base: Some(Box::new(Expr::Var(ev))),
             bindings: Vec::new(),
         };
-        let done = subst(&mut m, &mut e, ev, &Expr::Lit(Lit::Unit));
-        assert_eq!(done.replaced, 1);
+        replace(&mut e, ev, &Expr::Lit(Lit::Unit));
         assert!(matches!(e, Expr::Provide { base: None, .. }), "{e:?}");
-    }
-
-    /// A call is not trivial, whatever the callee is: the expression stays as it was.
-    #[test]
-    fn a_non_trivial_value_deopts_without_changing_the_expression() {
-        let mut m = Module::new();
-        let x = m.local("x", TypeId::INT);
-        let mut e = Expr::Var(x);
-        let before = e.clone();
-        let value = call(&mut m);
-        let done = subst(&mut m, &mut e, x, &value);
-        assert!(done.deopt);
-        assert_eq!(done.replaced, 0);
-        assert_eq!(done.fresh, 0);
-        assert_eq!(e, before);
-    }
-
-    /// A builtin may have an effect, fail or suspend, so it is not a value to copy either.
-    #[test]
-    fn a_builtin_value_deopts() {
-        let mut m = Module::new();
-        let x = m.local("x", TypeId::INT);
-        let mut e = Expr::Var(x);
-        let before = e.clone();
-        let value = Expr::Builtin {
-            op: Builtin::StringLength,
-            ty_args: Vec::new(),
-            args: vec![Expr::Lit(Lit::String("a".to_owned()))],
-        };
-        let done = subst(&mut m, &mut e, x, &value);
-        assert!(done.deopt);
-        assert_eq!(e, before);
-    }
-
-    /// A `fail` ends the computation, so it is not trivial and is never moved to a use.
-    #[test]
-    fn a_fail_value_deopts() {
-        let mut m = Module::new();
-        let x = m.local("x", TypeId::INT);
-        let mut e = Expr::Var(x);
-        let before = e.clone();
-        let value = Expr::Fail(Box::new(Expr::Lit(Lit::Int(1))));
-        let done = subst(&mut m, &mut e, x, &value);
-        assert!(done.deopt);
-        assert_eq!(e, before);
-    }
-
-    /// Making a lambda allocates only, so it is trivial; copying it would duplicate its binder,
-    /// which `subst` refuses: `freshen` is the copying mechanism.
-    #[test]
-    fn a_lambda_value_that_binds_a_local_deopts() {
-        let mut m = Module::new();
-        let x = m.local("x", TypeId::INT);
-        let p = m.local("p", TypeId::INT);
-        let ty = m.fn_type(Vec::new(), TypeId::INT);
-        let mut e = Expr::Var(x);
-        let before = e.clone();
-        let value = Expr::Lambda {
-            params: vec![p],
-            ty,
-            body: Box::new(Expr::Lit(Lit::Int(1))),
-            suspends: false,
-        };
-        assert!(is_trivial(&value));
-        let done = subst(&mut m, &mut e, x, &value);
-        assert!(done.deopt);
-        assert_eq!(e, before);
-    }
-
-    /// No occurrence is not a deopt: the caller decides whether the binding may go.
-    #[test]
-    fn a_missing_variable_changes_nothing() {
-        let mut m = Module::new();
-        let x = m.local("x", TypeId::INT);
-        let y = m.local("y", TypeId::INT);
-        let mut e = Expr::Var(y);
-        let done = subst(&mut m, &mut e, x, &Expr::Lit(Lit::Unit));
-        assert_eq!(done, Subst::default());
-        assert_eq!(e, Expr::Var(y));
     }
 
     /// The boundaries `is_trivial` is trusted for.
