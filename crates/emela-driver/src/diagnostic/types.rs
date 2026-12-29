@@ -38,6 +38,10 @@ impl Diagnostic {
                 format!("capability `{cap}` leaves the `with` that made it"),
                 "made here; it ends with this `with`".to_owned(),
             ),
+            emela_types::LeakFrom::AliasedCall => (
+                format!("capability `{cap}` leaves the call that it was passed to"),
+                "passed here; it ends with this call".to_owned(),
+            ),
             emela_types::LeakFrom::Call(callee) => (
                 if callee == "the function" {
                     format!("capability `{cap}` leaves the function that received it")
@@ -69,6 +73,11 @@ impl Diagnostic {
             && !made.is_empty()
         {
             out = out.with_label(at, made);
+        }
+        if *from == emela_types::LeakFrom::AliasedCall {
+            out = out.with_note(
+                "an effect alias passed as an argument is a capability for that call only",
+            );
         }
         out
     }

@@ -2062,7 +2062,11 @@ impl BodyInfer<'_> {
                     ExprKind::With { handlers, .. } => handlers.get(item as usize).map(|i| i.span),
                     _ => None,
                 };
-                (LeakFrom::With, made_at)
+                let from = match program.aliased_call(with) {
+                    Some(_) => LeakFrom::AliasedCall,
+                    None => LeakFrom::With,
+                };
+                (from, made_at)
             }
             CapId::Named { provider, .. } => match &program.exprs[provider].kind {
                 ExprKind::With { handlers, .. } => (

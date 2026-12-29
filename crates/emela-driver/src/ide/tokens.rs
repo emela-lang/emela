@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use emela_resolve::hir::{ExprKind, LocalId, PatKind, Res, Stmt};
+use emela_resolve::hir::{ExprKind, LocalId, LocalKind, PatKind, Res, Stmt};
 use emela_types::Ty;
 use line_index::TextRange;
 
@@ -67,7 +67,7 @@ pub(crate) fn semantic_tokens(
     capabilities.extend(
         hir.locals
             .iter()
-            .filter(|(_, l)| l.kind == emela_resolve::hir::LocalKind::EffectAlias)
+            .filter(|(_, l)| matches!(l.kind, LocalKind::EffectAlias | LocalKind::AliasArgument))
             .map(|(local, _)| local),
     );
     let bindings = capabilities.iter().filter_map(|&local| {
@@ -80,7 +80,8 @@ pub(crate) fn semantic_tokens(
         {
             Some(expr.span.range)
         }
-        // A reference to an effect alias is lowered to its own `use X`.
+        // A reference to an effect alias is lowered to its own `use X`, or as an argument to a
+        // local of its own.
         ExprKind::Use { .. }
             if expr.span.module == module
                 && hir.alias_uses.get(id).copied().flatten().is_some() =>

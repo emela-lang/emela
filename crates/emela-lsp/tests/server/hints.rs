@@ -212,3 +212,93 @@ fn greet() {
     );
     client.shutdown();
 }
+
+/// An effect alias written as an argument (`[effect.use]`) has the hover, the definition and the
+/// rename of the alias, and the call has the hints that its type gives it. Nothing shows the
+/// capability that is made for the call, whose R would be a name that is not in the program.
+#[test]
+fn effect_aliases_as_arguments() {
+    let src = "effect Logger {
+  fn info(msg: String) -> ()
+}
+
+effect Audit of Logger
+
+fn size(log: use Logger) -> Int { 1 }
+
+fn greet() {
+  log <- Logger
+  audit <- Audit
+  log.info(\"a\")
+  x = size(log)
+  audit |> size
+  size(log:)
+}
+";
+    let files = [("/app/Pome.toml", ""), (MAIN, src)];
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    let text = |hover: Option<lsp::Hover>| match hover.map(|h| h.contents) {
+        Some(lsp::HoverContents::Markup(m)) => m.value,
+        other => panic!("{other:?}"),
+    };
+    // As the receiver of an operation, by position, with the label alone.
+    for (line, col) in [(11, 2), (12, 11), (14, 7)] {
+        let hover = client.hover(MAIN, line, col).unwrap();
+        assert_eq!(hover.range, Some(range((line, col), (line, col + 3))));
+        assert_eq!(
+            text(Some(hover)),
+            "```emela\nuse Logger\ncapabilities: Logger\nuses { Logger }\n```"
+        );
+        let definition = client.definition(MAIN, line, col).unwrap();
+        assert_eq!(definition.range, range((9, 2), (9, 5)));
+        let edit = |s, e, text: &str| (MAIN.to_owned(), range(s, e), text.to_owned());
+        assert_eq!(
+            client.rename(MAIN, line, col, "l"),
+            Ok(vec![
+                edit((9, 2), (9, 5), "l"),
+                edit((11, 2), (11, 5), "l"),
+                edit((12, 11), (12, 14), "l"),
+                edit((14, 7), (14, 10), "log: l"),
+            ])
+        );
+    }
+    // On the left of a pipe, for a label.
+    assert_eq!(
+        text(client.hover(MAIN, 13, 2)),
+        "```emela\nuse Audit\ncapabilities: Audit\nuses { Audit }\n```"
+    );
+    // The function and the call.
+    assert_eq!(
+        text(client.hover(MAIN, 12, 7)),
+        "```emela\nsize: fn(use Logger) -> Int\n```"
+    );
+    assert_eq!(
+        text(client.hover(MAIN, 14, 6)),
+        "```emela\nInt\nuses { Logger }\n```"
+    );
+    let hint = |line, col, label: &str, padding| (line, col, label.to_owned(), padding);
+    assert_eq!(
+        client.inlay_hints(MAIN).unwrap(),
+        [
+            hint(8, 10, "-> Int uses { Logger, Audit }", true),
+            hint(11, 15, "uses { Logger }", true),
+            hint(12, 3, ": Int", false),
+            hint(12, 15, "uses { Logger }", true),
+            hint(13, 15, "uses { Audit }", true),
+            hint(14, 12, "uses { Logger }", true),
+        ]
+    );
+    assert_eq!(
+        client.semantic_tokens(MAIN, None).unwrap(),
+        [
+            cap(6, 8, 3),
+            cap(9, 2, 3),
+            cap(10, 2, 5),
+            cap(11, 2, 3),
+            cap(12, 11, 3),
+            cap(13, 2, 5),
+            cap(14, 7, 3),
+        ]
+    );
+    client.shutdown();
+}

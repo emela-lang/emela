@@ -250,6 +250,7 @@ impl Hints<'_> {
         if !shows(ty) {
             return;
         }
+        let ty = crate::ide::hover::shown_ty(&self.program.hir, ty);
         let params = self.params(data.span.range.start());
         let label = format!(
             ": {}",
@@ -258,12 +259,14 @@ impl Hints<'_> {
         self.push(data.span.range.end(), label, HintKind::Type);
     }
 
-    /// Calls including pipes. Nothing is shown if both are empty.
+    /// Calls including pipes. Nothing is shown if both are empty. A call with an effect alias as an
+    /// argument is the body of a `with` (`[effect.use]`), whose E and R are shown.
     fn call_effects(&mut self, expr: ExprId) {
         let hir = &self.program.hir;
         let e = &hir.exprs[expr];
+        let call = hir.aliased_call(expr).unwrap_or(expr);
         let is_call = matches!(
-            e.kind,
+            hir.exprs[call].kind,
             ExprKind::Call { .. }
                 | ExprKind::Binary {
                     op: BinaryOp::Pipe,
@@ -277,6 +280,7 @@ impl Hints<'_> {
         let empty = Row::empty();
         let errors = types.errors.get(expr).unwrap_or(&empty);
         let effects = types.effects.get(expr).unwrap_or(&empty);
+        let effects = crate::ide::hover::shown_row(hir, effects);
         if errors.is_empty() && effects.is_empty() {
             return;
         }

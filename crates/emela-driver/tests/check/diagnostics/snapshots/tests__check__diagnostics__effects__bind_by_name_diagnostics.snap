@@ -2,12 +2,12 @@
 source: crates/emela-driver/tests/check/diagnostics/effects.rs
 expression: "render(&analysis.diagnostics, &analysis.sources, false)"
 ---
-error[E4404]: `state` is an effect alias, not a value: only `state.op(...)` and `state.op` can be written
-    ╭─[ main.emel:34:12 ]
+error[E4404]: `state` is an effect alias, not a value: only `state.op(...)`, `state.op` and an argument `f(state)` can be written
+    ╭─[ main.emel:34:14 ]
     │
- 34 │   _ = show(state)
-    │            ──┬──  
-    │              ╰──── 
+ 34 │   _ = show({ state })
+    │              ──┬──  
+    │                ╰──── 
 ────╯
    = help: to pass the capability that provides `State[Int]`, bind it: `with state = State[Int] { ... }`
 

@@ -5,8 +5,12 @@
 //! (spec 9.3).
 
 use emela_resolve::ModuleId;
-use emela_resolve::hir::{DefId, DefKind, ExprKind, Item, LocalKind, RefTarget, Res};
-use emela_types::{CapId, Row, RowElem, SetKind, Supplier, Ty, TyParam};
+use emela_resolve::hir::{
+    DefId, DefKind, ExprId, ExprKind, Item, LocalKind, Program, RefTarget, Res,
+};
+use emela_types::{
+    CapElem, CapId, ProgramTypes, Row, RowElem, SetKind, Supplier, Tag, Ty, TyParam,
+};
 use line_index::{TextRange, TextSize};
 
 use crate::check::analysis::Analysis;
@@ -313,7 +317,9 @@ fn hover_type(
         .exprs
         .iter()
         .filter(|(_, e)| e.span.module == module && contains(e.span.range))
-        .min_by_key(|(_, e)| e.span.range.len());
+        // The `with` that a call with an effect alias as an argument is lowered to has the range of
+        // the call, and the E and R of what is written.
+        .min_by_key(|&(id, e)| (e.span.range.len(), hir.aliased_call(id).is_none()));
 
     // A name that refers to a definition is no expression in an import, a pattern, a type or an
     // item of a `with`, and is then inside the expression or the local found above, if any.
@@ -343,7 +349,7 @@ fn hover_type(
             } else {
                 scope
             };
-            let ty = scope.shift_ty(ty);
+            let ty = scope.shift_ty(&shown_ty(hir, ty));
             Some(HoverInfo {
                 range: data.span.range,
                 contents: code(&format!(
@@ -365,8 +371,10 @@ fn hover_type(
                         sig.scheme.display(cons),
                     )
                 }
-                ExprKind::Path(Res::Local(local)) => {
-                    let ty = scope.shift_ty(types.locals.get(*local)?);
+                ExprKind::Path(Res::Local(local))
+                    if hir.locals[*local].kind != LocalKind::AliasArgument =>
+                {
+                    let ty = scope.shift_ty(&shown_ty(hir, types.locals.get(*local)?));
                     format!(
                         "{}: {}{}",
                         hir.locals[*local].name,
@@ -375,7 +383,12 @@ fn hover_type(
                     )
                 }
                 _ => {
-                    let ty = scope.shift_ty(types.exprs.get(expr)?);
+                    let alias = alias_at(hir, types, expr);
+                    let ty = match &alias {
+                        Some((ty, _)) => ty.clone(),
+                        None => shown_ty(hir, types.exprs.get(expr)?),
+                    };
+                    let ty = scope.shift_ty(&ty);
                     // Suspend operations on capability values (`clock.sleep`).
                     let prefix = types
                         .ops
@@ -394,7 +407,13 @@ fn hover_type(
                             errors.display_with(cons, &scope.params)
                         ));
                     }
-                    let effects = types.effects.get(expr).cloned().unwrap_or_else(Row::empty);
+                    let effects = match alias {
+                        Some((_, effects)) => effects,
+                        None => types
+                            .effects
+                            .get(expr)
+                            .map_or_else(Row::empty, |row| shown_row(hir, row)),
+                    };
                     if !effects.is_empty() {
                         let effects = scope.shift_row(&effects);
                         text.push_str(&format!(
@@ -412,6 +431,70 @@ fn hover_type(
         }
         _ => None,
     }
+}
+
+/// The effect that the capability `cap` stands for, if it is that of an effect alias written as an
+/// argument: E of the `with h = E { f(h) }` that the call `f(x)` means (`[effect.use]`). h is
+/// written nowhere, so the types and sets that the language server shows name E in its place, as
+/// they do where the alias is the receiver of an operation.
+fn aliased_effect(hir: &Program, cap: &CapElem) -> Option<Tag> {
+    let CapId::Item { with, item } = cap.id else {
+        return None;
+    };
+    hir.aliased_call(with)?;
+    let ExprKind::With { handlers, .. } = &hir.exprs[with].kind else {
+        return None;
+    };
+    match handlers.get(item as usize)?.res {
+        Res::Def(label) if hir.label_base(label).is_some() => Some(Tag::new(label)),
+        _ => Some(cap.tag.clone()),
+    }
+}
+
+/// `row` as it is shown, with the effects of [`aliased_effect`].
+pub(crate) fn shown_row(hir: &Program, row: &Row) -> Row {
+    Row::from_elems(row.elems().iter().map(|e| match e {
+        RowElem::Cap(cap) => aliased_effect(hir, cap).map_or_else(|| e.clone(), RowElem::Tag),
+        e => e.clone(),
+    }))
+    .map_tys(|ty| shown_ty(hir, ty))
+}
+
+/// `ty` as it is shown, with the effects of [`aliased_effect`].
+pub(crate) fn shown_ty(hir: &Program, ty: &Ty) -> Ty {
+    match ty {
+        Ty::Cap(tags, caps) => Ty::Cap(
+            tags.iter()
+                .map(|t| t.map_args(|a| shown_ty(hir, a)))
+                .collect(),
+            shown_row(hir, caps),
+        ),
+        Ty::Set(kind, row) => Ty::Set(*kind, shown_row(hir, row)),
+        Ty::Fn(f) => Ty::func_sets(
+            f.params.iter().map(|p| shown_ty(hir, p)),
+            shown_ty(hir, &f.ret),
+            shown_row(hir, &f.fails),
+            shown_row(hir, &f.uses),
+        ),
+        ty => ty.map_children(|child| shown_ty(hir, child)),
+    }
+}
+
+/// The type of an effect alias at the reference `expr` to it as an argument, and its R: those of
+/// the alias as the receiver of an operation. `None` for any other expression.
+fn alias_at(hir: &Program, types: &ProgramTypes, expr: ExprId) -> Option<(Ty, Row)> {
+    let ExprKind::Path(Res::Local(local)) = hir.exprs[expr].kind else {
+        return None;
+    };
+    if hir.locals[local].kind != LocalKind::AliasArgument {
+        return None;
+    }
+    let Ty::Cap(_, caps) = types.locals.get(local)? else {
+        return None;
+    };
+    let effect = caps.caps().find_map(|cap| aliased_effect(hir, cap))?;
+    let row = Row::of_tag(effect.clone());
+    Some((Ty::cap([effect], row.clone()), row))
 }
 
 /// The definition whose name is at `offset`, with the range of the name. That of an inner handler

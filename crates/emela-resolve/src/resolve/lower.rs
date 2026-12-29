@@ -151,7 +151,9 @@ enum UseForm {
     Binding(LocalId),
     /// `x: T = use E`.
     Annotated(LocalId),
-    /// Anywhere else: an argument, an element, a return value.
+    /// An argument of a call, where an effect alias can be written.
+    Argument,
+    /// Anywhere else: an element, a return value, an argument of a constructor.
     Value,
 }
 

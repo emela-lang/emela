@@ -1705,14 +1705,14 @@ fn use_alone() -> String {
 fn alias_with_uses_by_name() -> String {
   with PrimaryDb {
     d <- Db
-    "#{show(d)} #{write_side()}"
+    "#{show({ d })} #{write_side()}"
   }
 }
 
 fn alias_alone() -> String {
   with PrimaryDb {
     d <- Db
-    "#{show(d)} #{d.name()}"
+    "#{show({ d })} #{d.name()}"
   }
 }
 
@@ -1781,7 +1781,7 @@ fn forms() {
 
 fn helps() {
   state <- State[Int]
-  _ = show(state)
+  _ = show({ state })
   fixed = use State[Int]
   _ = show(fixed)
   typed: use State[Int] = use State[Int]

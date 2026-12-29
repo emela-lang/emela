@@ -1715,7 +1715,8 @@ impl<'a> BodyInfer<'a> {
                 | ExprKind::Lambda { .. }
                 | ExprKind::List { .. }
                 | ExprKind::With { .. }
-        ) {
+        ) && program.aliased_call(rhs).is_none()
+        {
             return None;
         }
         self.ctx.push_hint(e.span);

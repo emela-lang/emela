@@ -291,7 +291,13 @@ impl Uses<'_> {
                         }
                     }
                 }
-                self.expr(*body, not_tail(NotTail::WithBody));
+                let pos = match program.program.alias_argument(handlers) {
+                    Some((name, item)) => {
+                        Some((NotTail::AliasArgument(name.into()), item.span.range))
+                    }
+                    None => not_tail(NotTail::WithBody),
+                };
+                self.expr(*body, pos);
             }
             ExprKind::Lambda { body, .. } => self.expr(*body, not_tail(NotTail::Lambda)),
             _ => {

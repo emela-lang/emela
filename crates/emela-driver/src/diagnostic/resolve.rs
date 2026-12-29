@@ -263,6 +263,9 @@ impl Diagnostic {
                     emela_resolve::DeprecatedRewrite::Binding { alias } => {
                         format!("write `{alias} <- {effect}`")
                     }
+                    emela_resolve::DeprecatedRewrite::Argument => {
+                        format!("write `x <- {effect}` before the call, and pass `x`")
+                    }
                     emela_resolve::DeprecatedRewrite::Named { name } => format!(
                         "write `{name} <- {effect}`, or bind it: `with {name} = {effect} {{ ... }}`"
                     ),
@@ -289,7 +292,7 @@ impl Diagnostic {
                     Severity::Error,
                     code::EFFECT_ALIAS_MISUSE,
                     format!(
-                        "`{name}` is an effect alias, not a value: only `{name}.op(...)` and `{name}.op` can be written"
+                        "`{name}` is an effect alias, not a value: only `{name}.op(...)`, `{name}.op` and an argument `f({name})` can be written"
                     ),
                 )
             }
@@ -540,6 +543,9 @@ pub(crate) fn why_not_tail(reason: &NotTail) -> String {
             "it is inside the target of the escape that this `?T?` stands for".to_owned()
         }
         NotTail::WithBody => "the body of a `with` is not in tail position".to_owned(),
+        NotTail::AliasArgument(alias) => format!(
+            "`{alias}` is an effect alias: a call that takes one as an argument is in the body of a `with`, which is not in tail position"
+        ),
         NotTail::Lambda => "it is inside this anonymous function".to_owned(),
         NotTail::LocalFn => "it is inside this local function".to_owned(),
         NotTail::Loop(inner) => format!("it is inside loop `{inner}`"),

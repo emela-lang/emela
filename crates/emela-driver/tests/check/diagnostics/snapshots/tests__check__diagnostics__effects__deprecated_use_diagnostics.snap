@@ -36,6 +36,6 @@ warning[W4401]: `use Logger` as an expression is deprecated
     │        ─────┬────  
     │             ╰────── 
 ────╯
-   = help: write `x <- Logger`, or bind it: `with x = Logger { ... }`
+   = help: write `x <- Logger` before the call, and pass `x`
 
 4 warnings
