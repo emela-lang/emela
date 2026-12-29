@@ -77,8 +77,8 @@ jobs:
       #   `targets::backends::`, `targets::profile::`, `targets::wasm::`, `opt::` except `*_on_js`,
       #   and `targets::c::` except `assert_shows_both_sides_with_inspect`, which also runs on JS.
       # - the per-target `native` and `wasm` tests of `emela-driver::tests` in `runtime::task::`,
-      #   `targets::suspend_parity::`, `stdlib::file_system::`, `runtime::trait_calls::`, and
-      #   `runtime::test_runner::`.
+      #   `targets::suspend_parity::`, `stdlib::command::`, `stdlib::file_system::`,
+      #   `runtime::trait_calls::`, and `runtime::test_runner::`.
       # - `targets::http_service::`, which runs the JS output but always with `node`.
       # - `targets::wasm_examples::skipped_examples_still_fail` and `skip_categories_are_explained`
       #   (WASM-only skip checks) and `example_tests_give_the_same_results_on_js_and_wasm` (examples
@@ -127,7 +127,7 @@ jobs:
           | (test(/^targets::c::/) & !test(/^targets::c::assert_shows_both_sides_with_inspect$/))
           | test(/^runtime::(task|test_runner)::.*::(native|wasm)$/)
           | test(/^targets::suspend_parity::.*::(native|wasm)$/)
-          | test(/^(stdlib::file_system|runtime::trait_calls)::.*::native$/)
+          | test(/^(stdlib::(command|file_system)|runtime::trait_calls)::.*::native$/)
           | test(/^targets::wasm_examples::(skipped_examples_still_fail|skip_categories_are_explained|example_tests_give_the_same_results_on_js_and_wasm)$/)))
           - binary_id(emela-cli::bin/emela)
           - (binary_id(emela-cli::tests) & (test(/^process::.*::(native|wasm)$/)

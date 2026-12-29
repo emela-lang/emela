@@ -1,0 +1,44 @@
+exit: 0
+--- stdout
+git ["status", "-s"] None
+["log"] Some("b")
+False True
+new
+True False
+False False
+True False
+True
+environment
+True False
+True
+False False
+True
+False True
+True
+defects
+defect: Command.with_max_output was given 0, which is less than 1
+defect: Command.with_max_output was given -3, which is less than 1
+answers
+ProgramNotFound git
+Output(status: Exited(code: 0), stdout: Bytes.hex("6f7574"), stderr: Bytes.hex(""))
+OutputTooLarge yes 67108864
+OutputTooLarge yes 7
+CommandFailure sh no
+UnexpectedExit cc Exited(code: 5) "e\n"
+True
+Output(status: Exited(code: 0), stdout: Bytes.hex("6f7574"), stderr: Bytes.hex(""))
+1
+Signaled(signal: 9) False
+UnexpectedExit a Signaled(signal: 9) ""
+True False
+no answer
+defect: TestCommand has no answer for `git log -1 --format=%H a@b:c+d,e_f/g.h`
+defect: TestCommand has no answer for `'a b' '' 'it'\''s' '$HOME' 'é'`
+decoded
+""
+"aé日🎉\n"
+"�a�b�"
+"�a�b�"
+"���a���b����"
+"�日�é"
+--- stderr
