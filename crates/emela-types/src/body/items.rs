@@ -51,6 +51,8 @@ pub(crate) struct ItemInst {
     /// The handler member that the item opens, once it is found
     /// ([`crate::decl::layer::OpenedMember`]).
     pub(crate) member: Option<crate::decl::layer::OpenedMember>,
+    /// The effect or the label whose provider the item binds (`x = E`, `[effect.with]`).
+    pub(crate) bound: Option<Tag>,
 }
 
 /// The place of `A` in `Generator[Y, I, A, E, R]` (`[api.std.generator]`).
@@ -144,6 +146,7 @@ impl BodyInfer<'_> {
             of_for: false,
             reported: false,
             member: None,
+            bound: None,
         }
     }
 
@@ -558,6 +561,11 @@ impl ItemsInsts<'_> {
             .items
             .get(expr)
             .map(|insts| insts.iter().map(|i| i.member.clone()).collect())
+            .unwrap_or_default();
+        insts.bound = self
+            .items
+            .get(expr)
+            .map(|insts| insts.iter().map(|i| i.bound.clone()).collect())
             .unwrap_or_default();
         insts.with_layer_caps = self.with_layer_caps.get(expr).cloned().unwrap_or_default();
         insts

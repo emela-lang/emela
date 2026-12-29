@@ -485,6 +485,18 @@ pub struct WithItem {
 }
 
 impl WithItem {
+    /// The effect or the label whose provider the item binds to its name (`x = E`, `x = L`,
+    /// `[effect.with]`). Such an item opens nothing: it gives the capability that provides the
+    /// effect by name another identity.
+    pub fn bound_effect(&self, program: &Program) -> Option<DefId> {
+        match (self.bind, self.by, self.res) {
+            (Some(_), None, Res::Def(def)) if program.defs[def].kind == DefKind::Effect => {
+                Some(def)
+            }
+            _ => None,
+        }
+    }
+
     /// The handler or layer that supplies the item (the right of `by`, else `res`), with the
     /// arguments written after it.
     pub fn supplier(&self) -> (Res, Option<&SupplyArgs>) {

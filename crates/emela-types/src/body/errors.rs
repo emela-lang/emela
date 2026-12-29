@@ -1686,10 +1686,10 @@ impl BodyInfer<'_> {
         }
     }
 
-    /// The first bound item of the effect of `elem` in a `with` on the way from `expr` to the
+    /// The first bound item that opens a handler of the effect of `elem` in a `with` on the way from `expr` to the
     /// origin of `elem` ([`Self::origin_of`]), searched for as [`Self::under_platform`] does. A
-    /// bound item provides nothing by name (`[effect.with]`), so E4301 names it. The search stays
-    /// inside the body being reported.
+    /// bound item provides nothing by name (`[effect.with]`), so E4301 names it, but not an item
+    /// `x = E`, which requires the effect. The search stays inside the body being reported.
     fn bound_provider(
         &self,
         rows: &SparseMap<ExprId, Row>,
@@ -1714,7 +1714,8 @@ impl BodyInfer<'_> {
                 let found = entries.iter().find_map(|e| {
                     let item = &handlers[e.origin];
                     let local = item.bind?;
-                    (!e.named && e.effect.def == tag.def).then(|| BoundItem {
+                    let opens = !matches!(e.supplier, crate::decl::layer::Supplier::Effect(_));
+                    (opens && !e.named && e.effect.def == tag.def).then(|| BoundItem {
                         span: item.span,
                         name: program.locals[local].name.clone(),
                         effect: program.defs[tag.def].name.clone(),

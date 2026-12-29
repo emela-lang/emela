@@ -803,8 +803,7 @@ fn old_use_clause_is_rewritten() {
 }
 
 /// W4401 (`[effect.use]`): `(use E).op(...)` and `x = use E` used only as a receiver are rewritten
-/// to effect aliases. A binding used otherwise gets no quick fix, since an alias would not mean the
-/// same. The rewritten program has no W4401 left.
+/// to effect aliases. A binding used otherwise is not, since an alias would not mean the same. The rewritten program has no W4401 left.
 #[test]
 fn deprecated_uses_are_rewritten_to_effect_aliases() {
     let prelude = "effect Logger {\n  fn info(msg: String) -> ()\n}\n\nhandler Quiet: Logger {\n  fn info(msg) { () }\n}\n\n";
@@ -873,10 +872,84 @@ fn deprecated_uses_are_rewritten_to_effect_aliases() {
     assert_clean(&edited, &[]);
     assert_eq!(deprecated(&edited), 0);
 
-    // Inside a later `with`, an alias could reach another handler: no quick fix.
+    // Inside a later `with`, an alias could reach another handler: it is bound instead.
     let text =
         format!("{prelude}fn f() {{\n  log = use Logger\n  with Quiet {{ log.info(\"a\") }}\n}}\n");
-    assert!(fixes(&text, "use Logger", &[]).is_empty());
+    let actions = fixes(&text, "use Logger", &[]);
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].title, "Bind `log` with `with log = Logger`");
+}
+
+/// W4401 (`[lsp.code-action]`): the statements after `x = use E`, up to the end of its block, are
+/// enclosed in `with x = E { ... }`, with the type arguments as written. The lines of a string
+/// stay as they are, and comments stay with the statements.
+#[test]
+fn a_deprecated_use_is_bound_by_a_named_item() {
+    let prelude = "import Std.State.{State}\nimport Std.Task.{Tasks}\n\neffect Logger {\n  fn info(msg: String) -> ()\n}\n\nfn keep(log: use Logger) -> Int {\n  log.info(\"kept\")\n  1\n}\n\nfn read(s: use State[Int]) -> Int { s.get() }\n\n";
+    for (body, title, fixed) in [
+        (
+            "  log = use Logger\n\n  # Keeps it.\n  n = keep(log)\n  n + 1 # the value\n",
+            "Bind `log` with `with log = Logger`",
+            "  with log = Logger {\n\n    # Keeps it.\n    n = keep(log)\n    n + 1 # the value\n  }\n",
+        ),
+        (
+            "  s = use State[Int]\n  read(s)\n",
+            "Bind `s` with `with s = State[Int]`",
+            "  with s = State[Int] {\n    read(s)\n  }\n",
+        ),
+        (
+            "  if True {\n    log = use Logger\n    keep(log)\n  } else {\n    0\n  }\n",
+            "Bind `log` with `with log = Logger`",
+            "  if True {\n    with log = Logger {\n      keep(log)\n    }\n  } else {\n    0\n  }\n",
+        ),
+    ] {
+        let text = format!("{prelude}fn f() {{\n{body}}}\n");
+        let actions = fixes(&text, "use Logger\n", &[]);
+        let actions = if actions.is_empty() {
+            fixes(&text, "use State[Int]\n", &[])
+        } else {
+            actions
+        };
+        assert_eq!(actions.len(), 1, "{text}");
+        assert_eq!(actions[0].title, title);
+        let edited = apply(&text, &actions[0]);
+        assert!(
+            edited.ends_with(&format!("fn f() {{\n{fixed}}}\n")),
+            "{edited}"
+        );
+        assert_clean(&edited, &[]);
+        let (analysis, _, _) = checked(&edited, &[]);
+        assert!(analysis.diagnostics.is_empty(), "{edited}");
+    }
+
+    // The new lines end as those of the file do.
+    let text =
+        format!("{prelude}fn f() {{\n  log = use Logger\n  keep(log)\n}}\n").replace('\n', "\r\n");
+    let edited = apply(&text, &fixes(&text, "use Logger\r", &[])[0]);
+    assert!(
+        edited.ends_with("  with log = Logger {\r\n    keep(log)\r\n  }\r\n}\r\n"),
+        "{edited}"
+    );
+
+    // No statement follows, the type arguments are missing, there is an annotation, or `use E` is
+    // not bound to a name.
+    for (body, at) in [
+        ("  log = use Logger\n", "use Logger\n"),
+        ("  s = use State\n  read(s)\n", "use State\n"),
+        (
+            "  log: use Logger = use Logger\n  keep(log)\n",
+            "use Logger\n",
+        ),
+        ("  keep(use Logger)\n", "use Logger)\n"),
+    ] {
+        let text = format!("{prelude}fn f() {{\n{body}}}\n");
+        assert!(
+            !fixes(&text, at, &[])
+                .iter()
+                .any(|a| a.title.starts_with("Bind ")),
+            "{text}"
+        );
+    }
 }
 
 /// E4108 (`[lsp.code-action]`): `()` is added after the name of the item, and after its type
@@ -893,8 +966,8 @@ fn items_without_parentheses_get_them() {
         ),
         (
             "Task.Tasks",
-            "fn f() {\n  with tasks = Task.Tasks { () }\n}\n",
-            "with tasks = Task.Tasks() {",
+            "fn f() {\n  with Task.Tasks { () }\n}\n",
+            "with Task.Tasks() {",
         ),
         (
             "Files.Scratch",
