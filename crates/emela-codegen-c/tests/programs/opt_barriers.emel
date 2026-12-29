@@ -1,0 +1,72 @@
+# [dyn.order] [dyn.defect] [dyn.with] [api.std.array] [target.number]
+import Std.Array.{Array}
+import Std.Task.{Tasks}
+import Std.Cause
+import Std.Exit.{Exit, Success, Failure}
+
+effect Mark {
+  suspend fn mark(s: String) -> String
+}
+
+handler Bang: Mark {
+  release {
+    dbg("close")
+    ()
+  }
+
+  fn mark(s) {
+    with tasks = Tasks() { tasks.start(|| "#{s}!").join() }
+  }
+}
+
+# The tail survives a suspending call and the caller keeps the entire old list.
+fn rewrite(xs: List[String]) -> List[String] uses { Mark } {
+  m <- Mark
+  xs match {
+    [] -> []
+    [x, ..rest] -> [m.mark(x), ..rewrite(rest)]
+  }
+}
+
+# Forwarding xs into the tuple would move both prints past the division.
+fn pair(n: Int) -> (Int, List[Int]) {
+  xs = List.map([1, 2], |i| dbg(i))
+  (n / n, xs)
+}
+
+# The inner map fails on the second element. The outer map would fail on the first.
+fn competing(a: Array[Int]) -> Array[Int] {
+  Array.map(Array.map(a, |x| 1 / x), |i| Array.size(Array.set(a, i + 1, 0)))
+}
+
+# A closure holds the old array across a loop that can write in place.
+fn fill(a: Array[Int], n: Int) -> Array[Int] {
+  loop go(i: 0, a:) { if i == n { a } else { go(i + 1, Array.set(a, i, i + 10)) } }
+}
+
+fn main() {
+  xs = dbg(["a", "b"])
+  with Bang() { dbg(rewrite(xs)) }
+  dbg(xs)
+  a = dbg(Array.from_list([1, 0]))
+  read = || Array.to_list(a)
+  dbg(fill(a, 2))
+  dbg(read())
+  dbg(Exit.attempt(|| with Bang() { pair(0) }) match {
+    Success(_) -> "unexpected"
+    Failure(c) -> Cause.to_string(c)
+  })
+  dbg(Exit.attempt(|| competing(a)) match {
+    Success(_) -> "unexpected"
+    Failure(c) -> Cause.to_string(c)
+  })
+  dbg(Exit.attempt(|| fill(a, 3)) match {
+    Success(_) -> "unexpected"
+    Failure(c) -> Cause.to_string(c)
+  })
+  dbg(read())
+  # (2^27+1)(2^27-1) rounds to 2^54 before the subtraction. Contracting gives -1.
+  b = dbg(Array.from_list([134217729.0]))
+  dbg(Array.fold(Array.map(b, |x| x * 134217727.0), -18014398509481984.0, |s, y| s + y))
+  ()
+}
