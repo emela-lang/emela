@@ -18,10 +18,12 @@
 //!           λx. a                       →  λx. ⊥                 no value of the type of x is made
 //!           H { op = λx. a }            →  H { op = λx. ⊥ }      no code that can run calls op
 //!           where ⊥ is a `panic` that never runs
-//! Preconditions: a monomorphic module; `roots` are the functions that the target calls, and
-//!                [`Module::scheduler`] the ones it calls for the scheduler
+//! Preconditions: a monomorphic module; `roots` are the functions that the target calls. Of the
+//!                functions of [`Module::scheduler`] it calls those of a launch, and each other one
+//!                only for the code that [`Scheduler`] says
 //! Postconditions: the module is well typed. A function that only the removed code called is still
-//!                 there, and monomorphizing again from the roots drops it
+//!                 there, and monomorphizing again from the roots drops it. A function of the
+//!                 scheduler that the target does not call has the body ⊥
 //! Preserves: everything observable: the code that is removed cannot run
 //! Deopt: the values that the target makes count as made: those of the types in the signature of an
 //!        external function and of a root, the `Option`s of the builtins, and the exits and causes
@@ -48,6 +50,13 @@
 //! `Tree[(A, A)]`. Whether an instance has a value depends on little of its arguments ([`Arg`]), so
 //! the instances to tell apart are few.
 //!
+//! # What the target calls
+//!
+//! The target calls some functions of the scheduler for every launch, and the others for something
+//! that the program does: a release that raised, a release that may suspend, a call of an external
+//! function that suspends, a suspension point. These count as called once code that can run does it.
+//! So a program that waits for the host but has no release has no code that notes the failure of one.
+//!
 //! # Position
 //!
 //! The pass runs once, on the monomorphic module, after the handlers are resolved
@@ -60,7 +69,7 @@ use crate::intrinsics::{Builtin, Sig};
 use crate::ir::typing::Typer;
 use crate::ir::{
     Arm, BinOp, Callee, CtorRef, EXIT_FAILURE, EffectId, EnumId, ErrorDisplay, Expr, FiberOp, FnId,
-    KernelOp, Lit, Local, Module, OPTION_NONE, OPTION_SOME, Pat, Type, TypeId,
+    KernelOp, Lit, Local, Module, OPTION_NONE, OPTION_SOME, Pat, Scheduler, Type, TypeId,
 };
 use crate::tail::for_each_child_mut;
 
@@ -70,16 +79,25 @@ use crate::tail::for_each_child_mut;
 const MAX_LOOKS: usize = 1000;
 
 /// Removes the code for values that nothing makes from the functions that `roots` and the functions
-/// of the scheduler reach. Returns how many arms and bodies it removed.
+/// of the scheduler reach, and the bodies of the functions of the scheduler that nothing calls.
+/// Returns how many arms and bodies it removed.
 pub(crate) fn remove(m: &mut Module, roots: &[FnId]) -> u32 {
     let mut live = Live::new(m);
     live.roots(roots);
     let dead = live.run();
-    let functions = live.functions;
+    let Live {
+        functions, reached, ..
+    } = live;
     let mut removed = 0;
     if !dead.is_empty() {
         for f in functions {
             cut(&mut m.functions[f].body, &dead, &mut removed);
+        }
+    }
+    for f in m.scheduler.iter().flat_map(Scheduler::functions) {
+        if !reached.contains(&f) {
+            m.functions[f].body = never();
+            removed += 1;
         }
     }
     removed
@@ -180,18 +198,7 @@ impl<'a> Live<'a> {
             self.reach(f);
             self.give_signature(f);
         }
-        if let Some(s) = &m.scheduler {
-            // The target cannot make a launch: it has only the ones that `start` returned.
-            let launch = m.functions[s.start].ret;
-            for f in s.functions() {
-                self.reach(f);
-                for &p in &m.functions[f].params {
-                    if m.locals[p].ty != launch {
-                        self.give(m.locals[p].ty);
-                    }
-                }
-            }
-        }
+        self.scheduled(|s| s.for_launch());
         for display in m.error_display.values() {
             if let ErrorDisplay::Impl(f) = *display {
                 self.reach(f);
@@ -243,6 +250,27 @@ impl<'a> Live<'a> {
             self.functions.push(f);
             if self.m.functions[f].external.is_some() {
                 self.give_signature(f);
+                if self.m.functions[f].suspends {
+                    self.scheduled(|s| s.for_host_call());
+                }
+            }
+        }
+    }
+
+    /// The target calls these functions of the scheduler.
+    fn scheduled<const N: usize>(&mut self, functions: impl FnOnce(&Scheduler) -> [FnId; N]) {
+        let m = self.m;
+        let Some(s) = &m.scheduler else {
+            return;
+        };
+        // The target cannot make a launch: it has only the ones that `start` returned.
+        let launch = m.functions[s.start].ret;
+        for f in functions(s) {
+            self.reach(f);
+            for &p in &m.functions[f].params {
+                if m.locals[p].ty != launch {
+                    self.give(m.locals[p].ty);
+                }
             }
         }
     }
@@ -555,7 +583,18 @@ impl<'a> Live<'a> {
                 self.reach(*f);
                 true
             }
-            Expr::Call { callee, args, .. } => {
+            Expr::Call {
+                callee,
+                args,
+                suspends,
+                ..
+            } => {
+                if let Callee::Op { effect, op, .. } = callee
+                    && *suspends
+                    && m.effects[*effect].ops[*op].suspend
+                {
+                    self.scheduled(|s| s.for_point());
+                }
                 let called = match callee {
                     Callee::Direct { .. } => true,
                     Callee::Indirect(c) => self.expr(c),
@@ -666,6 +705,12 @@ impl<'a> Live<'a> {
                     runs = self.expr_if(runs, &b.value) && self.has_value(m.locals[b.var].ty);
                     if let Some(r) = &b.release {
                         self.expr_if(runs, &r.body);
+                        if runs {
+                            self.scheduled(|s| s.for_release());
+                            if r.body.may_suspend() {
+                                self.scheduled(|s| s.for_hold());
+                            }
+                        }
                     }
                 }
                 self.expr_if(runs, body)

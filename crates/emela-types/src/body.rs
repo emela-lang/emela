@@ -36,6 +36,7 @@ mod capabilities;
 mod delegations;
 mod effects;
 mod errors;
+mod growth;
 mod handlers;
 mod items;
 mod lambdas;
@@ -316,6 +317,8 @@ pub(crate) struct BodyInfer<'a> {
     member_opens: SparseMap<ExprId, DefId>,
     /// See [`BodyResult::member_open_withs`].
     member_open_withs: SparseMap<ExprId, ExprId>,
+    /// Openings of handler members inside a `with` inside an init ([`Self::finish_opens`]).
+    open_sites: Vec<OpenSite>,
     /// The `with`s inside the init being inferred, outermost first.
     init_withs: Vec<ExprId>,
     /// See [`BodyResult::narrowings`].
@@ -393,8 +396,9 @@ pub(crate) struct BodyInfer<'a> {
 }
 
 /// A set variable `dst` that receives the solution of `src` minus `minus`, of the elements that
-/// `keep` keeps. For the requirements of an item of a `with`, `own` has the effects of the item:
-/// `minus`, what the other items provide, does not remove those (`[effect.with]`).
+/// `keep` keeps or gives in place of them. For the requirements of an item of a `with`, `own` has
+/// the effects of the item: `minus`, what the other items provide, does not remove those
+/// (`[effect.with]`).
 #[derive(Clone)]
 struct RowDiff {
     dst: RowVar,
@@ -404,13 +408,30 @@ struct RowDiff {
     keep: Keep,
 }
 
-/// The elements of a solution that a [`RowDiff`] keeps.
+/// The elements that a [`RowDiff`] takes from a solution.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Keep {
     All,
     /// Not the quantified sets and skolems (`CapId::Quant`, `CapId::Skolem`): for the capability
     /// sets inside the parameters of a function type in the type of a captured value.
     NotQuantified,
+    /// For the capability of a handler member opened at an [`OpenSite`], by its index: in place of
+    /// each capability of the provider, what [`OpenSite::opened`] gives for it.
+    Opened(usize),
+}
+
+/// The opening of a handler member as an expression inside a `with` inside an init
+/// (`[effect.handler]`).
+struct OpenSite {
+    /// The callee of the opening ([`BodyTypes::members`]).
+    expr: ExprId,
+    /// The `with`s inside the init that it is in, outermost first.
+    withs: Vec<ExprId>,
+    /// The capabilities that may be its provider.
+    providers: Row,
+    /// The name of the member, and the first effect it opens.
+    name: SmolStr,
+    tag: Tag,
 }
 
 /// The parameters and body of a function definition: a top-level fn, a trait's function or an
@@ -516,6 +537,7 @@ impl<'a> BodyInfer<'a> {
             ops: SparseMap::new(),
             member_opens: SparseMap::new(),
             member_open_withs: SparseMap::new(),
+            open_sites: Vec::new(),
             init_withs: Vec::new(),
             narrowings: SparseMap::new(),
             self_caps: FxHashSet::default(),
@@ -921,8 +943,11 @@ impl<'a> BodyInfer<'a> {
 
     /// Replaces undetermined type variables in the type with fresh ones, consistently.
     fn freshen(&mut self, ty: &Ty, fresh: &mut FxHashMap<TyVar, Ty>) -> Ty {
-        match self.ctx.shallow_resolve(ty) {
-            Ty::Var(v) => fresh.entry(v).or_insert_with(|| self.ctx.new_var()).clone(),
+        match &*self.ctx.shallow_resolve(ty) {
+            Ty::Var(v) => fresh
+                .entry(*v)
+                .or_insert_with(|| self.ctx.new_var())
+                .clone(),
             ty => ty.map_children(|child| self.freshen(child, fresh)),
         }
     }
@@ -961,6 +986,7 @@ impl<'a> BodyInfer<'a> {
         self.trait_obligations = std::mem::take(&mut self.item_obligations);
         self.check_traits();
         self.solve_errors();
+        self.finish_opens();
         self.check_rejoins();
         self.check_result_errors();
         self.check_leaks();
@@ -994,7 +1020,7 @@ impl<'a> BodyInfer<'a> {
         }
         self.check_items_determined(&generalized_tys);
         let mut with_ty_args = SparseMap::default();
-        for (expr, insts) in self.item_insts.clone().iter() {
+        for (expr, insts) in std::mem::take(&mut self.item_insts) {
             let args = insts
                 .iter()
                 .map(|i| i.args.iter().map(|t| self.ctx.resolve(t)).collect())
@@ -1057,14 +1083,12 @@ impl<'a> BodyInfer<'a> {
             })
             .collect();
 
-        let exprs = resolve_all(&mut self.ctx, &self.exprs);
-        let mut errors = SparseMap::default();
-        for (expr, row) in self.expr_rows.iter() {
-            errors.insert(expr, self.ctx.resolve_row(row));
+        resolve_all(&mut self.ctx, &mut self.exprs);
+        for row in self.expr_rows.values_mut() {
+            self.ctx.resolve_row_in_place(row);
         }
-        let mut effects = SparseMap::default();
-        for (expr, row) in self.expr_effects.iter() {
-            effects.insert(expr, self.ctx.resolve_row(row));
+        for row in self.expr_effects.values_mut() {
+            self.ctx.resolve_row_in_place(row);
         }
         let pending_handlers = std::mem::take(&mut self.pending_handlers);
         let handler_uses = pending_handlers
@@ -1075,34 +1099,30 @@ impl<'a> BodyInfer<'a> {
             .iter()
             .map(|&(h, _, v)| (h, self.ctx.resolve_row(&Row::var(v))))
             .collect();
-        let pats = resolve_all(&mut self.ctx, &self.pats);
-        let locals = resolve_all(&mut self.ctx, &self.locals);
-        let mut type_args = SparseMap::default();
-        for (expr, args) in self.type_args.iter() {
-            let args: Vec<Ty> = args.iter().map(|ty| self.ctx.resolve(ty)).collect();
-            type_args.insert(expr, args);
+        resolve_all(&mut self.ctx, &mut self.pats);
+        resolve_all(&mut self.ctx, &mut self.locals);
+        for ty in self.type_args.values_mut().flatten() {
+            self.ctx.resolve_in_place(ty);
         }
-        let mut type_rows = SparseMap::default();
-        for (expr, rows) in self.type_rows.iter() {
-            let rows: Vec<Row> = rows.iter().map(|row| self.ctx.resolve_row(row)).collect();
-            type_rows.insert(expr, rows);
+        for row in self.type_rows.values_mut().flatten() {
+            self.ctx.resolve_row_in_place(row);
         }
         BodyTypes {
-            exprs,
-            pats,
-            locals,
+            exprs: self.exprs,
+            pats: self.pats,
+            locals: self.locals,
             local_owner: self.local_owner,
             fields: self.fields,
             calls: self.calls,
-            type_args,
-            type_rows,
+            type_args: self.type_args,
+            type_rows: self.type_rows,
             generalized_rows,
             generalized_tys,
             pat_fields: self.pat_fields,
             diags: self.diags,
             inferred,
-            errors,
-            effects,
+            errors: self.expr_rows,
+            effects: self.expr_effects,
             ops: self.ops,
             members: self.member_opens,
             member_open_withs: self.member_open_withs,
@@ -1183,7 +1203,6 @@ impl<'a> BodyInfer<'a> {
                 let made_by = self.check_bound_ctor(*def, e.span);
                 if program.defs[*def].kind == DefKind::Member {
                     self.check_member_open(expr, *def, e.span);
-                    self.record_open_with(expr, *def, None);
                 }
                 let (ty, args, rows) = self.instantiate_def(*def, e.span);
                 if let Some(cap) = made_by {
@@ -1194,7 +1213,7 @@ impl<'a> BodyInfer<'a> {
                     None => ty,
                 };
                 let ty = if program.defs[*def].kind == DefKind::Member {
-                    self.opened_in_init(expr, *def, ty)
+                    self.opened_in_init(expr, *def, None, ty)
                 } else {
                     ty
                 };
@@ -1376,15 +1395,13 @@ impl<'a> BodyInfer<'a> {
     /// function with a smaller E (R) may be used as one with a larger E (R), so functions with
     /// different E can be combined in merged branches or list elements.
     fn open_fails(&mut self, ty: Ty) -> Ty {
-        match self.ctx.shallow_resolve(&ty) {
-            Ty::Fn(f) => {
-                let mut fails = f.fails.clone();
-                fails.insert(crate::RowElem::Var(self.ctx.new_row_var()));
-                let mut uses = f.uses.clone();
-                uses.insert(crate::RowElem::Var(self.ctx.new_row_var()));
-                Ty::func_sets(f.params, f.ret, fails, uses)
+        match self.ctx.shallow_resolved(ty) {
+            Ty::Fn(mut f) => {
+                f.fails.insert(crate::RowElem::Var(self.ctx.new_row_var()));
+                f.uses.insert(crate::RowElem::Var(self.ctx.new_row_var()));
+                Ty::Fn(f)
             }
-            _ => ty,
+            ty => ty,
         }
     }
 
@@ -1425,7 +1442,7 @@ impl<'a> BodyInfer<'a> {
             self.require_traits(&params, &args, span);
             let mut fresh = FxHashMap::default();
             let instance = self.freshen(&substitute(&ty, &args, &rows), &mut fresh);
-            let instance = self.instance_sets(&ty, instance, &args, &rows);
+            let instance = self.instance_sets((def, span), &ty, instance, &args, &rows);
             self.deferred.push(DeferredRef {
                 def,
                 args: args.clone(),
@@ -1570,8 +1587,8 @@ impl<'a> BodyInfer<'a> {
         span: Span,
         expected: Option<&Ty>,
     ) -> Ty {
-        let from_context = match expected.map(|ty| self.ctx.shallow_resolve(ty)) {
-            Some(Ty::List(elem)) => Some(*elem),
+        let from_context = match expected.map(|ty| self.ctx.shallow_resolve(ty)).as_deref() {
+            Some(Ty::List(elem)) => Some(Ty::clone(elem)),
             _ => None,
         };
         let elem_ty = match &from_context {
@@ -1913,7 +1930,7 @@ impl<'a> BodyInfer<'a> {
     /// literals are also checked to fit the decided type.
     fn check_numbers(&mut self) {
         for c in std::mem::take(&mut self.numbers) {
-            let ty = match self.ctx.shallow_resolve(&c.ty) {
+            let ty = match self.ctx.shallow_resolve(&c.ty).into_owned() {
                 Ty::Var(_) => {
                     // A number constrained to nothing is Int; unification always succeeds.
                     let _ = self.ctx.unify(&Ty::INT, &c.ty);
@@ -1975,12 +1992,10 @@ impl<T> Assigned<T> {
 }
 
 /// Follows unification bindings for every type in the table.
-fn resolve_all<T>(ctx: &mut InferCtx, map: &SparseMap<Idx<T>, Ty>) -> SparseMap<Idx<T>, Ty> {
-    let mut out = SparseMap::default();
-    for (id, ty) in map.iter() {
-        out.insert(id, ctx.resolve(ty));
+fn resolve_all<T>(ctx: &mut InferCtx, map: &mut SparseMap<Idx<T>, Ty>) {
+    for ty in map.values_mut() {
+        ctx.resolve_in_place(ty);
     }
-    out
 }
 
 struct NumConstraint {
@@ -2101,6 +2116,12 @@ struct DeferredRef {
 /// (`body/errors.rs`).
 #[derive(Clone)]
 pub(crate) struct InstanceSet {
+    /// The definition referred to.
+    pub(crate) of: DefId,
+    /// The definition that has the reference.
+    pub(crate) by: Option<DefId>,
+    /// The reference.
+    pub(crate) span: Span,
     pub(crate) inferred: Row,
     pub(crate) instance: RowVar,
     pub(crate) kind: SetKind,

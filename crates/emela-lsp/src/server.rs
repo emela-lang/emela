@@ -868,9 +868,9 @@ where
         self.checks.get_or_check(&self.fs, input, lints, |fs| {
             let mut frontend = make_frontend();
             if lints {
-                emela_driver::lint(fs, input, &mut frontend, &[])
+                emela_driver::lint_with_all_std(fs, input, &mut frontend)
             } else {
-                emela_driver::check(fs, input, &mut frontend)
+                emela_driver::check_with_all_std(fs, input, &mut frontend)
             }
         })
     }

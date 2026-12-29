@@ -351,17 +351,20 @@ fn an_unreadable_file_is_an_error() {
     );
 }
 
-/// An error in the sources of the directory is shown in its file.
+/// An error in the sources of the directory is shown in its file, also in a module of std that no
+/// source imports.
 #[test]
 fn a_diagnostic_points_into_the_file() {
-    let library = Lib::new()
-        .append("core/option.emel", "\nfn broken() -> Int { \"x\" }\n")
-        .load()
-        .unwrap();
-    let analysis = checked(&library, "fn main() {}\n");
-    let text = rendered(&analysis);
-    assert_eq!(analysis.error_count(), 1, "{text}");
-    assert!(text.contains(&shown("core/option.emel")), "{text}");
+    for file in ["core/option.emel", "std/clock.emel"] {
+        let library = Lib::new()
+            .append(file, "\nfn broken() -> Int { \"x\" }\n")
+            .load()
+            .unwrap();
+        let analysis = checked(&library, "fn main() {}\n");
+        let text = rendered(&analysis);
+        assert_eq!(analysis.error_count(), 1, "{text}");
+        assert!(text.contains(&shown(file)), "{text}");
+    }
 }
 
 /// A file in the directory that is checked by itself gets the diagnostics it gets without the
