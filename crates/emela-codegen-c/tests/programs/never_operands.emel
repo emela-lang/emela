@@ -1,0 +1,59 @@
+# An operand of type `Never` ends the whole expression: nothing after it is evaluated
+# (issue #1403).
+
+error Left
+error Right
+
+fn left(at: String) -> Never fails Left {
+  dbg(at)
+  fail Left
+}
+
+fn right() -> Never fails Right { fail Right }
+
+fn sum() -> Int fails Left | Right { left("sum") + right() }
+
+fn product() -> Float fails Left | Right { left("product") * right() }
+
+fn remainder() -> Int fails Left | Right { left("remainder") % right() }
+
+fn negated() -> Int fails Left { -left("negated") }
+
+fn less() -> Bool fails Left | Right { left("less") < right() }
+
+fn at_most() -> Bool fails Left | Right { left("at_most") <= right() }
+
+fn equal() -> Bool fails Left | Right { left("equal") == right() }
+
+fn asserted() -> () fails Left | Right { assert left("asserted") > right() }
+
+fn bound(first: Bool) -> Int fails Left {
+  x = if first { left("first") } else { left("second") }
+  y = x + x
+  -y
+}
+
+fn ended_by[A](f: fn() -> A fails Left | Right) -> String {
+  fn run() -> String fails Left | Right {
+    _ = f()
+    "a value"
+  }
+  run() escape {
+    Left  -> "Left"
+    Right -> "Right"
+  }
+}
+
+fn main() {
+  dbg(ended_by(sum))
+  dbg(ended_by(product))
+  dbg(ended_by(remainder))
+  dbg(ended_by(negated))
+  dbg(ended_by(less))
+  dbg(ended_by(at_most))
+  dbg(ended_by(equal))
+  dbg(ended_by(asserted))
+  dbg(ended_by(|| bound(True)))
+  dbg(ended_by(|| bound(False)))
+  ()
+}

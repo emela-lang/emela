@@ -9,7 +9,7 @@ error[E5003]: effect `Greeter` cannot be in the `uses` of a callback: the host c
     │                     ─────────────┬─────────────  
     │                                  ╰─────────────── 
 ────╯
-   = help: capture the capability of a named item (`with g = H { ... }`) and call its operations
+   = help: bind the capability that provides `Greeter` (`with greeter = Greeter { ... }`) and call its operations
 
 error[E5003]: effect `Greeter` cannot be used by a callback of external function `later`: the host calls it without handlers
     ╭─[ main.emel:17:5 ]
@@ -18,7 +18,7 @@ error[E5003]: effect `Greeter` cannot be used by a callback of external function
     │     ──┬──  
     │       ╰──── 
 ────╯
-   = help: capture the capability of a named item (`with g = H { ... }`) and call its operations
+   = help: bind the capability that provides `Greeter` (`with greeter = Greeter { ... }`) and call its operations
 
 error[E5003]: capability `g` cannot be used by a callback of external function `later`: the host may call it after `g` has ended
     ╭─[ main.emel:23:5 ]

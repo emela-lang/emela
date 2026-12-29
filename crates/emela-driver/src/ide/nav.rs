@@ -267,8 +267,9 @@ impl<'a> Names<'a> {
             .filter(|(_, data)| data.kind != DefKind::Impl)
             .filter_map(|(def, data)| Some((data.span?, Symbol::Def(def))));
         // A pattern in place of a parameter is not a name, nor are the `self` of a handler, which
-        // has the span of the handler's name, and the parameter and the loop that a `for` makes;
-        // the loop has the reserved word as its name.
+        // has the span of the handler's name, the parameters of an fn written `by e`, whose span is
+        // empty (`[trait.impl]`), and the parameter and the loop that a `for` makes; the loop has the
+        // reserved word as its name.
         let implicit_self: HashSet<LocalId> = hir
             .items
             .iter()
@@ -287,6 +288,7 @@ impl<'a> Names<'a> {
             .filter(|(local, data)| {
                 !matches!(data.kind, LocalKind::PatParam | LocalKind::ForSource)
                     && !implicit_self.contains(local)
+                    && !data.span.range.is_empty()
                     && data.name != "for"
             })
             .map(|(local, data)| (data.span, Symbol::Local(local)));
@@ -617,7 +619,9 @@ pub(crate) fn rename(
             class,
         });
     }
-    if let Some(init) = misread_init(&program.hir, analysis, &places, new_name) {
+    if let Symbol::Local(local) = symbol
+        && let Some(init) = misread_init(&program.hir, analysis, local, &places, new_name)
+    {
         return Err(RenameError::Taken {
             name: new_name.to_owned(),
             init,
@@ -668,26 +672,33 @@ pub(crate) fn rename(
     Ok(edits)
 }
 
-/// The init of an inner handler, as displayed, that would come to do something else if its
-/// parameter took the new name along with the handler member: a use of the parameter would read a
-/// variable that the init binds, or a use of a function would read the parameter. The person who
+/// The init of an inner handler, as displayed, that would come to do something else if its parameter,
+/// one name with `local`, took the new name along with the handler member: a use of the parameter would
+/// read a variable that the init binds, or a use of a function would read the parameter. The person who
 /// renames sees one of the places, and the names would match again (E4011), so nothing shows it.
 fn misread_init(
     hir: &Program,
     analysis: &Analysis,
+    local: LocalId,
     places: &[&Name],
     new_name: &str,
 ) -> Option<String> {
+    let renamed = same_locals(hir, local);
     hir.items.iter().find_map(|(def, item)| {
         let Item::Handler(HandlerItem {
             member: Some(_),
             init: Some(body),
+            init_params,
             ..
         }) = item
         else {
             return None;
         };
+        if !init_params.iter().any(|p| renamed.contains(&p.local)) {
+            return None;
+        }
         let body = hir.exprs[*body].span;
+        let text = analysis.sources[*analysis.files.get(body.module)?].text();
         let inside =
             |span: Span| span.module == body.module && body.range.contains_range(span.range);
         let binds = |local: LocalId| {
@@ -696,12 +707,10 @@ fn misread_init(
         };
         let mut uses = places
             .iter()
-            .filter(|name| name.place == Place::Use && inside(name.span))
-            .peekable();
-        uses.peek()?;
+            .filter(|name| name.place == Place::Use && inside(name.span));
         let is_misread = (hir.locals.iter().any(|(local, _)| binds(local))
             && uses.any(|name| {
-                visible_locals(hir, body.module, name.span.range.start())
+                visible_locals(hir, body.module, text, name.span.range.start())
                     .into_iter()
                     .any(binds)
             }))

@@ -122,7 +122,8 @@ pub enum LocalKind {
     /// The parameter in place of a pattern of a lambda (`|(a, b)| ...`) or of an fn of an impl
     /// or a handler (`fn insert((key, value), m)`, `[fn.decl]`). It has no name in scope; the
     /// body starts with a binding of the pattern to it. The name is the pattern's text, for
-    /// display.
+    /// display. Also a parameter of an fn written `by e` ([`Program::delegations`]), named as the
+    /// declaration names it.
     PatParam,
     /// The capability that a `for` passes to its right side, which is a function of it
     /// (`[fn.loop]`). It has no name in scope.
@@ -485,6 +486,18 @@ pub struct WithItem {
 }
 
 impl WithItem {
+    /// The effect or the label whose provider the item binds to its name (`x = E`, `x = L`,
+    /// `[effect.with]`). Such an item opens nothing: it gives the capability that provides the
+    /// effect by name another identity.
+    pub fn bound_effect(&self, program: &Program) -> Option<DefId> {
+        match (self.bind, self.by, self.res) {
+            (Some(_), None, Res::Def(def)) if program.defs[def].kind == DefKind::Effect => {
+                Some(def)
+            }
+            _ => None,
+        }
+    }
+
     /// The handler or layer that supplies the item (the right of `by`, else `res`), with the
     /// arguments written after it.
     pub fn supplier(&self) -> (Res, Option<&SupplyArgs>) {
@@ -833,10 +846,9 @@ pub struct HandlerOp {
     pub op: Res,
     /// Written `suspend fn`, the form before 0.30 (E4017).
     pub is_suspend: bool,
-    /// Written `fn name by e`, which is not implemented and has been reported.
-    pub is_delegated: bool,
     /// The implicit `self`.
     pub self_local: LocalId,
+    /// For `fn name by e`, the parameters of the declaration ([`Program::delegations`]).
     pub params: Vec<Param>,
     pub body: Option<ExprId>,
 }
@@ -894,8 +906,7 @@ pub struct ImplFn {
     pub name: Label,
     /// The trait function implemented.
     pub trait_fn: Res,
-    /// As [`HandlerOp::is_delegated`].
-    pub is_delegated: bool,
+    /// For `fn name by e`, the parameters of the declaration ([`Program::delegations`]).
     pub params: Vec<Param>,
     pub body: Option<ExprId>,
 }
@@ -977,11 +988,21 @@ pub struct Program {
     /// The right side E of each effect alias `x <- E` (`[effect.use]`), used or not: an alias
     /// itself has no expression.
     pub effect_aliases: Vec<EffectRef>,
+    /// Where each effect alias is in scope: from after its declaration, which is not a statement
+    /// of the HIR, to the end of its block.
+    pub alias_scopes: ArenaMap<LocalId, TextRange>,
     /// The `_` patterns that the pattern form of an ensure statement stands for (`[fn.ensure]`):
     /// `ensure P = v instead { b }` and the rest of its block are lowered to `v match { P -> {
     /// rest }⏎ _ -> { b } }`. The span of such a pattern is from `instead` to the end of its
     /// block, so the names of P, which are visible in the rest, are visible after it.
     pub instead_pats: ArenaMap<PatId, ()>,
+    /// The bodies of the fns written `fn name by e` (`[trait.impl]`, `[effect.handler]`): each is a
+    /// call with e as the callee and every parameter of the declaration as an argument, `self`
+    /// included. Its parameters are not in scope in e. The form of the call depends on the type of
+    /// e: type inference leaves `self` out of the arguments of a method reference.
+    ///
+    /// The call and its arguments have the span of e, and the parameters an empty one.
+    pub delegations: ArenaMap<ExprId, Delegation>,
     /// Built-in handlers with the name of the one effect they implement (`Queue`, `Semaphore`,
     /// `[module.resolution]`): the effect → the handler. Only the effect is in the
     /// type namespace; the name means the handler at an item of a with or a layer and on the
@@ -1050,6 +1071,17 @@ impl Program {
     pub fn is_provided_by_host(&self, def: DefId) -> bool {
         self.is_host_effect(def) || self.is_external_effect(def)
     }
+}
+
+/// How the body of an fn written `fn name by e` ([`Program::delegations`]) treats `self`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Delegation {
+    /// The `self` that e refers to in an fn of an impl, also when the trait function takes none:
+    /// where e can use it depends on the form of the call (E2108), which type inference decides.
+    /// `None` in a handler, where `self` is [`HandlerOp::self_local`].
+    pub self_local: Option<LocalId>,
+    /// Whether the first argument is `self`: the trait function takes it.
+    pub takes_self: bool,
 }
 
 /// The fn that `@entry(T)` on `f` exposes for each `@export` of `T` (spec 12.8): a top-level fn

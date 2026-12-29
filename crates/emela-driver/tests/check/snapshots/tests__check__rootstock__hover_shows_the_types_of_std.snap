@@ -49,6 +49,11 @@ fn(Task[Int]) -> Int uses { tasks }
 capabilities: tasks
 ```
 
+---
+
+Waits for `task` to end and returns its value: calls the operation `join` of the capability that
+started the task. Also written `task.join()`.
+
 ## try_offer
 
 ```emela

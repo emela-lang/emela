@@ -448,9 +448,10 @@ impl Lowerer<'_> {
         let [permit_ty, release_ty] = parts[..] else {
             return None;
         };
-        let Type::Handler(permit) = self.module.ty(permit_ty).clone() else {
+        let Type::Handler(permit_decl, _) = self.module.ty(permit_ty).clone() else {
             return None;
         };
+        let permit = self.module.effect_by_decl(permit_decl)?;
         let count_ty = self.module.fn_type(Vec::new(), TypeId::INT);
         let count = Expr::Lambda {
             params: Vec::new(),

@@ -432,6 +432,8 @@ fn main() {{
         Some(key) -> Self(path: \"#{key}#{$path}\")
       }",
         "Self(path: \"#{key()}#{$path}\")",
+        // The init does not use the parameter.
+        "Self(path: key())",
     ] {
         let marked = main(init);
         let (analysis, program) = checked(&marked.replace('$', ""));
@@ -455,6 +457,13 @@ fn main() {{
     ] {
         renames(&main(init), "key", &[]);
     }
+    // Another variable of the init is not renamed anywhere else.
+    let local = main(
+        "before = key()
+      $text = path
+      Self(path: \"#{before}#{$text}\")",
+    );
+    renames(&local.replace("$path", "path"), "key", &[]);
 }
 
 /// A label that names no parameter is not a name, and the word of a shorthand without its variable

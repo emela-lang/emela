@@ -1,0 +1,26 @@
+# `x |> y.f(a)` is `y.f(x, a)`, a method call or not (`[fn.pipe]`, `[type.rules]`). What is written
+# first is evaluated first (`[dyn.order]`).
+type Price(yen: Int)
+
+fn off(price: Price, rate: Int, floor: Int) -> Int { price.yen - rate + floor }
+
+fn less(price: Price, by: Int) -> Int { price.yen - by }
+
+fn seen(name: String, value: Price) -> Price {
+  _ = dbg(name)
+  value
+}
+
+fn rate() -> Int {
+  _ = dbg("rate")
+  7
+}
+
+fn main() {
+  p = Price(100)
+  _ = dbg(7 |> p.off(3))
+  _ = dbg(7 |> p.off(floor: 3))
+  _ = dbg(7 |> p.less)
+  _ = dbg(rate() |> seen("price", p).less)
+  ()
+}

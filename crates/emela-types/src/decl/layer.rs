@@ -26,8 +26,8 @@ use crate::ty::{
 };
 
 /// What provides an effect listed in `with`: a handler, or the provider of an effect already in
-/// scope (a label in `with AuditLog`, or the right of `by` in `with AuditLog by Console`, issue
-/// #255).
+/// scope (a label in `with AuditLog`, the right of `by` in `with AuditLog by Console`, issue #255,
+/// or the effect or label of a named item, `with log = Console`, `[effect.with]`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Supplier {
     Handler(DefId),
@@ -130,6 +130,9 @@ pub(crate) struct Insts {
     /// Per item of the `with`, the handler member it opens, once type inference has found it
     /// ([`OpenedMember`]). Missing items open none, or one not found yet.
     pub(crate) members: Vec<Option<OpenedMember>>,
+    /// Per item of the `with`, the effect or the label whose provider it binds (`x = E`,
+    /// `[effect.with]`), with its type arguments. `None` for every other item.
+    pub(crate) bound: Vec<Option<Tag>>,
     /// Per layer, per member, the handler member it opens (if it is a handler member item).
     pub(crate) layer_members: FxHashMap<DefId, Vec<Option<LayerMemberOpened>>>,
     /// Per layer, per member, the capability-set arguments passed to a handler or nested layer.
@@ -184,6 +187,7 @@ impl Insts {
             items: item_args,
             layers,
             members: Vec::new(),
+            bound: Vec::new(),
             layer_members: FxHashMap::default(),
             layer_cap_args: FxHashMap::default(),
             with_layer_caps: Vec::new(),
@@ -576,8 +580,9 @@ pub(crate) fn flatten_items<'a>(
 }
 
 /// Expands the items listed in `with` into providers. Layers are expanded into their handlers;
-/// a label `L` provides its base from `L`; `L by P` provides `L` from `P` (issue #255). Items
-/// that do not fit are skipped ([`check_with_items`] reports them). For providers of the same
+/// a label `L` provides its base from `L`; `L by P` provides `L` from `P` (issue #255). An item
+/// `x = E` (`[effect.with]`) has one entry, which provides nothing by name and has no effect of
+/// its own: what provides E in the same `with` satisfies its requirement. Items that do not fit are skipped ([`check_with_items`] reports them). For providers of the same
 /// effect, the later one is kept (spec 8.3).
 pub(crate) fn with_entries(
     program: &Program,
@@ -588,6 +593,27 @@ pub(crate) fn with_entries(
 ) -> Vec<Entry> {
     let mut all = Vec::new();
     for (origin, item) in items.iter().enumerate() {
+        if item.bound_effect(program).is_some() {
+            if let Some(tag) = insts.bound.get(origin).and_then(Option::as_ref) {
+                all.push(Entry {
+                    supplier: Supplier::Effect(tag.clone()),
+                    args: ArgsSource::Item(origin),
+                    effect: sigs.base_of(tag).clone(),
+                    span: item.span,
+                    origin,
+                    from_layer: false,
+                    named: false,
+                    own: Vec::new(),
+                    ty_args: Vec::new(),
+                    cap_rows: Vec::new(),
+                    layer_path: Vec::new(),
+                    member_uses: None,
+                    member_arg_caps: None,
+                    member_fails: None,
+                });
+            }
+            continue;
+        }
         // An item that opens a handler member provides each effect of effects(M) as a handler of
         // several effects does; `L by F.M(a)` provides L alone, through the effect of effects(M)
         // that is the base of L (`[effect.with]`, `[effect.label]`).
@@ -877,7 +903,8 @@ pub(crate) fn check_with_items(
         let Res::Def(def) = item.res else {
             continue;
         };
-        if program.defs[def].kind != DefKind::Effect {
+        // `x = E` and `x = L` bind the capability that provides the effect or the label by name.
+        if program.defs[def].kind != DefKind::Effect || item.bound_effect(program).is_some() {
             continue;
         }
         // A label whose base cannot be used is reported at its declaration (E4201).
@@ -892,18 +919,24 @@ pub(crate) fn check_with_items(
             continue;
         }
         if let Some(local) = item.bind
-            && let Some(provided) = unmade_label_item(program, sigs, ty_table, item, insts, origin)
+            && let Some((Res::Def(by), _)) = item.by
+            && let Some((Supplier::Effect(_), _)) = by_tag(
+                program,
+                sigs,
+                ty_table,
+                Res::Def(by),
+                &item.by_args,
+                insts.of(ArgsSource::Item(origin)),
+                &mut Vec::new(),
+            )
         {
-            let item_text = match item.by {
-                Some((Res::Def(by), _)) => format!("{} by {}", name(def), name(by)),
-                _ => name(def).to_string(),
-            };
+            let item_text = format!("{} by {}", name(def), name(by));
             diags.push(Diagnostic {
                 span: Some(item.span),
                 kind: DiagnosticKind::BoundLabelItem {
                     item: SmolStr::new(item_text),
                     name: program.locals[local].name.clone(),
-                    effect: effect_name(&ty_table.cons, &provided),
+                    effect: name(def),
                 },
             });
         }
@@ -983,36 +1016,6 @@ pub(crate) fn check_with_items(
             });
         }
     }
-}
-
-/// For a label item that makes no handler (`L`, or `L by P` where P is an effect or a label),
-/// the effect it would provide by name if it had no name: L for `L by P`, the underlying effect
-/// for `L`. Such an item cannot be bound to a name (E4105, `[effect.with]`). `None` for an item
-/// whose right of `by` is a handler, or does not resolve.
-fn unmade_label_item(
-    program: &Program,
-    sigs: &Signatures,
-    ty_table: &TyTable,
-    item: &WithItem,
-    insts: &Insts,
-    origin: usize,
-) -> Option<Tag> {
-    let Res::Def(def) = item.res else {
-        return None;
-    };
-    let Some((by, _)) = item.by else {
-        return sigs.label_base(def).cloned();
-    };
-    let (supplier, _) = by_tag(
-        program,
-        sigs,
-        ty_table,
-        by,
-        &item.by_args,
-        insts.of(ArgsSource::Item(origin)),
-        &mut Vec::new(),
-    )?;
-    matches!(supplier, Supplier::Effect(_)).then(|| Tag::new(def))
 }
 
 /// Whether the `origin`-th item of a `with` initializes a handler or opens a handler member
@@ -1158,7 +1161,7 @@ fn all_same_shape(a: &[Ty], b: &[Ty]) -> bool {
 }
 
 /// `i` depends on `j` when `j` provides by name an effect among `i`'s dependencies that is not one
-/// of `i`'s own effects ([`Entry::own`], `[effect.with]`), or when `i`'s dependencies include the
+/// of `i`'s own effects ([`Entry::own`], `[effect.with]`; an item `x = E` has none), or when `i`'s dependencies include the
 /// capability of the item `j` comes from in the `with` expression `with`, written before `i`'s:
 /// the tasks of `Tasks` and `Task.Background` may use the named items written before them,
 /// which then have to be released after the tasks end (`[effect.with]`, `[dyn.with]`). The

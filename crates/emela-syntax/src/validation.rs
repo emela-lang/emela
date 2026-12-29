@@ -25,12 +25,16 @@ use rowan::{TextRange, TextSize};
 use crate::SyntaxKind::*;
 use crate::ast::{AstNode, EnsureStmt};
 use crate::diagnostic::{Diagnostic, DiagnosticCode};
-use crate::{SyntaxKind, SyntaxNode};
+use crate::{SyntaxKind, SyntaxNode, Token};
 
-pub(crate) fn validate(root: &SyntaxNode) -> Vec<Diagnostic> {
+/// `tokens` are the tokens of `src`, of which `root` was built.
+pub(crate) fn validate(root: &SyntaxNode, src: &str, tokens: &[Token]) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     walk(root, &mut diagnostics);
-    future_reserved_names(root, &mut diagnostics);
+    // Few files have such a word, and the tree takes much longer to go through than the tokens.
+    if (tokens.iter()).any(|t| is_future_reserved(t.kind, &src[t.range])) {
+        future_reserved_names(root, &mut diagnostics);
+    }
     diagnostics
 }
 
@@ -40,16 +44,21 @@ const RESERVED_FROM_0_30: &[&str] = &[
     "finally", "continue", "null", "nil", "typeof", "ensure", "instead",
 ];
 
+/// Whether a token is one of [`RESERVED_FROM_0_30`]. The words are all lower case, so only a
+/// `LOWER_NAME` token can be one.
+fn is_future_reserved(kind: SyntaxKind, text: &str) -> bool {
+    kind == LOWER_NAME && RESERVED_FROM_0_30.contains(&text)
+}
+
 /// W1001: each of [`RESERVED_FROM_0_30`] written as an identifier, in any position (a
-/// declaration, a parameter, a field, a local, a use), at the word (`[kw.future]`). The words are
-/// all lower case, so only a `LOWER_NAME` token can be one. `ensure` and `instead` are not names in
-/// an ensure statement, which E1109 reports; with the feature `ensure`, they are reserved words
-/// everywhere.
+/// declaration, a parameter, a field, a local, a use), at the word (`[kw.future]`). `ensure` and
+/// `instead` are not names in an ensure statement, which E1109 reports; with the feature `ensure`,
+/// they are reserved words everywhere.
 fn future_reserved_names(root: &SyntaxNode, out: &mut Vec<Diagnostic>) {
     let names = root
         .descendants_with_tokens()
         .filter_map(|e| e.into_token())
-        .filter(|t| t.kind() == LOWER_NAME && RESERVED_FROM_0_30.contains(&t.text()));
+        .filter(|t| is_future_reserved(t.kind(), t.text()));
     for token in names {
         let word = token.text();
         if token.parent().is_some_and(|p| p.kind() == ENSURE_STMT) {
@@ -551,12 +560,7 @@ fn fn_decl(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
         // A parameter of an operation of a handler is a pattern with an optional type, which the
         // type checker checks against the effect (`[effect.handler]`).
         Some(HANDLER_DECL) => {
-            if let Some(by) = delegation(node) {
-                // `suspend fn name by e` is E4017 of the type checker.
-                if !has_token(node, SUSPEND_KW) {
-                    unsupported_by(&by, out);
-                }
-            } else if !has_body {
+            if !has_body && !is_delegated(node) {
                 missing_body(node, out);
             }
         }
@@ -572,9 +576,7 @@ fn fn_decl(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
                     "impl methods take their signature from the trait",
                 );
             }
-            if let Some(by) = delegation(node) {
-                unsupported_by(&by, out);
-            } else if !has_body {
+            if !has_body && !is_delegated(node) {
                 missing_body(node, out);
             }
         }
@@ -842,23 +844,9 @@ fn annot_string(arg: &SyntaxNode) -> Option<bool> {
     Some(child_kind(&string, INTERP).is_none())
 }
 
-/// The `by e` of `fn name by e`, which the parser reads into an ERROR.
-pub(crate) fn delegation(node: &SyntaxNode) -> Option<SyntaxNode> {
-    child_kind(node, ERROR).filter(|e| {
-        e.descendants_with_tokens()
-            .filter_map(|e| e.into_token())
-            .find(|t| !t.kind().is_trivia())
-            .is_some_and(|t| t.text() == "by")
-    })
-}
-
-fn unsupported_by(by: &SyntaxNode, out: &mut Vec<Diagnostic>) {
-    error(
-        out,
-        by.text_range(),
-        DiagnosticCode::ExpectedToken,
-        "expected `(`: `by` after the name of a function is not supported yet",
-    );
+/// Whether the fn is `fn name by e` (`[trait.impl]`, `[effect.handler]`), which has no body.
+fn is_delegated(node: &SyntaxNode) -> bool {
+    child_kind(node, DELEGATION).is_some()
 }
 
 fn missing_body(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
