@@ -873,7 +873,7 @@ impl Emitter<'_> {
         if ty == OpTy::Structural {
             let mut typer = Typer::new(self.m);
             let ty = typer.type_of(lhs);
-            return self.structural_js(op, &mut typer, ty, &vs[0], &vs[1]);
+            return self.structural_js(op, &mut typer, ty, (lhs, &vs[0]), (rhs, &vs[1]));
         }
         self.binary_js(op, ty, &vs[0], &vs[1])
     }

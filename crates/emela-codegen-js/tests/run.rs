@@ -2196,3 +2196,68 @@ globalThis.obj = { delete: (n) => n + 80 };"#;
     let expected_sum = 11 + 22 + 33 + 44 + 55 + 66 + 77 + 88;
     assert_eq!(stdout, format!("{expected_sum} custom:9 undefined\n"));
 }
+
+#[test]
+fn fieldless_enum_equality_compares_tags() {
+    let mut m = Module::new();
+    let color = m.add_enum(EnumDef {
+        name: "Color".into(),
+        params: 0,
+        variants: vec![VariantDef::unit("Red"), VariantDef::unit("Green")],
+        error: false,
+        external: false,
+    });
+    let color_ty = m.enum_type(color, vec![]);
+    let red = CtorRef {
+        enum_id: color,
+        variant: 0,
+    };
+    let green = CtorRef {
+        enum_id: color,
+        variant: 1,
+    };
+
+    let same = m.declare("same", false);
+    let a = m.local("a", color_ty);
+    let b = m.local("b", color_ty);
+    m.define(
+        same,
+        vec![a, b],
+        TypeId::BOOL,
+        bin(BinOp::Eq, OpTy::Structural, var(a), var(b)),
+    );
+
+    let diff = m.declare("diff", false);
+    let c = m.local("c", color_ty);
+    let d = m.local("d", color_ty);
+    m.define(
+        diff,
+        vec![c, d],
+        TypeId::BOOL,
+        bin(BinOp::Ne, OpTy::Structural, var(c), var(d)),
+    );
+
+    let body = Expr::Concat(vec![
+        value_part(
+            call(same, vec![ctor(red, vec![]), ctor(red, vec![])]),
+            TypeId::BOOL,
+        ),
+        lit_part(" "),
+        value_part(
+            call(same, vec![ctor(red, vec![]), ctor(green, vec![])]),
+            TypeId::BOOL,
+        ),
+        lit_part(" "),
+        value_part(
+            call(diff, vec![ctor(red, vec![]), ctor(green, vec![])]),
+            TypeId::BOOL,
+        ),
+    ]);
+    main_fn(&mut m, TypeId::STRING, body);
+
+    let r = run_with("fieldless_enum_equality", &m, RuntimeMode::Import(None));
+    assert_eq!(r.stdout, "True False True\n");
+    assert!(r.js.contains(".$tag ==="), "{}", r.js);
+    assert!(r.js.contains(".$tag !=="), "{}", r.js);
+    assert!(!r.js.contains("$eq("), "{}", r.js);
+}
