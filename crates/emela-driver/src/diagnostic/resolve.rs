@@ -479,7 +479,6 @@ impl Diagnostic {
                     NotTail::EscapeTarget => {
                         "the arms of this `escape` can run after it".to_owned()
                     }
-                    NotTail::EscapeArm => "it is in an arm of this `escape`".to_owned(),
                     NotTail::Divert => "postfix `!` matches on its result".to_owned(),
                     NotTail::Rejoin { named: false } => {
                         "it is inside the target of the escape that this `?` stands for".to_owned()
