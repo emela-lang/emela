@@ -64,7 +64,7 @@ pub fn pome(command: PomeCommand) -> ExitCode {
             println!("the cached dependencies match Pome.lock");
         }
         Err(e) => {
-            eprintln!("error: {e}");
+            crate::print_dependency_error(&e);
             return ExitCode::from(1);
         }
     }

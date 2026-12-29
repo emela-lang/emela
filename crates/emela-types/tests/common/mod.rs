@@ -170,6 +170,7 @@ pub fn describe(src: &str, cons: &TyCons, d: &TypeDiagnostic) -> String {
                 if *ensure { " (or `ensure`)" } else { "" }
             )
         }
+        DiagnosticKind::ConstInBinding { name } => format!("`{text}` const `{name}` in a binding"),
         DiagnosticKind::UnreachableArm => format!("`{text}` warning: unreachable match arm"),
         DiagnosticKind::UnreachableInstead => {
             format!("`{text}` warning: unreachable instead block")

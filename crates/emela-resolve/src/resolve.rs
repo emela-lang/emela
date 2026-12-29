@@ -1575,6 +1575,11 @@ impl Resolver<'_> {
         self.program.effect_aliases.push(effect);
     }
 
+    /// Records into [`Program::alias_scopes`].
+    pub(crate) fn set_alias_scope(&mut self, alias: LocalId, scope: TextRange) {
+        self.program.alias_scopes.insert(alias, scope);
+    }
+
     /// Records into [`Program::instead_pats`].
     pub(crate) fn set_instead_pat(&mut self, pat: PatId) {
         self.program.instead_pats.insert(pat, ());
