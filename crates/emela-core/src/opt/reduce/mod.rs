@@ -1,8 +1,8 @@
 //! The reduction kernel of the Core IR.
 //!
 //! A reduction is an equation between a Core IR expression and the expression that replaces it.
-//! Every module here holds one reduction (`zeta`, `beta`, `eta`, `iota`, `rebuild`, `delta`,
-//! `fold`, `algebra`, `cse`), or the shared substitution engine they build on (`subst`). The file order
+//! Every module here holds one reduction (`zeta`, `beta`, `eta`, `escape`, `iota`, `rebuild`,
+//! `delta`, `fold`, `algebra`, `cse`), or the shared substitution engine they build on (`subst`). The file order
 //! below is the order of plan §4; the order [`crate::opt::run_with`] applies them in is in the
 //! rustdoc of [`crate::opt`].
 //!
@@ -36,6 +36,7 @@ mod copy;
 mod cse;
 mod dead;
 mod delta;
+mod escape;
 mod eta;
 mod flatten;
 mod fold;
@@ -54,6 +55,7 @@ pub(super) use copy::copy;
 pub(super) use cse::cse;
 pub(super) use dead::dead;
 pub(super) use delta::delta;
+pub(super) use escape::escape;
 pub(super) use eta::eta;
 pub(super) use flatten::flatten;
 pub(super) use fold::fold;

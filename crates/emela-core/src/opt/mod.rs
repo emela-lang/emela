@@ -47,6 +47,7 @@
 //! | `loop::invariant_vars` | [`Stats::invariant_vars`] | loop-invariant loop variables |
 //! | `reduce::delta` | [`Stats::delta`] | δ reduction (A8/PR-017) |
 //! | `reduce::beta` | [`Stats::beta`] | β reduction (A3/PR-012) |
+//! | `reduce::escape` | [`Stats::escape`] | elimination of an `escape` |
 //! | `reduce::iota` | [`Stats::iota`] | ι reduction (A5/PR-014) |
 //! | `reduce::rebuild` | [`Stats::rebuild`] | reuse of a matched value |
 //! | `loop::split_vars` | [`Stats::split_vars`] | loop variables that are an `Option` of numbers or a product |
@@ -93,6 +94,8 @@
 //! - **δ, then β.** δ expands the direct calls; β applies the linear lambdas that survived the
 //!   expansion and the ones a copy brought in. β runs after δ for that reason, and both run after
 //!   the fusions.
+//! - **The elimination of `escape` after δ and β, before ι.** The two put the failures of a callee
+//!   inside the `escape` of its caller. The arm becomes a `match` of the error, which ι removes.
 //! - **ι, then constant folding and algebra.** δ and β expose a known constructor and a constant
 //!   condition; ι removes the match, and folding and the algebraic laws simplify the values and
 //!   conditions it leaves in the same sweep.
@@ -141,7 +144,7 @@
 //! [`Options::default`].
 //!
 //! [`Rules::default`] turns every reduction rule of the default pipeline on: `zeta`, `beta`,
-//! `eta`, `iota`, `rebuild`, `delta`, `fold` and `algebra`. `bounds` (A11/PR-040) and `cse` (A12/PR-041) are
+//! `eta`, `escape`, `iota`, `rebuild`, `delta`, `fold` and `algebra`. `bounds` (A11/PR-040) and `cse` (A12/PR-041) are
 //! implemented but off until their integrations; [`Rules::all`] turns every flag on and
 //! [`Rules::none`] turns every flag off. `loop::unswitch`,
 //! `loop::invariant_vars` and `loop::split_vars` are loop transformations, not reduction rules, and have no flag: they run
@@ -302,6 +305,8 @@ pub struct Rules {
     pub beta: bool,
     /// η reduction: `λx. f x → f`.
     pub eta: bool,
+    /// Elimination of an `escape` whose failures all have a statically known arm.
+    pub escape: bool,
     /// ι reduction: a match of a known constructor.
     pub iota: bool,
     /// A constructor of exactly the fields an enclosing `match` bound is the matched value.
@@ -339,6 +344,7 @@ impl Rules {
             zeta: true,
             beta: true,
             eta: true,
+            escape: true,
             iota: true,
             rebuild: true,
             delta: true,
@@ -360,6 +366,7 @@ impl Rules {
             zeta: false,
             beta: false,
             eta: false,
+            escape: false,
             iota: false,
             rebuild: false,
             delta: false,
@@ -386,6 +393,7 @@ impl Default for Rules {
             zeta: true,
             beta: true,
             eta: true,
+            escape: true,
             iota: true,
             rebuild: true,
             delta: true,
@@ -529,6 +537,8 @@ pub struct Stats {
     pub beta: u32,
     /// η reductions: forwarding lambdas removed.
     pub eta: u32,
+    /// `escape` expressions removed, with their arms moved to the failures they catch.
+    pub escape: u32,
     /// ι reductions: matches of a known constructor removed.
     pub iota: u32,
     /// Constructors of the fields an enclosing `match` bound replaced by the matched value.
@@ -608,6 +618,7 @@ impl Stats {
         self.zeta += other.zeta;
         self.beta += other.beta;
         self.eta += other.eta;
+        self.escape += other.escape;
         self.iota += other.iota;
         self.rebuild += other.rebuild;
         self.delta += other.delta;
@@ -659,6 +670,7 @@ impl Stats {
             && self.zeta == 0
             && self.beta == 0
             && self.eta == 0
+            && self.escape == 0
             && self.iota == 0
             && self.rebuild == 0
             && self.delta == 0
@@ -760,6 +772,12 @@ pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
             sweep.beta += done.applied;
             sweep.deopt += done.deopt;
             check_after(m, done.applied > 0);
+        }
+        if rules.escape {
+            let done = reduce::escape(m);
+            sweep.escape += done.applied;
+            sweep.deopt += done.deopt;
+            check(m);
         }
         if rules.iota {
             let done = reduce::iota(m);
