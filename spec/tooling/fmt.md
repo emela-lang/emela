@@ -103,6 +103,6 @@ Experimental (`markup`). `emela fmt` formats `.emelx` files as `.emel` files, an
 
 - The value of a run of text (`[fn.markup]`) does not change. The formatter adds no line break next to text.
 - An opening tag is written on one line, or, when it does not fit, with one attribute on each line, indented one level, and its `>` or `/>` on a line of its own.
-- When there is no line break among the children, they stay on the line of the tags. Otherwise, each line of them is indented one level inside the element.
+- When there is no line break among the children, they stay on the line of the tags. Otherwise, each line of them is indented one level inside the element. Blank lines among the children are removed.
 - An element that has a comment inside a hole that has an expression is kept as written, and only indented.
 - A hole with only comments stays at its place among the children. The first comment follows the `{`, each further one is on a line of its own, indented one level inside the hole, and the `}` is on a line of its own.
