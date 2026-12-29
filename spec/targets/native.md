@@ -5,7 +5,7 @@ The native target makes an executable for the machine that runs the compiler. Th
 - The meaning of numbers and strings follows `[target.number]` and `[target.string]`. `+`, `-`, `*` and unary minus on Int and Int64 wrap around in two's complement, `+`, `-` and `*` on UInt8, UInt and UInt64 wrap around modulo 2^n, and `-2147483648 / -1` also wraps around (the remainder is 0).
 - External functions are declared with `@external(c, ...)`, and host functions are written in the form of `[ext.c-host]`. The language of the native target is `c` (`[ext.decl]`).
 - The C library of the OS is a dependency of every executable. The compiler does not read C headers and does not carry definitions of the types of the C library; the C compiler resolves them.
-- The emitted C and the runtime include only headers of C11 and of POSIX.1-2008. The bundled C sources of std MAY use headers specific to one OS, guarded so that each source compiles on every supported platform (`[target]`).
+- The emitted C and the runtime include only headers of C11 and of POSIX.1-2008. The bundled C sources of std MAY use headers specific to one OS, guarded so that each source compiles on every platform that the native target supports (`[target]`).
 - Differences between operating systems are confined to C sources. Only boundary types (12.4) cross the boundary between Emela and C, so a structure, a macro or a constant of the C library never reaches Emela code. Emela source has no construct that depends on the OS, and a program has the same meaning on every supported platform.
 - `c`, the name of the native target before 0.28, is an unknown target since 0.29, in `--target`, `[build].target` and `[pome].targets`.
 

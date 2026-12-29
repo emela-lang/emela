@@ -9,8 +9,8 @@ expression: js
 // For the value representation, see the crate docs (crates/emela-codegen-js/src/lib.rs).
 // When inlined, the leading `export ` of each line is stripped, so write `export` only at the start of a line.
 
-// A defect (spec 16.5). An unrecoverable error, thrown with its own class.
-// `location` is where a failed assert is (`path:line:column`, spec 13.2), kept outside the message for the test
+// A defect (`[target.impl-hint]`). An unrecoverable error, thrown with its own class.
+// `location` is where a failed assert is (`path:line:column`, `[test.assert]`), kept outside the message for the test
 // runner; undefined for other defects.
 class $Defect extends Error {
   constructor(message, location) {
@@ -28,9 +28,9 @@ function $unreachable() {
   throw new $Defect("unreachable: no match arm matched");
 }
 
-// The value of a const (spec 5.6), evaluated by `init` on the first reference and remembered. `cell.state` is 0 (not
-// evaluated yet), 1 (being evaluated), 2 (`cell.value` is the value) or 3 (`cell.value` is the message and the location
-// of the defect the evaluation raised). A defect is remembered like a value: the value is pure, so evaluating again
+// The value of a const (`[data.const]`), evaluated by `init` on the first reference and remembered. `cell.state` is 0
+// (not evaluated yet), 1 (being evaluated), 2 (`cell.value` is the value) or 3 (`cell.value` is the message and the
+// location of the defect the evaluation raised). A defect is remembered like a value: the value is pure, so evaluating again
 // would raise it again. Its message names the const. Each reference raises a defect of its own, since a raised one may
 // get notes. Referring to a const while it is being evaluated is a defect; that defect keeps its message and is not
 // remembered by any const it passes through (each of them would raise it again anyway).
@@ -64,7 +64,7 @@ function $constant(cell, name, init) {
   }
 }
 
-// A failure (spec chapter 7). Errors are returned as values (16.5). `fail e` returns `new $Fail(e)`,
+// A failure (`[error]`). Errors are returned as values (`[target.impl-hint]`). `fail e` returns `new $Fail(e)`,
 // and if the result of a fallible call is a `$Fail`, it is passed on to the caller or to an escape.
 // `error` is the error value, and its `$tag` holds a per-error marker (`{ show }`).
 //
@@ -82,7 +82,7 @@ class $Fail {
   }
 }
 
-// Turns an exception thrown by an external function (spec 12.5) into a defect. A defect (raised inside an Emela
+// Turns an exception thrown by an external function (`[ext.exception]`) into a defect. A defect (raised inside an Emela
 // callback) is kept as is, and so is the runtime's own interruption, which a write of the bundled std raises on a
 // closed standard output (`$output`). The message is prefixed with the exception's name (`TypeError: …`).
 function $foreign(error) {
@@ -98,14 +98,14 @@ function $noExternal(name) {
   throw new $Defect(`external function \`${name}\` is not available on this target`);
 }
 
-// Replaces unpaired surrogates in a string received from the host with the replacement character (spec 12.5).
+// Replaces unpaired surrogates in a string received from the host with the replacement character (`[ext.exception]`).
 function $wellFormed(s) {
   if (typeof s !== "string") return s;
   if (typeof s.toWellFormed === "function") return s.toWellFormed();
   return s.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
 }
 
-// ---- Suspension and resumption (spec 8.4, 14.5, 16.5) ----
+// ---- Suspension and resumption (`[effect.handler]`, `[dyn.suspend]`, `[target.impl-hint]`) ----
 //
 // Suspending functions are generators, and suspending calls are chained with `yield*`. An operation is called like a
 // function value: its implementation returns the result (`[effect.handler]`). Which generator goes on when is up to the
@@ -324,7 +324,7 @@ class $Interrupted extends Error {
   }
 }
 
-// ---- Causes (spec chapter 11) ----
+// ---- Causes (`[task]`) ----
 
 // `Kernel.capture(f)`: how `f` ended as an `Exit`, also by an interruption. Returns a generator when `f` returned one.
 function $capture(f) {
@@ -427,7 +427,7 @@ function $unhold(thrown, name) {
   $s.released($thrown(thrown), name);
 }
 
-// ---- Releasing handlers (spec 8.4, 8.6, 14.2, 14.4) ----
+// ---- Releasing handlers (`[effect.handler]`, `[effect.escape]`, `[dyn.with]`, `[dyn.defect]`) ----
 
 // What a with ends with when the release of handler `name` threw `error` (a defect, or `$Interrupted` if a suspend
 // operation in it was dropped). `thrown` is what the body (and the releases inside it) threw, or undefined if it
@@ -453,8 +453,8 @@ function $isInterrupted(x) {
   return x instanceof Error && x.name === "Interrupted";
 }
 
-// A failed assert (spec 13.2). `text` is the source text of the expression and may be empty. `location` is where the
-// assert is, or undefined.
+// A failed assert (`[test.assert]`). `text` is the source text of the expression and may be empty. `location` is where
+// the assert is, or undefined.
 function $assertFail(text, location) {
   throw new $Defect(text === "" ? "assertion failed" : `assertion failed: ${text}`, location);
 }
@@ -761,7 +761,7 @@ function $debugPrint(text) {
   $output(2, `${text}\n`);
 }
 
-// The Prelude's `inspect(value)` (spec 10.6). `show` is the display function generated from the
+// The Prelude's `inspect(value)` (`[trait.builtin]`). `show` is the display function generated from the
 // value's type.
 function $inspect(value, show) {
   return show(value);
@@ -783,7 +783,7 @@ function $cellSet(cell, value) {
 // The Prelude's Option (`Some(A)` is index 0, `None` is index 1).
 const $None = Object.freeze({ $tag: 1 });
 
-// ---- String (spec 16.2) ----
+// ---- String (`[target.string]`) ----
 
 let $segmenter;
 
@@ -1090,7 +1090,7 @@ function $hostArray(a, message, convert) {
   return out;
 }
 
-// ---- Numeric conversions (spec 16.1) ----
+// ---- Numeric conversions (`[target.number]`) ----
 
 function $itof(n) {
   return n;
@@ -1267,7 +1267,7 @@ function $ftrunc(x) {
   return $ftoi(x, Math.trunc(x));
 }
 
-// ---- Bitwise operations (spec 6.6) ----
+// ---- Bitwise operations (`[fn.operator]`) ----
 // A negative shift amount is a defect; an amount at or above the width (32 or 64) shifts out every bit.
 // JS `<<` and friends only look at the low 5 bits of the shift amount, so out-of-range amounts are handled first.
 
@@ -1333,7 +1333,7 @@ function $lushr(a, by) {
   return $shiftBy(by) >= 64 ? 0n : BigInt.asIntN(64, BigInt.asUintN(64, a) >> BigInt(by));
 }
 
-// ---- Display (a provisional Show implementation, spec 10.6) ----
+// ---- Display (a provisional Show implementation, `[trait.builtin]`) ----
 // Display functions determined by type are built by the generated code. This holds the ones for primitive types, lists, and tuples.
 
 function $showInt(n) {
@@ -1348,7 +1348,7 @@ function $showBool(b) {
   return b ? "True" : "False";
 }
 
-// `Int.parse` (spec 15.3): decimal digits with an optional sign, within the Int range. `None` otherwise.
+// `Int.parse` (`[api.int]`): decimal digits with an optional sign, within the Int range. `None` otherwise.
 function $iparse(s) {
   if (!/^[+-]?[0-9]+$/.test(s)) return $None;
   const n = Number(s);
@@ -1378,7 +1378,7 @@ function $ulparse(s) {
   return n > 18446744073709551615n ? $None : { $tag: 0, $0: n };
 }
 
-// `Float.parse` (spec 15.3): the forms `Float.to_string` writes. `None` otherwise.
+// `Float.parse` (`[api.float]`): the forms `Float.to_string` writes. `None` otherwise.
 function $fparse(s) {
   if (!/^[+-]?([0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?|Infinity)$|^NaN$/.test(s)) return $None;
   return { $tag: 0, $0: Number(s) };
@@ -1394,13 +1394,13 @@ function $showUnit(_) {
   return "()";
 }
 
-// A function value in the debug display (`dbg`, spec 10.6).
+// A function value in the debug display (`dbg`, `[trait.builtin]`).
 function $showFn(_) {
   return "<fn>";
 }
 
 // Strings are shown as written in source. Escapes are `\"`, `\\`, `\n`, and `\#` (only before `#{`).
-// Control characters with no escape in the language are shown as `\t`, `\r`, or `\u{…}` (undecided in spec 18.1 #11).
+// Control characters with no escape in the language are shown as `\t`, `\r`, or `\u{…}` (`[trait.builtin]`).
 const $strEscRe = /["\\]|#(?=\{)|[\u0000-\u001f\u007f]/g;
 
 function $showString(s) {
@@ -1437,7 +1437,6 @@ function $showTuple(t, shows) {
 // Generated code starts here.
 
 const $err$Callback = Object.freeze({ show: () => "Callback" });
-
 
 function main() {
   return new $Fail({ $tag: $err$Callback, f: (() => (1)) });

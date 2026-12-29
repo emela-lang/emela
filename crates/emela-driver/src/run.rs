@@ -250,9 +250,9 @@ pub fn wasmtime_program() -> PathBuf {
 /// The preopen is the sandbox root, not a view of the host's `/`: the guest can name only
 /// paths below it, and an absolute path or a `..` step that leaves it fails with WASI's
 /// `not-permitted` (reported by `Std.FileSystem` as `FileAccessDenied`). The directory is
-/// preopened for every wasm run because `Std.Process` constructs `SystemFileSystem` even when
-/// the program uses only `Console`; a component that does not import the file system cannot
-/// reach it.
+/// preopened for every wasm run, whether or not the program uses files: a component imports the
+/// file system only when the program can reach an operation of `SystemFileSystem`, and one that
+/// does not import it cannot reach the directory.
 pub(crate) fn wasmtime_run_command(wasmtime: &Path, entry: &Path) -> Command {
     let mut command = Command::new(wasmtime);
     command

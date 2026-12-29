@@ -441,10 +441,10 @@ pub enum SyntaxKind {
     /// name, LOOP_PARAM_LIST, the signature as in FN_DECL (RET_TYPE, FAILS_CLAUSE, USES_CLAUSE),
     /// and the body.
     LOOP_EXPR,
-    /// `for x <- items(url) { ... }` (`[fn.for]`). Children: the pattern,
+    /// `for x <- items(url) { ... }` (`[fn.loop]`). Children: the pattern,
     /// the expression whose yields are walked, and the body.
     FOR_EXPR,
-    /// `break` (`[fn.for]`).
+    /// `break` (`[fn.loop]`).
     BREAK_EXPR,
     /// `(to:, acc: [])`, the parameters of a loop expression with their initial values.
     LOOP_PARAM_LIST,

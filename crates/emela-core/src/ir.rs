@@ -1288,12 +1288,11 @@ pub enum Expr {
     },
     /// Arguments are in positional order; use `named::call_in_written_order` to reorder named
     /// arguments. `fails` tells whether the callee may fail (the function type's E is not empty,
-    /// spec 7.2). If false, the result need not be checked; if true, it does not always fail.
+    /// `[error.fail]`). If false, the result need not be checked; if true, it does not always fail.
     ///
-    /// `suspends` tells whether the call may suspend (spec 8.1, 14.5). Inside a non-suspending
-    /// function, a true call occurs only inside a `with` of a handler that does not wait
-    /// (spec 8.7). Backends run it to completion on the spot, and if it stays suspended, treat it as
-    /// unwound while suspended. Rules per callee:
+    /// `suspends` tells whether the call may suspend (`[effect.decl]`, `[dyn.suspend]`). Inside a
+    /// non-suspending function, lowering gives a true call to the scheduler, which runs it in place
+    /// (`lower/place.rs`), so a backend meets one only inside code that suspends. Rules per callee:
     ///
     /// - `Callee::Direct`: must equal the called function's `Function::suspends`.
     /// - `Callee::Indirect`: true if the R of the callee expression's type may suspend. When true,
