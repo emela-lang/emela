@@ -1,0 +1,258 @@
+---
+source: crates/emela-syntax/tests/markup.rs
+expression: parse.debug_dump()
+input_file: crates/emela-syntax/test_data/parser/markup/ok_positions.emelx
+---
+ROOT@0..249
+  FN_DECL@0..248
+    FN_KW@0..2 "fn"
+    WHITESPACE@2..3 " "
+    LOWER_NAME@3..4 "f"
+    PARAM_LIST@4..20
+      L_PAREN@4..5 "("
+      PARAM@5..11
+        LOWER_NAME@5..6 "a"
+        COLON@6..7 ":"
+        WHITESPACE@7..8 " "
+        PATH_TYPE@8..11
+          PATH@8..11
+            TYPE_NAME@8..11 "Int"
+      COMMA@11..12 ","
+      WHITESPACE@12..13 " "
+      PARAM@13..19
+        LOWER_NAME@13..14 "b"
+        COLON@14..15 ":"
+        WHITESPACE@15..16 " "
+        PATH_TYPE@16..19
+          PATH@16..19
+            TYPE_NAME@16..19 "Int"
+      R_PAREN@19..20 ")"
+    WHITESPACE@20..21 " "
+    RET_TYPE@21..36
+      THIN_ARROW@21..23 "->"
+      WHITESPACE@23..24 " "
+      PATH_TYPE@24..36
+        PATH@24..28
+          TYPE_NAME@24..28 "List"
+        TYPE_ARG_LIST@28..36
+          L_BRACK@28..29 "["
+          PATH_TYPE@29..35
+            PATH@29..35
+              TYPE_NAME@29..35 "String"
+          R_BRACK@35..36 "]"
+    WHITESPACE@36..37 " "
+    BLOCK_EXPR@37..248
+      L_BRACE@37..38 "{"
+      NEWLINE@38..39 "\n"
+      WHITESPACE@39..41 "  "
+      BINDING@41..49
+        NAME_REF@41..42
+          LOWER_NAME@41..42 "c"
+        WHITESPACE@42..43 " "
+        EQ@43..44 "="
+        WHITESPACE@44..45 " "
+        BIN_EXPR@45..49
+          NAME_REF@45..46
+            LOWER_NAME@45..46 "a"
+          WHITESPACE@46..47 " "
+          LT@47..48 "<"
+          NAME_REF@48..49
+            LOWER_NAME@48..49 "b"
+      NEWLINE@49..50 "\n"
+      WHITESPACE@50..52 "  "
+      BINDING@52..89
+        NAME_REF@52..53
+          LOWER_NAME@52..53 "d"
+        WHITESPACE@53..54 " "
+        EQ@54..55 "="
+        WHITESPACE@55..56 " "
+        IF_EXPR@56..89
+          IF_KW@56..58 "if"
+          WHITESPACE@58..59 " "
+          BIN_EXPR@59..62
+            NAME_REF@59..60
+              LOWER_NAME@59..60 "a"
+            LT@60..61 "<"
+            NAME_REF@61..62
+              LOWER_NAME@61..62 "b"
+          WHITESPACE@62..63 " "
+          BLOCK_EXPR@63..72
+            L_BRACE@63..64 "{"
+            WHITESPACE@64..65 " "
+            MARKUP_ELEMENT@65..70
+              MARKUP_L_ANGLE@65..66 "<"
+              MARKUP_NAME@66..67 "p"
+              WHITESPACE@67..68 " "
+              MARKUP_SLASH_R_ANGLE@68..70 "/>"
+            WHITESPACE@70..71 " "
+            R_BRACE@71..72 "}"
+          WHITESPACE@72..73 " "
+          ELSE_KW@73..77 "else"
+          WHITESPACE@77..78 " "
+          BLOCK_EXPR@78..89
+            L_BRACE@78..79 "{"
+            WHITESPACE@79..80 " "
+            MARKUP_ELEMENT@80..87
+              MARKUP_L_ANGLE@80..81 "<"
+              MARKUP_NAME@81..82 "q"
+              MARKUP_R_ANGLE@82..83 ">"
+              MARKUP_CLOSE@83..87
+                MARKUP_L_ANGLE_SLASH@83..85 "</"
+                MARKUP_NAME@85..86 "q"
+                MARKUP_R_ANGLE@86..87 ">"
+            WHITESPACE@87..88 " "
+            R_BRACE@88..89 "}"
+      NEWLINE@89..90 "\n"
+      WHITESPACE@90..92 "  "
+      BINDING@92..118
+        NAME_REF@92..93
+          LOWER_NAME@92..93 "e"
+        WHITESPACE@93..94 " "
+        EQ@94..95 "="
+        WHITESPACE@95..96 " "
+        CALL_EXPR@96..118
+          NAME_REF@96..97
+            LOWER_NAME@96..97 "f"
+          ARG_LIST@97..118
+            L_PAREN@97..98 "("
+            MARKUP_ELEMENT@98..103
+              MARKUP_L_ANGLE@98..99 "<"
+              MARKUP_NAME@99..100 "p"
+              WHITESPACE@100..101 " "
+              MARKUP_SLASH_R_ANGLE@101..103 "/>"
+            COMMA@103..104 ","
+            WHITESPACE@104..105 " "
+            LIST_EXPR@105..117
+              L_BRACK@105..106 "["
+              MARKUP_ELEMENT@106..116
+                MARKUP_L_ANGLE@106..107 "<"
+                MARKUP_NAME@107..109 "li"
+                MARKUP_R_ANGLE@109..110 ">"
+                MARKUP_TEXT_RUN@110..111
+                  MARKUP_TEXT@110..111 "x"
+                MARKUP_CLOSE@111..116
+                  MARKUP_L_ANGLE_SLASH@111..113 "</"
+                  MARKUP_NAME@113..115 "li"
+                  MARKUP_R_ANGLE@115..116 ">"
+              R_BRACK@116..117 "]"
+            R_PAREN@117..118 ")"
+      NEWLINE@118..119 "\n"
+      WHITESPACE@119..121 "  "
+      BINDING@121..134
+        NAME_REF@121..122
+          LOWER_NAME@121..122 "g"
+        WHITESPACE@122..123 " "
+        EQ@123..124 "="
+        WHITESPACE@124..125 " "
+        BIN_EXPR@125..134
+          NAME_REF@125..126
+            LOWER_NAME@125..126 "a"
+          NEWLINE_CONT@126..127 "\n"
+          WHITESPACE@127..131 "    "
+          LT@131..132 "<"
+          WHITESPACE@132..133 " "
+          NAME_REF@133..134
+            LOWER_NAME@133..134 "b"
+      NEWLINE@134..135 "\n"
+      WHITESPACE@135..137 "  "
+      BINDING@137..187
+        NAME_REF@137..138
+          LOWER_NAME@137..138 "h"
+        WHITESPACE@138..139 " "
+        EQ@139..140 "="
+        WHITESPACE@140..141 " "
+        MATCH_EXPR@141..187
+          NAME_REF@141..142
+            LOWER_NAME@141..142 "x"
+          WHITESPACE@142..143 " "
+          MATCH_KW@143..148 "match"
+          WHITESPACE@148..149 " "
+          MATCH_ARM_LIST@149..187
+            L_BRACE@149..150 "{"
+            NEWLINE@150..151 "\n"
+            WHITESPACE@151..155 "    "
+            MATCH_ARM@155..165
+              CONST_PAT@155..156
+                UPPER_NAME@155..156 "A"
+              WHITESPACE@156..157 " "
+              THIN_ARROW@157..159 "->"
+              WHITESPACE@159..160 " "
+              MARKUP_ELEMENT@160..165
+                MARKUP_L_ANGLE@160..161 "<"
+                MARKUP_NAME@161..162 "p"
+                WHITESPACE@162..163 " "
+                MARKUP_SLASH_R_ANGLE@163..165 "/>"
+            NEWLINE@165..166 "\n"
+            WHITESPACE@166..170 "    "
+            MATCH_ARM@170..183
+              WILDCARD_PAT@170..171
+                UNDERSCORE@170..171 "_"
+              WHITESPACE@171..172 " "
+              THIN_ARROW@172..174 "->"
+              WHITESPACE@174..175 " "
+              MARKUP_FRAGMENT@175..183
+                MARKUP_L_ANGLE@175..176 "<"
+                MARKUP_R_ANGLE@176..177 ">"
+                MARKUP_HOLE@177..180
+                  MARKUP_HOLE_START@177..178 "{"
+                  NAME_REF@178..179
+                    LOWER_NAME@178..179 "a"
+                  MARKUP_HOLE_END@179..180 "}"
+                MARKUP_CLOSE@180..183
+                  MARKUP_L_ANGLE_SLASH@180..182 "</"
+                  MARKUP_R_ANGLE@182..183 ">"
+            NEWLINE@183..184 "\n"
+            WHITESPACE@184..186 "  "
+            R_BRACE@186..187 "}"
+      NEWLINE@187..188 "\n"
+      WHITESPACE@188..190 "  "
+      BINDING@190..222
+        NAME_REF@190..191
+          LOWER_NAME@190..191 "i"
+        WHITESPACE@191..192 " "
+        EQ@192..193 "="
+        WHITESPACE@193..194 " "
+        MARKUP_ELEMENT@194..222
+          MARKUP_L_ANGLE@194..195 "<"
+          MARKUP_NAME@195..196 "p"
+          MARKUP_R_ANGLE@196..197 ">"
+          MARKUP_HOLE@197..218
+            MARKUP_HOLE_START@197..198 "{"
+            NEWLINE_CONT@198..199 "\n"
+            WHITESPACE@199..203 "    "
+            BIN_EXPR@203..214
+              NAME_REF@203..204
+                LOWER_NAME@203..204 "a"
+              NEWLINE_CONT@204..205 "\n"
+              WHITESPACE@205..211 "      "
+              PLUS@211..212 "+"
+              WHITESPACE@212..213 " "
+              NAME_REF@213..214
+                LOWER_NAME@213..214 "b"
+            NEWLINE_CONT@214..215 "\n"
+            WHITESPACE@215..217 "  "
+            MARKUP_HOLE_END@217..218 "}"
+          MARKUP_CLOSE@218..222
+            MARKUP_L_ANGLE_SLASH@218..220 "</"
+            MARKUP_NAME@220..221 "p"
+            MARKUP_R_ANGLE@221..222 ">"
+      NEWLINE@222..223 "\n"
+      WHITESPACE@223..225 "  "
+      MARKUP_ELEMENT@225..246
+        MARKUP_L_ANGLE@225..226 "<"
+        MARKUP_NAME@226..227 "p"
+        NEWLINE_CONT@227..228 "\n"
+        WHITESPACE@228..232 "    "
+        MARKUP_ATTR@232..241
+          MARKUP_NAME@232..237 "class"
+          EQ@237..238 "="
+          STRING@238..241
+            STRING_QUOTE@238..239 "\""
+            STRING_TEXT@239..240 "x"
+            STRING_QUOTE@240..241 "\""
+        NEWLINE_CONT@241..242 "\n"
+        WHITESPACE@242..244 "  "
+        MARKUP_SLASH_R_ANGLE@244..246 "/>"
+      NEWLINE@246..247 "\n"
+      R_BRACE@247..248 "}"
+  NEWLINE@248..249 "\n"

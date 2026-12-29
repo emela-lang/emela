@@ -11,11 +11,12 @@ use emela_resolve::hir::{
 use emela_resolve::{ModuleId, ModuleName};
 use emela_syntax::SyntaxKind;
 use emela_syntax::ast::AstNode;
-use emela_types::{Ty, TyParam};
+use emela_types::Ty;
 use line_index::{TextRange, TextSize};
 
 use crate::check::analysis::Analysis;
 use crate::check::program::TypedProgram;
+use crate::ide::hover::DisplayScope;
 use crate::source::FileId;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,13 +81,15 @@ pub(crate) fn complete(
     let Some(before) = text.get(..usize::from(offset)) else {
         return Vec::new();
     };
-    if let Some(items) = lexical(analysis, module, before) {
+    let features = analysis.modules.syntax_features(module);
+    if let Some(items) = lexical(analysis, module, before, features) {
         return items;
     }
     let cx = Context {
         program,
         analysis,
         module,
+        path: analysis.sources[file].path(),
         text,
         docs: crate::ide::documentation::Documentation::default(),
     };
@@ -168,9 +171,15 @@ const LANGUAGES: &[&str] = &["js", "wasm", "c"];
 /// the input with a range ending there, so the innermost open one (the one opened last) tells
 /// whether the cursor is in string text or in the code of an interpolation (`#{ }`). A single-line
 /// string closed by a line break is reported with a range ending at that break, not at the end.
-fn lexical(analysis: &Analysis, module: ModuleId, before: &str) -> Option<Vec<Completion>> {
+fn lexical(
+    analysis: &Analysis,
+    module: ModuleId,
+    before: &str,
+    features: emela_syntax::SyntaxFeatures,
+) -> Option<Vec<Completion>> {
     use emela_syntax::{DiagnosticCode, SyntaxKind};
-    let lexed = emela_syntax::lex(before);
+    // In a `.emelx` file, a `#` in the text of markup is a character and begins no comment.
+    let lexed = emela_syntax::lex_with(before, features);
     let end = TextSize::of(before);
     let in_comment = lexed
         .tokens
@@ -275,6 +284,7 @@ struct Context<'a> {
     program: &'a TypedProgram,
     analysis: &'a Analysis,
     module: ModuleId,
+    path: &'a std::path::Path,
     text: &'a str,
     docs: crate::ide::documentation::Documentation,
 }
@@ -389,7 +399,7 @@ impl Context<'_> {
         if let Some(def) = own.find(|&d| is_it(d)) {
             return Some(def);
         }
-        for (path, names) in imports(self.text) {
+        for (path, names) in imports(self.path, self.text) {
             if !names.iter().any(|n| n == name) {
                 continue;
             }
@@ -424,7 +434,7 @@ impl Context<'_> {
 
     /// The module `B` brought in by this file's `import A.B`.
     fn imported_module(&self, alias: &str) -> Option<ModuleId> {
-        imports(self.text)
+        imports(self.path, self.text)
             .into_iter()
             .find(|(path, _)| path.last() == alias)
             .and_then(|(path, _)| self.module_named(&path))
@@ -477,8 +487,7 @@ impl Context<'_> {
         let ty = base.and_then(|base| match hir.exprs[base].kind {
             // The `.` after an integer literal is a decimal point.
             ExprKind::Lit(Literal::Int(_)) => None,
-            // Also where the expression was read as a pattern, which has no types: `dbg("#{x.`
-            // before a line `y = 1`.
+            // Also where type inference does not reach the expression: `dbg(x., ..y)`.
             ExprKind::Path(Res::Local(local)) => types.locals.get(local),
             _ => types.exprs.get(base),
         });
@@ -487,9 +496,10 @@ impl Context<'_> {
         };
         let mut items = self.fields_of(ty);
         // Then the functions that can be called as methods (`[type.rules]`).
-        let env = self.enclosing_params(dot);
+        let scope = DisplayScope::at(self.program, self.module, dot);
+        let ty = &scope.shift_ty(ty);
         let cons = &types.ty_table.cons;
-        for def in emela_types::methods_of(hir, types, self.module, ty, &env) {
+        for def in emela_types::methods_of(hir, types, self.module, ty, &scope.params) {
             let Some(sig) = types.sigs.get(def) else {
                 continue;
             };
@@ -563,11 +573,12 @@ impl Context<'_> {
         let all = want(DefKind::Fn) && want(DefKind::Type);
         let mut items = Vec::new();
         if all {
-            let params = self.enclosing_params(offset);
+            let scope = DisplayScope::at(self.program, self.module, offset);
             for local in visible_locals(hir, self.module, self.text, offset) {
                 let data = &hir.locals[local];
                 let detail = self.program.types.locals.get(local).map(|ty| {
-                    ty.display_with(&self.program.types.ty_table.cons, &params)
+                    let ty = scope.shift_ty(ty);
+                    ty.display_with(&self.program.types.ty_table.cons, &scope.params)
                         .to_string()
                 });
                 items.push(Completion {
@@ -588,7 +599,7 @@ impl Context<'_> {
                 }
             }
         }
-        let imports = imports(self.text);
+        let imports = imports(self.path, self.text);
         for (path, names) in &imports {
             let Some(target) = self.module_named(path) else {
                 continue;
@@ -665,7 +676,7 @@ impl Context<'_> {
                 })
             })
         };
-        self.modules(&imports(self.text), Some(&has_types))
+        self.modules(&imports(self.path, self.text), Some(&has_types))
     }
 
     /// Definitions without a kind (impls and their functions, type parameters) are not offered,
@@ -703,15 +714,6 @@ impl Context<'_> {
             documentation: self.docs.definition(self.program, self.analysis, def),
             insert_text: None,
         })
-    }
-
-    /// Type parameters of the definition whose body contains the position (names of `Bound(i)`
-    /// in local types).
-    fn enclosing_params(&self, offset: TextSize) -> Vec<TyParam> {
-        crate::ide::hover::enclosing_def(self.program, self.module, offset)
-            .and_then(|def| self.program.types.sigs.get(def))
-            .map(|sig| sig.scheme.params.clone())
-            .unwrap_or_default()
     }
 
     fn source_text(&self, span: emela_resolve::hir::Span) -> Option<String> {
@@ -1113,8 +1115,8 @@ fn module_of(analysis: &Analysis, file: FileId) -> Option<ModuleId> {
 }
 
 /// The file's imports: module names and the names listed in braces.
-fn imports(text: &str) -> Vec<(ModuleName, Vec<String>)> {
-    emela_syntax::parse(text)
+fn imports(path: &std::path::Path, text: &str) -> Vec<(ModuleName, Vec<String>)> {
+    emela_syntax::parse_file(path, text)
         .tree()
         .imports()
         .filter_map(|import| {
@@ -1215,7 +1217,7 @@ fn visible_locals(hir: &Program, module: ModuleId, text: &str, offset: TextSize)
                         // pattern of a parameter or of a `for` is bound to a hidden local, before
                         // the block that is written.
                         let end = span_of(*value).end();
-                        let start = if is_pat_param(hir, *value) {
+                        let start = if is_hidden(hir, *value) {
                             end
                         } else {
                             written_end(text, end)
@@ -1248,7 +1250,7 @@ fn visible_locals(hir: &Program, module: ModuleId, text: &str, offset: TextSize)
                 if let ExprKind::Block(block) = &hir.exprs[*body].kind {
                     for stmt in &block.stmts {
                         if let Stmt::Let { pat, value, .. } = stmt
-                            && is_pat_param(hir, *value)
+                            && is_hidden(hir, *value)
                         {
                             names.extend(pat_locals(hir, *pat));
                         }
@@ -1282,10 +1284,11 @@ fn visible_locals(hir: &Program, module: ModuleId, text: &str, offset: TextSize)
     visible
 }
 
-/// Whether `value` is the parameter that a pattern in place of a name stands for.
-fn is_pat_param(hir: &Program, value: ExprId) -> bool {
+/// Whether `value` is a hidden local: the parameter that a pattern in place of a name stands for, or
+/// a value that a `for` takes from its generator.
+fn is_hidden(hir: &Program, value: ExprId) -> bool {
     matches!(hir.exprs[value].kind, ExprKind::Path(Res::Local(local))
-        if hir.locals[local].kind == LocalKind::PatParam)
+        if matches!(hir.locals[local].kind, LocalKind::PatParam | LocalKind::ForSource))
 }
 
 /// Where the place to write an expression ends, for one whose range ends at `end`: the end of the

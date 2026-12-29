@@ -1,0 +1,18 @@
+fn f(a: Int, b: Int) -> List[String] {
+  c = a <b
+  d = if a<b { <p /> } else { <q></q> }
+  e = f(<p />, [<li>x</li>])
+  g = a
+    < b
+  h = x match {
+    A -> <p />
+    _ -> <>{a}</>
+  }
+  i = <p>{
+    a
+      + b
+  }</p>
+  <p
+    class="x"
+  />
+}

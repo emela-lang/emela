@@ -1689,3 +1689,88 @@ fn leak_through_sink_put() {
 }
 "#));
 }
+
+/// A function placed at a quantified function type cannot return what it receives (`[type.rules]`),
+/// however it is written and whatever is done with the value (#1179).
+#[test]
+fn quantified_function_returns_what_it_receives() {
+    insta::assert_snapshot!(run(r#"
+effect Desk {
+  fn stamp() -> Ticket
+}
+
+type Ticket(n: Int) uses Desk
+
+type Pair[A](left: A, right: Int)
+
+error Lost(ticket: Ticket)
+
+handler Clerk: Desk {
+  fn stamp() { Ticket(1) }
+}
+
+fn asked[A, E, Q](f: fn(Ticket) -> A fails E uses { Q }) -> A fails E uses { Q } {
+  with desk = Clerk {
+    f(desk.stamp())
+  }
+}
+
+fn with_counter[A](f: fn(use Counter) -> A) -> A uses { Counters } {
+  with c = Counters.Open(1) {
+    f(c)
+  }
+}
+
+fn same(t: Ticket) -> Ticket { t }
+
+fn worth(t: Ticket) -> Int { t.n }
+
+fn top_level_fn() -> Int { asked(same).n }
+
+fn bound_closure() {
+  back = |t| same(t)
+  _ = asked(back)
+  ()
+}
+
+fn inside_a_type() {
+  back = |t| Pair(left: same(t), right: 1)
+  asked(back).right
+}
+
+fn inside_a_function() {
+  back = |t| || worth(t)
+  asked(back)()
+}
+
+fn a_capability() {
+  with Plain {
+    h = |c| c
+    _ = with_counter(h)
+    ()
+  }
+}
+
+fn in_an_error() {
+  lose = |t: Ticket| if t.n == 1 { 1 } else { fail Lost(t) }
+  asked(lose) escape { Lost(t) -> 0 }
+}
+
+fn directly() {
+  _ = asked(|t| t)
+  ()
+}
+
+fn allowed() -> Int {
+  with outer = Clerk {
+    taken = outer.stamp()
+    value = |t| worth(t)
+    other = |t| {
+      _ = worth(t)
+      taken
+    }
+    asked(worth) + asked(value) + asked(other).n
+  }
+}
+"#));
+}

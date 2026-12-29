@@ -58,8 +58,11 @@ pub fn project_dependencies<T: Transport>(
             ..Dependencies::default()
         });
     }
-    let manifest =
-        Manifest::parse(&text).map_err(|e| PomeError::of_manifest(&manifest_file, &e))?;
+    let manifest = match tests {
+        true => Manifest::parse(&text),
+        false => Manifest::parse_for_build(&text),
+    }
+    .map_err(|e| PomeError::of_manifest(&manifest_file, &e))?;
     let lock_file = base.join(LOCK_FILE);
     let lock_text = fs
         .read_to_string(&lock_file)
@@ -77,11 +80,7 @@ pub fn project_dependencies<T: Transport>(
     };
     let mut project = Vec::new();
     let mut dev = Vec::new();
-    let dev_dependencies = manifest
-        .dev_dependencies
-        .iter()
-        .filter(|_| tests)
-        .map(|entry| (entry, true));
+    let dev_dependencies = manifest.dev_dependencies.iter().map(|entry| (entry, true));
     for ((path, requirement), is_dev) in manifest
         .dependencies
         .iter()
@@ -118,9 +117,9 @@ pub fn project_dependencies<T: Transport>(
     })
 }
 
-/// The diagnostic of an error that has a code of its own, E2308, at the `Pome.toml`. The other
-/// errors have none: the commands print them as one line, and the language server reports them as
-/// E2306.
+/// The diagnostic of an error that has a code of its own, E2308, at the `Pome.toml` of the project.
+/// The other errors have none: the commands print them as one line, and the language server reports
+/// them as E2306.
 pub fn dependency_diagnostic(error: &PomeError) -> Option<Diagnostic> {
     match error {
         PomeError::InBoth { manifest, message } => Some(
@@ -164,7 +163,8 @@ impl<T: Transport> Builder<'_, T> {
             .fs
             .read_to_string(&file)
             .map_err(|e| PomeError::Io(format!("{}: {e}", file.display())))?;
-        let manifest = Manifest::parse(&text).map_err(|e| PomeError::of_manifest(&file, &e))?;
+        let manifest =
+            Manifest::parse_dependency(&text).map_err(|e| PomeError::of_manifest(&file, &e))?;
         if &manifest.name != path {
             return Err(PomeError::Manifest(format!(
                 "{}: names `{}`, not `{path}`",

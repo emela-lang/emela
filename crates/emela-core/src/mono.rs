@@ -119,12 +119,16 @@ pub struct Monomorphized {
     pub roots: Vec<FnId>,
     /// Per function of `module`, the function of the input it copies.
     pub origins: ArenaMap<FnId, FnId>,
-    /// Trait functions called for a type without an impl, as `Show.show` and the type's name.
-    /// The type checker accepts only types with an impl, so this guards against the two
-    /// disagreeing: such a call reaches the trait function's body, which panics. `Never` has no
-    /// impl and counts only for a function that takes no `Self` ([`Mono::takes_never`]). A generic
-    /// root instantiated at `Any` is an exported fn, whose parameters and return value are boundary
-    /// types (E5101), so it gets no value of a type parameter to call a trait function on.
+    /// Trait functions that code that can run may call for a type without an impl, as `Show.show`
+    /// and the type's name. The type checker accepts only types with an impl, and `Never`, so this
+    /// guards against the two disagreeing: such a call reaches the trait function's body, which
+    /// panics. A generic root instantiated at `Any` is an exported fn, whose parameters and return
+    /// value are boundary types (E5101), so it gets no value of a type parameter to call a trait
+    /// function on.
+    ///
+    /// `Never` has no impl, and code that needs a value of it does not run: `List.map([], f)` makes
+    /// a copy of `f` that takes a `Never`, which nothing calls. So what can run is found on the
+    /// finished module ([`crate::opt::unmade::called`]), and only if an impl is missing.
     pub missing_impls: Vec<(String, String)>,
 }
 
@@ -141,13 +145,25 @@ pub struct Monomorphized {
 /// the original name, whether it is exported and its host names.
 pub fn monomorphize_traced(m: &Module, roots: &[FnId]) -> Monomorphized {
     let mut mono = Mono::new(m);
-    let out_roots = roots.iter().map(|&f| mono.root(f)).collect();
+    let roots: Vec<FnId> = roots.iter().map(|&f| mono.root(f)).collect();
     mono.run();
+    let missing_impls = if mono.missing.is_empty() {
+        Vec::new()
+    } else {
+        let called = crate::opt::unmade::called(&mono.out, &roots);
+        let mut calls = Vec::new();
+        for (f, call) in mono.missing {
+            if called.contains(&f) && !calls.contains(&call) {
+                calls.push(call);
+            }
+        }
+        calls
+    };
     Monomorphized {
         module: mono.out,
-        roots: out_roots,
+        roots,
         origins: mono.origins,
-        missing_impls: mono.missing_impls,
+        missing_impls,
     }
 }
 
@@ -237,8 +253,9 @@ struct Mono<'a> {
     memo: FxHashMap<TypeId, TypeId>,
     /// The variable types of the enclosing loops in the copy being defined, innermost last.
     loops: Vec<Vec<TypeId>>,
-    /// See [`Monomorphized::missing_impls`].
-    missing_impls: Vec<(String, String)>,
+    /// The copies of trait functions for types without an impl, with what to say if they can be
+    /// called ([`Monomorphized::missing_impls`]).
+    missing: Vec<(FnId, (String, String))>,
     /// Derived impl functions whose bodies are not generated yet ([`Mono::derived_target`]).
     derived_work: Vec<derive::DerivedSpec>,
     /// Error enums whose display ([`Mono::error_display`]) is decided.
@@ -282,7 +299,7 @@ impl<'a> Mono<'a> {
             locals: FxHashMap::default(),
             memo: FxHashMap::default(),
             loops: Vec::new(),
-            missing_impls: Vec::new(),
+            missing: Vec::new(),
             derived_work: Vec::new(),
             error_seen: FxHashSet::default(),
             debug_fns: FxHashMap::default(),
@@ -497,6 +514,7 @@ impl<'a> Mono<'a> {
         if let Some(&t) = self.specs.get(&(f, args.into())) {
             return t;
         }
+        let mut missing = false;
         if let Some(dispatch) = self.m.dispatch.get(&f) {
             if let Some((impl_fn, mut impl_args)) = self.pick_impl(f, dispatch, args) {
                 impl_args.extend_from_slice(&args[1..]);
@@ -508,13 +526,7 @@ impl<'a> Mono<'a> {
                 self.specs.insert((f, args.into()), t);
                 return t;
             }
-            if !dispatch.default && !self.takes_never(f, args[0]) {
-                let ty = type_name(&self.out, &self.out.types, args[0]);
-                let missing = (self.m.functions[f].name.clone(), ty);
-                if !self.missing_impls.contains(&missing) {
-                    self.missing_impls.push(missing);
-                }
-            }
+            missing = !dispatch.default;
         }
         let old = &self.m.functions[f];
         let old_ev = self.m.takes_ev(f);
@@ -582,6 +594,10 @@ impl<'a> Mono<'a> {
             sets: None,
         });
         self.origins.insert(new, f);
+        if missing {
+            let ty = type_name(&self.out, &self.out.types, args[0]);
+            self.missing.push((new, (old.name.clone(), ty)));
+        }
         let t = Target {
             f: new,
             drops_ev,
@@ -595,16 +611,6 @@ impl<'a> Mono<'a> {
             new,
         });
         t
-    }
-
-    /// Whether the trait function `f` for `Self` = `self_ty` takes an argument of type `Never`.
-    /// `Never` satisfies every trait without an impl (`emela_types::Traits::satisfies`), and such a
-    /// function needs none: it is never called, since the argument never arrives. A function without
-    /// a `Self` parameter (`fn parse(s: String) -> Self`) could be called.
-    fn takes_never(&self, f: FnId, self_ty: TypeId) -> bool {
-        self_ty == TypeId::NEVER
-            && (self.m.functions[f].params.iter())
-                .any(|&p| matches!(self.m.ty(self.m.locals[p].ty), Type::Param(0)))
     }
 
     /// The impl function of trait function `f` for `Self` = `args[0]`, and the impl's type

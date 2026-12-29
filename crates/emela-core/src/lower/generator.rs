@@ -39,7 +39,7 @@ impl Lowerer<'_> {
         body_ty: &Ty,
         ev: Expr,
     ) -> Option<Expr> {
-        let yield_ = self.std_def(GENERATOR, "Yield", DefKind::Effect)?;
+        let yield_ = self.bundled_def(GENERATOR, "Yield", DefKind::Effect)?;
         let tag = Tag {
             def: yield_,
             args: ty_args.get(..2)?.to_vec(),
