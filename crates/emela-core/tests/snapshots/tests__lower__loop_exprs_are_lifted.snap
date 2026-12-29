@@ -406,6 +406,10 @@ external enum Std.Tcp.Registry {
 external enum Std.Tcp.Outcome {
 }
 
+enum Std.Tcp.Reader {
+  Reader(conn: Std.Tcp.Connection)
+}
+
 enum Std.Tcp.SystemTcp {
   SystemTcp(registry: Std.Tcp.Registry)
 }

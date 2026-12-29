@@ -3,7 +3,7 @@
 use emela_driver::{ParseOnly, Typecheck};
 use lsp_types as lsp;
 
-use super::{Client, MAIN, Token, codes, range};
+use super::{Client, MAIN, Token, assert_no_errors, codes, range};
 
 /// Shows the unwritten types, E and R inline (spec 9.3).
 #[test]
@@ -65,6 +65,168 @@ fn main() {
     let mut client = Client::initialize(&files, Some("/app"), ParseOnly::new);
     assert_eq!(client.inlay_hints(MAIN), Some(vec![]));
     client.shutdown();
+}
+
+/// The type arguments of an item follow the name of its handler, also after the name of a module,
+/// and the type parameters in a hint are named as in the definition around it
+/// (`[lsp.inlay-hint]`, `[type.inference]`).
+#[test]
+fn inlay_hints_name_type_parameters() {
+    let lib = "\
+pub effect Cell[S] {
+  fn get() -> S
+}
+
+pub handler Memory[S](value: S): Cell[S] {
+  init(value: S) { Self(value:) }
+  fn get() { self.value }
+}
+";
+    let src = "\
+import Lib
+import Std.State
+
+layer Kept { Lib.Memory(value: \"a\") }
+
+fn copy[A](a: A) -> A {
+  with m = Lib.Memory(value: [a]) { a }
+}
+
+effect Db {
+  fn query(q: String) -> Int
+}
+
+handler Asks[S](val: S, db: use Db): Lib.Cell[S] {
+  init(val: S, db: use Db) {
+    saved = val
+    ask = || db.query(\"a\")
+    ask()
+    Self(val: saved, db:)
+  }
+  fn get() {
+    saved = [self.val]
+    self.val
+  }
+}
+
+trait Shows {
+  fn shows(self) -> String
+  fn both(self) -> (Self, String) {
+    same = self
+    (same, self.shows())
+  }
+}
+
+type Box[A](val: A)
+
+impl Box[A: Shows]: Shows {
+  fn shows(self) {
+    inner = self.val
+    inner.shows()
+  }
+}
+
+fn main() {
+  with s = State.State(1) { s.get() }
+}
+";
+    let files = [
+        ("/app/Pome.toml", ""),
+        ("/app/src/main.emel", src),
+        ("/app/src/lib.emel", lib),
+    ];
+    assert_no_errors(&files);
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    assert_eq!(
+        shown_in(src, client.inlay_hints(MAIN).unwrap()),
+        [
+            "layer Kept { Lib.Memory‹[String]›(value: \"a\") }",
+            "with m = Lib.Memory‹[List[A]]›(value: [a]) { a }",
+            "saved‹: S› = val",
+            "ask‹: fn() -> Int uses { db }› = || db.query(\"a\")",
+            "ask()‹uses { db }›",
+            "saved‹: List[S]› = [self.val]",
+            "same‹: Self› = self",
+            "fn shows(self‹: Box[A]›) {",
+            "inner‹: A› = self.val",
+            "fn main()‹-> Int› {",
+            "with s = State.State‹[Int]›(1) { s.get()‹uses { s }› }",
+        ]
+    );
+    client.shutdown();
+}
+
+/// What a `for` is lowered to is not written (`[fn.loop]`), nor is the block that binds the pattern
+/// of a parameter (`[fn.decl]`): neither gets a hint. The generator of a `for` is no capability
+/// value to mark either.
+#[test]
+fn hints_and_tokens_only_of_what_is_written() {
+    let src = "\
+import Std.Generator.{Yield}
+
+fn numbers(out: use Yield[Int, ()]) -> () { out.yield(1) }
+
+fn sums(pairs: List[(Int, Int)], out: use Yield[Int, ()]) -> () {
+  pairs.each(|(a, b)| out.yield(a + b))
+  pairs.each(|(a, b)| { out.yield(a + b) })
+}
+
+fn main() {
+  for n <- numbers { if n > 3 { break } }
+  for n <- |to| to.yield(1) { _ = dbg(n) }
+}
+";
+    let files = [("/app/Pome.toml", ""), ("/app/src/main.emel", src)];
+    assert_no_errors(&files);
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    assert_eq!(
+        shown_in(src, client.inlay_hints(MAIN).unwrap()),
+        [
+            "fn numbers(out: use Yield[Int, ()]) -> ()‹uses { out }› { out.yield(1)‹uses { out }› }",
+            "fn sums(pairs: List[(Int, Int)], out: use Yield[Int, ()]) -> ()‹uses { out }› {",
+            "pairs.each(|(a, b)‹: (Int, Int)›| out.yield(a + b))‹uses { out }›",
+            "pairs.each(|(a, b)‹: (Int, Int)›| { out.yield(a + b)‹uses { out }› })‹uses { out }›",
+            "fn main()‹-> () uses { Io }› {",
+            "for n‹: Int› <- numbers { if n > 3 { break } }",
+            "for n‹: Int› <- |to| to.yield(1) { _ = dbg(n)‹uses { Io }› }",
+        ]
+    );
+    let marked: Vec<(u32, &str)> = client
+        .semantic_tokens(MAIN, None)
+        .unwrap()
+        .into_iter()
+        .map(|(line, start, len, ..)| {
+            let text = src.lines().nth(line as usize).unwrap();
+            (line, &text[start as usize..(start + len) as usize])
+        })
+        .collect();
+    assert_eq!(
+        marked,
+        [
+            (2, "out"),
+            (2, "out"),
+            (4, "out"),
+            (5, "out"),
+            (6, "out"),
+            (11, "to"),
+            (11, "to"),
+        ]
+    );
+    client.shutdown();
+}
+
+/// The lines of `src` that have hints, with the hints between `‹` and `›`.
+fn shown_in(src: &str, hints: Vec<(u32, u32, String, bool)>) -> Vec<String> {
+    let mut lines: Vec<String> = src.lines().map(str::to_owned).collect();
+    // From the last hint of a line, so that the columns of the others stay.
+    for (line, column, label, _) in hints.iter().rev() {
+        lines[*line as usize].insert_str(*column as usize, &format!("‹{label}›"));
+    }
+    lines
+        .into_iter()
+        .filter(|line| line.contains('‹'))
+        .map(|line| line.trim_start().to_owned())
+        .collect()
 }
 
 const CAPABILITY_MAIN: &str = "effect Logger {

@@ -9,10 +9,15 @@ type Typecheck = emela_driver::Typecheck;
 
 /// The candidates at the `‸` in `text`.
 fn complete(text: &str) -> Vec<Completion> {
+    complete_with("", text)
+}
+
+/// [`complete`] in a Pome with this `Pome.toml`.
+fn complete_with(manifest: &str, text: &str) -> Vec<Completion> {
     let (before, after) = text.split_once('‸').unwrap();
     let text = format!("{before}{after}");
     let fs = MemoryFiles::new([
-        ("/app/Pome.toml", ""),
+        ("/app/Pome.toml", manifest),
         ("/app/src/main.emel", text.as_str()),
     ]);
     let input = Input::resolve(&fs, Path::new("/app")).unwrap();
@@ -71,8 +76,66 @@ fn members_after_the_dot_of_any_expression() {
     }
     // A decimal point.
     assert_eq!(after("1."), [""; 0]);
-    // The next line makes the string a part of a pattern.
-    assert_eq!(at("dbg(\"#{xs.‸\n  n = 1"), of_list);
+}
+
+/// The `=` of the next line makes the expression the left side of a binding, and `ensure` before it
+/// a pattern.
+#[test]
+fn members_in_a_call_that_is_not_closed_before_a_binding() {
+    let at = |line: &str| -> Vec<String> {
+        let text = format!(
+            "type Pt(x: Int, y: Int)\n\n\
+             fn main() {{\n  xs = [1, 2]\n  p = Pt(x: 1, y: 2)\n  {line}‸\n  n = 1\n}}\n"
+        );
+        let found = complete_with("[experimental]\nensure = true\n", &text);
+        found.into_iter().map(|c| c.label).collect()
+    };
+    let of_list = at("dbg(\"#{xs.");
+    assert!(of_list.contains(&"map".to_owned()), "{of_list:?}");
+    for line in [
+        "dbg(\"#{xs.map(|x| x + 1).",
+        "dbg(\"#{xs.reverse().",
+        "dbg(xs.",
+        "dbg(xs.map(|x| x + 1).",
+        "dbg((1, xs.",
+        "dbg([..xs.",
+        "[1, ..xs.",
+        "Some([xs.",
+        "Some(..xs.",
+        "ensure dbg(xs.",
+        "ensure dbg(\"#{xs.",
+    ] {
+        assert_eq!(at(line), of_list, "{line}");
+    }
+    let of_int = at("dbg(\"#{xs.length().");
+    assert!(of_int.contains(&"checked_add".to_owned()), "{of_int:?}");
+    for line in [
+        "dbg(-xs.length().",
+        "xs.map(|x| x.",
+        "dbg(\"#{xs.map(|x| x.",
+        "xs.fold(0, |sum, x| sum + x.",
+        "dbg(xs.map(|x| {\n    y = x\n    dbg(y.",
+    ] {
+        assert_eq!(at(line), of_int, "{line}");
+    }
+    for line in ["dbg(p.", "Pt(x: 3, ..p.", "dbg(Pt(x: 3, ..p."] {
+        assert_eq!(at(line), ["x", "y"], "{line}");
+    }
+}
+
+/// Type inference does not reach an argument of a call with an error.
+#[test]
+fn members_of_a_variable_without_a_typed_expression() {
+    let at = |body: &str| labels(&format!("fn main() {{\n  xs = [1, 2]\n  {body}\n}}\n"));
+    let of_list = at("xs.‸");
+    assert!(of_list.contains(&"map".to_owned()), "{of_list:?}");
+    for body in [
+        "loop go(xs.‸) { () }",
+        "dbg(xs.‸, ..xs)",
+        "dbg([..xs.‸, ..xs])",
+    ] {
+        assert_eq!(at(body), of_list, "{body}");
+    }
 }
 
 #[test]
@@ -81,6 +144,38 @@ fn operations_after_the_dot_of_an_effect_alias() {
         let text =
             format!("{LOG}fn main() {{\n  with Quiet {{\n    log <- Log\n    {left}‸\n  }}\n}}\n");
         assert_eq!(labels(&text), ["log"], "{left}");
+    }
+}
+
+/// The types of the variables name the type parameters of the definition around: in the default
+/// function of a trait, a function of an impl, and an init, whose capabilities are numbered apart.
+#[test]
+fn types_of_variables_name_the_type_parameters_around() {
+    let detail = |text: &str, name: &str| {
+        let found = complete(text).into_iter().find(|c| c.label == name);
+        found.unwrap().detail.unwrap()
+    };
+    let shows = "trait Shows {\n  fn shows(self) -> String\n}\n\n";
+    let texts = [
+        (
+            "trait Twice {\n  fn twice(self) -> (Self, Self) {\n    it = (self, self)\n    ‸\n    it\n  }\n}\n",
+            "(Self, Self)",
+        ),
+        (
+            "type Box[A](val: A)\n\nimpl Box[A: Shows]: Shows {\n  fn shows(self) {\n    it = [self.val]\n    ‸\n    self.val.shows()\n  }\n}\n",
+            "List[A]",
+        ),
+        (
+            "effect Cell[S] {\n  fn get() -> S\n}\n\neffect Db {\n  fn query() -> Int\n}\n\nhandler Kept[S](val: S, db: use Db): Cell[S] {\n  init(val: S, db: use Db) {\n    it = [val]\n    ‸\n    Self(val:, db:)\n  }\n  fn get() { self.val }\n}\n",
+            "List[S]",
+        ),
+        (
+            "effect Cell[S] {\n  fn get() -> S\n}\n\nhandler Kept[S](val: S): Cell[S] {\n  init(val: S) { Self(val:) }\n  fn get() {\n    it = [self.val]\n    ‸\n    self.val\n  }\n}\n",
+            "List[S]",
+        ),
+    ];
+    for (text, expected) in texts {
+        assert_eq!(detail(&format!("{shows}{text}"), "it"), expected, "{text}");
     }
 }
 
