@@ -359,6 +359,14 @@ impl<B: BuiltinModules> Frontend for Typecheck<B> {
         crate::ide::actions::code_actions(program, analysis, file, range)
     }
 
+    fn fix_all(program: &TypedProgram, analysis: &Analysis, file: FileId) -> Option<CodeAction> {
+        crate::ide::actions::fix_all(program, analysis, file)
+    }
+
+    fn lints(program: &TypedProgram, analysis: &Analysis) -> Vec<Diagnostic> {
+        crate::check::lints::lints(program, analysis)
+    }
+
     fn signature_help(
         program: &TypedProgram,
         analysis: &Analysis,

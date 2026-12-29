@@ -20,12 +20,14 @@ use crate::diagnostic::{Diagnostic, Location};
 use crate::ide::hover::enclosing_def;
 use crate::source::FileId;
 
+/// The quick fixes of the diagnostics of `file` that touch `range`. Without a range, only those of
+/// the diagnostics whose fix can be automatic, in the whole file.
 pub(super) fn quickfixes(
     program: &TypedProgram,
     analysis: &Analysis,
     module: ModuleId,
     file: FileId,
-    range: TextRange,
+    range: Option<TextRange>,
 ) -> Vec<CodeAction> {
     let text = analysis.sources[file].text();
     let tree = emela_syntax::parse(text).tree();
@@ -35,7 +37,11 @@ pub(super) fn quickfixes(
         let Some(Location::Span(span)) = diagnostic.location else {
             continue;
         };
-        if span.file != file || !touches(span.range, range) {
+        let asked = match range {
+            Some(range) => touches(span.range, range),
+            None => has_automatic_fix(diagnostic),
+        };
+        if span.file != file || !asked {
             continue;
         }
         let edits = match diagnostic.code {
@@ -62,6 +68,9 @@ pub(super) fn quickfixes(
             }
             Some(c) if c == DiagnosticCode::GuardAfterIf.as_str() => {
                 guard_after_if(tree.syntax(), span.range)
+            }
+            Some(code::OMITTED_ANNOTATIONS) => {
+                super::omitted_annotations(program, analysis, module, span.range, &tree)
             }
             Some(code::EXTERNAL_USES_NOTHING) => uses_nothing_external(tree.syntax(), span.range),
             Some(code::RENAMED_IN_STD) => renamed_in_std(analysis, tree.syntax(), diagnostic, file),
@@ -136,8 +145,38 @@ pub(super) fn quickfixes(
     actions
 }
 
+/// Whether the quick fix of a diagnostic is automatic (`[lsp.code-action]`): there is one way to
+/// fix it, the edit keeps the meaning of the program, and the edit does not hide a sign of a
+/// mistake.
+fn has_automatic_fix(diagnostic: &Diagnostic) -> bool {
+    const FORMS: [DiagnosticCode; 5] = [
+        DiagnosticCode::OldImplHead,
+        DiagnosticCode::OldHandlerHead,
+        DiagnosticCode::OldUseClause,
+        DiagnosticCode::OldLambda,
+        DiagnosticCode::GuardAfterIf,
+    ];
+    diagnostic.code.is_some_and(|c| {
+        FORMS.iter().any(|form| form.as_str() == c)
+            || matches!(
+                c,
+                code::OMITTED_ANNOTATIONS
+                    | code::RENAMED_IN_STD
+                    | code::DEPRECATED_HANDLER_NAME_AS_VALUE
+                    | code::HANDLER_NAME_AS_VALUE
+                    | code::ITEM_WITHOUT_PARENS
+                    | code::DEPRECATED_USE
+                    | code::EXTERNAL_USES_NOTHING
+            )
+    })
+}
+
 fn fix(title: String, diagnostic: &Diagnostic, edits: Vec<Edit>) -> CodeAction {
+    // Of the fixes of W4401, only the one that writes an effect alias is automatic. The title tells
+    // it apart from the one that encloses statements in a `with`, which is manual.
+    let alias = diagnostic.code != Some(code::DEPRECATED_USE) || title.starts_with("Rewrite as `");
     CodeAction {
+        automatic: alias && has_automatic_fix(diagnostic),
         title,
         kind: CodeActionKind::QuickFix,
         diagnostics: vec![diagnostic.clone()],

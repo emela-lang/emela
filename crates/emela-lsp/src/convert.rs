@@ -9,10 +9,14 @@ use lsp_types as lsp;
 
 pub const SOURCE: &str = "emela";
 
+/// `source.fixAll.emela` (`[lsp.code-action]`).
+pub const FIX_ALL: lsp::CodeActionKind = lsp::CodeActionKind::new("source.fixAll.emela");
+
 pub fn code_action_kind(kind: emela_driver::CodeActionKind) -> lsp::CodeActionKind {
     match kind {
         emela_driver::CodeActionKind::QuickFix => lsp::CodeActionKind::QUICKFIX,
         emela_driver::CodeActionKind::RefactorRewrite => lsp::CodeActionKind::REFACTOR_REWRITE,
+        emela_driver::CodeActionKind::FixAll => FIX_ALL,
     }
 }
 

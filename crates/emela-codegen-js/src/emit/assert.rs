@@ -29,7 +29,7 @@ impl Emitter<'_> {
                 }
                 let (l, r) = (&operands[0], &operands[1]);
                 let test = if *op_ty == OpTy::Structural {
-                    self.structural_js(*op, &Typer::new(self.m), *ty, l, r)
+                    self.structural_js(*op, &mut Typer::new(self.m), *ty, l, r)
                 } else {
                     self.binary_js(*op, *op_ty, l, r)
                 };
