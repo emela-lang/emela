@@ -69,7 +69,7 @@ use crate::intrinsics::{Builtin, Sig};
 use crate::ir::typing::Typer;
 use crate::ir::{
     Arm, BinOp, Callee, CtorRef, EXIT_FAILURE, EffectId, EnumId, ErrorDisplay, Expr, FiberOp, FnId,
-    KernelOp, Lit, Local, Module, OPTION_NONE, OPTION_SOME, Pat, Scheduler, Type, TypeId,
+    KernelOp, Lit, Local, Module, OPTION_NONE, OPTION_SOME, Pat, Scheduler, StrPart, Type, TypeId,
 };
 use crate::tail::for_each_child_mut;
 
@@ -694,17 +694,21 @@ impl<'a> Live<'a> {
                 let then = self.expr_if(runs, then);
                 self.expr_if(runs, else_) || then
             }
-            // The right side of `&&` and `||` may not run.
-            Expr::Binary {
-                op: BinOp::And | BinOp::Or,
-                lhs,
-                rhs,
-                ..
-            } => {
-                let ends = self.expr(lhs);
-                self.expr_if(ends, rhs);
-                ends
+            Expr::Binary { op, lhs, rhs, .. } => {
+                let left = self.expr(lhs);
+                let right = self.expr_if(left, rhs);
+                // The right side of `&&` and `||` may not run.
+                right || left && matches!(op, BinOp::And | BinOp::Or)
             }
+            Expr::Tuple(es) => self.all(es),
+            Expr::List { elems, tail, .. } => {
+                let ends = self.all(elems);
+                tail.as_ref().map_or(ends, |t| self.expr_if(ends, t))
+            }
+            Expr::Concat(parts) => parts.iter().fold(true, |ends, part| match part {
+                StrPart::Value(e, _) => self.expr_if(ends, e),
+                StrPart::Lit(_) => ends,
+            }),
             Expr::Loop { vars, inits, body } => {
                 if self.all(inits) {
                     self.body(vars, body)

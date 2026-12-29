@@ -533,6 +533,22 @@ fn after[A: Make]() -> List[A] fails Bad {
   [Make.make()]
 }
 
+fn beside[A: Make](n: Int) -> List[A] fails Bad {
+  if n == 0 { (stop(), [Make.make()]) match { (_, xs) -> xs } } else {
+    [stop(), Make.make(), ..[Make.make()]]
+  }
+}
+
+fn shown[A: Make](x: Option[A]) -> List[A] fails Bad {
+  _ = \"#{stop()} #{has(x)}\"
+  []
+}
+
+fn compared[A: Make](x: Option[A]) -> List[A] fails Bad {
+  _ = has(Some(stop())) == has(x)
+  []
+}
+
 fn made[A: Make]() -> List[A] { [Make.make()] }
 
 fn empty[A: Make](xs: List[A]) -> List[A] {
@@ -545,6 +561,10 @@ fn empty[A: Make](xs: List[A]) -> List[A] {
 fn before[A: Make](xs: List[A]) -> List[A] fails Bad {
   _ = [Make.make(), ..xs]
   stop()
+}
+
+fn first[A: Make]() -> List[A] fails Bad {
+  ([Make.make()], stop()) match { (xs, _) -> xs }
 }
 
 fn caught[A: Make]() -> List[A] { stop() escape { Bad -> [Make.make()] } }
@@ -569,11 +589,15 @@ fn both[A: Make](n: Int, x: Option[A]) -> Option[A] {
         ("fill([])", vec![]),
         ("guarded(None)", vec![]),
         ("after()", vec![]),
+        ("beside(0)", vec![]),
+        ("shown(None)", vec![]),
+        ("compared(None)", vec![]),
         ("hold() escape { Holds(Some(_)) -> missing() }", vec![]),
         ("List.map([], show_none)", vec![]),
         ("made()", vec![make.clone()]),
         ("empty([])", vec![make.clone()]),
         ("before([])", vec![make.clone()]),
+        ("first()", vec![make.clone()]),
         ("caught()", vec![make.clone()]),
         ("either(0)", vec![make.clone()]),
         ("both(0, None)", vec![make.clone()]),
@@ -598,6 +622,10 @@ fn which_types_need_a_value_of_never() {
     let boxed = "type Box[A](x: A)\n";
     // Holds itself with ever larger arguments.
     let grown = "enum Tree[A] {\n  Branch(Tree[List[A]], Tree[Option[A]])\n  Leaf(A)\n}\n";
+    // Need a value of `Never` too. The target makes values of them.
+    let given = "@external(c, \"./host.c\", \"tree\")\nfn given() -> List[Tree[Int]]\n";
+    let first = format!("enum Tree[A] {{\n  Branch(Never, Tree[List[A]])\n}}\n\n{given}");
+    let last = format!("enum Tree[A] {{\n  Branch(Tree[List[A]], Never)\n}}\n\n{given}");
     for (decls, made, ty, has_values) in [
         (chain, "Link(End(1))", "Chain[A]", false),
         (chain, "Link(End(1))", "(Int, Chain[(A, Int)])", false),
@@ -609,6 +637,8 @@ fn which_types_need_a_value_of_never() {
         (boxed, "Box(Box(1))", "Box[Box[Box[Box[A]]]]", false),
         (boxed, "Box(|x: Int| x)", "Box[fn(A) -> A]", true),
         (grown, "Branch(Leaf([1]), Leaf(None))", "Tree[A]", true),
+        (&first, "given()", "Tree[A]", false),
+        (&last, "given()", "Tree[A]", false),
     ] {
         let text = format!(
             "trait Make {{\n  fn make() -> Self\n}}\n\n{decls}\n\
