@@ -6,8 +6,8 @@
 //! settled the types ([`crate::body`]).
 
 use emela_resolve::hir::{
-    Arg, Arm, DefId, ExprId, ExprKind, Item, Literal, PatId, PatKind, Program, Res, UnaryOp,
-    int_literal_value,
+    Arg, Arm, DefId, DefModule, ExprId, ExprKind, Item, Literal, PatId, PatKind, Program, Res,
+    UnaryOp, int_literal_value,
 };
 use smol_str::SmolStr;
 
@@ -23,6 +23,8 @@ pub(crate) struct Shapes<'a> {
     pub(crate) program: &'a Program,
     pub(crate) ty_table: &'a TyTable,
     pub(crate) sigs: &'a Signatures,
+    /// The module of the match, for the constructors that it cannot write.
+    pub(crate) module: &'a DefModule,
 }
 
 /// What [`Shapes::pat`] took as a wildcard without the pattern having one there.
@@ -108,9 +110,11 @@ impl Shapes<'_> {
             Some(Ty::Fn(f)) => f.params.iter().map(|p| substitute_bound(p, args)).collect(),
             _ => Vec::new(),
         };
+        let data = &self.program.defs[ctor];
         VariantShape {
-            name: self.program.defs[ctor].name.clone(),
+            name: data.name.clone(),
             fields,
+            hidden: data.is_opaque && data.module != *self.module,
         }
     }
 
