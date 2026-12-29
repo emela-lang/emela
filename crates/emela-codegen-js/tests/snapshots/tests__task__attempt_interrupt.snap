@@ -25,8 +25,9 @@ function* main() {
 }
 
 function* main$gen0(c$0, n$1, s$2, ev$3) {
+  let $y;
   const _$8 = Rootstock_Scheduler_fork$any_fails(s$2, ((ev$4) => main$gen1(n$1, ev$4)));
-  const _$9 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$0.sleep(1))));
+  const _$9 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), ($isGenerator($y = c$0.sleep(1)) ? yield* $y : $y));
   const _$10 = log("body done");
   return 0;
 }
@@ -38,7 +39,8 @@ function* main$gen1(n$1, ev$4) {
 }
 
 function* main$gen2(n$1, ev$5) {
-  return (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(n$1.sleep(1))));
+  let $y;
+  return (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), ($isGenerator($y = n$1.sleep(1)) ? yield* $y : $y));
 }
 
 function JsClock() {
