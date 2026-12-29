@@ -179,6 +179,10 @@ pub fn lower_with(
     roots: Roots,
     optimize: bool,
 ) -> Result<Lowered, Vec<LowerError>> {
+    assert!(
+        input.types.has_core,
+        "lowering reads the types of the expressions in the bundled core"
+    );
     let hir = input.hir;
     let mut cx = Lowerer {
         hir,

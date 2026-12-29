@@ -123,7 +123,7 @@ impl<B: BuiltinModules> Frontend for LowerTests<B> {
     }
 
     fn check(&mut self, analysis: &Analysis, order: &[ModuleId]) -> Checked<TestModule> {
-        let checked = self.typecheck.check(analysis, order);
+        let checked = self.typecheck.check_to_lower(analysis, order);
         let mut diagnostics = checked.diagnostics;
         let program = checked.program.and_then(|typed| {
             let lowered = lower_typed(
