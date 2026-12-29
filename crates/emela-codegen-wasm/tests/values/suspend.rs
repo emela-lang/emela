@@ -795,13 +795,21 @@ handler Waiter: Wait {
   }
 }
 
+fn sum_wide(k: Int, w: Wide) -> Int {
+  if k == 0 {
+    w.a + w.b + w.c + w.d + w.e + w.f + w.g + w.h + w.i + w.j
+  } else {
+    sum_wide(k - 1, w)
+  }
+}
+
 fn walk(n: Int, w: Wide) -> Int uses { Wait } {
   if n == 0 {
     (use Wait).wait()
-    w.a + w.b + w.c + w.d + w.e + w.f + w.g + w.h + w.i + w.j
+    sum_wide(0, w)
   } else {
     r = walk(n - 1, Wide(a: w.a, b: w.b, c: w.c, d: w.d, e: w.e, f: w.f, g: w.g, h: w.h, i: w.i, j: w.j))
-    w.a + w.b + w.c + w.d + w.e + w.f + w.g + w.h + w.i + w.j + r
+    sum_wide(0, w) + r
   }
 }
 

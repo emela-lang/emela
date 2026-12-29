@@ -424,6 +424,15 @@ static inline int32_t em_bytes_get_or(em_ref b, int32_t index, int32_t d) {
   if (index < 0 || (size_t)index >= EM_STR_LEN(b)) return d;
   return (unsigned char)EM_STR_BYTES(b)[index];
 }
+#ifdef EM_CHECK_ARRAYS
+int32_t em_proved_bytes_read(em_ref b, int32_t index);
+#define EM_BYTES_READ_AT(b, index) em_proved_bytes_read((b), (index))
+#else
+#define EM_BYTES_READ_AT(b, index) (index)
+#endif
+static inline int32_t em_bytes_load_unchecked(em_ref b, int32_t index) {
+  return (unsigned char)EM_STR_BYTES(b)[EM_BYTES_READ_AT(b, index)];
+}
 em_ref em_bytes_slice(em_ref b, int32_t from, int32_t to);
 em_ref em_bytes_concat(em_ref parts);
 /* The same object, owned once more: `encode_utf8`, and `decode_utf8` of bytes already checked. */
@@ -536,6 +545,24 @@ em_ref em_array_set_agg(em_ref a, int32_t index, const void *value);
 em_ref em_box_value(const void *value, const em_desc *desc);
 em_ref em_int_to_string(int32_t n);
 em_ref em_int_parse(em_ref s);
+int64_t em_int_parse_i64_slow(em_ref s);
+static inline int64_t em_int_parse_i64(em_ref s) {
+  const char *p = EM_STR_BYTES(s);
+  size_t n = EM_STR_LEN(s);
+  if (n >= 1 && n <= 9) {
+    unsigned char d0 = (unsigned char)(p[0] - '0');
+    if (d0 <= 9) {
+      uint32_t v = d0;
+      for (size_t i = 1; i < n; i++) {
+        unsigned char d = (unsigned char)(p[i] - '0');
+        if (d > 9) return INT64_MIN;
+        v = v * 10u + d;
+      }
+      return (int64_t)v;
+    }
+  }
+  return em_int_parse_i64_slow(s);
+}
 em_ref em_int_checked_add(int32_t a, int32_t b);
 em_ref em_int_checked_sub(int32_t a, int32_t b);
 em_ref em_int64_to_string(int64_t n);

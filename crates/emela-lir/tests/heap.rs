@@ -848,7 +848,7 @@ fn shift_landings(m: &Module, name: &str) -> Vec<(Option<i32>, bool)> {
 /// `[api.int]`: a shift raises a defect only for a negative amount, so a shift by a constant
 /// amount that is not negative (one at or above the width included) has no defect landing, while
 /// a negative amount and a variable amount keep theirs. (Without the Core optimisations, `-1`
-/// reaches the Heap IR as the negation of a literal, a variable.)
+/// reaches LIR as the negation of `1`, which LIR LVN folds to `-1` before `explicit_defects`.)
 #[test]
 fn a_shift_by_a_constant_amount_that_is_not_negative_has_no_defect_landing() {
     let m = program(
@@ -872,7 +872,7 @@ fn main() -> Int {
         shift_landings(&m, "shifts"),
         [
             (None, true),
-            (None, true),
+            (Some(-1), true),
             (Some(0), false),
             (Some(24), false),
             (Some(40), false),

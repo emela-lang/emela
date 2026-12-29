@@ -807,6 +807,10 @@ int32_t em_proved_read(em_ref a, int32_t index) {
   if (index < 0 || index >= EM_ARRAY_LEN(a)) em_unproved("read", a, index);
   return index;
 }
+int32_t em_proved_bytes_read(em_ref b, int32_t index) {
+  if (index < 0 || (size_t)index >= EM_STR_LEN(b)) em_unproved("bytes read", b, index);
+  return index;
+}
 int32_t em_proved_write(em_ref a, int32_t index) {
   if (!em_array_owned_at(a, index)) em_unproved("write", a, index);
   return index;
@@ -1010,20 +1014,38 @@ em_ref em_int_to_string(int32_t n) { return em_str_signed(n); }
 
 em_ref em_int64_to_string(int64_t n) { return em_str_signed(n); }
 
-/* `Int.parse`: decimal digits with an optional sign, within the Int range. */
-em_ref em_int_parse(em_ref s) {
+/* `Int.parse`: decimal digits with an optional sign, within the Int range. Short unsigned ASCII
+ * integers (1..9 digits) are handled inline in `em_int_parse_i64`; everything else lands here. */
+int64_t em_int_parse_i64_slow(em_ref s) {
   const char *p = EM_STR_BYTES(s);
   size_t n = EM_STR_LEN(s), i = 0;
   bool negative = false;
   if (i < n && (p[i] == '+' || p[i] == '-')) negative = p[i++] == '-';
-  if (i == n) return EM_NONE;
+  if (i == n) return INT64_MIN;
+  size_t digits = n - i;
+  if (digits <= 9) {
+    uint32_t v = 0;
+    for (; i < n; i++) {
+      unsigned char d = (unsigned char)(p[i] - '0');
+      if (d > 9) return INT64_MIN;
+      v = v * 10u + d;
+    }
+    return negative ? -(int64_t)v : (int64_t)v;
+  }
   int64_t v = 0;
   for (; i < n; i++) {
-    if (p[i] < '0' || p[i] > '9') return EM_NONE;
-    if (v <= 2147483648LL) v = v * 10 + (p[i] - '0');
+    unsigned char d = (unsigned char)(p[i] - '0');
+    if (d > 9) return INT64_MIN;
+    if (v <= 2147483648LL) v = v * 10 + d;
   }
   if (negative) v = -v;
-  if (v < -2147483648LL || v > 2147483647LL) return EM_NONE;
+  if (v < -2147483648LL || v > 2147483647LL) return INT64_MIN;
+  return v;
+}
+
+em_ref em_int_parse(em_ref s) {
+  int64_t v = em_int_parse_i64(s);
+  if (v == INT64_MIN) return EM_NONE;
   em_word w;
   w.i = (int32_t)v;
   return em_some(w, false);

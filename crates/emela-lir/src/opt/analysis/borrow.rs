@@ -440,10 +440,17 @@ fn reads_argument(op: Builtin, index: usize) -> bool {
         | Builtin::BytesSize
         | Builtin::BytesGet
         | Builtin::BytesGetOr
+        | Builtin::BytesLoadUnchecked
         | Builtin::StringLength
         | Builtin::StringByteSize
         | Builtin::StringCodePoints
-        | Builtin::StringChars => index == 0,
+        | Builtin::StringChars
+        | Builtin::IntParse
+        | Builtin::IntParseI64
+        | Builtin::UInt8Parse
+        | Builtin::UIntParse
+        | Builtin::UInt64Parse
+        | Builtin::FloatParse => index == 0,
         // Both strings are compared in place; the result is a Boolean.
         Builtin::StringContains | Builtin::StringStartsWith | Builtin::StringEndsWith => index <= 1,
         _ => false,
