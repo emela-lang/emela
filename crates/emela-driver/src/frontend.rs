@@ -8,7 +8,7 @@ use emela_resolve::hir::{DefId, DefKind, Program};
 use emela_resolve::{BuiltinModules, Import, ModuleId, ModuleName, NoBuiltins};
 use emela_syntax::ast::{self, AstNode};
 use emela_syntax::{Parse, SyntaxFeatures, SyntaxKind};
-use emela_types::{CheckOptions, check_program_with};
+use emela_types::{CheckOptions, ProgramTypes, check_program_with};
 use la_arena::ArenaMap;
 
 use crate::check::analysis::Analysis;
