@@ -56,9 +56,7 @@ use crate::ir::{
     Arm, Callee, CtorRef, EXIT_FAILURE, EXIT_SUCCESS, EffectId, EnumId, Expr, FiberOp, FnId,
     FnType, KernelOp, Lit, Local, Pat, Scheduler, SetSummary, Type, TypeId, WithBind,
 };
-
-/// The module of the scheduler written in Emela.
-const SCHEDULER: &str = "Rootstock.Scheduler";
+use crate::opt::suspension::SCHEDULER;
 
 /// `@intrinsic` functions that lowering maps to `Expr::Fiber`.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -298,11 +296,11 @@ impl Lowerer<'_> {
         span: Span,
     ) -> Option<Result<Target, Expr>> {
         let data = &self.hir.defs[def];
-        let module = match &data.module {
-            DefModule::Source(m) => self.modules[*m].name.to_string(),
-            _ => return None,
+        let DefModule::Source(module) = data.module else {
+            return None;
         };
-        let which = FiberFn::lookup(&module, &data.name)?;
+        let module = &self.module_names[module];
+        let which = FiberFn::lookup(module, &data.name)?;
         let Ty::Fn(fn_ty) = self.expr_ty(callee).clone() else {
             return Some(Err(
                 self.unsupported(&format!("{module}.{}", data.name), span)
@@ -377,8 +375,7 @@ impl Lowerer<'_> {
         let DefModule::Source(module) = &data.module else {
             return def;
         };
-        let module = self.modules[*module].name.to_string();
-        scheduled_name(&module, &data.name)
+        scheduled_name(&self.module_names[*module], &data.name)
             .and_then(|name| self.bundled_defs(SCHEDULER, name).next())
             .unwrap_or(def)
     }
@@ -538,7 +535,7 @@ impl Lowerer<'_> {
         let needed = self.module.functions.iter().any(|(_, f)| f.suspends)
             || self.fns.keys().any(|&(def, _)| {
                 matches!(&self.hir.defs[def].module, DefModule::Source(m)
-                    if self.modules[*m].name.to_string() == SCHEDULER)
+                    if self.module_names[*m] == SCHEDULER)
             });
         if needed {
             let functions = Scheduler::NAMES.map(|name| self.scheduler_fn(name));
@@ -809,15 +806,8 @@ impl Lowerer<'_> {
 
     /// The enum `Exit` of `Std.Exit`.
     pub(super) fn exit_enum(&self) -> Option<EnumId> {
-        self.hir.defs.iter().find_map(|(def, data)| {
-            let here = matches!(&data.module, DefModule::Source(m)
-                if self.modules[*m].name.to_string() == "Std.Exit");
-            if here && data.name == "Exit" {
-                self.enums.get(def).copied()
-            } else {
-                None
-            }
-        })
+        let (_, id) = self.bundled_type("Std.Exit", "Exit")?;
+        Some(id)
     }
 
     /// Prepares lowering a start call on the capability value `handler` (whose type's tag is

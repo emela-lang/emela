@@ -2,8 +2,10 @@
 //! 14.5): a release that fails while the run unwinds, a release that suspends, and
 //! the order releases run in when a continuation is unwound.
 //!
-//! Needs node, wasmtime and a C compiler (`EMELA_CC` or `cc`); the tests are skipped with a
-//! message when one of them cannot start.
+//! Each check is a test per target, declared with [`on_targets`]: `::js`, `::native` and `::wasm`.
+//! Needs node, wasmtime and a C compiler (`EMELA_CC` or `cc`); a target is skipped with a message
+//! when its tool cannot start. The run on Bun in `.github/workflows/ci-rust.yml` leaves out
+//! `targets::suspend_parity::.*::(native|wasm)$`, which start no JS host.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -88,46 +90,53 @@ fn run_on(name: &str, src: &str, target: Target) -> Result<Outcome, Vec<String>>
     }
 }
 
-/// Runs `src` on all three targets and returns the common outcome, or `None` when a tool is
-/// missing. A target that does not build fails the test.
-fn compare(name: &str, src: &str) -> Option<Outcome> {
-    let [js, native, wasm] = outcomes(name, src)?;
-    assert_eq!(native, js, "{name}: js and native disagree");
-    assert_eq!(wasm, js, "{name}: js and wasm disagree");
-    Some(js)
-}
-
-/// Runs `src`, which stalls, on all three targets. They write `written`, and end with the defect of
-/// the exhaustion.
-fn stalls(name: &str, src: &str, written: &str, defect: &str) {
-    if let Some(outcome) = compare(name, src) {
-        let exhausted = (101, String::new(), format!("{written}{defect}"));
-        assert_eq!(outcome, exhausted, "{name}");
-    }
-}
-
-/// Runs `src` on JS, native and WASM, or gives `None` when a tool is missing.
-fn outcomes(name: &str, src: &str) -> Option<[Outcome; 3]> {
-    let (cc, _) = cc_command();
-    let tools = [
-        (Target::Js, js_host_program()),
-        (Target::Native, cc),
-        (Target::Wasm, wasmtime_program()),
-    ];
-    for (target, program) in &tools {
-        if !have(program) {
-            eprintln!(
-                "skipping {name}: cannot start the {target} tool `{}`",
-                program.display()
-            );
-            return None;
+/// Declares `$check` as one test per target: `$check::js`, `$check::native` and `$check::wasm`.
+macro_rules! on_targets {
+    ($check:ident, $($target:ident),+) => {
+        mod $check {
+            $(
+                #[test]
+                fn $target() {
+                    let target = match stringify!($target) {
+                        "js" => super::Target::Js,
+                        "native" => super::Target::Native,
+                        "wasm" => super::Target::Wasm,
+                        other => panic!("unknown target `{other}`"),
+                    };
+                    super::$check(target);
+                }
+            )+
         }
+    };
+}
+
+/// Runs `src` on `target`, or returns `None` when its tool cannot start. A target that does not
+/// build fails the test.
+fn run_if_available(name: &str, src: &str, target: Target) -> Option<Outcome> {
+    let program = match target {
+        Target::Js => js_host_program(),
+        Target::Native => cc_command().0,
+        Target::Wasm => wasmtime_program(),
+    };
+    if !have(&program) {
+        eprintln!(
+            "skipping {name}: cannot start the {target} tool `{}`",
+            program.display()
+        );
+        return None;
     }
-    Some(tools.map(|(target, _)| {
-        run_on(name, src, target).unwrap_or_else(|messages| {
-            panic!("{name}: {target} did not build:\n{}", messages.join("\n"))
-        })
+    Some(run_on(name, src, target).unwrap_or_else(|messages| {
+        panic!("{name}: {target} did not build:\n{}", messages.join("\n"))
     }))
+}
+
+/// Runs `src`, which stalls, on `target`. It writes `written`, and ends with the defect of the
+/// exhaustion.
+fn stalls(name: &str, src: &str, written: &str, defect: &str, target: Target) {
+    if let Some(outcome) = run_if_available(name, src, target) {
+        let exhausted = (101, String::new(), format!("{written}{defect}"));
+        assert_eq!(outcome, exhausted, "{name} ({target})");
+    }
 }
 
 /// A release that fails while the defect of an exhaustion unwinds is a note of that defect.
@@ -272,33 +281,44 @@ fn main() -> () uses { Async } {
 }
 "#;
 
-#[test]
-fn a_release_defect_while_a_defect_unwinds_is_a_note() {
+on_targets!(
+    a_release_defect_while_a_defect_unwinds_is_a_note,
+    js,
+    native,
+    wasm
+);
+
+fn a_release_defect_while_a_defect_unwinds_is_a_note(target: Target) {
     stalls(
         "release-defect",
         RELEASE_DEFECT,
         "\"release res\"\n",
         "defect: deadlock\nnote: the body waits in `take` of `Queue[Int]`\nnote: the release of handler Res also failed: division by zero\n",
+        target,
     );
 }
 
-#[test]
-fn a_release_that_suspends_runs() {
+on_targets!(a_release_that_suspends_runs, js, native, wasm);
+
+fn a_release_that_suspends_runs(target: Target) {
     stalls(
         "release-suspends",
         RELEASE_SUSPENDS,
         "\"release res\"\n\"tick 1\"\n",
         "defect: deadlock\nnote: the body waits in `take` of `Queue[Int]`\n",
+        target,
     );
 }
 
-#[test]
-fn releases_run_from_the_inside() {
+on_targets!(releases_run_from_the_inside, js, native, wasm);
+
+fn releases_run_from_the_inside(target: Target) {
     stalls(
         "nested-releases",
         NESTED_RELEASES,
         "\"impl body\"\n\"release inner\"\n\"release outer\"\n",
         "defect: deadlock\nnote: the body waits in `take` of `Queue[Int]`\n",
+        target,
     );
 }
 
@@ -332,9 +352,10 @@ fn main() {
 }
 "#;
 
-#[test]
-fn clocks_agree_on_virtual_and_real_time() {
-    let Some(outcome) = compare("clocks", CLOCKS) else {
+on_targets!(clocks_agree_on_virtual_and_real_time, js, native, wasm);
+
+fn clocks_agree_on_virtual_and_real_time(target: Target) {
+    let Some(outcome) = run_if_available("clocks", CLOCKS, target) else {
         return;
     };
     assert_eq!(
@@ -343,7 +364,8 @@ fn clocks_agree_on_virtual_and_real_time() {
             0,
             String::new(),
             "0\n250\n250\n255\n255\n\"real zero\"\n".to_owned()
-        )
+        ),
+        "{target}"
     );
 }
 
@@ -390,14 +412,16 @@ fn main() {
 }
 "#;
 
-#[test]
-fn an_implementation_resumes_more_than_once() {
-    let Some(outcome) = compare("repeated-suspension", REPEATED_SUSPENSION) else {
+on_targets!(an_implementation_resumes_more_than_once, js, native, wasm);
+
+fn an_implementation_resumes_more_than_once(target: Target) {
+    let Some(outcome) = run_if_available("repeated-suspension", REPEATED_SUSPENSION, target) else {
         return;
     };
     assert_eq!(
         outcome,
-        (0, String::new(), "\"go 1\"\n\"end 185\"\n".to_owned())
+        (0, String::new(), "\"go 1\"\n\"end 185\"\n".to_owned()),
+        "{target}"
     );
 }
 
@@ -436,12 +460,24 @@ fn main() {
 }
 "#;
 
-#[test]
-fn an_implementation_resumes_more_than_once_on_the_real_clock() {
-    let Some(outcome) = compare("repeated-suspension-real", REPEATED_SUSPENSION_REAL) else {
+on_targets!(
+    an_implementation_resumes_more_than_once_on_the_real_clock,
+    js,
+    native,
+    wasm
+);
+
+fn an_implementation_resumes_more_than_once_on_the_real_clock(target: Target) {
+    let Some(outcome) =
+        run_if_available("repeated-suspension-real", REPEATED_SUSPENSION_REAL, target)
+    else {
         return;
     };
-    assert_eq!(outcome, (0, String::new(), "\"go 1\"\n".to_owned()));
+    assert_eq!(
+        outcome,
+        (0, String::new(), "\"go 1\"\n".to_owned()),
+        "{target}"
+    );
 }
 
 /// A non-suspending function that suspends inside an operation implementation that already
@@ -521,13 +557,20 @@ fn main() {
 }
 "#;
 
-#[test]
-fn a_sync_suspension_after_a_park_unwinds_from_the_inside() {
+on_targets!(
+    a_sync_suspension_after_a_park_unwinds_from_the_inside,
+    js,
+    native,
+    wasm
+);
+
+fn a_sync_suspension_after_a_park_unwinds_from_the_inside(target: Target) {
     stalls(
         "sync-after-park",
         SYNC_AFTER_PARK,
         "\"woke\"\n\"waiting\"\n\"release inner\"\n\"release main\"\n",
         "defect: deadlock\nnote: the body waits in `take` of `d`\n",
+        target,
     );
 }
 
@@ -591,13 +634,20 @@ fn main() {
 }
 "#;
 
-#[test]
-fn a_cascade_after_a_resume_keeps_the_outer_operation() {
+on_targets!(
+    a_cascade_after_a_resume_keeps_the_outer_operation,
+    js,
+    native,
+    wasm
+);
+
+fn a_cascade_after_a_resume_keeps_the_outer_operation(target: Target) {
     stalls(
         "cascade-after-resume",
         CASCADE_AFTER_RESUME,
         "\"go woke\"\n\"ping waits\"\n\"release main\"\n",
         "defect: deadlock\nnote: the body waits in `take` of `Queue[Int]`\n",
+        target,
     );
 }
 
@@ -660,9 +710,19 @@ fn main() -> () uses { Async } {
 }
 "#;
 
-#[test]
-fn an_implementation_with_many_calls_keeps_the_caller() {
-    let Some(outcome) = compare("calls-inside-implementation", CALLS_INSIDE_IMPLEMENTATION) else {
+on_targets!(
+    an_implementation_with_many_calls_keeps_the_caller,
+    js,
+    native,
+    wasm
+);
+
+fn an_implementation_with_many_calls_keeps_the_caller(target: Target) {
+    let Some(outcome) = run_if_available(
+        "calls-inside-implementation",
+        CALLS_INSIDE_IMPLEMENTATION,
+        target,
+    ) else {
         return;
     };
     assert_eq!(
@@ -671,7 +731,8 @@ fn an_implementation_with_many_calls_keeps_the_caller() {
             0,
             String::new(),
             "\"go 1\"\n\"after resume\"\n\"after sleep\"\n\"end 11\"\n".to_owned()
-        )
+        ),
+        "{target}"
     );
 }
 
@@ -709,12 +770,22 @@ fn main() -> () uses { Io, Async } {
 }
 "#;
 
-#[test]
-fn the_host_gets_a_turn_while_tasks_wake_each_other() {
-    let Some(outcome) = compare("host-turn", HOST_TURN) else {
+on_targets!(
+    the_host_gets_a_turn_while_tasks_wake_each_other,
+    js,
+    native,
+    wasm
+);
+
+fn the_host_gets_a_turn_while_tasks_wake_each_other(target: Target) {
+    let Some(outcome) = run_if_available("host-turn", HOST_TURN, target) else {
         return;
     };
-    assert_eq!(outcome, (0, String::new(), "\"closed\"\n".to_owned()));
+    assert_eq!(
+        outcome,
+        (0, String::new(), "\"closed\"\n".to_owned()),
+        "{target}"
+    );
 }
 
 /// A wake queued before a scope body returns does not deliver its value to an interrupted child
@@ -753,9 +824,17 @@ fn main() {
 }
 "#;
 
-#[test]
-fn a_queued_wake_delivers_a_pending_interruption() {
-    let Some(outcome) = compare("wake-before-scope-close", WAKE_BEFORE_SCOPE_CLOSE) else {
+on_targets!(
+    a_queued_wake_delivers_a_pending_interruption,
+    js,
+    native,
+    wasm
+);
+
+fn a_queued_wake_delivers_a_pending_interruption(target: Target) {
+    let Some(outcome) =
+        run_if_available("wake-before-scope-close", WAKE_BEFORE_SCOPE_CLOSE, target)
+    else {
         return;
     };
     assert_eq!(
@@ -764,7 +843,8 @@ fn a_queued_wake_delivers_a_pending_interruption() {
             0,
             String::new(),
             "\"body returns\"\n\"scope 1\"\n".to_owned()
-        )
+        ),
+        "{target}"
     );
 }
 
@@ -802,9 +882,17 @@ fn main() {
 }
 "#;
 
-#[test]
-fn a_value_given_by_a_queue_is_not_lost_to_an_interruption() {
-    let Some(outcome) = compare("given-before-scope-close", GIVEN_BEFORE_SCOPE_CLOSE) else {
+on_targets!(
+    a_value_given_by_a_queue_is_not_lost_to_an_interruption,
+    js,
+    native,
+    wasm
+);
+
+fn a_value_given_by_a_queue_is_not_lost_to_an_interruption(target: Target) {
+    let Some(outcome) =
+        run_if_available("given-before-scope-close", GIVEN_BEFORE_SCOPE_CLOSE, target)
+    else {
         return;
     };
     assert_eq!(
@@ -813,7 +901,8 @@ fn a_value_given_by_a_queue_is_not_lost_to_an_interruption() {
             0,
             String::new(),
             "\"body returns\"\n\"child got 5\"\n\"scope 1\"\n".to_owned()
-        )
+        ),
+        "{target}"
     );
 }
 
@@ -875,11 +964,18 @@ fn main() -> () uses { Async } {
 }
 "#;
 
-#[test]
-fn interrupting_a_child_unwinds_nested_implementations() {
-    let Some(outcome) = compare(
+on_targets!(
+    interrupting_a_child_unwinds_nested_implementations,
+    js,
+    native,
+    wasm
+);
+
+fn interrupting_a_child_unwinds_nested_implementations(target: Target) {
+    let Some(outcome) = run_if_available(
         "nested-implementations-interrupted",
         NESTED_IMPLEMENTATIONS_INTERRUPTED,
+        target,
     ) else {
         return;
     };
@@ -889,6 +985,7 @@ fn interrupting_a_child_unwinds_nested_implementations() {
             0,
             String::new(),
             "\"child interrupted\"\n\"after scope\"\n".to_owned()
-        )
+        ),
+        "{target}"
     );
 }

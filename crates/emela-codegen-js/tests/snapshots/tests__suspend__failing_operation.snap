@@ -10,12 +10,13 @@ const $err$Oops = Object.freeze({ show: () => "Oops" });
 const Oops$Oops = Object.freeze({ $tag: $err$Oops });
 
 function* main() {
-  const h$12 = FailingClock();
+  let $y;
+  const h$0 = FailingClock();
   let $t0;
   let $t1;
   $x0: {
     $e1: {
-      const $t2 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(h$12.sleep(1))));
+      const $t2 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), ($isGenerator($y = h$0.sleep(1)) ? yield* $y : $y));
       if ($t2 instanceof $Fail) { $t1 = $t2; break $e1; }
       $t0 = $t2;
       break $x0;
@@ -28,34 +29,34 @@ function* main() {
     return $t1;
   }
   const $t4 = $t0;
-  const $t5 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(h$12.sleep(1))));
+  const $t5 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), ($isGenerator($y = h$0.sleep(1)) ? yield* $y : $y));
   if ($t5 instanceof $Fail) return $t5;
   return (($t4 + $t5) | 0);
 }
 
 function FailingClock() {
-  return { sleep: ((ms$112) => {
+  return { sleep: ((ms$0) => {
     return new $Fail(Oops$Oops);
   }) };
 }
 
-function _A__B___Ord_compare$Int64_Int(self$369, other$370) {
-  const a0$535 = self$369[0];
-  const a1$536 = self$369[1];
-  const b0$537 = other$370[0];
-  const b1$538 = other$370[1];
-  const $t78 = Int64__Ord_compare(a0$535, b0$537);
-  if ($t78.$tag === 1) {
-    return Int__Ord_compare(a1$536, b1$538);
+function _A__B___Ord_compare$Int64_Int(self$0, other$1) {
+  const a0$2 = self$0[0];
+  const a1$3 = self$0[1];
+  const b0$4 = other$1[0];
+  const b1$5 = other$1[1];
+  const $t0 = Int64__Ord_compare(a0$2, b0$4);
+  if ($t0.$tag === 1) {
+    return Int__Ord_compare(a1$3, b1$5);
   }
-  const order$541 = $t78;
-  return order$541;
+  const order$6 = $t0;
+  return order$6;
 }
 
-function Int64__Ord_compare(self$539, other$540) {
-  return ((self$539 === other$540) ? Prelude_Ordering$Equal : ((self$539 < other$540) ? Prelude_Ordering$Less : Prelude_Ordering$Greater));
+function Int64__Ord_compare(self$0, other$1) {
+  return ((self$0 === other$1) ? Prelude_Ordering$Equal : ((self$0 < other$1) ? Prelude_Ordering$Less : Prelude_Ordering$Greater));
 }
 
-$scheduler({ start: Rootstock_Scheduler_start, stalled: Rootstock_Scheduler_stalled, abandon: Rootstock_Scheduler_abandon, interrupt_launch: Rootstock_Scheduler_interrupt_launch, is_interrupting: Rootstock_Scheduler_is_interrupting, checkpoint: Rootstock_Scheduler_checkpoint, host_wait: Rootstock_Scheduler_host_wait, hold: Rootstock_Scheduler_hold, released: Rootstock_Scheduler_released, release_failed: Rootstock_Scheduler_release_failed });
+$scheduler({ start: Rootstock_Scheduler_start, stalled: Rootstock_Scheduler_stalled, crash: Rootstock_Scheduler_crash, crashed: Rootstock_Scheduler_crashed, interrupt_launch: Rootstock_Scheduler_interrupt_launch, is_interrupting: Rootstock_Scheduler_is_interrupting, checkpoint: Rootstock_Scheduler_checkpoint, host_wait: Rootstock_Scheduler_host_wait, hold: Rootstock_Scheduler_hold, released: Rootstock_Scheduler_released, release_failed: Rootstock_Scheduler_release_failed });
 
 export { main, $start };

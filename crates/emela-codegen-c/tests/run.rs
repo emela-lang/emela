@@ -15,7 +15,7 @@ mod grapheme_break_test;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use common::{PRELUDE, cc, run, run_c, to_c};
+use common::{PRELUDE, cc, out_dir, run, run_c, to_c};
 use emela_codegen_c::CErrorKind;
 use libtest_mimic::{Arguments, Trial};
 
@@ -27,6 +27,14 @@ fn main() -> ExitCode {
         }),
         Trial::test("callbacks_to_c_are_rejected", || {
             callbacks_to_c_are_rejected();
+            Ok(())
+        }),
+        Trial::test("unicode_tables_header_is_self_contained", || {
+            unicode_tables_header_is_self_contained();
+            Ok(())
+        }),
+        Trial::test("sanitizers_report_undefined_behaviour", || {
+            sanitizers_report_undefined_behaviour();
             Ok(())
         }),
     ];
@@ -105,7 +113,7 @@ fn program_behaves_as_on_js(name: &str, path: &Path, expected: &str) {
     let got = run(name, &src).expect("cc is available");
     assert!(
         (got.code, &got.stdout, &got.stderr) == (expected.code, &expected.stdout, &expected.stderr),
-        "\n{name}: expected exit {}\n{}{}\ngot exit {}\n{}{}",
+        "\n{name}: expected exit {}\n--- stdout\n{}--- stderr\n{}\ngot exit {}\n--- stdout\n{}--- stderr\n{}",
         expected.code,
         expected.stdout,
         expected.stderr,
@@ -188,6 +196,66 @@ fn official_grapheme_break_test() {
         cases.len(),
         failed.join("\n")
     );
+}
+
+/// The generated tables are a header that a C compiler accepts with nothing before it.
+fn unicode_tables_header_is_self_contained() {
+    let Some(cc) = cc() else {
+        return;
+    };
+    let dir = out_dir("unicode-tables-header");
+    let header = "emela_unicode_tables.h";
+    std::fs::write(
+        dir.join(header),
+        include_str!("../src/emela_unicode_tables.h"),
+    )
+    .unwrap();
+    let output = std::process::Command::new(cc)
+        .args(["-std=c11", "-fsyntax-only", "-x", "c", header])
+        .current_dir(&dir)
+        .output()
+        .expect("cannot start cc");
+    assert!(
+        output.status.success(),
+        "cc rejects {header} on its own:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A build with the sanitizers fails at undefined behaviour, and its stderr says what was wrong,
+/// and where in `main.c`.
+fn sanitizers_report_undefined_behaviour() {
+    let Some(sanitizers) = common::sanitizers() else {
+        return;
+    };
+    let wrong = [
+        (
+            "volatile int n = 2147483647;\n  n = n + 1;",
+            "signed integer overflow",
+        ),
+        (
+            "em_ref volatile o = NULL;\n  volatile int n = EM_SLOT(o, 1, i);",
+            "member access within null pointer",
+        ),
+    ];
+    for (statements, error) in wrong {
+        let mut out = to_c("fn main() { () }\n").unwrap();
+        let main = "int main(int argc, char **argv) {\n";
+        assert_eq!(out.main.matches(main).count(), 1, "{}", out.main);
+        out.main = out.main.replace(main, &format!("{main}  {statements}\n"));
+        let got = common::build_and_run(
+            &out_dir("undefined-behaviour-san"),
+            &out,
+            &["-O0", sanitizers, "-fno-sanitize-recover=all"],
+        );
+        assert_ne!(got.code, 0, "{got:?}");
+        assert!(
+            got.stderr
+                .lines()
+                .any(|line| line.starts_with("main.c:") && line.contains(error)),
+            "the stderr does not name the error of `{statements}`: {got:?}"
+        );
+    }
 }
 
 fn callbacks_to_c_are_rejected() {

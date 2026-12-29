@@ -25,7 +25,7 @@ handler Host: use {}
 `|| roll()` effect set mismatch: expected `uses {}`, found `uses { Io }`
 `|_| roll()` effect set mismatch: expected `uses {}`, found `uses { Io }`
 `Host` HostEffectHandler { handler: "Host", effect: "Io", is_member: false }
-`use Io` UseHostEffect { effect: "Io", host_kind: false, external: false }
+`use Io` UseHostEffect { effect: "Io", bound: false, host_kind: false, external: false }
 `main` MainValueDiscarded { ty: "Int" }
 --- R
 { random_int() }: { Io, Main.External }

@@ -61,11 +61,9 @@ pub(crate) struct Checkpoint {
     events: usize,
 }
 
-/// The width of the leading spaces and tabs of the line that contains `offset`.
-fn line_indent(src: &str, offset: usize) -> usize {
-    let line_start = src[..offset].rfind('\n').map_or(0, |i| i + 1);
-    src[line_start..]
-        .bytes()
+/// The width of the leading spaces and tabs of `line`.
+fn indent_width(line: &str) -> usize {
+    line.bytes()
         .take_while(|b| matches!(b, b' ' | b'\t'))
         .count()
 }
@@ -92,8 +90,18 @@ impl<'t> Parser<'t> {
     pub(crate) fn new(src: &'t str, tokens: &[Token]) -> Self {
         let mut line_start = true;
         let mut doc_before = false;
-        let mut parser_tokens = Vec::new();
+        // The indentation of the line that the next token starts in.
+        let mut indent = indent_width(src);
+        let mut parser_tokens = Vec::with_capacity(tokens.len());
         for t in tokens {
+            let text = &src[t.range];
+            let line_indent = indent;
+            // Besides a newline, only the text of a multiline string has one.
+            if matches!(t.kind, NEWLINE | NEWLINE_CONT | STRING_TEXT)
+                && let Some(newline) = text.rfind('\n')
+            {
+                indent = indent_width(&src[usize::from(t.range.start()) + newline + 1..]);
+            }
             match t.kind {
                 NEWLINE_CONT => line_start = true,
                 DOC_COMMENT => doc_before = true,
@@ -104,10 +112,10 @@ impl<'t> Parser<'t> {
             }
             parser_tokens.push(ParserToken {
                 kind: t.kind,
-                text: &src[t.range],
+                text,
                 line_start,
                 doc_before,
-                line_indent: line_indent(src, usize::from(t.range.start())),
+                line_indent,
             });
             line_start = t.kind == NEWLINE;
             doc_before = false;

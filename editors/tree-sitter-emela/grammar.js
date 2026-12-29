@@ -168,8 +168,14 @@ module.exports = grammar({
       optional('suspend'),
       'fn',
       field('name', $.identifier),
-      field('parameters', alias($._pattern_parameters, $.parameters)),
-      optional(field('body', $.block)),
+      choice(
+        seq(
+          field('parameters', alias($._pattern_parameters, $.parameters)),
+          optional(field('body', $.block)),
+        ),
+        // `by` is a keyword here ([kw.contextual]).
+        seq('by', field('delegate', $._expression)),
+      ),
     ),
 
     _pattern_parameters: $ => seq('(', commaSep($.pattern_parameter), ')'),
@@ -727,7 +733,7 @@ module.exports = grammar({
       field('body', $.block),
     ),
 
-    // `for x <- items(url) { ... }` ([fn.for]).
+    // `for x <- items(url) { ... }` ([fn.loop]).
     for_expression: $ => seq(
       'for',
       field('pattern', $._pattern),

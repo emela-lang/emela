@@ -8,7 +8,7 @@ use crate::decl::lower::{Omitted, Scope};
 use crate::decl::signature::param_labels;
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::infer::{Origin, SetKind};
-use crate::ty::{CapElem, CapId, Row, RowElem, Ty};
+use crate::ty::{CapElem, CapId, Row, RowElem, Tag, Ty};
 
 impl BodyInfer<'_> {
     /// A local fn (`[fn.local]`), checked at its position in the block. Its name is bound to its
@@ -110,7 +110,15 @@ impl BodyInfer<'_> {
                     .lower_error_set(program, &scope, set, &mut self.diags),
                 None => Row::empty(),
             };
-            written.union(&hidden_fails)
+            let mut declared = written.union(&hidden_fails);
+            // A `break` that leaves the loop is no error (`[fn.loop]`), so the signature does not
+            // declare it. It is still in E, for the `for` around the loop to catch.
+            if f.breaks
+                && let Some(break_) = program.std_def("Generator", "Break")
+            {
+                declared.insert(RowElem::Tag(Tag::new(break_)));
+            }
+            declared
         } else {
             Row::var(self.ctx.new_row_var())
         };
@@ -167,8 +175,8 @@ impl BodyInfer<'_> {
         span: Span,
         expected: Option<&Ty>,
     ) -> Ty {
-        let expected_fn = match expected.map(|ty| self.ctx.shallow_resolve(ty)) {
-            Some(Ty::Fn(f)) if f.params.len() == params.len() => Some(*f),
+        let expected_fn = match expected.map(|ty| self.ctx.shallow_resolve(ty)).as_deref() {
+            Some(Ty::Fn(f)) if f.params.len() == params.len() => Some(crate::FnTy::clone(f)),
             _ => None,
         };
         // Checked against a function type that quantifies capability sets, the closure receives
@@ -253,8 +261,8 @@ impl BodyInfer<'_> {
                         self.unify_contra_at(span, &from_context, &ty);
                         // An annotation `use E` cannot say which capabilities it holds: they are
                         // those of the function type that the closure is checked against.
-                        if matches!(self.ctx.shallow_resolve(&ty), Ty::Cap(..))
-                            && matches!(self.ctx.shallow_resolve(&from_context), Ty::Cap(..))
+                        if matches!(*self.ctx.shallow_resolve(&ty), Ty::Cap(..))
+                            && matches!(*self.ctx.shallow_resolve(&from_context), Ty::Cap(..))
                         {
                             from_context
                         } else {

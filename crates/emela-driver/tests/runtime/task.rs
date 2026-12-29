@@ -4,6 +4,10 @@
 //! (the runtime with its leak check), and when wasmtime starts on the WASM target, and must give the same
 //! result (spec chapter 16).
 //!
+//! Each check is a test per target, declared with [`on_targets`]: `::js`, `::native` and `::wasm`.
+//! The run on Bun in `.github/workflows/ci-rust.yml` leaves out `runtime::task::.*::(native|wasm)$`,
+//! which start no JS host.
+//!
 //! Time advances with SystemClock's real timers. Wait times differ widely, and only the order of
 //! events is checked.
 
@@ -49,26 +53,23 @@ fn host_program(target: Target) -> PathBuf {
     }
 }
 
-/// Runs main with `emela run` on JS, on C when cc starts and on WASM when wasmtime starts (the results must agree). Returns
-/// (exit code, stdout, stderr).
-fn run_main(name: &str, main: &str) -> (i32, String, String) {
-    let js = run_main_on(name, main, Target::Js);
-    if c_backend().is_some() {
-        let c = run_main_on(name, main, Target::Native);
-        if js != c {
-            // Written to stderr too, in case the panic message is lost.
-            eprintln!("{name}: JS and C differ\nJS: {js:?}\nC: {c:?}");
-        }
-        assert_eq!(js, c, "JS and C differ");
-    }
-    if have_wasmtime() {
-        let wasm = run_main_on(name, main, Target::Wasm);
-        assert_eq!(js, wasm, "JS and WASM differ");
-    }
-    js
+/// Runs main with `emela run` on `target`, or returns `None` when the target's tool cannot start.
+/// Returns (exit code, stdout, stderr).
+fn run_main(name: &str, main: &str, target: Target) -> Option<(i32, String, String)> {
+    let backend = match target {
+        Target::Native => Some(c_backend()?),
+        Target::Wasm if !have_wasmtime() => return None,
+        Target::Js | Target::Wasm => None,
+    };
+    Some(run_main_on(name, main, target, backend))
 }
 
-fn run_main_on(name: &str, main: &str, target: Target) -> (i32, String, String) {
+fn run_main_on(
+    name: &str,
+    main: &str,
+    target: Target,
+    backend: Option<CoreC>,
+) -> (i32, String, String) {
     let sources = [("app/Pome.toml", ""), ("app/src/main.emel", main)];
     let fs = MemoryFiles::new(sources.iter().copied());
     let input = Input::resolve(&fs, Path::new("app")).unwrap();
@@ -85,7 +86,7 @@ fn run_main_on(name: &str, main: &str, target: Target) -> (i32, String, String) 
             &fs,
             &input,
             &mut frontend,
-            &mut c_backend().expect("checked by the caller"),
+            &mut backend.expect("checked by the caller"),
             &options,
             |_, _| {},
         ),
@@ -124,26 +125,23 @@ fn run_main_on(name: &str, main: &str, target: Target) -> (i32, String, String) 
     )
 }
 
-/// Runs with `emela test` on JS, on C when cc starts and on WASM when wasmtime starts (the results
-/// must agree). Returns (name, outcome) per test.
-fn run_tests(name: &str, main: &str) -> Vec<(String, TestOutcome)> {
-    let js = run_tests_on(name, main, Target::Js);
-    if c_backend().is_some() {
-        let c = run_tests_on(name, main, Target::Native);
-        if js != c {
-            // Written to stderr too, in case the panic message is lost.
-            eprintln!("{name}: JS and C differ\nJS: {js:?}\nC: {c:?}");
-        }
-        assert_eq!(js, c, "JS and C differ");
-    }
-    if have_wasmtime() {
-        let wasm = run_tests_on(name, main, Target::Wasm);
-        assert_eq!(js, wasm, "JS and WASM differ");
-    }
-    js
+/// Runs with `emela test` on `target`, or returns `None` when the target's tool cannot start.
+/// Returns (name, outcome) per test.
+fn run_tests(name: &str, main: &str, target: Target) -> Option<Vec<(String, TestOutcome)>> {
+    let backend = match target {
+        Target::Native => Some(c_backend()?),
+        Target::Wasm if !have_wasmtime() => return None,
+        Target::Js | Target::Wasm => None,
+    };
+    Some(run_tests_on(name, main, target, backend))
 }
 
-fn run_tests_on(name: &str, main: &str, target: Target) -> Vec<(String, TestOutcome)> {
+fn run_tests_on(
+    name: &str,
+    main: &str,
+    target: Target,
+    backend: Option<CoreC>,
+) -> Vec<(String, TestOutcome)> {
     let sources = [("app/Pome.toml", ""), ("app/src/main.emel", main)];
     let fs = MemoryFiles::new(sources.iter().copied());
     let input = Input::resolve(&fs, Path::new("app")).unwrap();
@@ -171,7 +169,7 @@ fn run_tests_on(name: &str, main: &str, target: Target) -> Vec<(String, TestOutc
             &fs,
             &input,
             &mut frontend,
-            &mut c_backend().expect("checked by the caller"),
+            &mut backend.expect("checked by the caller"),
             &options,
             |_| {},
             &mut out,
@@ -202,6 +200,26 @@ fn run_tests_on(name: &str, main: &str, target: Target) -> Vec<(String, TestOutc
         .iter()
         .map(|r| (r.name.clone(), r.outcome.clone()))
         .collect()
+}
+
+/// Declares `$check` as one test per target: `$check::js`, `$check::native` and `$check::wasm`.
+macro_rules! on_targets {
+    ($check:ident, $($target:ident),+) => {
+        mod $check {
+            $(
+                #[test]
+                fn $target() {
+                    let target = match stringify!($target) {
+                        "js" => super::Target::Js,
+                        "native" => super::Target::Native,
+                        "wasm" => super::Target::Wasm,
+                        other => panic!("unknown target {other}"),
+                    };
+                    super::$check(target);
+                }
+            )+
+        }
+    };
 }
 
 /// Declarations shared by every example. `fetch(n, ms)` waits ms, prints `fetched n` and returns
@@ -279,10 +297,10 @@ fn source(main: &str) -> String {
     format!("{PRELUDE}\n{main}")
 }
 
-#[test]
-fn children_run_concurrently_and_are_joined() {
+on_targets!(children_run_concurrently_and_are_joined, js, native, wasm);
+fn children_run_concurrently_and_are_joined(target: Target) {
     // `[task.group]`: tasks wait concurrently and their values are received with join.
-    let (code, out, err) = run_main(
+    let Some((code, out, err)) = run_main(
         "scope",
         &source(
             r##"
@@ -298,18 +316,21 @@ fn main() {
 }
 "##,
         ),
-    );
+        target,
+    ) else {
+        return;
+    };
     assert_eq!(
         (code, out.as_str(), err.as_str()),
         (0, "fetched 2\nfetched 1\ntotal 30\n", "")
     );
 }
 
-#[test]
-fn combinators() {
+on_targets!(combinators, js, native, wasm);
+fn combinators(target: Target) {
     // spec 11.3: all, race, both, map, timeout. Results keep the original order; race takes the
     // first to finish.
-    let (code, out, err) = run_main(
+    let Some((code, out, err)) = run_main(
         "combinators",
         &source(
             r##"
@@ -345,7 +366,10 @@ fn main() {
 }
 "##,
         ),
-    );
+        target,
+    ) else {
+        return;
+    };
     assert_eq!(
         (code, out.as_str(), err.as_str()),
         (
@@ -358,12 +382,12 @@ fn main() {
     );
 }
 
-#[test]
-fn tasks_get_the_handlers_outside_their_group() {
+on_targets!(tasks_get_the_handlers_outside_their_group, js, native, wasm);
+fn tasks_get_the_handlers_outside_their_group(target: Target) {
     // `[task.group]`: a task uses the handlers in effect outside the with of its group. A `with`
     // inside the body of the group does not reach tasks, even through a closure created inside that `with`
     // (`[effect.with]`: the side that calls a closure provides its R).
-    let (code, out, err) = run_main(
+    let Some((code, out, err)) = run_main(
         "handlers",
         &source(
             r##"
@@ -383,22 +407,30 @@ fn main() {
 }
 "##,
         ),
-    );
+        target,
+    ) else {
+        return;
+    };
     assert_eq!(
         (code, out.as_str(), err.as_str()),
         (0, "body inner\nouter\nouter\n", "")
     );
 }
 
-#[test]
-fn items_are_initialized_after_the_items_they_depend_on() {
+on_targets!(
+    items_are_initialized_after_the_items_they_depend_on,
+    js,
+    native,
+    wasm
+);
+fn items_are_initialized_after_the_items_they_depend_on(target: Target) {
     // `[effect.with]`, `[dyn.with]` (issue #1157): an item is initialized after the item of the
     // same with that meets its requirement, also when the type arguments of the provider are
     // inferred (`Holds(v: 41)`, and `Tasks` with the sets of its tasks, wider than what
     // `GroupStarter` requires), and after a named item whose capability is in the
     // type arguments of `Task.Background`, so that the background tasks end before that item is
     // released.
-    let (code, out, err) = run_main(
+    let Some((code, out, err)) = run_main(
         "item-dependencies",
         &source(
             r##"
@@ -483,7 +515,10 @@ fn main() {
 }
 "##,
         ),
-    );
+        target,
+    ) else {
+        return;
+    };
     assert_eq!(
         (code, out.as_str(), err.as_str()),
         (
@@ -494,12 +529,12 @@ fn main() {
     );
 }
 
-#[test]
-fn tasks_open_groups_of_their_own() {
+on_targets!(tasks_open_groups_of_their_own, js, native, wasm);
+fn tasks_open_groups_of_their_own(target: Target) {
     // `[task.group]`: a task that needs more tasks opens a group of its own, and one of an inner
     // group starts tasks of the outer one. An error of a task reaches the group it was started in,
     // and through the task that opened it the group around.
-    let (code, out, err) = run_main(
+    let Some((code, out, err)) = run_main(
         "own_groups",
         &source(
             r##"
@@ -533,7 +568,10 @@ fn main() {
 }
 "##,
         ),
-    );
+        target,
+    ) else {
+        return;
+    };
     assert_eq!(
         (code, out.as_str(), err.as_str()),
         (
@@ -544,12 +582,12 @@ fn main() {
     );
 }
 
-#[test]
-fn a_failing_task_interrupts_its_siblings() {
+on_targets!(a_failing_task_interrupts_its_siblings, js, native, wasm);
+fn a_failing_task_interrupts_its_siblings(target: Target) {
     // `[task.group]`, `[task.interrupt]`: a task's failure interrupts its siblings and the body,
     // runs releases, then becomes the failure of the with. Remaining tasks are interrupted even
     // when the body returns a value.
-    let (code, out, err) = run_main(
+    let Some((code, out, err)) = run_main(
         "child-fails",
         &source(
             r##"
@@ -576,7 +614,10 @@ fn main() {
 }
 "##,
         ),
-    );
+        target,
+    ) else {
+        return;
+    };
     assert_eq!(
         (code, out.as_str(), err.as_str()),
         (
@@ -587,11 +628,11 @@ fn main() {
     );
 }
 
-#[test]
-fn later_failures_are_notes() {
+on_targets!(later_failures_are_notes, js, native, wasm);
+fn later_failures_are_notes(target: Target) {
     // `[task.group]`: if two or more tasks fail, the first failure is the result and later ones
     // become notes.
-    let (code, out, err) = run_main(
+    let Some((code, out, err)) = run_main(
         "notes",
         &source(
             r##"
@@ -617,7 +658,10 @@ fn main() {
             "release { (use Console).print_line(\"release res\") }",
             "release { panic(\"second\") }",
         ),
-    );
+        target,
+    ) else {
+        return;
+    };
     assert_eq!((code, out.as_str()), (101, "init res\n"), "{err}");
     assert!(err.contains("first"), "{err}");
     assert!(
@@ -626,11 +670,11 @@ fn main() {
     );
 }
 
-#[test]
-fn attempt_and_raise() {
+on_targets!(attempt_and_raise, js, native, wasm);
+fn attempt_and_raise(target: Target) {
     // `[task.cause]`: attempt catches Fail and Die. Ending a nested group stops its task
     // (`[task.interrupt]`). An error re-raised with Cause.raise can be caught by escape.
-    let (code, out, err) = run_main(
+    let Some((code, out, err)) = run_main(
         "attempt-raise",
         &source(
             r##"
@@ -659,7 +703,10 @@ fn main() {
 }
 "##,
         ),
-    );
+        target,
+    ) else {
+        return;
+    };
     assert_eq!(
         (code, out.as_str(), err.as_str()),
         (
@@ -671,10 +718,10 @@ fn main() {
     );
 }
 
-#[test]
-fn queue_try_take() {
+on_targets!(queue_try_take, js, native, wasm);
+fn queue_try_take(target: Target) {
     // `[task.queue]`: `try_take` does not wait, and each value goes to one waiter, in order.
-    let (code, out, err) = run_main(
+    let Some((code, out, err)) = run_main(
         "queue-try-take",
         &source(
             r##"
@@ -698,7 +745,10 @@ fn main() {
 }
 "##,
         ),
-    );
+        target,
+    ) else {
+        return;
+    };
     assert_eq!(
         (code, out.as_str(), err.as_str()),
         (
@@ -709,12 +759,12 @@ fn main() {
     );
 }
 
-#[test]
-fn tasks_in_tests() {
+on_targets!(tasks_in_tests, js, native, wasm);
+fn tasks_in_tests(target: Target) {
     // spec chapter 13: tasks also run inside test functions. A task's failure becomes that test's
     // error or defect. `child_defect` infers a type parameter (the task returns Never);
     // the native target instantiates it (with `Never`) instead of skipping the test.
-    let outcomes = run_tests(
+    let Some(outcomes) = run_tests(
         "tests",
         &source(
             r##"
@@ -750,7 +800,10 @@ fn child_defect() {
 }
 "##,
         ),
-    );
+        target,
+    ) else {
+        return;
+    };
     assert_eq!(
         outcomes,
         [
@@ -765,14 +818,14 @@ fn child_defect() {
     );
 }
 
-#[test]
-fn test_clock_runs_on_virtual_time() {
+on_targets!(test_clock_runs_on_virtual_time, js, native, wasm);
+fn test_clock_runs_on_virtual_time(target: Target) {
     // spec 8.8: TestClock runs on virtual time. When no task can make progress, it advances to
     // the earliest scheduled time and wakes sleepers at the same time in the order sleep was
     // called. Task.timeout and race with a one-hour sleep finish without really waiting
     // (spec 11.3).
     let started = std::time::Instant::now();
-    let outcomes = run_tests(
+    let Some(outcomes) = run_tests(
         "virtual-time",
         &format!(
             "{}{PRELUDE}{}",
@@ -865,7 +918,10 @@ fn race_takes_the_earliest() {
 }
 "##,
         ),
-    );
+        target,
+    ) else {
+        return;
+    };
     assert_eq!(
         outcomes,
         [
@@ -882,12 +938,12 @@ fn race_takes_the_earliest() {
     );
 }
 
-#[test]
-fn exhaustion_fails_the_test() {
+on_targets!(exhaustion_fails_the_test, js, native, wasm);
+fn exhaustion_fails_the_test(target: Target) {
     // The proposal `exhaustion`: a group whose tasks all wait for each
     // other fails the test with a defect, and the next test still runs. Virtual time passes before
     // the wait for a sleeper counts as an exhaustion.
-    let outcomes = run_tests(
+    let Some(outcomes) = run_tests(
         "exhaustion",
         r##"
 import Std.Clock.{Clock, TestClock}
@@ -920,7 +976,10 @@ fn sleeps() {
   assert n == 1
 }
 "##,
-    );
+        target,
+    ) else {
+        return;
+    };
     assert_eq!(
         outcomes,
         [

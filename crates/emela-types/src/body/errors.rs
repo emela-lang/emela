@@ -10,11 +10,13 @@
 //! checked.
 //!
 //! - If `sup` of a constraint `sub ⊆ sup` has a set variable, the elements of `sub` not in `sup`
-//!   become lower bounds of the first set variable in `sup`, minus the tags of `sup` (passing a
-//!   function to a parameter of type `fails Timeout | E` puts everything but Timeout into `E`,
-//!   spec 7.4). The declared E and R of a local fn are the exception: the set variables in them
-//!   are the sets of its parameters, which get only what the calls pass, so the constraint is
-//!   only checked (`BodyInfer::is_declared_local_set`).
+//!   become lower bounds of a set variable in `sup`, minus the tags of `sup` (passing a function
+//!   to a parameter of type `fails Timeout | E` puts everything but Timeout into `E`, spec 7.4).
+//!   Of more than one (`{ M, R }`) it is the first, unless another constraint already puts the
+//!   element into one of them, or the first cannot take it: it has to be `Immediate` or `Pure`,
+//!   or is contained in a fixed set without the element. The declared E and R of a local fn are
+//!   the exception: the set variables in them are the sets of its parameters, which get only what
+//!   the calls pass, so the constraint is only checked (`BodyInfer::is_declared_local_set`).
 //! - `escape` removes from the inner expression's E the tags whose values the arms fully catch.
 //!   Set variables are replaced with fresh set variables whose solutions exclude those tags.
 //!   Nothing is removed from set type parameters (sets with unknown contents) (spec 7.3).
@@ -27,6 +29,8 @@
 //! Constraints on effect sets R (`body/effects.rs`) go into the same table and are solved here
 //! together. E and R get separate set variables, so they never mix.
 
+use std::borrow::Cow;
+
 use crate::sparse::SparseMap;
 use crate::ty::{
     CapElem, CapId, Row, RowElem, RowVar, Tag, Ty, TyParam, is_quantified, substitute_row,
@@ -38,6 +42,7 @@ use emela_resolve::hir::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use smol_str::SmolStr;
 
+use super::growth::{Growing, Limits};
 use super::suspend::SetsOf;
 use super::{BodyInfer, FnParts, Keep, RowDiff, fn_parts};
 use crate::diagnostic::LeakFrom;
@@ -51,6 +56,8 @@ struct Lower {
     elem: RowElem,
     /// Tags and capabilities.
     minus: Vec<RowElem>,
+    /// Effects that `minus` does not remove ([`RowDiff`]).
+    own: Vec<Tag>,
     /// The elements of a solution that it stands for ([`RowDiff`]).
     keep: Keep,
     /// Where the constraint comes from, for a capability that leaves (`[effect.escape]`).
@@ -79,7 +86,7 @@ impl BodyInfer<'_> {
                     let Some(body) = fn_parts(program, def).and_then(|p| p.body) else {
                         continue;
                     };
-                    let declared = match self.def_ty(def).map(|ty| self.ctx.shallow_resolve(&ty)) {
+                    let declared = match self.def_ty(def).map(|ty| self.ctx.shallow_resolved(ty)) {
                         Some(Ty::Fn(f)) => f.fails,
                         _ => continue,
                     };
@@ -418,8 +425,10 @@ impl BodyInfer<'_> {
                         // argument's capability at the item, as in requires(H).
                         let fails = self.handler_init_fails(h);
                         let rows = self.item_cap_rows(expr, &entry);
+                        let at = (h, self.entry_span(expr, &entry));
                         let fails = self.instantiate_facts(
                             fails,
+                            at,
                             &entry.ty_args,
                             &rows,
                             crate::ty::SetKind::Errors,
@@ -467,12 +476,13 @@ impl BodyInfer<'_> {
             match e {
                 RowElem::Tag(t) if tags.contains(&t.def) => {}
                 RowElem::Var(v) if !tags.is_empty() => {
-                    let d = self.ctx.new_row_var();
+                    let d = self.ctx.new_row_var_in_scope_of(*v);
                     let minus = tags.iter().map(|&t| RowElem::Tag(Tag::new(t))).collect();
                     self.row_diffs.push(RowDiff {
                         dst: d,
                         src: *v,
                         minus,
+                        own: Vec::new(),
                         keep: Keep::All,
                     });
                     out.insert(RowElem::Var(d));
@@ -550,12 +560,13 @@ impl BodyInfer<'_> {
     /// The callee function type's E. If a single-error type parameter is instantiated with a
     /// non-error type, pushes E3202 at `span` (the call expression).
     fn callee_fails(&mut self, callee: ExprId, span: Span) -> Row {
-        let ty = self.exprs.get(callee).cloned().unwrap_or(Ty::Error);
-        let Ty::Fn(f) = self.ctx.shallow_resolve(&ty) else {
-            return Row::empty();
+        let ty = self.exprs.get(callee);
+        let fails = match ty.map(|ty| self.ctx.shallow_resolve(ty)).as_deref() {
+            Some(Ty::Fn(f)) => f.fails.clone(),
+            _ => return Row::empty(),
         };
         let mut row = Row::empty();
-        for e in f.fails.elems() {
+        for e in fails.elems() {
             if let RowElem::Of(ty) = e {
                 let ty = self.ctx.resolve(ty);
                 if !self.is_error_ty(&ty) {
@@ -620,8 +631,14 @@ impl BodyInfer<'_> {
         }
     }
 
-    /// Whether `minus` removes the element `a` of a lower bound ([`Lower`]).
-    fn removed(&mut self, a: &RowElem, minus: &[RowElem]) -> bool {
+    /// Whether `minus` removes the element `a` of a lower bound ([`Lower`]), which is not a
+    /// requirement on one of the effects `own` ([`Self::on_own_effect`]). The comparison with `minus`
+    /// may determine the type arguments of `a`, and only then show that it is one.
+    pub(super) fn removed(&mut self, a: &RowElem, minus: &[RowElem], own: &[Tag]) -> bool {
+        !self.on_own_effect(a, own) && self.in_minus(a, minus) && !self.on_own_effect(a, own)
+    }
+
+    fn in_minus(&mut self, a: &RowElem, minus: &[RowElem]) -> bool {
         match a {
             RowElem::Tag(t) => minus
                 .iter()
@@ -652,16 +669,30 @@ impl BodyInfer<'_> {
         // ([`Self::place_instance_sets`]) add constraints while solving, so solve again until no
         // new constraint appears.
         self.ctx.start_solving();
+        let collected = self.ctx.subset_count();
         let row_diffs = std::mem::take(&mut self.row_diffs);
+        let mut growing = Vec::new();
         loop {
             let count = self.ctx.subset_count();
+            let limits = self.growth_limits(collected, &row_diffs);
             self.solve_round(&row_diffs);
-            self.place_instance_sets();
+            if let Err(found) = self.place_instance_sets(limits.as_ref(), &growing) {
+                // This round may have determined a type variable, which the limits did not count.
+                if self.growth_limits(collected, &row_diffs) != limits {
+                    continue;
+                }
+                // Start again without what grows, so that its larger and larger elements are not
+                // reported wherever the set goes.
+                growing.push(found);
+                self.ctx.restart_solving(collected);
+                continue;
+            }
             if self.ctx.subset_count() == count {
                 break;
             }
         }
         let subsets = self.ctx.finish_solving();
+        self.report_growing(&growing);
 
         self.check_subsets(&subsets);
         self.check_releases_yield();
@@ -716,13 +747,68 @@ impl BodyInfer<'_> {
     ///
     /// The solution can name the referenced definition's type parameters and invisible sets
     /// (`Bound(i)`), which mean nothing in the referring definition, so it is placed with the
-    /// arguments rather than included as is. Each round's solution only grows, so the rounds end.
-    fn place_instance_sets(&mut self) {
-        for set in self.instance_sets.clone() {
-            let solved = self.ctx.resolve_row(&set.inferred);
-            let placed = substitute_row(&solved, &set.args, &set.rows);
+    /// arguments rather than included as is. Each round's solution only grows. It has an end
+    /// unless a reference makes the type arguments of an element larger each time, which `limits`
+    /// finds (`body/growth.rs`): that is the `Err`, and is left out once it is in `growing`.
+    fn place_instance_sets(
+        &mut self,
+        limits: Option<&Limits>,
+        growing: &[Growing],
+    ) -> Result<(), Growing> {
+        for (index, set) in self.instance_sets.clone().into_iter().enumerate() {
+            let placed = match limits {
+                Some(limits) => self.place_limited(index, limits, growing)?,
+                None => {
+                    let solved = self.ctx.resolve_row(&set.inferred);
+                    substitute_row(&solved, &set.args, &set.rows)
+                }
+            };
             self.ctx
                 .add_subset_of(set.kind, placed, Row::var(set.instance), Origin::Instance);
+        }
+        Ok(())
+    }
+
+    /// What a lower bound with `keep` stands for in place of the element `a` of a solution, if
+    /// anything.
+    fn kept<'a>(&self, keep: Keep, a: &'a RowElem) -> Option<Cow<'a, RowElem>> {
+        match keep {
+            Keep::All => Some(Cow::Borrowed(a)),
+            Keep::NotQuantified => (!is_quantified(a)).then_some(Cow::Borrowed(a)),
+            Keep::Opened(site) => self.open_sites[site].opened(a).map(Cow::Owned),
+        }
+    }
+
+    /// The least sets that satisfy `lowers`.
+    fn settled(&mut self, lowers: &FxHashMap<RowVar, Vec<Lower>>) -> FxHashMap<RowVar, Row> {
+        let mut solution: FxHashMap<RowVar, Row> = FxHashMap::default();
+        loop {
+            let mut changed = false;
+            for (v, entries) in lowers {
+                for lower in entries {
+                    let atoms = match &lower.elem {
+                        RowElem::Var(w) => solution.get(w).cloned().unwrap_or_default(),
+                        e => self.ctx.resolve_row(&Row::from_elems([e.clone()])),
+                    };
+                    for a in atoms.elems() {
+                        let Some(a) = self.kept(lower.keep, a) else {
+                            continue;
+                        };
+                        let a = &*a;
+                        if self.removed(a, &lower.minus, &lower.own) {
+                            continue;
+                        }
+                        let target = solution.entry(*v).or_default();
+                        if !target.contains(a) {
+                            target.insert(a.clone());
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if !changed {
+                return solution;
+            }
         }
     }
 
@@ -732,12 +818,28 @@ impl BodyInfer<'_> {
         // Start from the set variables, not from the previous round's solution.
         let subsets = self.ctx.start_round();
 
+        // The set variables that must stay Immediate. In `Node[{ M, R }]` with `R: Immediate`, what
+        // the other set has more goes to `M`.
+        let rows = (self.immediates.iter().map(|ob| &ob.row))
+            .chain(self.pures.iter().map(|ob| &ob.row))
+            .cloned()
+            .collect::<Vec<_>>();
+        let restrained: FxHashSet<RowVar> = (rows.iter())
+            .flat_map(|row| self.ctx.resolve_row(row).vars().collect::<Vec<_>>())
+            .collect();
+
         // Lower bounds of set variables.
         let mut lowers: FxHashMap<RowVar, Vec<Lower>> = FxHashMap::default();
+        // Those that more than one set variable could take, with all of these: the first one takes
+        // it unless another constraint has one of them take it.
+        let mut choices: Vec<(Vec<RowVar>, Lower)> = Vec::new();
+        // The fixed sets that a set variable is contained in. What is not in them goes to another.
+        let mut ceilings: FxHashMap<RowVar, Vec<(SetKind, Row)>> = FxHashMap::default();
         for diff in row_diffs.iter().cloned() {
             lowers.entry(diff.dst).or_default().push(Lower {
                 elem: RowElem::Var(diff.src),
                 minus: diff.minus,
+                own: diff.own,
                 keep: diff.keep,
                 span: None,
             });
@@ -749,7 +851,9 @@ impl BodyInfer<'_> {
             let sub = self.ctx.resolve_row(&c.sub);
             let sup = self.ctx.resolve_row(&c.sup);
             let declared = self.is_declared_local_set(c);
-            match sup.vars().next().filter(|_| !declared) {
+            let mut vars: Vec<RowVar> = sup.vars().filter(|_| !declared).collect();
+            vars.sort_by_key(|v| restrained.contains(v));
+            match vars.first().copied() {
                 Some(v) => {
                     let minus: Vec<RowElem> = sup
                         .elems()
@@ -759,15 +863,21 @@ impl BodyInfer<'_> {
                         .collect();
                     for e in sub.elems() {
                         if !self.contains_elem(c.kind, &sup, e) {
-                            lowers.entry(v).or_default().push(Lower {
+                            let lower = Lower {
                                 elem: e.clone(),
                                 minus: minus.clone(),
+                                own: Vec::new(),
                                 keep: Keep::All,
                                 span: match &c.origin {
                                     Origin::Coerce { span, .. } => *span,
                                     _ => None,
                                 },
-                            });
+                            };
+                            if vars.len() == 1 {
+                                lowers.entry(v).or_default().push(lower);
+                            } else {
+                                choices.push((vars.clone(), lower));
+                            }
                         }
                     }
                 }
@@ -775,6 +885,11 @@ impl BodyInfer<'_> {
                     // A declared set of a local fn holds the sets of its parameters, which the
                     // body uses through them: they are not bounded by it.
                     upper.extend(sub.vars().filter(|v| !sup.contains(&RowElem::Var(*v))));
+                    if !declared {
+                        for v in sub.vars() {
+                            ceilings.entry(v).or_default().push((c.kind, sup.clone()));
+                        }
+                    }
                     // A tag with set type arguments is contained when its sets are contained in
                     // those of the other tag (`InferCtx::same_tag`). Comparing them adds those
                     // constraints; add them here too, so that they are solved and checked like
@@ -795,6 +910,77 @@ impl BodyInfer<'_> {
                         }
                         self.ctx.set_origin(saved.0, saved.1);
                     }
+                }
+            }
+        }
+
+        if !choices.is_empty() {
+            // What a set variable is contained in is contained in the ceilings of that.
+            loop {
+                let mut added = Vec::new();
+                for (v, entries) in &lowers {
+                    let Some(above) = ceilings.get(v) else {
+                        continue;
+                    };
+                    let same =
+                        |l: &&Lower| l.minus.is_empty() && !matches!(l.keep, Keep::Opened(_));
+                    for lower in entries.iter().filter(same) {
+                        if let RowElem::Var(w) = lower.elem {
+                            let below = ceilings.get(&w);
+                            let new = above
+                                .iter()
+                                .filter(|c| below.is_none_or(|b| !b.contains(c)));
+                            added.extend(new.map(|c| (w, c.clone())));
+                        }
+                    }
+                }
+                if added.is_empty() {
+                    break;
+                }
+                for (w, ceiling) in added {
+                    let all = ceilings.entry(w).or_default();
+                    if !all.contains(&ceiling) {
+                        all.push(ceiling);
+                    }
+                }
+            }
+            let settled = self.settled(&lowers);
+            for (vars, lower) in choices {
+                let taken = vars.iter().any(|v| match &lower.elem {
+                    // All of it that has to go into one of them: an entry without some tags of
+                    // it (`minus`) does not do.
+                    RowElem::Var(w) => lowers.get(v).is_some_and(|entries| {
+                        entries.iter().any(|l| {
+                            matches!(l.elem, RowElem::Var(x) if x == *w)
+                                && matches!(l.keep, Keep::All)
+                                && l.minus.iter().all(|e| lower.minus.contains(e))
+                        })
+                    }),
+                    e => settled.get(v).is_some_and(|row| row.contains(e)),
+                });
+                if !taken {
+                    // Of another variable, all that it can become has to fit, without what `minus`
+                    // removes.
+                    let most = match &lower.elem {
+                        RowElem::Var(w) => (ceilings.get(w).into_iter().flatten())
+                            .map(|(kind, row)| {
+                                let left = (row.elems().iter())
+                                    .filter(|e| !self.removed(e, &lower.minus, &lower.own))
+                                    .cloned();
+                                (*kind, Row::from_elems(left))
+                            })
+                            .collect(),
+                        e => vec![(SetKind::Effects, Row::from_elems([e.clone()]))],
+                    };
+                    let free = vars.iter().find(|v| {
+                        (ceilings.get(v).into_iter().flatten()).all(|(kind, row)| {
+                            (most.iter()).any(|(_, most)| {
+                                (most.elems().iter()).all(|e| self.contains_elem(*kind, row, e))
+                            })
+                        })
+                    });
+                    let v = *free.unwrap_or(&vars[0]);
+                    lowers.entry(v).or_default().push(lower);
                 }
             }
         }
@@ -836,14 +1022,11 @@ impl BodyInfer<'_> {
                         e => (self.ctx.resolve_row(&Row::from_elems([e.clone()])), None),
                     };
                     for a in atoms.elems() {
-                        let keep = match lower.keep {
-                            Keep::All => true,
-                            Keep::NotQuantified => !is_quantified(a),
-                        };
-                        if !keep {
+                        let Some(a) = self.kept(lower.keep, a) else {
                             continue;
-                        }
-                        if self.removed(a, &lower.minus) {
+                        };
+                        let a = &*a;
+                        if self.removed(a, &lower.minus, &lower.own) {
                             continue;
                         }
                         let target = solution.entry(v).or_default();
@@ -1061,7 +1244,7 @@ impl BodyInfer<'_> {
     /// Collects set variables in negative positions (the E and R of function-typed parameters).
     /// Inside type arguments of named types, both positions count.
     fn negative_row_vars(&mut self, ty: &Ty, positive: bool, out: &mut Vec<RowVar>) {
-        match self.ctx.shallow_resolve(ty) {
+        match &*self.ctx.shallow_resolve(ty) {
             Ty::Fn(f) => {
                 if !positive {
                     for v in f.fails.vars().chain(f.uses.vars()) {
@@ -1076,7 +1259,7 @@ impl BodyInfer<'_> {
                 self.negative_row_vars(&f.ret, positive, out);
             }
             Ty::Named(_, args) => {
-                for a in &args {
+                for a in args {
                     self.negative_row_vars(a, false, out);
                     self.negative_row_vars(a, true, out);
                 }
@@ -1090,9 +1273,9 @@ impl BodyInfer<'_> {
                     }
                 }
             }
-            Ty::List(elem) => self.negative_row_vars(&elem, positive, out),
+            Ty::List(elem) => self.negative_row_vars(elem, positive, out),
             Ty::Tuple(elems) => {
-                for e in &elems {
+                for e in elems {
                     self.negative_row_vars(e, positive, out);
                 }
             }
@@ -1266,6 +1449,14 @@ impl BodyInfer<'_> {
         let cons = &self.ty_table.cons;
         let async_io = cons.async_io;
         for (origin, mut elems) in self.group_by_origin(&rows, body, missing) {
+            // The mistake in the type arguments of the effect is already reported.
+            elems.retain(|e| match e {
+                RowElem::Tag(t) => !t.args.contains(&Ty::Error),
+                _ => true,
+            });
+            if elems.is_empty() {
+                continue;
+            }
             // Async has Io (`[effect.async]`), so it is reported alone.
             let has = |def: DefId| {
                 elems
@@ -1461,10 +1652,10 @@ impl BodyInfer<'_> {
     /// Each expression's E (R if `kind` says so), with set variables solved.
     pub(super) fn resolved_rows(&mut self, kind: SetKind) -> SparseMap<ExprId, Row> {
         let table = match kind {
-            SetKind::Errors => self.expr_rows.clone(),
-            SetKind::Effects | SetKind::Caps => self.expr_effects.clone(),
+            SetKind::Errors => &self.expr_rows,
+            SetKind::Effects | SetKind::Caps => &self.expr_effects,
         };
-        let mut rows: SparseMap<ExprId, Row> = SparseMap::default();
+        let mut rows = SparseMap::default();
         for (expr, row) in table.iter() {
             rows.insert(expr, self.ctx.resolve_row(row));
         }
@@ -1544,10 +1735,10 @@ impl BodyInfer<'_> {
         }
     }
 
-    /// The first bound item of the effect of `elem` in a `with` on the way from `expr` to the
+    /// The first bound item that opens a handler of the effect of `elem` in a `with` on the way from `expr` to the
     /// origin of `elem` ([`Self::origin_of`]), searched for as [`Self::under_platform`] does. A
-    /// bound item provides nothing by name (`[effect.with]`), so E4301 names it. The search stays
-    /// inside the body being reported.
+    /// bound item provides nothing by name (`[effect.with]`), so E4301 names it, but not an item
+    /// `x = E`, which requires the effect. The search stays inside the body being reported.
     fn bound_provider(
         &self,
         rows: &SparseMap<ExprId, Row>,
@@ -1572,7 +1763,8 @@ impl BodyInfer<'_> {
                 let found = entries.iter().find_map(|e| {
                     let item = &handlers[e.origin];
                     let local = item.bind?;
-                    (!e.named && e.effect.def == tag.def).then(|| BoundItem {
+                    let opens = !matches!(e.supplier, crate::decl::layer::Supplier::Effect(_));
+                    (opens && !e.named && e.effect.def == tag.def).then(|| BoundItem {
                         span: item.span,
                         name: program.locals[local].name.clone(),
                         effect: program.defs[tag.def].name.clone(),
@@ -1683,6 +1875,7 @@ impl BodyInfer<'_> {
             program: self.program,
             ty_table: self.ty_table,
             sigs: self.sigs,
+            module: &self.module,
         };
         let mut tags: Vec<DefId> = Vec::new();
         for &(_, def) in caught {
@@ -1944,6 +2137,7 @@ impl BodyInfer<'_> {
     pub(super) fn check_leaks(&mut self) {
         self.check_task_items();
         self.check_with_values();
+        self.check_skolemized();
         for (cap, span) in self.ctx.take_escapes() {
             self.push_leak(&cap, span);
         }
@@ -2068,6 +2262,71 @@ impl BodyInfer<'_> {
                 self.leaked_items.insert(v);
             }
         }
+        // An unnamed group or background with explicit set type arguments
+        // (`Tasks[{}, { Tasks[{}, {}] }]()`) has no set variable in `item_set_vars`; check its
+        // fixed R for its own effect here too.
+        let fixed_with: Vec<(ExprId, u32, Span, DefId, Row)> = self
+            .withs
+            .iter()
+            .flat_map(|w| {
+                w.entries.iter().filter_map(|e| {
+                    if e.from_layer || !e.named || !self.is_group(e.effect.def) {
+                        return None;
+                    }
+                    let crate::decl::layer::Supplier::Handler(h) = e.supplier else {
+                        return None;
+                    };
+                    let row = self.builtin_handler_sets(h, &e.ty_args, SetKind::Effects)?;
+                    if matches!(row.elems(), [RowElem::Var(_)]) {
+                        return None;
+                    }
+                    Some((w.expr, e.origin as u32, e.span, e.effect.def, row))
+                })
+            })
+            .collect();
+        for (with, i, span, own, row) in fixed_with {
+            let row = self.ctx.resolve_row(&row);
+            if let Some(t) = row.tags().find(|t| t.def == own) {
+                let cap = CapElem {
+                    id: CapId::Item { with, item: i },
+                    name: program.defs[t.def].name.clone(),
+                    tag: t.clone(),
+                };
+                self.push_leak(&cap, Some(span));
+            }
+        }
+        // A group or background inside a layer provides its effect by name; check its explicit R
+        // once at the layer declaration (`[effect.layer]`, `[task.group]`).
+        let fixed_layer: Vec<(Option<Span>, DefId, Row)> = self
+            .layer_insts
+            .iter()
+            .flat_map(|(_, insts)| {
+                insts.iter().filter_map(|inst| {
+                    let h = inst.handler?;
+                    let own = self
+                        .sigs
+                        .handler_effects(h)
+                        .iter()
+                        .find(|t| self.is_group(t.def))?
+                        .def;
+                    let row = self.builtin_handler_sets(h, &inst.args, SetKind::Effects)?;
+                    Some((inst.span, own, row))
+                })
+            })
+            .collect();
+        for (span, own, row) in fixed_layer {
+            let row = self.ctx.resolve_row(&row);
+            if let Some(t) = row.tags().find(|t| t.def == own) {
+                self.diags.push(Diagnostic {
+                    span,
+                    kind: DiagnosticKind::CapabilityLeak {
+                        cap: program.defs[t.def].name.clone(),
+                        from: LeakFrom::With,
+                        made_at: span,
+                    },
+                });
+            }
+        }
     }
 
     /// The effect that the group or the background at the item `i` of `with` provides by name.
@@ -2084,6 +2343,40 @@ impl BodyInfer<'_> {
         ["Tasks", "Spawn"]
             .iter()
             .any(|name| self.program.std_def("Task", name) == Some(effect))
+    }
+
+    /// A function placed at a quantified function type does not return what it receives, nor fail
+    /// with it (`[type.rules]`): `pressed(same)` with `fn same(t: Ticket) -> Ticket { t }`.
+    fn check_skolemized(&mut self) {
+        for f in self.ctx.take_skolemized() {
+            let mut found = Vec::new();
+            caps_of(&self.ctx.resolve(&f.ret), &mut found);
+            let fails = self.ctx.resolve_row(&f.fails);
+            for a in fails.tags().flat_map(|t| &t.args) {
+                caps_of(a, &mut found);
+            }
+            let leaving = found.into_iter().find_map(|e| match e {
+                RowElem::Cap(c) if matches!(c.id, CapId::Skolem(i) if f.skolems.contains(&i)) => {
+                    Some(c)
+                }
+                _ => None,
+            });
+            let Some(cap) = leaving else {
+                continue;
+            };
+            let diag = Diagnostic {
+                span: f.span,
+                kind: DiagnosticKind::CapabilityLeak {
+                    // The set has no name in the source: the effect says what leaves.
+                    cap: self.program.defs[cap.tag.def].name.clone(),
+                    from: LeakFrom::Quantified,
+                    made_at: None,
+                },
+            };
+            if !self.diags.contains(&diag) {
+                self.diags.push(diag);
+            }
+        }
     }
 
     /// The value of a `with` body cannot have a capability that the `with` made, nor the name of

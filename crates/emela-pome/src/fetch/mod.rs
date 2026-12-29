@@ -213,7 +213,7 @@ impl<T: Transport> Fetcher<T> {
         let text = String::from_utf8(content).map_err(|_| {
             FetchError::Manifest(format!("{path}@{version}: Pome.toml is not UTF-8"))
         })?;
-        let manifest = Manifest::parse(&text)
+        let manifest = Manifest::parse_dependency(&text)
             .map_err(|e| FetchError::Manifest(format!("{path}@{version}: {e}")))?;
         if &manifest.name != path {
             return Err(FetchError::Manifest(format!(

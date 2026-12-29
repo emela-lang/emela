@@ -3,16 +3,20 @@
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use emela_driver::{Diagnostic, Location, Severity, SourceDb, Span, SymbolKind};
+use emela_driver::{Diagnostic, HELP_PREFIX, Location, Severity, SourceDb, Span, SymbolKind};
 use line_index::{LineIndex, TextRange, TextSize, WideEncoding};
 use lsp_types as lsp;
 
 pub const SOURCE: &str = "emela";
 
+/// `source.fixAll.emela` (`[lsp.code-action]`).
+pub const FIX_ALL: lsp::CodeActionKind = lsp::CodeActionKind::new("source.fixAll.emela");
+
 pub fn code_action_kind(kind: emela_driver::CodeActionKind) -> lsp::CodeActionKind {
     match kind {
         emela_driver::CodeActionKind::QuickFix => lsp::CodeActionKind::QUICKFIX,
         emela_driver::CodeActionKind::RefactorRewrite => lsp::CodeActionKind::REFACTOR_REWRITE,
+        emela_driver::CodeActionKind::FixAll => FIX_ALL,
     }
 }
 
@@ -35,7 +39,12 @@ pub fn diagnostic(
     };
     let mut message = diagnostic.message.clone();
     for note in &diagnostic.notes {
-        message.push_str("\nnote: ");
+        // Help has its own prefix.
+        message.push_str(if note.starts_with(HELP_PREFIX) {
+            "\n"
+        } else {
+            "\nnote: "
+        });
         message.push_str(note);
     }
     let related: Vec<_> = diagnostic
@@ -411,14 +420,15 @@ mod tests {
             .with_span(span(a, 4, 7))
             .with_label(span(b, 2, 3), "here")
             .with_note("n1")
-            .with_note("n2");
+            .with_note("n2")
+            .with_help("h");
         let (path, lsp) = diagnostic(&d, &sources, Path::new("/anchor"), &uri_of);
         assert_eq!(path, Path::new("/p/src/a.emel"));
         assert_eq!(lsp.range.start, lsp::Position::new(0, 4));
         assert_eq!(lsp.range.end, lsp::Position::new(0, 5));
         assert_eq!(lsp.severity, Some(lsp::DiagnosticSeverity::WARNING));
         assert_eq!(lsp.code, Some(lsp::NumberOrString::String("W3101".into())));
-        assert_eq!(lsp.message, "w\nnote: n1\nnote: n2");
+        assert_eq!(lsp.message, "w\nnote: n1\nnote: n2\nhelp: h");
         assert_eq!(
             lsp.related_information,
             Some(vec![lsp::DiagnosticRelatedInformation {

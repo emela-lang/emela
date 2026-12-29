@@ -1,0 +1,34 @@
+---
+source: crates/emela-types/tests/capabilities.rs
+expression: "run(r#\"\ntype Handle(id: Int) uses Sink\n\nerror Boom(h: Handle)\n\nerror Other\n\neffect Sink[A] {\n  fn make() -> Handle\n  fn put(value: A) -> Bool\n}\n\nhandler Ignore[A]: Sink[A] {\n  fn make() { Handle(id: 0) }\n  fn put(value) { True }\n}\n\nfn nested_escape_inside_with() -> () {\n  with s = Ignore[fn() -> Never uses {}] {\n    h = s.make()\n    f = || fail Boom(h:)\n    (f() escape {\n      Other -> ()\n    }) escape {\n      Boom(_) -> ()\n    }\n  }\n}\n\nfn uncaught_escape_leaks() {\n  with s = Ignore[fn() -> Never uses {}] {\n    h = s.make()\n    f = || fail Boom(h:)\n    f() escape {\n      Other -> ()\n    }\n  }\n}\n\nfn leak_through_sink_put() {\n  with s = Ignore[fn() -> Never fails Other uses {}] {\n    h = s.make()\n    f = || fail Boom(h:)\n    _ = s.put(|| {\n      f() escape {\n        Other -> ()\n      }\n      fail Other\n    })\n    ()\n  }\n}\n\"#)"
+---
+nested_escape_inside_with: fn() -> ()
+  s: use Sink[fn() -> Never]
+  h: Handle
+  f: fn() -> Never fails Boom uses { s }
+uncaught_escape_leaks: fn() -> () fails Boom
+  s: use Sink[fn() -> Never]
+  h: Handle
+  f: fn() -> Never fails Boom uses { s }
+leak_through_sink_put: fn() -> ()
+  s: use Sink[fn() -> Never fails Other]
+  h: Handle
+  f: fn() -> Never fails Boom uses { s }
+`Other` warning: `Other` is never raised here
+`f() escape {
+      Other -> ()
+    }` CapabilityLeak { cap: "s", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 883..889 }) }
+`Other` warning: `Other` is never raised here
+`|| {
+      f() escape {
+        Other -> ()
+      }
+      fail Other
+    }` error set mismatch: expected `fails Other`, found `fails Boom | Other`
+`|| {
+      f() escape {
+        Other -> ()
+      }
+      fail Other
+    }` effect set mismatch: expected `uses {}`, found `uses { s }`
+`Other` warning: `Other` is never raised here

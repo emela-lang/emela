@@ -4,11 +4,17 @@
  * `crates/emela-codegen-wasm/data/unicode/17.0.0/`, the same data as the WASM runtime's
  * `unicode_tables.rs`. The data is under the Unicode License V3; see `LICENSE.txt` there.
  *
- * Appended to emela_runtime.c (`RUNTIME_C` in lib.rs), before emela_unicode.c, which reads
- * the tables. Each entry is `first` and `last | class << 24`, sorted by code point and
- * disjoint (`last` is at most 0x10FFFF, so the class fits in the high byte). The default
- * `Other` of `Grapheme_Cluster_Break` and the Hangul syllables `LV`/`LVT` (computed from the
- * code point) are not in the tables. */
+ * Included by emela_unicode.inc, which reads the tables. Each entry is `first` and
+ * `last | class << 24`, sorted by code point and disjoint (`last` is at most 0x10FFFF, so the
+ * class fits in the high byte). The default `Other` of `Grapheme_Cluster_Break` and the
+ * Hangul syllables `LV`/`LVT` (computed from the code point) are not in the tables.
+ *
+ * The tables are `static`: every translation unit that includes this header gets its own
+ * copy of them. */
+#ifndef EMELA_UNICODE_TABLES_H
+#define EMELA_UNICODE_TABLES_H
+
+#include <stdint.h>
 
 typedef struct {
   uint32_t first;
@@ -1267,3 +1273,5 @@ static const em_ucd_range em_ucd_incb[] = {
 };
 
 #undef EM_UCD
+
+#endif

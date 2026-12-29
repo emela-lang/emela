@@ -54,7 +54,7 @@ pub(crate) fn inlay_hints(
         module,
         hints: Vec::new(),
     };
-    cx.signatures(analysis.sources[file].text());
+    cx.signatures(analysis.sources[file].path(), analysis.sources[file].text());
     cx.bodies();
     cx.item_type_args();
     let mut hints = cx.hints;
@@ -72,10 +72,10 @@ struct Hints<'a> {
 impl Hints<'_> {
     /// Omitted annotations of top-level fns and local fns ([`Self::signature`]). Hidden sets are
     /// shown as is (as in hover).
-    fn signatures(&mut self, text: &str) {
+    fn signatures(&mut self, path: &std::path::Path, text: &str) {
         let hir = &self.program.hir;
         let types = &self.program.types;
-        let tree = emela_syntax::parse(text).tree();
+        let tree = emela_syntax::parse_file(path, text).tree();
         for item in tree.items() {
             let ast::Item::Fn(f) = item else { continue };
             if f.body().is_none() {
@@ -225,7 +225,11 @@ impl Hints<'_> {
             locals.extend(
                 params
                     .into_iter()
-                    .filter(|p| p.ty.is_none() && hir.locals[p.local].span.module == self.module)
+                    .filter(|p| {
+                        // Those of an fn written `by e` are not written (`[trait.impl]`).
+                        let span = hir.locals[p.local].span;
+                        p.ty.is_none() && span.module == self.module && !span.range.is_empty()
+                    })
                     .map(|p| p.local),
             );
         }

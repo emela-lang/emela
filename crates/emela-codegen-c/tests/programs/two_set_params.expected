@@ -1,0 +1,10 @@
+exit: 0
+--- stdout
+--- stderr
+-1
+"section page"
+"tick"
+"text"
+"tick"
+"last"
+[1, 2]

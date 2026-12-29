@@ -1,0 +1,57 @@
+---
+source: crates/emela-syntax/tests/markup.rs
+expression: parse.debug_dump()
+input_file: crates/emela-syntax/test_data/parser/markup/err_unclosed_tag.emelx
+---
+ROOT@0..66
+  FN_DECL@0..66
+    FN_KW@0..2 "fn"
+    WHITESPACE@2..3 " "
+    LOWER_NAME@3..4 "f"
+    PARAM_LIST@4..6
+      L_PAREN@4..5 "("
+      R_PAREN@5..6 ")"
+    WHITESPACE@6..7 " "
+    BLOCK_EXPR@7..66
+      L_BRACE@7..8 "{"
+      NEWLINE@8..9 "\n"
+      WHITESPACE@9..11 "  "
+      MARKUP_ELEMENT@11..66
+        MARKUP_L_ANGLE@11..12 "<"
+        MARKUP_NAME@12..15 "div"
+        MARKUP_R_ANGLE@15..16 ">"
+        MARKUP_TEXT_RUN@16..21
+          MARKUP_TEXT@16..21 "\n    "
+        MARKUP_ELEMENT@21..36
+          MARKUP_L_ANGLE@21..22 "<"
+          MARKUP_NAME@22..24 "br"
+          ERROR_TOKEN@24..25 "/"
+          WHITESPACE@25..26 " "
+          MARKUP_R_ANGLE@26..27 ">"
+          MARKUP_TEXT_RUN@27..30
+            MARKUP_TEXT@27..30 "\n  "
+          MARKUP_CLOSE@30..36
+            MARKUP_L_ANGLE_SLASH@30..32 "</"
+            MARKUP_NAME@32..35 "div"
+            MARKUP_R_ANGLE@35..36 ">"
+        MARKUP_TEXT_RUN@36..37
+          MARKUP_TEXT@36..37 "\n"
+        ERROR_TOKEN@37..38 "}"
+        MARKUP_TEXT_RUN@38..54
+          MARKUP_TEXT@38..54 "\n\nfn g(a: Int) -"
+        ERROR_TOKEN@54..55 ">"
+        MARKUP_TEXT_RUN@55..60
+          MARKUP_TEXT@55..60 " Int "
+        MARKUP_HOLE@60..65
+          MARKUP_HOLE_START@60..61 "{"
+          WHITESPACE@61..62 " "
+          NAME_REF@62..63
+            LOWER_NAME@62..63 "a"
+          WHITESPACE@63..64 " "
+          MARKUP_HOLE_END@64..65 "}"
+        MARKUP_TEXT_RUN@65..66
+          MARKUP_TEXT@65..66 "\n"
+error[E1501]@24..25: unexpected character in a markup tag
+error[E1502]@11..15: this element is not closed
+error[E1502]@30..36: expected `</br>`, found `</div>`
+error[E1101]@66..66: expected `}`

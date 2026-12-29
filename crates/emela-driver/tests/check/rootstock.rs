@@ -8,7 +8,7 @@ use std::path::Path;
 
 use emela_driver::{
     Analysis, CoreSource, Dependencies, DependencyPome, DependencyRef, Features, Frontend, Input,
-    MemoryFiles, Resolve, TypedProgram, check, collect_docs, render,
+    MemoryFiles, Resolve, TypedProgram, check, check_with_all_std, collect_docs, render,
 };
 use emela_resolve::hir::{DefId, DefModule};
 use emela_types::{Row, RowElem, Ty};
@@ -57,6 +57,7 @@ fn source(module: &str, text: &str) -> CoreSource {
     CoreSource {
         module: module.into(),
         text: text.into(),
+        file: None,
     }
 }
 
@@ -71,7 +72,7 @@ fn checked_with(core: Vec<CoreSource>, main: &str) -> (Analysis, TypedProgram) {
     let fs = MemoryFiles::new([("/app/Pome.toml", ""), (MAIN, main)]);
     let input = Input::resolve(&fs, Path::new("/app")).unwrap();
     let mut frontend = Typecheck::new(Resolve::default().with_core(core));
-    let (analysis, program) = check(&fs, &input, &mut frontend);
+    let (analysis, program) = check_with_all_std(&fs, &input, &mut frontend);
     (analysis, program.unwrap())
 }
 

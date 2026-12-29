@@ -32,9 +32,18 @@ jobs:
           fi
       - uses: actions/checkout@v7
       # tools/spec is an Emela program, built with the released compiler that mise.toml pins.
+      - name: Read the version of emela in mise.toml
+        id: emela
+        run: |
+          version="$(sed -nE 's/^"github:emela-lang\/emela" = "([^"]+)"$/\1/p' mise.toml)"
+          if [ -z "$version" ]; then
+            echo "::error file=mise.toml::mise.toml pins no version of github:emela-lang/emela"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: emela-lang/setup-emela@v1
         with:
-          version: 0.29.0
+          version: ${{ steps.emela.outputs.version }}
       - name: Test the spec tool
         run: emela test tools/spec
       - name: Check section names and references

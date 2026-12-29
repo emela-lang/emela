@@ -419,6 +419,46 @@ fn run_source_in(name: &str, main: &str, frontend: &mut Lower, js_host: PathBuf)
 }
 
 #[test]
+fn a_value_that_shares_its_parts_is_compared_part_by_part() {
+    // The tree has 1,001 objects, and 2^1000 paths lead to its leaf.
+    let output = run_source(
+        "shared-parts",
+        r#"
+enum Tree {
+  Leaf(Float)
+  Node(Tree, Tree)
+} derive Eq
+
+fn doubled(depth: Int, x: Float) -> Tree {
+  if depth == 0 {
+    Leaf(x)
+  } else {
+    tree = doubled(depth - 1, x)
+    Node(tree, tree)
+  }
+}
+
+fn compare(text: String) -> () {
+  x = Float.parse(text) escape { ParseError(_) -> 0.0 }
+  tree = doubled(1000, x)
+  dbg((tree == tree, tree != tree, tree == Leaf(x)))
+  ()
+}
+
+fn main() {
+  compare("1.5")
+  compare("NaN")
+}
+"#,
+    );
+    assert_eq!(
+        text(&output.stderr),
+        "(True, False, False)\n(False, True, False)\n"
+    );
+    assert_eq!(output.code, 0);
+}
+
+#[test]
 fn const_self_reference_in_if_match_and_through_function_is_a_defect() {
     let cases = [
         (
@@ -1278,4 +1318,24 @@ fn lowered_int_arithmetic_wraps() {
         (output.code, text(&output.stdout), text(&output.stderr)),
         (0, "", "-2147483648\n")
     );
+}
+
+/// The formatter makes the line breaks LF (`[fmt.io]`), also in a multiline string, whose value stays
+/// the same (`[fmt.literal]`): there a CR LF is one line break (`[lex.source]`), and any other CR is
+/// part of the value.
+#[test]
+fn formatting_crlf_keeps_the_value_of_a_multiline_string() {
+    let written = "fn main() {\r\n  dbg(\"\"\"\r\n    x\r\r\n    y\r#{1}\r\n    z\r\n    \"\"\")\r\n  ()\r\n}\r\n";
+    let formatted = emela_driver::format_source(Path::new("main.emel"), written)
+        .unwrap()
+        .unwrap();
+    assert!(formatted.contains("    z\n"), "{formatted:?}");
+    for (name, source) in [("crlf", written), ("crlf-formatted", &formatted)] {
+        let output = run_source(name, source);
+        assert_eq!(
+            (output.code, text(&output.stdout), text(&output.stderr)),
+            (0, "", "\"x\\r\\ny\\r1\\nz\"\n"),
+            "{name}"
+        );
+    }
 }

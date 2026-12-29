@@ -1,0 +1,57 @@
+# `Cause.to_string` shows an error through its Show. A defect that `show` raises is the defect of
+# that call (`[api.std.cause]`, `[error.defect]`): nothing after the call runs, and the nearest
+# `Exit.attempt` catches it.
+
+import Std.Cause.{Cause}
+import Std.Exit.{Exit, Success, Failure}
+
+error Bad(n: Int)
+
+impl Bad: Show {
+  fn show(self) { if self.n > 0 { panic("show of #{self.n}") } else { "bad" } }
+}
+
+fn bad(n: Int) -> () fails Bad { fail Bad(n:) }
+
+fn text[A, E](e: Exit[A, E]) -> String {
+  e match {
+    Success(_) -> "Success"
+    Failure(c) -> Cause.to_string(c)
+  }
+}
+
+# The result is not used, but the call may not be removed.
+fn ignored(n: Int) -> () {
+  _ = text(Exit.attempt(|| bad(n)))
+  dbg("ignored #{n}")
+  ()
+}
+
+fn attempts(n: Int) -> () {
+  outer = Exit.attempt(|| {
+    shown = text(Exit.attempt(|| bad(n)))
+    dbg("shown: #{shown}")
+    ()
+  })
+  dbg("outer: #{text(outer)}")
+  dbg("ignored: #{text(Exit.attempt(|| ignored(n)))}")
+  ()
+}
+
+# The pending defect of one call is not seen by the next.
+fn again(left: Int) -> () {
+  if left > 0 {
+    dbg(text(Exit.attempt(|| text(Exit.attempt(|| bad(left))))))
+    dbg(text(Exit.attempt(|| bad(0))))
+    again(left - 1)
+  }
+}
+
+fn main() {
+  n = Int.parse("1") escape { _ -> 0 }
+  attempts(n - 1)
+  attempts(n)
+  again(n + 1)
+  dbg("end")
+  ()
+}

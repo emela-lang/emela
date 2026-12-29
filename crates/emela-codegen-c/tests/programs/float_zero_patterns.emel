@@ -1,0 +1,34 @@
+# `0.0` and `-0.0` are equal, so a pattern of either one matches both. The arms are tried in order:
+# when the first arm that matches fails at its guard or at another part, the next one is tried.
+
+fn nested(x: Float, n: Int) -> String {
+  (x, n) match {
+    (0.0, 1)  -> "zero, 1"
+    (1.5, _)  -> "1.5"
+    (-0.0, 2) -> "minus zero, 2"
+    (0.0, 3)  -> "zero, 3"
+    _         -> "other"
+  }
+}
+
+fn guarded(x: Float, flag: Bool) -> String {
+  x match {
+    -0.0 where flag -> "minus zero"
+    1.5 where flag  -> "1.5"
+    0.0             -> "zero"
+    _               -> "other"
+  }
+}
+
+fn number(text: String) -> Float {
+  Float.parse(text) escape { ParseError(_) -> 7.0 }
+}
+
+fn main() {
+  List.each(["0.0", "-0.0", "1.5", "2.0", "NaN"], |text| {
+    x = number(text)
+    dbg("#{text}: #{inspect(List.range(1, 5).map(|n| nested(x, n)))}")
+    dbg("#{text}: #{guarded(x, True)}, #{guarded(x, False)}")
+    ()
+  })
+}

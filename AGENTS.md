@@ -13,7 +13,7 @@ The entry point for coding agents (Claude Code, Codex, Copilot, Cursor and other
 ## Changing the specification
 
 - The specification is kept in [emela-lang/spec](https://github.com/emela-lang/spec). `spec/` and `tools/spec` here are copies that emela-bot updates in a pull request with the label `spec-mirror`; a pull request of this repository that changes them fails CI.
-- A change that alters meaning goes through a proposal there: a pull request adds the proposal together with its changes to `spec/`, and two members of the Core team adopt it by approving the pull request. A change that does not alter meaning (typos, wording, an inconsistency whose answer is fixed) is a pull request there without a proposal. The process is in the README of emela-lang/spec.
+- A change that alters meaning goes through a proposal there: a pull request adds the proposal together with its changes to `spec/`, and two members of the Core team, or the language's author alone, adopt it by approving the pull request. A change that does not alter meaning (typos, wording, an inconsistency whose answer is fixed) is a pull request there without a proposal. The process is in the README of emela-lang/spec.
 - When an implementation finds that `spec/` is wrong or incomplete, fix it in emela-lang/spec, not in the implementation's pull request. An agent approves no proposal, and opens or merges a pull request only when asked.
 
 ## Writing

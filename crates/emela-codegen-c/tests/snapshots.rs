@@ -2,6 +2,8 @@
 
 mod common;
 
+use std::collections::HashMap;
+
 use common::{PRELUDE, to_c, to_c_built};
 
 fn c_of(src: &str) -> String {
@@ -41,6 +43,25 @@ fn count(xs: List[Shape]) -> Int {
 }
 
 fn main() { print("#{count([Circle(1.0), Empty])}") }
+"##
+    ));
+}
+
+/// The copies of `turn` for `String` and `List[Int]` are one C function, since both types are
+/// references. The copy for `Int` is another one.
+#[test]
+fn copies_of_a_generic_function() {
+    insta::assert_snapshot!(c_of(
+        r##"
+fn turn[A](n: Int, x: A, y: A) -> A {
+  if n == 0 { x } else { turn(n - 1, y, x) }
+}
+
+fn main() {
+  print(turn(2, "a", "b"))
+  _ = turn(2, [1], [])
+  _ = turn(2, 1, 2)
+}
 "##
     ));
 }
@@ -131,5 +152,133 @@ fn main() -> () uses { Async } {
             own.contains(&name.split(['.', '$', '[']).next().unwrap_or(""))
         })
         .collect();
-    insta::assert_snapshot!(of_program.join("\n/* "));
+    insta::assert_snapshot!(normalize_ids(&of_program.join("\n/* ")));
+}
+
+/// Renumbers module-wide sequential C ids (`e<N>_*`, `em_d<N>`, `em_k<N>`, `em_n<N>`) in order of
+/// first appearance outside string/char literals and block comments, so changes in bundled sources
+/// do not shift the snapshot of the program's own functions.
+fn normalize_ids(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let mut fns: HashMap<&str, usize> = HashMap::new();
+    let mut descs: HashMap<&str, usize> = HashMap::new();
+    let mut closures: HashMap<&str, usize> = HashMap::new();
+    let mut nullaries: HashMap<&str, usize> = HashMap::new();
+
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        // String or char literal: copy verbatim, respecting backslash escapes.
+        if b == b'"' || b == b'\'' {
+            let quote = b;
+            let start = i;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                } else if bytes[i] == quote {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            out.push_str(&src[start..i]);
+            continue;
+        }
+        // Block comment: copy verbatim.
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            let start = i;
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            if i + 1 < bytes.len() {
+                i += 2;
+            } else {
+                i = bytes.len();
+            }
+            out.push_str(&src[start..i]);
+            continue;
+        }
+        // C identifier token.
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let ident = &src[start..i];
+            if let Some(rest) = ident.strip_prefix('e')
+                && let Some((digits, tail)) = rest.split_once('_')
+                && !digits.is_empty()
+                && digits.bytes().all(|d| d.is_ascii_digit())
+            {
+                let next = fns.len();
+                let id = *fns.entry(digits).or_insert(next);
+                out.push('e');
+                out.push_str(&id.to_string());
+                out.push('_');
+                out.push_str(tail);
+            } else if let Some(digits) = ident.strip_prefix("em_d")
+                && !digits.is_empty()
+                && digits.bytes().all(|d| d.is_ascii_digit())
+            {
+                let next = descs.len();
+                let id = *descs.entry(digits).or_insert(next);
+                out.push_str("em_d");
+                out.push_str(&id.to_string());
+            } else if let Some(digits) = ident.strip_prefix("em_k")
+                && !digits.is_empty()
+                && digits.bytes().all(|d| d.is_ascii_digit())
+            {
+                let next = closures.len();
+                let id = *closures.entry(digits).or_insert(next);
+                out.push_str("em_k");
+                out.push_str(&id.to_string());
+            } else if let Some(digits) = ident.strip_prefix("em_n")
+                && !digits.is_empty()
+                && digits.bytes().all(|d| d.is_ascii_digit())
+            {
+                let next = nullaries.len();
+                let id = *nullaries.entry(digits).or_insert(next);
+                out.push_str("em_n");
+                out.push_str(&id.to_string());
+            } else {
+                out.push_str(ident);
+            }
+            continue;
+        }
+        // Any other single UTF-8 char.
+        let ch = src[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+#[test]
+fn normalize_ids_renumbers_tokens_without_touching_literals_or_comments() {
+    let input = r#"/* e99_foo em_d42 */
+static void e193_main_sm(void) {
+  em_ref a = em_alloc(&em_d101, 2);
+  em_ref b = ((em_ref)&em_k40);
+  em_ref c = ((em_ref)&em_n5);
+  em_frame_new(&em_d101, e193_main_resume, 0, 1);
+  e18_nap(1);
+  em_drop(a);
+  const char *s = "e193_main_sm em_d101 \"em_k40\"";
+}"#;
+    let expected = r#"/* e99_foo em_d42 */
+static void e0_main_sm(void) {
+  em_ref a = em_alloc(&em_d0, 2);
+  em_ref b = ((em_ref)&em_k0);
+  em_ref c = ((em_ref)&em_n0);
+  em_frame_new(&em_d0, e0_main_resume, 0, 1);
+  e1_nap(1);
+  em_drop(a);
+  const char *s = "e193_main_sm em_d101 \"em_k40\"";
+}"#;
+    assert_eq!(normalize_ids(input), expected);
 }
