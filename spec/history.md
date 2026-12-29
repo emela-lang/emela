@@ -2,6 +2,10 @@
 
 This is the record of changes to the specification. New entries are added at the top. Each entry names the sections it changed. A number without a repository (`#1034`) is a pull request of emela-lang/emela, where the specification was kept until 2026-12; later entries name the pull request of emela-lang/spec.
 
+## 2026-12-30 (A Pure set type parameter receives an element last)
+
+- `[type.rules]`, `[open.list]`: When an element can go into one of several set type parameters, those that have to be `Pure` are now taken after those that have to be `Immediate`, whatever the order of declaration. An effect that is Immediate no longer goes into a `Pure` parameter when an `Immediate` one can take it. Adopted in the proposal `pure-parameter-last` (emela-lang/spec#141).
+
 ## 2026-12-30 (Which set type parameter receives an element)
 
 - `[type.rules]`, `[open.list]`: When a set with two or more set type parameters (`Node[{ M, R }]`, `fails E | F`) has to contain an element that is not written out in it, the element goes into the first parameter whose limits allow it, unless another constraint already puts it into one, and not always into the first one. This decides `[open.list]` #28 and accepts correct programs that are now rejected with E3201, E4301 or E4302. Adopted in the proposal `set-parameter-choice` (emela-lang/spec#139).
