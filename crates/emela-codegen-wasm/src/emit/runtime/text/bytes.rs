@@ -33,8 +33,8 @@ pub(in crate::emit::runtime) fn locals(name: &str) -> Vec<(u32, ValType)> {
         "bytes_to_list" => i32s(5),   // head, last, i, n, cell
         "bytes_get" => i32s(1),       // cell
         "bytes_slice" => i32s(2),     // n, from
-        // total (i64), p, out, pos
-        "bytes_concat" => vec![(1, ValType::I64), (3, ValType::I32)],
+        // total (i64), p, out, pos, part, len
+        "bytes_concat" => vec![(1, ValType::I64), (5, ValType::I32)],
         _ => Vec::new(),
     }
 }
@@ -272,6 +272,8 @@ fn bytes_concat(b: &mut Builder, ins: &mut InstructionSink) {
     const P: u32 = 2;
     const OUT: u32 = 3;
     const POS: u32 = 4;
+    const PART: u32 = 5;
+    const LEN: u32 = 6;
     ins.i64_const(0);
     ins.local_set(TOTAL);
     ins.local_get(0);
@@ -297,6 +299,12 @@ fn bytes_concat(b: &mut Builder, ins: &mut InstructionSink) {
     ins.local_get(TOTAL);
     ins.call(rt(b, "str_new"));
     ins.local_set(OUT);
+    ins.local_get(TOTAL);
+    ins.i64_eqz();
+    ins.if_(BlockType::Empty);
+    ins.local_get(OUT);
+    ins.return_();
+    ins.end();
     // `POS` counts the bytes copied so far from here on.
     ins.i32_const(0);
     ins.local_set(POS);
@@ -307,22 +315,27 @@ fn bytes_concat(b: &mut Builder, ins: &mut InstructionSink) {
     ins.local_get(P);
     ins.i32_eqz();
     ins.br_if(1);
-    // copy_range(dst, dst_off, src, src_off, len)
+    ins.local_get(P);
+    ins.i32_load(mem(HDR, 4));
+    ins.local_tee(PART);
+    ins.i32_load(mem(HDR, 4));
+    ins.local_tee(LEN);
+    ins.if_(BlockType::Empty);
     ins.local_get(OUT);
+    ins.i32_const((HDR + 4) as i32);
+    ins.i32_add();
     ins.local_get(POS);
-    ins.local_get(P);
-    ins.i32_load(mem(HDR, 4));
-    ins.i32_const(0);
-    ins.local_get(P);
-    ins.i32_load(mem(HDR, 4));
-    ins.i32_load(mem(HDR, 4));
-    ins.call(rt(b, "copy_range"));
+    ins.i32_add();
+    ins.local_get(PART);
+    ins.i32_const((HDR + 4) as i32);
+    ins.i32_add();
+    ins.local_get(LEN);
+    ins.memory_copy(0, 0);
     ins.local_get(POS);
-    ins.local_get(P);
-    ins.i32_load(mem(HDR, 4));
-    ins.i32_load(mem(HDR, 4));
+    ins.local_get(LEN);
     ins.i32_add();
     ins.local_set(POS);
+    ins.end();
     ins.local_get(P);
     ins.i32_load(mem(HDR + 8, 4));
     ins.local_set(P);

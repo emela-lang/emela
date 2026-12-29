@@ -442,14 +442,19 @@ fn direct_calls_agree_without_the_lir_passes() {
     );
 }
 
-/// The memory each program may grow to: six 64 KiB pages, as in `tests/programs/memory.rs`.
-const LIMIT: u32 = 6 * 65536;
+/// The memory each program may grow to: three 64 KiB pages (192 KiB), less than 2500 boxed
+/// 96-byte `Cell`s (240 KiB).
+const LIMIT: u32 = 3 * 65536;
 
-/// A recursion that keeps one record live across each recursive call: `p` is read after the
-/// call, so the boxed form holds one heap object per live frame and the by-value form holds its
-/// leaves in wasm locals.
+/// A recursion that keeps one record live across each recursive call: `p` is passed to `keep_j`
+/// after the call, so the boxed form holds one heap object per live frame and the by-value form
+/// holds its leaves in wasm locals.
 const RECURSION: &str = r#"
 type Cell(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int, i: Int, j: Int)
+
+fn keep_j(k: Int, p: Cell) -> Int {
+  if k == 0 { p.j } else { 1 + keep_j(k - 1, p) }
+}
 
 fn walk(n: Int, p: Cell) -> Int {
   if n == 0 {
@@ -457,13 +462,13 @@ fn walk(n: Int, p: Cell) -> Int {
   } else {
     q = Cell(a: p.a + 1, b: p.b, c: p.c, d: p.d, e: p.e, f: p.f, g: p.g, h: p.h, i: p.i, j: p.j)
     r = walk(n - 1, q)
-    p.j + r
+    keep_j(0, p) + r
   }
 }
 
 fn main() {
   p = Cell(a: 0, b: 0, c: 0, d: 0, e: 0, f: 0, g: 0, h: 0, i: 0, j: 1)
-  dbg(walk(4000, p))
+  dbg(walk(2500, p))
 }
 "#;
 
@@ -492,7 +497,7 @@ fn run_limited(name: &str, src: &str, values: bool) -> Option<common::Run> {
 #[test]
 fn a_value_live_across_recursion_uses_no_heap() {
     // Each live frame of the boxed form holds one `Cell`: ten 8-byte slots and the header is
-    // 96 bytes, so 4000 frames is more than the six pages the by-value form runs in.
+    // 96 bytes, so 2500 frames is more than the three pages the by-value form runs in.
     let Some(boxed) = run_limited("abi-recursion-off", RECURSION, false) else {
         return;
     };
@@ -503,5 +508,109 @@ fn a_value_live_across_recursion_uses_no_heap() {
     );
     let by_value = run_limited("abi-recursion-on", RECURSION, true).expect("wasmtime is present");
     assert_eq!(by_value.code, 0, "the by-value form: {}", by_value.stderr);
-    assert_eq!(by_value.stderr, "8000\n");
+    assert_eq!(by_value.stderr, "5000\n");
+}
+
+/// Never-boxed mixed-ref tuple returns: `(String, Int)`, `(String, String)` and `Std.Json`
+/// `(Dynamic, Int)` / `(String, Int)`, covering partial unpack, discarded results, shared
+/// tuples (`dup`), failure paths (`fails`/`escape`), and loop/recur.
+const MIXED_REF_TUPLES: &str = r#"
+import Std.Json
+
+error Bad
+
+fn next_pair(prefix: String, n: Int) -> (String, Int) fails Bad {
+  if n < 0 {
+    fail Bad
+  } else {
+    (String.append(prefix, Int.to_string(n)), n + 1)
+  }
+}
+
+fn two_strings(a: String, b: String) -> (String, String) {
+  (String.append(a, "!"), String.append(b, "?"))
+}
+
+fn consume_both(t: (String, Int)) -> Int {
+  (s, n) = t
+  String.byte_size(s) + n
+}
+
+fn rounds(n: Int, acc: Int) -> Int {
+  if n == 0 {
+    acc
+  } else {
+    # Both fields unpacked
+    (s1, k1) = next_pair("p", n) escape { Bad -> ("", 0) }
+    # Only first ref field kept; second ref field dropped via unpack
+    (a, _) = two_strings(s1, "dropme")
+    # Discarded return value (must drop the returned String leaf without leaking)
+    _ = next_pair("unused", n) escape { Bad -> ("", 0) }
+    # Shared mixed-ref tuple passed to two consumers (`dup` per Ref leaf)
+    shared = next_pair("sh", n) escape { Bad -> ("", 0) }
+    x = consume_both(shared) + consume_both(shared)
+    rounds(n - 1, acc + k1 + String.byte_size(a) + x)
+  }
+}
+
+fn main() {
+  # Runtime bound so the loop is not folded at compile time.
+  n = dbg(15000)
+  dbg(rounds(n, 0))
+  parsed = Json.parse("{\"a\":[1,true,null,\"hi\\n\"],\"b\":-42}") escape { _ -> panic("json") }
+  dbg(parsed)
+}
+"#;
+
+#[test]
+fn mixed_ref_tuple_returns_flatten_agree_and_do_not_leak() {
+    let off = to_output_with(
+        MIXED_REF_TUPLES,
+        WasmOptions {
+            values: false,
+            ..WasmOptions::default()
+        },
+    );
+    let on = to_output_with(
+        MIXED_REF_TUPLES,
+        WasmOptions {
+            values: true,
+            ..WasmOptions::default()
+        },
+    );
+    wasmparser::validate(&off.module).expect("boxed mixed-ref module is valid");
+    wasmparser::validate(&on.module).expect("unboxed mixed-ref module is valid");
+
+    let off_calls = calls(&off.module);
+    let on_calls = calls(&on.module);
+    // The unboxed build has multi-value `[I32, I32]` returns for `(String, Int)`,
+    // `(String, String)` and `Std.Json`'s `(Dynamic, Int)`.
+    assert!(
+        !off_calls.sigs.iter().any(|s| s.results.len() > 1),
+        "boxed build has no multi-value results"
+    );
+    let multi_i32_i32 = on_calls
+        .sigs
+        .iter()
+        .filter(|s| s.results == [ValType::I32, ValType::I32])
+        .count();
+    assert!(
+        multi_i32_i32 >= 4,
+        "expected multi-value returns for user and Std.Json mixed-ref tuples, got {multi_i32_i32}"
+    );
+
+    let Some(_) = wasmtime() else { return };
+    let off_run = run_bytes(&out_dir("mixed-ref-off"), &off.module);
+    let on_run = run_bytes_with_command(&out_dir("mixed-ref-on"), &on.module, |command| {
+        // 6 pages (384 KiB): leaking even one string per round over 15,000 rounds would exceed it.
+        command.arg("-W").arg("max-memory-size=393216");
+        command.arg("-W").arg("trap-on-grow-failure=n");
+    });
+    assert_eq!(off_run.code, 0, "{}", off_run.stderr);
+    assert_eq!(on_run.code, 0, "{}", on_run.stderr);
+    assert_eq!(
+        (&off_run.stdout, &off_run.stderr),
+        (&on_run.stdout, &on_run.stderr),
+        "mixed-ref multi-value returns changed program output"
+    );
 }

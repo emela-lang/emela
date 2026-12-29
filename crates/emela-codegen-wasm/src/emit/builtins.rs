@@ -21,10 +21,9 @@ impl<'m> Builder<'m> {
                 ins.call(f);
                 self.assign(cx, ins, dst, Repr::I32);
             }
-            StringByteSize => {
+            StringByteSize | BytesSize => {
                 self.operand(cx, ins, &args[0]);
-                let f = self.rt("str_byte_size");
-                ins.call(f);
+                ins.i32_load(mem(HDR, 4));
                 self.assign(cx, ins, dst, Repr::I32);
             }
             StringAppend => {
@@ -115,12 +114,7 @@ impl<'m> Builder<'m> {
             IntCheckedAdd => self.option_call(cx, ins, dst, args, "int_checked_add"),
             StringFromCodePoint => self.option_call(cx, ins, dst, args, "from_code_point"),
             // A Bytes is a string object whose bytes need not be UTF-8 (`runtime/text/bytes.rs`).
-            BytesSize => {
-                self.operand(cx, ins, &args[0]);
-                let f = self.rt("str_byte_size");
-                ins.call(f);
-                self.assign(cx, ins, dst, Repr::I32);
-            }
+            // `BytesSize` is lowered with `StringByteSize` above.
             BytesFromList => self.option_call(cx, ins, dst, args, "bytes_from_list"),
             BytesGet => self.option_call(cx, ins, dst, args, "bytes_get"),
             // The Core IR fusion of `Option.or` and of a `match` on `Bytes.get(b, i)`.
@@ -155,9 +149,9 @@ impl<'m> Builder<'m> {
             }
             // The same object, owned once more (arguments are borrowed and results owned).
             BytesEncodeUtf8 | BytesDecodeValidUtf8 => {
-                self.operand(cx, ins, &args[0]);
-                let f = self.rt("dup");
-                ins.call(f);
+                if let Operand::Var(v) = &args[0] {
+                    self.dup(cx, ins, *v);
+                }
                 self.operand(cx, ins, &args[0]);
                 self.assign(cx, ins, dst, Repr::Ref);
             }
@@ -328,27 +322,24 @@ impl<'m> Builder<'m> {
                     self.assign(cx, ins, Some(dst), Repr::Ref);
                     return;
                 }
-                self.operand(cx, ins, &args[1]);
-                ins.i32_const(0);
-                ins.i32_ge_s();
+                // Unsigned, so a negative index is above every length too.
                 self.operand(cx, ins, &args[1]);
                 self.operand(cx, ins, &args[0]);
                 ins.i32_load(mem(HDR, 4));
-                ins.i32_lt_s();
-                ins.i32_and();
+                ins.i32_lt_u();
                 ins.if_(BlockType::Result(val(repr)));
                 self.array_element(cx, ins, &args[0], &args[1], repr);
                 ins.else_();
                 self.operand(cx, ins, &args[2]);
                 if repr == Repr::Ref {
-                    // `d` is borrowed; the result is owned once more (`dup` consumes its
-                    // argument, so keep it in a scratch local).
+                    // `d` is borrowed; the result is owned once more.
                     let tmp = cx.scratch(Repr::Ref, 0);
-                    ins.local_set(tmp);
-                    ins.local_get(tmp);
-                    let f = self.rt("dup");
-                    ins.call(f);
-                    ins.local_get(tmp);
+                    ins.local_tee(tmp);
+                    if !matches!(&args[2], Operand::Const(_))
+                        && !matches!(&args[2], Operand::Var(v) if cx.static_vars.contains_key(v))
+                    {
+                        Self::dup_local(ins, tmp, cx.scratch(Repr::I32, 0));
+                    }
                 }
                 ins.end();
                 self.assign(cx, ins, Some(dst), repr);
@@ -551,26 +542,117 @@ impl<'m> Builder<'m> {
                 ins.end();
             }
             // The position is in range and nothing else holds the array (`array_loops` in the low
-            // IR), so this is the store alone; the elements are numbers. The value is the array.
+            // IR), so this is the store alone. Handles 1-word numbers, inline value-aggregates
+            // (writing each leaf directly without boxing), and boxed reference-free aggregates.
             ArrayStoreUnchecked => {
+                let inline = match &args[0] {
+                    Operand::Var(v) => self.inline_array_elem(cx.f.vars[*v].ty),
+                    Operand::Const(_) => None,
+                };
+                if let Some(layout) = inline {
+                    let slots = layout.slots();
+                    let base = cx.scratch(Repr::I32, 0);
+                    self.operand(cx, ins, &args[0]);
+                    ins.i32_const((HDR + 8) as i32);
+                    ins.i32_add();
+                    self.operand(cx, ins, &args[1]);
+                    ins.i32_const((slots * 8) as i32);
+                    ins.i32_mul();
+                    ins.i32_add();
+                    ins.local_set(base);
+                    if let Operand::Var(v) = &args[2]
+                        && cx.aggregate(*v).is_some()
+                    {
+                        let leaves = match self.leaves(cx.f.vars[*v].ty) {
+                            Some(leaves) => leaves.to_vec(),
+                            None => {
+                                self.internal(format!(
+                                    "an inline store has no layout in {}",
+                                    cx.f.name
+                                ));
+                                return;
+                            }
+                        };
+                        for (k, &r) in leaves.iter().enumerate() {
+                            ins.local_get(base);
+                            ins.local_get(cx.leaf(*v, k as u32));
+                            Self::store_mem(ins, k as u32 * 8, r);
+                        }
+                    } else {
+                        // Boxed value: copy each 8-byte slot into the inline array slot.
+                        let src = cx.scratch(Repr::Ref, 0);
+                        self.operand(cx, ins, &args[2]);
+                        ins.local_set(src);
+                        for k in 0..slots {
+                            ins.local_get(base);
+                            ins.local_get(src);
+                            ins.i64_load(mem(HDR + k as u32 * 8, 8));
+                            ins.i64_store(mem(k as u32 * 8, 8));
+                        }
+                    }
+                    self.operand(cx, ins, &args[0]);
+                    self.assign(cx, ins, dst, Repr::Ref);
+                    return;
+                }
                 let repr = Self::operand_repr(cx.f, &args[2]);
-                self.operand(cx, ins, &args[0]);
-                ins.i32_const((HDR + 8) as i32);
-                ins.i32_add();
-                self.operand(cx, ins, &args[1]);
-                ins.i32_const(3);
-                ins.i32_shl();
-                ins.i32_add();
+                if repr == Repr::Ref {
+                    // Dup the new value first (while scratch locals are free), unless boxing or
+                    // static; `old_ref` may alias the new value, so dup must precede drop.
+                    let is_agg = matches!(&args[2], Operand::Var(v) if cx.aggregate(*v).is_some());
+                    if !is_agg && let Operand::Var(v) = &args[2] {
+                        self.dup(cx, ins, *v);
+                    }
+                    let slot_addr = cx.scratch(Repr::Ref, 0);
+                    let old_ref = cx.scratch(Repr::I32, 0);
+                    self.operand(cx, ins, &args[0]);
+                    self.operand(cx, ins, &args[1]);
+                    ins.i32_const(3);
+                    ins.i32_shl();
+                    ins.i32_add();
+                    ins.local_tee(slot_addr);
+                    ins.i32_load(mem(HDR + 8, 4));
+                    ins.local_set(old_ref);
+                    if let Operand::Var(v) = &args[2]
+                        && is_agg
+                    {
+                        ins.local_get(slot_addr);
+                        self.box_value(cx, ins, *v);
+                        ins.i32_store(mem(HDR + 8, 4));
+                    } else {
+                        ins.local_get(slot_addr);
+                        self.operand(cx, ins, &args[2]);
+                        ins.i32_store(mem(HDR + 8, 4));
+                    }
+                    ins.local_get(old_ref);
+                    let drop = self.rt("drop");
+                    ins.call(drop);
+                    self.operand(cx, ins, &args[0]);
+                    self.assign(cx, ins, dst, Repr::Ref);
+                    return;
+                }
+                let off = if let Some(k) = cx.const_i32(&args[1])
+                    && (0..(1 << 28)).contains(&k)
+                {
+                    self.operand(cx, ins, &args[0]);
+                    HDR + 8 + (k as u32) * 8
+                } else {
+                    self.operand(cx, ins, &args[0]);
+                    self.operand(cx, ins, &args[1]);
+                    ins.i32_const(3);
+                    ins.i32_shl();
+                    ins.i32_add();
+                    HDR + 8
+                };
                 self.operand(cx, ins, &args[2]);
                 match repr {
                     Repr::I32 => {
-                        ins.i32_store(mem(0, 4));
+                        ins.i32_store(mem(off, 4));
                     }
                     Repr::I64 => {
-                        ins.i64_store(mem(0, 8));
+                        ins.i64_store(mem(off, 8));
                     }
                     Repr::F64 => {
-                        ins.f64_store(mem(0, 8));
+                        ins.f64_store(mem(off, 8));
                     }
                     Repr::Ref | Repr::Void => {
                         let name = &cx.f.name;
@@ -596,6 +678,55 @@ impl<'m> Builder<'m> {
                     Some(Operand::Var(v)) => cx.aggregate(*v).is_some(),
                     Some(Operand::Const(_)) | None => false,
                 };
+                // Inline fast path for uniquely owned 1-word scalar arrays (`rc == 1 && (u32)i < len`):
+                // writes directly in place without calling `$array_set`, matching C's `em_array_owned_at`.
+                if !agg
+                    && !boxed
+                    && dst.is_some()
+                    && let Operand::Var(arr) = &args[0]
+                    && let Some(val_op) = value
+                {
+                    let elem = self.array_elem_repr(cx.f.vars[*arr].ty);
+                    if matches!(elem, Repr::I32 | Repr::I64 | Repr::F64)
+                        && Self::operand_repr(cx.f, val_op) == elem
+                    {
+                        self.operand(cx, ins, &args[0]);
+                        ins.i32_load(mem(0, 4));
+                        ins.i32_const(1);
+                        ins.i32_eq();
+                        self.operand(cx, ins, &args[1]);
+                        self.operand(cx, ins, &args[0]);
+                        ins.i32_load(mem(HDR, 4));
+                        ins.i32_lt_u();
+                        ins.i32_and();
+                        ins.if_(BlockType::Result(ValType::I32));
+                        let off = if let Some(k) = cx.const_i32(&args[1])
+                            && (0..(1 << 28)).contains(&k)
+                        {
+                            self.operand(cx, ins, &args[0]);
+                            HDR + 8 + (k as u32) * 8
+                        } else {
+                            self.operand(cx, ins, &args[0]);
+                            self.operand(cx, ins, &args[1]);
+                            ins.i32_const(3);
+                            ins.i32_shl();
+                            ins.i32_add();
+                            HDR + 8
+                        };
+                        self.operand(cx, ins, val_op);
+                        Self::store_mem(ins, off, elem);
+                        self.operand(cx, ins, &args[0]);
+                        ins.else_();
+                        self.operand(cx, ins, &args[0]);
+                        self.operand(cx, ins, &args[1]);
+                        self.word(cx, ins, Some(val_op));
+                        let f = self.rt("array_set");
+                        ins.call(f);
+                        ins.end();
+                        self.assign(cx, ins, dst, Repr::Ref);
+                        return;
+                    }
+                }
                 self.operand(cx, ins, &args[0]);
                 self.operand(cx, ins, &args[1]);
                 if boxed {
@@ -919,16 +1050,52 @@ impl<'m> Builder<'m> {
             // A UInt8 is below 256: shifted left by 8 or more it has no low bits left, and shifted
             // right as a 32-bit value it fills with 0.
             UInt8ShiftLeft => {
-                self.operand(cx, ins, &args[0]);
-                self.operand(cx, ins, &args[1]);
-                let f = self.rt("ishl");
-                ins.call(f);
-                ins.i32_const(0xFF);
-                ins.i32_and();
-                self.assign(cx, ins, dst, Repr::I32);
+                if let Some(k) = cx.const_i32(&args[1])
+                    && k >= 0
+                {
+                    if k == 0 {
+                        self.operand(cx, ins, &args[0]);
+                    } else if k < 8 {
+                        self.operand(cx, ins, &args[0]);
+                        ins.i32_const(k);
+                        ins.i32_shl();
+                        ins.i32_const(0xFF);
+                        ins.i32_and();
+                    } else {
+                        ins.i32_const(0);
+                    }
+                    self.assign(cx, ins, dst, Repr::I32);
+                } else {
+                    self.operand(cx, ins, &args[1]);
+                    ins.i32_const(32);
+                    ins.i32_lt_u();
+                    ins.if_(BlockType::Result(ValType::I32));
+                    self.operand(cx, ins, &args[0]);
+                    self.operand(cx, ins, &args[1]);
+                    ins.i32_shl();
+                    ins.else_();
+                    self.operand(cx, ins, &args[0]);
+                    self.operand(cx, ins, &args[1]);
+                    let f = self.rt("ishl");
+                    ins.call(f);
+                    ins.end();
+                    ins.i32_const(0xFF);
+                    ins.i32_and();
+                    self.assign(cx, ins, dst, Repr::I32);
+                }
             }
             UIntShiftLeft => self.shift(cx, ins, dst, args, "ishl"),
-            UInt8ShiftRight | UIntShiftRight => self.shift(cx, ins, dst, args, "iushr"),
+            UInt8ShiftRight => {
+                if let Some(k) = cx.const_i32(&args[1])
+                    && k >= 8
+                {
+                    ins.i32_const(0);
+                    self.assign(cx, ins, dst, Repr::I32);
+                } else {
+                    self.shift(cx, ins, dst, args, "iushr");
+                }
+            }
+            UIntShiftRight => self.shift(cx, ins, dst, args, "iushr"),
             UInt64ShiftLeft => self.shift64(cx, ins, dst, args, "lshl"),
             UInt64ShiftRight => self.shift64(cx, ins, dst, args, "lushr"),
             FloatFromInt => {
@@ -983,9 +1150,7 @@ impl<'m> Builder<'m> {
                     // The reader gets a reference of its own (the C runtime dups in
                     // `em_cell_get`), so the caller may give up what it reads.
                     if cx.f.vars[d].repr == Repr::Ref {
-                        ins.local_get(cx.local(d));
-                        let dup = self.rt("dup");
-                        ins.call(dup);
+                        Self::dup_local(ins, cx.local(d), cx.scratch(Repr::I32, 0));
                     }
                 }
             }
@@ -1095,13 +1260,11 @@ impl<'m> Builder<'m> {
             return;
         };
         self.operand(cx, ins, a);
-        ins.i32_const((HDR + 8) as i32);
-        ins.i32_add();
         self.operand(cx, ins, index);
         ins.i32_const(3);
         ins.i32_shl();
         ins.i32_add();
-        ins.i32_load(mem(0, 4));
+        ins.i32_load(mem(HDR + 8, 4));
         ins.local_set(box_ref);
         self.unbox_from(cx, ins, dst, box_ref);
     }
@@ -1109,7 +1272,7 @@ impl<'m> Builder<'m> {
     /// `Array.GetOr` with a destination held by value: the element when the index is in range,
     /// otherwise `d`. Both are copies (E1 step 5), so no box is allocated: with inline array
     /// elements the leaves come straight from the array (E2 step 3), and a boxed element is
-    /// unboxed. The bounds test is the boxed lowering's `index >= 0 && index < len`.
+    /// unboxed. The bounds test is the boxed lowering's unsigned `index < len`.
     fn array_get_or_value(
         &mut self,
         cx: &mut FnCtx,
@@ -1123,15 +1286,11 @@ impl<'m> Builder<'m> {
         };
         let array_ty = cx.f.vars[*a].ty;
         let inline = self.inline_array_elem(array_ty);
-        // `index >= 0 && index < array.len`, unsigned for the negative case.
-        self.operand(cx, ins, &args[1]);
-        ins.i32_const(0);
-        ins.i32_ge_s();
+        // Unsigned, so a negative index is above every length too.
         self.operand(cx, ins, &args[1]);
         self.operand(cx, ins, &args[0]);
         ins.i32_load(mem(HDR, 4));
-        ins.i32_lt_s();
-        ins.i32_and();
+        ins.i32_lt_u();
         ins.if_(BlockType::Empty);
         match &inline {
             Some(layout) => {
@@ -1184,33 +1343,34 @@ impl<'m> Builder<'m> {
         index: &Operand,
         repr: Repr,
     ) {
-        self.operand(cx, ins, a);
-        ins.i32_const((HDR + 8) as i32);
-        ins.i32_add();
-        self.operand(cx, ins, index);
-        ins.i32_const(3);
-        ins.i32_shl();
-        ins.i32_add();
+        let off = if let Some(k) = cx.const_i32(index)
+            && (0..(1 << 28)).contains(&k)
+        {
+            self.operand(cx, ins, a);
+            HDR + 8 + (k as u32) * 8
+        } else {
+            self.operand(cx, ins, a);
+            self.operand(cx, ins, index);
+            ins.i32_const(3);
+            ins.i32_shl();
+            ins.i32_add();
+            HDR + 8
+        };
         match repr {
             Repr::I32 => {
-                ins.i32_load(mem(0, 4));
+                ins.i32_load(mem(off, 4));
             }
             Repr::I64 => {
-                ins.i64_load(mem(0, 8));
+                ins.i64_load(mem(off, 8));
             }
             Repr::F64 => {
-                ins.f64_load(mem(0, 8));
+                ins.f64_load(mem(off, 8));
             }
-            // `dup` consumes the reference and returns nothing, so the loaded reference is kept
-            // in a scratch local: dup it, then push it again.
             Repr::Ref => {
-                ins.i32_load(mem(0, 4));
+                ins.i32_load(mem(off, 4));
                 let tmp = cx.scratch(Repr::Ref, 0);
-                ins.local_set(tmp);
-                ins.local_get(tmp);
-                let f = self.rt("dup");
-                ins.call(f);
-                ins.local_get(tmp);
+                ins.local_tee(tmp);
+                Self::dup_local(ins, tmp, cx.scratch(Repr::I32, 0));
             }
             Repr::Void => unreachable!("no element of the void representation"),
         }
@@ -1322,10 +1482,60 @@ impl<'m> Builder<'m> {
         args: &[Operand],
         name: &'static str,
     ) {
+        if let Some(k) = cx.const_i32(&args[1])
+            && k >= 0
+        {
+            if k == 0 {
+                self.operand(cx, ins, &args[0]);
+            } else if k < 32 {
+                self.operand(cx, ins, &args[0]);
+                ins.i32_const(k);
+                match name {
+                    "ishl" => {
+                        ins.i32_shl();
+                    }
+                    "ishr" => {
+                        ins.i32_shr_s();
+                    }
+                    _ => {
+                        ins.i32_shr_u();
+                    }
+                }
+            } else if name == "ishr" {
+                self.operand(cx, ins, &args[0]);
+                ins.i32_const(31);
+                ins.i32_shr_s();
+            } else {
+                ins.i32_const(0);
+            }
+            self.assign(cx, ins, dst, Repr::I32);
+            return;
+        }
+        // Fast path for in-range dynamic shifts (`0 <= k < 32` iff `(u32)k < 32`); negative and
+        // oversized shifts delegate to the runtime helper so defects and clamping match exactly.
+        self.operand(cx, ins, &args[1]);
+        ins.i32_const(32);
+        ins.i32_lt_u();
+        ins.if_(BlockType::Result(ValType::I32));
+        self.operand(cx, ins, &args[0]);
+        self.operand(cx, ins, &args[1]);
+        match name {
+            "ishl" => {
+                ins.i32_shl();
+            }
+            "ishr" => {
+                ins.i32_shr_s();
+            }
+            _ => {
+                ins.i32_shr_u();
+            }
+        }
+        ins.else_();
         self.operand(cx, ins, &args[0]);
         self.operand(cx, ins, &args[1]);
         let f = self.rt(name);
         ins.call(f);
+        ins.end();
         self.assign(cx, ins, dst, Repr::I32);
     }
 
@@ -1337,10 +1547,59 @@ impl<'m> Builder<'m> {
         args: &[Operand],
         name: &'static str,
     ) {
+        if let Some(k) = cx.const_i32(&args[1])
+            && k >= 0
+        {
+            if k == 0 {
+                self.operand(cx, ins, &args[0]);
+            } else if k < 64 {
+                self.operand(cx, ins, &args[0]);
+                ins.i64_const(k as i64);
+                match name {
+                    "lshl" => {
+                        ins.i64_shl();
+                    }
+                    "lshr" => {
+                        ins.i64_shr_s();
+                    }
+                    _ => {
+                        ins.i64_shr_u();
+                    }
+                }
+            } else if name == "lshr" {
+                self.operand(cx, ins, &args[0]);
+                ins.i64_const(63);
+                ins.i64_shr_s();
+            } else {
+                ins.i64_const(0);
+            }
+            self.assign(cx, ins, dst, Repr::I64);
+            return;
+        }
+        self.operand(cx, ins, &args[1]);
+        ins.i32_const(64);
+        ins.i32_lt_u();
+        ins.if_(BlockType::Result(ValType::I64));
+        self.operand(cx, ins, &args[0]);
+        self.operand(cx, ins, &args[1]);
+        ins.i64_extend_i32_u();
+        match name {
+            "lshl" => {
+                ins.i64_shl();
+            }
+            "lshr" => {
+                ins.i64_shr_s();
+            }
+            _ => {
+                ins.i64_shr_u();
+            }
+        }
+        ins.else_();
         self.operand(cx, ins, &args[0]);
         self.operand(cx, ins, &args[1]);
         let f = self.rt(name);
         ins.call(f);
+        ins.end();
         self.assign(cx, ins, dst, Repr::I64);
     }
 }

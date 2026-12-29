@@ -137,6 +137,16 @@ void __asan_unpoison_memory_region(void const volatile *addr, size_t size);
 #endif
 
 em_ref em_bins[EM_BIN_MAX + 1];
+#if !defined(EM_ASAN)
+/* Per-size-class contiguous bump slabs (mimalloc-style, MSR-TR-2019-18). Each slab is carved
+ * into exact `stride`-byte blocks (`sizeof(em_hdr) + slots * sizeof(em_word)`, a multiple of 8
+ * bytes matching `em_obj` alignment) and is never passed to `free` or `realloc`: dead blocks
+ * always return to `em_bins[slots]`. Disabled under ASan so per-object redzones and poisoning
+ * catch every overflow and use-after-free. */
+#define EM_SLAB_BYTES 16384
+char *em_slab_cur[EM_BIN_MAX + 1];
+char *em_slab_end[EM_BIN_MAX + 1];
+#endif
 
 /* Whether the objects of the descriptor come from a bin. */
 static bool em_binned(const em_desc *d) {
@@ -150,6 +160,15 @@ static inline void em_release_block(em_ref x) {
     x->hdr.u.next = em_bins[d->nfields];
     em_bins[d->nfields] = x;
     EM_POISON(x, d->nfields);
+  } else if (d->kind == EM_KIND_STRING) {
+    size_t slots = em_str_slots(EM_STR_LEN(x));
+    if (slots <= EM_BIN_MAX) {
+      x->hdr.u.next = em_bins[slots];
+      em_bins[slots] = x;
+      EM_POISON(x, slots);
+    } else {
+      free(x);
+    }
   } else {
     free(x);
   }
@@ -159,15 +178,16 @@ em_ref em_alloc_slow(const em_desc *desc, size_t nslots) {
 #ifdef EMELA_ALLOC_STATS
   em_stat_count(desc);
 #endif
-  /* A fixed-size object takes the bin of its descriptor's slot count. `em_alloc` is called for
-   * EM_KIND_FIELDS with nslots equal to nfields (cons cells, Some, boxes, records, tuples,
-   * closures, error values, frame shells, and the copy of a defect); a call that disagrees is not
-   * binned, and is allocated at least as large as the class it returns to. */
+  /* A fixed-size object takes the bin of its descriptor's slot count. Short strings (`nslots <=
+   * EM_BIN_MAX`) share the same size-class bins; their slot count is recovered from `slots[0].l`
+   * on release. */
   size_t slots = nslots;
   bool binned = false;
   if (em_binned(desc)) {
     binned = nslots == desc->nfields;
     slots = nslots > desc->nfields ? nslots : desc->nfields;
+  } else if (desc->kind == EM_KIND_STRING && nslots <= EM_BIN_MAX) {
+    binned = true;
   }
   em_ref o = NULL;
   if (binned && em_bins[slots] != NULL) {
@@ -175,8 +195,27 @@ em_ref em_alloc_slow(const em_desc *desc, size_t nslots) {
     em_bins[slots] = o->hdr.u.next;
     EM_UNPOISON(o, slots);
   } else {
-    o = malloc(sizeof(em_hdr) + slots * sizeof(em_word));
-    if (o == NULL) em_out_of_memory();
+#if !defined(EM_ASAN)
+    if (binned) {
+      size_t stride = sizeof(em_hdr) + slots * sizeof(em_word);
+      char *cur = em_slab_cur[slots];
+      if (cur != em_slab_end[slots]) {
+        em_slab_cur[slots] = cur + stride;
+        o = (em_ref)cur;
+      } else {
+        size_t count = EM_SLAB_BYTES / stride;
+        char *slab = malloc(count * stride);
+        if (slab == NULL) em_out_of_memory();
+        em_slab_cur[slots] = slab + stride;
+        em_slab_end[slots] = slab + count * stride;
+        o = (em_ref)slab;
+      }
+    } else
+#endif
+    {
+      o = malloc(sizeof(em_hdr) + slots * sizeof(em_word));
+      if (o == NULL) em_out_of_memory();
+    }
   }
   o->hdr.u.h.rc = 1;
   o->hdr.u.h.aux = 0;
@@ -191,20 +230,85 @@ em_ref em_alloc_slow(const em_desc *desc, size_t nslots) {
 void em_free(em_ref o) {
   em_ref stack = NULL;
   em_ref x = o;
+  int64_t freed = 0;
   for (;;) {
     const em_desc *d = x->hdr.desc;
+    em_ref next = NULL;
 #define EM_RELEASE_CHILD(c)                                           \
   do {                                                               \
     em_ref c_ = (c);                                                 \
     if (c_ != NULL && c_->hdr.u.h.rc != 0 && --c_->hdr.u.h.rc == 0) { \
-      c_->hdr.u.next = stack;                                        \
-      stack = c_;                                                    \
+      if (next == NULL) {                                            \
+        next = c_;                                                   \
+      } else {                                                       \
+        c_->hdr.u.next = stack;                                      \
+        stack = c_;                                                  \
+      }                                                              \
     }                                                                \
   } while (0)
     switch (d->kind) {
       case EM_KIND_FIELDS: {
         const uint8_t *refs = d->refs;
         uint32_t n = d->nfields;
+        if (EM_LIKELY(n == 2)) {
+          if (refs[0]) EM_RELEASE_CHILD(x->slots[0].p);
+          if (refs[1]) EM_RELEASE_CHILD(x->slots[1].p);
+          x->hdr.u.next = em_bins[2];
+          em_bins[2] = x;
+          EM_POISON(x, 2);
+          freed++;
+          if (next != NULL) {
+            x = next;
+            continue;
+          }
+          if (stack == NULL) {
+            em_live -= freed;
+            return;
+          }
+          x = stack;
+          stack = x->hdr.u.next;
+          continue;
+        }
+        if (n == 1) {
+          if (refs[0]) EM_RELEASE_CHILD(x->slots[0].p);
+          x->hdr.u.next = em_bins[1];
+          em_bins[1] = x;
+          EM_POISON(x, 1);
+          freed++;
+          if (next != NULL) {
+            x = next;
+            continue;
+          }
+          if (stack == NULL) {
+            em_live -= freed;
+            return;
+          }
+          x = stack;
+          stack = x->hdr.u.next;
+          continue;
+        }
+        if (n == 5) {
+          if (refs[0]) EM_RELEASE_CHILD(x->slots[0].p);
+          if (refs[1]) EM_RELEASE_CHILD(x->slots[1].p);
+          if (refs[2]) EM_RELEASE_CHILD(x->slots[2].p);
+          if (refs[3]) EM_RELEASE_CHILD(x->slots[3].p);
+          if (refs[4]) EM_RELEASE_CHILD(x->slots[4].p);
+          x->hdr.u.next = em_bins[5];
+          em_bins[5] = x;
+          EM_POISON(x, 5);
+          freed++;
+          if (next != NULL) {
+            x = next;
+            continue;
+          }
+          if (stack == NULL) {
+            em_live -= freed;
+            return;
+          }
+          x = stack;
+          stack = x->hdr.u.next;
+          continue;
+        }
         for (uint32_t i = 0; i < n; i++) {
           if (refs[i]) EM_RELEASE_CHILD(x->slots[i].p);
         }
@@ -229,8 +333,15 @@ void em_free(em_ref o) {
     }
 #undef EM_RELEASE_CHILD
     em_release_block(x);
-    em_live--;
-    if (stack == NULL) return;
+    freed++;
+    if (next != NULL) {
+      x = next;
+      continue;
+    }
+    if (stack == NULL) {
+      em_live -= freed;
+      return;
+    }
     x = stack;
     stack = x->hdr.u.next;
   }
@@ -301,14 +412,24 @@ em_ref em_host_box(void *h) {
 
 /* ---- Strings ---- */
 
-static em_ref em_str_alloc(size_t len) {
-  em_ref s = em_alloc(&em_desc_string, 1 + (len + 1 + sizeof(em_word) - 1) / sizeof(em_word));
+static struct {
+  em_hdr hdr;
+  int64_t len;
+  char bytes[1];
+} em_empty_string_obj = {EM_STATIC_HDR(&em_desc_string), 0, ""};
+#define EM_EMPTY_STRING ((em_ref)&em_empty_string_obj)
+
+static inline em_ref em_str_alloc(size_t len) {
+  if (len == 0) return EM_EMPTY_STRING;
+  size_t slots = em_str_slots(len);
+  em_ref s = em_alloc(&em_desc_string, slots);
   s->slots[0].l = (int64_t)len;
   EM_STR_BYTES(s)[len] = '\0';
   return s;
 }
 
-static em_ref em_str_from(const char *bytes, size_t len) {
+static inline em_ref em_str_from(const char *bytes, size_t len) {
+  if (len == 0) return EM_EMPTY_STRING;
   em_ref s = em_str_alloc(len);
   memcpy(EM_STR_BYTES(s), bytes, len);
   return s;
@@ -474,9 +595,12 @@ em_ref em_string_append(em_ref a, em_ref b) {
 #endif
 
 /* `a` followed by `b`, consuming `a` (the caller drops its reference to `a` here). A uniquely
- * owned heap `a` (count 1) is grown in place: its block is extended geometrically, so a loop that
- * appends to an accumulator copies each byte a constant number of times. A shared or static `a`
- * is copied as `em_string_append` does and then released. `b` is borrowed. */
+ * owned heap `a` (count 1) is grown in place: short strings (`<= EM_BIN_MAX` slots) may live in
+ * a bump slab and are never passed to `EM_USABLE_SIZE` or `realloc` — they append in place when
+ * `na + nb` fits in the same slot class and otherwise allocate a fresh string and recycle `a` to
+ * its bin. Longer strings come from `malloc` and extend geometrically with `realloc`, keeping an
+ * append loop linear. A shared or static `a` is copied as `em_string_append` does and then
+ * released. `b` is borrowed. */
 em_ref em_string_append_owned(em_ref a, em_ref b) {
   size_t na = EM_STR_LEN(a), nb = EM_STR_LEN(b);
   if (nb == 0) return a;
@@ -485,10 +609,27 @@ em_ref em_string_append_owned(em_ref a, em_ref b) {
     em_drop(a);
     return s;
   }
-  size_t need = sizeof(em_hdr) + sizeof(em_word) + na + nb + 1;
+  size_t old_slots = em_str_slots(na);
+  size_t new_slots = em_str_slots(na + nb);
+  if (old_slots <= EM_BIN_MAX) {
+    if (new_slots == old_slots) {
+      memcpy(EM_STR_BYTES(a) + na, EM_STR_BYTES(b), nb);
+      a->slots[0].l = (int64_t)(na + nb);
+      EM_STR_BYTES(a)[na + nb] = '\0';
+      return a;
+    }
+    em_ref s = em_str_alloc(na + nb);
+    memcpy(EM_STR_BYTES(s), EM_STR_BYTES(a), na);
+    memcpy(EM_STR_BYTES(s) + na, EM_STR_BYTES(b), nb);
+    em_release_block(a);
+    em_live--;
+    return s;
+  }
+  size_t need = sizeof(em_hdr) + new_slots * sizeof(em_word);
   size_t have = EM_USABLE_SIZE(a);
   if (have < need) {
-    size_t grow = sizeof(em_hdr) + sizeof(em_word) + 2 * (na + nb) + 1;
+    size_t grow_slots = em_str_slots(2 * (na + nb));
+    size_t grow = sizeof(em_hdr) + grow_slots * sizeof(em_word);
     em_ref s = realloc(a, grow);
     if (s == NULL) em_out_of_memory();
     a = s;
@@ -534,9 +675,19 @@ static int64_t em_find(em_ref s, em_ref sub, size_t from) {
   size_t n = EM_STR_LEN(s), m = EM_STR_LEN(sub);
   const char *hay = EM_STR_BYTES(s), *needle = EM_STR_BYTES(sub);
   if (m == 0) return (int64_t)from;
-  if (m > n) return -1;
-  for (size_t i = from; i + m <= n; i++) {
-    if (hay[i] == needle[0] && memcmp(hay + i, needle, m) == 0) return (int64_t)i;
+  if (m > n || from > n - m) return -1;
+  unsigned char first = (unsigned char)needle[0];
+  if (m == 1) {
+    const char *p = memchr(hay + from, first, n - from);
+    return p == NULL ? -1 : (int64_t)(p - hay);
+  }
+  const char *cur = hay + from;
+  const char *limit = hay + (n - m + 1);
+  while (cur < limit) {
+    const char *p = memchr(cur, first, (size_t)(limit - cur));
+    if (p == NULL) return -1;
+    if (memcmp(p + 1, needle + 1, m - 1) == 0) return (int64_t)(p - hay);
+    cur = p + 1;
   }
   return -1;
 }
@@ -576,11 +727,39 @@ static void em_push_str(em_list_builder *b, const char *bytes, size_t len) {
 }
 
 em_ref em_string_split(em_ref s, em_ref sep) {
-  em_list_builder b = {NULL, NULL};
   size_t n = EM_STR_LEN(s), m = EM_STR_LEN(sep);
   const char *bytes = EM_STR_BYTES(s);
   /* Grapheme clusters (`[target.string]`), the same as `String.chars`. */
   if (m == 0) return em_string_chars(s);
+  if (m == 1) {
+    /* A 1-byte UTF-8 separator is always ASCII (< 0x80) and can never match a continuation byte
+     * of a multi-byte character, so `memchr` finds exact boundaries directly. */
+    unsigned char delim = (unsigned char)EM_STR_BYTES(sep)[0];
+    em_ref head = NULL;
+    em_ref *tail = &head;
+    const char *cur = bytes;
+    const char *end = bytes + n;
+    for (;;) {
+      const char *hit = cur < end ? memchr(cur, delim, (size_t)(end - cur)) : NULL;
+      size_t part_len = hit != NULL ? (size_t)(hit - cur) : (size_t)(end - cur);
+      em_ref part;
+      if (part_len == 0) {
+        part = EM_EMPTY_STRING;
+      } else {
+        part = em_str_alloc(part_len);
+        memcpy(EM_STR_BYTES(part), cur, part_len);
+      }
+      em_ref c = em_alloc(&em_desc_cons_ref, 2);
+      c->slots[0].p = part;
+      c->slots[1].p = NULL;
+      *tail = c;
+      tail = &c->slots[1].p;
+      if (hit == NULL) break;
+      cur = hit + 1;
+    }
+    return head;
+  }
+  em_list_builder b = {NULL, NULL};
   size_t start = 0;
   for (;;) {
     int64_t at = em_find(s, sep, start);
@@ -593,13 +772,28 @@ em_ref em_string_split(em_ref s, em_ref sep) {
 }
 
 em_ref em_string_join(em_ref parts, em_ref sep) {
-  em_buf b = {NULL, 0, 0};
+  size_t sep_len = EM_STR_LEN(sep);
+  size_t total = 0;
   for (em_ref p = parts; p != NULL; p = p->slots[1].p) {
-    if (p != parts) em_buf_put(&b, EM_STR_BYTES(sep), EM_STR_LEN(sep));
-    em_ref part = p->slots[0].p;
-    em_buf_put(&b, EM_STR_BYTES(part), EM_STR_LEN(part));
+    if (p != parts) total += sep_len;
+    total += EM_STR_LEN(p->slots[0].p);
   }
-  return em_buf_finish(&b);
+  em_ref out = em_str_alloc(total);
+  char *dst = EM_STR_BYTES(out);
+  const char *sep_bytes = EM_STR_BYTES(sep);
+  for (em_ref p = parts; p != NULL; p = p->slots[1].p) {
+    if (p != parts && sep_len > 0) {
+      memcpy(dst, sep_bytes, sep_len);
+      dst += sep_len;
+    }
+    em_ref part = p->slots[0].p;
+    size_t len = EM_STR_LEN(part);
+    if (len > 0) {
+      memcpy(dst, EM_STR_BYTES(part), len);
+      dst += len;
+    }
+  }
+  return out;
 }
 
 /* The 25 characters with the Unicode White_Space property (`[target.string]`). */
@@ -613,12 +807,28 @@ em_ref em_string_trim(em_ref s) {
   const unsigned char *bytes = (const unsigned char *)EM_STR_BYTES(s);
   size_t n = EM_STR_LEN(s), start = 0, end = n;
   while (start < end) {
+    unsigned char b = bytes[start];
+    if (b < 0x80) {
+      if (b == 0x20 || (b >= 0x09 && b <= 0x0D)) {
+        start++;
+        continue;
+      }
+      break;
+    }
     uint32_t cp;
     size_t len = em_utf8_next(bytes, start, &cp);
     if (!em_is_white_space(cp)) break;
     start += len;
   }
   while (end > start) {
+    unsigned char b = bytes[end - 1];
+    if (b < 0x80) {
+      if (b == 0x20 || (b >= 0x09 && b <= 0x0D)) {
+        end--;
+        continue;
+      }
+      break;
+    }
     size_t at = end - 1;
     while (at > start && (bytes[at] & 0xC0) == 0x80) at--;
     uint32_t cp;
@@ -728,12 +938,21 @@ em_ref em_bytes_slice(em_ref b, int32_t from, int32_t to) {
 }
 
 em_ref em_bytes_concat(em_ref parts) {
-  em_buf out = {NULL, 0, 0};
+  size_t total = 0;
+  for (em_ref p = parts; p != NULL; p = p->slots[1].p) {
+    total += EM_STR_LEN(p->slots[0].p);
+  }
+  em_ref out = em_str_alloc(total);
+  char *dst = EM_STR_BYTES(out);
   for (em_ref p = parts; p != NULL; p = p->slots[1].p) {
     em_ref part = p->slots[0].p;
-    em_buf_put(&out, EM_STR_BYTES(part), EM_STR_LEN(part));
+    size_t len = EM_STR_LEN(part);
+    if (len > 0) {
+      memcpy(dst, EM_STR_BYTES(part), len);
+      dst += len;
+    }
   }
-  return em_buf_finish(&out);
+  return out;
 }
 
 em_ref em_bytes_same(em_ref b) {
@@ -1010,20 +1229,55 @@ em_ref em_int_to_string(int32_t n) { return em_str_signed(n); }
 
 em_ref em_int64_to_string(int64_t n) { return em_str_signed(n); }
 
-/* `Int.parse`: decimal digits with an optional sign, within the Int range. */
-em_ref em_int_parse(em_ref s) {
+/* `Int.parse`: decimal digits with an optional sign, within the Int range. Short unsigned ASCII
+ * integers (1..9 digits) are handled inline in `em_int_parse`; everything else lands here. */
+static EM_COLD int64_t em_int_parse_slow(em_ref s) {
   const char *p = EM_STR_BYTES(s);
   size_t n = EM_STR_LEN(s), i = 0;
   bool negative = false;
   if (i < n && (p[i] == '+' || p[i] == '-')) negative = p[i++] == '-';
-  if (i == n) return EM_NONE;
+  if (i == n) return INT64_MIN;
+  size_t digits = n - i;
+  if (EM_LIKELY(digits <= 9)) {
+    uint32_t v = 0;
+    for (; i < n; i++) {
+      unsigned char d = (unsigned char)(p[i] - '0');
+      if (EM_UNLIKELY(d > 9)) return INT64_MIN;
+      v = v * 10u + d;
+    }
+    return negative ? -(int64_t)v : (int64_t)v;
+  }
   int64_t v = 0;
   for (; i < n; i++) {
-    if (p[i] < '0' || p[i] > '9') return EM_NONE;
-    if (v <= 2147483648LL) v = v * 10 + (p[i] - '0');
+    unsigned char d = (unsigned char)(p[i] - '0');
+    if (EM_UNLIKELY(d > 9)) return INT64_MIN;
+    if (v <= 2147483648LL) v = v * 10 + d;
   }
   if (negative) v = -v;
-  if (v < -2147483648LL || v > 2147483647LL) return EM_NONE;
+  if (v < -2147483648LL || v > 2147483647LL) return INT64_MIN;
+  return v;
+}
+
+em_ref em_int_parse(em_ref s) {
+  const char *p = EM_STR_BYTES(s);
+  size_t n = EM_STR_LEN(s);
+  int64_t v;
+  if (EM_LIKELY(n >= 1 && n <= 9)) {
+    unsigned char d0 = (unsigned char)(p[0] - '0');
+    if (EM_LIKELY(d0 <= 9)) {
+      uint32_t acc = d0;
+      for (size_t i = 1; i < n; i++) {
+        unsigned char d = (unsigned char)(p[i] - '0');
+        if (EM_UNLIKELY(d > 9)) return EM_NONE;
+        acc = acc * 10u + d;
+      }
+      em_word w;
+      w.i = (int32_t)acc;
+      return em_some(w, false);
+    }
+  }
+  v = em_int_parse_slow(s);
+  if (v == INT64_MIN) return EM_NONE;
   em_word w;
   w.i = (int32_t)v;
   return em_some(w, false);

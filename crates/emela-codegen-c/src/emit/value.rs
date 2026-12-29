@@ -7,8 +7,15 @@ impl Emitter<'_> {
         let f = cx.f;
         match value {
             Value::Const(c) => {
+                let w = self.static_const(c);
                 let c = self.constant(c);
                 Self::assign(cx, dst, &c);
+                if let Some(d) = dst
+                    && !cx.static_vars.contains_key(&d)
+                {
+                    cx.static_vars.insert(d, w);
+                    cx.static_trail.push(d);
+                }
             }
             Value::Prim { op, ty, args } => {
                 let a: Vec<String> = args.iter().map(|o| self.operand(o)).collect();
@@ -22,6 +29,13 @@ impl Emitter<'_> {
                 let def = &core.enums[ctor.enum_id];
                 if enum_repr(core, ctor.enum_id) == Repr::I32 {
                     Self::assign(cx, dst, &ctor.variant.to_string());
+                    if let Some(d) = dst
+                        && !cx.static_vars.contains_key(&d)
+                    {
+                        cx.static_vars
+                            .insert(d, StaticWord::I32(ctor.variant as i32));
+                        cx.static_trail.push(d);
+                    }
                     return;
                 }
                 // A record held by value is a struct, without an allocation.
@@ -29,15 +43,16 @@ impl Emitter<'_> {
                     self.aggregate(cx, dst, i, args);
                     return;
                 }
+                let is_error = def.error;
                 let key = DescKey {
                     tag: ctor.variant as u32,
-                    enum_id: if def.error {
+                    enum_id: if is_error {
                         ix(ctor.enum_id) as i32
                     } else {
                         -1
                     },
                     name: def.variants[ctor.variant].name.clone(),
-                    show: if def.error {
+                    show: if is_error {
                         self.error_shows.get(&ctor.enum_id).copied()
                     } else {
                         None
@@ -45,12 +60,33 @@ impl Emitter<'_> {
                     refs: Self::refs_of(f, args),
                     value_size: 0,
                 };
-                let desc = self.desc(key);
+                let desc = self.desc(key.clone());
                 if args.is_empty() {
-                    let obj = self.nullary(desc);
-                    Self::assign(cx, dst, &obj);
+                    let n = self.nullary_id(desc);
+                    Self::assign(cx, dst, &format!("((em_ref)&em_n{n})"));
+                    if let Some(d) = dst
+                        && !cx.static_vars.contains_key(&d)
+                    {
+                        cx.static_vars
+                            .insert(d, StaticWord::Ref(StaticRef::Nullary(n)));
+                        cx.static_trail.push(d);
+                    }
+                } else if !is_error
+                    && cx.cell.is_none()
+                    && let Some(d) = dst
+                    && let Some(words) = args
+                        .iter()
+                        .map(|a| self.static_word_of(cx, a))
+                        .collect::<Option<Vec<_>>>()
+                {
+                    let n = self.static_obj(StaticDesc::User(desc), words);
+                    Self::assign(cx, Some(d), &format!("((em_ref)&em_o{n})"));
+                    if let std::collections::hash_map::Entry::Vacant(e) = cx.static_vars.entry(d) {
+                        e.insert(StaticWord::Ref(StaticRef::Obj(n)));
+                        cx.static_trail.push(d);
+                    }
                 } else {
-                    self.alloc(cx, dst, desc, None, args);
+                    self.alloc(cx, dst, desc, Some(&key), None, args);
                 }
             }
             Value::Field { base, index, .. } | Value::TupleGet { base, index } => {
@@ -59,6 +95,9 @@ impl Emitter<'_> {
                     // A record or tuple held by value: its member, no pointer.
                     let member = self.values.get(i).member(*index).to_owned();
                     cx.w.assign(&var(d), &format!("{}.{member}", var(*base)));
+                    if !self.values.get(i).has_refs {
+                        cx.agg_field_reads.insert(d, (*base, *index));
+                    }
                     return;
                 }
                 match self.ct(f.vars[d].ty) {
@@ -88,35 +127,195 @@ impl Emitter<'_> {
                     self.aggregate(cx, dst, i, elems);
                     return;
                 }
-                let desc = self.desc(DescKey {
+                let key = DescKey {
                     tag: 0,
                     enum_id: -1,
                     name: "tuple".into(),
                     show: None,
                     refs: Self::refs_of(f, elems),
                     value_size: 0,
-                });
-                self.alloc(cx, dst, desc, None, elems);
+                };
+                let desc = self.desc(key.clone());
+                if !elems.is_empty()
+                    && cx.cell.is_none()
+                    && let Some(d) = dst
+                    && let Some(words) = elems
+                        .iter()
+                        .map(|a| self.static_word_of(cx, a))
+                        .collect::<Option<Vec<_>>>()
+                {
+                    let n = self.static_obj(StaticDesc::User(desc), words);
+                    Self::assign(cx, Some(d), &format!("((em_ref)&em_o{n})"));
+                    if let std::collections::hash_map::Entry::Vacant(e) = cx.static_vars.entry(d) {
+                        e.insert(StaticWord::Ref(StaticRef::Obj(n)));
+                        cx.static_trail.push(d);
+                    }
+                } else {
+                    self.alloc(cx, dst, desc, Some(&key), None, elems);
+                }
             }
             Value::List { elems, tail } => {
                 let Some(d) = dst else {
                     self.internal(format!("list without a destination in {}", f.name));
                     return;
                 };
-                let tail = match tail {
+                if elems.is_empty() && tail.is_none() {
+                    cx.w.assign(&var(d), "NULL");
+                    if let std::collections::hash_map::Entry::Vacant(e) = cx.static_vars.entry(d) {
+                        e.insert(StaticWord::Ref(StaticRef::Null));
+                        cx.static_trail.push(d);
+                    }
+                    return;
+                }
+                if cx.cell.is_none() {
+                    let static_tail = match tail {
+                        None => Some(StaticRef::Null),
+                        Some(t) => match self.static_word_of(cx, t) {
+                            Some(StaticWord::Ref(r)) => Some(r),
+                            _ => None,
+                        },
+                    };
+                    if let Some(mut acc) = static_tail
+                        && let Some(words) = elems
+                            .iter()
+                            .map(|e| self.static_word_of(cx, e))
+                            .collect::<Option<Vec<_>>>()
+                    {
+                        for (e, w) in elems.iter().zip(words).rev() {
+                            let desc = if Self::operand_repr(f, e) == Repr::Ref {
+                                StaticDesc::ConsRef
+                            } else {
+                                StaticDesc::ConsVal
+                            };
+                            let n = self.static_obj(desc, vec![w, StaticWord::Ref(acc)]);
+                            acc = StaticRef::Obj(n);
+                        }
+                        let expr = match acc {
+                            StaticRef::Null => "NULL".to_owned(),
+                            StaticRef::Lit(k) => format!("((em_ref)&em_s{k})"),
+                            StaticRef::Nullary(k) => format!("((em_ref)&em_n{k})"),
+                            StaticRef::Closure(k) => format!("((em_ref)&em_k{k})"),
+                            StaticRef::Obj(k) => format!("((em_ref)&em_o{k})"),
+                        };
+                        cx.w.assign(&var(d), &expr);
+                        if let std::collections::hash_map::Entry::Vacant(e) =
+                            cx.static_vars.entry(d)
+                        {
+                            e.insert(StaticWord::Ref(acc));
+                            cx.static_trail.push(d);
+                        }
+                        return;
+                    }
+                }
+                let tail_str = match tail {
                     Some(t) => self.operand(t),
                     None => "NULL".to_owned(),
                 };
-                cx.w.assign(&var(d), &tail);
+                if let Some(cell) = cx.cell.take()
+                    && let Some((last, prefix)) = elems.split_last()
+                {
+                    let r = Self::operand_repr(f, last) == Repr::Ref;
+                    let target_desc = if r {
+                        CellDesc::ConsRef
+                    } else {
+                        CellDesc::ConsVal
+                    };
+                    let desc_expr = if r {
+                        "&em_desc_cons_ref"
+                    } else {
+                        "&em_desc_cons_val"
+                    };
+                    let flag = if r { "true" } else { "false" };
+                    if let Some(info) = cx.cells.get(&cell).cloned() {
+                        let same_desc = info.desc.as_ref() == Some(&target_desc);
+                        let k0_kept = info.kept_boxed.contains(&0);
+                        let k1_kept = info.kept_boxed.contains(&1);
+                        let k0_unchanged = if let Operand::Var(x) = last
+                            && cx.view_source.get(x) == Some(&(info.src, 0))
+                        {
+                            match self.ct(f.vars[*x].ty) {
+                                CTy::Scalar(_) => same_desc && !k0_kept,
+                                CTy::Agg(_) => k0_kept,
+                            }
+                        } else {
+                            false
+                        };
+                        let k1_unchanged = if let Some(Operand::Var(x)) = tail
+                            && cx.view_source.get(x) == Some(&(info.src, 1))
+                        {
+                            match self.ct(f.vars[*x].ty) {
+                                CTy::Scalar(_) => same_desc && !k1_kept,
+                                CTy::Agg(_) => false,
+                            }
+                        } else {
+                            false
+                        };
+                        if !info.kept_boxed.is_empty()
+                            || (same_desc && (k0_unchanged || k1_unchanged))
+                        {
+                            debug_assert!(info.kept_boxed.iter().all(|&k| k < 2));
+                            let target = var(d);
+                            let c = var(cell);
+                            let w0 = self.word(f, last);
+                            let w1 = word_of(Repr::Ref, &tail_str);
+                            cx.w.if_begin(&call("EM_LIKELY", [format!("{c} != NULL")]));
+                            cx.w.assign(&target, &c);
+                            if !same_desc {
+                                cx.w.assign(&format!("{target}->hdr.u.h.aux"), "0");
+                                cx.w.assign(&format!("{target}->hdr.desc"), desc_expr);
+                            }
+                            if !k0_unchanged {
+                                if k0_kept {
+                                    cx.w.stmt(&call(
+                                        "em_drop_block",
+                                        [slot(&target, 0, Repr::Ref)],
+                                    ));
+                                }
+                                set_slot(&mut cx.w, &target, "0", &w0);
+                            }
+                            if !k1_unchanged {
+                                if k1_kept {
+                                    cx.w.stmt(&call(
+                                        "em_drop_block",
+                                        [slot(&target, 1, Repr::Ref)],
+                                    ));
+                                }
+                                set_slot(&mut cx.w, &target, "1", &w1);
+                            }
+                            cx.w.else_begin();
+                            cx.w.assign(&target, &call("em_alloc", [desc_expr, "2"]));
+                            set_slot(&mut cx.w, &target, "0", &w0);
+                            set_slot(&mut cx.w, &target, "1", &w1);
+                            cx.w.end();
+                            for e in prefix.iter().rev() {
+                                let r = Self::operand_repr(f, e) == Repr::Ref;
+                                let w = self.word(f, e);
+                                let flag = if r { "true" } else { "false" };
+                                let new = call("em_cons", [w, flag.to_owned(), var(d)]);
+                                cx.w.assign(&var(d), &new);
+                            }
+                            return;
+                        }
+                    }
+                    cx.w.assign(&var(d), &tail_str);
+                    let w0 = self.word(f, last);
+                    let new = call("em_cons_in", [var(cell), w0, flag.to_owned(), var(d)]);
+                    cx.w.assign(&var(d), &new);
+                    for e in prefix.iter().rev() {
+                        let r = Self::operand_repr(f, e) == Repr::Ref;
+                        let w = self.word(f, e);
+                        let flag = if r { "true" } else { "false" };
+                        let new = call("em_cons", [w, flag.to_owned(), var(d)]);
+                        cx.w.assign(&var(d), &new);
+                    }
+                    return;
+                }
+                cx.w.assign(&var(d), &tail_str);
                 for e in elems.iter().rev() {
                     let r = Self::operand_repr(f, e) == Repr::Ref;
                     let w = self.word(f, e);
                     let flag = if r { "true" } else { "false" };
-                    let (flag, rest) = (flag.to_owned(), var(d));
-                    let new = match cx.cell.take() {
-                        Some(cell) => call("em_cons_in", [var(cell), w, flag, rest]),
-                        None => call("em_cons", [w, flag, rest]),
-                    };
+                    let new = call("em_cons", [w, flag.to_owned(), var(d)]);
                     cx.w.assign(&var(d), &new);
                 }
             }
@@ -141,8 +340,15 @@ impl Emitter<'_> {
             Value::MakeClosure { function, captures } => {
                 let fname = names::placeholder(ix(*function));
                 if captures.is_empty() {
-                    let obj = self.static_closure(*function);
-                    Self::assign(cx, dst, &obj);
+                    let n = self.static_closure_id(*function);
+                    Self::assign(cx, dst, &format!("((em_ref)&em_k{n})"));
+                    if let Some(d) = dst
+                        && !cx.static_vars.contains_key(&d)
+                    {
+                        cx.static_vars
+                            .insert(d, StaticWord::Ref(StaticRef::Closure(n)));
+                        cx.static_trail.push(d);
+                    }
                     return;
                 }
                 let args: Vec<Operand> = captures.iter().map(|&c| Operand::Var(c)).collect();
@@ -160,6 +366,7 @@ impl Emitter<'_> {
                     cx,
                     dst,
                     desc,
+                    None,
                     Some(format!("(em_word){{.fn = (em_fnptr){fname}}}")),
                     &args,
                 );
@@ -222,7 +429,7 @@ impl Emitter<'_> {
                     value_size: 0,
                 });
                 let args: Vec<Operand> = ops.iter().map(|&o| Operand::Var(o)).collect();
-                self.alloc(cx, dst, desc, Some("(em_word){.i = 0}".into()), &args);
+                self.alloc(cx, dst, desc, None, Some("(em_word){.i = 0}".into()), &args);
             }
             Value::Fiber { op, args, .. } => self.fiber(cx, dst, *op, args),
             Value::IsError { error, enum_id } => Self::assign(

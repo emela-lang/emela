@@ -138,6 +138,20 @@ fn module(bytes: &[u8]) -> Module {
     }
 }
 
+/// The distinct indirect-call signatures in `m`, in first-occurrence order. Function
+/// deduplication (`emit::merge`) can collapse two stdlib copies when `values` is off that stay
+/// distinct when `values` unboxes an internal mixed-ref tuple, so comparing the distinct
+/// signatures checks that no indirect-call ABI changed without depending on merged body counts.
+fn unique_indirect(m: &Module) -> Vec<Sig> {
+    let mut out = Vec::new();
+    for sig in &m.indirect {
+        if !out.contains(sig) {
+            out.push(sig.clone());
+        }
+    }
+    out
+}
+
 /// Lowers `src` with the Core IR optimisations off (so function boundaries stay visible) and
 /// compiles it with `values` and the LIR passes.
 fn compile(name: &str, src: &str, values: bool) -> Vec<u8> {
@@ -335,10 +349,16 @@ fn main() -> () uses { Async } {
 #[test]
 fn a_multi_leaf_suspending_result_keeps_the_box() {
     let (off, on) = compile_pair("suspend-result", SUSPENDING_RESULT);
-    assert_eq!(
-        off, on,
+    let off_module = module(&off);
+    let on_module = module(&on);
+    assert!(
+        !on_module
+            .functions
+            .iter()
+            .any(|s| s.results == [ValType::I32, ValType::I32]),
         "a suspending result of two leaves has no one-word channel: it must stay boxed"
     );
+    assert_eq!(unique_indirect(&off_module), unique_indirect(&on_module));
     same_output("suspend-result", &off, &on, "", "1\n2\n");
 }
 
@@ -366,10 +386,16 @@ fn main() -> () uses { Async } {
 #[test]
 fn a_multi_leaf_result_of_a_value_that_may_suspend_keeps_the_box() {
     let (off, on) = compile_pair("suspend-value-result", SUSPENDING_VALUE_RESULT);
-    assert_eq!(
-        off, on,
+    let off_module = module(&off);
+    let on_module = module(&on);
+    assert!(
+        !on_module
+            .functions
+            .iter()
+            .any(|s| s.results == [ValType::I32, ValType::I32]),
         "the result of a call that may suspend has no one-word channel: it must stay boxed"
     );
+    assert_eq!(unique_indirect(&off_module), unique_indirect(&on_module));
     same_output("suspend-value-result", &off, &on, "", "1\n2\n");
 }
 
@@ -705,10 +731,16 @@ fn main() -> () uses { Async } {
 #[test]
 fn a_suspending_operation_record_result_stays_boxed() {
     let (off, on) = compile_pair("suspend-operation-result", SUSPENDING_OPERATION_RESULT);
-    assert_eq!(
-        off, on,
+    let off_module = module(&off);
+    let on_module = module(&on);
+    assert!(
+        !on_module
+            .functions
+            .iter()
+            .any(|s| s.results == [ValType::I32, ValType::I32]),
         "a suspending operation's result has no one-word channel: the type must stay boxed"
     );
+    assert_eq!(unique_indirect(&off_module), unique_indirect(&on_module));
     same_output("suspend-operation-result", &off, &on, "", "2\n4\n");
 }
 
@@ -739,10 +771,16 @@ fn main() -> () uses { Async } {
 #[test]
 fn a_fiber_attempt_record_result_stays_boxed() {
     let (off, on) = compile_pair("suspend-attempt", ATTEMPT);
-    assert_eq!(
-        off, on,
+    let off_module = module(&off);
+    let on_module = module(&on);
+    assert!(
+        !on_module
+            .functions
+            .iter()
+            .any(|s| s.results == [ValType::I32, ValType::I32]),
         "a record crossing a fiber thunk must stay boxed: the thunk carries one word"
     );
+    assert_eq!(unique_indirect(&off_module), unique_indirect(&on_module));
     same_output("suspend-attempt", &off, &on, "", "3\n");
 }
 
@@ -768,10 +806,27 @@ fn main() -> () uses { Async } {
 #[test]
 fn a_task_function_record_result_stays_boxed() {
     let (off, on) = compile_pair("suspend-start", START);
-    assert_eq!(
-        off, on,
-        "`start` takes the result of a task function as a reference: it must stay boxed"
+    let off_module = module(&off);
+    let on_module = module(&on);
+    assert!(
+        !on_module
+            .functions
+            .iter()
+            .any(|s| s.results == [ValType::I32, ValType::I32]),
+        "`start` takes the result of a task function as a reference: `Point` must stay boxed"
     );
+    let f64_results = |m: &Module| {
+        m.functions
+            .iter()
+            .filter(|s| s.results == [ValType::F64])
+            .count()
+    };
+    assert_eq!(
+        f64_results(&off_module),
+        f64_results(&on_module),
+        "`start` takes the result of a task function as a reference: `Meter` must stay boxed"
+    );
+    assert_eq!(unique_indirect(&off_module), unique_indirect(&on_module));
     same_output("suspend-start", &off, &on, "", "3\n");
 }
 
@@ -795,13 +850,21 @@ handler Waiter: Wait {
   }
 }
 
+fn sum_wide(k: Int, w: Wide) -> Int {
+  if k == 0 {
+    w.a + w.b + w.c + w.d + w.e + w.f + w.g + w.h + w.i + w.j
+  } else {
+    sum_wide(k - 1, w)
+  }
+}
+
 fn walk(n: Int, w: Wide) -> Int uses { Wait } {
   if n == 0 {
     (use Wait).wait()
-    w.a + w.b + w.c + w.d + w.e + w.f + w.g + w.h + w.i + w.j
+    sum_wide(0, w)
   } else {
     r = walk(n - 1, Wide(a: w.a, b: w.b, c: w.c, d: w.d, e: w.e, f: w.f, g: w.g, h: w.h, i: w.i, j: w.j))
-    w.a + w.b + w.c + w.d + w.e + w.f + w.g + w.h + w.i + w.j + r
+    sum_wide(0, w) + r
   }
 }
 
