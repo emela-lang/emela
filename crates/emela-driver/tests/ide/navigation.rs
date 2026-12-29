@@ -619,7 +619,7 @@ fn ensure_in_ide_queries() {
 /// written: they get no inlay hint, no completion, and are not found at the start of the expression.
 #[test]
 fn delegations_in_ide_queries() {
-    let text = "trait Service {\n  fn run(self, times: Int) -> Int\n}\n\ntype Inner(n: Int)\n\nfn repeat(inner: Inner, times: Int) -> Int { inner.n * times }\n\ntype Wrapper(inner: Inner)\n\nimpl Wrapper: Service {\n  fn run by self.inner.repeat\n}\n\neffect Repo {\n  fn query(sql: String) -> Int\n}\n\nfn length(sql: String) -> Int { String.length(sql) }\n\nhandler Memory: Repo {\n  fn query by length\n}\n\nhandler Through(inner: use Repo): Repo {\n  init(inner: use Repo) { Self(inner:) }\n  fn query by self.inner.query\n}\n";
+    let text = "trait Service {\n  fn run(self, times: Int) -> Int\n}\n\ntype Inner(n: Int)\n\nfn repeat(inner: Inner, times: Int) -> Int { inner.n * times }\n\ntype Wrapper(inner: Inner)\n\nimpl Wrapper: Service {\n  fn run by self.inner.repeat\n}\n\neffect Repo {\n  fn query(sql: String) -> Int\n}\n\nfn length(sql: String) -> Int { String.length(sql) }\n\nhandler Memory: Repo {\n  fn query by length\n}\n\nhandler Through(inner: use Repo): Repo {\n  init(inner: use Repo) { Self(inner:) }\n  fn query by self.inner.query\n}\n\nfn written(w: Wrapper, repo: use Repo) -> Int {\n  w.inner.repeat(2) + length(\"a\") + repo.query(\"b\")\n}\n";
     let (analysis, program) = checked(&[("/app/Pome.toml", ""), ("/app/src/main.emel", text)]);
     assert!(
         analysis.diagnostics.is_empty(),
@@ -638,12 +638,14 @@ fn delegations_in_ide_queries() {
     };
     let shown = hover(in_by("by self.inner.repeat", "self"));
     assert!(shown.contains("self: Wrapper"), "{shown}");
-    let shown = hover(in_by("by self.inner.repeat", "repeat"));
-    assert!(shown.contains("fn repeat("), "{shown}");
-    let shown = hover(in_by("by length", "length"));
-    assert!(shown.contains("fn length("), "{shown}");
-    let shown = hover(in_by("by self.inner.query", "query"));
-    assert!(shown.contains("query(sql: String)"), "{shown}");
+    // The same as at a call that is written out.
+    for (by, call, name) in [
+        ("by self.inner.repeat", "w.inner.repeat(2)", "repeat"),
+        ("by length", "length(\"a\")", "length"),
+        ("by self.inner.query", "repo.query(\"b\")", "query"),
+    ] {
+        assert_eq!(hover(in_by(by, name)), hover(in_by(call, name)), "{by}");
+    }
 
     let goes_to = |offset: TextSize, declaration: &str| {
         let target = Typecheck::definition(&program, &analysis, file, offset).unwrap();

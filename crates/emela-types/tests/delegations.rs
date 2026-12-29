@@ -12,9 +12,11 @@ use common::render_bodies;
 fn spec_examples() {
     insta::assert_snapshot!(render_bodies(
         r##"
-type MyFloat(value: Float)
+type MyFloat(value: Float) derive Eq
 
-fn compare_my_float(a: MyFloat, b: MyFloat) -> Ordering { Ord.compare(a.value, b.value) }
+fn compare_my_float(a: MyFloat, b: MyFloat) -> Ordering {
+  if a.value < b.value { Less } else if a.value == b.value { Equal } else { Greater }
+}
 
 impl MyFloat: Ord {
   fn compare by compare_my_float
@@ -233,7 +235,7 @@ impl Wrapper: Left {
 fn mismatches() {
     insta::assert_snapshot!(render_bodies(
         r##"
-type Inner(n: Int)
+type Inner(n: Int) derive Eq
 
 fn plus(inner: Inner, m: Int) -> Int { inner.n + m }
 
@@ -241,7 +243,7 @@ impl Inner: Ord {
   fn compare(self, other) { Ord.compare(self.n, other.n) }
 }
 
-type Wrapper(inner: Inner)
+type Wrapper(inner: Inner) derive Eq
 
 fn first(w: Wrapper) -> Int { w.inner.n }
 
@@ -421,7 +423,6 @@ fn after(steps: Steps, n: Int) -> Int { steps.size + n }
 
 effect Repo {
   fn next(n: Int) -> Int
-  fn again(n: Int) -> Int
   handler Cursor(from: Int): Rows
 }
 
@@ -434,7 +435,6 @@ handler Memory(steps: Steps): Repo {
   init(steps: Steps) { Self(steps:) }
 
   fn next by self.steps.after
-  fn again by self.next
 
   handler Cursor(from: Int, own: Steps): Rows {
     init(from: Int) { Self(from:, own: Steps(from)) }
