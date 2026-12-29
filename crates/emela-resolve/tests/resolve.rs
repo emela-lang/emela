@@ -1974,8 +1974,8 @@ fn loop_head_errors() {
     )]));
 }
 
-/// The type of a capability `use E` (`[effect.use]`, `[grammar.type]`) names an effect or a label
-/// with its type arguments, wherever a type can be written.
+/// The type of a capability `use E` (`[effect.use]`, `[grammar.type]`) names an effect with its
+/// type arguments, wherever a type can be written.
 #[test]
 fn capability_types() {
     insta::assert_snapshot!(run(&[(
@@ -1988,11 +1988,9 @@ effect State[S] {
   fn get() -> S
 }
 
-effect Replica of Db
-
 type Pool(dbs: List[use Db])
 
-fn pick(primary: use Db, replica: use Replica, write: Bool) -> use Db {
+fn pick(primary: use Db, replica: use Db, write: Bool) -> use Db {
   if write { primary } else { replica }
 }
 

@@ -1,0 +1,86 @@
+---
+source: crates/emela-types/tests/effects/by_source.rs
+expression: "render_handlers(&format!(\"{DECLS}{}\", ..))"
+---
+log: fn() -> () uses { Logger }
+audit: fn() -> () uses { Audit }
+now: fn() -> Int uses { Clock }
+tag: fn() -> String uses { Clock }
+met_after: fn() -> ()
+met_before: fn() -> ()
+label_met: fn() -> ()
+cycle: fn() -> ()
+overridden: fn() -> ()
+overriding: fn() -> ()
+capability_overridden: fn(use Logger) -> ()
+capability_overriding: fn(use Logger) -> () uses { l }
+one_effect_overridden: fn(use Logger) -> Int uses { Clock, l }
+bound_does_not_meet: fn() -> () uses { Clock }
+handler Quiet: use {}
+handler Loud: use {}
+handler Fixed: use {}
+handler Stamped: use Clock
+handler Disk: use {}
+handler Open: use {}
+handler Loud: init fails Missing
+with Logger by Stamped, Fixed: init [Fixed, Stamped]
+with Fixed, Logger by Stamped: init [Fixed, Stamped]
+with Audit by Logger, Quiet: init [Quiet, Audit <- Logger]
+with Audit by Logger, Logger by Audit: init [Audit <- Logger, Logger <- Audit]
+with Logger by Loud(tag: tag()), Quiet: init [Quiet]
+with Loud(tag: tag()), Logger by Quiet: init [Quiet]
+with Logger by l, Quiet: init [Quiet]
+with Loud(tag: tag()), Logger by l: init [Logger <- l]
+with Stamped, Logger by l: init [Stamped, Logger <- l]
+with clock = Fixed, Logger by Stamped: init [Fixed, Stamped]
+`Audit by Logger` HandlerCycle { cycle: ["Logger", "Audit", "Logger"] }
+--- R
+{     clock <- Clock     _ = clock.now()   }: Clock
+clock.now(): Clock
+clock.now: Clock
+clock: Clock
+{   l <- Logger   l.info("a") }: Logger
+l.info("a"): Logger
+l.info: Logger
+l: Logger
+{   l <- Audit   l.info("a") }: Audit
+l.info("a"): Audit
+l.info: Audit
+l: Audit
+{   clock <- Clock   clock.now() }: Clock
+clock.now(): Clock
+clock.now: Clock
+clock: Clock
+{ "#{now()}" }: Clock
+"#{now()}": Clock
+now(): Clock
+{ log() }: Logger
+log(): Logger
+{ log() }: Logger
+log(): Logger
+{ audit() }: Audit
+audit(): Audit
+{ audit() }: Audit
+audit(): Audit
+tag(): Clock
+{ log() }: Logger
+log(): Logger
+tag(): Clock
+{ log() }: Logger
+log(): Logger
+{ log() }: Logger
+log(): Logger
+{ with Loud(tag: tag()), Logger by l { log() } }: '0
+with Loud(tag: tag()), Logger by l { log() }: '0
+tag(): Clock
+{ log() }: Logger
+log(): Logger
+{   with Stamped, Logger by l {     log()     now()   } }: { Clock, '0 }
+with Stamped, Logger by l {     log()     now()   }: { Clock, '0 }
+{     log()     now()   }: { Logger, Clock }
+log(): Logger
+now(): Clock
+{ with clock = Fixed, Logger by Stamped { log() } }: Clock
+with clock = Fixed, Logger by Stamped { log() }: Clock
+{ log() }: Logger
+log(): Logger

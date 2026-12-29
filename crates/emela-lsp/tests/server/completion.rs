@@ -107,7 +107,8 @@ fn completion_of_names_in_scope() {
     assert!(!labels(&items).contains(&"log"), "{items:?}");
     let items = client.complete(MAIN, 12, 12).unwrap();
     assert!(!labels(&items).contains(&"log"), "{items:?}");
-    // Only effects after `use`; only handlers and layers after `with`.
+    // Only effects after `use`; after `with`, handlers, layers, and the effects that `X by S` can
+    // provide.
     let items = client.complete(MAIN, 12, 12).unwrap();
     assert!(labels(&items).contains(&"Logger"), "{items:?}");
     assert!(
@@ -117,7 +118,7 @@ fn completion_of_names_in_scope() {
         "{items:?}"
     );
     let items = client.complete(MAIN, 19, 7).unwrap();
-    assert_eq!(labels(&items), ["Quiet"]);
+    assert_eq!(labels(&items), ["Logger", "Quiet"]);
     // Only effects right after `uses` too (`[lsp.completion]`).
     let src = format!("{NAV_MAIN}\nfn later() -> () uses L\n");
     client.open(MAIN, 2, &src);

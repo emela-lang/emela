@@ -234,7 +234,6 @@ fn f(n: Int, clock: use Clock, p: Pair, s: use State[String]) {
   with Audit by clock { audit() }
   with Logger by n { log() }
   with Audit by p.n { audit() }
-  with Logger by p { log() }
   with Logger by Logger { log() }
   with Audit by Audit { audit() }
   with State[Int] by s { () }
@@ -313,11 +312,11 @@ fn spawn() -> () uses { Spawn[{}, {}] } {
 fn forms_of_x() {
     reports(
         "fn f(s: use State[Int]) { with State by s { () } }\n",
-        &["MissingEffectArgs"],
+        &["MissingEffectTypeArgs"],
     );
     reports(
         "fn f() { with Hits by State { () } }\n",
-        &["MissingEffectArgs"],
+        &["MissingEffectTypeArgs"],
     );
     reports(
         "fn f(l: use Logger) { with Audit[Int] by l { audit() } }\n",
@@ -383,6 +382,6 @@ fn the_capability_of_x_ends_with_the_with() {
 fn a_wrong_source_is_reported_once() {
     for item in ["Logger by Fixed", "Logger by nothing", "Logger by n"] {
         let found = diagnostics(&format!("fn f(n: Int) {{\n  with {item} {{ log() }}\n}}\n"));
-        assert!(found.len() <= 1, "{item}\n{found:#?}");
+        assert_eq!(found.len(), 1, "{item}\n{found:#?}");
     }
 }

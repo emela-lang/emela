@@ -10,16 +10,17 @@ by_capability: fn(use Files) -> Int fails Missing uses { fs }
   fs: use Files
 not_by_name: fn() -> Int fails Missing uses { ReadFile, Files }
 of_several: fn() -> Int uses { Db }
-named: fn() -> Int fails Missing uses { Files, Source }
-  s: use Source
-mismatch: fn() -> Int uses { Source }
+the_effect_itself: fn(use Files) -> Int fails Missing uses { Source, fs }
+  fs: use Files
+one_of_several: fn() -> Int uses { Query, Db }
+mismatch: fn() -> Int
 twice: fn() -> Int fails Missing uses { Files }
 unused: fn() -> Int fails Missing uses { Files }
 traced: fn() -> Int uses { Traced }
-no_default: fn() -> Int fails Missing uses { Files, Traced }
+not_another_label: fn() -> Int fails Missing uses { Files, Traced }
 no_args: fn() -> Int fails Missing uses { Files }
-`Db.Lock` LabelMismatch { label: "Source", base: "ReadFile", provider: "Db.Lock", provided: "Query + Execute" }
-`Source by Files.Open("b")` LabelProvidedTwice { label: "Source" }
-`Source by Files.Open("a")` UnusedLabelProvider { label: "Source" }
+`Db.Lock` SourceMismatch { effect: "Source", label_of: Some("ReadFile"), source: "Db.Lock", reason: Provides("Query + Execute") }
+`Source by Files.Open("b")` ProvidedTwice { effect: "Source", is_label: true }
+`Source by Files.Open("a")` UnusedProvider { effect: "Source", is_label: true }
 `Files.Open` MissingMemberArgs { member: "Open", effect: "Files", params: ["path"] }
 `Files.Open` MissingMemberArgs { member: "Open", effect: "Files", params: ["path"] }

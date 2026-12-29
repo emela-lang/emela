@@ -18,7 +18,6 @@ labelled: fn(use Slow) -> Int uses { Sources, s }
 labelled_through: fn(use Sources, use Slow) -> Int uses { src, s }
   src: use Sources
   s: use Slow
-  i: use Input
 several: fn(use Counter) -> Int uses { Pairs, c }
   c: use Counter
 boxed: fn(use Counter) -> Int uses { Boxes[use Counter], c }

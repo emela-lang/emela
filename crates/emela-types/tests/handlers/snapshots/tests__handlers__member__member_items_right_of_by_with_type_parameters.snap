@@ -6,5 +6,5 @@ logs: fn() -> () uses { IntLog }
 puts: fn() -> () uses { Log[Int] }
 by_effect: fn() -> () uses { Store[Int] }
 named: fn() -> () uses { Store[Int] }
-  l: use IntLog
+  l: use Log[Int]
 without_a_name: fn() -> () uses { Store[Int] }
