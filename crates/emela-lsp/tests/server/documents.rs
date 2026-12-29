@@ -288,6 +288,23 @@ fn closing_a_single_file_clears_it() {
     client.shutdown();
 }
 
+/// `emela pome install` stops at a mistake in `Pome.toml` too, so it is not suggested for one.
+#[test]
+fn a_mistake_in_the_manifest_does_not_suggest_an_install() {
+    let files = [
+        ("/app/Pome.toml", "dependencies = []\n"),
+        ("/app/src/main.emel", "const X = 1\n"),
+    ];
+    let client = Client::initialize(&files, Some("/app"), ParseOnly::new);
+    let published = client.diagnostics();
+    assert_eq!(published.uri, uri("/app/Pome.toml"));
+    assert_eq!(codes(&published), ["E2306"]);
+    let message = &published.diagnostics[0].message;
+    assert!(message.contains("expected a map"), "{message}");
+    assert!(!message.contains("emela pome install"), "{message}");
+    client.shutdown();
+}
+
 /// A Pome in both `[dependencies]` and `[dev-dependencies]` is E2308, as in the commands.
 #[test]
 fn reports_a_dependency_in_both_tables() {
