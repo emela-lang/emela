@@ -38,7 +38,7 @@ The fetch paths and environment variables are in "Fetching and the lock" of `[mo
 
 | Path (`<p>` is the escaped source path) | Contents |
 |---|---|
-| `<cache>/<p>@<version>/` | The contents of that version. Read-only, with files 0444 and directories 0555 |
+| `<cache>/<p>@<version>/` | The contents of that version. Read-only, with files 0444 and directories 0555. On Windows, files have the read-only attribute and directories are not marked |
 | `<cache>/download/<p>/@v/<version>.toml` | The verified `Pome.toml` of that version |
 | `<cache>/sumdb/<key name>/latest` | The largest checkpoint seen (signed) |
 

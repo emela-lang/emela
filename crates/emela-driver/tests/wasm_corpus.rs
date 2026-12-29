@@ -284,7 +284,7 @@ fn program_behaves_as_on_js(name: &str, path: &Path, expected: &str) {
                     expected.stdout.as_str(),
                     expected.stderr.as_str(),
                 ),
-            "\n{name}: expected exit {}\n{}{}\ngot exit {}\n{}{}",
+            "\n{name}: expected exit {}\n--- stdout\n{}--- stderr\n{}\ngot exit {}\n--- stdout\n{}--- stderr\n{}",
             expected.code,
             expected.stdout,
             expected.stderr,

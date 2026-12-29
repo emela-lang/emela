@@ -1,4 +1,4 @@
-// The Emela test runner (spec chapter 13). Embedded at the top of the test entry module.
+// The Emela test runner (`[test]`). Embedded at the top of the test entry module.
 //
 // Calls the test functions one by one and writes one result per line to stdout. Each line is `\x1eemela-test ` followed by JSON.
 // Displaying the results (`test name ... ok`) is up to the caller (emela-driver).

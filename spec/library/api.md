@@ -1135,7 +1135,7 @@ fn show(path: String) {
 
 ### Std.Path (`std/path.emel`) `[api.std.path]`
 
-The value layer (`[lib.layers]`). Pure functions that build path strings. Only `/` is a separator. No normalization. A trailing `/` is ignored.
+The value layer (`[lib.layers]`). Pure functions that build path strings. Only `/` is a separator, on every platform; `\` is an ordinary character (`parent("a\\b.txt")` is `None`). No normalization. A trailing `/` is ignored.
 
 | Function | Signature | Implementation | Description |
 |---|---|---|---|

@@ -1,4 +1,4 @@
-# `for`, `break`, `Std.Seq`, and waiting in a generator (`[fn.for]`, `[api.std.seq]`).
+# `for`, `break`, `Std.Seq`, and waiting in a generator (`[fn.loop]`, `[api.std.seq]`).
 import Std.Generator.{Generator, Yield, Yielded, Done}
 import Std.Seq
 import Std.Task.{Tasks}

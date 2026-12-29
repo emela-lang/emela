@@ -218,11 +218,26 @@ struct ResumePoint {
     saved: Vec<VarId>,
 }
 
-/// A chunk of state-machine code, with the positions where a transition's branch goes.
+/// A chunk of state-machine code, with the places where a transition's branch goes.
 #[derive(Default)]
 struct Chunk {
     bytes: Vec<u8>,
-    sites: Vec<usize>,
+    sites: Vec<Site>,
+}
+
+impl Chunk {
+    /// The transition's branch goes here, inside `nested` blocks of the chunk.
+    fn branch(&mut self, nested: u32) {
+        self.sites.push(Site {
+            at: self.bytes.len(),
+            nested,
+        });
+    }
+}
+
+struct Site {
+    at: usize,
+    nested: u32,
 }
 
 /// Where a `yield` of a sequence goes.
@@ -289,13 +304,16 @@ fn start(mcx: &mut Mcx<'_, '_>, buf: &mut Chunk, next: u32) {
 
 /// Ends the current chunk with a transition to `state`.
 fn goto(mcx: &mut Mcx<'_, '_>, buf: &mut Chunk, state: u32) {
-    {
-        let mut ins = InstructionSink::new(&mut buf.bytes);
-        ins.i32_const(state as i32);
-        ins.local_set(mcx.state);
-        buf.sites.push(buf.bytes.len());
-    }
+    transition(mcx, buf, state, 0);
     flush(mcx, buf);
+}
+
+/// Goes to `state` from inside `nested` blocks of the chunk.
+fn transition(mcx: &Mcx<'_, '_>, buf: &mut Chunk, state: u32, nested: u32) {
+    let mut ins = InstructionSink::new(&mut buf.bytes);
+    ins.i32_const(state as i32);
+    ins.local_set(mcx.state);
+    buf.branch(nested);
 }
 
 fn terminate(mcx: &mut Mcx<'_, '_>, buf: &mut Chunk) {
@@ -531,12 +549,12 @@ fn emit_restore_vars(mcx: &mut Mcx<'_, '_>, ins: &mut InstructionSink, r: &Resum
 fn append_chunk(func: &mut WasmFunction, chunk: &Chunk, n: u32, k: u32) {
     let depth = n - k;
     let mut pos = 0;
-    for &site in &chunk.sites {
-        func.raw(chunk.bytes[pos..site].iter().copied());
+    for site in &chunk.sites {
+        func.raw(chunk.bytes[pos..site.at].iter().copied());
         let mut br = Vec::new();
-        InstructionSink::new(&mut br).br(depth);
+        InstructionSink::new(&mut br).br(depth + site.nested);
         func.raw(br);
-        pos = site;
+        pos = site.at;
     }
     func.raw(chunk.bytes[pos..].iter().copied());
 }
@@ -633,20 +651,9 @@ fn compile_term(mcx: &mut Mcx<'_, '_>, buf: &mut Chunk, term: &Term, y: YieldTo)
             terminate(mcx, buf);
         }
         Term::Break { label, value } => {
-            let Some((join, dst)) = find_block(mcx, *label) else {
-                mcx.b
-                    .internal(format!("break to an unknown label in {}", mcx.f.name));
-                return;
-            };
-            {
-                let mut ins = InstructionSink::new(&mut buf.bytes);
-                if let (Some(d), Some(v)) = (dst, value) {
-                    mcx.operand(&mut ins, v);
-                    mcx.b
-                        .assign(&mut mcx.cx, &mut ins, Some(d), mcx.f.vars[d].repr);
-                }
+            if let Some(join) = break_to(mcx, buf, *label, value.as_ref()) {
+                goto(mcx, buf, join);
             }
-            goto(mcx, buf, join);
         }
         Term::Recur(args) => {
             let Some((body, vars)) = find_loop(mcx) else {
@@ -711,6 +718,27 @@ fn compile_term(mcx: &mut Mcx<'_, '_>, buf: &mut Chunk, term: &Term, y: YieldTo)
             terminate(mcx, buf);
         }
     }
+}
+
+/// Gives the block its value and returns the state after it.
+fn break_to(
+    mcx: &mut Mcx<'_, '_>,
+    buf: &mut Chunk,
+    label: LabelId,
+    value: Option<&Operand>,
+) -> Option<u32> {
+    let Some((join, dst)) = find_block(mcx, label) else {
+        mcx.b
+            .internal(format!("break to an unknown label in {}", mcx.f.name));
+        return None;
+    };
+    if let (Some(d), Some(v)) = (dst, value) {
+        let mut ins = InstructionSink::new(&mut buf.bytes);
+        mcx.operand(&mut ins, v);
+        mcx.b
+            .assign(&mut mcx.cx, &mut ins, Some(d), mcx.f.vars[d].repr);
+    }
+    Some(join)
 }
 
 fn find_block(mcx: &Mcx<'_, '_>, label: LabelId) -> Option<(u32, Option<VarId>)> {
@@ -780,7 +808,7 @@ fn compile_stmt(mcx: &mut Mcx<'_, '_>, buf: &mut Chunk, id: StmtId) {
                 ins.i32_const(else_state as i32);
                 ins.end();
                 ins.local_set(mcx.state);
-                buf.sites.push(buf.bytes.len());
+                buf.branch(0);
             }
             flush(mcx, buf);
             start(mcx, buf, then_state);
@@ -810,7 +838,7 @@ fn compile_stmt(mcx: &mut Mcx<'_, '_>, buf: &mut Chunk, id: StmtId) {
                     default_state,
                 );
                 ins.local_set(mcx.state);
-                buf.sites.push(buf.bytes.len());
+                buf.branch(0);
             }
             flush(mcx, buf);
             for (case, state) in cases.iter().zip(&case_states) {
@@ -1135,13 +1163,13 @@ fn compile_edge(
 }
 
 /// Whether a landing can be emitted in place: it is straight-line (no control flow of its own, so
-/// it needs no state) and leaves the function. The defect landings that the Heap IR builds are
-/// cleanups of this shape.
+/// it needs no state) and leaves the function, or a block of it. The defect landings that the Heap
+/// IR builds have this shape, except where a cleanup that may raise a defect runs in one.
 fn landing_inline(f: &Function, seq: SeqId) -> bool {
     inline_stmts(f, seq)
         && matches!(
             f.seqs[seq].term,
-            Term::Unwind | Term::Unreachable | Term::Return(_) | Term::Fail(_)
+            Term::Unwind | Term::Unreachable | Term::Return(_) | Term::Fail(_) | Term::Break { .. }
         )
 }
 
@@ -1172,7 +1200,8 @@ fn inline_stmts(f: &Function, seq: SeqId) -> bool {
     })
 }
 
-/// Emits a landing that [`landing_inline`] accepted, without starting or ending a state.
+/// Emits a landing that [`landing_inline`] accepted, in an `if` of the current chunk, without starting
+/// or ending a state.
 fn compile_landing_inline(mcx: &mut Mcx<'_, '_>, buf: &mut Chunk, seq: SeqId) {
     let stmts = mcx.f.seqs[seq].stmts.clone();
     for id in stmts {
@@ -1209,6 +1238,13 @@ fn compile_landing_inline(mcx: &mut Mcx<'_, '_>, buf: &mut Chunk, seq: SeqId) {
         }
     }
     let term = mcx.f.seqs[seq].term.clone();
+    if let Term::Break { label, value } = &term {
+        if let Some(join) = break_to(mcx, buf, *label, value.as_ref()) {
+            // From inside the `if` around the landing.
+            transition(mcx, buf, join, 1);
+        }
+        return;
+    }
     let mut ins = InstructionSink::new(&mut buf.bytes);
     match term {
         // A block that simply ends: the statements after it run next.
@@ -1232,7 +1268,7 @@ fn compile_landing_inline(mcx: &mut Mcx<'_, '_>, buf: &mut Chunk, seq: SeqId) {
             let leaves = mcx.cx.ret_leaves.clone();
             dummy_return_values(&mut ins, &leaves);
         }
-        _ => mcx.b.internal("a landing that does not return"),
+        _ => mcx.b.internal("a landing that goes on after its value"),
     }
 }
 
@@ -1295,7 +1331,7 @@ fn compile_landings(
             ins.end();
         }
         ins.local_set(mcx.state);
-        buf.sites.push(buf.bytes.len());
+        buf.branch(0);
     }
     flush(mcx, buf);
     if let Some(state) = defect_state {

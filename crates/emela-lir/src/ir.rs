@@ -55,9 +55,10 @@ pub enum Stage {
     ClosuresConverted,
     /// Defects and cleanups made explicit control: calls that may raise a defect have a landing
     /// (`on_defect`), failure edges have landings ([`OnFail::Handle`]), [`Term::Unwind`] leaves a
-    /// function with the pending defect, and the cleanups of `protect` are copied onto every way
-    /// out of its body. No [`Stmt::Protect`], [`Term::Defect`], [`OnFail::Break`] or
-    /// [`OnFail::Propagate`].
+    /// function with the pending defect, and the cleanups of `protect` are copied onto the ways out
+    /// of its body: onto each one without a defect, and once for all the ones with a defect, which
+    /// a landing may [`Term::Break`] to. No [`Stmt::Protect`], [`Term::Defect`], [`OnFail::Break`]
+    /// or [`OnFail::Propagate`].
     DefectsExplicit,
     /// Suspending functions made resumable state machines: every value of a suspending function
     /// that may come back suspended has an `on_suspend` edge ([`Suspend`]) that saves the

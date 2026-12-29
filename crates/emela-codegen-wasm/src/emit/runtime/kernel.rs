@@ -530,7 +530,8 @@ fn cause_of(b: &mut Builder, ins: &mut InstructionSink) {
     call_on(b, ins, "cause_new", 0);
 }
 
-/// `cause_to_string(cause) -> String`: `error: ...` or `defect: ...`. Borrows the cause.
+/// `cause_to_string(cause) -> String`: `error: ...` or `defect: ...`. Borrows the cause. Null when
+/// showing the error raised a defect, which stays pending for the caller.
 fn cause_to_string(b: &mut Builder, ins: &mut InstructionSink) {
     const SHOWN: u32 = 1;
     const RESULT: u32 = 2;
@@ -546,9 +547,7 @@ fn cause_to_string(b: &mut Builder, ins: &mut InstructionSink) {
     ins.local_tee(SHOWN);
     ins.i32_eqz();
     ins.if_(BlockType::Empty);
-    // `show_failure` is null only when showing raised a defect; the cause then shows as `error: ` and
-    // the defect stays pending, so the program reports it at the end.
-    ins.i32_const(error as i32);
+    ins.i32_const(0);
     ins.return_();
     ins.end();
     ins.i32_const(error as i32);

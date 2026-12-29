@@ -136,7 +136,7 @@ fn release_steps() {
 }
 
 /// `for` where an expression is expected, the functions of `Std.Seq` that start nothing, a generator that
-/// is never continued, `Step` as a value, and `yield` as an ordinary name (`[fn.for]`, `[api.std.seq]`).
+/// is never continued, `Step` as a value, and `yield` as an ordinary name (`[fn.loop]`, `[api.std.seq]`).
 #[test]
 fn forms() {
     insta::assert_snapshot!(run_js("forms", include_str!("generators/forms.emel")));
