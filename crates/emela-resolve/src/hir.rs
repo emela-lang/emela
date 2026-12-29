@@ -977,6 +977,9 @@ pub struct Program {
     /// The right side E of each effect alias `x <- E` (`[effect.use]`), used or not: an alias
     /// itself has no expression.
     pub effect_aliases: Vec<EffectRef>,
+    /// Where each effect alias is in scope: from after its declaration, which is not a statement
+    /// of the HIR, to the end of its block.
+    pub alias_scopes: ArenaMap<LocalId, TextRange>,
     /// The `_` patterns that the pattern form of an ensure statement stands for (`[fn.ensure]`):
     /// `ensure P = v instead { b }` and the rest of its block are lowered to `v match { P -> {
     /// rest }⏎ _ -> { b } }`. The span of such a pattern is from `instead` to the end of its

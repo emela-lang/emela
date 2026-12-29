@@ -568,7 +568,15 @@ pub fn core_ty(core: &emela_core::Module, ty: TypeId) -> String {
             }
             s
         }
-        Type::Handler(e) => format!("handler {}", core.effects[*e].name),
+        Type::Handler(decl, args) => {
+            let name = &core.effect_decls[*decl].name;
+            if args.is_empty() {
+                format!("handler {name}")
+            } else {
+                let parts: Vec<String> = args.iter().map(|&t| core_ty(core, t)).collect();
+                format!("handler {name}[{}]", parts.join(", "))
+            }
+        }
         Type::Evidence => "evidence".into(),
         Type::Cell(t) => format!("cell {}", core_ty(core, *t)),
         Type::Any => "any".into(),

@@ -304,7 +304,7 @@ impl<'a> Live<'a> {
             | Type::Param(_)
             | Type::Set(_)
             | Type::Fn(_)
-            | Type::Handler(_)
+            | Type::Handler(..)
             | Type::Evidence => false,
             Type::Int
             | Type::Int64

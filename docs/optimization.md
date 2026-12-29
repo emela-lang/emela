@@ -189,14 +189,15 @@ constant form (a literal, a tuple, a constructor or a list of bounded size). The
 implements the operations with the targets' semantics and stops at anything else: an operation
 that reaches the host, a failure, a suspension, a defect, a `with` that has a release, a builtin it
 does not implement, or the end of the fuel. A stopped expression stays as it was, so behaviour does
-not change; only running time, code size and compile time do. Calls of self-recursive functions are
-remembered by their arguments within one evaluation, until a cell is made. An `Array.set` writes in
-place when nothing else holds the array, as at run time. A copy and an `Array.repeat` take fuel by
-their length.
+not change; only running time, code size and compile time do. An expression that comes to one of
+these whatever its variables are is not started, so that the closed expressions in it are evaluated
+once. Calls of self-recursive functions are remembered by their arguments within one evaluation,
+until a cell is made. An `Array.set` writes in place when nothing else holds the array, as at run
+time. A copy and an `Array.repeat` take fuel by their length.
 
 This moves work from run time to compile time, which the non-goals above exclude for runtime
 profiling and JIT but not for evaluation at compile time. The fuel bounds the cost: 10^8 steps in
-a release build of the compiler (about two seconds at most), 5·10^6 in a debug build. A program
+a release build of the compiler (about two seconds at most), 10^6 in a debug build. A program
 whose result depends on its input, or whose closed work exceeds the fuel, runs as before.
 
 ### Representation and runtime: linear growth

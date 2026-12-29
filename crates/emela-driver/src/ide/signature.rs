@@ -1,13 +1,14 @@
 //! Call signatures (LSP `textDocument/signatureHelp`).
 //!
 //! Shows the callee type and labels of the innermost call containing the cursor. The active
-//! argument is found by counting commas in the text before the cursor. For a call on the right of
-//! a pipe (`x |> f(a)`), the left side fills the first argument (spec 6.7), so it is shown
-//! without the first parameter.
+//! argument is found by counting commas among the tokens before the cursor, so that strings and
+//! comments do not count. For a call on the right of a pipe (`x |> f(a)`), the left side fills
+//! the first argument (spec 6.7), so it is shown without the first parameter.
 
 use std::ops::Range;
 
 use emela_resolve::hir::{BinaryOp, DefId, ExprId, ExprKind, Item, Res};
+use emela_syntax::SyntaxKind;
 use emela_types::{Ty, TyParam};
 use line_index::TextSize;
 
@@ -33,7 +34,6 @@ pub(crate) fn signature_help(
     file: FileId,
     offset: TextSize,
 ) -> Option<SignatureInfo> {
-    let text = analysis.sources[file].text();
     let call = call_at(program, analysis, file, offset)?;
     let (name, ty, params, labels) = callee_type(program, call.callee)?;
     let Ty::Fn(mut f) = ty else {
@@ -61,8 +61,7 @@ pub(crate) fn signature_help(
     if !f.uses.is_empty() {
         label.push_str(&format!(" uses {}", f.uses.display_uses(cons, &params)));
     }
-    let args = text.get(usize::from(call.open) + 1..usize::from(offset))?;
-    let active = active_param(args, &labels, ranges.len());
+    let active = active_param(&call.args, &labels, ranges.len());
     Some(SignatureInfo {
         label,
         params: ranges,
@@ -74,9 +73,10 @@ pub(crate) fn signature_help(
 }
 
 /// A call whose parentheses contain the cursor.
-pub(crate) struct CallAt {
+pub(crate) struct CallAt<'a> {
     pub callee: ExprId,
-    pub open: TextSize,
+    /// The arguments up to the cursor. The last one is the argument being written.
+    pub args: Vec<Arg<'a>>,
     /// Whether the call is on the right of a pipe, in which case the left value fills the first
     /// argument (spec 6.7).
     pub piped: bool,
@@ -84,12 +84,12 @@ pub(crate) struct CallAt {
 
 /// The innermost call whose parentheses contain the cursor. For an unclosed call, the end of its
 /// range also counts as inside.
-pub(crate) fn call_at(
+pub(crate) fn call_at<'a>(
     program: &TypedProgram,
-    analysis: &Analysis,
+    analysis: &'a Analysis,
     file: FileId,
     offset: TextSize,
-) -> Option<CallAt> {
+) -> Option<CallAt<'a>> {
     let module = analysis
         .files
         .iter()
@@ -103,20 +103,18 @@ pub(crate) fn call_at(
             let ExprKind::Call { callee, .. } = &e.kind else {
                 return None;
             };
-            if e.span.module != module {
+            let range = e.span.range;
+            if e.span.module != module || !range.contains_inclusive(offset) {
                 return None;
             }
-            let range = e.span.range;
-            let open = hir.exprs[*callee].span.range.end();
-            let closed = text[..usize::from(range.end())].ends_with(')');
-            let inside =
-                open < offset && (offset < range.end() || (!closed && offset == range.end()));
-            inside.then_some((id, *callee, open, range.len()))
+            let after = hir.exprs[*callee].span.range.end();
+            let args = open_args(text.get(usize::from(after)..usize::from(offset))?)?;
+            Some((id, *callee, args, range.len()))
         })
         .min_by_key(|&(_, _, _, len)| len)
-        .map(|(call, callee, open, _)| CallAt {
+        .map(|(call, callee, args, _)| CallAt {
             callee,
-            open,
+            args,
             piped: is_piped(program, call),
         })
 }
@@ -268,56 +266,67 @@ pub(crate) fn callee_def(program: &TypedProgram, callee: ExprId) -> Option<DefId
     }
 }
 
-/// Splits the text inside the parentheses into arguments at commas outside nested brackets
-/// (ignoring strings). The last element is the argument being written.
-pub(crate) fn split_args(args: &str) -> Vec<&str> {
-    let mut depth = 0usize;
-    let mut in_string = false;
-    let mut start = 0;
-    let mut prev = '\0';
-    let mut parts = Vec::new();
-    for (i, c) in args.char_indices() {
-        if in_string {
-            if c == '"' && prev != '\\' {
-                in_string = false;
-            }
-        } else {
-            match c {
-                '"' => in_string = true,
-                '(' | '[' | '{' => depth += 1,
-                ')' | ']' | '}' => depth = depth.saturating_sub(1),
-                ',' if depth == 0 => {
-                    parts.push(&args[start..i]);
-                    start = i + 1;
-                }
-                _ => {}
-            }
-        }
-        prev = c;
+/// An argument of a call, as far as it is written: its tokens, without trivia and newlines.
+#[derive(Default)]
+pub(crate) struct Arg<'a>(Vec<(SyntaxKind, &'a str)>);
+
+impl<'a> Arg<'a> {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
-    parts.push(&args[start..]);
-    parts
+
+    /// The label if the argument starts with `label:`.
+    pub(crate) fn label(&self) -> Option<&'a str> {
+        match self.0[..] {
+            [(SyntaxKind::LOWER_NAME, name), (SyntaxKind::COLON, _), ..] => Some(name),
+            _ => None,
+        }
+    }
 }
 
-/// The label if the argument starts with `label:`.
-pub(crate) fn arg_label(arg: &str) -> Option<&str> {
-    let arg = arg.trim_start();
-    let len = arg
-        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .unwrap_or(arg.len());
-    (len > 0 && arg[len..].trim_start().starts_with(':')).then(|| &arg[..len])
+/// The arguments in `text`, which starts after the callee of a call: split at the commas outside
+/// nested brackets. `None` when the end of `text` is not inside the parentheses of the call.
+fn open_args(text: &str) -> Option<Vec<Arg<'_>>> {
+    use SyntaxKind as K;
+    let mut tokens = emela_syntax::lex(text)
+        .tokens
+        .into_iter()
+        .filter(|t| !t.kind.is_trivia() && !matches!(t.kind, K::NEWLINE | K::EOF));
+    // A callee in parentheses (`(f)(x)`) ends before their `)`.
+    if tokens.find(|t| t.kind != K::R_PAREN)?.kind != K::L_PAREN {
+        return None;
+    }
+    let mut args = vec![Arg::default()];
+    let mut depth = 0usize;
+    for token in tokens {
+        match token.kind {
+            K::COMMA if depth == 0 => {
+                args.push(Arg::default());
+                continue;
+            }
+            K::L_PAREN | K::L_BRACK | K::L_BRACE | K::INTERP_START => depth += 1,
+            K::R_PAREN | K::R_BRACK | K::R_BRACE | K::INTERP_END => depth = depth.checked_sub(1)?,
+            _ => {}
+        }
+        let text = &text[std::ops::Range::<usize>::from(token.range)];
+        args.last_mut()?.0.push((token.kind, text));
+    }
+    Some(args)
 }
 
 /// The argument under the cursor: if the argument being written starts with `label:`, the
 /// parameter with that label (none if no such label); otherwise the number of commas outside
 /// nested brackets.
-fn active_param(args: &str, labels: &[Option<smol_str::SmolStr>], count: usize) -> Option<usize> {
-    let parts = split_args(args);
-    let index = parts.len() - 1;
+fn active_param(
+    args: &[Arg<'_>],
+    labels: &[Option<smol_str::SmolStr>],
+    count: usize,
+) -> Option<usize> {
+    let (current, before) = args.split_last()?;
     if !labels.is_empty()
-        && let Some(name) = arg_label(parts[index])
+        && let Some(name) = current.label()
     {
         return labels.iter().position(|l| l.as_deref() == Some(name));
     }
-    (index < count).then_some(index)
+    (before.len() < count).then_some(before.len())
 }

@@ -313,6 +313,33 @@ fn a_directory_that_differs_is_written_again() {
     client.shutdown();
 }
 
+/// `[lsp.bundled-source]`: a symlink in the place of the directory, or in it, is replaced by the
+/// copies. What it points to is not of the server, and stays as it is.
+#[cfg(unix)]
+#[test]
+fn what_a_symlink_points_to_is_not_removed() {
+    for link in [VERSION.to_owned(), format!("{VERSION}/std")] {
+        let root = Root::new();
+        let mine = root.0.path().join("mine");
+        std::fs::create_dir_all(mine.join("std")).unwrap();
+        std::fs::write(mine.join("std/console.emel"), "# mine\n").unwrap();
+        let link = root.path().join(link);
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&mine, &link).unwrap();
+        let mut client = start(&root, &[(MAIN, SRC)]);
+        let (line, column) = find(SRC, "map(", 0);
+        assert!(client.definition(MAIN, line, column + 1).is_some());
+        assert_eq!(tree(&root.copies()), lib_sources());
+        assert_eq!(
+            tree(&mine),
+            [("std/console.emel".to_owned(), "# mine\n".to_owned())],
+            "{}",
+            link.display()
+        );
+        client.shutdown();
+    }
+}
+
 /// `[lsp.bundled-source]`: when the directory cannot be written, the request returns `null`, and
 /// the next request that needs the copies tries again.
 #[test]

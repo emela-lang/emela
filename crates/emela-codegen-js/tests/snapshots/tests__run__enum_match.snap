@@ -40,7 +40,7 @@ function norm1(p$0) {
 }
 
 function main() {
-  return `${describe({ $tag: 0, $0: 12.0 })}\n${describe({ $tag: 0, $0: 1.5 })}\n${describe({ $tag: 1, w: 2.0, h: 2.0 })}\n${describe({ $tag: 1, w: 2.0, h: 3.0 })}\n${describe(Shape$Empty)}\n${norm1({ $tag: 0, x: 3, y: (-4) })}\n${$showBool($eq({ $tag: 1, w: 1.0, h: 2.0 }, { $tag: 1, w: 1.0, h: 2.0 }))}\n${$showBool((!$eq(Shape$Empty, { $tag: 0, $0: 0.0 })))}`;
+  return `${describe({ $tag: 0, $0: 12.0 })}\n${describe({ $tag: 0, $0: 1.5 })}\n${describe({ $tag: 1, w: 2.0, h: 2.0 })}\n${describe({ $tag: 1, w: 2.0, h: 3.0 })}\n${describe(Shape$Empty)}\n${norm1({ $tag: 0, x: 3, y: (-4) })}\n${$showBool($eq({ $tag: 1, w: 1.0, h: 2.0 }, { $tag: 1, w: 1.0, h: 2.0 }, true))}\n${$showBool((!$eq(Shape$Empty, { $tag: 0, $0: 0.0 }, true)))}`;
 }
 
 export { main };
