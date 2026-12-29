@@ -36,12 +36,19 @@ function address(args, env) {
   return { host, port: Number(env.PORT) };
 }
 
-/** The whole body of the node request, or undefined for GET and HEAD, which a Fetch API Request cannot have. */
-async function body(req) {
-  if (req.method === "GET" || req.method === "HEAD") return undefined;
+/** The Fetch API Request for the node request, once its whole body is here. */
+async function read(req, origin) {
+  const url = new URL(req.url, origin);
+  const headers = new Headers();
+  for (let i = 0; i < req.rawHeaders.length; i += 2) headers.append(req.rawHeaders[i], req.rawHeaders[i + 1]);
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
-  return Buffer.concat(chunks);
+  const body = Buffer.concat(chunks);
+  if (req.method !== "GET" && req.method !== "HEAD") return new Request(url, { method: req.method, headers, body });
+  // The constructor takes no body for GET and HEAD. The service reads the body with this method.
+  const request = new Request(url, { method: req.method, headers });
+  request.arrayBuffer = async () => body;
+  return request;
 }
 
 /** The headers of a response the server writes itself. Its body is the name of the status (as `serve` in `http.emel`
@@ -56,34 +63,78 @@ function statusOnly(res, status) {
   res.end(STATUS_CODES[status]);
 }
 
-/** The last response on each connection. */
-const responses = new WeakMap();
+/** Per connection: how many responses are not sent yet, the last request with its response, and what to do after the
+ * responses once nothing more is read (`refuse`). */
+const connections = new WeakMap();
 
-/** Answers a request that node hands over without a response object, and closes its connection. Nothing is written
- * into the middle of another response. */
-function refuse(socket, status) {
-  const last = responses.get(socket);
-  if (socket.writable && (last === undefined || !last.headersSent || last.writableFinished)) {
-    const name = STATUS_CODES[status];
-    const headers = Object.entries({ ...statusHeaders(status), connection: "close" });
-    socket.write(`HTTP/1.1 ${status} ${name}\r\n${headers.map(([k, v]) => `${k}: ${v}\r\n`).join("")}\r\n${name}`);
+function connectionOf(socket) {
+  let connection = connections.get(socket);
+  if (connection === undefined) {
+    connection = { unsent: 0, last: undefined, close: undefined };
+    connections.set(socket, connection);
   }
-  socket.destroySoon();
+  return connection;
+}
+
+/** Counts the response among those that `refuse` waits for. */
+function track(req, res) {
+  const connection = connectionOf(req.socket);
+  connection.unsent += 1;
+  connection.last = { req, res };
+  res.on("close", () => {
+    connection.unsent -= 1;
+    if (connection.unsent === 0) connection.close?.();
+  });
+}
+
+/** Answers a request that node hands over without a response object, and closes its connection. The requests before it
+ * on the connection are answered first. When the body of a request breaks off, the status is the answer to that request,
+ * if it does not have one yet. */
+function refuse(socket, status) {
+  const connection = connectionOf(socket);
+  // Node reports an error again when more arrives after it.
+  if (connection.close !== undefined) return;
+  // When the client stops sending, node ends the connection without the responses that are not sent yet.
+  socket.removeAllListeners("end");
+  const { req, res } = connection.last ?? {};
+  const inBody = req !== undefined && !req.complete;
+  connection.close = () => {
+    if (!inBody && socket.writable) socket.write(refusal(status));
+    socket.destroySoon();
+  };
+  if (inBody && !res.headersSent) {
+    res.setHeader("connection", "close");
+    statusOnly(res, status);
+  }
+  if (connection.unsent === 0) connection.close();
+}
+
+/** The text of a response to a request that has no response object. Only 405 has a body: with another status, the method
+ * is not known, and an answer to HEAD has none. */
+function refusal(status) {
+  const name = STATUS_CODES[status];
+  const [headers, body] = status === 405 ? [statusHeaders(status), name] : [{ "content-length": 0 }, ""];
+  const lines = Object.entries({ ...headers, connection: "close" }).map(([k, v]) => `${k}: ${v}\r\n`);
+  return `HTTP/1.1 ${status} ${name}\r\n${lines.join("")}\r\n${body}`;
 }
 
 async function handle(req, res, origin) {
+  // RFC 9112, 3.2. Node would answer by itself, without a call of `onRequest`.
+  if (req.headers.host === undefined && req.httpVersion === "1.1") {
+    statusOnly(res, 400);
+    return;
+  }
   if (!METHODS.includes(req.method)) {
     statusOnly(res, 405);
     return;
   }
   let request;
   try {
-    const headers = new Headers();
-    for (let i = 0; i < req.rawHeaders.length; i += 2) headers.append(req.rawHeaders[i], req.rawHeaders[i + 1]);
-    request = new Request(new URL(req.url, origin), { method: req.method, headers, body: await body(req) });
+    request = await read(req, origin);
   } catch {
-    // The Fetch API does not take the URL (`Host` is not a host), or the body broke off.
-    statusOnly(res, 400);
+    // The Fetch API does not take the URL (`Host` is not a host), or the body broke off, which `refuse` may have
+    // answered.
+    if (!res.headersSent) statusOnly(res, 400);
     return;
   }
   let response;
@@ -111,13 +162,28 @@ if (where.error !== undefined) {
   process.exit(2);
 }
 const shown = where.host.includes(":") ? `[${where.host}]` : where.host;
-const server = createServer((req, res) => {
-  responses.set(req.socket, res);
+function onRequest(req, res) {
+  track(req, res);
   handle(req, res, `http://${req.headers.host ?? `${shown}:${where.port}`}`).catch((e) => {
     process.stderr.write(`${e?.stack ?? e}\n`);
     if (!res.headersSent) statusOnly(res, 500);
     else res.destroy();
   });
+}
+const server = createServer({ requireHostHeader: false }, onRequest);
+// A request with an `Expect` that node does not know (other than `100-continue`), which it would answer with 417.
+server.on("checkExpectation", onRequest);
+// A request that waits for a 100 before it sends its body. The 100 goes out after the responses to the requests before
+// it, unless the body came without it and is answered by then. (Node writes the 100 of a response that waits after the
+// headers of that response.)
+server.on("checkContinue", (req, res) => {
+  const { unsent, last } = connectionOf(req.socket);
+  const proceed = () => {
+    if (!res.headersSent) res.writeContinue();
+  };
+  if (unsent === 0) proceed();
+  else last.res.on("close", proceed);
+  onRequest(req, res);
 });
 // Node gives CONNECT to this event only, with a socket that has no listener of errors.
 server.on("connect", (req, socket) => {
@@ -125,14 +191,19 @@ server.on("connect", (req, socket) => {
   refuse(socket, 405);
 });
 // What node cannot parse. Once there is a listener, node does not answer by itself, so the table also has the statuses
-// that it would give. Only the first one differs: node answers 400 to a method that it does not know.
+// that it would give. Only 405 differs: node answers 400 to a method that it does not take.
 const UNPARSED = {
   HPE_INVALID_METHOD: 405,
   HPE_HEADER_OVERFLOW: 431,
   HPE_CHUNK_EXTENSIONS_OVERFLOW: 413,
   ERR_HTTP_REQUEST_TIMEOUT: 408,
 };
-server.on("clientError", (e, socket) => refuse(socket, UNPARSED[e.code] ?? 400));
+// The parser also knows methods of RTSP (`PLAY`) and of HTTP/2 (`PRI`), and finds out after the target that they are not
+// of HTTP/1.1. The codes of these errors are shared with others.
+const OTHER_METHOD = ["Invalid method for HTTP/x.x request", "Expected HTTP/2 Connection Preface"];
+server.on("clientError", (e, socket) => {
+  refuse(socket, OTHER_METHOD.includes(e.reason) ? 405 : (UNPARSED[e.code] ?? 400));
+});
 server.listen(where.port, where.host, () => {
   process.stderr.write(`listening on http://${shown}:${server.address().port}\n`);
 });
