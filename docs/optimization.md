@@ -182,6 +182,11 @@ whose result depends on its input, or whose closed work exceeds the fuel, runs a
   lines and values of `Semaphore` and `Queue` (both) take an element out in constant time while
   keeping the order. 100,000 tasks in one `Task.map`: 3.66 s to 0.027 s on C and 3.3 s to 0.4 s on
   JS; 300,000 values through a `Queue`: 6.05 s to 0.01 s on C and 6.24 s to 0.15 s on JS.
+- The scheduler (`Rootstock.Scheduler`): the fibers of a root and the tasks of a scope that have not
+  ended are a list, the last one first (`Fibers`). One that ended stays in it until most of them have
+  ended, and then all of those go, so a fiber starts and ends in constant time on average. No program
+  needs the code of a map for them. 100,000 tasks in one `Task.map` take 52% fewer instructions on C
+  than with a `Map` from the number of the fiber, and 19% fewer on JS.
 
 ### Arrays without lists, boxes or options
 
