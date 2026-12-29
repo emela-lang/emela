@@ -47,6 +47,25 @@ fn main() { print("#{count([Circle(1.0), Empty])}") }
     ));
 }
 
+/// The copies of `turn` for `String` and `List[Int]` are one C function, since both types are
+/// references. The copy for `Int` is another one.
+#[test]
+fn copies_of_a_generic_function() {
+    insta::assert_snapshot!(c_of(
+        r##"
+fn turn[A](n: Int, x: A, y: A) -> A {
+  if n == 0 { x } else { turn(n - 1, y, x) }
+}
+
+fn main() {
+  print(turn(2, "a", "b"))
+  _ = turn(2, [1], [])
+  _ = turn(2, 1, 2)
+}
+"##
+    ));
+}
+
 #[test]
 fn closures_and_handlers() {
     insta::assert_snapshot!(c_of(
