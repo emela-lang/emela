@@ -811,6 +811,85 @@ fn main() {}
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
+/// Outside its module, a constructor of an opaque type cannot be written, so an example of a missing
+/// value shows `_` for it, once however many are missing (`[fn.match]`). The consts of the type still
+/// count as their values: a match with all of them is exhaustive.
+#[test]
+fn examples_hide_the_constructors_of_opaque_types() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[
+            ("app/Pome.toml", ""),
+            (
+                "app/src/color.emel",
+                r#"pub opaque enum Color {
+  Red
+  Green
+  Blue
+}
+
+pub const RED: Color = Red
+
+pub const GREEN: Color = Green
+
+pub const BLUE: Color = Blue
+
+pub opaque type Paint(coat: Option[Color])
+
+pub const BARE: Paint = Paint(None)
+
+pub fn inside(c: Color) -> Int {
+  c match {
+    RED -> 1
+  }
+}
+"#,
+            ),
+            (
+                "app/src/main.emel",
+                r#"import Color.{BARE, BLUE, Color, GREEN, Paint, RED}
+
+fn all(c: Color) -> Int {
+  c match {
+    RED   -> 1
+    GREEN -> 2
+    BLUE  -> 3
+  }
+}
+
+fn missing_two(c: Color) -> Int {
+  c match {
+    RED -> 1
+  }
+}
+
+fn nested(c: Color, dark: Bool) -> Int {
+  (Some(c), dark) match {
+    (Some(RED), True) -> 1
+  }
+}
+
+fn bare(paint: Paint) -> Int {
+  paint match {
+    BARE -> 1
+  }
+}
+
+fn binding(c: Color) -> Int {
+  RED = c
+  1
+}
+
+fn main() {}
+"#,
+            ),
+        ],
+        "app/src/main.emel",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
 /// The parameters of the fns of impls and handlers are patterns (`[fn.decl]`): a refutable one is
 /// E3108 at the pattern, a name bound twice is E2109, a written type that is not the declared one
 /// is E3001 at the type, a type parameter of the trait fn itself cannot be written (E2101), and the

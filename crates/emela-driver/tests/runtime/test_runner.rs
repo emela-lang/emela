@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use emela_core::build::*;
-use emela_core::{Assert, BinOp, Builtin, Expr, Module, OpTy, Type, TypeId, WithBind};
+use emela_core::{Assert, BinOp, Builtin, Expr, Module, OpTy, TypeId, WithBind};
 use emela_driver::{
     AGENT_ENV_VARS, Analysis, BuildOutput, Checked, CoreJs, CoreWasm, Dependencies, DependencyPome,
     DependencyRef, Diagnostic, FileId, Frontend, Input, LowerTests, MemoryFiles, Output,
@@ -912,14 +912,14 @@ fn suspended_tests_are_awaited_or_exhausted() {
         "resolve(1) == 1",
     );
     case(&mut m, "awaits", true, awaited);
-    let h = m.local("h", Type::Handler(wait));
+    let h = m.local("h", m.handler_type(wait));
     let forever = Expr::With {
         binds: vec![WithBind::new(h, call(never, vec![]))],
         body: Box::new(suspend::forever(wait, h)),
     };
     case(&mut m, "waits_forever", true, forever);
     let (h, x) = (
-        m.local("h", Type::Handler(wait)),
+        m.local("h", m.handler_type(wait)),
         m.local("_", TypeId::UNIT),
     );
     let late = Expr::With {
@@ -944,8 +944,8 @@ fn suspended_tests_are_awaited_or_exhausted() {
     case(&mut m, "plain", false, unit());
     let log = suspend::log(&mut m);
     let (h, r) = (
-        m.local("h", Type::Handler(wait)),
-        m.local("r", Type::Handler(wait)),
+        m.local("h", m.handler_type(wait)),
+        m.local("r", m.handler_type(wait)),
     );
     let pool = suspend::released(&mut m, log, r, "Pool", "released");
     let releasing = Expr::With {

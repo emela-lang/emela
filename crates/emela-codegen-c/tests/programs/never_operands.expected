@@ -1,0 +1,23 @@
+exit: 0
+--- stdout
+--- stderr
+"sum"
+"Left"
+"product"
+"Left"
+"remainder"
+"Left"
+"negated"
+"Left"
+"less"
+"Left"
+"at_most"
+"Left"
+"equal"
+"Left"
+"asserted"
+"Left"
+"first"
+"Left"
+"second"
+"Left"

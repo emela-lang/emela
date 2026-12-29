@@ -214,6 +214,29 @@ fn selections_are_strictly_nested_and_handle_empty_or_broken_files() {
     );
 }
 
+/// At the end of a line, the token before the newline is selected, as before other whitespace
+/// (`[lsp.structure]`, issue #1421).
+#[test]
+fn selections_at_the_end_of_a_line_start_from_its_last_token() {
+    for newline in ["\n", "\r\n"] {
+        let text = "fn f() {\n  x = foo\n  x # c\n}\n".replace('\n', newline);
+        let end_of = |needle: &str| at(&text, needle) + TextSize::of(needle);
+        let chains = selection_ranges(&text, &[end_of("foo"), end_of("}"), end_of("f() {")]);
+        let found: Vec<Vec<&str>> = chains
+            .iter()
+            .map(|chain| chain.iter().take(2).map(|r| &text[*r]).collect())
+            .collect();
+        let body = &text[usize::from(at(&text, "{"))..usize::from(end_of("}"))];
+        assert_eq!(
+            found,
+            [vec!["foo", "x = foo"], vec!["}", body], vec!["{", body],]
+        );
+        // Between two of whitespace, a newline and a comment, the one on the right.
+        let chains = selection_ranges(&text, &[end_of("# c")]);
+        assert_eq!(&text[chains[0][0]], newline);
+    }
+}
+
 /// A pattern in place of a lambda parameter (spec 6.1): its names are hovered and completed like
 /// bound names, the hidden parameter is not completed, and the pattern gets one type hint.
 #[test]
