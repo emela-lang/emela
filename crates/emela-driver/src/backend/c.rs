@@ -67,7 +67,7 @@ pub struct CoreC {
     optimize: bool,
     /// Which LIR passes run (see [`emela_lir::opt::Options`]). The default: the M3 memory passes
     /// that pay for themselves run, as do switch normalisation and closure devirtualisation with
-    /// closure SRA; drop specialisation, reuse and record SRA do not.
+    /// closure SRA; drop specialisation does not.
     lir_options: emela_lir::opt::Options,
     /// Whether to make a profiling build and run it under the profiler (`[cmd.profile]`).
     profiling: bool,

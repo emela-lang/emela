@@ -459,7 +459,10 @@ fn symbol_at(program: &TypedProgram, module: ModuleId, offset: TextSize) -> Opti
         }
     }
     for (local, data) in hir.locals.iter() {
-        add(data.span, Symbol::Local(local));
+        // The parameters of an fn written `by e` are not written (`[trait.impl]`).
+        if !data.span.range.is_empty() {
+            add(data.span, Symbol::Local(local));
+        }
     }
     found
         .iter()

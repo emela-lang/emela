@@ -397,6 +397,9 @@ impl Printer {
             }
             // `src = Files.Open(path)` in `with` (`[effect.with]`).
             WITH_BIND => self.seq(node, |_, _| true),
+            // `by e` in `fn name by e`. A line break after `by` would end the item, so e breaks
+            // inside it only (`[fmt.decl]`).
+            DELEGATION => self.seq(node, |_, _| true),
             TYPE_ARG_LIST | PARAM_TYPE_LIST | UNIT_TYPE | TUPLE_TYPE | TYPE_PARAM_LIST
             | PARAM_LIST | UNIT_EXPR | TUPLE_EXPR | LIST_EXPR | PAT_ARG_LIST | UNIT_PAT
             | TUPLE_PAT | LIST_PAT | ANNOT_ARG_LIST | FIELD_LIST | TUPLE_FIELD_LIST

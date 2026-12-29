@@ -162,7 +162,7 @@ em_r0:;
         e9_Rootstock_Scheduler_with_end(v4);
         if (em_defect != NULL) {
           em_drop(v4);
-          em_release_failed(v7, ((em_ref)&em_s0));
+          em_release_failed(v7, ((em_ref)&em_s1));
           return;
         }
         em_drop(v4);
@@ -190,7 +190,7 @@ em_r0:;
             e9_Rootstock_Scheduler_with_end(v4);
             if (em_defect != NULL) {
               em_drop(v4);
-              em_release_failed(v11, ((em_ref)&em_s0));
+              em_release_failed(v11, ((em_ref)&em_s1));
               return;
             }
             em_drop(v4);
@@ -211,7 +211,7 @@ em_r0:;
       e9_Rootstock_Scheduler_with_end(v4);
       if (em_defect != NULL) {
         em_drop(v4);
-        em_release_raised(((em_ref)&em_s0));
+        em_release_raised(((em_ref)&em_s1));
         return;
       }
       em_drop(v4);

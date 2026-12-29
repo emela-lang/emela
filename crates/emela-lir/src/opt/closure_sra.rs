@@ -141,6 +141,9 @@ pub fn run(m: &mut Module) -> Stats {
         let clones: Vec<FnId> = candidates.iter().map(|c| clone(m, c)).collect();
         let f = &mut m.functions[id];
         apply(f, &candidates, &clones);
+        for &rewritten in clones.iter().chain([&id]) {
+            super::check_function(m, rewritten);
+        }
         stats.sra_closures += candidates.len() as u32;
     }
     stats

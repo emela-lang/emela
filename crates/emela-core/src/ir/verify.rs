@@ -362,11 +362,12 @@ impl<'a> Verifier<'a> {
             }
             (Type::Tuple(xs), Type::Tuple(ys)) => all(xs, ys),
             (Type::Enum(i, xs), Type::Enum(j, ys)) => i == j && all(xs, ys),
-            (Type::Handler(x), Type::Handler(y)) if !self.strict => {
-                let effects = &self.m().effects;
-                let generic =
-                    |e: EffectId| effects[e].args.iter().any(|&t| self.t.types().has_param(t));
-                effects[*x].decl == effects[*y].decl && (generic(*x) || generic(*y))
+            (Type::Handler(i, xs), Type::Handler(j, ys)) => {
+                i == j
+                    && (all(xs, ys)
+                        || (!self.strict
+                            && (xs.iter().any(|&t| self.t.types().has_param(t))
+                                || ys.iter().any(|&t| self.t.types().has_param(t)))))
             }
             // Set type arguments of enums carry no values. Some are still the `()` placeholder
             // (`Exit[A, E]` from the concurrency operations).
@@ -709,8 +710,7 @@ impl<'a> Verifier<'a> {
             Expr::Use { ctx, effect } => {
                 let t = self.sub(Seg::Name("use"), ctx);
                 self.table(t);
-                let h = m.handler_effect(*effect);
-                self.t.intern(Type::Handler(h))
+                self.t.intern(m.handler_type(*effect))
             }
             Expr::Provide { base, bindings } => {
                 if let Some(b) = base {
@@ -741,7 +741,7 @@ impl<'a> Verifier<'a> {
                     }
                     self.path.pop();
                 }
-                self.t.intern(Type::Handler(*effect))
+                self.t.intern(m.handler_type(*effect))
             }
             Expr::Fiber { op, args } => self.fiber(*op, args),
         }
@@ -785,11 +785,10 @@ impl<'a> Verifier<'a> {
         // A label's key holds a handler of its base (`EffectDef::label_of`).
         let effect = m.handler_effect(effect);
         let ok = match self.t.ty(t) {
-            Type::Handler(h) => {
-                let (key, handler) = (&m.effects[effect], &m.effects[*h]);
-                *h == effect
-                    || key.decl == handler.decl
-                        && instance_of(self.t.types(), &key.args, &handler.args)
+            Type::Handler(decl, h_args) => {
+                let key = &m.effects[effect];
+                *decl == m.effect_decl(effect)
+                    && (h_args == &key.args || instance_of(self.t.types(), &key.args, h_args))
             }
             _ => matches!(t, TypeId::NEVER | TypeId::ANY),
         };
@@ -928,7 +927,7 @@ impl<'a> Verifier<'a> {
             } => {
                 self.mono_all(ty_args, "type argument");
                 let h = self.sub(Seg::Name("handler"), handler);
-                let ty = self.t.intern(Type::Handler(*effect));
+                let ty = self.t.intern(m.handler_type(*effect));
                 self.expect(h, ty, "handler");
                 let def = &m.effects[*effect];
                 let Some(o) = def.ops.get(*op) else {
@@ -1142,6 +1141,7 @@ fn instance_of(types: &TypeTable, pattern: &[TypeId], actual: &[TypeId]) -> bool
             | (Type::Cell(q), Type::Cell(y)) => go(types, *q, *y, bound),
             (Type::Tuple(qs), Type::Tuple(ys)) => all(types, qs, ys, bound),
             (Type::Enum(i, qs), Type::Enum(j, ys)) => i == j && all(types, qs, ys, bound),
+            (Type::Handler(i, qs), Type::Handler(j, ys)) => i == j && all(types, qs, ys, bound),
             (Type::Fn(f), Type::Fn(g)) => {
                 all(types, &f.params, &g.params, bound) && go(types, f.ret, g.ret, bound)
             }

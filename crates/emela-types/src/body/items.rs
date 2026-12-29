@@ -19,7 +19,9 @@
 //!   generalized with it ([`BodyInfer::check_items_determined`]). A layer infers them only from
 //!   the arguments of init.
 
-use emela_resolve::hir::{DefId, DefKind, ExprId, Item, Program, Res, Span, TypeId, WithItem};
+use emela_resolve::hir::{
+    DefId, DefKind, ExprId, ExprKind, Item, Program, Res, Span, TypeId, WithItem,
+};
 use rustc_hash::FxHashSet;
 use smol_str::SmolStr;
 
@@ -51,6 +53,8 @@ pub(crate) struct ItemInst {
     /// The handler member that the item opens, once it is found
     /// ([`crate::decl::layer::OpenedMember`]).
     pub(crate) member: Option<crate::decl::layer::OpenedMember>,
+    /// The effect or the label whose provider the item binds (`x = E`, `[effect.with]`).
+    pub(crate) bound: Option<Tag>,
 }
 
 /// The place of `A` in `Generator[Y, I, A, E, R]` (`[api.std.generator]`).
@@ -144,6 +148,7 @@ impl BodyInfer<'_> {
             of_for: false,
             reported: false,
             member: None,
+            bound: None,
         }
     }
 
@@ -230,6 +235,18 @@ impl BodyInfer<'_> {
         }
     }
 
+    /// The span of the item of `entry` in the `with` `expr`: of the whole `with` for a handler
+    /// expanded from a layer, whose item is not in it.
+    pub(super) fn entry_span(&self, expr: ExprId, entry: &Entry) -> Span {
+        let with = &self.program.exprs[expr];
+        match (&with.kind, &entry.args) {
+            (ExprKind::With { handlers, .. }, ArgsSource::Item(i)) => {
+                handlers.get(*i).map_or(with.span, |item| item.span)
+            }
+            _ => with.span,
+        }
+    }
+
     /// requires(H) (`uses`) or the E of init (`fails`) of `handler`, instantiated with the type
     /// arguments of an item (`[type.rules]`) and with the capability sets `rows` that the item
     /// gives the parameters of init (`Bound(i)`, [`crate::decl::signature::InitParams`]): a
@@ -238,10 +255,11 @@ impl BodyInfer<'_> {
     /// parameters and sets are replaced. For one of this group it is a set variable not solved
     /// yet: a fresh set variable stands for it, which contains its solution with the type
     /// arguments and sets placed once solved, as for a reference to a definition of the same
-    /// group (`InstanceSet`).
+    /// group (`InstanceSet`). `at` is the handler and the span of the item.
     pub(super) fn instantiate_facts(
         &mut self,
         facts: Row,
+        at: (DefId, Span),
         ty_args: &[Ty],
         rows: &[Row],
         kind: crate::ty::SetKind,
@@ -254,6 +272,9 @@ impl BodyInfer<'_> {
         }
         let v = self.ctx.new_row_var();
         self.instance_sets.push(super::InstanceSet {
+            of: at.0,
+            by: self.current,
+            span: at.1,
             inferred: facts,
             instance: v,
             kind,
@@ -558,6 +579,11 @@ impl ItemsInsts<'_> {
             .items
             .get(expr)
             .map(|insts| insts.iter().map(|i| i.member.clone()).collect())
+            .unwrap_or_default();
+        insts.bound = self
+            .items
+            .get(expr)
+            .map(|insts| insts.iter().map(|i| i.bound.clone()).collect())
             .unwrap_or_default();
         insts.with_layer_caps = self.with_layer_caps.get(expr).cloned().unwrap_or_default();
         insts

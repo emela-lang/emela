@@ -73,7 +73,10 @@ pub fn format_with_width(src: &str, width: usize) -> Result<String, FormatError>
         )));
     }
     let out = finish(&printer::render(&doc, width));
-    verify(&root, &out)?;
+    // An output equal to an input without anything to rewrite was read above already.
+    if out != src || !parse.diagnostics().is_empty() {
+        verify(&root, &out)?;
+    }
     Ok(out)
 }
 
@@ -243,7 +246,7 @@ fn meaningful_tokens(node: &SyntaxNode, out: &mut Vec<(SyntaxKind, String)>) {
                 if t.kind().is_trivia() || (t.kind() == NEWLINE && !separates(&t)) {
                     continue;
                 }
-                out.extend(uses_clause_tokens(&t));
+                push_token(&t, out);
             }
             rowan::NodeOrToken::Node(n) => single_node_tokens(&n, out),
         }
@@ -332,7 +335,7 @@ fn fn_tokens(node: &SyntaxNode, out: &mut Vec<(SyntaxKind, String)>) {
                 if t.kind() == SyntaxKind::FN_KW {
                     out.push((SyntaxKind::LOWER_NAME, "pure".to_owned()));
                 }
-                out.extend(uses_clause_tokens(&t));
+                push_token(&t, out);
             }
             rowan::NodeOrToken::Node(n) if n == clause => {}
             rowan::NodeOrToken::Node(n) => single_node_tokens(&n, out),
@@ -354,33 +357,39 @@ fn with_tokens(node: &SyntaxNode, out: &mut Vec<(SyntaxKind, String)>) {
             rowan::NodeOrToken::Token(t) if matches!(t.kind(), L_PAREN | R_PAREN) => {}
             rowan::NodeOrToken::Token(t)
                 if t.kind() == COMMA && matches!(next, Some(R_PAREN | BLOCK_EXPR)) => {}
-            rowan::NodeOrToken::Token(t) => out.extend(uses_clause_tokens(t)),
+            rowan::NodeOrToken::Token(t) => push_token(t, out),
             rowan::NodeOrToken::Node(n) => single_node_tokens(n, out),
         }
     }
 }
 
-/// A token as `normalized_tokens` compares it: `(kind, text)`, with the uses clause in its
+/// Adds a token as `normalized_tokens` compares it: `(kind, text)`, with the uses clause in its
 /// canonical form. The keyword becomes `uses`, and a set without braces gets them around its
 /// first and last tokens. The keyword of a guard becomes `where`.
-fn uses_clause_tokens(token: &SyntaxToken) -> Vec<(SyntaxKind, String)> {
+fn push_token(token: &SyntaxToken, out: &mut Vec<(SyntaxKind, String)>) {
     use SyntaxKind::*;
+    let within = |kind| token.parent().is_some_and(|p| p.kind() == kind);
+    if token.kind() == IF_KW && within(MATCH_GUARD) {
+        out.push((WHERE_KW, "where".to_owned()));
+        return;
+    }
+    if token.kind() == USE_KW && within(USES_CLAUSE) {
+        out.push((LOWER_NAME, "uses".to_owned()));
+        return;
+    }
     // A `\r\n` inside a multiline string compares equal to `\n`.
-    let this = (token.kind(), token.text().replace("\r\n", "\n"));
-    let parent = token.parent();
-    if token.kind() == IF_KW && parent.as_ref().is_some_and(|p| p.kind() == MATCH_GUARD) {
-        return vec![(WHERE_KW, "where".to_owned())];
-    }
-    if token.kind() == USE_KW && parent.as_ref().is_some_and(|p| p.kind() == USES_CLAUSE) {
-        return vec![(LOWER_NAME, "uses".to_owned())];
-    }
-    let Some(set) = token
+    let text = match token.text() {
+        text if text.contains('\r') => text.replace("\r\n", "\n"),
+        text => text.to_owned(),
+    };
+    let set = token
         .parent_ancestors()
         .find(|n| n.kind() == EFFECT_SET)
         .filter(|set| set.parent().is_some_and(|p| p.kind() == USES_CLAUSE))
-        .filter(|set| !set.children_with_tokens().any(|e| e.kind() == L_BRACE))
-    else {
-        return vec![this];
+        .filter(|set| !set.children_with_tokens().any(|e| e.kind() == L_BRACE));
+    let Some(set) = set else {
+        out.push((token.kind(), text));
+        return;
     };
     let significant = |t: &SyntaxToken| !t.kind().is_trivia() && t.kind() != NEWLINE;
     let tokens: Vec<SyntaxToken> = set
@@ -388,15 +397,13 @@ fn uses_clause_tokens(token: &SyntaxToken) -> Vec<(SyntaxKind, String)> {
         .filter_map(|e| e.into_token())
         .filter(significant)
         .collect();
-    let mut out = Vec::new();
     if tokens.first() == Some(token) {
         out.push((L_BRACE, "{".to_owned()));
     }
-    out.push(this);
+    out.push((token.kind(), text));
     if tokens.last() == Some(token) {
         out.push((R_BRACE, "}".to_owned()));
     }
-    out
 }
 
 /// Only newlines in a file, block, arm list or declaration body separate anything. The parser

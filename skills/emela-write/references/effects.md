@@ -14,6 +14,7 @@ fn greet() {
 - Not `Console.print_line(...)` (E2106) and not `(use Console).print_line(...)` (deprecated, W4401).
 - An effect with type parameters needs them: `state <- State[Int]` (E4008 otherwise).
 - Import the effect by name: `import Std.Console.{Console}`.
+- `name <- Effect` is not a value: only `name.op(...)` can be written. To pass the capability to a function or keep it in a closure that an external function calls, bind it: `with console = Console { show(console) }` (E4404 otherwise). It opens no new handler, and cannot leave the `with` (E4405).
 
 ## Declaring an effect and a handler
 
@@ -38,6 +39,7 @@ pub handler MemoryStore: Store {
 
 - An operation may declare `fails E`, but never `uses` (E1211).
 - The parameters of an operation in a handler, and of a function in an impl, take their types from the declaration, so they are usually written without types. Each is a pattern, as in a lambda (`fn insert((key, value), m)`, `fn on_event(_)`); a type written after it must be the declared one (E3001).
+- `fn get by self.inner.get` implements an operation by passing its parameters on, without parameters and a body. The right of `by` is an operation of a capability, a method without its call, or a function (`fn info by console_log`), and is evaluated at each call. The same form implements a function of an impl (`fn query by self.inner.query`, `fn compare by compare_users`); there `self` can only be in the receiver of a method (E2108).
 - A handler does not write `uses` either. What its bodies use (here `State[...]`) becomes a requirement of the handler, satisfied by whatever encloses the `with` that opens it. `emela doc` shows these requirements as `uses { ... }` under the handler; that line is not source syntax.
 - A handler can have fields and `init`/`release` blocks for setup and teardown:
 
@@ -71,7 +73,7 @@ fn main() {
 ```
 
 - Several handlers in one `with`, separated by commas. A later handler for the same effect wins.
-- `with Process() { ... }` opens the system handlers a CLI needs (console, args, stdin, files, env, TCP). `with Platform() { ... }` opens the ones that don't need a process.
+- `with Process() { ... }` opens the system handlers a CLI needs (console, args, stdin, files, env, TCP, running other programs). `with Platform() { ... }` opens the ones that don't need a process.
 - `layer Name { H1 H2 }` names a bundle of handlers, opened as `with Name() { ... }`.
 - An item has parentheses when something is made or run for it, also without arguments: a handler with `init`, fields or `release` (`PrefixStore()`), a layer (`Process()`), a handler member (`Files.Scratch()`) and a built-in handler (`tasks = Tasks()`). A handler with only operations has none (`SystemConsole`; `SystemConsole()` is E4104). The same holds for the items of a layer and the right of `by`. Leaving the parentheses out is E4108.
 

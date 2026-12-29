@@ -6,8 +6,8 @@
 //! values.
 
 use emela_resolve::hir::{
-    DefId, DefKind, DefModule, EffectItem, Fields, FnItem, FnSig, HandlerItem, Item, LabelOf,
-    LocalKind, MemberItem, Param, Program, PureForm, Res, Span, TypeId, TypeKind,
+    DefId, DefKind, DefModule, EffectItem, EffectRef, Fields, FnItem, FnSig, HandlerItem, Item,
+    LabelOf, LocalKind, MemberItem, Param, Program, PureForm, Res, Span, TypeId, TypeKind,
 };
 use la_arena::ArenaMap;
 use smol_str::SmolStr;
@@ -681,6 +681,13 @@ fn check_bounds(
     };
     let defs: Vec<DefId> = sig.type_params.iter().map(|tp| tp.def).collect();
     let sets = ty_table.classify_fn_sets(program, &defs, types.iter().copied(), sig.uses.as_ref());
+    let kinds: Vec<ParamKind> = sets
+        .iter()
+        .map(|s| match s {
+            Some(_) => ParamKind::Set,
+            None => ParamKind::Type,
+        })
+        .collect();
     for (i, tp) in sig.type_params.iter().enumerate() {
         let in_uses = sets[i] == Some(SetKind::Effects)
             || sig
@@ -745,6 +752,8 @@ fn check_bounds(
     // Pure set is Immediate, and an effect that is not Immediate is not reported for Pure too.
     struct Found {
         callback: Vec<SmolStr>,
+        /// The first of `callback` as written, for the help.
+        first: Option<EffectRef>,
         effects: Vec<SmolStr>,
         /// Host effects that are Immediate (Io), which only a pure fn does not allow.
         host: Vec<SmolStr>,
@@ -788,6 +797,9 @@ fn check_bounds(
                     if !list.contains(&name) {
                         list.push(name);
                     }
+                    if found.first.is_none() && !found.callback.is_empty() {
+                        found.first = Some(item.clone());
+                    }
                 }
                 for &p in params {
                     walk(program, p, constrained, found);
@@ -810,6 +822,7 @@ fn check_bounds(
         };
         let mut found = Found {
             callback: Vec::new(),
+            first: None,
             effects: Vec::new(),
             host: Vec::new(),
             sets: Vec::new(),
@@ -817,18 +830,43 @@ fn check_bounds(
         walk(program, ty, &constrained, &mut found);
         let Found {
             callback,
+            first,
             effects,
             host,
             mut sets,
         } = found;
         if !callback.is_empty() {
+            let first = first.and_then(|e| {
+                let Res::Def(d) = e.res else {
+                    return None;
+                };
+                let scope = Scope {
+                    params: &defs,
+                    kinds: &kinds,
+                    omitted: Omitted::Empty,
+                    sets: true,
+                    self_ty: None,
+                    result_caps: None,
+                    quant: None,
+                };
+                // Mistakes in the type arguments are reported with the signature.
+                let ignored = &mut Vec::new();
+                let tag = ty_table.effect_tag(program, &scope, d, &e.args, None, None, ignored)?;
+                let params: Vec<TyParam> = defs
+                    .iter()
+                    .map(|&d| TyParam::new(program.defs[d].name.clone()))
+                    .collect();
+                let row = Row::of_tag(tag);
+                let shown = row.display_effects(&ty_table.cons, &params).to_string();
+                Some(SmolStr::from(shown))
+            });
             diags.push(Diagnostic {
                 span: program.types[ty].span,
                 kind: DiagnosticKind::CallbackEffects {
                     externals: Vec::new(),
                     effects: callback,
                     callee: None,
-                    bound_item: true,
+                    first: first.unwrap_or_default(),
                 },
             });
         }

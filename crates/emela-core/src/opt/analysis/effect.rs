@@ -37,9 +37,10 @@
 //! - `may_suspend`: a call whose `suspends` flag is set and the concurrency operations that wait
 //!   ([`FiberOp::suspends`]).
 //! - `may_defect`: integer division and remainder (a zero divisor), an `assert`, a match without a
-//!   catch-all arm, the builtins and concurrency operations that can raise one, and a `dbg` or
-//!   `inspect` of a type whose Show needs an impl (monomorphization calls the impl, whose body is
-//!   not visible here). A defect is not in the type, so an indirect call may always raise one.
+//!   catch-all arm, the builtins and concurrency operations that can raise one, and a `dbg`,
+//!   `inspect` or string interpolation of a type whose Show needs an impl (monomorphization calls
+//!   the impl, whose body is not visible here). A defect is not in the type, so an indirect call
+//!   may always raise one.
 //! - `may_diverge`: a `loop`, a function on a cycle of the call graph, a builtin that calls a user
 //!   function (the map of an array range, a `Show` impl), and a call whose callee is unknown.
 //!
@@ -75,8 +76,8 @@ use rustc_hash::FxHashMap;
 
 use crate::intrinsics::Builtin;
 use crate::ir::{
-    Arm, BinOp, Callee, Expr, FiberOp, FnId, FnType, KernelOp, Lit, Module, OpTy, Pat, Type,
-    TypeId, has_builtin_show,
+    Arm, BinOp, Callee, Expr, FiberOp, FnId, FnType, KernelOp, Lit, Module, OpTy, Pat, StrPart,
+    Type, TypeId, has_builtin_show,
 };
 
 use super::callgraph::direct_targets;
@@ -523,6 +524,19 @@ impl<'a, 't> Walker<'a, 't> {
                     // in the type, and an impl may not terminate.
                     summary.may_defect = true;
                     summary.may_diverge = true;
+                }
+                summary
+            }
+            Expr::Concat(parts) => {
+                let mut summary = EffectSummary::pure();
+                for part in parts {
+                    if let StrPart::Value(v, ty) = part {
+                        summary.join_assign(self.expr(v, mode));
+                        if !has_builtin_show(*ty) {
+                            summary.may_defect = true;
+                            summary.may_diverge = true;
+                        }
+                    }
                 }
                 summary
             }

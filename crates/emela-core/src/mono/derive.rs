@@ -12,7 +12,7 @@
 //! - Derived Show writes the value as constructed in source (`Circle(radius: 1.0)`): a String
 //!   field is quoted (`Builtin::ShowString`).
 
-use super::{Mono, Subst, Target};
+use super::{Mono, Target};
 use crate::Builtin;
 use crate::ir::dump::type_name;
 use crate::ir::*;
@@ -132,7 +132,7 @@ impl Mono<'_> {
     /// A field's type (of an enum definition, with its type parameters) for the type arguments
     /// `args`.
     fn field_ty(&mut self, field: TypeId, args: &[TypeId]) -> TypeId {
-        subst_type(&mut Subst { mono: self, args }, field, args)
+        self.out.types.subst(field, args)
     }
 
     /// The constructors of the enum `ty` with their field types for its type arguments.
