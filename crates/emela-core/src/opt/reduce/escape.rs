@@ -20,9 +20,10 @@
 //!                most `MAX_SHARED_ARM_NODES` nodes. The body and the selected arms have the type
 //!                of the `escape`, or never return.
 //! Postconditions: the `escape` is gone. Each copy of an arm has fresh locals.
-//! Preserves: evaluation order, effects, failures, suspension points and drop points. Nothing of
-//!            the body runs after a failure in tail position, and what the failure would have
-//!            dropped is dead in the arm.
+//! Preserves: evaluation order, effects, failures and suspension points. Nothing of the body runs
+//!            after a failure in tail position, and drop points of values used on the taken path
+//!            are preserved (a value read only in an unselected arm may drop earlier, which is
+//!            unobservable under `[dyn.memory]`).
 //! Deopt: one failure that does not meet the preconditions keeps the whole `escape`: an arm left
 //!        inside it would have its own failures caught.
 //! Budget: `MAX_SHARED_ARM_NODES`.

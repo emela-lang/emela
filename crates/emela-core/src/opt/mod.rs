@@ -115,8 +115,8 @@
 //!   that lambda into a function value and make the loop's step an indirect call. The algebraic
 //!   laws also remove forwarding bodies, which leaves more wrapper lambdas for η to see.
 //!
-//! δ is the only rule that may grow the program, so it carries a budget; every shrinking rule runs
-//! before it, and a body δ copies is simplified on the next sweep.
+//! δ and `escape` (when copying a small shared arm) are the only rules that may grow the program,
+//! so both carry a budget; a body δ copies is simplified on the next sweep.
 //!
 //! # Status of the reduction kernel
 //!
@@ -792,13 +792,13 @@ pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
             let done = reduce::escape(m);
             sweep.escape += done.applied;
             sweep.deopt += done.deopt;
-            check(m);
+            check_after(m, done.applied > 0);
         }
         if rules.sink {
             let done = reduce::sink(m);
             sweep.sink += done.applied;
             sweep.deopt += done.deopt;
-            check(m);
+            check_after(m, done.applied > 0);
         }
         if rules.iota {
             let done = reduce::iota(m);
@@ -989,6 +989,8 @@ mod tests {
             algebra: 7,
             bounds: 8,
             cse: 9,
+            escape: 10,
+            sink: 11,
             ..Stats::default()
         });
         assert_eq!(total.zeta, 1);
@@ -1000,6 +1002,8 @@ mod tests {
         assert_eq!(total.algebra, 7);
         assert_eq!(total.bounds, 8);
         assert_eq!(total.cse, 9);
+        assert_eq!(total.escape, 10);
+        assert_eq!(total.sink, 11);
         assert!(!total.is_empty());
     }
 
