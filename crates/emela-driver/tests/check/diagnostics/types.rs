@@ -1157,3 +1157,118 @@ fn main() { () }
     );
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
+
+/// The right of `by` can be a function value whose type takes a value that records a capability,
+/// in every form of expression: the body is `(e)(p1, ..., pn)` (`[trait.impl]`), so each call takes
+/// the sets of its arguments (`[type.rules]`).
+#[test]
+fn function_values_that_take_capabilities_on_the_right_of_by() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"effect Log {
+  fn info(m: String) -> ()
+}
+
+type Xx(k: Int, l: use Log)
+
+type Flagged(on: Bool, x: Xx)
+
+trait Tt {
+  fn a(self, n: Int) -> Int
+  fn b(self, n: Int) -> Int
+  fn c(self, n: Int) -> Int
+  fn d(self, n: Int) -> Int
+  fn e(self, n: Int) -> Int
+  fn f(self, n: Int) -> Int
+  fn g(self, n: Int) -> Int
+}
+
+const FF: fn(Xx, Int) -> Int = |x, n| x.k + n
+
+fn mkf() -> fn(Xx, Int) -> Int { FF }
+
+fn plus(x: Xx, n: Int) -> Int { x.k + n }
+
+fn on() -> Bool { True }
+
+type Holder(run: fn(Xx, Int) -> Int)
+
+const HH: Holder = Holder(run: FF)
+
+impl Xx: Tt {
+  fn a by FF
+  fn b by mkf()
+  fn c by { mkf() }
+  fn d by if on() { FF } else { mkf() }
+  fn e by plus
+  fn f by HH.run
+  fn g by |x, n| x.k + n
+}
+
+fn main() { () }
+"#,
+        )],
+        "home/main.emel",
+        &mut frontend,
+    );
+    let shown = render(&analysis.diagnostics, &analysis.sources, false);
+    assert!(analysis.diagnostics.is_empty(), "{shown}");
+}
+
+/// A function value that lets the capability of a parameter out of an operation is E4405, or E4301
+/// for its result, at the right of `by`, whether or not a `with` opens the handler
+/// (`[effect.escape]`).
+#[test]
+fn capabilities_that_leave_on_the_right_of_by() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"effect Log {
+  fn info(m: String) -> ()
+}
+
+type Holder(k: Int, log: use Log)
+
+const LOGS: fn(Holder, Int) -> Int = |h, n| {
+  h.log.info("a")
+  n
+}
+
+fn logs() -> fn(Holder, Int) -> Int { LOGS }
+
+fn later(h: Holder, n: Int) -> fn() -> () { || h.log.info("b") }
+
+effect Ops {
+  fn constant(h: Holder, n: Int) -> Int
+  fn returned(h: Holder, n: Int) -> Int
+  fn block(h: Holder, n: Int) -> Int
+  fn result(h: Holder, n: Int) -> fn() -> ()
+}
+
+handler Unopened: Ops {
+  fn constant by LOGS
+  fn returned by logs()
+  fn block by { LOGS }
+  fn result by later
+}
+
+handler Opened: Ops {
+  fn constant by LOGS
+  fn returned by logs()
+  fn block by { LOGS }
+  fn result by later
+}
+
+fn main() {
+  with Opened { () }
+}
+"#,
+        )],
+        "home/main.emel",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}

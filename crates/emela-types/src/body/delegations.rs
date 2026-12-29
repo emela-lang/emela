@@ -99,13 +99,27 @@ impl BodyInfer<'_> {
             Row::var(self.ctx.new_row_var()),
             Row::var(self.ctx.new_row_var()),
         );
-        match callee_ty {
-            // The type of a field, whose quantified sets are opened as at a call.
-            Some(ty) => {
-                let ty = self.open_callee(callee, ty);
-                self.coerce_at(span, &expected, &ty);
+        let callee_ty = match (callee_ty, &program.exprs[callee].kind) {
+            (Some(ty), _) => Some(ty),
+            // These take the expected type inside, and have it.
+            (
+                None,
+                ExprKind::Block(_)
+                | ExprKind::If { .. }
+                | ExprKind::Match { .. }
+                | ExprKind::Lambda { .. }
+                | ExprKind::With { .. },
+            ) => {
+                self.check_expr(callee, &expected);
+                None
             }
-            None => self.check_expr(callee, &expected),
+            (None, _) => Some(self.infer_expr(callee)),
+        };
+        // The quantified sets of the type of e are opened as at a call, and recorded so: the R of
+        // the call is that of the type of e, and has the sets of the arguments.
+        if let Some(ty) = callee_ty {
+            let ty = self.open_callee(callee, ty);
+            self.coerce_at(span, &expected, &ty);
         }
         for arg in args {
             self.infer_expr(arg.value);
@@ -116,8 +130,8 @@ impl BodyInfer<'_> {
     }
 
     /// Reports each `self` in e (`callee`) where it cannot be used (E2108): each use of `local`,
-    /// and a parameter `self` of an anonymous function. Returns whether there
-    /// was one. `args` have the names of the parameters of the trait function.
+    /// and a parameter `self` of an anonymous function. Returns whether there was one.
+    /// `args` have the names of the parameters of the trait function.
     fn report_delegated_self(&mut self, callee: ExprId, local: LocalId, args: &[Arg]) -> bool {
         let program = self.program;
         let params: Vec<SmolStr> = args

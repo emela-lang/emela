@@ -73,6 +73,34 @@ handler Picks(first: Bool): Pick {
   fn pick by if self.first { |a, _| a } else { |_, b| b }
 }
 
+effect Note {
+  fn note(text: String) -> ()
+}
+
+handler Notes: Note {
+  fn note(text) {
+    dbg(text)
+    ()
+  }
+}
+
+# The type of e takes a value that records a capability.
+type Noted(base: Int, note: use Note)
+
+const NOTED_SUM: fn(Noted, Int) -> Int = |noted, n| noted.base + n
+
+fn noted_sum() -> fn(Noted, Int) -> Int { NOTED_SUM }
+
+trait Sum {
+  fn constant(self, n: Int) -> Int
+  fn returned(self, n: Int) -> Int
+}
+
+impl Noted: Sum {
+  fn constant by NOTED_SUM
+  fn returned by noted_sum()
+}
+
 fn run(store: use Store[Int, String], values: use Queue[String]) {
   dbg(store.get(1))
   dbg(store.get(0))
@@ -96,6 +124,11 @@ fn main() {
       dbg(p.text(2))
       dbg(p.pick(1, 2))
     }
+  }
+  with note = Notes {
+    noted = Noted(10, note)
+    dbg(noted.constant(1))
+    dbg(noted.returned(2))
   }
   with values = Queue[String](capacity: 1) {
     with memory = Memory(values, "v") {
