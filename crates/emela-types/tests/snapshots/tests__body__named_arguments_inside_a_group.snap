@@ -1,0 +1,19 @@
+---
+source: crates/emela-types/tests/body.rs
+expression: "run(r#\"\nfn count(n: Int, acc: Int) -> Int {\n  if n == 0 { acc } else { count(n - 1, acc: acc + 1) }\n}\n\nfn even(n: Int, yes: String, no: String) {\n  if n == 0 { yes } else { odd(n - 1, no:, yes:) }\n}\n\nfn odd(n: Int, yes: String, no: String) {\n  if n == 0 { no } else { even(no:, yes:, n: n - 1) }\n}\n\nfn wrong(n: Int, acc: Int) -> Int {\n  if n == 0 { acc } else { wrong(n - 1, sum: acc) }\n}\n\"#)"
+---
+count: fn(Int, Int) -> Int
+  n: Int
+  acc: Int
+even: fn(Int, String, String) -> String
+  n: Int
+  yes: String
+  no: String
+odd: fn(Int, String, String) -> String
+  n: Int
+  yes: String
+  no: String
+wrong: fn(Int, Int) -> Int
+  n: Int
+  acc: Int
+`sum` UnknownLabel { callee: "wrong", label: "sum" }

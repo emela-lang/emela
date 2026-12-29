@@ -83,7 +83,7 @@ impl BodyInfer<'_> {
                     let Some(body) = fn_parts(program, def).and_then(|p| p.body) else {
                         continue;
                     };
-                    let declared = match self.def_ty(def).map(|ty| self.ctx.shallow_resolve(&ty)) {
+                    let declared = match self.def_ty(def).map(|ty| self.ctx.shallow_resolved(ty)) {
                         Some(Ty::Fn(f)) => f.fails,
                         _ => continue,
                     };
@@ -555,12 +555,13 @@ impl BodyInfer<'_> {
     /// The callee function type's E. If a single-error type parameter is instantiated with a
     /// non-error type, pushes E3202 at `span` (the call expression).
     fn callee_fails(&mut self, callee: ExprId, span: Span) -> Row {
-        let ty = self.exprs.get(callee).cloned().unwrap_or(Ty::Error);
-        let Ty::Fn(f) = self.ctx.shallow_resolve(&ty) else {
-            return Row::empty();
+        let ty = self.exprs.get(callee);
+        let fails = match ty.map(|ty| self.ctx.shallow_resolve(ty)).as_deref() {
+            Some(Ty::Fn(f)) => f.fails.clone(),
+            _ => return Row::empty(),
         };
         let mut row = Row::empty();
-        for e in f.fails.elems() {
+        for e in fails.elems() {
             if let RowElem::Of(ty) = e {
                 let ty = self.ctx.resolve(ty);
                 if !self.is_error_ty(&ty) {
@@ -1203,7 +1204,7 @@ impl BodyInfer<'_> {
     /// Collects set variables in negative positions (the E and R of function-typed parameters).
     /// Inside type arguments of named types, both positions count.
     fn negative_row_vars(&mut self, ty: &Ty, positive: bool, out: &mut Vec<RowVar>) {
-        match self.ctx.shallow_resolve(ty) {
+        match &*self.ctx.shallow_resolve(ty) {
             Ty::Fn(f) => {
                 if !positive {
                     for v in f.fails.vars().chain(f.uses.vars()) {
@@ -1218,7 +1219,7 @@ impl BodyInfer<'_> {
                 self.negative_row_vars(&f.ret, positive, out);
             }
             Ty::Named(_, args) => {
-                for a in &args {
+                for a in args {
                     self.negative_row_vars(a, false, out);
                     self.negative_row_vars(a, true, out);
                 }
@@ -1232,9 +1233,9 @@ impl BodyInfer<'_> {
                     }
                 }
             }
-            Ty::List(elem) => self.negative_row_vars(&elem, positive, out),
+            Ty::List(elem) => self.negative_row_vars(elem, positive, out),
             Ty::Tuple(elems) => {
-                for e in &elems {
+                for e in elems {
                     self.negative_row_vars(e, positive, out);
                 }
             }
@@ -1408,6 +1409,14 @@ impl BodyInfer<'_> {
         let cons = &self.ty_table.cons;
         let async_io = cons.async_io;
         for (origin, mut elems) in self.group_by_origin(&rows, body, missing) {
+            // The mistake in the type arguments of the effect is already reported.
+            elems.retain(|e| match e {
+                RowElem::Tag(t) => !t.args.contains(&Ty::Error),
+                _ => true,
+            });
+            if elems.is_empty() {
+                continue;
+            }
             // Async has Io (`[effect.async]`), so it is reported alone.
             let has = |def: DefId| {
                 elems
@@ -1603,10 +1612,10 @@ impl BodyInfer<'_> {
     /// Each expression's E (R if `kind` says so), with set variables solved.
     pub(super) fn resolved_rows(&mut self, kind: SetKind) -> SparseMap<ExprId, Row> {
         let table = match kind {
-            SetKind::Errors => self.expr_rows.clone(),
-            SetKind::Effects | SetKind::Caps => self.expr_effects.clone(),
+            SetKind::Errors => &self.expr_rows,
+            SetKind::Effects | SetKind::Caps => &self.expr_effects,
         };
-        let mut rows: SparseMap<ExprId, Row> = SparseMap::default();
+        let mut rows = SparseMap::default();
         for (expr, row) in table.iter() {
             rows.insert(expr, self.ctx.resolve_row(row));
         }
@@ -1686,10 +1695,10 @@ impl BodyInfer<'_> {
         }
     }
 
-    /// The first bound item of the effect of `elem` in a `with` on the way from `expr` to the
+    /// The first bound item that opens a handler of the effect of `elem` in a `with` on the way from `expr` to the
     /// origin of `elem` ([`Self::origin_of`]), searched for as [`Self::under_platform`] does. A
-    /// bound item provides nothing by name (`[effect.with]`), so E4301 names it. The search stays
-    /// inside the body being reported.
+    /// bound item provides nothing by name (`[effect.with]`), so E4301 names it, but not an item
+    /// `x = E`, which requires the effect. The search stays inside the body being reported.
     fn bound_provider(
         &self,
         rows: &SparseMap<ExprId, Row>,
@@ -1714,7 +1723,8 @@ impl BodyInfer<'_> {
                 let found = entries.iter().find_map(|e| {
                     let item = &handlers[e.origin];
                     let local = item.bind?;
-                    (!e.named && e.effect.def == tag.def).then(|| BoundItem {
+                    let opens = !matches!(e.supplier, crate::decl::layer::Supplier::Effect(_));
+                    (opens && !e.named && e.effect.def == tag.def).then(|| BoundItem {
                         span: item.span,
                         name: program.locals[local].name.clone(),
                         effect: program.defs[tag.def].name.clone(),

@@ -1,0 +1,22 @@
+# `fn name by e` in an impl, a handler and an inner handler (`[trait.impl]`, `[effect.handler]`).
+impl MyFloat: Ord {
+  fn compare by compare_my_float
+}
+
+impl Wrapper: Service {
+  fn query by self.inner.query
+  fn by by |a, by| a.run(by)
+  fn pick by if flag { first } else { second }
+}
+
+handler Logging(inner: use Files): Files {
+  init(inner: use Files) { Self(inner:) }
+
+  fn read by (use Files).read
+
+  handler Open(file: use File): File {
+    fn next by self.file
+      .next
+    fn close(by) { by }
+  }
+}
