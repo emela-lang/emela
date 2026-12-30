@@ -1,0 +1,9 @@
+enum Signal {
+  Wait, ## allowed to cross
+  Go
+}
+
+fn signal() -> Signal { Go }
+
+@external(js, "./source.mjs", "today")
+fn today() -> Int uses ProcessHost # calendar
