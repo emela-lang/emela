@@ -944,6 +944,12 @@ fn results_of_a_function() {
     let mut f = parts(&mut m, good(), |_| {});
     f.results.as_mut().unwrap().push(TypeId::UNIT);
     assert_eq!(kinds(&m, &f), [ErrorKind::SeveralResults, mismatch]);
+    let mut f = parts(&mut m, vec![], |_| {});
+    f.results = Some(vec![]);
+    assert_eq!(kinds(&m, &f), [ErrorKind::SeveralResults]);
+    let mut f = parts(&mut m, vec![Const::Bool(true).into()], |_| {});
+    f.results = Some(vec![TypeId::BOOL]);
+    assert_eq!(kinds(&m, &f), []);
 }
 
 #[test]

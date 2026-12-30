@@ -493,7 +493,12 @@ impl Checker<'_> {
             return if ret == Repr::Void { vec![] } else { vec![ret] };
         };
         let reprs: Vec<Repr> = results.iter().map(|&t| repr_of(self.core, t)).collect();
-        if reprs.contains(&Repr::Void) {
+        if reprs.is_empty() {
+            self.error(
+                ErrorKind::SeveralResults,
+                format!("results of {} cannot be empty", f.name),
+            );
+        } else if reprs.contains(&Repr::Void) {
             self.error(
                 ErrorKind::SeveralResults,
                 format!("a result of {} without representation", f.name),
@@ -1172,8 +1177,14 @@ impl Checker<'_> {
                     _ => Repr::Ref,
                 })
             }
-            Value::FnRef(_) => {
+            Value::FnRef(id) => {
                 self.stage_at_most(Stage::Flow, "a function reference");
+                if self.m.functions[*id].results.is_some() {
+                    self.error(
+                        ErrorKind::SeveralResults,
+                        "a function with several results cannot be taken as a value".into(),
+                    );
+                }
                 Expect::Exactly(Repr::Ref)
             }
             Value::MakeClosure { function, captures } => {
