@@ -875,6 +875,29 @@ fn passes[T](x: T) -> Int {{
     )));
 }
 
+/// The same where the sets of a group are solved again (`body/nested.rs`) and the one inside a type
+/// argument, the one of `both`, comes out in another order.
+#[test]
+fn sets_inside_effects_of_a_group_in_another_order() {
+    insta::assert_snapshot!(render_effects(&format!(
+        r#"{FUNCTION_STATE}
+fn both[T](x: T) -> () uses {{ State[String], State[T] }} {{
+  put("a")
+  put(x)
+}}
+
+fn first[T](x: T, n: Int) -> () {{
+  put(|| both(x))
+  with State(|| ()) {{ second(x, n) }}
+}}
+
+fn second[T](x: T, n: Int) -> () {{
+  if n > 0 {{ put(|| first(x, n - 1)) }}
+}}
+"#
+    )));
+}
+
 /// Like `set_containing_itself`, where the set goes through references between definitions of a
 /// group: as it is, as the set of a function that one passes to another, also when that one puts it
 /// two levels deep, and as the set of a function taken from a `State`. One definition can also have

@@ -278,6 +278,27 @@ fn bound_may_override() { with Fixed, x = Pass { x.get() + 1 } }
     ));
 }
 
+/// The elements of a set have no order, also inside a type argument: `both` has one effect.
+#[test]
+fn sets_in_another_order() {
+    insta::assert_snapshot!(repo(
+        r#"
+fn count_first() -> () uses { State[Int], State[String] } { () }
+
+fn text_first() -> () uses { State[String], State[Int] } { () }
+
+fn put[A](value: A) -> () uses { State[A] } { (use State[A]).set(value) }
+
+fn both() {
+  put(count_first)
+  put(text_first)
+}
+
+fn provided() { with Pass { both() } }
+"#
+    ));
+}
+
 /// The items of a layer determine their type arguments from the arguments of init, or write
 /// them (`[effect.layer]`); otherwise E4107.
 #[test]
