@@ -96,7 +96,9 @@ fn candidates(m: &Module) -> FxHashMap<FieldRef, TypeId> {
             continue;
         }
         for (i, &ty) in variant.tys.iter().enumerate() {
+            // A field that holds its content already may hold a cell that is itself the content.
             if let Type::Cell(content) = m.core.ty(ty)
+                && !variant.mutable.contains(&i)
                 && u16::try_from(i).is_ok()
             {
                 out.insert((id, i), *content);

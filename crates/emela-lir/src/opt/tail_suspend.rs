@@ -57,14 +57,25 @@ pub(crate) fn tail_suspensions(m: &Module, f: &Function) -> FxHashSet<StmtId> {
     if f.suspends
         && let Some(body) = f.body
     {
-        sequence(m, f, body, false, &mut out);
+        sequence(m, f, body, false, &mut FxHashSet::default(), &mut out);
     }
     out
 }
 
 /// Looks at the last statement of the sequence. `returned`: the function returns what the sequence
-/// yields.
-fn sequence(m: &Module, f: &Function, id: SeqId, returned: bool, out: &mut FxHashSet<StmtId>) {
+/// yields. `seen` ends the walk in a function whose sequences are not a tree: the verifier asks
+/// before it has checked that.
+fn sequence(
+    m: &Module,
+    f: &Function,
+    id: SeqId,
+    returned: bool,
+    seen: &mut FxHashSet<SeqId>,
+    out: &mut FxHashSet<StmtId>,
+) {
+    if !seen.insert(id) {
+        return;
+    }
     let seq = &f.seqs[id];
     let result = match &seq.term {
         Term::Return(v) => v,
@@ -96,8 +107,8 @@ fn sequence(m: &Module, f: &Function, id: SeqId, returned: bool, out: &mut FxHas
         Stmt::If {
             dst, then, else_, ..
         } if gives(result.as_ref(), *dst) => {
-            sequence(m, f, *then, true, out);
-            sequence(m, f, *else_, true, out);
+            sequence(m, f, *then, true, seen, out);
+            sequence(m, f, *else_, true, seen, out);
         }
         Stmt::Switch {
             dst,
@@ -106,11 +117,11 @@ fn sequence(m: &Module, f: &Function, id: SeqId, returned: bool, out: &mut FxHas
             ..
         } if gives(result.as_ref(), *dst) => {
             for body in cases.iter().map(|c| c.body).chain(*default) {
-                sequence(m, f, body, true, out);
+                sequence(m, f, body, true, seen, out);
             }
         }
         Stmt::Block { dst, body, .. } if gives(result.as_ref(), *dst) => {
-            sequence(m, f, *body, true, out);
+            sequence(m, f, *body, true, seen, out);
         }
         _ => {}
     }

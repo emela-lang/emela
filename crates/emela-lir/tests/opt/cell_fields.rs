@@ -160,8 +160,14 @@ struct Record {
 }
 
 fn record() -> Record {
+    record_with(|_| TypeId::INT)
+}
+
+/// The record with a cell of another content.
+fn record_with(content: impl FnOnce(&mut CoreModule) -> TypeId) -> Record {
     let mut core = CoreModule::new();
-    let cell = core.types.intern(Type::Cell(TypeId::INT));
+    let content = content(&mut core);
+    let cell = core.types.intern(Type::Cell(content));
     let enum_id: EnumId = core.add_enum(EnumDef {
         name: "R".to_owned(),
         params: 0,
@@ -243,8 +249,10 @@ fn run(r: Record, build: impl FnOnce(&Record, &mut FnBuilder<'_>)) -> (u32, Stri
     let stats = run_mid_with(&mut m, Options { rules });
     verify(&m).unwrap_or_else(|errors| panic!("{errors:?}"));
     // Nothing is left to do.
+    let text = dump(&m);
     assert_eq!(run_mid_with(&mut m, Options { rules }).cell_fields, 0);
-    (stats.cell_fields, dump(&m))
+    assert_eq!(dump(&m), text);
+    (stats.cell_fields, text)
 }
 
 #[test]
@@ -267,6 +275,40 @@ fn a_cell_of_a_record_becomes_the_field() {
     assert!(!text.contains("$Cell"), "{text}");
     assert!(text.contains("$Field.get#1(r%"), "{text}");
     assert!(text.contains("$Field.set#1(r%"), "{text}");
+}
+
+/// Only the outer cell goes into the record, and the second run of `run` leaves the inner one, which
+/// is the content of the field now.
+#[test]
+fn a_cell_in_the_cell_stays() {
+    let mut inner = TypeId::INT;
+    let r = record_with(|core| {
+        inner = core.types.intern(Type::Cell(TypeId::INT));
+        inner
+    });
+    let new = |arg: Operand| Value::Builtin {
+        op: Builtin::CellNew,
+        args: vec![arg],
+    };
+    let (changed, text) = run(r, |r, b| {
+        let a = b.assign("a", inner, new(Const::Int(0).into()));
+        let c = b.assign("c", r.cell, new(a.into()));
+        let v = b.assign("r", r.ty, r.make(c));
+        let outer = r.count(b, v);
+        let held = b.assign(
+            "held",
+            inner,
+            Value::Builtin {
+                op: Builtin::CellGet,
+                args: vec![outer.into()],
+            },
+        );
+        read(b, held);
+        b.term(Term::Return(None));
+    });
+    assert_eq!(changed, 1);
+    assert_eq!(text.matches("$Cell.new").count(), 1, "{text}");
+    assert_eq!(text.matches("$Cell.get").count(), 1, "{text}");
 }
 
 /// The records that the loop makes share one cell.
