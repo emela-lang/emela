@@ -9,8 +9,8 @@ use emela_syntax::{SyntaxElement, SyntaxNode, SyntaxToken, rewrite};
 use pretty::RcDoc;
 
 use super::{
-    Doc, HUGE, INDENT, Printer, child_token, first_significant_token, has_newline_child, render,
-    significant_children, text,
+    Doc, HUGE, INDENT, Pieces, Printer, child_token, first_significant_token, has_newline_child,
+    render, significant_children, text,
 };
 use crate::comments::{has_comments, has_comments_outside_blocks};
 
@@ -164,18 +164,18 @@ impl Printer {
 
     /// A variant. Each attribute goes on its own line above the name (`@tag("open")⏎Open`).
     pub(super) fn variant(&mut self, node: &SyntaxNode) -> Doc {
-        let mut out = RcDoc::nil();
+        let mut out = Pieces::default();
         for child in significant_children(node) {
             let doc = match &child {
                 rowan::NodeOrToken::Token(t) => self.tok(t),
                 rowan::NodeOrToken::Node(n) => self.node(n),
             };
-            out = out.append(doc);
+            out.push(doc);
             if child.kind() == ANNOTATION {
-                out = out.append(self.hard());
+                out.push(self.hard());
             }
         }
-        out
+        out.join()
     }
 
     /// Puts a space between children when `space(prev, cur)` is true.
@@ -184,22 +184,22 @@ impl Printer {
         node: &SyntaxNode,
         space: impl Fn(SyntaxKind, SyntaxKind) -> bool,
     ) -> Doc {
-        let mut out = RcDoc::nil();
+        let mut out = Pieces::default();
         let mut prev = None;
         for child in significant_children(node) {
             if let Some(p) = prev
                 && space(p, child.kind())
             {
-                out = out.append(self.space());
+                out.push(self.space());
             }
             prev = Some(child.kind());
             let doc = match child {
                 rowan::NodeOrToken::Token(t) => self.tok(&t),
                 rowan::NodeOrToken::Node(n) => self.node(&n),
             };
-            out = out.append(doc);
+            out.push(doc);
         }
-        out
+        out.join()
     }
 
     /// For nodes the printer does not expect. Prints the source text as is and marks the
@@ -236,7 +236,7 @@ impl Printer {
             .filter(|e| e.kind() == STRING_TEXT)
             .map(|e| e.text_range() - first.text_range().start())
             .collect();
-        let mut out = RcDoc::nil();
+        let mut out = Pieces::default();
         let mut at = rowan::TextSize::new(0);
         for (i, line) in source[usize::from(start)..].split('\n').enumerate() {
             let in_string = i > 0
@@ -247,21 +247,21 @@ impl Printer {
             // Only the CR of a CR LF is not part of the value of a string.
             let mut line = line.strip_suffix('\r').unwrap_or(line);
             if in_string {
-                out = out.append(super::from_column_0(text(line)));
+                out.push(super::from_column_0(text(line)));
                 continue;
             }
             if i > 0 {
-                out = out.append(RcDoc::hardline());
+                out.push(RcDoc::hardline());
                 let spaces = line.len() - line.trim_start_matches(' ').len();
                 line = &line[spaces.min(dedent)..];
             }
-            out = out.append(text(line));
+            out.push(text(line));
         }
         self.at_break = false;
-        match last {
-            Some(last) => out.append(self.trailing(&last)),
-            None => out,
+        if let Some(last) = last {
+            out.push(self.trailing(&last));
         }
+        out.join()
     }
 
     /// `{ stmt NL ... }`. A one-line source (at most one statement) stays on one line while it
@@ -275,16 +275,16 @@ impl Printer {
         // A trailing comment after `{` forces a newline here.
         let forced = self.pending;
         let first_break = self.brk(multi);
-        let mut body = RcDoc::nil();
+        let mut body = Pieces::default();
         let stmts: Vec<_> = node.children().collect();
         for (i, stmt) in stmts.iter().enumerate() {
             if i > 0 {
-                body = body.append(self.hard());
+                body.push(self.hard());
             }
             if let Some(first) = first_significant_token(stmt) {
-                body = body.append(self.leading_lines(&first, i == 0));
+                body.push(self.leading_lines(&first, i == 0));
             }
-            body = body.append(self.node(stmt));
+            body.push(self.node(stmt));
         }
         let close_token = child_token(node, R_BRACE);
         let mut has_closing = false;
@@ -293,7 +293,7 @@ impl Printer {
             has_closing = items
                 .iter()
                 .any(|l| matches!(l, crate::comments::Leading::Comment(_)));
-            body = body.append(self.closing_comments(items, !stmts.is_empty()));
+            body.push(self.closing_comments(items, !stmts.is_empty()));
         }
         let last_break = self.brk(multi);
         let close = match &close_token {
@@ -303,7 +303,7 @@ impl Printer {
         BlockDoc {
             open,
             first_break,
-            body,
+            body: body.join(),
             last_break,
             close,
             empty: stmts.is_empty() && !has_closing && !forced,
@@ -557,32 +557,34 @@ impl Printer {
             None => paren("("),
         };
         let n = items.len();
-        let mut inner = RcDoc::nil();
+        let mut inner = Pieces::default();
         for (i, (item, comma)) in items.iter().enumerate() {
             let brk = if i == 0 { self.line_() } else { self.line() };
             let lead = match first_significant_token(item) {
                 Some(t) => self.leading_in_list(&t),
                 None => RcDoc::nil(),
             };
-            inner = inner.append(brk).append(lead).append(self.node(item));
+            inner.push(brk);
+            inner.push(lead);
+            inner.push(self.node(item));
             let last = i + 1 == n;
-            inner = match (comma, last) {
-                (Some(c), false) => inner.append(self.tok(c)),
-                (Some(c), true) => inner.append(self.tok_as(c, paren(","))),
+            match (comma, last) {
+                (Some(c), false) => inner.push(self.tok(c)),
+                (Some(c), true) => inner.push(self.tok_as(c, paren(","))),
                 // A comma cannot follow a trailing comment, which breaks the list anyway.
-                (None, true) if self.pending => inner,
-                (None, true) => inner.append(paren(",")),
-                (None, false) => inner,
-            };
+                (None, true) if self.pending => {}
+                (None, true) => inner.push(paren(",")),
+                (None, false) => {}
+            }
         }
         if let Some(t) = &close {
             let items = self.take_leading(t);
-            inner = inner.append(self.closing_comments(items, n > 0));
+            inner.push(self.closing_comments(items, n > 0));
             // A comment trailing the closing parenthesis ends the header's line, so it
             // belongs inside the parentheses: printed after `)`, the group could stay flat
             // without them and break only on the next format (#1671).
             let held = self.hold_trailing(t);
-            inner = inner.append(self.print_trailing(held));
+            inner.push(self.print_trailing(held));
         }
         let end = self.line_();
         let close_doc = match &close {
@@ -590,7 +592,7 @@ impl Printer {
             None => paren(")"),
         };
         open_doc
-            .append(inner.nest(INDENT))
+            .append(inner.join().nest(INDENT))
             .append(end)
             .append(close_doc)
             .group()
@@ -694,14 +696,16 @@ impl Printer {
                     // has no trailing comment of its own.
                     let mut held = std::mem::take(&mut self.param_comments);
                     held.extend(tail);
-                    let mut tail_doc = RcDoc::nil();
+                    let mut tail_doc = Pieces::default();
                     for (i, comment) in held.iter().enumerate() {
                         if i == 0 && !after_body {
-                            tail_doc = tail_doc.append(" ").append(text(comment));
+                            tail_doc.push(text(" "));
                         } else {
-                            tail_doc = tail_doc.append(RcDoc::hardline()).append(text(comment));
+                            tail_doc.push(RcDoc::hardline());
                         }
+                        tail_doc.push(text(comment));
                     }
+                    let tail_doc = tail_doc.join();
                     if !held.is_empty() {
                         self.pending = true;
                     }
@@ -737,7 +741,7 @@ impl Printer {
             .iter()
             .find_map(|c| c.as_token())
             .is_some_and(|t| t.kind() == L_PAREN);
-        let mut out = RcDoc::nil();
+        let mut out = Pieces::default();
         for (i, child) in children.iter().enumerate() {
             match child {
                 rowan::NodeOrToken::Token(t) => {
@@ -757,7 +761,7 @@ impl Printer {
                         self.param_comments.extend(leading);
                         let held = self.hold_trailing(t);
                         self.param_comments.extend(held);
-                        out = out.append(self.tok_as(t, doc));
+                        out.push(self.tok_as(t, doc));
                     } else if closing && empty {
                         // The second `|` of `| |`: printing it would consume the pending
                         // newline after a comment on the first `|`, and the space before
@@ -767,29 +771,31 @@ impl Printer {
                         let was_pending = self.pending;
                         let leading = self.hold_leading(t);
                         let trailing = self.hold_trailing(t);
-                        let mut doc = RcDoc::nil();
+                        let mut doc = Pieces::default();
                         for c in &leading {
-                            doc = doc.append(RcDoc::hardline()).append(text(c));
+                            doc.push(RcDoc::hardline());
+                            doc.push(text(c));
                         }
                         for (i, c) in trailing.iter().enumerate() {
                             if i == 0 && leading.is_empty() && !was_pending {
-                                doc = doc.append(" ").append(text(c));
+                                doc.push(text(" "));
                             } else {
-                                doc = doc.append(RcDoc::hardline()).append(text(c));
+                                doc.push(RcDoc::hardline());
                             }
+                            doc.push(text(c));
                         }
                         if was_pending || !leading.is_empty() || !trailing.is_empty() {
                             self.pending = true;
                         }
-                        out = out.append(doc);
+                        out.push(doc.join());
                     } else {
-                        out = out.append(self.tok_as(t, doc));
+                        out.push(self.tok_as(t, doc));
                     }
                 }
-                rowan::NodeOrToken::Node(n) => out = out.append(self.closure_param(n, old_form)),
+                rowan::NodeOrToken::Node(n) => out.push(self.closure_param(n, old_form)),
             }
         }
-        out
+        out.join()
     }
 
     fn closure_param(&mut self, node: &SyntaxNode, hold_comments: bool) -> Doc {
@@ -854,11 +860,15 @@ impl Printer {
         if init.iter().any(|e| Self::flat_width(e).is_none()) {
             return normal;
         }
-        let mut hug = parts.open.clone();
+        let mut hug = Pieces::default();
+        hug.push(parts.open.clone());
         for e in init {
-            hug = hug.append(e.clone()).append(" ");
+            hug.push(e.clone());
+            hug.push(text(" "));
         }
-        hug = hug.append(hugged).append(parts.close.clone());
+        hug.push(hugged);
+        hug.push(parts.close.clone());
+        let hug = hug.join();
         let flat = Self::flat_width(&normal);
         let head = Self::first_line_width(&hug);
         let width = self.width();
@@ -922,16 +932,16 @@ impl Printer {
     /// The pieces of a multiline string `"""` are printed verbatim.
     pub(super) fn string(&mut self, node: &SyntaxNode) -> Doc {
         let multiline = child_token(node, TRIPLE_QUOTE).is_some();
-        let mut out = RcDoc::nil();
+        let mut out = Pieces::default();
         for child in significant_children(node) {
             let doc = match child {
                 rowan::NodeOrToken::Token(t) if multiline => self.raw_tok(&t),
                 rowan::NodeOrToken::Token(t) => self.tok(&t),
                 rowan::NodeOrToken::Node(n) => self.node(&n),
             };
-            out = out.append(doc);
+            out.push(doc);
         }
-        out
+        out.join()
     }
 
     /// A chain of operators of equal strength. When it breaks, each operator starts a line,
@@ -1102,33 +1112,33 @@ fn aligned_arms(arms: &[ArmDoc], indent: usize, width: usize) -> Doc {
             None => break 0,
         }
     };
-    let mut out = RcDoc::nil();
+    let mut out = Pieces::default();
     for (arm, on) in arms.iter().zip(aligned) {
-        out = out.append(arm.pre.clone()).append(arm.head.clone());
-        out = match (on, arm.widths) {
-            (true, Some((h, _))) => out.append(" ".repeat(column - h + 1)),
-            _ => out.append(arm.gap.clone()),
-        };
-        out = out
-            .append(arm.arrow.clone())
-            .append(arm.after_arrow.clone())
-            .append(arm.body.clone());
+        out.push(arm.pre.clone());
+        out.push(arm.head.clone());
+        out.push(match (on, arm.widths) {
+            (true, Some((h, _))) => text(&" ".repeat(column - h + 1)),
+            _ => arm.gap.clone(),
+        });
+        out.push(arm.arrow.clone());
+        out.push(arm.after_arrow.clone());
+        out.push(arm.body.clone());
     }
-    out
+    out.join()
 }
 
 /// Freezes the shape rendered with no width limit. Forced newlines remain, and following lines
 /// are indented relative to the current indentation.
 pub(crate) fn unbreakable(doc: &Doc) -> Doc {
     let rendered = render(doc, HUGE);
-    let mut out = RcDoc::nil();
+    let mut out = Pieces::default();
     for (i, line) in rendered.split('\n').enumerate() {
         if i > 0 {
-            out = out.append(RcDoc::hardline());
+            out.push(RcDoc::hardline());
         }
-        out = out.append(text(line));
+        out.push(text(line));
     }
-    out
+    out.join()
 }
 
 fn bin_op(node: &SyntaxNode) -> Option<SyntaxToken> {
