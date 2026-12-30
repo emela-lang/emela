@@ -269,3 +269,15 @@ fn selects_versions_over_the_proxy() {
         [v("v1.1.0"), v("v1.3.0")]
     );
 }
+
+/// The version limit applies to the files (`[module.pome]`). The HTTP
+/// response also has to accommodate the archive headers and padding.
+#[test]
+fn archive_limits_are_in_mebibytes() {
+    use emela_pome::fetch::archive::{MAX_FILES, MAX_TREE_BYTES};
+    use emela_pome::fetch::transport::MAX_BODY_BYTES;
+    const MIB: u64 = 1 << 20;
+    assert_eq!(MAX_FILES, 10_000);
+    assert_eq!(MAX_TREE_BYTES, 32 * MIB);
+    assert_eq!(MAX_BODY_BYTES, 64 * MIB);
+}
