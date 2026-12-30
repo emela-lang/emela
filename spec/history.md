@@ -2,6 +2,10 @@
 
 This is the record of changes to the specification. New entries are added at the top. Each entry names the sections it changed. A number without a repository (`#1034`) is a pull request of emela-lang/emela, where the specification was kept until 2026-12; later entries name the pull request of emela-lang/spec.
 
+## 2026-12-30 (scoped with, a with whose body is the rest of its block)
+
+- `[intro.experimental]`, `[grammar.expr]`, `[kw.contextual]`, `[fn.block]`, `[fn.loop]`, `[effect.with]`, `[fmt.block]`, `[diag.list]`: A statement `scoped with items`, whose body is the rest of its block. It lands as the experimental feature `scoped-with`. ```emel fn main() { scoped with hits = State(0), ConsoleLogger log <- Logger hits.update(|n| n + 1) scoped with misses = State(hits.get() * 10) log.info("#{hits.get()} #{misses.get()}") } ``` means ```emel fn main() { with hits = State(0), ConsoleLogger { log <- Logger hits.update(|n| n + 1) with misses = State(hits.get() * 10) { log.info("#{hits.get()} #{misses.get()}") } } } ``` Adopted in the proposal `scoped-with` (emela-lang/spec#107).
+
 ## 2026-12-30 (Hosts with an event loop of their own on the native target)
 
 - `[ext.c-host]`, `[target.native.event-loop]`: `emela.h` gets two functions. With them, a C host that has an event loop of its own, that of a window for example, can run it on the runtime's thread, while timers, file descriptors and fibers of the program go on. ```c bool em_run_ready(void); typedef struct em_wait { int fd; bool writes; } em_wait; size_t em_waits(em_wait *to, size_t cap, int64_t *ms); ``` No Emela source changes. Adopted in the proposal `host-event-loop` (emela-lang/spec#98).
