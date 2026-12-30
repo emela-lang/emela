@@ -700,7 +700,8 @@ fn undeclared(n: Int) {
 }
 
 /// An effect set that contains itself through the type argument of one of its effects has no
-/// finite type (E3002): `A = fn() -> Bool uses { Sink[A] }` (#1124).
+/// finite type (E3002): `A = fn() -> Bool uses { Sink[A] }` (#1124). `no_with` has one, since the
+/// function `g` itself does not need the Sink that the other argument needs.
 #[test]
 fn set_containing_itself() {
     insta::assert_snapshot!(render_effects(
@@ -719,9 +720,90 @@ fn use_same[A](x: A, y: A) -> Bool uses { Sink[A] } {
   put_it(y)
 }
 
+fn change[A](x: A, f: fn(A) -> A) -> A { f(x) }
+
+fn wrapped() {
+  g = || False
+  change(g, |f| || put_it(f))
+}
+
 fn no_with() {
   g = || False
   use_same(g, || put_it(g))
+}
+"#
+    ));
+}
+
+/// A function value can be used where a larger E or R is expected (`[type.rules]`), whether it is
+/// a name, the result of a call or a field, and in any order of the arguments. Only that use gets
+/// the larger set: `reused` calls `f` where there is no Clock.
+#[test]
+fn uses_of_a_function_value_widen_apart() {
+    insta::assert_snapshot!(render_effects(
+        r#"
+effect Clock {
+  fn now() -> Int
+}
+
+effect Name {
+  fn name() -> String
+}
+
+handler Fixed: Clock {
+  fn now() { 7 }
+}
+
+handler Ann: Name {
+  fn name() { "Ann" }
+}
+
+error Oops
+
+type Job(run: fn() -> Int)
+
+fn now() -> Int uses { Clock } {
+  clock <- Clock
+  clock.now()
+}
+
+fn oops() -> Int fails Oops { fail Oops }
+
+fn one() -> fn() -> Int { || 1 }
+
+fn work(job: Job) -> fn() -> Int { job.run }
+
+fn pair[A](a: A, b: A) -> (A, A) { (a, b) }
+
+fn named() {
+  f = one()
+  (pair(f, now), pair(f, oops))
+}
+
+fn called() { (pair(one(), now), pair(now, one()), pair(one(), oops)) }
+
+fn fields(job: Job) { (pair(job.run, now), pair(job.work(), now)) }
+
+fn branches(b: Bool) { pair(if b { one() } else { now }, oops) }
+
+fn listed() { [one(), now, oops] }
+
+fn inside(b: Bool) { if b { [(one(), 1)] } else { [(now, 2)] } }
+
+fn inside_a_name(b: Bool) {
+  fs = [one()]
+  gs = (one(), 1)
+  (if b { fs } else { [now] }, [gs, (oops, 2)])
+}
+
+fn makers() { [|| one(), || now] }
+
+fn or_default() { Some(one()).or(now) }
+
+fn reused() -> Int {
+  f = || 1
+  with Fixed { _ = pair(f, now) }
+  with Ann { f() }
 }
 "#
     ));

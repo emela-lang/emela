@@ -2141,14 +2141,11 @@ fn put_it[A](x: A) -> Bool uses { Sink[A] } {
   s.put(x)
 }
 
-fn use_same[A](x: A, y: A) -> Bool uses { Sink[A] } {
-  put_it(x)
-  put_it(y)
-}
+fn change[A](x: A, f: fn(A) -> A) -> A { f(x) }
 
 fn no_with() {
   g = || False
-  use_same(g, || put_it(g))
+  change(g, |f| || put_it(f))
 }
 "#,
         )],

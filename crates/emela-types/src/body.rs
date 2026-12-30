@@ -1264,10 +1264,13 @@ impl<'a> BodyInfer<'a> {
             }
             ExprKind::Path(Res::Err) => Ty::Error,
             ExprKind::Block(block) => self.infer_block(block, e.span, expected),
-            ExprKind::Call { callee, args } => match program.delegations.get(expr) {
-                Some(&by) => self.infer_delegation(expr, by, *callee, args, e.span),
-                None => self.infer_call(expr, *callee, args, e.span),
-            },
+            ExprKind::Call { callee, args } => {
+                let ty = match program.delegations.get(expr) {
+                    Some(&by) => self.infer_delegation(expr, by, *callee, args, e.span),
+                    None => self.infer_call(expr, *callee, args, e.span),
+                };
+                self.open_fails(ty)
+            }
             ExprKind::If {
                 cond,
                 then_branch,
@@ -1276,7 +1279,10 @@ impl<'a> BodyInfer<'a> {
             ExprKind::Match { scrutinee, arms } => self.infer_match(*scrutinee, arms, expected),
             ExprKind::Binary { op, lhs, rhs } => self.infer_binary(expr, *op, *lhs, *rhs, e.span),
             ExprKind::Unary { op, operand } => self.infer_unary(*op, *operand, e.span),
-            ExprKind::Divert(operand) => self.infer_divert(expr, *operand),
+            ExprKind::Divert(operand) => {
+                let ty = self.infer_divert(expr, *operand);
+                self.open_fails(ty)
+            }
             ExprKind::Rejoin {
                 expr: operand,
                 error,
@@ -1285,7 +1291,10 @@ impl<'a> BodyInfer<'a> {
                 self.infer_lambda(expr, params, *body, e.span, expected)
             }
             ExprKind::List { elems, rest } => self.infer_list(elems, *rest, e.span, expected),
-            ExprKind::Field { base, name } => self.infer_field(expr, *base, name),
+            ExprKind::Field { base, name } => {
+                let ty = self.infer_field(expr, *base, name);
+                self.open_fails(ty)
+            }
             ExprKind::Interpolated(parts) => {
                 for part in parts {
                     if let StrPart::Interp(expr) = part {
@@ -1428,18 +1437,38 @@ impl<'a> BodyInfer<'a> {
         }
     }
 
-    /// The type of a reference to a function value, with fresh set variables added to E and R. A
-    /// function with a smaller E (R) may be used as one with a larger E (R), so functions with
-    /// different E can be combined in merged branches or list elements.
+    /// The type of one use of a value (a reference, the result of a call, a field), where the
+    /// functions in it can get a larger E and R. A function with a smaller E (R) may be used as one
+    /// with a larger E (R), also as an element of a list or a tuple and as the result of a function
+    /// (`[type.rules]`), so functions with different E can be combined in merged branches or list
+    /// elements, or given to the same type parameter. The value itself and its other uses keep
+    /// their sets.
     fn open_fails(&mut self, ty: Ty) -> Ty {
         match self.ctx.shallow_resolved(ty) {
             Ty::Fn(mut f) => {
-                f.fails.insert(crate::RowElem::Var(self.ctx.new_row_var()));
-                f.uses.insert(crate::RowElem::Var(self.ctx.new_row_var()));
+                f.fails = self.widened(SetKind::Errors, f.fails);
+                f.uses = self.widened(SetKind::Effects, f.uses);
+                f.ret = self.open_fails(f.ret);
                 Ty::Fn(f)
             }
+            Ty::Tuple(elems) => Ty::Tuple(elems.into_iter().map(|e| self.open_fails(e)).collect()),
+            Ty::List(elem) => Ty::List(Box::new(self.open_fails(*elem))),
             ty => ty,
         }
+    }
+
+    /// `row` with one fresh set variable, which contains those in it, in place of them.
+    fn widened(&mut self, kind: SetKind, row: Row) -> Row {
+        let is_var = |e: &RowElem| matches!(e, RowElem::Var(_));
+        let (vars, known): (Vec<_>, Vec<_>) = row.elems().iter().cloned().partition(is_var);
+        let wider = self.ctx.new_row_var();
+        self.ctx.add_subset_of(
+            kind,
+            Row::from_elems(vars),
+            Row::var(wider),
+            Origin::Instance,
+        );
+        Row::from_elems(known.into_iter().chain([RowElem::Var(wider)]))
     }
 
     /// With an expected type, `()` is placed at it.
