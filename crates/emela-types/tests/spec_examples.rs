@@ -631,6 +631,48 @@ fn shown(user: User) -> String {  # 補
     ));
 }
 
+/// The sequence returned by `Stream.buffer` feeds `Stream.chunks` and `Seq.to_list`
+/// without a host effect (`[api.std.stream]`).
+#[test]
+fn spec_api_std_stream() {
+    insta::assert_snapshot!(render_bodies(
+        r#"
+import Std.Seq
+import Std.Stream
+
+fn batches(xs: List[Int]) -> List[List[Int]] {
+  xs |> Seq.from_list |> Stream.buffer(capacity: 2) |> Stream.chunks(size: 3) |> Seq.to_list
+}
+"#
+    ));
+}
+
+/// The scoped response of one HTTP exchange can feed another. Only the transport
+/// and its two failures are visible to the caller (`[api.std.http-stream]`).
+#[test]
+fn spec_api_std_http_stream() {
+    insta::assert_snapshot!(render_bodies(
+        r#"
+import Std.Http.{ConnectionFailed, HttpStream, InvalidUrl}
+import Std.Http.Request.{Request, Put}
+import Std.Stream
+
+fn copy(source: String, destination: String) -> Int
+  fails InvalidUrl | ConnectionFailed
+  uses { HttpStream } {
+  Http.get_stream(source, |head| {
+    if head.status != 200 {
+      head.status
+    } else {
+      parts = Stream.rechunk(Http.chunks, size: 65536) |> Stream.buffer(capacity: 2)
+      Http.send_stream(Request.new(Put, destination), parts, |reply| reply.status)
+    }
+  })
+}
+"#
+    ));
+}
+
 /// `[api.std.bytes]`: a const of Bytes written with `Bytes.hex`, and the functions of
 /// `Std.Bytes` with their types, Eq and Ord.
 #[test]

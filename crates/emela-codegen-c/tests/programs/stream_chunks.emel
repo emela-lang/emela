@@ -1,0 +1,64 @@
+# Streaming pages and chunks, including an empty non-final page and arbitrary binary boundaries.
+import Std.Bytes
+import Std.Bytes.{Bytes}
+import Std.Cause
+import Std.Exit
+import Std.Exit.{Failure, Success}
+import Std.Generator.{Yield}
+import Std.Seq
+import Std.Stream
+
+error FetchFailed
+
+fn page(cursor: Option[String]) -> (List[Int], Option[String]) fails FetchFailed uses { Io } {
+  _ = dbg(cursor)
+  cursor match {
+    None          -> ([1, 2], Some("empty"))
+    Some("empty") -> ([], Some("last"))
+    Some("last")  -> ([3, 4, 5], None)
+    Some(_)       -> fail FetchFailed
+  }
+}
+
+fn source(out: use Yield[Int, ()]) -> () fails FetchFailed {
+  out.yield(1)
+  out.yield(2)
+  out.yield(3)
+  fail FetchFailed
+}
+
+fn invalid[A](f: fn() -> A) {
+  Exit.attempt(f) match {
+    Failure(cause) -> { _ = dbg(Cause.to_string(cause)) }
+    Success(_)     -> panic("expected a defect")
+  }
+}
+
+fn main() {
+  _ = dbg(Seq.to_list(Seq.take(Stream.paginate(from: None, f: page), 2)))
+  _ = dbg(Seq.to_list(Stream.chunks(Stream.paginate(None, page), size: 2)))
+  _ = dbg(Seq.to_list(Stream.paginate(Some("last"), page)))
+  _ = dbg(Seq.to_list(Stream.paginate(Some("bad"), page)) escape { FetchFailed -> [-1] })
+  _ = dbg(Seq.to_list(Stream.chunks(Seq.from_list([1, 2]), size: 1)))
+  empty: List[Int] = []
+  _ = dbg(Seq.to_list(Stream.chunks(Seq.from_list(empty), size: 4)))
+  {
+    for chunk <- Stream.chunks(source, size: 2) { _ = dbg(chunk) }
+  } escape {
+    FetchFailed -> { _ = dbg("partial discarded") }
+  }
+  parts = [
+    Bytes.empty(),
+    Bytes.hex("00ff"),
+    Bytes.hex("fe01abab030405"),
+    Bytes.empty(),
+    Bytes.hex("99"),
+  ]
+  for n <- Seq.from_list([1, 3, 5, 15, 2147483647]) {
+    chunks = Stream.rechunk(Seq.from_list(parts), size: n)
+    _ = dbg(Seq.to_list(Seq.map(chunks, Bytes.to_hex)))
+  }
+  _ = dbg(Seq.to_list(Stream.rechunk(Seq.from_list([Bytes.empty()]), size: 2)))
+  invalid(|| Stream.chunks(Seq.from_list([1]), size: 0))
+  invalid(|| Stream.rechunk(Seq.from_list(parts), size: -3))
+}

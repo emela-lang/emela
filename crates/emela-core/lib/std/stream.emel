@@ -1,0 +1,153 @@
+# Bounded read ahead and incremental processing of sequences (`[api.std.stream]`).
+# A stream has the same type as a sequence of Std.Seq. Use it in a `for` or pass it to
+# Seq.take, Seq.fold or any other function on sequences.
+
+import Std.Bytes.{Bytes}
+import Std.Cause
+import Std.Exit
+import Std.Exit.{Failure, Success}
+import Std.Generator.{Done, Generator, Yield, Yielded}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Tasks}
+
+## Reads up to `capacity` elements ahead, preserving order. Zero runs the source on demand.
+## A negative capacity is a defect. A failure follows the elements already produced.
+## Closing the sequence interrupts the producer and waits for its releases.
+pub fn buffer[A, E, R](
+  seq: fn(use Yield[A, ()]) -> () fails E uses { R },
+  capacity: Int,
+) -> fn(use Yield[A, ()]) -> () fails E uses { R } {
+  if capacity < 0 { panic("Stream.buffer needs a non-negative capacity, but got #{capacity}") }
+  |out| if capacity == 0 {
+    seq(out)
+  } else {
+    with slots = Queue[()](capacity:), values = Queue[A](capacity:), tasks = Tasks() {
+      producer = tasks.start(|| {
+        # Keep the terminal cause in the task result. A failing task would interrupt
+        # the consumer before it could drain the queue.
+        result = Exit.attempt(|| produce(seq, slots, values))
+        values.close()
+        result
+      })
+      loop drain() {
+        take(values) match {
+          Some(x) -> {
+            _ = slots.try_take()
+            out.yield(x)
+            drain()
+          }
+          None -> producer.join() match {
+            Success(_)     -> ()
+            Failure(cause) -> Cause.raise(cause)
+          }
+        }
+      }
+    }
+  }
+}
+
+# Reserve a slot *before* next. Blocking only in values.offer would have already
+# requested one extra element, which may itself start an external operation.
+fn produce[A, E, R](
+  seq: fn(use Yield[A, ()]) -> () fails E uses { R },
+  slots: use Queue[()],
+  values: use Queue[A],
+) -> () fails E uses { R } {
+  with g = Generator(|out, _: ()| seq(out)) {
+    loop pull() {
+      slots.offer(()) escape { QueueClosed -> panic("the slots of buffer are never closed") }
+      g.next(()) match {
+        Yielded(x) -> {
+          if !values.try_offer(x) { panic("buffer lost a reserved slot") }
+          pull()
+        }
+        Done(_) -> ()
+      }
+    }
+  }
+}
+
+# Only a closed, drained queue ends the traversal. A QueueClosed from the source
+# belongs to its result, just as any other error does.
+fn take[A](values: use Queue[A]) -> Option[A] {
+  Some(values.take()) escape { QueueClosed -> None }
+}
+
+## Fetches the first page with `f(from)`, then passes each continuation token to `f`.
+## Each page yields its elements in order. Only a missing token ends the traversal.
+pub fn paginate[T, A, E, R](
+  from: Option[T],
+  f: fn(Option[T]) -> (List[A], Option[T]) fails E uses { R },
+) -> fn(use Yield[A, ()]) -> () fails E uses { R } {
+  |out| loop page(token: from) {
+    (items, next) = f(token)
+    items.each(|item| out.yield(item))
+    next match {
+      Some(_) -> page(next)
+      None    -> ()
+    }
+  }
+}
+
+## Groups elements in order, up to `size` per list. Only the last list can be shorter.
+## An unfinished list is discarded on failure. A size less than one is a defect.
+pub fn chunks[A, E, R](
+  seq: fn(use Yield[A, ()]) -> () fails E uses { R },
+  size: Int,
+) -> fn(use Yield[List[A], ()]) -> () fails E uses { R } {
+  if size < 1 { panic("Stream.chunks needs a positive size, but got #{size}") }
+  |out| with g = Generator(|o, _: ()| seq(o)) {
+    loop group(left: size, parts: []) {
+      g.next(()) match {
+        Yielded(x) -> if left == 1 {
+          out.yield(List.reverse([x, ..parts]))
+          group(size, [])
+        } else {
+          group(left - 1, [x, ..parts])
+        }
+        Done(_) -> if left != size { out.yield(List.reverse(parts)) }
+      }
+    }
+  }
+}
+
+## Groups bytes across input boundaries. Ignores empty inputs. Each output contains
+## `size` bytes, except for a possible shorter final output on normal completion.
+## A size less than one is a defect.
+pub fn rechunk[E, R](
+  seq: fn(use Yield[Bytes, ()]) -> () fails E uses { R },
+  size: Int,
+) -> fn(use Yield[Bytes, ()]) -> () fails E uses { R } {
+  if size < 1 { panic("Stream.rechunk needs a positive size, but got #{size}") }
+  |out| with g = Generator(|o, _: ()| seq(o)) {
+    # Keep whole inputs or slices until the output is full. Concatenating on each
+    # input would copy the whole prefix repeatedly.
+    loop group(input: Bytes.empty(), offset: 0, left: size, parts: []) {
+      available = input.size() - offset
+      if available == 0 {
+        g.next(()) match {
+          Yielded(bytes) -> group(bytes, 0, left, parts)
+          Done(_)        -> if left != size { out.yield(join_parts(parts)) }
+        }
+      } else {
+        # Limit the length before adding to the offset, even at the largest size.
+        n = Int.min(available, left)
+        end = offset + n
+        part = if offset == 0 && n == available { input } else { input.slice(offset, end) }
+        if n < left {
+          group(Bytes.empty(), 0, left - n, [part, ..parts])
+        } else {
+          out.yield(join_parts([part, ..parts]))
+          group(input, end, size, [])
+        }
+      }
+    }
+  }
+}
+
+fn join_parts(reversed: List[Bytes]) -> Bytes {
+  reversed match {
+    [only] -> only
+    _      -> Bytes.concat(List.reverse(reversed))
+  }
+}

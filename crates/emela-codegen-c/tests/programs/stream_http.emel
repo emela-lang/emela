@@ -1,0 +1,88 @@
+# Incremental binary exchanges without a host. The outer download can be the source
+# of an inner upload. Each exchange retains its own position.
+import Std.Bytes
+import Std.Bytes.{Bytes}
+import Std.Generator.{Yield}
+import Std.Http.{ConnectionFailed, Exchange, HttpStream, TestHttpStream, TestStreamServer}
+import Std.Http.Request.{Request, Get, Head, Put}
+import Std.Http.Response.{Response}
+import Std.Seq
+import Std.State.{State}
+import Std.Stream
+
+error SourceFailed
+error ConsumerFailed
+
+fn respond(req: Request, parts: List[Bytes], n: Int) -> Option[(Response, List[Bytes])] {
+  req.url match {
+    "missing" -> None
+    "empty" -> Some((Response.new(204, ""), []))
+    "bytes" -> Some(
+      (Response.new(404, ""), [Bytes.empty(), Bytes.hex("00ff"), Bytes.hex("efbbbf80")]),
+    )
+    _       -> Some((Response.new(201, "").add_header("part", "#{n}"), parts))
+  }
+}
+
+fn broken(out: use Yield[Bytes, ()]) -> () fails SourceFailed {
+  out.yield(Bytes.hex("0102"))
+  fail SourceFailed
+}
+
+# A reply before the end of the upload must close the source immediately.
+handler Refuse: HttpStream {
+  handler Open(request: Request): Exchange {
+    init(request: Request) { Self(request:) }
+    release { _ = dbg("closed #{self.request.url}") }
+    fn write(chunk) { False }
+    fn finish() { Response.new(413, "") }
+    fn read() { None }
+  }
+}
+
+fn once(out: use Yield[Bytes, ()]) -> () {
+  out.yield(Bytes.hex("ff"))
+  panic("the server has already replied")
+}
+
+fn main() {
+  with Refuse {
+    _ = dbg(Http.send_stream(Request.new(Put, "early"), once, |head| head.status))
+  }
+  with State(Http.test_stream_server(respond)), TestHttpStream {
+    _ = dbg(
+      Http.get_stream("bytes", |head| {
+        _ = dbg(head.status)
+        Http.send_stream(Request.new(Put, "copy"), Stream.buffer(Http.chunks, capacity: 1), |res| {
+          _ = dbg((res.status, res.header("Part")))
+          first = Seq.to_list(Seq.take(Http.chunks, 1))
+          rest = Seq.to_list(Http.chunks)
+          _ = dbg(Seq.to_list(Http.chunks))
+          (first.map(Bytes.to_hex), rest.map(Bytes.to_hex))
+        })
+      }),
+    )
+    _ = dbg(
+      Http.send_stream(Request.new(Head, "empty"), Seq.from_list([Bytes.empty()]), |res| {
+        (res.status, Seq.to_list(Http.chunks))
+      }),
+    )
+    _ = dbg(Http.get_stream("missing", |res| res.status) escape { ConnectionFailed(_, _) -> -1 })
+    _ = dbg(Http.send_stream(Request.new(Put, "fail"), broken, |_| 1) escape { SourceFailed -> -2 })
+    _ = dbg(
+      Http.get_stream("bytes", |_| {
+        for part <- Http.chunks { fail ConsumerFailed }
+        1
+      }) escape { ConsumerFailed -> -3 },
+    )
+    _ = dbg(
+      Http.send_stream(Request.new(Get, "no"), Seq.from_list([Bytes.hex("00")]), |_| 1) escape {
+        ConnectionFailed(_, _) -> -4
+      },
+    )
+    req = Request(body: "conflict", ..Request.new(Put, "text"))
+    _ = dbg(Http.send_stream(req, |_| (), |_| 1) escape { ConnectionFailed(_, _) -> -5 })
+    state <- State[TestStreamServer]
+    _ = dbg(Http.sent_streams(state.get()).map(|(req, parts)| (req.url, parts.map(Bytes.to_hex))))
+  }
+}

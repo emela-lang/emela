@@ -2,6 +2,12 @@
 source: crates/emela-core/tests/lower.rs
 expression: "mine.join(\"\\n\\n\")"
 ---
+effect Std.Http.Exchange {
+  suspend fn write(Bytes) -> Bool fails
+  suspend fn finish() -> Std.Http.Response.Response fails
+  suspend fn read() -> Option[Bytes] fails
+}
+
 effect Std.State.State[String] = Std.State.State[String] {
   fn get() -> String
   fn set(String) -> ()

@@ -1,0 +1,10 @@
+---
+source: crates/emela-types/tests/spec_examples.rs
+expression: "render_bodies(r#\"\nimport Std.Http.{ConnectionFailed, HttpStream, InvalidUrl}\nimport Std.Http.Request.{Request, Put}\nimport Std.Stream\n\nfn copy(source: String, destination: String) -> Int\n  fails InvalidUrl | ConnectionFailed\n  uses { HttpStream } {\n  Http.get_stream(source, |head| {\n    if head.status != 200 {\n      head.status\n    } else {\n      parts = Stream.rechunk(Http.chunks, size: 65536) |> Stream.buffer(capacity: 2)\n      Http.send_stream(Request.new(Put, destination), parts, |reply| reply.status)\n    }\n  })\n}\n\"#)"
+---
+copy: fn(String, String) -> Int fails InvalidUrl | ConnectionFailed uses { HttpStream }
+  source: String
+  destination: String
+  head: Response
+  parts: fn(use Yield[Bytes, ()]) -> () fails ConnectionFailed uses { ResponseBody }
+  reply: Response

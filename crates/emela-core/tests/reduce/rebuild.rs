@@ -20,7 +20,8 @@ fn rebuilt(source: &str) -> (u32, String) {
     let (m, stats) = lower_files_with_rules(&[("main.emel", source)], REBUILD);
     emela_core::verify(&m).unwrap();
     let ir = dump(&m);
-    let body = ir.split("fn f").nth(1).expect("f is in the dump");
+    // Match the top-level function, skipping operations such as `suspend fn finish`.
+    let (_, body) = ir.split_once("\nfn f").expect("f is in the dump");
     (
         stats.rebuild,
         body.split("\nfn ").next().unwrap().to_owned(),

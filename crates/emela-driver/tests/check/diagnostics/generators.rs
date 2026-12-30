@@ -409,3 +409,27 @@ fn main() { () }
 "#
     ));
 }
+
+/// A buffered response still needs its body provider. A bound reader cannot
+/// outlive the exchange that opened it (`[api.std.http-stream]`, `[effect.escape]`).
+#[test]
+fn http_stream_body_scope() {
+    insta::assert_snapshot!(rendered(
+        r#"import Std.Http.{ResponseBody, SystemHttp}
+import Std.Seq
+import Std.Stream
+
+fn escape_reader() {
+  with SystemHttp {
+    Http.get_stream("https://example.com/", |_| {
+      with body = ResponseBody { || body.read() }
+    })
+  }
+}
+
+fn main() {
+  _ = Seq.to_list(Stream.buffer(Http.chunks, capacity: 1))
+}
+"#
+    ));
+}

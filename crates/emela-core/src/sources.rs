@@ -95,6 +95,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("Std.Seq", include_str!("../lib/std/seq.emel")),
     ("Std.Exit", include_str!("../lib/std/exit.emel")),
     ("Std.Task", include_str!("../lib/std/task.emel")),
+    ("Std.Stream", include_str!("../lib/std/stream.emel")),
 ];
 
 /// Bundled host files as (path relative to `lib/`, contents) pairs. These are the files that

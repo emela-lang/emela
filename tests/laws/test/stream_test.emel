@@ -1,0 +1,28 @@
+import Brix.Pbt.Gen
+import Brix.Pbt.Property
+import Std.Bytes
+import Std.Seq
+import Std.Stream
+
+@test
+fn buffer_and_chunks_preserve_the_input() {
+  Property.check(Gen.pair(Gen.list(Gen.int()), Gen.int_between(1, 16)), |(xs, size)| {
+    source = Stream.buffer(Seq.from_list(xs), capacity: size - 1)
+    groups = Seq.to_list(Stream.chunks(source, size:))
+    assert List.flatten(groups) == xs
+    assert groups.all(|g| g.length() > 0 && g.length() <= size)
+    assert groups.take(groups.length() - 1).all(|g| g.length() == size)
+  })
+}
+
+@test
+fn rechunk_preserves_bytes_regardless_of_input_boundaries() {
+  parts = Gen.list(Gen.list(Gen.int_between(0, 255)))
+  Property.check(Gen.pair(parts, Gen.int_between(1, 32)), |(lists, size)| {
+    inputs = lists.map(|xs| Bytes.from_list(xs).or(Bytes.empty()))
+    groups = Seq.to_list(Stream.rechunk(Seq.from_list(inputs), size:))
+    assert Bytes.concat(groups).to_list() == List.flatten(lists)
+    assert groups.all(|g| g.size() > 0 && g.size() <= size)
+    assert groups.take(groups.length() - 1).all(|g| g.size() == size)
+  })
+}

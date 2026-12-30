@@ -1,12 +1,12 @@
 # HTTP responses as values (spec `[api.std.http.response]`): the response a client receives from
-# `Http.send`, and the response an HTTP service returns (`[lib.http-service]`).
+# `Http.send` or `Http.send_stream`, and the response an HTTP service returns (`[lib.http-service]`).
 #
 # `header` and `headers` compare names with `String.to_ascii_lowercase`: header names are ASCII
 # tokens, so nothing more is needed.
 
-## A response. The headers of a response received by `send` have lower-case names sorted by name;
-## values of the same name are joined with `, `, except that each `set-cookie` is its own pair. An
-## HTTP service sends the headers in the written order.
+## A response. SystemHttp lowercases and sorts header names and joins values with `, `,
+## keeping a separate pair for each `set-cookie`. In `Http.send_stream` the text body is
+## empty. Read the bytes from `Http.chunks`. A service sends headers in the written order.
 pub type Response(status: Int, headers: List[(String, String)], body: String)
   derive Eq, Show
 

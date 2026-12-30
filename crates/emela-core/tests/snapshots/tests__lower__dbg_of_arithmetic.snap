@@ -309,14 +309,29 @@ error enum Std.Http.ResponseNotText {
   ResponseNotText(url: String)
 }
 
+enum Std.Http.Body {
+  Body(exchange: handler Std.Http.Exchange)
+}
+
 external enum Std.Http.HostRequest {
 }
 
 external enum Std.Http.HostResponse {
 }
 
+external enum Std.Http.HostStream {
+}
+
 enum Std.Http.TestServer {
   TestServer(respond: fn(Std.Http.Request.Request, Int) -> Option[Std.Http.Response.Response] ev, sent: List[Std.Http.Request.Request])
+}
+
+enum Std.Http.TestExchange {
+  TestExchange(request: Std.Http.Request.Request, reversed: List[Bytes], remaining: Option[List[Bytes]])
+}
+
+enum Std.Http.TestStreamServer {
+  TestStreamServer(respond: fn(Std.Http.Request.Request, List[Bytes], Int) -> Option[(Std.Http.Response.Response, List[Bytes])] ev, exchanges: Std.Map.Map[Int, Std.Http.TestExchange])
 }
 
 external enum Std.Http.Incoming {
@@ -329,6 +344,14 @@ external enum Std.Http.Received {
 }
 
 external enum Std.Http.Draft {
+}
+
+enum Std.Http.SystemHttp.Open {
+  Open(url: String, stream: Std.Http.HostStream)
+}
+
+enum Std.Http.TestHttpStream.Open {
+  Open(n: Int)
 }
 
 error enum Std.FileSystem.FileNotFound {
@@ -497,6 +520,12 @@ enum Std.Exit.Exit[A, B] {
 }
 
 external enum Std.Task.Task[A] {
+}
+
+effect Std.Http.Exchange {
+  suspend fn write(Bytes) -> Bool fails
+  suspend fn finish() -> Std.Http.Response.Response fails
+  suspend fn read() -> Option[Bytes] fails
 }
 
 export fn main() -> Bool {
