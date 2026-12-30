@@ -9,3 +9,29 @@ fn decodes_what_encode_writes() {
   assert ["", "\u{0}\u{7f}", "0123456789abcdef", "0123456789abcdefg"].all(round_trips)
   assert ["あa", "0123456789abcdé", "0123456789abcdeé"].all(round_trips)
 }
+
+# [api.string], [api.std.bytes], [target.string] Check each direction against
+# independent encodings on both sides of the surrogate range and at the limit.
+fn scalar(n: Int, text: String, hex: String) {
+  assert String.from_code_point(n) == Some(text)
+  assert String.code_points(text) == [n]
+  assert Bytes.encode_utf8(text) == Bytes.hex(hex)
+  assert Bytes.decode_utf8(Bytes.hex(hex)) == Some(text)
+}
+
+@test
+fn scalar_boundaries() {
+  scalar(0xD7FF, "\u{d7ff}", "ed9fbf")
+  scalar(0xE000, "\u{e000}", "ee8080")
+  scalar(0xFFFF, "\u{ffff}", "efbfbf")
+  scalar(0x10000, "\u{10000}", "f0908080")
+  scalar(0x10FFFF, "\u{10ffff}", "f48fbfbf")
+  assert String.from_code_point(0xD800) == None
+  assert String.from_code_point(0xDFFF) == None
+  assert String.from_code_point(0x110000) == None
+  assert Bytes.decode_utf8(Bytes.hex("edbfbf")) == None
+  # Two encoded surrogates are not the UTF-8 encoding of U+10000.
+  assert Bytes.decode_utf8(Bytes.hex("eda080edb080")) == None
+  assert Bytes.decode_utf8(Bytes.hex("f08fbfbf")) == None
+  assert Bytes.decode_utf8(Bytes.hex("f4908080")) == None
+}

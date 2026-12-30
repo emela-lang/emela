@@ -13,12 +13,12 @@ error[E4405]: capability `calls` leaves the `with` that made it
    │                            ╰───────── 
 ───╯
 
-error[E3002]: infinite type: `?e3` occurs in `{ Sink[fn() -> Bool uses { ?e3 }] }`
-    ╭─[ main.emel:24:7 ]
+error[E3002]: infinite type: `?e13` occurs in `{ Sink[fn() -> Bool uses { ?e13 }] }`
+    ╭─[ main.emel:22:27 ]
     │
- 24 │   g = || False
-    │       ────┬───  
-    │           ╰───── 
+ 22 │   change(g, |f| || put_it(f))
+    │                           ┬  
+    │                           ╰── 
 ────╯
 
 2 errors

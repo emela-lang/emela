@@ -700,7 +700,8 @@ fn undeclared(n: Int) {
 }
 
 /// An effect set that contains itself through the type argument of one of its effects has no
-/// finite type (E3002): `A = fn() -> Bool uses { Sink[A] }` (#1124).
+/// finite type (E3002): `A = fn() -> Bool uses { Sink[A] }` (#1124). `no_with` has one, since the
+/// function `g` itself does not need the Sink that the other argument needs.
 #[test]
 fn set_containing_itself() {
     insta::assert_snapshot!(render_effects(
@@ -719,12 +720,364 @@ fn use_same[A](x: A, y: A) -> Bool uses { Sink[A] } {
   put_it(y)
 }
 
+fn change[A](x: A, f: fn(A) -> A) -> A { f(x) }
+
+fn wrapped() {
+  g = || False
+  change(g, |f| || put_it(f))
+}
+
 fn no_with() {
   g = || False
   use_same(g, || put_it(g))
 }
 "#
     ));
+}
+
+/// A function value can be used where a larger E or R is expected (`[type.rules]`), whether it is
+/// a name, the result of a call or a field, and in any order of the arguments. Only that use gets
+/// the larger set: `reused` calls `f` where there is no Clock.
+#[test]
+fn uses_of_a_function_value_widen_apart() {
+    insta::assert_snapshot!(render_effects(
+        r#"
+effect Clock {
+  fn now() -> Int
+}
+
+effect Name {
+  fn name() -> String
+}
+
+handler Fixed: Clock {
+  fn now() { 7 }
+}
+
+handler Ann: Name {
+  fn name() { "Ann" }
+}
+
+error Oops
+
+type Job(run: fn() -> Int)
+
+fn now() -> Int uses { Clock } {
+  clock <- Clock
+  clock.now()
+}
+
+fn oops() -> Int fails Oops { fail Oops }
+
+fn one() -> fn() -> Int { || 1 }
+
+fn work(job: Job) -> fn() -> Int { job.run }
+
+fn pair[A](a: A, b: A) -> (A, A) { (a, b) }
+
+fn named() {
+  f = one()
+  (pair(f, now), pair(f, oops))
+}
+
+fn called() { (pair(one(), now), pair(now, one()), pair(one(), oops)) }
+
+fn fields(job: Job) { (pair(job.run, now), pair(job.work(), now)) }
+
+fn branches(b: Bool) { pair(if b { one() } else { now }, oops) }
+
+fn listed() { [one(), now, oops] }
+
+fn inside(b: Bool) { if b { [(one(), 1)] } else { [(now, 2)] } }
+
+fn inside_a_name(b: Bool) {
+  fs = [one()]
+  gs = (one(), 1)
+  (if b { fs } else { [now] }, [gs, (oops, 2)])
+}
+
+fn makers() { [|| one(), || now] }
+
+fn or_default() { Some(one()).or(now) }
+
+fn reused() -> Int {
+  f = || 1
+  with Fixed { _ = pair(f, now) }
+  with Ann { f() }
+}
+"#
+    ));
+}
+
+/// The effects that the tests about the sets inside `State[fn() -> Int uses { .. }]` use.
+const FUNCTION_STATE: &str = r#"
+import Std.State.{State}
+
+effect Clock {
+  fn now() -> Int
+}
+
+fn read() -> Int uses { Clock } {
+  clock <- Clock
+  clock.now()
+}
+
+fn put[A](value: A) -> () uses { State[A] } {
+  st <- State[A]
+  st.set(value)
+}
+"#;
+
+/// Where a definition of a group refers to another, the sets inside the type arguments of its
+/// effects (`State[fn() -> Int uses { .. }]`) are those that this one has, with the arguments of the
+/// reference: also when they come from the referring one, are inside one another, or are of an effect
+/// that a `with` on the way provides.
+#[test]
+fn sets_inside_effects_of_a_group() {
+    insta::assert_snapshot!(render_effects(&format!(
+        r#"{FUNCTION_STATE}
+fn plan[T](x: T, n: Int) {{
+  put(|| finish(x, n))
+}}
+
+fn finish[T](x: T, n: Int) -> Int {{
+  if n <= 0 {{ read() }} else {{
+    with State(|| read()) {{
+      plan(x, n - 1)
+      0
+    }}
+  }}
+}}
+
+fn first[T](x: T) {{ put(|| second(x)) }}
+
+fn second[T](x: T) -> Int {{
+  put(|| third(x))
+  1
+}}
+
+fn third[T](x: T) -> Int {{
+  put(|| read())
+  _ = || first(x)
+  2
+}}
+
+fn passed[T](x: T, f: fn() -> Int) -> Int {{
+  put(|| f())
+  _ = || passes(x)
+  3
+}}
+
+fn passes[T](x: T) -> Int {{
+  with State(|| read()) {{ passed(x, || read()) }}
+}}
+"#
+    )));
+}
+
+/// Like `set_containing_itself`, where the set goes through references between definitions of a
+/// group: as it is, as the set of a function that one passes to another, also when that one puts it
+/// two levels deep, and as the set of a function taken from a `State`. One definition can also have
+/// such a set without the others.
+#[test]
+fn sets_containing_themselves_in_a_group() {
+    insta::assert_snapshot!(render_effects(&format!(
+        r#"{FUNCTION_STATE}
+fn even[T](x: T) -> Int {{
+  put(|| odd(x))
+  0
+}}
+
+fn odd[T](x: T) -> Int {{ even(x) }}
+
+fn again[T](x: T) -> Int {{
+  put(|| again(x))
+  _ = || asks(x)
+  0
+}}
+
+fn asks[T](x: T) -> Int {{ again(x) }}
+
+fn keep[T](x: T, f: fn() -> Int) -> Int {{
+  put(|| f())
+  _ = || pass(x)
+  0
+}}
+
+fn pack[T](x: T) -> Int {{
+  put(|| pass(x))
+  0
+}}
+
+fn pass[T](x: T) -> Int {{ keep(x, || pack(x)) }}
+
+fn keep_deep[T](x: T, f: fn() -> Int) -> Int {{
+  put(|| {{
+    put(|| f())
+    0
+  }})
+  _ = || pass_deep(x)
+  0
+}}
+
+fn pack_deep[T](x: T) -> Int {{
+  put(|| pass_deep(x))
+  0
+}}
+
+fn pass_deep[T](x: T) -> Int {{ keep_deep(x, || pack_deep(x)) }}
+
+effect Cell[A] {{
+  fn hold(value: A) -> ()
+}}
+
+fn hold[A](value: A) -> () uses {{ Cell[A] }} {{
+  c <- Cell[A]
+  c.hold(value)
+}}
+
+fn get[A]() -> A uses {{ State[A] }} {{
+  st <- State[A]
+  st.get()
+}}
+
+fn starts[T](x: T) -> Int {{
+  put(|| goes_on(x))
+  0
+}}
+
+fn goes_on[T](x: T) -> Int {{ takes(x) }}
+
+fn takes[T](x: T) -> Int {{
+  with State(|| 0) {{
+    _ = starts(x)
+    f = get()
+    hold(|| f())
+  }}
+  0
+}}
+"#
+    )));
+}
+
+/// The effect of `pair` makes the type of `f` contain itself in `single`, and has the set of
+/// `single` in its own type arguments. It is not placed again once these have no end, and the set
+/// that would then be finite is still reported.
+#[test]
+fn set_containing_itself_by_an_effect_with_it() {
+    insta::assert_snapshot!(render_effects(
+        r#"
+effect Both[A, B] {
+  fn both(a: A, b: B) -> ()
+}
+
+effect Cell[A] {
+  fn hold(value: A) -> ()
+}
+
+handler Keep[A, B](kept: A): Both[A, B] {
+  init(kept: A) { Self(kept:) }
+
+  fn both(a, b) { () }
+}
+
+fn both[A, B](a: A, b: B) -> () uses { Both[A, B] } {
+  e <- Both[A, B]
+  e.both(a, b)
+}
+
+fn hold[A](value: A) -> () uses { Cell[A] } {
+  c <- Cell[A]
+  c.hold(value)
+}
+
+fn pair[T](x: T) -> () { both(x, || single()) }
+
+fn single() -> Int {
+  f = Some(|| 5)
+  hold(f)
+  g = Some(|| {
+    hold(f)
+    1
+  })
+  with Keep[Option[fn() -> Int], fn() -> Int](g) { pair(f) }
+  0
+}
+"#
+    ));
+}
+
+/// An effect that two set parameters can take goes into the one that has it already (`[type.rules]`).
+/// Whether the effect of `puts` is the same one depends on the set inside it, which is solved with
+/// the others of the group. In the second program, the group has a set inside itself too.
+#[test]
+fn sets_inside_effects_for_one_of_several_parameters_in_a_group() {
+    let src = |next: &str| {
+        format!(
+            r#"{FUNCTION_STATE}
+effect Cell[A] {{
+  fn hold(value: A) -> ()
+}}
+
+fn split[A, B](
+  f: fn() -> () uses {{ A, B }},
+  g: fn() -> () uses {{ B }},
+  h: fn() -> () fails {{}} uses {{ A }},
+) -> () uses {{ Cell[fn() -> () uses {{ A }}] }} {{
+  _ = (f, g)
+  c <- Cell[fn() -> () uses {{ A }}]
+  c.hold(h)
+}}
+
+fn kept() -> () uses {{ State[fn() -> Int uses {{ Clock }}] }} {{ put(read) }}
+
+fn splits[T](x: T) -> Int {{
+  split(kept, || puts(x), || ())
+  0
+}}
+
+fn puts[T](x: T) -> () {{ put(|| ticks(x)) }}
+
+fn ticks[T](x: T) -> Int {{ reads(x) }}
+
+fn reads[T](x: T) -> Int {{
+  _ = || {next}(x)
+  read()
+}}
+"#
+        )
+    };
+    insta::assert_snapshot!(render_effects(&src("splits")));
+
+    let again = r#"
+fn again[T](x: T) -> Int {
+  put(|| again_too(x))
+  splits(x)
+}
+
+fn again_too[T](x: T) -> Int { again(x) }
+"#;
+    insta::assert_snapshot!(render_effects(&(src("again") + again)));
+}
+
+/// The sets of a group inside one another, 30 levels.
+#[test]
+fn sets_inside_many_sets_of_a_group() {
+    let mut src = FUNCTION_STATE.to_string();
+    for i in 0..30 {
+        let next = i + 1;
+        src += &format!("\nfn f{i}[T](x: T) -> Int {{\n  put(|| f{next}(x))\n  0\n}}\n");
+    }
+    src += "\nfn f30[T](x: T) -> Int {\n  _ = || f0(x)\n  read()\n}\n";
+    let rendered = render_effects(&src);
+    let of = |name: &str| {
+        let line = rendered
+            .lines()
+            .find(|l| l.starts_with(&format!("{name}: ")));
+        line.unwrap_or_else(|| panic!("`{name}` is not in\n{rendered}"))
+    };
+    assert_eq!(of("f0").matches("State[").count(), 30);
+    assert_eq!(of("f29").matches("State[").count(), 1);
 }
 
 /// An annotated parameter of an anonymous function follows the contravariant direction of function

@@ -5,11 +5,11 @@
 //! aggregates a function builds (a record, a tuple) and the code that consumes them end up in the
 //! same function, where the escape analysis of the LIR can see that they do not escape.
 //!
-//! What is copied is deliberately narrow. A callee must be small, take few parameters, not fail,
-//! not suspend, not be in a cycle of the call graph, and not be one of the bundled collection
+//! What is copied is deliberately narrow. A callee must be small, take few parameters, not suspend,
+//! not be in a cycle of the call graph, and not be one of the bundled collection
 //! functions or a compiler-generated helper. Before monomorphisation a trait function (whose impl
 //! monomorphization picks) and a derived impl are left alone too; after it the call is to the
-//! chosen impl function and δ judges it like any other. Its body must not raise or catch a failure,
+//! chosen impl function and δ judges it like any other. Its body must not catch a failure,
 //! install a handler, extend or look up an evidence table, call an operation, or contain a loop.
 //! Everything else is left as a call.
 //!
@@ -21,20 +21,23 @@
 //! Equation: f v → [v/x]body(f), with fresh locals and the call's type arguments; c → l for a
 //!           const `c` whose initializer is the literal `l`
 //! Preconditions: a direct call to a function that is small, non-recursive (no path back to itself
-//!                in the call graph), neither failing nor suspending, and whose body has no Fail,
-//!                Escape, With, Handler, Provide (but the empty table), Use, Op call, Fiber or
-//!                Loop. The call is neither
-//!                failing nor suspending, its arity and type-argument count match the callee's, and
+//!                in the call graph), not suspending, and whose body has no Escape, With, Handler,
+//!                Provide (but the empty table), Use, Op call, Fiber or Loop. After
+//!                monomorphisation it does not fail either (see "The two stages"). The call is
+//!                not suspending, its arity and type-argument count match the callee's, and
 //!                the copy fits the expansion budget. The callee has no set type parameters; the
 //!                rule runs before and after monomorphisation (see "The two stages"), and after it
 //!                every function satisfies this precondition.
 //! Postconditions: the call is the callee's body with fresh locals and the call's type arguments;
 //!                 each argument is evaluated once, left to right, into the fresh local of its
 //!                 parameter before the body runs. The callee stays in the module. A second run of
-//!                 the same stage changes nothing. A reference to a literal const is that literal.
+//!                 the same stage changes nothing, unless the first one ended at the limit on
+//!                 sweeps. A reference to a literal const is that literal.
 //! Preserves: evaluation order, effects, failures, suspension points, drop points and evidence. The
 //!            arguments are evaluated where they were, once each; the body runs where the call was.
-//!            Since the callee cannot fail and has no `with`, no release order can change.
+//!            A `Fail` of the callee goes to the innermost `escape` around it, which is the one
+//!            that caught the failure of the call. Since the callee has no `with`, no release
+//!            order can change.
 //! Deopt: a call that is indirect, to an external function, to a const whose initializer is not a
 //!        literal, to a compiler-generated helper (a name with `$`), in a cycle, too large, to a
 //!        bundled collection function, to a trait function (including a derived impl; before
@@ -44,7 +47,8 @@
 //! Budget: at most [`MAX_PARAMS`] parameters (the evidence table counts), a callee body of at most
 //!         [`MAX_CALLEE_NODES`] nodes, and at most [`MAX_EXPANDED_NODES`] nodes per call site. A
 //!         site over the per-call budget is abandoned whole, and the same deterministic sweep
-//!         abandons it again on the next run.
+//!         abandons it again on the next run. The first stage runs in at most `MAX_DELTA_PASSES`
+//!         sweeps of the pipeline.
 //! Measures: [`crate::opt::Stats::delta`]; `nbody` (`zero_body`, `get_body`) and `fannkuch` (its
 //!           tuple helpers), by bringing the record and tuple that escape only because they cross
 //!           a call into one function for the LIR's scalar replacement of aggregates. The stage
@@ -74,9 +78,13 @@
 //! impl function, and δ judges that function by the same size and shape rules as any other; before
 //! monomorphisation it is a dispatch entry and is left alone. The call graph counts a trait call as
 //! a may-call to every impl, so an impl that calls back through the trait function is on a cycle
-//! and is not copied. Functions that still fail, suspend, contain `Loop`, `Use`, `With`, operations
+//! and is not copied. Functions that suspend, contain `Loop`, `Use`, `With`, operations
 //! or evidence are rejected in both stages by the existing [`is_candidate`] and [`forbidden`]
 //! checks.
+//!
+//! The second stage does not copy a function that fails. The rules that remove an `escape` and move
+//! the making of an error out of the way ([`mod@super::escape`], [`mod@super::sink`]) run only in
+//! the first, so a copy would mostly repeat the code of the failure at every call.
 //!
 //! The second stage's invariant is that its input is monomorphic and that its [`CoreFns`] map is
 //! rebuilt for the output function ids through `Monomorphized::origins`: each output function → the
@@ -150,12 +158,13 @@ const MAX_EXPANDED_NODES: usize = 128;
 ///
 /// See the module docs for the contract. `core_fns` identifies the bundled functions that the
 /// fusions match or that are too costly to copy into every caller; none of them is inlined.
-pub(in crate::opt) fn delta(m: &mut Module, core_fns: &CoreFns) -> RuleStats {
+/// `failing` is whether a function that fails may be copied (see "The two stages").
+pub(in crate::opt) fn delta(m: &mut Module, core_fns: &CoreFns, failing: bool) -> RuleStats {
     let graph = call_graph(m);
     let cyclic = cyclic_functions(&graph);
     let mut candidates: FxHashSet<FnId> = FxHashSet::default();
     for (id, _) in m.functions.iter() {
-        if is_candidate(m, id, core_fns, &cyclic) {
+        if (failing || !m.functions[id].fails) && is_candidate(m, id, core_fns, &cyclic) {
             candidates.insert(id);
         }
     }
@@ -206,7 +215,7 @@ pub(in crate::opt) fn delta(m: &mut Module, core_fns: &CoreFns) -> RuleStats {
 /// Whether the call to `f` may be copied: the checks that do not depend on the call itself.
 fn is_candidate(m: &Module, f: FnId, core_fns: &CoreFns, cyclic: &[bool]) -> bool {
     let func = &m.functions[f];
-    if func.external.is_some() || func.constant || func.fails || func.suspends {
+    if func.external.is_some() || func.constant || func.suspends {
         return false;
     }
     // A function whose E or R still has a set type parameter is generic over effects; its evidence
@@ -253,8 +262,7 @@ fn forbidden(e: &Expr) -> bool {
             base: None,
             bindings,
         } if bindings.is_empty() => return false,
-        Expr::Fail(_)
-        | Expr::Escape { .. }
+        Expr::Escape { .. }
         | Expr::With { .. }
         | Expr::Handler { .. }
         | Expr::Provide { .. }
@@ -316,7 +324,6 @@ fn rewrite(
     }
     let Expr::Call {
         callee: Callee::Direct { f, .. },
-        fails,
         suspends,
         ..
     } = e
@@ -329,7 +336,7 @@ fn rewrite(
         }
         return;
     }
-    if *fails || *suspends {
+    if *suspends {
         *deopt += 1;
         return;
     }
@@ -360,7 +367,7 @@ fn expand(
     let Expr::Call {
         callee: Callee::Direct { f, ty_args },
         args,
-        fails: false,
+        fails: _,
         suspends: false,
     } = call
     else {
@@ -987,11 +994,8 @@ mod tests {
     }
 
     #[test]
-    fn a_failing_or_suspending_function_is_not_a_candidate() {
+    fn a_suspending_function_is_not_a_candidate() {
         let (mut m, f) = module_with("f", 0, |_, _| Expr::Lit(Lit::Unit));
-        m.functions[f].fails = true;
-        assert!(!candidate(&m, f));
-        m.functions[f].fails = false;
         m.functions[f].suspends = true;
         assert!(!candidate(&m, f));
     }

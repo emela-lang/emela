@@ -18,7 +18,7 @@ This is the list of points that are not yet agreed on. To decide one, write a pr
 | 10 | ~~Syntax for creating a value with only part of a record changed~~ Decided (2026-10-10): `..expr` at the end of a constructor call (`User(name: "b", ..user)`) | 5.3 |
 | 11 | ~~A character type, bitwise operations, hexadecimal literals, and the list of string escapes~~ Decided (2026-10-10): no Char; bitwise operations are functions; `0x` and `0b`; seven escapes; multi-line strings with `"""` | 2.4, 6.6, 16.2 |
 | 12 | An edition system for adding reserved words later | Chapter 3 |
-| 13 | Parallel execution on multiple threads, and restrictions on values that can cross threads | 11.6 |
+| 13 | Parallel execution on multiple threads, and restrictions on values that can cross threads | `[task.parallel]` |
 | 14 | ~~Package distribution, a registry, and the format of the contents of `Pome.toml`. To be discussed elsewhere (the name of the configuration file is decided as `Pome.toml`; 4.1)~~ Decided (2026-10-13): as in 4.7. No central registry, source paths and git tags, MVS, dependencies cannot have `@external`, `[replace]`. Bushel and Orchard come later. On 2026-10-18, fetching was changed to go through the proxy and sumdb, and `@external` in dependencies became allowable through `[external]` | 4.1, 4.7 |
 | 15 | The correspondence of types when calling Emela code from TypeScript, and extending the boundary types | 12.4 |
 | 16 | The definition of a core calculus, and verification of type soundness | Chapter 9, Chapter 14 |
@@ -56,7 +56,7 @@ This is the list of points that are not yet agreed on. To decide one, write a pr
 | 48 | ~~`Duration.to_string` gives the form `1500ms`. Whether to use forms like `1.5s` or `1h2m3s`~~ Decided (2026-11-24): `to_string` keeps the form `1500ms`. `Duration.parse` reads it as a form with units, and `Duration.to_iso8601` writes the ISO 8601 form | `[api.std.duration]` |
 | 49 | Random has two operations, `int()` and `float()`. When to add a ranged `between(min, max)` and a pseudo-random generator that takes a seed | `[lib.layers]`, `[api.std.random]` |
 | 50 | Env has only the `get` operation. Whether to add an operation that returns all variables | `[api.std.env]` |
-| 51 | `header` and `headers` of Http compare names case-insensitively within the ASCII range only. String does not yet have Unicode case conversion | `[api.std.http.request]`, `[api.std.http.response]`, `[api.string]` |
+| 51 | `header` and `header_values` of Http compare names case-insensitively within the ASCII range only. String does not yet have Unicode case conversion | `[api.std.http.request]`, `[api.std.http.response]`, `[api.string]` |
 | 52 | An empty body for GET and HEAD is sent as no body. Writing a non-empty body results in ConnectionFailed. Whether to reject it while the request is built | `[api.std.http]` |
 | 53 | The text of the message of FileSystemFailure differs by target. The native target uses the descriptions of the C library (`EIO: Input/output error, open 'a.txt'`). Whether to make it the same across targets. On the native target, the descriptive text MAY also differ between operating systems | `[api.std.file-system]` |
 | 54 | `Path.join(a, b)` returns b if b starts with `/`. Whether to simply concatenate a and b instead | `[api.std.path]` |
