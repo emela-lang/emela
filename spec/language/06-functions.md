@@ -50,6 +50,7 @@ connect(host: "localhost", port: 5432)
 - Experimental (`default-arguments`). A parameter of a top-level fn can have a default value, written after its type (`port: Int = 5432`). A call that names the fn (a direct call, `x |> f(...)`, `x |> f` and a method call) and does not pass the parameter passes the value of that expression. Any parameter except `self` can have one, in any position. On a parameter of anything other than a top-level fn it is a compile error (E1215).
 - Experimental (`default-arguments`). A default expression is evaluated at each call that leaves the parameter out, after the arguments that are written, and in the order of the parameters. It sees the names of the module of the fn and the type parameters of the fn, and not the other parameters (E2101). It is checked against the type of the parameter for every instantiation of the type parameters. Its E and R are empty (E3201, E4301).
 - Experimental (`default-arguments`). A default value is not part of the type of the fn. A function value has every parameter, and so has an `@export` fn that the host calls (`[ext.export]`).
+- Experimental (`default-arguments`). The module of the call decides whether a parameter can be left out. In a module that does not enable the feature, a call passes every parameter (E3101), also when the fn is in a Pome that enables it (`[module.pome]`).
 
 ```emel
 fn connect(host: String, port: Int = 5432, tls: Bool = False) -> String { ... }
