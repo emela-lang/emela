@@ -182,10 +182,9 @@ pub const INNER_HANDLER_MISMATCH: &str = "E4011";
 pub const REPEATED_IN_HANDLER_HEAD: &str = "E4012";
 pub const UNUSED_HANDLER_PARAM: &str = "E4013";
 /// `[effect.handler]`: the name of a handler written for its value inside its own init, as a
-/// constructor or a record update. For an inner handler; for the others from 0.30.
+/// constructor or a record update.
 pub const HANDLER_NAME_AS_VALUE: &str = "E4014";
-/// `[effect.handler]`: a constructor pattern that names a handler. For an inner handler or a
-/// handler without a constructor; for the others from 0.30.
+/// `[effect.handler]`: a constructor pattern that names a handler.
 pub const HANDLER_NAME_PATTERN: &str = "E4015";
 /// Yield in the R of a release (`[effect.handler]`).
 pub const RELEASE_YIELDS: &str = "E4016";
@@ -198,10 +197,6 @@ pub const MISPLACED_PROVIDE: &str = "E4018";
 pub const MISSING_PROVIDE: &str = "E4019";
 /// `[effect.dyn-handler]`: a second `release` in `provide`.
 pub const SECOND_RELEASE: &str = "E4020";
-/// `[effect.handler]`: until 0.30, what E4014 reports from 0.30.
-pub const DEPRECATED_HANDLER_NAME_AS_VALUE: &str = "W4001";
-/// `[effect.handler]`: until 0.30, what E4015 reports from 0.30.
-pub const DEPRECATED_HANDLER_NAME_PATTERN: &str = "W4002";
 /// `[effect.handler]`: an effect used by name in an operation of a static handler or in an inner
 /// handler, in a module that enables `dyn-handler`.
 pub const HANDLER_USES_BY_NAME: &str = "W4003";

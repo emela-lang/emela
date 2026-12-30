@@ -49,10 +49,10 @@ pub(crate) struct Parser<'t> {
     /// Every `{` of the input has a matching `}` and every `}` a matching `{`. Then the grammar
     /// alone decides where a block ends ([`Parser::at_deeper_line`]).
     pub(crate) braces_balance: bool,
-    /// The positions of names `ensure` at the start of a statement that were found not to start
+    /// The positions of words `ensure` at the start of a statement that were found not to start
     /// an ensure statement ([`grammar::expressions::stmt`]). Finding it out reads the statement,
     /// so without this a statement inside others would be read again for each of them.
-    names_ensure: HashSet<usize>,
+    lone_ensures: HashSet<usize>,
 }
 
 /// Where [`Parser::rewind`] goes back to.
@@ -138,7 +138,7 @@ impl<'t> Parser<'t> {
             fuel: Cell::new(FUEL),
             in_closure_params: false,
             braces_balance,
-            names_ensure: HashSet::new(),
+            lone_ensures: HashSet::new(),
         }
     }
 
@@ -158,14 +158,14 @@ impl<'t> Parser<'t> {
         self.fuel.set(FUEL);
     }
 
-    /// Whether the name `ensure` here was found not to start an ensure statement.
-    pub(crate) fn is_name_ensure(&self) -> bool {
-        self.names_ensure.contains(&self.pos)
+    /// Whether the word `ensure` here was found not to start an ensure statement.
+    pub(crate) fn is_lone_ensure(&self) -> bool {
+        self.lone_ensures.contains(&self.pos)
     }
 
-    /// Records that the name `ensure` here does not start an ensure statement.
-    pub(crate) fn set_name_ensure(&mut self) {
-        self.names_ensure.insert(self.pos);
+    /// Records that the word `ensure` here does not start an ensure statement.
+    pub(crate) fn set_lone_ensure(&mut self) {
+        self.lone_ensures.insert(self.pos);
     }
 
     /// Runs `f` on the parameter list of an anonymous function, where a `|` outside brackets
@@ -226,6 +226,11 @@ impl<'t> Parser<'t> {
     /// Contextual words (`fails` and so on) lex as LOWER_NAME, so they are told apart by text.
     pub(crate) fn at_contextual_kw(&self, kw: &str) -> bool {
         self.at(LOWER_NAME) && self.tokens[self.pos].text == kw
+    }
+
+    /// At a word that is reserved without syntax (RESERVED_KW), told apart by text.
+    pub(crate) fn at_reserved_word(&self, word: &str) -> bool {
+        self.at(RESERVED_KW) && self.tokens[self.pos].text == word
     }
 
     /// At the start of a declaration at the start of a line. `fn(` is excluded as a lambda.

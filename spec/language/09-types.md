@@ -68,7 +68,7 @@ A local fn (6.9) follows the same table. Its E and R are inferred as part of the
 
 E and R usually do not appear in source. The LSP displays them.
 
-An effect not included in the declared R is a compile error (E4301). The diagnostic points, for each effect, at the first expression (`use` or a call) that requires it. The first expression is determined in the same way as for E3201 (7.4).
+An effect not included in the declared R is a compile error (E4301). The diagnostic points, for each effect, at the first expression that requires it. The first expression is determined in the same way as for E3201 (7.4).
 
 Definitions whose types are inferred (a fn without a return type, a fn whose return type contains a function type with omitted clauses, a fn without a uses clause, a const without a type) are inferred for each group of mutually referencing definitions, starting from the groups that are referenced.
 
@@ -99,7 +99,6 @@ The T, E, and R of each expression are determined as follows. Unless stated othe
 | `C(fi: ei, ..r)` | The type of C (type arguments are determined from ei and the fields carried over from r) | Ei ∪ Er | Ri ∪ Rr |
 | `fail e` | Never | { the tag of e } | {} |
 | `e escape { Ti -> ei }` | The common type of the type of e and the types of the arms (Never disappears in the join) | (Ee ∖ {Ti}) ∪ Egi ∪ Eei (Ti are the tags whose arm accepts every value. They are not removed from set variables. gi are the guards of the arms. When there is an arm `_`, the E is Egi ∪ Eei. 7.3) | Re ∪ Rgi ∪ Rei |
-| `use X` | `use X`, a capability of the name X (0.29 only, 8.2) | {} | { X } |
 | `with H { e }` | The type of e | Ee ∪ (E of init) ∪ (E of the arguments of init) | (Re ∖ provides(H) ∖ the capabilities of the items) ∪ requires(H) ∪ captures(H) ∪ (R of the arguments of init), where provides(H) is the effects of the items without a name (a named item provides nothing by name, 8.3) |
 | `with x = E.M(a) { e }` | The type of e | Ee ∪ Ea ∪ (E of the init of M) | (Re ∖ { x }) ∪ { E } ∪ captures(E.M(a)) ∪ Ra |
 | `with x = c.M(a) { e }` | The type of e | Ee ∪ Ea ∪ (E of the init of M) | (Re ∖ { x }) ∪ { c } ∪ captures(c.M(a)) ∪ Ra |
@@ -154,7 +153,7 @@ Capabilities (8.2, 8.3) are told apart in types and in R.
 - If the type of a value that a closure or a local fn captures contains capabilities, including through capability-bound types, those capabilities are in the R of the function. A capability in the uses clause of a function type is not counted among the capabilities in that type, because it enters R where the function is called.
 - A type declaration or an enum declaration may have `uses E` after its fields, before `derive` (a capability-bound type, `@external pub type Task[A] uses Tasks`, `enum Handle uses Files { ... }`): its values live only while a capability of E does. An error declaration cannot have it. When an operation of a capability c of E returns a value of such a type, the type of the value records c; an operation called through the name of E records the name E. A value of such a type is treated as containing the capability.
 - A value of a capability-bound type of E can be constructed only inside a handler that implements E: in its init, its release and its operation bodies, including the anonymous functions inside them (E4407). The value records `self`, the capability of the handler (8.4). A constructor pattern does not make a value, so it can be written anywhere. An `@external` type cannot be constructed in Emela. Experimental (`dyn-handler`): for a `dyn handler` implementing E, construction is allowed only inside `provide { ... }` (its operation bodies, its `release` block, and anonymous functions inside them), not in setup before `provide` (`[effect.dyn-handler]`).
-- In 0.29, `use E` written as an expression is a capability of the name E in types (W4401). A with that provides E by name counts the name E in types as its own capability (8.6).
+- A with that provides E by name counts the name E in types as its own capability (8.6).
 
 ## 9.5 Constraints on effects `[type.effect-bound]`
 

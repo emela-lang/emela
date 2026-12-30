@@ -2399,11 +2399,10 @@ fn external_effect_names() {
 }
 
 /// The name of a handler does not stand for its value (`[effect.handler]`). Inside its own init,
-/// a constructor or a record update with the name is W4001; a constructor pattern that names a
-/// handler is W4002, wherever it is written. `Self` is not reported. For an inner handler, the
-/// name is E4014 or E4015 instead of an undefined name (E2101), and so is a pattern of a handler
-/// without parentheses that has no constructor (E4015, in place of E2106). A pattern of a handler
-/// without parentheses that has init, and so a constructor, keeps its meaning (W4002).
+/// a constructor or a record update with the name is E4014; a constructor pattern that names a
+/// handler is E4015, wherever it is written. `Self` is not reported. An inner handler, whose name
+/// is in no scope, is reported with the same codes instead of an undefined name (E2101), and so is
+/// a pattern of a handler without parentheses that has no constructor (E4015, in place of E2106).
 #[test]
 fn handler_value_by_name() {
     let src = r##"effect Counts {

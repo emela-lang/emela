@@ -914,6 +914,7 @@ impl<'a> BodyInfer<'a> {
                 ty_table: self.ty_table,
                 sigs: self.sigs,
                 module: &self.module,
+                hide_handlers: false,
             };
             match site {
                 CoverageSite::Match {
@@ -927,10 +928,15 @@ impl<'a> BodyInfer<'a> {
                     }
                     let result = shapes.check_arms(&ty, &arms);
                     if !result.missing.is_empty() {
+                        let writable = Shapes {
+                            hide_handlers: true,
+                            ..shapes
+                        };
                         self.diags.push(Diagnostic {
                             span: Some(self.program.exprs[scrutinee].span),
                             kind: DiagnosticKind::NonExhaustiveMatch {
                                 missing: witnesses(&result.missing),
+                                arms: witnesses(&writable.check_arms(&ty, &arms).missing),
                             },
                         });
                     }

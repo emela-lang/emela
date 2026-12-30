@@ -3778,15 +3778,6 @@
           "type": "ALIAS",
           "content": {
             "type": "STRING",
-            "value": "ensure"
-          },
-          "named": true,
-          "value": "identifier"
-        },
-        {
-          "type": "ALIAS",
-          "content": {
-            "type": "STRING",
             "value": "provide"
           },
           "named": true,
@@ -6699,10 +6690,6 @@
       "module_path"
     ],
     [
-      "ensure_statement",
-      "_name"
-    ],
-    [
       "provide_expression",
       "_name"
     ]
@@ -6858,6 +6845,14 @@
       {
         "type": "STRING",
         "value": "break"
+      },
+      {
+        "type": "STRING",
+        "value": "ensure"
+      },
+      {
+        "type": "STRING",
+        "value": "instead"
       }
     ]
   }

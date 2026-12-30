@@ -187,8 +187,7 @@ call s:Expect('uses = 2', 'uses', '')
 call s:Expect('fails = uses', 'fails', '')
 call s:Expect('fails = uses', 'uses', '')
 
-" A word reserved from 0.30 (spec 3.3) is shown as reserved already, although until 0.30 it is
-" a name with the warning W1001.
+" A word reserved for the future (spec 3.3).
 call s:Expect('null = 3', 'null', 'emelaReserved')
 
 " Expressions

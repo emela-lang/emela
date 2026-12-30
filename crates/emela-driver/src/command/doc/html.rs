@@ -264,20 +264,11 @@ fn token_class(kind: SyntaxKind, text: &str) -> Option<&'static str> {
         | WHERE_KW | MATCH_KW | FAIL_KW | ESCAPE_KW | USE_KW | WITH_KW | ASSERT_KW | LOOP_KW
         | FOR_KW | BREAK_KW | ENSURE_KW | INSTEAD_KW | PROVIDE_KW | SELF_KW | SELF_TYPE_KW
         | AS_KW | RESERVED_KW => Some("kw"),
-        // Words that are keywords only by position (spec 3.2), and those of an ensure statement,
-        // which are names until 0.30 where the feature `ensure` is not enabled (`[kw.future]`).
+        // Words that are keywords only by position (spec 3.2).
         LOWER_NAME
             if matches!(
                 text,
-                "fails"
-                    | "uses"
-                    | "derive"
-                    | "init"
-                    | "release"
-                    | "pure"
-                    | "ensure"
-                    | "instead"
-                    | "dyn"
+                "fails" | "uses" | "derive" | "init" | "release" | "pure" | "dyn"
             ) =>
         {
             Some("kw")

@@ -112,7 +112,33 @@ fn 古い_impl_の頭の_for_は_e1402_だけになる() {
     let dump = parse.debug_dump();
     let errors: Vec<_> = parse.diagnostics().iter().map(|d| d.code).collect();
     assert_eq!(errors, [DiagnosticCode::OldImplHead], "{dump}");
-    assert!(parse.warnings().is_empty(), "{dump}");
+}
+
+/// A guard written after `if` is E1406 at `if` and nothing else, and its tree is that of a guard
+/// written after `where` but for the keyword (`[grammar.expr]`, `[diag.list]`).
+#[test]
+fn if_の後ろのガードは_e1406_で_where_として読む() {
+    let source = |keyword: &str| {
+        format!("fn f(o: Option[Int]) {{\n  o match {{ Some(x) {keyword} x > 0 -> x }}\n}}\n")
+    };
+    let old = source("if");
+    let parse_old = parse(&old);
+    let dump = parse_old.debug_dump();
+    let [error] = parse_old.diagnostics() else {
+        panic!("{dump}");
+    };
+    assert_eq!(error.code, DiagnosticCode::GuardAfterIf);
+    assert_eq!(error.code.as_str(), "E1406");
+    assert_eq!(&old[error.range], "if");
+    assert_eq!(error.message, "write `where` before a guard, not `if`");
+    assert_eq!(error.help.as_deref(), Some("write `where` instead of `if`"));
+    let kinds = |parse: &Parse| -> Vec<SyntaxKind> {
+        let nodes = parse.syntax().descendants();
+        nodes.map(|n| n.kind()).collect()
+    };
+    let new = parse(&source("where"));
+    assert!(new.diagnostics().is_empty(), "{}", new.debug_dump());
+    assert_eq!(kinds(&parse_old), kinds(&new));
 }
 
 /// `for` and `break` are reserved words (`[kw.reserved]`) with syntax of their own, and not names.
@@ -214,7 +240,6 @@ fn 機能がなくても_ensure_文の木は同じ() {
     let without = parse(&src);
     assert!(with.diagnostics().is_empty(), "{}", with.debug_dump());
     assert_eq!(nodes(&with), nodes(&without));
-    assert!(without.warnings().is_empty(), "{}", without.debug_dump());
     let reported: Vec<_> = without
         .diagnostics()
         .iter()
@@ -273,18 +298,21 @@ proptest! {
         }
     }
 
-    /// Without the feature, `ensure` and `instead` are names (`[kw.future]`): a source without a
-    /// syntax error has the tree of the same source with other names in their place. So no
-    /// program is read as an ensure statement that was not one.
+    /// Without the feature, `ensure` and `instead` are reserved words without syntax
+    /// (`[kw.future]`): a source that has one of them has a syntax error.
     #[test]
-    fn 機能がなければ構文エラーのない入力の読み方は変わらない(
+    fn 機能がなければ_ensure_と_instead_のある入力は構文エラー(
         src in r##"(ensure |ensure|instead |instead|instead \{ |if |else |\{ |\}|\(|\)|= |== |a |\|x\| |\n|\n|1){0,16}"##
     ) {
         let src = format!("fn f() {{\n{src}\n}}\n");
-        let renamed = src.replace("ensure", "renamed").replace("instead", "another");
-        let (names, others) = (parse(&src), parse(&renamed));
-        if others.diagnostics().is_empty() {
-            prop_assert!(names.diagnostics().is_empty(), "{}", names.debug_dump());
+        let parse = parse(&src);
+        let reserved = parse
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|e| e.into_token())
+            .any(|t| t.kind() == SyntaxKind::RESERVED_KW);
+        if reserved {
+            prop_assert!(!parse.diagnostics().is_empty(), "{}", parse.debug_dump());
         }
     }
 }
@@ -326,13 +354,12 @@ fn match_inside_interpolation() {
 }
 
 /// [kw.reserved], [kw.future]: the whole word is reserved, not its prefixes.
-/// The names in the W1001 transition are still ordinary identifiers.
 #[test]
 fn reserved_field_names() {
     let words = "fn type enum error const trait impl effect handler layer import \
                  pub opaque suspend if else match where fail escape use with assert \
                  loop for break self as var return while let mut in do try catch \
-                 throw async defer macro mod";
+                 throw async defer macro mod finally continue null nil typeof ensure instead";
     for word in words.split_whitespace() {
         let bad = parse(&format!("type Box({word}: Int)\n"));
         assert!(!bad.diagnostics().is_empty(), "{word}");

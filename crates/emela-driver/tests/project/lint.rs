@@ -66,6 +66,38 @@ fn fixed_main(text: &str) -> (String, Vec<String>) {
 
 const LOGGER: &str = "effect Logger {\n  fn info(msg: String) -> ()\n}\n\n";
 
+/// The quick fix of E1406 is automatic (`[lsp.code-action]`), so `--fix` rewrites a guard written
+/// after `if`, and the result has no diagnostic.
+#[test]
+fn a_guard_after_if_is_fixed() {
+    let text = |keyword: &str| {
+        format!(
+            "error Boom(code: Int)
+
+fn f(o: Option[Int]) -> Int {{
+  o match {{
+    Some(x) {keyword} x > 0 -> x
+    _ -> 0
+  }}
+}}
+
+fn g() -> Int fails Boom {{
+  fail Boom(code: 1)
+}}
+
+fn main() {{
+  dbg(g() escape {{
+    Boom(code:) {keyword} code > 0 -> f(Some(code))
+    Boom(_) -> 0
+  }})
+  ()
+}}
+"
+        )
+    };
+    assert_eq!(fixed_main(&text("if")), (text("where"), vec![]));
+}
+
 /// `[module.pub-signature]`: where W3003 is reported, and the clauses its message shows.
 #[test]
 fn omitted_annotations_are_reported() {

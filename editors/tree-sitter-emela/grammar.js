@@ -21,15 +21,15 @@ const PREC = {
   postfix: 8,
 };
 
-// The reserved words of [kw.reserved] that have syntax. `as` and the words of [kw.future] have
-// none, so the grammar has no token for them; `ensure` and `instead`, which have syntax with the
-// feature `ensure` and are names without it, are read as both (`ensure_statement`, `_name`), and so
-// is `provide` of the feature `dyn-handler` (`provide_expression`).
+// The reserved words of [kw.reserved] that have syntax, with those of the experimental features:
+// the grammar does not know which features are enabled. `as` and the other words of [kw.future]
+// have none, so the grammar has no token for them. `provide` of the feature `dyn-handler`, which is
+// a name without it, is read as both (`provide_expression`, `_name`).
 const RESERVED = [
   'fn', 'type', 'enum', 'error', 'const', 'trait', 'impl', 'effect', 'handler', 'layer', 'import',
   'pub', 'opaque', 'suspend',
   'if', 'else', 'match', 'where', 'fail', 'escape', 'use', 'with', 'assert', 'loop',
-  'self', 'for', 'break',
+  'self', 'for', 'break', 'ensure', 'instead',
 ];
 
 module.exports = grammar({
@@ -63,8 +63,6 @@ module.exports = grammar({
   conflicts: $ => [
     // `import A.B.{...}`: the token after `.` tells whether the path goes on.
     [$.module_path],
-    // `ensure (a)` is a call, `ensure (a) instead { ... }` an ensure statement.
-    [$.ensure_statement, $._name],
     // `if provide { ... }`: a condition, unless a block of items follows.
     [$.provide_expression, $._name],
   ],
@@ -556,10 +554,9 @@ module.exports = grammar({
     ),
 
     // An `identifier` where a statement or an expression may start. The grammar does not know
-    // which features are enabled, and without the feature `ensure` the word is a name.
+    // which features are enabled, and without the feature `dyn-handler` `provide` is a name.
     _name: $ => choice(
       $.identifier,
-      alias('ensure', $.identifier),
       alias('provide', $.identifier),
     ),
 
@@ -657,7 +654,7 @@ module.exports = grammar({
 
     match_arm: $ => seq(
       field('pattern', $._pattern),
-      // Until 0.30 a guard may also be written after `if` (W1401, [grammar.expr]).
+      // A guard written after `if` (E1406) is read as a guard too, as the compiler does.
       optional(seq(choice('where', 'if'), field('guard', $._expression))),
       '->',
       field('value', $._expression),

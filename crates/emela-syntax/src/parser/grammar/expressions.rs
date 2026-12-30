@@ -62,14 +62,14 @@ fn for_expr(p: &mut Parser<'_>) -> CompletedMarker {
 /// The left side is parsed as an expression first, and rewrapped in BINDING if `:` or `=`
 /// follows. A lower_name immediately followed by `<-` starts an effect alias
 /// (`[grammar.expr]`). A statement that starts with the reserved word `ensure` is an ensure
-/// statement; where it is a name (without the feature `ensure`), one that has the form of an
-/// ensure statement is read as one and reported ([`disabled_ensure_stmt`]).
+/// statement; without the feature `ensure`, where the word has no syntax, one that has the form of
+/// an ensure statement is read as one and reported ([`disabled_ensure_stmt`]).
 pub(crate) fn stmt(p: &mut Parser<'_>) {
     if p.at(ENSURE_KW) {
         ensure_stmt(p);
         return;
     }
-    if p.at_contextual_kw("ensure") && disabled_ensure_stmt(p) {
+    if p.at_reserved_word("ensure") && disabled_ensure_stmt(p) {
         return;
     }
     if p.at(LOWER_NAME) && p.nth(1) == LEFT_ARROW {
@@ -146,17 +146,14 @@ fn ensure_head(p: &mut Parser<'_>, enabled: bool) -> bool {
     true
 }
 
-/// An ensure statement where `ensure` and `instead` are names, because the module does not enable
-/// the feature `ensure`: E1109 at `ensure` (`[diag.list]`). Returns false, having read nothing,
-/// when the statement does not have the form of one: when nothing is between `ensure` and `=`
-/// (`ensure = v` binds the name), or no `instead` with a block on its line follows what would be
-/// the condition, or the value and the guard.
-///
-/// In a source without a syntax error, `instead {` is only the end of the condition of an if and
-/// the start of its block, which are read here as parts of that if. So no statement of such a
-/// source has the form of an ensure statement.
+/// An ensure statement where `ensure` and `instead` are reserved words without syntax
+/// (`[kw.future]`), because the module does not enable the feature `ensure`: E1109 at `ensure`
+/// (`[diag.list]`). Returns false, having read nothing, when the statement does not have the form
+/// of one: when nothing is between `ensure` and `=` (`ensure = v` uses the word as a name), or no
+/// `instead` with a block on its line follows what would be the condition, or the value and the
+/// guard. The word then has the error of any other word of `[kw.future]`.
 fn disabled_ensure_stmt(p: &mut Parser<'_>) -> bool {
-    if p.is_name_ensure() {
+    if p.is_lone_ensure() {
         return false;
     }
     let start = p.checkpoint();
@@ -167,7 +164,7 @@ fn disabled_ensure_stmt(p: &mut Parser<'_>) -> bool {
     );
     p.bump();
     let binds_name = p.at(EQ) || p.at(COLON);
-    if !binds_name && ensure_head(p, false) && p.at_contextual_kw("instead") && p.nth(1) == L_BRACE
+    if !binds_name && ensure_head(p, false) && p.at_reserved_word("instead") && p.nth(1) == L_BRACE
     {
         p.bump();
         block(p);
@@ -176,7 +173,7 @@ fn disabled_ensure_stmt(p: &mut Parser<'_>) -> bool {
     } else {
         m.abandon(p);
         p.rewind(start);
-        p.set_name_ensure();
+        p.set_lone_ensure();
         false
     }
 }
@@ -343,8 +340,8 @@ fn arm_list(p: &mut Parser<'_>) {
     m.complete(p, MATCH_ARM_LIST);
 }
 
-/// A guard written after `if` is read as one written after `where`, with the same meaning; it is
-/// reported by validation (W1401, `[grammar.expr]`).
+/// The parser recovers from a guard written after `if` by reading it as one written after `where`;
+/// validation reports it (E1406, `[grammar.expr]`).
 fn arm(p: &mut Parser<'_>) {
     let m = p.start();
     pattern(p);

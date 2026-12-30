@@ -84,8 +84,8 @@ fn すべての幅で冪等で意味を変えない() {
     }
 }
 
-/// A guard written after `if` (W1401) is rewritten as `where`, the `->` of the arms are aligned
-/// after the rewrite, and the output has no W1401 (`[fmt.block]`, `[fmt.io]`).
+/// A guard written after `if` (E1406) is rewritten as `where`, the `->` of the arms are aligned
+/// after the rewrite, and the output has no error (`[fmt.block]`, `[fmt.io]`).
 #[test]
 fn guard_after_if_is_rewritten_as_where() {
     let src = "fn f(o: Option[Int]) -> Int {\n  o match {\n    Some(x) if x > 0 -> x\n    _                -> 0\n  }\n}\n";
@@ -94,9 +94,8 @@ fn guard_after_if_is_rewritten_as_where() {
         out,
         "fn f(o: Option[Int]) -> Int {\n  o match {\n    Some(x) where x > 0 -> x\n    _                   -> 0\n  }\n}\n"
     );
-    assert!(parse(src).diagnostics().is_empty());
-    assert_eq!(parse(src).warnings().len(), 1);
-    assert!(parse(&out).warnings().is_empty());
+    assert_eq!(parse(src).diagnostics().len(), 1);
+    assert!(parse(&out).diagnostics().is_empty());
 }
 
 #[test]
@@ -113,12 +112,10 @@ fn 構文エラーがあれば整形しない() {
 }
 
 /// The formatter is not told whether the feature `ensure` is enabled (`[fmt.io]`,
-/// `[intro.experimental]`). A file with a syntax error in both readings is refused with the errors
-/// of the reading that is meant: those of an ensure statement for a file that has one, however
-/// many they are, and otherwise those of the reading that has fewer, which are those of the names
-/// for a file that uses `ensure` and `instead` as names.
+/// `[intro.experimental]`), and reads an ensure statement in every file. A file with a syntax
+/// error is refused with the errors of that reading.
 #[test]
-fn ensure_文の構文エラーは近いほうの読み方で出す() {
+fn ensure_文の構文エラーは機能があるときの読み方で出す() {
     let errors = |body: &str| match format(&format!("fn f(a: Bool) {{\n{body}\n}}\n")) {
         Err(FormatError::Syntax(diagnostics)) => diagnostics
             .iter()
@@ -135,14 +132,14 @@ fn ensure_文の構文エラーは近いほうの読み方で出す() {
         errors("  ensure a instead { 0 }"),
         one("E1116", "this `ensure` has nothing after it")
     );
-    // Two errors with the feature, and one, that it is experimental, without it.
     let codes: Vec<_> = (errors("  ensure a + 1 = 1 instead { 0 }").iter())
         .map(|(code, _)| *code)
         .collect();
     assert_eq!(codes, ["E1116", "E1111"]);
+    // `ensure` and `instead` are not names (`[kw.future]`).
     assert_eq!(
-        errors("  ensure = a\n  g(ensure\n"),
-        one("E1101", "expected `)`")
+        errors("  x = ensure\n  x"),
+        one("E1102", "expected expression")
     );
 }
 

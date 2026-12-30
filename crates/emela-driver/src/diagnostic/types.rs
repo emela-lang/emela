@@ -442,7 +442,7 @@ impl Diagnostic {
                 Some(code::MISSING_PARAM_TYPE),
                 format!("parameter `{param}` of layer `{layer}` needs a type"),
             ),
-            TypeDiagnosticKind::NonExhaustiveMatch { missing } => (
+            TypeDiagnosticKind::NonExhaustiveMatch { missing, .. } => (
                 Severity::Error,
                 Some(code::NON_EXHAUSTIVE_MATCH),
                 format!(

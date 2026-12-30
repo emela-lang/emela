@@ -68,7 +68,8 @@ fn keyword(word: &str, features: SyntaxFeatures) -> Option<SyntaxKind> {
         "Self" => SELF_TYPE_KW,
         "as" => AS_KW,
         "var" | "return" | "while" | "let" | "mut" | "in" | "do" | "try" | "catch" | "throw"
-        | "async" | "defer" | "macro" | "mod" => RESERVED_KW,
+        | "async" | "defer" | "macro" | "mod" | "finally" | "continue" | "null" | "nil"
+        | "typeof" | "ensure" | "instead" => RESERVED_KW,
         _ => return None,
     };
     Some(kind)
@@ -143,16 +144,25 @@ mod tests {
             ("where", Some(WHERE_KW)),
             ("return", Some(RESERVED_KW)),
             ("mod", Some(RESERVED_KW)),
+            ("finally", Some(RESERVED_KW)),
+            ("continue", Some(RESERVED_KW)),
+            ("null", Some(RESERVED_KW)),
+            ("nil", Some(RESERVED_KW)),
+            ("typeof", Some(RESERVED_KW)),
             ("loop", Some(LOOP_KW)),
             ("for", Some(FOR_KW)),
             ("break", Some(BREAK_KW)),
         ]);
     }
 
-    /// `[kw.reserved]`, `[kw.future]`: reserved words only with the feature `ensure`.
+    /// `[kw.reserved]`, `[kw.future]`: reserved words either way, with syntax only with the
+    /// feature `ensure`.
     #[test]
-    fn ensure_と_instead_は機能があれば予約語() {
-        check(&[("ensure", Some(LOWER_NAME)), ("instead", Some(LOWER_NAME))]);
+    fn ensure_と_instead_は機能がなくても予約語() {
+        check(&[
+            ("ensure", Some(RESERVED_KW)),
+            ("instead", Some(RESERVED_KW)),
+        ]);
         let features = SyntaxFeatures {
             ensure: true,
             ..Default::default()
