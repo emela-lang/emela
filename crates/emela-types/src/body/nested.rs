@@ -25,7 +25,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::growth::{Growing, Limits, row_param_depth};
 use super::{BodyInfer, RowDiff};
-use crate::infer::{InferCtx, inner_row_vars};
+use crate::infer::{InferCtx, Origin, SetKind, inner_row_vars};
 use crate::ty::{Row, RowElem, RowVar, substitute_row};
 
 /// What is placed at references for the set variables inside the elements, and which elements are
@@ -99,6 +99,22 @@ impl Nested {
         ctx.with_row_solution(&mut self.values, f)
     }
 
+    /// Has the set variables contain what was placed for them.
+    ///
+    /// They can have less than that. An element that several set parameters can take goes into none
+    /// if one of them has the same element (`BodyInfer::solve_round`): it can be the same as one
+    /// with a value inside, but not as one with a name.
+    fn require(&self, ctx: &mut InferCtx) {
+        for (&v, value) in &self.values {
+            let kind = if ctx.is_effect_var(v) {
+                SetKind::Effects
+            } else {
+                SetKind::Errors
+            };
+            ctx.add_subset_of(kind, value.clone(), Row::var(v), Origin::Instance);
+        }
+    }
+
     /// Whether the set variables stand for what was placed for them, except those without end.
     fn holds(&self, ctx: &mut InferCtx) -> bool {
         let mut placed = (self.values.iter()).filter(|(v, _)| !self.infinite.contains(v));
@@ -147,6 +163,10 @@ impl BodyInfer<'_> {
             self.solve_names(row_diffs, &start, &mut nested);
             self.restart_group(&start);
             self.solve_rounds(row_diffs, &mut nested);
+            if !nested.holds(&mut self.ctx) {
+                nested.require(&mut self.ctx);
+                self.solve_rounds(row_diffs, &mut nested);
+            }
             debug_assert!(nested.holds(&mut self.ctx));
         }
         nested.growing
