@@ -24,7 +24,7 @@ mod suggest;
 
 pub use builtins::{BuiltinKind, BuiltinModules, BuiltinTable, NoBuiltins};
 pub use diagnostic::{
-    Diagnostic, DiagnosticKind, EffectItemHelp, Expected, MISPLACED_PROVIDE, NotTail,
+    BindIn, Diagnostic, DiagnosticKind, EffectItemHelp, Expected, MISPLACED_PROVIDE, NotTail,
     SECOND_RELEASE, UseRewrite, shown_path,
 };
 pub use dump::dump_module;

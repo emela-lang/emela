@@ -685,10 +685,12 @@ impl Lower<'_, '_> {
 
     /// The handler member `member` opened through `local`, if it is an effect alias (E4404).
     fn member_through_alias(&mut self, local: LocalId, range: TextRange, member: &SmolStr) -> bool {
-        let Some((effect, ..)) = self.effect_aliases.get(&local) else {
+        let Some((effect, _, written)) = self.effect_aliases.get(&local) else {
             return false;
         };
+        let bind_in = self.bind_in.clone();
         let effect = match effect {
+            Res::Def(_) if bind_in.is_some() => written.clone(),
             Res::Def(d) => self.r.def(*d).name.clone(),
             _ => SmolStr::new_static("E"),
         };
@@ -699,6 +701,7 @@ impl Lower<'_, '_> {
                 alias,
                 effect,
                 member: member.clone(),
+                bind_in,
             },
         );
         true
