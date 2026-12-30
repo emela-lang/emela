@@ -538,12 +538,6 @@ impl<'a> Ctx<'a> {
         self.ranges.insert(local, entry);
     }
 
-    /// Forgets the range of `local`: it is unknown, not bounded by what was seen.
-    fn deopt(&mut self, local: Local) {
-        self.env.set(local, Interval::Top);
-        self.ranges.insert(local, Interval::Top);
-    }
-
     /// The interval of `e` in the current environment, without recording.
     fn interval(&self, e: &'a Expr) -> Interval {
         of_expr(self.m, e, &self.env)
@@ -913,68 +907,89 @@ impl<'a> Ctx<'a> {
         self.recur_stack.push(Vec::new());
 
         let depth = self.recur_stack.len();
-        let mut rounds = 0usize;
-        let mut widened = false;
-        let (result, sites) = loop {
-            rounds += 1;
-            self.loop_visits += 1;
-            if let Some(frame) = self.recur_stack.last_mut() {
-                frame.clear();
+        let (result, sites) = if self.loop_visits >= MAX_LOOP_VISITS {
+            // Already over the per-walk loop budget: widen every loop variable directly to `Top`
+            // and transfer the body strictly once so deep loop nests stay linear O(depth).
+            for var in vars {
+                loop_env.set(*var, Interval::Top);
+                self.ranges.insert(*var, Interval::Top);
             }
+            self.env = loop_env.clone();
             let result = self.transfer(body);
             let sites = std::mem::take(
                 self.recur_stack
                     .last_mut()
                     .expect("the frame pushed above is still there"),
             );
+            (result, sites)
+        } else {
+            let mut rounds = 0usize;
+            let mut widened = false;
+            loop {
+                rounds += 1;
+                self.loop_visits += 1;
+                if let Some(frame) = self.recur_stack.last_mut() {
+                    frame.clear();
+                }
+                self.env = loop_env.clone();
+                let result = self.transfer(body);
+                let sites = std::mem::take(
+                    self.recur_stack
+                        .last_mut()
+                        .expect("the frame pushed above is still there"),
+                );
 
-            let mut changed = false;
-            let mut next = loop_env.clone();
-            for (index, var) in vars.iter().enumerate() {
-                let back = sites
-                    .iter()
-                    .filter_map(|site| site.intervals.get(index).copied())
-                    .fold(Interval::Bottom, Interval::join);
-                let prev = loop_env.get(*var);
-                let joined = prev.join(back);
-                if joined != prev {
-                    changed = true;
-                }
-                next.set(*var, joined);
-            }
-            if !changed {
-                break (result, sites);
-            }
-            loop_env = next;
-            // Top-level loops run up to `LOOP_ROUNDS` rounds for exact fixpoints; nested loops
-            // (`depth > 1`) or walks past `MAX_LOOP_VISITS` widen unstable variables to `Top`
-            // immediately so loop nesting stays linear rather than exponential in nesting depth.
-            let over_budget = self.loop_visits >= MAX_LOOP_VISITS;
-            let round_cap = if depth > 1 { 2 } else { LOOP_ROUNDS };
-            if (over_budget || rounds >= round_cap) && !widened {
-                widened = true;
-                for var in vars {
-                    self.deopt(*var);
-                }
-                loop_env = self.env.clone();
-                if over_budget {
-                    if let Some(frame) = self.recur_stack.last_mut() {
-                        frame.clear();
+                let mut changed = false;
+                let mut next = loop_env.clone();
+                for (index, var) in vars.iter().enumerate() {
+                    let back = sites
+                        .iter()
+                        .filter_map(|site| site.intervals.get(index).copied())
+                        .fold(Interval::Bottom, Interval::join);
+                    let prev = loop_env.get(*var);
+                    let joined = prev.join(back);
+                    if joined != prev {
+                        changed = true;
                     }
-                    let final_result = self.transfer(body);
-                    let final_sites = std::mem::take(
-                        self.recur_stack
-                            .last_mut()
-                            .expect("the frame pushed above is still there"),
-                    );
-                    break (final_result, final_sites);
+                    next.set(*var, joined);
+                }
+                if !changed {
+                    break (result, sites);
+                }
+                loop_env = next;
+                // Top-level loops run up to `LOOP_ROUNDS` rounds for exact fixpoints; nested loops
+                // (`depth > 1`) or walks past `MAX_LOOP_VISITS` widen loop variables to `Top`
+                // directly in `loop_env` (never copying post-body branch narrowings of outer
+                // variables from `self.env`).
+                let over_budget = self.loop_visits >= MAX_LOOP_VISITS;
+                let round_cap = if depth > 1 { 2 } else { LOOP_ROUNDS };
+                if (over_budget || rounds >= round_cap) && !widened {
+                    widened = true;
+                    for var in vars {
+                        loop_env.set(*var, Interval::Top);
+                        self.ranges.insert(*var, Interval::Top);
+                    }
+                    if over_budget {
+                        if let Some(frame) = self.recur_stack.last_mut() {
+                            frame.clear();
+                        }
+                        self.env = loop_env.clone();
+                        let final_result = self.transfer(body);
+                        let final_sites = std::mem::take(
+                            self.recur_stack
+                                .last_mut()
+                                .expect("the frame pushed above is still there"),
+                        );
+                        break (final_result, final_sites);
+                    }
                 }
             }
-            self.env = loop_env.clone();
         };
 
         self.recur_stack.pop();
-        self.env = loop_env;
+        // Restore `pre_env`: loop variables are out of scope after the loop, and narrowings of
+        // outer variables learned inside the loop body must not leak past the loop.
+        self.env = pre_env.clone();
         self.record_inductions(vars, &init_intervals, &sites, body, &pre_env);
         result
     }
@@ -1565,13 +1580,14 @@ mod tests {
         assert_eq!(of_expr(&m, &forced_and, &Env::new()), Interval::Bottom);
     }
 
-    /// Deeply nested loops must converge quickly without exponential re-evaluation.
+    /// Deeply nested loops (16 levels) must converge quickly in linear time without exponential
+    /// re-evaluation even after the per-walk loop budget is reached.
     #[test]
     fn deeply_nested_loops_converge_quickly() {
         let mut m = Module::new();
         let f = m.declare("nested", true);
         let mut body = Expr::Lit(Lit::Int(0));
-        for depth in 0..6 {
+        for depth in 0..16 {
             let i = m.local(&format!("i{depth}"), TypeId::INT);
             let acc = m.local(&format!("acc{depth}"), TypeId::INT);
             let step = Expr::Binary {
@@ -1605,9 +1621,65 @@ mod tests {
         let start = std::time::Instant::now();
         let _ = of_function(&m, f);
         assert!(
-            start.elapsed() < std::time::Duration::from_secs(1),
-            "6-deep nested loop range analysis took {:?}",
+            start.elapsed() < std::time::Duration::from_millis(200),
+            "16-deep nested loop range analysis took {:?}",
             start.elapsed()
+        );
+    }
+
+    /// Regression for Astra review finding: widening a loop whose exit branch narrowed an outer
+    /// variable `k` (e.g. `!(j < k)` -> `k <= 15` on round 16) must NOT leak that narrowing past
+    /// the loop into subsequent expressions such as `Int.bit_and(loop_val, 0) + k`.
+    #[test]
+    fn loop_exit_narrowing_of_outer_var_does_not_leak_past_loop() {
+        let mut m = Module::new();
+        let k = m.local("k", TypeId::INT);
+        let j = m.local("j", TypeId::INT);
+        let acc = m.local("acc", TypeId::INT);
+        let loop_expr = Expr::Loop {
+            vars: vec![j, acc],
+            inits: vec![Expr::Lit(Lit::Int(0)), Expr::Lit(Lit::Int(0))],
+            body: Box::new(Expr::If {
+                cond: Box::new(Expr::Binary {
+                    op: BinOp::Lt,
+                    ty: OpTy::Int,
+                    lhs: Box::new(Expr::Var(j)),
+                    rhs: Box::new(Expr::Var(k)),
+                }),
+                then: Box::new(Expr::Recur(vec![
+                    Expr::Binary {
+                        op: BinOp::Add,
+                        ty: OpTy::Int,
+                        lhs: Box::new(Expr::Var(j)),
+                        rhs: Box::new(Expr::Lit(Lit::Int(1))),
+                    },
+                    Expr::Binary {
+                        op: BinOp::Add,
+                        ty: OpTy::Int,
+                        lhs: Box::new(Expr::Var(acc)),
+                        rhs: Box::new(Expr::Var(j)),
+                    },
+                ])),
+                else_: Box::new(Expr::Var(acc)),
+            }),
+        };
+        let masked = Expr::Builtin {
+            op: crate::intrinsics::Builtin::IntBitAnd,
+            ty_args: Vec::new(),
+            args: vec![loop_expr, Expr::Lit(Lit::Int(0))],
+        };
+        let idx = Expr::Binary {
+            op: BinOp::Add,
+            ty: OpTy::Int,
+            lhs: Box::new(masked),
+            rhs: Box::new(Expr::Var(k)),
+        };
+        let mut env = Env::new();
+        env.set(k, Interval::Top);
+        assert_eq!(
+            of_expr(&m, &idx, &env),
+            Interval::Top,
+            "outer `k` must stay Top after loop widening so `Int.bit_and(loop, 0) + k` is Top"
         );
     }
 }

@@ -1198,4 +1198,83 @@ mod tests {
         );
         assert_eq!(stats.deopt, 1);
     }
+
+    /// Regression for Astra review finding: `Int.bit_and(loop_to_k, 0) + k` must keep its bounds
+    /// check on a 20-element array because `k` is an unbounded parameter.
+    #[test]
+    fn bounds_keeps_check_when_outer_bound_used_after_widened_loop() {
+        let mut m = Module::new();
+        let f = m.declare("pick_loop_k", true);
+        let k = m.local("k", TypeId::INT);
+        let j = m.local("j", TypeId::INT);
+        let acc = m.local("acc", TypeId::INT);
+        let idx = m.local("idx", TypeId::INT);
+        let arr_ty = m.types.intern(Type::Array(TypeId::INT));
+        let a = m.local("a", arr_ty);
+        let x = m.local("x", TypeId::INT);
+
+        let arr_expr = Expr::Builtin {
+            op: Builtin::ArrayFromList,
+            ty_args: vec![TypeId::INT],
+            args: vec![Expr::List {
+                elems: (0..20).map(int).collect(),
+                tail: None,
+                elem: TypeId::INT,
+            }],
+        };
+        let loop_expr = Expr::Loop {
+            vars: vec![j, acc],
+            inits: vec![int(0), int(0)],
+            body: Box::new(Expr::If {
+                cond: Box::new(Expr::Binary {
+                    op: BinOp::Lt,
+                    ty: OpTy::Int,
+                    lhs: Box::new(Expr::Var(j)),
+                    rhs: Box::new(Expr::Var(k)),
+                }),
+                then: Box::new(Expr::Recur(vec![
+                    Expr::Binary {
+                        op: BinOp::Add,
+                        ty: OpTy::Int,
+                        lhs: Box::new(Expr::Var(j)),
+                        rhs: Box::new(int(1)),
+                    },
+                    Expr::Binary {
+                        op: BinOp::Add,
+                        ty: OpTy::Int,
+                        lhs: Box::new(Expr::Var(acc)),
+                        rhs: Box::new(Expr::Var(j)),
+                    },
+                ])),
+                else_: Box::new(Expr::Var(acc)),
+            }),
+        };
+        let idx_expr = Expr::Binary {
+            op: BinOp::Add,
+            ty: OpTy::Int,
+            lhs: Box::new(Expr::Builtin {
+                op: Builtin::IntBitAnd,
+                ty_args: Vec::new(),
+                args: vec![loop_expr, int(0)],
+            }),
+            rhs: Box::new(Expr::Var(k)),
+        };
+        let body = Expr::Let {
+            var: idx,
+            value: Box::new(idx_expr),
+            body: Box::new(Expr::Let {
+                var: a,
+                value: Box::new(arr_expr),
+                body: Box::new(bounds_checked_load(a, idx, x)),
+            }),
+        };
+        m.define(f, vec![k], TypeId::INT, body);
+
+        let stats = bounds(&mut m);
+        assert_eq!(
+            stats.applied, 0,
+            "widened loop exit narrowing of `k` must not eliminate bounds check"
+        );
+        assert_eq!(stats.deopt, 1);
+    }
 }
