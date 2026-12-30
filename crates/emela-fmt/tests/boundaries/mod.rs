@@ -285,3 +285,15 @@ fn a_variant_attribute_breaks_an_inline_enum() {
         "enum State {\n  @tag(\"open\")\n  Open\n  Closed\n}\n"
     );
 }
+
+/// A recovered type argument can end in a newline. It does not
+/// separate statements or change which tokens the uses clause wraps.
+#[test]
+fn a_trailing_newline_preserves_an_incomplete_effect_argument() {
+    let src = "fn f() uses Db[fn() -> Int fails {";
+    assert!(matches!(format(src), Err(FormatError::Syntax(_))));
+    let expected = tokens(src);
+    for suffix in ["\n", " # unfinished\n\n"] {
+        assert_eq!(tokens(&format!("{src}{suffix}")), expected);
+    }
+}
