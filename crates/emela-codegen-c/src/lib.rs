@@ -107,7 +107,6 @@ impl From<emela_lir::prepare::ErrorKind> for CErrorKind {
     fn from(kind: emela_lir::prepare::ErrorKind) -> Self {
         match kind {
             emela_lir::prepare::ErrorKind::Unsupported => CErrorKind::Unsupported,
-            emela_lir::prepare::ErrorKind::Callback => CErrorKind::Callback,
             emela_lir::prepare::ErrorKind::BoundaryType => CErrorKind::BoundaryType,
             emela_lir::prepare::ErrorKind::Internal => CErrorKind::Internal,
         }
@@ -130,7 +129,6 @@ impl From<CError> for emela_lir::prepare::Error {
         emela_lir::prepare::Error {
             kind: match error.kind {
                 CErrorKind::Unsupported => emela_lir::prepare::ErrorKind::Unsupported,
-                CErrorKind::Callback => emela_lir::prepare::ErrorKind::Callback,
                 CErrorKind::BoundaryType => emela_lir::prepare::ErrorKind::BoundaryType,
                 CErrorKind::Internal => emela_lir::prepare::ErrorKind::Internal,
             },
