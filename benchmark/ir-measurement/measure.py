@@ -98,26 +98,45 @@ def main():
         jobs = [(p, lang) for (p, lang) in cmds if p in PROBLEMS]
         samples = {}
         expected = {}
+        mismatches = {}
+        valid_jobs = []
         # warmup + output check at max size
         for problem, lang in jobs:
             size = PROBLEMS[problem]
             rc, text, wall, cpu_s, err = run_timed([*cmds[(problem, lang)], str(size)] if problem != "empty" else cmds[(problem, lang)])
             if rc != 0:
-                print(f"CHECKFAIL {problem} {lang} rc={rc} {err[:200]}", flush=True); continue
+                print(f"CHECKFAIL {problem} {lang} rc={rc} {err[:200]}", flush=True)
+                mismatches.setdefault(problem, {})[lang] = f"rc={rc}"
+                continue
             expected.setdefault(problem, text)
             if text != expected[problem]:
                 print(f"OUTPUT-DIFF {problem} {lang}", flush=True)
+                mismatches.setdefault(problem, {})[lang] = "output_diff"
+                continue
+            valid_jobs.append((problem, lang))
         rng = random.Random(20261229)
         for r in range(rounds):
-            order = list(jobs); rng.shuffle(order)
+            order = list(valid_jobs); rng.shuffle(order)
             for problem, lang in order:
+                if lang in mismatches.get(problem, {}):
+                    continue
                 size = PROBLEMS[problem]
                 cmd = [*cmds[(problem, lang)], str(size)] if problem != "empty" else cmds[(problem, lang)]
                 rc, text, wall, cpu_s, err = run_timed(cmd)
                 if rc != 0:
-                    print(f"RUNFAIL {problem} {lang} {err[:200]}", flush=True); continue
+                    print(f"RUNFAIL {problem} {lang} {err[:200]}", flush=True)
+                    mismatches.setdefault(problem, {})[lang] = f"rc={rc}"
+                    samples.pop((problem, lang), None)
+                    continue
+                if text != expected[problem]:
+                    print(f"OUTPUT-DIFF {problem} {lang}", flush=True)
+                    mismatches.setdefault(problem, {})[lang] = "output_diff"
+                    samples.pop((problem, lang), None)
+                    continue
                 samples.setdefault((problem, lang), []).append({"wall": wall, "cpu": cpu_s})
             print(f"round {r+1}/{rounds} load={Path('/proc/loadavg').read_text().strip()}", flush=True)
+        if mismatches:
+            data["mismatches"] = mismatches
         for (problem, lang), ss in sorted(samples.items()):
             data["runtime"].setdefault(problem, {})[lang] = {
                 "wall_median": statistics.median(s["wall"] for s in ss),

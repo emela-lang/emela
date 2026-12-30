@@ -1648,10 +1648,11 @@ fn main() {
   b2 = damp_velocities(b1, 0, 0.999)
   b3 = swap_xy(b2, 0)
   b4 = identity_pass(b3, 0)
-  s = Array.fold(b4, from: 0.0, f: |acc, b| acc + b.x + b.y + b.z + b.vx + b.vy + b.vz + b.mass)
-  p0 = at(b4, 0)
-  p1 = at(b4, 1)
-  print("#{Float.round(s * 1000000.0)} #{Float.round(p0.x * 1000000.0)} #{Float.round(p1.vx * 1000000.0)}")
+  out = Array.fold(b4, from: "", f: |acc, b| {
+    row = "#{Float.to_string(b.x)},#{Float.to_string(b.y)},#{Float.to_string(b.z)},#{Float.to_string(b.vx)},#{Float.to_string(b.vy)},#{Float.to_string(b.vz)},#{Float.to_string(b.mass)};"
+    String.append(acc, row)
+  })
+  print(out)
 }
 "##
     );

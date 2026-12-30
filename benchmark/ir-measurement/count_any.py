@@ -4,7 +4,7 @@ Type-token `any` only: excludes the identifier `List.any`."""
 import re, sys
 from pathlib import Path
 
-ANY_RE = re.compile(r'(?<!\w)(?:-> any\b|: any(?=[,)])|\[any(?=[,\]])|, any(?=[,\]])|\(any\))')
+ANY_RE = re.compile(r'(?:-> any\b|: any\b|\[any(?=[,\]])|, any(?=[,\]])|\(any\))')
 FN_RE = re.compile(r'(?m)^((export )?(suspend )?(const )?fn )')
 
 def analyze(path):

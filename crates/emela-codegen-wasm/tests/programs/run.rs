@@ -1579,9 +1579,12 @@ fn main() {
     // in the `then` branch).
     let bodies = core_bodies(&bytes);
     let has_inline_array_set = bodies.iter().any(|ops| {
-        ops.windows(12).any(|w| {
-            matches!(
-                w,
+        (0..ops.len()).any(|idx| {
+            let Some(head) = ops.get(idx..idx + 9) else {
+                return false;
+            };
+            let matches_guard = matches!(
+                head,
                 [
                     wasmparser::Operator::I32Load { memarg: rc },
                     wasmparser::Operator::I32Const { value: 1 },
@@ -1594,9 +1597,52 @@ fn main() {
                     wasmparser::Operator::If {
                         blockty: wasmparser::BlockType::Type(wasmparser::ValType::I32)
                     },
-                    ..
                 ] if rc.offset == 0 && len.offset == 16
-            )
+            );
+            if !matches_guard {
+                return false;
+            }
+            // Extract the matching `then` branch up to its corresponding `Else`.
+            let mut depth = 0usize;
+            let mut else_pos = None;
+            for (rel, op) in ops[idx + 9..].iter().enumerate() {
+                match op {
+                    wasmparser::Operator::Block { .. }
+                    | wasmparser::Operator::Loop { .. }
+                    | wasmparser::Operator::If { .. } => depth += 1,
+                    wasmparser::Operator::Else if depth == 0 => {
+                        else_pos = Some(idx + 9 + rel);
+                        break;
+                    }
+                    wasmparser::Operator::End => {
+                        if depth == 0 {
+                            break;
+                        }
+                        depth -= 1;
+                    }
+                    _ => {}
+                }
+            }
+            let Some(else_idx) = else_pos else {
+                return false;
+            };
+            let then_ops = &ops[idx + 9..else_idx];
+            let has_inline_store = then_ops.iter().any(|op| {
+                matches!(
+                    op,
+                    wasmparser::Operator::I32Store { memarg }
+                        | wasmparser::Operator::I64Store { memarg }
+                        | wasmparser::Operator::F64Store { memarg }
+                        if memarg.offset >= 24
+                )
+            });
+            let has_call = then_ops.iter().any(|op| {
+                matches!(
+                    op,
+                    wasmparser::Operator::Call { .. } | wasmparser::Operator::CallIndirect { .. }
+                )
+            });
+            has_inline_store && !has_call
         })
     });
     assert!(

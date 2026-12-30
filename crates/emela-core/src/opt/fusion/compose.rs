@@ -244,7 +244,7 @@ impl<'a> Collect<'a, '_> {
                 if self.index.contains_key(b) =>
             {
                 let producer = &mut self.producers[self.index[b]];
-                if self.facts.in_step_range(*b, *i)
+                if self.facts.in_loop_entry_range(*b, *i)
                     && self.loops.get(i).is_some_and(|l| l.body == self.at.frame)
                 {
                     producer.loads.push(*i);
@@ -840,5 +840,113 @@ mod tests {
             !dumped.contains("ArrayMapRange"),
             "producer array should be eliminated: {dumped}"
         );
+    }
+
+    /// A counted `Expr::Loop` whose bound (`i < 5`) is NOT proved `<= Array.size(b)` at the
+    /// step-branch entry must not hoist the producer element above an inner `if i < Array.size(b)`
+    /// guard — otherwise iterations `i >= Array.size(x)` would read out of bounds from `x`.
+    #[test]
+    fn counted_loop_with_inner_index_guard_does_not_compose() {
+        let mut p = Pair::new();
+        let acc = p.a.m.local("acc", TypeId::FLOAT);
+        let producer = p.producer(p.element());
+        let step_i = Expr::Binary {
+            op: BinOp::Add,
+            ty: OpTy::Int,
+            lhs: Box::new(var(p.i)),
+            rhs: Box::new(int(1)),
+        };
+        let outer_cond = Expr::Binary {
+            op: BinOp::Lt,
+            ty: OpTy::Int,
+            lhs: Box::new(var(p.i)),
+            rhs: Box::new(int(5)),
+        };
+        let inner_cond = Expr::Binary {
+            op: BinOp::Lt,
+            ty: OpTy::Int,
+            lhs: Box::new(var(p.i)),
+            rhs: Box::new(p.a.size(var(p.b))),
+        };
+        let guarded_read = if_(inner_cond, p.a.load(p.b, p.i), float(0.0));
+        let fold_loop = Expr::Loop {
+            vars: vec![p.i, acc],
+            inits: vec![int(0), float(0.0)],
+            body: Box::new(if_(
+                outer_cond,
+                Expr::Recur(vec![step_i, add(var(acc), guarded_read)]),
+                var(acc),
+            )),
+        };
+        let before = let_(p.b, producer, fold_loop);
+        let (stats, body) = run(&mut p.a, vec![p.x], TypeId::FLOAT, before.clone());
+        assert_eq!(stats.applied, 0, "must not compose above inner guard");
+        assert_eq!(body, before);
+    }
+
+    /// Even an inner `if 5 <= Array.size(b)` guard inside the step branch must not authorize
+    /// hoisting the producer element to the entry of the step branch.
+    #[test]
+    fn counted_loop_with_inner_size_order_guard_does_not_compose() {
+        let mut p = Pair::new();
+        let acc = p.a.m.local("acc", TypeId::FLOAT);
+        let producer = p.producer(p.element());
+        let step_i = Expr::Binary {
+            op: BinOp::Add,
+            ty: OpTy::Int,
+            lhs: Box::new(var(p.i)),
+            rhs: Box::new(int(1)),
+        };
+        let outer_cond = Expr::Binary {
+            op: BinOp::Lt,
+            ty: OpTy::Int,
+            lhs: Box::new(var(p.i)),
+            rhs: Box::new(int(5)),
+        };
+        let inner_order = Expr::Binary {
+            op: BinOp::Le,
+            ty: OpTy::Int,
+            lhs: Box::new(int(5)),
+            rhs: Box::new(p.a.size(var(p.b))),
+        };
+        let inner_ge0 = Expr::Binary {
+            op: BinOp::Ge,
+            ty: OpTy::Int,
+            lhs: Box::new(var(p.i)),
+            rhs: Box::new(int(0)),
+        };
+        let inner_lt = Expr::Binary {
+            op: BinOp::Lt,
+            ty: OpTy::Int,
+            lhs: Box::new(var(p.i)),
+            rhs: Box::new(p.a.size(var(p.b))),
+        };
+        let inner_bounds = Expr::Binary {
+            op: BinOp::And,
+            ty: OpTy::Bool,
+            lhs: Box::new(inner_ge0),
+            rhs: Box::new(inner_lt),
+        };
+        let guarded_read = if_(
+            inner_order,
+            if_(inner_bounds, p.a.load(p.b, p.i), float(0.0)),
+            float(0.0),
+        );
+        let fold_loop = Expr::Loop {
+            vars: vec![p.i, acc],
+            inits: vec![int(0), float(0.0)],
+            body: Box::new(if_(
+                outer_cond,
+                Expr::Recur(vec![step_i, add(var(acc), guarded_read)]),
+                var(acc),
+            )),
+        };
+        let before = let_(p.b, producer, fold_loop);
+        let (stats, body) = run(&mut p.a, vec![p.x], TypeId::FLOAT, before.clone());
+        assert_eq!(
+            stats.applied, 0,
+            "must not compose using inner 5 <= Array.size(b) guard"
+        );
+        assert_eq!(body, before);
     }
 }

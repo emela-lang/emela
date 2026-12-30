@@ -8,7 +8,8 @@ FN_RE = re.compile(r'(?m)^((export )?(suspend )?(const )?fn )')
 PATTERNS = {
     "indirect_call": re.compile(r'\(\w+%\d+\)\('),
     "array_size": re.compile(r'@Std\.Array\.size'),
-    "array_get": re.compile(r'@Std\.Array\.get|@\$Array\.get'),
+    "array_get": re.compile(r'(?:@Std\.Array\.get|@\$Array\.get)(?=[\[(])'),
+    "array_get_or": re.compile(r'(?:@Std\.Array\.get_or|@\$Array\.get_or)(?=[\[(])'),
     "load_unchecked": re.compile(r'load_unchecked'),
     "bounds_if": re.compile(r'\(\w+%\d+ >=\[Int\] 0\) &&\[Bool\]'),
     "loop": re.compile(r'\bloop\('),

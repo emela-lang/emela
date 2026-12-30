@@ -90,6 +90,12 @@ pub struct SizeFacts {
     /// of the counted `Expr::Loop` that binds `counter` (not in its exit branch, where
     /// `counter >= hi`).
     loop_step_in_range: FxHashSet<(Local, Local)>,
+    /// `(array, counter)` where `0 <= counter < Array.size(array)` is already proved at the entry
+    /// of `counter`'s loop body (for `ArrayMapRange`) or step branch (for a counted `Expr::Loop`),
+    /// using only facts that hold before entering the body — never facts learned from guards
+    /// inside the body. Safe for consumers (such as `fusion::compose`) that hoist element
+    /// expressions to the start of the loop body / step branch.
+    loop_entry_in_range: FxHashSet<(Local, Local)>,
     exact: FxHashSet<Local>,
 }
 
@@ -104,10 +110,18 @@ impl SizeFacts {
     /// `Expr::Loop` that binds `counter` (or everywhere `counter` is in scope).
     ///
     /// Callers must only consult this inside the step branch of `counter`'s loop, never in its
-    /// exit branch.
+    /// exit branch. This may rely on guards inside the step branch and must NOT be used to hoist
+    /// expressions to the start of the step branch; use [`Self::in_loop_entry_range`] for that.
     pub fn in_step_range(&self, array: Local, counter: Local) -> bool {
         self.in_range.contains(&(array, counter))
             || self.loop_step_in_range.contains(&(array, counter))
+    }
+
+    /// Whether `0 <= counter < Array.size(array)` holds unconditionally at the entry of
+    /// `counter`'s loop body (`ArrayMapRange`) or step branch (counted `Expr::Loop`), without
+    /// relying on any condition inside that body.
+    pub fn in_loop_entry_range(&self, array: Local, counter: Local) -> bool {
+        self.loop_entry_in_range.contains(&(array, counter))
     }
 
     /// Whether `array` is bound to an `ArrayMapRange(0, n, f)` with `n >= 0`, so that it has
@@ -118,7 +132,10 @@ impl SizeFacts {
 
     /// Whether nothing was proved.
     pub fn is_empty(&self) -> bool {
-        self.in_range.is_empty() && self.loop_step_in_range.is_empty() && self.exact.is_empty()
+        self.in_range.is_empty()
+            && self.loop_step_in_range.is_empty()
+            && self.loop_entry_in_range.is_empty()
+            && self.exact.is_empty()
     }
 }
 
@@ -158,6 +175,7 @@ pub fn of_body(m: &Module, body: &Expr) -> SizeFacts {
         loop_counters: FxHashSet::default(),
         active_step_bounds: FxHashMap::default(),
         asked: Vec::new(),
+        entry_asked: Vec::new(),
         facts: SizeFacts::default(),
     };
     walk.expr(body);
@@ -167,18 +185,24 @@ pub fn of_body(m: &Module, body: &Expr) -> SizeFacts {
     // pair in `loop_step_in_range` when every read inside its step branch was proved.
     let mut proven: FxHashMap<(Local, Local), bool> = FxHashMap::default();
     let mut step_proven: FxHashMap<(Local, Local), bool> = FxHashMap::default();
+    let mut entry_proven: FxHashMap<(Local, Local), bool> = FxHashMap::default();
     for asked in &walk.asked {
         let ok = asked.proven == Some(true);
-        if !asked.step_only {
-            let entry = proven.entry((asked.array, asked.index)).or_insert(true);
-            *entry &= ok;
-        }
+        let entry = proven.entry((asked.array, asked.index)).or_insert(true);
+        *entry &= ok;
         if asked.step_branch {
             let step_entry = step_proven
                 .entry((asked.array, asked.index))
                 .or_insert(true);
             *step_entry &= ok;
         }
+    }
+    for asked in &walk.entry_asked {
+        let ok = asked.proven == Some(true);
+        let entry = entry_proven
+            .entry((asked.array, asked.index))
+            .or_insert(true);
+        *entry &= ok;
     }
     for (pair, ok) in proven {
         if ok {
@@ -188,6 +212,11 @@ pub fn of_body(m: &Module, body: &Expr) -> SizeFacts {
     for (pair, ok) in step_proven {
         if ok && !walk.facts.in_range.contains(&pair) {
             walk.facts.loop_step_in_range.insert(pair);
+        }
+    }
+    for (pair, ok) in entry_proven {
+        if ok {
+            walk.facts.loop_entry_in_range.insert(pair);
         }
     }
     walk.facts
@@ -579,9 +608,16 @@ struct Asked {
     proven: Option<bool>,
     /// Whether the read occurred inside the step branch of a recognised counted `Expr::Loop`.
     step_branch: bool,
-    /// Whether this ask only contributes to `loop_step_in_range` (for an already-unchecked load
-    /// inside a counted loop's step branch, consumed by `fusion::compose`).
-    step_only: bool,
+}
+
+/// An unchecked array load at a loop counter whose safety must be decided using only facts that
+/// hold at the entry of the loop body (`ArrayMapRange`) or step branch (counted `Expr::Loop`).
+struct EntryAsked {
+    array: Local,
+    size: Term,
+    index: Local,
+    counter: Term,
+    proven: Option<bool>,
 }
 
 /// What kind of read asked: the bounds test itself, a load behind it, or a read that gives a
@@ -611,6 +647,7 @@ struct Walk<'a> {
     /// Active counted-loop step branches: maps `counter_term -> hi_term`.
     active_step_bounds: FxHashMap<Term, Term>,
     asked: Vec<Asked>,
+    entry_asked: Vec<EntryAsked>,
     facts: SizeFacts,
 }
 
@@ -733,8 +770,22 @@ impl<'a> Walk<'a> {
                             w.assume(cond, step_is_then);
                             let prev = step_counter_bound
                                 .and_then(|(ct, ht)| w.active_step_bounds.insert(ct, ht));
-                            w.expr(step_branch);
-                            if let Some((ct, _)) = step_counter_bound {
+                            let entry_mark = w.entry_asked.len();
+                            // Wrap `step_branch` in `within` so guards and checks inside the
+                            // step branch (including `if` branches and unconditional checks) are
+                            // rolled back before deciding `loop_entry_in_range`.
+                            w.within(|w| {
+                                w.expr(step_branch);
+                            });
+                            if let Some((ct, ht)) = step_counter_bound {
+                                for asked in &mut w.entry_asked[entry_mark..] {
+                                    if asked.counter == ct && asked.proven.is_none() {
+                                        asked.proven = Some(
+                                            w.terms.is_natural(ct)
+                                                && w.terms.prove_le(ht, asked.size),
+                                        );
+                                    }
+                                }
                                 match prev {
                                     Some(old) => {
                                         w.active_step_bounds.insert(ct, old);
@@ -950,32 +1001,36 @@ impl<'a> Walk<'a> {
                 asked.proven = Some(proven);
             }
         }
+        for asked in &mut self.entry_asked {
+            if asked.counter == counter && asked.proven.is_none() {
+                let proven = self.terms.prove_le(end, asked.size);
+                asked.proven = Some(proven);
+            }
+        }
     }
 
     /// Asks whether `i` is a position of `a`, if `i` is a counter.
     ///
     /// A counter of an `Expr::Loop` is decided here, with the branch the read stands in: its
-    /// guard is part of what holds there. A load behind its own test is not recorded for such
-    /// a counter: deciding it where it stands would read the test's own assumption back as
-    /// proof, and the test itself is the site a consumer rewrites. A counter of an
-    /// `ArrayMapRange` is decided at the start of its loop instead (see [`Walk::counted`]).
+    /// guard is part of what holds there. A load behind its own test is not recorded in `asked`
+    /// for such a counter: deciding it where it stands would read the test's own assumption back
+    /// as proof, and the test itself is the site a consumer rewrites. Instead, unchecked loads in a
+    /// counted loop's step branch are queued in `entry_asked` and decided at the entry of the step
+    /// branch after its body rolls back. A counter of an `ArrayMapRange` is decided at the start
+    /// of its loop instead (see [`Walk::counted`]).
     fn ask(&mut self, a: Local, i: Local, kind: Ask) {
         let counter = self.value(i);
         if self.loop_counters.contains(&counter) {
             if kind == Ask::LoadUnchecked {
-                if let Some(&hi_term) = self.active_step_bounds.get(&counter) {
+                if self.active_step_bounds.contains_key(&counter) {
                     let a_term = self.value(a);
                     let size = self.terms.size(a_term);
-                    let proven =
-                        self.terms.is_natural(counter) && self.terms.prove_le(hi_term, size);
-                    self.asked.push(Asked {
+                    self.entry_asked.push(EntryAsked {
                         array: a,
                         size,
                         index: i,
                         counter,
-                        proven: Some(proven),
-                        step_branch: true,
-                        step_only: true,
+                        proven: None,
                     });
                 }
                 return;
@@ -990,7 +1045,6 @@ impl<'a> Walk<'a> {
                 counter,
                 proven: Some(proven),
                 step_branch: self.active_step_bounds.contains_key(&counter),
-                step_only: false,
             });
         } else if self.counters.contains(&counter) {
             let a_term = self.value(a);
@@ -1002,8 +1056,16 @@ impl<'a> Walk<'a> {
                 counter,
                 proven: None,
                 step_branch: false,
-                step_only: false,
             });
+            if kind == Ask::LoadUnchecked {
+                self.entry_asked.push(EntryAsked {
+                    array: a,
+                    size,
+                    index: i,
+                    counter,
+                    proven: None,
+                });
+            }
         }
     }
 
