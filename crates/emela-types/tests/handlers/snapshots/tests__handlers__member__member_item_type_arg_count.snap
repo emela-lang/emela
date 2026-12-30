@@ -1,0 +1,9 @@
+---
+source: crates/emela-types/tests/handlers/member.rs
+expression: "run(r#\"\neffect Gauge {\n  fn read() -> Int\n}\n\neffect Factory {\n  handler Open(): Gauge\n}\n\nhandler Fixed: Factory {\n  handler Open(): Gauge {\n    init { Self() }\n    fn read() { 9 }\n  }\n}\n\nfn excess() { with Factory.Open[Int]() { () } }\n\neffect Source[T] {\n  fn get() -> T\n}\n\neffect Maker[A] {\n  handler Open(): Source[A]\n}\n\nhandler FixedMaker: Maker[Int] {\n  handler Open(): Source[Int] {\n    init { Self() }\n    fn get() { 1 }\n  }\n}\n\nfn too_many() { with Maker.Open[String, Bool]() { () } }\n\nfn right_count() { with Maker.Open[Int]() { () } }\n\"#)"
+---
+excess: fn() -> () uses { Factory }
+too_many: ∀ A. fn() -> () uses { Maker[A] }
+right_count: ∀ A. fn() -> () uses { Maker[A] }
+`Factory.Open` WrongTypeArgCount { name: "Factory.Open", expected: 0, found: 1 }
+`Maker.Open` WrongTypeArgCount { name: "Maker.Open", expected: 1, found: 2 }
