@@ -934,6 +934,17 @@ export function $bytesFromList(xs) {
   return { $tag: 0, $0: Uint8Array.from(items) };
 }
 
+// `$bytesFromList` of the elements of an Array.
+export function $bytesFromArray(a) {
+  const out = new Uint8Array(a.length);
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    if (x < 0 || x > 255) return $None;
+    out[i] = x;
+  }
+  return { $tag: 0, $0: out };
+}
+
 export function $bytesToList(b) {
   return $list(Array.from(b));
 }

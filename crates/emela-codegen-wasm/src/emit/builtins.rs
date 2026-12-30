@@ -122,6 +122,7 @@ impl<'m> Builder<'m> {
             // A Bytes is a string object whose bytes need not be UTF-8 (`runtime/text/bytes.rs`).
             // `BytesSize` is lowered with `StringByteSize` above.
             BytesFromList => self.option_call(cx, ins, dst, args, "bytes_from_list"),
+            BytesFromArray => self.option_call(cx, ins, dst, args, "bytes_from_array"),
             BytesGet => self.option_call(cx, ins, dst, args, "bytes_get"),
             // The Core IR fusion of `Option.or` and of a `match` on `Bytes.get(b, i)`.
             BytesGetOr => {

@@ -13,6 +13,11 @@ pub(in crate::emit::runtime) const FUNCS: &[Sig] = &[
         &[ValType::I32, ValType::I32, ValType::I32],
         &[ValType::I32],
     ),
+    (
+        "bytes_from_array",
+        &[ValType::I32, ValType::I32, ValType::I32],
+        &[ValType::I32],
+    ),
     ("bytes_to_list", &[ValType::I32], &[ValType::I32]),
     (
         "bytes_get",
@@ -35,6 +40,8 @@ pub(in crate::emit::runtime) fn locals(name: &str) -> Vec<(u32, ValType)> {
         "bytes_slice" => i32s(2),     // n, from
         // total (i64), p, out, pos, part, len
         "bytes_concat" => vec![(1, ValType::I64), (5, ValType::I32)],
+        // n, out, i, x, all
+        "bytes_from_array" => i32s(5),
         _ => Vec::new(),
     }
 }
@@ -46,6 +53,7 @@ pub(in crate::emit::runtime) fn emit(
 ) -> bool {
     match name {
         "bytes_from_list" => bytes_from_list(b, ins),
+        "bytes_from_array" => bytes_from_array(b, ins),
         "bytes_to_list" => bytes_to_list(b, ins),
         "bytes_get" => bytes_get(b, ins),
         "bytes_slice" => bytes_slice(b, ins),
@@ -65,6 +73,7 @@ fn implemented(op: Builtin) -> bool {
     matches!(
         op,
         Builtin::BytesFromList
+            | Builtin::BytesFromArray
             | Builtin::BytesToList
             | Builtin::BytesGet
             | Builtin::BytesSlice
@@ -155,6 +164,69 @@ fn bytes_from_list(b: &mut Builder, ins: &mut InstructionSink) {
     ins.local_get(OUT);
     ins.i32_store(mem(HDR, 4));
     ins.local_get(P);
+}
+
+/// `Bytes.from_array(xs, some, none)`: `None` if an element is outside 0 to 255. `all` collects the
+/// bits of every element, so one test after the loop finds such an element. An Int fills one slot
+/// of an array.
+fn bytes_from_array(b: &mut Builder, ins: &mut InstructionSink) {
+    const N: u32 = 3;
+    const OUT: u32 = 4;
+    const I: u32 = 5;
+    const X: u32 = 6;
+    const ALL: u32 = 7;
+    ins.local_get(0);
+    ins.i32_load(mem(HDR, 4));
+    ins.local_tee(N);
+    ins.i64_extend_i32_u();
+    ins.call(rt(b, "str_new"));
+    ins.local_set(OUT);
+    ins.i32_const(0);
+    ins.local_set(I);
+    ins.i32_const(0);
+    ins.local_set(ALL);
+    ins.block(BlockType::Empty);
+    ins.loop_(BlockType::Empty);
+    ins.local_get(I);
+    ins.local_get(N);
+    ins.i32_ge_u();
+    ins.br_if(1);
+    byte_at(ins, OUT, I);
+    ins.local_get(0);
+    ins.local_get(I);
+    ins.i32_const(3);
+    ins.i32_shl();
+    ins.i32_add();
+    ins.i32_load(mem(HDR + 8, 4));
+    ins.local_tee(X);
+    ins.i32_store8(mem(0, 1));
+    ins.local_get(ALL);
+    ins.local_get(X);
+    ins.i32_or();
+    ins.local_set(ALL);
+    ins.local_get(I);
+    ins.i32_const(1);
+    ins.i32_add();
+    ins.local_set(I);
+    ins.br(0);
+    ins.end();
+    ins.end();
+    ins.local_get(ALL);
+    ins.i32_const(255);
+    ins.i32_gt_u();
+    ins.if_(BlockType::Empty);
+    ins.local_get(OUT);
+    ins.call(rt(b, "drop"));
+    ins.local_get(2);
+    ins.return_();
+    ins.end();
+    ins.i32_const(1);
+    ins.local_get(1);
+    ins.call(rt(b, "alloc"));
+    ins.local_tee(X);
+    ins.local_get(OUT);
+    ins.i32_store(mem(HDR, 4));
+    ins.local_get(X);
 }
 
 /// `Bytes.to_list(b)`: the bytes as a list of Int, front to back.

@@ -971,6 +971,26 @@ em_ref em_bytes_from_list(em_ref xs) {
   return em_some(w, true);
 }
 
+em_ref em_bytes_from_array(em_ref a) {
+  size_t n = (size_t)a->slots[0].l;
+  em_ref b = em_str_alloc(n);
+  unsigned char *bytes = (unsigned char *)EM_STR_BYTES(b);
+  /* The bits of every element: one outside 0 to 255 sets a bit above the low 8. */
+  int32_t all = 0;
+  for (size_t i = 0; i < n; i++) {
+    int32_t x = a->slots[1 + i].i;
+    all |= x;
+    bytes[i] = (unsigned char)x;
+  }
+  if ((all & ~255) != 0) {
+    em_drop(b);
+    return EM_NONE;
+  }
+  em_word w;
+  w.p = b;
+  return em_some(w, true);
+}
+
 em_ref em_bytes_to_list(em_ref b) {
   em_list_builder out = {NULL, NULL};
   const unsigned char *bytes = (const unsigned char *)EM_STR_BYTES(b);

@@ -102,6 +102,7 @@ pub(crate) fn runtime_name(op: Builtin) -> &'static str {
         Builtin::FloatRound => "$fround",
         Builtin::FloatTruncate => "$ftrunc",
         Builtin::BytesFromList => "$bytesFromList",
+        Builtin::BytesFromArray => "$bytesFromArray",
         Builtin::BytesToList => "$bytesToList",
         Builtin::BytesSize => "$bytesSize",
         Builtin::BytesGet => "$bytesGet",

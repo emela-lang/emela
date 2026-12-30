@@ -32,6 +32,7 @@ impl Emitter<'_> {
             // size and the steps between text and bytes are those of a String.
             Builtin::BytesSize => named("em_string_byte_size"),
             Builtin::BytesFromList => named("em_bytes_from_list"),
+            Builtin::BytesFromArray => named("em_bytes_from_array"),
             Builtin::BytesToList => named("em_bytes_to_list"),
             Builtin::BytesGet => named("em_bytes_get"),
             Builtin::BytesGetOr => named("em_bytes_get_or"),
