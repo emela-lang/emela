@@ -1679,6 +1679,8 @@ pub enum KernelOp {
     Recast { ty: TypeId },
     /// `[cause, note]`. Adds the line to what the cause shows.
     AddNote,
+    /// `[cause]`. The same cause as another failure, with the notes so far and without the marks.
+    Copy,
     /// `[cause, make]`. A value that stays with the cause, made with `make` the first time.
     Marks,
     /// `[call, done]`. Calls `done` when the host has completed the call, with whether it ended with an
@@ -1711,6 +1713,7 @@ impl KernelOp {
             KernelOp::IsInterruption => "is_interruption",
             KernelOp::Recast { .. } => "recast",
             KernelOp::AddNote => "add_note",
+            KernelOp::Copy => "copy",
             KernelOp::Marks => "marks",
             KernelOp::WhenDone => "when_done",
             KernelOp::Cancel => "cancel",

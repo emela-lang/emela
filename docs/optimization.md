@@ -160,6 +160,8 @@ interrupted and nothing reads the note, so both calls have a constant for an ans
 that only attempts has no scheduler either. The 13 such programs of the tests shrank by 62% to 92% on
 JS, by 56% to 98% in C and by 44% to 82% on WASM: the shortest went from 303 KB to 6 KB of C. For four
 of them the compiler executed 14% to 22% fewer instructions on C, and clang 57% to 85% fewer at `-O0`.
+`Cause.raise` calls a function of the scheduler too: it raises a copy of the cause, and notes about the
+copy what is noted about the cause. That call has a constant for an answer as well.
 
 ### Code for values that nothing makes
 

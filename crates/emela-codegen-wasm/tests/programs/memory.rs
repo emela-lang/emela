@@ -656,6 +656,75 @@ fn main() {
     );
 }
 
+/// A cause with a note is raised many times (`[task.cause]`), and nothing of that is kept.
+#[test]
+fn raising_a_noted_failure_again_keeps_nothing() {
+    let Some(_) = wasmtime() else { return };
+    let bytes = compile_checked(
+        r#"
+import Std.Cause
+import Std.Exit
+import Std.Exit.{Exit, Failure, Success}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Tasks}
+
+error Boom(id: Int, tags: List[String]) derive Show
+
+effect Mark {
+  fn mark() -> ()
+}
+
+handler Bad: Mark {
+  fn mark() { () }
+  release { panic("release") }
+}
+
+fn again[A, E](exit: Exit[A, E]) -> A fails E {
+  exit match {
+    Success(value) -> value
+    Failure(cause) -> Cause.raise(cause)
+  }
+}
+
+fn repeat(n: Int, exit: Exit[(), Boom]) -> () {
+  if n > 0 {
+    again(exit) escape { Boom(_, _) -> () }
+    repeat(n - 1, exit)
+  } else {
+    ()
+  }
+}
+
+fn main() {
+  with never = Queue[Int](capacity: 1) {
+    noted = Exit.attempt(|| {
+      with tasks = Tasks() {
+        tasks.start(|| with Bad() { never.take() escape { QueueClosed -> 0 } })
+        tasks.start(|| fail Boom(id: 1, tags: ["t"])).join()
+      }
+    })
+    repeat(12000, noted)
+    noted match {
+      Success(_)     -> dbg("Success")
+      Failure(cause) -> dbg(Cause.to_string(cause))
+    }
+    ()
+  }
+}
+"#,
+    );
+    let run = run_bytes_with_command(&out_dir("memory-raise-again"), &bytes, |command| {
+        command.arg("-W").arg("max-memory-size=524288");
+    });
+    assert_eq!(
+        (run.code, run.stderr.as_str()),
+        (
+            0,
+            "\"error: Boom(id: 1, tags: [\\\"t\\\"])\\nnote: another task also failed: defect: release\"\n"
+        )
+    );
+}
+
 #[test]
 fn exit_attempt_does_not_catch_an_allocation_failure() {
     let Some(_) = wasmtime() else { return };

@@ -617,6 +617,7 @@ impl<'s> Lower<'s> {
                     exit_type(self, exit, a)
                 }
                 KernelOp::Recast { ty } => ty,
+                KernelOp::Copy => decides,
                 KernelOp::Interruption { cause } => {
                     self.intern(Type::Enum(cause, vec![TypeId::UNIT]))
                 }

@@ -8,16 +8,17 @@
 //! The decision is for the whole module: a program that suspends somewhere keeps every mark.
 //!
 //! `Exit.attempt` is a function of the scheduler, which asks two things of it: whether an interruption
-//! unwinds the fiber, and to note that the program goes on after a defect. A program that cannot suspend
+//! unwinds the fiber, and to note that the program goes on after a defect. `Cause.raise` calls one too,
+//! which asks it to note about a copy what is noted about the cause. A program that cannot suspend
 //! has no fiber that is interrupted, so what else reads the notes and what would unwind are not
-//! there: the answers are constants ([`ANSWERS`]), and `Exit.attempt` needs no scheduler.
+//! there: the answers are constants ([`ANSWERS`]), and the two need no scheduler.
 //!
 //! ```text
 //! Preconditions: a monomorphic module, and the roots of the program alone, without the functions of
 //!                the scheduler that the target calls ([`can_suspend`]); nothing they reach can
 //!                suspend ([`answer`]), and the module made from them ([`clear_marks`])
-//! Postconditions: the roots reach no function of the scheduler but `attempt` and what it calls
-//!                 ([`answer`]); no function, lambda or call is marked as suspending
+//! Postconditions: the roots reach no function of the scheduler but those of [`KEPT`] and what they
+//!                 ask ([`answer`]); no function, lambda or call is marked as suspending
 //!                 ([`clear_marks`])
 //! Preserves: everything observable. A mark says that a call may wait or stop at an interruption;
 //!            without a call of a suspending external function, of a suspending function value or
@@ -37,11 +38,15 @@ use crate::tail::for_each_child_mut;
 pub(crate) const SCHEDULER: &str = "Rootstock.Scheduler";
 
 /// The functions of the scheduler that need nothing else of it but [`ANSWERS`].
-const ATTEMPT: [&str; 2] = ["attempt", "attempt_kept"];
+const KEPT: [&str; 3] = ["attempt", "attempt_kept", "renew"];
 
-/// What [`ATTEMPT`] asks of the scheduler, with the value that the call has in a program that cannot
+/// What [`KEPT`] asks of the scheduler, with the value that the call has in a program that cannot
 /// suspend.
-const ANSWERS: [(&str, Lit); 2] = [("is_unwound", Lit::Bool(false)), ("goes_on", Lit::Unit)];
+const ANSWERS: [(&str, Lit); 3] = [
+    ("is_unwound", Lit::Bool(false)),
+    ("goes_on", Lit::Unit),
+    ("keep_marks", Lit::Unit),
+];
 
 /// The name of a function of the scheduler in its module, without the type arguments of a copy.
 fn of_scheduler(f: &Function) -> Option<&str> {
@@ -77,7 +82,7 @@ pub(crate) fn can_suspend(m: &Module, roots: &[FnId]) -> bool {
         let f = &m.functions[f];
         match of_scheduler(f) {
             Some(name) if answer_of(name).is_some() => continue,
-            Some(name) if !ATTEMPT.contains(&name) => return true,
+            Some(name) if !KEPT.contains(&name) => return true,
             _ => {}
         }
         let seen_by_host = f.suspends && (f.external.is_some() || !f.host_exports.is_empty());

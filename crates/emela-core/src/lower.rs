@@ -617,6 +617,13 @@ enum Target {
     },
     /// A concurrency operation that passes its arguments through (spec chapter 11, `fiber.rs`).
     Fiber(FiberOp),
+    /// `Cause.raise(c)` (`[task.cause]`). What is raised is `renew(c)`, a failure of its own: `renew`
+    /// is the function of the scheduler, and `errors` its set argument.
+    Raise {
+        renew: FnId,
+        errors: TypeId,
+        fails: bool,
+    },
     /// `tasks.start(f)` (`[task.group]`, `[task.background]`).
     Start(Box<StartCall>),
     /// `Exit.attempt(f)`（11.5）．
@@ -682,6 +689,22 @@ impl Target {
                 suspends: call.suspends,
             },
             Target::Fiber(op) => Expr::Fiber { op, args },
+            Target::Raise {
+                renew,
+                errors,
+                fails,
+            } => Expr::Fiber {
+                op: FiberOp::CauseRaise { fails },
+                args: vec![Expr::Call {
+                    callee: Callee::Direct {
+                        f: renew,
+                        ty_args: vec![errors],
+                    },
+                    args,
+                    fails: false,
+                    suspends: false,
+                }],
+            },
             Target::Start(start) => start.apply(args),
             Target::Runtime(call) => call.apply(args),
         }

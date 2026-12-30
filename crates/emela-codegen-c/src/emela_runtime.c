@@ -1981,20 +1981,26 @@ static em_ref em_notes_of(em_ref error) {
   return NULL;
 }
 
-/* Adds the note to the error in `*slot`. A static error (a constructor without fields) is
- * copied first, so that the notes stay with this failure. */
+/* Another object for the error `e`, with the lines noted about it. Takes both. */
+static em_ref em_noted(em_ref e, em_ref lines) {
+  const em_desc *d = e->hdr.desc;
+  em_ref copy = em_alloc(d, d->nfields);
+  for (uint32_t i = 0; i < d->nfields; i++) {
+    copy->slots[i] = e->slots[i];
+    if (d->refs[i]) em_dup(copy->slots[i].p);
+  }
+  em_drop(e);
+  em_dup(copy);
+  em_vec_push(&em_note_errors, copy);
+  em_vec_push(&em_note_lines, lines);
+  return copy;
+}
+
+/* Adds the note to the error in `*slot`. The notes stay with this failure, so the error is replaced by
+ * another object if another failure may have the same one: the program may fail with the same value
+ * again, and `em_kernel_copy` gives the error of a cause to another. */
 static void em_notes_add(em_ref *slot, em_ref note) {
   em_ref e = *slot;
-  if (e->hdr.u.h.rc == 0) {
-    const em_desc *d = e->hdr.desc;
-    em_ref copy = em_alloc(d, d->nfields);
-    for (uint32_t i = 0; i < d->nfields; i++) {
-      copy->slots[i] = e->slots[i];
-      if (d->refs[i]) em_dup(copy->slots[i].p);
-    }
-    *slot = copy;
-    e = copy;
-  }
   for (size_t i = 0; i < em_note_errors.len; i++) {
     if (em_note_errors.items[i] == e) {
       em_ref old = em_note_lines.items[i];
@@ -2002,15 +2008,19 @@ static void em_notes_add(em_ref *slot, em_ref note) {
       em_buf_put(&b, EM_STR_BYTES(old), EM_STR_LEN(old));
       em_buf_puts(&b, "\n");
       em_buf_put(&b, EM_STR_BYTES(note), EM_STR_LEN(note));
-      em_note_lines.items[i] = em_buf_finish(&b);
-      em_drop(old);
+      em_ref lines = em_buf_finish(&b);
+      if (e->hdr.u.h.rc == 2) {
+        /* Only `*slot` and the table have it. */
+        em_note_lines.items[i] = lines;
+        em_drop(old);
+      } else {
+        *slot = em_noted(e, lines);
+      }
       return;
     }
   }
-  em_dup(e);
   em_dup(note);
-  em_vec_push(&em_note_errors, e);
-  em_vec_push(&em_note_lines, note);
+  *slot = em_noted(e, note);
 }
 
 static void em_notes_clear(void) {
@@ -2086,6 +2096,19 @@ int32_t em_kernel_is_interruption(em_ref c) { return c->slots[0].i == EM_CAUSE_I
 void em_kernel_add_note(em_ref c, em_ref note) {
   if (c->slots[0].i == EM_CAUSE_FAIL) em_notes_add(&c->slots[1].p, note);
   else em_defect_extend(c->slots[1].p, "", "\n", note);
+}
+
+em_ref em_kernel_copy(em_ref c) {
+  em_ref v = c->slots[1].p;
+  if (c->slots[0].i == EM_CAUSE_FAIL) {
+    /* The error is copied when one of the two gets a note (`em_notes_add`). */
+    em_dup(v);
+    return em_cause_new(EM_CAUSE_FAIL, v);
+  }
+  em_dup(em_defect_message(v));
+  em_ref copy = em_defect_new(v->hdr.desc, em_defect_message(v), v->slots[EM_DEFECT_LOCATION].p);
+  copy->slots[EM_DEFECT_SELF_REFERENCE] = v->slots[EM_DEFECT_SELF_REFERENCE];
+  return em_cause_new(c->slots[0].i, copy);
 }
 
 em_ref em_kernel_marks(em_ref c, em_ref make) {

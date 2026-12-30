@@ -1039,7 +1039,8 @@ type Marks(
   ## Release failure lines already noted on this defect (`note_release`), kept so `crashed` can
   ## copy them onto an outside defect even when this defect itself was not raised by a release.
   release_notes: Cell[List[String]],
-  ## The host will complete nothing more, so releases do not wait.
+  ## The host will complete nothing more, so releases do not wait. When the program goes on after one
+  ## of the copies of the defect, that holds for none of them.
   global: Cell[Bool],
   ## The exhaustion it is the defect of.
   of: Cell[Option[Exhaustion]],
@@ -1061,6 +1062,18 @@ fn new_marks() -> Marks {
     global: cell(False),
     of: cell(None),
     target: cell(whole()),
+  )
+}
+
+fn copy_marks(marks: Marks) -> Marks {
+  Marks(
+    carries: cell(read(marks.carries)),
+    after: cell(read(marks.after)),
+    release: cell(read(marks.release)),
+    release_notes: cell(read(marks.release_notes)),
+    global: marks.global,
+    of: cell(read(marks.of)),
+    target: cell(read(marks.target)),
   )
 }
 
@@ -1548,6 +1561,26 @@ fn is_unwound() -> Bool {
 ## The program goes on after `cause`, so raising it again later is an ordinary defect.
 fn goes_on(cause: Cause[{}]) -> () {
   if is_defect(cause) { write(marks(cause).global, False) } else { () }
+}
+
+## `cause` as another failure, for a cause that a program or a generator keeps: a value does not change, so
+## what is noted where it is raised does not show in the one kept. Lowering makes the call for
+## `Cause.raise`. A program that cannot suspend keeps this too, without what `keep_marks` does.
+pub fn renew[E](cause: Cause[E]) -> Cause[E] {
+  copy = Kernel.copy(cause)
+  keep_marks(Kernel.recast(cause), Kernel.recast(copy))
+  copy
+}
+
+## Notes about `copy` what is noted about `cause`.
+fn keep_marks(cause: Cause[{}], copy: Cause[{}]) -> () {
+  if Cause.kind(cause) == Die {
+    from = marks(cause)
+    Kernel.marks(copy, || copy_marks(from))
+    ()
+  } else {
+    ()
+  }
 }
 
 # ---- Tasks (`[task.group]`, `[task.background]`) ----

@@ -1,0 +1,14 @@
+---
+source: crates/emela-driver/tests/runtime/generators.rs
+expression: "run_js(\"host_again\", include_str!(\"generators/host_exhaustion_again.emel\"))"
+---
+exit 0
+--- stdout
+--- stderr
+"first"
+"defect: the host will not complete `never`\nnote: a task waits for `never`"
+"second"
+"defect: the host will not complete `never`\nnote: a task waits for `never`"
+"defect: the host will not complete `never`\nnote: a task waits for `never`"
+"third"
+"defect: the host will not complete `never`\nnote: a task waits for `never`"
