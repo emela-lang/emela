@@ -1,0 +1,34 @@
+---
+source: crates/emela-types/tests/handlers/generic.rs
+expression: "repo(r#\"\nlayer Empty {\n  Constant(value: [])\n}\n\nfn main() { with Empty() { () } }\n\"#)"
+---
+main: fn() -> ()
+handler InMemoryRepo: use State[List[('0, '1)]]
+handler Constant: use {}
+handler Pass: use State['0]
+layer Empty #0: [List[{unknown}]]
+`Eq` UnusedDerive { trait_name: "Eq", ty: "UserId" }
+`Constant` HandlerArgsUnknown { handler: "Constant[S]", reason: Layer }
+--- R
+{     st <- State[List[(K, V)]]     List.find(st.get(), |(k, _)| k == key) |> Option.map(|(_, v)| v)   }: State[List[('0, '1)]]
+List.find(st.get(), |(k, _)| k == key) |> Option.map(|(_, v)| v): State[List[('0, '1)]]
+List.find(st.get(), |(k, _)| k == key): State[List[('0, '1)]]
+st.get(): State[List[('0, '1)]]
+st.get: State[List[('0, '1)]]
+st: State[List[('0, '1)]]
+{     st <- State[List[(K, V)]]     st.update(|xs| [(key, value), ..xs])   }: State[List[('0, '1)]]
+st.update(|xs| [(key, value), ..xs]): State[List[('0, '1)]]
+st.update: State[List[('0, '1)]]
+st: State[List[('0, '1)]]
+{ (use State[S]).get() }: State['0]
+(use State[S]).get(): State['0]
+(use State[S]).get: State['0]
+use State[S]: State['0]
+{ (use State[S]).set(value) }: State['0]
+(use State[S]).set(value): State['0]
+(use State[S]).set: State['0]
+use State[S]: State['0]
+{ (use State[S]).update(f) }: State['0]
+(use State[S]).update(f): State['0]
+(use State[S]).update: State['0]
+use State[S]: State['0]

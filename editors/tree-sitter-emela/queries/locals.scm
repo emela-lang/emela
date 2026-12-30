@@ -5,6 +5,7 @@
   (function_declaration)
   (local_function)
   (loop_expression)
+  (for_expression)
   (handler_init)
   (layer_declaration)
   (lambda)
@@ -54,6 +55,20 @@
   name: (identifier) @local.definition.var)
 
 (binding
+  pattern: (_
+    (identifier) @local.definition.var))
+
+(for_expression
+  pattern: (identifier) @local.definition.var)
+
+(for_expression
+  pattern: (_
+    (identifier) @local.definition.var))
+
+(ensure_statement
+  pattern: (identifier) @local.definition.var)
+
+(ensure_statement
   pattern: (_
     (identifier) @local.definition.var))
 

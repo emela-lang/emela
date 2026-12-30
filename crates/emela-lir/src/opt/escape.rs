@@ -9,7 +9,7 @@
 //! A value escapes when one of these holds, directly or through an aggregate it is put into:
 //!
 //! - it is a parameter (it comes from the caller), or its type has a finalizer or an untracked
-//!   representation: `Any`, `FiberScope`, a handler value, an evidence table, a cell;
+//!   representation: `Any`, a handler value, an evidence table, a cell;
 //! - it is stored into a container (`List`, `Array` / `Map` through a builtin, a `Fiber`
 //!   operation), a handler or an evidence table, or it is captured by a closure;
 //! - it is boxed or unboxed ([`Value::Coerce`](crate::ir::Value::Coerce)), which may cross `Any`;
@@ -330,7 +330,7 @@ mod tests {
             b.let_(
                 None,
                 Value::Fiber {
-                    op: FiberOp::Complete,
+                    op: FiberOp::Kernel(emela_core::KernelOp::WhenDone),
                     args: vec![d.into(), t.into()],
                     on_fail: None,
                 },

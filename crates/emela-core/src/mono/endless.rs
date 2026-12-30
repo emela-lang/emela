@@ -395,9 +395,7 @@ impl Mono<'_> {
                 a.params.len() == b.params.len()
                     && (a.fails, a.suspends, a.ev, a.uses) == (b.fails, b.suspends, b.ev, b.uses)
             }
-            (&Type::Handler(a), &Type::Handler(b)) => {
-                self.out.effects[a].decl == self.out.effects[b].decl
-            }
+            (&Type::Handler(a, _), &Type::Handler(b, _)) => a == b,
             _ => false,
         }
     }
@@ -405,10 +403,9 @@ impl Mono<'_> {
     /// The types that `ty` is made from.
     fn parts(&self, ty: TypeId) -> Vec<TypeId> {
         match self.out.ty(ty) {
-            Type::Tuple(ts) | Type::Enum(_, ts) => ts.clone(),
+            Type::Tuple(ts) | Type::Enum(_, ts) | Type::Handler(_, ts) => ts.clone(),
             Type::List(t) | Type::Array(t) | Type::Cell(t) => vec![*t],
             Type::Fn(f) => f.params.iter().copied().chain([f.ret]).collect(),
-            Type::Handler(e) => self.out.effects[*e].args.clone(),
             _ => Vec::new(),
         }
     }

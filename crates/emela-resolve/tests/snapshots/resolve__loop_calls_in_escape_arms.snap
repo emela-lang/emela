@@ -1,0 +1,10 @@
+---
+source: crates/emela-resolve/tests/resolve.rs
+expression: "diagnostics(&[(\"main.emel\",\nr##\"error Boom(at: Int)\nerror Other\n\nfn tail(n: Int) -> Int {\n  a = loop go(i: n) {\n    boom(i) escape {\n      Boom(at: 1) -> go(0)\n      Boom(at:) where at > 5 -> go(at - 1)\n      Boom(at:) -> {\n        x = at - 1\n        x |> go()\n      }\n      _ -> if i > 0 { go(i - 1) } else { 0 }\n    }\n  }\n  b = loop go(i: n) {\n    boom(i) escape {\n      Boom(_) -> boom(i) escape { _ -> go(i - 1) }\n      Other -> i match {\n        0 -> 0\n        _ -> go(i - 1)\n      }\n    }\n  }\n  c = loop go(i: n) {\n    with Quiet { boom(i) } escape { _ -> go(i - 1) }\n  }\n  a + b + c\n}\n\nfn not_tail(n: Int) -> Int {\n  a = loop go(i: n) { with Quiet { boom(i) escape { _ -> go(i) } } }\n  b = loop go(i: n) { boom(i) escape { _ -> with Quiet { go(i) } } }\n  c = loop go(i: n) { { boom(i) escape { Other -> go(i) } } escape { _ -> 0 } }\n  d = loop go(i: n) { (boom(i) escape { _ -> go(i) }) + 1 }\n  e = loop go(i: n) {\n    x = boom(i) escape { _ -> go(i) }\n    x\n  }\n  f = loop go(i: n) { boom(i) escape { _ -> go(i) + 1 } }\n  a + b + c + d + e + f\n}\n\nfn boom(n: Int) -> Int fails Boom | Other { fail Boom(at: n) }\nhandler Quiet: Log {\n  fn info() { () }\n}\neffect Log {\n  fn info() -> ()\n}\n\"##,)])"
+---
+error src/main.emel@647..652 `go(i)`: call to `go` is not in tail position
+error src/main.emel@716..721 `go(i)`: call to `go` is not in tail position
+error src/main.emel@778..783 `go(i)`: call to `go` is not in tail position
+error src/main.emel@853..858 `go(i)`: call to `go` is not in tail position
+error src/main.emel@920..925 `go(i)`: call to `go` is not in tail position
+error src/main.emel@982..987 `go(i)`: call to `go` is not in tail position

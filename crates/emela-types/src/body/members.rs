@@ -1,12 +1,41 @@
 //! Field access, capability operations and handler members, and updates of constructors.
 
-use emela_resolve::hir::{Arg, DefId, ExprId, ExprKind, Item, Label, LocalKind, Res, Span};
+use emela_resolve::hir::{Arg, DefId, ExprId, ExprKind, Item, Label, Res, Span, TypeKind};
 use smol_str::SmolStr;
 
-use super::{BodyInfer, FieldTy, cap_effects_name};
+use super::{BodyInfer, FieldTy, Keep, OpenSite, RowDiff, cap_effects_name};
+use crate::decl::lower::is_intrinsic_effect;
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::infer::{Origin, SetKind};
 use crate::ty::{CapElem, CapId, Row, RowElem, Tag, Ty, substitute, substitute_bound};
+
+impl OpenSite {
+    /// What the capability opened records when the provider may be `provider`: the `with` inside
+    /// the init that provides it. `None` when no `with` inside the init does.
+    pub(super) fn opened(&self, provider: &RowElem) -> Option<RowElem> {
+        let RowElem::Cap(c) = provider else {
+            return None;
+        };
+        let with = provider_with(c).filter(|w| self.withs.contains(w))?;
+        Some(RowElem::Cap(CapElem {
+            id: CapId::Item {
+                with,
+                item: crate::ty::OPENED_IN_INIT,
+            },
+            name: self.name.clone(),
+            tag: self.tag.clone(),
+        }))
+    }
+}
+
+/// The `with` that made the capability `cap`, or that provides by name the effect it names.
+fn provider_with(cap: &CapElem) -> Option<ExprId> {
+    match cap.id {
+        CapId::Item { with, .. } => Some(with),
+        CapId::Named { provider, .. } => Some(provider),
+        _ => None,
+    }
+}
 
 impl BodyInfer<'_> {
     /// The type of a capability operation `log.info` (spec 8.2): the declared operation type with
@@ -31,14 +60,32 @@ impl BodyInfer<'_> {
             return self.infer_cap_member(expr, base, tags, name);
         }
         // A label has the operations of its base (issue #255).
-        let found = tags.iter().find_map(|t| {
-            program
-                .effect_ops(t.def)
-                .iter()
-                .copied()
-                .find(|&op| program.defs[op].name == name.name)
-                .map(|op| (t, op))
-        });
+        let find = |name: &str| {
+            tags.iter().find_map(|t| {
+                program
+                    .effect_ops(t.def)
+                    .iter()
+                    .copied()
+                    .find(|&op| program.defs[op].name == name)
+                    .map(|op| (t, op))
+            })
+        };
+        let mut found = find(&name.name);
+        // `poll` of Queue is now `try_take` (E2115, `[task.queue]`).
+        if found.is_none()
+            && name.name == "poll"
+            && let Some((tag, op)) = find("try_take")
+            && is_intrinsic_effect(program, self.sigs.base_of(tag).def)
+        {
+            self.diags.push(Diagnostic {
+                span: Some(name.span),
+                kind: DiagnosticKind::RenamedOperation {
+                    old: name.name.clone(),
+                    new: program.defs[op].name.clone(),
+                },
+            });
+            found = Some((tag, op));
+        }
         let Some((tag, op)) = found else {
             return self.field_error(
                 name,
@@ -48,6 +95,18 @@ impl BodyInfer<'_> {
                 },
             );
         };
+        // `tasks.join(t)`: the task and the capability would be two independent sets, so the
+        // operation is called only through the function `join` of the task, which records its
+        // capability (`[task.group]`).
+        if let Some(bound) = self.bound_receiver(op) {
+            return self.field_error(
+                name,
+                DiagnosticKind::BoundOpThroughCapability {
+                    op: name.name.clone(),
+                    ty: program.defs[bound].name.clone(),
+                },
+            );
+        }
         self.ops.insert(expr, op);
         // The effect's type parameters come first in the operation's scheme, followed by the
         // operation's own (`start[A]`, spec 8.1), which are instantiated per reference. Through a
@@ -85,59 +144,44 @@ impl BodyInfer<'_> {
             substitute(&sig.scheme.ty, &tys, &rows)
         });
         if let Some(row) = receiver
-            && let Some(Ty::Cap(_, caps)) =
-                self.exprs.get(base).map(|t| self.ctx.shallow_resolve(t))
+            && let Some(ty) = self.exprs.get(base)
+            && let Ty::Cap(_, caps) = &*self.ctx.shallow_resolve(ty)
         {
             self.ctx
-                .add_subset_of(SetKind::Caps, caps, row, Origin::Lambda);
+                .add_subset_of(SetKind::Caps, caps.clone(), row, Origin::Lambda);
         }
-        // A capability held in a field of the handler outlives the handler: it belongs to a
-        // `with` around the handler's, or to a handler member its init opened (`[effect.use]`,
-        // `[effect.handler]`). It is not a requirement of the handler: its element is the
-        // handler's `self`, which the end of the body removes. It still counts as its effect for
-        // whether the body may suspend (E4303). In release, a suspend fn called that way makes
-        // Async a requirement, so that leaving the `with` shows that it may suspend. The field
-        // may have been bound to a local variable first (`p = self.pool`): its set is still the
-        // field's (#866).
-        let uses = match (self.field_capability(base), self.current) {
-            (Some(field), Some(handler)) => {
-                let in_release = match program.item(handler) {
-                    Some(Item::Handler(h)) => h.release.is_some_and(|(_, body)| {
-                        let (body, at) = (program.exprs[body].span, program.exprs[expr].span);
-                        body.module == at.module && body.range.contains_range(at.range)
-                    }),
-                    _ => false,
-                };
-                let mut row = Row::from_elems([RowElem::Cap(CapElem {
-                    id: CapId::SelfOf(handler),
-                    name: SmolStr::new(field),
-                    tag: tag.clone(),
-                })]);
-                let suspend = matches!(program.item(op), Some(Item::Op(o)) if o.sig.is_suspend);
-                if in_release
-                    && suspend
-                    && let Some(async_) = program.prelude_def("Async")
-                {
-                    row.insert(RowElem::Tag(Tag::new(async_)));
-                }
-                row
-            }
-            // The capabilities the receiver may be (`[effect.use]`): each counts as the effect
-            // of the operation for whether the call may suspend. The name of an effect is the
-            // effect.
-            _ => self.receiver_uses(base, tag),
-        };
+        // The capabilities the receiver may be (`[effect.use]`): each counts as the effect of
+        // the operation for whether the call may suspend. The name of an effect is the effect.
+        let mut uses = self.receiver_uses(base, tag);
         match ty {
-            // The capabilities passed to the operation's capability parameters are in R too. A
-            // set of a field of the handler among them (`self.pool.read(self.id)`) is removed at
-            // the end of the body, as the field's capability is (`end_self`, #866).
+            // The capabilities passed to the operation's capability parameters are in R too.
             Some(Ty::Fn(f)) => {
-                let mut uses = uses;
                 uses.extend(&f.uses);
                 Ty::func_sets(f.params, f.ret, f.fails, uses)
             }
             _ => Ty::Error,
         }
+    }
+
+    /// The capability-bound type through whose function the operation `op` of a built-in effect is
+    /// called: the type of its first parameter, bound to that effect (`join(task: Task[A])` of
+    /// Tasks, `[task.group]`). `None` for an operation called through a capability.
+    pub(super) fn bound_receiver(&self, op: DefId) -> Option<DefId> {
+        let program = self.program;
+        let effect = program.defs[op].parent?;
+        if !is_intrinsic_effect(program, effect) {
+            return None;
+        }
+        let Some(Item::Op(item)) = program.item(op) else {
+            return None;
+        };
+        let TypeKind::Path {
+            res: Res::Def(ty), ..
+        } = program.types[item.sig.params.first()?.ty?].kind
+        else {
+            return None;
+        };
+        (self.ty_table.bound_effect(ty) == Some(effect)).then_some(ty)
     }
 
     /// The name of the effect that declares the handler member `member`.
@@ -147,27 +191,6 @@ impl BodyInfer<'_> {
             .parent
             .map(|e| program.defs[e].name.clone())
             .unwrap_or_default()
-    }
-
-    /// Whether `expr` is a capability held in a field of the handler, and its name: a field of
-    /// the implicit `self` (`self.inner`), or a local variable bound to one (`p` after
-    /// `p = self.inner`). The type of such a local variable has a set variable whose solution is
-    /// not known yet, so the binding is followed instead.
-    pub(super) fn field_capability(&self, expr: ExprId) -> Option<SmolStr> {
-        let program = self.program;
-        match &program.exprs[expr].kind {
-            ExprKind::Field { base, name } => match program.exprs[*base].kind {
-                ExprKind::Path(Res::Local(l)) if program.locals[l].kind == LocalKind::SelfParam => {
-                    Some(SmolStr::new(format!("self.{}", name.name)))
-                }
-                _ => None,
-            },
-            ExprKind::Path(Res::Local(l)) => self
-                .let_values
-                .get(l)
-                .and_then(|&value| self.field_capability(value)),
-            _ => None,
-        }
     }
 
     /// The sets of the fields of `handler` as they are in its operation bodies and release: the
@@ -202,76 +225,102 @@ impl BodyInfer<'_> {
         }
     }
 
-    /// Records the innermost `with` inside the init that provides the handler `expr` opens
-    /// `member` through: the capability `base`, or the name of its effect.
-    pub(super) fn record_open_with(&mut self, expr: ExprId, member: DefId, base: Option<ExprId>) {
+    /// The type `ty` of opening `member` at `expr` inside an init, through the capability `base`
+    /// or the name of its effect. A handler opened through a handler that a `with` inside the init
+    /// provides cannot leave that `with` (`[effect.handler]`), so the capability opened records
+    /// it ([`OpenSite`]).
+    ///
+    /// Which `with`s provide `base` is in its capability set. For the value of a local, a field
+    /// or a call, that is known only once the sets are solved: the set of the capability opened is
+    /// then a set variable that [`Keep::Opened`] gives its solution.
+    pub(super) fn opened_in_init(
+        &mut self,
+        expr: ExprId,
+        member: DefId,
+        base: Option<ExprId>,
+        ty: Ty,
+    ) -> Ty {
         if self.init_withs.is_empty() {
-            return;
-        }
-        let caps: Vec<CapElem> = match base {
-            // A local's own type: a reference to it has a fresh set that contains it.
-            Some(base) => match (&self.program.exprs[base].kind, self.exprs.get(base)) {
-                (ExprKind::Path(Res::Local(l)), _) if self.locals.get(*l).is_some() => {
-                    match self.locals.get(*l).map(|t| self.ctx.shallow_resolve(t)) {
-                        Some(Ty::Cap(_, caps)) => {
-                            self.ctx.resolve_row(&caps).caps().cloned().collect()
-                        }
-                        _ => Vec::new(),
-                    }
-                }
-                (_, Some(t)) => match self.ctx.shallow_resolve(t) {
-                    Ty::Cap(_, caps) => self.ctx.resolve_row(&caps).caps().cloned().collect(),
-                    _ => Vec::new(),
-                },
-                _ => Vec::new(),
-            },
-            None => match self.program.defs[member].parent {
-                Some(effect) => match self.anchor_name(&Tag::new(effect)) {
-                    RowElem::Cap(c) => vec![c],
-                    _ => Vec::new(),
-                },
-                None => Vec::new(),
-            },
-        };
-        let with = self.init_withs.iter().rev().copied().find(|w| {
-            caps.iter().any(|c| match c.id {
-                CapId::Item { with, .. } => with == *w,
-                CapId::Named { provider, .. } => provider == *w,
-                _ => false,
-            })
-        });
-        if let Some(with) = with {
-            self.member_open_withs.insert(expr, with);
-        }
-    }
-
-    /// The type `ty` of opening `member` at `expr`, with the capability opened recording the
-    /// `with` inside the init that provides its provider, if any ([`Self::record_open_with`]):
-    /// it cannot leave that `with` (`[effect.handler]`).
-    pub(super) fn opened_in_init(&mut self, expr: ExprId, member: DefId, ty: Ty) -> Ty {
-        let Some(&with) = self.member_open_withs.get(expr) else {
             return ty;
-        };
+        }
         let Ty::Fn(mut f) = ty else {
             return ty;
         };
-        if let Ty::Cap(tags, _) = &f.ret
-            && let Some(tag) = tags.first().cloned()
-        {
-            let name = self.program.defs[member].name.clone();
-            f.ret = Ty::Cap(
-                tags.clone(),
-                Row::from_elems([RowElem::Cap(CapElem {
-                    id: CapId::Item {
-                        with,
-                        item: crate::ty::OPENED_IN_INIT,
-                    },
-                    name,
-                    tag,
-                })]),
-            );
+        let Ty::Cap(tags, _) = &f.ret else {
+            return Ty::Fn(f);
+        };
+        let tags = tags.clone();
+        let Some(tag) = tags.first().cloned() else {
+            return Ty::Fn(f);
+        };
+        let providers = match base {
+            Some(base) => match self.exprs.get(base).map(|t| self.ctx.shallow_resolve(t)) {
+                Some(t) => match &*t {
+                    Ty::Cap(_, caps) => caps.clone(),
+                    _ => return Ty::Fn(f),
+                },
+                None => return Ty::Fn(f),
+            },
+            None => match self.program.defs[member].parent {
+                Some(effect) => Row::from_elems([self.anchor_name(&Tag::new(effect))]),
+                None => return Ty::Fn(f),
+            },
+        };
+        let site = OpenSite {
+            expr,
+            withs: self.init_withs.clone(),
+            providers: providers.clone(),
+            name: self.program.defs[member].name.clone(),
+            tag,
+        };
+        let index = self.open_sites.len();
+        let mut opened = Row::empty();
+        for e in providers.elems() {
+            match e {
+                RowElem::Var(src) => {
+                    let dst = self.ctx.new_row_var();
+                    self.row_diffs.push(RowDiff {
+                        dst,
+                        src: *src,
+                        minus: Vec::new(),
+                        own: Vec::new(),
+                        keep: Keep::Opened(index),
+                    });
+                    opened.insert(RowElem::Var(dst));
+                }
+                e => {
+                    if let Some(e) = site.opened(e) {
+                        opened.insert(e);
+                    }
+                }
+            }
+        }
+        self.open_sites.push(site);
+        if !opened.is_empty() {
+            f.ret = Ty::Cap(tags, opened);
         }
         Ty::Fn(f)
+    }
+
+    /// Once the sets are solved: the `with` at whose end each handler member opened inside an init
+    /// is released, if a `with` inside the init provides its provider (`[effect.handler]`).
+    ///
+    /// The provider may be one of several capabilities (the value of a `match`), and then the
+    /// innermost `with` of them releases the member. Which one opened it is known only at run time,
+    /// and at the end of an outer `with` the handler of an inner one is released already.
+    pub(super) fn finish_opens(&mut self) {
+        for site in std::mem::take(&mut self.open_sites) {
+            let providers = self.ctx.resolve_row(&site.providers);
+            let with = site
+                .withs
+                .iter()
+                .rev()
+                .copied()
+                .find(|w| providers.caps().any(|c| provider_with(c) == Some(*w)));
+            if let Some(with) = with {
+                self.member_open_withs.insert(site.expr, with);
+            }
+        }
     }
 
     /// The type of opening the handler member `name` through the capability `base` of `tag`
@@ -299,9 +348,8 @@ impl BodyInfer<'_> {
             );
         };
         self.check_member_open(expr, member, name.span);
-        self.record_open_with(expr, member, Some(base));
         let ty = self.cap_member_ty(base, tag, member);
-        self.opened_in_init(expr, member, ty)
+        self.opened_in_init(expr, member, Some(base), ty)
     }
 
     /// The type of opening `member` through the capability `cap` of `tag`. The effect's type
@@ -336,7 +384,8 @@ impl BodyInfer<'_> {
     /// it may be (`[effect.use]`). Each counts as `tag` for whether the call may suspend. The
     /// name of an effect is the effect itself in R.
     pub(super) fn receiver_uses(&mut self, base: ExprId, tag: &Tag) -> Row {
-        match self.exprs.get(base).map(|t| self.ctx.shallow_resolve(t)) {
+        let ty = self.exprs.get(base);
+        match ty.map(|t| self.ctx.shallow_resolve(t)).as_deref() {
             Some(Ty::Cap(_, caps)) => Row::from_elems(caps.elems().iter().map(|e| match e {
                 RowElem::Cap(c) if matches!(c.id, CapId::Named { .. }) => {
                     RowElem::Tag(c.tag.clone())
@@ -418,7 +467,7 @@ impl BodyInfer<'_> {
             self.infer_expr(base);
             return Ty::Error;
         };
-        let Ty::Fn(made) = self.ctx.shallow_resolve(&ctor_ty) else {
+        let Ty::Fn(made) = self.ctx.shallow_resolve(&ctor_ty).into_owned() else {
             // A constructor without fields (or without a declared type).
             self.check_expr(base, &ctor_ty);
             for field in fields {

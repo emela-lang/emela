@@ -30,18 +30,17 @@
 //!
 //! - `may_use_effect`: an effect operation through the evidence table (`use`, `provide`, `with`, a
 //!   handler value, an operation call), a write to stderr (`dbg`, `DebugPrint`) or a cell operation
-//!   (`State.run`). The builtin table calls `dbg` pure as a debugging exception
-//!   ([`crate::Builtin::info`]); to an optimisation it is an observable write, so it is an effect
-//!   here.
+//!   (`State`).
 //! - `may_fail`: `fail`, a call whose `fails` flag is set, and a call of a function whose body may
 //!   fail. An `escape` whose arms contain a catch-all (`_` or a binding, without a guard) removes
 //!   the failures of its body.
 //! - `may_suspend`: a call whose `suspends` flag is set and the concurrency operations that wait
 //!   ([`FiberOp::suspends`]).
 //! - `may_defect`: integer division and remainder (a zero divisor), an `assert`, a match without a
-//!   catch-all arm, the builtins and concurrency operations that can raise one, and a `dbg` or
-//!   `inspect` of a type whose Show needs an impl (monomorphization calls the impl, whose body is
-//!   not visible here). A defect is not in the type, so an indirect call may always raise one.
+//!   catch-all arm, the builtins and concurrency operations that can raise one, and a `dbg`,
+//!   `inspect` or string interpolation of a type whose Show needs an impl (monomorphization calls
+//!   the impl, whose body is not visible here). A defect is not in the type, so an indirect call
+//!   may always raise one.
 //! - `may_diverge`: a `loop`, a function on a cycle of the call graph, a builtin that calls a user
 //!   function (the map of an array range, a `Show` impl), and a call whose callee is unknown.
 //!
@@ -73,12 +72,14 @@
 //! B1/PR-020 implements the summary; B2/PR-021 owns the shared call graph, so the small graph this
 //! module builds is private to it.
 
+use std::collections::VecDeque;
+
 use rustc_hash::FxHashMap;
 
 use crate::intrinsics::Builtin;
 use crate::ir::{
-    Arm, BinOp, Callee, Expr, FiberOp, FnId, FnType, Lit, Module, OpTy, Pat, Type, TypeId,
-    has_builtin_show,
+    Arm, BinOp, Callee, Expr, FiberOp, FnId, FnType, KernelOp, Lit, Module, OpTy, Pat, StrPart,
+    Type, TypeId, has_builtin_show,
 };
 
 use super::callgraph::direct_targets;
@@ -158,7 +159,7 @@ impl Default for EffectSummary {
 
 /// The summaries of the functions of a module, keyed by [`FnId`].
 ///
-/// The map is computed in arena order, so the same module gives the same values; the iteration
+/// The worklist starts in arena order, so the same module gives the same values. The iteration
 /// order of the map itself is unspecified. A consumer that reports or zips summaries iterates
 /// [`Module::functions`](crate::ir::Module::functions) and looks each [`FnId`] up here.
 pub type EffectSummaries = FxHashMap<FnId, EffectSummary>;
@@ -185,28 +186,32 @@ pub fn analyze(m: &Module) -> Fact<EffectSummaries> {
     Effect.analyze(m)
 }
 
-/// The summary of every function of `m`, in arena order.
+/// The summary of every function of `m`.
 ///
 /// The fixpoint memoises one summary per function; a consumer that asks about several functions or
 /// expressions calls this once and [`of_expr_in`] per expression.
 pub fn of_module(m: &Module) -> EffectSummaries {
     let ids: Vec<FnId> = m.functions.iter().map(|(id, _)| id).collect();
-    let recursive = recursive_functions(m, &ids);
-    // Kleene iteration from the bottom (pure everywhere). The transfer function only joins, so
-    // every pass moves a field from false to true and the iteration terminates.
+    let mut callers = vec![Vec::new(); ids.len()];
+    let recursive = recursive_functions(m, &ids, &mut callers);
+    // Start at the bottom in arena order. A change can only affect a function
+    // that reads this summary. Revisit those callers, once per pending change.
     let mut table: EffectSummaries = ids.iter().map(|&f| (f, EffectSummary::pure())).collect();
-    loop {
-        let mut changed = false;
-        for (i, &f) in ids.iter().enumerate() {
-            let old = table[&f];
-            let next = old.join(summary_of_function(m, f, &table, recursive[i]));
-            if next != old {
-                table.insert(f, next);
-                changed = true;
+    let mut pending: VecDeque<_> = (0..ids.len()).collect();
+    let mut queued = vec![true; ids.len()];
+    while let Some(i) = pending.pop_front() {
+        queued[i] = false;
+        let f = ids[i];
+        let old = table[&f];
+        let next = old.join(summary_of_function(m, f, &table, recursive[i]));
+        if next != old {
+            table.insert(f, next);
+            for &caller in &callers[i] {
+                if !queued[caller] {
+                    queued[caller] = true;
+                    pending.push_back(caller);
+                }
             }
-        }
-        if !changed {
-            break;
         }
     }
     table
@@ -254,8 +259,9 @@ enum Mode {
     Function,
 }
 
-/// How a function on a cycle is treated: it may not terminate.
-fn recursive_functions(m: &Module, ids: &[FnId]) -> Vec<bool> {
+/// Marks functions on cycles (they may not terminate) and records the reverse
+/// dependencies for the fixpoint while visiting the calls in each body.
+fn recursive_functions(m: &Module, ids: &[FnId], callers: &mut [Vec<usize>]) -> Vec<bool> {
     use rustc_hash::FxHashMap as Map;
     let n = ids.len();
     let mut position: Map<_, usize> = Map::default();
@@ -269,6 +275,16 @@ fn recursive_functions(m: &Module, ids: &[FnId]) -> Vec<bool> {
         for callee in callees {
             if let Some(&j) = position.get(&callee.into_raw()) {
                 edges[i].push(j);
+                callers[j].push(i);
+            }
+        }
+        // A trait summary reads its impls even without a call in its body.
+        // These dependencies must not introduce cycles in the recursion graph.
+        if let Some(dispatch) = m.dispatch.get(&f) {
+            for &(_, implementation) in &dispatch.impls {
+                if let Some(&j) = position.get(&implementation.into_raw()) {
+                    callers[j].push(i);
+                }
             }
         }
     }
@@ -528,6 +544,19 @@ impl<'a, 't> Walker<'a, 't> {
                 }
                 summary
             }
+            Expr::Concat(parts) => {
+                let mut summary = EffectSummary::pure();
+                for part in parts {
+                    if let StrPart::Value(v, ty) = part {
+                        summary.join_assign(self.expr(v, mode));
+                        if !has_builtin_show(*ty) {
+                            summary.may_defect = true;
+                            summary.may_diverge = true;
+                        }
+                    }
+                }
+                summary
+            }
             Expr::Fail(value) => {
                 let mut summary = self.expr(value, mode);
                 summary.may_fail = true;
@@ -625,16 +654,15 @@ impl<'a, 't> Walker<'a, 't> {
                 summary.may_fail |= op.fails();
                 summary.may_suspend |= op.suspends();
                 summary.may_defect |= fiber_may_defect(*op);
-                if fiber_waits(*op) {
-                    // A child that does not finish, or a body that does not return.
-                    summary.may_diverge = true;
-                }
+                summary.may_diverge |= fiber_may_diverge(*op);
                 if mode == Mode::Expr {
                     // The operations that run a function value now: its body is not the
                     // allocation of the lambda.
                     let invoked = match op {
-                        FiberOp::Scope { .. } | FiberOp::Attempt { .. } => args.first(),
-                        FiberOp::Fork => args.get(1),
+                        FiberOp::Kernel(KernelOp::Capture { .. } | KernelOp::Launch) => {
+                            args.first()
+                        }
+                        FiberOp::Kernel(KernelOp::Marks) => args.get(1),
                         _ => None,
                     };
                     if let Some(f) = invoked {
@@ -741,7 +769,7 @@ fn builtin_summary(op: Builtin) -> EffectSummary {
         // Writes to stderr (`dbg` and the print `dbg` becomes for a value shown through Show).
         Builtin::Dbg
             | Builtin::DebugPrint
-            // The cell of `State.run`: mutable state behind the handler.
+            // The cell of a State: mutable state behind the handler.
             | Builtin::CellNew
             | Builtin::CellGet
             | Builtin::CellSet
@@ -785,16 +813,19 @@ fn builtin_summary(op: Builtin) -> EffectSummary {
 
 /// Whether a concurrency operation may raise a defect in the current fiber.
 ///
-/// The same classification as the LIR: a child's defect, an interrupted child, a raised cause, a
-/// scope's body, or a use after the scope ended (spec 11.4, 11.8).
+/// A raised cause, or what a function value or the `show` of an error that it calls raises.
 fn fiber_may_defect(op: FiberOp) -> bool {
-    !matches!(op, FiberOp::CauseKind { .. } | FiberOp::CauseToString)
+    !matches!(op, FiberOp::CauseKind { .. })
 }
 
-/// Whether a concurrency operation waits for work that may never finish.
-fn fiber_waits(op: FiberOp) -> bool {
+/// Whether a concurrency operation may not finish.
+///
+/// It waits for a child that may not finish, for a body that may not return, or for the `show` of an
+/// error.
+fn fiber_may_diverge(op: FiberOp) -> bool {
     matches!(
         op,
-        FiberOp::Scope { .. } | FiberOp::Join | FiberOp::DeferredAwait | FiberOp::Attempt { .. }
+        FiberOp::CauseToString
+            | FiberOp::Kernel(KernelOp::Capture { .. } | KernelOp::RunCode | KernelOp::Stop)
     )
 }

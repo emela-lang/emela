@@ -1,9 +1,8 @@
-//! Snapshot tests for kinds of handlers: built-in handlers, handlers with type parameters, handler
-//! members, handlers of several effects, and the calls an operation's implementation makes after
-//! resume.
+//! Snapshot tests for kinds of handlers: built-in handlers, handlers with type parameters, the
+//! capabilities in the fields of handlers, handler members, and handlers of several effects.
 
 mod builtin;
+mod field_capability;
 mod generic;
 mod member;
 mod multi_effect;
-mod resume;

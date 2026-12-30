@@ -116,12 +116,12 @@ fn several_fibers_sleep_in_the_order_of_their_wake_times() {
     let Some(run) = run(
         "clock-many-sleepers",
         r##"
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.Clock.{Clock, TestClock}
 import Std.Instant.{Instant}
 import Std.State.{State}
 
-fn sleeper(label: String, ms: Int) -> () uses { Clock } {
+fn sleeper(label: String, ms: Int) -> () uses { Clock, Io } {
   (use Clock).sleep(ms)
   dbg("#{label} #{Instant.to_unix_milliseconds((use Clock).now())}")
   ()
@@ -131,7 +131,7 @@ fn main() -> () uses { Async } {
   start = Instant.from_unix_milliseconds(Int64.from_int(0))
   (_, end) = State.run(start, || {
     with TestClock {
-      with tasks = Task.Group() {
+      with tasks = Tasks() {
         a = tasks.start(|| sleeper("a", 100))
         b = tasks.start(|| sleeper("b", 50))
         a.join()
@@ -166,10 +166,10 @@ effect Outer {
 }
 
 handler OuterHandler: Outer {
-  suspend fn go(resume) {
+  fn go() {
     clock = use Clock
     clock.sleep(100)
-    resume(7)
+    7
   }
 }
 
@@ -215,20 +215,20 @@ effect Ping {
 }
 
 handler Pinging: Ping {
-  suspend fn ping(resume) {
+  fn ping() {
     (use Clock).sleep(5)
-    resume(1)
+    1
   }
 }
 
 handler Retrying: Retry {
-  suspend fn go(resume) {
+  fn go() {
     clock = use Clock
     clock.sleep(100)
     clock.sleep(50)
     List.map(List.range(0, 3), |i| clock.sleep(10))
     n = (use Ping).ping()
-    resume(n)
+    n
   }
 }
 
@@ -252,9 +252,9 @@ fn main() {
 }
 
 #[test]
-fn an_interrupted_sleeper_reports_interrupted() {
-    // The handler sleeps, then returns without resuming. Nothing can wake the caller, so the run
-    // stalls and unwinds as interrupted (spec 14.5), which is exit code 130 on every target.
+fn a_wait_after_a_sleep_is_exhausted() {
+    // The handler sleeps, then waits for a Queue(capacity: 1) that nothing completes, so the
+    // with of the queue is exhausted (`[task.exhaustion]`).
     let Some(_) = wasmtime() else { return };
     let Some(run) = run(
         "clock-interrupted",
@@ -262,17 +262,18 @@ fn an_interrupted_sleeper_reports_interrupted() {
 import Std.Clock.{Clock, TestClock}
 import Std.Instant.{Instant}
 import Std.State.{State}
+import Std.Queue.{Queue, QueueClosed}
 
 effect Outer {
   suspend fn go() -> Int
 }
 
 handler Ignoring: Outer {
-  suspend fn go(resume) {
+  fn go() {
     clock = use Clock
     clock.sleep(10)
-    dbg("not resuming")
-    ()
+    dbg("waiting")
+    (use Queue[Int]).take() escape { QueueClosed -> panic("closed") }
   }
 }
 
@@ -280,7 +281,7 @@ fn main() {
   start = Instant.from_unix_milliseconds(Int64.from_int(0))
   State.run(start, || {
     with TestClock {
-      with Ignoring {
+      with Queue[Int](capacity: 1), Ignoring {
         dbg("go #{(use Outer).go()}")
       }
     }
@@ -291,6 +292,9 @@ fn main() {
     ) else {
         return;
     };
-    assert_eq!(run.code, 130, "{}", run.stderr);
-    assert_eq!(run.stderr, "\"not resuming\"\ninterrupted\n");
+    assert_eq!(run.code, 101, "{}", run.stderr);
+    assert_eq!(
+        run.stderr,
+        "\"waiting\"\ndefect: deadlock\nnote: the body waits in `take` of `Queue[Int]`\n"
+    );
 }

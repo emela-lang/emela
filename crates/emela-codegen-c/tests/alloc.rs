@@ -11,10 +11,10 @@ mod common;
 use std::process::{Command, Output};
 use std::time::Duration;
 
-use common::{PRELUDE, build_and_run, cc, out_dir, run_with_timeout, to_c, to_c_with_laws};
-use emela_codegen_c::{
-    EMELA_H, EMELA_H_FILE, RUNTIME_C, RUNTIME_C_FILE, RUNTIME_H, RUNTIME_H_FILE,
+use common::{
+    PRELUDE, build_and_run, cc, out_dir, run_with_timeout, to_c, to_c_with_laws, write_runtime,
 };
+use emela_codegen_c::RUNTIME_C_FILE;
 
 /// Checks the bins and the empty evidence table. It allocates and frees through the runtime
 /// itself, then ends with `em_exit`, whose leak check (the runtime is compiled with
@@ -23,6 +23,8 @@ const RUNTIME_TEST: &str = r#"
 #include <stdio.h>
 
 #include "emela_runtime.h"
+
+const em_scheduler *const em_sched = NULL;
 
 static int failures = 0;
 
@@ -40,6 +42,31 @@ static const em_desc big_desc = {EM_KIND_FIELDS, 40, 0, -1, "big", NULL, big_ref
 /* A neighbour of the cons cell's class that malloc may serve from the same bucket. */
 static const uint8_t trio_refs[3] = {0};
 static const em_desc trio_desc = {EM_KIND_FIELDS, 3, 0, -1, "trio", NULL, trio_refs};
+
+/* References in all slots but the second. */
+static const uint8_t mixed_refs[4] = {1, 0, 1, 1};
+static const em_desc mixed_desc = {EM_KIND_FIELDS, 4, 0, -1, "mixed", NULL, mixed_refs};
+
+/* Moves the box in slot 2 out of a cell that is held once or twice. */
+static void take_apart(bool shared) {
+  int64_t live = em_live;
+  em_ref cell = em_alloc(&mixed_desc, 4);
+  for (int i = 0; i < 4; i++) {
+    cell->slots[i] = (em_word){.i = i};
+    if (mixed_refs[i]) cell->slots[i] = (em_word){.p = em_box((em_word){.i = i})};
+  }
+  if (shared) em_dup(cell);
+  em_ref moved = cell->slots[2].p;
+  em_unpack(cell, 2);
+  if (shared) {
+    check(moved->hdr.u.h.rc == 2, "the slot and the caller each have a reference");
+    check(cell->hdr.u.h.rc == 1 && em_live == live + 4, "the rest of the cell stays");
+    em_drop(cell);
+  }
+  check(moved->hdr.u.h.rc == 1 && moved->slots[0].i == 2, "what was moved is the caller's");
+  check(em_live == live + 1, "and all that is left");
+  em_drop(moved);
+}
 
 int main(void) {
   /* The empty evidence table is one static object: never counted, never freed. */
@@ -109,6 +136,22 @@ int main(void) {
   }
   em_drop(list);
 
+  /* `em_box_ref` owns the reference in slot 0: an extra `em_dup` keeps both boxes alive until
+   * the second `em_drop`, which releases the outer and inner boxes together. */
+  int64_t live_before = em_live;
+  em_ref inner = em_box((em_word){.l = 42});
+  em_ref outer = em_box_ref((em_word){.p = inner});
+  check(em_live == live_before + 2, "outer and inner boxes are both live");
+  em_dup(outer);
+  em_drop(outer);
+  check(em_live == live_before + 2, "one reference keeps both boxes alive");
+  check(outer->slots[0].p == inner && inner->slots[0].l == 42, "inner value stays readable");
+  em_drop(outer);
+  check(em_live == live_before, "final drop releases both the outer and inner boxes");
+
+  take_apart(false);
+  take_apart(true);
+
   if (failures != 0) return 1;
   /* The leak check runs here: 99 if any allocation is still live. */
   return em_exit(NULL);
@@ -121,9 +164,7 @@ fn run_c_output(name: &str, main_c: &str) -> Output {
     let cc = cc().expect("checked by the caller");
     let dir = out_dir(name);
     std::fs::write(dir.join("main.c"), main_c).unwrap();
-    std::fs::write(dir.join(RUNTIME_C_FILE), RUNTIME_C).unwrap();
-    std::fs::write(dir.join(RUNTIME_H_FILE), RUNTIME_H).unwrap();
-    std::fs::write(dir.join(EMELA_H_FILE), EMELA_H).unwrap();
+    write_runtime(&dir);
     let built = Command::new(cc)
         .args([
             "-std=c11",
@@ -390,6 +431,41 @@ fn main() {{
     assert_eq!(count("String"), Some(1), "empty pieces allocate no String");
 }
 
+/// The runtime takes a record with many references apart, whether it is held once or `main` still
+/// holds it.
+#[test]
+fn a_record_with_many_references_is_taken_apart_in_a_call() {
+    // The evaluation at compile time gives up on so many steps.
+    let src = format!(
+        r##"{PRELUDE}
+type Parts(a: String, b: String, c: String, d: String)
+
+fn turned(p: Parts, n: Int) -> Parts {{
+  if n == 0 {{ p }} else {{ turned(Parts(p.b, p.c, p.d, "#{{p.a}}"), n - 1) }}
+}}
+
+fn last(p: Parts, n: Int) -> String {{
+  if n == 0 {{ p.c }} else {{ last(turned(p, 1), n - 1) }}
+}}
+
+fn main() {{
+  p = turned(Parts("a", "b", "c", "d"), 100000)
+  print(last(p, 0))
+  print(last(p, 100001))
+  print("#{{p.a}}#{{p.b}}#{{p.c}}#{{p.d}}")
+}}
+"##
+    );
+    let out = to_c(&src).expect("the program compiles");
+    assert!(out.main.contains(" em_unpack("), "{}", out.main);
+    if cc().is_none() {
+        return;
+    }
+    let got = build_and_run(&out_dir("unpack-call"), &out, &["-O1"]);
+    assert_eq!((got.code, got.stderr.as_str()), (0, ""));
+    assert_eq!(got.stdout, "c\nd\nabcd\n");
+}
+
 #[test]
 fn showing_a_list_joins_with_em_string_join() {
     // Structural `show$List` builds a `List[String]` and hands it to the shared `show$ListJoin`
@@ -511,6 +587,7 @@ fn an_allocation_failure_ends_the_program() {
 #include "emela_runtime.h"
 
 static const uint8_t plain[1] = {0};
+const em_scheduler *const em_sched = NULL;
 static const em_desc huge_desc = {EM_KIND_FIELDS, 1, 0, -1, "huge", NULL, plain};
 
 int main(void) {

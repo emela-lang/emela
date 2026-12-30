@@ -149,6 +149,90 @@ fn loopify_through_let_and_match() {
     );
 }
 
+/// `error Boom(Int)`
+fn boom_error(m: &mut Module) -> CtorRef {
+    let enum_id = m.add_enum(EnumDef {
+        name: "Boom".to_owned(),
+        params: 0,
+        variants: vec![VariantDef::positional("Boom", vec![TypeId::INT])],
+        error: true,
+        external: false,
+    });
+    CtorRef {
+        enum_id,
+        variant: 0,
+    }
+}
+
+/// The body of each arm of an `escape` in tail position is a tail position; its target and the
+/// guards of its arms are not (`[fn.loop]`).
+#[test]
+fn loopify_through_escape_arms() {
+    // error Boom(Int)
+    // fn f(n) = f(1) escape {
+    //   Boom(at) where f(at) > 0 -> f(at)
+    //   Boom(_) -> f(2) escape { _ -> f(n) }
+    //   _ -> 1 + f(3)
+    // }
+    let mut m = Module::new();
+    let boom = boom_error(&mut m);
+    let f = m.declare("f", true);
+    let n = m.local("n", TypeId::INT);
+    let at = m.local("at", TypeId::INT);
+    let call_f = |arg: Expr| call_fails(f, vec![arg]);
+    let program = |n: Local, tail_call: &dyn Fn(Local) -> Expr| {
+        escape(
+            call_f(int(1)),
+            vec![
+                arm_if(
+                    p_ctor(boom, vec![Pat::Bind(at)]),
+                    bin(BinOp::Gt, OpTy::Int, call_f(var(at)), int(0)),
+                    tail_call(at),
+                ),
+                arm(
+                    p_ctor(boom, vec![Pat::Wild]),
+                    escape(call_f(int(2)), vec![arm(Pat::Wild, tail_call(n))]),
+                ),
+                arm(
+                    Pat::Wild,
+                    bin(BinOp::Add, OpTy::Int, int(1), call_f(int(3))),
+                ),
+            ],
+        )
+    };
+    let body = program(n, &|l| call_f(var(l)));
+    m.define(f, vec![n], TypeId::INT, body);
+    assert_eq!(verify(&m), Ok(()));
+    assert!(tail::loopify_function(&mut m, f));
+    assert_eq!(verify(&m), Ok(()));
+    let Expr::Loop { vars, body, .. } = &m.functions[f].body else {
+        panic!()
+    };
+    assert_eq!(**body, program(vars[0], &|l| Expr::Recur(vec![var(l)])));
+}
+
+/// A function whose self calls are all in the target of an `escape` or in the guard of an arm is
+/// not a loop.
+#[test]
+fn loopify_leaves_escape_targets_and_guards() {
+    let mut m = Module::new();
+    let boom = boom_error(&mut m);
+    let f = m.declare("f", true);
+    let n = m.local("n", TypeId::INT);
+    let is_zero = bin(BinOp::Eq, OpTy::Int, call_fails(f, vec![int(0)]), int(0));
+    let body = escape(
+        call_fails(f, vec![var(n)]),
+        vec![
+            arm_if(p_ctor(boom, vec![Pat::Wild]), is_zero, int(0)),
+            arm(Pat::Wild, int(1)),
+        ],
+    );
+    m.define(f, vec![n], TypeId::INT, body.clone());
+    assert_eq!(verify(&m), Ok(()));
+    assert!(!tail::loopify_function(&mut m, f));
+    assert_eq!(m.functions[f].body, body);
+}
+
 #[test]
 fn named_args_in_positional_order_are_untouched() {
     let mut m = Module::new();
@@ -404,7 +488,7 @@ fn builtin_names_are_unique_and_found_by_lookup() {
     for &op in Builtin::ALL {
         let i = op.info();
         assert_eq!(Builtin::lookup(i.module, i.name), Some(op), "{}", i.path());
-        assert!(i.pure, "{} is not pure", i.path());
+        assert_eq!(i.pure, op != Builtin::Dbg, "{}", i.path());
     }
     assert_eq!(
         Builtin::lookup(Some("String"), "length"),
@@ -489,7 +573,7 @@ fn types_are_interned() {
     let mut m = Module::new();
     assert_eq!(m.intern(Type::Int), TypeId::INT);
     assert_eq!(m.intern(Type::Any), TypeId::ANY);
-    assert_eq!(m.ty(TypeId::FIBER_SCOPE), &Type::FiberScope);
+    assert_eq!(m.ty(TypeId::EVIDENCE), &Type::Evidence);
     let f = FnType {
         params: vec![TypeId::INT],
         ret: TypeId::BOOL,
@@ -651,6 +735,144 @@ fn verify_reports_every_ill_typed_place() {
     );
 }
 
+/// The arguments of every kind of call, and the fields of a constructor pattern, are checked by
+/// position: one that is missing, one too many and one of the wrong type.
+#[test]
+fn verify_checks_arguments_and_fields_by_position() {
+    let mut m = Module::new();
+    let id = id_fn(&mut m);
+    let a = m.type_param(0);
+    let pair = m.add_enum(EnumDef {
+        name: "Pair".to_owned(),
+        params: 1,
+        variants: vec![VariantDef::positional("Pair", vec![a, TypeId::INT])],
+        error: false,
+        external: false,
+    });
+    let pair_ctor = CtorRef {
+        enum_id: pair,
+        variant: 0,
+    };
+    let int_pair = m.enum_type(pair, vec![TypeId::INT]);
+    let string_pair = m.enum_type(pair, vec![TypeId::STRING]);
+    let option = m.option_enum();
+    let opt_int = m.enum_type(option, vec![TypeId::INT]);
+    // The evidence table is the last parameter.
+    let int_to_string = m.func(FnType {
+        ev: true,
+        ..FnType::pure(vec![TypeId::INT], TypeId::STRING)
+    });
+    let get = OpDef::new("get", vec![TypeId::INT], TypeId::BOOL);
+    let effect = m.add_effect(EffectDef::new("E", vec![get]));
+    let handler = m.handler(effect);
+    let (f, h, p, i, x) = (
+        m.local("f", int_to_string),
+        m.local("h", handler),
+        m.local("p", int_pair),
+        m.local("i", TypeId::INT),
+        m.local("x", TypeId::STRING),
+    );
+    let one = || int(1);
+    let s = || string("s");
+    let recur = |args| Expr::Loop {
+        vars: vec![i],
+        inits: vec![one()],
+        body: Box::new(if_(bool(true), var(i), Expr::Recur(args))),
+    };
+    let matched = |fields| match_(var(p), vec![arm(p_ctor(pair_ctor, fields), unit())]);
+    let cases = [
+        (
+            "call, too few",
+            TypeId::INT,
+            call_ty(id, vec![TypeId::INT], vec![]),
+        ),
+        (
+            "call, too many",
+            TypeId::INT,
+            call_ty(id, vec![TypeId::INT], vec![one(), s()]),
+        ),
+        (
+            "value, too few",
+            TypeId::STRING,
+            call_value(var(f), vec![one()]),
+        ),
+        (
+            "value, wrong",
+            TypeId::STRING,
+            call_value(var(f), vec![s(), one()]),
+        ),
+        (
+            "operation, too few",
+            TypeId::BOOL,
+            call_op(var(h), effect, 0, vec![], false, false),
+        ),
+        (
+            "operation, wrong",
+            TypeId::BOOL,
+            call_op(var(h), effect, 0, vec![s()], false, false),
+        ),
+        (
+            "cell, wrong",
+            TypeId::UNIT,
+            builtin_ty(Builtin::CellSet, vec![TypeId::INT], vec![s(), s()]),
+        ),
+        (
+            "builtin, too many",
+            opt_int,
+            builtin(Builtin::IntParse, vec![one(), one()]),
+        ),
+        (
+            "ctor, too few",
+            string_pair,
+            ctor_ty(pair_ctor, vec![TypeId::STRING], vec![one()]),
+        ),
+        ("recur, wrong", TypeId::INT, recur(vec![s()])),
+        ("recur, too few", TypeId::INT, recur(vec![])),
+        (
+            "pattern, wrong",
+            TypeId::UNIT,
+            matched(vec![Pat::Bind(x), Pat::Bind(x)]),
+        ),
+        (
+            "pattern, too many",
+            TypeId::UNIT,
+            matched(vec![Pat::Wild, Pat::Wild, Pat::Bind(x)]),
+        ),
+    ];
+    for (name, ret, body) in cases {
+        let case = m.declare(name, false);
+        m.define(case, vec![], ret, body);
+    }
+    let errors: Vec<String> = verify(&m)
+        .unwrap_err()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        errors,
+        [
+            "call, too few: 0 arguments for 1 parameters",
+            "call, too many: 2 arguments for 1 parameters",
+            "value, too few: 1 arguments for 2 parameters",
+            "value, wrong: arg 0: value: expected Int, found String",
+            "value, wrong: arg 1: value: expected evidence, found Int",
+            "operation, too few: 0 arguments for 1 parameters",
+            "operation, wrong: arg 0: value: expected Int, found String",
+            "cell, wrong: arg 0: value: expected cell Int, found String",
+            "cell, wrong: arg 1: value: expected Int, found String",
+            "builtin, too many: 2 arguments for 1 parameters",
+            "builtin, too many: arg 0: value: expected String, found Int",
+            "ctor, too few: 1 arguments for 2 parameters",
+            "ctor, too few: arg 0: value: expected String, found Int",
+            "recur, wrong: loop > else > recur > arg 0: value: expected Int, found String",
+            "recur, too few: loop > else > recur: 0 arguments for 1 parameters",
+            "pattern, wrong: arm 0: binding: expected String, found Int",
+            "pattern, wrong: arm 0: binding: expected String, found Int",
+            "pattern, too many: arm 0: 3 field patterns for 2 fields",
+        ]
+    );
+}
+
 /// Operation calls, handler implementations and evidence bindings are checked against `OpDef`s
 /// and what each `EffectDef` instantiates.
 #[test]
@@ -696,7 +918,7 @@ fn verify_checks_operations() {
     };
     let body = let_(
         hv,
-        // `get` takes an Int, and `wait`'s implementation lacks resume.
+        // `get` takes an Int, and `wait` returns one.
         handler(
             e,
             vec![
@@ -726,7 +948,7 @@ fn verify_checks_operations() {
         errors,
         [
             "main: let h%1 > op 0: parameter: expected String, found Int",
-            "main: let h%1 > op 1: operation wait with 1 parameters implemented with 0",
+            "main: let h%1 > op 1: result: expected Int, found ()",
             "main: let r%2 > arg 0: value: expected Int, found String",
             "main: let r%2: value: expected Int, found String",
             "main: binding 1: expected handler G[Int], found handler H",

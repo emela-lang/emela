@@ -1,9 +1,10 @@
 //! Diagnostics of emela-types and of the lowering to Core IR.
 
 use emela_resolve::ModuleId;
+use emela_resolve::hir::PureForm;
 use emela_types::{
     DiagnosticKind as TypeDiagnosticKind, EffectContext, ImmediateSource, InnerHandlerMismatch,
-    SetKind, SuspendingCall, Ty, TyCons, TypeError, TypeErrorKind,
+    IoSource, PureSource, SetKind, SuspendingCall, Ty, TyCons, TypeError, TypeErrorKind,
 };
 use la_arena::ArenaMap;
 use smol_str::SmolStr;
@@ -17,6 +18,9 @@ use crate::target::Target;
 /// (`[intro.experimental]`).
 pub(crate) const OPTION_ERROR_OPERATORS_NOTE: &str =
     "experimental feature `option-error-operators`";
+
+/// The note of the diagnostics of the experimental feature `ensure` (`[intro.experimental]`).
+pub(crate) const ENSURE_NOTE: &str = "experimental feature `ensure`";
 
 impl Diagnostic {
     /// E4405: a capability leaves what made it (`[effect.escape]`, `[diag.list]`).
@@ -35,8 +39,16 @@ impl Diagnostic {
                 "made here; it ends with this `with`".to_owned(),
             ),
             emela_types::LeakFrom::Call(callee) => (
-                format!("capability `{cap}` leaves the `{callee}` that made it"),
-                format!("made for this function by `{callee}`"),
+                if callee == "the function" {
+                    format!("capability `{cap}` leaves the function that received it")
+                } else {
+                    format!("capability `{cap}` leaves the `{callee}` that made it")
+                },
+                if callee == "the function" {
+                    "received by this function".to_owned()
+                } else {
+                    format!("made for this function by `{callee}`")
+                },
             ),
             emela_types::LeakFrom::Handler(handler) => (
                 format!("capability `{cap}` leaves the handler `{handler}`"),
@@ -45,6 +57,16 @@ impl Diagnostic {
             emela_types::LeakFrom::Quantified => (
                 format!(
                     "capability `{cap}` leaves the function that received it: a function of a quantified type cannot return what it receives"
+                ),
+                String::new(),
+            ),
+            emela_types::LeakFrom::QuantifiedKept => (
+                format!("capability `{cap}` leaves the function that received it"),
+                String::new(),
+            ),
+            emela_types::LeakFrom::QuantifiedReuse => (
+                format!(
+                    "this function receives a capability of `{cap}` here, and is used elsewhere too: a function bound inside a function is for one capability only"
                 ),
                 String::new(),
             ),
@@ -57,6 +79,19 @@ impl Diagnostic {
             && !made.is_empty()
         {
             out = out.with_label(at, made);
+        }
+        match from {
+            emela_types::LeakFrom::QuantifiedReuse => {
+                out = out.with_help(
+                    "bind it as an anonymous function with its type written (`f: fn(...) -> ... = |x| ...`), or make it a top-level fn",
+                );
+            }
+            emela_types::LeakFrom::QuantifiedKept => {
+                out = out.with_help(
+                    "if the function only uses the capability, bind it as an anonymous function with its type written (`f: fn(...) -> ... = |x| ...`), or make it a top-level fn",
+                );
+            }
+            _ => {}
         }
         out
     }
@@ -306,6 +341,17 @@ impl Diagnostic {
                     format!("no field `{name}` for type {}", show(ty)),
                 )
             }
+            TypeDiagnosticKind::SelfInDelegation { name, params } => {
+                help = Some(format!(
+                    "write the parameters: `fn {name}({}) {{ ... }}`",
+                    params.join(", ")
+                ));
+                (
+                    Severity::Error,
+                    Some(code::SELF_OUTSIDE),
+                    "`self` cannot be used on the right of `by` here".to_owned(),
+                )
+            }
             TypeDiagnosticKind::NoFields { ty, field } => (
                 Severity::Error,
                 Some(code::NO_FIELDS),
@@ -394,8 +440,13 @@ impl Diagnostic {
                     quoted_list("pattern", "patterns", missing)
                 ),
             ),
-            TypeDiagnosticKind::RefutableBinding { missing } => {
-                help = Some("use `match` to handle the other cases".to_owned());
+            TypeDiagnosticKind::RefutableBinding { missing, ensure } => {
+                let write = if *ensure {
+                    "`match` or `ensure ... instead`"
+                } else {
+                    "`match`"
+                };
+                help = Some(format!("use {write} to handle the other cases"));
                 (
                     Severity::Error,
                     Some(code::REFUTABLE_BINDING),
@@ -403,6 +454,14 @@ impl Diagnostic {
                         "refutable pattern in binding: {} not covered",
                         quoted_list("pattern", "patterns", missing)
                     ),
+                )
+            }
+            TypeDiagnosticKind::ConstInBinding { name } => {
+                help = Some("use `match` to compare a value with a const".to_owned());
+                (
+                    Severity::Error,
+                    Some(code::REFUTABLE_BINDING),
+                    format!("cannot write const `{name}` in the pattern of a binding"),
                 )
             }
             TypeDiagnosticKind::UnusedDerive { trait_name, ty } => {
@@ -447,6 +506,15 @@ impl Diagnostic {
                 Some(code::UNREACHABLE_MATCH_ARM),
                 "unreachable match arm".to_owned(),
             ),
+            TypeDiagnosticKind::UnreachableInstead => {
+                note = Some(ENSURE_NOTE.to_owned());
+                help = Some("the pattern always matches; write it as a binding".to_owned());
+                (
+                    Severity::Warning,
+                    Some(code::UNREACHABLE_MATCH_ARM),
+                    "unreachable `instead` block".to_owned(),
+                )
+            }
             TypeDiagnosticKind::UnhandledErrors {
                 errors,
                 declared,
@@ -554,6 +622,22 @@ impl Diagnostic {
                 Some(code::UNKNOWN_OPERATION),
                 format!("effect `{effect}` has no operation `{op}`"),
             ),
+            TypeDiagnosticKind::BoundOpThroughCapability { op, ty } => {
+                help = Some(format!("call it as `{}.{op}()`", ty.to_lowercase()));
+                (
+                    Severity::Error,
+                    Some(code::JOIN_THROUGH_CAPABILITY),
+                    format!("`{op}` is called on a `{ty}`, not through a capability"),
+                )
+            }
+            TypeDiagnosticKind::RenamedOperation { old, new } => {
+                help = Some(format!("write `{new}`"));
+                (
+                    Severity::Error,
+                    Some(code::RENAMED_IN_STD),
+                    format!("`{old}` was renamed `{new}`"),
+                )
+            }
             TypeDiagnosticKind::UnhandledEffects {
                 effects,
                 context,
@@ -562,6 +646,7 @@ impl Diagnostic {
                 process,
                 bound,
                 external,
+                io,
             } => {
                 if *in_task {
                     note = Some(
@@ -569,18 +654,33 @@ impl Diagnostic {
                             .to_owned(),
                     );
                 }
+                // A with outside the group does not provide a host effect either, so what matters is
+                // where Io comes from (`[effect.host-access]`).
+                if let Some(io) = io
+                    && (!*in_task || hosts.len() == effects.len())
+                {
+                    let from = match &**io {
+                        IoSource::Named(name) => format!("`{name}`"),
+                        IoSource::Call => "this call".to_owned(),
+                    };
+                    note = Some(format!(
+                        "`Io` comes from {from}, and a `with` does not remove it"
+                    ));
+                }
                 // Only the entry provides a host effect (`[effect.host]`): name it and what it
                 // provides.
                 if !hosts.is_empty()
                     && let Some(entry) = host_entry(context)
                 {
                     let provided = context.provided_hosts();
-                    let provided = match provided.as_slice() {
-                        [one] => format!("only `{one}`"),
-                        _ => {
-                            let quoted: Vec<String> =
-                                provided.iter().map(|e| format!("`{e}`")).collect();
-                            and_list(&quoted)
+                    // The host effects Async and Io, then the host kinds.
+                    let quoted: Vec<String> = provided.iter().map(|e| format!("`{e}`")).collect();
+                    let (effects, kinds) = quoted.split_at(quoted.len().min(2));
+                    let provided = match kinds {
+                        [] => format!("only {}", and_list(effects)),
+                        [kind] => format!("{}, and the host kind {kind}", and_list(effects)),
+                        kinds => {
+                            format!("{}, and the host kinds {}", and_list(effects), and_list(kinds))
                         }
                     };
                     let missing: Vec<String> = hosts.iter().map(|e| format!("`{e}`")).collect();
@@ -959,13 +1059,12 @@ impl Diagnostic {
                     format!("{kind} `{name}` takes no arguments"),
                 )
             }
-            // From 0.30 this is E4108 (`[diag.list]`).
-            TypeDiagnosticKind::ItemWithoutParens { name } => {
+            TypeDiagnosticKind::ItemWithoutParens { name, kind } => {
                 help = Some(format!("write `{name}()`"));
                 (
-                    Severity::Warning,
-                    Some(code::DEPRECATED_ITEM_WITHOUT_PARENS),
-                    format!("opening `{name}` without parentheses is deprecated"),
+                    Severity::Error,
+                    Some(code::ITEM_WITHOUT_PARENS),
+                    format!("{kind} `{name}` is opened without parentheses"),
                 )
             }
             TypeDiagnosticKind::ReleaseFails { handler, errors } => {
@@ -979,6 +1078,16 @@ impl Diagnostic {
                     format!(
                         "`release` of handler `{handler}` cannot fail, but this may fail with {list}"
                     ),
+                )
+            }
+            TypeDiagnosticKind::ReleaseYields { handler } => {
+                help = Some(
+                    "yield the value at the end of the code inside the `with` instead".to_owned(),
+                );
+                (
+                    Severity::Error,
+                    Some(code::RELEASE_YIELDS),
+                    format!("a release cannot `yield`, but `release` of handler `{handler}` may"),
                 )
             }
             TypeDiagnosticKind::DuplicateLayerEffect {
@@ -1021,6 +1130,7 @@ impl Diagnostic {
                 effect,
                 params,
                 handler,
+                open,
             } => {
                 let holes = vec!["..."; params.len()].join(", ");
                 let message = match handler {
@@ -1035,7 +1145,11 @@ impl Diagnostic {
                         )
                     }
                     None => {
-                        help = Some(format!("write the types, like `{effect}[{holes}]`"));
+                        let types = format!("write the types, like `{effect}[{holes}]`");
+                        help = Some(match open {
+                            Some(open) => format!("{types}, or open a new one: `{open}`"),
+                            None => types,
+                        });
                         format!(
                             "missing type arguments for effect `{effect}[{}]`",
                             params.join(", ")
@@ -1239,22 +1353,56 @@ impl Diagnostic {
                     "operation `{op}` cannot have type parameters: only built-in effects may declare them"
                 ),
             ),
-            TypeDiagnosticKind::UseHostEffect { effect, external } => (
-                Severity::Error,
-                Some(code::USE_HOST_EFFECT),
-                if *external {
-                    format!("`{effect}` cannot be used with `use`")
+            TypeDiagnosticKind::UseHostEffect {
+                effect,
+                bound,
+                host_kind,
+                external,
+            } => {
+                let verb = if *bound { "bound" } else { "used with `use`" };
+                let message = if *external {
+                    format!("`{effect}` cannot be {verb}")
+                } else if *host_kind {
+                    format!("`{effect}` is a host kind and cannot be {verb}")
                 } else {
-                    format!("`{effect}` is a host effect and cannot be used with `use`")
-                },
-            ),
-            TypeDiagnosticKind::ExternalUses { function, external } => {
-                if *external {
-                    help = Some(
-                        "`External` is added to every external function, except one declared with `uses {}` that is not a `suspend fn`"
-                            .to_owned(),
-                    );
-                }
+                    format!("`{effect}` is a host effect and cannot be {verb}")
+                };
+                (Severity::Error, Some(code::USE_HOST_EFFECT), message)
+            }
+            TypeDiagnosticKind::UsesOnPure => {
+                help = Some("remove it".to_owned());
+                (
+                    Severity::Error,
+                    Some(code::EXTERNAL_USES),
+                    "a `pure fn` cannot have a uses clause".to_owned(),
+                )
+            }
+            TypeDiagnosticKind::ExternalUsesNothing => {
+                help = Some(
+                    "write `pure fn` and remove `uses {}`, or remove `uses {}` if the function reaches the host"
+                        .to_owned(),
+                );
+                (
+                    Severity::Warning,
+                    Some(code::EXTERNAL_USES_NOTHING),
+                    "`uses {}` on an external function is deprecated".to_owned(),
+                )
+            }
+            TypeDiagnosticKind::BorrowedOnPure { function, form } => {
+                help = Some(format!(
+                    "remove `@borrowed`, or {} if the callback uses a capability",
+                    without_pure(function, *form)
+                ));
+                (
+                    Severity::Warning,
+                    Some(code::BORROWED_ON_PURE),
+                    "`@borrowed` has no effect on a parameter of a pure fn".to_owned(),
+                )
+            }
+            TypeDiagnosticKind::ExternalUses { function, added } => {
+                help = added.as_ref().map(|effect| {
+                    format!("`{effect}` is added to every external function that is not a `pure fn`")
+                });
                 (
                     Severity::Error,
                     Some(code::EXTERNAL_USES),
@@ -1274,27 +1422,6 @@ impl Diagnostic {
                     format!("effect `{effect}` has no operations"),
                 )
             }
-            TypeDiagnosticKind::SuspendMismatch {
-                op,
-                effect,
-                suspend,
-            } => {
-                if *suspend {
-                    help = Some(format!("implement it with `suspend fn {op}(..., resume)`"));
-                    (
-                        Severity::Error,
-                        Some(code::SUSPEND_MISMATCH),
-                        format!("operation `{op}` is a `suspend fn` in effect `{effect}`"),
-                    )
-                } else {
-                    help = Some("remove `suspend`".to_owned());
-                    (
-                        Severity::Error,
-                        Some(code::SUSPEND_MISMATCH),
-                        format!("operation `{op}` is not a `suspend fn` in effect `{effect}`"),
-                    )
-                }
-            }
             TypeDiagnosticKind::SuspendingFnOp { op, call } => {
                 let declare = format!("declare `{op}` as a `suspend fn` in the effect");
                 let cause = match call {
@@ -1308,8 +1435,14 @@ impl Diagnostic {
                         help = Some(declare);
                         format!("external function `{callee}` may suspend")
                     }
-                    SuspendingCall::Member { .. } => {
+                    SuspendingCall::Member { .. } | SuspendingCall::Handler { .. } => {
                         help = Some(declare);
+                        suspending_cause(call)
+                    }
+                    SuspendingCall::For => {
+                        help = Some(format!(
+                            "{declare}, or write the `for` in a function of its own"
+                        ));
                         suspending_cause(call)
                     }
                     SuspendingCall::Fn { callee, effects } => {
@@ -1342,42 +1475,37 @@ impl Diagnostic {
                     format!("{cause}, but operation `{op}` is not a `suspend fn`"),
                 )
             }
-            TypeDiagnosticKind::SuspendAfterResume {
-                call,
-                resume,
-                passed,
-            } => {
-                help = Some("start the rest with `Spawn` before calling `resume`".to_owned());
-                if let Some(&file) = files.get(resume.module) {
-                    let text = if *passed {
-                        "the caller may resume from here"
-                    } else {
-                        "the caller resumes here"
-                    };
-                    label = Some((Span::new(file, resume.range), text.to_owned()));
-                }
-                let what = match call {
-                    SuspendingCall::Op { op, .. } => format!("call to `{op}`"),
-                    SuspendingCall::External { callee } => format!("call to `{callee}`"),
-                    SuspendingCall::Fn {
-                        callee: Some(callee),
-                        ..
-                    } => format!("call to `{callee}`"),
-                    SuspendingCall::Fn { callee: None, .. } => "this call".to_owned(),
-                    SuspendingCall::Member { effect, member } => {
-                        format!("opening handler member `{member}` of `{effect}`")
+            TypeDiagnosticKind::ForSource { found } => {
+                help = Some(
+                    match found {
+                        Ty::List(_) => "write `Seq.from_list(...)` for the elements of a List",
+                        _ => {
+                            "write a function that takes the capability, like `|out| items(out, ...)`"
+                        }
                     }
-                };
-                let after = if *passed {
-                    "after `resume` has been passed on"
-                } else {
-                    "after `resume` has been called"
-                };
+                    .to_owned(),
+                );
                 (
                     Severity::Error,
-                    Some(code::SUSPEND_AFTER_RESUME),
-                    format!("{what} may suspend {after}"),
+                    Some(code::TYPE_MISMATCH),
+                    format!(
+                        "type mismatch: expected `fn(use Yield[Y, ()]) -> A`, found `{}`",
+                        found.display(cons)
+                    ),
                 )
+            }
+            TypeDiagnosticKind::SuspendImpl { op, takes_resume } => {
+                let message = if *takes_resume {
+                    help = Some(format!(
+                        "write `fn {op}` without `resume`, and make what is passed to `resume` \
+                         the value of the body"
+                    ));
+                    format!("the implementation of `{op}` cannot take `resume`")
+                } else {
+                    help = Some(format!("write `fn {op}`"));
+                    format!("the implementation of `{op}` cannot be written `suspend fn`")
+                };
+                (Severity::Error, Some(code::SUSPEND_IMPL), message)
             }
             TypeDiagnosticKind::NotImmediate {
                 effects,
@@ -1401,6 +1529,45 @@ impl Diagnostic {
                         "{list} may suspend, but callbacks passed to external function `{callee}` must be `Immediate`"
                     ),
                 };
+                (Severity::Error, Some(code::NOT_IMMEDIATE), message)
+            }
+            TypeDiagnosticKind::NotPure {
+                effects,
+                caps,
+                sets,
+                required,
+            } => {
+                let mut parts = Vec::new();
+                if !effects.is_empty() {
+                    parts.push(quoted_list("effect", "effects", effects));
+                }
+                if !caps.is_empty() {
+                    parts.push(quoted_list("capability", "capabilities", caps));
+                }
+                if !sets.is_empty() {
+                    parts.push(quoted_list("effect set", "effect sets", sets));
+                }
+                let list = and_list(&parts);
+                let message = match required {
+                    PureSource::Bound { param, callee } => {
+                        format!("{list} cannot be in `{param}` of `{callee}`, which must be `Pure`")
+                    }
+                    PureSource::Callback { callee, form } => {
+                        help = Some(without_pure(callee, *form));
+                        format!(
+                            "{list} cannot be used by a callback of pure fn `{callee}`, which must be `Pure`"
+                        )
+                    }
+                    PureSource::Declared { callee, form } => {
+                        help = Some(without_pure(callee, *form));
+                        format!(
+                            "{list} cannot be in the `uses` of a callback of pure fn `{callee}`, which must be `Pure`"
+                        )
+                    }
+                };
+                if !sets.is_empty() {
+                    help = Some("constrain the effect set with `: Pure`".to_owned());
+                }
                 (Severity::Error, Some(code::NOT_IMMEDIATE), message)
             }
             TypeDiagnosticKind::CallbackCapabilities { caps, callee } => {
@@ -1442,14 +1609,13 @@ impl Diagnostic {
             TypeDiagnosticKind::CallbackEffects {
                 effects,
                 callee,
-                bound_item,
+                first,
                 externals,
             } => {
-                if *bound_item {
-                    help = Some(
-                        "capture the capability of a named item (`with g = H { ... }`) and call its operations".to_owned(),
-                    );
-                }
+                help = Some(format!(
+                    "bind the capability that provides `{first}` (`with {} = {first} {{ ... }}`) and call its operations",
+                    emela_resolve::alias_name(first)
+                ));
                 // The External of another module (`[effect.external]`): only a handler of that
                 // module can give the callback to the host.
                 let only_externals = !externals.is_empty() && externals.len() == effects.len();
@@ -1590,11 +1756,11 @@ impl Diagnostic {
                      found {found}"
                 ),
             ),
-            TypeDiagnosticKind::ImmediateOnNonEffect { param } => (
+            TypeDiagnosticKind::SetConstraintOnNonEffect { constraint, param } => (
                 Severity::Error,
-                Some(code::IMMEDIATE_ON_NON_EFFECT),
+                Some(code::SET_CONSTRAINT_ON_NON_EFFECT),
                 format!(
-                    "`Immediate` can only constrain effect sets, but `{param}` is not used in `uses`"
+                    "`{constraint}` can only constrain effect sets, but `{param}` is not used in `uses`"
                 ),
             ),
             TypeDiagnosticKind::CapabilityOnSet { param, set } => (
@@ -1712,6 +1878,15 @@ fn quoted_list(one: &str, many: &str, names: &[SmolStr]) -> String {
     }
 }
 
+/// How to declare the external function `function`, declared a pure fn by `form`, as one that is
+/// not (`[ext.decl]`).
+fn without_pure(function: &str, form: PureForm) -> String {
+    match form {
+        PureForm::Keyword => format!("declare `{function}` without `pure`"),
+        PureForm::UsesNothing => format!("remove `uses {{}}` from `{function}`"),
+    }
+}
+
 /// `a`, `a and b`, `a, b and c`.
 pub(super) fn and_list(items: &[String]) -> String {
     joined(items, "and")
@@ -1737,10 +1912,15 @@ fn suspending_cause(call: &SuspendingCall) -> String {
             format!("operation `{op}` of `{effect}` is a `suspend fn` and may suspend")
         }
         SuspendingCall::External { callee } => format!("external function `{callee}` may suspend"),
+        SuspendingCall::For => "this `for` may suspend".to_owned(),
         SuspendingCall::Member { effect, member } => {
             format!(
                 "handler member `{member}` of `{effect}` is a `suspend handler` and may suspend"
             )
+        }
+        SuspendingCall::Handler { handler, release } => {
+            let part = if *release { "release" } else { "init" };
+            format!("the {part} of handler `{handler}` may suspend")
         }
         SuspendingCall::Fn { callee, effects } => {
             let list = quoted_list("effect", "effects", effects);

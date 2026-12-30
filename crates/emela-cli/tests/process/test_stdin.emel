@@ -19,51 +19,54 @@ fn quote(prefix: String) -> () fails InvalidInput | StdinFailure uses { Console,
 
 @test
 fn quotes_each_line() {
-  ((_, rest), lines) = State.run([], || {
-    State.run(StdinLines(lines: ["a", "b"]), || with TestStdin, TestConsole { quote("> ") })
-  })
-  assert lines == ["> a", "> b"]
-  assert rest == StdinLines(lines: [])
+  with State([]), State(StdinLines(lines: ["a", "b"])), TestStdin, TestConsole {
+    quote("> ")
+    lines <- State[List[String]]
+    assert lines.get() == ["> a", "> b"]
+    rest <- State[StdinLines]
+    assert rest.get() == StdinLines(lines: [])
+  }
 }
 
 @test
 fn read_line_takes_the_first_line_then_none() {
-  (lines, rest) = State.run(StdinLines(lines: ["a", "", "c"]), || {
-    with TestStdin {
-      s <- Stdin
-      [s.read_line(), s.read_line(), s.read_line(), s.read_line(), s.read_line()]
-    }
-  })
-  assert lines == [Some("a"), Some(""), Some("c"), None, None]
-  assert rest == StdinLines(lines: [])
+  with State(StdinLines(lines: ["a", "", "c"])), TestStdin {
+    s <- Stdin
+    lines = [s.read_line(), s.read_line(), s.read_line(), s.read_line(), s.read_line()]
+    assert lines == [Some("a"), Some(""), Some("c"), None, None]
+    rest <- State[StdinLines]
+    assert rest.get() == StdinLines(lines: [])
+  }
 }
 
 @test
 fn read_text_joins_the_lines_left() {
-  ((first, text, after), rest) = State.run(StdinLines(lines: ["a", "b", "c"]), || {
-    with TestStdin {
-      s <- Stdin
-      (s.read_line(), s.read_text(), s.read_text())
-    }
-  })
-  assert first == Some("a")
-  assert text == "b\nc"
-  assert after == ""
-  assert rest == StdinLines(lines: [])
+  with State(StdinLines(lines: ["a", "b", "c"])), TestStdin {
+    s <- Stdin
+    assert s.read_line() == Some("a")
+    assert s.read_text() == "b\nc"
+    assert s.read_text() == ""
+    rest <- State[StdinLines]
+    assert rest.get() == StdinLines(lines: [])
+  }
 }
 
 @test
 fn read_text_of_no_lines_is_empty() {
-  stdin <- Stdin
-  (text, _) = State.run(StdinLines(lines: []), || with TestStdin { stdin.read_text() })
-  assert text == ""
+  with State(StdinLines(lines: [])), TestStdin {
+    stdin <- Stdin
+    assert stdin.read_text() == ""
+  }
 }
 
 @test
 fn read_line_leaves_the_lines_not_read() {
-  stdin <- Stdin
-  (_, rest) = State.run(StdinLines(lines: ["a", "b"]), || with TestStdin { stdin.read_line() })
-  assert rest == StdinLines(lines: ["b"])
+  with State(StdinLines(lines: ["a", "b"])), TestStdin {
+    stdin <- Stdin
+    stdin.read_line()
+    rest <- State[StdinLines]
+    assert rest.get() == StdinLines(lines: ["b"])
+  }
 }
 
 @test

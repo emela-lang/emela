@@ -10,6 +10,8 @@
 //! Type mismatch reports ([`TypeError`]) carry no span yet; the caller attaches one when
 //! connecting to the syntax tree.
 
+use std::borrow::Cow;
+
 use emela_resolve::hir::{DefId, ExprId, LocalId, Span};
 use ena::unify::InPlaceUnificationTable;
 use rustc_hash::FxHashMap;
@@ -109,6 +111,17 @@ struct SolvingQuant {
     opened: (Ty, Ty),
 }
 
+/// A function type that quantifies capability sets and what met it: a function that must work for
+/// any set. What it returns and its errors are made outside what the sets are of, so they do not
+/// have the skolems (`[type.rules]`).
+#[derive(Clone)]
+pub(crate) struct SkolemizedFn {
+    pub(crate) skolems: Vec<u32>,
+    pub(crate) ret: Ty,
+    pub(crate) fails: Row,
+    pub(crate) span: Option<Span>,
+}
+
 /// Holds the type variable table and the collected type errors.
 #[derive(Default)]
 pub struct InferCtx {
@@ -139,6 +152,8 @@ pub struct InferCtx {
     solving_quant: Vec<SolvingQuant>,
     /// Quantified openings from a unification not yet committed while solving.
     pending_quant: Vec<SolvingQuant>,
+    /// Function types opened with skolems, for [`Self::take_skolemized`].
+    skolemized: Vec<SkolemizedFn>,
     /// Where each variable was made (`[effect.escape]`).
     scopes: crate::scopes::Scopes,
     /// Bindings and unions of type variables made by a unification not yet committed; their
@@ -223,6 +238,11 @@ impl InferCtx {
         self.scopes.fits(cap, self.scopes.row_var(v))
     }
 
+    /// The span of the function that the skolem `i` was made for.
+    pub(crate) fn skolem_span(&self, i: u32) -> Option<Span> {
+        self.scopes.skolem_span(i)
+    }
+
     /// Where the set variable `v` was made.
     pub(crate) fn row_var_span(&self, v: RowVar) -> Option<Span> {
         self.scopes.row_span(v)
@@ -264,8 +284,8 @@ impl InferCtx {
                 }
             }
         };
-        match self.shallow_resolve(ty) {
-            Ty::Var(w) => self.scopes.lower_ty_var(w, scope),
+        match &*self.shallow_resolve(ty) {
+            Ty::Var(w) => self.scopes.lower_ty_var(*w, scope),
             Ty::Fn(f) => {
                 lower_row(self, &f.fails);
                 lower_row(self, &f.uses);
@@ -274,9 +294,9 @@ impl InferCtx {
                 }
                 self.lower_into(&f.ret, scope);
             }
-            Ty::Set(_, row) => lower_row(self, &row),
+            Ty::Set(_, row) => lower_row(self, row),
             Ty::Cap(tags, caps) => {
-                lower_row(self, &caps);
+                lower_row(self, caps);
                 for a in tags.iter().flat_map(|t| &t.args) {
                     self.lower_into(a, scope);
                 }
@@ -293,6 +313,21 @@ impl InferCtx {
         let v = RowVar(self.next_row_var);
         self.next_row_var += 1;
         self.scopes.new_row_var(v, self.origin.0.or(self.hint()));
+        v
+    }
+
+    /// A new set variable in the same scope as `other`, used for set differences (`without_tags`)
+    /// created after expression inference when the active scope has returned to the root.
+    pub(crate) fn new_row_var_in_scope_of(&mut self, other: RowVar) -> RowVar {
+        let v = RowVar(self.next_row_var);
+        self.next_row_var += 1;
+        let scope = self.scopes.row_var(other);
+        let span = self
+            .origin
+            .0
+            .or(self.hint())
+            .or_else(|| self.scopes.row_span(other));
+        self.scopes.new_row_var_in(v, scope, span);
         v
     }
 
@@ -391,6 +426,22 @@ impl InferCtx {
         self.subsets.clone()
     }
 
+    /// Solves again from the first `count` constraints, those collected before solving.
+    pub(crate) fn restart_solving(&mut self, count: usize) {
+        self.subsets.truncate(count);
+        self.start_solving();
+    }
+
+    /// Forgets the solution: [`Self::resolve`] leaves set variables as they are.
+    pub(crate) fn forget_row_solution(&mut self) {
+        self.row_solution = None;
+    }
+
+    /// The first `count` constraints.
+    pub(crate) fn first_subsets(&self, count: usize) -> &[Subset] {
+        &self.subsets[..count]
+    }
+
     /// How many inclusion constraints there are. Solving repeats until a round adds none.
     pub(crate) fn subset_count(&self) -> usize {
         self.subsets.len()
@@ -431,15 +482,32 @@ impl InferCtx {
 
     /// Follows bound type variables until the head is not a bound type variable. Unbound type
     /// variables are normalized to their representative.
-    pub fn shallow_resolve(&mut self, ty: &Ty) -> Ty {
-        let mut ty = ty.clone();
-        while let Ty::Var(v) = ty {
+    ///
+    /// Only a type variable leads to another type, so any other type is borrowed as it is: a copy
+    /// would be of the whole type.
+    pub fn shallow_resolve<'t>(&mut self, ty: &'t Ty) -> Cow<'t, Ty> {
+        match ty {
+            Ty::Var(v) => Cow::Owned(self.follow(*v)),
+            ty => Cow::Borrowed(ty),
+        }
+    }
+
+    /// [`Self::shallow_resolve`] of a type that the caller does not need afterwards.
+    pub fn shallow_resolved(&mut self, ty: Ty) -> Ty {
+        match ty {
+            Ty::Var(v) => self.follow(v),
+            ty => ty,
+        }
+    }
+
+    fn follow(&mut self, mut v: TyVar) -> Ty {
+        loop {
             match self.table.probe_value(v).0 {
-                Some(bound) => ty = bound,
+                Some(Ty::Var(bound)) => v = bound,
+                Some(bound) => return bound,
                 None => return Ty::Var(self.table.find(v)),
             }
         }
-        ty
     }
 
     /// Follows every bound type variable in the type.
@@ -448,21 +516,65 @@ impl InferCtx {
     /// anything other than type parameters and type variables is dropped (reported separately).
     /// After set variables are solved, they are replaced by their solutions.
     pub fn resolve(&mut self, ty: &Ty) -> Ty {
-        match self.shallow_resolve(ty) {
+        match &*self.shallow_resolve(ty) {
             Ty::Fn(f) => Ty::func_sets(
                 f.params.iter().map(|p| self.resolve(p)).collect::<Vec<_>>(),
                 self.resolve(&f.ret),
                 self.resolve_row(&f.fails),
                 self.resolve_row(&f.uses),
             ),
-            Ty::Set(kind, row) => Ty::Set(kind, self.resolve_row(&row)),
+            Ty::Set(kind, row) => Ty::Set(*kind, self.resolve_row(row)),
             Ty::Cap(tags, caps) => Ty::Cap(
                 tags.iter()
                     .map(|t| t.map_args(|a| self.resolve(a)))
                     .collect(),
-                self.resolve_row(&caps),
+                self.resolve_row(caps),
             ),
             ty => ty.map_children(|child| self.resolve(child)),
+        }
+    }
+
+    /// [`Self::resolve`] of a type that is not needed as it was: only the parts that have
+    /// something to follow are rebuilt.
+    pub(crate) fn resolve_in_place(&mut self, ty: &mut Ty) {
+        match ty {
+            // What the variable is bound to stays in the table for its other uses.
+            Ty::Var(_) => *ty = self.resolve(ty),
+            Ty::Prim(_) | Ty::Never | Ty::Bound(_) | Ty::Error => {}
+            Ty::Fn(f) => {
+                for p in &mut f.params {
+                    self.resolve_in_place(p);
+                }
+                self.resolve_in_place(&mut f.ret);
+                self.resolve_row_in_place(&mut f.fails);
+                self.resolve_row_in_place(&mut f.uses);
+            }
+            Ty::List(elem) => self.resolve_in_place(elem),
+            Ty::Tuple(tys) | Ty::Named(_, tys) => {
+                for ty in tys {
+                    self.resolve_in_place(ty);
+                }
+            }
+            Ty::Set(_, row) => self.resolve_row_in_place(row),
+            Ty::Cap(tags, caps) => {
+                for arg in tags.iter_mut().flat_map(|t| &mut t.args) {
+                    self.resolve_in_place(arg);
+                }
+                self.resolve_row_in_place(caps);
+            }
+        }
+    }
+
+    /// [`Self::resolve_row`] of a set that is not needed as it was.
+    pub(crate) fn resolve_row_in_place(&mut self, row: &mut Row) {
+        // An element without a type inside, other than a set variable, is its own resolution.
+        let resolved = row.elems().iter().all(|e| match e {
+            RowElem::Tag(tag) | RowElem::Cap(CapElem { tag, .. }) => tag.args.is_empty(),
+            RowElem::Bound(_) => true,
+            RowElem::Of(_) | RowElem::Var(_) => false,
+        });
+        if !resolved {
+            *row = self.resolve_row(row);
         }
     }
 
@@ -513,8 +625,8 @@ impl InferCtx {
             },
             RowElem::Tag(t) => Row::of_tag(t.map_args(|a| self.resolve(a))),
             // The set arguments of the effect of a capability are not followed: the R of a task
-            // that starts siblings holds the capability of its group, whose effect has that R as
-            // an argument (`[task.group]`).
+            // may hold the capability of its group (E4405, `[task.group]`), whose effect has that R
+            // as an argument.
             RowElem::Cap(c) => Row::from_elems([RowElem::Cap(crate::ty::CapElem {
                 tag: c.tag.map_args(|a| match a {
                     Ty::Set(..) => a.clone(),
@@ -533,7 +645,7 @@ impl InferCtx {
     /// `State.run(initial, body)` from the body's R). Otherwise changes nothing and returns false.
     ///
     /// `a` is on the containing side (the declared or provided set) and `b` on the contained side
-    /// (the required one). Set type arguments (the `E` and `R` of `TaskGroup[E, R]`, spec 11.2) only
+    /// (the required one). Set type arguments (the `E` and `R` of `Tasks[E, R]`, spec 11.2) only
     /// need `b`'s sets to be contained in `a`'s: a scope whose children may fail with more errors
     /// or use more effects serves code that forks fewer. The constraints are recorded and solved
     /// with the others.
@@ -542,7 +654,7 @@ impl InferCtx {
             return false;
         }
         // The name of an effect recorded by a capability-bound type has no type arguments
-        // (`Task[A]` records the name TaskGroup, `[type.rules]`): it is that effect with any.
+        // (`Task[A]` records the name Tasks, `[type.rules]`): it is that effect with any.
         if a.args.is_empty() || b.args.is_empty() {
             return true;
         }
@@ -678,9 +790,9 @@ impl InferCtx {
     /// The form for error reports. Undetermined integer-literal type variables are shown as
     /// `Int`, since that is what they default to. Unsolved set variables are omitted, since they
     /// play no part in explaining a type mismatch.
-    fn resolve_for_report(&mut self, ty: &Ty) -> Ty {
-        match self.shallow_resolve(ty) {
-            Ty::Var(v) if self.is_int_var(v) => Ty::INT,
+    pub(crate) fn resolve_for_report(&mut self, ty: &Ty) -> Ty {
+        match &*self.shallow_resolve(ty) {
+            Ty::Var(v) if self.is_int_var(*v) => Ty::INT,
             Ty::Fn(f) => {
                 let known = |row: &Row| {
                     Row::from_elems(
@@ -703,13 +815,14 @@ impl InferCtx {
                 )
             }
             Ty::Set(kind, row) => Ty::Set(
-                kind,
+                *kind,
                 Row::from_elems(
                     row.elems()
                         .iter()
                         .filter(|e| !matches!(e, RowElem::Var(_)))
                         .cloned(),
-                ),
+                )
+                .map_tys(|t| self.resolve_for_report(t)),
             ),
             // The capability set is not shown in the type.
             Ty::Cap(tags, _) => Ty::Cap(
@@ -732,7 +845,7 @@ impl InferCtx {
 
     /// Places `actual` where `expected` is expected. A `Never` fits any type.
     pub fn coerce(&mut self, expected: &Ty, actual: &Ty) -> Result<(), TypeError> {
-        if self.shallow_resolve(actual) == Ty::Never {
+        if *self.shallow_resolve(actual) == Ty::Never {
             return Ok(());
         }
         self.unify(expected, actual)
@@ -745,18 +858,33 @@ impl InferCtx {
     /// On failure, reports `a` as the expected type and `b` as the actual type.
     ///
     /// If both are function types, the error and effect sets become fresh set variables that
-    /// contain both E and both R.
+    /// contain both E and both R. The common type quantifies capability sets (`[type.rules]`) if both
+    /// do.
     pub fn join(&mut self, a: &Ty, b: &Ty) -> Result<Ty, TypeError> {
-        let a = self.shallow_resolve(a);
-        let b = self.shallow_resolve(b);
+        let a = self.shallow_resolve(a).into_owned();
+        let b = self.shallow_resolve(b).into_owned();
         match (&a, &b) {
             (Ty::Never, _) => Ok(b),
             (_, Ty::Never) => Ok(a),
             (Ty::Fn(f), Ty::Fn(g)) if f.params.len() == g.params.len() => {
+                let (f, a, b) = match (f.quantifies(), g.quantifies()) {
+                    // The two take one of the capabilities that the other takes.
+                    (true, false) => match self.instantiate_quant(&a) {
+                        Ty::Fn(f) => (f.clone(), Ty::Fn(f), b.clone()),
+                        _ => unreachable!("a function type stays one"),
+                    },
+                    (false, true) => (f.clone(), a.clone(), self.instantiate_quant(&b)),
+                    _ => (f.clone(), a.clone(), b.clone()),
+                };
                 let e = self.new_row_var();
-                let r = self.new_row_var();
-                let joined =
-                    Ty::func_sets(f.params.clone(), f.ret.clone(), Row::var(e), Row::var(r));
+                let mut uses = Row::var(self.new_row_var());
+                // What quantifies the sets in the parameters is that R has them.
+                for c in f.uses.caps() {
+                    if matches!(c.id, crate::ty::CapId::Quant(_)) {
+                        uses.insert(RowElem::Cap(c.clone()));
+                    }
+                }
+                let joined = Ty::func_sets(f.params.clone(), f.ret.clone(), Row::var(e), uses);
                 self.unify(&joined, &a)?;
                 self.unify(&joined, &b).map_err(|mut e| {
                     e.expected = self.resolve_for_report(&a);
@@ -769,6 +897,12 @@ impl InferCtx {
                 Ok(a)
             }
         }
+    }
+
+    /// `ty`, a function type that quantifies capability sets, with a fresh set variable in place
+    /// of each.
+    fn instantiate_quant(&mut self, ty: &Ty) -> Ty {
+        ty.open_quant(&mut |_, _| Row::var(self.new_row_var()))
     }
 
     /// Records a `join` failure as an error, taking `a` as the overall type.
@@ -806,7 +940,7 @@ impl InferCtx {
             expected: e.clone(),
             actual: a.clone(),
         };
-        match (&e, &a) {
+        match (&*e, &*a) {
             (Ty::Var(x), Ty::Var(y)) => {
                 let int = self.is_int_var(*x) || self.is_int_var(*y);
                 self.table.union(*x, *y);
@@ -859,42 +993,47 @@ impl InferCtx {
             (Ty::Fn(f), Ty::Fn(g))
                 if f.params.len() == g.params.len() && f.quantifies() != g.quantifies() =>
             {
-                let (expected, actual) =
-                    if let Some(opened) = self.cached_solving_quant(&e, &a, variance) {
-                        opened
-                    } else {
-                        let open = |this: &mut Self, ty: &Ty, skolem: bool| {
-                            if skolem {
-                                ty.open_quant(&mut |_: u32, c: &crate::ty::CapElem| {
-                                    let id = crate::ty::CapId::Skolem(this.scopes.new_skolem());
-                                    Row::from_elems([RowElem::Cap(crate::ty::CapElem {
-                                        id,
-                                        ..c.clone()
-                                    })])
-                                })
-                            } else {
-                                ty.open_quant(&mut |_: u32, _: &crate::ty::CapElem| {
-                                    Row::var(this.new_row_var())
-                                })
-                            }
-                        };
-                        let opened = if f.quantifies() {
-                            let skolem = matches!(variance, Variance::Co | Variance::Inv);
-                            (open(self, &e, skolem), a.clone())
-                        } else {
-                            let skolem = matches!(variance, Variance::Contra | Variance::Inv);
-                            (e.clone(), open(self, &a, skolem))
-                        };
-                        if self.solving {
-                            self.pending_quant.push(SolvingQuant {
-                                expected: e.clone(),
-                                actual: a.clone(),
-                                variance,
-                                opened: opened.clone(),
+                let (expected, actual) = if let Some(opened) =
+                    self.cached_solving_quant(&e, &a, variance)
+                {
+                    opened
+                } else {
+                    let open = |this: &mut Self, ty: &Ty, skolem: bool| {
+                        if skolem {
+                            let mut skolems = Vec::new();
+                            let opened = ty.open_quant(&mut |_: u32, c: &crate::ty::CapElem| {
+                                let skolem = this.scopes.new_skolem(this.origin.0);
+                                skolems.push(skolem);
+                                Row::from_elems([RowElem::Cap(crate::ty::CapElem {
+                                    id: crate::ty::CapId::Skolem(skolem),
+                                    ..c.clone()
+                                })])
                             });
+                            this.note_skolemized(&opened, skolems);
+                            opened
+                        } else {
+                            ty.open_quant(&mut |_: u32, _: &crate::ty::CapElem| {
+                                Row::var(this.new_row_var())
+                            })
                         }
-                        opened
                     };
+                    let opened = if f.quantifies() {
+                        let skolem = matches!(variance, Variance::Co | Variance::Inv);
+                        (open(self, &e, skolem), Ty::clone(&a))
+                    } else {
+                        let skolem = matches!(variance, Variance::Contra | Variance::Inv);
+                        (Ty::clone(&e), open(self, &a, skolem))
+                    };
+                    if self.solving {
+                        self.pending_quant.push(SolvingQuant {
+                            expected: Ty::clone(&e),
+                            actual: Ty::clone(&a),
+                            variance,
+                            opened: opened.clone(),
+                        });
+                    }
+                    opened
+                };
                 self.unify_inner(&expected, &actual, variance)
             }
             (Ty::Fn(f), Ty::Fn(g)) if f.params.len() == g.params.len() => {
@@ -917,6 +1056,38 @@ impl InferCtx {
             (Ty::List(x), Ty::List(y)) => self.unify_inner(x, y, variance),
             _ => Err(mismatch(&e, &a)),
         }
+    }
+
+    /// Records `opened`, a function type opened with `skolems`, unless what it returns says that it
+    /// has the sets (`use` alone, experimental).
+    fn note_skolemized(&mut self, opened: &Ty, skolems: Vec<u32>) {
+        let Ty::Fn(f) = opened else {
+            return;
+        };
+        let mut said = false;
+        f.ret.visit(&mut |t| {
+            let row = match t {
+                Ty::Cap(_, row) | Ty::Set(SetKind::Caps, row) => row,
+                Ty::Fn(f) => &f.uses,
+                _ => return,
+            };
+            said |= row
+                .caps()
+                .any(|c| matches!(c.id, crate::ty::CapId::Skolem(i) if skolems.contains(&i)));
+        });
+        if !said {
+            self.skolemized.push(SkolemizedFn {
+                skolems,
+                ret: f.ret.clone(),
+                fails: f.fails.clone(),
+                span: self.origin.0,
+            });
+        }
+    }
+
+    /// The function types opened with skolems so far. Empties the list.
+    pub(crate) fn take_skolemized(&mut self) -> Vec<SkolemizedFn> {
+        std::mem::take(&mut self.skolemized)
     }
 
     /// Reuses an opening made earlier while solving for the same pair of function types and
@@ -1003,8 +1174,8 @@ impl InferCtx {
     }
 
     fn occurs(&mut self, v: TyVar, ty: &Ty) -> bool {
-        match self.shallow_resolve(ty) {
-            Ty::Var(w) => self.table.unioned(v, w),
+        match &*self.shallow_resolve(ty) {
+            Ty::Var(w) => self.table.unioned(v, *w),
             ty => {
                 let mut found = false;
                 ty.for_each_child(|child| found = found || self.occurs(v, child));
@@ -1022,10 +1193,10 @@ impl InferCtx {
     }
 
     fn collect_free_vars(&mut self, ty: &Ty, out: &mut Vec<TyVar>) {
-        match self.shallow_resolve(ty) {
+        match &*self.shallow_resolve(ty) {
             Ty::Var(v) => {
-                if !out.contains(&v) {
-                    out.push(v);
+                if !out.contains(v) {
+                    out.push(*v);
                 }
             }
             ty => ty.for_each_child(|child| self.collect_free_vars(child, out)),
@@ -1057,12 +1228,19 @@ impl InferCtx {
         existing: Vec<TyParam>,
         env_vars: &[TyVar],
     ) -> Scheme {
-        self.generalize_bounded(ty, existing, env_vars, &Default::default())
-            .0
+        self.generalize_bounded(
+            ty,
+            existing,
+            env_vars,
+            &Default::default(),
+            &Default::default(),
+        )
+        .0
     }
 
     /// Quantifies like [`Self::generalize_with`], adding an `Immediate` bound to the parameters
-    /// that replace set variables in `immediate` (spec 9.5). Also returns the quantified set
+    /// that replace set variables in `immediate` (spec 9.5), and a `Pure` bound to those that
+    /// replace set variables in `pure`. Also returns the quantified set
     /// variables and the indices of the parameters replacing them.
     pub(crate) fn generalize_bounded(
         &mut self,
@@ -1070,6 +1248,7 @@ impl InferCtx {
         existing: Vec<TyParam>,
         env_vars: &[TyVar],
         immediate: &rustc_hash::FxHashSet<RowVar>,
+        pure: &rustc_hash::FxHashSet<RowVar>,
     ) -> (Scheme, Indices<RowVar>, Indices<TyVar>) {
         // If an environment type variable is bound, the type variables it reaches also belong to
         // the environment.
@@ -1116,7 +1295,10 @@ impl InferCtx {
                 }
             };
             let mut param = TyParam::set(SmolStr::new(name));
-            if immediate.contains(&v) {
+            // A Pure set is Immediate, so one bound says both.
+            if pure.contains(&v) {
+                param.bounds.push(SmolStr::new(crate::ty::PURE));
+            } else if immediate.contains(&v) {
                 param.bounds.push(SmolStr::new(crate::ty::IMMEDIATE));
             }
             params.push(param);

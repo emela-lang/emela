@@ -10,7 +10,7 @@ fn print(s: String) -> ()
 
 fn tagged(tag: String, msg: String) { print("[#{tag}] #{msg}") }
 
-fn printer(prefix: String) -> fn(String) -> () uses { External } {
+fn printer(prefix: String) -> fn(String) -> () uses { External, Io } {
   |s| print("#{prefix}#{s}")
 }
 
@@ -19,7 +19,7 @@ effect Log {
 }
 
 effect Pass {
-  fn pass(f: fn(String) -> () uses { External }) -> ()
+  fn pass(f: fn(String) -> () uses { External, Io }) -> ()
 }
 
 handler Passer: Pass {
@@ -42,8 +42,8 @@ handler FileLog: Log {
   release { tagged("release", "close") }
 }
 
-handler Kept(f: fn(String) -> () uses { External }): Log {
-  init(f: fn(String) -> () uses { External }) {
+handler Kept(f: fn(String) -> () uses { External, Io }): Log {
+  init(f: fn(String) -> () uses { External, Io }) {
     f("init")
     Self(f:)
   }

@@ -16,20 +16,26 @@ use rustc_hash::FxHashMap;
 use smol_str::SmolStr;
 
 use crate::body::{BodyInfer, HandlerFacts};
+use crate::check::known::KnownTypes;
 use crate::check::program_types::ProgramTypes;
 use crate::check::scc::strongly_connected;
+use crate::decl::builtin::Builtins;
 use crate::decl::layer;
 use crate::decl::lower::TyTable;
 use crate::decl::signature::Signatures;
+use crate::decl::traits::in_core;
 use crate::diagnostic::EffectContext;
 
 mod const_cycle;
 pub(crate) mod entry_main;
 pub(crate) mod export;
+mod host_use;
+pub(crate) mod known;
 pub(crate) mod program_types;
 mod public_absence;
 mod scc;
 mod unused_type_params;
+mod waiting_handlers;
 
 /// Names the definitions whose R must be empty (`main` in spec 8.3, test functions in spec
 /// 13.3). The driver decides which is the entry's `main` and which are test functions.
@@ -49,6 +55,24 @@ pub fn check_program(program: &Program) -> ProgramTypes {
 }
 
 pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramTypes {
+    check(program, options, None)
+}
+
+/// [`check_program_with`], but takes what is in the bodies of the bundled core from `known`, made
+/// from an earlier check, instead of inferring it again. The tables then have nothing for the
+/// expressions in the core, so this is for what does not look into it: not for lowering.
+///
+/// If `program` does not read the modules of the core that `known` was made from, infers
+/// everything.
+pub fn check_program_knowing(
+    program: &Program,
+    options: &CheckOptions,
+    known: &KnownTypes,
+) -> ProgramTypes {
+    check(program, options, Some(known))
+}
+
+fn check(program: &Program, options: &CheckOptions, known: Option<&KnownTypes>) -> ProgramTypes {
     let mut closed: FxHashMap<DefId, EffectContext> = FxHashMap::default();
     if let Some(main) = options.main {
         closed.insert(main, EffectContext::Main);
@@ -84,11 +108,12 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
         closed.insert(e.def, EffectContext::Export { name, hosts });
     }
     let ty_table = TyTable::new(program);
-    let builtins = crate::decl::builtin::Builtins::new(program);
+    let builtins = Builtins::new(program);
     let mut diags = Vec::new();
     let mut sigs = Signatures::collect_with_builtins(program, &ty_table, &builtins, &mut diags);
     let traits = crate::decl::traits::collect(program, &ty_table, &mut sigs, &mut diags);
     crate::check::const_cycle::check(program, &mut diags);
+    host_use::check(program, &mut diags);
 
     let mut types = ProgramTypes {
         ty_table,
@@ -110,6 +135,7 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
         members: ArenaMap::default(),
         methods: ArenaMap::default(),
         handler_uses: ArenaMap::default(),
+        waiting_parts: Default::default(),
         handler_fails: ArenaMap::default(),
         with_handlers: ArenaMap::default(),
         layers: ArenaMap::default(),
@@ -117,32 +143,24 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
         narrowings: ArenaMap::default(),
         self_caps: Default::default(),
         member_open_withs: ArenaMap::default(),
-        bound_item_redirects: Vec::new(),
         layer_args: ArenaMap::default(),
         with_ty_args: ArenaMap::default(),
         layer_ty_args: ArenaMap::default(),
         layer_members: ArenaMap::default(),
         layer_cap_args: ArenaMap::default(),
+        has_core: true,
         traits,
         diags,
     };
 
-    for group in groups(program, &sigs) {
-        let mut infer = BodyInfer::new(
-            program,
-            &types.ty_table,
-            &sigs,
-            HandlerFacts {
-                uses: &types.handler_uses,
-                fails: &types.handler_fails,
-                layer_ty_args: &types.layer_ty_args,
-                layer_members: &types.layer_members,
-                layer_cap_args: &types.layer_cap_args,
-            },
-            &closed,
-            &builtins,
-            &types.traits,
-        );
+    let mut waiting_parts = Vec::new();
+    let mut non_suspending_bodies = Vec::new();
+    let mut non_patterns = Vec::new();
+    if let Some(known) = known {
+        types.has_core = !known.add_to(program, &mut sigs, &mut types, &mut waiting_parts);
+    }
+    for group in groups(program, &sigs, types.has_core) {
+        let mut infer = body_infer(program, &types, &sigs, &closed, &builtins);
         for &def in &group {
             if sigs.get(def).is_none() {
                 infer.declare(def);
@@ -155,76 +173,48 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
         for (def, sig) in body.inferred {
             sigs.insert(def, sig);
         }
-        types
-            .exprs
-            .extend(body.exprs.iter().map(|(id, ty)| (id, ty.clone())));
-        types
-            .pats
-            .extend(body.pats.iter().map(|(id, ty)| (id, ty.clone())));
-        types
-            .locals
-            .extend(body.locals.iter().map(|(id, ty)| (id, ty.clone())));
-        types
-            .local_owner
-            .extend(body.local_owner.iter().map(|(id, &def)| (id, def)));
-        types
-            .fields
-            .extend(body.fields.iter().map(|(id, &i)| (id, i)));
-        types
-            .calls
-            .extend(body.calls.iter().map(|(id, args)| (id, args.clone())));
-        types
-            .type_args
-            .extend(body.type_args.iter().map(|(id, args)| (id, args.clone())));
-        types
-            .type_rows
-            .extend(body.type_rows.iter().map(|(id, rows)| (id, rows.clone())));
+        types.exprs.extend(body.exprs);
+        types.pats.extend(body.pats);
+        types.locals.extend(body.locals);
+        types.local_owner.extend(body.local_owner);
+        types.fields.extend(body.fields);
+        types.calls.extend(body.calls);
+        types.type_args.extend(body.type_args);
+        types.type_rows.extend(body.type_rows);
         types.generalized_rows.extend(body.generalized_rows);
         types.generalized_tys.extend(body.generalized_tys);
-        types
-            .pat_fields
-            .extend(body.pat_fields.iter().map(|(id, pats)| (id, pats.clone())));
-        types
-            .errors
-            .extend(body.errors.iter().map(|(id, row)| (id, row.clone())));
-        types
-            .effects
-            .extend(body.effects.iter().map(|(id, row)| (id, row.clone())));
-        types.ops.extend(body.ops.iter().map(|(id, &op)| (id, op)));
-        types
-            .members
-            .extend(body.members.iter().map(|(id, &m)| (id, m)));
-        types
-            .member_open_withs
-            .extend(body.member_open_withs.iter().map(|(id, &w)| (id, w)));
-        types.bound_item_redirects.extend(body.bound_item_redirects);
-        types
-            .methods
-            .extend(body.methods.iter().map(|(id, &def)| (id, def)));
+        types.pat_fields.extend(body.pat_fields);
+        types.errors.extend(body.errors);
+        types.effects.extend(body.effects);
+        types.ops.extend(body.ops);
+        types.members.extend(body.members);
+        types.member_open_withs.extend(body.member_open_withs);
+        types.methods.extend(body.methods);
         types.handler_uses.extend(body.handler_uses);
         types.handler_fails.extend(body.handler_fails);
-        types
-            .with_handlers
-            .extend(body.with_handlers.iter().map(|(id, hs)| (id, hs.clone())));
-        types
-            .with_args
-            .extend(body.with_args.iter().map(|(id, args)| (id, args.clone())));
-        types
-            .narrowings
-            .extend(body.narrowings.iter().map(|(id, tags)| (id, tags.clone())));
-        types.self_caps.extend(body.self_caps.iter().copied());
+        types.with_handlers.extend(body.with_handlers);
+        types.with_args.extend(body.with_args);
+        types.narrowings.extend(body.narrowings);
+        types.self_caps.extend(body.self_caps);
         types.layer_args.extend(body.layer_args);
-        types.with_ty_args.extend(
-            body.with_ty_args
-                .iter()
-                .map(|(id, args)| (id, args.clone())),
-        );
+        types.with_ty_args.extend(body.with_ty_args);
         types.layer_ty_args.extend(body.layer_ty_args);
         types.layer_members.extend(body.layer_members);
         types.layer_cap_args.extend(body.layer_cap_args);
         types.diags.extend(body.diags);
+        waiting_parts.extend(body.waiting_parts);
+        non_suspending_bodies.extend(body.non_suspending_bodies);
+        non_patterns.extend(body.non_patterns);
     }
 
+    types.waiting_parts = waiting_handlers::check(
+        program,
+        &sigs,
+        &types.with_handlers,
+        &waiting_parts,
+        non_suspending_bodies,
+        &mut types.diags,
+    );
     crate::check::export::check(
         program,
         &types.ty_table,
@@ -254,18 +244,64 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
         &types.layer_cap_args,
         &mut types.diags,
     );
+    if !non_patterns.is_empty() {
+        let body = body_infer(program, &types, &sigs, &closed, &builtins)
+            .infer_non_patterns(non_patterns, &types);
+        types.exprs.extend(body.exprs);
+        types.pats.extend(body.pats);
+        types.locals.extend(body.locals);
+        types.local_owner.extend(body.local_owner);
+        types.fields.extend(body.fields);
+        types.calls.extend(body.calls);
+        types.type_args.extend(body.type_args);
+        types.type_rows.extend(body.type_rows);
+        types.pat_fields.extend(body.pat_fields);
+        types.ops.extend(body.ops);
+        types.members.extend(body.members);
+        types.methods.extend(body.methods);
+    }
     types.sigs = sigs;
     types
 }
 
+/// Inference that starts from what is known of the program.
+fn body_infer<'a>(
+    program: &'a Program,
+    types: &'a ProgramTypes,
+    sigs: &'a Signatures,
+    closed: &'a FxHashMap<DefId, EffectContext>,
+    builtins: &'a Builtins,
+) -> BodyInfer<'a> {
+    BodyInfer::new(
+        program,
+        &types.ty_table,
+        sigs,
+        HandlerFacts {
+            uses: &types.handler_uses,
+            fails: &types.handler_fails,
+            layer_ty_args: &types.layer_ty_args,
+            layer_members: &types.layer_members,
+            layer_cap_args: &types.layer_cap_args,
+        },
+        closed,
+        builtins,
+        &types.traits,
+    )
+}
+
 /// Orders the definitions to infer (fns with bodies, consts, handlers, layers, trait default
 /// implementations and impl functions with signatures) into groups that refer to each other,
-/// callees first.
-fn groups(program: &Program, sigs: &Signatures) -> Vec<Vec<DefId>> {
+/// callees first. Without `core`, only the layers of the bundled core: [`KnownTypes`] has the
+/// rest.
+fn groups(program: &Program, sigs: &Signatures, core: bool) -> Vec<Vec<DefId>> {
+    let is_core = |def: DefId| in_core(program, &program.defs[def].module);
+    let is_known =
+        |def: DefId| !core && is_core(def) && !matches!(program.item(def), Some(Item::Layer(_)));
     let nodes: Vec<DefId> = program
         .defs
         .iter()
         .map(|(def, _)| def)
+        .filter(|&def| !is_known(def))
         .filter(|&def| match program.item(def) {
             Some(Item::Fn(item)) => item.body.is_some(),
             Some(Item::TraitFn(item)) => item.body.is_some() && sigs.get(def).is_some(),
@@ -288,6 +324,11 @@ fn groups(program: &Program, sigs: &Signatures) -> Vec<Vec<DefId>> {
     // method (its first parameter is written as a named type of its own module). This can put
     // definitions that do not call each other into one group, inferred together and not
     // generalized between them: the cost of not knowing the callee before inference.
+    //
+    // The bundled core imports nothing outside it, so a method call there gets edges to fns of the
+    // core only. Otherwise the name of a fn alone would decide whether a program has an error:
+    // `reverse` would be in a group with every fn that it reaches through `List.map`, which calls
+    // `reverse` of a list.
     let mut methods: FxHashMap<&SmolStr, Vec<DefId>> = FxHashMap::default();
     for &def in &nodes {
         if sigs.get(def).is_none() && may_be_method(program, def) {
@@ -311,10 +352,12 @@ fn groups(program: &Program, sigs: &Signatures) -> Vec<Vec<DefId>> {
                 _ => vec![r],
             })
             .collect();
+        let is_core = |def: DefId| in_core(program, &program.defs[def].module);
         refs.extend(
             body.methods
                 .iter()
-                .flat_map(|name| methods.get(name).into_iter().flatten()),
+                .flat_map(|name| methods.get(name).into_iter().flatten())
+                .filter(|&&callee| !is_core(def) || is_core(callee)),
         );
         refs.retain(|r| is_node.contains_key(r));
         refs.dedup();
@@ -516,6 +559,13 @@ fn collect_block_refs(program: &Program, block: &Block, out: &mut Refs) {
     if let Some(tail) = block.tail {
         collect_expr_refs(program, tail, out);
     }
+}
+
+/// The consts that a pattern refers to.
+pub(crate) fn pat_consts(program: &Program, pat: PatId) -> Vec<(DefId, Span)> {
+    let mut refs = Refs::default();
+    collect_pat_refs(program, pat, &mut refs);
+    refs.defs
 }
 
 /// Collects the consts referred to in a pattern.

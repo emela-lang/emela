@@ -5,19 +5,67 @@
 pub mod ast;
 mod diagnostic;
 mod lexer;
+mod markup;
 mod parser;
 pub mod rewrite;
 mod syntax_kind;
 mod validation;
 
 use std::fmt::Write;
+use std::path::Path;
 
 use rowan::{GreenNode, NodeOrToken};
 
 pub use diagnostic::{Diagnostic, DiagnosticCode};
-pub use lexer::{Lexed, Token, lex};
+pub use lexer::{Lexed, Token, lex, lex_with};
+pub use markup::{MarkupText, markup_text};
 pub use syntax_kind::SyntaxKind;
-pub use validation::loop_init_type_help;
+pub use validation::{has_pattern_shape, loop_init_type_help};
+
+/// The experimental feature of the ensure statement (`[intro.experimental]`, `[fn.ensure]`).
+pub const ENSURE: &str = "ensure";
+
+/// The experimental feature of `.emelx` files (`[intro.experimental]`, `[fn.markup]`).
+pub const MARKUP: &str = "markup";
+
+/// The extension of the source files that have markup (`[lex.source]`, [`MARKUP`]).
+pub const MARKUP_EXTENSION: &str = "emelx";
+
+/// The experimental features that change how a source is read (`[intro.experimental]`). The
+/// default enables none of them.
+///
+/// A source that has no syntax error with [`SyntaxFeatures::ensure`] has the same nodes without
+/// it. Only the diagnostics, the kinds of the reserved words, and the nodes of a source with a
+/// syntax error depend on it. Whether a source has markup is told by the name of its file. So what
+/// reads a file without its project and reports no syntax error (the outline of a document, for
+/// example) uses [`parse_file`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SyntaxFeatures {
+    /// [`ENSURE`]: `ensure` and `instead` are reserved words (`[kw.reserved]`). Without it, they
+    /// are names until 0.30 (W1001, `[kw.future]`), and an ensure statement is E1109.
+    pub ensure: bool,
+    /// [`MARKUP`]: the source is that of a `.emelx` file. A project that does not enable the
+    /// feature has no such file (`[module.name]`), so this does not say whether it does.
+    pub markup: bool,
+}
+
+impl SyntaxFeatures {
+    /// The features for whose name `is_enabled` holds, of a `.emel` file.
+    pub fn new(is_enabled: impl Fn(&str) -> bool) -> SyntaxFeatures {
+        SyntaxFeatures {
+            ensure: is_enabled(ENSURE),
+            markup: false,
+        }
+    }
+
+    /// These features for the file at `path`: with markup in a `.emelx` file.
+    pub fn in_file(self, path: &Path) -> SyntaxFeatures {
+        SyntaxFeatures {
+            markup: path.extension().is_some_and(|e| e == MARKUP_EXTENSION),
+            ..self
+        }
+    }
+}
 
 /// A tree can be built for any input, and its text always equals the input.
 #[derive(Debug, Clone)]
@@ -68,12 +116,23 @@ impl Parse {
     }
 }
 
+/// Parses without any experimental feature.
 pub fn parse(src: &str) -> Parse {
-    let lexed = lex(src);
+    parse_with(src, SyntaxFeatures::default())
+}
+
+/// [`parse`] for the file at `path`, which may be a `.emelx` file.
+pub fn parse_file(path: &Path, src: &str) -> Parse {
+    parse_with(src, SyntaxFeatures::default().in_file(path))
+}
+
+pub fn parse_with(src: &str, features: SyntaxFeatures) -> Parse {
+    let lexed = lex_with(src, features);
     let mut p = parser::Parser::new(src, &lexed.tokens);
     parser::root(&mut p);
     let (green, mut parse_diagnostics) = parser::build(src, &lexed.tokens, p.finish());
-    parse_diagnostics.extend(validation::validate(&SyntaxNode::new_root(green.clone())));
+    let root = SyntaxNode::new_root(green.clone());
+    parse_diagnostics.extend(validation::validate(&root, src, &lexed.tokens, features));
     // Parser and validation diagnostics are sorted by position, keeping emission order for ties.
     parse_diagnostics.sort_by_key(|d| (d.range.start(), d.range.end()));
     let (warnings, parse_diagnostics): (Vec<_>, Vec<_>) = parse_diagnostics

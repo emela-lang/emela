@@ -12,6 +12,10 @@
 と、Windows 向けの zip `emela-<tag>-x86_64-pc-windows-msvc.zip`（中身は `emela.exe`）。
 `install.sh` は tarball の名前を引く。Windows 向けのインストーラはまだない。
 
+Release には、配布物の SHA-256 を並べた `SHA256SUMS` も載せる。`install.sh` は展開の前に照合し、
+合わないときと `SHA256SUMS` がないときは入れずに止まる。`SHA256SUMS` のない v0.29.2 以前だけは、
+警告を出して検証せずに入れる。
+
 VSCode 拡張（`editors/vscode`）は別に出す。下の「VSCode 拡張」を見る。
 
 ## 正式版（release-plz）
@@ -41,12 +45,15 @@ GITHUB_TOKEN で開いた PR では CI が動かず、merge queue に入れな�
    どれが破壊的かは下の「バージョンの意味」で決める。
 2. `main` への push で release-plz が `release/vX.Y.Z` PR を自動で開く。
    中身は Cargo.toml/Cargo.lock の bump と CHANGELOG の追記。内容を確認する。
-3. その `release/vX.Y.Z` PR をマージする。
-4. `release-plz.yml` が続けて動く。
+3. `main` の最新のコミットで macOS のテストが通っていることを確かめる。merge queue では走らず、
+   `macos.yml` が3時間ごとに `main` で走らせている。まだなら
+   `gh workflow run macos.yml --ref main` で走らせる。
+4. その `release/vX.Y.Z` PR をマージする。
+5. `release-plz.yml` が続けて動く。
    1. release-plz が `vX.Y.Z` タグを打ち、下書きの GitHub Release を作る
       （タグを打つのは `emela-cli` パッケージだけ）。
    2. `build` が Linux と macOS で tarball を、Windows で zip を作り、Release に載せる。
-   3. `publish-release` が下書きを公開する。
+   3. `publish-release` が `SHA256SUMS` を載せ、下書きを公開する。
    4. `pin-nix` が tarball の hash を `nix/versions.json` に書く PR を開き、merge queue に入れる。
       これが main に入ると、flake の `emela` がその版を取ってくる。手で pin し直すときは `nix/pin.sh vX.Y.Z`。
 
@@ -72,9 +79,14 @@ v0.29.0 までは `feat:` でも minor を上げていた。それより後は�
    - 追加だけなら、印を外し `Stage::Stable` にして `feat:` で入れる（patch）。
    - 今の書き方を壊すなら、先に patch で deprecation の警告を出し、次の minor で
      `feat!:` として切り替える。
-4. 破壊的な変更は experimental の裏に溜め、minor でまとめて切り替える。`feat!:` が
-   `main` に入ると release PR は次の minor になるので、`feat!:` をマージする時期が
-   minor を出す時期になる。
+4. 次のバージョンは `main` で開発する。`feat!:` も用意ができたら `main` に入れてよい。
+   `feat!:` が入ると release PR は次の minor になり、それをマージする時期が minor を出す
+   時期になる。それまで `main` から patch は出せない。
+
+`main` をビルドした `emela --version` は `0.30.0-dev+<hash>` のように次のバージョンを名乗る。
+前のリリースより後のコミットから `crates/emela-cli/build.rs` が決めるので、`Cargo.toml` の
+version は release PR がマージされるまで前のリリースのままにする。`[pome].emela` と比べるのは
+`Cargo.toml` の version のほう。
 
 ## プレリリース（prerelease.yml）
 
@@ -90,7 +102,7 @@ v0.29.0 までは `feat:` でも minor を上げていた。それより後は�
    Windows（`x86_64-pc-windows-msvc`）で `cargo build --release --bin emela` を走らせ、
    tarball（Windows は zip）に固める。
 3. GitHub Release を prerelease として作り（本文は `--generate-notes`）、
-   2つの tarball と zip を載せる。同じタグの Release が既にあれば tarball を差し替える。
+   2つの tarball と zip、`SHA256SUMS` を載せる。同じタグの Release が既にあれば差し替える。
 
 `nix/versions.json` には載せない（正式版だけ）。
 

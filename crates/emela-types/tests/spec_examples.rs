@@ -760,12 +760,165 @@ fn greet(name: String) -> () uses { Stdout, Stderr } {
 }
 
 fn greets() -> Bool {
-  ((_, err), out) = State.run(StdoutText(text: ""), || {
-    State.run(StderrText(text: ""), || with TestStdout, TestStderr { greet("alice") })
-  })
-  out.text == "Hello, alice!\n" && err.text == "greeted alice\n"
+  with State(StdoutText(text: "")), State(StderrText(text: "")), TestStdout, TestStderr {
+    greet("alice")
+    out <- State[StdoutText]
+    err <- State[StderrText]
+    out.get().text == "Hello, alice!\n" && err.get().text == "greeted alice\n"
+  }
 }
 "##
+    ));
+}
+
+/// `[api.std.command]`: the example of the proposal (`proposals/std-command.md` in emela-lang/spec),
+/// and the test of it with TestCommand.
+#[test]
+fn spec_api_std_command() {
+    insta::assert_snapshot!(render_bodies(
+        r##"
+import Std.Bytes
+import Std.Command.{
+  Command,
+  CommandFailure,
+  CommandScript,
+  OutputTooLarge,
+  ProgramNotFound,
+  SystemCommand,
+  TestCommand,
+  TooLarge,
+  UnexpectedExit,
+}
+import Std.State.{State}
+
+pub fn branch() -> String
+  fails UnexpectedExit | ProgramNotFound | OutputTooLarge | CommandFailure
+  uses { Command } {
+  output = Command.run_success(Command.new("git", ["branch", "--show-current"]))
+  output.stdout |> Bytes.decode_utf8 |> Option.or("") |> String.trim
+}
+
+fn main() {
+  with SystemCommand { branch() }
+}
+
+fn tried() -> Int {
+  with State(CommandScript(respond: |_, _| Some(TooLarge), received: [])), TestCommand {
+    branch() escape { _ -> "" }
+    script <- State[CommandScript]
+    script.get().received.length()
+  }
+}
+"##
+    ));
+}
+
+/// `[effect.state]`, `[api.std.state]`: the built-in handler State with a name, without one, in a
+/// layer and on the right of `by`.
+#[test]
+fn spec_effect_state() {
+    insta::assert_snapshot!(render_bodies(
+        r#"
+import Std.State.{State}
+
+fn count() -> Int uses { State[Int] } {
+  st <- State[Int]
+  st.update(|n| n + 1)
+  st.get()
+}
+
+fn bump(c: use State[Int]) {
+  c.update(|n| n + 1)
+}
+
+fn counts() -> (Int, Int) {
+  with hits = State(0), misses = State(0) {
+    bump(hits)
+    bump(hits)
+    bump(misses)
+    (hits.get(), misses.get())
+  }
+}
+
+layer Counters {
+  State(initial: 0)
+}
+
+effect Hits of State[Int]
+
+fn record() -> () uses { Hits } {
+  hits <- Hits
+  hits.update(|n| n + 1)
+}
+
+fn labelled() {
+  with Hits by State(0) { record() }
+}
+
+fn main() {
+  with State(0) {
+    n = count()
+  }
+  with hits = State(0), misses = State(0) {
+    bump(hits)
+    last = (hits.get(), misses.get())
+  }
+  with Counters() {
+    n = count()
+  }
+}
+"#
+    ));
+}
+
+/// `[effect.state]`, `[api.std.http]`, `[api.test-handlers]`: an item State without a name meets
+/// the requirement of a test handler in the same with, which also determines its type argument.
+#[test]
+fn spec_api_test_handlers() {
+    insta::assert_snapshot!(render_bodies(
+        r#"
+import Std.Clock.{Clock, TestClock}
+import Std.Console.{Console, TestConsole}
+import Std.Http.{Http, TestServer, TestHttp}
+import Std.Http.Response
+import Std.Instant.{Instant}
+import Std.State.{State}
+
+fn greet(id: Int) -> () uses { Console } {
+  console <- Console
+  console.print_line("Hello, #{id}!")
+}
+
+@test
+fn greets() {
+  with State([]), TestConsole {
+    greet(1)
+    lines <- State[List[String]]
+    assert lines.get() == ["Hello, 1!"]
+  }
+}
+
+@test
+fn waits() {
+  with State(Instant.from_unix_milliseconds(0)), TestClock {
+    clock <- Clock
+    clock.sleep(1000)
+    time <- State[Instant]
+    assert Instant.to_unix_milliseconds(time.get()) == 1000
+  }
+}
+
+@test
+fn fetches() {
+  server = TestServer(respond: |req, n| Some(Response.new(200, "ok")), sent: [])
+  with State(server), TestHttp {
+    res = Http.get("https://example.com")
+    assert res.body == "ok"
+    after <- State[TestServer]
+    assert List.length(after.get().sent) == 1
+  }
+}
+"#
     ));
 }
 
@@ -1225,9 +1378,9 @@ fn callers() {  # 補
     ));
 }
 
-/// 8.1 suspend fn operations, 8.4 suspend fn implementations (resume as the last parameter), 8.7
-/// Async. SystemClock captures resume in a closure, so it depends on Async, and Async remains in the R
-/// of `with SystemClock`. InstantClock, which resumes immediately, does not require Async.
+/// 8.1 suspend fn operations, 8.4 their implementations, 8.7
+/// Async. SystemClock calls an `@external suspend fn`, so it depends on Async, and Async remains in the R
+/// of `with SystemClock`. InstantClock, which does not wait, does not require Async.
 #[test]
 fn spec_8_4_suspend_and_async() {
     insta::assert_snapshot!(render_bodies(
@@ -1240,20 +1393,18 @@ effect Clock {
 }
 
 @external(js, "setTimeout")  # 補
-fn set_timeout(ms: Int, f: fn() -> ()) -> ()
+suspend fn set_timeout(ms: Int) -> ()
 
 @external(js, "Date.now")  # 補
 fn date_now() -> Instant
 
 handler SystemClock: Clock {
-  suspend fn sleep(ms, resume) {
-    set_timeout(ms, || resume(()))
-  }
+  fn sleep(ms) { set_timeout(ms) }
   fn now() { date_now() }
 }
 
 handler InstantClock: Clock {  # 補
-  suspend fn sleep(ms, resume) { resume(()) }
+  fn sleep(ms) { () }
   fn now() { Instant(ms: 0) }
 }
 

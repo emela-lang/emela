@@ -7,8 +7,10 @@ mod assert;
 mod effects;
 mod errors;
 mod floats;
+mod reached;
 mod release;
 mod run;
+mod scheduled;
 mod suspend;
 mod task;
 

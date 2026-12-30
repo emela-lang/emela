@@ -17,8 +17,8 @@
 //!   for every loop, the ones loopification builds and the ones the fusion laws build; its
 //!   contract is in [`invariant`].
 //! - **Split variables**: a loop variable that is an `Option` of numbers becomes a flag and the
-//!   numbers, and the `Option` is made when the loop ends. [`split_vars`] performs it; its contract
-//!   is in [`split`].
+//!   numbers, one that is a tuple or a record becomes its fields, and the value is made when the
+//!   loop ends. [`split_vars`] performs it; its contract is in [`split`].
 //!
 //! Two transformations are reserved for later work:
 //!

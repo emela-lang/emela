@@ -9,6 +9,7 @@ use emela_pome::lock::LOCK_FILE;
 use emela_pome::project::PomeError;
 use emela_pome::{Lock, Manifest, SourcePath};
 
+use crate::diagnostic::{Diagnostic, Location, code};
 use crate::project::{Dependencies, DependencyPome, DependencyRef, PROJECT_FILE};
 use crate::source::FileSystem;
 
@@ -33,11 +34,11 @@ pub fn project_dependencies<T: Transport>(
     let table: toml::Table = text
         .parse()
         .map_err(|e| PomeError::Manifest(format!("{}: {e}", manifest_file.display())))?;
+    // Only an empty table declares nothing: another value is reported by the parse below.
     let declares = |key: &str| {
         table
             .get(key)
-            .and_then(toml::Value::as_table)
-            .is_some_and(|t| !t.is_empty())
+            .is_some_and(|value| value.as_table().is_none_or(|t| !t.is_empty()))
     };
     // `[external] allow` is read even without dependencies, to warn about unused entries.
     let allow_external: Vec<String> = table
@@ -57,8 +58,11 @@ pub fn project_dependencies<T: Transport>(
             ..Dependencies::default()
         });
     }
-    let manifest = Manifest::parse(&text)
-        .map_err(|e| PomeError::Manifest(format!("{}: {e}", manifest_file.display())))?;
+    let manifest = match tests {
+        true => Manifest::parse(&text),
+        false => Manifest::parse_for_build(&text),
+    }
+    .map_err(|e| PomeError::of_manifest(&manifest_file, &e))?;
     let lock_file = base.join(LOCK_FILE);
     let lock_text = fs
         .read_to_string(&lock_file)
@@ -76,11 +80,7 @@ pub fn project_dependencies<T: Transport>(
     };
     let mut project = Vec::new();
     let mut dev = Vec::new();
-    let dev_dependencies = manifest
-        .dev_dependencies
-        .iter()
-        .filter(|_| tests)
-        .map(|entry| (entry, true));
+    let dev_dependencies = manifest.dev_dependencies.iter().map(|entry| (entry, true));
     for ((path, requirement), is_dev) in manifest
         .dependencies
         .iter()
@@ -117,6 +117,20 @@ pub fn project_dependencies<T: Transport>(
     })
 }
 
+/// The diagnostic of an error that has a code of its own, E2308, at the `Pome.toml` of the project.
+/// The other errors have none: the commands print them as one line, and the language server reports
+/// them as E2306.
+pub fn dependency_diagnostic(error: &PomeError) -> Option<Diagnostic> {
+    match error {
+        PomeError::InBoth { manifest, message } => Some(
+            Diagnostic::error(message.clone())
+                .with_code(code::DEPENDENCY_IN_BOTH)
+                .at(Location::Path(manifest.clone())),
+        ),
+        _ => None,
+    }
+}
+
 struct Builder<'a, T: Transport> {
     fs: &'a dyn FileSystem,
     base: &'a Path,
@@ -149,8 +163,8 @@ impl<T: Transport> Builder<'_, T> {
             .fs
             .read_to_string(&file)
             .map_err(|e| PomeError::Io(format!("{}: {e}", file.display())))?;
-        let manifest = Manifest::parse(&text)
-            .map_err(|e| PomeError::Manifest(format!("{}: {e}", file.display())))?;
+        let manifest =
+            Manifest::parse_dependency(&text).map_err(|e| PomeError::of_manifest(&file, &e))?;
         if &manifest.name != path {
             return Err(PomeError::Manifest(format!(
                 "{}: names `{}`, not `{path}`",

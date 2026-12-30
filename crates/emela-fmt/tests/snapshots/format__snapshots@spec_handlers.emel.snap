@@ -34,8 +34,8 @@ handler PostgresUsers(conn: Connection): Users {
 }
 
 handler JsClock: Clock {
-  suspend fn sleep(ms, resume) {
-    set_timeout(ms, || resume(()))
+  fn sleep(ms) {
+    set_timeout(ms)
   }
   fn now() { date_now() }
 }

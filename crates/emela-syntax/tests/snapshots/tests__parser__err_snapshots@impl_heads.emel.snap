@@ -12,7 +12,7 @@ ROOT@0..499
     PATH@60..64
       TYPE_NAME@60..64 "Show"
     WHITESPACE@64..65 " "
-    LOWER_NAME@65..68 "for"
+    FOR_KW@65..68 "for"
     WHITESPACE@68..69 " "
     IMPL_TYPE@69..73
       PATH@69..73
@@ -289,7 +289,7 @@ ROOT@0..499
     PATH@398..402
       TYPE_NAME@398..402 "Show"
     WHITESPACE@402..403 " "
-    LOWER_NAME@403..406 "for"
+    FOR_KW@403..406 "for"
     WHITESPACE@406..407 " "
     IMPL_TYPE@407..414
       PATH@407..411

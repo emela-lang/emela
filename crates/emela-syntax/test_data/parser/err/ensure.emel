@@ -1,0 +1,81 @@
+# experimental: ensure
+# With the feature `ensure`, `ensure` and `instead` are reserved words: neither can be written as
+# an identifier, and neither is W1001.
+type Box(ensure: Bool)
+
+fn instead(ensure: Bool) -> Bool {
+  True
+}
+
+fn names(b: Box) -> Bool {
+  x = ensure
+  instead = 1
+  y = b.ensure
+  f(instead: 1)
+  x
+}
+
+# A missing part of an ensure statement is one error, and the statements after it are read.
+fn missing(a: Bool, x: Option[Int]) -> Int {
+  ensure
+  ensure a
+  ensure a else { 0 }
+  ensure a { 0 }
+  ensure a instead
+  ensure a instead 0
+  ensure Some(y) = instead { 0 }
+  ensure Some(y) = x where instead { 0 }
+  1
+}
+
+# Without a pattern, the right side and the type are not read as one: they are not E1111.
+fn without_a_pattern(a: Int, b: Int) -> Int {
+  ensure = a + b instead { 0 }
+  ensure = a + b where f(a) == b instead { 0 }
+  ensure : Int = a + b instead { 0 }
+  ensure : Int instead { 0 }
+  1
+}
+
+# `where` belongs to the pattern form.
+fn where_in_the_bool_form(a: Bool, b: Bool) -> Int {
+  ensure a where b instead { 0 }
+  1
+}
+
+# A type cannot be written on the pattern: E1101 at the `:`, expected `=`.
+fn annotated(x: Option[Int]) -> Int {
+  ensure y: Option[Int] = x instead { 0 }
+  ensure y: Int instead { 0 }
+  1
+}
+
+# The left side has to read as a pattern (E1111).
+fn targets(a: Int, b: Int) -> Int {
+  ensure a + b = 1 instead { 0 }
+  ensure f(x) = a where b > 0 instead { 0 }
+  ensure a + b: Int = 1 instead { 0 }
+  1
+}
+
+# E1116: nothing comes after the ensure statement in its block, whatever block it is.
+fn last(a: Bool) -> Int {
+  if a {
+    ensure a instead { () }
+    # not a statement
+  }
+  f = |x| {
+    ensure x instead { 0 }
+  }
+  ensure a instead {
+    ensure a instead { 0 }
+  }
+}
+
+# Not a statement.
+fn as_an_expression(a: Bool) -> Int {
+  x = ensure a instead { 0 }
+  |y| ensure y instead { 0 }
+}
+
+ensure a instead { 0 }

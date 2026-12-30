@@ -1,0 +1,81 @@
+# experimental: ensure
+# An ensure statement (`[fn.ensure]`) in the Bool form and in the pattern form, with and without a
+# guard, in each kind of block.
+fn build[K, V](pairs: List[(K, V)], count: Int) -> (Map[K, V], List[(K, V)]) {
+  ensure count > 0 instead { (Empty, pairs) }
+  left_count = (count - 1) / 2
+  (left, rest) = build(pairs, left_count)
+  ensure [(key, value), ..after] = rest instead { panic("Map: build ran out of pairs") }
+  (right, remaining) = build(after, count - 1 - left_count)
+  (node(key, value, left, right), remaining)
+}
+
+fn guarded(xs: List[Int]) -> Int {
+  ensure n = count(xs) where n > 0 instead { 0 }
+  ensure Circle(radius:) = shape(n) where radius > 0.0 instead { 1 }
+  ensure -1 = n instead { 2 }
+  ensure MAX = n instead { 3 }
+  ensure _ = n instead { 4 }
+  n
+}
+
+# The condition is an expression: an if in it takes its own `else` and never the `instead`, and
+# parentheses after `ensure` do not make a call.
+fn conditions(a: Bool, b: Bool, c: Bool) -> Int {
+  ensure if a { b } else { c } instead { 0 }
+  ensure (a) instead { 1 }
+  ensure (a, b) = pair(c) instead { 2 }
+  ensure !a && b instead { 3 }
+  ensure a |> not instead { 4 }
+  ensure a match {
+    True -> b
+    False -> c
+  } instead { 5 }
+  ensure { a } instead { 6 }
+  7
+}
+
+# A line that starts with `instead` continues the previous one (`[lex.continuation]`).
+fn on_the_next_line(a: Bool, x: Option[Int]) -> Int {
+  ensure a
+  instead { 0 }
+  ensure Some(y) = x # why
+    # and why
+    instead {
+    1
+  }
+  y
+}
+
+fn blocks(xs: List[Int]) -> Int {
+  fn local(n: Int) -> Int {
+    ensure n > 0 instead { 0 }
+    n
+  }
+  f = |x| {
+    ensure x > 0 instead { 0 }
+    x
+  }
+  m = xs match {
+    [x, ..] -> {
+      ensure x > 0 instead {
+        ensure x > -9 instead { -9 }
+        0
+      }
+      x
+    }
+    [] -> 0
+  }
+  if m > 0 {
+    ensure m > 1 instead { () }
+    log(m)
+  }
+  with Clock {
+    ensure m > 2 instead { 0 }
+    m
+  }
+  loop go(i: 0) {
+    ensure i < m instead { i }
+    go(i + 1)
+  }
+}

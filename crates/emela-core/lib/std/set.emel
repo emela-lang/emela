@@ -50,6 +50,16 @@ pub fn each[A](s: Set[A], f: fn(A) -> ()) -> () {
   s.inner.each(|x, _| f(x))
 }
 
+## Whether `f` is True for some element. Stops at the first True. False if empty.
+pub fn any[A](s: Set[A], f: fn(A) -> Bool) -> Bool {
+  s.inner.any(|x, _| f(x))
+}
+
+## Whether `f` is True for every element. Stops at the first False. True if empty.
+pub fn all[A](s: Set[A], f: fn(A) -> Bool) -> Bool {
+  s.inner.all(|x, _| f(x))
+}
+
 ## The values in order.
 pub fn to_list[A](s: Set[A]) -> List[A] {
   s.inner.keys()

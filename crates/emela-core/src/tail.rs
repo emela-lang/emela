@@ -22,7 +22,7 @@
 //! copies keep calling each other in tail position, they share a loop ([`copies`]).
 //!
 //! A call through a trait or one exposed by optimisation can turn out to be a self tail call
-//! too. The loops made after monomorphization preserve suspension points ([`copies`]).
+//! too, and is loopified after monomorphization ([`copies`]).
 
 mod copies;
 
@@ -121,18 +121,19 @@ fn tail_calls<'a>(e: &'a Expr, visit: &mut impl FnMut(FnId, &'a [TypeId], usize)
             tail_calls(then, visit);
             tail_calls(else_, visit);
         }
-        Expr::Match { arms, .. } => {
+        // An escape's target and guards are not in tail position (its arms can run after them); the
+        // bodies of its arms are (`[fn.loop]`).
+        Expr::Match { arms, .. } | Expr::Escape { arms, .. } => {
             for arm in arms {
                 tail_calls(&arm.body, visit);
             }
         }
+        // The right side of a short-circuit operator is in tail position too.
         Expr::Binary {
             op: BinOp::And | BinOp::Or,
             rhs,
             ..
         } => tail_calls(rhs, visit),
-        // An escape's target is not in tail position (its arms may run afterwards, spec 6.8), and
-        // its arms are not visited either.
         _ => {}
     }
 }
@@ -157,7 +158,7 @@ fn rewrite_tail(e: &mut Expr, replace: &impl Fn(FnId, &mut Vec<Expr>) -> Option<
             // Visit both branches even when the first one changed.
             rewrite_tail(then, replace) | rewrite_tail(else_, replace)
         }
-        Expr::Match { arms, .. } => {
+        Expr::Match { arms, .. } | Expr::Escape { arms, .. } => {
             let mut changed = false;
             for arm in arms {
                 changed |= rewrite_tail(&mut arm.body, replace);

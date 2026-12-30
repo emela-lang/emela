@@ -5,7 +5,7 @@ JavaScript, WebAssembly and C.
 
 ## Status
 
-The current release is **0.29.2**. Each release is listed in
+The current release is **0.29.3**. Each release is listed in
 [`CHANGELOG.md`](CHANGELOG.md). The 0.11 compiler lives on the
 [`legacy`](https://github.com/emela-lang/emela/tree/legacy) branch.
 
@@ -62,6 +62,20 @@ nix profile install github:emela-lang/emela
 Syntax highlighting and language server setups for VS Code, Neovim, Zed and
 `bat` are under [`editors/`](editors); see
 [`docs/syntax-highlight.md`](docs/syntax-highlight.md).
+
+### The next version
+
+`main` is where the next version is developed, including its breaking changes. To try it, build
+it with [Rust](https://rustup.rs):
+
+```sh
+git clone https://github.com/emela-lang/emela
+cd emela
+cargo install --path crates/emela-cli --locked
+emela --version # emela <next version>-dev+<commit>
+```
+
+This puts `emela` in `~/.cargo/bin`. To update, `git pull` and install again.
 
 ### Coding agents
 
@@ -208,6 +222,7 @@ compile for native or WASM (E5001, [`[target.wasm.external]`](spec/targets/wasm.
 | -------------- | --------------------------------------------------------------------------------------------- |
 | `emela new`    | Creates a new Pome in a new directory; `--lib` creates a library                              |
 | `emela check`  | Reports diagnostics without compiling                                                         |
+| `emela lint`   | Reports what `check` does and lints; `--fix` applies the automatic quick fixes                |
 | `emela run`    | Compiles and runs: JavaScript on Node.js or Bun, a native executable, or WASM with `wasmtime` |
 | `emela build`  | Compiles under `target/emela/js` (JS), a native executable (C), or `main.wasm` (WASM)         |
 | `emela test`   | Runs the functions marked `@test`; `--reporter pretty\|plain\|agent` picks the output         |
@@ -216,11 +231,16 @@ compile for native or WASM (E5001, [`[target.wasm.external]`](spec/targets/wasm.
 | `emela pome`   | Manages dependencies: `add`, `remove`, `install`, `update`, `list`, `verify`                  |
 | `emela lsp`    | Starts the language server over stdio                                                         |
 | `emela doctor` | Reports whether the programs each target uses are installed; `--format json`                  |
+| `emela compiler` | For build tools: `check`, or `emit` without starting another program; writes JSON           |
 
 `emela build`, `run` and `test` take `--profile` on the native target: the
 program runs under the sampling profiler of the system (`sample` on macOS,
 `perf` on Linux), and a summary shows which Emela functions the time goes to
 ([`[cmd.profile]`](spec/tooling/commands.md)).
+
+`emela compiler` is for build tools: it writes the diagnostics, the files it read
+and what it wrote as one JSON object, and leaves the C compiler, the JS host and
+`wasmtime` to the tool ([`[cmd.compiler]`](spec/tooling/commands.md)).
 
 The language server reports diagnostics with quick fixes and offers hover
 (types, `fails`, `uses` and `##` doc comments), inlay hints, completion,
@@ -343,14 +363,14 @@ test unknown_users_get_the_guest_greeting ... ok
 test result: ok. 1 passed; 0 failed; 0 filtered out
 ```
 
-A `suspend fn` operation may pause its caller; the handler decides when to
-resume. Callers write ordinary calls, so the same `countdown` runs on a real
+A `suspend fn` operation may pause its caller; the handler decides whether
+it does. Callers write ordinary calls, so the same `countdown` runs on a real
 clock in `main` and on an instant one in the test. This is
 [`examples/clock`](examples/clock):
 
 ```emela
 # Suspending effects. `sleep` is a `suspend fn`: calls to it look like any other
-# call, and the handler decides when the caller resumes.
+# call, and the handler decides whether the caller waits.
 
 import Std.Console.{Console, SystemConsole}
 import Std.Clock.{Clock, SystemClock}
@@ -372,9 +392,9 @@ fn main() {
   }
 }
 
-# Resumes on the spot, so tests do not wait and need no `Async`.
+# Returns at once, so tests do not wait and need no `Async`.
 handler InstantClock: Clock {
-  suspend fn sleep(ms, resume) { resume(()) }
+  fn sleep(ms) { () }
   fn now() { Instant.from_unix_milliseconds(0) }
 }
 
@@ -398,20 +418,21 @@ liftoff
 
 The bundled std lives under `Std` and is imported: the platform effects
 `Std.Console`, `Std.Clock`, `Std.Random`, `Std.Env`, `Std.FileSystem`,
-`Std.Http`, `Std.Tcp` and `Std.Process` (`Args`, `Stdin`, `Stdout`, `Stderr`),
+`Std.Http`, `Std.Tcp`, `Std.Command` and `Std.Process` (`Args`, `Stdin`, `Stdout`, `Stderr`),
 each with its host handler (`SystemConsole`, `SystemClock`, `SystemRandom`,
-`SystemEnv`, `SystemFileSystem`, `SystemHttp`, `SystemTcp`, `SystemArgs`,
+`SystemEnv`, `SystemFileSystem`, `SystemHttp`, `SystemTcp`, `SystemCommand`, `SystemArgs`,
 `SystemStdin`, `SystemStdout`, `SystemStderr`), the layer `Std.Platform.Platform` that bundles the ones every
 host has (`SystemConsole`, `SystemClock`, `SystemRandom`, `SystemHttp`), the
 layer `Std.Process.Process` that adds the ones that need a process,
-`Std.State`, `Std.Task`, `Std.Exit`, `Std.Cause`, `Std.Deferred`, the values
+`Std.State`, `Std.Task`, `Std.Exit`, `Std.Cause`, `Std.Queue`, `Std.Semaphore`,
+`Std.Generator`, `Std.Seq`, the values
 `Std.Map`, `Std.Set`, `Std.Array`, `Std.Bytes`, `Std.Dynamic`, `Std.Shape`,
 `Std.Json`, `Std.Path`, `Std.Instant` and `Std.Duration`, and
 `Std.Http.Request` and `Std.Http.Response`. The test handlers `TestConsole`,
-`TestClock`, `TestFileSystem`, `TestHttp`, `TestStdin`, `TestStdout` and
+`TestClock`, `TestFileSystem`, `TestHttp`, `TestCommand`, `TestStdin`, `TestStdout` and
 `TestStderr` keep their state in `State`. The core modules (`List`, `Option`,
-`String`, `Int`, `Int64`, `Float`, `Bool`, and `UInt8`, `UInt` and `UInt64` with
-the experimental feature `unsigned-int`) need no import.
+`String`, `Int`, `Int64`, `UInt8`, `UInt`, `UInt64`, `Float`, `Bool`) need no
+import.
 Every function is listed in [`spec/library/api.md`](spec/library/api.md);
 `emela doc --std` writes the same as HTML.
 
@@ -429,28 +450,28 @@ v1/bob
 close store v1
 ```
 
-Mutable state is the `State` effect: `State.run(initial, body)` returns the
-body's value and the final state, so a test can read what `TestConsole`
-recorded.
+Mutable state is the `State` effect. An item `State(initial)` of a with opens
+a new state: named (`with count = State(0)`), `count` is its capability;
+without a name, it provides `State[S]` to the code and handlers inside, so a
+test can read what `TestConsole` recorded.
 
 ```emela
-(_, lines) = State.run([], || {
-  with TestConsole {
-    greet("a")
-    greet("b")
-  }
-})
-# lines == ["hello, a", "hello, b"]
+with State([]), TestConsole {
+  greet("a")
+  greet("b")
+  lines <- State[List[String]]
+  assert lines.get() == ["hello, a", "hello, b"]
+}
 ```
 
 Tasks run concurrently on one thread and switch only where a call may
 suspend. A task starts only through the capability of a with item that bounds
-its lifetime: `Task.Group` for tasks whose results are awaited, and
+its lifetime: `Tasks` for tasks whose results are awaited, and
 `Task.Background` for tasks whose results are not. A failing task of a group
 interrupts its siblings, and the error reaches the with; a background waits
 for its tasks and passes their failures to `on_failure`. `Task.both`,
 `Task.map`, `Task.all`, `Task.race` and `Task.timeout` are built on
-`Task.Group`, so a group is needed only for the shapes they do not cover. This
+`Tasks`, so a group is needed only for the shapes they do not cover. This
 is [`examples/tasks`](examples/tasks), where `fetch(id, ms)` sleeps for `ms`
 and prints `fetched <id>`:
 
@@ -468,7 +489,7 @@ fn main() {
     late = Task.timeout(100, || fetch(8, 1000))
     console.print_line("timeout: #{late}")
     # A failing task interrupts its siblings, and the error reaches the with.
-    failed = with tasks = Task.Group() {
+    failed = with tasks = Tasks() {
       ok = tasks.start(|| fetch(9, 1000))
       bad = tasks.start(|| fetch(-1, 100))
       "#{ok.join()} #{bad.join()}"
@@ -552,9 +573,11 @@ fn first_result(query: String) {
 @test
 fn a_404_is_not_a_failure() {
   server = TestServer(respond: |_, _| Some(Response.new(404, "")), sent: [])
-  (text, after) = State.run(server, || with TestHttp { first_result("x") })
-  assert text == "status 404"
-  assert List.length(after.sent) == 1
+  with State(server), TestHttp {
+    assert first_result("x") == "status 404"
+    after <- State[TestServer]
+    assert List.length(after.get().sent) == 1
+  }
 }
 ```
 
@@ -707,6 +730,8 @@ Set.from_list(["a", "b"])
 
 - `Std.Tcp` runs on JS only so far: on native and WASM, calling its
   operations is E5001 ([`tcp`](https://github.com/emela-lang/spec/blob/main/proposals/tcp.md) is implemented in steps).
+- `Std.Command` starts programs on POSIX systems, on JS and native: on WASM,
+  calling its operation is E5001, and on Windows it fails.
 - `FileSystem` and `Http` handle UTF-8 text only; `Std.Bytes` exists, but they
   do not read or write it yet.
 - Only `Eq`, `Ord`, `Show`, `Encode`, `Decode`, `ObjectKey` and `Shaped` can be

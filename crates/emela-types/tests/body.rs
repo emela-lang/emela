@@ -429,7 +429,7 @@ fn f(n: Int, big: Int64, r: Float, c: Bool) -> Bool {
 /// against that type (`[lex.literal]`).
 #[test]
 fn unsigned_int_literals() {
-    insta::assert_snapshot!(run(r#"# experimental: unsigned-int
+    insta::assert_snapshot!(run(r#"
 fn take(n: UInt) -> UInt { n }
 
 fn f() -> UInt8 {
@@ -452,7 +452,7 @@ fn f() -> UInt8 {
 /// implicit conversion (`[fn.operator]`).
 #[test]
 fn unsigned_operators() {
-    insta::assert_snapshot!(run(r#"# experimental: unsigned-int
+    insta::assert_snapshot!(run(r#"
 fn f(a: UInt8, b: UInt, c: UInt64, n: Int) -> Bool {
   p = a + 1
   q = b * b - 3
@@ -479,7 +479,7 @@ fn g(a: UInt8, b: UInt, c: UInt64, n: Int) -> UInt {
 /// is out of the range of an unsigned type (E3004, `[lex.literal]`).
 #[test]
 fn unsigned_literal_patterns() {
-    insta::assert_snapshot!(run(r#"# experimental: unsigned-int
+    insta::assert_snapshot!(run(r#"
 fn name(c: UInt64) -> Int {
   c match {
     18446744073709551615 -> 0
@@ -509,7 +509,7 @@ fn negative(b: UInt) -> Int {
 /// (`[lib.prelude]`).
 #[test]
 fn a_module_type_hides_a_prelude_unsigned_type() {
-    insta::assert_snapshot!(run(r#"# experimental: unsigned-int
+    insta::assert_snapshot!(run(r#"
 type UInt(value: Int)
 
 fn f(x: UInt) -> Int { x.value }
@@ -929,7 +929,7 @@ fn f(us: List[User], ps: List[(Int, Bool)], os: List[Option[Int]]) -> List[Int] 
 }
 
 /// Patterns of parameters of fns of impls and handlers get the types the declaration gives, and
-/// must always match (E3108, `[fn.decl]`, `[fn.block]`). `_` takes resume.
+/// must always match (E3108, `[fn.decl]`, `[fn.block]`).
 #[test]
 fn impl_and_handler_param_patterns() {
     insta::assert_snapshot!(run(r#"
@@ -961,13 +961,13 @@ handler Store: Kv {
 
 handler Partial: Kv {
   fn insert((_, 0), m) { m }
-  suspend fn get(_, resume) { resume(1) }
+  fn get(_) { 1 }
 }
 "#));
 }
 
 /// A type written on a parameter of an fn of an impl or a handler must be the declared one
-/// (E3001, `[trait.impl]`, `[effect.handler]`), and on resume the type of resume. `Self`, the type
+/// (E3001, `[trait.impl]`, `[effect.handler]`). `Self`, the type
 /// parameters of the impl head and those of the handler can be written; omitted clauses of a
 /// function type are inferred (`[type.fn]`).
 #[test]
@@ -1003,17 +1003,17 @@ effect State[S] {
 handler Memory[S](value: S): State[S] {
   init(value: S) { Self(value:) }
   fn set(next: S) { () }
-  suspend fn get(resume: fn(S) -> ()) { resume(self.value) }
+  fn get() { self.value }
 }
 
 handler Exact: State[Int] {
   fn set(_: Int) { () }
-  suspend fn get(_: fn(Int) -> () fails {} uses {}) { () }
+  fn get() { 0 }
 }
 
 handler Wrong: State[Int] {
   fn set(next: String) { () }
-  suspend fn get(resume: fn(String) -> ()) { () }
+  fn get() { 0 }
 }
 "#));
 }
@@ -1398,4 +1398,143 @@ fn recovered_none() {
 }
 "#
     ));
+}
+
+/// A fn takes named arguments also where it calls itself or a fn of the same group, whose types are
+/// not inferred yet (`[fn.args]`): with and without a written return type.
+#[test]
+fn named_arguments_inside_a_group() {
+    insta::assert_snapshot!(run(r#"
+fn count(n: Int, acc: Int) -> Int {
+  if n == 0 { acc } else { count(n - 1, acc: acc + 1) }
+}
+
+fn even(n: Int, yes: String, no: String) {
+  if n == 0 { yes } else { odd(n - 1, no:, yes:) }
+}
+
+fn odd(n: Int, yes: String, no: String) {
+  if n == 0 { no } else { even(no:, yes:, n: n - 1) }
+}
+
+fn wrong(n: Int, acc: Int) -> Int {
+  if n == 0 { acc } else { wrong(n - 1, sum: acc) }
+}
+"#));
+}
+
+/// An impl of a type with error or effect set type parameters reads those parameters in its head
+/// and body as sets (`[type.fn]`, `[trait.impl]`, issue #1132). Bounds written on set parameters
+/// in an impl head are checked as on fns, and effect set constraints not already on the type's
+/// declaration are rejected as not supported yet.
+#[test]
+fn impl_with_set_type_params() {
+    insta::assert_snapshot!(run(r##"
+error Timeout
+
+effect Clock {
+  suspend fn tick() -> ()
+}
+
+trait Describe {
+  fn describe(self) -> String
+}
+
+trait Runner {
+  fn with_fn[E2](self, f: fn() -> () fails E2) -> () fails E2
+}
+
+type Job[E](name: String, run: fn() -> () fails E)
+
+impl Job[E]: Describe {
+  fn describe(self) {
+    f: fn() -> () fails E = self.run
+    _ = f
+    self.name
+  }
+}
+
+impl Job[E]: Runner {
+  fn with_fn(self, f) { f() }
+}
+
+type Server[A, E, R](meta: A, run: fn() -> () fails E uses { R })
+
+impl Server[A: Show, E, R]: Show {
+  fn show(self) {
+    f: fn() -> () fails E uses { R } = self.run
+    _ = f
+    "#{self.meta}"
+  }
+}
+
+type ImmServer[E, R: Immediate](run: fn() -> () fails E uses { R })
+
+fn take_imm[E, R: Immediate](f: fn() -> () fails E uses { R }) -> () { _ = f }
+
+impl ImmServer[E, R]: Describe {
+  fn describe(self) {
+    take_imm(self.run)
+    "imm"
+  }
+}
+
+type PureServer[E, R: Pure](run: fn() -> () fails E uses { R })
+
+impl PureServer[E, R: Immediate]: Describe {
+  fn describe(self) { "pure" }
+}
+
+fn call_generic[T: Describe](x: T) -> String { x.describe() }
+
+fn use_impls() -> String fails Timeout {
+  job = Job(name: "a", run: || fail Timeout)
+  _ = job.describe()
+  _ = call_generic(job)
+  job.with_fn(|| fail Timeout)
+  srv = Server(meta: 1, run: || {
+    (use Clock).tick()
+    fail Timeout
+  })
+  Show.show(srv)
+}
+
+trait Bad1 {
+  fn bad1(self) -> ()
+}
+
+trait Bad2 {
+  fn bad2(self) -> ()
+}
+
+trait Bad3 {
+  fn bad3(self) -> ()
+}
+
+impl Job[E: Immediate]: Bad1 {
+  fn bad1(self) { () }
+}
+
+impl Job[E: Capability]: Bad2 {
+  fn bad2(self) { () }
+}
+
+impl Job[E: Show]: Bad3 {
+  fn bad3(self) { () }
+}
+
+impl Server[A, E, R: Immediate]: Bad1 {
+  fn bad1(self) { () }
+}
+
+impl Server[A, E, R: Show]: Bad2 {
+  fn bad2(self) { () }
+}
+
+type Plain[A](value: A)
+
+impl Plain[A: Immediate]: Bad1 {
+  fn bad1(self) { () }
+}
+"##));
 }

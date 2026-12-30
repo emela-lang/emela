@@ -25,18 +25,21 @@ fn console_error(text: String) -> ()
 
 ## Writes to the host's standard output and standard error, through the same path as SystemStdout
 ## and SystemStderr of `Std.Process` (JS: file descriptors 1 and 2, or `console.log` and
-## `console.error` on a host without them; C `stdout` and `stderr`). Stateless.
+## `console.error` on a host without them; C `stdout` and `stderr`). Stateless. Requires Io.
 pub handler SystemConsole: Console {
   fn print_line(text) { console_log(text) }
   fn print_error_line(text) { console_error(text) }
 }
 
 ## The test handler (`[effect.state]`). It keeps the printed lines in `State[List[String]]`, so
-## use it inside `State.run`:
+## list it with an item `State(...)`:
 ##
 ## ```emela
-## (_, lines) = State.run([], || with TestConsole { greet(1) })
-## assert lines == ["Hello, alice!"]
+## with State([]), TestConsole {
+##   greet(1)
+##   lines <- State[List[String]]
+##   assert lines.get() == ["Hello, alice!"]
+## }
 ## ```
 ##
 ## `print_line` appends the line in the printed order. `print_error_line` drops the line.

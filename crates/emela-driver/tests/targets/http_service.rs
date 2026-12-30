@@ -6,9 +6,10 @@
 //! with a message without it.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::net::{Shutdown, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::time::Duration;
 
 use emela_driver::{
     CoreJs, CoreWasm, Input, Lower, MemoryFiles, Output, RunOptions, Target, build, run,
@@ -298,14 +299,17 @@ impl Server {
     /// status line, the headers other than date, connection, keep-alive and content-length, and
     /// the body.
     fn send(&self, request: &str) -> String {
-        let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
         let (head, body) = request.split_once("\r\n\r\n").unwrap_or((request, ""));
-        write!(
-            stream,
+        self.send_as_is(&format!(
             "{head}\r\nhost: 127.0.0.1\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
             body.len()
-        )
-        .unwrap();
+        ))
+    }
+
+    /// `send` for a request with all of its headers.
+    fn send_as_is(&self, request: &str) -> String {
+        let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
         let mut response = String::new();
         stream.read_to_string(&mut response).unwrap();
         let (head, body) = response.split_once("\r\n\r\n").unwrap();
@@ -320,6 +324,44 @@ impl Server {
             })
             .collect();
         format!("{}\n{body}", kept.join("\n"))
+    }
+
+    /// Sends `requests` on one connection, and nothing after them if `ends`. Returns the status, the
+    /// `connection` header and the body of each response up to the end of the connection.
+    fn answers(&self, requests: impl AsRef<[u8]>, ends: bool) -> Vec<String> {
+        let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(60)))
+            .unwrap();
+        stream.write_all(requests.as_ref()).unwrap();
+        if ends {
+            stream.shutdown(Shutdown::Write).unwrap();
+        }
+        let mut received = String::new();
+        stream.read_to_string(&mut received).unwrap();
+        let mut rest = received.as_str();
+        let mut answers = Vec::new();
+        while !rest.is_empty() {
+            let (head, after) = rest.split_once("\r\n\r\n").unwrap();
+            let header = |wanted: &str| {
+                head.lines().find_map(|line| {
+                    let (name, value) = line.split_once(": ")?;
+                    name.eq_ignore_ascii_case(wanted).then_some(value)
+                })
+            };
+            let status = &head["HTTP/1.1 ".len()..][..3];
+            if status == "100" {
+                rest = after;
+                continue;
+            }
+            let length = header("content-length").unwrap().parse().unwrap();
+            let (body, next) = after
+                .split_at_checked(length)
+                .unwrap_or_else(|| panic!("{received}"));
+            answers.push(format!("{status} {} {body}", header("connection").unwrap()));
+            rest = next;
+        }
+        answers
     }
 }
 
@@ -364,6 +406,138 @@ fn serve_mjs_passes_requests_to_fetch() {
         defect,
         "HTTP/1.1 500 Internal Server Error\ncontent-type: text/plain;charset=UTF-8\nInternal Server Error"
     );
+}
+
+/// `[lib.http-service]`: a method that is not one of `Method` is answered with 405 and `allow`,
+/// also CONNECT and the methods node does not know, for which it does not call the listener of
+/// requests. Other requests the server cannot pass on are answered with the status of their
+/// failure, and the server goes on.
+#[test]
+fn serve_mjs_answers_requests_it_cannot_pass_on() {
+    let dir = build_service("serve-refused", APP);
+    let server = Server::start(&dir, &["--addr", "127.0.0.1:0"], &[]);
+    let connect = server.send("CONNECT h.test:80 HTTP/1.1");
+    let unknown = server.send("FOO /echo HTTP/1.1");
+    let known = server.send("PROPFIND /echo HTTP/1.1");
+    let host = server.send_as_is("GET /echo HTTP/1.1\r\nhost: a b\r\nconnection: close\r\n\r\n");
+    let malformed = server.send("GET /echo HTTP/1.1\r\nno colon");
+    let large = server.send(&format!("GET /echo HTTP/1.1\r\nx: {}", "x".repeat(20000)));
+    let echo = server.send("POST /echo HTTP/1.1\r\n\r\nstill here");
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+    let not_allowed = "HTTP/1.1 405 Method Not Allowed\n\
+         allow: GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS\n\
+         content-type: text/plain;charset=UTF-8\nMethod Not Allowed";
+    assert_eq!(connect, not_allowed);
+    assert_eq!(unknown, not_allowed);
+    assert_eq!(known, not_allowed);
+    assert_eq!(
+        host,
+        "HTTP/1.1 400 Bad Request\ncontent-type: text/plain;charset=UTF-8\nBad Request"
+    );
+    // Without a body: the request may be a HEAD.
+    assert_eq!(malformed, "HTTP/1.1 400 Bad Request\n");
+    assert_eq!(large, "HTTP/1.1 431 Request Header Fields Too Large\n");
+    assert_eq!(
+        echo,
+        "HTTP/1.1 200 OK\ncontent-type: text/plain;charset=UTF-8\nstill here"
+    );
+}
+
+/// The requests of one connection are answered in order (RFC 9112, 9.3.2) and once each, also when
+/// the server cannot pass on the last one and when the client stops sending after it.
+#[test]
+fn serve_mjs_answers_the_requests_of_a_connection_in_order() {
+    let request =
+        |line: &str, headers: &str| format!("{line} HTTP/1.1\r\nhost: h.test\r\n{headers}\r\n");
+    let slow = request("GET /slow/30", "");
+    let known = request("PROPFIND /echo", "");
+    let chunked = "transfer-encoding: chunked\r\n";
+    let broken = |method: &str| {
+        let head = request(&format!("{method} /echo"), chunked);
+        format!("{head}no size\r\n")
+    };
+    let first = "200 keep-alive 30";
+    let refused = "405 close Method Not Allowed";
+    let bad = "400 close Bad Request";
+    let refusals = [
+        (request("CONNECT h.test:80", ""), vec![refused]),
+        (request("FOO /echo", ""), vec![refused]),
+        (
+            format!("{known}{}", request("GET /echo", "no colon\r\n")),
+            vec!["405 keep-alive Method Not Allowed", "400 close "],
+        ),
+        (broken("POST"), vec![bad]),
+        (broken("GET"), vec![bad]),
+        // Methods of other protocols that the parser of node knows.
+        (request("PLAY /echo", ""), vec![refused]),
+        (request("PRI /echo", ""), vec![refused]),
+        // The body breaks off after the answer.
+        (
+            broken("PROPFIND"),
+            vec!["405 keep-alive Method Not Allowed"],
+        ),
+        (
+            format!("POST /echo HTTP/1.1\r\n{chunked}\r\nno size\r\n"),
+            vec!["400 keep-alive Bad Request"],
+        ),
+    ];
+    let with_expect = |line: &str, value: &str| {
+        let headers = format!("expect: {value}\r\nconnection: close\r\ncontent-length: 3\r\n");
+        format!("{}abc", request(line, &headers))
+    };
+    let expectations = [
+        (
+            with_expect("POST /echo", "100-continue"),
+            vec!["200 close abc"],
+        ),
+        (with_expect("POST /echo", "other"), vec!["200 close abc"]),
+        (with_expect("PROPFIND /echo", "other"), vec![refused]),
+    ];
+    let dir = build_service("serve-order", APP);
+    let server = Server::start(&dir, &["--addr", "127.0.0.1:0"], &[]);
+    let mut wrong = Vec::new();
+    let mut check = |sent: &str, ends: bool, expected: &[&str]| {
+        let answers = server.answers(sent, ends);
+        if answers != expected {
+            wrong.push(format!("{sent}({ends}) {answers:?}, not {expected:?}"));
+        }
+    };
+    for (sent, expected) in &refusals {
+        check(sent, false, expected);
+    }
+    for (sent, expected) in refusals.iter().chain(&expectations) {
+        let expected = [&[first], &expected[..]].concat();
+        check(&format!("{slow}{sent}"), false, &expected);
+    }
+    for (sent, expected) in &refusals {
+        let expected = [&[first], &expected[..]].concat();
+        check(&format!("{slow}{sent}"), true, &expected);
+    }
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// `[lib.http-service]`: the body is read whatever the method is, although a Fetch API Request cannot
+/// be made with a body for GET.
+#[test]
+fn serve_mjs_reads_the_body_of_a_get() {
+    let get = |body: &[u8]| {
+        let length = body.len();
+        let head = format!(
+            "GET /echo HTTP/1.1\r\nhost: h.test\r\nconnection: close\r\ncontent-length: {length}\r\n\r\n"
+        );
+        [head.as_bytes(), body].concat()
+    };
+    let dir = build_service("serve-get-body", APP);
+    let server = Server::start(&dir, &["--addr", "127.0.0.1:0"], &[]);
+    let echo = server.answers(get("\u{feff}東京".as_bytes()), false);
+    let not_utf8 = server.answers(get(b"\xff"), false);
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(echo, ["200 close [] [] [(\"content-length\", \"9\")] 東京"]);
+    assert_eq!(not_utf8, ["400 close Bad Request"]);
 }
 
 /// The address: `--addr`, otherwise HOST and PORT (either alone), otherwise 127.0.0.1:8080. A
@@ -732,37 +906,41 @@ fn wasm_serves_the_same_as_js() {
 const STALLS: &str = r##"import Std.Http
 import Std.Http.Request.{Request}
 import Std.Http.Response.{Response}
+import Std.Queue.{Queue, QueueClosed}
 
 effect Wait {
   suspend fn wait() -> ()
 }
 
-## Never resumes: the launch stalls and ends interrupted.
+## Waits for a Queue that nothing completes: the launch stalls.
 handler Forgets: Wait {
-  suspend fn wait(resume) { () }
+  fn wait() {
+    q <- Queue[()]
+    q.take() escape { QueueClosed -> panic("closed") }
+  }
 }
 
 @entry(Http.serve)
 pub fn app(request: Request) -> Response {
   if Request.path(request) == "/stall" {
-    with Forgets { (use Wait).wait() }
+    with Queue[()](capacity: 1), Forgets { (use Wait).wait() }
   }
   Response.new(200, "ok")
 }
 "##;
 
-/// A launch that ends interrupted makes no response: the host gets an error. On JS the Promise
-/// of `fetch` rejects, and `serve.mjs` writes `interrupted` and answers with 500; on WASM `handle`
-/// returns `error-code.internal-error`, which `wasmtime serve` answers with 500
+/// A launch that stalls does not answer the request with the response of the app. It ends with
+/// the defect of the exhaustion, which is written to standard error and answered with 500: on WASM
+/// `handle` returns `error-code.internal-error`, which `wasmtime serve` answers so
 /// (`[lib.http-service]`). The next request is served as usual.
 #[test]
-fn an_interrupted_launch_is_a_host_error() {
+fn a_stalled_launch_is_answered_with_500() {
     let js = build_service("stall-js", STALLS);
     let (stdout, stderr) = harness(
         &js,
         &format!(
             r#"{SHOW}
-await service.fetch(new Request("http://example.com/stall")).catch((e) => console.log("rejected", e.name));
+console.log((await service.fetch(new Request("http://example.com/stall"))).status);
 await show(new Request("http://example.com/ok"));
 "#
         ),
@@ -780,11 +958,12 @@ await show(new Request("http://example.com/ok"));
     let _ = std::fs::remove_dir_all(&js);
     assert_eq!(
         stdout,
-        "rejected Interrupted\n200 [[\"content-type\",\"text/plain;charset=UTF-8\"]] \"ok\"\n"
+        "500\n200 [[\"content-type\",\"text/plain;charset=UTF-8\"]] \"ok\"\n"
     );
-    assert_eq!(stderr, "");
+    let defect = "defect: deadlock\nnote: the body waits in `take` of `Queue[()]`\n";
+    assert_eq!(stderr, defect);
     assert_eq!(js_statuses, "500 200");
-    assert_eq!(lines, "interrupted\n");
+    assert_eq!(lines, defect);
 
     if !have_wasmtime() {
         return;
@@ -841,6 +1020,7 @@ const SPAWNS: &str = r##"import Std.Http
 import Std.Http.Request.{Request}
 import Std.Http.Response.{Response}
 import Std.Task.{Spawn}
+import Std.Queue.{Queue, QueueClosed}
 import Std.Clock.{Clock, SystemClock}
 import Std.Console.{Console, SystemConsole}
 
@@ -850,9 +1030,12 @@ effect Wait {
   suspend fn wait() -> ()
 }
 
-## Never resumes: the task stalls.
+## Waits for a Queue that nothing completes: the task stalls.
 handler Forgets: Wait {
-  suspend fn wait(resume) { () }
+  fn wait() {
+    q <- Queue[()]
+    q.take() escape { QueueClosed -> panic("closed") }
+  }
 }
 
 fn later(line: String) uses { Async } {
@@ -867,7 +1050,7 @@ fn later(line: String) uses { Async } {
 fn broken() -> () fails Broken { fail Broken }
 
 fn stalls() uses { Async } {
-  with Forgets {
+  with Queue[()](capacity: 1), Forgets {
     wait <- Wait
     wait.wait()
   }
@@ -890,8 +1073,8 @@ pub fn app(request: Request) -> Response uses { Spawn[Broken, { Async }] } {
 /// The app runs inside a `Task.Background` that provides Spawn. The response goes to the host when
 /// the app returns, before the tasks end; the end of the launch goes to `waitUntil` of the context
 /// where the host passes one; a task that fails writes its cause to standard error
-/// (`[lib.http-service]`). A task that stalls is interrupted when the host's event loop runs dry,
-/// and the launch then ends (`[dyn.suspend]`).
+/// (`[lib.http-service]`). A task that stalls gets the defect of the exhaustion, and the launch
+/// then ends.
 #[test]
 fn spawned_tasks_run_after_the_response() {
     let dir = build_service("spawns-js", SPAWNS);
@@ -917,12 +1100,16 @@ console.log("ended");
         stdout,
         "200 ok /a\nwaiting 1\nafter /a\nended\n200 ok /b\nafter /b\n200 ok /stall\nended\n"
     );
-    assert_eq!(stderr, "error: Broken\nerror: Broken\n");
+    assert_eq!(
+        stderr,
+        "error: Broken\nerror: Broken\ndefect: deadlock\nnote: the body waits in `take` of `Queue[()]`\n"
+    );
 }
 
 const FOLLOW_UP: &str = r##"import Std.Http
 import Std.Http.Request.{Request}
 import Std.Http.Response.{Response}
+import Std.Task
 import Std.Task.{Spawn}
 import Std.Console.{Console, SystemConsole}
 
@@ -938,14 +1125,16 @@ pub fn app(request: Request) -> Response uses { Spawn[{}, { Async }] } {
   spawn <- Spawn
   spawn.start(|| {
     say("audit runs after the response")
-    spawn.start(|| say("follow-up started by audit"))
+    with bg = Task.Background(on_failure: |_| ()) {
+      bg.start(|| say("follow-up started by audit"))
+    }
   })
   Response.new(200, "ok")
 }
 "##;
 
-/// A task started with Spawn starts a further task after the fn has returned, and the release of
-/// the background of the launch waits for it too: a background does not close
+/// A task started with Spawn cannot start a further task with it, but it opens a background of its
+/// own after the fn has returned, and the launch waits for the task started there too
 /// (`[lib.http-service]`, `[task.background]`).
 #[test]
 fn a_spawned_task_starts_a_follow_up_after_the_response() {

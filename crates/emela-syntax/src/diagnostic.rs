@@ -15,7 +15,7 @@ pub struct Diagnostic {
 ///
 /// Bands (spec `[diag.bands]`): E10xx lexical, E11xx syntax of expressions, patterns and types,
 /// E12xx syntax of declarations, E13xx syntax of attributes, E14xx forms that are no longer
-/// written. W1xxx are warnings in the same subjects (W10xx a name that will be a reserved word,
+/// written, E15xx markup. W1xxx are warnings in the same subjects (W10xx a name that will be a reserved word,
 /// W14xx a form that is deprecated): they are not syntax errors, and [`crate::Parse`] keeps them
 /// apart from the errors. A code names one kind of mistake; the message tells its forms apart.
 #[non_exhaustive]
@@ -55,6 +55,10 @@ pub enum DiagnosticCode {
     LeftArrow,
     /// A statement not followed by a newline or `}`. `a b`
     ExpectedStatementEnd,
+    /// An ensure statement in a module that does not enable the experimental feature `ensure`,
+    /// at `ensure`: the grammar has no such statement there (`[intro.experimental]`,
+    /// `[diag.list]`). The driver adds the note of the feature and the help that enables it.
+    DisabledEnsure,
     /// `_`, or a bare `..` (without an expression), outside a pattern.
     PatternFormOutsidePattern,
     /// The left side of a binding cannot be read as a pattern. `a + b = 1`
@@ -109,6 +113,26 @@ pub enum DiagnosticCode {
     MisplacedTypeParams,
     /// A local fn as the last statement of its block, which nothing can call (`[fn.local]`).
     UnusedLocalFn,
+    /// `pure` on an fn that is not an external function, or on a `suspend fn` (`[ext.decl]`).
+    MisplacedPure,
+    /// `ensure` without its `instead`, or a `:` where the `=` after its pattern is expected
+    /// (Experimental `ensure`, `[grammar.expr]`).
+    ExpectedInEnsure,
+    /// The left side of an ensure statement is not a pattern (Experimental `ensure`,
+    /// `[grammar.expr]`).
+    InvalidEnsurePattern,
+    /// An ensure statement as the last statement of its block, which has no rest (Experimental
+    /// `ensure`, `[fn.ensure]`).
+    EnsureWithoutRest,
+    /// A character that cannot be written in the text of markup or in a tag (Experimental
+    /// `markup`, `[grammar.markup]`).
+    MarkupText,
+    /// An element of markup that is not closed, or is closed by another name (Experimental
+    /// `markup`, `[fn.markup]`).
+    MarkupUnclosed,
+    /// The name of a tag or an attribute that is not a lower name (Experimental `markup`,
+    /// `[fn.markup]`).
+    MarkupName,
     /// The guard of a match or escape arm written after `if` instead of `where`
     /// (`[grammar.expr]`). A warning until 0.30; from 0.30 the same form is the error E1406.
     GuardAfterIf,
@@ -138,7 +162,7 @@ impl DiagnosticCode {
             Self::ChainedComparison => "E1106",
             Self::PositionalAfterNamed => "E1107",
             Self::UnparenthesizedUse => "E1108",
-            Self::ExpectedStatementEnd => "E1109",
+            Self::ExpectedStatementEnd | Self::DisabledEnsure => "E1109",
             Self::PatternFormOutsidePattern => "E1110",
             Self::InvalidBindingTarget => "E1111",
             Self::ImportAfterDeclaration => "E1201",
@@ -166,6 +190,13 @@ impl DiagnosticCode {
             Self::MisplacedTypeParams => "E1213",
             Self::UnusedLocalFn => "E1214",
             Self::LeftArrow => "E1113",
+            Self::MisplacedPure => "E5005",
+            Self::ExpectedInEnsure => "E1101",
+            Self::InvalidEnsurePattern => "E1111",
+            Self::EnsureWithoutRest => "E1116",
+            Self::MarkupText => "E1501",
+            Self::MarkupUnclosed => "E1502",
+            Self::MarkupName => "E1503",
             Self::GuardAfterIf => "W1401",
             Self::FutureReservedName => "W1001",
         }

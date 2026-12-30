@@ -11,6 +11,6 @@ error[E4301]: effect `ProcessHost` is not provided in exported function `name`
    │   ───────────────────────┬───────────────────────  
    │                          ╰───────────────────────── 
 ───╯
-   = note: the host of an exported function provides only `Async`, not `ProcessHost`
+   = note: the host of an exported function provides only `Async` and `Io`, not `ProcessHost`
 
 1 error

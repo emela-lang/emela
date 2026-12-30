@@ -1,0 +1,14 @@
+---
+source: crates/emela-types/tests/ensure.rs
+expression: "render_bodies(r##\"\n# experimental: ensure\nerror NoValue\nerror Unlucky\nerror TooBig\n\neffect Log {\n  fn info(message: String) -> ()\n}\n\nfn value() -> Option[Int] fails NoValue { fail NoValue }\n\nfn inferred(c: Bool) {\n  ensure Some(n) = value() instead { fail Unlucky }\n  ensure c instead {\n    log <- Log\n    log.info(\"no\")\n    0\n  }\n  if n > 0 { fail TooBig } else { n }\n}\n\nfn undeclared(c: Bool) -> Int fails NoValue {\n  ensure c instead { fail Unlucky }\n  1\n}\n\nfn unhandled(c: Bool) -> Int uses {} {\n  ensure c instead {\n    log <- Log\n    log.info(\"no\")\n    0\n  }\n  1\n}\n\"##)"
+---
+value: fn() -> Option[Int] fails NoValue
+inferred: fn(Bool) -> Int fails NoValue | Unlucky | TooBig uses { Log }
+  c: Bool
+  n: Int
+undeclared: fn(Bool) -> Int fails NoValue
+  c: Bool
+unhandled: fn(Bool) -> Int
+  c: Bool
+`fail Unlucky` unhandled errors Unlucky (fails written: true)
+`log` unhandled effects Log (Declared)

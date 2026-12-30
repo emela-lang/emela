@@ -250,8 +250,8 @@ pub fn f() -> String { with SystemFiles { (use Files).read("a") } }
     );
 }
 
-/// An entry adapter whose first parameter's function type uses a host effect other than Async may
-/// have it in its R, and the fn made by `@entry` is given it (`[ext.entry]`). A fn that needs a
+/// An entry adapter whose first parameter's function type uses Async and a host kind may have
+/// them in its R, and the fn made by `@entry` is given them (`[ext.entry]`). A fn that needs a
 /// host effect the adapter does not declare does not fit it (E5105).
 #[test]
 fn entry_adapter_provides_its_host_effect() {

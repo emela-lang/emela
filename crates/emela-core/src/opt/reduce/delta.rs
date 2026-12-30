@@ -129,8 +129,8 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::ir::{
-    Arm, Assert, AssertCond, Callee, Expr, FnId, Lit, Local, Module, Pat, Release, StrPart, TypeId,
-    WithBind,
+    Arm, Assert, AssertCond, Callee, Expr, FiberOp, FnId, KernelOp, Lit, Local, Module, Pat,
+    Release, StrPart, TypeId, WithBind,
 };
 use crate::opt::{CoreFns, RuleStats};
 
@@ -334,21 +334,18 @@ fn rewrite(
         return;
     }
     let mut budget = MAX_EXPANDED_NODES;
-    match expand(m, e.clone(), candidates, &mut budget) {
-        Expansion::Done(expanded) => {
-            *e = expanded;
-            *changed += 1;
-        }
-        Expansion::NotEligible(_) | Expansion::Exhausted => *deopt += 1,
+    match expand(m, e, candidates, &mut budget) {
+        Expansion::Done => *changed += 1,
+        Expansion::NotEligible | Expansion::Exhausted => *deopt += 1,
     }
 }
 
 /// What [`expand`] decided about a call.
 enum Expansion {
     /// The call was replaced.
-    Done(Expr),
-    /// The call is not one to expand (including a malformed one); it is returned unchanged.
-    NotEligible(Expr),
+    Done,
+    /// The call is not one to expand (including a malformed one); it stays unchanged.
+    NotEligible,
     /// The expansion would exceed the budget; the whole call site is left alone.
     Exhausted,
 }
@@ -356,42 +353,25 @@ enum Expansion {
 /// Replaces `call` by the body of its callee if it is a call to a candidate.
 fn expand(
     m: &mut Module,
-    call: Expr,
+    call: &mut Expr,
     candidates: &FxHashSet<FnId>,
     budget: &mut usize,
 ) -> Expansion {
-    let eligible = match &call {
-        Expr::Call {
-            callee: Callee::Direct { f, .. },
-            fails: false,
-            suspends: false,
-            ..
-        } => candidates.contains(f),
-        _ => false,
-    };
-    if !eligible {
-        return Expansion::NotEligible(call);
-    }
     let Expr::Call {
-        callee,
+        callee: Callee::Direct { f, ty_args },
         args,
-        fails,
-        suspends,
+        fails: false,
+        suspends: false,
     } = call
     else {
-        unreachable!()
+        return Expansion::NotEligible;
     };
-    let Callee::Direct { f, ty_args } = callee else {
-        unreachable!()
-    };
-    let params = m.functions[f].params.clone();
-    if params.len() != args.len() || ty_args.len() != m.functions[f].type_params {
-        return Expansion::NotEligible(Expr::Call {
-            callee: Callee::Direct { f, ty_args },
-            args,
-            fails,
-            suspends,
-        });
+    let f = *f;
+    if !candidates.contains(&f)
+        || m.functions[f].params.len() != args.len()
+        || m.functions[f].type_params != ty_args.len()
+    {
+        return Expansion::NotEligible;
     }
     // Check the part of the cost that is known before allocating anything. A copy charges one
     // node per body node and then one more per argument, so a body that does not fit on its own
@@ -401,24 +381,28 @@ fn expand(
         return Expansion::Exhausted;
     }
     *budget -= args.len();
+    let params = m.functions[f].params.clone();
     let body = m.functions[f].body.clone();
     let mut map = FxHashMap::default();
     let mut vars = Vec::with_capacity(params.len());
     for &p in &params {
-        vars.push(copy_local(m, p, &ty_args, &mut map));
+        vars.push(copy_local(m, p, ty_args, &mut map));
     }
-    let Some(mut body) = copy_expr(m, &body, &ty_args, &mut map, candidates, budget) else {
+    let Some(mut body) = copy_expr(m, &body, ty_args, &mut map, candidates, budget) else {
         return Expansion::Exhausted;
     };
     // The arguments are bound left to right before the body: `let p0 = a0; let p1 = a1; body`.
-    for (var, value) in vars.into_iter().zip(args).rev() {
+    // A nested expansion can still fail while copying the body. Only now can
+    // we move the arguments without losing the original call on deopt.
+    for (var, value) in vars.into_iter().zip(std::mem::take(args)).rev() {
         body = Expr::Let {
             var,
             value: Box::new(value),
             body: Box::new(body),
         };
     }
-    Expansion::Done(body)
+    *call = body;
+    Expansion::Done
 }
 
 /// The local `old` becomes in a copy: the same hint, its type with `args` substituted.
@@ -465,7 +449,7 @@ fn copy_expr(
         return None;
     }
     *budget -= 1;
-    let copied = match e {
+    let mut copied = match e {
         Expr::Lit(lit) => Expr::Lit(lit.clone()),
         Expr::Var(l) => Expr::Var(copy_local(m, *l, args, map)),
         Expr::Fn { f, ty_args } => Expr::Fn {
@@ -646,16 +630,22 @@ fn copy_expr(
             body: Box::new(copy_expr(m, body, args, map, candidates, budget)?),
         },
         Expr::Fiber { op, args: fs } => Expr::Fiber {
-            op: *op,
+            op: match *op {
+                FiberOp::Kernel(KernelOp::Recast { ty }) => FiberOp::Kernel(KernelOp::Recast {
+                    ty: copy_ty(m, ty, args),
+                }),
+                op => op,
+            },
             args: copy_exprs(m, fs, args, map, candidates, budget)?,
         },
     };
-    if matches!(&copied, Expr::Call { .. }) {
-        return match expand(m, copied, candidates, budget) {
-            Expansion::Done(expanded) => Some(expanded),
-            Expansion::NotEligible(call) => Some(call),
-            Expansion::Exhausted => None,
-        };
+    if matches!(copied, Expr::Call { .. })
+        && matches!(
+            expand(m, &mut copied, candidates, budget),
+            Expansion::Exhausted
+        )
+    {
+        return None;
     }
     Some(copied)
 }
@@ -893,6 +883,43 @@ mod tests {
         let graph = call_graph(m);
         let cyclic = cyclic_functions(&graph);
         is_candidate(m, f, &CoreFns::default(), &cyclic)
+    }
+
+    /// The outer call fits, but copying the inner call leaves no steps for
+    /// its expansion. The argument must still be there on a later attempt.
+    #[test]
+    fn nested_exhaustion_preserves_the_outer_argument() {
+        let (mut m, id) = module_with("id", 1, |_, ps| Expr::Var(ps[0]));
+        let call = |f, value| Expr::Call {
+            callee: Callee::Direct {
+                f,
+                ty_args: Vec::new(),
+            },
+            args: vec![value],
+            fails: false,
+            suspends: false,
+        };
+        let wrapper = m.declare("wrapper", false);
+        let x = m.local("x", TypeId::INT);
+        m.define(wrapper, vec![x], TypeId::INT, call(id, Expr::Var(x)));
+        let candidates = [id, wrapper].into_iter().collect();
+        let mut site = call(wrapper, Expr::Lit(Lit::Int(42)));
+        let original = site.clone();
+        let mut budget = 3;
+        assert!(matches!(
+            expand(&mut m, &mut site, &candidates, &mut budget),
+            Expansion::Exhausted
+        ));
+        assert_eq!(site, original);
+        let mut budget = MAX_EXPANDED_NODES;
+        assert!(matches!(
+            expand(&mut m, &mut site, &candidates, &mut budget),
+            Expansion::Done
+        ));
+        let Expr::Let { value, .. } = site else {
+            panic!("expected a binding for the argument");
+        };
+        assert_eq!(*value, Expr::Lit(Lit::Int(42)));
     }
 
     #[test]

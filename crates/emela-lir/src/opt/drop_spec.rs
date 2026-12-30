@@ -73,7 +73,7 @@ pub fn run(m: &mut Module) -> Stats {
                         kinds.insert(stmt_id, DropKind::Block);
                         stats.drop_specialized += 1;
                     }
-                    DropKind::Generic => stats.drop_deopts += 1,
+                    _ => stats.drop_deopts += 1,
                 }
             }
         }
@@ -131,10 +131,9 @@ pub fn has_reference(core: &CoreModule, ty: TypeId) -> bool {
         // untracked types below.
         Type::List(_)
         | Type::Fn(_)
-        | Type::Handler(_)
+        | Type::Handler(..)
         | Type::Evidence
         | Type::Cell(_)
-        | Type::FiberScope
         | Type::Any
         | Type::Param(_)
         | Type::Set(_) => true,
@@ -148,7 +147,7 @@ pub fn has_reference(core: &CoreModule, ty: TypeId) -> bool {
 /// this need not look inside one.
 pub fn has_finalizer(core: &CoreModule, ty: TypeId) -> bool {
     match core.ty(ty) {
-        Type::Handler(_) | Type::Evidence | Type::Cell(_) | Type::FiberScope | Type::Any => true,
+        Type::Handler(..) | Type::Evidence | Type::Cell(_) | Type::Any => true,
         // An `@external type` is a host handle, whose release the host decides.
         Type::Enum(id, _) => core.enums[*id].external,
         _ => false,

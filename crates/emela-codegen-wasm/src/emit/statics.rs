@@ -119,7 +119,8 @@ impl Builder<'_> {
         let refs = if key.refs.is_empty() {
             0
         } else {
-            let r = self.alloc_static(key.refs.len() as u32);
+            // `free` reads the flags eight at a time.
+            let r = self.alloc_static(key.refs.len().next_multiple_of(8) as u32);
             for (i, &b) in key.refs.iter().enumerate() {
                 self.data[(r + i as u32) as usize] = u8::from(b);
             }
@@ -146,6 +147,19 @@ impl Builder<'_> {
         }
         self.descs.insert(key, o);
         o
+    }
+
+    /// The descriptor of an object that the runtime makes. `refs`: which slots hold a reference.
+    pub(crate) fn runtime_desc(&mut self, name: &str, refs: &[bool]) -> u32 {
+        self.desc(DescKey {
+            kind: 0,
+            tag: 0,
+            enum_id: -1,
+            name: name.to_owned(),
+            show: None,
+            refs: refs.to_vec(),
+            stride: 0,
+        })
     }
 
     /// If `ty` is Prelude's `Option[A]`, the descriptor of `Some` (its field as a word), the

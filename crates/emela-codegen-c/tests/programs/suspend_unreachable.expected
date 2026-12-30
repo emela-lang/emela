@@ -1,0 +1,19 @@
+exit: 0
+--- stdout
+--- stderr
+1
+2
+Some(1)
+None
+Some(1)
+None
+Some(0)
+None
+4
+Some(4)
+6
+Some(6)
+Some(7)
+Some(9)
+Some(3)
+Some(2)

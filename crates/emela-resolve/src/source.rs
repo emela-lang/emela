@@ -9,14 +9,21 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use la_arena::{Arena, Idx};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use smol_str::SmolStr;
 
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::naming::to_type_name;
-use crate::{ModuleName, PRELUDE, STD};
+use crate::{ModuleName, PRELUDE, ROOTSTOCK, STD};
+use emela_syntax::MARKUP_EXTENSION;
 
 pub const EXTENSION: &str = "emel";
+
+/// Whether the file at `path` is a source file: a `.emel` file, or a `.emelx` file where the
+/// experimental feature `markup` is enabled (`[lex.source]`).
+pub fn is_source_file(path: &Path, markup: bool) -> bool {
+    (path.extension()).is_some_and(|e| e == EXTENSION || markup && e == MARKUP_EXTENSION)
+}
 
 /// A minimal file system that only lists directories.
 pub trait SourceFs {
@@ -38,11 +45,15 @@ impl SourceFs for OsFs {
         std::fs::read_dir(dir)?
             .map(|entry| {
                 let entry = entry?;
-                // Symlinks are classified by what they point to.
-                let is_dir = std::fs::metadata(entry.path())?.is_dir();
+                // The listing says what each entry is. Symlinks are classified by what they point
+                // to, and only for them is the file system asked again.
+                let mut file_type = entry.file_type()?;
+                if file_type.is_symlink() {
+                    file_type = std::fs::metadata(entry.path())?.file_type();
+                }
                 Ok(DirEntry {
                     name: entry.file_name(),
-                    is_dir,
+                    is_dir: file_type.is_dir(),
                 })
             })
             .collect()
@@ -122,6 +133,10 @@ pub struct ModuleMap {
     project_dev_dependencies: FxHashMap<SmolStr, PackageId>,
     /// The project's modules under the test root ([`ModuleMap::add_test_root`]).
     tests: Vec<ModuleId>,
+    /// The names that the project's `.emelx` files would have if it enabled the experimental
+    /// feature `markup`, under the source root and under the test root.
+    without_markup: FxHashSet<ModuleName>,
+    tests_without_markup: FxHashSet<ModuleName>,
     /// The experimental features enabled for each module (`[intro.experimental]`), set by the
     /// driver from the `Pome.toml` of the Pome the module belongs to and the flags of the command.
     features: FxHashMap<ModuleId, Vec<SmolStr>>,
@@ -143,6 +158,8 @@ pub struct Package {
     /// `src/lib.emel`: the module the root name itself names.
     lib: Option<ModuleId>,
     dependencies: FxHashMap<SmolStr, PackageId>,
+    /// [`ModuleMap::without_markup`] for this Pome.
+    without_markup: FxHashSet<ModuleName>,
     /// Whether the project allows its `@external` (`[external] allow`, spec 4.7).
     pub external_allowed: bool,
 }
@@ -167,7 +184,8 @@ impl ModuleMap {
 
     /// Looks up the module an import path in `importer` names (spec 4.7): a module of the
     /// importer's own Pome, else a module of one of its dependencies under the root name it gave
-    /// them, else a bundled core module. Dependencies of dependencies are not visible.
+    /// them, else a bundled core module. Dependencies of dependencies are not visible, nor are the
+    /// modules under `Rootstock` outside the bundled sources ([`ModuleMap::can_see`]).
     ///
     /// The project's test root modules and `[dev-dependencies]` are visible only from the test
     /// root (spec 13.1); [`ModuleMap::is_test_only`] tells such an import apart.
@@ -179,7 +197,8 @@ impl ModuleMap {
             None => self
                 .lookup(name)
                 .filter(|&id| !self.package_of.contains_key(&id))
-                .filter(|&id| from_tests || !self.is_test(id)),
+                .filter(|&id| from_tests || !self.is_test(id))
+                .filter(|&id| self.can_see(importer, id)),
         };
         if own.is_some() {
             return own;
@@ -204,7 +223,26 @@ impl ModuleMap {
                     .copied(),
             };
         }
-        self.lookup(name).filter(|&id| self.is_core(id))
+        self.lookup(name)
+            .filter(|&id| self.is_core(id) && self.can_see(importer, id))
+    }
+
+    /// Whether `module` exists for `importer`, as far as the modules under `Rootstock` go: only
+    /// the bundled core and std see those (`[module.resolution]`). The other rules of visibility
+    /// are in [`ModuleMap::lookup_from`].
+    pub fn can_see(&self, importer: ModuleId, module: ModuleId) -> bool {
+        !self.is_rootstock(module) || self.is_core(importer)
+    }
+
+    /// Whether a module is a bundled one of std (`[lib.layers]`), which a source must import to
+    /// use it (`[module.resolution]`).
+    pub fn is_std(&self, id: ModuleId) -> bool {
+        self.is_core(id) && self.modules[id].name.segments()[0] == STD
+    }
+
+    /// Whether a module is a bundled one under `Rootstock` (`[lib.layers]`).
+    pub fn is_rootstock(&self, id: ModuleId) -> bool {
+        self.is_core(id) && self.modules[id].name.is_under_rootstock()
     }
 
     /// Whether an import that [`ModuleMap::lookup_from`] does not find names a module only the
@@ -220,6 +258,19 @@ impl ModuleMap {
                 .is_some_and(|first| self.project_dev_dependencies.contains_key(first))
     }
 
+    /// Whether an import that [`ModuleMap::lookup_from`] does not find would name a module of the
+    /// importer's own Pome if that enabled the experimental feature `markup`: that of a `.emelx`
+    /// file (`[module.name]`).
+    pub fn needs_markup(&self, importer: ModuleId, name: &ModuleName) -> bool {
+        match self.package_of(importer) {
+            Some(package) => package.without_markup.contains(name),
+            None => {
+                self.without_markup.contains(name)
+                    || self.is_test(importer) && self.tests_without_markup.contains(name)
+            }
+        }
+    }
+
     /// Whether a module is one of the project's modules under the test root.
     pub fn is_test(&self, id: ModuleId) -> bool {
         self.tests.contains(&id)
@@ -227,10 +278,17 @@ impl ModuleMap {
 
     /// Adds the project's modules under the test root `root` (spec 4.1). They share the module
     /// names with the source root: a name in both is a duplicate, and `main.emel` and `lib.emel`
-    /// are reserved at the top.
-    pub fn add_test_root(&mut self, fs: &dyn SourceFs, root: &Path) -> Vec<Diagnostic> {
+    /// are reserved at the top. `markup` is as for [`collect_modules`].
+    pub fn add_test_root(
+        &mut self,
+        fs: &dyn SourceFs,
+        root: &Path,
+        markup: bool,
+    ) -> Vec<Diagnostic> {
         let mut collector = Collector {
             fs,
+            markup,
+            without_markup: FxHashSet::default(),
             map: std::mem::take(self),
             diagnostics: Vec::new(),
             by_lowercase: FxHashMap::default(),
@@ -240,6 +298,7 @@ impl ModuleMap {
         collector.walk(root, &mut Vec::new());
         *self = collector.map;
         self.tests.extend(collector.inserted);
+        self.tests_without_markup = collector.without_markup;
         collector.diagnostics
     }
 
@@ -264,15 +323,17 @@ impl ModuleMap {
 
     /// Adds the modules of a dependency whose source root is `root` (its `src`). Their internal
     /// names are under `preferred`, or under `preferred` with a number when another module already
-    /// starts with that name. `src/main.emel` is not used (spec 4.7).
+    /// starts with that name. `src/main.emel` is not used (spec 4.7). `markup` is as for
+    /// [`collect_modules`].
     pub fn add_package(
         &mut self,
         fs: &dyn SourceFs,
         name: SmolStr,
         preferred: SmolStr,
         root: &Path,
+        markup: bool,
     ) -> (PackageId, Vec<Diagnostic>) {
-        let (collected, diagnostics) = collect_modules(fs, root);
+        let (collected, diagnostics) = collect_modules(fs, root, markup);
         let taken = |map: &ModuleMap, r: &str| map.by_name.keys().any(|n| n.segments()[0] == r);
         let mut internal = preferred.clone();
         let mut n = 2;
@@ -287,6 +348,7 @@ impl ModuleMap {
             local: FxHashMap::default(),
             lib: None,
             dependencies: FxHashMap::default(),
+            without_markup: collected.without_markup.clone(),
             external_allowed: false,
         };
         for (_, data) in collected.modules.iter() {
@@ -390,6 +452,13 @@ impl ModuleMap {
         self.features.get(&id).map_or(&[], Vec::as_slice)
     }
 
+    /// The features that change how the source of a module is read, of those it sees: the ones
+    /// enabled for it, and every one for the bundled core (`[intro.experimental]`).
+    pub fn syntax_features(&self, id: ModuleId) -> emela_syntax::SyntaxFeatures {
+        emela_syntax::SyntaxFeatures::new(|name| self.is_core(id) || self.has_feature(id, name))
+            .in_file(&self.modules[id].file)
+    }
+
     fn insert(&mut self, data: ModuleData) -> ModuleId {
         let name = data.name.clone();
         let id = self.modules.alloc(data);
@@ -406,10 +475,17 @@ impl std::ops::Index<ModuleId> for ModuleMap {
     }
 }
 
-/// Collects all diagnostics.
-pub fn collect_modules(fs: &dyn SourceFs, root: &Path) -> (ModuleMap, Vec<Diagnostic>) {
+/// Collects all diagnostics. `markup` is whether the Pome enables the experimental feature of that
+/// name: only then are its `.emelx` files modules (`[module.name]`).
+pub fn collect_modules(
+    fs: &dyn SourceFs,
+    root: &Path,
+    markup: bool,
+) -> (ModuleMap, Vec<Diagnostic>) {
     let mut collector = Collector {
         fs,
+        markup,
+        without_markup: FxHashSet::default(),
         map: ModuleMap::default(),
         diagnostics: Vec::new(),
         by_lowercase: FxHashMap::default(),
@@ -417,11 +493,15 @@ pub fn collect_modules(fs: &dyn SourceFs, root: &Path) -> (ModuleMap, Vec<Diagno
         inserted: Vec::new(),
     };
     collector.walk(root, &mut Vec::new());
+    collector.map.without_markup = collector.without_markup;
     (collector.map, collector.diagnostics)
 }
 
 struct Collector<'a> {
     fs: &'a dyn SourceFs,
+    /// Whether `.emelx` files are modules. If not, their names are put into `without_markup`.
+    markup: bool,
+    without_markup: FxHashSet<ModuleName>,
     map: ModuleMap,
     diagnostics: Vec<Diagnostic>,
     /// Lowercased path → the first file seen. Finds files that differ only in case.
@@ -456,13 +536,18 @@ impl Collector<'_> {
             if entry.is_dir {
                 let name = entry.name.to_string_lossy();
                 match to_type_name(&name) {
-                    // `std/` at the root is reserved for the bundled std modules (spec 4.1, 15.2).
-                    Ok(segment) if prefix.is_empty() && segment == STD => self.error(
-                        &path,
-                        DiagnosticKind::ReservedModuleName {
-                            name: ModuleName::new([segment]),
-                        },
-                    ),
+                    // `std/` and `rootstock/` at the root are reserved for the bundled modules
+                    // (`[module.name]`, `[lib.layers]`).
+                    Ok(segment)
+                        if prefix.is_empty() && (segment == STD || segment == ROOTSTOCK) =>
+                    {
+                        self.error(
+                            &path,
+                            DiagnosticKind::ReservedModuleName {
+                                name: ModuleName::new([segment]),
+                            },
+                        )
+                    }
                     Ok(segment) => {
                         prefix.push(segment);
                         self.walk(&path, prefix);
@@ -476,10 +561,25 @@ impl Collector<'_> {
                         },
                     ),
                 }
-            } else if path.extension().is_some_and(|ext| ext == EXTENSION) {
+            } else if is_source_file(&path, self.markup) {
                 self.file(path, prefix);
+            } else if is_source_file(&path, true)
+                && let Some(Ok(segment)) =
+                    path.file_stem().map(|s| to_type_name(&s.to_string_lossy()))
+            {
+                let name = ModuleName::new(prefix.iter().cloned().chain([segment]));
+                if !self.is_reserved(&name) {
+                    self.without_markup.insert(name);
+                }
             }
         }
+    }
+
+    /// Whether the name of a file at the top is one that no module can have (`[module.name]`).
+    fn is_reserved(&self, name: &ModuleName) -> bool {
+        let reserved_in_tests = self.test_root && (name.last() == MAIN || name.last() == LIB);
+        let reserved = [PRELUDE, STD, ROOTSTOCK].iter().any(|r| name.last() == r);
+        name.segments().len() == 1 && (reserved || reserved_in_tests)
     }
 
     fn file(&mut self, path: PathBuf, prefix: &[SmolStr]) {
@@ -517,9 +617,7 @@ impl Collector<'_> {
         };
         let name = ModuleName::new(prefix.iter().cloned().chain([segment]));
 
-        let reserved_in_tests = self.test_root && (name.last() == MAIN || name.last() == LIB);
-        if prefix.is_empty() && (name.last() == PRELUDE || name.last() == STD || reserved_in_tests)
-        {
+        if self.is_reserved(&name) {
             self.error(&path, DiagnosticKind::ReservedModuleName { name });
             return;
         }
@@ -557,12 +655,38 @@ mod tests {
 
     fn collect(files: &[&str]) -> (ModuleMap, Vec<String>) {
         let fs = MemoryFs::new(files.iter().copied());
-        let (map, diagnostics) = collect_modules(&fs, Path::new("src"));
+        let (map, diagnostics) = collect_modules(&fs, Path::new("src"), false);
         let diagnostics = diagnostics
             .iter()
             .map(|d| format!("{}: {d}", shown_path(&d.file)))
             .collect();
         (map, diagnostics)
+    }
+
+    /// `[module.name]`: with the experimental feature `markup`, `.emelx` files are modules too, and
+    /// share the names of `.emel` files. Without it, they are ignored, and their names are told.
+    #[test]
+    fn emelx_files_are_modules_with_the_feature() {
+        let fs = MemoryFs::new(["src/app.emelx", "src/button.emel", "src/button.emelx"]);
+        let reserved = MemoryFs::new(["src/button.emel", "src/std.emelx"]);
+        let (map, _) = collect_modules(&reserved, Path::new("src"), false);
+        let (button, _) = map.iter().next().unwrap();
+        assert!(!map.needs_markup(button, &ModuleName::parse("Std")));
+
+        let (map, diagnostics) = collect_modules(&fs, Path::new("src"), false);
+        assert_eq!(names(&map), ["Button = src/button.emel"]);
+        assert!(diagnostics.is_empty());
+        let (button, _) = map.iter().next().unwrap();
+        assert!(map.needs_markup(button, &ModuleName::parse("App")));
+        assert!(!map.needs_markup(button, &ModuleName::parse("Other")));
+
+        let (map, diagnostics) = collect_modules(&fs, Path::new("src"), true);
+        assert_eq!(
+            names(&map),
+            ["App = src/app.emelx", "Button = src/button.emel"]
+        );
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert_eq!(diagnostics[0].file, Path::new("src/button.emelx"));
     }
 
     fn names(map: &ModuleMap) -> Vec<String> {
@@ -687,6 +811,52 @@ mod tests {
     }
 
     #[test]
+    fn rootstock_is_reserved() {
+        // Like `Std`: `rootstock.emel` and `rootstock/` at the root only (`[module.name]`).
+        let (map, diagnostics) = collect(&[
+            "src/rootstock.emel",
+            "src/rootstock/runtime.emel",
+            "src/app/rootstock.emel",
+            "src/runtime.emel",
+        ]);
+        assert_eq!(
+            diagnostics,
+            [
+                "src/rootstock: module name `Rootstock` is reserved",
+                "src/rootstock.emel: module name `Rootstock` is reserved",
+            ]
+        );
+        assert_eq!(
+            names(&map),
+            [
+                "App.Rootstock = src/app/rootstock.emel",
+                "Runtime = src/runtime.emel"
+            ]
+        );
+    }
+
+    /// `[module.resolution]`: only a bundled module finds a module under `Rootstock`. A bundled
+    /// module is known by [`ModuleMap::add_core`], not by its path.
+    #[test]
+    fn only_bundled_modules_find_rootstock() {
+        let (mut map, main, router, _) = packages();
+        let mut core = |name: &str| {
+            let file = PathBuf::from("/somewhere/else").join(name);
+            map.add_core(ModuleName::parse(name), file).0
+        };
+        let runtime = core("Rootstock.Runtime");
+        let list = core("List");
+        let queue = core("Std.Queue");
+        let name = ModuleName::parse("Rootstock.Runtime");
+        for bundled in [list, queue, runtime] {
+            assert_eq!(map.lookup_from(bundled, &name), Some(runtime));
+        }
+        for other in [main, router] {
+            assert_eq!(map.lookup_from(other, &name), None);
+        }
+    }
+
+    #[test]
     fn missing_root() {
         let (map, diagnostics) = collect(&["lib/main.emel"]);
         assert!(map.is_empty());
@@ -702,11 +872,34 @@ mod tests {
         std::fs::create_dir_all(root.join("http")).unwrap();
         std::fs::write(root.join("main.emel"), "").unwrap();
         std::fs::write(root.join("http/client.emel"), "").unwrap();
-        let (map, diagnostics) = collect_modules(&OsFs, &root);
+        let (map, diagnostics) = collect_modules(&OsFs, &root, false);
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(diagnostics, []);
         let names: Vec<_> = map.iter().map(|(_, m)| m.name.to_string()).collect();
         assert_eq!(names, ["Http.Client", "Main"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn os_fs_classifies_a_symlink_by_what_it_points_to() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("emela-resolve-links-{}", std::process::id()));
+        let elsewhere = root.join("elsewhere");
+        std::fs::create_dir_all(elsewhere.join("http")).unwrap();
+        std::fs::write(elsewhere.join("main.emel"), "").unwrap();
+        std::fs::write(elsewhere.join("http/client.emel"), "").unwrap();
+        let src = root.join("src");
+        std::fs::create_dir(&src).unwrap();
+        symlink(elsewhere.join("http"), src.join("http")).unwrap();
+        symlink(elsewhere.join("main.emel"), src.join("main.emel")).unwrap();
+        let (map, diagnostics) = collect_modules(&OsFs, &src, false);
+        symlink(elsewhere.join("missing.emel"), src.join("missing.emel")).unwrap();
+        let missing = OsFs.read_dir(&src);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(diagnostics, []);
+        let names: Vec<_> = map.iter().map(|(_, m)| m.name.to_string()).collect();
+        assert_eq!(names, ["Http.Client", "Main"]);
+        assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::NotFound);
     }
 
     // The project depends on quince (as `Quince`); quince depends on http (as `Web`). Both have
@@ -722,18 +915,20 @@ mod tests {
             "h/src/lib.emel",
             "h/src/client.emel",
         ]);
-        let (mut map, _) = collect_modules(&fs, Path::new("src"));
+        let (mut map, _) = collect_modules(&fs, Path::new("src"), false);
         let (http, _) = map.add_package(
             &fs,
             "github.com/acme/http".into(),
             "Util".into(),
             Path::new("h/src"),
+            false,
         );
         let (quince, _) = map.add_package(
             &fs,
             "github.com/acme/quince".into(),
             "Quince".into(),
             Path::new("q/src"),
+            false,
         );
         map.set_dependencies(None, [(SmolStr::new("Quince"), quince)]);
         map.set_dependencies(Some(quince), [(SmolStr::new("Web"), http)]);
@@ -786,8 +981,8 @@ mod tests {
             "b/src/lib.emel",
             "b/src/gen.emel",
         ]);
-        let (mut map, _) = collect_modules(&fs, Path::new("src"));
-        let found = map.add_test_root(&fs, Path::new("test"));
+        let (mut map, _) = collect_modules(&fs, Path::new("src"), false);
+        let found = map.add_test_root(&fs, Path::new("test"), false);
         let found: Vec<String> = found
             .iter()
             .map(|d| format!("{}: {d}", shown_path(&d.file)))
@@ -804,6 +999,7 @@ mod tests {
             "github.com/emela-lang/brix".into(),
             "Brix".into(),
             Path::new("b/src"),
+            false,
         );
         map.set_dev_dependencies([(SmolStr::new("Brix"), brix)]);
         let id = |name: &str| map.lookup(&ModuleName::parse(name)).unwrap();
@@ -838,9 +1034,9 @@ mod tests {
     #[test]
     fn a_taken_root_name_gets_the_next_free_number() {
         let fs = MemoryFs::new(["src/util.emel", "a/src/lib.emel", "b/src/lib.emel"]);
-        let (mut map, _) = collect_modules(&fs, Path::new("src"));
-        let (a, _) = map.add_package(&fs, "a".into(), "Util".into(), Path::new("a/src"));
-        let (b, _) = map.add_package(&fs, "b".into(), "Util".into(), Path::new("b/src"));
+        let (mut map, _) = collect_modules(&fs, Path::new("src"), false);
+        let (a, _) = map.add_package(&fs, "a".into(), "Util".into(), Path::new("a/src"), false);
+        let (b, _) = map.add_package(&fs, "b".into(), "Util".into(), Path::new("b/src"), false);
         assert_eq!(map.package(a).root, "Util2");
         assert_eq!(map.package(b).root, "Util3");
     }

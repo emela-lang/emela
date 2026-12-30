@@ -1,7 +1,7 @@
 //! The suspend state machines: suspending functions become resumable.
 //!
 //! A suspending function is compiled once, as an ordinary function whose suspension points
-//! (calls that may suspend, concurrency operations that may wait, fairness yields) each get an
+//! (calls that may suspend, concurrency operations that may wait) each get an
 //! `on_suspend` edge ([`Suspend`]) with a resume point (`state`) and the variables to save. The
 //! backend emits each edge as a test after the value: when it came back suspended, the function
 //! allocates a frame of its own holding the state and the saved variables, pushes it onto the
@@ -21,11 +21,13 @@
 //!
 //! What the pass changes, in each suspending function:
 //!
-//! - Before each suspending call it puts a fairness yield ([`RuntimeOp::Yield`], or
-//!   [`RuntimeOp::YieldPerform`] before a `suspend fn` operation, which also delivers a pending
-//!   interruption; spec 11.1, 11.4). A yield is a suspension point with a copy of the call's
-//!   defect landing. They come as often and in the same places as the JS backend's
-//!   `$spend() && (yield $pause())`.
+//! - It removes the statements that nothing reaches: those after a statement that control never
+//!   leaves (`cut_unreachable`). What such a statement uses is not live before it, so reference
+//!   counting has released it by then, and a suspension edge there would save variables that the
+//!   function no longer owns.
+//! - Before each call of a `suspend fn` operation it puts a [`RuntimeOp::Point`], where a pending
+//!   interruption takes effect, with a copy of the call's defect landing. A task runs until it
+//!   waits, so there is nothing before other calls.
 //! - Each value that may suspend gets its `on_suspend` edge. The saved variables are those live
 //!   after the value on any way on (its landings included) and the references the value borrows:
 //!   after reference counting, the resumed function then owns exactly what the uninterrupted one
@@ -35,12 +37,14 @@
 //! that must complete in place (spec 8.7); the backend unwinds what comes back suspended as
 //! interrupted (spec 14.5).
 
+use rustc_hash::FxHashSet;
+
 use crate::heap::copy::{clone_seq, compact};
 use crate::heap::live::live_on_lets;
 use crate::heap::rc::{Mode, value_uses};
 use crate::ir::{
-    Callee, FnId, Function, Module, OnFail, RuntimeOp, SeqId, Stage, Stmt, StmtId, Suspend, Value,
-    VarId,
+    Callee, FnId, Function, LabelId, Module, OnFail, RuntimeOp, SeqId, Stage, Stmt, StmtId,
+    Suspend, Term, Value, VarId,
 };
 
 /// Makes every suspending function a state machine. The module must be at
@@ -59,20 +63,20 @@ pub fn state_machines(m: &mut Module) {
         }
         let mut f = f.clone();
         let body = f.body.expect("a function with a body");
-        insert_yields(m, &mut f, body);
+        cut_unreachable(&mut f, body, &mut FxHashSet::default());
+        insert_points(m, &mut f, body);
         mark(m, &mut f);
         m.functions[id] = compact(&f);
     }
     m.stage = Stage::StateMachines;
 }
 
-/// Whether the value may come back suspended: a suspending call, a concurrency operation that
-/// may wait, or a fairness yield.
+/// Whether the value may come back suspended: a suspending call, or a concurrency operation that
+/// may wait.
 pub fn may_suspend(v: &Value) -> bool {
     match v {
         Value::Call { suspends, .. } => *suspends,
         Value::Fiber { op, .. } => op.suspends(),
-        Value::Runtime { op, .. } => matches!(op, RuntimeOp::Yield | RuntimeOp::YieldPerform),
         _ => false,
     }
 }
@@ -110,46 +114,78 @@ pub(crate) fn children(stmt: &Stmt) -> Vec<SeqId> {
     }
 }
 
-/// Puts a fairness yield before every suspending call in the sequence (nested ones included).
-fn insert_yields(m: &Module, f: &mut Function, seq: SeqId) {
+/// Cuts the sequence, and the ones nested in it, after the first statement that control never
+/// leaves, so that every statement left can be reached as far as the structure of the control
+/// tells. Gives whether control may reach the end of the sequence and yield.
+///
+/// The arm of a `match` that the arms above it leave nothing to is such code: the block that tries
+/// those arms is never left with a `break` to its label.
+///
+/// `left` collects the labels that a `break` in the code that is kept leaves. A block comes after
+/// everything inside it, so the breaks to its label are known when its body is done.
+fn cut_unreachable(f: &mut Function, seq: SeqId, left: &mut FxHashSet<LabelId>) -> bool {
+    let stmts = f.seqs[seq].stmts.clone();
+    for (i, &s) in stmts.iter().enumerate() {
+        let mut yields = false;
+        for c in children(&f.stmts[s]) {
+            yields |= cut_unreachable(f, c, left);
+        }
+        let goes_on = match &f.stmts[s] {
+            // Its landings cannot yield: the rest runs when the value comes back.
+            Stmt::Let { .. } | Stmt::Dup(_) | Stmt::Drop(_) => true,
+            Stmt::If { .. } | Stmt::Switch { .. } | Stmt::Loop { .. } => yields,
+            Stmt::Block { label, .. } => yields || left.contains(label),
+            Stmt::Protect { .. } => unreachable!("no protect after the defect paths are explicit"),
+        };
+        if !goes_on {
+            let seq = &mut f.seqs[seq];
+            seq.stmts.truncate(i + 1);
+            seq.term = Term::Unreachable;
+            return false;
+        }
+    }
+    match &f.seqs[seq].term {
+        Term::Yield(_) => true,
+        Term::Break { label, .. } => {
+            left.insert(*label);
+            false
+        }
+        _ => false,
+    }
+}
+
+/// Puts a suspension point before every call of a `suspend fn` operation in the sequence (nested
+/// ones included).
+fn insert_points(m: &Module, f: &mut Function, seq: SeqId) {
     let stmts = f.seqs[seq].stmts.clone();
     let mut out = Vec::with_capacity(stmts.len());
     for s in stmts {
         for c in children(&f.stmts[s]) {
-            insert_yields(m, f, c);
+            insert_points(m, f, c);
         }
         if let Stmt::Let {
             value:
                 Value::Call {
-                    callee,
+                    callee: Callee::Op { effect, op, .. },
                     suspends: true,
                     ..
                 },
             on_defect,
             ..
         } = &f.stmts[s]
+            && m.core.effects[*effect].ops[*op].suspend
         {
-            let perform = matches!(
-                callee,
-                Callee::Op { effect, op, .. } if m.core.effects[*effect].ops[*op].suspend
-            );
             let landing = *on_defect;
             let on_defect = landing.map(|l| clone_seq(f, l));
-            let op = if perform {
-                RuntimeOp::YieldPerform
-            } else {
-                RuntimeOp::Yield
-            };
-            let y = f.stmts.alloc(Stmt::Let {
+            out.push(f.stmts.alloc(Stmt::Let {
                 dst: None,
                 value: Value::Runtime {
-                    op,
+                    op: RuntimeOp::Point,
                     args: Vec::new(),
                 },
                 on_defect,
                 on_suspend: None,
-            });
-            out.push(y);
+            }));
         }
         out.push(s);
     }

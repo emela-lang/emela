@@ -8,7 +8,7 @@ use la_arena::ArenaMap;
 use rustc_hash::FxHashMap;
 
 use super::{loopify_function, rewrite_tail, tail_calls};
-use crate::build::{arm, call_suspends, ctor, match_, p_ctor, var};
+use crate::build::{arm, ctor, match_, p_ctor, var};
 use crate::ir::*;
 use crate::opt::analysis::callgraph::CallGraph;
 
@@ -42,10 +42,10 @@ pub(crate) fn loopify_copies(input: &Module, m: &mut Module, origins: &mut Arena
             if !copies.callees.get(&id).is_some_and(|cs| cs.contains(&id)) {
                 continue;
             }
-            if !m.functions[id].suspends {
-                loopify_function(m, id);
-                continue;
-            }
+            // A call that does not wait does not switch tasks (`[task.basic]`), so a single copy
+            // that suspends becomes a direct loop just like an immediate one.
+            loopify_function(m, id);
+            continue;
         }
         share_loop(m, origins, &group);
     }
@@ -87,23 +87,9 @@ fn share_loop(m: &mut Module, origins: &mut ArenaMap<FnId, FnId>, group: &[FnId]
     if let Some(source) = source {
         origins.insert(driver, source);
     }
-    m.functions[driver].origin = origin.clone();
+    m.functions[driver].origin = origin;
     m.functions[driver].fails = fails;
     m.functions[driver].suspends = suspends;
-
-    // A suspending call spends one unit of the fiber's budget ([task.basic]). Pass the next
-    // arguments through a suspending call so this still happens, after evaluating them.
-    let pass = suspends.then(|| {
-        let f = m.declare(&format!("{name}: next"), false);
-        if let Some(source) = source {
-            origins.insert(f, source);
-        }
-        let arg = m.local("args", state);
-        m.define(f, vec![arg], state, var(arg));
-        m.functions[f].origin = origin;
-        m.functions[f].suspends = true;
-        f
-    });
 
     let mut arms = Vec::new();
     for &id in group {
@@ -132,10 +118,6 @@ fn share_loop(m: &mut Module, origins: &mut ArenaMap<FnId, FnId>, group: &[FnId]
         let mut body = std::mem::replace(&mut func.body, entry);
         rewrite_tail(&mut body, &|callee, args| {
             let next = ctor(*calls.get(&callee)?, std::mem::take(args));
-            let next = match pass {
-                Some(f) => call_suspends(f, vec![next]),
-                None => next,
-            };
             Some(Expr::Recur(vec![next]))
         });
         arms.push(arm(p_ctor(calls[&id], fields), body));

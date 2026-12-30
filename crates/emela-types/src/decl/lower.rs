@@ -6,18 +6,18 @@
 //! [`TypeRef`]: emela_resolve::hir::TypeRef
 
 use emela_resolve::hir::{
-    DefId, DefKind, EffectItem, EffectRef, EffectSet, EnumItem, ErrorSet, Fields, Item, Program,
-    Res, Span, TypeId, TypeItem, TypeKind, TypeParam, TypeRef,
+    DefId, DefKind, EffectItem, EffectRef, EffectSet, EnumItem, ErrorSet, Fields, ImplItem, Item,
+    Program, Res, Span, TypeId, TypeItem, TypeKind, TypeParam, TypeRef,
 };
 use la_arena::ArenaMap;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use smol_str::SmolStr;
 
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::infer::InferCtx;
 use crate::ty::{
-    IMMEDIATE, ParamKind, Row, RowElem, SetKind, Tag, Ty, TyConData, TyConId, TyConKind, TyCons,
-    TyParam,
+    IMMEDIATE, PURE, ParamKind, Row, RowElem, SetKind, Tag, Ty, TyConData, TyConId, TyConKind,
+    TyCons, TyParam,
 };
 
 /// What omitted `fails` and `uses` clauses on a function type mean, decided by where they are
@@ -61,17 +61,17 @@ pub(crate) struct Hidden {
     positive: Row,
     /// Likewise for invisible effect sets; included in the declared R.
     positive_uses: Row,
-    /// Whether invisible effect sets get an `Immediate` bound. Callbacks of external functions
-    /// must be Immediate (spec 9.5).
-    immediate: bool,
+    /// The bound of invisible effect sets: the callbacks of an external function are Immediate,
+    /// and those of a pure fn Pure (`[type.effect-bound]`).
+    bound: Option<&'static str>,
     /// The capability sets of the capability types in the parameter types, with the effects of
     /// each (`[type.rules]`). The result type of the function takes its sets from them.
     caps: Vec<(Vec<DefId>, Row)>,
 }
 
 impl Hidden {
-    /// `immediate` gives the invisible effect sets an `Immediate` bound.
-    pub(crate) fn new(base: usize, immediate: bool) -> Self {
+    /// `bound` is given to the invisible effect sets ([`IMMEDIATE`] or [`PURE`]).
+    pub(crate) fn new(base: usize, bound: Option<&'static str>) -> Self {
         Hidden {
             base,
             params: Vec::new(),
@@ -79,7 +79,7 @@ impl Hidden {
             in_param: [0, 0, 0],
             positive: Row::empty(),
             positive_uses: Row::empty(),
-            immediate,
+            bound,
             caps: Vec::new(),
         }
     }
@@ -148,8 +148,8 @@ impl Hidden {
         };
         let i = (self.base + self.params.len()) as u32;
         let mut param = TyParam::set(name);
-        if effects && self.immediate {
-            param.bounds.push(SmolStr::new(IMMEDIATE));
+        if effects && let Some(bound) = self.bound {
+            param.bounds.push(SmolStr::new(bound));
         }
         self.params.push(param);
         let row = Row::from_elems([RowElem::Bound(i)]);
@@ -176,6 +176,15 @@ pub struct DeclCaps {
     pub(crate) bound: Option<DefId>,
     /// The effects of each hidden set.
     pub(crate) effects: Vec<Vec<Tag>>,
+}
+
+impl DeclCaps {
+    /// The effects of the capabilities in the set type parameter `i` of the declaration, if it is
+    /// one of the hidden ones.
+    pub fn hidden_effects(&self, i: u32) -> Option<&[Tag]> {
+        let i = (i as usize).checked_sub(self.visible)?;
+        self.effects.get(i).map(Vec::as_slice)
+    }
 }
 
 /// Gives the capability sets in the field types of `owner` its hidden set type parameters
@@ -359,6 +368,7 @@ pub struct TyTable {
 impl TyTable {
     pub fn new(program: &Program) -> Self {
         let mut cons = TyCons::new();
+        cons.async_io = program.prelude_def("Async").zip(program.prelude_def("Io"));
         let mut by_def = ArenaMap::default();
         let mut def_of = ArenaMap::default();
         let bool_def = program.prelude_def("Bool");
@@ -621,7 +631,7 @@ impl TyTable {
     }
 
     /// The kinds of the `n` type parameters of `def`: a set where [`Self::set_kind`] says so
-    /// (the `E` and `R` of the built-in handler `Group[E, R]`, `[task.group]`).
+    /// (the `E` and `R` of the built-in handler `Tasks[E, R]`, `[task.group]`).
     pub(crate) fn param_kinds(&self, def: DefId, n: usize) -> Vec<ParamKind> {
         (0..n)
             .map(|i| match self.set_kind(def, i) {
@@ -629,6 +639,18 @@ impl TyTable {
                 None => ParamKind::Type,
             })
             .collect()
+    }
+
+    /// The kinds of the type parameters of an impl. Its head passes each of them to one type
+    /// parameter of the type, in order (`[trait.impl]`), so they are those of the type (`[type.fn]`).
+    pub(crate) fn impl_param_kinds(&self, program: &Program, item: &ImplItem) -> Vec<ParamKind> {
+        let n = item.type_params.len();
+        match item.self_ty.map(|ty| &program.types[ty].kind) {
+            Some(TypeKind::Path {
+                res: Res::Def(def), ..
+            }) => self.param_kinds(*def, n),
+            _ => vec![ParamKind::Type; n],
+        }
     }
 
     /// `None` for Bool and for definitions other than type, enum, error and handler.
@@ -678,11 +700,36 @@ impl TyTable {
         diags: &mut Vec<Diagnostic>,
     ) -> Ty {
         let kinds = vec![ParamKind::Type; params.len()];
+        self.lower_params(program, (params, &kinds), false, ty, diags)
+    }
+
+    /// Reads the type in the head of an impl, `Job[E]` (`[trait.impl]`), as [`Self::lower`] does,
+    /// but with set type parameters. `kinds` are those of the impl's type parameters
+    /// ([`Self::impl_param_kinds`]).
+    pub(crate) fn lower_head(
+        &self,
+        program: &Program,
+        params: &[DefId],
+        kinds: &[ParamKind],
+        ty: TypeId,
+        diags: &mut Vec<Diagnostic>,
+    ) -> Ty {
+        self.lower_params(program, (params, kinds), true, ty, diags)
+    }
+
+    fn lower_params(
+        &self,
+        program: &Program,
+        (params, kinds): (&[DefId], &[ParamKind]),
+        sets: bool,
+        ty: TypeId,
+        diags: &mut Vec<Diagnostic>,
+    ) -> Ty {
         let mut scope = Scope {
             params,
-            kinds: &kinds,
+            kinds,
             omitted: Omitted::Empty,
-            sets: false,
+            sets,
             self_ty: None,
             result_caps: None,
             quant: None,
@@ -765,14 +812,16 @@ impl TyTable {
             }
             // `use E1 + ... + En` (`[effect.use]`): the type of the capability values of those
             // effects, the same type as that of the expression `use E` for one. Name resolution
-            // has already reported a name that is not an effect.
+            // has already reported a name that is not an effect, and `check/host_use.rs` reports
+            // an effect that only the host provides.
             TypeKind::Cap(effects) => {
                 let mut tags = Vec::with_capacity(effects.len());
                 for effect in effects {
                     let Res::Def(def) = effect.res else {
                         return Ty::Error;
                     };
-                    if program.defs[def].kind != DefKind::Effect {
+                    if program.defs[def].kind != DefKind::Effect || program.is_provided_by_host(def)
+                    {
                         return Ty::Error;
                     }
                     match self.effect_tag(
@@ -835,6 +884,14 @@ impl TyTable {
         row
     }
 
+    /// Adds Io to `row` when `effect`, just added, is Async: every wait that Async stands for
+    /// reaches the host, so a set with Async has Io (`[effect.async]`).
+    fn add_implied_io(&self, effect: DefId, row: &mut Row) {
+        if let Some((_, io)) = self.cons.async_io.filter(|(a, _)| *a == effect) {
+            row.insert(RowElem::Tag(Tag::new(io)));
+        }
+    }
+
     /// The set of a `uses` clause. Effects become tags, set type parameters `RowElem::Bound`.
     pub(crate) fn lower_effect_set(
         &self,
@@ -856,6 +913,7 @@ impl TyTable {
                     {
                         row.insert(RowElem::Tag(tag));
                     }
+                    self.add_implied_io(def, &mut row);
                 }
                 DefKind::TypeParam => {
                     let Some(i) = scope.params.iter().position(|&p| p == def) else {
@@ -917,6 +975,7 @@ impl TyTable {
                         .map(|tp| program.defs[tp.def].name.clone())
                         .collect(),
                     handler,
+                    open: None,
                 },
             });
             return Some(Tag::with_args(effect, vec![Ty::Error; params.len()]));
@@ -929,11 +988,11 @@ impl TyTable {
             kinds: scope.kinds,
             omitted: Omitted::Empty,
             sets: scope.sets,
-            self_ty: None,
+            self_ty: scope.self_ty,
             result_caps: scope.result_caps,
             quant: None,
         };
-        // Set type parameters of built-in effects (the `E` and `R` of `TaskGroup[E, R]`) take sets,
+        // Set type parameters of built-in effects (the `E` and `R` of `Tasks[E, R]`) take sets,
         // written like set type arguments of named types (spec 8.1, 9.2).
         let args = args
             .iter()
@@ -1139,7 +1198,7 @@ impl TyTable {
     /// type parameters. Error sets are joined with `|`; effect sets are wrapped in braces. An empty
     /// `{}` fits either position. Anything else is E3007, and that element is skipped.
     #[allow(clippy::too_many_arguments)]
-    fn lower_set_arg(
+    pub(crate) fn lower_set_arg(
         &self,
         program: &Program,
         scope: &Scope<'_>,
@@ -1256,7 +1315,11 @@ impl TyTable {
             (DefKind::Error, SetKind::Errors) => Row::tag(def),
             (DefKind::Effect, SetKind::Effects) => {
                 match self.effect_tag(program, scope, def, args, span, None, diags) {
-                    Some(tag) => Row::of_tag(tag),
+                    Some(tag) => {
+                        let mut row = Row::of_tag(tag);
+                        self.add_implied_io(def, &mut row);
+                        row
+                    }
                     None => Row::empty(),
                 }
             }
@@ -1312,7 +1375,7 @@ fn decl_params(program: &Program, def: DefId, sets: &[Option<SetKind>]) -> Vec<T
                 .enumerate()
                 .map(|(i, tp)| {
                     let name = program.defs[tp.def].name.clone();
-                    // The set type parameters of a built-in handler (`Group[E, R]`).
+                    // The set type parameters of a built-in handler (`Tasks[E, R]`).
                     if sets.get(i).copied().flatten().is_some() {
                         return TyParam::set(name);
                     }
@@ -1332,8 +1395,8 @@ fn decl_params(program: &Program, def: DefId, sets: &[Option<SetKind>]) -> Vec<T
             match sets.get(i).copied().flatten() {
                 Some(kind) => {
                     let mut p = TyParam::set(name);
-                    if kind == SetKind::Effects && !immediate_bounds(program, tp).is_empty() {
-                        p.bounds.push(SmolStr::new(IMMEDIATE));
+                    if kind == SetKind::Effects {
+                        p.bounds.extend(set_bounds(program, tp));
                     }
                     p
                 }
@@ -1421,6 +1484,7 @@ pub(crate) fn with_traits(program: &Program, param: &mut TyParam, tp: &TypeParam
         if let Res::Def(t) = res
             && program.defs[t].kind == DefKind::Trait
             && program.prelude_def(IMMEDIATE) != Some(t)
+            && program.prelude_def(PURE) != Some(t)
             && !param.traits.contains(&t)
         {
             param.traits.push(t);
@@ -1429,9 +1493,18 @@ pub(crate) fn with_traits(program: &Program, param: &mut TyParam, tp: &TypeParam
     }
 }
 
-/// The spans of a type parameter's bounds that refer to the built-in Immediate.
-pub(crate) fn immediate_bounds(program: &Program, tp: &TypeParam) -> Vec<Span> {
-    prelude_bounds(program, tp, IMMEDIATE)
+/// The constraints on effect sets written on a type parameter (`[type.effect-bound]`).
+pub(crate) fn set_bounds(program: &Program, tp: &TypeParam) -> Vec<SmolStr> {
+    [IMMEDIATE, PURE]
+        .into_iter()
+        .filter(|name| !prelude_bounds(program, tp, name).is_empty())
+        .map(SmolStr::new)
+        .collect()
+}
+
+/// Whether a set type parameter is known to be Immediate: a Pure set is (`[type.effect-bound]`).
+pub fn is_immediate_param(param: &TyParam) -> bool {
+    param.bounds.iter().any(|b| b == IMMEDIATE || b == PURE)
 }
 
 /// The spans of a type parameter's bounds that refer to the Prelude's definition `name`.
@@ -1444,7 +1517,7 @@ pub(crate) fn prelude_bounds(program: &Program, tp: &TypeParam, name: &str) -> V
         .collect()
 }
 
-/// Whether an effect is a built-in effect of the bundled sources (`@intrinsic effect TaskGroup`,
+/// Whether an effect is a built-in effect of the bundled sources (`@intrinsic effect Tasks`,
 /// spec 11.2). Only built-in effects may have set type parameters and operation type parameters,
 /// and no handler may implement them (spec 8.1).
 pub(crate) fn is_intrinsic_effect(program: &Program, effect: DefId) -> bool {
@@ -1474,6 +1547,10 @@ pub fn is_immediate_effect(program: &Program, effect: DefId) -> bool {
 /// The set kind of each type parameter of a named type declaration (`None` if not a set). Keyed
 /// by type and enum definitions.
 pub(crate) type DeclSets = ArenaMap<DefId, Vec<Option<SetKind>>>;
+
+/// The type parameters of declarations, by their positions, whose kinds are not known yet
+/// ([`decl_sets`]).
+type Undecided = FxHashSet<(DefId, usize)>;
 
 /// Decides type parameter kinds from where they are used (spec 9.2). A type parameter written only
 /// in `fails` or `uses` clauses is a set; otherwise an ordinary type (written both as a value type
@@ -1508,7 +1585,7 @@ fn classify_sets(
 
 /// Decides like [`classify_sets`], also counting the set type arguments of built-in effects in a
 /// fn's own `uses` clause (the `E` and `R` of
-/// `fn crawl[E, R](tasks: use TaskGroup[E, R]) -> ()`, `[task.group]`).
+/// `fn crawl[E, R](tasks: use Tasks[E, R]) -> ()`, `[task.group]`).
 fn classify_fn_sets(
     program: &Program,
     decls: &DeclSets,
@@ -1557,14 +1634,11 @@ fn mark_all(
     params: &[DefId],
     types: impl IntoIterator<Item = TypeId>,
 ) -> Vec<(bool, Option<SetKind>)> {
-    let mut marks = Marks {
-        in_type: vec![false; params.len()],
-        in_set: vec![None; params.len()],
-    };
+    let mut marks = Marks::new(params.len());
     for ty in types {
         mark_params(program, decls, params, ty, &mut marks);
     }
-    marks.in_type.into_iter().zip(marks.in_set).collect()
+    marks.into_iter().collect()
 }
 
 pub(crate) struct Marks {
@@ -1573,6 +1647,18 @@ pub(crate) struct Marks {
 }
 
 impl Marks {
+    fn new(params: usize) -> Self {
+        Marks {
+            in_type: vec![false; params],
+            in_set: vec![None; params],
+        }
+    }
+
+    /// Of each type parameter, whether it is written as a type, and the set that it is written as.
+    fn into_iter(self) -> impl Iterator<Item = (bool, Option<SetKind>)> {
+        self.in_type.into_iter().zip(self.in_set)
+    }
+
     fn set(&mut self, i: usize, kind: SetKind) {
         self.in_set[i].get_or_insert(kind);
     }
@@ -1581,6 +1667,19 @@ impl Marks {
 fn mark_params(
     program: &Program,
     decls: &DeclSets,
+    params: &[DefId],
+    ty: TypeId,
+    marks: &mut Marks,
+) {
+    mark_params_in(program, decls, None, params, ty, marks);
+}
+
+/// [`mark_params`]. A type parameter passed bare to one in `undecided` is not marked: what that one
+/// is decides it ([`decl_sets`]).
+fn mark_params_in(
+    program: &Program,
+    decls: &DeclSets,
+    undecided: Option<&Undecided>,
     params: &[DefId],
     ty: TypeId,
     marks: &mut Marks,
@@ -1598,7 +1697,15 @@ fn mark_params(
                 Res::Def(def) => decls.get(*def),
                 _ => None,
             };
+            let pending = |j: usize| matches!(res, Res::Def(def) if undecided.is_some_and(|u| u.contains(&(*def, j))));
             for (j, &a) in args.iter().enumerate() {
+                if pending(j)
+                    && let TypeKind::Path { res, args } = &program.types[a].kind
+                    && args.is_empty()
+                    && position(res).is_some()
+                {
+                    continue;
+                }
                 // A type parameter written as a set type argument is a set.
                 if let Some(kind) = sets.and_then(|s| s.get(j).copied().flatten())
                     && let TypeKind::Path { res, args } = &program.types[a].kind
@@ -1608,12 +1715,12 @@ fn mark_params(
                     marks.set(i, kind);
                     continue;
                 }
-                mark_params(program, decls, params, a, marks);
+                mark_params_in(program, decls, undecided, params, a, marks);
             }
         }
         TypeKind::Tuple(elems) => {
             for &e in elems {
-                mark_params(program, decls, params, e, marks);
+                mark_params_in(program, decls, undecided, params, e, marks);
             }
         }
         TypeKind::Fn {
@@ -1623,10 +1730,10 @@ fn mark_params(
             uses,
         } => {
             for &p in fn_params {
-                mark_params(program, decls, params, p, marks);
+                mark_params_in(program, decls, undecided, params, p, marks);
             }
             if let Some(ret) = ret {
-                mark_params(program, decls, params, *ret, marks);
+                mark_params_in(program, decls, undecided, params, *ret, marks);
             }
             for (res, _) in fails.iter().flat_map(|f| &f.items) {
                 if let Some(i) = position(res) {
@@ -1634,7 +1741,7 @@ fn mark_params(
                 }
             }
             for item in uses.iter().flat_map(|u| &u.items) {
-                mark_effect(program, decls, params, item, marks);
+                mark_effect_in(program, decls, undecided, params, item, marks);
             }
         }
         TypeKind::ErrorSet(set) => {
@@ -1646,12 +1753,12 @@ fn mark_params(
         }
         TypeKind::EffectSet(set) => {
             for item in &set.items {
-                mark_effect(program, decls, params, item, marks);
+                mark_effect_in(program, decls, undecided, params, item, marks);
             }
         }
         TypeKind::Cap(effects) => {
             for effect in effects {
-                mark_effect(program, decls, params, effect, marks);
+                mark_effect_in(program, decls, undecided, params, effect, marks);
             }
         }
         TypeKind::SelfType | TypeKind::Unit | TypeKind::Missing => {}
@@ -1660,10 +1767,11 @@ fn mark_params(
 
 /// Elements of an effect set. A type parameter itself is a set; an effect's type arguments (the
 /// `S` of `State[S]`, spec 8.1) are ordinary types, except at the set type parameters of a
-/// built-in effect (the `E` and `R` of `TaskGroup[E, R]`).
-pub(crate) fn mark_effect(
+/// built-in effect (the `E` and `R` of `Tasks[E, R]`).
+fn mark_effect_in(
     program: &Program,
     decls: &DeclSets,
+    undecided: Option<&Undecided>,
     params: &[DefId],
     item: &EffectRef,
     marks: &mut Marks,
@@ -1684,12 +1792,12 @@ pub(crate) fn mark_effect(
             mark_set_arg(program, &position, kind, a, marks);
             continue;
         }
-        mark_params(program, decls, params, a, marks);
+        mark_params_in(program, decls, undecided, params, a, marks);
     }
 }
 
-/// Type parameters written in a set type argument of a built-in effect (`TaskGroup[E, R]`,
-/// `TaskGroup[E | Timeout, { R, Log }]`) are sets of that kind.
+/// Type parameters written in a set type argument of a built-in effect (`Tasks[E, R]`,
+/// `Tasks[E | Timeout, { R, Log }]`) are sets of that kind.
 fn mark_set_arg(
     program: &Program,
     position: &dyn Fn(&Res) -> Option<usize>,
@@ -1739,7 +1847,7 @@ fn decl_sets(program: &Program) -> DeclSets {
         .collect();
     let mut sets = DeclSets::default();
     // Built-in effects decide the kinds of their type parameters from the signatures of their
-    // operations and handler members, like the field types of a type (`TaskGroup[E, R]`,
+    // operations and handler members, like the field types of a type (`Tasks[E, R]`,
     // `[task.group]`). Other effects take ordinary types only (E4009, `[effect.decl]`).
     for (def, _) in program.defs.iter() {
         if !is_intrinsic_effect(program, def) {
@@ -1747,24 +1855,55 @@ fn decl_sets(program: &Program) -> DeclSets {
         }
         let params = type_param_defs(program, def);
         let types = effect_param_types(program, def);
-        let kinds = classify_sets(program, &sets, &params, types);
+        let kinds = mark_all(program, &sets, &params, types)
+            .into_iter()
+            .zip(&params)
+            .map(|((in_type, in_set), &p)| match (in_type, in_set) {
+                (true, _) => None,
+                // The `E` of `Generator` is an error set that only the `fails` of its operation
+                // mentions (`[api.std.generator]`).
+                (false, None) if fails_with(program, def, p) => Some(SetKind::Errors),
+                (false, set) => set,
+            })
+            .collect();
         sets.insert(def, kinds);
+    }
+    // A type parameter is undecided until something other than another undecided one says what it
+    // is: a type parameter passed to an undecided one counts neither as a type nor as a set. A
+    // declaration can so pass its set type parameter to itself and through others, in any order.
+    let mut undecided: Undecided = FxHashSet::default();
+    for (def, params, _) in &decls {
+        undecided.extend((0..params.len()).map(|i| (*def, i)));
+        sets.insert(*def, vec![None; params.len()]);
     }
     loop {
         let mut changed = false;
         for (def, params, types) in &decls {
-            let kinds = classify_sets(program, &sets, params, types.iter().copied());
-            if sets.get(*def) != Some(&kinds) {
-                sets.insert(*def, kinds);
-                changed = true;
+            let mut marks = Marks::new(params.len());
+            for &ty in types {
+                mark_params_in(program, &sets, Some(&undecided), params, ty, &mut marks);
+            }
+            for (i, (in_type, in_set)) in marks.into_iter().enumerate() {
+                if !in_type && in_set.is_none() {
+                    continue;
+                }
+                // A type wins over a set (the use as a set is then reported), so what is
+                // decided changes at most once more.
+                let kind = if in_type { None } else { in_set };
+                changed |= undecided.remove(&(*def, i));
+                changed |= std::mem::replace(&mut sets[*def][i], kind) != kind;
             }
         }
         if !changed {
-            break;
+            if undecided.is_empty() {
+                break;
+            }
+            // Those left are not used, or passed only to each other: ordinary types.
+            undecided.clear();
         }
     }
     // Built-in handlers decide them from the effects they implement and the parameters of their
-    // init (`Group[E, R]: TaskGroup[E, R]`, `[task.group]`). They are the only handlers with set
+    // init (`Tasks[E, R]: Tasks[E, R]`, `[task.group]`). They are the only handlers with set
     // type parameters.
     for (def, _) in program.defs.iter() {
         let Some(Item::Handler(h)) = program.item(def) else {
@@ -1792,6 +1931,22 @@ fn decl_sets(program: &Program) -> DeclSets {
         }
     }
     sets
+}
+
+/// Whether an operation of `effect` writes its type parameter `param` in its `fails`.
+fn fails_with(program: &Program, effect: DefId, param: DefId) -> bool {
+    let Some(Item::Effect(e)) = program.item(effect) else {
+        return false;
+    };
+    e.ops.iter().any(|&op| match program.item(op) {
+        Some(Item::Op(o)) => o
+            .sig
+            .fails
+            .iter()
+            .flat_map(|f| &f.items)
+            .any(|item| item.0 == Res::Def(param)),
+        _ => false,
+    })
 }
 
 /// The type expressions of an effect where its type parameters are written (`[effect.decl]`):

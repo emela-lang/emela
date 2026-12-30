@@ -1,7 +1,7 @@
 # Results of task functions that a target may hold by value: records and tuples of numbers. `start`
 # has one implementation for every result type, which takes the result as a reference. No task here
 # with such a result is joined, since a join boxes the type everywhere.
-import Std.Task.{Task}
+import Std.Task.{Tasks}
 
 error Boom
 
@@ -10,7 +10,7 @@ effect Tick {
 }
 
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() { () }
 }
 
 type Meters(value: Float)
@@ -39,7 +39,7 @@ fn body(x: Float) -> Body {
 }
 
 # A number that is no address, so taking it for a reference fails.
-fn steps() -> Steps uses { Tick } {
+fn steps() -> Steps uses { Tick, Io } {
   tick <- Tick
   tick.tick()
   dbg("steps")
@@ -47,8 +47,8 @@ fn steps() -> Steps uses { Tick } {
 }
 
 ## Tasks whose functions do not suspend.
-fn plain() -> () fails Boom uses { Async } {
-  with tasks = Task.Group() {
+fn plain() -> () fails Boom uses { Async, Io } {
+  with tasks = Tasks() {
     tasks.start(pair)
     tasks.start(|| flags(True))
     tasks.start(|| {
@@ -72,15 +72,15 @@ fn plain() -> () fails Boom uses { Async } {
 }
 
 ## Tasks that may suspend.
-fn suspending() -> () uses { Async } {
-  with Ticks, tasks = Task.Group() {
+fn suspending() -> () uses { Async, Io } {
+  with Ticks, tasks = Tasks() {
     tasks.start(steps)
     dbg(tasks.start(|| 7).join())
     ()
   }
 }
 
-fn main() -> () fails Boom uses { Async } {
+fn main() -> () fails Boom uses { Async, Io } {
   plain()
   suspending()
   p = pair()

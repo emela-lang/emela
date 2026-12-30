@@ -28,7 +28,7 @@ pub fn app(request: Request) -> Response {
 Each request is a separate launch, and launches share no memory. A `with` inside `app` runs its `init` and `release` once per request. So:
 
 - Don't look for a global mutable variable or a long-lived in-memory store; there is none.
-- Keep the routing logic pure over a `State[Store]` and test it with `State.run`.
+- Keep the routing logic pure over a `State[Store]` and test it with an item `State(...)`.
 - For data that must survive across requests, load and save it in `app` (a file through `FileSystem`, or an external service through `Http`). Say in your answer that this is the design and that concurrent requests can race on a file.
 
 ```emela
@@ -37,8 +37,10 @@ fn handle(req: Request) -> Response uses { State[Store] } { ... }
 @test
 fn creates_a_todo() {
   req = Request.new(Post, "http://localhost/todos")
-  (res, store) = State.run(empty_store(), || handle(Request(body: "{\"title\":\"milk\"}", ..req)))
-  assert res.status == 201
+  with State(empty_store()) {
+    res = handle(Request(body: "{\"title\":\"milk\"}", ..req))
+    assert res.status == 201
+  }
 }
 ```
 

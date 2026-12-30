@@ -1,0 +1,21 @@
+---
+source: crates/emela-types/tests/handlers/field_capability.rs
+expression: "run(r#\"\nfn pure(f: fn() -> Int uses {}) -> Int { f() }\n\nfn next(c: use Counter) -> Int { c.next() }\n\nfn declared(c: use Counter) -> Int uses {} { with Holder(c:) { 0 } }\n\nfn also_declared(c: use Counter) -> Int uses {} { c.next() }\n\nfn not_empty() -> Int {\n  with c = Fixed {\n    pure(|| with Holder(c:) { 0 })\n  }\n}\n\nfn immediate() -> Int {\n  with c = Fixed {\n    on_click(|| with Holder(c:) { 0 }) + on_click(|| with Waiter(s: c) { 0 })\n  }\n}\n\nhandler Clicks(c: use Counter, s: use Slow): Probe {\n  init(c: use Counter, s: use Slow) { Self(c:, s:) }\n  fn get() {\n    a = on_click(|| self.c.next())\n    b = on_click(|| next(self.c))\n    d = on_click(|| with Holder(c: self.c) { 0 })\n    e = on_click(|| with Waiter(s: self.s) { 0 })\n    a + b + d + e\n  }\n}\n\"#)"
+---
+on_click: ∀ R: Immediate, E(f). fn(fn() -> Int fails E(f) uses { R }) -> Int fails E(f) uses { R }
+  f: fn() -> Int fails '1 uses { '0 }
+pure: ∀ E(f). fn(fn() -> Int fails E(f) uses {}) -> Int fails E(f)
+  f: fn() -> Int fails '0
+next: fn(use Counter) -> Int uses { c }
+  c: use Counter
+declared: fn(use Counter) -> Int uses { c }
+  c: use Counter
+also_declared: fn(use Counter) -> Int uses { c }
+  c: use Counter
+not_empty: fn() -> Int
+  c: use Counter + Slow
+immediate: fn() -> Int
+  c: use Counter + Slow
+`|| with Holder(c:) { 0 }` effect set mismatch: expected `uses {}`, found `uses { c }`
+`on_click` NotImmediate { effects: ["Slow"], sets: [], required: Bound { param: "R", callee: "on_click" } }
+`on_click(|| with Waiter(s: self.s) { 0 })` SuspendingFnOp { op: "get", call: Fn { callee: Some("on_click"), effects: ["Slow"] } }

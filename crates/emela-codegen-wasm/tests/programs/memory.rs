@@ -102,8 +102,8 @@ effect Retry {
 }
 
 handler Retrying: Retry {
-  suspend fn go(resume) {
-    resume(1)
+  fn go() {
+    1
   }
 }
 
@@ -145,9 +145,9 @@ effect Retry {
 }
 
 handler Retrying: Retry {
-  suspend fn go(resume) {
+  fn go() {
     (use Clock).sleep(1)
-    resume(1)
+    1
   }
 }
 
@@ -359,6 +359,68 @@ fn core_module<'a>(bytes: &'a [u8]) -> CoreModule<'a> {
         bodies,
         globals,
         data: data.expect("the core module has a data section"),
+    }
+}
+
+#[test]
+fn a_record_with_many_references_is_taken_apart_in_a_call() {
+    // Each round takes a string out of the record `p` twice. The first time the round still holds
+    // `p`: the record stays whole, and its string is not overwritten by those of `q`. The second
+    // time is the last use of `p`: the runtime frees the cell and the other three strings.
+    const SRC: &str = r##"
+type Parts(a: String, b: String, c: String, d: String)
+
+fn parts(n: Int, dots: Int) -> Parts {
+  turned(Parts("a#{n}", "b#{n}", "c#{n}", "d#{n}"), dots)
+}
+
+fn turned(p: Parts, n: Int) -> Parts {
+  if n == 0 { p } else { turned(Parts(p.b, p.c, p.d, "#{p.a}."), n - 1) }
+}
+
+fn last(p: Parts, n: Int) -> String {
+  if n == 0 { p.c } else { last(turned(p, 1), n - 1) }
+}
+
+fn rounds(n: Int, right: Int) -> Int {
+  if n == 0 {
+    right
+  } else {
+    p = parts(n, 4)
+    first = last(p, n / 100000) == "c#{n}."
+    q = parts(n + 10000, 4)
+    second = last(p, 4) == "c#{n}.."
+    third = last(q, 1) == "d#{n + 10000}."
+    rounds(n - 1, if first && second && third { right + 1 } else { right })
+  }
+}
+
+fn main() {
+  dbg(rounds(20000, 0))
+}
+"##;
+    let bytes = compile_checked(SRC);
+    assert!(
+        core_module(&bytes).bodies.iter().any(|ops| {
+            // The slot is emptied before the cell is freed.
+            ops.windows(5).any(|ops| {
+                matches!(
+                    ops,
+                    [
+                        Operator::LocalGet { local_index: 0 },
+                        Operator::LocalGet { local_index: 1 },
+                        Operator::I32Add,
+                        Operator::I32Const { value: 0 },
+                        Operator::I32Store { .. },
+                    ]
+                )
+            })
+        }),
+        "the module has no function that takes a slot out"
+    );
+    if wasmtime().is_some() {
+        let run = run_limited_bytes("memory-unpack", &bytes);
+        assert_eq!((run.code, run.stderr.as_str()), (0, "20000\n"));
     }
 }
 
@@ -727,10 +789,10 @@ fn short_lived_fibers_reuse_their_records() {
     run_limited(
         "memory-fibers",
         r#"
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 
 fn round(i: Int) -> Int uses { Async } {
-  with tasks = Task.Group() {
+  with tasks = Tasks() {
     hs = List.map(List.range(0, 20), |j| tasks.start(|| i + j))
     List.fold(hs, 0, |acc, h| acc + h.join())
   }
@@ -756,10 +818,10 @@ fn many_short_lived_fibers_keep_the_same_bound() {
     run_limited(
         "memory-many-fibers",
         r#"
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 
 fn round(i: Int) -> Int uses { Async } {
-  with tasks = Task.Group() {
+  with tasks = Tasks() {
     hs = List.map(List.range(0, 20), |j| tasks.start(|| i + j))
     List.fold(hs, 0, |acc, h| acc + h.join())
   }
@@ -785,13 +847,13 @@ fn suspended_children_reuse_their_records() {
     run_limited(
         "memory-suspended-fibers",
         r#"
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.Clock.{Clock, TestClock}
 import Std.Instant.{Instant}
 import Std.State.{State}
 
 fn round(i: Int) -> Int uses { Async, Clock } {
-  with tasks = Task.Group() {
+  with tasks = Tasks() {
     hs = List.map(List.range(0, 20), |j| {
       tasks.start(|| {
         (use Clock).sleep(1)
@@ -830,7 +892,7 @@ fn a_failed_scope_releases_the_body_input() {
     run_limited(
         "memory-scope-body-failure",
         r#"
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.Exit.{Exit, Failure, Success}
 
 error Big(
@@ -846,8 +908,8 @@ error Big(
   j: String,
 )
 
-fn round(k: Int) -> () fails Big {
-  with tasks = Task.Group() {
+fn round(k: Int) -> () fails Big uses { Async } {
+  with tasks = Tasks() {
     h = tasks.start(|| 1)
     x = h.join()
     fail Big(a: "a", b: "b", c: "c", d: "d", e: "e", f: "f", g: "g", h: "h", i: "i", j: "j")
@@ -893,10 +955,10 @@ effect Retry {
 }
 
 handler Retrying: Retry {
-  suspend fn go(resume) {
+  fn go() {
     (use Clock).sleep(1)
     (use Clock).sleep(1)
-    resume(1)
+    1
   }
 }
 
@@ -931,13 +993,13 @@ fn a_closing_scope_releases_its_closer_wait() {
     run_limited(
         "memory-scope-closer",
         r#"
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.Clock.{Clock, TestClock}
 import Std.Instant.{Instant}
 import Std.State.{State}
 
 fn round(i: Int) -> Int uses { Async, Clock } {
-  with tasks = Task.Group() {
+  with tasks = Tasks() {
     h = tasks.start(|| {
       (use Clock).sleep(1)
       1
@@ -975,7 +1037,7 @@ fn semaphores_and_queues_free_their_values_and_lines() {
     run_limited(
         "memory-semaphore-queue",
         r#"
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.Queue.{Queue, QueueClosed}
 import Std.Semaphore.{Semaphore}
 
@@ -996,7 +1058,7 @@ fn round(i: Int) -> Int uses { Async } {
       left.offer("also left #{i}")
       left.close()
     }
-    with tasks = Task.Group() {
+    with tasks = Tasks() {
       tasks.start(|| {
         List.range(0, 20).each(|j| q.offer("value #{i} #{j}"))
         q.close()

@@ -1,9 +1,10 @@
-exit: 130
+exit: 101
 --- stdout
 after wait 7
 now 7
 release res
-not resuming
+waiting
 release res
 --- stderr
-interrupted
+defect: deadlock
+note: the body waits in `take` of `d`

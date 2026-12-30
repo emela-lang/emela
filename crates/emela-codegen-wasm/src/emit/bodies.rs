@@ -7,6 +7,13 @@ impl Builder<'_> {
 
     pub(super) fn finish(&mut self) -> (Vec<u8>, layout::Layout) {
         let mut module = WasmModule::new();
+        assert_eq!(self.defs.len(), self.bodies.len());
+        let bodies = std::mem::take(&mut self.bodies);
+        let merged = merge::merge(
+            self.imports.len() as u32,
+            self.defs.iter().copied().zip(bodies),
+        );
+        let index = |function: u32| merged.index[function as usize];
 
         let mut types = TypeSection::new();
         for (params, results) in &self.types {
@@ -23,7 +30,7 @@ impl Builder<'_> {
         }
 
         let mut functions = FunctionSection::new();
-        for ty in &self.defs {
+        for (ty, _) in &merged.functions {
             functions.function(*ty);
         }
         module.section(&functions);
@@ -79,23 +86,23 @@ impl Builder<'_> {
         exports.export(
             &format!("[async-lift]{entry}"),
             ExportKind::Func,
-            self.entry_index,
+            index(self.entry_index),
         );
         exports.export(
             &format!("[callback][async-lift]{entry}"),
             ExportKind::Func,
-            self.callback_index,
+            index(self.callback_index),
         );
         // An imported function returning a list (`get-environment`, `get-directories`) makes the
         // host allocate the result in our linear memory through `cabi_realloc` (the canonical
         // ABI's realloc).
         if let Some(&realloc) = self.rt.get("cabi_realloc") {
-            exports.export("cabi_realloc", ExportKind::Func, realloc);
+            exports.export("cabi_realloc", ExportKind::Func, index(realloc));
         }
         module.section(&exports);
 
         if !self.table_funcs.is_empty() {
-            let funcs = self.table_funcs.clone();
+            let funcs = self.table_funcs.iter().map(|&f| index(f)).collect();
             let mut elements = ElementSection::new();
             elements.segment(wasm_encoder::ElementSegment {
                 mode: wasm_encoder::ElementMode::Active {
@@ -108,8 +115,8 @@ impl Builder<'_> {
         }
 
         let mut code = CodeSection::new();
-        for body in &self.bodies {
-            code.function(body);
+        for (_, body) in &merged.functions {
+            code.raw(body);
         }
         module.section(&code);
 
@@ -130,9 +137,10 @@ impl Builder<'_> {
                 continue;
             }
             if !self.keeps_body(id, f) {
-                // The index space keeps every function (calls and table entries name it), but a
-                // body the entry cannot reach costs three bytes instead of its code. A const is
-                // always kept, so this one is not a const and has a single body.
+                // Every function has an index here (calls and table entries name it), but a body
+                // the entry cannot reach is a stub instead of its code, and `merge` leaves one stub
+                // for each type. A const is always kept, so this one is not a const and has a
+                // single body.
                 bodies.push(runtime::stub());
                 continue;
             }
@@ -311,81 +319,105 @@ impl Builder<'_> {
         func
     }
 
-    pub(super) fn emit_entry(&mut self, entry: &Run) {
+    /// Reserves, for each entry that may suspend, the function that a launch runs (`launch::run`): the
+    /// table index of `() -> ()`. An entry that does not suspend is called where it stands.
+    pub(super) fn entry_thunks(&mut self, entry: &Run) -> Vec<Option<u32>> {
+        let thunk = |id: FnId, b: &mut Self| {
+            b.launched(id).then(|| {
+                let ty = b.ty(Vec::new(), Vec::new());
+                let index = b.imports.len() as u32 + b.defs.len() as u32;
+                b.defs.push(ty);
+                b.table_funcs.push(index);
+                b.table_funcs.len() as u32 - 1
+            })
+        };
+        (entry.roots().into_iter())
+            .map(|id| thunk(id, self))
+            .collect()
+    }
+
+    fn launched(&self, id: FnId) -> bool {
+        self.m.functions[id].suspends && !self.scheduler.is_empty()
+    }
+
+    /// The bodies of [`Builder::entry_thunks`], in the same order.
+    pub(super) fn emit_entry_thunks(&mut self, entry: &Run) {
+        for id in entry.roots() {
+            if !self.launched(id) {
+                continue;
+            }
+            let mut func = WasmFunction::new(Vec::<(u32, ValType)>::new());
+            {
+                let ins = &mut func.instructions();
+                self.call_entry(ins, id);
+                ins.end();
+            }
+            self.bodies.push(func);
+        }
+    }
+
+    /// Calls the entry `id` and gives up its result.
+    fn call_entry(&mut self, ins: &mut InstructionSink, id: FnId) {
+        if self.service {
+            // The request (`http_box`, [`Builder::emit_entry`]).
+            ins.i32_const(self.request_cell as i32);
+            ins.i32_load(mem(0, 4));
+        }
+        let index = self.fn_index(id);
+        ins.call(index);
+        let ret = self.repr(self.m.functions[id].ret);
+        self.drop_result(ins, ret);
+    }
+
+    /// Runs the entry `id`, as a launch if it may suspend. What it ends with is pending.
+    fn run_entry(&mut self, ins: &mut InstructionSink, id: FnId, thunk: Option<u32>) {
+        if self.sus.is_some() {
+            // The notes belong to the result of the run before, which has been reported.
+            ins.call(self.rt("notes_clear"));
+        }
+        match thunk {
+            Some(table) => {
+                let ret = self.repr(self.m.functions[id].ret);
+                ins.i32_const(table as i32);
+                ins.i32_const(i32::from(ret == Repr::Ref));
+                ins.call(self.rt("run"));
+            }
+            None => self.call_entry(ins, id),
+        }
+    }
+
+    pub(super) fn emit_entry(&mut self, entry: &Run, thunks: &[Option<u32>]) {
         let mut func = WasmFunction::new(Vec::<(u32, ValType)>::new());
         {
             let ins = &mut func.instructions();
             match entry {
-                Run::Main(Some(id)) => {
-                    let index = self.fn_index(*id);
-                    let ret = self.repr(self.m.functions[*id].ret);
-                    if self.sus.is_some() {
-                        let begin = self.rt("fb_root_begin");
-                        ins.call(begin);
-                    }
-                    ins.call(index);
-                    self.drop_result(ins, ret);
-                    if self.sus.is_some() {
-                        let root = self.rt("fb_root_run");
-                        ins.call(root);
-                    }
-                }
+                Run::Main(Some(id)) => self.run_entry(ins, *id, thunks[0]),
                 Run::Main(None) => {}
                 Run::Service(service) => {
                     // One request: the launch, then the response (`runtime/wasi/http.rs`). A
                     // launch that ended interrupted leaves no response; its unwinding is not
                     // carried to the next request.
                     if let Some(id) = service {
-                        let index = self.fn_index(*id);
-                        let ret = self.repr(self.m.functions[*id].ret);
                         // `Incoming` is a counted reference: the handle goes in a box.
+                        self.request_cell = self.alloc_static(4);
+                        ins.i32_const(self.request_cell as i32);
                         ins.local_get(0);
                         ins.call(self.rt("http_box"));
-                        if self.sus.is_some() {
-                            let begin = self.rt("fb_root_begin");
-                            ins.call(begin);
-                        }
-                        ins.call(index);
-                        self.drop_result(ins, ret);
-                        if self.sus.is_some() {
-                            let root = self.rt("fb_root_run");
-                            ins.call(root);
-                        }
+                        ins.i32_store(mem(0, 4));
+                        self.run_entry(ins, *id, thunks[0]);
                     }
-                    // The run's result is a counted value (`fb_finish_run` put it back into the
-                    // global). Release it before the next request starts.
-                    ins.global_get(G_DEFECT);
-                    ins.call(self.rt("drop"));
-                    ins.global_get(G_FAILURE);
-                    ins.call(self.rt("drop"));
-                    ins.i32_const(0);
-                    ins.global_set(G_DEFECT);
-                    ins.i32_const(0);
-                    ins.global_set(G_FAILURE);
+                    // Release the run's result before the next request starts.
+                    for global in [G_DEFECT, G_FAILURE] {
+                        ins.global_get(global);
+                        ins.call(self.rt("drop"));
+                        ins.i32_const(0);
+                        ins.global_set(global);
+                    }
                     ins.call(self.rt("http_respond"));
                 }
                 Run::Tests(tests) => {
-                    for (name, id) in tests {
-                        // Each test is a run of its own: the previous one may have stalled.
-                        if let Some(plan) = &self.sus
-                            && plan.unwinding != 0
-                        {
-                            ins.i32_const(plan.unwinding as i32);
-                            ins.i32_const(0);
-                            ins.i32_store(mem(0, 4));
-                        }
-                        let index = self.fn_index(*id);
-                        let ret = self.repr(self.m.functions[*id].ret);
-                        if self.sus.is_some() {
-                            let begin = self.rt("fb_root_begin");
-                            ins.call(begin);
-                        }
-                        ins.call(index);
-                        self.drop_result(ins, ret);
-                        if self.sus.is_some() {
-                            let root = self.rt("fb_root_run");
-                            ins.call(root);
-                        }
+                    for ((name, id), thunk) in tests.iter().zip(thunks) {
+                        self.run_entry(ins, *id, *thunk);
                         let name = self.string_literal(name.as_bytes());
                         ins.i32_const(name as i32);
                         ins.call(self.rt("test_result"));

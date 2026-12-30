@@ -41,6 +41,8 @@ syntax match emelaFunctionCall "\<[a-z_]\w*\ze("
 
 syntax keyword emelaInclude      import nextgroup=emelaModulePath skipwhite
 syntax keyword emelaStorageClass pub opaque suspend
+" `pure` is a keyword only before `fn` or `suspend fn` ([kw.contextual]).
+syntax match emelaStorageClass "\<pure\ze\s\+\%(suspend\s\+\)\?fn\>"
 syntax keyword emelaKeyword      fn nextgroup=emelaFuncDecl skipwhite
 syntax keyword emelaKeyword      const nextgroup=emelaConstDecl skipwhite
 syntax keyword emelaKeyword      impl
@@ -48,7 +50,7 @@ syntax keyword emelaStructure    type enum error trait nextgroup=emelaTypeDecl s
 syntax keyword emelaEffectDecl   effect handler layer nextgroup=emelaTypeDecl skipwhite
 
 syntax match emelaModulePath "\<\u[A-Za-z0-9]*\%(\.\u[A-Za-z0-9]*\)*" contained
-syntax match emelaFuncDecl   "\<[a-z_]\w*\>" contained nextgroup=emelaTypeParams
+syntax match emelaFuncDecl   "\<[a-z_]\w*\>" contained nextgroup=emelaTypeParams,emelaDelegationBy skipwhite
 syntax match emelaConstDecl  "\<\u[A-Z0-9_]*\>" contained
 syntax match emelaTypeDecl   "\<\u\w*\>" contained nextgroup=emelaTypeParams
 
@@ -61,18 +63,20 @@ syntax match emelaTypeParamDecl "\%([[,]\s*\)\@<=\<\u\w*\>" contained
 " ---------------------------------------------------------------------------
 " Expressions (spec 3.1)
 
-syntax keyword emelaConditional if else match where
+" `ensure` and `instead` are names in a module without the experimental feature `ensure`, which
+" this file cannot tell; they are shown as the keywords that they are with it.
+syntax keyword emelaConditional if else match where ensure instead
 syntax keyword emelaException   fail escape
 syntax keyword emelaEffect      use with
 syntax keyword emelaStatement   assert
-syntax keyword emelaRepeat      loop
+syntax keyword emelaRepeat      loop for break
 syntax keyword emelaSelf        self Self
 
 " `as` is reserved without syntax in 0.20, and the words of spec 3.3 have no syntax at all.
-" Writing any of them is an error. Until 0.30, `finally`, `break`, `continue`, `for`, `null`,
-" `nil` and `typeof` are names with the warning W1001; they are shown as reserved already.
+" Writing any of them is an error. Until 0.30, `finally`, `continue`, `null`, `nil`
+" and `typeof` are names with the warning W1001; they are shown as reserved already.
 syntax keyword emelaReserved as var return while let mut in do try catch throw async
-      \ yield defer macro mod finally break continue for null nil typeof
+      \ defer macro mod finally continue null nil typeof
 
 " Contextual words (spec 3.2). They are keywords only in the position shown; elsewhere they are
 " ordinary names. In each pattern, the word would be a syntax error as a name.
@@ -82,6 +86,8 @@ syntax match emelaContextual "\<\%(fails\|uses\)\ze\s\+[A-Z{]"
 syntax match emelaContextual "\<derive\ze\s\+\u"
 "   init { ... } and release { ... } in a handler
 syntax match emelaContextual "\<\%(init\|release\)\ze\s*{"
+"   fn name by e in an impl or a handler
+syntax match emelaDelegationBy "\<by\>" contained
 
 " Bool constructors (spec 3.4) and the empty tuple.
 syntax keyword emelaBoolean True False
@@ -92,7 +98,7 @@ syntax match emelaUnit "\w\@<!()"
 " Annotations (spec 3.5)
 
 syntax match emelaAnnotationOther "@\h\w*"
-syntax match emelaAnnotation "@\%(external\|test\|intrinsic\|internal\|deprecated\)\>"
+syntax match emelaAnnotation "@\%(external\|test\|intrinsic\|deprecated\)\>"
 
 " ---------------------------------------------------------------------------
 " Operators (spec 6.6, 17.5). Longer forms first: the first alternative that matches is taken.
@@ -181,6 +187,7 @@ highlight default link emelaStructure          Keyword
 highlight default link emelaEffectDecl         Keyword
 highlight default link emelaModulePath         Type
 highlight default link emelaFuncDecl           Function
+highlight default link emelaDelegationBy       Keyword
 highlight default link emelaConstDecl          Constant
 highlight default link emelaTypeDecl           Typedef
 highlight default link emelaTypeParamDecl      emelaTypeParam

@@ -209,6 +209,10 @@ fn system_tcp_on_js() {
         ),
         ("defect_two_reads", "two reads of a connection ran at once"),
         (
+            "defect_read_before_the_other_has_taken",
+            "two reads of a connection ran at once",
+        ),
+        (
             "defect_upgrade_twice",
             "Tcp.upgrade_tls was given a connection that is already TLS",
         ),

@@ -9,7 +9,8 @@
 //! `builtin`, `make`, `field`, `tag`, `closure`, `ev_lookup`, `ev_extend`, `handler`, `fiber`,
 //! `block`, `break`, `loop`, `recur`, `protect`, `cleanup`), plus `is_error`, `as_error`,
 //! `runtime` and `coerce`, and those of the Heap IR (`make_closure f[captures]`, `env_get e#i`,
-//! `env[types]` after the signature of a lifted function, and `on_suspend #state [saved]` after a
+//! `env[types]` after the signature of a lifted function, `drop v moves [x] keeps c` for a `drop`
+//! that takes a value apart, `in c` after a value that writes into a kept cell, and `on_suspend #state [saved]` after a
 //! value with a suspension edge); the placeholder of `()` in a container is `()`. Functions are printed
 //! in ID order.
 //! The output is deterministic and not meant to be parsed back.
@@ -36,8 +37,8 @@ use std::fmt::Write;
 use emela_core::{CtorRef, HostModule, HostRef, Type, TypeId, VariantFields};
 
 use crate::ir::{
-    Callee, CaseKey, Const, Function, LabelId, Module, OnFail, Operand, SeqId, Stmt, SwitchOn,
-    Term, Value, VarId,
+    Callee, CaseKey, Const, Function, LabelId, Module, OnFail, Operand, SeqId, Stmt, StmtId,
+    SwitchOn, Term, Value, VarId,
 };
 use crate::repr::repr_of;
 
@@ -194,7 +195,7 @@ impl Printer<'_> {
         self.indent += 1;
         for &s in &seq.stmts {
             self.newline();
-            self.stmt(&self.f.stmts[s]);
+            self.stmt(s);
         }
         if seq.term != Term::Yield(None) {
             self.newline();
@@ -227,7 +228,8 @@ impl Printer<'_> {
         self.out.push_str(&text);
     }
 
-    fn stmt(&mut self, s: &Stmt) {
+    fn stmt(&mut self, id: StmtId) {
+        let s = &self.f.stmts[id];
         if let Some(dst) = s.dst() {
             write!(self.out, "{} = ", self.binder(dst)).unwrap();
         }
@@ -239,6 +241,9 @@ impl Printer<'_> {
                 ..
             } => {
                 self.value(value);
+                if let Some(&cell) = self.f.reuse.get(&id) {
+                    write!(self.out, " in {}", self.var(cell)).unwrap();
+                }
                 if let Some(edge) = on_suspend {
                     write!(
                         self.out,
@@ -329,7 +334,18 @@ impl Printer<'_> {
                 self.seq(*body);
             }
             Stmt::Dup(v) => write!(self.out, "dup {}", self.var(*v)).unwrap(),
-            Stmt::Drop(v) => write!(self.out, "drop {}", self.var(*v)).unwrap(),
+            Stmt::Drop(v) => {
+                write!(self.out, "drop {}", self.var(*v)).unwrap();
+                if let Some(unpack) = self.f.unpacks.get(&id) {
+                    if !unpack.moved.is_empty() {
+                        let moved: Vec<VarId> = unpack.moved.iter().map(|&(_, x)| x).collect();
+                        write!(self.out, " moves [{}]", self.vars(&moved)).unwrap();
+                    }
+                    if let Some(cell) = unpack.cell {
+                        write!(self.out, " keeps {}", self.var(cell)).unwrap();
+                    }
+                }
+            }
             Stmt::Protect { body, cleanup, .. } => {
                 self.out.push_str("protect ");
                 self.seq(*body);
@@ -552,10 +568,17 @@ pub fn core_ty(core: &emela_core::Module, ty: TypeId) -> String {
             }
             s
         }
-        Type::Handler(e) => format!("handler {}", core.effects[*e].name),
+        Type::Handler(decl, args) => {
+            let name = &core.effect_decls[*decl].name;
+            if args.is_empty() {
+                format!("handler {name}")
+            } else {
+                let parts: Vec<String> = args.iter().map(|&t| core_ty(core, t)).collect();
+                format!("handler {name}[{}]", parts.join(", "))
+            }
+        }
         Type::Evidence => "evidence".into(),
         Type::Cell(t) => format!("cell {}", core_ty(core, *t)),
-        Type::FiberScope => "fiber_scope".into(),
         Type::Any => "any".into(),
         Type::Set(set) => {
             let mut parts: Vec<String> = [

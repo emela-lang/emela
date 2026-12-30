@@ -1,13 +1,23 @@
 //! Parser tests. Snapshots the tree and diagnostics for `test_data/parser/{ok,err}/*.emel`, and
 //! checks that the ok inputs have no diagnostics.
 
-use emela_syntax::{DiagnosticCode, parse};
+use emela_syntax::{DiagnosticCode, Parse, SyntaxFeatures, SyntaxKind, parse, parse_with};
+
+/// Parses an input, which enables experimental features with lines `# experimental: <name>`
+/// (`[intro.experimental]`).
+fn parse_input(src: &str) -> Parse {
+    let enabled: Vec<_> = src
+        .lines()
+        .filter_map(|line| line.strip_prefix("# experimental: "))
+        .collect();
+    parse_with(src, SyntaxFeatures::new(|name| enabled.contains(&name)))
+}
 
 #[test]
 fn ok_snapshots() {
     insta::glob!("../test_data/parser/ok", "*.emel", |path| {
         let src = std::fs::read_to_string(path).unwrap();
-        let parse = parse(&src);
+        let parse = parse_input(&src);
         assert!(parse.diagnostics().is_empty(), "{}", parse.debug_dump());
         insta::assert_snapshot!(parse.debug_dump());
     });
@@ -17,7 +27,7 @@ fn ok_snapshots() {
 fn err_snapshots() {
     insta::glob!("../test_data/parser/err", "*.emel", |path| {
         let src = std::fs::read_to_string(path).unwrap();
-        insta::assert_snapshot!(parse(&src).debug_dump());
+        insta::assert_snapshot!(parse_input(&src).debug_dump());
     });
 }
 use proptest::prelude::*;
@@ -94,22 +104,186 @@ fn 長い属性の引数を先読みしても止まらない() {
     }
 }
 
-/// `for` in the old impl head `impl Show for User` is E1402 and not W1001; a `for` written as a
-/// name in the body of the same impl is W1001 (`[kw.future]`, `[trait.impl]`, `[diag.list]`).
+/// `for` in the old impl head `impl Show for User` is E1402 and nothing else (`[trait.impl]`,
+/// `[diag.list]`).
 #[test]
-fn 古い_impl_の頭の_for_には_w1001_を出さない() {
-    let parse = parse("impl Show for User {\n  fn show(for) {\n    \"\"\n  }\n}\n");
+fn 古い_impl_の頭の_for_は_e1402_だけになる() {
+    let parse = parse("impl Show for User {\n  fn show() {\n    \"\"\n  }\n}\n");
     let dump = parse.debug_dump();
     let errors: Vec<_> = parse.diagnostics().iter().map(|d| d.code).collect();
     assert_eq!(errors, [DiagnosticCode::OldImplHead], "{dump}");
-    let warnings: Vec<_> = parse
-        .warnings()
-        .iter()
-        .map(|d| (d.code, d.range.start()))
-        .collect();
-    assert_eq!(
-        warnings,
-        [(DiagnosticCode::FutureReservedName, 31.into())],
-        "{dump}"
+    assert!(parse.warnings().is_empty(), "{dump}");
+}
+
+/// `for` and `break` are reserved words (`[kw.reserved]`) with syntax of their own, and not names.
+/// `yield` is a name.
+#[test]
+fn for_と_break_の構文木() {
+    let ok = parse(
+        "fn f() {\n  for (i, Some(x)) <- g(a, b) { out.yield(x + 1) }\n  for _ <- g() { break }\n}\n",
     );
+    let dump = ok.debug_dump();
+    assert!(ok.diagnostics().is_empty(), "{dump}");
+    for kind in ["FOR_EXPR", "BREAK_EXPR"] {
+        assert!(dump.contains(kind), "{dump}");
+    }
+    for word in ["for", "break"] {
+        let parse = parse(&format!("fn f({word}: Int) -> Int {{\n  1\n}}\n"));
+        assert!(!parse.diagnostics().is_empty(), "{word}");
+    }
+}
+
+/// `pure` is a keyword only before a top-level `fn` or `suspend fn` (`[kw.contextual]`): the name
+/// of the declaration is still the name after `fn`, and `pure` stays a name elsewhere. On a fn that
+/// is not external, or is a `suspend fn`, it is E5005 (`[ext.decl]`).
+#[test]
+fn pure_fn() {
+    use emela_syntax::ast::AstNode;
+    let ok = "@external(js, \"a\")\npub pure fn sin(x: Float) -> Float\n\n@external(js, \"b\")\npure fn cos(x: Float) -> Float\n\nfn pure(pure: Int) -> Int {\n  y = pure\n  pure\n}\n\nfn f() -> Int { pure(1) }\n";
+    let parsed = parse(ok);
+    assert!(
+        parsed.diagnostics().is_empty(),
+        "{:?}",
+        parsed.diagnostics()
+    );
+    let found: Vec<_> = parsed
+        .syntax()
+        .descendants()
+        .filter_map(emela_syntax::ast::FnDecl::cast)
+        .map(|f| (f.name().unwrap().text().to_owned(), f.is_pure()))
+        .collect();
+    let expected = [("sin", true), ("cos", true), ("pure", false), ("f", false)];
+    assert_eq!(found, expected.map(|(n, p)| (n.to_owned(), p)));
+
+    for (src, message) in [
+        (
+            "pure fn f() -> Int { 1 }\n",
+            "`pure` can only be written on an external function",
+        ),
+        (
+            "@external(js, \"a\")\npure fn f() -> Int { 1 }\n",
+            "`pure` can only be written on an external function",
+        ),
+        (
+            "@external(js, \"a\")\npure suspend fn f() -> Int\n",
+            "an external `suspend fn` cannot be `pure`",
+        ),
+    ] {
+        let parsed = parse(src);
+        let d = parsed
+            .diagnostics()
+            .iter()
+            .find(|d| d.code == DiagnosticCode::MisplacedPure)
+            .unwrap_or_else(|| panic!("{src}: {:?}", parsed.diagnostics()));
+        assert_eq!(d.message, message);
+        assert_eq!(&src[std::ops::Range::<usize>::from(d.range)], "pure");
+        assert_eq!(d.help.as_deref(), Some("remove `pure`"));
+    }
+
+    // In a block, an impl and a handler it is not a keyword.
+    for src in [
+        "fn f() {\n  pure fn g() { 1 }\n}\n",
+        "handler Host: Dice {\n  pure fn g() { 1 }\n}\n",
+    ] {
+        assert!(!parse(src).diagnostics().is_empty(), "{src}");
+    }
+}
+
+const ENSURE: SyntaxFeatures = SyntaxFeatures {
+    ensure: true,
+    markup: false,
+};
+
+/// The tree of a source without its tokens' kinds, which differ for `ensure` and `instead`.
+fn nodes(parse: &Parse) -> Vec<(SyntaxKind, rowan::TextRange)> {
+    parse
+        .syntax()
+        .descendants()
+        .map(|n| (n.kind(), n.text_range()))
+        .collect()
+}
+
+/// `[fmt]`: the formatter and the parts of the language server that read a file alone do not know
+/// which features its Pome enables. A file without syntax errors has the same nodes either way,
+/// and what the feature adds is reported only as E1109 at each `ensure`.
+#[test]
+fn 機能がなくても_ensure_文の木は同じ() {
+    let src = std::fs::read_to_string("test_data/parser/ok/ensure.emel").unwrap();
+    let with = parse_with(&src, ENSURE);
+    let without = parse(&src);
+    assert!(with.diagnostics().is_empty(), "{}", with.debug_dump());
+    assert_eq!(nodes(&with), nodes(&without));
+    assert!(without.warnings().is_empty(), "{}", without.debug_dump());
+    let reported: Vec<_> = without
+        .diagnostics()
+        .iter()
+        .map(|d| (d.code, d.range))
+        .collect();
+    let ensures: Vec<_> = with
+        .syntax()
+        .descendants()
+        .filter(|n| n.kind() == SyntaxKind::ENSURE_STMT)
+        .map(|n| {
+            (
+                DiagnosticCode::DisabledEnsure,
+                n.first_token().unwrap().text_range(),
+            )
+        })
+        .collect();
+    assert_eq!(reported, ensures);
+}
+
+/// Statements in the form of an ensure statement inside one another are read once each, however
+/// deep they are: the lookahead that tells one from a name does not read its inside again for
+/// every level.
+#[test]
+fn 入れ子の_ensure_を読むのに時間がかからない() {
+    let depth = 60;
+    for (open, close) in [
+        // Ensure statements, and names that no `instead {` follows.
+        ("ensure f(|x| {\n", "\nx }) instead { 0 }\n1"),
+        ("ensure(|x| {\n", "\nx })\n1"),
+        // An `instead {` that belongs to an if, so that the statement is not an ensure statement.
+        (
+            "ensure (f(|x| {\n",
+            "\nx })) == if instead { 1 } else { 2 }\n1",
+        ),
+    ] {
+        let src = format!(
+            "fn f() {{\n{}0{}\n}}\n",
+            open.repeat(depth),
+            close.repeat(depth)
+        );
+        for features in [SyntaxFeatures::default(), ENSURE] {
+            assert_eq!(parse_with(&src, features).syntax().text().to_string(), src);
+        }
+    }
+}
+
+proptest! {
+    /// Input rich in the pieces of ensure statements, with and without the feature.
+    #[test]
+    fn ensure_文らしい文字列で無損失(
+        src in r##"(ensure |ensure|instead |instead|instead \{ |if |else |where |\{ |\}|\(|\)|\[|\]|= |== |: |a |Some\(x\) |\|x\| |match |\n|# c\n|, ){0,40}"##
+    ) {
+        for features in [SyntaxFeatures::default(), ENSURE] {
+            let parse = parse_with(&format!("fn f() {{\n{src}"), features);
+            prop_assert_eq!(parse.syntax().text().to_string(), format!("fn f() {{\n{src}"));
+        }
+    }
+
+    /// Without the feature, `ensure` and `instead` are names (`[kw.future]`): a source without a
+    /// syntax error has the tree of the same source with other names in their place. So no
+    /// program is read as an ensure statement that was not one.
+    #[test]
+    fn 機能がなければ構文エラーのない入力の読み方は変わらない(
+        src in r##"(ensure |ensure|instead |instead|instead \{ |if |else |\{ |\}|\(|\)|= |== |a |\|x\| |\n|\n|1){0,16}"##
+    ) {
+        let src = format!("fn f() {{\n{src}\n}}\n");
+        let renamed = src.replace("ensure", "renamed").replace("instead", "another");
+        let (names, others) = (parse(&src), parse(&renamed));
+        if others.diagnostics().is_empty() {
+            prop_assert!(names.diagnostics().is_empty(), "{}", names.debug_dump());
+        }
+    }
 }

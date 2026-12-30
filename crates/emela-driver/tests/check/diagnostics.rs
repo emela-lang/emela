@@ -5,11 +5,12 @@ use std::path::Path;
 use emela_driver::{Analysis, Frontend, Input, MemoryFiles, check};
 
 mod effects;
+mod ensure;
 mod exports;
+mod generators;
 mod operators;
 mod project;
 mod types;
-mod unsigned;
 mod variants;
 
 /// The diagnostics of checking `path`, but W4401: most programs here still write `use E` as an

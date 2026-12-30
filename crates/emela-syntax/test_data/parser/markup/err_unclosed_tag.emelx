@@ -1,0 +1,7 @@
+fn f() {
+  <div>
+    <br/ >
+  </div>
+}
+
+fn g(a: Int) -> Int { a }

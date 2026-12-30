@@ -6,9 +6,11 @@
 //! symbols come from the syntax tree alone.
 
 use emela_resolve::ModuleId;
-use emela_resolve::hir::{DefId, DefKind, ExprKind, Item, LocalId, PatKind, RefTarget, Res, Span};
+use emela_resolve::hir::{
+    DefId, DefKind, ExprKind, Item, LocalId, MarkupAttribute, PatKind, RefTarget, Res, Span,
+};
 use emela_syntax::ast::{self, AstNode};
-use emela_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
+use emela_syntax::{SyntaxFeatures, SyntaxKind, SyntaxNode, SyntaxToken};
 use emela_types::Ty;
 use line_index::{TextRange, TextSize};
 
@@ -221,6 +223,13 @@ fn occurrences(program: &TypedProgram, symbol: Symbol, declaration: bool) -> Vec
                 _ => None,
             }),
     );
+    if let Symbol::Local(local) = symbol {
+        spans.extend(
+            attributes(program)
+                .filter(|&(_, param)| param == local)
+                .map(|(attribute, _)| attribute.span),
+        );
+    }
     if declaration {
         match symbol {
             Symbol::Def(_) => spans.extend(
@@ -234,6 +243,17 @@ fn occurrences(program: &TypedProgram, symbol: Symbol, declaration: bool) -> Vec
         }
     }
     spans
+}
+
+/// The attributes of markup with the parameters that they name (`[lsp.navigation]`).
+fn attributes(program: &TypedProgram) -> impl Iterator<Item = (&MarkupAttribute, LocalId)> {
+    let hir = &program.hir;
+    hir.markup_attributes.iter().filter_map(|attribute| {
+        let sig = crate::ide::markup::signature(program, attribute.callee)?;
+        let mut params = sig.params.iter().map(|p| p.local);
+        let param = params.find(|&p| hir.locals[p].name == attribute.name)?;
+        Some((attribute, param))
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -269,7 +289,7 @@ fn is_self_keyword(analysis: &Analysis, span: Span) -> bool {
                 .text()
                 .get(std::ops::Range::<usize>::from(span.range))
         })
-        .and_then(lex_one)
+        .and_then(|text| lex_one(text, SyntaxFeatures::default()))
         == Some(SyntaxKind::SELF_TYPE_KW)
 }
 
@@ -296,7 +316,9 @@ impl std::fmt::Display for RenameError {
 }
 
 /// Replacement text for each definition and reference. Punned named arguments and field patterns
-/// (`NotFound(id:)`, `User(name:)`) keep the label and become `id: new_name`.
+/// (`NotFound(id:)`, `User(name:)`) keep the label and become `id: new_name`. An attribute of
+/// markup without a value (`id`) becomes `id={new_name}`, or `new_name={id}` when the parameter is
+/// renamed.
 pub(crate) fn rename(
     program: &TypedProgram,
     analysis: &Analysis,
@@ -315,7 +337,13 @@ pub(crate) fn rename(
     if at_self {
         return Err(RenameError::NotRenamable);
     }
-    if lex_one(new_name) != Some(kind) {
+    // The new name has to be a name in every module that would write it: a feature of a module
+    // may reserve the word there.
+    let is_name = occurrences(program, symbol, true).into_iter().all(|span| {
+        let features = analysis.modules.syntax_features(span.module);
+        lex_one(new_name, features) == Some(kind)
+    });
+    if !is_name {
         let class = match kind {
             SyntaxKind::TYPE_NAME => "type name",
             SyntaxKind::UPPER_NAME => "uppercase name",
@@ -327,14 +355,26 @@ pub(crate) fn rename(
         });
     }
     let puns = puns(program);
+    let punned_attributes: std::collections::HashMap<Span, LocalId> = attributes(program)
+        .filter(|(attribute, _)| attribute.punned)
+        .map(|(attribute, param)| (attribute.span, param))
+        .collect();
     let mut edits: Vec<(NavTarget, String)> = occurrences(program, symbol, true)
         .into_iter()
         .filter(|&span| !is_self_keyword(analysis, span))
         .filter_map(|span| {
-            let text = if puns.contains(&span) {
-                let label = &analysis.sources[*analysis.files.get(span.module)?].text()
-                    [std::ops::Range::<usize>::from(span.range)];
-                format!("{label}: {new_name}")
+            let written = || {
+                let file = *analysis.files.get(span.module)?;
+                Some(&analysis.sources[file].text()[std::ops::Range::<usize>::from(span.range)])
+            };
+            let text = if let Some(&param) = punned_attributes.get(&span) {
+                if symbol == Symbol::Local(param) {
+                    format!("{new_name}={{{}}}", written()?)
+                } else {
+                    format!("{}={{{new_name}}}", written()?)
+                }
+            } else if puns.contains(&span) {
+                format!("{}: {new_name}", written()?)
             } else {
                 new_name.to_owned()
             };
@@ -365,7 +405,8 @@ fn renamable(program: &TypedProgram, analysis: &Analysis, symbol: Symbol) -> Opt
         return None;
     }
     let text = analysis.sources[file].text();
-    let kind = lex_one(text.get(std::ops::Range::<usize>::from(span.range))?)?;
+    let name = text.get(std::ops::Range::<usize>::from(span.range))?;
+    let kind = lex_one(name, analysis.modules.syntax_features(span.module))?;
     matches!(
         kind,
         SyntaxKind::LOWER_NAME | SyntaxKind::TYPE_NAME | SyntaxKind::UPPER_NAME
@@ -374,8 +415,8 @@ fn renamable(program: &TypedProgram, analysis: &Analysis, symbol: Symbol) -> Opt
 }
 
 /// The kind of the token, if the text is exactly one token.
-fn lex_one(text: &str) -> Option<SyntaxKind> {
-    let lexed = emela_syntax::lex(text);
+fn lex_one(text: &str, features: SyntaxFeatures) -> Option<SyntaxKind> {
+    let lexed = emela_syntax::lex_with(text, features);
     if !lexed.diagnostics.is_empty() {
         return None;
     }
@@ -429,6 +470,12 @@ fn puns(program: &TypedProgram) -> std::collections::HashSet<Span> {
 /// are preferred.
 fn symbol_at(program: &TypedProgram, module: ModuleId, offset: TextSize) -> Option<Symbol> {
     let hir = &program.hir;
+    // Before the variable that an attribute without a value names too.
+    let attribute = attributes(program)
+        .find(|(a, _)| a.span.module == module && a.span.range.contains_inclusive(offset));
+    if let Some((_, param)) = attribute {
+        return Some(Symbol::Local(param));
+    }
     let mut found: Vec<(TextRange, Symbol)> = Vec::new();
     let mut add = |span: Span, symbol: Symbol| {
         if span.module == module && span.range.contains_inclusive(offset) {
@@ -452,7 +499,10 @@ fn symbol_at(program: &TypedProgram, module: ModuleId, offset: TextSize) -> Opti
         }
     }
     for (local, data) in hir.locals.iter() {
-        add(data.span, Symbol::Local(local));
+        // The parameters of an fn written `by e` are not written (`[trait.impl]`).
+        if !data.span.range.is_empty() {
+            add(data.span, Symbol::Local(local));
+        }
     }
     found
         .iter()
@@ -551,8 +601,8 @@ pub enum SymbolKind {
 
 /// Declarations in source order. Declarations that parsed are returned even with syntax errors;
 /// those whose name cannot be read are skipped.
-pub fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
-    let parse = emela_syntax::parse(text);
+pub fn document_symbols(path: &std::path::Path, text: &str) -> Vec<DocumentSymbol> {
+    let parse = emela_syntax::parse_file(path, text);
     parse
         .tree()
         .items()
@@ -604,7 +654,7 @@ pub fn workspace_symbols(analysis: &Analysis, query: &str) -> Vec<WorkspaceSymbo
             continue;
         }
         flatten(
-            document_symbols(analysis.sources[file].text()),
+            document_symbols(analysis.sources[file].path(), analysis.sources[file].text()),
             file,
             &analysis.module(module).name.to_string(),
             &query,

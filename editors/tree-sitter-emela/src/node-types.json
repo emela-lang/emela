@@ -62,6 +62,10 @@
         "named": true
       },
       {
+        "type": "break_expression",
+        "named": true
+      },
+      {
         "type": "call_expression",
         "named": true
       },
@@ -87,6 +91,10 @@
       },
       {
         "type": "float",
+        "named": true
+      },
+      {
+        "type": "for_expression",
         "named": true
       },
       {
@@ -554,6 +562,10 @@
           "named": true
         },
         {
+          "type": "ensure_statement",
+          "named": true
+        },
+        {
           "type": "local_function",
           "named": true
         }
@@ -908,6 +920,62 @@
     }
   },
   {
+    "type": "ensure_statement",
+    "named": true,
+    "fields": {
+      "alternative": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "block",
+            "named": true
+          }
+        ]
+      },
+      "condition": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "_expression",
+            "named": true
+          }
+        ]
+      },
+      "guard": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "_expression",
+            "named": true
+          }
+        ]
+      },
+      "pattern": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "_expression",
+            "named": true
+          }
+        ]
+      },
+      "value": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "_expression",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "enum_declaration",
     "named": true,
     "fields": {
@@ -1212,6 +1280,42 @@
     }
   },
   {
+    "type": "for_expression",
+    "named": true,
+    "fields": {
+      "body": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "block",
+            "named": true
+          }
+        ]
+      },
+      "pattern": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_pattern",
+            "named": true
+          }
+        ]
+      },
+      "value": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_expression",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "function_declaration",
     "named": true,
     "fields": {
@@ -1235,6 +1339,16 @@
           }
         ]
       },
+      "delegate": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "_expression",
+            "named": true
+          }
+        ]
+      },
       "name": {
         "multiple": false,
         "required": true,
@@ -1247,7 +1361,7 @@
       },
       "parameters": {
         "multiple": false,
-        "required": true,
+        "required": false,
         "types": [
           {
             "type": "parameters",
@@ -3280,6 +3394,10 @@
     "named": false
   },
   {
+    "type": "break_expression",
+    "named": true
+  },
+  {
     "type": "by",
     "named": false
   },
@@ -3310,6 +3428,10 @@
   },
   {
     "type": "else",
+    "named": false
+  },
+  {
+    "type": "ensure",
     "named": false
   },
   {
@@ -3345,6 +3467,10 @@
     "named": false
   },
   {
+    "type": "for",
+    "named": false
+  },
+  {
     "type": "handler",
     "named": false
   },
@@ -3366,6 +3492,10 @@
   },
   {
     "type": "init",
+    "named": false
+  },
+  {
+    "type": "instead",
     "named": false
   },
   {
@@ -3394,6 +3524,10 @@
   },
   {
     "type": "pub",
+    "named": false
+  },
+  {
+    "type": "pure",
     "named": false
   },
   {

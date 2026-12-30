@@ -1,0 +1,75 @@
+# Records held by value, read out of each kind of box: a const, a captured variable, the payload of
+# an enum, the head of a list, and the frame of a function that suspends.
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+pure fn print(s: String) -> ()
+
+@external(js, "./sleep.mjs", "sleep")
+@external(c, "./sleep.c", "emela_test_sleep")
+suspend fn sleep(ms: Int) -> Int
+
+effect Nap {
+  suspend fn nap(ms: Int) -> Int
+}
+
+handler Naps: Nap {
+  fn nap(ms) { sleep(ms) }
+}
+
+type Mixed(n: Int, f: Float)
+
+type Nested(first: Mixed, big: Int64, last: Mixed)
+
+fn int(s: String) -> Int {
+  Int.parse(s) escape { ParseError(_) -> 0 }
+}
+
+fn nested(n: Int) -> Nested {
+  Nested(
+    first: Mixed(n:, f: Float.from_int(n) * 0.5),
+    big: Int64.from_int(n) * Int64.from_int(2147483647),
+    last: Mixed(n: -n, f: Float.from_int(n) * -0.25),
+  )
+}
+
+fn show(v: Nested) -> String {
+  "#{v.first.n} #{v.first.f} #{v.big} #{v.last.n} #{v.last.f}"
+}
+
+const KEPT = nested(int("3"))
+
+fn adder(v: Nested) -> fn(Int) -> Int {
+  |x| x + v.first.n + v.last.n * 2
+}
+
+fn some(n: Int) -> Option[Nested] {
+  if n < 0 { None } else { Some(nested(n)) }
+}
+
+fn last(vs: List[Nested], kept: Nested) -> Nested {
+  vs match {
+    []          -> kept
+    [v, ..rest] -> last(rest, v)
+  }
+}
+
+fn across(v: Nested, n: Int) -> String uses { Nap, Io } {
+  w = nested(n)
+  naps <- Nap
+  m = naps.nap(1)
+  "#{show(v)} | #{show(w)} | #{m}"
+}
+
+fn main() {
+  print(show(KEPT))
+  print(show(KEPT))
+  print("#{List.map([1, 2, 3], adder(nested(int("5"))))}")
+  some(int("7")) match {
+    Some(v) -> print(show(v))
+    None    -> print("none")
+  }
+  print(show(last([nested(int("8")), nested(int("9"))], KEPT)))
+  with Naps {
+    print(across(nested(int("10")), int("11")))
+  }
+}

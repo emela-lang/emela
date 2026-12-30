@@ -1,19 +1,24 @@
+import Std.Queue.{Queue, QueueClosed}
+
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
-fn print(s: String) -> () uses {}
+pure fn print(s: String) -> ()
 
 effect Wait {
   suspend fn wait() -> Int
 }
 
-## Never resumes, and does not need Async: in a function that does not suspend, the continuation
-## is dropped at once and unwinds as interrupted (spec 8.7, 14.5).
+## Waits for a Queue that nothing completes, and does not need Async: in a function that does not
+## suspend, the wait is exhausted at once, and unwinds before the defect ends the program.
 handler Ignores: Wait {
-  suspend fn wait(resume) { print("not resuming") }
+  fn wait() {
+    print("waiting")
+    with d = Queue[Int](capacity: 1) { d.take() escape { QueueClosed -> panic("closed") } }
+  }
 }
 
 handler Now: Wait {
-  suspend fn wait(resume) { resume(7) }
+  fn wait() { 7 }
 }
 
 effect Name {
@@ -26,7 +31,7 @@ handler Res(label: String): Name {
   release { print("release #{self.label}") }
 }
 
-fn waits() -> Int uses { Wait, Name } {
+fn waits() -> Int uses { Wait, Name, Io } {
   n = (use Wait).wait()
   print("after wait #{n}")
   n

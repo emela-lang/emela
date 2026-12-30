@@ -1,8 +1,8 @@
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
-fn print(s: String) -> () uses {}
+pure fn print(s: String) -> ()
 
 error Empty
 
@@ -10,8 +10,13 @@ effect Tick {
   suspend fn tick() -> ()
 }
 
+## Lets the other tasks that can run go first: it waits for a task of a group outside
+## that ends at once.
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() {
+    turns <- Tasks[{}, {}]
+    turns.start(|| ()).join()
+  }
 }
 
 fn spin(n: Int) -> () uses { Tick } {
@@ -24,18 +29,18 @@ fn spin(n: Int) -> () uses { Tick } {
 }
 
 fn fail_late() -> String fails Empty uses { Tick } {
-  spin(100000)
+  spin(1000)
   fail Empty
 }
 
 ## An interruption is not an error, so an arm `_` does not handle it (`[error.escape]`,
 ## `[task.cause]`).
 fn main() -> () uses { Async } {
-  with Ticks {
-    with tasks = Task.Group() {
-      with stop = Task.Group() {
+  with Tasks(), Ticks {
+    with tasks = Tasks() {
+      with stop = Tasks() {
         stop.start(|| print(fail_late() escape { _ -> "caught" }))
-        spin(1000)
+        spin(10)
       }
       print("interrupted")
     }

@@ -25,39 +25,20 @@ impl<'m> Builder<'m> {
                 unreachable!("emitted above")
             }
             RuntimeOp::DebugPrint => "debug_print",
-            RuntimeOp::Retire => "retire",
             RuntimeOp::Defect => "raise",
             RuntimeOp::DefectAt => "raise_at",
             RuntimeOp::DefectTake => "defect_take",
-            RuntimeOp::DefectResume => "defect_resume",
-            // A fairness yield hands the scheduler a turn (spec 11.1). Without fibers nobody can
-            // take it: the state-machine pass gives the value its suspension edge only then, so
-            // the yield is a no-op here as well.
-            RuntimeOp::Yield | RuntimeOp::YieldPerform => {
-                if self.fiber_plan.is_some() && self.uses_fibers() {
-                    let perform = i32::from(matches!(op, RuntimeOp::YieldPerform));
-                    ins.i32_const(perform);
-                    let f = self.rt("fb_yield");
-                    ins.call(f);
-                }
-                self.assign(cx, ins, dst, Repr::Void);
-                return;
+            RuntimeOp::DefectResume => "throw",
+            RuntimeOp::Point => "point",
+            RuntimeOp::Hold => "hold",
+            RuntimeOp::Unhold => "unhold",
+            RuntimeOp::Released => "released",
+            RuntimeOp::ReleaseFailed => "release_failed",
+            RuntimeOp::ReleaseRaised => {
+                ins.i32_const(0);
+                "release_failed"
             }
-            // `hold` / `unhold`: a release that may suspend is not interrupted until it ends
-            // (spec 11.4).
-            RuntimeOp::Hold | RuntimeOp::Unhold => {
-                if self.fiber_plan.is_some() {
-                    let name = if matches!(op, RuntimeOp::Hold) {
-                        "fb_hold"
-                    } else {
-                        "fb_unhold"
-                    };
-                    let f = self.rt(name);
-                    ins.call(f);
-                }
-                self.assign(cx, ins, dst, Repr::Void);
-                return;
-            }
+            RuntimeOp::Release => unreachable!("releases end before the Heap IR"),
         };
         for a in args {
             self.operand(cx, ins, a);

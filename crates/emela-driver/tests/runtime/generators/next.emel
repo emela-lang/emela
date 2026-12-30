@@ -1,0 +1,25 @@
+# `next` and its input (`[api.std.generator]`).
+import Std.Generator.{Generator, Yield, Yielded, Done}
+
+fn three(out: use Yield[Int, ()]) -> () uses { Io } {
+  out.yield(1)
+  out.yield(2)
+  out.yield(3)
+}
+
+fn main() {
+  for x <- three {
+    if x == 3 { break }
+    dbg(x)
+  }
+  with g = Generator(|out, n: Int| {
+    a = out.yield(n + 1)
+    b = out.yield(a * 2)
+    b
+  }) {
+    dbg(g.next(1))
+    dbg(g.next(10))
+    dbg(g.next(7))
+    ()
+  }
+}

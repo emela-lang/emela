@@ -164,9 +164,31 @@ fn main() -> Int {
     ));
 }
 
+/// A method call in the bundled core finds only fns of the core, which imports nothing outside
+/// it. `List.map` calls `reverse` of a list. That does not put the `reverse` here in a group with
+/// `map`, whose type has to be generalized before `sizes.length()` can find `length`.
+#[test]
+fn a_method_call_of_the_core_does_not_order_before_fns_of_the_program() {
+    insta::assert_snapshot!(render_bodies(
+        r#"
+type Box(size: Int)
+
+fn reverse(b: Box) {
+  (sizes, _) = b.map("a")
+  sizes.length()
+}
+
+fn map[X](b: Box, x: X) {
+  sizes = [b.size].flat_map(|n| [n, n])
+  (sizes, x)
+}
+"#
+    ));
+}
+
 /// Errors at a method call: a wrong number of arguments (E3101), a function written without a
-/// call (E3106), no field or function (E3106), a type without fields (E3107), and an undetermined
-/// type (E3005).
+/// call (E3106), no field or function (E3106), a type without fields (E3107), which `Never` is
+/// too, and an undetermined type (E3005).
 #[test]
 fn method_call_errors() {
     insta::assert_snapshot!(render_bodies(
@@ -193,6 +215,19 @@ fn tuple(p: (Int, Int)) {
   p.first()
 }
 
+fn never() {
+  user = todo()
+  user.rename("a")
+}
+
+fn never_shown() {
+  panic("a").show()
+}
+
+fn never_field() {
+  todo().name
+}
+
 fn unknown() {
   |x| x.rename("a")
 }
@@ -200,9 +235,21 @@ fn unknown() {
     ));
 }
 
-/// What the method calls below are made on: `Dynamic.uint` is a function of the experimental
-/// feature `unsigned-int`, and `Width.uint` has the same name.
-const DYNAMIC_UINT: &str = r#"
+/// `[type.rules]`: a method call finds the functions of std for the unsigned integer types in
+/// every module. A function of a trait with the same name makes the call ambiguous (E3110).
+#[test]
+fn a_method_call_finds_the_functions_of_unsigned_integers() {
+    insta::assert_snapshot!(render_bodies(
+        r#"
+import Std.Dynamic.{Dynamic}
+
+fn found(d: Dynamic) {
+  d.uint()
+}
+"#
+    ));
+    insta::assert_snapshot!(render_bodies(
+        r#"
 import Std.Dynamic.{Dynamic}
 
 trait Width {
@@ -216,48 +263,6 @@ impl Dynamic: Width {
 fn call(d: Dynamic) {
   d.uint()
 }
-"#;
-
-/// `[data.basic]`: a method call does not find a function of an experimental feature that the
-/// module does not enable, as if it were not declared. It is E3107, and a function of a trait
-/// with the same name is called.
-#[test]
-fn a_method_call_does_not_find_a_function_of_a_disabled_feature() {
-    insta::assert_snapshot!(render_bodies(
-        r#"
-import Std.Dynamic.{Dynamic}
-
-fn hidden(d: Dynamic) {
-  d.uint()
-}
-
-fn not_called(d: Dynamic) {
-  d.uint
-}
-
-fn stable(d: Dynamic) {
-  d.int()
-}
 "#
     ));
-    insta::assert_snapshot!(render_bodies(DYNAMIC_UINT));
-}
-
-/// With the feature enabled, the function is found, and the function of the trait makes the call
-/// ambiguous (E3110).
-#[test]
-fn a_method_call_finds_a_function_of_an_enabled_feature() {
-    insta::assert_snapshot!(render_bodies(
-        r#"
-# experimental: unsigned-int
-import Std.Dynamic.{Dynamic}
-
-fn found(d: Dynamic) {
-  d.uint()
-}
-"#
-    ));
-    insta::assert_snapshot!(render_bodies(&format!(
-        "# experimental: unsigned-int\n{DYNAMIC_UINT}"
-    )));
 }

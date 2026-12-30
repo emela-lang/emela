@@ -1,0 +1,44 @@
+# A value that is evaluated at compile time and written back, with a field whose type has a set type
+# parameter in it (`List[Item[R]]`): the set that the caller gives is put in for `R`.
+
+effect Nap {
+  suspend fn nap() -> Int
+}
+
+handler Quick: Nap {
+  fn nap() { 3 }
+}
+
+enum Item[R] {
+  Run(fn() -> Int fails {} uses { R })
+}
+
+type Node[R](items: List[Item[R]])
+
+fn empty[R]() -> Node[R] {
+  Node(items: [])
+}
+
+fn napping() -> Node[{ Nap }] {
+  empty()
+}
+
+fn total[R](node: Node[R]) -> Int uses { R } {
+  List.fold(node.items, 0, |sum, item| {
+    item match {
+      Run(f) -> sum + f()
+    }
+  })
+}
+
+fn main() {
+  with Quick {
+    none = napping()
+    _ = dbg(total(none))
+    one = Run(|| {
+      nap <- Nap
+      nap.nap()
+    })
+    _ = dbg(total(Node(items: [one, ..none.items])))
+  }
+}

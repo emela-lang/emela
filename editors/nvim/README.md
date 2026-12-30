@@ -6,6 +6,9 @@ the same files work in Vim 9 and Neovim. In Neovim, the tree-sitter parser in
 
 - `ftdetect/emela.vim`: `*.emel` is the `emela` filetype
 - `syntax/emela.vim`: highlighting
+- `syntax/emelx.vim`, `ftplugin/emelx.vim`: `*.emelx`, Emela with markup (the experimental feature
+  `markup`), is the `emelx` filetype: the same as `emela`, and tags are highlighted. It does not use
+  tree-sitter. In the examples below, write `{ "emela", "emelx" }` for `"emela"` to have both
 - `ftplugin/emela.vim`: `#` comments, two-space indentation as `emela fmt` writes it, and `gf` on
   a module path (`Http.Client` opens `src/http/client.emel`)
 - `plugin/emela.vim`: in Neovim, underlines capability values reported by the language server
@@ -127,15 +130,16 @@ override any of them. The groups are split by meaning:
 | `emelaStructure` | `type` `enum` `error` `trait` | `Keyword` |
 | `emelaEffectDecl` | `effect` `handler` `layer` | `Keyword` |
 | `emelaEffect` | `use` `with` | `Statement` |
-| `emelaStorageClass` | `pub` `opaque` `suspend` | `Keyword` |
+| `emelaStorageClass` | `pub` `opaque` `suspend` `pure` | `Keyword` |
 | `emelaInclude` | `import` | `Include` |
 | `emelaConditional` | `if` `else` `match` | `Conditional` |
 | `emelaException` | `fail` `escape` | `Exception` |
 | `emelaStatement` | `assert` | `Statement` |
 | `emelaSelf` | `self` `Self` | `Special` |
+| `emelaDelegationBy` | `by` in `fn name by e` | `Keyword` |
 | `emelaContextual` | `fails` `derive` `init` `release` in their positions | `Keyword` |
 | `emelaReserved` | `as` and the words reserved for the future (`let` `return` ...) | `Error` |
-| `emelaAnnotation` | `@external` `@test` `@intrinsic` `@internal` `@deprecated` | `PreProc` |
+| `emelaAnnotation` | `@external` `@test` `@intrinsic` `@deprecated` | `PreProc` |
 | `emelaComment` / `emelaDocComment` | `#` / `##` | `Comment` / `SpecialComment` |
 | `emelaString` / `emelaEscape` / `emelaInterpDelim` | `"..."` `"""` / `\n` `\u{...}` / `#{` `}` | `String` / `SpecialChar` / `Delimiter` |
 | `emelaNumber` / `emelaFloat` | `42` `0xFF` `0b1010` / `3.14` `1.0e9` | `Number` / `Float` |

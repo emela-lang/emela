@@ -1,9 +1,9 @@
 //! Diagnostics of type checking: method calls, names that stay free, closures, local functions
 //! and type parameters.
 
-use emela_driver::{Lower, Target, Typecheck, render};
+use emela_driver::{Location, Lower, Target, Typecheck, render};
 
-use super::check_files;
+use super::{check_files, check_files_with_deprecated};
 
 #[test]
 fn type_checking_reports_in_source_order() {
@@ -45,6 +45,112 @@ fn main() {
         &mut frontend,
     );
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// An expression on the left of a binding is E1111. What is wrong in it is not reported, and it
+/// changes nothing of what is reported of the rest: `»` is at the binding, and the rest is compared
+/// with the same program without it.
+#[test]
+fn an_expression_in_place_of_a_pattern_is_only_e1111() {
+    let definitions = "import Std.Task\n\n\
+         error Oops\n\n\
+         effect Log {\n  fn write(line: String) -> ()\n}\n\n\
+         type Pt(x: Int, y: Int)\n\n\
+         fn size(xs: List[String]) -> Int { xs.length() }\n\n\
+         fn logs() { ll <- Log\n  ll.write(\"a\") }\n\n";
+    // The line, the code, the message and the notes of each diagnostic.
+    let found = |text: &str| -> Vec<_> {
+        let files = [("home/main.emel", text)];
+        let analysis =
+            check_files_with_deprecated(&files, "home/main.emel", &mut Typecheck::default());
+        let of = |d: emela_driver::Diagnostic| {
+            let Some(Location::Span(span)) = d.location else {
+                panic!("{d:?}");
+            };
+            let line = text[..usize::from(span.range.start())].lines().count();
+            (line, d.code.unwrap(), d.message, d.notes)
+        };
+        analysis.diagnostics.into_iter().map(of).collect()
+    };
+    let check = |program: &str| {
+        let (before, rest) = program.split_once('»').unwrap();
+        let after = &rest[rest.find('\n').unwrap()..];
+        let line = format!("{definitions}{before}").lines().count();
+        let (at, others): (Vec<_>, Vec<_>) = found(&format!("{definitions}{before}{rest}"))
+            .into_iter()
+            .partition(|d| d.0 == line);
+        assert!(!at.is_empty(), "{program}");
+        assert!(at.iter().all(|d| d.1 == "E1111"), "{program}{at:#?}");
+        let without = found(&format!("{definitions}{before}{after}"));
+        assert_eq!(others, without, "{program}");
+        others.iter().map(|d| d.1).collect::<Vec<_>>()
+    };
+    for line in [
+        "xs.length() = 2",
+        "xs.size = 2",
+        "f(n, No, n, no.size) = 2",
+        "1 + no = 2",
+        "-no = 2",
+        "no.map(|x| x + \"a\") = 2",
+        "(n, if 1 { 2 } else { \"a\" }) = (1, 2)",
+        "Pt(x: n, ..no) = Pt(x: 1, y: 2)",
+        "(use Log) = 2",
+        "f(|x: use Io| x).size = 2",
+        "f(|x: use Task.Group| x).size = 2",
+        "\"#{no.size}\" = \"2\"",
+    ] {
+        let program = format!("fn main() {{\n  xs = [1, 2]\n  »{line}\n  ()\n}}\n");
+        assert_eq!(check(&program), [""; 0], "{line}");
+    }
+    for (program, others) in [
+        // Neither its E nor its R is that of the function, which has the same error elsewhere.
+        (
+            "fn main() -> () {\n  »(fail Oops) = 2\n  fail Oops\n}\n",
+            vec!["E3201"],
+        ),
+        (
+            "fn f() -> () uses {} {\n  »logs().size = 1\n  logs()\n}\n",
+            vec!["E4301"],
+        ),
+        (
+            "fn f() {\n  »g(fail Oops, logs()).size = 1\n}\n\nfn main() -> () uses {} { f() }\n",
+            vec![],
+        ),
+        // It does not decide a type.
+        (
+            "fn main() {\n  xs = []\n  »size(xs).no = 1\n  ys: List[Int] = xs\n  ()\n}\n",
+            vec![],
+        ),
+        // Nor does it refer to anything.
+        (
+            "const ONE: Int = {\n  »TWO.size = 1\n  1\n}\n\nconst TWO: Int = ONE + ONE\n",
+            vec![],
+        ),
+        (
+            "@test\nfn works() { () }\n\nfn main() {\n  »works().size = 1\n}\n",
+            vec![],
+        ),
+        (
+            "fn main() {\n  loop go(i: 0) {\n    »go(i).size = 1\n    if i > 3 { () } else { go(i + 1) }\n  }\n}\n",
+            vec![],
+        ),
+        (
+            "fn f() {\n  log = use Log\n  »g(log).size = 1\n  log.write(\"a\")\n}\n",
+            vec!["W4401"],
+        ),
+    ] {
+        assert_eq!(check(program), others, "{program}");
+    }
+
+    for program in [
+        // The names that the arguments of a call would bind are not reported after it.
+        "fn main() {\n  f(a, (b, [c, d]), g.h(e)) = 1\n  _ = (a, b, c, d, e)\n}\n",
+        // A binding inside such an expression has its own.
+        "fn main() {\n  f(|x| {\n    g(x.no).size = 1\n    x + no\n  }).size = 2\n}\n",
+    ] {
+        let found = found(program);
+        assert!(found.iter().all(|d| d.1 == "E1111"), "{program}{found:#?}");
+    }
 }
 
 /// The diagnostics of method calls (`[type.rules]`, `[data.type]`): no field or function (E3106,
@@ -384,13 +490,13 @@ fn future_reserved_name_diagnostics() {
             "home/main.emel",
             r#"type Box(nil: Int)
 
-fn typeof(for: Int) -> Int {
-  null = Box(nil: for)
+fn typeof(finally: Int) -> Int {
+  null = Box(nil: finally)
   null.nil
 }
 
 fn main() {
-  dbg(typeof(for: 1))
+  dbg(typeof(finally: 1))
   ()
 }
 "#,
@@ -559,6 +665,21 @@ fn retry(n: Int) -> Int {
   }
 }
 
+fn target(n: Int) -> Int {
+  loop go(n:) {
+    { fetch() escape { Timeout where n > 0 -> go(n - 1) } } escape { _ -> 0 }
+  }
+}
+
+fn guard(n: Int) -> Int {
+  loop go(n:) {
+    fetch() escape {
+      Timeout where go(n - 1) > 0 -> 1
+      _ -> 0
+    }
+  }
+}
+
 fn statement(n: Int) -> Int {
   loop go(i: n) {
     go(i)
@@ -625,7 +746,7 @@ impl User: Describe {
 }
 
 @external(js, "./x.mjs", "f")
-fn ext[A](x: Int) -> Int uses {}
+pure fn ext[A](x: Int) -> Int
 
 fn main() {
   dbg(f())
@@ -695,7 +816,7 @@ impl Box[A]: Describe {
 }
 
 @external(js, "./x.mjs", "f")
-fn ext[A](x: A) -> A uses {}
+pure fn ext[A](x: A) -> A
 
 fn main() {
   dbg(param(1))
@@ -785,11 +906,9 @@ fn main() {}
 fn numeric_operand_diagnostics() {
     let mut frontend = Typecheck::default();
     let analysis = check_files(
-        &[
-            ("home/Pome.toml", "[experimental]\nunsigned-int = true\n"),
-            (
-                "home/src/main.emel",
-                r#"fn number(s: String) -> String {
+        &[(
+            "home/main.emel",
+            r#"fn number(s: String) -> String {
   s + s
 }
 
@@ -806,12 +925,165 @@ fn ranges() -> UInt8 {
 
 fn main() {}
 "#,
-            ),
-        ],
-        "home",
+        )],
+        "home/main.emel",
         &mut frontend,
     );
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// Outside its module, a constructor of an opaque type cannot be written, so an example of a missing
+/// value shows `_` for it, once however many are missing (`[fn.match]`). The consts of the type still
+/// count as their values: a match with all of them is exhaustive.
+#[test]
+fn examples_hide_the_constructors_of_opaque_types() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[
+            ("app/Pome.toml", ""),
+            (
+                "app/src/color.emel",
+                r#"pub opaque enum Color {
+  Red
+  Green
+  Blue
+}
+
+pub const RED: Color = Red
+
+pub const GREEN: Color = Green
+
+pub const BLUE: Color = Blue
+
+pub opaque type Paint(coat: Option[Color])
+
+pub const BARE: Paint = Paint(None)
+
+pub fn inside(c: Color) -> Int {
+  c match {
+    RED -> 1
+  }
+}
+"#,
+            ),
+            (
+                "app/src/main.emel",
+                r#"import Color.{BARE, BLUE, Color, GREEN, Paint, RED}
+
+fn all(c: Color) -> Int {
+  c match {
+    RED   -> 1
+    GREEN -> 2
+    BLUE  -> 3
+  }
+}
+
+fn missing_two(c: Color) -> Int {
+  c match {
+    RED -> 1
+  }
+}
+
+fn nested(c: Color, dark: Bool) -> Int {
+  (Some(c), dark) match {
+    (Some(RED), True) -> 1
+  }
+}
+
+fn bare(paint: Paint) -> Int {
+  paint match {
+    BARE -> 1
+  }
+}
+
+fn binding(c: Color) -> Int {
+  RED = c
+  1
+}
+
+fn main() {}
+"#,
+            ),
+        ],
+        "app/src/main.emel",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// `step` of two modules are inferred together, since either can be the method that the other calls.
+/// The constructors that a match cannot write are still those of the module that the match is in.
+#[test]
+fn examples_follow_the_module_of_the_match() {
+    let color = r#"pub opaque enum Color {
+  Red
+  Green
+}
+
+pub const RED: Color = Red
+
+fn step(c: Color, n: Int) {
+  if n > 0 {
+    c.step(n - 1)
+  } else {
+    c match {
+      Red -> 1
+    }
+  }
+}
+"#;
+    let main = r#"import Color.{Color, RED}
+
+type Box(value: Color)
+
+fn step(b: Box, n: Int) {
+  if n > 0 {
+    b.step(n - 1)
+  } else {
+    b.value match {
+      RED -> 1
+    }
+  }
+}
+
+fn main() {}
+"#;
+    // Whichever of the two is inferred last.
+    for name in ["color", "zcolor"] {
+        let module = if name == "color" { "Color" } else { "Zcolor" };
+        let main = main.replace("import Color", &format!("import {module}"));
+        let path = format!("app/src/{name}.emel");
+        let mut frontend = Typecheck::default();
+        let analysis = check_files(
+            &[
+                ("app/Pome.toml", ""),
+                (&path, color),
+                ("app/src/main.emel", &main),
+            ],
+            "app/src/main.emel",
+            &mut frontend,
+        );
+        let mut messages: Vec<(bool, &str)> = analysis
+            .diagnostics
+            .iter()
+            .map(|d| {
+                let Some(emela_driver::Location::Span(span)) = d.location else {
+                    panic!("no location: {d:?}");
+                };
+                let inside = !analysis.sources[span.file].text().contains("fn main");
+                (inside, d.message.as_str())
+            })
+            .collect();
+        messages.sort();
+        assert_eq!(
+            messages,
+            [
+                (false, "non-exhaustive match: pattern `_` not covered"),
+                (true, "non-exhaustive match: pattern `Green` not covered"),
+            ],
+            "{name}"
+        );
+    }
 }
 
 /// The parameters of the fns of impls and handlers are patterns (`[fn.decl]`): a refutable one is
@@ -856,12 +1128,77 @@ effect Kv {
 
 handler Store: Kv {
   fn put((_, 0): (String, Int)) { 0 }
-  suspend fn get(key: Int, resume: fn(String) -> ()) { () }
+  fn get(key: Int) { 0 }
 }
 
 handler Extra: Kv {
   fn put(_, _) { 0 }
-  suspend fn get(_) { () }
+  fn get() { 0 }
+}
+
+fn main() {}
+"#,
+        )],
+        "home/main.emel",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// A const cannot be written in a binding pattern, or in the pattern of a parameter or a `for`, even
+/// one whose value always matches (E3108 at the const, `[data.const]`). A pattern that can fail is
+/// reported as a whole, and a match may compare with either const.
+#[test]
+fn consts_in_binding_patterns() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"import Std.Generator.{Yield}
+
+type Origin(at: ())
+
+const UNIT = ()
+
+const ORIGIN = Origin(UNIT)
+
+const LIMIT = 5
+
+trait Place {
+  fn place(self, at: ()) -> Int
+}
+
+impl Origin: Place {
+  fn place(self, UNIT) { 1 }
+}
+
+effect Mark {
+  fn mark(at: ()) -> Int
+}
+
+handler Marks: Mark {
+  fn mark(UNIT) { 1 }
+}
+
+fn units(out: use Yield[(), ()]) { out.yield(()) }
+
+fn bindings() {
+  UNIT = ()
+  (ORIGIN, x) = (Origin(()), 1)
+  Origin(at: UNIT) = Origin(())
+  (LIMIT, UNIT) = (5, ())
+  x
+}
+
+fn parameters() {
+  for UNIT <- units { () }
+  |UNIT| 1
+}
+
+fn matches(at: ()) -> Int {
+  at match {
+    UNIT -> 1
+  }
 }
 
 fn main() {}
@@ -937,21 +1274,21 @@ handler Narrower: Jobs {
   fn first(n: Never) { () }
   fn second(f: fn(Int) -> Int fails {}) { () }
   fn third(f: fn(Int) -> Int uses {}) { () }
-  suspend fn fourth(_, _, resume: Never) { () }
+  fn fourth(_, _) { 0 }
 }
 
 handler Disjoint: Jobs {
   fn first(_) { () }
   fn second(f: fn(Int) -> Int fails Bam) { () }
   fn third(f: fn(Int) -> Int uses { Pong }) { () }
-  suspend fn fourth(_, _, _) { () }
+  fn fourth(_, _) { 0 }
 }
 
 handler Exact: Jobs {
   fn first(n: Int) { () }
   fn second(f: fn(Int) -> Int fails Boom) { () }
   fn third(f: fn(Int) -> Int) { () }
-  suspend fn fourth(log: Holder[use Log], logged: Logged, resume: fn(Int) -> ()) { resume(1) }
+  fn fourth(log: Holder[use Log], logged: Logged) { 1 }
 }
 
 fn main() {}
@@ -1024,4 +1361,173 @@ fn main() {
         out.push_str(&js);
     }
     insta::assert_snapshot!(out);
+}
+
+/// "Did you mean" is the closest of the names that can be looked up at the place
+/// (`spec/diagnostics.md`): at an import, as a type, after a module and after an enum. `UInt64` is
+/// one edit from `Uint64`, and `Int64` is two.
+#[test]
+fn a_suggestion_is_the_closest_name() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"import Std.Dynamic
+import Std.Shape.{Shape, Uint64}
+
+fn main() {
+  a: Uint64 = 1
+  b = Dynamic.uin
+  c = Shape.Uint64
+  d = Shape.Shape.Uint64
+  ()
+}
+"#,
+        )],
+        "home/main.emel",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// `self` on the right of `by` outside the receiver of a method reference is E2108, whose help
+/// writes the parameters of the trait function (`[trait.impl]`).
+#[test]
+fn self_on_the_right_of_by() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"type Id(value: Int, order: fn(Id, Id) -> Ordering)
+
+impl Id: Eq {
+  fn eq by |a, b| a.value == b.value
+}
+
+impl Id: Ord {
+  fn compare by self.order
+}
+
+fn main() { () }
+"#,
+        )],
+        "home/main.emel",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// The right of `by` can be a function value whose type takes a value that records a capability,
+/// in every form of expression: the body is `(e)(p1, ..., pn)` (`[trait.impl]`), so each call takes
+/// the sets of its arguments (`[type.rules]`).
+#[test]
+fn function_values_that_take_capabilities_on_the_right_of_by() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"effect Log {
+  fn info(m: String) -> ()
+}
+
+type Xx(k: Int, l: use Log)
+
+type Flagged(on: Bool, x: Xx)
+
+trait Tt {
+  fn a(self, n: Int) -> Int
+  fn b(self, n: Int) -> Int
+  fn c(self, n: Int) -> Int
+  fn d(self, n: Int) -> Int
+  fn e(self, n: Int) -> Int
+  fn f(self, n: Int) -> Int
+  fn g(self, n: Int) -> Int
+}
+
+const FF: fn(Xx, Int) -> Int = |x, n| x.k + n
+
+fn mkf() -> fn(Xx, Int) -> Int { FF }
+
+fn plus(x: Xx, n: Int) -> Int { x.k + n }
+
+fn on() -> Bool { True }
+
+type Holder(run: fn(Xx, Int) -> Int)
+
+const HH: Holder = Holder(run: FF)
+
+impl Xx: Tt {
+  fn a by FF
+  fn b by mkf()
+  fn c by { mkf() }
+  fn d by if on() { FF } else { mkf() }
+  fn e by plus
+  fn f by HH.run
+  fn g by |x, n| x.k + n
+}
+
+fn main() { () }
+"#,
+        )],
+        "home/main.emel",
+        &mut frontend,
+    );
+    let shown = render(&analysis.diagnostics, &analysis.sources, false);
+    assert!(analysis.diagnostics.is_empty(), "{shown}");
+}
+
+/// A function value that lets the capability of a parameter out of an operation is E4405, or E4301
+/// for its result, at the right of `by`, whether or not a `with` opens the handler
+/// (`[effect.escape]`).
+#[test]
+fn capabilities_that_leave_on_the_right_of_by() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"effect Log {
+  fn info(m: String) -> ()
+}
+
+type Holder(k: Int, log: use Log)
+
+const LOGS: fn(Holder, Int) -> Int = |h, n| {
+  h.log.info("a")
+  n
+}
+
+fn logs() -> fn(Holder, Int) -> Int { LOGS }
+
+fn later(h: Holder, n: Int) -> fn() -> () { || h.log.info("b") }
+
+effect Ops {
+  fn constant(h: Holder, n: Int) -> Int
+  fn returned(h: Holder, n: Int) -> Int
+  fn block(h: Holder, n: Int) -> Int
+  fn result(h: Holder, n: Int) -> fn() -> ()
+}
+
+handler Unopened: Ops {
+  fn constant by LOGS
+  fn returned by logs()
+  fn block by { LOGS }
+  fn result by later
+}
+
+handler Opened: Ops {
+  fn constant by LOGS
+  fn returned by logs()
+  fn block by { LOGS }
+  fn result by later
+}
+
+fn main() {
+  with Opened { () }
+}
+"#,
+        )],
+        "home/main.emel",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }

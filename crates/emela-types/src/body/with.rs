@@ -2,7 +2,7 @@
 //! arguments of their init (`[effect.with]`, `[effect.layer]`).
 
 use emela_resolve::hir::{
-    DefId, DefKind, ExprId, Item, LayerMember, Res, Span, SupplyArgs, WithItem,
+    DefId, DefKind, ExprId, Item, LayerMember, Program, Res, Span, SupplyArgs, WithItem,
 };
 use smol_str::SmolStr;
 
@@ -20,8 +20,10 @@ impl BodyInfer<'_> {
     /// `by` in `Source by Files.Open(p)`) takes the arguments of the member's init, and is
     /// recorded with effects(M) ([`crate::decl::layer::OpenedMember`]), so that it provides them
     /// as the other items do (`[effect.with]`, `[effect.label]`). Bound to x, it binds x to the
-    /// capability of effects(M), or of the label left of `by`. Another bound item binds x to the
-    /// capability of the effect it provides.
+    /// capability of effects(M), or of the label left of `by`. An item `x = E` binds x to the
+    /// capability that provides E by name, under an identity of its own
+    /// ([`Self::bound_provider_inst`]). Another bound item binds x to the capability of the effect
+    /// it provides.
     ///
     /// The handler with type parameters that supplies an item is instantiated first
     /// (`body/items.rs`), so that the effects the item provides, the type of a name bound to it
@@ -38,6 +40,9 @@ impl BodyInfer<'_> {
                 if crate::decl::layer::is_member_item(program, item) {
                     return items::ItemInst::default();
                 }
+                if let Some(effect) = item.bound_effect(program) {
+                    return self.bound_provider_inst(item, effect);
+                }
                 let (target, _) = item.supplier();
                 let span = item.by.map_or(item.span, |(_, s)| s);
                 let written = match (item.by, target) {
@@ -50,6 +55,7 @@ impl BodyInfer<'_> {
                     self.unify_with_label(item.res, &inst);
                 }
                 self.freeze(&mut inst);
+                inst.of_for = item.of_for;
                 inst
             })
             .collect();
@@ -119,6 +125,7 @@ impl BodyInfer<'_> {
                                 self.item_without_parens(
                                     item.supplier_span(),
                                     format!("{effect}.{}", program.defs[member].name),
+                                    "handler member",
                                 );
                             }
                             Vec::new()
@@ -223,6 +230,38 @@ impl BodyInfer<'_> {
         }
     }
 
+    /// An item `x = E` or `x = L`, where `effect` is E or L (`[effect.with]`). E is written as in
+    /// `use E`: with its type arguments, which only Tasks and Spawn may omit (`[task.group]`,
+    /// `[task.background]`); the others are E4008, whose help also names opening the built-in
+    /// handler with the name of the effect. An effect that only the host provides is E4402.
+    fn bound_provider_inst(&mut self, item: &WithItem, effect: DefId) -> items::ItemInst {
+        let program = self.program;
+        if program.is_provided_by_host(effect) {
+            self.diags.push(Diagnostic {
+                span: Some(item.span),
+                kind: DiagnosticKind::use_host_effect(program, effect, true),
+            });
+            return items::ItemInst::default();
+        }
+        let reported = self.diags.len();
+        let bound = if item.ty_args.is_empty() && self.is_group(effect) {
+            Some(self.effect_tag_omitted(effect))
+        } else {
+            self.effect_tag_written(effect, &item.ty_args, item.span)
+        };
+        if let Some(handler) = program.twin_handler(effect) {
+            for d in &mut self.diags[reported..] {
+                if let DiagnosticKind::MissingEffectTypeArgs { open, .. } = &mut d.kind {
+                    *open = Some(item_with_params(program, handler));
+                }
+            }
+        }
+        items::ItemInst {
+            bound,
+            ..items::ItemInst::default()
+        }
+    }
+
     /// Records the handler member `member` that the `i`-th item of the `with` `expr` opens, with
     /// effects(M) as they resolve now, after the arguments of the item are checked
     /// ([`crate::decl::layer::OpenedMember`]). From then on the item provides them as the other
@@ -300,7 +339,7 @@ impl BodyInfer<'_> {
             }
             (_, Some((cap, name))) => {
                 let cap_ty = self.infer_expr(*cap);
-                let tags = match self.ctx.shallow_resolve(&cap_ty) {
+                let tags = match self.ctx.shallow_resolved(cap_ty) {
                     Ty::Cap(tags, _) => tags,
                     Ty::Error => return None,
                     ty => {
@@ -362,7 +401,7 @@ impl BodyInfer<'_> {
             }
             (_, Some((cap, name))) => {
                 let cap_ty = self.infer_expr(*cap);
-                let tags = match self.ctx.shallow_resolve(&cap_ty) {
+                let tags = match self.ctx.shallow_resolved(cap_ty) {
                     Ty::Cap(tags, _) => tags,
                     Ty::Error => None?,
                     ty => {
@@ -436,11 +475,13 @@ impl BodyInfer<'_> {
                     self.item_without_parens(
                         m.span,
                         format!("{effect}.{}", program.defs[member].name),
+                        "handler member",
                     );
                 }
                 Vec::new()
             }
         };
+        let arg_caps = self.arg_caps(&f.params);
         let opened = match self.ctx.resolve(&f.ret) {
             Ty::Cap(effects, _) => {
                 let effects: Vec<Tag> = effects
@@ -462,6 +503,7 @@ impl BodyInfer<'_> {
                     provider,
                     effects,
                     uses: f.uses.clone(),
+                    arg_caps,
                     fails: f.fails.clone(),
                 })
             }
@@ -477,7 +519,7 @@ impl BodyInfer<'_> {
     /// of [`crate::decl::signature::InitParams`]). A handler whose init takes parameters or a
     /// layer with parameters needs them (E4104); anything else takes none (E4104). A handler that
     /// something is made or run for ([`handler_has_parens`]) and a layer have parentheses also
-    /// without arguments (W4101); nothing else has them (E4104, `[effect.with]`). `span` is where
+    /// without arguments (E4108); nothing else has them (E4104, `[effect.with]`). `span` is where
     /// `target` is written.
     ///
     /// For a handler with type parameters, the types of the parameters are instantiated with
@@ -522,10 +564,14 @@ impl BodyInfer<'_> {
         let params = target_kind.as_ref().zip(instantiated.as_ref());
         match (params, args) {
             (None, None) => {
-                if let Some(Target::Handler(def) | Target::Layer(def)) = target_kind
-                    && has_parens
-                {
-                    self.item_without_parens(span, &program.defs[def].name);
+                match target_kind {
+                    Some(Target::Handler(def)) if has_parens => {
+                        self.item_without_parens(span, &program.defs[def].name, "handler");
+                    }
+                    Some(Target::Layer(def)) => {
+                        self.item_without_parens(span, &program.defs[def].name, "layer");
+                    }
+                    _ => {}
                 }
                 (Vec::new(), Vec::new())
             }
@@ -602,14 +648,15 @@ impl BodyInfer<'_> {
         }
     }
 
-    /// W4101 at `span`: `name` is opened without the parentheses it has to have
+    /// E4108 at `span`: `name`, a `kind`, is opened without the parentheses it has to have
     /// (`[effect.with]`). Not for a handler member of a capability (`c.M`), whose parentheses the
     /// syntax requires (E1101).
-    fn item_without_parens(&mut self, span: Span, name: impl AsRef<str>) {
+    fn item_without_parens(&mut self, span: Span, name: impl AsRef<str>, kind: &'static str) {
         self.diags.push(Diagnostic {
             span: Some(span),
             kind: DiagnosticKind::ItemWithoutParens {
                 name: SmolStr::new(name),
+                kind,
             },
         });
     }
@@ -696,4 +743,25 @@ impl BodyInfer<'_> {
             );
         }
     }
+}
+
+/// How an item opens the built-in handler `handler`, with the names of the parameters of its init
+/// (`Queue(capacity: ...)`), for a help.
+fn item_with_params(program: &Program, handler: DefId) -> SmolStr {
+    let name = &program.defs[handler].name;
+    let params: Vec<String> = match program.item(handler) {
+        // The fields of a built-in handler without a written init are the parameters of its init.
+        Some(Item::Handler(h)) if h.init_params.is_empty() => h
+            .fields
+            .iter()
+            .map(|f| format!("{}: ...", f.name))
+            .collect(),
+        Some(Item::Handler(h)) => h
+            .init_params
+            .iter()
+            .map(|p| format!("{}: ...", program.locals[p.local].name))
+            .collect(),
+        _ => Vec::new(),
+    };
+    SmolStr::new(format!("{name}({})", params.join(", ")))
 }

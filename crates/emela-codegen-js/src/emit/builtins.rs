@@ -131,7 +131,7 @@ pub(crate) fn runtime_name(op: Builtin) -> &'static str {
         Builtin::ShowString => "$showString",
         Builtin::DebugPrint => "$debugPrint",
         Builtin::AssertFail => "$assertDefect",
-        Builtin::ShowNested => unreachable!("monomorphization replaces String.show_nested"),
+        Builtin::ShowNested => unreachable!("monomorphization replaces Rootstock.Repr.show_nested"),
         Builtin::ArrayStoreUnchecked => unreachable!("only the low IR has an unchecked store"),
     }
 }

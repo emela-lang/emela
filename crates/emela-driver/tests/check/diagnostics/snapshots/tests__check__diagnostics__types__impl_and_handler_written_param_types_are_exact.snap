@@ -50,14 +50,6 @@ error[E4301]: effect set mismatch: expected `uses { Ping }`, found `uses {}`
     │                          ╰──────────── 
 ────╯
 
-error[E3001]: type mismatch: expected `fn(Int) -> ()`, found `Never`
-    ╭─[ main.emel:54:35 ]
-    │
- 54 │   suspend fn fourth(_, _, resume: Never) { () }
-    │                                   ──┬──  
-    │                                     ╰──── 
-────╯
-
 error[E3201]: error set mismatch: expected `fails Boom`, found `fails Bam`
     ╭─[ main.emel:59:16 ]
     │
@@ -74,4 +66,4 @@ error[E4301]: effect set mismatch: expected `uses { Ping }`, found `uses { Pong 
     │                             ╰─────────────── 
 ────╯
 
-9 errors
+8 errors

@@ -1,0 +1,13 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/operators.rs
+expression: "rendered(\"\", src)"
+---
+error[E2102]: module `Option` has no `Missing`
+   ╭─[ src/main.emel:1:16 ]
+   │
+ 1 │ import Option.{Missing}
+   │                ───┬───  
+   │                   ╰───── 
+───╯
+
+1 error

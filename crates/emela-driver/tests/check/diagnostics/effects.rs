@@ -183,17 +183,15 @@ fn suspend_diagnostics() {
   fn now() -> Int
 }
 
-@external(js, "setTimeout")
-fn set_timeout(ms: Int, f: fn() -> ()) -> ()
+@external(js, "./ffi.mjs", "sleep")
+suspend fn set_timeout(ms: Int) -> ()
 
 @external(js, "./ffi.mjs", "fetchText")
 suspend fn fetch_text(url: String) -> String
 
 handler SystemClock: Clock {
-  suspend fn sleep(ms, resume) {
-    set_timeout(ms, || resume(()))
-  }
-  suspend fn now(resume) { resume(0) }
+  fn sleep(ms) { set_timeout(ms) }
+  fn now() { 0 }
 }
 
 handler Runtime: Async {
@@ -777,7 +775,7 @@ effect Files {
 }
 
 handler Ticks: Clock {
-  suspend fn sleep(ms, resume) { resume(()) }
+  fn sleep(ms) { () }
 }
 
 layer App {
@@ -964,6 +962,80 @@ fn main() {
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
+/// E4402 (`[effect.host-access]`) at the effect in a type and in an effect alias, once at each
+/// place, with a message for a host effect, a host kind and External.
+#[test]
+fn use_of_host_effect_diagnostics() {
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"effect Log {
+  fn add(n: Int) -> ()
+  fn give() -> use Io
+}
+
+fn a(x: use Async) -> () { () }
+
+fn b(x: use Io) -> () { x.read() }
+
+fn c(x: use ProcessHost) -> () { () }
+
+fn d(x: use Log + External) -> () { () }
+
+fn e() {
+  unused <- Async
+  io <- Io
+  io.read()
+  ()
+}
+
+fn main() { () }
+"#,
+        )],
+        "home/main.emel",
+        &mut Typecheck::default(),
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// E5003 (`[ext.boundary]`) names the parameter of the init or of the function that has the
+/// capability.
+#[test]
+fn callback_capability_of_a_parameter() {
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"@external(js, "./each.mjs", "each")
+fn each(n: Int, f: fn(Int) -> ()) -> ()
+
+effect Log {
+  fn add(n: Int) -> ()
+}
+
+effect Op {
+  fn run() -> Int
+}
+
+handler Fill(n: Int): Op {
+  init(log: use Log) {
+    each(3, |i| log.add(i))
+    Self(n: 3)
+  }
+
+  fn run() { self.n }
+}
+
+fn passed(given: use Log) { each(3, |i| given.add(i)) }
+
+fn main() { () }
+"#,
+        )],
+        "home/main.emel",
+        &mut Typecheck::default(),
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
 /// E1113 (`[grammar.lex]`): `<-` is one token. In an expression it is an error that shows the
 /// comparison; at the head of a statement, a right side that is not an effect gets the comparison
 /// built from what was written as a help.
@@ -1038,6 +1110,30 @@ fn not_an_effect() {
         &mut Typecheck::default(),
     );
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// `log.` whose operation is not written yet is a syntax error only: the alias is not a value
+/// there (E4404).
+#[test]
+fn effect_alias_before_a_dot_without_a_name() {
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"effect Logger {
+  fn info(msg: String) -> ()
+}
+
+fn write() -> () uses { Logger } {
+  log <- Logger
+  log.
+}
+"#,
+        )],
+        "home/main.emel",
+        &mut Typecheck::default(),
+    );
+    let codes: Vec<_> = analysis.diagnostics.iter().map(|d| d.code).collect();
+    assert_eq!(codes, [Some("E1101")]);
 }
 
 /// E2106 (`[effect.use]`): calling an operation directly on an effect name suggests declaring an
@@ -1146,10 +1242,10 @@ handler Plain: Greeter {
 }
 
 @external(js, "./host.mjs", "later")
-fn later(f: fn() -> ()) -> () uses {}
+pure fn later(f: fn() -> ()) -> ()
 
 @external(js, "./host.mjs", "declared")
-fn declared(f: fn() -> () uses { Greeter }) -> () uses {}
+pure fn declared(f: fn() -> () uses { Greeter }) -> ()
 
 fn main() {
   with Plain {
@@ -1269,7 +1365,7 @@ handler NoInit(n: Int): Counts {
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
-/// W4101 and E4104 (`[effect.with]`, `[effect.layer]`, `[effect.label]`): the parentheses of an
+/// E4108 and E4104 (`[effect.with]`, `[effect.layer]`, `[effect.label]`): the parentheses of an
 /// item of a `with` or a layer and of the right of `by`. Only E4104 is reported where arguments
 /// are missing.
 #[test]
@@ -1333,7 +1429,7 @@ fn main() {
   with AppBase { () }
   with Disk, Files.Scratch { () }
   with Cell[Int] { () }
-  with tasks = Task.Group { () }
+  with Task.Tasks { () }
   with Cache by FakeKv { cached() }
   with FakeKv(1) { () }
   with AppBase(1) { () }
@@ -1436,51 +1532,10 @@ layer Missing {
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
-/// A call that may suspend after resume in a suspend fn implementation (E4305,
-/// `[effect.handler]`): at the call, with a label at the resume it follows, which is a direct call
-/// or another use of resume (`[effect.async]`).
-#[test]
-fn suspend_after_resume() {
-    let main = "\
-effect Logger {
-  suspend fn info(msg: String) -> ()
-}
-
-effect Net {
-  suspend fn send(msg: String) -> ()
-}
-
-@external(js, \"setTimeout\")
-fn set_timeout(f: fn() -> () uses {}, ms: Int) -> () uses {}
-
-handler RemoteLog: Logger {
-  suspend fn info(msg, resume) {
-    net <- Net
-    resume(())
-    net.send(msg)
-  }
-}
-
-handler LaterLog: Logger {
-  suspend fn info(msg, resume) {
-    net <- Net
-    set_timeout(|| resume(()), 0)
-    net.send(msg)
-  }
-}
-";
-    let analysis = check_files(
-        &[("app/Pome.toml", ""), ("app/src/main.emel", main)],
-        "app",
-        &mut Typecheck::default(),
-    );
-    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
-}
-
 /// The diagnostics of tasks (`[task]`, `[diag.list]`): importing `Std.Fiber` is E2004 with a help
 /// that names `Std.Task`; an effect that a task uses and that a with inside the body of its group
 /// provides is E4301 at the call of start, with the note and the help to provide it outside the
-/// group; a handler for TaskGroup or Spawn is E4003 naming the built-in handler that provides it.
+/// group; a handler for Tasks or Spawn is E4003 naming the built-in handler that provides it.
 #[test]
 fn task_diagnostics() {
     let mut frontend = Typecheck::default();
@@ -1498,7 +1553,7 @@ fn task_diagnostics() {
     let analysis = check_files(
         &[(
             "home/main.emel",
-            r#"import Std.Task.{Task, TaskGroup, Spawn}
+            r#"import Std.Task.{Task, Tasks, Spawn}
 
 type User(name: String)
 
@@ -1510,7 +1565,7 @@ handler PostgresUsers: Users {
   fn find(id) { User(name: "alice") }
 }
 
-handler MyGroup: TaskGroup[{}, {}] {
+handler MyGroup: Tasks[{}, {}] {
   fn start(f) { todo() }
 }
 
@@ -1519,7 +1574,7 @@ handler MySpawn: Spawn[{}, {}] {
 }
 
 fn main() {
-  with tasks = Task.Group() {
+  with tasks = Tasks() {
     with PostgresUsers {
       tasks.start(|| (use Users).find(1))
     }
@@ -1528,7 +1583,7 @@ fn main() {
 }
 
 fn declared() -> () uses { Async } {
-  with tasks = Task.Group() {
+  with tasks = Tasks() {
     with PostgresUsers {
       tasks.start(|| (use Users).find(1))
     }
@@ -1589,9 +1644,9 @@ fn main() {
 }
 
 /// `[effect.with]`: a bound item provides nothing by name. E4301 names the bound item on the way
-/// to the use by name; a label item that makes no handler cannot be bound (E4105). The helps
-/// that suggest a bound item (W4401, E4404, E5003) are left out when the body of the `with` that
-/// provides the effect also uses it by name, since a bound item would send those uses elsewhere.
+/// to the use by name; an item `L by P` that makes no handler cannot be bound (E4105). The helps
+/// of W4401, E4404 and E5003 bind the capability that provides the effect (`with x = E`), also when
+/// the body of the `with` that provides it uses it by name: the item does not change those uses.
 #[test]
 fn bound_item_diagnostics() {
     let analysis = check_files_with_deprecated(
@@ -1612,7 +1667,7 @@ handler ReplicaDb: Db {
 }
 
 @external(js, "./host.mjs", "later")
-fn later(f: fn() -> ()) -> () uses {}
+pure fn later(f: fn() -> ()) -> ()
 
 fn write_side() -> String uses { Db } {
   db <- Db
@@ -1685,6 +1740,73 @@ fn callback_alone() {
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
+/// `[effect.with]`: what cannot be bound by a named item (E4104, E4008, E4402), and the helps that
+/// name one, with the type arguments as written and the variable that the program binds. An item
+/// `x = E` requires E, so E4301 does not suggest to remove its name.
+#[test]
+fn bind_by_name_diagnostics() {
+    let analysis = check_files_with_deprecated(
+        &[(
+            "home/main.emel",
+            r##"import Std.Queue.{Queue}
+import Std.State.{State}
+
+effect AuditLog {
+  fn info(msg: String) -> ()
+}
+
+effect Audit of AuditLog
+
+@external(js, "./host.mjs", "later")
+pure fn later(f: fn() -> ()) -> ()
+
+@external(js, "./host.mjs", "every")
+pure fn every(f: fn() -> () uses { State[List[Int]] }) -> ()
+
+fn write() uses { AuditLog } {
+  log <- AuditLog
+  log.info("a")
+}
+
+fn show(state: use State[Int]) -> Int { state.get() }
+
+fn forms() {
+  with q = Queue { () }
+  with s = State { () }
+  with a = AuditLog() { () }
+  with l = Audit() { () }
+  with h = Async { () }
+  with e = External { () }
+}
+
+fn helps() {
+  state <- State[Int]
+  _ = show(state)
+  fixed = use State[Int]
+  _ = show(fixed)
+  typed: use State[Int] = use State[Int]
+  _ = show(typed)
+}
+
+fn callbacks() {
+  later(|| write())
+  later(|| {
+    state <- State[Int]
+    state.set(1)
+  })
+}
+
+fn main() {
+  with log = AuditLog { log.info("a") }
+}
+"##,
+        )],
+        "home/main.emel",
+        &mut Typecheck::default(),
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
 /// `[effect.external]`: the ways out of a handler that a value calling an external function had
 /// before External, and the diagnostics about External. Each value that calls an external
 /// function has the External of its module in its type: put where a pure function type is
@@ -1704,14 +1826,14 @@ fn external_effect_diagnostics() {
 fn host_log(s: String) -> ()
 
 ## A factory of callbacks: its R is empty, and its result has the External of Log.
-pub fn ping() -> fn() -> () uses { External } { || host_log("ping") }
+pub fn ping() -> fn() -> () uses { External, Io } { || host_log("ping") }
 "#,
             ),
             (
                 "app/src/main.emel",
                 r#"import Log
 import Std.State.{State}
-import Std.Task.{Task, TaskGroup}
+import Std.Task.{Task, Tasks}
 
 @external(js, "./h.mjs", "hostLog")
 fn host_log(s: String) -> ()
@@ -1758,7 +1880,7 @@ effect Spawn {
 ## The task runs in the group of `main`, outside the handlers of Main.
 handler Spawner: Spawn {
   fn spawn() {
-    tasks <- TaskGroup
+    tasks <- Tasks
     _ = tasks.start(|| host_log("task"))
   }
 }
@@ -1782,7 +1904,7 @@ fn from_factory() -> () uses {} {
 }
 
 fn main() -> () uses { Async } {
-  with Task.Group() {
+  with Tasks() {
     with Spawner {
       s <- Spawn
       s.spawn()
@@ -1800,7 +1922,7 @@ fn main() -> () uses { Async } {
 
 /// `[effect.external]`, `[ext.call]`, `[ext.decl]`: the forms that stay silent. A private fn
 /// calls an external function and a handler of its module calls it; a pub
-/// `@external` fn declared with `uses {}` is called from another module; a pub `@external` fn
+/// `pure fn` is called from another module; a pub `@external` fn
 /// that adds External is referred to as a value by another module and passed to a handler of its
 /// module, as is the result of a factory, to an operation and to an init; an effect and a handler
 /// of a module that call external functions are used by the handlers of another module; inside a
@@ -1816,13 +1938,13 @@ fn external_effect_allowed() {
             ("app/Pome.toml", ""),
             (
                 "app/src/log.emel",
-                r##"import Std.Task.{Task}
+                r##"import Std.Task.{Task, Tasks}
 
 @external(js, "./h.mjs", "hostLog")
 pub fn host_log(s: String) -> ()
 
 @external(js, "./h.mjs", "fold")
-pub fn fold_case(s: String) -> String uses {}
+pub pure fn fold_case(s: String) -> String
 
 @external(js, "./h.mjs", "later")
 fn later(f: fn() -> ()) -> ()
@@ -1832,9 +1954,9 @@ fn take_back() -> fn(String) -> ()
 
 fn tagged(tag: String, msg: String) { host_log("[#{tag}] #{msg}") }
 
-fn written(msg: String) -> () uses { External } { host_log(msg) }
+fn written(msg: String) -> () uses { External, Io } { host_log(msg) }
 
-pub fn printer() -> fn(String) -> () uses { External } { |s| host_log(s) }
+pub fn printer() -> fn(String) -> () uses { External, Io } { |s| host_log(s) }
 
 pub effect Log {
   fn info(msg: String) -> ()
@@ -1857,20 +1979,20 @@ pub handler FileLog: Log {
 }
 
 pub effect Run {
-  fn run(f: fn(String) -> () uses { External }) -> ()
+  fn run(f: fn(String) -> () uses { External, Io }) -> ()
 }
 
 pub handler Runner: Run {
   fn run(f) { f("ran") }
 }
 
-pub handler Kept(f: fn(String) -> () uses { External }): Log {
-  init(f: fn(String) -> () uses { External }) { Self(f:) }
+pub handler Kept(f: fn(String) -> () uses { External, Io }): Log {
+  init(f: fn(String) -> () uses { External, Io }) { Self(f:) }
   fn info(msg) { self.f(msg) }
 }
 
 effect Pass {
-  fn pass(f: fn(String) -> () uses { External }) -> ()
+  fn pass(f: fn(String) -> () uses { External, Io }) -> ()
 }
 
 handler Passer: Pass {
@@ -1895,11 +2017,11 @@ pub effect Spawn {
 }
 
 pub handler Spawner: Spawn {
-  suspend fn spawn(resume) {
-    with tasks = Task.Group() {
+  fn spawn() {
+    with tasks = Tasks() {
       _ = tasks.start(|| host_log("task"))
     }
-    resume(())
+    ()
   }
 }
 "##,
@@ -1961,8 +2083,8 @@ fn handler_member_effect_diagnostics() {
     let analysis = check_files(
         &[(
             "home/main.emel",
-            r#"import Std.Deferred.{Deferred}
-import Std.Task.{TaskGroup}
+            r#"import Std.Queue.{Queue}
+import Std.Task.{Tasks}
 
 effect Query {
   fn query(sql: String) -> Int
@@ -1979,8 +2101,8 @@ effect Bad {
   handler OpenAsync(): Async
   handler OpenHost(): ProcessHost
   handler OpenExt(): External
-  handler OpenDef(): Deferred[Int]
-  handler OpenGroup(): TaskGroup[{}, {}]
+  handler OpenDef(): Queue[Int]
+  handler OpenGroup(): Tasks[{}, {}]
   handler OpenMix(): Query + Audit
   handler OpenDup(): Query + Query
   handler OpenClash(): Query + Reader
@@ -2032,6 +2154,412 @@ fn no_with() {
         )],
         "home/main.emel",
         &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// Leaving a group or a background waits for its tasks, so opening one in the body of an fn operation
+/// is a call that may suspend, reported as the release (E4303, `[effect.decl]`). It is accepted where
+/// the R of the body is Immediate, as for any other such call.
+#[test]
+fn fn_operation_opens_a_group() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"import Std.Queue.{Queue, QueueClosed}
+import Std.Task
+import Std.Task.{Tasks}
+
+effect Work {
+  fn run() -> Int
+}
+
+fn take(q: use Queue[Int]) -> Int { q.take() escape { QueueClosed -> 0 } }
+
+handler Grouped(q: use Queue[Int]): Work {
+  init(q: use Queue[Int]) { Self(q:) }
+
+  fn run() {
+    with tasks = Tasks() {
+      tasks.start(|| take(self.q))
+      1
+    }
+  }
+}
+
+handler Backed(q: use Queue[Int]): Work {
+  init(q: use Queue[Int]) { Self(q:) }
+
+  fn run() {
+    with bg = Task.Background(on_failure: |_| ()) {
+      bg.start(|| {
+        _ = take(self.q)
+      })
+      1
+    }
+  }
+}
+
+handler Alone: Work {
+  fn run() { with tasks = Tasks() { tasks.start(|| 1).join() } }
+}
+
+fn main() { () }
+"#,
+        )],
+        "home/main.emel",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// A `with` in the body of an operation declared with fn opens a handler that waits for a task or a
+/// Queue it was given, in its release or its init: E4303 at the item, also when another handler or a
+/// layer is in between. One whose task ends inside the operation is accepted.
+#[test]
+fn fn_operation_opens_a_handler_that_waits() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Task, Tasks}
+
+effect Total {
+  fn total() -> Int
+}
+
+handler Outer(task: Task[Int], q: use Queue[Int]): Total {
+  init(task: Task[Int], q: use Queue[Int]) { Self(task:, q:) }
+  fn total() {
+    a = with AtRelease(task: self.task) { 1 }
+    b = with Drains(q: self.q) { 1 }
+    c = with AtInit(self.q) { 1 }
+    d = with Nested(q: self.q) { 1 }
+    e = with Layered(self.q) { 1 }
+    a + b + c + d + e
+  }
+}
+
+handler InPlace: Total {
+  fn total() {
+    with tasks = Tasks() {
+      with AtRelease(task: tasks.start(|| 1)) { 1 }
+    }
+  }
+}
+
+handler AtRelease(task: Task[Int]): Total {
+  init(task: Task[Int]) { Self(task:) }
+  release { _ = self.task.join() }
+  fn total() { 1 }
+}
+
+handler Drains(q: use Queue[Int]): Total {
+  init(q: use Queue[Int]) { Self(q:) }
+  release { _ = self.q.take() escape { QueueClosed -> 0 } }
+  fn total() { 1 }
+}
+
+handler AtInit(n: Int): Total {
+  init(q: use Queue[Int]) { Self(n: q.take() escape { QueueClosed -> 0 }) }
+  fn total() { self.n }
+}
+
+handler Nested(q: use Queue[Int]): Total {
+  init(q: use Queue[Int]) { Self(q:) }
+  release { with Drains(q: self.q) { () } }
+  fn total() { 1 }
+}
+
+layer Layered(q: use Queue[Int]) { Drains(q:) }
+
+fn main() { () }
+"#,
+        )],
+        "home/main.emel",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// The old names of `Tasks`, `poll` and `Std.Deferred` (E2115), and join through a capability
+/// (E4409), as the user sees them.
+#[test]
+fn old_names_of_std() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[
+            ("app/Pome.toml", ""),
+            (
+                "app/src/main.emel",
+                r#"import Std.Deferred.{Deferred}
+import Std.Queue.{Queue}
+import Std.Task
+import Std.Task.{TaskGroup}
+
+fn through(tasks: use TaskGroup[{}, {}]) {
+  t = tasks.start(|| 1)
+  tasks.join(t)
+}
+
+fn main() {
+  with d = Deferred, q = Queue(capacity: 1), tasks = Task.Group() {
+    d.complete(1)
+    q.try_offer(through(tasks))
+    q.poll()
+    ()
+  }
+}
+"#,
+            ),
+        ],
+        "app",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// The messages for Io, pure external functions and Pure (`[diag.list]`): E5005, E5002, W5001,
+/// W5002, E4301 with where Io comes from, E4302, E4304 and E3312.
+#[test]
+fn host_side_effects() {
+    let mut frontend = Typecheck::default();
+    let render_of = |src: &str, frontend: &mut Typecheck| {
+        let analysis = check_files(
+            &[("app/Pome.toml", ""), ("app/src/main.emel", src)],
+            "app",
+            frontend,
+        );
+        render(&analysis.diagnostics, &analysis.sources, false)
+    };
+    let main = render_of(
+        r#"import Std.Random.{Random, SystemRandom}
+
+@external(js, "./x.mjs", "a")
+fn sin(x: Float) -> Float uses {}
+
+@external(js, "./x.mjs", "b")
+pure fn with_uses() -> Int uses { ProcessHost }
+
+@external(js, "./x.mjs", "c")
+fn with_io() -> Int uses { Io }
+
+@external(js, "./x.mjs", "d")
+pure fn sort_by(@borrowed f: fn() -> Float) -> Int
+
+@external(js, "./x.mjs", "e")
+fn sort_old(@borrowed f: fn() -> Float) -> Int uses {}
+
+@external(js, "./x.mjs", "f")
+pure fn declared(f: fn() -> Int uses { Io }) -> Int
+
+fn roll() -> Float {
+  with SystemRandom {
+    random <- Random
+    random.float()
+  }
+}
+
+const ROLLED: Float = roll()
+
+fn opened() -> Float uses {} {
+  with SystemRandom {
+    random <- Random
+    random.float()
+  }
+}
+
+fn twice[R: Pure](f: fn() -> Float uses { R }) -> Float uses { R } { f() + f() }
+
+fn pass[R](f: fn() -> Float uses { R }) -> Float uses { R } { twice(f) }
+
+fn captured(random: use Random) {
+  _ = twice(|| random.float())
+  _ = sort_by(|| random.float())
+}
+
+fn on_type[A: Pure](a: A) -> A { a }
+
+type Box(n: Int)
+
+impl Box: Pure {}
+
+fn main() {
+  _ = twice(roll)
+  _ = sort_by(roll)
+  _ = sort_old(roll)
+}
+"#,
+        &mut frontend,
+    );
+    let syntax = render_of(
+        "pure fn f() -> Int { 1 }\n\n@external(js, \"./x.mjs\", \"a\")\npure suspend fn g() -> Int\n",
+        &mut frontend,
+    );
+    // `Io` is a name of the Prelude (`[module.resolution]`): it is not a module, and a definition
+    // shadows it (W2102).
+    let names = render_of("fn main() { Io.print(1) }\n", &mut frontend);
+    let shadowed = render_of(
+        "effect Io {\n  fn say() -> ()\n}\n\nfn main() uses { Io } { dbg(1) |> discard }\n\nfn discard(_n: Int) {}\n",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(format!("{main}\n{syntax}\n{names}\n{shadowed}"));
+}
+
+/// An operation that is not a `suspend fn` opens a handler with the queue of its field, and calls
+/// an operation that waits for the queue (`[effect.use]`, `[effect.handler]`): the queue is in the
+/// R of the `with`, so the body may suspend (E4303). Before, the program passed the check and was
+/// interrupted inside `run`. So does passing the queue to a fn.
+#[test]
+fn fn_operation_waits_through_a_field() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"import Std.Queue.{Queue, QueueClosed}
+
+effect IntSink {
+  suspend fn put_int(message: Int) -> () fails QueueClosed
+}
+
+handler IntQueueSink(queue: use Queue[Int]): IntSink {
+  init(queue: use Queue[Int]) { Self(queue:) }
+
+  fn put_int(message) { self.queue.offer(message) }
+}
+
+effect Run {
+  fn run() -> () fails QueueClosed
+  fn fill() -> () fails QueueClosed
+}
+
+fn fill_queue(q: use Queue[Int]) -> () fails QueueClosed {
+  with IntQueueSink(queue: q) {
+    s <- IntSink
+    s.put_int(1)
+  }
+}
+
+handler Runner(q: use Queue[Int]): Run {
+  init(q: use Queue[Int]) { Self(q:) }
+
+  fn run() {
+    with IntQueueSink(queue: self.q) {
+      s <- IntSink
+      s.put_int(1)
+      s.put_int(2)
+    }
+  }
+
+  fn fill() { fill_queue(self.q) }
+}
+
+fn main() -> () fails QueueClosed {
+  with q = Queue[Int](capacity: 1) {
+    with Runner(q:) {
+      r <- Run
+      r.run()
+    }
+  }
+}
+"#,
+        )],
+        "home/main.emel",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// The built-in handler State (`[effect.state]`): an item without its argument (E4104), one whose
+/// type arguments nothing determines, in a with and in a layer (E4107), and a capability that
+/// leaves its with in a closure (E4405).
+#[test]
+fn state_handler_diagnostics() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"import Std.State.{State}
+
+layer Lines {
+  State([])
+}
+
+fn no_argument() {
+  with State {
+    st <- State[Int]
+    st.set(1)
+  }
+}
+
+fn not_determined() {
+  with s = State([]) { () }
+}
+
+fn from_layer() {
+  with Lines() { () }
+}
+
+fn leaves() {
+  with x = State(0) { || x.get() }
+}
+
+fn main() {
+  no_argument()
+  not_determined()
+  from_layer()
+  _ = leaves()
+}
+"#,
+        )],
+        "home/main.emel",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// A function bound inside a function, placed where it receives a capability and used elsewhere too,
+/// is E4405 where it was placed, and the help says how to write it (`[type.rules]`, #1179).
+#[test]
+fn function_for_one_capability() {
+    let main = "\
+effect Counter {
+  fn next() -> Int
+}
+
+handler One: Counter {
+  fn next() { 1 }
+}
+
+fn fresh[T](g: fn(use Counter) -> T) -> T {
+  with c = One {
+    g(c)
+  }
+}
+
+fn local() -> Int {
+  fn h(c: use Counter) -> Int { c.next() }
+  fresh(h) + fresh(h)
+}
+
+fn inside() -> Int {
+  h = |c: use Counter| c.next()
+  k = || fresh(h)
+  k()
+}
+
+fn main() {
+  h = |c: use Counter| c.next()
+  _ = fresh(h) + fresh(h)
+  ()
+}
+";
+    let analysis = check_files(
+        &[("app/Pome.toml", ""), ("app/src/main.emel", main)],
+        "app",
+        &mut Typecheck::default(),
     );
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }

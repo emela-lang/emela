@@ -113,6 +113,13 @@ fn decl(p: &mut Parser<'_>, m: Marker) {
             "`impl` cannot have `pub` or annotations",
         );
     }
+    // `pure` is a node of its own, so that the name of the fn is still the only name token of the
+    // declaration.
+    if p.at_pure_fn() {
+        let mark = p.start();
+        p.bump();
+        mark.complete(p, PURE_MARK);
+    }
     match p.current() {
         FN_KW | SUSPEND_KW => fn_decl(p, m, false),
         TYPE_KW => type_decl(p, m),
@@ -237,12 +244,14 @@ fn handler_effects(p: &mut Parser<'_>) {
     }
 }
 
-/// `[ "suspend" ] "fn" lower_name [ type_params ] "(" [ params ] ")" [ signature ] [ block ]`
+/// `[ "pure" ] [ "suspend" ] "fn" lower_name [ type_params ] "(" [ params ] ")" [ signature ] [ block ]`
 ///
 /// `signature = [ "->" type [ "fails" error_set ] ] [ "uses" effect_set ]`
 ///
 /// With `patterns` (an fn in an impl or a handler), each parameter is a pattern with an optional
-/// type (`pat_param`, `[fn.decl]`); otherwise it is a name (`param`).
+/// type (`pat_param`, `[fn.decl]`); otherwise it is a name (`param`). `pure` is read by [`decl`],
+/// since only a top-level fn has it. An fn in an impl or a handler can also be a delegation,
+/// `"fn" lower_name "by" expr`.
 fn fn_decl(p: &mut Parser<'_>, m: Marker, patterns: bool) {
     fn_head_and_body(p, patterns);
     m.complete(p, FN_DECL);
@@ -263,6 +272,13 @@ pub(super) fn fn_head_and_body(p: &mut Parser<'_>, patterns: bool) -> bool {
         } else {
             param_list(p);
         }
+    } else if patterns && p.at_contextual_kw("by") {
+        // `fn name by e` (`[effect.handler]`, `[trait.impl]`): no parameters and no body.
+        let by = p.start();
+        p.bump();
+        expr(p);
+        by.complete(p, DELEGATION);
+        return false;
     } else {
         p.expect(L_PAREN);
     }
@@ -829,7 +845,7 @@ fn trait_decl(p: &mut Parser<'_>, m: Marker) {
 }
 
 /// `"impl" type_ref [ type_params ] ":" type_ref "{" { impl_item NL } "}"`．
-/// `impl_item = "fn" lower_name "(" [ impl_param { "," impl_param } ] ")" block`,
+/// `impl_item = "fn" lower_name ( "(" [ impl_param { "," impl_param } ] ")" block | "by" expr )`,
 /// `impl_param = "self" | pat_param` (`[trait.impl]`)
 ///
 /// The type and its type parameters (`Map[K: Eq, V: Eq]`) become an IMPL_TYPE; the trait is the
@@ -853,7 +869,7 @@ fn impl_decl(p: &mut Parser<'_>, m: Marker) {
     } else {
         p.expect(TYPE_NAME);
     }
-    if p.at_contextual_kw("for") {
+    if p.at(FOR_KW) {
         // The old `impl Show for User` (E1402, reported by validation): the first name is the
         // trait and the type follows `for`.
         head.abandon(p);

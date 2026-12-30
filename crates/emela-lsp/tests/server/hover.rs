@@ -3,7 +3,7 @@
 use emela_driver::{ParseOnly, Typecheck};
 use lsp_types as lsp;
 
-use super::{Client, MAIN, range};
+use super::{Client, MAIN, assert_no_errors, range};
 
 /// Hover shows the type and E (spec 9.3).
 #[test]
@@ -165,11 +165,11 @@ fn hover_shows_external_with_its_module() {
     };
     assert_eq!(
         text(client.hover("/app/src/log.emel", 3, 4)),
-        "```emela\ntagged: fn(String) -> () uses { Log.External }\n```"
+        "```emela\ntagged: fn(String) -> () uses { Io, Log.External }\n```"
     );
     assert_eq!(
         text(client.hover("/app/src/main.emel", 2, 4)),
-        "```emela\nlater: fn() -> fn(String) -> () uses { Log.External }\n```"
+        "```emela\nlater: fn() -> fn(String) -> () uses { Io, Log.External }\n```"
     );
     client.shutdown();
 }
@@ -405,7 +405,7 @@ fn count(path: String) -> Int {
 /// `suspend`, and handler names show their dependencies.
 #[test]
 fn hover_shows_suspend_and_async() {
-    let src = "effect Clock {\n  suspend fn sleep(ms: Int) -> ()\n}\n\n@external(js, \"setTimeout\")\nfn set_timeout(ms: Int, f: fn() -> ()) -> ()\n\nhandler JsClock: Clock {\n  suspend fn sleep(ms, resume) {\n    set_timeout(ms, || resume(()))\n  }\n}\n\nfn main() {\n  with JsClock { (use Clock).sleep(1) }\n}\n";
+    let src = "effect Clock {\n  suspend fn sleep(ms: Int) -> ()\n}\n\n@external(js, \"setTimeout\")\nsuspend fn set_timeout(ms: Int) -> ()\n\nhandler JsClock: Clock {\n  fn sleep(ms) {\n    set_timeout(ms)\n  }\n}\n\nfn main() {\n  with JsClock { (use Clock).sleep(1) }\n}\n";
     let files = [("/app/Pome.toml", ""), ("/app/src/main.emel", src)];
     let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
     let text = |hover: Option<lsp::Hover>| match hover.map(|h| h.contents) {
@@ -419,11 +419,6 @@ fn hover_shows_suspend_and_async() {
     assert_eq!(
         text(client.hover("/app/src/main.emel", 7, 10)),
         "```emela\nhandler JsClock: Clock\nuses { Async }\n```"
-    );
-    // `resume` takes the operation's return type and returns `()`.
-    assert_eq!(
-        text(client.hover("/app/src/main.emel", 8, 24)),
-        "```emela\nresume: fn(()) -> ()\n```"
     );
     assert_eq!(
         text(client.hover("/app/src/main.emel", 14, 31)),
@@ -828,6 +823,485 @@ fn use_wrap(store: use Store[Int]) -> Int uses { store, Cell[Int] } {
     assert_eq!(
         text(client.hover("/app/src/main.emel", 42, 11)),
         "```emela\nkey: A\n```"
+    );
+    client.shutdown();
+}
+
+/// Hover on a handler or a layer also shows captures(H) (`[type.rules]`, `[lsp.hover]`): the
+/// capabilities that the arguments of the init give, by the parameter of init, although no operation
+/// of them is called.
+#[test]
+fn hover_shows_the_captured_capabilities() {
+    let src = "effect Files {
+  fn size() -> Int
+}
+
+handler Sized(files: use Files): Files {
+  init(fs: use Files) { Self(files: fs) }
+  fn size() { 0 }
+}
+
+layer App(source: use Files) {
+  Sized(fs: source)
+}
+";
+    let files = [("/app/Pome.toml", ""), ("/app/src/main.emel", src)];
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    let text = |hover: Option<lsp::Hover>| match hover.map(|h| h.contents) {
+        Some(lsp::HoverContents::Markup(m)) => m.value,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        text(client.hover("/app/src/main.emel", 4, 9)),
+        "```emela\nhandler Sized(files: use Files): Files\ninit(fs: use Files)\nuses { fs }\n```"
+    );
+    assert_eq!(
+        text(client.hover("/app/src/main.emel", 9, 7)),
+        "```emela\nlayer App(source: use Files) { Sized }\nuses { source }\n```"
+    );
+    client.shutdown();
+}
+
+/// At an item, the capabilities that the type arguments bring are shown by the parameter of init
+/// that gives them; a plain argument brings none.
+#[test]
+fn hover_shows_the_capabilities_captured_through_type_arguments() {
+    let src = "effect Files {
+  fn size() -> Int
+}
+
+effect Cell[A] {
+  fn read() -> A
+}
+
+handler Keep[A](v: A, files: use Files): Cell[A] {
+  init(first: A, fs: use Files) { Self(v: first, files: fs) }
+  fn read() { self.v }
+}
+
+fn both(a: use Files, b: use Files) {
+  with x = Keep(first: a, fs: b) { 0 }
+}
+
+fn one(b: use Files) {
+  with x = Keep(first: 1, fs: b) { 0 }
+}
+";
+    let files = [("/app/Pome.toml", ""), ("/app/src/main.emel", src)];
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    let mut uses = |line, column| match client
+        .hover("/app/src/main.emel", line, column)
+        .map(|h| h.contents)
+    {
+        Some(lsp::HoverContents::Markup(m)) => m
+            .value
+            .lines()
+            .find(|l| l.starts_with("uses"))
+            .map(str::to_string),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(uses(8, 9).as_deref(), Some("uses { fs }"));
+    assert_eq!(uses(14, 12).as_deref(), Some("uses { fs, first }"));
+    assert_eq!(uses(18, 12).as_deref(), Some("uses { fs }"));
+    client.shutdown();
+}
+
+/// A pure fn is shown with `pure` where a suspend fn has `suspend` (`[lsp.hover]`), also one
+/// declared with `uses {}` (W5001).
+#[test]
+fn hover_shows_pure_fn() {
+    let src = "@external(js, \"Math.sin\")\npure fn sin(x: Float) -> Float\n\n@external(js, \"Math.cos\")\nfn cos(x: Float) -> Float uses {}\n\n@external(js, \"Math.random\")\nfn random() -> Float\n";
+    let files = [("/app/Pome.toml", ""), ("/app/src/main.emel", src)];
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    let text = |hover: Option<lsp::Hover>| match hover.map(|h| h.contents) {
+        Some(lsp::HoverContents::Markup(m)) => m.value,
+        other => panic!("{other:?}"),
+    };
+    for (at, expected) in [
+        ((1, 9), "sin: pure fn(Float) -> Float"),
+        ((4, 4), "cos: pure fn(Float) -> Float"),
+        ((7, 4), "random: fn() -> Float uses { Io, Main.External }"),
+    ] {
+        assert_eq!(
+            text(client.hover("/app/src/main.emel", at.0, at.1)),
+            format!("```emela\n{expected}\n```")
+        );
+    }
+    client.shutdown();
+}
+
+/// What a hover shows, without the fence, and its range.
+fn shown(hover: Option<lsp::Hover>) -> Option<(String, lsp::Range)> {
+    let hover = hover?;
+    let lsp::HoverContents::Markup(contents) = hover.contents else {
+        panic!("{:?}", hover.contents);
+    };
+    let text = contents.value.strip_prefix("```emela\n").unwrap();
+    // The documentation follows the block.
+    let (text, _) = text.split_once("\n```").unwrap();
+    Some((text.to_owned(), hover.range.unwrap()))
+}
+
+/// The range of `name` in the first line of `src` that contains `line`.
+fn name_in(src: &str, line: &str, name: &str) -> lsp::Range {
+    let (row, text) = src
+        .lines()
+        .enumerate()
+        .find(|(_, text)| text.contains(line))
+        .unwrap_or_else(|| panic!("no line {line}"));
+    let start = text.find(line).unwrap() + line.find(name).unwrap();
+    range(
+        (row as u32, start as u32),
+        (row as u32, (start + name.len()) as u32),
+    )
+}
+
+/// A name that refers to a definition shows the definition wherever it is written, with the range
+/// of the name, and not the type of the expression around it (`[lsp.hover]`, issue #1419): in an
+/// import, a `fails` clause, a type, a pattern, an item of a `with` or a layer, and an effect
+/// alias.
+#[test]
+fn hover_on_names_that_refer_to_definitions() {
+    let shapes = "\
+pub type Pt(x: Int)
+
+pub enum Color {
+  Red
+  Tint(level: Int)
+}
+
+pub error Boom(why: String)
+
+pub effect Log {
+  fn log(msg: String) -> ()
+}
+
+pub handler Quiet(tag: String): Log {
+  init(tag: String) { Self(tag:) }
+  fn log(msg) { () }
+}
+
+pub layer Base { Quiet(tag: \"a\") }
+
+pub fn twice(n: Int) -> Int { n * 2 }
+
+pub const LIMIT = 3
+";
+    let src = "\
+import Shapes.{Base, Boom, Color, LIMIT, Log, Pt, Quiet, Red, Tint, twice}
+
+layer Both { Quiet(tag: \"b\") }
+
+fn level(color: Color) -> Int fails Boom {
+  color match {
+    Red -> fail Boom(why: \"red\")
+    Tint(n) -> twice(n)
+  }
+}
+
+fn run() -> Int {
+  with Quiet(tag: \"c\") {
+    log <- Log
+    log.log(\"a\")
+  }
+  with Base() {
+    log <- Log
+    log.log(\"b\")
+  }
+  corner: Pt = Pt(x: LIMIT)
+  level(Color.Red) escape { Boom(_) -> corner.x }
+}
+";
+    let files = [
+        ("/app/Pome.toml", ""),
+        ("/app/src/main.emel", src),
+        ("/app/src/shapes.emel", shapes),
+    ];
+    assert_no_errors(&files);
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    let mut hover = |line: &str, name: &str| {
+        let start = name_in(src, line, name).start;
+        shown(client.hover("/app/src/main.emel", start.line, start.character))
+            .unwrap_or_else(|| panic!("no hover: {name} in {line}"))
+    };
+    let quiet = "handler Quiet(tag: String): Log\ninit(tag: String)";
+    let import = src.lines().next().unwrap();
+    for (line, name, expected) in [
+        (import, "Base", "layer Base { Quiet }"),
+        (import, "Boom", "Boom: fn(String) -> Boom"),
+        (import, "Color", "enum Color"),
+        (import, "LIMIT", "LIMIT: Int"),
+        (import, "Log", "effect Log"),
+        (import, "Pt", "type Pt"),
+        (import, "Quiet", quiet),
+        (import, "Red", "Red: Color"),
+        (import, "Tint", "Tint: fn(Int) -> Color"),
+        (import, "twice", "twice: fn(Int) -> Int"),
+        ("Both { Quiet", "Quiet", quiet),
+        ("-> Int fails Boom", "Int", "type Int"),
+        ("fails Boom", "Boom", "Boom: fn(String) -> Boom"),
+        ("Red ->", "Red", "Red: Color"),
+        ("Tint(n)", "Tint", "Tint: fn(Int) -> Color"),
+        ("with Quiet", "Quiet", quiet),
+        ("<- Log", "Log", "effect Log"),
+        ("with Base", "Base", "layer Base { Quiet }"),
+        ("corner: Pt", "Pt", "type Pt"),
+        ("Color.Red", "Color", "enum Color"),
+        ("Boom(_)", "Boom", "Boom: fn(String) -> Boom"),
+    ] {
+        let named = name_in(src, line, name);
+        assert_eq!(
+            hover(line, name),
+            (expected.to_owned(), named),
+            "{name} in {line}"
+        );
+    }
+    // `Color.Red` as a whole is an expression that names the variant.
+    let whole = name_in(src, "Color.Red", "Color.Red");
+    assert_eq!(hover("Color.Red", "Red"), ("Red: Color".to_owned(), whole));
+    client.shutdown();
+}
+
+/// A name with the name of its module before it is shown as it is without (`[lsp.hover]`), at the
+/// last name of the path: the type arguments of an item are substituted, and a built-in handler
+/// with the name of its effect is the handler where the item opens it (`[module.resolution]`).
+#[test]
+fn hover_on_names_after_a_module() {
+    let lib = "\
+pub effect Cell[S] {
+  fn get() -> S
+}
+
+pub handler Memory[S](value: S): Cell[S] {
+  init(value: S) { Self(value:) }
+  fn get() { self.value }
+}
+
+pub enum Color {
+  Red
+}
+";
+    let src = "\
+import Lib
+import Std.Semaphore.{Semaphore}
+import Std.State
+
+effect Hits of Lib.Cell[Int]
+
+effect Total of State.State[Int]
+
+pub layer Kept { Lib.Memory(value: \"a\") }
+
+fn one(color: Lib.Color) -> Int {
+  color match { Lib.Red -> 1 }
+}
+
+fn main() {
+  with cell = Lib.Memory(value: 1) { cell.get() }
+  with Hits by Lib.Memory(value: 2) { (use Hits).get() }
+  with total = State.State(3) { total.get() }
+  with Total by State.State(4) { (use Total).get() }
+  with line = Semaphore(permits: 5) { line.available() }
+  [Lib.Red].map(|Lib.Red| 1)
+  one(Lib.Red)
+}
+";
+    let files = [
+        ("/app/Pome.toml", ""),
+        ("/app/src/main.emel", src),
+        ("/app/src/lib.emel", lib),
+    ];
+    assert_no_errors(&files);
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    let memory =
+        |ty: &str| format!("handler Memory[{ty}](value: {ty}): Cell[{ty}]\ninit(value: {ty})");
+    let state = "handler State[Int]: State[Int]\ninit(initial: Int)".to_owned();
+    for (line, name, expected) in [
+        ("Kept { Lib.Memory", "Memory", memory("String")),
+        ("color: Lib.Color", "Color", "enum Color".to_owned()),
+        ("{ Lib.Red ->", "Red", "Red: Color".to_owned()),
+        ("cell = Lib.Memory", "Memory", memory("Int")),
+        ("by Lib.Memory", "Memory", memory("Int")),
+        ("State.State(3)", ".State", state.clone()),
+        ("State.State(4)", ".State", state),
+        (
+            "= Semaphore(",
+            "Semaphore",
+            "handler Semaphore: Semaphore\ninit(permits: Int)".to_owned(),
+        ),
+        ("|Lib.Red|", "Red", "Red: Color".to_owned()),
+    ] {
+        // `.State` is the second `State` of `State.State`.
+        let mut named = name_in(src, line, name);
+        named.start.character += name.starts_with('.') as u32;
+        for character in [named.start.character, named.end.character - 1] {
+            let hover = client.hover("/app/src/main.emel", named.start.line, character);
+            assert_eq!(
+                shown(hover),
+                Some((expected.clone(), named)),
+                "{name} in {line}"
+            );
+        }
+    }
+    // The name of the module is not that of the handler.
+    let at = name_in(src, "cell = Lib.Memory", "Lib").start;
+    let hover = client.hover("/app/src/main.emel", at.line, at.character);
+    assert_eq!(shown(hover).unwrap().0, "Int");
+    client.shutdown();
+}
+
+/// A name of a type parameter is that of the definition around it (`[type.inference]`), also in the
+/// type arguments of an item (`[effect.with]`), in the default function of a trait and in the
+/// functions of an impl, where the handler and the trait name others.
+#[test]
+fn hover_names_the_type_parameters_around() {
+    let src = "\
+effect Two[K, V] {
+  fn first() -> K
+  fn second() -> V
+}
+
+effect Db {
+  fn query(q: String) -> Int
+}
+
+handler Kept[K, V](k: K, v: V): Two[K, V] {
+  init(k: K, v: V) { Self(k:, v:) }
+  fn first() { self.k }
+  fn second() { self.v }
+}
+
+fn swapped[X, Y](x: X, y: Y) -> (Y, X) {
+  with t = Kept(k: y, v: x) { (t.first(), t.second()) }
+}
+
+handler Asks[S](val: S, db: use Db): Two[S, Int] {
+  init(val: S, db: use Db) {
+    with t = Kept(k: [val], v: db) { t.second().query(\"a\") }
+    Self(val:, db:)
+  }
+  fn first() { self.val }
+  fn second() {
+    with t = Kept(k: self.db, v: self.val) { t.first().query(\"b\") }
+  }
+}
+
+trait Shows {
+  fn shows(self) -> String
+  fn twice(self) -> String {
+    both = (self, self)
+    (one, _) = both
+    one.shows()
+  }
+}
+
+type Box[A](val: A)
+
+impl Box[A: Shows]: Shows {
+  fn shows(self) {
+    inner = self.val
+    inner.shows()
+  }
+}
+";
+    let files = [("/app/Pome.toml", ""), ("/app/src/main.emel", src)];
+    assert_no_errors(&files);
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    for (line, name, expected) in [
+        (
+            "Kept(k: y",
+            "Kept",
+            "handler Kept[Y, X](k: Y, v: X): Two[Y, X]\ninit(k: Y, v: X)",
+        ),
+        (
+            "Kept(k: [val]",
+            "Kept",
+            "handler Kept[List[S], use Db](k: List[S], v: use Db): Two[List[S], use Db]\n\
+             init(k: List[S], v: use Db)\nuses { v }",
+        ),
+        (
+            "Kept(k: self.db",
+            "Kept",
+            "handler Kept[use Db, S](k: use Db, v: S): Two[use Db, S]\n\
+             init(k: use Db, v: S)\nuses { k }",
+        ),
+        ("both = (", "both", "both: (Self, Self)"),
+        ("(one, _)", "one", "one: Self"),
+        ("shows(self) {", "self", "self: Box[A]"),
+        ("inner = ", "inner", "inner: A"),
+        ("= self.val", "self", "self: Box[A]"),
+    ] {
+        let named = name_in(src, line, name);
+        let hover = client.hover(
+            "/app/src/main.emel",
+            named.start.line,
+            named.start.character,
+        );
+        assert_eq!(shown(hover), Some((expected.to_owned(), named)), "{line}");
+    }
+    client.shutdown();
+}
+
+/// What a `for` is lowered to is not written (`[fn.loop]`): its word and the places between its
+/// parts show the `for`, and the names of its right side have their own type and documentation.
+#[test]
+fn hover_in_a_for() {
+    let src = "\
+import Std.Generator.{Yield}
+
+## Some numbers.
+fn numbers(out: use Yield[Int, ()]) -> () { out.yield(1) }
+
+fn from(start: Int) -> fn(use Yield[Int, ()]) -> () {
+  |to| to.yield(start)
+}
+
+fn main() {
+  for n <- numbers { if n > 3 { break } }
+  for n <- from(2) { _ = dbg(n) }
+  for n <- |to| {
+    one = 1
+    to.yield(one)
+  } { _ = dbg(n) }
+}
+";
+    let files = [("/app/Pome.toml", ""), ("/app/src/main.emel", src)];
+    assert_no_errors(&files);
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    let first = "for n <- numbers { if n > 3 { break } }";
+    for (line, name, expected, of) in [
+        (first, "for", "()", first),
+        (first, "n ", "n: Int", "n"),
+        (first, "<-", "()", first),
+        (
+            first,
+            "numbers",
+            "numbers: fn(use Yield[Int, ()]) -> () uses { out }",
+            "numbers",
+        ),
+        (
+            "from(2)",
+            "(",
+            "fn(use Yield[Int, ()]) -> ()\ncapabilities: any",
+            "from(2)",
+        ),
+        ("one = 1", "one", "one: Int", "one"),
+        ("yield(one)", "one", "one: Int", "one"),
+    ] {
+        let at = name_in(src, line, name).start;
+        let hover = client.hover("/app/src/main.emel", at.line, at.character);
+        let of = name_in(src, line, of);
+        assert_eq!(shown(hover), Some((expected.to_owned(), of)), "{name}");
+    }
+    let at = name_in(src, first, "numbers").start;
+    let hover = client.hover("/app/src/main.emel", at.line, at.character);
+    let lsp::HoverContents::Markup(contents) = hover.unwrap().contents else {
+        panic!()
+    };
+    assert!(
+        contents.value.ends_with("---\n\nSome numbers."),
+        "{}",
+        contents.value
     );
     client.shutdown();
 }

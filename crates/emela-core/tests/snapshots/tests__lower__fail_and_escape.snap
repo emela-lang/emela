@@ -1,5 +1,6 @@
 ---
 source: crates/emela-core/tests/lower.rs
+assertion_line: 529
 expression: "mine.join(\"\\n\\n\")"
 ---
 error enum NotFound {
@@ -106,12 +107,32 @@ error enum Std.Tcp.TcpFailure {
   TcpFailure(message: String)
 }
 
+error enum Std.Command.ProgramNotFound {
+  ProgramNotFound(program: String)
+}
+
+error enum Std.Command.OutputTooLarge {
+  OutputTooLarge(program: String, limit: Int)
+}
+
+error enum Std.Command.CommandFailure {
+  CommandFailure(program: String, message: String)
+}
+
+error enum Std.Command.UnexpectedExit {
+  UnexpectedExit(program: String, status: Std.Command.ExitStatus, stderr: String)
+}
+
 error enum Std.Semaphore.NoPermits {
   NoPermits
 }
 
 error enum Std.Queue.QueueClosed {
   QueueClosed
+}
+
+error enum Std.Generator.Break {
+  Break
 }
 
 export fn main() -> Int fails {

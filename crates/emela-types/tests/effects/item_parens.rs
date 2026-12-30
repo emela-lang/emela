@@ -100,7 +100,7 @@ fn diagnostics(imports: &str, src: &str) -> String {
         .collect()
 }
 
-const BUILTIN: &str = "import Std.Deferred.{Deferred}\nimport Std.Task\n";
+const BUILTIN: &str = "import Std.Task.{Tasks}\n";
 
 /// What makes or runs something has parentheses, also without arguments: a handler that has an
 /// init, fields or a release, a built-in handler, a layer and a handler member. Each item is
@@ -112,7 +112,8 @@ const OPENED: &[(&str, &str, &[Place])] = &[
     ("Blank[Int]", "Blank", &[With, Named, Layer]),
     ("App", "App", &[With, Layer]),
     ("AppParens", "AppParens", &[With, Layer]),
-    ("Deferred[Int]", "Deferred", &[With, Named, Layer]),
+    // In a named item, the name without parentheses is the effect (`bind_by_name.rs`).
+    ("Tasks", "Tasks", &[With, Layer]),
     (
         "Files.Scratch",
         "Files.Scratch",
@@ -171,9 +172,14 @@ fn what_runs_something_has_parentheses() {
         for &place in places {
             let src = program(item, place);
             let at = item.split('[').next().unwrap();
+            let kind = match name {
+                "App" | "AppParens" => "layer",
+                name if name.contains('.') => "handler member",
+                _ => "handler",
+            };
             assert_eq!(
                 diagnostics(BUILTIN, &src),
-                format!("`{at}` ItemWithoutParens {{ name: \"{name}\" }}\n"),
+                format!("`{at}` ItemWithoutParens {{ name: \"{name}\", kind: \"{kind}\" }}\n"),
                 "{src}"
             );
         }
@@ -198,7 +204,7 @@ fn what_only_provides_effects_has_none() {
     }
 }
 
-/// Until 0.30, an item without the parentheses it has to have is opened as with them: the types,
+/// An item without the parentheses it has to have is checked as with them: the types,
 /// E and R are the same.
 #[test]
 fn an_item_without_parentheses_is_opened_as_with_them() {
@@ -258,38 +264,34 @@ fn f() {
 }
 
 /// `[module.resolution]`: the name of a built-in handler that is also the name of its effect is
-/// the handler where parentheses follow. Until 0.30 it is the handler in the same places without
-/// them. Everywhere else it is the effect.
+/// the handler where parentheses follow, and the effect everywhere else, a named item included. In
+/// an item without a name, the name without parentheses is reported as that of the handler.
 #[test]
 fn the_name_of_a_built_in_handler_and_its_effect() {
     insta::assert_snapshot!(render_effects(
         r#"
-import Std.Deferred.{Deferred}
 import Std.Queue.{Queue}
+import Std.Task.{Tasks}
 
-fn wait(d: use Deferred[Int]) -> Int { d.await() }
+fn wait(tasks: use Tasks[{}, {}]) -> Int { tasks.start(|| 1).join() }
 
-fn by_effect() uses { Deferred[Int] } {
-  d <- Deferred[Int]
-  d.complete(1)
+fn by_effect() uses { Tasks[{}, {}] } {
+  tasks <- Tasks[{}, {}]
+  tasks.start(|| 1).join()
 }
 
 fn opened() {
-  with d = Deferred(), q = Queue(capacity: 1) {
-    d.complete(1)
-    q.offer(wait(d))
+  with tasks = Tasks(), q = Queue(capacity: 1) {
+    q.offer(wait(tasks))
   }
 }
 
 fn opened_by_name() {
-  with Deferred[Int]() { by_effect() }
+  with Tasks() { by_effect() }
 }
 
-fn deprecated() {
-  with d = Deferred {
-    d.complete(1)
-    wait(d)
-  }
+fn without_parentheses() {
+  with tasks = Tasks { wait(tasks) }
 }
 
 fn missing() {

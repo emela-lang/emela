@@ -1,6 +1,9 @@
 //! Trait function calls through `emela run` (spec 10.3): monomorphization picks the impl function
-//! for the type, and a default implementation is copied per type. Runs on JS, and on C when cc
-//! starts; both must print the same.
+//! for the type, and a default implementation is copied per type.
+//!
+//! Each check is a test per target, declared with [`on_targets`]: `::js` and `::native`. JS always
+//! runs; native runs when cc starts. The run on Bun in `.github/workflows/ci-rust.yml` leaves out
+//! `runtime::trait_calls::.*::native$`, which start no JS host.
 
 use std::path::Path;
 use std::process::Command;
@@ -22,7 +25,7 @@ fn c_backend() -> Option<CoreC> {
         return None;
     }
     let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
-    Some(CoreC::with_cc(cc, &flags))
+    Some(crate::c_common::with_cached_runtime(&cc, &flags))
 }
 
 fn run_on(name: &str, main: &str, target: Target) -> (Analysis, Option<RunOutput>) {
@@ -51,29 +54,39 @@ fn run_on(name: &str, main: &str, target: Target) -> (Analysis, Option<RunOutput
     result
 }
 
-/// The stderr of main (where `dbg` prints) on JS, checked to be the same on C.
-fn stderr_of(name: &str, main: &str) -> String {
-    let mut outputs = Vec::new();
-    let targets: &[Target] = if c_backend().is_some() {
-        &[Target::Js, Target::Native]
-    } else {
-        &[Target::Js]
+/// Declares `$check` as one test per target: `$check::js` and `$check::native`.
+macro_rules! on_targets {
+    ($check:ident, $($target:ident),+) => {
+        mod $check {
+            $(
+                #[test]
+                fn $target() {
+                    let target = match stringify!($target) {
+                        "js" => super::Target::Js,
+                        "native" => super::Target::Native,
+                        other => panic!("unknown target `{other}`"),
+                    };
+                    super::$check(target);
+                }
+            )+
+        }
     };
-    for &target in targets {
-        let (analysis, output) = run_on(name, main, target);
-        assert!(
-            analysis.diagnostics.is_empty(),
-            "{target}: {:?}",
-            analysis.diagnostics
-        );
-        let output = output.expect("the program ran");
-        assert_eq!(output.code, 0, "{target}");
-        outputs.push(String::from_utf8(output.stderr).unwrap());
+}
+
+/// The stderr of main (where `dbg` prints) on `target`, or `None` when native has no cc.
+fn stderr_of(name: &str, main: &str, target: Target) -> Option<String> {
+    if target == Target::Native && c_backend().is_none() {
+        return None;
     }
-    if let [js, c] = outputs.as_slice() {
-        assert_eq!(js, c, "JS and C differ");
-    }
-    outputs.swap_remove(0)
+    let (analysis, output) = run_on(name, main, target);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{target}: {:?}",
+        analysis.diagnostics
+    );
+    let output = output.expect("the program ran");
+    assert_eq!(output.code, 0, "{target}");
+    Some(String::from_utf8(output.stderr).unwrap())
 }
 
 const PROGRAM: &str = r##"
@@ -128,11 +141,16 @@ fn main() {
 }
 "##;
 
-#[test]
-fn calls_reach_the_impl_for_the_type() {
+on_targets!(calls_reach_the_impl_for_the_type, js, native);
+
+fn calls_reach_the_impl_for_the_type(target: Target) {
+    let Some(stderr) = stderr_of("impls", PROGRAM, target) else {
+        return;
+    };
     assert_eq!(
-        stderr_of("impls", PROGRAM),
-        "\"User(ann)\"\n\"Box(Box(User(ann)))\"\n\"hi ann! User(ann)\"\n\"BOX\"\n\"User(bob)\"\n[\"User(ann)\", \"User(bob)\"]\n"
+        stderr,
+        "\"User(ann)\"\n\"Box(Box(User(ann)))\"\n\"hi ann! User(ann)\"\n\"BOX\"\n\"User(bob)\"\n[\"User(ann)\", \"User(bob)\"]\n",
+        "{target}"
     );
 }
 
@@ -164,14 +182,19 @@ fn main() {
 }
 "##;
 
-#[test]
-fn built_in_types_have_impls() {
+on_targets!(built_in_types_have_impls, js, native);
+
+fn built_in_types_have_impls(target: Target) {
     // Primitive types and tuples have the compiler's impls, List and Option those in core
     // (spec 10.6). A String inside a value is quoted.
+    let Some(stderr) = stderr_of("built_in", BUILT_IN, target) else {
+        return;
+    };
     assert_eq!(
-        stderr_of("built_in", BUILT_IN),
+        stderr,
         "\"1\"\n\"a\\\"b\"\n\"1.5\"\n\"True\"\n\"()\"\n\"(1, \\\"a\\\", [Some(\\\"x\\\"), None])\"\n\"[[1, 2], []]\"\n\
-         True\nFalse\nTrue\nTrue\nLess\nGreater\nEqual\nLess\nGreater\nLess\nEqual\n"
+         True\nFalse\nTrue\nTrue\nLess\nGreater\nEqual\nLess\nGreater\nLess\nEqual\n",
+        "{target}"
     );
 }
 
@@ -236,10 +259,14 @@ fn main() {
 }
 "##;
 
-#[test]
-fn derived_impls_follow_the_structure() {
+on_targets!(derived_impls_follow_the_structure, js, native);
+
+fn derived_impls_follow_the_structure(target: Target) {
+    let Some(stderr) = stderr_of("derived", DERIVED, target) else {
+        return;
+    };
     assert_eq!(
-        stderr_of("derived", DERIVED),
+        stderr,
         r#""User(id: 1, name: \"a\\\"b\", email: <x@y>)"
 True
 False
@@ -256,13 +283,15 @@ False
 Less
 Greater
 "Both(True, (1, \"b\"))"
-"#
+"#,
+        "{target}"
     );
 }
 
+on_targets!(derived_impls_use_the_core_impls_of_fields, js, native);
+
 /// Derived impls reach the core impls of List and Option fields: Option orders `None` first.
-#[test]
-fn derived_impls_use_the_core_impls_of_fields() {
+fn derived_impls_use_the_core_impls_of_fields(target: Target) {
     let main = r#"
 type Bag(items: List[Int], tag: Option[String])
   derive Eq, Ord, Show
@@ -276,9 +305,12 @@ fn main() {
   ()
 }
 "#;
+    let Some(stderr) = stderr_of("derived_fields", main, target) else {
+        return;
+    };
     assert_eq!(
-        stderr_of("derived_fields", main),
-        "\"Bag(items: [1, 2], tag: Some(\\\"x\\\"))\"\nLess\nLess\nTrue\n"
+        stderr, "\"Bag(items: [1, 2], tag: Some(\\\"x\\\"))\"\nLess\nLess\nTrue\n",
+        "{target}"
     );
 }
 
@@ -327,19 +359,25 @@ fn main() {
 }
 "##;
 
-#[test]
-fn operators_and_interpolation_go_through_the_impls() {
+on_targets!(operators_and_interpolation_go_through_the_impls, js, native);
+
+fn operators_and_interpolation_go_through_the_impls(target: Target) {
     // Values with impls written in source go through them; the rest keeps the structure
     // (spec 10.3, 10.6).
+    let Some(stderr) = stderr_of("operators", OPERATORS, target) else {
+        return;
+    };
     assert_eq!(
-        stderr_of("operators", OPERATORS),
+        stderr,
         "\"<ann> [<ann>] (<ann>, 1) Some(<ann>)\"\n\"Pt(x: 1, y: 2) [Pt(x: 1, y: 2)]\"\n\
-         True\nFalse\nTrue\nTrue\nTrue\nTrue\nTrue\n5\n\"b\"\n\"it is <ann>\"\n\"it is x\"\nTrue\n"
+         True\nFalse\nTrue\nTrue\nTrue\nTrue\nTrue\n5\n\"b\"\n\"it is <ann>\"\n\"it is x\"\nTrue\n",
+        "{target}"
     );
 }
 
-#[test]
-fn an_assert_through_an_impl_shows_both_sides() {
+on_targets!(an_assert_through_an_impl_shows_both_sides, js, native);
+
+fn an_assert_through_an_impl_shows_both_sides(target: Target) {
     // `==` and `<` through impls still show both sides with inspect (spec 13.2), here by the
     // derived Show (`pub`, as the assert alone does not use it, W3301).
     let main = r##"
@@ -360,28 +398,25 @@ fn main() {
 }
 "##;
     let expected = "defect: assertion failed: [Ver(major: 1, note: \"a\")] != [Ver(major: 1, note: \"b\")]\n  left: [Ver(major: 1, note: \"a\")]\n right: [Ver(major: 1, note: \"b\")]\n";
-    let targets: &[Target] = if c_backend().is_some() {
-        &[Target::Js, Target::Native]
-    } else {
-        &[Target::Js]
-    };
-    for &target in targets {
-        let (analysis, output) = run_on("assert", main, target);
-        assert!(analysis.diagnostics.is_empty(), "{target}");
-        let output = output.expect("the program ran");
-        assert_ne!(output.code, 0, "{target}");
-        assert_eq!(
-            String::from_utf8(output.stderr).unwrap(),
-            expected,
-            "{target}"
-        );
+    if target == Target::Native && c_backend().is_none() {
+        return;
     }
+    let (analysis, output) = run_on("assert", main, target);
+    assert!(analysis.diagnostics.is_empty(), "{target}");
+    let output = output.expect("the program ran");
+    assert_ne!(output.code, 0, "{target}");
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        expected,
+        "{target}"
+    );
 }
+
+on_targets!(std_types_have_impls, js, native);
 
 /// The derives and impls of std types (#337). Duration's Show is written in std, so
 /// interpolation goes through it instead of the structure.
-#[test]
-fn std_types_have_impls() {
+fn std_types_have_impls(target: Target) {
     let main = r##"
 import Std.Duration.{Duration}
 import Std.Instant
@@ -397,9 +432,13 @@ fn main() {
   ()
 }
 "##;
+    let Some(stderr) = stderr_of("std_types", main, target) else {
+        return;
+    };
     assert_eq!(
-        stderr_of("std_types", main),
-        "\"2000ms True True\"\n\"1970-01-01T00:00:00.000Z True\"\n\"Request(method: Get, url: \\\"u\\\", headers: [], body: \\\"\\\") True Fail True\"\n"
+        stderr,
+        "\"2000ms True True\"\n\"1970-01-01T00:00:00.000Z True\"\n\"Request(method: Get, url: \\\"u\\\", headers: [], body: \\\"\\\") True Fail True\"\n",
+        "{target}"
     );
 }
 
@@ -455,10 +494,14 @@ fn main() {
 }
 "##;
 
-#[test]
-fn the_debug_display_uses_show_impls() {
+on_targets!(the_debug_display_uses_show_impls, js, native);
+
+fn the_debug_display_uses_show_impls(target: Target) {
+    let Some(stderr) = stderr_of("inspect", INSPECT, target) else {
+        return;
+    };
     assert_eq!(
-        stderr_of("inspect", INSPECT),
+        stderr,
         r#"<a>
 [Some(<b>)]
 (1, Box <c>)
@@ -472,37 +515,25 @@ Secret(name: <g>, code: 7)
 "<h>"
 "[Box i]"
 "s"
-"#
+"#,
+        "{target}"
     );
 }
 
-/// The targets to run on: JS, and C if a C compiler is there.
-fn targets() -> &'static [Target] {
-    if c_backend().is_some() {
-        &[Target::Js, Target::Native]
-    } else {
-        &[Target::Js]
+/// The stderr of a program that ends with `code` on `target`, or `None` when native has no cc.
+fn failure_of(name: &str, main: &str, code: i32, target: Target) -> Option<String> {
+    if target == Target::Native && c_backend().is_none() {
+        return None;
     }
-}
-
-/// The stderr of a program that ends with `code`, the same on every target.
-fn failure_of(name: &str, main: &str, code: i32) -> String {
-    let mut outputs = Vec::new();
-    for &target in targets() {
-        let (analysis, output) = run_on(name, main, target);
-        assert!(
-            analysis.diagnostics.is_empty(),
-            "{target}: {:?}",
-            analysis.diagnostics
-        );
-        let output = output.expect("the program ran");
-        assert_eq!(output.code, code, "{target}");
-        outputs.push(String::from_utf8(output.stderr).unwrap());
-    }
-    if let [js, c] = outputs.as_slice() {
-        assert_eq!(js, c, "JS and C differ");
-    }
-    outputs.swap_remove(0)
+    let (analysis, output) = run_on(name, main, target);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{target}: {:?}",
+        analysis.diagnostics
+    );
+    let output = output.expect("the program ran");
+    assert_eq!(output.code, code, "{target}");
+    Some(String::from_utf8(output.stderr).unwrap())
 }
 
 const NAME: &str = r##"
@@ -517,21 +548,27 @@ impl Name: Eq {
 }
 "##;
 
-#[test]
-fn a_failed_assert_shows_the_sides_through_show() {
+on_targets!(a_failed_assert_shows_the_sides_through_show, js, native);
+
+fn a_failed_assert_shows_the_sides_through_show(target: Target) {
     let main = format!(
         "{NAME}\nfn main() {{\n  assert [Name(value: \"a\")] == [Name(value: \"b\")]\n}}\n"
     );
+    let Some(stderr) = failure_of("assert_show", &main, 101, target) else {
+        return;
+    };
     assert_eq!(
-        failure_of("assert_show", &main, 101),
-        "defect: assertion failed: [Name(value: \"a\")] == [Name(value: \"b\")]\n  left: [<a>]\n right: [<b>]\n"
+        stderr,
+        "defect: assertion failed: [Name(value: \"a\")] == [Name(value: \"b\")]\n  left: [<a>]\n right: [<b>]\n",
+        "{target}"
     );
 }
 
+on_targets!(a_failed_assert_without_show_gives_only_the_text, js, native);
+
 /// The sides of a failed assert are shown only if their type satisfies Show (spec 13.2), here
 /// decided by the constraint of the impl (`Wrap[A: Ord]`). Otherwise only the text.
-#[test]
-fn a_failed_assert_without_show_gives_only_the_text() {
+fn a_failed_assert_without_show_gives_only_the_text(target: Target) {
     let decls = "type Hidden(n: Int) derive Eq\n\ntype Wrap[A](value: A) derive Eq\n\nimpl Wrap[A: Ord]: Show {\n  fn show(self) { \"w\" }\n}\n\nfn same[A: Eq](a: A, b: A) { assert a == b }\n\nfn same_wraps(a: Wrap[Int], b: Wrap[Int]) -> Bool { a == b }\n\nfn same_hidden(a: Hidden, b: Hidden) -> Bool { a == b }\n";
     let cases = [
         (
@@ -549,14 +586,18 @@ fn a_failed_assert_without_show_gives_only_the_text() {
     ];
     for (i, (body, expected)) in cases.into_iter().enumerate() {
         let main = format!("{decls}\nfn main() {{\n  {body}\n}}\n");
-        assert_eq!(failure_of(&format!("assert_text{i}"), &main, 101), expected);
+        let Some(stderr) = failure_of(&format!("assert_text{i}"), &main, 101, target) else {
+            return;
+        };
+        assert_eq!(stderr, expected, "{target}");
     }
 }
 
+on_targets!(errors_reaching_main_are_shown_by_their_show, js, native);
+
 /// An error reaching `main` is shown by its Show, derived (`error ... derive Show`) or written,
 /// the parts through their impls; an error without Show by its name only (spec 7.1, 14.3).
-#[test]
-fn errors_reaching_main_are_shown_by_their_show() {
+fn errors_reaching_main_are_shown_by_their_show(target: Target) {
     let decls = format!(
         "{NAME}\nerror DbError(message: String) derive Show\n\nerror Retry(n: Int)\n\nerror Bad(name: Name)\n  derive Show\n\nerror Custom(n: Int)\n\nimpl Custom: Show {{\n  fn show(self) {{ \"custom #{{self.n}}\" }}\n}}\n\nfn raise[E](e: E) -> () fails E {{ fail e }}\n"
     );
@@ -576,15 +617,19 @@ fn errors_reaching_main_are_shown_by_their_show() {
         let main = format!(
             "{decls}\nfn main() -> () fails DbError | Retry | Bad | Custom {{\n  {body}\n}}\n"
         );
-        assert_eq!(failure_of(&format!("error{i}"), &main, 1), expected);
+        let Some(stderr) = failure_of(&format!("error{i}"), &main, 1, target) else {
+            return;
+        };
+        assert_eq!(stderr, expected, "{target}");
     }
 }
+
+on_targets!(maps_and_sets_follow_key_order, js, native);
 
 /// Std.Map and Std.Set (spec 15.2, 18.1 #36): key order whatever the order of insertion, values
 /// compared and shown by their contents, and a tree that stays balanced through many insertions
 /// and removals.
-#[test]
-fn maps_and_sets_follow_key_order() {
+fn maps_and_sets_follow_key_order(target: Target) {
     let main = r##"
 import Std.Map.{Map}
 import Std.Set.{Set}
@@ -604,8 +649,11 @@ fn main() {
   ()
 }
 "##;
+    let Some(stderr) = stderr_of("maps", main, target) else {
+        return;
+    };
     assert_eq!(
-        stderr_of("maps", main),
+        stderr,
         r#""Map.from_list([(1, \"z\"), (2, \"b\"), (3, \"c\")]) Some(\"z\") None 3"
 "Map.from_list([(1, \"z\"), (3, \"c\")]) Map.from_list([(1, \"z\"), (2, \"b\"), (3, \"c\"), (4, \"d\")]) Map.from_list([(1, \"z\"), (2, \"b\")])"
 "Map.from_list([(1, \"x\"), (2, \"b\"), (3, \"c\")]) Map.from_list([(1, \"z\"), (3, \"c\")])"
@@ -613,6 +661,7 @@ fn main() {
 "True False"
 "2000 500 True"
 "Set.from_list([1, 2, 3]) True Set.from_list([1, 3]) Set.from_list([1, 2, 3, 5])"
-"#
+"#,
+        "{target}"
     );
 }

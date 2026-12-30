@@ -2,7 +2,7 @@
 source: crates/emela-driver/tests/runtime/test_runner.rs
 expression: out
 ---
-running 12 tests
+running 13 tests
 test compares ... FAILED
 test not_a_comparison ... FAILED
 test through_written_show ... FAILED
@@ -14,6 +14,7 @@ test panics ... FAILED
 test passes ... ok
 test release_fails_too ... FAILED
 test in_a_const ... FAILED
+test in_a_const_again ... FAILED
 test Util.in_util ... FAILED
 
 failures:
@@ -72,6 +73,12 @@ defect: while evaluating const LIMIT: assertion failed: 1 > 2
   left: 1
  right: 2
 
+---- in_a_const_again ----
+ --> src/main.emel:30:3
+defect: while evaluating const LIMIT: assertion failed: 1 > 2
+  left: 1
+ right: 2
+
 ---- Util.in_util ----
  --> src/util.emel:3:3
 defect: assertion failed: List.length([1]) == 2
@@ -89,6 +96,7 @@ failures:
     panics
     release_fails_too
     in_a_const
+    in_a_const_again
     Util.in_util
 
-test result: FAILED. 1 passed; 11 failed; 0 filtered out
+test result: FAILED. 1 passed; 12 failed; 0 filtered out

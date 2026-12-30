@@ -1,0 +1,4 @@
+exit: 0
+--- stdout
+--- stderr
+"error: Boom\nnote: another task also failed: defect: tasks were used after they closed"

@@ -143,6 +143,7 @@ pub fn run_with(m: &mut Module, escaping: Fact<EscapeSets>) -> Stats {
         for (site, function) in &rewrite {
             make_direct(f, *site, *function);
         }
+        super::check_function(m, id);
         stats.devirt += rewrite.len() as u32;
     }
     stats

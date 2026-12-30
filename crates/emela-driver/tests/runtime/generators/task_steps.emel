@@ -1,0 +1,104 @@
+## A Tasks opened in the body of a generator lives across its steps, in a function that waits and in
+## one that does not.
+
+import Std.Generator.{Generator, Yield}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Task, Tasks}
+import Std.Exit.{Exit, Success, Failure}
+import Std.Cause.{Cause}
+
+@external(c, "./print.c", "emela_test_print")
+@external(js, "console.log")
+pure fn print(s: String) -> ()
+
+error Boom derive Show
+
+fn failing(out: use Yield[Int, ()], n: Int) -> () fails Boom uses { Io } {
+  with tasks = Tasks() {
+    a = tasks.start(|| n)
+    out.yield(a.join())
+    b = tasks.start(|| if n > 0 { fail Boom } else { n })
+    out.yield(b.join())
+    print("not reached")
+  }
+}
+
+fn show(n: Int) -> () fails Boom uses { Io } {
+  for x <- |o| failing(o, n) { print("x #{x}") }
+}
+
+## The offer wakes the second task, which runs when the running one waits: nothing does until the body
+## ends.
+fn later(out: use Yield[Int, ()], n: Int) -> () fails Boom uses { Io } {
+  with q = Queue(capacity: 1), tasks = Tasks() {
+    a = tasks.start(|| n)
+    tasks.start(|| {
+      q.take() escape { QueueClosed -> 0 }
+      if n > 0 { fail Boom } else { () }
+    })
+    out.yield(a.join())
+    q.try_offer(1)
+    out.yield(2)
+    out.yield(3)
+    print("not reached")
+  }
+}
+
+fn show_later(n: Int) -> () fails Boom uses { Io } {
+  for x <- |o| later(o, n) { print("later #{x}") }
+}
+
+fn left() -> () uses { Io } {
+  for x <- waiting {
+    print("left #{x}")
+    break
+  }
+}
+
+fn waiting(out: use Yield[Int, ()]) -> () uses { Io } {
+  with q = Queue(capacity: 1), tasks = Tasks() {
+    tasks.start(|| {
+      q.take() escape { QueueClosed -> 0 }
+      print("not reached")
+    })
+    a = tasks.start(|| 5)
+    out.yield(a.join())
+  }
+}
+
+effect Wait {
+  suspend fn wait(n: Int) -> Int
+}
+
+## Waits for the task in its field.
+handler Joins(task: Task[Int]): Wait {
+  init(task: Task[Int]) { Self(task:) }
+  fn wait(n) { self.task.join() + n }
+}
+
+fn joined() -> Int uses { Io } {
+  with tasks = Tasks() {
+    t = tasks.start(|| 41)
+    with Joins(task: t) {
+      w <- Wait
+      w.wait(1)
+    }
+  }
+}
+
+fn main() {
+  print("joined #{joined()}")
+  print("sync")
+  show(1) escape { Boom -> print("boom") }
+  show_later(1) escape { Boom -> print("boom later") }
+  left()
+  print("after left")
+  print("async")
+  for x <- waiting {
+    print("w #{x}")
+    break
+  }
+  (for x <- |o| failing(o, 1) { print("x #{x}") }) escape { Boom -> print("boom") }
+  (for x <- |o| later(o, 1) { print("later #{x}") }) escape { Boom -> print("boom later") }
+  print("end")
+}

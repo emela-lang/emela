@@ -45,6 +45,14 @@ fn main() {
     ));
 }
 
+/// `[intro.experimental]`: without the feature, an import does not find `Option.Missing` either.
+#[test]
+fn import_without_the_feature() {
+    let src = "import Option.{Missing}\n\nfn main() {\n  ()\n}\n";
+    insta::assert_snapshot!(rendered("", src));
+    assert!(!rendered(ENABLED, src).contains("error"));
+}
+
 /// `[kw.non-keyword]`, `[lib.prelude]`: with the feature, `Result`, `Ok` and `Err` are in the
 /// Prelude, so a definition of the same name gets W2102. `Option.Missing` is not in the Prelude:
 /// a program's own `Missing` shadows nothing and is another error. The module `Bool` has no
@@ -198,4 +206,27 @@ fn main() {
 }
 "#
     ));
+}
+
+/// A `break` in the operand is no error (`[fn.loop]`), so E3205 does not list it.
+#[test]
+fn break_in_an_operand() {
+    let shown = rendered(
+        ENABLED,
+        r#"import Std.Seq
+
+error Boom
+
+fn may(x: Int) -> Int fails Boom { if x > 5 { fail Boom } else { x } }
+
+fn main() {
+  for x <- Seq.from_list([1, 2]) { { if x == 2 { break } else { may(x) } }? }
+}
+"#,
+    );
+    assert!(
+        shown.contains("no error in `fails Boom` can be escaped with `?`"),
+        "{shown}"
+    );
+    assert!(!shown.contains("Break"), "{shown}");
 }

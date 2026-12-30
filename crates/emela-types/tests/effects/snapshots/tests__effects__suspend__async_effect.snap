@@ -1,6 +1,5 @@
 ---
 source: crates/emela-types/tests/effects/suspend.rs
-assertion_line: 689
 expression: "render_effects(r#\"\nhandler MyAsync: Async {\n}\n\nfn grab() { use Async }\n\nfn declared() -> Int uses { Async } { 1 }\n\nfn main() {\n  with MyAsync { declared() }\n}\n\"#)"
 ---
 grab: fn() -> {unknown}
@@ -8,7 +7,7 @@ declared: fn() -> Int uses { Async }
 main: fn() -> Int uses { Async }
 handler MyAsync: use {}
 `MyAsync` HostEffectHandler { handler: "MyAsync", effect: "Async", is_member: false }
-`use Async` UseHostEffect { effect: "Async", external: false }
+`use Async` UseHostEffect { effect: "Async", bound: false, host_kind: false, external: false }
 `main` MainValueDiscarded { ty: "Int" }
 --- R
 {   with MyAsync { declared() } }: Async

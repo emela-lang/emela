@@ -220,7 +220,7 @@ impl Emitter<'_> {
                         // Scalar elements own nothing, so the write in place is one store.
                         Some(d) if refs == "false" => {
                             cx.w.if_begin(&call("em_array_owned_at", [&a[0], &a[1]]));
-                            cx.w.assign(&format!("{}->slots[1 + {}]", a[0], a[1]), &value);
+                            set_slot(&mut cx.w, &a[0], &format!("1 + {}", a[1]), &value);
                             cx.w.assign(&var(d), &a[0]);
                             cx.w.else_begin();
                             cx.w.assign(&var(d), &slow);
@@ -433,16 +433,13 @@ impl Emitter<'_> {
                     "&em_desc_cell_val"
                 };
                 cx.w.assign(&var(d), &call("em_alloc", [desc, "1"]));
-                cx.w.assign(&format!("{}->slots[0]", var(d)), &w);
-                if content == Repr::Ref {
-                    cx.w.stmt(&call("em_dup", &a[..1]));
-                }
+                set_slot(&mut cx.w, &var(d), "0", &w);
                 return;
             }
             Builtin::CellGet => {
                 if let Some(d) = dst {
                     let r = f.vars[d].repr;
-                    cx.w.assign(&var(d), &format!("{}->{}", a[0], slot(0, r)));
+                    cx.w.assign(&var(d), &slot(&a[0], 0, r));
                     if r == Repr::Ref {
                         cx.w.stmt(&call("em_dup", [var(d)]));
                     }
@@ -453,15 +450,16 @@ impl Emitter<'_> {
                 let Some(v) = args.get(1) else { return };
                 match Self::operand_repr(f, v) {
                     Repr::Ref => {
-                        cx.w.stmt(&call("em_dup", &a[1..2]));
                         cx.w.block(|w| {
-                            w.decl("em_ref", "old", Some(&format!("{}->slots[0].p", a[0])));
+                            w.decl("em_ref", "old", Some(&slot(&a[0], 0, Repr::Ref)));
                             w.assign(&format!("{}->slots[0].p", a[0]), &a[1]);
                             w.stmt("em_drop(old)");
                         });
                     }
                     Repr::Void => {}
-                    r => cx.w.assign(&format!("{}->{}", a[0], slot(0, r)), &a[1]),
+                    r => {
+                        cx.w.assign(&format!("{}->slots[0].{}", a[0], acc(r)), &a[1])
+                    }
                 }
                 return;
             }

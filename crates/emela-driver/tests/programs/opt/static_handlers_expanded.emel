@@ -1,0 +1,57 @@
+# The hand-written expansion of `static_handlers_fused.emel`: every operation is a function that
+# takes the state of its handler, and there is no table to look a handler up in.
+error TooBig(x: Int)
+
+fn plus(x: Int, by: Int) -> Int { x + by }
+
+fn twice(x: Int, by: Int) -> Int { plus(plus(x, by), by) }
+
+fn sum(n: Int, acc: Int, step: fn(Int) -> Int) -> Int {
+  if n == 0 { acc } else { sum(n - 1, step(acc), step) }
+}
+
+fn small(x: Int, limit: Int, by: Int) -> Int fails TooBig {
+  if plus(x, by) < limit { x } else { fail TooBig(x: plus(x, by)) }
+}
+
+fn checked(x: Int, limit: Int, by: Int) -> Int {
+  small(x, limit, by) escape { TooBig(x: y) -> -y }
+}
+
+fn nested(depth: Int, by: Int) -> Int {
+  if depth == 0 { by } else { nested(depth - 1, by * 2) }
+}
+
+fn released(n: Int) -> () {
+  dbg("release #{n}")
+  ()
+}
+
+fn count(n: Int, total: Int, hits: Int) -> (Int, Int) {
+  if n == 0 { (total, hits) } else { count(n - 1, total + n, hits + 1) }
+}
+
+fn main() {
+  dbg(sum(3, 0, |x| plus(x, 1)))
+  dbg(sum(3, 0, |x| plus(x, 10)))
+  dbg(sum(3, 0, |x| twice(x, 10)))
+  released(10)
+  dbg(sum(3, 0, |x| plus(x, 1)))
+  dbg(List.map([1, 2, 3], |x| plus(x, 1)))
+  dbg(nested(0, 1))
+  dbg(nested(6, 1))
+  dbg(checked(3, 5, 1))
+  dbg(checked(4, 5, 1))
+  dbg(checked(4, 5, 1))
+  released(-100)
+  released(1)
+  dbg(plus(5, 2) + plus(5, 20))
+  dbg(plus(100, 2))
+  dbg(plus(100, 20))
+  released(20)
+  released(2)
+  (total, hits) = count(4, 0, 100)
+  dbg(total)
+  dbg(hits)
+  ()
+}

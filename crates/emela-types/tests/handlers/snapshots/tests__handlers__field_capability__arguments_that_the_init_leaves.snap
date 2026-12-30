@@ -1,0 +1,17 @@
+---
+source: crates/emela-types/tests/handlers/field_capability.rs
+expression: "run(r#\"\neffect Cell[A] {\n  fn put(v: A) -> ()\n}\n\nhandler Slot[A](vs: List[A]): Cell[A] {\n  init() { Self(vs: []) }\n  fn put(v) { () }\n}\n\nhandler Emptied[A](vs: List[A]): Cell[A] {\n  init(v: A) { Self(vs: []) }\n  fn put(v) { () }\n}\n\nhandler Unused(n: Int): Probe {\n  init(s: use Slow) { Self(n: 0) }\n  fn get() { self.n }\n}\n\nhandler InSlot(s: use Slow): Probe {\n  init(s: use Slow) { Self(s:) }\n  fn get() { slot(self.s) }\n}\n\nhandler InEmptied(s: use Slow): Probe {\n  init(s: use Slow) { Self(s:) }\n  fn get() { emptied(self.s) }\n}\n\nhandler InUnused(s: use Slow): Probe {\n  init(s: use Slow) { Self(s:) }\n  fn get() { unused(self.s) }\n}\n\nfn slot(s: use Slow) {\n  with x = Slot {\n    x.put(s)\n    0\n  }\n}\n\nfn emptied(s: use Slow) { with x = Emptied(v: s) { 0 } }\n\nfn unused(s: use Slow) { with x = Unused(s:) { x.get() } }\n\"#)"
+---
+on_click: ∀ R: Immediate, E(f). fn(fn() -> Int fails E(f) uses { R }) -> Int fails E(f) uses { R }
+  f: fn() -> Int fails '1 uses { '0 }
+slot: fn(use Slow) -> Int
+  s: use Slow
+  x: use Cell[use Slow]
+emptied: fn(use Slow) -> Int uses { s }
+  s: use Slow
+  x: use Cell[use Slow]
+unused: fn(use Slow) -> Int uses { s }
+  s: use Slow
+  x: use Probe
+`emptied(self.s)` SuspendingFnOp { op: "get", call: Fn { callee: Some("emptied"), effects: ["Slow"] } }
+`unused(self.s)` SuspendingFnOp { op: "get", call: Fn { callee: Some("unused"), effects: ["Slow"] } }

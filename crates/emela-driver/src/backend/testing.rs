@@ -19,6 +19,7 @@ use emela_codegen_js::{
 };
 use emela_core::{FnId, Roots};
 use emela_resolve::{BuiltinModules, ModuleId, NoBuiltins};
+use emela_syntax::SyntaxFeatures;
 use serde::Deserialize;
 
 pub use report::{
@@ -30,6 +31,8 @@ use crate::backend::js::{CoreJs, JS_ENTRY_FILE, bundled_outputs};
 use crate::check::analysis::Analysis;
 use crate::diagnostic::Diagnostic;
 use crate::frontend::{Typecheck, lower_typed};
+use crate::library::Library;
+use crate::output::lock::OutputLock;
 use crate::output::{BuildOutput, OutputFile, write_output};
 use crate::pipeline::{
     Backend, Checked, CoreSource, Frontend, NoJsBackend, Parsed, Runner, build_only_diagnostic,
@@ -89,7 +92,13 @@ impl Default for LowerTests<NoBuiltins> {
     }
 }
 
-impl<B> LowerTests<B> {
+impl<B: BuiltinModules> LowerTests<B> {
+    /// Reads the bundled core, std and their host files from `library` (`[cmd.lib-dir]`).
+    pub fn with_library(mut self, library: &Library) -> Self {
+        self.typecheck = self.typecheck.with_library(library);
+        self
+    }
+
     /// Checks external functions against `target` (spec 12.1) instead of JS.
     pub fn with_target(mut self, target: Target) -> Self {
         self.target = target;
@@ -106,8 +115,14 @@ impl<B> LowerTests<B> {
 impl<B: BuiltinModules> Frontend for LowerTests<B> {
     type Program = TestModule;
 
-    fn parse(&mut self, module: ModuleId, file: FileId, source: &SourceFile) -> Parsed {
-        self.typecheck.parse(module, file, source)
+    fn parse(
+        &mut self,
+        module: ModuleId,
+        file: FileId,
+        source: &SourceFile,
+        features: SyntaxFeatures,
+    ) -> Parsed {
+        self.typecheck.parse(module, file, source, features)
     }
 
     fn core_sources(&self) -> Vec<CoreSource> {
@@ -115,12 +130,13 @@ impl<B: BuiltinModules> Frontend for LowerTests<B> {
     }
 
     fn check(&mut self, analysis: &Analysis, order: &[ModuleId]) -> Checked<TestModule> {
-        let checked = self.typecheck.check(analysis, order);
+        let checked = self.typecheck.check_to_lower(analysis, order);
         let mut diagnostics = checked.diagnostics;
         let program = checked.program.and_then(|typed| {
             let lowered = lower_typed(
                 analysis,
                 &typed,
+                self.typecheck.library(),
                 Roots::Tests,
                 self.target,
                 self.optimize,
@@ -302,9 +318,20 @@ pub fn test<F: Frontend, B: TestBackend<F::Program>>(
         before_node(&analysis);
         return (analysis, None);
     }
-    let prepared = prepare(&mut analysis, program, backend, options);
+    let filter = options.filter.as_deref();
+    let prepared = emit_selected(&mut analysis, program, backend, filter, &options.out_dir)
+        .and_then(
+            |emitted| match backend.finish(&options.out_dir, emitted.entry) {
+                Ok(entry) => Some((entry, emitted.selected, emitted.filtered_out, emitted.lock)),
+                Err(diagnostics) => {
+                    analysis.diagnostics.extend(diagnostics);
+                    None
+                }
+            },
+        );
     before_node(&analysis);
-    let Some((entry, selected, filtered_out)) = prepared else {
+    // The lock is held until the tests have run: the host reads the output while they do.
+    let Some((entry, selected, filtered_out, _lock)) = prepared else {
         return (analysis, None);
     };
     let (program, command) = match backend.runner() {
@@ -373,14 +400,27 @@ pub fn test<F: Frontend, B: TestBackend<F::Program>>(
     }
 }
 
-/// Writes the selected tests out as JS. Returns the entry module's path, the selected test names,
-/// and the number filtered out.
-fn prepare<P, B: TestBackend<P>>(
+/// The tests [`emit_selected`] wrote.
+pub(crate) struct EmittedTests {
+    pub(crate) output: BuildOutput,
+    /// The path of the entry of `output`.
+    pub(crate) entry: PathBuf,
+    /// The names of the tests the entry runs, in order.
+    pub(crate) selected: Vec<String>,
+    pub(crate) filtered_out: usize,
+    /// Keeps another `emela test` from writing over the output.
+    pub(crate) lock: OutputLock,
+}
+
+/// Writes the tests whose name contains `filter` under `out_dir`, without
+/// [`TestBackend::finish`]. Waits while another `emela test` uses `out_dir`.
+pub(crate) fn emit_selected<P, B: TestBackend<P>>(
     analysis: &mut Analysis,
     program: Option<P>,
     backend: &mut B,
-    options: &TestOptions,
-) -> Option<(PathBuf, Vec<String>, usize)> {
+    filter: Option<&str>,
+    out_dir: &Path,
+) -> Option<EmittedTests> {
     if analysis.has_errors() {
         return None;
     }
@@ -394,12 +434,7 @@ fn prepare<P, B: TestBackend<P>>(
     let selected: Vec<usize> = names
         .iter()
         .enumerate()
-        .filter(|(_, name)| {
-            options
-                .filter
-                .as_deref()
-                .is_none_or(|filter| name.contains(filter))
-        })
+        .filter(|(_, name)| filter.is_none_or(|filter| name.contains(filter)))
         .map(|(i, _)| i)
         .collect();
     let output = match backend.emit_tests(&program, &selected, analysis) {
@@ -409,23 +444,28 @@ fn prepare<P, B: TestBackend<P>>(
             return None;
         }
     };
-    let entry = match write_output(&options.out_dir, &output) {
+    let lock = OutputLock::take(out_dir, || {
+        eprintln!(
+            "waiting for another `emela` that uses `{}`",
+            out_dir.display()
+        );
+    });
+    let entry = match write_output(out_dir, &output) {
         Ok(entry) => entry,
         Err(diagnostic) => {
             analysis.diagnostics.push(diagnostic);
             return None;
         }
     };
-    let entry = match backend.finish(&options.out_dir, entry) {
-        Ok(entry) => entry,
-        Err(diagnostics) => {
-            analysis.diagnostics.extend(diagnostics);
-            return None;
-        }
-    };
     let filtered_out = names.len() - selected.len();
     let selected = selected.into_iter().map(|i| names[i].clone()).collect();
-    Some((entry, selected, filtered_out))
+    Some(EmittedTests {
+        output,
+        entry,
+        selected,
+        filtered_out,
+        lock,
+    })
 }
 
 /// A result line written by the test runner (`test_runner.mjs`). The C and WASM test programs

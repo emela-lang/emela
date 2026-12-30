@@ -25,6 +25,21 @@ fn float(f: Float) -> Number {
   }
 }
 
+fn read(s: String) -> Number {
+  Number.parse(s) escape {
+    ParseError(..) -> panic("#{s} is not a number")
+  }
+}
+
+fn parse_fails(s: String) -> Bool {
+  {
+    Number.parse(s)
+    False
+  } escape {
+    ParseError(..) -> True
+  }
+}
+
 @test
 fn normalizes() {
   assert Number.from_int(1500) == float(1500.0)
@@ -81,4 +96,44 @@ fn reads_int64s() {
   assert Number.from_int(-42).to_int64() == Int64.from_int(-42)
   assert int64_fails(float(9223372036854775808.0))
   assert int64_fails(float(0.5))
+  assert int64_fails(read("9223372036854775808"))
+  assert int64_fails(read("-9223372036854775809"))
+  assert int64_fails(read("1e19"))
+}
+
+@test
+fn normalizes_zeros() {
+  assert read("100.00") == Number.from_int(100)
+  assert read("-0.00") == Number.from_int(0)
+  assert read("0e2147483647") == Number.from_int(0)
+  assert read("10.010").to_string() == "10.01"
+  assert read("0.00120").to_string() == "0.0012"
+  assert read("1234567890.0987654321").to_string() == "1234567890.0987654321"
+}
+
+@test
+fn from_int_reads_as_its_digits() {
+  assert [0, 42, 10, -100, 2147483647, -2147483647 - 1].all(|n| {
+    Number.from_int(n) == read(n.to_string())
+  })
+}
+
+@test
+fn writes_up_to_21_digits_in_full() {
+  assert read("123456789012345678901").to_string() == "123456789012345678901"
+  assert read("1234567890123456789012").to_string() == "1.234567890123456789012e21"
+}
+
+@test
+fn rejects_other_text() {
+  assert ["", "-", "-01", "+1", ".5", "1.", "1e", "1e+", "1 "].all(parse_fails)
+}
+
+@test
+fn keeps_the_exponent_in_the_range_of_int() {
+  assert read("1e2147483647").to_string() == "1e2147483647"
+  assert read("1e-2147483648").to_string() == "1e-2147483648"
+  assert parse_fails("10e2147483647")
+  assert parse_fails("1e2147483648")
+  assert parse_fails("1.0e-2147483648")
 }

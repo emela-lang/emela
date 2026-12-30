@@ -1,15 +1,20 @@
-# The State effect (`[effect.state]`). Represents mutable state. The state lives in the frame of
-# `State.run`; the values themselves stay immutable.
+# State (`[effect.state]`): mutable state. The state lives in the with that opens it; the values
+# themselves stay immutable.
 #
-# Import it with `import Std.State.{State}`. Use it as `st <- State[Int]` and `st.get()` and provide the
-# state with `State.run(0, || ...)`.
-# To hold two states of the same type, wrap them in distinct types (`State[Hits]` and `State[Misses]`).
+# `with count = State(0)` opens a state, and `count` is its capability:
 #
-# `run` is a built-in handler provided by the runtime: the lowering writes it in place instead of
-# calling a function. It is not in the builtin table, since it calls `body` with an extended
-# evidence table, which no single function implements.
+#   with hits = State(0), misses = State(0) {
+#     work(hits, misses)
+#     (hits.get(), misses.get())
+#   }
+#
+# Without a name, `with State(0)` provides `State[Int]` by name, and code reaches it with
+# `st <- State[Int]`.
+#
+# The handler is built in: lowering turns it into a handler value whose operations read and write
+# a mutable cell. The effect is an ordinary one, so a handler written in Emela may implement it too.
 
-## Reads and writes a state of type `S`.
+## Reads and writes a state of type `S`. dbg shows the capability as `<state>`.
 pub effect State[S] {
   ## The current state.
   fn get() -> S
@@ -19,10 +24,21 @@ pub effect State[S] {
   fn update(f: fn(S) -> S) -> ()
 }
 
-## Runs `body` with a state starting at `initial`, and returns the value of `body` paired with
+## Opens a new state whose value is `initial`. The state ends at the end of the with: read the
+## value it has then with `get` in the body. Its release does nothing.
+@intrinsic
+pub handler State[S](initial: S): State[S]
+
+## Opens `State(initial)` without a name, runs `body`, and returns the value of `body` paired with
 ## the final state. `State[S]` is removed from the R of `body`, so the call looks pure from
 ## outside. If `body` fails, the state is dropped and only the error propagates.
-@intrinsic
+@deprecated("use the handler `State`: `with st = State(initial) { ... }`")
 pub fn run[S, A, E, R](initial: S, body: fn() -> A fails E uses { State[S], R }) -> (A, S)
   fails E
-  uses { R }
+  uses { R } {
+  with State(initial) {
+    value = body()
+    st <- State[S]
+    (value, st.get())
+  }
+}

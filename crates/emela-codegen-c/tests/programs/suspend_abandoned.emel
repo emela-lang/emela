@@ -1,16 +1,21 @@
-import Std.Task.{Task}
-import Std.Deferred.{Deferred}
+import Std.Task.{Task, Tasks}
+import Std.Queue.{Queue, QueueClosed}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
-fn print(s: String) -> () uses {}
+pure fn print(s: String) -> ()
 
 effect Tick {
   suspend fn tick() -> ()
 }
 
+## Lets the other tasks that can run go first: it waits for a task of a group outside
+## that ends at once.
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() {
+    turns <- Tasks[{}, {}]
+    turns.start(|| ()).join()
+  }
 }
 
 fn spin(n: Int) -> () uses { Tick } {
@@ -41,32 +46,32 @@ handler SlowRes: Name {
   }
   fn name() { "slow" }
   release {
-    spin(3000)
+    spin(30)
     print("release slow")
   }
 }
 
-## Nothing resumes the continuations waiting for the Deferred: when the run stalls, every fiber
-## unwinds as interrupted and runs its releases from the inside (spec 14.5).
+## Nothing completes the Queue: when every fiber waits for it, the run is exhausted. Every task
+## unwinds and runs its releases from the inside, and main gets the defect.
 fn main() -> () uses { Async } {
-  with Ticks, Res() {
-    with d = Deferred[()]() {
-      with tasks = Task.Group() {
+  with d = Queue[()](capacity: 1) {
+    with Tasks(), Ticks, Res() {
+      with tasks = Tasks() {
         tasks.start(|| {
           with SlowRes() {
-            d.await()
+            d.take() escape { QueueClosed -> panic("closed") }
             print("never")
           }
         })
         tasks.start(|| {
           with Res() {
-            spin(2000)
+            spin(20)
             print("child waits")
-            d.await()
+            d.take() escape { QueueClosed -> panic("closed") }
           }
         })
         print("body waits")
-        d.await()
+        d.take() escape { QueueClosed -> panic("closed") }
         print("never either")
       }
     }

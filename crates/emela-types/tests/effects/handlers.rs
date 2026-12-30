@@ -46,7 +46,7 @@ handler Stateful(n: Int): Logger {
 }
 
 handler Sleepy: Clock {
-  suspend fn sleep(ms, resume) { resume(()) }
+  fn sleep(ms) { () }
 }
 "#
     ));
@@ -310,18 +310,18 @@ fn outside() {
 }
 
 /// An item depends on the item of the same `with` that meets one of its requirements, also when
-/// the type arguments of either are inferred (`Holds(v: 41)` provides `Box[Int]`, `Task.Group`
-/// provides TaskGroup with the sets of its tasks, and `Task.Background` provides Spawn with the
+/// the type arguments of either are inferred (`Holds(v: 41)` provides `Box[Int]`, `Tasks`
+/// provides Tasks with the sets of its tasks, and `Task.Background` provides Spawn with the
 /// error set of `on_failure`) or have sets written in another order (`Box[fn() -> Int uses { .. }]`),
 /// and on a named item whose capability is in the type arguments of
-/// `Task.Group` or `Task.Background` (`[effect.with]`, `[task.group]`, `[task.background]`,
+/// `Tasks` or `Task.Background` (`[effect.with]`, `[task.group]`, `[task.background]`,
 /// `[dyn.with]`, issue #1157). The dependency is initialized first and released last. A layer
 /// orders its items, and leaves to the outside only what they do not meet, by the same rule.
 #[test]
 fn initialization_order_follows_inferred_requirements_and_capabilities() {
     insta::assert_snapshot!(render_handlers(
         r#"
-import Std.Task.{Task, TaskGroup, Spawn}
+import Std.Task.{Task, Tasks, Spawn}
 import Std.Cause.{Cause}
 
 error Boom
@@ -364,7 +364,7 @@ effect Starter {
 
 handler GroupStarter: Starter {
   fn kick() {
-    tasks <- TaskGroup
+    tasks <- Tasks
     _ = tasks.start(|| ())
     ()
   }
@@ -429,7 +429,7 @@ fn function_sets() -> Int {
 }
 
 fn same_sets() -> () uses { Async } {
-  with GroupStarter, Task.Group() {
+  with GroupStarter, Tasks() {
     s <- Starter
     s.kick()
   }
@@ -437,8 +437,8 @@ fn same_sets() -> () uses { Async } {
 
 fn wider_sets() -> () uses { Async } {
   with Notes {
-    with GroupStarter, Task.Group() {
-      tasks <- TaskGroup
+    with GroupStarter, Tasks() {
+      tasks <- Tasks
       _ = tasks.start(|| {
         n <- Note
         n.note()
@@ -473,7 +473,146 @@ fn capability() -> () uses { Async } {
     ));
 }
 
-/// A handler whose requirement a `Task.Group` of the same `with` meets, while the tasks of that
+/// Only the outer side meets a requirement of an item on its own effect (`[effect.with]`), whether the
+/// type arguments of the item and of another that provides the effect are written or inferred, and
+/// also while the requirements of the handler are being inferred (`again` and `Recursive`): `Box[Int]`
+/// is in the R of each function but `other_effect`, whose item requires an effect that is not its
+/// own. Such a requirement does not count either among the effects that determine the type
+/// arguments of another item (`Forget` in `not_a_candidate`).
+#[test]
+fn requirements_on_its_own_effect_with_inferred_type_arguments() {
+    insta::assert_snapshot!(render_handlers(
+        r#"
+effect Box[T] {
+  fn get() -> T
+}
+
+effect Reader {
+  fn read() -> Int
+}
+
+effect Store[T] {
+  fn put(value: T) -> ()
+}
+
+handler Holds[T](v: T): Box[T] {
+  init(v: T) { Self(v:) }
+  fn get() { self.v }
+}
+
+handler Adds(n: Int): Box[Int] {
+  init(n: Int) {
+    b <- Box[Int]
+    Self(n: n + b.get())
+  }
+  fn get() { self.n }
+}
+
+handler Again[T](v: T): Box[T] {
+  init(v: T) {
+    b <- Box[T]
+    _ = b.get()
+    Self(v:)
+  }
+  fn get() { self.v }
+}
+
+handler Maybe[A](v: Option[A]): Box[Int] {
+  init(v: Option[A]) {
+    b <- Box[A]
+    _ = b.get()
+    Self(v:)
+  }
+  fn get() { 0 }
+}
+
+handler Both(n: Int): Box[Int] + Reader {
+  init(n: Int) {
+    b <- Box[Int]
+    Self(n: n + b.get())
+  }
+  fn get() { self.n }
+  fn read() { self.n }
+}
+
+handler Reads(n: Int): Reader {
+  init(n: Int) {
+    b <- Box[Int]
+    Self(n: n + b.get())
+  }
+  fn read() { self.n }
+}
+
+handler Recursive(n: Int): Box[Int] {
+  init(n: Int) {
+    b <- Box[Int]
+    Self(n: n + b.get())
+  }
+  fn get() { self.n + again(0) }
+}
+
+handler Counted(n: Int): Store[Int] {
+  init(n: Int) {
+    s <- Store[Int]
+    s.put(n)
+    Self(n:)
+  }
+  fn put(value) { () }
+}
+
+handler Forget[T]: Store[T] {
+  fn put(value) { () }
+}
+
+fn written() -> Int {
+  with h = Adds(n: 1), Holds[Int](v: 41) { h.get() }
+}
+
+fn inferred() -> Int {
+  with h = Adds(n: 1), Holds(v: 41) { h.get() }
+}
+
+fn both_inferred() -> Int {
+  with h = Again(v: 1), Holds(v: 41) { h.get() }
+}
+
+fn inferred_from_the_other() -> Int {
+  with h = Maybe(v: None), Holds(v: 41) { h.get() }
+}
+
+fn several_effects() -> Int {
+  with h = Both(n: 1), Holds(v: 41) { h.read() }
+}
+
+fn again(n: Int) -> Int {
+  if n == 0 {
+    0
+  } else {
+    with h = Recursive(n: 1), Holds(v: 41) { h.get() }
+  }
+}
+
+fn other_effect() -> Int {
+  with h = Reads(n: 1), Holds(v: 41) { h.read() }
+}
+
+fn not_a_candidate() -> () {
+  with c = Counted(n: 1), Forget {
+    c.put(2)
+    s <- Store[String]
+    s.put("a")
+  }
+}
+
+fn main() {
+  dbg(inferred())
+  ()
+}
+"#
+    ));
+}
+
+/// A handler whose requirement a `Tasks` of the same `with` meets, while the tasks of that
 /// group use the handler's capability, cannot be ordered: the group has to be initialized first
 /// and released last (E4101, `[effect.with]`, issue #1157). The tasks of a group cannot use a
 /// named item written after it (E4405, `[task.group]`), and that is not reported again as a
@@ -482,7 +621,7 @@ fn capability() -> () uses { Async } {
 fn requirement_met_by_a_group_whose_tasks_use_it_is_a_cycle() {
     insta::assert_snapshot!(render_handlers(
         r#"
-import Std.Task.{Task, TaskGroup}
+import Std.Task.{Task, Tasks}
 
 effect Reader {
   fn get() -> Int
@@ -490,23 +629,23 @@ effect Reader {
 
 handler UsesGroup: Reader {
   fn get() {
-    tasks <- TaskGroup
+    tasks <- Tasks
     _ = tasks.start(|| ())
     1
   }
 }
 
 fn main() -> () uses { Async } {
-  with h = UsesGroup, Task.Group() {
-    tasks <- TaskGroup
+  with h = UsesGroup, Tasks() {
+    tasks <- Tasks
     _ = tasks.start(|| h.get())
     ()
   }
 }
 
 fn written_after() -> () uses { Async } {
-  with Task.Group(), h = UsesGroup {
-    tasks <- TaskGroup
+  with Tasks(), h = UsesGroup {
+    tasks <- Tasks
     _ = tasks.start(|| h.get())
     ()
   }

@@ -164,11 +164,21 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      TAG: ${{ needs.release-plz-release.outputs.tag }}
+      GH_REPO: ${{ github.repository }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
+      # install.sh verifies the tarball against this file and refuses a release without it, so it is
+      # uploaded before the release is public.
+      - name: Upload the checksums
+        run: |
+          gh release download "$TAG" --pattern 'emela-*' --dir assets
+          cd assets
+          sha256sum emela-* | tee SHA256SUMS
+          gh release upload "$TAG" SHA256SUMS --clobber
       - name: Undraft release
-        run: gh release edit ${{ needs.release-plz-release.outputs.tag }} --draft=false --repo ${{ github.repository }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "$TAG" --draft=false
 
   notify-discord:
     name: Notify Discord

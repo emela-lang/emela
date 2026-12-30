@@ -48,12 +48,14 @@ impl Fixture {
     }
 }
 
-/// The Heap IR passes with only the borrow elision switched on or off (SRA and the rest of the `rc`
+/// The Heap IR passes with only the borrow elision switched on or off, without reuse, which moves
+/// the pairs these tests look at (SRA and the rest of the `rc`
 /// cleanup as in a default build).
 fn options(borrow: bool) -> Options {
     Options {
         rules: LirRules {
             rc_borrow: borrow,
+            reuse: false,
             ..LirRules::default()
         },
     }
@@ -261,18 +263,14 @@ fn a_frame_that_saves_the_root_deopts() {
         b.stmt(Stmt::Dup(t));
         // The suspension edge of reference counting saves exactly the owned set: the view and its
         // root.
-        let landing = b.seq(|b| {
-            b.stmt(Stmt::Drop(root));
-            b.stmt(Stmt::Drop(t));
-            b.term(Term::Unwind);
-        });
         b.stmt(Stmt::Let {
             dst: None,
-            value: Value::Runtime {
-                op: emela_lir::RuntimeOp::Yield,
+            value: Value::Fiber {
+                op: emela_core::FiberOp::Kernel(emela_core::KernelOp::Stop),
                 args: Vec::new(),
+                on_fail: None,
             },
-            on_defect: Some(landing),
+            on_defect: None,
             on_suspend: Some(emela_lir::Suspend {
                 state: 0,
                 saved: vec![root, t],
@@ -284,8 +282,6 @@ fn a_frame_that_saves_the_root_deopts() {
         b.stmt(Stmt::Drop(root));
         b.term(Term::Return(Some(h.into())));
     });
-    // `unwind` is a path of a function that may raise defects.
-    fx.m.functions[id].defects = true;
     let before = snapshot(&mut fx.m, id);
     let stats = run(&mut fx.m, true);
     assert_eq!(stats.rc_borrow_pairs, 0, "{stats:?}");
@@ -525,6 +521,7 @@ fn lowered(src: &str) -> Module {
         Options {
             rules: LirRules {
                 rc_borrow: false,
+                reuse: false,
                 ..LirRules::default()
             },
         },

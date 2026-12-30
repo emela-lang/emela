@@ -1,5 +1,5 @@
 {
-  "latest": "0.29.2",
+  "latest": "0.29.3",
   "releases": {
     "0.7.0": {
       "aarch64-darwin": "sha256-hKCRphzzcJ/KKxQROrzY6pxN1q1BtQiUGSoSdx89iH8=",
@@ -100,6 +100,10 @@
     "0.29.2": {
       "aarch64-darwin": "sha256-wvrRY05/xXQEB0Wr1cuICwuQwEL+BhNtmXfjlbxvrRE=",
       "x86_64-linux": "sha256-CbU2VbS0/qMcOKZlHQJeEF43nFRblmXydP3VC5X9PxI="
+    },
+    "0.29.3": {
+      "aarch64-darwin": "sha256-x9lr9fnImmwLiLxetOUo233v+JV5wZCNbatqU9xSZh0=",
+      "x86_64-linux": "sha256-YbHnLD2AT8X4JX9sdd3LKYkCZP4cOemwEZD3ghbAMh4="
     }
   }
 }

@@ -189,6 +189,8 @@ pub enum ParamKind {
 
 /// The name of the built-in Immediate bound (spec 9.5).
 pub(crate) const IMMEDIATE: &str = "Immediate";
+/// The name of the built-in Pure bound (`[type.effect-bound]`).
+pub(crate) const PURE: &str = "Pure";
 
 /// The name of the built-in trait Capability (`[trait.builtin]`).
 pub(crate) const CAPABILITY: &str = "Capability";
@@ -250,6 +252,9 @@ pub struct TyConData {
 pub struct TyCons {
     arena: Arena<TyConData>,
     tags: ArenaMap<DefId, SmolStr>,
+    /// Async and Io of the Prelude. A set with Async has Io too (`[effect.async]`), which its
+    /// display leaves out.
+    pub(crate) async_io: Option<(DefId, DefId)>,
 }
 
 impl TyCons {
@@ -495,6 +500,15 @@ impl Ty {
             Ty::Set(_, row) => row.for_each_ty(f),
             Ty::Tuple(elems) | Ty::Named(_, elems) => elems.iter().for_each(f),
             Ty::List(elem) => f(elem),
+        }
+    }
+
+    /// The type with [`Ty::Error`] in place of each type variable: for a type whose variables an
+    /// error was reported for, before it leaves the group of definitions they belong to.
+    pub(crate) fn vars_to_error(&self) -> Ty {
+        match self {
+            Ty::Var(_) => Ty::Error,
+            ty => ty.map_children(Ty::vars_to_error),
         }
     }
 
@@ -1026,12 +1040,23 @@ impl fmt::Display for RowDisplay<'_> {
         if self.row.is_empty() {
             return f.write_str("{}");
         }
-        let braces = self.effects && (self.clause || self.row.elems().len() > 1);
+        let implied = self
+            .ty
+            .cons
+            .async_io
+            .filter(|(a, _)| self.row.tags().any(|t| t.def == *a))
+            .map(|(_, io)| io);
+        let hidden = |e: &RowElem| matches!(e, RowElem::Tag(t) if Some(t.def) == implied);
+        let shown = self.row.elems().iter().filter(|e| !hidden(e)).count();
+        let braces = self.effects && (self.clause || shown > 1);
         if braces {
             f.write_str("{ ")?;
         }
         let mut first = true;
         for e in self.row.elems() {
+            if hidden(e) {
+                continue;
+            }
             // The name of an effect inside its provider is the effect (`[type.rules]`): shown
             // once.
             if let RowElem::Cap(c) = e
@@ -1295,4 +1320,40 @@ pub(crate) fn cap_param_name(name: &str) -> &str {
         .and_then(|n| n.strip_suffix(')'))
         .map(|n| n.split(',').next().unwrap_or(n))
         .unwrap_or(name)
+}
+
+/// Whether `elem` is a quantified set (`CapId::Quant`, bound by a function type) or a skolem
+/// (`CapId::Skolem`, the unknown set of a quantified function type that a value was checked
+/// against). Neither is a capability.
+pub(crate) fn is_quantified(elem: &RowElem) -> bool {
+    matches!(elem, RowElem::Cap(c) if matches!(c.id, CapId::Quant(_) | CapId::Skolem(_)))
+}
+
+/// Adds the capabilities that `ty` records (`[effect.use]`): the sets of its capability types
+/// and capability-bound types. In R, the name of an effect is the effect. The R of a function type
+/// is not counted: it enters R where the function is called (`[type.rules]`).
+///
+/// Capabilities inside a function type's parameters are collected into `fn_param_out` so the
+/// caller can leave out those that are not capabilities ([`is_quantified`]).
+pub(crate) fn caps_in(ty: &Ty, in_fn_param: bool, out: &mut Row, fn_param_out: &mut Row) {
+    match ty {
+        Ty::Cap(_, caps) | Ty::Set(SetKind::Caps, caps) => {
+            let target = if in_fn_param {
+                &mut *fn_param_out
+            } else {
+                &mut *out
+            };
+            target.extend(&caps.names_as_effects());
+            ty.for_each_child(|child| caps_in(child, in_fn_param, out, fn_param_out));
+        }
+        Ty::Fn(f) => {
+            for p in &f.params {
+                caps_in(p, true, out, fn_param_out);
+            }
+            caps_in(&f.ret, in_fn_param, out, fn_param_out);
+            f.fails
+                .for_each_ty(|child| caps_in(child, in_fn_param, out, fn_param_out));
+        }
+        _ => ty.for_each_child(|child| caps_in(child, in_fn_param, out, fn_param_out)),
+    }
 }

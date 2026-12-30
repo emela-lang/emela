@@ -4,22 +4,26 @@ use std::path::Path;
 
 use emela_driver::{
     Analysis, CodeAction, CodeActionKind, FileId, Frontend, Input, MemoryFiles, TypedProgram,
-    check, code,
+    check_with_all_std, code,
 };
 use line_index::{TextRange, TextSize};
 
 type Typecheck = emela_driver::Typecheck;
 
 fn checked(text: &str, extra: &[(&str, &str)]) -> (Analysis, TypedProgram, FileId) {
-    let mut files = vec![("/app/Pome.toml", ""), ("/app/src/main.emel", text)];
+    checked_at("/app/src/main.emel", text, extra)
+}
+
+fn checked_at(path: &str, text: &str, extra: &[(&str, &str)]) -> (Analysis, TypedProgram, FileId) {
+    let mut files = vec![(path, text)];
+    if extra.iter().all(|(path, _)| *path != "/app/Pome.toml") {
+        files.push(("/app/Pome.toml", ""));
+    }
     files.extend_from_slice(extra);
     let fs = MemoryFiles::new(files);
     let input = Input::resolve(&fs, Path::new("/app")).unwrap();
-    let (analysis, program) = check(&fs, &input, &mut Typecheck::default());
-    let file = analysis
-        .sources
-        .file_id(Path::new("/app/src/main.emel"))
-        .unwrap();
+    let (analysis, program) = check_with_all_std(&fs, &input, &mut Typecheck::default());
+    let file = analysis.sources.file_id(Path::new(path)).unwrap();
     (analysis, program.unwrap(), file)
 }
 
@@ -111,6 +115,63 @@ fn qualified_witnesses_and_trailing_comments() {
     assert_clean(&apply(&text, &actions[0]), &extra);
 }
 
+/// Outside its module, the constructors of an opaque type cannot be written, so the arm inserted for
+/// the missing ones has `_` in their place (`[fn.match]`).
+#[test]
+fn missing_arms_of_an_opaque_type_have_a_wildcard() {
+    let extra = [(
+        "/app/src/colors.emel",
+        "pub opaque enum Color { Red, Green, Blue }\npub const RED: Color = Red\n",
+    )];
+    let text = "import Colors.{Color, RED}\nfn f(x: Option[Color]) -> Int {\n  x match {\n    Some(RED) -> 1\n  }\n}\n";
+    let actions = fixes(text, "x match", &extra);
+    assert_eq!(actions.len(), 1);
+    assert_eq!(
+        actions[0].edits[0].1,
+        "\n    Some(_) -> todo()\n    None -> todo()"
+    );
+    assert_clean(&apply(text, &actions[0]), &extra);
+}
+
+/// The arms inserted for a match on consts of an opaque type make it exhaustive, and none of them is
+/// redundant: two constructors that cannot be written do not get an arm each, and a type with more
+/// than 64 of them leaves no other arm out.
+#[test]
+fn inserted_arms_of_an_opaque_type_do_not_overlap() {
+    let shades = (1..=64).map(|i| format!("Shade{i}")).collect::<Vec<_>>();
+    let color = format!(
+        "pub opaque enum Color {{ Red, Green, {} }}\npub const RED: Color = Red\npub const GREEN: Color = Green\n",
+        shades.join(", ")
+    );
+    let extra = [("/app/src/colors.emel", color.as_str())];
+    let cases = [
+        (
+            "Option[Color]",
+            "Some(RED) -> 1",
+            "\n    Some(_) -> todo()\n    None -> todo()",
+        ),
+        (
+            "(Color, Bool)",
+            "(RED, True) -> 1\n    (GREEN, False) -> 2",
+            "\n    (_, False) -> todo()\n    (_, True) -> todo()",
+        ),
+    ];
+    for (ty, arms, inserted) in cases {
+        let text = format!(
+            "import Colors.{{Color, GREEN, RED}}\nfn f(x: {ty}) -> Int {{\n  x match {{\n    {arms}\n  }}\n}}\nconst USED: Color = GREEN\n"
+        );
+        let actions = fixes(&text, "x match", &extra);
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].edits[0].1, inserted);
+        let (analysis, _, _) = checked(&apply(&text, &actions[0]), &extra);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
+    }
+}
+
 #[test]
 fn witness_limit_and_ambiguous_constructor_names_use_a_fallback() {
     let cases = (0..70)
@@ -132,6 +193,14 @@ fn witness_limit_and_ambiguous_constructor_names_use_a_fallback() {
     assert_eq!(actions.len(), 1);
     assert!(actions[0].edits[0].1.contains("_ -> todo()"));
     assert_clean(&apply(text, &actions[0]), &extra);
+
+    // For both reasons, one is enough.
+    let text = format!(
+        "enum Many {{ {cases} }}\nenum Other {{ Case1, Plain }}\nfn f(x: (Many, Other)) -> Int {{ x match {{ (Case0, Plain) -> 1 }} }}\n"
+    );
+    let actions = fixes(&text, "x match", &[]);
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].edits[0].1.matches("_ -> todo()").count(), 1);
 }
 
 #[test]
@@ -250,11 +319,11 @@ fn impl_quickfixes_follow_diagnostic_ranges_and_missing_non_default_methods() {
 
 #[test]
 fn adds_module_and_effect_imports() {
-    let extra = [("/app/src/io.emel", "pub fn print(s: String) -> () {}\n")];
-    let text = "fn f() -> () { Io.print(\"hi\") }\n";
-    let actions = fixes(text, "Io.print", &extra);
-    let action = actions.iter().find(|a| a.title == "Import `Io`").unwrap();
-    assert_eq!(action.edits[0].1, "import Io\n");
+    let extra = [("/app/src/out.emel", "pub fn print(s: String) -> () {}\n")];
+    let text = "fn f() -> () { Out.print(\"hi\") }\n";
+    let actions = fixes(text, "Out.print", &extra);
+    let action = actions.iter().find(|a| a.title == "Import `Out`").unwrap();
+    assert_eq!(action.edits[0].1, "import Out\n");
     assert_clean(&apply(text, action), &extra);
 
     let text = "fn f() { (use Console).print_line(\"hi\") }\n";
@@ -296,6 +365,186 @@ fn extends_written_annotations_without_losing_existing_members() {
     assert_clean(&apply(text, &actions[0]), &[]);
 }
 
+/// E3201 and E4301 in the body of a local fn or of a loop expression are about its own clauses, not
+/// those of the fn around it (`[fn.local]`, `[fn.loop]`, issue #1420).
+#[test]
+fn extends_the_clauses_of_local_fns_and_loops() {
+    let head = "import Std.Seq\n\nerror Bad\nerror Other\neffect Log { fn log() -> () }\neffect Clock { fn now() -> Int }\ntype Pt(x: Int)\n";
+    for (body, needle, header, clause) in [
+        // Whatever the fn around it declares.
+        (
+            "fn f() -> Int fails Other {\n  fn go() -> Int { fail Bad }\n  _ = go\n  fail Other\n}\n",
+            "fail Bad",
+            "fn go() -> Int",
+            "fails Bad",
+        ),
+        (
+            "fn f() {\n  fn go(n: Int) -> Int fails Other { if n > 0 { fail Other } else { fail Bad } }\n  _ = go\n}\n",
+            "fail Bad",
+            "fn go(n: Int) -> Int",
+            "fails Other | Bad",
+        ),
+        // The function passed to `go` brings its own errors, which no clause names.
+        (
+            "fn f() {\n  fn go(g: fn() -> Int) -> Int { if g() == 0 { fail Bad } else { 1 } }\n  _ = go\n}\n",
+            "fail Bad",
+            "fn go(g: fn() -> Int) -> Int",
+            "fails Bad",
+        ),
+        // Also where a call gives them.
+        (
+            "fn other() -> Int fails Other { fail Other }\nfn f() -> Int fails Other {\n  fn go(g: fn() -> Int) -> Int { if True { fail Bad } else { g() } }\n  go(other) escape { Bad -> 0 }\n}\n",
+            "fail Bad",
+            "fn go(g: fn() -> Int) -> Int",
+            "fails Bad",
+        ),
+        // Between the return type and the `uses` clause.
+        (
+            "fn f() {\n  fn go() -> Int uses {} { fail Bad }\n  _ = go\n}\n",
+            "fail Bad",
+            "fn go() -> Int",
+            "fails Bad",
+        ),
+        (
+            "fn f() {\n  fn go(log: use Log) -> Int uses {} {\n    clock <- Clock\n    log.log()\n    clock.now()\n  }\n  _ = go\n}\n",
+            "clock.now()",
+            "fn go(log: use Log) -> Int",
+            "uses { Clock }",
+        ),
+        // In a method, which has no clauses to write.
+        (
+            "impl Pt: Show {\n  fn show(self) {\n    fn go() -> Int { fail Bad }\n    _ = go\n    \"\"\n  }\n}\n",
+            "fail Bad",
+            "fn go() -> Int",
+            "fails Bad",
+        ),
+        // A `break` leaves the loop expression as an error that no clause names.
+        (
+            "fn f() -> () fails Bad {\n  for x <- Seq.from_list([1]) {\n    loop go(n: x) -> () {\n      if n == 0 { fail Bad } else { if n == 1 { break } else { go(n - 1) } }\n    }\n  }\n}\n",
+            "fail Bad }",
+            "loop go(n: x) -> ()",
+            "fails Bad",
+        ),
+        // The initial values of a loop expression are outside it.
+        (
+            "fn bad() -> Int fails Bad { fail Bad }\nfn f() -> Int {\n  loop go(n: bad()) -> Int { if n == 0 { 1 } else { go(n - 1) } }\n}\n",
+            "bad()) ->",
+            "fn f() -> Int",
+            "fails Bad",
+        ),
+    ] {
+        let text = format!("{head}{body}");
+        let found = effect_fixes(&text, needle);
+        assert_eq!(found.len(), 1, "{body}");
+        assert_eq!(
+            found[0].title,
+            format!(
+                "Add missing {}: `{clause}`",
+                clause.split(' ').next().unwrap()
+            )
+        );
+        let edited = apply(&text, &found[0]);
+        assert!(edited.contains(&format!("{header} {clause}")), "{edited}");
+        assert_clean(&edited, &[]);
+    }
+}
+
+/// What a clause says stays as it is written: the type parameters of an impl or a handler, and the
+/// comments.
+#[test]
+fn keeps_what_the_clause_says() {
+    let head =
+        "effect Get[T] { fn get() -> T }\neffect Log { fn log() -> () }\ntype Box[A](value: A)\n";
+    let method = "impl Box[A]: Show {
+  fn show(self) {
+    fn go() -> A <uses> {
+      g <- Get[A]
+      _ = dbg(1)
+      g.get()
+    }
+    _ = go
+    \"\"
+  }
+}
+";
+    let operation = "handler Kept[A](value: A): Get[A] {
+  init(value: A) { Self(value:) }
+
+  fn get() {
+    fn go() -> A <uses> {
+      g <- Get[A]
+      _ = dbg(1)
+      g.get()
+    }
+    _ = go
+    self.value
+  }
+}
+";
+    let top = "fn go() -> Int <uses> { dbg(1) }\n";
+    let local = "fn f() {\n  fn go() -> Int <uses> { dbg(1) }\n  _ = go\n}\n";
+    for (around, clause, expected) in [
+        (method, "uses { Get[A] }", "uses { Get[A], Io }"),
+        (method, "uses { Io }", "uses { Io, Get[A] }"),
+        (method, "uses {}", "uses { Get[A], Io }"),
+        (operation, "uses { Get[A] }", "uses { Get[A], Io }"),
+        (operation, "uses { Io }", "uses { Io, Get[A] }"),
+        (top, "uses Log", "uses { Log, Io }"),
+        (
+            top,
+            "uses { Log, # keep this\n}",
+            "uses { Log, Io, # keep this\n}",
+        ),
+        (
+            local,
+            "uses { Log, # keep this\n  }",
+            "uses { Log, Io, # keep this\n  }",
+        ),
+        (top, "uses {\n  # nothing\n}", "uses { Io\n  # nothing\n}"),
+    ] {
+        let program = |clause: &str| format!("{head}{}", around.replace("<uses>", clause));
+        let text = program(clause);
+        let needle = if clause.contains("Io") {
+            "g.get()"
+        } else {
+            "dbg(1)"
+        };
+        let found = effect_fixes(&text, needle);
+        assert_eq!(found.len(), 1, "{text}");
+        let edited = apply(&text, &found[0]);
+        assert_eq!(edited, program(expected));
+        assert_clean(&edited, &[]);
+        // The title has the clause on one line, without its comments.
+        let elements = expected.split_whitespace().take_while(|w| *w != "#");
+        let title = elements.collect::<Vec<_>>().join(" ");
+        let title = title.trim_end_matches(',').trim_end_matches(" }");
+        assert_eq!(found[0].title, format!("Add missing uses: `{title} }}`"));
+    }
+}
+
+/// The clause of a local fn cannot name a capability that the fn captures, nor what a parameter of
+/// the fn around it fails with: no quick fix.
+#[test]
+fn no_fix_for_what_a_local_fn_cannot_declare() {
+    let head = "error Bad\neffect Log { fn log() -> () }\neffect Clock { fn now() -> Int }\n";
+    let text = format!(
+        "{head}fn f(log: use Log) -> Int uses {{ Clock }} {{\n  fn go() -> Int uses {{}} {{\n    clock <- Clock\n    log.log()\n    clock.now()\n  }}\n  go()\n}}\n"
+    );
+    assert!(fixes(&text, "log.log()", &[]).is_empty());
+    assert_eq!(
+        fixes(&text, "clock.now()", &[])[0].title,
+        "Add missing uses: `uses { Clock }`"
+    );
+    let text = format!(
+        "{head}fn f(g: fn() -> Int) -> Int {{\n  fn go() -> Int {{ if g() == 0 {{ fail Bad }} else {{ 1 }} }}\n  go()\n}}\n"
+    );
+    assert!(fixes(&text, "g() ==", &[]).is_empty());
+    assert_eq!(
+        fixes(&text, "fail Bad", &[])[0].title,
+        "Add missing fails: `fails Bad`"
+    );
+}
+
 /// A function value whose E does not fit the expected function type has the code of an error not
 /// declared in `fails` (E3201, `[diag.list]`), but no clause to extend: no quick fix.
 #[test]
@@ -322,6 +571,140 @@ fn effect_fixes_do_not_propagate_from_main_tests_or_constants() {
     assert!(effect_fixes(text, "use Log").is_empty());
     let text = "effect Log { fn log() -> () }\nconst X = (use Log).log()\n";
     assert!(effect_fixes(text, "use Log").is_empty());
+}
+
+/// An import goes on a line of its own after that of the last import, past a comment there, and the
+/// lines end as those of the file do (issue #1420).
+#[test]
+fn imports_follow_the_line_of_the_last_import() {
+    let body = "\nfn f() { Duration.milliseconds(1) }\n";
+    for (head, expected) in [
+        ("", "import Std.Duration\n"),
+        ("import Std.Set\n", "import Std.Set\nimport Std.Duration\n"),
+        (
+            "import Std.Set # sets\n",
+            "import Std.Set # sets\nimport Std.Duration\n",
+        ),
+        (
+            "import Std.State.{\n  State, # a cell\n} # state\n",
+            "import Std.State.{\n  State, # a cell\n} # state\nimport Std.Duration\n",
+        ),
+    ] {
+        for newline in ["\n", "\r\n"] {
+            let lines = |text: &str| text.replace('\n', newline);
+            let text = lines(&format!("{head}{body}"));
+            let found = fixes(&text, "Duration.", &[]);
+            let action = found
+                .iter()
+                .find(|a| a.title == "Import `Std.Duration`")
+                .unwrap();
+            let edited = apply(&text, action);
+            assert_eq!(edited, lines(&format!("{expected}{body}")));
+            assert_clean(&edited, &[]);
+        }
+    }
+}
+
+/// The name of an argument written without its value is its label too, which stays: the value is
+/// written after it (issue #1420).
+#[test]
+fn misspelled_punned_arguments_keep_their_labels() {
+    for (text, needle, from, to) in [
+        (
+            "type User(name: String)\nfn f(nme: String) { User(name:) }\n",
+            "name:) }",
+            "User(name:)",
+            "User(name: nme)",
+        ),
+        (
+            "type User(name: String, age: Int)\nfn f(nme: String, u: User) { User(name:, ..u) }\n",
+            "name:, ..",
+            "User(name:, ..u)",
+            "User(name: nme, ..u)",
+        ),
+        (
+            "fn f(num: Int) {\n  loop go(nun:) { if nun == 0 { 1 } else { go(nun - 1) } }\n}\n",
+            "nun:",
+            "go(nun:)",
+            "go(nun: num)",
+        ),
+        // A label that the callee does not have is what is misspelled.
+        (
+            "type User(name: String)\nfn f(name: String) { User(nme:) }\n",
+            "nme:",
+            "User(nme:)",
+            "User(name:)",
+        ),
+        (
+            "fn plus(number: Int) -> Int { number + 1 }\nfn f(number: Int) { plus(numbr:) }\n",
+            "numbr:",
+            "plus(numbr:)",
+            "plus(number:)",
+        ),
+        // With its value, the name is the value alone.
+        (
+            "type User(name: String)\nfn f(name: String) { User(name: nam) }\n",
+            "nam)",
+            "User(name: nam)",
+            "User(name: name)",
+        ),
+    ] {
+        let found = fixes(text, needle, &[]);
+        assert_eq!(found.len(), 1, "{text}");
+        let edited = apply(text, &found[0]);
+        assert_eq!(edited, text.replace(from, to));
+        assert_clean(&edited, &[]);
+    }
+    let text = "type User(name: String)\nfn f(nme: String) { User(name:) }\n";
+    assert_eq!(
+        fixes(text, "name:) }", &[])[0].title,
+        "Replace with `name: nme`"
+    );
+}
+
+/// In markup, the name of an attribute without a value is a label too, and the closing tag has the
+/// name of the tag. The fn that markup calls for a text without writing its name is not what the
+/// text says.
+#[test]
+fn replacement_in_markup() {
+    let fns = "\
+fn text(s: String) -> String { s }
+fn panel(count: fn() -> Int, children: List[fn() -> String]) -> String { \"\" }
+";
+    let without_text = &fns[fns.find("fn panel").unwrap()..];
+    for (fns, body, needle, expected) in [
+        (
+            fns,
+            "fn f(cout: Int) { <panel count></panel> }\n",
+            "count>",
+            Some("fn f(cout: Int) { <panel count={cout}></panel> }\n"),
+        ),
+        (
+            fns,
+            "fn f() { <panell count={1}><panell count={2}></panell></panell> }\n",
+            "panell count={1}",
+            Some("fn f() { <panel count={1}><panell count={2}></panell></panel> }\n"),
+        ),
+        (
+            without_text,
+            "fn f(count: Int) { <panel count>cout</panel> }\n",
+            "cout<",
+            None,
+        ),
+    ] {
+        let source = format!("{fns}{body}");
+        let extra = [("/app/Pome.toml", "[experimental]\nmarkup = true\n")];
+        let (analysis, program, file) = checked_at("/app/src/view.emelx", &source, &extra);
+        let at = TextSize::try_from(source.find(needle).unwrap()).unwrap();
+        let found: Vec<_> =
+            Typecheck::code_actions(&program, &analysis, file, TextRange::empty(at))
+                .into_iter()
+                .filter(|a| a.title.starts_with("Replace with"))
+                .collect();
+        let edited: Vec<_> = found.iter().map(|a| apply(&source, a)).collect();
+        let expected: Vec<_> = expected.iter().map(|e| format!("{fns}{e}")).collect();
+        assert_eq!(edited, expected);
+    }
 }
 
 #[test]
@@ -513,8 +896,7 @@ fn old_use_clause_is_rewritten() {
 }
 
 /// W4401 (`[effect.use]`): `(use E).op(...)` and `x = use E` used only as a receiver are rewritten
-/// to effect aliases. A binding used otherwise gets no quick fix, since an alias would not mean the
-/// same. The rewritten program has no W4401 left.
+/// to effect aliases. A binding used otherwise is not, since an alias would not mean the same. The rewritten program has no W4401 left.
 #[test]
 fn deprecated_uses_are_rewritten_to_effect_aliases() {
     let prelude = "effect Logger {\n  fn info(msg: String) -> ()\n}\n\nhandler Quiet: Logger {\n  fn info(msg) { () }\n}\n\n";
@@ -551,6 +933,15 @@ fn deprecated_uses_are_rewritten_to_effect_aliases() {
     assert_clean(&edited, &[]);
     assert_eq!(deprecated(&edited), 0);
 
+    // The new line ends as those of the file do.
+    let text =
+        format!("{prelude}fn f() {{\n  (use Logger).info(\"a\")\n}}\n").replace('\n', "\r\n");
+    let edited = apply(&text, &fixes(&text, "use Logger", &[])[0]);
+    assert!(
+        edited.contains("  logger <- Logger\r\n  logger.info(\"a\")\r\n"),
+        "{edited}"
+    );
+
     // A statement that does not start its line.
     let text = format!("{prelude}fn f() {{\n  with Quiet {{ (use Logger).info(\"a\") }}\n}}\n");
     let actions = fixes(&text, "use Logger", &[]);
@@ -574,14 +965,89 @@ fn deprecated_uses_are_rewritten_to_effect_aliases() {
     assert_clean(&edited, &[]);
     assert_eq!(deprecated(&edited), 0);
 
-    // Inside a later `with`, an alias could reach another handler: no quick fix.
+    // Inside a later `with`, an alias could reach another handler: it is bound instead.
     let text =
         format!("{prelude}fn f() {{\n  log = use Logger\n  with Quiet {{ log.info(\"a\") }}\n}}\n");
-    assert!(fixes(&text, "use Logger", &[]).is_empty());
+    let actions = fixes(&text, "use Logger", &[]);
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].title, "Bind `log` with `with log = Logger`");
 }
 
-/// W4101 (`[lsp.code-action]`): `()` is added after the name of the item, and after its type
-/// arguments. The rewritten program has no W4101 left.
+/// W4401 (`[lsp.code-action]`): the statements after `x = use E`, up to the end of its block, are
+/// enclosed in `with x = E { ... }`, with the type arguments as written. The lines of a string
+/// stay as they are, and comments stay with the statements.
+#[test]
+fn a_deprecated_use_is_bound_by_a_named_item() {
+    let prelude = "import Std.State.{State}\nimport Std.Task.{Tasks}\n\neffect Logger {\n  fn info(msg: String) -> ()\n}\n\nfn keep(log: use Logger) -> Int {\n  log.info(\"kept\")\n  1\n}\n\nfn read(s: use State[Int]) -> Int { s.get() }\n\n";
+    for (body, title, fixed) in [
+        (
+            "  log = use Logger\n\n  # Keeps it.\n  n = keep(log)\n  n + 1 # the value\n",
+            "Bind `log` with `with log = Logger`",
+            "  with log = Logger {\n\n    # Keeps it.\n    n = keep(log)\n    n + 1 # the value\n  }\n",
+        ),
+        (
+            "  s = use State[Int]\n  read(s)\n",
+            "Bind `s` with `with s = State[Int]`",
+            "  with s = State[Int] {\n    read(s)\n  }\n",
+        ),
+        (
+            "  log = use Logger\n  _ = \"\"\"\n    a\n      b\n    \"\"\"\n  keep(log)\n",
+            "Bind `log` with `with log = Logger`",
+            "  with log = Logger {\n    _ = \"\"\"\n    a\n      b\n    \"\"\"\n    keep(log)\n  }\n",
+        ),
+        (
+            "  if True {\n    log = use Logger\n    keep(log)\n  } else {\n    0\n  }\n",
+            "Bind `log` with `with log = Logger`",
+            "  if True {\n    with log = Logger {\n      keep(log)\n    }\n  } else {\n    0\n  }\n",
+        ),
+    ] {
+        let text = format!("{prelude}fn f() {{\n{body}}}\n");
+        let written = title.split_once(" = ").unwrap().1.trim_end_matches('`');
+        let actions = fixes(&text, &format!("use {written}\n"), &[]);
+        assert_eq!(actions.len(), 1, "{text}");
+        assert_eq!(actions[0].title, title);
+        let edited = apply(&text, &actions[0]);
+        assert!(
+            edited.ends_with(&format!("fn f() {{\n{fixed}}}\n")),
+            "{edited}"
+        );
+        assert_clean(&edited, &[]);
+        let (analysis, _, _) = checked(&edited, &[]);
+        assert!(analysis.diagnostics.is_empty(), "{edited}");
+    }
+
+    // The new lines end as those of the file do.
+    let text =
+        format!("{prelude}fn f() {{\n  log = use Logger\n  keep(log)\n}}\n").replace('\n', "\r\n");
+    let edited = apply(&text, &fixes(&text, "use Logger\r", &[])[0]);
+    assert!(
+        edited.ends_with("  with log = Logger {\r\n    keep(log)\r\n  }\r\n}\r\n"),
+        "{edited}"
+    );
+
+    // No statement follows, the type arguments are missing, there is an annotation, or `use E` is
+    // not bound to a name.
+    for (body, at) in [
+        ("  log = use Logger\n", "use Logger\n"),
+        ("  s = use State\n  read(s)\n", "use State\n"),
+        (
+            "  log: use Logger = use Logger\n  keep(log)\n",
+            "use Logger\n",
+        ),
+        ("  keep(use Logger)\n", "use Logger)\n"),
+    ] {
+        let text = format!("{prelude}fn f() {{\n{body}}}\n");
+        assert!(
+            !fixes(&text, at, &[])
+                .iter()
+                .any(|a| a.title.starts_with("Bind ")),
+            "{text}"
+        );
+    }
+}
+
+/// E4108 (`[lsp.code-action]`): `()` is added after the name of the item, and after its type
+/// arguments. The rewritten program has no E4108 left.
 #[test]
 fn items_without_parentheses_get_them() {
     let prelude = "import Std.Task\n\neffect Cell[A] {\n  fn get() -> Option[A]\n}\n\neffect IntCell of Cell[Int]\n\neffect Files {\n  handler Scratch(): Cell[Int]\n}\n\nhandler Blank[A]: Cell[A] {\n  init { Self }\n\n  fn get() { None }\n}\n\nhandler Disk: Files {\n  handler Scratch(): Cell[Int] {\n    fn get() { None }\n  }\n}\n\nlayer App {\n  Blank[Int]()\n}\n\nfn int_cell() {\n  cell <- IntCell\n  cell.get()\n}\n\n";
@@ -593,9 +1059,9 @@ fn items_without_parentheses_get_them() {
             "with Blank[Int]() {",
         ),
         (
-            "Task.Group",
-            "fn f() {\n  with tasks = Task.Group { () }\n}\n",
-            "with tasks = Task.Group() {",
+            "Task.Tasks",
+            "fn f() {\n  with Task.Tasks { () }\n}\n",
+            "with Task.Tasks() {",
         ),
         (
             "Files.Scratch",
@@ -625,7 +1091,7 @@ fn items_without_parentheses_get_them() {
         assert_eq!(actions[0].title, format!("Write `{item}()`"));
         assert_eq!(
             actions[0].diagnostics[0].code,
-            Some(code::DEPRECATED_ITEM_WITHOUT_PARENS)
+            Some(code::ITEM_WITHOUT_PARENS)
         );
         let edited = apply(&text, &actions[0]);
         assert!(edited.contains(fixed), "{edited}");
@@ -795,22 +1261,22 @@ fn fixed(text: &str, at: &str, code: &str, title: &str) -> String {
 }
 
 /// E4001 (`[lsp.code-action]`): the missing operations are added at the end of the handler body
-/// with the parameter names of the effect, `resume` for a suspend fn, and `todo()` as the body.
+/// with the parameter names of the effect and `todo()` as the body, for a suspend fn too.
 #[test]
 fn missing_handler_operations_are_stubbed() {
     let effect = "effect Clock {\n  suspend fn sleep(ms: Int) -> ()\n  fn now() -> Int\n}\neffect Log {\n  fn info(msg: String, level: Int) -> ()\n}\n";
     for (handler, expected) in [
         (
             "handler Sys: Clock {}\n",
-            "handler Sys: Clock {\n  suspend fn sleep(ms, resume) { todo() }\n  fn now() { todo() }\n}\n",
+            "handler Sys: Clock {\n  fn sleep(ms) { todo() }\n  fn now() { todo() }\n}\n",
         ),
         (
             "handler Sys: Clock {\n  fn now() { 1 } # kept\n}\n",
-            "handler Sys: Clock {\n  fn now() { 1 } # kept\n  suspend fn sleep(ms, resume) { todo() }\n}\n",
+            "handler Sys: Clock {\n  fn now() { 1 } # kept\n  fn sleep(ms) { todo() }\n}\n",
         ),
         (
             "handler Both(n: Int): Clock + Log {\n  init { Self(n: 0) }\n\n  release { () }\n}\n",
-            "handler Both(n: Int): Clock + Log {\n  init { Self(n: 0) }\n\n  release { () }\n  suspend fn sleep(ms, resume) { todo() }\n  fn now() { todo() }\n  fn info(msg, level) { todo() }\n}\n",
+            "handler Both(n: Int): Clock + Log {\n  init { Self(n: 0) }\n\n  release { () }\n  fn sleep(ms) { todo() }\n  fn now() { todo() }\n  fn info(msg, level) { todo() }\n}\n",
         ),
     ] {
         let text = format!("{effect}{handler}");
@@ -936,4 +1402,146 @@ fn unused_derives_are_removed() {
     ] {
         assert_eq!(fixed(text, at, "W3301", title), expected);
     }
+}
+
+/// The old names of `Tasks` (E2115) are rewritten everywhere in the file
+/// at once, and an import does not list the new name twice. `poll` of a Queue becomes `try_take`.
+/// Deferred is replaced by operations of Queue, so it has an error and no edit.
+#[test]
+fn old_names_of_std_are_rewritten() {
+    let checked = |text: &str| {
+        let fs = MemoryFiles::new([("/app/Pome.toml", ""), ("/app/src/main.emel", text)]);
+        let input = Input::resolve(&fs, Path::new("/app")).unwrap();
+        let (analysis, program) = check_with_all_std(&fs, &input, &mut Typecheck::default());
+        let file = analysis
+            .sources
+            .file_id(Path::new("/app/src/main.emel"))
+            .unwrap();
+        (analysis, program.unwrap(), file)
+    };
+    let text = "import Std.Deferred.{Deferred}\nimport Std.Queue.{Queue}\nimport Std.Task\nimport Std.Task.{Group, TaskGroup}\n\nfn one(tasks: use TaskGroup[{}, {}]) -> Int { tasks.start(|| 1).join() }\n\nfn main() {\n  with q = Queue(capacity: 1), tasks = Task.Group() {\n    q.try_offer(one(tasks))\n    dbg(q.poll())\n  }\n  with tasks = Group() { dbg(one(tasks)) }\n  with d = Deferred { dbg(d.complete(1)) }\n  ()\n}\n";
+    let fix = |text: &str, needle: &str| {
+        let (analysis, program, file) = checked(text);
+        let at = TextSize::try_from(text.find(needle).unwrap()).unwrap();
+        Typecheck::code_actions(&program, &analysis, file, TextRange::empty(at))
+            .into_iter()
+            .filter(|a| a.kind == CodeActionKind::QuickFix)
+            .collect::<Vec<_>>()
+    };
+    let actions = fix(text, "Group() {\n    q");
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].title, "Rename to `Tasks`");
+    let edited = apply(text, &actions[0]);
+    let actions = fix(&edited, "poll()");
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].title, "Rename to `try_take`");
+    let edited = apply(&edited, &actions[0]);
+    assert_eq!(
+        edited,
+        text.replace("{Group, TaskGroup}", "{Tasks}")
+            .replace("use TaskGroup", "use Tasks")
+            .replace("Task.Group", "Task.Tasks")
+            .replace("= Group", "= Tasks")
+            .replace("poll()", "try_take()")
+    );
+    assert!(fix(&edited, "Deferred {").is_empty());
+    let (analysis, _, _) = checked(&edited);
+    assert!(
+        analysis
+            .diagnostics
+            .iter()
+            .all(|d| d.message.contains("Deferred")),
+        "{}",
+        emela_driver::render(&analysis.diagnostics, &analysis.sources, false)
+    );
+}
+
+/// E4017 (`[effect.handler]`): an implementation that calls `resume` directly once at the end
+/// is rewritten to return the value, one written `suspend fn` without `resume` loses the keyword
+/// (also with `by`), and any other use of `resume` has no quick fix.
+#[test]
+fn suspend_implementations_are_rewritten_to_return() {
+    let program = |op: &str| {
+        format!(
+            "effect Wait {{\n  suspend fn wait(ms: Int) -> Int\n  suspend fn all() -> ()\n}}\n\nhandler Own: Wait {{\n{op}}}\n\nfn main() {{ () }}\n"
+        )
+    };
+    let fixed = |op: &str, needle: &str| {
+        let text = program(op);
+        let actions: Vec<_> = fixes(&text, needle, &[])
+            .into_iter()
+            .filter(|a| a.diagnostics[0].code == Some(code::SUSPEND_IMPL))
+            .collect();
+        assert!(actions.len() <= 1);
+        actions.first().map(|a| apply(&text, a))
+    };
+    let all = "  fn all() { () }\n";
+    let old =
+        format!("  suspend fn wait(ms, resume) {{\n    n = ms + 1\n    resume(n * 2)\n  }}\n{all}");
+    let new = program(&format!(
+        "  fn wait(ms) {{\n    n = ms + 1\n    n * 2\n  }}\n{all}"
+    ));
+    assert_eq!(
+        fixed(&old, "wait(ms, resume)").as_deref(),
+        Some(new.as_str())
+    );
+    assert_clean(&new, &[]);
+
+    let wait = "  fn wait(ms) { ms }\n";
+    let old = format!("{wait}  suspend fn all(k) {{ k(()) }}\n");
+    let new = program(&format!("{wait}  fn all() {{ () }}\n"));
+    assert_eq!(fixed(&old, "all(k)").as_deref(), Some(new.as_str()));
+
+    let old = format!("{wait}  suspend fn all(k: fn(()) -> ()) {{ k(()) }}\n");
+    assert_eq!(fixed(&old, "all(k").as_deref(), Some(new.as_str()));
+
+    let old = format!("  suspend fn wait(ms) {{ ms }}\n{all}");
+    let new = program(&format!("{wait}{all}"));
+    assert_eq!(fixed(&old, "wait(ms) {").as_deref(), Some(new.as_str()));
+
+    let old = format!("  suspend fn wait by |ms| ms + 1\n{all}");
+    let new = program(&format!("  fn wait by |ms| ms + 1\n{all}"));
+    assert_eq!(fixed(&old, "wait by").as_deref(), Some(new.as_str()));
+    assert_clean(&new, &[]);
+
+    let later = format!(
+        "  suspend fn wait(ms, resume) {{ if ms > 0 {{ resume(1) }} else {{ resume(2) }} }}\n{all}"
+    );
+    assert_eq!(fixed(&later, "wait(ms, resume)"), None);
+}
+
+/// W5001 (`[ext.decl]`, `[lsp.code-action]`): `uses {}` on an external function is removed and
+/// `pure` written before `fn`, as the formatter does. Not offered when the clause has a comment.
+#[test]
+fn uses_nothing_external_becomes_pure_fn() {
+    let head = "@external(js, \"./x.mjs\", \"f\")\n";
+    let text = format!("{head}pub fn f(s: String) -> Int uses {{}}\n");
+    let found = fixes(&text, "uses", &[]);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].title, "Write `pure fn`");
+    assert_eq!(found[0].diagnostics[0].code, Some("W5001"));
+    let edited = apply(&text, &found[0]);
+    assert_eq!(edited, format!("{head}pub pure fn f(s: String) -> Int\n"));
+    let (analysis, _, _) = checked(&edited, &[]);
+    assert!(analysis.diagnostics.is_empty());
+
+    let text = format!("{head}fn f() -> Int # why\n  uses {{}}\n");
+    let edited = apply(&text, &fixes(&text, "uses", &[])[0]);
+    assert_eq!(edited, format!("{head}pure fn f() -> Int # why\n"));
+
+    let text = format!("{head}fn f() -> Int uses {{\n  # why\n}}\n");
+    assert!(fixes(&text, "uses", &[]).is_empty());
+}
+
+/// E4301 for Io (`[effect.host-access]`): the fix adds it to the clause.
+#[test]
+fn missing_io_is_added_to_the_clause() {
+    let text = "fn hi() -> Int uses {} { dbg(1) }\n";
+    let found = fixes(text, "dbg", &[]);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].title, "Add missing uses: `uses { Io }`");
+    assert_eq!(
+        apply(text, &found[0]),
+        text.replace("uses {}", "uses { Io }")
+    );
 }

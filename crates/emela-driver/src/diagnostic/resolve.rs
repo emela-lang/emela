@@ -6,9 +6,13 @@ use std::path::Path;
 use emela_resolve::{DiagnosticKind, NameError, NotTail};
 use line_index::TextRange;
 
-use super::{Diagnostic, Location, NAMED_ITEM_SUGGESTION, Severity, Span};
+use super::{Diagnostic, Location, Severity, Span};
 use crate::diagnostic::code;
 use crate::source::SourceDb;
+
+/// How the uses of a Deferred are written with a Queue (E2115, `[task.queue]`).
+const DEFERRED_HELP: &str = "use a `Queue(capacity: 1)`: `try_offer` for `complete` and `take` for \
+                             `await`; for a stop signal, `close`, and `is_closed` at each step";
 
 impl Diagnostic {
     /// Points to a file by ID if its path is in the source table, otherwise keeps the path.
@@ -47,14 +51,35 @@ impl Diagnostic {
                 ),
             ),
             // `Std.Fiber` was removed when tasks replaced fibers (`[task]`).
-            DiagnosticKind::UndefinedModule { name } if name.to_string() == "Std.Fiber" => {
+            DiagnosticKind::UndefinedModule { name, .. } if name.to_string() == "Std.Fiber" => {
                 return Diagnostic::error(format!("undefined module `{name}`"))
                     .with_code(code::UNDEFINED_MODULE)
                     .with_help("`Std.Fiber` was replaced by `Std.Task` (`[task]`)")
                     .at(location);
             }
-            DiagnosticKind::UndefinedModule { name } => {
-                (code::UNDEFINED_MODULE, format!("undefined module `{name}`"))
+            // Removed: `[task.queue]`.
+            DiagnosticKind::UndefinedModule { name, .. } if name.to_string() == "Std.Deferred" => {
+                return Diagnostic::error("Deferred was replaced by Queue".to_owned())
+                    .with_code(code::RENAMED_IN_STD)
+                    .with_help(DEFERRED_HELP)
+                    .at(location);
+            }
+            // It exists for the bundled core and std only (`[module.resolution]`).
+            DiagnosticKind::UndefinedModule { name, .. } if name.is_under_rootstock() => {
+                return Diagnostic::error(format!("undefined module `{name}`"))
+                    .with_code(code::UNDEFINED_MODULE)
+                    .with_note("the modules under `Rootstock` are only for the standard library")
+                    .at(location);
+            }
+            DiagnosticKind::UndefinedModule { name, needs_markup } => {
+                let out = Diagnostic::error(format!("undefined module `{name}`"))
+                    .with_code(code::UNDEFINED_MODULE)
+                    .at(location);
+                return if *needs_markup {
+                    out.without_feature(emela_syntax::MARKUP)
+                } else {
+                    out
+                };
             }
             DiagnosticKind::TestOnlyModule { name } => {
                 return Diagnostic::error(format!(
@@ -239,13 +264,15 @@ impl Diagnostic {
             }
             DiagnosticKind::DeprecatedUse { effect, rewrite } => {
                 help = Some(match rewrite {
-                    Some(emela_resolve::DeprecatedRewrite::InPlace { alias, op }) => format!(
+                    emela_resolve::DeprecatedRewrite::InPlace { alias, op } => format!(
                         "write `{alias} <- {effect}` before the statement, and call `{alias}.{op}` here"
                     ),
-                    Some(emela_resolve::DeprecatedRewrite::Binding { alias }) => {
+                    emela_resolve::DeprecatedRewrite::Binding { alias } => {
                         format!("write `{alias} <- {effect}`")
                     }
-                    None => format!("write `x <- {effect}`, or {NAMED_ITEM_SUGGESTION}"),
+                    emela_resolve::DeprecatedRewrite::Named { name } => format!(
+                        "write `{name} <- {effect}`, or bind it: `with {name} = {effect} {{ ... }}`"
+                    ),
                 });
                 (
                     Severity::Warning,
@@ -253,8 +280,18 @@ impl Diagnostic {
                     format!("`use {effect}` as an expression is deprecated"),
                 )
             }
-            DiagnosticKind::EffectAliasAsValue { name } => {
-                help = Some(format!("for a fixed value, use {NAMED_ITEM_SUGGESTION}"));
+            DiagnosticKind::Renamed { old, new } => {
+                help = Some(format!("write `{new}`"));
+                (
+                    Severity::Error,
+                    code::RENAMED_IN_STD,
+                    format!("`{old}` was renamed `{new}`"),
+                )
+            }
+            DiagnosticKind::EffectAliasAsValue { name, effect } => {
+                help = Some(format!(
+                    "to pass the capability that provides `{effect}`, bind it: `with {name} = {effect} {{ ... }}`"
+                ));
                 (
                     Severity::Error,
                     code::EFFECT_ALIAS_MISUSE,
@@ -366,7 +403,7 @@ impl Diagnostic {
                 (
                     Severity::Error,
                     code::INTRINSIC_OUTSIDE_CORE,
-                    "`@intrinsic` can only be used in the bundled core library".to_owned(),
+                    "`@intrinsic` can only be used in the bundled sources".to_owned(),
                 )
             }
             DiagnosticKind::MisplacedIntrinsic => (
@@ -416,6 +453,20 @@ impl Diagnostic {
                     format!("postfix `{op}` is an experimental operator"),
                 )
             }
+            DiagnosticKind::BreakOutsideFor { in_function } => {
+                if *in_function {
+                    help = Some(
+                        "an anonymous function, a local fn and the right side of `<-` are \
+                         functions of their own; a `break` in them does not reach the `for` outside"
+                            .to_owned(),
+                    );
+                }
+                (
+                    Severity::Error,
+                    code::BREAK_OUTSIDE_FOR,
+                    "`break` is only allowed inside `for`".to_owned(),
+                )
+            }
             DiagnosticKind::ImplHead { head } => (
                 Severity::Error,
                 code::IMPL_HEAD,
@@ -430,31 +481,7 @@ impl Diagnostic {
                 )
             }
             DiagnosticKind::LoopCallNotTail { name, reason, at } => {
-                let why = match reason {
-                    NotTail::Operator(op) => format!("`{op}` is applied to its result"),
-                    NotTail::Argument => "its result is an argument of this call".to_owned(),
-                    NotTail::LoopInit => "its result is an initial value of this loop".to_owned(),
-                    NotTail::Binding => "its result is bound here".to_owned(),
-                    NotTail::LaterStatement => "this statement runs after it".to_owned(),
-                    NotTail::EscapeTarget => {
-                        "the arms of this `escape` can run after it".to_owned()
-                    }
-                    NotTail::EscapeArm => "it is in an arm of this `escape`".to_owned(),
-                    NotTail::Divert => "postfix `!` matches on its result".to_owned(),
-                    NotTail::Rejoin { named: false } => {
-                        "it is inside the target of the escape that this `?` stands for".to_owned()
-                    }
-                    NotTail::Rejoin { named: true } => {
-                        "it is inside the target of the escape that this `?T?` stands for"
-                            .to_owned()
-                    }
-                    NotTail::WithBody => "the release of this `with` runs after it".to_owned(),
-                    NotTail::Lambda => "it is inside this anonymous function".to_owned(),
-                    NotTail::LocalFn => "it is inside this local function".to_owned(),
-                    NotTail::Loop(inner) => format!("it is inside loop `{inner}`"),
-                    NotTail::Used => "its result is used here".to_owned(),
-                };
-                label = first_here(&Some(*at)).map(|span| (span, why));
+                label = first_here(&Some(*at)).map(|span| (span, why_not_tail(reason)));
                 if matches!(reason, NotTail::Divert | NotTail::Rejoin { .. }) {
                     note = Some(crate::diagnostic::OPTION_ERROR_OPERATORS_NOTE.to_owned());
                 }
@@ -499,5 +526,30 @@ fn name_error(error: &NameError) -> String {
         NameError::NotTypeName { converted } => {
             format!("the converted name `{converted}` is not a valid type name")
         }
+    }
+}
+
+/// Why a position is not a tail position (`[fn.loop]`), as the label at the construct that makes
+/// it so. Shared by E3111 and W3102.
+pub(crate) fn why_not_tail(reason: &NotTail) -> String {
+    match reason {
+        NotTail::Operator(op) => format!("`{op}` is applied to its result"),
+        NotTail::Argument => "its result is an argument of this call".to_owned(),
+        NotTail::LoopInit => "its result is an initial value of this loop".to_owned(),
+        NotTail::Binding => "its result is bound here".to_owned(),
+        NotTail::LaterStatement => "this statement runs after it".to_owned(),
+        NotTail::EscapeTarget => "the arms of this `escape` can run after it".to_owned(),
+        NotTail::Divert => "postfix `!` matches on its result".to_owned(),
+        NotTail::Rejoin { named: false } => {
+            "it is inside the target of the escape that this `?` stands for".to_owned()
+        }
+        NotTail::Rejoin { named: true } => {
+            "it is inside the target of the escape that this `?T?` stands for".to_owned()
+        }
+        NotTail::WithBody => "the body of a `with` is not in tail position".to_owned(),
+        NotTail::Lambda => "it is inside this anonymous function".to_owned(),
+        NotTail::LocalFn => "it is inside this local function".to_owned(),
+        NotTail::Loop(inner) => format!("it is inside loop `{inner}`"),
+        NotTail::Used => "its result is used here".to_owned(),
     }
 }

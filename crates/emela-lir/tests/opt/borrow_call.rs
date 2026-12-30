@@ -15,13 +15,13 @@
 
 use crate::support;
 
-use emela_core::{Builtin, FnType, Roots, TypeId, monomorphize_from, verify_monomorphic};
+use emela_core::{Builtin, FnType, Roots, Type, TypeId, monomorphize_from, verify_monomorphic};
 use emela_lir::opt::analysis::borrow;
 use emela_lir::opt::{LirRules, Options};
 use emela_lir::{
-    Callee, Const, FnBuilder, FnId, Module, Operand, Stage, Stmt, Term, Value, convert_closures,
-    dump, explicit_defects, from_core, insert_borrow_signature, insert_rc, state_machines,
-    to_heap_with, to_heap_with_options, verify,
+    Callee, Const, FnBuilder, FnId, Module, Operand, PrimOp, PrimTy, Stage, Stmt, Term, Value,
+    convert_closures, dump, explicit_defects, from_core, insert_borrow_signature, insert_rc,
+    state_machines, to_heap_with, to_heap_with_options, verify,
 };
 use support::try_lower_with_opt;
 
@@ -410,7 +410,7 @@ effect Clock {
 }
 
 handler InstantClock: Clock {
-  suspend fn sleep(ms, resume) { resume(ms) }
+  fn sleep(ms) { ms }
 }
 
 fn nap(ms: Int, label: String) -> String uses { Clock } {
@@ -467,9 +467,9 @@ fn a_borrowed_parameter_that_a_frame_saves_is_owned_by_the_frame() {
     );
 }
 
-/// A counted argument that the caller owns keeps the callee's parameter owned when the call may
-/// suspend: the caller's frame was built under the owned convention and does not save an argument
-/// the call would leave owned. `main` owns the evidence table it passes to the suspending `nap`.
+/// A counted argument keeps the callee's parameter owned when the call may suspend: the caller's
+/// frame was built under the owned convention and does not save an argument the call does not
+/// consume. `main` owns the evidence table it passes to the suspending `nap`.
 #[test]
 fn a_suspending_call_keeps_an_owned_argument_owned() {
     let mut m = staged(NAPS);
@@ -482,6 +482,78 @@ fn a_suspending_call_keeps_an_owned_argument_owned() {
     );
     insert_rc(&mut m);
     check(&m);
+}
+
+/// `size` reads a tuple across a suspension point.
+const SIZE: &str = "\
+effect Clock {
+  suspend fn sleep(ms: Int) -> Int
+}
+
+fn size(p: (List[Int], Int)) -> Int uses { Clock } {
+  (xs, n) = p
+  first = xs match {
+    [] -> n
+    [x, ..] -> x
+  }
+  clock <- Clock
+  first + clock.sleep(n)
+}
+";
+
+/// Checks that `size` owns its parameter when `caller` passes it one of its own at a call that may
+/// suspend: the frame of that call does not save the argument.
+fn a_parameter_passed_on_is_owned(caller: &str, src: &str) {
+    let src = format!("{SIZE}{src}");
+    let mut m = to_state_machines(flow(&[("main.emel", &src)], Roots::All));
+    let size = function(&m, "size");
+    let caller = function(&m, caller);
+    let facts = borrow::analyze(&m)
+        .known()
+        .expect("a well-formed module has borrow facts");
+    assert!(
+        facts.borrowed_params[&size][0] && facts.borrowed_params[&caller][0],
+        "both parameters start borrowed"
+    );
+    insert_borrow_signature(&mut m);
+    assert_ne!(m.functions[size].borrowed.first(), Some(&true));
+    insert_rc(&mut m);
+    check(&m);
+}
+
+/// `keep` consumes the only view of `p`, so `p` goes back to the owned convention and `keep` owns
+/// the argument of `size`.
+#[test]
+fn a_parameter_that_goes_back_to_owned_clears_the_suspending_callee() {
+    a_parameter_passed_on_is_owned(
+        "keep",
+        "
+fn keep(p: (List[Int], Int)) -> (List[Int], Int) uses { Clock } {
+  (xs, _) = p
+  n = size(p)
+  (xs, n)
+}
+",
+    );
+}
+
+/// Nothing calls `read`, so no caller that owns the value makes `read` own `p`. `p` stays borrowed
+/// up to the call of `size`, which must own it all the same.
+#[test]
+fn a_borrowed_parameter_of_an_uncalled_function_clears_the_suspending_callee() {
+    a_parameter_passed_on_is_owned(
+        "read",
+        "
+fn read(p: (List[Int], Int)) -> Int uses { Clock } {
+  (xs, _) = p
+  first = xs match {
+    [] -> 0
+    [x, ..] -> x
+  }
+  first + size(p)
+}
+",
+    );
 }
 
 /// `Array.set` writes the array in place when its actual count is one, so its array argument must
@@ -1079,6 +1151,154 @@ fn main() {{
     assert!(facts.borrowed_params[&total][index], "{}", dump(&m));
     insert_borrow_signature(&mut m);
     assert!(m.functions[total].borrowed.is_empty(), "{}", dump(&m));
+    insert_rc(&mut m);
+    check(&m);
+}
+
+/// `f` owns `p` because of its loop, so `g`, the last to use `p`, must take it: the frame of `f`
+/// does not save it across the call.
+#[test]
+fn a_parameter_owned_for_a_loop_is_given_to_a_suspending_callee() {
+    let source = "\
+import Std.Array.{Array}
+
+effect Clock {
+  suspend fn sleep(ms: Int) -> Int
+}
+
+pub fn f(p: (Array[Int], Int)) -> Int uses { Clock } {
+  (a, n) = p
+  filled = Array.fold(Array.repeat(0, n), a, |a, i| Array.set(a, i, n))
+  Array.size(filled) + g(p, n)
+}
+
+fn g(p: (Array[Int], Int), i: Int) -> Int uses { Clock } {
+  if i > 0 {
+    g(p, i - 1)
+  } else {
+    (a, n) = p
+    (use Clock).sleep(Array.size(a) + n)
+  }
+}
+
+fn main() { dbg(1) }
+";
+    let mut m = to_state_machines(flow_with(&[("main.emel", source)], Roots::Public, true));
+    let [f, g] = ["f", "g"].map(|name| function(&m, name));
+    // Neither a caller nor the host decides how `f` gets `p`.
+    m.functions[f].exported = false;
+    let facts = borrow::analyze(&m).known().unwrap();
+    for f in [f, g] {
+        assert!(facts.borrowed_params[&f][0], "{}", dump(&m));
+    }
+    insert_borrow_signature(&mut m);
+    for f in [f, g] {
+        assert_ne!(m.functions[f].borrowed.first(), Some(&true), "{}", dump(&m));
+    }
+    insert_rc(&mut m);
+    check(&m);
+}
+
+/// Both functions start a loop that writes the array of their parameter in place, which it can do
+/// only if nothing else holds the array. The second one also reads the other field, a view that is
+/// not consumed, in every iteration. Both own the parameter.
+#[test]
+fn a_parameter_with_a_view_that_starts_a_loop_is_owned() {
+    let mut core = emela_core::Module::new();
+    let array = core.intern(Type::Array(TypeId::INT));
+    let with_size = core.tuple(vec![array, TypeId::INT]);
+    let with_array = core.tuple(vec![array, array]);
+    let mut m = Module::new(core);
+    let fill = |m: &mut Module, name: &str, ty: TypeId| {
+        let mut b = FnBuilder::new(&m.core, name);
+        b.set_ret(array);
+        let p = b.param("p", ty);
+        let field = |index| Value::TupleGet { base: p, index };
+        let from = b.assign("from", array, field(0));
+        let other = if ty == with_array { array } else { TypeId::INT };
+        let other = b.assign("other", other, field(1));
+        let out = b.var("out", array);
+        let [a, i] = [b.var("a", array), b.var("i", TypeId::INT)];
+        let inits = vec![(a, from.into()), (i, Const::Int(0).into())];
+        b.loop_(Some(out), inits, |b| {
+            let size = if ty == with_array {
+                let op = Builtin::ArraySize;
+                let args = vec![other.into()];
+                b.assign("size", TypeId::INT, Value::Builtin { op, args })
+            } else {
+                other
+            };
+            let on_i = |op, rhs| Value::Prim {
+                op,
+                ty: PrimTy::I32,
+                args: vec![i.into(), rhs],
+            };
+            let more = b.assign("more", TypeId::BOOL, on_i(PrimOp::Lt, size.into()));
+            let write = |b: &mut FnBuilder<'_>| {
+                let landing = b.seq(|b| b.term(Term::Unwind));
+                let set = b.var("set", array);
+                b.stmt(Stmt::Let {
+                    dst: Some(set),
+                    value: Value::Builtin {
+                        op: Builtin::ArraySet,
+                        args: vec![a.into(), i.into(), i.into()],
+                    },
+                    on_defect: Some(landing),
+                    on_suspend: None,
+                });
+                let step = on_i(PrimOp::Add, Const::Int(1).into());
+                let next = b.assign("next", TypeId::INT, step);
+                b.term(Term::Recur(vec![set.into(), next.into()]));
+            };
+            b.if_(None, more, write, |b| b.term(Term::Yield(None)));
+            b.term(Term::Yield(Some(a.into())));
+        });
+        b.term(Term::Return(Some(out.into())));
+        let mut f = b.finish();
+        f.defects = true;
+        m.add(f)
+    };
+    let owned = [
+        fill(&mut m, "fill", with_size),
+        fill(&mut m, "fill_as_long", with_array),
+    ];
+    m.stage = Stage::StateMachines;
+    check(&m);
+    let facts = borrow::analyze(&m).known().unwrap();
+    for f in owned {
+        assert_eq!(facts.borrowed_params[&f], [true], "{}", dump(&m));
+    }
+    insert_borrow_signature(&mut m);
+    for f in owned {
+        assert!(m.functions[f].borrowed.is_empty(), "{}", dump(&m));
+    }
+    insert_rc(&mut m);
+    check(&m);
+}
+
+/// The same shape from a source: the Core IR takes the parameter of `squares` apart before its
+/// loop, and what is left of the parameter is only read.
+#[test]
+fn a_product_taken_apart_before_a_loop_is_owned() {
+    let mut m = to_state_machines(fused(
+        "\
+import Std.Array.{Array}
+
+fn squares(at: (Array[Int], Int)) -> Array[Int] {
+  (a, i) = at
+  if i < Array.size(a) { squares((Array.set(a, i, i * i), i + 1)) } else { a }
+}
+
+fn main() {
+  dbg(List.map([3, 4], |n| squares((Array.repeat(0, n), 0))))
+}
+",
+    ));
+    let squares = function(&m, "squares");
+    let facts = borrow::analyze(&m).known().unwrap();
+    assert_eq!(facts.borrowed_params[&squares], [true], "{}", dump(&m));
+    insert_borrow_signature(&mut m);
+    assert!(m.functions[squares].borrowed.is_empty(), "{}", dump(&m));
     insert_rc(&mut m);
     check(&m);
 }

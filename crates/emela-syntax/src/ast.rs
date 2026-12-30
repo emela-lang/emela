@@ -77,8 +77,16 @@ ast_node!(
 );
 
 impl FnDecl {
+    /// Whether `pure` is written (`[ext.decl]`).
+    pub fn is_pure(&self) -> bool {
+        self.0.children().any(|n| n.kind() == PURE_MARK)
+    }
     pub fn is_suspend(&self) -> bool {
         token(&self.0, SUSPEND_KW).is_some()
+    }
+    /// The `by e` of `fn name by e` (`[trait.impl]`, `[effect.handler]`).
+    pub fn delegation(&self) -> Option<Delegation> {
+        child(&self.0)
     }
     pub fn name(&self) -> Option<SyntaxToken> {
         token(&self.0, LOWER_NAME)
@@ -96,9 +104,23 @@ impl FnDecl {
             .find(|n| n.kind() == RET_TYPE)?
             .first_child()
     }
-    /// `None` for an `@external` declaration.
+    /// `None` for an `@external` declaration, and for a [`Self::delegation`].
     pub fn body(&self) -> Option<BlockExpr> {
         child(&self.0)
+    }
+}
+
+ast_node!(
+    /// `by e` in `fn name by e`, an fn of an impl or a handler (`[trait.impl]`,
+    /// `[effect.handler]`).
+    Delegation,
+    DELEGATION
+);
+
+impl Delegation {
+    /// The e. `None` when it is not written, which the parser reports.
+    pub fn callee(&self) -> Option<Expr> {
+        self.0.children().find_map(Expr::cast)
     }
 }
 
@@ -239,6 +261,7 @@ pub enum Stmt {
     Binding(Binding),
     EffectAlias(EffectAlias),
     LocalFn(LocalFn),
+    Ensure(EnsureStmt),
     Expr(Expr),
 }
 
@@ -248,6 +271,7 @@ impl Stmt {
             BINDING => return Some(Stmt::Binding(Binding(node))),
             EFFECT_ALIAS => return Some(Stmt::EffectAlias(EffectAlias(node))),
             LOCAL_FN => return Some(Stmt::LocalFn(LocalFn(node))),
+            ENSURE_STMT => return Some(Stmt::Ensure(EnsureStmt(node))),
             _ => {}
         }
         Expr::cast(node).map(Stmt::Expr)
@@ -299,6 +323,73 @@ impl EffectAlias {
     }
 }
 
+ast_node!(
+    /// `ensure c instead { b }` `ensure p = v where g instead { b }` (Experimental `ensure`,
+    /// `[fn.ensure]`).
+    EnsureStmt,
+    ENSURE_STMT
+);
+
+impl EnsureStmt {
+    /// Whether it is written with a pattern. A `:` after the pattern (E1101) counts too.
+    pub fn is_pattern_form(&self) -> bool {
+        token(&self.0, EQ).is_some() || self.type_error().is_some()
+    }
+    /// The pattern of the pattern form, parsed as an expression as [`Binding::lhs`] is. `None`
+    /// when nothing is written before the `=` or the `:` (`ensure = v instead { b }`, E1102).
+    pub fn pattern(&self) -> Option<Expr> {
+        let end = match self.type_error() {
+            Some(ty) => ty.text_range().start(),
+            None => token(&self.0, EQ)?.text_range().start(),
+        };
+        self.0
+            .children()
+            .take_while(|n| n.text_range().end() <= end)
+            .find_map(Expr::cast)
+    }
+    /// The condition of the Bool form, or the value of the pattern form.
+    pub fn value(&self) -> Option<Expr> {
+        let start = if self.is_pattern_form() {
+            token(&self.0, EQ)?.text_range().end()
+        } else {
+            self.0.text_range().start()
+        };
+        let end = self
+            .instead_token()
+            .map_or(self.0.text_range().end(), |t| t.text_range().start());
+        self.0
+            .children()
+            .filter(|n| n.text_range().start() >= start && n.text_range().end() <= end)
+            .find_map(Expr::cast)
+    }
+    /// `where g`, the guard of the pattern form.
+    pub fn guard(&self) -> Option<SyntaxNode> {
+        self.0.children().find(|n| n.kind() == MATCH_GUARD)
+    }
+    /// The word `instead`. A LOWER_NAME without the feature `ensure`.
+    pub fn instead_token(&self) -> Option<SyntaxToken> {
+        self.0
+            .children_with_tokens()
+            .filter_map(|e| e.into_token())
+            .find(|t| t.text() == "instead")
+    }
+    /// The block after `instead`, or what was read in its place. `None` without the word
+    /// `instead` (E1101), also when a block is written (`ensure c { b }`).
+    pub fn instead(&self) -> Option<Expr> {
+        let start = self.instead_token()?.text_range().end();
+        self.0
+            .children()
+            .filter(|n| n.text_range().start() >= start)
+            .find_map(Expr::cast)
+    }
+    /// The type written after the pattern, with its `:` (E1101).
+    fn type_error(&self) -> Option<SyntaxNode> {
+        self.0
+            .children()
+            .find(|n| n.kind() == ERROR && n.first_token().is_some_and(|t| t.kind() == COLON))
+    }
+}
+
 /// Only the main expressions are typed; the rest go in `Other`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Expr {
@@ -323,7 +414,9 @@ impl Expr {
             PATH_EXPR | UNDERSCORE_EXPR | UNIT_EXPR | PAREN_EXPR | TUPLE_EXPR | LIST_EXPR
             | REST_EXPR | FIELD_EXPR | PREFIX_EXPR | DIVERT_EXPR | REJOIN_EXPR | USE_EXPR
             | FAIL_EXPR | ASSERT_EXPR | MATCH_EXPR | WITH_EXPR | ESCAPE_EXPR | LAMBDA_EXPR
-            | LOOP_EXPR => Expr::Other(node),
+            | LOOP_EXPR | FOR_EXPR | BREAK_EXPR | MARKUP_ELEMENT | MARKUP_FRAGMENT => {
+                Expr::Other(node)
+            }
             _ => return None,
         })
     }

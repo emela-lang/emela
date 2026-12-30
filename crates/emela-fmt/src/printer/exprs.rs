@@ -1,5 +1,9 @@
 //! Expressions (spec 17.5), types (spec 17.4) and patterns (spec 17.6).
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use emela_syntax::SyntaxKind::{self, *};
 use emela_syntax::{SyntaxElement, SyntaxNode, SyntaxToken, rewrite};
 use pretty::RcDoc;
@@ -120,21 +124,35 @@ impl Printer {
             .clone()
             .append(RcDoc::hardline().append(rest).nest(INDENT));
         let width = self.width();
+        // Whether the pipe breaks, by the column and the indentation of the left side. The left side
+        // may hold arms of a pipe as well: each level would render the levels inside it twice, once
+        // to ask this and once to print them.
+        let answers = Rc::new(RefCell::new(HashMap::new()));
         RcDoc::column(move |col| {
-            let (lhs, inline, broken, keyword) =
-                (lhs.clone(), inline.clone(), broken.clone(), keyword.clone());
+            let (lhs, inline, broken, keyword, answers) = (
+                lhs.clone(),
+                inline.clone(),
+                broken.clone(),
+                keyword.clone(),
+                answers.clone(),
+            );
             RcDoc::nesting(move |indent| {
-                // Render the left side where it stands, followed by the keyword, and see whether
-                // the pipe breaks.
-                let probe = text(&" ".repeat(col))
-                    .append(lhs.clone())
-                    .append(text(&format!(" {keyword} {{")))
-                    .nest(indent as isize);
-                let link = " ".repeat(indent + INDENT as usize) + "|>";
-                let broke = render(&probe, width)
-                    .lines()
-                    .skip(1)
-                    .any(|l| l.starts_with(&link));
+                let known = answers.borrow().get(&(col, indent)).copied();
+                let broke = known.unwrap_or_else(|| {
+                    // Render the left side where it stands, followed by the keyword, and see
+                    // whether the pipe breaks.
+                    let probe = text(&" ".repeat(col))
+                        .append(lhs.clone())
+                        .append(text(&format!(" {keyword} {{")))
+                        .nest(indent as isize);
+                    let link = " ".repeat(indent + INDENT as usize) + "|>";
+                    let broke = render(&probe, width)
+                        .lines()
+                        .skip(1)
+                        .any(|l| l.starts_with(&link));
+                    answers.borrow_mut().insert((col, indent), broke);
+                    broke
+                });
                 if broke {
                     broken.clone()
                 } else {
@@ -187,6 +205,13 @@ impl Printer {
     /// For nodes the printer does not expect. Prints the source text as is and marks the
     /// comments inside as printed.
     pub(crate) fn verbatim(&mut self, node: &SyntaxNode) -> Doc {
+        self.verbatim_dedented(node, 0)
+    }
+
+    /// [`Self::verbatim`], with up to `dedent` spaces removed from the start of every line after
+    /// the first: the printer indents those lines again, so removing the indentation the source
+    /// had keeps the output the same when it is formatted again.
+    pub(crate) fn verbatim_dedented(&mut self, node: &SyntaxNode, dedent: usize) -> Doc {
         // The caller has already printed the leading `##` and newline, so start from the
         // first significant token.
         let Some(first) = first_significant_token(node) else {
@@ -205,12 +230,32 @@ impl Printer {
         }
         let start = first.text_range().start() - node.text_range().start();
         let source = node.text().to_string();
+        // The lines of a multiline string: their indentation is part of its value.
+        let strings: Vec<rowan::TextRange> = node
+            .descendants_with_tokens()
+            .filter(|e| e.kind() == STRING_TEXT)
+            .map(|e| e.text_range() - first.text_range().start())
+            .collect();
         let mut out = RcDoc::nil();
+        let mut at = rowan::TextSize::new(0);
         for (i, line) in source[usize::from(start)..].split('\n').enumerate() {
+            let in_string = i > 0
+                && strings
+                    .iter()
+                    .any(|s| s.contains(at - rowan::TextSize::new(1)));
+            at += rowan::TextSize::of(line) + rowan::TextSize::new(1);
+            // Only the CR of a CR LF is not part of the value of a string.
+            let mut line = line.strip_suffix('\r').unwrap_or(line);
+            if in_string {
+                out = out.append(super::from_column_0(text(line)));
+                continue;
+            }
             if i > 0 {
                 out = out.append(RcDoc::hardline());
+                let spaces = line.len() - line.trim_start_matches(' ').len();
+                line = &line[spaces.min(dedent)..];
             }
-            out = out.append(text(line.trim_end_matches('\r')));
+            out = out.append(text(line));
         }
         self.at_break = false;
         match last {
@@ -580,30 +625,38 @@ impl Printer {
                 rowan::NodeOrToken::Node(n) => {
                     head = head.append(self.space());
                     let stripped = strip_one_line_blocks(n.clone());
-                    body = Some(if stripped.kind() == BLOCK_EXPR {
+                    // The braces removed: a comment before `{` is printed before the body, and
+                    // one after `}` after it.
+                    let removed: Vec<SyntaxNode> = stripped
+                        .ancestors()
+                        .skip(1)
+                        .take_while(|a| a != node)
+                        .collect();
+                    let mut before = RcDoc::nil();
+                    for block in removed.iter().rev() {
+                        if let Some(open) = child_token(block, L_BRACE) {
+                            before = before.append(self.tok_as(&open, RcDoc::nil()));
+                        }
+                    }
+                    let mut printed = if stripped.kind() == BLOCK_EXPR {
                         LambdaBody::Block(self.block(&stripped))
                     } else {
-                        // The braces removed: a comment before `{` is printed before the
-                        // expression, and one after `}` after it.
-                        let removed: Vec<SyntaxNode> = stripped
-                            .ancestors()
-                            .skip(1)
-                            .take_while(|a| a != node)
-                            .collect();
-                        let mut doc = RcDoc::nil();
-                        for block in removed.iter().rev() {
-                            if let Some(open) = child_token(block, L_BRACE) {
-                                doc = doc.append(self.tok_as(&open, RcDoc::nil()));
-                            }
+                        LambdaBody::Expr(self.node(&stripped))
+                    };
+                    let mut after = RcDoc::nil();
+                    for block in &removed {
+                        if let Some(close) = child_token(block, R_BRACE) {
+                            after = after.append(self.tok_as(&close, RcDoc::nil()));
                         }
-                        doc = doc.append(self.node(&stripped));
-                        for block in &removed {
-                            if let Some(close) = child_token(block, R_BRACE) {
-                                doc = doc.append(self.tok_as(&close, RcDoc::nil()));
-                            }
+                    }
+                    match &mut printed {
+                        LambdaBody::Block(block) => {
+                            block.open = before.append(block.open.clone());
+                            block.close = block.close.clone().append(after);
                         }
-                        LambdaBody::Expr(doc)
-                    });
+                        LambdaBody::Expr(expr) => *expr = before.append(expr.clone()).append(after),
+                    }
+                    body = Some(printed);
                 }
             }
         }

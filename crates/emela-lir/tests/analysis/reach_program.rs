@@ -113,3 +113,81 @@ fn the_unused_operations_are_referenced_but_not_called_on_the_heap_ir() {
     assert!(reach.externals().contains(&log));
     assert!(!reach.externals().contains(&error));
 }
+
+#[test]
+fn on_defect_and_on_fail_landings_are_reached_on_the_heap_ir() {
+    let src = r#"
+import Std.Queue.{Queue}
+import Std.Task.{Tasks}
+
+effect Held {
+  fn name() -> String
+}
+
+handler Holder: Held {
+  init { Self }
+  release {
+    _ = dbg("released")
+    ()
+  }
+  fn name() { "held" }
+}
+
+error Boom
+
+fn fail_always() -> Int fails Boom { fail Boom }
+
+fn only_in_escape() -> String { "escaped" }
+
+fn forever(q: use Queue[Int]) -> Never uses { Io } {
+  with Holder() {
+    loop next() {
+      _ = q.take() escape { _ -> 0 }
+      next()
+    }
+  }
+}
+
+fn main() {
+  with q = Queue(capacity: 1), tasks = Tasks() {
+    _ = tasks.start(|| forever(q))
+    tasks.start(|| ()).join()
+  }
+  _ = dbg(
+    (
+      {
+        _ = fail_always()
+        "ok"
+      }
+    ) escape {
+      Boom -> only_in_escape()
+    },
+  )
+  ()
+}
+"#;
+    let core = support::try_lower_off(&[("main.emel", src)], Roots::Exported)
+        .unwrap_or_else(|e| panic!("lowering failed: {e:?}"));
+    let fn_roots: Vec<_> = core
+        .functions
+        .iter()
+        .filter(|(_, f)| f.exported)
+        .map(|(id, _)| id)
+        .collect();
+    let (mono, _) = emela_core::monomorphize_from(&core, &fn_roots);
+    let mut m = emela_lir::from_core(mono).unwrap_or_else(|e| panic!("from_core failed: {e:?}"));
+    emela_lir::to_heap(&mut m);
+    let main = named(&m, "main");
+    let reach = Reachability::walk(&m, &[main]);
+
+    let release = named(&m, "Holder$release");
+    let in_escape = named(&m, "only_in_escape");
+    assert!(
+        reach.is_called(release),
+        "`Holder$release` is reached through the `on_defect` landing of `forever`"
+    );
+    assert!(
+        reach.is_called(in_escape),
+        "`only_in_escape` is reached through the `on_fail` landing of `fail_always`"
+    );
+}

@@ -17,9 +17,9 @@ pub struct FoldRange {
 }
 
 /// Multiline bodies and consecutive imports and comments. Blank lines break runs.
-pub fn folding_ranges(text: &str) -> Vec<FoldRange> {
+pub fn folding_ranges(path: &std::path::Path, text: &str) -> Vec<FoldRange> {
     use SyntaxKind::*;
-    let root = emela_syntax::parse(text).syntax();
+    let root = emela_syntax::parse_file(path, text).syntax();
     let index = LineIndex::new(text);
     let mut ranges = Vec::new();
     for node in root.descendants() {
@@ -100,9 +100,13 @@ fn runs(
 }
 
 /// Token then enclosing syntax nodes, innermost first, without duplicate ranges.
-/// At token boundaries prefer the token to the right, except for trivia.
-pub fn selection_ranges(text: &str, offsets: &[TextSize]) -> Vec<Vec<TextRange>> {
-    let root = emela_syntax::parse(text).syntax();
+/// At token boundaries prefer the token to the right, except for whitespace, newlines and comments.
+pub fn selection_ranges(
+    path: &std::path::Path,
+    text: &str,
+    offsets: &[TextSize],
+) -> Vec<Vec<TextRange>> {
+    let root = emela_syntax::parse_file(path, text).syntax();
     offsets
         .iter()
         .map(|&offset| selection(&root, offset))
@@ -117,7 +121,7 @@ fn selection(root: &SyntaxNode, offset: TextSize) -> Vec<TextRange> {
     let token = tokens
         .iter()
         .rev()
-        .find(|t| !t.kind().is_trivia())
+        .find(|t| !t.kind().is_trivia() && t.kind() != SyntaxKind::NEWLINE)
         .or_else(|| tokens.last());
     let mut ranges = match token {
         Some(token) => std::iter::once(token.text_range())

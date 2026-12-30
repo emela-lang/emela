@@ -193,6 +193,114 @@ fn signature_help_in_calls() {
     client.shutdown();
 }
 
+/// The text without its `~`, which marks the cursor, and the position of the cursor.
+fn cursor(text: &str) -> (String, u32, u32) {
+    let (before, after) = text.split_once('~').unwrap();
+    let line = before.matches('\n').count();
+    let column = before.rsplit('\n').next().unwrap().len();
+    (format!("{before}{after}"), line as u32, column as u32)
+}
+
+const TWO: &str = "fn two(first: String, second: String) -> String { \"#{first}#{second}\" }\n";
+
+/// The arguments before the cursor are read from the tokens, so nothing inside a string or a
+/// comment is a comma, a bracket or a label (issue #1421).
+#[test]
+fn strings_and_comments_do_not_move_the_active_argument() {
+    let mut client = Client::initialize(&nav_files(), Some("/app"), Typecheck::default);
+    client.open(MAIN, 1, TWO);
+    for (i, (call, active)) in [
+        // A string that ends with a backslash, one with a quote in it, and a multiline one.
+        ("two(\"a\\\\\", ~)", Some(1)),
+        ("two(\"#{two(\"x,\", \"y\")}\", ~)", Some(1)),
+        (
+            "two(\"\"\"\n    say \"hi, you\", ok\n    \"\"\", ~)",
+            Some(1),
+        ),
+        // Comments with a comma, a bracket, a quote and a label.
+        ("two(\n    # one, two, three\n    ~\n  )", Some(0)),
+        ("two(\n    # (\n    \"a\", ~\n  )", Some(1)),
+        ("two(\n    # say \"\n    \"a\", ~\n  )", Some(1)),
+        ("two(\n    # first: a\n    second: ~\n  )", Some(1)),
+        // The parentheses are those of the call.
+        ("two (\"a\", ~)", Some(1)),
+        ("(two)(\"a\", ~)", Some(1)),
+        ("two(two(\"a\", \"b\")~", Some(0)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (text, line, column) = cursor(&format!("{TWO}fn main() {{\n  _ = {call}\n}}\n"));
+        client.change(MAIN, i as i32 + 2, &text);
+        let found = client.signature(MAIN, line, column).map(|s| s.2);
+        assert_eq!(found, Some(active), "{call}");
+    }
+    // Neither the body of a loop expression nor the space before `(` is inside the parentheses.
+    for (i, call) in [
+        "loop go(n: 3) -> Int { if n == 0 { ~1 } else { go(n - 1) } }",
+        "two ~(\"a\", \"b\")",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (text, line, column) = cursor(&format!("{TWO}fn main() {{\n  _ = {call}\n}}\n"));
+        client.change(MAIN, i as i32 + 20, &text);
+        assert_eq!(client.signature(MAIN, line, column), None, "{call}");
+    }
+    client.shutdown();
+}
+
+/// The labels offered in a call, and the kind of names offered after `use` and `with`, do not
+/// depend on the comments before the cursor.
+#[test]
+fn comments_do_not_change_the_candidates() {
+    let mut client = Client::initialize(&nav_files(), Some("/app"), Typecheck::default);
+    client.open(MAIN, 1, TWO);
+    for (i, (body, expected)) in [
+        (
+            "two(\n    # the first\n    ~\n  )",
+            &["first:", "second:"][..],
+        ),
+        (
+            "two(\n    # the first\n    fi~\n  )",
+            &["first:", "second:"],
+        ),
+        (
+            "two(\n    # a\n    first: \"a\\\\\", # x: y, z\n    ~\n  )",
+            &["second:"],
+        ),
+        (
+            "two(\n    # what to use\n    ~\n  )",
+            &["first:", "second:"],
+        ),
+        ("two (~)", &["first:", "second:"]),
+        ("two(first: ~)", &[]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (text, line, column) = cursor(&format!("{TWO}fn main() {{\n  {body}\n}}\n"));
+        client.change(MAIN, i as i32 + 2, &text);
+        let items = client.complete(MAIN, line, column).unwrap();
+        let found: Vec<&str> = labels(&items)
+            .into_iter()
+            .filter(|label| label.ends_with(':'))
+            .collect();
+        assert_eq!(found, expected, "{body}");
+        assert!(labels(&items).contains(&"two"), "{body}: {items:?}");
+    }
+    for (i, comment) in ["# what to use", "# what it uses", "# what to start with"]
+        .into_iter()
+        .enumerate()
+    {
+        let (text, line, column) = cursor(&format!("{TWO}fn main() {{\n  {comment}\n  ~\n}}\n"));
+        client.change(MAIN, i as i32 + 20, &text);
+        let items = client.complete(MAIN, line, column).unwrap();
+        assert!(labels(&items).contains(&"two"), "{comment}: {items:?}");
+    }
+    client.shutdown();
+}
+
 const PIPE_MAIN: &str = "effect Logger {
   fn info(msg: String) -> ()
 }
@@ -692,7 +800,7 @@ fn completion_in_clauses_and_types() {
     }
     // An effect set as a type argument, and the effect of a handler.
     check(
-        at("fn f(x: TaskGroup[E, { $"),
+        at("fn f(x: Tasks[E, { $"),
         &interface,
         &effects,
         &not_effects,
@@ -854,33 +962,99 @@ fn variants_qualified_by_enum() {
 }
 
 /// `[lsp.completion]`, `[data.basic]`: what an experimental feature declares in the core is
-/// offered only when the project enables the feature, after a value, after a module and in scope.
+/// offered only when the project enables the feature, after a module and in scope.
 #[test]
 fn completion_hides_the_names_of_disabled_features() {
-    let src = |line: &str| {
-        format!(
-            "import Std.Dynamic.{{Dynamic}}\nimport Std.Dynamic\n\nfn f(d: Dynamic) {{\n  {line}\n}}\n"
-        )
-    };
-    for (manifest, enabled) in [("", false), ("[experimental]\nunsigned-int = true\n", true)] {
+    let src = |line: &str| format!("fn f() {{\n  {line}\n}}\n");
+    for (manifest, enabled) in [
+        ("", false),
+        ("[experimental]\noption-error-operators = true\n", true),
+    ] {
         let main = src("()");
         let files = [("/app/Pome.toml", manifest), (MAIN, main.as_str())];
         let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
         client.open(MAIN, 1, &main);
-        for (version, (line, shown, experimental)) in [
-            ("d.", "int", "uint"),
-            ("Dynamic.", "int", "uint"),
-            ("U", "Int", "UInt"),
-        ]
-        .into_iter()
-        .enumerate()
+        for (version, (line, shown, experimental)) in
+            [("Option.", "map", "Missing"), ("O", "Some", "Ok")]
+                .into_iter()
+                .enumerate()
         {
             client.change(MAIN, version as i32 + 2, &src(line));
-            let items = client.complete(MAIN, 4, 2 + line.len() as u32).unwrap();
+            let items = client.complete(MAIN, 1, 2 + line.len() as u32).unwrap();
             let names = labels(&items);
             assert!(names.contains(&shown), "{line}: {names:?}");
             assert_eq!(names.contains(&experimental), enabled, "{line}: {names:?}");
         }
         client.shutdown();
     }
+}
+
+/// `[lsp.completion]` (experimental `markup`): `#` in the text is not a comment, so the interpolation
+/// after it is completed, and an opening tag offers the attributes that it does not have yet.
+#[test]
+fn completion_in_markup() {
+    const PATH: &str = "/app/src/main.emelx";
+    let src = "\
+effect Count {
+  fn get() -> Int
+}
+
+fn text(s: String) -> String { s }
+fn button(on_click: fn() -> Int, title: fn() -> String, children: List[fn() -> String]) -> String {
+  \"\"
+}
+
+fn f(count: use Count) -> String {
+  <button title=\"t\" >#{count.}</button>
+}
+fn g(name: String) -> String {
+  <>uses {nam}</>
+}
+fn fragment(children: List[fn() -> String]) -> String { \"\" }
+fn main() {}
+";
+    let enabled = "[experimental]\nmarkup = true\n";
+    let files = [("/app/Pome.toml", enabled), (PATH, src)];
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    client.open(PATH, 1, src);
+    let line = |text: &str| src.lines().position(|l| l.contains(text)).unwrap() as u32;
+    let row = line("<button title");
+    let col = |text: &str| {
+        let l = src.lines().nth(row as usize).unwrap();
+        (l.find(text).unwrap() + text.len()) as u32
+    };
+    let items = client.complete(PATH, row, col("count.")).unwrap();
+    assert_eq!(labels(&items), ["get"]);
+    let items = client.complete(PATH, row, col("\"t\" ")).unwrap();
+    assert_eq!(labels(&items), ["on_click"]);
+    // The text before a hole is not code.
+    let items = client.complete(PATH, line("uses {nam}"), 13).unwrap();
+    assert!(labels(&items).contains(&"name"));
+    client.shutdown();
+}
+
+/// `[lsp.completion]` (experimental `markup`): in a tag that has no end yet, the names in the code
+/// after it are not attributes that are written.
+#[test]
+fn completion_in_an_unfinished_tag() {
+    const PATH: &str = "/app/src/main.emelx";
+    let complete = |tag: &str, column: u32| {
+        let src = format!(
+            "fn b(size: fn() -> Int, title: fn() -> Int) -> Int {{ size() + title() }}\nfn f() -> Int {{\n  {tag}\n}}\nfn title() -> Int {{ 1 }}\nfn main() {{}}\n"
+        );
+        let enabled = "[experimental]\nmarkup = true\n";
+        let files = [("/app/Pome.toml", enabled), (PATH, src.as_str())];
+        let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+        client.open(PATH, 1, &src);
+        let items = client.complete(PATH, 2, column).unwrap();
+        let found: Vec<String> = labels(&items).iter().map(|l| l.to_string()).collect();
+        client.shutdown();
+        found
+    };
+    assert_eq!(complete("<b ", 5), ["size", "title"]);
+    assert_eq!(complete("<b ti", 7), ["size", "title"]);
+    assert_eq!(complete("<b size={1} ti", 16), ["title"]);
+    // The attributes after the cursor in the tag count.
+    assert_eq!(complete("<b  size={1}", 5), ["title"]);
+    assert_eq!(complete("<b  size={1} />", 5), ["title"]);
 }

@@ -16,8 +16,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use emela_driver::{
-    Analysis, CoreC, CoreWasm, Input, Lower, OsFs, Output, RunOptions, RunOutput, Target,
-    cc_command, run, wasmtime_program,
+    Analysis, CoreWasm, Input, Lower, OsFs, Output, RunOptions, RunOutput, Target, cc_command, run,
+    wasmtime_program,
 };
 use emela_lir::opt::{LirRules, Options};
 
@@ -124,7 +124,7 @@ fn run_native(path: &Path, options: Options, optimize: bool, name: &str) -> (Out
     let (cc, mut flags) = cc_command();
     flags.push("-DEMELA_LEAK_CHECK".to_owned());
     let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
-    let mut backend = CoreC::with_cc(cc, &flags)
+    let mut backend = crate::c_common::with_cached_runtime(&cc, &flags)
         .with_lir_options(options)
         .with_optimize(optimize);
     let input = Input::resolve(&OsFs, path).unwrap();

@@ -1,0 +1,18 @@
+exit: 0
+--- stdout
+race: defect: deadlock
+note: the body waits in `Task.race`
+note: a task waits in `Task.race`
+note: a task waits in `take` of `a`
+note: a task waits in `take` of `a`
+note: a task waits in `take` of `a`
+all: defect: deadlock
+note: the body waits in `take` of `d`
+both: defect: deadlock
+note: the body waits in `Task.both`
+note: a task waits in `take` of `d`
+nested: defect: deadlock
+note: the body waits in `join`
+note: a task waits in `take` of `d`
+note: a task waits in `join`
+--- stderr

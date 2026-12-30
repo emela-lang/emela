@@ -26,6 +26,11 @@ impl ModuleName {
     pub fn last(&self) -> &SmolStr {
         self.0.last().expect("a module name is never empty")
     }
+
+    /// Whether it is a name under `Rootstock` (`Rootstock.Runtime`, not `Rootstock` itself).
+    pub fn is_under_rootstock(&self) -> bool {
+        self.0.len() > 1 && self.0[0] == crate::ROOTSTOCK
+    }
 }
 
 impl fmt::Display for ModuleName {

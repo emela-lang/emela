@@ -167,34 +167,45 @@ fn reports_an_unknown_experimental_feature() {
     client.shutdown();
 }
 
-/// `[lsp.project]`, `[intro.experimental]`: the server checks postfix `!` and `?` as the commands
-/// do: with `option-error-operators` enabled in `[experimental]`, a program that uses them has
-/// no diagnostics; without it, each is E1109.
+/// `[lsp.project]`, `[intro.experimental]`: the server checks postfix `!` and `?` and the ensure
+/// statement as the commands do: with the feature enabled in `[experimental]`, a program that uses
+/// them has no diagnostics; without it, each is E1109.
 #[test]
 fn checks_with_the_experimental_features_of_the_project() {
-    let program = "fn first(xs: List[Int]) -> Option[Int] {\n  { xs.get(0)! + 1 }?\n}\n";
-    // On disk, a broken program, so that opening the good one publishes again.
-    let enabled = [
+    let cases: [(&str, &str, &[&str]); 2] = [
         (
-            "/app/Pome.toml",
-            "[experimental]\noption-error-operators = true\n",
+            "option-error-operators",
+            "fn first(xs: List[Int]) -> Option[Int] {\n  { xs.get(0)! + 1 }?\n}\n",
+            &["E1109", "E1109"],
         ),
-        ("/app/src/main.emel", "const X = \"\\q\"\n"),
+        (
+            "ensure",
+            "fn first(xs: List[Int]) -> Int {\n  ensure [x, ..] = xs instead { 0 }\n  x\n}\n",
+            &["E1109"],
+        ),
     ];
-    let client = Client::initialize(&enabled, Some("/app"), Typecheck::default);
-    assert_eq!(codes(&client.diagnostics()), ["E1007"]);
-    client.open("/app/src/main.emel", 1, program);
-    let published = client.diagnostics();
-    assert_eq!(published.uri, uri("/app/src/main.emel"));
-    assert_eq!(codes(&published), Vec::<String>::new());
-    client.shutdown();
+    for (feature, program, without) in cases {
+        // On disk, a broken program, so that opening the good one publishes again.
+        let manifest = format!("[experimental]\n{feature} = true\n");
+        let enabled = [
+            ("/app/Pome.toml", manifest.as_str()),
+            ("/app/src/main.emel", "const X = \"\\q\"\n"),
+        ];
+        let client = Client::initialize(&enabled, Some("/app"), Typecheck::default);
+        assert_eq!(codes(&client.diagnostics()), ["E1007"]);
+        client.open("/app/src/main.emel", 1, program);
+        let published = client.diagnostics();
+        assert_eq!(published.uri, uri("/app/src/main.emel"));
+        assert_eq!(codes(&published), Vec::<String>::new(), "{feature}");
+        client.shutdown();
 
-    let disabled = [("/app/Pome.toml", ""), ("/app/src/main.emel", program)];
-    let client = Client::initialize(&disabled, Some("/app"), Typecheck::default);
-    let published = client.diagnostics();
-    assert_eq!(published.uri, uri("/app/src/main.emel"));
-    assert_eq!(codes(&published), ["E1109", "E1109"]);
-    client.shutdown();
+        let disabled = [("/app/Pome.toml", ""), ("/app/src/main.emel", program)];
+        let client = Client::initialize(&disabled, Some("/app"), Typecheck::default);
+        let published = client.diagnostics();
+        assert_eq!(published.uri, uri("/app/src/main.emel"));
+        assert_eq!(codes(&published), without, "{feature}");
+        client.shutdown();
+    }
 }
 
 #[test]
@@ -274,6 +285,41 @@ fn closing_a_single_file_clears_it() {
     let published = client.diagnostics();
     assert_eq!(published.uri, uri("/tmp/x/main.emel"));
     assert!(published.diagnostics.is_empty());
+    client.shutdown();
+}
+
+/// `emela pome install` stops at a mistake in `Pome.toml` too, so it is not suggested for one.
+#[test]
+fn a_mistake_in_the_manifest_does_not_suggest_an_install() {
+    let files = [
+        ("/app/Pome.toml", "dependencies = []\n"),
+        ("/app/src/main.emel", "const X = 1\n"),
+    ];
+    let client = Client::initialize(&files, Some("/app"), ParseOnly::new);
+    let published = client.diagnostics();
+    assert_eq!(published.uri, uri("/app/Pome.toml"));
+    assert_eq!(codes(&published), ["E2306"]);
+    let message = &published.diagnostics[0].message;
+    assert!(message.contains("expected a map"), "{message}");
+    assert!(!message.contains("emela pome install"), "{message}");
+    client.shutdown();
+}
+
+/// A Pome in both `[dependencies]` and `[dev-dependencies]` is E2308, as in the commands.
+#[test]
+fn reports_a_dependency_in_both_tables() {
+    let x = "\"github.com/acme/x\" = \"v1.0.0\"\n";
+    let manifest = format!(
+        "[pome]\nname = \"github.com/me/app\"\nversion = \"0.1.0\"\nemela = \"0.21.0\"\n\n[dependencies]\n{x}\n[dev-dependencies]\n{x}"
+    );
+    let files = [
+        ("/app/Pome.toml", manifest.as_str()),
+        ("/app/src/main.emel", "const X = 1\n"),
+    ];
+    let client = Client::initialize(&files, Some("/app"), ParseOnly::new);
+    let published = client.diagnostics();
+    assert_eq!(published.uri, uri("/app/Pome.toml"));
+    assert_eq!(codes(&published), ["E2308"]);
     client.shutdown();
 }
 
@@ -423,6 +469,7 @@ fn registers_file_watchers_when_the_client_can() {
         globs,
         [
             ("**/*.emel", None),
+            ("**/*.emelx", None),
             ("**/Pome.toml", None),
             ("**/Pome.lock", None),
         ]

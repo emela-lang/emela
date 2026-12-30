@@ -3,7 +3,7 @@
 //!
 //! The driver decides the wording and error codes; this module only holds the contents.
 
-use emela_resolve::hir::Span;
+use emela_resolve::hir::{DefId, Program, PureForm, Span};
 use smol_str::SmolStr;
 
 use crate::infer::TypeError;
@@ -138,6 +138,10 @@ pub enum DiagnosticKind {
         name: SmolStr,
         receiver: Option<SmolStr>,
     },
+    /// `self` on the right of `by` in an fn of an impl, outside the receiver of a method reference
+    /// (E2108, `[trait.impl]`). `name` is the fn, and `params` the names of the parameters that the
+    /// trait declares.
+    SelfInDelegation { name: SmolStr, params: Vec<SmolStr> },
     /// A field access or a method call on a type without fields, where no function is found:
     /// enums, primitives, tuples, ... (E3107).
     NoFields { ty: Ty, field: SmolStr },
@@ -167,10 +171,18 @@ pub enum DiagnosticKind {
     /// E3102, spec 6.5. `missing` holds examples of missing values (`Rect(_, _)`).
     NonExhaustiveMatch { missing: Vec<SmolStr> },
     /// A binding pattern that can fail (E3108, spec 6.3). `missing` holds examples of values that
-    /// do not match.
-    RefutableBinding { missing: Vec<SmolStr> },
+    /// do not match. `ensure` tells whether the module can write an ensure statement instead
+    /// (Experimental `ensure`, `[fn.ensure]`), which the help then names.
+    RefutableBinding { missing: Vec<SmolStr>, ensure: bool },
+    /// A const in a binding pattern that always matches (E3108, `[data.const]`). One in a pattern
+    /// that can fail is part of [`DiagnosticKind::RefutableBinding`].
+    ConstInBinding { name: SmolStr },
     /// An arm fully covered by the arms above it (W3101, spec 6.5). A warning.
     UnreachableArm,
+    /// The instead block of an ensure statement whose pattern always matches and has no guard
+    /// (W3101, Experimental `ensure`, `[fn.ensure]`). The span is from `instead` to the end of
+    /// the block. A warning.
+    UnreachableInstead,
     /// Errors of the body not in the declared E (E3201, spec 7.4). `errors` lists them (tags or
     /// names of set type parameters). `declared` tells whether a `fails` clause was written; if
     /// not, the declaration has no errors and these are unhandled. A const's value cannot fail
@@ -239,6 +251,8 @@ pub enum DiagnosticKind {
         /// The module whose External is one of `effects` (`[effect.external]`): only the
         /// handlers of that module remove it. Boxed to keep the diagnostic small.
         external: Option<Box<SmolStr>>,
+        /// Where Io comes from, when it is one of `effects` (`[effect.host-access]`).
+        io: Option<Box<IoSource>>,
     },
     /// A function value's R not contained in the expected function type's R (E4301, spec 9.2).
     /// `expected` and `found` are displayed effect sets (`{ Logger, Clock }`, or `{}` if empty).
@@ -270,9 +284,9 @@ pub enum DiagnosticKind {
     /// A layer bound to a name in `with` (E4105, `[effect.with]`): it provides more than one
     /// effect.
     BoundLayer { layer: SmolStr },
-    /// A label item that makes no handler (`L`, `L by P` where P is an effect) bound to a name
-    /// (E4105, `[effect.with]`). `item` is the item as written without its name, `name` the name
-    /// it is bound to, and `effect` the effect it provides when it has no name.
+    /// A label item that makes no handler (`L by P` where P is an effect) bound to a name (E4105,
+    /// `[effect.with]`). `item` is the item as written without its name, `name` the name it is
+    /// bound to, and `effect` the effect it provides when it has no name.
     BoundLabelItem {
         item: SmolStr,
         name: SmolStr,
@@ -356,14 +370,17 @@ pub enum DiagnosticKind {
         parens: bool,
     },
     /// An item of a `with` or a layer, or the right of `by`, written without the parentheses it
-    /// has to have (`[effect.with]`): W4101 until 0.30, and E4108 from 0.30. It is opened as with
-    /// `()`. `name` is what it opens (`FakeKv`, `AppBase`, `Files.Scratch`).
-    ItemWithoutParens { name: SmolStr },
+    /// has to have (E4108, `[effect.with]`). Checking goes on as if it had `()`. `name` is what it
+    /// opens (`FakeKv`, `AppBase`, `Files.Scratch`), and `kind` names what that is (`handler`,
+    /// `layer`, `handler member`).
+    ItemWithoutParens { name: SmolStr, kind: &'static str },
     /// E4007, spec 8.4. `errors` lists the errors the release can raise.
     ReleaseFails {
         handler: SmolStr,
         errors: Vec<SmolStr>,
     },
+    /// Yield in the R of the release of `handler` (E4016, `[effect.handler]`).
+    ReleaseYields { handler: SmolStr },
     /// Two items (handlers or handler members) in a layer provide the same effect (E4102,
     /// `[effect.layer]`). `first` is the one listed first. If the same handler or handler member
     /// is listed twice, `first` and `second` are the same, and `is_member` distinguishes them.
@@ -380,7 +397,7 @@ pub enum DiagnosticKind {
     /// cycle, repeating the first one at the end.
     LayerCycle { cycle: Vec<SmolStr> },
     /// The base of a label cannot be used (E4201, issue #255): another label, or a built-in
-    /// effect (Async, TaskGroup).
+    /// effect (Async, Tasks).
     LabelBase {
         label: SmolStr,
         base: SmolStr,
@@ -417,9 +434,9 @@ pub enum DiagnosticKind {
         effect: SmolStr,
         is_member: bool,
     },
-    /// A handler or a handler member written for a built-in effect such as TaskGroup (E4003,
+    /// A handler or a handler member written for a built-in effect such as Tasks (E4003,
     /// `[task.group]`, `[effect.decl]`). `provider` names the handler that provides it
-    /// (`Task.Group`).
+    /// (`Tasks`).
     IntrinsicHandler {
         handler: SmolStr,
         effect: SmolStr,
@@ -429,23 +446,33 @@ pub enum DiagnosticKind {
     /// Type parameters on an operation of a user effect (E1213, spec 8.1). Only built-in effects
     /// may have them.
     OpTypeParams { op: SmolStr },
-    /// `use` of a host effect or of External (E4402, `[effect.host]`, `[effect.external]`). Neither
-    /// has operations; only the host provides them. `external` tells External apart.
-    UseHostEffect { effect: SmolStr, external: bool },
+    /// `use` of a host effect, a host kind or External, or a named item that binds one (`bound`,
+    /// `x = Async`, `[effect.with]`) (E4402, `[effect.host]`, `[effect.external]`). None has
+    /// operations; only the host provides them. `host_kind` and `external` tell the last two
+    /// apart.
+    UseHostEffect {
+        effect: SmolStr,
+        bound: bool,
+        host_kind: bool,
+        external: bool,
+    },
     /// An effect other than ProcessHost and PageHost in the uses clause of an external function
-    /// (E5002, `[ext.call]`), Async and a set type parameter included. At the effect. `external`
-    /// is true when the effect is External, which is added without being written
-    /// (`[effect.external]`).
-    ExternalUses { function: SmolStr, external: bool },
+    /// (E5002, `[ext.call]`), Async and a set type parameter included. At the effect. `added`
+    /// is its name when it is External or Io, which are added without being written.
+    ExternalUses {
+        function: SmolStr,
+        added: Option<SmolStr>,
+    },
+    /// A uses clause on a pure fn (E5002, `[ext.decl]`). At the clause.
+    UsesOnPure,
+    /// `uses {}` on an external function that is not a `suspend fn`, which declares a pure fn
+    /// (W5001, `[ext.decl]`). At the clause.
+    ExternalUsesNothing,
+    /// `@borrowed` on a parameter of function type of a pure fn (W5002, `[ext.boundary]`): the
+    /// callback has no capability in its R.
+    BorrowedOnPure { function: SmolStr, form: PureForm },
     /// An effect declared in source without operations (E4010, `[effect.decl]`). At the name.
     EffectWithoutOps { effect: SmolStr },
-    /// A handler operation's `suspend` differs from the effect's declaration (E4004, spec 8.1,
-    /// 8.4). `suspend` is whether the effect declares it as `suspend fn`.
-    SuspendMismatch {
-        op: SmolStr,
-        effect: SmolStr,
-        suspend: bool,
-    },
     /// The body of an implementation of a non-suspend operation contains a call that may suspend
     /// (E4303, spec 8.1). `op` names the implementation; `call` says why the call may suspend.
     /// Reported once per call.
@@ -458,15 +485,12 @@ pub enum DiagnosticKind {
         effect: SmolStr,
         call: SuspendingCall,
     },
-    /// In the implementation of a suspend fn, a call that may suspend can be evaluated after
-    /// resume may have been called (E4305, `[effect.handler]`). `resume` is where it may have
-    /// been called: a direct call of it, or another use (`passed`) that lets a callback or another
-    /// fiber call it (`[effect.async]`). Reported once per call.
-    SuspendAfterResume {
-        call: SuspendingCall,
-        resume: Span,
-        passed: bool,
-    },
+    /// The right side of a `for` is not a function that takes a capability of `Yield` (E3001,
+    /// `[fn.loop]`).
+    ForSource { found: Ty },
+    /// The implementation of an operation is written `suspend fn` (E4017, `[effect.handler]`):
+    /// the form before 0.30. `takes_resume`: with a last parameter `resume`.
+    SuspendImpl { op: SmolStr, takes_resume: bool },
     /// An effect set required to be `Immediate` contains an effect that may suspend, or a set not
     /// known to be Immediate (E4302, spec 9.5). `effects` lists the effects that may suspend
     /// (those with a suspend fn, or Async); `sets` names set type parameters without an
@@ -476,17 +500,24 @@ pub enum DiagnosticKind {
         sets: Vec<SmolStr>,
         required: ImmediateSource,
     },
+    /// An effect set required to be `Pure` has elements that are not host kinds (E4302,
+    /// `[type.effect-bound]`): `effects`, the capabilities `caps`, and `sets`, set type parameters
+    /// without a `Pure` bound. `required` says what required it.
+    NotPure {
+        effects: Vec<SmolStr>,
+        caps: Vec<SmolStr>,
+        sets: Vec<SmolStr>,
+        required: PureSource,
+    },
     /// The R of a callback passed to or returned from an external function contains effects
     /// (E5003, `[ext.boundary]`): the host calls it without handlers. `callee` is the external
-    /// function, `None` at the declaration. `bound_item` is false when a bound item would not
-    /// help: the body of the `with` that provides one of the effects also uses it by name outside
-    /// the callback, and a bound item provides nothing by name (`[effect.with]`). `externals`
-    /// names the modules whose External is among `effects` (`Log` for `Log.External`): only a
+    /// function, `None` at the declaration. `first` is the first of the effects with its type
+    /// arguments, for the help, which binds its capability (`[effect.with]`). `externals` names the modules whose External is among `effects` (`Log` for `Log.External`): only a
     /// handler of that module can give the callback to the host (`[effect.external]`).
     CallbackEffects {
         effects: Vec<SmolStr>,
         callee: Option<SmolStr>,
-        bound_item: bool,
+        first: SmolStr,
         externals: Vec<SmolStr>,
     },
     /// The R of a callback passed to an external function contains capabilities, and the
@@ -521,15 +552,25 @@ pub enum DiagnosticKind {
     /// another effect than the operation's own (E4406, `[effect.handler]`). `ty` is what is
     /// written there (`use Conn`).
     CapabilityInOpResult { op: SmolStr, ty: SmolStr },
+    /// The operation `op` that waits for a capability-bound value (`join` of Tasks), called through
+    /// a capability rather than on the value (E4409, `[task.group]`).
+    /// `ty` is the type of the value.
+    BoundOpThroughCapability { op: SmolStr, ty: SmolStr },
+    /// An operation of the bundled std by its old name (E2115, `[task.queue]`).
+    RenamedOperation { old: SmolStr, new: SmolStr },
     /// A value of a capability-bound type is constructed outside a handler of its effect (E4407,
     /// `[type.rules]`).
     BoundTypeOutsideHandler { ty: SmolStr, effect: SmolStr },
-    /// `Immediate` on a type parameter that is not an effect set (E4304, spec 9.5).
-    ImmediateOnNonEffect { param: SmolStr },
+    /// `Immediate` or `Pure` (`constraint`) on a type parameter that is not an effect set (E4304,
+    /// spec 9.5).
+    SetConstraintOnNonEffect {
+        constraint: &'static str,
+        param: SmolStr,
+    },
     /// `Capability` on an error set or effect set type parameter (E4408, `[trait.builtin]`).
     /// `set` is the clause the parameter is used in.
     CapabilityOnSet { param: SmolStr, set: SetKind },
-    /// An impl of a built-in trait that is determined automatically, Immediate or Capability
+    /// An impl of a built-in trait that is determined automatically, Immediate, Pure or Capability
     /// (E3312, `[trait.builtin]`).
     AutoTraitImpl { trait_name: SmolStr },
     /// A set (`{ Db }`, `A | B`) in a non-set type argument position (E3008, spec 9.2).
@@ -539,11 +580,14 @@ pub enum DiagnosticKind {
     EffectAsType { name: SmolStr },
     /// Missing type arguments of an effect with type parameters (E4008, spec 8.1): `use State`
     /// and `handler H: State`. `handler` names the handler in the handler case; `params`
-    /// names the effect's type parameters.
+    /// names the effect's type parameters. `open` is how an item opens the built-in handler with
+    /// the name of the effect (`Queue(capacity: ...)`), for a named item (`x = Queue`,
+    /// `[effect.with]`), which may have meant it.
     MissingEffectTypeArgs {
         effect: SmolStr,
         params: Vec<SmolStr>,
         handler: Option<SmolStr>,
+        open: Option<SmolStr>,
     },
     /// An effect type parameter used as a set (E4009, spec 8.1). Effect type parameters are
     /// ordinary types only.
@@ -603,9 +647,13 @@ pub enum SuspendingCall {
     Op { effect: SmolStr, op: SmolStr },
     /// A call of an `@external suspend fn`.
     External { callee: SmolStr },
+    /// A `for`, which waits in `next` of its generator (`[fn.loop]`).
+    For,
     /// Opening a `suspend handler` member, as a call inside an init or as an item of `with`
     /// (`[effect.decl]`).
     Member { effect: SmolStr, member: SmolStr },
+    /// A `with` that opens `handler`, whose release (or otherwise init) may suspend.
+    Handler { handler: SmolStr, release: bool },
     /// A call of a function or function value whose R is not Immediate. `callee` is the name of
     /// the function or local variable called; `effects` lists the effects in R that may suspend
     /// (those with a suspend fn, or Async).
@@ -659,35 +707,55 @@ pub enum InnerHandlerMismatch {
     Effect { expected: SmolStr, found: SmolStr },
 }
 
+/// Where the host effect Io in a body comes from, for the note of E4301 (`[effect.host-access]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IoSource {
+    /// The item of a with whose handler requires it, or the function whose call adds it.
+    Named(SmolStr),
+    /// A call of a callee without a name.
+    Call,
+}
+
+/// What required an effect set to be `Pure` (`[type.effect-bound]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PureSource {
+    /// The type parameter `param` of `callee`, written or inferred with `: Pure`.
+    Bound { param: SmolStr, callee: SmolStr },
+    /// A callback passed to the pure fn `callee`.
+    Callback { callee: SmolStr, form: PureForm },
+    /// A uses clause written in a parameter type of the pure fn `callee`.
+    Declared { callee: SmolStr, form: PureForm },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EffectContext {
     /// A `uses` clause written on the fn (spec 9.3).
     Declared,
     /// A const's value, which cannot have effects (spec 5.6).
     Const,
-    /// `main`, whose R must be empty except for Async and ProcessHost (spec 8.3,
+    /// `main`, whose R must be empty except for Async, Io and ProcessHost (spec 8.3,
     /// `[effect.host]`).
     Main,
-    /// A test function, whose R must be empty except for Async and ProcessHost (spec 13.3).
+    /// A test function, whose R must be empty except for Async, Io and ProcessHost (spec 13.3).
     Test { name: SmolStr },
-    /// An `@export` fn, whose R must be empty except for Async (`[ext.export]`) and, for an entry
-    /// adapter and a fn made by `@entry`, the host effects that the adapter declares
-    /// (`[ext.entry]`). `hosts` lists the host effects other than Async.
+    /// An `@export` fn, whose R must be empty except for Async and Io (`[ext.export]`) and, for an entry
+    /// adapter and a fn made by `@entry`, the host kinds that the adapter declares
+    /// (`[ext.entry]`), which `hosts` lists.
     Export { name: SmolStr, hosts: Vec<SmolStr> },
     /// The arguments of a layer item, which MUST be pure (`[effect.layer]`).
     LayerArg(Box<LayerArg>),
 }
 
 impl EffectContext {
-    /// The host effects that the entry of this context provides (`[effect.host]`), Async first.
+    /// The host effects that the entry of this context provides (`[effect.host]`), Async and Io first.
     /// Empty for a context that is not an entry.
     pub fn provided_hosts(&self) -> Vec<SmolStr> {
         match self {
             EffectContext::Main | EffectContext::Test { .. } => {
-                vec!["Async".into(), "ProcessHost".into()]
+                vec!["Async".into(), "Io".into(), "ProcessHost".into()]
             }
             EffectContext::Export { hosts, .. } => {
-                let mut all = vec![SmolStr::new("Async")];
+                let mut all = vec![SmolStr::new("Async"), SmolStr::new("Io")];
                 all.extend(hosts.iter().cloned());
                 all
             }
@@ -709,20 +777,32 @@ pub struct LayerArg {
 }
 
 impl DiagnosticKind {
+    /// E4402 for `effect`, which only the host provides. `bound` tells a named item from `use`.
+    pub(crate) fn use_host_effect(program: &Program, effect: DefId, bound: bool) -> Self {
+        DiagnosticKind::UseHostEffect {
+            bound,
+            effect: program.defs[effect].name.clone(),
+            host_kind: program.is_host_kind(effect),
+            external: program.is_external_effect(effect),
+        }
+    }
+
     /// Otherwise an error.
     pub fn is_warning(&self) -> bool {
         matches!(
             self,
             DiagnosticKind::UnreachableArm
+                | DiagnosticKind::UnreachableInstead
                 | DiagnosticKind::UnraisedError { .. }
                 | DiagnosticKind::NoErrorRaised
                 | DiagnosticKind::RejoinUnraised { .. }
                 | DiagnosticKind::PublicAbsence { .. }
                 | DiagnosticKind::UnusedLabelProvider { .. }
-                | DiagnosticKind::ItemWithoutParens { .. }
                 | DiagnosticKind::UnusedDerive { .. }
                 | DiagnosticKind::MainValueDiscarded { .. }
                 | DiagnosticKind::UnusedTypeParam { .. }
+                | DiagnosticKind::ExternalUsesNothing
+                | DiagnosticKind::BorrowedOnPure { .. }
         )
     }
 }
@@ -743,10 +823,19 @@ pub enum LeakFrom {
     /// The `with` that made it.
     With,
     /// A function that provides its effect, or the capability, to the function passed to it
-    /// (`Task.Group`).
+    /// (`Tasks`).
     Call(SmolStr),
     /// An operation, the init or the release of the handler whose `self` it is.
     Handler(SmolStr),
-    /// A function placed at a quantified function type, which receives the capability.
+    /// A function placed at a quantified function type, which receives the capability and returns
+    /// it, or fails with it.
     Quantified,
+    /// The same, when the capability goes into a type fixed outside the function: the function puts
+    /// it in a value outside, or the function is bound to a name outside, and its parameter has the
+    /// one type of that name.
+    QuantifiedKept,
+    /// The same, when the function neither returns the capability nor keeps it: it is bound to a
+    /// name and used elsewhere too, and its type is not generalized over the capability that it
+    /// takes (`[fn.block]`), so the other use has the capability in its R.
+    QuantifiedReuse,
 }

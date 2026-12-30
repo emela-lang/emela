@@ -564,9 +564,9 @@ import Std.Instant.{Instant}
 
 handler Logged: Clock {
   fn now() { (use Clock).now() }
-  suspend fn sleep(ms, resume) {
+  fn sleep(ms) {
     (use Clock).sleep(ms)
-    resume(())
+    ()
   }
 }
 

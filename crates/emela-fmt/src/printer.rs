@@ -8,6 +8,7 @@
 
 mod exprs;
 mod items;
+mod markup;
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -29,9 +30,22 @@ pub(crate) struct Printer {
     comments: Comments,
     width: usize,
     /// A trailing comment was just printed, so the next separator must be a newline.
-    pending: bool,
+    pub(crate) pending: bool,
     /// The last thing printed ended with a forced newline.
     at_break: bool,
+}
+
+/// A newline, and `line` from column 0, whatever the current indentation is. `pretty` takes the
+/// indentation after a newline from the next piece, so the newline and the line's contents are
+/// un-nested together. An empty line still needs a piece right after the newline, hence the
+/// zero-width marker.
+fn from_column_0(line: Doc) -> Doc {
+    RcDoc::nesting(move |indent| {
+        RcDoc::hardline()
+            .append(RcDoc::column(|_| RcDoc::nil()))
+            .append(line.clone())
+            .nest(-(indent as isize))
+    })
 }
 
 impl Printer {
@@ -55,25 +69,22 @@ impl Printer {
     }
 
     /// A piece of a multiline string `"""`. The text is printed as is, without adding
-    /// indentation after its newlines, because the indentation is part of the value.
+    /// indentation after its newlines, because the indentation is part of the value. A CR that is
+    /// not in a CR LF is part of the value too.
     pub(crate) fn raw_tok(&mut self, token: &SyntaxToken) -> Doc {
         let mut doc = RcDoc::nil();
-        for (i, line) in token.text().split('\n').enumerate() {
-            let line = text(line.strip_suffix('\r').unwrap_or(line));
+        let mut lines = token.text().split('\n').enumerate().peekable();
+        while let Some((i, line)) = lines.next() {
+            // The last line has no LF after it, so its CR is not in a CR LF.
+            let line = match lines.peek() {
+                Some(_) => text(line.strip_suffix('\r').unwrap_or(line)),
+                None => text(line),
+            };
             if i == 0 {
                 doc = doc.append(line);
                 continue;
             }
-            // Cancel the current indentation and write from column 0. `pretty` takes the
-            // indentation after a newline from the next piece, so the newline and the line's
-            // contents are un-nested together. An empty line still needs a piece right after the
-            // newline, hence the zero-width marker.
-            doc = doc.append(RcDoc::nesting(move |indent| {
-                RcDoc::hardline()
-                    .append(RcDoc::column(|_| RcDoc::nil()))
-                    .append(line.clone())
-                    .nest(-(indent as isize))
-            }));
+            doc = doc.append(from_column_0(line));
         }
         self.tok_as(token, doc)
     }
@@ -131,6 +142,13 @@ impl Printer {
             self.pending = true;
         }
         out
+    }
+
+    /// A comment, after which only a newline can follow.
+    pub(crate) fn print_comment(&mut self, comment: &str) -> Doc {
+        self.pending = true;
+        self.at_break = false;
+        text(comment)
     }
 
     pub(crate) fn line(&mut self) -> Doc {
@@ -389,6 +407,9 @@ impl Printer {
             }
             // `src = Files.Open(path)` in `with` (`[effect.with]`).
             WITH_BIND => self.seq(node, |_, _| true),
+            // `by e` in `fn name by e`. A line break after `by` would end the item, so e breaks
+            // inside it only (`[fmt.decl]`).
+            DELEGATION => self.seq(node, |_, _| true),
             TYPE_ARG_LIST | PARAM_TYPE_LIST | UNIT_TYPE | TUPLE_TYPE | TYPE_PARAM_LIST
             | PARAM_LIST | UNIT_EXPR | TUPLE_EXPR | LIST_EXPR | PAT_ARG_LIST | UNIT_PAT
             | TUPLE_PAT | LIST_PAT | ANNOT_ARG_LIST | FIELD_LIST | TUPLE_FIELD_LIST
@@ -405,7 +426,10 @@ impl Printer {
             // `Map[K: Eq, V: Eq]` in `impl Map[K: Eq, V: Eq]: Eq`.
             IMPL_TYPE => self.seq(node, |_, cur| cur != TYPE_PARAM_LIST),
             MATCH_GUARD => self.guard(node),
-            RET_TYPE | FAILS_CLAUSE | FAIL_EXPR | ASSERT_EXPR | CAP_TYPE => {
+            // `instead` goes to the next line only after a trailing comment, and the instead
+            // block breaks on its own (`[fmt.block]`).
+            ENSURE_STMT => self.seq(node, |_, _| true),
+            RET_TYPE | FAILS_CLAUSE | FAIL_EXPR | ASSERT_EXPR | FOR_EXPR | CAP_TYPE => {
                 self.seq(node, |_, _| true)
             }
             USES_CLAUSE => self.uses_clause(node),
@@ -433,6 +457,8 @@ impl Printer {
             MATCH_ARM_LIST => self.arm_list(node),
             WITH_EXPR => self.with_expr(node),
             LAMBDA_EXPR => self.lambda(node),
+            MARKUP_ELEMENT | MARKUP_FRAGMENT => self.markup(node),
+            MARKUP_HOLE => self.markup_hole(node),
             _ => self.verbatim(node),
         }
     }
