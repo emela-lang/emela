@@ -1,0 +1,25 @@
+exit: 0
+--- stdout
+--- stderr
+"open outer"
+"open before"
+"open first"
+"open second"
+"close second"
+"close first"
+"close before"
+"close outer"
+"left 0"
+"open outer"
+"open before"
+"open first"
+"open second"
+True
+"received 7"
+"outer before pair 7"
+"release second and first"
+"close second"
+"close first"
+"close before"
+"close outer"
+"left 0"
