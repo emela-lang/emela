@@ -1076,12 +1076,20 @@ impl Printer {
                         // output reads back to itself at every width.
                         let brk = self.line();
                         let item = self.seq(&set, |_, _| true);
+                        // A trailing comment on the element ends its line: a comma after
+                        // it would become part of the comment (#1652, `[fmt.wrap]`). Checked
+                        // before `line()` below consumes the pending newline.
+                        let last_comma = if self.pending {
+                            RcDoc::nil()
+                        } else {
+                            text(",").flat_alt(RcDoc::nil())
+                        };
                         let end_break = self.line();
                         let parts = super::ListParts {
                             open: text("{"),
                             breaks: vec![brk],
                             elements: vec![item],
-                            last_comma: text(",").flat_alt(RcDoc::nil()),
+                            last_comma,
                             closing: RcDoc::nil(),
                             end_break,
                             close: text("}"),

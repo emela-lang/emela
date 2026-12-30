@@ -200,6 +200,10 @@ impl Printer {
         let first_break = self.brk(multi);
         let mut body = RcDoc::nil();
         let mut count = 0;
+        // A comment trailing a comma that the multiline layout drops: printed after the
+        // variant, the newline that follows it would not count as the comma it replaces
+        // (#1652). It is held and printed on its own line before the next item instead.
+        let mut held: Vec<String> = Vec::new();
         let mut close_token = None;
         let children: Vec<_> = significant_children(node).collect();
         for child in &children {
@@ -216,6 +220,9 @@ impl Printer {
                     } else {
                         RcDoc::nil().flat_alt(text(","))
                     };
+                    if multi {
+                        held = self.hold_trailing(t);
+                    }
                     body = body.append(self.tok_as(t, doc));
                 }
                 rowan::NodeOrToken::Token(t) if t.kind() == R_BRACE => {
@@ -226,6 +233,9 @@ impl Printer {
                 rowan::NodeOrToken::Node(n) => {
                     if count > 0 {
                         body = body.append(self.brk(multi));
+                    }
+                    for comment in held.drain(..) {
+                        body = body.append(text(&comment)).append(RcDoc::hardline());
                     }
                     if let Some(first) = first_significant_token(n) {
                         body = body.append(self.leading_lines(&first, count == 0));
@@ -240,6 +250,9 @@ impl Printer {
         if let Some(t) = &close_token {
             let items = self.take_leading(t);
             has_closing = items.iter().any(|l| matches!(l, Leading::Comment(_)));
+            for comment in held.drain(..) {
+                body = body.append(RcDoc::hardline()).append(text(&comment));
+            }
             body = body.append(self.closing_comments(items, count > 0));
         }
         let last_break = self.brk(multi);
