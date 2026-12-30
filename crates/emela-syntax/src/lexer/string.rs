@@ -188,6 +188,15 @@ mod tests {
     }
 
     #[test]
+    fn a_multibyte_body_stops_at_the_quote_at_an_absolute_byte_offset() {
+        let src = "  \"é\"";
+        let (end, diagnostics) = scan_string_text(src, 3);
+        assert!(diagnostics.is_empty());
+        assert_eq!(&src[3..end], "é");
+        assert_eq!(&src[end..], "\"");
+    }
+
+    #[test]
     fn 止まる位置() {
         assert_eq!(scan("abc\"", 0), (3, vec![]));
         assert_eq!(scan("ab#{x}", 0), (2, vec![]));

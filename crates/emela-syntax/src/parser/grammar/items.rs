@@ -1106,6 +1106,9 @@ mod tests {
             ("Red", false),
             ("@tag(\"red\")\nRed", true),
             ("@test\nfn red() {}", false),
+            // A statement break inside malformed arguments ends the
+            // lookahead even if another line supplies a closing paren.
+            ("@tag({ one\n two }) Red", false),
             ("@tag(\"red\"", false),
         ] {
             let parser = Parser::new(src, &crate::lex(src).tokens);

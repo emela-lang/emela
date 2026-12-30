@@ -231,3 +231,16 @@ fn a_digit_can_follow_but_cannot_start_a_tag_name() {
         .collect();
     assert_eq!(names, ["h1", "h"]);
 }
+
+/// Validation reports an incomplete tag. The lexer has no character
+/// to diagnose at EOF and must keep the final token within the source.
+#[test]
+fn eof_inside_a_tag_does_not_create_a_bad_character() {
+    for (src, last) in [("<title", "title"), ("<p>雪</", "</"), ("<p>雪</p", "p")] {
+        let lexed = emela_syntax::lex_with(src, MARKUP);
+        assert!(lexed.diagnostics.is_empty(), "{src}: {lexed:?}");
+        let token = lexed.tokens.last().unwrap();
+        assert_eq!(usize::from(token.range.end()), src.len());
+        assert_eq!(&src[token.range], last);
+    }
+}
