@@ -49,8 +49,13 @@ impl Lowerer<'_> {
 
     /// Whether `member` has a second operation, for a `with` whose rest may suspend
     /// (`lower/dynamic.rs`). They follow the operations of all members.
+    ///
+    /// None has where nothing in the program may suspend: opening a `dyn handler` in the setup of
+    /// the member would make a copy of it for a rest that may, which needs the scheduler.
     pub(super) fn has_waiting_variant(&self, member: DefId) -> bool {
-        self.is_dyn_member(member) && !member_suspends(self.hir, member)
+        self.is_dyn_member(member)
+            && !member_suspends(self.hir, member)
+            && self.has_scheduler_source()
     }
 
     /// The index of the operation of `member` for a rest that may suspend, where `index` is

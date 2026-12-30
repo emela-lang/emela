@@ -1,0 +1,95 @@
+# experimental: dyn-handler
+# The setup of a `dyn handler` member opens another `dyn handler` (`[effect.dyn-handler]`), in a
+# program where nothing waits. Keep out of this file, also out of its comments, the words by which
+# a program is taken to need the scheduler (`emela_core::may_need_scheduler`).
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+pure fn print(s: String) -> ()
+
+error Missing(path: String)
+
+effect Reader {
+  fn read() -> String
+}
+
+effect Files {
+  dyn handler Open(path: String) -> Reader
+}
+
+effect Logger {
+  fn info(text: String) -> ()
+}
+
+dyn handler Tagged(tag: String) -> Logger {
+  provide {
+    fn info(text) { print("#{tag}: #{text}") }
+    release { print("close #{tag}") }
+  }
+}
+
+dyn handler Unnamed() -> Files {
+  provide {
+    dyn handler Open(path) {
+      with Tagged("unnamed") {
+        provide {
+          fn read() { "read #{path}" }
+          release { print("close #{path}") }
+        }
+      }
+    }
+  }
+}
+
+dyn handler Named() -> Files {
+  provide {
+    dyn handler Open(path) {
+      with log = Tagged("named") {
+        log.info("open #{path}")
+        provide {
+          fn read() {
+            log.info("read")
+            "read #{path}"
+          }
+        }
+      }
+    }
+  }
+}
+
+handler Plain: Files {
+  dyn handler Open(path) {
+    with log = Tagged("plain") {
+      log.info("open #{path}")
+      provide {
+        fn read() { "read #{path}" }
+      }
+    }
+  }
+}
+
+fn find(path: String) -> Int fails Missing uses { Files } {
+  with r = Files.Open(path) {
+    print(r.read())
+    if path == "b" {
+      fail Missing(path)
+    }
+    1
+  }
+}
+
+fn attempt(path: String) -> String uses { Files } {
+  "#{find(path)}" escape { Missing(path:) -> "missing #{path}" }
+}
+
+fn main() {
+  with Unnamed() {
+    print(attempt("a"))
+    print(attempt("b"))
+  }
+  with Named() {
+    print(attempt("a"))
+  }
+  with Plain {
+    print(attempt("b"))
+  }
+}
