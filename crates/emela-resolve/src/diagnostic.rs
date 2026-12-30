@@ -12,10 +12,16 @@ use crate::naming::NameError;
 
 /// A path as the compiler and tools show it: a relative path (a file in the project, relative to
 /// the project directory) has its components separated by `/` on every OS, so the output of a
-/// project is the same on Windows (#812). An absolute path keeps the separators of the OS.
+/// project is the same on Windows (#812). An absolute path is written with `/` as the separator
+/// too, and without the `\\?\` prefix that `std::fs::canonicalize` adds on Windows
+/// (`[module.name]`, #1612).
 pub fn shown_path(path: &Path) -> String {
     if path.is_absolute() || path.has_root() {
-        return path.display().to_string();
+        let shown = path.display().to_string();
+        #[cfg(windows)]
+        return windows_shown(&shown);
+        #[cfg(not(windows))]
+        return shown;
     }
     let mut shown = String::new();
     for component in path.components() {
@@ -25,6 +31,19 @@ pub fn shown_path(path: &Path) -> String {
         shown.push_str(&component.as_os_str().to_string_lossy());
     }
     shown
+}
+
+/// A Windows absolute path as shown in a diagnostic: the verbatim prefix `\\?\` that
+/// canonicalization adds is dropped (`\\?\UNC\server\share` becomes `//server/share`), and
+/// every separator becomes `/`.
+#[cfg(any(windows, test))]
+fn windows_shown(shown: &str) -> String {
+    let shown = shown
+        .strip_prefix(r"\\?\UNC\")
+        .map(|rest| format!(r"\\{rest}"))
+        .or_else(|| shown.strip_prefix(r"\\?\").map(str::to_owned))
+        .unwrap_or_else(|| shown.to_owned());
+    shown.replace('\\', "/")
 }
 
 /// `range` is the range within `file`, when known.
@@ -631,10 +650,22 @@ mod tests {
             shown_path(Path::new(r"src\http\client.emel")),
             "src/http/client.emel"
         );
-        // An absolute path is outside the project and keeps the separators of the OS.
+        // An absolute path outside the project is also written with `/` (`[module.name]`).
+        assert_eq!(shown_path(Path::new(r"C:\p\src\a.emel")), "C:/p/src/a.emel");
         assert_eq!(
-            shown_path(Path::new(r"C:\p\src\a.emel")),
-            r"C:\p\src\a.emel"
+            shown_path(Path::new(r"\\?\C:\p\src\a.emel")),
+            "C:/p/src/a.emel"
         );
+    }
+
+    #[test]
+    fn windows_shown_strips_the_verbatim_prefix() {
+        assert_eq!(windows_shown(r"C:\p\src\a.emel"), "C:/p/src/a.emel");
+        assert_eq!(windows_shown(r"\\?\C:\p\src\a.emel"), "C:/p/src/a.emel");
+        assert_eq!(
+            windows_shown(r"\\?\UNC\server\share\a.emel"),
+            "//server/share/a.emel"
+        );
+        assert_eq!(windows_shown(r"\src\a.emel"), "/src/a.emel");
     }
 }
