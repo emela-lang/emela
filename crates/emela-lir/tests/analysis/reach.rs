@@ -361,6 +361,55 @@ fn heap_handler_operation_also_called_indirectly_is_called() {
     );
 }
 
+/// A caller can invoke a returned closure without performing the operation.
+/// Only the slot that is not returned can be deferred.
+#[test]
+fn returning_an_operation_closure_keeps_its_body_reachable() {
+    let fx = Fixture::new();
+    let mut m = Module::new(fx.core.clone());
+    m.stage = Stage::ClosuresConverted;
+    let mut b = FnBuilder::new(&fx.core, "make");
+    let mut operation = |name: &str| {
+        let mut body = FnBuilder::new(&fx.core, name);
+        body.param("env", fx.string_to_unit);
+        body.param("message", emela_core::TypeId::STRING);
+        body.term(Term::Return(None));
+        let function = m.add(Function {
+            env: Some(Vec::new()),
+            ..body.finish()
+        });
+        let var = b.assign(
+            name,
+            fx.string_to_unit,
+            Value::MakeClosure {
+                function,
+                captures: Vec::new(),
+            },
+        );
+        (function, var)
+    };
+    let (print, line) = operation("line");
+    let (report, error) = operation("error");
+    b.assign(
+        "handler",
+        fx.console_ty,
+        Value::Handler {
+            name: "Test".to_owned(),
+            effect: fx.console,
+            ops: vec![line, error],
+        },
+    );
+    b.set_ret(fx.string_to_unit);
+    b.term(Term::Return(Some(line.into())));
+    let make = m.add(b.finish());
+    emela_lir::verify(&m).unwrap();
+
+    let reach = Reachability::walk(&m, &[make]);
+    assert!(reach.performed().is_empty());
+    assert!(reach.is_called(print));
+    assert!(!reach.is_called(report));
+}
+
 /// The same closure variable fills both operation slots. That is still only handler slot uses, so
 /// it is deferred for both operations: performing either one runs the body.
 #[test]
