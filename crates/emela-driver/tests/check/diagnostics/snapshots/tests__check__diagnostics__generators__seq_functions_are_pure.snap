@@ -1,0 +1,85 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/generators.rs
+expression: "rendered(r#\"import Std.Seq\n\nerror Bad\n\nfn failing(x: Int) -> Bool fails Bad { if x > 1 { fail Bad } else { True } }\n\nfn failing_sum(s: Int, x: Int) -> Int fails Bad { if x > 1 { fail Bad } else { s + x } }\n\nfn printing(x: Int) -> Bool uses { Io } { dbg(x) > 1 }\n\nfn printing_sum(s: Int, x: Int) -> Int uses { Io } { dbg(s + x) }\n\nfn errors() {\n  xs = Seq.from_list([1, 2])\n  _ = Seq.map(xs, failing)\n  _ = Seq.filter(xs, failing)\n  _ = Seq.scan(xs, from: 0, f: failing_sum)\n  _ = Seq.find(xs, failing)\n  _ = Seq.fold(xs, from: 0, f: failing_sum)\n}\n\nfn effects() {\n  xs = Seq.from_list([1, 2])\n  _ = Seq.map(xs, printing)\n  _ = Seq.filter(xs, printing)\n  _ = Seq.scan(xs, from: 0, f: printing_sum)\n  _ = Seq.find(xs, printing)\n  _ = Seq.fold(xs, from: 0, f: printing_sum)\n}\n\nfn main() {\n  errors()\n  effects()\n}\n\"#)"
+---
+error[E3201]: error set mismatch: expected `fails {}`, found `fails Bad`
+    ╭─[ src/main.emel:15:19 ]
+    │
+ 15 │   _ = Seq.map(xs, failing)
+    │                   ───┬───  
+    │                      ╰───── 
+────╯
+
+error[E3201]: error set mismatch: expected `fails {}`, found `fails Bad`
+    ╭─[ src/main.emel:16:22 ]
+    │
+ 16 │   _ = Seq.filter(xs, failing)
+    │                      ───┬───  
+    │                         ╰───── 
+────╯
+
+error[E3201]: error set mismatch: expected `fails {}`, found `fails Bad`
+    ╭─[ src/main.emel:17:32 ]
+    │
+ 17 │   _ = Seq.scan(xs, from: 0, f: failing_sum)
+    │                                ─────┬─────  
+    │                                     ╰─────── 
+────╯
+
+error[E3201]: error set mismatch: expected `fails {}`, found `fails Bad`
+    ╭─[ src/main.emel:18:20 ]
+    │
+ 18 │   _ = Seq.find(xs, failing)
+    │                    ───┬───  
+    │                       ╰───── 
+────╯
+
+error[E3201]: error set mismatch: expected `fails {}`, found `fails Bad`
+    ╭─[ src/main.emel:19:32 ]
+    │
+ 19 │   _ = Seq.fold(xs, from: 0, f: failing_sum)
+    │                                ─────┬─────  
+    │                                     ╰─────── 
+────╯
+
+error[E4301]: effect set mismatch: expected `uses {}`, found `uses { Io }`
+    ╭─[ src/main.emel:24:19 ]
+    │
+ 24 │   _ = Seq.map(xs, printing)
+    │                   ────┬───  
+    │                       ╰───── 
+────╯
+
+error[E4301]: effect set mismatch: expected `uses {}`, found `uses { Io }`
+    ╭─[ src/main.emel:25:22 ]
+    │
+ 25 │   _ = Seq.filter(xs, printing)
+    │                      ────┬───  
+    │                          ╰───── 
+────╯
+
+error[E4301]: effect set mismatch: expected `uses {}`, found `uses { Io }`
+    ╭─[ src/main.emel:26:32 ]
+    │
+ 26 │   _ = Seq.scan(xs, from: 0, f: printing_sum)
+    │                                ──────┬─────  
+    │                                      ╰─────── 
+────╯
+
+error[E4301]: effect set mismatch: expected `uses {}`, found `uses { Io }`
+    ╭─[ src/main.emel:27:20 ]
+    │
+ 27 │   _ = Seq.find(xs, printing)
+    │                    ────┬───  
+    │                        ╰───── 
+────╯
+
+error[E4301]: effect set mismatch: expected `uses {}`, found `uses { Io }`
+    ╭─[ src/main.emel:28:32 ]
+    │
+ 28 │   _ = Seq.fold(xs, from: 0, f: printing_sum)
+    │                                ──────┬─────  
+    │                                      ╰─────── 
+────╯
+
+10 errors
