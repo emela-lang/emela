@@ -174,7 +174,15 @@ fn set_read_only(path: &Path, read_only: bool) -> std::io::Result<()> {
         });
     }
     #[cfg(not(unix))]
-    perms.set_readonly(read_only);
+    {
+        // Windows (`[pome.fetch]`): only files carry the read-only attribute;
+        // directories are not marked, so that they stay removable without `-Force`.
+        // Clearing it is always applied, which also unmarks directories an older
+        // version marked.
+        if !read_only || !path.is_dir() {
+            perms.set_readonly(read_only);
+        }
+    }
     fs::set_permissions(path, perms)
 }
 
