@@ -1,0 +1,74 @@
+---
+source: crates/emela-types/tests/effects/sets.rs
+expression: "render_effects(&format!(r#\"{FUNCTION_STATE}\nfn even[T](x: T) -> Int {{\n  put(|| odd(x))\n  0\n}}\n\nfn odd[T](x: T) -> Int {{ even(x) }}\n\nfn again[T](x: T) -> Int {{\n  put(|| again(x))\n  _ = || asks(x)\n  0\n}}\n\nfn asks[T](x: T) -> Int {{ again(x) }}\n\nfn keep[T](x: T, f: fn() -> Int) -> Int {{\n  put(|| f())\n  _ = || pass(x)\n  0\n}}\n\nfn pack[T](x: T) -> Int {{\n  put(|| pass(x))\n  0\n}}\n\nfn pass[T](x: T) -> Int {{ keep(x, || pack(x)) }}\n\nfn keep_deep[T](x: T, f: fn() -> Int) -> Int {{\n  put(|| {{\n    put(|| f())\n    0\n  }})\n  _ = || pass_deep(x)\n  0\n}}\n\nfn pack_deep[T](x: T) -> Int {{\n  put(|| pass_deep(x))\n  0\n}}\n\nfn pass_deep[T](x: T) -> Int {{ keep_deep(x, || pack_deep(x)) }}\n\neffect Cell[A] {{\n  fn hold(value: A) -> ()\n}}\n\nfn hold[A](value: A) -> () uses {{ Cell[A] }} {{\n  c <- Cell[A]\n  c.hold(value)\n}}\n\nfn get[A]() -> A uses {{ State[A] }} {{\n  st <- State[A]\n  st.get()\n}}\n\nfn starts[T](x: T) -> Int {{\n  put(|| goes_on(x))\n  0\n}}\n\nfn goes_on[T](x: T) -> Int {{ takes(x) }}\n\nfn takes[T](x: T) -> Int {{\n  with State(|| 0) {{\n    _ = starts(x)\n    f = get()\n    hold(|| f())\n  }}\n  0\n}}\n\"#))"
+---
+read: fn() -> Int uses { Clock }
+put: ∀ A. fn(A) -> () uses { State[A] }
+even: ∀ T. fn(T) -> Int uses { State[fn() -> Int] }
+odd: ∀ T. fn(T) -> Int
+again: ∀ T, R. fn(T) -> Int uses { State[fn() -> Int uses { State[fn() -> Int uses { R }] }] }
+asks: ∀ T. fn(T) -> Int
+keep: ∀ T, E(f), R(f). fn(T, fn() -> Int fails E(f) uses { R(f) }) -> Int fails E(f) uses { State[fn() -> Int fails E(f) uses { R(f) }] }
+pack: ∀ T. fn(T) -> Int uses { State[fn() -> Int] }
+pass: ∀ T. fn(T) -> Int uses { State[fn() -> Int] }
+keep_deep: ∀ T, E(f), R(f). fn(T, fn() -> Int fails E(f) uses { R(f) }) -> Int fails E(f) uses { State[fn() -> Int uses { State[fn() -> Int fails E(f) uses { R(f) }] }] }
+pack_deep: ∀ T. fn(T) -> Int uses { State[fn() -> Int] }
+pass_deep: ∀ T. fn(T) -> Int uses { State[fn() -> Int uses { State[fn() -> Int] }] }
+hold: ∀ A. fn(A) -> () uses { Cell[A] }
+get: ∀ A. fn() -> A uses { State[A] }
+starts: ∀ T. fn(T) -> Int uses { State[fn() -> Int] }
+goes_on: ∀ T. fn(T) -> Int
+takes: ∀ T. fn(T) -> Int uses { Cell[fn() -> Int] }
+`put(|| odd(x))` infinite type: the set occurs in `{ State[fn() -> Int uses { ?e8 }] }`
+`put(|| again(x))` infinite type: the set occurs in `{ State[fn() -> Int uses { ?e7 }] }`
+`put(|| pass(x))` infinite type: the set occurs in `{ State[fn() -> Int uses { State[fn() -> Int uses { ?e20 }] }] }`
+`keep` infinite type: the set occurs in `{ State[fn() -> Int uses { State[fn() -> Int uses { ?e22 }] }] }`
+`put(|| pass_deep(x))` infinite type: the set occurs in `{ State[fn() -> Int uses { State[fn() -> Int uses { State[fn() -> Int uses { ?e24 }] }] }] }`
+`keep_deep` infinite type: the set occurs in `{ State[fn() -> Int uses { State[fn() -> Int uses { State[fn() -> Int uses { ?e26 }] }] }] }`
+`hold(|| f())` infinite type: the set occurs in `{ Cell[fn() -> Int uses { ?e25 }] }`
+--- R
+{   clock <- Clock   clock.now() }: Clock
+clock.now(): Clock
+clock.now: Clock
+clock: Clock
+{   st <- State[A]   st.set(value) }: State['0]
+st.set(value): State['0]
+st.set: State['0]
+st: State['0]
+{   put(|| odd(x))   0 }: State[fn() -> Int]
+put(|| odd(x)): State[fn() -> Int]
+{   put(|| again(x))   _ = || asks(x)   0 }: State[fn() -> Int uses { State[fn() -> Int uses { ?e7 }] }]
+put(|| again(x)): State[fn() -> Int uses { State[fn() -> Int uses { ?e7 }] }]
+again(x): State[fn() -> Int uses { State[fn() -> Int uses { ?e7 }] }]
+{   put(|| f())   _ = || pass(x)   0 }: State[fn() -> Int fails '1 uses { '2 }]
+put(|| f()): State[fn() -> Int fails '1 uses { '2 }]
+f(): '2
+{   put(|| pass(x))   0 }: State[fn() -> Int]
+put(|| pass(x)): State[fn() -> Int]
+{ keep(x, || pack(x)) }: State[fn() -> Int]
+keep(x, || pack(x)): State[fn() -> Int]
+{   put(|| {     put(|| f())     0   })   _ = || pass_deep(x)   0 }: State[fn() -> Int uses { State[fn() -> Int fails '1 uses { '2 }] }]
+put(|| {     put(|| f())     0   }): State[fn() -> Int uses { State[fn() -> Int fails '1 uses { '2 }] }]
+{     put(|| f())     0   }: State[fn() -> Int fails '1 uses { '2 }]
+put(|| f()): State[fn() -> Int fails '1 uses { '2 }]
+f(): '2
+{   put(|| pass_deep(x))   0 }: State[fn() -> Int]
+put(|| pass_deep(x)): State[fn() -> Int]
+{ keep_deep(x, || pack_deep(x)) }: State[fn() -> Int uses { State[fn() -> Int] }]
+keep_deep(x, || pack_deep(x)): State[fn() -> Int uses { State[fn() -> Int] }]
+{   c <- Cell[A]   c.hold(value) }: Cell['0]
+c.hold(value): Cell['0]
+c.hold: Cell['0]
+c: Cell['0]
+{   st <- State[A]   st.get() }: State['0]
+st.get(): State['0]
+st.get: State['0]
+st: State['0]
+{   put(|| goes_on(x))   0 }: State[fn() -> Int]
+put(|| goes_on(x)): State[fn() -> Int]
+{   with State(|| 0) {     _ = starts(x)     f = get()     hold(|| f())   }   0 }: Cell[fn() -> Int]
+with State(|| 0) {     _ = starts(x)     f = get()     hold(|| f())   }: Cell[fn() -> Int]
+{     _ = starts(x)     f = get()     hold(|| f())   }: { Cell[fn() -> Int], State[fn() -> Int] }
+starts(x): State[fn() -> Int]
+get(): State[fn() -> Int]
+hold(|| f()): Cell[fn() -> Int]

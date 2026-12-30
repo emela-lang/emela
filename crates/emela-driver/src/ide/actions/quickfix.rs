@@ -130,7 +130,7 @@ pub(super) fn quickfixes(
             diagnostic.code,
             Some(code::UNDEFINED_NAME | code::UNDEFINED_MEMBER)
         ) && !in_markup_text(tree.syntax(), span.range)
-            && let Some(name) = nearby_name(program, analysis, file, span.range)
+            && let Some(name) = nearby_name(program, analysis, file, span.range, tree.syntax())
         {
             // The name of a punned argument is also its label. A label that the callee has stays;
             // for one that it does not have (E3103), the name is what is misspelled.
@@ -703,14 +703,21 @@ fn nearby_name(
     analysis: &Analysis,
     file: FileId,
     range: TextRange,
+    root: &SyntaxNode,
 ) -> Option<String> {
     use crate::ide::complete::CompletionKind;
 
     let text = analysis.sources[file].text();
     let name = &text[range];
     let uppercase = name.chars().next()?.is_uppercase();
+    // In an opening tag only the names of attributes are offered, but this one is a variable too:
+    // one in scope at the element.
+    let at = markup_name(root, range)
+        .filter(|n| n.kind() == SyntaxKind::MARKUP_ATTR)
+        .and_then(|attribute| attribute.parent())
+        .map_or(range.start(), |element| element.text_range().start());
     let candidates: Vec<smol_str::SmolStr> =
-        crate::ide::complete::complete(program, analysis, file, range.start())
+        crate::ide::complete::complete(program, analysis, file, at)
             .into_iter()
             .filter(|c| !matches!(c.kind, CompletionKind::Keyword | CompletionKind::Label))
             .filter(|c| {

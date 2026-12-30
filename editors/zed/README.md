@@ -1,6 +1,6 @@
 # Emela for Zed
 
-A Zed extension that highlights Emela (`.emel` files) with the tree-sitter grammar in
+A Zed extension that highlights Emela (`.emel` files, and `.emelx` files with markup) with the tree-sitter grammar in
 `editors/tree-sitter-emela`. It also gives Zed the outline, bracket pairs, indentation and the
 vim-mode text objects (`af`/`if`, `ac`/`ic`). It does not start the language server yet.
 
@@ -43,6 +43,8 @@ Zed's themes know fewer captures than nvim-treesitter, so `sync-queries.sh` rena
 | `@variable.member` | `@property` |
 | `@variable.builtin` | `@variable.special` |
 | `@module` | `@type` |
+| `@tag.attribute` | `@attribute` |
+| `@tag.delimiter` | `@punctuation.bracket` |
 | `@spell` | (removed) |
 
 The other captures (`@keyword.function`, `@type.definition`, `@function.method.call` and so on)

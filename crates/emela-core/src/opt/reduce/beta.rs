@@ -7,8 +7,8 @@
 //! Theory: β reduction of the lambda calculus, expressed with a let binding
 //! Equation: let f = λp. e in C[f a] → let p0 = a0 in … let pn = an in C[e]
 //! Preconditions: f is used exactly once in the whole `let`, that use is exactly the callee of an
-//!                indirect call, the call passes one argument per parameter, the call is neither
-//!                marked `fails` nor `suspends`, the lambda's type is a function type without set
+//!                indirect call, the call passes one argument per parameter, the call is not marked
+//!                `suspends`, the lambda's type is a function type without set
 //!                type parameters (the evidence table, when the lambda takes it, is one more
 //!                parameter bound like the others), the lambda does not suspend, no
 //!                free local of its body has a finalizer-bearing type, and the expansion fits
@@ -23,8 +23,8 @@
 //! Deopt: f is used zero times or more than once, f is passed as a value, the lambda captures f
 //!        (a recursive lambda), the use is not the callee of a call, another number of arguments
 //!        (a partial application), a lambda whose type has set type parameters, a suspending
-//!        lambda, a call marked `fails` or `suspends`, a lambda
-//!        that captures a value with a finalizer, or an expansion over the budget.
+//!        lambda, a call marked `suspends`, a lambda that captures a value with a finalizer, or an
+//!        expansion over the budget.
 //! Budget: an expansion of at most `MAX_BETA_NODES` nodes, so that a call site stays small. The
 //!         rewrite removes the binding, the lambda, the call and its callee and adds one `let` per
 //!         parameter, so the size grows only if a call has more than four arguments; that case is
@@ -63,13 +63,11 @@
 //!
 //! # Call flags
 //!
-//! The reference implementation never inspected [`crate::ir::Expr::Call::fails`] or
-//! [`crate::ir::Expr::Call::suspends`]. This port requires both to be false and deopts otherwise.
 //! An indirect call may be marked `suspends` while its type over-approximates the callee and the
 //! lambda itself does not suspend ([`crate::ir::Expr::Lambda`]); expanding it would remove a
-//! suspension marker from the caller's body. A call marked `fails` likewise carries a result check
-//! that the expansion does not have. Both flags are conservative over-approximations, so leaving
-//! the call alone is always sound, and the tests fix the choice.
+//! suspension marker from the caller's body, so it is a deopt. A call marked `fails` is expanded:
+//! a `Fail` of the body goes to the innermost `escape` around it, which is the one that caught the
+//! failure of the call, because the arguments stay outside the body.
 //!
 //! The budget is β's own (`MAX_BETA_NODES`), not δ's: the two rules land independently and must
 //! not share a constant.
@@ -240,17 +238,11 @@ fn fits(m: &Module, e: &Expr) -> bool {
     let Some(call) = beta_call(body, *f) else {
         return false;
     };
-    let Expr::Call {
-        args,
-        fails,
-        suspends,
-        ..
-    } = call
-    else {
+    let Expr::Call { args, suspends, .. } = call else {
         unreachable!("`beta_call` found a call")
     };
-    // The expansion has no call, so it has no result check and no suspension marker to move.
-    if *fails || *suspends {
+    // The expansion has no call, so it has no suspension marker.
+    if *suspends {
         return false;
     }
     // A partial application (or a call the type checker would reject) is left alone.
@@ -585,10 +577,10 @@ mod tests {
         assert_eq!(crate::ir::verify::verify(&m), Ok(()));
     }
 
-    /// A call node marked `fails` or `suspends` is left alone, even when its lambda is pure: the
-    /// expansion would drop a result check or a suspension marker.
+    /// A call marked `fails` is expanded. One marked `suspends` is left alone, even when its lambda
+    /// is pure: the expansion would drop the marker.
     #[test]
-    fn marked_calls_deopt() {
+    fn only_a_call_marked_suspends_deopts() {
         for (fails, suspends) in [(true, false), (false, true)] {
             let mut m = Module::new();
             let (x, ty) = one_param(&mut m);
@@ -607,12 +599,12 @@ mod tests {
             assert_eq!(
                 stats,
                 RuleStats {
-                    applied: 0,
-                    deopt: 1
+                    applied: fails.into(),
+                    deopt: suspends.into()
                 },
                 "fails: {fails}, suspends: {suspends}"
             );
-            assert_eq!(m.functions[g].body, before, "a deopt changes nothing");
+            assert_eq!(m.functions[g].body == before, suspends);
         }
     }
 

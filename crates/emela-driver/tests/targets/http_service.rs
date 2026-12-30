@@ -841,8 +841,8 @@ fn have_wasmtime() -> bool {
 
 /// The same requests give the same responses and the same output on JS (`serve.mjs`) and on WASM
 /// (`wasmtime serve`, `[target.wasm.output]`, `[target.wasm.run]`). Only the order of the response
-/// headers may differ (`[lib.http-service]`), so they are compared sorted, and the authority of
-/// `url`, which `wasmtime serve` does not give.
+/// headers and the authority of `url` can differ (`[lib.http-service]`). The headers are
+/// compared sorted. The WASM host may supply the request authority or leave it empty.
 #[test]
 fn wasm_serves_the_same_as_js() {
     if !have_wasmtime() {
@@ -895,11 +895,14 @@ fn wasm_serves_the_same_as_js() {
     let _ = std::fs::remove_dir_all(&wasm);
 
     assert_eq!(wasm_responses, js_responses);
-    // `wasmtime serve` gives no authority, so `url` has an empty one there (`[lib.http-service]`).
-    assert_eq!(
-        wasm_lines,
-        js_lines.replace("http://127.0.0.1:PORT/", "http:///")
-    );
+    // Wasmtime 52 supplies the same authority as JS. Wasmtime 49 leaves it empty
+    // on every request. Compare the entire trace in either case.
+    if wasm_lines != js_lines {
+        assert_eq!(
+            wasm_lines,
+            js_lines.replace("http://127.0.0.1:PORT/", "http:///")
+        );
+    }
     insta::assert_snapshot!(format!("{js_responses}---\n{js_lines}"));
 }
 
@@ -1181,21 +1184,32 @@ fn wasm_answers_before_spawned_tasks() {
         .args(["serve", "-S", "p3=y,cli=y", "--addr", "127.0.0.1:0"])
         .arg(entry.unwrap());
     let served = Served::start(wasmtime, wasm.join("served.log"));
+    // Observe the order at the client. Starting the first request on a busy host
+    // can itself take longer than the task sleeps.
     let script = format!(
-        r#"const started = Date.now();
+        r#"import {{ readFileSync }} from "node:fs";
 const res = await fetch({:?} + "/a");
-console.log(res.status, await res.text(), Date.now() - started < 400);
+const body = await res.text();
+console.log(res.status, body, !readFileSync("served.log", "utf8").includes("after /a"));
 "#,
         served.base
     );
     let out = Command::new("node")
+        .current_dir(&wasm)
         .arg("--input-type=module")
         .arg("-e")
         .arg(script)
         .output()
         .expect("cannot start node");
-    std::thread::sleep(std::time::Duration::from_millis(800));
-    let lines = served.program_lines();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let started = std::time::Instant::now();
+    let lines = loop {
+        let lines = served.program_lines();
+        if lines.contains("after /a\n") || started.elapsed().as_secs() >= 5 {
+            break lines;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
     drop(served);
     let _ = std::fs::remove_dir_all(&wasm);
     assert_eq!(text(&out.stdout), "200 ok /a true\n");

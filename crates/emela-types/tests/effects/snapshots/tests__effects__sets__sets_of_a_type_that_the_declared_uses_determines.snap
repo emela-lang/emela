@@ -1,0 +1,35 @@
+---
+source: crates/emela-types/tests/effects/sets.rs
+expression: "render_effects(r#\"\nerror Late\n\nerror Oops\n\neffect Cell[A] {\n  fn put(value: A) -> ()\n}\n\neffect Slot[A] {\n  fn take() -> A\n}\n\neffect Clock {\n  fn now() -> Int\n}\n\nfn put[A](value: A) -> () uses { Cell[A] } {\n  cell <- Cell[A]\n  cell.put(value)\n}\n\nfn taken[A]() -> A uses { Slot[A] } {\n  slot <- Slot[A]\n  slot.take()\n}\n\nfn moved() -> () uses { Cell[fn() -> Int], Slot[fn() -> Int uses { Clock }] } {\n  f = taken()\n  put(f)\n}\n\nfn moved_in_a_list() -> () uses { Cell[List[fn() -> Int]], Slot[fn() -> Int uses { Clock }] } {\n  put([taken()])\n}\n\nfn may_fail_otherwise() -> () uses { Cell[fn() -> Int fails Late], Slot[fn() -> Int fails Oops] } {\n  put(taken())\n}\n\nfn fits() -> () uses { Cell[fn() -> Int uses { Clock }], Slot[fn() -> Int uses { Clock }] } {\n  put(taken())\n}\n\"#)"
+---
+put: ∀ A. fn(A) -> () uses { Cell[A] }
+taken: ∀ A. fn() -> A uses { Slot[A] }
+moved: fn() -> () uses { Cell[fn() -> Int], Slot[fn() -> Int uses { Clock }] }
+moved_in_a_list: fn() -> () uses { Cell[List[fn() -> Int]], Slot[fn() -> Int uses { Clock }] }
+may_fail_otherwise: fn() -> () uses { Cell[fn() -> Int fails Late], Slot[fn() -> Int fails Oops] }
+fits: fn() -> () uses { Cell[fn() -> Int uses { Clock }], Slot[fn() -> Int uses { Clock }] }
+`taken()` effect set mismatch: expected `uses { Clock }`, found `uses {}`
+`taken()` effect set mismatch: expected `uses { Clock }`, found `uses {}`
+`taken()` error set mismatch: expected `fails Oops`, found `fails Late`
+--- R
+{   cell <- Cell[A]   cell.put(value) }: Cell['0]
+cell.put(value): Cell['0]
+cell.put: Cell['0]
+cell: Cell['0]
+{   slot <- Slot[A]   slot.take() }: Slot['0]
+slot.take(): Slot['0]
+slot.take: Slot['0]
+slot: Slot['0]
+{   f = taken()   put(f) }: { Cell[fn() -> Int], Slot[fn() -> Int] }
+taken(): Slot[fn() -> Int]
+put(f): Cell[fn() -> Int]
+{   put([taken()]) }: { Cell[List[fn() -> Int]], Slot[fn() -> Int] }
+put([taken()]): { Cell[List[fn() -> Int]], Slot[fn() -> Int] }
+[taken()]: Slot[fn() -> Int]
+taken(): Slot[fn() -> Int]
+{   put(taken()) }: { Cell[fn() -> Int fails Late], Slot[fn() -> Int fails Late] }
+put(taken()): { Cell[fn() -> Int fails Late], Slot[fn() -> Int fails Late] }
+taken(): Slot[fn() -> Int fails Late]
+{   put(taken()) }: { Cell[fn() -> Int uses { Clock }], Slot[fn() -> Int uses { Clock }] }
+put(taken()): { Cell[fn() -> Int uses { Clock }], Slot[fn() -> Int uses { Clock }] }
+taken(): Slot[fn() -> Int uses { Clock }]

@@ -252,6 +252,7 @@ mod tests {
         ("Rootstock.Kernel", "is_interruption"),
         ("Rootstock.Kernel", "recast"),
         ("Rootstock.Kernel", "add_note"),
+        ("Rootstock.Kernel", "copy"),
         ("Rootstock.Kernel", "marks"),
         ("Rootstock.Kernel", "when_done"),
         ("Rootstock.Kernel", "cancel"),

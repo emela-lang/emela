@@ -39,18 +39,7 @@ name_outside: fn() -> Int
       tasks.start(|| boom())
       ()
     }` CapabilityLeak { cap: "tasks", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 366..371 }) }
-`{
-  if depth > 0 {
-    tasks <- Tasks
-    tasks.start(|| {
-      spawn_tree(depth - 1)
-      boom()
-    })
-    ()
-  } else {
-    ()
-  }
-}` effect set mismatch: expected `uses {}`, found `uses { Tasks[Boom, {}] }`
+`tasks` effect set mismatch: expected `uses {}`, found `uses { Tasks[Boom, {}] }`
 `|| a.join()` CapabilityLeak { cap: "tasks", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 819..824 }) }
 `Tasks` CapabilityLeak { cap: "Tasks", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 944..949 }) }
 `{ inner }` CapabilityLeak { cap: "inner", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 1174..1179 }) }

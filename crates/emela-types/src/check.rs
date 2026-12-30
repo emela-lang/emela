@@ -16,6 +16,7 @@ use rustc_hash::FxHashMap;
 use smol_str::SmolStr;
 
 use crate::body::{BodyInfer, HandlerFacts};
+use crate::check::known::KnownTypes;
 use crate::check::program_types::ProgramTypes;
 use crate::check::scc::strongly_connected;
 use crate::decl::builtin::Builtins;
@@ -29,6 +30,7 @@ mod const_cycle;
 pub(crate) mod entry_main;
 pub(crate) mod export;
 mod host_use;
+pub(crate) mod known;
 pub(crate) mod program_types;
 mod public_absence;
 mod scc;
@@ -53,6 +55,24 @@ pub fn check_program(program: &Program) -> ProgramTypes {
 }
 
 pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramTypes {
+    check(program, options, None)
+}
+
+/// [`check_program_with`], but takes what is in the bodies of the bundled core from `known`, made
+/// from an earlier check, instead of inferring it again. The tables then have nothing for the
+/// expressions in the core, so this is for what does not look into it: not for lowering.
+///
+/// If `program` does not read the modules of the core that `known` was made from, infers
+/// everything.
+pub fn check_program_knowing(
+    program: &Program,
+    options: &CheckOptions,
+    known: &KnownTypes,
+) -> ProgramTypes {
+    check(program, options, Some(known))
+}
+
+fn check(program: &Program, options: &CheckOptions, known: Option<&KnownTypes>) -> ProgramTypes {
     let mut closed: FxHashMap<DefId, EffectContext> = FxHashMap::default();
     if let Some(main) = options.main {
         closed.insert(main, EffectContext::Main);
@@ -128,6 +148,7 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
         layer_ty_args: ArenaMap::default(),
         layer_members: ArenaMap::default(),
         layer_cap_args: ArenaMap::default(),
+        has_core: true,
         traits,
         diags,
     };
@@ -135,7 +156,10 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
     let mut waiting_parts = Vec::new();
     let mut non_suspending_bodies = Vec::new();
     let mut non_patterns = Vec::new();
-    for group in groups(program, &sigs) {
+    if let Some(known) = known {
+        types.has_core = !known.add_to(program, &mut sigs, &mut types, &mut waiting_parts);
+    }
+    for group in groups(program, &sigs, types.has_core) {
         let mut infer = body_infer(program, &types, &sigs, &closed, &builtins);
         for &def in &group {
             if sigs.get(def).is_none() {
@@ -267,12 +291,17 @@ fn body_infer<'a>(
 
 /// Orders the definitions to infer (fns with bodies, consts, handlers, layers, trait default
 /// implementations and impl functions with signatures) into groups that refer to each other,
-/// callees first.
-fn groups(program: &Program, sigs: &Signatures) -> Vec<Vec<DefId>> {
+/// callees first. Without `core`, only the layers of the bundled core: [`KnownTypes`] has the
+/// rest.
+fn groups(program: &Program, sigs: &Signatures, core: bool) -> Vec<Vec<DefId>> {
+    let is_core = |def: DefId| in_core(program, &program.defs[def].module);
+    let is_known =
+        |def: DefId| !core && is_core(def) && !matches!(program.item(def), Some(Item::Layer(_)));
     let nodes: Vec<DefId> = program
         .defs
         .iter()
         .map(|(def, _)| def)
+        .filter(|&def| !is_known(def))
         .filter(|&def| match program.item(def) {
             Some(Item::Fn(item)) => item.body.is_some(),
             Some(Item::TraitFn(item)) => item.body.is_some() && sigs.get(def).is_some(),

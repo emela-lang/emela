@@ -1,0 +1,53 @@
+---
+source: crates/emela-types/tests/effects/type_params.rs
+expression: "render(r#\"\neffect Sink[A] {\n  fn put(value: A) -> ()\n}\n\neffect Cell[A] {\n  fn keep(value: A) -> ()\n}\n\nfn sink[A](value: A) -> () uses { Sink[A] } {\n  s <- Sink[A]\n  s.put(value)\n}\n\nfn keep[A](value: A) -> () uses { Cell[A] } {\n  c <- Cell[A]\n  c.keep(value)\n}\n\nfn inside[T](x: T) -> () {\n  keep(|| sink(x))\n  deeper(x)\n}\n\nfn deeper[U](y: U) -> () { inside([y]) }\n\nfn kept[T](x: T) -> () {\n  keep(x)\n  wrapped(x)\n}\n\nfn wrapped[U](y: U) -> () { kept(|| sink(y)) }\n\nfn called(f: fn() -> ()) -> () {\n  keep(f)\n  recalled(f)\n}\n\nfn recalled(g: fn() -> ()) -> () { called(|| keep(g)) }\n\nfn there[T](x: T) -> () {\n  back([x])\n  keep(|| back(x))\n}\n\nfn back[U](y: U) -> () {\n  there([y])\n  sink(y)\n}\n\"#)"
+---
+sink: ∀ A. fn(A) -> () uses { Sink[A] }
+  value: '0
+keep: ∀ A. fn(A) -> () uses { Cell[A] }
+  value: '0
+inside: ∀ T. fn(T) -> () uses { Cell[fn() -> () uses { Sink[T] }] }
+  x: '0
+deeper: ∀ U. fn(U) -> ()
+  y: '0
+kept: ∀ T. fn(T) -> () uses { Cell[T] }
+  x: '0
+wrapped: ∀ U. fn(U) -> ()
+  y: '0
+called: ∀ E(f), R(f). fn(fn() -> () fails E(f) uses { R(f) }) -> () fails E(f) uses { Cell[fn() -> () fails E(f) uses { R(f) }] }
+  f: fn() -> () fails '0 uses { '1 }
+recalled: ∀ E(g), R(g). fn(fn() -> () fails E(g) uses { R(g) }) -> () fails E(g)
+  g: fn() -> () fails '0 uses { '1 }
+there: ∀ T. fn(T) -> () uses { Sink[List[T]], Cell[fn() -> () uses { Sink[T] }] }
+  x: '0
+back: ∀ U. fn(U) -> () uses { Sink[U] }
+  y: '0
+`inside` effect set mismatch: expected `uses { Cell[fn() -> () uses { Sink[T] }] }`, found `uses { Cell[fn() -> () uses { Sink[List[U]] }] }`
+`kept` effect set mismatch: expected `uses { Cell[T] }`, found `uses { Cell[fn() -> () uses { Sink[U] }] }`
+`called` effect set mismatch: expected `uses { Cell[fn() -> () fails E(f) uses { R(f) }] }`, found `uses { Cell[fn() -> () uses { Cell[fn() -> () fails E(g) uses { R(g) }] }] }`
+`keep(|| back(x))` infinite type: the set occurs in `{ Sink['0], Cell[fn() -> () uses { ?e11 }] }`
+`there` effect set mismatch: expected `uses { Sink[List[T]] }`, found `uses { Sink[List[List[U]]] }`
+--- R
+{   s <- Sink[A]   s.put(value) }: Sink['0]
+s.put(value): Sink['0]
+s.put: Sink['0]
+s: Sink['0]
+{   c <- Cell[A]   c.keep(value) }: Cell['0]
+c.keep(value): Cell['0]
+c.keep: Cell['0]
+c: Cell['0]
+{   keep(|| sink(x))   deeper(x) }: Cell[fn() -> () uses { Sink['0] }]
+keep(|| sink(x)): Cell[fn() -> () uses { Sink['0] }]
+sink(x): Sink['0]
+{   keep(x)   wrapped(x) }: Cell['0]
+keep(x): Cell['0]
+sink(y): Sink['0]
+{   keep(f)   recalled(f) }: Cell[fn() -> () fails '0 uses { '1 }]
+keep(f): Cell[fn() -> () fails '0 uses { '1 }]
+keep(g): Cell[fn() -> () fails '0 uses { '1 }]
+{   back([x])   keep(|| back(x)) }: { Sink[List['0]], Cell[fn() -> () uses { Sink['0] }] }
+back([x]): Sink[List['0]]
+keep(|| back(x)): Cell[fn() -> () uses { Sink['0] }]
+back(x): Sink['0]
+{   there([y])   sink(y) }: Sink['0]
+sink(y): Sink['0]

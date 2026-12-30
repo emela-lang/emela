@@ -1,0 +1,49 @@
+---
+source: crates/emela-core/tests/mono.rs
+expression: "parts(&m, &[\"Describe.describe\", \"fn last[\", \"fn run[\"])"
+---
+fn last[Int](n%0: Int, x%1: Int) -> String {
+  if (n%0 ==[Int] 0) {
+    Describe.describe[Int](x%1, 0)
+  } else {
+    last[String]((n%0 -[Int] 1), "s")
+  }
+}
+
+fn run[{fails}, {}](n%0: Int, f%1: fn() -> Int fails ev) -> Int fails {
+  loop(n%2: Int = n%0, f%3: fn() -> Int fails ev = f%1) {
+    if (n%2 ==[Int] 0) {
+      let x%4: Int = (f%3)(provide(;))?
+      (x%4 +[Int] 1)
+    } else {
+      recur((n%2 -[Int] 1), fn(ev%5: evidence) -> Int fails {
+        let k%6: Int = (f%3)(ev%5)?
+        fail Boom.Boom(n: k%6)
+      })
+    }
+  }
+}
+
+fn Describe.describe[Int](self%0: Int, n%1: Int) -> String {
+  String: Describe.describe("a value", (n%1 +[Int] 1))
+}
+
+fn last[String](n%0: Int, x%1: String) -> String {
+  loop(n%2: Int = n%0, x%3: String = x%1) {
+    if (n%2 ==[Int] 0) {
+      String: Describe.describe(x%3, 0)
+    } else {
+      recur((n%2 -[Int] 1), "s")
+    }
+  }
+}
+
+fn String: Describe.describe(self%0: String, n%1: Int) -> String {
+  loop(self%2: String = self%0, n%3: Int = n%1) {
+    if (n%3 ==[Int] 0) {
+      self%2
+    } else {
+      recur(self%2, (n%3 -[Int] 1))
+    }
+  }
+}

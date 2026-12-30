@@ -25,6 +25,7 @@ use support::lower_files_with;
 /// - β: `f` is a linear lambda called once;
 /// - η: `g` is a wrapper called twice, so β leaves it to η, and its callee is recursive (a loop),
 ///   which δ does not expand;
+/// - escape, sink: `positive` fails with the error it is given, and its caller handles it;
 /// - ι: the `Some(1)` match selects its arm;
 /// - rebuild: `turn` puts the pair together again that it took apart;
 /// - δ: the direct call `double(21)` is expanded;
@@ -35,6 +36,12 @@ const PROGRAM: &[(&str, &str)] = &[(
     "\
 fn double(x: Int) -> Int {
   x + x
+}
+
+error Low(at: Int)
+
+fn positive(x: Int, e: Low) -> Int fails Low {
+  if x > 0 { x } else { fail e }
 }
 
 fn countdown(n: Int) -> Int {
@@ -62,6 +69,7 @@ fn main() {
   dbg(turn((3, 4)) match {
     (a, _) -> a
   })
+  dbg(positive(3, Low(at: 4)) escape { Low(at:) -> at })
   dbg(1 + 2)
   dbg(True && (1 < 2))
 }
@@ -96,12 +104,11 @@ fn prepared() -> (Module, CoreFns) {
     (m, ids)
 }
 
-/// Lowers a fresh module and runs the pipeline with `rules` and the default fusion laws.
-fn run_rules(rules: Rules) -> Stats {
-    let (mut m, ids) = prepared();
+/// Runs the pipeline with `rules` and the default fusion laws.
+fn run_rules(mut m: Module, ids: &CoreFns, rules: Rules) -> Stats {
     run_with(
         &mut m,
-        &ids,
+        ids,
         Options {
             rules,
             ..Options::default()
@@ -117,6 +124,8 @@ fn default_rules_are_every_implemented_rule() {
     assert!(default.zeta, "{default:?}");
     assert!(default.beta, "{default:?}");
     assert!(default.eta, "{default:?}");
+    assert!(default.escape, "{default:?}");
+    assert!(default.sink, "{default:?}");
     assert!(default.iota, "{default:?}");
     assert!(default.rebuild, "{default:?}");
     assert!(default.delta, "{default:?}");
@@ -143,6 +152,8 @@ fn counter(stats: &Stats, name: &str) -> u32 {
         "zeta" => stats.zeta,
         "beta" => stats.beta,
         "eta" => stats.eta,
+        "escape" => stats.escape,
+        "sink" => stats.sink,
         "iota" => stats.iota,
         "rebuild" => stats.rebuild,
         "delta" => stats.delta,
@@ -156,9 +167,10 @@ fn counter(stats: &Stats, name: &str) -> u32 {
 /// no longer has a shape on the corpus must be noticed instead of silently doing nothing.
 #[test]
 fn every_implemented_rule_fires_on_the_corpus() {
-    let stats = run_rules(Rules::default());
+    let (m, ids) = prepared();
+    let stats = run_rules(m, &ids, Rules::default());
     for name in [
-        "zeta", "beta", "eta", "iota", "rebuild", "delta", "fold", "algebra",
+        "zeta", "beta", "eta", "escape", "sink", "iota", "rebuild", "delta", "fold", "algebra",
     ] {
         assert!(
             counter(&stats, name) > 0,
@@ -176,20 +188,23 @@ type TurnOff = fn(&mut Rules);
 /// the pipeline converging and leaves that rule's counter at zero.
 #[test]
 fn each_implemented_rule_can_be_turned_off() {
-    let cases: [(&str, TurnOff); 8] = [
+    let cases: [(&str, TurnOff); 10] = [
         ("zeta", |r| r.zeta = false),
         ("beta", |r| r.beta = false),
         ("eta", |r| r.eta = false),
+        ("escape", |r| r.escape = false),
+        ("sink", |r| r.sink = false),
         ("iota", |r| r.iota = false),
         ("rebuild", |r| r.rebuild = false),
         ("delta", |r| r.delta = false),
         ("fold", |r| r.fold = false),
         ("algebra", |r| r.algebra = false),
     ];
+    let (m, ids) = prepared();
     for (name, turn_off) in cases {
         let mut rules = Rules::default();
         turn_off(&mut rules);
-        let stats = run_rules(rules);
+        let stats = run_rules(m.clone(), &ids, rules);
         assert_eq!(
             counter(&stats, name),
             0,
@@ -209,16 +224,18 @@ fn each_implemented_rule_can_be_turned_off() {
 /// move.
 #[test]
 fn rules_none_turns_every_reduction_off() {
-    let stats = run_rules(Rules::none());
+    let (mut m, ids) = prepared();
+    let stats = run_rules(m.clone(), &ids, Rules::none());
     assert_eq!(stats.zeta, 0, "{stats:?}");
     assert_eq!(stats.beta, 0, "{stats:?}");
     assert_eq!(stats.eta, 0, "{stats:?}");
+    assert_eq!(stats.escape, 0, "{stats:?}");
+    assert_eq!(stats.sink, 0, "{stats:?}");
     assert_eq!(stats.iota, 0, "{stats:?}");
     assert_eq!(stats.delta, 0, "{stats:?}");
     assert_eq!(stats.constant, 0, "{stats:?}");
     assert_eq!(stats.algebra, 0, "{stats:?}");
     assert!(stats.passes >= 1, "{stats:?}");
-    let (mut m, ids) = prepared();
     let stats = opt::run_with(
         &mut m,
         &ids,

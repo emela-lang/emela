@@ -19,10 +19,8 @@
 //! # Representation
 //!
 //! Lowering records `Std.Array.map` and `Std.Array.fold` as [`CoreFn::ArrayMap`] and
-//! [`CoreFn::ArrayFold`] ([`crate::lower`]'s `core_fn`). Both functions are marked as failing in
-//! the IR — their function parameter is effect-polymorphic, so a call to the parameter may fail —
-//! and δ never copies a function that fails, so recording the identities changes no other pass's
-//! decision: the call stays a call, and the laws can match it by identity, never by name.
+//! [`CoreFn::ArrayFold`] ([`crate::lower`]'s `core_fn`). δ never copies a recorded function, so the
+//! call stays a call, and the laws can match it by identity, never by name.
 //!
 //! `Std.Map` has no `map` and no law here. It has `map_values`, whose call shape is a different
 //! one (three value type parameters, a three-parameter fold step), and it rebuilds a tree rather

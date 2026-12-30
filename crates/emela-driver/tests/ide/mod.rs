@@ -4,3 +4,4 @@ mod actions;
 mod completion;
 mod ide_docs;
 mod navigation;
+mod rename;

@@ -1,0 +1,39 @@
+---
+source: crates/emela-types/tests/effects/sets.rs
+expression: "render_effects(&format!(r#\"{FUNCTION_STATE}\nfn smaller_first(\n  f: fn() -> () uses {{ State[fn() -> Int], State[fn() -> Int uses {{ Clock }}] }},\n) -> () {{ _ = f }}\n\nfn larger_first(\n  f: fn() -> () uses {{ State[fn() -> Int uses {{ Clock }}], State[fn() -> Int] }},\n) -> () {{ _ = f }}\n\nfn picks[T](x: T) -> Int {{\n  smaller_first(|| put(|| ticks(x)))\n  0\n}}\n\nfn ticks[T](x: T) -> Int {{\n  _ = || picks(x)\n  read()\n}}\n\nfn outer[T](x: T) -> Int {{\n  put(|| inner(x))\n  0\n}}\n\nfn inner[T](x: T) -> Int {{\n  g = || put(|| 5)\n  larger_first(g)\n  g()\n  later(x)\n}}\n\nfn later[T](x: T) -> Int {{ more(x) }}\n\nfn more[T](x: T) -> Int {{\n  _ = || outer(x)\n  read()\n}}\n\"#))"
+---
+read: fn() -> Int uses { Clock }
+put: ∀ A. fn(A) -> () uses { State[A] }
+smaller_first: ∀ E(f). fn(fn() -> () fails E(f) uses { State[fn() -> Int fails {} uses {}], State[fn() -> Int fails {} uses { Clock }] }) -> () fails E(f)
+larger_first: ∀ E(f). fn(fn() -> () fails E(f) uses { State[fn() -> Int fails {} uses { Clock }], State[fn() -> Int fails {} uses {}] }) -> () fails E(f)
+picks: ∀ T. fn(T) -> Int
+ticks: ∀ T. fn(T) -> Int uses { Clock }
+outer: ∀ T. fn(T) -> Int uses { State[fn() -> Int uses { Clock, State[fn() -> Int uses { Clock }] }] }
+inner: ∀ T. fn(T) -> Int uses { Clock, State[fn() -> Int uses { Clock }] }
+later: ∀ T. fn(T) -> Int uses { Clock }
+more: ∀ T. fn(T) -> Int uses { Clock }
+--- R
+{   clock <- Clock   clock.now() }: Clock
+clock.now(): Clock
+clock.now: Clock
+clock: Clock
+{   st <- State[A]   st.set(value) }: State['0]
+st.set(value): State['0]
+st.set: State['0]
+st: State['0]
+put(|| ticks(x)): State[fn() -> Int uses { Clock }]
+ticks(x): Clock
+{   _ = || picks(x)   read() }: Clock
+read(): Clock
+{   put(|| inner(x))   0 }: State[fn() -> Int uses { Clock, State[fn() -> Int uses { Clock }] }]
+put(|| inner(x)): State[fn() -> Int uses { Clock, State[fn() -> Int uses { Clock }] }]
+inner(x): { Clock, State[fn() -> Int uses { Clock }] }
+{   g = || put(|| 5)   larger_first(g)   g()   later(x) }: { Clock, State[fn() -> Int uses { Clock }] }
+put(|| 5): State[fn() -> Int uses { Clock }]
+g(): State[fn() -> Int uses { Clock }]
+later(x): Clock
+{ more(x) }: Clock
+more(x): Clock
+{   _ = || outer(x)   read() }: Clock
+outer(x): State[fn() -> Int uses { Clock, State[fn() -> Int uses { Clock }] }]
+read(): Clock

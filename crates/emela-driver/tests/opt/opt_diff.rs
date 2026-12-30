@@ -675,3 +675,5 @@ fn report(failures: &[String]) {
         panic!("\n{text}");
     }
 }
+
+mod generated;

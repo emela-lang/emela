@@ -155,7 +155,7 @@ fn public_roots_remain_available_to_external_backends() {
 
 #[test]
 fn self_tail_calls_come_out_as_loops() {
-    // Lowering loopifies once for every backend (spec 16.3).
+    // Lowering loopifies for every backend (`[target.tail-call]`).
     let m = lower_files(&[(
         "main.emel",
         "fn main() -> Int { count(10, 0) }\n\nfn count(n: Int, acc: Int) -> Int {\n  if n == 0 { acc } else { count(n - 1, acc + 1) }\n}\n",
@@ -333,6 +333,23 @@ fn std_that_does_not_wait_lowers_without_the_scheduler() {
     if let Err(errors) = try_lower_with_off(&files, Roots::All, &modules, bundled) {
         panic!("{errors:#?}");
     }
+}
+
+/// `Cause.raise` calls the scheduler, also in a program that imports nothing else that needs it.
+#[test]
+fn raising_a_cause_reads_the_scheduler() {
+    let main = "\
+import Std.Cause
+import Std.Cause.{Cause}
+
+fn again(c: Cause[{}]) -> Int { Cause.raise(c) }
+
+fn main() {
+  dbg(List.length([again]))
+}
+";
+    let m = dump(&lower_files(&[("main.emel", main)]));
+    assert!(m.contains("Rootstock.Scheduler.renew"), "{m}");
 }
 
 /// `for` is lowered to definitions of `Std.Generator`, which a program need not import.
