@@ -370,7 +370,8 @@ fn provide_expr(p: &mut Parser<'_>) {
 }
 
 /// `provide { ... }` where `provide` is a name, because the module does not enable the feature
-/// `dyn-handler`. No statement and no body of an arm starts with a name followed by `{`, so this
+/// `dyn-handler`. No statement, no body of an arm and no
+/// expression in parentheses starts with a name followed by `{`, so this
 /// changes no program without a syntax error. Validation reports it (E1109). Returns whether it
 /// was read.
 fn disabled_provide(p: &mut Parser<'_>) -> bool {
@@ -824,7 +825,9 @@ fn paren_expr(p: &mut Parser<'_>) -> SyntaxKind {
     let mut trailing_comma = false;
     while !p.at(R_PAREN) && !p.at_eof() {
         count += 1;
-        expr(p);
+        if !disabled_provide(p) {
+            expr(p);
+        }
         trailing_comma = p.eat(COMMA);
         if !trailing_comma {
             break;

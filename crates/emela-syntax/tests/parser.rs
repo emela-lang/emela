@@ -405,6 +405,14 @@ pub dyn handler Logged[S](name: S) -> Files fails Boom {
         .collect();
     let experimental = ["Fixed", "dyn", "dyn", "provide", "Fixed", "dyn", "provide"];
     assert_eq!(reported, experimental.map(|text| ("E1109", text)));
+
+    // In parentheses, which are no provide position of their own.
+    let src = "dyn handler One() -> Reader {\n  (provide { fn read() { 1 } })\n}\n";
+    let (with, without) = (parse_with(src, DYN_HANDLER), parse(src));
+    assert!(with.diagnostics().is_empty(), "{}", with.debug_dump());
+    assert_eq!(nodes(&with), nodes(&without));
+    let codes = without.diagnostics().iter().map(|d| d.code.as_str());
+    assert_eq!(codes.collect::<Vec<_>>(), ["E1109", "E1109"]);
 }
 
 /// `provide` is a reserved word only with the feature `dyn-handler` (`[kw.reserved]`), and `dyn` is
