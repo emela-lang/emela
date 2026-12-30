@@ -876,7 +876,9 @@ impl BodyInfer<'_> {
     /// W4201 for the items `X by S` of the `with` `expr` whose X neither the body nor the
     /// requirements of another item have (`[effect.label]`). An item that a later one overrides
     /// counts by its X as the others do. Only when the body's R has no hidden set
-    /// (`f()` with `f`'s R a set parameter), which may have X.
+    /// (`f()` with `f`'s R a set parameter), which may have X. An X with an error in its type
+    /// arguments (`State[]`, `State[List[]]`), or the same effect with one in the body or in a
+    /// requirement, may be a match and is not reported.
     fn unused_providers(
         &mut self,
         expr: ExprId,
@@ -903,6 +905,15 @@ impl BodyInfer<'_> {
             .collect();
         for (origin, x, owner) in items {
             let x = [x.map_args(|a| self.ctx.resolve(a))];
+            let mut rows = deps.iter().chain([body]);
+            if has_error_arg(&x[0])
+                || rows.any(|r| {
+                    r.effect_tags()
+                        .any(|t| t.def == x[0].def && has_error_arg(t))
+                })
+            {
+                continue;
+            }
             let used = body.elems().iter().any(|e| self.on_own_effect(e, &x))
                 || entries.iter().zip(deps).any(|(entry, deps)| {
                     entry.origin != origin
@@ -927,4 +938,13 @@ impl BodyInfer<'_> {
             });
         }
     }
+}
+
+/// Whether a type argument of `tag`, or a type inside one, is an error.
+fn has_error_arg(tag: &Tag) -> bool {
+    let mut found = false;
+    for arg in &tag.args {
+        arg.visit(&mut |t| found |= matches!(t, Ty::Error));
+    }
+    found
 }
