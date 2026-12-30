@@ -116,6 +116,7 @@ fn errors_are_classified_like_js_and_c() {
     dbg(outcome(|| { _ = fs.list_directory("e/missing") }))
     dbg(outcome(|| { _ = fs.list_directory("e/f.txt") }))
     dbg(outcome(|| fs.create_directory("e/f.txt")))
+    dbg(outcome(|| fs.create_directory("e/f.txt/")))
     dbg(outcome(|| fs.create_directory("e/f.txt/x")))
     dbg(outcome(|| fs.remove("e/missing")))
     dbg(outcome(|| fs.remove("e")))"#;
@@ -130,9 +131,32 @@ fn errors_are_classified_like_js_and_c() {
         run.stderr,
         "\"FileNotFound\"\n\"IsADirectory\"\n\"FileNotFound\"\n\"FileNotFound\"\n\
          \"IsADirectory\"\n\"FileNotFound\"\n\"IsADirectory\"\n\"FileNotFound\"\n\
-         \"NotADirectory\"\n\"NotADirectory\"\n\"NotADirectory\"\n\"FileNotFound\"\n\
+         \"NotADirectory\"\n\"NotADirectory\"\n\"NotADirectory\"\n\"NotADirectory\"\n\"FileNotFound\"\n\
          \"DirectoryNotEmpty\"\n"
     );
+}
+
+/// `create_directory` on a dangling or looping link is NotADirectory (#1412).
+#[cfg(unix)]
+#[test]
+fn create_directory_on_links_is_not_a_directory() {
+    use std::os::unix::fs::symlink;
+
+    let src = format!(
+        "{FS_IMPORTS}\n\n{ERROR_NAME}\n\nfn main() {{\n  with SystemFileSystem {{\n    fs <- FileSystem\n    dbg(error_name(|| fs.create_directory(\"dangling\")))\n    dbg(error_name(|| fs.create_directory(\"loop\")))\n  }}\n}}\n"
+    );
+    let Some((run, _)) = run_fs_prepared(
+        "fs-create-on-links",
+        |dir| {
+            symlink("nowhere", dir.join("dangling")).unwrap();
+            symlink("loop", dir.join("loop")).unwrap();
+        },
+        &src,
+    ) else {
+        return;
+    };
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.stderr, "\"NotADirectory\"\n\"NotADirectory\"\n");
 }
 
 /// `[async-lower][method]descriptor.open-at` receives its parameters through a canonical ABI
