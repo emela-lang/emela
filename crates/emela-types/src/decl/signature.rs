@@ -24,6 +24,7 @@ use crate::ty::{
     caps_in, is_quantified, substitute,
 };
 
+#[derive(Clone, Debug)]
 pub struct Signature {
     pub scheme: Scheme,
     /// One label per parameter; `None` for positional-only fields. Empty for non-functions.
