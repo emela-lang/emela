@@ -904,12 +904,25 @@ fn type_decl(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
 }
 
 /// `type Handle(raw: RawHandle) uses Files` for the type `Handle` declared by `node`, with its type
-/// parameters and its uses clause as written.
+/// parameters and its uses clause as written. The host type is given the parameters without their
+/// bounds.
 fn wrapping_type(node: &SyntaxNode, uses: &SyntaxNode) -> String {
     let name = type_name(node);
-    let params = child_kind(node, TYPE_PARAM_LIST).map_or_else(String::new, |p| text_of(&p));
+    let list = child_kind(node, TYPE_PARAM_LIST);
+    let params = list.as_ref().map_or_else(String::new, text_of);
+    let names: Vec<String> = list
+        .iter()
+        .flat_map(|l| l.children().filter(|p| p.kind() == TYPE_PARAM))
+        .filter_map(|p| p.children_with_tokens().find_map(|e| e.into_token()))
+        .map(|name| name.text().to_owned())
+        .collect();
+    let args = if names.is_empty() {
+        String::new()
+    } else {
+        format!("[{}]", names.join(", "))
+    };
     format!(
-        "type {name}{params}(raw: Raw{name}{params}) {}",
+        "type {name}{params}(raw: Raw{name}{args}) {}",
         text_of(uses)
     )
 }

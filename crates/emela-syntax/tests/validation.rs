@@ -139,6 +139,17 @@ fn an_external_type_has_no_uses_clause() {
             "write its fields: `type Handle(raw: RawHandle) uses Files`",
         )
     );
+    // The bounds of the type parameters are not written in the type arguments.
+    assert_eq!(
+        found("type Row[A: Eq, B] uses Db\n"),
+        expected(
+            "E1204",
+            "Row",
+            "a type with a `uses` clause needs fields",
+            "",
+            "write its fields: `type Row[A: Eq, B](raw: RawRow[A, B]) uses Db`",
+        )
+    );
     // Without a uses clause the message still asks for `@external`.
     assert_eq!(
         found("type Handle\n"),
