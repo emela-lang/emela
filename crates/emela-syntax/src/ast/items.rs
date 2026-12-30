@@ -886,7 +886,7 @@ mod tests {
         assert_eq!(text(init_params[0].name()), "start");
         assert_eq!(
             counter.init().unwrap().syntax().text().to_string(),
-            "{ Counter(start:) }"
+            "{ Self(start:) }"
         );
         assert_eq!(
             counter.release().unwrap().syntax().text().to_string(),
