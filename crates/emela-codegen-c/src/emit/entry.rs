@@ -239,7 +239,7 @@ impl Emitter<'_> {
             return;
         }
         // Not E5201, which is about external functions: an exported fn with a callback has no
-        // code of its own yet (the form of callbacks in C is open, 18.1 #38).
+        // code of its own yet (the form of callbacks in C is open, `[open.list]` #38).
         let what = if matches!(self.core().ty(ty), Type::Fn(_)) {
             format!(
                 "exported function `{function}` takes a callback, which target `native` does not support yet"

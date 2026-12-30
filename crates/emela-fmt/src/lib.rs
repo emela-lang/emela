@@ -59,7 +59,21 @@ pub fn format(src: &str) -> Result<String, FormatError> {
 /// `width` is a target for the display width of a line. Tokens that cannot fit (such as long
 /// strings) exceed it.
 pub fn format_with_width(src: &str, width: usize) -> Result<String, FormatError> {
-    let (parse, errors) = read(src);
+    format_source(src, width, false)
+}
+
+/// Formats a `.emelx` file, which can have markup (experimental `markup`, `[fmt.markup]`).
+pub fn format_markup(src: &str) -> Result<String, FormatError> {
+    format_markup_with_width(src, DEFAULT_WIDTH)
+}
+
+/// [`format_markup`] with a target width ([`format_with_width`]).
+pub fn format_markup_with_width(src: &str, width: usize) -> Result<String, FormatError> {
+    format_source(src, width, true)
+}
+
+fn format_source(src: &str, width: usize, markup: bool) -> Result<String, FormatError> {
+    let (parse, errors) = read(src, markup);
     if !errors.is_empty() {
         return Err(FormatError::Syntax(errors));
     }
@@ -72,10 +86,10 @@ pub fn format_with_width(src: &str, width: usize) -> Result<String, FormatError>
             printer.remaining_comments()
         )));
     }
-    let out = finish(&printer::render(&doc, width));
+    let out = finish(&printer::render(&doc, width), markup);
     // An output equal to an input without anything to rewrite was read above already.
     if out != src || !parse.diagnostics().is_empty() {
-        verify(&root, &out)?;
+        verify(&root, &out, markup)?;
     }
     Ok(out)
 }
@@ -88,7 +102,7 @@ pub fn format_with_width(src: &str, width: usize) -> Result<String, FormatError>
 /// both have errors, the one with fewer, whose errors are those of what was meant. A source with
 /// an ensure statement, which is E1109 as a whole without the feature, is meant to be read with
 /// it.
-fn read(src: &str) -> (Parse, Vec<Diagnostic>) {
+fn read(src: &str, markup: bool) -> (Parse, Vec<Diagnostic>) {
     let read_with = |features| {
         let parse = emela_syntax::parse_with(src, features);
         let errors: Vec<Diagnostic> = parse
@@ -101,12 +115,15 @@ fn read(src: &str) -> (Parse, Vec<Diagnostic>) {
     };
     let with_ensure = read_with(SyntaxFeatures {
         ensure: true,
-        ..Default::default()
+        markup,
     });
     if with_ensure.1.is_empty() {
         return with_ensure;
     }
-    let without = read_with(SyntaxFeatures::default());
+    let without = read_with(SyntaxFeatures {
+        ensure: false,
+        markup,
+    });
     let writes_ensure = (without.1.iter()).any(|d| d.code == DiagnosticCode::DisabledEnsure);
     if !writes_ensure && without.1.len() < with_ensure.1.len() {
         without
@@ -118,18 +135,25 @@ fn read(src: &str) -> (Parse, Vec<Diagnostic>) {
 /// Strips trailing whitespace and ends the output with exactly one newline.
 ///
 /// Whitespace before a newline inside a multiline string `"""` is part of the value, so it is
-/// kept.
-fn finish(rendered: &str) -> String {
+/// kept. After a CR of the value the newline is a CR LF: an LF alone would make a CR LF of the two,
+/// and the CR would no longer be part of the value. In the text of markup, only that is stripped
+/// which is not part of the value (`[fn.markup]`).
+fn finish(rendered: &str, markup: bool) -> String {
     let mut in_string = std::collections::HashSet::new();
-    for token in emela_syntax::lex(rendered).tokens {
-        if matches!(
-            token.kind,
-            SyntaxKind::STRING_TEXT | SyntaxKind::TRIPLE_QUOTE
-        ) {
-            let start = usize::from(token.range.start());
-            for (i, _) in rendered[token.range].match_indices('\n') {
-                in_string.insert(start + i);
-            }
+    let mut in_text = std::collections::HashSet::new();
+    let features = SyntaxFeatures {
+        markup,
+        ..Default::default()
+    };
+    for token in emela_syntax::lex_with(rendered, features).tokens {
+        let newlines = match token.kind {
+            SyntaxKind::STRING_TEXT | SyntaxKind::TRIPLE_QUOTE => &mut in_string,
+            SyntaxKind::MARKUP_TEXT => &mut in_text,
+            _ => continue,
+        };
+        let start = usize::from(token.range.start());
+        for (i, _) in rendered[token.range].match_indices('\n') {
+            newlines.insert(start + i);
         }
     }
     let mut out = String::with_capacity(rendered.len());
@@ -138,9 +162,13 @@ fn finish(rendered: &str) -> String {
         let body = line.strip_suffix('\n').unwrap_or(line);
         let newline_at = offset + body.len();
         offset += line.len();
-        let body = body.strip_suffix('\r').unwrap_or(body);
         if in_string.contains(&newline_at) {
             out.push_str(body);
+            if body.ends_with('\r') {
+                out.push('\r');
+            }
+        } else if in_text.contains(&newline_at) {
+            out.push_str(body.trim_end_matches([' ', '\t', '\r']));
         } else {
             out.push_str(body.trim_end());
         }
@@ -164,8 +192,8 @@ fn is_rewritten(diagnostic: &Diagnostic) -> bool {
 
 /// Checks that formatting did not change the meaning: the output must parse without errors, and
 /// its tokens (`normalized_tokens`) and comments must match the input's.
-fn verify(before: &SyntaxNode, out: &str) -> Result<(), FormatError> {
-    let (parse, _) = read(out);
+fn verify(before: &SyntaxNode, out: &str, markup: bool) -> Result<(), FormatError> {
+    let (parse, _) = read(out, markup);
     if let Some(d) = parse.diagnostics().first() {
         return Err(FormatError::Internal(format!(
             "the output has a syntax error: {} at {:?}",
@@ -315,6 +343,7 @@ fn single_node_tokens(node: &SyntaxNode, out: &mut Vec<(SyntaxKind, String)>) {
         SyntaxKind::LAMBDA_EXPR => lambda_tokens(node, out),
         SyntaxKind::WITH_EXPR => with_tokens(node, out),
         SyntaxKind::FN_DECL => fn_tokens(node, out),
+        SyntaxKind::MARKUP_TEXT_RUN => markup_text_tokens(node, out),
         _ => meaningful_tokens(node, out),
     }
 }
@@ -339,6 +368,18 @@ fn fn_tokens(node: &SyntaxNode, out: &mut Vec<(SyntaxKind, String)>) {
             }
             rowan::NodeOrToken::Node(n) if n == clause => {}
             rowan::NodeOrToken::Node(n) => single_node_tokens(&n, out),
+        }
+    }
+}
+
+/// A run of the text of markup as its value (`emela_syntax::markup_text`): the formatter moves the
+/// line breaks and the indentation of markup, which changes the white space of the text but not its
+/// value. A run that leaves nothing (white space between two elements) gives no token.
+fn markup_text_tokens(node: &SyntaxNode, out: &mut Vec<(SyntaxKind, String)>) {
+    for part in emela_syntax::markup_text(node) {
+        match part {
+            emela_syntax::MarkupText::Text(value) => out.push((SyntaxKind::MARKUP_TEXT, value)),
+            emela_syntax::MarkupText::Interpolation(n) => single_node_tokens(&n, out),
         }
     }
 }

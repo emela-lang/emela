@@ -1,0 +1,62 @@
+# A function that needs nothing, used with one that needs an effect or fails.
+
+effect Clock {
+  fn now() -> Int
+}
+
+effect Name {
+  fn name() -> String
+}
+
+handler Fixed: Clock {
+  fn now() { 7 }
+}
+
+handler Ann: Name {
+  fn name() { "Ann" }
+}
+
+error Oops
+
+type Job(run: fn() -> Int)
+
+fn now() -> Int uses { Clock } {
+  clock <- Clock
+  clock.now()
+}
+
+fn oops() -> Int fails Oops { fail Oops }
+
+fn one() -> fn() -> Int { || 1 }
+
+fn work(job: Job) -> fn() -> Int { job.run }
+
+fn pair[A](a: A, b: A) -> (A, A) { (a, b) }
+
+fn reused() -> Int {
+  f = || 2
+  with Fixed { _ = pair(f, now) }
+  with Ann { f() }
+}
+
+fn main() {
+  job = Job(run: || 3)
+  with Fixed {
+    (a, b) = pair(one(), now)
+    (c, d) = pair(job.run, now)
+    (e, f) = pair(job.work(), now)
+    dbg([a(), b(), c(), d(), e(), f()])
+    g = Some(one()).or(now)
+    h = [now].fold(one(), |_, x| x)
+    dbg((g(), h()))
+    dbg(
+      List.map([(one(), 10), (now, 20)], |entry| {
+        (run, n) = entry
+        run() + n
+      }),
+    )
+  }
+  (i, j) = pair(one(), oops)
+  dbg((i() escape { Oops -> 0 }, j() escape { Oops -> 0 }))
+  _ = dbg(reused())
+}

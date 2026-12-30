@@ -125,8 +125,9 @@ pub enum LocalKind {
     /// display. Also a parameter of an fn written `by e` ([`Program::delegations`]), named as the
     /// declaration names it.
     PatParam,
-    /// The capability that a `for` passes to its right side, which is a function of it
-    /// (`[fn.loop]`). It has no name in scope.
+    /// What a `for` makes (`[fn.loop]`): the capability that it passes to its right side, which is a
+    /// function of it, the input of that function, the generator, and each value taken from the
+    /// generator. It is not written and has no name in scope.
     ForSource,
     /// A binding `x = ...` and the variables in its pattern.
     Binding,
@@ -152,6 +153,14 @@ pub struct LocalData {
     pub span: Span,
 }
 
+impl LocalData {
+    /// Whether a `for` makes the local (`[fn.loop]`): a hidden one ([`LocalKind::ForSource`]), or
+    /// its loop, which is named with the reserved word.
+    pub fn is_made_by_for(&self) -> bool {
+        self.kind == LocalKind::ForSource || self.name == "for"
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Res {
     Def(DefId),
@@ -166,6 +175,17 @@ pub struct NameRef {
     /// The name token's position. `Http.Client.get` gives one reference per segment.
     pub span: Span,
     pub target: RefTarget,
+}
+
+/// An attribute in markup ([`Program::markup_attributes`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkupAttribute {
+    /// The fn that the tag names: a declared one, or a local one.
+    pub callee: RefTarget,
+    pub name: SmolStr,
+    pub span: Span,
+    /// Written without a value: the name is that of a variable too.
+    pub punned: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -996,6 +1016,9 @@ pub struct Program {
     /// [`LocalData::span`]). Effect operations (`log.info`) are looked up by type inference, so
     /// they are not here either.
     pub refs: Vec<NameRef>,
+    /// The attributes of markup whose tag names a fn (`[fn.markup]`): references of its parameters
+    /// (`[lsp.navigation]`), which are only known once that fn is resolved.
+    pub markup_attributes: Vec<MarkupAttribute>,
     /// The exports made by `@entry` (spec 12.8), added after name resolution by
     /// `emela_types::add_entry_exports`, which knows the entry module. Empty until then.
     pub entry_exports: Vec<EntryExport>,
@@ -1019,6 +1042,14 @@ pub struct Program {
     /// rest }⏎ _ -> { b } }`. The span of such a pattern is from `instead` to the end of its
     /// block, so the names of P, which are visible in the rest, are visible after it.
     pub instead_pats: ArenaMap<PatId, ()>,
+    /// The left side of a binding, or the pattern of an ensure statement → the expressions in it
+    /// that are no patterns (E1111), without those inside another one. A line that is being
+    /// written gives such a left side: `dbg(xs.` before a line `n = 1` is the binding
+    /// `dbg(xs.n) = 1`.
+    ///
+    /// They are in no body, and nothing in them is reported ([`Self::is_in_non_pattern`]). Type
+    /// inference gives them types for the editor.
+    pub non_patterns: ArenaMap<PatId, Vec<ExprId>>,
     /// The bodies of the fns written `fn name by e` (`[trait.impl]`, `[effect.handler]`): each is a
     /// call with e as the callee and every parameter of the declaration as an argument, `self`
     /// included. Its parameters are not in scope in e. The form of the call depends on the type of
@@ -1039,6 +1070,15 @@ pub struct Program {
 }
 
 impl Program {
+    /// Whether `span` is in one of [`Self::non_patterns`].
+    pub fn is_in_non_pattern(&self, span: Span) -> bool {
+        self.non_patterns
+            .iter()
+            .flat_map(|(_, exprs)| exprs)
+            .map(|&e| self.exprs[e].span)
+            .any(|e| e.module == span.module && e.range.contains_range(span.range))
+    }
+
     /// Whether `def` is a definition of the bundled core that only an experimental feature
     /// provides, and `module` does not see that feature (`[intro.experimental]`,
     /// [`crate::experimental_feature`]). For `module`, `def` is as if it were not declared:

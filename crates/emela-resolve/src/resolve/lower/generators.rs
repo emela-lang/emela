@@ -21,8 +21,9 @@
 //! the arm `Break -> fail Break` above it. `p` is bound by a binding, so a pattern that can fail to
 //! match is reported as it is in a binding.
 
-use emela_syntax::SyntaxNode;
-use rowan::TextRange;
+use emela_syntax::ast::{self, AstNode};
+use emela_syntax::{EmelaLanguage, SyntaxKind, SyntaxNode};
+use rowan::{GreenNodeData, Language, NodeOrToken, TextRange};
 use smol_str::SmolStr;
 
 use super::Lower;
@@ -32,6 +33,7 @@ use crate::module_name::ModuleName;
 use crate::resolve::Ns;
 
 /// What `break` finds around it ([`Lower::fors`]).
+#[derive(Clone)]
 pub(super) enum ForScope {
     /// The body of a `for`, and whether a `break` leaves it.
     Body { breaks: bool },
@@ -40,13 +42,32 @@ pub(super) enum ForScope {
     Function,
 }
 
+/// The module of the definitions that `for` and `break` are lowered to.
+fn generator_module() -> ModuleName {
+    ModuleName::new([crate::STD, "Generator"])
+}
+
+/// The bundled module that `file` uses without importing it, which [`crate::imports`] does not
+/// list: `Std.Generator`, for a `for`. A program is resolved with it, or the `for` is lowered to a
+/// missing expression.
+pub fn implicit_import(file: &ast::SourceFile) -> Option<ModuleName> {
+    // Every module read is searched, so this walks the green tree, without its positions.
+    let for_expr = EmelaLanguage::kind_to_raw(SyntaxKind::FOR_EXPR);
+    let root = file.syntax().green();
+    let mut nodes: Vec<&GreenNodeData> = vec![&root];
+    while let Some(node) = nodes.pop() {
+        if node.kind() == for_expr {
+            return Some(generator_module());
+        }
+        nodes.extend(node.children().filter_map(NodeOrToken::into_node));
+    }
+    None
+}
+
 impl Lower<'_, '_> {
     /// The definition `name` of `Std.Generator`. `None` without the bundled sources.
     fn generator_def(&self, ns: Ns, name: &str) -> Option<DefId> {
-        let module = self
-            .r
-            .modules()
-            .lookup(&ModuleName::new([crate::STD, "Generator"]))?;
+        let module = self.r.modules().lookup(&generator_module())?;
         self.r.scope_entry(module, ns, name).map(|e| e.target)
     }
 
@@ -156,7 +177,7 @@ impl Lower<'_, '_> {
         let seq = self.in_function(|cx| cx.child_or_missing(seq, range));
         self.region = region;
         let unit = self.alloc_type(TypeKind::Unit, seq_range);
-        let input = self.alloc_local("_".into(), LocalKind::PatParam, seq_range);
+        let input = self.alloc_local("_".into(), LocalKind::ForSource, seq_range);
         let input = Param {
             local: input,
             ty: Some(unit),
@@ -215,7 +236,7 @@ impl Lower<'_, '_> {
         };
 
         let word = node.first_token().map_or(range, |t| t.text_range());
-        let g = self.alloc_local("_".into(), LocalKind::PatParam, word);
+        let g = self.alloc_local("_".into(), LocalKind::ForSource, word);
         let step = self.alloc_local(SmolStr::new("for"), LocalKind::Loop, word);
         let next = {
             let g = self.alloc_expr(ExprKind::Path(Res::Local(g)), seq_range);
@@ -228,7 +249,7 @@ impl Lower<'_, '_> {
             cx.call_expr(step, Vec::new(), word)
         };
 
-        let x = self.alloc_local("_".into(), LocalKind::PatParam, seq_range);
+        let x = self.alloc_local("_".into(), LocalKind::ForSource, seq_range);
         let bind_x = self.alloc_pat(PatKind::Bind(x), seq_range);
         let value = self.alloc_expr(ExprKind::Path(Res::Local(x)), seq_range);
         let again = call_step(self);

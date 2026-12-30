@@ -245,8 +245,8 @@ pub fn binary_search[A: Ord](a: Array[A], value: A) -> Option[Int] {
   }
 }
 
-# Eq and Ord walk the elements through `eq_from` and `compare_from`, self tail calls; a call
-# through a trait function would not be one.
+# Eq and Ord walk the elements through `eq_from` and `compare_from`, which take the index and call
+# themselves in tail position.
 
 ## Equal elements in the same order.
 impl Array[A: Eq]: Eq {

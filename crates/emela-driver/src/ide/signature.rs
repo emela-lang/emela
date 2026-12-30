@@ -2,18 +2,23 @@
 //!
 //! Shows the callee type and labels of the innermost call containing the cursor. The active
 //! argument is found by counting commas among the tokens before the cursor, so that strings and
-//! comments do not count. For a call on the right of a pipe (`x |> f(a)`), the left side fills
-//! the first argument (spec 6.7), so it is shown without the first parameter.
+//! comments do not count. A parameter that is filled from outside the parentheses is not shown:
+//! the first one of a method (`x.f(a)`, `[type.rules]`), by its receiver, and of a call on the
+//! right of a pipe (`x |> f(a)`, spec 6.7), by the left side.
 
 use std::ops::Range;
 
-use emela_resolve::hir::{BinaryOp, DefId, ExprId, ExprKind, Item, Res};
-use emela_syntax::{SyntaxFeatures, SyntaxKind};
+use emela_resolve::hir::{
+    BinaryOp, DefId, ExprId, ExprKind, LocalId, LocalKind, Program, Res, Stmt,
+};
+use emela_syntax::{SyntaxKind, Token};
 use emela_types::{Ty, TyParam};
 use line_index::TextSize;
+use smol_str::SmolStr;
 
 use crate::check::analysis::Analysis;
 use crate::check::program::TypedProgram;
+use crate::ide::hover::DisplayScope;
 use crate::source::FileId;
 
 /// `label` looks like `find(id: Int) -> User fails NotFound`.
@@ -39,7 +44,7 @@ pub(crate) fn signature_help(
     let Ty::Fn(mut f) = ty else {
         return None;
     };
-    let labels = without_piped(call.piped, &mut f.params, labels);
+    let labels = without_filled(call.filled, &mut f.params, labels);
     let cons = &program.types.ty_table.cons;
     let mut label = format!("{name}(");
     let mut ranges = Vec::new();
@@ -61,7 +66,7 @@ pub(crate) fn signature_help(
     if !f.uses.is_empty() {
         label.push_str(&format!(" uses {}", f.uses.display_uses(cons, &params)));
     }
-    let active = active_param(&call.args, &labels, ranges.len());
+    let active = call.active_param(&labels, ranges.len());
     Some(SignatureInfo {
         label,
         params: ranges,
@@ -72,18 +77,57 @@ pub(crate) fn signature_help(
     })
 }
 
-/// A call whose parentheses contain the cursor.
+/// A call whose parentheses contain the cursor. An update of a record (`User(age: 1, ..user)`) is a
+/// call of its constructor (`[data.type]`).
 pub(crate) struct CallAt<'a> {
     pub callee: ExprId,
     /// The arguments up to the cursor. The last one is the argument being written.
     pub args: Vec<Arg<'a>>,
-    /// Whether the call is on the right of a pipe, in which case the left value fills the first
-    /// argument (spec 6.7).
-    pub piped: bool,
+    /// How many of the first parameters are filled from outside the parentheses: by the receiver of
+    /// a method, then by the left side of a pipe.
+    pub filled: usize,
 }
 
-/// The innermost call whose parentheses contain the cursor. For an unclosed call, the end of its
-/// range also counts as inside.
+impl CallAt<'_> {
+    /// The parameter under the cursor: if the argument being written starts with `label:`, the
+    /// one with that label, unless there is none or an argument before gives it; otherwise the
+    /// number of commas before.
+    fn active_param(&self, labels: &[Option<SmolStr>], count: usize) -> Option<usize> {
+        let (current, before) = self.args.split_last()?;
+        if current.is_base() {
+            return None;
+        }
+        if !labels.is_empty()
+            && let Some(name) = current.label()
+        {
+            let at = labels.iter().position(|l| l.as_deref() == Some(name))?;
+            return (!self.is_given(at, name)).then_some(at);
+        }
+        (before.len() < count).then_some(before.len())
+    }
+
+    /// Whether this is the head of a loop expression (`loop go(i: 0)`), where a label is the name of
+    /// a parameter that it declares (`[fn.loop]`).
+    pub(crate) fn is_loop_head(&self, hir: &Program) -> bool {
+        let callee = &hir.exprs[self.callee];
+        matches!(callee.kind, ExprKind::Path(Res::Local(local))
+            if hir.locals[local].span == callee.span)
+    }
+
+    /// Whether an argument before the one being written gives the parameter `at`, which has the
+    /// label `label`: by its position or by the label.
+    pub(crate) fn is_given(&self, at: usize, label: &str) -> bool {
+        let before = self.args.split_last().map_or(&[][..], |(_, before)| before);
+        before.iter().enumerate().any(|(i, arg)| match arg.label() {
+            Some(name) => name == label,
+            None => i == at && !arg.is_empty(),
+        })
+    }
+}
+
+/// The innermost call whose parentheses contain the cursor. An unclosed call ends with its last
+/// token, and what comes after it up to the cursor, if it is only space, line breaks and comments,
+/// is inside its parentheses too.
 pub(crate) fn call_at<'a>(
     program: &TypedProgram,
     analysis: &'a Analysis,
@@ -98,32 +142,33 @@ pub(crate) fn call_at<'a>(
     let hir = &program.hir;
     let text = analysis.sources[file].text();
     let features = analysis.modules.syntax_features(module);
-    hir.exprs
+    let tokens: Vec<Token> = emela_syntax::lex_with(text.get(..usize::from(offset))?, features)
+        .tokens
+        .into_iter()
+        .filter(|t| !t.kind.is_trivia() && !matches!(t.kind, SyntaxKind::NEWLINE | SyntaxKind::EOF))
+        .collect();
+    let last = tokens.last()?.range.end();
+    let mut calls: Vec<_> = hir
+        .exprs
         .iter()
-        .filter_map(|(id, e)| {
-            let ExprKind::Call { callee, .. } = &e.kind else {
-                return None;
-            };
-            let range = e.span.range;
-            if e.span.module != module || !range.contains_inclusive(offset) {
-                return None;
-            }
-            let callee_range = hir.exprs[*callee].span.range;
-            // The call of `fragment` that `<>` stands for has no parentheses: a `(` after it is
-            // text (`[fn.markup]`).
-            if text.get(std::ops::Range::<usize>::from(callee_range)) == Some("<>") {
-                return None;
-            }
-            let after = usize::from(callee_range.end());
-            let args = open_args(text.get(after..usize::from(offset))?, features)?;
-            Some((id, *callee, args, range.len()))
+        .filter(|(_, e)| e.span.module == module && e.span.range.contains_inclusive(last))
+        .filter_map(|(id, e)| match &e.kind {
+            ExprKind::Call { callee, .. } => Some((e.span.range, id, *callee)),
+            ExprKind::Update { ctor, .. } => Some((e.span.range, id, *ctor)),
+            _ => None,
         })
-        .min_by_key(|&(_, _, _, len)| len)
-        .map(|(call, callee, args, _)| CallAt {
+        .collect();
+    calls.sort_by_key(|(range, ..)| range.len());
+    calls.into_iter().find_map(|(_, call, callee)| {
+        let end = hir.exprs[callee].span.range.end();
+        let start = tokens.partition_point(|t| t.range.start() < end);
+        Some(CallAt {
             callee,
-            args,
-            piped: is_piped(program, call),
+            args: open_args(text, &tokens[start..])?,
+            filled: usize::from(program.types.methods.get(callee).is_some())
+                + usize::from(is_piped(program, call)),
         })
+    })
 }
 
 fn is_piped(program: &TypedProgram, call: ExprId) -> bool {
@@ -132,28 +177,25 @@ fn is_piped(program: &TypedProgram, call: ExprId) -> bool {
     )
 }
 
-/// For a call on the right of a pipe, drops the first parameter (filled by the left value) from
-/// the parameter types and labels. The type checker prepends the left side to the positional
-/// arguments, so it fills the first parameter however named arguments are written (spec 6.2,
-/// 6.7). Returns the remaining labels; callees without labels (function values) stay empty.
-pub(crate) fn without_piped<T>(
-    piped: bool,
+/// Drops the first `filled` parameters, which are filled from outside the parentheses
+/// ([`CallAt::filled`]), from the parameter types and labels. The type checker puts the receiver
+/// and the left side of a pipe before the positional arguments, so they fill the first parameters
+/// however named arguments are written (spec 6.2, 6.7). Returns the remaining labels; callees
+/// without labels (function values) stay empty.
+pub(crate) fn without_filled<T>(
+    filled: usize,
     params: &mut Vec<T>,
-    mut labels: Vec<Option<smol_str::SmolStr>>,
-) -> Vec<Option<smol_str::SmolStr>> {
-    if piped && !params.is_empty() {
-        params.remove(0);
-        if !labels.is_empty() {
-            labels.remove(0);
-        }
-    }
+    mut labels: Vec<Option<SmolStr>>,
+) -> Vec<Option<SmolStr>> {
+    params.drain(..filled.min(params.len()));
+    labels.drain(..filled.min(labels.len()));
     labels
 }
 
 /// The callee's name, type, type parameters and labels. Looks at handler members opened through
-/// a capability, definitions (functions, constructors), effect operations, then the type of any
-/// other expression.
-pub(crate) type Callee = (String, Ty, Vec<TyParam>, Vec<Option<smol_str::SmolStr>>);
+/// a capability, definitions (functions, constructors, methods), effect operations, then the type
+/// of any other expression.
+pub(crate) type Callee = (String, Ty, Vec<TyParam>, Vec<Option<SmolStr>>);
 
 pub(crate) fn callee_type(program: &TypedProgram, callee: ExprId) -> Option<Callee> {
     let hir = &program.hir;
@@ -184,9 +226,12 @@ pub(crate) fn callee_type(program: &TypedProgram, callee: ExprId) -> Option<Call
             sig.labels.clone(),
         ));
     }
-    let name = match &hir.exprs[callee].kind {
-        ExprKind::Path(Res::Local(local)) => hir.locals[*local].name.to_string(),
-        _ => "fn".to_owned(),
+    let (name, labels) = match &hir.exprs[callee].kind {
+        ExprKind::Path(Res::Local(local)) => (
+            hir.locals[*local].name.to_string(),
+            local_labels(hir, *local),
+        ),
+        _ => ("fn".to_owned(), Vec::new()),
     };
     let ty = types
         .exprs
@@ -197,69 +242,41 @@ pub(crate) fn callee_type(program: &TypedProgram, callee: ExprId) -> Option<Call
             _ => None,
         })?;
     let (ty, params) = display_scope(program, callee, ty);
-    Some((name, ty, params, Vec::new()))
+    Some((name, ty, params, labels))
 }
 
-/// The type `ty` of the expression `expr`, and the names of its `Bound(i)`.
-///
-/// In the body of an init, `Ty::Bound(i)` is a type parameter of the handler, or of its outer
-/// handler for an inner handler, and `RowElem::Bound(k)` is the set of a capability parameter of
-/// the init ([`emela_types::InitParams`]). The two are numbered apart, so the type parameters are
-/// moved after the sets to be named as declared, and each set is named by its parameter
-/// (`uses { fs }`), as hover names it (`[lsp.hover]`). Elsewhere, the names are the type
-/// parameters of the enclosing fn or const.
-fn display_scope(program: &TypedProgram, expr: ExprId, ty: Ty) -> (Ty, Vec<TyParam>) {
-    let hir = &program.hir;
-    let types = &program.types;
-    let span = hir.exprs[expr].span;
-    let inside = |body: ExprId| {
-        let b = hir.exprs[body].span;
-        b.module == span.module && b.range.contains_range(span.range)
-    };
-    let init_of = hir
-        .defs
-        .iter()
-        .filter(|&(def, _)| {
-            matches!(hir.item(def), Some(Item::Handler(h)) if h.init.is_some_and(inside))
-        })
-        .min_by_key(|(_, data)| data.span.map_or(u32::MAX.into(), |s| s.range.len()))
-        .map(|(def, _)| def);
-    if let Some(handler) = init_of {
-        let own = types.ty_table.handler_params(handler);
-        // An inner handler is read with the type parameters of its outer handler.
-        let params = match hir.defs[handler].parent {
-            Some(outer) if own.is_empty() && matches!(hir.item(outer), Some(Item::Handler(_))) => {
-                types.ty_table.handler_params(outer)
-            }
-            _ => own,
-        };
-        let cap_names = types
-            .sigs
-            .init_params(handler)
-            .map_or(&[][..], |p| p.cap_names.as_slice());
-        if params.is_empty() && cap_names.is_empty() {
-            return (ty, Vec::new());
-        }
-        let sets = cap_names.len();
-        let moved: Vec<Ty> = (0..params.len())
-            .map(|i| Ty::Bound((sets + i) as u32))
-            .collect();
-        let names = cap_names
-            .iter()
-            .map(|name| TyParam::set(name.clone()))
-            .chain(params.iter().cloned())
-            .collect();
-        return (emela_types::substitute_bound(&ty, &moved), names);
+/// The labels of a call of `local` by its name: the parameter names of a local fn or of a loop
+/// expression. None for any other local, whose value has no parameter names (`[fn.args]`).
+fn local_labels(hir: &Program, local: LocalId) -> Vec<Option<SmolStr>> {
+    if !matches!(hir.locals[local].kind, LocalKind::LocalFn | LocalKind::Loop) {
+        return Vec::new();
     }
-    let params = crate::ide::hover::enclosing_def(program, span.module, span.range.start())
-        .and_then(|def| types.sigs.get(def))
-        .map(|sig| sig.scheme.params.clone())
-        .unwrap_or_default();
-    (ty, params)
+    let blocks = hir.exprs.iter().filter_map(|(_, e)| match &e.kind {
+        ExprKind::Block(block) => Some(block),
+        _ => None,
+    });
+    blocks
+        .flat_map(|block| &block.stmts)
+        .find_map(|stmt| match stmt {
+            Stmt::LocalFn(f) if f.local == local => Some(&f.sig.params),
+            _ => None,
+        })
+        .into_iter()
+        .flatten()
+        .map(|param| Some(hir.locals[param.local].name.clone()))
+        .collect()
 }
 
-/// The definition of a named callee, including capability operations and handler members opened
-/// through a capability inside an init (`fs.Open(p)`).
+/// The type `ty` of the expression `expr`, and the names of its `Bound(i)`, as hover names them
+/// (`[lsp.hover]`).
+fn display_scope(program: &TypedProgram, expr: ExprId, ty: Ty) -> (Ty, Vec<TyParam>) {
+    let span = program.hir.exprs[expr].span;
+    let scope = DisplayScope::at(program, span.module, span.range.start());
+    (scope.shift_ty(&ty), scope.params)
+}
+
+/// The definition of a named callee, including methods (`x.f(a)`), capability operations and
+/// handler members opened through a capability inside an init (`fs.Open(p)`).
 pub(crate) fn callee_def(program: &TypedProgram, callee: ExprId) -> Option<DefId> {
     let types = &program.types;
     match &program.hir.exprs[callee].kind {
@@ -268,6 +285,7 @@ pub(crate) fn callee_def(program: &TypedProgram, callee: ExprId) -> Option<DefId
             .ops
             .get(callee)
             .or_else(|| types.members.get(callee))
+            .or_else(|| types.methods.get(callee))
             .copied(),
         _ => None,
     }
@@ -289,29 +307,35 @@ impl<'a> Arg<'a> {
             _ => None,
         }
     }
+
+    /// Whether this is not an argument but the base of an update (`..user`).
+    fn is_base(&self) -> bool {
+        matches!(self.0[..], [(SyntaxKind::DOT2, _), ..])
+    }
 }
 
-/// The arguments in `text`, which starts after the callee of a call: split at the commas outside
-/// nested brackets. `None` when the end of `text` is not inside the parentheses of the call.
-/// `features` are those of the file: a comma in the text of markup divides no arguments.
-fn open_args(text: &str, features: SyntaxFeatures) -> Option<Vec<Arg<'_>>> {
+/// The arguments in `tokens` (of `text`), which come after the callee of a call: split at the
+/// commas outside nested brackets and outside the parameters of a lambda (`|a, b|`). `None` when
+/// the end of `tokens` is not inside the parentheses of the call.
+fn open_args<'a>(text: &'a str, tokens: &[Token]) -> Option<Vec<Arg<'a>>> {
     use SyntaxKind as K;
-    let mut tokens = emela_syntax::lex_with(text, features)
-        .tokens
-        .into_iter()
-        .filter(|t| !t.kind.is_trivia() && !matches!(t.kind, K::NEWLINE | K::EOF));
+    let mut tokens = tokens.iter();
     // A callee in parentheses (`(f)(x)`) ends before their `)`.
     if tokens.find(|t| t.kind != K::R_PAREN)?.kind != K::L_PAREN {
         return None;
     }
     let mut args = vec![Arg::default()];
     let mut depth = 0usize;
+    // Outside nested brackets, an argument has `|` only around the parameters of a lambda: a set
+    // of errors in the type of a parameter is written in parentheses (`[grammar.expr]`).
+    let mut in_params = false;
     for token in tokens {
         match token.kind {
-            K::COMMA if depth == 0 => {
+            K::COMMA if depth == 0 && !in_params => {
                 args.push(Arg::default());
                 continue;
             }
+            K::PIPE if depth == 0 => in_params = !in_params,
             K::L_PAREN | K::L_BRACK | K::L_BRACE | K::INTERP_START | K::MARKUP_HOLE_START => {
                 depth += 1;
             }
@@ -320,25 +344,8 @@ fn open_args(text: &str, features: SyntaxFeatures) -> Option<Vec<Arg<'_>>> {
             }
             _ => {}
         }
-        let text = &text[std::ops::Range::<usize>::from(token.range)];
+        let text = &text[Range::<usize>::from(token.range)];
         args.last_mut()?.0.push((token.kind, text));
     }
     Some(args)
-}
-
-/// The argument under the cursor: if the argument being written starts with `label:`, the
-/// parameter with that label (none if no such label); otherwise the number of commas outside
-/// nested brackets.
-fn active_param(
-    args: &[Arg<'_>],
-    labels: &[Option<smol_str::SmolStr>],
-    count: usize,
-) -> Option<usize> {
-    let (current, before) = args.split_last()?;
-    if !labels.is_empty()
-        && let Some(name) = current.label()
-    {
-        return labels.iter().position(|l| l.as_deref() == Some(name));
-    }
-    (before.len() < count).then_some(before.len())
 }

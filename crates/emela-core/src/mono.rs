@@ -7,8 +7,9 @@
 //! Type arguments of set type parameters (`R(f)` of `List.map`) are [`SetSummary`]s, so the key
 //! includes whether the instantiating sets fail, suspend and need the evidence table. Inside a
 //! copy those are known, so function types become exact ([`subst_type`]): a function value is
-//! called with the evidence table exactly when it takes one. Polymorphic recursion does not exist
-//! (spec 9.3), so the worklist ends.
+//! called with the evidence table exactly when it takes one. The worklist ends unless a function
+//! calls itself, or a type contains itself, with larger and larger type arguments, which
+//! [`endless`] recognizes.
 //!
 //! The pass works in two steps per expression, kept apart so that more can be added to each:
 //!
@@ -29,6 +30,12 @@
 //! - Evidence table keys added for a call to a generic function (`generic_ev` in lowering) belong
 //!   to the callee, so they are instantiated with the call's type arguments.
 //!
+//! A call for another instantiation of the enclosing function, or a call of a trait function, is
+//! resolved to a copy here, and that can be the very copy that contains the call. So the copies are
+//! loopified at the end ([`crate::tail::loopify_copies`]). A self tail call whose type arguments
+//! differ only in sets (the E and R of function values) stays in its copy as well: one copy is made
+//! for the joined sets ([`Mono::joined_sets`]).
+//!
 //! Enums are not copied: their definitions stay generic, and their uses carry concrete type
 //! arguments (`Type::Enum(id, args)`), from which backends compute field representations.
 //! Capability types carry their effect declaration and type arguments (`Type::Handler(decl, args)`),
@@ -44,7 +51,8 @@
 //! Traits are then resolved in one place, here, and JS needs no dictionary passing of its own.
 //! The C and WASM backends monomorphize the IR they receive again; on monomorphic IR that changes
 //! neither names nor shapes (it starts from roots without type parameters and follows only calls
-//! without type arguments).
+//! without type arguments), but for a self tail call that a pass made in between, which comes out
+//! as a loop.
 //!
 //! Suspending copies from lowering (`name$suspend<bits>`) overlap with what set summaries say, but
 //! stay: the bits that pick a copy and the `suspends` flag of a summary come from the same set, so
@@ -63,21 +71,27 @@
 
 mod debug;
 mod derive;
+mod endless;
 
 use std::collections::VecDeque;
 
 use la_arena::ArenaMap;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+pub use self::endless::Generic;
+use self::endless::Growth;
 use crate::intrinsics::Builtin;
 use crate::ir::dump::type_name;
 use crate::ir::typing::Typer;
 use crate::ir::*;
 
 /// Monomorphizes the module from its exported functions, a generic one that takes arguments
-/// instantiated at `Any` ([`monomorphize_traced`]).
+/// instantiated at `Any` ([`monomorphize_traced`]). Panics if the copies have no end
+/// ([`Monomorphized::endless`]).
 pub fn monomorphize(m: &Module) -> Module {
-    monomorphize_traced(m, &exported(m)).module
+    let mono = monomorphize_traced(m, &exported(m));
+    assert_eq!(mono.endless, [], "copies without end");
+    mono.module
 }
 
 /// The exported functions of `m`, the roots of a normal build.
@@ -97,6 +111,9 @@ pub(crate) fn exported(m: &Module) -> Vec<FnId> {
 /// `Never` for its ordinary type parameters and the empty set for its set type parameters (see
 /// `Mono::root_type_args`); the copy is not exported. A generic root that takes arguments has no sound
 /// default instantiation (a caller could pass any type) and gives `None`: the caller reports it.
+///
+/// Panics if the copies have no end ([`Monomorphized::endless`]). Lowering has reported that for the
+/// modules backends get.
 pub fn monomorphize_from(m: &Module, roots: &[FnId]) -> (Module, Vec<Option<FnId>>) {
     let mut mono = Mono::new(m);
     let out_roots = roots
@@ -108,6 +125,7 @@ pub fn monomorphize_from(m: &Module, roots: &[FnId]) -> (Module, Vec<Option<FnId
         .collect();
     let scheduler = (m.scheduler.as_ref()).map(|s| s.map(|f| mono.target(f, &[]).f));
     mono.run();
+    assert_eq!(mono.growth.endless, [], "copies without end");
     mono.out.scheduler = scheduler;
     (mono.out, out_roots)
 }
@@ -119,13 +137,20 @@ pub struct Monomorphized {
     pub roots: Vec<FnId>,
     /// Per function of `module`, the function of the input it copies.
     pub origins: ArenaMap<FnId, FnId>,
-    /// Trait functions called for a type without an impl, as `Show.show` and the type's name.
-    /// The type checker accepts only types with an impl, so this guards against the two
-    /// disagreeing: such a call reaches the trait function's body, which panics. `Never` has no
-    /// impl and counts only for a function that takes no `Self` ([`Mono::takes_never`]). A generic
-    /// root instantiated at `Any` is an exported fn, whose parameters and return value are boundary
-    /// types (E5101), so it gets no value of a type parameter to call a trait function on.
+    /// Trait functions that code that can run may call for a type without an impl, as `Show.show`
+    /// and the type's name. The type checker accepts only types with an impl, and `Never`, so this
+    /// guards against the two disagreeing: such a call reaches the trait function's body, which
+    /// panics. A generic root instantiated at `Any` is an exported fn, whose parameters and return
+    /// value are boundary types (E5101), so it gets no value of a type parameter to call a trait
+    /// function on.
+    ///
+    /// `Never` has no impl, and code that needs a value of it does not run: `List.map([], f)` makes
+    /// a copy of `f` that takes a `Never`, which nothing calls. So what can run is found on the
+    /// finished module ([`crate::opt::unmade::called`]), and only if an impl is missing.
     pub missing_impls: Vec<(String, String)>,
+    /// The definitions that need copies without end for each other, the ones that make the type
+    /// arguments larger first. `module` is not finished if there are any.
+    pub endless: Vec<Generic>,
 }
 
 /// Monomorphizes the module from `roots` (the exported functions or the test functions; lowering
@@ -141,13 +166,26 @@ pub struct Monomorphized {
 /// the original name, whether it is exported and its host names.
 pub fn monomorphize_traced(m: &Module, roots: &[FnId]) -> Monomorphized {
     let mut mono = Mono::new(m);
-    let out_roots = roots.iter().map(|&f| mono.root(f)).collect();
+    let roots: Vec<FnId> = roots.iter().map(|&f| mono.root(f)).collect();
     mono.run();
+    let missing_impls = if mono.missing.is_empty() || !mono.growth.endless.is_empty() {
+        Vec::new()
+    } else {
+        let called = crate::opt::unmade::called(&mono.out, &roots);
+        let mut calls = Vec::new();
+        for (f, call) in mono.missing {
+            if called.contains(&f) && !calls.contains(&call) {
+                calls.push(call);
+            }
+        }
+        calls
+    };
     Monomorphized {
         module: mono.out,
-        roots: out_roots,
+        roots,
         origins: mono.origins,
-        missing_impls: mono.missing_impls,
+        missing_impls,
+        endless: mono.growth.endless,
     }
 }
 
@@ -237,8 +275,9 @@ struct Mono<'a> {
     memo: FxHashMap<TypeId, TypeId>,
     /// The variable types of the enclosing loops in the copy being defined, innermost last.
     loops: Vec<Vec<TypeId>>,
-    /// See [`Monomorphized::missing_impls`].
-    missing_impls: Vec<(String, String)>,
+    /// The copies of trait functions for types without an impl, with what to say if they can be
+    /// called ([`Monomorphized::missing_impls`]).
+    missing: Vec<(FnId, (String, String))>,
     /// Derived impl functions whose bodies are not generated yet ([`Mono::derived_target`]).
     derived_work: Vec<derive::DerivedSpec>,
     /// Error enums whose display ([`Mono::error_display`]) is decided.
@@ -246,9 +285,13 @@ struct Mono<'a> {
     /// The functions showing values of a type that does not satisfy Show for `dbg`
     /// ([`Mono::debug_val`]), by type.
     debug_fns: FxHashMap<TypeId, FnId>,
+    /// Functions for `dbg` waiting for their bodies, as for derived impls.
+    debug_work: Vec<debug::DebugSpec>,
     /// The entries of output functions that do not take the evidence table, for their use as
     /// values ([`Mono::ev_entry`]).
     ev_entries: FxHashMap<FnId, FnId>,
+    /// Finds copies without end ([`endless`]).
+    growth: Growth,
 }
 
 impl<'a> Mono<'a> {
@@ -282,22 +325,28 @@ impl<'a> Mono<'a> {
             locals: FxHashMap::default(),
             memo: FxHashMap::default(),
             loops: Vec::new(),
-            missing_impls: Vec::new(),
+            missing: Vec::new(),
             derived_work: Vec::new(),
             error_seen: FxHashSet::default(),
             debug_fns: FxHashMap::default(),
+            debug_work: Vec::new(),
             ev_entries: FxHashMap::default(),
+            growth: Growth::default(),
         }
     }
 
-    /// Defines copies and derived impl functions until none is left.
+    /// Defines copies and derived impl functions until none is left, and loopifies them
+    /// ([`crate::tail::loopify_copies`]); or until they are found to have no end.
     fn run(&mut self) {
-        loop {
+        while self.growth.endless.is_empty() {
             if let Some(spec) = self.worklist.pop_front() {
                 self.define(spec);
             } else if let Some(d) = self.derived_work.pop() {
                 self.define_derived(d);
+            } else if let Some(d) = self.debug_work.pop() {
+                self.define_debug(d);
             } else {
+                crate::tail::loopify_copies(self.m, &mut self.out, &mut self.origins);
                 break;
             }
         }
@@ -492,11 +541,13 @@ impl<'a> Mono<'a> {
 
     /// The copy of `f` for the (already substituted) type arguments `args`, created on first use.
     /// For a trait function, the copy of the impl function for `Self` (`args[0]`), or of the
-    /// default implementation when the impl does not define the function.
+    /// default implementation when the impl does not define the function. The sets in `args` can be
+    /// joined with others first ([`Self::joined_sets`]).
     fn target(&mut self, f: FnId, args: &[TypeId]) -> Target {
         if let Some(&t) = self.specs.get(&(f, args.into())) {
             return t;
         }
+        let mut missing = false;
         if let Some(dispatch) = self.m.dispatch.get(&f) {
             if let Some((impl_fn, mut impl_args)) = self.pick_impl(f, dispatch, args) {
                 impl_args.extend_from_slice(&args[1..]);
@@ -508,13 +559,14 @@ impl<'a> Mono<'a> {
                 self.specs.insert((f, args.into()), t);
                 return t;
             }
-            if !dispatch.default && !self.takes_never(f, args[0]) {
-                let ty = type_name(&self.out, &self.out.types, args[0]);
-                let missing = (self.m.functions[f].name.clone(), ty);
-                if !self.missing_impls.contains(&missing) {
-                    self.missing_impls.push(missing);
-                }
-            }
+            missing = !dispatch.default;
+        }
+        let joined = self.joined_sets(f, args);
+        if joined != args {
+            // Joined again there: the sets that a call passes on can depend on those it is for.
+            let t = self.target(f, &joined);
+            self.specs.insert((f, args.into()), t);
+            return t;
         }
         let old = &self.m.functions[f];
         let old_ev = self.m.takes_ev(f);
@@ -535,10 +587,7 @@ impl<'a> Mono<'a> {
         };
         let mut name = old.name.clone();
         if !args.is_empty() {
-            let names: Vec<String> = args
-                .iter()
-                .map(|&t| type_name(&self.out, &self.out.types, t))
-                .collect();
+            let names: Vec<String> = args.iter().map(|&t| self.type_in_name(t)).collect();
             name = format!("{name}[{}]", names.join(", "));
         }
         if !self.names.insert(name.clone()) {
@@ -582,6 +631,11 @@ impl<'a> Mono<'a> {
             sets: None,
         });
         self.origins.insert(new, f);
+        self.requested(new, Generic::Fn(f), args);
+        if missing {
+            let ty = type_name(&self.out, &self.out.types, args[0]);
+            self.missing.push((new, (old.name.clone(), ty)));
+        }
         let t = Target {
             f: new,
             drops_ev,
@@ -597,14 +651,29 @@ impl<'a> Mono<'a> {
         t
     }
 
-    /// Whether the trait function `f` for `Self` = `self_ty` takes an argument of type `Never`.
-    /// `Never` satisfies every trait without an impl (`emela_types::Traits::satisfies`), and such a
-    /// function needs none: it is never called, since the argument never arrives. A function without
-    /// a `Self` parameter (`fn parse(s: String) -> Self`) could be called.
-    fn takes_never(&self, f: FnId, self_ty: TypeId) -> bool {
-        self_ty == TypeId::NEVER
-            && (self.m.functions[f].params.iter())
-                .any(|&p| matches!(self.m.ty(self.m.locals[p].ty), Type::Param(0)))
+    /// `args` with their sets joined with those that `f` passes on when it calls itself in tail
+    /// position for types that differ in nothing else.
+    ///
+    /// The E and R of a function value are type arguments, so `fn go(n: Int, f: fn() -> Int)` that
+    /// calls itself with another function than `f` can need another instantiation, though no type
+    /// differs. The two would call each other in tail position and consume stack
+    /// (`[target.tail-call]`). One copy for the joined sets does for both, and its call of itself
+    /// becomes a next iteration ([`crate::tail`]): a function value is called in the same way
+    /// whatever its sets are ([`Mono::coerce`]), and what the tail calls fail with and use is in
+    /// the E and R of `f` without the join. Nor do the sets inside the types, as in `Exit[Int, E]`,
+    /// decide how a value is represented or which handler is used ([`TypeTable::erase_sets`]).
+    fn joined_sets(&mut self, f: FnId, args: &[TypeId]) -> Vec<TypeId> {
+        let mut joined = args.to_vec();
+        for ty_args in crate::tail::self_tail_calls(self.m, f) {
+            let next: Option<Vec<TypeId>> = (joined.iter().zip(ty_args))
+                .map(|(&ty, &passed)| {
+                    let passed = self.out.types.subst(passed, args);
+                    self.out.types.join_sets(ty, passed)
+                })
+                .collect();
+            joined = next.unwrap_or(joined);
+        }
+        joined
     }
 
     /// The impl function of trait function `f` for `Self` = `args[0]`, and the impl's type
@@ -688,6 +757,7 @@ impl<'a> Mono<'a> {
     fn define(&mut self, spec: Spec) {
         let m = self.m;
         let old = &m.functions[spec.old];
+        self.growth.current = Some(spec.new);
         self.args = spec.args;
         self.locals.clear();
         self.memo.clear();
@@ -1047,7 +1117,7 @@ impl<'a> Mono<'a> {
                             return assert_bound(test, failed, (l, lhs), (r, rhs));
                         } else if *op_ty == OpTy::Structural
                             && let Some(eq) = self.m.traits.eq
-                            && !self.structural(eq, ty, &mut Vec::new())
+                            && !self.structural(eq, ty)
                         {
                             // Compared through Eq's impl and shown by the backend.
                             let l = self.out.local("left", ty);
@@ -1213,7 +1283,7 @@ impl<'a> Mono<'a> {
         let Some(eq) = self.m.traits.eq else {
             return binary(a, b);
         };
-        if !matches!(op, BinOp::Eq | BinOp::Ne) || self.structural(eq, ty, &mut Vec::new()) {
+        if !matches!(op, BinOp::Eq | BinOp::Ne) || self.structural(eq, ty) {
             return binary(a, b);
         }
         let call = self.trait_call(eq, ty, vec![a, b]);
@@ -1232,7 +1302,7 @@ impl<'a> Mono<'a> {
     /// otherwise through `Show.show` (spec 10.3, 10.6).
     fn show_part(&mut self, v: Expr, ty: TypeId) -> StrPart {
         if let Some(show) = self.m.traits.show
-            && !self.structural(show, ty, &mut Vec::new())
+            && !self.structural(show, ty)
         {
             return StrPart::Value(self.trait_call(show, ty, vec![v]), TypeId::STRING);
         }
@@ -1258,13 +1328,9 @@ impl<'a> Mono<'a> {
     /// operation gives (spec 10.6: types whose impls are all derived may be compared and shown by
     /// their structure). True for the impls the compiler and core provide
     /// (`Dispatch::structural`) and for derived impls (`mono/derive.rs`), when every part is so
-    /// too. A type with an impl written in source is not. `seen` breaks cycles of
-    /// recursive types.
-    fn structural(&mut self, f: FnId, ty: TypeId, seen: &mut Vec<TypeId>) -> bool {
-        if seen.contains(&ty) {
-            return true;
-        }
-        let parts: Vec<TypeId> = match self.out.ty(ty).clone() {
+    /// too. A type with an impl written in source is not.
+    fn structural(&mut self, f: FnId, ty: TypeId) -> bool {
+        !self.any_part(f, ty, |m, t| match m.out.ty(t) {
             Type::Int
             | Type::Int64
             | Type::UInt8
@@ -1275,35 +1341,18 @@ impl<'a> Mono<'a> {
             | Type::String
             | Type::Unit
             | Type::Never
-            | Type::Any => return true,
-            // Their Eq, Ord and Show are written in `std/bytes.emel` and `std/array.emel`.
-            Type::Bytes | Type::Array(_) => return false,
-            Type::List(t) => vec![t],
-            Type::Tuple(ts) => ts,
-            Type::Enum(id, args) => {
-                if self.out.enums[id].external {
-                    return false;
-                }
-                let mut parts = Vec::new();
-                for v in 0..self.out.enums[id].variants.len() {
-                    for t in self.out.enums[id].variants[v].tys.clone() {
-                        parts.push(self.out.types.subst(t, &args));
-                    }
-                }
-                parts
-            }
-            _ => return false,
-        };
-        if let Some(dispatch) = self.m.dispatch.get(&f)
-            && let Some((impl_fn, _)) = self.pick_impl(f, dispatch, &[ty])
-            && !dispatch.structural.contains(&impl_fn)
-        {
-            return false;
-        }
-        seen.push(ty);
-        let ok = parts.into_iter().all(|t| self.structural(f, t, seen));
-        seen.pop();
-        ok
+            | Type::Any => false,
+            Type::Enum(id, _) if m.out.enums[*id].external => true,
+            Type::Enum(..) | Type::List(_) | Type::Tuple(_) => m.written_impl(f, t),
+            _ => true,
+        })
+    }
+
+    fn written_impl(&self, f: FnId, ty: TypeId) -> bool {
+        self.m.dispatch.get(&f).is_some_and(|dispatch| {
+            self.pick_impl(f, dispatch, &[ty])
+                .is_some_and(|(implementation, _)| !dispatch.structural.contains(&implementation))
+        })
     }
 
     /// `dbg(x)` and `inspect(x)` (spec 10.6). A type whose display reaches no written Show impl
@@ -1352,7 +1401,7 @@ impl<'a> Mono<'a> {
     fn shows(&self, ty: TypeId) -> bool {
         self.m
             .show_trait
-            .is_some_and(|show| self.satisfies(show, ty, &mut Vec::new()))
+            .is_some_and(|show| self.satisfies(show, ty, &mut FxHashSet::default()))
     }
 
     /// Whether `ty` satisfies the trait `tr`: a written or derived impl for its head whose type
@@ -1360,8 +1409,14 @@ impl<'a> Mono<'a> {
     /// argument's Eq), or the compiler's impls of Eq, Ord and Show for the basic types and tuples
     /// (spec 10.2, 10.5, 10.6). Function and capability types satisfy none. `seen` takes a
     /// recursive type to satisfy the trait inside itself.
-    fn satisfies(&self, tr: TraitRef, ty: TypeId, seen: &mut Vec<(TraitRef, TypeId)>) -> bool {
-        if seen.contains(&(tr, ty)) {
+    fn satisfies(
+        &self,
+        tr: TraitRef,
+        ty: TypeId,
+        seen: &mut FxHashSet<(TraitRef, TypeId)>,
+    ) -> bool {
+        // A type that does not satisfy its trait ends the whole search, so here none was found yet.
+        if !seen.insert((tr, ty)) {
             return true;
         }
         let traits = &self.m.trait_impls[tr];
@@ -1378,12 +1433,9 @@ impl<'a> Mono<'a> {
             if !self.bind_head(*pattern, ty, &mut bound) {
                 continue;
             }
-            seen.push((tr, ty));
-            let ok = bound.iter().zip(bounds).all(|(arg, traits)| {
+            return bound.iter().zip(bounds).all(|(arg, traits)| {
                 arg.is_none_or(|arg| traits.iter().all(|&b| self.satisfies(b, arg, seen)))
             });
-            seen.pop();
-            return ok;
         }
         let Some(op) = traits.builtin else {
             return false;
@@ -1398,12 +1450,7 @@ impl<'a> Mono<'a> {
             | Type::Bool
             | Type::String
             | Type::Unit => true,
-            Type::Tuple(ts) => {
-                seen.push((tr, ty));
-                let ok = ts.iter().all(|&t| self.satisfies(tr, t, seen));
-                seen.pop();
-                ok
-            }
+            Type::Tuple(ts) => ts.iter().all(|&t| self.satisfies(tr, t, seen)),
             _ => false,
         }
     }
@@ -1415,41 +1462,12 @@ impl<'a> Mono<'a> {
         let Some(show) = self.m.traits.show else {
             return false;
         };
-        self.written_show_in(show, ty, &mut Vec::new())
-    }
-
-    fn written_show_in(&mut self, show: FnId, ty: TypeId, seen: &mut Vec<TypeId>) -> bool {
-        if seen.contains(&ty) {
-            return false;
-        }
-        let parts: Vec<TypeId> = match self.out.ty(ty).clone() {
+        self.any_part(show, ty, |m, t| match m.out.ty(t) {
             // Their only Show is the one written in `std/bytes.emel` and `std/array.emel`.
-            Type::Bytes | Type::Array(_) => return true,
-            Type::List(t) => vec![t],
-            Type::Tuple(ts) => ts,
-            Type::Enum(id, args) => {
-                if let Some(dispatch) = self.m.dispatch.get(&show)
-                    && let Some((impl_fn, _)) = self.pick_impl(show, dispatch, &[ty])
-                    && !dispatch.structural.contains(&impl_fn)
-                {
-                    return true;
-                }
-                let mut parts = Vec::new();
-                for v in 0..self.out.enums[id].variants.len() {
-                    for t in self.out.enums[id].variants[v].tys.clone() {
-                        parts.push(self.out.types.subst(t, &args));
-                    }
-                }
-                parts
-            }
-            _ => return false,
-        };
-        seen.push(ty);
-        let found = parts
-            .into_iter()
-            .any(|t| self.written_show_in(show, t, seen));
-        seen.pop();
-        found
+            Type::Bytes | Type::Array(_) => true,
+            Type::Enum(..) => m.written_impl(show, t),
+            _ => false,
+        })
     }
 
     /// Records how a failure with an error of type `ty` is shown if it reaches the entry or a

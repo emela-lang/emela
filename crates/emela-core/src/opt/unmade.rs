@@ -46,6 +46,10 @@
 //! code makes until nothing changes, so a `Node` that only the code under a `Node` arm makes does
 //! not count.
 //!
+//! A type may lead to ever larger instances of itself, as `Tree[A]` does if it holds a
+//! `Tree[(A, A)]`. Whether an instance has a value depends on little of its arguments ([`Arg`]), so
+//! the instances to tell apart are few.
+//!
 //! # What the target calls
 //!
 //! The target calls some functions of the scheduler for every launch, and the others for something
@@ -65,13 +69,14 @@ use crate::intrinsics::{Builtin, Sig};
 use crate::ir::typing::Typer;
 use crate::ir::{
     Arm, BinOp, Callee, CtorRef, EXIT_FAILURE, EffectId, EnumId, ErrorDisplay, Expr, FiberOp, FnId,
-    KernelOp, Lit, Local, Module, OPTION_NONE, OPTION_SOME, Pat, Scheduler, Type, TypeId,
+    KernelOp, Lit, Local, Module, OPTION_NONE, OPTION_SOME, Pat, Scheduler, StrPart, Type, TypeId,
 };
 use crate::tail::for_each_child_mut;
 
-/// How many enum types [`Live::has_value`] looks through before it says that there is a value. Only
-/// a type that contains ever larger instances of itself is that deep.
-const MAX_DEPTH: usize = 64;
+/// How many enum, tuple and cell types [`Live::has_value`] looks at before it says that there is a
+/// value. It bounds the depth of the recursion, and the time for a type that leads to exponentially
+/// many instances (one that permutes its parameters, say).
+const MAX_LOOKS: usize = 1000;
 
 /// Removes the code for values that nothing makes from the functions that `roots` and the functions
 /// of the scheduler reach, and the bodies of the functions of the scheduler that nothing calls.
@@ -98,6 +103,19 @@ pub(crate) fn remove(m: &mut Module, roots: &[FnId]) -> u32 {
     removed
 }
 
+/// The functions of `m` that code that can run may call, with values for all their parameters.
+/// Monomorphization asks for them when an impl is missing
+/// ([`crate::mono::Monomorphized::missing_impls`]), in any program and before the handlers are
+/// resolved.
+pub(crate) fn called(m: &Module, roots: &[FnId]) -> FxHashSet<FnId> {
+    let mut live = Live::new(m);
+    live.roots(roots);
+    live.run();
+    (std::mem::take(&mut live.functions).into_iter())
+        .filter(|&f| live.arrive(&m.functions[f].params))
+        .collect()
+}
+
 /// Bodies that cannot run, by address. Nothing in the module moves between the analysis and
 /// [`cut`], which looks a body up before it changes what contains it, so an address names one body.
 type Dead = FxHashSet<*const Expr>;
@@ -112,6 +130,21 @@ struct Walked {
     dead: Vec<*const Expr>,
 }
 
+/// What matters of an argument `T` of a type. A value of the type may hold a `T`, and is made by the
+/// constructors applied at that very type or at any type ([`Live::is_made`]). So two types whose
+/// arguments are the same in this have values alike.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Arg {
+    /// `T`, if it is in [`Live::parts`].
+    part: Option<TypeId>,
+    /// [`Live::is_plain`].
+    plain: bool,
+    has_value: bool,
+}
+
+/// An enum type, with what matters of its arguments.
+type Instance = (EnumId, Vec<Arg>);
+
 /// What the code that can run reaches and makes. The sets only grow.
 struct Live<'a> {
     m: &'a Module,
@@ -123,6 +156,8 @@ struct Live<'a> {
     performed: FxHashSet<(EffectId, usize)>,
     /// The constructors applied at a plain type ([`Live::is_plain`]), by that type.
     made_at: FxHashSet<(TypeId, usize)>,
+    /// The types of [`Live::made_at`] and those in them.
+    parts: FxHashSet<TypeId>,
     /// The constructors applied at another type, or by the target: they may make a value of every
     /// type of their enum.
     made_loose: FxHashSet<CtorRef>,
@@ -132,8 +167,11 @@ struct Live<'a> {
     version: u32,
     /// The types known to have a value.
     with_value: FxHashSet<TypeId>,
-    /// The enum types that [`Live::has_value`] is looking at.
-    looking: Vec<TypeId>,
+    enums_with_value: FxHashSet<Instance>,
+    /// The enum types that [`Live::look`] has looked at in this round of [`Live::has_value`], and how
+    /// many types there were with those of other kinds ([`MAX_LOOKS`]).
+    looked: FxHashSet<Instance>,
+    looks: usize,
     plain: FxHashMap<TypeId, bool>,
     /// The enums in types whose values the target makes.
     given: FxHashSet<EnumId>,
@@ -151,11 +189,14 @@ impl<'a> Live<'a> {
             reached: FxHashSet::default(),
             performed: FxHashSet::default(),
             made_at: FxHashSet::default(),
+            parts: FxHashSet::default(),
             made_loose: FxHashSet::default(),
             made: FxHashSet::default(),
             version: 0,
             with_value: FxHashSet::default(),
-            looking: Vec::new(),
+            enums_with_value: FxHashSet::default(),
+            looked: FxHashSet::default(),
+            looks: 0,
             plain: FxHashMap::default(),
             given: FxHashSet::default(),
             open: false,
@@ -171,11 +212,6 @@ impl<'a> Live<'a> {
             self.give_signature(f);
         }
         self.scheduled(|s| s.for_launch());
-        for display in m.error_display.values() {
-            if let ErrorDisplay::Impl(f) = *display {
-                self.reach(f);
-            }
-        }
         let traits = [m.traits.eq, m.traits.compare, m.traits.show];
         for f in traits.into_iter().flatten() {
             self.reach(f);
@@ -296,8 +332,22 @@ impl<'a> Live<'a> {
         if !self.is_plain(ty) {
             self.make_loose(ctor);
         } else if self.made_at.insert((ty, variant)) {
+            self.add_parts(ty);
             self.made.insert(ctor);
             self.version += 1;
+        }
+    }
+
+    /// Adds `ty` and the types in it to [`Live::parts`].
+    fn add_parts(&mut self, ty: TypeId) {
+        if self.parts.insert(ty) {
+            match self.typer.ty(ty).clone() {
+                Type::Tuple(ts) | Type::Enum(_, ts) => {
+                    ts.into_iter().for_each(|t| self.add_parts(t));
+                }
+                Type::List(t) | Type::Array(t) | Type::Cell(t) => self.add_parts(t),
+                _ => {}
+            }
         }
     }
 
@@ -307,9 +357,16 @@ impl<'a> Live<'a> {
         let Type::Enum(enum_id, _) = *self.typer.ty(ty) else {
             return true;
         };
-        let ctor = CtorRef { enum_id, variant };
-        if self.is_plain(ty) {
-            self.made_at.contains(&(ty, variant)) || self.made_loose.contains(&ctor)
+        let plain = self.is_plain(ty);
+        self.is_made_at(CtorRef { enum_id, variant }, plain, Some(ty))
+    }
+
+    /// [`Live::is_made`] for the constructor of an enum type that is plain or not. `ty` is the type, if
+    /// it may be in [`Live::made_at`].
+    fn is_made_at(&self, ctor: CtorRef, plain: bool, ty: Option<TypeId>) -> bool {
+        if plain {
+            ty.is_some_and(|ty| self.made_at.contains(&(ty, ctor.variant)))
+                || self.made_loose.contains(&ctor)
         } else {
             self.made.contains(&ctor)
         }
@@ -351,39 +408,124 @@ impl<'a> Live<'a> {
 
     /// Whether a value of type `ty` may be made.
     fn has_value(&mut self, ty: TypeId) -> bool {
-        if self.with_value.contains(&ty) || self.looking.len() == MAX_DEPTH {
+        // `look` answers no for a type it has looked at before. That is right if no type got a value
+        // since: the first value of a type does not contain a value of that type. If one did, some
+        // of the answers may have come too early.
+        loop {
+            let found = self.enums_with_value.len();
+            let has = self.look(ty, &[]);
+            self.looked.clear();
+            self.looks = 0;
+            if has || self.enums_with_value.len() == found {
+                return has;
+            }
+        }
+    }
+
+    /// The answer of this round for `ty`, with `args` for its parameters.
+    fn look(&mut self, ty: TypeId, args: &[Arg]) -> bool {
+        if args.is_empty() && self.with_value.contains(&ty) {
             return true;
         }
-        let has = match self.typer.ty(ty).clone() {
+        let m = self.m;
+        let kind = self.typer.ty(ty).clone();
+        if matches!(kind, Type::Tuple(_) | Type::Cell(_) | Type::Enum(..)) {
+            self.looks += 1;
+            if self.looks > MAX_LOOKS {
+                return true;
+            }
+        }
+        let has = match kind {
             Type::Never => false,
-            Type::Tuple(ts) => ts.into_iter().all(|t| self.has_value(t)),
-            Type::Cell(t) => self.has_value(t),
-            Type::Enum(id, _) if !self.m.enums[id].external => {
-                // The first value of a type does not contain a value of that type.
-                if self.looking.contains(&ty) {
-                    return false;
-                }
-                self.looking.push(ty);
-                let variants = self.m.enums[id].variants.len();
-                let has = (0..variants).any(|v| self.can_be(ty, v));
-                self.looking.pop();
-                has
+            Type::Param(i) => args.get(i).is_none_or(|a| a.has_value),
+            Type::Tuple(ts) => ts.into_iter().all(|t| self.look(t, args)),
+            Type::Cell(t) => self.look(t, args),
+            Type::Enum(id, ts) if !m.enums[id].external => {
+                let args = ts.into_iter().map(|t| self.arg(t, args)).collect();
+                self.look_at_enum((id, args))
             }
             _ => true,
         };
-        if has {
+        if has && args.is_empty() {
             self.with_value.insert(ty);
-        } else {
-            self.open = true;
+        }
+        self.open |= !has;
+        has
+    }
+
+    /// [`Live::look`] for an enum type. It looks at each once, since exponentially many ways may lead
+    /// through them.
+    fn look_at_enum(&mut self, instance: Instance) -> bool {
+        if self.enums_with_value.contains(&instance) {
+            return true;
+        }
+        if !self.looked.insert(instance.clone()) {
+            return false;
+        }
+        let (enum_id, args) = &instance;
+        let plain = args.iter().all(|a| a.plain);
+        let parts: Option<Vec<TypeId>> = args.iter().map(|a| a.part).collect();
+        let ty = parts.map(|ts| self.typer.intern(Type::Enum(*enum_id, ts)));
+        let variants = &self.m.enums[*enum_id].variants;
+        let has = variants.iter().enumerate().any(|(variant, v)| {
+            let enum_id = *enum_id;
+            let made = self.is_made_at(CtorRef { enum_id, variant }, plain, ty);
+            self.open |= !made;
+            made && v.tys.iter().all(|&t| self.look(t, args))
+        });
+        if has {
+            self.enums_with_value.insert(instance);
         }
         has
     }
 
+    /// The argument `ty` of a type, with `args` for its parameters.
+    fn arg(&mut self, ty: TypeId, args: &[Arg]) -> Arg {
+        if let Type::Param(i) = *self.typer.ty(ty)
+            && let Some(&arg) = args.get(i)
+        {
+            return arg;
+        }
+        let plain = self.is_plain_with(ty, args);
+        // Where no part stands for a parameter, it becomes `Never`, which is in no part.
+        let part = plain.then(|| {
+            let args: Vec<TypeId> = (args.iter())
+                .map(|a| a.part.unwrap_or(TypeId::NEVER))
+                .collect();
+            self.typer.subst(ty, &args)
+        });
+        Arg {
+            part: part.filter(|t| self.parts.contains(t)),
+            plain,
+            has_value: self.look(ty, args),
+        }
+    }
+
+    /// [`Live::is_plain`] with `args` for the parameters of `ty`.
+    fn is_plain_with(&mut self, ty: TypeId, args: &[Arg]) -> bool {
+        if args.is_empty() {
+            return self.is_plain(ty);
+        }
+        match self.typer.ty(ty).clone() {
+            Type::Param(i) => args.get(i).is_some_and(|a| a.plain),
+            Type::Tuple(ts) | Type::Enum(_, ts) => {
+                ts.into_iter().all(|t| self.is_plain_with(t, args))
+            }
+            Type::List(t) | Type::Array(t) | Type::Cell(t) => self.is_plain_with(t, args),
+            _ => self.is_plain(ty),
+        }
+    }
+
     /// Whether a value of the enum type `ty` with its constructor `variant` may be made.
     fn can_be(&mut self, ty: TypeId, variant: usize) -> bool {
+        (self.made_fields(ty, variant)).is_some_and(|ts| ts.into_iter().all(|t| self.has_value(t)))
+    }
+
+    /// [`Live::fields`], if the constructor is applied ([`Live::is_made`]).
+    fn made_fields(&mut self, ty: TypeId, variant: usize) -> Option<Vec<TypeId>> {
         let made = self.is_made(ty, variant);
         self.open |= !made;
-        made && (self.fields(ty, variant).into_iter()).all(|t| self.has_value(t))
+        made.then(|| self.fields(ty, variant))
     }
 
     /// The types of what a value of the enum type `ty` with its constructor `variant` holds.
@@ -405,10 +547,15 @@ impl<'a> Live<'a> {
         }
     }
 
+    /// Whether there may be values for all of `vars`.
+    fn arrive(&mut self, vars: &[Local]) -> bool {
+        let m = self.m;
+        vars.iter().all(|&x| self.has_value(m.locals[x].ty))
+    }
+
     /// Walks a body that runs once `vars` are bound. Whether it can end with a value.
     fn body(&mut self, vars: &[Local], body: &'a Expr) -> bool {
-        let m = self.m;
-        let runs = vars.iter().all(|&x| self.has_value(m.locals[x].ty));
+        let runs = self.arrive(vars);
         self.expr_if(runs, body)
     }
 
@@ -547,17 +694,21 @@ impl<'a> Live<'a> {
                 let then = self.expr_if(runs, then);
                 self.expr_if(runs, else_) || then
             }
-            // The right side of `&&` and `||` may not run.
-            Expr::Binary {
-                op: BinOp::And | BinOp::Or,
-                lhs,
-                rhs,
-                ..
-            } => {
-                let ends = self.expr(lhs);
-                self.expr_if(ends, rhs);
-                ends
+            Expr::Binary { op, lhs, rhs, .. } => {
+                let left = self.expr(lhs);
+                let right = self.expr_if(left, rhs);
+                // The right side of `&&` and `||` may not run.
+                right || left && matches!(op, BinOp::And | BinOp::Or)
             }
+            Expr::Tuple(es) => self.all(es),
+            Expr::List { elems, tail, .. } => {
+                let ends = self.all(elems);
+                tail.as_ref().map_or(ends, |t| self.expr_if(ends, t))
+            }
+            Expr::Concat(parts) => parts.iter().fold(true, |ends, part| match part {
+                StrPart::Value(e, _) => self.expr_if(ends, e),
+                StrPart::Lit(_) => ends,
+            }),
             Expr::Loop { vars, inits, body } => {
                 if self.all(inits) {
                     self.body(vars, body)
@@ -586,7 +737,15 @@ impl<'a> Live<'a> {
                 false
             }
             Expr::Fail(error) => {
-                self.expr(error);
+                if self.expr(error) {
+                    // The target shows it if it reaches the entry or a test.
+                    let ty = self.typer.type_of(error);
+                    if let Type::Enum(id, _) = *self.typer.ty(ty)
+                        && let Some(&ErrorDisplay::Impl(f)) = m.error_display.get(&id)
+                    {
+                        self.reach(f);
+                    }
+                }
                 false
             }
             _ => {

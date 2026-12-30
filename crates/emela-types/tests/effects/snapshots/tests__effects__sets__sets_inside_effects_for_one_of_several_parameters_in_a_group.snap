@@ -1,0 +1,38 @@
+---
+source: crates/emela-types/tests/effects/sets.rs
+expression: "render_effects(&format!(r#\"{FUNCTION_STATE}\neffect Cell[A] {{\n  fn hold(value: A) -> ()\n}}\n\nfn split[A, B](\n  f: fn() -> () uses {{ A, B }},\n  g: fn() -> () uses {{ B }},\n  h: fn() -> () fails {{}} uses {{ A }},\n) -> () uses {{ Cell[fn() -> () uses {{ A }}] }} {{\n  _ = (f, g)\n  c <- Cell[fn() -> () uses {{ A }}]\n  c.hold(h)\n}}\n\nfn kept() -> () uses {{ State[fn() -> Int uses {{ Clock }}] }} {{ put(read) }}\n\nfn splits[T](x: T) -> Int {{\n  split(kept, || puts(x), || ())\n  0\n}}\n\nfn puts[T](x: T) -> () {{ put(|| ticks(x)) }}\n\nfn ticks[T](x: T) -> Int {{ reads(x) }}\n\nfn reads[T](x: T) -> Int {{\n  _ = || splits(x)\n  read()\n}}\n\"#))"
+---
+read: fn() -> Int uses { Clock }
+put: ∀ A. fn(A) -> () uses { State[A] }
+split: ∀ A, B, E(f), E(g). fn(fn() -> () fails E(f) uses { A, B }, fn() -> () fails E(g) uses { B }, fn() -> () fails {} uses { A }) -> () fails E(f) | E(g) uses { Cell[fn() -> () uses { A }] }
+kept: fn() -> () uses { State[fn() -> Int uses { Clock }] }
+splits: ∀ T. fn(T) -> Int uses { Cell[fn() -> () uses { State[fn() -> Int uses { Clock }] }] }
+puts: ∀ T. fn(T) -> () uses { State[fn() -> Int uses { Clock }] }
+ticks: ∀ T. fn(T) -> Int uses { Clock }
+reads: ∀ T. fn(T) -> Int uses { Clock }
+--- R
+{   clock <- Clock   clock.now() }: Clock
+clock.now(): Clock
+clock.now: Clock
+clock: Clock
+{   st <- State[A]   st.set(value) }: State['0]
+st.set(value): State['0]
+st.set: State['0]
+st: State['0]
+{   _ = (f, g)   c <- Cell[fn() -> () uses { A }]   c.hold(h) }: Cell[fn() -> () uses { '0 }]
+c.hold(h): Cell[fn() -> () uses { '0 }]
+c.hold: Cell[fn() -> () uses { '0 }]
+c: Cell[fn() -> () uses { '0 }]
+{ put(read) }: State[fn() -> Int uses { Clock }]
+put(read): State[fn() -> Int uses { Clock }]
+{   split(kept, || puts(x), || ())   0 }: Cell[fn() -> () uses { State[fn() -> Int uses { Clock }] }]
+split(kept, || puts(x), || ()): Cell[fn() -> () uses { State[fn() -> Int uses { Clock }] }]
+puts(x): State[fn() -> Int uses { Clock }]
+{ put(|| ticks(x)) }: State[fn() -> Int uses { Clock }]
+put(|| ticks(x)): State[fn() -> Int uses { Clock }]
+ticks(x): Clock
+{ reads(x) }: Clock
+reads(x): Clock
+{   _ = || splits(x)   read() }: Clock
+splits(x): Cell[fn() -> () uses { State[fn() -> Int uses { Clock }] }]
+read(): Clock

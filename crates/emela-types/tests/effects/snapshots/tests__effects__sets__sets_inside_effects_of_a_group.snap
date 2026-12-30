@@ -1,0 +1,49 @@
+---
+source: crates/emela-types/tests/effects/sets.rs
+expression: "render_effects(&format!(r#\"{FUNCTION_STATE}\nfn plan[T](x: T, n: Int) {{\n  put(|| finish(x, n))\n}}\n\nfn finish[T](x: T, n: Int) -> Int {{\n  if n <= 0 {{ read() }} else {{\n    with State(|| read()) {{\n      plan(x, n - 1)\n      0\n    }}\n  }}\n}}\n\nfn first[T](x: T) {{ put(|| second(x)) }}\n\nfn second[T](x: T) -> Int {{\n  put(|| third(x))\n  1\n}}\n\nfn third[T](x: T) -> Int {{\n  put(|| read())\n  _ = || first(x)\n  2\n}}\n\nfn passed[T](x: T, f: fn() -> Int) -> Int {{\n  put(|| f())\n  _ = || passes(x)\n  3\n}}\n\nfn passes[T](x: T) -> Int {{\n  with State(|| read()) {{ passed(x, || read()) }}\n}}\n\"#))"
+---
+read: fn() -> Int uses { Clock }
+put: ∀ A. fn(A) -> () uses { State[A] }
+plan: ∀ T. fn(T, Int) -> () uses { State[fn() -> Int uses { Clock }] }
+finish: ∀ T. fn(T, Int) -> Int uses { Clock }
+first: ∀ T. fn(T) -> () uses { State[fn() -> Int uses { State[fn() -> Int uses { State[fn() -> Int uses { Clock }] }] }] }
+second: ∀ T. fn(T) -> Int uses { State[fn() -> Int uses { State[fn() -> Int uses { Clock }] }] }
+third: ∀ T. fn(T) -> Int uses { State[fn() -> Int uses { Clock }] }
+passed: ∀ T, E(f), R(f). fn(T, fn() -> Int fails E(f) uses { R(f) }) -> Int fails E(f) uses { State[fn() -> Int fails E(f) uses { R(f) }] }
+passes: ∀ T. fn(T) -> Int
+--- R
+{   clock <- Clock   clock.now() }: Clock
+clock.now(): Clock
+clock.now: Clock
+clock: Clock
+{   st <- State[A]   st.set(value) }: State['0]
+st.set(value): State['0]
+st.set: State['0]
+st: State['0]
+{   put(|| finish(x, n)) }: State[fn() -> Int uses { Clock }]
+put(|| finish(x, n)): State[fn() -> Int uses { Clock }]
+finish(x, n): Clock
+{   if n <= 0 { read() } else {     with State(|| read()) {       plan(x, n - 1)       0     }   } }: Clock
+if n <= 0 { read() } else {     with State(|| read()) {       plan(x, n - 1)       0     }   }: Clock
+{ read() }: Clock
+read(): Clock
+read(): Clock
+{       plan(x, n - 1)       0     }: State[fn() -> Int uses { Clock }]
+plan(x, n - 1): State[fn() -> Int uses { Clock }]
+{ put(|| second(x)) }: State[fn() -> Int uses { State[fn() -> Int uses { State[fn() -> Int uses { Clock }] }] }]
+put(|| second(x)): State[fn() -> Int uses { State[fn() -> Int uses { State[fn() -> Int uses { Clock }] }] }]
+second(x): State[fn() -> Int uses { State[fn() -> Int uses { Clock }] }]
+{   put(|| third(x))   1 }: State[fn() -> Int uses { State[fn() -> Int uses { Clock }] }]
+put(|| third(x)): State[fn() -> Int uses { State[fn() -> Int uses { Clock }] }]
+third(x): State[fn() -> Int uses { Clock }]
+{   put(|| read())   _ = || first(x)   2 }: State[fn() -> Int uses { Clock }]
+put(|| read()): State[fn() -> Int uses { Clock }]
+read(): Clock
+first(x): State[fn() -> Int uses { State[fn() -> Int uses { State[fn() -> Int uses { Clock }] }] }]
+{   put(|| f())   _ = || passes(x)   3 }: State[fn() -> Int fails '1 uses { '2 }]
+put(|| f()): State[fn() -> Int fails '1 uses { '2 }]
+f(): '2
+read(): Clock
+{ passed(x, || read()) }: State[fn() -> Int uses { Clock }]
+passed(x, || read()): State[fn() -> Int uses { Clock }]
+read(): Clock

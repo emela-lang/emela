@@ -708,3 +708,36 @@ fn capability_and_immediate_cannot_be_implemented() {
         ]
     );
 }
+
+/// [trait.impl] A default-only impl still has an owner. A local bound
+/// on the type parameter does not make the generic type local.
+#[test]
+fn local_bound_does_not_own_the_impl() {
+    let remote = "pub type Boxed[A](value: A)\n";
+    let labels = "pub trait Label { fn label(self) -> Int { 1 } }\n";
+    let main = "import Boxes.{Boxed}\nimport Labels.{Label}\ntrait Local { fn n(self) -> Int }\nimpl Boxed[A: Local]: Label {}\n";
+    let analysis = checked(&[
+        ("/app/src/main.emel", main),
+        ("/app/src/boxes.emel", remote),
+        ("/app/src/labels.emel", labels),
+    ]);
+    let errors: Vec<_> = analysis
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == emela_driver::Severity::Error)
+        .collect();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].code, Some("E3306"));
+    let Some(Location::Span(span)) = errors[0].location else {
+        panic!("missing span");
+    };
+    assert_eq!(&main[span.range], "Boxed[A: Local]");
+
+    let local = main
+        .replace("import Boxes.{Boxed}\n", "")
+        .replace("trait Local", &format!("{remote}trait Local"));
+    assert_clean(&[
+        ("/app/src/main.emel", &local),
+        ("/app/src/labels.emel", labels),
+    ]);
+}

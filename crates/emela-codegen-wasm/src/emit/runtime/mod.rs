@@ -262,6 +262,14 @@ const MODULES: &[RuntimeModule] = &[
         emit: alloc::emit,
         used: alloc::unpack_used,
     },
+    // The append that consumes its first part, appended last for the same reason.
+    RuntimeModule {
+        funcs: text::string::OWNED_APPEND_FUNCS,
+        locals: text::string::locals,
+        setup: no_setup,
+        emit: text::string::emit,
+        used: text::string::owned_append_used,
+    },
 ];
 
 /// Reserves the runtime functions in the function index space.

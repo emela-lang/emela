@@ -13,7 +13,7 @@ use std::fmt::Write;
 use emela_resolve::hir::{DefKind, DefModule};
 use emela_types::{CheckOptions, check_program_with};
 
-use common::{resolve_main, write_diagnostics};
+use common::{resolve_bundled, resolve_main, write_diagnostics};
 
 fn render(src: &str) -> String {
     let (program, module, resolve_diagnostics) = resolve_main(src);
@@ -90,7 +90,7 @@ fn render(src: &str) -> String {
 /// spec 8.8.
 #[test]
 fn state_source_typechecks() {
-    let (program, _, resolve_diagnostics) = resolve_main("fn unused() { () }\n");
+    let (program, _, resolve_diagnostics) = resolve_bundled();
     assert_eq!(resolve_diagnostics, []);
     let types = check_program_with(&program, &CheckOptions::default());
     assert_eq!(types.diags, []);
@@ -484,8 +484,68 @@ fn go[A](n: Int, x: A) -> Int {
     ));
 }
 
+/// Like `growing_type_arguments_in_a_group`, inside the sets of a function type that is itself the
+/// type argument of an effect, through a type parameter that stands for a function type, through
+/// the set of a parameter, and where a set also contains itself.
+#[test]
+fn growing_type_arguments_inside_sets_of_a_group() {
+    insta::assert_snapshot!(render(
+        r#"
+effect Sink[A] {
+  fn put(value: A) -> ()
+}
+
+effect Cell[A] {
+  fn keep(value: A) -> ()
+}
+
+fn sink[A](value: A) -> () uses { Sink[A] } {
+  s <- Sink[A]
+  s.put(value)
+}
+
+fn keep[A](value: A) -> () uses { Cell[A] } {
+  c <- Cell[A]
+  c.keep(value)
+}
+
+fn inside[T](x: T) -> () {
+  keep(|| sink(x))
+  deeper(x)
+}
+
+fn deeper[U](y: U) -> () { inside([y]) }
+
+fn kept[T](x: T) -> () {
+  keep(x)
+  wrapped(x)
+}
+
+fn wrapped[U](y: U) -> () { kept(|| sink(y)) }
+
+fn called(f: fn() -> ()) -> () {
+  keep(f)
+  recalled(f)
+}
+
+fn recalled(g: fn() -> ()) -> () { called(|| keep(g)) }
+
+fn there[T](x: T) -> () {
+  back([x])
+  keep(|| back(x))
+}
+
+fn back[U](y: U) -> () {
+  there([y])
+  sink(y)
+}
+"#
+    ));
+}
+
 /// Type arguments that change in a group, but not without end: they are swapped, go from one
-/// parameter to the next, are of a parameter that no effect names, or are handled on the way.
+/// parameter to the next, are of a parameter that no effect names, are handled on the way, or are a
+/// deep type without a parameter.
 #[test]
 fn changing_type_arguments_in_a_group() {
     insta::assert_snapshot!(render(
@@ -530,6 +590,16 @@ fn handled[A](n: Int, x: A) -> Int {
 
 fn inside[A](n: Int, x: A) -> Int {
   if n <= 0 { 0 } else { handled(n - 1, [x]) }
+}
+
+fn deep[A, B](n: Int, x: A, y: B) -> Int {
+  s <- State[List[List[A]]]
+  s.set([[x]])
+  fixed(n, x, y)
+}
+
+fn fixed[A, B](n: Int, x: A, y: B) -> Int {
+  if n <= 0 { 0 } else { deep(n - 1, [[n]], [y]) }
 }
 "#
     ));

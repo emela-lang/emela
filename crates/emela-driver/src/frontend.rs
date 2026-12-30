@@ -8,10 +8,11 @@ use emela_resolve::hir::{DefId, DefKind, Program};
 use emela_resolve::{BuiltinModules, Import, ModuleId, ModuleName, NoBuiltins};
 use emela_syntax::ast::{self, AstNode};
 use emela_syntax::{Parse, SyntaxFeatures, SyntaxKind};
-use emela_types::{CheckOptions, check_program_with};
+use emela_types::{CheckOptions, ProgramTypes, check_program_with};
 use la_arena::ArenaMap;
 
 use crate::check::analysis::Analysis;
+use crate::check::bundled::check_types;
 use crate::check::external::check_external_in_dependencies;
 use crate::check::program::TypedProgram;
 use crate::check::test_fns::{collect_tests, resolve_tests};
@@ -74,11 +75,12 @@ impl Frontend for ParseOnly {
             .chain(parse.warnings())
             .map(|d| Diagnostic::from_syntax(file, d))
             .collect();
-        let (imports, broken_imports) = imports(&parse);
+        let (imports, mut also_read) = imports(&parse);
+        also_read.extend(emela_resolve::implicit_import(&parse.tree()));
         self.parses.insert(module, parse);
         Parsed {
             imports,
-            broken_imports,
+            also_read,
             diagnostics,
         }
     }
@@ -446,6 +448,31 @@ impl<B: BuiltinModules> Frontend for Typecheck<B> {
     }
 
     fn check(&mut self, analysis: &Analysis, order: &[ModuleId]) -> Checked<TypedProgram> {
+        self.check_with(analysis, order, check_types)
+    }
+}
+
+/// Checks the types of a program whose bundled modules are from the given sources.
+type CheckTypes = fn(&Analysis, &[CoreSource], &Program, &CheckOptions) -> ProgramTypes;
+
+impl<B: BuiltinModules> Typecheck<B> {
+    /// [`Frontend::check`] for lowering, which reads the types of the expressions in every module.
+    pub(crate) fn check_to_lower(
+        &mut self,
+        analysis: &Analysis,
+        order: &[ModuleId],
+    ) -> Checked<TypedProgram> {
+        self.check_with(analysis, order, |_, _, hir, options| {
+            check_program_with(hir, options)
+        })
+    }
+
+    fn check_with(
+        &mut self,
+        analysis: &Analysis,
+        order: &[ModuleId],
+        check_types: CheckTypes,
+    ) -> Checked<TypedProgram> {
         self.entry_main = None;
         self.http_service = false;
         let resolved = self.resolve.check(analysis, order);
@@ -487,7 +514,7 @@ impl<B: BuiltinModules> Frontend for Typecheck<B> {
         // The exports `@entry` makes are fns that type checking infers (`[ext.entry]`).
         let export_diagnostics = emela_types::add_entry_exports(&mut hir, analysis.entry);
         self.http_service = emela_types::is_http_service(&hir);
-        let mut types = check_program_with(&hir, &options);
+        let mut types = check_types(analysis, &self.resolve.core, &hir, &options);
         types.diags.extend(export_diagnostics);
         // Inference proceeds in call order, so sort by file and position like name resolution.
         let mut type_diagnostics: Vec<Diagnostic> = types
@@ -617,7 +644,7 @@ impl<B: BuiltinModules> Frontend for Lower<B> {
     }
 
     fn check(&mut self, analysis: &Analysis, order: &[ModuleId]) -> Checked<emela_core::Module> {
-        let checked = self.typecheck.check(analysis, order);
+        let checked = self.typecheck.check_to_lower(analysis, order);
         let mut diagnostics = checked.diagnostics;
         let program = checked.program.and_then(|typed| {
             // Library-only builds are checks, so do not lower exports or validate backend-

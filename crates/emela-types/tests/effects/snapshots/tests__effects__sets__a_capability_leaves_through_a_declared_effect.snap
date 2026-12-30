@@ -1,0 +1,30 @@
+---
+source: crates/emela-types/tests/effects/sets.rs
+expression: "render_effects(r#\"\neffect Cell[A] {\n  fn put(value: A) -> ()\n}\n\neffect Counter {\n  fn next() -> Int\n}\n\nhandler One: Counter {\n  fn next() { 1 }\n}\n\nfn put[A](value: A) -> () uses { Cell[A] } {\n  cell <- Cell[A]\n  cell.put(value)\n}\n\nfn run(f: fn() -> () uses { Cell[fn() -> Int] }) -> () uses { Cell[fn() -> Int] } { f() }\n\nfn leaves() -> () uses { Cell[fn() -> Int] } {\n  with c = One { put(|| c.next()) }\n}\n\nfn leaves_in_an_argument() {\n  run(|| {\n    with c = One { put(|| c.next()) }\n  })\n}\n\"#)"
+---
+put: ∀ A. fn(A) -> () uses { Cell[A] }
+run: ∀ E(f). fn(fn() -> () fails E(f) uses { Cell[fn() -> Int fails {} uses {}] }) -> () fails E(f) uses { Cell[fn() -> Int] }
+leaves: fn() -> () uses { Cell[fn() -> Int] }
+leaves_in_an_argument: fn() -> () uses { Cell[fn() -> Int] }
+handler One: use {}
+`put(|| c.next())` CapabilityLeak { cap: "c", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 362..365 }) }
+`put(|| c.next())` CapabilityLeak { cap: "c", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 443..446 }) }
+--- R
+{   cell <- Cell[A]   cell.put(value) }: Cell['0]
+cell.put(value): Cell['0]
+cell.put: Cell['0]
+cell: Cell['0]
+{ f() }: Cell[fn() -> Int]
+f(): Cell[fn() -> Int]
+{   with c = One { put(|| c.next()) } }: Cell[fn() -> Int uses { c }]
+with c = One { put(|| c.next()) }: Cell[fn() -> Int uses { c }]
+{ put(|| c.next()) }: Cell[fn() -> Int uses { c }]
+put(|| c.next()): Cell[fn() -> Int uses { c }]
+c.next(): c
+{   run(|| {     with c = One { put(|| c.next()) }   }) }: Cell[fn() -> Int]
+run(|| {     with c = One { put(|| c.next()) }   }): Cell[fn() -> Int]
+{     with c = One { put(|| c.next()) }   }: Cell[fn() -> Int uses { c }]
+with c = One { put(|| c.next()) }: Cell[fn() -> Int uses { c }]
+{ put(|| c.next()) }: Cell[fn() -> Int uses { c }]
+put(|| c.next()): Cell[fn() -> Int uses { c }]
+c.next(): c

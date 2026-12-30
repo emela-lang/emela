@@ -3,8 +3,8 @@
 use std::path::Path;
 
 use emela_driver::{
-    CoreJs, DependencyPome, DependencyRef, Features, Input, Lower, MemoryFiles, OsFs, Output,
-    RunOptions, build, check, render, run,
+    CoreJs, DependencyPome, DependencyRef, Features, FmtTarget, Input, Lower, MemoryFiles, OsFs,
+    Output, RunOptions, build, check, fmt_targets, render, run,
 };
 
 const HTML: &str = include_str!("markup/html.emel");
@@ -227,6 +227,25 @@ fn enabled_by_a_flag() {
         assert_eq!(render(&analysis.diagnostics, &analysis.sources, false), "");
         assert!(analysis.entry.is_some());
     }
+}
+
+/// `[fmt.markup]`: a directory gives its `.emelx` files where the project enables the feature. A
+/// file given by itself is formatted anywhere.
+#[test]
+fn files_to_format() {
+    let sources = [("app/src/main.emel", ""), ("app/src/view.emelx", "")];
+    let displayed = |manifest: &str, path: &str| {
+        let (targets, failures) = fmt_targets(&files(manifest, &sources), &[path.into()]);
+        assert!(failures.is_empty());
+        let display = |t: FmtTarget| t.display;
+        targets.into_iter().map(display).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        displayed(ENABLED, "app"),
+        ["src/main.emel", "src/view.emelx"]
+    );
+    assert_eq!(displayed("", "app"), ["src/main.emel"]);
+    assert_eq!(displayed("", "app/src/view.emelx"), ["src/view.emelx"]);
 }
 
 /// `[module.name]`, `[module.pome]`: whether the `.emelx` files of a dependency are modules is told

@@ -287,3 +287,57 @@ proptest! {
         }
     }
 }
+
+/// [kw.contextual], [grammar.decl], [grammar.expr]: the same name in a field,
+/// parameter, shorthand argument and field selection.
+#[test]
+fn contextual_names_in_records() {
+    for word in [
+        "fails", "uses", "derive", "init", "release", "of", "by", "pure",
+    ] {
+        let src =
+            format!("type Box({word}: Int)\nfn {word}({word}: Int) {{ Box({word}:).{word} }}\n");
+        let parsed = parse(&src);
+        assert!(parsed.diagnostics().is_empty(), "{}", parsed.debug_dump());
+    }
+}
+
+/// [lex.continuation], [grammar.expr]: a match opens a block inside the interpolation.
+/// The newline after its closing brace belongs to the interpolation again.
+#[test]
+fn match_inside_interpolation() {
+    let src = r##"fn show(x: Int) {
+  "#{x
+    match # choose
+    {
+      0 -> "zero"
+      n -> "#{n}"
+    }
+    # the outer interpolation
+  }"
+}
+"##;
+    for src in [src.to_owned(), src.replace('\n', "\r\n")] {
+        let parsed = parse(&src);
+        assert!(parsed.diagnostics().is_empty(), "{}", parsed.debug_dump());
+        assert_eq!(parsed.syntax().text().to_string(), src);
+    }
+}
+
+/// [kw.reserved], [kw.future]: the whole word is reserved, not its prefixes.
+/// The names in the W1001 transition are still ordinary identifiers.
+#[test]
+fn reserved_field_names() {
+    let words = "fn type enum error const trait impl effect handler layer import \
+                 pub opaque suspend if else match where fail escape use with assert \
+                 loop for break self as var return while let mut in do try catch \
+                 throw async defer macro mod";
+    for word in words.split_whitespace() {
+        let bad = parse(&format!("type Box({word}: Int)\n"));
+        assert!(!bad.diagnostics().is_empty(), "{word}");
+        let good = parse(&format!("type Box({word}_id: Int)\n"));
+        assert!(good.diagnostics().is_empty(), "{}", good.debug_dump());
+    }
+    assert!(!parse("type Self(x: Int)\n").diagnostics().is_empty());
+    assert!(parse("type SelfBox(x: Int)\n").diagnostics().is_empty());
+}

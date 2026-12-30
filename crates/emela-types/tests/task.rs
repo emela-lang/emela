@@ -15,7 +15,7 @@ use std::fmt::Write;
 use emela_resolve::hir::{DefKind, DefModule};
 use emela_types::{CheckOptions, check_program_with};
 
-use common::{resolve_main, write_diagnostics};
+use common::{resolve_bundled, resolve_main, write_diagnostics};
 
 fn render(src: &str) -> String {
     let (program, module, resolve_diagnostics) = resolve_main(src);
@@ -71,7 +71,7 @@ fn render(src: &str) -> String {
 /// `all`, `race`, `both`, `map` and `timeout` are written in Emela and type-check).
 #[test]
 fn task_sources_typecheck() {
-    let (program, _, resolve_diagnostics) = resolve_main("fn unused() { () }\n");
+    let (program, _, resolve_diagnostics) = resolve_bundled();
     assert_eq!(resolve_diagnostics, []);
     let types = check_program_with(&program, &CheckOptions::default());
     assert_eq!(types.diags, []);
@@ -835,7 +835,7 @@ fn main() {
 /// `[task]`: the bundled modules type-check, and no R of Tasks, Queue and Semaphore has Async.
 #[test]
 fn no_async_in_the_bundled_modules() {
-    let (program, _, resolve_diagnostics) = resolve_main("fn unused() { () }\n");
+    let (program, _, resolve_diagnostics) = resolve_bundled();
     assert_eq!(resolve_diagnostics, []);
     let types = check_program_with(&program, &CheckOptions::default());
     assert_eq!(types.diags, []);

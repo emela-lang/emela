@@ -45,6 +45,8 @@ module.exports = grammar({
     // tell the scanner so. Rule 4 (`fails` and `uses`) needs no state.
     $._signature_continues,
     $._derive_continues,
+    // A run of text among the children of markup ([grammar.markup]).
+    $.markup_text,
     // Valid in every state only during error recovery.
     $._error_sentinel,
   ],
@@ -685,6 +687,7 @@ module.exports = grammar({
       $.loop_expression,
       $.for_expression,
       $.break_expression,
+      $.markup_element,
     ),
 
     self: _ => 'self',
@@ -856,6 +859,60 @@ module.exports = grammar({
     escape_sequence: _ => token.immediate(/\\(u\{[0-9a-fA-F]*\}|[^\r\n])/),
 
     interpolation: $ => seq('#{', $._expression, '}'),
+
+    // Markup of `.emelx` files (Experimental `markup`, [grammar.markup]). A `<` where an operand
+    // starts can only begin markup, so it needs no feature or file name to tell it from the
+    // operator. That the closing tag has the name of the opening one (E1502) is not checked.
+    markup_element: $ => choice(
+      $.self_closing_tag,
+      seq($.opening_tag, repeat($._markup_child), $.closing_tag),
+    ),
+
+    // Without a name, `<>` is the opening tag of a fragment.
+    opening_tag: $ => seq(
+      '<',
+      choice(
+        seq(
+          field('name', alias($._markup_name_immediate, $.tag_name)),
+          repeat($.attribute),
+          '>',
+        ),
+        token.immediate('>'),
+      ),
+    ),
+
+    self_closing_tag: $ => seq(
+      '<',
+      field('name', alias($._markup_name_immediate, $.tag_name)),
+      repeat($.attribute),
+      '/>',
+    ),
+
+    closing_tag: $ => seq(
+      '</',
+      optional(field('name', alias($._markup_name, $.tag_name))),
+      '>',
+    ),
+
+    attribute: $ => seq(
+      field('name', alias($._markup_name, $.attribute_name)),
+      optional(seq('=', field('value', choice($.string, $.markup_hole)))),
+    ),
+
+    // The names that the compiler's lexer reads. Those that are not lower names, and reserved
+    // words, are E1503 there.
+    _markup_name_immediate: _ => token.immediate(/[A-Za-z_][A-Za-z0-9_-]*/),
+    _markup_name: _ => /[A-Za-z_][A-Za-z0-9_-]*/,
+
+    _markup_child: $ => choice(
+      $.markup_text,
+      $.interpolation,
+      $.markup_hole,
+      $.markup_element,
+    ),
+
+    // `{expr}`, or `{` comments `}` among the children.
+    markup_hole: $ => seq('{', optional($._expression), '}'),
 
     // Patterns ([grammar.pattern]).
 

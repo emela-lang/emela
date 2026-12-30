@@ -1,0 +1,49 @@
+# The host will not complete what the body of a generator waits for (`[api.std.generator]`). The
+# program goes on after the defect, so a later `next` raises an ordinary one: the tasks of the
+# background around it are not interrupted (`[task.background]`).
+import Std.Cause
+import Std.Exit
+import Std.Exit.{Exit, Failure, Success}
+import Std.Generator.{Generator}
+import Std.Task
+
+@external(c, "./never.c", "emela_test_never")
+@external(js, "data:text/javascript,export const never = () => new Promise(() => {})", "never")
+suspend fn never() -> ()
+
+effect Host { suspend fn ask() -> () }
+
+handler Real: Host { fn ask() { never() } }
+
+fn show[A, E](exit: Exit[A, E]) -> () {
+  exit match {
+    Success(_)     -> dbg("Success")
+    Failure(cause) -> dbg(Cause.to_string(cause))
+  }
+  ()
+}
+
+fn main() {
+  with (
+    Real,
+    g = Generator(|out, _: ()| {
+      h <- Host
+      h.ask()
+      out.yield(1)
+    }),
+  ) {
+    in_background = |text: String| {
+      with bg = Task.Background(on_failure: |_| ()) {
+        bg.start(|| {
+          dbg(text)
+          ()
+        })
+        g.next(())
+      }
+    }
+    show(Exit.attempt(|| in_background("first")))
+    show(Exit.attempt(|| in_background("second")))
+    show(Exit.attempt(|| g.next(())))
+    show(Exit.attempt(|| in_background("third")))
+  }
+}

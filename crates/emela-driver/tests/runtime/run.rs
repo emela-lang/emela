@@ -420,7 +420,7 @@ fn run_source_in(name: &str, main: &str, frontend: &mut Lower, js_host: PathBuf)
 
 #[test]
 fn a_value_that_shares_its_parts_is_compared_part_by_part() {
-    // The tree has 1,001 objects, and 2^1000 paths lead to its leaf.
+    // Each tree has 1,001 objects, and 2^1000 paths lead to its leaf.
     let output = run_source(
         "shared-parts",
         r#"
@@ -442,6 +442,8 @@ fn compare(text: String) -> () {
   x = Float.parse(text) escape { ParseError(_) -> 0.0 }
   tree = doubled(1000, x)
   dbg((tree == tree, tree != tree, tree == Leaf(x)))
+  other = doubled(1000, x)
+  dbg((tree == other, (tree, 0) == (other, 1), tree == doubled(1000, x + 1.0)))
   ()
 }
 
@@ -453,9 +455,93 @@ fn main() {
     );
     assert_eq!(
         text(&output.stderr),
-        "(True, False, False)\n(False, True, False)\n"
+        "(True, False, False)\n(True, False, False)\n(False, True, False)\n(False, False, False)\n"
     );
     assert_eq!(output.code, 0);
+}
+
+#[test]
+fn equality_opens_an_object_only_when_it_has_to() {
+    // `tree(d, x)` has 2^d paths to its leaf, and `opened` counts how often one of its nodes is read.
+    let (_, output) = run_js(
+        "equality-walk",
+        MAIN,
+        r#"
+import { $eq } from "./emela_runtime.mjs";
+let opened = 0;
+const pair = (left, right) => ({ get left() { opened++; return left; }, right });
+const deep = (depth, t) => depth === 0 ? t : ((t) => pair(t, t))(deep(depth - 1, t));
+const tree = (depth, x) => deep(depth, { x });
+const list = (head, tail) => ({ h: head, t: tail });
+const rows = (n, t) => { let all = null; for (; n > 0; n--) all = list(t, all); return all; };
+const show = (what, equal, most) => {
+  console.log(what, equal, opened <= most ? "few" : opened);
+  opened = 0;
+};
+const one = tree(20, 1.5);
+show("itself", $eq(one, one, true), 2000);
+show("itself, no Float", $eq(one, one), 0);
+show("a copy", $eq(one, tree(20, 1.5), true), 2000);
+show("a copy, no Float", $eq(one, tree(20, 1.5)), 2000);
+show("another leaf", $eq(one, tree(20, 2.5), true), 50);
+show("another second", $eq([one, 0], [tree(20, 1.5), 1], true), 2000);
+show("another head", $eq(list(0, one), list(1, one), true), 0);
+show("another head and tail", $eq(list(0, one), list(1, tree(20, 1.5)), true), 0);
+// One has 2^10 objects at the top and shares those below, the other the other way round.
+const wide = (depth, t) => depth === 0 ? t() : pair(wide(depth - 1, t), wide(depth - 1, t));
+const top = wide(10, () => tree(10, 1.5));
+const bottom = deep(10, wide(10, () => ({ x: 1.5 })));
+show("shared at other depths", $eq(top, bottom, true), 1_000_000);
+// What is known of the shared leaf on one side says nothing of the two on the other, however many
+// objects are opened before it.
+const wrap = (n, t) => n === 0 ? t : { t: wrap(n - 1, t) };
+const [a, b, c] = [{ x: 1.5 }, { x: 1.5 }, { x: 2.5 }];
+let wrong = 0;
+for (let n = 0; n < 200; n++) {
+  if ($eq(wrap(n, pair(a, a)), wrap(n, pair(b, c)), true)) wrong++;
+  if ($eq(wrap(n, pair(a, c)), wrap(n, pair(b, b)), true)) wrong++;
+}
+// `a` and `b` are known to be equal, and so are `c` and `d`: that says nothing of `a` and `d`.
+const d = { x: 2.5 };
+if ($eq([rows(999, a), rows(999, c), a], [rows(999, b), rows(999, d), d], true)) wrong++;
+console.log("wrong", wrong);
+// Each row has one object of its own and shares a chain of n. If one object in n + 1 were remembered, it
+// would always be one that no other row has.
+const chain = (n) => n === 0 ? null : pair(chain(n - 1), 1.5);
+opened = 0;
+let most = 0;
+for (let n = 0; n < 200; n++) {
+  const [one, other] = [0, 1].map(() => wrap(n, rows(999, chain(n))));
+  for (const right of [one, other]) {
+    if (!$eq(one, right, true)) wrong++;
+    most = Math.max(most, opened);
+    opened = 0;
+  }
+}
+show("rows that share a chain", wrong === 0, 0);
+console.log(most < 5_000 ? "few" : most);
+"#,
+        &[],
+    );
+    let output = output.unwrap();
+    assert_eq!(text(&output.stderr), "");
+    assert_eq!(
+        text(&output.stdout),
+        "\
+itself true few
+itself, no Float true few
+a copy true few
+a copy, no Float true few
+another leaf false few
+another second false few
+another head false few
+another head and tail false few
+shared at other depths true few
+wrong 0
+rows that share a chain true few
+few
+"
+    );
 }
 
 #[test]
@@ -668,6 +754,55 @@ await m.late_boom(0).catch((e) => console.log(e.name, e.message));
              Defect division by zero\ntrue 10\nDefect division by zero\n",
             ""
         )
+    );
+}
+
+/// `Cause.raise` throws a copy, which keeps the stack of what was thrown first: of a defect of the
+/// program, and of an exception of JS code that is not one.
+#[test]
+fn a_raised_cause_keeps_its_first_stack() {
+    let main = r#"import Std.Cause
+import Std.Exit.{Success, Failure}
+
+fn again(f: fn() -> Int fails {} uses {}) -> Int {
+  Exit.attempt(f) match {
+    Success(n) -> n
+    Failure(cause) -> Cause.raise(cause)
+  }
+}
+
+@export(js, "ask")
+fn ask(n: Int, f: fn(Int) -> Int fails {} uses {}) -> Int { again(|| f(n)) }
+
+@export(js, "half")
+fn half(n: Int) -> Int { again(|| 10 / n) }
+
+fn main() { () }
+"#;
+    let sources = [("app/Pome.toml", ""), ("app/src/main.emel", main)];
+    let fs = MemoryFiles::new(sources.iter().copied());
+    let input = Input::resolve(&fs, Path::new("app")).unwrap();
+    let dir = out_dir("js-first-stack");
+    let (analysis, entry) = build(&fs, &input, &mut Lower::default(), &mut CoreJs, &dir);
+    assert!(entry.is_some(), "{:?}", analysis.diagnostics);
+    let harness = r#"import * as m from "./main.mjs";
+function origin() { return null.length; }
+const caught = (f) => { try { f(); } catch (e) { return e; } };
+const foreign = caught(() => m.ask(1, () => origin()));
+console.log(foreign.name, foreign.stack.includes("origin"), foreign.stack.includes("copyCause"));
+const defect = caught(() => m.half(0));
+console.log(defect.name, defect.message, defect.stack.includes("copyCause"));
+"#;
+    std::fs::write(dir.join("harness.mjs"), harness).unwrap();
+    let out = std::process::Command::new(js_host_program())
+        .arg("harness.mjs")
+        .current_dir(&dir)
+        .output()
+        .expect("cannot start the JS host");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        (text(&out.stdout), text(&out.stderr)),
+        ("Defect true false\nDefect division by zero false\n", "")
     );
 }
 
@@ -1318,4 +1453,24 @@ fn lowered_int_arithmetic_wraps() {
         (output.code, text(&output.stdout), text(&output.stderr)),
         (0, "", "-2147483648\n")
     );
+}
+
+/// The formatter makes the line breaks LF (`[fmt.io]`), also in a multiline string, whose value stays
+/// the same (`[fmt.literal]`): there a CR LF is one line break (`[lex.source]`), and any other CR is
+/// part of the value.
+#[test]
+fn formatting_crlf_keeps_the_value_of_a_multiline_string() {
+    let written = "fn main() {\r\n  dbg(\"\"\"\r\n    x\r\r\n    y\r#{1}\r\n    z\r\n    \"\"\")\r\n  ()\r\n}\r\n";
+    let formatted = emela_driver::format_source(Path::new("main.emel"), written)
+        .unwrap()
+        .unwrap();
+    assert!(formatted.contains("    z\n"), "{formatted:?}");
+    for (name, source) in [("crlf", written), ("crlf-formatted", &formatted)] {
+        let output = run_source(name, source);
+        assert_eq!(
+            (output.code, text(&output.stdout), text(&output.stderr)),
+            (0, "", "\"x\\r\\ny\\r1\\nz\"\n"),
+            "{name}"
+        );
+    }
 }
