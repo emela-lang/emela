@@ -906,17 +906,16 @@ effect Nested { dyn handler Deep(path: String) -> Folder }
         ),
     ];
     let run = |src| diagnostics("[experimental]\ndyn-handler = true\n", declarations, src);
+    // `3:5 error[E4404]: ...`; an error may have no code (`error: ...`) or no place.
+    let is_error = |l: &String| l.split(' ').take(2).any(|word| word.starts_with("error"));
     for (src, help, followed) in cases {
         let found = run(src);
         let at = found.iter().position(|l| l.contains("error[E4404]"));
         let at = at.unwrap_or_else(|| panic!("no E4404 in\n{src}{found:#?}"));
         assert_eq!(found[at + 1], format!("= help: {help}"), "{src}");
-        let errors = found.iter().filter(|l| l.contains(" error[")).count();
+        let errors = found.iter().filter(|l| is_error(l)).count();
         assert_eq!(errors, 1, "{src}{found:#?}");
         let found = run(followed);
-        assert!(
-            found.iter().all(|l| !l.contains(" error[")),
-            "{followed}{found:#?}"
-        );
+        assert!(!found.iter().any(is_error), "{followed}{found:#?}");
     }
 }
