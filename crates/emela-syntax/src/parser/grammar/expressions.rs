@@ -336,8 +336,8 @@ fn arm_list(p: &mut Parser<'_>) {
     m.complete(p, MATCH_ARM_LIST);
 }
 
-/// A guard written after `if` is read as one written after `where`, with the same meaning; it is
-/// reported by validation (W1401, `[grammar.expr]`).
+/// The parser recovers from a guard written after `if` by reading it as one written after `where`;
+/// validation reports it (E1406, `[grammar.expr]`).
 fn arm(p: &mut Parser<'_>) {
     let m = p.start();
     pattern(p);

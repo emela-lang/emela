@@ -309,7 +309,7 @@ fn old_lambda_has_a_rewriting_quickfix() {
     client.shutdown();
 }
 
-/// A guard written after `if` is published as a warning (W1401) with a quick fix that replaces
+/// A guard written after `if` is published as an error (E1406) with a quick fix that replaces
 /// `if` with `where` (`[lsp.code-action]`).
 #[test]
 fn guard_after_if_has_a_rewriting_quickfix() {
@@ -317,10 +317,10 @@ fn guard_after_if_has_a_rewriting_quickfix() {
     let files = [("/app/Pome.toml", ""), (MAIN, main)];
     let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
     let published = client.diagnostics();
-    assert_eq!(codes(&published), ["W1401"]);
+    assert_eq!(codes(&published), ["E1406"]);
     assert_eq!(
         published.diagnostics[0].severity,
-        Some(lsp::DiagnosticSeverity::WARNING)
+        Some(lsp::DiagnosticSeverity::ERROR)
     );
     let actions = client.quickfixes(MAIN, (2, 12), (2, 12));
     assert_eq!(actions.len(), 1);

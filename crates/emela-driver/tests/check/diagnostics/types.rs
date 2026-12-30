@@ -421,8 +421,8 @@ fn main() {
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
-/// A guard written after `if` is W1401 at `if`, in a match arm and in an escape arm; the program
-/// keeps its meaning and has no error. A guard after `where` has no diagnostic, and `where` is
+/// A guard written after `if` is E1406 at `if`, in a match arm and in an escape arm. It is read as
+/// one written after `where`, so the program has no other error. A guard after `where` has no diagnostic, and `where` is
 /// not an identifier (`[grammar.expr]`, `[kw.reserved]`, `[diag.list]`).
 #[test]
 fn guard_diagnostics() {
@@ -460,7 +460,7 @@ fn main() {
         "home/main.emel",
         &mut frontend,
     );
-    assert!(!analysis.has_errors());
+    assert!(analysis.has_errors());
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 
     let analysis = check_files(

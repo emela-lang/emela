@@ -9,7 +9,7 @@
 //! - Report the old impl and handler heads with the head to write instead (E1402, E1403), the
 //!   old effect clause `use` with the uses clause to write instead (E1404), and the old form of an
 //!   anonymous function with the closure to write instead (E1405).
-//! - Report a guard written after `if` instead of `where` (W1401).
+//! - Report a guard written after `if` instead of `where` (E1406).
 //! - Report `pure` where it cannot be written (E5005).
 //! - Report an anonymous function written as a statement that is not the last of its block
 //!   (E1112).
@@ -228,7 +228,7 @@ fn walk(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
                 out.push(Diagnostic {
                     range: keyword.text_range(),
                     code: DiagnosticCode::GuardAfterIf,
-                    message: "a guard written after `if` is deprecated".to_owned(),
+                    message: "write `where` before a guard, not `if`".to_owned(),
                     help: Some("write `where` instead of `if`".to_owned()),
                 });
             }

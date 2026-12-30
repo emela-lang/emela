@@ -589,7 +589,7 @@ module.exports = grammar({
 
     match_arm: $ => seq(
       field('pattern', $._pattern),
-      // Until 0.30 a guard may also be written after `if` (W1401, [grammar.expr]).
+      // A guard written after `if` (E1406) is read as a guard too, as the compiler does.
       optional(seq(choice('where', 'if'), field('guard', $._expression))),
       '->',
       field('value', $._expression),

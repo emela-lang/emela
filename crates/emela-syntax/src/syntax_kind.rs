@@ -438,7 +438,7 @@ pub enum SyntaxKind {
     MATCH_ARM_LIST,
     /// `Circle(r) where r > 0.0 -> r`
     MATCH_ARM,
-    /// `where r > 0.0`, or `if r > 0.0` (W1401). Also the guard of an ENSURE_STMT.
+    /// `where r > 0.0`, or `if r > 0.0` (E1406). Also the guard of an ENSURE_STMT.
     MATCH_GUARD,
     /// `with ConsoleLogger, FixedClock { ... }`
     WITH_EXPR,
