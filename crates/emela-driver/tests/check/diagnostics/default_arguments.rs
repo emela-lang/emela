@@ -188,10 +188,12 @@ fn log(text: String, level: Int = 1) -> ()
 @export(js, "add")
 pub fn add(a: Int, b: Int = 1) -> Int { a + b }
 
-fn main() {
+fn logs() {
   log("a")
   log("a", 2)
 }
+
+fn main() { () }
 "#;
     assert_eq!(errors(ENABLED, src), Vec::<String>::new());
 }
