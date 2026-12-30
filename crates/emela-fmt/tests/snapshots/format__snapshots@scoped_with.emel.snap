@@ -1,0 +1,51 @@
+---
+source: crates/emela-fmt/tests/format.rs
+expression: "check(&name, &src, 100)"
+input_file: crates/emela-fmt/test_data/scoped_with.emel
+---
+# `scoped with` (Experimental `scoped-with`, `[fmt.block]`): the items as those of a with, with the
+# end of the statement in place of the `{`.
+fn one_line() -> Int {
+  scoped with hits = State(0), ConsoleLogger
+  scoped with misses = State(1), Audit by hits
+  scoped with Quiet
+  scoped with Quiet # trailing
+
+  # Before the next statement.
+  hits.get()
+}
+
+fn too_long(url: String) -> Int {
+  scoped with (
+    PostgresUsers(url: url, pool_size: 16, timeout_ms: 5000),
+    WorkerKv(binding: url),
+    log = ConsoleLogger,
+  )
+  scoped with PostgresUsers(
+    url: url,
+    pool_size: 16,
+    timeout_ms: 5000,
+    retries: 3,
+    name: "the only item",
+  )
+  1
+}
+
+fn comments() -> Int {
+  scoped with (
+    Quiet, # quiet
+    # before
+    log = ConsoleLogger,
+  )
+  scoped with ( # one
+    Quiet,
+  )
+  1
+}
+
+fn in_blocks(xs: List[Int]) -> List[Int] {
+  xs.map(|x| {
+    scoped with s = State(x)
+    s.get()
+  })
+}

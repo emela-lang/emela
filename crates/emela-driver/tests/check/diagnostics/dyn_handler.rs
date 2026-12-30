@@ -26,7 +26,7 @@ fn audit() -> () uses { Logger } {
 
 /// The diagnostics of `src` after `declarations`, without the lines of the source: the first line
 /// of each with its place in `src`, then its helps.
-fn diagnostics(manifest: &str, declarations: &str, src: &str) -> Vec<String> {
+pub(super) fn diagnostics(manifest: &str, declarations: &str, src: &str) -> Vec<String> {
     let mut frontend = Typecheck::default();
     let whole = format!("{declarations}{src}");
     let analysis = check_files(

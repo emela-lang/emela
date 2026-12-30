@@ -1688,6 +1688,27 @@ fn spec_dyn_handler() {
     assert!(found.is_empty(), "{found:?}");
 }
 
+/// `[fn.block]`: the example of `scoped with` (Experimental `scoped-with`), in a fn (補). It has no
+/// diagnostics.
+#[test]
+fn spec_scoped_with() {
+    let (program, _, diagnostics) = common::resolve_main(
+        "# experimental: scoped-with
+import Std.State.{State}
+fn example() -> Int {
+  scoped with hits = State(0)
+  hits.update(|n| n + 1)
+  scoped with misses = State(hits.get() * 10)
+  hits.get() + misses.get()
+}
+",
+    );
+    assert_eq!(diagnostics, []);
+    let types = emela_types::check_program(&program);
+    let found: Vec<_> = types.diags.iter().map(|d| &d.kind).collect();
+    assert!(found.is_empty(), "{found:?}");
+}
+
 const DYN_HANDLER_EXAMPLE: &str = r##"# experimental: dyn-handler
 error IoError
 error BindError

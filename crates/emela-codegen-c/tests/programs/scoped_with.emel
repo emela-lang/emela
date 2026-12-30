@@ -1,0 +1,244 @@
+# experimental: scoped-with
+# experimental: dyn-handler
+# experimental: ensure
+# `scoped with items` is `with items { ... }` around the rest of its block (`[fn.block]`): the
+# order of the inits and the releases, the block it ends with, how a value, a failure and a defect
+# leave it, and `provide` in its rest (`[effect.dyn-handler]`).
+import Std.Exit
+import Std.Seq
+import Std.State.{State}
+
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+pure fn print(s: String) -> ()
+
+error Refused(at: String) derive Show
+
+effect Logger {
+  fn info(msg: String) -> ()
+}
+
+effect Audit of Logger
+
+effect Files {
+  dyn handler Open(path: String) -> Reader fails Refused
+}
+
+effect Reader {
+  fn read() -> String
+}
+
+handler PrintLog: Logger {
+  fn info(msg) { print("log: #{msg}") }
+}
+
+handler Tagged(tag: String): Logger {
+  init(tag: String) {
+    if tag == "" { fail Refused(at: "init") }
+    print("open #{tag}")
+    Self(tag:)
+  }
+
+  fn info(msg) { print("[#{self.tag}] #{msg}") }
+
+  release { print("close #{self.tag}") }
+}
+
+fn audit(msg: String) -> () uses { Logger } {
+  log <- Logger
+  log.info(msg)
+}
+
+## The example of `[fn.block]`: a later item uses what an earlier one opened.
+fn states() -> Int {
+  scoped with hits = State(0)
+  hits.update(|n| n + 1)
+  scoped with misses = State(hits.get() * 10)
+  hits.get() + misses.get()
+}
+
+## The items of one statement are opened in order; a later statement is inside an earlier one.
+fn order() -> String fails Refused {
+  print("before")
+  scoped with a = Tagged("a"), Tagged("b")
+  a.info("first")
+  audit("by name")
+  scoped with Tagged("c"), d = Tagged("d")
+  audit("the inner one")
+  d.info("named")
+  "value"
+}
+
+## The names of the items hide the same names in the rest only, also in its functions.
+fn names() -> Int {
+  scoped = 1
+  n = 2
+  scoped with n = State(n + scoped)
+  fn twice() -> Int { n.get() * 2 }
+  n.set(10)
+  add = |k| k + n.get()
+  add(twice())
+}
+
+## It ends with the block that it is written in: a block expression, an arm, a branch, the body of
+## a `for`, an anonymous function and a loop expression.
+fn blocks(o: Option[Int]) -> Int fails Refused {
+  x = {
+    scoped with Tagged("block")
+    audit("in")
+    1
+  }
+  print("after the block")
+  y = o match {
+    Some(n) -> {
+      scoped with s = State(n)
+      s.update(|k| k + 1)
+      s.get()
+    }
+    None -> 0
+  }
+  if y > 0 {
+    scoped with Tagged("branch")
+    audit("y is #{y}")
+  }
+  for i <- Seq.from_list([1, 2]) {
+    scoped with Tagged("for #{i}")
+    if i == 2 { break }
+    audit("item")
+  }
+  f = |k: Int| {
+    scoped with s = State(k)
+    s.get() + 1
+  }
+  z = loop go(i: 0) {
+    ensure i < 3 instead { i }
+    j = {
+      scoped with s = State(i)
+      s.get() + 1
+    }
+    go(j)
+  }
+  x + y + f(10) + z
+}
+
+## With ensure statements before and after it.
+fn checked(o: Option[Int]) -> String fails Refused {
+  ensure Some(n) = o instead { "none" }
+  scoped with Tagged("checked")
+  ensure n > 0 instead {
+    audit("not positive")
+    "zero"
+  }
+  scoped with PrintLog
+  audit("positive")
+  "#{n}"
+}
+
+## A failure of an init, and one of the rest, release what is open.
+fn failing(tag: String) -> () fails Refused {
+  scoped with Tagged("outer")
+  scoped with Tagged(tag)
+  audit("open")
+  fail Refused(at: "rest")
+}
+
+fn defect() -> () fails Refused {
+  scoped with Tagged("defect")
+  audit("open")
+  panic("boom")
+}
+
+## The setup binds what the operations use, one statement for each.
+dyn handler LoggedFiles(root: String) -> Files fails Refused {
+  scoped with log = Tagged("files")
+  log.info("files at #{root}")
+  scoped with opened = State(0)
+  provide {
+    dyn handler Open(path) {
+      opened.update(|n| n + 1)
+      count = opened.get()
+      ensure path != "" instead { fail Refused(at: "open") }
+      full = "#{root}/#{path}"
+      log.info("open #{full}")
+      provide {
+        fn read() { "#{full} is file #{count}" }
+        release { log.info("close #{full}") }
+      }
+    }
+    release { log.info("#{opened.get()} opened") }
+  }
+}
+
+## A `provide` in the rest of the setup of a member, and in each branch after a `scoped with`.
+dyn handler Nested(quiet: Bool) -> Files fails Refused {
+  scoped with outer = Tagged("outer")
+  if quiet {
+    provide {
+      dyn handler Open(path) {
+        scoped with text = State(path)
+        text.update(|t| "#{t}!")
+        shown = text.get()
+        provide {
+          fn read() { shown }
+          release { outer.info("closed #{shown}") }
+        }
+      }
+    }
+  } else {
+    scoped with inner = Tagged("inner")
+    provide {
+      dyn handler Open(path) {
+        inner.info(path)
+        provide { fn read() { "loud #{path}" } }
+      }
+      release { outer.info("released") }
+    }
+  }
+}
+
+fn read_all() {
+  scoped with a = Files.Open("a"), b = Files.Open("b")
+  print(a.read())
+  scoped with Files.Open("c")
+  r <- Reader
+  print(r.read())
+  print(b.read())
+}
+
+fn show(name: String, f: fn() -> () fails Refused) -> () {
+  print("# #{name}")
+  f() escape { Refused(at:) -> print("refused at #{at}") }
+}
+
+fn main() {
+  print("#{states()}")
+  show("order", || print(order()))
+  print("#{names()}")
+  show("blocks", || print("#{blocks(Some(4))}"))
+  show("none", || print(checked(None)))
+  show("zero", || print(checked(Some(0))))
+  show("one", || print(checked(Some(1))))
+  show("init", || failing(""))
+  show("rest", || failing("inner"))
+  print("# defect")
+  Exit.attempt(|| defect()) match {
+    Exit.Success(_) -> print("no defect")
+    Exit.Failure(_) -> print("a defect")
+  }
+  show("files", || {
+    scoped with LoggedFiles("root")
+    read_all()
+  })
+  show("missing", || {
+    scoped with LoggedFiles("root"), Files.Open("")
+    print("not reached")
+  })
+  show("quiet", || {
+    scoped with Nested(quiet: True)
+    read_all()
+  })
+  show("loud", || {
+    scoped with Nested(quiet: False)
+    read_all()
+  })
+}
