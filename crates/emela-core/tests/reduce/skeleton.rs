@@ -116,7 +116,8 @@ fn run_rules(mut m: Module, ids: &CoreFns, rules: Rules) -> Stats {
     )
 }
 
-/// The default is every implemented rule of the pipeline on, including `bounds` and `cse`.
+/// The default is every implemented rule of the pipeline on, including `bounds`, with `cse` left
+/// off (see `docs/ir-optimization-bounds-cse.md`).
 #[test]
 fn default_rules_are_every_implemented_rule() {
     let default = Rules::default();
@@ -131,9 +132,15 @@ fn default_rules_are_every_implemented_rule() {
     assert!(default.fold, "{default:?}");
     assert!(default.algebra, "{default:?}");
     assert!(default.bounds, "{default:?}");
-    assert!(default.cse, "{default:?}");
+    assert!(!default.cse, "{default:?}");
 
-    assert_eq!(default, Rules::all());
+    assert_eq!(
+        default,
+        Rules {
+            cse: false,
+            ..Rules::all()
+        }
+    );
     assert_ne!(default, Rules::none());
 }
 

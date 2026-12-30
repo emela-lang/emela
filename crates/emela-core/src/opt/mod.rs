@@ -122,13 +122,13 @@
 //! # Status of the reduction kernel
 //!
 //! A0/PR-002 added the rules and the order above; each rule landed with its own pull request
-//! (A2–A8). A10/PR-019 turns the rules of A2–A8 on by default, so [`run`] and [`run_with`] with
-//! [`Options::default`] run the whole pipeline. A11/PR-040 adds bounds-check elimination, which
-//! stays off until its milestone measures it. A rule whose flag is off is skipped entirely and
-//! contributes nothing to [`Stats`], not even a deopt.
+//! (A2–A8). A10/PR-019 turns the rules of A2–A8 on by default, and `bounds` (A11/PR-040) is on by
+//! default too, so [`run`] and [`run_with`] with [`Options::default`] run the pipeline with
+//! `bounds` enabled. A rule whose flag is off is skipped entirely and contributes nothing to
+//! [`Stats`], not even a deopt.
 //!
-//! `bounds` (A11/PR-040) and `cse` (A12/PR-041) are implemented but stay off in
-//! [`Rules::default`] until their integrations measure them; [`Rules::all`] turns both on.
+//! `cse` (A12/PR-041) is implemented but stays off in [`Rules::default`] (see
+//! `docs/ir-optimization-bounds-cse.md`); [`Rules::all`] turns it on too.
 //!
 //! # Fusion laws
 //!
@@ -149,9 +149,9 @@
 //! [`Options::default`].
 //!
 //! [`Rules::default`] turns every reduction rule of the default pipeline on: `zeta`, `beta`,
-//! `eta`, `escape`, `sink`, `iota`, `rebuild`, `delta`, `fold` and `algebra`. `bounds` (A11/PR-040)
-//! and `cse` (A12/PR-041) are implemented but off until their integrations; [`Rules::all`] turns
-//! every flag on and [`Rules::none`] turns every flag off. `loop::unswitch`,
+//! `eta`, `escape`, `sink`, `iota`, `rebuild`, `delta`, `fold`, `algebra` and `bounds`
+//! (A11/PR-040). `cse` (A12/PR-041) is implemented but stays off in [`Rules::default`];
+//! [`Rules::all`] turns every flag on and [`Rules::none`] turns every flag off. `loop::unswitch`,
 //! `loop::invariant_vars` and `loop::split_vars` are loop transformations, not reduction rules, and have no flag: they run
 //! whatever the flags say.
 //! The flags are a programmatic API only: no command-line flag is added.
@@ -306,11 +306,12 @@ impl RuleStats {
 
 /// The reduction rules [`run_with`] may run, one flag per rule.
 ///
-/// [`Rules::default`] turns on every rule of the default pipeline. `bounds` (A11/PR-040) and
-/// `cse` (A12/PR-041) are implemented but stay off until their integrations. [`Rules::all`] turns
-/// every flag on, which the per-rule tests use, and [`Rules::none`] turns every flag off. The
-/// loop transformations of [`r#loop`] and the fusion laws of [`fusion`] are not gated here; the
-/// loop transformations have no flag, and the laws have their own.
+/// [`Rules::default`] turns on every rule of the default pipeline, including `bounds`
+/// (A11/PR-040). `cse` (A12/PR-041) is implemented but stays off in [`Rules::default`] (see
+/// `docs/ir-optimization-bounds-cse.md`). [`Rules::all`] turns every flag on, which the per-rule
+/// tests use, and [`Rules::none`] turns every flag off. The loop transformations of [`r#loop`] and
+/// the fusion laws of [`fusion`] are not gated here; the loop transformations have no flag, and
+/// the laws have their own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rules {
     /// ζ reduction: `let x = v in e → e[x := v]` and the dead trivial let.
@@ -334,7 +335,7 @@ pub struct Rules {
     /// Algebraic reduction of Bool and integer operations.
     pub algebra: bool,
     /// Bounds-check elimination: the test of a fused `Array.get` whose index is provably in the
-    /// array (A11/PR-040). Off in [`Rules::default`] until its milestone measures it.
+    /// array (A11/PR-040). On in [`Rules::default`].
     pub bounds: bool,
     /// Common subexpression elimination of a straight-line `let` chain (A12/PR-041). Off in
     /// [`Rules::default`]: measured with byte-identical WASM and native output where it fires
@@ -404,17 +405,21 @@ impl Rules {
 }
 
 impl Default for Rules {
-    /// Every implemented rule of the pipeline on, including `bounds` (A11/PR-040) and `cse`
-    /// (A12/PR-041).
+    /// Every implemented rule of the pipeline on, including `bounds` (A11/PR-040), with `cse`
+    /// (A12/PR-041) left off (see `docs/ir-optimization-bounds-cse.md`).
     fn default() -> Self {
-        Self::all()
+        Self {
+            cse: false,
+            ..Self::all()
+        }
     }
 }
 
 /// The options of [`run_with`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Options {
-    /// Which reduction rules to run. [`Rules::default`] (every implemented rule on) by default.
+    /// Which reduction rules to run. [`Rules::default`] (every default rule including `bounds` on,
+    /// `cse` off) by default.
     pub rules: Rules,
     /// Which fusion laws to run. [`fusion::Laws::default`] (the implemented laws on) by default,
     /// so `Options::default()` is the pipeline from before the registry.
@@ -1207,8 +1212,11 @@ mod tests {
                 || none.cse)
         );
 
-        assert_eq!(Rules::default(), all);
-        assert_ne!(Rules::default(), none);
+        let default = Rules::default();
+        assert!(default.bounds);
+        assert!(!default.cse);
+        assert_eq!(default, Rules { cse: false, ..all });
+        assert_ne!(default, none);
     }
 
     /// The empty rules do not change the convergence of the pipeline: an empty module takes one

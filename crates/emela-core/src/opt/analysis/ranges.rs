@@ -89,11 +89,15 @@
 //! tail position starts the next iteration with its arguments bound to `vars`. The analysis starts
 //! from the intervals of the `inits` and joins, for each variable, the interval of every `Recur`
 //! argument computed in the current environment. The environment of a round is a superset of the
-//! one before it, so the sequence is monotone. A loop runs at most [`LOOP_ROUNDS`] rounds before
-//! it must have reached a fixed point; a variable that is still growing then is widened to Top and
-//! recorded as Top, and one more round gives the result. The cap makes the analysis terminate on a
-//! loop whose counter has no provable bound (`i = i + 1` with no guard); the deopt is Top, never a
-//! wrong interval.
+//! one before it, so the sequence is monotone. Top-level loops run at most [`LOOP_ROUNDS`] rounds
+//! before unstable loop variables are widened to Top; nested loops (`depth > 1`) use a two-round
+//! cap, and once a walk reaches [`MAX_LOOP_VISITS`] loop-body evaluations any subsequent loop
+//! immediately widens its loop variables to Top and transfers `body` strictly once so deep loop
+//! nests stay linear in nesting depth. Widening mutates `loop_env` directly (never copying
+//! post-body narrowings of outer variables from `self.env`), and `transfer_loop` restores
+//! `pre_env` on exit so narrowings learned inside the loop body cannot leak past the loop. The
+//! cap makes the analysis terminate on a loop whose counter has no provable bound (`i = i + 1`
+//! with no guard); the deopt is Top, never a wrong interval.
 //!
 //! An `If` in the loop body narrows its branches with the condition, using the bound the condition
 //! gives (for example `i < hi` with `hi` known narrows the then-branch to `i <= hi - 1`). That is
