@@ -10,7 +10,7 @@
 
 use emela_core::{Type, TypeId};
 
-use crate::analysis::values::{FieldSpan, all_scalar};
+use crate::analysis::values::{FieldSpan, all_scalar_with};
 use crate::{Repr, repr_of};
 
 /// The flattened layout of an inline array element.
@@ -54,15 +54,30 @@ impl ArrayElementForm {
     ///
     /// A type that is not an array has the word form; callers only ask about array types.
     pub fn of_array(core: &emela_core::Module, array_ty: TypeId) -> Self {
+        Self::of_array_with(core, array_ty, true)
+    }
+
+    /// The form of the elements of the array type `array_ty`, expanding a nested element only when
+    /// `allow_nested` is true.
+    ///
+    /// With `allow_nested` false, a nested element is rejected as a word before its leaves are
+    /// built; a flat all-scalar element is still inline.
+    pub fn of_array_with(core: &emela_core::Module, array_ty: TypeId, allow_nested: bool) -> Self {
         match core.ty(array_ty) {
-            Type::Array(elem) => Self::of_element(core, *elem),
+            Type::Array(elem) => Self::of_element_with(core, *elem, allow_nested),
             _ => Self::Word { refs: false },
         }
     }
 
     /// The form of an array whose element type is `elem_ty`.
     pub fn of_element(core: &emela_core::Module, elem_ty: TypeId) -> Self {
-        match all_scalar(core, elem_ty) {
+        Self::of_element_with(core, elem_ty, true)
+    }
+
+    /// The form of an array whose element type is `elem_ty`, expanding a nested element only when
+    /// `allow_nested` is true.
+    pub fn of_element_with(core: &emela_core::Module, elem_ty: TypeId, allow_nested: bool) -> Self {
+        match all_scalar_with(core, elem_ty, allow_nested) {
             Some(layout) => Self::Inline(ArrayElementLayout {
                 name: layout.name,
                 leaves: layout.leaves,
@@ -195,6 +210,25 @@ mod tests {
             assert_eq!(form.slots(), 1);
             assert!(form.inline().is_none());
         }
+    }
+
+    #[test]
+    fn a_nested_element_is_rejected_before_expansion_when_nesting_is_not_allowed() {
+        let mut core = emela_core::Module::new();
+        let point = record(
+            &mut core,
+            "Point",
+            vec![("x", TypeId::INT), ("y", TypeId::INT)],
+        );
+        let line = record(&mut core, "Line", vec![("a", point), ("b", point)]);
+        let line_array = core.types.intern(Type::Array(line));
+        let line_form = ArrayElementForm::of_array_with(&core, line_array, false);
+        assert_eq!(line_form, ArrayElementForm::Word { refs: true });
+        assert!(line_form.inline().is_none());
+
+        let point_array = core.types.intern(Type::Array(point));
+        let point_form = ArrayElementForm::of_array_with(&core, point_array, false);
+        assert!(point_form.inline().is_some());
     }
 
     /// The same type questions give the same answer regardless of the backend; this is the

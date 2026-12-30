@@ -264,23 +264,38 @@ impl<'m> Values<'m> {
 ///
 /// A field of reference representation is rejected, directly or through a nested record.
 pub fn all_scalar(core: &emela_core::Module, ty: TypeId) -> Option<Layout> {
+    all_scalar_with(core, ty, true)
+}
+
+/// The all-scalar layout of `ty` as an array element, expanding a nested record or tuple in place
+/// only when `allow_nested` is true.
+///
+/// With `allow_nested` false, a nested field is rejected before its layout is built, so an
+/// element that stays boxed costs nothing beyond the outer aggregate; a flat all-scalar element
+/// still has a layout.
+pub fn all_scalar_with(
+    core: &emela_core::Module,
+    ty: TypeId,
+    allow_nested: bool,
+) -> Option<Layout> {
     fn build(
         core: &emela_core::Module,
         ty: TypeId,
+        allow_nested: bool,
         building: &mut FxHashSet<TypeId>,
     ) -> Option<Layout> {
         if !building.insert(ty) {
             return None;
         }
-        let built = build_layout(core, ty, true, |field| {
-            let child = build(core, field, building)?;
+        let built = build_layout(core, ty, allow_nested, |field| {
+            let child = build(core, field, allow_nested, building)?;
             Some((0, child.leaves))
         })
         .map(|(layout, _)| layout);
         building.remove(&ty);
         built
     }
-    build(core, ty, &mut FxHashSet::default())
+    build(core, ty, allow_nested, &mut FxHashSet::default())
 }
 
 /// The name and field types of a candidate aggregate, resolving a field's type parameter.
