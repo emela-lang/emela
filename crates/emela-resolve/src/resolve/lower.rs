@@ -271,6 +271,9 @@ struct Lower<'r, 'a> {
     /// names that constructor anywhere inside the handler (`[effect.handler]`); that it is only
     /// used inside init is checked by type inference with the handler's name (E4005).
     handler: Option<(DefId, Option<DefId>)>,
+    /// Whether an item of `with` that opens [`Self::handler`] is written with parentheses
+    /// (`[effect.handler]`). For a `provide`, that of the `dyn handler` around it.
+    handler_parens: bool,
     /// Set while looking up a type in a type argument position of a named type. Effect names may
     /// appear there too (set type arguments, `Handler[NotFound, Db]` in spec 9.2); whether an
     /// effect is allowed in that position is checked by type inference.
@@ -327,6 +330,7 @@ impl<'r, 'a> Lower<'r, 'a> {
             type_params: Vec::new(),
             self_type: false,
             handler: None,
+            handler_parens: false,
             type_arg: false,
             ignored_type_params: Vec::new(),
             member_label: None,
@@ -981,6 +985,9 @@ impl Lower<'_, '_> {
 
     fn handler_item(&mut self, def: DefId, ctor: Option<DefId>, h: &ast::HandlerDecl) -> Item {
         let outer = self.handler.replace((def, ctor));
+        let parens =
+            h.is_dyn() || h.field_list().is_some() || h.init().is_some() || h.release().is_some();
+        let outer_parens = std::mem::replace(&mut self.handler_parens, parens);
         let names = self.inner_names.len();
         let inner = self.r.inner_handlers(def);
         self.inner_names
@@ -988,6 +995,7 @@ impl Lower<'_, '_> {
         let item = self.handler_body(def, ctor, h);
         self.inner_names.truncate(names);
         self.handler = outer;
+        self.handler_parens = outer_parens;
         item
     }
 

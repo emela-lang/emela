@@ -751,8 +751,15 @@ impl Lower<'_, '_> {
                     self.refer(range, RefTarget::Def(ctor));
                     Res::Def(ctor)
                 }
-                // A handler without a constructor is already reported.
-                Some((_, None)) => Res::Err,
+                // A handler without an init has no constructor: a static one, and a `dyn handler`,
+                // whose value is what `provide` makes.
+                Some((def, None)) => {
+                    let handler = self.r.def(def).name.clone();
+                    let parens = self.handler_parens;
+                    let kind = DiagnosticKind::SelfOutsideInit { handler, parens };
+                    self.error(range, kind);
+                    Res::Err
+                }
                 None => {
                     self.error(range, DiagnosticKind::SelfValueOutside);
                     Res::Err

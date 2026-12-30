@@ -329,6 +329,17 @@ impl Diagnostic {
                     "`Self` can only be used as a value in the `init` of a handler".to_owned(),
                 )
             }
+            DiagnosticKind::SelfOutsideInit { handler, parens } => {
+                let args = if *parens { "(...)" } else { "" };
+                help = Some(format!(
+                    "use `with {handler}{args} {{ ... }}`; `init` and `release` run there"
+                ));
+                (
+                    Severity::Error,
+                    code::HANDLER_CTOR_OUTSIDE_INIT,
+                    format!("handler `{handler}` can only be constructed in its own `init`"),
+                )
+            }
             DiagnosticKind::DeprecatedUse { effect, rewrite } => {
                 help = Some(match rewrite {
                     emela_resolve::DeprecatedRewrite::InPlace { alias, op } => format!(

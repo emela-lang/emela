@@ -191,6 +191,10 @@ pub enum DiagnosticKind {
     /// `Self` as an expression outside a handler (E2108, `[grammar.expr]`). Inside a handler it
     /// names the handler's constructor, and outside its init that is E4005.
     SelfValueOutside,
+    /// `Self` as an expression in a handler that has no init (E4005, `[effect.handler]`). `parens`
+    /// is whether an item of `with` that opens the handler has parentheses. In a handler with an
+    /// init, type inference reports it.
+    SelfOutsideInit { handler: SmolStr, parens: bool },
     /// `use E` written as an expression, which is deprecated (W4401, `[effect.use]`). `rewrite`
     /// is what replaces it.
     DeprecatedUse {
@@ -498,6 +502,12 @@ impl fmt::Display for DiagnosticKind {
             DiagnosticKind::SecondRelease => f.write_str(SECOND_RELEASE),
             DiagnosticKind::SelfValueOutside => {
                 f.write_str("`Self` can only be used as a value in the `init` of a handler")
+            }
+            DiagnosticKind::SelfOutsideInit { handler, .. } => {
+                write!(
+                    f,
+                    "handler `{handler}` can only be constructed in its own `init`"
+                )
             }
             DiagnosticKind::SelfUpdate => f.write_str("cannot update `Self` with `..`"),
             DiagnosticKind::HandlerNameAsValue { handler, .. } => {
