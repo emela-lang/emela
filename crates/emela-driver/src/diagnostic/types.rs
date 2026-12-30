@@ -297,6 +297,15 @@ impl Diagnostic {
                     ),
                 )
             }
+            TypeDiagnosticKind::DefaultsNotEnabled {
+                callee,
+                expected,
+                found,
+            } => (
+                Severity::Error,
+                Some(code::WRONG_COUNT),
+                format!("wrong number of arguments: `{callee}` takes {expected}, found {found}"),
+            ),
             TypeDiagnosticKind::MissingArgs { callee, params } => {
                 note = Some(DEFAULT_ARGUMENTS_NOTE.to_owned());
                 let names: Vec<String> = params.iter().map(|p| format!("`{p}`")).collect();
@@ -1982,6 +1991,9 @@ impl Diagnostic {
         }
         if let Some(note) = note {
             out = out.with_note(note);
+        }
+        if let TypeDiagnosticKind::DefaultsNotEnabled { .. } = &diagnostic.kind {
+            out = out.without_feature(emela_syntax::DEFAULT_ARGUMENTS);
         }
         // Besides the note that says where the effect comes from.
         if let TypeDiagnosticKind::UnhandledEffects {

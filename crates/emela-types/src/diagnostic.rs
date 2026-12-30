@@ -120,6 +120,13 @@ pub enum DiagnosticKind {
         max: usize,
         found: usize,
     },
+    /// E3101. A call that leaves out only parameters with a default value, in a module that does not
+    /// enable `default-arguments`: every parameter is passed there (`[fn.args]`).
+    DefaultsNotEnabled {
+        callee: SmolStr,
+        expected: usize,
+        found: usize,
+    },
     /// E3101. As [`Self::ArgCountOutOfRange`], where the number of arguments is one that the fn
     /// takes and `params`, which have no default value, are not passed.
     MissingArgs {

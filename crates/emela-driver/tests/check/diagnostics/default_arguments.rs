@@ -1,7 +1,11 @@
 //! Diagnostics of default values of parameters (Experimental `default-arguments`, `[fn.args]`),
 //! with and without the feature (`[intro.experimental]`, `[diag.list]`).
 
-use emela_driver::{Typecheck, render};
+use std::path::Path;
+
+use emela_driver::{
+    DependencyPome, DependencyRef, Features, Input, MemoryFiles, Typecheck, check, render,
+};
 
 use super::check_files;
 
@@ -143,7 +147,7 @@ fn main() { () }
     assert_eq!(found[4], "10[E3201]: unhandled error `Boom` *");
     assert_eq!(
         found[5],
-        "11[E4301]: default values cannot use effect `Main.External` *"
+        "11[E4301]: default values cannot use effects `Io`, `Main.External` *"
     );
     // The fn that the implementation makes for a default value is not named.
     assert!(found.iter().all(|e| !e.contains('$')), "{found:?}");
@@ -284,4 +288,66 @@ fn several_missing_arguments() {
         found,
         ["4[E3101]: missing arguments `a`, `d` in call of `sum` *"]
     );
+}
+
+/// `[fn.args]`, `[module.pome]`: the module of the call decides whether a parameter can be left out,
+/// not the Pome that declares the fn. A call that the feature would accept says how to enable it.
+#[test]
+fn the_module_of_the_call_decides() {
+    let rendered = |manifest: &str, call: &str| {
+        let main = format!("import Kit\n\nfn main() {{\n  _ = {call}\n  ()\n}}\n");
+        let fs = MemoryFiles::new([
+            ("app/Pome.toml", manifest),
+            ("app/src/main.emel", main.as_str()),
+            (
+                "deps/kit/src/lib.emel",
+                "pub type Price(yen: Int)\n\npub fn sum(a: Int, b: Int = 1) -> Int { a + b }\n\npub fn twice(a: Int) -> Int { sum(a) * 2 }\n\npub fn off(price: Price, rate: Int = 1) -> Int { price.yen - rate }\n",
+            ),
+        ]);
+        let mut input = Input::resolve(&fs, Path::new("app")).unwrap();
+        input.dependencies.manifest = "/app/Pome.toml".into();
+        input.dependencies.pomes.push(DependencyPome {
+            name: "github.com/acme/kit".into(),
+            dir: "/deps/kit".into(),
+            last_element: "kit".into(),
+            module: None,
+            emela: None,
+            targets: None,
+            version: "v1.0.0".into(),
+            dependencies: Vec::new(),
+            experimental: Features::new(["default-arguments"]),
+        });
+        input.dependencies.project.push(DependencyRef {
+            pome: 0,
+            module: None,
+        });
+        let (analysis, _) = check(&fs, &input, &mut Typecheck::default());
+        render(&analysis.diagnostics, &analysis.sources, false)
+    };
+    let help = "help: enable it with `default-arguments = true`";
+    for (call, callee) in [
+        ("Kit.sum(1)", "sum"),
+        ("1 |> Kit.sum", "sum"),
+        ("Kit.Price(3).off()", "off"),
+    ] {
+        assert_eq!(rendered(ENABLED, call), "", "{call}");
+        let text = rendered("", call);
+        assert!(text.contains("error[E3101]: wrong number"), "{text}");
+        assert!(text.contains(&format!("{callee}` takes ")), "{text}");
+        assert!(
+            text.contains("note: experimental feature `default-arguments`"),
+            "{text}"
+        );
+        assert!(text.contains(help), "{text}");
+    }
+    // Every argument is passed, and the dependency uses its own setting.
+    for call in ["Kit.sum(1, 2)", "Kit.twice(1)", "Kit.Price(3).off(1)"] {
+        assert_eq!(rendered("", call), "", "{call}");
+    }
+    // The feature would not accept these.
+    for call in ["Kit.sum()", "Kit.sum(1, 2, 3)", "Kit.sum(b: 1)"] {
+        let text = rendered("", call);
+        assert!(text.contains("` takes 2, found"), "{text}");
+        assert!(!text.contains("experimental"), "{text}");
+    }
 }

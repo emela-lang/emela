@@ -83,7 +83,8 @@ pub(crate) fn signature_help(
 }
 
 /// The default value of each of the `count` parameters of the fn that `callee` names, as it is
-/// written (Experimental `default-arguments`, `[lsp.completion]`).
+/// written (Experimental `default-arguments`, `[lsp.completion]`). None in a module that does not
+/// enable the feature, where a call passes every parameter (`[fn.args]`).
 fn default_texts<'a>(
     program: &TypedProgram,
     analysis: &'a Analysis,
@@ -91,6 +92,11 @@ fn default_texts<'a>(
     count: usize,
 ) -> Vec<Option<&'a str>> {
     let mut texts = vec![None; count];
+    let hir = &program.hir;
+    let caller = hir.modules.get(hir.exprs[callee].span.module);
+    if !caller.is_some_and(|m| m.sees_feature(emela_syntax::DEFAULT_ARGUMENTS)) {
+        return texts;
+    }
     let defaults = callee_def(program, callee).map(|def| program.hir.defaults_of(def));
     for default in defaults.into_iter().flatten() {
         let text = (analysis.files.get(default.span.module)).and_then(|&file| {
