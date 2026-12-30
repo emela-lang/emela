@@ -145,6 +145,21 @@ expect("  for user <- active(users) {", "user", "variable")
 expect("    break", "break", "keyword.repeat")
 expect("    out.yield(user)", "yield", "function.method.call")
 
+-- `of` in a label and `by` in an item of a with ([kw.contextual]), and both as names.
+expect("effect Audit of", "of", "keyword")
+expect("fn wire(", "of", "variable.parameter")
+expect("fn wire(", "by", "variable.parameter")
+expect("with Hits by Memory", "by", "keyword")
+expect("with Hits by Memory", "of", "variable")
+expect("with Hits by Memory", "by", "keyword", 2)
+expect("with Hits by Memory", "by", "variable", 3)
+expect("      by Memory", "by", "keyword")
+expect("scoped with Audit", "by", "keyword")
+expect("  by = of", "by", "variable")
+
+-- `Self` as a value.
+expect("Self(conn: connect", "Self", "constructor")
+
 open(here .. "/fixture.emelx")
 
 expect_no_errors()
