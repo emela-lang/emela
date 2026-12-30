@@ -47,7 +47,7 @@ import_item  = lower_name | type_name | upper_name
 decl         = { annotation NL } [ "pub" [ "opaque" ] ] item
              | impl_decl
 item         = fn_decl | type_decl | enum_decl | error_decl | const_decl
-             | effect_decl | handler_decl | layer_decl | trait_decl
+             | effect_decl | handler_decl | dyn_handler_decl | layer_decl | trait_decl   (* dyn_handler_decl: experimental dyn-handler *)
 
 annotation   = "@" lower_name [ "(" annot_arg { "," annot_arg } ")" ]
 annot_arg    = lower_name | literal | lower_name ":" literal | qualified
@@ -76,24 +76,31 @@ const_decl   = "const" upper_name [ ":" type ] "=" expr
 
 effect_decl  = "effect" type_name [ type_params ] "{" { effect_member NL } "}"
              | "effect" type_name "of" type_ref [ "[" type_arg { "," type_arg } "]" ]   (* label; 8.9 *)
-effect_member = op_sig | member_sig
+effect_member = op_sig | member_sig | static_member_sig | dyn_member_sig
 op_sig       = [ "suspend" ] "fn" lower_name [ type_params ] "(" [ params ] ")"
                "->" type [ "fails" error_set ]     (* type_params only for built-in effects; 8.1 *)
 member_sig   = [ "suspend" ] "handler" type_name "(" [ params ] ")" ":" effect_ref { "+" effect_ref }
                [ "fails" error_set ]                              (* a handler member; 8.1 *)
+static_member_sig = "handler" type_name ":" effect_ref { "+" effect_ref }   (* experimental dyn-handler; [effect.dyn-handler] *)
+dyn_member_sig    = [ "suspend" ] "dyn" "handler" type_name "(" [ params ] ")"
+                    "->" effect_ref { "+" effect_ref } [ "fails" error_set ] (* experimental dyn-handler; [effect.dyn-handler] *)
 
 handler_decl = "handler" type_name [ type_params ] [ "(" [ fields ] ")" ]
                ":" effect_ref { "+" effect_ref } [ "{" { handler_item NL } "}" ]
+dyn_handler_decl = "dyn" "handler" type_name [ type_params ] "(" [ params ] ")"
+                   "->" effect_ref { "+" effect_ref } [ "fails" error_set ] [ block ] (* experimental dyn-handler *)
 effect_ref   = type_ref [ "[" type_arg { "," type_arg } "]" ]
 handler_item = "init" [ "(" [ params ] ")" ] [ block ]
              | "release" block
              | "fn" lower_name "(" [ pat_param { "," pat_param } ] ")" block
              | "fn" lower_name "by" expr                           (* delegation; 8.4 *)
              | handler_decl                                      (* inner handler; 8.4 *)
+             | "handler" type_name "{" { handler_item NL } "}"    (* static handler member impl; experimental dyn-handler *)
+             | "dyn" "handler" type_name "(" [ pat_param { "," pat_param } ] ")" block (* dyn handler member impl; experimental dyn-handler *)
 
 layer_decl   = "layer" type_name [ "(" [ params ] ")" ] "{" supply { sep supply } "}"
 supply       = type_ref [ "." type_name ] [ "[" type_arg { "," type_arg } "]" ] [ "(" [ args ] ")" ]
-             | lower_name "." type_name "(" [ args ] ")"          (* a handler member of a capability; 8.3 *)
+             | lower_name "." type_name [ "(" [ args ] ")" ]      (* a handler member of a capability; "(" ... ")" optional for static member under experimental dyn-handler *)
 
 trait_decl   = "trait" type_name [ ":" bound { "+" bound } ] "{" { trait_item NL } "}"
 trait_item   = "fn" lower_name "(" [ params ] ")" [ signature ] [ block ]
@@ -117,9 +124,10 @@ The following restrictions apply outside the grammar.
 - The type_params of a handler_decl are not allowed on an inner handler (E1213).
 - The type arguments of a supply can be written only when it names a handler with type parameters, or an effect with type parameters (on the right of `by` or in a named item, `[effect.label]`, `[effect.with]`).
 - In the type arguments of an effect or a handler, a set (`{ ... }`, `E1 | E2`) can be written only for a set type parameter of a built-in effect or built-in handler (Tasks, Spawn, Background, Generator, 8.1, 11.2).
-- Whether a supply has parentheses is decided by what it names (`[effect.with]`). A layer, a handler member, a built-in handler and a handler that has an init, fields or a release have them. Any other handler, and an effect or a label on the right of `by` or in a named item, do not (E4104). Until 0.30, required parentheses MAY be left out where no argument is needed (W4101); from 0.30 it is a compile error (E4108).
+- Whether a supply has parentheses is decided by what it names (`[effect.with]`). A layer, a handler member, a built-in handler and a handler that has an init, fields or a release have them. Any other handler, and an effect or a label on the right of `by` or in a named item, do not (E4104). Until 0.30, required parentheses MAY be left out where no argument is needed (W4101); from 0.30 it is a compile error (E4108). Experimental (`dyn-handler`): a `dyn handler` and a `dyn handler` member have them, and a static `handler` member does not.
 - A type_decl without fields is allowed only when it has `@external` (or `@intrinsic` in the bundled sources, 3.5).
-- A handler_decl without a body, and an init without a block, are allowed only in a top-level handler_decl with `@intrinsic` in the bundled sources (a built-in handler, 3.5). Elsewhere the missing `{` is a syntax error (E1101).
+- A handler_decl without a body, and an init without a block, are allowed only in a top-level handler_decl with `@intrinsic` in the bundled sources (a built-in handler, 3.5). Elsewhere the missing `{` is a syntax error (E1101). Experimental (`dyn-handler`): the same holds for a top-level `dyn_handler_decl` without a body (`[effect.dyn-handler]`).
+- Experimental (`dyn-handler`). `dyn` is a contextual keyword immediately before `handler` (`[kw.contextual]`). Inside `provide { ... }`, `provide_item` accepts `fn`, `handler M { ... }`, `dyn handler M(...) { ... }` and `release block`. Inside a static `handler` member implementation `handler M { ... }`, an `init`, a `release` and an inner handler with fields or with `:` are syntax errors (E1101).
 - An enum_decl has at least one variant. Never is the only type with no values.
 - When `derive` follows the newline right after a type_decl, enum_decl, or error_decl, that newline is not a terminator, and the derive continues the declaration (as written in the examples in 10.5). Blank lines and comment-only lines in between are skipped (as in the line continuation check in 2.5). Because `derive` is a contextual keyword, it is not part of the lexical line continuation rules in 2.5, and it is handled only at the position of a declaration.
 
@@ -182,6 +190,14 @@ primary    = literal | lower_name | upper_name | type_ref | "self" | "Self"
            | "(" expr "," expr { "," expr } ")"
            | "[" [ expr { "," expr } [ "," ".." expr ] ] "]"
            | block | if_expr | with_expr | loop_expr
+           | provide_expr                                             (* experimental dyn-handler; [effect.dyn-handler] *)
+
+provide_expr = "provide" "{" { provide_item NL } "}"
+provide_item = "fn" lower_name "(" [ pat_param { "," pat_param } ] ")" block
+             | "fn" lower_name "by" expr
+             | "handler" type_name "{" { handler_item NL } "}"
+             | "dyn" "handler" type_name "(" [ pat_param { "," pat_param } ] ")" block
+             | "release" block
 
 args       = arg { "," arg } [ "," ".." expr ]
            | ".." expr
@@ -217,7 +233,7 @@ lambda_param = pattern [ ":" type ]
 - To call an operation of `use X` in place, wrap it in parentheses: `(use X).op(...)`. Writing `.` or `(` directly after `use X` is a compile error (E1108).
 - In an argument list, a positional argument cannot follow a named argument.
 - Until 0.30, the guard of an arm MAY be written after `if` instead of `where`, with the same meaning (W1401). From 0.30 it is a compile error (E1406).
-- In an item `X by S` (`[effect.label]`), X is an effect, with its type arguments, or a label, and the source S is a supply or a cap_path. A cap_path names a capability: a variable, `self`, or a field reached from one of them. The type arguments on the right of `by` can be written when it names an effect (`Hits by State[Int]`) or a handler with type parameters (`Hits by Memory[Int](initial: 0)`). Parentheses can be written only when it names a handler or opens a handler member (`Source by Files.Open(p)`, `[effect.label]`).
+- In an item `X by S` (`[effect.label]`), X is an effect, with its type arguments, or a label, and the source S is a supply or a cap_path. A cap_path names a capability: a variable, `self`, or a field reached from one of them. The type arguments on the right of `by` can be written when it names an effect (`Hits by State[Int]`) or a handler with type parameters (`Hits by Memory[Int](initial: 0)`). Parentheses can be written only when it names a handler or opens a handler member (`Source by Files.Open(p)`, `[effect.label]`; experimental `dyn-handler`: also a `dyn handler` or a `dyn handler` member, and not a static `handler` member, `[effect.dyn-handler]`), and which of these have them is decided as for an item of a with (`[effect.with]`). Experimental (`dyn-handler`): in a `dyn handler` or static `handler`, `self` has no fields, so `cap_path` is `lower_name { "." lower_name } | "self"`.
 - `Self` as an expression is the value of a handler, and can be written only inside the init of a handler, called with its fields or alone (8.4).
 - A trailing `..expr` in an argument list is a record update of a constructor (5.3). Writing it in a function call is a compile error (E2111). Writing an argument after `..` is a compile error (E1104).
 - A `..expr` in a list literal can appear only once, at the end. `[x, y, ..rest]` is the list `rest` with `x` and `y` added in front. What follows `..` is not limited to a name and can be any expression (`[x, ..List.tail(xs)]`). `[..rest]` with no elements, and `..` in the middle or more than once (`[..a, ..b]`), cannot be written.
