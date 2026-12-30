@@ -688,9 +688,8 @@ impl Lower<'_, '_> {
         let Some((effect, _, written)) = self.effect_aliases.get(&local) else {
             return false;
         };
-        let bind_in = self.bind_in.clone();
+        let written = written.clone();
         let effect = match effect {
-            Res::Def(_) if bind_in.is_some() => written.clone(),
             Res::Def(d) => self.r.def(*d).name.clone(),
             _ => SmolStr::new_static("E"),
         };
@@ -700,8 +699,9 @@ impl Lower<'_, '_> {
             DiagnosticKind::MemberThroughEffectAlias {
                 alias,
                 effect,
+                written,
                 member: member.clone(),
-                bind_in,
+                bind_in: self.bind_in.clone(),
             },
         );
         true
@@ -1342,6 +1342,7 @@ impl Lower<'_, '_> {
                     item.by_init_args = s.args;
                     item.by_label = s.label;
                     item.by_cap = s.cap;
+                    item.through_alias = s.through_alias;
                 }
             } else if let Some(s) = source.filter(|s| is_expr(s.kind())) {
                 item.by = Some((Res::Err, self.span(s.text_range())));
@@ -1363,6 +1364,7 @@ impl Lower<'_, '_> {
             cap: item.cap,
             args: item.args,
             ty_args: item.ty_args,
+            through_alias: item.through_alias,
             ..WithItem::unknown(item.span)
         })
     }
@@ -1388,6 +1390,9 @@ impl Lower<'_, '_> {
                 && let Some(m) = &member
                 && self.member_through_alias(local, range, &token_name(m).0)
             {
+                if let Some(item) = self.opened_by_name(s, local, range, &token_name(m).0) {
+                    return Some(item);
+                }
                 res = Res::Err;
             }
             let cap_expr = self.alloc_expr(ExprKind::Path(res), range);
@@ -1408,6 +1413,7 @@ impl Lower<'_, '_> {
                 cap: Some((cap_expr, label)),
                 args,
                 ty_args: Vec::new(),
+                through_alias: None,
             });
         }
         let p = s.path()?;
@@ -1425,6 +1431,48 @@ impl Lower<'_, '_> {
             cap: None,
             args,
             ty_args,
+            through_alias: None,
+        })
+    }
+
+    /// The supply `s`, which opens `member` through the effect alias `local` written at `range`,
+    /// read as one that opens it through the effect ([`WithItem::through_alias`]). `None` where the
+    /// effect can be used by name anyway, and when it has no such member.
+    fn opened_by_name(
+        &mut self,
+        s: &ast::Supply,
+        local: LocalId,
+        range: TextRange,
+        member: &SmolStr,
+    ) -> Option<Supplied> {
+        self.bind_in.as_ref()?;
+        let (Res::Def(effect), ty_args, _) = self.effect_aliases.get(&local)?.clone() else {
+            return None;
+        };
+        // A label has the handler members of its base (`[effect.label]`).
+        let owner = self.r.label_base(effect).unwrap_or(effect);
+        let member =
+            (self.r.member(owner, member)).filter(|&d| self.r.def(d).kind == DefKind::Member)?;
+        let alias = self.alloc_expr(ExprKind::Path(Res::Err), range);
+        let res = Res::Def(member);
+        let args = self.supply_args(s, res);
+        let span = self.span(s.syntax().text_range());
+        let end = args
+            .as_ref()
+            .map_or(span.range.end(), |a| a.span.range.start());
+        Some(Supplied {
+            res,
+            span,
+            name_span: self.span(TextRange::new(range.start(), end)),
+            label: (owner != effect).then_some(effect),
+            cap: None,
+            args,
+            ty_args: Vec::new(),
+            through_alias: Some(ThroughAlias {
+                alias,
+                effect,
+                ty_args,
+            }),
         })
     }
 
@@ -2108,4 +2156,6 @@ pub(super) struct Supplied {
     pub(super) cap: Option<(ExprId, Label)>,
     pub(super) args: Option<SupplyArgs>,
     pub(super) ty_args: Vec<TypeId>,
+    /// See [`WithItem::through_alias`].
+    pub(super) through_alias: Option<ThroughAlias>,
 }

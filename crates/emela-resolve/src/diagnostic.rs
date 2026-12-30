@@ -235,11 +235,14 @@ pub enum DiagnosticKind {
     /// arguments as written.
     EffectAliasAsValue { name: SmolStr, effect: SmolStr },
     /// A handler member opened through an effect alias (`fs.Temporary()`, E4404,
-    /// `[effect.use]`). `effect` is the name of the effect, or, with `bind_in`, the effect with its
-    /// type arguments as written. `bind_in` is set where the effect cannot be used by name.
+    /// `[effect.use]`). `effect` is the name of the effect, and `written` the effect with its type
+    /// arguments as written. `bind_in` is set where the effect cannot be used by name
+    /// unless a `with` provides it there, which type inference finds
+    /// ([`Diagnostic::open_by_name`]).
     MemberThroughEffectAlias {
         alias: SmolStr,
         effect: SmolStr,
+        written: SmolStr,
         member: SmolStr,
         bind_in: Option<BindIn>,
     },
@@ -608,6 +611,16 @@ impl fmt::Display for DiagnosticKind {
                 f,
                 "function `{name}` has the same name as a field of `{ty}`"
             ),
+        }
+    }
+}
+
+impl Diagnostic {
+    /// For E4404 of a handler member ([`DiagnosticKind::MemberThroughEffectAlias`]) where a `with`
+    /// provides the effect by name: the help opens the member through the effect.
+    pub fn open_by_name(&mut self) {
+        if let DiagnosticKind::MemberThroughEffectAlias { bind_in, .. } = &mut self.kind {
+            *bind_in = None;
         }
     }
 }

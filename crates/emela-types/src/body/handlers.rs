@@ -5,6 +5,7 @@ use emela_resolve::hir::{
     DefId, DefModule, ExprId, ExprKind, HandlerItem, HandlerKind, Item, LocalKind, MemberKind,
     Param, Program, Res, Stmt,
 };
+use rustc_hash::FxHashSet;
 use smol_str::SmolStr;
 
 use super::{BodyInfer, HandlerBody, HandlerPart};
@@ -577,6 +578,8 @@ impl BodyInfer<'_> {
             return;
         }
         let rows = self.resolved_rows(SetKind::Effects);
+        let closed_bodies = bodies.iter().filter(|(.., closed)| *closed);
+        self.check_through_aliases(closed_bodies.filter_map(|(_, body, ..)| rows.get(*body)));
         for (handler, body, part, closed) in bodies {
             let DefModule::Source(module) = program.defs[handler].module else {
                 continue;
@@ -671,6 +674,22 @@ impl BodyInfer<'_> {
                 SmolStr::new(format!("{}[{holes}]", program.defs[tag.def].name))
             }
         }
+    }
+
+    /// Finds the items that open a handler member through an effect alias (E4404) where opening it
+    /// through the effect is allowed: the effect is in none of `rows`, the R of the bodies that
+    /// cannot use an effect by name.
+    fn check_through_aliases<'r>(&mut self, rows: impl Iterator<Item = &'r Row>) {
+        let used: FxHashSet<ExprId> = rows
+            .flat_map(Row::caps)
+            .filter_map(|c| match c.id {
+                CapId::Named { provider, .. } => Some(provider),
+                _ => None,
+            })
+            .collect();
+        let program = self.program;
+        let allowed = (self.through_aliases.iter()).filter(|alias| !used.contains(alias));
+        self.by_name = allowed.map(|&alias| program.exprs[alias].span).collect();
     }
 
     /// Every expression in `body` that uses one of `effects` by name, in source order, with those

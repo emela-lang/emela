@@ -901,7 +901,7 @@ effect Nested { dyn handler Deep(path: String) -> Folder }
 }
 ",
         ),
-        // The `release`.
+        // The `release` of a top-level `dyn handler`, which may use effects by name.
         (
             "dyn handler Outer() -> Reader {
   files <- Files
@@ -911,13 +911,11 @@ effect Nested { dyn handler Deep(path: String) -> Folder }
   }
 }
 ",
-            bind_in_outer,
+            through_effect,
             "dyn handler Outer() -> Reader {
-  with files = Files {
-    provide {
-      fn read() { 1 }
-      release { with r = files.Open(\"a\") { _ = r.read() } }
-    }
+  provide {
+    fn read() { 1 }
+    release { with r = Files.Open(\"a\") { _ = r.read() } }
   }
 }
 ",
@@ -1106,4 +1104,298 @@ effect Nested { dyn handler Deep(path: String) -> Folder }
         let found = run(followed);
         assert!(!found.iter().any(is_error), "{followed}{found:#?}");
     }
+}
+
+/// What the programs of [`check_open`] use.
+const PROVIDERS: &str = r#"effect Reader { fn read() -> Int }
+effect Files { dyn handler Open(path: String) -> Reader }
+effect Alt of Files
+effect Store[A] { dyn handler At(a: A) -> Reader }
+effect Folder { dyn handler Sub(path: String) -> Reader }
+effect Makes { dyn handler Make() -> Files }
+effect Other { dyn handler Make() -> Reader }
+dyn handler Mem() -> Files {
+  provide { dyn handler Open(_) { provide { fn read() { 1 } } } }
+}
+dyn handler Keep[A](first: A) -> Store[A] {
+  provide { dyn handler At(_) { provide { fn read() { 1 } } } }
+}
+dyn handler One() -> Reader { provide { fn read() { 1 } } }
+layer Base { Mem() }
+fn audit() -> Int uses { Files } {
+  with r = Files.Open("a") { r.read() }
+}
+fn within(f: fn() -> Int uses { Files }) -> Int {
+  with Mem() { f() }
+}
+fn within_and[R](f: fn() -> Int uses { Files, R }) -> Int uses { R } {
+  with Mem() { f() }
+}
+fn call[R](f: fn() -> Int uses { R }) -> Int uses { R } { f() }
+"#;
+
+/// An effect alias, the effect as it is written to open a member, and the member.
+type Alias = (&'static str, &'static str, &'static str);
+
+const FILES: Alias = ("files <- Files", "Files", "Open(\"a\")");
+const STORE: Alias = ("files <- Store[Int]", "Store", "At(1)");
+const ALT: Alias = ("files <- Alt", "Alt", "Open(\"a\")");
+
+/// The program whose operation has the body `body`.
+fn operation(body: &str) -> String {
+    format!(
+        "dyn handler Outer(makes: use Makes, other: use Other) -> Reader {{
+  provide {{
+    fn read() {{
+{body}
+    }}
+  }}
+}}
+"
+    )
+}
+
+/// E4404 (`[diag.list]`): each program opens a member as `OPEN`. Through the alias, the help opens
+/// it through the effect if `provided`, and binds the effect otherwise. Through the effect, it is
+/// E4301 exactly where the help does not say so, and has no error where it does.
+#[track_caller]
+fn check_open(cases: Vec<(Alias, bool, String)>) {
+    let run = |src: &str| diagnostics("[experimental]\ndyn-handler = true\n", PROVIDERS, src);
+    let mut wrong = Vec::new();
+    for ((alias, effect, member), provided, program) in cases {
+        // The alias is declared before the item that it is written in, in the same body.
+        let at = program.find("OPEN").expect("a member to open");
+        let line = program[..at].rfind('\n').map_or(0, |i| i + 1);
+        let mut aliased = program.clone();
+        aliased.insert_str(line, &format!("{alias}\n"));
+        let aliased = aliased.replace("OPEN", &format!("files.{member}"));
+        let written = alias.trim_start_matches("files <- ");
+        let found = run(&aliased);
+        let help = if provided {
+            let (name, _) = member.split_once('(').expect("arguments");
+            format!("= help: open it through the effect: `x = {effect}.{name}(...)`")
+        } else {
+            let how = if program.starts_with("handler") {
+                "make `Outer` a `dyn handler` and bind it"
+            } else {
+                "bind it in `Outer`"
+            };
+            format!(
+                "= help: {how} before its `provide`: `with files = {written} {{ provide {{ ... }} }}`"
+            )
+        };
+        let at = found.iter().position(|l| l.contains("error[E4404]"));
+        if at.and_then(|i| found.get(i + 1)) != Some(&help) {
+            wrong.push(format!("expected {help}\n{aliased}{found:#?}"));
+        }
+        let through = program.replace("OPEN", &format!("{effect}.{member}"));
+        let found = run(&through);
+        let by_name = found.iter().any(|l| l.contains("error[E4301]"));
+        let errors = found.iter().filter(|l| l.contains(" error")).count();
+        if by_name == provided || (provided && errors > 0) {
+            wrong.push(format!("provided: {provided}\n{through}{found:#?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// The items of a `with` that provide an effect by name to a member opened inside it, and those
+/// that do not.
+#[test]
+fn aliased_members_and_items() {
+    let mut cases = Vec::new();
+    let mut add = |alias, provided, body: &str| cases.push((alias, provided, operation(body)));
+    // The kinds of items.
+    add(FILES, true, "with Mem() { with r = OPEN { r.read() } }");
+    add(FILES, true, "with Base() { with r = OPEN { r.read() } }");
+    add(
+        FILES,
+        true,
+        "with Files by Mem() { with r = OPEN { r.read() } }",
+    );
+    add(
+        FILES,
+        true,
+        "with makes.Make() { with r = OPEN { r.read() } }",
+    );
+    add(
+        FILES,
+        false,
+        "with other.Make() { with r = OPEN { r.read() } }",
+    );
+    add(
+        FILES,
+        false,
+        "with m = Mem() { with r = OPEN { r.read() } }",
+    );
+    add(FILES, false, "with One() { with r = OPEN { r.read() } }");
+    add(
+        FILES,
+        true,
+        "with Mem() { with One() { with r = OPEN { r.read() } } }",
+    );
+    // Labels.
+    add(
+        ALT,
+        true,
+        "with Alt by Mem() { with r = OPEN { r.read() } }",
+    );
+    add(ALT, false, "with Mem() { with r = OPEN { r.read() } }");
+    add(
+        FILES,
+        false,
+        "with Alt by Mem() { with r = OPEN { r.read() } }",
+    );
+    // Type arguments, also those that only type inference finds.
+    add(STORE, true, "with Keep(1) { with r = OPEN { r.read() } }");
+    add(
+        STORE,
+        false,
+        "with Keep(\"a\") { with r = OPEN { r.read() } }",
+    );
+    add(
+        STORE,
+        true,
+        "n = 1\nwith Keep(n) { with r = OPEN { r.read() } }",
+    );
+    add(
+        STORE,
+        false,
+        "s = \"a\"\nwith Keep(s) { with r = OPEN { r.read() } }",
+    );
+    // The items of the same `with`, and the arguments of an item, which are outside it.
+    add(FILES, true, "with Mem(), r = OPEN { r.read() }");
+    add(FILES, true, "with r = OPEN, Mem() { r.read() }");
+    add(FILES, false, "with m = Mem(), r = OPEN { r.read() }");
+    add(
+        FILES,
+        false,
+        "with Mem(), Keep(with r = OPEN { r.read() }) { with r = Store.At(1) { r.read() } }",
+    );
+    // An item that a later one overrides is not opened.
+    add(FILES, true, "x <- Reader\nwith OPEN, One() { x.read() }");
+    // An item without a name, and the right of `by`.
+    add(
+        FILES,
+        true,
+        "x <- Reader\nwith Mem() { with OPEN { x.read() } }",
+    );
+    add(FILES, false, "x <- Reader\nwith OPEN { x.read() }");
+    add(
+        FILES,
+        true,
+        "x <- Reader\nwith Mem() { with Reader by OPEN { x.read() } }",
+    );
+    add(
+        FILES,
+        false,
+        "x <- Reader\nwith Reader by OPEN { x.read() }",
+    );
+    // A `with` around the `provide`.
+    let around = "dyn handler Outer() -> Reader {
+  with Mem() { provide { fn read() {
+with r = OPEN { r.read() }
+  } } }
+}
+";
+    cases.push((FILES, false, around.to_owned()));
+    check_open(cases);
+}
+
+/// An anonymous function or a local fn has the effects of where it is called (`[effect.with]`).
+#[test]
+fn aliased_members_in_functions() {
+    let mut cases = Vec::new();
+    let mut add = |alias, provided, body: &str| cases.push((alias, provided, operation(body)));
+    add(
+        FILES,
+        true,
+        "with Mem() {\nf = || { with r = OPEN { r.read() } }\nf()\n}",
+    );
+    add(
+        FILES,
+        true,
+        "f = || { with r = OPEN { r.read() } }\nwith Mem() { f() }",
+    );
+    add(
+        FILES,
+        false,
+        "f = with Mem() { || { with r = OPEN { r.read() } } }\nf()",
+    );
+    add(
+        FILES,
+        false,
+        "f = || { with r = OPEN { r.read() } }\n_ = with Mem() { f() }\nf()",
+    );
+    add(
+        FILES,
+        true,
+        "f = || { with Mem() { with r = OPEN { r.read() } } }\nf()",
+    );
+    add(
+        FILES,
+        true,
+        "with Mem() {\nfn f() -> Int { with r = OPEN { r.read() } }\nf()\n}",
+    );
+    add(
+        FILES,
+        true,
+        "fn f() -> Int { with r = OPEN { r.read() } }\nwith Mem() { f() }",
+    );
+    add(
+        FILES,
+        false,
+        "fn f() -> Int { with r = OPEN { r.read() } }\n_ = with Mem() { f() }\nf()",
+    );
+    add(FILES, true, "within(|| { with r = OPEN { r.read() } })");
+    add(FILES, true, "within_and(|| { with r = OPEN { r.read() } })");
+    add(FILES, false, "call(|| { with r = OPEN { r.read() } })");
+    add(
+        FILES,
+        true,
+        "with Mem() { call(|| { with r = OPEN { r.read() } }) }",
+    );
+    check_open(cases);
+}
+
+/// The setup, the operations and the `release` of a `dyn handler` member, in a `dyn handler` and in
+/// a `handler`.
+#[test]
+fn aliased_members_in_members() {
+    let mut cases = Vec::new();
+    for (head, close) in [
+        ("dyn handler Outer() -> Folder {\nprovide {", "}\n}\n"),
+        ("handler Outer: Folder {", "}\n"),
+    ] {
+        for (provided, body) in [
+            (
+                true,
+                "with Mem() { with r = OPEN { provide { fn read() { r.read() } } } }",
+            ),
+            (
+                false,
+                "with m = Mem() { with r = OPEN { provide { fn read() { r.read() } } } }",
+            ),
+            (
+                false,
+                "with Mem() { provide { fn read() { with r = OPEN { r.read() } } } }",
+            ),
+            (
+                true,
+                "provide {\nfn read() {\nwith Mem() { with r = OPEN { r.read() } } }\n}",
+            ),
+            (
+                true,
+                "provide {\nfn read() { 1 }\nrelease {\nwith Mem() { with r = OPEN { _ = r.read() } } }\n}",
+            ),
+            (
+                false,
+                "provide {\nfn read() { 1 }\nrelease {\nwith r = OPEN { _ = r.read() } }\n}",
+            ),
+        ] {
+            let program = format!("{head}\ndyn handler Sub(_) {{\n{body}\n}}\n{close}");
+            cases.push((FILES, provided, program));
+        }
+    }
+    check_open(cases);
 }
