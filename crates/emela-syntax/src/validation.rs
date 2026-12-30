@@ -10,7 +10,6 @@
 //!   old effect clause `use` with the uses clause to write instead (E1404), and the old form of an
 //!   anonymous function with the closure to write instead (E1405).
 //! - Report a guard written after `if` instead of `where` (E1406).
-//! - Report a word that is reserved from 0.30 written as an identifier (W1001).
 //! - Report `pure` where it cannot be written (E5005).
 //! - Report an anonymous function written as a statement that is not the last of its block
 //!   (E1112).
@@ -28,21 +27,12 @@ use crate::SyntaxKind::*;
 use crate::ast::{AstNode, EffectDecl, EnsureStmt, Supply};
 use crate::diagnostic::{Diagnostic, DiagnosticCode};
 use crate::lexer::classify_word;
-use crate::{SyntaxFeatures, SyntaxKind, SyntaxNode, SyntaxToken, Token};
+use crate::{SyntaxFeatures, SyntaxKind, SyntaxNode, SyntaxToken};
 
-/// `tokens` are the tokens of `src`, of which `root` was built, read with `features`.
-pub(crate) fn validate(
-    root: &SyntaxNode,
-    src: &str,
-    tokens: &[Token],
-    features: SyntaxFeatures,
-) -> Vec<Diagnostic> {
+/// `root` was read with `features`.
+pub(crate) fn validate(root: &SyntaxNode, features: SyntaxFeatures) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     walk(root, &mut diagnostics);
-    // Few files have such a word, and the tree takes much longer to go through than the tokens.
-    if (tokens.iter()).any(|t| is_future_reserved(t.kind, &src[t.range])) {
-        future_reserved_names(root, &mut diagnostics);
-    }
     if features.markup {
         markup(root, features, &mut diagnostics);
     }
@@ -161,41 +151,6 @@ fn markup_closed(node: &SyntaxNode, open: Option<SyntaxToken>, out: &mut Vec<Dia
         message,
         help: None,
     });
-}
-
-/// The words added to `[kw.future]` that stay names until 0.30. In 0.30 they move to `keyword`
-/// in `lexer/name.rs` (they become `RESERVED_KW`), and W1001 is removed.
-const RESERVED_FROM_0_30: &[&str] = &[
-    "finally", "continue", "null", "nil", "typeof", "ensure", "instead",
-];
-
-/// Whether a token is one of [`RESERVED_FROM_0_30`]. The words are all lower case, so only a
-/// `LOWER_NAME` token, or a name in markup, can be one.
-fn is_future_reserved(kind: SyntaxKind, text: &str) -> bool {
-    matches!(kind, LOWER_NAME | MARKUP_NAME) && RESERVED_FROM_0_30.contains(&text)
-}
-
-/// W1001: each of [`RESERVED_FROM_0_30`] written as an identifier, in any position (a
-/// declaration, a parameter, a field, a local, a use), at the word (`[kw.future]`). `ensure` and
-/// `instead` are not names in an ensure statement, which E1109 reports; with the feature `ensure`,
-/// they are reserved words everywhere.
-fn future_reserved_names(root: &SyntaxNode, out: &mut Vec<Diagnostic>) {
-    let names = root
-        .descendants_with_tokens()
-        .filter_map(|e| e.into_token())
-        .filter(|t| is_future_reserved(t.kind(), t.text()));
-    for token in names {
-        let word = token.text();
-        if token.parent().is_some_and(|p| p.kind() == ENSURE_STMT) {
-            continue;
-        }
-        out.push(Diagnostic {
-            range: token.text_range(),
-            code: DiagnosticCode::FutureReservedName,
-            message: format!("`{word}` will be a reserved word"),
-            help: Some(format!("rename it; `{word}` is reserved from 0.30")),
-        });
-    }
 }
 
 fn walk(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {

@@ -533,7 +533,7 @@ fn g() -> Int
       (integer))))
 
 ==================
-instead at the start of a line continues when its block follows
+instead at the start of a line continues
 ==================
 fn f() {
   ensure a # why
@@ -544,8 +544,6 @@ fn f() {
       0
     }
   a
-  instead
-  { 0 }
   insteadX
 }
 
@@ -573,7 +571,4 @@ fn f() {
         (block
           (integer)))
       (identifier)
-      (identifier)
-      (block
-        (integer))
       (identifier))))

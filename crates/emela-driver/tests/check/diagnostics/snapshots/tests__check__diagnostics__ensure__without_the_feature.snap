@@ -62,41 +62,37 @@ error[E1109]: `ensure` is an experimental statement
    = note: experimental feature `ensure`
    = help: enable it with `ensure = true` in the `[experimental]` of `Pome.toml`, or with `--experimental-ensure`
 
-warning[W1001]: `ensure` will be a reserved word
+error[E1204]: a function without a body must be `@external`
+    ╭─[ src/main.emel:17:4 ]
+    │
+ 17 │ fn names(ensure: Bool) -> Int {
+    │    ──┬──  
+    │      ╰──── 
+────╯
+
+error[E1101]: expected parameter name
     ╭─[ src/main.emel:17:10 ]
     │
  17 │ fn names(ensure: Bool) -> Int {
     │          ───┬──  
     │             ╰──── 
 ────╯
-   = help: rename it; `ensure` is reserved from 0.30
 
-warning[W1001]: `instead` will be a reserved word
-    ╭─[ src/main.emel:18:3 ]
+error[E1101]: expected `)`
+    ╭─[ src/main.emel:17:16 ]
     │
- 18 │   instead = 1
-    │   ───┬───  
-    │      ╰───── 
+ 17 │ fn names(ensure: Bool) -> Int {
+    │                ┬  
+    │                ╰── 
 ────╯
-   = help: rename it; `instead` is reserved from 0.30
 
-warning[W1001]: `ensure` will be a reserved word
-    ╭─[ src/main.emel:19:6 ]
+error[E1109]: expected newline after declaration
+    ╭─[ src/main.emel:17:16 ]
     │
- 19 │   if ensure { instead } else { 0 }
-    │      ───┬──  
-    │         ╰──── 
+ 17 │ fn names(ensure: Bool) -> Int {
+    │                ┬  
+    │                ╰── 
 ────╯
-   = help: rename it; `ensure` is reserved from 0.30
-
-warning[W1001]: `instead` will be a reserved word
-    ╭─[ src/main.emel:19:15 ]
-    │
- 19 │   if ensure { instead } else { 0 }
-    │               ───┬───  
-    │                  ╰───── 
-────╯
-   = help: rename it; `instead` is reserved from 0.30
 
 error[E3108]: refutable pattern in binding: pattern `None` not covered
     ╭─[ src/main.emel:23:3 ]
@@ -107,4 +103,4 @@ error[E3108]: refutable pattern in binding: pattern `None` not covered
 ────╯
    = help: use `match` to handle the other cases
 
-7 errors, 4 warnings
+11 errors

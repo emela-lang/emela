@@ -106,7 +106,7 @@ pub enum SyntaxKind {
     /// `break`
     BREAK_KW,
     /// `ensure`, with the experimental feature `ensure` (`[kw.reserved]`). Without it, a
-    /// LOWER_NAME.
+    /// RESERVED_KW.
     ENSURE_KW,
     /// `instead`, as ENSURE_KW.
     INSTEAD_KW,
@@ -119,9 +119,8 @@ pub enum SyntaxKind {
     /// Words reserved for the future (spec 3.3). They have no syntax, so they share one kind.
     ///
     /// `var` `return` `while` `let` `mut` `in` `do` `try` `catch` `throw`
-    /// `async` `defer` `macro` `mod`
-    ///
-    /// The words of spec 3.3 that are reserved from 0.30 are `LOWER_NAME` until then (W1001).
+    /// `async` `defer` `macro` `mod` `finally` `continue` `null` `nil` `typeof`, and `ensure` and
+    /// `instead` without the experimental feature `ensure`
     RESERVED_KW,
 
     // Punctuation
