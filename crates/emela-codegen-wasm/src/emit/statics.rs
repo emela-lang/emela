@@ -226,13 +226,9 @@ impl Builder<'_> {
         let Type::Array(elem) = *core.ty(ty) else {
             return None;
         };
-        match ArrayElementForm::of_array(core, ty) {
-            ArrayElementForm::Inline(layout) => {
-                if layout.nested && self.values.index(elem).is_none() {
-                    return None;
-                }
-                Some(layout)
-            }
+        let allow_nested = self.values.index(elem).is_some();
+        match ArrayElementForm::of_array_with(core, ty, allow_nested) {
+            ArrayElementForm::Inline(layout) => Some(layout),
             ArrayElementForm::Word { .. } => None,
         }
     }

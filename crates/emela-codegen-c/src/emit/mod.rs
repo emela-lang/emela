@@ -1560,9 +1560,9 @@ impl<'m> Emitter<'m> {
     fn elem_storage(&self, elem_ty: TypeId) -> ElemStorage {
         let refs = self.repr(elem_ty) == Repr::Ref;
         if self.values.enabled()
+            && let Some(index) = self.values.index(elem_ty)
             && let ArrayElementForm::Inline(layout) =
                 ArrayElementForm::of_element(self.core(), elem_ty)
-            && let Some(index) = self.values.index(elem_ty)
         {
             return ElemStorage::Inline { index, layout };
         }
