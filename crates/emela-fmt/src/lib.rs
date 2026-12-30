@@ -5,13 +5,12 @@
 //! `pretty` (Wadler-style).
 //!
 //! Files with syntax errors are not formatted: the contents of an ERROR node do not follow the
-//! grammar, so reprinting them could break the file. The old effect clause (E1404) and the old
-//! form of an anonymous function (E1405) are not syntax errors here: the parser reads the old
-//! clause into the tree of a uses clause, which the printer writes in its canonical form, and the
-//! old anonymous function is printed in the new form (`[fmt.io]`, `[fmt.signature]`,
-//! `[fmt.closure]`). A guard written after `if` (W1401) is a warning, kept apart from the errors
-//! by the parser, and is printed with `where` (`[fmt.block]`). An external function written with
-//! `uses {}` (W5001) is printed as a `pure fn` (`[fmt.signature]`).
+//! grammar, so reprinting them could break the file. The old effect clause (E1404), the old form
+//! of an anonymous function (E1405) and a guard written after `if` (E1406) are not syntax errors
+//! here: the parser reads the old clause into the tree of a uses clause, which the printer writes
+//! in its canonical form, the old anonymous function is printed in the new form, and the guard is
+//! printed with `where` (`[fmt.io]`, `[fmt.signature]`, `[fmt.closure]`, `[fmt.block]`). An
+//! external function written with `uses {}` (W5001) is printed as a `pure fn` (`[fmt.signature]`).
 
 mod comments;
 mod printer;
@@ -186,7 +185,7 @@ fn finish(rendered: &str, markup: bool) -> String {
 fn is_rewritten(diagnostic: &Diagnostic) -> bool {
     matches!(
         diagnostic.code,
-        DiagnosticCode::OldUseClause | DiagnosticCode::OldLambda
+        DiagnosticCode::OldUseClause | DiagnosticCode::OldLambda | DiagnosticCode::GuardAfterIf
     )
 }
 

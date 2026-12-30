@@ -799,7 +799,7 @@ fn old_lambdas_are_rewritten() {
     assert_clean(&edited, &[]);
 }
 
-/// A guard written after `if` (W1401) gets a quick fix that replaces `if` with `where`
+/// A guard written after `if` (E1406) gets a quick fix that replaces `if` with `where`
 /// (`[lsp.code-action]`), in a match arm and in an escape arm.
 #[test]
 fn guard_after_if_is_rewritten_as_where() {
@@ -807,7 +807,7 @@ fn guard_after_if_is_rewritten_as_where() {
     let actions = fixes(text, "if x", &[]);
     assert_eq!(actions.len(), 1);
     assert_eq!(actions[0].title, "Replace `if` with `where`");
-    assert_eq!(actions[0].diagnostics[0].code, Some("W1401"));
+    assert_eq!(actions[0].diagnostics[0].code, Some("E1406"));
     let edited = apply(text, &actions[0]);
     assert!(edited.contains("Some(x) where x > 0 -> x"), "{edited}");
     let actions = fixes(&edited, "if code", &[]);
