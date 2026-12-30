@@ -330,19 +330,6 @@ impl BodyInfer<'_> {
                 // Errors caught only partially (`NotFound(id: 1)`, guarded arms) stay in E, and
                 // unmatched values propagate.
                 let tags = self.escaped_tags(reachable, &caught);
-                // The fields of an error caught by its constructor record the capabilities its
-                // tag records (`[type.rules]`): the tag in E is compared with that of the pattern,
-                // whose sets take those of the tag.
-                for &(pat, def) in &caught {
-                    if let Some(Ty::Named(_, args)) = self.pats.get(pat).cloned()
-                        && !args.is_empty()
-                    {
-                        let rest = Row::var(self.ctx.new_row_var());
-                        let mut sup = Row::of_tag(Tag::with_args(def, args));
-                        sup.extend(&rest);
-                        self.ctx.add_subset(inner_row.clone(), sup, Origin::Lambda);
-                    }
-                }
                 // If some arm is a variable or a guarded `_` (E3203), treat everything as caught
                 // so errors do not cascade.
                 let broken = arms.iter().any(|arm| match &program.pats[arm.pat].kind {
@@ -459,8 +446,8 @@ impl BodyInfer<'_> {
                             row.extend(&fails);
                             continue;
                         }
-                        // An error of init can record a capability init receives: it is the
-                        // argument's capability at the item, as in requires(H).
+                        // The E of init is over the type parameters of the handler, which the item
+                        // gives type arguments to.
                         let fails = self.handler_init_fails(h);
                         let rows = self.item_cap_rows(expr, &entry);
                         let at = (h, self.entry_span(expr, &entry));
@@ -974,16 +961,6 @@ impl BodyInfer<'_> {
             }
         }
 
-        // Where each tag that records capabilities first entered each set variable, and the
-        // order in which they entered. A tag that entered without a position is not recorded, so
-        // that it does not hide the position of a later tag that records the same capability.
-        let records_caps = |t: &Tag| {
-            t.args
-                .iter()
-                .any(|a| matches!(a, Ty::Set(SetKind::Caps, _)))
-        };
-        let mut tag_spans: FxHashMap<(RowVar, Tag), Span> = FxHashMap::default();
-        let mut tag_order: Vec<(RowVar, Tag, Span)> = Vec::new();
         // The least solution: widen the union of lower bounds until nothing changes. The set
         // variables are visited in the order they were made, not in the order of the hash map:
         // where an element first enters a set variable is where E4405 is reported.
@@ -1010,26 +987,12 @@ impl BodyInfer<'_> {
                         if !target.contains(a) {
                             target.insert(a.clone());
                             changed = true;
-                            match a {
-                                RowElem::Cap(c) => {
-                                    let span = lower.span.or_else(|| {
-                                        from.and_then(|w| {
-                                            self.cap_provenance.get(&(w, c.id)).copied()
-                                        })
+                            if let RowElem::Cap(c) = a {
+                                let span = lower.span.or_else(|| {
+                                    from.and_then(|w| self.cap_provenance.get(&(w, c.id)).copied())
                                         .flatten()
-                                    });
-                                    self.cap_provenance.entry((v, c.id)).or_insert(span);
-                                }
-                                RowElem::Tag(t) if records_caps(t) => {
-                                    let span = lower.span.or_else(|| {
-                                        from.and_then(|w| tag_spans.get(&(w, t.clone())).copied())
-                                    });
-                                    if let Some(span) = span {
-                                        tag_spans.insert((v, t.clone()), span);
-                                        tag_order.push((v, t.clone(), span));
-                                    }
-                                }
-                                _ => {}
+                                });
+                                self.cap_provenance.entry((v, c.id)).or_insert(span);
                             }
                         }
                     }
@@ -1048,21 +1011,6 @@ impl BodyInfer<'_> {
             waits |= self.compare_inner_sets(c, &elems, &sup, &mut solution, choice);
         }
         self.ctx.set_row_solution(solution);
-        // The capabilities that an error tag records in its set type arguments (`[type.rules]`)
-        // are known once those sets are solved. They entered the set variable where the first tag
-        // that records them did.
-        for (v, tag, span) in tag_order {
-            for arg in &tag.args {
-                if let Ty::Set(SetKind::Caps, r) = arg {
-                    for c in self.ctx.resolve_row(r).caps() {
-                        let entry = self.cap_provenance.entry((v, c.id)).or_insert(None);
-                        if entry.is_none() {
-                            *entry = Some(span);
-                        }
-                    }
-                }
-            }
-        }
         waits
     }
 
@@ -2175,7 +2123,6 @@ impl BodyInfer<'_> {
                 });
             }
             for (pat, tag) in caught {
-                // A tag may record the capability sets of the error's fields.
                 if !row.tags().any(|t| t.def == tag) {
                     let error = self.program.defs[tag].name.clone();
                     self.diags.push(Diagnostic {
@@ -2400,17 +2347,7 @@ impl BodyInfer<'_> {
         }
         for (v, row) in self.ctx.solution_entries() {
             let effects = self.ctx.is_effect_var(v);
-            // The sets an error tag records (`[type.rules]`).
-            let mut in_tags: Vec<CapElem> = Vec::new();
-            for t in row.tags() {
-                for a in &t.args {
-                    if let Ty::Set(SetKind::Caps, r) = a {
-                        let r = self.ctx.resolve_row(r);
-                        in_tags.extend(r.caps().cloned());
-                    }
-                }
-            }
-            for c in row.caps().chain(in_tags.iter()) {
+            for c in row.caps() {
                 if effects && matches!(c.id, CapId::Named { .. }) {
                     continue;
                 }
@@ -2681,16 +2618,12 @@ impl BodyInfer<'_> {
             .any(|name| self.program.std_def("Task", name) == Some(effect))
     }
 
-    /// A function placed at a quantified function type does not return what it receives, nor fail
-    /// with it (`[type.rules]`): `pressed(same)` with `fn same(t: Ticket) -> Ticket { t }`.
+    /// A function placed at a quantified function type does not return what it receives
+    /// (`[type.rules]`): `pressed(same)` with `fn same(t: Ticket) -> Ticket { t }`.
     fn check_skolemized(&mut self) {
         for f in self.ctx.take_skolemized() {
             let mut found = Vec::new();
             caps_of(&self.ctx.resolve(&f.ret), &mut found);
-            let fails = self.ctx.resolve_row(&f.fails);
-            for a in fails.tags().flat_map(|t| &t.args) {
-                caps_of(a, &mut found);
-            }
             let leaving = found.into_iter().find_map(|e| match e {
                 RowElem::Cap(c) if matches!(c.id, CapId::Skolem(i) if f.skolems.contains(&i)) => {
                     Some(c)
@@ -2716,8 +2649,8 @@ impl BodyInfer<'_> {
     }
 
     /// The value of a `with` body cannot have a capability that the `with` made, nor the name of
-    /// an effect that it provides by name, in its type; neither can the E (the capabilities an
-    /// error records) or the R of the `with` (`[effect.escape]`).
+    /// an effect that it provides by name, in its type; neither can the R of the `with`
+    /// (`[effect.escape]`).
     fn check_with_values(&mut self) {
         let program = self.program;
         let withs: Vec<ExprId> = self.withs.iter().map(|w| w.expr).collect();
@@ -2743,15 +2676,6 @@ impl BodyInfer<'_> {
             .collect();
             let mut found = Vec::new();
             caps_of(&ty, &mut found);
-            // The E of the `with`: the capabilities an error records (`[type.rules]`).
-            if let Some(row) = self.expr_rows.get(with).cloned() {
-                let row = self.ctx.resolve_row(&row);
-                for t in row.tags() {
-                    for a in &t.args {
-                        caps_of(a, &mut found);
-                    }
-                }
-            }
             // The R of the `with`: the type arguments of its effects (`State[use Logger]`).
             if let Some(row) = self.expr_effects.get(with).cloned() {
                 let row = self.ctx.resolve_row(&row);
@@ -2866,6 +2790,3 @@ fn ty_occurs_outside_caps(ty: &Ty, v: RowVar) -> bool {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

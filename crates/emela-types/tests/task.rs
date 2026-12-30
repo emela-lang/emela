@@ -1252,30 +1252,3 @@ fn bound_uses_outer_group() -> Int {
 "#
     ));
 }
-
-/// An error raised by a task can carry a capability in its fields.
-/// The group's error set cannot contain its own capability (`[task.group]`).
-#[test]
-fn a_task_error_cannot_carry_its_own_group() {
-    let src = r#"
-import Std.Task.{Task, Tasks}
-
-error Leak(f: Task[Int])
-
-fn send() {
-  with tasks = Tasks() {
-    f = tasks.start(|| 1)
-    tasks.start(|| if True { fail Leak(f:) } else { 0 })
-    ()
-  }
-}
-"#;
-    let (p, _, errors) = resolve_main(src);
-    assert_eq!(errors, []);
-    let types = check_program_with(&p, &CheckOptions::default());
-    assert_eq!(types.diags.len(), 1, "{:?}", types.diags);
-    assert!(matches!(
-        &types.diags[0].kind,
-        emela_types::DiagnosticKind::CapabilityLeak { cap, .. } if cap == "tasks"
-    ));
-}

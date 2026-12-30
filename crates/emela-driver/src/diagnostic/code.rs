@@ -242,6 +242,8 @@ pub const CAPABILITY_ON_SET: &str = "E4408";
 pub const JOIN_THROUGH_CAPABILITY: &str = "E4409";
 /// `[effect.use]`: `use E` is a type and cannot be written as an expression.
 pub const USE_EXPRESSION: &str = "E4410";
+/// `[error.decl]`: the type of a field of an error holds a capability.
+pub const CAPABILITY_IN_ERROR: &str = "E4411";
 
 // E50xx: `@external`
 pub const MISSING_EXTERNAL_TARGET: &str = "E5001";

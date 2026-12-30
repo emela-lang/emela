@@ -546,9 +546,9 @@ pub enum DiagnosticKind {
         set: crate::ty::Row,
         effects: bool,
     },
-    /// A capability leaves what made it (E4405, `[effect.escape]`): the value or the error type
-    /// of a `with` body, or the R of the `with`, contains it, or it goes into a type fixed
-    /// outside. `cap` is how the language server names it; `made_at` is where it is made.
+    /// A capability leaves what made it (E4405, `[effect.escape]`): the value of a `with` body, or
+    /// the R of the `with`, contains it, or it goes into a type fixed outside. `cap` is how the
+    /// language server names it; `made_at` is where it is made.
     CapabilityLeak {
         cap: SmolStr,
         from: LeakFrom,
@@ -562,6 +562,13 @@ pub enum DiagnosticKind {
     /// another effect than the operation's own (E4406, `[effect.handler]`). `ty` is what is
     /// written there (`use Conn`).
     CapabilityInOpResult { op: SmolStr, ty: SmolStr },
+    /// The type of a field of an error holds a capability (E4411, `[error.decl]`). `ty` is the
+    /// capability type or the capability-bound type (`use Counter`, `Task[Int]`), and `through` the
+    /// type or enum that the field holds it through.
+    CapabilityInError {
+        ty: SmolStr,
+        through: Option<SmolStr>,
+    },
     /// The operation `op` that waits for a capability-bound value (`join` of Tasks), called through
     /// a capability rather than on the value (E4409, `[task.group]`).
     /// `ty` is the type of the value.
@@ -907,7 +914,7 @@ pub enum LeakFrom {
     /// An operation, the init or the release of the handler whose `self` it is.
     Handler(SmolStr),
     /// A function placed at a quantified function type, which receives the capability and returns
-    /// it, or fails with it.
+    /// it.
     Quantified,
     /// The same, when the capability goes into a type fixed outside the function: the function puts
     /// it in a value outside, or the function is bound to a name outside, and its parameter has the

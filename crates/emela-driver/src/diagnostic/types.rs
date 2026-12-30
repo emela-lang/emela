@@ -881,6 +881,17 @@ impl Diagnostic {
                     ),
                 )
             }
+            TypeDiagnosticKind::CapabilityInError { ty, through } => {
+                note = through
+                    .as_ref()
+                    .map(|through| format!("`{through}` holds `{ty}`"));
+                help = Some("return the capability as a value, for example in an enum".to_owned());
+                (
+                    Severity::Error,
+                    Some(code::CAPABILITY_IN_ERROR),
+                    format!("an error cannot hold a capability: `{ty}`"),
+                )
+            }
             TypeDiagnosticKind::BoundTypeOutsideHandler { ty, effect } => {
                 note = Some(format!(
                     "a value of `{ty}` lives only while a capability of `{effect}` does, so only a handler of `{effect}` can make one"

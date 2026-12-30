@@ -1,0 +1,6 @@
+---
+source: crates/emela-types/tests/spec_examples.rs
+expression: "render_bodies(r#\"\neffect Counter {\n  fn next() -> Int\n}\n\nerror Bad(c: use Counter) # E4411\n\ntype Box(c: use Counter)\n\nerror Wrap(b: Box) # E4411: Box holds a capability\n\nerror Retry(f: fn(use Counter) -> Int)\n\"#)"
+---
+`use Counter` CapabilityInError { ty: "use Counter", through: None }
+`Box` CapabilityInError { ty: "use Counter", through: Some("Box") }

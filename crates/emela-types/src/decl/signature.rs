@@ -181,6 +181,7 @@ impl Signatures {
                     ctor_signature(program, ty_table, item.owner, def, &item.fields, diags)
                 }
                 Some(Item::Error(item)) => {
+                    crate::decl::error_fields::check(program, ty_table, def, diags);
                     ctor_signature(program, ty_table, def, def, &item.fields, diags)
                 }
                 Some(Item::TraitFn(item)) => program.defs[def]
