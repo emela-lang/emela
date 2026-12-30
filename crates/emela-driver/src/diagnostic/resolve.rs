@@ -329,6 +329,31 @@ impl Diagnostic {
                     "`Self` can only be used as a value in the `init` of a handler".to_owned(),
                 )
             }
+            DiagnosticKind::SelfOutsideInit {
+                handler,
+                parens,
+                member,
+                owner,
+            } => {
+                let args = if *parens { "(...)" } else { "" };
+                // A member is no name of its own: it is opened through its effect.
+                help = Some(match owner {
+                    Some(owner) => format!(
+                        "use `with {owner}.{handler}{args} {{ ... }}`; `init` and `release` run there"
+                    ),
+                    None if *member => format!(
+                        "open `{handler}` in `with`, through its effect or a capability of it; `init` and `release` run there"
+                    ),
+                    None => format!(
+                        "use `with {handler}{args} {{ ... }}`; `init` and `release` run there"
+                    ),
+                });
+                (
+                    Severity::Error,
+                    code::HANDLER_CTOR_OUTSIDE_INIT,
+                    format!("handler `{handler}` can only be constructed in its own `init`"),
+                )
+            }
             DiagnosticKind::UseExpression { effect, rewrite } => {
                 help = Some(match rewrite {
                     emela_resolve::UseRewrite::InPlace { alias, op } => format!(

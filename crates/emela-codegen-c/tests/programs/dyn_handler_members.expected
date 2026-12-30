@@ -1,0 +1,39 @@
+exit: 0
+--- stdout
+--- stderr
+"open 1"
+11
+"close 1"
+"open 1"
+"open 2"
+33
+"close 2"
+"close 1"
+"open x"
+"open missing"
+"close x"
+"missing missing"
+0
+"open missing.a"
+"open missing.b"
+"open missing"
+"close missing.b"
+"close missing.a"
+"pair missing missing"
+0
+"open ok.a"
+"open ok.b"
+"open ok"
+"close pair"
+"close ok"
+"close ok.b"
+"close ok.a"
+2
+"tick open a"
+"tick open b"
+4
+"tick close b"
+"tick close a"
+"tick open stream 2"
+"tick next 2"
+20

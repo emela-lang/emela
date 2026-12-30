@@ -334,6 +334,81 @@ fn self_in_setup() {
     );
 }
 
+/// E4005: `Self` as an expression in a `dyn handler`, which has no constructor, and in a `handler`
+/// without an init.
+#[test]
+fn self_type_as_value() {
+    check(
+        r#"dyn handler One() -> Reader {
+  a = Self
+  provide {
+    release { _ = Self }
+    fn read() {
+      _ = Self()
+      1
+    }
+  }
+}
+
+handler Two: Reader {
+  fn read() {
+    _ = Self
+    1
+  }
+}
+"#,
+        r#"
+2:7 error[E4005]: handler `One` can only be constructed in its own `init`
+= help: use `with One(...) { ... }`; `init` and `release` run there
+4:19 error[E4005]: handler `One` can only be constructed in its own `init`
+= help: use `with One(...) { ... }`; `init` and `release` run there
+6:11 error[E4005]: handler `One` can only be constructed in its own `init`
+= help: use `with One(...) { ... }`; `init` and `release` run there
+14:9 error[E4005]: handler `Two` can only be constructed in its own `init`
+= help: use `with Two { ... }`; `init` and `release` run there
+"#,
+    );
+}
+
+/// The help of E4005 opens a member through its effect: its name alone is not in scope.
+#[test]
+fn self_type_as_value_in_a_member() {
+    check(
+        r#"dyn handler Disk() -> Reader + Files {
+  provide {
+    fn read() { 1 }
+    handler Fixed {
+      fn read() {
+        _ = Self
+        1
+      }
+    }
+    dyn handler Open(p) {
+      _ = Self
+      provide {
+        fn read() {
+          _ = Self
+          1
+        }
+      }
+    }
+    release { _ = Self }
+  }
+}
+"#,
+        r#"
+6:13 error[E4005]: handler `Fixed` can only be constructed in its own `init`
+= help: use `with Files.Fixed { ... }`; `init` and `release` run there
+11:11 error[E4005]: handler `Open` can only be constructed in its own `init`
+= help: use `with Files.Open(...) { ... }`; `init` and `release` run there
+14:15 error[E4005]: handler `Open` can only be constructed in its own `init`
+= help: use `with Files.Open(...) { ... }`; `init` and `release` run there
+19:19 error[E4005]: handler `Disk` can only be constructed in its own `init`
+= help: use `with Disk(...) { ... }`; `init` and `release` run there
+"#,
+    );
+}
+
 /// E4301: what a `provide` implements, and a `dyn handler` member of a `handler`, use an effect by
 /// name. The setup and the `release` of a top-level `dyn handler` may.
 #[test]
