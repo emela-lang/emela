@@ -2,6 +2,10 @@
 
 This is the record of changes to the specification. New entries are added at the top. Each entry names the sections it changed. A number without a repository (`#1034`) is a pull request of emela-lang/emela, where the specification was kept until 2026-12; later entries name the pull request of emela-lang/spec.
 
+## 2026-12-30 (A function does not cross the boundary of the host: remove callbacks)
+
+- `[glossary.terms]`, `[grammar.decl]`, `[effect.host-access]`, `[effect.external]`, `[type.effect-bound]`, `[ext.decl]`, `[ext.boundary]`, `[ext.exception]`, `[ext.export]`, `[lib.layers]`, `[api.std.tcp]`, `[api.std.command]`, `[target.js.value]`, `[target.native.unsupported]`, `[target.native.export]`, `[target.wasm.external]`, `[fmt.signature]`, `[diag.list]`, `[open.list]`: A function type is no longer a boundary type. A function of the program is not given to the host (a callback), and a function of the host is not given to the program. The attribute `@borrowed` is removed with callbacks. That only boundary types cross the boundary is now checked for external functions, in their declarations and in the types given to their type parameters. `pure fn`, host kinds, and the constraints `Immediate` and `Pure` stay as they are. Adopted in the proposal `remove-callbacks` (emela-lang/spec#124).
+
 ## 2026-12-30 (scoped with, a with whose body is the rest of its block)
 
 - `[intro.experimental]`, `[grammar.expr]`, `[kw.contextual]`, `[fn.block]`, `[fn.loop]`, `[effect.with]`, `[fmt.block]`, `[diag.list]`: A statement `scoped with items`, whose body is the rest of its block. It lands as the experimental feature `scoped-with`. ```emel fn main() { scoped with hits = State(0), ConsoleLogger log <- Logger hits.update(|n| n + 1) scoped with misses = State(hits.get() * 10) log.info("#{hits.get()} #{misses.get()}") } ``` means ```emel fn main() { with hits = State(0), ConsoleLogger { log <- Logger hits.update(|n| n + 1) with misses = State(hits.get() * 10) { log.info("#{hits.get()} #{misses.get()}") } } } ``` Adopted in the proposal `scoped-with` (emela-lang/spec#107).
