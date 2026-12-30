@@ -39,8 +39,6 @@ The following words have no syntax, but they cannot be used as identifiers eithe
 
 `var` `return` `while` `let` `mut` `in` `do` `try` `catch` `throw` `async` `defer` `macro` `mod` `finally` `continue` `null` `nil` `typeof` `ensure` `instead`
 
-Until 0.30, `finally`, `continue`, `null`, `nil`, `typeof`, `ensure` and `instead` can be used as identifiers, and each such use is reported with the warning W1001 (except in a module that enables the experimental feature `ensure`, where `ensure` and `instead` are reserved words of `[kw.reserved]`). From 0.30 they are reserved as the other words are.
-
 ## 3.4 Not keywords `[kw.non-keyword]`
 
 - `True`, `False`, `Some`, and `None` are constructors of enums in the Prelude.
