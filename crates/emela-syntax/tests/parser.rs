@@ -591,6 +591,18 @@ pub dyn handler Logged[S](name: S) -> Files fails Boom {
     assert_eq!(codes.collect::<Vec<_>>(), ["E1109", "E1109"]);
 }
 
+/// Looking for the `dyn` that a `handler` lacks stops at the next declaration. An unclosed `(` makes
+/// every newline after it a continuation, so reading on to the end of the input for each `handler`
+/// took a time quadratic in their number.
+#[test]
+fn unclosed_handler_heads_are_read_in_linear_time() {
+    let src = "handler Broken(\n".repeat(40_000);
+    let start = std::time::Instant::now();
+    let parsed = parse(&src);
+    assert!(!parsed.diagnostics().is_empty());
+    assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+}
+
 /// `[fmt]`, `[intro.experimental]`: a file with `scoped with` has the same nodes without the feature,
 /// and each one is only E1109 at `scoped`.
 #[test]

@@ -275,7 +275,9 @@ impl<'t> Parser<'t> {
             let token = self.tokens.get(self.pos + n);
             token.is_some_and(|t| matches!(t.kind, LOWER_NAME | PROVIDE_KW) && t.text == word)
         };
-        // Where a body without its `}` ends ([`Parser::at_top_decl_start`]).
+        // Where a head without its `)` or a body without its `}` ends
+        // ([`Parser::at_top_decl_start`]). Reading on would also read the rest of the file again
+        // for each such declaration.
         let starts_decl = |n: usize| {
             let token = self.tokens.get(self.pos + n);
             token.is_some_and(|t| {
@@ -298,6 +300,7 @@ impl<'t> Parser<'t> {
                 THIN_ARROW if depth == 0 => arrow = true,
                 LOWER_NAME if arrow && depth == 0 && is_word(n, "fails") => return true,
                 L_BRACE if depth == 0 => break,
+                _ if starts_decl(n) => return false,
                 _ => {}
             }
             n += 1;
