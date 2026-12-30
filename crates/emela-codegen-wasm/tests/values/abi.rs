@@ -519,3 +519,104 @@ fn a_value_live_across_recursion_uses_no_heap() {
     assert_eq!(by_value.code, 0, "the by-value form: {}", by_value.stderr);
     assert_eq!(by_value.stderr, "5000\n");
 }
+
+const MIXED_REF_TUPLES: &str = r#"
+import Std.Json
+
+error Bad
+
+fn next_pair(prefix: String, n: Int) -> (String, Int) fails Bad {
+  if n < 0 {
+    fail Bad
+  } else {
+    (String.append(prefix, Int.to_string(n)), n + 1)
+  }
+}
+
+fn two_strings(a: String, b: String) -> (String, String) {
+  (String.append(a, "!"), String.append(b, "?"))
+}
+
+fn consume_both(t: (String, Int)) -> Int {
+  (s, n) = t
+  String.byte_size(s) + n
+}
+
+fn rounds(n: Int, acc: Int) -> Int {
+  if n == 0 {
+    acc
+  } else {
+    # Both fields unpacked
+    (s1, k1) = next_pair("p", n) escape { Bad -> ("", 0) }
+    # Only first ref field kept; second ref field dropped via unpack
+    (a, _) = two_strings(s1, "dropme")
+    # Discarded return value (must drop the returned String leaf without leaking)
+    _ = next_pair("unused", n) escape { Bad -> ("", 0) }
+    # Shared mixed-ref tuple passed to two consumers (`dup` per Ref leaf)
+    shared = next_pair("sh", n) escape { Bad -> ("", 0) }
+    x = consume_both(shared) + consume_both(shared)
+    rounds(n - 1, acc + k1 + String.byte_size(a) + x)
+  }
+}
+
+fn main() {
+  # Runtime bound so the loop is not folded at compile time.
+  n = dbg(15000)
+  dbg(rounds(n, 0))
+  parsed = Json.parse("{\"a\":[1,true,null,\"hi\\n\"],\"b\":-42}") escape { _ -> panic("json") }
+  dbg(parsed)
+}
+"#;
+
+#[test]
+fn mixed_ref_tuple_returns_flatten_agree_and_do_not_leak() {
+    let off = to_output_with(
+        MIXED_REF_TUPLES,
+        WasmOptions {
+            values: false,
+            ..WasmOptions::default()
+        },
+    );
+    let on = to_output_with(
+        MIXED_REF_TUPLES,
+        WasmOptions {
+            values: true,
+            ..WasmOptions::default()
+        },
+    );
+    wasmparser::validate(&off.module).expect("boxed mixed-ref module is valid");
+    wasmparser::validate(&on.module).expect("unboxed mixed-ref module is valid");
+
+    let off_calls = calls(&off.module);
+    let on_calls = calls(&on.module);
+    // The unboxed build has multi-value `[I32, I32]` returns for `(String, Int)`,
+    // `(String, String)` and `Std.Json`'s `(Dynamic, Int)`.
+    assert!(
+        !off_calls.sigs.iter().any(|s| s.results.len() > 1),
+        "boxed build has no multi-value results"
+    );
+    let multi_i32_i32 = on_calls
+        .sigs
+        .iter()
+        .filter(|s| s.results == [ValType::I32, ValType::I32])
+        .count();
+    assert!(
+        multi_i32_i32 >= 4,
+        "expected multi-value returns for user and Std.Json mixed-ref tuples, got {multi_i32_i32}"
+    );
+
+    let Some(_) = wasmtime() else { return };
+    let off_run = run_bytes(&out_dir("mixed-ref-off"), &off.module);
+    let on_run = run_bytes_with_command(&out_dir("mixed-ref-on"), &on.module, |command| {
+        // 6 pages (384 KiB): leaking even one string per round over 15,000 rounds would exceed it.
+        command.arg("-W").arg("max-memory-size=393216");
+        command.arg("-W").arg("trap-on-grow-failure=n");
+    });
+    assert_eq!(off_run.code, 0, "{}", off_run.stderr);
+    assert_eq!(on_run.code, 0, "{}", on_run.stderr);
+    assert_eq!(
+        (&off_run.stdout, &off_run.stderr),
+        (&on_run.stdout, &on_run.stderr),
+        "mixed-ref multi-value returns changed program output"
+    );
+}
