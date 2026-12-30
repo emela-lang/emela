@@ -35,7 +35,7 @@ effect Server {
   fn accept() -> Int fails Late
 }
 
-handler Console: Logger {
+handler PrintLog: Logger {
   fn info(msg) { print("log: #{msg}") }
 }
 
@@ -204,7 +204,7 @@ pub fn main() -> ExitCode {
   print(listen(1))
   print(listen(2))
   print(listen(3))
-  with Console, LoggedFiles("/r") {
+  with PrintLog, LoggedFiles("/r") {
     print(files("x"))
     print(files("missing"))
   }
