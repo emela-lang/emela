@@ -1,0 +1,26 @@
+---
+source: crates/emela-types/tests/effects/sets.rs
+expression: "render_effects(r#\"\neffect Clock {\n  fn now() -> Int\n}\n\neffect Name {\n  fn name() -> String\n}\n\nhandler Fixed: Clock {\n  fn now() { 7 }\n}\n\nhandler Ann: Name {\n  fn name() { \"Ann\" }\n}\n\nerror Oops\n\ntype Job(run: fn() -> Int)\n\nfn now() -> Int uses { Clock } {\n  clock <- Clock\n  clock.now()\n}\n\nfn oops() -> Int fails Oops { fail Oops }\n\nfn one() -> fn() -> Int { || 1 }\n\nfn work(job: Job) -> fn() -> Int { job.run }\n\nfn pair[A](a: A, b: A) -> (A, A) { (a, b) }\n\nfn named() {\n  f = one()\n  (pair(f, now), pair(f, oops))\n}\n\nfn called() { (pair(one(), now), pair(now, one()), pair(one(), oops)) }\n\nfn fields(job: Job) { (pair(job.run, now), pair(job.work(), now)) }\n\nfn branches(b: Bool) { pair(if b { one() } else { now }, oops) }\n\nfn listed() { [one(), now, oops] }\n\nfn inside(b: Bool) { if b { [(one(), 1)] } else { [(now, 2)] } }\n\nfn inside_a_name(b: Bool) {\n  fs = [one()]\n  gs = (one(), 1)\n  (if b { fs } else { [now] }, [gs, (oops, 2)])\n}\n\nfn makers() { [|| one(), || now] }\n\nfn or_default() { Some(one()).or(now) }\n\nfn reused() -> Int {\n  f = || 1\n  with Fixed { _ = pair(f, now) }\n  with Ann { f() }\n}\n\"#)"
+---
+now: fn() -> Int uses { Clock }
+oops: fn() -> Int fails Oops
+one: fn() -> fn() -> Int
+work: fn(Job) -> fn() -> Int
+pair: ∀ A. fn(A, A) -> (A, A)
+named: fn() -> ((fn() -> Int uses { Clock }, fn() -> Int uses { Clock }), (fn() -> Int fails Oops, fn() -> Int fails Oops))
+called: fn() -> ((fn() -> Int uses { Clock }, fn() -> Int uses { Clock }), (fn() -> Int uses { Clock }, fn() -> Int uses { Clock }), (fn() -> Int fails Oops, fn() -> Int fails Oops))
+fields: fn(Job) -> ((fn() -> Int uses { Clock }, fn() -> Int uses { Clock }), (fn() -> Int uses { Clock }, fn() -> Int uses { Clock }))
+branches: fn(Bool) -> (fn() -> Int fails Oops uses { Clock }, fn() -> Int fails Oops uses { Clock })
+listed: fn() -> List[fn() -> Int fails Oops uses { Clock }]
+inside: fn(Bool) -> List[(fn() -> Int uses { Clock }, Int)]
+inside_a_name: fn(Bool) -> (List[fn() -> Int uses { Clock }], List[(fn() -> Int fails Oops, Int)])
+makers: fn() -> List[fn() -> fn() -> Int uses { Clock }]
+or_default: fn() -> fn() -> Int uses { Clock }
+reused: fn() -> Int
+handler Fixed: use {}
+handler Ann: use {}
+--- R
+{   clock <- Clock   clock.now() }: Clock
+clock.now(): Clock
+clock.now: Clock
+clock: Clock
