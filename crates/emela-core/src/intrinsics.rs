@@ -190,6 +190,16 @@ pub enum Builtin {
     /// `Rootstock.Repr.decode_valid_utf8`: the string of bytes that `decode_utf8` has already
     /// checked to be valid UTF-8. Backends need not check again.
     BytesDecodeValidUtf8,
+    /// `Rootstock.Repr.unit_at(s, i)`: the unit of `s` at `i`, or -1 out of range. A unit is what the
+    /// target's strings are made of: a UTF-8 byte (native, WASM) or a UTF-16 code unit (JS). In both,
+    /// a unit below 0x80 is that ASCII character and never a part of another one. A String and a
+    /// Bytes are one object in the low IR, so lowering to it turns this into `BytesGetOr`, and only
+    /// the JS backend sees it. Compile-time evaluation does not know the target, so it stops here.
+    StringUnitAt,
+    /// `Rootstock.Repr.slice_units(s, from, to)`: the units of `s` in the range. Both ends must be at
+    /// the boundary of a character of `s`, and `from` not above `to`: backends need not check. In the
+    /// low IR it is `BytesSlice`, for the reason given at `StringUnitAt`.
+    StringSliceUnits,
 
     // Std.Array (`[api.std.array]`). Generic in the element type `A`; backends read the element's
     // representation from the types of the arguments and of the result. The rest of the module is
@@ -501,6 +511,8 @@ impl Builtin {
         Builtin::BytesConcat,
         Builtin::BytesEncodeUtf8,
         Builtin::BytesDecodeValidUtf8,
+        Builtin::StringUnitAt,
+        Builtin::StringSliceUnits,
         Builtin::ArrayFromList,
         Builtin::ArrayToList,
         Builtin::ArrayFill,
@@ -633,6 +645,13 @@ impl Builtin {
                     String,
                 )
             },
+            Builtin::StringUnitAt => info(Some("Rootstock.Repr"), "unit_at", &[String, Int], Int),
+            Builtin::StringSliceUnits => info(
+                Some("Rootstock.Repr"),
+                "slice_units",
+                &[String, Int, Int],
+                String,
+            ),
             Builtin::ArrayFromList => array("from_list", &[List(&Param(0))], ARR),
             Builtin::ArrayToList => array("to_list", &[ARR], List(&Param(0))),
             Builtin::ArrayFill => array("fill", &[Param(0), Int], ARR),

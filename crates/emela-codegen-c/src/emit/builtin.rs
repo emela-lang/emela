@@ -552,6 +552,8 @@ impl Emitter<'_> {
             | Builtin::Dbg
             | Builtin::Inspect
             | Builtin::ShowNested
+            | Builtin::StringUnitAt
+            | Builtin::StringSliceUnits
             | Builtin::ShowString
             | Builtin::DebugPrint => {
                 self.internal(format!("builtin {op:?} left in {}", f.name));

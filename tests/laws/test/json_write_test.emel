@@ -66,3 +66,9 @@ fn escapes_between_characters() {
 fn keeps_a_comma_at_the_end_of_a_value() {
   assert Json.to_string(Items([Text(","), Items([Text(",")])])) == "[\",\",[\",\"]]"
 }
+
+@test
+fn escapes_next_to_characters_of_any_width() {
+  assert Json.to_string(Text("😀\"¢\\あ\n")) == "\"😀\\\"¢\\\\あ\\n\""
+  assert Json.to_string(Text("ĢŜ")) == "\"ĢŜ\""
+}

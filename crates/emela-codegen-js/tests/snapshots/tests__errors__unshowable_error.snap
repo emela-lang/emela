@@ -1000,6 +1000,22 @@ function $bytesDecodeValidUtf8(b) {
   return $utf8Decoder.decode(b);
 }
 
+// `Rootstock.Repr`: a unit is a UTF-16 code unit.
+function $stringUnitAt(s, i) {
+  return (i >>> 0) < s.length ? s.charCodeAt(i) : -1;
+}
+
+// An engine may give a slice that refers to `s`, and then a short part of a long input keeps all of
+// it in memory. V8 copies a slice below 13 units. A longer one is joined to a space. Reading a unit
+// makes the engine write the joined string out, and the result refers to that one. The unit has to be
+// used: an optimized function leaves out a read whose result is not, and with it the copy.
+function $stringSliceUnits(s, from, to) {
+  const part = s.slice(from, to);
+  if (part.length < 13) return part;
+  const own = " " + part;
+  return own.charCodeAt(0) === 32 ? own.slice(1) : part;
+}
+
 // The source form `Bytes.hex("89504e47")`, as the Show impl in `std/bytes.emel` writes it.
 function $showBytes(b) {
   let digits = "";

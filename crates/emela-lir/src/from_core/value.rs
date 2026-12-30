@@ -354,6 +354,16 @@ impl<'s> Lower<'s> {
                     ops.extend(self.expr(a)?.op);
                 }
                 let ty = self.sig_type(op.info().ret, ty_args);
+                // A String and a Bytes are one object here, and the unit of a String is a byte. So
+                // the passes and backends know one read and one slice, not one for each type.
+                let op = match op {
+                    Builtin::StringUnitAt => {
+                        ops.push(Operand::Const(Const::Int(-1)));
+                        Builtin::BytesGetOr
+                    }
+                    Builtin::StringSliceUnits => Builtin::BytesSlice,
+                    op => op,
+                };
                 self.emit(ty, Value::Builtin { op, args: ops })
             }
         }
