@@ -1,0 +1,53 @@
+# [data.type], [dyn.order] Change both fields that mention A, in reverse
+# declaration order. Evaluate the base last and inherit its nested B.
+type Batch[A, B](first: A, rest: List[A], meta: Option[B])
+
+fn base() {
+  dbg("base")
+  Batch(first: 0, rest: [1], meta: Some(True))
+}
+
+fn mark(s: String) {
+  dbg(s)
+  s
+}
+
+# [trait.decl], [trait.impl] A default calls the required method on the
+# updated value. The override uses a different parameter name.
+trait Report {
+  fn label(self, suffix: String) -> String
+  fn report(self) -> String { Report.label(self, suffix: "!") }
+}
+
+impl Batch[A: Show, B]: Report {
+  fn label(self, end) { "#{self.first}#{end}" }
+}
+
+# [error.escape] An unmatched payload propagates past the inner escape.
+error Missing(reason: Option[Bool])
+error Offline
+
+fn read(flag: Bool) {
+  if flag { fail Missing(Some(False)) } else { fail Offline }
+}
+
+fn load(flag: Bool) -> String fails Missing | Offline {
+  read(flag) escape {
+    Missing(Some(True)) -> "true"
+    Missing(None) -> "none"
+  }
+}
+
+fn main() {
+  b = Batch(rest: [mark("rest")], first: mark("first"), ..base())
+  dbg((b.first, b.rest, b.meta))
+  dbg(Report.report(b))
+  dbg(load(True) escape {
+    Missing(Some(False)) -> "false"
+    _ -> "unexpected"
+  })
+  dbg(load(False) escape {
+    Offline -> "offline"
+    _ -> "unexpected"
+  })
+}
