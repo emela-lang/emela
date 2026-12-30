@@ -219,6 +219,9 @@ pub enum DiagnosticKind {
         declared: bool,
         /// In the arguments of a layer item, which MUST be pure (`[effect.layer]`).
         layer_arg: Option<LayerArg>,
+        /// In the default value of a parameter, whose E MUST be empty whatever its fn declares
+        /// (Experimental `default-arguments`, `[fn.args]`). `declared` is false.
+        default_value: bool,
     },
     /// A non-error value passed to `fail`, or a single-error type parameter instantiated with a
     /// non-error type (E3202, spec 7.2).
@@ -831,6 +834,9 @@ pub enum EffectContext {
     Declared,
     /// A const's value, which cannot have effects (spec 5.6).
     Const,
+    /// The default value of a parameter, whose R MUST be empty whatever its fn declares
+    /// (Experimental `default-arguments`, `[fn.args]`).
+    DefaultValue,
     /// `main`, whose R must be empty except for Async, Io and ProcessHost (spec 8.3,
     /// `[effect.host]`).
     Main,
@@ -857,9 +863,10 @@ impl EffectContext {
                 all.extend(hosts.iter().cloned());
                 all
             }
-            EffectContext::Declared | EffectContext::Const | EffectContext::LayerArg(_) => {
-                Vec::new()
-            }
+            EffectContext::Declared
+            | EffectContext::Const
+            | EffectContext::DefaultValue
+            | EffectContext::LayerArg(_) => Vec::new(),
         }
     }
 }

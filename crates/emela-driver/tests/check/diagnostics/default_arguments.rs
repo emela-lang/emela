@@ -139,6 +139,12 @@ fn main() { () }
             "11[E4301]"
         ]
     );
+    // The clauses of the fn do not change the E and R of the default value, so no message names them.
+    assert_eq!(found[4], "10[E3201]: unhandled error `Boom` *");
+    assert_eq!(
+        found[5],
+        "11[E4301]: default values cannot use effect `Main.External` *"
+    );
     // The fn that the implementation makes for a default value is not named.
     assert!(found.iter().all(|e| !e.contains('$')), "{found:?}");
 }
@@ -196,4 +202,86 @@ fn logs() {
 fn main() { () }
 "#;
     assert_eq!(errors(ENABLED, src), Vec::<String>::new());
+}
+
+/// `[fn.args]`: the E and R of a default value are empty also where the fn has clauses, and the help
+/// does not say to extend them.
+#[test]
+fn help_for_errors_and_effects_of_a_default_value() {
+    let analysis = check_files(
+        &[
+            ("app/Pome.toml", ENABLED),
+            (
+                "app/src/main.emel",
+                r#"error Boom
+effect Reader { fn read() -> Int }
+
+fn failing(x: Int = fail Boom) -> Int fails Boom { if x == 0 { fail Boom } else { x } }
+
+fn using(x: Int = {
+  reader <- Reader
+  reader.read()
+}) -> Int uses { Reader } {
+  reader <- Reader
+  reader.read() + x
+}
+
+fn main() { () }
+"#,
+            ),
+        ],
+        "app",
+        &mut Typecheck::default(),
+    );
+    let text = render(&analysis.diagnostics, &analysis.sources, false);
+    for expected in [
+        "error[E3201]: unhandled error `Boom`",
+        "help: handle it with `escape`\n",
+        "error[E4301]: default values cannot use effect `Reader`",
+        "help: provide it with `with`\n",
+    ] {
+        assert!(text.contains(expected), "{expected}: {text}");
+    }
+    for clause in ["`fails`", "`uses`"] {
+        assert!(!text.contains(clause), "{text}");
+    }
+}
+
+/// `[fn.args]`: a default value on a parameter of a fn of a trait is E1215 and nothing else: it is not
+/// checked, and a call still needs the argument.
+#[test]
+fn a_default_value_in_a_trait_means_nothing() {
+    let found = errors(
+        ENABLED,
+        r#"trait Named { fn name(self, x: Int = "bad") -> Int }
+type Point(y: Int)
+impl Point: Named { fn name(self, x) { self.y + x } }
+fn main() {
+  _ = Point(1).name()
+  _ = Point(1).name(1, 2)
+  ()
+}
+"#,
+    );
+    assert_eq!(
+        found,
+        [
+            "1[E1215]: a default value can be given only to a parameter of a top-level fn *",
+            "5[E3101]: wrong number of arguments: `name` takes 1, found 0",
+            "6[E3101]: wrong number of arguments: `name` takes 1, found 2",
+        ]
+    );
+}
+
+/// `[diag.list]`: E3101 names every parameter that is missing.
+#[test]
+fn several_missing_arguments() {
+    let found = errors(
+        ENABLED,
+        "fn sum(a: Int, b: Int = 1, c: Int = 2, d: Int) -> Int { a + b + c + d }\n\nfn main() {\n  _ = sum(b: 1, c: 2)\n  ()\n}\n",
+    );
+    assert_eq!(
+        found,
+        ["4[E3101]: missing arguments `a`, `d` in call of `sum` *"]
+    );
 }

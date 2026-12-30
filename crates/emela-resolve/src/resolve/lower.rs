@@ -592,8 +592,12 @@ impl Lower<'_, '_> {
 
     fn fn_item(&mut self, def: DefId, f: &ast::FnDecl) -> FnItem {
         let type_params = self.type_params(def, f.type_params());
-        // Before the parameters are in scope: a default value does not see them (`[fn.args]`).
-        let defaults = self.default_values(f.param_list());
+        // Before the parameters are in scope: a default value does not see them (`[fn.args]`). A fn
+        // of a trait has none: one that is written is E1215 and means nothing.
+        let defaults = match self.r.def(def).kind {
+            DefKind::Fn => self.default_values(f.param_list()),
+            _ => Vec::new(),
+        };
         self.push_scope();
         let params = self.params(f.param_list(), LocalKind::Param);
         self.default_fns(def, &type_params, &params, defaults);

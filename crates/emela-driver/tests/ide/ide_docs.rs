@@ -459,3 +459,20 @@ fn signature_help_shows_default_values() {
     );
     assert_eq!(label(".off("), "off(rate: Int = 10) -> Int");
 }
+
+/// `[lsp.hover]`: a type inside a default value names the type parameters of the fn.
+#[test]
+fn hover_inside_a_default_value() {
+    let text = "fn count[A](xs: List[A], more: List[A] = []) -> Int { xs.length() + more.length() }\n\nfn main() {\n  _ = count([1])\n  ()\n}\n";
+    let fs = MemoryFiles::new([
+        (
+            "/app/Pome.toml",
+            "[experimental]\ndefault-arguments = true\n",
+        ),
+        (MAIN, text),
+    ]);
+    let (analysis, program) = checked(&fs, Dependencies::default());
+    let file = analysis.sources.file_id(Path::new(MAIN)).unwrap();
+    let hover = Ide::hover(&program, &analysis, file, at(text, "[])", 0)).unwrap();
+    assert!(hover.contents.contains("List[A]"), "{hover:?}");
+}

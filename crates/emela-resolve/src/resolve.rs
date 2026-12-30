@@ -1659,7 +1659,6 @@ impl Resolver<'_> {
         self.program.locals.alloc(local)
     }
 
-    /// The contents of the declaration `def`, once lowered.
     /// The fn of a default value of the fn `owner` ([`Program::param_defaults`]).
     pub(crate) fn alloc_default_fn(
         &mut self,
@@ -1685,6 +1684,7 @@ impl Resolver<'_> {
         self.program.param_defaults.insert(owner, defaults);
     }
 
+    /// The contents of the declaration `def`, once lowered.
     pub(crate) fn insert_item(&mut self, def: DefId, item: Item) {
         self.program.items.insert(def, item);
     }

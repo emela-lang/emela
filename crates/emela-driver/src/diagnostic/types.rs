@@ -570,6 +570,7 @@ impl Diagnostic {
                 errors,
                 declared,
                 layer_arg,
+                default_value,
             } => {
                 let list = quoted_list("error", "errors", errors);
                 if let Some(arg) = layer_arg {
@@ -588,7 +589,13 @@ impl Diagnostic {
                         format!("{list} {verb} not declared in `fails`"),
                     )
                 } else {
-                    help = Some("handle it with `escape`, or declare it with `fails`".to_owned());
+                    // The `fails` of the fn is not that of a default value (`[fn.args]`).
+                    help = Some(if *default_value {
+                        note = Some(DEFAULT_ARGUMENTS_NOTE.to_owned());
+                        "handle it with `escape`".to_owned()
+                    } else {
+                        "handle it with `escape`, or declare it with `fails`".to_owned()
+                    });
                     (
                         Severity::Error,
                         Some(code::UNDECLARED_ERRORS),
@@ -810,6 +817,15 @@ impl Diagnostic {
                         format!("{list} {verb} not declared in `uses`")
                     }
                     EffectContext::Const => format!("constant values cannot use {list}"),
+                    // The `uses` of the fn is not that of a default value (`[fn.args]`).
+                    EffectContext::DefaultValue => {
+                        help = Some(if *in_task {
+                            "provide it with `with` outside the group".to_owned()
+                        } else {
+                            "provide it with `with`".to_owned()
+                        });
+                        format!("default values cannot use {list}")
+                    }
                     EffectContext::LayerArg(arg) => {
                         help = Some(layer_arg_help(arg));
                         format!("arguments in layer `{}` cannot use {list}", arg.layer)
@@ -1967,6 +1983,14 @@ impl Diagnostic {
         if let Some(note) = note {
             out = out.with_note(note);
         }
+        // Besides the note that says where the effect comes from.
+        if let TypeDiagnosticKind::UnhandledEffects {
+            context: EffectContext::DefaultValue,
+            ..
+        } = &diagnostic.kind
+        {
+            out = out.from_experimental_feature(emela_syntax::DEFAULT_ARGUMENTS);
+        }
         if let Some(help) = help {
             out = out.with_help(help);
         }
@@ -2053,7 +2077,10 @@ fn host_entry(context: &EffectContext) -> Option<String> {
         // E5105 instead (`emela_types::export`).
         EffectContext::Export { name, hosts } if !hosts.is_empty() => Some(format!("`{name}`")),
         EffectContext::Export { .. } => Some("the host of an exported function".to_owned()),
-        EffectContext::Declared | EffectContext::Const | EffectContext::LayerArg(_) => None,
+        EffectContext::DefaultValue
+        | EffectContext::Declared
+        | EffectContext::Const
+        | EffectContext::LayerArg(_) => None,
     }
 }
 
