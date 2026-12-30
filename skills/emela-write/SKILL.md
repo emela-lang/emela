@@ -63,7 +63,7 @@ Exit codes: `check` exits 1 when there is an error, 0 when there are only warnin
 | `xs \|> \|x\| f(x) escape { ... }` | `(xs \|> \|x\| f(x)) escape { ... }`. A lambda body runs to the end of the expression, so without the parentheses `escape` only handles failures inside the lambda |
 | `f(x) escape { ... } \|> g` | Bind the result first (`y = f(x) escape { ... }`, then `y \|> g`), or put parentheses around the whole `escape`. `escape { ... }` and `match { ... }` end the expression, so no `\|>` can follow (E1109) |
 | `E ->` with the body on the next line | `E -> {`, the body, `}`. An arm's body starts on the same line as `->`, in `match` and `escape` alike |
-| `n if n > 0 -> ...` in a `match` | `n where n > 0 -> ...`. A guard after `if` is deprecated (W1401) |
+| `n if n > 0 -> ...` in a `match` | `n where n > 0 -> ...`. A guard after `if` is an error (E1406) |
 | `E(_)` for an error or variant with several fields | `E(..)` ignores all fields; `_` stands for one field |
 | `0xEDB88320` as an `Int` | `Int` is 32-bit signed, so literals from 2^31 up are E3004. Use `Int64`, or build the bits with `Int.shift_left` and `Int.bit_or` |
 | `uses { SystemConsole }` | `uses { Console }`: list effects, not handlers (E2106). The handler is chosen by `with` |

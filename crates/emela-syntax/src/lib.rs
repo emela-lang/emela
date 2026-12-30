@@ -96,7 +96,7 @@ impl Parse {
     }
 
     /// Dumps the tree one element per line, followed by the diagnostics as
-    /// `error[E1001]@start..end: message` and the warnings as `warning[W1401]@start..end: message`.
+    /// `error[E1001]@start..end: message` and the warnings as `warning[W1001]@start..end: message`.
     pub fn debug_dump(&self) -> String {
         let mut out = debug_tree(&self.syntax());
         let errors = self.diagnostics.iter().map(|d| ("error", d));

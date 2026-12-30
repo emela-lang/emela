@@ -278,7 +278,7 @@ fn uses_nothing_external(root: &SyntaxNode, range: TextRange) -> Option<Fix> {
     ))
 }
 
-/// `Some(x) if x > 0` -> `Some(x) where x > 0` (W1401, `[lsp.code-action]`). The diagnostic
+/// `Some(x) if x > 0` -> `Some(x) where x > 0` (E1406, `[lsp.code-action]`). The diagnostic
 /// points at `if`, which is replaced.
 fn guard_after_if(root: &SyntaxNode, range: TextRange) -> Option<Fix> {
     let keyword = root
