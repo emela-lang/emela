@@ -203,6 +203,47 @@ fn main() {
     assert_eq!(stats.escape, 1, "{stats:?}");
 }
 
+/// What follows a guard moves into its branch that returns, so a chain of guards, written in place
+/// or copied from a function, leaves its `escape` nothing to catch.
+#[test]
+fn guards_are_handled_where_they_fail() {
+    let files = [(
+        "main.emel",
+        "\
+error Negative(at: Int)
+error Missing
+
+fn natural(x: Int) -> () fails Negative {
+  if x < 0 { fail Negative(at: x) }
+}
+
+fn total(x: Int, y: Option[Int]) -> Int {
+  {
+    natural(x)
+    if x > 100 { fail Missing }
+    z = y match {
+      Some(z) -> z
+      None    -> fail Missing
+    }
+    natural(z)
+    x + z
+  } escape {
+    Negative(at:) -> at
+    Missing       -> 0
+  }
+}
+
+fn main() {
+  dbg(total)
+  ()
+}
+",
+    )];
+    let (m, stats) = lower_files_with_stats(&files, true);
+    verify(&m).expect("well-formed IR");
+    assert_eq!(stats.escape, 1, "{}", dump(&m));
+}
+
 /// Each function handles the failure of the one before it, so each sweep makes one more of them
 /// small enough to copy. A chain longer than the sweeps still settles, which debug builds assert.
 #[test]

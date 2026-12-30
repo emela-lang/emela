@@ -14,60 +14,36 @@ static em_ref e2_name_Missing(em_ref v0);
 
 static struct { em_hdr hdr; int64_t len; char bytes[2]; } em_s0 = {EM_STATIC_HDR(&em_desc_string), 1, "a"};
 static struct { em_hdr hdr; int64_t len; char bytes[1]; } em_s1 = {EM_STATIC_HDR(&em_desc_string), 0, ""};
+static struct { em_hdr hdr; int64_t len; char bytes[5]; } em_s2 = {EM_STATIC_HDR(&em_desc_string), 4, "none"};
 static const uint8_t em_r0[] = {1};
 static const em_desc em_d0 = {EM_KIND_FIELDS, 1, 0, 0, "Missing", e2_name_Missing, em_r0};
-static struct { em_hdr hdr; int64_t len; char bytes[5]; } em_s2 = {EM_STATIC_HDR(&em_desc_string), 4, "none"};
 static struct { em_hdr hdr; int64_t len; char bytes[8]; } em_s3 = {EM_STATIC_HDR(&em_desc_string), 7, "Missing"};
 
 /* main */
 static void e0_main(void) {
   int32_t v0 = 0;
   em_ref v1 = 0;
-  em_ref v2 = 0;
-  int32_t v3 = 0;
-  em_ref v4 = 0;
-  int32_t v5 = 0;
-  em_ref v6 = 0;
-  {
-    {
-      v0 = em_str_eq(((em_ref)&em_s0), ((em_ref)&em_s1));
-      if (v0) {
-        v1 = em_alloc(&em_d0, 1);
-        EM_SET_SLOT(v1, 0, (em_word){.p = ((em_ref)&em_s0)});
-        v2 = v1;
-        goto s3_end;
-      } else {
-      }
-      v4 = ((em_ref)&em_s0);
-      goto s7_end;
-    }
-    s3_end:;
-    {
-      v3 = em_is_error(v2, 0);
-      if (v3) {
-        em_drop(v2);
-        v4 = ((em_ref)&em_s2);
-        goto s7_end;
-      } else {
-      }
-      goto s6_end;
-    }
-    s6_end:;
-    em_failure = v2;
-    return;
+  int32_t v2 = 0;
+  em_ref v3 = 0;
+  v0 = em_str_eq(((em_ref)&em_s0), ((em_ref)&em_s1));
+  if (v0) {
+    v1 = ((em_ref)&em_s2);
+    goto s1_end;
+  } else {
+    v1 = ((em_ref)&em_s0);
   }
-  s7_end:;
-  e1_print(v4);
+  s1_end:;
+  e1_print(v1);
   if (em_defect != NULL) {
-    em_drop(v4);
+    em_drop(v1);
     return;
   }
-  em_drop(v4);
-  v5 = em_str_eq(((em_ref)&em_s1), ((em_ref)&em_s1));
-  if (v5) {
-    v6 = em_alloc(&em_d0, 1);
-    EM_SET_SLOT(v6, 0, (em_word){.p = ((em_ref)&em_s1)});
-    em_failure = v6;
+  em_drop(v1);
+  v2 = em_str_eq(((em_ref)&em_s1), ((em_ref)&em_s1));
+  if (v2) {
+    v3 = em_alloc(&em_d0, 1);
+    EM_SET_SLOT(v3, 0, (em_word){.p = ((em_ref)&em_s1)});
+    em_failure = v3;
     return;
   } else {
   }
