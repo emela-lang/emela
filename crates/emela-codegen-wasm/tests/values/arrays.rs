@@ -139,6 +139,81 @@ fn aggregate_arrays_with_by_value_locals_agree() {
 }
 
 #[test]
+fn aggregate_arrays_with_boxed_locals_agree() {
+    // With `values` off and `aggregate_arrays` on, flat all-scalar records stay inline while
+    // nested all-scalar records (`Pair(left: Point, right: Point)`) stay boxed because their boxed
+    // form stores nested fields as references. Both builds must produce identical output.
+    let boxed_off = to_output_with(
+        PROGRAM,
+        WasmOptions {
+            values: false,
+            aggregate_arrays: false,
+        },
+    );
+    let boxed_on = to_output_with(
+        PROGRAM,
+        WasmOptions {
+            values: false,
+            aggregate_arrays: true,
+        },
+    );
+    wasmparser::validate(&boxed_off.module).expect("the boxed module is valid");
+    wasmparser::validate(&boxed_on.module).expect("the inline-array boxed module is valid");
+    assert_ne!(
+        boxed_off.module, boxed_on.module,
+        "flat elements must still use the inline representation with values off"
+    );
+    let Some(_) = wasmtime() else { return };
+    let off_run = run_bytes(&out_dir("arrays-boxed-off"), &boxed_off.module);
+    let on_run = run_bytes(&out_dir("arrays-boxed-on"), &boxed_on.module);
+    assert_eq!(
+        (&off_run.stdout, &off_run.stderr, off_run.code),
+        (&on_run.stdout, &on_run.stderr, on_run.code),
+        "inline arrays with boxed locals changed the output"
+    );
+    assert_eq!(on_run.code, 0, "{}", on_run.stderr);
+}
+
+#[test]
+fn a_deeply_nested_element_stays_boxed_without_expansion() {
+    // `T_n = (T_{n-1}, T_{n-1})` has 2^n scalar leaves, so expanding it before rejecting a nested
+    // element with `values` off would take exponential time and memory. The nested element must be
+    // rejected before its leaves are built.
+    let depth = 24;
+    let name = |i: usize| format!("Rec{}", char::from(b'A' + i as u8));
+    let mut src = String::from("import Std.Array.{Array}\n\n");
+    src.push_str(&format!("type {}(a: Int, b: Int)\n", name(0)));
+    for i in 1..=depth {
+        let prev = name(i - 1);
+        src.push_str(&format!("type {}(a: {prev}, b: {prev})\n", name(i)));
+    }
+    src.push_str(&format!(
+        "\nfn main() {{\n  a: Array[{}] = Array.empty()\n  dbg(Array.size(a))\n}}\n",
+        name(depth)
+    ));
+    let boxed_off = to_output_with(
+        &src,
+        WasmOptions {
+            values: false,
+            aggregate_arrays: false,
+        },
+    );
+    let boxed_on = to_output_with(
+        &src,
+        WasmOptions {
+            values: false,
+            aggregate_arrays: true,
+        },
+    );
+    wasmparser::validate(&boxed_off.module).expect("the boxed module is valid");
+    wasmparser::validate(&boxed_on.module).expect("the module is valid");
+    assert_eq!(
+        boxed_off.module, boxed_on.module,
+        "a nested element must stay boxed with values off"
+    );
+}
+
+#[test]
 fn a_shared_array_is_not_mutated_by_set() {
     // The same program with one array read through a closure while `set` writes the other
     // reference. The inline form must copy the whole element slots on the copy-on-write path.

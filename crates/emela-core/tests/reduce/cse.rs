@@ -258,6 +258,30 @@ fn a_finalizer_bearing_tuple_is_not_merged() {
     emela_core::verify(&m).expect("CSE left well-typed IR");
 }
 
+/// The same field on the same finalizer-free value can be read once.
+/// Another field of the same type still has to be read separately.
+#[test]
+fn repeated_field_reads_are_shared_by_field() {
+    let source = "\
+type Point(x: Int, y: Int)
+
+fn main() {
+  p = Point(x: 2, y: 3)
+  a = p.x
+  b = p.x
+  dbg(a + b + p.y)
+}
+";
+    let (off, _) = without_cse(source);
+    assert_eq!(count_in(&dump(&off), "export fn main", ".x#0"), 2);
+    let (m, stats) = with_cse(source);
+    let ir = dump(&m);
+    assert_eq!(stats.cse, 1, "{ir}");
+    assert_eq!(count_in(&ir, "export fn main", ".x#0"), 1, "{ir}");
+    assert_eq!(count_in(&ir, "export fn main", ".y#1"), 1, "{ir}");
+    emela_core::verify(&m).expect("CSE left well-typed IR");
+}
+
 /// A field read whose result is plain is still a deopt when the constructor it reads holds a
 /// finalizer-bearing value: sharing the reads would also merge the constructor allocations.
 #[test]

@@ -207,6 +207,7 @@ fn external(
                 target: "js".into(),
                 host: HostRef::Global(path.into()),
             }],
+            pure: false,
         },
     );
     m.functions[f].suspends = suspends;
@@ -285,7 +286,7 @@ fn a_waiting_implementation_returns_its_result() {
         call_suspends(resolve, vec![var(ms)])
     });
 
-    // suspend fn wait(ev) = (use Clock).sleep(5) + (use Clock).sleep(7)
+    // suspend fn wait(ev) = { clock <- Clock; clock.sleep(5) + clock.sleep(7) }
     let wait = m.declare("wait", false);
     m.functions[wait].suspends = true;
     let ev = m.local("ev", TypeId::EVIDENCE);
@@ -550,6 +551,7 @@ fn external_suspend_global_yield_is_called_via_global_this() {
                 target: "js".into(),
                 host: HostRef::Global("yield".into()),
             }],
+            pure: false,
         },
     );
     let main = m.declare("main", true);

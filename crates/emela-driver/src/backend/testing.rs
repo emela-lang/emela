@@ -127,8 +127,8 @@ impl<B: BuiltinModules> Frontend for LowerTests<B> {
         self.typecheck.core_sources()
     }
 
-    fn check(&mut self, analysis: &Analysis, order: &[ModuleId]) -> Checked<TestModule> {
-        let checked = self.typecheck.check_to_lower(analysis, order);
+    fn check(&mut self, analysis: &Analysis, _: &[ModuleId]) -> Checked<TestModule> {
+        let checked = self.typecheck.check_to_lower(analysis);
         let mut diagnostics = checked.diagnostics;
         let program = checked.program.and_then(|typed| {
             let lowered = lower_typed(

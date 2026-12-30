@@ -149,7 +149,8 @@ handler Hi: Greet {
 }
 
 fn greet(name: String) -> String uses { Greet } {
-  (use Greet).hello(name)
+  greet2 <- Greet
+  greet2.hello(name)
 }
 
 fn main() {
@@ -393,7 +394,7 @@ fn bump(lines: List[String]) -> List[String] {
 
 fn main() {
   (_, final) = State.run([], || {
-    st = use State[List[String]]
+    st <- State[List[String]]
     st.update(bump)
     st.update(bump)
   })
@@ -420,13 +421,16 @@ effect Counter {
 }
 
 handler CounterHandler: Counter {
-  fn add() { (use State[List[String]]).update(|lines| List.append(lines, ["a"])) }
+  fn add() {
+    state <- State[List[String]]
+    state.update(|lines| List.append(lines, ["a"]))
+  }
 }
 
 fn main() {
   (_, final) = State.run([], || {
     with CounterHandler {
-      c = use Counter
+      c <- Counter
       c.add()
       c.add()
     }
@@ -449,7 +453,7 @@ import Std.State.{State}
 
 fn main() {
   (_, final) = State.run("a", || {
-    st = use State[String]
+    st <- State[String]
     st.update(|s| String.append(s, "b"))
     st.update(|s| String.append(s, "c"))
   })
@@ -672,7 +676,8 @@ handler Inner: Pool {
 }
 
 fn work(xs: List[Int]) -> Int {
-  zero = (use Pool).get()
+  pool <- Pool
+  zero = pool.get()
   total = List.fold(xs, 0, |a, x| a + x)
   dbg("total #{total}")
   total / zero
@@ -681,7 +686,8 @@ fn work(xs: List[Int]) -> Int {
 fn main() {
   with Outer() {
     with Inner() {
-      dbg("inner #{(use Pool).get()}")
+      pool <- Pool
+      dbg("inner #{pool.get()}")
     }
     work([1, 2, 3])
   }
@@ -994,7 +1000,7 @@ fn or_suspending(a: Array[Int], i: Int) -> Int uses { Async } {
 
 fn or_effectful(a: Array[Int], i: Int) -> Int {
   (value, updates) = State.run(0, || {
-    st = use State[Int]
+    st <- State[Int]
     st.update(|n| n + 1)
     Array.get(a, i) |> Option.or(st.get())
   })
@@ -1023,6 +1029,110 @@ fn main() {
     assert_eq!(
         out,
         "10\n99\n10\n99\n\"i=5\"\n\"d=5\"\n10\n10\n7\n110\n101\n\"d\"\n0\n1.5\n"
+    );
+}
+
+#[test]
+fn dense_literal_switch_inline_shifts_and_string_fast_paths() {
+    let Some(out) = stderr(
+        "fast-paths",
+        r#"
+import Std.Array.{Array}
+import Std.Bytes.{Bytes}
+
+fn opcode(op: Int) -> Int {
+  op match {
+    -2 -> 100
+    -1 -> 101
+    0 -> 102
+    1 -> 103
+    3 -> 104
+    _ -> -99
+  }
+}
+
+fn ascii_byte(b: Int) -> Int {
+  b match {
+    34 -> 1
+    45 -> 2
+    48 -> 3
+    49 -> 3
+    50 -> 3
+    51 -> 3
+    52 -> 3
+    53 -> 3
+    54 -> 3
+    55 -> 3
+    56 -> 3
+    57 -> 3
+    91 -> 4
+    102 -> 5
+    110 -> 6
+    116 -> 7
+    123 -> 8
+    _ -> 0
+  }
+}
+
+fn dyn_shifts(x: Int, k: Int) -> Int {
+  Int.shift_left(x, k) + Int.shift_right(x, k) + Int.shift_right_unsigned(x, k)
+}
+
+fn dyn_shifts64(x: Int64, k: Int) -> Int64 {
+  Int64.shift_left(x, k) + Int64.shift_right(x, k) + Int64.shift_right_unsigned(x, k)
+}
+
+fn main() {
+  min_i = -2147483647 - 1
+  # Dense i32 literal switches (negative min, offset ASCII keys, and extreme out-of-range values)
+  dbg([opcode(-3), opcode(-2), opcode(-1), opcode(0), opcode(2), opcode(3), opcode(4), opcode(min_i), opcode(2147483647)])
+  dbg([ascii_byte(33), ascii_byte(34), ascii_byte(48), ascii_byte(57), ascii_byte(123), ascii_byte(124), ascii_byte(-1)])
+
+  # Constant and dynamic shifts + signed div/rem edge cases
+  x = dbg(-17)
+  dbg([Int.shift_left(x, 0), Int.shift_left(x, 3), Int.shift_left(x, 32), Int.shift_right(x, 2), Int.shift_right(x, 32), Int.shift_right_unsigned(x, 28), Int.shift_right_unsigned(x, 32)])
+  dbg([dyn_shifts(x, 0), dyn_shifts(x, 2), dyn_shifts(x, 32)])
+  big = Int64.from_int(-17)
+  dbg([Int64.to_string(Int64.shift_left(big, 0)), Int64.to_string(Int64.shift_left(big, 4)), Int64.to_string(Int64.shift_left(big, 64)), Int64.to_string(Int64.shift_right(big, 64)), Int64.to_string(dyn_shifts64(big, 2)), Int64.to_string(dyn_shifts64(big, 64))])
+  dbg([min_i / -1, min_i % -1, x / 5, x % 5, -x])
+
+  # String/Bytes fast paths across word boundaries (0..17 bytes)
+  s16 = "0123456789abcdef"
+  s16_diff_end = "0123456789abcdeg"
+  s17 = "0123456789abcdefX"
+  dbg([s16 == s16, s16 == s16_diff_end, s16 < s16_diff_end, s16_diff_end > s16, s16 < s17, String.starts_with(s17, s16), String.ends_with(s17, "89abcdefX"), String.ends_with(s17, "89abcdefY")])
+  dbg([String.byte_size(""), String.byte_size(s17), Bytes.size(Bytes.encode_utf8(s17))])
+  dbg([String.append("", "a"), String.append("a", ""), String.append("", "")])
+  dbg([String.trim(""), String.trim("   \t\n\r "), String.trim("abc"), String.trim(" \t abc \r\n"), String.trim("\u{00a0} \u{3000}hi\u{2000} \u{00a0}")])
+  dbg([String.split("", ","), String.split(",", ","), String.split(",a,,b,", ","), String.split("0123456789,abcdefghij,klm", ",")])
+  dbg([String.join([], ","), String.join(["a"], ","), String.join(["a", "", "bc"], ""), String.join(["a", "b", "c"], "::")])
+  b = Bytes.concat([Bytes.encode_utf8(""), Bytes.encode_utf8("hello"), Bytes.encode_utf8(" "), Bytes.encode_utf8("world")])
+  dbg(Bytes.decode_utf8(b) |> Option.or("err"))
+  dbg(Array.concat([Array.from_list([1, 2]), Array.empty(), Array.from_list([3, 4, 5])]))
+  dbg(Array.concat([Array.from_list(["a", "b"]), Array.from_list(["c"])]))
+}
+"#,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        out,
+        "[-99, 100, 101, 102, -99, 104, -99, -99, -99]\n\
+         [0, 1, 3, 3, 8, 0, 0]\n\
+         -17\n\
+         [-17, -136, 0, -5, -1, 15, 0]\n\
+         [-51, 1073741746, -1]\n\
+         [\"-17\", \"-272\", \"0\", \"-1\", \"4611686018427387826\", \"-1\"]\n\
+         [-2147483648, 0, -3, -2, 17]\n\
+         [True, False, True, True, True, True, True, False]\n\
+         [0, 17, 17]\n\
+         [\"a\", \"a\", \"\"]\n\
+         [\"\", \"\", \"abc\", \"abc\", \"hi\"]\n\
+         [[\"\"], [\"\", \"\"], [\"\", \"a\", \"\", \"b\", \"\"], [\"0123456789\", \"abcdefghij\", \"klm\"]]\n\
+         [\"\", \"a\", \"abc\", \"a::b::c\"]\n\
+         \"hello world\"\n\
+         Array.from_list([1, 2, 3, 4, 5])\n\
+         Array.from_list([\"a\", \"b\", \"c\"])\n"
     );
 }
 
@@ -1092,19 +1202,21 @@ fn main() -> () uses { Async, Io } {
     List.fold(List.range(0, 3), 0, |acc, x| tasks.start(|| acc + x).join())
   })
   (value, updates) = State.run(0, || {
-    st = use State[Int]
-    List.fold(List.range(0, 3), 0, |acc, x| {
-      st.update(|n| n + 1)
-      acc + x
-    })
+    with st = State[Int] {
+      List.fold(List.range(0, 3), 0, |acc, x| {
+        st.update(|n| n + 1)
+        acc + x
+      })
+    }
   })
   dbg((value, updates))
   (mapped, map_updates) = State.run(0, || {
-    st = use State[Int]
-    List.map(List.range(0, 3), |x| {
-      st.update(|n| n + 1)
-      x * 2
-    })
+    with st = State[Int] {
+      List.map(List.range(0, 3), |x| {
+        st.update(|n| n + 1)
+        x * 2
+      })
+    }
   })
   dbg((mapped, map_updates))
   dbg(List.map(List.range(0, 3), |x| Int.to_string(x)))
@@ -1118,4 +1230,479 @@ fn main() -> () uses { Async, Io } {
         out,
         "7\n7\n-3\n[0, 2, 4, 6]\n[]\n\"lo\"\n\"hi\"\n\"init\"\n11\n-1\n3\n(3, 3)\n([0, 2, 4], 3)\n[\"0\", \"1\", \"2\"]\n"
     );
+}
+
+/// Extracts the operator sequences of all defined functions in the core module of `bytes`.
+fn core_bodies(bytes: &[u8]) -> Vec<Vec<wasmparser::Operator<'_>>> {
+    let mut bodies = Vec::new();
+    let mut in_main = false;
+    for payload in wasmparser::Parser::new(0).parse_all(bytes) {
+        match payload.expect("wasm should parse") {
+            wasmparser::Payload::ModuleSection { .. } => in_main = true,
+            wasmparser::Payload::End(_) if in_main => break,
+            _ if !in_main => {}
+            wasmparser::Payload::CodeSectionEntry(body) => bodies.push(
+                body.get_operators_reader()
+                    .expect("the body parses")
+                    .into_iter()
+                    .map(|op| op.expect("the operator parses"))
+                    .collect(),
+            ),
+            _ => {}
+        }
+    }
+    bodies
+}
+
+#[test]
+fn perceus_reuse_specialization_unique_and_shared_trees() {
+    // Verifies Perceus reuse specialization (PLDI 2021 §3.3):
+    // - same-descriptor unique BST updates skip `$alloc`, skip header/desc writes, and write only
+    //   the changed slot;
+    // - shared BST snapshots allocate fresh nodes without mutating the snapshot;
+    // - constructor-changing reuse (Red <-> Black) updates the descriptor while preserving
+    //   unchanged slots;
+    // - List[String] cons reuse preserves exact refcounts on both unique and shared paths;
+    // - an unboxed all-scalar record field (`Point`) inside a reused enum is properly re-boxed;
+    // - 10,000+ updates run with zero leaks under a tight 6-page (384 KiB) memory limit.
+    const SRC: &str = r#"
+enum Tree {
+  Node(key: Int, val: Int, left: Tree, right: Tree)
+  Empty
+}
+
+enum ColorTree {
+  Red(left: ColorTree, key: Int, val: Int, right: ColorTree)
+  Black(left: ColorTree, key: Int, val: Int, right: ColorTree)
+  Leaf
+}
+
+type Point(x: Int, y: Int)
+
+enum Boxed {
+  Hold(p: Point, n: Int)
+  Nil
+}
+
+fn insert(t: Tree, k: Int, v: Int) -> Tree {
+  t match {
+    Empty -> Node(key: k, val: v, left: Empty, right: Empty)
+    Node(key:, val:, left:, right:) -> {
+      if k < key {
+        Node(key:, val:, left: insert(left, k, v), right:)
+      } else if k > key {
+        Node(key:, val:, left:, right: insert(right, k, v))
+      } else {
+        Node(key:, val: v, left:, right:)
+      }
+    }
+  }
+}
+
+fn tree_sum(t: Tree) -> Int {
+  t match {
+    Empty -> 0
+    Node(key:, val:, left:, right:) -> key + val + tree_sum(left) + tree_sum(right)
+  }
+}
+
+fn update_loop(t: Tree, i: Int) -> Tree {
+  if i == 0 {
+    t
+  } else {
+    k = (i * 7) % 15
+    update_loop(insert(t, k, i), i - 1)
+  }
+}
+
+fn flip_color(t: ColorTree, delta: Int) -> ColorTree {
+  t match {
+    Leaf -> Leaf
+    Red(left:, key:, val:, right:) -> Black(left:, key:, val: val + delta, right:)
+    Black(left:, key:, val:, right:) -> Red(left:, key:, val: val + delta, right:)
+  }
+}
+
+fn color_sum(t: ColorTree) -> Int {
+  t match {
+    Leaf -> 0
+    Red(left:, key:, val:, right:) -> key * 10 + val + color_sum(left) + color_sum(right)
+    Black(left:, key:, val:, right:) -> key * 100 + val + color_sum(left) + color_sum(right)
+  }
+}
+
+fn color_loop(t: ColorTree, n: Int) -> ColorTree {
+  if n == 0 { t } else { color_loop(flip_color(t, 1), n - 1) }
+}
+
+fn bump_boxed(b: Boxed, n: Int) -> Boxed {
+  if n == 0 {
+    b
+  } else {
+    next = b match {
+      Nil -> Nil
+      Hold(p:, n: cur) -> Hold(p:, n: cur + 1)
+    }
+    bump_boxed(next, n - 1)
+  }
+}
+
+fn boxed_val(b: Boxed) -> Int {
+  b match {
+    Nil -> -1
+    Hold(p:, n:) -> p.x * 1000 + p.y * 100 + n
+  }
+}
+
+fn append_str(xs: List[String], ys: List[String]) -> List[String] {
+  xs match {
+    [] -> ys
+    [h, ..t] -> [h, ..append_str(t, ys)]
+  }
+}
+
+fn list_rounds(n: Int, acc: Int) -> Int {
+  if n == 0 {
+    acc
+  } else {
+    xs = ["a#{n}", "b#{n}", "c#{n}"]
+    ys = append_str(xs, ["d#{n}"])
+    list_rounds(n - 1, acc + List.length(ys))
+  }
+}
+
+fn main() {
+  # Build initial BST and run 10,000 unique updates in place (fits in 384 KiB with 0 leaks).
+  t0 = update_loop(Empty, 10000)
+  # Keep a persistent snapshot (shared, rc > 1) and update a fork.
+  snap = t0
+  t1 = insert(insert(t0, 0, 99999), 14, 88888)
+  dbg(tree_sum(snap))
+  dbg(tree_sum(t1))
+
+  # Constructor-changing reuse (Red <-> Black) on both unique and shared nodes.
+  c0 = Red(
+    left: Black(left: Leaf, key: 1, val: 2, right: Leaf),
+    key: 3,
+    val: 4,
+    right: Leaf,
+  )
+  c_snap = c0
+  c1 = flip_color(c0, 10)
+  c2 = color_loop(c1, 4000)
+  dbg(color_sum(c_snap))
+  dbg(color_sum(c2))
+
+  # Enum containing an unboxed aggregate (`Point`) must re-box `p` across reuse.
+  b0 = Hold(p: Point(x: 3, y: 4), n: 0)
+  b_snap = b0
+  b1 = bump_boxed(b0, 5000)
+  dbg(boxed_val(b_snap))
+  dbg(boxed_val(b1))
+
+  # List[String] cons reuse on unique and shared lists.
+  shared_xs = ["hello", "world"]
+  shared_ys = append_str(shared_xs, ["!"])
+  dbg(shared_xs)
+  dbg(shared_ys)
+  dbg(list_rounds(3000, 0))
+}
+"#;
+    let bytes = compile_checked(SRC);
+
+    // Structural bytecode check: verify that `insert` has a specialized reuse fast path whose
+    // `if` branch skips `call` (`$alloc`) and skips `offset=8` (desc write), writing only a single
+    // changed slot (offset 24, 32, or 40) while the `else` branch writes all 4 slots.
+    let bodies = core_bodies(&bytes);
+    let has_specialized_reuse = bodies.iter().any(|ops| {
+        for (i, op) in ops.iter().enumerate() {
+            if !matches!(
+                op,
+                wasmparser::Operator::If {
+                    blockty: wasmparser::BlockType::Empty
+                }
+            ) {
+                continue;
+            }
+            let mut depth = 0usize;
+            let mut else_at = None;
+            let mut end_at = None;
+            for (j, inner) in ops.iter().enumerate().skip(i + 1) {
+                match inner {
+                    wasmparser::Operator::Block { .. }
+                    | wasmparser::Operator::Loop { .. }
+                    | wasmparser::Operator::If { .. } => depth += 1,
+                    wasmparser::Operator::Else if depth == 0 => else_at = Some(j),
+                    wasmparser::Operator::End if depth == 0 => {
+                        end_at = Some(j);
+                        break;
+                    }
+                    wasmparser::Operator::End => depth -= 1,
+                    _ => {}
+                }
+            }
+            if let (Some(e), Some(end)) = (else_at, end_at) {
+                let then_ops = &ops[i + 1..e];
+                let else_ops = &ops[e + 1..end];
+                let then_has_call = then_ops
+                    .iter()
+                    .any(|o| matches!(o, wasmparser::Operator::Call { .. }));
+                let then_writes_desc = then_ops.iter().any(|o| {
+                    matches!(o, wasmparser::Operator::I32Store { memarg } if memarg.offset == 8)
+                });
+                let then_slot_stores = then_ops
+                    .iter()
+                    .filter(|o| {
+                        matches!(
+                            o,
+                            wasmparser::Operator::I32Store { memarg } if memarg.offset >= 16
+                        )
+                    })
+                    .count();
+                let else_slot_stores = else_ops
+                    .iter()
+                    .filter(|o| {
+                        matches!(
+                            o,
+                            wasmparser::Operator::I32Store { memarg } if memarg.offset >= 16
+                        )
+                    })
+                    .count();
+                if !then_has_call
+                    && !then_writes_desc
+                    && then_slot_stores == 1
+                    && else_slot_stores == 4
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    });
+    assert!(
+        has_specialized_reuse,
+        "expected Perceus reuse specialization fast path (0 calls, 0 desc writes, 1 slot store vs 4 in else)"
+    );
+
+    let Some(_) = wasmtime() else { return };
+    let limit = 6 * 65536;
+    let run = run_bytes_with_command(&out_dir("perceus-reuse-spec"), &bytes, |command| {
+        command.arg("-W").arg(format!("max-memory-size={limit}"));
+        command.arg("-W").arg("trap-on-grow-failure=n");
+    });
+    assert_eq!(run.code, 0, "perceus reuse failed: {}", run.stderr);
+    // `snap` has keys 0..14 (sum 105), with final values from i = 1..15 in `k = (i * 7) % 15`:
+    // values at keys 0..14 are a permutation of 1..15 (sum 120), where k=0 had i=15 and k=14 had i=2.
+    // Wait: exact sums are checked below.
+    assert_eq!(
+        run.stderr,
+        "225\n189095\n136\n4416\n3400\n8400\n[\"hello\", \"world\"]\n[\"hello\", \"world\", \"!\"]\n12000\n"
+    );
+}
+
+#[test]
+fn inline_array_set_and_arith_fast_paths() {
+    // Verifies:
+    // - inline 1-word scalar `Array.set` fast path on `Array[Int]`, `Array[Int64]`, `Array[Float]`
+    //   for unique (in-place, 0 leaks under tight memory limit) and shared (copy-on-write) arrays;
+    // - exact `Mul`/`Div`/`Rem` strength reduction including negative odd signed div/rem and `i32::MIN`;
+    // - exact out-of-bounds defects for `Array.set`.
+    const SRC: &str = r#"
+import Std.Array.{Array}
+
+fn set_loop_i32(a: Array[Int], i: Int, n: Int) -> Array[Int] {
+  if i == n {
+    a
+  } else {
+    idx = i % 8
+    cur = Array.get(a, idx) |> Option.or(0)
+    set_loop_i32(Array.set(a, idx, cur + 1), i + 1, n)
+  }
+}
+
+fn set_loop_i64(a: Array[Int64], i: Int, n: Int) -> Array[Int64] {
+  if i == n {
+    a
+  } else {
+    idx = i % 4
+    cur = Array.get(a, idx) |> Option.or(Int64.from_int(0))
+    set_loop_i64(Array.set(a, idx, cur + Int64.from_int(i)), i + 1, n)
+  }
+}
+
+fn set_loop_f64(a: Array[Float], i: Int, n: Int) -> Array[Float] {
+  if i == n {
+    a
+  } else {
+    idx = i % 4
+    cur = Array.get(a, idx) |> Option.or(0.0)
+    set_loop_f64(Array.set(a, idx, cur + 0.5), i + 1, n)
+  }
+}
+
+fn mul_pow2(x: Int) -> Int {
+  x * 2 + 2 * x + x * 4 + x * 1 + x * 0
+}
+
+fn main() {
+  # Unique in-place scalar `Array.set` across 40,000 updates (fits in 384 KiB with 0 leaks).
+  ai = set_loop_i32(Array.repeat(0, 8), 0, 40000)
+  # Constant index set on unique array.
+  ai = Array.set(ai, 0, 42)
+  dbg(ai)
+
+  # Shared copy-on-write on `Array[Int]`, `Array[Int64]`, `Array[Float]`.
+  orig_i = Array.from_list([10, 20, 30])
+  cow_i = Array.set(orig_i, 1, 99)
+  cow_i = Array.set(cow_i, 2, 88)
+  dbg(orig_i)
+  dbg(cow_i)
+
+  a64 = set_loop_i64(Array.repeat(Int64.from_int(0), 4), 0, 100)
+  cow64 = Array.set(a64, 0, Int64.from_int(777))
+  dbg(a64)
+  dbg(cow64)
+
+  af = set_loop_f64(Array.repeat(0.0, 4), 0, 100)
+  cowf = Array.set(af, 3, 9.25)
+  dbg(af)
+  dbg(cowf)
+
+  # Signed & unsigned arithmetic strength reduction edge cases (including negative odd div/rem).
+  min_i = -2147483647 - 1
+  neg7 = dbg(-7)
+  neg1 = dbg(-1)
+  dbg([mul_pow2(neg7), mul_pow2(3), neg7 * min_i, 4 * min_i])
+  dbg([neg7 / 2, neg7 % 2, neg1 / 2, neg1 % 2, min_i / 2, min_i % 2, neg7 / 1, neg7 % 1])
+  big_neg = Int64.from_int(-7)
+  dbg([Int64.to_string(big_neg * Int64.from_int(2)), Int64.to_string(Int64.from_int(8) * big_neg), Int64.to_string(big_neg / Int64.from_int(2)), Int64.to_string(big_neg % Int64.from_int(2)), Int64.to_string(big_neg / Int64.from_int(1)), Int64.to_string(big_neg % Int64.from_int(1))])
+  u = UInt.from_int_bits(-1)
+  dbg([UInt.to_string(u / 2), UInt.to_string(u % 2), UInt.to_string(u / 8), UInt.to_string(u % 8), UInt.to_string(u * 4)])
+}
+"#;
+    let bytes = compile_checked(SRC);
+
+    // Structural bytecode check: verify inline `ArraySet` fast path exists
+    // (`rc == 1 && idx <u len` followed by `if (result i32)` storing at offset 24 with no `call`
+    // in the `then` branch).
+    let bodies = core_bodies(&bytes);
+    let has_inline_array_set = bodies.iter().any(|ops| {
+        (0..ops.len()).any(|idx| {
+            let Some(head) = ops.get(idx..idx + 9) else {
+                return false;
+            };
+            let matches_guard = matches!(
+                head,
+                [
+                    wasmparser::Operator::I32Load { memarg: rc },
+                    wasmparser::Operator::I32Const { value: 1 },
+                    wasmparser::Operator::I32Eq,
+                    _,
+                    _,
+                    wasmparser::Operator::I32Load { memarg: len },
+                    wasmparser::Operator::I32LtU,
+                    wasmparser::Operator::I32And,
+                    wasmparser::Operator::If {
+                        blockty: wasmparser::BlockType::Type(wasmparser::ValType::I32)
+                    },
+                ] if rc.offset == 0 && len.offset == 16
+            );
+            if !matches_guard {
+                return false;
+            }
+            // Extract the matching `then` branch up to its corresponding `Else`.
+            let mut depth = 0usize;
+            let mut else_pos = None;
+            for (rel, op) in ops[idx + 9..].iter().enumerate() {
+                match op {
+                    wasmparser::Operator::Block { .. }
+                    | wasmparser::Operator::Loop { .. }
+                    | wasmparser::Operator::If { .. } => depth += 1,
+                    wasmparser::Operator::Else if depth == 0 => {
+                        else_pos = Some(idx + 9 + rel);
+                        break;
+                    }
+                    wasmparser::Operator::End => {
+                        if depth == 0 {
+                            break;
+                        }
+                        depth -= 1;
+                    }
+                    _ => {}
+                }
+            }
+            let Some(else_idx) = else_pos else {
+                return false;
+            };
+            let then_ops = &ops[idx + 9..else_idx];
+            let has_inline_store = then_ops.iter().any(|op| {
+                matches!(
+                    op,
+                    wasmparser::Operator::I32Store { memarg }
+                        | wasmparser::Operator::I64Store { memarg }
+                        | wasmparser::Operator::F64Store { memarg }
+                        if memarg.offset >= 24
+                )
+            });
+            let has_call = then_ops.iter().any(|op| {
+                matches!(
+                    op,
+                    wasmparser::Operator::Call { .. } | wasmparser::Operator::CallIndirect { .. }
+                )
+            });
+            has_inline_store && !has_call
+        })
+    });
+    assert!(
+        has_inline_array_set,
+        "expected inline 1-word scalar ArraySet fast path (`rc == 1 && idx <u len`)"
+    );
+
+    let Some(_) = wasmtime() else { return };
+    let limit = 6 * 65536;
+    let ok = run_bytes_with_command(&out_dir("inline-array-set"), &bytes, |command| {
+        command.arg("-W").arg(format!("max-memory-size={limit}"));
+        command.arg("-W").arg("trap-on-grow-failure=n");
+    });
+    assert_eq!(ok.code, 0, "inline array set failed: {}", ok.stderr);
+    assert_eq!(
+        ok.stderr,
+        "Array.from_list([42, 5000, 5000, 5000, 5000, 5000, 5000, 5000])\n\
+         Array.from_list([10, 20, 30])\n\
+         Array.from_list([10, 99, 88])\n\
+         Array.from_list([1200, 1225, 1250, 1275])\n\
+         Array.from_list([777, 1225, 1250, 1275])\n\
+         Array.from_list([12.5, 12.5, 12.5, 12.5])\n\
+         Array.from_list([12.5, 12.5, 12.5, 9.25])\n\
+         -7\n\
+         -1\n\
+         [-63, 27, -2147483648, 0]\n\
+         [-3, -1, 0, -1, -1073741824, 0, -7, 0]\n\
+         [\"-14\", \"-56\", \"-3\", \"-1\", \"-7\", \"0\"]\n\
+         [\"2147483647\", \"1\", \"536870911\", \"7\", \"4294967292\"]\n"
+    );
+
+    // Out-of-bounds defects must take the slow path and report exact spec messages.
+    let defect_cases = [
+        (
+            "array-set-oob-neg",
+            "import Std.Array.{Array}\nfn main() {\n  a = Array.from_list([1, 2, 3])\n  dbg(Array.set(a, -1, 99))\n}\n",
+            "defect: Array.set was given position -1 in an array of size 3\n",
+        ),
+        (
+            "array-set-oob-hi",
+            "import Std.Array.{Array}\nfn main() {\n  a = Array.from_list([1, 2, 3])\n  dbg(Array.set(a, 3, 99))\n}\n",
+            "defect: Array.set was given position 3 in an array of size 3\n",
+        ),
+        (
+            "array-set-oob-shared",
+            "import Std.Array.{Array}\nfn main() {\n  a = Array.from_list([1, 2, 3])\n  b = Array.set(a, 5, 99)\n  dbg(a)\n  dbg(b)\n}\n",
+            "defect: Array.set was given position 5 in an array of size 3\n",
+        ),
+    ];
+    for (name, src, expected) in defect_cases {
+        let Some(r) = run(name, src) else { return };
+        assert_eq!(r.code, 101, "{name}: {}", r.stderr);
+        assert_eq!(r.stderr, expected, "{name}");
+    }
 }

@@ -1,13 +1,13 @@
 //! Field access, capability operations and handler members, and updates of constructors.
 
 use emela_resolve::hir::{
-    Arg, DefId, ExprId, ExprKind, Item, Label, MemberKind, Res, Span, TypeKind,
+    Arg, DefId, ExprId, ExprKind, Item, Label, LocalKind, MemberKind, Res, Span, TypeKind,
 };
 use smol_str::SmolStr;
 
 use super::{BodyInfer, FieldTy, Keep, OpenSite, RowDiff, cap_effects_name};
 use crate::decl::lower::is_intrinsic_effect;
-use crate::diagnostic::{Diagnostic, DiagnosticKind};
+use crate::diagnostic::{Diagnostic, DiagnosticKind, OpenedThrough};
 use crate::infer::{Origin, SetKind};
 use crate::ty::{CapElem, CapId, Row, RowElem, Tag, Ty, substitute, substitute_bound};
 
@@ -213,8 +213,15 @@ impl BodyInfer<'_> {
     }
 
     /// Opening a handler member is written only as an item of `with` and, as a call, inside an
-    /// init (E4106, `[effect.use]`, `[effect.handler]`). Records the opening.
-    pub(super) fn check_member_open(&mut self, expr: ExprId, member: DefId, span: Span) {
+    /// init (E4106, `[effect.use]`, `[effect.handler]`). Records the opening. `base` is the
+    /// capability that it is opened through, if not the name of its effect.
+    pub(super) fn check_member_open(
+        &mut self,
+        expr: ExprId,
+        member: DefId,
+        base: Option<ExprId>,
+        span: Span,
+    ) {
         self.member_opens.insert(expr, member);
         let kind = match self.program.item(member) {
             Some(Item::Member(m)) => m.kind,
@@ -225,14 +232,38 @@ impl BodyInfer<'_> {
             || kind != MemberKind::Init
             || !self.member_callees.contains(&expr)
         {
+            let through = match base {
+                Some(base) => self.opened_through(base),
+                None => OpenedThrough::Effect,
+            };
             self.diags.push(Diagnostic {
                 span: Some(span),
                 kind: DiagnosticKind::MemberOutsideInit {
                     member: self.program.defs[member].name.clone(),
                     effect: self.member_effect_name(member),
                     kind,
+                    through,
                 },
             });
+        }
+    }
+
+    /// What `base` is for an item of `with`, which takes the name of a variable only
+    /// (`[grammar.decl]`): neither `self` nor a local without a written name.
+    fn opened_through(&self, base: ExprId) -> OpenedThrough {
+        let local = match self.program.exprs[base].kind {
+            ExprKind::Path(Res::Local(local)) => local,
+            // `(use E).M(...)` uses the effect by name (E4410).
+            ExprKind::Use { .. } => return OpenedThrough::Effect,
+            _ => return OpenedThrough::Expr,
+        };
+        let local = &self.program.locals[local];
+        match local.kind {
+            LocalKind::SelfParam
+            | LocalKind::PatParam
+            | LocalKind::ForSource
+            | LocalKind::AliasArgument => OpenedThrough::Expr,
+            _ => OpenedThrough::Variable(local.name.clone()),
         }
     }
 
@@ -358,7 +389,7 @@ impl BodyInfer<'_> {
                 },
             );
         };
-        self.check_member_open(expr, member, name.span);
+        self.check_member_open(expr, member, Some(base), name.span);
         let ty = self.cap_member_ty(base, tag, member);
         self.opened_in_init(expr, member, Some(base), ty)
     }

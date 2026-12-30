@@ -103,7 +103,7 @@ const LIMIT = 4
 fn main() -> Int {
   p = Point(x: LIMIT)
   with Logging() {
-    log = use Log
+    log <- Log
     log.write(p.x)
     twice(Measure.measure(p))
   }

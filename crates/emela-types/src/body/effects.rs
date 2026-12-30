@@ -149,9 +149,10 @@ impl BodyInfer<'_> {
             let row = self.expr_effects(body);
             self.ctx.exit_scope();
             self.with_stack = withs;
-            let mut row = self.end_self(&row, def, true);
+            let row = self.end_self(&row, def, true, Vec::new());
             // The capability parameters end with the body (`[effect.handler]`).
-            row = self.end_rigid(&row, body);
+            let rigid = self.rigid_of(body);
+            let row = self.subtract_elems(&row, &rigid);
             self.ctx.add_subset_of(
                 SetKind::Effects,
                 row,
@@ -180,12 +181,13 @@ impl BodyInfer<'_> {
             if setup {
                 self.ctx.exit_scope();
             }
-            let row = self.end_self(&row, def, release);
+            // The parameters of a member that is a `dyn handler` end with its setup.
+            let rigid = self.rigid_of(body);
+            let row = self.end_self(&row, def, release, rigid);
             if is_provide {
                 released = row;
                 continue;
             }
-            let row = self.end_rigid(&row, body);
             self.ctx
                 .add_subset_of(SetKind::Effects, row, deps.clone(), Origin::HandlerPart);
         }
@@ -231,15 +233,6 @@ impl BodyInfer<'_> {
             }
         }
         out
-    }
-
-    /// `row` without the unknown capability sets of the parameters of `body`, which end with it.
-    fn end_rigid(&mut self, row: &Row, body: ExprId) -> Row {
-        let Some(rigid) = self.quantified_lambdas.get(&body).cloned() else {
-            return row.clone();
-        };
-        let minus: Vec<RowElem> = rigid.into_iter().map(RowElem::Cap).collect();
-        self.subtract_elems(row, &minus)
     }
 
     /// Sub-expressions' R flows into the parent (spec 9.4). Records the computed R per
@@ -328,8 +321,8 @@ impl BodyInfer<'_> {
                 }
                 released
             }
-            // `x.op` without a call, through an effect alias or `(use E)`: a function value that
-            // resolves E when it is called (`[effect.use]`). E is in the R of its type, not in
+            // `x.op` without a call, through an effect alias: a function value that resolves
+            // E when it is called (`[effect.use]`). E is in the R of its type, not in
             // the R of the function that makes it.
             ExprKind::Field { base, .. }
                 if self.ops.get(expr).is_some()
@@ -565,6 +558,12 @@ impl BodyInfer<'_> {
         row
     }
 
+    /// The unknown capability sets of the parameters of `body`, which end with it.
+    fn rigid_of(&self, body: ExprId) -> Vec<RowElem> {
+        let rigid = self.quantified_lambdas.get(&body).into_iter().flatten();
+        rigid.cloned().map(RowElem::Cap).collect()
+    }
+
     /// `row` without the `self` of the handler `def` ([`CapId::SelfOf`]): it ends with the body
     /// of the operation, the init or the release (`[effect.handler]`). Also without the sets
     /// `Bound(i)`: of its fields in an operation body or the release (`fields`,
@@ -576,12 +575,15 @@ impl BodyInfer<'_> {
     /// the operation bodies of the handlers of a module remove it, before requires(H) is computed
     /// (`[effect.external]`). It stays in the types of the closures and local fns written in the
     /// body, and enters this R where they are called.
-    fn end_self(&mut self, row: &Row, def: DefId, fields: bool) -> Row {
-        let mut minus = vec![RowElem::Cap(CapElem {
+    ///
+    /// `minus` is removed in the same step. The set variable that a step makes is outside the scope
+    /// of the body, so what a later step would remove from it is reported as leaving (E4405).
+    fn end_self(&mut self, row: &Row, def: DefId, fields: bool, mut minus: Vec<RowElem>) -> Row {
+        minus.push(RowElem::Cap(CapElem {
             id: CapId::SelfOf(def),
             name: Default::default(),
             tag: Tag::new(def),
-        })];
+        }));
         if fields {
             minus.extend(self.field_sets(def));
         } else {
@@ -874,7 +876,9 @@ impl BodyInfer<'_> {
     /// W4201 for the items `X by S` of the `with` `expr` whose X neither the body nor the
     /// requirements of another item have (`[effect.label]`). An item that a later one overrides
     /// counts by its X as the others do. Only when the body's R has no hidden set
-    /// (`f()` with `f`'s R a set parameter), which may have X.
+    /// (`f()` with `f`'s R a set parameter), which may have X. An X with an error in its type
+    /// arguments (`State[]`, `State[List[]]`), or the same effect with one in the body or in a
+    /// requirement, may be a match and is not reported.
     fn unused_providers(
         &mut self,
         expr: ExprId,
@@ -901,6 +905,15 @@ impl BodyInfer<'_> {
             .collect();
         for (origin, x, owner) in items {
             let x = [x.map_args(|a| self.ctx.resolve(a))];
+            let mut rows = deps.iter().chain([body]);
+            if has_error_arg(&x[0])
+                || rows.any(|r| {
+                    r.effect_tags()
+                        .any(|t| t.def == x[0].def && has_error_arg(t))
+                })
+            {
+                continue;
+            }
             let used = body.elems().iter().any(|e| self.on_own_effect(e, &x))
                 || entries.iter().zip(deps).any(|(entry, deps)| {
                     entry.origin != origin
@@ -925,4 +938,13 @@ impl BodyInfer<'_> {
             });
         }
     }
+}
+
+/// Whether a type argument of `tag`, or a type inside one, is an error.
+fn has_error_arg(tag: &Tag) -> bool {
+    let mut found = false;
+    for arg in &tag.args {
+        arg.visit(&mut |t| found |= matches!(t, Ty::Error));
+    }
+    found
 }

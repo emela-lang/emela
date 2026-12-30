@@ -199,10 +199,10 @@ fn pipe_outside_brackets(ty: &SyntaxNode) -> bool {
 }
 
 /// The expression of a block written on one line with one expression (`[fmt.closure]`), and
-/// `None` for one with another statement (a binding, an effect alias, a local fn or an ensure
-/// statement), which can be written only in a block. As for the body of an if, "on one line" is
-/// about the block's own line breaks: a line break inside brackets within the expression does not
-/// count.
+/// `None` for one with another statement (a binding, an effect alias, a local fn, an ensure
+/// statement or a `scoped with`), which can be written only in a block. As for the body of an if,
+/// "on one line" is about the block's own line breaks: a line break inside brackets within the
+/// expression does not count.
 pub fn single_line_expression(block: &SyntaxNode) -> Option<SyntaxNode> {
     let mut stmts = block.children();
     let only = stmts.next()?;

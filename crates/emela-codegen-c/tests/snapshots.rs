@@ -84,7 +84,8 @@ fn twice(f: fn(Int) -> Int, x: Int) -> Int { f(f(x)) }
 
 fn main() {
   with Fixed() {
-    k = (use Ask).ask()
+    ask <- Ask
+    k = ask.ask()
     print("#{twice(|x| x * k, 3)}")
   }
 }
@@ -125,7 +126,8 @@ handler Instant: Clock {
 }
 
 fn nap(ms: Int) -> Int uses { Clock } {
-  n = (use Clock).sleep(ms)
+  clock <- Clock
+  n = clock.sleep(ms)
   n + ms
 }
 
@@ -281,4 +283,23 @@ static void e0_main_sm(void) {
   const char *s = "e193_main_sm em_d101 \"em_k40\"";
 }"#;
     assert_eq!(normalize_ids(input), expected);
+}
+
+/// A left shift by 31 still fits the fast path for an Int. The shift
+/// itself uses the unsigned type, and a variable amount still needs checks.
+#[test]
+fn constant_and_variable_shift_amounts() {
+    let src = r#"@export(c, "shifts")
+fn shifts(n: Int, amount: Int) -> Int {
+  Int.shift_left(n, 31) + Int.shift_left(n, amount)
+}
+fn main() {}
+"#;
+    let c = to_c_built(src).unwrap_or_else(|e| panic!("{e:#?}")).main;
+    assert!(
+        c.lines()
+            .any(|line| line.contains("(uint32_t)") && line.contains(" << 31")),
+        "{c}"
+    );
+    assert!(c.contains("em_ishl("), "{c}");
 }

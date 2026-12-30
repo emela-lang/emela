@@ -114,6 +114,108 @@ fn 古い_impl_の頭の_for_は_e1402_だけになる() {
     assert_eq!(errors, [DiagnosticCode::OldImplHead], "{dump}");
 }
 
+/// `type_params` has at least one type parameter (`[grammar.decl]`), wherever the parser reads one:
+/// an empty `[]` is E1101 at `]`, and nothing else.
+#[test]
+fn 空の型パラメータは_e1101_だけになる() {
+    for src in [
+        "fn emp[]() -> Int { 1 }\n",
+        "fn emp[\n  # none\n]() -> Int { 1 }\n",
+        "type Pair[](a: Int)\n",
+        "enum Side[] { Left, Right }\n",
+        "effect Clock[] {\n  fn now() -> Int\n}\n",
+        "effect Clock {\n  fn now[]() -> Int\n}\n",
+        "handler Fixed[]: Clock {\n  fn now() { 1 }\n}\n",
+        "handler Fixed: Clock {\n  fn now[]() { 1 }\n}\n",
+        "trait Sized {\n  fn size[](self) -> Int\n}\n",
+        "impl Pair[]: Sized {\n  fn size(self) { 1 }\n}\n",
+        "impl Pair: Sized {\n  fn size[](self) { 1 }\n}\n",
+        "# experimental: dyn-handler\ndyn handler One[]() -> Clock {\n  Fixed\n}\n",
+    ] {
+        let parse = parse_input(src);
+        let [error] = parse.diagnostics() else {
+            panic!("{src}\n{}", parse.debug_dump());
+        };
+        assert_eq!(error.code, DiagnosticCode::ExpectedToken, "{src}");
+        assert_eq!(error.message, "expected type parameter name", "{src}");
+        assert_eq!(usize::from(error.range.start()), src.find(']').unwrap());
+        assert_eq!(&src[error.range], "]");
+    }
+}
+
+/// Type arguments in brackets are at least one (`[grammar.type]`, `[grammar.decl]`,
+/// `[grammar.expr]`): each empty `[]` is E1102 at `]`, and nothing else.
+#[test]
+fn 空の型引数は_e1102_だけになる() {
+    for src in [
+        "fn size(xs: List[]) -> Int { 1 }\n",
+        "fn size(xs: List[\n]) -> Int { 1 }\n",
+        "fn size() -> List[List[]] { [] }\n",
+        "fn size() -> Int uses State[] { 1 }\n",
+        "fn size() -> Int uses { State[], Log } { 1 }\n",
+        "fn size(state: use State[]) -> Int { 1 }\n",
+        "effect Hits of State[]\n",
+        "handler Fixed: State[] {\n  fn get() { 1 }\n}\n",
+        "layer App {\n  Memory[](initial: 0)\n}\n",
+        "fn main() {\n  s <- State[]\n  s.get()\n}\n",
+        "fn main() {\n  xs: List[] = []\n  xs\n}\n",
+        "fn main() {\n  with Memory[](initial: 0) { 1 }\n}\n",
+        "fn main() {\n  with State[] by Memory(initial: 0) { 1 }\n}\n",
+        "fn main() {\n  with Hits by State[] { 1 }\n}\n",
+    ] {
+        let parse = parse(src);
+        let [error] = parse.diagnostics() else {
+            panic!("{src}\n{}", parse.debug_dump());
+        };
+        assert_eq!(error.code, DiagnosticCode::ExpectedNode, "{src}");
+        assert_eq!(error.message, "expected type", "{src}");
+        assert_eq!(&src[error.range], "]");
+    }
+}
+
+/// Where brackets cannot be written at all, the diagnostic that says so is the only one: type
+/// parameters of a local fn (E1213, `[fn.local]`) and a type as an initial value of a loop
+/// expression (E1101 at `[`, `[grammar.expr]`). Nor is a comma without an element (`[,]`), which is
+/// reported at the comma, reported again at `]`.
+#[test]
+fn ほかの診断がある空の角括弧は二重に報告しない() {
+    for (src, code) in [
+        (
+            "fn main() {\n  fn one[]() -> Int { 1 }\n  one()\n}\n",
+            DiagnosticCode::MisplacedTypeParams,
+        ),
+        (
+            "fn main() {\n  loop go(xs: List[]) { 1 }\n}\n",
+            DiagnosticCode::ExpectedToken,
+        ),
+        ("fn size[,]() -> Int { 1 }\n", DiagnosticCode::ExpectedToken),
+        (
+            "fn size(xs: List[,]) -> Int { 1 }\n",
+            DiagnosticCode::ExpectedNode,
+        ),
+    ] {
+        let parse = parse(src);
+        let [error] = parse.diagnostics() else {
+            panic!("{src}\n{}", parse.debug_dump());
+        };
+        assert_eq!(error.code, code, "{src}");
+        assert!(src[error.range].starts_with(['[', ',']), "{src}");
+    }
+}
+
+/// An empty `[]` ends at its `]`: a mistake in a later declaration is still reported.
+#[test]
+fn 空の角括弧の後も構文解析が続く() {
+    let parse = parse("fn emp[](xs: List[]) -> Int { 1 }\n\nfn later( -> Int { 1 }\n");
+    let codes: Vec<_> = parse
+        .diagnostics()
+        .iter()
+        .map(|d| d.code.as_str())
+        .collect();
+    assert_eq!(&codes[..2], ["E1101", "E1102"], "{}", parse.debug_dump());
+    assert!(codes.len() > 2, "{}", parse.debug_dump());
+}
+
 /// A guard written after `if` is E1406 at `if` and nothing else, and its tree is that of a guard
 /// written after `where` but for the keyword (`[grammar.expr]`, `[diag.list]`).
 #[test]
@@ -218,6 +320,7 @@ fn pure_fn() {
 const ENSURE: SyntaxFeatures = SyntaxFeatures {
     ensure: true,
     dyn_handler: false,
+    scoped_with: false,
     markup: false,
 };
 
@@ -317,12 +420,34 @@ proptest! {
     }
 }
 
+/// A continued expression can cross a newline inside parentheses, but its
+/// postfix operator has to stay on the same line as the operand (`[fn.operator]`).
+#[test]
+fn postfix_rejoin_cannot_start_a_line() {
+    for (gap, valid) in [(" ", true), ("\n", false)] {
+        let parsed = parse(&format!("fn f(x) {{ (x{gap}?) }}\n"));
+        assert_eq!(
+            parsed.diagnostics().is_empty(),
+            valid,
+            "{}",
+            parsed.debug_dump()
+        );
+        assert_eq!(
+            parsed
+                .syntax()
+                .descendants()
+                .any(|n| n.kind() == SyntaxKind::REJOIN_EXPR),
+            valid
+        );
+    }
+}
+
 /// [kw.contextual], [grammar.decl], [grammar.expr]: the same name in a field,
 /// parameter, shorthand argument and field selection.
 #[test]
 fn contextual_names_in_records() {
     for word in [
-        "fails", "uses", "derive", "init", "release", "of", "by", "pure",
+        "fails", "uses", "derive", "init", "release", "of", "by", "pure", "scoped",
     ] {
         let src =
             format!("type Box({word}: Int)\nfn {word}({word}: Int) {{ Box({word}:).{word} }}\n");
@@ -373,6 +498,7 @@ fn reserved_field_names() {
 const DYN_HANDLER: SyntaxFeatures = SyntaxFeatures {
     ensure: false,
     dyn_handler: true,
+    scoped_with: false,
     markup: false,
 };
 
@@ -440,6 +566,32 @@ pub dyn handler Logged[S](name: S) -> Files fails Boom {
     assert_eq!(nodes(&with), nodes(&without));
     let codes = without.diagnostics().iter().map(|d| d.code.as_str());
     assert_eq!(codes.collect::<Vec<_>>(), ["E1109", "E1109"]);
+}
+
+/// `[fmt]`, `[intro.experimental]`: a file with `scoped with` has the same nodes without the feature,
+/// and each one is only E1109 at `scoped`.
+#[test]
+fn 機能がなくても_scoped_with_の木は同じ() {
+    let src = std::fs::read_to_string("test_data/parser/ok/scoped_with.emel").unwrap();
+    let with = parse_input(&src);
+    let without = parse(&src);
+    assert!(with.diagnostics().is_empty(), "{}", with.debug_dump());
+    assert_eq!(nodes(&with), nodes(&without));
+    let reported: Vec<_> = (without.diagnostics().iter())
+        .map(|d| (d.code, d.range))
+        .collect();
+    let root = with.syntax();
+    let written: Vec<_> = root
+        .descendants()
+        .filter(|n| n.kind() == SyntaxKind::SCOPED_WITH)
+        .map(|n| {
+            let scoped = n.first_token().unwrap();
+            assert_eq!(scoped.text(), "scoped");
+            (DiagnosticCode::DisabledScopedWith, scoped.text_range())
+        })
+        .collect();
+    assert!(!written.is_empty());
+    assert_eq!(reported, written);
 }
 
 /// `provide` is a reserved word only with the feature `dyn-handler` (`[kw.reserved]`), and `dyn` is

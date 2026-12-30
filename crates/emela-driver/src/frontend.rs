@@ -156,6 +156,18 @@ impl<B: BuiltinModules> Resolve<B> {
         self
     }
 
+    /// Resolves the names of the modules read.
+    fn resolve(&self, analysis: &Analysis) -> (Program, Vec<emela_resolve::Diagnostic>) {
+        // Modules not read (unreachable from the entry of a single file) count as empty.
+        let mut trees = ArenaMap::default();
+        for (module, _) in analysis.modules.iter() {
+            if let Some(parse) = self.parse.parse_of(module) {
+                trees.insert(module, parse.tree());
+            }
+        }
+        emela_resolve::resolve(&analysis.modules, &trees, &self.builtins)
+    }
+
     /// Reads the bundled core, std and their host files from `library` (`[cmd.lib-dir]`).
     pub fn with_library(mut self, library: &Library) -> Self {
         self.library = library.clone();
@@ -181,15 +193,7 @@ impl<B: BuiltinModules> Frontend for Resolve<B> {
     }
 
     fn check(&mut self, analysis: &Analysis, _: &[ModuleId]) -> Checked<Program> {
-        // Modules not read (unreachable from the entry of a single file) count as empty.
-        let mut trees = ArenaMap::default();
-        for (module, _) in analysis.modules.iter() {
-            if let Some(parse) = self.parse.parse_of(module) {
-                trees.insert(module, parse.tree());
-            }
-        }
-        let (program, diagnostics) =
-            emela_resolve::resolve(&analysis.modules, &trees, &self.builtins);
+        let (program, diagnostics) = self.resolve(analysis);
         Checked {
             program: Some(program),
             diagnostics: diagnostics
@@ -446,8 +450,8 @@ impl<B: BuiltinModules> Frontend for Typecheck<B> {
         crate::ide::nav::references(program, analysis, file, offset, declaration)
     }
 
-    fn check(&mut self, analysis: &Analysis, order: &[ModuleId]) -> Checked<TypedProgram> {
-        self.check_with(analysis, order, check_types)
+    fn check(&mut self, analysis: &Analysis, _: &[ModuleId]) -> Checked<TypedProgram> {
+        self.check_with(analysis, check_types)
     }
 }
 
@@ -456,12 +460,8 @@ type CheckTypes = fn(&Analysis, &[CoreSource], &Program, &CheckOptions) -> Progr
 
 impl<B: BuiltinModules> Typecheck<B> {
     /// [`Frontend::check`] for lowering, which reads the types of the expressions in every module.
-    pub(crate) fn check_to_lower(
-        &mut self,
-        analysis: &Analysis,
-        order: &[ModuleId],
-    ) -> Checked<TypedProgram> {
-        self.check_with(analysis, order, |_, _, hir, options| {
+    pub(crate) fn check_to_lower(&mut self, analysis: &Analysis) -> Checked<TypedProgram> {
+        self.check_with(analysis, |_, _, hir, options| {
             check_program_with(hir, options)
         })
     }
@@ -469,19 +469,11 @@ impl<B: BuiltinModules> Typecheck<B> {
     fn check_with(
         &mut self,
         analysis: &Analysis,
-        order: &[ModuleId],
         check_types: CheckTypes,
     ) -> Checked<TypedProgram> {
         self.entry_main = None;
         self.http_service = false;
-        let resolved = self.resolve.check(analysis, order);
-        let Some(mut hir) = resolved.program else {
-            return Checked {
-                program: None,
-                diagnostics: resolved.diagnostics,
-            };
-        };
-        let mut diagnostics = resolved.diagnostics;
+        let (mut hir, mut resolve_diagnostics) = self.resolve.resolve(analysis);
         // `@test` errors (E2203) and test function reference errors (E2204) are checked here too,
         // so `check` and the LSP report them.
         let (tests, mut test_diagnostics) = collect_tests(analysis, |m| self.parse_of(m));
@@ -514,6 +506,19 @@ impl<B: BuiltinModules> Typecheck<B> {
         let export_diagnostics = emela_types::add_entry_exports(&mut hir, analysis.entry);
         self.http_service = emela_types::is_http_service(&hir);
         let mut types = check_types(analysis, &self.resolve.core, &hir, &options);
+        // Only type inference knows what a `with` provides (`[effect.dyn-handler]`).
+        for alias in &types.by_name {
+            let file = &analysis.modules[alias.module].file;
+            for d in &mut resolve_diagnostics {
+                if d.range == Some(alias.range) && d.file == *file {
+                    d.open_by_name();
+                }
+            }
+        }
+        let mut diagnostics: Vec<Diagnostic> = resolve_diagnostics
+            .iter()
+            .map(|d| Diagnostic::from_resolve(d, &analysis.sources))
+            .collect();
         types.diags.extend(export_diagnostics);
         // Inference proceeds in call order, so sort by file and position like name resolution.
         let mut type_diagnostics: Vec<Diagnostic> = types
@@ -642,8 +647,8 @@ impl<B: BuiltinModules> Frontend for Lower<B> {
         self.typecheck.is_http_service()
     }
 
-    fn check(&mut self, analysis: &Analysis, order: &[ModuleId]) -> Checked<emela_core::Module> {
-        let checked = self.typecheck.check_to_lower(analysis, order);
+    fn check(&mut self, analysis: &Analysis, _: &[ModuleId]) -> Checked<emela_core::Module> {
+        let checked = self.typecheck.check_to_lower(analysis);
         let mut diagnostics = checked.diagnostics;
         let program = checked.program.and_then(|typed| {
             // Library-only builds are checks, so do not lower exports or validate backend-

@@ -154,6 +154,8 @@ impl Diagnostic {
             out.with_note(ENSURE_NOTE)
         } else if diagnostic.code == DisabledDynHandler {
             out.from_experimental_feature(emela_syntax::DYN_HANDLER)
+        } else if matches!(diagnostic.code, DisabledScopedWith | ScopedWithWithoutRest) {
+            out.from_experimental_feature(emela_syntax::SCOPED_WITH)
         } else if matches!(diagnostic.code, MarkupText | MarkupUnclosed | MarkupName) {
             out.from_experimental_feature(emela_syntax::MARKUP)
         } else {
@@ -161,18 +163,18 @@ impl Diagnostic {
         };
         match &diagnostic.help {
             Some(help) => out.with_help(help),
-            None if matches!(diagnostic.code, DisabledEnsure | DisabledDynHandler) => {
-                let feature = if diagnostic.code == DisabledEnsure {
-                    emela_syntax::ENSURE
-                } else {
-                    emela_syntax::DYN_HANDLER
+            None => {
+                let feature = match diagnostic.code {
+                    DisabledEnsure => emela_syntax::ENSURE,
+                    DisabledDynHandler => emela_syntax::DYN_HANDLER,
+                    DisabledScopedWith => emela_syntax::SCOPED_WITH,
+                    _ => return out,
                 };
                 out.with_help(format!(
                     "enable it with `{feature} = true` in the `[experimental]` of `Pome.toml`, \
                      or with `--experimental-{feature}`"
                 ))
             }
-            None => out,
         }
     }
 }

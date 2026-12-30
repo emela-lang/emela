@@ -22,24 +22,39 @@ pub fn parse(s: String) -> Number fails ParseError {
   if point == start || byte(b, start) == ZERO && point > start + 1 {
     fail ParseError(input: s)
   }
-  end = if byte(b, point) == POINT { skip_digits(b, point + 1) } else { point }
-  if end == point + 1 {
-    fail ParseError(input: s)
-  }
-  exponent = if end == size {
-    0
-  } else if byte(b, end) == 0x65 || byte(b, end) == 0x45 {
-    exponent_part(s, b, end + 1)
+  if point == size {
+    if byte(b, start) == ZERO {
+      Number(negative: False, digits: "0", exponent: 0)
+    } else if byte(b, size - 1) != ZERO {
+      if start == 0 {
+        Number(negative: False, digits: s, exponent: 0)
+      } else {
+        Number(negative: True, digits: digits(b, 1, size), exponent: 0)
+      }
+    } else {
+      last = trim_zeros(b, size)
+      Number(negative: start == 1, digits: digits(b, start, last), exponent: size - last)
+    }
   } else {
-    fail ParseError(input: s)
-  }
-  if start == 0 && point == size && byte(b, size - 1) != ZERO {
-    Number(negative: False, digits: s, exponent: 0)
-  } else {
-    fraction = if end == point { 0 } else { end - point - 1 }
-    exponent.checked_add(-fraction).and_then(|e| normalize(b, start, point, end, e)) match {
-      Some(n) -> n
-      None    -> fail ParseError(input: s)
+    end = if byte(b, point) == POINT { skip_digits(b, point + 1) } else { point }
+    if end == point + 1 {
+      fail ParseError(input: s)
+    }
+    exponent = if end == size {
+      0
+    } else if byte(b, end) == 0x65 || byte(b, end) == 0x45 {
+      exponent_part(s, b, end + 1)
+    } else {
+      fail ParseError(input: s)
+    }
+    if end == point {
+      normalize(s, b, start, point, end, exponent)
+    } else {
+      fraction = end - point - 1
+      exponent.checked_add(-fraction) match {
+        Some(e) -> normalize(s, b, start, point, end, e)
+        None    -> fail ParseError(input: s)
+      }
     }
   }
 }
@@ -66,8 +81,13 @@ fn exponent_part(s: String, b: Bytes, i: Int) -> Int fails ParseError {
   if end == from || end != Bytes.size(b) {
     fail ParseError(input: s)
   }
-  sign = if c == MINUS { "-" } else { "" }
-  Int.parse("#{sign}#{digits(b, from, end)}")
+  if end - from <= 9 {
+    v = int_value(b, from, end, 0)
+    if c == MINUS { -v } else { v }
+  } else {
+    sign = if c == MINUS { "-" } else { "" }
+    Int.parse("#{sign}#{digits(b, from, end)}")
+  }
 }
 
 ## The number `n`, exactly.
@@ -80,7 +100,11 @@ fn from_nonzero(n: Int, exponent: Int) -> Number {
     from_nonzero(n / 10, exponent + 1)
   } else {
     # The magnitude of the minimum Int is outside the range of Int.
-    digits = if n < 0 { (-Int64.from_int(n)).to_string() } else { n.to_string() }
+    digits = if n < 0 {
+      if n == -2147483647 - 1 { "2147483648" } else { (-n).to_string() }
+    } else {
+      n.to_string()
+    }
     Number(negative: n < 0, digits:, exponent:)
   }
 }
@@ -120,10 +144,28 @@ pub fn to_int(n: Number) -> Int fails OutOfRange {
   if n.exponent < 0 || n.exponent > 10 {
     fail OutOfRange(n)
   }
-
-  Int.parse(signed(n, append_zeros(n.digits, n.exponent))) escape {
-    ParseError(..) -> fail OutOfRange(n)
+  length = n.digits.byte_size()
+  if length + n.exponent > 10 {
+    fail OutOfRange(n)
   }
+  below = scale_zeros(negated(Bytes.encode_utf8(n.digits), 0, 0), n.exponent)
+  if n.negative {
+    if below < Int64.from_int(-2147483647) - 1 {
+      fail OutOfRange(n)
+    } else {
+      Int64.to_int(below)
+    }
+  } else {
+    if below < Int64.from_int(-2147483647) {
+      fail OutOfRange(n)
+    } else {
+      Int64.to_int(-below)
+    }
+  }
+}
+
+fn scale_zeros(val: Int64, count: Int) -> Int64 {
+  if count <= 0 { val } else { scale_zeros(val * 10, count - 1) }
 }
 
 ## `n` as an Int64. Fails if `n` is not an integer or is outside the range of Int64.
@@ -195,31 +237,62 @@ pub fn to_float(n: Number) -> Float {
 ## fraction with a point (`0.25`), and the rest with an exponent (`1.5e300`).
 pub fn to_string(n: Number) -> String {
   length = n.digits.byte_size()
-  # The conditions compare the exponent instead of `length + exponent`, which leaves the range of
-  # Int for an exponent near its maximum.
-  body = if n.exponent >= 0 && n.exponent <= 21 - length {
-    append_zeros(n.digits, n.exponent)
-  } else if n.exponent < 0 && n.exponent > -length {
-    b = Bytes.encode_utf8(n.digits)
-    point = length + n.exponent
-    "#{digits(b, 0, point)}.#{digits(b, point, length)}"
-  } else if n.exponent < 0 && n.exponent > -6 - length {
-    "#{append_zeros("0.", -(length + n.exponent))}#{n.digits}"
+  if n.exponent == 0 && length <= 21 {
+    if n.negative { "-#{n.digits}" } else { n.digits }
   } else {
-    b = Bytes.encode_utf8(n.digits)
-    fraction = if length == 1 { "" } else { ".#{digits(b, 1, length)}" }
-    scale = Int64.from_int(n.exponent) + Int64.from_int(length - 1)
-    "#{digits(b, 0, 1)}#{fraction}e#{scale.to_string()}"
+    # The conditions compare the exponent instead of `length + exponent`, which leaves the range of
+    # Int for an exponent near its maximum.
+    body = if n.exponent >= 0 && n.exponent <= 21 - length {
+      append_zeros(n.digits, n.exponent)
+    } else if n.exponent < 0 && n.exponent > -length {
+      b = Bytes.encode_utf8(n.digits)
+      point = length + n.exponent
+      "#{digits(b, 0, point)}.#{digits(b, point, length)}"
+    } else if n.exponent < 0 && n.exponent > -6 - length {
+      "0.#{zeros(-(length + n.exponent))}#{n.digits}"
+    } else {
+      b = Bytes.encode_utf8(n.digits)
+      fraction = if length == 1 { "" } else { ".#{digits(b, 1, length)}" }
+      scale = Int64.from_int(n.exponent) + Int64.from_int(length - 1)
+      "#{digits(b, 0, 1)}#{fraction}e#{scale.to_string()}"
+    }
+    signed(n, body)
   }
-  signed(n, body)
 }
 
 fn signed(n: Number, body: String) -> String {
   if n.negative { "-#{body}" } else { body }
 }
 
+fn zeros(count: Int) -> String {
+  count match {
+    0  -> ""
+    1  -> "0"
+    2  -> "00"
+    3  -> "000"
+    4  -> "0000"
+    5  -> "00000"
+    6  -> "000000"
+    7  -> "0000000"
+    8  -> "00000000"
+    9  -> "000000000"
+    10 -> "0000000000"
+    11 -> "00000000000"
+    12 -> "000000000000"
+    13 -> "0000000000000"
+    14 -> "00000000000000"
+    15 -> "000000000000000"
+    16 -> "0000000000000000"
+    17 -> "00000000000000000"
+    18 -> "000000000000000000"
+    19 -> "0000000000000000000"
+    20 -> "00000000000000000000"
+    _  -> if count < 0 { "" } else { append_zeros("00000000000000000000", count - 20) }
+  }
+}
+
 fn append_zeros(s: String, count: Int) -> String {
-  if count <= 0 { s } else { append_zeros("#{s}0", count - 1) }
+  if count <= 0 { s } else { "#{s}#{zeros(count)}" }
 }
 
 # The digits from `from` to `to`, at least one. Any 9 digits fit an Int, and on JS and WASM writing
@@ -231,7 +304,7 @@ fn digits(b: Bytes, from: Int, to: Int) -> String {
   } else {
     first = skip_zeros(b, from, to - 1)
     value = int_value(b, first, to, 0).to_string()
-    if first == from { value } else { "#{append_zeros("", first - from)}#{value}" }
+    if first == from { value } else { "#{zeros(first - from)}#{value}" }
   }
 }
 
@@ -248,23 +321,36 @@ fn read(s: String) -> Number {
 }
 
 # Drops leading zeros of the digits from `start` to `end`, and moves trailing zeros into the
-# exponent. `point` is the position of the `.`, or `end`. `None` when the exponent leaves the range
+# exponent. `point` is the position of the `.`, or `end`. Fails when the exponent leaves the range
 # of Int.
-fn normalize(b: Bytes, start: Int, point: Int, end: Int, exponent: Int) -> Option[Number] {
+fn normalize(
+  s: String,
+  b: Bytes,
+  start: Int,
+  point: Int,
+  end: Int,
+  exponent: Int,
+) -> Number fails ParseError {
   first = skip_zeros(b, start, end)
   if first == end {
-    Some(Number(negative: False, digits: "0", exponent: 0))
+    Number(negative: False, digits: "0", exponent: 0)
   } else {
     last = trim_zeros(b, end)
     dropped = if point < end && last <= point { end - last - 1 } else { end - last }
+    final_exp = if dropped == 0 {
+      exponent
+    } else {
+      exponent.checked_add(dropped) match {
+        Some(e) -> e
+        None    -> fail ParseError(input: s)
+      }
+    }
     significant = if first < point && point < last {
       "#{digits(b, first, point)}#{digits(b, point + 1, last)}"
     } else {
       digits(b, first, last)
     }
-    exponent.checked_add(dropped).map(
-      |e| Number(negative: byte(b, 0) == MINUS, digits: significant, exponent: e),
-    )
+    Number(negative: start == 1, digits: significant, exponent: final_exp)
   }
 }
 

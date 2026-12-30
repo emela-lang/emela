@@ -48,12 +48,8 @@ fn build_service_with(name: &str, main: &str, more: &[(&str, &str)]) -> PathBuf 
     let input = Input::resolve(&fs, Path::new("app")).unwrap();
     let dir = out_dir(name);
     let (analysis, entry) = build(&fs, &input, &mut Lower::default(), &mut CoreJs, &dir);
-    // The programs still write `use E` as an expression (W4401, deprecated).
     assert!(
-        analysis
-            .diagnostics
-            .iter()
-            .all(|d| d.code == Some(emela_driver::code::DEPRECATED_USE)),
+        analysis.diagnostics.is_empty(),
         "{:?}",
         analysis.diagnostics
     );
@@ -95,17 +91,25 @@ effect Note {
 
 handler Noted: Note {
   init {
-    (use Console).print_line("init")
+    console <- Console
+    console.print_line("init")
     Self
   }
-  fn note(text) { (use Console).print_line(text) }
-  release { (use Console).print_line("release") }
+  fn note(text) {
+    console <- Console
+    console.print_line(text)
+  }
+  release {
+    console <- Console
+    console.print_line("release")
+  }
 }
 
 @entry(Http.serve)
 pub fn app(request: Request) -> Response fails Teapot {
   with SystemConsole, SystemClock, Noted() {
-    (use Note).note("#{request.method} #{request.url}")
+    note <- Note
+    note.note("#{request.method} #{request.url}")
     (request.method, Request.segments(request)) match {
       (Get, ["echo", ..rest]) -> Response.new(
         200,
@@ -113,8 +117,9 @@ pub fn app(request: Request) -> Response fails Teapot {
       )
       (Post, ["echo"]) -> Response.new(200, request.body)
       (_, ["slow", ms]) -> {
-        (use Clock).sleep(Int.parse(ms) escape { ParseError(input: _) -> 0 })
-        (use Note).note("woke #{ms}")
+        clock <- Clock
+        clock.sleep(Int.parse(ms) escape { ParseError(input: _) -> 0 })
+        note.note("woke #{ms}")
         Response.new(200, ms)
       }
       (_, ["typed"]) -> Response.new(201, "{}") |> Response.add_header("Content-Type", "application/json")
@@ -625,12 +630,8 @@ fn run_starts_serve_mjs() {
     let exists = serve.exists();
     let _ = std::fs::remove_dir_all(&options.out_dir);
     let _ = std::fs::remove_dir_all(&node_dir);
-    // The programs still write `use E` as an expression (W4401, deprecated).
     assert!(
-        analysis
-            .diagnostics
-            .iter()
-            .all(|d| d.code == Some(emela_driver::code::DEPRECATED_USE)),
+        analysis.diagnostics.is_empty(),
         "{:?}",
         analysis.diagnostics
     );
@@ -860,12 +861,8 @@ fn wasm_serves_the_same_as_js() {
         &mut CoreWasm::default(),
         &wasm,
     );
-    // The programs still write `use E` as an expression (W4401, deprecated).
     assert!(
-        analysis
-            .diagnostics
-            .iter()
-            .all(|d| d.code == Some(emela_driver::code::DEPRECATED_USE)),
+        analysis.diagnostics.is_empty(),
         "{:?}",
         analysis.diagnostics
     );
@@ -926,7 +923,8 @@ handler Forgets: Wait {
 @entry(Http.serve)
 pub fn app(request: Request) -> Response {
   if Request.path(request) == "/stall" {
-    with Queue[()](capacity: 1), Forgets { (use Wait).wait() }
+    wait <- Wait
+    with Queue[()](capacity: 1), Forgets { wait.wait() }
   }
   Response.new(200, "ok")
 }
@@ -982,12 +980,8 @@ await show(new Request("http://example.com/ok"));
         &mut CoreWasm::default(),
         &wasm,
     );
-    // The programs still write `use E` as an expression (W4401, deprecated).
     assert!(
-        analysis
-            .diagnostics
-            .iter()
-            .all(|d| d.code == Some(emela_driver::code::DEPRECATED_USE)),
+        analysis.diagnostics.is_empty(),
         "{:?}",
         analysis.diagnostics
     );

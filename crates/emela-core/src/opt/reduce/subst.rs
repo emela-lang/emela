@@ -40,7 +40,411 @@
 
 use rustc_hash::FxHashMap;
 
-use crate::ir::{Expr, Lit, Local, Module, Pat, StrPart, TypeId};
+use crate::ir::{
+    Arm, Assert, AssertCond, Callee, Expr, Lit, Local, Module, Pat, Release, StrPart, TypeId,
+    WithBind,
+};
+
+/// Bit-exact literal equality: compares `Lit::Float` by IEEE-754 bit pattern so `0.0` and `-0.0`
+/// are distinct (and identical `NaN` bit patterns match).
+pub fn lit_eq_exact(a: &Lit, b: &Lit) -> bool {
+    match (a, b) {
+        (Lit::Float(x), Lit::Float(y)) => x.to_bits() == y.to_bits(),
+        _ => a == b,
+    }
+}
+
+/// Recursive bit-exact structural equality on Core IR expressions.
+///
+/// Unlike derived [`PartialEq`], this compares `Lit::Float` via [`f64::to_bits`] everywhere inside
+/// the expression tree (including patterns, arms, assertions, and subexpressions) so `0.0` and
+/// `-0.0` are never conflated.
+pub fn expr_eq_exact(a: &Expr, b: &Expr) -> bool {
+    match a {
+        Expr::Lit(la) => matches!(b, Expr::Lit(lb) if lit_eq_exact(la, lb)),
+        Expr::Var(va) => matches!(b, Expr::Var(vb) if va == vb),
+        Expr::Fn { f: fa, ty_args: ta } => {
+            matches!(b, Expr::Fn { f: fb, ty_args: tb } if fa == fb && ta == tb)
+        }
+        Expr::Let {
+            var: va,
+            value: vala,
+            body: ba,
+        } => matches!(
+            b,
+            Expr::Let {
+                var: vb,
+                value: valb,
+                body: bb,
+            } if va == vb && expr_eq_exact(vala, valb) && expr_eq_exact(ba, bb)
+        ),
+        Expr::Call {
+            callee: ca,
+            args: aa,
+            fails: fa,
+            suspends: sa,
+        } => matches!(
+            b,
+            Expr::Call {
+                callee: cb,
+                args: ab,
+                fails: fb,
+                suspends: sb,
+            } if fa == fb && sa == sb && callee_eq_exact(ca, cb) && slice_eq_exact(aa, ab)
+        ),
+        Expr::Builtin {
+            op: oa,
+            ty_args: ta,
+            args: aa,
+        } => matches!(
+            b,
+            Expr::Builtin {
+                op: ob,
+                ty_args: tb,
+                args: ab,
+            } if oa == ob && ta == tb && slice_eq_exact(aa, ab)
+        ),
+        Expr::Ctor {
+            ctor: ca,
+            ty_args: ta,
+            args: aa,
+        } => matches!(
+            b,
+            Expr::Ctor {
+                ctor: cb,
+                ty_args: tb,
+                args: ab,
+            } if ca == cb && ta == tb && slice_eq_exact(aa, ab)
+        ),
+        Expr::Field {
+            base: ba,
+            ctor: ca,
+            index: ia,
+        } => matches!(
+            b,
+            Expr::Field {
+                base: bb,
+                ctor: cb,
+                index: ib,
+            } if ca == cb && ia == ib && expr_eq_exact(ba, bb)
+        ),
+        Expr::Tuple(aa) => matches!(b, Expr::Tuple(ab) if slice_eq_exact(aa, ab)),
+        Expr::List {
+            elem: ea,
+            elems: esa,
+            tail: ta,
+        } => matches!(
+            b,
+            Expr::List {
+                elem: eb,
+                elems: esb,
+                tail: tb,
+            } if ea == eb
+                && slice_eq_exact(esa, esb)
+                && opt_expr_eq_exact(ta.as_deref(), tb.as_deref())
+        ),
+        Expr::If {
+            cond: ca,
+            then: ta,
+            else_: ea,
+        } => matches!(
+            b,
+            Expr::If {
+                cond: cb,
+                then: tb,
+                else_: eb,
+            } if expr_eq_exact(ca, cb) && expr_eq_exact(ta, tb) && expr_eq_exact(ea, eb)
+        ),
+        Expr::Match {
+            scrutinee: sa,
+            arms: aa,
+        } => matches!(
+            b,
+            Expr::Match {
+                scrutinee: sb,
+                arms: ab,
+            } if expr_eq_exact(sa, sb) && arms_eq_exact(aa, ab)
+        ),
+        Expr::Binary {
+            op: oa,
+            ty: ta,
+            lhs: la,
+            rhs: ra,
+        } => matches!(
+            b,
+            Expr::Binary {
+                op: ob,
+                ty: tb,
+                lhs: lb,
+                rhs: rb,
+            } if oa == ob && ta == tb && expr_eq_exact(la, lb) && expr_eq_exact(ra, rb)
+        ),
+        Expr::Unary {
+            op: oa,
+            ty: ta,
+            operand: xa,
+        } => matches!(
+            b,
+            Expr::Unary {
+                op: ob,
+                ty: tb,
+                operand: xb,
+            } if oa == ob && ta == tb && expr_eq_exact(xa, xb)
+        ),
+        Expr::Lambda {
+            params: pa,
+            ty: ta,
+            body: ba,
+            suspends: sa,
+        } => matches!(
+            b,
+            Expr::Lambda {
+                params: pb,
+                ty: tb,
+                body: bb,
+                suspends: sb,
+            } if pa == pb && ta == tb && sa == sb && expr_eq_exact(ba, bb)
+        ),
+        Expr::Concat(pa) => matches!(
+            b,
+            Expr::Concat(pb)
+                if pa.len() == pb.len()
+                    && pa.iter().zip(pb).all(|(x, y)| str_part_eq_exact(x, y))
+        ),
+        Expr::Loop {
+            vars: va,
+            inits: ia,
+            body: ba,
+        } => matches!(
+            b,
+            Expr::Loop {
+                vars: vb,
+                inits: ib,
+                body: bb,
+            } if va == vb && slice_eq_exact(ia, ib) && expr_eq_exact(ba, bb)
+        ),
+        Expr::Recur(aa) => matches!(b, Expr::Recur(ab) if slice_eq_exact(aa, ab)),
+        Expr::Assert(aa) => matches!(b, Expr::Assert(ab) if assert_eq_exact(aa, ab)),
+        Expr::Fail(ea) => matches!(b, Expr::Fail(eb) if expr_eq_exact(ea, eb)),
+        Expr::Escape { body: ba, arms: aa } => matches!(
+            b,
+            Expr::Escape { body: bb, arms: ab }
+                if expr_eq_exact(ba, bb) && arms_eq_exact(aa, ab)
+        ),
+        Expr::Use {
+            ctx: ca,
+            effect: ea,
+        } => matches!(
+            b,
+            Expr::Use {
+                ctx: cb,
+                effect: eb,
+            } if ea == eb && expr_eq_exact(ca, cb)
+        ),
+        Expr::Provide {
+            base: ba,
+            bindings: bda,
+        } => matches!(
+            b,
+            Expr::Provide {
+                base: bb,
+                bindings: bdb,
+            } if opt_expr_eq_exact(ba.as_deref(), bb.as_deref())
+                && bda.len() == bdb.len()
+                && bda
+                    .iter()
+                    .zip(bdb)
+                    .all(|((e1, h1), (e2, h2))| e1 == e2 && expr_eq_exact(h1, h2))
+        ),
+        Expr::Handler {
+            name: na,
+            effect: ea,
+            ops: oa,
+        } => matches!(
+            b,
+            Expr::Handler {
+                name: nb,
+                effect: eb,
+                ops: ob,
+            } if na == nb && ea == eb && slice_eq_exact(oa, ob)
+        ),
+        Expr::With {
+            binds: bda,
+            body: ba,
+        } => matches!(
+            b,
+            Expr::With {
+                binds: bdb,
+                body: bb,
+            } if bda.len() == bdb.len()
+                && bda.iter().zip(bdb).all(|(x, y)| with_bind_eq_exact(x, y))
+                && expr_eq_exact(ba, bb)
+        ),
+        Expr::Fiber { op: oa, args: aa } => {
+            matches!(b, Expr::Fiber { op: ob, args: ab } if oa == ob && slice_eq_exact(aa, ab))
+        }
+    }
+}
+
+fn slice_eq_exact(a: &[Expr], b: &[Expr]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| expr_eq_exact(x, y))
+}
+
+fn opt_expr_eq_exact(a: Option<&Expr>, b: Option<&Expr>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => expr_eq_exact(x, y),
+        _ => false,
+    }
+}
+
+fn callee_eq_exact(a: &Callee, b: &Callee) -> bool {
+    match a {
+        Callee::Direct { f: f1, ty_args: t1 } => {
+            matches!(b, Callee::Direct { f: f2, ty_args: t2 } if f1 == f2 && t1 == t2)
+        }
+        Callee::Indirect(e1) => matches!(b, Callee::Indirect(e2) if expr_eq_exact(e1, e2)),
+        Callee::Op {
+            handler: h1,
+            effect: e1,
+            op: o1,
+            ty_args: t1,
+        } => matches!(
+            b,
+            Callee::Op {
+                handler: h2,
+                effect: e2,
+                op: o2,
+                ty_args: t2,
+            } if e1 == e2 && o1 == o2 && t1 == t2 && expr_eq_exact(h1, h2)
+        ),
+    }
+}
+
+fn arms_eq_exact(a: &[Arm], b: &[Arm]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(x, y)| {
+            pat_eq_exact(&x.pat, &y.pat)
+                && opt_expr_eq_exact(x.guard.as_ref(), y.guard.as_ref())
+                && expr_eq_exact(&x.body, &y.body)
+        })
+}
+
+fn pat_eq_exact(a: &Pat, b: &Pat) -> bool {
+    match a {
+        Pat::Wild => matches!(b, Pat::Wild),
+        Pat::Bind(la) => matches!(b, Pat::Bind(lb) if la == lb),
+        Pat::Lit(la) => matches!(b, Pat::Lit(lb) if lit_eq_exact(la, lb)),
+        Pat::Ctor {
+            ctor: ca,
+            fields: fa,
+        } => matches!(
+            b,
+            Pat::Ctor {
+                ctor: cb,
+                fields: fb,
+            } if ca == cb
+                && fa.len() == fb.len()
+                && fa.iter().zip(fb).all(|(x, y)| pat_eq_exact(x, y))
+        ),
+        Pat::Tuple(fa) => matches!(
+            b,
+            Pat::Tuple(fb)
+                if fa.len() == fb.len() && fa.iter().zip(fb).all(|(x, y)| pat_eq_exact(x, y))
+        ),
+        Pat::List {
+            elems: ea,
+            rest: ra,
+        } => matches!(
+            b,
+            Pat::List {
+                elems: eb,
+                rest: rb,
+            } if ea.len() == eb.len()
+                && ea.iter().zip(eb).all(|(x, y)| pat_eq_exact(x, y))
+                && match (ra.as_deref(), rb.as_deref()) {
+                    (None, None) => true,
+                    (Some(x), Some(y)) => pat_eq_exact(x, y),
+                    _ => false,
+                }
+        ),
+    }
+}
+
+fn str_part_eq_exact(a: &StrPart, b: &StrPart) -> bool {
+    match a {
+        StrPart::Lit(sa) => matches!(b, StrPart::Lit(sb) if sa == sb),
+        StrPart::Value(ea, ta) => {
+            matches!(b, StrPart::Value(eb, tb) if ta == tb && expr_eq_exact(ea, eb))
+        }
+    }
+}
+
+fn assert_eq_exact(a: &Assert, b: &Assert) -> bool {
+    a.text == b.text && a.location == b.location && assert_cond_eq_exact(&a.cond, &b.cond)
+}
+
+fn assert_cond_eq_exact(a: &AssertCond, b: &AssertCond) -> bool {
+    match a {
+        AssertCond::Compare {
+            op: oa,
+            op_ty: ota,
+            ty: ta,
+            lhs: la,
+            rhs: ra,
+        } => matches!(
+            b,
+            AssertCond::Compare {
+                op: ob,
+                op_ty: otb,
+                ty: tb,
+                lhs: lb,
+                rhs: rb,
+            } if oa == ob
+                && ota == otb
+                && ta == tb
+                && expr_eq_exact(la, lb)
+                && expr_eq_exact(ra, rb)
+        ),
+        AssertCond::Shown {
+            cond: ca,
+            op: oa,
+            ty: ta,
+            lhs: la,
+            rhs: ra,
+        } => matches!(
+            b,
+            AssertCond::Shown {
+                cond: cb,
+                op: ob,
+                ty: tb,
+                lhs: lb,
+                rhs: rb,
+            } if oa == ob
+                && ta == tb
+                && expr_eq_exact(ca, cb)
+                && expr_eq_exact(la, lb)
+                && expr_eq_exact(ra, rb)
+        ),
+        AssertCond::Bool(ea) => matches!(b, AssertCond::Bool(eb) if expr_eq_exact(ea, eb)),
+    }
+}
+
+fn with_bind_eq_exact(a: &WithBind, b: &WithBind) -> bool {
+    a.var == b.var
+        && expr_eq_exact(&a.value, &b.value)
+        && release_eq_exact(a.release.as_ref(), b.release.as_ref())
+}
+
+fn release_eq_exact(a: Option<&Release>, b: Option<&Release>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(ra), Some(rb)) => {
+            ra.handler == rb.handler && ra.mark == rb.mark && expr_eq_exact(&ra.body, &rb.body)
+        }
+        _ => false,
+    }
+}
 
 /// Whether `e` may be evaluated more than once without changing the observable behaviour.
 ///
@@ -731,5 +1135,21 @@ mod tests {
         assert_ne!(new, old);
         assert_eq!(m.locals[new].hint, "value");
         assert_eq!(m.locals[new].ty, TypeId::INT);
+    }
+
+    /// `expr_eq_exact` distinguishes signed zeros (`0.0` vs `-0.0`) anywhere inside expressions.
+    #[test]
+    fn expr_eq_exact_distinguishes_signed_zeros() {
+        let pos = Expr::Lit(Lit::Float(0.0));
+        let neg = Expr::Lit(Lit::Float(-0.0));
+        assert!(!expr_eq_exact(&pos, &neg));
+        assert!(expr_eq_exact(&pos, &Expr::Lit(Lit::Float(0.0))));
+        assert!(expr_eq_exact(&neg, &Expr::Lit(Lit::Float(-0.0))));
+
+        let tup_pos = Expr::Tuple(vec![pos.clone()]);
+        let tup_neg = Expr::Tuple(vec![neg.clone()]);
+        assert!(!expr_eq_exact(&tup_pos, &tup_neg));
+        assert!(expr_eq_exact(&tup_pos, &Expr::Tuple(vec![pos])));
+        assert!(expr_eq_exact(&tup_neg, &Expr::Tuple(vec![neg])));
     }
 }

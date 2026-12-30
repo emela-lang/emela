@@ -6,7 +6,7 @@ use emela_types::{ArgsSource, Row, Supplier, Tag, Ty};
 use la_arena::ArenaMap;
 use rustc_hash::FxHashMap;
 
-use super::dynamic::Opened;
+use super::dynamic::{Opened, WithFails};
 use crate::ir::{Callee, EffectId, Expr, FnId, Lit, Local, Type, TypeId, WITH_END, WithBind};
 
 use super::{
@@ -220,6 +220,13 @@ impl<'a> Lowerer<'a> {
         let around = self.rest_of_with(id).map(|r| (r.ret, r.marks));
         let with_fails = around.is_some_and(|(_, marks)| marks.fails)
             || self.types.errors.get(id).is_some_and(|r| !r.is_empty());
+        let dyn_fails = match (around, self.types.errors.get(id)) {
+            _ if !with_fails => WithFails::No,
+            // The copy of the `dyn handler` for a rest that may fail is marked as failing itself.
+            (Some((_, marks)), _) if marks.fails => WithFails::Yes,
+            (_, Some(errors)) if self.only_set_params(errors) => WithFails::IfInstantiated,
+            _ => WithFails::Yes,
+        };
         for (i, (supplier, own)) in hs.iter().enumerate() {
             let own_id = self.effect_id(own);
             let handler_ty = self.module.handler_effect(own_id);
@@ -294,7 +301,7 @@ impl<'a> Lowerer<'a> {
                                 op: index,
                             },
                             args,
-                            fails: with_fails,
+                            fails: dyn_fails,
                         }));
                         binds.push(WithBind::new(l, Expr::Lit(Lit::Unit)));
                         if let Type::Tuple(tys) = self.module.ty(h_ty).clone() {
@@ -544,7 +551,7 @@ impl<'a> Lowerer<'a> {
                         ev: ctx,
                     },
                     args,
-                    fails: with_fails,
+                    fails: dyn_fails,
                 }));
                 binds.push(WithBind::new(target, Expr::Lit(Lit::Unit)));
                 if several {

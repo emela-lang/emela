@@ -118,6 +118,8 @@ pub(crate) struct BodyTypes {
     /// Layers → per member, the capability-set arguments passed to a nested layer.
     pub(crate) layer_cap_args: Vec<(DefId, Vec<Vec<Row>>)>,
     pub(crate) waiting_parts: Vec<WaitingPart>,
+    /// See [`crate::ProgramTypes::by_name`].
+    pub(crate) by_name: Vec<Span>,
     pub(crate) non_suspending_bodies: Vec<NonSuspendingBody>,
     /// See [`BodyInfer::non_patterns`].
     pub(crate) non_patterns: Vec<(DefId, ExprId)>,
@@ -243,6 +245,13 @@ pub(crate) struct BodyInfer<'a> {
     handler_bodies: Vec<HandlerBody>,
     handler_parts: Vec<HandlerPart>,
     waiting_parts: Vec<WaitingPart>,
+    /// The references to effect aliases through which an item opens a handler member
+    /// ([`emela_resolve::hir::WithItem::through_alias`]).
+    through_aliases: Vec<ExprId>,
+    /// Those whose effect is in a written set ([`Self::note_written_sets`]), with the effect.
+    written_aliases: Vec<(ExprId, Tag)>,
+    /// See [`crate::ProgramTypes::by_name`].
+    by_name: Vec<Span>,
     non_suspending_bodies: Vec<NonSuspendingBody>,
     /// The handler whose init is being inferred. A handler value's constructor can only be used
     /// in its own init (E4005).
@@ -546,6 +555,9 @@ impl<'a> BodyInfer<'a> {
             handler_bodies: Vec::new(),
             handler_parts: Vec::new(),
             waiting_parts: Vec::new(),
+            through_aliases: Vec::new(),
+            written_aliases: Vec::new(),
+            by_name: Vec::new(),
             non_suspending_bodies: Vec::new(),
             in_init: None,
             in_dyn: false,
@@ -1211,6 +1223,7 @@ impl<'a> BodyInfer<'a> {
             layer_members,
             layer_cap_args,
             waiting_parts: self.waiting_parts,
+            by_name: self.by_name,
             non_suspending_bodies: self.non_suspending_bodies,
             non_patterns: self.non_patterns,
         }
@@ -1275,7 +1288,7 @@ impl<'a> BodyInfer<'a> {
                 self.check_handler_ctor(*def, e.span);
                 let made_by = self.check_bound_ctor(*def, e.span);
                 if program.defs[*def].kind == DefKind::Member {
-                    self.check_member_open(expr, *def, e.span);
+                    self.check_member_open(expr, *def, None, e.span);
                 }
                 let (ty, args, rows) = self.instantiate_def(*def, e.span);
                 if let Some(cap) = made_by {
@@ -1355,7 +1368,8 @@ impl<'a> BodyInfer<'a> {
                 Ty::Never
             }
             ExprKind::Escape { expr: inner, arms } => self.infer_escape(*inner, arms),
-            // `use X` is X's capability value (spec 8.2). X is added to R when the body's R is
+            // A reference to an effect alias of X, or `use X` written as an expression, which name
+            // resolution reports (E4410, `[effect.use]`). X is added to R when the body's R is
             // computed. A host effect and External have no operations; only the host provides
             // them (`[effect.host]`, `[effect.external]`). An effect alias is reported where it
             // is declared (`check/host_use.rs`).
@@ -1363,7 +1377,7 @@ impl<'a> BodyInfer<'a> {
                 effect: Res::Def(effect),
                 ..
             } if program.is_provided_by_host(*effect) => {
-                if program.alias_uses.get(expr).copied().flatten().is_none() {
+                if program.alias_uses.get(expr).is_none() {
                     self.diags.push(Diagnostic {
                         span: Some(e.span),
                         kind: DiagnosticKind::use_host_effect(program, *effect, false),
@@ -1371,8 +1385,8 @@ impl<'a> BodyInfer<'a> {
                 }
                 Ty::Error
             }
-            // A built-in effect's type arguments may be omitted (`use Tasks`, `[task.group]`); they are
-            // inferred.
+            // A built-in effect's type arguments may be omitted (`t <- Tasks`, `[task.group]`); they
+            // are inferred.
             ExprKind::Use {
                 effect: Res::Def(effect),
                 args,
@@ -1381,7 +1395,7 @@ impl<'a> BodyInfer<'a> {
                 let caps = self.use_caps(expr, &tag);
                 Ty::cap([tag], caps)
             }
-            // Effects with type parameters need their type arguments (`use State[Int]`, spec 8.1);
+            // Effects with type parameters need their type arguments (`s <- State[Int]`, spec 8.1);
             // omitting them is E4008.
             ExprKind::Use {
                 effect: Res::Def(effect),
@@ -1389,8 +1403,8 @@ impl<'a> BodyInfer<'a> {
             } => match self.effect_tag_written(*effect, args, e.span) {
                 Some(tag) => {
                     let caps = self.use_caps(expr, &tag);
-                    // A value is a capability of the effect that its handler implements, also
-                    // when a label names it (`[effect.label]`).
+                    // An effect alias keeps a label (`[effect.label]`). A capability has the type
+                    // of the label's underlying effect.
                     let tag = match program.alias_uses.get(expr) {
                         Some(_) => tag,
                         None => self.sigs.base_of(&tag).clone(),
@@ -1831,7 +1845,8 @@ impl<'a> BodyInfer<'a> {
                 | ExprKind::Lambda { .. }
                 | ExprKind::List { .. }
                 | ExprKind::With { .. }
-        ) {
+        ) && program.aliased_call(rhs).is_none()
+        {
             return None;
         }
         self.ctx.push_hint(e.span);

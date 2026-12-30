@@ -166,10 +166,6 @@
         "named": true
       },
       {
-        "type": "use_expression",
-        "named": true
-      },
-      {
         "type": "wildcard",
         "named": true
       },
@@ -385,6 +381,16 @@
           }
         ]
       }
+    },
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "unreserved_type_name",
+          "named": true
+        }
+      ]
     }
   },
   {
@@ -605,6 +611,10 @@
         },
         {
           "type": "local_function",
+          "named": true
+        },
+        {
+          "type": "scoped_with_statement",
           "named": true
         }
       ]
@@ -918,6 +928,10 @@
           "named": true
         },
         {
+          "type": "unreserved_type_name",
+          "named": true
+        },
+        {
           "type": "visibility",
           "named": true
         }
@@ -1087,6 +1101,10 @@
           "named": true
         },
         {
+          "type": "unreserved_type_name",
+          "named": true
+        },
+        {
           "type": "visibility",
           "named": true
         }
@@ -1134,6 +1152,10 @@
       "types": [
         {
           "type": "derive_clause",
+          "named": true
+        },
+        {
+          "type": "unreserved_type_name",
           "named": true
         },
         {
@@ -1290,6 +1312,16 @@
           }
         ]
       }
+    },
+    "children": {
+      "multiple": false,
+      "required": false,
+      "types": [
+        {
+          "type": "unreserved_type_name",
+          "named": true
+        }
+      ]
     }
   },
   {
@@ -1627,6 +1659,10 @@
           "named": true
         },
         {
+          "type": "unreserved_type_name",
+          "named": true
+        },
+        {
           "type": "visibility",
           "named": true
         }
@@ -1714,6 +1750,10 @@
         },
         {
           "type": "fails_clause",
+          "named": true
+        },
+        {
+          "type": "unreserved_type_name",
           "named": true
         }
       ]
@@ -1865,6 +1905,10 @@
         },
         {
           "type": "type_identifier",
+          "named": true
+        },
+        {
+          "type": "unreserved_type_name",
           "named": true
         }
       ]
@@ -2037,6 +2081,10 @@
       "multiple": true,
       "required": false,
       "types": [
+        {
+          "type": "unreserved_type_name",
+          "named": true
+        },
         {
           "type": "visibility",
           "named": true
@@ -2406,6 +2454,16 @@
           }
         ]
       }
+    },
+    "children": {
+      "multiple": false,
+      "required": false,
+      "types": [
+        {
+          "type": "unreserved_type_name",
+          "named": true
+        }
+      ]
     }
   },
   {
@@ -2418,6 +2476,10 @@
       "types": [
         {
           "type": "type_identifier",
+          "named": true
+        },
+        {
+          "type": "unreserved_type_name",
           "named": true
         }
       ]
@@ -2764,6 +2826,21 @@
     }
   },
   {
+    "type": "scoped_with_statement",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "with_item",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "self_closing_tag",
     "named": true,
     "fields": {
@@ -2788,6 +2865,11 @@
         }
       ]
     }
+  },
+  {
+    "type": "self_type",
+    "named": true,
+    "fields": {}
   },
   {
     "type": "source_file",
@@ -2946,6 +3028,10 @@
           "named": true
         },
         {
+          "type": "unreserved_type_name",
+          "named": true
+        },
+        {
           "type": "visibility",
           "named": true
         }
@@ -3093,6 +3179,10 @@
           "named": true
         },
         {
+          "type": "unreserved_type_name",
+          "named": true
+        },
+        {
           "type": "visibility",
           "named": true
         }
@@ -3124,6 +3214,10 @@
       "types": [
         {
           "type": "type_reference",
+          "named": true
+        },
+        {
+          "type": "unreserved_type_name",
           "named": true
         }
       ]
@@ -3168,6 +3262,16 @@
           }
         ]
       }
+    },
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "unreserved_type_name",
+          "named": true
+        }
+      ]
     }
   },
   {
@@ -3231,32 +3335,6 @@
     "fields": {}
   },
   {
-    "type": "use_expression",
-    "named": true,
-    "fields": {
-      "effect": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "type_reference",
-            "named": true
-          }
-        ]
-      },
-      "type_arguments": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "type_arguments",
-            "named": true
-          }
-        ]
-      }
-    }
-  },
-  {
     "type": "uses_clause",
     "named": true,
     "fields": {},
@@ -3318,6 +3396,10 @@
       "types": [
         {
           "type": "annotation",
+          "named": true
+        },
+        {
+          "type": "unreserved_type_name",
           "named": true
         }
       ]
@@ -3596,6 +3678,10 @@
     "named": false
   },
   {
+    "type": "Self",
+    "named": false
+  },
+  {
     "type": "[",
     "named": false
   },
@@ -3761,11 +3847,11 @@
     "named": false
   },
   {
-    "type": "self",
-    "named": true
+    "type": "scoped",
+    "named": false
   },
   {
-    "type": "self_type",
+    "type": "self",
     "named": true
   },
   {
@@ -3790,6 +3876,10 @@
   },
   {
     "type": "type_identifier",
+    "named": true
+  },
+  {
+    "type": "unreserved_type_name",
     "named": true
   },
   {

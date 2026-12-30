@@ -108,7 +108,8 @@ handler Retrying: Retry {
 }
 
 fn ten() -> Int uses { Retry } {
-  (use Retry).go() + (use Retry).go() + (use Retry).go() + (use Retry).go() + (use Retry).go() + (use Retry).go() + (use Retry).go() + (use Retry).go() + (use Retry).go() + (use Retry).go()
+  retry <- Retry
+  retry.go() + retry.go() + retry.go() + retry.go() + retry.go() + retry.go() + retry.go() + retry.go() + retry.go() + retry.go()
 }
 
 fn rounds(n: Int, total: Int) -> Int uses { Retry } {
@@ -146,7 +147,8 @@ effect Retry {
 
 handler Retrying: Retry {
   fn go() {
-    (use Clock).sleep(1)
+    clock <- Clock
+    clock.sleep(1)
     1
   }
 }
@@ -155,7 +157,8 @@ fn rounds(n: Int, total: Int) -> Int uses { Retry } {
   if n == 0 {
     total
   } else {
-    rounds(n - 1, total + (use Retry).go())
+    retry <- Retry
+    rounds(n - 1, total + retry.go())
   }
 }
 
@@ -201,7 +204,8 @@ fn round(i: Int) -> Int uses { Clock } {
   b = length(Exit.attempt(|| fail Boom(text: "boom #{i}")))
   c = length(Exit.attempt(|| panic("bad #{i}")))
   d = length(Exit.attempt(|| {
-    (use Clock).sleep(1)
+    clock <- Clock
+    clock.sleep(1)
     fail Boom(text: "late #{i}")
   }))
   e = Exit.attempt(|| fail Boom(text: "again #{i}")) match {
@@ -437,7 +441,8 @@ import Std.Env.{Env, SystemEnv}
 
 fn main() {
   with SystemEnv {
-    dbg((use Env).get("EMELA_TEST"))
+    env <- Env
+    dbg(env.get("EMELA_TEST"))
   }
 }
 "#,
@@ -773,7 +778,8 @@ import Std.Env.{Env, SystemEnv}
 fn main() {
   dbg("before")
   with SystemEnv {
-    dbg((use Env).get("EMELA_TEST_HUGE_0"))
+    env <- Env
+    dbg(env.get("EMELA_TEST_HUGE_0"))
   }
   dbg("after")
 }
@@ -925,7 +931,8 @@ fn round(i: Int) -> Int uses { Async, Clock } {
   with tasks = Tasks() {
     hs = List.map(List.range(0, 20), |j| {
       tasks.start(|| {
-        (use Clock).sleep(1)
+        clock <- Clock
+        clock.sleep(1)
         i + j
       })
     })
@@ -1025,8 +1032,9 @@ effect Retry {
 
 handler Retrying: Retry {
   fn go() {
-    (use Clock).sleep(1)
-    (use Clock).sleep(1)
+    clock <- Clock
+    clock.sleep(1)
+    clock.sleep(1)
     1
   }
 }
@@ -1035,7 +1043,8 @@ fn rounds(n: Int, total: Int) -> Int uses { Retry } {
   if n == 0 {
     total
   } else {
-    rounds(n - 1, total + (use Retry).go())
+    retry <- Retry
+    rounds(n - 1, total + retry.go())
   }
 }
 
@@ -1070,7 +1079,8 @@ import Std.State.{State}
 fn round(i: Int) -> Int uses { Async, Clock } {
   with tasks = Tasks() {
     h = tasks.start(|| {
-      (use Clock).sleep(1)
+      clock <- Clock
+      clock.sleep(1)
       1
     })
     0
@@ -1510,41 +1520,22 @@ fn main() {
         "`String.join` and `Bytes.concat` do not both pass an i64 total"
     );
 
-    // `str_append` sums the two part lengths in 64 bits before it makes the result; it copies in
-    // place with `memory.copy` rather than through `copy_range`.
-    assert!(
-        core.bodies.iter().any(|ops| {
+    // Both `str_append` and the inlined `concat` sum part lengths in 64 bits before calling
+    // `str_new` and copy parts directly with `memory.copy`.
+    let i64_mem_copies = core
+        .bodies
+        .iter()
+        .filter(|ops| {
             i64_add_before_str_new(ops)
                 && ops
                     .iter()
                     .any(|op| matches!(op, Operator::MemoryCopy { .. }))
-        }),
-        "`str_append` does not sum the part lengths in 64 bits"
-    );
-
-    // The inlined concatenation reads each part's length, extends it and adds it in 64 bits, then
-    // calls `str_new` with the total. It copies the parts through `copy_range`, a runtime body
-    // that only loads the ranges and runs `memory.copy`.
-    let copy_range = core
-        .bodies
-        .iter()
-        .position(|ops| {
-            ops.iter()
-                .any(|op| matches!(op, Operator::MemoryCopy { .. }))
-                && !ops
-                    .iter()
-                    .any(|op| matches!(op, Operator::LocalSet { .. } | Operator::Call { .. }))
         })
-        .map(|body| core.imports.len() as u32 + u32::try_from(body).unwrap())
-        .expect("no function copies a range");
+        .count();
     assert!(
-        core.bodies.iter().any(|ops| {
-            i64_add_before_str_new(ops)
-                && ops.iter().any(
-                    |op| matches!(op, Operator::Call { function_index } if *function_index == copy_range),
-                )
-        }),
-        "the concatenation does not sum the part lengths in 64 bits"
+        i64_mem_copies >= 2,
+        "`str_append` and the inlined concatenation do not both sum part lengths in 64 bits \
+         (found {i64_mem_copies})"
     );
 
     // The normal path still prints the string.

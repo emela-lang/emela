@@ -140,8 +140,14 @@ pub enum LocalKind {
     /// call. Its parameters are [`LocalKind::Param`].
     Loop,
     /// The x of an effect alias `x <- E` (`[effect.use]`). It is not a value: each reference is
-    /// lowered to its own `use E` ([`Program::alias_uses`]).
+    /// lowered to its own `use E` ([`Program::alias_uses`]), or, as an argument of a call, to an
+    /// [`LocalKind::AliasArgument`].
     EffectAlias,
+    /// The h of the `with h = E { f(h) }` that a call `f(x)` with an effect alias x of E is
+    /// lowered to (`[effect.use]`, [`Program::aliased_call`]). It has the name of x, for messages,
+    /// but it is written nowhere: it has no name in scope, and its range is empty. A reference to
+    /// it has the range of the argument, and [`Program::refs`] has the alias there.
+    AliasArgument,
     /// Variables in the patterns of match and escape arms.
     ArmBinding,
 }
@@ -448,8 +454,9 @@ pub enum ExprKind {
         fields: Vec<Arg>,
         base: ExprId,
     },
-    /// `use X`. `effect` points to the effect; `args` are its type arguments (`use State[Int]`,
-    /// spec 8.1).
+    /// A reference to an effect alias `x <- X` ([`Program::alias_uses`]), or `use X` written as an
+    /// expression, which is an error (E4410, `[effect.use]`). `effect` points to the effect;
+    /// `args` are its type arguments (`State[Int]`, spec 8.1).
     Use {
         effect: Res,
         args: Vec<TypeId>,
@@ -515,6 +522,20 @@ pub struct WithItem {
     /// The generator that a `for` makes (`[fn.loop]`), not an item that is written. The `for` drops
     /// its result, so the type of the result need not be determined.
     pub of_for: bool,
+    /// The item, or the right of its `by`, opens its handler member through an effect alias, where
+    /// the effect may not be used by name (E4404, `[effect.use]`). It is read as one that opens the
+    /// member through the effect, which tells whether the help can suggest that.
+    pub through_alias: Option<ThroughAlias>,
+}
+
+/// See [`WithItem::through_alias`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThroughAlias {
+    /// The reference to the alias, where E4404 is reported.
+    pub alias: ExprId,
+    /// The effect or the label that the alias names, with its type arguments.
+    pub effect: DefId,
+    pub ty_args: Vec<TypeId>,
 }
 
 impl WithItem {
@@ -535,6 +556,7 @@ impl WithItem {
             by_cap: None,
             by_value: None,
             of_for: false,
+            through_alias: None,
         }
     }
 
@@ -1076,12 +1098,11 @@ pub struct Program {
     /// Paths to a handler member named through a label (`Audit.Open` inside an init,
     /// `[effect.label]`) → the label. The path resolves to the member of the label's base.
     pub member_labels: ArenaMap<ExprId, DefId>,
-    /// The `use E` expressions resolved at the call (`[effect.use]`): each reference `x` of an
-    /// effect alias `x <- E`, lowered to `use E` and recorded with `Some(x)`, and the receiver
-    /// `use E` of `(use E).op(...)` and `(use E).op`, recorded with `None` (the expansion
-    /// `{ h <- E; h.op(...) }`). Such a `use E` is not a capability value: it makes no root
-    /// (`[effect.escape]`), and `x.op` without a call resolves E each time it is called.
-    pub alias_uses: ArenaMap<ExprId, Option<LocalId>>,
+    /// The references to effect aliases (`[effect.use]`): each reference `x` of `x <- E` is lowered
+    /// to its own [`ExprKind::Use`] and recorded here with x. It is not a capability value: it
+    /// makes no root (`[effect.escape]`), and `x.op` without a call resolves E each time it is
+    /// called.
+    pub alias_uses: ArenaMap<ExprId, LocalId>,
     /// The right side E of each effect alias `x <- E` (`[effect.use]`), used or not: an alias
     /// itself has no expression.
     pub effect_aliases: Vec<EffectRef>,
@@ -1093,6 +1114,10 @@ pub struct Program {
     /// rest }⏎ _ -> { b } }`. The span of such a pattern is from `instead` to the end of its
     /// block, so the names of P, which are visible in the rest, are visible after it.
     pub instead_pats: ArenaMap<PatId, ()>,
+    /// The `scoped with` statements that a [`ExprKind::With`] was written as (Experimental
+    /// `scoped-with`, `[fn.block]`): the expression → the range of the statement, after which its
+    /// names are visible. The span of the expression goes on to the end of its body.
+    pub scoped_withs: ArenaMap<ExprId, TextRange>,
     /// The left side of a binding, or the pattern of an ensure statement → the expressions in it
     /// that are no patterns (E1111), without those inside another one. A line that is being
     /// written gives such a left side: `dbg(xs.` before a line `n = 1` is the binding
@@ -1392,6 +1417,26 @@ impl Program {
             }
         }
         out
+    }
+
+    /// The call that `expr` is lowered around, if `expr` is not a `with` that is written but the
+    /// one of a call with an effect alias as an argument (`[effect.use]`). A call here is a call
+    /// or a pipe.
+    pub fn aliased_call(&self, expr: ExprId) -> Option<ExprId> {
+        match &self.exprs[expr].kind {
+            ExprKind::With { handlers, body } if self.alias_argument(handlers).is_some() => {
+                Some(*body)
+            }
+            _ => None,
+        }
+    }
+
+    /// The first effect alias written as an argument, if `items` are those of the `with` of
+    /// [`Self::aliased_call`]: its name, with the item, whose span is the argument.
+    pub fn alias_argument<'a>(&'a self, items: &'a [WithItem]) -> Option<(&'a str, &'a WithItem)> {
+        let item = items.first()?;
+        let local = &self.locals[item.bind?];
+        (local.kind == LocalKind::AliasArgument).then_some((local.name.as_str(), item))
     }
 
     /// The operations of an effect. A label has those of its base (one level: the base of a

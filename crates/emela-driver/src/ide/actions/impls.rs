@@ -125,8 +125,15 @@ fn missing_methods(hir: &Program, item: &ImplItem) -> Vec<DefId> {
         .iter()
         .copied()
         .filter(|&def| {
-            matches!(hir.item(def), Some(Item::TraitFn(f)) if f.body.is_none())
-                && !item.fns.iter().any(|f| f.trait_fn == Res::Def(def))
+            // A trait function is required when it has no default body. The Prelude's
+            // built-in traits (Eq, Ord, Show) have no trait function items at all: their
+            // functions are required (#1647).
+            let required = match hir.item(def) {
+                Some(Item::TraitFn(f)) => f.body.is_none(),
+                None => true,
+                _ => false,
+            };
+            required && !item.fns.iter().any(|f| f.trait_fn == Res::Def(def))
         })
         .collect()
 }

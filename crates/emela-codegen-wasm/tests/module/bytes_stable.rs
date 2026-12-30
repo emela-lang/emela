@@ -47,8 +47,8 @@ fn main() {
   dbg("ab" == "ab")
 }
 "#,
-        13675,
-        0x21c5_1a88_cd8a_610b,
+        14321,
+        0x5152_3316_0168_ef63,
     ),
     (
         "lists_enums_strings",
@@ -82,8 +82,8 @@ fn main() {
   dbg(String.trim("  hi  "))
 }
 "#,
-        24918,
-        0x00de_8fac_ca24_3dcc,
+        25558,
+        0x0cc9_ca46_f304_8a9f,
     ),
     (
         "floats",
@@ -97,8 +97,8 @@ fn main() {
   dbg(Float.to_string(Float.parse("2.5") escape { ParseError(_) -> 0.0 }))
 }
 "#,
-        22890,
-        0x53e6_8a06_1e3a_639d,
+        23517,
+        0x8024_5b18_1de8_5005,
     ),
     (
         "platform_console",
@@ -108,12 +108,13 @@ import Std.Platform.{Platform}
 
 fn main() {
   with Platform() {
-    (use Console).print_line("platform")
+    console <- Console
+    console.print_line("platform")
   }
 }
 "#,
-        93943,
-        0x63f9_837f_feff_d458,
+        92154,
+        0x32b5_91e7_0eb7_ec9a,
     ),
     (
         "state_and_options",
@@ -122,9 +123,10 @@ import Std.State.{State}
 
 fn main() {
   (_, final) = State.run([], || {
-    st = use State[List[String]]
-    st.update(|xs| List.append(xs, ["x"]))
-    st.update(|xs| List.append(xs, ["y"]))
+    with st = State[List[String]] {
+      st.update(|xs| List.append(xs, ["x"]))
+      st.update(|xs| List.append(xs, ["y"]))
+    }
   })
   dbg(final)
   dbg(Int.parse("42"))
@@ -132,8 +134,8 @@ fn main() {
   dbg(String.from_code_point(65))
 }
 "#,
-        16985,
-        0x5ac7_fc2a_1c57_e250,
+        17530,
+        0xa37b_4c9b_5d8b_ebcb,
     ),
     (
         "numeric",
@@ -159,8 +161,8 @@ fn main() {
   dbg(Float.from_int(7) % Float.from_int(2) > 0.5)
 }
 "#,
-        13990,
-        0x60e9_06da_0f6a_cd03,
+        14600,
+        0x8478_e56f_a080_8e8d,
     ),
 ];
 
@@ -179,8 +181,8 @@ pub fn fails_with_an_error() -> Int fails Nope { half(3) }
 pub fn raises_a_defect() { panic("boom") }
 "#,
     &["passes", "fails_with_an_error", "raises_a_defect"],
-    89531,
-    0x04bc_9aa7_a8e6_7e2e,
+    88199,
+    0x87ba_7670_4012_7f7d,
 )];
 
 /// Compares each `(name, bytes, expected length, expected FNV-1a)` and fails once, listing the new
@@ -247,5 +249,5 @@ fn main() {
     );
     wasmparser::validate(&output.module).expect("the inline-array module is valid");
     // The C2 profitability rule changes the borrows of the call sites in this program.
-    check([("inline_array", output.module, 17042, 0x17d2_ef2c_c392_89f5)]);
+    check([("inline_array", output.module, 17665, 0x24c4_c34f_2bb2_91e9)]);
 }

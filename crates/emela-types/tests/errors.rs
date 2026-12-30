@@ -512,11 +512,13 @@ handler FakeKv: Kv {
 fn url() -> String fails Bad { fail Bad }
 
 fn live() -> String fails Bad {
-  with RemoteKv(url: url()) { (use Kv).get("a") }
+  kv <- Kv
+  with RemoteKv(url: url()) { kv.get("a") }
 }
 
 fn overridden() -> String {
-  with RemoteKv(url: url()), FakeKv { (use Kv).get("a") }
+  kv <- Kv
+  with RemoteKv(url: url()), FakeKv { kv.get("a") }
 }
 
 layer Failing {

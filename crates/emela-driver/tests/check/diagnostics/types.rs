@@ -3,7 +3,7 @@
 
 use emela_driver::{Location, Lower, Target, Typecheck, render};
 
-use super::{check_files, check_files_with_deprecated};
+use super::check_files;
 
 #[test]
 fn type_checking_reports_in_source_order() {
@@ -61,8 +61,7 @@ fn an_expression_in_place_of_a_pattern_is_only_e1111() {
     // The line, the code, the message and the notes of each diagnostic.
     let found = |text: &str| -> Vec<_> {
         let files = [("home/main.emel", text)];
-        let analysis =
-            check_files_with_deprecated(&files, "home/main.emel", &mut Typecheck::default());
+        let analysis = check_files(&files, "home/main.emel", &mut Typecheck::default());
         let of = |d: emela_driver::Diagnostic| {
             let Some(Location::Span(span)) = d.location else {
                 panic!("{d:?}");
@@ -136,7 +135,7 @@ fn an_expression_in_place_of_a_pattern_is_only_e1111() {
         ),
         (
             "fn f() {\n  log = use Log\n  »g(log).size = 1\n  log.write(\"a\")\n}\n",
-            vec!["W4401"],
+            vec!["E4410"],
         ),
     ] {
         assert_eq!(check(program), others, "{program}");
@@ -596,7 +595,7 @@ fn unhandled() -> Int {
 
 fn undeclared() {
   fn say() -> () uses {} {
-    log = use Log
+    log <- Log
     log.info("x")
   }
   say()
@@ -1559,6 +1558,225 @@ fn check_type_errors(src: &str, expected: &[(&str, &str)]) {
             "{d:?}"
         );
     }
+}
+
+/// [grammar.decl], [grammar.type] An empty `[]` is a syntax error at its `]`, and nothing is
+/// reported on top of it: not the count of the type arguments (E3101, E4008), and not what
+/// follows from an unknown type or effect. Each place is tried with a declaration that has type
+/// parameters and with one that has none.
+#[test]
+fn empty_brackets_are_only_a_syntax_error() {
+    let src = r#"import Std.State.{State}
+
+type Pair[A, B](a: A, b: B)
+
+type Point(x: Int)
+
+effect Clock {
+  fn now() -> Int
+}
+
+effect Hits of State[Int]
+
+effect Ticks of Clock
+
+handler Fixed: Clock {
+  fn now() { 1 }
+}
+
+handler Zero: State[Int] {
+  fn get() { 0 }
+  fn set(value) { () }
+  fn update(f) { () }
+}
+
+handler Memory[S](initial: S): State[S] {
+  init(initial: S) { Self(initial:) }
+  fn get() { self.initial }
+  fn set(value) { () }
+  fn update(f) { () }
+}
+
+layer App {
+  Memory[Int](initial: 0)
+  Fixed
+}
+
+fn size(xs: List[Int]) -> Int { xs.length() }
+
+fn left(pair: Pair[Int, Int]) -> Int { pair.a }
+
+fn across(point: Point) -> Int { point.x }
+
+fn next() -> Int uses { State[Int], Clock } {
+  state <- State[Int]
+  clock <- Clock
+  state.get() + clock.now()
+}
+
+fn hits() -> Int uses Hits {
+  hits <- Hits
+  hits.get()
+}
+
+fn ticks() -> Int uses Ticks {
+  ticks <- Ticks
+  ticks.now()
+}
+
+fn main() {
+  _ = size([1]) + left(Pair(a: 1, b: 2)) + across(Point(x: 1))
+  with App() { _ = next() }
+  with State[Int] by Zero, Clock by Fixed { _ = next() }
+  with Memory[Int](initial: 0), Fixed { _ = next() }
+  with Hits by Memory[Int](initial: 0), Ticks by Fixed { _ = hits() + ticks() }
+}
+"#;
+    let file = "home/main.emel";
+    let check = |src: &str| check_files(&[(file, src)], file, &mut Typecheck::default());
+    let analysis = check(src);
+    let diagnostics = render(&analysis.diagnostics, &analysis.sources, false);
+    assert!(analysis.diagnostics.is_empty(), "{diagnostics}");
+
+    let mut places: Vec<(usize, usize)> = Vec::new();
+    for list in ["[Int]", "[Int, Int]"] {
+        places.extend(src.match_indices(list).map(|(at, _)| (at, list.len())));
+    }
+    for head in [
+        "of Clock",
+        "handler Fixed: Clock",
+        "point: Point",
+        "[Int], Clock",
+        "clock <- Clock",
+        "[Int] by Zero, Clock",
+        "  Fixed",
+        "Clock by Fixed",
+        "(initial: 0), Fixed",
+        "Ticks by Fixed",
+    ] {
+        let at = src.find(head).unwrap_or_else(|| panic!("{head}"));
+        places.push((at + head.len(), 0));
+    }
+    assert_eq!(places.len(), 20);
+    for (at, len) in places {
+        let written = format!("{}[]{}", &src[..at], &src[at + len..]);
+        let analysis = check(&written);
+        let diagnostics = render(&analysis.diagnostics, &analysis.sources, false);
+        let codes: Vec<_> = analysis.diagnostics.iter().map(|d| d.code).collect();
+        assert_eq!(codes, [Some("E1102")], "{diagnostics}");
+    }
+}
+
+/// [effect.label], [effect.with] What an empty `[]` leaves unknown is not reported as an unused
+/// provider (W4201), however deep in a type argument it is, nor as type arguments that nothing
+/// determines (E4107). Both are still reported where the types are known, also next to an empty
+/// `[]` that has nothing to do with them.
+#[test]
+fn empty_brackets_and_what_is_inferred_from_them() {
+    let definitions = r#"import Std.State.{State}
+
+effect Repo[K, V] {
+  fn find(key: K) -> Option[V]
+}
+
+handler Table[K, V]: Repo[K, V] {
+  fn find(key) { None }
+}
+
+handler Fixed: Repo[Int, Int] {
+  fn find(key) { None }
+}
+
+effect Clock {
+  fn now() -> Int
+}
+
+handler Stopped: Clock {
+  fn now() { 0 }
+}
+
+handler Memory[S](initial: S): State[S] {
+  init(initial: S) { Self(initial:) }
+  fn get() { self.initial }
+  fn set(value) { () }
+  fn update(f) { () }
+}
+
+fn ints() -> () uses Repo[Int, Int] {
+  repo <- Repo[Int, Int]
+  _ = repo.find(1)
+}
+
+fn strings() -> () uses Repo[String, Int] {
+  repo <- Repo[String, Int]
+  _ = repo.find("a")
+}
+
+"#;
+    let file = "home/main.emel";
+    let nested = |provided: &str, used: &str| {
+        format!(
+            "fn main() {{\n  with State[{provided}] by Memory[List[Int]](initial: []) {{\n    \
+             state <- State[{used}]\n    _ = state.get()\n  }}\n}}\n"
+        )
+    };
+    let cases: Vec<(String, &[&str])> = vec![
+        // W4201.
+        (nested("List[Int]", "List[Int]"), &[]),
+        (nested("List[Int]", "List[]"), &["E1102"]),
+        (nested("List[]", "List[Int]"), &["E1102"]),
+        (
+            "fn main() {\n  with Clock by Stopped { () }\n}\n".to_owned(),
+            &["W4201"],
+        ),
+        (
+            "fn use_state() -> () uses State[List[]] { () }\n\n\
+             fn main() {\n  with Clock by Stopped, Memory[List[Int]](initial: []) { use_state() }\n}\n"
+                .to_owned(),
+            &["E1102", "W4201"],
+        ),
+        // E4107: nothing determines them, two effects fit, and an override. An item provides one
+        // of the two effects at most, so the other is E4301 whatever the type arguments are.
+        ("layer Bad {\n  Table\n}\n".to_owned(), &["E4107"]),
+        ("layer Bad {\n  Table[]\n}\n".to_owned(), &["E1102"]),
+        (
+            "layer Bad {\n  Table[]\n}\n\nlayer Other {\n  Table\n}\n".to_owned(),
+            &["E1102", "E4107"],
+        ),
+        ("fn main() { with Table { () } }\n".to_owned(), &["E4107"]),
+        ("fn main() { with Table[] { () } }\n".to_owned(), &["E1102"]),
+        (
+            "fn main() { with Table { ints()\n strings() } }\n".to_owned(),
+            &["E4107", "E4301"],
+        ),
+        (
+            "fn main() { with Table[] { ints() } }\n".to_owned(),
+            &["E1102"],
+        ),
+        (
+            "fn main() { with Table[] { ints()\n strings() } }\n".to_owned(),
+            &["E1102", "E4301"],
+        ),
+        (
+            "fn main() { with Fixed, Table { ints() } }\n".to_owned(),
+            &["E4107"],
+        ),
+        (
+            "fn main() { with Fixed, Table[] { ints() } }\n".to_owned(),
+            &["E1102"],
+        ),
+    ];
+    let mut wrong = String::new();
+    for (body, expected) in cases {
+        let src = format!("{definitions}{body}");
+        let analysis = check_files(&[(file, &src)], file, &mut Typecheck::default());
+        let codes: Vec<_> = analysis.diagnostics.iter().filter_map(|d| d.code).collect();
+        if codes != expected || codes.len() != analysis.diagnostics.len() {
+            let diagnostics = render(&analysis.diagnostics, &analysis.sources, false);
+            wrong += &format!("{body}\nexpected {expected:?}, got {codes:?}\n{diagnostics}\n");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
 }
 
 /// [trait.decl], [trait.impl] A default can call a required method. Overriding

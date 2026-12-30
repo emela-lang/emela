@@ -14,8 +14,9 @@ handler Fixed: State[Int] {
 }
 
 fn count() -> Int uses { State[Int], Log } {
-  st = use State[Int]
-  (use State[Int]).update(|n| n + 1)
+  st <- State[Int]
+  state <- State[Int]
+  state.update(|n| n + 1)
   st.get()
 }
 

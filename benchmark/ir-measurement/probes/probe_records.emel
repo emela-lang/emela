@@ -1,0 +1,48 @@
+import Std.Array.{Array}
+import Std.Console.{Console}
+import Std.Process.{Args, Process}
+
+type Pt(x: Float, y: Float, z: Float, w: Float)
+
+fn at(a: Array[Pt], i: Int) -> Pt {
+  Array.get(a, i) match {
+    Some(x) -> x
+    None    -> panic("out of range")
+  }
+}
+
+
+fn size_arg() -> Int uses { Args } {
+  args <- Args
+  args.get(0) match {
+    Some(s) -> Int.parse(s) escape { _ -> panic("bad number") }
+    None    -> 10
+  }
+}
+
+fn main() {
+  with Process() {
+    console <- Console
+      reps = size_arg()
+      n = 100000
+      a = Array.from_list(List.range(0, n).map(|i| Pt(x: Float.from_int(i) * 0.001, y: 1.0, z: 2.0, w: 3.0)))
+      total = loop go(r: 0, acc: 0.0) {
+        if r >= reps {
+          acc
+        } else {
+          moved = Array.map(a, |p| Pt(x: p.x + 0.25, y: p.y * 1.5, z: p.z, w: p.w))
+          s = loop go2(i: 0, s2: 0.0) {
+            if i < Array.size(moved) {
+              p = at(moved, i)
+              go2(i + 1, s2 + p.x * p.y + p.z * p.w)
+            } else {
+              s2
+            }
+          }
+          go(r + 1, acc + s)
+        }
+      }
+      console.print_line("#{total}")
+      ()
+  }
+}

@@ -103,12 +103,8 @@ fn run_main_on(
         }
     };
     let _ = std::fs::remove_dir_all(&options.out_dir);
-    // The programs may still write `use E` as an expression (W4401, deprecated).
     assert!(
-        analysis
-            .diagnostics
-            .iter()
-            .all(|d| matches!(d.code, Some(emela_driver::code::DEPRECATED_USE))),
+        analysis.diagnostics.is_empty(),
         "{target}: {:?}",
         analysis.diagnostics
     );
@@ -185,12 +181,8 @@ fn run_tests_on(
         ),
     };
     let _ = std::fs::remove_dir_all(&options.out_dir);
-    // The programs still write `use E` as an expression (W4401, deprecated).
     assert!(
-        analysis
-            .diagnostics
-            .iter()
-            .all(|d| d.code == Some(emela_driver::code::DEPRECATED_USE)),
+        analysis.diagnostics.is_empty(),
         "{target}: {:?}",
         analysis.diagnostics
     );
@@ -247,19 +239,25 @@ handler Inner: Name {
 
 handler Res: Name {
   init {
-    (use Console).print_line("init res")
+    console <- Console
+    console.print_line("init res")
     Self
   }
   fn name() { "res" }
-  release { (use Console).print_line("release res") }
+  release {
+    console <- Console
+    console.print_line("release res")
+  }
 }
 
 fn say(text: String) -> () uses { Console } {
-  (use Console).print_line(text)
+  console <- Console
+  console.print_line(text)
 }
 
 fn fetch(n: Int, ms: Int) -> Int uses { Clock, Console } {
-  (use Clock).sleep(ms)
+  clock <- Clock
+  clock.sleep(ms)
   say("fetched #{n}")
   n * 10
 }
@@ -394,11 +392,12 @@ fn tasks_get_the_handlers_outside_their_group(target: Target) {
 fn main() {
   with SystemConsole, Outer {
     with tasks = Tasks() {
-      outside = || say((use Name).name())
+      name <- Name
+      outside = || say(name.name())
       with Inner {
         a = tasks.start(outside)
-        b = tasks.start(|| say((use Name).name()))
-        say("body #{(use Name).name()}")
+        b = tasks.start(|| say(name.name()))
+        say("body #{name.name()}")
         a.join()
         b.join()
       }
@@ -497,16 +496,17 @@ fn main() {
       r <- Reader
       say("read #{r.read()}")
     }
+    clock <- Clock
     with GroupStarter, Tasks() {
       s <- Starter
       s.kick()
       tasks <- Tasks
-      _ = tasks.start(|| (use Clock).sleep(1))
-      (use Clock).sleep(10)
+      _ = tasks.start(|| clock.sleep(1))
+      clock.sleep(10)
     }
     with h = UsesDb(), bg = Task.Background(on_failure: report), RealDb() {
       bg.start(|| {
-        (use Clock).sleep(10)
+        clock.sleep(10)
         say("task reads #{h.get()}")
       })
       say("body ends")
@@ -557,7 +557,8 @@ fn main() {
           outer.start(|| first(turn, 3))
           with own = Tasks() { own.start(|| boom()).join() }
         })
-        (use Clock).sleep(1000)
+        clock <- Clock
+        clock.sleep(1000)
         0
       } escape { Boom -> -1 }
       say("inner #{inner}")
@@ -593,20 +594,21 @@ fn a_failing_task_interrupts_its_siblings(target: Target) {
             r##"
 fn main() {
   with SystemConsole, SystemClock {
+    clock <- Clock
     r = with tasks = Tasks() {
-      tasks.start(|| with Res() { (use Clock).sleep(1000) })
+      tasks.start(|| with Res() { clock.sleep(1000) })
       tasks.start(|| {
-        (use Clock).sleep(10)
+        clock.sleep(10)
         boom()
       })
-      (use Clock).sleep(1000)
+      clock.sleep(1000)
       say("not reached")
       1
     } escape { Boom -> -1 }
     say("group #{r}")
     v = with tasks = Tasks() {
-      tasks.start(|| with Res() { (use Clock).sleep(1000) })
-      (use Clock).sleep(10)
+      tasks.start(|| with Res() { clock.sleep(1000) })
+      clock.sleep(10)
       2
     }
     say("value #{v}")
@@ -639,23 +641,24 @@ fn later_failures_are_notes(target: Target) {
 fn main() {
   with SystemConsole, SystemClock {
     with tasks = Tasks() {
+      clock <- Clock
       tasks.start(|| {
-        (use Clock).sleep(10)
+        clock.sleep(10)
         panic("first")
       })
       tasks.start(|| {
         with Res() {
-          (use Clock).sleep(1000)
+          clock.sleep(1000)
         }
       })
-      (use Clock).sleep(1000)
+      clock.sleep(1000)
     }
   }
 }
 "##,
         )
         .replace(
-            "release { (use Console).print_line(\"release res\") }",
+            "release {\n    console <- Console\n    console.print_line(\"release res\")\n  }",
             "release { panic(\"second\") }",
         ),
         target,
@@ -802,8 +805,9 @@ fn main() {
     say(show(Exit.attempt(|| fetch(1, 1))))
     with tasks = Tasks() {
       with stop = Tasks() {
-        stop.start(|| with Res() { (use Clock).sleep(1000) })
-        (use Clock).sleep(10)
+        clock <- Clock
+        stop.start(|| with Res() { clock.sleep(1000) })
+        clock.sleep(10)
       }
       say("stopped")
       ok = tasks.start(|| 7)
@@ -849,7 +853,8 @@ fn main() {
         a = tasks.start(|| (d.take() escape { QueueClosed -> panic("closed") }) + 1)
         b = tasks.start(|| (d.take() escape { QueueClosed -> panic("closed") }) + 2)
         tasks.start(|| {
-          (use Clock).sleep(10)
+          clock <- Clock
+          clock.sleep(10)
           d.try_offer(40)
           d.try_offer(50)
         })
@@ -950,7 +955,8 @@ fn test_clock_runs_on_virtual_time(target: Target) {
              import Std.State.{State}\nimport Std.Instant.{Instant}\n",
             r##"
 fn at(text: String) -> () uses { Clock, Console } {
-  ms = Instant.to_unix_milliseconds((use Clock).now())
+  clock <- Clock
+  ms = Instant.to_unix_milliseconds(clock.now())
   say("#{text} at #{ms}")
 }
 
@@ -964,19 +970,20 @@ fn wakes_in_time_order() {
     State.run([], || {
       with TestConsole, TestClock {
         with tasks = Tasks() {
+          clock <- Clock
           tasks.start(|| {
-            (use Clock).sleep(30)
+            clock.sleep(30)
             at("a")
           })
           tasks.start(|| {
-            (use Clock).sleep(10)
+            clock.sleep(10)
             at("b")
           })
           tasks.start(|| {
-            (use Clock).sleep(10)
+            clock.sleep(10)
             at("c")
           })
-          (use Clock).sleep(40)
+          clock.sleep(40)
           at("body")
         }
       }
@@ -991,7 +998,8 @@ fn timeout_gives_up_at_once() {
   (r, end) = State.run(zero(), || {
     with TestClock {
       Task.timeout(60000, || {
-        (use Clock).sleep(3600000)
+        clock <- Clock
+        clock.sleep(3600000)
         1
       })
     }
@@ -1005,7 +1013,8 @@ fn timeout_returns_in_time() {
   (r, end) = State.run(zero(), || {
     with TestClock {
       Task.timeout(60000, || {
-        (use Clock).sleep(10)
+        clock <- Clock
+        clock.sleep(10)
         5
       })
     }
@@ -1018,13 +1027,14 @@ fn timeout_returns_in_time() {
 fn race_takes_the_earliest() {
   (r, end) = State.run(zero(), || {
     with TestClock {
+      clock <- Clock
       Task.race([
         || {
-          (use Clock).sleep(3600000)
+          clock.sleep(3600000)
           1
         },
         || {
-          (use Clock).sleep(10)
+          clock.sleep(10)
           2
         },
       ])

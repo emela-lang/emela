@@ -140,9 +140,18 @@ handler Constant[S](value: S): State[S] {
 }
 
 handler Pass[S]: State[S] {
-  fn get() { (use State[S]).get() }
-  fn set(value) { (use State[S]).set(value) }
-  fn update(f) { (use State[S]).update(f) }
+  fn get() {
+    state <- State[S]
+    state.get()
+  }
+  fn set(value) {
+    state <- State[S]
+    state.set(value)
+  }
+  fn update(f) {
+    state <- State[S]
+    state.update(f)
+  }
 }
 "#;
 
@@ -166,17 +175,25 @@ fn declaration() {
 fn items_of_with() {
     insta::assert_snapshot!(repo(
         r#"
-fn count() -> Int uses { State[Int] } { (use State[Int]).get() }
+fn count() -> Int uses { State[Int] } {
+  state <- State[Int]
+  state.get()
+}
 
-fn names() -> List[String] uses { State[List[String]] } { (use State[List[String]]).get() }
+fn names() -> List[String] uses { State[List[String]] } {
+  state <- State[List[String]]
+  state.get()
+}
 
 fn repo_test() -> Option[User] uses { Repo[UserId, User] } {
-  (use Repo[UserId, User]).find(UserId(n: 1))
+  repo <- Repo[UserId, User]
+  repo.find(UserId(n: 1))
 }
 
 handler UserService: Logger {
   fn info(msg) {
-    _ = (use Repo[UserId, User]).find(UserId(n: 1))
+    repo <- Repo[UserId, User]
+    _ = repo.find(UserId(n: 1))
     ()
   }
 }
@@ -185,7 +202,10 @@ effect Logger {
   fn info(msg: String) -> ()
 }
 
-fn log() -> () uses { Logger } { (use Logger).info("a") }
+fn log() -> () uses { Logger } {
+  logger <- Logger
+  logger.info("a")
+}
 
 fn from_init() { with Constant(value: 0) { count() } }
 
@@ -239,9 +259,15 @@ handler Empty[A]: State[List[A]] {
   fn update(f) { () }
 }
 
-fn ints() -> List[Int] uses { State[List[Int]] } { (use State[List[Int]]).get() }
+fn ints() -> List[Int] uses { State[List[Int]] } {
+  state <- State[List[Int]]
+  state.get()
+}
 
-fn strings() -> List[String] uses { State[List[String]] } { (use State[List[String]]).get() }
+fn strings() -> List[String] uses { State[List[String]] } {
+  state <- State[List[String]]
+  state.get()
+}
 
 handler Blank[A](xs: List[A]): Logger {
   init() { Self(xs: []) }
@@ -260,9 +286,15 @@ fn declared() -> () uses { State[Int] } { with Pass { () } }
 
 fn two_fit() { with Empty { (ints(), strings()) } }
 
-fn may_override() { with Fixed, Pass { (use State[Int]).get() } }
+fn may_override() {
+  state <- State[Int]
+  with Fixed, Pass { state.get() }
+}
 
-fn written_override() { with Fixed, Pass[Int] { (use State[Int]).get() } }
+fn written_override() {
+  state <- State[Int]
+  with Fixed, Pass[Int] { state.get() }
+}
 
 fn init_narrows() { with Constant(value: [1]) { (ints(), strings()) } }
 
@@ -293,7 +325,10 @@ layer Missing {
   InMemoryRepo
 }
 
-fn count() -> Int uses { State[Int] } { (use State[Int]).get() }
+fn count() -> Int uses { State[Int] } {
+  state <- State[Int]
+  state.get()
+}
 
 fn main() { State.run([], || with AppTest() { count() }) }
 "#
@@ -325,9 +360,15 @@ effect Hits of State[Int]
 
 effect Names of State[List[String]]
 
-fn hits() -> Int uses { Hits } { (use Hits).get() }
+fn hits() -> Int uses { Hits } {
+  hits2 <- Hits
+  hits2.get()
+}
 
-fn names() -> List[String] uses { Names } { (use Names).get() }
+fn names() -> List[String] uses { Names } {
+  names2 <- Names
+  names2.get()
+}
 
 fn from_label() { State.run(0, || with Hits by Pass { hits() }) }
 
@@ -435,7 +476,10 @@ type Opaque(n: Int)
 
 fn not_generic() { with Fixed[Int] { () } }
 
-fn too_many() { with Pass[Int, String] { (use State[Int]).get() } }
+fn too_many() {
+  state <- State[Int]
+  with Pass[Int, String] { state.get() }
+}
 
 fn unbound() { State.run([], || with InMemoryRepo[Opaque, User] { () }) }
 

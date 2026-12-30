@@ -1032,6 +1032,28 @@ mod tests {
     }
 
     #[test]
+    fn a_submodule_reserves_its_root_for_the_project() {
+        let fs = MemoryFs::new(["src/http/client.emel", "dep/src/lib.emel"]);
+        let (mut map, diagnostics) = collect_modules(&fs, Path::new("src"), false);
+        assert!(diagnostics.is_empty());
+        let client = map.lookup(&ModuleName::parse("Http.Client")).unwrap();
+        assert!(map.lookup(&ModuleName::parse("Http")).is_none());
+
+        let (dep, diagnostics) = map.add_package(
+            &fs,
+            "dep".into(),
+            "Http".into(),
+            Path::new("dep/src"),
+            false,
+        );
+        assert!(diagnostics.is_empty());
+        assert_eq!(map.package(dep).root, "Http2");
+        assert_eq!(map.lookup(&ModuleName::parse("Http.Client")), Some(client));
+        let lib = map.package(dep).lib.unwrap();
+        assert_eq!(map.lookup(&ModuleName::parse("Http2")), Some(lib));
+    }
+
+    #[test]
     fn a_taken_root_name_gets_the_next_free_number() {
         let fs = MemoryFs::new(["src/util.emel", "a/src/lib.emel", "b/src/lib.emel"]);
         let (mut map, _) = collect_modules(&fs, Path::new("src"), false);

@@ -179,6 +179,14 @@ pub struct Function {
     /// ([`heap::copy::compact`](crate::heap)) remaps them; [`heap::copy::empty_like`](crate::heap)
     /// copies the set for a copy that keeps the numbering.
     pub rc_local_bases: FxHashSet<VarId>,
+    /// Borrowed loop variables: counted [`Stmt::Loop`] parameters whose initial value stays alive
+    /// across the loop and whose every `recur` argument stays within the same immutable object
+    /// graph (views of the loop variable or its init). Reference counting leaves these loop
+    /// variables unowned and borrows their init and `recur` arguments, eliminating per-iteration
+    /// `dup`/`drop` pairs in read-only traversals (e.g. `Map.get`, `List.fold`).
+    ///
+    /// Keyed by variable IDs: `heap::copy::compact` remaps them and `empty_like` copies them.
+    pub borrowed_loop_vars: FxHashSet<VarId>,
     /// Heap IR, from [`Stage::DefectsExplicit`]: whether a call may come back with a pending
     /// defect, so that calls to it need a defect landing. External functions may (a host
     /// exception is a defect, spec 12.5).
@@ -250,6 +258,7 @@ impl Function {
             unpacks: FxHashMap::default(),
             reuse: FxHashMap::default(),
             rc_local_bases: FxHashSet::default(),
+            borrowed_loop_vars: FxHashSet::default(),
             defects: false,
             body: None,
             vars: Arena::new(),

@@ -257,7 +257,7 @@ impl Hints<'_> {
             return;
         }
         let scope = DisplayScope::of_local(self.program, local);
-        let ty = scope.shift_ty(ty);
+        let ty = scope.shift_ty(&crate::ide::hover::shown_ty(&self.program.hir, ty));
         let label = format!(
             ": {}",
             ty.display_with(&self.program.types.ty_table.cons, &scope.params)
@@ -265,12 +265,14 @@ impl Hints<'_> {
         self.push(data.span.range.end(), label, HintKind::Type);
     }
 
-    /// Calls including pipes. Nothing is shown if both are empty.
+    /// Calls including pipes. Nothing is shown if both are empty. A call with an effect alias as an
+    /// argument is the body of a `with` (`[effect.use]`), whose E and R are shown.
     fn call_effects(&mut self, expr: ExprId) {
         let hir = &self.program.hir;
         let e = &hir.exprs[expr];
+        let call = hir.aliased_call(expr).unwrap_or(expr);
         let is_call = matches!(
-            e.kind,
+            hir.exprs[call].kind,
             ExprKind::Call { .. }
                 | ExprKind::Binary {
                     op: BinaryOp::Pipe,
@@ -284,6 +286,7 @@ impl Hints<'_> {
         let empty = Row::empty();
         let errors = types.errors.get(expr).unwrap_or(&empty);
         let effects = types.effects.get(expr).unwrap_or(&empty);
+        let effects = crate::ide::hover::shown_row(hir, effects);
         if errors.is_empty() && effects.is_empty() {
             return;
         }
@@ -298,7 +301,7 @@ impl Hints<'_> {
             ));
         }
         if !effects.is_empty() {
-            let effects = scope.shift_row(effects);
+            let effects = scope.shift_row(&effects);
             parts.push(format!(
                 "uses {}",
                 effects.display_uses(cons, &scope.params)

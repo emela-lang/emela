@@ -152,7 +152,8 @@ effect Log {
 }
 
 fn fetch_user(id: Int) -> User fails NotFound uses { Users } {
-  (use Users).find(id)
+  users <- Users
+  users.find(id)
 }
 
 fn fetch_orders(id: Int) -> List[Order] {
@@ -226,7 +227,8 @@ effect Users {
 }
 
 fn load(id: Int) -> User fails NotFound uses { Users } {
-  (use Users).find(id)
+  users <- Users
+  users.find(id)
 }
 
 fn load_all(ids: List[Int]) {
@@ -324,7 +326,8 @@ fn boom() -> Int fails Boom { fail Boom }
 fn bust() -> Int fails Bust { fail Bust }
 
 fn crawl[E, R](tasks: use Tasks[E, { Log, R }], url: String) -> () {
-  tasks.start(|| (use Log).info(url))
+  log <- Log
+  tasks.start(|| log.info(url))
   ()
 }
 
@@ -377,9 +380,10 @@ effect Log {
 fn boom() -> Int fails Boom { fail Boom }
 
 fn guarded() -> () uses { Log } {
+  log <- Log
   Exit.attempt(|| boom()) match {
     Success(_) -> ()
-    Failure(cause) -> (use Log).info(Cause.to_string(cause))
+    Failure(cause) -> log.info(Cause.to_string(cause))
   }
 }
 
@@ -430,7 +434,8 @@ handler PostgresUsers: Users {
 fn main() {
   with tasks = Tasks() {
     with PostgresUsers {
-      tasks.start(|| (use Users).find(1))
+      users <- Users
+      tasks.start(|| users.find(1))
     }
     ()
   }
@@ -439,7 +444,8 @@ fn main() {
 fn fixed() -> () uses { Async } {
   with PostgresUsers {
     with tasks = Tasks() {
-      tasks.start(|| (use Users).find(1))
+      users <- Users
+      tasks.start(|| users.find(1))
       ()
     }
   }
@@ -447,7 +453,8 @@ fn fixed() -> () uses { Async } {
 
 fn same_with() -> () uses { Async } {
   with PostgresUsers, tasks = Tasks() {
-    tasks.start(|| (use Users).find(1))
+    users <- Users
+    tasks.start(|| users.find(1))
     ()
   }
 }
@@ -455,7 +462,8 @@ fn same_with() -> () uses { Async } {
 fn declared() -> () uses { Async } {
   with tasks = Tasks() {
     with PostgresUsers {
-      tasks.start(|| (use Users).find(1))
+      users <- Users
+      tasks.start(|| users.find(1))
     }
     ()
   }
@@ -463,14 +471,16 @@ fn declared() -> () uses { Async } {
 
 fn body_itself() -> () uses { Async } {
   with tasks = Tasks() {
-    (use Users).find(1)
+    users <- Users
+    users.find(1)
     ()
   }
 }
 
 fn test_started() {
   with tasks = Tasks() {
-    tasks.start(|| (use Users).find(1))
+    users <- Users
+    tasks.start(|| users.find(1))
     ()
   }
 }
@@ -587,7 +597,8 @@ effect Mine[E] {
 }
 
 fn wrapped() -> List[Int] uses { Wrap } {
-  (use Wrap).wrap(1)
+  wrap <- Wrap
+  wrap.wrap(1)
 }
 "#
     ));
@@ -612,7 +623,8 @@ fn boom() -> Int fails Boom { fail Boom }
 fn main() {
   with SystemConsole, tasks = Tasks() {
     tasks.start(|| {
-      tasks.start(|| (use Console).print_line("x"))
+      console <- Console
+      tasks.start(|| console.print_line("x"))
       ()
     })
     ()
@@ -663,7 +675,8 @@ fn by_name() -> Int uses { Console } {
     t.start(|| {
       u <- Tasks
       u.start(|| {
-        (use Console).print_line("x")
+        console <- Console
+        console.print_line("x")
         1
       }).join()
     }).join()
@@ -688,7 +701,7 @@ fn background() -> () {
 fn background_by_name() -> () {
   with Task.Background(on_failure: |_| ()) {
     s <- Spawn
-    s.start(|| (use Spawn).start(|| ()))
+    s.start(|| s.start(|| ()))
   }
 }
 
@@ -700,7 +713,8 @@ fn group_outside() -> Int {
 
 fn name_outside() -> Int {
   with Tasks() {
-    with inner = Tasks() { inner.start(|| (use Tasks).start(|| 1).join()).join() }
+    tasks <- Tasks
+    with inner = Tasks() { inner.start(|| tasks.start(|| 1).join()).join() }
   }
 }
 "#
@@ -760,7 +774,8 @@ effect Log {
 fn boom() -> () fails Boom { fail Boom }
 
 fn logged() {
-  with bg = Task.Background(on_failure: |cause| (use Log).warn(Cause.to_string(cause))) {
+  log <- Log
+  with bg = Task.Background(on_failure: |cause| log.warn(Cause.to_string(cause))) {
     bg.start(|| boom())
     1
   }
@@ -1229,10 +1244,38 @@ fn uses_self_group_layer() -> () {
 fn bound_uses_outer_group() -> Int {
   with Tasks[{}, {}]() {
     with t = Tasks[{}, { Tasks[{}, {}] }]() {
-      t.start(|| (use Tasks).start(|| 1).join()).join()
+      tasks <- Tasks
+      t.start(|| tasks.start(|| 1).join()).join()
     }
   }
 }
 "#
+    ));
+}
+
+/// An error raised by a task can carry a capability in its fields.
+/// The group's error set cannot contain its own capability (`[task.group]`).
+#[test]
+fn a_task_error_cannot_carry_its_own_group() {
+    let src = r#"
+import Std.Task.{Task, Tasks}
+
+error Leak(f: Task[Int])
+
+fn send() {
+  with tasks = Tasks() {
+    f = tasks.start(|| 1)
+    tasks.start(|| if True { fail Leak(f:) } else { 0 })
+    ()
+  }
+}
+"#;
+    let (p, _, errors) = resolve_main(src);
+    assert_eq!(errors, []);
+    let types = check_program_with(&p, &CheckOptions::default());
+    assert_eq!(types.diags.len(), 1, "{:?}", types.diags);
+    assert!(matches!(
+        &types.diags[0].kind,
+        emela_types::DiagnosticKind::CapabilityLeak { cap, .. } if cap == "tasks"
     ));
 }

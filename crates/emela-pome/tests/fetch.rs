@@ -43,6 +43,18 @@ fn downloads_from_the_proxy_and_checks_the_checksum_database() {
             .permissions()
             .readonly()
     );
+    // `[pome.fetch]`: on Windows only files are marked read-only, directories are not,
+    // so that the cache can be removed without `-Force` (#1614).
+    #[cfg(windows)]
+    {
+        assert!(
+            !std::fs::metadata(dir.join("src"))
+                .unwrap()
+                .permissions()
+                .readonly()
+        );
+        assert!(!std::fs::metadata(&dir).unwrap().permissions().readonly());
+    }
     assert!(fetcher.cache().checkpoint_file("sum.example.test").exists());
 
     // Building from the lock uses the cache and does not ask anyone.
@@ -268,4 +280,16 @@ fn selects_versions_over_the_proxy() {
         fetcher.versions(&p("github.com/acme/d")).unwrap(),
         [v("v1.1.0"), v("v1.3.0")]
     );
+}
+
+/// The version limit applies to the files (`[module.pome]`). The HTTP
+/// response also has to accommodate the archive headers and padding.
+#[test]
+fn archive_limits_are_in_mebibytes() {
+    use emela_pome::fetch::archive::{MAX_FILES, MAX_TREE_BYTES};
+    use emela_pome::fetch::transport::MAX_BODY_BYTES;
+    const MIB: u64 = 1 << 20;
+    assert_eq!(MAX_FILES, 10_000);
+    assert_eq!(MAX_TREE_BYTES, 32 * MIB);
+    assert_eq!(MAX_BODY_BYTES, 64 * MIB);
 }

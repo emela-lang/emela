@@ -76,6 +76,7 @@ impl Fixture {
         }
         let function = b.finish_external(External {
             bindings: Vec::new(),
+            pure: false,
         });
         self.m.add(function)
     }

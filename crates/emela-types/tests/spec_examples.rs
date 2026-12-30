@@ -715,10 +715,12 @@ import Std.Console.{Console}
 import Std.Process.{Args, Stdin, InvalidInput, Process, StdinFailure}
 
 fn quote(prefix: String) -> () fails InvalidInput | StdinFailure uses { Console, Stdin } {
-  (use Stdin).read_line() match {
+  stdin <- Stdin
+  stdin.read_line() match {
     None -> ()
     Some(line) -> {
-      (use Console).print_line("#{prefix}#{line}")
+      console <- Console
+      console.print_line("#{prefix}#{line}")
       quote(prefix)
     }
   }
@@ -726,7 +728,8 @@ fn quote(prefix: String) -> () fails InvalidInput | StdinFailure uses { Console,
 
 fn main() {
   with Process() {
-    prefix = (use Args).get(0) match {
+    args <- Args
+    prefix = args.get(0) match {
       Some(p) -> p
       None    -> "> "
     }
@@ -749,14 +752,17 @@ import Std.State.{State}
 
 fn main() {
   with Process() {
-    (use Stdout).print("Hello, ")
-    (use Stdout).print_line("alice!")
+    stdout <- Stdout
+    stdout.print("Hello, ")
+    stdout.print_line("alice!")
   }
 }
 
 fn greet(name: String) -> () uses { Stdout, Stderr } {
-  (use Stdout).print_line("Hello, #{name}!")
-  (use Stderr).print_line("greeted #{name}")
+  stdout <- Stdout
+  stdout.print_line("Hello, #{name}!")
+  stderr <- Stderr
+  stderr.print_line("greeted #{name}")
 }
 
 fn greets() -> Bool {
@@ -1119,8 +1125,8 @@ effect Clock {  # 補
 }
 
 fn greet(id: Int) {
-  log   = use Logger
-  users = use Users
+  log <- Logger
+  users <- Users
 
   user = users.find(id) match {  # 補: Option.or_fail はまだ同梱していない
     Some(u) -> u
@@ -1128,7 +1134,8 @@ fn greet(id: Int) {
   }
   log.info("hello #{user.name}")
 
-  (use Clock).sleep(1000)
+  clock <- Clock
+  clock.sleep(1000)
   user
 }
 "#
@@ -1187,11 +1194,12 @@ handler ReplicaDb: Db {  # 補
 
 fn main() {  # 補
   with PrimaryDb {
-    primary = use Db # a fixed value (deprecated)
-    with ReplicaDb {
-      db <- Db
-      db.query("...") # ReplicaDb
-      primary.execute("...") # PrimaryDb
+    with primary = Db { # a fixed value (deprecated)
+      with ReplicaDb {
+        db <- Db
+        db.query("...") # ReplicaDb
+        primary.execute("...") # PrimaryDb
+      }
     }
   }
 }
@@ -1264,8 +1272,10 @@ handler FixedClock: Clock {  # 補
 }
 
 fn greet(id: Int) {  # 補
-  (use Logger).info("hello")
-  (use Clock).now()
+  logger <- Logger
+  logger.info("hello")
+  clock <- Clock
+  clock.now()
 }
 
 fn run() {  # 補．ConsoleLogger だけでは Clock が残る
@@ -1367,12 +1377,14 @@ fn run[R](f: fn() -> () uses { Logger, R }) -> () uses { R } {
 }
 
 fn callers() {  # 補
+  logger <- Logger
   a = run(|| {
-    (use Logger).info("x")
-    (use Clock).now()
+    logger.info("x")
+    clock <- Clock
+    clock.now()
     ()
   })
-  b = run_hidden(|| (use Logger).info("y"))
+  b = run_hidden(|| logger.info("y"))
 }
 "#
     ));
@@ -1409,8 +1421,9 @@ handler InstantClock: Clock {  # 補
 }
 
 fn nap() {  # 補
-  (use Clock).sleep(1000)
-  (use Clock).now()
+  clock <- Clock
+  clock.sleep(1000)
+  clock.now()
 }
 
 fn real() { with SystemClock { nap() } }  # 補
@@ -1458,9 +1471,10 @@ fn run_pure(f: fn() -> Int uses {}) -> Int { f() }  # 補
 fn run_any(f: fn() -> Int) -> Int { f() }  # 補
 
 fn callers() {  # 補
-  a = run_any(|| { (use Logger).info("a")
+  logger <- Logger
+  a = run_any(|| { logger.info("a")
   1 })
-  b = run_pure(|| { (use Logger).info("b")
+  b = run_pure(|| { logger.info("b")
   1 })
   (a, b)
 }
@@ -1668,6 +1682,27 @@ pub handler FileLog: Log {
 #[test]
 fn spec_dyn_handler() {
     let (program, _, diagnostics) = common::resolve_main(DYN_HANDLER_EXAMPLE);
+    assert_eq!(diagnostics, []);
+    let types = emela_types::check_program(&program);
+    let found: Vec<_> = types.diags.iter().map(|d| &d.kind).collect();
+    assert!(found.is_empty(), "{found:?}");
+}
+
+/// `[fn.block]`: the example of `scoped with` (Experimental `scoped-with`), in a fn (補). It has no
+/// diagnostics.
+#[test]
+fn spec_scoped_with() {
+    let (program, _, diagnostics) = common::resolve_main(
+        "# experimental: scoped-with
+import Std.State.{State}
+fn example() -> Int {
+  scoped with hits = State(0)
+  hits.update(|n| n + 1)
+  scoped with misses = State(hits.get() * 10)
+  hits.get() + misses.get()
+}
+",
+    );
     assert_eq!(diagnostics, []);
     let types = emela_types::check_program(&program);
     let found: Vec<_> = types.diags.iter().map(|d| &d.kind).collect();

@@ -35,9 +35,15 @@ handler Tagged(tag: String): Log {
   fn log(msg) { print("#{self.tag}: #{msg}") }
 }
 
-fn a() { (use Log).log("from a") }
+fn a() {
+  log <- Log
+  log.log("from a")
+}
 
-fn b() { (use Log).log("from b") }
+fn b() {
+  log <- Log
+  log.log("from b")
+}
 
 fn c() {
   with Log by Audit { a() }
@@ -55,9 +61,10 @@ fn f() {
 }
 
 fn direct() {
-  log = use Audit
+  log <- Audit
   List.each(["x", "y"], log.log)
-  (use Debug).log("direct debug")
+  debug <- Debug
+  debug.log("direct debug")
 }
 
 fn main() {
@@ -88,12 +95,16 @@ effect Hits of State[Int]
 effect Misses of State[Int]
 
 fn count(hit: Bool) {
-  if hit { (use Hits).update(|n| n + 1) } else { (use Misses).update(|n| n + 1) }
+  hits <- Hits
+  misses <- Misses
+  if hit { hits.update(|n| n + 1) } else { misses.update(|n| n + 1) }
 }
 
 fn tally() -> (Int, Int) uses { Hits, Misses } {
   count(True)
   count(False)
   count(True)
-  ((use Hits).get(), (use Misses).get())
+  hits <- Hits
+  misses <- Misses
+  (hits.get(), misses.get())
 }

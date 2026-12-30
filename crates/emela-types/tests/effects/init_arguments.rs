@@ -35,20 +35,28 @@ handler FakeKv: Kv {
 }
 
 fn own_config() {
-  with EnvConfig, RemoteKv(url: (use Config).url()) { (use Kv).get("a") }
+  config <- Config
+  kv <- Kv
+  with EnvConfig, RemoteKv(url: config.url()) { kv.get("a") }
 }
 
 fn overridden() {
-  with RemoteKv(url: (use Config).url()), FakeKv { (use Kv).get("a") }
+  config <- Config
+  kv <- Kv
+  with RemoteKv(url: config.url()), FakeKv { kv.get("a") }
 }
 
 fn label() {
-  with AuditKv by RemoteKv(url: (use Config).url()) { (use AuditKv).get("a") }
+  audit_kv <- AuditKv
+  config <- Config
+  with AuditKv by RemoteKv(url: config.url()) { audit_kv.get("a") }
 }
 
 fn main() {
   with EnvConfig {
-    with EnvConfig, RemoteKv((use Config).url()) { (use Kv).get("a") }
+    config <- Config
+    kv <- Kv
+    with EnvConfig, RemoteKv(config.url()) { kv.get("a") }
   }
 }
 "#
@@ -83,11 +91,15 @@ layer Plain {
 }
 
 layer Impure {
-  RemoteKv(url: (use Config).url())
+  RemoteKv(url: {
+    config <- Config
+    config.url()
+  })
 }
 
 fn main() {
-  with Plain() { (use Kv).get("a") }
+  kv <- Kv
+  with Plain() { kv.get("a") }
 }
 "#
     ));
@@ -130,17 +142,19 @@ layer Missing {
 }
 
 fn f() {
-  with RemoteKv { (use Kv).get("a") }
-  with AuditKv by RemoteKv { (use AuditKv).get("a") }
-  with FakeKv() { (use Kv).get("a") }
-  with FakeKv(1) { (use Kv).get("a") }
-  with AppLive(1) { (use Kv).get("a") }
-  with AuditKv(1) by FakeKv { (use AuditKv).get("a") }
-  with RemoteKv("a") { (use Kv).get("a") }
-  with RemoteKv("a", 1, 2) { (use Kv).get("a") }
-  with RemoteKv(url: "a", tries: 1) { (use Kv).get("a") }
-  with RemoteKv("a", url: "b") { (use Kv).get("a") }
-  with RemoteKv(url: 1, retries: 1), FakeKv { (use Kv).get("a") }
+  kv <- Kv
+  with RemoteKv { kv.get("a") }
+  audit_kv <- AuditKv
+  with AuditKv by RemoteKv { audit_kv.get("a") }
+  with FakeKv() { kv.get("a") }
+  with FakeKv(1) { kv.get("a") }
+  with AppLive(1) { kv.get("a") }
+  with AuditKv(1) by FakeKv { audit_kv.get("a") }
+  with RemoteKv("a") { kv.get("a") }
+  with RemoteKv("a", 1, 2) { kv.get("a") }
+  with RemoteKv(url: "a", tries: 1) { kv.get("a") }
+  with RemoteKv("a", url: "b") { kv.get("a") }
+  with RemoteKv(url: 1, retries: 1), FakeKv { kv.get("a") }
 }
 "#
     ));
@@ -162,7 +176,8 @@ handler RemoteKv(url: String): Kv {
 }
 
 fn ok() {
-  with RemoteKv(url: "a") { (use Kv).get("a") }
+  kv <- Kv
+  with RemoteKv(url: "a") { kv.get("a") }
 }
 
 fn bad() {
@@ -197,13 +212,16 @@ handler TakesString(url: String): Kv {
 }
 
 fn closure() {
-  c = use Config
-  with LazyKv(url: || c.url()) { (use Kv).get("a") }
+  c <- Config
+  kv <- Kv
+  with LazyKv(url: || c.url()) { kv.get("a") }
 }
 
 fn value() {
-  c = use Config
-  with TakesString(url: c) { (use Kv).get("a") }
+  with c = Config {
+    kv <- Kv
+    with TakesString(url: c) { kv.get("a") }
+  }
 }
 "#
     ));
@@ -243,7 +261,8 @@ layer Missing {
 }
 
 fn main() {
-  with Missing() { (use Kv).get("a") }
+  kv <- Kv
+  with Missing() { kv.get("a") }
 }
 "#
     ));
@@ -283,8 +302,10 @@ handler Ticking: Clock {
     with Kept(k: |_| ()), Fast { 1 }
   }
   fn now() {
-    (use Clock).wait()
-    with Slow(ms: (use Clock).wait()), Fast { (use Kv).get("a") }
+    clock <- Clock
+    clock.wait()
+    kv <- Kv
+    with Slow(ms: clock.wait()), Fast { kv.get("a") }
     1
   }
 }

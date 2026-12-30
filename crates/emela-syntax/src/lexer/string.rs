@@ -156,6 +156,27 @@ fn error(start: usize, end: usize, code: DiagnosticCode, message: impl Into<Stri
 mod tests {
     use super::*;
 
+    #[test]
+    fn unicode_escape_stops_before_the_next_character_even_on_error() {
+        for (sequence, valid) in [
+            (r"\u{10ffff}", true),
+            (r"\u{110000}", false),
+            (r"\u{ab", false),
+        ] {
+            let src = format!("前{sequence}後");
+            let mut errors = Vec::new();
+            let end = escape(&src, "前".len(), &mut errors).unwrap();
+            assert_eq!(&src[end..], "後");
+            if valid {
+                assert!(errors.is_empty());
+            } else {
+                assert_eq!(errors.len(), 1);
+                assert_eq!(errors[0].code, DiagnosticCode::InvalidUnicodeEscape);
+                assert_eq!(&src[errors[0].range], sequence);
+            }
+        }
+    }
+
     /// Only the end of the body and the diagnostic ranges.
     fn scan(src: &str, start: usize) -> (usize, Vec<(u32, u32)>) {
         let (end, diagnostics) = scan_string_text(src, start);
@@ -164,6 +185,15 @@ mod tests {
             .map(|d| (d.range.start().into(), d.range.end().into()))
             .collect();
         (end, ranges)
+    }
+
+    #[test]
+    fn a_multibyte_body_stops_at_the_quote_at_an_absolute_byte_offset() {
+        let src = "  \"é\"";
+        let (end, diagnostics) = scan_string_text(src, 3);
+        assert!(diagnostics.is_empty());
+        assert_eq!(&src[3..end], "é");
+        assert_eq!(&src[end..], "\"");
     }
 
     #[test]

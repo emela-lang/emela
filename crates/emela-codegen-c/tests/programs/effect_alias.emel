@@ -1,7 +1,7 @@
-## `[effect.use]`, `[effect.with]`, `[type.rules]`: an effect alias `x <- E` and `(use E).op(...)`
-## reach the innermost handler of E at the time of the call. The R of an anonymous function or a
-## local fn is provided by the side that calls it, not by the withs around the place where it is
-## made. A capability value keeps referring to its handler.
+## `[effect.use]`, `[effect.with]`, `[type.rules]`: an effect alias `x <- E` reaches the
+## innermost handler of E at the time of the call. The R of an anonymous function or a local fn is
+## provided by the side that calls it, not by the withs around the place where it is made. The
+## capability of a named item `x = E` keeps referring to its handler.
 
 effect Greeter {
   fn greet(s: String) -> String
@@ -34,7 +34,8 @@ handler Named(name: String): Greeter {
 
 ## A closure made inside a with: the with does not provide Greeter to it.
 fn made_inside() -> fn(String) -> String uses { Greeter } {
-  with Plain { |s| (use Greeter).greet(s) }
+  greeter <- Greeter
+  with Plain { |s| greeter.greet(s) }
 }
 
 fn made_inside_alias() -> fn(String) -> String uses { Greeter } {
@@ -48,8 +49,7 @@ fn made_inside_alias() -> fn(String) -> String uses { Greeter } {
 fn made_inside_value() -> fn(String) -> String uses { Greeter } {
   with Plain {
     |s| {
-      v = use Greeter
-      v.greet(s)
+      with v = Greeter { v.greet(s) }
     }
   }
 }
@@ -57,7 +57,8 @@ fn made_inside_value() -> fn(String) -> String uses { Greeter } {
 ## A closure that calls a closure.
 fn calls_a_closure() -> fn() -> String uses { Greeter } {
   with Plain {
-    h = |s| (use Greeter).greet(s)
+    greeter <- Greeter
+    h = |s| greeter.greet(s)
     || h("nested")
   }
 }
@@ -65,7 +66,8 @@ fn calls_a_closure() -> fn() -> String uses { Greeter } {
 ## A local fn, used as a value.
 fn local_fn_value() -> fn(String) -> String uses { Greeter } {
   with Plain {
-    fn go(s: String) -> String { (use Greeter).greet(s) }
+    greeter <- Greeter
+    fn go(s: String) -> String { greeter.greet(s) }
     go
   }
 }
@@ -79,26 +81,29 @@ fn alias_op_value() -> fn(String) -> String uses { Greeter } {
 }
 
 fn in_place_op_value() -> fn(String) -> String uses { Greeter } {
-  with Plain { (use Greeter).greet }
+  greeter <- Greeter
+  with Plain { greeter.greet }
 }
 
 fn main() {
+  greeter <- Greeter
   with Plain {
     g <- Greeter
     _ = dbg(g.greet("1"))
-    fixed = use Greeter
-    fixed_op = fixed.greet
-    alias_op = g.greet
-    with Shout {
-      # resolved at the call: Shout; the capability value stays Plain
-      _ = dbg(g.greet("2"))
-      _ = dbg((use Greeter).greet("3"))
-      _ = dbg(fixed.greet("4"))
-      _ = dbg(alias_op("5"))
-      _ = dbg(fixed_op("6"))
+    with fixed = Greeter {
+      fixed_op = fixed.greet
+      alias_op = g.greet
+      with Shout {
+        # resolved at the call: Shout; the capability value stays Plain
+        _ = dbg(g.greet("2"))
+        _ = dbg(greeter.greet("3"))
+        _ = dbg(fixed.greet("4"))
+        _ = dbg(alias_op("5"))
+        _ = dbg(fixed_op("6"))
+      }
+      # a closure called inside the with that it is made in
+      _ = dbg(List.map(["7", "8"], |s| g.greet(s)))
     }
-    # a closure called inside the with that it is made in
-    _ = dbg(List.map(["7", "8"], |s| g.greet(s)))
   }
   with Shout {
     _ = dbg(made_inside()("a"))
@@ -117,5 +122,5 @@ fn main() {
     }
   }
   # the effect aliases inside an init are requirements of the handler
-  with Fixed, Named() { _ = dbg((use Greeter).greet("h")) }
+  with Fixed, Named() { _ = dbg(greeter.greet("h")) }
 }

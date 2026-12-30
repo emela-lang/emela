@@ -30,7 +30,8 @@ handler Tagged(tag: String): Log {
 
 handler Counter(start: Int): Count {
   init(start: Int) {
-    (use Log).log("counter from #{start}")
+    log <- Log
+    log.log("counter from #{start}")
     Self(start:)
   }
 
@@ -67,27 +68,30 @@ layer AppLive {
 fn main() {
   # Arguments are evaluated in the order the items are written, before any init runs, while
   # the inits run in the order of the dependencies (`[dyn.with]`).
+  count <- Count
+  log <- Log
   with Counter(start: number("one", 3)), Tagged(times: 2, tag: note("two")) {
-    (use Log).log("next #{(use Count).next()}")
+    log.log("next #{count.next()}")
   }
   with AppLive() {
-    (use Log).log("next #{(use Count).next()}")
+    log.log("next #{count.next()}")
   }
   # A handler listed after the layer overrides it, with its own arguments.
   with AppLive(), Tagged(tag: note("local"), times: 3) {
-    (use Log).log("next #{(use Count).next()}")
+    log.log("next #{count.next()}")
   }
   # The arguments of an overridden handler are not evaluated (`[effect.with]`).
   with Tagged(tag: note("skipped"), times: 4), Quiet {
-    (use Log).log("quiet")
+    log.log("quiet")
   }
   # `L by H(...)` (`[effect.label]`).
   with Audit by Tagged(tag: "audit", times: 5) {
-    (use Audit).log("audited")
+    audit <- Audit
+    audit.log("audited")
   }
   # A failing argument ends the `with` before any init runs: nothing is released.
   r = with Tagged(tag: note("first"), times: 6), Counter(start: bad("second")) {
-    (use Log).log("unreachable")
+    log.log("unreachable")
   } escape {
     Bad -> print("failed with Bad")
   }

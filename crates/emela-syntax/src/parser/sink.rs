@@ -173,6 +173,29 @@ mod tests {
     }
 
     #[test]
+    fn adjacent_tokens_advance_the_diagnostic_range_to_eof() {
+        let src = "\"雪\"+";
+        let tokens = lex(src).tokens;
+        let mut sink = super::Sink {
+            src,
+            tokens: &tokens,
+            pos: 0,
+            depth: 0,
+            builder: rowan::GreenNodeBuilder::new(),
+            diagnostics: Vec::new(),
+        };
+        sink.start_node(ROOT);
+        for token in &tokens {
+            assert_eq!(sink.error_range(), token.range);
+            sink.push_token();
+        }
+        assert_eq!(sink.error_range(), TextRange::empty(TextSize::of(src)));
+        sink.builder.finish_node();
+        let root = SyntaxNode::new_root(sink.builder.finish());
+        assert_eq!(root.text(), src);
+    }
+
+    #[test]
     fn 後から包んだ親が外側に開く() {
         let (tree, _) = run("a + b", |p| {
             let root = p.start();

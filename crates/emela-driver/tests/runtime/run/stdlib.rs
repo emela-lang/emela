@@ -18,8 +18,8 @@ import Std.Random.{Random, SystemRandom}
 
 fn draw(n: Int) {
   if n > 0 {
-    random = use Random
-    console = use Console
+    random <- Random
+    console <- Console
     console.print_line("#{random.int()} #{random.float()}")
     draw(n - 1)
   }
@@ -79,7 +79,8 @@ fn env_runs_through_handlers() {
 import Std.Env.{Env, SystemEnv}
 
 fn show(name: String) -> String {
-  (use Env).get(name) match {
+  env <- Env
+  env.get(name) match {
     Some(value) -> "#{name}=#{value}"
     None -> "#{name} is unset"
   }
@@ -91,13 +92,14 @@ handler FixedEnv: Env {
 
 fn main() {
   with SystemConsole, SystemEnv {
-    console = use Console
+    console <- Console
     console.print_line(show("EMELA_TEST_SET"))
     console.print_line(show("EMELA_TEST_EMPTY"))
     console.print_line(show("EMELA_TEST_UNSET"))
   }
   with SystemConsole, FixedEnv {
-    (use Console).print_line(show("EMELA_TEST_UNSET"))
+    console2 <- Console
+    console2.print_line(show("EMELA_TEST_UNSET"))
   }
 }
 "##,
@@ -127,13 +129,15 @@ import Std.Instant.{Instant}
 import Std.Duration.{Duration}
 
 fn elapsed(start: Instant) -> Duration uses { Clock } {
-  (use Clock).now() |> Instant.since(start)
+  clock <- Clock
+  clock.now() |> Instant.since(start)
 }
 
 fn main() {
   with SystemConsole, SystemClock {
-    c = use Console
-    start = (use Clock).now()
+    c <- Console
+    clock <- Clock
+    start = clock.now()
     d = elapsed(start)
     c.print_line(if Instant.to_unix_milliseconds(start) > 1700000000000 { "after 2023" } else { "before" })
     c.print_line(if Duration.to_milliseconds(d) >= 0 { "forward" } else { "backward" })
@@ -161,7 +165,7 @@ import Std.Instant.{Instant}
 import Std.Duration.{Duration}
 
 fn nap(clock_name: String, ms: Int) -> String uses { Clock } {
-  clock = use Clock
+  clock <- Clock
   start = clock.now()
   clock.sleep(ms)
   waited = Duration.to_milliseconds(clock.now() |> Instant.since(start))
@@ -170,7 +174,7 @@ fn nap(clock_name: String, ms: Int) -> String uses { Clock } {
 
 fn main() {
   with SystemConsole, SystemClock {
-    c = use Console
+    c <- Console
     c.print_line(nap("js", 50))
     List.map([30, 10, 20], |ms| nap("js #{ms}", ms)) |> List.map(c.print_line)
     c.print_line("done")
@@ -199,8 +203,10 @@ import Std.Clock.{Clock, SystemClock}
 
 fn main() {
   with SystemConsole, SystemClock {
-    (use Clock).sleep(-5)
-    (use Console).print_line("woke")
+    clock <- Clock
+    clock.sleep(-5)
+    console <- Console
+    console.print_line("woke")
   }
 }
 "##,
@@ -225,14 +231,15 @@ import Std.State.{State}
 error Boom
 
 fn count() -> Int uses { State[Int] } {
-  st = use State[Int]
+  st <- State[Int]
   st.update(|n| n + 1)
   st.get()
 }
 
 fn modify[S](f: fn(S) -> S fails {} uses {}) -> S uses { State[S] } {
-  (use State[S]).update(f)
-  (use State[S]).get()
+  state <- State[S]
+  state.update(f)
+  state.get()
 }
 
 fn twice[T](f: fn(T) -> T fails {} uses {}) -> T uses { State[T] } {
@@ -242,7 +249,8 @@ fn twice[T](f: fn(T) -> T fails {} uses {}) -> T uses { State[T] } {
 
 fn both() -> String uses { State[Int], State[String] } {
   n = modify(|n| n + 1)
-  (use State[String]).set("n=#{n}")
+  state <- State[String]
+  state.set("n=#{n}")
   twice(|s| String.append(s, "!"))
 }
 
@@ -250,7 +258,8 @@ fn peek() { modify(|x| x) }
 
 fn failing() -> Int fails Boom {
   (_, last) = State.run(1, || {
-    (use State[Int]).set(5)
+    state <- State[Int]
+    state.set(5)
     fail Boom
   })
   last
@@ -258,7 +267,7 @@ fn failing() -> Int fails Boom {
 
 fn main() {
   with SystemConsole {
-    c = use Console
+    c <- Console
     (n, last) = State.run(0, || count() + count())
     c.print_line("#{n} #{last}")
     ((s, inner), outer) = State.run(10, || State.run("", || both()))
@@ -293,12 +302,13 @@ import Std.Instant.{Instant}
 import Std.Duration.{Duration}
 
 fn greet(name: String) -> () uses { Console } {
-  (use Console).print_line("Hello, #{name}!")
-  (use Console).print_error_line("dropped")
+  console <- Console
+  console.print_line("Hello, #{name}!")
+  console.print_error_line("dropped")
 }
 
 fn elapsed() -> Duration uses { Clock } {
-  clock = use Clock
+  clock <- Clock
   start = clock.now()
   clock.sleep(1500)
   clock.sleep(-3)
@@ -315,7 +325,7 @@ fn main() {
   start = Instant.from_unix_milliseconds(Int64.from_int(1000))
   (d, end) = State.run(start, || with TestClock { elapsed() })
   with SystemConsole {
-    c = use Console
+    c <- Console
     c.print_line(String.join(lines, "|"))
     c.print_line("#{Duration.to_milliseconds(d)} #{Instant.to_unix_milliseconds(end)}")
   }
@@ -339,8 +349,10 @@ import Std.Clock.{Clock, SystemClock}
 import Std.State.{State}
 
 fn tick() -> () uses { State[Int], Clock } {
-  (use Clock).sleep(10)
-  (use State[Int]).update(|n| n + 1)
+  clock <- Clock
+  clock.sleep(10)
+  state <- State[Int]
+  state.update(|n| n + 1)
 }
 
 fn main() {
@@ -351,7 +363,8 @@ fn main() {
       List.map([1, 2, 3], |x| tick())
     }
   })
-  with SystemConsole { (use Console).print_line("#{n}") }
+  console <- Console
+  with SystemConsole { console.print_line("#{n}") }
 }
 "##,
     );
@@ -389,19 +402,24 @@ handler Three: Count {
 
 fn main() {
   with SystemConsole, Alice, Three {
-    State.run(use Name, || {
-      State.run(use Count, || {
-        n = (use State[use Name]).get()
-        c = (use State[use Count]).get()
-        (use Console).print_line("#{n.name()} #{c.count()}")
+    console <- Console
+    counts <- State[use Count]
+    names <- State[use Name]
+    with name = Name, count = Count {
+      State.run(name, || {
+        State.run(count, || {
+          n = names.get()
+          c = counts.get()
+          console.print_line("#{n.name()} #{c.count()}")
+        })
       })
-    })
-    State.run(use Name, || (use Console).print_line((use State[use Name]).get().name()))
-    State.run(use Count, || {
-      c = (use State[use Count]).get()
-      (use Console).print_line("#{c.count()}")
-    })
-    ()
+      State.run(name, || console.print_line(names.get().name()))
+      State.run(count, || {
+        c = counts.get()
+        console.print_line("#{c.count()}")
+      })
+      ()
+    }
   }
 }
 "##,
@@ -434,20 +452,25 @@ handler Word: Box[String] {
   fn get() { "word" }
 }
 
-fn word() -> String uses { State[use Box[String]], Box[String] } {
-  (use State[use Box[String]]).get().get()
+fn word(box: use Box[String]) -> String uses { State[use Box[String]] } {
+  state <- State[use Box[String]]
+  state.get().get()
 }
 
 fn main() {
   with SystemConsole, Seven, Word {
-    State.run(use Box[Int], || {
-      State.run(use Box[String], || {
-        n = (use State[use Box[Int]]).get().get()
-        (use Console).print_line("#{n} #{word()}")
+    console <- Console
+    with seven = Box[Int], text = Box[String] {
+      State.run(seven, || {
+        State.run(text, || {
+          state <- State[use Box[Int]]
+          n = state.get().get()
+          console.print_line("#{n} #{word(text)}")
+        })
       })
-    })
-    State.run(use Box[String], || (use Console).print_line(word()))
-    ()
+      State.run(text, || console.print_line(word(text)))
+      ()
+    }
   }
 }
 "##,
@@ -471,15 +494,17 @@ import Std.Instant
 import Std.State.{State}
 
 fn main() {
+  clock <- Clock
+  console <- Console
   with Platform() {
-    now = Instant.to_unix_milliseconds((use Clock).now())
-    (use Console).print_line("now > 0: #{now > Int64.from_int(0)}")
+    now = Instant.to_unix_milliseconds(clock.now())
+    console.print_line("now > 0: #{now > Int64.from_int(0)}")
   }
   start = Instant.from_unix_milliseconds(Int64.from_int(5))
-  (_, end) = State.run(start, || with Platform(), TestClock { (use Clock).sleep(10) })
-  (_, lines) = State.run([], || with Platform(), TestConsole { (use Console).print_line("x") })
+  (_, end) = State.run(start, || with Platform(), TestClock { clock.sleep(10) })
+  (_, lines) = State.run([], || with Platform(), TestConsole { console.print_line("x") })
   with Platform() {
-    (use Console).print_line("#{Instant.to_unix_milliseconds(end)} #{lines}")
+    console.print_line("#{Instant.to_unix_milliseconds(end)} #{lines}")
   }
 }
 "##,
@@ -509,7 +534,7 @@ fn float(s: String) -> String {
 
 fn main() {
   with SystemConsole {
-    c = use Console
+    c <- Console
     c.print_line(String.join(List.map(["42", "-7", "+3", "2147483647", "-2147483648"], int), " "))
     c.print_line(String.join(List.map(["", " 1", "1.0", "2147483648", "0x10", "-"], int), "|"))
     c.print_line(String.join(List.map(["1.5", "-0.25", "3", "1e+21", "Infinity", "NaN"], float), " "))
@@ -534,6 +559,49 @@ fn main() {
              abc\nabcd\n[1, 2, 3]\n7.0 -1\n5 16\n",
             ""
         )
+    );
+}
+
+#[test]
+fn int_and_int64_have_min_and_max_constants() {
+    // #683: `[lex.literal]` says core provides a constant such as `Int.MIN` for the least
+    // Int, which cannot be written as a literal. Like other core constants, they are
+    // imported by name.
+    let output = run_source(
+        "int-min-max",
+        r##"import Std.Console.{Console, SystemConsole}
+import Int.{MAX, MIN}
+
+fn main() {
+  with SystemConsole {
+    c <- Console
+    c.print_line(Int.to_string(MIN))
+    c.print_line(Int.to_string(MAX))
+  }
+}
+"##,
+    );
+    assert_eq!(
+        (output.code, text(&output.stdout), text(&output.stderr)),
+        (0, "-2147483648\n2147483647\n", "")
+    );
+    let output = run_source(
+        "int64-min-max",
+        r##"import Std.Console.{Console, SystemConsole}
+import Int64.{MAX, MIN}
+
+fn main() {
+  with SystemConsole {
+    c <- Console
+    c.print_line(Int64.to_string(MIN))
+    c.print_line(Int64.to_string(MAX))
+  }
+}
+"##,
+    );
+    assert_eq!(
+        (output.code, text(&output.stdout), text(&output.stderr)),
+        (0, "-9223372036854775808\n9223372036854775807\n", "")
     );
 }
 
@@ -581,7 +649,7 @@ fn main() {
     }
   })
   with SystemConsole {
-    c = use Console
+    c <- Console
     c.print_line(out)
     c.print_line(String.join(List.map(after.sent, |req| "#{method(req)} #{req.url} #{req.body}"), ", "))
     c.print_line(Request.encode_query([("q", "東 京"), ("a&b", "c=d"), ("page", "2")]))
@@ -724,7 +792,8 @@ fn picked(headers: List[(String, String)]) -> List[(String, String)] {
 }
 
 fn show(req: Request) -> String fails InvalidUrl | ConnectionFailed | ResponseNotText uses { Http } {
-  res = (use Http).send(req)
+  http <- Http
+  res = http.send(req)
   "#{res.status} #{picked(res.headers)} #{res.body}"
 }
 
@@ -739,7 +808,7 @@ fn attempt(req: Request) -> String uses { Http } {
 fn main() {
   base = "BASE"
   with Platform() {
-    c = use Console
+    c <- Console
     c.print_line(attempt(Request.new(Get, "#{base}/echo")))
     c.print_line(attempt(Request(body: "東京", ..Request.new(Post, "#{base}/echo")) |> Request.add_header("X-One", "1")))
     c.print_line(attempt(Request(body: "{}", ..Request.new(Post, "#{base}/echo")) |> Request.add_header("Content-Type", "application/json")))

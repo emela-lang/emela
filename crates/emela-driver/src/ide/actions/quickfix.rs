@@ -74,7 +74,7 @@ pub(super) fn quickfixes(
             }
             Some(code::EXTERNAL_USES_NOTHING) => uses_nothing_external(tree.syntax(), span.range),
             Some(code::RENAMED_IN_STD) => renamed_in_std(analysis, tree.syntax(), diagnostic, file),
-            Some(code::DEPRECATED_USE) => deprecated_use(tree.syntax(), diagnostic, span.range),
+            Some(code::USE_EXPRESSION) => use_expression(tree.syntax(), diagnostic, span.range),
             Some(code::SUSPEND_IMPL) => super::handlers::suspend_impl(
                 tree.syntax(),
                 span.range,
@@ -106,9 +106,9 @@ pub(super) fn quickfixes(
         if let Some((title, edits)) = edits {
             actions.push(fix(title, diagnostic, edits));
         }
-        if diagnostic.code == Some(code::DEPRECATED_USE)
+        if diagnostic.code == Some(code::USE_EXPRESSION)
             && let Some((title, edits)) =
-                bind_deprecated_use(program, module, tree.syntax(), diagnostic, span.range, text)
+                bind_use_expression(program, module, tree.syntax(), diagnostic, span.range, text)
         {
             actions.push(fix(title, diagnostic, edits));
         }
@@ -180,16 +180,16 @@ fn has_automatic_fix(diagnostic: &Diagnostic) -> bool {
                     | code::RENAMED_IN_STD
                     | code::HANDLER_NAME_AS_VALUE
                     | code::ITEM_WITHOUT_PARENS
-                    | code::DEPRECATED_USE
+                    | code::USE_EXPRESSION
                     | code::EXTERNAL_USES_NOTHING
             )
     })
 }
 
 fn fix(title: String, diagnostic: &Diagnostic, edits: Vec<Edit>) -> CodeAction {
-    // Of the fixes of W4401, only the one that writes an effect alias is automatic. The title tells
+    // Of the fixes of E4410, only the one that writes an effect alias is automatic. The title tells
     // it apart from the one that encloses statements in a `with`, which is manual.
-    let alias = diagnostic.code != Some(code::DEPRECATED_USE) || title.starts_with("Rewrite as `");
+    let alias = diagnostic.code != Some(code::USE_EXPRESSION) || title.starts_with("Rewrite as `");
     CodeAction {
         automatic: alias && has_automatic_fix(diagnostic),
         title,
@@ -369,14 +369,17 @@ fn renamed_in_std(
         .collect();
     ranges.sort_by_key(|r| r.start());
     ranges.dedup();
-    let mut edits: Vec<Edit> = Vec::new();
+    // For each range: the import it stands in (if any) and whether it is repeated there.
+    // The import already lists the new name, or another old name becomes it first.
+    let mut imports: Vec<Option<TextRange>> = Vec::with_capacity(ranges.len());
+    let mut repeated: Vec<bool> = Vec::with_capacity(ranges.len());
     for &range in &ranges {
         let token = root.token_at_offset(range.start()).right_biased()?;
         let import = token
             .parent_ancestors()
             .find(|n| n.kind() == SyntaxKind::IMPORT);
-        // The import already lists the new name, or another old name becomes it first.
-        let repeated = import.is_some_and(|import| {
+        imports.push(import.as_ref().map(|n| n.text_range()));
+        repeated.push(import.is_some_and(|import| {
             import
                 .descendants_with_tokens()
                 .filter_map(|e| e.into_token())
@@ -385,39 +388,98 @@ fn renamed_in_std(
                         || t.text_range().start() < range.start()
                             && ranges.contains(&t.text_range())
                 })
-        });
-        if !repeated {
+        }));
+    }
+    // Between the name at `from` and the next one, only commas and whitespace may stand.
+    let adjacent = |from: TextRange, to: TextRange| {
+        let Some(mut token) = root
+            .token_at_offset(from.start())
+            .right_biased()
+            .and_then(|t| t.next_token())
+        else {
+            return false;
+        };
+        loop {
+            if token.text_range() == to {
+                return true;
+            }
+            if !matches!(token.kind(), SyntaxKind::COMMA | SyntaxKind::WHITESPACE) {
+                return false;
+            }
+            let Some(next) = token.next_token() else {
+                return false;
+            };
+            token = next;
+        }
+    };
+    let is_name = |kind: SyntaxKind| {
+        matches!(
+            kind,
+            SyntaxKind::LOWER_NAME | SyntaxKind::TYPE_NAME | SyntaxKind::UPPER_NAME
+        )
+    };
+    let mut edits: Vec<Edit> = Vec::new();
+    let mut at = 0;
+    while at < ranges.len() {
+        let range = ranges[at];
+        if !repeated[at] {
             edits.push((range, new.to_owned()));
+            at += 1;
             continue;
         }
-        // With the comma and the spaces next to it, so that no two edits overlap.
-        let mut taken = range;
-        let mut seen_comma = false;
-        let mut next = token.next_token();
-        while let Some(t) = next {
-            match t.kind() {
-                SyntaxKind::COMMA if !seen_comma => seen_comma = true,
-                SyntaxKind::WHITESPACE => {}
-                _ => break,
-            }
-            taken = taken.cover(t.text_range());
-            next = t.next_token();
+        // A run of consecutive repeated names in one import is taken out with a single
+        // edit, so that no two edits overlap (#1297): with the comma after the run when a
+        // name follows it, otherwise with the comma before the run.
+        let mut last = at;
+        while last + 1 < ranges.len()
+            && repeated[last + 1]
+            && imports[last + 1] == imports[at]
+            && imports[at].is_some()
+            && adjacent(ranges[last], ranges[last + 1])
+        {
+            last += 1;
         }
-        if !seen_comma {
-            taken = range;
-            let mut prev = token.prev_token();
-            while let Some(t) = prev {
-                let comma = t.kind() == SyntaxKind::COMMA;
-                if !comma && t.kind() != SyntaxKind::WHITESPACE {
-                    break;
+        let first = ranges[at];
+        let run_last = ranges[last];
+        let mut following = None;
+        let mut token = root
+            .token_at_offset(run_last.start())
+            .right_biased()
+            .and_then(|t| t.next_token());
+        while let Some(t) = token {
+            if matches!(t.kind(), SyntaxKind::COMMA | SyntaxKind::WHITESPACE) {
+                token = t.next_token();
+            } else {
+                if is_name(t.kind()) {
+                    following = Some(t.text_range().start());
                 }
-                taken = taken.cover(t.text_range());
-                prev = if comma { None } else { t.prev_token() };
+                break;
             }
         }
+        let mut preceding = None;
+        let mut token = root
+            .token_at_offset(first.start())
+            .right_biased()
+            .and_then(|t| t.prev_token());
+        while let Some(t) = token {
+            if matches!(t.kind(), SyntaxKind::COMMA | SyntaxKind::WHITESPACE) {
+                token = t.prev_token();
+            } else {
+                if is_name(t.kind()) {
+                    preceding = Some(t.text_range().end());
+                }
+                break;
+            }
+        }
+        let taken = match (following, preceding) {
+            (Some(start), _) => TextRange::new(first.start(), start),
+            (None, Some(end)) => TextRange::new(end, run_last.end()),
+            (None, None) => TextRange::new(first.start(), run_last.end()),
+        };
         edits.push((taken, String::new()));
+        at = last + 1;
     }
-    Some((format!("Rename to `{new}`"), edits))
+    Some((format!("Write `{new}`"), edits))
 }
 
 /// The new name of an E2115 with one.
@@ -429,11 +491,11 @@ fn new_name(diagnostic: &Diagnostic) -> Option<&str> {
         .strip_suffix('`')
 }
 
-/// `x = use E` whose x is not only a receiver (W4401, `[lsp.code-action]`): the statements after
+/// `x = use E` whose x is not only a receiver (E4410, `[lsp.code-action]`): the statements after
 /// it, up to the end of its block, go into `with x = E { ... }`. This fix is applied only when
 /// it is chosen: x may leave the block, and then the result is E4405. It is not offered when no
 /// statement follows, nor when E lacks type arguments that a named item needs (E4008).
-fn bind_deprecated_use(
+fn bind_use_expression(
     program: &TypedProgram,
     module: ModuleId,
     root: &SyntaxNode,
@@ -474,9 +536,7 @@ fn bind_deprecated_use(
     let may_omit = ["Tasks", "Spawn"]
         .iter()
         .any(|name| hir.std_def("Task", name) == Some(def));
-    if hir.is_provided_by_host(def)
-        || (args.is_empty() && !item.type_params.is_empty() && !may_omit)
-    {
+    if args.is_empty() && !item.type_params.is_empty() && !may_omit {
         return None;
     }
     let binding = binding.syntax();
@@ -516,15 +576,15 @@ fn bind_deprecated_use(
     Some((format!("Bind `{name}` with `{head}`"), edits))
 }
 
-/// `use E` written as an expression (W4401, `[effect.use]`), rewritten to an effect alias when
+/// `use E` written as an expression (E4410, `[effect.use]`), rewritten to an effect alias when
 /// the help names one: name resolution gives that help only where the alias means the same.
 ///
 /// - `x = use E` -> `x <- E`.
-/// - `(use E).op(...)` -> `a.op(...)`, with `a <- E` inserted before the statement of the
-///   innermost block that contains it. An effect alias resolves at the call, so the call reaches
-///   the same handler wherever the alias is declared in the function. If the name is taken in the
-///   function, a number is added to it.
-fn deprecated_use(root: &SyntaxNode, diagnostic: &Diagnostic, range: TextRange) -> Option<Fix> {
+/// - `(use E).op(...)` and `use E.op(...)` -> `a.op(...)`, with `a <- E` inserted before the
+///   statement of the innermost block that contains it. An effect alias resolves at the call, so
+///   the call reaches the same handler wherever the alias is declared in the function. If the name
+///   is taken in the function, a number is added to it.
+fn use_expression(root: &SyntaxNode, diagnostic: &Diagnostic, range: TextRange) -> Option<Fix> {
     let help = diagnostic
         .notes
         .iter()
@@ -557,10 +617,11 @@ fn deprecated_use(root: &SyntaxNode, diagnostic: &Diagnostic, range: TextRange) 
             vec![(binding.text_range(), text)],
         ));
     }
-    let paren = use_expr
+    let receiver = use_expr
         .parent()
-        .filter(|p| p.kind() == SyntaxKind::PAREN_EXPR)?;
-    let stmt = paren.ancestors().find(|n| {
+        .filter(|p| p.kind() == SyntaxKind::PAREN_EXPR)
+        .unwrap_or(use_expr);
+    let stmt = receiver.ancestors().find(|n| {
         n.parent()
             .is_some_and(|p| p.kind() == SyntaxKind::BLOCK_EXPR)
     })?;
@@ -597,13 +658,13 @@ fn deprecated_use(root: &SyntaxNode, diagnostic: &Diagnostic, range: TextRange) 
     } else {
         format!("{name} <- {effect}{newline}{line}  ")
     };
-    // When the statement starts with `(use E)`, one edit does both, so that they do not touch.
-    let edits = if paren.text_range().start() == at {
-        vec![(paren.text_range(), format!("{inserted}{name}"))]
+    // When the statement starts with `use E`, one edit does both, so that they do not touch.
+    let edits = if receiver.text_range().start() == at {
+        vec![(receiver.text_range(), format!("{inserted}{name}"))]
     } else {
         vec![
             (TextRange::empty(at), inserted),
-            (paren.text_range(), name.clone()),
+            (receiver.text_range(), name.clone()),
         ]
     };
     Some((format!("Rewrite as `{name} <- {effect}`"), edits))

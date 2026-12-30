@@ -49,11 +49,13 @@ handler Pinging: Ping {
 
 fn main() {
   with SystemConsole {
-    console = use Console
-    console.print_line("start")
-    with Pinging {
-      n = (use Ping).ping()
-      console.print_line("#{n}")
+    with console = Console {
+      console.print_line("start")
+      with Pinging {
+        ping <- Ping
+        n = ping.ping()
+        console.print_line("#{n}")
+      }
     }
   }
 }
@@ -80,7 +82,8 @@ import Std.Clock.{Clock, SystemClock}
 
 fn main() {
   with SystemClock {
-    dbg((use Clock).now())
+    clock <- Clock
+    dbg(clock.now())
   }
 }
 "##,

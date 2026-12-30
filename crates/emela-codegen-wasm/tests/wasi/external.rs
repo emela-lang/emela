@@ -25,7 +25,8 @@ handler FromWasi: Randomish {
 
 fn main() {
   with FromWasi {
-    dbg((use Randomish).next())
+    randomish <- Randomish
+    dbg(randomish.next())
   }
 }
 "#,
@@ -58,7 +59,8 @@ handler WasmClock: Clock {
 }
 
 fn main() {
-  with WasmClock { dbg((use Clock).now()) }
+  clock <- Clock
+  with WasmClock { dbg(clock.now()) }
 }
 "#,
     )
@@ -96,8 +98,9 @@ handler WasmHost: Host {
 
 fn main() {
   with WasmHost {
-    (use Host).each(|_x| ())
-    (use Host).wait()
+    host <- Host
+    host.each(|_x| ())
+    host.wait()
   }
 }
 "#,
@@ -136,7 +139,8 @@ handler Hooked: Hook {
 
 fn main() {
   with Hooked {
-    (use Hook).stall()
+    hook <- Hook
+    hook.stall()
   }
 }
 "#,

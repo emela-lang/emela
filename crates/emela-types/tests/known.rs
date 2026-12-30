@@ -64,7 +64,8 @@ fn first(xs: List[Int]) -> Int {
 fn both() {
   with tasks = Tasks() {
     a = tasks.start(|| shown())
-    b = tasks.start(|| (use Clock).now())
+    clock <- Clock
+    b = tasks.start(|| clock.now())
     (a.join(), b.join())
   }
 }
@@ -72,8 +73,9 @@ fn both() {
 fn main() {
   with Platform() {
     both()
-    with Memory(start: 1) { dbg((use Store).load()) }
-    with Waits() { dbg((use Store).load()) }
+    store <- Store
+    with Memory(start: 1) { dbg(store.load()) }
+    with Waits() { dbg(store.load()) }
     dbg(Box(value: 1, names: ["x"]).reverse())
     x: String = first([])
   }

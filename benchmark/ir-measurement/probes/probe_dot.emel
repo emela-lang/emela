@@ -1,0 +1,45 @@
+import Std.Array.{Array}
+import Std.Console.{Console}
+import Std.Process.{Args, Process}
+
+fn at(a: Array[Float], i: Int) -> Float {
+  Array.get(a, i) match {
+    Some(x) -> x
+    None    -> panic("out of range")
+  }
+}
+
+fn dot_loop(a: Array[Float], b: Array[Float]) -> Float {
+  loop go(i: 0, acc: 0.0) {
+    if i < Array.size(a) { go(i + 1, acc + at(a, i) * at(b, i)) } else { acc }
+  }
+}
+
+
+fn size_arg() -> Int uses { Args } {
+  args <- Args
+  args.get(0) match {
+    Some(s) -> Int.parse(s) escape { _ -> panic("bad number") }
+    None    -> 10
+  }
+}
+
+fn main() {
+  with Process() {
+    console <- Console
+      reps = size_arg()
+      n = 100000
+      a = Array.from_list(List.range(0, n).map(|i| Float.from_int(i) * 0.001 + 1.0))
+      b = Array.from_list(List.range(0, n).map(|i| Float.from_int(i) * 0.002 + 0.5))
+      total = loop go(r: 0, acc: 0.0) {
+        if r >= reps {
+          acc
+        } else {
+          scaled = Array.map(a, |x| x * 1.5 + 0.25)
+          go(r + 1, acc + dot_loop(scaled, b))
+        }
+      }
+      console.print_line("#{total}")
+      ()
+  }
+}

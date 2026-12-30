@@ -14,6 +14,8 @@ pub(super) enum ArrayId {
     /// The array that the loop hands from turn to turn in this one of its variables. A turn passes
     /// on the array it got, with elements replaced, so its size never changes.
     Carried(usize),
+    /// An immutable `Bytes` value that stays the same while the loop runs.
+    Bytes(VarId),
 }
 
 /// A factor of a term.

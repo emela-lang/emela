@@ -1466,3 +1466,389 @@ fn provide(provide: Int) -> Int {
               (identifier))))
         (block
           (identifier))))))
+
+==================
+`Self` as the name of a type
+:error
+==================
+
+type Self(a: Int)
+
+---
+
+==================
+`Self` as the name of a type without fields
+:error
+==================
+
+type Self
+
+---
+
+==================
+`Self` as the name of an enum
+:error
+==================
+
+enum Self { Red }
+
+---
+
+==================
+`Self` as the name of an error
+:error
+==================
+
+error Self(id: Int)
+
+---
+
+==================
+`Self` as the name of an effect
+:error
+==================
+
+effect Self { fn get() -> Int }
+
+---
+
+==================
+`Self` as the name of a label
+:error
+==================
+
+effect Self of Log
+
+---
+
+==================
+`Self` in the underlying effect of a label
+:error
+==================
+
+effect Audit of Self
+
+---
+
+==================
+`Self` as the name of a handler
+:error
+==================
+
+handler Self: Log { fn get() { 1 } }
+
+---
+
+==================
+`Self` in the effect of a handler
+:error
+==================
+
+handler Fixed: Self { fn get() { 1 } }
+
+---
+
+==================
+`Self` as the name of a dyn handler
+:error
+==================
+
+dyn handler Self() -> Log { provide { fn get() { 1 } } }
+
+---
+
+==================
+`Self` as the name of a handler member
+:error
+==================
+
+effect Files { handler Self(): Log }
+
+---
+
+==================
+`Self` as the name of an inner handler
+:error
+==================
+
+handler Disk: Files { handler Self(): Log { fn get() { 1 } } }
+
+---
+
+==================
+`Self` as the name of a layer
+:error
+==================
+
+layer Self { Fixed }
+
+---
+
+==================
+`Self` as the name of a supply
+:error
+==================
+
+layer App { Self() }
+
+---
+
+==================
+`Self` as the name of a trait
+:error
+==================
+
+trait Self { fn show(self) -> String }
+
+---
+
+==================
+`Self` in the type of an impl
+:error
+==================
+
+impl Self: Show { fn show(self) { "" } }
+
+---
+
+==================
+`Self` in the trait of an impl
+:error
+==================
+
+impl Color: Self { fn show(self) { "" } }
+
+---
+
+==================
+`Self` as the name of a variant
+:error
+==================
+
+enum Color { Self }
+
+---
+
+==================
+`Self` as the name of a type parameter
+:error
+==================
+
+fn first[Self](a: Int) { a }
+
+---
+
+==================
+`Self` in a bound
+:error
+==================
+
+fn first[A: Eq + Self](a: A) { a }
+
+---
+
+==================
+`Self` as the name of a module
+:error
+==================
+
+import Self
+
+---
+
+==================
+`Self` as the name of a module in a path
+:error
+==================
+
+import Data.Self
+
+---
+
+==================
+`Self` as the name of an imported name
+:error
+==================
+
+import Data.{Self}
+
+---
+
+==================
+`Self` in a derived trait
+:error
+==================
+
+type Color(a: Int) derive Self
+
+---
+
+==================
+`Self` in an error set
+:error
+==================
+
+fn get() -> Int fails Self { 1 }
+
+---
+
+==================
+`Self` in an effect set
+:error
+==================
+
+fn get() -> Int uses { Self } { 1 }
+
+---
+
+==================
+`Self` in a capability type
+:error
+==================
+
+fn get(a: use Self) { a }
+
+---
+
+==================
+`Self` in a qualified type
+:error
+==================
+
+fn get(a: Data.Self) { a }
+
+---
+
+==================
+`Self` in a pattern
+:error
+==================
+
+fn get(a) { a match { Self(x) -> x } }
+
+---
+
+==================
+`Self` in an item of a with
+:error
+==================
+
+fn get() { with Self { 1 } }
+
+---
+
+==================
+`Self` in the source of an item of a with
+:error
+==================
+
+fn get() { with Log by Self { 1 } }
+
+---
+
+==================
+`Self` in an effect alias
+:error
+==================
+
+fn get() { log <- Self }
+
+---
+
+==================
+`Self` as the name of a constructor of a module
+:error
+==================
+
+fn get() { Data.Self }
+
+---
+
+==================
+Names that start with `Self`
+==================
+
+type Selfie(a: Int)
+
+type SelfSelf(a: Int)
+
+type Sel(a: Int)
+
+---
+
+(source_file
+  (type_declaration
+    name: (type_identifier)
+    fields: (field_list
+      (field
+        name: (identifier)
+        type: (type_reference
+          name: (type_identifier)))))
+  (type_declaration
+    name: (type_identifier)
+    fields: (field_list
+      (field
+        name: (identifier)
+        type: (type_reference
+          name: (type_identifier)))))
+  (type_declaration
+    name: (type_identifier)
+    fields: (field_list
+      (field
+        name: (identifier)
+        type: (type_reference
+          name: (type_identifier))))))
+
+==================
+Empty type parameters of a function
+:error
+==================
+
+fn emp[]() -> Int { 1 }
+
+---
+
+==================
+Empty type parameters of a type
+:error
+==================
+
+type Pair[](a: Int)
+
+---
+
+==================
+Empty type parameters of an enum
+:error
+==================
+
+enum Color[] { Red }
+
+---
+
+==================
+Empty type parameters of an effect
+:error
+==================
+
+effect Store[] { fn get() -> Int }
+
+---
+
+==================
+Empty type parameters of a handler
+:error
+==================
+
+handler Fixed[]: Log { fn get() { 1 } }
+
+---
+
+==================
+Empty type parameters of an impl
+:error
+==================
+
+impl Pair[]: Show { fn show(self) { "" } }
+
+---

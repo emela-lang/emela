@@ -49,8 +49,10 @@ handler Counter(n: Int): Store[Int] + Audit {
 }
 
 fn both() -> Int uses { Query, Execute } {
-  (use Execute).execute("x")
-  (use Query).query("y")
+  execute <- Execute
+  execute.execute("x")
+  query <- Query
+  query.query("y")
 }
 
 fn run_both() -> Int {
@@ -59,8 +61,10 @@ fn run_both() -> Int {
 
 fn counted() -> Int {
   with Counter() {
-    (use Audit).note("a")
-    (use Store[Int]).load()
+    audit <- Audit
+    audit.note("a")
+    store <- Store[Int]
+    store.load()
   }
 }
 "#));
@@ -188,7 +192,8 @@ fn requirements_on_its_own_effects() {
     insta::assert_snapshot!(run(r#"
 handler Logged: Query + Audit {
   fn query(sql) {
-    (use Audit).note(sql)
+    audit <- Audit
+    audit.note(sql)
     0
   }
   fn note(msg) { () }
@@ -199,11 +204,13 @@ handler Notes: Audit {
 }
 
 fn outer() -> Int uses { Audit } {
-  with Logged { (use Query).query("a") }
+  query <- Query
+  with Logged { query.query("a") }
 }
 
 fn wired() -> Int {
-  with Notes, Logged { (use Query).query("a") }
+  query <- Query
+  with Notes, Logged { query.query("a") }
 }
 "#));
 }
@@ -233,13 +240,16 @@ layer Fine {
 
 fn overridden() -> Int {
   with Plain, FixedQuery {
-    (use Execute).execute("a")
-    (use Query).query("b")
+    execute <- Execute
+    execute.execute("a")
+    query <- Query
+    query.query("b")
   }
 }
 
 fn from_layer() -> Int {
-  with Fine() { (use Query).query("c") }
+  query <- Query
+  with Fine() { query.query("c") }
 }
 "#));
 }
@@ -262,11 +272,13 @@ handler Notes: Audit + Execute {
 }
 
 fn replica() -> Int {
-  with Replica by Plain { (use Replica).query("a") }
+  replica2 <- Replica
+  with Replica by Plain { replica2.query("a") }
 }
 
 fn wrong() -> Int {
-  with Replica by Notes { (use Replica).query("a") }
+  replica <- Replica
+  with Replica by Notes { replica.query("a") }
 }
 "#));
 }

@@ -29,7 +29,7 @@ effect Store {
   fn del() -> () uses Db
 }
 
-# 本体の中の use は式．
+# 本体の中の use は句ではない（名前の解決が E4410 にする）．
 fn body() {
   use Log
   log = use Log

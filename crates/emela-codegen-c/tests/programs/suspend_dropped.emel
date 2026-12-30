@@ -32,7 +32,8 @@ handler Res(label: String): Name {
 }
 
 fn waits() -> Int uses { Wait, Name, Io } {
-  n = (use Wait).wait()
+  wait <- Wait
+  n = wait.wait()
   print("after wait #{n}")
   n
 }

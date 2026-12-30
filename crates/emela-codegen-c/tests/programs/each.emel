@@ -68,9 +68,10 @@ fn long() {
 }
 
 fn effects() {
-  log = use Log
-  List.each(["x", "y"], log.log)
-  Map.each(Map.from_list([("k", 1)]), |key, value| log.log("#{key}=#{value}"))
+  with log = Log {
+    List.each(["x", "y"], log.log)
+    Map.each(Map.from_list([("k", 1)]), |key, value| log.log("#{key}=#{value}"))
+  }
 }
 
 fn main() {
