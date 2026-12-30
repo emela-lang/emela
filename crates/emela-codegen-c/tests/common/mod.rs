@@ -261,21 +261,22 @@ fn shared_objects(flags: &[&str]) -> (PathBuf, PathBuf) {
         return paths.clone();
     }
 
-    // The objects are kept in the cache the processes share ([`cached`]), keyed by the sources,
-    // as nextest runs each test in its own process. The sources are written to a directory per
-    // process, so that no process reads a source another is still writing.
-    let dir = out_dir(&format!("shared-sources-{}", std::process::id()));
-    write_runtime(&dir);
-    std::fs::write(dir.join("helper.c"), HELPER).unwrap();
     let cc = cc().expect("checked by the caller");
     const BASE: [&str; 5] = ["-std=c11", "-fno-strict-aliasing", "-pthread", "-I.", "-c"];
-    let compile_object = |source: &str, stem: &str, contents: &[&str]| {
+    let compile_object = |source: &str, stem: &str, contents: Option<&str>| {
         let mut cache_key = vec![source];
         cache_key.extend(contents);
         cache_key.extend(RUNTIME_FILES.map(|(_, text)| text));
         cache_key.extend(BASE);
         cache_key.extend(flags);
         cached(stem, ".o", &cache_key, |path| {
+            // nextest starts a process per test. Only a cache miss needs sources,
+            // and concurrent compilers must not read each other's partial writes.
+            let dir = out_dir(&format!("shared-sources-{}", std::process::id()));
+            write_runtime(&dir);
+            if let Some(contents) = contents {
+                std::fs::write(dir.join(source), contents).unwrap();
+            }
             let output = Command::new(cc)
                 .args(BASE)
                 .args(flags)
@@ -293,8 +294,8 @@ fn shared_objects(flags: &[&str]) -> (PathBuf, PathBuf) {
         })
     };
     let paths = (
-        compile_object(RUNTIME_C_FILE, "runtime", &[]),
-        compile_object("helper.c", "helper", &[HELPER]),
+        compile_object(RUNTIME_C_FILE, "runtime", None),
+        compile_object("helper.c", "helper", Some(HELPER)),
     );
     objects.insert(key, paths.clone());
     paths
