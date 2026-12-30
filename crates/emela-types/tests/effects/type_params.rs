@@ -484,6 +484,65 @@ fn go[A](n: Int, x: A) -> Int {
     ));
 }
 
+/// Like `growing_type_arguments_in_a_group`, inside the sets of a function type that is itself the
+/// type argument of an effect, through a type parameter that stands for a function type, through
+/// the set of a parameter, and where a set also contains itself.
+#[test]
+fn growing_type_arguments_inside_sets_of_a_group() {
+    insta::assert_snapshot!(render(
+        r#"
+effect Sink[A] {
+  fn put(value: A) -> ()
+}
+
+effect Cell[A] {
+  fn keep(value: A) -> ()
+}
+
+fn sink[A](value: A) -> () uses { Sink[A] } {
+  s <- Sink[A]
+  s.put(value)
+}
+
+fn keep[A](value: A) -> () uses { Cell[A] } {
+  c <- Cell[A]
+  c.keep(value)
+}
+
+fn inside[T](x: T) -> () {
+  keep(|| sink(x))
+  deeper(x)
+}
+
+fn deeper[U](y: U) -> () { inside([y]) }
+
+fn kept[T](x: T) -> () {
+  keep(x)
+  wrapped(x)
+}
+
+fn wrapped[U](y: U) -> () { kept(|| sink(y)) }
+
+fn called(f: fn() -> ()) -> () {
+  keep(f)
+  recalled(f)
+}
+
+fn recalled(g: fn() -> ()) -> () { called(|| keep(g)) }
+
+fn there[T](x: T) -> () {
+  back([x])
+  keep(|| back(x))
+}
+
+fn back[U](y: U) -> () {
+  there([y])
+  sink(y)
+}
+"#
+    ));
+}
+
 /// Type arguments that change in a group, but not without end: they are swapped, go from one
 /// parameter to the next, are of a parameter that no effect names, are handled on the way, or are a
 /// deep type without a parameter.
