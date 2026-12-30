@@ -11,5 +11,5 @@ f: fn() -> () fails Missing uses { Files }
 `Open` InnerHandlerMismatch { handler: "Open", member: "Open", effect: "Files", reason: Params { params: "(path: String)", found: Some("(path: Int)") } }
 `Open` InnerHandlerMismatch { handler: "Open", member: "Open", effect: "Files", reason: Params { params: "(path: String)", found: None } }
 `Open` InnerHandlerMismatch { handler: "Open", member: "Open", effect: "Files", reason: Effect { expected: "ReadFile", found: "Console" } }
-`Files.Open` MemberOutsideInit { member: "Open", effect: "Files", kind: Init }
+`Files.Open` MemberOutsideInit { member: "Open", effect: "Files", kind: Init, through: Effect }
 `App` BoundLayer { layer: "App" }

@@ -884,6 +884,7 @@ impl Lower<'_, '_> {
                     let handler = self.r.def(def).name.clone();
                     let kind = DiagnosticKind::SelfOutsideInit {
                         handler,
+                        setup: self.in_setup,
                         parens: self.handler_parens,
                         member: self.handler_member,
                         owner: self.handler_owner.map(|e| self.r.def(e).name.clone()),
