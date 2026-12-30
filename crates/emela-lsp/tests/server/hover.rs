@@ -230,8 +230,9 @@ fn main() {
     client.shutdown();
 }
 
-/// `[lsp.hover]`: for an item without a name that opens a handler member, the line `capabilities: ...` names the handler member as written without its arguments
-/// (`Files.Open`, `fs.Open`, `Audit.Open` through a label).
+/// `[lsp.hover]`: for an item without a name that opens a handler member, the line
+/// `capabilities: ...` names the handler member as written without its arguments (`Files.Open`,
+/// `fs.Open`, `Audit.Open` through a label), also on the right of `by`.
 #[test]
 fn hover_names_handler_member_items() {
     let src = "effect ReadFile {
@@ -243,8 +244,6 @@ effect Files {
 }
 
 effect Audit of Files
-
-effect Source of ReadFile
 
 fn files() -> List[use ReadFile] uses { ReadFile } { [] }
 
@@ -261,7 +260,11 @@ fn open_in(fs: use Files) -> Int uses { Files, Audit } {
     r = files()
     List.length(r)
   }
-  a + b + c
+  d = with ReadFile by fs.Open(\"d\") {
+    s = files()
+    List.length(s)
+  }
+  a + b + c + d
 }
 ";
     let files = [("/app/Pome.toml", ""), ("/app/src/main.emel", src)];
@@ -271,24 +274,31 @@ fn open_in(fs: use Files) -> Int uses { Files, Audit } {
         other => panic!("{other:?}"),
     };
     assert_eq!(
-        text(client.hover("/app/src/main.emel", 16, 4)),
+        text(client.hover("/app/src/main.emel", 14, 4)),
         "```emela
 p: List[use ReadFile]
 capabilities: Files.Open
 ```"
     );
     assert_eq!(
-        text(client.hover("/app/src/main.emel", 20, 4)),
+        text(client.hover("/app/src/main.emel", 18, 4)),
         "```emela
 q: List[use ReadFile]
 capabilities: fs.Open
 ```"
     );
     assert_eq!(
-        text(client.hover("/app/src/main.emel", 24, 4)),
+        text(client.hover("/app/src/main.emel", 22, 4)),
         "```emela
 r: List[use ReadFile]
 capabilities: Audit.Open
+```"
+    );
+    assert_eq!(
+        text(client.hover("/app/src/main.emel", 26, 4)),
+        "```emela
+s: List[use ReadFile]
+capabilities: fs.Open
 ```"
     );
     client.shutdown();

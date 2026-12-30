@@ -188,7 +188,7 @@ pub fn describe(src: &str, cons: &TyCons, d: &TypeDiagnostic) -> String {
             "`{text}` integer literal `{literal}` out of range for `{}`",
             ty.display(cons)
         ),
-        DiagnosticKind::NonExhaustiveMatch { missing } => {
+        DiagnosticKind::NonExhaustiveMatch { missing, .. } => {
             format!(
                 "`{text}` non-exhaustive match: {} not covered",
                 missing.join(", ")

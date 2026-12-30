@@ -1609,7 +1609,7 @@ fn missing_variants_at_the_cutoff() {
             .filter(|d| d.span.is_some_and(|s| s.module == module));
         let d = local.next().expect("E3102");
         assert!(local.next().is_none());
-        let emela_types::DiagnosticKind::NonExhaustiveMatch { missing } = &d.kind else {
+        let emela_types::DiagnosticKind::NonExhaustiveMatch { missing, .. } = &d.kind else {
             panic!("expected E3102, got {d:?}");
         };
         assert_eq!(missing.len(), count.min(64));

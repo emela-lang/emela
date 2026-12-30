@@ -125,6 +125,73 @@ fn missing_arms_of_an_opaque_type_have_a_wildcard() {
     assert_clean(&apply(text, &actions[0]), &extra);
 }
 
+/// A pattern cannot name a handler (E4015, `[effect.handler]`), so the arms inserted for a match on
+/// its value have `_` in its place, also inside a tuple, a constructor or a list. They bring no
+/// E4015 of their own, make the match exhaustive, and none is redundant. The constructors of other
+/// types stay.
+#[test]
+fn missing_arms_do_not_name_a_handler() {
+    // The scrutinee, the arms written, the number of handler names in them, and the arms inserted.
+    let cases: [(&str, &str, usize, &[&str]); 8] = [
+        ("self", "", 0, &["_"]),
+        ("(self, True)", "(_, True) -> 1", 0, &["(_, False)"]),
+        ("self", "Counter(1, _) -> 1", 1, &["_"]),
+        ("self", "Counter(1, Some(2)) -> 1", 1, &["_"]),
+        (
+            "(self, True)",
+            "(Counter(1, _), True) -> 1",
+            1,
+            &["(_, False)", "(_, _)"],
+        ),
+        (
+            "(True, self)",
+            "(True, Counter(1, _)) -> 1\n      (False, Counter(_, None)) -> 2",
+            2,
+            &["(False, _)", "(True, _)"],
+        ),
+        (
+            "Some(self)",
+            "Some(Counter(1, _)) -> 1",
+            1,
+            &["Some(_)", "None"],
+        ),
+        (
+            "[self]",
+            "[Counter(1, _)] -> 1",
+            1,
+            &["[_]", "[]", "[_, _, ..]"],
+        ),
+    ];
+    for (scrutinee, written, names, inserted) in cases {
+        let text = format!(
+            "effect Counts {{\n  fn get() -> Int\n}}\n\nhandler Counter(n: Int, o: Option[Int]): Counts {{\n  init {{ Self(n: 0, o: None) }}\n\n  fn get() {{\n    {scrutinee} match {{\n      {written}\n    }}\n  }}\n}}\n"
+        );
+        let actions = fixes(&text, &format!("{scrutinee} match"), &[]);
+        assert_eq!(actions.len(), 1, "{text}");
+        assert_eq!(
+            actions[0].edits[0]
+                .1
+                .trim()
+                .lines()
+                .map(str::trim)
+                .collect::<Vec<_>>(),
+            inserted
+                .iter()
+                .map(|p| format!("{p} -> todo()"))
+                .collect::<Vec<_>>(),
+            "{text}"
+        );
+        // What is left is reported for the names that were written.
+        let (analysis, _, _) = checked(&apply(&text, &actions[0]), &[]);
+        let codes: Vec<_> = analysis.diagnostics.iter().map(|d| d.code).collect();
+        assert_eq!(
+            codes,
+            vec![Some(code::HANDLER_NAME_PATTERN); names],
+            "{text}"
+        );
+    }
+}
+
 /// The arms inserted for a match on consts of an opaque type make it exhaustive, and none of them is
 /// redundant: two constructors that cannot be written do not get an arm each, and a type with more
 /// than 64 of them leaves no other arm out.
@@ -791,7 +858,7 @@ fn old_lambdas_are_rewritten() {
     assert_clean(&edited, &[]);
 }
 
-/// A guard written after `if` (W1401) gets a quick fix that replaces `if` with `where`
+/// A guard written after `if` (E1406) gets a quick fix that replaces `if` with `where`
 /// (`[lsp.code-action]`), in a match arm and in an escape arm.
 #[test]
 fn guard_after_if_is_rewritten_as_where() {
@@ -799,7 +866,7 @@ fn guard_after_if_is_rewritten_as_where() {
     let actions = fixes(text, "if x", &[]);
     assert_eq!(actions.len(), 1);
     assert_eq!(actions[0].title, "Replace `if` with `where`");
-    assert_eq!(actions[0].diagnostics[0].code, Some("W1401"));
+    assert_eq!(actions[0].diagnostics[0].code, Some("E1406"));
     let edited = apply(text, &actions[0]);
     assert!(edited.contains("Some(x) where x > 0 -> x"), "{edited}");
     let actions = fixes(&edited, "if code", &[]);
@@ -1125,10 +1192,10 @@ fn items_without_parentheses_get_them() {
     }
 }
 
-/// W4001 and E4014 (`[lsp.code-action]`): the name of a handler written for its value inside its
+/// E4014 (`[lsp.code-action]`): the name of a handler written for its value inside its
 /// init becomes `Self`, and the `..x` of a record update becomes the fields not written, each read
-/// from x. No fix for a record update whose expression after `..` is not a name, nor for W4002.
-/// The rewritten program has no W4001 left.
+/// from x. No fix for a record update whose expression after `..` is not a name, nor for E4015.
+/// The rewritten program has no E4014 left.
 #[test]
 fn handler_names_are_rewritten_to_self() {
     let prelude = "effect Counts {\n  fn get() -> Int\n}\n\n";
@@ -1137,7 +1204,7 @@ fn handler_names_are_rewritten_to_self() {
         analysis
             .diagnostics
             .iter()
-            .filter(|d| d.code == Some(code::DEPRECATED_HANDLER_NAME_AS_VALUE))
+            .filter(|d| d.code == Some(code::HANDLER_NAME_AS_VALUE))
             .count()
     };
 
@@ -1148,6 +1215,10 @@ fn handler_names_are_rewritten_to_self() {
     let actions = fixes(&text, "Counter(n: 1", &[]);
     assert_eq!(actions.len(), 1);
     assert_eq!(actions[0].title, "Write `Self` in place of `Counter`");
+    assert_eq!(
+        actions[0].diagnostics[0].code,
+        Some(code::HANDLER_NAME_AS_VALUE)
+    );
     let edited = apply(&text, &actions[0]);
     assert!(edited.contains("init { Self(n: 1, m: 2) }"), "{edited}");
     assert_clean(&edited, &[]);
@@ -1193,7 +1264,7 @@ fn handler_names_are_rewritten_to_self() {
     );
     assert!(fixes(&text, "Counter(n: 2", &[]).is_empty());
 
-    // An inner handler (E4014).
+    // An inner handler.
     let text = "effect Files {\n  handler Open(path: String): Reader\n}\n\neffect Reader {\n  fn read() -> String\n}\n\nhandler Fs: Files {\n  handler Open(p: String): Reader {\n    init(path: String) { Open(p: path) }\n\n    fn read() { self.p }\n  }\n}\n".to_owned();
     let actions = fixes(&text, "Open(p: path)", &[]);
     assert_eq!(actions.len(), 1);
@@ -1208,7 +1279,7 @@ fn handler_names_are_rewritten_to_self() {
     );
     assert_clean(&edited, &[]);
 
-    // A pattern (W4002): no fix.
+    // A pattern (E4015): no fix.
     let text = format!(
         "{prelude}handler Counter(n: Int): Counts {{\n  init {{ Self(n: 1) }}\n\n  fn get() {{\n    self match {{\n      Counter(n:) -> n\n    }}\n  }}\n}}\n"
     );

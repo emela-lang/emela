@@ -364,7 +364,7 @@ impl Printer {
             .group()
     }
 
-    /// `"where" expr`. A guard written after `if` (W1401) is printed with `where`
+    /// `"where" expr`. A guard written after `if` (E1406) is printed with `where`
     /// (`[fmt.block]`); the arm measures the printed head, so the `->` are aligned after the
     /// rewrite.
     pub(super) fn guard(&mut self, node: &SyntaxNode) -> Doc {

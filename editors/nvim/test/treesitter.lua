@@ -173,7 +173,7 @@ expect("fn after()", '"a string"', "string")
 
 -- Files that must parse without errors: everything but the compiler's error cases, the
 -- statement-level lexer inputs, and the formatter's input in the old form of anonymous functions
--- (E1405).
+-- (E1405), and the parser's input with `use E` written as an expression (E4410).
 local files = vim.fn.globpath(root, "{examples,crates,tests}/**/*.emel", false, true)
 vim.list_extend(files, vim.fn.globpath(root, "{examples,crates,tests}/**/*.emelx", false, true))
 for _, path in ipairs(files) do
@@ -181,6 +181,7 @@ for _, path in ipairs(files) do
     and not path:find("/test_data/parser/markup/err_", 1, true)
     and not path:find("/test_data/lexer/", 1, true)
     and not path:find("/emela-fmt/test_data/old_lambdas.emel", 1, true)
+    and not path:find("/parser/ok/use_expression.emel", 1, true)
   then
     open(path)
     expect_no_errors()

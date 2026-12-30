@@ -115,6 +115,34 @@ fn 古い_impl_の頭の_for_は_e1402_だけになる() {
     assert!(parse.warnings().is_empty(), "{dump}");
 }
 
+/// A guard written after `if` is E1406 at `if` and nothing else, and its tree is that of a guard
+/// written after `where` but for the keyword (`[grammar.expr]`, `[diag.list]`).
+#[test]
+fn if_の後ろのガードは_e1406_で_where_として読む() {
+    let source = |keyword: &str| {
+        format!("fn f(o: Option[Int]) {{\n  o match {{ Some(x) {keyword} x > 0 -> x }}\n}}\n")
+    };
+    let old = source("if");
+    let parse_old = parse(&old);
+    let dump = parse_old.debug_dump();
+    let [error] = parse_old.diagnostics() else {
+        panic!("{dump}");
+    };
+    assert_eq!(error.code, DiagnosticCode::GuardAfterIf);
+    assert_eq!(error.code.as_str(), "E1406");
+    assert_eq!(&old[error.range], "if");
+    assert_eq!(error.message, "write `where` before a guard, not `if`");
+    assert_eq!(error.help.as_deref(), Some("write `where` instead of `if`"));
+    assert!(parse_old.warnings().is_empty(), "{dump}");
+    let kinds = |parse: &Parse| -> Vec<SyntaxKind> {
+        let nodes = parse.syntax().descendants();
+        nodes.map(|n| n.kind()).collect()
+    };
+    let new = parse(&source("where"));
+    assert!(new.diagnostics().is_empty(), "{}", new.debug_dump());
+    assert_eq!(kinds(&parse_old), kinds(&new));
+}
+
 /// `for` and `break` are reserved words (`[kw.reserved]`) with syntax of their own, and not names.
 /// `yield` is a name.
 #[test]

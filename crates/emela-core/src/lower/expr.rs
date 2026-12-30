@@ -23,9 +23,9 @@ struct Narrowed {
 }
 
 impl<'a> Lowerer<'a> {
-    /// A reference to an effect alias of X (`[effect.use]`). The handler of the innermost `with` providing X in the same
-    /// function, or else from the evidence table passed by the caller. For effects with type
-    /// arguments, the type arguments must match too (spec 8.1).
+    /// A reference to an effect alias of X (`[effect.use]`). The handler of the innermost `with`
+    /// providing X in the same function, or else from the evidence table passed by the caller. For
+    /// effects with type arguments, the type arguments must match too (spec 8.1).
     pub(super) fn use_(&mut self, id: ExprId, span: Span) -> Expr {
         let Some(Ty::Cap(tags, _)) = self.types.exprs.get(id) else {
             return self.unsupported("unresolved effect", span);
@@ -92,9 +92,8 @@ impl<'a> Lowerer<'a> {
     /// (`List.each(xs, log.info)`). Becomes a lambda that just calls it. The capability value is
     /// evaluated at the reference.
     ///
-    /// Through an effect alias, the handler is looked up when
-    /// the function value is called, in the table its caller passes (`[effect.use]`): the lambda
-    /// is `|a| x.op(a)`.
+    /// Through an effect alias, the handler is looked up when the function value is called, in the
+    /// table its caller passes (`[effect.use]`): the lambda is `|a| x.op(a)`.
     pub(super) fn op_value(&mut self, id: ExprId, base: ExprId, op: DefId, span: Span) -> Expr {
         let Some(Ty::Cap(tags, _)) = self.types.exprs.get(base).cloned() else {
             return self.unsupported("effect operation", span);
