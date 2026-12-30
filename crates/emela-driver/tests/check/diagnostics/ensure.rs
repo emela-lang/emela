@@ -20,9 +20,10 @@ fn rendered(manifest: &str, src: &str) -> String {
 const ENABLED: &str = "[experimental]\nensure = true\n";
 
 /// `[intro.experimental]`, `[diag.list]`: without the feature an ensure statement is E1109 at
-/// `ensure`, with the note and the help that enables it, and nothing else: its words are not W1001,
-/// its left side is not E1101 or E1111, and its instead block is not W3101. The other uses of the
-/// words are names with W1001, and the help of E3108 does not name `ensure`.
+/// `ensure`, with the note and the help that enables it, and nothing else: its words are not E1101
+/// or E1102, its left side is not E1101 or E1111, and its instead block is not W3101. The other
+/// uses of the words are those of reserved words (`[kw.future]`), and the help of E3108 does not
+/// name `ensure`.
 #[test]
 fn without_the_feature() {
     insta::assert_snapshot!(rendered(

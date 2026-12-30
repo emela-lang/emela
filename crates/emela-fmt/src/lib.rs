@@ -97,39 +97,20 @@ fn format_source(src: &str, width: usize, markup: bool) -> Result<String, Format
 /// Parses `src`, with the syntax errors that the formatter does not rewrite.
 ///
 /// The output depends only on the input (`[fmt]`), so the formatter is not told whether the
-/// feature `ensure` is enabled (`[intro.experimental]`). `ensure` and `instead` are reserved words
-/// with it and names without it (`[kw.future]`): the reading without errors is taken, and when
-/// both have errors, the one with fewer, whose errors are those of what was meant. A source with
-/// an ensure statement, which is E1109 as a whole without the feature, is meant to be read with
-/// it.
+/// feature `ensure` is enabled (`[intro.experimental]`), and reads every file with it. `ensure` and
+/// `instead` are reserved words without it as well (`[kw.future]`), so a file that has no syntax
+/// error without the feature has neither word, and has the same tree either way.
 fn read(src: &str, markup: bool) -> (Parse, Vec<Diagnostic>) {
-    let read_with = |features| {
-        let parse = emela_syntax::parse_with(src, features);
-        let errors: Vec<Diagnostic> = parse
-            .diagnostics()
-            .iter()
-            .filter(|d| !is_rewritten(d))
-            .cloned()
-            .collect();
-        (parse, errors)
-    };
-    let with_ensure = read_with(SyntaxFeatures {
+    let features = SyntaxFeatures {
         ensure: true,
         markup,
-    });
-    if with_ensure.1.is_empty() {
-        return with_ensure;
-    }
-    let without = read_with(SyntaxFeatures {
-        ensure: false,
-        markup,
-    });
-    let writes_ensure = (without.1.iter()).any(|d| d.code == DiagnosticCode::DisabledEnsure);
-    if !writes_ensure && without.1.len() < with_ensure.1.len() {
-        without
-    } else {
-        with_ensure
-    }
+    };
+    let parse = emela_syntax::parse_with(src, features);
+    let errors = (parse.diagnostics().iter())
+        .filter(|d| !is_rewritten(d))
+        .cloned()
+        .collect();
+    (parse, errors)
 }
 
 /// Strips trailing whitespace and ends the output with exactly one newline.

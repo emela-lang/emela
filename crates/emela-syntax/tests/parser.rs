@@ -272,18 +272,21 @@ proptest! {
         }
     }
 
-    /// Without the feature, `ensure` and `instead` are names (`[kw.future]`): a source without a
-    /// syntax error has the tree of the same source with other names in their place. So no
-    /// program is read as an ensure statement that was not one.
+    /// Without the feature, `ensure` and `instead` are reserved words without syntax
+    /// (`[kw.future]`): a source that has one of them has a syntax error.
     #[test]
-    fn 機能がなければ構文エラーのない入力の読み方は変わらない(
+    fn 機能がなければ_ensure_と_instead_のある入力は構文エラー(
         src in r##"(ensure |ensure|instead |instead|instead \{ |if |else |\{ |\}|\(|\)|= |== |a |\|x\| |\n|\n|1){0,16}"##
     ) {
         let src = format!("fn f() {{\n{src}\n}}\n");
-        let renamed = src.replace("ensure", "renamed").replace("instead", "another");
-        let (names, others) = (parse(&src), parse(&renamed));
-        if others.diagnostics().is_empty() {
-            prop_assert!(names.diagnostics().is_empty(), "{}", names.debug_dump());
+        let parse = parse(&src);
+        let reserved = parse
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|e| e.into_token())
+            .any(|t| t.kind() == SyntaxKind::RESERVED_KW);
+        if reserved {
+            prop_assert!(!parse.diagnostics().is_empty(), "{}", parse.debug_dump());
         }
     }
 }
@@ -325,13 +328,12 @@ fn match_inside_interpolation() {
 }
 
 /// [kw.reserved], [kw.future]: the whole word is reserved, not its prefixes.
-/// The names in the W1001 transition are still ordinary identifiers.
 #[test]
 fn reserved_field_names() {
     let words = "fn type enum error const trait impl effect handler layer import \
                  pub opaque suspend if else match where fail escape use with assert \
                  loop for break self as var return while let mut in do try catch \
-                 throw async defer macro mod";
+                 throw async defer macro mod finally continue null nil typeof ensure instead";
     for word in words.split_whitespace() {
         let bad = parse(&format!("type Box({word}: Int)\n"));
         assert!(!bad.diagnostics().is_empty(), "{word}");

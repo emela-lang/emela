@@ -480,23 +480,28 @@ fn main() {
     assert_eq!(codes, [Some("E1101"), Some("E1102"), Some("E1109")]);
 }
 
-/// Until 0.30, a word added to `[kw.future]` written as an identifier keeps its meaning and is
-/// W1001 at the word, with a help that names the release: in a declaration, a parameter, a
-/// field, a local and a use. The program has no error (`[kw.future]`, `[diag.list]`).
+/// A word of `[kw.future]` written as an identifier is E1101 where a name is expected and E1102
+/// where an expression is: in a declaration, a parameter, a field, a local and a use
+/// (`[diag.list]`).
 #[test]
-fn future_reserved_name_diagnostics() {
+fn future_reserved_word_diagnostics() {
     let analysis = check_files(
         &[(
             "home/main.emel",
             r#"type Box(nil: Int)
 
-fn typeof(finally: Int) -> Int {
-  null = Box(nil: finally)
-  null.nil
+fn typeof(a: Int) -> Int {
+  a
+}
+
+fn parameter(finally: Int) -> Int {
+  1
 }
 
 fn main() {
-  dbg(typeof(finally: 1))
+  null = 1
+  x = 1 + continue
+  y = x.ensure
   ()
 }
 "#,
@@ -504,7 +509,6 @@ fn main() {
         "home/main.emel",
         &mut Typecheck::default(),
     );
-    assert!(!analysis.has_errors());
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 

@@ -41,8 +41,9 @@ pub const MARKUP_EXTENSION: &str = "emelx";
 /// example) uses [`parse_file`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SyntaxFeatures {
-    /// [`ENSURE`]: `ensure` and `instead` are reserved words (`[kw.reserved]`). Without it, they
-    /// are names until 0.30 (W1001, `[kw.future]`), and an ensure statement is E1109.
+    /// [`ENSURE`]: `ensure` and `instead` are the words of an ensure statement (`[kw.reserved]`).
+    /// Without it, they are reserved words without syntax (`[kw.future]`), and an ensure statement
+    /// is E1109.
     pub ensure: bool,
     /// [`MARKUP`]: the source is that of a `.emelx` file. A project that does not enable the
     /// feature has no such file (`[module.name]`), so this does not say whether it does.
@@ -132,7 +133,7 @@ pub fn parse_with(src: &str, features: SyntaxFeatures) -> Parse {
     parser::root(&mut p);
     let (green, mut parse_diagnostics) = parser::build(src, &lexed.tokens, p.finish());
     let root = SyntaxNode::new_root(green.clone());
-    parse_diagnostics.extend(validation::validate(&root, src, &lexed.tokens, features));
+    parse_diagnostics.extend(validation::validate(&root, features));
     // Parser and validation diagnostics are sorted by position, keeping emission order for ties.
     parse_diagnostics.sort_by_key(|d| (d.range.start(), d.range.end()));
     let (warnings, parse_diagnostics): (Vec<_>, Vec<_>) = parse_diagnostics
