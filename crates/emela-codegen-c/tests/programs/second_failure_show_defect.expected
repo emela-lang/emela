@@ -1,0 +1,7 @@
+exit: 0
+--- stdout
+--- stderr
+"released"
+"defect: first\nnote: another task also failed: defect: show panicked"
+123
+"end"

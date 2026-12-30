@@ -173,6 +173,10 @@ macro_rules! on_targets {
     };
 }
 
+/// After the macro, which it uses.
+#[cfg(unix)]
+mod command;
+
 fn assert_tests_pass(name: &str, source: &str, target: &str) {
     let project = Project::new(name, source);
     let out = project.run(&["test", "--target", target], b"");
@@ -371,6 +375,84 @@ fn open_stdin_does_not_keep_the_program_running(target: &str) {
         (Some(0), "Some(\"first\")\n".into()),
         "{target}: {}",
         text(&out.stderr)
+    );
+}
+
+on_targets!(lines_longer_than_a_read_are_whole, js, native);
+
+/// Lines of different lengths and contents, some longer than what one read gives (64 KiB). What is
+/// left of a read moves to the front of the buffer, and the search for the end of a line goes on
+/// from where it was.
+fn lines_longer_than_a_read_are_whole(target: &str) {
+    let project = Project::new("long-lines", include_str!("process/quote.emel"));
+    let built = project.run(&["build", "--target", target], b"");
+    assert!(built.status.success(), "{target}: {}", text(&built.stderr));
+
+    let lengths = [
+        3, 70_000, 0, 65_535, 1, 65_536, 200_000, 5, 131_071, 40, 300_000, 7,
+    ];
+    let lines: Vec<String> = lengths
+        .iter()
+        .enumerate()
+        .map(|(i, length)| {
+            let mut line = String::new();
+            while line.len() < *length {
+                line += &format!("{i}・{}", line.len());
+            }
+            line
+        })
+        .collect();
+    let input = lines.join("\n");
+    let mut child = project
+        .built_command(target, &["# "])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    // The program writes while it reads, so the input is written beside the reading of the output.
+    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
+    let out = child.wait_with_output().unwrap();
+    writer.join().unwrap().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{target}: {}",
+        text(&out.stderr)
+    );
+    let stdout = text(&out.stdout);
+    let read: Vec<&str> = stdout.lines().collect();
+    assert_eq!(read.len(), lines.len(), "{target}");
+    for (i, (read, line)) in read.iter().zip(&lines).enumerate() {
+        assert!(
+            read.strip_prefix("# ") == Some(line),
+            "{target}: line {i} of {} bytes was read as {} bytes",
+            line.len(),
+            read.len() - 2
+        );
+    }
+}
+
+/// The buffer of SystemStdin on JS is as long as the longest line needs, not as long as the input:
+/// what has been read is not kept. The end of a long line is looked for once in each byte.
+#[test]
+fn the_stdin_buffer_on_js_does_not_grow_with_the_input() {
+    let project = Project::new("stdin-buffer", include_str!("process/quote.emel"));
+    let built = project.run(&["build", "--target", "js"], b"");
+    assert!(built.status.success(), "{}", text(&built.stderr));
+    let script = project.dir.join("stdin_buffer.mjs");
+    std::fs::write(&script, include_str!("process/stdin_buffer.mjs")).unwrap();
+    let out = Command::new(emela_driver::js_host_program())
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert_eq!(
+        (text(&out.stdout), text(&out.stderr)),
+        (
+            "100000 lines, short arrays\na line of 1048576 bytes, searched once\n".into(),
+            "".into()
+        )
     );
 }
 
@@ -588,6 +670,101 @@ fn run_until_stdout_closes(
     command.extend_from_slice(args);
     let command = project.emela(&command.iter().map(std::ffi::OsStr::new).collect::<Vec<_>>());
     run_command_until_stdout_closes(command, target, &format!("{args:?}"))
+}
+
+#[cfg(unix)]
+on_targets!(streams_closed_at_the_start_do_not_matter, js, native);
+
+/// A program that is started with standard streams closed (`<&-` in a shell) reads an empty input, and
+/// what it writes to them is discarded.
+#[cfg(unix)]
+fn streams_closed_at_the_start_do_not_matter(target: &str) {
+    let project = Project::new(
+        "closed-streams",
+        include_str!("process/closed_streams.emel"),
+    );
+    let out = project.run(&["run", "--target", target], b"");
+    assert_eq!(
+        text(&out.stdout),
+        "None\n",
+        "{target}: {}",
+        text(&out.stderr)
+    );
+
+    let program = project.built_command(target, &[]);
+    for closed in 0..8 {
+        let is_open = |fd: u32| closed & (1 << fd) == 0;
+        let redirects: String = (0..3)
+            .filter(|&fd| !is_open(fd))
+            .map(|fd| format!(" {fd}>&-"))
+            .collect();
+        let child = Command::new("sh")
+            .args(["-c", &format!("exec \"$0\" \"$@\"{redirects}")])
+            .arg(program.get_program())
+            .args(program.get_args())
+            .current_dir(&project.dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let out = wait(child, Duration::from_secs(60), target);
+        let written = |fd: u32, text: &str| {
+            if is_open(fd) {
+                text.into()
+            } else {
+                String::new()
+            }
+        };
+        assert_eq!(
+            (out.status.code(), text(&out.stdout), text(&out.stderr)),
+            (Some(0), written(1, "None\n"), written(2, "read\n")),
+            "{target}:{redirects}"
+        );
+    }
+}
+
+#[cfg(unix)]
+on_targets!(streams_closed_at_the_start_are_the_null_device, native);
+
+/// Each standard stream that is closed at the start is `/dev/null`, and the ones that are open stay as
+/// they are.
+#[cfg(unix)]
+fn streams_closed_at_the_start_are_the_null_device(target: &str) {
+    let project = Project::new(
+        "null-streams",
+        "@external(c, \"./streams.c\", \"exit_with_null_streams\")
+pure fn exit_with_null_streams() -> ()
+
+fn main() { exit_with_null_streams() }
+",
+    );
+    std::fs::write(
+        project.dir.join("src/streams.c"),
+        include_str!("process/streams.c"),
+    )
+    .unwrap();
+    let program = |redirects: &str| {
+        let program = project.built_command(target, &[]);
+        let child = Command::new("sh")
+            .args(["-c", &format!("exec \"$0\"{redirects}")])
+            .arg(program.get_program())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        wait(child, Duration::from_secs(60), target).status.code()
+    };
+    let out = project.run(&["run", "--target", target], b"");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    for closed in 0..8 {
+        let redirects: String = (0..3)
+            .filter(|fd| closed & (1 << fd) != 0)
+            .map(|fd| format!(" {fd}>&-"))
+            .collect();
+        assert_eq!(program(&redirects), Some(closed), "{redirects}");
+    }
 }
 
 on_targets!(a_closed_stdout_ends_the_program_with_141, js, native, wasm);

@@ -15,7 +15,7 @@ This appendix defines the externally visible behavior of the `emela` command. `e
 - The exit code is as follows.
   - 1 if the diagnostics include an error. 0 if there are only warnings.
   - When `run` reaches the program, the exit code of the program: 0, or the value of the `ExitCode` that `main` returned (`[dyn.error]`), when main ends with a value; 1 for an error (14.3); 101 for a defect (7.5); 141 for a write to a closed standard output (`[api.std.process]`).
-  - 128 + the signal number when stopped by a signal.
+  - 128 + the signal number when stopped by a signal. On Windows, where a process is not stopped by a signal, the exit code that Windows reports for the program.
 
 Experimental features:
 
@@ -46,6 +46,7 @@ Starting the program:
 - Before starting the program, `run` writes one line ``running `<command>` `` to standard error, for every build target. The line comes after the diagnostics and before any output of the program. It is not written when the program is not started (an error in the diagnostics, the JS host too old (E9101), or wasmtime too old (E9101)). When the command is written but cannot be started (the JS host or the executable not found), the diagnostic about it follows the line.
 - `<command>` is the program that is started followed by its arguments, separated by single spaces: the JS host with its options for `js`, the executable `main` for `native`, and wasmtime with its options for `wasm` (`[target.wasm.output]`), each followed by the arguments after `--`.
 - Each word is written as is when it is not empty and consists only of ASCII letters, digits and the characters `-_./=:@%+,`. Otherwise it is enclosed in single quotes, and each `'` inside it is written as `'\''`. Pasting the line into a POSIX shell starts the same command.
+- The rule above is the same on every platform. Paths that the command builds (the entry module, `main.wasm`, the executable) are written with `/` as the separator.
 - For `js`, the command is the JS host followed by the path of `main.mjs`, or of `serve.mjs` for an HTTP service (``running `node target/emela/js/main.mjs` ``).
 
 Running the program (JS):

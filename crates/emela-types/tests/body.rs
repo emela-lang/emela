@@ -1400,6 +1400,29 @@ fn recovered_none() {
     ));
 }
 
+/// A fn takes named arguments also where it calls itself or a fn of the same group, whose types are
+/// not inferred yet (`[fn.args]`): with and without a written return type.
+#[test]
+fn named_arguments_inside_a_group() {
+    insta::assert_snapshot!(run(r#"
+fn count(n: Int, acc: Int) -> Int {
+  if n == 0 { acc } else { count(n - 1, acc: acc + 1) }
+}
+
+fn even(n: Int, yes: String, no: String) {
+  if n == 0 { yes } else { odd(n - 1, no:, yes:) }
+}
+
+fn odd(n: Int, yes: String, no: String) {
+  if n == 0 { no } else { even(no:, yes:, n: n - 1) }
+}
+
+fn wrong(n: Int, acc: Int) -> Int {
+  if n == 0 { acc } else { wrong(n - 1, sum: acc) }
+}
+"#));
+}
+
 /// An impl of a type with error or effect set type parameters reads those parameters in its head
 /// and body as sets (`[type.fn]`, `[trait.impl]`, issue #1132). Bounds written on set parameters
 /// in an impl head are checked as on fns, and effect set constraints not already on the type's
@@ -1514,4 +1537,67 @@ impl Plain[A: Immediate]: Bad1 {
   fn bad1(self) { () }
 }
 "##));
+}
+
+/// [data.type], [type.inference] Both occurrences of A are replaced. Only
+/// the nested B constrains the result, even without a result annotation.
+#[test]
+fn update_changes_a_repeated_parameter() {
+    insta::assert_snapshot!(run(r#"
+type Batch[A, B](first: A, rest: List[A], meta: Option[B])
+
+fn swap_out(b: Batch[Int, Bool]) {
+  Batch(rest: ["b"], first: "a", ..b)
+}
+"#), @r"
+    swap_out: fn(Batch[Int, Bool]) -> Batch[String, Bool]
+      b: Batch[Int, Bool]
+    ");
+}
+
+/// [type.inference] Each empty list introduces a fresh element type.
+/// The 27th and 28th parameters must not wrap back to A and B.
+#[test]
+fn generalized_names_after_z() {
+    let names =
+        "A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z, T26, T27";
+    let lists = names
+        .split(", ")
+        .map(|name| format!("List[{name}]"))
+        .collect::<Vec<_>>();
+    let items = ["[]"; 28].join(", ");
+    let src = format!("fn empty() {{ ({items}) }}");
+    assert_eq!(
+        run(&src).trim(),
+        format!("empty: ∀ {names}. fn() -> ({})", lists.join(", "))
+    );
+}
+
+/// [fn.match] The 64-example limit applies to the missing constructors,
+/// not to the size of the enum. Do not assume a particular display order.
+#[test]
+fn missing_variants_at_the_cutoff() {
+    for count in [63, 64, 65] {
+        let names: Vec<_> = (0..count).map(|i| format!("Case{i}")).collect();
+        let src = format!(
+            "enum Choice {{ Seen, {} }}\nfn test_choice(c: Choice) {{ c match {{ Seen -> 0 }} }}",
+            names.join(", ")
+        );
+        let (program, module, diagnostics) = resolve_main(&src);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let types = check_program(&program);
+        let mut local = types
+            .diags
+            .iter()
+            .filter(|d| d.span.is_some_and(|s| s.module == module));
+        let d = local.next().expect("E3102");
+        assert!(local.next().is_none());
+        let emela_types::DiagnosticKind::NonExhaustiveMatch { missing } = &d.kind else {
+            panic!("expected E3102, got {d:?}");
+        };
+        assert_eq!(missing.len(), count.min(64));
+        let unique: std::collections::HashSet<_> = missing.iter().map(|s| s.as_str()).collect();
+        assert_eq!(unique.len(), missing.len());
+        assert!(unique.iter().all(|s| names.iter().any(|name| name == *s)));
+    }
 }

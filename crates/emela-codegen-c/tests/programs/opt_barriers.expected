@@ -1,0 +1,19 @@
+exit: 0
+--- stdout
+--- stderr
+["a", "b"]
+["a!", "b!"]
+"close"
+["a", "b"]
+Array.from_list([1, 0])
+Array.from_list([10, 11])
+[1, 0]
+1
+2
+"close"
+"defect: division by zero"
+"defect: division by zero"
+"defect: Array.set was given position 2 in an array of size 2"
+[1, 0]
+Array.from_list([134217729.0])
+0.0

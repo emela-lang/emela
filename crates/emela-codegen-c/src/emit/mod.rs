@@ -18,10 +18,14 @@
 //!   value of a type in that form. It boxes the value where the Heap IR makes it a reference (a
 //!   list element, a closure environment slot, a field of an enum value, `Any`), so the IR's
 //!   `Repr::Ref` and its `dup` and `drop` still describe the program.
+//! - Copies of an Emela function whose C is the same are one C function: [`crate::merge`] says
+//!   which, once the bodies are written. Until then, the text has a [`names::placeholder`] where
+//!   it names a function.
 //!
 //! [`CTy`] is the C type of a value: a scalar by representation, or the struct of a layout.
 
 use emela_core::{Builtin, EnumId, FiberOp, HostModule, HostRef, KernelOp, Type, TypeId};
+use emela_lir::analysis::owned_append::owned_append;
 use emela_lir::{
     Callee, CaseKey, Const, DropKind, FnId, Function, LabelId, Module, OnFail, Operand, PrimOp,
     PrimTy, Repr, RuntimeOp, SeqId, Stage, Stmt, StmtId, Suspend, SwitchOn, Term, Unpack, Value,
@@ -31,6 +35,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::check::display_name;
 use crate::layout::Values;
+use crate::merge;
 use crate::names;
 use crate::symbols::Symbols;
 use crate::writer::{Writer, call, init_list, param, signature};
@@ -130,9 +135,27 @@ pub(crate) fn emit(
         symbols: profiling.then(Symbols::default),
     };
     e.values.declare(&mut e.types);
+    // The bodies come first: the output has a function once for all that are the same.
+    let bodies: Vec<String> = m
+        .functions
+        .iter()
+        .map(|(id, f)| {
+            let mut out = Writer::new();
+            if let Some(ext) = &f.external {
+                e.external(&mut out, id, f, ext);
+            } else {
+                e.function(&mut out, id, f);
+            }
+            out.finish()
+        })
+        .collect();
+    let origins = m.functions.iter().map(|(_, f)| f.origin.as_deref());
+    let merged = merge::representatives(origins.zip(bodies.iter().map(String::as_str)));
     let mut protos = Writer::new();
-    let mut bodies = Writer::new();
     for (id, f) in m.functions.iter() {
+        if merged[ix(id)] != ix(id) {
+            continue;
+        }
         let machine = is_machine(f);
         if f.constant {
             let sig = e.signature(id, f, "_init");
@@ -143,26 +166,19 @@ pub(crate) fn emit(
         if machine {
             let sig = e.machine_signature(id, f);
             e.labelled_proto(&mut protos, id, "sm", false, &sig);
-            let name = &e.fn_names[ix(id)];
+            let name = names::placeholder(ix(id));
             let sig = signature("em_word", &format!("{name}_resume"), ["em_ref", "em_word"]);
             e.labelled_proto(&mut protos, id, "resume", true, &sig);
         }
     }
-    for (id, f) in m.functions.iter() {
-        if let Some(ext) = &f.external {
-            e.external(&mut bodies, id, f, ext);
-        } else {
-            e.function(&mut bodies, id, f);
-        }
-        bodies.blank();
-    }
-    e.scheduler(&mut bodies, scheduler);
+    let mut run = Writer::new();
+    e.scheduler(&mut run, scheduler);
     match entry {
         Run::Main(main, exports) => {
-            e.c_exports(&mut bodies, exports);
-            e.c_main(&mut bodies, *main);
+            e.c_exports(&mut run, exports);
+            e.c_main(&mut run, *main);
         }
-        Run::Tests(tests) => e.c_test_main(&mut bodies, tests),
+        Run::Tests(tests) => e.c_test_main(&mut run, tests),
     }
     if !e.errors.is_empty() {
         return Err(e.errors);
@@ -184,7 +200,7 @@ pub(crate) fn emit(
     out.blank();
     out.append(std::mem::take(&mut e.types));
     if !e.host_protos.is_empty() {
-        out.comment("Host functions (spec 12.4).");
+        out.comment("Host functions (`[ext.boundary]`).");
         out.append(std::mem::take(&mut e.host_protos));
         out.blank();
     }
@@ -192,7 +208,24 @@ pub(crate) fn emit(
     out.blank();
     out.append(std::mem::take(&mut e.statics));
     out.blank();
-    out.append(bodies);
+    let mut copies = vec![Vec::new(); bodies.len()];
+    for ((_, f), &first) in m.functions.iter().zip(&merged) {
+        copies[first].push(f);
+    }
+    for (body, copies) in bodies.iter().zip(copies) {
+        if copies.is_empty() {
+            continue;
+        }
+        for f in copies {
+            match &f.external {
+                Some(_) => out.comment(&format!("external {}", f.name)),
+                None => out.comment(&f.name),
+            }
+        }
+        out.append_text(body);
+        out.blank();
+    }
+    out.append(run);
     let bundled = m
         .core
         .bundled_files
@@ -201,7 +234,7 @@ pub(crate) fn emit(
         .map(|file| (file.path.clone(), file.contents.clone()))
         .collect();
     Ok(COutput {
-        main: out.finish(),
+        main: names::resolve(&out.finish(), |i| &e.fn_names[merged[i]]),
         bundled,
         host_files: e.host_files,
         symbols: e.symbols.map(Symbols::finish).unwrap_or_default(),
@@ -244,6 +277,7 @@ struct DescKey {
 
 struct Emitter<'m> {
     m: &'m Module,
+    /// The C names of the functions. The text has a [`names::placeholder`] in their place.
     fn_names: Vec<String>,
     /// The types that are held by value, and their C structs.
     values: Values<'m>,
@@ -322,6 +356,16 @@ struct Cx<'a> {
     cell: Option<VarId>,
     /// The resume points met so far.
     resumes: Vec<ResumePoint>,
+    /// The per-conversion view slot (`em_vwK`) of each `Agg -> Any` conversion statement.
+    /// Each slot holds the creation reference of the box made by that conversion until the
+    /// conversion runs again, its source ends, or the function returns.
+    view_slots: FxHashMap<StmtId, usize>,
+    /// The view slots created from each by-value source variable, in slot order.
+    views_by_source: FxHashMap<VarId, Vec<usize>>,
+    /// The number of per-conversion view slots in this function.
+    view_slot_count: usize,
+    /// The view slot of the `Agg -> Any` statement currently being emitted, if any.
+    view_slot: Option<usize>,
 }
 
 /// A resume point of a state machine: what the frame of `state` restores, and where the input
@@ -336,6 +380,9 @@ struct ResumePoint {
 
 /// The most statements a function may have to be marked `inline`.
 const MAX_INLINE_STMTS: usize = 64;
+
+/// The number of references to release from which on the runtime takes a value apart.
+const UNPACK_CALL: usize = 3;
 
 /// The functions to mark `inline`: small, without a loop, and called by a function that has one.
 ///
@@ -397,12 +444,12 @@ fn unboxed(c_ty: &str, boxed: &str) -> String {
 /// frees the frame, takes the input as the suspended value's result and jumps after it.
 fn resume_dispatch(w: &mut Writer, f: &Function, resumes: &[ResumePoint]) {
     w.if_("em_fr != NULL", |w| {
-        w.switch("em_fr->slots[1].i", |w| {
+        w.switch(&slot("em_fr", 1, Repr::I32), |w| {
             for r in resumes {
                 w.case(&r.state.to_string(), |w| {
                     for (i, (v, c_ty)) in r.saved.iter().enumerate() {
                         let v = *v;
-                        let from = format!("em_fr->{}", slot(i + 3, f.vars[v].repr));
+                        let from = slot("em_fr", i + 3, f.vars[v].repr);
                         if let Some(c_ty) = c_ty {
                             // The frame owns the box; the struct is its bytes and owns nothing.
                             w.assign(&var(v), &unboxed(c_ty, &from));
@@ -436,8 +483,33 @@ impl Cx<'_> {
         }
     }
 
+    /// Releases one `Agg -> Any` view slot and clears it so a later release is a no-op.
+    fn release_view_slot(&mut self, slot: usize) {
+        let local = view_slot(slot);
+        self.w.stmt(&call("em_drop", [local.clone()]));
+        self.w.assign(&local, "NULL");
+    }
+
+    /// Releases the creation references of the `Agg -> Any` boxes made from `v`, if `v` is a
+    /// by-value source variable.
+    fn release_var_views(&mut self, v: VarId) {
+        if let Some(slots) = self.views_by_source.get(&v).cloned() {
+            for slot in slots {
+                self.release_view_slot(slot);
+            }
+        }
+    }
+
+    /// Releases every `Agg -> Any` creation reference this call still holds.
+    fn release_views(&mut self) {
+        for slot in 0..self.view_slot_count {
+            self.w.stmt(&call("em_drop", [view_slot(slot)]));
+        }
+    }
+
     /// What `unwind` and `fail` return.
     fn dummy_return(&mut self) {
+        self.release_views();
         self.w.ret(self.dummy.as_deref());
     }
 }
@@ -472,9 +544,15 @@ fn dummy(t: CTy, values: &Values<'_>) -> Option<String> {
     }
 }
 
-/// `slots[i].a`: the member of a slot holding a value of the representation.
-fn slot(i: usize, r: Repr) -> String {
-    format!("slots[{i}].{}", acc(r))
+/// `EM_SLOT(object, i, a)`: a slot of an object, read as a value of the representation.
+fn slot(object: &str, i: usize, r: Repr) -> String {
+    call("EM_SLOT", [object, &i.to_string(), acc(r)])
+}
+
+/// `EM_SET_SLOT(object, i, word);`: stores a word ([`word_of`]) in a slot of an object. `i` is an
+/// expression.
+fn set_slot(w: &mut Writer, object: &str, i: &str, word: &str) {
+    w.stmt(&call("EM_SET_SLOT", [object, i, word]));
 }
 
 /// `(em_word){.a = value}`: a word holding a value of the representation.
@@ -484,6 +562,11 @@ fn word_of(r: Repr, value: &str) -> String {
 
 fn var(v: VarId) -> String {
     format!("v{}", ix(v))
+}
+
+/// The local `em_ref` slot holding the creation reference of an `Agg -> Any` conversion.
+fn view_slot(slot: usize) -> String {
+    format!("em_vw{slot}")
 }
 
 pub(crate) fn cty(r: Repr) -> &'static str {
@@ -507,6 +590,16 @@ fn acc(r: Repr) -> &'static str {
     }
 }
 
+/// A call of a runtime function that takes the parts of a String and their number. The parts are a
+/// compound literal, which lives until the end of the enclosing block: longer than the call.
+fn concat_call(name: &str, parts: Vec<String>) -> String {
+    let n = parts.len().to_string();
+    call(
+        name,
+        [format!("(const em_ref[]){{{}}}", parts.join(", ")), n],
+    )
+}
+
 fn stmt_label(s: StmtId, what: &str) -> String {
     format!("s{}_{what}", ix(s))
 }
@@ -518,6 +611,32 @@ impl<'m> Emitter<'m> {
 
     fn repr(&self, ty: TypeId) -> Repr {
         repr_of(self.core(), ty)
+    }
+
+    /// The per-conversion view slots of `Agg -> Any` conversions in `f`, keyed by statement and
+    /// grouped by by-value source variable.
+    fn view_slots(&self, f: &Function) -> (FxHashMap<StmtId, usize>, FxHashMap<VarId, Vec<usize>>) {
+        let mut by_stmt = FxHashMap::default();
+        let mut by_source: FxHashMap<VarId, Vec<usize>> = FxHashMap::default();
+        for (id, stmt) in f.stmts.iter() {
+            let Stmt::Let {
+                dst: Some(d),
+                value: Value::Coerce(x),
+                ..
+            } = stmt
+            else {
+                continue;
+            };
+            if self.values.index(f.vars[*x].ty).is_some()
+                && self.values.index(f.vars[*d].ty).is_none()
+                && f.vars[*d].repr == Repr::Ref
+            {
+                let slot = by_stmt.len();
+                by_stmt.insert(id, slot);
+                by_source.entry(*x).or_default().push(slot);
+            }
+        }
+        (by_stmt, by_source)
     }
 
     /// The C type of a value of the Core type `ty`: the struct of a value layout, or the scalar
@@ -654,7 +773,7 @@ impl<'m> Emitter<'m> {
             .map(|&p| param(self.ty_cty(f.vars[p].ty), &var(p)));
         signature(
             self.ty_cty(f.ret),
-            &format!("{}{suffix}", self.fn_names[ix(id)]),
+            &format!("{}{suffix}", names::placeholder(ix(id))),
             params,
         )
     }
@@ -750,7 +869,7 @@ impl<'m> Emitter<'m> {
             format!("em_r{n}")
         };
         let show = match key.show {
-            Some(f) => self.fn_names[ix(f)].clone(),
+            Some(f) => names::placeholder(ix(f)),
             None => "NULL".to_owned(),
         };
         let mut init = vec![
@@ -782,7 +901,9 @@ impl<'m> Emitter<'m> {
             return;
         };
         let ret = self.ct(f.ret);
-        let machine = is_machine(f).then(|| self.fn_names[ix(id)].clone());
+        let machine = is_machine(f).then(|| names::placeholder(ix(id)));
+        let (view_slots, views_by_source) = self.view_slots(f);
+        let view_slot_count = view_slots.len();
         let mut cx = Cx {
             f,
             dummy: dummy(ret, &self.values),
@@ -793,6 +914,10 @@ impl<'m> Emitter<'m> {
             machine: machine.clone(),
             cell: None,
             resumes: Vec::new(),
+            view_slots,
+            views_by_source,
+            view_slot_count,
+            view_slot: None,
         };
         self.seq(&mut cx, body, None);
         let sig = match &machine {
@@ -811,10 +936,12 @@ impl<'m> Emitter<'m> {
                 )
             })
             .collect();
-        out.comment(&f.name);
         let write = |w: &mut Writer| {
             for (ct, v, init) in &locals {
                 w.decl(ct, v, Some(init));
+            }
+            for slot in 0..view_slot_count {
+                w.decl("em_ref", &view_slot(slot), Some("NULL"));
             }
             if machine.is_some() {
                 resume_dispatch(w, f, &cx.resumes);
@@ -845,7 +972,7 @@ impl<'m> Emitter<'m> {
         );
         signature(
             self.ty_cty(f.ret),
-            &format!("{}_sm", self.fn_names[ix(id)]),
+            &format!("{}_sm", names::placeholder(ix(id))),
             params,
         )
     }
@@ -890,7 +1017,7 @@ impl<'m> Emitter<'m> {
     }
 
     /// The function a const's callers call: evaluates the body once and remembers the value or
-    /// the defect (spec 5.6).
+    /// the defect (`[data.const]`).
     fn const_wrapper(&mut self, out: &mut Writer, id: FnId, f: &Function, ret: CTy) {
         // A value is remembered as a box, whose bytes every reader copies out.
         let (ret, value) = match ret {
@@ -898,7 +1025,7 @@ impl<'m> Emitter<'m> {
             CTy::Agg(i) => (Repr::Ref, Some((i, self.cty(ret).to_owned()))),
         };
         let n = ix(id);
-        let name = &self.fn_names[n];
+        let name = names::placeholder(n);
         self.statics.decl(
             "static em_const",
             &format!("em_c{n}"),
@@ -955,16 +1082,19 @@ impl<'m> Emitter<'m> {
     fn seq(&mut self, cx: &mut Cx<'_>, id: SeqId, y: Option<&Yield>) {
         let f = cx.f;
         let seq = &f.seqs[id];
-        let mut i = 0;
-        while i < seq.stmts.len() {
-            if let Some(next) = seq.stmts.get(i + 1)
-                && self.owned_append(cx, seq.stmts[i], *next)
-            {
-                i += 2;
+        let mut done = None;
+        for (i, &s) in seq.stmts.iter().enumerate() {
+            if done == Some(s) {
                 continue;
             }
-            self.stmt(cx, seq.stmts[i]);
-            i += 1;
+            if let Some(append) = owned_append(f, &seq.stmts[i..]) {
+                let parts = append.parts.iter().map(|o| self.operand(o)).collect();
+                let e = concat_call("em_string_concat_owned", parts);
+                cx.w.assign(&var(append.dst), &e);
+                done = Some(append.drop);
+                continue;
+            }
+            self.stmt(cx, s);
         }
         self.term(cx, &seq.term, y);
     }
@@ -979,6 +1109,7 @@ impl<'m> Emitter<'m> {
                 if let (Some(dst), Some(v)) = (y.dst, v) {
                     let v = self.operand(v);
                     cx.w.assign(&var(dst), &v);
+                    cx.release_var_views(dst);
                 }
                 if !y.falls {
                     cx.goto(&y.end);
@@ -987,6 +1118,7 @@ impl<'m> Emitter<'m> {
             Term::Return(v) => match v {
                 Some(v) => {
                     let v = self.operand(v);
+                    cx.release_views();
                     cx.w.ret(Some(&v));
                 }
                 None => cx.dummy_return(),
@@ -1004,6 +1136,7 @@ impl<'m> Emitter<'m> {
                 if let (Some(dst), Some(v)) = (target.dst, value) {
                     let v = self.operand(v);
                     cx.w.assign(&var(dst), &v);
+                    cx.release_var_views(dst);
                 }
                 cx.goto(&target.end);
             }
@@ -1018,6 +1151,9 @@ impl<'m> Emitter<'m> {
                 for (i, &v) in vars.iter().enumerate() {
                     let ty = self.ty_cty(cx.f.vars[v].ty).to_owned();
                     cx.w.decl(&ty, &format!("t{i}"), Some(&values[i]));
+                }
+                for &v in &vars {
+                    cx.release_var_views(v);
                 }
                 for (i, &v) in vars.iter().enumerate() {
                     cx.w.assign(&var(v), &format!("t{i}"));
@@ -1040,41 +1176,6 @@ impl<'m> Emitter<'m> {
         std::mem::replace(&mut cx.w, saved)
     }
 
-    /// `dst = String.append(a, b)` directly followed by the drop of `a`: the append consumes `a`
-    /// instead, so a uniquely owned `a` grows in place (`em_string_append_owned`) and a loop that
-    /// appends to an accumulator is linear instead of quadratic. The pair is emitted as one call;
-    /// the drop of `a` happens inside it, at the same point, and nothing between the two
-    /// statements observes `a`. Returns false, emitting nothing, for any other pair.
-    fn owned_append(&mut self, cx: &mut Cx<'_>, first: StmtId, second: StmtId) -> bool {
-        let f = cx.f;
-        let Stmt::Let {
-            dst: Some(dst),
-            value:
-                Value::Builtin {
-                    op: Builtin::StringAppend,
-                    args,
-                },
-            on_defect: None,
-            on_suspend: None,
-        } = &f.stmts[first]
-        else {
-            return false;
-        };
-        let [Operand::Var(a), b] = args.as_slice() else {
-            return false;
-        };
-        if !matches!(f.stmts[second], Stmt::Drop(d) if d == *a)
-            || matches!(b, Operand::Var(v) if v == a)
-            || *dst == *a
-            || f.reuse.contains_key(&first)
-        {
-            return false;
-        }
-        let b = self.operand(b);
-        cx.w.assign(&var(*dst), &call("em_string_append_owned", [var(*a), b]));
-        true
-    }
-
     fn stmt(&mut self, cx: &mut Cx<'_>, id: StmtId) {
         let f = cx.f;
         match &f.stmts[id] {
@@ -1089,9 +1190,16 @@ impl<'m> Emitter<'m> {
                     self.internal(format!("a call that may wait in {}", f.name));
                 }
                 cx.cell = f.reuse.get(&id).copied();
+                cx.view_slot = cx.view_slots.get(&id).copied();
                 self.value(cx, *dst, value);
                 if cx.cell.take().is_some() {
                     self.internal(format!("a value that takes no cell in {}", f.name));
+                }
+                if cx.view_slot.take().is_some() {
+                    self.internal(format!(
+                        "a view slot was not consumed by its coercion in {}",
+                        f.name
+                    ));
                 }
                 if let Some(edge) = on_suspend {
                     self.suspend_edge(cx, edge, *dst);
@@ -1115,6 +1223,9 @@ impl<'m> Emitter<'m> {
                     }
                     Some(_) => self.internal(format!("Flow IR failure edge in {}", f.name)),
                     None => {}
+                }
+                if let Some(d) = dst {
+                    cx.release_var_views(*d);
                 }
             }
             Stmt::If {
@@ -1176,6 +1287,9 @@ impl<'m> Emitter<'m> {
                 inits,
                 body,
             } => {
+                for &v in vars {
+                    cx.release_var_views(v);
+                }
                 for (&v, init) in vars.iter().zip(inits) {
                     let init = self.operand(init);
                     cx.w.assign(&var(v), &init);
@@ -1192,6 +1306,9 @@ impl<'m> Emitter<'m> {
                 cx.label(&head);
                 cx.w.append(text);
                 cx.label(&y.end);
+                for &v in vars {
+                    cx.release_var_views(v);
+                }
             }
             Stmt::Block { dst, label, body } => {
                 let y = Yield::new(*dst, stmt_label(id, "end"));
@@ -1204,6 +1321,7 @@ impl<'m> Emitter<'m> {
             Stmt::Protect { .. } => self.internal(format!("protect left in {}", f.name)),
             Stmt::Dup(v) => self.count(cx, "em_dup", *v),
             Stmt::Drop(v) => {
+                cx.release_var_views(*v);
                 if let Some(unpack) = f.unpacks.get(&id) {
                     self.unpack(cx, *v, unpack);
                     return;
@@ -1259,7 +1377,7 @@ impl<'m> Emitter<'m> {
         cx.w.decl("em_ref", "fr", Some(&frame));
         for (i, &v) in edge.saved.iter().enumerate() {
             let w = self.word(f, &Operand::Var(v));
-            cx.w.assign(&format!("fr->slots[{}]", i + 3), &w);
+            set_slot(&mut cx.w, "fr", &(i + 3).to_string(), &w);
         }
         cx.w.stmt("em_frame_push(fr)");
         cx.dummy_return();
@@ -1331,12 +1449,12 @@ impl<'m> Emitter<'m> {
         cx.w.assign(&target, &new);
         let mut slot = 0;
         if let Some(first) = first {
-            cx.w.assign(&format!("{target}->slots[0]"), &first);
+            set_slot(&mut cx.w, &target, "0", &first);
             slot = 1;
         }
         for a in args {
             let w = self.word(cx.f, a);
-            cx.w.assign(&format!("{target}->slots[{slot}]"), &w);
+            set_slot(&mut cx.w, &target, &slot.to_string(), &w);
             slot += 1;
         }
     }
@@ -1362,6 +1480,10 @@ impl<'m> Emitter<'m> {
     }
 
     /// A `drop` that takes its value apart (`opt::reuse`, [`Unpack`]).
+    ///
+    /// It is written out here, where cc sees the count of a cell with few references (a list cell,
+    /// `Some`) and what becomes of it. For a cell with [`UNPACK_CALL`] references to release, those
+    /// releases are most of the code, and the runtime makes them (`em_unpack`).
     fn unpack(&mut self, cx: &mut Cx<'_>, v: VarId, unpack: &Unpack) {
         let f = cx.f;
         let v = var(v);
@@ -1373,9 +1495,15 @@ impl<'m> Emitter<'m> {
         let mut rest = unpack.rest.clone();
         rest.extend(boxed.iter().map(|&(slot, _)| slot));
         rest.sort_unstable();
+        if let ([(slot, _)], None) = (&moved[..], unpack.cell)
+            && rest.len() >= UNPACK_CALL
+        {
+            cx.w.stmt(&call("em_unpack", [v, slot.to_string()]));
+            return;
+        }
         cx.w.if_begin(&call("em_unique", [v.clone()]));
-        for slot in rest {
-            cx.w.stmt(&call("em_drop", [format!("{v}->slots[{slot}].p")]));
+        for i in rest {
+            cx.w.stmt(&call("em_drop", [slot(&v, i, Repr::Ref)]));
         }
         match unpack.cell {
             Some(cell) => cx.w.assign(&var(cell), &v),
@@ -1523,7 +1651,7 @@ impl<'m> Emitter<'m> {
                     refs: vec![false],
                     value_size: 0,
                 });
-                let fn_word = format!("{{.fn = (em_fnptr){}}}", self.fn_names[ix(function)]);
+                let fn_word = format!("{{.fn = (em_fnptr){}}}", names::placeholder(ix(function)));
                 self.statics.decl(
                     "static struct { em_hdr hdr; em_word fn; }",
                     &format!("em_k{n}"),
@@ -1540,7 +1668,7 @@ impl<'m> Emitter<'m> {
         let a: Vec<String> = args.iter().map(|o| self.operand(o)).collect();
         match callee {
             Callee::Direct(g) => {
-                let e = call(&self.fn_names[ix(*g)], &a);
+                let e = call(&names::placeholder(ix(*g)), &a);
                 Self::assign(cx, dst, &e);
             }
             Callee::Indirect(c) => {
@@ -1563,7 +1691,7 @@ impl<'m> Emitter<'m> {
                 let def = &self.core().effects[*effect].ops[*op];
                 let ret = self.ct(def.ret);
                 let h = var(*handler);
-                let closure = format!("{h}->slots[{}].p", op + 1);
+                let closure = slot(&h, op + 1, Repr::Ref);
                 cx.w.block_begin();
                 let e = self.closure_call(&closure, ret, f, args, &a);
                 Self::assign(cx, dst, &e);

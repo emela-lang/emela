@@ -3,7 +3,7 @@
 
 use emela_syntax::SyntaxKind::{self, *};
 use emela_syntax::ast::{self, AstNode};
-use emela_syntax::{SyntaxNode, SyntaxToken};
+use emela_syntax::{SyntaxNode, SyntaxToken, has_pattern_shape};
 use rowan::{TextRange, TextSize};
 use smol_str::SmolStr;
 
@@ -23,7 +23,7 @@ impl Lower<'_, '_> {
     }
 
     /// `Missing` if absent.
-    fn child_expr(&mut self, node: &SyntaxNode, nth: usize) -> ExprId {
+    pub(super) fn child_expr(&mut self, node: &SyntaxNode, nth: usize) -> ExprId {
         match node.children().filter(|c| is_expr(c.kind())).nth(nth) {
             Some(c) => self.expr(&c),
             None => self.alloc_expr(ExprKind::Missing, node.text_range()),
@@ -175,6 +175,7 @@ impl Lower<'_, '_> {
                 ExprKind::List { elems, rest }
             }
             CALL_EXPR => self.call(node),
+            MARKUP_ELEMENT | MARKUP_FRAGMENT => return self.markup(node),
             FIELD_EXPR => self.field(node),
             PREFIX_EXPR => {
                 let op = match node.first_token().map(|t| t.kind()) {
@@ -350,7 +351,7 @@ impl Lower<'_, '_> {
             if child.kind() == BINDING {
                 stmts.push(self.binding(child));
             } else if let Some(alias) = ast::EffectAlias::cast(child.clone()) {
-                self.effect_alias(&alias);
+                self.effect_alias(&alias, end);
             } else if let Some(f) = ast::LocalFn::cast(child.clone()) {
                 stmts.push(self.local_fn(&f));
             } else if let Some(ensure) = ast::EnsureStmt::cast(child.clone()) {
@@ -393,6 +394,7 @@ impl Lower<'_, '_> {
             Some(pattern) => self.expr_pat(pattern.syntax(), &mut binder),
             None => self.alloc_pat(PatKind::Missing, stmt),
         };
+        self.keep_non_patterns(pat, &mut binder);
         for (_, local) in &binder.names {
             self.r.set_local_kind(*local, LocalKind::ArmBinding);
         }
@@ -440,9 +442,9 @@ impl Lower<'_, '_> {
         self.alloc_expr(ExprKind::Block(block), range)
     }
 
-    /// `x <- E[args]` (`[effect.use]`). Binds x for the rest of the block. It adds no statement:
-    /// each reference to x becomes its own `use E` ([`Program::alias_uses`]).
-    fn effect_alias(&mut self, alias: &ast::EffectAlias) {
+    /// `x <- E[args]` (`[effect.use]`). Binds x for the rest of the block, which ends at `end`. It
+    /// adds no statement: each reference to x becomes its own `use E` ([`Program::alias_uses`]).
+    fn effect_alias(&mut self, alias: &ast::EffectAlias, end: TextSize) {
         let node = alias.syntax();
         // A right side that is not an effect name is reported by syntax validation (E1113);
         // name resolution does not report it again.
@@ -450,7 +452,14 @@ impl Lower<'_, '_> {
             Some(path) if !alias.is_malformed() => self.resolve_type_ns(&path, Expected::Effect),
             _ => Res::Err,
         };
-        let args = self.type_arg_list(node.children().find(|n| n.kind() == TYPE_ARG_LIST));
+        let list = node.children().find(|n| n.kind() == TYPE_ARG_LIST);
+        let written: SmolStr = alias
+            .path()
+            .map(|p| p.syntax().text().to_string())
+            .into_iter()
+            .chain(list.as_ref().map(|l| l.text().to_string()))
+            .collect();
+        let args = self.type_arg_list(list);
         if let Some(path) = alias.path() {
             let span = self.span(path.syntax().text_range());
             self.r.add_effect_alias(EffectRef {
@@ -466,17 +475,20 @@ impl Lower<'_, '_> {
         let mut binder = Binder::default();
         let local = self.bind(&mut binder, name, LocalKind::EffectAlias, range);
         self.bind_all(binder);
-        self.effect_aliases.insert(local, (effect, args));
+        self.effect_aliases.insert(local, (effect, args, written));
+        let scope = TextRange::new(node.text_range().end(), end);
+        self.r.set_alias_scope(local, scope);
     }
 
     /// A reference to `local`, if it is an effect alias: its own `use E`, recorded in
     /// [`Program::alias_uses`]. Anywhere but the receiver of `x.op(...)` or `x.op` it is E4404;
     /// it is still lowered to `use E`, so that type checking goes on.
     fn alias_use(&mut self, local: LocalId, range: TextRange, receiver: bool) -> Option<ExprId> {
-        let (effect, args) = self.effect_aliases.get(&local)?.clone();
+        let (effect, args, written) = self.effect_aliases.get(&local)?.clone();
         if !receiver {
             let name = self.r.local(local).name.clone();
-            self.error(range, DiagnosticKind::EffectAliasAsValue { name });
+            let effect = written;
+            self.error(range, DiagnosticKind::EffectAliasAsValue { name, effect });
         }
         let id = self.alloc_expr(ExprKind::Use { effect, args }, range);
         self.r.set_alias_use(id, Some(local));
@@ -508,20 +520,25 @@ impl Lower<'_, '_> {
 
     /// W4401 for each `use E` written as an expression in the item (`[effect.use]`), with the
     /// replacement in the help: an effect alias where it means the same, and otherwise an effect
-    /// alias or a named item.
+    /// alias or a named item that binds the capability (`with x = E`, `[effect.with]`).
     pub(super) fn report_deprecated_uses(&mut self) {
         for u in std::mem::take(&mut self.uses) {
             let rewrite = match &u.form {
-                UseForm::InPlace { op } => Some(DeprecatedRewrite::InPlace {
+                UseForm::InPlace { op } => DeprecatedRewrite::InPlace {
                     alias: alias_name(&u.effect),
                     op: op.clone(),
-                }),
+                },
                 UseForm::Binding(local) if self.use_binds[local].receiver_only => {
-                    Some(DeprecatedRewrite::Binding {
+                    DeprecatedRewrite::Binding {
                         alias: self.r.local(*local).name.clone(),
-                    })
+                    }
                 }
-                _ => None,
+                UseForm::Binding(local) | UseForm::Annotated(local) => DeprecatedRewrite::Named {
+                    name: self.r.local(*local).name.clone(),
+                },
+                UseForm::Value => DeprecatedRewrite::Named {
+                    name: SmolStr::new_static("x"),
+                },
             };
             self.error(
                 u.range,
@@ -535,7 +552,7 @@ impl Lower<'_, '_> {
 
     /// The handler member `member` opened through `local`, if it is an effect alias (E4404).
     fn member_through_alias(&mut self, local: LocalId, range: TextRange, member: &SmolStr) -> bool {
-        let Some((effect, _)) = self.effect_aliases.get(&local) else {
+        let Some((effect, ..)) = self.effect_aliases.get(&local) else {
             return false;
         };
         let effect = match effect {
@@ -565,13 +582,17 @@ impl Lower<'_, '_> {
             Some(lhs) => self.expr_pat(lhs.syntax(), &mut binder),
             None => self.alloc_pat(PatKind::Missing, node.text_range()),
         };
+        self.keep_non_patterns(pat, &mut binder);
         self.bind_all(binder);
-        if ty.is_none()
-            && let PatKind::Bind(local) = self.r.pat(pat).kind
+        if let PatKind::Bind(local) = self.r.pat(pat).kind
             && binding
                 .value()
                 .is_some_and(|v| v.syntax().kind() == USE_EXPR)
         {
+            if ty.is_some() {
+                self.set_use_form(value, UseForm::Annotated(local));
+                return Stmt::Let { pat, ty, value };
+            }
             self.set_use_form(value, UseForm::Binding(local));
             self.use_binds.insert(
                 local,
@@ -1009,6 +1030,11 @@ impl Lower<'_, '_> {
 
     /// The value of the shorthand `name:` of a named argument, short for `name: name`.
     pub(super) fn punned_value(&mut self, name: &SmolStr, range: TextRange) -> ExprId {
+        self.name_expr(name, range).1
+    }
+
+    /// The lower name `name` as an expression, and what it names.
+    pub(super) fn name_expr(&mut self, name: &SmolStr, range: TextRange) -> (Res, ExprId) {
         let res = self.value(name, range, LOWER_NAME);
         let value = match res {
             Res::Local(local) => {
@@ -1017,7 +1043,8 @@ impl Lower<'_, '_> {
             }
             _ => None,
         };
-        value.unwrap_or_else(|| self.alloc_expr(ExprKind::Path(res), range))
+        let value = value.unwrap_or_else(|| self.alloc_expr(ExprKind::Path(res), range));
+        (res, value)
     }
 
     /// The arguments in an ARG_LIST, and the expression after a trailing `..`.
@@ -1074,7 +1101,10 @@ impl Lower<'_, '_> {
             let inner = c
                 .children()
                 .find(|n| n.kind() == WITH_BY || ast::Supply::can_cast(n.kind()))?;
-            let (item, _) = self.with_item(&inner)?;
+            let item = match ast::Supply::cast(inner.clone()) {
+                Some(s) => self.supply_item(&s, Expected::BoundItem)?,
+                None => self.with_item(&inner)?.0,
+            };
             return Some((item, name));
         }
         if c.kind() == WITH_BY {
@@ -1116,29 +1146,33 @@ impl Lower<'_, '_> {
             ));
         }
         let s = ast::Supply::cast(c.clone())?;
-        let item = self.supplied(&s, Expected::WithItem)?;
-        Some((
-            WithItem {
-                res: item.res,
-                span: item.span,
-                bind: None,
-                label: item.label,
-                cap: item.cap,
-                args: item.args,
-                ty_args: item.ty_args,
-                by: None,
-                by_args: Vec::new(),
-                by_init_args: None,
-                by_label: None,
-                by_cap: None,
-                of_for: false,
-            },
-            None,
-        ))
+        Some((self.supply_item(&s, Expected::WithItem)?, None))
+    }
+
+    /// An item of `with` without `by`. `expected` is `Expected::BoundItem` when it is bound to a
+    /// name, which the caller adds, and `Expected::WithItem` otherwise.
+    fn supply_item(&mut self, s: &ast::Supply, expected: Expected) -> Option<WithItem> {
+        let item = self.supplied(s, expected)?;
+        Some(WithItem {
+            res: item.res,
+            span: item.span,
+            bind: None,
+            label: item.label,
+            cap: item.cap,
+            args: item.args,
+            ty_args: item.ty_args,
+            by: None,
+            by_args: Vec::new(),
+            by_init_args: None,
+            by_label: None,
+            by_cap: None,
+            of_for: false,
+        })
     }
 
     /// What a supply names, as the left of an item of `with` (`expected` is
-    /// `Expected::WithItem`) or as the right of `by` (`Expected::HandlerOrEffect`): a handler, a
+    /// `Expected::WithItem`, or `Expected::BoundItem` for a named item) or as the right of `by`
+    /// (`Expected::HandlerOrEffect`): a handler, a
     /// layer, an effect, or a handler member of an effect, of a label or of a capability
     /// (`[effect.with]`, `[effect.label]`). `None` for a handler member of a capability without
     /// the name of the member.
@@ -1181,17 +1215,7 @@ impl Lower<'_, '_> {
         }
         let p = s.path()?;
         self.member_label = None;
-        let mut res = self.resolve_type_ns(&p, expected);
-        // On the right of `by`, the name of a built-in handler and its effect is the handler only
-        // with parentheses (`[module.resolution]`): `Hits by State(0)` opens a state, and
-        // `Hits by State[Int]` takes the capability that provides the effect.
-        if matches!(expected, Expected::HandlerOrEffect)
-            && s.arg_list().is_some()
-            && let Res::Def(effect) = res
-            && let Some(handler) = self.r.twin_handler(effect)
-        {
-            res = Res::Def(handler);
-        }
+        let res = self.resolve_type_ns(&p, expected);
         let label = self.member_label.take();
         let args = self.supply_args(s, res);
         let ty_args = self.type_arg_list(s.type_args());
@@ -1301,10 +1325,24 @@ impl Lower<'_, '_> {
         let base = node.children().find(|c| is_expr(c.kind()));
         let Some(token) = name_token else {
             // `x.` without a name. The syntax diagnostic is already out.
-            if let Some(base) = base {
-                self.expr(&base);
+            let Some(left) = base else {
+                return ExprKind::Missing;
+            };
+            self.alias_receiver = left.kind() == NAME_REF;
+            let base = self.expr(&left);
+            self.alias_receiver = false;
+            if left.kind() == PATH_EXPR {
+                return ExprKind::Missing;
             }
-            return ExprKind::Missing;
+            // The empty name keeps x in the program: completion after the `.` needs its type.
+            let dot = child_token(node, DOT).map_or(node.text_range(), |dot| dot.text_range());
+            return ExprKind::Field {
+                base,
+                name: Label {
+                    name: SmolStr::default(),
+                    span: self.span(TextRange::empty(dot.end())),
+                },
+            };
         };
         let (name, range) = token_name(&token);
         if let Some(base) = &base
@@ -1539,8 +1577,20 @@ impl Lower<'_, '_> {
 
     /// The left side of a binding was parsed as an expression, so it is reinterpreted as a
     /// pattern (spec 17.6). Shapes that are not patterns are already reported by the syntax checks.
+    ///
+    /// Names are bound also in parentheses and in the arguments of a call that is no pattern, so
+    /// that where they are used is not reported too.
     fn expr_pat(&mut self, node: &SyntaxNode, binder: &mut Binder) -> PatId {
         let range = node.text_range();
+        let in_non_pattern = binder.in_non_pattern;
+        let reported = self.r.diagnostics.len();
+        if node.kind() != PAREN_EXPR && !has_pattern_shape(node) {
+            self.non_pattern(node, binder);
+            if node.kind() != CALL_EXPR {
+                return self.alloc_pat(PatKind::Missing, range);
+            }
+            binder.in_non_pattern = true;
+        }
         let kind = match node.kind() {
             UNDERSCORE_EXPR => PatKind::Wild,
             NAME_REF => match node.first_token() {
@@ -1591,7 +1641,12 @@ impl Lower<'_, '_> {
                         match arg.kind() {
                             // The `..` of `User(name:, ..)` on the left is parsed as a
                             // SPREAD_ARG without an expression.
-                            SPREAD_ARG => rest = true,
+                            SPREAD_ARG => {
+                                rest = true;
+                                if let Some(base) = arg.children().find(|c| is_expr(c.kind())) {
+                                    self.non_pattern(&base, binder);
+                                }
+                            }
                             NAMED_ARG => {
                                 let Some(token) = child_token(&arg, LOWER_NAME) else {
                                     continue;
@@ -1634,9 +1689,14 @@ impl Lower<'_, '_> {
                 let mut rest = None;
                 for child in node.children() {
                     if child.kind() == REST_EXPR {
-                        let binding = child
-                            .children()
-                            .find(|c| c.kind() == NAME_REF)
+                        let written = child.children().find(|c| is_expr(c.kind()));
+                        if let Some(written) = &written
+                            && !has_pattern_shape(&child)
+                        {
+                            self.non_pattern(written, binder);
+                        }
+                        let binding = written
+                            .filter(|c| c.kind() == NAME_REF)
                             .and_then(|c| c.first_token())
                             .filter(|t| t.kind() == LOWER_NAME)
                             .map(|t| {
@@ -1655,7 +1715,34 @@ impl Lower<'_, '_> {
             }
             _ => PatKind::Missing,
         };
+        if binder.in_non_pattern && !in_non_pattern {
+            self.r.diagnostics.truncate(reported);
+            binder.in_non_pattern = false;
+        }
         self.alloc_pat(kind, range)
+    }
+
+    /// An expression in the left side of a binding that is no pattern ([`Program::non_patterns`]).
+    /// It is E1111 as a whole, so nothing in it is reported, and it changes nothing of what is
+    /// reported outside it.
+    fn non_pattern(&mut self, node: &SyntaxNode, binder: &mut Binder) {
+        if binder.in_non_pattern {
+            return;
+        }
+        let (reported, uses) = (self.r.diagnostics.len(), self.uses.len());
+        let (use_binds, fors) = (self.use_binds.clone(), self.fors.clone());
+        binder.non_patterns.push(self.expr(node));
+        self.r.diagnostics.truncate(reported);
+        self.uses.truncate(uses);
+        (self.use_binds, self.fors) = (use_binds, fors);
+    }
+
+    /// Records those that `binder` has from the left side `pat`.
+    fn keep_non_patterns(&mut self, pat: PatId, binder: &mut Binder) {
+        let exprs = std::mem::take(&mut binder.non_patterns);
+        if !exprs.is_empty() {
+            self.r.set_non_patterns(pat, exprs);
+        }
     }
 }
 
@@ -1715,6 +1802,8 @@ fn is_expr(kind: SyntaxKind) -> bool {
             | LOOP_EXPR
             | FOR_EXPR
             | BREAK_EXPR
+            | MARKUP_ELEMENT
+            | MARKUP_FRAGMENT
     )
 }
 

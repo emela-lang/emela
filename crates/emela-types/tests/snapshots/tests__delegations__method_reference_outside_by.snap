@@ -1,0 +1,15 @@
+---
+source: crates/emela-types/tests/delegations.rs
+expression: "render_bodies(\n    r##\"\ntype Inner(n: Int)\n\nfn plus(inner: Inner, m: Int) -> Int { inner.n + m }\n\ntype Wrapper(inner: Inner)\n\ntrait Service {\n  fn plus(self, m: Int) -> Int\n  fn minus(self, m: Int) -> Int\n}\n\nfn same[A](x: A) -> A { x }\n\nimpl Wrapper: Service {\n  fn plus by same(Inner(1).plus)\n  fn minus by self.inner.minus\n}\n\nfn outside(inner: Inner) {\n  f = inner.plus\n  f\n}\n\"##,\n)"
+---
+plus: fn(Inner, Int) -> Int
+  inner: Inner
+  m: Int
+same: ∀ A. fn(A) -> A
+  x: '0
+outside: fn(Inner) -> {unknown}
+  inner: Inner
+  f: {unknown}
+`plus` MethodNotCalled { ty: Named(Idx::<TyConData>(3), []), name: "plus", receiver: None }
+`minus` no field or function `minus` for type `Inner`
+`plus` MethodNotCalled { ty: Named(Idx::<TyConData>(3), []), name: "plus", receiver: Some("inner") }

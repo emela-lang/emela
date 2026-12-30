@@ -363,6 +363,68 @@ fn core_module<'a>(bytes: &'a [u8]) -> CoreModule<'a> {
 }
 
 #[test]
+fn a_record_with_many_references_is_taken_apart_in_a_call() {
+    // Each round takes a string out of the record `p` twice. The first time the round still holds
+    // `p`: the record stays whole, and its string is not overwritten by those of `q`. The second
+    // time is the last use of `p`: the runtime frees the cell and the other three strings.
+    const SRC: &str = r##"
+type Parts(a: String, b: String, c: String, d: String)
+
+fn parts(n: Int, dots: Int) -> Parts {
+  turned(Parts("a#{n}", "b#{n}", "c#{n}", "d#{n}"), dots)
+}
+
+fn turned(p: Parts, n: Int) -> Parts {
+  if n == 0 { p } else { turned(Parts(p.b, p.c, p.d, "#{p.a}."), n - 1) }
+}
+
+fn last(p: Parts, n: Int) -> String {
+  if n == 0 { p.c } else { last(turned(p, 1), n - 1) }
+}
+
+fn rounds(n: Int, right: Int) -> Int {
+  if n == 0 {
+    right
+  } else {
+    p = parts(n, 4)
+    first = last(p, n / 100000) == "c#{n}."
+    q = parts(n + 10000, 4)
+    second = last(p, 4) == "c#{n}.."
+    third = last(q, 1) == "d#{n + 10000}."
+    rounds(n - 1, if first && second && third { right + 1 } else { right })
+  }
+}
+
+fn main() {
+  dbg(rounds(20000, 0))
+}
+"##;
+    let bytes = compile_checked(SRC);
+    assert!(
+        core_module(&bytes).bodies.iter().any(|ops| {
+            // The slot is emptied before the cell is freed.
+            ops.windows(5).any(|ops| {
+                matches!(
+                    ops,
+                    [
+                        Operator::LocalGet { local_index: 0 },
+                        Operator::LocalGet { local_index: 1 },
+                        Operator::I32Add,
+                        Operator::I32Const { value: 0 },
+                        Operator::I32Store { .. },
+                    ]
+                )
+            })
+        }),
+        "the module has no function that takes a slot out"
+    );
+    if wasmtime().is_some() {
+        let run = run_limited_bytes("memory-unpack", &bytes);
+        assert_eq!((run.code, run.stderr.as_str()), (0, "20000\n"));
+    }
+}
+
+#[test]
 fn heap_reservation_checks_the_grow_and_traps_before_moving_the_heap() {
     // In this backend an allocation failure is an abrupt end of the program, not a defect. The
     // bump pointer must not move past the end of the memory, or the next store traps with an
@@ -1112,19 +1174,20 @@ fn main() {
 }
 
 #[test]
-fn growing_string_append_coalesces_freed_blocks() {
-    // Appending 1 KiB 50 times produces a 50 KiB string, while the cumulative allocations exceed
+fn growing_string_prepend_coalesces_freed_blocks() {
+    // Prepending 1 KiB 50 times produces a 50 KiB string, while the cumulative allocations exceed
     // 1.2 MiB (> LIMIT). Without coalescing in `G_FREE`, freed blocks > 256 B are never reused and
-    // linear memory grows quadratically into OOM.
+    // linear memory grows quadratically into OOM. The accumulator is the second argument, which an
+    // append never grows in place.
     run_limited(
-        "memory-growing-string-append",
+        "memory-growing-string-prepend",
         r#"
 fn make_chunk(s: String, n: Int) -> String {
   if n <= 0 { s } else { make_chunk(String.append(s, s), n - 1) }
 }
 
 fn build(acc: String, chunk: String, n: Int) -> String {
-  if n <= 0 { acc } else { build(String.append(acc, chunk), chunk, n - 1) }
+  if n <= 0 { acc } else { build(String.append(chunk, acc), chunk, n - 1) }
 }
 
 fn main() {
@@ -1187,7 +1250,7 @@ fn main() {
 
 #[test]
 fn small_allocations_split_coalesced_free_blocks() {
-    // Each step grows a > 256 B string via the `str_append` intrinsic (which frees no small
+    // Each step prepends to a > 256 B string via the `str_append` intrinsic (which frees no small
     // objects into the size-class bins) and allocates a long-lived 32 B `Link` node. Once the
     // handful of small strings from `make_chunk` are drained, all bins stay empty so `Link` falls
     // through to `G_FREE`. Without splitting `G_FREE` blocks for small requests, each `Link` pins
@@ -1215,7 +1278,7 @@ fn build(acc: String, chunk: String, xs: Chain, n: Int) -> (String, Chain) {
   if n <= 0 {
     (acc, xs)
   } else {
-    next = String.append(acc, chunk)
+    next = String.append(chunk, acc)
     build(next, chunk, Link(n, xs), n - 1)
   }
 }

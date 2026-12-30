@@ -72,7 +72,7 @@ export suspend fn main() -> i32 (Int) {
             t%30: ref (Std.Task.Task[any]) = call Rootstock.Scheduler.fork[any, {}](s%24, f%29)
             return t%30
           }
-          h%32: ref (handler Std.Task.Tasks[_, _]) = handler Tasks: Std.Task.Tasks[_, _] { start: f%31 }
+          h%32: ref (handler Std.Task.Tasks[(), ()]) = handler Tasks: Std.Task.Tasks[_, _] { start: f%31 }
           f%35: ref (fn() -> List[Int] ev) = closure(ev%33: ref (evidence)) [] {
             t%34: ref (List[Int]) = list[1]
             return t%34

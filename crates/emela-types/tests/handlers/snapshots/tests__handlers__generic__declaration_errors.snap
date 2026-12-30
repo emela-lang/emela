@@ -17,5 +17,5 @@ handler Generic: use {}
 `A` UnusedHandlerParam { handler: "Nowhere", param: "A" }
 `Self(value: 1)` mismatch: expected `Memory['0]`, found `Memory[Int]`
 `T` InnerHandlerTypeParams { handler: "Open" }
-`Generic` MissingEffectTypeArgs { effect: "State", params: ["S"], handler: Some("Generic") }
+`Generic` MissingEffectTypeArgs { effect: "State", params: ["S"], handler: Some("Generic"), open: None }
 --- R

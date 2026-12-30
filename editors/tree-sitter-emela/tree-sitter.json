@@ -6,7 +6,7 @@
       "camelcase": "Emela",
       "title": "Emela",
       "scope": "source.emela",
-      "file-types": ["emel"],
+      "file-types": ["emel", "emelx"],
       "highlights": "queries/highlights.scm",
       "locals": "queries/locals.scm",
       "injection-regex": "^emela$"

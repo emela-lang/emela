@@ -65,7 +65,7 @@ fn resolve_sources(
     Vec<emela_syntax::Diagnostic>,
 ) {
     let fs = MemoryFs::new(["src/main.emel".to_string()]);
-    let (mut modules, diagnostics) = collect_modules(&fs, Path::new("src"));
+    let (mut modules, diagnostics) = collect_modules(&fs, Path::new("src"), false);
     assert_eq!(diagnostics, []);
     let (main, _) = modules.iter().next().unwrap();
     let mut texts: ArenaMap<ModuleId, &str> = ArenaMap::default();
@@ -170,6 +170,7 @@ pub fn describe(src: &str, cons: &TyCons, d: &TypeDiagnostic) -> String {
                 if *ensure { " (or `ensure`)" } else { "" }
             )
         }
+        DiagnosticKind::ConstInBinding { name } => format!("`{text}` const `{name}` in a binding"),
         DiagnosticKind::UnreachableArm => format!("`{text}` warning: unreachable match arm"),
         DiagnosticKind::UnreachableInstead => {
             format!("`{text}` warning: unreachable instead block")

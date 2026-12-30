@@ -1,0 +1,8 @@
+exit: 0
+--- stdout
+took 7
+started
+canceled
+left the group
+end
+--- stderr

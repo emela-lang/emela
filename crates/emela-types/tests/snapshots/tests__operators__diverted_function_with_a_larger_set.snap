@@ -1,0 +1,17 @@
+---
+source: crates/emela-types/tests/operators.rs
+expression: "render(r#\"\nerror Late\n\nfn late() -> Int fails Late { fail Late }\n\nfn pair[A](a: A, b: A) -> (A, A) { (a, b) }\n\nfn found(find: fn() -> Option[fn() -> Int]) { pair(find()!, late) }\n\"#)"
+---
+late: fn() -> Int fails Late
+pair: ∀ A. fn(A, A) -> (A, A)
+  a: '0
+  b: '0
+found: ∀ E(find), R(find), E(find, 2), R(find, 2). fn(fn() -> Option[fn() -> Int fails E(find, 2) uses { R(find, 2) }] fails E(find) uses { R(find) }) -> (fn() -> Int fails Late | E(find, 2) uses { R(find, 2) }, fn() -> Int fails Late | E(find, 2) uses { R(find, 2) }) fails Option.Missing | E(find) uses { R(find) }
+  find: fn() -> Option[fn() -> Int fails '2 uses { '3 }] fails '0 uses { '1 }
+--- E
+{ fail Late }: Late
+fail Late: Late
+{ pair(find()!, late) }: Option.Missing | '0
+pair(find()!, late): Option.Missing | '0
+find()!: Option.Missing | '0
+find(): '0

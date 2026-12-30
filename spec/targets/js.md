@@ -17,7 +17,7 @@ This section defines what the host and users can observe about the JS target. Th
 | `main.mjs` | The entry module |
 | `emela_runtime.mjs` | The runtime. `main.mjs` imports only the names it uses from `./emela_runtime.mjs` |
 | `emela_core/` | Files that the sources of the bundled core refer to with `@external` |
-| `emela_project/` | Files under the project's source root (except `.emel`) |
+| `emela_project/` | Files under the project's source root (except `.emel`, and `.emelx` where the experimental feature `markup` is enabled; the same holds for the next two) |
 | `emela_tests/` | Files under the test root (except `.emel`) |
 | `emela_pomes/<name>@<version>/` | Files under the source root of a dependency Pome (except `.emel`) |
 | `serve.mjs` | Only for an HTTP service. Listens with `node:http` and passes each request to the `fetch` of the default export of `main.mjs`. The address is `--addr <host>:<port>` if given, otherwise the environment variables `HOST` and `PORT`, otherwise `127.0.0.1:8080`. When only one of `HOST` and `PORT` is set, the other is `127.0.0.1` or `8080` |

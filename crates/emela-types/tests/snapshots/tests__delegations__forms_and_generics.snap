@@ -1,0 +1,8 @@
+---
+source: crates/emela-types/tests/delegations.rs
+expression: "render_bodies(\n    r##\"\ntrait Convert {\n  fn convert[B](self, seed: B, f: fn(Int, B) -> B) -> B\n}\n\ntrait Make {\n  fn make(n: Int) -> Self\n}\n\ntype Leaf(n: Int)\n\nfn convert_leaf[B](leaf: Leaf, seed: B, f: fn(Int, B) -> B) -> B { f(leaf.n, seed) }\n\nimpl Leaf: Convert {\n  fn convert by convert_leaf\n}\n\nimpl Leaf: Make {\n  fn make by Leaf\n}\n\ntype Node(leaf: Leaf)\n\nimpl Node: Convert {\n  fn convert by self.leaf.convert\n}\n\ntype Box[A](list: List[A])\n\nimpl Box[A: Eq]: Eq {\n  fn eq by |a, b| a.list == b.list\n}\n\neffect Store[K, V] {\n  fn get(key: K) -> Option[V]\n  fn size(of: K) -> Int\n}\n\nhandler Through[K, V](inner: use Store[K, V], size: fn(K) -> Int): Store[K, V] {\n  init(inner: use Store[K, V], size: fn(K) -> Int) { Self(inner:, size:) }\n\n  fn get by self.inner.get\n  fn size by self.size\n}\n\"##,\n)"
+---
+convert_leaf: ∀ B, E(f), R(f). fn(Leaf, B, fn(Int, B) -> B fails E(f) uses { R(f) }) -> B fails E(f) uses { R(f) }
+  leaf: Leaf
+  seed: '0
+  f: fn(Int, '0) -> '0 fails '1 uses { '2 }

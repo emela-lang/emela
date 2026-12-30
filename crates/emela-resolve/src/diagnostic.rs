@@ -51,15 +51,13 @@ pub enum NotTail {
     LaterStatement,
     /// The target of an `escape`, whose arms can run after it.
     EscapeTarget,
-    /// The body of an arm of an `escape`.
-    EscapeArm,
     /// The operand of postfix `!`, whose match runs after it (Experimental
     /// `option-error-operators`).
     Divert,
     /// The operand of postfix `?` (`?T?` when `named`), inside the target of the escape it stands
     /// for (Experimental `option-error-operators`).
     Rejoin { named: bool },
-    /// The body of a `with`, whose handlers' release runs after it.
+    /// The body of a `with`, whether or not its handlers have a release.
     WithBody,
     /// The body of an anonymous function.
     Lambda,
@@ -84,7 +82,12 @@ pub enum DiagnosticKind {
     /// Two files map to the same module name. `first` is the one kept in the module map.
     DuplicateModule { name: ModuleName, first: PathBuf },
     /// The imported module does not exist.
-    UndefinedModule { name: ModuleName },
+    UndefinedModule {
+        name: ModuleName,
+        /// The experimental feature `markup`, which is not enabled, would give it: there is a
+        /// `.emelx` file of that name.
+        needs_markup: bool,
+    },
     /// E2010. A module of the source root imports a module of the test root or a
     /// `[dev-dependencies]` Pome, which only the test root may import (spec 4.7, 13.1).
     TestOnlyModule { name: ModuleName },
@@ -166,16 +169,16 @@ pub enum DiagnosticKind {
     /// names the handler's constructor, and outside its init that is E4005.
     SelfValueOutside,
     /// `use E` written as an expression, which is deprecated (W4401, `[effect.use]`). `rewrite`
-    /// is the effect alias that means the same, when there is one.
+    /// is what replaces it.
     DeprecatedUse {
         effect: SmolStr,
-        rewrite: Option<DeprecatedRewrite>,
+        rewrite: DeprecatedRewrite,
     },
     /// A name of the bundled std that was renamed, used by its old name (E2115).
     Renamed { old: SmolStr, new: SmolStr },
     /// An effect alias written other than as the receiver of `x.op(...)` or `x.op` (E4404,
-    /// `[effect.use]`).
-    EffectAliasAsValue { name: SmolStr },
+    /// `[effect.use]`). `effect` is the effect it names, with its type arguments as written.
+    EffectAliasAsValue { name: SmolStr, effect: SmolStr },
     /// A handler member opened through an effect alias (`fs.Temporary()`, E4404,
     /// `[effect.use]`).
     MemberThroughEffectAlias {
@@ -230,7 +233,7 @@ pub enum DiagnosticKind {
     /// `option-error-operators` (`[intro.experimental]`). Without it the grammar has no such
     /// operator, so the driver reports it as the end of a statement that was expected (E1109).
     DisabledOperator { op: &'static str },
-    /// `break` outside a `for` (`[fn.for]`). `in_function`: a `for`
+    /// `break` outside a `for` (`[fn.loop]`). `in_function`: a `for`
     /// encloses it, but an anonymous function, a local fn or the right side of `<-` lies between.
     BreakOutsideFor { in_function: bool },
     /// The name between the two `?` of `?T?` is not an error type: a type parameter, or a name
@@ -263,6 +266,10 @@ pub enum Expected {
     /// `with X`: a handler, a layer, or a label. Any effect fits here: whether it is a label is
     /// left to type checking (E4202).
     WithItem,
+    /// `with x = X`: a handler, a layer (E4105, left to type checking), an effect or a label, which
+    /// binds the capability that provides it by name (`[effect.with]`), or a handler member, which
+    /// is not named in the message, as for `WithItem`.
+    BoundItem,
     /// The left of `by` in `with L by P`.
     Label,
     /// The right of `by` in `with L by P`: a handler, an effect, or a handler member
@@ -287,6 +294,7 @@ impl Expected {
             Expected::Effect => "effect",
             Expected::HandlerOrLayer => "handler or layer",
             Expected::WithItem => "handler, layer or label",
+            Expected::BoundItem => "handler, effect or label",
             Expected::Label => "label",
             Expected::HandlerOrEffect => "handler or effect",
             Expected::Error => "error",
@@ -296,14 +304,16 @@ impl Expected {
     }
 }
 
-/// How a deprecated `use E` can be rewritten to an effect alias with the same meaning
-/// ([`DiagnosticKind::DeprecatedUse`]).
+/// What replaces a deprecated `use E` ([`DiagnosticKind::DeprecatedUse`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeprecatedRewrite {
     /// `(use E).op(...)`: `alias <- E` before the statement, and `alias.op(...)` in place.
     InPlace { alias: SmolStr, op: SmolStr },
     /// `x = use E`, where x is only a receiver: `x <- E`.
     Binding { alias: SmolStr },
+    /// Anywhere else, `name <- E` for its operations, or `with name = E { ... }` for the value
+    /// (`[effect.with]`). `name` is the variable bound to `use E`, or `x`.
+    Named { name: SmolStr },
 }
 
 impl DiagnosticKind {
@@ -369,7 +379,7 @@ impl fmt::Display for DiagnosticKind {
                 "duplicate module `{name}` (already defined by `{}`)",
                 shown_path(first)
             ),
-            DiagnosticKind::UndefinedModule { name } => {
+            DiagnosticKind::UndefinedModule { name, .. } => {
                 write!(f, "undefined module `{name}`")
             }
             DiagnosticKind::TestOnlyModule { name } => {
@@ -469,7 +479,7 @@ impl fmt::Display for DiagnosticKind {
                 write!(f, "`use {effect}` as an expression is deprecated")
             }
             DiagnosticKind::Renamed { old, new } => write!(f, "`{old}` was renamed `{new}`"),
-            DiagnosticKind::EffectAliasAsValue { name } => write!(
+            DiagnosticKind::EffectAliasAsValue { name, .. } => write!(
                 f,
                 "`{name}` is an effect alias, not a value: only `{name}.op(...)` and `{name}.op` can be written"
             ),

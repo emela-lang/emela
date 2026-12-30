@@ -78,7 +78,13 @@ fn literals() {
     None -> "guest"
   }
   first = users |> List.find(|u| u.id == id) match { Some(u) -> u None -> guest }
+  for user <- active(users) {
+    out.yield(user)
+    break
+  }
 }
 
-@external(js, "Math.sin")
-pure fn sin(x: Float) -> Float
+impl Wrapper: Service {
+  fn query by self.inner.query
+  fn by(self, by) { by }
+}

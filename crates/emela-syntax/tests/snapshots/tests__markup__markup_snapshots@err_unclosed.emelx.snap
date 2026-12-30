@@ -1,0 +1,83 @@
+---
+source: crates/emela-syntax/tests/markup.rs
+expression: parse.debug_dump()
+input_file: crates/emela-syntax/test_data/parser/markup/err_unclosed.emelx
+---
+ROOT@0..76
+  FN_DECL@0..76
+    FN_KW@0..2 "fn"
+    WHITESPACE@2..3 " "
+    LOWER_NAME@3..4 "f"
+    PARAM_LIST@4..6
+      L_PAREN@4..5 "("
+      R_PAREN@5..6 ")"
+    WHITESPACE@6..7 " "
+    BLOCK_EXPR@7..76
+      L_BRACE@7..8 "{"
+      NEWLINE@8..9 "\n"
+      WHITESPACE@9..11 "  "
+      MARKUP_ELEMENT@11..36
+        MARKUP_L_ANGLE@11..12 "<"
+        MARKUP_NAME@12..13 "p"
+        MARKUP_R_ANGLE@13..14 ">"
+        MARKUP_TEXT_RUN@14..16
+          MARKUP_TEXT@14..16 "a "
+        ERROR_TOKEN@16..17 ">"
+        MARKUP_TEXT_RUN@17..20
+          MARKUP_TEXT@17..20 " b "
+        MARKUP_HOLE@20..25
+          MARKUP_HOLE_START@20..21 "{"
+          NAME_REF@21..22
+            LOWER_NAME@21..22 "c"
+          WHITESPACE@22..23 " "
+          LOWER_NAME@23..24 "d"
+          MARKUP_HOLE_END@24..25 "}"
+        MARKUP_TEXT_RUN@25..32
+          MARKUP_TEXT@25..26 " "
+          INTERP@26..32
+            INTERP_START@26..28 "#{"
+            NAME_REF@28..29
+              LOWER_NAME@28..29 "e"
+            WHITESPACE@29..30 " "
+            LOWER_NAME@30..31 "f"
+            INTERP_END@31..32 "}"
+        MARKUP_CLOSE@32..36
+          MARKUP_L_ANGLE_SLASH@32..34 "</"
+          MARKUP_NAME@34..35 "p"
+          MARKUP_R_ANGLE@35..36 ">"
+      NEWLINE@36..37 "\n"
+      WHITESPACE@37..39 "  "
+      MARKUP_ELEMENT@39..76
+        MARKUP_L_ANGLE@39..40 "<"
+        MARKUP_NAME@40..41 "p"
+        WHITESPACE@41..42 " "
+        MARKUP_ATTR@42..51
+          MARKUP_NAME@42..47 "class"
+          EQ@47..48 "="
+          STRING@48..51
+            STRING_QUOTE@48..49 "\""
+            STRING_TEXT@49..50 "a"
+            STRING_QUOTE@50..51 "\""
+        MARKUP_R_ANGLE@51..52 ">"
+        MARKUP_TEXT_RUN@52..53
+          MARKUP_TEXT@52..53 "\n"
+        ERROR_TOKEN@53..54 "}"
+        MARKUP_TEXT_RUN@54..64
+          MARKUP_TEXT@54..64 "\n\nfn g() -"
+        ERROR_TOKEN@64..65 ">"
+        MARKUP_TEXT_RUN@65..70
+          MARKUP_TEXT@65..70 " Int "
+        MARKUP_HOLE@70..75
+          MARKUP_HOLE_START@70..71 "{"
+          WHITESPACE@71..72 " "
+          LITERAL@72..73
+            INT@72..73 "1"
+          WHITESPACE@73..74 " "
+          MARKUP_HOLE_END@74..75 "}"
+        MARKUP_TEXT_RUN@75..76
+          MARKUP_TEXT@75..76 "\n"
+error[E1501]@16..17: `<`, `>` and `}` cannot be written in markup text; write them in a string hole such as `{text(">")}`
+error[E1101]@23..24: expected `}`
+error[E1101]@30..31: expected `}`
+error[E1502]@39..41: this element is not closed
+error[E1101]@76..76: expected `}`

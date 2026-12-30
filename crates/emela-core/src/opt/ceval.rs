@@ -18,11 +18,12 @@
 //!                operation, a call that may fail or suspend, an external function, `dbg`,
 //!                `inspect`, `panic`, `todo`, an assertion, a builtin it does not implement, a
 //!                division by zero, an index out of bounds, a match no arm takes). The evaluation
-//!                of one module takes at most FUEL steps in all, where a copy of an array and
-//!                an `Array.fill` count by their length.
+//!                of one module shares a step budget. Work on a whole array,
+//!                string or value (a copy, a comparison) counts by its size.
 //! Postconditions: the replaced expression is a literal, a tuple, a constructor or a list
-//!                 literal of at most MAX_NODES nodes, of the replaced expression's type. A binding
-//!                 is removed only when its value was evaluated so and it has no read left.
+//!                 literal of at most MAX_NODES nodes, where a string counts by its length, of the
+//!                 replaced expression's type. A binding is removed only when its value was
+//!                 evaluated so and it has no read left.
 //! Preserves: every observable behaviour. The replaced expression did nothing observable and
 //!            would have produced exactly this value: the interpreter implements the operations
 //!            with the semantics of the targets (32- and 64-bit wrapping arithmetic, truncating
@@ -30,17 +31,20 @@
 //!            Only running time, allocations and code size change.
 //! Deopt: an expression the interpreter stops on, one whose value has no constant form (a closure,
 //!        an array, a value too large), and every expression once the fuel is spent, stays.
-//! Budget: FUEL interpreter steps per module; MAX_NODES nodes per written value.
+//! Budget: TEST_FUEL interpreter steps per module for test roots, FUEL otherwise.
+//!         MAX_NODES nodes per written value.
 //! Measures: [`crate::opt::Stats::ceval`].
 //! ```
 //!
 //! # Memoisation
 //!
 //! A call of a function is pure in everything the interpreter evaluates, so the interpreter
-//! remembers the result of each call by its callee and arguments (scalars and strings by value,
-//! data by identity) for the evaluation of one expression. A recursion that recomputes the same
-//! calls (a naive Fibonacci, a tree built from equal subtrees) then costs the number of distinct
-//! calls, not the number of calls.
+//! remembers the result of each call by its callee and arguments (scalars and short strings by
+//! value, the rest by identity) for the evaluation of one expression. A recursion that recomputes
+//! the same calls (a naive Fibonacci, a tree built from equal subtrees) then costs the number of
+//! distinct calls, not the number of calls. Such a tree holds each subtree several times, so a walk
+//! over a value takes fuel for each visit ([`equal`], [`Interp::holds_cell`]) or ends at MAX_NODES
+//! ([`reify`]).
 //!
 //! # Arrays written in place
 //!
@@ -55,6 +59,7 @@ use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::analysis::uses::free_vars;
 use crate::intrinsics::Builtin;
 use crate::ir::*;
 
@@ -62,17 +67,33 @@ use crate::ir::*;
 /// it gets less; the fuel decides only how much is folded, never what the program does.
 #[cfg(not(debug_assertions))]
 pub const FUEL: u64 = 100_000_000;
-/// Interpreter steps for one module (a debug build of the compiler).
+/// Interpreter steps for one module (a debug build of the compiler). No program of the tests gets a
+/// value for which it needs more. One that runs out takes the time for all of them, for nothing.
 #[cfg(debug_assertions)]
-pub const FUEL: u64 = 5_000_000;
+pub const FUEL: u64 = 1_000_000;
+/// Tests take no arguments, so even expensive calls in their bodies can be closed.
+/// Keep cheap folds, but leave long computations to the test runner.
+pub(crate) const TEST_FUEL: u64 = 100_000;
 /// The largest value written back, in expression nodes.
 pub const MAX_NODES: usize = 4096;
+/// The bytes of a string that count as one node of a value written back: about what a node takes in
+/// the output.
+const BYTES_PER_NODE: usize = 8;
 /// The longest array the interpreter makes from a range. The length of a range is a number, not
 /// something the program wrote out, so the work it asks for is bounded here.
 const MAX_RANGE: i32 = MAX_NODES as i32;
-/// The steps that each element of an `Array.fill` takes. Nothing is computed for it, so they are
-/// for its memory: all of FUEL makes arrays of a few hundred megabytes.
+/// The steps that each element of an `Array.fill`, an `Array.from_list` or an `Array.to_list` takes.
+/// Nothing is computed for it, so they are for its memory: all of FUEL makes arrays of a few hundred
+/// megabytes.
 const FILLED: u64 = 12;
+/// The bytes of a new string that take one step. Copying them is far quicker than a step, so this is
+/// for their memory too: all of FUEL makes strings of a few hundred megabytes.
+const BYTES_MADE: u64 = 2;
+/// The bytes of a string that are compared or searched in about the time of one step.
+const BYTES_READ: u64 = 64;
+/// The bytes of the longest string that a memo key holds by value: it is hashed and compared in about
+/// the time of one step.
+const BY_VALUE: usize = BYTES_READ as usize;
 /// The most results remembered in the evaluation of one expression.
 const MAX_MEMO: usize = 4_000_000;
 /// The deepest nesting of evaluations, which bounds the interpreter's stack. A debug build's
@@ -125,7 +146,8 @@ enum Stop {
 
 type R<T> = Result<T, Stop>;
 
-/// A memo key: a scalar or string by value, anything else by identity (the key keeps it alive).
+/// A memo key: a scalar or a short string by value, anything else by identity (the key keeps it
+/// alive).
 #[derive(Clone)]
 struct Key(V);
 
@@ -136,7 +158,8 @@ impl PartialEq for Key {
             (V::I64(a), V::I64(b)) => a == b,
             (V::F(a), V::F(b)) => a.to_bits() == b.to_bits(),
             (V::B(a), V::B(b)) => a == b,
-            (V::S(a), V::S(b)) => a == b,
+            (V::S(a), V::S(b)) if a.len() <= BY_VALUE => a == b,
+            (V::S(a), V::S(b)) => Rc::ptr_eq(a, b),
             (V::Unit, V::Unit) | (V::Nil, V::Nil) => true,
             (V::Ctor(c, a), V::Ctor(d, b)) => c == d && Rc::ptr_eq(a, b),
             (V::Tup(a), V::Tup(b)) => Rc::ptr_eq(a, b),
@@ -161,7 +184,8 @@ impl std::hash::Hash for Key {
             V::I64(a) => a.hash(h),
             V::F(a) => a.to_bits().hash(h),
             V::B(a) => a.hash(h),
-            V::S(a) => a.hash(h),
+            V::S(a) if a.len() <= BY_VALUE => a.hash(h),
+            V::S(a) => (Rc::as_ptr(a) as *const u8 as usize).hash(h),
             V::Unit | V::Nil => 0u8.hash(h),
             V::Ctor(c, a) => {
                 c.variant.hash(h);
@@ -185,6 +209,8 @@ struct Interp<'a> {
     depth: u32,
     memo: FxHashMap<(FnId, Vec<Key>), V>,
     free: FxHashMap<*const Expr, Rc<[Local]>>,
+    /// The strings of the literals evaluated so far, so that a literal in a loop is copied once.
+    literals: FxHashMap<*const String, Rc<str>>,
     /// The variables of the loops being evaluated, the innermost last.
     loops: Vec<*const [Local]>,
     /// Whether each function calls itself, so that remembering its results may pay.
@@ -192,6 +218,8 @@ struct Interp<'a> {
     /// A cell was made: a call may now read or write state, so its result is no longer a function
     /// of its arguments, and nothing more is remembered.
     stateful: bool,
+    /// A closure was made.
+    closures: bool,
 }
 
 /// The values of the locals of one activation. Activations have few locals, so a vector searched
@@ -229,22 +257,44 @@ type Known = FxHashMap<Local, V>;
 
 impl<'a> Interp<'a> {
     fn tick(&mut self) -> R<()> {
-        if self.fuel == 0 {
-            return Err(Stop::Bail);
-        }
-        self.fuel -= 1;
-        Ok(())
+        self.pay(1)
     }
 
-    /// Pays for the copy of `n` elements. Eight elements take about as long as one step.
-    fn copy(&mut self, n: usize) -> R<()> {
-        let steps = n as u64 / 8;
+    fn pay(&mut self, steps: u64) -> R<()> {
         if self.fuel < steps {
             self.fuel = 0;
             return Err(Stop::Bail);
         }
         self.fuel -= steps;
         Ok(())
+    }
+
+    /// Pays for the copy of `n` elements. Eight elements take about as long as one step.
+    fn copy(&mut self, n: usize) -> R<()> {
+        self.pay(n as u64 / 8)
+    }
+
+    /// Pays for the work of reading `n` bytes of a string.
+    fn read(&mut self, n: usize) -> R<()> {
+        self.pay(n as u64 / BYTES_READ)
+    }
+
+    /// Pays for a new array, list or string before it is made. One that is too long for the fuel
+    /// takes none, as nothing was done for it.
+    fn make(&mut self, steps: u64) -> R<()> {
+        self.fuel = self.fuel.checked_sub(steps).ok_or(Stop::Bail)?;
+        Ok(())
+    }
+
+    /// Pays for `n` more bytes of a new string.
+    fn make_bytes(&mut self, n: usize) -> R<()> {
+        self.make(n as u64 / BYTES_MADE)
+    }
+
+    /// The text of a number as a new string.
+    fn digits(&mut self, text: &str) -> R<V> {
+        self.make_bytes(text.len())?;
+        Ok(V::S(text.into()))
     }
 
     fn eval(&mut self, e: &Expr, env: &mut Env) -> R<V> {
@@ -260,7 +310,7 @@ impl<'a> Interp<'a> {
 
     fn eval_inner(&mut self, e: &Expr, env: &mut Env) -> R<V> {
         match e {
-            Expr::Lit(l) => lit(l),
+            Expr::Lit(l) => lit(self, l),
             Expr::Var(x) => env.get(x).cloned().ok_or(Stop::Bail),
             Expr::Fn { f, .. } => Ok(V::Fn(*f)),
             Expr::Let { var, value, body } => {
@@ -296,7 +346,9 @@ impl<'a> Interp<'a> {
                 for a in args {
                     vs.push(self.eval(a, env)?);
                 }
-                self.builtin(*op, vs)
+                let v = self.builtin(*op, vs)?;
+                debug_assert!(implemented(*op), "{op:?} is not in `implemented`");
+                Ok(v)
             }
             Expr::Ctor { ctor, args, .. } => {
                 let mut vs = Vec::with_capacity(args.len());
@@ -342,7 +394,7 @@ impl<'a> Interp<'a> {
             Expr::Match { scrutinee, arms } => {
                 let v = self.eval(scrutinee, env)?;
                 for arm in arms {
-                    if bind(&arm.pat, &v, env)? {
+                    if bind(self, &arm.pat, &v, env)? {
                         if let Some(g) = &arm.guard {
                             match self.eval(g, env)? {
                                 V::B(true) => {}
@@ -367,7 +419,7 @@ impl<'a> Interp<'a> {
                 }
                 let l = self.eval(lhs, env)?;
                 let r = self.eval(rhs, env)?;
-                binary(*op, *ty, l, r)
+                binary(self, *op, *ty, l, r)
             }
             Expr::Unary { op, operand, .. } => match (op, self.eval(operand, env)?) {
                 (UnOp::Neg, V::Int(a)) => Ok(V::Int(a.wrapping_neg())),
@@ -387,6 +439,7 @@ impl<'a> Interp<'a> {
                 for x in free.iter() {
                     captured.push((*x, env.get(x).cloned().ok_or(Stop::Bail)?));
                 }
+                self.closures = true;
                 Ok(V::Clo(Rc::new(Clo {
                     params: params.as_slice() as *const [Local],
                     body: body.as_ref() as *const Expr,
@@ -397,14 +450,21 @@ impl<'a> Interp<'a> {
                 let mut out = String::new();
                 for p in parts {
                     match p {
-                        StrPart::Lit(s) => out.push_str(s),
-                        StrPart::Value(e, _) => match self.eval(e, env)? {
-                            V::S(s) => out.push_str(&s),
-                            V::Int(i) => out.push_str(&i.to_string()),
-                            V::I64(i) => out.push_str(&i.to_string()),
-                            V::B(b) => out.push_str(if b { "True" } else { "False" }),
-                            _ => return Err(Stop::Bail),
-                        },
+                        StrPart::Lit(s) => {
+                            self.make_bytes(s.len())?;
+                            out.push_str(s);
+                        }
+                        StrPart::Value(e, _) => {
+                            let s: Rc<str> = match self.eval(e, env)? {
+                                V::S(s) => s,
+                                V::Int(i) => i.to_string().into(),
+                                V::I64(i) => i.to_string().into(),
+                                V::B(b) => if b { "True" } else { "False" }.into(),
+                                _ => return Err(Stop::Bail),
+                            };
+                            self.make_bytes(s.len())?;
+                            out.push_str(&s);
+                        }
                     }
                 }
                 Ok(V::S(out.into()))
@@ -522,6 +582,33 @@ impl<'a> Interp<'a> {
             .map(Some)
     }
 
+    /// Whether `v` is or holds a cell, through data, closures, handlers and evidence, a step for each
+    /// part. A part that several others hold is visited once: the paths to it can be exponentially
+    /// many.
+    fn holds_cell(&mut self, v: &V) -> R<bool> {
+        /// Whether this is the first visit of `part`. One that a single value holds has no other.
+        fn first<T: ?Sized>(seen: &mut FxHashSet<*const ()>, part: &Rc<T>) -> bool {
+            Rc::strong_count(part) == 1 || seen.insert(Rc::as_ptr(part).cast())
+        }
+        let mut seen = FxHashSet::default();
+        let mut next = vec![v];
+        while let Some(v) = next.pop() {
+            self.tick()?;
+            match v {
+                V::Cell(_) => return Ok(true),
+                V::Ctor(_, vs) | V::Tup(vs) | V::Handler(vs) if first(&mut seen, vs) => {
+                    next.extend(vs.iter());
+                }
+                V::Arr(vs) if first(&mut seen, vs) => next.extend(vs.iter()),
+                V::Cons(c) if first(&mut seen, c) => next.extend([&c.1, &c.0]),
+                V::Ev(t) if first(&mut seen, t) => next.extend(t.iter().map(|(_, h)| h)),
+                V::Clo(c) if first(&mut seen, c) => next.extend(c.captured.iter().map(|(_, v)| v)),
+                _ => {}
+            }
+        }
+        Ok(false)
+    }
+
     /// The free variables of `e`, computed once per expression.
     fn free_of(&mut self, e: &Expr) -> Rc<[Local]> {
         let key = e as *const Expr;
@@ -631,15 +718,38 @@ impl<'a> Interp<'a> {
             }
             // In ASCII text every byte is a grapheme cluster except that CR LF is one (spec
             // 16.2); anything else is left to the runtime's Unicode tables.
-            (StringLength, [V::S(s)]) if s.is_ascii() => Ok(V::Int(
-                i32::try_from(s.len() - s.matches("\r\n").count()).map_err(|_| Stop::Bail)?,
-            )),
-            (StringAppend, [V::S(x), V::S(y)]) => Ok(V::S(format!("{x}{y}").into())),
-            (StringContains, [V::S(x), V::S(y)]) => Ok(V::B(x.contains(&**y))),
-            (StringStartsWith, [V::S(x), V::S(y)]) => Ok(V::B(x.starts_with(&**y))),
-            (StringEndsWith, [V::S(x), V::S(y)]) => Ok(V::B(x.ends_with(&**y))),
-            (IntToString, [V::Int(i)]) => Ok(V::S(i.to_string().into())),
-            (Int64ToString, [V::I64(i)]) => Ok(V::S(i.to_string().into())),
+            (StringLength, [V::S(s)]) => {
+                self.read(s.len())?;
+                if !s.is_ascii() {
+                    return Err(Stop::Bail);
+                }
+                let length = s.len() - s.matches("\r\n").count();
+                Ok(V::Int(i32::try_from(length).map_err(|_| Stop::Bail)?))
+            }
+            (StringAppend, [V::S(x), V::S(y)]) => {
+                self.make_bytes(x.len().saturating_add(y.len()))?;
+                Ok(V::S(format!("{x}{y}").into()))
+            }
+            // The lengths alone tell that no part of a string is longer than it.
+            (StringContains | StringStartsWith | StringEndsWith, [V::S(x), V::S(y)])
+                if y.len() > x.len() =>
+            {
+                Ok(V::B(false))
+            }
+            (StringContains, [V::S(x), V::S(y)]) => {
+                self.read(x.len())?;
+                Ok(V::B(x.contains(&**y)))
+            }
+            (StringStartsWith, [V::S(x), V::S(y)]) => {
+                self.read(y.len())?;
+                Ok(V::B(x.starts_with(&**y)))
+            }
+            (StringEndsWith, [V::S(x), V::S(y)]) => {
+                self.read(y.len())?;
+                Ok(V::B(x.ends_with(&**y)))
+            }
+            (IntToString, [V::Int(i)]) => self.digits(&i.to_string()),
+            (Int64ToString, [V::I64(i)]) => self.digits(&i.to_string()),
             (Int64FromInt, [V::Int(i)]) => Ok(V::I64(i64::from(*i))),
             (Int64ToInt, [V::I64(i)]) => Ok(V::Int(*i as i32)),
             (IntBitAnd, [V::Int(x), V::Int(y)]) => Ok(V::Int(x & y)),
@@ -692,13 +802,25 @@ impl<'a> Interp<'a> {
                 *c.borrow_mut() = v.clone();
                 Ok(V::Unit)
             }
-            (ArrayFromList, [l]) => Ok(V::Arr(Rc::new(list_vec(l)?))),
-            (ArrayToList, [V::Arr(a)]) => Ok(vec_list(a)),
-            // One that is too long for the fuel takes none, as nothing was done for it.
+            (ArrayFromList, [l]) => {
+                let mut n = 0;
+                let mut rest = l;
+                while let V::Cons(c) = rest {
+                    self.tick()?;
+                    n += 1;
+                    rest = &c.1;
+                }
+                // Without the steps taken to count them.
+                self.make(n * (FILLED - 1))?;
+                Ok(V::Arr(Rc::new(list_vec(l)?)))
+            }
+            (ArrayToList, [V::Arr(a)]) => {
+                self.make(a.len() as u64 * FILLED)?;
+                Ok(vec_list(a))
+            }
             (ArrayFill, [v, V::Int(n)]) => {
                 let n = u32::try_from(*n).unwrap_or(0);
-                let steps = u64::from(n) * FILLED;
-                self.fuel = self.fuel.checked_sub(steps).ok_or(Stop::Bail)?;
+                self.make(u64::from(n) * FILLED)?;
                 Ok(V::Arr(Rc::new(vec![v.clone(); n as usize])))
             }
             (ArraySize, [V::Arr(a)]) => Ok(V::Int(i32::try_from(a.len()).map_err(|_| Stop::Bail)?)),
@@ -741,13 +863,70 @@ impl<'a> Interp<'a> {
     }
 }
 
-fn lit(l: &Lit) -> R<V> {
+/// Whether [`Interp::builtin`] has a value for some arguments of `op`.
+fn implemented(op: Builtin) -> bool {
+    use Builtin::*;
+    matches!(
+        op,
+        StringByteSize
+            | StringLength
+            | StringAppend
+            | StringContains
+            | StringStartsWith
+            | StringEndsWith
+            | IntToString
+            | Int64ToString
+            | Int64FromInt
+            | Int64ToInt
+            | IntBitAnd
+            | IntBitOr
+            | IntBitXor
+            | IntBitNot
+            | Int64BitAnd
+            | Int64BitOr
+            | Int64BitXor
+            | Int64BitNot
+            | IntShiftLeft
+            | IntShiftRight
+            | IntShiftRightUnsigned
+            | Int64ShiftLeft
+            | Int64ShiftRight
+            | Int64ShiftRightUnsigned
+            | FloatFromInt
+            | CellNew
+            | CellGet
+            | CellSet
+            | ArrayFromList
+            | ArrayToList
+            | ArrayFill
+            | ArraySize
+            | ArrayGet
+            | ArrayGetOr
+            | ArrayLoadUnchecked
+            | ArraySlice
+            | ArrayMapRange
+            | ArraySet
+    )
+}
+
+fn lit(it: &mut Interp<'_>, l: &Lit) -> R<V> {
     Ok(match l {
         Lit::Int(i) => V::Int(*i),
         Lit::Int64(i) => V::I64(*i),
         Lit::Float(f) => V::F(*f),
         Lit::Bool(b) => V::B(*b),
-        Lit::String(s) => V::S(s.as_str().into()),
+        Lit::String(s) => {
+            // The literal is in the module or in the expression being evaluated, and neither
+            // changes nor moves during the evaluation (see `try_eval`).
+            let key: *const String = s;
+            if let Some(string) = it.literals.get(&key) {
+                return Ok(V::S(string.clone()));
+            }
+            it.make_bytes(s.len())?;
+            let string: Rc<str> = s.as_str().into();
+            it.literals.insert(key, string.clone());
+            V::S(string)
+        }
         Lit::Unit => V::Unit,
         // The evaluator has no unsigned values: an expression that reaches one is left to run.
         Lit::UInt8(_) | Lit::UInt(_) | Lit::UInt64(_) => return Err(Stop::Bail),
@@ -777,14 +956,17 @@ fn vec_list(a: &[V]) -> V {
 }
 
 /// Matches `v` against `p`, binding into `env`.
-fn bind(p: &Pat, v: &V, env: &mut Env) -> R<bool> {
+fn bind(it: &mut Interp<'_>, p: &Pat, v: &V, env: &mut Env) -> R<bool> {
     Ok(match (p, v) {
         (Pat::Wild, _) => true,
         (Pat::Bind(x), _) => {
             env.insert(*x, v.clone());
             true
         }
-        (Pat::Lit(l), v) => equal(&lit(l)?, v)?,
+        (Pat::Lit(l), v) => {
+            let l = lit(it, l)?;
+            equal(it, &l, v)?
+        }
         (Pat::Ctor { ctor, fields }, V::Ctor(c, fs)) => {
             if ctor != c {
                 return Ok(false);
@@ -793,7 +975,7 @@ fn bind(p: &Pat, v: &V, env: &mut Env) -> R<bool> {
                 return Err(Stop::Bail);
             }
             for (p, v) in fields.iter().zip(fs.iter()) {
-                if !bind(p, v, env)? {
+                if !bind(it, p, v, env)? {
                     return Ok(false);
                 }
             }
@@ -804,7 +986,7 @@ fn bind(p: &Pat, v: &V, env: &mut Env) -> R<bool> {
                 return Err(Stop::Bail);
             }
             for (p, v) in ps.iter().zip(vs.iter()) {
-                if !bind(p, v, env)? {
+                if !bind(it, p, v, env)? {
                     return Ok(false);
                 }
             }
@@ -816,7 +998,7 @@ fn bind(p: &Pat, v: &V, env: &mut Env) -> R<bool> {
             for p in elems {
                 match cur {
                     V::Cons(c) => {
-                        if !bind(p, &c.0, env)? {
+                        if !bind(it, p, &c.0, env)? {
                             return Ok(false);
                         }
                         cur = &c.1;
@@ -826,7 +1008,7 @@ fn bind(p: &Pat, v: &V, env: &mut Env) -> R<bool> {
                 }
             }
             match rest {
-                Some(r) => bind(r, cur, env)?,
+                Some(r) => bind(it, r, cur, env)?,
                 None => match cur {
                     V::Nil => true,
                     V::Cons(_) => false,
@@ -838,23 +1020,30 @@ fn bind(p: &Pat, v: &V, env: &mut Env) -> R<bool> {
     })
 }
 
-/// Structural equality; a closure, a function or an array stops the interpreter.
-fn equal(a: &V, b: &V) -> R<bool> {
+/// Structural equality, a step for each part that is compared; a closure, a function or an array
+/// stops the interpreter.
+fn equal(it: &mut Interp<'_>, a: &V, b: &V) -> R<bool> {
+    it.tick()?;
     Ok(match (a, b) {
         (V::Int(x), V::Int(y)) => x == y,
         (V::I64(x), V::I64(y)) => x == y,
         (V::F(x), V::F(y)) => x == y,
         (V::B(x), V::B(y)) => x == y,
-        (V::S(x), V::S(y)) => x == y,
+        (V::S(x), V::S(y)) => {
+            if x.len() == y.len() {
+                it.read(x.len())?;
+            }
+            x == y
+        }
         (V::Unit, V::Unit) | (V::Nil, V::Nil) => true,
         (V::Nil, V::Cons(_)) | (V::Cons(_), V::Nil) => false,
-        (V::Cons(x), V::Cons(y)) => equal(&x.0, &y.0)? && equal(&x.1, &y.1)?,
+        (V::Cons(x), V::Cons(y)) => equal(it, &x.0, &y.0)? && equal(it, &x.1, &y.1)?,
         (V::Ctor(c, xs), V::Ctor(d, ys)) => {
             if c != d {
                 return Ok(false);
             }
             for (x, y) in xs.iter().zip(ys.iter()) {
-                if !equal(x, y)? {
+                if !equal(it, x, y)? {
                     return Ok(false);
                 }
             }
@@ -862,7 +1051,7 @@ fn equal(a: &V, b: &V) -> R<bool> {
         }
         (V::Tup(xs), V::Tup(ys)) => {
             for (x, y) in xs.iter().zip(ys.iter()) {
-                if !equal(x, y)? {
+                if !equal(it, x, y)? {
                     return Ok(false);
                 }
             }
@@ -872,7 +1061,7 @@ fn equal(a: &V, b: &V) -> R<bool> {
     })
 }
 
-fn binary(op: BinOp, ty: OpTy, l: V, r: V) -> R<V> {
+fn binary(it: &mut Interp<'_>, op: BinOp, ty: OpTy, l: V, r: V) -> R<V> {
     use BinOp::*;
     Ok(match (ty, l, r) {
         (OpTy::Int, V::Int(a), V::Int(b)) => match op {
@@ -922,73 +1111,24 @@ fn binary(op: BinOp, ty: OpTy, l: V, r: V) -> R<V> {
             And | Or => return Err(Stop::Bail),
         },
         (OpTy::Bool | OpTy::String | OpTy::Structural, a, b) => match op {
-            Eq => V::B(equal(&a, &b)?),
-            Ne => V::B(!equal(&a, &b)?),
+            Eq => V::B(equal(it, &a, &b)?),
+            Ne => V::B(!equal(it, &a, &b)?),
             _ => match (a, b) {
-                (V::S(x), V::S(y)) => match op {
-                    Lt => V::B(x.as_bytes() < y.as_bytes()),
-                    Le => V::B(x.as_bytes() <= y.as_bytes()),
-                    Gt => V::B(x.as_bytes() > y.as_bytes()),
-                    Ge => V::B(x.as_bytes() >= y.as_bytes()),
-                    _ => return Err(Stop::Bail),
-                },
+                (V::S(x), V::S(y)) => {
+                    it.read(x.len().min(y.len()))?;
+                    match op {
+                        Lt => V::B(x.as_bytes() < y.as_bytes()),
+                        Le => V::B(x.as_bytes() <= y.as_bytes()),
+                        Gt => V::B(x.as_bytes() > y.as_bytes()),
+                        Ge => V::B(x.as_bytes() >= y.as_bytes()),
+                        _ => return Err(Stop::Bail),
+                    }
+                }
                 _ => return Err(Stop::Bail),
             },
         },
         _ => return Err(Stop::Bail),
     })
-}
-
-/// The variables `e` reads that it does not bind itself (locals are unique in a module).
-fn free_vars(e: &Expr) -> FxHashSet<Local> {
-    let mut used = FxHashSet::default();
-    let mut bound = FxHashSet::default();
-    collect(e, &mut used, &mut bound);
-    used.retain(|x| !bound.contains(x));
-    used
-}
-
-fn collect(e: &Expr, used: &mut FxHashSet<Local>, bound: &mut FxHashSet<Local>) {
-    match e {
-        Expr::Var(x) => {
-            used.insert(*x);
-        }
-        Expr::Let { var, .. } => {
-            bound.insert(*var);
-        }
-        Expr::Lambda { params, .. } => bound.extend(params.iter().copied()),
-        Expr::Loop { vars, .. } => bound.extend(vars.iter().copied()),
-        Expr::Match { arms, .. } | Expr::Escape { arms, .. } => {
-            for arm in arms {
-                pat_binds(&arm.pat, bound);
-            }
-        }
-        Expr::With { binds, .. } => {
-            for b in binds {
-                bound.insert(b.var);
-            }
-        }
-        _ => {}
-    }
-    e.for_each_child(&mut |c| collect(c, used, bound));
-}
-
-fn pat_binds(p: &Pat, bound: &mut FxHashSet<Local>) {
-    match p {
-        Pat::Bind(x) => {
-            bound.insert(*x);
-        }
-        Pat::Ctor { fields: ps, .. } | Pat::Tuple(ps) => {
-            ps.iter().for_each(|p| pat_binds(p, bound))
-        }
-        Pat::List { elems, rest } => {
-            elems.iter().for_each(|p| pat_binds(p, bound));
-            if let Some(r) = rest {
-                pat_binds(r, bound);
-            }
-        }
-        Pat::Wild | Pat::Lit(_) => {}
-    }
 }
 
 /// Whether evaluating `e` could be worth doing at compile time: it calls something or loops.
@@ -1019,7 +1159,10 @@ fn reify(m: &Module, v: &V, ty: TypeId, budget: &mut usize) -> Option<Expr> {
         (V::I64(i), Type::Int64) => Expr::Lit(Lit::Int64(*i)),
         (V::F(f), Type::Float) => Expr::Lit(Lit::Float(*f)),
         (V::B(b), Type::Bool) => Expr::Lit(Lit::Bool(*b)),
-        (V::S(s), Type::String) => Expr::Lit(Lit::String(s.to_string())),
+        (V::S(s), Type::String) => {
+            *budget = budget.checked_sub(s.len() / BYTES_PER_NODE)?;
+            Expr::Lit(Lit::String(s.to_string()))
+        }
         (V::Unit, Type::Unit) => Expr::Lit(Lit::Unit),
         (V::Tup(vs), Type::Tuple(ts)) if vs.len() == ts.len() => {
             let mut es = Vec::with_capacity(vs.len());
@@ -1049,10 +1192,11 @@ fn reify(m: &Module, v: &V, ty: TypeId, budget: &mut usize) -> Option<Expr> {
             }
         }
         (V::Nil | V::Cons(_), Type::List(elem)) => {
-            let vs = list_vec(v).ok()?;
-            let mut es = Vec::with_capacity(vs.len());
-            for v in &vs {
-                es.push(reify(m, v, elem, budget)?);
+            let mut es = Vec::new();
+            let mut rest = v;
+            while let V::Cons(c) = rest {
+                es.push(reify(m, &c.0, elem, budget)?);
+                rest = &c.1;
             }
             Expr::List {
                 elem,
@@ -1068,7 +1212,9 @@ fn mentions_param(m: &Module, ty: TypeId) -> bool {
     match m.ty(ty) {
         Type::Param(_) => true,
         Type::Array(t) | Type::List(t) | Type::Cell(t) => mentions_param(m, *t),
-        Type::Tuple(ts) | Type::Enum(_, ts) => ts.iter().any(|t| mentions_param(m, *t)),
+        Type::Tuple(ts) | Type::Enum(_, ts) | Type::Handler(_, ts) => {
+            ts.iter().any(|t| mentions_param(m, *t))
+        }
         // A set type argument (`Item[{R}]`) names its parameters in the summary.
         Type::Set(s) => !s.params.is_empty(),
         Type::Fn(_) => true,
@@ -1078,24 +1224,25 @@ fn mentions_param(m: &Module, ty: TypeId) -> bool {
 
 /// Runs the pass on every function of the monomorphic module `m`. Returns the expressions it
 /// replaced and the bindings it removed.
-pub(crate) fn ceval(m: &mut Module) -> u32 {
+pub(crate) fn ceval(m: &mut Module, fuel: u64) -> u32 {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("emela-ceval".into())
             .stack_size(STACK)
-            .spawn_scoped(scope, || ceval_on_this_thread(m))
+            .spawn_scoped(scope, || ceval_on_this_thread(m, fuel))
             .map_or(0, |h| {
                 h.join().unwrap_or_else(|p| std::panic::resume_unwind(p))
             })
     })
 }
 
-fn ceval_on_this_thread(m: &mut Module) -> u32 {
+fn ceval_on_this_thread(m: &mut Module, fuel: u64) -> u32 {
     let snapshot = m.clone();
     let mut cx = Cx {
         snapshot: &snapshot,
-        fuel: FUEL,
+        fuel,
         count: 0,
+        no_value: FxHashMap::default(),
         sites: Vec::new(),
     };
     super::each_body(m, &mut |m, body| {
@@ -1110,7 +1257,9 @@ struct Cx<'s> {
     snapshot: &'s Module,
     fuel: u64,
     count: u32,
-    /// The copies of the evaluated expressions whose values hold closures: a closure points into
+    /// Whether a call of each function gives no value ([`Cx::gives_no_value`]).
+    no_value: FxHashMap<FnId, bool>,
+    /// The copies of the evaluated expressions in which closures were made: a closure points into
     /// the expression it was made in, so the copy lives as long as the pass, longer than every
     /// value that may hold the closure. A boxed expression does not move when the vector grows.
     // The box is what keeps the address: an `Expr` stored inline would move when the vector grows.
@@ -1118,17 +1267,81 @@ struct Cx<'s> {
     sites: Vec<Box<Expr>>,
 }
 
+impl Cx<'_> {
+    /// Whether the evaluation of `e` gives no value, whatever the values of its variables are: every
+    /// way through it comes to something that the interpreter does not go past, or to a `recur`.
+    /// Evaluating the rest of `e` would then only take fuel, and take it again when the pass comes
+    /// to the parts of `e`.
+    ///
+    /// What has a value is up to the interpreter ([`Interp::eval_inner`]). This only has to be right
+    /// when it says that there is none, so it says so of what is listed here and of nothing else.
+    fn has_no_value(&mut self, e: &Expr) -> bool {
+        match e {
+            Expr::Lambda { suspends, .. } => *suspends,
+            Expr::Recur(_)
+            | Expr::Assert(_)
+            | Expr::Fail(_)
+            | Expr::Escape { .. }
+            | Expr::Fiber { .. } => true,
+            Expr::If { cond, then, else_ } => {
+                self.has_no_value(cond) || (self.has_no_value(then) && self.has_no_value(else_))
+            }
+            Expr::Match { scrutinee, arms } => {
+                self.has_no_value(scrutinee) || arms.iter().all(|arm| self.has_no_value(&arm.body))
+            }
+            Expr::Binary {
+                op: BinOp::And | BinOp::Or,
+                lhs,
+                ..
+            } => self.has_no_value(lhs),
+            Expr::With { binds, .. } if binds.iter().any(|b| b.release.is_some()) => true,
+            Expr::Builtin { op, .. } if !implemented(*op) => true,
+            Expr::Call {
+                callee,
+                fails,
+                suspends,
+                ..
+            } if *fails
+                || *suspends
+                || matches!(callee, Callee::Direct { f, .. } if self.gives_no_value(*f)) =>
+            {
+                true
+            }
+            _ => {
+                let mut found = false;
+                e.for_each_child(&mut |c| found = found || self.has_no_value(c));
+                found
+            }
+        }
+    }
+
+    /// Whether a call of `f` gives no value ([`Self::has_no_value`]).
+    fn gives_no_value(&mut self, f: FnId) -> bool {
+        if let Some(&answer) = self.no_value.get(&f) {
+            return answer;
+        }
+        // The answer for a call of `f` inside `f`: it is not known yet.
+        self.no_value.insert(f, false);
+        let func = &self.snapshot.functions[f];
+        let answer =
+            func.external.is_some() || func.fails || func.suspends || self.has_no_value(&func.body);
+        self.no_value.insert(f, answer);
+        answer
+    }
+}
+
 /// Evaluates `e` with the known values, within the remaining fuel.
 fn try_eval(cx: &mut Cx<'_>, e: &Expr, known: &Known) -> Option<V> {
-    if cx.fuel == 0 {
+    if cx.fuel == 0 || cx.has_no_value(e) {
         return None;
     }
     let free = free_vars(e);
     if free.iter().any(|x| !known.contains_key(x)) {
         return None;
     }
-    // The closures made during the evaluation point into `site` and into `snapshot`. A value that
-    // holds one keeps `site` alive in `cx.sites` (see `Cx::sites`).
+    // The closures made during the evaluation point into `site` and into `snapshot`, and the value
+    // may hold some of them, so `site` then stays in `cx.sites`. The pass does not go into an
+    // expression that has a value, so together they are no larger than the module.
     let site = Box::new(e.clone());
     let mut it = Interp {
         m: cx.snapshot,
@@ -1136,37 +1349,31 @@ fn try_eval(cx: &mut Cx<'_>, e: &Expr, known: &Known) -> Option<V> {
         depth: 0,
         memo: FxHashMap::default(),
         free: FxHashMap::default(),
+        literals: FxHashMap::default(),
         loops: Vec::new(),
         recursive: FxHashMap::default(),
         stateful: false,
+        closures: false,
     };
     let mut env: Env = free.iter().map(|x| (*x, known[x].clone())).collect();
-    let r = it.eval(&site, &mut env);
+    let r = it.eval(&site, &mut env).and_then(|v| {
+        // State made during this evaluation must not outlive it: a later evaluation could change it
+        // at compile time while the program changes its own copy at run time. So the known values
+        // hold no cell, and one can be here only if it was made now.
+        if it.stateful && it.holds_cell(&v)? {
+            return Err(Stop::Bail);
+        }
+        Ok(v)
+    });
     cx.fuel = it.fuel;
+    let closures = it.closures;
     drop(env);
     drop(it);
-    match r {
-        // State made during this evaluation must not outlive it: a later evaluation could change
-        // it at compile time while the program changes its own copy at run time.
-        Ok(v) if holds_cell(&v) => None,
-        Ok(v) => {
-            if holds_closure(&v) {
-                cx.sites.push(site);
-            }
-            Some(v)
-        }
-        Err(_) => None,
+    let v = r.ok()?;
+    if closures {
+        cx.sites.push(site);
     }
-}
-
-fn holds_closure(v: &V) -> bool {
-    match v {
-        V::Clo(_) | V::Handler(_) | V::Ev(_) | V::Cell(_) => true,
-        V::Ctor(_, vs) | V::Tup(vs) => vs.iter().any(holds_closure),
-        V::Arr(vs) => vs.iter().any(holds_closure),
-        V::Cons(_) => list_vec(v).map_or(true, |vs| vs.iter().any(holds_closure)),
-        _ => false,
-    }
+    Some(v)
 }
 
 fn type_of(m: &Module, e: &Expr) -> TypeId {
@@ -1193,7 +1400,7 @@ fn walk(cx: &mut Cx<'_>, m: &mut Module, e: &mut Expr, known: &mut Known) {
                     }
                     known.insert(var, v);
                 }
-                None => walk(cx, m, value, known),
+                None => walk_parts(cx, m, value, known),
             }
             walk(cx, m, body, known);
             if known.contains_key(&var) && crate::opt::reduce::subst::use_count(body, var) == 0 {
@@ -1202,9 +1409,7 @@ fn walk(cx: &mut Cx<'_>, m: &mut Module, e: &mut Expr, known: &mut Known) {
                 cx.count += 1;
             }
         }
-        Expr::Lambda { .. } => {
-            e.for_each_child_mut_compat(&mut |c| walk(cx, m, c, known));
-        }
+        Expr::Lambda { .. } => walk_parts(cx, m, e, known),
         _ => {
             if has_work(e)
                 && let Some(v) = try_eval(cx, e, known)
@@ -1219,8 +1424,16 @@ fn walk(cx: &mut Cx<'_>, m: &mut Module, e: &mut Expr, known: &mut Known) {
                 // evaluating them again one by one would repeat the work.
                 return;
             }
-            e.for_each_child_mut_compat(&mut |c| walk(cx, m, c, known));
+            walk_parts(cx, m, e, known);
         }
+    }
+}
+
+/// Walks the parts of `e`, which has no value as a whole.
+fn walk_parts(cx: &mut Cx<'_>, m: &mut Module, e: &mut Expr, known: &mut Known) {
+    match e {
+        Expr::Let { .. } => walk(cx, m, e, known),
+        _ => e.for_each_child_mut_compat(&mut |c| walk(cx, m, c, known)),
     }
 }
 
@@ -1242,17 +1455,4 @@ fn calls(e: &Expr, f: FnId) -> bool {
     let mut found = false;
     e.for_each_child(&mut |c| found |= calls(c, f));
     found
-}
-
-/// Whether `v` reaches a cell, through data, closures, handlers or evidence.
-fn holds_cell(v: &V) -> bool {
-    match v {
-        V::Cell(_) => true,
-        V::Ctor(_, vs) | V::Tup(vs) | V::Handler(vs) => vs.iter().any(holds_cell),
-        V::Arr(vs) => vs.iter().any(holds_cell),
-        V::Ev(t) => t.iter().any(|(_, h)| holds_cell(h)),
-        V::Clo(c) => c.captured.iter().any(|(_, v)| holds_cell(v)),
-        V::Cons(_) => list_vec(v).map_or(true, |vs| vs.iter().any(holds_cell)),
-        _ => false,
-    }
 }

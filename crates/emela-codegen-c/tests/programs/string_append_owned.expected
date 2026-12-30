@@ -1,0 +1,17 @@
+exit: 0
+--- stdout
+abééé
+ab,日,日,日
+ab,-,-,-
+kkk,kkk,kkk,kkk
+kkk🙂🙂🙂
+kkk,kkk
+kkk<kkk>kkk
+kkk
+[] [,,,] [kkk]
+9 True
+é2é1é0é9é8é7é6é5é4é3é2é1
+www-2-1-0-9-8-7-6-5-4-3-2-1
+6000
+0
+--- stderr
