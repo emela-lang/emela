@@ -1,6 +1,6 @@
 ---
 source: crates/emela-types/tests/effects/sets.rs
-expression: "render_effects(&format!(r#\"{FUNCTION_STATE}\nerror Oops\n\nfn oops() -> Int fails Oops {{ fail Oops }}\n\nfn smaller_first() -> () uses {{ State[fn() -> Int], State[fn() -> Int uses {{ Clock }}] }} {{\n  put(|| 5)\n  put(read)\n}}\n\nfn larger_first() -> () uses {{ State[fn() -> Int uses {{ Clock }}], State[fn() -> Int] }} {{\n  put(|| 5)\n  put(read)\n}}\n\nfn one_is_larger() -> () uses {{\n  State[fn() -> Int fails Oops],\n  State[fn() -> Int fails Oops uses {{ Clock }}],\n}} {{\n  put(read)\n}}\n\nfn in_a_list() -> () uses {{\n  State[List[fn() -> Int]],\n  State[List[fn() -> Int fails Oops]],\n}} {{\n  put([|| 5, oops])\n}}\n\nfn other_types() -> () uses {{ State[Int], State[fn() -> Int], State[fn(Int) -> Int] }} {{\n  put(1)\n  put(|n| n + read())\n}}\n\nfn through_a_group[T](x: T) {{ put(|| ticks(x)) }}\n\nfn ticks[T](x: T) -> Int {{\n  _ = || through_a_group(x)\n  read()\n}}\n\nfn of_a_group() -> () uses {{ State[fn() -> Int], State[fn() -> Int uses {{ Clock }}] }} {{\n  through_a_group(\"x\")\n}}\n\nfn none() -> () uses {{ State[fn() -> Int], State[fn() -> Int fails Oops] }} {{ put(read) }}\n\"#))"
+expression: "render_effects(&format!(r#\"{FUNCTION_STATE}\nerror Oops\n\nfn oops() -> Int fails Oops {{ fail Oops }}\n\nfn smaller_first() -> () uses {{ State[fn() -> Int], State[fn() -> Int uses {{ Clock }}] }} {{\n  put(|| 5)\n  put(read)\n}}\n\nfn larger_first() -> () uses {{ State[fn() -> Int uses {{ Clock }}], State[fn() -> Int] }} {{\n  put(|| 5)\n  put(read)\n}}\n\nfn one_is_larger() -> () uses {{\n  State[fn() -> Int fails Oops],\n  State[fn() -> Int fails Oops uses {{ Clock }}],\n}} {{\n  put(read)\n}}\n\nfn in_a_list() -> () uses {{\n  State[List[fn() -> Int]],\n  State[List[fn() -> Int fails Oops]],\n}} {{\n  put([|| 5, oops])\n}}\n\nfn other_types() -> () uses {{ State[Int], State[fn() -> Int], State[fn(Int) -> Int] }} {{\n  put(1)\n  put(|n| n + read())\n}}\n\nfn none() -> () uses {{ State[fn() -> Int], State[fn() -> Int fails Oops] }} {{ put(read) }}\n\"#))"
 ---
 read: fn() -> Int uses { Clock }
 put: ∀ A. fn(A) -> () uses { State[A] }
@@ -10,9 +10,6 @@ larger_first: fn() -> () uses { State[fn() -> Int uses { Clock }], State[fn() ->
 one_is_larger: fn() -> () uses { State[fn() -> Int fails Oops], State[fn() -> Int fails Oops uses { Clock }] }
 in_a_list: fn() -> () uses { State[List[fn() -> Int]], State[List[fn() -> Int fails Oops]] }
 other_types: fn() -> () uses { State[Int], State[fn() -> Int], State[fn(Int) -> Int] }
-through_a_group: ∀ T. fn(T) -> () uses { State[fn() -> Int uses { Clock }] }
-ticks: ∀ T. fn(T) -> Int uses { Clock }
-of_a_group: fn() -> () uses { State[fn() -> Int], State[fn() -> Int uses { Clock }] }
 none: fn() -> () uses { State[fn() -> Int], State[fn() -> Int fails Oops] }
 `put(|n| n + read())` effect set mismatch: expected `uses {}`, found `uses { Clock }`
 `put(read)` effect set mismatch: expected `uses {}`, found `uses { Clock }`
@@ -40,13 +37,5 @@ put(1): State[Int]
 put(|n| n + read()): State[fn(Int) -> Int uses { Clock }]
 n + read(): Clock
 read(): Clock
-{ put(|| ticks(x)) }: State[fn() -> Int uses { Clock }]
-put(|| ticks(x)): State[fn() -> Int uses { Clock }]
-ticks(x): Clock
-{   _ = || through_a_group(x)   read() }: Clock
-through_a_group(x): State[fn() -> Int uses { Clock }]
-read(): Clock
-{   through_a_group("x") }: State[fn() -> Int uses { Clock }]
-through_a_group("x"): State[fn() -> Int uses { Clock }]
 { put(read) }: State[fn() -> Int uses { Clock }]
 put(read): State[fn() -> Int uses { Clock }]

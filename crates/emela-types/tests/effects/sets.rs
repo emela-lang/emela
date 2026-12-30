@@ -1321,18 +1321,54 @@ fn other_types() -> () uses {{ State[Int], State[fn() -> Int], State[fn(Int) -> 
   put(|n| n + read())
 }}
 
-fn through_a_group[T](x: T) {{ put(|| ticks(x)) }}
+fn none() -> () uses {{ State[fn() -> Int], State[fn() -> Int fails Oops] }} {{ put(read) }}
+"#
+    )));
+}
+
+/// The same where a definition of a group passes the function. What `picks` passes is known once the
+/// references between the definitions are solved. When the sets of a group are solved again
+/// (`body/nested.rs`), as for `outer`, a function goes into the effect written first each time.
+#[test]
+fn sets_that_fit_one_of_several_effects_in_a_group() {
+    insta::assert_snapshot!(render_effects(&format!(
+        r#"{FUNCTION_STATE}
+fn smaller_first(
+  f: fn() -> () uses {{ State[fn() -> Int], State[fn() -> Int uses {{ Clock }}] }},
+) -> () {{ _ = f }}
+
+fn larger_first(
+  f: fn() -> () uses {{ State[fn() -> Int uses {{ Clock }}], State[fn() -> Int] }},
+) -> () {{ _ = f }}
+
+fn picks[T](x: T) -> Int {{
+  smaller_first(|| put(|| ticks(x)))
+  0
+}}
 
 fn ticks[T](x: T) -> Int {{
-  _ = || through_a_group(x)
+  _ = || picks(x)
   read()
 }}
 
-fn of_a_group() -> () uses {{ State[fn() -> Int], State[fn() -> Int uses {{ Clock }}] }} {{
-  through_a_group("x")
+fn outer[T](x: T) -> Int {{
+  put(|| inner(x))
+  0
 }}
 
-fn none() -> () uses {{ State[fn() -> Int], State[fn() -> Int fails Oops] }} {{ put(read) }}
+fn inner[T](x: T) -> Int {{
+  g = || put(|| 5)
+  larger_first(g)
+  g()
+  later(x)
+}}
+
+fn later[T](x: T) -> Int {{ more(x) }}
+
+fn more[T](x: T) -> Int {{
+  _ = || outer(x)
+  read()
+}}
 "#
     )));
 }
