@@ -435,3 +435,27 @@ fn main() {
     assert_eq!(active("12"), Some((f, Some(1))));
     assert_eq!(active(" e)"), None);
 }
+
+/// `[lsp.completion]`: the signature help shows a default value as it is written.
+#[test]
+fn signature_help_shows_default_values() {
+    let text = "type Price(yen: Int)\n\nfn connect(host: String, port: Int = 5_432, tls: Bool = False) -> String { \"#{host}#{port}#{tls}\" }\n\nfn off(price: Price, rate: Int = 10) -> Int { price.yen - rate }\n\nfn main() {\n  _ = connect(\"a\")\n  _ = Price(1).off()\n  ()\n}\n";
+    let fs = MemoryFiles::new([
+        (
+            "/app/Pome.toml",
+            "[experimental]\ndefault-arguments = true\n",
+        ),
+        (MAIN, text),
+    ]);
+    let (analysis, program) = checked(&fs, Dependencies::default());
+    let file = analysis.sources.file_id(Path::new(MAIN)).unwrap();
+    let label = |needle: &str| {
+        let at = at(text, needle, needle.len());
+        (Ide::signature_help(&program, &analysis, file, at).unwrap()).label
+    };
+    assert_eq!(
+        label("_ = connect("),
+        "connect(host: String, port: Int = 5_432, tls: Bool = False) -> String"
+    );
+    assert_eq!(label(".off("), "off(rate: Int = 10) -> Int");
+}

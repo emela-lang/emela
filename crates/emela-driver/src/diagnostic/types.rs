@@ -25,6 +25,9 @@ pub(crate) const OPTION_ERROR_OPERATORS_NOTE: &str =
 /// The note of the diagnostics of the experimental feature `ensure` (`[intro.experimental]`).
 pub(crate) const ENSURE_NOTE: &str = "experimental feature `ensure`";
 
+/// The note of the diagnostics of the experimental feature `default-arguments`.
+const DEFAULT_ARGUMENTS_NOTE: &str = "experimental feature `default-arguments`";
+
 /// The note of the diagnostics of the experimental feature `dyn-handler`.
 pub(crate) const DYN_HANDLER_NOTE: &str = "experimental feature `dyn-handler`";
 
@@ -279,6 +282,34 @@ impl Diagnostic {
                     ),
                 },
             ),
+            TypeDiagnosticKind::ArgCountOutOfRange {
+                callee,
+                min,
+                max,
+                found,
+            } => {
+                note = Some(DEFAULT_ARGUMENTS_NOTE.to_owned());
+                (
+                    Severity::Error,
+                    Some(code::WRONG_COUNT),
+                    format!(
+                        "wrong number of arguments: `{callee}` takes {min} to {max}, found {found}"
+                    ),
+                )
+            }
+            TypeDiagnosticKind::MissingArgs { callee, params } => {
+                note = Some(DEFAULT_ARGUMENTS_NOTE.to_owned());
+                let names: Vec<String> = params.iter().map(|p| format!("`{p}`")).collect();
+                let plural = if names.len() == 1 { "" } else { "s" };
+                (
+                    Severity::Error,
+                    Some(code::WRONG_COUNT),
+                    format!(
+                        "missing argument{plural} {} in call of `{callee}`",
+                        names.join(", ")
+                    ),
+                )
+            }
             TypeDiagnosticKind::UnknownLabel { callee, label } => (
                 Severity::Error,
                 Some(code::UNKNOWN_LABEL),

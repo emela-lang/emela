@@ -194,6 +194,15 @@ impl Dumper<'_> {
                 }
                 self.line(0, header);
                 self.fn_body(1, &f.sig, f.body);
+                for default in self.program.defaults_of(def) {
+                    let name = self.def(default.def);
+                    self.line(1, format!("default {name}"));
+                    if let Some(Item::Fn(value)) = self.program.items.get(default.def)
+                        && let Some(body) = value.body
+                    {
+                        self.expr(2, body);
+                    }
+                }
             }
             Item::Type(t) => {
                 let intrinsic = if t.is_intrinsic { " intrinsic" } else { "" };

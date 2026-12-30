@@ -111,6 +111,7 @@ fn read(src: &str, markup: bool) -> (Parse, Vec<Diagnostic>) {
             ensure: true,
             dyn_handler,
             scoped_with: true,
+            default_arguments: true,
             markup,
         };
         let parse = emela_syntax::parse_with(src, features);

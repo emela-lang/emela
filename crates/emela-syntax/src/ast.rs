@@ -195,7 +195,10 @@ impl LoopParam {
     /// The initial value written after `:`. `None` for the shorthand `p:`, which starts `p`
     /// from the value of `p`.
     pub fn value(&self) -> Option<Expr> {
-        self.0.children().find_map(Expr::cast)
+        self.0
+            .children_with_tokens()
+            .take_while(|e| e.kind() != EQ)
+            .find_map(|e| Expr::cast(e.into_node()?))
     }
 }
 
@@ -211,8 +214,15 @@ impl ParamList {
     }
 }
 
+/// The expression after the `=` directly under `node`.
+fn after_eq(node: &SyntaxNode) -> Option<Expr> {
+    node.children_with_tokens()
+        .skip_while(|e| e.kind() != EQ)
+        .find_map(|e| Expr::cast(e.into_node()?))
+}
+
 ast_node!(
-    /// `x: Int` `self` `(a, b): (Int, Int)`
+    /// `x: Int` `x: Int = 1` `self` `(a, b): (Int, Int)`
     Param,
     PARAM
 );
@@ -232,15 +242,20 @@ impl Param {
         }
         self.0
             .children_with_tokens()
-            .take_while(|e| e.kind() != COLON)
+            .take_while(|e| !matches!(e.kind(), COLON | EQ))
             .find_map(|e| e.into_node())
     }
     /// An untyped node.
     pub fn ty(&self) -> Option<SyntaxNode> {
         self.0
             .children_with_tokens()
+            .take_while(|e| e.kind() != EQ)
             .skip_while(|e| e.kind() != COLON)
             .find_map(|e| e.into_node())
+    }
+    /// The default value written after `=` (Experimental `default-arguments`, `[fn.args]`).
+    pub fn default_value(&self) -> Option<Expr> {
+        after_eq(&self.0)
     }
 }
 

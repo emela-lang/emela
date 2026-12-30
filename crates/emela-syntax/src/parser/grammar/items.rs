@@ -546,6 +546,7 @@ fn field(p: &mut Parser<'_>) {
     if p.expect(COLON) || at_type_start(p) {
         type_(p);
     }
+    super::default_value(p);
     m.complete(p, FIELD);
 }
 

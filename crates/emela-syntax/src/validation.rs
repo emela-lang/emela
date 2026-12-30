@@ -21,6 +21,8 @@
 //!   `:`, with the form to write (E1101, `[grammar.expr]`).
 //! - Report `by` after a named item of a `with`, and `default` after the declaration of a label
 //!   (E1101, `[effect.label]`), with the form to write.
+//! - Report a default value of a parameter where it cannot be written (E1215), and every one
+//!   without the feature `default-arguments` (E1101).
 //! - Report brackets of type parameters or type arguments with nothing in them (E1101, E1102).
 
 use rowan::{TextRange, TextSize};
@@ -55,7 +57,49 @@ pub(crate) fn validate(
     if tokens.iter().any(may_have_scoped_with) {
         scoped_withs(root, features, &mut diagnostics);
     }
+    if tokens.iter().any(|t| t.kind == EQ) {
+        default_values(root, features, &mut diagnostics);
+    }
     diagnostics
+}
+
+/// Each default value (Experimental `default-arguments`, `[fn.args]`). Without the feature, E1101 at
+/// its `=`, where the list goes on or ends, and not E1215 (`[diag.list]`). With it, E1215 for one on
+/// `self` or on what is not a parameter of a top-level fn: a field is a parameter of a constructor,
+/// and a loop expression declares the names in its parentheses.
+fn default_values(root: &SyntaxNode, features: SyntaxFeatures, out: &mut Vec<Diagnostic>) {
+    let params = (root.descendants()).filter(|n| matches!(n.kind(), PARAM | FIELD | LOOP_PARAM));
+    for param in params {
+        let tokens = param.children_with_tokens().filter_map(|e| e.into_token());
+        let Some(eq) = tokens.into_iter().find(|t| t.kind() == EQ) else {
+            continue;
+        };
+        if !features.default_arguments {
+            let closure = param.parent().and_then(|list| list.first_token());
+            let message = match closure {
+                Some(open) if open.kind() == PIPE => "expected `|`",
+                _ => "expected `)`",
+            };
+            let code = DiagnosticCode::DisabledDefaultValue;
+            error(out, eq.text_range(), code, message);
+        } else if has_token(&param, SELF_KW) || !is_top_level_fn_param(&param) {
+            let end = param.text_range().end();
+            error(
+                out,
+                TextRange::new(eq.text_range().start(), end),
+                DiagnosticCode::MisplacedDefaultValue,
+                "a default value can be given only to a parameter of a top-level fn",
+            );
+        }
+    }
+}
+
+/// Whether `param` is a parameter of a top-level fn: of an FN_DECL directly under the root, since
+/// the fns of traits, impls and handlers are FN_DECLs too.
+fn is_top_level_fn_param(param: &SyntaxNode) -> bool {
+    (param.ancestors().nth(2)).is_some_and(|f| {
+        f.kind() == FN_DECL && f.parent().is_some_and(|parent| parent.kind() == ROOT)
+    })
 }
 
 /// What the grammar has only with the feature `dyn-handler` (`[effect.dyn-handler]`), in a module

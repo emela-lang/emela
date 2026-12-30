@@ -1,0 +1,17 @@
+# experimental: default-arguments
+# The default values are evaluated after the arguments that are written, and in the order of the
+# parameters (`[fn.args]`). Their E and R are empty, so only a defect shows it.
+fn stop(name: String) -> Int { panic("default value of `#{name}`") }
+
+fn told(a: Int = stop("a"), b: Int = stop("b"), c: Int, d: Int = stop("d")) -> Int { a + b + c + d }
+
+fn seen(name: String, value: Int) -> Int {
+  _ = dbg(name)
+  value
+}
+
+fn main() {
+  _ = dbg(told(d: seen("d", 4), c: seen("c", 3), b: seen("b", 2), a: seen("a", 1)))
+  _ = told(d: seen("d", 4), c: seen("c", 3))
+  ()
+}

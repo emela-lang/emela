@@ -695,6 +695,18 @@ pub struct FnSig {
     pub is_suspend: bool,
 }
 
+/// The default value of a parameter of a top-level fn (Experimental `default-arguments`,
+/// `[fn.args]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParamDefault {
+    /// The index of the parameter in [`FnSig::params`].
+    pub index: usize,
+    /// The fn that gives the value ([`Program::param_defaults`]).
+    pub def: DefId,
+    /// The expression as written after `=`.
+    pub span: Span,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeParam {
     pub def: DefId,
@@ -1141,9 +1153,34 @@ pub struct Program {
     /// [`DefData::module`], no span and the name `External`; it is not in [`ModuleItems::items`]
     /// nor in the scope of the module, so a definition or an import named `External` shadows it.
     pub externals: ArenaMap<ModuleId, DefId>,
+    /// The default values of the parameters of a top-level fn, in the order of the parameters
+    /// (Experimental `default-arguments`, `[fn.args]`).
+    ///
+    /// Each value is the body of a fn of its own without parameters, whose E and R are empty. It
+    /// has the type parameters of the fn it belongs to (the same definitions), so a call that
+    /// leaves the parameter out calls it with the type arguments of that call. The fn is named
+    /// `connect$port`, which no source can write, has no span, and is in no scope nor in
+    /// [`ModuleItems::items`].
+    ///
+    /// A call has only the arguments written: type inference leaves the place of the others empty,
+    /// and lowering calls these fns there.
+    pub param_defaults: ArenaMap<DefId, Vec<ParamDefault>>,
+    /// The fns of [`Self::param_defaults`] → the fn that the parameter belongs to.
+    pub default_owners: ArenaMap<DefId, DefId>,
 }
 
 impl Program {
+    /// The default values of the parameters of `def` ([`Self::param_defaults`]).
+    pub fn defaults_of(&self, def: DefId) -> &[ParamDefault] {
+        self.param_defaults.get(def).map_or(&[], Vec::as_slice)
+    }
+
+    /// The top-level fn whose type parameters `def` has: the owner of the parameter for a default
+    /// value ([`Self::param_defaults`]), and `def` itself for anything else.
+    pub fn default_owner(&self, def: DefId) -> DefId {
+        self.default_owners.get(def).copied().unwrap_or(def)
+    }
+
     /// Whether `span` is in one of [`Self::non_patterns`].
     pub fn is_in_non_pattern(&self, span: Span) -> bool {
         self.non_patterns

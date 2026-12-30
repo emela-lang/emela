@@ -112,6 +112,20 @@ pub enum DiagnosticKind {
         expected: usize,
         found: usize,
     },
+    /// E3101. A call of the fn `callee`, some of whose parameters have a default value
+    /// (Experimental `default-arguments`, `[fn.args]`): it takes `min` to `max` arguments.
+    ArgCountOutOfRange {
+        callee: SmolStr,
+        min: usize,
+        max: usize,
+        found: usize,
+    },
+    /// E3101. As [`Self::ArgCountOutOfRange`], where the number of arguments is one that the fn
+    /// takes and `params`, which have no default value, are not passed.
+    MissingArgs {
+        callee: SmolStr,
+        params: Vec<SmolStr>,
+    },
     /// E3103.
     UnknownLabel { callee: SmolStr, label: SmolStr },
     /// E3104. Includes naming the same parameter by position and by label.

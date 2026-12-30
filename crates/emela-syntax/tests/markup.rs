@@ -8,6 +8,7 @@ const MARKUP: SyntaxFeatures = SyntaxFeatures {
     ensure: false,
     dyn_handler: false,
     scoped_with: false,
+    default_arguments: false,
     markup: true,
 };
 

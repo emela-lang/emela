@@ -131,6 +131,9 @@ impl Lowerer<'_> {
             return 0;
         };
         let mut spec = 0;
+        // A default value is instantiated as the fn that it belongs to, whose other type parameters
+        // are not in its type.
+        let def = self.hir.default_owner(def);
         match self.types.type_rows.get(expr) {
             Some(rows) => {
                 for (i, row) in rows.iter().enumerate() {
@@ -141,7 +144,7 @@ impl Lowerer<'_> {
             }
             // A self reference is not instantiated (`instantiate_def` in the type checker), so it
             // is the same as the function being lowered.
-            None if self.current_def == Some(def) => return self.spec,
+            None if self.current_def == Some(def) => return self.spec & candidates,
             // References to definitions in the same group not yet generalized are not instantiated
             // either; their type parameters share the generalized set variables as is.
             None => {

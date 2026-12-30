@@ -27,8 +27,8 @@ use crate::builtins::{BuiltinKind, BuiltinModules, build_prelude};
 use crate::diagnostic::{Diagnostic, DiagnosticKind, Expected};
 use crate::hir::{
     DefData, DefId, DefKind, DefModule, EffectRef, EffectSet, ErrorSet, Expr, ExprId, ExprKind,
-    Fields, Item, LocalData, LocalId, LocalKind, ModuleItems, NameRef, Pat, PatId, Program,
-    RefTarget, Res, Span, Stmt, TypeId, TypeKind, TypeRef,
+    Fields, Item, LocalData, LocalId, LocalKind, ModuleItems, NameRef, ParamDefault, Pat, PatId,
+    Program, RefTarget, Res, Span, Stmt, TypeId, TypeKind, TypeRef,
 };
 use crate::source::{ModuleId, ModuleMap};
 use crate::suggest::best_match;
@@ -1660,6 +1660,31 @@ impl Resolver<'_> {
     }
 
     /// The contents of the declaration `def`, once lowered.
+    /// The fn of a default value of the fn `owner` ([`Program::param_defaults`]).
+    pub(crate) fn alloc_default_fn(
+        &mut self,
+        module: ModuleId,
+        name: SmolStr,
+        owner: DefId,
+    ) -> DefId {
+        let def = self.program.defs.alloc(DefData {
+            name,
+            kind: DefKind::Fn,
+            module: DefModule::Source(module),
+            parent: None,
+            span: None,
+            is_pub: false,
+            is_opaque: false,
+        });
+        self.program.default_owners.insert(def, owner);
+        def
+    }
+
+    /// Records into [`Program::param_defaults`].
+    pub(crate) fn set_param_defaults(&mut self, owner: DefId, defaults: Vec<ParamDefault>) {
+        self.program.param_defaults.insert(owner, defaults);
+    }
+
     pub(crate) fn insert_item(&mut self, def: DefId, item: Item) {
         self.program.items.insert(def, item);
     }

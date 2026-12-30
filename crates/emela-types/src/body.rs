@@ -656,6 +656,12 @@ impl<'a> BodyInfer<'a> {
                 (defs, kinds)
             }
             Some(Item::Fn(item)) => {
+                // A default value has the type parameters of the fn that its parameter belongs to,
+                // whose kinds the whole declaration decides.
+                let item = match self.program.item(self.program.default_owner(def)) {
+                    Some(Item::Fn(owner)) => owner,
+                    _ => item,
+                };
                 let params = FnParams::new(self.program, self.ty_table, item);
                 (params.defs, params.kinds)
             }

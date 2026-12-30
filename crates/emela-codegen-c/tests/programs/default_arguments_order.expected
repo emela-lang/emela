@@ -1,0 +1,11 @@
+exit: 101
+--- stdout
+--- stderr
+"d"
+"c"
+"b"
+"a"
+10
+"d"
+"c"
+defect: default value of `a`

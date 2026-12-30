@@ -156,6 +156,11 @@ impl Diagnostic {
             out.from_experimental_feature(emela_syntax::DYN_HANDLER)
         } else if matches!(diagnostic.code, DisabledScopedWith | ScopedWithWithoutRest) {
             out.from_experimental_feature(emela_syntax::SCOPED_WITH)
+        } else if matches!(
+            diagnostic.code,
+            DisabledDefaultValue | MisplacedDefaultValue
+        ) {
+            out.from_experimental_feature(emela_syntax::DEFAULT_ARGUMENTS)
         } else if matches!(diagnostic.code, MarkupText | MarkupUnclosed | MarkupName) {
             out.from_experimental_feature(emela_syntax::MARKUP)
         } else {
@@ -168,6 +173,7 @@ impl Diagnostic {
                     DisabledEnsure => emela_syntax::ENSURE,
                     DisabledDynHandler => emela_syntax::DYN_HANDLER,
                     DisabledScopedWith => emela_syntax::SCOPED_WITH,
+                    DisabledDefaultValue => emela_syntax::DEFAULT_ARGUMENTS,
                     _ => return out,
                 };
                 out.with_help(format!(
