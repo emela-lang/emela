@@ -10,17 +10,20 @@
 //!
 //! # When an element grows without end
 //!
-//! Placing type arguments makes an element deeper only where a type parameter is inside an
-//! argument (`List[A]`, not `A`), by the depth of the parameter there. An element that gets deeper
-//! than the deepest type written in the constraints and the arguments, plus these depths over all
-//! arguments of all references, went through one argument twice and was deeper the second time. It
-//! then goes through it again and again: every type that a `with` or an `escape` removes is one of
-//! those written, so nothing removes it any more. A solution that is finite stays within the limit
-//! ([`Limits::depth`]), also when type arguments are swapped or dropped on the way.
+//! Only the type parameters of an element are replaced, so an element that grows without end has
+//! one that gets deeper and deeper. Placing type arguments makes it deeper only where a type
+//! parameter is inside an argument (`List[A]`, not `A`), by the depth of the parameter there. A
+//! parameter that gets deeper than the deepest type written in the constraints and the arguments,
+//! plus these depths over all arguments of all references, went through one argument twice and was
+//! deeper the second time. It then goes through it again and again: every type that a `with` or an
+//! `escape` removes is one of those written, so nothing removes the element any more. A solution
+//! that is finite stays within the limit ([`Limits::depth`]), also when type arguments are swapped
+//! or dropped on the way. An argument without a type parameter (`List[Int]`) can make the element
+//! deeper than that, once.
 //!
 //! An argument that names a parameter twice (`(A, A)`) doubles the size with each step, so that the
-//! limit on the depth may be out of reach. An element that is deeper than the types written and has
-//! [`MAX_SIZE`] parts counts as growing too. This is an approximation: such a solution could be
+//! limit on the depth may be out of reach. An element with a parameter deeper than the types written
+//! and [`MAX_SIZE`] parts counts as growing too. This is an approximation: such a solution could be
 //! finite.
 //!
 //! The sets inside a type (`fn() -> Int uses { R }`) are not counted: a set that contains itself is
@@ -33,16 +36,16 @@ use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::infer::SetKind;
 use crate::ty::{Row, RowElem, Tag, Ty, substitute_row};
 
-/// The number of parts of an element's type arguments from which it counts as growing, if it is
-/// deeper than the types written.
+/// The number of parts of an element's type arguments from which it counts as growing, if a type
+/// parameter in them is deeper than the types written.
 const MAX_SIZE: usize = 1 << 14;
 
-/// How deep the type arguments of an element of the solution can be.
+/// How deep a type parameter in the type arguments of an element of the solution can be.
 #[derive(PartialEq, Eq)]
 pub(super) struct Limits {
     /// The deepest type written in the constraints and the arguments of the references.
     written: usize,
-    /// The deepest type in a finite solution.
+    /// The deepest type parameter in a finite solution.
     depth: usize,
 }
 
@@ -114,7 +117,7 @@ impl BodyInfer<'_> {
                 if growing.iter().any(left_out) {
                     continue;
                 }
-                let depth = tag_depth(deeper);
+                let depth = tag_param_depth(deeper).unwrap_or(0);
                 if depth > limits.depth || (depth > limits.written && tag_size(deeper) > MAX_SIZE) {
                     return Err(Growing {
                         set: index,
@@ -192,12 +195,17 @@ fn place(set: &InstanceSet, e: &RowElem) -> Row {
     substitute_row(&Row::from_elems([e.clone()]), &set.args, &set.rows)
 }
 
-/// The element that `placed` made of `tag`, if its type arguments are deeper.
+/// The element that `placed` made of `tag`, if a type parameter is deeper in its type arguments.
 fn deeper<'a>(tag: &Tag, placed: &'a Row) -> Option<&'a Tag> {
-    let depth = tag_depth(tag);
+    let depth = tag_param_depth(tag);
     (placed.elems().iter())
         .filter_map(RowElem::effect_tag)
-        .find(|t| t.def == tag.def && tag_depth(t) > depth)
+        .find(|t| t.def == tag.def && tag_param_depth(t) > depth)
+}
+
+/// The depth of the deepest type parameter in the type arguments of `tag`.
+fn tag_param_depth(tag: &Tag) -> Option<usize> {
+    tag.args.iter().filter_map(param_depth).max()
 }
 
 fn tag_depth(tag: &Tag) -> usize {

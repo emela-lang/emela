@@ -1,6 +1,6 @@
 ---
 source: crates/emela-types/tests/effects/type_params.rs
-expression: "render(r#\"\nimport Std.State.{State}\n\nfn swap[A, B](n: Int, x: A, y: B) -> Int {\n  s <- State[A]\n  s.set(x)\n  swapped(n, x, y)\n}\n\nfn swapped[A, B](n: Int, x: A, y: B) -> Int {\n  if n <= 0 { 0 } else { swap(n - 1, y, x) }\n}\n\nfn shift[A, B, C](n: Int, x: A, y: B, z: C) -> Int {\n  s <- State[C]\n  s.set(z)\n  shifted(n, x, y)\n}\n\nfn shifted[A, B](n: Int, x: A, y: B) -> Int {\n  if n <= 0 { 0 } else { shift(n - 1, 0, [x], [y]) }\n}\n\nfn unnamed[A, B](n: Int, x: A, y: B) -> Int {\n  s <- State[B]\n  s.set(y)\n  deeper(n, x, y)\n}\n\nfn deeper[A, B](n: Int, x: A, y: B) -> Int {\n  if n <= 0 { 0 } else { unnamed(n - 1, [x], y) }\n}\n\nfn handled[A](n: Int, x: A) -> Int {\n  s <- State[A]\n  s.set(x)\n  with State([[[[x]]]]) { inside(n, x) }\n}\n\nfn inside[A](n: Int, x: A) -> Int {\n  if n <= 0 { 0 } else { handled(n - 1, [x]) }\n}\n\"#)"
+expression: "render(r#\"\nimport Std.State.{State}\n\nfn swap[A, B](n: Int, x: A, y: B) -> Int {\n  s <- State[A]\n  s.set(x)\n  swapped(n, x, y)\n}\n\nfn swapped[A, B](n: Int, x: A, y: B) -> Int {\n  if n <= 0 { 0 } else { swap(n - 1, y, x) }\n}\n\nfn shift[A, B, C](n: Int, x: A, y: B, z: C) -> Int {\n  s <- State[C]\n  s.set(z)\n  shifted(n, x, y)\n}\n\nfn shifted[A, B](n: Int, x: A, y: B) -> Int {\n  if n <= 0 { 0 } else { shift(n - 1, 0, [x], [y]) }\n}\n\nfn unnamed[A, B](n: Int, x: A, y: B) -> Int {\n  s <- State[B]\n  s.set(y)\n  deeper(n, x, y)\n}\n\nfn deeper[A, B](n: Int, x: A, y: B) -> Int {\n  if n <= 0 { 0 } else { unnamed(n - 1, [x], y) }\n}\n\nfn handled[A](n: Int, x: A) -> Int {\n  s <- State[A]\n  s.set(x)\n  with State([[[[x]]]]) { inside(n, x) }\n}\n\nfn inside[A](n: Int, x: A) -> Int {\n  if n <= 0 { 0 } else { handled(n - 1, [x]) }\n}\n\nfn deep[A, B](n: Int, x: A, y: B) -> Int {\n  s <- State[List[List[A]]]\n  s.set([[x]])\n  fixed(n, x, y)\n}\n\nfn fixed[A, B](n: Int, x: A, y: B) -> Int {\n  if n <= 0 { 0 } else { deep(n - 1, [[n]], [y]) }\n}\n\"#)"
 ---
 swap: ∀ A, B. fn(Int, A, B) -> Int uses { State[A], State[B] }
   n: Int
@@ -33,6 +33,14 @@ handled: ∀ A. fn(Int, A) -> Int uses { State[A], State[List[A]], State[List[Li
 inside: ∀ A. fn(Int, A) -> Int uses { State[List[A]], State[List[List[A]]], State[List[List[List[A]]]], State[List[List[List[List[A]]]]] }
   n: Int
   x: '0
+deep: ∀ A, B. fn(Int, A, B) -> Int uses { State[List[List[A]]], State[List[List[List[List[Int]]]]] }
+  n: Int
+  x: '0
+  y: '1
+fixed: ∀ A, B. fn(Int, A, B) -> Int uses { State[List[List[List[List[Int]]]]] }
+  n: Int
+  x: '0
+  y: '1
 --- R
 {   s <- State[A]   s.set(x)   swapped(n, x, y) }: { State['0], State['1] }
 s.set(x): State['0]
@@ -72,3 +80,12 @@ inside(n, x): { State[List['0]], State[List[List['0]]], State[List[List[List['0]
 if n <= 0 { 0 } else { handled(n - 1, [x]) }: { State[List['0]], State[List[List['0]]], State[List[List[List['0]]]], State[List[List[List[List['0]]]]] }
 { handled(n - 1, [x]) }: { State[List['0]], State[List[List['0]]], State[List[List[List['0]]]], State[List[List[List[List['0]]]]] }
 handled(n - 1, [x]): { State[List['0]], State[List[List['0]]], State[List[List[List['0]]]], State[List[List[List[List['0]]]]] }
+{   s <- State[List[List[A]]]   s.set([[x]])   fixed(n, x, y) }: { State[List[List['0]]], State[List[List[List[List[Int]]]]] }
+s.set([[x]]): State[List[List['0]]]
+s.set: State[List[List['0]]]
+s: State[List[List['0]]]
+fixed(n, x, y): State[List[List[List[List[Int]]]]]
+{   if n <= 0 { 0 } else { deep(n - 1, [[n]], [y]) } }: State[List[List[List[List[Int]]]]]
+if n <= 0 { 0 } else { deep(n - 1, [[n]], [y]) }: State[List[List[List[List[Int]]]]]
+{ deep(n - 1, [[n]], [y]) }: State[List[List[List[List[Int]]]]]
+deep(n - 1, [[n]], [y]): State[List[List[List[List[Int]]]]]

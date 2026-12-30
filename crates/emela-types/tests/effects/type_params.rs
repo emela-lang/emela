@@ -485,7 +485,8 @@ fn go[A](n: Int, x: A) -> Int {
 }
 
 /// Type arguments that change in a group, but not without end: they are swapped, go from one
-/// parameter to the next, are of a parameter that no effect names, or are handled on the way.
+/// parameter to the next, are of a parameter that no effect names, are handled on the way, or are a
+/// deep type without a parameter.
 #[test]
 fn changing_type_arguments_in_a_group() {
     insta::assert_snapshot!(render(
@@ -530,6 +531,16 @@ fn handled[A](n: Int, x: A) -> Int {
 
 fn inside[A](n: Int, x: A) -> Int {
   if n <= 0 { 0 } else { handled(n - 1, [x]) }
+}
+
+fn deep[A, B](n: Int, x: A, y: B) -> Int {
+  s <- State[List[List[A]]]
+  s.set([[x]])
+  fixed(n, x, y)
+}
+
+fn fixed[A, B](n: Int, x: A, y: B) -> Int {
+  if n <= 0 { 0 } else { deep(n - 1, [[n]], [y]) }
 }
 "#
     ));
