@@ -1432,7 +1432,7 @@ fn borrowed_args(m: &Module) -> u32 {
 /// Such a function may be called through [`Callee::Indirect`](crate::ir::Callee::Indirect), which
 /// cannot see the signature, so it must keep the owned convention. An unreachable value left in an
 /// arena only adds a conservative `false`.
-fn functions_taken_as_values(m: &Module) -> FxHashSet<FnId> {
+pub(super) fn functions_taken_as_values(m: &Module) -> FxHashSet<FnId> {
     let mut taken = FxHashSet::default();
     for (_, f) in m.functions.iter() {
         for (_, stmt) in f.stmts.iter() {

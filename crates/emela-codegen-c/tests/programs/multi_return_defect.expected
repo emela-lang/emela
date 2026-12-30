@@ -1,0 +1,5 @@
+exit: 101
+--- stdout
+--- stderr
+"a1cut 5023"
+defect: division by zero

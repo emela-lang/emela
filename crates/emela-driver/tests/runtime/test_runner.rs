@@ -825,6 +825,59 @@ fn passes() {
     );
 }
 
+on_targets!(
+    a_test_that_another_test_calls_returns_a_value,
+    js,
+    native,
+    wasm
+);
+
+/// The runner calls `pair` and `unit` for one value, whatever `calls` does with the parts of it.
+/// The counts keep the Core IR optimiser from running the tests.
+fn a_test_that_another_test_calls_returns_a_value(target: Target) {
+    let sources = &[
+        ("app/Pome.toml", ""),
+        (
+            "app/src/main.emel",
+            "\
+fn count(i: Int, n: Int) -> Int {
+  if i == n { i } else { count(i + 1, n) }
+}
+
+@test
+fn pair() -> (Int, String) {
+  if count(0, 50000) == 0 { pair() } else { (1, \"a#{2}\") }
+}
+
+@test
+fn unit() -> Option[()] {
+  if count(0, 50000) == 0 { unit() } else { Some(()) }
+}
+
+@test
+fn calls() {
+  (n, s) = pair()
+  assert \"#{n}#{s}\" == \"1a2\"
+  found = unit() match {
+    Some(_) -> True
+    None -> False
+  }
+  assert found
+}
+",
+        ),
+    ];
+    let fs = MemoryFiles::new(sources.iter().copied());
+    let input = Input::resolve(&fs, Path::new("app")).unwrap();
+    let Some((out, _)) = run_on_target("test-value", &fs, &input, target, Reporter::Plain) else {
+        return;
+    };
+    assert!(
+        out.contains("test result: ok. 3 passed; 0 failed"),
+        "{target}: {out}"
+    );
+}
+
 #[test]
 fn tests_provide_effects_with_handlers() {
     // A test function's R is empty, so handlers are provided with `with` (spec 13.3). A failure in

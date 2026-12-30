@@ -6,6 +6,7 @@
 mod borrow_opt;
 mod closure_sra;
 mod drop_spec;
+mod multi_return;
 mod opt_diff;
 mod prune;
 mod record_sra;

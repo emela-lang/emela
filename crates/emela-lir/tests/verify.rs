@@ -909,3 +909,69 @@ fn environments() {
     f.env = Some(vec![TypeId::INT]);
     assert_eq!(kinds(&m, &f), [ErrorKind::BadIndex]);
 }
+
+/// `fn parts() -> [Bool, String]`, which returns `results`.
+fn parts(m: &mut Module, results: Vec<Operand>, flags: impl FnOnce(&mut FnBuilder)) -> Function {
+    let ret = m.core.types.tuple(vec![TypeId::BOOL, TypeId::STRING]);
+    let mut b = FnBuilder::new(&m.core, "parts");
+    b.set_ret(ret);
+    flags(&mut b);
+    b.term(Term::Return(results));
+    let mut f = b.finish();
+    f.results = Some(vec![TypeId::BOOL, TypeId::STRING]);
+    f
+}
+
+#[test]
+fn results_of_a_function() {
+    let (_, mut m) = module();
+    let good = || vec![Const::Bool(true).into(), string("a")];
+    let f = parts(&mut m, good(), |_| {});
+    assert_eq!(kinds(&m, &f), []);
+    let f = parts(&mut m, vec![string("a")], |_| {});
+    let mismatch = ErrorKind::ReprMismatch;
+    assert_eq!(kinds(&m, &f), [mismatch, mismatch]);
+    let f = parts(&mut m, good(), |b| {
+        b.set_exported();
+    });
+    assert_eq!(kinds(&m, &f), [ErrorKind::SeveralResults]);
+    let mut f = parts(&mut m, good(), |_| {});
+    f.results.as_mut().unwrap().push(TypeId::UNIT);
+    assert_eq!(kinds(&m, &f), [ErrorKind::SeveralResults]);
+}
+
+#[test]
+fn destinations_of_a_call_with_results() {
+    let (_, mut m) = module();
+    let f = parts(&mut m, vec![Const::Bool(true).into(), string("a")], |_| {});
+    let g = m.add(f);
+    let mismatch = ErrorKind::ReprMismatch;
+    for (tys, errors) in [
+        (vec![TypeId::BOOL, TypeId::STRING], vec![]),
+        (vec![TypeId::BOOL], vec![mismatch]),
+        (vec![TypeId::STRING, TypeId::BOOL], vec![mismatch; 2]),
+        (vec![], vec![mismatch; 2]),
+        (
+            vec![TypeId::INT, TypeId::ANY],
+            vec![ErrorKind::WrongType; 2],
+        ),
+    ] {
+        let mut b = FnBuilder::new(&m.core, "caller");
+        let dsts = tys.iter().map(|&ty| b.var("r", ty)).collect();
+        b.stmt(Stmt::Let {
+            dst: None,
+            dsts,
+            value: Value::Call {
+                callee: Callee::Direct(g),
+                args: vec![],
+                suspends: false,
+                on_fail: None,
+            },
+            on_defect: None,
+            on_suspend: None,
+        });
+        b.term(Term::Return(vec![]));
+        let caller = b.finish();
+        assert_eq!(kinds(&m, &caller), errors);
+    }
+}

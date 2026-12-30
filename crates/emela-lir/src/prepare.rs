@@ -243,6 +243,10 @@ pub fn prepare_with_check<E: Into<Error>>(
         .map(lir_id)
         .collect();
     let mut lir = crate::from_core(mono).map_err(|errors| internal("from_core", errors))?;
+    // The output calls a test or a copy of `main` as a host calls an exported function.
+    for root in entry.roots() {
+        lir.functions[root].exported = true;
+    }
     let errors = check(&lir).into_iter().map(Into::into).collect::<Vec<_>>();
     if !errors.is_empty() {
         return Err(errors);

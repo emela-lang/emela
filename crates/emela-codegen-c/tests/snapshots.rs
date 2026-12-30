@@ -66,6 +66,29 @@ fn main() {
     ));
 }
 
+/// A call whose results the function returns is a `return` of the call.
+#[test]
+fn functions_with_several_results() {
+    insta::assert_snapshot!(c_of(
+        r##"
+fn even(n: Int, s: String) -> Option[String] {
+  if n == 0 { Some(s) } else { odd(n - 1, s) }
+}
+
+fn odd(n: Int, s: String) -> Option[String] {
+  if n == 0 { None } else { even(n - 1, s) }
+}
+
+fn main() {
+  even(100001, "a") match {
+    Some(s) -> print(s)
+    None    -> print("odd")
+  }
+}
+"##
+    ));
+}
+
 #[test]
 fn closures_and_handlers() {
     insta::assert_snapshot!(c_of(

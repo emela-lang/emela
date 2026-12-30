@@ -367,9 +367,10 @@ impl Checker<'_> {
                 "several results where the caller expects one value".into(),
             );
         }
+        let results = self.results_of(f);
         self.frames.push(Frame {
             captures: None,
-            results: self.results_of(f),
+            results,
             fails: f.fails,
         });
         self.enclosing.push(Encl::Frame);
@@ -466,16 +467,21 @@ impl Checker<'_> {
         }
     }
 
-    /// The representations of the results of `f`; none for a value without representation.
-    fn results_of(&self, f: &Function) -> Vec<Repr> {
-        let whole = std::slice::from_ref(&f.ret);
-        f.results
-            .as_deref()
-            .unwrap_or(whole)
-            .iter()
-            .map(|&t| repr_of(self.core, t))
-            .filter(|&r| r != Repr::Void)
-            .collect()
+    /// The representations of the results of `f`; none for a value without representation, which
+    /// is not one of several results.
+    fn results_of(&mut self, f: &Function) -> Vec<Repr> {
+        let Some(results) = &f.results else {
+            let ret = repr_of(self.core, f.ret);
+            return if ret == Repr::Void { vec![] } else { vec![ret] };
+        };
+        let reprs: Vec<Repr> = results.iter().map(|&t| repr_of(self.core, t)).collect();
+        if reprs.contains(&Repr::Void) {
+            self.error(
+                ErrorKind::SeveralResults,
+                format!("a result of {} without representation", f.name),
+            );
+        }
+        reprs
     }
 
     /// Checks operands against expected representations (`None`: not checked).
@@ -651,15 +657,25 @@ impl Checker<'_> {
 
     /// Checks the destinations of a call of a function with several results.
     fn dsts(&mut self, dsts: &[VarId], value: &Value) {
-        let expected = match value {
+        let results = match value {
             Value::Call {
                 callee: Callee::Direct(id),
                 ..
-            } if self.m.functions[*id].results.is_some() => self.results_of(&self.m.functions[*id]),
-            _ => Vec::new(),
+            } => self.m.functions[*id].results.as_deref().unwrap_or(&[]),
+            _ => &[],
         };
+        let expected: Vec<Repr> = results.iter().map(|&t| repr_of(self.core, t)).collect();
         let found: Vec<Repr> = dsts.iter().map(|&d| self.f.vars[d].repr).collect();
         self.expect_all(&found, &expected, "results of a call");
+        for (&d, &ty) in dsts.iter().zip(results) {
+            let var = &self.f.vars[d];
+            if var.repr == repr_of(self.core, ty) && var.ty != ty {
+                self.error(
+                    ErrorKind::WrongType,
+                    format!("{} has another type than its result", self.name(d)),
+                );
+            }
+        }
     }
 
     fn switch(&mut self, on: SwitchOn, cases: &[crate::ir::Case], has_default: bool) {

@@ -18,7 +18,8 @@
 //! Preconditions: the module is at Stage::RefCounted and balanced, and the reference of a view is
 //!         taken where it is first needed (`opt::defer`), so the `dup`s stand before the `drop`.
 //!         The constructor of `v` is known at the `drop`: from the arm of a `switch`, a list test,
-//!         a read of a field, or the definition of `v`.
+//!         a read of a field, or the definition of `v`. A part of an optional result where the
+//!         value is absent has no cell, so its `drop` releases nothing.
 //! Postconditions: Function::unpacks has an entry for each `drop` that moves slots out or keeps the
 //!         cell; Function::reuse maps each `let` that writes into a cell to the variable of the
 //!         cell. The variable owns the cell like any reference: each path either writes into it or
@@ -46,6 +47,7 @@ use emela_core::{CtorRef, EnumId, Module as CoreModule, Type, TypeId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::Stats;
+use super::multi_return::optional_parts;
 use crate::heap::suspend::children;
 use crate::ir::{
     CaseKey, DropKind, Function, LabelId, Module, Operand, SeqId, Stage, Stmt, StmtId, SwitchOn,
@@ -61,9 +63,12 @@ pub fn run(m: &mut Module) -> Stats {
     if m.stage != Stage::RefCounted {
         return stats;
     }
+    let optional: Vec<_> = (m.functions.iter())
+        .map(|(_, f)| optional_parts(m, f))
+        .collect();
     let core = &m.core;
     let mut rewritten = Vec::new();
-    for (id, f) in m.functions.iter_mut() {
+    for ((id, f), optional) in m.functions.iter_mut().zip(optional) {
         let Some(body) = f.body else { continue };
         if f.suspends {
             continue;
@@ -76,7 +81,11 @@ pub fn run(m: &mut Module) -> Stats {
             views,
             stats: &mut stats,
         };
-        r.seq(body, &mut Shapes::default());
+        let mut shapes = Shapes {
+            optional,
+            ..Shapes::default()
+        };
+        r.seq(body, &mut shapes);
         // Every rewrite takes a `drop` apart.
         if f.unpacks.len() > unpacks {
             rewritten.push(id);
@@ -95,6 +104,8 @@ enum Shape {
     Tuple,
     Cons,
     Nil,
+    /// Not made: a part of an optional value that is absent.
+    Absent,
 }
 
 /// What is known about the variables at a point. Values do not change, so a fact stays true for
@@ -107,6 +118,8 @@ struct Shapes {
     /// The list that a condition says is empty. A condition is defined once, so this needs no
     /// scope.
     empty_tests: FxHashMap<VarId, VarId>,
+    /// The parts that a condition says are there ([`optional_parts`]).
+    optional: FxHashMap<VarId, Vec<VarId>>,
 }
 
 impl Shapes {
@@ -150,13 +163,13 @@ impl Shapes {
         }
     }
 
-    /// The sequences inside a statement, each with what its start says about a variable.
+    /// The sequences inside a statement, each with what its start says about variables.
     fn arms(
         &self,
         core: &CoreModule,
         f: &Function,
         stmt: &Stmt,
-    ) -> Vec<(SeqId, Option<(VarId, Shape)>)> {
+    ) -> Vec<(SeqId, Vec<(VarId, Shape)>)> {
         match stmt {
             Stmt::If {
                 cond: Operand::Var(c),
@@ -166,9 +179,18 @@ impl Shapes {
             } if self.empty_tests.contains_key(c) => {
                 let list = self.empty_tests[c];
                 vec![
-                    (*then, Some((list, Shape::Nil))),
-                    (*else_, Some((list, Shape::Cons))),
+                    (*then, vec![(list, Shape::Nil)]),
+                    (*else_, vec![(list, Shape::Cons)]),
                 ]
+            }
+            Stmt::If {
+                cond: Operand::Var(c),
+                then,
+                else_,
+                ..
+            } if self.optional.contains_key(c) => {
+                let absent = self.optional[c].iter().map(|&v| (v, Shape::Absent));
+                vec![(*then, vec![]), (*else_, absent.collect())]
             }
             Stmt::Switch {
                 on: SwitchOn::Tag(v),
@@ -185,16 +207,16 @@ impl Shapes {
                     .map(|c| {
                         let fact = match (c.keys.as_slice(), enum_id) {
                             (&[CaseKey::Variant(variant)], Some(enum_id)) => {
-                                Some((*v, Shape::Ctor(CtorRef { enum_id, variant })))
+                                vec![(*v, Shape::Ctor(CtorRef { enum_id, variant }))]
                             }
-                            _ => None,
+                            _ => vec![],
                         };
                         (c.body, fact)
                     })
-                    .chain(default.map(|d| (d, None)))
+                    .chain(default.map(|d| (d, vec![])))
                     .collect()
             }
-            _ => children(stmt).into_iter().map(|c| (c, None)).collect(),
+            _ => children(stmt).into_iter().map(|c| (c, vec![])).collect(),
         }
     }
 }
@@ -226,6 +248,9 @@ fn slots_of_views(f: &Function) -> FxHashMap<VarId, (VarId, usize)> {
 /// value without a cell of its own (static data, the empty list), `None` for one the pass leaves
 /// alone.
 fn cell(core: &CoreModule, ty: TypeId, shape: Shape) -> Option<Vec<Repr>> {
+    if shape == Shape::Absent {
+        return Some(Vec::new());
+    }
     if by_value(core, ty, &[], 0) {
         return None;
     }
@@ -251,7 +276,7 @@ fn cell(core: &CoreModule, ty: TypeId, shape: Shape) -> Option<Vec<Repr>> {
 
 /// Whether the values of the enum are ordinary cells: not errors, which are told apart at run
 /// time, not host values, and not bare tags.
-fn plain(core: &CoreModule, id: EnumId) -> bool {
+pub(super) fn plain(core: &CoreModule, id: EnumId) -> bool {
     let def = &core.enums[id];
     !def.error && !def.external && enum_repr(core, id) == Repr::Ref
 }
@@ -383,7 +408,7 @@ fn find_reusable(
             }
         }
     };
-    // The caller learnt at most one fact for this sequence, the last one.
+    // The caller learnt at most one fact about a parameter for this sequence, the last one.
     check(shapes, shapes.mark().saturating_sub(1), 0, out);
     let start = shapes.mark();
     for (i, &s) in f.seqs[id].stmts.iter().enumerate() {
@@ -393,9 +418,9 @@ fn find_reusable(
             shapes.learn(*dst, value);
             check(shapes, mark, i + 1, out);
         }
-        for (c, fact) in shapes.arms(core, f, stmt) {
+        for (c, facts) in shapes.arms(core, f, stmt) {
             let mark = shapes.mark();
-            if let Some((v, shape)) = fact {
+            for (v, shape) in facts {
                 shapes.set(v, shape);
             }
             find_reusable(core, f, c, shapes, out);
@@ -439,9 +464,9 @@ impl Reuse<'_> {
                     if let Stmt::Let { dst, value, .. } = &stmt {
                         shapes.learn(*dst, value);
                     }
-                    for (c, fact) in shapes.arms(self.core, self.f, &stmt) {
+                    for (c, facts) in shapes.arms(self.core, self.f, &stmt) {
                         let mark = shapes.mark();
-                        if let Some((v, shape)) = fact {
+                        for (v, shape) in facts {
                             shapes.set(v, shape);
                         }
                         self.seq(c, shapes);

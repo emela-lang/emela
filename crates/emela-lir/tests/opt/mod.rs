@@ -9,6 +9,7 @@ mod devirt;
 mod drop_spec;
 mod field_reads;
 mod frame_prune;
+mod multi_return;
 mod rc_borrow;
 mod rc_join;
 mod reuse;

@@ -1866,6 +1866,7 @@ impl<'m> Emitter<'m> {
         let f = cx.f;
         let seq = &f.seqs[id];
         let mut done = None;
+        let mut returned = false;
         for (i, &s) in seq.stmts.iter().enumerate() {
             if done == Some(s) {
                 continue;
@@ -1877,9 +1878,15 @@ impl<'m> Emitter<'m> {
                 done = Some(append.drop);
                 continue;
             }
+            if i + 1 == seq.stmts.len() && self.tail_call(cx, s, &seq.term) {
+                returned = true;
+                break;
+            }
             self.stmt(cx, s);
         }
-        self.term(cx, &seq.term, y);
+        if !returned {
+            self.term(cx, &seq.term, y);
+        }
         cx.seq_agg_loads = saved_agg_loads;
         while cx.static_trail.len() > mark {
             if let Some(v) = cx.static_trail.pop() {
@@ -2660,6 +2667,40 @@ impl<'m> Emitter<'m> {
                 cx.w.end();
             }
         }
+    }
+
+    /// Returns the struct of a call whose results the function returns as they are, so that a C
+    /// compiler can still make it a tail call. `false` if the statement is not such a call.
+    fn tail_call(&mut self, cx: &mut Cx<'_>, id: StmtId, term: &Term) -> bool {
+        let f = cx.f;
+        let Stmt::Let {
+            dsts,
+            value:
+                Value::Call {
+                    callee: Callee::Direct(g),
+                    args,
+                    on_fail: None,
+                    ..
+                },
+            on_defect: None,
+            on_suspend: None,
+            ..
+        } = &f.stmts[id]
+        else {
+            return false;
+        };
+        let forwards = matches!(term, Term::Return(vs)
+            if vs.len() == dsts.len() && vs.iter().zip(dsts).all(|(v, d)| *v == Operand::Var(*d)));
+        if dsts.len() < 2
+            || !forwards
+            || cx.view_slot_count > 0
+            || self.ret_cty(f) != self.ret_cty(&self.m.functions[*g])
+        {
+            return false;
+        }
+        let a: Vec<String> = args.iter().map(|o| self.operand(o)).collect();
+        cx.w.ret(Some(&call(&names::placeholder(ix(*g)), &a)));
+        true
     }
 
     /// Calls a function that returns the parts of its value ([`Function::results`]).

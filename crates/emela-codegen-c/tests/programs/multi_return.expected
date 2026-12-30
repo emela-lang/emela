@@ -1,0 +1,38 @@
+exit: 0
+--- stdout
+--- stderr
+116
+"..four.t2."
+40110
+"-0r63-0p44-0q1-0"
+"-8009/1"
+"-7/0"
+"-3/0"
+"-3/0"
+-10
+1
+"2 at 3/3"
+"missing"
+"l3|3|r"
+"whole"
+"m3:3:4"
+"n3/3x.y.n3/3n3/3"
+-80089
+13
+"dip"
+"wipe blue"
+"4blue s"
+"eoeo"
+"odd"
+23
+10
+"[4 even 2-5 span 2 a410][-3 odd 3 1-4 span 1 a38][2 even 0-3 span 0 a26][-1 odd 1 9-12 span 9 a14]"
+"<xeo><><zeo>even1<weo><zeo>"
+"<><yeoeo><>odd 31<><>"
+21
+".3p423.3q03.3"
+1
+2.5
+0.0
+"one"
+"none"

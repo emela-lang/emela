@@ -19,6 +19,7 @@ use crate::common::support;
 use common::*;
 use emela_codegen_wasm::{Entry, WasmOptions, compile_with_wasm_options};
 use emela_core::Roots;
+use emela_lir::opt::{LirRules, Options};
 use wasmparser::{Operator, Parser, Payload, ValType};
 
 /// A direct function taking and returning an all-scalar record, a nested record, a tuple, several
@@ -570,20 +571,22 @@ fn main() {
 
 #[test]
 fn mixed_ref_tuple_returns_flatten_agree_and_do_not_leak() {
-    let off = to_output_with(
-        MIXED_REF_TUPLES,
-        WasmOptions {
-            values: false,
+    // The functions return one value, so only its layout gives a signature several results.
+    let rules = LirRules {
+        multi_return_words: 0,
+        ..LirRules::default()
+    };
+    let compile = |values| {
+        let m = support::try_lower(&[("main.emel", MIXED_REF_TUPLES)], Roots::Exported)
+            .unwrap_or_else(|e| panic!("lowering failed: {e:#?}"));
+        let options = WasmOptions {
+            values,
             ..WasmOptions::default()
-        },
-    );
-    let on = to_output_with(
-        MIXED_REF_TUPLES,
-        WasmOptions {
-            values: true,
-            ..WasmOptions::default()
-        },
-    );
+        };
+        compile_with_wasm_options(&m, &Entry::Main, true, Options { rules }, options)
+            .unwrap_or_else(|e| panic!("WASM compilation failed: {e:#?}"))
+    };
+    let (off, on) = (compile(false), compile(true));
     wasmparser::validate(&off.module).expect("boxed mixed-ref module is valid");
     wasmparser::validate(&on.module).expect("unboxed mixed-ref module is valid");
 
