@@ -461,8 +461,8 @@ em_ref em_string_append(em_ref a, em_ref b) {
 }
 
 /* The usable size of a malloc block, so that a String knows how far it can grow in place. Zero
- * where the C library does not say: such a String is always reallocated to the exact length
- * doubled, which keeps an append loop linear. */
+ * where the C library does not say: such a String is always reallocated, and whether an append loop
+ * is linear is then up to `realloc`. */
 #if defined(__APPLE__)
 #include <malloc/malloc.h>
 #define EM_USABLE_SIZE(p) malloc_size(p)
@@ -472,32 +472,6 @@ em_ref em_string_append(em_ref a, em_ref b) {
 #else
 #define EM_USABLE_SIZE(p) ((size_t)0)
 #endif
-
-/* `a` followed by `b`, consuming `a` (the caller drops its reference to `a` here). A uniquely
- * owned heap `a` (count 1) is grown in place: its block is extended geometrically, so a loop that
- * appends to an accumulator copies each byte a constant number of times. A shared or static `a`
- * is copied as `em_string_append` does and then released. `b` is borrowed. */
-em_ref em_string_append_owned(em_ref a, em_ref b) {
-  size_t na = EM_STR_LEN(a), nb = EM_STR_LEN(b);
-  if (nb == 0) return a;
-  if (a->hdr.u.h.rc != 1 || na == 0) {
-    em_ref s = em_string_append(a, b);
-    em_drop(a);
-    return s;
-  }
-  size_t need = sizeof(em_hdr) + sizeof(em_word) + na + nb + 1;
-  size_t have = EM_USABLE_SIZE(a);
-  if (have < need) {
-    size_t grow = sizeof(em_hdr) + sizeof(em_word) + 2 * (na + nb) + 1;
-    em_ref s = realloc(a, grow);
-    if (s == NULL) em_out_of_memory();
-    a = s;
-  }
-  memcpy(EM_STR_BYTES(a) + na, EM_STR_BYTES(b), nb);
-  a->slots[0].l = (int64_t)(na + nb);
-  EM_STR_BYTES(a)[na + nb] = '\0';
-  return a;
-}
 
 /* The parts joined in order: their byte lengths are added up once, one String is allocated and
  * each part is copied into it. At most one non-empty part gives a reference to a part, as
@@ -527,6 +501,41 @@ em_ref em_string_concat(const em_ref *parts, size_t n) {
     dst += len;
   }
   return s;
+}
+
+/* `em_string_concat`, consuming the first part (the caller drops its reference to it here). A
+ * uniquely owned heap String (count 1) grows in place, moving to a block of at least twice its
+ * length when it is full, so a loop that appends to an accumulator copies each byte a constant
+ * number of times. A shared or static one is copied. So is one that is also a later part: `realloc`
+ * may free the block that part is read from, and no other String lies in it. */
+em_ref em_string_concat_owned(const em_ref *parts, size_t n) {
+  em_ref a = parts[0];
+  size_t na = EM_STR_LEN(a), total = na;
+  bool again = false;
+  for (size_t i = 1; i < n; i++) {
+    total += EM_STR_LEN(parts[i]);
+    again |= parts[i] == a;
+  }
+  if (total == na) return a;
+  if (a->hdr.u.h.rc != 1 || na == 0 || again) {
+    em_ref s = em_string_concat(parts, n);
+    em_drop(a);
+    return s;
+  }
+  size_t fixed = sizeof(em_hdr) + sizeof(em_word) + 1;
+  if (EM_USABLE_SIZE(a) < fixed + total) {
+    a = realloc(a, fixed + (total > 2 * na ? total : 2 * na));
+    if (a == NULL) em_out_of_memory();
+  }
+  char *dst = EM_STR_BYTES(a) + na;
+  for (size_t i = 1; i < n; i++) {
+    size_t len = EM_STR_LEN(parts[i]);
+    memcpy(dst, EM_STR_BYTES(parts[i]), len);
+    dst += len;
+  }
+  *dst = '\0';
+  a->slots[0].l = (int64_t)total;
+  return a;
 }
 
 /* The byte offset of the first `sub` in `s` at or after `from`, or -1. */
