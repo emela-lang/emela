@@ -106,14 +106,33 @@ pub(super) fn suspend_impl(root: &SyntaxNode, range: TextRange, takes_resume: bo
         TextRange::new(value.text_range().end(), tail.text_range().end()),
         String::new(),
     ));
+    // With a trailing comma after the sole parameter (`fn now(resume,)`), so that no
+    // comma is left behind in the parameter list (#1297).
+    let mut end = last.text_range().end();
+    if params.len() == 1
+        && let Some(mut token) = last.last_token().and_then(|t| t.next_token())
+    {
+        loop {
+            match token.kind() {
+                SyntaxKind::COMMA => {
+                    end = token.text_range().end();
+                    break;
+                }
+                SyntaxKind::WHITESPACE => {
+                    let Some(next) = token.next_token() else {
+                        break;
+                    };
+                    token = next;
+                }
+                _ => break,
+            }
+        }
+    }
     let start = match params.len() {
         1 => last.text_range().start(),
         n => params[n - 2].text_range().end(),
     };
-    edits.push((
-        TextRange::new(start, last.text_range().end()),
-        String::new(),
-    ));
+    edits.push((TextRange::new(start, end), String::new()));
     Some((title, edits))
 }
 
@@ -192,13 +211,21 @@ fn declared_op(hir: &Program, handler: &HandlerItem, name: &str) -> Option<DefId
     })
 }
 
-/// The body of the handler declaration whose name is at `range`.
+/// The body of the handler declaration whose name is at `range`, or the items of the `provide`
+/// whose word is there.
 fn item_list(root: &SyntaxNode, range: TextRange) -> Option<SyntaxNode> {
     root.descendants()
-        .filter(|n| n.kind() == SyntaxKind::HANDLER_DECL)
         .find(|n| {
+            // The tree is read without the features of the module, where `provide` is a name.
+            let is_name = |kind| match n.kind() {
+                SyntaxKind::HANDLER_DECL => kind == SyntaxKind::TYPE_NAME,
+                SyntaxKind::PROVIDE_EXPR => {
+                    matches!(kind, SyntaxKind::PROVIDE_KW | SyntaxKind::LOWER_NAME)
+                }
+                _ => false,
+            };
             n.children_with_tokens()
-                .any(|e| e.kind() == SyntaxKind::TYPE_NAME && e.text_range() == range)
+                .any(|e| is_name(e.kind()) && e.text_range() == range)
         })?
         .children()
         .find(|n| n.kind() == SyntaxKind::ITEM_LIST)

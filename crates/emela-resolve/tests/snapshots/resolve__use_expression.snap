@@ -1,0 +1,15 @@
+---
+source: crates/emela-resolve/tests/resolve.rs
+expression: diagnostics
+---
+error src/main.emel@206..216 `use Logger`: `use Logger` cannot be written as an expression
+error src/main.emel@230..240 `use Logger`: `use Logger` cannot be written as an expression
+error src/main.emel@276..288 `use LogStore`: `use LogStore` cannot be written as an expression
+error src/main.emel@307..317 `use Logger`: `use Logger` cannot be written as an expression
+error src/main.emel@350..360 `use Logger`: `use Logger` cannot be written as an expression
+error src/main.emel@399..409 `use Logger`: `use Logger` cannot be written as an expression
+error src/main.emel@448..458 `use Logger`: `use Logger` cannot be written as an expression
+error src/main.emel@499..509 `use Logger`: `use Logger` cannot be written as an expression
+error src/main.emel@537..547 `use Logger`: `use Logger` cannot be written as an expression
+error src/main.emel@585..595 `use Logger`: `use Logger` cannot be written as an expression
+error src/main.emel@599..609 `use Logger`: `use Logger` cannot be written as an expression

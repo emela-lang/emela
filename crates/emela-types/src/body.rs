@@ -38,6 +38,7 @@ mod effects;
 mod errors;
 mod growth;
 mod handlers;
+pub(crate) use handlers::in_provide;
 mod items;
 mod lambdas;
 mod members;
@@ -117,6 +118,8 @@ pub(crate) struct BodyTypes {
     /// Layers → per member, the capability-set arguments passed to a nested layer.
     pub(crate) layer_cap_args: Vec<(DefId, Vec<Vec<Row>>)>,
     pub(crate) waiting_parts: Vec<WaitingPart>,
+    /// See [`crate::ProgramTypes::by_name`].
+    pub(crate) by_name: Vec<Span>,
     pub(crate) non_suspending_bodies: Vec<NonSuspendingBody>,
     /// See [`BodyInfer::non_patterns`].
     pub(crate) non_patterns: Vec<(DefId, ExprId)>,
@@ -242,10 +245,28 @@ pub(crate) struct BodyInfer<'a> {
     handler_bodies: Vec<HandlerBody>,
     handler_parts: Vec<HandlerPart>,
     waiting_parts: Vec<WaitingPart>,
+    /// The references to effect aliases through which an item opens a handler member
+    /// ([`emela_resolve::hir::WithItem::through_alias`]).
+    through_aliases: Vec<ExprId>,
+    /// Those whose effect is in a written set ([`Self::note_written_sets`]), with the effect.
+    written_aliases: Vec<(ExprId, Tag)>,
+    /// See [`crate::ProgramTypes::by_name`].
+    by_name: Vec<Span>,
     non_suspending_bodies: Vec<NonSuspendingBody>,
     /// The handler whose init is being inferred. A handler value's constructor can only be used
     /// in its own init (E4005).
     in_init: Option<DefId>,
+    /// Whether the body of a `dyn handler` is being inferred, what is in its `provide` included
+    /// (`[effect.dyn-handler]`). [`Self::in_init`] is then the top-level one, whose parameters the
+    /// whole body can use; a member is opened only as an item of `with`.
+    in_dyn: bool,
+    /// The handler whose `self` can be used in the expression being inferred, or, in the init of a
+    /// `handler`, the handler itself. `None` in the setup of a `dyn handler`.
+    self_handler: Option<DefId>,
+    /// The implicit `self` locals, with the handler that each is the value of.
+    self_owner: SparseMap<LocalId, DefId>,
+    /// The `dyn handler`s of the group, for E4019 ([`Self::check_provide_positions`]).
+    dyn_handlers: Vec<DefId>,
     /// References from other definitions in the group to `pending` definitions with written type
     /// parameters. Checked against the definitions' final types once the group is inferred
     /// ([`Self::finish`]).
@@ -444,6 +465,9 @@ enum Keep {
     /// For the capability of a handler member opened at an [`OpenSite`], by its index: in place of
     /// each capability of the provider, what [`OpenSite::opened`] gives for it.
     Opened(usize),
+    /// Only the host effects and host kinds: what the operations and the members in a `provide`
+    /// add to requires(H) (`[effect.dyn-handler]`).
+    Hosts,
 }
 
 /// The opening of a handler member as an expression inside a `with` inside an init
@@ -531,8 +555,15 @@ impl<'a> BodyInfer<'a> {
             handler_bodies: Vec::new(),
             handler_parts: Vec::new(),
             waiting_parts: Vec::new(),
+            through_aliases: Vec::new(),
+            written_aliases: Vec::new(),
+            by_name: Vec::new(),
             non_suspending_bodies: Vec::new(),
             in_init: None,
+            in_dyn: false,
+            self_handler: None,
+            self_owner: Default::default(),
+            dyn_handlers: Vec::new(),
             deferred: Vec::new(),
             instance_sets: Vec::new(),
             locals: SparseMap::new(),
@@ -610,6 +641,7 @@ impl<'a> BodyInfer<'a> {
         self.binder = None;
         self.module = self.program.defs[def].module.clone();
         self.self_ty = None;
+        self.self_handler = None;
         (self.type_params, self.param_kinds) = match self.program.item(def) {
             // The handler's type parameters (`[effect.handler]`), or for an inner handler those
             // of its outer handler.
@@ -827,19 +859,25 @@ impl<'a> BodyInfer<'a> {
         }
     }
 
-    /// For an inner handler, the E its init may have: the `fails` of its handler member.
+    /// For an inner handler, the E its init may have: the `fails` of its handler member. For a
+    /// top-level `dyn handler` with a fails clause, the set written.
     pub(super) fn inner_init_fails(&mut self, handler: DefId) -> Option<Row> {
         let Some(Item::Handler(item)) = self.program.item(handler) else {
             return None;
         };
         let Some(Res::Def(member)) = item.member else {
-            return None;
+            return self.sigs.dyn_fails(handler).cloned();
         };
         self.inner_member_ty(handler, member).map(|f| f.fails)
     }
 
     /// A handler's init E, which goes into the E of `with` (spec 9.4).
+    ///
+    /// That of a `dyn handler` with a fails clause is the set written (`[effect.dyn-handler]`).
     fn handler_init_fails(&self, handler: DefId) -> Row {
+        if let Some(row) = self.sigs.dyn_fails(handler) {
+            return row.clone();
+        }
         if let Some(row) = self.handler_facts.fails.get(handler) {
             return row.clone();
         }
@@ -847,12 +885,6 @@ impl<'a> BodyInfer<'a> {
             Some(&(_, _, v)) => Row::var(v),
             None => Row::empty(),
         }
-    }
-
-    /// Whether the definition being inferred is a handler.
-    fn in_handler(&self) -> bool {
-        self.current
-            .is_some_and(|def| self.program.defs[def].kind == DefKind::Handler)
     }
 
     /// The monomorphic type and type parameters of a definition without a declared type in this
@@ -894,6 +926,7 @@ impl<'a> BodyInfer<'a> {
                 ty_table: self.ty_table,
                 sigs: self.sigs,
                 module: &self.module,
+                hide_handlers: false,
             };
             match site {
                 CoverageSite::Match {
@@ -907,10 +940,15 @@ impl<'a> BodyInfer<'a> {
                     }
                     let result = shapes.check_arms(&ty, &arms);
                     if !result.missing.is_empty() {
+                        let writable = Shapes {
+                            hide_handlers: true,
+                            ..shapes
+                        };
                         self.diags.push(Diagnostic {
                             span: Some(self.program.exprs[scrutinee].span),
                             kind: DiagnosticKind::NonExhaustiveMatch {
                                 missing: witnesses(&result.missing),
+                                arms: witnesses(&writable.check_arms(&ty, &arms).missing),
                             },
                         });
                     }
@@ -1037,6 +1075,8 @@ impl<'a> BodyInfer<'a> {
         self.check_fn_op_bodies();
         self.check_handler_cycles();
         self.check_coverage();
+        self.check_provide_positions();
+        self.check_used_by_name();
 
         let program = self.program;
         let mut inferred = Vec::new();
@@ -1138,7 +1178,10 @@ impl<'a> BodyInfer<'a> {
             .collect();
         let handler_fails = pending_handlers
             .iter()
-            .map(|&(h, _, v)| (h, self.ctx.resolve_row(&Row::var(v))))
+            .map(|&(h, _, v)| match self.sigs.dyn_fails(h) {
+                Some(row) => (h, row.clone()),
+                None => (h, self.ctx.resolve_row(&Row::var(v))),
+            })
             .collect();
         resolve_all(&mut self.ctx, &mut self.pats);
         resolve_all(&mut self.ctx, &mut self.locals);
@@ -1180,6 +1223,7 @@ impl<'a> BodyInfer<'a> {
             layer_members,
             layer_cap_args,
             waiting_parts: self.waiting_parts,
+            by_name: self.by_name,
             non_suspending_bodies: self.non_suspending_bodies,
             non_patterns: self.non_patterns,
         }
@@ -1244,7 +1288,7 @@ impl<'a> BodyInfer<'a> {
                 self.check_handler_ctor(*def, e.span);
                 let made_by = self.check_bound_ctor(*def, e.span);
                 if program.defs[*def].kind == DefKind::Member {
-                    self.check_member_open(expr, *def, e.span);
+                    self.check_member_open(expr, *def, None, e.span);
                 }
                 let (ty, args, rows) = self.instantiate_def(*def, e.span);
                 if let Some(cap) = made_by {
@@ -1324,7 +1368,8 @@ impl<'a> BodyInfer<'a> {
                 Ty::Never
             }
             ExprKind::Escape { expr: inner, arms } => self.infer_escape(*inner, arms),
-            // `use X` is X's capability value (spec 8.2). X is added to R when the body's R is
+            // A reference to an effect alias of X, or `use X` written as an expression, which name
+            // resolution reports (E4410, `[effect.use]`). X is added to R when the body's R is
             // computed. A host effect and External have no operations; only the host provides
             // them (`[effect.host]`, `[effect.external]`). An effect alias is reported where it
             // is declared (`check/host_use.rs`).
@@ -1332,7 +1377,7 @@ impl<'a> BodyInfer<'a> {
                 effect: Res::Def(effect),
                 ..
             } if program.is_provided_by_host(*effect) => {
-                if program.alias_uses.get(expr).copied().flatten().is_none() {
+                if program.alias_uses.get(expr).is_none() {
                     self.diags.push(Diagnostic {
                         span: Some(e.span),
                         kind: DiagnosticKind::use_host_effect(program, *effect, false),
@@ -1340,8 +1385,8 @@ impl<'a> BodyInfer<'a> {
                 }
                 Ty::Error
             }
-            // A built-in effect's type arguments may be omitted (`use Tasks`, `[task.group]`); they are
-            // inferred.
+            // A built-in effect's type arguments may be omitted (`t <- Tasks`, `[task.group]`); they
+            // are inferred.
             ExprKind::Use {
                 effect: Res::Def(effect),
                 args,
@@ -1350,7 +1395,7 @@ impl<'a> BodyInfer<'a> {
                 let caps = self.use_caps(expr, &tag);
                 Ty::cap([tag], caps)
             }
-            // Effects with type parameters need their type arguments (`use State[Int]`, spec 8.1);
+            // Effects with type parameters need their type arguments (`s <- State[Int]`, spec 8.1);
             // omitting them is E4008.
             ExprKind::Use {
                 effect: Res::Def(effect),
@@ -1358,11 +1403,23 @@ impl<'a> BodyInfer<'a> {
             } => match self.effect_tag_written(*effect, args, e.span) {
                 Some(tag) => {
                     let caps = self.use_caps(expr, &tag);
+                    // An effect alias keeps a label (`[effect.label]`). A capability has the type
+                    // of the label's underlying effect.
+                    let tag = match program.alias_uses.get(expr) {
+                        Some(_) => tag,
+                        None => self.sigs.base_of(&tag).clone(),
+                    };
                     Ty::cap([tag], caps)
                 }
                 None => Ty::Error,
             },
             ExprKind::Use { .. } => Ty::Error,
+            ExprKind::Provide { handler } => {
+                self.name_providers.push(None);
+                self.infer_in_provide(*handler);
+                self.name_providers.pop();
+                Ty::Never
+            }
             ExprKind::With { handlers, body } => {
                 self.infer_with_args(expr, handlers);
                 let insts = self.item_insts(expr, handlers);
@@ -1379,7 +1436,7 @@ impl<'a> BodyInfer<'a> {
                 .collect();
                 self.name_providers.push(Some((expr, provides)));
                 self.ctx.enter_scope(expr);
-                let in_init = self.in_init.is_some();
+                let in_init = self.in_init.is_some() && !self.in_dyn;
                 if in_init {
                     self.init_withs.push(expr);
                 }
@@ -1788,7 +1845,8 @@ impl<'a> BodyInfer<'a> {
                 | ExprKind::Lambda { .. }
                 | ExprKind::List { .. }
                 | ExprKind::With { .. }
-        ) {
+        ) && program.aliased_call(rhs).is_none()
+        {
             return None;
         }
         self.ctx.push_hint(e.span);

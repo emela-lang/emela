@@ -23,7 +23,8 @@ fn count(name: String, i: Int, n: Int, every: Int) -> Int uses { Tick, Io } {
   if i == n { i } else {
     if i % every == 0 { print("#{name} #{i}") } else { () }
     j = if i % 2 == 0 {
-      (use Tick).tick()
+      tick <- Tick
+      tick.tick()
       i + 1
     } else {
       step(i)

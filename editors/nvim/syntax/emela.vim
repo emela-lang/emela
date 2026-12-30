@@ -43,6 +43,8 @@ syntax keyword emelaInclude      import nextgroup=emelaModulePath skipwhite
 syntax keyword emelaStorageClass pub opaque suspend
 " `pure` is a keyword only before `fn` or `suspend fn` ([kw.contextual]).
 syntax match emelaStorageClass "\<pure\ze\s\+\%(suspend\s\+\)\?fn\>"
+" `dyn` is a keyword only before `handler`.
+syntax match emelaStorageClass "\<dyn\ze\s\+handler\>"
 syntax keyword emelaKeyword      fn nextgroup=emelaFuncDecl skipwhite
 syntax keyword emelaKeyword      const nextgroup=emelaConstDecl skipwhite
 syntax keyword emelaKeyword      impl
@@ -63,18 +65,19 @@ syntax match emelaTypeParamDecl "\%([[,]\s*\)\@<=\<\u\w*\>" contained
 " ---------------------------------------------------------------------------
 " Expressions (spec 3.1)
 
-" `ensure` and `instead` are names in a module without the experimental feature `ensure`, which
-" this file cannot tell; they are shown as the keywords that they are with it.
+" `ensure` and `instead` are reserved words without syntax in a module without the experimental
+" feature `ensure`, which this file cannot tell; they are shown as the keywords that they are with
+" it.
 syntax keyword emelaConditional if else match where ensure instead
 syntax keyword emelaException   fail escape
-syntax keyword emelaEffect      use with
+syntax keyword emelaEffect      use
+syntax keyword emelaEffect      with nextgroup=emelaWithItems,emelaWithParens skipwhite
 syntax keyword emelaStatement   assert
 syntax keyword emelaRepeat      loop for break
 syntax keyword emelaSelf        self Self
 
 " `as` is reserved without syntax in 0.20, and the words of spec 3.3 have no syntax at all.
-" Writing any of them is an error. Until 0.30, `finally`, `continue`, `null`, `nil`
-" and `typeof` are names with the warning W1001; they are shown as reserved already.
+" Writing any of them is an error.
 syntax keyword emelaReserved as var return while let mut in do try catch throw async
       \ defer macro mod finally continue null nil typeof
 
@@ -86,8 +89,32 @@ syntax match emelaContextual "\<\%(fails\|uses\)\ze\s\+[A-Z{]"
 syntax match emelaContextual "\<derive\ze\s\+\u"
 "   init { ... } and release { ... } in a handler
 syntax match emelaContextual "\<\%(init\|release\)\ze\s*{"
+"   provide { ... } in a dyn handler
+syntax match emelaContextual "\<provide\ze\s*{"
+"   scoped with H, at the start of a statement
+syntax match emelaContextual "\<scoped\ze\s\+with\>"
 "   fn name by e in an impl or a handler
 syntax match emelaDelegationBy "\<by\>" contained
+"   effect L of E
+syntax match emelaContextual "\%(\<effect\s\+\u\w*\s\+\)\@<=of\>"
+"   with X by S, scoped with X by S, with (X by S)
+"
+" `by` is a keyword after an effect or its type arguments, directly in the list of items: not in
+" the arguments of an item, in the body, or in a layer. The list ends at the `{` of the body, or at
+" the end of the line (`scoped with`); a list in parentheses may span lines.
+syntax match emelaWithBy "\%(\%(\<\u\w*\|\]\)\_s\+\)\@<=by\>" contained
+syntax region emelaWithItems start="\ze[^[:space:](]" end="\ze[{})\]]" end="$" contained transparent
+      \ contains=@emelaCode,emelaWithBy,emelaWithNested
+" With `matchgroup`, `emelaWithNested` does not start at the same `(`.
+syntax region emelaWithParens matchgroup=emelaWithParen start="(" end=")" contained transparent
+      \ contains=@emelaCode,emelaWithBy,emelaWithNested
+" The brackets in an item, whose contents are ordinary code.
+syntax region emelaWithNested start="(" end=")" contained transparent
+      \ contains=@emelaCode,emelaWithNested
+syntax region emelaWithNested start="\[" end="\]" contained transparent
+      \ contains=@emelaCode,emelaWithNested
+syntax region emelaWithNested start="{" end="}" contained transparent
+      \ contains=@emelaCode,emelaWithNested
 
 " Bool constructors (spec 3.4) and the empty tuple.
 syntax keyword emelaBoolean True False
@@ -188,6 +215,7 @@ highlight default link emelaEffectDecl         Keyword
 highlight default link emelaModulePath         Type
 highlight default link emelaFuncDecl           Function
 highlight default link emelaDelegationBy       Keyword
+highlight default link emelaWithBy             Keyword
 highlight default link emelaConstDecl          Constant
 highlight default link emelaTypeDecl           Typedef
 highlight default link emelaTypeParamDecl      emelaTypeParam

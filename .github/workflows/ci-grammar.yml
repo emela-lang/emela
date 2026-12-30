@@ -1,6 +1,6 @@
 name: CI / Grammar
 
-# The tree-sitter grammar and its editor queries. Called from ci.yml, outside `ci-ok`.
+# The tree-sitter grammar and its editor queries, and the Zed extension. Called from ci.yml, outside `ci-ok`.
 
 on:
   workflow_call:
@@ -15,3 +15,18 @@ jobs:
           # The version that generated src/; a different one writes a different parser.c.
           npm install --global tree-sitter-cli@0.26.11
           editors/tree-sitter-emela/scripts/check.sh
+
+  zed:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: editors/zed
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the Zed extension
+        run: |
+          # The target that Zed builds extensions for.
+          rustup target add wasm32-wasip2
+          cargo fmt --check
+          cargo clippy --locked --target wasm32-wasip2 -- -D warnings
+          cargo build --locked --release --target wasm32-wasip2

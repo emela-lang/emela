@@ -27,7 +27,8 @@ fn check() -> () {
 fn main() -> ExitCode {
   check()
   with Res() {
-    print("body #{(use Name).name()}")
+    name <- Name
+    print("body #{name.name()}")
     dbg("to stderr")
     Process.exit_code(3)
   }

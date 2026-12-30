@@ -101,6 +101,10 @@ expect("  release {", "release", "keyword")
 expect("    close(self.conn)", "close", "function.call")
 expect("    close(self.conn)", "self", "variable.builtin")
 expect("    close(self.conn)", "conn", "variable.member")
+expect("dyn handler Tagged(name: String)", "dyn", "keyword.modifier")
+expect("dyn handler Tagged(name: String)", "handler", "keyword.type")
+expect("dyn handler Tagged(name: String)", "Tagged", "type.definition")
+expect("  provide {", "provide", "keyword")
 expect("layer AppLive { PostgresUsers(), ConsoleLogger }", "layer", "keyword.type")
 expect("impl Shape: Show {", "impl", "keyword")
 expect("  fn show(self)", "self", "variable.builtin")
@@ -130,6 +134,8 @@ expect("  ensure Some(limit) =", "ensure", "keyword.conditional")
 expect("  ensure Some(limit) =", "limit", "variable")
 expect("  ensure Some(limit) =", "where", "keyword.conditional")
 expect("  ensure Some(limit) =", "instead", "keyword.conditional")
+expect("  scoped with audit =", "scoped", "keyword")
+expect("  scoped with audit =", "with", "keyword")
 expect("  greeting = load(id) match {", "match", "keyword.conditional")
 expect("    Some(user) where user.active", "where", "keyword.conditional")
 expect("    Some(user) -> user.name", "Some", "constructor")
@@ -138,6 +144,21 @@ expect("  for user <- active(users) {", "for", "keyword.repeat")
 expect("  for user <- active(users) {", "user", "variable")
 expect("    break", "break", "keyword.repeat")
 expect("    out.yield(user)", "yield", "function.method.call")
+
+-- `of` in a label and `by` in an item of a with ([kw.contextual]), and both as names.
+expect("effect Audit of", "of", "keyword")
+expect("fn wire(", "of", "variable.parameter")
+expect("fn wire(", "by", "variable.parameter")
+expect("with Hits by Memory", "by", "keyword")
+expect("with Hits by Memory", "of", "variable")
+expect("with Hits by Memory", "by", "keyword", 2)
+expect("with Hits by Memory", "by", "variable", 3)
+expect("      by Memory", "by", "keyword")
+expect("scoped with Audit", "by", "keyword")
+expect("  by = of", "by", "variable")
+
+-- `Self` as a value.
+expect("Self(conn: connect", "Self", "constructor")
 
 open(here .. "/fixture.emelx")
 
@@ -173,7 +194,7 @@ expect("fn after()", '"a string"', "string")
 
 -- Files that must parse without errors: everything but the compiler's error cases, the
 -- statement-level lexer inputs, and the formatter's input in the old form of anonymous functions
--- (E1405).
+-- (E1405), and the parser's input with `use E` written as an expression (E4410).
 local files = vim.fn.globpath(root, "{examples,crates,tests}/**/*.emel", false, true)
 vim.list_extend(files, vim.fn.globpath(root, "{examples,crates,tests}/**/*.emelx", false, true))
 for _, path in ipairs(files) do
@@ -181,6 +202,7 @@ for _, path in ipairs(files) do
     and not path:find("/test_data/parser/markup/err_", 1, true)
     and not path:find("/test_data/lexer/", 1, true)
     and not path:find("/emela-fmt/test_data/old_lambdas.emel", 1, true)
+    and not path:find("/parser/ok/use_expression.emel", 1, true)
   then
     open(path)
     expect_no_errors()

@@ -70,6 +70,7 @@ fn external(m: &mut Module, name: &str, path: &str, params: Vec<TypeId>, ret: Ty
                 target: "js".into(),
                 host: HostRef::Global(path.into()),
             }],
+            pure: false,
         },
     );
     f
@@ -128,7 +129,7 @@ fn handlers_are_passed_as_evidence() {
     let counter_ty = m.handler(counter);
     m.define(doubler, vec![], counter_ty, handler);
 
-    // fn use_it(ev) = (use Counter).add(21)
+    // fn use_it(ev) = { counter <- Counter; counter.add(21) }
     let use_it = m.declare("use_it", false);
     let ev = m.local("ev", TypeId::EVIDENCE);
     let op = |h: Expr, op: usize, args: Vec<Expr>, fails: bool| Expr::Call {
@@ -201,7 +202,7 @@ fn the_empty_evidence_table_is_null() {
         vec![OpDef::new("add", vec![TypeId::INT], TypeId::INT)],
     ));
 
-    // fn doubled(ev) = with handler Counter { add(n) = n * 2 } { (use Counter).add(21) }
+    // fn doubled(ev) = with handler Counter { add(n) = n * 2 } { counter <- Counter; counter.add(21) }
     let doubled = m.declare("doubled", false);
     let outer = m.local("ev", TypeId::EVIDENCE);
     let counter_ty = m.handler(counter);

@@ -16,6 +16,8 @@ use proptest::prelude::*;
 
 const WIDTHS: &[usize] = &[100, 80, 60, 40, 30, 20, 10, 1];
 
+mod boundaries;
+
 fn inputs() -> Vec<(String, String)> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("test_data");
     let mut inputs: Vec<_> = std::fs::read_dir(&dir)
@@ -84,8 +86,8 @@ fn すべての幅で冪等で意味を変えない() {
     }
 }
 
-/// A guard written after `if` (W1401) is rewritten as `where`, the `->` of the arms are aligned
-/// after the rewrite, and the output has no W1401 (`[fmt.block]`, `[fmt.io]`).
+/// A guard written after `if` (E1406) is rewritten as `where`, the `->` of the arms are aligned
+/// after the rewrite, and the output has no error (`[fmt.block]`, `[fmt.io]`).
 #[test]
 fn guard_after_if_is_rewritten_as_where() {
     let src = "fn f(o: Option[Int]) -> Int {\n  o match {\n    Some(x) if x > 0 -> x\n    _                -> 0\n  }\n}\n";
@@ -94,9 +96,8 @@ fn guard_after_if_is_rewritten_as_where() {
         out,
         "fn f(o: Option[Int]) -> Int {\n  o match {\n    Some(x) where x > 0 -> x\n    _                   -> 0\n  }\n}\n"
     );
-    assert!(parse(src).diagnostics().is_empty());
-    assert_eq!(parse(src).warnings().len(), 1);
-    assert!(parse(&out).warnings().is_empty());
+    assert_eq!(parse(src).diagnostics().len(), 1);
+    assert!(parse(&out).diagnostics().is_empty());
 }
 
 #[test]
@@ -110,15 +111,17 @@ fn 構文エラーがあれば整形しない() {
         format("fn f(x: Int) -> Int\n"),
         Err(FormatError::Syntax(_))
     ));
+    // An empty `[]` is a syntax error (`[grammar.decl]`, `[grammar.type]`).
+    for src in ["fn f[]() {}\n", "fn f(xs: List[]) {}\n"] {
+        assert!(matches!(format(src), Err(FormatError::Syntax(_))), "{src}");
+    }
 }
 
 /// The formatter is not told whether the feature `ensure` is enabled (`[fmt.io]`,
-/// `[intro.experimental]`). A file with a syntax error in both readings is refused with the errors
-/// of the reading that is meant: those of an ensure statement for a file that has one, however
-/// many they are, and otherwise those of the reading that has fewer, which are those of the names
-/// for a file that uses `ensure` and `instead` as names.
+/// `[intro.experimental]`), and reads an ensure statement in every file. A file with a syntax
+/// error is refused with the errors of that reading.
 #[test]
-fn ensure_文の構文エラーは近いほうの読み方で出す() {
+fn ensure_文の構文エラーは機能があるときの読み方で出す() {
     let errors = |body: &str| match format(&format!("fn f(a: Bool) {{\n{body}\n}}\n")) {
         Err(FormatError::Syntax(diagnostics)) => diagnostics
             .iter()
@@ -135,15 +138,28 @@ fn ensure_文の構文エラーは近いほうの読み方で出す() {
         errors("  ensure a instead { 0 }"),
         one("E1116", "this `ensure` has nothing after it")
     );
-    // Two errors with the feature, and one, that it is experimental, without it.
     let codes: Vec<_> = (errors("  ensure a + 1 = 1 instead { 0 }").iter())
         .map(|(code, _)| *code)
         .collect();
     assert_eq!(codes, ["E1116", "E1111"]);
+    // `ensure` and `instead` are not names (`[kw.future]`).
     assert_eq!(
-        errors("  ensure = a\n  g(ensure\n"),
-        one("E1101", "expected `)`")
+        errors("  x = ensure\n  x"),
+        one("E1102", "expected expression")
     );
+}
+
+/// So is a `scoped with` (Experimental `scoped-with`): it is formatted in every file, and refused
+/// where it has nothing after it.
+#[test]
+fn scoped_with_は機能を知らずに読む() {
+    let src = "fn f() {\n  scoped with Quiet\n  1\n}\n";
+    assert_eq!(format(src).unwrap(), src);
+    let Err(FormatError::Syntax(errors)) = format("fn f() {\n  scoped with Quiet\n}\n") else {
+        panic!("a `scoped with` without a rest is formatted");
+    };
+    let codes: Vec<_> = errors.iter().map(|d| d.code.as_str()).collect();
+    assert_eq!(codes, ["E1117"]);
 }
 
 #[test]
@@ -320,8 +336,8 @@ fn uses_節は波括弧で書き前の形の_use_は書き換える() {
         ),
         // `use` as an expression and set type arguments of named types are not touched.
         (
-            "fn f(h: Handler[E, Db]) {\n  log = use Log\n  (use Db).get()\n}\n",
-            "fn f(h: Handler[E, Db]) {\n  log = use Log\n  (use Db).get()\n}\n",
+            "fn f(h: Handler[E, Db]) {\n  log <- Log\n  db <- Db\n  db.get()\n}\n",
+            "fn f(h: Handler[E, Db]) {\n  log <- Log\n  db <- Db\n  db.get()\n}\n",
         ),
         // `uses` as a name.
         (
@@ -334,6 +350,32 @@ fn uses_節は波括弧で書き前の形の_use_は書き換える() {
         assert_eq!(out, expected, "{src}");
         check("uses", src, 100);
     }
+}
+
+/// `use E` written as an expression (E4410, `[effect.use]`) is not a syntax error: the file is
+/// formatted and the expression kept, in every form.
+#[test]
+fn use_expressions_are_kept() {
+    let src = "fn f() {
+  log   =   use Logger
+  s: use State[Int]=use   State[ Int ]
+  (use   Logger).info( \"a\" )
+  use Logger.info( \"b\" )
+  keep( use Logger,[use Logger] )
+  use   Logger
+}
+";
+    let formatted = "fn f() {
+  log = use Logger
+  s: use State[Int] = use State[Int]
+  (use Logger).info(\"a\")
+  use Logger.info(\"b\")
+  keep(use Logger, [use Logger])
+  use Logger
+}
+";
+    assert_eq!(format(src).unwrap(), formatted);
+    assert_eq!(format(formatted).unwrap(), formatted);
 }
 
 /// E1211 (a uses clause on an effect operation) is a syntax error for the formatter, also when
@@ -905,4 +947,76 @@ fn markup_of_any_shape() {
         formatted += 1;
     }
     assert_eq!(formatted, 1_000);
+}
+
+/// Experimental `dyn-handler` (`[fmt.block]`, `[fmt.decl]`): one space around `dyn` and before
+/// `->`, the parameters broken when the head does not fit, and the items of `provide` one per line
+/// unless they were on one.
+#[test]
+fn dyn_handler_を整形する() {
+    let src = r##"effect   Files {
+  handler   Fixed :Reader
+  suspend   dyn   handler Open( path:String )->Reader+Writer fails   IoError
+  dyn handler Scratch()->Reader
+}
+pub dyn   handler  LoggedFiles[S]( a:Int,b : S )->Files+Logger   fails   Boom|Other{
+  with log=Logger{
+    provide{
+      # comment
+      dyn handler Open( path ){
+        log.info("open")
+        provide{
+          fn read(max){sys_read(fd, max)}
+
+          release{ sys_close(fd) escape { _ -> () } }
+        }
+      }
+      handler Fixed{ fn read(){1} }
+    }
+  }
+}
+dyn handler VeryLongNameOfAHandler(first_parameter: String, second_parameter: Int) -> FirstEffect + SecondEffect fails FirstError { provide { fn read() { 1 } } }
+dyn handler One() -> Reader { provide { fn read() { 1 } } }
+dyn handler Two(n: Int) -> Reader { if n > 0 { provide { fn read() { 1 } } } else { provide { fn read() { 2 }
+ fn write() { 2 } } } }
+"##;
+    let formatted = r##"effect Files {
+  handler Fixed: Reader
+  suspend dyn handler Open(path: String) -> Reader + Writer fails IoError
+  dyn handler Scratch() -> Reader
+}
+pub dyn handler LoggedFiles[S](a: Int, b: S) -> Files + Logger fails Boom | Other {
+  with log = Logger {
+    provide {
+      # comment
+      dyn handler Open(path) {
+        log.info("open")
+        provide {
+          fn read(max) { sys_read(fd, max) }
+
+          release { sys_close(fd) escape { _ -> () } }
+        }
+      }
+      handler Fixed { fn read() { 1 } }
+    }
+  }
+}
+dyn handler VeryLongNameOfAHandler(
+  first_parameter: String,
+  second_parameter: Int,
+) -> FirstEffect + SecondEffect fails FirstError { provide { fn read() { 1 } } }
+dyn handler One() -> Reader { provide { fn read() { 1 } } }
+dyn handler Two(n: Int) -> Reader {
+  if n > 0 {
+    provide { fn read() { 1 } }
+  } else {
+    provide {
+      fn read() { 2 }
+      fn write() { 2 }
+    }
+  }
+}
+"##;
+    assert_eq!(format(src).unwrap(), formatted);
+    assert_eq!(format(formatted).unwrap(), formatted);
 }

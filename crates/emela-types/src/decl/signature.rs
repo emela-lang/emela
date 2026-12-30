@@ -6,8 +6,9 @@
 //! values.
 
 use emela_resolve::hir::{
-    DefId, DefKind, DefModule, EffectItem, EffectRef, Fields, FnItem, FnSig, HandlerItem, Item,
-    LabelOf, LocalKind, MemberItem, Param, Program, PureForm, Res, Span, TypeId, TypeKind,
+    DefId, DefKind, DefModule, EffectItem, EffectRef, Fields, FnItem, FnSig, HandlerItem,
+    HandlerKind, Item, LabelOf, LocalKind, MemberItem, Param, Program, PureForm, Res, Span, TypeId,
+    TypeKind,
 };
 use la_arena::ArenaMap;
 use smol_str::SmolStr;
@@ -64,9 +65,9 @@ pub struct Signatures {
     /// Label → the effect it stands for (`effect AuditLog of Console`, issue #255). Labels whose
     /// base cannot be used (E4201) are absent.
     label_bases: ArenaMap<DefId, Tag>,
-    /// Effect → its labels declared `default`, in definition order. A `with` providing the effect
-    /// also provides them (issue #255).
-    default_labels: ArenaMap<DefId, Vec<DefId>>,
+    /// The fails clause of a top-level `dyn handler` (`[effect.dyn-handler]`). Absent when it is
+    /// omitted.
+    dyn_fails: ArenaMap<DefId, Row>,
 }
 
 impl Signatures {
@@ -77,7 +78,7 @@ impl Signatures {
             layer_params: ArenaMap::default(),
             handler_effects: ArenaMap::default(),
             label_bases: ArenaMap::default(),
-            default_labels: ArenaMap::default(),
+            dyn_fails: ArenaMap::default(),
         }
     }
 
@@ -142,16 +143,6 @@ impl Signatures {
         self.label_base(tag.def).unwrap_or(tag)
     }
 
-    /// The labels of `effect` (with its type arguments) declared `default`.
-    pub fn default_labels<'a>(&'a self, effect: &'a Tag) -> impl Iterator<Item = DefId> + 'a {
-        self.default_labels
-            .get(effect.def)
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(move |&l| self.label_base(l) == Some(effect))
-    }
-
     pub fn insert(&mut self, def: DefId, signature: Signature) {
         self.by_def.insert(def, signature);
     }
@@ -176,6 +167,8 @@ impl Signatures {
         diags: &mut Vec<Diagnostic>,
     ) -> Self {
         let mut sigs = Signatures::new();
+        // The handlers of [`takes_member_types`], each after the handler around it.
+        let mut implementations = Vec::new();
 
         for (def, _) in program.defs.iter() {
             check_borrowed(program, def, diags);
@@ -238,20 +231,34 @@ impl Signatures {
                     if let Some(label) = &item.label
                         && let Some(base) = label_base(program, ty_table, def, label, diags)
                     {
-                        if label.default {
-                            match sigs.default_labels.get_mut(base.def) {
-                                Some(labels) => labels.push(def),
-                                None => {
-                                    sigs.default_labels.insert(base.def, vec![def]);
-                                }
-                            }
-                        }
                         sigs.label_bases.insert(def, base);
                     }
                     None
                 }
                 Some(Item::Handler(item)) => {
                     check_handler_params(program, ty_table, def, item, diags);
+                    if takes_member_types(item) {
+                        implementations.push(def);
+                        continue;
+                    }
+                    if let HandlerKind::Dyn {
+                        fails: Some(set), ..
+                    } = &item.kind
+                    {
+                        let defs = type_param_defs(program, def);
+                        let kinds = ty_table.param_kinds(def, defs.len());
+                        let scope = Scope {
+                            params: &defs,
+                            kinds: &kinds,
+                            omitted: Omitted::Empty,
+                            sets: false,
+                            self_ty: None,
+                            result_caps: None,
+                            quant: None,
+                        };
+                        let row = ty_table.lower_error_set(program, &scope, set, diags);
+                        sigs.dyn_fails.insert(def, row);
+                    }
                     let defs = type_param_defs(program, def);
                     if !item.init_params.is_empty() {
                         let init =
@@ -339,8 +346,118 @@ impl Signatures {
                 sigs.insert(def, sig);
             }
         }
+        for def in implementations {
+            sigs.implement(program, def);
+        }
 
         sigs
+    }
+
+    /// Gives a `provide` the effects of the `dyn handler` around it, and the implementation of a
+    /// static `handler` or `dyn handler` member the effects and the parameters that the member
+    /// declares (`[effect.dyn-handler]`).
+    fn implement(&mut self, program: &Program, def: DefId) {
+        let Some(Item::Handler(item)) = program.item(def) else {
+            return;
+        };
+        let Some(Res::Def(member)) = item.member else {
+            if let Some(outer) = program.defs[def].parent {
+                let tags = self.handler_effects(outer).to_vec();
+                self.handler_effects.insert(def, tags);
+            }
+            return;
+        };
+        let (Some(Ty::Fn(f)), Some(sig)) =
+            (self.inner_member_ty(program, def, member), self.get(member))
+        else {
+            return;
+        };
+        let sets = (sig.scheme.params.iter())
+            .filter(|p| p.kind == ParamKind::Set && p.caps.is_some())
+            .map(|p| {
+                let name = p.name.trim_start_matches("C(").trim_end_matches(')');
+                (SmolStr::new(name), p.caps.clone().unwrap_or_default())
+            });
+        let (cap_names, cap_effects): (Vec<_>, Vec<_>) = sets.unzip();
+        let params = InitParams {
+            tys: f.params.clone(),
+            labels: sig.labels.clone(),
+            caps: cap_names.len(),
+            cap_effects,
+            cap_names,
+        };
+        if let Ty::Cap(tags, _) = &f.ret {
+            // In the order that the member lists them.
+            let mut tags = tags.to_vec();
+            let place = |t: &Tag| {
+                (item.effects.iter()).position(|e| matches!(e.res, Res::Def(d) if d == t.def))
+            };
+            tags.sort_by_key(place);
+            self.handler_effects.insert(def, tags);
+        }
+        if !params.tys.is_empty() {
+            self.init_params.insert(def, params);
+        }
+    }
+
+    /// The type of opening `member` as the handler `handler` implements it: the member's type
+    /// with the effect's type parameters replaced with the type arguments of the effect of
+    /// `handler`'s outer handler (`[effect.handler]`). The set type parameters that follow them in
+    /// the member's scheme, those of the capabilities in the parameter types of the init, become
+    /// `Bound(0)` and on, as in the parameters of the init of `handler` ([`InitParams`]). A type
+    /// argument that replaces a single error type parameter (the `Boom` for the `E` of `fails E`)
+    /// becomes the tag of that error, as the `fails Boom` written in the init is.
+    pub(crate) fn inner_member_ty(
+        &self,
+        program: &Program,
+        handler: DefId,
+        member: DefId,
+    ) -> Option<Ty> {
+        let outer = program.defs[handler].parent?;
+        let args = self
+            .handler_effect_of(program, outer, member)
+            .map(|t| t.args.clone())
+            .unwrap_or_default();
+        let sig = self.get(member)?;
+        let n = args.len().min(sig.scheme.params.len());
+        let mut tys = args[..n].to_vec();
+        let mut rows: Vec<Row> = tys
+            .iter()
+            .map(|a| match a {
+                Ty::Set(_, row) => row.clone(),
+                _ => Row::empty(),
+            })
+            .collect();
+        let mut sets = 0;
+        for p in &sig.scheme.params[n..] {
+            // A type parameter of the member's own is E1213 (`check_effect_params`) and stands
+            // for no type here, nor does a set type parameter.
+            tys.push(Ty::Error);
+            rows.push(match p.kind {
+                ParamKind::Set => {
+                    let row = Row::from_elems([RowElem::Bound(sets)]);
+                    sets += 1;
+                    row
+                }
+                ParamKind::Type => Row::empty(),
+            });
+        }
+        Some(substitute(&sig.scheme.ty, &tys, &rows))
+    }
+
+    /// The fails clause of a top-level `dyn handler` (`[effect.dyn-handler]`), if it has one.
+    pub fn dyn_fails(&self, handler: DefId) -> Option<&Row> {
+        self.dyn_fails.get(handler)
+    }
+}
+
+/// Whether the effects and the parameter types of a handler are those of the handler or the
+/// member that it implements a part of, instead of written in its head (`[effect.dyn-handler]`).
+fn takes_member_types(item: &HandlerItem) -> bool {
+    match item.kind {
+        HandlerKind::Plain => false,
+        HandlerKind::StaticMember | HandlerKind::Provide => true,
+        HandlerKind::Dyn { .. } => item.member.is_some(),
     }
 }
 

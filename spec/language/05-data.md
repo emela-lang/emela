@@ -18,17 +18,14 @@ There is no index access syntax (`xs[0]`). An element is taken with a function s
 |---|---|
 | `Int` | 32-bit signed integer |
 | `Int64` | 64-bit signed integer |
-| `UInt8` | Experimental (`unsigned-int`). 8-bit unsigned integer (0 to 255) |
-| `UInt` | Experimental (`unsigned-int`). 32-bit unsigned integer (0 to 2^32 - 1) |
-| `UInt64` | Experimental (`unsigned-int`). 64-bit unsigned integer (0 to 2^64 - 1) |
+| `UInt8` | 8-bit unsigned integer (0 to 255) |
+| `UInt` | 32-bit unsigned integer (0 to 2^32 - 1) |
+| `UInt64` | 64-bit unsigned integer (0 to 2^64 - 1) |
 | `Float` | 64-bit floating-point number (IEEE 754 binary64) |
 | `Bool` | `True` or `False` |
 | `String` | A sequence of Unicode scalar values (code points other than surrogates) (Chapter 16) |
 | `()` | Unit. Its only value is `()` |
 | `Never` | A type with no values. The type of `fail` and `panic` |
-
-- Experimental (`unsigned-int`). In a module whose Pome does not enable the feature, the names that the feature declares are not found, as if they were not declared: the Prelude types `UInt8`, `UInt` and `UInt64`, the core modules of the same names (`[api.uint8]`, `[api.uint]`, `[api.uint64]`), the functions of `Std.Dynamic` and `Std.Dynamic.Number` for them (`[api.std.dynamic]`, `[api.std.dynamic.number]`), and the variants `UInt8`, `UInt` and `UInt64` of `Shape` (`[api.std.shape]`). A module's own definition of one of these names does not shadow the Prelude (no W2102).
-- Experimental (`unsigned-int`). Only the names are hidden. A value of these types that such a module gets from a module of another Pome (a return value, a field, an element) has its type as usual: it can be bound, passed, returned and compared, and an integer literal gets that type from its context (`[lex.literal]`).
 
 ## 5.3 type `[data.type]`
 
@@ -54,7 +51,7 @@ renamed = User(name: "b", ..user)
 fixed = Todo(title: "Buy milk", completed: True, ..todo)
 ```
 
-- This is available only for things with a single constructor (type, error, and handler with fields; experimental `dyn-handler`: `dyn handler`s and static `handler`s have no fields or constructor, `[effect.dyn-handler]`). It is not available for enum variants (because the type cannot guarantee that the value after `..` is that variant). Writing `..` on an enum variant, a function, a local variable, or any other expression is a compile error (E2111). When the name cannot be resolved, E2111 is not reported in addition.
+- This is available only for things with a single constructor (type and error). The value of a handler is made only with `Self(...)`, which takes no `..` (E2111), and a record update with the name of a handler is E4014 inside its init and E4005 outside it (8.4). It is not available for enum variants (because the type cannot guarantee that the value after `..` is that variant). Writing `..` on an enum variant, a function, a local variable, or any other expression is a compile error (E2111). When the name cannot be resolved, E2111 is not reported in addition.
 - The fields to change are written by name. They cannot be written by position (E2112). A field that the constructor does not have is E3106, and writing the same field twice is E3104.
 - The type of the expression after `..` MUST be the type of that constructor. The type arguments can differ. Making `Pair(first: "s", ..p)` from `p: Pair[Int, Bool]` gives `Pair[String, Bool]`. It is enough that the types of the inherited fields do not conflict.
 - An opaque type cannot be updated outside its defining module either (the same as construction, E2105).
@@ -96,7 +93,7 @@ const DEFAULT_CONFIG = Config(port: 8080)
 ```
 
 - The name is written as an uppercase name.
-- The right-hand side is limited to pure expressions (E and R are empty). `use` and `fail` cannot be written. Function calls can be written (`const DEFAULT_TIMEOUT = Duration.seconds(5)`). Values of opaque types can only be made by functions (4.4), so limiting the right-hand side to expressions that can be evaluated at compile time would make such consts impossible to write.
+- The right-hand side is limited to pure expressions (E and R are empty). `fail` cannot be written. Function calls can be written (`const DEFAULT_TIMEOUT = Duration.seconds(5)`). Values of opaque types can only be made by functions (4.4), so limiting the right-hand side to expressions that can be evaluated at compile time would make such consts impossible to write.
 - The right-hand side is evaluated only once, when it is first referenced, and its value is remembered. Because it is pure, the value does not change. Not all consts are evaluated at startup, so that a defect in an unused const does not stop the program or other tests from running.
 - A defect during evaluation happens at the first reference. The message includes the name of the const (`while evaluating const X: division by zero`). Referring to itself during evaluation is a defect (`const A refers to itself while being evaluated`). Consts that form a cycle through names alone (`const A = B` and `const B = A`) are a compile error (E2113).
 - A defect during evaluation is also remembered, and the next reference raises the same defect (it is not evaluated again). It is shared between tests too. For a defect in nested consts, the name of each const passed through is prepended (`while evaluating const A: while evaluating const B: division by zero`). The self-reference defect gets no names prepended and is not remembered by any const (so that the message does not change depending on where the first reference came from).

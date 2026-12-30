@@ -101,12 +101,8 @@ fn failures_on(name: &str, main: &str, target: Target) -> Vec<(Target, String, T
         Target::Wasm => unreachable!("these tests run js and c"),
     };
     let _ = std::fs::remove_dir_all(&options.out_dir);
-    // The programs still write `use E` as an expression (W4401, deprecated).
     assert!(
-        analysis
-            .diagnostics
-            .iter()
-            .all(|d| d.code == Some(emela_driver::code::DEPRECATED_USE)),
+        analysis.diagnostics.is_empty(),
         "{:?}",
         analysis.diagnostics
     );

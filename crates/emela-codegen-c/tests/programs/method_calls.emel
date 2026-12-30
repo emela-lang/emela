@@ -40,7 +40,8 @@ fn adult(u: User) -> User fails TooYoung {
 }
 
 fn numbered(u: User) -> String uses { Counter } {
-  "#{(use Counter).next()} #{u.name}"
+  counter <- Counter
+  "#{counter.next()} #{u.name}"
 }
 
 fn traced(label: String, u: User) -> User {

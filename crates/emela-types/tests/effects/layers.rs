@@ -52,25 +52,36 @@ handler FixedClock: Clock {
 
 handler RealClock: Clock {
   fn now() {
-    (use Logger).info("now")
+    logger <- Logger
+    logger.info("now")
     1
   }
 }
 
 handler DbUsers(url: String): Users {
-  init { Self(url: (use Config).db_url()) }
+  init {
+    config <- Config
+    Self(url: config.db_url())
+  }
   fn find(id) {
-    (use Logger).info(self.url)
+    logger <- Logger
+    logger.info(self.url)
     self.url
   }
 }
 
 handler HPing: Ping {
-  fn ping() { (use Pong).pong() }
+  fn ping() {
+    pong <- Pong
+    pong.pong()
+  }
 }
 
 handler HPong: Pong {
-  fn pong() { (use Ping).ping() }
+  fn pong() {
+    ping <- Ping
+    ping.ping()
+  }
 }
 
 layer Base {
@@ -111,23 +122,28 @@ layer PingPong {
 }
 
 fn main() {
-  with AppLive() { (use Users).find(1) }
+  users <- Users
+  with AppLive() { users.find(1) }
 }
 
 fn partial() {
-  with Partial() { (use Users).find(1) }
+  users <- Users
+  with Partial() { users.find(1) }
 }
 
 fn test_override() {
-  with AppLive(), FixedClock { (use Clock).now() }
+  clock <- Clock
+  with AppLive(), FixedClock { clock.now() }
 }
 
 fn later_wins() {
-  with ConsoleLogger, SilentLogger { (use Logger).info("x") }
+  logger <- Logger
+  with ConsoleLogger, SilentLogger { logger.info("x") }
 }
 
 fn ping_pong() {
-  with PingPong() { (use Ping).ping() }
+  ping <- Ping
+  with PingPong() { ping.ping() }
 }
 
 fn loops() {
@@ -137,9 +153,9 @@ fn loops() {
     ));
 }
 
-/// Labels (issue #255). `with L` provides the base from `L`; `L by P` provides `L`; a provider
-/// of the base also provides the labels declared `default` that the body uses. A label's R holds
-/// the label until something provides it.
+/// Labels (`[effect.label]`). `X by L` provides X from what provides L; `L by S` provides L and not
+/// its underlying effect. A label's R holds the label until something provides it: nothing that
+/// provides the underlying effect provides the label.
 #[test]
 fn labels() {
     insta::assert_snapshot!(render_handlers(
@@ -153,7 +169,7 @@ effect Clock {
 }
 
 effect Audit of Log
-effect Debug of Log default
+effect Debug of Log
 effect Other of Log
 effect Ticks of Clock
 
@@ -162,37 +178,52 @@ handler PrintLog: Log {
 }
 
 handler Tagged: Log {
-  fn log(msg) { (use Other).log(msg) }
+  fn log(msg) {
+    other <- Other
+    other.log(msg)
+  }
 }
 
-fn a() { (use Log).log("a") }
+fn a() {
+  log <- Log
+  log.log("a")
+}
 
 fn c() {
-  with Audit { a() }
-  with Debug { a() }
+  with Log by Audit { a() }
+  with Log by Debug { a() }
 }
 
-fn direct() { (use Audit).log("x") }
+fn direct() {
+  audit <- Audit
+  audit.log("x")
+}
 
 fn run_hidden(f: fn() -> ()) { with PrintLog { f() } }
 
 fn main() {
+  with PrintLog, Audit by Log, Debug by Audit { c() }
   with PrintLog, Audit by Log { c() }
   with PrintLog, Audit by PrintLog, Debug by Tagged, Other by Log { c() }
   with Audit by PrintLog { direct() }
-  with PrintLog, Audit by Log { with Other by Audit { run_hidden(|| (use Other).log("y")) } }
+  other <- Other
+  with PrintLog, Audit by Log { with Other by Audit { run_hidden(|| other.log("y")) } }
 }
 
 fn ticks[R: Immediate](f: fn() -> () uses { R }) { f() }
 
-fn sleeps() { ticks(|| (use Ticks).sleep(1)) }
+fn sleeps() {
+  ticks2 <- Ticks
+  ticks(|| ticks2.sleep(1))
+}
 "#
     ));
 }
 
-/// Misused labels (issue #255): bases that cannot be used (E4201), effects that are not labels
-/// (E4202), providers of another effect (E4203), two providers for a label (E4204), and handlers
-/// of labels (E4003).
+/// Misused labels (`[effect.label]`): bases that cannot be used (E4201), sources of another effect
+/// (E4203), two providers for a label or an effect (E4204), and handlers of labels (E4003). Items
+/// without `by` and with one provide X in turn, by precedence (`[effect.with]`), and are not E4204.
+/// X that nothing uses is W4201, for an effect as for a label.
 #[test]
 fn label_errors() {
     insta::assert_snapshot!(render_handlers(
@@ -221,30 +252,39 @@ handler AuditH: Audit {
   fn log(msg) { () }
 }
 
-fn a() { (use Log).log("a") }
+fn a() {
+  log <- Log
+  log.log("a")
+}
 
-fn uses_audit() { (use Audit).log("x") }
+fn uses_audit() {
+  audit <- Audit
+  audit.log("x")
+}
 
 fn main() {
-  with Log { a() }
+  with Log by OtherH { a() }
   with Log by PrintLog { a() }
+  with Log by PrintLog, Log by Audit { a() }
+  with PrintLog, Log by PrintLog { a() }
   with PrintLog, Audit by OtherH { uses_audit() }
   with PrintLog, Audit by PrintLog, Audit by Log { uses_audit() }
 }
 
-fn undefault() {
+fn not_from_the_underlying() {
   with PrintLog { uses_audit() }
 }
 
 fn unused(f: fn() -> ()) {
   with PrintLog, Audit by PrintLog { a() }
   with PrintLog, Audit by PrintLog { f() }
+  with PrintLog { with Log by PrintLog { f() } }
 }
 "#
     ));
 }
 
-/// Labels of an effect with type arguments (issue #255): the label's operations are typed with
+/// Labels of an effect with type arguments (`[effect.label]`): the label's operations are typed with
 /// the base's arguments, and the right of `by` may carry arguments too.
 #[test]
 fn labels_of_generic_effects() {
@@ -255,7 +295,7 @@ effect Box[T] {
 }
 
 effect Hits of Box[Int]
-effect Names of Box[String] default
+effect Names of Box[String]
 effect Bare of Box
 
 handler IntBox: Box[Int] {
@@ -266,15 +306,21 @@ handler StrBox: Box[String] {
   fn get() { "s" }
 }
 
-fn hits() -> Int { (use Hits).get() + 1 }
+fn hits() -> Int {
+  hits2 <- Hits
+  hits2.get() + 1
+}
 
-fn name() -> String { (use Names).get() }
+fn name() -> String {
+  names <- Names
+  names.get()
+}
 
 fn main() {
   with Hits by IntBox { hits() }
   with IntBox, Hits by Box[Int] { hits() }
+  with Names by StrBox { name() }
   with StrBox { name() }
-  with IntBox { name() }
   with Hits by StrBox { hits() }
   with IntBox, Hits by Box[String] { hits() }
   with IntBox, Hits by Box { hits() }
@@ -284,9 +330,9 @@ fn main() {
 }
 
 /// `[effect.with]`: a bound item makes its capability and provides nothing by name, whether it
-/// is a handler, a handler of several effects or a label plugged into a handler. The body's uses
+/// is a handler or a handler of several effects. The body's uses
 /// by name are left to the withs around it, and a requirement of another item of the same `with`
-/// is not met by it. It provides no label declared `default` (`[effect.label]`). It is never
+/// is not met by it. It is never
 /// overridden and does not override an unbound item, so both are initialized, and the E
 /// of its init and of its arguments are in the E of the `with` (`[type.rules]`).
 #[test]
@@ -300,10 +346,6 @@ effect Db {
 effect Clock {
   fn now() -> Int
 }
-
-effect Side of Db
-
-effect Names of Db default
 
 error Down
 
@@ -329,18 +371,21 @@ handler Both: Db + Clock {
 
 handler NeedsDb: Clock {
   fn now() {
-    _ = (use Db).name()
+    db <- Db
+    _ = db.name()
     0
   }
 }
 
-fn write_side() -> String uses { Db } { (use Db).name() }
+fn write_side() -> String uses { Db } {
+  db <- Db
+  db.name()
+}
 
-fn names() -> String uses { Names } { (use Names).name() }
-
-fn show(side: use Side) -> String { side.name() }
-
-fn now() -> Int uses { Clock } { (use Clock).now() }
+fn now() -> Int uses { Clock } {
+  clock <- Clock
+  clock.now()
+}
 
 fn left_to_caller() {
   with replica = ReplicaDb() { "#{replica.name()} #{write_side()}" }
@@ -356,14 +401,6 @@ fn several() {
   with both = Both { "#{both.name()} #{now()}" }
 }
 
-fn label() {
-  with side = Side by ReplicaDb() { "#{show(side)} #{write_side()}" }
-}
-
-fn no_default() {
-  with replica = ReplicaDb() { names() }
-}
-
 fn requirement() {
   with replica = ReplicaDb(), NeedsDb { now() }
 }
@@ -377,10 +414,9 @@ fn never_overridden() {
     ));
 }
 
-/// `[effect.with]`, `[effect.label]`: a label item that makes no handler (`L by P` where P is an
-/// effect or a label) cannot be bound to a name (E4105); an unbound one is unchanged. `x = L`
-/// binds the capability that provides L by name. Two bound items of one label are not E4204, and a bound label item is never
-/// W4201: it provides nothing by name, so the label is used through its capability.
+/// `[effect.with]`, `[effect.label]`: `x = L` binds the capability that provides L by name, whose
+/// type is `use E` of the underlying effect. A bound item takes no `by`, so a capability of a
+/// provider plugged into a label is bound through the provider, and two of them are not E4204.
 #[test]
 fn bound_label_items() {
     insta::assert_snapshot!(render_handlers(
@@ -401,12 +437,14 @@ handler ReplicaDb: Db {
   fn name() { "replica" }
 }
 
+fn takes(db: use Db) -> String { db.name() }
+
 fn bound_to_effect() -> String uses { Db } {
-  with side = Side by Db { side.name() }
+  with side = Db { side.name() }
 }
 
 fn bound_to_label() -> String uses { Other } {
-  with side = Side by Other { side.name() }
+  with side = Other { takes(side) }
 }
 
 fn bound_alone() -> String uses { Side } {
@@ -414,19 +452,21 @@ fn bound_alone() -> String uses { Side } {
 }
 
 fn unbound() -> String uses { Db } {
-  with Side by Db { (use Side).name() }
+  side <- Side
+  with Side by Db { side.name() }
 }
 
 fn two_bound() -> String {
-  with a = Side by PrimaryDb, b = Side by ReplicaDb { "#{a.name()} #{b.name()}" }
+  with a = PrimaryDb, b = ReplicaDb { "#{a.name()} #{b.name()}" }
 }
 
 fn two_unbound() {
-  with Side by PrimaryDb, Side by ReplicaDb { (use Side).name() }
+  side <- Side
+  with Side by PrimaryDb, Side by ReplicaDb { side.name() }
 }
 
 fn bound_unused() {
-  with side = Side by PrimaryDb { () }
+  with side = PrimaryDb { () }
 }
 "##
     ));
@@ -490,27 +530,36 @@ layer MemInt(n: Int) {
 }
 
 fn partial_override() -> String fails BadUrl uses { Env } {
-  with AppLive(host: (use Env).get("HOST"), port: 80, kv: "c"), StaticCache(binding: "override") {
-    "#{(use Db).url()}:#{(use Cache).binding()}"
+  env <- Env
+  with AppLive(host: env.get("HOST"), port: 80, kv: "c"), StaticCache(binding: "override") {
+    cache <- Cache
+    db <- Db
+    "#{db.url()}:#{cache.binding()}"
   }
 }
 
 fn full_override() -> String {
-  with AppLive(host: (use Env).get("HOST"), port: 80, kv: "c"), StaticDb(url: "x"), StaticCache(binding: "y") {
-    "#{(use Db).url()}:#{(use Cache).binding()}"
+  env <- Env
+  with AppLive(host: env.get("HOST"), port: 80, kv: "c"), StaticDb(url: "x"), StaticCache(binding: "y") {
+    cache <- Cache
+    db <- Db
+    "#{db.url()}:#{cache.binding()}"
   }
 }
 
 fn use_empty_parens() -> String {
-  with EmptyParens() { (use Db).url() }
+  db <- Db
+  with EmptyParens() { db.url() }
 }
 
 fn use_nested() -> String {
-  with Outer(h: "localhost") { (use Db).url() }
+  db <- Db
+  with Outer(h: "localhost") { db.url() }
 }
 
 fn use_generic_inferred() -> Int {
-  with MemInt(n: 42) { (use Store[Int]).get() }
+  store <- Store[Int]
+  with MemInt(n: 42) { store.get() }
 }
 "##,
     );
@@ -613,25 +662,31 @@ layer SusLayer {
 fn use_app_files() -> String fails OpenErr {
   with outer = MemFiles {
     with AppFiles(conf: "a.toml", fs: outer) {
-      "#{(use ReadFile).read()}:#{(use ScratchFile).name()}"
+      read_file <- ReadFile
+      scratch_file <- ScratchFile
+      "#{read_file.read()}:#{scratch_file.name()}"
     }
   }
 }
 
 fn use_unmet() -> String fails OpenErr uses { Files } {
-  with UnmetFiles(conf: "b.toml") { (use ReadFile).read() }
+  read_file <- ReadFile
+  with UnmetFiles(conf: "b.toml") { read_file.read() }
 }
 
 fn use_zero_param() -> String uses { Files } {
-  with ZeroParamMember() { (use ScratchFile).name() }
+  scratch_file <- ScratchFile
+  with ZeroParamMember() { scratch_file.name() }
 }
 
 fn override_member_no_error() -> String {
-  with UnmetFiles(conf: "b.toml"), FixedRead { (use ReadFile).read() }
+  read_file <- ReadFile
+  with UnmetFiles(conf: "b.toml"), FixedRead { read_file.read() }
 }
 
 fn missing_open_err() -> String uses { Files } {
-  with UnmetFiles(conf: "b.toml") { (use ReadFile).read() }
+  read_file <- ReadFile
+  with UnmetFiles(conf: "b.toml") { read_file.read() }
 }
 
 handler BadSync: SyncOp {
@@ -856,24 +911,28 @@ layer OuterSwapped(log: use Log, fs: use Files) {
 
 fn direct_layer() -> String fails ReadErr {
   with fs = MemFiles {
-    with Wrapped(fs:) { (use Cache).get() }
+    cache <- Cache
+    with Wrapped(fs:) { cache.get() }
   }
 }
 
 fn nested_layer() -> String fails ReadErr {
   with fs = MemFiles {
-    with Outer(fs:) { (use Cache).get() }
+    cache <- Cache
+    with Outer(fs:) { cache.get() }
   }
 }
 
 fn swapped_nested_layer() -> String fails ReadErr {
   with log = NoopLog, fs = MemFiles {
-    with OuterSwapped(log:, fs:) { (use Cache).get() }
+    cache <- Cache
+    with OuterSwapped(log:, fs:) { cache.get() }
   }
 }
 
 fn forwarded_cap(fs: use Files) -> String fails ReadErr {
-  with Wrapped(fs:) { (use Cache).get() }
+  cache <- Cache
+  with Wrapped(fs:) { cache.get() }
 }
 "##,
     );
@@ -949,23 +1008,27 @@ fn run_pure(f: fn() -> String fails ReadErr uses {}) -> String fails ReadErr {
 }
 
 fn missing_effect() -> String fails ReadErr uses {} {
-  with Wrapped(fs: use Files) { (use Cache).get() }
+  cache <- Cache
+  with fs = Files { with Wrapped(fs:) { cache.get() } }
 }
 
 fn missing_cap() -> String fails ReadErr {
   with fs = MemFiles {
-    run_pure(|| { with Wrapped(fs:) { (use Cache).get() } })
+    cache <- Cache
+    run_pure(|| { with Wrapped(fs:) { cache.get() } })
   }
 }
 
 fn missing_init_err() -> String {
   with fs = MemFiles {
-    with Wrapped(fs:) { (use Cache).get() }
+    cache <- Cache
+    with Wrapped(fs:) { cache.get() }
   }
 }
 
 fn missing_layer_args() -> String fails ReadErr {
-  with Wrapped { (use Cache).get() }
+  cache <- Cache
+  with Wrapped { cache.get() }
 }
 "##,
     );

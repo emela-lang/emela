@@ -1408,15 +1408,11 @@ fn run_starts_a_js_host_that_is_new_enough_or_whose_version_is_unknown() {
     }
 }
 
-#[cfg(unix)]
-const W9101: &str = "warning[W9101]: EMELA_NODE is deprecated; use EMELA_JS_HOST";
-
-/// `EMELA_NODE` is still read when `EMELA_JS_HOST` is empty, with W9101; when `EMELA_JS_HOST` is
-/// set, it takes precedence and W9101 is still reported (`[cmd.build]`). The warning does not
-/// change the exit code.
+/// `EMELA_NODE` is not read: the JS host is `EMELA_JS_HOST`, or `node` on PATH when it is not set
+/// or empty (`[cmd.build]`, `[cmd.doctor]`), and nothing is reported.
 #[cfg(unix)]
 #[test]
-fn emela_node_is_read_with_a_warning() {
+fn emela_node_is_not_read() {
     let project = Project::new(
         "emela-node",
         &[
@@ -1425,81 +1421,124 @@ fn emela_node_is_read_with_a_warning() {
         ],
     );
     let host = fake_js_host(&project, "node 24.11.1");
-    let empty = Path::new("");
-    for command in ["run", "test"] {
-        let run = project.emela_with_env(
-            &[command, "--target", "js"],
-            &[("EMELA_JS_HOST", empty), ("EMELA_NODE", &host)],
-        );
-        assert!(run.stdout.contains("started"), "{command}: {run:?}");
-        assert!(run.stderr.contains(W9101), "{command}: {run:?}");
-    }
-
     let missing = project.path().join("missing-node");
-    let run = project.emela_with_env(
-        &["run", "--target", "js"],
-        &[("EMELA_JS_HOST", &host), ("EMELA_NODE", &missing)],
-    );
-    assert_eq!(
-        (run.code, run.stdout.as_str()),
-        (Some(0), "started\n"),
-        "{run:?}"
-    );
-    assert_eq!(run.stderr.matches(W9101).count(), 1, "{run:?}");
-    let prefix = format!("running `{} ", host.display());
-    assert!(
-        run.command
-            .as_deref()
-            .is_some_and(|c| c.starts_with(&prefix)),
-        "{run:?}"
-    );
+    // The `node` on PATH is the fake host.
+    let bin = project.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::copy(&host, bin.join("node")).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(bin.clone())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+
+    for (js_host, named) in [
+        (host.as_path(), host.display().to_string()),
+        (Path::new(""), "node".to_owned()),
+    ] {
+        let env = [
+            ("EMELA_JS_HOST", js_host),
+            ("EMELA_NODE", missing.as_path()),
+            ("PATH", Path::new(&path)),
+        ];
+        let run = project.emela_with_env(&["run", "--target", "js"], &env);
+        assert_eq!(
+            (run.code, run.stdout.as_str(), run.stderr.as_str()),
+            (Some(0), "started\n", ""),
+            "{run:?}"
+        );
+        let prefix = format!("running `{named} ");
+        assert!(
+            run.command
+                .as_deref()
+                .is_some_and(|c| c.starts_with(&prefix)),
+            "{run:?}"
+        );
+        let test = project.emela_with_env(&["test", "--target", "js"], &env);
+        assert!(test.stdout.contains("started"), "{test:?}");
+        assert!(!test.stderr.contains("EMELA_NODE"), "{test:?}");
+        let doctor = project.emela_with_env(&["doctor", "--target", "js"], &env);
+        assert_eq!(
+            (doctor.code, doctor.stderr.as_str()),
+            (Some(0), ""),
+            "{doctor:?}"
+        );
+        assert!(!doctor.stdout.contains("missing-node"), "{doctor:?}");
+    }
 }
 
-/// W9101 is reported only by the commands that use the JS host: not by `emela check`, nor by a run
-/// on another target.
+/// `emela doctor` names the JS host by what it wrote (`[cmd.doctor]`).
 #[cfg(unix)]
 #[test]
-fn emela_node_is_not_reported_when_the_js_host_is_not_used() {
-    let project = Project::new(
-        "emela-node-unused",
-        &[("Pome.toml", ""), ("src/main.emel", "fn main() {}\n")],
-    );
-    let host = fake_js_host(&project, "node 24.11.1");
-    let empty = Path::new("");
-    let env = [("EMELA_JS_HOST", empty), ("EMELA_NODE", host.as_path())];
-    let check = project.emela_with_env(&["check"], &env);
-    assert_eq!(check.code, Some(0), "{check:?}");
-    assert!(!check.stderr.contains("W9101"), "{check:?}");
-    let wasm = project.emela_with_env(
-        &["run", "--target", "wasm"],
-        &[
-            ("EMELA_JS_HOST", empty),
-            ("EMELA_NODE", host.as_path()),
-            ("EMELA_WASMTIME", Path::new("/nonexistent/wasmtime")),
-        ],
-    );
-    assert!(!wasm.stderr.contains("W9101"), "{wasm:?}");
-}
-
-/// `emela doctor` resolves the JS host by the same rule, so it reports W9101 too. The JS host is
-/// named by what it wrote (`[cmd.doctor]`).
-#[cfg(unix)]
-#[test]
-fn doctor_names_the_js_host_and_reports_emela_node() {
+fn doctor_names_the_js_host() {
     let project = Project::new("doctor-host", &[]);
     let host = fake_js_host(&project, "bun 1.4.4");
-    let empty = Path::new("");
-    let run = project.emela_with_env(
-        &["doctor", "--target", "js"],
-        &[("EMELA_JS_HOST", empty), ("EMELA_NODE", &host)],
-    );
+    let run = project.emela_with_env(&["doctor", "--target", "js"], &[("EMELA_JS_HOST", &host)]);
     assert_eq!(run.code, Some(0), "{run:?}");
-    assert!(run.stderr.contains(W9101), "{run:?}");
     assert!(
         run.stdout
             .contains(&format!("  ok       bun 1.4.4 ({})", host.display())),
         "{run:?}"
     );
-    let run = project.emela_with_env(&["doctor", "--target", "js"], &[("EMELA_JS_HOST", &host)]);
-    assert!(!run.stderr.contains("W9101"), "{run:?}");
+}
+
+/// Pipes suppress both features. On a terminal, the agent setting only
+/// hides the status line, and NO_COLOR only suppresses diagnostic color.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn terminal_progress_and_diagnostic_color_are_independent() {
+    let project = Project::new(
+        "terminal",
+        &[("Pome.toml", ""), ("src/main.emel", "fn main() {}\n")],
+    );
+    for (agent, no_color) in [(false, false), (true, false), (false, true)] {
+        // Use the system pseudo-terminal utility. Its command syntax differs
+        // between util-linux and BSD. Keep paths out of the shell script.
+        let mut command = Command::new("script");
+        #[cfg(target_os = "linux")]
+        command
+            .env("SHELL", "/bin/sh")
+            .env("EMELA_UNDER_TEST", env!("CARGO_BIN_EXE_emela"))
+            .args([
+                "-qec",
+                r#"exec "$EMELA_UNDER_TEST" build --target native"#,
+                "/dev/null",
+            ]);
+        #[cfg(target_os = "macos")]
+        command.args([
+            "-q",
+            "/dev/null",
+            env!("CARGO_BIN_EXE_emela"),
+            "build",
+            "--target",
+            "native",
+        ]);
+        for var in emela_driver::AGENT_ENV_VARS {
+            command.env_remove(var);
+        }
+        // A missing compiler produces a diagnostic after the progress
+        // line, without requiring a particular C toolchain.
+        let output = command
+            .current_dir(project.path())
+            .env("EMELA_CC", project.path().join("no-such-cc"))
+            .env("EMELA_POMEPROXY", "off")
+            .env("COLUMNS", "80")
+            .env("AI_AGENT", if agent { "1" } else { "" })
+            .env("NO_COLOR", if no_color { "1" } else { "" })
+            .output();
+        let output = match output {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("skipped: no script command to provide a pseudo-terminal");
+                return;
+            }
+            other => other.unwrap(),
+        };
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            text.contains("no-such-cc") && text.contains("error["),
+            "{output:?}"
+        );
+        assert_eq!(text.contains("compiling C with"), !agent, "{text:?}");
+        assert_eq!(text.contains("\x1b[0m"), !no_color, "{text:?}");
+    }
 }

@@ -34,15 +34,25 @@ Monomorphic Core IR (after monomorphisation)
                     of its closure become a direct call
   5 unmade values   in a program that waits, the code that only a value that
                     nothing makes would reach is removed
-  5 δ stage         one pass over the monomorphic copies: the fusion of a
-                    match on Array.get, whose element type is concrete only
-                    here, with ζ for the bindings it leaves, and then δ, the
-                    rule of 1 with the same budget, run where a callee that
-                    was effect-polymorphic before (a higher-order wrapper) is
-                    concrete. The CoreFns identity map is rebuilt through
-                    Monomorphized::origins, so the reserved bundled functions
-                    stay calls. No other rule or fusion law runs here;
-                    compile-time evaluation (below) follows it.
+  5 δ stage         one pass over the monomorphic copies: forwarding of a
+                    let-bound read to its use, the Option fusions on
+                    Array.get and Bytes.get and `array_map`, whose element
+                    type is concrete only here, with ζ for the bindings they
+                    leave, and then δ, the rule of 1 with the same budget,
+                    run where a callee that was effect-polymorphic before
+                    (a higher-order wrapper) is concrete. ζ then removes
+                    the parameter bindings δ left, β applies a let-bound
+                    lambda δ copied in with a wrapper body (each argument
+                    bound once, in order, before the body, as β's contract
+                    in layer 1), the same forwarding, Option fusions and
+                    `array_map` run on the reads δ and β exposed, and ζ
+                    removes the copies they bind. The CoreFns identity map
+                    is rebuilt through Monomorphized::origins, so the
+                    reserved bundled functions stay calls. Apart from the
+                    `elementwise` group (below), which also runs in this
+                    stage after δ and before compile-time evaluation, no
+                    other rule or fusion law runs here; compile-time
+                    evaluation (below) follows it.
 LIR (after lowering; heap passes after reference counting)
   5 LIR             analyses: escape, liveness, borrow, ownership;
                     passes: loops over arrays without the tests that are
@@ -58,11 +68,16 @@ LIR (after lowering; heap passes after reference counting)
                     into its cell; it is on by default.
                     Suspension frame pruning is reserved.
 Lowering and code generation
-  6 representation  string concat, value records (on by default in the
-                    WASM backend since E1 step 6), unboxed arrays (opt-in,
-                    E2), tagging, dead code and import pruning, switches,
-                    one C function for the copies whose C is the same,
-                    one WASM function for those whose code is the same
+  6 representation  string concat, owned `String.append` and `concat` (shared
+                    analysis), value records (shared `Values` analysis; on by
+                    default in the WASM backend since E1 step 6, and in C
+                    where eligible), inline array elements (shared
+                    `ArrayElementForm`; opt-in in WASM (`aggregate_arrays`, off
+                    by default; see the inline-array-elements record below)
+                    and in C with by-value values), tagging, dead code and import
+                    pruning, switches, one C function for the copies whose C
+                    is the same, one WASM function for those whose code is
+                    the same
 Runtime
   A fixed implementation of reference counting, allocation, strings and
   the scheduler. It is not an optimisation layer: no JIT, no runtime
@@ -82,9 +97,68 @@ slot, `Any`, and an array element. The entry thunk, exports, externals, constant
 keep the boxed form, so a type used there stays boxed everywhere, and two results stay boxed
 because their runtime path carries one word: a result of more than one leaf of a suspending
 function or operation, or of a call that may suspend, and a function value passed to a fiber
-operation together with its parameters and result. Array elements stay boxed unless the opt-in E2
-`aggregate_arrays` stores an all-scalar element inline. `WasmOptions::boxed()` selects the
+operation together with its parameters and result. An array element is stored inline when the
+shared `ArrayElementForm` gives an all-scalar record or tuple and `aggregate_arrays` is on; the
+element layout comes from `emela-lir` rather than the WASM emitter. `aggregate_arrays` is off by
+default (it is opt-in; see below). `WasmOptions::boxed()` selects the
 representation from before E1 step 6.
+
+### Inline array elements: a default flip measured and reverted before merging
+
+`WasmOptions::aggregate_arrays` is **off by default** (opt-in). Turning it on by default was
+measured and reverted before merging; the measurement behind
+that attempt (on the shared-LIR base, `values` on in
+both builds): of the 209 programs of `crates/emela-codegen-c/tests/programs` that lower for
+WASM, the 203 that build change only where an array element is an all-scalar record or
+tuple — seven programs, an aggregate growth of 0.012% and a largest single growth of 1.183%
+(`array_repeat`), inside the rule in `crates/emela-lir/src/opt/mod.rs` that a default change
+needs a reason and approval only for a size increase over 2%. The `n-body` benchmark (an
+`Array[Body]` of six `Float`s) shrinks by 0.057% at the codegen level (the driver build fails
+in either form on the missing `sqrt` external); `fannkuch-redux`, `binary-trees` and the
+empty program are byte-identical, as is every program pinned in `bytes_stable.rs`. Distinct
+elements no longer retain a heap box each: 10,000 `Point`s need seven 64 KiB pages with boxed
+elements and three inline, and a 200,000-element array of distinct `Point`s needs 123 pages
+boxed and 49 inline (the least `max-memory-size` at which each build completes under
+wasmtime). Repeating one value is the exception: the boxed array shares one box, so 200,000
+copies of one `Point` need 25 pages boxed and 49 inline. Wall-clock timings on a machine
+with other work running were not consistent enough to quote; the executed-instruction counts
+(wasmtime fuel) move by shape: `Array.repeat` of one value executes 0.68 of the boxed count,
+a `map_range` build followed by a fold 1.20 (the closure's result is boxed, copied into the
+element slots and dropped), and reads of an already-built array about 0.99. The full record
+is `docs/ir-optimization-wasm-aggregate.md`.
+
+The measurement report (`docs/ir-optimization-measurement.md`, §7.2) ruled No-Go on the same evidence
+plus one record-array probe that was about 11% slower in CPU time with the option on, and
+asked for a quiescent re-measure. That re-measure (`docs/ir-optimization-wasmagg-ab.md`,
+interleaved CPU-time rounds with wasmtime fuel and peak pages as
+deterministic controls) confirms the probe regression and finds it is shape-dependent:
+the earlier record-array probe (an `Array.map` construction plus `Array.get` reads per repetition) is
+1.08–1.11× in CPU time and 1.16× in fuel with the option on; a `map_range` build followed
+by a fold is 1.25–1.28× in CPU time and 1.20× in fuel; reads of an already-built array of
+distinct elements are 0.93–0.96× in CPU time, 0.99× in fuel and 49 pages against 123;
+`Array.repeat` built per repetition executes 0.68× the fuel but takes 1.25–1.34× the CPU
+time and doubles peak pages (25 to 49). The seven corpus programs with a qualifying shape
+are neutral in fuel (within 0.9%) and grow by at most 1.17% in size. Because the option is
+global (there is no per-shape switch), because the construction idiom (`Array.map`,
+`from_list` of a mapped range) regresses in both CPU time and fuel with no fuel offset on
+those shapes, and because the peak-memory gain for distinct elements reverses for a
+repeated value, the default stays off. The option stays available; re-enabling it
+should wait for the `map_range` emitter to store the closure's leaves directly instead of
+boxing, copying and dropping them, followed by the same A/B.
+
+The C and WASM backends share the eligibility and leaf-layout analysis in
+`emela-lir::analysis::values` (`Options::c` and `Options::wasm`), the array element representation
+in `emela-lir::array` (`ArrayElementForm`), and the analysis of owned `String.append` and
+`concat` in `emela-lir::analysis::owned_append`. The C emitter applies the runtime descriptor contract for
+an inline array element (`EM_KIND_ARRAY`, `refs[0] = false`, `value_size = 8 * slots`) and for
+the box of one element (`EM_KIND_FIELDS`, all `refs` false, same `value_size`). C holds an
+eligible record or tuple in a padded C struct and inlines an array element when its type has a C
+by-value layout; WASM uses flattened scalar leaves and inlines an element with `aggregate_arrays`
+on (a nested all-scalar element requires `values` on so its boxed form is the flattened leaf span).
+Where a C by-value aggregate needs a reference, it allocates a box with
+`value_size = 8 * leaves.len()` and `refs` all false (`em_box_value`), writing one 8-byte word per
+leaf; reading a box back unboxes it. The C backend's `inline_functions` heuristic stays a
+C-specific hint.
 
 In the WASM and C backends, the result of a function passed to an operation with type parameters of
 its own (`start[A]` of `Tasks`) stays boxed as well: the operation has one implementation, which
@@ -557,6 +631,37 @@ Every rewrite and analysis keeps the following.
 A rewrite that cannot meet these gives up on that expression. Giving up is always allowed;
 changing behaviour is not.
 
+### Layer 6 backend invariants
+
+The C and WASM backends uphold four representation invariants on top of the Heap IR contract:
+
+- **Mixed-ref value layouts (never boxed):** A single-variant record or tuple holding at least one
+  heap reference may be held by value (C structs up to 32 bytes; WASM tuples up to 4 flattened
+  locals) only when a module-wide fixed-point check proves the type never crosses a boxing
+  boundary: no array/list/cell/multi-variant-enum element, no closure capture or indirect/op/entry
+  signature, no suspension frame, no `Coerce`, and exact `TypeId`/leaf agreement at every direct
+  call, return, loop init/recur, yield, and break. Because it is never boxed, every `dup`, `drop`,
+  and `unpack` acts directly on its `em_ref` leaves in field order, preserving exact Perceus
+  reference counts and finalizer timing.
+- **Static constant promotion (`rc == 0`):** A pure compile-time constant constructor, tuple, list
+  cell, or nullary closure whose fields are all compile-time scalars or other static references
+  may be emitted in read-only/static storage with `rc == 0`. `em_dup`, `em_drop`, `em_drop_block`,
+  and `em_unique` treat `rc == 0` as immortal and non-unique, so a promoted object is never
+  mutated in place, never reused as a Perceus cell, and never freed.
+- **Unchanged-field and unchanged-box reuse elision:** When a Perceus reuse site writes a
+  constructor into a uniquely owned cell (`cell != NULL`) unpacked from the same constructor, the
+  emitter skips writing the header and any slot proven to still hold the same variable (and skips
+  reallocating an unchanged scalar-aggregate box). Any overwritten reference slot is dropped
+  before or after replacement in the same order, and on an unwind/defect path every remaining
+  owned reference in the cell is still released cleanly.
+- **Size-class slab allocator and string growth:** Fixed-size objects (`EM_KIND_FIELDS`,
+  `EM_KIND_RUNTIME`) up to `EM_BIN_MAX` slots and short strings up to `EM_STR_BIN_MAX` slots
+  (23 bytes) may be carved from contiguous 16 KiB bump slabs (disabled under `EM_ASAN`). Slab
+  blocks are never passed to `free`, `realloc`, or `EM_USABLE_SIZE`: dead blocks return to
+  `em_bins[slots]`, and `em_string_concat_owned` checks `old_slots <= EM_STR_BIN_MAX` before
+  calling `EM_USABLE_SIZE` or `realloc`, allocating a fresh block and recycling the old short
+  string when growth leaves its slot class.
+
 ## File map
 
 | Where | What |
@@ -573,9 +678,14 @@ changing behaviour is not.
 | [`crates/emela-lir/src/opt/mod.rs`](../crates/emela-lir/src/opt/mod.rs) | The LIR stages (`run_flow`, `run_mid`, `run_heap`), `Stats`, the shared analyses. |
 | [`crates/emela-lir/src/opt/analysis/`](../crates/emela-lir/src/opt/analysis/) | The shared LIR analyses: escape, liveness, borrow, ownership. |
 | [`crates/emela-lir/src/opt/`](../crates/emela-lir/src/opt/) | The LIR passes: loops over arrays without the tests that are known to hold (`array_loops`), SRA of tuples and records, reads of a product moved before a field of it is consumed (`field_reads`), rc cleanup with the borrow elision, DCE, borrow inference and switch normalisation (E4), on by default. Switch normalisation writes the canonical case form the backends read: sorted and distinct keys, one case for the bodies that are the same sequence, and a direct block when every arm is that body. Drop specialisation is opt-in: with it on the M3 measurement grew the native binary by up to 7.5% and the C source by up to 3.7%, with no measured runtime gain. Reuse (`defer` and `reuse`, C4) is on by default. Closure devirtualisation (E5/PR-037) and closure SRA of a record's scalar captures (C5/PR-043, after E5) are on by default as of the default change recorded above; suspension frame pruning is reserved. |
+| [`crates/emela-lir/src/prepare.rs`](../crates/emela-lir/src/prepare.rs) | The shared pipeline from lowered Core IR to the `RefCounted` Heap IR for native backends, with validation supplied as a callback. |
 | [`crates/emela-lir/src/analysis/reach.rs`](../crates/emela-lir/src/analysis/reach.rs) | The target-independent reachability analysis: called and referenced functions, performed handler operations and reachable externals, on the Flow and Heap IR. `prune_functions` removes neither-called-nor-referenced functions behind `LirRules::prune` (off by default). Both backends read the same analysis for bodies and host imports. |
-| [`crates/emela-codegen-c/`](../crates/emela-codegen-c/) | The C backend: representation and layout; a canonical switch is one C `switch` with a label per key; the copies of a function whose C is the same are one C function (`merge.rs`). |
-| [`crates/emela-codegen-wasm/`](../crates/emela-codegen-wasm/) | The WASM backend: representation (records and tuples by value by default, array elements inline only with E2), dead code elimination, and the switch encoding (`br_table` or the chain of `if`s, chosen from the canonical keys); the functions whose code is the same are one function (`emit/merge.rs`). `WasmOptions::boxed()` restores the pre-E1-step-6 representation. |
+| [`crates/emela-lir/src/analysis/values.rs`](../crates/emela-lir/src/analysis/values.rs) | Layer 6 by-value representation analysis (`Values`), shared by the C and WASM backends; parameterised by `Options` for their differences and `all_scalar` for flattened leaf layouts. |
+| [`crates/emela-lir/src/analysis/owned_append.rs`](../crates/emela-lir/src/analysis/owned_append.rs) | The shared analysis of a `String.append` or `concat` whose first part is dropped in the run of drops directly after it, consumed by the C and WASM backends. |
+| [`crates/emela-lir/src/array.rs`](../crates/emela-lir/src/array.rs) | Shared array element representation (`ArrayElementForm`, `ArrayElementLayout`): word vs inline all-scalar layout, consumed by the C and WASM emitters. |
+| [`crates/emela-lir/src/symbols.rs`](../crates/emela-lir/src/symbols.rs) | The shared profiling `Symbol` / `Symbols` naming and roles. |
+| [`crates/emela-codegen-c/`](../crates/emela-codegen-c/) | The C backend: representation and layout via the shared `prepare`, `Values` and `ArrayElementForm`; a canonical switch is one C `switch` with a label per key; the copies of a function whose C is the same are one C function (`merge.rs`). |
+| [`crates/emela-codegen-wasm/`](../crates/emela-codegen-wasm/) | The WASM backend: representation (records and tuples by value by default, array elements inline with `aggregate_arrays` when it is set, off by default, using the shared `ArrayElementForm`), dead code elimination, and the switch encoding (`br_table` or the chain of `if`s, chosen from the canonical keys); the functions whose code is the same are one function (`emit/merge.rs`). `WasmOptions::boxed()` restores the pre-E1-step-6 representation. |
 | [`crates/emela-codegen-js/src/emit/reached.rs`](../crates/emela-codegen-js/src/emit/reached.rs) | What the JS output declares: the functions that the host and the runtime may call, what those reach, and the constructors and errors in their bodies. |
 
 A pass's rustdoc states the contract; the module rustdoc states the pipeline and the fixed

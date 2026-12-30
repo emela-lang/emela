@@ -52,11 +52,10 @@ The native target makes an executable for the machine that runs the compiler. Th
 
 Only the entry point and the functions reachable from it are checked. For `emela build` and `emela run`, an exported fn is an entry point, as main is (`[ext.export]`); for `emela test`, only the test functions are. Unreachable ones are not a compile error even if they contain unsupported constructs.
 
-- An external function that takes or returns a callback is E5201. The message is ``external function `f` takes a callback, which target `native` does not support yet`` (`returns a callback` when it returns one).
 - An external function without `@external(c, ...)` (the language of the native target, `[ext.decl]`) is E5001 if it is reachable from the entry point. One that is emitted without being reachable is a defect (``external function `f` is not available on this target``) when called (`[ext.decl]`).
 - HTTP services (`[lib.http-service]`). `@entry(Http.serve)` is a compile error when the target is `native` (E5203).
 - An external function, or an exported fn, that takes or returns a type that contains an Array is E5204 (`[ext.boundary]`).
-- An exported fn with Async in its R is E5202, and one that takes or returns a function is a compile error with no code (`[target.native.export]`).
+- An exported fn with Async in its R is E5202 (`[target.native.export]`).
 
 ## 16.7.5 Event loop `[target.native.event-loop]`
 
@@ -68,12 +67,13 @@ The completions of external functions declared as `suspend fn` (`[ext.c-host]`) 
 - Timers are called in order of deadline, and in order of registration for the same deadline. A timer registered inside a callback is called in the next iteration, even if its deadline has passed.
 - Completions from other threads are delivered to fibers in the order they arrive.
 - If there is no fiber that can run, no work waiting for a non-blocking iteration, no registration (timers and file descriptors), and no completion not yet delivered, the launch has stalled. In this case, if there are fibers sleeping on TestClock, the one with the earliest time is woken, as in `[effect.state]`. Otherwise it is global exhaustion (`[dyn.suspend]`).
+- While a host runs a loop of its own inside a callback (`[ext.c-host]`), the event loop makes no iterations of its own. `em_run_ready` makes iterations that do not wait, in the order above. It makes at least one, and returns when no work waits for a non-blocking iteration, or before, after a finite and implementation-defined amount of work. It reads the clock at the start, and the deadlines of the calls of `em_after` after it are based on that value. The launch is not considered stalled before the callback returns.
+- When a callback that `em_run_ready` calls runs a loop of the host in turn, `em_run_ready` does in it all that is ready, including what the outer call has found and not done yet. The outer call goes on after the callback returns, with the value of the clock that was read last.
 - Tasks held by other threads are not by themselves a reason for the launch not to stall. To keep it waiting, the host holds its own registration (`[ext.c-host]`).
 
 ## 16.7.6 Exported functions `[target.native.export]`
 
 - An `@export(c, "name")` is emitted as a function with external linkage in the executable named `name`, with the prototype given by the table of 12.4. The three-argument form is E1301 on the native target.
-- A parameter or return value of a function type is not supported yet on the native target. It is a compile error with no code: ``exported function `f` takes a callback, which target `native` does not support yet`` (the form of callbacks is open, 18.1 #38).
 - A String argument is copied into an Emela string, and sequences that are not valid UTF-8 are replaced as for the return value of an external function (12.4). A NULL argument is a defect of the launch, with the message ``exported function `f` was given NULL``. A String return value is passed to the host as NUL-terminated UTF-8 allocated with `malloc`, which the host frees. A return value that contains U+0000 is a defect of the launch, with the message `a string passed to C contains U+0000`.
 - A Bytes argument is received as `const uint8_t *data, size_t len` and copied into a Bytes. A NULL `data` with a `len` greater than 0 is a defect of the launch, with the message ``exported function `f` was given NULL``, and a `len` greater than 2^31 - 1 is a defect of the launch, with the message ``exported function `f` was given more bytes than a Bytes can hold``. A Bytes return value is passed to the host as an `em_bytes` (12.4) whose `data` is allocated with `malloc`, or is NULL when `len` is 0, and the host frees it.
 - When the launch of an exported fn ends with a defect, the process ends as it does when main ends with one (`defect: <message>` and exit code 101). The exported function does not return to the host.

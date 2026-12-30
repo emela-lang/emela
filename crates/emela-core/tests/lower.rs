@@ -679,14 +679,16 @@ handler Fixed: Clock {
 
 handler ClockStamp: Stamp {
   fn stamp(s) {
-    t = (use Clock).now()
+    clock <- Clock
+    t = clock.now()
     if t > 100 { fail Late }
     \"#{s}@#{t}\"
   }
 }
 
 fn stamped(s: String) {
-  (use Stamp).stamp(s)
+  stamp <- Stamp
+  stamp.stamp(s)
 }
 
 fn apply(f: fn() -> Int) -> Int {
@@ -695,12 +697,14 @@ fn apply(f: fn() -> Int) -> Int {
 
 fn main() {
   with Fixed, ClockStamp {
-    clock = use Clock
-    dbg(stamped(\"a\") escape { Late -> \"late\" })
-    dbg(apply(|| clock.now() + (use Clock).now()))
-    dbg(List.map([1], |x| x + (use Clock).now()))
-    f = clock.now
-    dbg(f())
+    with clock = Clock {
+      dbg(stamped(\"a\") escape { Late -> \"late\" })
+      clock2 <- Clock
+      dbg(apply(|| clock.now() + clock2.now()))
+      dbg(List.map([1], |x| x + clock2.now()))
+      f = clock.now
+      dbg(f())
+    }
   }
 }
 ",
@@ -750,7 +754,8 @@ handler Env: Config {
 
 handler Pool(url: String, n: Int): Users {
   init {
-    u = (use Config).url()
+    config <- Config
+    u = config.url()
     if u == \"\" { fail Down }
     Self(url: u, n: 1)
   }
@@ -769,8 +774,9 @@ layer AppLive {
 }
 
 fn main() {
-  dbg(with AppLive() { (use Users).find(1) } escape { Down -> \"down\" })
-  with AppLive(), Spare() { dbg((use Users).find(2)) }
+  users <- Users
+  dbg(with AppLive() { users.find(1) } escape { Down -> \"down\" })
+  with AppLive(), Spare() { dbg(users.find(2)) }
 }
 ",
     )]);
@@ -814,7 +820,8 @@ handler Tx(conn: Int): Execute + Query {
 fn read_only(q: use Query) -> Int { q.query(\"a\") }
 
 fn main() {
-  dbg(with Tx() { (use Query).query(\"b\") })
+  query <- Query
+  dbg(with Tx() { query.query(\"b\") })
   dbg(with tx = Tx() { read_only(tx) + tx.query(\"c\") })
 }
 ",
@@ -855,7 +862,10 @@ handler Env(url: String): Config {
 }
 
 handler Pool(url: String): Users {
-  init(n: Int) { Self(url: (use Config).url()) }
+  init(n: Int) {
+    config <- Config
+    Self(url: config.url())
+  }
   fn find(id) { self.url }
 }
 
@@ -870,9 +880,10 @@ layer AppLive {
 }
 
 fn main() {
-  with Pool(n: port()), Env(url: \"a\") { dbg((use Users).find(1)) }
-  with AppLive(), Pool(n: 2) { dbg((use Users).find(2)) }
-  with Pool(n: port()), Spare { dbg((use Users).find(3)) }
+  users <- Users
+  with Pool(n: port()), Env(url: \"a\") { dbg(users.find(1)) }
+  with AppLive(), Pool(n: 2) { dbg(users.find(2)) }
+  with Pool(n: port()), Spare { dbg(users.find(3)) }
 }
 ",
     )]);
@@ -899,13 +910,13 @@ fn state_handler_and_effect_type_args() {
         "main.emel",
         "\
 import Std.State.{State}\n\nfn modify[S](f: fn(S) -> S fails {} uses {}) -> S uses { State[S] } {
-  (use State[S]).update(f)
-  (use State[S]).get()
+  state <- State[S]\n  state.update(f)
+  state.get()
 }
 
 fn main() {
   with State(\"\"), n = State(1), State(2) {
-    (use State[String]).set(\"x\")
+    state <- State[String]\n    state.set(\"x\")
     n.set(modify(|n| n + 1))
   }
 }
@@ -981,11 +992,12 @@ effect Log { fn info(msg: String) -> () }
 fn main() -> Int uses { Log, Async } {
   with d = Queue(capacity: 1) {
     with s = Tasks() {
-      a = s.start(|| (use Log).info(\"a\"))
+      log <- Log
+      a = s.start(|| log.info(\"a\"))
       b = s.start(|| 2)
       d.try_offer(1)
       a.join()
-      e = Exit.attempt(|| (use Log).info(\"e\"))
+      e = Exit.attempt(|| log.info(\"e\"))
       b.join() + d.take() escape { QueueClosed -> panic(\"closed\") }
     }
   }
@@ -1016,8 +1028,9 @@ effect Log { fn info(msg: String) -> () }
 error Oops
 
 fn main() -> () uses { Log, Async } {
-  with bg = Task.Background(on_failure: |c| (use Log).info(Cause.to_string(c))) {
-    bg.start(|| (use Log).info(\"a\"))
+  log <- Log
+  with bg = Task.Background(on_failure: |c| log.info(Cause.to_string(c))) {
+    bg.start(|| log.info(\"a\"))
     bg.start(|| fail Oops)
     ()
   }
@@ -1050,7 +1063,8 @@ effect Log { fn info(msg: String) -> () }
 
 fn limited(s: use Semaphore) -> Int uses { Log, Async } {
   with p = s.Permits(n: 2) {
-    (use Log).info(\"in\")
+    log <- Log
+    log.info(\"in\")
     p.count()
   }
 }
@@ -1107,7 +1121,8 @@ handler JsHost: Host {
 }
 
 fn main() {
-  with JsHost { dbg((use Host).get()) }
+  host <- Host
+  with JsHost { dbg(host.get()) }
 }
 ",
     )]);
@@ -1224,14 +1239,16 @@ handler FetchingClock: Clock {
 }
 
 fn naps(xs: List[Int]) -> List[Int] uses { Clock } {
-  clock = use Clock
-  List.map(xs, |ms| clock.sleep(ms) + clock.now())
+  with clock = Clock {
+    List.map(xs, |ms| clock.sleep(ms) + clock.now())
+  }
 }
 
 fn main() {
   with SystemClock { dbg(naps([1, 2])) }
-  with InstantClock { dbg((use Clock).sleep(1)) }
-  with FetchingClock { dbg((use Clock).sleep(1)) }
+  clock <- Clock
+  with InstantClock { dbg(clock.sleep(1)) }
+  with FetchingClock { dbg(clock.sleep(1)) }
   dbg(List.map([1], |x| x))
 }
 ",
@@ -1282,13 +1299,16 @@ handler SystemClock: Clock {
 
 handler InstantClock: Clock {
   fn sleep(ms) { 0 }
-  fn now() { (use Clock).now() + 1 }
+  fn now() {
+    clock <- Clock
+    clock.now() + 1
+  }
 }
 
 handler CapturedClock: Clock {
   fn sleep(ms) { 0 }
   fn now() {
-    clock = use Clock
+    clock <- Clock
     clock.now()
   }
 }
@@ -1301,15 +1321,17 @@ handler PureClock: Clock {
 handler LocalSleep: Clock {
   fn sleep(ms) { 0 }
   fn now() {
-    with PureClock { (use Clock).sleep(1) }
+    clock <- Clock
+    with PureClock { clock.sleep(1) }
   }
 }
 
 fn main() {
   with SystemClock {
-    with InstantClock { dbg((use Clock).now()) }
-    with CapturedClock { dbg((use Clock).now()) }
-    with LocalSleep { dbg((use Clock).now()) }
+    clock <- Clock
+    with InstantClock { dbg(clock.now()) }
+    with CapturedClock { dbg(clock.now()) }
+    with LocalSleep { dbg(clock.now()) }
   }
 }
 ",
@@ -1709,6 +1731,88 @@ fn f(xs: List[Int], n: Int) -> Int {
     for optimize in [false, true] {
         let lowered = |f: &str| {
             let src = format!("{feature}{f}{main}");
+            dump(&lower_files_with(&[("main.emel", &src)], optimize))
+        };
+        assert_eq!(lowered(written), lowered(rewritten));
+    }
+}
+
+/// A `scoped with` and its rest lower to what the with that they stand for lowers to (Experimental
+/// `scoped-with`, `[fn.block]`): several in one block, with a binding, an effect alias, a local fn and
+/// an ensure statement between them, and around a `provide` (`[effect.dyn-handler]`).
+#[test]
+fn scoped_with_lowers_to_with() {
+    let head = "# experimental: scoped-with
+# experimental: dyn-handler
+# experimental: ensure
+import Std.State.{State}
+effect Logger { fn info(msg: String) -> () }
+handler Quiet: Logger { fn info(_) { () } }
+";
+    let main = "
+fn main() {
+  with Counted(1) {
+    log <- Logger
+    log.info(\"a\")
+  }
+  dbg(f(3))
+}
+";
+    let written = "
+fn f(n: Int) -> Int {
+  before = n + 1
+  scoped with a = State(before), Quiet
+  log <- Logger
+  log.info(\"a\")
+  ensure n > 0 instead { a.get() }
+  fn twice(k: Int) -> Int { k * 2 }
+  scoped with (
+    b = State(twice(a.get())),
+  )
+  b.update(|k| k + 1)
+  a.get() + b.get()
+}
+
+dyn handler Counted(from: Int) -> Logger {
+  scoped with n = State(from)
+  start = n.get()
+  scoped with log = Quiet
+  provide {
+    fn info(msg) { n.update(|k| k + start) }
+    release { log.info(\"end\") }
+  }
+}
+";
+    let rewritten = "
+fn f(n: Int) -> Int {
+  before = n + 1
+  with a = State(before), Quiet {
+    log <- Logger
+    log.info(\"a\")
+    ensure n > 0 instead { a.get() }
+    fn twice(k: Int) -> Int { k * 2 }
+    with b = State(twice(a.get())) {
+      b.update(|k| k + 1)
+      a.get() + b.get()
+    }
+  }
+}
+
+dyn handler Counted(from: Int) -> Logger {
+  with n = State(from) {
+    start = n.get()
+    with log = Quiet {
+      provide {
+        fn info(msg) { n.update(|k| k + start) }
+        release { log.info(\"end\") }
+      }
+    }
+  }
+}
+";
+    for optimize in [false, true] {
+        let lowered = |f: &str| {
+            let src = format!("{head}{f}{main}");
             dump(&lower_files_with(&[("main.emel", &src)], optimize))
         };
         assert_eq!(lowered(written), lowered(rewritten));

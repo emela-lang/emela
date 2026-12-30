@@ -12,4 +12,4 @@ named: fn() -> Int fails Missing uses { ReadFile, Files }
   f: use ReadFile
 label_overridden: fn() -> Int
 label_used: fn() -> Int fails Missing uses { Files }
-`Audit by MemFiles` UnusedLabelProvider { label: "Audit" }
+`Audit by MemFiles` UnusedProvider { effect: "Audit", is_label: true }

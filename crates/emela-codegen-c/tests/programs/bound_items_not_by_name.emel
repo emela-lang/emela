@@ -36,7 +36,7 @@ handler Pool(conn: use Conn, other: use Conn): Conn {
   init {
     with replica = ReplicaDb {
       _ = dbg(replica.name())
-      Self(conn: Db.Open("pool"), other: (use Db).Open("use"))
+      Self(conn: Db.Open("pool"), other: Db.Open("use"))
     }
   }
 
@@ -48,15 +48,15 @@ fn write_side() -> String uses { Db } {
   db.name()
 }
 
-fn show(side: use Side) -> String { side.name() }
+fn show(side: use Db) -> String { side.name() }
 
 fn main() {
   with PrimaryDb {
-    # An effect alias, `(use E).op` and the R of a function go to the outer handler.
+    # An effect alias and the R of a function go to the outer handler.
     with replica = ReplicaDb {
       db <- Db
       _ = dbg("#{replica.name()} #{write_side()} #{db.name()}")
-      _ = dbg((use Db).name())
+      _ = dbg(db.name())
     }
     # So does an item that opens a handler member through the effect.
     with replica = ReplicaDb {
@@ -64,10 +64,10 @@ fn main() {
         _ = dbg("#{by_effect.who()} #{through.who()}")
       }
     }
-    # And a label item that makes no handler, and a label member item.
-    with Side by PrimaryDb {
-      with side = Side by ReplicaDb {
-        with Side {
+    # And an item that makes no handler, and an item that opens a member of a label.
+    with Side by ReplicaDb, side = Side {
+      with Side by PrimaryDb {
+        with Db by Side {
           db <- Db
           _ = dbg("#{db.name()} #{side.name()}")
         }
@@ -76,15 +76,15 @@ fn main() {
     with replica = ReplicaDb {
       with Side by Db {
         side <- Side
-        _ = dbg(show(use Side))
+        with s = Side { _ = dbg(show(s)) }
         with c = Side.Open("l") {
           _ = dbg(c.who())
         }
         _ = dbg(side.name())
       }
     }
-    # A bound label item plugged into a handler makes a capability of the label only.
-    with side = Side by ReplicaDb {
+    # A handler that serves a label provides the label only.
+    with Side by ReplicaDb, side = Side {
       _ = dbg("#{show(side)} #{write_side()}")
     }
     # A bound item is never overridden, and does not override an unbound item.

@@ -1,14 +1,20 @@
 //! Handler bodies: init, release and the operation bodies, and the handlers that a handler's init
 //! provides to its members (`[effect.handler]`).
 
-use emela_resolve::hir::{DefId, HandlerItem, Item, Param, Res};
+use emela_resolve::hir::{
+    DefId, DefModule, ExprId, ExprKind, HandlerItem, HandlerKind, Item, LocalKind, MemberKind,
+    Param, Program, Res, Stmt,
+};
+use rustc_hash::FxHashSet;
 use smol_str::SmolStr;
 
 use super::{BodyInfer, HandlerBody, HandlerPart};
+use crate::decl::layer::Supplier;
 use crate::decl::lower::is_intrinsic_effect;
-use crate::diagnostic::{Diagnostic, DiagnosticKind};
+use crate::diagnostic::{Diagnostic, DiagnosticKind, HandlerBodyPart, UsedByName};
 use crate::infer::SetKind;
-use crate::ty::{CapElem, CapId, ParamKind, Row, RowElem, Tag, Ty, substitute, substitute_bound};
+use crate::sparse::SparseMap;
+use crate::ty::{CapElem, CapId, Row, RowElem, Tag, Ty, TyParam, substitute, substitute_bound};
 
 impl BodyInfer<'_> {
     /// Infers a handler's init, release and operation bodies (spec 8.4).
@@ -75,6 +81,11 @@ impl BodyInfer<'_> {
             return;
         }
         let handler_ty = self.ty_table.self_ty(def).unwrap_or(Ty::Error);
+        if item.is_dyn() {
+            self.infer_dyn_handler(def, item);
+            return;
+        }
+        let outer_self = self.self_handler.replace(def);
         match item.init {
             Some(init) => {
                 let params = self.sigs.init_params(def).map(|p| p.tys.clone());
@@ -107,6 +118,7 @@ impl BodyInfer<'_> {
         }
         if let Some((self_local, body)) = item.release {
             self.set_local(self_local, handler_ty.clone());
+            self.self_owner.insert(self_local, def);
             self.infer_expr(body);
             self.handler_parts.push(HandlerPart {
                 handler: def,
@@ -186,6 +198,7 @@ impl BodyInfer<'_> {
 
         for (index, hop) in item.ops.iter().enumerate() {
             self.set_local(hop.self_local, handler_ty.clone());
+            self.self_owner.insert(hop.self_local, def);
             let op = match hop.op {
                 Res::Def(op) if item.ops[..index].iter().any(|h| h.op == hop.op) => {
                     self.diags.push(Diagnostic {
@@ -306,6 +319,7 @@ impl BodyInfer<'_> {
                     span: Some(hop.name.span),
                     kind: DiagnosticKind::HandlerOpArgCount {
                         op: hop.name.name.clone(),
+                        member: false,
                         expected: params.len(),
                         found: hop.params.len(),
                     },
@@ -352,52 +366,431 @@ impl BodyInfer<'_> {
                 suspend: declared.is_some_and(|o| o.sig.is_suspend),
             });
         }
+        self.self_handler = outer_self;
     }
 
-    /// The type of opening `member` as the handler `handler` implements it: the member's type
-    /// with the effect's type parameters replaced with the type arguments of the effect of
-    /// `handler`'s outer handler (`[effect.handler]`). The set type parameters that follow them in
-    /// the member's scheme, those of the capabilities in the parameter types of the init, become
-    /// `Bound(0)` and on, as in the parameters of the init of `handler`
-    /// ([`crate::decl::signature::InitParams`]). A type argument that replaces a single error type
-    /// parameter (the `Boom` for the `E` of `fails E`) becomes the tag of that error, as the
-    /// `fails Boom` written in the init is.
+    /// The setup of a `dyn handler` (`[effect.dyn-handler]`): its body, where each `provide` has
+    /// the type Never and is inferred in place ([`Self::infer_in_provide`]).
+    fn infer_dyn_handler(&mut self, def: DefId, item: &HandlerItem) {
+        let program = self.program;
+        let data = &program.defs[def];
+        if let HandlerKind::Dyn {
+            suspend: Some(_), ..
+        } = item.kind
+        {
+            self.diags.push(Diagnostic {
+                span: data.span,
+                kind: DiagnosticKind::SuspendDynHandler {
+                    handler: data.name.clone(),
+                    member: item.member.is_some(),
+                },
+            });
+        }
+        // The syntax has reported a missing body.
+        let Some(body) = item.init else {
+            return;
+        };
+        let mut rigid = Vec::new();
+        let tys = match item.member {
+            Some(Res::Def(member)) => {
+                self.check_inner_handler(def, member, item);
+                let sets = self.sigs.init_params(def);
+                // The capability sets of the parameters are unknown in the implementation, as
+                // those of the parameters of an operation are, and end with it.
+                for (i, tags) in sets.iter().flat_map(|p| p.cap_effects.iter()).enumerate() {
+                    rigid.push(CapElem {
+                        id: CapId::Rigid {
+                            binder: body,
+                            index: i as u32,
+                        },
+                        name: sets.expect("it has sets").cap_names[i].clone(),
+                        tag: tags.first().cloned().unwrap_or_else(|| Tag::new(def)),
+                    });
+                }
+                let rows: Vec<Row> = (rigid.iter().cloned())
+                    .map(|cap| Row::from_elems([RowElem::Cap(cap)]))
+                    .collect();
+                self.inner_member_ty(def, member).map(|f| {
+                    let tys = f.params.iter();
+                    tys.map(|t| substitute(t, &[], &rows)).collect::<Vec<_>>()
+                })
+            }
+            // Name resolution has reported this.
+            Some(_) => None,
+            None => Some(
+                self.sigs
+                    .init_params(def)
+                    .map_or(Vec::new(), |p| p.tys.clone()),
+            ),
+        };
+        if let Some(tys) = &tys
+            && tys.len() != item.init_params.len()
+        {
+            self.diags.push(Diagnostic {
+                span: data.span,
+                kind: DiagnosticKind::HandlerOpArgCount {
+                    op: data.name.clone(),
+                    member: true,
+                    expected: tys.len(),
+                    found: item.init_params.len(),
+                },
+            });
+        }
+        // The whole body sees the parameters of the top-level handler.
+        let outer_init = self.in_init;
+        if item.member.is_none() {
+            self.in_init = Some(def);
+        }
+        let outer_dyn = std::mem::replace(&mut self.in_dyn, true);
+        let outer_self = self.self_handler.take();
+        self.ctx.enter_scope(body);
+        for (i, p) in item.init_params.iter().enumerate() {
+            let ty = (tys.as_ref())
+                .and_then(|tys| tys.get(i).cloned())
+                .unwrap_or(Ty::Error);
+            if item.member.is_some()
+                && let Some(written) = p.ty
+            {
+                let written_ty = self.lower_type(written);
+                let span = program.types[written]
+                    .span
+                    .unwrap_or(program.locals[p.local].span);
+                self.expect_written_at(span, &ty, &written_ty);
+            }
+            self.set_local(p.local, ty);
+        }
+        if !rigid.is_empty() {
+            self.quantified_lambdas.insert(body, rigid);
+        }
+        self.infer_expr(body);
+        self.ctx.exit_scope();
+        self.self_handler = outer_self;
+        self.in_dyn = outer_dyn;
+        self.in_init = outer_init;
+        self.dyn_handlers.push(def);
+        self.handler_parts.push(HandlerPart {
+            handler: def,
+            body,
+            release: false,
+        });
+    }
+
+    /// Infers a `provide`, or a member implemented in one, where the `provide` is written: its
+    /// bodies use the types of the locals around it, and belong to the group of the top-level
+    /// `dyn handler` (`[effect.dyn-handler]`).
+    pub(super) fn infer_in_provide(&mut self, def: DefId) {
+        let program = self.program;
+        let Some(Item::Handler(item)) = program.item(def) else {
+            return;
+        };
+        let uses = self.ctx.new_row_var();
+        let fails = self.ctx.new_row_var();
+        self.pending_handlers.push((def, uses, fails));
+        self.infer_handler(def, item);
+        for &inner in &item.inner {
+            self.infer_in_provide(inner);
+        }
+    }
+
+    /// E4019: a provide position of a `dyn handler` that is neither `provide` nor of type Never
+    /// (`[effect.dyn-handler]`).
+    pub(super) fn check_provide_positions(&mut self) {
+        let program = self.program;
+        for def in std::mem::take(&mut self.dyn_handlers) {
+            let Some(Item::Handler(item)) = program.item(def) else {
+                continue;
+            };
+            let (HandlerKind::Dyn { positions, .. }, Some(body)) = (&item.kind, item.init) else {
+                continue;
+            };
+            let mut stack = vec![body];
+            // The outermost expression written at each position.
+            let mut at: Vec<Option<ExprId>> = vec![None; positions.len()];
+            while let Some(expr) = stack.pop() {
+                let e = &program.exprs[expr];
+                if let Some(i) = positions.iter().position(|p| *p == e.span) {
+                    // A block and its only statement do not have the same span, but an expression
+                    // that lowering makes has that of what it comes from.
+                    at[i].get_or_insert(expr);
+                }
+                if !matches!(e.kind, ExprKind::Provide { .. }) {
+                    stack.extend(program.child_exprs(expr));
+                }
+            }
+            for expr in at.into_iter().flatten() {
+                let ty = self.exprs.get(expr).map(|t| self.ctx.resolve(t));
+                if matches!(ty, None | Some(Ty::Never | Ty::Error)) {
+                    continue;
+                }
+                let is_loop = matches!(
+                    &program.exprs[expr].kind,
+                    ExprKind::Block(b) if matches!(
+                        b.stmts.as_slice(),
+                        [Stmt::LocalFn(f)] if program.locals[f.local].kind == LocalKind::Loop
+                    )
+                );
+                self.diags.push(Diagnostic {
+                    span: Some(program.exprs[expr].span),
+                    kind: DiagnosticKind::MissingProvide { is_loop },
+                });
+            }
+        }
+    }
+
+    /// The effects used by name where a handler can only use the capabilities it captures: E4301
+    /// in the operations and the members of a `provide` and in a `dyn handler` member of a
+    /// `handler` (`[effect.dyn-handler]`), and W4003 in the other bodies of a `handler` in a
+    /// module that enables `dyn-handler` (`[effect.handler]`). The host provides the host effects
+    /// and the host kinds, and the declaration of the handler the External of its module.
+    pub(super) fn check_used_by_name(&mut self) {
+        let program = self.program;
+        let mut bodies: Vec<(DefId, ExprId, HandlerBodyPart, bool)> = Vec::new();
+        let item = |def: DefId| match program.item(def) {
+            Some(Item::Handler(h)) => Some(h),
+            _ => None,
+        };
+        let name = |def: DefId| program.defs[def].name.clone();
+        for b in &self.handler_bodies {
+            let Some(h) = item(b.handler) else { continue };
+            let closed = in_provide(program, b.handler);
+            let op = h.ops[b.index].name.name.clone();
+            bodies.push((b.handler, b.body, HandlerBodyPart::Operation(op), closed));
+        }
+        for p in &self.handler_parts {
+            let Some(h) = item(p.handler) else { continue };
+            // The `release` of a `provide` is found from the setup that it is in, whose `with`s
+            // provide their effects to it.
+            if h.member.is_none() || h.kind == HandlerKind::Provide {
+                continue;
+            }
+            let closed = h.is_dyn();
+            let part = match (p.release, closed) {
+                (true, _) => HandlerBodyPart::Release(name(p.handler)),
+                (false, true) => HandlerBodyPart::Setup(name(p.handler)),
+                (false, false) => HandlerBodyPart::Init(name(p.handler)),
+            };
+            bodies.push((p.handler, p.body, part, closed));
+        }
+        if bodies.is_empty() {
+            return;
+        }
+        let rows = self.resolved_rows(SetKind::Effects);
+        let closed_bodies: Vec<ExprId> = (bodies.iter())
+            .filter(|(.., closed)| *closed)
+            .map(|&(_, body, ..)| body)
+            .collect();
+        self.check_through_aliases(&closed_bodies, &rows);
+        for (handler, body, part, closed) in bodies {
+            let DefModule::Source(module) = program.defs[handler].module else {
+                continue;
+            };
+            // The bundled sources see every feature, and what they do is not the program's.
+            let enabled = (program.modules.get(module)).is_some_and(|items| {
+                !items.is_core && items.sees_feature(emela_resolve::DYN_HANDLER)
+            });
+            if !closed && !enabled {
+                continue;
+            }
+            let external = program.external_effect(module);
+            let by_name: Vec<RowElem> = (rows.get(body).into_iter())
+                .flat_map(|row| row.elems())
+                .filter(|e| match e {
+                    RowElem::Tag(t) => {
+                        !program.is_provided_by_host(t.def)
+                            && external != Some(t.def)
+                            && !t.args.contains(&Ty::Error)
+                    }
+                    _ => false,
+                })
+                .cloned()
+                .collect();
+            let top = program.outermost_handler(handler);
+            // The type parameters in the effects are those of the top-level handler.
+            let params = self.def_params(top);
+            let mut uses = Vec::new();
+            for (origin, elems) in self.uses_by_name(&rows, body, &by_name) {
+                // What the setup leaves to a `provide` is used in its `release`.
+                let ExprKind::Provide { handler } = program.exprs[origin].kind else {
+                    uses.push((origin, elems, part.clone(), body));
+                    continue;
+                };
+                let Some((_, release)) = item(handler).and_then(|h| h.release) else {
+                    continue;
+                };
+                let owner = program.defs[handler].parent.unwrap_or(handler);
+                let part = HandlerBodyPart::Release(name(owner));
+                uses.extend(
+                    (self.uses_by_name(&rows, release, &elems).into_iter())
+                        .map(|(origin, elems)| (origin, elems, part.clone(), release)),
+                );
+            }
+            for (origin, elems, part, body) in uses {
+                let through = match &program.exprs[origin].kind {
+                    // An expression that opens a handler member (`Files.Open(path)`) names the
+                    // effect of the member itself, as an item of a with does.
+                    ExprKind::Call { callee, .. } => self.member_opens.get(*callee).is_none(),
+                    ExprKind::Binary { .. } => true,
+                    ExprKind::With { handlers, .. } => handlers.iter().any(|i| {
+                        let opens = |res: Res| matches!(res, Res::Def(d) if matches!(program.item(d), Some(Item::Handler(_) | Item::Layer(_))));
+                        opens(i.res) || i.by.is_some_and(|(res, _)| opens(res))
+                    }),
+                    _ => false,
+                };
+                let cons = &self.ty_table.cons;
+                let provide = elems.first().map_or_else(SmolStr::default, |e| {
+                    self.effect_to_provide(rows.get(body), e, &params)
+                });
+                let effects = (elems.into_iter())
+                    .map(|e| {
+                        let row = Row::from_elems([e]);
+                        SmolStr::new(row.display_effects(cons, &params).to_string())
+                    })
+                    .collect();
+                self.diags.push(Diagnostic {
+                    span: Some(program.exprs[origin].span),
+                    kind: DiagnosticKind::UsedByName(Box::new(UsedByName {
+                        part,
+                        effects,
+                        provide,
+                        handler: name(top),
+                        is_dyn: item(top).is_some_and(HandlerItem::is_dyn),
+                        through,
+                        deprecated: !closed,
+                    })),
+                });
+            }
+        }
+    }
+
+    /// The effect `elem` as an item of a with writes it, for the help. The name of an effect that a
+    /// capability-bound type records has no type arguments (`[type.rules]`), and an item needs them
+    /// (E4008): they are those of the only other use of the effect in `body`, the R of the body, or
+    /// `...` when that does not tell them. `bound` names the type parameters of the handler.
+    fn effect_to_provide(&self, body: Option<&Row>, elem: &RowElem, bound: &[TyParam]) -> SmolStr {
+        let program = self.program;
+        let cons = &self.ty_table.cons;
+        let show = |e: &RowElem| {
+            let row = Row::from_elems([e.clone()]);
+            SmolStr::new(row.display_effects(cons, bound).to_string())
+        };
+        let RowElem::Tag(tag) = elem else {
+            return show(elem);
+        };
+        let params = crate::decl::lower::effect_params(program, tag.def).len();
+        if params == 0 || !tag.args.is_empty() {
+            return show(elem);
+        }
+        let mut written = (body.into_iter().flat_map(|row| row.elems()))
+            .filter(|e| matches!(e, RowElem::Tag(t) if t.def == tag.def && !t.args.is_empty()));
+        match (written.next(), written.next()) {
+            (Some(only), None) => show(only),
+            _ => {
+                let holes = vec!["..."; params].join(", ");
+                SmolStr::new(format!("{}[{holes}]", program.defs[tag.def].name))
+            }
+        }
+    }
+
+    /// Finds the items that open a handler member through an effect alias (E4404) where opening it
+    /// through the effect is allowed: the effect is in none of `rows`, the R of the `bodies` that
+    /// cannot use an effect by name.
+    ///
+    /// Where a function that contains the item has the effect in a written set, a call of it does
+    /// not tell which item the effect comes from. The effect is then taken to be the item's if it
+    /// is left in the R of the body by any use, which is E4301 there and has the same help.
+    fn check_through_aliases(&mut self, bodies: &[ExprId], rows: &SparseMap<ExprId, Row>) {
+        let program = self.program;
+        let mut used: FxHashSet<ExprId> = (bodies.iter())
+            .filter_map(|&body| rows.get(body))
+            .flat_map(Row::caps)
+            .filter_map(|c| match c.id {
+                CapId::Named { provider, .. } => Some(provider),
+                _ => None,
+            })
+            .collect();
+        for (alias, tag) in std::mem::take(&mut self.written_aliases) {
+            let at = program.exprs[alias].span;
+            // The operations of a `provide` are inside the setup, and bodies of their own.
+            let body = (bodies.iter().copied())
+                .filter(|&b| {
+                    let span = program.exprs[b].span;
+                    span.module == at.module && span.range.contains_range(at.range)
+                })
+                .min_by_key(|&b| program.exprs[b].span.range.len());
+            if let Some(row) = body.and_then(|b| rows.get(b))
+                && self.ctx.row_has_tag(row, &tag)
+            {
+                used.insert(alias);
+            }
+        }
+        let allowed = (self.through_aliases.iter()).filter(|alias| !used.contains(alias));
+        self.by_name = allowed.map(|&alias| program.exprs[alias].span).collect();
+    }
+
+    /// Every expression in `body` that uses one of `effects` by name, in source order, with those
+    /// it uses. What a `with` provides by name to its body is not used by name outside.
+    fn uses_by_name(
+        &self,
+        rows: &SparseMap<ExprId, Row>,
+        body: ExprId,
+        effects: &[RowElem],
+    ) -> Vec<(ExprId, Vec<RowElem>)> {
+        let mut out = Vec::new();
+        let mut stack = vec![(body, effects.to_vec())];
+        while let Some((expr, effects)) = stack.pop() {
+            let mut own = effects.clone();
+            let mut inner = Vec::new();
+            for sub in self.sub_exprs(expr) {
+                let Some(row) = rows.get(sub) else { continue };
+                let provided = match &self.program.exprs[expr].kind {
+                    ExprKind::With { body, .. } if *body == sub => self.with_handlers.get(expr),
+                    _ => None,
+                };
+                let used: Vec<RowElem> = (effects.iter())
+                    .filter(|e| row.contains(e))
+                    .filter(|e| {
+                        !provided.is_some_and(|info| {
+                            (info.binds.iter())
+                                .any(|b| b.named && RowElem::Tag(b.effect.clone()) == **e)
+                        })
+                    })
+                    .cloned()
+                    .collect();
+                if !used.is_empty() {
+                    own.retain(|e| !used.contains(e));
+                    inner.push((sub, used));
+                }
+            }
+            // An item of a `with` uses what it names or its handler requires, also when the body
+            // uses it again.
+            if let Some(info) = self.with_handlers.get(expr) {
+                let of_item = |e: &RowElem| {
+                    info.binds.iter().any(|b| match &b.supplier {
+                        Supplier::Effect(tag) => RowElem::Tag(tag.clone()) == *e,
+                        Supplier::Handler(h) => self.handler_deps(*h).contains(e),
+                        _ => false,
+                    })
+                };
+                own = (effects.iter())
+                    .filter(|e| own.contains(e) || of_item(e))
+                    .cloned()
+                    .collect();
+            }
+            if !own.is_empty() {
+                out.push((expr, own));
+            }
+            stack.extend(inner.into_iter().rev());
+        }
+        out
+    }
+
+    /// See [`crate::decl::signature::Signatures::inner_member_ty`].
     pub(super) fn inner_member_ty(
         &mut self,
         handler: DefId,
         member: DefId,
     ) -> Option<crate::ty::FnTy> {
-        let outer = self.program.defs[handler].parent?;
-        let args = self
-            .sigs
-            .handler_effect_of(self.program, outer, member)
-            .map(|t| t.args.clone())
-            .unwrap_or_default();
-        let sig = self.sigs.get(member)?;
-        let n = args.len().min(sig.scheme.params.len());
-        let mut tys = args[..n].to_vec();
-        let mut rows: Vec<Row> = tys
-            .iter()
-            .map(|a| match a {
-                Ty::Set(_, row) => row.clone(),
-                _ => Row::empty(),
-            })
-            .collect();
-        let mut sets = 0;
-        for p in &sig.scheme.params[n..] {
-            // A type parameter of the member's own is E1213 (`check_effect_params`) and stands
-            // for no type here, nor does a set type parameter.
-            tys.push(Ty::Error);
-            rows.push(match p.kind {
-                ParamKind::Set => {
-                    let row = Row::from_elems([RowElem::Bound(sets)]);
-                    sets += 1;
-                    row
-                }
-                ParamKind::Type => Row::empty(),
-            });
-        }
-        let ty = substitute(&sig.scheme.ty, &tys, &rows);
+        let ty = self.sigs.inner_member_ty(self.program, handler, member)?;
         match self.ctx.resolve(&ty) {
             Ty::Fn(f) => Some(*f),
             _ => None,
@@ -415,6 +808,15 @@ impl BodyInfer<'_> {
         let Some(Item::Member(m)) = program.item(member) else {
             return;
         };
+        let has_state = item.init.is_some() || !item.fields.is_empty() || item.release.is_some();
+        let fits = match (m.kind, &item.kind) {
+            (MemberKind::Dyn, HandlerKind::Dyn { .. })
+            | (MemberKind::Static, HandlerKind::StaticMember)
+            | (MemberKind::Init, HandlerKind::Plain) => true,
+            // `handler M: E { ... }` with operations and members only.
+            (MemberKind::Static, HandlerKind::Plain) => !has_state,
+            _ => false,
+        };
         let cons = &self.ty_table.cons;
         let effect = program.defs[member]
             .parent
@@ -426,6 +828,17 @@ impl BodyInfer<'_> {
             effect: effect.clone(),
             reason: Box::new(reason),
         };
+        if !fits {
+            self.diags.push(Diagnostic {
+                span: program.defs[def].span,
+                kind: mismatch(crate::diagnostic::InnerHandlerMismatch::Form { member: m.kind }),
+            });
+            return;
+        }
+        // The effects and the parameters of the other forms are those of the member.
+        if item.kind != HandlerKind::Plain {
+            return;
+        }
         // The inner handler implements the same effects as the member, in any order.
         let own = self.sigs.handler_effects(def);
         if let Ty::Cap(expected, _) = &f.ret
@@ -522,5 +935,21 @@ impl BodyInfer<'_> {
             })
             .collect::<Vec<_>>();
         Ty::named(*con, args)
+    }
+}
+
+/// Whether `handler` is a `provide` or a member implemented in one (`[effect.dyn-handler]`). It is
+/// inferred with the `dyn handler` around it, and has no group of its own.
+pub(crate) fn in_provide(program: &Program, mut handler: DefId) -> bool {
+    loop {
+        match program.item(handler) {
+            Some(Item::Handler(h)) if h.kind == HandlerKind::Provide => return true,
+            Some(Item::Handler(_)) => {}
+            _ => return false,
+        }
+        match program.defs[handler].parent {
+            Some(outer) => handler = outer,
+            None => return false,
+        }
     }
 }

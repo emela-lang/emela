@@ -39,8 +39,11 @@
 //!   (a set variable). An implementation that waits for the host has Async in its R
 //!   (spec 8.7).
 
-use emela_resolve::hir::{BinaryOp, DefId, DefModule, ExprId, ExprKind, Item, Res, Stmt, WithItem};
+use emela_resolve::hir::{
+    BinaryOp, DefId, DefModule, ExprId, ExprKind, HandlerKind, Item, Res, Stmt, WithItem,
+};
 
+use super::handlers::in_provide;
 use super::{BodyInfer, Keep, RowDiff, fn_parts};
 use crate::decl::layer::{self, PendingWith, Supplier, WithBind, WithInfo};
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
@@ -115,68 +118,121 @@ impl BodyInfer<'_> {
                         .add_subset_of(SetKind::Effects, row, Row::empty(), Origin::Body(def));
                 }
                 Some(Item::Handler(_)) => {
-                    let deps = self.handler_deps(def);
-                    let bodies: Vec<(usize, ExprId)> = self
-                        .handler_bodies
-                        .iter()
-                        .filter(|b| b.handler == def)
-                        .map(|b| (b.index, b.body))
-                        .collect();
-                    for (index, body) in bodies {
-                        self.ctx.enter_scope(body);
-                        let row = self.expr_effects(body);
-                        self.ctx.exit_scope();
-                        let mut row = self.end_self(&row, def, true);
-                        // The capability parameters end with the body (`[effect.handler]`).
-                        if let Some(rigid) = self.quantified_lambdas.get(&body).cloned() {
-                            let minus: Vec<RowElem> = rigid.into_iter().map(RowElem::Cap).collect();
-                            row = self.subtract_elems(&row, &minus);
-                        }
-                        self.ctx.add_subset_of(
-                            SetKind::Effects,
-                            row,
-                            deps.clone(),
-                            Origin::HandlerOp {
-                                handler: def,
-                                index,
-                            },
-                        );
-                    }
-                    // The R of init and release bodies are dependencies too (spec 9.4). release
-                    // may call suspend operations (spec 8.4).
-                    let parts: Vec<(ExprId, bool)> = self
-                        .handler_parts
-                        .iter()
-                        .filter(|p| p.handler == def)
-                        .map(|p| (p.body, p.release))
-                        .collect();
-                    for (body, release) in parts {
-                        let row = self.expr_effects(body);
-                        let row = self.end_self(&row, def, release);
-                        self.ctx.add_subset_of(
-                            SetKind::Effects,
-                            row,
-                            deps.clone(),
-                            Origin::HandlerPart,
-                        );
-                    }
-                    // The requirements of the inner handlers are the outer handler's; they are
-                    // provided where the outer handler is (`[effect.handler]`).
-                    if let Some(Item::Handler(item)) = program.item(def) {
-                        for &inner in &item.inner {
-                            let row = self.handler_deps(inner);
-                            self.ctx.add_subset_of(
-                                SetKind::Effects,
-                                row,
-                                deps.clone(),
-                                Origin::HandlerPart,
-                            );
-                        }
-                    }
+                    self.handler_body_effects(def);
                 }
                 _ => {}
             }
         }
+    }
+
+    /// The R of the bodies of the handler `def`, which its dependencies contain. Returns the R of
+    /// the `release` of a `provide`, which is in the setup around it instead
+    /// (`[effect.dyn-handler]`).
+    fn handler_body_effects(&mut self, def: DefId) -> Row {
+        let program = self.program;
+        let deps = self.handler_deps(def);
+        let Some(Item::Handler(item)) = program.item(def) else {
+            return Row::empty();
+        };
+        let is_provide = item.kind == HandlerKind::Provide;
+        let bodies: Vec<(usize, ExprId)> = self
+            .handler_bodies
+            .iter()
+            .filter(|b| b.handler == def)
+            .map(|b| (b.index, b.body))
+            .collect();
+        for (index, body) in bodies {
+            // An unnamed `with` around a `provide` does not provide its effects to the operations
+            // inside (`[effect.dyn-handler]`).
+            let withs = std::mem::take(&mut self.with_stack);
+            self.ctx.enter_scope(body);
+            let row = self.expr_effects(body);
+            self.ctx.exit_scope();
+            self.with_stack = withs;
+            let row = self.end_self(&row, def, true, Vec::new());
+            // The capability parameters end with the body (`[effect.handler]`).
+            let rigid = self.rigid_of(body);
+            let row = self.subtract_elems(&row, &rigid);
+            self.ctx.add_subset_of(
+                SetKind::Effects,
+                row,
+                deps.clone(),
+                Origin::HandlerOp {
+                    handler: def,
+                    index,
+                },
+            );
+        }
+        // The R of init and release bodies are dependencies too (spec 9.4). release
+        // may call suspend operations (spec 8.4).
+        let parts: Vec<(ExprId, bool)> = self
+            .handler_parts
+            .iter()
+            .filter(|p| p.handler == def)
+            .map(|p| (p.body, p.release))
+            .collect();
+        let mut released = Row::empty();
+        for (body, release) in parts {
+            let setup = item.is_dyn();
+            if setup {
+                self.ctx.enter_scope(body);
+            }
+            let row = self.expr_effects(body);
+            if setup {
+                self.ctx.exit_scope();
+            }
+            // The parameters of a member that is a `dyn handler` end with its setup.
+            let rigid = self.rigid_of(body);
+            let row = self.end_self(&row, def, release, rigid);
+            if is_provide {
+                released = row;
+                continue;
+            }
+            self.ctx
+                .add_subset_of(SetKind::Effects, row, deps.clone(), Origin::HandlerPart);
+        }
+        // The requirements of the inner handlers are the outer handler's; they are
+        // provided where the outer handler is (`[effect.handler]`). The `with` that opens the
+        // handler has only the host effects of a member that uses no effect by name (E4301).
+        for &inner in &item.inner {
+            if in_provide(program, inner) {
+                let withs = std::mem::take(&mut self.with_stack);
+                self.handler_body_effects(inner);
+                self.with_stack = withs;
+            }
+            let mut row = self.handler_deps(inner);
+            if matches!(program.item(inner), Some(Item::Handler(h)) if h.is_dyn()) {
+                row = self.host_part(&row);
+            }
+            self.ctx
+                .add_subset_of(SetKind::Effects, row, deps.clone(), Origin::HandlerPart);
+        }
+        released
+    }
+
+    /// The host effects and the host kinds of `row`.
+    fn host_part(&mut self, row: &Row) -> Row {
+        let mut out = Row::empty();
+        for e in self.ctx.resolve_row(row).elems() {
+            match e {
+                RowElem::Var(v) => {
+                    let d = self.ctx.new_effect_row_var();
+                    self.row_diffs.push(RowDiff {
+                        dst: d,
+                        src: *v,
+                        minus: Vec::new(),
+                        own: Vec::new(),
+                        keep: Keep::Hosts,
+                    });
+                    out.insert(RowElem::Var(d));
+                }
+                RowElem::Tag(t) if self.program.is_provided_by_host(t.def) => {
+                    out.insert(e.clone());
+                }
+                _ => {}
+            }
+        }
+        out
     }
 
     /// Sub-expressions' R flows into the parent (spec 9.4). Records the computed R per
@@ -189,6 +245,12 @@ impl BodyInfer<'_> {
                 effect: Res::Def(effect),
                 ..
             } if program.is_provided_by_host(*effect) => Row::empty(),
+            // A label, which has no type arguments. Its capability is one of its underlying effect
+            // (`[effect.label]`).
+            ExprKind::Use {
+                effect: Res::Def(effect),
+                ..
+            } if self.sigs.label_base(*effect).is_some() => Row::of_tag(Tag::new(*effect)),
             // The capability value type's tag (`State[Int]` for effects with type arguments,
             // spec 8.1).
             ExprKind::Use { .. } => match self.exprs.get(expr) {
@@ -246,8 +308,21 @@ impl BodyInfer<'_> {
                 self.sub_effects(expr)
             }
             ExprKind::With { handlers, body } => self.with_effects(expr, handlers, *body),
-            // `x.op` without a call, through an effect alias or `(use E)`: a function value that
-            // resolves E when it is called (`[effect.use]`). E is in the R of its type, not in
+            // The `release` runs where the `dyn handler` ends, inside the `with`s around the
+            // `provide`; the operations run where they are called (`[effect.dyn-handler]`).
+            ExprKind::Provide { handler } => {
+                let released = self.handler_body_effects(*handler);
+                let deps = self.handler_deps(*handler);
+                let hosts = self.host_part(&deps);
+                if let Some(outer) = program.defs[*handler].parent {
+                    let outer = self.handler_deps(outer);
+                    self.ctx
+                        .add_subset_of(SetKind::Effects, hosts, outer, Origin::HandlerPart);
+                }
+                released
+            }
+            // `x.op` without a call, through an effect alias: a function value that resolves
+            // E when it is called (`[effect.use]`). E is in the R of its type, not in
             // the R of the function that makes it.
             ExprKind::Field { base, .. }
                 if self.ops.get(expr).is_some()
@@ -307,11 +382,9 @@ impl BodyInfer<'_> {
     /// The R of `with H1, ..., Hn { body }` (spec 8.3, 8.5, 9.4). Layers are expanded, and for
     /// providers of the same effect the later one is kept (`crate::decl::layer::with_entries`).
     ///
-    /// An item `x = E` provides nothing by name and depends on `E` (`[effect.with]`). A label `L`
-    /// listed alone provides its base and depends on `L`; `L by P` provides `L` and depends on what `P` depends on (a handler's dependencies, or the effect `P`). A provider of
-    /// an effect also provides the effect's labels declared `default`, unless the same `with`
-    /// gives them a provider; those are removed from the body's R only, not from the other
-    /// providers' dependencies (issue #255).
+    /// An item `x = E` provides nothing by name and depends on `E` (`[effect.with]`). `X by S`
+    /// provides X alone and depends on what S depends on: a handler's dependencies, or the effect
+    /// or label S. A capability as S has no dependencies, and is captured (`[effect.label]`).
     ///
     /// The arguments of init are evaluated outside the `with`, so their R is added as is: the
     /// items of the same `with` do not provide it. The R of the arguments of a handler a later
@@ -338,14 +411,7 @@ impl BodyInfer<'_> {
         let body_row = self.expr_effects(body);
         self.ctx.exit_scope();
         self.with_stack.pop();
-        layer::check_with_items(
-            program,
-            self.sigs,
-            self.ty_table,
-            items,
-            &insts,
-            &mut self.diags,
-        );
+        layer::check_provided_once(program, self.ty_table, items, &insts, &mut self.diags);
         // requires(H) instantiated with the type arguments of the item, and with the capability
         // sets that the arguments of init give its parameters (`[type.rules]`). An item that
         // opens a handler member requires the effect or the label that declares it, or the
@@ -364,6 +430,7 @@ impl BodyInfer<'_> {
                     self.instantiate_facts(deps, at, &e.ty_args, &rows, SetKind::Effects)
                 }
                 Supplier::Effect(t) => Row::of_tag(t.clone()),
+                Supplier::Cap(_) => Row::empty(),
                 Supplier::Member { item, .. } => e
                     .member_uses
                     .clone()
@@ -378,24 +445,12 @@ impl BodyInfer<'_> {
             .collect();
         self.check_several_fits(expr, &entries, &body_row, &deps);
         let provided = provides;
-        let mut defaults: Vec<(Tag, usize)> = Vec::new();
-        for (i, entry) in entries.iter().enumerate() {
-            if !entry.named {
-                continue;
-            }
-            for label in self.sigs.default_labels(&entry.effect) {
-                let tag = Tag::new(label);
-                if !provided.contains(&tag) && !defaults.iter().any(|(t, _)| *t == tag) {
-                    defaults.push((tag, i));
-                }
-            }
-        }
-        let mut for_body = provided.clone();
-        for_body.extend(defaults.iter().map(|(t, _)| t.clone()));
         // The effects it provides, and the capabilities it made (`[effect.with]`), are removed
         // at once: a set variable made outside the `with` cannot have its capabilities, even on
         // the way (`[effect.escape]`).
-        let mut minus: Vec<RowElem> = for_body.iter().cloned().map(RowElem::Tag).collect();
+        let mut minus: Vec<RowElem> = provided.iter().cloned().map(RowElem::Tag).collect();
+        // The X of an item whose source is reported is not reported as not provided too.
+        minus.extend(insts.unserved().cloned().map(RowElem::Tag));
         // The handler members that an init opened through this `with`'s handlers end with it too
         // (`[effect.handler]`, [`crate::ty::OPENED_IN_INIT`]).
         minus.extend(
@@ -476,6 +531,10 @@ impl BodyInfer<'_> {
                     self.arg_caps(&params)
                 }
                 Supplier::Effect(_) => Row::empty(),
+                Supplier::Cap(cap) => {
+                    let ty = self.exprs.get(*cap).cloned();
+                    self.arg_caps(ty.as_slice())
+                }
             };
             row.extend(&captured);
         }
@@ -494,10 +553,15 @@ impl BodyInfer<'_> {
             body,
             entries,
             deps,
-            defaults,
             initialized,
         });
         row
+    }
+
+    /// The unknown capability sets of the parameters of `body`, which end with it.
+    fn rigid_of(&self, body: ExprId) -> Vec<RowElem> {
+        let rigid = self.quantified_lambdas.get(&body).into_iter().flatten();
+        rigid.cloned().map(RowElem::Cap).collect()
     }
 
     /// `row` without the `self` of the handler `def` ([`CapId::SelfOf`]): it ends with the body
@@ -511,12 +575,15 @@ impl BodyInfer<'_> {
     /// the operation bodies of the handlers of a module remove it, before requires(H) is computed
     /// (`[effect.external]`). It stays in the types of the closures and local fns written in the
     /// body, and enters this R where they are called.
-    fn end_self(&mut self, row: &Row, def: DefId, fields: bool) -> Row {
-        let mut minus = vec![RowElem::Cap(CapElem {
+    ///
+    /// `minus` is removed in the same step. The set variable that a step makes is outside the scope
+    /// of the body, so what a later step would remove from it is reported as leaving (E4405).
+    fn end_self(&mut self, row: &Row, def: DefId, fields: bool, mut minus: Vec<RowElem>) -> Row {
+        minus.push(RowElem::Cap(CapElem {
             id: CapId::SelfOf(def),
             name: Default::default(),
             tag: Tag::new(def),
-        })];
+        }));
         if fields {
             minus.extend(self.field_sets(def));
         } else {
@@ -535,14 +602,10 @@ impl BodyInfer<'_> {
     /// captures (`[effect.use]`): they are in its R. A captured `self` is the capability of its
     /// handler.
     fn captured_caps(&mut self, binder: ExprId) -> Row {
-        let program = self.program;
         let mut out = Row::empty();
         let mut fn_param_caps = Row::empty();
         for local in self.captured_locals(binder) {
-            if program.locals[local].kind == emela_resolve::hir::LocalKind::SelfParam
-                && let Some(def) = self.current
-                && matches!(program.item(def), Some(Item::Handler(_)))
-            {
+            if let Some(&def) = self.self_owner.get(local) {
                 out.insert(RowElem::Cap(CapElem {
                     id: CapId::SelfOf(def),
                     name: "self".into(),
@@ -733,7 +796,6 @@ impl BodyInfer<'_> {
                 body,
                 entries,
                 deps,
-                defaults,
                 initialized,
             } = w;
             let deps: Vec<Row> = deps.iter().map(|d| self.ctx.resolve_row(d)).collect();
@@ -762,9 +824,6 @@ impl BodyInfer<'_> {
                     (0..entries.len()).collect()
                 }
             };
-            // Only labels in the body's solved R are bound. A label left in a set the body
-            // cannot see (`f()` with `f`'s R a set parameter) is provided from outside, as the
-            // type says (spec 8.3).
             let body_row = self
                 .expr_effects
                 .get(body)
@@ -773,12 +832,7 @@ impl BodyInfer<'_> {
             // An item that opens a handler member of a label uses the label through its
             // requirement in `deps`; an overridden one is not opened and uses nothing
             // (`[effect.label]`, `[effect.with]`).
-            self.unused_label_providers(&entries, &deps, &body_row);
-            let defaults = defaults
-                .into_iter()
-                .filter(|(t, _)| body_row.contains(&RowElem::Tag(t.clone())))
-                .filter_map(|(t, i)| Some((t, order.iter().position(|&j| j == i)?)))
-                .collect();
+            self.unused_providers(expr, &entries, &deps, &body_row);
             let binds: Vec<WithBind> = order
                 .iter()
                 .map(|&i| WithBind {
@@ -795,14 +849,8 @@ impl BodyInfer<'_> {
                     layer_path: entries[i].layer_path.clone(),
                 })
                 .collect();
-            self.with_handlers.insert(
-                expr,
-                WithInfo {
-                    binds,
-                    defaults,
-                    initialized,
-                },
-            );
+            self.with_handlers
+                .insert(expr, WithInfo { binds, initialized });
         }
     }
 
@@ -825,42 +873,78 @@ impl BodyInfer<'_> {
         }
     }
 
-    /// W4201 for label items of a `with` (`with L`, `L by P`, issue #255) whose effect neither
-    /// the body nor another provider of the same `with` uses. Only when the body's R is fully
-    /// known: a set with unknown contents (`f()` with `f`'s R a set parameter) may use it.
-    fn unused_label_providers(&mut self, entries: &[layer::Entry], deps: &[Row], body: &Row) {
-        if body.elems().iter().any(|e| !matches!(e, RowElem::Tag(_))) {
+    /// W4201 for the items `X by S` of the `with` `expr` whose X neither the body nor the
+    /// requirements of another item have (`[effect.label]`). An item that a later one overrides
+    /// counts by its X as the others do. Only when the body's R has no hidden set
+    /// (`f()` with `f`'s R a set parameter), which may have X. An X with an error in its type
+    /// arguments (`State[]`, `State[List[]]`), or the same effect with one in the body or in a
+    /// requirement, may be a match and is not reported.
+    fn unused_providers(
+        &mut self,
+        expr: ExprId,
+        entries: &[layer::Entry],
+        deps: &[Row],
+        body: &Row,
+    ) {
+        let hidden =
+            |e: &RowElem| matches!(e, RowElem::Var(_) | RowElem::Bound(_)) || is_quantified(e);
+        if body.elems().iter().any(hidden) {
             return;
         }
-        let program = self.program;
-        for (i, entry) in entries.iter().enumerate() {
-            let is_label_item = matches!(entry.supplier, Supplier::Effect(_))
-                || self.sigs.label_base(entry.effect.def).is_some();
-            // A bound label item provides nothing by name, so the label never appears in the R
-            // of the body; it is used through its capability (`[effect.label]`).
-            if !is_label_item || entry.from_layer || !entry.named {
+        let items: Vec<(usize, Tag, Option<DefId>)> = self
+            .item_insts
+            .get(expr)
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter_map(|(i, inst)| {
+                let served = inst.served.as_ref()?;
+                let item = (i, served.effect.clone(), inst.owner);
+                served.source.is_some().then_some(item)
+            })
+            .collect();
+        for (origin, x, owner) in items {
+            let x = [x.map_args(|a| self.ctx.resolve(a))];
+            let mut rows = deps.iter().chain([body]);
+            if has_error_arg(&x[0])
+                || rows.any(|r| {
+                    r.effect_tags()
+                        .any(|t| t.def == x[0].def && has_error_arg(t))
+                })
+            {
                 continue;
             }
-            let tag = RowElem::Tag(entry.effect.clone());
-            let used = body.contains(&tag)
-                || deps.iter().enumerate().any(|(j, d)| {
-                    j != i && !entries[j].own.contains(&entry.effect) && d.contains(&tag)
+            let used = body.elems().iter().any(|e| self.on_own_effect(e, &x))
+                || entries.iter().zip(deps).any(|(entry, deps)| {
+                    entry.origin != origin
+                        && !entry.own.iter().any(|t| layer::meets(&x[0], t))
+                        && deps.elems().iter().any(|e| self.on_own_effect(e, &x))
                 });
-            if !used {
-                // `with L` provides the base from `L`; `L by P` provides `L`.
-                let label = match &entry.supplier {
-                    Supplier::Effect(t) if self.sigs.label_base(entry.effect.def).is_none() => {
-                        t.def
-                    }
-                    _ => entry.effect.def,
-                };
-                self.diags.push(Diagnostic {
-                    span: Some(entry.span),
-                    kind: DiagnosticKind::UnusedLabelProvider {
-                        label: program.defs[label].name.clone(),
-                    },
-                });
+            if used {
+                continue;
             }
+            let ExprKind::With { handlers, .. } = &self.program.exprs[expr].kind else {
+                continue;
+            };
+            let span = handlers[origin].span;
+            let [x] = x;
+            let effect = self.show_tag_in(&x, owner);
+            self.diags.push(Diagnostic {
+                span: Some(span),
+                kind: DiagnosticKind::UnusedProvider {
+                    effect,
+                    is_label: self.sigs.label_base(x.def).is_some(),
+                },
+            });
         }
     }
+}
+
+/// Whether a type argument of `tag`, or a type inside one, is an error.
+fn has_error_arg(tag: &Tag) -> bool {
+    let mut found = false;
+    for arg in &tag.args {
+        arg.visit(&mut |t| found |= matches!(t, Ty::Error));
+    }
+    found
 }

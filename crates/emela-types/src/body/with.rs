@@ -2,13 +2,17 @@
 //! arguments of their init (`[effect.with]`, `[effect.layer]`).
 
 use emela_resolve::hir::{
-    DefId, DefKind, ExprId, Item, LayerMember, Program, Res, Span, SupplyArgs, WithItem,
+    DefId, DefKind, ExprId, ExprKind, Item, LayerMember, MemberKind, Program, Res, Span,
+    SupplyArgs, ThroughAlias, WithItem,
 };
 use smol_str::SmolStr;
 
 use super::{BodyInfer, cap_effects_name, items, through_label};
-use crate::decl::layer::{LayerMemberOpened, MemberProvider, OpenedMember, handler_has_parens};
-use crate::diagnostic::{Diagnostic, DiagnosticKind};
+use crate::decl::layer::{
+    LayerMemberOpened, MemberProvider, OpenedMember, Served, Supplier, cap_as_written,
+    handler_has_parens, handler_tags,
+};
+use crate::diagnostic::{Diagnostic, DiagnosticKind, SourceMismatchReason};
 use crate::infer::{Origin, SetKind};
 use crate::ty::{CapElem, CapId, Row, RowElem, Tag, Ty, substitute, substitute_bound};
 
@@ -20,7 +24,7 @@ impl BodyInfer<'_> {
     /// `by` in `Source by Files.Open(p)`) takes the arguments of the member's init, and is
     /// recorded with effects(M) ([`crate::decl::layer::OpenedMember`]), so that it provides them
     /// as the other items do (`[effect.with]`, `[effect.label]`). Bound to x, it binds x to the
-    /// capability of effects(M), or of the label left of `by`. An item `x = E` binds x to the
+    /// capability of effects(M). An item `x = E` binds x to the
     /// capability that provides E by name, under an identity of its own
     /// ([`Self::bound_provider_inst`]). Another bound item binds x to the capability of the effect
     /// it provides.
@@ -33,9 +37,8 @@ impl BodyInfer<'_> {
         let insts: Vec<items::ItemInst> = items
             .iter()
             .map(|item| {
-                // A label left of `by` takes no type arguments (E3101).
-                if item.by.is_some() && !item.ty_args.is_empty() {
-                    self.instantiate_item(item.res, &item.ty_args, item.span, false);
+                if let Some((source, span)) = item.by {
+                    return self.served_inst(item, source, span);
                 }
                 if crate::decl::layer::is_member_item(program, item) {
                     return items::ItemInst::default();
@@ -43,17 +46,7 @@ impl BodyInfer<'_> {
                 if let Some(effect) = item.bound_effect(program) {
                     return self.bound_provider_inst(item, effect);
                 }
-                let (target, _) = item.supplier();
-                let span = item.by.map_or(item.span, |(_, s)| s);
-                let written = match (item.by, target) {
-                    // The type arguments of an effect right of `by` are read by `by_tag`.
-                    (Some(_), Res::Def(d)) if program.defs[d].kind == DefKind::Effect => &[][..],
-                    _ => item.supplier_ty_args(),
-                };
-                let mut inst = self.instantiate_item(target, written, span, false);
-                if item.by.is_some() {
-                    self.unify_with_label(item.res, &inst);
-                }
+                let mut inst = self.instantiate_item(item.res, &item.ty_args, item.span, false);
                 self.freeze(&mut inst);
                 inst.of_for = item.of_for;
                 inst
@@ -79,14 +72,17 @@ impl BodyInfer<'_> {
             .enumerate()
             .map(|(i, item)| {
                 cap_rows.push(Vec::new());
-                if let Some((f, member)) = self.infer_member_item(item) {
+                if let Some((mut f, member)) = self.infer_member_item(item) {
                     let ret = f.ret.clone();
-                    // The label left of `by` takes no arguments.
+                    // The left of `by` takes no arguments.
                     if item.by.is_some() {
                         self.infer_supply_args(item.res, item.args.as_ref(), item.span, &[]);
                     }
                     let (_, supplied) = item.supplier();
                     let args = match supplied {
+                        _ if self.is_static_member(member) => {
+                            self.static_member_args(member, supplied)
+                        }
                         Some(args) => {
                             let labels = self.sigs.get(member).map(|s| s.labels.clone());
                             self.check_args(
@@ -117,7 +113,7 @@ impl BodyInfer<'_> {
                                             .collect(),
                                     },
                                 });
-                            } else if item.supplier_cap().is_none() {
+                            } else {
                                 let effect = item
                                     .supplier_label()
                                     .map(|l| program.defs[l].name.clone())
@@ -131,13 +127,8 @@ impl BodyInfer<'_> {
                             Vec::new()
                         }
                     };
-                    // The capability of the item itself (`[effect.with]`): of the label left of
-                    // `by` for `x = L by F.M(a)` (`[effect.label]`).
+                    // The capability of the item itself (`[effect.with]`).
                     if let Some(local) = item.bind {
-                        let ret = match (item.by, item.res) {
-                            (Some(_), Res::Def(label)) => Ty::cap([Tag::new(label)], Row::empty()),
-                            _ => ret.clone(),
-                        };
                         let ty = match self.ctx.resolve(&ret) {
                             Ty::Cap(tags, _) if !tags.is_empty() => {
                                 let cap = self.item_cap(
@@ -153,7 +144,13 @@ impl BodyInfer<'_> {
                         self.set_local(local, ty);
                         self.member_bound.insert(local);
                     }
+                    if let Some(alias) = &item.through_alias {
+                        self.unify_alias_args(alias, &f.uses, item.supplier_span());
+                    }
                     self.record_member(expr, i, item, member, &f);
+                    if let Some(alias) = &item.through_alias {
+                        f.uses = self.through_alias_uses(alias, &f.uses);
+                    }
                     opened.push((i, f));
                     return args;
                 }
@@ -191,7 +188,7 @@ impl BodyInfer<'_> {
                 }
                 let ty_args = &insts[i].args;
                 let (args, rows) = match item.by {
-                    // The label left of `by` takes no arguments.
+                    // The left of `by` takes no arguments.
                     Some((by, by_span)) => {
                         self.infer_supply_args(item.res, item.args.as_ref(), item.span, &[]);
                         self.infer_supply_args(by, item.by_init_args.as_ref(), by_span, ty_args)
@@ -230,17 +227,58 @@ impl BodyInfer<'_> {
         }
     }
 
+    /// Gives the effect in `uses`, the R of opening a handler member by the name of its effect, the
+    /// type arguments of the alias that the member is written through. The alias itself is checked
+    /// where it is declared.
+    fn unify_alias_args(&mut self, alias: &ThroughAlias, uses: &Row, span: Span) {
+        let reported = self.diags.len();
+        let written = if alias.ty_args.is_empty() {
+            Some(self.effect_tag_omitted(alias.effect))
+        } else {
+            self.effect_tag_written(alias.effect, &alias.ty_args, span)
+        };
+        self.diags.truncate(reported);
+        let opened = uses.effect_tags().next().cloned();
+        if let (Some(written), Some(opened)) = (written, opened) {
+            self.ctx.same_tag(&written, &opened);
+        }
+    }
+
+    /// `uses` with the effect as a name of its own ([`CapId::Named`]) that `alias` provides: a
+    /// `with` that provides the effect by name removes it, and what is left of it in the R of a
+    /// body tells that this item would use the effect by name there
+    /// ([`Self::check_through_aliases`]). E4404 reports the item, so E4301 does not.
+    fn through_alias_uses(&mut self, alias: &ThroughAlias, uses: &Row) -> Row {
+        self.through_aliases.push(alias.alias);
+        Row::from_elems(uses.elems().iter().map(|e| match e {
+            RowElem::Tag(tag) => RowElem::Cap(CapElem {
+                id: CapId::Named {
+                    provider: alias.alias,
+                    effect: tag.def,
+                },
+                name: self.program.defs[tag.def].name.clone(),
+                tag: tag.clone(),
+            }),
+            e => e.clone(),
+        }))
+    }
+
     /// An item `x = E` or `x = L`, where `effect` is E or L (`[effect.with]`). E is written as in
     /// `use E`: with its type arguments, which only Tasks and Spawn may omit (`[task.group]`,
     /// `[task.background]`); the others are E4008, whose help also names opening the built-in
-    /// handler with the name of the effect. An effect that only the host provides is E4402.
+    /// handler with the name of the effect. An effect that only the host provides is E4402, unless
+    /// the item stands for an effect alias written as an argument (`[effect.use]`), which is
+    /// reported where it is declared (`check/host_use.rs`).
     fn bound_provider_inst(&mut self, item: &WithItem, effect: DefId) -> items::ItemInst {
         let program = self.program;
+        let is_written = program.alias_argument(std::slice::from_ref(item)).is_none();
         if program.is_provided_by_host(effect) {
-            self.diags.push(Diagnostic {
-                span: Some(item.span),
-                kind: DiagnosticKind::use_host_effect(program, effect, true),
-            });
+            if is_written {
+                self.diags.push(Diagnostic {
+                    span: Some(item.span),
+                    kind: DiagnosticKind::use_host_effect(program, effect, true),
+                });
+            }
             return items::ItemInst::default();
         }
         let reported = self.diags.len();
@@ -249,7 +287,7 @@ impl BodyInfer<'_> {
         } else {
             self.effect_tag_written(effect, &item.ty_args, item.span)
         };
-        if let Some(handler) = program.twin_handler(effect) {
+        if let Some(handler) = program.twin_handler(effect).filter(|_| is_written) {
             for d in &mut self.diags[reported..] {
                 if let DiagnosticKind::MissingEffectTypeArgs { open, .. } = &mut d.kind {
                     *open = Some(item_with_params(program, handler));
@@ -260,6 +298,170 @@ impl BodyInfer<'_> {
             bound,
             ..items::ItemInst::default()
         }
+    }
+
+    /// An item `X by S` (`[effect.label]`), where `source` is S and `span` where it is written. X
+    /// is written with its type arguments, also Tasks and Spawn (E4008). A source that cannot
+    /// serve X is E4203, reported here, except for a handler member, which is inferred with its
+    /// arguments ([`Self::record_member`]).
+    ///
+    /// The type arguments of a handler are inferred from X, which fits in one way only, before
+    /// the arguments of init are checked.
+    fn served_inst(&mut self, item: &WithItem, source: Res, span: Span) -> items::ItemInst {
+        let program = self.program;
+        let x = match item.res {
+            Res::Def(x) => self.effect_tag_written(x, &item.ty_args, item.span),
+            _ => None,
+        };
+        // A label whose underlying effect cannot be used is reported at its declaration (E4201),
+        // and wrong type arguments where they are read. The source is still inferred.
+        let known = x.as_ref().filter(|x| {
+            !x.args.contains(&Ty::Error)
+                && (!crate::decl::signature::is_label(program, x.def)
+                    || self.sigs.label_base(x.def).is_some())
+        });
+        let known = known.cloned();
+        let mut inst = items::ItemInst::default();
+        let mut supplier = None;
+        if let Some(cap) = item.by_value {
+            let ty = self.infer_expr(cap);
+            let ty = self.self_as_capability(cap, ty);
+            // An effect alias is not a capability, which is reported where the names are resolved
+            // (E4404).
+            let is_alias = matches!(program.exprs[cap].kind, ExprKind::Use { .. });
+            if let Some(x) = &known
+                && !is_alias
+                && self.check_cap_source(x, cap, &ty, span)
+            {
+                supplier = Some(Supplier::Cap(cap));
+            }
+        } else if let Res::Def(def) = source
+            && !crate::decl::layer::is_member_item(program, item)
+        {
+            if program.defs[def].kind == DefKind::Effect {
+                let y = self.effect_tag_written(def, &item.by_args, span);
+                if let (Some(x), Some(y)) = (&known, y.filter(|y| !y.args.contains(&Ty::Error)))
+                    && self.check_effect_source(x, &y, span)
+                {
+                    supplier = Some(Supplier::Effect(y));
+                }
+            } else {
+                inst = self.instantiate_item(source, &item.by_args, span, false);
+                let effects = handler_tags(self.sigs, self.ty_table, def, &inst.args);
+                if let Some(x) = &known
+                    && !effects.is_empty()
+                    && self.check_source(x, program.defs[def].name.clone(), &effects, span)
+                {
+                    supplier = Some(Supplier::Handler(def));
+                }
+                self.freeze(&mut inst);
+            }
+        }
+        inst.owner = self.current;
+        inst.served = x.map(|effect| Served {
+            effect,
+            source: supplier,
+        });
+        inst
+    }
+
+    /// Whether the effect or the label Y serves X in `X by Y`: Y is not X, and it is the effect of
+    /// X or a label of it. Otherwise E4203.
+    fn check_effect_source(&mut self, x: &Tag, y: &Tag, span: Span) -> bool {
+        let name = self.show_tag(y);
+        if x.def != y.def {
+            let provided = self.sigs.base_of(y).clone();
+            return self.check_source(x, name, &[provided], span);
+        }
+        let reason = if name == self.show_tag(x) {
+            SourceMismatchReason::Itself
+        } else {
+            SourceMismatchReason::Provides(name.clone())
+        };
+        self.source_mismatch(x, name, reason, span);
+        false
+    }
+
+    /// Whether the capability `cap` of the type `ty` serves X in `X by c`. Otherwise E4203. One of
+    /// several effects gives the handler of the effect of X, as an argument of that type does
+    /// ([`Self::check_cap_arg`]).
+    fn check_cap_source(&mut self, x: &Tag, cap: ExprId, ty: &Ty, span: Span) -> bool {
+        let name = cap_as_written(self.program, cap);
+        let effects = match self.ctx.shallow_resolve(ty).into_owned() {
+            Ty::Cap(effects, _) => effects,
+            Ty::Error => return false,
+            ty => {
+                let ty = self.ctx.resolve(&ty);
+                self.source_mismatch(x, name, SourceMismatchReason::Type(ty), span);
+                return false;
+            }
+        };
+        if !self.check_source(x, name, &effects, span) {
+            return false;
+        }
+        if effects.len() > 1 {
+            let base = self.sigs.base_of(x).clone();
+            self.narrowings.insert(cap, vec![base]);
+        }
+        true
+    }
+
+    /// Whether one of `effects`, what the source `name` provides, is the effect of X (X itself, or
+    /// the underlying effect of the label X). Its type arguments are unified with those of X, whose
+    /// sets it has to include (`[task.group]`). Otherwise E4203.
+    fn check_source(&mut self, x: &Tag, name: SmolStr, effects: &[Tag], span: Span) -> bool {
+        let base = self.sigs.base_of(x).clone();
+        self.ctx.push_hint(span);
+        let serves = effects
+            .iter()
+            .any(|e| self.includes_sets(e, &base) && self.ctx.same_tag(e, &base));
+        self.ctx.pop_hint();
+        if serves {
+            return true;
+        }
+        let provided: Vec<SmolStr> = effects.iter().map(|e| self.show_tag(e)).collect();
+        let reason = SourceMismatchReason::Provides(SmolStr::new(provided.join(" + ")));
+        self.source_mismatch(x, name, reason, span);
+        false
+    }
+
+    /// Whether the set type arguments of `provided` have every element of those of `x`
+    /// (`Tasks[E, R]`). One that is still inferred, as those of `tasks = Tasks()`, gets them where
+    /// the tags are unified.
+    fn includes_sets(&mut self, provided: &Tag, x: &Tag) -> bool {
+        provided.args.iter().zip(&x.args).all(|(have, want)| {
+            let (Ty::Set(_, have), Ty::Set(_, want)) = (have, want) else {
+                return true;
+            };
+            let (have, want) = (self.ctx.resolve_row(have), self.ctx.resolve_row(want));
+            have.vars().next().is_some()
+                || want.elems().iter().all(|e| {
+                    have.contains(e)
+                        || matches!(e, RowElem::Tag(t)
+                            if have.tags().any(|h| self.ctx.could_be_same_tag(h, t)))
+                })
+        })
+    }
+
+    fn source_mismatch(
+        &mut self,
+        x: &Tag,
+        source: SmolStr,
+        reason: SourceMismatchReason,
+        span: Span,
+    ) {
+        let label_of = self.sigs.label_base(x.def).cloned();
+        let label_of = label_of.map(|base| self.show_tag(&base));
+        let effect = self.show_tag(x);
+        self.diags.push(Diagnostic {
+            span: Some(span),
+            kind: DiagnosticKind::SourceMismatch {
+                effect,
+                label_of,
+                source,
+                reason,
+            },
+        });
     }
 
     /// Records the handler member `member` that the `i`-th item of the `with` `expr` opens, with
@@ -277,15 +479,18 @@ impl BodyInfer<'_> {
         let Ty::Cap(effects, _) = self.ctx.resolve(&f.ret) else {
             return;
         };
-        // On the right of `by`, the effect of the member that serves the label fits the label's
-        // underlying effect in one way only (`[effect.label]`), as for a handler with type
-        // parameters (`unify_with_label`).
-        if let (Some(_), Res::Def(label)) = (item.by, item.res)
-            && let Some(base) = self.sigs.label_base(label).cloned()
-            && let Some(tag) = effects.iter().find(|t| t.def == base.def)
-        {
-            self.ctx.same_tag(tag, &base);
-        }
+        // On the right of `by`, the effect of the member that serves X fits in one way only
+        // (`[effect.label]`), as for a handler with type parameters (`served_inst`).
+        let served = self
+            .item_insts
+            .get(expr)
+            .and_then(|v| v.get(i))
+            .and_then(|inst| inst.served.clone())
+            .map(|s| s.effect);
+        let serves = served.as_ref().is_some_and(|x| {
+            let name = crate::decl::layer::member_as_written(self.program, item);
+            self.check_source(x, name, &effects, item.supplier_span())
+        });
         let effects: Vec<Tag> = effects
             .iter()
             .map(|t| t.map_args(|a| self.ctx.resolve(a)))
@@ -301,6 +506,13 @@ impl BodyInfer<'_> {
             }
         };
         if let Some(inst) = self.item_insts.get_mut(expr).and_then(|v| v.get_mut(i)) {
+            if serves && let Some(served) = &mut inst.served {
+                served.source = Some(Supplier::Member {
+                    member,
+                    provider: provider.clone(),
+                    item: i,
+                });
+            }
             inst.member = Some(OpenedMember {
                 member,
                 provider,
@@ -380,6 +592,34 @@ impl BodyInfer<'_> {
         }
     }
 
+    /// Whether `member` is declared without parentheses (`[effect.dyn-handler]`).
+    fn is_static_member(&self, member: DefId) -> bool {
+        matches!(self.program.item(member), Some(Item::Member(m)) if m.kind == MemberKind::Static)
+    }
+
+    /// An item that opens the static `member` has no parentheses, also no empty ones (E4104,
+    /// `[effect.dyn-handler]`).
+    fn static_member_args(
+        &mut self,
+        member: DefId,
+        args: Option<&SupplyArgs>,
+    ) -> Vec<Option<ExprId>> {
+        for arg in args.iter().flat_map(|a| &a.args) {
+            self.infer_expr(arg.value);
+        }
+        if let Some(args) = args {
+            self.diags.push(Diagnostic {
+                span: Some(args.span),
+                kind: DiagnosticKind::UnexpectedInitArgs {
+                    name: self.program.defs[member].name.clone(),
+                    kind: "handler member",
+                    parens: false,
+                },
+            });
+        }
+        Vec::new()
+    }
+
     /// Checks a handler member item inside a layer (`E.M(args)` or `c.M(args)`, `[effect.layer]`).
     /// Returns `None` if `m` is not a handler member item.
     pub(super) fn infer_layer_member(
@@ -449,6 +689,7 @@ impl BodyInfer<'_> {
             return Some((None, Vec::new()));
         };
         let args = match m.args.as_ref() {
+            args if self.is_static_member(member) => self.static_member_args(member, args),
             Some(args) => {
                 let labels = self.sigs.get(member).map(|s| s.labels.clone());
                 self.check_args(
@@ -470,7 +711,7 @@ impl BodyInfer<'_> {
                             params: labels.unwrap_or_default().into_iter().flatten().collect(),
                         },
                     });
-                } else if m.cap.is_none() {
+                } else {
                     let effect = self.member_effect_name(member);
                     self.item_without_parens(
                         m.span,
@@ -649,8 +890,7 @@ impl BodyInfer<'_> {
     }
 
     /// E4108 at `span`: `name`, a `kind`, is opened without the parentheses it has to have
-    /// (`[effect.with]`). Not for a handler member of a capability (`c.M`), whose parentheses the
-    /// syntax requires (E1101).
+    /// (`[effect.with]`).
     fn item_without_parens(&mut self, span: Span, name: impl AsRef<str>, kind: &'static str) {
         self.diags.push(Diagnostic {
             span: Some(span),
@@ -694,7 +934,7 @@ impl BodyInfer<'_> {
             _ => return None,
         };
         let effect = self.ty_table.bound_effect(owner)?;
-        let handler = self.current.filter(|_| self.in_handler());
+        let handler = self.self_handler;
         let implements = handler.and_then(|h| {
             self.sigs
                 .handler_effects(h)

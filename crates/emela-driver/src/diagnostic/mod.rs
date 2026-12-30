@@ -16,7 +16,7 @@ mod types;
 
 pub(crate) use resolve::why_not_tail;
 
-pub(crate) use types::{ENSURE_NOTE, OPTION_ERROR_OPERATORS_NOTE};
+pub(crate) use types::{DYN_HANDLER_NOTE, ENSURE_NOTE, OPTION_ERROR_OPERATORS_NOTE};
 
 /// The prefix of notes that are help.
 pub const HELP_PREFIX: &str = "help: ";
@@ -140,14 +140,9 @@ impl Diagnostic {
         self.severity == Severity::Error
     }
 
-    /// The code (E1xxx, or W1xxx for a warning) and English message come from emela-syntax.
+    /// The code (E1xxx) and English message come from emela-syntax.
     pub fn from_syntax(file: FileId, diagnostic: &emela_syntax::Diagnostic) -> Self {
-        let severity = if diagnostic.code.is_warning() {
-            Severity::Warning
-        } else {
-            Severity::Error
-        };
-        let out = Diagnostic::new(severity, &diagnostic.message)
+        let out = Diagnostic::error(&diagnostic.message)
             .with_code(diagnostic.code.as_str())
             .with_span(Span::new(file, diagnostic.range));
         use emela_syntax::DiagnosticCode::*;
@@ -157,6 +152,10 @@ impl Diagnostic {
         );
         let out = if feature {
             out.with_note(ENSURE_NOTE)
+        } else if diagnostic.code == DisabledDynHandler {
+            out.from_experimental_feature(emela_syntax::DYN_HANDLER)
+        } else if matches!(diagnostic.code, DisabledScopedWith | ScopedWithWithoutRest) {
+            out.from_experimental_feature(emela_syntax::SCOPED_WITH)
         } else if matches!(diagnostic.code, MarkupText | MarkupUnclosed | MarkupName) {
             out.from_experimental_feature(emela_syntax::MARKUP)
         } else {
@@ -164,14 +163,18 @@ impl Diagnostic {
         };
         match &diagnostic.help {
             Some(help) => out.with_help(help),
-            None if diagnostic.code == DisabledEnsure => {
-                let feature = emela_syntax::ENSURE;
+            None => {
+                let feature = match diagnostic.code {
+                    DisabledEnsure => emela_syntax::ENSURE,
+                    DisabledDynHandler => emela_syntax::DYN_HANDLER,
+                    DisabledScopedWith => emela_syntax::SCOPED_WITH,
+                    _ => return out,
+                };
                 out.with_help(format!(
                     "enable it with `{feature} = true` in the `[experimental]` of `Pome.toml`, \
                      or with `--experimental-{feature}`"
                 ))
             }
-            None => out,
         }
     }
 }

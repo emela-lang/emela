@@ -61,7 +61,8 @@ fn show[A, E](e: Exit[A, E]) -> String {
 }
 
 fn nap(ms: Int) -> () uses { Clock, Io } {
-  (use Clock).sleep(ms)
+  clock <- Clock
+  clock.sleep(ms)
   print("slept #{ms}")
 }
 
@@ -88,11 +89,12 @@ fn main() -> () uses { Async } {
     ),
   )
   # The releases run before attempt returns, from the inside.
+  name <- Name
   print(
     show(
       Exit.attempt(|| {
         with Res() {
-          print("body #{(use Name).name()}")
+          print("body #{name.name()}")
           panic("inside")
         }
       }),
@@ -147,7 +149,8 @@ fn main() -> () uses { Async } {
     print(
       show(
         Exit.attempt(|| {
-          (use Tick).tick()
+          tick <- Tick
+          tick.tick()
           boom()
         }),
       ),
@@ -181,7 +184,7 @@ fn main() -> () uses { Async } {
           Exit.attempt(|| {
             with Res() {
               nap(10)
-              print("woke #{(use Name).name()}")
+              print("woke #{name.name()}")
               panic("after sleep")
             }
           }),

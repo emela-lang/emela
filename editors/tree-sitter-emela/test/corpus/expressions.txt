@@ -47,7 +47,7 @@ fn f() {
   finished = Todo(done: True, ..todo)
   List.map(xs, |(a, b): (Int, Int)| a + b)
   Http.Client.get(url)
-  (use Clock).sleep(1000)
+  clock.sleep(1000)
 }
 
 ---
@@ -110,10 +110,7 @@ fn f() {
           (identifier)))
       (call_expression
         (field_expression
-          (parenthesized_expression
-            (use_expression
-              (type_reference
-                (type_identifier))))
+          (identifier)
           (identifier))
         (arguments
           (integer))))))
@@ -709,11 +706,11 @@ fn f(db_url: String) {
                 (identifier)
                 (identifier)))))
         (with_item
+          (type_reference
+            (type_identifier))
           (supply
             (type_reference
-              (type_identifier)))
-          (type_reference
-            (type_identifier)))
+              (type_identifier))))
         (block
           (call_expression
             (identifier)
@@ -777,7 +774,6 @@ fn f() {
     1
   }
   ensure if a { b } else { c } instead { 2 }
-  ensure instead instead { 3 }
   y
 }
 
@@ -832,25 +828,21 @@ fn f() {
             (identifier)))
         (block
           (integer)))
-      (ensure_statement
-        (identifier)
-        (block
-          (integer)))
       (identifier))))
 
 ==================
-The names ensure and instead
+Scoped with
 ==================
-fn ensure(instead: Bool) {
-  ensure = f(ensure: 1, instead: 2)
-  ensure <- Logger
-  ensure(instead)
-  ensure(instead).then(|x| { x })
-  ensure == if instead { a } else { b }
-  ensure - 1
-  ensure match { ensure -> ensure }
-  x.ensure
-  instead
+fn f(scoped: Int) {
+  scoped with hits = State(0), ConsoleLogger
+  scoped with (
+    Audit by hits,
+    file = Files.Open(path), # why
+  )
+  scoped with Quiet,
+  scoped = scoped + 1
+  scoped
+  with Quiet { scoped }
 }
 
 ---
@@ -864,57 +856,156 @@ fn ensure(instead: Bool) {
         (type_reference
           (type_identifier))))
     (block
+      (scoped_with_statement
+        (with_item
+          (identifier)
+          (supply
+            (type_reference
+              (type_identifier))
+            (arguments
+              (integer))))
+        (with_item
+          (supply
+            (type_reference
+              (type_identifier)))))
+      (scoped_with_statement
+        (with_item
+          (type_reference
+            (type_identifier))
+          (identifier))
+        (with_item
+          (identifier)
+          (supply
+            (type_reference
+              (type_identifier)
+              (type_identifier))
+            (arguments
+              (identifier))))
+        (comment))
+      (scoped_with_statement
+        (with_item
+          (supply
+            (type_reference
+              (type_identifier)))))
       (binding
         (identifier)
-        (call_expression
+        (binary_expression
           (identifier)
-          (arguments
-            (named_argument
-              (identifier)
-              (integer))
-            (named_argument
-              (identifier)
-              (integer)))))
-      (effect_alias
-        (identifier)
-        (type_reference
-          (type_identifier)))
-      (call_expression
-        (identifier)
-        (arguments
-          (identifier)))
-      (call_expression
-        (field_expression
+          (integer)))
+      (identifier)
+      (with_expression
+        (with_item
+          (supply
+            (type_reference
+              (type_identifier))))
+        (block
+          (identifier))))))
+
+==================
+ensure is not a name
+:error
+==================
+fn f(ensure: Bool) {
+  1
+}
+
+---
+
+==================
+instead is not a name
+:error
+==================
+fn f() {
+  x = instead
+  x
+}
+
+---
+
+==================
+`Self` as a value
+==================
+
+handler Fixed(n: Int): Store {
+  init(n: Int) {
+    fixed = Self(n:)
+    keep(fixed, Self)
+  }
+}
+
+---
+
+(source_file
+  (handler_declaration
+    name: (type_identifier)
+    fields: (field_list
+      (field
+        name: (identifier)
+        type: (type_reference
+          name: (type_identifier))))
+    effect: (type_reference
+      name: (type_identifier))
+    body: (declaration_list
+      (handler_init
+        parameters: (parameters
+          (parameter
+            name: (identifier)
+            type: (type_reference
+              name: (type_identifier))))
+        body: (block
+          (binding
+            pattern: (identifier)
+            value: (call_expression
+              function: (type_identifier)
+              arguments: (arguments
+                (named_argument
+                  name: (identifier)))))
           (call_expression
-            (identifier)
-            (arguments
-              (identifier)))
-          (identifier))
-        (arguments
-          (lambda
-            (lambda_parameters
-              (lambda_parameter
-                (identifier)))
-            (block
-              (identifier)))))
-      (binary_expression
-        (identifier)
-        (if_expression
-          (identifier)
-          (block
-            (identifier))
-          (block
-            (identifier))))
-      (binary_expression
-        (identifier)
-        (integer))
-      (match_expression
-        (identifier)
-        (match_arms
-          (match_arm
-            (identifier)
-            (identifier))))
-      (field_expression
-        (identifier)
-        (identifier))
-      (identifier))))
+            function: (identifier)
+            arguments: (arguments
+              (identifier)
+              (type_identifier))))))))
+
+==================
+`Self` as a type
+==================
+
+trait Merge {
+  fn merge(self, other: Self) -> Self fails Conflict
+  fn all(self, f: fn(Self) -> Self) -> List[Self]
+}
+
+---
+
+(source_file
+  (trait_declaration
+    name: (type_identifier)
+    body: (declaration_list
+      (function_declaration
+        name: (identifier)
+        parameters: (parameters
+          (parameter
+            (self))
+          (parameter
+            name: (identifier)
+            type: (self_type)))
+        return_type: (self_type)
+        (fails_clause
+          (type_reference
+            name: (type_identifier))))
+      (function_declaration
+        name: (identifier)
+        parameters: (parameters
+          (parameter
+            (self))
+          (parameter
+            name: (identifier)
+            type: (function_type
+              parameters: (parameter_types
+                (self_type))
+              return_type: (self_type))))
+        return_type: (generic_type
+          type: (type_reference
+            name: (type_identifier))
+          type_arguments: (type_arguments
+            (self_type)))))))

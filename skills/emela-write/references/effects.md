@@ -11,10 +11,11 @@ fn greet() {
 }
 ```
 
-- Not `Console.print_line(...)` (E2106) and not `(use Console).print_line(...)` (deprecated, W4401).
+- Not `Console.print_line(...)` (E2106) and not `(use Console).print_line(...)` (E4410: `use E` is a type, not an expression).
 - An effect with type parameters needs them: `state <- State[Int]` (E4008 otherwise).
 - Import the effect by name: `import Std.Console.{Console}`.
-- `name <- Effect` is not a value: only `name.op(...)` can be written. To pass the capability to a function or keep it in a closure that an external function calls, bind it: `with console = Console { show(console) }` (E4404 otherwise). It opens no new handler, and cannot leave the `with` (E4405).
+- To pass the capability to a function, write the name as an argument: `show(console)`, `show(to: console)`, `show(console:)` or `console |> show`. It is a capability for that call only: the result and the error of the call cannot hold it (E4405), and the call is not a tail call.
+- Anywhere else only `name.op(...)` and `name.op` can be written (E4404): not `x = name`, `[name]`, the initial value of a `loop`, or an argument of a `with` item. To use the capability there, or to keep it in a closure that an external function calls, bind it: `with console = Console { ... }`. It opens no new handler, and cannot leave the `with` (E4405).
 
 ## Declaring an effect and a handler
 
@@ -73,6 +74,7 @@ fn main() {
 ```
 
 - Several handlers in one `with`, separated by commas. A later handler for the same effect wins.
+- `X by S` provides only the effect or label X, from a handler (`Logger by FileLog(path: "a")`), an opened handler member, another effect or label (`Logger by Audit`), or a capability (`Logger by log`, `Logger by self.log`). A capability is not released at the end of that `with`. `effect Audit of Logger` declares a label, used by name (`audit <- Audit`); a capability of it has the type `use Logger`.
 - `with Process() { ... }` opens the system handlers a CLI needs (console, args, stdin, files, env, TCP, running other programs). `with Platform() { ... }` opens the ones that don't need a process.
 - `layer Name { H1 H2 }` names a bundle of handlers, opened as `with Name() { ... }`.
 - An item has parentheses when something is made or run for it, also without arguments: a handler with `init`, fields or `release` (`PrefixStore()`), a layer (`Process()`), a handler member (`Files.Scratch()`) and a built-in handler (`tasks = Tasks()`). A handler with only operations has none (`SystemConsole`; `SystemConsole()` is E4104). The same holds for the items of a layer and the right of `by`. Leaving the parentheses out is E4108.

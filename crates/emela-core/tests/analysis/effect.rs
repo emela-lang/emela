@@ -197,7 +197,8 @@ handler InstantClock: Clock {
 }
 
 fn nap() -> Int uses { Clock } {
-  (use Clock).sleep(1)
+  clock <- Clock
+  clock.sleep(1)
 }
 
 fn main() {
@@ -448,7 +449,10 @@ fn an_external_call_is_conservative_but_cannot_fail() {
         host,
         vec![],
         TypeId::UNIT,
-        emela_core::External { bindings: vec![] },
+        emela_core::External {
+            bindings: vec![],
+            pure: false,
+        },
     );
     let caller = m.declare("caller", false);
     m.define(
@@ -533,7 +537,7 @@ handler Asked: Ask {
 
 fn main() {
   with Asked {
-    h = use Ask
+    h <- Ask
     dbg(h.ask())
   }
 }

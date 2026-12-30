@@ -55,7 +55,7 @@ fn expressions(xs: List[Int]) {
   no_args = || 0
   assert x == 1
   fail Oops
-  with Logs { use Logs }
+  with Logs { logs() }
   else_if = if a { 1 } else if b { 2 } else { 3 }
   else_if_long = if a {
     1

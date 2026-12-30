@@ -1,0 +1,42 @@
+exit: 0
+--- stdout
+--- stderr
+"outer: by position"
+"outer: with a label"
+"outer: with the label alone"
+"outer: on the left of a pipe"
+"outer: only"
+"outer: 5 in a call on the right of a pipe"
+"outer: tag x"
+"outer: tag y"
+"it is 5"
+"outer: only"
+"outer: a function value"
+"outer: only"
+"outer: a"
+"outer: b"
+"outer: a"
+"outer: b"
+"same"
+"callee f"
+"outer: first"
+"outer: second"
+"outer: f first second"
+"outer: refused: no"
+"outer: 1"
+"outer: zero"
+0
+"outer: nested"
+0
+"inner: inside"
+"release inner"
+"outer: please, bow"
+"caller: from the caller"
+"release caller"
+"audit: a"
+"outer: b"
+"release audit"
+"release outer"
+3
+"3 s!!"
+3

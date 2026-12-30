@@ -20,12 +20,15 @@
 //!   provides is registered instead in a cell of that `with`, which runs it when the `with` ends,
 //!   before the release of its handlers.
 
-use emela_resolve::hir::{DefId, ExprId, Item, Res};
+use emela_resolve::hir::{DefId, ExprId, Item, MemberKind, Res};
 use emela_types::{Tag, Ty};
 
+use super::dynamic::RestMarks;
 use super::{Lowerer, direct, direct_marked, generic_call, is_stateful};
 use crate::intrinsics::Builtin;
-use crate::ir::{Arm, Callee, Expr, FnType, Lit, Local, OpDef, Pat, Type, TypeId, WithBind};
+use crate::ir::{
+    Arm, Callee, EffectId, Expr, FnType, Lit, Local, OpDef, Pat, Type, TypeId, WithBind,
+};
 
 impl Lowerer<'_> {
     /// The index in `EffectDef::ops` of the handler member `member` of `effect` (a label's are
@@ -39,11 +42,74 @@ impl Lowerer<'_> {
         Some(self.hir.effect_ops(effect).len() + pos)
     }
 
+    /// Whether `member` is a `dyn handler` member (`[effect.dyn-handler]`).
+    pub(super) fn is_dyn_member(&self, member: DefId) -> bool {
+        matches!(self.hir.item(member), Some(Item::Member(m)) if m.kind == MemberKind::Dyn)
+    }
+
+    /// Whether `member` has a second operation, for a `with` whose rest may suspend
+    /// (`lower/dynamic.rs`). They follow the operations of all members.
+    ///
+    /// None has where nothing in the program may suspend: opening a `dyn handler` in the setup of
+    /// the member would make a copy of it for a rest that may, which needs the scheduler.
+    pub(super) fn has_waiting_variant(&self, member: DefId) -> bool {
+        self.is_dyn_member(member)
+            && !member_suspends(self.hir, member)
+            && self.has_scheduler_source()
+    }
+
+    /// The index of the operation of `member` for a rest that may suspend, where `index` is
+    /// [`Self::member_index`].
+    pub(super) fn waiting_variant(&self, member: DefId, index: usize) -> usize {
+        if !self.has_waiting_variant(member) {
+            return index;
+        }
+        let effect = self.hir.defs[member].parent.expect("a member of an effect");
+        let members = self.hir.effect_members(effect);
+        let own = (members.iter().position(|&m| m == member)).expect("a member of the effect");
+        let before = (members[..own].iter())
+            .filter(|&&m| self.has_waiting_variant(m))
+            .count();
+        index - own + members.len() + before
+    }
+
+    /// The operations that implement `member` of the effect `tag`, whose IR effect is `effect`,
+    /// with their indices.
+    pub(super) fn member_ops(
+        &self,
+        tag: &Tag,
+        effect: EffectId,
+        member: DefId,
+    ) -> Vec<(usize, OpDef)> {
+        let Some(index) = self.member_index(tag.def, member) else {
+            return Vec::new();
+        };
+        let waiting = self.waiting_variant(member, index);
+        let ops = &self.module.effects[effect].ops;
+        std::iter::once(index)
+            .chain((waiting != index).then_some(waiting))
+            .map(|i| (i, ops[i].clone()))
+            .collect()
+    }
+
     /// The operation that opens `member`, for the effect `tag` (its type arguments as seen from
-    /// `ctx`, as in `EffectKey`).
-    pub(super) fn member_def(&mut self, member: DefId, tag: &Tag, ctx: Option<DefId>) -> OpDef {
-        let name = self.hir.defs[member].name.to_string();
-        let suspend = member_suspends(self.hir, member);
+    /// `ctx`, as in `EffectKey`). `waiting` is for its second operation
+    /// ([`Self::has_waiting_variant`]).
+    ///
+    /// That of a `dyn handler` member takes the rest of the `with` instead of returning a pair
+    /// (`lower/dynamic.rs`).
+    pub(super) fn member_def(
+        &mut self,
+        member: DefId,
+        tag: &Tag,
+        ctx: Option<DefId>,
+        waiting: bool,
+    ) -> OpDef {
+        let mut name = self.hir.defs[member].name.to_string();
+        if waiting {
+            name.push_str("$suspend");
+        }
+        let suspend = waiting || member_suspends(self.hir, member);
         let release = self.release_fn_ty(suspend);
         let Some(Ty::Fn(f)) = self
             .types
@@ -57,9 +123,24 @@ impl Lowerer<'_> {
             };
         };
         let outer = std::mem::replace(&mut self.current_def, ctx);
-        let params = f.params.iter().map(|t| self.ty(t)).collect();
+        let mut params: Vec<TypeId> = f.params.iter().map(|t| self.ty(t)).collect();
         let handler = self.ty(&f.ret);
         self.current_def = outer;
+        if self.is_dyn_member(member) {
+            let marks = RestMarks {
+                suspends: suspend,
+                fails: true,
+            };
+            params.push(self.rest_ty(handler, TypeId::UNIT, marks));
+            return OpDef {
+                name,
+                suspend,
+                type_params: 0,
+                params,
+                ret: TypeId::UNIT,
+                fails: true,
+            };
+        }
         let ret = self.module.tuple(vec![handler, release]);
         OpDef {
             name,
@@ -220,14 +301,24 @@ impl Lowerer<'_> {
 
     /// The implementation of the operation that opens `member` in the handler being lowered: a
     /// lambda that opens `inner` with its arguments and returns the pair (`[effect.handler]`).
+    ///
+    /// For a `dyn handler` member the lambda takes the rest of the `with` (`lower/dynamic.rs`).
     pub(super) fn member_impl(&mut self, inner: DefId, op: &OpDef) -> Expr {
+        let hir = self.hir;
+        if matches!(hir.item(inner), Some(Item::Handler(h)) if h.is_dyn()) {
+            return self.dyn_member_impl(inner, op);
+        }
         let params: Vec<Local> = op
             .params
             .iter()
             .map(|&t| self.module.local("x", t))
             .collect();
-        let args = params.iter().map(|&l| Expr::Var(l)).collect();
-        let (opened, suspends) = self.open_inner(inner, args);
+        let (opened, suspends) = if hir.sets_owner(inner).is_some() {
+            self.open_captured(inner, &params)
+        } else {
+            let args = params.iter().map(|&l| Expr::Var(l)).collect();
+            self.open_inner(inner, args)
+        };
         let ty = self.module.func(FnType {
             params: op.params.clone(),
             ret: op.ret,

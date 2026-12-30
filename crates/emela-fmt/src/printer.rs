@@ -429,6 +429,8 @@ impl Printer {
             // `instead` goes to the next line only after a trailing comment, and the instead
             // block breaks on its own (`[fmt.block]`).
             ENSURE_STMT => self.seq(node, |_, _| true),
+            // As the declaration of a handler: `provide` before the list of its items.
+            PROVIDE_EXPR => self.decl_seq(node),
             RET_TYPE | FAILS_CLAUSE | FAIL_EXPR | ASSERT_EXPR | FOR_EXPR | CAP_TYPE => {
                 self.seq(node, |_, _| true)
             }
@@ -455,7 +457,7 @@ impl Printer {
             IF_EXPR => self.if_chain(node).group(),
             MATCH_EXPR | ESCAPE_EXPR => self.arms_expr(node),
             MATCH_ARM_LIST => self.arm_list(node),
-            WITH_EXPR => self.with_expr(node),
+            WITH_EXPR | SCOPED_WITH => self.with_expr(node),
             LAMBDA_EXPR => self.lambda(node),
             MARKUP_ELEMENT | MARKUP_FRAGMENT => self.markup(node),
             MARKUP_HOLE => self.markup_hole(node),
@@ -559,3 +561,6 @@ fn display_width(s: &str) -> usize {
     render(&doc, HUGE);
     col.get()
 }
+
+#[cfg(test)]
+mod tests;

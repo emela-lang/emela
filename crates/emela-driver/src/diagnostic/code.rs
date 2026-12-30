@@ -182,20 +182,24 @@ pub const INNER_HANDLER_MISMATCH: &str = "E4011";
 pub const REPEATED_IN_HANDLER_HEAD: &str = "E4012";
 pub const UNUSED_HANDLER_PARAM: &str = "E4013";
 /// `[effect.handler]`: the name of a handler written for its value inside its own init, as a
-/// constructor or a record update. For an inner handler; for the others from 0.30.
+/// constructor or a record update.
 pub const HANDLER_NAME_AS_VALUE: &str = "E4014";
-/// `[effect.handler]`: a constructor pattern that names a handler. For an inner handler or a
-/// handler without a constructor; for the others from 0.30.
+/// `[effect.handler]`: a constructor pattern that names a handler.
 pub const HANDLER_NAME_PATTERN: &str = "E4015";
 /// Yield in the R of a release (`[effect.handler]`).
 pub const RELEASE_YIELDS: &str = "E4016";
 /// `[effect.handler]`: an implementation of an operation written `suspend fn`, with or without the
 /// parameter `resume`.
 pub const SUSPEND_IMPL: &str = "E4017";
-/// `[effect.handler]`: until 0.30, what E4014 reports from 0.30.
-pub const DEPRECATED_HANDLER_NAME_AS_VALUE: &str = "W4001";
-/// `[effect.handler]`: until 0.30, what E4015 reports from 0.30.
-pub const DEPRECATED_HANDLER_NAME_PATTERN: &str = "W4002";
+/// `[effect.dyn-handler]`: `provide` outside a provide position of a `dyn handler`.
+pub const MISPLACED_PROVIDE: &str = "E4018";
+/// `[effect.dyn-handler]`: a provide position without `provide` and not of type Never.
+pub const MISSING_PROVIDE: &str = "E4019";
+/// `[effect.dyn-handler]`: a second `release` in `provide`.
+pub const SECOND_RELEASE: &str = "E4020";
+/// `[effect.handler]`: an effect used by name in an operation of a static handler or in an inner
+/// handler, in a module that enables `dyn-handler`.
+pub const HANDLER_USES_BY_NAME: &str = "W4003";
 
 // E41xx: with, layers and handler members
 pub const HANDLER_CYCLE: &str = "E4101";
@@ -210,12 +214,12 @@ pub const HANDLER_ARGS_UNKNOWN: &str = "E4107";
 /// it has to have.
 pub const ITEM_WITHOUT_PARENS: &str = "E4108";
 
-// E42xx: effect labels
+// E42xx: effect labels and the items `X by S`
 pub const LABEL_BASE: &str = "E4201";
-pub const NOT_A_LABEL: &str = "E4202";
-pub const LABEL_MISMATCH: &str = "E4203";
-pub const LABEL_PROVIDED_TWICE: &str = "E4204";
-pub const UNUSED_LABEL_PROVIDER: &str = "W4201";
+// E4202 is retired (`[diag.list]`): an effect that is not a label, in an item of a `with`.
+pub const SOURCE_MISMATCH: &str = "E4203";
+pub const PROVIDED_TWICE: &str = "E4204";
+pub const UNUSED_PROVIDER: &str = "W4201";
 
 // E43xx: R, Immediate, Pure and suspension
 /// The R of a body or of a function value is not included in the R that the declaration,
@@ -236,8 +240,8 @@ pub const BOUND_TYPE_OUTSIDE_HANDLER: &str = "E4407";
 pub const CAPABILITY_ON_SET: &str = "E4408";
 /// The operation `join` of Tasks called through a capability (`[task.group]`).
 pub const JOIN_THROUGH_CAPABILITY: &str = "E4409";
-/// `[effect.use]`: `use E` written as an expression is deprecated.
-pub const DEPRECATED_USE: &str = "W4401";
+/// `[effect.use]`: `use E` is a type and cannot be written as an expression.
+pub const USE_EXPRESSION: &str = "E4410";
 
 // E50xx: `@external`
 pub const MISSING_EXTERNAL_TARGET: &str = "E5001";
@@ -277,5 +281,5 @@ pub const CC_FAILED: &str = "E9103";
 /// The profiler of `--profile` started but failed, or may not sample the program
 /// (`[cmd.profile]`).
 pub const PROFILER_FAILED: &str = "E9104";
-/// `EMELA_NODE` was read to choose the JS host (`[cmd.build]`).
-pub const NODE_ENV_DEPRECATED: &str = "W9101";
+// W9101 (`EMELA_NODE` was read to choose the JS host) is retired. Its number is not reused
+// (`[diag]`).

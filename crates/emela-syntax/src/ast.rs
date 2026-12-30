@@ -39,7 +39,7 @@ mod items;
 pub use items::{
     Annotation, ConstDecl, DeriveClause, EffectDecl, EffectLabel, EnumDecl, ErrorDecl, Field,
     FieldList, HandlerDecl, HandlerEffect, HasAttrs, ImplDecl, Import, Item, LayerDecl, MemberSig,
-    OpSig, Path, Supply, TraitDecl, TypeDecl, Variant,
+    OpSig, Path, ProvideExpr, Supply, TraitDecl, TypeDecl, Variant,
 };
 
 fn child<N: AstNode>(node: &SyntaxNode) -> Option<N> {
@@ -262,6 +262,7 @@ pub enum Stmt {
     EffectAlias(EffectAlias),
     LocalFn(LocalFn),
     Ensure(EnsureStmt),
+    ScopedWith(ScopedWith),
     Expr(Expr),
 }
 
@@ -272,6 +273,7 @@ impl Stmt {
             EFFECT_ALIAS => return Some(Stmt::EffectAlias(EffectAlias(node))),
             LOCAL_FN => return Some(Stmt::LocalFn(LocalFn(node))),
             ENSURE_STMT => return Some(Stmt::Ensure(EnsureStmt(node))),
+            SCOPED_WITH => return Some(Stmt::ScopedWith(ScopedWith(node))),
             _ => {}
         }
         Expr::cast(node).map(Stmt::Expr)
@@ -366,7 +368,7 @@ impl EnsureStmt {
     pub fn guard(&self) -> Option<SyntaxNode> {
         self.0.children().find(|n| n.kind() == MATCH_GUARD)
     }
-    /// The word `instead`. A LOWER_NAME without the feature `ensure`.
+    /// The word `instead`. A RESERVED_KW without the feature `ensure`.
     pub fn instead_token(&self) -> Option<SyntaxToken> {
         self.0
             .children_with_tokens()
@@ -389,6 +391,12 @@ impl EnsureStmt {
             .find(|n| n.kind() == ERROR && n.first_token().is_some_and(|t| t.kind() == COLON))
     }
 }
+
+ast_node!(
+    /// `scoped with hits = State(0)` (Experimental `scoped-with`, `[fn.block]`).
+    ScopedWith,
+    SCOPED_WITH
+);
 
 /// Only the main expressions are typed; the rest go in `Other`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -414,9 +422,8 @@ impl Expr {
             PATH_EXPR | UNDERSCORE_EXPR | UNIT_EXPR | PAREN_EXPR | TUPLE_EXPR | LIST_EXPR
             | REST_EXPR | FIELD_EXPR | PREFIX_EXPR | DIVERT_EXPR | REJOIN_EXPR | USE_EXPR
             | FAIL_EXPR | ASSERT_EXPR | MATCH_EXPR | WITH_EXPR | ESCAPE_EXPR | LAMBDA_EXPR
-            | LOOP_EXPR | FOR_EXPR | BREAK_EXPR | MARKUP_ELEMENT | MARKUP_FRAGMENT => {
-                Expr::Other(node)
-            }
+            | LOOP_EXPR | FOR_EXPR | BREAK_EXPR | PROVIDE_EXPR | MARKUP_ELEMENT
+            | MARKUP_FRAGMENT => Expr::Other(node),
             _ => return None,
         })
     }

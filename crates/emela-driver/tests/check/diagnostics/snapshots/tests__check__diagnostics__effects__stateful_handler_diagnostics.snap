@@ -21,42 +21,42 @@ error[E4006]: handler `NoInit` has fields but no `init`
    = help: add `init { ... }` that returns `Self(...)`
 
 error[E4102]: effect `Logger` is provided by both `Counter` and `Quiet` in layer `Loud`
-    ╭─[ main.emel:41:3 ]
+    ╭─[ main.emel:47:3 ]
     │
- 41 │   Quiet
+ 47 │   Quiet
     │   ──┬──  
     │     ╰──── 
 ────╯
    = help: keep one of them, or override it with `with Loud(), Quiet { ... }`
 
 error[E4102]: handler `Quiet` appears more than once in layer `Twice`
-    ╭─[ main.emel:44:22 ]
+    ╭─[ main.emel:50:22 ]
     │
- 44 │ layer Twice { Quiet, Quiet }
+ 50 │ layer Twice { Quiet, Quiet }
     │                      ──┬──  
     │                        ╰──── 
 ────╯
 
 error[E4103]: layers include each other: `LoopA` -> `LoopB` -> `LoopA`
-    ╭─[ main.emel:46:7 ]
+    ╭─[ main.emel:52:7 ]
     │
- 46 │ layer LoopA { LoopB() }
+ 52 │ layer LoopA { LoopB() }
     │       ──┬──  
     │         ╰──── 
 ────╯
 
 error[E4101]: handlers depend on each other: `HPing` -> `HPong` -> `HPing`
-    ╭─[ main.emel:51:3 ]
+    ╭─[ main.emel:57:3 ]
     │
- 51 │   HPing
+ 57 │   HPing
     │   ──┬──  
     │     ╰──── 
 ────╯
 
 error[E4005]: handler `Counter` can only be constructed in its own `init`
-    ╭─[ main.emel:55:13 ]
+    ╭─[ main.emel:61:13 ]
     │
- 55 │ fn make() { Counter(n: 1) }
+ 61 │ fn make() { Counter(n: 1) }
     │             ───┬───  
     │                ╰───── 
 ────╯

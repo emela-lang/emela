@@ -8,9 +8,9 @@ effect Log {
   fn log(msg: String) -> ()
 }
 
-# Labels of Log (issue #255).
+# Labels of Log (`[effect.label]`).
 effect Audit of Log
-effect Debug of Log default
+effect Debug of Log
 effect AuditA of Log
 effect AuditB of Log
 
@@ -35,43 +35,50 @@ handler Tagged(tag: String): Log {
   fn log(msg) { print("#{self.tag}: #{msg}") }
 }
 
-fn a() { (use Log).log("from a") }
+fn a() {
+  log <- Log
+  log.log("from a")
+}
 
-fn b() { (use Log).log("from b") }
+fn b() {
+  log <- Log
+  log.log("from b")
+}
 
 fn c() {
-  with Audit { a() }
-  with Debug { b() }
+  with Log by Audit { a() }
+  with Log by Debug { b() }
 }
 
 fn d() {
-  with Audit { a() }
+  with Log by Audit { a() }
 }
 
-# Two calls that share Audit are separated by plugging other labels into it.
+# Two calls that share Audit are separated by serving it with other labels.
 fn f() {
   with Audit by AuditA { c() }
   with Audit by AuditB { d() }
 }
 
 fn direct() {
-  log = use Audit
+  log <- Audit
   List.each(["x", "y"], log.log)
-  (use Debug).log("direct debug")
+  debug <- Debug
+  debug.log("direct debug")
 }
 
 fn main() {
-  # Debug falls back to the Log provided by PrintLog.
-  with PrintLog, Audit by AuditLog { c() }
-  # Debug plugged explicitly; Audit merged back into Log.
+  # The Log of PrintLog serves Debug.
+  with PrintLog, Audit by AuditLog, Debug by Log { c() }
+  # Audit merged back into Log.
   with PrintLog, Audit by Log, Debug by Tagged() { c() }
-  with PrintLog, AuditA by AuditLog, AuditB by Log { f() }
-  with PrintLog, Audit by AuditLog { direct() }
-  # The innermost Log is the fallback of Debug.
+  with PrintLog, AuditA by AuditLog, AuditB by Log, Debug by Log { f() }
+  with PrintLog, Audit by AuditLog, Debug by Log { direct() }
+  # The Log of the same with serves Debug, not the outer one.
   with PrintLog, Audit by AuditLog {
-    with Tagged() { c() }
+    with Tagged(), Debug by Log { c() }
   }
-  # Each State.run provides a State[Int]; plugging it into a label keeps the two apart.
+  # Each State.run provides a State[Int]; serving a label with it keeps the two apart.
   (_, misses) = State.run(0, || {
     with Misses by State[Int] {
       (counts, hits) = State.run(0, || with Hits by State[Int] { tally() })
@@ -88,12 +95,16 @@ effect Hits of State[Int]
 effect Misses of State[Int]
 
 fn count(hit: Bool) {
-  if hit { (use Hits).update(|n| n + 1) } else { (use Misses).update(|n| n + 1) }
+  hits <- Hits
+  misses <- Misses
+  if hit { hits.update(|n| n + 1) } else { misses.update(|n| n + 1) }
 }
 
 fn tally() -> (Int, Int) uses { Hits, Misses } {
   count(True)
   count(False)
   count(True)
-  ((use Hits).get(), (use Misses).get())
+  hits <- Hits
+  misses <- Misses
+  (hits.get(), misses.get())
 }

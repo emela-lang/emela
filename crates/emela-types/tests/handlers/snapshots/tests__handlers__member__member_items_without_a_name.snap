@@ -10,5 +10,5 @@ by_capability: fn(use Files) -> Int fails Missing uses { fs }
   fs: use Files
 by_label: fn() -> Int fails Missing uses { Audit }
 several: fn() -> Int uses { Db }
-with_default: fn() -> Int fails Missing uses { Files }
+not_the_label: fn() -> Int fails Missing uses { Files, Traced }
 provided_here: fn() -> Int

@@ -24,15 +24,20 @@ type Point(x: Int, y: Int)
 type Mixed(n: Int, f: Float)
 type Pair(left: Point, right: Point)
 
+fn dyn_int(n: Int) -> Int {
+  if n == 0 { 0 } else { 1 + dyn_int(n - 1) }
+}
+
 fn main() {
-  p = Point(x: 1, y: 2)
+  one = dyn_int(1)
+  p = Point(x: one, y: one + 1)
   dbg(p.x + p.y)
-  m = Mixed(n: 41, f: 1.5)
+  m = Mixed(n: 40 + one, f: 1.5)
   dbg(m.n)
   dbg(m.f)
-  pair = Pair(left: Point(x: 3, y: 4), right: Point(x: 5, y: 6))
+  pair = Pair(left: Point(x: 2 + one, y: 4), right: Point(x: 5, y: 6))
   dbg(pair.left.x + pair.right.y)
-  q = if p.x == 1 { Point(x: 10, y: 20) } else { Point(x: 30, y: 40) }
+  q = if p.x == 1 { Point(x: 9 + one, y: 20) } else { Point(x: 30, y: 40) }
   dbg(q.x + q.y)
   v = p match { Point(x:, y:) -> x * 100 + y }
   dbg(v)

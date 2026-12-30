@@ -3,7 +3,7 @@
 //!
 //! Each item instantiates the handler's type parameters with fresh type variables, once, at the
 //! item. They are unified with the type arguments written after the handler, with the arguments
-//! of init, with the underlying effect of the label left of `by`, and, by the ordinary rules,
+//! of init, with the effect left of `by` or the underlying effect of the label there, and, by the ordinary rules,
 //! with how a name bound to the item is used. The R of the body and the requirements of the
 //! other items of the same `with` unify with the effects the item provides when they are
 //! removed (`BodyInfer::subtract`), as for `State.run`.
@@ -26,7 +26,8 @@ use rustc_hash::FxHashSet;
 use smol_str::SmolStr;
 
 use super::BodyInfer;
-use crate::decl::layer::{ArgsSource, Entry, Insts, Supplier, handler_tags};
+use crate::decl::layer::{ArgsSource, Entry, Insts, Served, Supplier};
+use crate::decl::lower::has_missing_arg;
 use crate::diagnostic::{Diagnostic, DiagnosticKind, HandlerArgsReason};
 use crate::ty::{Row, RowElem, Tag, Ty, TyVar};
 
@@ -48,13 +49,16 @@ pub(crate) struct ItemInst {
     pub(crate) in_layer: bool,
     /// The generator that a `for` makes ([`WithItem::of_for`]).
     pub(crate) of_for: bool,
-    /// E4107 has been reported for it.
+    /// E4107 has been reported for it, or the syntax error of a type argument that could not be
+    /// read, which stands for it.
     pub(crate) reported: bool,
     /// The handler member that the item opens, once it is found
     /// ([`crate::decl::layer::OpenedMember`]).
     pub(crate) member: Option<crate::decl::layer::OpenedMember>,
     /// The effect or the label whose provider the item binds (`x = E`, `[effect.with]`).
     pub(crate) bound: Option<Tag>,
+    /// What an item `X by S` provides and with what (`[effect.label]`).
+    pub(crate) served: Option<Served>,
 }
 
 /// The place of `A` in `Generator[Y, I, A, E, R]` (`[api.std.generator]`).
@@ -83,15 +87,18 @@ impl BodyInfer<'_> {
         if params.is_empty() && written.is_empty() {
             return ItemInst::default();
         }
+        let missing = has_missing_arg(program, written);
         if written.len() != params.len() && !written.is_empty() {
-            self.diags.push(Diagnostic {
-                span: Some(span),
-                kind: DiagnosticKind::WrongTypeArgCount {
-                    name: program.defs[def].name.clone(),
-                    expected: params.len(),
-                    found: written.len(),
-                },
-            });
+            if !missing {
+                self.diags.push(Diagnostic {
+                    span: Some(span),
+                    kind: DiagnosticKind::WrongTypeArgCount {
+                        name: program.defs[def].name.clone(),
+                        expected: params.len(),
+                        found: written.len(),
+                    },
+                });
+            }
             for (i, &t) in written.iter().enumerate() {
                 if self.ty_table.set_kind(def, i).is_none()
                     && !matches!(
@@ -146,9 +153,12 @@ impl BodyInfer<'_> {
             owner: self.current,
             in_layer,
             of_for: false,
-            reported: false,
+            // What a type argument that could not be read leaves open is not E4107 on top of the
+            // syntax error.
+            reported: missing,
             member: None,
             bound: None,
+            served: None,
         }
     }
 
@@ -284,22 +294,6 @@ impl BodyInfer<'_> {
         Row::var(v)
     }
 
-    /// Unifies the effect of the handler with type parameters on the right of `by` that serves
-    /// the label `label` with the underlying effect of the label (`[effect.label]`). A label has
-    /// no type parameters, so its underlying effect fits in one way only.
-    pub(super) fn unify_with_label(&mut self, label: Res, inst: &ItemInst) {
-        let (Res::Def(label), Some(handler)) = (label, inst.handler) else {
-            return;
-        };
-        let Some(base) = self.sigs.label_base(label).cloned() else {
-            return;
-        };
-        let tags = handler_tags(self.sigs, self.ty_table, handler, &inst.args);
-        if let Some(tag) = tags.iter().find(|t| t.def == base.def) {
-            self.ctx.same_tag(tag, &base);
-        }
-    }
-
     /// Whether the type arguments of `inst` contain no type variable.
     pub(super) fn inst_known(&mut self, inst: &ItemInst) -> bool {
         inst.args.iter().all(|t| {
@@ -318,7 +312,7 @@ impl BodyInfer<'_> {
             return;
         };
         for (i, inst) in insts.iter().enumerate() {
-            if inst.args.is_empty() || inst.determined || bound_item(entries, i) {
+            if inst.args.is_empty() || inst.determined || inst.reported || bound_item(entries, i) {
                 continue;
             }
             let own: Vec<Tag> = entries
@@ -336,6 +330,7 @@ impl BodyInfer<'_> {
                 let name = match &other.supplier {
                     Supplier::Handler(h) => self.program.defs[*h].name.clone(),
                     Supplier::Effect(t) => self.program.defs[t.def].name.clone(),
+                    Supplier::Cap(cap) => crate::decl::layer::cap_as_written(self.program, *cap),
                     Supplier::Member { item, .. } => match &self.program.exprs[expr].kind {
                         emela_resolve::hir::ExprKind::With { handlers, .. } => {
                             crate::decl::layer::member_as_written(self.program, &handlers[*item])
@@ -478,9 +473,6 @@ impl BodyInfer<'_> {
                     *t = self.ctx.resolve(t);
                 }
             }
-            for (tag, _) in &mut info.defaults {
-                *tag = tag.map_args(|t| self.ctx.resolve(t));
-            }
         }
         self.with_handlers = infos;
     }
@@ -511,10 +503,16 @@ impl BodyInfer<'_> {
         });
     }
 
-    /// `State[Int]`, for diagnostics.
-    fn show_tag(&mut self, tag: &Tag) -> SmolStr {
+    /// `State[Int]`, for diagnostics in the definition being inferred.
+    pub(super) fn show_tag(&mut self, tag: &Tag) -> SmolStr {
+        self.show_tag_in(tag, self.current)
+    }
+
+    /// `State[Int]`, with the names of the type parameters of the definition `owner`.
+    pub(super) fn show_tag_in(&mut self, tag: &Tag, owner: Option<DefId>) -> SmolStr {
+        let params = owner.map(|d| self.def_params(d)).unwrap_or_default();
         let row = self.ctx.resolve_row(&Row::of_tag(tag.clone()));
-        row.display_effects(&self.ty_table.cons, &[])
+        row.display_effects(&self.ty_table.cons, &params)
             .to_string()
             .into()
     }
@@ -524,7 +522,7 @@ impl BodyInfer<'_> {
 /// [`crate::decl::layer::with_entries`].
 ///
 /// They are read without following unification: those that the written type arguments, the
-/// arguments of init or the label left of `by` determine are already the types they resolve to
+/// arguments of init or the left of `by` determine are already the types they resolve to
 /// ([`BodyInfer::freeze`]), so that whether an item overrides another compares them as types.
 /// Those left as type variables differ from every other type, and an item with them does not
 /// override another (E4107 when it could, [`BodyInfer::check_item_overrides`]); the effects
@@ -584,6 +582,11 @@ impl ItemsInsts<'_> {
             .items
             .get(expr)
             .map(|insts| insts.iter().map(|i| i.bound.clone()).collect())
+            .unwrap_or_default();
+        insts.served = self
+            .items
+            .get(expr)
+            .map(|insts| insts.iter().map(|i| i.served.clone()).collect())
             .unwrap_or_default();
         insts.with_layer_caps = self.with_layer_caps.get(expr).cloned().unwrap_or_default();
         insts

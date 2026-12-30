@@ -1,0 +1,16 @@
+---
+source: crates/emela-resolve/tests/resolve.rs
+expression: "diagnostics(&[(\"main.emel\",\nr##\"effect Log {\n  fn info(msg: String) -> ()\n}\neffect Audit of Log\neffect Hits of Pair[Int]\neffect Pair[A] {\n  fn get() -> A\n}\nhandler Quiet: Log {\n  fn info(msg) { () }\n}\n\nfn alone() {\n  with Log { () }\n  with Quiet, Audit { () }\n  with Hits { () }\n  with Async { () }\n}\n\nfn host() {\n  with Async by Quiet { () }\n  with Io by Quiet { () }\n  with External by Quiet { () }\n}\n\nfn types(a: use Audit, h: use Hits, b: use Log + Audit) -> Audit { () }\n\nfn aliases(log: use Log) {\n  a <- Audit\n  with b = Audit {\n    with Log by a { b.info(\"a\") }\n    with c = Audit { c.info(\"a\") }\n  }\n}\n\"##,)])"
+---
+error src/main.emel@190..193 `Log`: expected handler or layer, found effect `Log`
+error src/main.emel@215..220 `Audit`: expected handler or layer, found label `Audit`
+error src/main.emel@235..239 `Hits`: expected handler or layer, found label `Hits`
+error src/main.emel@254..259 `Async`: expected handler or layer, found host effect `Async`
+error src/main.emel@289..294 `Async`: expected an effect or a label, found host effect `Async`
+error src/main.emel@318..320 `Io`: expected an effect or a label, found host effect `Io`
+error src/main.emel@344..352 `External`: expected an effect or a label, found effect `External`
+error src/main.emel@388..393 `Audit`: expected an effect, found label `Audit`
+error src/main.emel@402..406 `Hits`: expected an effect, found label `Hits`
+error src/main.emel@421..426 `Audit`: expected an effect, found label `Audit`
+error src/main.emel@431..436 `Audit`: effect `Audit` cannot be used as a type
+error src/main.emel@520..521 `a`: `a` is an effect alias, not a value: only `a.op(...)`, `a.op` and an argument `f(a)` can be written

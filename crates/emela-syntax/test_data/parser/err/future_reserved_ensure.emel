@@ -1,0 +1,23 @@
+# Without the feature `ensure`, `ensure` and `instead` are reserved words of [kw.future]: where
+# they are not the words of an ensure statement, they have the errors of the other words.
+import Lib.{instead}
+
+type Box(ensure: Bool)
+
+fn ensure(a: Bool) -> Bool {
+  a
+}
+
+fn parameter(instead: Bool) -> Bool {
+  True
+}
+
+fn uses_of_the_words(box: Box) -> Int {
+  x = instead
+  y = box.ensure
+  ensure(x)
+  ensure = x
+  ensure == x
+  ensure
+  1
+}

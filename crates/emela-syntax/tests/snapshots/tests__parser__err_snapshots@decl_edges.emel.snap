@@ -1,9 +1,9 @@
 ---
 source: crates/emela-syntax/tests/parser.rs
-expression: parse(&src).debug_dump()
+expression: parse_input(&src).debug_dump()
 input_file: crates/emela-syntax/test_data/parser/err/decl_edges.emel
 ---
-ROOT@0..358
+ROOT@0..357
   COMMENT@0..32 "# 宣言の頭と要素の境界"
   NEWLINE@32..33 "\n"
   IMPORT@33..44
@@ -131,8 +131,8 @@ ROOT@0..358
       R_BRACE@205..206 "}"
   NEWLINE@206..207 "\n"
   WHITESPACE@207..209 "  "
-  ERROR@209..227
-    ERROR@209..227
+  ERROR@209..226
+    ERROR@209..226
       LOWER_NAME@209..213 "init"
       L_BRACK@213..214 "["
       UPPER_NAME@214..215 "A"
@@ -140,118 +140,118 @@ ROOT@0..358
       WHITESPACE@216..217 " "
       L_BRACE@217..218 "{"
       WHITESPACE@218..219 " "
-      TYPE_NAME@219..224 "Fixed"
-      WHITESPACE@224..225 " "
-      R_BRACE@225..226 "}"
-      NEWLINE@226..227 "\n"
-  WHITESPACE@227..229 "  "
-  FN_DECL@229..243
-    FN_KW@229..231 "fn"
-    WHITESPACE@231..232 " "
-    LOWER_NAME@232..235 "now"
-    PARAM_LIST@235..237
-      L_PAREN@235..236 "("
-      R_PAREN@236..237 ")"
-    WHITESPACE@237..238 " "
-    BLOCK_EXPR@238..243
-      L_BRACE@238..239 "{"
-      WHITESPACE@239..240 " "
-      LITERAL@240..241
-        INT@240..241 "0"
-      WHITESPACE@241..242 " "
-      R_BRACE@242..243 "}"
-  NEWLINE@243..244 "\n"
-  ERROR@244..246
-    ERROR@244..246
-      R_BRACE@244..245 "}"
-      NEWLINE@245..246 "\n"
-  FN_DECL@246..270
-    FN_KW@246..248 "fn"
-    WHITESPACE@248..249 " "
-    LOWER_NAME@249..250 "f"
-    PARAM_LIST@250..252
-      L_PAREN@250..251 "("
-      R_PAREN@251..252 ")"
-    WHITESPACE@252..253 " "
-    RET_TYPE@253..259
-      THIN_ARROW@253..255 "->"
-      WHITESPACE@255..256 " "
-      PATH_TYPE@256..259
-        PATH@256..259
-          TYPE_NAME@256..259 "Int"
-    WHITESPACE@259..260 " "
-    FAILS_CLAUSE@260..270
-      LOWER_NAME@260..265 "fails"
-      WHITESPACE@265..266 " "
-      ERROR_SET@266..270
-        PATH@266..270
-          TYPE_NAME@266..270 "Http"
-  ERROR@270..289
-    DOT@270..271 "."
-    LOWER_NAME@271..272 "x"
-    WHITESPACE@272..273 " "
-    PIPE@273..274 "|"
-    WHITESPACE@274..275 " "
-    TYPE_NAME@275..282 "Refused"
-    WHITESPACE@282..283 " "
-    L_BRACE@283..284 "{"
-    WHITESPACE@284..285 " "
-    INT@285..286 "1"
-    WHITESPACE@286..287 " "
-    R_BRACE@287..288 "}"
-    NEWLINE@288..289 "\n"
-  FN_DECL@289..324
-    FN_KW@289..291 "fn"
-    WHITESPACE@291..292 " "
-    LOWER_NAME@292..293 "g"
-    PARAM_LIST@293..295
-      L_PAREN@293..294 "("
-      R_PAREN@294..295 ")"
-    WHITESPACE@295..296 " "
-    RET_TYPE@296..302
-      THIN_ARROW@296..298 "->"
-      WHITESPACE@298..299 " "
-      PATH_TYPE@299..302
-        PATH@299..302
-          TYPE_NAME@299..302 "Int"
-    WHITESPACE@302..303 " "
-    FAILS_CLAUSE@303..318
-      LOWER_NAME@303..308 "fails"
-      WHITESPACE@308..309 " "
-      ERROR_SET@309..318
-        PIPE@309..310 "|"
-        WHITESPACE@310..311 " "
-        PATH@311..318
-          TYPE_NAME@311..318 "Refused"
-    WHITESPACE@318..319 " "
-    BLOCK_EXPR@319..324
-      L_BRACE@319..320 "{"
-      WHITESPACE@320..321 " "
-      LITERAL@321..322
-        INT@321..322 "1"
-      WHITESPACE@322..323 " "
-      R_BRACE@323..324 "}"
-  NEWLINE@324..325 "\n"
-  IMPORT@325..336
-    IMPORT_KW@325..331 "import"
-    WHITESPACE@331..332 " "
-    PATH@332..336
-      TYPE_NAME@332..336 "Data"
-  ERROR@336..338
-    DOT@336..337 "."
-    NEWLINE@337..338 "\n"
-  IMPORT@338..349
-    IMPORT_KW@338..344 "import"
-    WHITESPACE@344..345 " "
-    PATH@345..349
-      TYPE_NAME@345..349 "Data"
-  WHITESPACE@349..350 " "
-  ERROR@350..358
-    LOWER_NAME@350..351 "x"
-    L_BRACE@351..352 "{"
-    TYPE_NAME@352..356 "Json"
-    R_BRACE@356..357 "}"
-    NEWLINE@357..358 "\n"
+      SELF_TYPE_KW@219..223 "Self"
+      WHITESPACE@223..224 " "
+      R_BRACE@224..225 "}"
+      NEWLINE@225..226 "\n"
+  WHITESPACE@226..228 "  "
+  FN_DECL@228..242
+    FN_KW@228..230 "fn"
+    WHITESPACE@230..231 " "
+    LOWER_NAME@231..234 "now"
+    PARAM_LIST@234..236
+      L_PAREN@234..235 "("
+      R_PAREN@235..236 ")"
+    WHITESPACE@236..237 " "
+    BLOCK_EXPR@237..242
+      L_BRACE@237..238 "{"
+      WHITESPACE@238..239 " "
+      LITERAL@239..240
+        INT@239..240 "0"
+      WHITESPACE@240..241 " "
+      R_BRACE@241..242 "}"
+  NEWLINE@242..243 "\n"
+  ERROR@243..245
+    ERROR@243..245
+      R_BRACE@243..244 "}"
+      NEWLINE@244..245 "\n"
+  FN_DECL@245..269
+    FN_KW@245..247 "fn"
+    WHITESPACE@247..248 " "
+    LOWER_NAME@248..249 "f"
+    PARAM_LIST@249..251
+      L_PAREN@249..250 "("
+      R_PAREN@250..251 ")"
+    WHITESPACE@251..252 " "
+    RET_TYPE@252..258
+      THIN_ARROW@252..254 "->"
+      WHITESPACE@254..255 " "
+      PATH_TYPE@255..258
+        PATH@255..258
+          TYPE_NAME@255..258 "Int"
+    WHITESPACE@258..259 " "
+    FAILS_CLAUSE@259..269
+      LOWER_NAME@259..264 "fails"
+      WHITESPACE@264..265 " "
+      ERROR_SET@265..269
+        PATH@265..269
+          TYPE_NAME@265..269 "Http"
+  ERROR@269..288
+    DOT@269..270 "."
+    LOWER_NAME@270..271 "x"
+    WHITESPACE@271..272 " "
+    PIPE@272..273 "|"
+    WHITESPACE@273..274 " "
+    TYPE_NAME@274..281 "Refused"
+    WHITESPACE@281..282 " "
+    L_BRACE@282..283 "{"
+    WHITESPACE@283..284 " "
+    INT@284..285 "1"
+    WHITESPACE@285..286 " "
+    R_BRACE@286..287 "}"
+    NEWLINE@287..288 "\n"
+  FN_DECL@288..323
+    FN_KW@288..290 "fn"
+    WHITESPACE@290..291 " "
+    LOWER_NAME@291..292 "g"
+    PARAM_LIST@292..294
+      L_PAREN@292..293 "("
+      R_PAREN@293..294 ")"
+    WHITESPACE@294..295 " "
+    RET_TYPE@295..301
+      THIN_ARROW@295..297 "->"
+      WHITESPACE@297..298 " "
+      PATH_TYPE@298..301
+        PATH@298..301
+          TYPE_NAME@298..301 "Int"
+    WHITESPACE@301..302 " "
+    FAILS_CLAUSE@302..317
+      LOWER_NAME@302..307 "fails"
+      WHITESPACE@307..308 " "
+      ERROR_SET@308..317
+        PIPE@308..309 "|"
+        WHITESPACE@309..310 " "
+        PATH@310..317
+          TYPE_NAME@310..317 "Refused"
+    WHITESPACE@317..318 " "
+    BLOCK_EXPR@318..323
+      L_BRACE@318..319 "{"
+      WHITESPACE@319..320 " "
+      LITERAL@320..321
+        INT@320..321 "1"
+      WHITESPACE@321..322 " "
+      R_BRACE@322..323 "}"
+  NEWLINE@323..324 "\n"
+  IMPORT@324..335
+    IMPORT_KW@324..330 "import"
+    WHITESPACE@330..331 " "
+    PATH@331..335
+      TYPE_NAME@331..335 "Data"
+  ERROR@335..337
+    DOT@335..336 "."
+    NEWLINE@336..337 "\n"
+  IMPORT@337..348
+    IMPORT_KW@337..343 "import"
+    WHITESPACE@343..344 " "
+    PATH@344..348
+      TYPE_NAME@344..348 "Data"
+  WHITESPACE@348..349 " "
+  ERROR@349..357
+    LOWER_NAME@349..350 "x"
+    L_BRACE@350..351 "{"
+    TYPE_NAME@351..355 "Json"
+    R_BRACE@355..356 "}"
+    NEWLINE@356..357 "\n"
 error[E1109]@45..46: expected newline after declaration
 error[E1101]@64..65: expected `:`
 error[E1101]@71..74: expected `:`
@@ -259,11 +259,11 @@ error[E1102]@103..104: expected type
 error[E1109]@141..142: expected newline or `}` after item
 error[E1101]@190..197: expected `init`, `release`, operation (`fn`) or inner handler (`handler`)
 error[E1102]@209..213: expected declaration
-error[E1102]@244..245: expected declaration
-error[E1204]@249..250: a function without a body must be `@external`
-error[E1109]@270..271: expected newline after declaration
-error[E1102]@309..310: expected type
-error[E1201]@325..331: imports must come before declarations
-error[E1109]@336..337: expected newline after declaration
-error[E1201]@338..344: imports must come before declarations
-error[E1109]@350..351: expected newline after declaration
+error[E1102]@243..244: expected declaration
+error[E1204]@248..249: a function without a body must be `@external`
+error[E1109]@269..270: expected newline after declaration
+error[E1102]@308..309: expected type
+error[E1201]@324..330: imports must come before declarations
+error[E1109]@335..336: expected newline after declaration
+error[E1201]@337..343: imports must come before declarations
+error[E1109]@349..350: expected newline after declaration

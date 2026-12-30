@@ -285,13 +285,22 @@ impl Uses<'_> {
                     for (cap, _) in item.cap.iter().chain(&item.by_cap) {
                         self.expr(*cap, not_tail(NotTail::Used));
                     }
+                    if let Some(value) = item.by_value {
+                        self.expr(value, not_tail(NotTail::Used));
+                    }
                     for args in [&item.args, &item.by_init_args].into_iter().flatten() {
                         for arg in &args.args {
                             self.expr(arg.value, not_tail(NotTail::Argument));
                         }
                     }
                 }
-                self.expr(*body, not_tail(NotTail::WithBody));
+                let pos = match program.program.alias_argument(handlers) {
+                    Some((name, item)) => {
+                        Some((NotTail::AliasArgument(name.into()), item.span.range))
+                    }
+                    None => not_tail(NotTail::WithBody),
+                };
+                self.expr(*body, pos);
             }
             ExprKind::Lambda { body, .. } => self.expr(*body, not_tail(NotTail::Lambda)),
             _ => {

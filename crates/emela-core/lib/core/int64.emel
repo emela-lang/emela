@@ -1,5 +1,12 @@
 # Functions on Int64 (64-bit signed). Overflow wraps in two's complement (`[target.number]`).
 
+## The smallest Int64. A literal is checked as a positive number, so the minimum is written as a
+## difference, as for Int (`[lex.literal]`).
+pub const MIN: Int64 = 0 - 9223372036854775807 - 1
+
+## The largest Int64.
+pub const MAX: Int64 = 9223372036854775807
+
 ## Converts an Int to an Int64. Every Int is represented exactly.
 @intrinsic
 pub fn from_int(n: Int) -> Int64

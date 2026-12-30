@@ -50,7 +50,7 @@
 use emela_resolve::hir::{DefId, DefModule, ExprId, Span};
 use emela_types::{FnTy, Tag, Ty};
 
-use super::{Call, Lowerer, Target};
+use super::{Call, Lowerer, RestItem, Target};
 use crate::intrinsics::Builtin;
 use crate::ir::{
     Arm, Callee, CtorRef, EXIT_FAILURE, EXIT_SUCCESS, EffectId, EnumId, Expr, FiberOp, FnId,
@@ -151,7 +151,7 @@ impl FiberFn {
 }
 
 /// An item of a with that names `Tasks` or `Task.Background`, found while lowering the with.
-/// Its bind is a placeholder until [`Lowerer::wrap_task_items`] puts the rest of the with inside
+/// Its bind is a placeholder until [`Lowerer::wrap_rest_items`] puts the rest of the with inside
 /// the run-time scope.
 pub(super) struct TaskItem {
     /// The index of its placeholder in the binds of the with.
@@ -548,6 +548,12 @@ impl Lowerer<'_> {
         def.unwrap_or_else(|| panic!("no fn {name} in {SCHEDULER}"))
     }
 
+    /// Whether `Rootstock.Scheduler` is among the modules read. If it is not, nothing in the
+    /// program may suspend ([`may_need_scheduler`]).
+    pub(super) fn has_scheduler_source(&self) -> bool {
+        self.bundled_defs(SCHEDULER, "start").next().is_some()
+    }
+
     /// Makes the functions that the target calls ([`Scheduler`]), once something of the program
     /// may suspend or uses the scheduler. Returns whether it made them now, with bodies to lower.
     pub(super) fn add_scheduler(&mut self) -> bool {
@@ -593,27 +599,16 @@ impl Lowerer<'_> {
             .position(|o| o.name == "start")
     }
 
-    /// `with` binds and body, with the rest of the with after each of `items` put inside its
-    /// run-time scope (see the module documentation).
-    pub(super) fn wrap_task_items(
+    /// The run-time scope of the group or background `item`, with the rest of its with inside: the
+    /// binds `after` it, the later `items` and the body (see the module documentation).
+    pub(super) fn run_scope(
         &mut self,
-        mut binds: Vec<WithBind>,
+        item: &TaskItem,
+        after: Vec<WithBind>,
         body: Expr,
         ret: TypeId,
-        mut items: Vec<TaskItem>,
+        items: Vec<RestItem>,
     ) -> Expr {
-        if items.is_empty() {
-            return Expr::With {
-                binds,
-                body: Box::new(body),
-            };
-        }
-        let item = items.remove(0);
-        let after = binds.split_off(item.at + 1);
-        binds.pop();
-        for other in &mut items {
-            other.at -= item.at;
-        }
         let scope_ty = self.scheduler_ty("Scope");
         let scope = self.module.local("s", scope_ty);
         let on_failure = item
@@ -621,10 +616,10 @@ impl Lowerer<'_> {
             .as_ref()
             .map(|f| (self.module.local("on_failure", f.ty), f));
         let handler =
-            self.task_handler_value(&item, scope, on_failure.as_ref().map(|(l, f)| (*l, *f)));
+            self.task_handler_value(item, scope, on_failure.as_ref().map(|(l, f)| (*l, *f)));
         let mut inner = vec![WithBind::new(item.local, handler)];
         inner.extend(after);
-        let inner = self.wrap_task_items(inner, body, ret, items);
+        let inner = self.wrap_rest_items(inner, body, ret, items);
         // A function of `Rootstock.Scheduler` takes a function value of the language.
         let ev = self.ev_local();
         let inner_ty = self.module.func(FnType {
@@ -642,21 +637,14 @@ impl Lowerer<'_> {
             body: Box::new(inner),
             suspends: true,
         };
-        let run = self.scheduled_scope(&item, body, ret);
-        let run = match on_failure {
+        let run = self.scheduled_scope(item, body, ret);
+        match on_failure {
             Some((l, f)) => Expr::Let {
                 var: l,
                 value: Box::new(f.value.clone()),
                 body: Box::new(run),
             },
             None => run,
-        };
-        if binds.is_empty() {
-            return run;
-        }
-        Expr::With {
-            binds,
-            body: Box::new(run),
         }
     }
 

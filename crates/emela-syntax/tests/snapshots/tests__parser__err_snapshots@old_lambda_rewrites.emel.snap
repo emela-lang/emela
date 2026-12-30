@@ -344,12 +344,12 @@ ROOT@0..656
             L_BRACE@464..465 "{"
             WHITESPACE@465..466 " "
             ENSURE_STMT@466..488
-              LOWER_NAME@466..472 "ensure"
+              RESERVED_KW@466..472 "ensure"
               WHITESPACE@472..473 " "
               NAME_REF@473..474
                 LOWER_NAME@473..474 "x"
               WHITESPACE@474..475 " "
-              LOWER_NAME@475..482 "instead"
+              RESERVED_KW@475..482 "instead"
               WHITESPACE@482..483 " "
               BLOCK_EXPR@483..488
                 L_BRACE@483..484 "{"

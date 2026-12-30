@@ -106,12 +106,8 @@ fn prints_stdout() {
         "import { Defect } from \"./runtime/defect.mjs\";\nconsole.log(\"こんにちは\");\nconsole.error(\"to stderr\");\n",
         &[],
     );
-    // The programs may still write `use E` as an expression (W4401, deprecated).
     assert!(
-        analysis
-            .diagnostics
-            .iter()
-            .all(|d| matches!(d.code, Some(emela_driver::code::DEPRECATED_USE))),
+        analysis.diagnostics.is_empty(),
         "{:?}",
         analysis.diagnostics
     );
@@ -276,12 +272,8 @@ fn run_ir(name: &str, module: emela_core::Module) -> RunOutput {
         |_, _| {},
     );
     let _ = std::fs::remove_dir_all(&options.out_dir);
-    // The programs may still write `use E` as an expression (W4401, deprecated).
     assert!(
-        analysis
-            .diagnostics
-            .iter()
-            .all(|d| matches!(d.code, Some(emela_driver::code::DEPRECATED_USE))),
+        analysis.diagnostics.is_empty(),
         "{:?}",
         analysis.diagnostics
     );
@@ -352,6 +344,7 @@ fn bundled_files_are_written_next_to_the_output() {
                     name: "now".into(),
                 },
             }],
+            pure: false,
         },
     );
     let main = m.declare("main", true);
@@ -406,12 +399,8 @@ fn run_source_in(name: &str, main: &str, frontend: &mut Lower, js_host: PathBuf)
     };
     let (analysis, output) = run(&fs, &input, frontend, &mut CoreJs, &options, |_, _| {});
     let _ = std::fs::remove_dir_all(&options.out_dir);
-    // The programs may still write `use E` as an expression (W4401, deprecated).
     assert!(
-        analysis
-            .diagnostics
-            .iter()
-            .all(|d| matches!(d.code, Some(emela_driver::code::DEPRECATED_USE))),
+        analysis.diagnostics.is_empty(),
         "{:?}",
         analysis.diagnostics
     );
@@ -617,12 +606,8 @@ fn run_without_main_stops_before_node() {
         &mut CoreJs,
         &options.out_dir,
     );
-    // The programs may still write `use E` as an expression (W4401, deprecated).
     assert!(
-        analysis
-            .diagnostics
-            .iter()
-            .all(|d| matches!(d.code, Some(emela_driver::code::DEPRECATED_USE))),
+        analysis.diagnostics.is_empty(),
         "{:?}",
         analysis.diagnostics
     );
@@ -693,13 +678,15 @@ fn half(n: Int) -> Int { 10 / n }
 
 @export(js, "late")
 fn late(ms: Int) -> Int {
-  with SystemClock { (use Clock).sleep(ms) }
+  clock <- Clock
+  with SystemClock { clock.sleep(ms) }
   ms * 2
 }
 
 @export(js, "late_boom")
 fn late_boom(n: Int) -> Int {
-  with SystemClock { (use Clock).sleep(1) }
+  clock <- Clock
+  with SystemClock { clock.sleep(1) }
   10 / n
 }
 
@@ -721,12 +708,8 @@ fn main() {
     let input = Input::resolve(&fs, Path::new("app")).unwrap();
     let dir = out_dir("js-exports");
     let (analysis, entry) = build(&fs, &input, &mut Lower::default(), &mut CoreJs, &dir);
-    // The programs may still write `use E` as an expression (W4401, deprecated).
     assert!(
-        analysis
-            .diagnostics
-            .iter()
-            .all(|d| matches!(d.code, Some(emela_driver::code::DEPRECATED_USE))),
+        analysis.diagnostics.is_empty(),
         "{:?}",
         analysis.diagnostics
     );
@@ -858,7 +841,8 @@ handler JsHost: Host {
 fn twice(name: String) -> Int {
   with JsHost, tasks = Tasks() {
     answered = tasks.start(|| {
-      n = (use Host).ask(name)
+      host <- Host
+      n = host.ask(name)
       print("#{name} answered")
       n
     })
@@ -965,7 +949,10 @@ fn copied() -> String {
 }
 
 @export(js, "later")
-fn later() -> String { with HostSource { Bytes.to_hex((use Source).next()) } }
+fn later() -> String {
+  source <- Source
+  with HostSource { Bytes.to_hex(source.next()) }
+}
 
 @export(js, "applied")
 fn applied() -> Int { apply(Bytes.size) }
@@ -980,12 +967,8 @@ fn main() {
     let input = Input::resolve(&fs, Path::new("app")).unwrap();
     let dir = out_dir("js-bytes");
     let (analysis, entry) = build(&fs, &input, &mut Lower::default(), &mut CoreJs, &dir);
-    // The programs may still write `use E` as an expression (W4401, deprecated).
     assert!(
-        analysis
-            .diagnostics
-            .iter()
-            .all(|d| matches!(d.code, Some(emela_driver::code::DEPRECATED_USE))),
+        analysis.diagnostics.is_empty(),
         "{:?}",
         analysis.diagnostics
     );
@@ -1258,7 +1241,10 @@ fn units() -> Int { Array.size(host_units()) }
 fn summed() -> Int { sum(Array.from_list([1, 2, 3])) }
 
 @export(js, "later")
-fn later() -> String { with HostSource { "#{(use Source).next()}" } }
+fn later() -> String {
+  source <- Source
+  with HostSource { "#{source.next()}" }
+}
 
 @export(js, "applied")
 fn applied() -> Int { apply(Array.size) }
@@ -1273,12 +1259,8 @@ fn main() {
     let input = Input::resolve(&fs, Path::new("app")).unwrap();
     let dir = out_dir("js-array");
     let (analysis, entry) = build(&fs, &input, &mut Lower::default(), &mut CoreJs, &dir);
-    // The programs may still write `use E` as an expression (W4401, deprecated).
     assert!(
-        analysis
-            .diagnostics
-            .iter()
-            .all(|d| matches!(d.code, Some(emela_driver::code::DEPRECATED_USE))),
+        analysis.diagnostics.is_empty(),
         "{:?}",
         analysis.diagnostics
     );

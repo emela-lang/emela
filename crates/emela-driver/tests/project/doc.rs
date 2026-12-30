@@ -100,7 +100,8 @@ pub const LIMIT: Int = 3
 ##
 ##     find(1)
 pub fn find(id: Int) -> Point fails NotFound | Timeout uses { Log } {
-  (use Log).info("find")
+  log <- Log
+  log.info("find")
   if id < 0 { fail NotFound(id:) }
   Point(x: id, y: id)
 }

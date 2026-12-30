@@ -3,7 +3,7 @@ source: crates/emela-fmt/tests/format.rs
 expression: "check(&name, &src, 100)"
 input_file: crates/emela-fmt/test_data/guard_if.emel
 ---
-# A guard written after `if` (W1401) is rewritten as `where`, and the `->` of the arms are
+# A guard written after `if` (E1406) is rewritten as `where`, and the `->` of the arms are
 # aligned after the rewrite (`[fmt.block]`).
 fn area(shape: Shape) -> Float {
   shape match {

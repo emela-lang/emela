@@ -1,5 +1,6 @@
 //! Expressions (spec 17.5).
 
+use super::items::{HandlerItems, handler_items};
 use super::patterns::pattern;
 use super::types::{effect_type_args, effects_and_errors, path, ret_type, type_};
 use super::{
@@ -56,23 +57,34 @@ fn for_expr(p: &mut Parser<'_>) -> CompletedMarker {
     m.complete(p, FOR_EXPR)
 }
 
-/// `binding | effect_alias | ensure_stmt | expr`．`binding = pattern [ ":" type ] "=" expr`
+/// `binding | effect_alias | ensure_stmt | scoped_with | expr`．
+/// `binding = pattern [ ":" type ] "=" expr`
 ///
 /// The left side is parsed as an expression first, and rewrapped in BINDING if `:` or `=`
 /// follows. A lower_name immediately followed by `<-` starts an effect alias
 /// (`[grammar.expr]`). A statement that starts with the reserved word `ensure` is an ensure
-/// statement; where it is a name (without the feature `ensure`), one that has the form of an
-/// ensure statement is read as one and reported ([`disabled_ensure_stmt`]).
+/// statement; without the feature `ensure`, where the word has no syntax, one that has the form of
+/// an ensure statement is read as one and reported ([`disabled_ensure_stmt`]). `scoped` directly
+/// followed by `with` on the same line starts a [`scoped_with`]; anywhere else it is a name.
 pub(crate) fn stmt(p: &mut Parser<'_>) {
     if p.at(ENSURE_KW) {
         ensure_stmt(p);
         return;
     }
-    if p.at_contextual_kw("ensure") && disabled_ensure_stmt(p) {
+    if p.at_reserved_word("ensure") && disabled_ensure_stmt(p) {
         return;
     }
     if p.at(LOWER_NAME) && p.nth(1) == LEFT_ARROW {
         effect_alias(p);
+        return;
+    }
+    if disabled_provide(p) {
+        return;
+    }
+    // A line break between the two is a NEWLINE, because no line that starts with `with` continues
+    // the one before it (`[lex.continuation]`).
+    if p.at_contextual_kw("scoped") && p.nth(1) == WITH_KW {
+        scoped_with(p);
         return;
     }
     let Some(lhs) = expr(p) else { return };
@@ -142,17 +154,14 @@ fn ensure_head(p: &mut Parser<'_>, enabled: bool) -> bool {
     true
 }
 
-/// An ensure statement where `ensure` and `instead` are names, because the module does not enable
-/// the feature `ensure`: E1109 at `ensure` (`[diag.list]`). Returns false, having read nothing,
-/// when the statement does not have the form of one: when nothing is between `ensure` and `=`
-/// (`ensure = v` binds the name), or no `instead` with a block on its line follows what would be
-/// the condition, or the value and the guard.
-///
-/// In a source without a syntax error, `instead {` is only the end of the condition of an if and
-/// the start of its block, which are read here as parts of that if. So no statement of such a
-/// source has the form of an ensure statement.
+/// An ensure statement where `ensure` and `instead` are reserved words without syntax
+/// (`[kw.future]`), because the module does not enable the feature `ensure`: E1109 at `ensure`
+/// (`[diag.list]`). Returns false, having read nothing, when the statement does not have the form
+/// of one: when nothing is between `ensure` and `=` (`ensure = v` uses the word as a name), or no
+/// `instead` with a block on its line follows what would be the condition, or the value and the
+/// guard. The word then has the error of any other word of `[kw.future]`.
 fn disabled_ensure_stmt(p: &mut Parser<'_>) -> bool {
-    if p.is_name_ensure() {
+    if p.is_lone_ensure() {
         return false;
     }
     let start = p.checkpoint();
@@ -163,7 +172,7 @@ fn disabled_ensure_stmt(p: &mut Parser<'_>) -> bool {
     );
     p.bump();
     let binds_name = p.at(EQ) || p.at(COLON);
-    if !binds_name && ensure_head(p, false) && p.at_contextual_kw("instead") && p.nth(1) == L_BRACE
+    if !binds_name && ensure_head(p, false) && p.at_reserved_word("instead") && p.nth(1) == L_BRACE
     {
         p.bump();
         block(p);
@@ -172,7 +181,7 @@ fn disabled_ensure_stmt(p: &mut Parser<'_>) -> bool {
     } else {
         m.abandon(p);
         p.rewind(start);
-        p.set_name_ensure();
+        p.set_lone_ensure();
         false
     }
 }
@@ -204,7 +213,8 @@ fn effect_alias(p: &mut Parser<'_>) {
     m.complete(p, EFFECT_ALIAS);
 }
 
-/// `"{" { stmt NL } "}"`. `stmt = binding | effect_alias | local_fn | ensure_stmt | expr`.
+/// `"{" { stmt NL } "}"`. `stmt = binding | effect_alias | local_fn | ensure_stmt |
+/// scoped_with | expr`.
 ///
 /// A local fn (`[fn.local]`) and a top-level declaration both start with `fn` at the start of a
 /// line. When the braces of the input balance, it is a local fn, as the grammar says. When they
@@ -339,8 +349,8 @@ fn arm_list(p: &mut Parser<'_>) {
     m.complete(p, MATCH_ARM_LIST);
 }
 
-/// A guard written after `if` is read as one written after `where`, with the same meaning; it is
-/// reported by validation (W1401, `[grammar.expr]`).
+/// The parser recovers from a guard written after `if` by reading it as one written after `where`;
+/// validation reports it (E1406, `[grammar.expr]`).
 fn arm(p: &mut Parser<'_>) {
     let m = p.start();
     pattern(p);
@@ -351,14 +361,38 @@ fn arm(p: &mut Parser<'_>) {
         g.complete(p, MATCH_GUARD);
     }
     // Even without the arrow, an expression on the same line is read as the body.
-    if p.expect(THIN_ARROW) || !matches!(p.current(), NEWLINE | R_BRACE | EOF) {
+    if (p.expect(THIN_ARROW) || !matches!(p.current(), NEWLINE | R_BRACE | EOF))
+        && !disabled_provide(p)
+    {
         expr(p);
     }
     m.complete(p, MATCH_ARM);
 }
 
+/// `"provide" "{" { provide_item NL } "}"` (Experimental `dyn-handler`, `[effect.dyn-handler]`).
+fn provide_expr(p: &mut Parser<'_>) {
+    p.bump();
+    handler_items(p, HandlerItems::Provide);
+}
+
+/// `provide { ... }` where `provide` is a name, because the module does not enable the feature
+/// `dyn-handler`. No statement, no body of an arm and no
+/// expression in parentheses starts with a name followed by `{`, so this
+/// changes no program without a syntax error. Validation reports it (E1109). Returns whether it
+/// was read.
+fn disabled_provide(p: &mut Parser<'_>) -> bool {
+    if !p.at_contextual_kw("provide") || p.nth(1) != L_BRACE {
+        return false;
+    }
+    let m = p.start();
+    provide_expr(p);
+    m.complete(p, PROVIDE_EXPR);
+    true
+}
+
 /// `"with" ( with_items | "(" with_items ")" ) block`, `with_items = with_item { "," with_item }`,
-/// `with_item = [ lower_name "=" ] supply [ "by" by_right ]`, `by_right = supply`
+/// `with_item = [ lower_name "=" ] supply | type_ref [ type_args ] "by" source`,
+/// `source = supply | cap_path`
 ///
 /// The parentheses around the item list, when written, are tokens of the WITH_EXPR itself, so
 /// the items are its child nodes in both forms. A trailing comma is accepted in both forms
@@ -369,20 +403,41 @@ fn arm(p: &mut Parser<'_>) {
 /// WITH_BIND that holds the name, `=` and the item. A handler member of a capability
 /// (`fs.Open(path)`) is a SUPPLY whose first child is a CAP_MEMBER instead of a PATH, on either
 /// side of `by` (`Source by fs.Open(path)`, `[effect.label]`).
+///
+/// An item `X by S` is a WITH_BY that holds X, `by` and the source S: a PATH, a SUPPLY, or, for a
+/// capability (`Console by self.inner`), the expression that [`cap_path`] reads. `by` after a named
+/// item is read too, and validation reports it (E1101).
 fn with_expr(p: &mut Parser<'_>) {
-    p.bump_kind(WITH_KW);
-    if p.eat(L_PAREN) {
-        with_items(p, R_PAREN);
-        p.expect(R_PAREN);
-    } else {
-        with_items(p, L_BRACE);
-    }
+    with_head(p, &[L_BRACE]);
     block_or_error(p);
 }
 
-/// `with_item { "," with_item } [ "," ]`, up to `end` (`)` or the `{` of the body), which is left
-/// for the caller. At least one item is read: an empty list reports the missing item (E1101).
-fn with_items(p: &mut Parser<'_>, end: SyntaxKind) {
+/// `scoped_with = "scoped" "with" ( with_items | "(" with_items ")" )` (Experimental
+/// `scoped-with`, `[fn.block]`). Its body is the rest of its block, so it has none of its own.
+/// Without the feature it is read too, and validation reports it (E1109): a name followed by `with`
+/// on the same line is a syntax error anyway.
+fn scoped_with(p: &mut Parser<'_>) {
+    let m = p.start();
+    p.bump();
+    with_head(p, &[NEWLINE, R_BRACE, EOF]);
+    m.complete(p, SCOPED_WITH);
+}
+
+/// `with` and its items. `ends` is what can follow the items written without parentheses.
+fn with_head(p: &mut Parser<'_>, ends: &[SyntaxKind]) {
+    p.bump_kind(WITH_KW);
+    if p.eat(L_PAREN) {
+        with_items(p, &[R_PAREN]);
+        p.expect(R_PAREN);
+    } else {
+        with_items(p, ends);
+    }
+}
+
+/// `with_item { "," with_item } [ "," ]`, up to one of `ends` (`)`, the `{` of the body, or the end
+/// of a `scoped with`), which is left for the caller. At least one item is read: an empty list
+/// reports the missing item (E1101).
+fn with_items(p: &mut Parser<'_>, ends: &[SyntaxKind]) {
     loop {
         let bind = (p.at(LOWER_NAME) && p.nth(1) == EQ).then(|| {
             let m = p.start();
@@ -394,12 +449,14 @@ fn with_items(p: &mut Parser<'_>, end: SyntaxKind) {
             cap_member_supply(p);
         } else if p.at(TYPE_NAME) {
             let target = supply(p);
-            // `AuditLog by HandlerA` plugs a provider into a label.
+            // `AuditLog by HandlerA` provides an effect or a label with a source.
             if p.at_contextual_kw("by") {
                 let m = target.precede(p);
                 p.bump();
-                if p.at(LOWER_NAME) && p.nth(1) == DOT {
+                if p.at(LOWER_NAME) && p.nth(1) == DOT && p.nth(2) == TYPE_NAME {
                     cap_member_supply(p);
+                } else if p.at(LOWER_NAME) || p.at(SELF_KW) {
+                    cap_path(p);
                 } else if p.at(TYPE_NAME) {
                     supply(p);
                 } else {
@@ -413,9 +470,33 @@ fn with_items(p: &mut Parser<'_>, end: SyntaxKind) {
         if let Some(m) = bind {
             m.complete(p, WITH_BIND);
         }
-        if !p.eat(COMMA) || p.at(end) {
+        if !p.eat(COMMA) || ends.contains(&p.current()) {
             break;
         }
+    }
+}
+
+/// `cap_path = ( lower_name | "self" ) { "." lower_name }`: a capability as the source of an item
+/// `X by S` (`[grammar.expr]`), read into the nodes of the same expression (NAME_REF, FIELD_EXPR).
+///
+/// A handler member after the last `.` (`self.inner.Open(path)`), which only a variable can have
+/// here, is kept in an ERROR node with its arguments, so that the rest of the items is read.
+fn cap_path(p: &mut Parser<'_>) {
+    let m = p.start();
+    p.bump();
+    let mut path = m.complete(p, NAME_REF);
+    while p.at(DOT) {
+        let m = path.precede(p);
+        p.bump();
+        if !p.expect(LOWER_NAME) && p.at(TYPE_NAME) {
+            let e = p.start();
+            p.bump();
+            if p.at(L_PAREN) {
+                arg_list(p);
+            }
+            e.complete(p, ERROR);
+        }
+        path = m.complete(p, FIELD_EXPR);
     }
 }
 
@@ -474,7 +555,8 @@ fn loop_param_list(p: &mut Parser<'_>) {
 
 /// `lower_name "." type_name "(" [ args ] ")"`: a handler member of a capability as an item of
 /// `with`, as an item of `layer`, or on the right of `by` (`[grammar.decl]`, `[grammar.expr]`).
-/// The arguments are required; without them, the error is reported and the item is still a SUPPLY.
+/// Only a static `handler` member has no arguments (Experimental `dyn-handler`,
+/// `[effect.dyn-handler]`); in a module without the feature, validation reports the missing `(`.
 pub(super) fn cap_member_supply(p: &mut Parser<'_>) {
     let m = p.start();
     let c = p.start();
@@ -484,15 +566,13 @@ pub(super) fn cap_member_supply(p: &mut Parser<'_>) {
     c.complete(p, CAP_MEMBER);
     if p.at(L_PAREN) {
         arg_list(p);
-    } else {
-        p.expect(L_PAREN);
     }
     m.complete(p, SUPPLY);
 }
 
-/// `supply = type_ref [ "[" type { "," type } "]" ] [ "(" [ args ] ")" ]`: a handler, a layer or
-/// a label, with the type arguments of a handler with type parameters (`Memory[Int]`) or of an
-/// effect right of `by` (`State[Int]`), and the arguments of a handler's init
+/// `supply = type_ref [ "[" type { "," type } "]" ] [ "(" [ args ] ")" ]`: a handler, a layer, an
+/// effect or a label, with the type arguments of a handler with type parameters (`Memory[Int]`) or of an
+/// effect on either side of `by` (`State[Int]`), and the arguments of a handler's init
 /// (`WorkerKv(binding: "KV")`). With either, the PATH, the TYPE_ARG_LIST and the ARG_LIST are
 /// wrapped in a SUPPLY; without, the item is the PATH itself.
 pub(super) fn supply(p: &mut Parser<'_>) -> CompletedMarker {
@@ -562,7 +642,8 @@ fn expr_bp(p: &mut Parser<'_>, min: u8) -> Option<CompletedMarker> {
     Some(lhs)
 }
 
-/// `( "!" | "-" ) unary | "use" type_ref [ "[" type { "," type } "]" ] | lambda | postfix`
+/// `( "!" | "-" ) unary | lambda | postfix`, and `use E` as the operand of a postfix, which is not
+/// in the grammar.
 fn unary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     match p.current() {
         // `lambda = ( "||" | "|" [ lambda_param { "," lambda_param } ] "|" ) expr`. `|` and `||`
@@ -591,15 +672,10 @@ fn unary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
             } else {
                 p.expect(TYPE_NAME);
             }
+            // `use E` is a type, not an expression (`[grammar.expr]`). It is read with what
+            // follows it, without an error here: name resolution reports it (E4410,
+            // `[effect.use]`), and the formatter keeps it.
             let use_expr = m.complete(p, USE_EXPR);
-            if !p.at(DOT) && !p.at(L_PAREN) {
-                return Some(use_expr);
-            }
-            // Treat it as forgotten parentheses: one diagnostic, then read the rest as a call.
-            p.error(
-                DiagnosticCode::UnparenthesizedUse,
-                "wrap `use` in parentheses to call its operations: `(use X).op()`",
-            );
             Some(postfix_ops(p, use_expr))
         }
         _ => {
@@ -714,6 +790,10 @@ fn primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
             with_expr(p);
             WITH_EXPR
         }
+        PROVIDE_KW => {
+            provide_expr(p);
+            PROVIDE_EXPR
+        }
         LOOP_KW => {
             loop_expr(p);
             LOOP_EXPR
@@ -764,7 +844,9 @@ fn paren_expr(p: &mut Parser<'_>) -> SyntaxKind {
     let mut trailing_comma = false;
     while !p.at(R_PAREN) && !p.at_eof() {
         count += 1;
-        expr(p);
+        if !disabled_provide(p) {
+            expr(p);
+        }
         trailing_comma = p.eat(COMMA);
         if !trailing_comma {
             break;
@@ -871,4 +953,29 @@ fn arg_list(p: &mut Parser<'_>) {
     }
     p.expect(R_PAREN);
     m.complete(p, ARG_LIST);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A failed lookahead must survive a rewind to that name. A later
+    /// occurrence can still be a statement with the feature disabled.
+    #[test]
+    fn ensure_lookahead_remembers_only_the_word_at_this_position() {
+        let src = "ensure = x\nensure ok instead { 0 }";
+        let mut p = Parser::new(src, &crate::lex(src).tokens);
+        let start = p.checkpoint();
+        assert!(!disabled_ensure_stmt(&mut p));
+        assert_eq!(p.position(), 0);
+        p.bump();
+        p.rewind(start);
+        assert!(p.is_lone_ensure());
+        for kind in [RESERVED_KW, EQ, LOWER_NAME, NEWLINE] {
+            p.bump_kind(kind);
+        }
+        assert!(!p.is_lone_ensure());
+        assert!(disabled_ensure_stmt(&mut p));
+        assert!(p.at_eof());
+    }
 }

@@ -140,8 +140,14 @@ pub enum LocalKind {
     /// call. Its parameters are [`LocalKind::Param`].
     Loop,
     /// The x of an effect alias `x <- E` (`[effect.use]`). It is not a value: each reference is
-    /// lowered to its own `use E` ([`Program::alias_uses`]).
+    /// lowered to its own `use E` ([`Program::alias_uses`]), or, as an argument of a call, to an
+    /// [`LocalKind::AliasArgument`].
     EffectAlias,
+    /// The h of the `with h = E { f(h) }` that a call `f(x)` with an effect alias x of E is
+    /// lowered to (`[effect.use]`, [`Program::aliased_call`]). It has the name of x, for messages,
+    /// but it is written nowhere: it has no name in scope, and its range is empty. A reference to
+    /// it has the range of the argument, and [`Program::refs`] has the alias there.
+    AliasArgument,
     /// Variables in the patterns of match and escape arms.
     ArmBinding,
 }
@@ -448,14 +454,15 @@ pub enum ExprKind {
         fields: Vec<Arg>,
         base: ExprId,
     },
-    /// `use X`. `effect` points to the effect; `args` are its type arguments (`use State[Int]`,
-    /// spec 8.1).
+    /// A reference to an effect alias `x <- X` ([`Program::alias_uses`]), or `use X` written as an
+    /// expression, which is an error (E4410, `[effect.use]`). `effect` points to the effect;
+    /// `args` are its type arguments (`State[Int]`, spec 8.1).
     Use {
         effect: Res,
         args: Vec<TypeId>,
     },
-    /// `with H1, H2 { body }`. `handlers` are the listed items: handlers, layers, labels, and
-    /// `L by P` (issue #255).
+    /// `with H1, H2 { body }`. `handlers` are the listed items: handlers, layers, handler members
+    /// and `X by S` (`[effect.with]`, `[effect.label]`).
     With {
         handlers: Vec<WithItem>,
         body: ExprId,
@@ -464,10 +471,18 @@ pub enum ExprKind {
         params: Vec<Param>,
         body: ExprId,
     },
+    /// `provide { ... }` in a provide position of a `dyn handler` (`[effect.dyn-handler]`). Its
+    /// operations, members and `release` are a handler of their own, of the kind
+    /// [`HandlerKind::Provide`] and in no scope, whose parent is the `dyn handler`. They see the
+    /// locals around the expression.
+    Provide {
+        handler: DefId,
+    },
 }
 
-/// An item listed in `with`. `res` is a handler, a layer, or a label (an effect declared `of`
-/// another); with `by`, `res` is the label and `by` the handler or effect plugged into it.
+/// An item listed in `with`. `res` is a handler, a layer or a handler member, or, for a named item,
+/// also an effect or a label; with `by` (`X by S`), `res` is the effect or the label X, and `by`
+/// the source S that serves it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WithItem {
     /// For a handler member of a capability (`fs.Open(path)`), `Res::Err`; see `cap`.
@@ -481,14 +496,15 @@ pub struct WithItem {
     /// For a handler member of a capability (`fs.Open(path)`), the capability expression and the
     /// name of the member, which type inference looks up in the capability's effect.
     pub cap: Option<(ExprId, Label)>,
-    /// The arguments written after `res` (`WorkerKv(binding: "KV")`). With `by`, they follow the
-    /// label, which takes none.
+    /// The arguments written after `res` (`WorkerKv(binding: "KV")`). With `by`, they follow X,
+    /// which takes none.
     pub args: Option<SupplyArgs>,
-    /// The type arguments written after `res` (`Memory[Int]`, `[effect.with]`). Empty when none
-    /// are written. With `by`, they follow the label, which takes none.
+    /// The type arguments written after `res` (`Memory[Int]`, `[effect.with]`; `Queue[Int]` left
+    /// of `by`). Empty when none are written.
     pub ty_args: Vec<TypeId>,
     /// The right of `by` (`AuditLog by FileLog`, `[effect.label]`), with where it is written.
-    /// For a handler member of a capability (`Source by fs.Open(p)`), `Res::Err`; see `by_cap`.
+    /// For a handler member of a capability (`Source by fs.Open(p)`) and for a capability
+    /// (`Source by fs`), `Res::Err`; see `by_cap` and `by_value`.
     pub by: Option<(Res, Span)>,
     /// Type arguments of an effect or a handler with type parameters right of `by`
     /// (`Counter by State[Int]`, `Hits by Memory[Int](initial: 0)`).
@@ -500,12 +516,50 @@ pub struct WithItem {
     pub by_label: Option<DefId>,
     /// As `cap`, for a handler member of a capability right of `by` (`Source by fs.Open(p)`).
     pub by_cap: Option<(ExprId, Label)>,
+    /// The capability right of `by` (`Console by log`, `Console by self.inner`): a variable,
+    /// `self`, or a field reached from one of them.
+    pub by_value: Option<ExprId>,
     /// The generator that a `for` makes (`[fn.loop]`), not an item that is written. The `for` drops
     /// its result, so the type of the result need not be determined.
     pub of_for: bool,
+    /// The item, or the right of its `by`, opens its handler member through an effect alias, where
+    /// the effect may not be used by name (E4404, `[effect.use]`). It is read as one that opens the
+    /// member through the effect, which tells whether the help can suggest that.
+    pub through_alias: Option<ThroughAlias>,
+}
+
+/// See [`WithItem::through_alias`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThroughAlias {
+    /// The reference to the alias, where E4404 is reported.
+    pub alias: ExprId,
+    /// The effect or the label that the alias names, with its type arguments.
+    pub effect: DefId,
+    pub ty_args: Vec<TypeId>,
 }
 
 impl WithItem {
+    /// An item at `span` that names nothing found.
+    pub fn unknown(span: Span) -> Self {
+        WithItem {
+            res: Res::Err,
+            span,
+            bind: None,
+            label: None,
+            cap: None,
+            args: None,
+            ty_args: Vec::new(),
+            by: None,
+            by_args: Vec::new(),
+            by_init_args: None,
+            by_label: None,
+            by_cap: None,
+            by_value: None,
+            of_for: false,
+            through_alias: None,
+        }
+    }
+
     /// The effect or the label whose provider the item binds to its name (`x = E`, `x = L`,
     /// `[effect.with]`). Such an item opens nothing: it gives the capability that provides the
     /// effect by name another identity.
@@ -801,15 +855,13 @@ pub struct EffectItem {
     pub label: Option<LabelOf>,
 }
 
-/// The `of Console default` of a label.
+/// The `of Console` of a label.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LabelOf {
     pub base: Res,
     pub span: Span,
     /// Type arguments of the base (`of State[Int]`).
     pub args: Vec<TypeId>,
-    /// `default`: a `with` providing the base also provides the label (issue #255).
-    pub default: bool,
 }
 
 /// No body.
@@ -827,10 +879,47 @@ pub struct MemberItem {
     /// The effects that the handler implements, after `:` and joined by `+` (`[grammar.decl]`),
     /// with their type arguments and where each is written.
     pub effects: Vec<EffectRef>,
+    pub kind: MemberKind,
+}
+
+/// How a handler member is declared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemberKind {
+    /// `handler M(params): E`, implemented by a `handler` with an optional init.
+    Init,
+    /// `handler M: E` (`[effect.dyn-handler]`), which has no parameters.
+    Static,
+    /// `dyn handler M(params) -> E` (`[effect.dyn-handler]`).
+    Dyn,
+}
+
+/// How a handler is written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HandlerKind {
+    /// `handler H: E { ... }`, at the top level or for a member declared with parentheses.
+    Plain,
+    /// `handler M { ... }`, the implementation of a static `handler` member
+    /// (`[effect.dyn-handler]`). Its effects are those of the member's declaration.
+    StaticMember,
+    /// A `dyn handler` or the implementation of a `dyn handler` member (`[effect.dyn-handler]`).
+    /// `init` is its body and `init_params` are its parameters; it has no operations of its own.
+    /// The effects of an implementation are those of the member's declaration.
+    Dyn {
+        /// The fails clause of a top-level one. `None` leaves E to inference.
+        fails: Option<ErrorSet>,
+        /// Where `suspend` is written before it (E4017).
+        suspend: Option<Span>,
+        /// The provide positions of the body, as written. One that is a `provide { ... }` has an
+        /// [`ExprKind::Provide`] with its span; any other must be of type Never (E4019).
+        positions: Vec<Span>,
+    },
+    /// `provide { ... }`, with the effects of the `dyn handler` around it.
+    Provide,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HandlerItem {
+    pub kind: HandlerKind,
     /// The type parameters (`[effect.handler]`): the `S` of `handler Memory[S](value: S)`.
     /// [`DefKind::TypeParam`]s whose parent is the handler. Those of an inner handler are E1213.
     pub type_params: Vec<TypeParam>,
@@ -856,6 +945,13 @@ pub struct HandlerItem {
     /// (`Queue`, `[kw.annotation]`). The runtime implements its init, release and operations;
     /// the fields declared after its name are the parameters of its init.
     pub is_intrinsic: bool,
+}
+
+impl HandlerItem {
+    /// Whether it is a `dyn handler` or the implementation of a `dyn handler` member.
+    pub fn is_dyn(&self) -> bool {
+        matches!(self.kind, HandlerKind::Dyn { .. })
+    }
 }
 
 /// Parameter types come from the effect declaration.
@@ -1002,12 +1098,11 @@ pub struct Program {
     /// Paths to a handler member named through a label (`Audit.Open` inside an init,
     /// `[effect.label]`) → the label. The path resolves to the member of the label's base.
     pub member_labels: ArenaMap<ExprId, DefId>,
-    /// The `use E` expressions resolved at the call (`[effect.use]`): each reference `x` of an
-    /// effect alias `x <- E`, lowered to `use E` and recorded with `Some(x)`, and the receiver
-    /// `use E` of `(use E).op(...)` and `(use E).op`, recorded with `None` (the expansion
-    /// `{ h <- E; h.op(...) }`). Such a `use E` is not a capability value: it makes no root
-    /// (`[effect.escape]`), and `x.op` without a call resolves E each time it is called.
-    pub alias_uses: ArenaMap<ExprId, Option<LocalId>>,
+    /// The references to effect aliases (`[effect.use]`): each reference `x` of `x <- E` is lowered
+    /// to its own [`ExprKind::Use`] and recorded here with x. It is not a capability value: it
+    /// makes no root (`[effect.escape]`), and `x.op` without a call resolves E each time it is
+    /// called.
+    pub alias_uses: ArenaMap<ExprId, LocalId>,
     /// The right side E of each effect alias `x <- E` (`[effect.use]`), used or not: an alias
     /// itself has no expression.
     pub effect_aliases: Vec<EffectRef>,
@@ -1019,6 +1114,10 @@ pub struct Program {
     /// rest }⏎ _ -> { b } }`. The span of such a pattern is from `instead` to the end of its
     /// block, so the names of P, which are visible in the rest, are visible after it.
     pub instead_pats: ArenaMap<PatId, ()>,
+    /// The `scoped with` statements that a [`ExprKind::With`] was written as (Experimental
+    /// `scoped-with`, `[fn.block]`): the expression → the range of the statement, after which its
+    /// names are visible. The span of the expression goes on to the end of its body.
+    pub scoped_withs: ArenaMap<ExprId, TextRange>,
     /// The left side of a binding, or the pattern of an ensure statement → the expressions in it
     /// that are no patterns (E1111), without those inside another one. A line that is being
     /// written gives such a left side: `dbg(xs.` before a line `n = 1` is the binding
@@ -1230,8 +1329,9 @@ impl Program {
     }
 
     /// The expressions directly inside `expr`, in source order: operands, arguments, statements,
-    /// arm guards and bodies, the arguments of `with` items, and the bodies of lambdas and local
-    /// fns.
+    /// arm guards and bodies, the arguments of `with` items, and the bodies of lambdas, of local
+    /// fns, and of the operations and the `release` of a `provide`. The members implemented in a
+    /// `provide` are handlers of their own ([`HandlerItem::inner`]).
     pub fn child_exprs(&self, expr: ExprId) -> Vec<ExprId> {
         let mut out = Vec::new();
         match &self.exprs[expr].kind {
@@ -1301,6 +1401,7 @@ impl Program {
                 for item in handlers {
                     out.extend(item.cap.as_ref().map(|(cap, _)| *cap));
                     out.extend(item.by_cap.as_ref().map(|(cap, _)| *cap));
+                    out.extend(item.by_value);
                     for args in [&item.args, &item.by_init_args].into_iter().flatten() {
                         out.extend(args.args.iter().map(|a| a.value));
                     }
@@ -1308,8 +1409,34 @@ impl Program {
                 out.push(*body);
             }
             ExprKind::Lambda { body, .. } => out.push(*body),
+            ExprKind::Provide { handler } => {
+                if let Some(Item::Handler(h)) = self.item(*handler) {
+                    out.extend(h.ops.iter().filter_map(|op| op.body));
+                    out.extend(h.release.map(|(_, body)| body));
+                }
+            }
         }
         out
+    }
+
+    /// The call that `expr` is lowered around, if `expr` is not a `with` that is written but the
+    /// one of a call with an effect alias as an argument (`[effect.use]`). A call here is a call
+    /// or a pipe.
+    pub fn aliased_call(&self, expr: ExprId) -> Option<ExprId> {
+        match &self.exprs[expr].kind {
+            ExprKind::With { handlers, body } if self.alias_argument(handlers).is_some() => {
+                Some(*body)
+            }
+            _ => None,
+        }
+    }
+
+    /// The first effect alias written as an argument, if `items` are those of the `with` of
+    /// [`Self::aliased_call`]: its name, with the item, whose span is the argument.
+    pub fn alias_argument<'a>(&'a self, items: &'a [WithItem]) -> Option<(&'a str, &'a WithItem)> {
+        let item = items.first()?;
+        let local = &self.locals[item.bind?];
+        (local.kind == LocalKind::AliasArgument).then_some((local.name.as_str(), item))
     }
 
     /// The operations of an effect. A label has those of its base (one level: the base of a
@@ -1341,6 +1468,12 @@ impl Program {
             .find(|&m| self.defs[m].name == name)
     }
 
+    /// Whether `def` is the handler that a `provide { ... }` makes (`[effect.dyn-handler]`), which
+    /// has no name: its span is the word `provide`.
+    pub fn is_provide(&self, def: DefId) -> bool {
+        matches!(self.item(def), Some(Item::Handler(h)) if h.kind == HandlerKind::Provide)
+    }
+
     /// The top-level handler that an inner handler is inside, or the handler itself.
     pub fn outermost_handler(&self, mut handler: DefId) -> DefId {
         while let Some(parent) = self.defs[handler].parent
@@ -1349,6 +1482,24 @@ impl Program {
             handler = parent;
         }
         handler
+    }
+
+    /// The `dyn handler` whose parameters the body of `handler` and what is in it can use
+    /// (`[effect.dyn-handler]`): the top-level one, or the member of a `handler` that `handler` is
+    /// or is in. `None` for the bodies of a `handler`, which use its fields.
+    pub fn sets_owner(&self, mut handler: DefId) -> Option<DefId> {
+        let mut found = None;
+        loop {
+            match self.item(handler) {
+                Some(Item::Handler(h)) if h.is_dyn() => found = Some(handler),
+                Some(Item::Handler(_)) => {}
+                _ => return found,
+            }
+            match self.defs[handler].parent {
+                Some(parent) => handler = parent,
+                None => return found,
+            }
+        }
     }
 }
 

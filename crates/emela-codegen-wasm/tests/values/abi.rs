@@ -91,7 +91,8 @@ fn announce(n: Int, p: Point) -> Point uses { Console } {
   if n == 0 {
     p
   } else {
-    (use Console).print_line("announce")
+    console <- Console
+    console.print_line("announce")
     announce(n - 1, Point(x: p.x + 1, y: p.y))
   }
 }
@@ -442,14 +443,22 @@ fn direct_calls_agree_without_the_lir_passes() {
     );
 }
 
-/// The memory each program may grow to: six 64 KiB pages, as in `tests/programs/memory.rs`.
-const LIMIT: u32 = 6 * 65536;
+/// The memory each program may grow to: three 64 KiB pages.
+const LIMIT: u32 = 3 * 65536;
 
-/// A recursion that keeps one record live across each recursive call: `p` is read after the
-/// call, so the boxed form holds one heap object per live frame and the by-value form holds its
-/// leaves in wasm locals.
+/// A recursion that keeps one record live across each recursive call: `p` is passed to
+/// `keep_j` after the call, so the boxed form holds one heap object per live frame and the
+/// by-value form holds its leaves in wasm locals.
 const RECURSION: &str = r#"
 type Cell(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int, i: Int, j: Int)
+
+fn keep_j(k: Int, p: Cell) -> Int {
+  if k == 0 {
+    p.j
+  } else {
+    1 + keep_j(k - 1, p)
+  }
+}
 
 fn walk(n: Int, p: Cell) -> Int {
   if n == 0 {
@@ -457,13 +466,13 @@ fn walk(n: Int, p: Cell) -> Int {
   } else {
     q = Cell(a: p.a + 1, b: p.b, c: p.c, d: p.d, e: p.e, f: p.f, g: p.g, h: p.h, i: p.i, j: p.j)
     r = walk(n - 1, q)
-    p.j + r
+    keep_j(0, p) + r
   }
 }
 
 fn main() {
   p = Cell(a: 0, b: 0, c: 0, d: 0, e: 0, f: 0, g: 0, h: 0, i: 0, j: 1)
-  dbg(walk(4000, p))
+  dbg(walk(2500, p))
 }
 "#;
 
@@ -492,7 +501,7 @@ fn run_limited(name: &str, src: &str, values: bool) -> Option<common::Run> {
 #[test]
 fn a_value_live_across_recursion_uses_no_heap() {
     // Each live frame of the boxed form holds one `Cell`: ten 8-byte slots and the header is
-    // 96 bytes, so 4000 frames is more than the six pages the by-value form runs in.
+    // 96 bytes, so 2500 frames (~240 KiB) exceeds the three pages the by-value form runs in.
     let Some(boxed) = run_limited("abi-recursion-off", RECURSION, false) else {
         return;
     };
@@ -501,7 +510,12 @@ fn a_value_live_across_recursion_uses_no_heap() {
         "the boxed form must exceed the memory limit: {}",
         boxed.stderr
     );
+    assert!(
+        boxed.stderr.contains("emela: out of memory"),
+        "the boxed form must fail due to the memory limit: {}",
+        boxed.stderr
+    );
     let by_value = run_limited("abi-recursion-on", RECURSION, true).expect("wasmtime is present");
     assert_eq!(by_value.code, 0, "the by-value form: {}", by_value.stderr);
-    assert_eq!(by_value.stderr, "8000\n");
+    assert_eq!(by_value.stderr, "5000\n");
 }

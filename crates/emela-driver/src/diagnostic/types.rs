@@ -1,14 +1,18 @@
 //! Diagnostics of emela-types and of the lowering to Core IR.
 
+use emela_resolve::BindIn;
 use emela_resolve::ModuleId;
+use emela_resolve::hir::MemberKind;
 use emela_resolve::hir::PureForm;
 use emela_types::{
-    DiagnosticKind as TypeDiagnosticKind, EffectContext, ImmediateSource, InnerHandlerMismatch,
-    IoSource, PureSource, SetKind, SuspendingCall, Ty, TyCons, TypeError, TypeErrorKind,
+    DiagnosticKind as TypeDiagnosticKind, EffectContext, HandlerBodyPart, ImmediateSource,
+    InnerHandlerMismatch, IoSource, OpenedThrough, PureSource, SetKind, SourceMismatchReason,
+    SuspendingCall, Ty, TyCons, TypeError, TypeErrorKind, UsedByName,
 };
 use la_arena::ArenaMap;
 use smol_str::SmolStr;
 
+use super::resolve::bind_before_provide;
 use super::{Diagnostic, Severity, Span};
 use crate::diagnostic::code;
 use crate::source::FileId;
@@ -21,6 +25,14 @@ pub(crate) const OPTION_ERROR_OPERATORS_NOTE: &str =
 
 /// The note of the diagnostics of the experimental feature `ensure` (`[intro.experimental]`).
 pub(crate) const ENSURE_NOTE: &str = "experimental feature `ensure`";
+
+/// The note of the diagnostics of the experimental feature `dyn-handler`.
+pub(crate) const DYN_HANDLER_NOTE: &str = "experimental feature `dyn-handler`";
+
+/// The kind of the X of an item `X by S`, as messages call it (`[effect.label]`).
+fn label_or_effect(is_label: bool) -> &'static str {
+    if is_label { "label" } else { "effect" }
+}
 
 impl Diagnostic {
     /// E4405: a capability leaves what made it (`[effect.escape]`, `[diag.list]`).
@@ -37,6 +49,10 @@ impl Diagnostic {
             emela_types::LeakFrom::With => (
                 format!("capability `{cap}` leaves the `with` that made it"),
                 "made here; it ends with this `with`".to_owned(),
+            ),
+            emela_types::LeakFrom::AliasedCall => (
+                format!("capability `{cap}` leaves the call that it was passed to"),
+                "passed here; it ends with this call".to_owned(),
             ),
             emela_types::LeakFrom::Call(callee) => (
                 if callee == "the function" {
@@ -89,6 +105,11 @@ impl Diagnostic {
             emela_types::LeakFrom::QuantifiedKept => {
                 out = out.with_help(
                     "if the function only uses the capability, bind it as an anonymous function with its type written (`f: fn(...) -> ... = |x| ...`), or make it a top-level fn",
+                );
+            }
+            emela_types::LeakFrom::AliasedCall => {
+                out = out.with_note(
+                    "an effect alias passed as an argument is a capability for that call only",
                 );
             }
             _ => {}
@@ -432,7 +453,7 @@ impl Diagnostic {
                 Some(code::MISSING_PARAM_TYPE),
                 format!("parameter `{param}` of layer `{layer}` needs a type"),
             ),
-            TypeDiagnosticKind::NonExhaustiveMatch { missing } => (
+            TypeDiagnosticKind::NonExhaustiveMatch { missing, .. } => (
                 Severity::Error,
                 Some(code::NON_EXHAUSTIVE_MATCH),
                 format!(
@@ -575,10 +596,13 @@ impl Diagnostic {
                 Some(code::UNRAISED_ERROR),
                 "no error is raised here".to_owned(),
             ),
-            TypeDiagnosticKind::UnusedLabelProvider { label } => (
+            TypeDiagnosticKind::UnusedProvider { effect, is_label } => (
                 Severity::Warning,
-                Some(code::UNUSED_LABEL_PROVIDER),
-                format!("label `{label}` is listed here but never used"),
+                Some(code::UNUSED_PROVIDER),
+                format!(
+                    "{} `{effect}` is listed here but never used",
+                    label_or_effect(*is_label)
+                ),
             ),
             TypeDiagnosticKind::ExportOutsideEntry { attr } => (
                 Severity::Error,
@@ -857,20 +881,28 @@ impl Diagnostic {
                     "layer `{layer}` cannot be bound to a name: it provides more than one effect"
                 ),
             ),
-            TypeDiagnosticKind::BoundLabelItem { item, name, effect } => {
-                help = Some(format!(
-                    "list it without a name, and write `{name} <- {effect}` in the body"
-                ));
-                (
-                    Severity::Error,
-                    Some(code::MEMBER_ITEM_FORM),
-                    format!("label item `{item}` cannot be bound to a name: it makes no handler"),
-                )
-            }
-            TypeDiagnosticKind::MemberOutsideInit { member, effect } => {
-                help = Some(format!(
-                    "open it as an item of `with`: `with x = {effect}.{member}(...) {{ ... }}`"
-                ));
+            TypeDiagnosticKind::MemberOutsideInit {
+                member,
+                effect,
+                kind,
+                through,
+            } => {
+                let args = if *kind == MemberKind::Static {
+                    ""
+                } else {
+                    "(...)"
+                };
+                let item = |through: &str| {
+                    format!("open it as an item of `with`: `with x = {through}.{member}{args} {{ ... }}`")
+                };
+                help = Some(match through {
+                    OpenedThrough::Effect => item(effect),
+                    OpenedThrough::Variable(name) => item(name),
+                    OpenedThrough::Expr => format!(
+                        "bind the capability to a variable, and {}",
+                        item(&emela_resolve::alias_name(effect))
+                    ),
+                });
                 (
                     Severity::Error,
                     Some(code::MEMBER_OUTSIDE_INIT),
@@ -900,22 +932,45 @@ impl Diagnostic {
                     InnerHandlerMismatch::Effect { expected, found } => format!(
                         "`{handler}` implements `{found}`, but handler member `{member}` of `{effect}` is `{expected}`"
                     ),
+                    InnerHandlerMismatch::Form { member: kind } => {
+                        note = Some(DYN_HANDLER_NOTE.to_owned());
+                        let (what, fix) = match kind {
+                            MemberKind::Init => (
+                                "declared with `handler` and parameters",
+                                format!("write `handler {member}: ...` with an `init`"),
+                            ),
+                            MemberKind::Static => (
+                                "a static `handler`",
+                                format!("write `handler {member} {{ ... }}`"),
+                            ),
+                            MemberKind::Dyn => (
+                                "a `dyn handler`",
+                                format!("write `dyn handler {member}(...) {{ ... }}`"),
+                            ),
+                        };
+                        help = Some(fix);
+                        format!("handler member `{member}` of `{effect}` is {what}")
+                    }
                 };
                 (Severity::Error, Some(code::INNER_HANDLER_MISMATCH), message)
             }
             TypeDiagnosticKind::SuspendingMemberPart {
+                is_dyn,
                 member,
                 effect,
                 call,
             } => {
-                help = Some(format!(
-                    "declare `{member}` as a `suspend handler` in the effect"
-                ));
+                let form = if *is_dyn {
+                    "suspend dyn handler"
+                } else {
+                    "suspend handler"
+                };
+                help = Some(format!("declare `{member}` as a `{form}` in the effect"));
                 (
                     Severity::Error,
                     Some(code::SUSPENDING_FN_OP),
                     format!(
-                        "{}, but handler member `{member}` of `{effect}` is not a `suspend handler`",
+                        "{}, but handler member `{member}` of `{effect}` is not a `{form}`",
                         suspending_cause(call)
                     ),
                 )
@@ -986,13 +1041,15 @@ impl Diagnostic {
             ),
             TypeDiagnosticKind::HandlerOpArgCount {
                 op,
+                member,
                 expected,
                 found,
             } => (
                 Severity::Error,
                 Some(code::WRONG_COUNT),
                 format!(
-                    "wrong number of parameters: operation `{op}` takes {expected}, found {found}"
+                    "wrong number of parameters: {} `{op}` takes {expected}, found {found}",
+                    if *member { "handler member" } else { "operation" }
                 ),
             ),
             TypeDiagnosticKind::HandlerCycle { cycle } => {
@@ -1246,42 +1303,37 @@ impl Diagnostic {
                     format!("label `{label}` cannot stand for `{base}`: {why}"),
                 )
             }
-            TypeDiagnosticKind::NotALabel { name, by } => {
-                if *by {
-                    (
-                        Severity::Error,
-                        Some(code::NOT_A_LABEL),
-                        format!("only a label can take `by`, but `{name}` is not a label"),
-                    )
-                } else {
-                    help = Some(format!(
-                        "list a handler of `{name}`, or declare a label with `effect L of {name}`"
-                    ));
-                    (
-                        Severity::Error,
-                        Some(code::NOT_A_LABEL),
-                        format!(
-                            "effect `{name}` is not a label: `with` takes a handler, a layer or a label"
-                        ),
-                    )
-                }
+            TypeDiagnosticKind::SourceMismatch {
+                effect,
+                label_of,
+                source,
+                reason,
+            } => {
+                let x = label_or_effect(label_of.is_some());
+                let message = match (reason, label_of) {
+                    (SourceMismatchReason::Provides(provided), Some(base)) => format!(
+                        "label `{effect}` stands for `{base}`, but `{source}` provides `{provided}`"
+                    ),
+                    (SourceMismatchReason::Provides(provided), None) => format!(
+                        "effect `{effect}` cannot be served by `{source}`: it provides `{provided}`"
+                    ),
+                    (SourceMismatchReason::Type(ty), _) => format!(
+                        "{x} `{effect}` cannot be served by `{source}`: its type is `{}`",
+                        ty.display(cons)
+                    ),
+                    (SourceMismatchReason::Itself, _) => {
+                        format!("{x} `{effect}` cannot be served by itself")
+                    }
+                };
+                (Severity::Error, Some(code::SOURCE_MISMATCH), message)
             }
-            TypeDiagnosticKind::LabelMismatch {
-                label,
-                base,
-                provider,
-                provided,
-            } => (
+            TypeDiagnosticKind::ProvidedTwice { effect, is_label } => (
                 Severity::Error,
-                Some(code::LABEL_MISMATCH),
+                Some(code::PROVIDED_TWICE),
                 format!(
-                    "label `{label}` stands for `{base}`, but `{provider}` provides `{provided}`"
+                    "{} `{effect}` is given a provider more than once in this `with`",
+                    label_or_effect(*is_label)
                 ),
-            ),
-            TypeDiagnosticKind::LabelProvidedTwice { label } => (
-                Severity::Error,
-                Some(code::LABEL_PROVIDED_TWICE),
-                format!("label `{label}` is given a provider more than once in this `with`"),
             ),
             TypeDiagnosticKind::HandlerOfLabel {
                 handler,
@@ -1506,6 +1558,42 @@ impl Diagnostic {
                     format!("the implementation of `{op}` cannot be written `suspend fn`")
                 };
                 (Severity::Error, Some(code::SUSPEND_IMPL), message)
+            }
+            TypeDiagnosticKind::SuspendDynHandler { handler, member } => {
+                note = Some(DYN_HANDLER_NOTE.to_owned());
+                help = Some("remove `suspend`".to_owned());
+                (
+                    Severity::Error,
+                    Some(code::SUSPEND_IMPL),
+                    if *member {
+                        format!(
+                            "the implementation of `{handler}` cannot be written \
+                             `suspend dyn handler`"
+                        )
+                    } else {
+                        format!("`dyn handler` `{handler}` cannot be written `suspend`")
+                    },
+                )
+            }
+            TypeDiagnosticKind::MissingProvide { is_loop } => {
+                note = Some(DYN_HANDLER_NOTE.to_owned());
+                if *is_loop {
+                    help = Some(
+                        "bind the value of the loop, and write `provide` after it".to_owned(),
+                    );
+                }
+                (
+                    Severity::Error,
+                    Some(code::MISSING_PROVIDE),
+                    "this path of `dyn handler` ends without `provide`".to_owned(),
+                )
+            }
+            TypeDiagnosticKind::UsedByName(used) => {
+                let out = Diagnostic::used_by_name(used);
+                return match span {
+                    Some(span) => out.with_span(span),
+                    None => out,
+                };
             }
             TypeDiagnosticKind::NotImmediate {
                 effects,
@@ -1824,9 +1912,20 @@ impl Diagnostic {
                     ),
                 )
             }
-            TypeDiagnosticKind::PublicAbsence { error, decl } => {
+            TypeDiagnosticKind::PublicAbsence {
+                error,
+                decl,
+                returns,
+            } => {
                 note = Some(OPTION_ERROR_OPERATORS_NOTE.to_owned());
-                help = Some("return `Option`, or turn it into a named error with `escape`".to_owned());
+                help = Some(
+                    if *returns {
+                        "return `Option`, or turn it into a named error with `escape`"
+                    } else {
+                        "turn it into a named error with `escape`"
+                    }
+                    .to_owned(),
+                );
                 (
                     Severity::Warning,
                     Some(code::PUBLIC_ABSENCE),
@@ -1943,6 +2042,38 @@ fn host_entry(context: &EffectContext) -> Option<String> {
         EffectContext::Export { name, hosts } if !hosts.is_empty() => Some(format!("`{name}`")),
         EffectContext::Export { .. } => Some("the host of an exported function".to_owned()),
         EffectContext::Declared | EffectContext::Const | EffectContext::LayerArg(_) => None,
+    }
+}
+
+impl Diagnostic {
+    /// E4301 in what a `provide` implements, and W4003 (`[effect.dyn-handler]`).
+    fn used_by_name(used: &UsedByName) -> Self {
+        let part = match &used.part {
+            HandlerBodyPart::Operation(op) => format!("operation `{op}`"),
+            HandlerBodyPart::Init(member) => format!("the `init` of `{member}`"),
+            HandlerBodyPart::Setup(member) => format!("the setup of `{member}`"),
+            HandlerBodyPart::Release(member) => format!("the `release` of `{member}`"),
+        };
+        let effects: Vec<String> = used.effects.iter().map(|e| format!("`{e}`")).collect();
+        let message = format!("{part} uses {} by name", effects.join(", "));
+        let out = if used.deprecated {
+            Diagnostic::warning(message).with_code(code::HANDLER_USES_BY_NAME)
+        } else {
+            Diagnostic::error(message).with_code(code::UNDECLARED_EFFECTS)
+        };
+        let bind_in = BindIn {
+            handler: used.handler.clone(),
+            is_dyn: used.is_dyn,
+        };
+        let effect = &used.provide;
+        let out =
+            (out.with_note(DYN_HANDLER_NOTE)).with_help(bind_before_provide(&bind_in, "x", effect));
+        if !used.through {
+            return out;
+        }
+        out.with_help(format!(
+            "then provide it by name where it is needed: `with {effect} by x {{ ... }}`"
+        ))
     }
 }
 

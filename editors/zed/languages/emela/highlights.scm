@@ -203,16 +203,17 @@
   "const"
   "impl"
   "use"
+  "scoped"
   "with"
   "assert"
   "fails"
   "uses"
   "derive"
   "of"
-  "default"
   "by"
   "init"
   "release"
+  "provide"
 ] @keyword
 
 [
@@ -220,6 +221,7 @@
   "opaque"
   "suspend"
   "pure"
+  "dyn"
 ] @keyword.modifier
 
 "import" @keyword.import

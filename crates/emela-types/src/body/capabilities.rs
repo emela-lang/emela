@@ -58,14 +58,15 @@ impl BodyInfer<'_> {
         Tag::with_args(effect, args)
     }
 
-    /// The capability set of `use E` written as the expression `expr`. An effect alias (and
-    /// `(use E).op`) is the effect itself, resolved at the call. A value of `use E` (W4401) is a
-    /// capability of the name E ([`Self::anchor_name`]).
-    pub(super) fn use_caps(&mut self, expr: ExprId, tag: &Tag) -> Row {
+    /// The capability set of `expr`, an [`ExprKind::Use`]. An effect alias is the effect itself,
+    /// resolved at the call. `use E` written as an expression is an error (E4410): it keeps the
+    /// type of a capability, so that what uses it is still checked, and records none.
+    pub(super) fn use_caps(&self, expr: ExprId, tag: &Tag) -> Row {
         if self.program.alias_uses.get(expr).is_some() {
-            return Row::of_tag(tag.clone());
+            Row::of_tag(tag.clone())
+        } else {
+            Row::empty()
         }
-        Row::from_elems([self.anchor_name(tag)])
     }
 
     /// The name of the effect of `tag` at the expression being inferred: the named effect of the
@@ -218,4 +219,35 @@ fn requantify_ty(ty: &Ty, binder: ExprId, quantified: &mut Row) -> Ty {
         Ty::Fn(_) => ty.clone(),
         ty => ty.map_children(|c| requantify_ty(c, binder, quantified)),
     }
+}
+
+/// Returning to the function type quantifies only the sets of the
+/// current lambda. An enclosing lambda can have the same slot number.
+#[test]
+fn requantification_distinguishes_nested_binders() {
+    use la_arena::RawIdx;
+    let outer = ExprId::from_raw(RawIdx::from_u32(0));
+    let inner = ExprId::from_raw(RawIdx::from_u32(1));
+    let effect = DefId::from_raw(RawIdx::from_u32(0));
+    let cap = |id| {
+        RowElem::Cap(CapElem {
+            id,
+            name: "any".into(),
+            tag: Tag::new(effect),
+        })
+    };
+    let enclosing = cap(CapId::Rigid {
+        binder: outer,
+        index: 1,
+    });
+    let local = cap(CapId::Rigid {
+        binder: inner,
+        index: 1,
+    });
+    let row = Row::from_elems([enclosing.clone(), local]);
+    let mut uses = Row::empty();
+    let result = requantify_row(&row, inner, &mut uses);
+    let bound = cap(CapId::Quant(1));
+    assert_eq!(result, Row::from_elems([enclosing, bound.clone()]));
+    assert_eq!(uses, Row::from_elems([bound]));
 }

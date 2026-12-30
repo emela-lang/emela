@@ -277,7 +277,8 @@ handler Shifter: Shift {
 
 fn main() {
   with Shifter {
-    q = (use Shift).shift(Point(x: 1, y: 2))
+    shift <- Shift
+    q = shift.shift(Point(x: 1, y: 2))
     dbg(q.x)
     dbg(q.y)
   }

@@ -147,11 +147,18 @@ fn reduce(m: &mut Module, e: &Expr) -> Reduction {
     let Expr::Match { scrutinee, arms } = e else {
         return Reduction::Keep;
     };
+    if matches!(&**scrutinee, Expr::If { .. } | Expr::Let { .. }) {
+        return reduce_branching(m, scrutinee, arms);
+    }
     // v1: only a constructor or tuple written at the scrutinee. A `let`-bound scrutinee is left to
     // the LIR's scalar replacement of aggregates, and `match Array.get` is the Option fusion's.
     if !matches!(&**scrutinee, Expr::Ctor { .. } | Expr::Tuple(_)) {
         return Reduction::Keep;
     }
+    reduce_known_leaf(m, scrutinee, arms)
+}
+
+fn reduce_known_leaf(m: &mut Module, scrutinee: &Expr, arms: &[Arm]) -> Reduction {
     let Some(selected) = select(scrutinee, arms) else {
         return Reduction::Deopt;
     };
@@ -182,6 +189,71 @@ fn reduce(m: &mut Module, e: &Expr) -> Reduction {
         };
     }
     Reduction::Reduced(body)
+}
+
+/// Pushes a `match` into a tree of `if` / `let` scrutinees whose leaves are all known constructors
+/// or tuples selecting pairwise-disjoint arms (so no arm body or local binding is ever duplicated).
+fn reduce_branching(m: &mut Module, scrutinee: &Expr, arms: &[Arm]) -> Reduction {
+    fn check_leaves(
+        m: &mut Module,
+        e: &Expr,
+        arms: &[Arm],
+        used_arms: &mut Vec<usize>,
+        depth: usize,
+    ) -> bool {
+        if depth > 8 {
+            return false;
+        }
+        match e {
+            Expr::If { then, else_, .. } => {
+                check_leaves(m, then, arms, used_arms, depth + 1)
+                    && check_leaves(m, else_, arms, used_arms, depth + 1)
+            }
+            Expr::Let { body, .. } => check_leaves(m, body, arms, used_arms, depth + 1),
+            Expr::Ctor { .. } | Expr::Tuple(_) => {
+                if fields_have_finalizer(m, e) {
+                    return false;
+                }
+                let Some(idx) = select(e, arms) else {
+                    return false;
+                };
+                if used_arms.contains(&idx) {
+                    return false;
+                }
+                used_arms.push(idx);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn rewrite_leaves(m: &mut Module, e: &Expr, arms: &[Arm]) -> Option<Expr> {
+        match e {
+            Expr::If { cond, then, else_ } => Some(Expr::If {
+                cond: cond.clone(),
+                then: Box::new(rewrite_leaves(m, then, arms)?),
+                else_: Box::new(rewrite_leaves(m, else_, arms)?),
+            }),
+            Expr::Let { var, value, body } => Some(Expr::Let {
+                var: *var,
+                value: value.clone(),
+                body: Box::new(rewrite_leaves(m, body, arms)?),
+            }),
+            _ => match reduce_known_leaf(m, e, arms) {
+                Reduction::Reduced(expr) => Some(expr),
+                _ => None,
+            },
+        }
+    }
+
+    let mut used_arms = Vec::new();
+    if !check_leaves(m, scrutinee, arms, &mut used_arms, 0) || used_arms.is_empty() {
+        return Reduction::Keep;
+    }
+    match rewrite_leaves(m, scrutinee, arms) {
+        Some(expr) => Reduction::Reduced(expr),
+        None => Reduction::Deopt,
+    }
 }
 
 /// The index of the arm a known scrutinee selects, or `None` to leave the `match`.

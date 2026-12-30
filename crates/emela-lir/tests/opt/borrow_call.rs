@@ -414,7 +414,8 @@ handler InstantClock: Clock {
 }
 
 fn nap(ms: Int, label: String) -> String uses { Clock } {
-  n = (use Clock).sleep(ms)
+  clock <- Clock
+  n = clock.sleep(ms)
   \"#{label} #{ms} #{n}\"
 }
 
@@ -1188,7 +1189,8 @@ fn g(p: (Array[Int], Int), i: Int) -> Int uses { Clock } {
     g(p, i - 1)
   } else {
     (a, n) = p
-    (use Clock).sleep(Array.size(a) + n)
+    clock <- Clock
+    clock.sleep(Array.size(a) + n)
   }
 }
 
@@ -1310,6 +1312,181 @@ fn main() {
     assert_eq!(facts.borrowed_params[&squares], [true], "{}", dump(&m));
     insert_borrow_signature(&mut m);
     assert!(m.functions[squares].borrowed.is_empty(), "{}", dump(&m));
+    insert_rc(&mut m);
+    check(&m);
+}
+
+/// CodeRabbit #3: when an outer loop builds `xs` inside its body and uses `xs` ONLY as an inner
+/// `ListTail` loop's initial value, `xs` is redefined on every outer iteration and is NOT live
+/// after the inner loop. The inner loop must NOT borrow `xs`, preserving destructive owned
+/// traversal. By contrast, when `xs` is defined outside the outer loop, `xs` IS live across the
+/// outer back-edge and the inner loop borrows it.
+#[test]
+fn outer_loop_local_list_passed_only_to_inner_loop_is_not_borrowed() {
+    let mut core = emela_core::Module::new();
+    let list_int = core.intern(Type::List(TypeId::INT));
+    let mut m = Module::new(core);
+
+    // Helper: builds a function containing an outer loop with an inner ListTail sum loop.
+    // - `local_xs`: `xs` is constructed inside the outer loop body and only passed to the inner
+    //   loop -> `xs` is dead after the inner loop -> inner loop var must NOT be borrowed.
+    // - `outer_xs`: `xs` is constructed before the outer loop and passed to the inner loop on every
+    //   outer iteration -> `xs` IS live across the outer back-edge -> inner loop var IS borrowed.
+    // - `rebound_xs`: `xs` is an outer loop var passed to the inner loop, and outer `recur`
+    //   rebinds it to a newly constructed list -> `xs` is dead after the inner loop -> NOT borrowed.
+    let build = |m: &mut Module, name: &str, mode: u8| -> (FnId, emela_lir::VarId) {
+        let mut b = FnBuilder::new(&m.core, name);
+        b.set_ret(TypeId::INT);
+        let n = b.param("n", TypeId::INT);
+        let pre_xs = if mode == 1 || mode == 2 {
+            Some(b.assign(
+                "pre_xs",
+                list_int,
+                Value::List {
+                    elems: vec![Const::Int(1).into(), Const::Int(2).into()],
+                    tail: None,
+                },
+            ))
+        } else {
+            None
+        };
+        let out = b.var("out", TypeId::INT);
+        let k = b.var("k", TypeId::INT);
+        let acc = b.var("acc", TypeId::INT);
+        let outer_xs_var = (mode == 2).then(|| b.var("outer_xs", list_int));
+        let inner_cur = b.var("cur", list_int);
+
+        let mut outer_inits = vec![(k, Const::Int(0).into()), (acc, Const::Int(0).into())];
+        if let Some(ox) = outer_xs_var {
+            outer_inits.push((ox, pre_xs.unwrap().into()));
+        }
+        b.loop_(Some(out), outer_inits, |b| {
+            let xs = match mode {
+                0 => b.assign(
+                    "xs",
+                    list_int,
+                    Value::List {
+                        elems: vec![k.into(), Const::Int(2).into()],
+                        tail: None,
+                    },
+                ),
+                1 => pre_xs.unwrap(),
+                _ => outer_xs_var.unwrap(),
+            };
+            let inner_out = b.var("inner_out", TypeId::INT);
+            let s = b.var("s", TypeId::INT);
+            b.loop_(
+                Some(inner_out),
+                vec![(inner_cur, xs.into()), (s, Const::Int(0).into())],
+                |b| {
+                    let empty = b.assign("empty", TypeId::BOOL, Value::ListIsEmpty(inner_cur));
+                    let step_res = b.var("step_res", TypeId::INT);
+                    b.if_(
+                        Some(step_res),
+                        empty,
+                        |b| b.term(Term::Yield(Some(s.into()))),
+                        |b| {
+                            let h = b.assign("h", TypeId::INT, Value::ListHead(inner_cur));
+                            let t = b.assign("t", list_int, Value::ListTail(inner_cur));
+                            let ns = b.assign(
+                                "ns",
+                                TypeId::INT,
+                                Value::Prim {
+                                    op: PrimOp::Add,
+                                    ty: PrimTy::I32,
+                                    args: vec![s.into(), h.into()],
+                                },
+                            );
+                            b.term(Term::Recur(vec![t.into(), ns.into()]));
+                        },
+                    );
+                    b.term(Term::Yield(Some(step_res.into())));
+                },
+            );
+            let next_acc = b.assign(
+                "next_acc",
+                TypeId::INT,
+                Value::Prim {
+                    op: PrimOp::Add,
+                    ty: PrimTy::I32,
+                    args: vec![acc.into(), inner_out.into()],
+                },
+            );
+            let more = b.assign(
+                "more",
+                TypeId::BOOL,
+                Value::Prim {
+                    op: PrimOp::Lt,
+                    ty: PrimTy::I32,
+                    args: vec![k.into(), n.into()],
+                },
+            );
+            let loop_res = b.var("loop_res", TypeId::INT);
+            b.if_(
+                Some(loop_res),
+                more,
+                |b| {
+                    let next_k = b.assign(
+                        "next_k",
+                        TypeId::INT,
+                        Value::Prim {
+                            op: PrimOp::Add,
+                            ty: PrimTy::I32,
+                            args: vec![k.into(), Const::Int(1).into()],
+                        },
+                    );
+                    let mut recur_args = vec![next_k.into(), next_acc.into()];
+                    if mode == 2 {
+                        let fresh = b.assign(
+                            "fresh_xs",
+                            list_int,
+                            Value::List {
+                                elems: vec![next_k.into()],
+                                tail: None,
+                            },
+                        );
+                        recur_args.push(fresh.into());
+                    }
+                    b.term(Term::Recur(recur_args));
+                },
+                |b| b.term(Term::Yield(Some(next_acc.into()))),
+            );
+            b.term(Term::Yield(Some(loop_res.into())));
+        });
+        b.term(Term::Return(Some(out.into())));
+        let fid = m.add(b.finish());
+        (fid, inner_cur)
+    };
+
+    let (local_fn, local_cur) = build(&mut m, "local_xs", 0);
+    let (outer_fn, outer_cur) = build(&mut m, "outer_xs", 1);
+    let (rebound_fn, rebound_cur) = build(&mut m, "rebound_xs", 2);
+    m.stage = Stage::StateMachines;
+    check(&m);
+
+    insert_borrow_signature(&mut m);
+    assert!(
+        !m.functions[local_fn]
+            .borrowed_loop_vars
+            .contains(&local_cur),
+        "inner loop must NOT borrow a list constructed inside the outer loop:\n{}",
+        dump(&m)
+    );
+    assert!(
+        m.functions[outer_fn]
+            .borrowed_loop_vars
+            .contains(&outer_cur),
+        "inner loop SHOULD borrow a list defined outside the outer loop:\n{}",
+        dump(&m)
+    );
+    assert!(
+        !m.functions[rebound_fn]
+            .borrowed_loop_vars
+            .contains(&rebound_cur),
+        "inner loop must NOT borrow an outer loop var that is rebound without being read:\n{}",
+        dump(&m)
+    );
+
     insert_rc(&mut m);
     check(&m);
 }

@@ -1,0 +1,18 @@
+import Std.Task.{Task, Tasks}
+
+fn work(n: Int) -> Int {
+  loop go(i: 0, acc: 0) {
+    if i < n { go(i + 1, acc + i * i) } else { acc }
+  }
+}
+
+fn main() -> () uses { Async } {
+  with Tasks() {
+    tasks <- Tasks
+    a = tasks.start(|| work(100000))
+    b = tasks.start(|| work(100000))
+    _ = dbg(a.join())
+    _ = dbg(b.join())
+    ()
+  }
+}

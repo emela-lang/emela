@@ -31,6 +31,7 @@ The following words act as keywords only in the positions shown. In any other po
 | `of` | Label declarations (8.9) |
 | `by` | with items (8.9), and after the name of an fn in an impl or a handler (10.2, 8.4) |
 | `pure` | Before `fn` or `suspend fn` in a top-level fn declaration (`[ext.decl]`) |
+| `scoped` | The start of a statement, directly followed by `with` on the same line (Experimental, `scoped-with`; `[fn.block]`) |
 | `dyn` | Experimental (`dyn-handler`). Immediately before `handler` in a top-level `dyn handler` declaration, an effect member declaration, or a member implementation (`[effect.dyn-handler]`) |
 
 ## 3.3 Reserved for the future `[kw.future]`
@@ -38,8 +39,6 @@ The following words act as keywords only in the positions shown. In any other po
 The following words have no syntax, but they cannot be used as identifiers either. A word is kept here so that a later version can give it syntax, or a diagnostic that shows how the same thing is written, without breaking programs. A word can be kept here although no syntax for it is planned.
 
 `var` `return` `while` `let` `mut` `in` `do` `try` `catch` `throw` `async` `defer` `macro` `mod` `finally` `continue` `null` `nil` `typeof` `ensure` `instead`
-
-Until 0.30, `finally`, `continue`, `null`, `nil`, `typeof`, `ensure` and `instead` can be used as identifiers, and each such use is reported with the warning W1001 (except in a module that enables the experimental feature `ensure`, where `ensure` and `instead` are reserved words of `[kw.reserved]`). From 0.30 they are reserved as the other words are.
 
 ## 3.4 Not keywords `[kw.non-keyword]`
 

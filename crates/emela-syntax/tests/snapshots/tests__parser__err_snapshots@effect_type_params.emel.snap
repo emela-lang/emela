@@ -1,9 +1,9 @@
 ---
 source: crates/emela-syntax/tests/parser.rs
-expression: parse(&src).debug_dump()
+expression: parse_input(&src).debug_dump()
 input_file: crates/emela-syntax/test_data/parser/err/effect_type_params.emel
 ---
-ROOT@0..88
+ROOT@0..89
   EFFECT_DECL@0..36
     EFFECT_KW@0..6 "effect"
     WHITESPACE@6..7 " "
@@ -54,7 +54,7 @@ ROOT@0..88
     NEWLINE_CONT@59..60 "\n"
     NEWLINE_CONT@60..61 "\n"
     ITEM_LIST@61..61
-  FN_DECL@61..87
+  FN_DECL@61..88
     FN_KW@61..63 "fn"
     WHITESPACE@63..64 " "
     LOWER_NAME@64..65 "f"
@@ -62,24 +62,27 @@ ROOT@0..88
       L_PAREN@65..66 "("
       R_PAREN@66..67 ")"
     WHITESPACE@67..68 " "
-    BLOCK_EXPR@68..87
+    BLOCK_EXPR@68..88
       L_BRACE@68..69 "{"
       NEWLINE@69..70 "\n"
       WHITESPACE@70..72 "  "
-      USE_EXPR@72..85
-        USE_KW@72..75 "use"
-        WHITESPACE@75..76 " "
-        PATH@76..81
-          TYPE_NAME@76..81 "State"
-        TYPE_ARG_LIST@81..85
-          L_BRACK@81..82 "["
-          PATH_TYPE@82..85
-            PATH@82..85
-              TYPE_NAME@82..85 "Int"
-      NEWLINE_CONT@85..86 "\n"
-      R_BRACE@86..87 "}"
-  NEWLINE@87..88 "\n"
+      EFFECT_ALIAS@72..86
+        LOWER_NAME@72..73 "s"
+        WHITESPACE@73..74 " "
+        LEFT_ARROW@74..76 "<-"
+        WHITESPACE@76..77 " "
+        PATH@77..82
+          TYPE_NAME@77..82 "State"
+        TYPE_ARG_LIST@82..86
+          L_BRACK@82..83 "["
+          PATH_TYPE@83..86
+            PATH@83..86
+              TYPE_NAME@83..86 "Int"
+      NEWLINE_CONT@86..87 "\n"
+      R_BRACE@87..88 "}"
+  NEWLINE@88..89 "\n"
+error[E1101]@13..14: expected type parameter name
 error[E1101]@46..47: expected type name
 error[E1101]@61..63: expected `]`
 error[E1101]@61..63: expected `{`
-error[E1101]@86..87: expected `]`
+error[E1101]@87..88: expected `]`

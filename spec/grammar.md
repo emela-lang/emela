@@ -57,7 +57,7 @@ fn_decl      = [ "pure" ] [ "suspend" ] "fn" lower_name [ type_params ]
                "(" [ params ] ")" [ signature ] [ block ]
 signature    = [ "->" type [ "fails" error_set ] ] [ "uses" effect_set ]
 params       = param { "," param }
-param        = "self" | { annotation } lower_name [ ":" type ]   (* `@borrowed`; 12.4 *)
+param        = "self" | lower_name [ ":" type ]
 
 type_params  = "[" type_param { "," type_param } "]"
 type_param   = ( upper_name | type_name ) [ ":" bound { "+" bound } ]
@@ -124,7 +124,7 @@ The following restrictions apply outside the grammar.
 - The type_params of a handler_decl are not allowed on an inner handler (E1213).
 - The type arguments of a supply can be written only when it names a handler with type parameters, or an effect with type parameters (on the right of `by` or in a named item, `[effect.label]`, `[effect.with]`).
 - In the type arguments of an effect or a handler, a set (`{ ... }`, `E1 | E2`) can be written only for a set type parameter of a built-in effect or built-in handler (Tasks, Spawn, Background, Generator, 8.1, 11.2).
-- Whether a supply has parentheses is decided by what it names (`[effect.with]`). A layer, a handler member, a built-in handler and a handler that has an init, fields or a release have them. Any other handler, and an effect or a label on the right of `by` or in a named item, do not (E4104). Until 0.30, required parentheses MAY be left out where no argument is needed (W4101); from 0.30 it is a compile error (E4108). Experimental (`dyn-handler`): a `dyn handler` and a `dyn handler` member have them, and a static `handler` member does not.
+- Whether a supply has parentheses is decided by what it names (`[effect.with]`). A layer, a handler member, a built-in handler and a handler that has an init, fields or a release have them. Any other handler, and an effect or a label on the right of `by` or in a named item, do not (E4104). Leaving out required parentheses is a compile error (E4108, or E4104 where an argument is needed). Experimental (`dyn-handler`): a `dyn handler` and a `dyn handler` member have them, and a static `handler` member does not.
 - A type_decl without fields is allowed only when it has `@external` (or `@intrinsic` in the bundled sources, 3.5).
 - A handler_decl without a body, and an init without a block, are allowed only in a top-level handler_decl with `@intrinsic` in the bundled sources (a built-in handler, 3.5). Elsewhere the missing `{` is a syntax error (E1101). Experimental (`dyn-handler`): the same holds for a top-level `dyn_handler_decl` without a body (`[effect.dyn-handler]`).
 - Experimental (`dyn-handler`). `dyn` is a contextual keyword immediately before `handler` (`[kw.contextual]`). Inside `provide { ... }`, `provide_item` accepts `fn`, `handler M { ... }`, `dyn handler M(...) { ... }` and `release block`. Inside a static `handler` member implementation `handler M { ... }`, an `init`, a `release` and an inner handler with fields or with `:` are syntax errors (E1101).
@@ -160,11 +160,12 @@ effect_item = type_ref [ "[" type_arg { "," type_arg } "]" ] | upper_name   (* a
 
 ```ebnf
 block      = "{" { stmt NL } "}"
-stmt       = binding | effect_alias | local_fn | ensure_stmt | expr
+stmt       = binding | effect_alias | local_fn | ensure_stmt | scoped_with | expr
 binding    = pattern [ ":" type ] "=" expr
 effect_alias = lower_name "<-" type_ref [ "[" type_arg { "," type_arg } "]" ]
 local_fn   = "fn" lower_name "(" [ params ] ")" [ signature ] block
 ensure_stmt = "ensure" ( pattern "=" expr [ "where" expr ] | expr ) "instead" block   (* experimental ensure; [fn.ensure] *)
+scoped_with = "scoped" "with" ( with_items | "(" with_items ")" )                     (* experimental scoped-with; [fn.block] *)
 
 expr       = "fail" expr
            | "assert" expr
@@ -179,7 +180,6 @@ cmp_expr   = add_expr [ ( "==" | "!=" | "<" | "<=" | ">" | ">=" ) add_expr ]
 add_expr   = mul_expr { ( "+" | "-" ) mul_expr }
 mul_expr   = unary    { ( "*" | "/" | "%" ) unary }
 unary      = ( "!" | "-" ) unary
-           | "use" type_ref [ "[" type_arg { "," type_arg } "]" ]
            | lambda
            | postfix
 postfix    = primary { "(" [ args ] ")" | "." lower_name | "." type_name "(" [ args ] ")" | "?" [ type_ref "?" ] | "!" }   (* "." type_name: a handler member, inside an init only; 8.4. "?" and "!": experimental option-error-operators *)
@@ -229,10 +229,11 @@ lambda_param = pattern [ ":" type ]
 - When the last statement of a block is an expression, its value is the value of the block. When the last statement is a binding, the value of the block is `()`. The last statement cannot be a local_fn (E1214).
 - Whether a statement is a binding or an expression is decided by whether a sequence that reads as a pattern is immediately followed by `=` or `:`.
 - Experimental (`ensure`). A statement that starts with `ensure` is an ensure_stmt (`ensure` and `instead` are reserved words, `[kw.reserved]`). It has the pattern form when a sequence that reads as a pattern follows `ensure` and is immediately followed by `=` or `:`, as a binding is told from an expression; otherwise it has the Bool form. A type annotation on its pattern cannot be written: a `:` there is a syntax error (E1101, expected `=`). A left side that does not read as a pattern (`ensure a + b = 1 instead { .. }`) is E1111, as for a binding. A line that starts with `where` does not continue the previous line (`[lex.continuation]`), so a long pattern form is split inside brackets.
+- Experimental (`scoped-with`). A statement is a scoped_with when it starts with the lower_name `scoped` directly followed by `with` on the same line. `scoped` is an identifier everywhere else. A scoped_with cannot be the last statement of its block (E1117).
 - An effect_alias is a statement (8.2). Whether a statement is an effect_alias is decided by whether a lower_name is immediately followed by `<-`.
-- To call an operation of `use X` in place, wrap it in parentheses: `(use X).op(...)`. Writing `.` or `(` directly after `use X` is a compile error (E1108).
+- `use E` is a type (`[grammar.type]`), not an expression. Written as an expression, also with `.` or `(` directly after it, it is a compile error (E4410, `[effect.use]`).
 - In an argument list, a positional argument cannot follow a named argument.
-- Until 0.30, the guard of an arm MAY be written after `if` instead of `where`, with the same meaning (W1401). From 0.30 it is a compile error (E1406).
+- Writing the guard of an arm after `if` instead of `where` is a compile error (E1406).
 - In an item `X by S` (`[effect.label]`), X is an effect, with its type arguments, or a label, and the source S is a supply or a cap_path. A cap_path names a capability: a variable, `self`, or a field reached from one of them. The type arguments on the right of `by` can be written when it names an effect (`Hits by State[Int]`) or a handler with type parameters (`Hits by Memory[Int](initial: 0)`). Parentheses can be written only when it names a handler or opens a handler member (`Source by Files.Open(p)`, `[effect.label]`; experimental `dyn-handler`: also a `dyn handler` or a `dyn handler` member, and not a static `handler` member, `[effect.dyn-handler]`), and which of these have them is decided as for an item of a with (`[effect.with]`). Experimental (`dyn-handler`): in a `dyn handler` or static `handler`, `self` has no fields, so `cap_path` is `lower_name { "." lower_name } | "self"`.
 - `Self` as an expression is the value of a handler, and can be written only inside the init of a handler, called with its fields or alone (8.4).
 - A trailing `..expr` in an argument list is a record update of a constructor (5.3). Writing it in a function call is a compile error (E2111). Writing an argument after `..` is a compile error (E1104).

@@ -340,8 +340,10 @@ impl Lower<'_, '_> {
             by_args: Vec::new(),
             by_init_args: None,
             by_label: None,
+            by_value: None,
             by_cap: None,
             of_for: true,
+            through_alias: None,
         };
         let with = self.alloc_expr(
             ExprKind::With {

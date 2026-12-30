@@ -1,4 +1,4 @@
-//! Rewrites of the old forms the parser still reads (E1402, E1403, E1404, E1405, W1401, W5001).
+//! Rewrites of the old forms the parser still reads (E1402, E1403, E1404, E1405, E1406, W5001).
 //! Validation shows them in the message, and the driver's quick fixes apply them, so both come
 //! from here.
 
@@ -199,10 +199,10 @@ fn pipe_outside_brackets(ty: &SyntaxNode) -> bool {
 }
 
 /// The expression of a block written on one line with one expression (`[fmt.closure]`), and
-/// `None` for one with another statement (a binding, an effect alias, a local fn or an ensure
-/// statement), which can be written only in a block. As for the body of an if, "on one line" is
-/// about the block's own line breaks: a line break inside brackets within the expression does not
-/// count.
+/// `None` for one with another statement (a binding, an effect alias, a local fn, an ensure
+/// statement or a `scoped with`), which can be written only in a block. As for the body of an if,
+/// "on one line" is about the block's own line breaks: a line break inside brackets within the
+/// expression does not count.
 pub fn single_line_expression(block: &SyntaxNode) -> Option<SyntaxNode> {
     let mut stmts = block.children();
     let only = stmts.next()?;
@@ -309,7 +309,7 @@ fn compact(text: &str) -> String {
         .replace(" )", ")")
 }
 
-/// The `if` of a guard written after `if` (W1401, `[grammar.expr]`), which is written `where`
+/// The `if` of a guard written after `if` (E1406, `[grammar.expr]`), which is written `where`
 /// instead. `None` for a guard written after `where`, or a node that is not a guard.
 pub fn guard_after_if(node: &SyntaxNode) -> Option<SyntaxToken> {
     if node.kind() != MATCH_GUARD {

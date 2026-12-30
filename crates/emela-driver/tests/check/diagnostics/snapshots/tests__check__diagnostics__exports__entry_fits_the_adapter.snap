@@ -1,6 +1,6 @@
 ---
 source: crates/emela-driver/tests/check/diagnostics/exports.rs
-expression: "export_diagnostics(&[(\"home/main.emel\",\nr#\"effect Log {\n  fn info(msg: String) -> ()\n}\n\nerror Oops\n\n@export(js, \"default\", \"one\")\nfn one(app: fn(String) -> String fails {} use {}, s: String) -> String { app(s) }\n\n@export(js, \"default\", \"two\")\nfn two(app: fn(String) -> String fails {} use {}, s: String) -> String { app(s) }\n\n@export(js, \"default\", \"three\")\nfn three(app: fn(String) -> String fails {} use {}, s: String) -> String { app(s) }\n\n@export(js, \"default\", \"open\")\nfn open(app: fn(String) -> String, s: String) -> String { app(s) }\n\n@export(js, \"default\", \"four\")\nfn four(app: fn(String) -> String fails {} use {}, s: String) -> String { app(s) }\n\n@entry(one)\nfn fits(s: String) -> String { s }\n\n@entry(two)\nfn generic[A](x: A) -> A { x }\n\n@entry(three)\nfn wrong_type(x: Int) -> Int { x }\n\n@entry(four)\nfn wrong_effects(s: String) -> String {\n  (use Log).info(s)\n  s\n}\n\n@entry(open)\nfn through(s: String) -> String fails Oops { fail Oops }\n\nfn main() {}\n\"#,)])"
+expression: "export_diagnostics(&[(\"home/main.emel\",\nr#\"effect Log {\n  fn info(msg: String) -> ()\n}\n\nerror Oops\n\n@export(js, \"default\", \"one\")\nfn one(app: fn(String) -> String fails {} uses {}, s: String) -> String { app(s) }\n\n@export(js, \"default\", \"two\")\nfn two(app: fn(String) -> String fails {} uses {}, s: String) -> String { app(s) }\n\n@export(js, \"default\", \"three\")\nfn three(app: fn(String) -> String fails {} uses {}, s: String) -> String { app(s) }\n\n@export(js, \"default\", \"open\")\nfn open(app: fn(String) -> String, s: String) -> String { app(s) }\n\n@export(js, \"default\", \"four\")\nfn four(app: fn(String) -> String fails {} uses {}, s: String) -> String { app(s) }\n\n@entry(one)\nfn fits(s: String) -> String { s }\n\n@entry(two)\nfn generic[A](x: A) -> A { x }\n\n@entry(three)\nfn wrong_type(x: Int) -> Int { x }\n\n@entry(four)\nfn wrong_effects(s: String) -> String {\n  log <- Log\n  log.info(s)\n  s\n}\n\n@entry(open)\nfn through(s: String) -> String fails Oops { fail Oops }\n\nfn main() {}\n\"#,)])"
 ---
 error[E4301]: exported function `open` cannot fail with `E(app)`
     ╭─[ main.emel:16:1 ]
@@ -36,9 +36,9 @@ error[E5105]: `wrong_effects` does not fit `four`
 ────╯
 
 error[E5105]: `through` does not fit `open`
-    ╭─[ main.emel:37:1 ]
+    ╭─[ main.emel:38:1 ]
     │
- 37 │ @entry(open)
+ 38 │ @entry(open)
     │ ──────┬─────  
     │       ╰─────── 
 ────╯

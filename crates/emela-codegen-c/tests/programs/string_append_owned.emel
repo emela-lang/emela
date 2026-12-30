@@ -21,7 +21,8 @@ handler Naps: Nap {
 # `n`, unknown to the compiler: it does not evaluate a wait, and a wait on some targets is known to
 # give its argument.
 fn unknown(n: Int) -> Int uses { Nap } {
-  if n == 0 { 0 } else { (use Nap).nap(0) + 1 + unknown(n - 1) }
+  nap <- Nap
+  if n == 0 { 0 } else { nap.nap(0) + 1 + unknown(n - 1) }
 }
 
 fn repeat(s: String, n: Int) -> String {
@@ -49,7 +50,8 @@ fn waiting(acc: String, n: Int) -> String uses { Nap } {
   if n <= 0 {
     acc
   } else {
-    _ = if n % 1000 == 0 { (use Nap).nap(1) } else { 0 }
+    nap <- Nap
+    _ = if n % 1000 == 0 { nap.nap(1) } else { 0 }
     waiting("#{acc}-#{n % 10}", n - 1)
   }
 }

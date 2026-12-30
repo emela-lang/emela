@@ -744,6 +744,7 @@ mod tests {
             }
             let external = External {
                 bindings: Vec::new(),
+                pure: false,
             };
             let function = b.finish_external(external);
             self.m.add(function)

@@ -63,7 +63,10 @@ effect Logger {
 }
 
 @export(js, "f")
-pub fn f() { (use Logger).info("x") }
+pub fn f() {
+  logger <- Logger
+  logger.info("x")
+}
 "#,
     );
     assert!(
@@ -237,7 +240,10 @@ handler SystemFiles: Files {
 }
 
 @export(js, "f")
-pub fn f() -> String { with SystemFiles { (use Files).read("a") } }
+pub fn f() -> String {
+  files <- Files
+  with SystemFiles { files.read("a") }
+}
 "#,
     );
     assert!(
@@ -278,12 +284,16 @@ handler PageFiles: Files {
 @export(js, "default", "fetch")
 pub fn serve(app: fn(String) -> String fails {} uses { Async, ProcessHost }, req: String) -> String
   uses { Async, ProcessHost } {
-  with SystemFiles { (use Files).read(req) }
+  files <- Files
+  with SystemFiles { files.read(req) }
   app(req)
 }
 
 @entry(serve)
-pub fn app(req: String) -> String { with SystemFiles { (use Files).read(req) } }
+pub fn app(req: String) -> String {
+  files <- Files
+  with SystemFiles { files.read(req) }
+}
 "#,
     );
     assert!(found.is_empty(), "{found:?}");
@@ -308,7 +318,10 @@ pub fn serve(app: fn(String) -> String fails {} uses { Async, ProcessHost }, req
 }
 
 @entry(serve)
-pub fn app(req: String) -> String { with PageFiles { (use Files).read(req) } }
+pub fn app(req: String) -> String {
+  files <- Files
+  with PageFiles { files.read(req) }
+}
 "#,
     );
     assert!(

@@ -41,8 +41,9 @@ mod values;
 use emela_core::{Builtin, EnumId, FiberOp, KernelOp, OPTION_NONE, OPTION_SOME, Type, TypeId};
 use emela_lir::analysis::owned_append::owned_append;
 use emela_lir::{
-    Callee, CaseKey, Const, FnId, Function, LabelId, Module, OnFail, Operand, PrimOp, PrimTy, Repr,
-    SeqId, Stage, Stmt, StmtId, SwitchOn, Term, Value, VarId, enum_repr, repr_of,
+    ArrayElementForm, ArrayElementLayout, Callee, CaseKey, Const, FnId, Function, LabelId, Module,
+    OnFail, Operand, PrimOp, PrimTy, Repr, SeqId, Stage, Stmt, StmtId, SwitchOn, Term, Value,
+    VarId, enum_repr, repr_of,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use wasm_encoder::{
@@ -245,6 +246,15 @@ const DESC_STRIDE: u32 = 32;
 /// The descriptor kind of an array.
 const DESC_KIND_ARRAY: u32 = 2;
 
+/// Compile-time constant slot value inside a promoted static WASM heap object (`rc == 0`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum StaticSlot {
+    I32(i32),
+    I64(i64),
+    F64(u64),
+    Ptr(u32),
+}
+
 pub(crate) struct Builder<'m> {
     pub(crate) m: &'m Module,
     /// The representation options (see [`WasmOptions`]).
@@ -288,6 +298,7 @@ pub(crate) struct Builder<'m> {
     strs: FxHashMap<Vec<u8>, u32>,
     nullary: FxHashMap<u32, u32>,
     static_closures: FxHashMap<FnId, u32>,
+    static_objs: FxHashMap<(u32, Vec<StaticSlot>), u32>,
     /// The function index of a const's body (the wrapper has `fn_index`).
     const_inits: FxHashMap<FnId, u32>,
     /// The static cell of a const.
@@ -350,6 +361,7 @@ impl<'m> Builder<'m> {
             strs: FxHashMap::default(),
             nullary: FxHashMap::default(),
             static_closures: FxHashMap::default(),
+            static_objs: FxHashMap::default(),
             const_inits: FxHashMap::default(),
             const_cells: FxHashMap::default(),
             errors: Vec::new(),
@@ -850,6 +862,7 @@ impl<'m> Builder<'m> {
         let i = self.layout(ty)?;
         let (name, slots) = {
             let layout = self.values.get(i);
+            debug_assert!(!layout.has_refs(), "mixed-ref tuples are never boxed");
             (layout.name.clone(), layout.slots())
         };
         Some(self.desc(DescKey {
@@ -1088,10 +1101,240 @@ impl<'m> Builder<'m> {
     ) {
         match value {
             Value::Const(c) => {
+                let slot = self.static_const(c);
                 self.const_val(ins, c);
                 self.assign(cx, ins, dst, c.repr());
+                if let Some(d) = dst {
+                    cx.record_static(d, slot);
+                }
             }
             Value::Prim { op, ty, args } => {
+                // Inline negation (`0 - x`) for signed integers instead of calling `$ineg`/`$lneg`.
+                if *op == PrimOp::Neg && matches!(ty, PrimTy::I32 | PrimTy::Pos) {
+                    ins.i32_const(0);
+                    self.operand(cx, ins, &args[0]);
+                    ins.i32_sub();
+                    self.assign(cx, ins, dst, Repr::I32);
+                    return;
+                }
+                if *op == PrimOp::Neg && *ty == PrimTy::I64 {
+                    ins.i64_const(0);
+                    self.operand(cx, ins, &args[0]);
+                    ins.i64_sub();
+                    self.assign(cx, ins, dst, Repr::I64);
+                    return;
+                }
+                // Strength-reduce integer multiplication by 0, 1, or a power-of-two constant
+                // (`x * 2^k` -> `x << k`), which is bit-exact in 32-bit/64-bit wrapping arithmetic.
+                if *op == PrimOp::Mul && matches!(ty, PrimTy::I32 | PrimTy::Pos | PrimTy::U32) {
+                    let pair = match (cx.const_i32(&args[0]), cx.const_i32(&args[1])) {
+                        (_, Some(c)) => Some((&args[0], c)),
+                        (Some(c), _) => Some((&args[1], c)),
+                        _ => None,
+                    };
+                    if let Some((other, c)) = pair {
+                        if c == 0 {
+                            ins.i32_const(0);
+                            self.assign(cx, ins, dst, Repr::I32);
+                            return;
+                        }
+                        if c == 1 {
+                            self.operand(cx, ins, other);
+                            self.assign(cx, ins, dst, Repr::I32);
+                            return;
+                        }
+                        if (c as u32).is_power_of_two() {
+                            self.operand(cx, ins, other);
+                            ins.i32_const((c as u32).trailing_zeros() as i32);
+                            ins.i32_shl();
+                            self.assign(cx, ins, dst, Repr::I32);
+                            return;
+                        }
+                    }
+                }
+                if *op == PrimOp::Mul && matches!(ty, PrimTy::I64 | PrimTy::U64) {
+                    let pair = match (cx.const_i64(&args[0]), cx.const_i64(&args[1])) {
+                        (_, Some(c)) => Some((&args[0], c)),
+                        (Some(c), _) => Some((&args[1], c)),
+                        _ => None,
+                    };
+                    if let Some((other, c)) = pair {
+                        if c == 0 {
+                            ins.i64_const(0);
+                            self.assign(cx, ins, dst, Repr::I64);
+                            return;
+                        }
+                        if c == 1 {
+                            self.operand(cx, ins, other);
+                            self.assign(cx, ins, dst, Repr::I64);
+                            return;
+                        }
+                        if (c as u64).is_power_of_two() {
+                            self.operand(cx, ins, other);
+                            ins.i64_const((c as u64).trailing_zeros() as i64);
+                            ins.i64_shl();
+                            self.assign(cx, ins, dst, Repr::I64);
+                            return;
+                        }
+                    }
+                }
+                // Strength-reduce unsigned division/remainder by a power-of-two constant.
+                if matches!(op, PrimOp::Div | PrimOp::Rem)
+                    && matches!(ty, PrimTy::U8 | PrimTy::U32)
+                    && let Some(d) = cx.const_i32(&args[1])
+                    && (d as u32).is_power_of_two()
+                {
+                    let u = d as u32;
+                    if *op == PrimOp::Div {
+                        self.operand(cx, ins, &args[0]);
+                        if u > 1 {
+                            ins.i32_const(u.trailing_zeros() as i32);
+                            ins.i32_shr_u();
+                        }
+                    } else if u == 1 {
+                        ins.i32_const(0);
+                    } else {
+                        self.operand(cx, ins, &args[0]);
+                        ins.i32_const((u - 1) as i32);
+                        ins.i32_and();
+                    }
+                    self.assign(cx, ins, dst, Repr::I32);
+                    return;
+                }
+                if matches!(op, PrimOp::Div | PrimOp::Rem)
+                    && *ty == PrimTy::U64
+                    && let Some(d) = cx.const_i64(&args[1])
+                    && (d as u64).is_power_of_two()
+                {
+                    let u = d as u64;
+                    if *op == PrimOp::Div {
+                        self.operand(cx, ins, &args[0]);
+                        if u > 1 {
+                            ins.i64_const(u.trailing_zeros() as i64);
+                            ins.i64_shr_u();
+                        }
+                    } else if u == 1 {
+                        ins.i64_const(0);
+                    } else {
+                        self.operand(cx, ins, &args[0]);
+                        ins.i64_const((u - 1) as i64);
+                        ins.i64_and();
+                    }
+                    self.assign(cx, ins, dst, Repr::I64);
+                    return;
+                }
+                // Inline signed division/remainder when the divisor is a known constant: Wasm
+                // `div_s` only traps on `0` or `MIN / -1`, and the IR already checks for `0`.
+                if matches!(op, PrimOp::Div | PrimOp::Rem)
+                    && matches!(ty, PrimTy::I32 | PrimTy::Pos)
+                    && let Some(d) = cx.const_i32(&args[1])
+                    && d != 0
+                {
+                    if d == 1 {
+                        if *op == PrimOp::Div {
+                            self.operand(cx, ins, &args[0]);
+                        } else {
+                            ins.i32_const(0);
+                        }
+                    } else if d == -1 {
+                        if *op == PrimOp::Div {
+                            ins.i32_const(0);
+                            self.operand(cx, ins, &args[0]);
+                            ins.i32_sub();
+                        } else {
+                            ins.i32_const(0);
+                        }
+                    } else {
+                        self.operand(cx, ins, &args[0]);
+                        ins.i32_const(d);
+                        if *op == PrimOp::Div {
+                            ins.i32_div_s();
+                        } else {
+                            ins.i32_rem_s();
+                        }
+                    }
+                    self.assign(cx, ins, dst, Repr::I32);
+                    return;
+                }
+                if matches!(op, PrimOp::Div | PrimOp::Rem)
+                    && *ty == PrimTy::I64
+                    && let Some(d) = cx.const_i64(&args[1])
+                    && d != 0
+                {
+                    if d == 1 {
+                        if *op == PrimOp::Div {
+                            self.operand(cx, ins, &args[0]);
+                        } else {
+                            ins.i64_const(0);
+                        }
+                    } else if d == -1 {
+                        if *op == PrimOp::Div {
+                            ins.i64_const(0);
+                            self.operand(cx, ins, &args[0]);
+                            ins.i64_sub();
+                        } else {
+                            ins.i64_const(0);
+                        }
+                    } else {
+                        self.operand(cx, ins, &args[0]);
+                        ins.i64_const(d);
+                        if *op == PrimOp::Div {
+                            ins.i64_div_s();
+                        } else {
+                            ins.i64_rem_s();
+                        }
+                    }
+                    self.assign(cx, ins, dst, Repr::I64);
+                    return;
+                }
+                // Inline empty and 1-byte literal string equality checks (`s == ""`, `s == ","`).
+                if *ty == PrimTy::String && matches!(op, PrimOp::Eq | PrimOp::Ne) {
+                    let lit = match (&args[0], &args[1]) {
+                        (Operand::Const(Const::String(s)), other) => Some((s.as_bytes(), other)),
+                        (other, Operand::Const(Const::String(s))) => Some((s.as_bytes(), other)),
+                        _ => None,
+                    };
+                    if let Some((lit, other)) = lit {
+                        if let Operand::Const(Const::String(other_s)) = other {
+                            let eq = lit == other_s.as_bytes();
+                            let res = if *op == PrimOp::Eq { eq } else { !eq };
+                            ins.i32_const(i32::from(res));
+                            self.assign(cx, ins, dst, Repr::I32);
+                            return;
+                        }
+                        if lit.is_empty() {
+                            self.operand(cx, ins, other);
+                            ins.i32_load(mem(HDR, 4));
+                            if *op == PrimOp::Eq {
+                                ins.i32_eqz();
+                            } else {
+                                ins.i32_const(0);
+                                ins.i32_ne();
+                            }
+                            self.assign(cx, ins, dst, Repr::I32);
+                            return;
+                        }
+                        if lit.len() == 1 {
+                            self.operand(cx, ins, other);
+                            ins.i32_load(mem(HDR, 4));
+                            ins.i32_const(1);
+                            ins.i32_eq();
+                            ins.if_(BlockType::Result(ValType::I32));
+                            self.operand(cx, ins, other);
+                            ins.i32_load8_u(mem(HDR + 4, 1));
+                            ins.i32_const(lit[0] as i32);
+                            ins.i32_eq();
+                            ins.else_();
+                            ins.i32_const(0);
+                            ins.end();
+                            if *op == PrimOp::Ne {
+                                ins.i32_eqz();
+                            }
+                            self.assign(cx, ins, dst, Repr::I32);
+                            return;
+                        }
+                    }
+                }
                 for a in args {
                     self.operand(cx, ins, a);
                 }
@@ -1107,12 +1350,13 @@ impl<'m> Builder<'m> {
                     if let Some(d) = dst {
                         ins.i32_const(ctor.variant as i32);
                         ins.local_set(cx.local(d));
+                        cx.record_static(d, StaticSlot::I32(ctor.variant as i32));
                     }
                     return;
                 }
                 // A record held by value is a span of leaves, without an allocation.
                 if let Some(d) = dst
-                    && self.layout(cx.f.vars[d].ty).is_some()
+                    && cx.aggregate(d).is_some()
                 {
                     for a in args {
                         self.operand(cx, ins, a);
@@ -1120,6 +1364,7 @@ impl<'m> Builder<'m> {
                     self.assign(cx, ins, Some(d), Repr::Ref);
                     return;
                 }
+                let is_error = def.error;
                 let refs: Vec<bool> = args
                     .iter()
                     .map(|a| Self::operand_repr(cx.f, a) == Repr::Ref)
@@ -1127,13 +1372,13 @@ impl<'m> Builder<'m> {
                 let key = DescKey {
                     kind: 0,
                     tag: ctor.variant as u32,
-                    enum_id: if def.error {
+                    enum_id: if is_error {
                         ix(ctor.enum_id) as i32
                     } else {
                         -1
                     },
                     name: def.variants[ctor.variant].name.clone(),
-                    show: if def.error {
+                    show: if is_error {
                         self.error_shows.get(&ctor.enum_id).copied()
                     } else {
                         None
@@ -1141,20 +1386,35 @@ impl<'m> Builder<'m> {
                     refs,
                     stride: 0,
                 };
-                let desc = self.desc(key);
+                let desc = self.desc(key.clone());
                 if args.is_empty() {
                     let o = self.nullary(desc);
                     if let Some(d) = dst {
                         ins.i32_const(o as i32);
                         ins.local_set(cx.local(d));
+                        cx.record_static(d, StaticSlot::Ptr(o));
                     }
+                } else if !is_error
+                    && cx.cell.is_none()
+                    && let Some(d) = dst
+                    && let Some(slots) = args
+                        .iter()
+                        .map(|a| self.static_slot_of(cx, a))
+                        .collect::<Option<Vec<_>>>()
+                {
+                    let o = self.static_obj(desc, &slots);
+                    ins.i32_const(o as i32);
+                    ins.local_set(cx.local(d));
+                    cx.record_static(d, StaticSlot::Ptr(o));
                 } else {
-                    self.alloc_value(cx, ins, dst, desc, args);
+                    self.alloc_value(cx, ins, dst, desc, Some(&key), args);
                 }
             }
             Value::Field { base, index, .. } | Value::TupleGet { base, index } => {
                 if let Some(d) = dst {
-                    if let Some(i) = self.layout(cx.f.vars[*base].ty) {
+                    if cx.aggregate(*base).is_some()
+                        && let Some(i) = self.layout(cx.f.vars[*base].ty)
+                    {
                         // A record or tuple held by value: its field is a span of leaves, no
                         // pointer.
                         let span = self.values.get(i).field(*index);
@@ -1190,8 +1450,15 @@ impl<'m> Builder<'m> {
             }
             Value::Tuple(elems) => {
                 if let Some(d) = dst
-                    && self.layout(cx.f.vars[d].ty).is_some()
+                    && cx.aggregate(d).is_some()
                 {
+                    // If `opt::reuse` gave this unboxed tuple a reuse cell from an earlier boxed
+                    // unpack, release that empty cell block cleanly before assigning leaves.
+                    if let Some(cell) = cx.cell.take() {
+                        ins.local_get(cx.local(cell));
+                        let free = self.rt("drop_block");
+                        ins.call(free);
+                    }
                     for a in elems {
                         self.operand(cx, ins, a);
                     }
@@ -1202,7 +1469,7 @@ impl<'m> Builder<'m> {
                     .iter()
                     .map(|a| Self::operand_repr(cx.f, a) == Repr::Ref)
                     .collect();
-                let desc = self.desc(DescKey {
+                let key = DescKey {
                     kind: 0,
                     tag: 0,
                     enum_id: -1,
@@ -1210,18 +1477,97 @@ impl<'m> Builder<'m> {
                     show: None,
                     refs,
                     stride: 0,
-                });
+                };
+                let desc = self.desc(key.clone());
                 let elems = elems.clone();
-                self.alloc_value(cx, ins, dst, desc, &elems);
+                if !elems.is_empty()
+                    && cx.cell.is_none()
+                    && let Some(d) = dst
+                    && let Some(slots) = elems
+                        .iter()
+                        .map(|a| self.static_slot_of(cx, a))
+                        .collect::<Option<Vec<_>>>()
+                {
+                    let o = self.static_obj(desc, &slots);
+                    ins.i32_const(o as i32);
+                    ins.local_set(cx.local(d));
+                    cx.record_static(d, StaticSlot::Ptr(o));
+                } else {
+                    self.alloc_value(cx, ins, dst, desc, Some(&key), &elems);
+                }
             }
             Value::List { elems, tail } => {
                 let Some(d) = dst else {
                     self.internal(format!("list without a destination in {}", cx.f.name));
                     return;
                 };
+                if elems.is_empty() && tail.is_none() {
+                    ins.i32_const(0);
+                    ins.local_set(cx.local(d));
+                    cx.record_static(d, StaticSlot::Ptr(0));
+                    return;
+                }
+                if cx.cell.is_none() {
+                    let static_tail = match tail {
+                        None => Some(0u32),
+                        Some(t) => match self.static_slot_of(cx, t) {
+                            Some(StaticSlot::Ptr(p)) => Some(p),
+                            _ => None,
+                        },
+                    };
+                    if let Some(mut acc) = static_tail
+                        && let Some(slots) = elems
+                            .iter()
+                            .map(|e| self.static_slot_of(cx, e))
+                            .collect::<Option<Vec<_>>>()
+                    {
+                        for (e, s) in elems.iter().zip(slots).rev() {
+                            let head_ref = Self::operand_repr(cx.f, e) == Repr::Ref;
+                            let desc = self.list_desc(head_ref);
+                            acc = self.static_obj(desc, &[s, StaticSlot::Ptr(acc)]);
+                        }
+                        ins.i32_const(acc as i32);
+                        ins.local_set(cx.local(d));
+                        cx.record_static(d, StaticSlot::Ptr(acc));
+                        return;
+                    }
+                }
+                let elems = elems.clone();
+                if elems.len() == 1 {
+                    let e = &elems[0];
+                    let head_ref = Self::operand_repr(cx.f, e) == Repr::Ref;
+                    let key = Self::list_desc_key(head_ref);
+                    let desc = self.desc(key.clone());
+                    let tail_op = tail.clone().unwrap_or(Operand::Const(Const::Int(0)));
+                    self.alloc_value(cx, ins, Some(d), desc, Some(&key), &[e.clone(), tail_op]);
+                    return;
+                }
                 // The tail lives in a scratch local while the cells are built; `List` and the
                 // operations below are ANF, so one temporary is enough.
                 let tmp = cx.scratch(Repr::Ref, 0);
+                if cx.cell.is_some()
+                    && let Some((last, rest)) = elems.split_last()
+                {
+                    let head_ref = Self::operand_repr(cx.f, last) == Repr::Ref;
+                    let key = Self::list_desc_key(head_ref);
+                    let desc = self.desc(key.clone());
+                    let tail_op = tail.clone().unwrap_or(Operand::Const(Const::Int(0)));
+                    self.alloc_value(cx, ins, Some(d), desc, Some(&key), &[last.clone(), tail_op]);
+                    ins.local_get(cx.local(d));
+                    ins.local_set(tmp);
+                    for e in rest.iter().rev() {
+                        let head_ref = Self::operand_repr(cx.f, e) == Repr::Ref;
+                        let desc = self.list_desc(head_ref);
+                        self.alloc(cx, ins, d, desc, 2);
+                        self.store_slot(cx, ins, d, 0, e);
+                        ins.local_get(cx.local(d));
+                        ins.local_get(tmp);
+                        ins.i32_store(mem(HDR + 8, 4));
+                        ins.local_get(cx.local(d));
+                        ins.local_set(tmp);
+                    }
+                    return;
+                }
                 match tail {
                     Some(t) => self.operand(cx, ins, t),
                     None => {
@@ -1229,7 +1575,6 @@ impl<'m> Builder<'m> {
                     }
                 }
                 ins.local_set(tmp);
-                let elems = elems.clone();
                 for e in elems.iter().rev() {
                     let head_ref = Self::operand_repr(cx.f, e) == Repr::Ref;
                     let desc = self.list_desc(head_ref);
@@ -1280,6 +1625,7 @@ impl<'m> Builder<'m> {
                     if let Some(d) = dst {
                         ins.i32_const(o as i32);
                         ins.local_set(cx.local(d));
+                        cx.record_static(d, StaticSlot::Ptr(o));
                     }
                     return;
                 }
@@ -1634,6 +1980,16 @@ struct FnCtx<'a> {
     /// The cell that the next allocation of the statement being emitted writes into
     /// ([`Function::reuse`]).
     cell: Option<VarId>,
+    /// Origin of each reuse cell variable (`unpack.cell -> source, desc`) for reuse
+    /// specialization (PLDI 2021 §3.3).
+    cell_origins: FxHashMap<VarId, lower::CellOrigin>,
+    /// Single-slot views (`Field`/`TupleGet`/`ListHead`/`ListTail`) that stay unboxed, mapping
+    /// `view_var -> (source_var, slot_index)`.
+    slot_views: FxHashMap<VarId, (VarId, usize)>,
+    /// SSA variables in the current dominating scope whose values are compile-time constants or
+    /// static heap objects (`rc == 0`).
+    static_vars: FxHashMap<VarId, StaticSlot>,
+    static_trail: Vec<VarId>,
 }
 
 impl<'a> FnCtx<'a> {
@@ -1662,14 +2018,22 @@ impl<'a> FnCtx<'a> {
                 _ => nparams += 1,
             }
         }
+        // Reuse cells allocated by `opt::reuse` inherit the unpacked value's `TypeId`, but they
+        // always hold a single nullable heap block pointer (never an aggregate span).
+        let cell_vars: FxHashSet<VarId> = f.unpacks.values().filter_map(|u| u.cell).collect();
         let mut next = nparams + extra;
         for (v, data) in f.vars.iter() {
             if f.params.contains(&v) {
                 continue;
             }
             local[ix(v)] = next;
+            if cell_vars.contains(&v) {
+                decls.push((1, ValType::I32));
+                next += 1;
+                continue;
+            }
             match b.leaves(data.ty) {
-                // A value held by value is a span of locals, one per scalar leaf, in field order.
+                // A value held by value is a span of locals, one per leaf, in field order.
                 Some(leaves) if !leaves.is_empty() => {
                     for &r in leaves {
                         decls.push((1, val(r)));
@@ -1714,6 +2078,8 @@ impl<'a> FnCtx<'a> {
             None if ret == Repr::Void => Vec::new(),
             None => vec![ret],
         };
+        let (cell_origins, slot_views) =
+            lower::analyze_reuse(f, b.core(), |v| spans[ix(v)].is_some());
         FnCtx {
             f,
             ret_leaves,
@@ -1724,6 +2090,47 @@ impl<'a> FnCtx<'a> {
             decls,
             labels: Vec::new(),
             cell: None,
+            cell_origins,
+            slot_views,
+            static_vars: FxHashMap::default(),
+            static_trail: Vec::new(),
+        }
+    }
+
+    fn record_static(&mut self, v: VarId, slot: StaticSlot) {
+        if let std::collections::hash_map::Entry::Vacant(e) = self.static_vars.entry(v) {
+            e.insert(slot);
+            self.static_trail.push(v);
+        }
+    }
+
+    fn pop_statics(&mut self, mark: usize) {
+        while self.static_trail.len() > mark {
+            if let Some(v) = self.static_trail.pop() {
+                self.static_vars.remove(&v);
+            }
+        }
+    }
+
+    fn const_i32(&self, o: &Operand) -> Option<i32> {
+        match o {
+            Operand::Const(Const::Int(n)) => Some(*n),
+            Operand::Var(v) => match self.static_vars.get(v) {
+                Some(StaticSlot::I32(n)) => Some(*n),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn const_i64(&self, o: &Operand) -> Option<i64> {
+        match o {
+            Operand::Const(Const::Int64(n)) => Some(*n),
+            Operand::Var(v) => match self.static_vars.get(v) {
+                Some(StaticSlot::I64(n)) => Some(*n),
+                _ => None,
+            },
+            _ => None,
         }
     }
 

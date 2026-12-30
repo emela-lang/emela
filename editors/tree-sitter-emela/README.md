@@ -39,7 +39,7 @@ is the more permissive one, since an editor has to highlight code that is still 
   parse state; inside a `{` nested in parentheses the block accepts it again.
 - To decide whether a line continues, the scanner looks past whitespace, blank lines and comment
   lines at the first meaningful token: a binary operator other than `-`, `.`, `->`, `|`, `else`,
-  `escape`, `match` followed by `{`, or `instead` followed by `{` on its line (rules 1 and 3).
+  `escape`, `instead`, or `match` followed by `{` (rules 1 and 3).
 - `fails` and `uses` followed on the same line by an uppercase name or `{` continue the line
   anywhere (rule 4). The old clause `use` on its own line continues a signature, and `derive`
   continues a type, enum or error declaration, only where the grammar places the zero-width tokens
@@ -56,11 +56,14 @@ is the more permissive one, since an editor has to highlight code that is still 
 - Contextual keywords (`pure`, `fails`, `derive`, `init`, `release`, `of`, `default`, `by`) are keywords
   only where the grammar expects them (tree-sitter's keyword extraction with `word`). The reserved
   words that have syntax cannot be identifiers anywhere (`reserved`). `as` and the words reserved
-  for the future (`[kw.future]`) have no syntax, so they read as ordinary names.
+  for the future (`[kw.future]`) have no syntax, so they read as ordinary names, except `ensure`
+  and `instead`.
 - The grammar does not know which experimental features a project enables, and reads the syntax of
-  all of them. `ensure` and `instead` are therefore keywords in an ensure statement (`[fn.ensure]`)
-  and names elsewhere, as in a module without the feature `ensure`. `ensure (a)` is a call unless
-  `instead` and a block follow.
+  all of them. `ensure` and `instead` are reserved words with and without the feature `ensure`, and
+  the grammar reads an ensure statement (`[fn.ensure]`) in every file. `provide` is a name without
+  the feature `dyn-handler`, so it is a keyword before a block of items (`[effect.dyn-handler]`) and
+  a name elsewhere. `scoped` is a keyword before `with` on the same line (`scoped-with`, `[fn.block]`)
+  and a name elsewhere.
 - Markup (`[grammar.markup]`) is read in every file, since a parser does not know the name of the file.
   Where an operand starts, `<` can only begin markup, so only one form reads differently in a
   `.emel` file: a line in a block that continues a comparison with `<` directly before a name

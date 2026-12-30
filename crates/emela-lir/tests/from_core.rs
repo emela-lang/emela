@@ -223,7 +223,8 @@ handler Counted(n: Int): Pool {
 }
 
 fn work() -> Int uses { Pool } {
-  (use Pool).get() + 1
+  pool <- Pool
+  pool.get() + 1
 }
 
 fn main() {
@@ -251,7 +252,7 @@ handler Quiet: Log {
 }
 
 fn report(x: Int) -> Int uses { Log } {
-  log = use Log
+  log <- Log
   log.info(\"x\")
   x + log.count()
 }
@@ -279,7 +280,8 @@ handler InstantClock: Clock {
 }
 
 fn nap(ms: Int) -> Int uses { Clock } {
-  (use Clock).sleep(ms) + 1
+  clock <- Clock
+  clock.sleep(ms) + 1
 }
 
 fn main() {
@@ -327,7 +329,10 @@ effect Wait {
 
 handler Later: Wait {
   init { Self }
-  release { (use Wait).wait() }
+  release {
+    wait <- Wait
+    wait.wait()
+  }
   fn wait() { () }
 }
 
@@ -424,4 +429,47 @@ fn marks_have_the_type_that_make_returns() {
         marks.contains(": ref (Rootstock.Scheduler.Marks) = fiber marks("),
         "{marks}"
     );
+}
+
+/// Generated error formatters and the Core functions copied into the
+/// same module must have distinct names, even if a base name is taken.
+#[test]
+fn a_generated_error_name_does_not_shadow_a_core_function() {
+    use emela_core::{CtorRef, EnumDef, Expr, VariantDef};
+
+    let mut core = emela_core::Module::new();
+    let missing = core.add_enum(EnumDef {
+        name: "Missing".to_owned(),
+        params: 0,
+        variants: vec![VariantDef::unit("Missing")],
+        error: true,
+        external: false,
+    });
+    let ty = core.enum_type(missing, vec![]);
+    let make = core.declare("name$Missing", false);
+    core.define(
+        make,
+        vec![],
+        ty,
+        Expr::Ctor {
+            ctor: CtorRef {
+                enum_id: missing,
+                variant: 0,
+            },
+            ty_args: vec![],
+            args: vec![],
+        },
+    );
+    verify_monomorphic(&core).unwrap();
+
+    let m = from_core(core).unwrap();
+    verify(&m).unwrap();
+    let &[(error, show)] = m.error_shows.as_slice() else {
+        panic!("{:?}", m.error_shows);
+    };
+    assert_eq!(error, missing);
+    let (original, f) = m.functions.iter().next().unwrap();
+    assert_eq!(f.name, "name$Missing");
+    assert_ne!(original, show);
+    assert_ne!(m.functions[show].name, f.name);
 }

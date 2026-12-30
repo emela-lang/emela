@@ -1,0 +1,200 @@
+# experimental: dyn-handler
+# Handler members written as `dyn handler`s (`[effect.dyn-handler]`). The parts print what the same
+# programs with `handler` members print: `handler_member_capability_arguments`,
+# `handler_member_failure` and `handler_member_suspend`.
+error Missing(path: String)
+
+effect Counter {
+  fn next() -> Int
+}
+
+effect ReadFile {
+  fn read(max: Int) -> Int
+}
+
+effect Sources {
+  dyn handler Open(src: use Counter) -> ReadFile
+}
+
+effect Files {
+  dyn handler Open(path: String) -> ReadFile fails Missing
+}
+
+effect Tick {
+  suspend fn tick(label: String) -> ()
+}
+
+effect SlowFiles {
+  suspend dyn handler Open(path: String) -> ReadFile
+}
+
+effect Stream {
+  suspend fn next() -> Int
+}
+
+effect Streams {
+  suspend dyn handler Open(n: Int) -> Stream
+}
+
+dyn handler Fixed(n: Int) -> Counter {
+  provide { fn next() { n } }
+}
+
+# The setup, the operations and the release of a member use a capability it is given.
+dyn handler MemSources() -> Sources {
+  provide {
+    dyn handler Open(src) {
+      first = src.next()
+      _ = dbg("open #{first}")
+      provide {
+        release { _ = dbg("close #{src.next()}") }
+        fn read(max) { first * 10 + src.next() * max }
+      }
+    }
+  }
+}
+
+dyn handler Sum(sources: use Sources, c: use Counter, d: use Counter) -> ReadFile {
+  with a = sources.Open(c), b = sources.Open(d) {
+    n = a.read(1) + b.read(1)
+    provide { fn read(max) { n * max } }
+  }
+}
+
+dyn handler MemFiles() -> Files {
+  provide {
+    dyn handler Open(path) {
+      _ = dbg("open #{path}")
+      if path == "missing" { fail Missing(path:) }
+      provide {
+        release { _ = dbg("close #{path}") }
+        fn read(max) { max }
+      }
+    }
+  }
+}
+
+# The setup of the member opens two files and then fails: they are released, newest first.
+dyn handler Pair() -> Files {
+  with files = Files {
+    provide {
+      dyn handler Open(path) {
+        with a = files.Open("#{path}.a"), b = files.Open("#{path}.b"), _c = files.Open(path) {
+          provide {
+            release { _ = dbg("close pair") }
+            fn read(max) { a.read(max) + b.read(max) }
+          }
+        }
+      }
+    }
+  }
+}
+
+handler Ticks: Tick {
+  fn tick(label) {
+    _ = dbg("tick #{label}")
+    ()
+  }
+}
+
+# The setup and the release of the member suspend.
+dyn handler MemSlow(clock: use Tick) -> SlowFiles {
+  provide {
+    dyn handler Open(path) {
+      clock.tick("open #{path}")
+      provide {
+        release { clock.tick("close #{path}") }
+        fn read(max) { max * 2 }
+      }
+    }
+  }
+}
+
+dyn handler Base(clock: use Tick) -> Streams {
+  provide {
+    dyn handler Open(n) {
+      clock.tick("open stream #{n}")
+      provide {
+        fn next() {
+          clock.tick("next #{n}")
+          n
+        }
+      }
+    }
+  }
+}
+
+# A member that opens the member of another handler around its `provide`.
+dyn handler Wrap(streams: use Streams) -> Streams {
+  provide {
+    dyn handler Open(n) {
+      with inner = streams.Open(n + 1) {
+        provide { fn next() { inner.next() * 10 } }
+      }
+    }
+  }
+}
+
+fn count(f: use ReadFile) -> Int { f.read(1) }
+
+fn capabilities() -> () uses { Io } {
+  with c = Fixed(1), d = Fixed(2), sources = MemSources() {
+    with r = sources.Open(src: c) {
+      _ = dbg(r.read(1))
+    }
+    with r = Sum(sources:, c:, d:) {
+      _ = dbg(r.read(1))
+    }
+  }
+}
+
+fn failures() -> () uses { Io } {
+  with MemFiles() {
+    # A failed setup releases the items opened before it, and not its own.
+    result = with x = Files.Open("x"), y = Files.Open("missing") {
+      x.read(1) + y.read(1)
+    } escape {
+      Missing(path:) -> {
+        _ = dbg("missing #{path}")
+        0
+      }
+    }
+    _ = dbg(result)
+    with Pair() {
+      pair = with p = Files.Open("missing") { p.read(1) } escape {
+        Missing(path:) -> {
+          _ = dbg("pair missing #{path}")
+          0
+        }
+      }
+      _ = dbg(pair)
+      ok = with p = Files.Open("ok") { p.read(1) } escape {
+        Missing(_) -> 0
+      }
+      _ = dbg(ok)
+    }
+  }
+}
+
+fn suspending() -> () uses { Io, Async } {
+  with clock = Ticks {
+    with files = MemSlow(clock) {
+      with a = files.Open("a"), b = files.Open("b") {
+        _ = dbg(count(a) + count(b))
+      }
+    }
+    with base = Base(clock) {
+      with streams = Wrap(base) {
+        with s = streams.Open(1) {
+          _ = dbg(s.next())
+        }
+      }
+    }
+  }
+}
+
+fn main() {
+  capabilities()
+  failures()
+  suspending()
+}

@@ -8,33 +8,37 @@
 //!   effect the later one wins, and earlier ones are removed (never initialized).
 //! - Initialization order follows dependencies ("deps(H)" in spec 9.4). A handler depending on a
 //!   handler in the same `with` that provides another effect is initialized after it. Without
-//!   cycles, the order is the first one that preserves source order.
+//!   cycles, the order is the first one that preserves source order. A group or a background whose
+//!   tasks have an unknown R is initialized after the items that provide by name ([`init_order`]).
 //! - Errors inside a layer (two handlers providing the same effect, E4102; dependency cycles,
 //!   E4101; mutual inclusion, E4103) are reported once, at the layer declaration
 //!   ([`check_layers`]), and not repeated at `with`.
 
-use emela_resolve::hir::{DefId, DefKind, ExprId, Item, Program, Res, Span, TypeId, WithItem};
+use emela_resolve::hir::{DefId, DefKind, ExprId, ExprKind, Item, Program, Res, Span, WithItem};
 use la_arena::ArenaMap;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smol_str::SmolStr;
 
-use crate::decl::lower::{Omitted, Scope, TyTable};
+use crate::decl::lower::TyTable;
 use crate::decl::signature::{Signatures, is_label};
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::ty::{
     CapId, Row, RowElem, Tag, Ty, TyCons, caps_in, is_quantified, substitute, substitute_bound,
 };
 
-/// What provides an effect listed in `with`: a handler, or the provider of an effect already in
-/// scope (a label in `with AuditLog`, the right of `by` in `with AuditLog by Console`, issue #255,
-/// or the effect or label of a named item, `with log = Console`, `[effect.with]`).
+/// What provides an effect listed in `with`: a handler, the provider of an effect already in
+/// scope (the source of `AuditLog by Console`, `[effect.label]`, or the effect or label of a named
+/// item, `with log = Console`, `[effect.with]`), or the handler of a capability.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Supplier {
     Handler(DefId),
     Effect(Tag),
+    /// The capability that is the source of an item `X by c` (`Console by self.inner`,
+    /// `[effect.label]`). It is evaluated outside the `with`, and nothing is opened or released.
+    Cap(ExprId),
     /// An item that opens a handler member (`Files.Open(p)`, `fs.Open(p)`, `x = Files.Open(p)`,
-    /// `[effect.with]`), or the right of `by` that opens one (`Source by Files.Open(p)`,
-    /// `[effect.label]`). It provides each effect of effects(M), or the label left of `by`; an
+    /// `[effect.with]`), or the source of an item `X by S` that opens one (`Source by
+    /// Files.Open(p)`, `[effect.label]`). It provides each effect of effects(M), or X alone; an
     /// item bound to a name provides them only through that name ([`Entry::named`]).
     Member {
         member: DefId,
@@ -133,12 +137,25 @@ pub(crate) struct Insts {
     /// Per item of the `with`, the effect or the label whose provider it binds (`x = E`,
     /// `[effect.with]`), with its type arguments. `None` for every other item.
     pub(crate) bound: Vec<Option<Tag>>,
+    /// Per item of the `with`, what an item `X by S` provides and with what (`[effect.label]`).
+    /// `None` for every other item.
+    pub(crate) served: Vec<Option<Served>>,
     /// Per layer, per member, the handler member it opens (if it is a handler member item).
     pub(crate) layer_members: FxHashMap<DefId, Vec<Option<LayerMemberOpened>>>,
     /// Per layer, per member, the capability-set arguments passed to a handler or nested layer.
     pub(crate) layer_cap_args: FxHashMap<DefId, Vec<Vec<Row>>>,
     /// Per item of the `with`, the capability-set arguments passed to a parameterized layer.
     pub(crate) with_layer_caps: Vec<Vec<Row>>,
+}
+
+/// An item `X by S` of a `with` (`[effect.label]`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Served {
+    /// X, with its type arguments.
+    pub(crate) effect: Tag,
+    /// S. `None` if it cannot serve X (E4203), which is reported where the item is inferred, or
+    /// as long as the handler member it opens is not found.
+    pub(crate) source: Option<Supplier>,
 }
 
 /// The handler member that an item of a `with` opens (`[effect.with]`): what type inference
@@ -188,6 +205,7 @@ impl Insts {
             layers,
             members: Vec::new(),
             bound: Vec::new(),
+            served: Vec::new(),
             layer_members: FxHashMap::default(),
             layer_cap_args: FxHashMap::default(),
             with_layer_caps: Vec::new(),
@@ -197,6 +215,17 @@ impl Insts {
     /// The handler member that the `origin`-th item of the `with` opens.
     pub(crate) fn member(&self, origin: usize) -> Option<&OpenedMember> {
         self.members.get(origin).and_then(Option::as_ref)
+    }
+
+    /// The item `X by S` at `origin`.
+    pub(crate) fn served(&self, origin: usize) -> Option<&Served> {
+        self.served.get(origin).and_then(Option::as_ref)
+    }
+
+    /// The X of each item `X by S` whose source cannot serve it.
+    pub(crate) fn unserved(&self) -> impl Iterator<Item = &Tag> {
+        let served = self.served.iter().flatten();
+        served.filter(|s| s.source.is_none()).map(|s| &s.effect)
     }
 
     fn of(&self, source: ArgsSource) -> &[Ty] {
@@ -269,22 +298,18 @@ pub struct WithInfo {
     /// In initialization order (spec 14.2). Layers are expanded, and providers overridden by
     /// later ones in the same `with` are removed.
     pub binds: Vec<WithBind>,
-    /// Labels declared `default` that the `with` provides, with the index in `binds` of the
-    /// provider of their base. Only labels in the body's R.
-    pub defaults: Vec<(Tag, usize)>,
-    /// Whether each item of the `with`, in source order, initializes a handler
-    /// ([`item_initialized`]). Only the arguments of those items are evaluated
-    /// (`[effect.with]`).
+    /// Whether each item of the `with`, in source order, initializes a handler or provides that of
+    /// a capability ([`item_initialized`]). Only the arguments and the capabilities of those items
+    /// are evaluated (`[effect.with]`).
     pub initialized: Vec<bool>,
 }
 
-/// A `with` whose initialization order and default labels are decided after sets are solved.
+/// A `with` whose initialization order is decided after sets are solved.
 pub(crate) struct PendingWith {
     pub(crate) expr: ExprId,
     pub(crate) body: ExprId,
     pub(crate) entries: Vec<Entry>,
     pub(crate) deps: Vec<Row>,
-    pub(crate) defaults: Vec<(Tag, usize)>,
     pub(crate) initialized: Vec<bool>,
 }
 
@@ -292,7 +317,7 @@ impl Entry {
     pub(crate) fn handler(&self) -> Option<DefId> {
         match self.supplier {
             Supplier::Handler(h) => Some(h),
-            Supplier::Effect(_) | Supplier::Member { .. } => None,
+            Supplier::Effect(_) | Supplier::Cap(_) | Supplier::Member { .. } => None,
         }
     }
 
@@ -301,6 +326,7 @@ impl Entry {
         match &self.supplier {
             Supplier::Handler(h) => program.defs[*h].name.clone(),
             Supplier::Effect(t) => program.defs[t.def].name.clone(),
+            Supplier::Cap(cap) => cap_as_written(program, *cap),
             Supplier::Member { member, .. } => match self.args {
                 ArgsSource::Layer { layer, member: idx } => {
                     layer_member_as_written(program, layer, idx)
@@ -308,6 +334,18 @@ impl Entry {
                 ArgsSource::Item(_) => program.defs[*member].name.clone(),
             },
         }
+    }
+}
+
+/// A capability written in an item of a `with` or of a layer (`fs`, `self.inner`,
+/// `[grammar.expr]`), for diagnostics.
+pub(crate) fn cap_as_written(program: &Program, cap: ExprId) -> SmolStr {
+    match &program.exprs[cap].kind {
+        ExprKind::Path(Res::Local(local)) => program.locals[*local].name.clone(),
+        ExprKind::Field { base, name } => {
+            SmolStr::new(format!("{}.{}", cap_as_written(program, *base), name.name))
+        }
+        _ => SmolStr::default(),
     }
 }
 
@@ -321,12 +359,7 @@ pub fn layer_member_as_written(program: &Program, layer: DefId, member_idx: usiz
         return SmolStr::default();
     };
     if let Some((cap, label)) = &m.cap {
-        let cap = match program.exprs[*cap].kind {
-            emela_resolve::hir::ExprKind::Path(Res::Local(local)) => {
-                program.locals[local].name.clone()
-            }
-            _ => SmolStr::default(),
-        };
+        let cap = cap_as_written(program, *cap);
         return SmolStr::new(format!("{cap}.{}", label.name));
     }
     let Res::Def(def) = m.res else {
@@ -580,10 +613,10 @@ pub(crate) fn flatten_items<'a>(
 }
 
 /// Expands the items listed in `with` into providers. Layers are expanded into their handlers;
-/// a label `L` provides its base from `L`; `L by P` provides `L` from `P` (issue #255). An item
-/// `x = E` (`[effect.with]`) has one entry, which provides nothing by name and has no effect of
-/// its own: what provides E in the same `with` satisfies its requirement. Items that do not fit are skipped ([`check_with_items`] reports them). For providers of the same
-/// effect, the later one is kept (spec 8.3).
+/// `X by S` provides X alone with S (`[effect.label]`). An item `x = E` (`[effect.with]`) has one
+/// entry, which provides nothing by name and has no effect of its own: what provides E in the same
+/// `with` satisfies its requirement. Items that do not fit, which are reported, are skipped. For
+/// providers of the same effect, the later one is kept (spec 8.3).
 pub(crate) fn with_entries(
     program: &Program,
     sigs: &Signatures,
@@ -614,29 +647,44 @@ pub(crate) fn with_entries(
             }
             continue;
         }
+        if item.by.is_some() {
+            let Some((effect, supplier)) = insts
+                .served(origin)
+                .and_then(|s| Some((&s.effect, s.source.as_ref()?)))
+            else {
+                continue;
+            };
+            let args = ArgsSource::Item(origin);
+            all.push(Entry {
+                supplier: supplier.clone(),
+                args,
+                effect: effect.clone(),
+                span: item.span,
+                origin,
+                from_layer: false,
+                named: true,
+                own: vec![effect.clone()],
+                ty_args: match supplier {
+                    Supplier::Handler(_) => insts.of(args).to_vec(),
+                    _ => Vec::new(),
+                },
+                cap_rows: Vec::new(),
+                layer_path: Vec::new(),
+                member_uses: None,
+                member_arg_caps: None,
+                member_fails: None,
+            });
+            continue;
+        }
         // An item that opens a handler member provides each effect of effects(M) as a handler of
-        // several effects does; `L by F.M(a)` provides L alone, through the effect of effects(M)
-        // that is the base of L (`[effect.with]`, `[effect.label]`).
+        // several effects does (`[effect.with]`).
         if let Some(opened) = insts.member(origin) {
             let supplier = Supplier::Member {
                 member: opened.member,
                 provider: opened.provider.clone(),
                 item: origin,
             };
-            let own = match item.by {
-                Some(_) => match item.res {
-                    Res::Def(label)
-                        if sigs
-                            .label_base(label)
-                            .is_some_and(|base| opened.effects.contains(base)) =>
-                    {
-                        vec![Tag::new(label)]
-                    }
-                    // Not a label, or one that effects(M) does not serve (E4202, E4203).
-                    _ => continue,
-                },
-                None => opened.effects.clone(),
-            };
+            let own = opened.effects.clone();
             for effect in &own {
                 all.push(Entry {
                     supplier: supplier.clone(),
@@ -661,48 +709,6 @@ pub(crate) fn with_entries(
             continue;
         };
         let span = item.span;
-        if let Some((by, _)) = item.by {
-            let Some(base) = sigs.label_base(def) else {
-                continue;
-            };
-            let ty_args = insts.of(ArgsSource::Item(origin));
-            let by = by_tag(
-                program,
-                sigs,
-                ty_table,
-                by,
-                &item.by_args,
-                ty_args,
-                &mut Vec::new(),
-            );
-            let Some(supplier) = by
-                .filter(|(_, provided)| provided.contains(base))
-                .map(|(s, _)| s)
-            else {
-                continue;
-            };
-            let ty_args = match supplier {
-                Supplier::Handler(_) => ty_args.to_vec(),
-                _ => Vec::new(),
-            };
-            all.push(Entry {
-                supplier,
-                args: ArgsSource::Item(origin),
-                effect: Tag::new(def),
-                span,
-                origin,
-                from_layer: false,
-                named: true,
-                own: vec![Tag::new(def)],
-                ty_args,
-                cap_rows: Vec::new(),
-                layer_path: Vec::new(),
-                member_uses: None,
-                member_arg_caps: None,
-                member_fails: None,
-            });
-            continue;
-        }
         match program.item(def) {
             Some(Item::Handler(_)) => {
                 let args = ArgsSource::Item(origin);
@@ -823,209 +829,46 @@ pub(crate) fn with_entries(
                     }
                 }
             }
-            Some(Item::Effect(_)) => {
-                if let Some(base) = sigs.label_base(def) {
-                    all.push(Entry {
-                        supplier: Supplier::Effect(Tag::new(def)),
-                        args: ArgsSource::Item(origin),
-                        effect: base.clone(),
-                        span,
-                        origin,
-                        from_layer: false,
-                        named: true,
-                        own: vec![base.clone()],
-                        ty_args: Vec::new(),
-                        cap_rows: Vec::new(),
-                        layer_path: Vec::new(),
-                        member_uses: None,
-                        member_arg_caps: None,
-                        member_fails: None,
-                    });
-                }
-            }
             _ => {}
         }
     }
     keep_last(all, |origin| items[origin].bind.is_some())
 }
 
-/// The right of `by` as a supplier, with the effects it provides (with type arguments): a
-/// handler provides every effect it implements, one of which serves the label
-/// (`[effect.label]`), instantiated with `ty_args` if it has type parameters; an effect `X` (or
-/// `X[Int]`) provides itself, or its base if it is a label. `None` for anything else.
-fn by_tag(
+/// Reports two items `X by S` for the same X in one `with` (E4204, `[effect.label]`).
+pub(crate) fn check_provided_once(
     program: &Program,
-    sigs: &Signatures,
-    ty_table: &TyTable,
-    by: Res,
-    args: &[TypeId],
-    ty_args: &[Ty],
-    diags: &mut Vec<Diagnostic>,
-) -> Option<(Supplier, Vec<Tag>)> {
-    let Res::Def(by) = by else {
-        return None;
-    };
-    if !sigs.handler_effects(by).is_empty() {
-        let effects = handler_tags(sigs, ty_table, by, ty_args);
-        return Some((Supplier::Handler(by), effects));
-    }
-    if program.defs[by].kind != DefKind::Effect {
-        return None;
-    }
-    let scope = Scope {
-        params: &[],
-        kinds: &[],
-        omitted: Omitted::Empty,
-        sets: false,
-        self_ty: None,
-        result_caps: None,
-        quant: None,
-    };
-    let tag = ty_table.effect_tag(program, &scope, by, args, None, None, diags)?;
-    let provided = sigs.base_of(&tag).clone();
-    Some((Supplier::Effect(tag), vec![provided]))
-}
-
-/// Reports the items in `with` that do not fit (issue #255): an effect that is not a label
-/// listed alone or left of `by` (E4202), a provider of another effect right of `by` (E4203), and
-/// the same label given a provider twice (E4204).
-pub(crate) fn check_with_items(
-    program: &Program,
-    sigs: &Signatures,
     ty_table: &TyTable,
     items: &[WithItem],
     insts: &Insts,
     diags: &mut Vec<Diagnostic>,
 ) {
-    let name = |def: DefId| program.defs[def].name.clone();
-    let mut plugged: Vec<DefId> = Vec::new();
+    let mut provided: Vec<&Tag> = Vec::new();
     for (origin, item) in items.iter().enumerate() {
-        let Res::Def(def) = item.res else {
+        let Some(served) = insts.served(origin) else {
             continue;
         };
-        // `x = E` and `x = L` bind the capability that provides the effect or the label by name.
-        if program.defs[def].kind != DefKind::Effect || item.bound_effect(program).is_some() {
-            continue;
-        }
-        // A label whose base cannot be used is reported at its declaration (E4201).
-        if !is_label(program, def) {
+        if provided.contains(&&served.effect) {
             diags.push(Diagnostic {
                 span: Some(item.span),
-                kind: DiagnosticKind::NotALabel {
-                    name: name(def),
-                    by: item.by.is_some(),
-                },
-            });
-            continue;
-        }
-        if let Some(local) = item.bind
-            && let Some((Res::Def(by), _)) = item.by
-            && let Some((Supplier::Effect(_), _)) = by_tag(
-                program,
-                sigs,
-                ty_table,
-                Res::Def(by),
-                &item.by_args,
-                insts.of(ArgsSource::Item(origin)),
-                &mut Vec::new(),
-            )
-        {
-            let item_text = format!("{} by {}", name(def), name(by));
-            diags.push(Diagnostic {
-                span: Some(item.span),
-                kind: DiagnosticKind::BoundLabelItem {
-                    item: SmolStr::new(item_text),
-                    name: program.locals[local].name.clone(),
-                    effect: name(def),
+                kind: DiagnosticKind::ProvidedTwice {
+                    effect: effect_name(&ty_table.cons, &served.effect),
+                    is_label: is_label(program, served.effect.def),
                 },
             });
         }
-        let Some((by, by_span)) = item.by else {
-            continue;
-        };
-        // Only the unbound items provide the label by name, so only they can provide it
-        // twice (`[effect.label]`).
-        if item.bind.is_none() {
-            if plugged.contains(&def) {
-                diags.push(Diagnostic {
-                    span: Some(item.span),
-                    kind: DiagnosticKind::LabelProvidedTwice { label: name(def) },
-                });
-            }
-            plugged.push(def);
-        }
-        let Some(base) = sigs.label_base(def) else {
-            continue;
-        };
-        // The right of `by` that opens a handler member serves the label through effects(M)
-        // (`[effect.label]`).
-        if let Some(opened) = insts.member(origin) {
-            if !opened.effects.contains(base) {
-                let provided: Vec<SmolStr> = opened
-                    .effects
-                    .iter()
-                    .map(|t| effect_name(&ty_table.cons, t))
-                    .collect();
-                diags.push(Diagnostic {
-                    span: Some(by_span),
-                    kind: DiagnosticKind::LabelMismatch {
-                        label: name(def),
-                        base: effect_name(&ty_table.cons, base),
-                        provider: member_as_written(program, item),
-                        provided: SmolStr::new(provided.join(" + ")),
-                    },
-                });
-            }
-            continue;
-        }
-        let mut arg_diags = Vec::new();
-        let by_res = by;
-        let Some((_, provided)) = by_tag(
-            program,
-            sigs,
-            ty_table,
-            by,
-            &item.by_args,
-            insts.of(ArgsSource::Item(origin)),
-            &mut arg_diags,
-        ) else {
-            continue;
-        };
-        // Missing or wrong type arguments are reported once (E4008, E3101).
-        if !arg_diags.is_empty() {
-            for mut d in arg_diags {
-                d.span = Some(by_span);
-                diags.push(d);
-            }
-            continue;
-        }
-        if !provided.contains(base) {
-            let Res::Def(by) = by_res else { continue };
-            let provided: Vec<SmolStr> = provided
-                .iter()
-                .map(|t| effect_name(&ty_table.cons, t))
-                .collect();
-            diags.push(Diagnostic {
-                span: Some(by_span),
-                kind: DiagnosticKind::LabelMismatch {
-                    label: name(def),
-                    base: effect_name(&ty_table.cons, base),
-                    provider: name(by),
-                    provided: SmolStr::new(provided.join(" + ")),
-                },
-            });
-        }
+        provided.push(&served.effect);
     }
 }
 
 /// Whether the `origin`-th item of a `with` initializes a handler or opens a handler member
-/// (directly or through a layer), and is not completely overridden by later items. The arguments
-/// of other items are not evaluated, and their E and R are not those of the `with`
+/// (directly or through a layer), or provides the handler of a capability, and is not completely
+/// overridden by later items. The arguments and the capabilities of other items are not evaluated, and their E and R are not those of the `with`
 /// (`[effect.with]`, `[effect.layer]`).
 pub(crate) fn item_initialized(entries: &[Entry], origin: usize) -> bool {
-    entries.iter().any(|e| {
-        e.origin == origin && matches!(e.supplier, Supplier::Handler(_) | Supplier::Member { .. })
-    })
+    entries
+        .iter()
+        .any(|e| e.origin == origin && !matches!(e.supplier, Supplier::Effect(_)))
 }
 
 /// Whether an item of `with` opens a handler member (`Files.Open(p)`, `x = fs.Open(p)`,
@@ -1040,12 +883,7 @@ pub(crate) fn is_member_item(program: &Program, item: &WithItem) -> bool {
 /// `fs.Open` through a capability.
 pub fn member_as_written(program: &Program, item: &WithItem) -> SmolStr {
     if let Some((cap, member)) = item.supplier_cap() {
-        let cap = match program.exprs[*cap].kind {
-            emela_resolve::hir::ExprKind::Path(Res::Local(local)) => {
-                program.locals[local].name.clone()
-            }
-            _ => SmolStr::default(),
-        };
+        let cap = cap_as_written(program, *cap);
         return SmolStr::new(format!("{cap}.{}", member.name));
     }
     let Res::Def(member) = item.supplier().0 else {
@@ -1076,12 +914,14 @@ pub(crate) fn item_evaluated(
         || (is_member_item(program, &items[origin]) && insts.member(origin).is_none())
 }
 
-/// The arguments written on an item of a `with`, after the item and after the right of `by`.
+/// The arguments written on an item of a `with`, after the item and after the right of `by`, and
+/// the capability that is the right of `by`, which is evaluated as they are (`[effect.label]`).
 pub(crate) fn item_args(item: &WithItem) -> impl Iterator<Item = ExprId> + '_ {
     [&item.args, &item.by_init_args]
         .into_iter()
         .flatten()
         .flat_map(|a| a.args.iter().map(|arg| arg.value))
+        .chain(item.by_value)
 }
 
 /// The arguments written on the items of a `with` that are evaluated: those of the items that
@@ -1191,27 +1031,80 @@ fn depends(entries: &[Entry], deps: &[Row], with: Option<ExprId>, i: usize, j: u
     }
 }
 
+/// Whether `row`, a resolved R, has a set whose effects are not known here: the hidden set of a
+/// parameter's function type, or a set parameter.
+fn has_unknown_set(row: &Row) -> bool {
+    row.elems()
+        .iter()
+        .any(|e| matches!(e, RowElem::Var(_) | RowElem::Bound(_)))
+}
+
+/// `i` may use the effect that `j` provides by name: the requirements of `i` have an unknown set.
+/// Only a built-in handler with set type parameters has such requirements: the R of the tasks of a
+/// group or a background, or of the body of a generator. The items without a name provide their
+/// effects to the tasks wherever they are written (`[task.group]`, `[task.background]`). The
+/// effects of `i` itself are met from outside (`[effect.with]`).
+fn may_depend(entries: &[Entry], deps: &[Row], i: usize, j: usize) -> bool {
+    let provider = &entries[j];
+    j != i
+        && provider.named
+        && !entries[i].own.iter().any(|t| meets(t, &provider.effect))
+        && has_unknown_set(&deps[i])
+}
+
+/// Whether `to` is reached from `from` by the edges `after`.
+fn reaches(after: &[Vec<bool>], from: usize, to: usize) -> bool {
+    let mut seen = vec![false; after.len()];
+    let mut stack = vec![from];
+    while let Some(v) = stack.pop() {
+        if v == to {
+            return true;
+        }
+        if !std::mem::replace(&mut seen[v], true) {
+            stack.extend((0..after.len()).filter(|&w| after[v][w]));
+        }
+    }
+    false
+}
+
 /// Initialization order, as indices into `entries`; dependencies come first. On a dependency
 /// cycle, returns the indices along the cycle as `Err`. `with` is the `with` expression the
 /// entries are the items of, and `None` for the items of a layer declaration, which has no named
 /// items.
+///
+/// An item whose requirements have an unknown set follows the items that it may use
+/// ([`may_depend`]) as far as the dependencies allow. The effects in the set are not known, so this
+/// is no requirement and never makes a cycle: an item that itself depends on the group follows the
+/// group. Where two such items may use each other, the written order is kept.
 pub(crate) fn init_order(
     entries: &[Entry],
     deps: &[Row],
     with: Option<ExprId>,
 ) -> Result<Vec<usize>, Vec<usize>> {
-    let depends = |i, j| depends(entries, deps, with, i, j);
-    if let Some(cycle) = find_cycle(entries.len(), |i| {
-        (0..entries.len()).filter(|&j| depends(i, j)).collect()
-    }) {
+    let n = entries.len();
+    // `after[i][j]`: `i` is initialized after `j`.
+    let mut after: Vec<Vec<bool>> = (0..n)
+        .map(|i| (0..n).map(|j| depends(entries, deps, with, i, j)).collect())
+        .collect();
+    if let Some(cycle) = find_cycle(n, |i| (0..n).filter(|&j| after[i][j]).collect()) {
         return Err(cycle);
     }
+    // The pairs in the written order come first, so that they win over the others.
+    let (written, reversed): (Vec<_>, Vec<_>) = (0..n)
+        .flat_map(|i| (0..n).map(move |j| (i, j)))
+        .filter(|&(i, j)| may_depend(entries, deps, i, j))
+        .partition(|&(i, j)| j < i);
+    for (i, j) in written.into_iter().chain(reversed) {
+        if !reaches(&after, j, i) {
+            after[i][j] = true;
+        }
+    }
     // Among those whose dependencies are all placed, pick the first in source order.
-    let mut done = vec![false; entries.len()];
+    let mut done = vec![false; n];
     let mut order = Vec::new();
-    while order.len() < entries.len() {
-        let next = (0..entries.len())
-            .find(|&i| !done[i] && (0..entries.len()).all(|j| done[j] || !depends(i, j)))
+    while order.len() < n {
+        let next = (0..n)
+            .find(|&i| !done[i] && (0..n).all(|j| done[j] || !after[i][j]))
             .expect("acyclic, so an order exists");
         done[next] = true;
         order.push(next);
@@ -1450,7 +1343,8 @@ pub(crate) fn check_layers(
                     .map(|r| instantiate_row(r, &e.ty_args, &e.cap_rows))
                     .unwrap_or_default(),
                 Supplier::Member { .. } => e.member_uses.clone().unwrap_or_default(),
-                Supplier::Effect(t) => Row::of_tag(t.clone()),
+                // No layer has an item `X by S`.
+                Supplier::Effect(_) | Supplier::Cap(_) => Row::empty(),
             })
             .collect();
         let order = match init_order(&entries, &deps, None) {
@@ -1501,7 +1395,7 @@ pub(crate) fn check_layers(
                         uses.extend(caps);
                     }
                 }
-                Supplier::Effect(_) => {}
+                Supplier::Effect(_) | Supplier::Cap(_) => {}
             }
         }
         let mut hover_items: Vec<LayerHoverItem> = Vec::new();
@@ -1521,7 +1415,7 @@ pub(crate) fn check_layers(
                 Supplier::Member { .. } => {
                     hover_items.push(LayerHoverItem::Member(e.name(program)));
                 }
-                Supplier::Effect(_) => {}
+                Supplier::Effect(_) | Supplier::Cap(_) => {}
             }
         }
         out.insert(

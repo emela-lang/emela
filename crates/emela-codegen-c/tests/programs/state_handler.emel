@@ -156,8 +156,8 @@ fn main() {
     record()
     dbg(count())
   }
-  with h = Hits by State(6) {
-    bump_label(h)
+  with Hits by State(6), h = Hits {
+    bump(h)
     dbg(h.get())
   }
   with f = State(|n: Int| n + 1) {
@@ -172,8 +172,4 @@ fn main() {
     dbg(fixed.get())
   }
   ()
-}
-
-fn bump_label(h: use Hits) {
-  h.update(|n| n + 1)
 }

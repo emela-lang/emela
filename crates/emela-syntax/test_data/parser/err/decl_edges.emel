@@ -10,7 +10,7 @@ effect Clock {
 }
 handler Fixed: Clock {
   release() { () }
-  init[A] { Fixed }
+  init[A] { Self }
   fn now() { 0 }
 }
 fn f() -> Int fails Http.x | Refused { 1 }

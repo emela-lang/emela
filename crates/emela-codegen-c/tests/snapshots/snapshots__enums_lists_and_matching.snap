@@ -14,8 +14,11 @@ static int32_t e2_count(em_ref v0);
 
 static const uint8_t em_r0[] = {0};
 static const em_desc em_d0 = {EM_KIND_FIELDS, 1, 0, -1, "Circle", NULL, em_r0};
+static struct { em_hdr hdr; em_word slots[1]; } em_o0 = {EM_STATIC_HDR(&em_d0), {{.l = INT64_C(4607182418800017408)}}};
 static const em_desc em_d1 = {EM_KIND_FIELDS, 0, 1, -1, "Empty", NULL, NULL};
 static em_hdr em_n0 = EM_STATIC_HDR(&em_d1);
+static struct { em_hdr hdr; em_word slots[2]; } em_o1 = {EM_STATIC_HDR(&em_desc_cons_ref), {{.p = (em_ref)&em_n0}, {.p = NULL}}};
+static struct { em_hdr hdr; em_word slots[2]; } em_o2 = {EM_STATIC_HDR(&em_desc_cons_ref), {{.p = (em_ref)&em_o0}, {.p = (em_ref)&em_o1}}};
 
 /* main */
 static void e0_main(void) {
@@ -24,12 +27,9 @@ static void e0_main(void) {
   em_ref v2 = 0;
   int32_t v3 = 0;
   em_ref v4 = 0;
-  v0 = em_alloc(&em_d0, 1);
-  EM_SET_SLOT(v0, 0, (em_word){.f = 1.0});
+  v0 = ((em_ref)&em_o0);
   v1 = ((em_ref)&em_n0);
-  v2 = NULL;
-  v2 = em_cons((em_word){.p = v1}, true, v2);
-  v2 = em_cons((em_word){.p = v0}, true, v2);
+  v2 = ((em_ref)&em_o2);
   v3 = e2_count(v2);
   v4 = em_int_to_string(v3);
   e1_print(v4);

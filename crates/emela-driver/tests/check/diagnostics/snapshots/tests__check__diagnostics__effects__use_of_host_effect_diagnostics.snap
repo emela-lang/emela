@@ -58,4 +58,44 @@ error[E4402]: `Io` is a host effect and cannot be used with `use`
     │          ╰── 
 ────╯
 
-7 errors
+error[E4402]: `Async` is a host effect and cannot be used with `use`
+    ╭─[ main.emel:22:7 ]
+    │
+ 22 │   x = use Async
+    │       ────┬────  
+    │           ╰────── 
+────╯
+
+error[E4402]: `Io` is a host effect and cannot be used with `use`
+    ╭─[ main.emel:23:4 ]
+    │
+ 23 │   (use Io).read()
+    │    ───┬──  
+    │       ╰──── 
+────╯
+
+error[E4402]: `ProcessHost` is a host kind and cannot be used with `use`
+    ╭─[ main.emel:24:3 ]
+    │
+ 24 │   use ProcessHost.read()
+    │   ───────┬───────  
+    │          ╰───────── 
+────╯
+
+error[E4402]: `External` cannot be used with `use`
+    ╭─[ main.emel:25:5 ]
+    │
+ 25 │   g(use External)
+    │     ──────┬─────  
+    │           ╰─────── 
+────╯
+
+error[E4402]: `PageHost` is a host kind and cannot be used with `use`
+    ╭─[ main.emel:26:3 ]
+    │
+ 26 │   use PageHost
+    │   ──────┬─────  
+    │         ╰─────── 
+────╯
+
+12 errors

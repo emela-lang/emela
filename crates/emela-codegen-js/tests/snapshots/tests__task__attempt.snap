@@ -9,6 +9,9 @@ const $err$Oops = Object.freeze({ show: () => "Oops" });
 
 const Oops$Oops = Object.freeze({ $tag: $err$Oops });
 
+const $c0 = Object.freeze({ $tag: 0, name: "Tasks" });
+const $c1 = Object.freeze([Option$None, 0]);
+
 function main() {
   let $t0;
   const $t1 = Rootstock_Scheduler_attempt$any_fails_ev(((ev$0) => {

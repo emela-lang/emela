@@ -58,7 +58,7 @@ handler Quiet: Logger {
 }
 
 fn greet() {
-  log = use Logger
+  log <- Logger
   log.info(\"hi\")
   n = find(1)
   List.map([n], |x| x)
@@ -277,20 +277,23 @@ handler Loud: Logger {
 }
 
 fn greet(names: List[String]) {
-  log = use Logger
-  List.map(names, |n| log.info(\"hi #{n}\"))
-  (use Logger).info(\"bye\")
+  with log = Logger {
+    List.map(names, |n| log.info(\"hi #{n}\"))
+    logger <- Logger
+    logger.info(\"bye\")
+  }
 }
 
 fn main() {
   with Quiet {
-    outer = use Logger
-    with Loud {
-      inner = use Logger
-      inner.info(\"a\")
-      outer.info(\"b\")
+    with outer = Logger {
+      with Loud {
+        inner <- Logger
+        inner.info(\"a\")
+        outer.info(\"b\")
+      }
+      greet([\"x\"])
     }
-    greet([\"x\"])
   }
 }
 ";
@@ -327,21 +330,23 @@ fn semantic_tokens_mark_capability_values() {
         client.semantic_tokens(MAIN, None).unwrap(),
         [
             // The binding and its use in a closure.
-            cap(13, 2, 3),
-            cap(14, 22, 3),
-            // Nested `with`: both the outer and the inner value.
-            cap(20, 4, 5),
-            cap(22, 6, 5),
-            cap(23, 6, 5),
-            cap(24, 6, 5),
+            cap(13, 7, 3),
+            cap(14, 24, 3),
+            cap(15, 4, 6),
+            cap(16, 4, 6),
+            // Nested `with`: both the outer value and the inner alias.
+            cap(22, 9, 5),
+            cap(24, 8, 5),
+            cap(25, 8, 5),
+            cap(26, 8, 5),
         ]
     );
     // A range gets only the tokens inside it.
     assert_eq!(
         client
-            .semantic_tokens(MAIN, Some(range((22, 0), (24, 0))))
+            .semantic_tokens(MAIN, Some(range((24, 0), (26, 0))))
             .unwrap(),
-        [cap(22, 6, 5), cap(23, 6, 5)]
+        [cap(24, 8, 5), cap(25, 8, 5)]
     );
     client.shutdown();
     // Frontends without types give none.
@@ -371,7 +376,7 @@ fn broken( {
     let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
     // Syntax, name and type errors.
     let published = codes(&client.diagnostics());
-    for code in ["E1101", "E2101", "E3001"] {
+    for code in ["E1101", "E2101", "E3001", "E4410"] {
         assert!(published.iter().any(|c| c == code), "{published:?}");
     }
     assert_eq!(
@@ -379,7 +384,8 @@ fn broken( {
         [
             cap(5, 2, 3),
             cap(7, 2, 3),
-            // `use` of an unknown effect is still a capability value.
+            // `use E` is not an expression (E4410), but its variable is still a capability value,
+            // also when the effect is unknown.
             cap(8, 2, 3),
             cap(9, 2, 3),
         ]
@@ -406,6 +412,96 @@ fn greet() {
     assert_eq!(
         client.semantic_tokens(MAIN, None).unwrap(),
         [cap(5, 2, 3), cap(6, 2, 3), cap(7, 21, 3)]
+    );
+    client.shutdown();
+}
+
+/// An effect alias written as an argument (`[effect.use]`) has the hover, the definition and the
+/// rename of the alias, and the call has the hints that its type gives it. Nothing shows the
+/// capability that is made for the call, whose R would be a name that is not in the program.
+#[test]
+fn effect_aliases_as_arguments() {
+    let src = "effect Logger {
+  fn info(msg: String) -> ()
+}
+
+effect Audit of Logger
+
+fn size(log: use Logger) -> Int { 1 }
+
+fn greet() {
+  log <- Logger
+  audit <- Audit
+  log.info(\"a\")
+  x = size(log)
+  audit |> size
+  size(log:)
+}
+";
+    let files = [("/app/Pome.toml", ""), (MAIN, src)];
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    let text = |hover: Option<lsp::Hover>| match hover.map(|h| h.contents) {
+        Some(lsp::HoverContents::Markup(m)) => m.value,
+        other => panic!("{other:?}"),
+    };
+    // As the receiver of an operation, by position, with the label alone.
+    for (line, col) in [(11, 2), (12, 11), (14, 7)] {
+        let hover = client.hover(MAIN, line, col).unwrap();
+        assert_eq!(hover.range, Some(range((line, col), (line, col + 3))));
+        assert_eq!(
+            text(Some(hover)),
+            "```emela\nuse Logger\ncapabilities: Logger\nuses { Logger }\n```"
+        );
+        let definition = client.definition(MAIN, line, col).unwrap();
+        assert_eq!(definition.range, range((9, 2), (9, 5)));
+        let edit = |s, e, text: &str| (MAIN.to_owned(), range(s, e), text.to_owned());
+        assert_eq!(
+            client.rename(MAIN, line, col, "l"),
+            Ok(vec![
+                edit((9, 2), (9, 5), "l"),
+                edit((11, 2), (11, 5), "l"),
+                edit((12, 11), (12, 14), "l"),
+                edit((14, 11), (14, 11), " l"),
+            ])
+        );
+    }
+    // On the left of a pipe, for a label.
+    assert_eq!(
+        text(client.hover(MAIN, 13, 2)),
+        "```emela\nuse Audit\ncapabilities: Audit\nuses { Audit }\n```"
+    );
+    // The function and the call.
+    assert_eq!(
+        text(client.hover(MAIN, 12, 7)),
+        "```emela\nsize: fn(use Logger) -> Int\n```"
+    );
+    assert_eq!(
+        text(client.hover(MAIN, 14, 6)),
+        "```emela\nInt\nuses { Logger }\n```"
+    );
+    let hint = |line, col, label: &str, padding| (line, col, label.to_owned(), padding);
+    assert_eq!(
+        client.inlay_hints(MAIN).unwrap(),
+        [
+            hint(8, 10, "-> Int uses { Logger, Audit }", true),
+            hint(11, 15, "uses { Logger }", true),
+            hint(12, 3, ": Int", false),
+            hint(12, 15, "uses { Logger }", true),
+            hint(13, 15, "uses { Audit }", true),
+            hint(14, 12, "uses { Logger }", true),
+        ]
+    );
+    assert_eq!(
+        client.semantic_tokens(MAIN, None).unwrap(),
+        [
+            cap(6, 8, 3),
+            cap(9, 2, 3),
+            cap(10, 2, 5),
+            cap(11, 2, 3),
+            cap(12, 11, 3),
+            cap(13, 2, 5),
+            cap(14, 7, 3),
+        ]
     );
     client.shutdown();
 }

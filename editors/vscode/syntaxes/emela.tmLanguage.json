@@ -12,6 +12,7 @@
         { "include": "#annotations" },
         { "include": "#imports" },
         { "include": "#declarations" },
+        { "include": "#with-items" },
         { "include": "#keywords" },
         { "include": "#types" },
         { "include": "#functions" },
@@ -229,7 +230,7 @@
           "name": "storage.type.emela"
         },
         {
-          "match": "\\b(pub|opaque|suspend)\\b|\\bpure\\b(?=\\s+(?:suspend\\s+)?fn\\b)",
+          "match": "\\b(pub|opaque|suspend)\\b|\\bpure\\b(?=\\s+(?:suspend\\s+)?fn\\b)|\\bdyn\\b(?=\\s+handler\\b)",
           "name": "storage.modifier.emela"
         },
         {
@@ -242,11 +243,7 @@
         },
         {
           "comment": "Contextual keywords ([kw.contextual]). Outside their positions they are identifiers, which this grammar cannot tell apart, so only the forms that are rarely identifiers are matched.",
-          "match": "\\b(fails|uses|derive)\\b|(?:^|(?<=\\{))\\s*\\b(init|release)\\b(?=\\s*[({])|\\b(of|by)\\b(?=\\s+[A-Z])",
-          "name": "keyword.other.emela"
-        },
-        {
-          "match": "\\b(default)\\s*$",
+          "match": "\\b(fails|uses|derive)\\b|(?:^|(?<=\\{))\\s*\\b(init|release)\\b(?=\\s*[({])|\\bprovide\\b(?=\\s*\\{)|\\bscoped\\b(?=[ \\t]+with\\b)|\\bof\\b(?=\\s+[A-Z])",
           "name": "keyword.other.emela"
         },
         {
@@ -261,6 +258,54 @@
           "comment": "Reserved words without syntax ([kw.reserved], [kw.future]).",
           "match": "\\b(as|var|return|while|let|mut|in|do|try|catch|throw|async|defer|macro|mod|finally|continue|null|nil|typeof)\\b",
           "name": "invalid.illegal.reserved.emela"
+        }
+      ]
+    },
+    "with-items": {
+      "comment": "The items of a with, `with X by S, H {` and `with (X by S, H) {`. The list ends at the `{` of the body, or at the end of the line (`scoped with`); a list in parentheses may span lines.",
+      "patterns": [
+        {
+          "begin": "\\b(with)\\s*\\(",
+          "end": "\\)",
+          "beginCaptures": { "1": { "name": "keyword.other.emela" } },
+          "patterns": [{ "include": "#with-item" }]
+        },
+        {
+          "begin": "\\bwith\\b",
+          "end": "(?=[{})\\]])|$",
+          "beginCaptures": { "0": { "name": "keyword.other.emela" } },
+          "patterns": [{ "include": "#with-item" }]
+        }
+      ]
+    },
+    "with-item": {
+      "patterns": [
+        {
+          "comment": "`X by S` ([kw.contextual]). As a name, `by` is never followed by another name here.",
+          "match": "\\bby\\b(?=\\s+[A-Za-z_])",
+          "name": "keyword.other.emela"
+        },
+        { "include": "#with-nested" },
+        { "include": "#code" }
+      ]
+    },
+    "with-nested": {
+      "comment": "The brackets in an item, whose contents are ordinary code.",
+      "patterns": [
+        {
+          "begin": "\\(",
+          "end": "\\)",
+          "patterns": [{ "include": "#with-nested" }, { "include": "#code" }]
+        },
+        {
+          "begin": "\\[",
+          "end": "\\]",
+          "patterns": [{ "include": "#with-nested" }, { "include": "#code" }]
+        },
+        {
+          "begin": "\\{",
+          "end": "\\}",
+          "patterns": [{ "include": "#with-nested" }, { "include": "#code" }]
         }
       ]
     },

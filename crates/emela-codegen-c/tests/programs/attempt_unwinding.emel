@@ -15,7 +15,8 @@ effect Wait {
 handler Parked: Wait {
   fn wait() {
     print("parked")
-    (use Queue[Int]).take() escape { QueueClosed -> panic("closed") }
+    queue <- Queue[Int]
+    queue.take() escape { QueueClosed -> panic("closed") }
   }
 }
 
@@ -63,7 +64,8 @@ fn main() -> () uses { Async } {
         with Loud() {
           r = Exit.attempt(|| {
             with Res() {
-              n = (use Wait).wait()
+              wait <- Wait
+              n = wait.wait()
               print("not resumed #{n}")
             }
           })

@@ -8,8 +8,8 @@ use rowan::{TextRange, TextSize};
 use smol_str::SmolStr;
 
 use super::strings::string_text;
-use super::{Binder, DeprecatedUse, Lower, UseBind, UseForm, alias_name};
-use crate::diagnostic::{DeprecatedRewrite, DiagnosticKind, Expected};
+use super::{Binder, Lower, UseBind, UseExpr, UseForm, alias_name};
+use crate::diagnostic::{DiagnosticKind, Expected, UseRewrite};
 use crate::hir::*;
 use crate::resolve::{Ns, child_token, token_name};
 use crate::suggest::best_match;
@@ -174,7 +174,11 @@ impl Lower<'_, '_> {
                 }
                 ExprKind::List { elems, rest }
             }
-            CALL_EXPR => self.call(node),
+            CALL_EXPR => {
+                let mut bound = Vec::new();
+                let call = self.call(node, &mut bound);
+                self.call_with(bound, call, range)
+            }
             MARKUP_ELEMENT | MARKUP_FRAGMENT => return self.markup(node),
             FIELD_EXPR => self.field(node),
             PREFIX_EXPR => {
@@ -185,7 +189,11 @@ impl Lower<'_, '_> {
                 let operand = self.child_expr(node, 0);
                 ExprKind::Unary { op, operand }
             }
-            BIN_EXPR => self.binary(node),
+            BIN_EXPR => {
+                let mut bound = Vec::new();
+                let kind = self.binary(node, &mut bound);
+                self.call_with(bound, kind, range)
+            }
             USE_EXPR => {
                 let effect = match node.children().find_map(ast::Path::cast) {
                     Some(path) => self.resolve_type_ns(&path, Expected::Effect),
@@ -199,7 +207,7 @@ impl Lower<'_, '_> {
                     .trim_start_matches("use")
                     .trim()
                     .into();
-                self.uses.push(DeprecatedUse {
+                self.uses.push(UseExpr {
                     expr: id,
                     range,
                     effect,
@@ -272,30 +280,8 @@ impl Lower<'_, '_> {
                 }
                 ExprKind::Escape { expr, arms }
             }
-            WITH_EXPR => {
-                let items: Vec<(WithItem, Option<(SmolStr, TextRange)>)> =
-                    node.children().filter_map(|c| self.with_item(&c)).collect();
-                // A bound name (`src = Files.Open(path)`, `[effect.with]`) is in scope in the
-                // body only; the arguments of the items are evaluated outside the `with`.
-                self.push_scope();
-                let mut binder = Binder::default();
-                let handlers = items
-                    .into_iter()
-                    .map(|(mut item, bind)| {
-                        if let Some((name, range)) = bind {
-                            item.bind =
-                                Some(self.bind(&mut binder, name, LocalKind::Binding, range));
-                        }
-                        item
-                    })
-                    .collect();
-                self.bind_all(binder);
-                let region = self.enter_region();
-                let body = self.child_expr(node, 0);
-                self.region = region;
-                self.pop_scope();
-                ExprKind::With { handlers, body }
-            }
+            WITH_EXPR => self.with(node, |cx| cx.child_expr(node, 0)),
+            PROVIDE_EXPR => self.provide(node),
             LOOP_EXPR => {
                 let lp = ast::LoopExpr::cast(node.clone()).expect("LOOP_EXPR");
                 return self.loop_expr(&lp);
@@ -333,8 +319,10 @@ impl Lower<'_, '_> {
         let children: Vec<SyntaxNode> = node
             .children()
             .filter(|c| {
-                matches!(c.kind(), BINDING | LOCAL_FN | EFFECT_ALIAS | ENSURE_STMT)
-                    || is_expr(c.kind())
+                matches!(
+                    c.kind(),
+                    BINDING | LOCAL_FN | EFFECT_ALIAS | ENSURE_STMT | SCOPED_WITH
+                ) || is_expr(c.kind())
             })
             .collect();
         let end = child_token(node, R_BRACE)
@@ -342,7 +330,8 @@ impl Lower<'_, '_> {
         self.stmts(&children, end)
     }
 
-    /// The statements of a block that ends at `end`, or those after an ensure statement in it.
+    /// The statements of a block that ends at `end`, or those after an ensure statement or a
+    /// `scoped with` in it.
     fn stmts(&mut self, children: &[SyntaxNode], end: TextSize) -> Block {
         let mut stmts = Vec::new();
         let mut tail = None;
@@ -357,6 +346,9 @@ impl Lower<'_, '_> {
             } else if let Some(ensure) = ast::EnsureStmt::cast(child.clone()) {
                 tail = Some(self.ensure(&ensure, &children[i + 1..], end));
                 break;
+            } else if let Some(with) = ast::ScopedWith::cast(child.clone()) {
+                tail = Some(self.scoped_with(&with, &children[i + 1..], end));
+                break;
             } else {
                 let e = self.expr(child);
                 if last {
@@ -367,6 +359,58 @@ impl Lower<'_, '_> {
             }
         }
         Block { stmts, tail }
+    }
+
+    /// A with whose items are children of `node`, and whose body `body` lowers.
+    fn with(&mut self, node: &SyntaxNode, body: impl FnOnce(&mut Self) -> ExprId) -> ExprKind {
+        let outer = self.item_names.len();
+        self.item_names.extend(
+            node.children()
+                .filter(|c| c.kind() == WITH_BIND)
+                .filter_map(|c| child_token(&c, LOWER_NAME))
+                .map(|t| token_name(&t).0),
+        );
+        let items: Vec<(WithItem, Option<(SmolStr, TextRange)>)> =
+            node.children().filter_map(|c| self.with_item(&c)).collect();
+        self.item_names.truncate(outer);
+        // A bound name (`src = Files.Open(path)`, `[effect.with]`) is in scope in the body only; the
+        // arguments of the items are evaluated outside the `with`.
+        self.push_scope();
+        let mut binder = Binder::default();
+        let handlers = items
+            .into_iter()
+            .map(|(mut item, bind)| {
+                if let Some((name, range)) = bind {
+                    item.bind = Some(self.bind(&mut binder, name, LocalKind::Binding, range));
+                }
+                item
+            })
+            .collect();
+        self.bind_all(binder);
+        let region = self.enter_region();
+        let body = body(self);
+        self.region = region;
+        self.pop_scope();
+        ExprKind::With { handlers, body }
+    }
+
+    /// A `scoped with` and `rest`, the statements after it in its block, which ends at `end`
+    /// (Experimental `scoped-with`, `[fn.block]`): `with items { rest }`. As that of a with, the
+    /// span of the expression has its body in it: the type checker tells by the spans whether a
+    /// with is inside another expression. One without a rest is reported by syntax validation
+    /// (E1117).
+    fn scoped_with(
+        &mut self,
+        with: &ast::ScopedWith,
+        rest: &[SyntaxNode],
+        end: TextSize,
+    ) -> ExprId {
+        let stmt = with.syntax().text_range();
+        let kind = self.with(with.syntax(), |cx| cx.rest_block(rest, stmt, end));
+        let last = rest.last().map_or(stmt, |last| last.text_range());
+        let expr = self.alloc_expr(kind, stmt.cover(last));
+        self.r.set_scoped_with(expr, stmt);
+        expr
     }
 
     /// An ensure statement and `rest`, the statements after it in its block, which ends at `end`
@@ -380,7 +424,7 @@ impl Lower<'_, '_> {
         let value = self.opt_expr(ensure.value(), stmt);
         if !ensure.is_pattern_form() {
             let instead = self.opt_expr(ensure.instead(), stmt);
-            let then_branch = self.ensure_rest(rest, stmt, end);
+            let then_branch = self.rest_block(rest, stmt, end);
             let kind = ExprKind::If {
                 cond: value,
                 then_branch,
@@ -412,7 +456,7 @@ impl Lower<'_, '_> {
             });
         let wild = self.alloc_pat(PatKind::Wild, instead_range);
         self.r.set_instead_pat(wild);
-        let body = self.ensure_rest(rest, stmt, end);
+        let body = self.rest_block(rest, stmt, end);
         self.pop_scope();
         let arms = vec![
             Arm { pat, guard, body },
@@ -429,9 +473,9 @@ impl Lower<'_, '_> {
         self.alloc_expr(kind, stmt)
     }
 
-    /// The block of the statements after the ensure statement at `stmt`, up to `end`. `Missing`,
-    /// with the range where they would be, if there are none.
-    fn ensure_rest(&mut self, rest: &[SyntaxNode], stmt: TextRange, end: TextSize) -> ExprId {
+    /// The block of the statements after the ensure statement or the `scoped with` at `stmt`, up to
+    /// `end`. `Missing`, with the range where they would be, if there are none.
+    fn rest_block(&mut self, rest: &[SyntaxNode], stmt: TextRange, end: TextSize) -> ExprId {
         let Some(first) = rest.first() else {
             return self.alloc_expr(ExprKind::Missing, TextRange::new(stmt.end(), end));
         };
@@ -482,7 +526,8 @@ impl Lower<'_, '_> {
 
     /// A reference to `local`, if it is an effect alias: its own `use E`, recorded in
     /// [`Program::alias_uses`]. Anywhere but the receiver of `x.op(...)` or `x.op` it is E4404;
-    /// it is still lowered to `use E`, so that type checking goes on.
+    /// it is still lowered to `use E`, so that type checking goes on. An argument of a call is
+    /// lowered by [`Self::alias_argument`] instead.
     fn alias_use(&mut self, local: LocalId, range: TextRange, receiver: bool) -> Option<ExprId> {
         let (effect, args, written) = self.effect_aliases.get(&local)?.clone();
         if !receiver {
@@ -491,8 +536,86 @@ impl Lower<'_, '_> {
             self.error(range, DiagnosticKind::EffectAliasAsValue { name, effect });
         }
         let id = self.alloc_expr(ExprKind::Use { effect, args }, range);
-        self.r.set_alias_use(id, Some(local));
+        self.r.set_alias_use(id, local);
         Some(id)
+    }
+
+    /// The effect alias that `name` refers to, if it does.
+    fn alias_named(&self, name: &str) -> Option<LocalId> {
+        self.lookup_local(name)
+            .filter(|local| self.effect_aliases.contains_key(local))
+    }
+
+    /// The effect alias `local` written at `range` as an argument of a call (`[effect.use]`): the
+    /// name bound by an item `h = E` of the `with` that [`Self::call_with`] puts around the call.
+    /// `bound` has the items made for the call so far; the aliases of one effect, with the same
+    /// type arguments, or of one label share an item, which has the name of the first of them.
+    fn alias_argument(
+        &mut self,
+        local: LocalId,
+        range: TextRange,
+        bound: &mut Vec<WithItem>,
+    ) -> Option<ExprId> {
+        let (effect, args, _) = self.effect_aliases.get(&local)?.clone();
+        // The right side of the alias is already reported.
+        if effect == Res::Err {
+            return self.alias_use(local, range, true);
+        }
+        let shared = bound
+            .iter()
+            .find(|item| item.res == effect && self.r.same_types(&item.ty_args, &args))
+            .and_then(|item| item.bind);
+        let h = shared.unwrap_or_else(|| {
+            let name = self.r.local(local).name.clone();
+            // The range is empty, since h is written nowhere.
+            let h = self.alloc_local(
+                name,
+                LocalKind::AliasArgument,
+                TextRange::empty(range.start()),
+            );
+            bound.push(WithItem {
+                res: effect,
+                bind: Some(h),
+                ty_args: args,
+                ..WithItem::unknown(self.span(range))
+            });
+            h
+        });
+        Some(self.alloc_expr(ExprKind::Path(Res::Local(h)), range))
+    }
+
+    /// The call `call` at `range`, in the body of a `with` of the items that its arguments made
+    /// ([`Self::alias_argument`]): `f(a, x)` with an effect alias x of E is `with h = E { f(a, h)
+    /// }` (`[effect.use]`). Both have the range of the call.
+    fn call_with(&mut self, bound: Vec<WithItem>, call: ExprKind, range: TextRange) -> ExprKind {
+        if bound.is_empty() {
+            return call;
+        }
+        let body = self.alloc_expr(call, range);
+        ExprKind::With {
+            handlers: bound,
+            body,
+        }
+    }
+
+    /// An argument of a call, or the value piped into one. The name of an effect alias adds to the
+    /// items `bound` of the call; in parentheses it is a value, as it is for the receiver of an
+    /// operation.
+    fn argument(&mut self, node: &SyntaxNode, bound: &mut Vec<WithItem>) -> ExprId {
+        if node.kind() == NAME_REF
+            && let Some(token) = node.first_token()
+            && let Some(local) = self.alias_named(token.text())
+        {
+            self.name_ref(node);
+            if let Some(id) = self.alias_argument(local, node.text_range(), bound) {
+                return id;
+            }
+        }
+        let id = self.expr(node);
+        if node.kind() == USE_EXPR {
+            self.set_use_form(id, UseForm::Argument);
+        }
+        id
     }
 
     /// Starts a new region ([`Lower::region`]) and returns the one to go back to.
@@ -518,31 +641,41 @@ impl Lower<'_, '_> {
         }
     }
 
-    /// W4401 for each `use E` written as an expression in the item (`[effect.use]`), with the
+    /// E4410 for each `use E` written as an expression in the item (`[effect.use]`), with the
     /// replacement in the help: an effect alias where it means the same, and otherwise an effect
-    /// alias or a named item that binds the capability (`with x = E`, `[effect.with]`).
-    pub(super) fn report_deprecated_uses(&mut self) {
+    /// alias or a named item that binds the capability (`with x = E`, `[effect.with]`). For an
+    /// effect that only the host provides, type checking reports E4402 instead.
+    pub(super) fn report_use_exprs(&mut self) {
         for u in std::mem::take(&mut self.uses) {
+            if let ExprKind::Use {
+                effect: Res::Def(effect),
+                ..
+            } = self.r.expr(u.expr).kind
+                && self.r.host_provided(effect).is_some()
+            {
+                continue;
+            }
             let rewrite = match &u.form {
-                UseForm::InPlace { op } => DeprecatedRewrite::InPlace {
+                UseForm::InPlace { op } => UseRewrite::InPlace {
                     alias: alias_name(&u.effect),
                     op: op.clone(),
                 },
                 UseForm::Binding(local) if self.use_binds[local].receiver_only => {
-                    DeprecatedRewrite::Binding {
+                    UseRewrite::Binding {
                         alias: self.r.local(*local).name.clone(),
                     }
                 }
-                UseForm::Binding(local) | UseForm::Annotated(local) => DeprecatedRewrite::Named {
+                UseForm::Binding(local) | UseForm::Annotated(local) => UseRewrite::Named {
                     name: self.r.local(*local).name.clone(),
                 },
-                UseForm::Value => DeprecatedRewrite::Named {
+                UseForm::Argument => UseRewrite::Argument,
+                UseForm::Value => UseRewrite::Named {
                     name: SmolStr::new_static("x"),
                 },
             };
             self.error(
                 u.range,
-                DiagnosticKind::DeprecatedUse {
+                DiagnosticKind::UseExpression {
                     effect: u.effect,
                     rewrite,
                 },
@@ -552,9 +685,10 @@ impl Lower<'_, '_> {
 
     /// The handler member `member` opened through `local`, if it is an effect alias (E4404).
     fn member_through_alias(&mut self, local: LocalId, range: TextRange, member: &SmolStr) -> bool {
-        let Some((effect, ..)) = self.effect_aliases.get(&local) else {
+        let Some((effect, _, written)) = self.effect_aliases.get(&local) else {
             return false;
         };
+        let written = written.clone();
         let effect = match effect {
             Res::Def(d) => self.r.def(*d).name.clone(),
             _ => SmolStr::new_static("E"),
@@ -565,7 +699,9 @@ impl Lower<'_, '_> {
             DiagnosticKind::MemberThroughEffectAlias {
                 alias,
                 effect,
+                written,
                 member: member.clone(),
+                bind_in: self.bind_in.clone(),
             },
         );
         true
@@ -722,7 +858,7 @@ impl Lower<'_, '_> {
 
     pub(super) fn value(&mut self, name: &SmolStr, range: TextRange, kind: SyntaxKind) -> Res {
         if kind == SELF_KW {
-            return match self.lookup_local("self") {
+            return match self.lookup_local("self").filter(|_| !self.no_self) {
                 Some(local) => {
                     self.refer(range, RefTarget::Local(local));
                     Res::Local(local)
@@ -742,8 +878,20 @@ impl Lower<'_, '_> {
                     self.refer(range, RefTarget::Def(ctor));
                     Res::Def(ctor)
                 }
-                // A handler without a constructor is already reported.
-                Some((_, None)) => Res::Err,
+                // A handler without an init has no constructor: a static one, and a `dyn handler`,
+                // whose value is what `provide` makes.
+                Some((def, None)) => {
+                    let handler = self.r.def(def).name.clone();
+                    let kind = DiagnosticKind::SelfOutsideInit {
+                        handler,
+                        setup: self.in_setup,
+                        parens: self.handler_parens,
+                        member: self.handler_member,
+                        owner: self.handler_owner.map(|e| self.r.def(e).name.clone()),
+                    };
+                    self.error(range, kind);
+                    Res::Err
+                }
                 None => {
                     self.error(range, DiagnosticKind::SelfValueOutside);
                     Res::Err
@@ -769,6 +917,11 @@ impl Lower<'_, '_> {
                     found,
                 },
             );
+            return Res::Err;
+        }
+        if self.item_names.contains(name) {
+            let name = name.clone();
+            self.error(range, DiagnosticKind::ItemNameInItems { name });
             return Res::Err;
         }
         let mut candidates: Vec<SmolStr> =
@@ -851,7 +1004,6 @@ impl Lower<'_, '_> {
                 range,
                 DiagnosticKind::HandlerNamePattern {
                     handler: name,
-                    deprecated: true,
                     field: pattern_field(path),
                 },
             );
@@ -886,7 +1038,6 @@ impl Lower<'_, '_> {
                 range,
                 DiagnosticKind::HandlerNamePattern {
                     handler: name.clone(),
-                    deprecated: false,
                     field: pattern_field(path),
                 },
             );
@@ -901,10 +1052,10 @@ impl Lower<'_, '_> {
         Some(Res::Def(ctor))
     }
 
-    /// W4001 or E4014 (`[effect.handler]`) for the name of a handler written for its value inside
-    /// its own init. `def` is what `path` resolves to; `range` is the expression, which is the
-    /// callee of [`Self::call_update`] for a record update. Outside the init, a constructor of a
-    /// handler is E4005, reported by type inference.
+    /// E4014 (`[effect.handler]`) for the name of a handler written for its value inside its own
+    /// init. `def` is what `path` resolves to; `range` is the expression, which is the callee of
+    /// [`Self::call_update`] for a record update. Outside the init, a constructor of a handler is
+    /// E4005, reported by type inference.
     fn handler_name_as_value(&mut self, def: DefId, path: &ast::Path, range: TextRange) {
         let Some(init) = self.init_of.as_ref().filter(|i| i.ctor == def) else {
             return;
@@ -930,14 +1081,9 @@ impl Lower<'_, '_> {
             return;
         };
         let (handler, name_range) = token_name(&last);
-        let deprecated = !init.inner;
         self.error(
             name_range,
-            DiagnosticKind::HandlerNameAsValue {
-                handler,
-                deprecated,
-                update,
-            },
+            DiagnosticKind::HandlerNameAsValue { handler, update },
         );
     }
 
@@ -958,10 +1104,16 @@ impl Lower<'_, '_> {
                 range,
                 DiagnosticKind::HandlerNamePattern {
                     handler: name.clone(),
-                    deprecated: false,
                     field: pattern_field(path),
                 },
             );
+            return;
+        }
+        if let Some(def) = handler
+            && self.r.dyn_handlers.contains(&def)
+        {
+            let handler = name.clone();
+            self.error(range, DiagnosticKind::DynHandlerValue { handler });
             return;
         }
         // A type, effect or module name written as a value.
@@ -997,7 +1149,10 @@ impl Lower<'_, '_> {
         );
     }
 
-    fn call(&mut self, node: &SyntaxNode) -> ExprKind {
+    /// A call, or a record update. `bound` gets the items for the arguments that are effect
+    /// aliases ([`Self::alias_argument`]), of which the caller makes the `with` around the call. A
+    /// record update is not a call, and takes none.
+    fn call(&mut self, node: &SyntaxNode, bound: &mut Vec<WithItem>) -> ExprKind {
         let outer = self.call_update.take();
         if self.init_of.is_some() {
             self.call_update = call_update(node);
@@ -1005,9 +1160,13 @@ impl Lower<'_, '_> {
         let callee = self.child_expr(node, 0);
         self.call_update = outer;
         let (args, spread) = match node.children().find(|c| c.kind() == ARG_LIST) {
-            Some(list) => self.arg_list(&list),
+            Some(list) => {
+                let is_update = list.children().any(|arg| arg.kind() == SPREAD_ARG);
+                self.arg_list(&list, (!is_update).then_some(bound))
+            }
             None => (Vec::new(), None),
         };
+        self.uses_in_constructor(callee, args.iter().map(|arg| arg.value));
         match spread {
             Some(base) => {
                 // `Self` constructs a handler with its fields only (`[grammar.expr]`). Outside a
@@ -1026,6 +1185,36 @@ impl Lower<'_, '_> {
             }
             None => ExprKind::Call { callee, args },
         }
+    }
+
+    /// The result of a constructor holds its arguments, so it never takes an effect alias (E4405).
+    /// If `callee` is one, the help of E4410 for a `use E` among `args` does not name an alias.
+    fn uses_in_constructor(&mut self, callee: ExprId, args: impl Iterator<Item = ExprId>) {
+        if let ExprKind::Path(Res::Def(def)) = self.r.expr(callee).kind
+            && matches!(self.r.def(def).kind, DefKind::Ctor | DefKind::Error)
+        {
+            for arg in args {
+                self.set_use_form(arg, UseForm::Value);
+            }
+        }
+    }
+
+    /// The shorthand `name:` of a named argument of a call, as [`Self::argument`] for `name`.
+    fn punned_argument(
+        &mut self,
+        name: &SmolStr,
+        range: TextRange,
+        bound: Option<&mut Vec<WithItem>>,
+    ) -> ExprId {
+        if let Some(bound) = bound
+            && let Some(local) = self.alias_named(name)
+        {
+            self.value(name, range, LOWER_NAME);
+            if let Some(id) = self.alias_argument(local, range, bound) {
+                return id;
+            }
+        }
+        self.punned_value(name, range)
     }
 
     /// The value of the shorthand `name:` of a named argument, short for `name: name`.
@@ -1047,8 +1236,14 @@ impl Lower<'_, '_> {
         (res, value)
     }
 
-    /// The arguments in an ARG_LIST, and the expression after a trailing `..`.
-    fn arg_list(&mut self, list: &SyntaxNode) -> (Vec<Arg>, Option<ExprId>) {
+    /// The arguments in an ARG_LIST, and the expression after a trailing `..`. `bound` is that of
+    /// [`Self::call`] for the arguments of a call. It is `None` for those of an item of a `with` or
+    /// a layer and of a record update, where an effect alias cannot be written (E4404).
+    fn arg_list(
+        &mut self,
+        list: &SyntaxNode,
+        mut bound: Option<&mut Vec<WithItem>>,
+    ) -> (Vec<Arg>, Option<ExprId>) {
         let mut args = Vec::new();
         let mut spread = None;
         for arg in list.children() {
@@ -1070,8 +1265,14 @@ impl Lower<'_, '_> {
                 };
                 // `NotFound(id:)` is short for `id: id`.
                 let (value, punned) = match arg.children().find(|c| is_expr(c.kind())) {
-                    Some(e) => (self.expr(&e), false),
-                    None => (self.punned_value(&name, range), true),
+                    Some(e) => match bound.as_deref_mut() {
+                        Some(bound) => (self.argument(&e, bound), false),
+                        None => (self.expr(&e), false),
+                    },
+                    None => (
+                        self.punned_argument(&name, range, bound.as_deref_mut()),
+                        true,
+                    ),
                 };
                 args.push(Arg {
                     label: Some(label),
@@ -1079,7 +1280,10 @@ impl Lower<'_, '_> {
                     punned,
                 });
             } else if is_expr(arg.kind()) {
-                let value = self.expr(&arg);
+                let value = match bound.as_deref_mut() {
+                    Some(bound) => self.argument(&arg, bound),
+                    None => self.expr(&arg),
+                };
                 args.push(Arg {
                     label: None,
                     value,
@@ -1101,49 +1305,51 @@ impl Lower<'_, '_> {
             let inner = c
                 .children()
                 .find(|n| n.kind() == WITH_BY || ast::Supply::can_cast(n.kind()))?;
-            let item = match ast::Supply::cast(inner.clone()) {
+            // `x = X by S` is a syntax error (E1101). It is read as `x = S`, as its help says, so
+            // that x is bound and the body is checked.
+            let supply = match inner.kind() {
+                WITH_BY => inner.children().skip(1).find_map(ast::Supply::cast),
+                _ => ast::Supply::cast(inner.clone()),
+            };
+            let item = match supply {
                 Some(s) => self.supply_item(&s, Expected::BoundItem)?,
-                None => self.with_item(&inner)?.0,
+                None => WithItem::unknown(self.span(inner.text_range())),
             };
             return Some((item, name));
         }
         if c.kind() == WITH_BY {
-            let mut supplies = c.children().filter_map(ast::Supply::cast);
-            let label = supplies.next()?;
-            let res = match label.path() {
-                Some(p) => self.resolve_type_ns(&p, Expected::Label),
+            let mut sides = c.children();
+            let provided = sides.next().and_then(ast::Supply::cast)?;
+            let res = match provided.path() {
+                Some(p) => self.resolve_type_ns(&p, Expected::Provided),
                 None => Res::Err,
             };
-            let args = self.supply_args(&label, res);
-            let ty_args = self.type_arg_list(label.type_args());
-            // The right of `by` is read as the left of an item (`[grammar.expr]`): a handler, an
-            // effect, or a handler member (`Source by Files.Open(p)`, `Source by fs.Open(p)`).
-            let by = supplies
-                .next()
-                .and_then(|s| self.supplied(&s, Expected::HandlerOrEffect));
             let span = self.span(c.text_range());
-            let (by, by_args, by_init_args, by_label, by_cap) = match by {
-                Some(b) => ((b.res, b.name_span), b.ty_args, b.args, b.label, b.cap),
-                None => ((Res::Err, span), Vec::new(), None, None, None),
+            let mut item = WithItem {
+                res,
+                args: self.supply_args(&provided, res),
+                ty_args: self.type_arg_list(provided.type_args()),
+                by: Some((Res::Err, span)),
+                ..WithItem::unknown(span)
             };
-            return Some((
-                WithItem {
-                    res,
-                    span,
-                    bind: None,
-                    label: None,
-                    cap: None,
-                    args,
-                    ty_args,
-                    by: Some(by),
-                    by_args,
-                    by_init_args,
-                    by_label,
-                    by_cap,
-                    of_for: false,
-                },
-                None,
-            ));
+            // The source is read as an item is (`[grammar.expr]`): a handler, an effect, or a
+            // handler member (`Source by Files.Open(p)`, `Source by fs.Open(p)`); or it is a
+            // capability (`Source by fs`, `Source by self.inner`).
+            let source = sides.next();
+            if let Some(s) = source.clone().and_then(ast::Supply::cast) {
+                if let Some(s) = self.supplied(&s, Expected::HandlerOrEffect) {
+                    item.by = Some((s.res, s.name_span));
+                    item.by_args = s.ty_args;
+                    item.by_init_args = s.args;
+                    item.by_label = s.label;
+                    item.by_cap = s.cap;
+                    item.through_alias = s.through_alias;
+                }
+            } else if let Some(s) = source.filter(|s| is_expr(s.kind())) {
+                item.by = Some((Res::Err, self.span(s.text_range())));
+                item.by_value = Some(self.expr(&s));
+            }
+            return Some((item, None));
         }
         let s = ast::Supply::cast(c.clone())?;
         Some((self.supply_item(&s, Expected::WithItem)?, None))
@@ -1155,18 +1361,12 @@ impl Lower<'_, '_> {
         let item = self.supplied(s, expected)?;
         Some(WithItem {
             res: item.res,
-            span: item.span,
-            bind: None,
             label: item.label,
             cap: item.cap,
             args: item.args,
             ty_args: item.ty_args,
-            by: None,
-            by_args: Vec::new(),
-            by_init_args: None,
-            by_label: None,
-            by_cap: None,
-            of_for: false,
+            through_alias: item.through_alias,
+            ..WithItem::unknown(item.span)
         })
     }
 
@@ -1191,6 +1391,9 @@ impl Lower<'_, '_> {
                 && let Some(m) = &member
                 && self.member_through_alias(local, range, &token_name(m).0)
             {
+                if let Some(item) = self.opened_by_name(s, local, range, &token_name(m).0) {
+                    return Some(item);
+                }
                 res = Res::Err;
             }
             let cap_expr = self.alloc_expr(ExprKind::Path(res), range);
@@ -1211,6 +1414,7 @@ impl Lower<'_, '_> {
                 cap: Some((cap_expr, label)),
                 args,
                 ty_args: Vec::new(),
+                through_alias: None,
             });
         }
         let p = s.path()?;
@@ -1228,6 +1432,48 @@ impl Lower<'_, '_> {
             cap: None,
             args,
             ty_args,
+            through_alias: None,
+        })
+    }
+
+    /// The supply `s`, which opens `member` through the effect alias `local` written at `range`,
+    /// read as one that opens it through the effect ([`WithItem::through_alias`]). `None` where the
+    /// effect can be used by name anyway, and when it has no such member.
+    fn opened_by_name(
+        &mut self,
+        s: &ast::Supply,
+        local: LocalId,
+        range: TextRange,
+        member: &SmolStr,
+    ) -> Option<Supplied> {
+        self.bind_in.as_ref()?;
+        let (Res::Def(effect), ty_args, _) = self.effect_aliases.get(&local)?.clone() else {
+            return None;
+        };
+        // A label has the handler members of its base (`[effect.label]`).
+        let owner = self.r.label_base(effect).unwrap_or(effect);
+        let member =
+            (self.r.member(owner, member)).filter(|&d| self.r.def(d).kind == DefKind::Member)?;
+        let alias = self.alloc_expr(ExprKind::Path(Res::Err), range);
+        let res = Res::Def(member);
+        let args = self.supply_args(s, res);
+        let span = self.span(s.syntax().text_range());
+        let end = args
+            .as_ref()
+            .map_or(span.range.end(), |a| a.span.range.start());
+        Some(Supplied {
+            res,
+            span,
+            name_span: self.span(TextRange::new(range.start(), end)),
+            label: (owner != effect).then_some(effect),
+            cap: None,
+            args,
+            ty_args: Vec::new(),
+            through_alias: Some(ThroughAlias {
+                alias,
+                effect,
+                ty_args,
+            }),
         })
     }
 
@@ -1237,7 +1483,7 @@ impl Lower<'_, '_> {
     /// E2111.
     pub(super) fn supply_args(&mut self, supply: &ast::Supply, res: Res) -> Option<SupplyArgs> {
         let list = supply.arg_list()?;
-        let (args, spread) = self.arg_list(&list);
+        let (args, spread) = self.arg_list(&list, None);
         if let Some(base) = spread {
             let range = self.r.expr(base).span.range;
             let (name, found) = match res {
@@ -1371,14 +1617,13 @@ impl Lower<'_, '_> {
                 self.alias_receiver = false;
                 if let ExprKind::Use { .. } = self.r.expr(e).kind {
                     match self.r.alias_use(e) {
-                        Some(Some(local)) if !op => {
+                        Some(local) if !op => {
                             let span = self.r.expr(e).span.range;
                             self.member_through_alias(local, span, &name);
                         }
-                        // `(use E).op` is `{ h <- E; h.op }`. `(use E).M(...)`, which opens a
-                        // handler member, is not expanded (`[effect.use]`).
+                        // An effect alias cannot open a handler member (E4404), so it does not
+                        // replace `(use E).M(...)`.
                         None if op => {
-                            self.r.set_alias_use(e, None);
                             self.set_use_form(e, UseForm::InPlace { op: name.clone() });
                         }
                         _ => {}
@@ -1397,9 +1642,10 @@ impl Lower<'_, '_> {
         }
     }
 
-    fn binary(&mut self, node: &SyntaxNode) -> ExprKind {
-        let lhs = self.child_expr(node, 0);
-        let rhs = self.child_expr(node, 1);
+    /// `bound` is that of [`Self::call`], for a pipe: `x |> f(a)` is the call `f(x, a)`
+    /// (`[fn.pipe]`), so the effect aliases among x and the arguments of `f(a)` are arguments of
+    /// that one call. Parentheses around `f(a)` do not change that.
+    fn binary(&mut self, node: &SyntaxNode, bound: &mut Vec<WithItem>) -> ExprKind {
         let op = node
             .children_with_tokens()
             .filter_map(|e| e.into_token())
@@ -1423,6 +1669,33 @@ impl Lower<'_, '_> {
                 })
             })
             .unwrap_or(BinaryOp::Add);
+        if op != BinaryOp::Pipe {
+            let lhs = self.child_expr(node, 0);
+            let rhs = self.child_expr(node, 1);
+            return ExprKind::Binary { op, lhs, rhs };
+        }
+        let mut operands = node.children().filter(|c| is_expr(c.kind()));
+        let lhs = match operands.next() {
+            Some(lhs) => self.argument(&lhs, bound),
+            None => self.alloc_expr(ExprKind::Missing, node.text_range()),
+        };
+        let mut rhs = operands.next();
+        while let Some(paren) = rhs.as_ref().filter(|n| n.kind() == PAREN_EXPR) {
+            rhs = paren.children().find(|c| is_expr(c.kind()));
+        }
+        let rhs = match rhs {
+            Some(rhs) if rhs.kind() == CALL_EXPR => {
+                let call = self.call(&rhs, bound);
+                self.alloc_expr(call, rhs.text_range())
+            }
+            Some(rhs) => self.expr(&rhs),
+            None => self.alloc_expr(ExprKind::Missing, node.text_range()),
+        };
+        let callee = match self.r.expr(rhs).kind {
+            ExprKind::Call { callee, .. } => callee,
+            _ => rhs,
+        };
+        self.uses_in_constructor(callee, std::iter::once(lhs));
         ExprKind::Binary { op, lhs, rhs }
     }
 
@@ -1772,7 +2045,7 @@ fn pat_literal(node: &SyntaxNode) -> PatKind {
     PatKind::Lit(Literal::String(text))
 }
 
-fn is_expr(kind: SyntaxKind) -> bool {
+pub(super) fn is_expr(kind: SyntaxKind) -> bool {
     matches!(
         kind,
         LITERAL
@@ -1800,6 +2073,7 @@ fn is_expr(kind: SyntaxKind) -> bool {
             | ESCAPE_EXPR
             | LAMBDA_EXPR
             | LOOP_EXPR
+            | PROVIDE_EXPR
             | FOR_EXPR
             | BREAK_EXPR
             | MARKUP_ELEMENT
@@ -1849,8 +2123,8 @@ fn call_update(node: &SyntaxNode) -> Option<(TextRange, super::CallUpdate)> {
     Some((callee.text_range(), super::CallUpdate { written, base }))
 }
 
-/// The field that the help of E4015 and W4002 reads with `.`: the first one the pattern at
-/// `path` names, or `n`, as in the help that the specification gives (`[diag.list]`).
+/// The field that the help of E4015 reads with `.`: the first one the pattern at `path`
+/// names, or `n`, as in the help that the specification gives (`[diag.list]`).
 fn pattern_field(path: &ast::Path) -> SmolStr {
     let node = path.syntax().parent();
     // `Counter(n:)` on the left of `=` is a call whose callee is the path.
@@ -1883,4 +2157,6 @@ pub(super) struct Supplied {
     pub(super) cap: Option<(ExprId, Label)>,
     pub(super) args: Option<SupplyArgs>,
     pub(super) ty_args: Vec<TypeId>,
+    /// See [`WithItem::through_alias`].
+    pub(super) through_alias: Option<ThroughAlias>,
 }

@@ -77,3 +77,38 @@ fn errors_do_not_cascade() {
 fn undefined(x: Nope) -> List[Nope] uses {} { todo() }
 "#));
 }
+
+/// Declarations referenced by a function field may come later in the
+/// file. Their hidden sets must be known when lowering the field.
+#[test]
+fn a_function_field_can_return_a_later_capability_bearing_type() {
+    use emela_types::TyTable;
+    let src = r#"effect Store {}
+type Factory(open: fn() -> Session)
+type Session(storage: use Store)
+"#;
+    let (p, module, errors) = common::resolve_main(src);
+    assert_eq!(errors, []);
+    let table = TyTable::new(&p);
+    let def = |name: &str| {
+        p.defs
+            .iter()
+            .find(|(_, d)| {
+                d.name == name
+                    && d.kind == DefKind::Type
+                    && d.module == emela_resolve::hir::DefModule::Source(module)
+            })
+            .unwrap()
+            .0
+    };
+    for name in ["Session", "Factory"] {
+        let caps = table
+            .decl_caps(def(name))
+            .unwrap_or_else(|| panic!("missing capability for {name}"));
+        let [tag] = caps.hidden_effects(0).unwrap() else {
+            panic!("expected one effect")
+        };
+        assert_eq!(p.defs[tag.def].name, "Store");
+        assert_eq!(caps.hidden_effects(1), None);
+    }
+}
