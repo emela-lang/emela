@@ -319,7 +319,10 @@ fn count_first() -> () uses { State[Int], State[String] } { () }
 
 fn text_first() -> () uses { State[String], State[Int] } { () }
 
-fn put[A](value: A) -> () uses { State[A] } { (use State[A]).set(value) }
+fn put[A](value: A) -> () uses { State[A] } {
+  state <- State[A]
+  state.set(value)
+}
 
 fn both() {
   put(count_first)
