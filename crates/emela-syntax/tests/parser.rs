@@ -420,6 +420,28 @@ proptest! {
     }
 }
 
+/// A continued expression can cross a newline inside parentheses, but its
+/// postfix operator has to stay on the same line as the operand (`[fn.operator]`).
+#[test]
+fn postfix_rejoin_cannot_start_a_line() {
+    for (gap, valid) in [(" ", true), ("\n", false)] {
+        let parsed = parse(&format!("fn f(x) {{ (x{gap}?) }}\n"));
+        assert_eq!(
+            parsed.diagnostics().is_empty(),
+            valid,
+            "{}",
+            parsed.debug_dump()
+        );
+        assert_eq!(
+            parsed
+                .syntax()
+                .descendants()
+                .any(|n| n.kind() == SyntaxKind::REJOIN_EXPR),
+            valid
+        );
+    }
+}
+
 /// [kw.contextual], [grammar.decl], [grammar.expr]: the same name in a field,
 /// parameter, shorthand argument and field selection.
 #[test]

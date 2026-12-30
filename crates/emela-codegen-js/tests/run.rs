@@ -2388,6 +2388,66 @@ globalThis.obj = { delete: (n) => n + 80 };"#;
     assert_eq!(stdout, format!("{expected_sum} custom:9 undefined\n"));
 }
 
+/// Unsigned multiplication wraps at the width of the operands (`[fn.operator]`).
+#[test]
+fn byte_products_wrap_modulo_256() {
+    let mut m = Module::new();
+    let product = |a, b| {
+        (
+            bin(BinOp::Mul, OpTy::UInt8, uint8(a), uint8(b)),
+            TypeId::UINT8,
+        )
+    };
+    let body = lines(vec![product(15, 17), product(16, 16), product(255, 255)]);
+    main_fn(&mut m, TypeId::STRING, body);
+    let r = run_with("byte_products", &m, RuntimeMode::Import(None));
+    assert_eq!(r.stdout, "255\n0\n1\n", "{}", r.js);
+}
+
+/// `JSON.stringify` calls its replacer with the key and value. A callback's
+/// array elements are checked on entry. Report their parameter's one-based
+/// position in the function that accepted it (`[ext.boundary]`).
+#[test]
+fn callback_range_error_names_the_second_argument() {
+    let mut m = Module::new();
+    let numbers = m.intern(Type::Array(TypeId::INT));
+    let bytes = m.intern(Type::Array(TypeId::UINT8));
+    let callback = m.intern(fn_ty(vec![TypeId::STRING, bytes], TypeId::UINT8));
+    let encode = m.declare("encode", false);
+    let input = m.local("input", numbers);
+    let replace = m.local("replace", callback);
+    m.define_external(
+        encode,
+        vec![input, replace],
+        TypeId::STRING,
+        External {
+            bindings: vec![ExternalBinding {
+                target: "js".into(),
+                host: HostRef::Global("JSON.stringify".into()),
+            }],
+        },
+    );
+    let key = m.local("key", TypeId::STRING);
+    let value = m.local("value", bytes);
+    let first = builtin_ty(
+        Builtin::ArrayGetOr,
+        vec![TypeId::UINT8],
+        vec![var(value), int(0), uint8(0)],
+    );
+    let replacer = lambda(vec![key, value], callback, first);
+    let input = builtin_ty(
+        Builtin::ArrayFill,
+        vec![TypeId::INT],
+        vec![int(256), int(1)],
+    );
+    main_fn(&mut m, TypeId::STRING, call(encode, vec![input, replacer]));
+    let out = run("callback_array_range", m);
+    assert_eq!(
+        out,
+        "defect: argument `2` of `encode` is outside the range of `UInt8`\n"
+    );
+}
+
 #[test]
 fn fieldless_enum_equality_compares_tags() {
     let mut m = Module::new();

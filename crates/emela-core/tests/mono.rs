@@ -1518,3 +1518,63 @@ fn measure() {
         );
     }
 }
+
+/// Calls through an inferred effect parameter have to agree with the calling convention of
+/// the particular copy of the enclosing function.
+#[test]
+fn inferred_effects_reach_function_value_calls() {
+    let m = mono(&lower_files(&[(
+        "main.emel",
+        "\
+effect Clock {
+  suspend fn sleep(ms: Int) -> Int
+}
+
+handler InstantClock: Clock {
+  fn sleep(ms) { ms }
+}
+
+fn make_apply() {
+  fn apply(f: fn(Int) -> Int, x: Int) -> Int { f(x) }
+  apply
+}
+
+fn main() {
+  sync = make_apply()
+  dbg(sync(|n| n + 1, 2))
+  with InstantClock {
+    with clock = Clock {
+      wait = make_apply()
+      dbg(wait(|ms| clock.sleep(ms), 3))
+    }
+  }
+}
+",
+    )]));
+    insta::assert_snapshot!(parts(&m, &["fn make_apply"]));
+}
+
+/// A written Eq for one field forces field-by-field comparison. The adjacent float
+/// still needs the primitive floating-point comparison.
+#[test]
+fn derived_equality_preserves_float_comparison() {
+    let m = mono(&lower_files(&[(
+        "main.emel",
+        "\
+type Key(id: Int)
+
+impl Key: Eq {
+  fn eq(self, other) { self.id == other.id }
+}
+
+type Sample(key: Key, value: Float) derive Eq
+
+fn main() {
+  a = Sample(key: Key(id: 1), value: 1.0)
+  b = Sample(key: Key(id: 1), value: 2.0)
+  dbg(Eq.eq(a, b))
+}
+",
+    )]));
+    insta::assert_snapshot!(parts(&m, &["Sample: Eq."]));
+}

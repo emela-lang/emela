@@ -1827,6 +1827,23 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn both_signs_of_nan_use_the_same_literal() {
+        for n in [f64::NAN, -f64::NAN] {
+            assert_eq!(lit_js(&Lit::Float(n)), "NaN");
+        }
+        assert_eq!(lit_js(&Lit::Float(-0.0)), "(-0.0)");
+    }
+
+    #[test]
+    fn proto_is_a_computed_property_in_construction_and_access() {
+        let fields = VariantFields::Named(vec!["value".into(), "__proto__".into()]);
+        assert_eq!(field_key(&fields, 0), "value");
+        assert_eq!(field_access(&fields, 0), ".value");
+        assert_eq!(field_key(&fields, 1), r#"["__proto__"]"#);
+        assert_eq!(field_access(&fields, 1), r#"["__proto__"]"#);
+    }
+
     /// `Array.set(a, i, x)` on Int.
     fn set(a: Expr, i: Expr, x: Expr) -> Expr {
         builtin_ty(Builtin::ArraySet, vec![TypeId::INT], vec![a, i, x])

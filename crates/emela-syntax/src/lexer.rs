@@ -534,6 +534,47 @@ mod tests {
     use DiagnosticCode::*;
     use SyntaxKind::*;
 
+    /// Check each step separately so a cursor stuck at a mode boundary
+    /// fails at that byte, even when the rest of the input cannot be lexed.
+    #[test]
+    fn cursor_crosses_utf8_errors_and_nested_markup_modes() {
+        let pieces = [
+            "<", "panel", "🌊", " ", "tip", "=", "\"", "é", "\"", ">", "{", "\"\"\"", "\n雪\n",
+            "\"\"\"", "}", "朝", "</", "panel", ">",
+        ];
+        let src = pieces.concat();
+        let mut lexer = Lexer {
+            src: &src,
+            features: SyntaxFeatures {
+                markup: true,
+                ..Default::default()
+            },
+            lexed: Lexed::default(),
+            modes: vec![Mode::Code],
+            multi_lines: Vec::new(),
+            brackets: Vec::new(),
+            tag_errors: Vec::new(),
+        };
+        let mut pos = 0;
+        for piece in pieces {
+            let mode = *lexer.modes.last().unwrap();
+            let end = match mode {
+                Mode::Code | Mode::Interp { .. } | Mode::MarkupHole { .. } => lexer.code_step(pos),
+                Mode::Str { open } => lexer.string_step(pos, open),
+                Mode::MultiStr { .. } => lexer.multi_string_step(pos),
+                Mode::MarkupTag { open } => lexer.markup_tag_step(pos, open),
+                Mode::MarkupContent { .. } => lexer.markup_content_step(pos),
+                Mode::MarkupClose => lexer.markup_close_step(pos),
+            };
+            assert_eq!(end, pos + piece.len(), "{mode:?} at {piece:?}");
+            let token = lexer.lexed.tokens.last().unwrap();
+            assert_eq!(&src[token.range], piece);
+            pos = end;
+        }
+        assert!(matches!(&lexer.modes[..], [Mode::Code]));
+        assert_eq!(diagnostics(&lexer.lexed), [(MarkupText, 6, 10)]);
+    }
+
     fn kinds(src: &str) -> Vec<SyntaxKind> {
         lex(src).tokens.iter().map(|t| t.kind).collect()
     }
