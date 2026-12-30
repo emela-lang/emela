@@ -25,7 +25,7 @@ fn dump(src: &str, entry: fn(&mut Parser<'_>)) -> String {
     let (green, diagnostics) = build(src, &lexed.tokens, p.finish());
     let root = SyntaxNode::new_root(green);
     let mut out = debug_tree(&root);
-    let checked = validation::validate(&root, src, &lexed.tokens, SyntaxFeatures::default());
+    let checked = validation::validate(&root, SyntaxFeatures::default());
     for d in lexed.diagnostics.iter().chain(&diagnostics).chain(&checked) {
         writeln!(out, "error[{}]@{:?}: {}", d.code, d.range, d.message).unwrap();
     }
@@ -269,7 +269,7 @@ mod robustness {
         root.complete(&mut p, ROOT);
         let (green, _) = build(src, &lexed.tokens, p.finish());
         let tree = SyntaxNode::new_root(green);
-        validation::validate(&tree, src, &lexed.tokens, SyntaxFeatures::default());
+        validation::validate(&tree, SyntaxFeatures::default());
         prop_assert_eq!(tree.text().to_string(), src);
         Ok(())
     }

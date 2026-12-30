@@ -214,13 +214,6 @@ mod tests {
                 })
                 .collect();
             assert!(errors.is_empty(), "syntax errors in {module}: {errors:#?}");
-            // The bundled sources are written in the current forms: no name that will be a
-            // reserved word (W1001).
-            let warnings = parse.warnings();
-            assert!(
-                warnings.is_empty(),
-                "syntax warnings in {module}: {warnings:#?}"
-            );
             let errors = parse
                 .syntax()
                 .descendants()

@@ -132,17 +132,12 @@ static bool continues_line(TSLexer *lexer, const bool *valid_symbols) {
 
   char name[sizeof "instead" + 1];
   read_name(lexer, name, sizeof name);
-  // Rule 1 and rule 3.
-  if (equals(name, "else") || equals(name, "escape")) return true;
+  // Rule 1 and rule 3 (`instead` with the experimental feature `ensure`; the grammar reads the
+  // syntax of all features).
+  if (equals(name, "else") || equals(name, "escape") || equals(name, "instead")) return true;
   // Rule 1: a postfix `match` is always followed by `{`.
   if (equals(name, "match")) {
     skip_trivia(lexer);
-    return lexer->lookahead == '{';
-  }
-  // Rule 3: the `instead` of an ensure statement is followed on the same line by its block. Any
-  // other `instead` is a name of a module without the feature `ensure`.
-  if (equals(name, "instead")) {
-    while (is_blank(lexer->lookahead)) advance(lexer);
     return lexer->lookahead == '{';
   }
   // Rule 4: `fails` or `uses` followed on the same line by a type name, an uppercase name or
