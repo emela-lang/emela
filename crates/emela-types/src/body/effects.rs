@@ -149,9 +149,7 @@ impl BodyInfer<'_> {
             let row = self.expr_effects(body);
             self.ctx.exit_scope();
             self.with_stack = withs;
-            let mut row = self.end_self(&row, def, true);
-            // The capability parameters end with the body (`[effect.handler]`).
-            row = self.end_rigid(&row, body);
+            let row = self.end_self(&row, def, true, body);
             self.ctx.add_subset_of(
                 SetKind::Effects,
                 row,
@@ -180,12 +178,11 @@ impl BodyInfer<'_> {
             if setup {
                 self.ctx.exit_scope();
             }
-            let row = self.end_self(&row, def, release);
+            let row = self.end_self(&row, def, release, body);
             if is_provide {
                 released = row;
                 continue;
             }
-            let row = self.end_rigid(&row, body);
             self.ctx
                 .add_subset_of(SetKind::Effects, row, deps.clone(), Origin::HandlerPart);
         }
@@ -231,15 +228,6 @@ impl BodyInfer<'_> {
             }
         }
         out
-    }
-
-    /// `row` without the unknown capability sets of the parameters of `body`, which end with it.
-    fn end_rigid(&mut self, row: &Row, body: ExprId) -> Row {
-        let Some(rigid) = self.quantified_lambdas.get(&body).cloned() else {
-            return row.clone();
-        };
-        let minus: Vec<RowElem> = rigid.into_iter().map(RowElem::Cap).collect();
-        self.subtract_elems(row, &minus)
     }
 
     /// Sub-expressions' R flows into the parent (spec 9.4). Records the computed R per
@@ -576,7 +564,11 @@ impl BodyInfer<'_> {
     /// the operation bodies of the handlers of a module remove it, before requires(H) is computed
     /// (`[effect.external]`). It stays in the types of the closures and local fns written in the
     /// body, and enters this R where they are called.
-    fn end_self(&mut self, row: &Row, def: DefId, fields: bool) -> Row {
+    ///
+    /// The unknown capability sets of the parameters of `body` end with it too
+    /// (`[effect.handler]`). They are removed in the same step: the set variable that a step makes
+    /// is outside the scope of `body`, so it may not hold them (E4405).
+    fn end_self(&mut self, row: &Row, def: DefId, fields: bool, body: ExprId) -> Row {
         let mut minus = vec![RowElem::Cap(CapElem {
             id: CapId::SelfOf(def),
             name: Default::default(),
@@ -593,6 +585,8 @@ impl BodyInfer<'_> {
         {
             minus.push(RowElem::Tag(Tag::new(external)));
         }
+        let rigid = self.quantified_lambdas.get(&body).cloned();
+        minus.extend(rigid.into_iter().flatten().map(RowElem::Cap));
         self.subtract_elems(row, &minus)
     }
 
