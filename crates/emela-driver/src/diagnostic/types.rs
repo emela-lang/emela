@@ -2056,7 +2056,7 @@ impl Diagnostic {
             handler: used.handler.clone(),
             is_dyn: used.is_dyn,
         };
-        let effect = used.effects.first().map_or("", |e| e.as_str());
+        let effect = &used.provide;
         let out =
             (out.with_note(DYN_HANDLER_NOTE)).with_help(bind_before_provide(&bind_in, "x", effect));
         if !used.through {
