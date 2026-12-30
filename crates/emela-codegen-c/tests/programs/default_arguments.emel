@@ -1,0 +1,95 @@
+# experimental: default-arguments
+# Default values of parameters (`[fn.args]`): a direct call, a pipe and a method call that leave a
+# parameter out pass the value of its default expression.
+trait Named {
+  fn name(self) -> String
+}
+
+type Price(yen: Int)
+
+impl Price: Named {
+  fn name(self) { "#{self.yen} yen" }
+}
+
+type Bag[A](items: List[A])
+
+effect Counter {
+  fn next() -> Int
+}
+
+handler Seven: Counter {
+  fn next() { 7 }
+}
+
+fn connect(host: String, port: Int = 5432, tls: Bool = False) -> String {
+  "#{host}:#{port}#{if tls { " tls" } else { "" }}"
+}
+
+fn first(a: Int = 1, b: Int) -> Int { a * 10 + b }
+
+fn two(a: Int = 1, b: Int = 2) -> Int { a * 10 + b }
+
+fn off(price: Price, rate: Int = 10, floor: Int = 0) -> Int { price.yen - rate + floor }
+
+fn shown(price: Price, f: fn(Int) -> String = |n| "#{n}!") -> String { f(price.yen) }
+
+# The type parameters of the fn, in the type and in the default expression only.
+fn count[A](bag: Bag[A], more: List[A] = [], twice: Bool = False) -> Int {
+  bag.items.length() + more.length() * (if twice { 2 } else { 1 })
+}
+
+fn empty_of[A](_like: A, size: Int = {
+  none: List[A] = []
+  none.length()
+}) -> Int {
+  size
+}
+
+# The bounds of the type parameters, as in the body.
+fn label[A: Named](x: A, by: fn(A) -> String = |a| "<#{Named.name(a)}>") -> String { by(x) }
+
+# A default value with E and R that the call decides.
+fn styled[R](
+  n: Int,
+  style: fn() -> List[Int] uses { R } = || [1, 2],
+  more: fn() -> Int uses { R } = || 0,
+) -> Int uses { R } {
+  style().fold(n + more(), |sum, x| sum + x)
+}
+
+# The declared type is inferred, and the fn calls itself with its default value.
+fn down[A](x: A, n: Int = 3, seen: List[A] = []) {
+  if n == 0 { seen } else { down(x, n - 1, seen: [x, ..seen]) }
+}
+
+fn total[A](xs: List[A], weigh: fn(A) -> Int = |_| 1, base: Int = 100) {
+  xs match {
+    [] -> base
+    [x, ..rest] -> weigh(x) + total(rest, weigh)
+  }
+}
+
+const LIMIT: Int = two()
+
+fn main() {
+  p = Price(100)
+  bag = Bag([1, 2])
+  _ = dbg((connect("a"), connect("b", 1), connect("c", tls: True)))
+  _ = dbg((first(b: 2), two(), two(3), two(b: 4), LIMIT))
+  _ = dbg((5 |> two, 5 |> two(), 5 |> two(7), 5 |> two(b: 8)))
+  _ = dbg((p.off(), p.off(20), p.off(20, 5), p.off(floor: 1), p.off(floor: 2, rate: 1), p |> off))
+  _ = dbg((p.shown(), p.shown(|n| "#{n}"), p |> shown))
+  _ = dbg((bag.count(), bag.count([3]), bag.count([3], twice: True), bag |> count))
+  _ = dbg((empty_of("x"), empty_of("x", 2), label(p), label(p, |a| a.name())))
+  _ = dbg((styled(1), styled(1, more: || 5)))
+  _ = with Seven {
+    counter <- Counter
+    dbg((styled(1, more: || counter.next()), styled(1, || [counter.next()])))
+  }
+  _ = dbg((down("x"), down(1, 1), total(["a", "b"]), total([5, 6], |n| n)))
+  _ = dbg([p, Price(5)].map(|q| q.off()))
+  # A function value has every parameter.
+  f = two
+  _ = dbg((f(3, 4), [8, 9].map(|a| two(a))))
+  ()
+}

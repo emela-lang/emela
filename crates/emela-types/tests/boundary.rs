@@ -310,3 +310,55 @@ fn later() {{
         .join("\n")
     );
 }
+
+/// `Task` is a built-in type bound to a capability, so it is not a boundary type (`[ext.boundary]`):
+/// not in a declaration, not as the element of an Array, and not given to a type parameter. As the
+/// type argument of an `@external type` it does not count.
+#[test]
+fn a_task_is_not_a_boundary_type() {
+    let found = boundary(
+        r#"
+import Std.Array.{Array}
+import Std.Task.{Task, Tasks}
+
+@external
+type Handle[A]
+
+@external(js, "./h.mjs", "hold")
+fn hold(t: Task[Int]) -> ()
+
+@external(js, "./h.mjs", "give")
+fn give() -> Task[Int]
+
+@external(js, "./h.mjs", "holdAll")
+fn hold_all(ts: Array[Task[Int]], h: Handle[Task[Int]]) -> ()
+
+@external(js, "./h.mjs", "stash")
+fn stash[A](x: A) -> ()
+
+@external(js, "./h.mjs", "makeAny")
+fn make_any[A]() -> A
+
+fn give_away() {
+  with tasks = Tasks() {
+    stash(tasks.start(|| 1))
+  }
+}
+
+fn take_back() -> Int {
+  t: Task[Int] = make_any()
+  t.join()
+}
+"#,
+    );
+    assert_eq!(
+        found,
+        [
+            "hold takes Task[Int] (other) at Task[Int]",
+            "give returns Task[Int] (other) at Task[Int]",
+            "hold_all takes Array[Task[Int]] (other) at Array[Task[Int]]",
+            "stash A = Task[Int] (other) at stash",
+            "make_any A = Task[Int] (other) at make_any",
+        ]
+    );
+}

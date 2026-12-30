@@ -1,0 +1,39 @@
+# experimental: default-arguments
+# Default values that are functions, in calls whose other arguments may suspend: the default value
+# takes the instantiation of the call, and so the copy of the fn that suspends (`[fn.args]`).
+effect Sleepy {
+  suspend fn nap() -> Int
+}
+
+handler Nap: Sleepy {
+  fn nap() { 3 }
+}
+
+fn twice[R](
+  n: Int,
+  f: fn() -> Int uses { R } = || 10,
+  g: fn(Int) -> Int uses { R } = |x| x + 1,
+) -> Int uses { R } {
+  g(f()) + g(f()) + n
+}
+
+# Calls itself with its default value, in the copy that suspends too.
+fn again[R](
+  n: Int,
+  f: fn() -> Int uses { R },
+  g: fn(Int) -> Int uses { R } = |x| x * 2,
+) -> Int uses { R } {
+  if n == 0 { 0 } else { g(f()) + again(n - 1, f) }
+}
+
+fn main() {
+  with Nap {
+    z <- Sleepy
+    _ = dbg(twice(1))
+    _ = dbg(twice(1, || z.nap()))
+    _ = dbg(twice(1, g: |x| x + z.nap()))
+    _ = dbg(again(2, || z.nap()))
+    _ = dbg(again(2, || 5))
+    ()
+  }
+}

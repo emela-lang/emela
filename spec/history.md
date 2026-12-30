@@ -2,6 +2,14 @@
 
 This is the record of changes to the specification. New entries are added at the top. Each entry names the sections it changed. A number without a repository (`#1034`) is a pull request of emela-lang/emela, where the specification was kept until 2026-12; later entries name the pull request of emela-lang/spec.
 
+## 2026-12-31 (Default values belong to the Pome of the call)
+
+- `[fn.args]`, `[lsp.completion]`, `[diag.list]`: A call can leave out a parameter that has a default value only in a module that enables the experimental feature `default-arguments`. In a module that does not, the call passes every parameter (E3101), also when the fn is in a Pome that enables the feature. The messages of E3201 and E4301 in a default value are decided too. Adopted in the proposal `default-arguments-across-pomes` (emela-lang/spec#186).
+
+## 2026-12-31 (Default values of parameters)
+
+- `[intro.experimental]`, `[grammar.decl]`, `[fn.args]`, `[ext.decl]`, `[ext.export]`, `[fmt.signature]`, `[cmd.pome]`, `[lsp.completion]`, `[diag.list]`: A parameter of a top-level fn can have a default value. A call that leaves the parameter out passes that value. It lands as the experimental feature `default-arguments`. ```emel fn connect(host: String, port: Int = 5432, tls: Bool = False) -> String { "#{host}:#{port}#{if tls { " tls" } else { "" }}" } connect("a") # a:5432 connect("b", 1) # b:1 connect("c", tls: True) # c:5432 tls ``` Adopted in the proposal `default-arguments` (emela-lang/spec#102).
+
 ## 2026-12-30 (A host type is not bound to a capability)
 
 - `[kw.annotation]`, `[type.rules]`, `[ext.host-type]`, `[trait.builtin]`, `[grammar.decl]`, `[task.group]`, `[api.std.task]`, `[diag.list]`: An `@external type` can no longer have `uses E` (E5007). A capability-bound type is then never a boundary type, and its values cannot leave the with of the capability through an external function. `Task` of `Std.Task`, whose values the runtime represents, is declared with `@intrinsic` instead of `@external`. Adopted in the proposal `external-type-uses` (emela-lang/spec#184).

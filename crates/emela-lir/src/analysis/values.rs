@@ -323,8 +323,8 @@ fn fields_of(core: &emela_core::Module, ty: TypeId) -> Option<(String, Vec<TypeI
             let def = &core.enums[*id];
             // A record: one variant with fields. A multi-variant enum needs a tag, which this
             // layout does not give a value form; an error must be distinguishable by pointer, and
-            // an external type is a host handle.
-            if def.error || def.external || def.variants.len() != 1 {
+            // an external type is a host handle. One that is written in place is one object.
+            if def.error || def.external || def.is_mutable() || def.variants.len() != 1 {
                 return None;
             }
             let variant = &def.variants[0];
@@ -571,6 +571,14 @@ fn excluded(m: &Module, options: &Options) -> FxHashSet<TypeId> {
             else {
                 continue;
             };
+            // A field that is written holds its content as one word, like a cell.
+            if let Value::Make { ctor, args } = value {
+                for &i in &core.enums[ctor.enum_id].variants[ctor.variant].mutable {
+                    if let Some(Operand::Var(v)) = args.get(i) {
+                        out.insert(f.vars[*v].ty);
+                    }
+                }
+            }
             // The result of a call that may suspend comes back through the same one-word channel.
             if options.exclude_suspending_multi_leaf
                 && let (Some(d), Some(_)) = (dst, on_suspend)
@@ -674,7 +682,7 @@ fn excluded_c_operands(m: &Module, f: &Function, value: &Value, out: &mut FxHash
     let args: &[Operand] = match value {
         Value::Fiber { args, .. } | Value::Runtime { args, .. } => args,
         Value::Builtin {
-            op: Builtin::CellNew | Builtin::CellSet,
+            op: Builtin::CellNew | Builtin::CellSet | Builtin::FieldSet(_),
             args,
         } => args,
         Value::Call {

@@ -342,38 +342,13 @@ static em_ref e11_main_closure0_closure0_closure0(em_ref v0, em_ref v1) {
 }
 
 /* main$closure0$closure0$closure1 */
-static int32_t e17_main_closure0_closure0_closure1_sm(em_ref em_fr, em_word em_in, em_ref v0, em_ref v1) {
+static int32_t e17_main_closure0_closure0_closure1(em_ref v0, em_ref v1) {
   int32_t v2 = 0;
-  if (em_fr != NULL) {
-    switch (EM_SLOT(em_fr, 1, i)) {
-    case 0:
-      em_frame_free(em_fr);
-      v2 = em_in.i;
-      goto em_r0;
-    default:
-      em_unreachable();
-    }
-  }
   v2 = e3_nap(1, v1);
-  if (em_suspending) {
-    em_ref fr = em_frame_new(&em_d7, e17_main_closure0_closure0_closure1_resume, 0, 0);
-    em_frame_push(fr);
-    return 0;
-  }
-em_r0:;
   if (em_defect != NULL) {
     return 0;
   }
   return v2;
-}
-static int32_t e17_main_closure0_closure0_closure1(em_ref v0, em_ref v1) {
-  return e17_main_closure0_closure0_closure1_sm(NULL, (em_word){.l = 0}, v0, v1);
-}
-static em_word e17_main_closure0_closure0_closure1_resume(em_ref fr, em_word in) {
-  em_word out;
-  out.l = 0;
-  out.i = e17_main_closure0_closure0_closure1_sm(fr, in, NULL, NULL);
-  return out;
 }
 
 /* main$closure0$closure0$closure2 */

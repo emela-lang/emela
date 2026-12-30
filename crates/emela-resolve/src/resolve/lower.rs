@@ -592,8 +592,15 @@ impl Lower<'_, '_> {
 
     fn fn_item(&mut self, def: DefId, f: &ast::FnDecl) -> FnItem {
         let type_params = self.type_params(def, f.type_params());
+        // Before the parameters are in scope: a default value does not see them (`[fn.args]`). A fn
+        // of a trait has none: one that is written is E1215 and means nothing.
+        let defaults = match self.r.def(def).kind {
+            DefKind::Fn => self.default_values(f.param_list()),
+            _ => Vec::new(),
+        };
         self.push_scope();
         let params = self.params(f.param_list(), LocalKind::Param);
+        self.default_fns(def, &type_params, &params, defaults);
         let sig = self.signature(f.syntax(), type_params, params, f.is_suspend());
         let body = f.body().map(|b| self.block(&b));
         self.pop_scope();
@@ -615,6 +622,78 @@ impl Lower<'_, '_> {
             is_intrinsic: f.has_annotation("intrinsic"),
             exports: attrs(f, "export", self.module),
             entries,
+        }
+    }
+
+    /// The default values written in `list` (`[fn.args]`), each with the index its parameter gets in
+    /// [`Self::params`].
+    fn default_values(&mut self, list: Option<ast::ParamList>) -> Vec<(usize, TextRange, ExprId)> {
+        let Some(list) = list else {
+            return Vec::new();
+        };
+        (list.params().filter(|p| p.name().is_some() || p.is_self()))
+            .enumerate()
+            .filter_map(|(index, param)| {
+                let value = param.default_value().filter(|_| !param.is_self())?;
+                let range = value.syntax().text_range();
+                self.push_scope();
+                let value = self.expr(value.syntax());
+                self.pop_scope();
+                Some((index, range, value))
+            })
+            .collect()
+    }
+
+    /// Records the default values of the parameters `params` of the fn `owner`, each as a fn of its
+    /// own ([`Program::param_defaults`]).
+    fn default_fns(
+        &mut self,
+        owner: DefId,
+        type_params: &[TypeParam],
+        params: &[Param],
+        values: Vec<(usize, TextRange, ExprId)>,
+    ) {
+        let mut defaults = Vec::new();
+        for (index, range, value) in values {
+            let Some(param) = params.get(index) else {
+                continue;
+            };
+            let span = self.span(range);
+            let name = format!(
+                "{}.{}$default",
+                self.r.def(owner).name,
+                self.r.local(param.local).name
+            );
+            let sig = FnSig {
+                type_params: type_params.to_vec(),
+                params: Vec::new(),
+                ret: param.ty,
+                fails: Some(ErrorSet {
+                    items: Vec::new(),
+                    span,
+                }),
+                uses: Some(EffectSet {
+                    items: Vec::new(),
+                    span,
+                }),
+                is_suspend: false,
+            };
+            let item = FnItem {
+                sig,
+                body: Some(value),
+                is_external: false,
+                is_pure: false,
+                externals: Vec::new(),
+                is_intrinsic: false,
+                exports: Vec::new(),
+                entries: Vec::new(),
+            };
+            let def = self.r.alloc_default_fn(self.module, name.into(), owner);
+            self.r.insert_item(def, Item::Fn(item));
+            defaults.push(ParamDefault { index, def, span });
+        }
+        if !defaults.is_empty() {
+            self.r.set_param_defaults(owner, defaults);
         }
     }
 

@@ -7,6 +7,8 @@ pub struct Diagnostic {
     pub range: TextRange,
     pub code: DiagnosticCode,
     pub message: String,
+    /// Printed as `= note: …` by the driver.
+    pub note: Option<String>,
     /// Printed as `= help: …` by the driver.
     pub help: Option<String>,
 }
@@ -63,6 +65,9 @@ pub enum DiagnosticCode {
     /// A `scoped with` in a module that does not enable the experimental feature `scoped-with`, at
     /// `scoped` (`[fn.block]`, `[diag.list]`), as [`Self::DisabledEnsure`].
     DisabledScopedWith,
+    /// The `=` of a default value in a module that does not enable the experimental feature
+    /// `default-arguments` (`[fn.args]`, `[diag.list]`), as [`Self::DisabledEnsure`].
+    DisabledDefaultValue,
     /// `_`, or a bare `..` (without an expression), outside a pattern.
     PatternFormOutsidePattern,
     /// The left side of a binding cannot be read as a pattern. `a + b = 1`
@@ -117,8 +122,13 @@ pub enum DiagnosticCode {
     MisplacedTypeParams,
     /// A local fn as the last statement of its block, which nothing can call (`[fn.local]`).
     UnusedLocalFn,
+    /// A default value on `self`, or on a parameter of anything other than a top-level fn
+    /// (Experimental `default-arguments`, `[fn.args]`).
+    MisplacedDefaultValue,
     /// `pure` on an fn that is not an external function, or on a `suspend fn` (`[ext.decl]`).
     MisplacedPure,
+    /// A uses clause on an `@external type` (`[ext.host-type]`).
+    BoundExternalType,
     /// `ensure` without its `instead`, or a `:` where the `=` after its pattern is expected
     /// (Experimental `ensure`, `[grammar.expr]`).
     ExpectedInEnsure,
@@ -158,7 +168,7 @@ impl DiagnosticCode {
             Self::UnknownEscape => "E1007",
             Self::InvalidUnicodeEscape => "E1008",
             Self::MalformedMultilineString => "E1009",
-            Self::ExpectedToken => "E1101",
+            Self::ExpectedToken | Self::DisabledDefaultValue => "E1101",
             Self::ExpectedNode => "E1102",
             Self::SingleElementTuple => "E1103",
             Self::MisplacedListRest => "E1104",
@@ -195,8 +205,10 @@ impl DiagnosticCode {
             Self::LocalFnModifier => "E1212",
             Self::MisplacedTypeParams => "E1213",
             Self::UnusedLocalFn => "E1214",
+            Self::MisplacedDefaultValue => "E1215",
             Self::LeftArrow => "E1113",
             Self::MisplacedPure => "E5005",
+            Self::BoundExternalType => "E5007",
             Self::ExpectedInEnsure => "E1101",
             Self::InvalidEnsurePattern => "E1111",
             Self::EnsureWithoutRest => "E1116",

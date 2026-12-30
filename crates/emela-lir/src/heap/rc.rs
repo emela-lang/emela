@@ -40,7 +40,7 @@
 //!   primitive operations, the base of views, and what `tag`, `list_is_empty`, `is_error` and
 //!   `switch` look at. Builtins borrow so that the runtime written in C need not care about
 //!   ownership, with two exceptions. A cell takes the value that is put in it (`CellNew`,
-//!   `CellSet`), as `make` takes its fields. `Array.set` consumes its array (the first argument). When the
+//!   `CellSet`), and so does a field that is written (`FieldSet`), as `make` takes its fields. `Array.set` consumes its array (the first argument). When the
 //!   variable passed is not live after the call, the pass moves its reference into the call, so the
 //!   runtime sees a count of 1 and updates the array in place (`[api.std.array]`); otherwise a
 //!   `dup` before the call leaves the count above 1 and the runtime copies. The other arguments of
@@ -249,7 +249,7 @@ pub(crate) fn value_uses(m: &Module, f: &Function, v: &Value, use_: &mut dyn FnM
             args,
         } => each(args, Mode::Consume, use_),
         Value::Builtin {
-            op: Builtin::CellSet,
+            op: Builtin::CellSet | Builtin::FieldSet(_),
             args,
         } => {
             each(&args[..1], Mode::Borrow, use_);

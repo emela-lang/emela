@@ -19,7 +19,7 @@ use emela_syntax::SyntaxKind::*;
 use emela_syntax::SyntaxNode;
 use pretty::RcDoc;
 
-use super::{Doc, INDENT, Printer, text};
+use super::{Doc, INDENT, Pieces, Printer, text};
 
 impl Printer {
     pub(super) fn markup(&mut self, node: &SyntaxNode) -> Doc {
@@ -38,17 +38,17 @@ impl Printer {
             .find(|t| t.kind() == MARKUP_NAME)
             .map(|t| t.text().to_owned())
             .unwrap_or_default();
-        let mut attrs = RcDoc::nil();
+        let mut attrs = Pieces::default();
         let mut has_attrs = false;
         for attr in node.children().filter(|n| n.kind() == MARKUP_ATTR) {
-            let doc = self.markup_attr(&attr);
-            attrs = attrs.append(RcDoc::line()).append(doc);
+            attrs.push(RcDoc::line());
+            attrs.push(self.markup_attr(&attr));
             has_attrs = true;
         }
         let open = before
             .append(text("<"))
             .append(text(&name))
-            .append(attrs.nest(INDENT));
+            .append(attrs.join().nest(INDENT));
         let self_closing = node
             .children_with_tokens()
             .any(|e| e.kind() == MARKUP_SLASH_R_ANGLE);
@@ -110,9 +110,15 @@ impl Printer {
                 }
             }
         }
-        let comments = RcDoc::intersperse(comments.iter().map(|c| text(c)), RcDoc::hardline());
+        let mut lines = Pieces::default();
+        for (i, comment) in comments.iter().enumerate() {
+            if i > 0 {
+                lines.push(RcDoc::hardline());
+            }
+            lines.push(text(comment));
+        }
         text("{")
-            .append(comments.nest(INDENT))
+            .append(lines.join().nest(INDENT))
             .append(RcDoc::hardline())
             .append(text("}"))
     }
@@ -139,12 +145,11 @@ impl Printer {
             .filter(|k| k.kind() == MARKUP_TEXT_RUN)
             .any(|k| texts(k).iter().any(|t| t.contains('\n')));
         if !broken {
-            let mut out = RcDoc::nil();
+            let mut out = Pieces::default();
             for kid in &kids {
-                let doc = self.markup_child_inline(kid);
-                out = out.append(doc);
+                out.push(self.markup_child_inline(kid));
             }
-            return out;
+            return out.join();
         }
         // Whether the source breaks the line before the first child, and after the last one.
         let source: String = kids.iter().map(|k| k.text().to_string()).collect();
@@ -154,12 +159,11 @@ impl Printer {
         let (lead_break, trail_break) = (lead.contains('\n'), trail.contains('\n'));
 
         let mut lines: Vec<Doc> = Vec::new();
-        let mut line = RcDoc::nil();
+        let mut line = Pieces::default();
         let mut empty = true;
         for kid in &kids {
             if kid.kind() != MARKUP_TEXT_RUN {
-                let doc = self.node(kid);
-                line = line.append(doc);
+                line.push(self.node(kid));
                 empty = false;
                 continue;
             }
@@ -170,9 +174,8 @@ impl Printer {
                         for (i, part) in parts.iter().enumerate() {
                             if i > 0 {
                                 if !empty {
-                                    lines.push(std::mem::replace(&mut line, RcDoc::nil()));
+                                    lines.push(std::mem::take(&mut line).join());
                                 }
-                                line = RcDoc::nil();
                                 empty = true;
                             }
                             // A `\r` with no line break in its white space is text.
@@ -184,31 +187,30 @@ impl Printer {
                                 part = part.trim_end_matches([' ', '\t', '\r']);
                             }
                             if !part.is_empty() {
-                                line = line.append(text(part));
+                                line.push(text(part));
                                 empty = false;
                             }
                         }
                     }
                     rowan::NodeOrToken::Token(_) => {}
                     rowan::NodeOrToken::Node(n) => {
-                        let doc = self.node(&n);
-                        line = line.append(doc);
+                        line.push(self.node(&n));
                         empty = false;
                     }
                 }
             }
         }
         if !empty {
-            lines.push(line);
+            lines.push(line.join());
         }
-        let mut body = RcDoc::nil();
+        let mut body = Pieces::default();
         for (i, line) in lines.into_iter().enumerate() {
             if i > 0 || lead_break {
-                body = body.append(RcDoc::hardline());
+                body.push(RcDoc::hardline());
             }
-            body = body.append(line);
+            body.push(line);
         }
-        let mut out = body.nest(INDENT);
+        let mut out = body.join().nest(INDENT);
         if trail_break {
             out = out.append(RcDoc::hardline());
         }
@@ -220,16 +222,16 @@ impl Printer {
         if kid.kind() != MARKUP_TEXT_RUN {
             return self.node(kid);
         }
-        let mut out = RcDoc::nil();
+        let mut out = Pieces::default();
         for element in kid.children_with_tokens() {
             let doc = match element {
                 rowan::NodeOrToken::Token(t) if t.kind() == MARKUP_TEXT => text(t.text()),
                 rowan::NodeOrToken::Token(_) => RcDoc::nil(),
                 rowan::NodeOrToken::Node(n) => self.node(&n),
             };
-            out = out.append(doc);
+            out.push(doc);
         }
-        out
+        out.join()
     }
 }
 

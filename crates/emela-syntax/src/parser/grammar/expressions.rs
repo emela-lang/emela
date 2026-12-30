@@ -545,6 +545,7 @@ fn loop_param_list(p: &mut Parser<'_>) {
                     e.complete(p, ERROR);
                 }
             }
+            super::default_value(p);
         } else if !matches!(p.current(), COMMA | R_PAREN) {
             expr(p);
         }

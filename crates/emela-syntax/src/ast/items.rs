@@ -272,7 +272,11 @@ impl Field {
         token(&self.0, LOWER_NAME)
     }
     pub fn ty(&self) -> Option<SyntaxNode> {
-        self.0.children().find(|n| n.kind() != ANNOTATION)
+        self.0
+            .children_with_tokens()
+            .take_while(|e| e.kind() != EQ)
+            .filter_map(|e| e.into_node())
+            .find(|n| n.kind() != ANNOTATION)
     }
 }
 

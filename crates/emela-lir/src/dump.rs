@@ -34,7 +34,7 @@
 
 use std::fmt::Write;
 
-use emela_core::{CtorRef, HostModule, HostRef, Type, TypeId, VariantFields};
+use emela_core::{Builtin, CtorRef, HostModule, HostRef, Type, TypeId, VariantFields};
 
 use crate::ir::{
     Callee, CaseKey, Const, Function, LabelId, Module, OnFail, Operand, SeqId, Stmt, StmtId,
@@ -416,6 +416,12 @@ impl Printer<'_> {
                     if *suspends { "!" } else { "" },
                     self.on_fail(on_fail)
                 )
+            }
+            Value::Builtin {
+                op: op @ (Builtin::FieldGet(i) | Builtin::FieldSet(i)),
+                args,
+            } => {
+                format!("builtin {}#{i}({})", op.info().path(), self.operands(args))
             }
             Value::Builtin { op, args } => {
                 format!("builtin {}({})", op.info().path(), self.operands(args))

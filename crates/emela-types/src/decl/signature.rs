@@ -170,6 +170,9 @@ impl Signatures {
 
         for (def, _) in program.defs.iter() {
             let sig = match program.item(def) {
+                Some(Item::Fn(_)) if program.default_owners.contains_idx(def) => {
+                    default_signature(program, ty_table, def)
+                }
                 Some(Item::Fn(item)) => {
                     check_bounds(program, ty_table, item, diags);
                     if item.is_external {
@@ -617,6 +620,26 @@ fn fn_signature(
             Ty::func_sets(arg_tys, ret_ty, fails, uses),
         ),
         labels,
+    })
+}
+
+/// The type of the fn of a default value ([`Program::param_defaults`]): it takes nothing, returns
+/// the type of the parameter, and has an empty E and R (`[fn.args]`). Its type parameters are the
+/// ones that the owner of the parameter declares, the invisible sets of the parameter types
+/// included, so that its body is checked for every instantiation of them, and the type arguments of
+/// a call of the owner are its own too. The owner reports what is wrong with its declaration.
+fn default_signature(program: &Program, ty_table: &TyTable, def: DefId) -> Option<Signature> {
+    let owner = program.default_owner(def);
+    let Some(Item::Fn(item)) = program.item(owner) else {
+        return None;
+    };
+    let index = program.defaults_of(owner).iter().find(|d| d.def == def)?;
+    let mut params = FnParams::new(program, ty_table, item);
+    let tys = params.lower_params(program, ty_table, &item.sig.params, &mut Vec::new());
+    let ty = tys.get(index.index)?.clone();
+    Some(Signature {
+        scheme: Scheme::new(params.all_params(), Ty::func(Vec::new(), ty)),
+        labels: Vec::new(),
     })
 }
 

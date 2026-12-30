@@ -1,0 +1,8 @@
+exit: 0
+--- stdout
+--- stderr
+"3"
+"defect: deadlock\nnote: the body waits in `take` of `q`"
+"21"
+"defect: deadlock\nnote: the body waits in `take` of `q`"
+"41"

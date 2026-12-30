@@ -344,6 +344,7 @@ const ENSURE: SyntaxFeatures = SyntaxFeatures {
     ensure: true,
     dyn_handler: false,
     scoped_with: false,
+    default_arguments: false,
     markup: false,
 };
 
@@ -522,6 +523,7 @@ const DYN_HANDLER: SyntaxFeatures = SyntaxFeatures {
     ensure: false,
     dyn_handler: true,
     scoped_with: false,
+    default_arguments: false,
     markup: false,
 };
 
@@ -601,6 +603,24 @@ fn unclosed_handler_heads_are_read_in_linear_time() {
     let parsed = parse(&src);
     assert!(!parsed.diagnostics().is_empty());
     assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+}
+
+/// `[fmt]`, `[intro.experimental]`: a default value has the same nodes without the feature, and each
+/// one is only E1101 at its `=`.
+#[test]
+fn default_values_have_the_same_tree_without_the_feature() {
+    let src = "# experimental: default-arguments\nfn f(a: Int = 1, b: List[Int] = [1, 2], c: Int) -> Int { a }\n";
+    let (with, without) = (parse_input(src), parse(src));
+    assert!(with.diagnostics().is_empty(), "{}", with.debug_dump());
+    assert_eq!(nodes(&with), nodes(&without));
+    let reported: Vec<_> = (without.diagnostics().iter())
+        .map(|d| (d.code, usize::from(d.range.start())))
+        .collect();
+    let written: Vec<_> = src
+        .match_indices('=')
+        .map(|(at, _)| (DiagnosticCode::DisabledDefaultValue, at))
+        .collect();
+    assert_eq!(reported, written);
 }
 
 /// `[fmt]`, `[intro.experimental]`: a file with `scoped with` has the same nodes without the feature,

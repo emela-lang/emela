@@ -23,10 +23,14 @@ pub(crate) fn is_boundary(program: &Program, ty_table: &TyTable, ty: &Ty, param:
         Ty::Prim(_) | Ty::Error => true,
         Ty::Bound(_) => param,
         Ty::Named(con, args) => match program.item(ty_table.def(*con)) {
-            // The built-in types, `Bytes` and `Array[A]`.
-            Some(Item::Type(t)) if t.is_intrinsic => args
-                .iter()
-                .all(|a| is_boundary(program, ty_table, a, param)),
+            // A built-in type: `Bytes` and `Array[A]`. `Task`, which is bound to a capability, is
+            // not one: its values cannot leave the with of the capability through the host.
+            Some(Item::Type(t)) if t.is_intrinsic => {
+                t.bound.is_none()
+                    && args
+                        .iter()
+                        .all(|a| is_boundary(program, ty_table, a, param))
+            }
             // A type without a constructor that is not built in is an `@external type`: a host
             // object, whatever its type arguments are.
             Some(Item::Type(t)) => t.ctor.is_none(),
@@ -42,7 +46,7 @@ pub(crate) fn is_undetermined(program: &Program, ty_table: &TyTable, ty: &Ty) ->
     match ty {
         Ty::Var(_) => true,
         Ty::Named(con, args) => {
-            matches!(program.item(ty_table.def(*con)), Some(Item::Type(t)) if t.is_intrinsic)
+            matches!(program.item(ty_table.def(*con)), Some(Item::Type(t)) if t.is_intrinsic && t.bound.is_none())
                 && args.iter().any(|a| is_undetermined(program, ty_table, a))
         }
         _ => false,

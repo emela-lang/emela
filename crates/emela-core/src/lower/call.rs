@@ -31,7 +31,7 @@ impl<'a> Lowerer<'a> {
             Ok(t) => t,
             Err(e) => return e,
         };
-        let args: Vec<(usize, Expr, TypeId)> = positions
+        let mut args: Vec<(usize, Expr, TypeId)> = positions
             .into_iter()
             .zip(written)
             .map(|(pos, arg)| {
@@ -39,6 +39,7 @@ impl<'a> Lowerer<'a> {
                 (pos, self.expr(arg), ty)
             })
             .collect();
+        args.extend(self.default_args(callee, slots));
         let (target, binding) = match target {
             Target::Value(f, call, ev) if !matches!(f, Expr::Var(_) | Expr::Fn { .. }) => {
                 // Reordering arguments and binding them with `let` would evaluate them before the
@@ -87,6 +88,40 @@ impl<'a> Lowerer<'a> {
             },
             None => call,
         }
+    }
+
+    /// The default values that the call of `callee` with the arguments `slots` passes, in the order
+    /// of the parameters: they are evaluated after the arguments that are written (`[fn.args]`).
+    /// Each is a call of the fn of the value (`Program::param_defaults`), which has the type
+    /// parameters of the fn called, and so its instantiation at `callee`.
+    fn default_args(
+        &mut self,
+        callee: ExprId,
+        slots: &[Option<ExprId>],
+    ) -> Vec<(usize, Expr, TypeId)> {
+        let hir = self.hir;
+        let def = match hir.exprs[callee].kind {
+            ExprKind::Path(Res::Def(def)) => Some(def),
+            _ => self.types.methods.get(callee).copied(),
+        };
+        let defaults = def.map_or(&[][..], |def| hir.defaults_of(def));
+        let types = self.types;
+        (defaults.iter().filter(|d| slots[d.index].is_none()))
+            .map(|default| {
+                let ty = match types.exprs.get(callee) {
+                    Some(Ty::Fn(f)) => self.ty(&f.params[default.index]),
+                    _ => unreachable!("a callee with default values has a function type"),
+                };
+                let f = self.fn_ref(default.def, callee);
+                let ty_args = self.ty_args(default.def, callee);
+                let call = Call {
+                    fails: false,
+                    suspends: false,
+                };
+                let target = Target::Direct(f, ty_args, self.direct_call(f, call), None);
+                (default.index, target.apply(Vec::new()), ty)
+            })
+            .collect()
     }
 
     /// Turns a reference (`id`) to a builtin or constructor into a lambda that just calls it:

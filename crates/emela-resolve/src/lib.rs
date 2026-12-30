@@ -51,7 +51,7 @@ pub const OPTION_ERROR_OPERATORS: &str = "option-error-operators";
 
 /// The experimental features that the parser reads: `dyn-handler` (`[effect.dyn-handler]`), `ensure`
 /// (`[fn.ensure]`) and `scoped-with` (`[fn.block]`).
-pub use emela_syntax::{DYN_HANDLER, ENSURE, SCOPED_WITH};
+pub use emela_syntax::{DEFAULT_ARGUMENTS, DYN_HANDLER, ENSURE, SCOPED_WITH};
 
 /// The experimental feature of the unsigned integer types (`[intro.experimental]`), stable since
 /// 0.30: its name is still accepted, with W2304.

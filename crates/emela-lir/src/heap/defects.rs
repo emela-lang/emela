@@ -206,6 +206,8 @@ pub fn builtin_may_defect(op: Builtin) -> bool {
         | Builtin::BytesConcat
         | Builtin::BytesEncodeUtf8
         | Builtin::BytesDecodeValidUtf8
+        | Builtin::StringUnitAt
+        | Builtin::StringSliceUnits
         | Builtin::IntToString
         | Builtin::IntParse
         | Builtin::IntParseI64
@@ -270,6 +272,8 @@ pub fn builtin_may_defect(op: Builtin) -> bool {
         | Builtin::CellNew
         | Builtin::CellGet
         | Builtin::CellSet
+        | Builtin::FieldGet(_)
+        | Builtin::FieldSet(_)
         | Builtin::ShowNested
         | Builtin::ShowString
         | Builtin::DebugPrint => false,

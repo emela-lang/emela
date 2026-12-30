@@ -23,6 +23,8 @@ pub(crate) fn check(program: &Program, sigs: &Signatures, diags: &mut Vec<Diagno
             continue;
         }
         let (item, offset) = match program.item(def) {
+            // The type parameters of a default value are those of its fn.
+            Some(Item::Fn(_)) if program.default_owners.contains_idx(def) => continue,
             // The fns of an impl cannot declare type parameters (`[trait.impl]`).
             Some(Item::Fn(item)) if program.impl_fn(def).is_none() => (item, 0),
             Some(Item::TraitFn(item)) => (item, 1),

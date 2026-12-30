@@ -622,6 +622,20 @@ fn no_fix_for_the_error_set_of_a_function_value() {
     assert!(fixes(text, "|| fail", &[]).is_empty());
 }
 
+/// The E and R of a default value are empty whatever its fn declares (Experimental
+/// `default-arguments`, `[fn.args]`): no quick fix extends the clauses of the fn.
+#[test]
+fn no_fix_for_the_errors_and_effects_of_a_default_value() {
+    let manifest = [(
+        "/app/Pome.toml",
+        "[experimental]\ndefault-arguments = true\n",
+    )];
+    let text = "error Bad\neffect Log { fn log() -> Int }\nfn f(x: Int = { fail Bad }) -> Int { x }\nfn g(x: Int = {\n  log <- Log\n  log.log()\n}) -> Int { x }\n";
+    assert!(fixes(text, "fail Bad", &manifest).is_empty());
+    assert!(fixes(text, "log <- Log", &manifest).is_empty());
+    assert!(fixes(text, "log.log()", &manifest).is_empty());
+}
+
 #[test]
 fn effect_fixes_do_not_propagate_from_main_tests_or_constants() {
     let text = "effect Log { fn log() -> () }\nfn main() -> () {\n  log <- Log\n  log.log()\n}\n";

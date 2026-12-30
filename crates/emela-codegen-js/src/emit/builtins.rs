@@ -110,6 +110,8 @@ pub(crate) fn runtime_name(op: Builtin) -> &'static str {
         Builtin::BytesConcat => "$bytesConcat",
         Builtin::BytesEncodeUtf8 => "$bytesEncodeUtf8",
         Builtin::BytesDecodeValidUtf8 => "$bytesDecodeValidUtf8",
+        Builtin::StringUnitAt => "$stringUnitAt",
+        Builtin::StringSliceUnits => "$stringSliceUnits",
         Builtin::ArrayFromList => "$arrayFromList",
         Builtin::ArrayFill => "$arrayFill",
         Builtin::ArrayToList => "$arrayToList",
@@ -134,6 +136,9 @@ pub(crate) fn runtime_name(op: Builtin) -> &'static str {
         Builtin::ShowNested => unreachable!("monomorphization replaces Rootstock.Repr.show_nested"),
         Builtin::ArrayStoreUnchecked => unreachable!("only the low IR has an unchecked store"),
         Builtin::BytesLoadUnchecked => unreachable!("only the low IR has an unchecked byte load"),
+        Builtin::FieldGet(_) | Builtin::FieldSet(_) => {
+            unreachable!("only the low IR has fields that are written")
+        }
         Builtin::IntParseI64 => unreachable!("only the low IR has unboxed int parse"),
     }
 }

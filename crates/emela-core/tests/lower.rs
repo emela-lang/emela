@@ -202,6 +202,34 @@ fn range(from: Int, to: Int) -> List[Int] {
     insta::assert_snapshot!(dump(&m));
 }
 
+/// The fn of a default value (Experimental `default-arguments`, `[fn.args]`) and a local fn with the
+/// name of the parameter have names of their own, also when the local fn is lifted first. The origin
+/// of the default value is under its fn.
+#[test]
+fn a_default_value_and_a_local_fn_of_the_same_name() {
+    let m = lower_files(&[(
+        "main.emel",
+        "\
+# experimental: default-arguments
+fn main() { dbg(g() + f(1)) }
+
+fn g() -> Int { f() }
+
+fn f(x: Int = 1) -> Int {
+  fn x(n: Int) -> Int { n + 1 }
+  x(2)
+}
+",
+    )]);
+    let origin = |name: &str| {
+        let (_, f) = (m.functions.iter().find(|(_, f)| f.name == name))
+            .unwrap_or_else(|| panic!("{name}: {}", dump(&m)));
+        f.origin.as_ref().unwrap().path.clone()
+    };
+    assert_eq!(origin("f$x"), "Main.f.x");
+    assert_eq!(origin("f.x$default"), "Main.f.x");
+}
+
 /// A loop expression is lowered as a local fn called in place: it becomes a function of the
 /// module that takes what it captures first, and its calls to itself come out as a loop
 /// (`[fn.loop]`).

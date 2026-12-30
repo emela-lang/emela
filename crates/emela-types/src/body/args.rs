@@ -11,13 +11,17 @@ use crate::ty::{CapElem, CapId, Row, RowElem, Tag, Ty};
 impl BodyInfer<'_> {
     /// Assigns `args` to the parameters `params` ([`Self::assign_args`]), reports a wrong number
     /// of them at `span` (E3101), checks each argument against its parameter's type and infers
-    /// the extra ones (spec 6.2). Returns the arguments in parameter order. Shared by calls and
-    /// the arguments of init (`[effect.handler]`).
+    /// the extra ones (spec 6.2). `defaults` are the indices of the `params` that have a default
+    /// value: the place of one that is not passed stays empty, and lowering puts the value there. In a
+    /// module that does not enable the feature, every parameter is passed (`[fn.args]`).
+    /// Returns the arguments in parameter order. Shared by calls and the arguments of init
+    /// (`[effect.handler]`).
     pub(super) fn check_args(
         &mut self,
         callee_name: Option<&SmolStr>,
         labels: Option<&[Option<SmolStr>]>,
         params: &[Ty],
+        defaults: &[usize],
         args: &[Arg],
         span: Span,
     ) -> Vec<Option<ExprId>> {
@@ -27,14 +31,53 @@ impl BodyInfer<'_> {
             params.len(),
             args.iter().map(|arg| (arg.label.as_ref(), arg.value)),
         );
-        if !assigned.reported && (assigned.too_many || assigned.has_missing()) {
+        let enabled = self.sees_feature(emela_resolve::DEFAULT_ARGUMENTS);
+        let optional = if enabled { defaults } else { &[] };
+        let missing: Vec<usize> = (assigned.slots.iter().enumerate())
+            .filter(|(i, slot)| slot.is_none() && !optional.contains(i))
+            .map(|(i, _)| i)
+            .collect();
+        if !assigned.reported && (assigned.too_many || !missing.is_empty()) {
+            let (max, found) = (params.len(), args.len());
+            let min = max - optional.len();
+            let kind = match callee_name {
+                // The feature would accept the call.
+                Some(callee)
+                    if !enabled
+                        && !assigned.too_many
+                        && missing.iter().all(|i| defaults.contains(i)) =>
+                {
+                    DiagnosticKind::DefaultsNotEnabled {
+                        callee: callee.clone(),
+                        expected: max,
+                        found,
+                    }
+                }
+                Some(callee) if !optional.is_empty() => {
+                    let callee = callee.clone();
+                    if (min..=max).contains(&found) {
+                        // The number is right, but these are not among the arguments.
+                        let label = |&i: &usize| labels?.get(i)?.clone();
+                        let params = missing.iter().filter_map(label).collect();
+                        DiagnosticKind::MissingArgs { callee, params }
+                    } else {
+                        DiagnosticKind::ArgCountOutOfRange {
+                            callee,
+                            min,
+                            max,
+                            found,
+                        }
+                    }
+                }
+                _ => DiagnosticKind::WrongArgCount {
+                    callee: callee_name.cloned(),
+                    expected: max,
+                    found,
+                },
+            };
             self.diags.push(Diagnostic {
                 span: Some(span),
-                kind: DiagnosticKind::WrongArgCount {
-                    callee: callee_name.cloned(),
-                    expected: params.len(),
-                    found: args.len(),
-                },
+                kind,
             });
         }
         let own = self.callee_uses.take();

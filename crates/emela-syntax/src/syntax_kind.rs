@@ -685,6 +685,7 @@ mod tests {
             ensure: true,
             dyn_handler: true,
             scoped_with: true,
+            default_arguments: true,
             markup: true,
         };
         for token in crate::lexer::lex_with(src, features).tokens {

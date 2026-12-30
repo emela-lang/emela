@@ -4,6 +4,7 @@ use std::path::Path;
 
 use emela_driver::{Analysis, Frontend, Input, MemoryFiles, check};
 
+mod default_arguments;
 mod dyn_handler;
 mod effects;
 mod ensure;

@@ -723,6 +723,64 @@ fn main() {}
     )]));
 }
 
+/// A value bound to a capability cannot leave its with through the host (`[ext.host-type]`,
+/// `[ext.boundary]`): an `@external type` with a uses clause is E5007, a `Task` in the
+/// declaration of an external function or given to one is E5006, and one in an exported fn is
+/// E5101.
+#[test]
+fn bound_values_do_not_cross_the_boundary() {
+    let host_type = export_diagnostics(&[(
+        "home/main.emel",
+        r#"effect Files {
+  fn count() -> Int
+}
+
+@external
+type Handle uses Files
+
+type Unwritten uses Files
+
+@external(js, "./h.mjs", "open")
+fn open_handle(path: String) -> Handle
+
+@external(js, "./h.mjs", "hold")
+fn hold(h: Handle) -> ()
+
+fn main() {}
+"#,
+    )]);
+    let task = export_diagnostics(&[(
+        "home/main.emel",
+        r#"import Std.Task.{Task, Tasks}
+
+@external(js, "./h.mjs", "hold")
+fn hold(t: Task[Int]) -> ()
+
+@external(js, "./h.mjs", "give")
+fn give() -> Task[Int]
+
+@external(js, "./h.mjs", "stash")
+fn stash[A](x: A) -> ()
+
+@export(js, "later")
+pub fn later(t: Task[Int]) -> Int { 0 }
+
+effect Keep {
+  fn keep() -> ()
+}
+
+handler Keeper: Keep {
+  fn keep() {
+    with tasks = Tasks() { stash(tasks.start(|| 1)) }
+  }
+}
+
+fn main() {}
+"#,
+    )]);
+    insta::assert_snapshot!(format!("{host_type}\n{task}"));
+}
+
 /// The launcher exports the entry's `main` even when that fn has a `js` `@export` of its own
 /// (`[target.js.module]`), so `@export(js, "main")` on `main` duplicates it (E5103).
 #[test]

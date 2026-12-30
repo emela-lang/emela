@@ -1749,6 +1749,24 @@ fn example() -> Int {
     assert!(found.is_empty(), "{found:?}");
 }
 
+/// `[fn.args]`: the example of default values (Experimental `default-arguments`), with a body and
+/// in a fn (補). It has no diagnostics.
+#[test]
+fn spec_default_arguments() {
+    let (program, _, diagnostics) = common::resolve_main(
+        r##"# experimental: default-arguments
+fn connect(host: String, port: Int = 5432, tls: Bool = False) -> String { "#{host}:#{port}:#{tls}" }
+fn example() -> (String, String) {
+  (connect("localhost"), connect("localhost", tls: True))
+}
+"##,
+    );
+    assert_eq!(diagnostics, []);
+    let types = emela_types::check_program(&program);
+    let found: Vec<_> = types.diags.iter().map(|d| &d.kind).collect();
+    assert!(found.is_empty(), "{found:?}");
+}
+
 const DYN_HANDLER_EXAMPLE: &str = r##"# experimental: dyn-handler
 error IoError
 error BindError
@@ -1804,3 +1822,41 @@ dyn handler LoggedFiles() -> Files {
   }
 }
 "##;
+
+/// 12.3 `[ext.host-type]`: a resource of the host is bound to a capability by a capability-bound
+/// type that wraps the host type. The handler that implements the effect makes the values.
+#[test]
+fn spec_12_3_wrapped_host_type() {
+    insta::assert_snapshot!(render_bodies(
+        r#"
+effect Files {
+  fn open(path: String) -> Handle
+  fn read(h: Handle) -> String
+}
+
+@external
+type RawHandle
+
+pub opaque type Handle(raw: RawHandle) uses Files
+
+@external(js, "./files.mjs", "open")
+fn open_handle(path: String) -> RawHandle
+
+@external(js, "./files.mjs", "read")
+fn read_handle(h: RawHandle) -> String
+
+handler HostFiles: Files {
+  fn open(path) { Handle(open_handle(path)) }
+
+  fn read(h) { read_handle(h.raw) }
+}
+
+fn first_line() -> String {
+  with files = HostFiles {
+    h = files.open("a")
+    files.read(h)
+  }
+}
+"#
+    ));
+}

@@ -111,3 +111,26 @@ fn counts_offsets_in_code_points() {
   assert failure("{\"あ\"あ") == ("expected `:`", 4)
   assert failure("\u{feff}1") == ("expected a value", 0)
 }
+
+# Characters of 2, 3 and 4 bytes in UTF-8, of which the last takes 2 units in UTF-16. The code point
+# of `Ģ` ends in the byte of `"`, and that of `Ŝ` in the byte of `\`.
+@test
+fn reads_between_characters_of_any_width() {
+  assert Json.parse("\"¢あ😀\"") == Text("¢あ😀")
+  assert Json.parse("\"😀\\n¢\\ud83d\\ude00あ\"") == Text("😀\n¢😀あ")
+  assert Json.parse("\"ĢŜ\"") == Text("ĢŜ")
+  assert Json.parse("{\"😀\":[\"¢\",-1.50]}")
+    == Fields(Map.from_list([("😀", Items([Text("¢"), Dynamic.Number(Number.parse("-1.5"))]))]))
+  assert failure("\"😀¢\" x") == ("expected the end of input", 5)
+  assert failure("\"😀\\x\"") == ("invalid escape", 3)
+  assert failure("\"😀") == ("unterminated string", 2)
+  assert failure("[\"😀\",😀]") == ("expected a value", 5)
+}
+
+# Long enough that a slice of it may share the memory of the input on some targets.
+@test
+fn reads_long_parts_of_the_input() {
+  long = "あいうえお abcdefghijklmnopqrstuvwxyz 😀"
+  assert Json.parse("{\"#{long}\":[\"#{long}\",\"#{long}\\n#{long}\"]}")
+    == Fields(Map.from_list([(long, Items([Text(long), Text("#{long}\n#{long}")]))]))
+}

@@ -522,6 +522,26 @@ fn missing_body() {
     );
 }
 
+/// The walk for the suspension points without an edge comes before the check of the structure, and
+/// ends in a body that contains itself.
+#[test]
+fn a_body_that_contains_itself() {
+    let (_, mut m) = module();
+    m.stage = Stage::RefCounted;
+    let mut b = FnBuilder::new(&m.core, "f");
+    b.set_suspends();
+    b.block(None, "again", |_, _| {});
+    b.term(Term::Return(None));
+    let mut f = b.finish();
+    let whole = f.body.expect("a body");
+    for (_, stmt) in f.stmts.iter_mut() {
+        if let Stmt::Block { body, .. } = stmt {
+            *body = whole;
+        }
+    }
+    assert!(kinds(&m, &f).contains(&ErrorKind::SharedNode));
+}
+
 #[test]
 fn shared_node() {
     let (_, m) = module();

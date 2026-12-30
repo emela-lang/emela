@@ -89,6 +89,7 @@ impl BodyInfer<'_> {
                                 Some(&program.defs[member].name),
                                 labels.as_deref(),
                                 &f.params,
+                                &[],
                                 &args.args,
                                 args.span,
                             )
@@ -732,6 +733,7 @@ impl BodyInfer<'_> {
                     Some(&program.defs[member].name),
                     labels.as_deref(),
                     &f.params,
+                    &[],
                     &args.args,
                     args.span,
                 )
@@ -917,6 +919,7 @@ impl BodyInfer<'_> {
                     Some(&program.defs[def].name),
                     Some(&params.labels),
                     &tys,
+                    &[],
                     &args.args,
                     args.span,
                 );

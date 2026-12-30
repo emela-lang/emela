@@ -4,8 +4,8 @@
 
 use crate::support;
 
-use emela_core::{Roots, monomorphize_from, verify_monomorphic};
-use emela_lir::{Module, dump_function, from_core, verify};
+use emela_core::{Builtin, Roots, monomorphize_from, verify_monomorphic};
+use emela_lir::{Module, Stmt, Value, dump_function, from_core, verify};
 use support::try_lower_with_opt;
 
 /// Lowers (from `roots`), monomorphizes, converts and verifies.
@@ -472,4 +472,27 @@ fn a_generated_error_name_does_not_shadow_a_core_function() {
     assert_eq!(f.name, "name$Missing");
     assert_ne!(original, show);
     assert_ne!(m.functions[show].name, f.name);
+}
+
+/// A String and a Bytes are one object in the low IR, so what reads the units of a String
+/// (`Rootstock.Repr`) is what reads a Bytes, and the passes over it apply to both.
+#[test]
+fn the_units_of_a_string_are_read_as_bytes() {
+    let m = program(
+        "import Std.Json\n\n\
+         fn main() {\n  dbg(Json.to_string(Json.parse(\"[1.5]\") escape { _ -> panic(\"\") }))\n}\n",
+    );
+    let count = |wanted: Builtin| {
+        m.functions
+            .iter()
+            .flat_map(|(_, f)| f.stmts.iter())
+            .filter(|(_, s)| {
+                matches!(s, Stmt::Let { value: Value::Builtin { op, .. }, .. } if *op == wanted)
+            })
+            .count()
+    };
+    assert!(count(Builtin::BytesGetOr) > 0);
+    assert!(count(Builtin::BytesSlice) > 0);
+    assert_eq!(count(Builtin::StringUnitAt), 0);
+    assert_eq!(count(Builtin::StringSliceUnits), 0);
 }

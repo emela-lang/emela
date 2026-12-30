@@ -25,11 +25,10 @@ pub error SyntaxError(message: String, offset: Int)
 ## Reads one JSON value, with whitespace allowed around it. For a repeated key in an object,
 ## the later value is kept.
 pub fn parse(s: String) -> Dynamic fails SyntaxError {
-  b = Bytes.encode_utf8(s)
-  (value, end) = value(b, skip_space(b, 0))
-  rest = skip_space(b, end)
-  if rest < Bytes.size(b) {
-    fail SyntaxError(message: "expected the end of input", offset: code_points(b, rest))
+  (value, end) = value(s, skip_space(s, 0))
+  rest = skip_space(s, end)
+  if unit(s, rest) >= 0 {
+    fail SyntaxError(message: "expected the end of input", offset: code_points(s, rest))
   }
   value
 }
@@ -63,186 +62,190 @@ pub fn encode[A: Encode](value: A) -> String {
   value.to_dynamic() |> to_string()
 }
 
-# The functions below read the UTF-8 bytes `b` of the input. A position is an index of `b`, and a
-# function that reads something returns the position after it. Every byte of a character that is not
-# ASCII is 0x80 or more, so a byte below that is always a character of its own. Only an error turns
-# its position into code points.
+# The functions below read the units of the input `src` (`Repr.unit_at`). A position is an index of a
+# unit, and a function that reads something returns the position after it. Every unit of a character
+# that is not ASCII is 0x80 or more, so a unit below that is always a character of its own. Only an
+# error turns its position into code points.
 
 # -1 at the end.
-fn byte(b: Bytes, pos: Int) -> Int {
-  Bytes.get(b, pos).or(-1)
+fn unit(src: String, pos: Int) -> Int {
+  Repr.unit_at(src, pos)
 }
 
-fn code_points(b: Bytes, pos: Int) -> Int {
-  count_code_points(b, pos, 0, 0)
+# Which units start a character depends on the target, but which bytes do does not.
+fn code_points(src: String, pos: Int) -> Int {
+  b = Bytes.encode_utf8(Repr.slice_units(src, 0, pos))
+  count_code_points(b, Bytes.size(b), 0, 0)
 }
 
 fn count_code_points(b: Bytes, end: Int, pos: Int, n: Int) -> Int {
   if pos >= end {
     n
   } else {
-    c = byte(b, pos)
+    c = Bytes.get(b, pos).or(-1)
     count_code_points(b, end, pos + 1, if c < 0x80 || c >= 0xC0 { n + 1 } else { n })
   }
 }
 
-fn skip_space(b: Bytes, pos: Int) -> Int {
-  c = byte(b, pos)
+fn skip_space(src: String, pos: Int) -> Int {
+  c = unit(src, pos)
   if c <= 0x20 && (c == 0x20 || c == 0x0A || c == 0x0D || c == 0x09) {
-    skip_space(b, pos + 1)
+    skip_space(src, pos + 1)
   } else {
     pos
   }
 }
 
 # At a value, after whitespace.
-fn value(b: Bytes, pos: Int) -> (Dynamic, Int) fails SyntaxError {
-  byte(b, pos) match {
-    0x22 -> text_value(b, pos + 1)
+fn value(src: String, pos: Int) -> (Dynamic, Int) fails SyntaxError {
+  unit(src, pos) match {
+    0x22 -> text_value(src, pos + 1)
     0x7B -> {
-      start = skip_space(b, pos + 1)
-      if byte(b, start) == 0x7D {
+      start = skip_space(src, pos + 1)
+      if unit(src, start) == 0x7D {
         (Fields(Map.empty()), start + 1)
       } else {
-        members(b, start, Map.empty())
+        members(src, start, Map.empty())
       }
     }
     0x5B -> {
-      start = skip_space(b, pos + 1)
-      if byte(b, start) == 0x5D { (Items([]), start + 1) } else { items(b, start, []) }
+      start = skip_space(src, pos + 1)
+      if unit(src, start) == 0x5D { (Items([]), start + 1) } else { items(src, start, []) }
     }
-    0x74 where next_are(b, pos, 0x72, 0x75, 0x65) -> (Bool(True), pos + 4)
-    0x66 where byte(b, pos + 1) == 0x61 && next_are(b, pos + 1, 0x6C, 0x73, 0x65) -> (
+    0x74 where next_are(src, pos, 0x72, 0x75, 0x65) -> (Bool(True), pos + 4)
+    0x66 where unit(src, pos + 1) == 0x61 && next_are(src, pos + 1, 0x6C, 0x73, 0x65) -> (
       Bool(False),
       pos + 5,
     )
-    0x6E where next_are(b, pos, 0x75, 0x6C, 0x6C) -> (Null, pos + 4)
-    c where c == 0x2D || c >= 0x30 && c <= 0x39 -> number(b, pos, c)
-    -1 -> fail SyntaxError(message: "unexpected end of input", offset: code_points(b, pos))
-    _  -> fail SyntaxError(message: "expected a value", offset: code_points(b, pos))
+    0x6E where next_are(src, pos, 0x75, 0x6C, 0x6C) -> (Null, pos + 4)
+    c where c == 0x2D || c >= 0x30 && c <= 0x39 -> number(src, pos, c)
+    -1   -> fail SyntaxError(message: "unexpected end of input", offset: code_points(src, pos))
+    _    -> fail SyntaxError(message: "expected a value", offset: code_points(src, pos))
   }
 }
 
-fn next_are(b: Bytes, pos: Int, x: Int, y: Int, z: Int) -> Bool {
-  byte(b, pos + 1) == x && byte(b, pos + 2) == y && byte(b, pos + 3) == z
+fn next_are(src: String, pos: Int, x: Int, y: Int, z: Int) -> Bool {
+  unit(src, pos + 1) == x && unit(src, pos + 2) == y && unit(src, pos + 3) == z
 }
 
 # At a key, after whitespace.
-fn members(b: Bytes, pos: Int, fields: Map[String, Dynamic]) -> (Dynamic, Int) fails SyntaxError {
-  c = byte(b, pos)
+fn members(src: String, pos: Int, fields: Map[String, Dynamic]) -> (Dynamic, Int)
+  fails SyntaxError {
+  c = unit(src, pos)
   if c != 0x22 {
     if c == -1 {
-      fail SyntaxError(message: "unexpected end of input", offset: code_points(b, pos))
+      fail SyntaxError(message: "unexpected end of input", offset: code_points(src, pos))
     } else {
-      fail SyntaxError(message: "expected a string key", offset: code_points(b, pos))
+      fail SyntaxError(message: "expected a string key", offset: code_points(src, pos))
     }
   }
   key_start = pos + 1
-  key_plain_end = skip_plain(b, key_start)
-  key_stop = byte(b, key_plain_end)
+  key_plain_end = skip_plain(src, key_start)
+  key_stop = unit(src, key_plain_end)
   if key_stop == 0x22 {
     # Fast path for unescaped keys without allocating an intermediate (String, Int) tuple.
-    key = text(b, key_start, key_plain_end)
-    colon = skip_space(b, key_plain_end + 1)
-    if byte(b, colon) != 0x3A {
-      fail SyntaxError(message: "expected `:`", offset: code_points(b, colon))
+    key = text(src, key_start, key_plain_end)
+    colon = skip_space(src, key_plain_end + 1)
+    if unit(src, colon) != 0x3A {
+      fail SyntaxError(message: "expected `:`", offset: code_points(src, colon))
     }
-    (val, value_end) = value(b, skip_space(b, colon + 1))
+    (val, value_end) = value(src, skip_space(src, colon + 1))
     added = fields.insert(key, val)
-    next = skip_space(b, value_end)
-    byte(b, next) match {
-      0x2C -> members(b, skip_space(b, next + 1), added)
+    next = skip_space(src, value_end)
+    unit(src, next) match {
+      0x2C -> members(src, skip_space(src, next + 1), added)
       0x7D -> (Fields(added), next + 1)
-      _    -> fail SyntaxError(message: "expected `,` or `}`", offset: code_points(b, next))
+      _    -> fail SyntaxError(message: "expected `,` or `}`", offset: code_points(src, next))
     }
   } else {
-    (key, key_end) = string_after_plain(b, key_start, key_plain_end, key_stop)
-    colon = skip_space(b, key_end)
-    if byte(b, colon) != 0x3A {
-      fail SyntaxError(message: "expected `:`", offset: code_points(b, colon))
+    (key, key_end) = string_after_plain(src, key_start, key_plain_end, key_stop)
+    colon = skip_space(src, key_end)
+    if unit(src, colon) != 0x3A {
+      fail SyntaxError(message: "expected `:`", offset: code_points(src, colon))
     }
-    (val, value_end) = value(b, skip_space(b, colon + 1))
+    (val, value_end) = value(src, skip_space(src, colon + 1))
     added = fields.insert(key, val)
-    next = skip_space(b, value_end)
-    byte(b, next) match {
-      0x2C -> members(b, skip_space(b, next + 1), added)
+    next = skip_space(src, value_end)
+    unit(src, next) match {
+      0x2C -> members(src, skip_space(src, next + 1), added)
       0x7D -> (Fields(added), next + 1)
-      _    -> fail SyntaxError(message: "expected `,` or `}`", offset: code_points(b, next))
+      _    -> fail SyntaxError(message: "expected `,` or `}`", offset: code_points(src, next))
     }
   }
 }
 
 # At an item, after whitespace. `reversed` holds the items read so far, the last one first.
-fn items(b: Bytes, pos: Int, reversed: List[Dynamic]) -> (Dynamic, Int) fails SyntaxError {
-  (val, value_end) = value(b, pos)
+fn items(src: String, pos: Int, reversed: List[Dynamic]) -> (Dynamic, Int) fails SyntaxError {
+  (val, value_end) = value(src, pos)
   added = [val, ..reversed]
-  next = skip_space(b, value_end)
-  byte(b, next) match {
-    0x2C -> items(b, skip_space(b, next + 1), added)
+  next = skip_space(src, value_end)
+  unit(src, next) match {
+    0x2C -> items(src, skip_space(src, next + 1), added)
     0x5D -> (Items(added.reverse()), next + 1)
-    _    -> fail SyntaxError(message: "expected `,` or `]`", offset: code_points(b, next))
+    _    -> fail SyntaxError(message: "expected `,` or `]`", offset: code_points(src, next))
   }
 }
 
 # Inside a string value. Avoids building a parts list or an intermediate (String, Int) tuple when
 # there are no escapes.
-fn text_value(b: Bytes, pos: Int) -> (Dynamic, Int) fails SyntaxError {
-  end = skip_plain(b, pos)
-  c = byte(b, end)
+fn text_value(src: String, pos: Int) -> (Dynamic, Int) fails SyntaxError {
+  end = skip_plain(src, pos)
+  c = unit(src, end)
   if c == 0x22 {
-    (Text(text(b, pos, end)), end + 1)
+    (Text(text(src, pos, end)), end + 1)
   } else {
-    (s, str_end) = string_after_plain(b, pos, end, c)
+    (s, str_end) = string_after_plain(src, pos, end, c)
     (Text(s), str_end)
   }
 }
 
-# Handles the first non-plain byte inside a string (`c` is `byte(b, end)` and is not `"`).
-fn string_after_plain(b: Bytes, pos: Int, end: Int, c: Int) -> (String, Int) fails SyntaxError {
+# Handles the first non-plain unit inside a string (`c` is `unit(src, end)` and is not `"`).
+fn string_after_plain(src: String, pos: Int, end: Int, c: Int) -> (String, Int) fails SyntaxError {
   c match {
     0x5C -> {
-      part = text(b, pos, end)
-      (ch, next) = escaped(b, end + 1)
-      string_escaped(b, next, if pos == end { [ch] } else { [ch, part] })
+      part = text(src, pos, end)
+      (ch, next) = escaped(src, end + 1)
+      string_escaped(src, next, if pos == end { [ch] } else { [ch, part] })
     }
-    -1 -> fail SyntaxError(message: "unterminated string", offset: code_points(b, end))
-    _  -> fail SyntaxError(message: "control character in a string", offset: code_points(b, end))
+    -1 -> fail SyntaxError(message: "unterminated string", offset: code_points(src, end))
+    _  -> fail SyntaxError(message: "control character in a string", offset: code_points(src, end))
   }
 }
 
 # Inside a string after at least one escape. `reversed` holds the parts read so far, last first.
-fn string_escaped(b: Bytes, pos: Int, reversed: List[String]) -> (String, Int) fails SyntaxError {
-  end = skip_plain(b, pos)
-  byte(b, end) match {
+fn string_escaped(src: String, pos: Int, reversed: List[String]) -> (String, Int)
+  fails SyntaxError {
+  end = skip_plain(src, pos)
+  unit(src, end) match {
     0x22 -> {
-      parts = if pos == end { reversed } else { [text(b, pos, end), ..reversed] }
+      parts = if pos == end { reversed } else { [text(src, pos, end), ..reversed] }
       (parts.reverse().join(""), end + 1)
     }
     0x5C -> {
-      (ch, next) = escaped(b, end + 1)
-      next_rev = if pos == end { [ch, ..reversed] } else { [ch, text(b, pos, end), ..reversed] }
-      string_escaped(b, next, next_rev)
+      (ch, next) = escaped(src, end + 1)
+      next_rev = if pos == end { [ch, ..reversed] } else { [ch, text(src, pos, end), ..reversed] }
+      string_escaped(src, next, next_rev)
     }
-    -1 -> fail SyntaxError(message: "unterminated string", offset: code_points(b, end))
-    _  -> fail SyntaxError(message: "control character in a string", offset: code_points(b, end))
+    -1 -> fail SyntaxError(message: "unterminated string", offset: code_points(src, end))
+    _  -> fail SyntaxError(message: "control character in a string", offset: code_points(src, end))
   }
 }
 
 # Stops at a character that a string has only as an escape, or at the end.
-fn skip_plain(b: Bytes, pos: Int) -> Int {
-  c = byte(b, pos)
-  if c < 0x20 || c == 0x22 || c == 0x5C { pos } else { skip_plain(b, pos + 1) }
+fn skip_plain(src: String, pos: Int) -> Int {
+  c = unit(src, pos)
+  if c < 0x20 || c == 0x22 || c == 0x5C { pos } else { skip_plain(src, pos + 1) }
 }
 
-# `b` is the UTF-8 of a String, and `from` and `to` are each at an ASCII character, just after one or
-# at an end of `b`. So the slice does not split a character, and needs no check.
-fn text(b: Bytes, from: Int, to: Int) -> String {
-  if from == to { "" } else { Repr.decode_valid_utf8(Bytes.slice(b, from, to)) }
+# `from` and `to` are each at an ASCII character, just after one or at an end of `src`, so the slice
+# does not split a character.
+fn text(src: String, from: Int, to: Int) -> String {
+  if from == to { "" } else { Repr.slice_units(src, from, to) }
 }
 
 # After `\`.
-fn escaped(b: Bytes, pos: Int) -> (String, Int) fails SyntaxError {
-  byte(b, pos) match {
+fn escaped(src: String, pos: Int) -> (String, Int) fails SyntaxError {
+  unit(src, pos) match {
     0x22 -> ("\"", pos + 1)
     0x5C -> ("\\", pos + 1)
     0x2F -> ("/", pos + 1)
@@ -251,19 +254,23 @@ fn escaped(b: Bytes, pos: Int) -> (String, Int) fails SyntaxError {
     0x6E -> ("\n", pos + 1)
     0x72 -> ("\r", pos + 1)
     0x74 -> ("\t", pos + 1)
-    0x75 -> unicode(b, pos + 1)
-    _    -> fail SyntaxError(message: "invalid escape", offset: code_points(b, pos))
+    0x75 -> unicode(src, pos + 1)
+    _    -> fail SyntaxError(message: "invalid escape", offset: code_points(src, pos))
   }
 }
 
 # After `\u`. A high surrogate must be followed by `\u` and a low surrogate.
-fn unicode(b: Bytes, pos: Int) -> (String, Int) fails SyntaxError {
-  high = hex4(b, pos)
+fn unicode(src: String, pos: Int) -> (String, Int) fails SyntaxError {
+  high = hex4(src, pos)
   after = pos + 4
   (point, end) = if high >= 0xD800 && high <= 0xDBFF {
-    low = if byte(b, after) == 0x5C && byte(b, after + 1) == 0x75 { hex4(b, after + 2) } else { 0 }
+    low = if unit(src, after) == 0x5C && unit(src, after + 1) == 0x75 {
+      hex4(src, after + 2)
+    } else {
+      0
+    }
     if low < 0xDC00 || low > 0xDFFF {
-      fail SyntaxError(message: "expected a low surrogate", offset: code_points(b, after))
+      fail SyntaxError(message: "expected a low surrogate", offset: code_points(src, after))
     }
     (0x10000 + (high - 0xD800) * 0x400 + (low - 0xDC00), after + 6)
   } else {
@@ -271,22 +278,22 @@ fn unicode(b: Bytes, pos: Int) -> (String, Int) fails SyntaxError {
   }
   String.from_code_point(point) match {
     Some(c) -> (c, end)
-    None    -> fail SyntaxError(message: "invalid code point", offset: code_points(b, pos - 2))
+    None    -> fail SyntaxError(message: "invalid code point", offset: code_points(src, pos - 2))
   }
 }
 
-fn hex4(b: Bytes, pos: Int) -> Int fails SyntaxError {
-  h1 = hex(byte(b, pos))
-  h2 = hex(byte(b, pos + 1))
-  h3 = hex(byte(b, pos + 2))
-  h4 = hex(byte(b, pos + 3))
+fn hex4(src: String, pos: Int) -> Int fails SyntaxError {
+  h1 = hex(unit(src, pos))
+  h2 = hex(unit(src, pos + 1))
+  h3 = hex(unit(src, pos + 2))
+  h4 = hex(unit(src, pos + 3))
   if h1 < 0 || h2 < 0 || h3 < 0 || h4 < 0 {
-    fail SyntaxError(message: "expected 4 hexadecimal digits", offset: code_points(b, pos))
+    fail SyntaxError(message: "expected 4 hexadecimal digits", offset: code_points(src, pos))
   }
   h1 * 0x1000 + h2 * 0x100 + h3 * 0x10 + h4
 }
 
-# -1 for a byte that is not a hexadecimal digit.
+# -1 for a unit that is not a hexadecimal digit.
 fn hex(c: Int) -> Int {
   if c >= 0x30 && c <= 0x39 {
     c - 0x30
@@ -301,50 +308,44 @@ fn hex(c: Int) -> Int {
 
 # Reads a short signed integer (1..9 digits without leading zeros) in one pass, and leaves longer
 # integers, fractions, exponents, and invalid forms to `Number.parse`.
-fn number(b: Bytes, pos: Int, first_byte: Int) -> (Dynamic, Int) fails SyntaxError {
-  neg = first_byte == 0x2D
+fn number(src: String, pos: Int, first_unit: Int) -> (Dynamic, Int) fails SyntaxError {
+  neg = first_unit == 0x2D
   start = if neg { pos + 1 } else { pos }
-  c = if neg { byte(b, start) } else { first_byte }
+  c = if neg { unit(src, start) } else { first_unit }
   if c == 0x30 {
     after = start + 1
-    if is_number_char(byte(b, after)) {
-      number_slow(b, pos, skip_number(b, after + 1))
+    if is_number_char(unit(src, after)) {
+      number_slow(src, pos, skip_number(src, after + 1))
     } else {
       (Number(Number.from_int(0)), after)
     }
   } else if c >= 0x31 && c <= 0x39 {
-    scan_int(b, pos, start, start + 1, neg, c - 0x30)
+    scan_int(src, pos, start, start + 1, neg, c - 0x30)
   } else {
-    number_slow(b, pos, skip_number(b, start))
+    number_slow(src, pos, skip_number(src, start))
   }
 }
 
-fn scan_int(
-  b: Bytes,
-  pos: Int,
-  start: Int,
-  i: Int,
-  neg: Bool,
-  acc: Int,
-) -> (Dynamic, Int) fails SyntaxError {
-  c = byte(b, i)
+fn scan_int(src: String, pos: Int, start: Int, i: Int, neg: Bool, acc: Int) -> (Dynamic, Int)
+  fails SyntaxError {
+  c = unit(src, i)
   if c >= 0x30 && c <= 0x39 {
     if i - start < 9 {
-      scan_int(b, pos, start, i + 1, neg, acc * 10 + c - 0x30)
+      scan_int(src, pos, start, i + 1, neg, acc * 10 + c - 0x30)
     } else {
-      number_slow(b, pos, skip_number(b, i + 1))
+      number_slow(src, pos, skip_number(src, i + 1))
     }
   } else if c == 0x2E || c == 0x65 || c == 0x45 || c == 0x2D || c == 0x2B {
-    number_slow(b, pos, skip_number(b, i + 1))
+    number_slow(src, pos, skip_number(src, i + 1))
   } else {
     n = Number.from_int(if neg { -acc } else { acc })
     (Number(n), i)
   }
 }
 
-fn number_slow(b: Bytes, pos: Int, end: Int) -> (Dynamic, Int) fails SyntaxError {
-  n = Number.parse(text(b, pos, end)) escape {
-    ParseError(..) -> fail SyntaxError(message: "invalid number", offset: code_points(b, pos))
+fn number_slow(src: String, pos: Int, end: Int) -> (Dynamic, Int) fails SyntaxError {
+  n = Number.parse(text(src, pos, end)) escape {
+    ParseError(..) -> fail SyntaxError(message: "invalid number", offset: code_points(src, pos))
   }
   (Number(n), end)
 }
@@ -353,21 +354,21 @@ fn is_number_char(c: Int) -> Bool {
   c >= 0x30 && c <= 0x39 || c == 0x2D || c == 0x2B || c == 0x2E || c == 0x65 || c == 0x45
 }
 
-fn skip_number(b: Bytes, pos: Int) -> Int {
-  if is_number_char(byte(b, pos)) { skip_number(b, pos + 1) } else { pos }
+fn skip_number(src: String, pos: Int) -> Int {
+  if is_number_char(unit(src, pos)) { skip_number(src, pos + 1) } else { pos }
 }
 
 # Writes `value` in front of `reversed`, the parts written so far, the last one first.
 fn write(value: Dynamic, reversed: List[String]) -> List[String] {
   value match {
-    Null      -> ["null", ..reversed]
-    Bool(b)   -> [if b { "true" } else { "false" }, ..reversed]
-    Number(n) -> [n.to_string(), ..reversed]
-    Text(s)   -> quote(s, reversed)
-    Items([]) -> ["[]", ..reversed]
+    Null                   -> ["null", ..reversed]
+    Bool(b)                -> [if b { "true" } else { "false" }, ..reversed]
+    Number(n)              -> [n.to_string(), ..reversed]
+    Text(s)                -> quote(s, reversed)
+    Items([])              -> ["[]", ..reversed]
     Items([first, ..rest]) -> ["]", ..write_items_rest(rest, write(first, ["[", ..reversed]))]
     # Base64 has no character to escape.
-    Binary(b) -> ["\"", Bytes.to_base64(b), "\"", ..reversed]
+    Binary(b)              -> ["\"", Bytes.to_base64(b), "\"", ..reversed]
     Fields(m) -> if m.is_empty() {
       ["{}", ..reversed]
     } else {
@@ -381,12 +382,12 @@ fn write_items_rest(xs: List[Dynamic], reversed: List[String]) -> List[String] {
     [] -> reversed
     [x, ..rest] -> {
       next = x match {
-        Null      -> [",null", ..reversed]
-        Bool(b)   -> [if b { ",true" } else { ",false" }, ..reversed]
-        Number(n) -> [n.to_string(), ",", ..reversed]
-        Text(s)   -> ["\"", ..write_string_body(s, [",\"", ..reversed])]
-        Binary(b) -> ["\"", Bytes.to_base64(b), ",\"", ..reversed]
-        Items([]) -> [",[]", ..reversed]
+        Null                  -> [",null", ..reversed]
+        Bool(b)               -> [if b { ",true" } else { ",false" }, ..reversed]
+        Number(n)             -> [n.to_string(), ",", ..reversed]
+        Text(s)               -> ["\"", ..write_string_body(s, [",\"", ..reversed])]
+        Binary(b)             -> ["\"", Bytes.to_base64(b), ",\"", ..reversed]
+        Items([])             -> [",[]", ..reversed]
         Items([first, ..sub]) -> ["]", ..write_items_rest(sub, write(first, [",[", ..reversed]))]
         Fields(m) -> if m.is_empty() {
           [",{}", ..reversed]
@@ -402,16 +403,16 @@ fn write_items_rest(xs: List[Dynamic], reversed: List[String]) -> List[String] {
 # Writes a non-empty map whose opening `{"` has already been pushed onto `opened`.
 fn write_fields_body(m: Map[String, Dynamic], opened: List[String]) -> List[String] {
   m.fold(opened, write_field) match {
-    [",\"", ..rest]       -> ["}", ..rest]
-    ["\",\"", ..rest]     -> ["\"}", ..rest]
-    ["],\"", ..rest]      -> ["]}", ..rest]
+    [",\"", ..rest]         -> ["}", ..rest]
+    ["\",\"", ..rest]       -> ["\"}", ..rest]
+    ["],\"", ..rest]        -> ["]}", ..rest]
     ["\":null,\"", ..rest]  -> ["\":null}", ..rest]
     ["\":true,\"", ..rest]  -> ["\":true}", ..rest]
     ["\":false,\"", ..rest] -> ["\":false}", ..rest]
-    ["\":[],\"", ..rest]  -> ["\":[]}", ..rest]
-    ["\":{},\"", ..rest]  -> ["\":{}}", ..rest]
-    [_, ..rest]           -> ["}", ..rest]
-    []                    -> ["}"]
+    ["\":[],\"", ..rest]    -> ["\":[]}", ..rest]
+    ["\":{},\"", ..rest]    -> ["\":{}}", ..rest]
+    [_, ..rest]             -> ["}", ..rest]
+    []                      -> ["}"]
   }
 }
 
@@ -424,7 +425,10 @@ fn write_field(acc: List[String], key: String, x: Dynamic) -> List[String] {
     Text(s)   -> ["\",\"", ..write_string_body(s, ["\":\"", ..key_written])]
     Binary(b) -> ["\",\"", Bytes.to_base64(b), "\":\"", ..key_written]
     Items([]) -> ["\":[],\"", ..key_written]
-    Items([first, ..rest]) -> ["],\"", ..write_items_rest(rest, write(first, ["\":[", ..key_written]))]
+    Items([first, ..rest]) -> [
+      "],\"",
+      ..write_items_rest(rest, write(first, ["\":[", ..key_written])),
+    ]
     Fields(m) -> if m.is_empty() {
       ["\":{},\"", ..key_written]
     } else {
@@ -438,27 +442,24 @@ fn quote(s: String, reversed: List[String]) -> List[String] {
 }
 
 fn write_string_body(s: String, reversed: List[String]) -> List[String] {
-  b = Bytes.encode_utf8(s)
-  size = Bytes.size(b)
-  if size == 0 {
+  end = skip_plain(s, 0)
+  if unit(s, end) >= 0 {
+    escape_onto(s, 0, reversed)
+  } else if end == 0 {
     reversed
-  } else if skip_plain(b, 0) == size {
-    [s, ..reversed]
   } else {
-    escape_onto(b, 0, reversed)
+    [s, ..reversed]
   }
 }
 
-fn escape_onto(b: Bytes, pos: Int, reversed: List[String]) -> List[String] {
-  end = skip_plain(b, pos)
-  written = if pos == end { reversed } else { [text(b, pos, end), ..reversed] }
-  Bytes.get(b, end) match {
-    Some(c) -> escape_onto(b, end + 1, [escape_byte(c), ..written])
-    None    -> written
-  }
+fn escape_onto(src: String, pos: Int, reversed: List[String]) -> List[String] {
+  end = skip_plain(src, pos)
+  written = if pos == end { reversed } else { [text(src, pos, end), ..reversed] }
+  c = unit(src, end)
+  if c < 0 { written } else { escape_onto(src, end + 1, [escape_unit(c), ..written]) }
 }
 
-fn escape_byte(c: Int) -> String {
+fn escape_unit(c: Int) -> String {
   c match {
     0x22 -> "\\\""
     0x5C -> "\\\\"

@@ -152,7 +152,7 @@ struct Kit {
     kind: EnumId,
     /// `@external type Cause[E]`．
     cause: EnumId,
-    /// `@external type Task[A]`．
+    /// `@intrinsic type Task[A]`．
     fiber: EnumId,
     /// The functions of the scheduler that lowering calls for a group and its tasks.
     scope: FnId,

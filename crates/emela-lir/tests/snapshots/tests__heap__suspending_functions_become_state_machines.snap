@@ -90,6 +90,6 @@ suspend fn main$closure0$closure0(env%0: ref (fn() -> Int suspends ev), ev%1: re
     drop ev%1
     unwind
   }
-  t%3: i32 (Int) = call nap(t%2, "a", ev%1)! on_suspend #1 [] on_defect { unwind }
+  t%3: i32 (Int) = call nap(t%2, "a", ev%1)! on_defect { unwind }
   return t%3
 }

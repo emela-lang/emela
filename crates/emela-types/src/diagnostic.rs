@@ -112,6 +112,27 @@ pub enum DiagnosticKind {
         expected: usize,
         found: usize,
     },
+    /// E3101. A call of the fn `callee`, some of whose parameters have a default value
+    /// (Experimental `default-arguments`, `[fn.args]`): it takes `min` to `max` arguments.
+    ArgCountOutOfRange {
+        callee: SmolStr,
+        min: usize,
+        max: usize,
+        found: usize,
+    },
+    /// E3101. A call that leaves out only parameters with a default value, in a module that does not
+    /// enable `default-arguments`: every parameter is passed there (`[fn.args]`).
+    DefaultsNotEnabled {
+        callee: SmolStr,
+        expected: usize,
+        found: usize,
+    },
+    /// E3101. As [`Self::ArgCountOutOfRange`], where the number of arguments is one that the fn
+    /// takes and `params`, which have no default value, are not passed.
+    MissingArgs {
+        callee: SmolStr,
+        params: Vec<SmolStr>,
+    },
     /// E3103.
     UnknownLabel { callee: SmolStr, label: SmolStr },
     /// E3104. Includes naming the same parameter by position and by label.
@@ -205,6 +226,9 @@ pub enum DiagnosticKind {
         declared: bool,
         /// In the arguments of a layer item, which MUST be pure (`[effect.layer]`).
         layer_arg: Option<LayerArg>,
+        /// In the default value of a parameter, whose E MUST be empty whatever its fn declares
+        /// (Experimental `default-arguments`, `[fn.args]`). `declared` is false.
+        default_value: bool,
     },
     /// A non-error value passed to `fail`, or a single-error type parameter instantiated with a
     /// non-error type (E3202, spec 7.2).
@@ -817,6 +841,9 @@ pub enum EffectContext {
     Declared,
     /// A const's value, which cannot have effects (spec 5.6).
     Const,
+    /// The default value of a parameter, whose R MUST be empty whatever its fn declares
+    /// (Experimental `default-arguments`, `[fn.args]`).
+    DefaultValue,
     /// `main`, whose R must be empty except for Async, Io and ProcessHost (spec 8.3,
     /// `[effect.host]`).
     Main,
@@ -843,9 +870,10 @@ impl EffectContext {
                 all.extend(hosts.iter().cloned());
                 all
             }
-            EffectContext::Declared | EffectContext::Const | EffectContext::LayerArg(_) => {
-                Vec::new()
-            }
+            EffectContext::Declared
+            | EffectContext::Const
+            | EffectContext::DefaultValue
+            | EffectContext::LayerArg(_) => Vec::new(),
         }
     }
 }
