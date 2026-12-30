@@ -484,8 +484,10 @@ fn declared_at(
     offset: TextSize,
 ) -> Option<(DefId, TextRange)> {
     program.hir.defs.iter().find_map(|(def, data)| {
-        // An impl's span covers the whole block, not a definition name.
-        let span = data.span.filter(|_| data.kind != DefKind::Impl)?;
+        // An impl's span covers the whole block, and that of a `provide` its word; neither is the
+        // name of a definition.
+        let named = data.kind != DefKind::Impl && !program.hir.is_provide(def);
+        let span = data.span.filter(|_| named)?;
         (span.module == module && span.range.contains(offset)).then_some((def, span.range))
     })
 }
@@ -562,6 +564,9 @@ fn definition_text(program: &TypedProgram, def: DefId) -> Option<String> {
 /// A handler with type parameters is `handler Memory[S](value: S): State[S]`, or with the type
 /// arguments of an item substituted, `handler Memory[Int](value: Int): State[Int]`
 /// (`[lsp.hover]`). `item` is these type arguments and the names of the type parameters in them.
+///
+/// A `dyn handler` is `dyn handler H[A](params) -> E fails Err`, with the E of its setup, written
+/// or inferred.
 pub(crate) fn handler_text(
     program: &TypedProgram,
     def: DefId,
@@ -653,7 +658,8 @@ pub(crate) fn handler_text(
         format!("({})", params.join(", "))
     };
 
-    let mut text = format!("handler {}", hir.defs[def].name);
+    let dynamic = if handler.is_dyn() { "dyn " } else { "" };
+    let mut text = format!("{dynamic}handler {}", hir.defs[def].name);
     if !own.is_empty() {
         let shown: Vec<String> = match item {
             Some(_) => args
@@ -691,17 +697,22 @@ pub(crate) fn handler_text(
             })
         })
         .collect();
-    if !effects.is_empty() {
+    // The parameters of init, which a `with` passes arguments to (`[effect.handler]`).
+    let mut init_params = init.map(|p| params(&p.labels, &p.tys, &in_init));
+    if handler.is_dyn() {
+        let params = init_params.take().unwrap_or_else(|| "()".to_owned());
+        text.push_str(&format!("{params} -> {}", effects.join(" + ")));
+    } else if !effects.is_empty() {
         text.push_str(&format!(": {}", effects.join(" + ")));
     }
-    // The parameters of init, which a `with` passes arguments to (`[effect.handler]`).
-    let init_params = init.map(|p| params(&p.labels, &p.tys, &in_init));
     let fails = types
         .handler_fails
         .get(def)
         .filter(|f| !f.is_empty())
         .map(|f| format!(" fails {}", in_init_row(f).display_with(cons, &names)));
-    if init_params.is_some() || fails.is_some() {
+    if handler.is_dyn() {
+        text.push_str(&fails.unwrap_or_default());
+    } else if init_params.is_some() || fails.is_some() {
         text.push_str(&format!(
             "\ninit{}{}",
             init_params.unwrap_or_default(),

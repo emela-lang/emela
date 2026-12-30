@@ -40,7 +40,6 @@ use emela_resolve::hir::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use smol_str::SmolStr;
 
-use super::suspend::SetsOf;
 use super::{BodyInfer, FnParts, Keep, RowDiff, fn_parts};
 use crate::diagnostic::LeakFrom;
 use crate::diagnostic::{BoundItem, EffectContext, IoSource, LayerArg};
@@ -116,45 +115,7 @@ impl BodyInfer<'_> {
                 // A handler operation body's E must not exceed the operation's declared E
                 // (spec 8.1).
                 Some(Item::Handler(_)) => {
-                    let bodies: Vec<(usize, ExprId, Row)> = self
-                        .handler_bodies
-                        .iter()
-                        .filter(|b| b.handler == def)
-                        .map(|b| (b.index, b.body, b.fails.clone()))
-                        .collect();
-                    for (index, body, fails) in bodies {
-                        let row = self.expr_row(body);
-                        self.ctx.add_subset(
-                            row,
-                            fails,
-                            Origin::HandlerOp {
-                                handler: def,
-                                index,
-                            },
-                        );
-                    }
-                    // init's E goes into the E of `with` (spec 9.4); release's E is empty
-                    // (spec 8.4).
-                    let parts: Vec<(ExprId, bool)> = self
-                        .handler_parts
-                        .iter()
-                        .filter(|p| p.handler == def)
-                        .map(|p| (p.body, p.release))
-                        .collect();
-                    for (body, release) in parts {
-                        let row = self.expr_row(body);
-                        if release {
-                            self.ctx.add_subset(row, Row::empty(), Origin::Release(def));
-                        } else {
-                            // The init of an inner handler fails as its handler member declares
-                            // (`[effect.decl]`).
-                            if let Some(f) = self.inner_init_fails(def) {
-                                self.ctx.add_subset(row.clone(), f, Origin::MemberInit(def));
-                            }
-                            let fails = self.handler_init_fails(def);
-                            self.ctx.add_subset(row, fails, Origin::HandlerPart);
-                        }
-                    }
+                    self.handler_body_errors(def);
                     continue;
                 }
                 // The arguments of a layer's items cannot fail (`[effect.layer]`).
@@ -176,6 +137,59 @@ impl BodyInfer<'_> {
             };
             let row = self.expr_row(body);
             self.ctx.add_subset(row, declared, Origin::Body(def));
+        }
+    }
+
+    /// The E of the bodies of a `provide`, or of a member implemented in one.
+    fn provide_errors(&mut self, def: DefId) {
+        self.handler_body_errors(def);
+        if let Some(Item::Handler(item)) = self.program.item(def) {
+            for &inner in &item.inner {
+                self.provide_errors(inner);
+            }
+        }
+    }
+
+    /// The E of the bodies of the handler `def`.
+    fn handler_body_errors(&mut self, def: DefId) {
+        let bodies: Vec<(usize, ExprId, Row)> = self
+            .handler_bodies
+            .iter()
+            .filter(|b| b.handler == def)
+            .map(|b| (b.index, b.body, b.fails.clone()))
+            .collect();
+        for (index, body, fails) in bodies {
+            let row = self.expr_row(body);
+            self.ctx.add_subset(
+                row,
+                fails,
+                Origin::HandlerOp {
+                    handler: def,
+                    index,
+                },
+            );
+        }
+        // init's E goes into the E of `with` (spec 9.4); release's E is empty
+        // (spec 8.4).
+        let parts: Vec<(ExprId, bool)> = self
+            .handler_parts
+            .iter()
+            .filter(|p| p.handler == def)
+            .map(|p| (p.body, p.release))
+            .collect();
+        for (body, release) in parts {
+            let row = self.expr_row(body);
+            if release {
+                self.ctx.add_subset(row, Row::empty(), Origin::Release(def));
+            } else {
+                // The init of an inner handler fails as its handler member declares
+                // (`[effect.decl]`).
+                if let Some(f) = self.inner_init_fails(def) {
+                    self.ctx.add_subset(row.clone(), f, Origin::MemberInit(def));
+                }
+                let fails = self.handler_init_fails(def);
+                self.ctx.add_subset(row, fails, Origin::HandlerPart);
+            }
         }
     }
 
@@ -402,6 +416,11 @@ impl BodyInfer<'_> {
                 }
                 row.append(self.expr_row(*base));
                 row
+            }
+            // `provide` has an empty E in the setup (`[effect.dyn-handler]`).
+            ExprKind::Provide { handler } => {
+                self.provide_errors(*handler);
+                Row::empty()
             }
             // The E of `with` is the body's E plus the init E of the listed handlers and the E of
             // the arguments of their inits (spec 9.4). The arguments of a handler a later item
@@ -719,7 +738,7 @@ impl BodyInfer<'_> {
                     // The set of a field: the R of the release leaves it out, since the with that
                     // opens the handler has it, but the release may still call it.
                     None => self
-                        .part_set(Some(SetsOf::Fields(handler)), e)
+                        .part_set(Some(self.part_sets(handler, true)), e)
                         .is_some_and(|tags| tags.iter().any(|t| t.def == yield_)),
                 })
                 .cloned()
@@ -742,6 +761,12 @@ impl BodyInfer<'_> {
             Keep::All => Some(Cow::Borrowed(a)),
             Keep::NotQuantified => (!is_quantified(a)).then_some(Cow::Borrowed(a)),
             Keep::Opened(site) => self.open_sites[site].opened(a).map(Cow::Owned),
+            Keep::Hosts => match a {
+                RowElem::Tag(t) if self.program.is_provided_by_host(t.def) => {
+                    Some(Cow::Borrowed(a))
+                }
+                _ => None,
+            },
         }
     }
 
@@ -1504,7 +1529,7 @@ impl BodyInfer<'_> {
             Some(Res::Def(m)) => {
                 matches!(program.item(m), Some(Item::Member(m)) if m.sig.fails.is_some())
             }
-            _ => false,
+            _ => self.sigs.dyn_fails(handler).is_some(),
         };
         self.push_unhandled(init, declared, None, missing);
     }
@@ -1838,7 +1863,7 @@ impl BodyInfer<'_> {
     }
 
     /// Groups missing elements by the expression that raised them ([`Self::origin_of`]).
-    fn group_by_origin(
+    pub(super) fn group_by_origin(
         &self,
         rows: &SparseMap<ExprId, Row>,
         body: ExprId,
@@ -1971,6 +1996,7 @@ impl BodyInfer<'_> {
             | ExprKind::Path(_)
             | ExprKind::Unit
             | ExprKind::Use { .. }
+            | ExprKind::Provide { .. }
             | ExprKind::Lambda { .. } => {}
             ExprKind::Interpolated(parts) => {
                 for part in parts {

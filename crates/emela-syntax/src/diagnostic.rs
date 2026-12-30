@@ -59,6 +59,10 @@ pub enum DiagnosticCode {
     /// at `ensure`: the grammar has no such statement there (`[intro.experimental]`,
     /// `[diag.list]`). The driver adds the note of the feature and the help that enables it.
     DisabledEnsure,
+    /// `dyn handler`, `provide { ... }` or a static `handler` member in a module that does not
+    /// enable the experimental feature `dyn-handler` (`[effect.dyn-handler]`, `[diag.list]`), as
+    /// [`Self::DisabledEnsure`].
+    DisabledDynHandler,
     /// `_`, or a bare `..` (without an expression), outside a pattern.
     PatternFormOutsidePattern,
     /// The left side of a binding cannot be read as a pattern. `a + b = 1`
@@ -162,7 +166,7 @@ impl DiagnosticCode {
             Self::ChainedComparison => "E1106",
             Self::PositionalAfterNamed => "E1107",
             Self::UnparenthesizedUse => "E1108",
-            Self::ExpectedStatementEnd | Self::DisabledEnsure => "E1109",
+            Self::ExpectedStatementEnd | Self::DisabledEnsure | Self::DisabledDynHandler => "E1109",
             Self::PatternFormOutsidePattern => "E1110",
             Self::InvalidBindingTarget => "E1111",
             Self::ImportAfterDeclaration => "E1201",

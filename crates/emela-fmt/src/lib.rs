@@ -97,11 +97,11 @@ fn format_source(src: &str, width: usize, markup: bool) -> Result<String, Format
 /// Parses `src`, with the syntax errors that the formatter does not rewrite.
 ///
 /// The output depends only on the input (`[fmt]`), so the formatter is not told whether the
-/// feature `ensure` is enabled (`[intro.experimental]`). `ensure` and `instead` are reserved words
-/// with it and names without it (`[kw.future]`): the reading without errors is taken, and when
-/// both have errors, the one with fewer, whose errors are those of what was meant. A source with
-/// an ensure statement, which is E1109 as a whole without the feature, is meant to be read with
-/// it.
+/// features `ensure` and `dyn-handler` are enabled (`[intro.experimental]`). `ensure`, `instead` and
+/// `provide` are reserved words with them and names without them (`[kw.future]`): the reading
+/// without errors is taken, and when all have errors, the one with the fewest, whose errors are
+/// those of what was meant. A source with an ensure statement or a `dyn handler`, which is E1109
+/// without its feature, is meant to be read with it.
 fn read(src: &str, markup: bool) -> (Parse, Vec<Diagnostic>) {
     let read_with = |features| {
         let parse = emela_syntax::parse_with(src, features);
@@ -113,23 +113,31 @@ fn read(src: &str, markup: bool) -> (Parse, Vec<Diagnostic>) {
             .collect();
         (parse, errors)
     };
-    let with_ensure = read_with(SyntaxFeatures {
+    let mut best = read_with(SyntaxFeatures {
         ensure: true,
+        dyn_handler: true,
         markup,
     });
-    if with_ensure.1.is_empty() {
-        return with_ensure;
+    for (ensure, dyn_handler) in [(false, true), (true, false), (false, false)] {
+        if best.1.is_empty() {
+            break;
+        }
+        let other = read_with(SyntaxFeatures {
+            ensure,
+            dyn_handler,
+            markup,
+        });
+        let writes_disabled = other.1.iter().any(|d| {
+            matches!(
+                d.code,
+                DiagnosticCode::DisabledEnsure | DiagnosticCode::DisabledDynHandler
+            )
+        });
+        if !writes_disabled && other.1.len() < best.1.len() {
+            best = other;
+        }
     }
-    let without = read_with(SyntaxFeatures {
-        ensure: false,
-        markup,
-    });
-    let writes_ensure = (without.1.iter()).any(|d| d.code == DiagnosticCode::DisabledEnsure);
-    if !writes_ensure && without.1.len() < with_ensure.1.len() {
-        without
-    } else {
-        with_ensure
-    }
+    best
 }
 
 /// Strips trailing whitespace and ends the output with exactly one newline.

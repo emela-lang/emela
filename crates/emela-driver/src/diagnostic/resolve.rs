@@ -298,6 +298,27 @@ impl Diagnostic {
                 };
                 (Severity::Error, code::SELF_OUTSIDE, message.to_owned())
             }
+            DiagnosticKind::MisplacedProvide => {
+                note = Some(crate::diagnostic::DYN_HANDLER_NOTE.to_owned());
+                let message = emela_resolve::MISPLACED_PROVIDE.to_owned();
+                (Severity::Error, code::MISPLACED_PROVIDE, message)
+            }
+            DiagnosticKind::DynHandlerValue { handler } => {
+                note = Some(crate::diagnostic::DYN_HANDLER_NOTE.to_owned());
+                help = Some(format!(
+                    "open it as an item of `with`: `with {handler}(...) {{ ... }}`"
+                ));
+                (
+                    Severity::Error,
+                    code::MEMBER_OUTSIDE_INIT,
+                    format!("`dyn handler` `{handler}` can only be opened in `with`"),
+                )
+            }
+            DiagnosticKind::SecondRelease => {
+                note = Some(crate::diagnostic::DYN_HANDLER_NOTE.to_owned());
+                let message = emela_resolve::SECOND_RELEASE.to_owned();
+                (Severity::Error, code::SECOND_RELEASE, message)
+            }
             DiagnosticKind::SelfValueOutside => {
                 help = Some(
                     "inside a handler's `init`, `Self(...)` constructs that handler".to_owned(),

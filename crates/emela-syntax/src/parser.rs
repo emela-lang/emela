@@ -234,7 +234,7 @@ impl<'t> Parser<'t> {
     /// recovery from a broken declaration finds the next one.
     pub(crate) fn at_decl_start(&self) -> bool {
         let kind = self.current();
-        if self.at_line_start() && self.at_pure_fn() {
+        if self.at_line_start() && (self.at_pure_fn() || self.at_dyn_handler()) {
             return true;
         }
         let line_start = self.tokens.get(self.pos).is_some_and(|t| t.line_start);
@@ -245,6 +245,16 @@ impl<'t> Parser<'t> {
     pub(crate) fn at_pure_fn(&self) -> bool {
         self.at_contextual_kw("pure")
             && (self.nth(1) == FN_KW || (self.nth(1) == SUSPEND_KW && self.nth(2) == FN_KW))
+    }
+
+    /// At `dyn handler`: elsewhere `dyn` is a name (`[kw.contextual]`).
+    pub(crate) fn at_dyn_handler(&self) -> bool {
+        self.at_contextual_kw("dyn") && self.nth(1) == HANDLER_KW
+    }
+
+    /// At `suspend dyn handler`.
+    pub(crate) fn at_suspend_dyn_handler(&self) -> bool {
+        self.at(SUSPEND_KW) && self.nth_at_contextual_kw(1, "dyn") && self.nth(2) == HANDLER_KW
     }
 
     /// The indentation of the current token's line.

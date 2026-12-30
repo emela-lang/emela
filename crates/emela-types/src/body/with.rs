@@ -2,7 +2,8 @@
 //! arguments of their init (`[effect.with]`, `[effect.layer]`).
 
 use emela_resolve::hir::{
-    DefId, DefKind, ExprId, ExprKind, Item, LayerMember, Program, Res, Span, SupplyArgs, WithItem,
+    DefId, DefKind, ExprId, ExprKind, Item, LayerMember, MemberKind, Program, Res, Span,
+    SupplyArgs, WithItem,
 };
 use smol_str::SmolStr;
 
@@ -79,6 +80,9 @@ impl BodyInfer<'_> {
                     }
                     let (_, supplied) = item.supplier();
                     let args = match supplied {
+                        _ if self.is_static_member(member) => {
+                            self.static_member_args(member, supplied)
+                        }
                         Some(args) => {
                             let labels = self.sigs.get(member).map(|s| s.labels.clone());
                             self.check_args(
@@ -109,7 +113,7 @@ impl BodyInfer<'_> {
                                             .collect(),
                                     },
                                 });
-                            } else if item.supplier_cap().is_none() {
+                            } else {
                                 let effect = item
                                     .supplier_label()
                                     .map(|l| program.defs[l].name.clone())
@@ -541,6 +545,34 @@ impl BodyInfer<'_> {
         }
     }
 
+    /// Whether `member` is declared without parentheses (`[effect.dyn-handler]`).
+    fn is_static_member(&self, member: DefId) -> bool {
+        matches!(self.program.item(member), Some(Item::Member(m)) if m.kind == MemberKind::Static)
+    }
+
+    /// An item that opens the static `member` has no parentheses, also no empty ones (E4104,
+    /// `[effect.dyn-handler]`).
+    fn static_member_args(
+        &mut self,
+        member: DefId,
+        args: Option<&SupplyArgs>,
+    ) -> Vec<Option<ExprId>> {
+        for arg in args.iter().flat_map(|a| &a.args) {
+            self.infer_expr(arg.value);
+        }
+        if let Some(args) = args {
+            self.diags.push(Diagnostic {
+                span: Some(args.span),
+                kind: DiagnosticKind::UnexpectedInitArgs {
+                    name: self.program.defs[member].name.clone(),
+                    kind: "handler member",
+                    parens: false,
+                },
+            });
+        }
+        Vec::new()
+    }
+
     /// Checks a handler member item inside a layer (`E.M(args)` or `c.M(args)`, `[effect.layer]`).
     /// Returns `None` if `m` is not a handler member item.
     pub(super) fn infer_layer_member(
@@ -610,6 +642,7 @@ impl BodyInfer<'_> {
             return Some((None, Vec::new()));
         };
         let args = match m.args.as_ref() {
+            args if self.is_static_member(member) => self.static_member_args(member, args),
             Some(args) => {
                 let labels = self.sigs.get(member).map(|s| s.labels.clone());
                 self.check_args(
@@ -631,7 +664,7 @@ impl BodyInfer<'_> {
                             params: labels.unwrap_or_default().into_iter().flatten().collect(),
                         },
                     });
-                } else if m.cap.is_none() {
+                } else {
                     let effect = self.member_effect_name(member);
                     self.item_without_parens(
                         m.span,
@@ -810,8 +843,7 @@ impl BodyInfer<'_> {
     }
 
     /// E4108 at `span`: `name`, a `kind`, is opened without the parentheses it has to have
-    /// (`[effect.with]`). Not for a handler member of a capability (`c.M`), whose parentheses the
-    /// syntax requires (E1101).
+    /// (`[effect.with]`).
     fn item_without_parens(&mut self, span: Span, name: impl AsRef<str>, kind: &'static str) {
         self.diags.push(Diagnostic {
             span: Some(span),
@@ -855,7 +887,7 @@ impl BodyInfer<'_> {
             _ => return None,
         };
         let effect = self.ty_table.bound_effect(owner)?;
-        let handler = self.current.filter(|_| self.in_handler());
+        let handler = self.self_handler;
         let implements = handler.and_then(|h| {
             self.sigs
                 .handler_effects(h)

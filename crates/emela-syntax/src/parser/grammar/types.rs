@@ -182,17 +182,22 @@ pub(crate) fn ret_type(p: &mut Parser<'_>) {
 /// with the rewrite (E1404, `[grammar.decl]`), so that checking goes on with the set it names.
 /// Returns whether a uses clause was read.
 pub(crate) fn effects_and_errors(p: &mut Parser<'_>) -> bool {
+    fails_clause(p);
+    let uses = p.at_contextual_kw("uses") || p.at(USE_KW);
+    if uses {
+        uses_clause(p);
+    }
+    uses
+}
+
+/// `[ "fails" error_set ]`
+pub(crate) fn fails_clause(p: &mut Parser<'_>) {
     if p.at_contextual_kw("fails") {
         let m = p.start();
         p.bump();
         error_set(p);
         m.complete(p, FAILS_CLAUSE);
     }
-    let uses = p.at_contextual_kw("uses") || p.at(USE_KW);
-    if uses {
-        uses_clause(p);
-    }
-    uses
 }
 
 /// The old clause on a line of its own after a signature (`fn f() -> Int⏎  use Db {`). Rule 4

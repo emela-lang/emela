@@ -23,7 +23,7 @@
 
 use std::sync::Arc;
 
-use emela_resolve::hir::{DefKind, ExprId, ExprKind, Item, LocalFn, LocalId, Res};
+use emela_resolve::hir::{DefId, DefKind, ExprId, ExprKind, Item, LocalFn, LocalId, Res};
 use emela_types::Ty;
 use rustc_hash::FxHashSet;
 
@@ -52,19 +52,7 @@ impl Lowerer<'_> {
         let mut captures = Vec::new();
         self.captures(f.body, &mut captures, &mut FxHashSet::default());
         let (type_params, set_params) = self.enclosing_type_params();
-        let ty_args = (0..type_params)
-            .map(|i| {
-                let param = self.module.type_param(i);
-                if set_params.contains(&i) {
-                    self.module.intern(Type::Set(SetSummary {
-                        params: vec![param],
-                        ..SetSummary::default()
-                    }))
-                } else {
-                    param
-                }
-            })
-            .collect();
+        let ty_args = self.enclosing_ty_args(type_params, &set_params);
         // Called directly by its name, as a top-level fn is: it takes the table only when its R
         // needs it. Used as a value, it is wrapped in a lambda that takes it (`lifted_value`).
         let takes_ev = matches!(ty, Ty::Fn(f) if self.row_needs_ev(&f.uses));
@@ -221,7 +209,12 @@ impl Lowerer<'_> {
     /// lowered (bound before the declaration), and the captures of the lifted local fns it refers
     /// to. Locals bound inside `expr` are lowered later, so they are not in [`Lowerer::locals`]
     /// yet.
-    fn captures(&self, expr: ExprId, out: &mut Vec<LocalId>, seen: &mut FxHashSet<LocalId>) {
+    pub(super) fn captures(
+        &self,
+        expr: ExprId,
+        out: &mut Vec<LocalId>,
+        seen: &mut FxHashSet<LocalId>,
+    ) {
         let hir = self.hir;
         if let ExprKind::Path(Res::Local(l)) = hir.exprs[expr].kind {
             let refs = match self.local_fns.get(l) {
@@ -238,6 +231,32 @@ impl Lowerer<'_> {
         for child in hir.child_exprs(expr) {
             self.captures(child, out, seen);
         }
+        if let ExprKind::Provide { handler } = hir.exprs[expr].kind
+            && let Some(Item::Handler(h)) = hir.item(handler)
+        {
+            for &inner in &h.inner {
+                self.handler_captures(inner, out, seen);
+            }
+        }
+    }
+
+    /// As [`Self::captures`], for all bodies of the handler `def`.
+    pub(super) fn handler_captures(
+        &self,
+        def: DefId,
+        out: &mut Vec<LocalId>,
+        seen: &mut FxHashSet<LocalId>,
+    ) {
+        let Some(Item::Handler(h)) = self.hir.item(def) else {
+            return;
+        };
+        let bodies = h.ops.iter().filter_map(|op| op.body).chain(h.init);
+        for body in bodies.chain(h.release.map(|(_, body)| body)) {
+            self.captures(body, out, seen);
+        }
+        for &inner in &h.inner {
+            self.handler_captures(inner, out, seen);
+        }
     }
 
     /// The number of type parameters of the definition being lowered and the indices of the set
@@ -245,7 +264,7 @@ impl Lowerer<'_> {
     /// handler (for an inner handler, its outer handler's) are the type parameters of all its IR
     /// functions, so they are shared by the local fns in its init, release and operations, and
     /// are never sets (`[effect.handler]`).
-    fn enclosing_type_params(&mut self) -> (usize, Vec<usize>) {
+    pub(super) fn enclosing_type_params(&mut self) -> (usize, Vec<usize>) {
         let Some(def) = self.current_def else {
             return (0, Vec::new());
         };
@@ -262,9 +281,30 @@ impl Lowerer<'_> {
         (n, sets)
     }
 
+    /// The type arguments with which the enclosing function calls a function lifted from it.
+    pub(super) fn enclosing_ty_args(
+        &mut self,
+        type_params: usize,
+        set_params: &[usize],
+    ) -> Vec<TypeId> {
+        (0..type_params)
+            .map(|i| {
+                let param = self.module.type_param(i);
+                if set_params.contains(&i) {
+                    self.module.intern(Type::Set(SetSummary {
+                        params: vec![param],
+                        ..SetSummary::default()
+                    }))
+                } else {
+                    param
+                }
+            })
+            .collect()
+    }
+
     /// A name for a lifted local fn, unique in the module: the enclosing function's name, `$` and
     /// its own name (`$` never appears in Emela names).
-    fn lifted_name(&self, name: &str) -> String {
+    pub(super) fn lifted_name(&self, name: &str) -> String {
         let base = format!("{}${name}", self.fn_name);
         let taken = |n: &str| self.module.functions.iter().any(|(_, f)| f.name == n);
         if !taken(&base) {

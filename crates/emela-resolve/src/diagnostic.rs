@@ -182,6 +182,12 @@ pub enum DiagnosticKind {
     Ambiguous { name: SmolStr },
     /// `self` or `Self` where it cannot be used (E2108).
     SelfOutside { self_type: bool },
+    /// `provide` outside a provide position of a `dyn handler` (E4018, `[effect.dyn-handler]`).
+    MisplacedProvide,
+    /// A `release` after the first of a `provide` (E4020, `[effect.dyn-handler]`).
+    SecondRelease,
+    /// The name of a `dyn handler` as an expression (E4106, `[effect.dyn-handler]`).
+    DynHandlerValue { handler: SmolStr },
     /// `Self` as an expression outside a handler (E2108, `[grammar.expr]`). Inside a handler it
     /// names the handler's constructor, and outside its init that is E4005.
     SelfValueOutside,
@@ -499,6 +505,11 @@ impl fmt::Display for DiagnosticKind {
             DiagnosticKind::SelfOutside { self_type: true } => {
                 f.write_str("`Self` can only be used in traits and impls")
             }
+            DiagnosticKind::MisplacedProvide => f.write_str(MISPLACED_PROVIDE),
+            DiagnosticKind::DynHandlerValue { handler } => {
+                write!(f, "`dyn handler` `{handler}` can only be opened in `with`")
+            }
+            DiagnosticKind::SecondRelease => f.write_str(SECOND_RELEASE),
             DiagnosticKind::SelfValueOutside => {
                 f.write_str("`Self` can only be used as a value in the `init` of a handler")
             }
@@ -583,6 +594,13 @@ impl fmt::Display for DiagnosticKind {
         }
     }
 }
+
+/// The message of [`DiagnosticKind::MisplacedProvide`].
+pub const MISPLACED_PROVIDE: &str =
+    "`provide` cannot be written here: it must be in a provide position of a `dyn handler`";
+
+/// The message of [`DiagnosticKind::SecondRelease`].
+pub const SECOND_RELEASE: &str = "`release` is written more than once in `provide`";
 
 #[cfg(test)]
 mod tests {

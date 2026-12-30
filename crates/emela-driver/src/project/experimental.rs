@@ -74,6 +74,12 @@ pub const FEATURES: &[Feature] = &[
         summary: "The ensure statement and the reserved words `ensure` and `instead`",
     },
     Feature {
+        name: emela_syntax::DYN_HANDLER,
+        since: "0.30.0",
+        stage: Stage::Experimental,
+        summary: "Dynamic handlers (`dyn handler`), `provide`, and static `handler` members",
+    },
+    Feature {
         name: emela_syntax::MARKUP,
         since: "0.30.0",
         stage: Stage::Experimental,

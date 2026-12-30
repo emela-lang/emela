@@ -34,9 +34,9 @@ pub use decl::lower::{TyTable, is_immediate_effect, is_immediate_param};
 pub use decl::signature::{InitParams, Signature, Signatures};
 pub use decl::traits::{ImplHead, Traits, Unsatisfied, derivable, head_def, is_capability_type};
 pub use diagnostic::{
-    BoundItem, Diagnostic, DiagnosticKind, EffectContext, HandlerArgsReason, ImmediateSource,
-    InnerHandlerMismatch, IoSource, LabelBaseReason, LayerArg, LeakFrom, MatchOnLogical,
-    PureSource, SourceMismatchReason, SuspendingCall,
+    BoundItem, Diagnostic, DiagnosticKind, EffectContext, HandlerArgsReason, HandlerBodyPart,
+    ImmediateSource, InnerHandlerMismatch, IoSource, LabelBaseReason, LayerArg, LeakFrom,
+    MatchOnLogical, PureSource, SourceMismatchReason, SuspendingCall, UsedByName,
 };
 pub use exhaustiveness::{
     Arm, CtorTable, Lit, MatchCheck, Pat, TyShape, VariantShape, WITNESS_LIMIT, Witness,

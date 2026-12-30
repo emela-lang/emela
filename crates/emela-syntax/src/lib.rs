@@ -25,6 +25,9 @@ pub use validation::{has_pattern_shape, loop_init_type_help};
 /// The experimental feature of the ensure statement (`[intro.experimental]`, `[fn.ensure]`).
 pub const ENSURE: &str = "ensure";
 
+/// The experimental feature of dynamic handlers (`[intro.experimental]`, `[effect.dyn-handler]`).
+pub const DYN_HANDLER: &str = "dyn-handler";
+
 /// The experimental feature of `.emelx` files (`[intro.experimental]`, `[fn.markup]`).
 pub const MARKUP: &str = "markup";
 
@@ -44,6 +47,9 @@ pub struct SyntaxFeatures {
     /// [`ENSURE`]: `ensure` and `instead` are reserved words (`[kw.reserved]`). Without it, they
     /// are names until 0.30 (W1001, `[kw.future]`), and an ensure statement is E1109.
     pub ensure: bool,
+    /// [`DYN_HANDLER`]: `provide` is a reserved word (`[kw.reserved]`). Without it, `provide` is a
+    /// name, and a `dyn handler`, a `provide { ... }` and a static `handler` member are E1109.
+    pub dyn_handler: bool,
     /// [`MARKUP`]: the source is that of a `.emelx` file. A project that does not enable the
     /// feature has no such file (`[module.name]`), so this does not say whether it does.
     pub markup: bool,
@@ -54,6 +60,7 @@ impl SyntaxFeatures {
     pub fn new(is_enabled: impl Fn(&str) -> bool) -> SyntaxFeatures {
         SyntaxFeatures {
             ensure: is_enabled(ENSURE),
+            dyn_handler: is_enabled(DYN_HANDLER),
             markup: false,
         }
     }

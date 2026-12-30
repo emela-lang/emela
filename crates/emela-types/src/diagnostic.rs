@@ -3,7 +3,7 @@
 //!
 //! The driver decides the wording and error codes; this module only holds the contents.
 
-use emela_resolve::hir::{DefId, Program, PureForm, Span};
+use emela_resolve::hir::{DefId, MemberKind, Program, PureForm, Span};
 use smol_str::SmolStr;
 
 use crate::infer::TypeError;
@@ -224,7 +224,13 @@ pub enum DiagnosticKind {
     ResultNotError { found: Ty },
     /// `Option.Missing` (`error`) in the E of a public declaration `decl` (W3203,
     /// Experimental `option-error-operators`, `[error.fails]`). A warning.
-    PublicAbsence { error: SmolStr, decl: SmolStr },
+    ///
+    /// `returns` is false for a `dyn handler` and a `dyn handler` member, which return no value.
+    PublicAbsence {
+        error: SmolStr,
+        decl: SmolStr,
+        returns: bool,
+    },
     /// An item `X by S` of a `with` whose X (`effect`) neither the body nor another item uses
     /// (W4201, `[effect.label]`). Only when the body's R is fully known (no hidden set).
     UnusedProvider { effect: SmolStr, is_label: bool },
@@ -285,7 +291,13 @@ pub enum DiagnosticKind {
     BoundLayer { layer: SmolStr },
     /// A handler member opened outside a `with` item and an init (E4106, `[effect.use]`,
     /// `[effect.handler]`).
-    MemberOutsideInit { member: SmolStr, effect: SmolStr },
+    /// `kind` is how the member is declared: only one declared with `handler` and parentheses is
+    /// opened in an init, and a static one is opened without parentheses (`[effect.dyn-handler]`).
+    MemberOutsideInit {
+        member: SmolStr,
+        effect: SmolStr,
+        kind: MemberKind,
+    },
     /// Two effects listed after the `:` of a handler or a handler member have an operation (or
     /// handler member) of the same name (E4012, `[effect.handler]`, `[effect.decl]`).
     SharedOperationName {
@@ -321,8 +333,11 @@ pub enum DiagnosticKind {
     DuplicateHandlerOp { op: SmolStr },
     /// A handler operation's parameter count differs from the effect's declaration (E3101,
     /// spec 8.4).
+    ///
+    /// Or that of the implementation of a `dyn handler` member (`member`).
     HandlerOpArgCount {
         op: SmolStr,
+        member: bool,
         expected: usize,
         found: usize,
     },
@@ -470,6 +485,8 @@ pub enum DiagnosticKind {
     /// `suspend` contains a call that may suspend, and its R is not Immediate (E4303,
     /// `[effect.decl]`). Reported once per call.
     SuspendingMemberPart {
+        /// Whether it is a `dyn handler` member.
+        is_dyn: bool,
         member: SmolStr,
         effect: SmolStr,
         call: SuspendingCall,
@@ -480,6 +497,16 @@ pub enum DiagnosticKind {
     /// The implementation of an operation is written `suspend fn` (E4017, `[effect.handler]`):
     /// the form before 0.30. `takes_resume`: with a last parameter `resume`.
     SuspendImpl { op: SmolStr, takes_resume: bool },
+    /// `suspend` written on a top-level `dyn handler`, or with `member` on the implementation of a
+    /// `dyn handler` member (E4017, `[effect.dyn-handler]`).
+    SuspendDynHandler { handler: SmolStr, member: bool },
+    /// A provide position of the `dyn handler` that is neither `provide` nor of type Never (E4019,
+    /// `[effect.dyn-handler]`). `is_loop` is a loop expression.
+    MissingProvide { is_loop: bool },
+    /// Effects used by name in a body of a handler where only captured capabilities can be used
+    /// (E4301, `[effect.dyn-handler]`), or, with `deprecated`, are to be from the stabilization of
+    /// `dyn-handler` (W4003, `[effect.handler]`).
+    UsedByName(Box<UsedByName>),
     /// An effect set required to be `Immediate` contains an effect that may suspend, or a set not
     /// known to be Immediate (E4302, spec 9.5). `effects` lists the effects that may suspend
     /// (those with a suspend fn, or Async); `sets` names set type parameters without an
@@ -705,6 +732,31 @@ pub enum InnerHandlerMismatch {
     },
     /// It implements another effect than the member declares.
     Effect { expected: SmolStr, found: SmolStr },
+    /// It is written in another form than the member is declared with (`[effect.dyn-handler]`).
+    Form { member: MemberKind },
+}
+
+/// See [`DiagnosticKind::UsedByName`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsedByName {
+    pub part: HandlerBodyPart,
+    pub effects: Vec<SmolStr>,
+    /// The top-level handler.
+    pub handler: SmolStr,
+    /// Whether the top-level handler is a `dyn handler`.
+    pub is_dyn: bool,
+    /// Whether the effect comes from a function that is called or a handler that is opened.
+    pub through: bool,
+    pub deprecated: bool,
+}
+
+/// A body of a handler, with the name of the operation or the handler member.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HandlerBodyPart {
+    Operation(SmolStr),
+    Init(SmolStr),
+    Setup(SmolStr),
+    Release(SmolStr),
 }
 
 /// Where the host effect Io in a body comes from, for the note of E4301 (`[effect.host-access]`).

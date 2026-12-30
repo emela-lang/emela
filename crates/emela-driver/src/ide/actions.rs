@@ -259,7 +259,7 @@ fn insert_annotations(
 }
 
 /// The quick fix of W3003 (`[lsp.code-action]`): the insertion of [`insert_annotations`] for the
-/// fn whose name is at `range`.
+/// fn whose name is at `range`, or that of the fails clause of the `dyn handler` there.
 fn omitted_annotations(
     program: &TypedProgram,
     analysis: &Analysis,
@@ -267,11 +267,38 @@ fn omitted_annotations(
     range: TextRange,
     tree: &ast::SourceFile,
 ) -> Option<Fix> {
-    let f = tree.items().find_map(|item| match item {
-        ast::Item::Fn(f) if f.name().is_some_and(|n| n.text_range() == range) => Some(f),
+    tree.items().find_map(|item| match item {
+        ast::Item::Fn(f) if f.name().is_some_and(|n| n.text_range() == range) => {
+            insert_annotations(program, analysis, module, &f)
+        }
+        ast::Item::Handler(h) if h.name().is_some_and(|n| n.text_range() == range) => {
+            omitted_handler_fails(program, analysis, module, &h)
+        }
         _ => None,
-    })?;
-    insert_annotations(program, analysis, module, &f)
+    })
+}
+
+/// `pub dyn handler H() -> E {` -> `pub dyn handler H() -> E fails Err {`. Not offered when an
+/// error cannot be written in this file.
+fn omitted_handler_fails(
+    program: &TypedProgram,
+    analysis: &Analysis,
+    module: ModuleId,
+    h: &ast::HandlerDecl,
+) -> Option<Fix> {
+    let def = crate::ide::documentation::def_at(program, module, h.name()?.text_range())?;
+    let fails = crate::check::lints::omitted_fails(program, def)?;
+    if !Names::new(program, analysis, module).writable_row(program.types.handler_fails.get(def)?) {
+        return None;
+    }
+    let body = h.dyn_body()?.syntax().clone();
+    let before = std::iter::successors(body.prev_sibling_or_token(), |e| e.prev_sibling_or_token())
+        .find(|e| !e.kind().is_trivia() && e.kind() != SyntaxKind::NEWLINE)?;
+    let at = TextRange::empty(before.text_range().end());
+    Some((
+        format!("Add inferred `{fails}`"),
+        vec![(at, format!(" {fails}"))],
+    ))
 }
 
 /// Replace a written clause of `f` (a FN_DECL, LOCAL_FN or LOOP_EXPR), or insert it in header order
