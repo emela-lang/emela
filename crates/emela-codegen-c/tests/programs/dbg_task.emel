@@ -1,0 +1,29 @@
+# `dbg` shows a Task as `<task>`, whatever its result is and wherever it is, and nothing of
+# what the runtime keeps in it (`[trait.builtin]`).
+import Std.Array.{Array}
+import Std.Task.{Task, Tasks}
+
+type Secret(n: Int)
+
+impl Secret: Show {
+  fn show(self) { "hidden" }
+}
+
+type Job(name: String, task: Task[Secret])
+
+fn main() {
+  with tasks = Tasks() {
+    one = dbg(tasks.start(|| 1))
+    secret = tasks.start(|| Secret(2))
+    unit = tasks.start(|| ())
+    _ = dbg(secret)
+    _ = dbg(unit)
+    _ = dbg(Some([one]))
+    _ = dbg((one, Secret(3)))
+    _ = dbg(Array.from_list([one]))
+    _ = dbg(Job(name: "a", task: secret))
+    _ = dbg((one.join(), secret.join()))
+    _ = dbg(one)
+    unit.join()
+  }
+}

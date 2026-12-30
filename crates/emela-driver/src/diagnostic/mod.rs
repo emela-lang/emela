@@ -161,6 +161,10 @@ impl Diagnostic {
         } else {
             out
         };
+        let out = match &diagnostic.note {
+            Some(note) => out.with_note(note),
+            None => out,
+        };
         match &diagnostic.help {
             Some(help) => out.with_help(help),
             None => {

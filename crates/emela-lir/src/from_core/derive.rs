@@ -121,6 +121,11 @@ impl Lower<'_> {
                     args: vec![x],
                 },
             )),
+            Type::Enum(id, _) if self.sh.core.enums[id].external => string(
+                &self.sh.core.enums[id]
+                    .external_display()
+                    .unwrap_or_default(),
+            ),
             Type::List(_) | Type::Tuple(_) | Type::Enum(..) => {
                 let f = self.sh.derived(Derive::Show, ty);
                 Operand::Var(self.assign(
@@ -233,7 +238,7 @@ impl Lower<'_> {
             }
             Type::Enum(id, args) => {
                 let def = &self.sh.core.enums[id];
-                let (count, external, name) = (def.variants.len(), def.external, def.name.clone());
+                let count = def.variants.len();
                 let body = |l: &mut Self, k| {
                     let ctor = CtorRef {
                         enum_id: id,
@@ -242,7 +247,8 @@ impl Lower<'_> {
                     l.show_variant(ctor, &args, x);
                 };
                 match count {
-                    0 => self.no_values(external, &format!("cannot show a value of {name}")),
+                    // No values: `show` shows an external type without calling this.
+                    0 => self.term(Term::Unreachable),
                     1 => body(self, 0),
                     _ => self.tag_switch(x, count, body),
                 }

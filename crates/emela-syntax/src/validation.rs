@@ -11,6 +11,7 @@
 //!   anonymous function with the closure to write instead (E1405).
 //! - Report a guard written after `if` instead of `where` (E1406).
 //! - Report `pure` where it cannot be written (E5005).
+//! - Report a uses clause on an `@external type` (E5007), with the type to wrap it in.
 //! - Report an anonymous function written as a statement that is not the last of its block
 //!   (E1112).
 //! - Report what a local fn cannot have (E1212, E1213) and a local fn as the last statement of its
@@ -26,7 +27,7 @@
 use rowan::{TextRange, TextSize};
 
 use crate::SyntaxKind::*;
-use crate::ast::{AstNode, EffectDecl, EnsureStmt, HandlerDecl, MemberSig, Supply};
+use crate::ast::{AstNode, EffectDecl, EnsureStmt, HandlerDecl, MemberSig, Supply, TypeDecl};
 use crate::diagnostic::{Diagnostic, DiagnosticCode};
 use crate::lexer::classify_word;
 use crate::{SyntaxFeatures, SyntaxKind, SyntaxNode, SyntaxToken, Token};
@@ -114,6 +115,7 @@ fn scoped_withs(root: &SyntaxNode, features: SyntaxFeatures, out: &mut Vec<Diagn
                 range: scoped.text_range(),
                 code: DiagnosticCode::ScopedWithWithoutRest,
                 message: "this `scoped with` has nothing after it".to_owned(),
+                note: None,
                 help: Some("write after it the statements that use what it opens".to_owned()),
             });
         }
@@ -158,6 +160,7 @@ fn markup(root: &SyntaxNode, features: SyntaxFeatures, out: &mut Vec<Diagnostic>
                         range: node.text_range(),
                         code: DiagnosticCode::ExpectedNode,
                         message: "expected an expression in `{}`".into(),
+                        note: None,
                         help: None,
                     });
                 }
@@ -207,6 +210,7 @@ fn markup_lower_name(
         } else {
             format!("tag `{text}` is not a lower name")
         },
+        note: None,
         help,
     });
 }
@@ -240,6 +244,7 @@ fn markup_closed(node: &SyntaxNode, open: Option<SyntaxToken>, out: &mut Vec<Dia
         range,
         code: DiagnosticCode::MarkupUnclosed,
         message,
+        note: None,
         help: None,
     });
 }
@@ -275,19 +280,7 @@ fn walk(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
         }
         ANNOTATION if is_named(node, "export") => export(node, out),
         TYPE_DECL => {
-            // A built-in type of the bundled sources (`Bytes`) has no fields either; name
-            // resolution checks where `@intrinsic` may appear.
-            if child_kind(node, FIELD_LIST).is_none()
-                && !is_external(node)
-                && !has_annotation(node, "intrinsic")
-            {
-                error(
-                    out,
-                    name_or(node),
-                    DiagnosticCode::MissingExternal,
-                    "a type without fields must be `@external`",
-                );
-            }
+            type_decl(node, out);
             // The annotation on `@external type` takes no arguments (spec 12.3).
             for list in annotations(node, "external").filter_map(|a| child_kind(&a, ANNOT_ARG_LIST))
             {
@@ -320,6 +313,7 @@ fn walk(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
                     range: keyword.text_range(),
                     code: DiagnosticCode::GuardAfterIf,
                     message: "write `where` before a guard, not `if`".to_owned(),
+                    note: None,
                     help: Some("write `where` instead of `if`".to_owned()),
                 });
             }
@@ -385,6 +379,7 @@ fn walk(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
                     range: old_lambda_head(node),
                     code: DiagnosticCode::OldLambda,
                     message: "anonymous functions are written `|x| body`".to_owned(),
+                    note: None,
                     help: Some(format!("write `{shown}`")),
                 });
             }
@@ -473,6 +468,7 @@ fn loop_param(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
                 range: bracket,
                 code: DiagnosticCode::ExpectedToken,
                 message: "expected `)`".to_owned(),
+                note: None,
                 help: Some(loop_init_type_help(name.text())),
             });
         }
@@ -505,6 +501,7 @@ fn loop_param(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
         range,
         code: DiagnosticCode::ExpectedToken,
         message: message.to_owned(),
+        note: None,
         help: Some(help),
     });
 }
@@ -533,6 +530,7 @@ fn named_by_item(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
         range: by.text_range(),
         code: DiagnosticCode::ExpectedToken,
         message: format!("expected `{}`", if in_parens { ")" } else { "{" }),
+        note: None,
         help,
     });
 }
@@ -561,6 +559,7 @@ fn label_default(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
         range: word.text_range(),
         code: DiagnosticCode::ExpectedToken,
         message: "expected newline after declaration".to_owned(),
+        note: None,
         help: label.map(|label| {
             let label = label.text();
             format!(
@@ -599,6 +598,7 @@ fn unused_lambdas(block: &SyntaxNode, out: &mut Vec<Diagnostic>) {
             range: stmt.text_range(),
             code: DiagnosticCode::UnusedLambda,
             message: "this anonymous function is never used".to_owned(),
+            note: None,
             help: crate::rewrite::starts_line_with_or(stmt)
                 .then(|| crate::rewrite::OR_AT_LINE_START_HELP.to_owned()),
         });
@@ -637,6 +637,7 @@ fn local_fn_modifiers(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
             range,
             code,
             message: message.to_owned(),
+            note: None,
             help: Some("remove it".to_owned()),
         });
     }
@@ -670,6 +671,7 @@ fn effect_alias(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
         range,
         code: DiagnosticCode::LeftArrow,
         message: "the right side of `<-` must be an effect".to_owned(),
+        note: None,
         help: Some(format!(
             "`x <- E` binds an effect; to compare with a negative value, write `{name} < -{right}`"
         )),
@@ -697,6 +699,7 @@ fn unused_local_fn(block: &SyntaxNode, out: &mut Vec<Diagnostic>) {
         range,
         code: DiagnosticCode::UnusedLocalFn,
         message: format!("local function `{shown}` is never called"),
+        note: None,
         help: Some("call it after the declaration".to_owned()),
     });
 }
@@ -721,6 +724,7 @@ fn ensure_without_rest(block: &SyntaxNode, out: &mut Vec<Diagnostic>) {
             range: ensure.text_range(),
             code: DiagnosticCode::EnsureWithoutRest,
             message: "this `ensure` has nothing after it".to_owned(),
+            note: None,
             help: Some(
                 "write after it the statements that run when the condition holds".to_owned(),
             ),
@@ -850,6 +854,89 @@ fn fn_decl(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
     }
 }
 
+/// A type without fields is an `@external type` (E1204), which cannot have a uses clause (E5007,
+/// `[ext.host-type]`). Both diagnostics of a type with one say how to bind it to the capability
+/// with fields.
+fn type_decl(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
+    // The parser has reported a clause without an effect.
+    let bound = child_kind(node, USES_CLAUSE)
+        .filter(|c| child_kind(c, EFFECT_SET).is_some_and(|e| !text_of(&e).is_empty()));
+    if is_external(node) {
+        let Some(clause) = bound else { return };
+        let name = type_name(node);
+        let effect = child_kind(&clause, EFFECT_SET).map_or_else(String::new, |e| text_of(&e));
+        out.push(Diagnostic {
+            range: clause.text_range(),
+            code: DiagnosticCode::BoundExternalType,
+            message: format!("host type `{name}` cannot have a `uses` clause"),
+            note: Some(format!(
+                "the host makes its values, so they do not record a capability of `{effect}`"
+            )),
+            help: Some(format!(
+                "declare the host type without `uses`, and wrap it: `pub opaque {}`",
+                wrapping_type(node, &clause)
+            )),
+        });
+        return;
+    }
+    // A built-in type of the bundled sources (`Bytes`) has no fields either; name resolution
+    // checks where `@intrinsic` may appear.
+    if child_kind(node, FIELD_LIST).is_some() || has_annotation(node, "intrinsic") {
+        return;
+    }
+    let (message, help) = match bound {
+        Some(clause) => (
+            "a type with a `uses` clause needs fields",
+            Some(format!(
+                "write its fields: `{}`",
+                wrapping_type(node, &clause)
+            )),
+        ),
+        None => ("a type without fields must be `@external`", None),
+    };
+    out.push(Diagnostic {
+        range: name_or(node),
+        code: DiagnosticCode::MissingExternal,
+        message: message.to_owned(),
+        note: None,
+        help,
+    });
+}
+
+/// `type Handle(raw: RawHandle) uses Files` for the type `Handle` declared by `node`, with its type
+/// parameters and its uses clause as written. The host type is given the parameters without their
+/// bounds.
+fn wrapping_type(node: &SyntaxNode, uses: &SyntaxNode) -> String {
+    let name = type_name(node);
+    let list = child_kind(node, TYPE_PARAM_LIST);
+    let params = list.as_ref().map_or_else(String::new, text_of);
+    let names: Vec<String> = list
+        .iter()
+        .flat_map(|l| l.children().filter(|p| p.kind() == TYPE_PARAM))
+        .filter_map(|p| p.children_with_tokens().find_map(|e| e.into_token()))
+        .map(|name| name.text().to_owned())
+        .collect();
+    let args = if names.is_empty() {
+        String::new()
+    } else {
+        format!("[{}]", names.join(", "))
+    };
+    format!(
+        "type {name}{params}(raw: Raw{name}{args}) {}",
+        text_of(uses)
+    )
+}
+
+fn type_name(node: &SyntaxNode) -> String {
+    TypeDecl::cast(node.clone())
+        .and_then(|t| t.name())
+        .map_or_else(String::new, |name| name.text().to_owned())
+}
+
+fn text_of(node: &SyntaxNode) -> String {
+    node.text().to_string().trim().to_owned()
+}
+
 /// `pure` is written only on an external function that is not a `suspend fn` (E5005, `[ext.decl]`).
 fn pure_mark(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
     let Some(mark) = child_kind(node, PURE_MARK) else {
@@ -866,6 +953,7 @@ fn pure_mark(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
         range: mark.text_range(),
         code: DiagnosticCode::MisplacedPure,
         message: message.to_owned(),
+        note: None,
         help: Some("remove `pure`".to_owned()),
     });
 }
@@ -1195,6 +1283,7 @@ fn error(out: &mut Vec<Diagnostic>, range: TextRange, code: DiagnosticCode, mess
         range,
         code,
         message: message.to_owned(),
+        note: None,
         help: None,
     });
 }

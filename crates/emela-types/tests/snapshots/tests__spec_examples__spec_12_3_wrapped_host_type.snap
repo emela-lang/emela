@@ -1,0 +1,9 @@
+---
+source: crates/emela-types/tests/spec_examples.rs
+expression: "render_bodies(r#\"\neffect Files {\n  fn open(path: String) -> Handle\n  fn read(h: Handle) -> String\n}\n\n@external\ntype RawHandle\n\npub opaque type Handle(raw: RawHandle) uses Files\n\n@external(js, \"./files.mjs\", \"open\")\nfn open_handle(path: String) -> RawHandle\n\n@external(js, \"./files.mjs\", \"read\")\nfn read_handle(h: RawHandle) -> String\n\nhandler HostFiles: Files {\n  fn open(path) { Handle(open_handle(path)) }\n\n  fn read(h) { read_handle(h.raw) }\n}\n\nfn first_line() -> String {\n  with files = HostFiles {\n    h = files.open(\"a\")\n    files.read(h)\n  }\n}\n\"#)"
+---
+open_handle: fn(String) -> RawHandle uses { Io, Main.External }
+read_handle: fn(RawHandle) -> String uses { Io, Main.External }
+first_line: fn() -> String uses { Io }
+  files: use Files
+  h: Handle

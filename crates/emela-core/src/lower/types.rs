@@ -1,7 +1,7 @@
 //! Types, enums and signatures: how the checker's types become IR types (`Lowerer::ty`), the
 //! enums and their constructors, and the parts of a function's signature.
 
-use emela_resolve::hir::{DefId, DefModule, ExprId, Fields, Item};
+use emela_resolve::hir::{DefId, DefModule, ExprId, Fields, Item, TypeItem};
 use emela_types::{Prim, Row, RowElem, Tag, Ty};
 
 use crate::ir::{
@@ -35,13 +35,14 @@ impl<'a> Lowerer<'a> {
                         let id = self.module.option_enum();
                         self.enums.insert(def, id);
                     }
-                    // A built-in type is `Type::Bytes` or `Type::Array` (`Lowerer::ty`).
-                    Some(Item::Type(t)) if t.is_intrinsic => {}
+                    // `Type::Bytes` or `Type::Array` (`Lowerer::ty`).
+                    Some(Item::Type(t)) if is_builtin_value(t) => {}
                     // `Type::Cell` (`Lowerer::ty`).
                     Some(Item::Type(_)) if self.is_kernel_cell(def) => {}
                     Some(Item::Type(t)) => {
                         let id = self.declare_enum(def, t.type_params.len());
-                        // An `@external type` has no constructor (spec 12.3).
+                        // An `@external type` has no constructor (spec 12.3), and neither has
+                        // `Std.Task.Task`, which `scheduler_types` replaces.
                         self.module.enums[id].external = t.ctor.is_none();
                         self.enums.insert(def, id);
                     }
@@ -204,10 +205,9 @@ impl<'a> Lowerer<'a> {
                     let content = self.ty(content);
                     return self.module.intern(Type::Cell(content));
                 }
-                // The built-in types of `@intrinsic` declarations (`[api.std.bytes]`,
-                // `[api.std.array]`), told apart by their type parameter: `Bytes` has none, and
-                // `Array[A]` has the element type.
-                if matches!(self.hir.item(def), Some(Item::Type(t)) if t.is_intrinsic) {
+                // Told apart by their type parameter: `Bytes` has none, and `Array[A]` has the
+                // element type.
+                if matches!(self.hir.item(def), Some(Item::Type(t)) if is_builtin_value(t)) {
                     return match args.first() {
                         None => TypeId::BYTES,
                         Some(elem) => {
@@ -448,4 +448,11 @@ impl<'a> Lowerer<'a> {
             external: false,
         })
     }
+}
+
+/// Whether `ty` is a built-in type (`@intrinsic`) with a type of its own in the IR: `Bytes`
+/// (`[api.std.bytes]`) or `Array` (`[api.std.array]`). The other one, `Std.Task.Task`, is bound to a
+/// capability and is an enum, the task of the scheduler (`Lowerer::scheduler_types`).
+fn is_builtin_value(ty: &TypeItem) -> bool {
+    ty.is_intrinsic && ty.bound.is_none()
 }

@@ -247,6 +247,8 @@ impl Mono<'_> {
             match self.out.ty(ty).clone() {
                 Type::List(t) => todo.push(Some(t)),
                 Type::Tuple(ts) => todo.extend(ts.into_iter().rev().map(Some)),
+                // Nothing inside is shown or compared (`EnumDef::external_display`).
+                Type::Enum(id, _) if self.out.enums[id].external => {}
                 Type::Enum(id, args) => {
                     // Visit the fields in declaration order. Only generic enums can appear on
                     // this path again with other arguments.

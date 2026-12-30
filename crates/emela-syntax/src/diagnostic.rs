@@ -7,6 +7,8 @@ pub struct Diagnostic {
     pub range: TextRange,
     pub code: DiagnosticCode,
     pub message: String,
+    /// Printed as `= note: …` by the driver.
+    pub note: Option<String>,
     /// Printed as `= help: …` by the driver.
     pub help: Option<String>,
 }
@@ -119,6 +121,8 @@ pub enum DiagnosticCode {
     UnusedLocalFn,
     /// `pure` on an fn that is not an external function, or on a `suspend fn` (`[ext.decl]`).
     MisplacedPure,
+    /// A uses clause on an `@external type` (`[ext.host-type]`).
+    BoundExternalType,
     /// `ensure` without its `instead`, or a `:` where the `=` after its pattern is expected
     /// (Experimental `ensure`, `[grammar.expr]`).
     ExpectedInEnsure,
@@ -197,6 +201,7 @@ impl DiagnosticCode {
             Self::UnusedLocalFn => "E1214",
             Self::LeftArrow => "E1113",
             Self::MisplacedPure => "E5005",
+            Self::BoundExternalType => "E5007",
             Self::ExpectedInEnsure => "E1101",
             Self::InvalidEnsurePattern => "E1111",
             Self::EnsureWithoutRest => "E1116",
