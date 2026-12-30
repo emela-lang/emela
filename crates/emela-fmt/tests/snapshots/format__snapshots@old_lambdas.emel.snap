@@ -31,3 +31,8 @@ fn old(xs: List[Int]) {
   alias = |x| { l <- Logger }
   last = |x| x
 }
+
+fn score() -> Int {
+  total = |n, m| n + m # first
+  total(2, 5)
+}

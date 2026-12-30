@@ -13,8 +13,3 @@ fn invokes() {
   )
     == 42
 }
-
-fn score() -> Int {
-  total = |n, m| n + m # first
-  total(2, 5)
-}
