@@ -152,6 +152,13 @@ impl Emitter<'_> {
                     Some(Repr::I64) => {
                         format!("EM_ARRAY_I64({0})[EM_READ_AT({0}, {1})]", a[0], a[1])
                     }
+                    // Read 32-bit scalar elements directly as `int32_t` rather than returning a
+                    // 64-bit `em_word` through `em_array_load_unchecked`, so reads pair cleanly
+                    // with both 32-bit and 64-bit stores without store-to-load forwarding stalls.
+                    Some(Repr::I32) => {
+                        let at = call("EM_READ_AT", [&a[0], &a[1]]);
+                        call("EM_SLOT", [&a[0], &format!("1 + {at}"), "i"])
+                    }
                     repr => {
                         let refs = self.elem_refs(f, args, &a[0]);
                         let value = call(
@@ -206,7 +213,15 @@ impl Emitter<'_> {
                             cx.w.assign(&format!("EM_ARRAY_I64({})[{at}]", a[0]), &a[2]);
                         }
                         Repr::I32 => {
-                            cx.w.assign(&format!("{}->slots[1 + {at}].i", a[0]), &a[2]);
+                            // Store the whole 64-bit word (zeroing the upper 32 bits) so later
+                            // whole-word readers (`em_array_set`, structural equality, etc.) never
+                            // hit a 32-to-64-bit store-to-load forwarding stall or read padding.
+                            set_slot(
+                                &mut cx.w,
+                                &a[0],
+                                &format!("1 + {at}"),
+                                &word_of(Repr::I32, &a[2]),
+                            );
                         }
                         Repr::Ref => {
                             // Borrowed reference per `heap::rc`: dup incoming, drop overwritten.
