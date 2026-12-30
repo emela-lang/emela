@@ -49,7 +49,8 @@ pub(crate) struct ItemInst {
     pub(crate) in_layer: bool,
     /// The generator that a `for` makes ([`WithItem::of_for`]).
     pub(crate) of_for: bool,
-    /// E4107 has been reported for it.
+    /// E4107 has been reported for it, or the syntax error of a type argument that could not be
+    /// read, which stands for it.
     pub(crate) reported: bool,
     /// The handler member that the item opens, once it is found
     /// ([`crate::decl::layer::OpenedMember`]).
@@ -86,8 +87,9 @@ impl BodyInfer<'_> {
         if params.is_empty() && written.is_empty() {
             return ItemInst::default();
         }
+        let missing = has_missing_arg(program, written);
         if written.len() != params.len() && !written.is_empty() {
-            if !has_missing_arg(program, written) {
+            if !missing {
                 self.diags.push(Diagnostic {
                     span: Some(span),
                     kind: DiagnosticKind::WrongTypeArgCount {
@@ -151,7 +153,9 @@ impl BodyInfer<'_> {
             owner: self.current,
             in_layer,
             of_for: false,
-            reported: false,
+            // What a type argument that could not be read leaves open is not E4107 on top of the
+            // syntax error.
+            reported: missing,
             member: None,
             bound: None,
             served: None,
@@ -308,7 +312,7 @@ impl BodyInfer<'_> {
             return;
         };
         for (i, inst) in insts.iter().enumerate() {
-            if inst.args.is_empty() || inst.determined || bound_item(entries, i) {
+            if inst.args.is_empty() || inst.determined || inst.reported || bound_item(entries, i) {
                 continue;
             }
             let own: Vec<Tag> = entries

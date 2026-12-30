@@ -1667,6 +1667,118 @@ fn main() {
     }
 }
 
+/// [effect.label], [effect.with] What an empty `[]` leaves unknown is not reported as an unused
+/// provider (W4201), however deep in a type argument it is, nor as type arguments that nothing
+/// determines (E4107). Both are still reported where the types are known, also next to an empty
+/// `[]` that has nothing to do with them.
+#[test]
+fn empty_brackets_and_what_is_inferred_from_them() {
+    let definitions = r#"import Std.State.{State}
+
+effect Repo[K, V] {
+  fn find(key: K) -> Option[V]
+}
+
+handler Table[K, V]: Repo[K, V] {
+  fn find(key) { None }
+}
+
+handler Fixed: Repo[Int, Int] {
+  fn find(key) { None }
+}
+
+effect Clock {
+  fn now() -> Int
+}
+
+handler Stopped: Clock {
+  fn now() { 0 }
+}
+
+handler Memory[S](initial: S): State[S] {
+  init(initial: S) { Self(initial:) }
+  fn get() { self.initial }
+  fn set(value) { () }
+  fn update(f) { () }
+}
+
+fn ints() -> () uses Repo[Int, Int] {
+  repo <- Repo[Int, Int]
+  _ = repo.find(1)
+}
+
+fn strings() -> () uses Repo[String, Int] {
+  repo <- Repo[String, Int]
+  _ = repo.find("a")
+}
+
+"#;
+    let file = "home/main.emel";
+    let nested = |provided: &str, used: &str| {
+        format!(
+            "fn main() {{\n  with State[{provided}] by Memory[List[Int]](initial: []) {{\n    \
+             state <- State[{used}]\n    _ = state.get()\n  }}\n}}\n"
+        )
+    };
+    let cases: Vec<(String, &[&str])> = vec![
+        // W4201.
+        (nested("List[Int]", "List[Int]"), &[]),
+        (nested("List[Int]", "List[]"), &["E1102"]),
+        (nested("List[]", "List[Int]"), &["E1102"]),
+        (
+            "fn main() {\n  with Clock by Stopped { () }\n}\n".to_owned(),
+            &["W4201"],
+        ),
+        (
+            "fn use_state() -> () uses State[List[]] { () }\n\n\
+             fn main() {\n  with Clock by Stopped, Memory[List[Int]](initial: []) { use_state() }\n}\n"
+                .to_owned(),
+            &["E1102", "W4201"],
+        ),
+        // E4107: nothing determines them, two effects fit, and an override. An item provides one
+        // of the two effects at most, so the other is E4301 whatever the type arguments are.
+        ("layer Bad {\n  Table\n}\n".to_owned(), &["E4107"]),
+        ("layer Bad {\n  Table[]\n}\n".to_owned(), &["E1102"]),
+        (
+            "layer Bad {\n  Table[]\n}\n\nlayer Other {\n  Table\n}\n".to_owned(),
+            &["E1102", "E4107"],
+        ),
+        ("fn main() { with Table { () } }\n".to_owned(), &["E4107"]),
+        ("fn main() { with Table[] { () } }\n".to_owned(), &["E1102"]),
+        (
+            "fn main() { with Table { ints()\n strings() } }\n".to_owned(),
+            &["E4107", "E4301"],
+        ),
+        (
+            "fn main() { with Table[] { ints() } }\n".to_owned(),
+            &["E1102"],
+        ),
+        (
+            "fn main() { with Table[] { ints()\n strings() } }\n".to_owned(),
+            &["E1102", "E4301"],
+        ),
+        (
+            "fn main() { with Fixed, Table { ints() } }\n".to_owned(),
+            &["E4107"],
+        ),
+        (
+            "fn main() { with Fixed, Table[] { ints() } }\n".to_owned(),
+            &["E1102"],
+        ),
+    ];
+    let mut wrong = String::new();
+    for (body, expected) in cases {
+        let src = format!("{definitions}{body}");
+        let analysis = check_files(&[(file, &src)], file, &mut Typecheck::default());
+        let codes: Vec<_> = analysis.diagnostics.iter().filter_map(|d| d.code).collect();
+        if codes != expected || codes.len() != analysis.diagnostics.len() {
+            let diagnostics = render(&analysis.diagnostics, &analysis.sources, false);
+            wrong += &format!("{body}\nexpected {expected:?}, got {codes:?}\n{diagnostics}\n");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
 /// [trait.decl], [trait.impl] A default can call a required method. Overriding
 /// the default alone does not satisfy the requirement, even in a generic impl.
 #[test]
