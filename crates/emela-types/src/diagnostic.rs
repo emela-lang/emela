@@ -298,10 +298,12 @@ pub enum DiagnosticKind {
     /// `[effect.handler]`).
     /// `kind` is how the member is declared: only one declared with `handler` and parentheses is
     /// opened in an init, and a static one is opened without parentheses (`[effect.dyn-handler]`).
+    /// `through` is what it is opened through.
     MemberOutsideInit {
         member: SmolStr,
         effect: SmolStr,
         kind: MemberKind,
+        through: OpenedThrough,
     },
     /// Two effects listed after the `:` of a handler or a handler member have an operation (or
     /// handler member) of the same name (E4012, `[effect.handler]`, `[effect.decl]`).
@@ -703,6 +705,18 @@ pub enum LabelBaseReason {
     Label(SmolStr),
     /// The base is a built-in effect that only the runtime or a scope function provides.
     BuiltIn,
+}
+
+/// What a handler member is opened through ([`DiagnosticKind::MemberOutsideInit`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenedThrough {
+    /// The name of its effect (`Files.Open(p)`).
+    Effect,
+    /// The capability in the variable of this name (`fs.Open(p)`).
+    Variable(SmolStr),
+    /// Another expression that makes a capability (`box.files.Open(p)`), which an item of `with`
+    /// cannot write.
+    Expr,
 }
 
 /// What required `Immediate` ([`DiagnosticKind::NotImmediate`]).

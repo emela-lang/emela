@@ -1275,7 +1275,7 @@ impl<'a> BodyInfer<'a> {
                 self.check_handler_ctor(*def, e.span);
                 let made_by = self.check_bound_ctor(*def, e.span);
                 if program.defs[*def].kind == DefKind::Member {
-                    self.check_member_open(expr, *def, e.span);
+                    self.check_member_open(expr, *def, None, e.span);
                 }
                 let (ty, args, rows) = self.instantiate_def(*def, e.span);
                 if let Some(cap) = made_by {

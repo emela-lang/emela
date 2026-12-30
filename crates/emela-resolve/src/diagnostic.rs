@@ -213,12 +213,14 @@ pub enum DiagnosticKind {
     /// `Self` as an expression outside a handler (E2108, `[grammar.expr]`). Inside a handler it
     /// names the handler's constructor, and outside its init that is E4005.
     SelfValueOutside,
-    /// `Self` as an expression in a handler that has no init (E4005, `[effect.handler]`). `parens`
+    /// `Self` as an expression in a handler that has no init (E4005, `[effect.handler]`). `setup`
+    /// is whether it is in the setup of a `dyn handler`, where `provide` makes the value. `parens`
     /// is whether an item of `with` that opens the handler has parentheses. `member` is whether it
     /// implements a member, and `owner` the effect that declares that member, if it is known here.
     /// In a handler with an init, type inference reports it.
     SelfOutsideInit {
         handler: SmolStr,
+        setup: bool,
         parens: bool,
         member: bool,
         owner: Option<SmolStr>,

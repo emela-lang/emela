@@ -326,6 +326,8 @@ struct Lower<'r, 'a> {
     /// The provide positions of the `dyn handler` whose setup is being lowered
     /// (`[effect.dyn-handler]`).
     provide_positions: Vec<TextRange>,
+    /// Whether the setup of a `dyn handler` is being lowered, and not a `provide` in it.
+    in_setup: bool,
     /// Whether an expression of the setup of a `dyn handler` is being lowered, where `self` is
     /// E2108.
     no_self: bool,
@@ -363,6 +365,7 @@ impl<'r, 'a> Lower<'r, 'a> {
             call_update: None,
             fors: Vec::new(),
             provide_positions: Vec::new(),
+            in_setup: false,
             no_self: false,
             bind_in: None,
         }
@@ -1260,6 +1263,7 @@ impl Lower<'_, '_> {
             provide_positions(body.syntax(), &mut leaves);
         }
         let outer = std::mem::replace(&mut self.provide_positions, leaves.clone());
+        let outer_setup = std::mem::replace(&mut self.in_setup, true);
         let outer_init = self.init_of.take();
         let member = h.syntax().parent().is_some_and(|p| p.kind() == ITEM_LIST);
         self.push_scope();
@@ -1292,6 +1296,7 @@ impl Lower<'_, '_> {
         self.pop_scope();
         self.init_of = outer_init;
         self.provide_positions = outer;
+        self.in_setup = outer_setup;
         let positions = leaves.into_iter().map(|range| self.span(range)).collect();
         Item::Handler(HandlerItem {
             kind: HandlerKind::Dyn {
@@ -1340,6 +1345,7 @@ impl Lower<'_, '_> {
             .collect_inner_handlers(self.module, def, provide.inner_handlers());
         let handler = self.handler.replace((def, None));
         let positions = std::mem::take(&mut self.provide_positions);
+        let setup = std::mem::replace(&mut self.in_setup, false);
         let no_self = std::mem::replace(&mut self.no_self, false);
         // A `provide` that is not in a member is that of the top-level `dyn handler`.
         let bind_in = self.bind_in.clone();
@@ -1361,6 +1367,7 @@ impl Lower<'_, '_> {
         self.bind_in = bind_in;
         self.no_self = no_self;
         self.provide_positions = positions;
+        self.in_setup = setup;
         self.handler = handler;
         let item = HandlerItem {
             kind: HandlerKind::Provide,

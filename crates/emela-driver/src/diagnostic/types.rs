@@ -6,8 +6,8 @@ use emela_resolve::hir::MemberKind;
 use emela_resolve::hir::PureForm;
 use emela_types::{
     DiagnosticKind as TypeDiagnosticKind, EffectContext, HandlerBodyPart, ImmediateSource,
-    InnerHandlerMismatch, IoSource, PureSource, SetKind, SourceMismatchReason, SuspendingCall, Ty,
-    TyCons, TypeError, TypeErrorKind, UsedByName,
+    InnerHandlerMismatch, IoSource, OpenedThrough, PureSource, SetKind, SourceMismatchReason,
+    SuspendingCall, Ty, TyCons, TypeError, TypeErrorKind, UsedByName,
 };
 use la_arena::ArenaMap;
 use smol_str::SmolStr;
@@ -885,15 +885,24 @@ impl Diagnostic {
                 member,
                 effect,
                 kind,
+                through,
             } => {
                 let args = if *kind == MemberKind::Static {
                     ""
                 } else {
                     "(...)"
                 };
-                help = Some(format!(
-                    "open it as an item of `with`: `with x = {effect}.{member}{args} {{ ... }}`"
-                ));
+                let item = |through: &str| {
+                    format!("open it as an item of `with`: `with x = {through}.{member}{args} {{ ... }}`")
+                };
+                help = Some(match through {
+                    OpenedThrough::Effect => item(effect),
+                    OpenedThrough::Variable(name) => item(name),
+                    OpenedThrough::Expr => format!(
+                        "bind the capability to a variable, and {}",
+                        item(&emela_resolve::alias_name(effect))
+                    ),
+                });
                 (
                     Severity::Error,
                     Some(code::MEMBER_OUTSIDE_INIT),

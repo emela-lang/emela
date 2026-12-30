@@ -344,6 +344,7 @@ impl Diagnostic {
             }
             DiagnosticKind::SelfOutsideInit {
                 handler,
+                setup,
                 parens,
                 member,
                 owner,
@@ -351,6 +352,10 @@ impl Diagnostic {
                 let args = if *parens { "(...)" } else { "" };
                 // A member is no name of its own: it is opened through its effect.
                 help = Some(match owner {
+                    _ if *setup => {
+                        "a `dyn handler` makes its value with `provide { ... }`, not with `Self`"
+                            .to_owned()
+                    }
                     Some(owner) => format!(
                         "use `with {owner}.{handler}{args} {{ ... }}`; `init` and `release` run there"
                     ),

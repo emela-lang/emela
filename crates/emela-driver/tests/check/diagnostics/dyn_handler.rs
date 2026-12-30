@@ -233,6 +233,50 @@ handler HGx: Files {
     );
 }
 
+/// The help of E4106 keeps the capability that the member is opened through. An item of `with`
+/// takes a variable only, so another expression is bound first.
+#[test]
+fn opening_through_a_capability() {
+    check(
+        r#"type Box(files: use Files)
+fn same(files: use Files) -> use Files { files }
+dyn handler Reading(fs: use Files, held: Box) -> Reader {
+  a = fs.Open("a")
+  b = fs.Fixed
+  other = fs
+  c = other.Open("c")
+  d = held.files.Open("d")
+  e = held.files.Fixed
+  f = same(fs).Open("f")
+  provide { fn read() { 1 } }
+}
+handler Holding(files: use Files): Reader {
+  init(files: use Files) { Self(files:) }
+  fn read() {
+    a = self.files.Fixed
+    1
+  }
+}
+"#,
+        r#"
+4:10 error[E4106]: handler member `Open` can only be opened in `with` or called in an `init`
+= help: open it as an item of `with`: `with x = fs.Open(...) { ... }`
+5:10 error[E4106]: handler member `Fixed` can only be opened in `with` or called in an `init`
+= help: open it as an item of `with`: `with x = fs.Fixed { ... }`
+7:13 error[E4106]: handler member `Open` can only be opened in `with` or called in an `init`
+= help: open it as an item of `with`: `with x = other.Open(...) { ... }`
+8:18 error[E4106]: handler member `Open` can only be opened in `with` or called in an `init`
+= help: bind the capability to a variable, and open it as an item of `with`: `with x = files.Open(...) { ... }`
+9:18 error[E4106]: handler member `Fixed` can only be opened in `with` or called in an `init`
+= help: bind the capability to a variable, and open it as an item of `with`: `with x = files.Fixed { ... }`
+10:16 error[E4106]: handler member `Open` can only be opened in `with` or called in an `init`
+= help: bind the capability to a variable, and open it as an item of `with`: `with x = files.Open(...) { ... }`
+16:20 error[E4106]: handler member `Fixed` can only be opened in `with` or called in an `init`
+= help: bind the capability to a variable, and open it as an item of `with`: `with x = files.Fixed { ... }`
+"#,
+    );
+}
+
 /// E4106, E4104, E4108 and E3110: a `dyn handler` and the members are opened only as an item, with
 /// the parentheses that the declaration has.
 #[test]
@@ -359,7 +403,7 @@ handler Two: Reader {
 "#,
         r#"
 2:7 error[E4005]: handler `One` can only be constructed in its own `init`
-= help: use `with One(...) { ... }`; `init` and `release` run there
+= help: a `dyn handler` makes its value with `provide { ... }`, not with `Self`
 4:19 error[E4005]: handler `One` can only be constructed in its own `init`
 = help: use `with One(...) { ... }`; `init` and `release` run there
 6:11 error[E4005]: handler `One` can only be constructed in its own `init`
@@ -400,7 +444,7 @@ fn self_type_as_value_in_a_member() {
 6:13 error[E4005]: handler `Fixed` can only be constructed in its own `init`
 = help: use `with Files.Fixed { ... }`; `init` and `release` run there
 11:11 error[E4005]: handler `Open` can only be constructed in its own `init`
-= help: use `with Files.Open(...) { ... }`; `init` and `release` run there
+= help: a `dyn handler` makes its value with `provide { ... }`, not with `Self`
 14:15 error[E4005]: handler `Open` can only be constructed in its own `init`
 = help: use `with Files.Open(...) { ... }`; `init` and `release` run there
 19:19 error[E4005]: handler `Disk` can only be constructed in its own `init`
