@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use emela_resolve::{DiagnosticKind, EffectItemHelp, NameError, NotTail};
+use emela_resolve::{BindIn, DiagnosticKind, EffectItemHelp, NameError, NotTail};
 use line_index::TextRange;
 
 use super::{Diagnostic, Location, Severity, Span};
@@ -13,6 +13,19 @@ use crate::source::SourceDb;
 /// How the uses of a Deferred are written with a Queue (E2115, `[task.queue]`).
 const DEFERRED_HELP: &str = "use a `Queue(capacity: 1)`: `try_offer` for `complete` and `take` for \
                              `await`; for a stop signal, `close`, and `is_closed` at each step";
+
+/// The help of E4301 and E4404 for code that cannot use `effect` by name
+/// (`[effect.dyn-handler]`): `effect` is bound to `name` before the `provide` of the top-level
+/// handler.
+pub(super) fn bind_before_provide(bind_in: &BindIn, name: &str, effect: &str) -> String {
+    let BindIn { handler, is_dyn } = bind_in;
+    let item = format!("`with {name} = {effect} {{ provide {{ ... }} }}`");
+    if *is_dyn {
+        format!("bind it in `{handler}` before its `provide`: {item}")
+    } else {
+        format!("make `{handler}` a `dyn handler` and bind it before its `provide`: {item}")
+    }
+}
 
 impl Diagnostic {
     /// Points to a file by ID if its path is in the source table, otherwise keeps the path.
@@ -399,10 +412,12 @@ impl Diagnostic {
                 alias,
                 effect,
                 member,
+                bind_in,
             } => {
-                help = Some(format!(
-                    "open it through the effect: `x = {effect}.{member}(...)`"
-                ));
+                help = Some(match bind_in {
+                    Some(bind_in) => bind_before_provide(bind_in, alias, effect),
+                    None => format!("open it through the effect: `x = {effect}.{member}(...)`"),
+                });
                 (
                     Severity::Error,
                     code::EFFECT_ALIAS_MISUSE,
