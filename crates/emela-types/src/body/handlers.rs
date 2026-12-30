@@ -575,8 +575,11 @@ impl BodyInfer<'_> {
             return;
         }
         let rows = self.resolved_rows(SetKind::Effects);
-        let closed_bodies = bodies.iter().filter(|(.., closed)| *closed);
-        self.check_through_aliases(closed_bodies.filter_map(|(_, body, ..)| rows.get(*body)));
+        let closed_bodies: Vec<ExprId> = (bodies.iter())
+            .filter(|(.., closed)| *closed)
+            .map(|&(_, body, ..)| body)
+            .collect();
+        self.check_through_aliases(&closed_bodies, &rows);
         for (handler, body, part, closed) in bodies {
             let DefModule::Source(module) = program.defs[handler].module else {
                 continue;
@@ -689,17 +692,37 @@ impl BodyInfer<'_> {
     }
 
     /// Finds the items that open a handler member through an effect alias (E4404) where opening it
-    /// through the effect is allowed: the effect is in none of `rows`, the R of the bodies that
+    /// through the effect is allowed: the effect is in none of `rows`, the R of the `bodies` that
     /// cannot use an effect by name.
-    fn check_through_aliases<'r>(&mut self, rows: impl Iterator<Item = &'r Row>) {
-        let used: FxHashSet<ExprId> = rows
+    ///
+    /// Where a function that contains the item has the effect in a written set, a call of it does
+    /// not tell which item the effect comes from. The effect is then taken to be the item's if it
+    /// is left in the R of the body by any use, which is E4301 there and has the same help.
+    fn check_through_aliases(&mut self, bodies: &[ExprId], rows: &SparseMap<ExprId, Row>) {
+        let program = self.program;
+        let mut used: FxHashSet<ExprId> = (bodies.iter())
+            .filter_map(|&body| rows.get(body))
             .flat_map(Row::caps)
             .filter_map(|c| match c.id {
                 CapId::Named { provider, .. } => Some(provider),
                 _ => None,
             })
             .collect();
-        let program = self.program;
+        for (alias, tag) in std::mem::take(&mut self.written_aliases) {
+            let at = program.exprs[alias].span;
+            // The operations of a `provide` are inside the setup, and bodies of their own.
+            let body = (bodies.iter().copied())
+                .filter(|&b| {
+                    let span = program.exprs[b].span;
+                    span.module == at.module && span.range.contains_range(at.range)
+                })
+                .min_by_key(|&b| program.exprs[b].span.range.len());
+            if let Some(row) = body.and_then(|b| rows.get(b))
+                && self.ctx.row_has_tag(row, &tag)
+            {
+                used.insert(alias);
+            }
+        }
         let allowed = (self.through_aliases.iter()).filter(|alias| !used.contains(alias));
         self.by_name = allowed.map(|&alias| program.exprs[alias].span).collect();
     }

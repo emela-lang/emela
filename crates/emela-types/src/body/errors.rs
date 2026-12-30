@@ -1252,12 +1252,32 @@ impl BodyInfer<'_> {
         })
     }
 
+    /// Records the items that open a handler member through an effect alias
+    /// ([`BodyInfer::through_aliases`]) whose effect is in `sub` as their own name of it, and in
+    /// `sup`, which contains `sub`, only as the effect: `sup` is written in the source, and what
+    /// has it no longer tells that it comes from the item.
+    fn note_written_sets(&mut self, sub: &Row, sup: &Row) {
+        if self.through_aliases.is_empty() {
+            return;
+        }
+        for c in sub.caps() {
+            if let CapId::Named { provider, .. } = c.id
+                && self.through_aliases.contains(&provider)
+                && !sup.has_cap(c)
+                && self.ctx.row_has_tag(sup, &c.tag)
+            {
+                self.written_aliases.push((provider, c.tag.clone()));
+            }
+        }
+    }
+
     /// Pushes diagnostics for constraints the solution does not satisfy.
     fn check_subsets(&mut self, subsets: &[Subset]) {
         let mut rows = Vec::new();
         for c in subsets {
             let sub = self.ctx.resolve_row(&c.sub);
             let sup = self.ctx.resolve_row(&c.sup);
+            self.note_written_sets(&sub, &sup);
             let missing: Vec<RowElem> = sub
                 .elems()
                 .iter()

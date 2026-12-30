@@ -1131,6 +1131,7 @@ fn within(f: fn() -> Int uses { Files }) -> Int {
 fn within_and[R](f: fn() -> Int uses { Files, R }) -> Int uses { R } {
   with Mem() { f() }
 }
+fn needs(f: fn() -> Int uses { Files }) -> Int uses { Files } { f() }
 fn call[R](f: fn() -> Int uses { R }) -> Int uses { R } { f() }
 "#;
 
@@ -1463,4 +1464,61 @@ dyn handler Some(quiet: Bool) -> Opens {
 = help: then provide it by name where it is needed: `with Logger by x { ... }`
 "#,
     );
+}
+
+/// Where the sets of a function type are written, a call has the effects written, also of a member
+/// that the function opens through an alias.
+#[test]
+fn aliased_members_in_functions_with_written_uses() {
+    let local = "fn f() -> Int uses { Files } { with r = OPEN { r.read() } }";
+    let typed = "f: fn() -> Int uses { Files } = || { with r = OPEN { r.read() } }";
+    let nested = "fn f() -> Int uses { Files } {
+fn g() -> Int uses { Files } { with r = OPEN { r.read() } }
+g()
+}";
+    let mut cases = Vec::new();
+    for f in [local, typed, nested] {
+        for (provided, call) in [
+            (true, "with Mem() { f() }"),
+            (true, "with Mem() { needs(f) }"),
+            (false, "f()"),
+            (false, "call(f)"),
+            (false, "needs(f)"),
+            (false, "_ = with Mem() { f() }\nf()"),
+        ] {
+            cases.push((FILES, provided, operation(&format!("{f}\n{call}"))));
+        }
+    }
+    let mut add = |provided, body: &str| cases.push((FILES, provided, operation(body)));
+    let open = "|| { with r = OPEN { r.read() } }";
+    add(true, &format!("with Mem() {{ needs({open}) }}"));
+    add(false, &format!("needs({open})"));
+    check_open(cases);
+}
+
+/// What a `with` provides inside the function, and an alias in a function without written sets, do
+/// not depend on another use of the effect by name in the same body.
+#[test]
+fn aliased_members_beside_uses_by_name() {
+    for body in [
+        "fn f() -> Int uses { Files } {\nfiles <- Files\nwith Mem() { with r = files.Open(\"a\") { r.read() } }\n}\nf()",
+        "files <- Files\nf = || { with r = files.Open(\"a\") { r.read() } }\n_ = with Mem() { f() }\naudit()",
+        "files <- Files\n_ = with Mem() { with r = files.Open(\"a\") { r.read() } }\naudit()",
+    ] {
+        let found = diagnostics(
+            "[experimental]\ndyn-handler = true\n",
+            PROVIDERS,
+            &operation(body),
+        );
+        let at = found.iter().position(|l| l.contains("error[E4404]"));
+        assert_eq!(
+            at.and_then(|i| found.get(i + 1)).map(String::as_str),
+            Some("= help: open it through the effect: `x = Files.Open(...)`"),
+            "{body}\n{found:#?}"
+        );
+        assert!(
+            found.iter().any(|l| l.contains("error[E4301]")),
+            "{found:#?}"
+        );
+    }
 }

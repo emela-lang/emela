@@ -248,6 +248,8 @@ pub(crate) struct BodyInfer<'a> {
     /// The references to effect aliases through which an item opens a handler member
     /// ([`emela_resolve::hir::WithItem::through_alias`]).
     through_aliases: Vec<ExprId>,
+    /// Those whose effect is in a written set ([`Self::note_written_sets`]), with the effect.
+    written_aliases: Vec<(ExprId, Tag)>,
     /// See [`crate::ProgramTypes::by_name`].
     by_name: Vec<Span>,
     non_suspending_bodies: Vec<NonSuspendingBody>,
@@ -554,6 +556,7 @@ impl<'a> BodyInfer<'a> {
             handler_parts: Vec::new(),
             waiting_parts: Vec::new(),
             through_aliases: Vec::new(),
+            written_aliases: Vec::new(),
             by_name: Vec::new(),
             non_suspending_bodies: Vec::new(),
             in_init: None,
