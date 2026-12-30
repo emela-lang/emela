@@ -81,7 +81,6 @@ impl Lower<'_, '_> {
             .map(|(name, range)| Param {
                 local: self.bind(&mut binder, name, LocalKind::Param, range),
                 ty: None,
-                borrowed: None,
             })
             .collect();
         self.bind_all(binder);

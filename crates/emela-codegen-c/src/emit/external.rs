@@ -298,23 +298,12 @@ impl Emitter<'_> {
 
     pub(super) fn host_type_error(&mut self, f: &Function, ty: TypeId) {
         let name = emela_lir::core_ty(self.core(), ty);
-        let (kind, what) = if matches!(self.core().ty(ty), Type::Fn(_)) {
-            (
-                CErrorKind::Callback,
-                format!(
-                    "external function `{}` takes a callback, which target `native` does not support yet",
-                    f.name
-                ),
-            )
-        } else {
-            (
-                CErrorKind::Unsupported,
-                format!(
-                    "external function `{}` uses the type {name}, which cannot cross to C",
-                    f.name
-                ),
-            )
-        };
-        self.errors.push(CError::new(kind, what));
+        self.errors.push(CError::new(
+            CErrorKind::Unsupported,
+            format!(
+                "external function `{}` uses the type {name}, which cannot cross to C",
+                f.name
+            ),
+        ));
     }
 }

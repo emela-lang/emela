@@ -181,7 +181,6 @@ impl Lower<'_, '_> {
         let input = Param {
             local: input,
             ty: Some(unit),
-            borrowed: None,
         };
         // `for x <- |out| e`: the function itself, with the input added. Otherwise `|out, _| f(out)`.
         let written = match &self.r.expr(seq).kind {
@@ -195,7 +194,6 @@ impl Lower<'_, '_> {
             let out = Param {
                 local: out,
                 ty: None,
-                borrowed: None,
             };
             (vec![out], call)
         });

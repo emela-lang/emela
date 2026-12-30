@@ -258,7 +258,7 @@ effect Log {
 error Oops
 
 @export(js, "ok")
-pub fn ok(a: Int, b: Int64, c: Float, d: Bool, e: String, f: (), g: Conn, h: fn(Int) -> String fails {} uses {}) -> () {}
+pub fn ok(a: Int, b: Int64, c: Float, d: Bool, e: String, f: (), g: Conn) -> () {}
 
 @export(js, "callback")
 pub fn callback(h: fn(Int) -> String) -> String { h(1) }
@@ -287,7 +287,7 @@ fn main() {}
 }
 
 /// What each target cannot expose: an export that may suspend on `c` (E5202,
-/// `[target.native.export]`), a callback on `c` (not supported yet), and on `wasm` any `@export(wasm, ...)`
+/// `[target.native.export]`), and on `wasm` any `@export(wasm, ...)`
 /// a user writes (`[target.wasm.external]`), also through `@entry`. Each target reports only its
 /// own exports, and check (no target) reports none.
 #[test]
@@ -302,9 +302,6 @@ fn wait(ms: Int) -> () {
   clock <- Clock
   with SystemClock { clock.sleep(ms) }
 }
-
-@export(c, "apply")
-fn apply(x: Int, f: fn(Int) -> Int fails {} uses {}) -> Int { f(x) }
 
 @export(wasm, "env", "add")
 @export(js, "add")
@@ -658,8 +655,7 @@ fn operations_are_checked_per_effect_instance() {
     );
 }
 
-/// `[ext.boundary]`: `Array[A]` is a boundary type when `A` is a boundary type other than a
-/// function type, nested arrays and Bytes included. An array of functions, or of a type that is not
+/// `[ext.boundary]`: `Array[A]` is a boundary type when `A` is a boundary type, nested arrays and Bytes included. An array of functions, or of a type that is not
 /// a boundary type, is not one (E5101 for an exported fn).
 #[test]
 fn array_boundary_types() {
@@ -686,6 +682,103 @@ pub fn deep(a: Array[Array[Option[Int]]]) -> Int { 0 }
 fn main() {}
 "#,
     )]));
+}
+
+/// E5006 (`[ext.boundary]`, `[ext.decl]`): the message, the help and the place of each form.
+#[test]
+fn external_boundary_types() {
+    insta::assert_snapshot!(export_diagnostics(&[(
+        "home/main.emel",
+        r#"@external(js, "./h.mjs", "onClick")
+fn on_click(id: String, f: fn() -> ()) -> ()
+
+@external(js, "./h.mjs", "takeBack")
+fn take_back() -> fn() -> ()
+
+@external(js, "./h.mjs", "hostList")
+fn host_list(xs: (Int, Int)) -> List[Int]
+
+@external(js, "./h.mjs", "stash")
+fn stash[A](x: A) -> ()
+
+@external(js, "./h.mjs", "makeAny")
+fn make_any[A]() -> A
+
+fn undetermined() { stash(make_any()) }
+
+fn tuple() { stash((|| (), 1)) }
+
+fn function() { stash(|| ()) }
+
+fn keep[B](x: B) { stash(x) }
+
+const STASH = stash
+
+trait Sneaky {
+  fn sneak(self) -> () uses { External, Io } { stash(self) }
+}
+
+fn main() {}
+"#,
+    )]));
+}
+
+/// A value bound to a capability cannot leave its with through the host (`[ext.host-type]`,
+/// `[ext.boundary]`): an `@external type` with a uses clause is E5007, a `Task` in the
+/// declaration of an external function or given to one is E5006, and one in an exported fn is
+/// E5101.
+#[test]
+fn bound_values_do_not_cross_the_boundary() {
+    let host_type = export_diagnostics(&[(
+        "home/main.emel",
+        r#"effect Files {
+  fn count() -> Int
+}
+
+@external
+type Handle uses Files
+
+type Unwritten uses Files
+
+@external(js, "./h.mjs", "open")
+fn open_handle(path: String) -> Handle
+
+@external(js, "./h.mjs", "hold")
+fn hold(h: Handle) -> ()
+
+fn main() {}
+"#,
+    )]);
+    let task = export_diagnostics(&[(
+        "home/main.emel",
+        r#"import Std.Task.{Task, Tasks}
+
+@external(js, "./h.mjs", "hold")
+fn hold(t: Task[Int]) -> ()
+
+@external(js, "./h.mjs", "give")
+fn give() -> Task[Int]
+
+@external(js, "./h.mjs", "stash")
+fn stash[A](x: A) -> ()
+
+@export(js, "later")
+pub fn later(t: Task[Int]) -> Int { 0 }
+
+effect Keep {
+  fn keep() -> ()
+}
+
+handler Keeper: Keep {
+  fn keep() {
+    with tasks = Tasks() { stash(tasks.start(|| 1)) }
+  }
+}
+
+fn main() {}
+"#,
+    )]);
+    insta::assert_snapshot!(format!("{host_type}\n{task}"));
 }
 
 /// The launcher exports the entry's `main` even when that fn has a `js` `@export` of its own

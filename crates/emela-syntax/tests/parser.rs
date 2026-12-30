@@ -117,6 +117,29 @@ fn 古い_impl_の頭の_for_は_e1402_だけになる() {
 /// `type_params` has at least one type parameter (`[grammar.decl]`), wherever the parser reads one:
 /// an empty `[]` is E1101 at `]`, and nothing else.
 #[test]
+fn 仮引数の属性は_e1101_だけになる() {
+    // `param` has no attribute (`[grammar.decl]`). It is reported once, and the parameter is read.
+    for (src, name) in [
+        ("fn f(@borrowed x: Int) -> Int { x }\n", "x"),
+        ("fn f(@borrowed g: fn() -> ()) -> () { g() }\n", "g"),
+        ("fn f(@a @b(js, \"n\") x: Int, y: Int) -> Int { x }\n", "x"),
+        ("trait Sized {\n  fn f(@a self) -> Int\n}\n", "self"),
+        ("@external(js, \"n\")\nfn f(@borrowed x: Int) -> Int\n", "x"),
+    ] {
+        let parse = parse_input(src);
+        let [error] = parse.diagnostics() else {
+            panic!("{src}\n{}", parse.debug_dump());
+        };
+        assert_eq!(error.code, DiagnosticCode::ExpectedToken, "{src}");
+        assert_eq!(error.message, "expected parameter name", "{src}");
+        let list = &src[src.find("f(").unwrap() + 1..];
+        let at = src.len() - list.len() + list.find('@').unwrap();
+        assert_eq!(usize::from(error.range.start()), at, "{src}");
+        assert!(parse.debug_dump().contains(&format!("{name:?}")), "{src}");
+    }
+}
+
+#[test]
 fn 空の型パラメータは_e1101_だけになる() {
     for src in [
         "fn emp[]() -> Int { 1 }\n",

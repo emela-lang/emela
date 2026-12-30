@@ -1397,7 +1397,11 @@ fn callers() {  # 補
 fn spec_8_4_suspend_and_async() {
     insta::assert_snapshot!(render_bodies(
         r#"
-type Instant(ms: Int)  # 補
+@external
+type Instant  # 補
+
+@external(js, "./clock.mjs", "epoch")  # 補
+pure fn epoch() -> Instant
 
 effect Clock {
   suspend fn sleep(ms: Int) -> ()
@@ -1417,7 +1421,7 @@ handler SystemClock: Clock {
 
 handler InstantClock: Clock {  # 補
   fn sleep(ms) { () }
-  fn now() { Instant(ms: 0) }
+  fn now() { epoch() }
 }
 
 fn nap() {  # 補
@@ -1453,6 +1457,21 @@ fn update[A, R: Immediate](
 suspend fn fetch_text(url: String) -> String
 
 fn bump(r: Ref[Int]) { update(r, |n| n + 1) }  # 補
+"#
+    ));
+}
+
+/// 9.5 The bound `R: Immediate` on a function of the program that takes a function.
+#[test]
+fn spec_9_5_immediate_twice() {
+    insta::assert_snapshot!(render_bodies(
+        r#"
+fn twice[R: Immediate](f: fn() -> () uses { R }) -> () uses { R } {
+  f()
+  f()
+}
+
+fn callers() { twice(|| ()) }  # 補
 "#
     ));
 }
@@ -1606,6 +1625,27 @@ fn main() {
         !out.contains("error") && !out.contains("Missing") && !out.contains("Mismatch"),
         "spec 8.5 example should type-check cleanly:\n{out}"
     );
+}
+
+/// 7.1: a field of an error cannot hold a capability (E4411, `[error.decl]`). A parameter of a
+/// function type in the field does not count.
+#[test]
+fn spec_7_1_errors_hold_no_capability() {
+    insta::assert_snapshot!(render_bodies(
+        r#"
+effect Counter {
+  fn next() -> Int
+}
+
+error Bad(c: use Counter) # E4411
+
+type Box(c: use Counter)
+
+error Wrap(b: Box) # E4411: Box holds a capability
+
+error Retry(f: fn(use Counter) -> Int)
+"#
+    ));
 }
 
 /// 8.6 A closure whose R contains the capability of a named item, as the value of the `with`
@@ -1764,3 +1804,41 @@ dyn handler LoggedFiles() -> Files {
   }
 }
 "##;
+
+/// 12.3 `[ext.host-type]`: a resource of the host is bound to a capability by a capability-bound
+/// type that wraps the host type. The handler that implements the effect makes the values.
+#[test]
+fn spec_12_3_wrapped_host_type() {
+    insta::assert_snapshot!(render_bodies(
+        r#"
+effect Files {
+  fn open(path: String) -> Handle
+  fn read(h: Handle) -> String
+}
+
+@external
+type RawHandle
+
+pub opaque type Handle(raw: RawHandle) uses Files
+
+@external(js, "./files.mjs", "open")
+fn open_handle(path: String) -> RawHandle
+
+@external(js, "./files.mjs", "read")
+fn read_handle(h: RawHandle) -> String
+
+handler HostFiles: Files {
+  fn open(path) { Handle(open_handle(path)) }
+
+  fn read(h) { read_handle(h.raw) }
+}
+
+fn first_line() -> String {
+  with files = HostFiles {
+    h = files.open("a")
+    files.read(h)
+  }
+}
+"#
+    ));
+}

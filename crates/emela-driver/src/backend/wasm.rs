@@ -3,14 +3,11 @@
 
 use std::path::PathBuf;
 
-use emela_codegen_wasm::{
-    Entry, TestEntry, WasmError, WasmErrorKind, WasmOptions, compile_with_wasm_options,
-};
+use emela_codegen_wasm::{Entry, TestEntry, WasmError, WasmOptions, compile_with_wasm_options};
 
 use crate::backend::testing::{TestBackend, TestModule};
 use crate::check::analysis::Analysis;
 use crate::diagnostic::Diagnostic;
-use crate::diagnostic::code;
 use crate::output::{BuildOutput, OutputFile};
 use crate::pipeline::{Backend, Runner};
 
@@ -131,21 +128,10 @@ impl TestBackend<TestModule> for CoreWasm {
 }
 
 /// emela-codegen-wasm's errors as diagnostics without a location (spec
-/// `[target.wasm.unsupported]`). Only external functions called back by the host get a code
-/// (E5201).
+/// `[target.wasm.unsupported]`), none of which has a code.
 fn diagnostics(errors: Vec<WasmError>) -> Vec<Diagnostic> {
     errors
         .into_iter()
-        .map(|e| {
-            let d = Diagnostic::error(e.message);
-            match e.kind {
-                WasmErrorKind::Callback => d.with_code(code::CALLBACK_EXTERNAL),
-                // The native target supports `suspend fn` external functions (12.6). WASM does
-                // not, and reports it without a code (`[target.wasm.external]`).
-                WasmErrorKind::SuspendExternal
-                | WasmErrorKind::Unsupported
-                | WasmErrorKind::Internal => d,
-            }
-        })
+        .map(|e| Diagnostic::error(e.message))
         .collect()
 }

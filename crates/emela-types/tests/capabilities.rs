@@ -5,8 +5,6 @@
 
 use crate::common;
 
-use std::fmt::Write;
-
 use common::render_bodies;
 
 const DECLS: &str = r#"
@@ -491,35 +489,12 @@ fn provided_here() {
 }
 
 /// The capabilities that an init receives are the arguments' capabilities at the item in the
-/// other places too (#949): an error of init that records one carries the argument's capability
-/// out of the with (E4405 when the with made it, `[effect.escape]`); a handler on the right of
-/// `by` takes its arguments as an item does; an item missing the arguments of init (E4104) requires
+/// other places too (#949): a handler on the right of `by` takes its arguments as an item does; an item missing the arguments of init (E4104) requires
 /// none of them; and in a group of a handler and a fn that open each other, the fn requires the
 /// capability it passes, not its capability parameter of the same index.
 #[test]
 fn init_capability_parameters_elsewhere() {
     insta::assert_snapshot!(run(r#"
-error Bad(c: use Counter)
-
-handler Failing(n: Int): Logger {
-  init(c: use Counter) {
-    if c.next() > 0 { fail Bad(c:) } else { Self(n: 0) }
-  }
-  fn info(msg) { () }
-}
-
-fn failing(c: use Counter) {
-  with h = Failing(c:) { h.info("") }
-}
-
-fn leaking() {
-  with p = Plain {
-    with c = p.Open(1) {
-      with h = Failing(c:) { h.info("") }
-    }
-  }
-}
-
 effect Audit of Logger
 
 handler Counted(n: Int): Logger {
@@ -605,56 +580,11 @@ fn other_effect(log: use Logger) {
 "#));
 }
 
-/// A callback passed to an external function cannot have a capability in its R: the host may
-/// keep it after the capability's with has ended (E5003). A parameter marked `@borrowed` may
-/// take one. `@borrowed` is written only on a parameter of function type of an external
-/// function (E5004, `[ext.boundary]`).
+/// The capabilities of the parameters of an init and of the parameters of a function count as their
+/// effect for Immediate (E4302, `[type.effect-bound]`).
 #[test]
-fn callbacks_of_external_functions() {
+fn immediate_with_capabilities_of_parameters() {
     insta::assert_snapshot!(run(r#"
-@external(js, "setTimeout")
-fn set_timeout(ms: Int, f: fn() -> ()) -> ()
-
-@external(js, "./ffi.mjs", "each")
-fn each_now(n: Int, @borrowed f: fn(Int) -> ()) -> ()
-
-@external(js, "./ffi.mjs", "twice")
-fn twice(@borrowed n: Int) -> Int
-
-fn plain(@borrowed f: fn() -> ()) { f() }
-
-handler Ticking: Counter {
-  fn next() {
-    with log = Quiet {
-      set_timeout(1, || log.info("late"))
-      each_now(3, |i| log.info("now"))
-    }
-    1
-  }
-}
-"#));
-}
-
-/// The capabilities of the parameters of an init, those in a capability-bound type included, and
-/// of the parameters of a function are capabilities in the R of a callback too (E5003,
-/// `[ext.boundary]`), named by the parameter. A parameter marked `@borrowed` may take them, and
-/// each counts as its effect for Immediate (E4302, `[type.effect-bound]`). A callback of a pure fn
-/// is reported once at each place.
-#[test]
-fn callbacks_with_capabilities_of_parameters() {
-    insta::assert_snapshot!(run(r#"
-@external(js, "./ffi.mjs", "each")
-fn each(n: Int, f: fn(Int) -> ()) -> ()
-
-@external(js, "./ffi.mjs", "each")
-fn each_now(n: Int, @borrowed f: fn(Int) -> ()) -> ()
-
-@external(js, "./ffi.mjs", "count")
-pure fn count(f: fn(Int) -> ()) -> Int
-
-@external(js, "./ffi.mjs", "count")
-pure fn count_now(@borrowed f: fn(Int) -> ()) -> Int
-
 fn soon[R: Immediate](f: fn() -> () uses { R }) -> () { () }
 
 effect Slow {
@@ -662,100 +592,165 @@ effect Slow {
   fn tick() -> ()
 }
 
-type Holder(logger: use Logger)
-
 handler Filled(start: Int): Counter {
-  init(start: Int, log: use Logger, holder: Holder, slow: use Slow) {
-    each(1, |_| log.info("late"))
-    each(2, |_| {
-      log.info("late")
-      holder.logger.info("late")
-    })
-    each_now(3, |_| log.info("now"))
-    each_now(4, |_| slow.tick())
+  init(start: Int, log: use Logger, slow: use Slow) {
     soon(|| log.info("soon"))
     soon(|| slow.tick())
-    _ = count(|_| log.info("late"))
-    _ = count_now(|_| log.info("now"))
-    _ = count_now(|_| slow.tick())
     Self(start:)
   }
   fn next() { self.start }
 }
 
-effect Logged {
-  handler Open(log: use Logger): Counter
-}
-
-handler Logs: Logged {
-  handler Open: Counter {
-    init(log: use Logger) {
-      each(1, |_| log.info("late"))
-      each_now(2, |_| log.info("now"))
-      Self
-    }
-    fn next() { 1 }
-  }
-}
-
-fn passed(log: use Logger, holder: Holder, slow: use Slow) {
-  each(1, |_| log.info("late"))
-  each(2, |_| holder.logger.info("late"))
-  each_now(3, |_| log.info("now"))
-  each_now(4, |_| slow.tick())
+fn passed(log: use Logger, slow: use Slow) {
   soon(|| log.info("soon"))
-  _ = count(|_| log.info("late"))
-  _ = count_now(|_| log.info("now"))
-  _ = count_now(|_| slow.tick())
-}
-
-fn local(log: use Logger) {
-  fn inner(given: use Logger) { each(1, |_| given.info("late")) }
-  inner(log)
+  soon(|| slow.tick())
 }
 "#));
 }
 
-/// An error whose fields record capabilities records them in its tag in E (`[type.rules]`): it
-/// cannot leave the with that made them (E4405, #719), and the fields of an error caught by
-/// `escape` take the capabilities of the tag, so a value taken out of it cannot leave either.
+/// The type of a field of an error holds no capability (E4411, `[error.decl]`): a capability type,
+/// a capability-bound type, or a type or an enum with a field that holds one, at any depth and also
+/// through declarations that refer to each other. One written inside another type counts: a type
+/// argument, a tuple, the result of a function type, the type argument of an effect in its uses.
 #[test]
-fn errors_record_capabilities() {
-    insta::assert_snapshot!(render_bodies(
-        r#"
-import Std.Task.{Task, Tasks}
+fn errors_hold_no_capability() {
+    let held = |field: &str| {
+        let src = format!(
+            r#"
+import Std.State.{{State}}
+import Std.Task.{{Task}}
 
-error Leak(f: Task[Int])
+effect Counter {{
+  fn next() -> Int
+}}
 
-fn raise(s: use Tasks[{}, {}]) {
-  f = s.start(|| 1)
-  fail Leak(f:)
-}
+effect Logger {{
+  fn info(msg: String) -> ()
+}}
 
-fn caught() uses { Async } {
-  with s = Tasks() {
-    raise(s) escape {
-      Leak(f:) -> ()
-    }
-  }
-}
+type Box(c: use Counter)
 
-fn leaves() -> Int fails Leak uses { Async } {
-  with s = Tasks() {
-    f = s.start(|| 1)
-    if True { fail Leak(f:) } else { f.join() }
-  }
-}
+type Outer(n: Int, boxes: List[Box])
 
-fn taken_out() uses { Async } {
-  with s = Tasks() {
-    f = s.start(|| 1)
-    (if True { fail Leak(f:) } else { f }) escape {
-      Leak(f:) -> f
-    }
-  }
-}
+enum Tried {{
+  Fine(n: Int)
+  Broken(c: use Counter)
+}}
+
+type Cell[A](s: use State[A])
+
+type Ping(pong: Option[Pong], n: Int)
+
+type Pong(ping: Option[Ping], c: use Counter)
+
+type Node(next: Option[Node], n: Int)
+
+type Handle(id: Int) uses Counter
+
+type Pair[A, B](a: A, b: B)
+
+type Called(f: fn(use Counter) -> Int)
+
+type Wraps(e: Bare)
+
+error Bare(n: Int)
+
+error Bad(at: {field})
 "#
+        );
+        let (p, _, errors) = crate::common::resolve_main(&src);
+        assert_eq!(errors, [], "{field}");
+        let types = emela_types::check_program_with(&p, &emela_types::CheckOptions::default());
+        let found: Vec<_> = types
+            .diags
+            .iter()
+            .map(|d| match &d.kind {
+                emela_types::DiagnosticKind::CapabilityInError { ty, through } => {
+                    let range = d.span.expect("the type of the field").range;
+                    assert_eq!(&src[range], field);
+                    match through {
+                        Some(through) => format!("{ty} through {through}"),
+                        None => ty.to_string(),
+                    }
+                }
+                kind => panic!("{field}: {kind:?}"),
+            })
+            .collect();
+        found.join(", ")
+    };
+    for (field, expected) in [
+        ("use Counter", "use Counter"),
+        ("use Counter + Logger", "use Counter + Logger"),
+        ("use State[Int]", "use State[Int]"),
+        ("Task[Int]", "Task[Int]"),
+        ("Handle", "Handle"),
+        ("List[use Counter]", "use Counter"),
+        ("(Int, use Counter)", "use Counter"),
+        ("Pair[Int, use Counter]", "use Counter"),
+        ("fn() -> use Counter", "use Counter"),
+        ("fn(Int) -> List[Task[Int]]", "Task[Int]"),
+        ("fn() -> Int uses { State[use Counter] }", "use Counter"),
+        ("Box", "use Counter through Box"),
+        ("Option[Box]", "use Counter through Box"),
+        ("Outer", "use Counter through Outer"),
+        ("Tried", "use Counter through Tried"),
+        ("Cell[Int]", "use State[A] through Cell"),
+        ("Ping", "use Counter through Ping"),
+        ("Pong", "use Counter through Pong"),
+    ] {
+        assert_eq!(held(field), expected, "{field}");
+    }
+    // The code that calls a function passes the capability of a parameter, and an error that a
+    // type holds is checked where it is declared.
+    for field in [
+        "Int",
+        "Node",
+        "Wraps",
+        "Called",
+        "Pair[Int, String]",
+        "fn(use Counter) -> Int",
+        "fn(Box, Task[Int]) -> Int",
+        "fn() -> Int uses { Counter }",
+    ] {
+        assert_eq!(held(field), "", "{field}");
+    }
+}
+
+/// An error that holds a capability is reported at its declaration only: making it, catching it and
+/// taking the capability out of it are not reported again (`[effect.escape]`).
+#[test]
+fn an_error_with_a_capability_is_reported_once() {
+    let (p, _, errors) = crate::common::resolve_main(
+        r#"
+effect Counter {
+  fn next() -> Int
+}
+
+handler One: Counter {
+  fn next() { 1 }
+}
+
+error Bad(c: use Counter)
+
+fn give(c: use Counter) -> Int fails Bad { fail Bad(c:) }
+
+fn inferred(c: use Counter) { if c.next() > 1 { fail Bad(c:) } else { 0 } }
+
+fn leak() {
+  with c = One { give(c) + inferred(c) }
+}
+
+fn caught() {
+  leak() escape { Bad(c:) -> c.next() }
+}
+"#,
+    );
+    assert_eq!(errors, []);
+    let types = emela_types::check_program_with(&p, &emela_types::CheckOptions::default());
+    assert_eq!(types.diags.len(), 1, "{:?}", types.diags);
+    assert!(matches!(
+        types.diags[0].kind,
+        emela_types::DiagnosticKind::CapabilityInError { .. }
     ));
 }
 
@@ -1488,95 +1483,6 @@ fn quantified() -> Bool {
 "#));
 }
 
-/// The same through the error set: an error whose field records the capability is raised in a
-/// function passed in the capability's type argument (E4405, #1124).
-#[test]
-fn capability_in_its_own_type_argument_through_errors() {
-    insta::assert_snapshot!(run(r#"
-type Handle(id: Int) uses Sink
-
-error Boom(h: Handle)
-
-effect Sink[A] {
-  fn make() -> Handle
-  fn put(value: A) -> Bool
-}
-
-handler Ignore[A]: Sink[A] {
-  fn make() { Handle(id: 0) }
-  fn put(value) { True }
-}
-
-fn raise_val[E](e: E) -> Never fails E {
-  fail e
-}
-
-fn tag() -> Bool {
-  with s = Ignore[fn() -> Never uses {}] {
-    h = s.make()
-    s.put(|| fail Boom(h:))
-  }
-}
-
-fn of() -> Bool {
-  with s = Ignore[fn() -> Never uses {}] {
-    h = s.make()
-    s.put(|| raise_val(Boom(h:)))
-  }
-}
-"#));
-}
-
-/// The same through errors of two types raised in two functions passed in the type argument, in
-/// many `with`s of one function whose set variables are numbered differently. E4405 is reported
-/// once for each `with`, where the capability first enters the type argument: each function raises
-/// its error itself, so at the first function, whatever the numbers of the set variables are.
-#[test]
-fn capability_in_its_own_type_argument_through_errors_at_the_first() {
-    let mut src = String::from(
-        "type Handle(id: Int) uses Sink
-
-error Boom(h: Handle)
-
-error Bang(h: Handle)
-
-effect Sink[A] {
-  fn make() -> Handle
-  fn put(value: A) -> Bool
-}
-
-handler Ignore[A]: Sink[A] {
-  fn make() { Handle(id: 0) }
-  fn put(value) { True }
-}
-
-fn many() -> () {
-",
-    );
-    for i in 0..100 {
-        writeln!(src, "  with s{i} = Ignore[fn() -> Never uses {{}}] {{").unwrap();
-        writeln!(src, "    h{i} = s{i}.make()").unwrap();
-        writeln!(src, "    _ = s{i}.put(|| fail Boom(h: h{i}))").unwrap();
-        for _ in 0..i % 7 {
-            writeln!(src, "    _ = || ()").unwrap();
-        }
-        writeln!(src, "    _ = s{i}.put(|| fail Bang(h: h{i}))").unwrap();
-        writeln!(src, "  }}").unwrap();
-    }
-    src.push_str("  ()\n}\n");
-    let out = run(&src);
-    let leaks: Vec<&str> = out
-        .lines()
-        .filter(|l| l.contains("CapabilityLeak"))
-        .collect();
-    assert_eq!(leaks.len(), 100, "{out}");
-    let late: Vec<&str> = leaks
-        .into_iter()
-        .filter(|l| !l.starts_with("`|| fail Boom"))
-        .collect();
-    assert_eq!(late, Vec::<&str>::new());
-}
-
 /// An annotated parameter of a closure checked against a quantified function type (`[type.rules]`)
 /// still receives the quantified capability set, so using it works and returning it is E4405.
 #[test]
@@ -1629,67 +1535,6 @@ fn bound_quantified() -> Int {
 "#));
 }
 
-/// A nested `escape` inside a `with` that catches an error carrying a capability does not leak
-/// that capability: the difference set variable created by `without_tags` stays in the source
-/// variable's scope rather than the root scope. When the error is not caught, E4405 is still
-/// reported.
-#[test]
-fn nested_escape_does_not_leak_capability() {
-    insta::assert_snapshot!(run(r#"
-type Handle(id: Int) uses Sink
-
-error Boom(h: Handle)
-
-error Other
-
-effect Sink[A] {
-  fn make() -> Handle
-  fn put(value: A) -> Bool
-}
-
-handler Ignore[A]: Sink[A] {
-  fn make() { Handle(id: 0) }
-  fn put(value) { True }
-}
-
-fn nested_escape_inside_with() -> () {
-  with s = Ignore[fn() -> Never uses {}] {
-    h = s.make()
-    f = || fail Boom(h:)
-    (f() escape {
-      Other -> ()
-    }) escape {
-      Boom(_) -> ()
-    }
-  }
-}
-
-fn uncaught_escape_leaks() {
-  with s = Ignore[fn() -> Never uses {}] {
-    h = s.make()
-    f = || fail Boom(h:)
-    f() escape {
-      Other -> ()
-    }
-  }
-}
-
-fn leak_through_sink_put() {
-  with s = Ignore[fn() -> Never fails Other uses {}] {
-    h = s.make()
-    f = || fail Boom(h:)
-    _ = s.put(|| {
-      f() escape {
-        Other -> ()
-      }
-      fail Other
-    })
-    ()
-  }
-}
-"#));
-}
-
 /// A function placed at a quantified function type cannot return what it receives (`[type.rules]`),
 /// however it is written and whatever is done with the value (#1179).
 #[test]
@@ -1702,8 +1547,6 @@ effect Desk {
 type Ticket(n: Int) uses Desk
 
 type Pair[A](left: A, right: Int)
-
-error Lost(ticket: Ticket)
 
 handler Clerk: Desk {
   fn stamp() { Ticket(1) }
@@ -1749,11 +1592,6 @@ fn a_capability() {
     _ = with_counter(h)
     ()
   }
-}
-
-fn in_an_error() {
-  lose = |t: Ticket| if t.n == 1 { 1 } else { fail Lost(t) }
-  asked(lose) escape { Lost(t) -> 0 }
 }
 
 fn directly() {

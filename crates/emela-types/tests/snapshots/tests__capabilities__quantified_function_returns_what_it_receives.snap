@@ -1,6 +1,6 @@
 ---
 source: crates/emela-types/tests/capabilities.rs
-expression: "run(r#\"\neffect Desk {\n  fn stamp() -> Ticket\n}\n\ntype Ticket(n: Int) uses Desk\n\ntype Pair[A](left: A, right: Int)\n\nerror Lost(ticket: Ticket)\n\nhandler Clerk: Desk {\n  fn stamp() { Ticket(1) }\n}\n\nfn asked[A, E, Q](f: fn(Ticket) -> A fails E uses { Q }) -> A fails E uses { Q } {\n  with desk = Clerk {\n    f(desk.stamp())\n  }\n}\n\nfn with_counter[A](f: fn(use Counter) -> A) -> A uses { Counters } {\n  with c = Counters.Open(1) {\n    f(c)\n  }\n}\n\nfn same(t: Ticket) -> Ticket { t }\n\nfn worth(t: Ticket) -> Int { t.n }\n\nfn top_level_fn() -> Int { asked(same).n }\n\nfn bound_closure() {\n  back = |t| same(t)\n  _ = asked(back)\n  ()\n}\n\nfn inside_a_type() {\n  back = |t| Pair(left: same(t), right: 1)\n  asked(back).right\n}\n\nfn inside_a_function() {\n  back = |t| || worth(t)\n  asked(back)()\n}\n\nfn a_capability() {\n  with Plain {\n    h = |c| c\n    _ = with_counter(h)\n    ()\n  }\n}\n\nfn in_an_error() {\n  lose = |t: Ticket| if t.n == 1 { 1 } else { fail Lost(t) }\n  asked(lose) escape { Lost(t) -> 0 }\n}\n\nfn directly() {\n  _ = asked(|t| t)\n  ()\n}\n\nfn allowed() -> Int {\n  with outer = Clerk {\n    taken = outer.stamp()\n    value = |t| worth(t)\n    other = |t| {\n      _ = worth(t)\n      taken\n    }\n    asked(worth) + asked(value) + asked(other).n\n  }\n}\n\"#)"
+expression: "run(r#\"\neffect Desk {\n  fn stamp() -> Ticket\n}\n\ntype Ticket(n: Int) uses Desk\n\ntype Pair[A](left: A, right: Int)\n\nhandler Clerk: Desk {\n  fn stamp() { Ticket(1) }\n}\n\nfn asked[A, E, Q](f: fn(Ticket) -> A fails E uses { Q }) -> A fails E uses { Q } {\n  with desk = Clerk {\n    f(desk.stamp())\n  }\n}\n\nfn with_counter[A](f: fn(use Counter) -> A) -> A uses { Counters } {\n  with c = Counters.Open(1) {\n    f(c)\n  }\n}\n\nfn same(t: Ticket) -> Ticket { t }\n\nfn worth(t: Ticket) -> Int { t.n }\n\nfn top_level_fn() -> Int { asked(same).n }\n\nfn bound_closure() {\n  back = |t| same(t)\n  _ = asked(back)\n  ()\n}\n\nfn inside_a_type() {\n  back = |t| Pair(left: same(t), right: 1)\n  asked(back).right\n}\n\nfn inside_a_function() {\n  back = |t| || worth(t)\n  asked(back)()\n}\n\nfn a_capability() {\n  with Plain {\n    h = |c| c\n    _ = with_counter(h)\n    ()\n  }\n}\n\nfn directly() {\n  _ = asked(|t| t)\n  ()\n}\n\nfn allowed() -> Int {\n  with outer = Clerk {\n    taken = outer.stamp()\n    value = |t| worth(t)\n    other = |t| {\n      _ = worth(t)\n      taken\n    }\n    asked(worth) + asked(value) + asked(other).n\n  }\n}\n\"#)"
 ---
 asked: ∀ A, E, Q. fn(fn(Ticket) -> A fails E uses { Q }) -> A fails E uses { Q }
   f: fn(Ticket) -> '0 fails '1 uses { '2 }
@@ -25,10 +25,6 @@ inside_a_function: fn() -> Int uses { any }
 a_capability: fn() -> ()
   c: use Counter
   h: fn(use Counter) -> use Counter
-in_an_error: fn() -> Int
-  t: Ticket
-  lose: fn(Ticket) -> Int fails Lost
-  t: Ticket
 directly: fn() -> ()
   t: Ticket
 allowed: fn() -> Int
@@ -43,5 +39,4 @@ allowed: fn() -> Int
 `back` CapabilityLeak { cap: "Desk", from: Quantified, made_at: None }
 `back` CapabilityLeak { cap: "Desk", from: Quantified, made_at: None }
 `h` CapabilityLeak { cap: "Counter", from: Quantified, made_at: None }
-`lose` CapabilityLeak { cap: "Desk", from: Quantified, made_at: None }
-`t` CapabilityLeak { cap: "t", from: Call("Main.asked"), made_at: Some(Span { module: Idx::<ModuleData>(0), range: 1419..1424 }) }
+`t` CapabilityLeak { cap: "t", from: Call("Main.asked"), made_at: Some(Span { module: Idx::<ModuleData>(0), range: 1270..1275 }) }

@@ -1,0 +1,33 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/effects.rs
+expression: "render(&analysis.diagnostics, &analysis.sources, false)"
+---
+error[E4411]: an error cannot hold a capability: `use Counter`
+   ╭─[ src/main.emel:7:14 ]
+   │
+ 7 │ error Bad(c: use Counter)
+   │              ─────┬─────  
+   │                   ╰─────── 
+───╯
+   = help: return the capability as a value, for example in an enum
+
+error[E4411]: an error cannot hold a capability: `Task[Int]`
+   ╭─[ src/main.emel:9:15 ]
+   │
+ 9 │ error Leak(f: Task[Int])
+   │               ────┬────  
+   │                   ╰────── 
+───╯
+   = help: return the capability as a value, for example in an enum
+
+error[E4411]: an error cannot hold a capability: `use Counter`
+    ╭─[ src/main.emel:13:15 ]
+    │
+ 13 │ error Wrap(b: Box)
+    │               ─┬─  
+    │                ╰─── 
+────╯
+   = note: `Box` holds `use Counter`
+   = help: return the capability as a value, for example in an enum
+
+3 errors

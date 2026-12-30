@@ -64,23 +64,13 @@ impl<'m> Builder<'m> {
 
     fn host_type_error(&mut self, f: &Function, ty: TypeId) {
         let name = emela_lir::core_ty(self.core(), ty);
-        let kind = if matches!(self.core().ty(ty), Type::Fn(_)) {
-            WasmErrorKind::Callback
-        } else {
-            WasmErrorKind::Unsupported
-        };
-        let message = if kind == WasmErrorKind::Callback {
-            format!(
-                "external function `{}` takes a callback, which target `wasm` does not support yet",
-                f.name
-            )
-        } else {
+        self.errors.push(WasmError::new(
+            WasmErrorKind::Unsupported,
             format!(
                 "external function `{}` uses the type {name}, which cannot cross to WASM",
                 f.name
-            )
-        };
-        self.errors.push(WasmError::new(kind, message));
+            ),
+        ));
     }
 
     pub(super) fn external_stub(&mut self, _id: FnId, f: &Function) -> WasmFunction {

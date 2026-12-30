@@ -103,8 +103,6 @@ pub struct Error {
 pub enum ErrorKind {
     /// A feature the target does not support yet.
     Unsupported,
-    /// An external function reachable from the entry takes or returns a callback (E5201).
-    Callback,
     /// An external function or export takes or returns a boundary type the target rejects (E5204).
     BoundaryType,
     /// A bug in the compiler (the IR failed a verifier, ...).

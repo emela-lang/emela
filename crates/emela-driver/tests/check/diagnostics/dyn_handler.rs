@@ -827,6 +827,36 @@ fn g() -> Int fails Boom { with r = HBx(1) { r.read() } }
     );
 }
 
+/// The reverse of [`colon_before_the_effects`]: `->` in place of the `:` of a `handler`.
+#[test]
+fn arrow_before_the_effects() {
+    check(
+        r#"handler HAx -> Reader { fn read() { 1 } }
+handler HBx(n: Int) -> Reader + Logger {
+  init(n: Int) { Self(n: n) }
+  fn read() { self.n }
+  fn info(_) { () }
+}
+effect HCx {
+  handler Same -> Reader
+  suspend handler Wait(path: String) -> Reader fails Boom
+}
+fn f() -> Int { with r = HAx { r.read() } }
+fn g() -> Int { with r = HBx(1) { r.read() } }
+"#,
+        r#"
+1:13 error[E1101]: expected `:`
+= help: write `:` instead of `->`; only a `dyn handler` is written with `->`
+2:21 error[E1101]: expected `:`
+= help: write `:` instead of `->`; only a `dyn handler` is written with `->`
+8:16 error[E1101]: expected `:`
+= help: write `:` instead of `->`; only a `dyn handler` is written with `->`
+9:38 error[E1101]: expected `:`
+= help: write `:` instead of `->`; only a `dyn handler` is written with `->`
+"#,
+    );
+}
+
 /// E4303: a member that is not `suspend` cannot wait in its setup or its `release`.
 #[test]
 fn waiting_members() {

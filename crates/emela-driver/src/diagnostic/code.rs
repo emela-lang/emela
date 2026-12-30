@@ -242,17 +242,21 @@ pub const CAPABILITY_ON_SET: &str = "E4408";
 pub const JOIN_THROUGH_CAPABILITY: &str = "E4409";
 /// `[effect.use]`: `use E` is a type and cannot be written as an expression.
 pub const USE_EXPRESSION: &str = "E4410";
+/// `[error.decl]`: the type of a field of an error holds a capability.
+pub const CAPABILITY_IN_ERROR: &str = "E4411";
 
 // E50xx: `@external`
 pub const MISSING_EXTERNAL_TARGET: &str = "E5001";
 pub const EXTERNAL_USES: &str = "E5002";
-pub const CALLBACK_EFFECT: &str = "E5003";
-pub const BORROWED_POSITION: &str = "E5004";
+// E5003 (the R of a callback) and E5004 (`@borrowed` in a wrong position) are retired. Their numbers
+// are not reused (`[diag]`).
+/// `[ext.boundary]`, `[ext.decl]`: a type in the declaration of an external function, or given to a
+/// type parameter of one, that is not a boundary type.
+pub const NOT_BOUNDARY_EXTERNAL: &str = "E5006";
 /// `[ext.decl]`: `uses {}` on an external function that is not a `suspend fn`, until the minor
 /// version after the one that adds `Io`.
 pub const EXTERNAL_USES_NOTHING: &str = "W5001";
-/// `[ext.boundary]`: `@borrowed` on a parameter of function type of a pure fn.
-pub const BORROWED_ON_PURE: &str = "W5002";
+// W5002 (`@borrowed` on a parameter of a pure fn) is retired. Its number is not reused (`[diag]`).
 
 // E51xx: `@export` and `@entry`
 pub const NOT_BOUNDARY_EXPORT: &str = "E5101";
@@ -262,7 +266,7 @@ pub const NOT_ENTRY_ADAPTER: &str = "E5104";
 pub const ENTRY_MISMATCH: &str = "E5105";
 
 // E52xx: restrictions of a build target
-pub const CALLBACK_EXTERNAL: &str = "E5201";
+// E5201 (a callback on the native target) is retired. Its number is not reused (`[diag]`).
 pub const SUSPENDING_EXPORT: &str = "E5202";
 pub const HTTP_SERVICE_ON_C: &str = "E5203";
 pub const BOUNDARY_TYPE_ON_C: &str = "E5204";

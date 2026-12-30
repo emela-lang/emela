@@ -21,7 +21,7 @@ with Audit by PrintLog: init [Audit by PrintLog]
 with PrintLog, Audit by Log: init [PrintLog, Audit <- Log]
 with Other by Audit: init [Other <- Audit]
 `c()` unhandled effects Debug (Main)
-`ticks` NotImmediate { effects: ["Ticks"], sets: [], required: Bound { param: "R", callee: "ticks" } }
+`ticks` NotImmediate { effects: ["Ticks"], sets: [], required: SetBound { param: "R", callee: "ticks" } }
 --- R
 {     other <- Other     other.log(msg)   }: Other
 other.log(msg): Other

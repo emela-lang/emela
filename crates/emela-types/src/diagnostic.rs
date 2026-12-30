@@ -3,7 +3,7 @@
 //!
 //! The driver decides the wording and error codes; this module only holds the contents.
 
-use emela_resolve::hir::{DefId, MemberKind, Program, PureForm, Span};
+use emela_resolve::hir::{DefId, MemberKind, Program, Span};
 use smol_str::SmolStr;
 
 use crate::infer::TypeError;
@@ -32,6 +32,14 @@ pub enum DiagnosticKind {
         function: SmolStr,
         ty: SmolStr,
         ret: bool,
+    },
+    /// E5006. A type in the declaration of the external function `function`, or one given to a type
+    /// parameter of it, is not a boundary type (`[ext.boundary]`, `[ext.decl]`).
+    NotBoundaryExternal {
+        function: SmolStr,
+        ty: SmolStr,
+        place: BoundaryPlace,
+        what: NonBoundary,
     },
     /// E4301. An `@export` fn whose E is not empty (`[ext.export]`).
     ExportFails { function: SmolStr, errors: SmolStr },
@@ -479,9 +487,6 @@ pub enum DiagnosticKind {
     /// `uses {}` on an external function that is not a `suspend fn`, which declares a pure fn
     /// (W5001, `[ext.decl]`). At the clause.
     ExternalUsesNothing,
-    /// `@borrowed` on a parameter of function type of a pure fn (W5002, `[ext.boundary]`): the
-    /// callback has no capability in its R.
-    BorrowedOnPure { function: SmolStr, form: PureForm },
     /// An effect declared in source without operations (E4010, `[effect.decl]`). At the name.
     EffectWithoutOps { effect: SmolStr },
     /// The body of an implementation of a non-suspend operation contains a call that may suspend
@@ -521,7 +526,7 @@ pub enum DiagnosticKind {
     NotImmediate {
         effects: Vec<SmolStr>,
         sets: Vec<SmolStr>,
-        required: ImmediateSource,
+        required: SetBound,
     },
     /// An effect set required to be `Pure` has elements that are not host kinds (E4302,
     /// `[type.effect-bound]`): `effects`, the capabilities `caps`, and `sets`, set type parameters
@@ -530,23 +535,8 @@ pub enum DiagnosticKind {
         effects: Vec<SmolStr>,
         caps: Vec<SmolStr>,
         sets: Vec<SmolStr>,
-        required: PureSource,
+        required: SetBound,
     },
-    /// The R of a callback passed to or returned from an external function contains effects
-    /// (E5003, `[ext.boundary]`): the host calls it without handlers. `callee` is the external
-    /// function, `None` at the declaration. `first` is the first of the effects with its type
-    /// arguments, for the help, which binds its capability (`[effect.with]`). `externals` names the modules whose External is among `effects` (`Log` for `Log.External`): only a
-    /// handler of that module can give the callback to the host (`[effect.external]`).
-    CallbackEffects {
-        effects: Vec<SmolStr>,
-        callee: Option<SmolStr>,
-        first: SmolStr,
-        externals: Vec<SmolStr>,
-    },
-    /// The R of a callback passed to an external function contains capabilities, and the
-    /// parameter is not `@borrowed` (E5003, `[ext.boundary]`): the host may call it after their
-    /// withs have ended.
-    CallbackCapabilities { caps: Vec<SmolStr>, callee: SmolStr },
     /// E3002. The solution of the set variable `var` contains the set itself, in a type argument
     /// of one of its elements: `A = fn() -> Bool uses { Sink[A] }` has no finite type. `set` is
     /// the solution, with the inner occurrence left as `var`; `effects` is whether it is an
@@ -556,12 +546,9 @@ pub enum DiagnosticKind {
         set: crate::ty::Row,
         effects: bool,
     },
-    /// `@borrowed` on something other than a parameter of function type of an external function
-    /// (E5004, `[ext.boundary]`).
-    BorrowedPosition,
-    /// A capability leaves what made it (E4405, `[effect.escape]`): the value or the error type
-    /// of a `with` body, or the R of the `with`, contains it, or it goes into a type fixed
-    /// outside. `cap` is how the language server names it; `made_at` is where it is made.
+    /// A capability leaves what made it (E4405, `[effect.escape]`): the value of a `with` body, or
+    /// the R of the `with`, contains it, or it goes into a type fixed outside. `cap` is how the
+    /// language server names it; `made_at` is where it is made.
     CapabilityLeak {
         cap: SmolStr,
         from: LeakFrom,
@@ -575,6 +562,13 @@ pub enum DiagnosticKind {
     /// another effect than the operation's own (E4406, `[effect.handler]`). `ty` is what is
     /// written there (`use Conn`).
     CapabilityInOpResult { op: SmolStr, ty: SmolStr },
+    /// The type of a field of an error holds a capability (E4411, `[error.decl]`). `ty` is the
+    /// capability type or the capability-bound type (`use Counter`, `Task[Int]`), and `through` the
+    /// type or enum that the field holds it through.
+    CapabilityInError {
+        ty: SmolStr,
+        through: Option<SmolStr>,
+    },
     /// The operation `op` that waits for a capability-bound value (`join` of Tasks), called through
     /// a capability rather than on the value (E4409, `[task.group]`).
     /// `ty` is the type of the value.
@@ -719,15 +713,6 @@ pub enum OpenedThrough {
     Expr,
 }
 
-/// What required `Immediate` ([`DiagnosticKind::NotImmediate`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ImmediateSource {
-    /// A bound `R: Immediate` on type parameter `param` of `callee`.
-    Bound { param: SmolStr, callee: SmolStr },
-    /// A callback passed to an external function (spec 9.5).
-    ExternalCallback { callee: SmolStr },
-}
-
 /// A bound item that provides an effect only through its capability ([`DiagnosticKind::UnhandledEffects`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoundItem {
@@ -789,15 +774,41 @@ pub enum IoSource {
     Call,
 }
 
-/// What required an effect set to be `Pure` (`[type.effect-bound]`).
+/// The set type parameter `param` of `callee`, whose bound, written or inferred, requires an
+/// effect set to be `Immediate` or `Pure` ([`DiagnosticKind::NotImmediate`],
+/// [`DiagnosticKind::NotPure`], `[type.effect-bound]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PureSource {
-    /// The type parameter `param` of `callee`, written or inferred with `: Pure`.
-    Bound { param: SmolStr, callee: SmolStr },
-    /// A callback passed to the pure fn `callee`.
-    Callback { callee: SmolStr, form: PureForm },
-    /// A uses clause written in a parameter type of the pure fn `callee`.
-    Declared { callee: SmolStr, form: PureForm },
+pub struct SetBound {
+    pub param: SmolStr,
+    pub callee: SmolStr,
+}
+
+/// Where a type that is not a boundary type is ([`DiagnosticKind::NotBoundaryExternal`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BoundaryPlace {
+    /// The type of a parameter in the declaration.
+    Param,
+    /// The return type in the declaration.
+    Return,
+    /// Given to the type parameter named, at a reference.
+    TypeParam(SmolStr),
+}
+
+/// What a type that is not a boundary type is, which decides the message and the help
+/// ([`DiagnosticKind::NotBoundaryExternal`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NonBoundary {
+    Function,
+    /// A type parameter written in the definition with the reference.
+    TypeParam,
+    /// A type parameter that generalization made of the definition with the reference. Nothing in
+    /// the source has its name.
+    GeneralizedParam,
+    /// `Self` in a trait.
+    SelfParam,
+    /// A type that inference does not determine, or an Array of one.
+    Undetermined,
+    Other,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -875,7 +886,6 @@ impl DiagnosticKind {
                 | DiagnosticKind::MainValueDiscarded { .. }
                 | DiagnosticKind::UnusedTypeParam { .. }
                 | DiagnosticKind::ExternalUsesNothing
-                | DiagnosticKind::BorrowedOnPure { .. }
         )
     }
 }
@@ -904,7 +914,7 @@ pub enum LeakFrom {
     /// An operation, the init or the release of the handler whose `self` it is.
     Handler(SmolStr),
     /// A function placed at a quantified function type, which receives the capability and returns
-    /// it, or fails with it.
+    /// it.
     Quantified,
     /// The same, when the capability goes into a type fixed outside the function: the function puts
     /// it in a value outside, or the function is bound to a name outside, and its parameter has the

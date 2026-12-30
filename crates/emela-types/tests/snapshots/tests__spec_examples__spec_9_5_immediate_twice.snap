@@ -1,0 +1,7 @@
+---
+source: crates/emela-types/tests/spec_examples.rs
+expression: "render_bodies(r#\"\nfn twice[R: Immediate](f: fn() -> () uses { R }) -> () uses { R } {\n  f()\n  f()\n}\n\nfn callers() { twice(|| ()) }  # 補\n\"#)"
+---
+twice: ∀ R: Immediate, E(f). fn(fn() -> () fails E(f) uses { R }) -> () fails E(f) uses { R }
+  f: fn() -> () fails '1 uses { '0 }
+callers: fn() -> ()

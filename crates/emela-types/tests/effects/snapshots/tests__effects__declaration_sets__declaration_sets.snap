@@ -26,7 +26,7 @@ handler MemDb: use {}
 `Int` SetArgMismatch { param: "E", ty: "Handler", effects: false, found: "type `Int`" }
 `NotFound` SetArgMismatch { param: "R", ty: "Handler", effects: true, found: "error `NotFound`" }
 `Db` EffectAsType { name: "Db" }
-`Ticker` NotImmediate { effects: ["Clock"], sets: [], required: Bound { param: "R", callee: "Ticker" } }
+`Ticker` NotImmediate { effects: ["Clock"], sets: [], required: SetBound { param: "R", callee: "Ticker" } }
 --- R
 {     db <- Db     body = db.query(req.path)     Response(body:)   }: Db
 db.query(req.path): Db

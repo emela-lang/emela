@@ -29,6 +29,8 @@ pub(crate) enum Event {
         code: DiagnosticCode,
         message: String,
     },
+    /// The help of the last `Error`.
+    Help(&'static str),
     /// The start of a node whose kind is not decided yet, or that was abandoned.
     Tombstone,
 }
@@ -331,6 +333,19 @@ impl<'t> Parser<'t> {
             code,
             message: message.into(),
         });
+    }
+
+    /// Reports the token here, which stands in place of `kind`, with `help`, and wraps it in ERROR,
+    /// so that what follows `kind` can still be read.
+    pub(crate) fn replace(&mut self, kind: SyntaxKind, help: &'static str) {
+        self.error(
+            DiagnosticCode::ExpectedToken,
+            format!("expected {}", kind.describe()),
+        );
+        self.events.push(Event::Help(help));
+        let m = self.start();
+        self.bump();
+        m.complete(self, SyntaxKind::ERROR);
     }
 
     /// Reports a diagnostic, and unless the next token is in `recovery`, wraps one token in ERROR

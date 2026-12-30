@@ -234,42 +234,6 @@ fn main() {
     );
 }
 
-#[test]
-fn callbacks_are_rejected() {
-    let main = r##"@external(c, "take")
-pure fn take(f: fn(Int) -> Int) -> ()
-
-fn main() { take(|x| x) }
-"##;
-    let (analysis, _) = run_c("callback", main, &mut CoreC::default());
-    assert_eq!(
-        codes(&analysis),
-        [(
-            Some("E5201"),
-            "external function `take` takes a callback, which target `native` does not support yet"
-        )]
-    );
-}
-
-/// An exported fn with a callback is not supported on C yet; it is not E5201, which is about
-/// external functions (`[target.native.export]`).
-#[test]
-fn exported_callbacks_are_rejected() {
-    let main = r##"@export(c, "apply")
-fn apply(x: Int, f: fn(Int) -> Int fails {} uses {}) -> Int { f(x) }
-
-fn main() {}
-"##;
-    let (analysis, _) = run_c("export-callback", main, &mut CoreC::default());
-    assert_eq!(
-        codes(&analysis),
-        [(
-            None,
-            "exported function `apply` takes a callback, which target `native` does not support yet"
-        )]
-    );
-}
-
 /// `[ext.boundary]`: the native target does not support Array at the boundary yet either. An external
 /// function reachable from the entry, or an exported fn, that takes or returns a type that is an
 /// Array (of any element type, Bytes and nested arrays included) is E5204.

@@ -154,12 +154,18 @@ impl BodyInfer<'_> {
     }
 }
 
-fn without_set_vars(ty: &Ty) -> Ty {
-    let ty = ty.map_children(without_set_vars);
+/// `ty` with the set variables left out of its function types' E and R, for messages.
+pub(super) fn without_set_vars(ty: &Ty) -> Ty {
+    without_sets(ty, &|e| matches!(e, RowElem::Var(_)))
+}
+
+/// `ty` with the elements for which `hidden` holds left out of its function types' E and R.
+pub(crate) fn without_sets(ty: &Ty, hidden: &dyn Fn(&RowElem) -> bool) -> Ty {
+    let ty = ty.map_children(|child| without_sets(child, hidden));
     match ty {
         Ty::Fn(mut f) => {
             let keep = |e: &RowElem| match e {
-                RowElem::Var(_) => Row::empty(),
+                e if hidden(e) => Row::empty(),
                 e => Row::from_elems([e.clone()]),
             };
             f.fails = f.fails.flat_map(keep);
@@ -171,7 +177,7 @@ fn without_set_vars(ty: &Ty) -> Ty {
 }
 
 /// Whether `ty` mentions the type parameter `Ty::Bound(index)`.
-fn mentions_bound(ty: &Ty, index: u32) -> bool {
+pub(super) fn mentions_bound(ty: &Ty, index: u32) -> bool {
     if let Ty::Bound(i) = ty {
         return *i == index;
     }

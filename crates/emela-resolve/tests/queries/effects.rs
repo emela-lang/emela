@@ -302,24 +302,6 @@ fn f() { (use Files).Open("a") }
     );
 }
 
-/// The span identifying the borrowed callback is needed to check the
-/// effect boundary (`[ext.boundary]`).
-#[test]
-fn borrowed_annotation_belongs_to_one_parameter() {
-    let src = "@external(js, \"run\")\nfn run(@other n: Int, @borrowed f: fn(Int) -> ()) -> ()\n";
-    let p = program(src);
-    let Some(Item::Fn(run)) = p.item(def_named(&p, "run", DefKind::Fn)) else {
-        panic!("expected the run function");
-    };
-    let annotations: Vec<_> = run
-        .sig
-        .params
-        .iter()
-        .map(|param| param.borrowed.map(|span| &src[span.range]))
-        .collect();
-    assert_eq!(annotations, [None, Some("@borrowed")]);
-}
-
 #[test]
 fn a_source_effect_named_io_is_not_provided_by_the_host() {
     use emela_resolve::hir::DefModule;

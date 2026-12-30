@@ -1770,3 +1770,43 @@ __attribute__((constructor)) static void check_handles(void) {
     assert_eq!(run.stdout, "1 1\n");
     assert!(run.stderr.is_empty(), "{run:?}");
 }
+
+/// `dbg` shows a value of an `@external type` as `<external Name>`, whatever its type arguments
+/// are, and nothing of the pointer (`[trait.builtin]`).
+#[test]
+fn dbg_shows_the_name_of_a_host_type() {
+    let src = r#"@external
+type Handle
+
+@external
+type Row[A]
+
+@external(c, "emela_test_handle")
+pure fn handle() -> Handle
+
+@external(c, "emela_test_row")
+pure fn row() -> Row[Int]
+
+fn main() {
+  _ = dbg(handle())
+  _ = dbg([Some(row())])
+}
+"#;
+    let mut out = common::to_c_built(src).unwrap_or_else(|e| panic!("{e:#?}"));
+    if cc().is_none() {
+        return;
+    }
+    out.main.push_str(
+        r#"
+static int emela_test_object;
+void *emela_test_handle(void) { return &emela_test_object; }
+void *emela_test_row(void) { return &emela_test_object; }
+"#,
+    );
+    let run = build_and_run(&out_dir("dbg-host-types"), &out, &["-O0"]);
+    assert_eq!(
+        (run.code, run.stderr.as_str()),
+        (0, "<external Handle>\n[Some(<external Row>)]\n"),
+        "{run:?}"
+    );
+}

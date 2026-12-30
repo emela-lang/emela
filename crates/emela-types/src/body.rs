@@ -31,6 +31,7 @@ use crate::exhaustiveness::{Witness, check_match};
 use crate::infer::{InferCtx, Origin, SetKind, TypeError, TypeErrorKind};
 
 mod args;
+mod boundary;
 mod calls;
 mod capabilities;
 mod delegations;
@@ -49,6 +50,7 @@ mod operators;
 mod patterns;
 mod pure;
 mod refs;
+pub(crate) use refs::without_sets;
 mod suspend;
 mod with;
 
@@ -421,7 +423,7 @@ pub(crate) struct BodyInfer<'a> {
     /// `with` expressions → per item, the capability-set arguments passed to a parameterized layer.
     with_layer_caps: SparseMap<ExprId, Vec<Vec<Row>>>,
     /// Effect sets required to be `Immediate` (`body/suspend.rs`).
-    immediates: Vec<ImmediateObligation>,
+    immediates: Vec<SetObligation>,
     /// Types required to satisfy a trait by the constraints of instantiated type parameters,
     /// checked once the group's types are settled ([`Self::check_traits`]).
     trait_obligations: Vec<TraitObligation>,
@@ -434,7 +436,9 @@ pub(crate) struct BodyInfer<'a> {
     /// Set variables that get an `Immediate` bound when generalized.
     immediate_vars: rustc_hash::FxHashSet<RowVar>,
     /// Effect sets required to be `Pure` (`body/pure.rs`).
-    pures: Vec<pure::PureObligation>,
+    pures: Vec<SetObligation>,
+    /// The types given to the type parameters of external functions (`body/boundary.rs`).
+    boundaries: Vec<boundary::BoundaryObligation>,
     /// Set variables that get a `Pure` bound when generalized.
     pure_vars: rustc_hash::FxHashSet<RowVar>,
     /// The expressions of the left sides of bindings that are no patterns, each with the
@@ -629,6 +633,7 @@ impl<'a> BodyInfer<'a> {
             self_obligations: Vec::new(),
             immediate_vars: Default::default(),
             pures: Vec::new(),
+            boundaries: Vec::new(),
             pure_vars: Default::default(),
             non_patterns: Vec::new(),
         }
@@ -1100,6 +1105,7 @@ impl<'a> BodyInfer<'a> {
             generalized_tys.push((def, tys));
         }
         self.check_items_determined(&generalized_tys);
+        self.check_boundaries(&inferred, &generalized_tys);
         let mut with_ty_args = SparseMap::default();
         for (expr, insts) in std::mem::take(&mut self.item_insts) {
             let args = insts
@@ -1550,6 +1556,7 @@ impl<'a> BodyInfer<'a> {
         if let Some(sig) = sigs.get(def) {
             let (tys, rows) = self.ctx.fresh_args(&sig.scheme.params);
             self.require_immediate(def, &sig.scheme.params, &rows, span);
+            self.require_boundary(def, &sig.scheme, &tys, span);
             self.require_traits(&sig.scheme.params, &tys, span);
             self.require_known_self(def, &sig.scheme, &tys, span);
             sig.scheme.ty.visit(&mut |t| {
@@ -2179,27 +2186,19 @@ enum FieldTy {
     NotARecord,
 }
 
-/// An effect set required to be `Immediate` (spec 9.5), checked after sets are solved
-/// (`body/suspend.rs`).
-struct ImmediateObligation {
+/// An effect set required to be `Immediate` or `Pure` (`[type.effect-bound]`), checked after sets
+/// are solved (`body/suspend.rs`, `body/pure.rs`).
+struct SetObligation {
     /// The instantiated set.
     row: Row,
     /// The span of the reference.
     span: Span,
-    /// The referenced definition (`RowElem::Bound` in `row` refers to its type parameters).
+    /// The definition being inferred (`RowElem::Bound` in `row` refers to its type parameters).
     owner: Option<DefId>,
     /// Whether the reference is in the init of the handler `owner`, where `RowElem::Bound` in
     /// `row` refers to the sets of init's parameters.
     in_init: bool,
-    source: crate::diagnostic::ImmediateSource,
-    /// For a callback of an external function: whether its parameter is `@borrowed`, so that
-    /// capabilities may be in its R (`[ext.boundary]`).
-    borrowed: bool,
-    /// For a callback of an external function: the External of the module that declares it,
-    /// which may be in its R (`[effect.external]`).
-    allowed_external: Option<DefId>,
-    /// For a callback of a pure fn, which must also be Pure (`body/pure.rs`).
-    pure: bool,
+    required: crate::diagnostic::SetBound,
 }
 
 /// A type that must satisfy a trait: the instantiation of a constrained type parameter at a

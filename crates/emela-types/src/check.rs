@@ -26,6 +26,7 @@ use crate::decl::signature::Signatures;
 use crate::decl::traits::in_core;
 use crate::diagnostic::EffectContext;
 
+pub(crate) mod boundary;
 mod const_cycle;
 pub(crate) mod entry_main;
 pub(crate) mod export;
@@ -217,6 +218,7 @@ fn check(program: &Program, options: &CheckOptions, known: Option<&KnownTypes>) 
         non_suspending_bodies,
         &mut types.diags,
     );
+    boundary::check(program, &types.ty_table, &sigs, &mut types.diags);
     crate::check::export::check(
         program,
         &types.ty_table,

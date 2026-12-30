@@ -684,11 +684,9 @@ fn leaks() -> use Db {
 }
 
 /// The diagnostics of capabilities told apart in types (`[effect.escape]`, `[effect.handler]`,
-/// `[type.rules]`, `[ext.boundary]`, `[diag.list]`): a capability that leaves the `with` that
-/// made it (E4405), a capability type in the result of an operation (E4406), `@borrowed` on a
-/// parameter that is not a callback of an external function (E5004), a value of a
-/// capability-bound type made outside a handler of its effect (E4407), and a capability in the R
-/// of a callback (E5003).
+/// `[type.rules]`, `[diag.list]`): a capability that leaves the `with` that
+/// made it (E4405), a capability type in the result of an operation (E4406), and a value of a
+/// capability-bound type made outside a handler of its effect (E4407).
 #[test]
 fn capability_identity() {
     let main = "\
@@ -704,11 +702,6 @@ handler PrimaryDb: Db {
   fn conn() { panic(\"no\") }
 }
 
-@external(js, \"setTimeout\")
-fn set_timeout(ms: Int, f: fn() -> ()) -> ()
-
-fn plain(@borrowed f: fn() -> ()) { f() }
-
 fn leaks() {
   with db = PrimaryDb {
     || db.query(\"x\")
@@ -716,19 +709,6 @@ fn leaks() {
 }
 
 fn made() -> Ticket uses { Db } { Ticket(1) }
-
-handler Late: Db {
-  fn query(q) {
-    with db = PrimaryDb {
-      set_timeout(1, || {
-        db.query(q)
-        ()
-      })
-    }
-    1
-  }
-  fn conn() { panic(\"no\") }
-}
 ";
     let analysis = check_files(
         &[("app/Pome.toml", ""), ("app/src/main.emel", main)],
@@ -738,66 +718,171 @@ handler Late: Db {
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
-/// `[effect.escape]`, `[type.rules]`: a capability that errors record leaves the `with` that made
-/// it through the type argument of its handler when the errors are raised in the functions passed
-/// at that type (E4405). It is reported once, where it first enters that type argument: here each
-/// function passed raises its error itself, so at the first function, whether the errors are of the
-/// same type or of two types in either order.
+/// `[error.decl]`: a field of an error cannot hold a capability (E4411), whether its type is a
+/// capability type, a capability-bound type, or a type that has one in a field.
 #[test]
-fn capability_through_errors_at_the_first() {
+fn capabilities_in_errors() {
     let main = "\
-type Handle(id: Int) uses Sink
+import Std.Task.{Task}
 
-error Boom(h: Handle)
-
-error Bang(h: Handle)
-
-effect Sink[A] {
-  fn make() -> Handle
-  fn put(value: A) -> Bool
+effect Counter {
+  fn next() -> Int
 }
 
-handler Ignore[A]: Sink[A] {
-  fn make() { Handle(id: 0) }
-  fn put(value) { True }
-}
+error Bad(c: use Counter)
 
-fn same() -> Bool {
-  with s = Ignore[fn() -> Never uses {}] {
-    h = s.make()
-    _ = s.put(|| fail Boom(h:))
-    s.put(|| fail Boom(h:))
-  }
-}
+error Leak(f: Task[Int])
 
-fn boom_first() -> Bool {
-  with s = Ignore[fn() -> Never uses {}] {
-    h = s.make()
-    _ = s.put(|| fail Boom(h:))
-    s.put(|| fail Bang(h:))
-  }
-}
+type Box(c: use Counter)
 
-fn bang_first() -> Bool {
-  with s = Ignore[fn() -> Never uses {}] {
-    h = s.make()
-    _ = s.put(|| fail Bang(h:))
-    s.put(|| fail Boom(h:))
-  }
-}
+error Wrap(b: Box)
+
+error Retry(f: fn(use Counter) -> Int)
 ";
     let analysis = check_files(
         &[("app/Pome.toml", ""), ("app/src/main.emel", main)],
         "app",
         &mut Typecheck::default(),
     );
-    let leaks: Vec<_> = analysis
-        .diagnostics
-        .iter()
-        .filter(|d| d.code == Some("E4405"))
-        .cloned()
-        .collect();
-    insta::assert_snapshot!(render(&leaks, &analysis.sources, false));
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// `[effect.escape]`: a capability cannot leave its with in an error, wherever the error is written
+/// in `fails`, since the declaration of the error is E4411 (`[error.decl]`): on a fn (#1066), on
+/// an operation of a handler that holds the capability (#1633), on a handler member, on the function
+/// type of a parameter and on that of a binding.
+#[test]
+fn capabilities_do_not_leave_in_errors() {
+    let counters = "\
+effect Counter {
+  fn next() -> Int
+}
+
+effect Counters {
+  handler Open(start: Int): Counter
+}
+
+handler Plain: Counters {
+  handler Open(start: Int): Counter {
+    init(start: Int) { Self(start:) }
+    release { _ = dbg(\"released\") }
+    fn next() { self.start + 1 }
+  }
+}
+
+error Bad(c: use Counter)
+
+fn main() {
+  _ = dbg(leak() escape { Bad(c:) -> c.next() })
+}
+";
+    for (place, leak) in [
+        (
+            "fn",
+            "\
+fn give(c: use Counter) -> Int fails Bad { fail Bad(c:) }
+
+fn leak() -> Int fails Bad {
+  with p = Plain {
+    with c = p.Open(1) { give(c) }
+  }
+}
+",
+        ),
+        (
+            "operation",
+            "\
+effect Try {
+  fn go() -> Int fails Bad
+}
+
+effect Tries {
+  handler Held(c: use Counter): Try
+}
+
+handler PlainTry: Tries {
+  handler Held(c: use Counter): Try {
+    init(c: use Counter) { Self(c:) }
+    fn go() { fail Bad(c: self.c) }
+  }
+}
+
+fn leak() -> Int fails Bad {
+  with p = Plain, q = PlainTry {
+    with c = p.Open(1) {
+      with t = q.Held(c) { t.go() }
+    }
+  }
+}
+",
+        ),
+        (
+            "handler member",
+            "\
+effect Try {
+  fn go() -> Int
+}
+
+effect Tries {
+  handler Held(c: use Counter): Try fails Bad
+}
+
+handler PlainTry: Tries {
+  handler Held(n: Int): Try {
+    init(c: use Counter) { if c.next() > 0 { fail Bad(c:) } else { Self(n: 0) } }
+    fn go() { self.n }
+  }
+}
+
+fn leak() -> Int fails Bad {
+  with p = Plain, q = PlainTry {
+    with c = p.Open(1) {
+      with t = q.Held(c) { t.go() }
+    }
+  }
+}
+",
+        ),
+        (
+            "parameter",
+            "\
+fn call(f: fn() -> Int fails Bad) -> Int fails Bad { f() }
+
+fn leak() -> Int fails Bad {
+  with p = Plain {
+    with c = p.Open(1) { call(|| fail Bad(c:)) }
+  }
+}
+",
+        ),
+        (
+            "binding",
+            "\
+fn leak() -> Int fails Bad {
+  with p = Plain {
+    with c = p.Open(1) {
+      f: fn() -> Int fails Bad = || fail Bad(c:)
+      f()
+    }
+  }
+}
+",
+        ),
+    ] {
+        let main = format!("{counters}\n{leak}");
+        let analysis = check_files(
+            &[("app/Pome.toml", ""), ("app/src/main.emel", &main)],
+            "app",
+            &mut Typecheck::default(),
+        );
+        let codes: Vec<_> = analysis.diagnostics.iter().map(|d| d.code).collect();
+        assert_eq!(
+            codes,
+            [Some("E4411")],
+            "{place}: {}",
+            render(&analysis.diagnostics, &analysis.sources, false)
+        );
+    }
 }
 
 /// Handler members (`[effect.decl]`, `[effect.handler]`, `[effect.with]`, `[effect.layer]`): a
@@ -1058,44 +1143,6 @@ fn main() { () }
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
-/// E5003 (`[ext.boundary]`) names the parameter of the init or of the function that has the
-/// capability.
-#[test]
-fn callback_capability_of_a_parameter() {
-    let analysis = check_files(
-        &[(
-            "home/main.emel",
-            r#"@external(js, "./each.mjs", "each")
-fn each(n: Int, f: fn(Int) -> ()) -> ()
-
-effect Log {
-  fn add(n: Int) -> ()
-}
-
-effect Op {
-  fn run() -> Int
-}
-
-handler Fill(n: Int): Op {
-  init(log: use Log) {
-    each(3, |i| log.add(i))
-    Self(n: 3)
-  }
-
-  fn run() { self.n }
-}
-
-fn passed(given: use Log) { each(3, |i| given.add(i)) }
-
-fn main() { () }
-"#,
-        )],
-        "home/main.emel",
-        &mut Typecheck::default(),
-    );
-    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
-}
-
 /// E1113 (`[grammar.lex]`): `<-` is one token. In an expression it is an error that shows the
 /// comparison; at the head of a statement, a right side that is not an effect gets the comparison
 /// built from what was written as a help.
@@ -1284,48 +1331,6 @@ fn arg(dbs: List[{dbs}]) -> () {{ () }}
     );
     let output = render(&analysis.diagnostics, &analysis.sources, false);
     assert_eq!(output, "", "{output}");
-}
-
-/// E5003 (`[ext.boundary]`): the R of a callback cannot contain an effect, since the host calls it
-/// without handlers; a callback that captures the capability of a named item can be passed.
-#[test]
-fn callback_effect_diagnostics() {
-    let analysis = check_files(
-        &[(
-            "home/main.emel",
-            r#"effect Greeter {
-  fn greet(s: String) -> String
-}
-
-handler Plain: Greeter {
-  fn greet(s) { "plain #{s}" }
-}
-
-@external(js, "./host.mjs", "later")
-pure fn later(f: fn() -> ()) -> ()
-
-@external(js, "./host.mjs", "declared")
-pure fn declared(f: fn() -> () uses { Greeter }) -> ()
-
-fn main() {
-  with Plain {
-    later(|| {
-      g <- Greeter
-      _ = g.greet("alias")
-    })
-  }
-  with g = Plain {
-    later(|| {
-      _ = g.greet("named")
-    })
-  }
-}
-"#,
-        )],
-        "home/main.emel",
-        &mut Typecheck::default(),
-    );
-    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
 /// E4410 (`[effect.use]`): `use E` written as an expression, in every form. The help names the
@@ -1811,7 +1816,7 @@ fn main() {
 
 /// `[effect.with]`: a bound item provides nothing by name. E4301 names the bound item on the way
 /// to the use by name; one of an effect or a label binds the capability that serves it. The helps
-/// of E4410, E4404 and E5003 bind the capability that provides the effect (`with x = E`), also when
+/// of E4410 and E4404 bind the capability that provides the effect (`with x = E`), also when
 /// the body of the `with` that provides it uses it by name: the item does not change those uses.
 #[test]
 fn bound_item_diagnostics() {
@@ -1831,9 +1836,6 @@ handler PrimaryDb: Db {
 handler ReplicaDb: Db {
   fn name() { "replica" }
 }
-
-@external(js, "./host.mjs", "later")
-pure fn later(f: fn() -> ()) -> ()
 
 fn write_side() -> String uses { Db } {
   db <- Db
@@ -1879,23 +1881,6 @@ fn alias_alone() -> String {
   with PrimaryDb {
     d <- Db
     "#{show({ d })} #{d.name()}"
-  }
-}
-
-fn callback_with_uses_by_name() {
-  with PrimaryDb {
-    _ = write_side()
-    later(|| {
-      _ = write_side()
-    })
-  }
-}
-
-fn callback_alone() {
-  with PrimaryDb {
-    later(|| {
-      _ = write_side()
-    })
   }
 }
 "##,
@@ -2008,12 +1993,6 @@ effect AuditLog {
 
 effect Audit of AuditLog
 
-@external(js, "./host.mjs", "later")
-pure fn later(f: fn() -> ()) -> ()
-
-@external(js, "./host.mjs", "every")
-pure fn every(f: fn() -> () uses { State[List[Int]] }) -> ()
-
 fn write() uses { AuditLog } {
   log <- AuditLog
   log.info("a")
@@ -2040,14 +2019,6 @@ fn helps() {
   }
 }
 
-fn callbacks() {
-  later(|| write())
-  later(|| {
-    state <- State[Int]
-    state.set(1)
-  })
-}
-
 fn main() {
   with log = AuditLog { log.info("a") }
 }
@@ -2064,8 +2035,7 @@ fn main() {
 /// function has the External of its module in its type: put where a pure function type is
 /// expected (a State, a parameter, the field of an error, the result of an operation) it is
 /// E4301; called outside the handlers of its module it is E4301. A handler for External is
-/// E4003, `use External` is E4402, External in the uses of an external function is E5002, and
-/// the External of another module in a callback is E5003.
+/// E4003, `use External` is E4402, and External in the uses of an external function is E5002.
 #[test]
 fn external_effect_diagnostics() {
     let mut frontend = Typecheck::default();
@@ -2077,7 +2047,7 @@ fn external_effect_diagnostics() {
                 r#"@external(js, "./h.mjs", "hostLog")
 fn host_log(s: String) -> ()
 
-## A factory of callbacks: its R is empty, and its result has the External of Log.
+## A factory of functions: its R is empty, and its result has the External of Log.
 pub fn ping() -> fn() -> () uses { External, Io } { || host_log("ping") }
 "#,
             ),
@@ -2090,12 +2060,6 @@ import Std.Task.{Task, Tasks}
 @external(js, "./h.mjs", "hostLog")
 fn host_log(s: String) -> ()
 
-@external(js, "./h.mjs", "takeBack")
-fn take_back() -> fn(String) -> ()
-
-@external(js, "./h.mjs", "register")
-fn register(f: fn() -> ()) -> ()
-
 @external(js, "./h.mjs", "marked")
 fn marked() -> () uses { External }
 
@@ -2106,7 +2070,6 @@ effect Leak {
   fn kept() -> ()
   fn carry() -> () fails Carry
   fn hand() -> fn(String) -> () fails {} uses {}
-  fn give() -> ()
 }
 
 fn keep(f: fn(String) -> () fails {} uses {}) {
@@ -2121,8 +2084,7 @@ handler Leaker: Leak {
   }
   fn kept() { keep(|s| host_log(s)) }
   fn carry() { fail Carry(f: |s| host_log(s)) }
-  fn hand() { take_back() }
-  fn give() { register(Log.ping()) }
+  fn hand() { host_log }
 }
 
 effect Spawn {
@@ -2145,8 +2107,8 @@ fn uses_external() {
   ()
 }
 
-fn returned() -> () uses {} {
-  f = take_back()
+fn by_value() -> () uses {} {
+  f = host_log
   f("outside")
 }
 
@@ -2179,9 +2141,8 @@ fn main() -> () uses { Async } {
 /// module, as is the result of a factory, to an operation and to an init; an effect and a handler
 /// of a module that call external functions are used by the handlers of another module; inside a
 /// handler, a closure passed to `List.map`, kept in a field, passed to another handler of the
-/// same module through a private effect, started as a task in a group inside the body, and
-/// passed to an external function of the module as a callback; a function returned by an
-/// external function, called in a handler; External written in the uses clause of a private fn.
+/// same module through a private effect, and started as a task in a group inside the body;
+/// External written in the uses clause of a private fn.
 #[test]
 fn external_effect_allowed() {
     let mut frontend = Typecheck::default();
@@ -2197,12 +2158,6 @@ pub fn host_log(s: String) -> ()
 
 @external(js, "./h.mjs", "fold")
 pub pure fn fold_case(s: String) -> String
-
-@external(js, "./h.mjs", "later")
-fn later(f: fn() -> ()) -> ()
-
-@external(js, "./h.mjs", "takeBack")
-fn take_back() -> fn(String) -> ()
 
 fn tagged(tag: String, msg: String) { host_log("[#{tag}] #{msg}") }
 
@@ -2223,9 +2178,6 @@ pub handler FileLog: Log {
     tagged("info", msg)
     written(msg)
     _ = List.map(["a", "b"], |s| host_log(s))
-    later(|| host_log("later"))
-    f = take_back()
-    f(msg)
   }
   release { tagged("release", "close") }
 }
@@ -2617,7 +2569,7 @@ fn main() {
 }
 
 /// The messages for Io, pure external functions and Pure (`[diag.list]`): E5005, E5002, W5001,
-/// W5002, E4301 with where Io comes from, E4302, E4304 and E3312.
+/// E4301 with where Io comes from, E4302, E4304 and E3312.
 #[test]
 fn host_side_effects() {
     let mut frontend = Typecheck::default();
@@ -2641,15 +2593,6 @@ pure fn with_uses() -> Int uses { ProcessHost }
 @external(js, "./x.mjs", "c")
 fn with_io() -> Int uses { Io }
 
-@external(js, "./x.mjs", "d")
-pure fn sort_by(@borrowed f: fn() -> Float) -> Int
-
-@external(js, "./x.mjs", "e")
-fn sort_old(@borrowed f: fn() -> Float) -> Int uses {}
-
-@external(js, "./x.mjs", "f")
-pure fn declared(f: fn() -> Int uses { Io }) -> Int
-
 fn roll() -> Float {
   with SystemRandom {
     random <- Random
@@ -2672,7 +2615,6 @@ fn pass[R](f: fn() -> Float uses { R }) -> Float uses { R } { twice(f) }
 
 fn captured(random: use Random) {
   _ = twice(|| random.float())
-  _ = sort_by(|| random.float())
 }
 
 fn on_type[A: Pure](a: A) -> A { a }
@@ -2683,8 +2625,6 @@ impl Box: Pure {}
 
 fn main() {
   _ = twice(roll)
-  _ = sort_by(roll)
-  _ = sort_old(roll)
 }
 "#,
         &mut frontend,

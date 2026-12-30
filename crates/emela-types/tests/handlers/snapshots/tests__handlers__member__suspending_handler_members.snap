@@ -9,4 +9,4 @@ g: fn() -> () uses { Slow, Quick }
   f: use ReadFile
 `clock.sleep(1)` SuspendingMemberPart { is_dyn: false, member: "Open", effect: "Quick", call: Op { effect: "Clock", op: "sleep" } }
 `clock.sleep(1)` SuspendingMemberPart { is_dyn: false, member: "Open", effect: "Quick", call: Op { effect: "Clock", op: "sleep" } }
-`on_click` NotImmediate { effects: ["Slow"], sets: [], required: Bound { param: "R", callee: "on_click" } }
+`on_click` NotImmediate { effects: ["Slow"], sets: [], required: SetBound { param: "R", callee: "on_click" } }

@@ -117,13 +117,12 @@ struct SolvingQuant {
 }
 
 /// A function type that quantifies capability sets and what met it: a function that must work for
-/// any set. What it returns and its errors are made outside what the sets are of, so they do not
-/// have the skolems (`[type.rules]`).
+/// any set. What it returns is made outside what the sets are of, so it does not have the skolems
+/// (`[type.rules]`).
 #[derive(Clone)]
 pub(crate) struct SkolemizedFn {
     pub(crate) skolems: Vec<u32>,
     pub(crate) ret: Ty,
-    pub(crate) fails: Row,
     pub(crate) span: Option<Span>,
 }
 
@@ -645,11 +644,8 @@ impl InferCtx {
     pub fn resolve_row(&mut self, row: &Row) -> Row {
         row.flat_map(|e| match e {
             RowElem::Of(ty) => match self.resolve(ty) {
-                // An error whose fields record capabilities keeps their sets in its tag
-                // (`[type.rules]`), so that it cannot leave the with that made them.
-                Ty::Named(con, args) => match self.error_tag(con) {
-                    Some(def) if args.is_empty() => Row::tag(def),
-                    Some(def) => Row::of_tag(Tag::with_args(def, args)),
+                Ty::Named(con, _) => match self.error_tag(con) {
+                    Some(def) => Row::tag(def),
                     None => Row::empty(),
                 },
                 ty @ (Ty::Bound(_) | Ty::Var(_)) => Row::from_elems([RowElem::Of(ty)]),
@@ -1156,7 +1152,6 @@ impl InferCtx {
             self.skolemized.push(SkolemizedFn {
                 skolems,
                 ret: f.ret.clone(),
-                fails: f.fails.clone(),
                 span: self.origin.0,
             });
         }
@@ -1464,7 +1459,11 @@ fn collect_row_vars(ty: &Ty, out: &mut Vec<(RowVar, SetKind)>) {
     ty.for_each_child(|child| collect_row_vars(child, out));
 }
 
-fn replace_vars(ty: &Ty, map: &FxHashMap<TyVar, u32>, rows: &FxHashMap<RowVar, u32>) -> Ty {
+pub(crate) fn replace_vars(
+    ty: &Ty,
+    map: &FxHashMap<TyVar, u32>,
+    rows: &FxHashMap<RowVar, u32>,
+) -> Ty {
     let replace_row = |row: &Row| {
         row.flat_map(|e| match e {
             RowElem::Var(v) => match rows.get(v) {

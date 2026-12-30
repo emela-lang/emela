@@ -636,7 +636,8 @@ pub struct EnumDef {
     /// represent it so the error can be identified at run time.
     pub error: bool,
     /// Whether it is an `@external type` (spec 12.3): an opaque host value with no constructors,
-    /// which Emela only passes around (`Std.Task.Task` is one too, made by the runtime). Backends
+    /// which Emela only passes around. `Std.Task.Task` is marked too: it is made by the runtime,
+    /// and keeps the constructor of the scheduler, which a program does not see. Backends
     /// represent its values as host handles. An enum without constructors that is not external
     /// has no values.
     pub external: bool,
@@ -653,6 +654,21 @@ impl EnumDef {
     /// by value, or store it inline in an array) or share it (as static data).
     pub fn is_mutable(&self) -> bool {
         self.variants.iter().any(|v| !v.mutable.is_empty())
+    }
+
+    /// How the debug display shows every value of an [`external`](Self::external) type
+    /// (`[trait.builtin]`): `<external Name>` for a host value, and `<task>` for a `Std.Task.Task`,
+    /// the only one with a constructor. `None` for other types.
+    pub fn external_display(&self) -> Option<String> {
+        if !self.external {
+            return None;
+        }
+        if !self.variants.is_empty() {
+            return Some("<task>".to_owned());
+        }
+        // Without the module that the IR name starts with.
+        let name = self.name.rsplit('.').next().unwrap_or_default();
+        Some(format!("<external {name}>"))
     }
 
     /// Prelude's `enum Option[A] { Some(A), None }`. `a` is `Type::Param(0)`.
