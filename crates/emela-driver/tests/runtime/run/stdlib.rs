@@ -563,6 +563,34 @@ fn main() {
 }
 
 #[test]
+fn shape_pattern_and_format_take_a_text_argument() {
+    // #1656: `[api.std.shape]` names the second parameter of `pattern` and `format`
+    // `text`, as for `description`; calling them with `text:` must type-check (E3103 otherwise).
+    let output = run_source(
+        "shape-text",
+        r##"import Std.Console.{Console, SystemConsole}
+import Std.Shape
+
+fn main() {
+  with SystemConsole {
+    c <- Console
+    pattern = Shape.pattern(Shape.String, text: "[0-9]+")
+    form = Shape.format(Shape.String, text: "date-time")
+    described = Shape.description(Shape.String, text: "a number")
+    c.print_line(if Option.is_some(Shape.note(pattern, "pattern")) { "pattern ok" } else { "pattern bad" })
+    c.print_line(if Option.is_some(Shape.note(form, "format")) { "format ok" } else { "format bad" })
+    c.print_line(if Option.is_some(Shape.note(described, "description")) { "description ok" } else { "description bad" })
+  }
+}
+"##,
+    );
+    assert_eq!(
+        (output.code, text(&output.stdout), text(&output.stderr)),
+        (0, "pattern ok\nformat ok\ndescription ok\n", "")
+    );
+}
+
+#[test]
 fn test_http_answers_from_the_test_server() {
     // The bundled TestHttp decides responses by passing the request and its attempt number (from
     // 0) to the respond of State[TestServer]; `None` becomes ConnectionFailed. Sent requests are
