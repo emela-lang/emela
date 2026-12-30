@@ -2,6 +2,10 @@
 
 This is the record of changes to the specification. New entries are added at the top. Each entry names the sections it changed. A number without a repository (`#1034`) is a pull request of emela-lang/emela, where the specification was kept until 2026-12; later entries name the pull request of emela-lang/spec.
 
+## 2026-12-30 (An error does not hold a capability)
+
+- `[error.decl]`, `[effect.use]`, `[effect.escape]`, `[type.rules]`, `[diag.list]`: The type of a field of an error cannot hold a capability type or a capability-bound type. A capability then has no way out of its with in an error, and the check is at the declaration of the error. Adopted in the proposal `error-capabilities` (emela-lang/spec#151).
+
 ## 2026-12-30 (A type given to an external function is determined)
 
 - `[ext.decl]`, `[diag.list]`: A type variable that is still undetermined after inference is not a boundary type, so giving one to a type parameter of an external function is a compile error (E5006) that asks for a type annotation. The help of E5006 also changes in two forms where it could not be followed: a type parameter made by generalization, and `Self` in a trait. Adopted in the proposal `undetermined-boundary-type` (emela-lang/spec#180).
