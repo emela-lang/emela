@@ -1,3 +1,6 @@
+exit: 0
+--- stdout
+--- stderr
 "streams open"
 "slow open"
 "quick open"

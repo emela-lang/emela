@@ -1409,7 +1409,7 @@ fn count(fs: use Files) -> Int fails Boom {
     }
     // `provide` is a word of the body of a `dyn handler`, and only effects follow `->`.
     for (version, (old, new, has, has_not)) in [
-        ("  provide {", "  ~\n  provide {", "provide", "Never"),
+        ("  provide {", "  ~\n  provide {", "provide", "Fixed"),
         ("r.read(1)", "~", "r", "provide"),
         (") -> Files {", ") -> ~ {", "Files", "Int"),
         ("handler Fixed: Reader", "handler Fixed: ~", "Reader", "Int"),

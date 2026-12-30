@@ -1,3 +1,5 @@
+exit: 0
+--- stdout
 open a
 close [a]
 refused 0
@@ -57,3 +59,4 @@ close [audit]
 open defect
 close [defect]
 defect
+--- stderr

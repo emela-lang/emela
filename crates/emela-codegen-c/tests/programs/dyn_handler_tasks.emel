@@ -75,7 +75,7 @@ dyn handler Worker(fails_at: Int) -> Mail {
       }
     })
     provide {
-      fn send(msg) { _ = sent.try_offer(msg) escape { QueueClosed -> False } }
+      fn send(msg) { _ = sent.try_offer(msg) }
       fn flush() { done.take() escape { QueueClosed -> 0 } }
       release { say("mail closed") }
     }
