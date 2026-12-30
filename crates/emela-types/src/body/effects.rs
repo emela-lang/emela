@@ -876,7 +876,8 @@ impl BodyInfer<'_> {
     /// W4201 for the items `X by S` of the `with` `expr` whose X neither the body nor the
     /// requirements of another item have (`[effect.label]`). An item that a later one overrides
     /// counts by its X as the others do. Only when the body's R has no hidden set
-    /// (`f()` with `f`'s R a set parameter), which may have X.
+    /// (`f()` with `f`'s R a set parameter), which may have X, and no effect with a type argument
+    /// that is an error (`State[]`), which may be X.
     fn unused_providers(
         &mut self,
         expr: ExprId,
@@ -884,8 +885,11 @@ impl BodyInfer<'_> {
         deps: &[Row],
         body: &Row,
     ) {
-        let hidden =
-            |e: &RowElem| matches!(e, RowElem::Var(_) | RowElem::Bound(_)) || is_quantified(e);
+        let hidden = |e: &RowElem| match e {
+            RowElem::Var(_) | RowElem::Bound(_) => true,
+            RowElem::Tag(tag) if tag.args.iter().any(|a| matches!(a, Ty::Error)) => true,
+            _ => is_quantified(e),
+        };
         if body.elems().iter().any(hidden) {
             return;
         }

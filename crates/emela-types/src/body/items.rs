@@ -27,6 +27,7 @@ use smol_str::SmolStr;
 
 use super::BodyInfer;
 use crate::decl::layer::{ArgsSource, Entry, Insts, Served, Supplier};
+use crate::decl::lower::has_missing_arg;
 use crate::diagnostic::{Diagnostic, DiagnosticKind, HandlerArgsReason};
 use crate::ty::{Row, RowElem, Tag, Ty, TyVar};
 
@@ -86,14 +87,16 @@ impl BodyInfer<'_> {
             return ItemInst::default();
         }
         if written.len() != params.len() && !written.is_empty() {
-            self.diags.push(Diagnostic {
-                span: Some(span),
-                kind: DiagnosticKind::WrongTypeArgCount {
-                    name: program.defs[def].name.clone(),
-                    expected: params.len(),
-                    found: written.len(),
-                },
-            });
+            if !has_missing_arg(program, written) {
+                self.diags.push(Diagnostic {
+                    span: Some(span),
+                    kind: DiagnosticKind::WrongTypeArgCount {
+                        name: program.defs[def].name.clone(),
+                        expected: params.len(),
+                        found: written.len(),
+                    },
+                });
+            }
             for (i, &t) in written.iter().enumerate() {
                 if self.ty_table.set_kind(def, i).is_none()
                     && !matches!(

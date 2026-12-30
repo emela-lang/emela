@@ -21,6 +21,7 @@
 //!   `:`, with the form to write (E1101, `[grammar.expr]`).
 //! - Report `by` after a named item of a `with`, and `default` after the declaration of a label
 //!   (E1101, `[effect.label]`), with the form to write.
+//! - Report brackets of type parameters or type arguments with nothing in them (E1101, E1102).
 
 use rowan::{TextRange, TextSize};
 
@@ -402,6 +403,7 @@ fn walk(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
             }
             return;
         }
+        TYPE_PARAM_LIST | TYPE_ARG_LIST => empty_type_list(node, out),
         LOOP_PARAM => loop_param(node, out),
         WITH_BIND => named_by_item(node, out),
         EFFECT_LABEL => label_default(node, out),
@@ -422,6 +424,34 @@ fn walk(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
     for child in node.children() {
         walk(&child, out);
     }
+}
+
+/// Brackets hold at least one type parameter (E1101, `[grammar.decl]`) or type argument (E1102,
+/// `[grammar.type]`). The parser reads an empty `[]` as a list without elements. The diagnostic is
+/// at the `]`, where the element is expected; without a `]`, the missing `]` is the only one, and
+/// the parser reports the element that is missing before a comma (`[,]`).
+///
+/// Not where the brackets themselves cannot be written, which has its own diagnostic: after the
+/// name of a local fn (E1213) and in an initial value of a loop expression (an ERROR node, E1101).
+fn empty_type_list(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
+    if node.first_child().is_some()
+        || has_token(node, COMMA)
+        || node
+            .parent()
+            .is_some_and(|p| matches!(p.kind(), LOCAL_FN | ERROR))
+    {
+        return;
+    }
+    let Some(close) = node.last_token().filter(|t| t.kind() == R_BRACK) else {
+        return;
+    };
+    let (code, message) = if node.kind() == TYPE_PARAM_LIST {
+        let code = DiagnosticCode::ExpectedToken;
+        (code, "expected type parameter name")
+    } else {
+        (DiagnosticCode::ExpectedNode, "expected type")
+    };
+    error(out, close.text_range(), code, message);
 }
 
 /// E1101 for an element of the parentheses of a loop expression that the parser read without a

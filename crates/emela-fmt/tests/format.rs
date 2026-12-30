@@ -109,6 +109,10 @@ fn 構文エラーがあれば整形しない() {
         format("fn f(x: Int) -> Int\n"),
         Err(FormatError::Syntax(_))
     ));
+    // An empty `[]` is a syntax error (`[grammar.decl]`, `[grammar.type]`).
+    for src in ["fn f[]() {}\n", "fn f(xs: List[]) {}\n"] {
+        assert!(matches!(format(src), Err(FormatError::Syntax(_))), "{src}");
+    }
 }
 
 /// The formatter is not told whether the feature `ensure` is enabled (`[fmt.io]`,

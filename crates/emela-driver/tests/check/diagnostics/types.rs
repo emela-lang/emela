@@ -1560,6 +1560,113 @@ fn check_type_errors(src: &str, expected: &[(&str, &str)]) {
     }
 }
 
+/// [grammar.decl], [grammar.type] An empty `[]` is a syntax error at its `]`, and nothing is
+/// reported on top of it: not the count of the type arguments (E3101, E4008), and not what
+/// follows from an unknown type or effect. Each place is tried with a declaration that has type
+/// parameters and with one that has none.
+#[test]
+fn empty_brackets_are_only_a_syntax_error() {
+    let src = r#"import Std.State.{State}
+
+type Pair[A, B](a: A, b: B)
+
+type Point(x: Int)
+
+effect Clock {
+  fn now() -> Int
+}
+
+effect Hits of State[Int]
+
+effect Ticks of Clock
+
+handler Fixed: Clock {
+  fn now() { 1 }
+}
+
+handler Zero: State[Int] {
+  fn get() { 0 }
+  fn set(value) { () }
+  fn update(f) { () }
+}
+
+handler Memory[S](initial: S): State[S] {
+  init(initial: S) { Self(initial:) }
+  fn get() { self.initial }
+  fn set(value) { () }
+  fn update(f) { () }
+}
+
+layer App {
+  Memory[Int](initial: 0)
+  Fixed
+}
+
+fn size(xs: List[Int]) -> Int { xs.length() }
+
+fn left(pair: Pair[Int, Int]) -> Int { pair.a }
+
+fn across(point: Point) -> Int { point.x }
+
+fn next() -> Int uses { State[Int], Clock } {
+  state <- State[Int]
+  clock <- Clock
+  state.get() + clock.now()
+}
+
+fn hits() -> Int uses Hits {
+  hits <- Hits
+  hits.get()
+}
+
+fn ticks() -> Int uses Ticks {
+  ticks <- Ticks
+  ticks.now()
+}
+
+fn main() {
+  _ = size([1]) + left(Pair(a: 1, b: 2)) + across(Point(x: 1))
+  with App() { _ = next() }
+  with State[Int] by Zero, Clock by Fixed { _ = next() }
+  with Memory[Int](initial: 0), Fixed { _ = next() }
+  with Hits by Memory[Int](initial: 0), Ticks by Fixed { _ = hits() + ticks() }
+}
+"#;
+    let file = "home/main.emel";
+    let check = |src: &str| check_files(&[(file, src)], file, &mut Typecheck::default());
+    let analysis = check(src);
+    let diagnostics = render(&analysis.diagnostics, &analysis.sources, false);
+    assert!(analysis.diagnostics.is_empty(), "{diagnostics}");
+
+    let mut places: Vec<(usize, usize)> = Vec::new();
+    for list in ["[Int]", "[Int, Int]"] {
+        places.extend(src.match_indices(list).map(|(at, _)| (at, list.len())));
+    }
+    for head in [
+        "of Clock",
+        "handler Fixed: Clock",
+        "point: Point",
+        "[Int], Clock",
+        "clock <- Clock",
+        "[Int] by Zero, Clock",
+        "  Fixed",
+        "Clock by Fixed",
+        "(initial: 0), Fixed",
+        "Ticks by Fixed",
+    ] {
+        let at = src.find(head).unwrap_or_else(|| panic!("{head}"));
+        places.push((at + head.len(), 0));
+    }
+    assert_eq!(places.len(), 20);
+    for (at, len) in places {
+        let written = format!("{}[]{}", &src[..at], &src[at + len..]);
+        let analysis = check(&written);
+        let diagnostics = render(&analysis.diagnostics, &analysis.sources, false);
+        let codes: Vec<_> = analysis.diagnostics.iter().map(|d| d.code).collect();
+        assert_eq!(codes, [Some("E1102")], "{diagnostics}");
+    }
+}
+
 /// [trait.decl], [trait.impl] A default can call a required method. Overriding
 /// the default alone does not satisfy the requirement, even in a generic impl.
 #[test]
