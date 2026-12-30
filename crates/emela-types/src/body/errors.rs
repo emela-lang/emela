@@ -562,7 +562,7 @@ impl BodyInfer<'_> {
             return;
         }
         let (body, written) = (info.body, info.fails_written);
-        self.push_unhandled(body, written, None, missing);
+        self.push_unhandled(body, written, None, false, missing);
     }
 
     /// Effects of the body of a local fn not contained in its `uses` clause (E4301).
@@ -1319,6 +1319,9 @@ impl BodyInfer<'_> {
                 (Origin::Body(def), SetKind::Effects) => {
                     let context = match self.program.item(*def) {
                         Some(Item::Const(_)) => EffectContext::Const,
+                        _ if self.program.default_owners.contains_idx(*def) => {
+                            EffectContext::DefaultValue
+                        }
                         _ => EffectContext::Declared,
                     };
                     self.report_unhandled_effects(*def, &missing, context);
@@ -1326,7 +1329,9 @@ impl BodyInfer<'_> {
                 (&Origin::LayerArg { layer, member, arg }, kind) => {
                     let context = self.layer_arg(layer, member);
                     match kind {
-                        SetKind::Errors => self.push_unhandled(arg, false, Some(context), &missing),
+                        SetKind::Errors => {
+                            self.push_unhandled(arg, false, Some(context), false, &missing)
+                        }
                         SetKind::Effects | SetKind::Caps => self.push_unhandled_effects(
                             arg,
                             &[],
@@ -1444,7 +1449,10 @@ impl BodyInfer<'_> {
                 _ => return,
             },
         };
-        self.push_unhandled(body, declared, None, missing);
+        // The clause of a default value is not one that is written.
+        let default_value = program.default_owners.contains_idx(def);
+        let declared = declared && !default_value;
+        self.push_unhandled(body, declared, None, default_value, missing);
     }
 
     /// The layer item whose arguments are being reported.
@@ -1480,7 +1488,7 @@ impl BodyInfer<'_> {
             Res::Def(op) => matches!(program.item(op), Some(Item::Op(o)) if o.sig.fails.is_some()),
             _ => false,
         };
-        self.push_unhandled(body, declared, None, missing);
+        self.push_unhandled(body, declared, None, false, missing);
     }
 
     /// The E of the init of an inner handler that is not in the `fails` of its handler member
@@ -1499,7 +1507,7 @@ impl BodyInfer<'_> {
             }
             _ => self.sigs.dyn_fails(handler).is_some(),
         };
-        self.push_unhandled(init, declared, None, missing);
+        self.push_unhandled(init, declared, None, false, missing);
     }
 
     /// E4007, spec 8.4. Grouped by the expression that raised each error.
@@ -1537,6 +1545,7 @@ impl BodyInfer<'_> {
         body: ExprId,
         declared: bool,
         layer_arg: Option<LayerArg>,
+        default_value: bool,
         missing: &[RowElem],
     ) {
         // Handler operations have no type parameters.
@@ -1557,6 +1566,7 @@ impl BodyInfer<'_> {
                     errors,
                     declared,
                     layer_arg: layer_arg.clone(),
+                    default_value,
                 },
             });
         }

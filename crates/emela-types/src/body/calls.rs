@@ -1,6 +1,6 @@
 //! Calls of functions, constructors and capability operations.
 
-use emela_resolve::hir::{Arg, ExprId, ExprKind, LocalKind, Res, Span};
+use emela_resolve::hir::{Arg, DefId, ExprId, ExprKind, LocalKind, Program, Res, Span};
 use smol_str::SmolStr;
 
 use super::{BodyInfer, fn_parts, methods};
@@ -137,7 +137,11 @@ impl BodyInfer<'_> {
         };
 
         self.callee_uses = Some(f.uses.clone());
-        let slots = self.check_args(callee_name, labels, &f.params, args, span);
+        let defaults = match program.exprs[callee].kind {
+            ExprKind::Path(Res::Def(def)) => default_indices(program, def),
+            _ => Vec::new(),
+        };
+        let slots = self.check_args(callee_name, labels, &f.params, &defaults, args, span);
         self.calls.insert(expr, slots);
 
         f.ret
@@ -212,6 +216,11 @@ impl BodyInfer<'_> {
             });
         }
     }
+}
+
+/// The indices of the parameters of `def` that have a default value (`[fn.args]`).
+pub(super) fn default_indices(program: &Program, def: DefId) -> Vec<usize> {
+    program.defaults_of(def).iter().map(|d| d.index).collect()
 }
 
 /// The resolved type `ty` with an unknown type in place of each type variable.

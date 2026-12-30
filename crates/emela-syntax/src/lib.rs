@@ -31,6 +31,10 @@ pub const DYN_HANDLER: &str = "dyn-handler";
 /// The experimental feature of the statement `scoped with` (`[intro.experimental]`, `[fn.block]`).
 pub const SCOPED_WITH: &str = "scoped-with";
 
+/// The experimental feature of default values of parameters (`[intro.experimental]`,
+/// `[fn.args]`).
+pub const DEFAULT_ARGUMENTS: &str = "default-arguments";
+
 /// The experimental feature of `.emelx` files (`[intro.experimental]`, `[fn.markup]`).
 pub const MARKUP: &str = "markup";
 
@@ -57,6 +61,9 @@ pub struct SyntaxFeatures {
     /// [`SCOPED_WITH`]: a statement can be a `scoped with`. Without it, one is E1109. The nodes are
     /// the same either way.
     pub scoped_with: bool,
+    /// [`DEFAULT_ARGUMENTS`]: a parameter of a top-level fn can have a default value. Without it,
+    /// the `=` is E1101. The nodes are the same either way.
+    pub default_arguments: bool,
     /// [`MARKUP`]: the source is that of a `.emelx` file. A project that does not enable the
     /// feature has no such file (`[module.name]`), so this does not say whether it does.
     pub markup: bool,
@@ -69,6 +76,7 @@ impl SyntaxFeatures {
             ensure: is_enabled(ENSURE),
             dyn_handler: is_enabled(DYN_HANDLER),
             scoped_with: is_enabled(SCOPED_WITH),
+            default_arguments: is_enabled(DEFAULT_ARGUMENTS),
             markup: false,
         }
     }

@@ -208,6 +208,8 @@ module.exports = grammar({
       seq(
         field('name', $.identifier),
         optional(seq(':', field('type', $._type))),
+        // Experimental `default-arguments` ([fn.args]).
+        optional(seq('=', field('default', $._expression))),
       ),
     ),
 

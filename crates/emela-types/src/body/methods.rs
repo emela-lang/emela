@@ -15,6 +15,7 @@ use emela_resolve::hir::{
 };
 use smol_str::SmolStr;
 
+use super::calls::default_indices;
 use super::{BodyInfer, FieldTy, fn_parts};
 use crate::FnTy;
 use crate::decl::methods::{candidate_traits, defining_module, erase_args, takes_self, trait_fns};
@@ -176,10 +177,15 @@ impl BodyInfer<'_> {
             Some(sig) => Some(sig.labels.iter().skip(1).cloned().collect()),
             None => fn_parts(program, def).map(|p| param_labels(program, &p.params[1..])),
         };
+        // x is the first parameter, so its default value is never used.
+        let defaults: Vec<usize> = (default_indices(program, def).into_iter())
+            .filter_map(|i| i.checked_sub(1))
+            .collect();
         let slots = self.check_args(
             Some(&name.name),
             labels.as_deref(),
             &params[1..],
+            &defaults,
             args,
             span,
         );

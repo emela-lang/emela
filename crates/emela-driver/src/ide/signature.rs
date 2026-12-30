@@ -44,6 +44,8 @@ pub(crate) fn signature_help(
     let Ty::Fn(mut f) = ty else {
         return None;
     };
+    let mut defaults = default_texts(program, analysis, call.callee, f.params.len());
+    defaults.drain(..call.filled.min(defaults.len()));
     let labels = without_filled(call.filled, &mut f.params, labels);
     let cons = &program.types.ty_table.cons;
     let mut label = format!("{name}(");
@@ -57,6 +59,9 @@ pub(crate) fn signature_help(
             label.push_str(&format!("{l}: "));
         }
         label.push_str(&param.display_with(cons, &params).to_string());
+        if let Some(Some(value)) = defaults.get(i) {
+            label.push_str(&format!(" = {value}"));
+        }
         ranges.push(start..label.len());
     }
     label.push_str(&format!(") -> {}", f.ret.display_with(cons, &params)));
@@ -75,6 +80,35 @@ pub(crate) fn signature_help(
         }),
         active,
     })
+}
+
+/// The default value of each of the `count` parameters of the fn that `callee` names, as it is
+/// written (Experimental `default-arguments`, `[lsp.completion]`). None in a module that does not
+/// enable the feature, where a call passes every parameter (`[fn.args]`).
+fn default_texts<'a>(
+    program: &TypedProgram,
+    analysis: &'a Analysis,
+    callee: ExprId,
+    count: usize,
+) -> Vec<Option<&'a str>> {
+    let mut texts = vec![None; count];
+    let hir = &program.hir;
+    let caller = hir.modules.get(hir.exprs[callee].span.module);
+    if !caller.is_some_and(|m| m.sees_feature(emela_syntax::DEFAULT_ARGUMENTS)) {
+        return texts;
+    }
+    let defaults = callee_def(program, callee).map(|def| program.hir.defaults_of(def));
+    for default in defaults.into_iter().flatten() {
+        let text = (analysis.files.get(default.span.module)).and_then(|&file| {
+            analysis.sources[file]
+                .text()
+                .get(Range::<usize>::from(default.span.range))
+        });
+        if let (Some(slot), Some(text)) = (texts.get_mut(default.index), text) {
+            *slot = Some(text);
+        }
+    }
+    texts
 }
 
 /// A call whose parentheses contain the cursor. An update of a record (`User(age: 1, ..user)`) is a

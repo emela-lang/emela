@@ -68,6 +68,12 @@ pub const FEATURES: &[Feature] = &[
         summary: "Stable in 0.30: the unsigned integer types `UInt8`, `UInt` and `UInt64`",
     },
     Feature {
+        name: emela_syntax::DEFAULT_ARGUMENTS,
+        since: "0.30.0",
+        stage: Stage::Experimental,
+        summary: "Default values of parameters",
+    },
+    Feature {
         name: emela_syntax::ENSURE,
         since: "0.30.0",
         stage: Stage::Experimental,

@@ -162,6 +162,16 @@ fn scoped_with_は機能を知らずに読む() {
     assert_eq!(codes, ["E1117"]);
 }
 
+/// `[fmt]`: a default value is on the line of its parameter, with a space on each side of `=`. The
+/// formatter reads it without knowing the feature (`[intro.experimental]`).
+#[test]
+fn default_values_of_parameters() {
+    let src = "fn f(a: Int=1, b:Int  =  2) -> Int { a + b }\n";
+    let out = "fn f(a: Int = 1, b: Int = 2) -> Int { a + b }\n";
+    assert_eq!(format(src).unwrap(), out);
+    assert_eq!(format(out).unwrap(), out);
+}
+
 #[test]
 fn 空のファイルとコメントだけのファイル() {
     assert_eq!(format("").unwrap(), "");

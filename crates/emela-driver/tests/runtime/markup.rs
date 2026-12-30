@@ -71,6 +71,33 @@ fn markup_is_calls() {
     );
 }
 
+/// `[fn.markup]`, `[fn.args]`: an element is a call of the fn that its tag names, so an attribute or
+/// the children that it leaves out have their default values (Experimental `default-arguments`). One
+/// without a default value is reported at the element.
+#[test]
+fn elements_leave_out_default_values() {
+    let checked = |main: &str| {
+        let main = format!(
+            "fn text(s: String) -> String {{ s }}\n\nfn card(title: fn() -> String, size: fn() -> Int = || 1, children: List[fn() -> String] = []) -> String {{\n  \"#{{title()}}#{{size()}}#{{children.length()}}\"\n}}\n\nfn main() {{\n  _ = {main}\n  ()\n}}\n"
+        );
+        let fs = files(
+            "[experimental]\nmarkup = true\ndefault-arguments = true\n",
+            &[("app/src/main.emelx", &main)],
+        );
+        let input = Input::resolve(&fs, Path::new("app")).unwrap();
+        let (analysis, _) = check(&fs, &input, &mut Lower::default());
+        render(&analysis.diagnostics, &analysis.sources, false)
+    };
+    assert_eq!(checked("<card title=\"a\" />"), "");
+    assert_eq!(checked("<card title=\"a\" size={2}>b</card>"), "");
+    let missing = checked("<card size={2} />");
+    assert!(
+        missing.contains("error[E3101]: missing argument `title` in call of `card`"),
+        "{missing}"
+    );
+    assert!(missing.contains("main.emelx:8:7"), "{missing}");
+}
+
 /// `[fn.markup]`: an attribute without a value is the variable of its name, a tag is any fn or
 /// function value in scope, and `<f />` passes no `children`. Markup is an expression wherever one
 /// can be.

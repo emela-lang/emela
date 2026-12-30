@@ -1749,6 +1749,24 @@ fn example() -> Int {
     assert!(found.is_empty(), "{found:?}");
 }
 
+/// `[fn.args]`: the example of default values (Experimental `default-arguments`), with a body and
+/// in a fn (補). It has no diagnostics.
+#[test]
+fn spec_default_arguments() {
+    let (program, _, diagnostics) = common::resolve_main(
+        r##"# experimental: default-arguments
+fn connect(host: String, port: Int = 5432, tls: Bool = False) -> String { "#{host}:#{port}:#{tls}" }
+fn example() -> (String, String) {
+  (connect("localhost"), connect("localhost", tls: True))
+}
+"##,
+    );
+    assert_eq!(diagnostics, []);
+    let types = emela_types::check_program(&program);
+    let found: Vec<_> = types.diags.iter().map(|d| &d.kind).collect();
+    assert!(found.is_empty(), "{found:?}");
+}
+
 const DYN_HANDLER_EXAMPLE: &str = r##"# experimental: dyn-handler
 error IoError
 error BindError

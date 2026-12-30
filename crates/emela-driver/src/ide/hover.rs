@@ -1241,7 +1241,8 @@ pub(super) fn preceding_item(
 }
 
 /// The definition whose body contains `offset`: a top-level fn or const, a default function of a
-/// trait, or a function of an impl.
+/// trait, or a function of an impl. The default value of a parameter is in its fn, whose type
+/// parameters it sees (`[fn.args]`).
 pub(crate) fn enclosing_def(
     program: &TypedProgram,
     module: emela_resolve::ModuleId,
@@ -1254,7 +1255,16 @@ pub(crate) fn enclosing_def(
     };
     let def = preceding_item(program, module, offset)?;
     match hir.item(def)? {
-        Item::Fn(item) => item.body.filter(|&body| contains(body)).map(|_| def),
+        Item::Fn(item) => {
+            let defaults = hir.defaults_of(def).iter();
+            let values = defaults.filter_map(|d| match hir.item(d.def)? {
+                Item::Fn(value) => value.body,
+                _ => None,
+            });
+            (item.body.into_iter().chain(values))
+                .any(contains)
+                .then_some(def)
+        }
         Item::Const(item) => contains(item.value).then_some(def),
         Item::Trait(tr) => tr.fns.iter().copied().find(|&f| {
             matches!(hir.item(f), Some(Item::TraitFn(item)) if item.body.is_some_and(contains))

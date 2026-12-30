@@ -222,6 +222,7 @@ pub fn describe(src: &str, cons: &TyCons, d: &TypeDiagnostic) -> String {
             errors,
             declared,
             layer_arg: None,
+            ..
         } => format!(
             "`{text}` unhandled errors {} (fails written: {declared})",
             errors.join(" | ")

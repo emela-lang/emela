@@ -350,6 +350,8 @@ impl<'a> Lowerer<'a> {
             .params;
         let is_set = |i: usize| matches!(params[i].kind, emela_types::ParamKind::Set);
         let recorded = types.type_args.get(expr).map_or(&[][..], Vec::as_slice);
+        // A default value is instantiated as the fn that it belongs to.
+        let def = self.hir.default_owner(def);
         if recorded.is_empty() && self.current_def == Some(def) {
             return (0..n)
                 .map(|i| {

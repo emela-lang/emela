@@ -87,7 +87,16 @@ fn delimited(
     p.expect(close);
 }
 
-/// `"(" [ param { "," param } ] ")"`．`param = "self" | lower_name [ ":" type ]`
+/// `"=" expr` after a parameter: its default value (Experimental `default-arguments`, `[fn.args]`).
+/// It is read wherever a parameter, a field or the initial value of a loop expression ends, so that
+/// validation reports one where it cannot be written once (E1215, or E1101 without the feature).
+fn default_value(p: &mut Parser<'_>) {
+    if p.eat(EQ) {
+        p.in_brackets(expressions::expr);
+    }
+}
+
+/// `"(" [ param { "," param } ] ")"`．`param = "self" | lower_name [ ":" type [ "=" expr ] ]`
 fn param_list(p: &mut Parser<'_>) {
     let m = p.start();
     delimited(p, L_PAREN, R_PAREN, |p| {
@@ -113,6 +122,7 @@ fn param_list(p: &mut Parser<'_>) {
                 &[COMMA, R_PAREN, L_BRACE, NEWLINE],
             );
         }
+        default_value(p);
         param.complete(p, PARAM);
     });
     m.complete(p, PARAM_LIST);
@@ -176,6 +186,7 @@ fn pattern_param(p: &mut Parser<'_>, typed_self: bool) {
         if typed_self && p.eat(COLON) {
             types::type_(p);
         }
+        default_value(p);
         param.complete(p, PARAM);
         return;
     }
@@ -193,6 +204,7 @@ fn pattern_param(p: &mut Parser<'_>, typed_self: bool) {
     if p.eat(COLON) {
         types::type_(p);
     }
+    default_value(p);
     param.complete(p, PARAM);
 }
 
