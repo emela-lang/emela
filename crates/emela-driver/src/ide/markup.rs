@@ -2,7 +2,7 @@
 //! attribute is a named argument of the fn of its tag, so hover and completion on the name of one
 //! look at the parameters of that fn.
 
-use emela_resolve::hir::{ExprKind, FnSig, Item, LocalId, RefTarget, Stmt};
+use emela_resolve::hir::{ExprKind, FnSig, LocalId, RefTarget, Stmt};
 use emela_syntax::SyntaxKind::*;
 use emela_syntax::{SyntaxElement, SyntaxNode};
 use emela_types::Ty;
@@ -95,19 +95,6 @@ fn attr_name(attr: &SyntaxNode) -> Option<emela_syntax::SyntaxToken> {
     attr.children_with_tokens()
         .filter_map(SyntaxElement::into_token)
         .find(|t| t.kind() == MARKUP_NAME)
-}
-
-/// The signature as written of the fn that a tag names.
-pub(crate) fn signature(program: &TypedProgram, callee: RefTarget) -> Option<&FnSig> {
-    let hir = &program.hir;
-    match callee {
-        RefTarget::Def(def) => match hir.item(def)? {
-            Item::Fn(item) => Some(&item.sig),
-            _ => None,
-        },
-        RefTarget::Local(local) => local_fn(program, local),
-        RefTarget::Module(_) => None,
-    }
 }
 
 fn local_fn(program: &TypedProgram, local: LocalId) -> Option<&FnSig> {

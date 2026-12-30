@@ -678,13 +678,13 @@ fn rename_keeps_punned_labels() {
         client.rename(path, 4, 8, "key"),
         Ok(vec![
             edit((4, 8), (4, 10), "key"),
-            edit((5, 16), (5, 18), "id: key")
+            edit((5, 19), (5, 19), " key")
         ])
     );
     assert_eq!(
         client.rename(path, 10, 20, "who"),
         Ok(vec![
-            edit((10, 9), (10, 13), "name: who"),
+            edit((10, 14), (10, 14), " who"),
             edit((10, 19), (10, 23), "who")
         ])
     );

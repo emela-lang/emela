@@ -728,6 +728,127 @@ fn ensure_in_ide_queries() {
     }
 }
 
+/// `[lsp.navigation]`: a position finds the name that is written there. The pattern in place of a
+/// parameter and the operation that a `for` calls are not names, and the label of an argument
+/// is the name of the parameter.
+#[test]
+fn navigation_finds_the_name_at_the_position() {
+    let text = "import Std.Generator.{Yield}
+
+effect Files {
+  handler Open(path: String): Reader
+}
+
+effect Reader {
+  fn read() -> String
+}
+
+fn first(files: use Files) -> String {
+  with reader = files.Open(path: \"a\") { reader.read() }
+}
+
+fn upto(out: use Yield[Int, ()], last: Int) -> () {
+  out.yield(last)
+}
+
+fn main() {
+  for x <- |to| upto(to, last: 3) { _ = dbg(x) }
+  _ = dbg([(1, 2)].fold(0, |acc, (_, n)| acc + n))
+}
+";
+    let main = "/app/src/main.emel";
+    let (analysis, program) = checked(&[("/app/Pome.toml", ""), (main, text)]);
+    assert!(!analysis.has_errors(), "{:?}", analysis.diagnostics);
+    let file = analysis.sources.file_id(Path::new(main)).unwrap();
+    let definition = |needle: &str| {
+        Typecheck::definition(&program, &analysis, file, at(text, needle)).map(|t| {
+            assert_eq!(t.file, file);
+            t.range.start()
+        })
+    };
+    let references = |needle: &str| -> Vec<TextSize> {
+        Typecheck::references(&program, &analysis, file, at(text, needle), false)
+            .iter()
+            .map(|t| t.range.start())
+            .collect()
+    };
+
+    assert_eq!(definition("to| upto"), Some(at(text, "to| upto")));
+    assert_eq!(references("to| upto"), [at(text, "to, last")]);
+    for needle in ["for x", "_, n)"] {
+        assert_eq!(definition(needle), None, "{needle}");
+        assert_eq!(references(needle), [], "{needle}");
+    }
+
+    assert_eq!(definition("last: 3"), Some(at(text, "last: Int")));
+    assert_eq!(
+        references("last: Int"),
+        [at(text, "last)"), at(text, "last: 3")]
+    );
+
+    assert_eq!(
+        definition("Open(path: \"a\")"),
+        Some(at(text, "Open(path: String)"))
+    );
+    assert_eq!(
+        references("Open(path: String)"),
+        [at(text, "Open(path: \"a\")")]
+    );
+    assert_eq!(definition("path: \"a\""), Some(at(text, "path: String")));
+}
+
+/// The `self` of a handler has no place where it is written first, and the label of an argument
+/// has the type of the parameter that it names.
+#[test]
+fn navigation_of_self_and_labels_in_handlers() {
+    let text = "type Request(value: Int)
+
+type Reply(n: Int)
+
+effect Api {
+  fn send(req: Request) -> Reply
+}
+
+handler Local(base: Int): Api {
+  init(base: Int) { Self(base:) }
+  fn send(input) { Reply(self.base + input.value + self.base) }
+}
+
+fn main() {
+  with api = Local(base: 1) { _ = dbg(api.send(req: Request(1)).n) }
+}
+";
+    let main = "/app/src/main.emel";
+    let (analysis, program) = checked(&[("/app/Pome.toml", ""), (main, text)]);
+    assert!(!analysis.has_errors(), "{:?}", analysis.diagnostics);
+    let file = analysis.sources.file_id(Path::new(main)).unwrap();
+    let highlights = |needle: &str| -> Vec<TextSize> {
+        Typecheck::document_highlights(&program, &analysis, file, at(text, needle))
+            .iter()
+            .map(|range| range.start())
+            .collect()
+    };
+    assert_eq!(
+        highlights("self.base +"),
+        [at(text, "self.base +"), at(text, "self.base)")]
+    );
+    assert_eq!(
+        highlights("Local(base: Int)"),
+        [
+            at(text, "Local(base: Int)"),
+            at(text, "Self(base:)"),
+            at(text, "Local(base: 1)")
+        ]
+    );
+    let type_definition = |needle: &str| {
+        Typecheck::type_definition(&program, &analysis, file, at(text, needle))
+            .map(|target| spelling(&analysis, &target).to_owned())
+    };
+    assert_eq!(type_definition("req: Request(1)"), Some("Request".into()));
+    assert_eq!(type_definition("req: Request)"), Some("Request".into()));
+    assert_eq!(type_definition("base: 1"), None);
+}
+
 /// The right of `by` (`[trait.impl]`, `[effect.handler]`) has hover, go-to-definition and
 /// completion as any expression. The parameters that such an fn takes from the declaration are not
 /// written: they get no inlay hint, no completion, and are not found at the start of the expression.

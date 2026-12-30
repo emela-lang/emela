@@ -1167,7 +1167,12 @@ fn imports(path: &std::path::Path, text: &str) -> Vec<(ModuleName, Vec<String>)>
 
 /// Locals visible from the position, innermost (bound later) first. Only the innermost of each
 /// name.
-fn visible_locals(hir: &Program, module: ModuleId, text: &str, offset: TextSize) -> Vec<LocalId> {
+pub(super) fn visible_locals(
+    hir: &Program,
+    module: ModuleId,
+    text: &str,
+    offset: TextSize,
+) -> Vec<LocalId> {
     let mut visible: Vec<LocalId> = Vec::new();
     let mut add = |locals: Vec<LocalId>, range: TextRange| {
         if range.contains_inclusive(offset) {
