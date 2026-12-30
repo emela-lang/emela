@@ -292,6 +292,7 @@ fn data_and_calls() {
                     name: "parse".into(),
                 },
             }],
+            pure: false,
         }),
     );
 

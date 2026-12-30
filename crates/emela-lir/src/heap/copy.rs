@@ -356,6 +356,7 @@ pub(crate) fn empty_like(f: &Function) -> Function {
     // The local-base markers are keyed by variable IDs: a copy that keeps the numbering keeps
     // them, like the maps above. `compact` renumbers the variables and remaps them instead.
     out.rc_local_bases = f.rc_local_bases.clone();
+    out.borrowed_loop_vars = f.borrowed_loop_vars.clone();
     out
 }
 
@@ -376,6 +377,11 @@ pub(crate) fn compact(f: &Function) -> Function {
     // reaches is dropped with the variable.
     out.rc_local_bases = f
         .rc_local_bases
+        .iter()
+        .filter_map(|&v| c.vars.get(&v).copied())
+        .collect();
+    out.borrowed_loop_vars = f
+        .borrowed_loop_vars
         .iter()
         .filter_map(|&v| c.vars.get(&v).copied())
         .collect();
@@ -449,12 +455,18 @@ impl Cloner {
                 on_suspend,
             } => {
                 value.for_each_var_mut(|v| *v = self.use_(*v));
-                if let Value::Call { on_fail, .. } | Value::Fiber { on_fail, .. } = &mut value
-                    && let Some(OnFail::Handle { error, body }) = on_fail
-                {
-                    let e = self.def(f, *error);
-                    let b = self.seq(f, *body);
-                    *on_fail = Some(OnFail::Handle { error: e, body: b });
+                if let Value::Call { on_fail, .. } | Value::Fiber { on_fail, .. } = &mut value {
+                    match on_fail {
+                        Some(OnFail::Handle { error, body }) => {
+                            let e = self.def(f, *error);
+                            let b = self.seq(f, *body);
+                            *on_fail = Some(OnFail::Handle { error: e, body: b });
+                        }
+                        Some(OnFail::Break(l)) => {
+                            *l = self.labels.get(l).copied().unwrap_or(*l);
+                        }
+                        Some(OnFail::Propagate) | None => {}
+                    }
                 }
                 let on_suspend = on_suspend.map(|s| Suspend {
                     state: s.state,

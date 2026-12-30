@@ -25,7 +25,7 @@ pub(crate) mod rc_check;
 pub(crate) mod suspend;
 
 pub use closures::convert_closures;
-pub(crate) use copy::{Copier, compact};
+pub(crate) use copy::{Copier, clone_seq, compact};
 pub(crate) use defects::may_defect;
 pub use defects::{
     builtin_call_may_defect, builtin_may_defect, explicit_defects, fiber_may_defect,

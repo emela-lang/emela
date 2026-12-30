@@ -186,7 +186,7 @@ fn self_calls_not_guaranteed(program: &TypedProgram, analysis: &Analysis, lints:
                 continue;
             };
             let construct = match reason {
-                NotTail::WithBody => "with",
+                NotTail::WithBody | NotTail::AliasArgument(_) => "with",
                 _ => "escape",
             };
             lints.push(Lint {
@@ -212,7 +212,8 @@ struct SelfCalls<'a> {
     program: &'a TypedProgram,
     /// The fn.
     callee: Res,
-    /// The calls, each with the innermost `escape` or `with` around it.
+    /// The calls, each with the innermost `escape` or `with` around it. For the `with` of an
+    /// effect alias written as an argument, the range is that of the argument.
     found: Vec<(ExprId, (NotTail, TextRange))>,
 }
 
@@ -286,7 +287,15 @@ impl SelfCalls<'_> {
                     self.expr(arm.body, around.clone());
                 }
             }
-            ExprKind::With { body, .. } => self.expr(*body, Some((NotTail::WithBody, range))),
+            // A call that takes an effect alias as an argument is in the body of a `with`, which is
+            // not written (`[effect.use]`): the label is at the argument.
+            ExprKind::With { handlers, body } => {
+                let around = match self.program.hir.alias_argument(handlers) {
+                    Some((alias, item)) => (NotTail::AliasArgument(alias.into()), item.span.range),
+                    None => (NotTail::WithBody, range),
+                };
+                self.expr(*body, Some(around));
+            }
             // The value of any other expression is not that of an expression inside it. This
             // includes postfix `!`, which matches on the value of its operand, and postfix `?`,
             // whose value has another type than its operand.

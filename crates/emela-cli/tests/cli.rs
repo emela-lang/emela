@@ -1481,3 +1481,64 @@ fn doctor_names_the_js_host() {
         "{run:?}"
     );
 }
+
+/// Pipes suppress both features. On a terminal, the agent setting only
+/// hides the status line, and NO_COLOR only suppresses diagnostic color.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn terminal_progress_and_diagnostic_color_are_independent() {
+    let project = Project::new(
+        "terminal",
+        &[("Pome.toml", ""), ("src/main.emel", "fn main() {}\n")],
+    );
+    for (agent, no_color) in [(false, false), (true, false), (false, true)] {
+        // Use the system pseudo-terminal utility. Its command syntax differs
+        // between util-linux and BSD. Keep paths out of the shell script.
+        let mut command = Command::new("script");
+        #[cfg(target_os = "linux")]
+        command
+            .env("SHELL", "/bin/sh")
+            .env("EMELA_UNDER_TEST", env!("CARGO_BIN_EXE_emela"))
+            .args([
+                "-qec",
+                r#"exec "$EMELA_UNDER_TEST" build --target native"#,
+                "/dev/null",
+            ]);
+        #[cfg(target_os = "macos")]
+        command.args([
+            "-q",
+            "/dev/null",
+            env!("CARGO_BIN_EXE_emela"),
+            "build",
+            "--target",
+            "native",
+        ]);
+        for var in emela_driver::AGENT_ENV_VARS {
+            command.env_remove(var);
+        }
+        // A missing compiler produces a diagnostic after the progress
+        // line, without requiring a particular C toolchain.
+        let output = command
+            .current_dir(project.path())
+            .env("EMELA_CC", project.path().join("no-such-cc"))
+            .env("EMELA_POMEPROXY", "off")
+            .env("COLUMNS", "80")
+            .env("AI_AGENT", if agent { "1" } else { "" })
+            .env("NO_COLOR", if no_color { "1" } else { "" })
+            .output();
+        let output = match output {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("skipped: no script command to provide a pseudo-terminal");
+                return;
+            }
+            other => other.unwrap(),
+        };
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            text.contains("no-such-cc") && text.contains("error["),
+            "{output:?}"
+        );
+        assert_eq!(text.contains("compiling C with"), !agent, "{text:?}");
+        assert_eq!(text.contains("\x1b[0m"), !no_color, "{text:?}");
+    }
+}

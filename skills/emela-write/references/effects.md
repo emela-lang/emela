@@ -14,7 +14,8 @@ fn greet() {
 - Not `Console.print_line(...)` (E2106) and not `(use Console).print_line(...)` (E4410: `use E` is a type, not an expression).
 - An effect with type parameters needs them: `state <- State[Int]` (E4008 otherwise).
 - Import the effect by name: `import Std.Console.{Console}`.
-- `name <- Effect` is not a value: only `name.op(...)` can be written. To pass the capability to a function or keep it in a closure that an external function calls, bind it: `with console = Console { show(console) }` (E4404 otherwise). It opens no new handler, and cannot leave the `with` (E4405).
+- To pass the capability to a function, write the name as an argument: `show(console)`, `show(to: console)`, `show(console:)` or `console |> show`. It is a capability for that call only: the result and the error of the call cannot hold it (E4405), and the call is not a tail call.
+- Anywhere else only `name.op(...)` and `name.op` can be written (E4404): not `x = name`, `[name]`, the initial value of a `loop`, or an argument of a `with` item. To use the capability there, or to keep it in a closure that an external function calls, bind it: `with console = Console { ... }`. It opens no new handler, and cannot leave the `with` (E4405).
 
 ## Declaring an effect and a handler
 

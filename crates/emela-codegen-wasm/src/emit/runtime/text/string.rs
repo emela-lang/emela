@@ -97,12 +97,14 @@ pub(in crate::emit::runtime) fn locals(name: &str) -> Vec<(u32, ValType)> {
         "str_reserve_owned" => i32s(3),                 // la, p, zero
         "str_put" => i32s(1),                           // len
         "str_starts_with" | "str_ends_with" => i32s(3), // n, m, i
-        "str_find" => i32s(7),                          // n, m, i, j, first, spread, zero
-        "str_slice" => i32s(1),                         // p
-        "str_split" => i32s(8),                         // head..cell
-        // total (i64), p, first, out, pos, len, head
-        "str_join" => vec![(1, ValType::I64), (6, ValType::I32)],
-        "str_trim" => i32s(6),        // n, start, end, at, cp, len
+        // n, m, i, j, first (i32) / spread, zero (i64)
+        "str_find" => vec![(5, ValType::I32), (2, ValType::I64)],
+        "str_slice" => i32s(1), // p
+        // head, last, start, n, m, at, seg, cell, first (i32) / spread, zero (i64)
+        "str_split" => vec![(9, ValType::I32), (2, ValType::I64)],
+        // total (i64), p, first, out, pos, len, head, sep_len
+        "str_join" => vec![(1, ValType::I64), (7, ValType::I32)],
+        "str_trim" => i32s(6),        // n, start, end, at, cp, b
         "str_code_points" => i32s(6), // head, last, i, n, cp, cell
         "cons" => i32s(1),            // p
         "utf8_cp" => i32s(4),         // b0, b1, b2, b3
@@ -162,6 +164,13 @@ const MAX_STR_BYTES: i64 = u32::MAX as i64 - 64;
 fn str_new(b: &mut Builder, ins: &mut InstructionSink) {
     const P: u32 = 1;
     const N: u32 = 2;
+    let empty = b.string_literal(b"");
+    ins.local_get(0);
+    ins.i64_eqz();
+    ins.if_(BlockType::Empty);
+    ins.i32_const(empty as i32);
+    ins.return_();
+    ins.end();
     ins.local_get(0);
     ins.i64_const(MAX_STR_BYTES);
     ins.i64_gt_u();
@@ -171,8 +180,10 @@ fn str_new(b: &mut Builder, ins: &mut InstructionSink) {
     ins.local_get(0);
     ins.i32_wrap_i64();
     ins.local_set(N);
+    // Payload after `HDR` is the 4-byte length plus `N` bytes, rounded up to 8-byte slots:
+    // `(N + 4 + 7) >> 3`. `alloc` adds `HDR` bytes for the object header.
     ins.local_get(N);
-    ins.i32_const((HDR + 4 + 7) as i32);
+    ins.i32_const(4 + 7);
     ins.i32_add();
     ins.i32_const(3);
     ins.i32_shr_u();
@@ -215,6 +226,59 @@ fn str_eq(ins: &mut InstructionSink) {
     ins.end();
     ins.i32_const(0);
     ins.local_set(I);
+    // Compare 8 bytes at a time, then 4, then byte tail.
+    ins.block(BlockType::Empty);
+    ins.loop_(BlockType::Empty);
+    ins.local_get(I);
+    ins.i32_const(8);
+    ins.i32_add();
+    ins.local_get(LA);
+    ins.i32_gt_u();
+    ins.br_if(1);
+    ins.local_get(0);
+    ins.local_get(I);
+    ins.i32_add();
+    ins.i64_load(mem(HDR + 4, 1));
+    ins.local_get(1);
+    ins.local_get(I);
+    ins.i32_add();
+    ins.i64_load(mem(HDR + 4, 1));
+    ins.i64_ne();
+    ins.if_(BlockType::Empty);
+    ins.i32_const(0);
+    ins.return_();
+    ins.end();
+    ins.local_get(I);
+    ins.i32_const(8);
+    ins.i32_add();
+    ins.local_set(I);
+    ins.br(0);
+    ins.end();
+    ins.end();
+    ins.local_get(I);
+    ins.i32_const(4);
+    ins.i32_add();
+    ins.local_get(LA);
+    ins.i32_le_u();
+    ins.if_(BlockType::Empty);
+    ins.local_get(0);
+    ins.local_get(I);
+    ins.i32_add();
+    ins.i32_load(mem(HDR + 4, 1));
+    ins.local_get(1);
+    ins.local_get(I);
+    ins.i32_add();
+    ins.i32_load(mem(HDR + 4, 1));
+    ins.i32_ne();
+    ins.if_(BlockType::Empty);
+    ins.i32_const(0);
+    ins.return_();
+    ins.end();
+    ins.local_get(I);
+    ins.i32_const(4);
+    ins.i32_add();
+    ins.local_set(I);
+    ins.end();
     ins.block(BlockType::Empty);
     ins.loop_(BlockType::Empty);
     ins.local_get(I);
@@ -222,17 +286,13 @@ fn str_eq(ins: &mut InstructionSink) {
     ins.i32_ge_u();
     ins.br_if(1);
     ins.local_get(0);
-    ins.i32_const((HDR + 4) as i32);
-    ins.i32_add();
     ins.local_get(I);
     ins.i32_add();
-    ins.i32_load8_u(mem(0, 1));
+    ins.i32_load8_u(mem(HDR + 4, 1));
     ins.local_get(1);
-    ins.i32_const((HDR + 4) as i32);
-    ins.i32_add();
     ins.local_get(I);
     ins.i32_add();
-    ins.i32_load8_u(mem(0, 1));
+    ins.i32_load8_u(mem(HDR + 4, 1));
     ins.i32_ne();
     ins.if_(BlockType::Empty);
     ins.i32_const(0);
@@ -256,6 +316,13 @@ fn str_cmp(ins: &mut InstructionSink) {
     const X: u32 = 6;
     const Y: u32 = 7;
     ins.local_get(0);
+    ins.local_get(1);
+    ins.i32_eq();
+    ins.if_(BlockType::Empty);
+    ins.i32_const(0);
+    ins.return_();
+    ins.end();
+    ins.local_get(0);
     ins.i32_load(mem(HDR, 4));
     ins.local_set(LA);
     ins.local_get(1);
@@ -270,6 +337,32 @@ fn str_cmp(ins: &mut InstructionSink) {
     ins.local_set(N);
     ins.i32_const(0);
     ins.local_set(I);
+    // Skip matching 8-byte prefixes, then find the first differing byte in order.
+    ins.block(BlockType::Empty);
+    ins.loop_(BlockType::Empty);
+    ins.local_get(I);
+    ins.i32_const(8);
+    ins.i32_add();
+    ins.local_get(N);
+    ins.i32_gt_u();
+    ins.br_if(1);
+    ins.local_get(0);
+    ins.local_get(I);
+    ins.i32_add();
+    ins.i64_load(mem(HDR + 4, 1));
+    ins.local_get(1);
+    ins.local_get(I);
+    ins.i32_add();
+    ins.i64_load(mem(HDR + 4, 1));
+    ins.i64_ne();
+    ins.br_if(1);
+    ins.local_get(I);
+    ins.i32_const(8);
+    ins.i32_add();
+    ins.local_set(I);
+    ins.br(0);
+    ins.end();
+    ins.end();
     ins.block(BlockType::Empty);
     ins.loop_(BlockType::Empty);
     ins.local_get(I);
@@ -277,18 +370,14 @@ fn str_cmp(ins: &mut InstructionSink) {
     ins.i32_ge_u();
     ins.br_if(1);
     ins.local_get(0);
-    ins.i32_const((HDR + 4) as i32);
-    ins.i32_add();
     ins.local_get(I);
     ins.i32_add();
-    ins.i32_load8_u(mem(0, 1));
+    ins.i32_load8_u(mem(HDR + 4, 1));
     ins.local_set(X);
     ins.local_get(1);
-    ins.i32_const((HDR + 4) as i32);
-    ins.i32_add();
     ins.local_get(I);
     ins.i32_add();
-    ins.i32_load8_u(mem(0, 1));
+    ins.i32_load8_u(mem(HDR + 4, 1));
     ins.local_set(Y);
     ins.local_get(X);
     ins.local_get(Y);
@@ -318,10 +407,24 @@ fn str_append(b: &mut Builder, ins: &mut InstructionSink) {
     const OFF: u32 = 5;
     ins.local_get(0);
     ins.i32_load(mem(HDR, 4));
-    ins.local_set(LA);
+    ins.local_tee(LA);
+    ins.i32_eqz();
+    ins.if_(BlockType::Empty);
+    ins.local_get(1);
+    ins.call(rt(b, "dup"));
+    ins.local_get(1);
+    ins.return_();
+    ins.end();
     ins.local_get(1);
     ins.i32_load(mem(HDR, 4));
-    ins.local_set(LB);
+    ins.local_tee(LB);
+    ins.i32_eqz();
+    ins.if_(BlockType::Empty);
+    ins.local_get(0);
+    ins.call(rt(b, "dup"));
+    ins.local_get(0);
+    ins.return_();
+    ins.end();
     ins.local_get(LA);
     ins.i64_extend_i32_u();
     ins.local_get(LB);
@@ -469,6 +572,34 @@ fn str_starts_with(ins: &mut InstructionSink) {
     ins.block(BlockType::Empty);
     ins.loop_(BlockType::Empty);
     ins.local_get(I);
+    ins.i32_const(8);
+    ins.i32_add();
+    ins.local_get(M);
+    ins.i32_gt_u();
+    ins.br_if(1);
+    ins.local_get(0);
+    ins.local_get(I);
+    ins.i32_add();
+    ins.i64_load(mem(HDR + 4, 1));
+    ins.local_get(1);
+    ins.local_get(I);
+    ins.i32_add();
+    ins.i64_load(mem(HDR + 4, 1));
+    ins.i64_ne();
+    ins.if_(BlockType::Empty);
+    ins.i32_const(0);
+    ins.return_();
+    ins.end();
+    ins.local_get(I);
+    ins.i32_const(8);
+    ins.i32_add();
+    ins.local_set(I);
+    ins.br(0);
+    ins.end();
+    ins.end();
+    ins.block(BlockType::Empty);
+    ins.loop_(BlockType::Empty);
+    ins.local_get(I);
     ins.local_get(M);
     ins.i32_ge_u();
     ins.br_if(1);
@@ -506,25 +637,50 @@ fn str_ends_with(ins: &mut InstructionSink) {
     ins.i32_const(0);
     ins.return_();
     ins.end();
+    // Reuse `N` as `s + (n - m)` so each load only adds `i` and folds `HDR + 4`.
+    ins.local_get(0);
+    ins.local_get(N);
+    ins.local_get(M);
+    ins.i32_sub();
+    ins.i32_add();
+    ins.local_set(N);
     ins.i32_const(0);
     ins.local_set(I);
+    ins.block(BlockType::Empty);
+    ins.loop_(BlockType::Empty);
+    ins.local_get(I);
+    ins.i32_const(8);
+    ins.i32_add();
+    ins.local_get(M);
+    ins.i32_gt_u();
+    ins.br_if(1);
+    ins.local_get(N);
+    ins.local_get(I);
+    ins.i32_add();
+    ins.i64_load(mem(HDR + 4, 1));
+    ins.local_get(1);
+    ins.local_get(I);
+    ins.i32_add();
+    ins.i64_load(mem(HDR + 4, 1));
+    ins.i64_ne();
+    ins.if_(BlockType::Empty);
+    ins.i32_const(0);
+    ins.return_();
+    ins.end();
+    ins.local_get(I);
+    ins.i32_const(8);
+    ins.i32_add();
+    ins.local_set(I);
+    ins.br(0);
+    ins.end();
+    ins.end();
     ins.block(BlockType::Empty);
     ins.loop_(BlockType::Empty);
     ins.local_get(I);
     ins.local_get(M);
     ins.i32_ge_u();
     ins.br_if(1);
-    // `s[20 + n - m + i]`
-    ins.local_get(0);
-    ins.i32_const((HDR + 4) as i32);
-    ins.i32_add();
-    ins.local_get(N);
-    ins.local_get(M);
-    ins.i32_sub();
-    ins.i32_add();
-    ins.local_get(I);
-    ins.i32_add();
-    ins.i32_load8_u(mem(0, 1));
+    byte_at(ins, N, I, 0);
     byte_at(ins, 1, I, 0);
     ins.i32_ne();
     ins.if_(BlockType::Empty);
@@ -545,29 +701,26 @@ fn str_ends_with(ins: &mut InstructionSink) {
 /// offset 20).
 fn byte_at(ins: &mut InstructionSink, str: u32, i: u32, extra: u32) {
     ins.local_get(str);
-    ins.i32_const((HDR + 4 + extra) as i32);
-    ins.i32_add();
     ins.local_get(i);
     ins.i32_add();
-    ins.i32_load8_u(mem(0, 1));
+    ins.i32_load8_u(mem(HDR + 4 + extra, 1));
 }
 
 /// `str_find(s, sub, from)`: the byte offset of the first `sub` at or after `from`, or -1.
 ///
-/// The scan skips starts whose first byte differs from `sub[0]` four bytes at a time: a word load
-/// plus the "has a zero byte" bit trick (applied to the word XOR the first byte broadcast) names
-/// the first candidate in the word, and `ctz` picks it. That load never leaves the bytes of `s`,
-/// so it cannot run past the object; the last few starts and the confirmation of a candidate are
-/// byte-wise. Only the first byte is skipped this way, so the result is exactly that of the
-/// byte-by-byte scan.
+/// The scan skips starts whose first byte differs from `sub[0]` eight bytes at a time via an `i64`
+/// load and SWAR zero-byte detection, returning immediately for 1-byte needles and confirming from
+/// `j = 1` for longer needles.
 fn str_find(ins: &mut InstructionSink) {
     const N: u32 = 3;
     const M: u32 = 4;
     const I: u32 = 5;
     const J: u32 = 6;
     const FIRST: u32 = 7;
-    const SPREAD: u32 = 8;
-    const ZERO: u32 = 9;
+    const SPREAD: u32 = 8; // i64
+    const ZERO: u32 = 9; // i64
+    const ONES: i64 = 0x0101_0101_0101_0101u64 as i64;
+    const HIGHS: i64 = 0x8080_8080_8080_8080u64 as i64;
     ins.local_get(0);
     ins.i32_load(mem(HDR, 4));
     ins.local_set(N);
@@ -588,20 +741,17 @@ fn str_find(ins: &mut InstructionSink) {
     ins.return_();
     ins.end();
     ins.local_get(1);
-    ins.i32_const((HDR + 4) as i32);
-    ins.i32_add();
-    ins.i32_load8_u(mem(0, 1));
-    ins.local_set(FIRST);
-    // `sub[0]` repeated in all four bytes of a word.
-    ins.local_get(FIRST);
-    ins.i32_const(0x0101_0101);
-    ins.i32_mul();
+    ins.i32_load8_u(mem(HDR + 4, 1));
+    ins.local_tee(FIRST);
+    // `sub[0]` repeated in all eight bytes of an i64.
+    ins.i64_extend_i32_u();
+    ins.i64_const(ONES);
+    ins.i64_mul();
     ins.local_set(SPREAD);
     ins.local_get(2);
     ins.local_set(I);
     ins.block(BlockType::Empty); // OUTER: the scan, left when no start is left
     ins.loop_(BlockType::Empty); // SCAN
-    // No start at `i` is left when `i + m` is past the haystack.
     ins.local_get(I);
     ins.local_get(M);
     ins.i32_add();
@@ -609,49 +759,43 @@ fn str_find(ins: &mut InstructionSink) {
     ins.i32_gt_u();
     ins.br_if(1);
     ins.block(BlockType::Empty); // AFTER_SCAN: the candidate `i` is ready
-    // Word-at-a-time skip. Leaves at `i + 4 > n` for the byte-wise tail.
+    // 8-byte SWAR skip. Leaves at `i + 8 > n` for the byte-wise tail.
     ins.block(BlockType::Empty); // WORD_OUT
     ins.loop_(BlockType::Empty); // WORD
     ins.local_get(I);
-    ins.i32_const(4);
+    ins.i32_const(8);
     ins.i32_add();
     ins.local_get(N);
     ins.i32_gt_u();
     ins.br_if(1);
-    // `z = word(s + 20 + i) XOR first`.
     ins.local_get(0);
-    ins.i32_const((HDR + 4) as i32);
-    ins.i32_add();
     ins.local_get(I);
     ins.i32_add();
-    ins.i32_load(mem(0, 1));
+    ins.i64_load(mem(HDR + 4, 1));
     ins.local_get(SPREAD);
-    ins.i32_xor();
-    ins.local_set(ZERO);
-    // `z = (z - 0x01010101) & ~z & 0x80808080`: the high bit of a byte is set when that byte of
-    // the word equals `first`; the lowest set high bit is the first candidate.
+    ins.i64_xor();
+    ins.local_tee(ZERO);
+    ins.i64_const(ONES);
+    ins.i64_sub();
     ins.local_get(ZERO);
-    ins.i32_const(0x0101_0101);
-    ins.i32_sub();
-    ins.local_get(ZERO);
-    ins.i32_const(-1);
-    ins.i32_xor();
-    ins.i32_and();
-    ins.i32_const(0x8080_8080u32 as i32);
-    ins.i32_and();
-    ins.local_set(ZERO);
-    ins.local_get(ZERO);
-    ins.i32_eqz();
+    ins.i64_const(-1);
+    ins.i64_xor();
+    ins.i64_and();
+    ins.i64_const(HIGHS);
+    ins.i64_and();
+    ins.local_tee(ZERO);
+    ins.i64_eqz();
     ins.if_(BlockType::Empty);
     ins.local_get(I);
-    ins.i32_const(4);
+    ins.i32_const(8);
     ins.i32_add();
     ins.local_set(I);
-    ins.br(1); // continue WORD (the `if` is label 0)
+    ins.br(1); // continue WORD
     ins.end();
     ins.local_get(I);
     ins.local_get(ZERO);
-    ins.i32_ctz();
+    ins.i64_ctz();
+    ins.i32_wrap_i64();
     ins.i32_const(3);
     ins.i32_shr_u();
     ins.i32_add();
@@ -659,7 +803,7 @@ fn str_find(ins: &mut InstructionSink) {
     ins.br(2); // leave AFTER_SCAN: confirm the candidate
     ins.end(); // WORD
     ins.end(); // WORD_OUT
-    // The byte-wise tail, where a four-byte load would leave the bytes of `s`.
+    // Byte-wise tail where an 8-byte load would leave the bytes of `s`.
     ins.block(BlockType::Empty); // TAIL_OUT
     ins.loop_(BlockType::Empty); // TAIL
     ins.local_get(I);
@@ -689,7 +833,15 @@ fn str_find(ins: &mut InstructionSink) {
     ins.local_get(N);
     ins.i32_gt_u();
     ins.br_if(1);
-    ins.i32_const(0);
+    // 1-byte needle already matched `first`.
+    ins.local_get(M);
+    ins.i32_const(1);
+    ins.i32_eq();
+    ins.if_(BlockType::Empty);
+    ins.local_get(I);
+    ins.return_();
+    ins.end();
+    ins.i32_const(1);
     ins.local_set(J);
     ins.block(BlockType::Empty);
     ins.loop_(BlockType::Empty);
@@ -700,15 +852,12 @@ fn str_find(ins: &mut InstructionSink) {
     ins.local_get(I);
     ins.return_();
     ins.end();
-    // `s[20 + i + j]` vs `sub[20 + j]`
     ins.local_get(0);
-    ins.i32_const((HDR + 4) as i32);
-    ins.i32_add();
     ins.local_get(I);
     ins.i32_add();
     ins.local_get(J);
     ins.i32_add();
-    ins.i32_load8_u(mem(0, 1));
+    ins.i32_load8_u(mem(HDR + 4, 1));
     byte_at(ins, 1, J, 0);
     ins.i32_ne();
     ins.if_(BlockType::Empty);
@@ -756,12 +905,19 @@ fn str_slice(b: &mut Builder, ins: &mut InstructionSink) {
     ins.i64_extend_i32_u();
     ins.call(rt(b, "str_new"));
     ins.local_set(P);
-    ins.local_get(P);
-    ins.i32_const(0);
-    ins.local_get(0);
-    ins.local_get(1);
     ins.local_get(2);
-    ins.call(rt(b, "copy_range"));
+    ins.if_(BlockType::Empty);
+    ins.local_get(P);
+    ins.i32_const((HDR + 4) as i32);
+    ins.i32_add();
+    ins.local_get(0);
+    ins.i32_const((HDR + 4) as i32);
+    ins.i32_add();
+    ins.local_get(1);
+    ins.i32_add();
+    ins.local_get(2);
+    ins.memory_copy(0, 0);
+    ins.end();
     ins.local_get(P);
 }
 
@@ -782,7 +938,8 @@ fn cons(b: &mut Builder, ins: &mut InstructionSink) {
 }
 
 /// `String.split(s, sep)`. An empty separator splits per grapheme cluster, like `String.chars`
-/// (16.2).
+/// (16.2). A 1-byte separator runs an inline 8-byte SWAR scan + direct slice copy to avoid calling
+/// `str_find` and `str_slice` per segment.
 fn str_split(b: &mut Builder, ins: &mut InstructionSink) {
     const HEAD: u32 = 2;
     const LAST: u32 = 3;
@@ -792,6 +949,11 @@ fn str_split(b: &mut Builder, ins: &mut InstructionSink) {
     const AT: u32 = 7;
     const SEG: u32 = 8;
     const CELL: u32 = 9;
+    const FIRST: u32 = 10;
+    const SPREAD: u32 = 11; // i64
+    const ZERO: u32 = 12; // i64
+    const ONES: i64 = 0x0101_0101_0101_0101u64 as i64;
+    const HIGHS: i64 = 0x8080_8080_8080_8080u64 as i64;
     let cons_ref = b.cons_ref_desc;
     ins.local_get(0);
     ins.i32_load(mem(HDR, 4));
@@ -812,6 +974,153 @@ fn str_split(b: &mut Builder, ins: &mut InstructionSink) {
     ins.local_set(LAST);
     ins.i32_const(0);
     ins.local_set(START);
+    // Fast path for a 1-byte separator (e.g. " ", ",", "\n", "=").
+    ins.local_get(M);
+    ins.i32_const(1);
+    ins.i32_eq();
+    ins.if_(BlockType::Empty);
+    ins.local_get(1);
+    ins.i32_load8_u(mem(HDR + 4, 1));
+    ins.local_tee(FIRST);
+    ins.i64_extend_i32_u();
+    ins.i64_const(ONES);
+    ins.i64_mul();
+    ins.local_set(SPREAD);
+    ins.block(BlockType::Empty); // SPLIT_OUT
+    ins.loop_(BlockType::Empty); // SPLIT
+    ins.local_get(START);
+    ins.local_set(AT);
+    ins.block(BlockType::Empty); // FOUND
+    // 8-byte SWAR scan for `FIRST`.
+    ins.block(BlockType::Empty); // SWAR_OUT
+    ins.loop_(BlockType::Empty); // SWAR
+    ins.local_get(AT);
+    ins.i32_const(8);
+    ins.i32_add();
+    ins.local_get(N);
+    ins.i32_gt_u();
+    ins.br_if(1);
+    ins.local_get(0);
+    ins.local_get(AT);
+    ins.i32_add();
+    ins.i64_load(mem(HDR + 4, 1));
+    ins.local_get(SPREAD);
+    ins.i64_xor();
+    ins.local_tee(ZERO);
+    ins.i64_const(ONES);
+    ins.i64_sub();
+    ins.local_get(ZERO);
+    ins.i64_const(-1);
+    ins.i64_xor();
+    ins.i64_and();
+    ins.i64_const(HIGHS);
+    ins.i64_and();
+    ins.local_tee(ZERO);
+    ins.i64_eqz();
+    ins.if_(BlockType::Empty);
+    ins.local_get(AT);
+    ins.i32_const(8);
+    ins.i32_add();
+    ins.local_set(AT);
+    ins.br(1); // continue SWAR
+    ins.end();
+    ins.local_get(AT);
+    ins.local_get(ZERO);
+    ins.i64_ctz();
+    ins.i32_wrap_i64();
+    ins.i32_const(3);
+    ins.i32_shr_u();
+    ins.i32_add();
+    ins.local_set(AT);
+    ins.br(2); // break FOUND
+    ins.end(); // SWAR
+    ins.end(); // SWAR_OUT
+    // Tail byte scan.
+    ins.block(BlockType::Empty); // TAIL_OUT
+    ins.loop_(BlockType::Empty); // TAIL
+    ins.local_get(AT);
+    ins.local_get(N);
+    ins.i32_ge_u();
+    ins.br_if(4); // break SPLIT_OUT: no more separators
+    byte_at(ins, 0, AT, 0);
+    ins.local_get(FIRST);
+    ins.i32_eq();
+    ins.br_if(1); // break TAIL_OUT -> FOUND
+    ins.local_get(AT);
+    ins.i32_const(1);
+    ins.i32_add();
+    ins.local_set(AT);
+    ins.br(0);
+    ins.end(); // TAIL
+    ins.end(); // TAIL_OUT
+    ins.end(); // FOUND
+    // Allocate slice `[START, AT)` directly with `str_new` + `memory.copy`.
+    ins.local_get(AT);
+    ins.local_get(START);
+    ins.i32_sub();
+    ins.local_tee(M);
+    ins.i64_extend_i32_u();
+    ins.call(rt(b, "str_new"));
+    ins.local_set(SEG);
+    ins.local_get(M);
+    ins.if_(BlockType::Empty);
+    ins.local_get(SEG);
+    ins.i32_const((HDR + 4) as i32);
+    ins.i32_add();
+    ins.local_get(0);
+    ins.i32_const((HDR + 4) as i32);
+    ins.i32_add();
+    ins.local_get(START);
+    ins.i32_add();
+    ins.local_get(M);
+    ins.memory_copy(0, 0);
+    ins.end();
+    ins.local_get(SEG);
+    ins.i32_const(0);
+    ins.i32_const(cons_ref as i32);
+    ins.call(rt(b, "cons"));
+    ins.local_set(CELL);
+    append_cell(ins, HEAD, LAST, CELL);
+    ins.local_get(CELL);
+    ins.local_set(LAST);
+    ins.local_get(AT);
+    ins.i32_const(1);
+    ins.i32_add();
+    ins.local_set(START);
+    ins.br(0);
+    ins.end(); // SPLIT
+    ins.end(); // SPLIT_OUT
+    // Final segment `[START, N)`.
+    ins.local_get(N);
+    ins.local_get(START);
+    ins.i32_sub();
+    ins.local_tee(M);
+    ins.i64_extend_i32_u();
+    ins.call(rt(b, "str_new"));
+    ins.local_set(SEG);
+    ins.local_get(M);
+    ins.if_(BlockType::Empty);
+    ins.local_get(SEG);
+    ins.i32_const((HDR + 4) as i32);
+    ins.i32_add();
+    ins.local_get(0);
+    ins.i32_const((HDR + 4) as i32);
+    ins.i32_add();
+    ins.local_get(START);
+    ins.i32_add();
+    ins.local_get(M);
+    ins.memory_copy(0, 0);
+    ins.end();
+    ins.local_get(SEG);
+    ins.i32_const(0);
+    ins.i32_const(cons_ref as i32);
+    ins.call(rt(b, "cons"));
+    ins.local_set(CELL);
+    append_cell(ins, HEAD, LAST, CELL);
+    ins.local_get(HEAD);
+    ins.return_();
+    ins.end();
+    // General multi-byte separator path.
     ins.block(BlockType::Empty);
     ins.loop_(BlockType::Empty);
     ins.local_get(0);
@@ -891,6 +1200,10 @@ fn str_join(b: &mut Builder, ins: &mut InstructionSink) {
     const POS: u32 = 6;
     const LEN: u32 = 7;
     const HEAD: u32 = 8;
+    const SEP_LEN: u32 = 9;
+    ins.local_get(1);
+    ins.i32_load(mem(HDR, 4));
+    ins.local_set(SEP_LEN);
     // Pass 1: the total byte length.
     ins.i64_const(0);
     ins.local_set(TOTAL);
@@ -916,8 +1229,7 @@ fn str_join(b: &mut Builder, ins: &mut InstructionSink) {
     ins.i32_eqz();
     ins.if_(BlockType::Empty);
     ins.local_get(TOTAL);
-    ins.local_get(1);
-    ins.i32_load(mem(HDR, 4));
+    ins.local_get(SEP_LEN);
     ins.i64_extend_i32_u();
     ins.i64_add();
     ins.local_set(TOTAL);
@@ -930,10 +1242,16 @@ fn str_join(b: &mut Builder, ins: &mut InstructionSink) {
     ins.br(0);
     ins.end();
     ins.end();
-    // Pass 2: copy.
+    // Pass 2: allocate once and `memory.copy` directly.
     ins.local_get(TOTAL);
     ins.call(rt(b, "str_new"));
     ins.local_set(OUT);
+    ins.local_get(TOTAL);
+    ins.i64_eqz();
+    ins.if_(BlockType::Empty);
+    ins.local_get(OUT);
+    ins.return_();
+    ins.end();
     ins.i32_const(0);
     ins.local_set(POS);
     ins.local_get(0);
@@ -947,35 +1265,29 @@ fn str_join(b: &mut Builder, ins: &mut InstructionSink) {
     ins.br_if(1);
     ins.local_get(FIRST);
     ins.i32_eqz();
-    ins.if_(BlockType::Empty);
-    ins.local_get(OUT);
-    ins.local_get(POS);
-    ins.local_get(1);
+    ins.local_get(SEP_LEN);
     ins.i32_const(0);
-    ins.local_get(1);
-    ins.i32_load(mem(HDR, 4));
-    ins.call(rt(b, "copy_range"));
+    ins.i32_ne();
+    ins.i32_and();
+    ins.if_(BlockType::Empty);
+    copy_bytes(ins, OUT, POS, 1, SEP_LEN);
     ins.local_get(POS);
-    ins.local_get(1);
-    ins.i32_load(mem(HDR, 4));
+    ins.local_get(SEP_LEN);
     ins.i32_add();
     ins.local_set(POS);
     ins.end();
     ins.local_get(P);
     ins.i32_load(mem(HDR, 4));
-    ins.local_set(HEAD);
-    ins.local_get(OUT);
-    ins.local_get(POS);
-    ins.local_get(HEAD);
-    ins.i32_const(0);
-    ins.local_get(HEAD);
+    ins.local_tee(HEAD);
     ins.i32_load(mem(HDR, 4));
-    ins.call(rt(b, "copy_range"));
+    ins.local_tee(LEN);
+    ins.if_(BlockType::Empty);
+    copy_bytes(ins, OUT, POS, HEAD, LEN);
     ins.local_get(POS);
-    ins.local_get(HEAD);
-    ins.i32_load(mem(HDR, 4));
+    ins.local_get(LEN);
     ins.i32_add();
     ins.local_set(POS);
+    ins.end();
     ins.i32_const(0);
     ins.local_set(FIRST);
     ins.local_get(P);
@@ -987,13 +1299,15 @@ fn str_join(b: &mut Builder, ins: &mut InstructionSink) {
     ins.local_get(OUT);
 }
 
-/// `String.trim`: removes leading and trailing Unicode White_Space (16.2).
+/// `String.trim`: removes leading and trailing Unicode White_Space (16.2), with an inline ASCII
+/// fast path before falling back to UTF-8 decoding.
 fn str_trim(b: &mut Builder, ins: &mut InstructionSink) {
     const N: u32 = 1;
     const START: u32 = 2;
     const END: u32 = 3;
     const AT: u32 = 4;
     const CP: u32 = 5;
+    const B: u32 = 6;
     ins.local_get(0);
     ins.i32_load(mem(HDR, 4));
     ins.local_set(N);
@@ -1006,6 +1320,31 @@ fn str_trim(b: &mut Builder, ins: &mut InstructionSink) {
     ins.local_get(N);
     ins.i32_ge_u();
     ins.br_if(1);
+    byte_at(ins, 0, START, 0);
+    ins.local_tee(B);
+    ins.i32_const(0x80);
+    ins.i32_lt_u();
+    ins.if_(BlockType::Empty);
+    // ASCII fast path: space (0x20) or 0x09..=0x0D (`(b - 9) <=u 4`).
+    ins.local_get(B);
+    ins.i32_const(0x20);
+    ins.i32_eq();
+    ins.local_get(B);
+    ins.i32_const(0x09);
+    ins.i32_sub();
+    ins.i32_const(4);
+    ins.i32_le_u();
+    ins.i32_or();
+    ins.if_(BlockType::Empty);
+    ins.local_get(START);
+    ins.i32_const(1);
+    ins.i32_add();
+    ins.local_set(START);
+    ins.br(2);
+    ins.else_();
+    ins.br(3);
+    ins.end();
+    ins.else_();
     ins.local_get(0);
     ins.local_get(START);
     ins.call(rt(b, "utf8_cp"));
@@ -1013,18 +1352,14 @@ fn str_trim(b: &mut Builder, ins: &mut InstructionSink) {
     ins.local_get(CP);
     ins.call(rt(b, "is_white_space"));
     ins.i32_eqz();
-    ins.br_if(1);
+    ins.br_if(2);
     ins.local_get(START);
-    ins.local_get(0);
-    ins.i32_const((HDR + 4) as i32);
-    ins.i32_add();
-    ins.local_get(START);
-    ins.i32_add();
-    ins.i32_load8_u(mem(0, 1));
+    ins.local_get(B);
     ins.call(rt(b, "utf8_len"));
     ins.i32_add();
     ins.local_set(START);
-    ins.br(0);
+    ins.br(1);
+    ins.end();
     ins.end();
     ins.end();
     // Trailing white space.
@@ -1040,18 +1375,35 @@ fn str_trim(b: &mut Builder, ins: &mut InstructionSink) {
     ins.i32_const(1);
     ins.i32_sub();
     ins.local_set(AT);
+    byte_at(ins, 0, AT, 0);
+    ins.local_tee(B);
+    ins.i32_const(0x80);
+    ins.i32_lt_u();
+    ins.if_(BlockType::Empty);
+    ins.local_get(B);
+    ins.i32_const(0x20);
+    ins.i32_eq();
+    ins.local_get(B);
+    ins.i32_const(0x09);
+    ins.i32_sub();
+    ins.i32_const(4);
+    ins.i32_le_u();
+    ins.i32_or();
+    ins.if_(BlockType::Empty);
+    ins.local_get(AT);
+    ins.local_set(END);
+    ins.br(2);
+    ins.else_();
+    ins.br(3);
+    ins.end();
+    ins.else_();
     ins.block(BlockType::Empty);
     ins.loop_(BlockType::Empty);
     ins.local_get(AT);
     ins.local_get(START);
     ins.i32_le_u();
     ins.br_if(1);
-    ins.local_get(0);
-    ins.i32_const((HDR + 4) as i32);
-    ins.i32_add();
-    ins.local_get(AT);
-    ins.i32_add();
-    ins.i32_load8_u(mem(0, 1));
+    byte_at(ins, 0, AT, 0);
     ins.i32_const(-64);
     ins.i32_and();
     ins.i32_const(128);
@@ -1071,10 +1423,11 @@ fn str_trim(b: &mut Builder, ins: &mut InstructionSink) {
     ins.local_get(CP);
     ins.call(rt(b, "is_white_space"));
     ins.i32_eqz();
-    ins.br_if(1);
+    ins.br_if(2);
     ins.local_get(AT);
     ins.local_set(END);
-    ins.br(0);
+    ins.br(1);
+    ins.end();
     ins.end();
     ins.end();
     // Unchanged: give back the same string.

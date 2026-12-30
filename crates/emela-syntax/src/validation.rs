@@ -15,11 +15,13 @@
 //!   (E1112).
 //! - Report what a local fn cannot have (E1212, E1213) and a local fn as the last statement of its
 //!   block (E1214).
-//! - Report an ensure statement as the last statement of its block (E1116).
+//! - Report an ensure statement or a `scoped with` as the last statement of its block (E1116,
+//!   E1117).
 //! - Report an element of the parentheses of a loop expression that is not a name followed by
 //!   `:`, with the form to write (E1101, `[grammar.expr]`).
 //! - Report `by` after a named item of a `with`, and `default` after the declaration of a label
 //!   (E1101, `[effect.label]`), with the form to write.
+//! - Report brackets of type parameters or type arguments with nothing in them (E1101, E1102).
 
 use rowan::{TextRange, TextSize};
 
@@ -48,6 +50,10 @@ pub(crate) fn validate(
     };
     if !features.dyn_handler && tokens.iter().any(may_have_dyn_handler) {
         disabled_dyn_handler(root, &mut diagnostics);
+    }
+    let may_have_scoped_with = |t: &Token| t.kind == LOWER_NAME && &src[t.range] == "scoped";
+    if tokens.iter().any(may_have_scoped_with) {
+        scoped_withs(root, features, &mut diagnostics);
     }
     diagnostics
 }
@@ -88,6 +94,29 @@ fn disabled_dyn_handler(root: &SyntaxNode, out: &mut Vec<Diagnostic>) {
     for end in without_args {
         let code = DiagnosticCode::ExpectedToken;
         error(out, TextRange::empty(end), code, "expected `(`");
+    }
+}
+
+/// Each `scoped with` (Experimental `scoped-with`, `[fn.block]`): without the feature E1109 at
+/// `scoped` (`[diag.list]`), and not E1117; with it E1117 for one that is the last statement of
+/// its block, which has no body. Not for one without an item (E1101).
+fn scoped_withs(root: &SyntaxNode, features: SyntaxFeatures, out: &mut Vec<Diagnostic>) {
+    for node in root.descendants().filter(|n| n.kind() == SCOPED_WITH) {
+        let Some(scoped) = node.first_token() else {
+            continue;
+        };
+        if !features.scoped_with {
+            let code = DiagnosticCode::DisabledScopedWith;
+            let message = "`scoped with` is an experimental statement";
+            error(out, scoped.text_range(), code, message);
+        } else if node.next_sibling().is_none() && node.first_child().is_some() {
+            out.push(Diagnostic {
+                range: scoped.text_range(),
+                code: DiagnosticCode::ScopedWithWithoutRest,
+                message: "this `scoped with` has nothing after it".to_owned(),
+                help: Some("write after it the statements that use what it opens".to_owned()),
+            });
+        }
     }
 }
 
@@ -374,6 +403,7 @@ fn walk(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
             }
             return;
         }
+        TYPE_PARAM_LIST | TYPE_ARG_LIST => empty_type_list(node, out),
         LOOP_PARAM => loop_param(node, out),
         WITH_BIND => named_by_item(node, out),
         EFFECT_LABEL => label_default(node, out),
@@ -394,6 +424,34 @@ fn walk(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
     for child in node.children() {
         walk(&child, out);
     }
+}
+
+/// Brackets hold at least one type parameter (E1101, `[grammar.decl]`) or type argument (E1102,
+/// `[grammar.type]`). The parser reads an empty `[]` as a list without elements. The diagnostic is
+/// at the `]`, where the element is expected; without a `]`, the missing `]` is the only one, and
+/// the parser reports the element that is missing before a comma (`[,]`).
+///
+/// Not where the brackets themselves cannot be written, which has its own diagnostic: after the
+/// name of a local fn (E1213) and in an initial value of a loop expression (an ERROR node, E1101).
+fn empty_type_list(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
+    if node.first_child().is_some()
+        || has_token(node, COMMA)
+        || node
+            .parent()
+            .is_some_and(|p| matches!(p.kind(), LOCAL_FN | ERROR))
+    {
+        return;
+    }
+    let Some(close) = node.last_token().filter(|t| t.kind() == R_BRACK) else {
+        return;
+    };
+    let (code, message) = if node.kind() == TYPE_PARAM_LIST {
+        let code = DiagnosticCode::ExpectedToken;
+        (code, "expected type parameter name")
+    } else {
+        (DiagnosticCode::ExpectedNode, "expected type")
+    };
+    error(out, close.text_range(), code, message);
 }
 
 /// E1101 for an element of the parentheses of a loop expression that the parser read without a

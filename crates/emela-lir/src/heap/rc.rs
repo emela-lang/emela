@@ -168,12 +168,13 @@ pub(crate) struct Bases {
 
 impl Bases {
     pub(crate) fn new(f: &Function) -> Self {
-        let borrowed = f
+        let mut borrowed: FxHashSet<VarId> = f
             .params
             .iter()
             .copied()
             .filter(|&p| borrowed_param(f, p) && !saved_by_a_frame(f, p))
             .collect();
+        borrowed.extend(f.borrowed_loop_vars.iter().copied());
         let mut views = FxHashMap::default();
         for (_, stmt) in f.stmts.iter() {
             let Stmt::Let {
@@ -357,7 +358,30 @@ pub(crate) fn operand_vars(f: &Function, os: &[&Operand]) -> Vec<VarId> {
         .collect()
 }
 
-/// The values a terminator consumes.
+/// The counted variables a terminator consumes, given the enclosing loop's parameters (if any).
+/// Borrowed loop variables borrow their `recur` arguments rather than consuming them.
+pub(crate) fn term_consumes_in(f: &Function, t: &Term, loop_vars: Option<&[VarId]>) -> Vec<VarId> {
+    match t {
+        Term::Recur(args) => {
+            if let Some(vars) = loop_vars {
+                vars.iter()
+                    .zip(args)
+                    .filter_map(|(v, o)| match o {
+                        Operand::Var(x) if counted(f, *x) && !f.borrowed_loop_vars.contains(v) => {
+                            Some(*x)
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            } else {
+                operand_vars(f, &args.iter().collect::<Vec<_>>())
+            }
+        }
+        _ => term_consumes(f, t),
+    }
+}
+
+/// The values a terminator consumes (conservative when loop context is absent).
 pub(crate) fn term_consumes(f: &Function, t: &Term) -> Vec<VarId> {
     match t {
         Term::Yield(v) | Term::Return(v) | Term::Break { value: v, .. } => {
@@ -367,6 +391,23 @@ pub(crate) fn term_consumes(f: &Function, t: &Term) -> Vec<VarId> {
         Term::Recur(args) => operand_vars(f, &args.iter().collect::<Vec<_>>()),
         Term::Unwind | Term::Unreachable => Vec::new(),
     }
+}
+
+/// The counted variables a terminator reads (both consumed and borrowed `recur` arguments).
+pub(crate) fn term_uses(f: &Function, t: &Term) -> Vec<VarId> {
+    term_consumes(f, t)
+}
+
+/// Counted loop initial values that must be kept alive across a loop because a borrowed loop
+/// variable traverses their object graph.
+fn borrowed_loop_inits(f: &Function, vars: &[VarId], inits: &[Operand]) -> Set {
+    vars.iter()
+        .zip(inits)
+        .filter_map(|(v, init)| match init {
+            Operand::Var(x) if counted(f, *x) && f.borrowed_loop_vars.contains(v) => Some(*x),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The landings of a let: the failure landing (with its error variable) and the defect landing.
@@ -458,7 +499,8 @@ impl<'a> Counter<'a> {
             label_target: FxHashMap::default(),
         };
         let body = f.body.expect("a function with a body");
-        let live = c.live_seq(f, body, &Set::default(), None);
+        let empty = Set::default();
+        let live = c.live_seq(f, body, &empty, None, &empty);
         let mut owned: Set = f
             .params
             .iter()
@@ -472,7 +514,7 @@ impl<'a> Counter<'a> {
             .filter(|&p| live.contains(&p))
             .collect();
         owned.extend(frame_owned.iter().copied());
-        c.seq(f, body, owned, &Set::default(), None);
+        c.seq(f, body, owned, &empty, None, None, &empty);
         // Inserted in parameter order: a reverse walk with `insert(0)` leaves them so.
         for &p in frame_owned.iter().rev() {
             let dup = f.stmts.alloc(Stmt::Dup(p));
@@ -491,8 +533,15 @@ impl<'a> Counter<'a> {
 
     /// Computes and records the live variables at the start of the sequence. `yield_live`: live
     /// after the statement a `yield` goes to; `head`: live outer variables at the innermost loop
-    /// head.
-    fn live_seq(&mut self, f: &Function, id: SeqId, yield_live: &Set, head: Option<&Set>) -> Set {
+    /// head; `keep_alive`: initial values of enclosing borrowed loop variables that must stay live.
+    fn live_seq(
+        &mut self,
+        f: &Function,
+        id: SeqId,
+        yield_live: &Set,
+        head: Option<&Set>,
+        keep_alive: &Set,
+    ) -> Set {
         let seq = &f.seqs[id];
         let mut live: Set = match &seq.term {
             Term::Yield(_) => yield_live.clone(),
@@ -500,10 +549,12 @@ impl<'a> Counter<'a> {
             Term::Recur(_) => head.cloned().unwrap_or_default(),
             _ => Set::default(),
         };
-        live.extend(term_consumes(f, &seq.term));
+        live.extend(term_uses(f, &seq.term));
+        live.extend(keep_alive.iter().copied());
         for &s in seq.stmts.iter().rev() {
-            live = self.live_stmt(f, s, live, yield_live, head);
+            live = self.live_stmt(f, s, live, yield_live, head, keep_alive);
         }
+        live.extend(keep_alive.iter().copied());
         self.live[ix(id)] = live.clone();
         live
     }
@@ -516,6 +567,7 @@ impl<'a> Counter<'a> {
         mut after: Set,
         yield_live: &Set,
         head: Option<&Set>,
+        keep_alive: &Set,
     ) -> Set {
         let stmt = &f.stmts[s];
         if let Some(d) = stmt.dst() {
@@ -525,12 +577,12 @@ impl<'a> Counter<'a> {
             Stmt::Let { value, .. } => {
                 let (fail, defect) = landings(stmt);
                 if let Some((e, body)) = fail {
-                    let mut l = self.live_seq(f, body, yield_live, head);
+                    let mut l = self.live_seq(f, body, yield_live, head, keep_alive);
                     l.remove(&e);
                     after.extend(l);
                 }
                 if let Some(l) = defect {
-                    after.extend(self.live_seq(f, l, yield_live, head));
+                    after.extend(self.live_seq(f, l, yield_live, head, keep_alive));
                 }
                 after.extend(self.uses(f, value).into_iter().map(|(v, _)| v));
                 after.extend(suspend_saved(f, stmt));
@@ -541,8 +593,8 @@ impl<'a> Counter<'a> {
                 after
             }
             Stmt::If { then, else_, .. } => {
-                let mut l = self.live_seq(f, *then, &after, head);
-                l.extend(self.live_seq(f, *else_, &after, head));
+                let mut l = self.live_seq(f, *then, &after, head, keep_alive);
+                l.extend(self.live_seq(f, *else_, &after, head, keep_alive));
                 l
             }
             Stmt::Switch {
@@ -550,10 +602,10 @@ impl<'a> Counter<'a> {
             } => {
                 let mut l = Set::default();
                 for c in cases {
-                    l.extend(self.live_seq(f, c.body, &after, head));
+                    l.extend(self.live_seq(f, c.body, &after, head, keep_alive));
                 }
                 if let Some(d) = default {
-                    l.extend(self.live_seq(f, *d, &after, head));
+                    l.extend(self.live_seq(f, *d, &after, head, keep_alive));
                 }
                 if let SwitchOn::Tag(v) | SwitchOn::Lit(v) = on
                     && counted(f, *v)
@@ -564,17 +616,23 @@ impl<'a> Counter<'a> {
             }
             Stmt::Block { label, body, .. } => {
                 self.after_label.insert(*label, after.clone());
-                self.live_seq(f, *body, &after, head)
+                self.live_seq(f, *body, &after, head, keep_alive)
             }
             Stmt::Loop {
                 vars, inits, body, ..
             } => {
-                let mut h = Set::default();
+                let borrowed_inits = borrowed_loop_inits(f, vars, inits);
+                let mut inner_keep = keep_alive.clone();
+                inner_keep.extend(borrowed_inits.iter().copied());
+                let mut after_in = after.clone();
+                after_in.extend(borrowed_inits.iter().copied());
+                let mut h = inner_keep.clone();
                 loop {
-                    let mut l = self.live_seq(f, *body, &after, Some(&h));
+                    let mut l = self.live_seq(f, *body, &after_in, Some(&h), &inner_keep);
                     for v in vars {
                         l.remove(v);
                     }
+                    l.extend(inner_keep.iter().copied());
                     if l == h {
                         break;
                     }
@@ -591,7 +649,14 @@ impl<'a> Counter<'a> {
 
     /// The live variables after each statement of the sequence (using the recorded liveness of
     /// nested sequences).
-    fn afters(&self, f: &Function, id: SeqId, yield_live: &Set, head: Option<&Set>) -> Vec<Set> {
+    fn afters(
+        &self,
+        f: &Function,
+        id: SeqId,
+        yield_live: &Set,
+        head: Option<&Set>,
+        keep_alive: &Set,
+    ) -> Vec<Set> {
         let seq = &f.seqs[id];
         let mut live: Set = match &seq.term {
             Term::Yield(_) => yield_live.clone(),
@@ -599,11 +664,13 @@ impl<'a> Counter<'a> {
             Term::Recur(_) => head.cloned().unwrap_or_default(),
             _ => Set::default(),
         };
-        live.extend(term_consumes(f, &seq.term));
+        live.extend(term_uses(f, &seq.term));
+        live.extend(keep_alive.iter().copied());
         let mut out = vec![Set::default(); seq.stmts.len()];
         for (i, &s) in seq.stmts.iter().enumerate().rev() {
             out[i] = live.clone();
             live = self.live_before(f, s, live);
+            live.extend(keep_alive.iter().copied());
         }
         out
     }
@@ -714,7 +781,8 @@ impl<'a> Counter<'a> {
 
     /// Rewrites the sequence entered with the owned variables `owned`. `yield_target`: the owned
     /// variables wanted after the statement a `yield` goes to (and its liveness for `afters`);
-    /// `loop_target`: those wanted at the loop head.
+    /// `loop_target`: those wanted at the loop head; `loop_vars`: the enclosing loop's parameters.
+    #[allow(clippy::too_many_arguments)]
     fn seq(
         &mut self,
         f: &mut Function,
@@ -722,16 +790,27 @@ impl<'a> Counter<'a> {
         mut owned: Set,
         yield_target: &Set,
         loop_target: Option<&Set>,
+        loop_vars: Option<&[VarId]>,
+        keep_alive: &Set,
     ) {
         let mut out = Vec::new();
         let live_in = self.live[ix(id)].clone();
         Self::drop_except(f, &mut owned, &live_in, &mut out);
         // Liveness after a yield is the yield target's liveness: the target set is exactly the
         // owned variables live there, so it serves as both.
-        let afters = self.afters(f, id, yield_target, loop_target);
+        let afters = self.afters(f, id, yield_target, loop_target, keep_alive);
         let stmts = f.seqs[id].stmts.clone();
         for (i, &s) in stmts.iter().enumerate() {
-            self.stmt(f, s, &mut owned, &afters[i], loop_target, &mut out);
+            self.stmt(
+                f,
+                s,
+                &mut owned,
+                &afters[i],
+                loop_target,
+                loop_vars,
+                keep_alive,
+                &mut out,
+            );
         }
         let term = f.seqs[id].term.clone();
         let target: Option<Set> = match &term {
@@ -744,13 +823,14 @@ impl<'a> Counter<'a> {
             Term::Unreachable => None,
         };
         if let Some(target) = target {
-            let consumed = term_consumes(f, &term);
+            let consumed = term_consumes_in(f, &term, loop_vars);
             Self::consume(f, &mut owned, &consumed, &|v| target.contains(&v), &mut out);
             Self::drop_except(f, &mut owned, &target, &mut out);
         }
         f.seqs[id].stmts = out;
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn stmt(
         &mut self,
         f: &mut Function,
@@ -758,6 +838,8 @@ impl<'a> Counter<'a> {
         owned: &mut Set,
         after: &Set,
         loop_target: Option<&Set>,
+        loop_vars: Option<&[VarId]>,
+        keep_alive: &Set,
         out: &mut Vec<StmtId>,
     ) {
         let stmt = f.stmts[s].clone();
@@ -810,10 +892,26 @@ impl<'a> Counter<'a> {
                 if let Some((e, body)) = fail {
                     let mut entry = owned.clone();
                     entry.insert(e);
-                    self.seq(f, body, entry, &Set::default(), loop_target);
+                    self.seq(
+                        f,
+                        body,
+                        entry,
+                        &Set::default(),
+                        loop_target,
+                        loop_vars,
+                        keep_alive,
+                    );
                 }
                 if let Some(l) = defect {
-                    self.seq(f, l, owned.clone(), &Set::default(), loop_target);
+                    self.seq(
+                        f,
+                        l,
+                        owned.clone(),
+                        &Set::default(),
+                        loop_target,
+                        loop_vars,
+                        keep_alive,
+                    );
                 }
                 if let Some(d) = dst {
                     if !is_view(f, value) {
@@ -827,8 +925,24 @@ impl<'a> Counter<'a> {
             Stmt::Dup(_) | Stmt::Drop(_) => out.push(s),
             Stmt::If { then, else_, .. } => {
                 let target = self.target(owned, after, dst);
-                self.seq(f, *then, owned.clone(), &target, loop_target);
-                self.seq(f, *else_, owned.clone(), &target, loop_target);
+                self.seq(
+                    f,
+                    *then,
+                    owned.clone(),
+                    &target,
+                    loop_target,
+                    loop_vars,
+                    keep_alive,
+                );
+                self.seq(
+                    f,
+                    *else_,
+                    owned.clone(),
+                    &target,
+                    loop_target,
+                    loop_vars,
+                    keep_alive,
+                );
                 out.push(s);
                 *owned = target;
                 owned.extend(dst);
@@ -836,10 +950,26 @@ impl<'a> Counter<'a> {
             Stmt::Switch { cases, default, .. } => {
                 let target = self.target(owned, after, dst);
                 for c in cases {
-                    self.seq(f, c.body, owned.clone(), &target, loop_target);
+                    self.seq(
+                        f,
+                        c.body,
+                        owned.clone(),
+                        &target,
+                        loop_target,
+                        loop_vars,
+                        keep_alive,
+                    );
                 }
                 if let Some(d) = default {
-                    self.seq(f, *d, owned.clone(), &target, loop_target);
+                    self.seq(
+                        f,
+                        *d,
+                        owned.clone(),
+                        &target,
+                        loop_target,
+                        loop_vars,
+                        keep_alive,
+                    );
                 }
                 out.push(s);
                 *owned = target;
@@ -848,7 +978,15 @@ impl<'a> Counter<'a> {
             Stmt::Block { label, body, .. } => {
                 let target = self.target(owned, after, dst);
                 self.label_target.insert(*label, target.clone());
-                self.seq(f, *body, owned.clone(), &target, loop_target);
+                self.seq(
+                    f,
+                    *body,
+                    owned.clone(),
+                    &target,
+                    loop_target,
+                    loop_vars,
+                    keep_alive,
+                );
                 out.push(s);
                 *owned = target;
                 owned.extend(dst);
@@ -857,14 +995,46 @@ impl<'a> Counter<'a> {
                 vars, inits, body, ..
             } => {
                 let head = self.heads[&s].clone();
-                let consumed = operand_vars(f, &inits.iter().collect::<Vec<_>>());
-                Self::consume(f, owned, &consumed, &|v| head.contains(&v), out);
+                let borrowed_inits = borrowed_loop_inits(f, vars, inits);
+                let consumed: Vec<VarId> = vars
+                    .iter()
+                    .zip(inits)
+                    .filter_map(|(v, o)| match o {
+                        Operand::Var(x) if counted(f, *x) && !f.borrowed_loop_vars.contains(v) => {
+                            Some(*x)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                Self::consume(
+                    f,
+                    owned,
+                    &consumed,
+                    &|v| head.contains(&v) || borrowed_inits.contains(&v),
+                    out,
+                );
                 Self::drop_except(f, owned, &head, out);
                 let at_head = owned.clone();
-                let target = self.target(&at_head, after, dst);
+                let mut after_in = after.clone();
+                after_in.extend(borrowed_inits.iter().copied());
+                let target = self.target(&at_head, &after_in, dst);
                 let mut entry = at_head.clone();
-                entry.extend(vars.iter().copied().filter(|&v| counted(f, v)));
-                self.seq(f, *body, entry, &target, Some(&at_head));
+                entry.extend(
+                    vars.iter()
+                        .copied()
+                        .filter(|&v| counted(f, v) && !f.borrowed_loop_vars.contains(&v)),
+                );
+                let mut inner_keep = keep_alive.clone();
+                inner_keep.extend(borrowed_inits.iter().copied());
+                self.seq(
+                    f,
+                    *body,
+                    entry,
+                    &target,
+                    Some(&at_head),
+                    Some(vars),
+                    &inner_keep,
+                );
                 out.push(s);
                 *owned = target;
                 owned.extend(dst);

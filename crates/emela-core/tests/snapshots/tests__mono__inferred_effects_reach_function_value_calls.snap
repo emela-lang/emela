@@ -1,0 +1,23 @@
+---
+source: crates/emela-core/tests/mono.rs
+expression: "parts(&m, &[\"fn make_apply\"])"
+---
+fn make_apply[{}, {}]() -> fn(fn(Int) -> Int ev, Int) -> Int ev {
+  fn(x%0: fn(Int) -> Int ev, x%1: Int, ev%2: evidence) -> Int {
+    make_apply$apply[{}, {}](x%0, x%1)
+  }
+}
+
+fn make_apply$suspend2[{}, {suspends, ev}]() -> fn(fn(Int) -> Int suspends ev, Int) -> Int suspends ev {
+  suspend fn(x%0: fn(Int) -> Int suspends ev, x%1: Int, ev%2: evidence) -> Int {
+    make_apply$suspend2$apply[{}, {suspends, ev}](x%0, x%1, ev%2)!
+  }
+}
+
+fn make_apply$apply[{}, {}](f%0: fn(Int) -> Int ev, x%1: Int) -> Int {
+  (f%0)(x%1, provide(;))
+}
+
+suspend fn make_apply$suspend2$apply[{}, {suspends, ev}](f%0: fn(Int) -> Int suspends ev, x%1: Int, ev%2: evidence) -> Int {
+  (f%0)(x%1, ev%2)!
+}

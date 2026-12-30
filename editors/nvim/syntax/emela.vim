@@ -70,7 +70,8 @@ syntax match emelaTypeParamDecl "\%([[,]\s*\)\@<=\<\u\w*\>" contained
 " it.
 syntax keyword emelaConditional if else match where ensure instead
 syntax keyword emelaException   fail escape
-syntax keyword emelaEffect      use with
+syntax keyword emelaEffect      use
+syntax keyword emelaEffect      with nextgroup=emelaWithItems,emelaWithParens skipwhite
 syntax keyword emelaStatement   assert
 syntax keyword emelaRepeat      loop for break
 syntax keyword emelaSelf        self Self
@@ -90,8 +91,30 @@ syntax match emelaContextual "\<derive\ze\s\+\u"
 syntax match emelaContextual "\<\%(init\|release\)\ze\s*{"
 "   provide { ... } in a dyn handler
 syntax match emelaContextual "\<provide\ze\s*{"
+"   scoped with H, at the start of a statement
+syntax match emelaContextual "\<scoped\ze\s\+with\>"
 "   fn name by e in an impl or a handler
 syntax match emelaDelegationBy "\<by\>" contained
+"   effect L of E
+syntax match emelaContextual "\%(\<effect\s\+\u\w*\s\+\)\@<=of\>"
+"   with X by S, scoped with X by S, with (X by S)
+"
+" `by` is a keyword after an effect or its type arguments, directly in the list of items: not in
+" the arguments of an item, in the body, or in a layer. The list ends at the `{` of the body, or at
+" the end of the line (`scoped with`); a list in parentheses may span lines.
+syntax match emelaWithBy "\%(\%(\<\u\w*\|\]\)\_s\+\)\@<=by\>" contained
+syntax region emelaWithItems start="\ze[^[:space:](]" end="\ze[{})\]]" end="$" contained transparent
+      \ contains=@emelaCode,emelaWithBy,emelaWithNested
+" With `matchgroup`, `emelaWithNested` does not start at the same `(`.
+syntax region emelaWithParens matchgroup=emelaWithParen start="(" end=")" contained transparent
+      \ contains=@emelaCode,emelaWithBy,emelaWithNested
+" The brackets in an item, whose contents are ordinary code.
+syntax region emelaWithNested start="(" end=")" contained transparent
+      \ contains=@emelaCode,emelaWithNested
+syntax region emelaWithNested start="\[" end="\]" contained transparent
+      \ contains=@emelaCode,emelaWithNested
+syntax region emelaWithNested start="{" end="}" contained transparent
+      \ contains=@emelaCode,emelaWithNested
 
 " Bool constructors (spec 3.4) and the empty tuple.
 syntax keyword emelaBoolean True False
@@ -192,6 +215,7 @@ highlight default link emelaEffectDecl         Keyword
 highlight default link emelaModulePath         Type
 highlight default link emelaFuncDecl           Function
 highlight default link emelaDelegationBy       Keyword
+highlight default link emelaWithBy             Keyword
 highlight default link emelaConstDecl          Constant
 highlight default link emelaTypeDecl           Typedef
 highlight default link emelaTypeParamDecl      emelaTypeParam

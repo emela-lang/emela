@@ -168,11 +168,11 @@ fn reports_an_unknown_experimental_feature() {
 }
 
 /// `[lsp.project]`, `[intro.experimental]`: the server checks postfix `!` and `?`, the ensure
-/// statement and `dyn handler` as the commands do: with the feature enabled in `[experimental]`, a program that uses
+/// statement, `dyn handler` and `scoped with` as the commands do: with the feature enabled in `[experimental]`, a program that uses
 /// them has no diagnostics; without it, each is E1109.
 #[test]
 fn checks_with_the_experimental_features_of_the_project() {
-    let cases: [(&str, &str, &[&str]); 3] = [
+    let cases: [(&str, &str, &[&str]); 4] = [
         (
             "option-error-operators",
             "fn first(xs: List[Int]) -> Option[Int] {\n  { xs.get(0)! + 1 }?\n}\n",
@@ -187,6 +187,11 @@ fn checks_with_the_experimental_features_of_the_project() {
             "dyn-handler",
             "effect Reader {\n  fn read() -> Int\n}\n\ndyn handler One() -> Reader {\n  provide { fn read() { 1 } }\n}\n",
             &["E1109", "E1109"],
+        ),
+        (
+            "scoped-with",
+            "effect Reader {\n  fn read() -> Int\n}\n\nhandler One: Reader {\n  fn read() { 1 }\n}\n\nfn first() -> Int {\n  scoped with r = One\n  r.read()\n}\n",
+            &["E1109"],
         ),
     ];
     for (feature, program, without) in cases {

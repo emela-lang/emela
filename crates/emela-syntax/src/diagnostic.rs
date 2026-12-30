@@ -60,6 +60,9 @@ pub enum DiagnosticCode {
     /// enable the experimental feature `dyn-handler` (`[effect.dyn-handler]`, `[diag.list]`), as
     /// [`Self::DisabledEnsure`].
     DisabledDynHandler,
+    /// A `scoped with` in a module that does not enable the experimental feature `scoped-with`, at
+    /// `scoped` (`[fn.block]`, `[diag.list]`), as [`Self::DisabledEnsure`].
+    DisabledScopedWith,
     /// `_`, or a bare `..` (without an expression), outside a pattern.
     PatternFormOutsidePattern,
     /// The left side of a binding cannot be read as a pattern. `a + b = 1`
@@ -125,6 +128,9 @@ pub enum DiagnosticCode {
     /// An ensure statement as the last statement of its block, which has no rest (Experimental
     /// `ensure`, `[fn.ensure]`).
     EnsureWithoutRest,
+    /// A `scoped with` as the last statement of its block, which has no body (Experimental
+    /// `scoped-with`, `[fn.block]`).
+    ScopedWithWithoutRest,
     /// A character that cannot be written in the text of markup or in a tag (Experimental
     /// `markup`, `[grammar.markup]`).
     MarkupText,
@@ -159,7 +165,10 @@ impl DiagnosticCode {
             Self::InterpolationInPattern => "E1105",
             Self::ChainedComparison => "E1106",
             Self::PositionalAfterNamed => "E1107",
-            Self::ExpectedStatementEnd | Self::DisabledEnsure | Self::DisabledDynHandler => "E1109",
+            Self::ExpectedStatementEnd
+            | Self::DisabledEnsure
+            | Self::DisabledDynHandler
+            | Self::DisabledScopedWith => "E1109",
             Self::PatternFormOutsidePattern => "E1110",
             Self::InvalidBindingTarget => "E1111",
             Self::ImportAfterDeclaration => "E1201",
@@ -191,6 +200,7 @@ impl DiagnosticCode {
             Self::ExpectedInEnsure => "E1101",
             Self::InvalidEnsurePattern => "E1111",
             Self::EnsureWithoutRest => "E1116",
+            Self::ScopedWithWithoutRest => "E1117",
             Self::MarkupText => "E1501",
             Self::MarkupUnclosed => "E1502",
             Self::MarkupName => "E1503",

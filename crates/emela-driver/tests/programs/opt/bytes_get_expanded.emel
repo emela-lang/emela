@@ -1,5 +1,6 @@
 # `bytes_get_fused.emel` with each read bound to a name before it is taken apart, so that the
-# `Option` is made.
+# `Option` is made without optimisation; with it, forwarding moves each read into its
+# consumer and the fusions take this form too.
 
 import Std.Bytes.{Bytes}
 

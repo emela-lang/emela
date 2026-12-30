@@ -289,13 +289,48 @@ fn split(
         slot,
         vars,
         new_vars: &new_vars,
+        dirty: None,
         copied: 0,
         gained: false,
         rebuilt: false,
     };
-    let new_body = splitter.go(body.clone(), &env, Mode::Tail)?;
-    if !splitter.gained || (outside.is_some() && splitter.rebuilt) {
+    let mut new_body = splitter.go(body.clone(), &env, Mode::Tail)?;
+    if !splitter.gained {
         return None;
+    }
+    if outside.is_some() && splitter.rebuilt {
+        // Rebuilding an outside value on a zero-iteration exit would allocate where the source
+        // did not. For a pure numeric/Bool product (holding no references or arrays), track a
+        // `changed: Bool` flag so an unmodified exit returns the original value with zero
+        // allocations while mutated turns keep every field in registers.
+        let (Some(Bind::Take(orig_x, _)), Shape::Product(tys)) = (&outside, &shape) else {
+            return None;
+        };
+        if vars.len() - 1 + new_vars.len() + 1 > MAX_LOOP_VARS
+            || !tys.iter().all(|&t| is_scalar(m, t))
+        {
+            return None;
+        }
+        let orig_x = *orig_x;
+        let changed = m.local(&format!("{hint}_changed"), TypeId::BOOL);
+        new_vars.push(changed);
+        new_inits.push(Expr::Lit(Lit::Bool(false)));
+        let mut dirty_splitter = Splitter {
+            m,
+            ty,
+            shape: &shape,
+            slot,
+            vars,
+            new_vars: &new_vars,
+            dirty: Some((orig_x, changed)),
+            copied: 0,
+            gained: false,
+            rebuilt: false,
+        };
+        new_body = dirty_splitter.go(body.clone(), &env, Mode::Tail)?;
+        if !dirty_splitter.gained {
+            return None;
+        }
     }
     debug_assert_eq!(use_count(&new_body, var), 0, "a read of the split variable");
     *body = new_body;
@@ -682,6 +717,9 @@ struct Splitter<'a> {
     slot: usize,
     vars: &'a [Local],
     new_vars: &'a [Local],
+    /// `(original_outside_var, changed_flag)` when splitting a pure numeric/Bool outside product
+    /// whose exit may return the untouched original value without allocating.
+    dirty: Option<(Local, Local)>,
     /// The expressions copied so far.
     copied: u32,
     /// Whether a constructor with fields is no longer made.
@@ -776,15 +814,28 @@ impl Splitter<'_> {
     /// Another next value is bound to a variable first, with the arguments that are evaluated
     /// before it.
     fn recur(&mut self, mut args: Vec<Expr>, env: &Env) -> Option<Expr> {
-        let parts = match (&mut args[self.slot], self.shape) {
-            (Expr::Var(x), _) => env.atoms(*x),
+        let (parts, mutated) = match (&mut args[self.slot], self.shape) {
+            (Expr::Var(x), _) => {
+                let atoms = env.atoms(*x);
+                let unchanged = atoms
+                    .as_ref()
+                    .is_some_and(|atoms| self.matches_field_vars(atoms));
+                (atoms, !unchanged)
+            }
             (Expr::Ctor { args, .. } | Expr::Tuple(args), Shape::Product(_)) => {
                 self.gained = true;
-                Some(std::mem::take(args))
+                (Some(std::mem::take(args)), true)
             }
-            _ => None,
+            _ => (None, false),
         };
-        if let Some(parts) = parts {
+        if let Some(mut parts) = parts {
+            if let Some((_, changed)) = self.dirty {
+                parts.push(if mutated {
+                    Expr::Lit(Lit::Bool(true))
+                } else {
+                    Expr::Var(changed)
+                });
+            }
             args.splice(self.slot..=self.slot, parts);
             let args = args.into_iter().map(|e| self.go(e, env, Mode::Value));
             return Some(Expr::Recur(args.collect::<Option<_>>()?));
@@ -1176,26 +1227,48 @@ impl Splitter<'_> {
         Some(bind_all(binds, e))
     }
 
+    fn matches_field_vars(&self, atoms: &[Expr]) -> bool {
+        let field_vars = if self.dirty.is_some() {
+            &self.new_vars[..self.new_vars.len() - 1]
+        } else {
+            self.new_vars
+        };
+        atoms.len() == field_vars.len()
+            && atoms
+                .iter()
+                .zip(field_vars)
+                .all(|(e, &v)| matches!(e, Expr::Var(x) if *x == v))
+    }
+
     /// The value of a tracked variable, built again.
     fn build(&mut self, x: Local, env: &Env) -> Expr {
-        self.rebuilt |= env.atoms(x).is_some_and(|atoms| {
-            atoms.len() == self.new_vars.len()
-                && atoms
-                    .iter()
-                    .zip(self.new_vars)
-                    .all(|(e, &v)| matches!(e, Expr::Var(x) if *x == v))
-        });
-        let Some(split) = env.whole.get(&x) else {
-            return env.parts[&x].build(self.m);
+        let is_initial = env
+            .atoms(x)
+            .is_some_and(|atoms| self.matches_field_vars(&atoms));
+        self.rebuilt |= is_initial;
+        let built = match env.whole.get(&x) {
+            None => env.parts[&x].build(self.m),
+            Some(split) => {
+                let variant =
+                    |variant: usize| construct(self.m, self.ty, variant, &split.fields[variant]);
+                match split.known() {
+                    Some(known) => variant(known),
+                    None => Expr::If {
+                        cond: Box::new(split.tag.clone()),
+                        then: Box::new(variant(0)),
+                        else_: Box::new(variant(1)),
+                    },
+                }
+            }
         };
-        let variant = |variant: usize| construct(self.m, self.ty, variant, &split.fields[variant]);
-        match split.known() {
-            Some(known) => variant(known),
-            None => Expr::If {
-                cond: Box::new(split.tag.clone()),
-                then: Box::new(variant(0)),
-                else_: Box::new(variant(1)),
-            },
+        if is_initial && let Some((orig, changed)) = self.dirty {
+            Expr::If {
+                cond: Box::new(Expr::Var(changed)),
+                then: Box::new(built),
+                else_: Box::new(Expr::Var(orig)),
+            }
+        } else {
+            built
         }
     }
 

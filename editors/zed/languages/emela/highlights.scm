@@ -203,6 +203,7 @@
   "const"
   "impl"
   "use"
+  "scoped"
   "with"
   "assert"
   "fails"

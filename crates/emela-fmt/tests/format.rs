@@ -16,6 +16,8 @@ use proptest::prelude::*;
 
 const WIDTHS: &[usize] = &[100, 80, 60, 40, 30, 20, 10, 1];
 
+mod boundaries;
+
 fn inputs() -> Vec<(String, String)> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("test_data");
     let mut inputs: Vec<_> = std::fs::read_dir(&dir)
@@ -109,6 +111,10 @@ fn 構文エラーがあれば整形しない() {
         format("fn f(x: Int) -> Int\n"),
         Err(FormatError::Syntax(_))
     ));
+    // An empty `[]` is a syntax error (`[grammar.decl]`, `[grammar.type]`).
+    for src in ["fn f[]() {}\n", "fn f(xs: List[]) {}\n"] {
+        assert!(matches!(format(src), Err(FormatError::Syntax(_))), "{src}");
+    }
 }
 
 /// The formatter is not told whether the feature `ensure` is enabled (`[fmt.io]`,
@@ -141,6 +147,19 @@ fn ensure_文の構文エラーは機能があるときの読み方で出す() {
         errors("  x = ensure\n  x"),
         one("E1102", "expected expression")
     );
+}
+
+/// So is a `scoped with` (Experimental `scoped-with`): it is formatted in every file, and refused
+/// where it has nothing after it.
+#[test]
+fn scoped_with_は機能を知らずに読む() {
+    let src = "fn f() {\n  scoped with Quiet\n  1\n}\n";
+    assert_eq!(format(src).unwrap(), src);
+    let Err(FormatError::Syntax(errors)) = format("fn f() {\n  scoped with Quiet\n}\n") else {
+        panic!("a `scoped with` without a rest is formatted");
+    };
+    let codes: Vec<_> = errors.iter().map(|d| d.code.as_str()).collect();
+    assert_eq!(codes, ["E1117"]);
 }
 
 #[test]

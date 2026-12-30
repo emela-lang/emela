@@ -36,7 +36,7 @@ pub use decl::traits::{ImplHead, Traits, Unsatisfied, derivable, head_def, is_ca
 pub use diagnostic::{
     BoundItem, Diagnostic, DiagnosticKind, EffectContext, HandlerArgsReason, HandlerBodyPart,
     ImmediateSource, InnerHandlerMismatch, IoSource, LabelBaseReason, LayerArg, LeakFrom,
-    MatchOnLogical, PureSource, SourceMismatchReason, SuspendingCall, UsedByName,
+    MatchOnLogical, OpenedThrough, PureSource, SourceMismatchReason, SuspendingCall, UsedByName,
 };
 pub use exhaustiveness::{
     Arm, CtorTable, Lit, MatchCheck, Pat, TyShape, VariantShape, WITNESS_LIMIT, Witness,

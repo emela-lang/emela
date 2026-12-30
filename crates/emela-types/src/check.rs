@@ -136,6 +136,7 @@ fn check(program: &Program, options: &CheckOptions, known: Option<&KnownTypes>) 
         methods: ArenaMap::default(),
         handler_uses: ArenaMap::default(),
         waiting_parts: Default::default(),
+        by_name: Vec::new(),
         handler_fails: ArenaMap::default(),
         with_handlers: ArenaMap::default(),
         layers: ArenaMap::default(),
@@ -203,6 +204,7 @@ fn check(program: &Program, options: &CheckOptions, known: Option<&KnownTypes>) 
         types.layer_cap_args.extend(body.layer_cap_args);
         types.diags.extend(body.diags);
         waiting_parts.extend(body.waiting_parts);
+        types.by_name.extend(body.by_name);
         non_suspending_bodies.extend(body.non_suspending_bodies);
         non_patterns.extend(body.non_patterns);
     }

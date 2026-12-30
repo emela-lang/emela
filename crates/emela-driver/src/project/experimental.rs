@@ -80,6 +80,12 @@ pub const FEATURES: &[Feature] = &[
         summary: "Dynamic handlers (`dyn handler`), `provide`, and static `handler` members",
     },
     Feature {
+        name: emela_syntax::SCOPED_WITH,
+        since: "0.30.0",
+        stage: Stage::Experimental,
+        summary: "The statement `scoped with`",
+    },
+    Feature {
         name: emela_syntax::MARKUP,
         since: "0.30.0",
         stage: Stage::Experimental,

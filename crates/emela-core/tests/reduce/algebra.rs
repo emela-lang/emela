@@ -187,6 +187,54 @@ fn not_folds() {
     assert!(main.contains("@dbg[Bool](x"), "{ir}");
 }
 
+/// The integer identities at the largest `Int` literal keep the literal itself: `+ 0`,
+/// `- 0`, `* 1` and `/ 1` on either side rewrite to the kept side, which is the maximum
+/// unchanged. Only algebraic reduction is on, so no constant folding decides these sites.
+#[test]
+fn integer_identities_at_the_int_maximum_keep_the_literal() {
+    let (ir, stats) = main_ir(
+        "\
+  dbg(2147483647 + 0)
+  dbg(0 + 2147483647)
+  dbg(2147483647 - 0)
+  dbg(2147483647 * 1)
+  dbg(1 * 2147483647)
+  dbg(2147483647 / 1)",
+    );
+    assert!(stats.algebra >= 6, "{stats:?}");
+    let main = main_only(&ir);
+    for op in ["+[Int]", "-[Int]", "*[Int]", "/[Int]"] {
+        assert!(!main.contains(op), "{op} left in {main}");
+    }
+    assert_eq!(main.matches("2147483647").count(), 6, "{main}");
+}
+
+/// The integer identities on the smallest `Int64` value keep that value: the kept side is a
+/// local bound to the minimum, written `-9223372036854775807 - 1` because a source literal
+/// cannot be the minimum (spec 2.4).
+#[test]
+fn integer_identities_on_the_int64_minimum_keep_the_value() {
+    let (ir, stats) = program_ir(
+        "\
+fn main() {
+  x: Int64 = -9223372036854775807 - 1
+  dbg(x + 0)
+  dbg(0 + x)
+  dbg(x - 0)
+  dbg(x * 1)
+  dbg(1 * x)
+  dbg(x / 1)
+}
+",
+    );
+    assert!(stats.algebra >= 6, "{stats:?}");
+    let main = main_only(&ir);
+    for op in ["+[Int64]", "*[Int64]", "/[Int64]"] {
+        assert!(!main.contains(op), "{op} left in {main}");
+    }
+    assert_eq!(main.matches("@dbg[Int64](x").count(), 6, "{main}");
+}
+
 /// With the rule off, nothing is reduced and the counter stays zero.
 #[test]
 fn rules_none_keeps_the_operation() {

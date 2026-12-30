@@ -33,13 +33,15 @@
 //! Soundness: `Known(true)` means reference count one on every path to that point, so mutating or
 //!            reusing the value in place is not observable. The analysis never claims uniqueness
 //!            for a value that may be shared, and it never claims it for a value it cannot follow.
-//! Deopt (unknown): a consumer that gets `Unknown` does not reuse the constructor, mutate in place
-//!                  or remove the copy. It must not read `Unknown` as "uniquely owned"; the deopt
+//! Deopt (unknown): a consumer that gets `Unknown` does not remove the `dup`/`drop` pair the
+//!                  fact would justify. It must not read `Unknown` as "uniquely owned"; the deopt
 //!                  rule is "no answer means no change". `Known(false)` is also a deopt, not an
 //!                  error: it says only that uniqueness is disproved.
-//! Consumers: Perceus reuse / FBIP (C4/PR-042), in-place array and record updates, and the
-//!            `Array.set` decision. Borrow inference (C2/PR-026) reads the borrow facts this
-//!            analysis uses, not the ownership set.
+//! Consumers: the `rc` cleanup's local-base borrow elision (`LirRules::rc_borrow`), which removes
+//!            a view's `dup`/`drop` pair only when this analysis proves the root of its base
+//!            chain `Known(true)`. Borrow inference (C2/PR-026) reads the borrow facts this
+//!            analysis uses, not the ownership set, and Perceus reuse (C4/PR-042) does not read
+//!            these facts at all: it tests uniqueness at run time.
 //! ```
 //!
 //! # Stage
@@ -52,9 +54,11 @@
 //!
 //! # Consumer
 //!
-//! [`crate::opt::reuse`] (C4/PR-042) reads the facts and accepts only a candidate the analysis
-//! does not call `Known(false)`, together with its own exact one-use proof. The analysis is
-//! computed after reference counting, so the explicit `dup` and `drop` are facts about the
+//! The `rc` cleanup's local-base borrow elision reads the facts: it removes a view's `dup`/`drop`
+//! pair only when the root of the view's base chain is `Known(true)` after the view's definition.
+//! [`crate::opt::reuse`] (Perceus reuse, C4/PR-042) does not read the facts: it tests at run time
+//! whether the value is held once, so `Unknown` here neither enables nor blocks it. The analysis
+//! is computed after reference counting, so the explicit `dup` and `drop` are facts about the
 //! reference it sees.
 //!
 //! # Status

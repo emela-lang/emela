@@ -3,9 +3,7 @@ source: crates/emela-lir/tests/heap.rs
 expression: "parts(&m, &[\"nap\", \"count\", \"main$closure0\"])"
 ---
 suspend fn nap(ms%0: i32 (Int), label%1: ref (String), ev%2: ref (evidence)) -> i32 (Int) defects {
-  dup ev%2
   self%3: i32 (Napper) = call Napper$init(ev%2)
-  dup ev%2
   h%4: ref (handler Clock) = call Napper(self%3, ev%2)
   drop h%4
   _%8: ref (String) = block 'protect%0 {

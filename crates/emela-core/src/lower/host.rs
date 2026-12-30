@@ -58,7 +58,10 @@ impl<'a> Lowerer<'a> {
                 host,
             });
         }
-        External { bindings }
+        External {
+            bindings,
+            pure: f.pure_form().is_some(),
+        }
     }
 
     /// Resolves a bundled core file specifier (`./x.mjs`) to its path relative to `lib/`

@@ -146,6 +146,16 @@ static inline void em_set_slot(em_ref o, size_t n, em_word w) { o->slots[n] = w;
  * -fno-strict-aliasing (`[target.native.cc]`). */
 #define EM_STATIC_HDR(desc) {{{0, 0}}, (desc)}
 
+#if defined(__GNUC__) || defined(__clang__)
+#define EM_LIKELY(x) __builtin_expect(!!(x), 1)
+#define EM_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#define EM_COLD __attribute__((cold))
+#else
+#define EM_LIKELY(x) (x)
+#define EM_UNLIKELY(x) (x)
+#define EM_COLD
+#endif
+
 /* ---- Reference counting ---- */
 
 void em_free(em_ref o);
@@ -153,20 +163,6 @@ void em_free(em_ref o);
  * specialisation, C3/PR-027): the same block release as `em_free`, without the descriptor switch
  * or the worklist. The caller checked that the count reached zero. */
 void em_free_block(em_ref o);
-
-static inline void em_dup(em_ref o) {
-  if (o != NULL && o->hdr.u.h.rc != 0) o->hdr.u.h.rc++;
-}
-
-static inline void em_drop(em_ref o) {
-  if (o != NULL && o->hdr.u.h.rc != 0 && --o->hdr.u.h.rc == 0) em_free(o);
-}
-
-/* `em_drop` for a value whose type proves that its block holds no reference and has no
- * finalizer. Static data (`rc == 0`) is still never touched. */
-static inline void em_drop_block(em_ref o) {
-  if (o != NULL && o->hdr.u.h.rc != 0 && --o->hdr.u.h.rc == 0) em_free_block(o);
-}
 
 #if defined(__SANITIZE_ADDRESS__)
 #define EM_ASAN 1
@@ -178,20 +174,85 @@ static inline void em_drop_block(em_ref o) {
 
 /* The largest slot count that has a bin (`em_bins` in the runtime). */
 #define EM_BIN_MAX 30
+/* The largest slot count for which short strings use the slab/bin pool (4 slots = up to 23 bytes,
+ * sharing bins with 2..4-field records). Longer variable-length strings use `malloc`/`free` so
+ * distinct string lengths do not pin separate per-size-class slabs until process exit. */
+#define EM_STR_BIN_MAX 4
 
 extern em_ref em_bins[EM_BIN_MAX + 1];
+#if !defined(EM_ASAN)
+extern char *em_slab_cur[EM_BIN_MAX + 1];
+extern char *em_slab_end[EM_BIN_MAX + 1];
+#endif
 extern int64_t em_live;
 
-em_ref em_alloc_slow(const em_desc *desc, size_t nslots);
+/* The bytes of an object with `nslots` slots. `slots` need not start right after the header: on ABIs
+ * where `em_word` is 8-aligned but pointers are 4 bytes, it is padded past `sizeof(em_hdr)`. */
+static inline size_t em_obj_bytes(size_t nslots) {
+  return offsetof(em_obj, slots) + nslots * sizeof(em_word);
+}
+
+/* Number of 8-byte slots a string/bytes of byte length `len` takes (1 length word + rounded bytes
+ * including terminating NUL). */
+static inline size_t em_str_slots(size_t len) {
+  return 1 + (len + 1 + sizeof(em_word) - 1) / sizeof(em_word);
+}
+
+static inline void em_dup(em_ref o) {
+  if (o != NULL && o->hdr.u.h.rc != 0) o->hdr.u.h.rc++;
+}
+
+static inline void em_drop(em_ref o) {
+  if (o != NULL && o->hdr.u.h.rc != 0 && EM_UNLIKELY(--o->hdr.u.h.rc == 0)) em_free(o);
+}
+
+/* `em_drop` for a value whose type proves that its block holds no reference and has no
+ * finalizer. Static data (`rc == 0`) is still never touched. */
+static inline void em_drop_block(em_ref o) {
+  if (o != NULL && o->hdr.u.h.rc != 0 && EM_UNLIKELY(--o->hdr.u.h.rc == 0)) {
+#if !defined(EM_ASAN)
+    const em_desc *d = o->hdr.desc;
+    if (d->kind == EM_KIND_FIELDS && d->nfields <= EM_BIN_MAX) {
+      o->hdr.u.next = em_bins[d->nfields];
+      em_bins[d->nfields] = o;
+      em_live--;
+      return;
+    }
+    if (d->kind == EM_KIND_STRING) {
+      size_t slots = em_str_slots((size_t)o->slots[0].l);
+      if (slots <= EM_STR_BIN_MAX) {
+        o->hdr.u.next = em_bins[slots];
+        em_bins[slots] = o;
+        em_live--;
+        return;
+      }
+    }
+#endif
+    em_free_block(o);
+  }
+}
+
+EM_COLD em_ref em_alloc_slow(const em_desc *desc, size_t nslots);
 
 /* A new object with the count 1. The common case, an object with fields whose bin has a block, is
  * inline: the descriptor and the size are constants where the emitted code allocates. */
 static inline em_ref em_alloc(const em_desc *desc, size_t nslots) {
 #if !defined(EM_ASAN) && !defined(EMELA_ALLOC_STATS)
-  if (nslots <= EM_BIN_MAX && desc->kind == EM_KIND_FIELDS && desc->nfields == nslots) {
+  if ((nslots <= EM_BIN_MAX && desc->kind == EM_KIND_FIELDS && desc->nfields == nslots) ||
+      (nslots <= EM_STR_BIN_MAX && desc->kind == EM_KIND_STRING)) {
     em_ref o = em_bins[nslots];
-    if (o != NULL) {
+    if (EM_LIKELY(o != NULL)) {
       em_bins[nslots] = o->hdr.u.next;
+      o->hdr.u.h.rc = 1;
+      o->hdr.u.h.aux = 0;
+      o->hdr.desc = desc;
+      em_live++;
+      return o;
+    }
+    char *cur = em_slab_cur[nslots];
+    if (EM_LIKELY(cur != em_slab_end[nslots])) {
+      em_slab_cur[nslots] = cur + em_obj_bytes(nslots);
+      o = (em_ref)cur;
       o->hdr.u.h.rc = 1;
       o->hdr.u.h.aux = 0;
       o->hdr.desc = desc;
@@ -264,16 +325,16 @@ extern em_ref em_defect;
 extern em_ref em_failure;
 
 /* RuntimeOp::Defect: makes the message (borrowed) the pending defect. */
-void em_raise(em_ref msg);
-void em_raise_cstr(const char *msg);
+EM_COLD void em_raise(em_ref msg);
+EM_COLD void em_raise_cstr(const char *msg);
 /* RuntimeOp::DefectAt: em_raise for a failed assert, whose defect carries the location `at` (a
  * static String) outside its message (`[test.assert]`). */
-void em_raise_at(em_ref msg, em_ref at);
+EM_COLD void em_raise_at(em_ref msg, em_ref at);
 /* RuntimeOp::DefectTake and DefectResume. */
 em_ref em_defect_take(void);
 void em_defect_resume(em_ref d);
 
-_Noreturn void em_unreachable(void);
+EM_COLD _Noreturn void em_unreachable(void);
 
 /* ---- Constants (`[data.const]`) ---- */
 
@@ -422,8 +483,17 @@ em_ref em_bytes_to_list(em_ref b);
 em_ref em_bytes_get(em_ref b, int32_t index);
 /* The Core IR fusion of `Option.or` and of a `match` on `Bytes.get(b, index)`. */
 static inline int32_t em_bytes_get_or(em_ref b, int32_t index, int32_t d) {
-  if (index < 0 || (size_t)index >= EM_STR_LEN(b)) return d;
+  if (EM_UNLIKELY((uint64_t)(int64_t)index >= EM_STR_LEN(b))) return d;
   return (unsigned char)EM_STR_BYTES(b)[index];
+}
+#ifdef EM_CHECK_ARRAYS
+int32_t em_proved_bytes_read(em_ref b, int32_t index);
+#define EM_BYTES_READ_AT(b, index) em_proved_bytes_read((b), (index))
+#else
+#define EM_BYTES_READ_AT(b, index) (index)
+#endif
+static inline int32_t em_bytes_load_unchecked(em_ref b, int32_t index) {
+  return (unsigned char)EM_STR_BYTES(b)[EM_BYTES_READ_AT(b, index)];
 }
 em_ref em_bytes_slice(em_ref b, int32_t from, int32_t to);
 em_ref em_bytes_concat(em_ref parts);
@@ -471,7 +541,7 @@ em_ref em_array_get(em_ref a, int32_t index);
 /* The Core IR fusion of `Option.or(Array.get(a, index), d)`. `d` is borrowed; a reference
  * result (the element or `d`) is owned once more. */
 static inline em_word em_array_get_or(em_ref a, int32_t index, bool ref, em_word d) {
-  if (index < 0 || index >= EM_ARRAY_LEN(a)) {
+  if (EM_UNLIKELY((uint64_t)(int64_t)index >= (uint64_t)EM_ARRAY_LEN(a))) {
     if (ref) em_dup(d.p);
     return d;
   }
@@ -496,11 +566,11 @@ static inline em_word em_array_load_unchecked(em_ref a, int32_t index, bool ref)
   if (ref) em_dup(a->slots[1 + EM_READ_AT(a, index)].p);
   return a->slots[1 + EM_READ_AT(a, index)];
 }
-em_ref em_array_set(em_ref a, int32_t index, em_word value);
+EM_COLD em_ref em_array_set(em_ref a, int32_t index, em_word value);
 /* Whether `Array.set` may write in place: `index` is in range and nothing else holds the array.
  * The emitter tests this inline and calls the runtime for the copy and for the defect. */
 static inline bool em_array_owned_at(em_ref a, int32_t index) {
-  return index >= 0 && index < EM_ARRAY_LEN(a) && a->hdr.u.h.rc == 1;
+  return EM_LIKELY(a->hdr.u.h.rc == 1 && (uint64_t)(int64_t)index < (uint64_t)EM_ARRAY_LEN(a));
 }
 /* The elements of an array of Float or Int64, as numbers rather than as the words that hold them.
  * A loop over the words reads and writes a member of a union, and GCC then gives up on finding out
@@ -514,9 +584,9 @@ static inline int64_t em_range_size(int32_t lo, int32_t hi) {
 }
 /* The array held by the result alone: `a` when nothing else holds it, and a copy otherwise. What
  * a loop that writes the array in place asks once, before it starts. Consumes `a`. */
-em_ref em_array_own_copy(em_ref a);
+EM_COLD em_ref em_array_own_copy(em_ref a);
 static inline em_ref em_array_own(em_ref a) {
-  return a->hdr.u.h.rc == 1 ? a : em_array_own_copy(a);
+  return EM_LIKELY(a->hdr.u.h.rc == 1) ? a : em_array_own_copy(a);
 }
 /* Element `index` of an array of values whose C size is `size`, a constant for the C compiler. */
 static inline void *em_array_at_agg(em_ref a, int32_t index, size_t size) {
@@ -532,11 +602,29 @@ em_ref em_array_get_agg(em_ref a, int32_t index, const em_desc *elem);
 em_ref em_array_to_list_agg(em_ref a, const em_desc *elem);
 void em_array_get_or_agg(em_ref a, int32_t index, const void *d, void *out);
 void em_array_load_unchecked_agg(em_ref a, int32_t index, void *out);
-em_ref em_array_set_agg(em_ref a, int32_t index, const void *value);
+EM_COLD em_ref em_array_set_agg(em_ref a, int32_t index, const void *value);
 /* The box of a value held by value: slots that are the bytes of the value. */
 em_ref em_box_value(const void *value, const em_desc *desc);
 em_ref em_int_to_string(int32_t n);
 em_ref em_int_parse(em_ref s);
+int64_t em_int_parse_i64_slow(em_ref s);
+static inline int64_t em_int_parse_i64(em_ref s) {
+  const char *p = EM_STR_BYTES(s);
+  size_t n = EM_STR_LEN(s);
+  if (n >= 1 && n <= 9) {
+    unsigned char d0 = (unsigned char)(p[0] - '0');
+    if (d0 <= 9) {
+      uint32_t v = d0;
+      for (size_t i = 1; i < n; i++) {
+        unsigned char d = (unsigned char)(p[i] - '0');
+        if (d > 9) return INT64_MIN;
+        v = v * 10u + d;
+      }
+      return (int64_t)v;
+    }
+  }
+  return em_int_parse_i64_slow(s);
+}
 em_ref em_int_checked_add(int32_t a, int32_t b);
 em_ref em_int_checked_sub(int32_t a, int32_t b);
 em_ref em_int64_to_string(int64_t n);

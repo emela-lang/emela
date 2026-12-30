@@ -1,0 +1,60 @@
+# The hand-written expansion of `let_bound_get_fused.emel`: each read written nested in the
+# consumer that takes it apart, with no name bound first. Both must print the same.
+
+import Std.Array.{Array}
+import Std.Bytes.{Bytes}
+
+fn array_match(a: Array[Int], i: Int) -> Int {
+  Array.get(a, i) match {
+    Some(x) -> x
+    None -> -1
+  }
+}
+
+fn array_or(a: Array[Int], i: Int, d: Int) -> Int {
+  Option.or(Array.get(a, i), d)
+}
+
+fn nested(a: Array[Int], i: Int) -> Int {
+  Array.get(a, i) match {
+    Some(x) -> Array.get(a, i + 1) match {
+      Some(y) -> x + y
+      None -> x
+    }
+    None -> -1
+  }
+}
+
+fn effectful(a: Array[Int], i: Int) -> Int {
+  Option.or(Array.get(a, dbg(i)), dbg(9))
+}
+
+fn byte_match(b: Bytes, i: Int) -> Int {
+  Bytes.get(b, i) match {
+    Some(x) -> x
+    None -> -1
+  }
+}
+
+fn byte_or(b: Bytes, i: Int, d: Int) -> Int {
+  Option.or(Bytes.get(b, i), d)
+}
+
+fn main() {
+  a = Array.from_list([10, 20, 30])
+  b = Bytes.encode_utf8("ab")
+  dbg(array_match(a, 1))
+  dbg(array_match(a, 3))
+  dbg(array_match(a, -1))
+  dbg(array_or(a, 0, -1))
+  dbg(array_or(a, 9, -1))
+  dbg(nested(a, 0))
+  dbg(nested(a, 2))
+  dbg(nested(a, 3))
+  dbg(effectful(a, 2))
+  dbg(effectful(a, 5))
+  dbg(byte_match(b, 1))
+  dbg(byte_match(b, 2))
+  dbg(byte_match(b, -1))
+  dbg(byte_or(b, 9, -1))
+}

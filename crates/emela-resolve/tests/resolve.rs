@@ -10,6 +10,8 @@ use emela_resolve::{
 };
 use la_arena::ArenaMap;
 
+mod queries;
+
 /// A stand-in table of built-in modules, until the core table (#122) lands.
 fn builtins() -> BuiltinTable {
     BuiltinTable::new()

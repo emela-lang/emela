@@ -1413,9 +1413,13 @@ pub(super) fn visible_locals(
                 let data = &hir.locals[local];
                 // A parameter in place of a pattern has no name in scope; the names of the
                 // pattern come from the binding at the head of the body. What a `for` makes has
-                // none either: the loop is named with the reserved word.
+                // none either: the loop is named with the reserved word. Nor does the capability
+                // that an effect alias written as an argument stands for.
                 data.span.module == module
-                    && !matches!(data.kind, LocalKind::PatParam | LocalKind::ForSource)
+                    && !matches!(
+                        data.kind,
+                        LocalKind::PatParam | LocalKind::ForSource | LocalKind::AliasArgument
+                    )
                     && data.name != "for"
             }));
         }
@@ -1463,7 +1467,7 @@ pub(super) fn visible_locals(
             _ => {}
         }
     }
-    for (_, Expr { kind, span }) in hir.exprs.iter() {
+    for (expr, Expr { kind, span }) in hir.exprs.iter() {
         if span.module != module {
             continue;
         }
@@ -1515,7 +1519,10 @@ pub(super) fn visible_locals(
             }
             ExprKind::With { handlers, body } => {
                 let names = handlers.iter().filter_map(|item| item.bind).collect();
-                add(names, span_of(*body));
+                // Those of a `scoped with` from after the statement, where its body is written.
+                let body = span_of(*body);
+                let start = (hir.scoped_withs.get(expr)).map_or(body.start(), |stmt| stmt.end());
+                add(names, TextRange::new(start, body.end()));
             }
             ExprKind::Lambda { params, body } => {
                 let mut names = of_params(params);

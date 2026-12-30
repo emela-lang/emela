@@ -26,7 +26,7 @@ fn audit() -> () uses { Logger } {
 
 /// The diagnostics of `src` after `declarations`, without the lines of the source: the first line
 /// of each with its place in `src`, then its helps.
-fn diagnostics(manifest: &str, declarations: &str, src: &str) -> Vec<String> {
+pub(super) fn diagnostics(manifest: &str, declarations: &str, src: &str) -> Vec<String> {
     let mut frontend = Typecheck::default();
     let whole = format!("{declarations}{src}");
     let analysis = check_files(
@@ -233,6 +233,50 @@ handler HGx: Files {
     );
 }
 
+/// The help of E4106 keeps the capability that the member is opened through. An item of `with`
+/// takes a variable only, so another expression is bound first.
+#[test]
+fn opening_through_a_capability() {
+    check(
+        r#"type Box(files: use Files)
+fn same(files: use Files) -> use Files { files }
+dyn handler Reading(fs: use Files, held: Box) -> Reader {
+  a = fs.Open("a")
+  b = fs.Fixed
+  other = fs
+  c = other.Open("c")
+  d = held.files.Open("d")
+  e = held.files.Fixed
+  f = same(fs).Open("f")
+  provide { fn read() { 1 } }
+}
+handler Holding(files: use Files): Reader {
+  init(files: use Files) { Self(files:) }
+  fn read() {
+    a = self.files.Fixed
+    1
+  }
+}
+"#,
+        r#"
+4:10 error[E4106]: handler member `Open` can only be opened in `with` or called in an `init`
+= help: open it as an item of `with`: `with x = fs.Open(...) { ... }`
+5:10 error[E4106]: handler member `Fixed` can only be opened in `with` or called in an `init`
+= help: open it as an item of `with`: `with x = fs.Fixed { ... }`
+7:13 error[E4106]: handler member `Open` can only be opened in `with` or called in an `init`
+= help: open it as an item of `with`: `with x = other.Open(...) { ... }`
+8:18 error[E4106]: handler member `Open` can only be opened in `with` or called in an `init`
+= help: bind the capability to a variable, and open it as an item of `with`: `with x = files.Open(...) { ... }`
+9:18 error[E4106]: handler member `Fixed` can only be opened in `with` or called in an `init`
+= help: bind the capability to a variable, and open it as an item of `with`: `with x = files.Fixed { ... }`
+10:16 error[E4106]: handler member `Open` can only be opened in `with` or called in an `init`
+= help: bind the capability to a variable, and open it as an item of `with`: `with x = files.Open(...) { ... }`
+16:20 error[E4106]: handler member `Fixed` can only be opened in `with` or called in an `init`
+= help: bind the capability to a variable, and open it as an item of `with`: `with x = files.Fixed { ... }`
+"#,
+    );
+}
+
 /// E4106, E4104, E4108 and E3110: a `dyn handler` and the members are opened only as an item, with
 /// the parentheses that the declaration has.
 #[test]
@@ -334,6 +378,81 @@ fn self_in_setup() {
     );
 }
 
+/// E4005: `Self` as an expression in a `dyn handler`, which has no constructor, and in a `handler`
+/// without an init.
+#[test]
+fn self_type_as_value() {
+    check(
+        r#"dyn handler One() -> Reader {
+  a = Self
+  provide {
+    release { _ = Self }
+    fn read() {
+      _ = Self()
+      1
+    }
+  }
+}
+
+handler Two: Reader {
+  fn read() {
+    _ = Self
+    1
+  }
+}
+"#,
+        r#"
+2:7 error[E4005]: handler `One` can only be constructed in its own `init`
+= help: a `dyn handler` makes its value with `provide { ... }`, not with `Self`
+4:19 error[E4005]: handler `One` can only be constructed in its own `init`
+= help: use `with One(...) { ... }`; `init` and `release` run there
+6:11 error[E4005]: handler `One` can only be constructed in its own `init`
+= help: use `with One(...) { ... }`; `init` and `release` run there
+14:9 error[E4005]: handler `Two` can only be constructed in its own `init`
+= help: use `with Two { ... }`; `init` and `release` run there
+"#,
+    );
+}
+
+/// The help of E4005 opens a member through its effect: its name alone is not in scope.
+#[test]
+fn self_type_as_value_in_a_member() {
+    check(
+        r#"dyn handler Disk() -> Reader + Files {
+  provide {
+    fn read() { 1 }
+    handler Fixed {
+      fn read() {
+        _ = Self
+        1
+      }
+    }
+    dyn handler Open(p) {
+      _ = Self
+      provide {
+        fn read() {
+          _ = Self
+          1
+        }
+      }
+    }
+    release { _ = Self }
+  }
+}
+"#,
+        r#"
+6:13 error[E4005]: handler `Fixed` can only be constructed in its own `init`
+= help: use `with Files.Fixed { ... }`; `init` and `release` run there
+11:11 error[E4005]: handler `Open` can only be constructed in its own `init`
+= help: a `dyn handler` makes its value with `provide { ... }`, not with `Self`
+14:15 error[E4005]: handler `Open` can only be constructed in its own `init`
+= help: use `with Files.Open(...) { ... }`; `init` and `release` run there
+19:19 error[E4005]: handler `Disk` can only be constructed in its own `init`
+= help: use `with Disk(...) { ... }`; `init` and `release` run there
+"#,
+    );
+}
+
 /// E4301: what a `provide` implements, and a `dyn handler` member of a `handler`, use an effect by
 /// name. The setup and the `release` of a top-level `dyn handler` may.
 #[test]
@@ -419,6 +538,227 @@ handler Old2: Reader {
 15:5 warning[W4003]: operation `read` uses `Logger` by name
 = help: make `Old2` a `dyn handler` and bind it before its `provide`: `with x = Logger { provide { ... } }`
 = help: then provide it by name where it is needed: `with Logger by x { ... }`
+"#,
+    );
+}
+
+/// A handler member opened by an expression names its effect, as an item of a with does, so the
+/// help does not say to provide the effect by name. The arguments are looked at apart.
+#[test]
+fn member_expressions_by_name() {
+    check(
+        r#"fn path() -> Int uses { Logger } {
+  audit()
+  1
+}
+handler Outer: Plain {
+  handler Old(r: use Reader): Reader {
+    init(n: Int) {
+      _ = n
+      Self(r: Plain.Old(path()))
+    }
+    fn read by self.r.read
+  }
+}
+handler Item: Reader {
+  fn read() {
+    with r = Plain.Old(1) { r.read() }
+  }
+}
+"#,
+        r#"
+9:15 warning[W4003]: the `init` of `Old` uses `Plain` by name
+= help: make `Outer` a `dyn handler` and bind it before its `provide`: `with x = Plain { provide { ... } }`
+9:25 warning[W4003]: the `init` of `Old` uses `Logger` by name
+= help: make `Outer` a `dyn handler` and bind it before its `provide`: `with x = Logger { provide { ... } }`
+= help: then provide it by name where it is needed: `with Logger by x { ... }`
+16:5 warning[W4003]: operation `read` uses `Plain` by name
+= help: make `Item` a `dyn handler` and bind it before its `provide`: `with x = Plain { provide { ... } }`
+"#,
+    );
+}
+
+/// `join` requires the name `Tasks` without its type arguments, which a value of type Task does
+/// not have, and `with Tasks by x` is E4008. The help writes those of the other use in the body,
+/// or `...` when the body has more than one.
+#[test]
+fn type_arguments_in_the_help() {
+    let declarations = r#"import Std.Task.{Task, Tasks}
+error Boom derive Show
+effect Slow { suspend fn run() -> Int }
+fn spawn() -> Task[Int] uses { Tasks[{}, {}] } {
+  ts <- Tasks[{}, {}]
+  ts.start(|| 3)
+}
+fn risky() -> Task[Int] uses { Tasks[Boom, {}] } {
+  ts <- Tasks[Boom, {}]
+  ts.start(|| fail Boom)
+}
+"#;
+    let src = r#"handler Old: Slow {
+  fn run() {
+    t = spawn()
+    t.join()
+  }
+}
+dyn handler Job() -> Slow {
+  provide {
+    fn run() {
+      t = spawn()
+      t.join()
+    }
+  }
+}
+handler Two: Slow {
+  fn run() {
+    t = spawn()
+    u = risky()
+    t.join() + u.join()
+  }
+}
+dyn handler Fixed() -> Slow {
+  with x = Tasks[{}, {}] {
+    provide {
+      fn run() {
+        with Tasks[{}, {}] by x {
+          t = spawn()
+          t.join()
+        }
+      }
+    }
+  }
+}
+"#;
+    let found = diagnostics("[experimental]\ndyn-handler = true\n", declarations, src);
+    let expected = r#"3:9 warning[W4003]: operation `run` uses `Tasks[{}, {}]` by name
+= help: make `Old` a `dyn handler` and bind it before its `provide`: `with x = Tasks[{}, {}] { provide { ... } }`
+= help: then provide it by name where it is needed: `with Tasks[{}, {}] by x { ... }`
+4:5 warning[W4003]: operation `run` uses `Tasks` by name
+= help: make `Old` a `dyn handler` and bind it before its `provide`: `with x = Tasks[{}, {}] { provide { ... } }`
+= help: then provide it by name where it is needed: `with Tasks[{}, {}] by x { ... }`
+10:11 error[E4301]: operation `run` uses `Tasks[{}, {}]` by name
+= help: bind it in `Job` before its `provide`: `with x = Tasks[{}, {}] { provide { ... } }`
+= help: then provide it by name where it is needed: `with Tasks[{}, {}] by x { ... }`
+11:7 error[E4301]: operation `run` uses `Tasks` by name
+= help: bind it in `Job` before its `provide`: `with x = Tasks[{}, {}] { provide { ... } }`
+= help: then provide it by name where it is needed: `with Tasks[{}, {}] by x { ... }`
+17:9 warning[W4003]: operation `run` uses `Tasks[{}, {}]` by name
+= help: make `Two` a `dyn handler` and bind it before its `provide`: `with x = Tasks[{}, {}] { provide { ... } }`
+= help: then provide it by name where it is needed: `with Tasks[{}, {}] by x { ... }`
+18:9 warning[W4003]: operation `run` uses `Tasks[Boom, {}]` by name
+= help: make `Two` a `dyn handler` and bind it before its `provide`: `with x = Tasks[Boom, {}] { provide { ... } }`
+= help: then provide it by name where it is needed: `with Tasks[Boom, {}] by x { ... }`
+19:5 warning[W4003]: operation `run` uses `Tasks` by name
+= help: make `Two` a `dyn handler` and bind it before its `provide`: `with x = Tasks[..., ...] { provide { ... } }`
+= help: then provide it by name where it is needed: `with Tasks[..., ...] by x { ... }`
+19:16 warning[W4003]: operation `run` uses `Tasks` by name
+= help: make `Two` a `dyn handler` and bind it before its `provide`: `with x = Tasks[..., ...] { provide { ... } }`
+= help: then provide it by name where it is needed: `with Tasks[..., ...] by x { ... }`"#;
+    assert_eq!(found.join("\n"), expected);
+}
+
+/// A type parameter of the handler in an effect used by name has its name, also in an inner
+/// handler and in the type arguments found for `join`.
+#[test]
+fn type_parameters_in_effects_by_name() {
+    let declarations = r#"import Std.State.{State}
+import Std.Task.{Task, Tasks}
+effect Cell[S] { suspend fn run(value: S) -> Int }
+effect Cells[S] { suspend dyn handler Open(value: S) -> Cell[S] }
+fn keep[A](value: A) -> () uses { State[A] } {
+  s <- State[A]
+  s.set(value)
+}
+fn spawn[A](value: A) -> Task[Int] uses { Tasks[{}, { State[A] }] } {
+  ts <- Tasks[{}, { State[A] }]
+  ts.start(|| {
+    keep(value)
+    3
+  })
+}
+"#;
+    let src = r#"handler Old[B]: Cell[B] {
+  fn run(value) {
+    keep(value)
+    t = spawn(value)
+    t.join()
+  }
+}
+dyn handler Outer[C]() -> Cells[C] {
+  provide {
+    dyn handler Open(value) {
+      keep(value)
+      provide {
+        fn run(value) {
+          keep(value)
+          1
+        }
+      }
+    }
+  }
+}
+dyn handler Fixed[B]() -> Cell[B] {
+  with x = State[B], y = Tasks[{}, { State[B] }] {
+    provide {
+      fn run(value) {
+        with State[B] by x { keep(value) }
+        with Tasks[{}, { State[B] }] by y {
+          t = spawn(value)
+          t.join()
+        }
+      }
+    }
+  }
+}
+"#;
+    let found = diagnostics("[experimental]\ndyn-handler = true\n", declarations, src);
+    let expected = r#"3:5 warning[W4003]: operation `run` uses `State[B]` by name
+= help: make `Old` a `dyn handler` and bind it before its `provide`: `with x = State[B] { provide { ... } }`
+= help: then provide it by name where it is needed: `with State[B] by x { ... }`
+4:9 warning[W4003]: operation `run` uses `Tasks[{}, State[B]]` by name
+= help: make `Old` a `dyn handler` and bind it before its `provide`: `with x = Tasks[{}, State[B]] { provide { ... } }`
+= help: then provide it by name where it is needed: `with Tasks[{}, State[B]] by x { ... }`
+5:5 warning[W4003]: operation `run` uses `Tasks` by name
+= help: make `Old` a `dyn handler` and bind it before its `provide`: `with x = Tasks[{}, State[B]] { provide { ... } }`
+= help: then provide it by name where it is needed: `with Tasks[{}, State[B]] by x { ... }`
+11:7 error[E4301]: the setup of `Open` uses `State[C]` by name
+= help: bind it in `Outer` before its `provide`: `with x = State[C] { provide { ... } }`
+= help: then provide it by name where it is needed: `with State[C] by x { ... }`
+14:11 error[E4301]: operation `run` uses `State[C]` by name
+= help: bind it in `Outer` before its `provide`: `with x = State[C] { provide { ... } }`
+= help: then provide it by name where it is needed: `with State[C] by x { ... }`"#;
+    assert_eq!(found.join("\n"), expected);
+}
+
+/// An effect alias written as an argument of a call uses its effect by name, at the call
+/// (`[effect.use]`). A setup may do so.
+#[test]
+fn effect_aliases_as_arguments() {
+    check(
+        r#"fn send(l: use Logger) { l.info("a") }
+dyn handler Repo() -> Reader {
+  l <- Logger
+  send(l)
+  provide {
+    fn read() {
+      send(l)
+      1
+    }
+  }
+}
+handler Old: Reader {
+  fn read() {
+    l <- Logger
+    send(l)
+    1
+  }
+}
+"#,
+        r#"
+7:7 error[E4301]: operation `read` uses `Logger` by name
+= help: bind it in `Repo` before its `provide`: `with x = Logger { provide { ... } }`
+15:5 warning[W4003]: operation `read` uses `Logger` by name
+= help: make `Old` a `dyn handler` and bind it before its `provide`: `with x = Logger { provide { ... } }`
 "#,
     );
 }
@@ -554,4 +894,675 @@ dyn handler HBx(out: use Yield[Int, ()]) -> Reader {
             help,
         ]
     );
+}
+
+/// E4404 (`[diag.list]`): the help for a handler member opened through an effect alias names a
+/// form that can be written there. Each case is the program with the alias, the help, and the
+/// program that follows the help, which has no error.
+#[test]
+fn members_through_effect_aliases() {
+    let declarations = "effect Reader { fn read() -> Int }
+effect Files { dyn handler Open(path: String) -> Reader }
+effect Store[A] { dyn handler Open(a: A) -> Reader }
+effect Folder {
+  handler Fixed: Reader
+  dyn handler Sub(path: String) -> Reader
+}
+effect Nested { dyn handler Deep(path: String) -> Folder }
+";
+    let through_effect = "open it through the effect: `x = Files.Open(...)`";
+    let bind_in_outer =
+        "bind it in `Outer` before its `provide`: `with files = Files { provide { ... } }`";
+    let make_dyn = "make `Outer` a `dyn handler` and bind it before its `provide`: `with files = Files { provide { ... } }`";
+    let cases = [
+        // An operation in the `provide` of a top-level `dyn handler`.
+        (
+            "dyn handler Outer() -> Reader {
+  files <- Files
+  provide { fn read() { with r = files.Open(\"a\") { r.read() } } }
+}
+",
+            bind_in_outer,
+            "dyn handler Outer() -> Reader {
+  with files = Files {
+    provide { fn read() { with r = files.Open(\"a\") { r.read() } } }
+  }
+}
+",
+        ),
+        // The effect has its type arguments as written.
+        (
+            "dyn handler Outer() -> Reader {
+  store <- Store[Int]
+  provide { fn read() { with r = store.Open(1) { r.read() } } }
+}
+",
+            "bind it in `Outer` before its `provide`: `with store = Store[Int] { provide { ... } }`",
+            "dyn handler Outer() -> Reader {
+  with store = Store[Int] {
+    provide { fn read() { with r = store.Open(1) { r.read() } } }
+  }
+}
+",
+        ),
+        // The `release` of a top-level `dyn handler`, which may use effects by name.
+        (
+            "dyn handler Outer() -> Reader {
+  files <- Files
+  provide {
+    fn read() { 1 }
+    release { with r = files.Open(\"a\") { _ = r.read() } }
+  }
+}
+",
+            through_effect,
+            "dyn handler Outer() -> Reader {
+  provide {
+    fn read() { 1 }
+    release { with r = Files.Open(\"a\") { _ = r.read() } }
+  }
+}
+",
+        ),
+        // The setup of a top-level `dyn handler`.
+        (
+            "dyn handler Outer() -> Reader {
+  files <- Files
+  with r = files.Open(\"a\") { provide { fn read() { r.read() } } }
+}
+",
+            through_effect,
+            "dyn handler Outer() -> Reader {
+  with r = Files.Open(\"a\") { provide { fn read() { r.read() } } }
+}
+",
+        ),
+        // A static member, and the setup of a `dyn handler` member.
+        (
+            "dyn handler Outer() -> Folder {
+  files <- Files
+  provide {
+    handler Fixed { fn read() { with r = files.Open(\"a\") { r.read() } } }
+    dyn handler Sub(p) { provide { fn read() { 1 } } }
+  }
+}
+",
+            bind_in_outer,
+            "dyn handler Outer() -> Folder {
+  with files = Files {
+    provide {
+      handler Fixed { fn read() { with r = files.Open(\"a\") { r.read() } } }
+      dyn handler Sub(p) { provide { fn read() { 1 } } }
+    }
+  }
+}
+",
+        ),
+        (
+            "dyn handler Outer() -> Folder {
+  files <- Files
+  provide {
+    handler Fixed { fn read() { 1 } }
+    dyn handler Sub(p) { with r = files.Open(p) { provide { fn read() { r.read() } } } }
+  }
+}
+",
+            bind_in_outer,
+            "dyn handler Outer() -> Folder {
+  with files = Files {
+    provide {
+      handler Fixed { fn read() { 1 } }
+      dyn handler Sub(p) { with r = files.Open(p) { provide { fn read() { r.read() } } } }
+    }
+  }
+}
+",
+        ),
+        // Two levels of members: the help names the outermost `dyn handler`.
+        (
+            "dyn handler Outer() -> Nested {
+  provide {
+    dyn handler Deep(_) {
+      files <- Files
+      provide {
+        handler Fixed { fn read() { 1 } }
+        dyn handler Sub(p) { provide { fn read() { with r = files.Open(p) { r.read() } } } }
+      }
+    }
+  }
+}
+",
+            bind_in_outer,
+            "dyn handler Outer() -> Nested {
+  with files = Files {
+    provide {
+      dyn handler Deep(_) {
+        provide {
+          handler Fixed { fn read() { 1 } }
+          dyn handler Sub(p) { provide { fn read() { with r = files.Open(p) { r.read() } } } }
+        }
+      }
+    }
+  }
+}
+",
+        ),
+        // A `dyn handler` member of a top-level `handler`: in its `provide`, and in its setup.
+        (
+            "handler Outer: Folder {
+  handler Fixed { fn read() { 1 } }
+  dyn handler Sub(p) {
+    files <- Files
+    provide { fn read() { with r = files.Open(p) { r.read() } } }
+  }
+}
+",
+            make_dyn,
+            "dyn handler Outer() -> Folder {
+  with files = Files {
+    provide {
+      handler Fixed { fn read() { 1 } }
+      dyn handler Sub(p) { provide { fn read() { with r = files.Open(p) { r.read() } } } }
+    }
+  }
+}
+",
+        ),
+        (
+            "handler Outer: Folder {
+  handler Fixed { fn read() { 1 } }
+  dyn handler Sub(p) {
+    files <- Files
+    with r = files.Open(p) { provide { fn read() { r.read() } } }
+  }
+}
+",
+            make_dyn,
+            "dyn handler Outer() -> Folder {
+  with files = Files {
+    provide {
+      handler Fixed { fn read() { 1 } }
+      dyn handler Sub(p) { with r = files.Open(p) { provide { fn read() { r.read() } } } }
+    }
+  }
+}
+",
+        ),
+        // A static member of a top-level `handler`, after its `dyn handler` member.
+        (
+            "handler Outer: Folder {
+  dyn handler Sub(p) { provide { fn read() { 1 } } }
+  handler Fixed {
+    fn read() {
+      files <- Files
+      with r = files.Open(\"a\") { r.read() }
+    }
+  }
+}
+",
+            through_effect,
+            "handler Outer: Folder {
+  dyn handler Sub(p) { provide { fn read() { 1 } } }
+  handler Fixed { fn read() { with r = Files.Open(\"a\") { r.read() } } }
+}
+",
+        ),
+        // An operation of a `handler`, and a function.
+        (
+            "handler Outer: Reader {
+  fn read() {
+    files <- Files
+    with r = files.Open(\"a\") { r.read() }
+  }
+}
+",
+            through_effect,
+            "handler Outer: Reader {
+  fn read() { with r = Files.Open(\"a\") { r.read() } }
+}
+",
+        ),
+        (
+            "fn read() -> Int uses { Files } {
+  files <- Files
+  with r = files.Open(\"a\") { r.read() }
+}
+",
+            through_effect,
+            "fn read() -> Int uses { Files } {
+  with r = Files.Open(\"a\") { r.read() }
+}
+",
+        ),
+    ];
+    let run = |src| diagnostics("[experimental]\ndyn-handler = true\n", declarations, src);
+    // `3:5 error[E4404]: ...`; an error may have no code (`error: ...`) or no place.
+    let is_error = |l: &String| l.split(' ').take(2).any(|word| word.starts_with("error"));
+    for (src, help, followed) in cases {
+        let found = run(src);
+        let at = found.iter().position(|l| l.contains("error[E4404]"));
+        let at = at.unwrap_or_else(|| panic!("no E4404 in\n{src}{found:#?}"));
+        assert_eq!(found[at + 1], format!("= help: {help}"), "{src}");
+        let errors = found.iter().filter(|l| is_error(l)).count();
+        assert_eq!(errors, 1, "{src}{found:#?}");
+        let found = run(followed);
+        assert!(!found.iter().any(is_error), "{followed}{found:#?}");
+    }
+}
+
+/// What the programs of [`check_open`] use.
+const PROVIDERS: &str = r#"effect Reader { fn read() -> Int }
+effect Files { dyn handler Open(path: String) -> Reader }
+effect Alt of Files
+effect Store[A] { dyn handler At(a: A) -> Reader }
+effect Folder { dyn handler Sub(path: String) -> Reader }
+effect Makes { dyn handler Make() -> Files }
+effect Other { dyn handler Make() -> Reader }
+dyn handler Mem() -> Files {
+  provide { dyn handler Open(_) { provide { fn read() { 1 } } } }
+}
+dyn handler Keep[A](first: A) -> Store[A] {
+  provide { dyn handler At(_) { provide { fn read() { 1 } } } }
+}
+dyn handler One() -> Reader { provide { fn read() { 1 } } }
+layer Base { Mem() }
+fn audit() -> Int uses { Files } {
+  with r = Files.Open("a") { r.read() }
+}
+fn within(f: fn() -> Int uses { Files }) -> Int {
+  with Mem() { f() }
+}
+fn within_and[R](f: fn() -> Int uses { Files, R }) -> Int uses { R } {
+  with Mem() { f() }
+}
+fn needs(f: fn() -> Int uses { Files }) -> Int uses { Files } { f() }
+fn call[R](f: fn() -> Int uses { R }) -> Int uses { R } { f() }
+"#;
+
+/// An effect alias, the effect as it is written to open a member, and the member.
+type Alias = (&'static str, &'static str, &'static str);
+
+const FILES: Alias = ("files <- Files", "Files", "Open(\"a\")");
+const STORE: Alias = ("files <- Store[Int]", "Store", "At(1)");
+const ALT: Alias = ("files <- Alt", "Alt", "Open(\"a\")");
+
+/// The program whose operation has the body `body`.
+fn operation(body: &str) -> String {
+    format!(
+        "dyn handler Outer(makes: use Makes, other: use Other) -> Reader {{
+  provide {{
+    fn read() {{
+{body}
+    }}
+  }}
+}}
+"
+    )
+}
+
+/// E4404 (`[diag.list]`): each program opens a member as `OPEN`. Through the alias, the help opens
+/// it through the effect if `provided`, and binds the effect otherwise. Through the effect, it is
+/// E4301 exactly where the help does not say so, and has no error where it does.
+#[track_caller]
+fn check_open(cases: Vec<(Alias, bool, String)>) {
+    let run = |src: &str| diagnostics("[experimental]\ndyn-handler = true\n", PROVIDERS, src);
+    let mut wrong = Vec::new();
+    for ((alias, effect, member), provided, program) in cases {
+        // The alias is declared before the item that it is written in, in the same body.
+        let at = program.find("OPEN").expect("a member to open");
+        let line = program[..at].rfind('\n').map_or(0, |i| i + 1);
+        let mut aliased = program.clone();
+        aliased.insert_str(line, &format!("{alias}\n"));
+        let aliased = aliased.replace("OPEN", &format!("files.{member}"));
+        let written = alias.trim_start_matches("files <- ");
+        let found = run(&aliased);
+        let help = if provided {
+            let (name, _) = member.split_once('(').expect("arguments");
+            format!("= help: open it through the effect: `x = {effect}.{name}(...)`")
+        } else {
+            let how = if program.starts_with("handler") {
+                "make `Outer` a `dyn handler` and bind it"
+            } else {
+                "bind it in `Outer`"
+            };
+            format!(
+                "= help: {how} before its `provide`: `with files = {written} {{ provide {{ ... }} }}`"
+            )
+        };
+        let at = found.iter().position(|l| l.contains("error[E4404]"));
+        if at.and_then(|i| found.get(i + 1)) != Some(&help) {
+            wrong.push(format!("expected {help}\n{aliased}{found:#?}"));
+        }
+        let through = program.replace("OPEN", &format!("{effect}.{member}"));
+        let found = run(&through);
+        let by_name = found.iter().any(|l| l.contains("error[E4301]"));
+        let errors = found.iter().filter(|l| l.contains(" error")).count();
+        if by_name == provided || (provided && errors > 0) {
+            wrong.push(format!("provided: {provided}\n{through}{found:#?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// The items of a `with` that provide an effect by name to a member opened inside it, and those
+/// that do not.
+#[test]
+fn aliased_members_and_items() {
+    let mut cases = Vec::new();
+    let mut add = |alias, provided, body: &str| cases.push((alias, provided, operation(body)));
+    // The kinds of items.
+    add(FILES, true, "with Mem() { with r = OPEN { r.read() } }");
+    add(FILES, true, "with Base() { with r = OPEN { r.read() } }");
+    add(
+        FILES,
+        true,
+        "with Files by Mem() { with r = OPEN { r.read() } }",
+    );
+    add(
+        FILES,
+        true,
+        "with makes.Make() { with r = OPEN { r.read() } }",
+    );
+    add(
+        FILES,
+        false,
+        "with other.Make() { with r = OPEN { r.read() } }",
+    );
+    add(
+        FILES,
+        false,
+        "with m = Mem() { with r = OPEN { r.read() } }",
+    );
+    add(FILES, false, "with One() { with r = OPEN { r.read() } }");
+    add(
+        FILES,
+        true,
+        "with Mem() { with One() { with r = OPEN { r.read() } } }",
+    );
+    // Labels.
+    add(
+        ALT,
+        true,
+        "with Alt by Mem() { with r = OPEN { r.read() } }",
+    );
+    add(ALT, false, "with Mem() { with r = OPEN { r.read() } }");
+    add(
+        FILES,
+        false,
+        "with Alt by Mem() { with r = OPEN { r.read() } }",
+    );
+    // Type arguments, also those that only type inference finds.
+    add(STORE, true, "with Keep(1) { with r = OPEN { r.read() } }");
+    add(
+        STORE,
+        false,
+        "with Keep(\"a\") { with r = OPEN { r.read() } }",
+    );
+    add(
+        STORE,
+        true,
+        "n = 1\nwith Keep(n) { with r = OPEN { r.read() } }",
+    );
+    add(
+        STORE,
+        false,
+        "s = \"a\"\nwith Keep(s) { with r = OPEN { r.read() } }",
+    );
+    // The items of the same `with`, and the arguments of an item, which are outside it.
+    add(FILES, true, "with Mem(), r = OPEN { r.read() }");
+    add(FILES, true, "with r = OPEN, Mem() { r.read() }");
+    add(FILES, false, "with m = Mem(), r = OPEN { r.read() }");
+    add(
+        FILES,
+        false,
+        "with Mem(), Keep(with r = OPEN { r.read() }) { with r = Store.At(1) { r.read() } }",
+    );
+    // An item that a later one overrides is not opened.
+    add(FILES, true, "x <- Reader\nwith OPEN, One() { x.read() }");
+    // An item without a name, and the right of `by`.
+    add(
+        FILES,
+        true,
+        "x <- Reader\nwith Mem() { with OPEN { x.read() } }",
+    );
+    add(FILES, false, "x <- Reader\nwith OPEN { x.read() }");
+    add(
+        FILES,
+        true,
+        "x <- Reader\nwith Mem() { with Reader by OPEN { x.read() } }",
+    );
+    add(
+        FILES,
+        false,
+        "x <- Reader\nwith Reader by OPEN { x.read() }",
+    );
+    // A `with` around the `provide`.
+    let around = "dyn handler Outer() -> Reader {
+  with Mem() { provide { fn read() {
+with r = OPEN { r.read() }
+  } } }
+}
+";
+    cases.push((FILES, false, around.to_owned()));
+    check_open(cases);
+}
+
+/// An anonymous function or a local fn has the effects of where it is called (`[effect.with]`).
+#[test]
+fn aliased_members_in_functions() {
+    let mut cases = Vec::new();
+    let mut add = |alias, provided, body: &str| cases.push((alias, provided, operation(body)));
+    add(
+        FILES,
+        true,
+        "with Mem() {\nf = || { with r = OPEN { r.read() } }\nf()\n}",
+    );
+    add(
+        FILES,
+        true,
+        "f = || { with r = OPEN { r.read() } }\nwith Mem() { f() }",
+    );
+    add(
+        FILES,
+        false,
+        "f = with Mem() { || { with r = OPEN { r.read() } } }\nf()",
+    );
+    add(
+        FILES,
+        false,
+        "f = || { with r = OPEN { r.read() } }\n_ = with Mem() { f() }\nf()",
+    );
+    add(
+        FILES,
+        true,
+        "f = || { with Mem() { with r = OPEN { r.read() } } }\nf()",
+    );
+    add(
+        FILES,
+        true,
+        "with Mem() {\nfn f() -> Int { with r = OPEN { r.read() } }\nf()\n}",
+    );
+    add(
+        FILES,
+        true,
+        "fn f() -> Int { with r = OPEN { r.read() } }\nwith Mem() { f() }",
+    );
+    add(
+        FILES,
+        false,
+        "fn f() -> Int { with r = OPEN { r.read() } }\n_ = with Mem() { f() }\nf()",
+    );
+    add(FILES, true, "within(|| { with r = OPEN { r.read() } })");
+    add(FILES, true, "within_and(|| { with r = OPEN { r.read() } })");
+    add(FILES, false, "call(|| { with r = OPEN { r.read() } })");
+    add(
+        FILES,
+        true,
+        "with Mem() { call(|| { with r = OPEN { r.read() } }) }",
+    );
+    check_open(cases);
+}
+
+/// The setup, the operations and the `release` of a `dyn handler` member, in a `dyn handler` and in
+/// a `handler`.
+#[test]
+fn aliased_members_in_members() {
+    let mut cases = Vec::new();
+    for (head, close) in [
+        ("dyn handler Outer() -> Folder {\nprovide {", "}\n}\n"),
+        ("handler Outer: Folder {", "}\n"),
+    ] {
+        for (provided, body) in [
+            (
+                true,
+                "with Mem() { with r = OPEN { provide { fn read() { r.read() } } } }",
+            ),
+            (
+                false,
+                "with m = Mem() { with r = OPEN { provide { fn read() { r.read() } } } }",
+            ),
+            (
+                false,
+                "with Mem() { provide { fn read() { with r = OPEN { r.read() } } } }",
+            ),
+            (
+                true,
+                "provide {\nfn read() {\nwith Mem() { with r = OPEN { r.read() } } }\n}",
+            ),
+            (
+                true,
+                "provide {\nfn read() { 1 }\nrelease {\nwith Mem() { with r = OPEN { _ = r.read() } } }\n}",
+            ),
+            (
+                false,
+                "provide {\nfn read() { 1 }\nrelease {\nwith r = OPEN { _ = r.read() } }\n}",
+            ),
+            // An unnamed `with` in the setup provides its effects to the `release` too.
+            (
+                true,
+                "with Mem() {\nprovide {\nfn read() { 1 }\nrelease {\nwith r = OPEN { _ = r.read() } }\n}\n}",
+            ),
+            (
+                false,
+                "with m = Mem() {\nprovide {\nfn read() { 1 }\nrelease {\nwith r = OPEN { _ = r.read() } }\n}\n}",
+            ),
+        ] {
+            let program = format!("{head}\ndyn handler Sub(_) {{\n{body}\n}}\n{close}");
+            cases.push((FILES, provided, program));
+        }
+    }
+    check_open(cases);
+}
+
+/// An unnamed `with` in the setup of a `dyn handler` member provides its effects to the `release`,
+/// and not to the operations (`[effect.dyn-handler]`). What it does not provide is E4301 at its use
+/// in the `release`.
+#[test]
+fn releases_in_the_withs_of_a_setup() {
+    check(
+        r#"dyn handler Repo() -> Opens {
+  provide {
+    dyn handler Open() {
+      with Console {
+        provide {
+          fn read() {
+            audit()
+            1
+          }
+          release {
+            audit()
+            l <- Logger
+            l.info("x")
+          }
+        }
+      }
+    }
+  }
+}
+dyn handler Some(quiet: Bool) -> Opens {
+  provide {
+    dyn handler Open() {
+      if quiet {
+        provide {
+          fn read() { 1 }
+          release { audit() }
+        }
+      } else {
+        with Console {
+          provide {
+            fn read() { 1 }
+            release { audit() }
+          }
+        }
+      }
+    }
+  }
+}
+"#,
+        r#"
+7:13 error[E4301]: operation `read` uses `Logger` by name
+= help: bind it in `Repo` before its `provide`: `with x = Logger { provide { ... } }`
+= help: then provide it by name where it is needed: `with Logger by x { ... }`
+26:21 error[E4301]: the `release` of `Open` uses `Logger` by name
+= help: bind it in `Some` before its `provide`: `with x = Logger { provide { ... } }`
+= help: then provide it by name where it is needed: `with Logger by x { ... }`
+"#,
+    );
+}
+
+/// Where the sets of a function type are written, a call has the effects written, also of a member
+/// that the function opens through an alias.
+#[test]
+fn aliased_members_in_functions_with_written_uses() {
+    let local = "fn f() -> Int uses { Files } { with r = OPEN { r.read() } }";
+    let typed = "f: fn() -> Int uses { Files } = || { with r = OPEN { r.read() } }";
+    let nested = "fn f() -> Int uses { Files } {
+fn g() -> Int uses { Files } { with r = OPEN { r.read() } }
+g()
+}";
+    let mut cases = Vec::new();
+    for f in [local, typed, nested] {
+        for (provided, call) in [
+            (true, "with Mem() { f() }"),
+            (true, "with Mem() { needs(f) }"),
+            (false, "f()"),
+            (false, "call(f)"),
+            (false, "needs(f)"),
+            (false, "_ = with Mem() { f() }\nf()"),
+        ] {
+            cases.push((FILES, provided, operation(&format!("{f}\n{call}"))));
+        }
+    }
+    let mut add = |provided, body: &str| cases.push((FILES, provided, operation(body)));
+    let open = "|| { with r = OPEN { r.read() } }";
+    add(true, &format!("with Mem() {{ needs({open}) }}"));
+    add(false, &format!("needs({open})"));
+    check_open(cases);
+}
+
+/// What a `with` provides inside the function, and an alias in a function without written sets, do
+/// not depend on another use of the effect by name in the same body.
+#[test]
+fn aliased_members_beside_uses_by_name() {
+    for body in [
+        "fn f() -> Int uses { Files } {\nfiles <- Files\nwith Mem() { with r = files.Open(\"a\") { r.read() } }\n}\nf()",
+        "files <- Files\nf = || { with r = files.Open(\"a\") { r.read() } }\n_ = with Mem() { f() }\naudit()",
+        "files <- Files\n_ = with Mem() { with r = files.Open(\"a\") { r.read() } }\naudit()",
+    ] {
+        let found = diagnostics(
+            "[experimental]\ndyn-handler = true\n",
+            PROVIDERS,
+            &operation(body),
+        );
+        let at = found.iter().position(|l| l.contains("error[E4404]"));
+        assert_eq!(
+            at.and_then(|i| found.get(i + 1)).map(String::as_str),
+            Some("= help: open it through the effect: `x = Files.Open(...)`"),
+            "{body}\n{found:#?}"
+        );
+        assert!(
+            found.iter().any(|l| l.contains("error[E4301]")),
+            "{found:#?}"
+        );
+    }
 }
