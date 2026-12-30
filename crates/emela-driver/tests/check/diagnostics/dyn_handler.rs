@@ -792,6 +792,41 @@ dyn handler HEx() -> Clock { provide { fn now() { 1 } } }
     );
 }
 
+/// `:`, which a `handler` has before its effects, in place of the `->` of a `dyn handler` is
+/// one E1101 with a help. The rest of the declaration is still read, so neither its body nor the
+/// opening of the handler has an error of its own.
+#[test]
+fn colon_before_the_effects() {
+    check(
+        r#"dyn handler HAx(): Reader { provide { fn read() { 1 } } }
+dyn handler HBx(n: Int): Reader + Logger fails Boom {
+  if n == 0 { fail Boom }
+  provide {
+    fn read() { n }
+    fn info(_) { () }
+  }
+}
+effect HCx {
+  dyn handler Open(path: String): Reader
+  suspend dyn handler Wait(): Reader fails Boom
+  handler Same: Reader
+}
+fn f() -> Int { with r = HAx() { r.read() } }
+fn g() -> Int fails Boom { with r = HBx(1) { r.read() } }
+"#,
+        r#"
+1:18 error[E1101]: expected `->`
+= help: write `->` instead of `:` in a `dyn handler`
+2:24 error[E1101]: expected `->`
+= help: write `->` instead of `:` in a `dyn handler`
+10:33 error[E1101]: expected `->`
+= help: write `->` instead of `:` in a `dyn handler`
+11:29 error[E1101]: expected `->`
+= help: write `->` instead of `:` in a `dyn handler`
+"#,
+    );
+}
+
 /// E4303: a member that is not `suspend` cannot wait in its setup or its `release`.
 #[test]
 fn waiting_members() {

@@ -682,8 +682,12 @@ fn member_sig(p: &mut Parser<'_>, m: Marker) {
     } else if suspend || dynamic || !p.at(COLON) {
         p.expect(L_PAREN);
     }
-    let before_effects = if dynamic { THIN_ARROW } else { COLON };
-    if p.expect(before_effects) || p.at(TYPE_NAME) {
+    let marked = if dynamic {
+        dyn_arrow(p)
+    } else {
+        p.expect(COLON)
+    };
+    if marked || p.at(TYPE_NAME) {
         handler_effects(p);
     }
     effects_and_errors(p);
@@ -782,6 +786,19 @@ fn dyn_mark(p: &mut Parser<'_>) -> bool {
     true
 }
 
+/// `"->"` before the effects of a `dyn handler`. The `:` of a `handler` in its place is wrapped in
+/// ERROR, so that the effects and the body after it are still read; validation reports it once with
+/// a help (E1101). Returns whether either is there.
+fn dyn_arrow(p: &mut Parser<'_>) -> bool {
+    if !p.at(COLON) {
+        return p.expect(THIN_ARROW);
+    }
+    let colon = p.start();
+    p.bump();
+    colon.complete(p, ERROR);
+    true
+}
+
 /// A top-level `dyn handler`, or with `member` the implementation of a `dyn handler` member
 /// (Experimental `dyn-handler`, `[grammar.decl]`):
 ///
@@ -807,7 +824,7 @@ fn dyn_handler_decl(p: &mut Parser<'_>, m: Marker, member: bool) {
         param_list(p);
     }
     if !member {
-        if p.expect(THIN_ARROW) || p.at(TYPE_NAME) {
+        if dyn_arrow(p) || p.at(TYPE_NAME) {
             handler_effects(p);
         }
         fails_clause(p);
