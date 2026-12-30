@@ -146,6 +146,26 @@ fn bin_slot(b: &Builder, ins: &mut InstructionSink, size: u32, out: u32) {
     ins.local_set(out);
 }
 
+/// Pushes the size in bytes of the block that holds the object in `p` (a local), which can be more
+/// than its object needs. The inverse of [`bin_slot`] for a block with a bin.
+pub(super) fn block_size(b: &Builder, ins: &mut InstructionSink, p: u32) {
+    ins.local_get(p);
+    ins.i32_load(mem(SIZE_AT, 4));
+    ins.i32_const(1);
+    ins.i32_and();
+    ins.if_(BlockType::Result(ValType::I32));
+    ins.local_get(p);
+    ins.i32_load(mem(SIZE_AT, 4));
+    ins.i32_const(bins_offset(b) as i32 - 8 + 1);
+    ins.i32_sub();
+    ins.i32_const(1);
+    ins.i32_shl();
+    ins.else_();
+    ins.local_get(p);
+    ins.i32_load(mem(SIZE_AT, 4));
+    ins.end();
+}
+
 fn bins_offset(b: &Builder) -> u32 {
     *b.rt_data
         .get(BINS_KEY)

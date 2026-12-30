@@ -1,0 +1,70 @@
+# [effect.handler] [dyn.with] [task.interrupt] A blocked init owns two members
+# already. Only an answered wait lets it return and register its own release.
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Tasks}
+
+effect Token {
+  fn name() -> String
+}
+
+effect Pool {
+  handler Open(name: String): Token
+}
+
+handler Store: Pool {
+  handler Open(name: String): Token {
+    init(name: String) {
+      _ = dbg("open #{name}")
+      Self(name:)
+    }
+
+    fn name() { self.name }
+
+    release { _ = dbg("close #{self.name}") }
+  }
+}
+
+handler Pair(first: use Token, second: use Token, n: Int): Token {
+  init(pool: use Pool, gate: use Queue[Int]) {
+    first = pool.Open("first")
+    second = pool.Open("second")
+    n = gate.take() escape { QueueClosed -> panic("closed") }
+    _ = dbg("received #{n}")
+    Self(first:, second:, n:)
+  }
+
+  fn name() { "pair #{self.n}" }
+
+  release {
+    read = || "#{self.second.name()} and #{self.first.name()}"
+    _ = dbg("release #{read()}")
+  }
+}
+
+fn run(answer: Bool) -> () uses { Async, Io } {
+  with pool = Store, gate = Queue[Int](capacity: 1) {
+    with tasks = Tasks() {
+      _ = tasks.start(|| {
+        with outer = pool.Open("outer") {
+          with before = pool.Open("before"), pair = Pair(pool, gate) {
+            _ = dbg("#{outer.name()} #{before.name()} #{pair.name()}")
+            _ = gate.take() escape { QueueClosed -> 0 }
+            _ = dbg("unexpected continuation")
+            ()
+          }
+        }
+      })
+      # [task.basic] The child reaches take before this second task runs.
+      tasks.start(|| ()).join()
+      if answer { _ = dbg(gate.try_offer(7)) }
+      ()
+    }
+    _ = dbg("left #{gate.size()}")
+    ()
+  }
+}
+
+fn main() -> () uses { Async, Io } {
+  run(False)
+  run(True)
+}

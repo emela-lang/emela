@@ -250,7 +250,7 @@ fn main() -> ExitCode {
     }
     for (name, path) in programs(&generators()) {
         // Its `never` has no WASM host.
-        if name == "host_exhaustion" {
+        if name.starts_with("host_exhaustion") {
             continue;
         }
         trials.push(Trial::test(

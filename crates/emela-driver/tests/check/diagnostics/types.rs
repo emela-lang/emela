@@ -1,7 +1,7 @@
 //! Diagnostics of type checking: method calls, names that stay free, closures, local functions
 //! and type parameters.
 
-use emela_driver::{Location, Typecheck, render};
+use emela_driver::{Location, Lower, Target, Typecheck, render};
 
 use super::{check_files, check_files_with_deprecated};
 
@@ -1300,6 +1300,69 @@ fn main() {}
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
+/// A fn or a type that would need copies for larger and larger type arguments without end is
+/// reported by a build, at its name. The type checker accepts it (`[type.inference]`), so check
+/// reports nothing.
+#[test]
+fn endless_instantiation_is_reported_by_a_build() {
+    let sources = [
+        r#"fn grow[A](n: Int, x: A) -> Int fails {} uses {} {
+  if n == 0 { 0 } else { grow(n - 1, [x]) }
+}
+
+fn main() {
+  dbg(grow(2, 1))
+  ()
+}
+"#,
+        // The default implementation of a trait function.
+        r#"trait Deep {
+  fn deep(self, n: Int) -> Int {
+    if n == 0 { 0 } else { 1 + Deep.deep([self], n - 1) }
+  }
+}
+
+impl Int: Deep {
+}
+
+impl List[A]: Deep {
+}
+
+fn main() {
+  dbg(Deep.deep(1, 2))
+  ()
+}
+"#,
+        // A type that contains itself, without a recursive fn.
+        r#"enum Nest[A] {
+  End
+  More(A, Nest[(A, A)])
+}
+  derive Eq
+
+fn main() {
+  dbg(More(1, End) == End)
+  ()
+}
+"#,
+    ];
+    let mut out = String::new();
+    for source in sources {
+        let files = [("home/main.emel", source)];
+        let checked = check_files(&files, "home/main.emel", &mut Typecheck::default());
+        assert_eq!(render(&checked.diagnostics, &checked.sources, false), "");
+        let [js, native, wasm] = [Target::Js, Target::Native, Target::Wasm].map(|target| {
+            let mut frontend = Lower::default().with_target(target);
+            let analysis = check_files(&files, "home/main.emel", &mut frontend);
+            render(&analysis.diagnostics, &analysis.sources, false)
+        });
+        assert_eq!(js, native);
+        assert_eq!(js, wasm);
+        out.push_str(&js);
+    }
+    insta::assert_snapshot!(out);
+}
+
 /// "Did you mean" is the closest of the names that can be looked up at the place
 /// (`spec/diagnostics.md`): at an import, as a type, after a module and after an enum. `UInt64` is
 /// one edit from `Uint64`, and `Int64` is two.
@@ -1467,4 +1530,100 @@ fn main() {
         &mut frontend,
     );
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// Check the complete list of errors, including the exact primary ranges.
+/// Use the last occurrence of the marked text.
+fn check_type_errors(src: &str, expected: &[(&str, &str)]) {
+    let file = "home/main.emel";
+    let analysis = check_files(&[(file, src)], file, &mut Typecheck::default());
+    let errors: Vec<_> = analysis
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == emela_driver::Severity::Error)
+        .collect();
+    assert_eq!(errors.len(), expected.len(), "{errors:?}");
+    for (d, &(code, text)) in errors.iter().zip(expected) {
+        assert_eq!(d.code, Some(code), "{d:?}");
+        let Some(emela_driver::Location::Span(span)) = &d.location else {
+            panic!("missing primary span: {d:?}");
+        };
+        let start = src.rfind(text).unwrap();
+        assert_eq!(
+            std::ops::Range::<usize>::from(span.range),
+            start..start + text.len(),
+            "{d:?}"
+        );
+    }
+}
+
+/// [trait.decl], [trait.impl] A default can call a required method. Overriding
+/// the default alone does not satisfy the requirement, even in a generic impl.
+#[test]
+fn default_does_not_supply_its_dependency() {
+    let src = r#"
+trait Score {
+  fn points(self) -> Int
+  fn twice(self) -> Int { Score.points(self) * 2 }
+}
+type Boxed[A](item: A)
+impl Boxed[A]: Score   {
+  fn twice(self) { 2 }
+}
+"#;
+    check_type_errors(src, &[("E3301", "impl Boxed[A]: Score")]);
+    check_type_errors(
+        &src.replace("fn twice(self) { 2 }", "fn points(self) { 1 }"),
+        &[],
+    );
+}
+
+/// [trait.derive] The conflict belongs to the derive, even when the
+/// hand-written impl has a different parameter bound.
+#[test]
+fn generic_derive_overlaps_a_more_constrained_impl() {
+    let src = r#"
+impl Key[A: Ord]: Eq {
+  fn eq(self, other) { self.value == other.value }
+}
+type Key[A](value: A)
+  derive Eq
+"#;
+    check_type_errors(&src.replace("derive Eq", ""), &[]);
+    check_type_errors(src, &[("E3305", "Eq")]);
+}
+
+/// [data.type] Omitting the list makes its element type constrain A again.
+#[test]
+fn inherited_list_prevents_changing_the_element_type() {
+    let src = r#"
+type Batch[A, B](first: A, rest: List[A], meta: Option[B])
+fn swap_out(batch: Batch[Int, Bool]) {
+  Batch(rest: ["b"], first: "a", ..batch)
+}
+"#;
+    check_type_errors(src, &[]);
+    let inherited = src.replace("rest: [\"b\"], ", "");
+    check_type_errors(&inherited, &[("E3001", "batch")]);
+}
+
+/// [error.escape], [type.inference] When only one payload has a guard,
+/// the inferred error set retains that tag alongside the untouched tag.
+#[test]
+fn guarded_hole_in_an_inferred_union() {
+    let src = r#"
+error Flag(value: Option[Bool])
+error Lost
+fn read() -> Int fails Flag | Lost { fail Lost }
+fn recover() {
+  read() escape {
+    Flag(None) -> 0
+    Flag(Some(True)) -> 1
+    Flag(Some(False)) where True -> 2
+  }
+}
+fn check() -> Int fails Lost { recover() }
+"#;
+    check_type_errors(src, &[("E3201", "recover()")]);
+    check_type_errors(&src.replace(" where True", ""), &[]);
 }

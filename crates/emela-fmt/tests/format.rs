@@ -8,9 +8,10 @@
 //! Line breaking depends on the width, so the properties are checked at several widths.
 
 use std::path::Path;
+use std::sync::LazyLock;
 
 use emela_fmt::{FormatError, comment_texts, format, format_with_width, normalized_tokens};
-use emela_syntax::parse;
+use emela_syntax::{Parse, SyntaxFeatures, parse, parse_with};
 use proptest::prelude::*;
 
 const WIDTHS: &[usize] = &[100, 80, 60, 40, 30, 20, 10, 1];
@@ -664,17 +665,25 @@ fn add_comments(src: &str, seeds: &[u8]) -> String {
     out
 }
 
+/// The name, the text and the formatted text of every input, which every case below starts from.
+static FORMATTED: LazyLock<Vec<(String, String, String)>> = LazyLock::new(|| {
+    let formatted = |(name, src): (String, String)| {
+        let out = format(&src).unwrap_or_else(|e| panic!("cannot format {name}: {e}"));
+        (name, src, out)
+    };
+    inputs().into_iter().map(formatted).collect()
+});
+
 proptest! {
     // Each case formats every input, so keep the number of cases small.
     #![proptest_config(ProptestConfig::with_cases(32))]
 
     #[test]
     fn 空白の量によらず同じ結果(seeds in proptest::collection::vec(any::<u8>(), 1..32)) {
-        for (name, src) in inputs() {
-            let shuffled = reshuffle(&src, &seeds);
-            let expected = format(&src).unwrap();
+        for (name, src, expected) in FORMATTED.iter() {
+            let shuffled = reshuffle(src, &seeds);
             let got = format(&shuffled).unwrap_or_else(|e| panic!("{name}: {e}\n{shuffled}"));
-            prop_assert_eq!(got, expected, "{}", name);
+            prop_assert_eq!(&got, expected, "{}", name);
         }
     }
 
@@ -682,8 +691,8 @@ proptest! {
     /// (comments are also added on the line before `derive`).
     #[test]
     fn コメントを足しても壊れない(seeds in proptest::collection::vec(any::<u8>(), 1..64)) {
-        for (name, src) in inputs() {
-            let commented = add_comments(&src, &seeds);
+        for (name, src, _) in FORMATTED.iter() {
+            let commented = add_comments(src, &seeds);
             for width in [100, 30] {
                 check(&format!("{name}\n{commented}"), &commented, width);
             }
@@ -692,11 +701,10 @@ proptest! {
 
     #[test]
     fn 括弧の中の改行によらず同じ結果(seeds in proptest::collection::vec(any::<u8>(), 1..64)) {
-        for (name, src) in inputs() {
-            let rebroken = rebreak(&src, &seeds);
-            let expected = format(&src).unwrap();
+        for (name, src, expected) in FORMATTED.iter() {
+            let rebroken = rebreak(src, &seeds);
             let got = format(&rebroken).unwrap_or_else(|e| panic!("{name}: {e}\n{rebroken}"));
-            prop_assert_eq!(got, expected, "{}\n{}", name, rebroken);
+            prop_assert_eq!(&got, expected, "{}\n{}", name, rebroken);
         }
     }
 }
@@ -731,4 +739,159 @@ fn uses_nothing_external_is_rewritten_as_pure_fn() {
     let comment = "@external(js, \"a\")\nfn a() -> Int uses {\n  # why\n}\n";
     let out = check("comment", comment, 100);
     assert!(out.contains("# why") && !out.contains("pure"), "{out}");
+}
+
+fn parse_markup(src: &str) -> Parse {
+    let features = SyntaxFeatures {
+        markup: true,
+        ..Default::default()
+    };
+    parse_with(src, features)
+}
+
+/// Markup in a `.emelx` (experimental `markup`, `[fmt.markup]`), with the same properties at every width:
+/// idempotence, the tokens (markup text compared by its value) and the comments.
+fn check_markup(name: &str, src: &str, width: usize) -> String {
+    let out = emela_fmt::format_markup_with_width(src, width)
+        .unwrap_or_else(|e| panic!("cannot format {name} (width {width}): {e}"));
+    let again = emela_fmt::format_markup_with_width(&out, width).unwrap();
+    assert_eq!(again, out, "{name} (width {width}) is not idempotent");
+    let before = parse_markup(src).syntax();
+    let after = parse_markup(&out).syntax();
+    assert_eq!(
+        normalized_tokens(&before),
+        normalized_tokens(&after),
+        "{name} (width {width}) changed the tokens"
+    );
+    assert_eq!(
+        comment_texts(&before),
+        comment_texts(&after),
+        "{name} (width {width}) changed the comments"
+    );
+    out
+}
+
+#[test]
+fn markup_snapshots() {
+    insta::glob!("../test_data", "*.emelx", |path| {
+        let src = std::fs::read_to_string(path).unwrap();
+        let name = path.file_name().unwrap().to_string_lossy();
+        for &width in WIDTHS {
+            check_markup(&name, &src, width);
+        }
+        insta::assert_snapshot!(check_markup(&name, &src, 100));
+    });
+}
+
+/// Only the line breaks the source has inside markup text are moved: none is added next to text,
+/// because whitespace without a line break is part of the text's value.
+#[test]
+fn markup_text_keeps_its_value() {
+    let src = "fn f() {\n  <p>  a <b>x</b> c  </p>\n}\n";
+    assert_eq!(emela_fmt::format_markup_with_width(src, 10).unwrap(), src);
+}
+
+/// `[fmt.markup]`: a hole with only comments stays where it is, also in an element that is kept as
+/// written because of another comment.
+#[test]
+fn markup_holes_with_only_comments() {
+    let src = "fn f() {\n  <ul>\n      {   # the newest first\n   # and then\n # the rest\n      }\n    a {# b\n } c {each(xs, |x| <li>{# d\n    }#{x}</li>)}\n  </ul>\n}\n";
+    for &width in WIDTHS {
+        check_markup("comments", src, width);
+    }
+    let out = "fn f() {\n  <ul>\n    {# the newest first\n      # and then\n      # the rest\n    }\n    a {# b\n    } c {each(\n      xs,\n      |x| <li>{# d\n      }#{x}</li>,\n    )}\n  </ul>\n}\n";
+    assert_eq!(check_markup("comments", src, 100), out);
+    let inline = "fn f() {\n  <p>a{# b\n  }c</p>\n}\n";
+    assert_eq!(check_markup("inline", inline, 100), inline);
+    let in_code = "fn f() {\n  <p a={\n    # why\n    x\n  }>\n      a  {# b\n  }\n  </p>\n}\n";
+    assert_eq!(check_markup("in_code", in_code, 100), in_code);
+}
+
+/// Comments around an element, a multiline string in one that is kept as written, and a `\r` that is
+/// no line break.
+#[test]
+fn markup_comments_strings_and_returns() {
+    let around = "fn f() {\n  # before\n  <p /> # after\n  g(\n    # first\n    <p>x</p>, # x\n    <p a={\n      # why\n      y\n    } />, # y\n  )\n}\n";
+    let string =
+        "fn f() {\n  <p a={\n    # comment\n    \"\"\"\n      a\n\n    b\n    \"\"\"\n  } />\n}\n";
+    for &width in WIDTHS {
+        check_markup("around", around, width);
+        check_markup("string", string, width);
+        check_markup("moved", &string.replace("\n  <p", "\n<p"), width);
+        check_markup("return", "fn f() {\n  <p>a\r<b />\nc</p>\n}\n", width);
+        // A CR of the value before a line break, in an element that is kept as written.
+        check_markup("cr", &string.replace("      a\n", "      a\r\r\n"), width);
+    }
+    assert_eq!(check_markup("around", around, 100), around);
+    assert_eq!(check_markup("string", string, 100), string);
+}
+
+/// White space that is not that of the language is text, also before a line break.
+#[test]
+fn markup_text_with_other_white_space() {
+    let src = "fn f() {\n  <p>\n    あ\u{3000}\n    い  \t\n  </p>\n}\n";
+    let out = "fn f() {\n  <p>\n    あ\u{3000}\n    い\n  </p>\n}\n";
+    assert_eq!(check_markup("other_space", src, 100), out);
+}
+
+/// Pieces of markup put together at random are formatted without a change of their meaning, at every
+/// width.
+#[test]
+fn markup_of_any_shape() {
+    const PIECES: &[&str] = &[
+        "a",
+        " ",
+        "\n",
+        "  b c",
+        "\n    ",
+        "#{n}",
+        "{n}",
+        "{g(n, n)}",
+        "{# c\n}",
+        "{\n# d\n  # e\n}",
+        "<b />",
+        "<b>",
+        "</b>",
+        "<b x=\"s\" y={n}>",
+        "<b long_attribute_name={|| g(n)} z />",
+        "<>",
+        "</>",
+        "{each(ns, |m| <b>#{m}</b>)}",
+        "{each(ns, |m| {\n<b>\n#{m}</b>\n})}",
+        "{n # f\n}",
+        "\r",
+        "<b y={# g\n\"\"\"\n    h\n  \"\"\"} />",
+        "\u{3000}",
+    ];
+    let mut formatted = 0;
+    let mut state = 7u64;
+    for _ in 0..1_000 {
+        let mut src = String::from("fn f() {\n  <p>");
+        let mut open = vec!["</p>"];
+        for _ in 0..8 {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let piece = PIECES[(state >> 33) as usize % PIECES.len()];
+            // Only the closing tag of what is open.
+            match piece {
+                "</b>" | "</>" if open.last() != Some(&piece) => continue,
+                "</b>" | "</>" => {
+                    open.pop();
+                }
+                "<>" => open.push("</>"),
+                _ if piece.starts_with("<b") && !piece.ends_with("/>") => open.push("</b>"),
+                _ => {}
+            }
+            src.push_str(piece);
+        }
+        src.extend(open.iter().rev().copied());
+        src.push_str("\n}\n");
+        assert_eq!(parse_markup(&src).diagnostics(), [], "{src}");
+        for width in [100, 24] {
+            check_markup(&src, &src, width);
+        }
+        formatted += 1;
+    }
+    assert_eq!(formatted, 1_000);
 }

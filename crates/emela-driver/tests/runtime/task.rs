@@ -670,6 +670,123 @@ fn main() {
     );
 }
 
+on_targets!(notes_stay_with_their_failure, js, native, wasm);
+fn notes_stay_with_their_failure(target: Target) {
+    // `[task.group]`, `[dyn.inside]`: a note is shown with the failure it was added to. The program
+    // may fail with the same error value again, and may keep a cause and raise it more than once
+    // (`Cause.raise`, a generator that has ended). Everything is shown at the end, so a note that
+    // reached another failure would be seen.
+    let Some((code, out, err)) = run_main(
+        "notes-of-each",
+        r##"
+import Std.Cause
+import Std.Exit
+import Std.Exit.{Exit, Failure, Success}
+import Std.Generator.{Generator}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Tasks}
+
+error Boom(id: Int, tags: List[String]) derive Show
+
+error Plain derive Show
+
+effect Mark {
+  fn mark() -> ()
+}
+
+handler Bad(text: String): Mark {
+  init(text: String) { Self(text:) }
+  fn mark() { () }
+  release { panic(self.text) }
+}
+
+fn show[A, E](name: String, exit: Exit[A, E]) -> () {
+  text = exit match {
+    Success(_)     -> "Success"
+    Failure(cause) -> Cause.to_string(cause)
+  }
+  dbg("#{name}: #{text}")
+  ()
+}
+
+fn again[A, E](exit: Exit[A, E]) -> A fails E {
+  exit match {
+    Success(value) -> value
+    Failure(cause) -> Cause.raise(cause)
+  }
+}
+
+## `run` fails, and then its sibling with the defect `text`.
+fn noted[A, E](text: String, run: fn() -> A fails E) -> Exit[A, E] {
+  with never = Queue[Int](capacity: 1) {
+    Exit.attempt(|| {
+      with tasks = Tasks() {
+        tasks.start(|| with Bad(text) { never.take() escape { QueueClosed -> 0 } })
+        tasks.start(run).join()
+      }
+    })
+  }
+}
+
+fn main() {
+  boom = Boom(id: 1, tags: ["t"])
+  a = noted("one", || fail boom)
+  b = Exit.attempt(|| fail boom)
+  c = noted("two", || fail boom)
+  d = noted("three", || again(a))
+  e = noted("four", || again(b))
+  f = noted("five", || fail Plain)
+  g = noted("six", || again(f))
+  h = Exit.attempt(|| panic("first"))
+  i = Exit.attempt(|| with Bad("seven") { again(h) })
+  j = Exit.attempt(|| with Bad("eight") { again(i) })
+  with died = Generator[Int, (), (), {}, {}](|_, _| panic("body")) {
+    show("died, noted", Exit.attempt(|| with Bad("nine") { died.next(()) }))
+    show("died", Exit.attempt(|| died.next(())))
+  }
+  with failed = Generator[Int, (), (), Boom, {}](|_, _| fail boom) {
+    show("failed, noted", noted("ten", || failed.next(())))
+    show("failed", Exit.attempt(|| failed.next(())))
+  }
+  show("a", a)
+  show("b", b)
+  show("c", c)
+  show("d", d)
+  show("e", e)
+  show("f", f)
+  show("g", g)
+  show("h", h)
+  show("i", i)
+  show("j", j)
+}
+"##,
+        target,
+    ) else {
+        return;
+    };
+    let boom = r#"error: Boom(id: 1, tags: [\"t\"])"#;
+    let task = r"\nnote: another task also failed: defect: ";
+    let release = r"\nnote: the release of handler Bad also failed: ";
+    let expected = [
+        format!("died, noted: defect: body{release}nine"),
+        "died: defect: body".to_owned(),
+        format!("failed, noted: {boom}{task}ten"),
+        format!("failed: {boom}"),
+        format!("a: {boom}{task}one"),
+        format!("b: {boom}"),
+        format!("c: {boom}{task}two"),
+        format!("d: {boom}{task}one{task}three"),
+        format!("e: {boom}{task}four"),
+        format!("f: error: Plain{task}five"),
+        format!("g: error: Plain{task}five{task}six"),
+        "h: defect: first".to_owned(),
+        format!("i: defect: first{release}seven"),
+        format!("j: defect: first{release}seven{release}eight"),
+    ];
+    let expected: String = expected.iter().map(|l| format!("\"{l}\"\n")).collect();
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "", &*expected));
+}
+
 on_targets!(attempt_and_raise, js, native, wasm);
 fn attempt_and_raise(target: Target) {
     // `[task.cause]`: attempt catches Fail and Die. Ending a nested group stops its task

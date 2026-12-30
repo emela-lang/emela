@@ -43,7 +43,7 @@ type Todo(id: Int, title: String, completed: Bool)
 - A type defines a type and one constructor with the same name. It is constructed and matched in patterns in the same way as an enum with one variant. Unlike an enum, its fields can be accessed with `.`.
 - Construction is written `User(id: 1, name: "a")`, and field access is written `user.name`.
 - A function of the module that defines a type, whose first parameter has that type, can also be called as `user.f(...)` (`[type.rules]`). Such a function MUST NOT have the name of a field of that type (E3109).
-- Fields can be accessed only on values of a type, an error, or a handler with fields. Fields of an enum value cannot be accessed, even when the enum has only one variant. The contents are taken out with match (E3107).
+- Fields can be accessed only on values of a type, an error, or a handler with fields (experimental `dyn-handler`: `dyn handler`s and static `handler`s have no fields, `[effect.dyn-handler]`). Fields of an enum value cannot be accessed, even when the enum has only one variant. The contents are taken out with match (E3107).
 - Types are distinguished by name (nominal). Two types with the same fields but different names are different types.
 - There are no anonymous record types.
 
@@ -54,7 +54,7 @@ renamed = User(name: "b", ..user)
 fixed = Todo(title: "Buy milk", completed: True, ..todo)
 ```
 
-- This is available only for things with a single constructor (type, error, and handler with fields). It is not available for enum variants (because the type cannot guarantee that the value after `..` is that variant). Writing `..` on an enum variant, a function, a local variable, or any other expression is a compile error (E2111). When the name cannot be resolved, E2111 is not reported in addition.
+- This is available only for things with a single constructor (type, error, and handler with fields; experimental `dyn-handler`: `dyn handler`s and static `handler`s have no fields or constructor, `[effect.dyn-handler]`). It is not available for enum variants (because the type cannot guarantee that the value after `..` is that variant). Writing `..` on an enum variant, a function, a local variable, or any other expression is a compile error (E2111). When the name cannot be resolved, E2111 is not reported in addition.
 - The fields to change are written by name. They cannot be written by position (E2112). A field that the constructor does not have is E3106, and writing the same field twice is E3104.
 - The type of the expression after `..` MUST be the type of that constructor. The type arguments can differ. Making `Pair(first: "s", ..p)` from `p: Pair[Int, Bool]` gives `Pair[String, Bool]`. It is enough that the types of the inherited fields do not conflict.
 - An opaque type cannot be updated outside its defining module either (the same as construction, E2105).
@@ -103,7 +103,7 @@ const DEFAULT_CONFIG = Config(port: 8080)
 - E2113 looks for cycles only through references that are always evaluated when the value is evaluated. References in the arms of if and match, on the right-hand side of `&&` and `||`, in lambda bodies, and inside called functions are not counted; these are left to the self-reference defect at run time. A cycle through a structure (`const P = (Q, 1)` and `const Q = [P]`) is E2113.
 - The type of a const without a written type is generalized. The type of `const EMPTY = []` is `∀ A. List[A]`.
 - Written in a pattern, a const matches by comparison with its value (`==`). If the right-hand side consists only of literals, numeric literals with unary minus, constructors, tuples, lists, and other such consts, it is treated as that value when judging exhaustiveness and redundancy. Otherwise, like an arm with a guard, it does not count toward exhaustiveness and does not cover the arms below it (6.5). When a const that cannot be expanded is in a nested position of a pattern (`Some(LIMIT)`), the whole arm is also treated as an arm with a guard. It cannot be written in a binding pattern (E3108).
-- A generalized const (`const EMPTY = []`) also remembers only one value, because in 0.20 types are erased at run time. Whether to allow consts with Trait bounds is not decided (18.1 #57).
+- A generalized const (`const EMPTY = []`) also remembers only one value, because without Trait bounds its value does not depend on the type arguments. Whether to allow consts with Trait bounds is not decided (18.1 #57).
 
 ## 5.7 Type parameters `[data.type-param]`
 

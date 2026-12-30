@@ -1,0 +1,147 @@
+==================
+Elements, attributes and children
+==================
+
+fn view(n: Int) -> String {
+  <div class="a #{n}" on-click={|x| x < 3} disabled>
+    it's # not a comment: #{n}, {n}
+    <br />
+    <>a</>
+  </div>
+}
+
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_reference
+          (type_identifier))))
+    (type_reference
+      (type_identifier))
+    (block
+      (markup_element
+        (opening_tag
+          (tag_name)
+          (attribute
+            (attribute_name)
+            (string
+              (string_content)
+              (interpolation
+                (identifier))))
+          (attribute
+            (attribute_name)
+            (markup_hole
+              (lambda
+                (lambda_parameters
+                  (lambda_parameter
+                    (identifier)))
+                (binary_expression
+                  (identifier)
+                  (integer)))))
+          (attribute
+            (attribute_name)))
+        (markup_text)
+        (interpolation
+          (identifier))
+        (markup_text)
+        (markup_hole
+          (identifier))
+        (markup_element
+          (self_closing_tag
+            (tag_name)))
+        (markup_element
+          (opening_tag)
+          (markup_text)
+          (closing_tag))
+        (closing_tag
+          (tag_name))))))
+
+==================
+Holes with only comments
+==================
+
+fn view() {
+  <p>
+    a
+    {# comment
+    }
+    b
+  </p>
+}
+
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (markup_element
+        (opening_tag
+          (tag_name))
+        (markup_text)
+        (markup_hole
+          (comment))
+        (markup_text)
+        (closing_tag
+          (tag_name))))))
+
+==================
+A tag or a comparison
+==================
+
+fn view() {
+  a = b <c
+  d = f(b
+    <c, <p />)
+  e = b
+    < c
+  g = h
+  <p>x</p>
+  <q />
+}
+
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (binding
+        (identifier)
+        (binary_expression
+          (identifier)
+          (identifier)))
+      (binding
+        (identifier)
+        (call_expression
+          (identifier)
+          (arguments
+            (binary_expression
+              (identifier)
+              (identifier))
+            (markup_element
+              (self_closing_tag
+                (tag_name))))))
+      (binding
+        (identifier)
+        (binary_expression
+          (identifier)
+          (identifier)))
+      (binding
+        (identifier)
+        (identifier))
+      (markup_element
+        (opening_tag
+          (tag_name))
+        (markup_text)
+        (closing_tag
+          (tag_name)))
+      (markup_element
+        (self_closing_tag
+          (tag_name))))))

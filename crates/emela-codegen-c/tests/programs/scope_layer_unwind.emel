@@ -1,0 +1,86 @@
+# [effect.layer] [effect.with] [dyn.with] The last item replaces the source
+# of the layer. The target needs that source and also keeps an outer one.
+import Std.Cause.{Cause}
+import Std.Exit.{Exit, Failure, Success}
+
+error Stop derive Show
+
+effect Source {
+  fn name() -> String
+}
+
+effect Target {
+  fn names() -> String
+}
+
+handler Named(name: String): Source {
+  init(name: String) {
+    _ = dbg("open #{name}")
+    Self(name:)
+  }
+
+  fn name() { self.name }
+
+  release { _ = dbg("close #{self.name}") }
+}
+
+handler Both(saved: use Source, mode: Int): Target {
+  init(saved: use Source, mode: Int) {
+    source <- Source
+    _ = dbg("init #{saved.name()} #{source.name()}")
+    if mode == 1 { fail Stop }
+    if mode == 2 { panic("init") }
+    Self(saved:, mode:)
+  }
+
+  fn names() {
+    source <- Source
+    "#{self.saved.name()} #{source.name()}"
+  }
+
+  release {
+    saved = self.saved
+    read = || {
+      source <- Source
+      "#{saved.name()} #{source.name()}"
+    }
+    _ = dbg("release #{read()}")
+    if self.mode == 3 { panic("release") }
+  }
+}
+
+layer App(saved: use Source, mode: Int, name: String) {
+  Named(name:)
+  Both(saved:, mode:)
+}
+
+fn note(name: String) -> String {
+  _ = dbg("arg #{name}")
+  name
+}
+
+fn run(mode: Int) -> String fails Stop {
+  with Named("outer"), saved = Source {
+    with App(saved, mode, note("unused")), Named(note("local")) {
+      with Named("inner") {
+        target <- Target
+        value = target.names()
+        _ = dbg("body #{value}")
+        if mode == 3 { fail Stop }
+        value
+      }
+    }
+  }
+}
+
+fn main() {
+  List.each([0, 1, 2, 3], |mode| {
+    # [dyn.defect] The defect in release replaces the error of the body.
+    result = Exit.attempt(|| run(mode)) match {
+      Success(value) -> value
+      Failure(cause) -> Cause.to_string(cause)
+    }
+    _ = dbg(result)
+    ()
+  })
+}

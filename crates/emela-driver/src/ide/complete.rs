@@ -85,6 +85,28 @@ pub(crate) fn complete(
     if let Some(items) = lexical(analysis, module, before, features) {
         return items;
     }
+    // In an opening tag of markup, the parameters of its fn that are not written yet. The children
+    // are what is between the tags, not an attribute.
+    if let Some(tag) = crate::ide::markup::start_tag(program, analysis, file, offset) {
+        let typed = |range: &TextRange| range.start() < offset;
+        let current = (tag.name)
+            .filter(|(_, range)| typed(range))
+            .map(|(name, _)| name);
+        return crate::ide::markup::params(program, tag.callee)
+            .into_iter()
+            .filter(|(label, _)| {
+                label != "children"
+                    && (Some(label) == current.as_ref() || !tag.written.contains(label))
+            })
+            .map(|(label, ty)| Completion {
+                label,
+                kind: CompletionKind::Label,
+                detail: Some(ty),
+                insert_text: None,
+                documentation: None,
+            })
+            .collect();
+    }
     let cx = Context {
         program,
         analysis,
@@ -101,9 +123,12 @@ pub(crate) fn complete(
     } else if before[..start].ends_with('.') && !before[..start].ends_with("..") {
         cx.after_dot(&before[..start - 1])
     } else {
-        let tokens = Tokens::new(&before[..start]);
+        let tokens = Tokens::new(&before[..start], features);
         match tokens.texts.last() {
-            Some(&("use" | "uses")) => cx.in_scope(offset, |kind| kind == DefKind::Effect),
+            Some(&"use") => cx.in_scope(offset, |kind| kind == DefKind::Effect),
+            Some(_) if tokens.clause_before(tokens.kinds.len(), "uses") => {
+                cx.in_scope(offset, |kind| kind == DefKind::Effect)
+            }
             Some(&"with") => cx.in_scope(offset, |kind| {
                 matches!(kind, DefKind::Handler | DefKind::Layer)
             }),
@@ -247,29 +272,28 @@ fn labels(
     let Some(call) = crate::ide::signature::call_at(program, analysis, file, start) else {
         return Vec::new();
     };
-    let Some((current, written)) = call.args.split_last() else {
-        return Vec::new();
-    };
-    if !current.is_empty() {
+    if !call.args.last().is_some_and(|current| current.is_empty())
+        || call.is_loop_head(&program.hir)
+    {
         return Vec::new();
     }
-    let written: Vec<&str> = written.iter().filter_map(|arg| arg.label()).collect();
     let Some((_, Ty::Fn(mut f), params, labels)) =
         crate::ide::signature::callee_type(program, call.callee)
     else {
         return Vec::new();
     };
-    // On the right of a pipe the first argument is filled by the left side, so its label is not
-    // offered.
-    let labels = crate::ide::signature::without_piped(call.piped, &mut f.params, labels);
+    // The receiver of a method and the left side of a pipe fill the first parameters, so their
+    // labels are not offered.
+    let labels = crate::ide::signature::without_filled(call.filled, &mut f.params, labels);
     let cons = &program.types.ty_table.cons;
     let callee = crate::ide::signature::callee_def(program, call.callee);
     labels
         .iter()
         .zip(&f.params)
-        .filter_map(|(label, ty)| {
+        .enumerate()
+        .filter_map(|(i, (label, ty))| {
             let label = label.as_deref()?;
-            (!written.contains(&label)).then(|| Completion {
+            (!call.is_given(i, label)).then(|| Completion {
                 label: format!("{label}:"),
                 kind: CompletionKind::Label,
                 documentation: callee.and_then(|def| docs.field(program, analysis, def, label)),
@@ -765,7 +789,8 @@ enum Slot {
 struct Tokens<'a> {
     kinds: Vec<SyntaxKind>,
     texts: Vec<&'a str>,
-    /// Whether the token starts a line (a newline that is not a continuation is before it).
+    /// Whether the token starts a line (a newline that is not a continuation is before it). One
+    /// more at the end is for the token that would come next.
     line_start: Vec<bool>,
     /// For a closing bracket, its opening bracket.
     opener: Vec<Option<usize>>,
@@ -774,7 +799,7 @@ struct Tokens<'a> {
 }
 
 impl<'a> Tokens<'a> {
-    fn new(text: &'a str) -> Self {
+    fn new(text: &'a str, features: emela_syntax::SyntaxFeatures) -> Self {
         use SyntaxKind as K;
         let mut tokens = Tokens {
             kinds: Vec::new(),
@@ -784,7 +809,7 @@ impl<'a> Tokens<'a> {
             open: Vec::new(),
         };
         let mut line_start = true;
-        for token in emela_syntax::lex(text).tokens {
+        for token in emela_syntax::lex_with(text, features).tokens {
             if token.kind.is_trivia() || token.kind == K::EOF {
                 continue;
             }
@@ -794,11 +819,13 @@ impl<'a> Tokens<'a> {
             }
             let index = tokens.kinds.len();
             let opener = match token.kind {
-                K::L_PAREN | K::L_BRACK | K::L_BRACE | K::INTERP_START => {
+                K::L_PAREN | K::L_BRACK | K::L_BRACE | K::INTERP_START | K::MARKUP_HOLE_START => {
                     tokens.open.push(index);
                     None
                 }
-                K::R_PAREN | K::R_BRACK | K::R_BRACE | K::INTERP_END => tokens.open.pop(),
+                K::R_PAREN | K::R_BRACK | K::R_BRACE | K::INTERP_END | K::MARKUP_HOLE_END => {
+                    tokens.open.pop()
+                }
                 _ => None,
             };
             tokens.kinds.push(token.kind);
@@ -808,6 +835,7 @@ impl<'a> Tokens<'a> {
             tokens.line_start.push(std::mem::take(&mut line_start));
             tokens.opener.push(opener);
         }
+        tokens.line_start.push(line_start);
         tokens
     }
 
@@ -824,17 +852,8 @@ impl<'a> Tokens<'a> {
         let end = self.kinds.len();
         let last = end.checked_sub(1).map(|i| self.kinds[i]);
 
-        // `fails E1 | E2 | `: the clause follows a type (`[error.fails]`), which tells the
-        // contextual keyword apart from a variable named `fails`.
-        let list = self.list_before(end, K::PIPE);
-        if self.word_before(list, "fails")
-            && list.checked_sub(2).is_some_and(|i| {
-                matches!(
-                    self.kinds[i],
-                    K::TYPE_NAME | K::UPPER_NAME | K::R_BRACK | K::R_PAREN | K::SELF_TYPE_KW
-                )
-            })
-        {
+        // `fails E1 | E2 | `.
+        if self.clause_before(self.list_before(end, K::PIPE), "fails") {
             return Some(Slot::Error);
         }
 
@@ -972,6 +991,22 @@ impl<'a> Tokens<'a> {
     fn word_before(&self, i: usize, word: &str) -> bool {
         i.checked_sub(1)
             .is_some_and(|i| self.kinds[i] == SyntaxKind::LOWER_NAME && self.texts[i] == word)
+    }
+
+    /// Whether the token right before `i` is `fails` or `uses` (`word`) at the head of a clause of a
+    /// signature or a function type, not a variable of that name (`[kw.contextual]`): the clause
+    /// follows a type or the parameters, and its set starts on the same line
+    /// (`[lex.continuation]`).
+    fn clause_before(&self, i: usize, word: &str) -> bool {
+        use SyntaxKind as K;
+        self.word_before(i, word)
+            && !self.line_start[i]
+            && i.checked_sub(2).is_some_and(|i| {
+                matches!(
+                    self.kinds[i],
+                    K::TYPE_NAME | K::UPPER_NAME | K::R_BRACK | K::R_PAREN | K::SELF_TYPE_KW
+                )
+            })
     }
 
     /// The start of the type reference (`Timeout`, `Http.Timeout`) that ends right before `end`.
@@ -1132,7 +1167,12 @@ fn imports(path: &std::path::Path, text: &str) -> Vec<(ModuleName, Vec<String>)>
 
 /// Locals visible from the position, innermost (bound later) first. Only the innermost of each
 /// name.
-fn visible_locals(hir: &Program, module: ModuleId, text: &str, offset: TextSize) -> Vec<LocalId> {
+pub(super) fn visible_locals(
+    hir: &Program,
+    module: ModuleId,
+    text: &str,
+    offset: TextSize,
+) -> Vec<LocalId> {
     let mut visible: Vec<LocalId> = Vec::new();
     let mut add = |locals: Vec<LocalId>, range: TextRange| {
         if range.contains_inclusive(offset) {

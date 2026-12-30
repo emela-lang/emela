@@ -14,13 +14,13 @@ feed_quant_holder: ∀ E(f), R(f), E(f, 2). fn(fn(Holder[fn(use Counter) -> Int 
 inv_leak_direct: fn() -> () uses { any }
   c: use Counter
   xs: List[use Counter]
-  h: fn(use Counter) -> () uses { State[List[use Counter]], any }
+  h: fn(use Counter) -> () uses { State[List[use Counter]] }
   leaked: List[use Counter]
   c: use Counter
 inv_leak_via_feed: fn() -> () uses { any }
   c: use Counter
   xs: List[use Counter]
-  h: fn(use Counter) -> () uses { State[List[use Counter]], any }
+  h: fn(use Counter) -> () uses { State[List[use Counter]] }
   f: fn(Holder[fn(use Counter) -> () fails {} uses { State[List[use Counter]], any }]) -> () uses { Counters, State[List[use Counter]] }
   feed: fn(fn(Holder[fn(use Counter) -> () fails {} uses { State[List[use Counter]], any }]) -> () fails {} uses { Counters, State[List[use Counter]] }) -> () uses { Counters, State[List[use Counter]] }
   leaked: List[use Counter]
@@ -46,8 +46,7 @@ inv_consumer_with_c1: fn() -> Int uses { any }
   g: fn(use Counter) -> Int uses { any }
   k: fn(Holder[fn(use Counter) -> Int fails {} uses { any }]) -> Int uses { any, c1 }
 `|xs| [c, ..xs]` effect set mismatch: expected `uses {}`, found `uses { any }`
-`|c| c.next()` CapabilityLeak { cap: "any", from: Quantified, made_at: None }
+`Holder(val: h)` CapabilityLeak { cap: "Counter", from: QuantifiedKept, made_at: None }
 `|xs| [c, ..xs]` effect set mismatch: expected `uses {}`, found `uses { any }`
-`take_holder` CapabilityLeak { cap: "any", from: Quantified, made_at: None }
+`take_holder` CapabilityLeak { cap: "Counter", from: QuantifiedKept, made_at: None }
 `k` CapabilityLeak { cap: "c1", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 2091..2104 }) }
-`k` CapabilityLeak { cap: "any", from: Quantified, made_at: None }

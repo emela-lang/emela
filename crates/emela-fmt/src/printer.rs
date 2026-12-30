@@ -8,6 +8,7 @@
 
 mod exprs;
 mod items;
+mod markup;
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -32,6 +33,19 @@ pub(crate) struct Printer {
     pub(crate) pending: bool,
     /// The last thing printed ended with a forced newline.
     at_break: bool,
+}
+
+/// A newline, and `line` from column 0, whatever the current indentation is. `pretty` takes the
+/// indentation after a newline from the next piece, so the newline and the line's contents are
+/// un-nested together. An empty line still needs a piece right after the newline, hence the
+/// zero-width marker.
+fn from_column_0(line: Doc) -> Doc {
+    RcDoc::nesting(move |indent| {
+        RcDoc::hardline()
+            .append(RcDoc::column(|_| RcDoc::nil()))
+            .append(line.clone())
+            .nest(-(indent as isize))
+    })
 }
 
 impl Printer {
@@ -70,16 +84,7 @@ impl Printer {
                 doc = doc.append(line);
                 continue;
             }
-            // Cancel the current indentation and write from column 0. `pretty` takes the
-            // indentation after a newline from the next piece, so the newline and the line's
-            // contents are un-nested together. An empty line still needs a piece right after the
-            // newline, hence the zero-width marker.
-            doc = doc.append(RcDoc::nesting(move |indent| {
-                RcDoc::hardline()
-                    .append(RcDoc::column(|_| RcDoc::nil()))
-                    .append(line.clone())
-                    .nest(-(indent as isize))
-            }));
+            doc = doc.append(from_column_0(line));
         }
         self.tok_as(token, doc)
     }
@@ -452,6 +457,8 @@ impl Printer {
             MATCH_ARM_LIST => self.arm_list(node),
             WITH_EXPR => self.with_expr(node),
             LAMBDA_EXPR => self.lambda(node),
+            MARKUP_ELEMENT | MARKUP_FRAGMENT => self.markup(node),
+            MARKUP_HOLE => self.markup_hole(node),
             _ => self.verbatim(node),
         }
     }

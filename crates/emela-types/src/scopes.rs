@@ -22,6 +22,7 @@ use crate::ty::{CapElem, CapId, RowVar, TyVar};
 /// The index of a scope. `0` is the body of the definition, outside every `with`.
 pub(crate) type ScopeId = u32;
 
+#[derive(Clone)]
 pub(crate) struct Scopes {
     /// The parent of each scope; the root has none.
     parents: Vec<Option<ScopeId>>,
@@ -35,8 +36,9 @@ pub(crate) struct Scopes {
     row_spans: Vec<Option<Span>>,
     /// Capabilities that a binding put into a variable made outside their scope, with where.
     escapes: Vec<(CapElem, Option<Span>)>,
-    /// The scope each skolem ([`CapId::Skolem`]) was made in.
-    skolems: Vec<ScopeId>,
+    /// The scope each skolem ([`CapId::Skolem`]) was made in, and the span of the function that
+    /// was placed at the quantified function type.
+    skolems: Vec<(ScopeId, Option<Span>)>,
 }
 
 impl Default for Scopes {
@@ -84,9 +86,9 @@ impl Scopes {
         self.current = 0;
     }
 
-    /// A new skolem in the current scope.
-    pub(crate) fn new_skolem(&mut self) -> u32 {
-        self.skolems.push(self.current);
+    /// A new skolem in the current scope, for the function at `span`.
+    pub(crate) fn new_skolem(&mut self, span: Option<Span>) -> u32 {
+        self.skolems.push((self.current, span));
         (self.skolems.len() - 1) as u32
     }
 
@@ -190,10 +192,15 @@ impl Scopes {
             CapId::Item { with, .. } => with,
             CapId::Named { provider, .. } => provider,
             CapId::Rigid { binder, .. } => binder,
-            CapId::Skolem(i) => return self.skolems.get(i as usize).copied(),
+            CapId::Skolem(i) => return self.skolems.get(i as usize).map(|&(scope, _)| scope),
             CapId::SelfOf(_) | CapId::Quant(_) => return None,
         };
         self.by_owner.get(&owner).copied()
+    }
+
+    /// The span of the function that the skolem `i` was made for.
+    pub(crate) fn skolem_span(&self, i: u32) -> Option<Span> {
+        self.skolems.get(i as usize).and_then(|&(_, span)| span)
     }
 
     /// Whether `cap` can be in something made in `scope`.

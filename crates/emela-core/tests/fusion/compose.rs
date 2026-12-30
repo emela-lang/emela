@@ -68,6 +68,12 @@ fn scale[T: Ring](v: Vector[T], k: T) -> Vector[T] {
   Vector(Array.from_list(List.range(0, Array.size(x)).map(|i| at(x, i).times(k))))
 }
 
+error Sizes
+
+fn check_sizes[T](a: Vector[T], b: Vector[T]) -> () fails Sizes {
+  if Array.size(a.values) != Array.size(b.values) { fail Sizes }
+}
+
 fn halves(v: Vector[Int], d: Int) -> Vector[Int] {
   x = v.values
   Vector(Array.from_list(List.range(0, Array.size(x)).map(|i| at(x, i) / d)))
@@ -126,6 +132,13 @@ fn loops(e: &Expr) -> u32 {
         }
     ));
     e.for_each_child(&mut |c| count += loops(c));
+    count
+}
+
+/// The number of `escape` in `e`.
+fn escapes(e: &Expr) -> u32 {
+    let mut count = u32::from(matches!(e, Expr::Escape { .. }));
+    e.for_each_child(&mut |c| count += escapes(c));
     count
 }
 
@@ -245,6 +258,28 @@ const COMPOSED: &[Case] = &[
 }",
         left: 1,
         composed: 1,
+    },
+    Case {
+        name: "a guard that fails",
+        run: "fn run(a: Vector[Float], b: Vector[Float]) -> Vector[Float] fails Sizes {
+  t = b.scale(2.0)
+  check_sizes(a, t)
+  a.add(t).scale(3.0)
+}",
+        left: 1,
+        composed: 2,
+    },
+    Case {
+        name: "a guard whose failure is handled around the chain",
+        run: "fn run(a: Vector[Float], b: Vector[Float]) -> Vector[Float] {
+  {
+    t = b.scale(2.0)
+    check_sizes(a, t)
+    a.add(t).scale(3.0)
+  } escape { Sizes -> a }
+}",
+        left: 1,
+        composed: 2,
     },
     Case {
         name: "in every turn of a loop",
@@ -382,6 +417,7 @@ fn check(cases: &[Case]) {
                 case.name,
                 functions_dump(&m, k)
             );
+            assert_eq!(total(&m, k, escapes), 0, "`{}` on {language}", case.name);
         }
         let composed: u32 = cases.iter().map(|case| case.composed).sum();
         assert_eq!(stats.array_compose, composed, "{language}: {stats:?}");

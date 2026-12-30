@@ -86,6 +86,7 @@ fn kernel_op(name: &str) -> Option<KernelOp> {
         "enter" => KernelOp::Enter,
         "is_interruption" => KernelOp::IsInterruption,
         "add_note" => KernelOp::AddNote,
+        "copy" => KernelOp::Copy,
         "marks" => KernelOp::Marks,
         "when_done" => KernelOp::WhenDone,
         "cancel" => KernelOp::Cancel,
@@ -106,14 +107,16 @@ const SCHEDULED: [(&str, &str); 3] = [
 /// `Rootstock.Scheduler` or `Rootstock.Runtime`. Lowering calls their functions by name, so the
 /// imports of a program do not show that it needs them.
 ///
-/// Lowering uses them for the intrinsics that the scheduler implements, for code that may suspend
-/// and for the built-in handlers. Code may suspend only because of an effect that is not Immediate
+/// Lowering uses them for the intrinsics that the scheduler implements, for `Cause.raise`, which
+/// raises a copy that the scheduler makes ([`Target::Raise`]), for code that may suspend and for the
+/// built-in handlers. Code may suspend only because of an effect that is not Immediate
 /// ([`emela_types::is_immediate_effect`]): Async, or one whose declaration has a `suspend fn` or a
 /// `suspend handler`. The built-in handlers provide such effects, except the one of `Std.State`,
 /// which uses neither module. The words in a comment count too: such a module is taken to need
 /// them.
 pub fn may_need_scheduler(module: &str, text: &str) -> bool {
     SCHEDULED.iter().any(|&(scheduled, _)| scheduled == module)
+        || module == "Std.Cause"
         || text.contains("suspend")
         || text.contains("Async")
 }
@@ -323,7 +326,11 @@ impl Lowerer<'_> {
         let simple = |op| Some(Ok(Target::Fiber(op)));
         match which {
             FiberFn::CauseToString => simple(FiberOp::CauseToString),
-            FiberFn::CauseRaise => simple(FiberOp::CauseRaise { fails: call.fails }),
+            FiberFn::CauseRaise => Some(Ok(Target::Raise {
+                renew: self.scheduler_fn("renew"),
+                errors: self.errors_arg(call.fails),
+                fails: call.fails,
+            })),
             FiberFn::CauseKind => match self.ret_enum(&fn_ty) {
                 Some(kind) => simple(FiberOp::CauseKind { kind }),
                 None => Some(Err(self.unsupported("Cause.kind", span))),

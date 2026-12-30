@@ -16,14 +16,15 @@ function $testReport(event) {
   else output.write(1, text);
 }
 
-// If the value returned by a test function is an unhandled error (13.3), returns its display.
-// A failure comes back as the runtime's `$Fail` (16.5). The $Fail class is not loaded here, so it is recognized by a `Symbol.for` key.
+// If the value returned by a test function is an unhandled error (`[test.constraints]`), returns its display. A
+// failure comes back as the runtime's `$Fail` (`[target.js.outcome]`). The $Fail class is not loaded here, so it is
+// recognized by a `Symbol.for` key.
 function $testUnhandledError(value) {
   const show = value?.[Symbol.for("emela.fail")];
   return typeof show === "function" ? show.call(value) : undefined;
 }
 
-// Displays an exception thrown by a test function. A defect is an Error whose `name` is "Defect" (7.5).
+// Displays an exception thrown by a test function. A defect is an Error whose `name` is "Defect" (`[target.js.outcome]`).
 // Other exceptions (thrown by external functions) are treated as defects too, prefixed with their name.
 function $testDescribe(error) {
   if (error instanceof Error) {
@@ -32,7 +33,7 @@ function $testDescribe(error) {
   return String(error);
 }
 
-// Ties tests left suspended without resume (14.5), and exceptions thrown inside host callbacks,
+// Ties tests left suspended without resume (`[dyn.suspend]`), and exceptions thrown inside host callbacks,
 // to the running test. `$testCurrent` is the running test's `{ crash, interrupt }`.
 let $testCurrent = null;
 
@@ -56,7 +57,7 @@ function $testIsGenerator(value) {
 // Calls one test function and returns its result. A suspending test function (one that returns a generator) is driven by `start` (the runtime's
 // `$start`), waiting until it finishes, hits a defect, or unwinds while left suspended.
 // The test function is the root fiber of its run: only how it ends is reported. An interruption of a child fiber
-// (11.4) ends that child as an Interrupt, which its scope receives (11.5), so it never reaches here.
+// ends that child, and the release of its group or background catches it (`[task.interrupt]`), so it never reaches here.
 function $runTest(test, start) {
   return new Promise((resolve) => {
     let over = false;
@@ -71,7 +72,7 @@ function $runTest(test, start) {
       const error = $testUnhandledError(v);
       finish(error === undefined ? { outcome: "ok" } : { outcome: "error", message: error });
     };
-    // A failed assert's defect has its location (13.2), shown apart from the message.
+    // A failed assert's defect has its location (`[test.assert]`), shown apart from the message.
     const defect = (error) =>
       finish(
         error instanceof Error && error.name === "Interrupted"
@@ -80,7 +81,7 @@ function $runTest(test, start) {
             ? { outcome: "defect", message: $testDescribe(error), location: error.location }
             : { outcome: "defect", message: $testDescribe(error) },
       );
-    // Left suspended: unwind it through `stalled`, which runs the releases of its open withs (14.5) and then
+    // Left suspended: unwind it through `stalled`, which runs the releases of its open withs (`[dyn.suspend]`) and then
     // reports `$Interrupted` (or a defect a release raised) to `defect`.
     const interrupt = () => (launch === undefined ? finish({ outcome: "interrupted" }) : launch.stalled());
     // A host callback threw: the test ends, with this defect, once the releases of its open withs have run.
@@ -101,7 +102,7 @@ function $runTest(test, start) {
   });
 }
 
-// `tests` is an array of [display name, function]. A failure in one does not stop the rest (13.3).
+// `tests` is an array of [display name, function]. A failure in one does not stop the rest (`[test.constraints]`).
 // `start` is the runtime's `$start` exported by the output module (undefined if no test function can suspend).
 export async function $runTests(tests, start) {
   for (const [name, test] of tests) {

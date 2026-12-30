@@ -1,0 +1,21 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/effects.rs
+expression: "render(&analysis.diagnostics, &analysis.sources, false)"
+---
+error[E3002]: infinite type: `?e8` occurs in `{ State[fn() -> Bool uses { ?e8 }] }`
+    ╭─[ main.emel:18:3 ]
+    │
+ 18 │   keep(|| odd(x))
+    │   ───────┬───────  
+    │          ╰───────── 
+────╯
+
+error[E4301]: effect set mismatch: expected `uses { State[fn() -> () uses { Sink[T] }] }`, found `uses { State[fn() -> () uses { Sink[List[T]] }] }`
+    ╭─[ main.emel:29:31 ]
+    │
+ 29 │ pub fn twice[T](x: T) -> () { once([x]) }
+    │                               ──┬─  
+    │                                 ╰─── 
+────╯
+
+2 errors
