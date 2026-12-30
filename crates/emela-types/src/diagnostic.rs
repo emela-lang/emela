@@ -169,7 +169,12 @@ pub enum DiagnosticKind {
     /// A parameter of a layer without a type (E3006, `[effect.layer]`).
     MissingLayerParamType { layer: SmolStr, param: SmolStr },
     /// E3102, spec 6.5. `missing` holds examples of missing values (`Rect(_, _)`).
-    NonExhaustiveMatch { missing: Vec<SmolStr> },
+    /// `arms` holds those to write as further arms, which have `_` in place of a handler
+    /// (`[effect.handler]`).
+    NonExhaustiveMatch {
+        missing: Vec<SmolStr>,
+        arms: Vec<SmolStr>,
+    },
     /// A binding pattern that can fail (E3108, spec 6.3). `missing` holds examples of values that
     /// do not match. `ensure` tells whether the module can write an ensure statement instead
     /// (Experimental `ensure`, `[fn.ensure]`), which the help then names.

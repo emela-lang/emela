@@ -802,10 +802,10 @@ fn missing_arms(
     let missing = program.types.diags.iter().find_map(|d| {
         let span = d.span?;
         match &d.kind {
-            DiagnosticKind::NonExhaustiveMatch { missing }
+            DiagnosticKind::NonExhaustiveMatch { arms, .. }
                 if span.module == module && span.range == range =>
             {
-                Some(missing)
+                Some(arms)
             }
             _ => None,
         }

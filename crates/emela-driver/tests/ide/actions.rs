@@ -133,6 +133,73 @@ fn missing_arms_of_an_opaque_type_have_a_wildcard() {
     assert_clean(&apply(text, &actions[0]), &extra);
 }
 
+/// A pattern cannot name a handler (E4015, `[effect.handler]`), so the arms inserted for a match on
+/// its value have `_` in its place, also inside a tuple, a constructor or a list. They bring no
+/// E4015 of their own, make the match exhaustive, and none is redundant. The constructors of other
+/// types stay.
+#[test]
+fn missing_arms_do_not_name_a_handler() {
+    // The scrutinee, the arms written, the number of handler names in them, and the arms inserted.
+    let cases: [(&str, &str, usize, &[&str]); 8] = [
+        ("self", "", 0, &["_"]),
+        ("(self, True)", "(_, True) -> 1", 0, &["(_, False)"]),
+        ("self", "Counter(1, _) -> 1", 1, &["_"]),
+        ("self", "Counter(1, Some(2)) -> 1", 1, &["_"]),
+        (
+            "(self, True)",
+            "(Counter(1, _), True) -> 1",
+            1,
+            &["(_, False)", "(_, _)"],
+        ),
+        (
+            "(True, self)",
+            "(True, Counter(1, _)) -> 1\n      (False, Counter(_, None)) -> 2",
+            2,
+            &["(False, _)", "(True, _)"],
+        ),
+        (
+            "Some(self)",
+            "Some(Counter(1, _)) -> 1",
+            1,
+            &["Some(_)", "None"],
+        ),
+        (
+            "[self]",
+            "[Counter(1, _)] -> 1",
+            1,
+            &["[_]", "[]", "[_, _, ..]"],
+        ),
+    ];
+    for (scrutinee, written, names, inserted) in cases {
+        let text = format!(
+            "effect Counts {{\n  fn get() -> Int\n}}\n\nhandler Counter(n: Int, o: Option[Int]): Counts {{\n  init {{ Self(n: 0, o: None) }}\n\n  fn get() {{\n    {scrutinee} match {{\n      {written}\n    }}\n  }}\n}}\n"
+        );
+        let actions = fixes(&text, &format!("{scrutinee} match"), &[]);
+        assert_eq!(actions.len(), 1, "{text}");
+        assert_eq!(
+            actions[0].edits[0]
+                .1
+                .trim()
+                .lines()
+                .map(str::trim)
+                .collect::<Vec<_>>(),
+            inserted
+                .iter()
+                .map(|p| format!("{p} -> todo()"))
+                .collect::<Vec<_>>(),
+            "{text}"
+        );
+        // What is left is reported for the names that were written.
+        let (analysis, _, _) = checked(&apply(&text, &actions[0]), &[]);
+        let codes: Vec<_> = analysis.diagnostics.iter().map(|d| d.code).collect();
+        assert_eq!(
+            codes,
+            vec![Some(code::HANDLER_NAME_PATTERN); names],
+            "{text}"
+        );
+    }
+}
+
 /// The arms inserted for a match on consts of an opaque type make it exhaustive, and none of them is
 /// redundant: two constructors that cannot be written do not get an arm each, and a type with more
 /// than 64 of them leaves no other arm out.

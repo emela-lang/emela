@@ -2055,6 +2055,7 @@ impl BodyInfer<'_> {
             ty_table: self.ty_table,
             sigs: self.sigs,
             module: &self.module,
+            hide_handlers: false,
         };
         let mut tags: Vec<DefId> = Vec::new();
         for &(_, def) in caught {

@@ -25,6 +25,10 @@ pub(crate) struct Shapes<'a> {
     pub(crate) sigs: &'a Signatures,
     /// The module of the match, for the constructors that it cannot write.
     pub(crate) module: &'a DefModule,
+    /// Whether an example has `_` in place of a handler. A pattern cannot name a handler (E4015,
+    /// `[effect.handler]`), so an example that is written as an arm needs this. The message of
+    /// E3102 lists the constructors that are missing next to those written (`[fn.match]`).
+    pub(crate) hide_handlers: bool,
 }
 
 /// What [`Shapes::pat`] took as a wildcard without the pattern having one there.
@@ -58,7 +62,11 @@ impl CtorTable for Shapes<'_> {
                     },
                     Some(Item::Error(_)) => TyShape::Enum(vec![self.variant(def, args)]),
                     Some(Item::Handler(item)) => match item.ctor {
-                        Some(ctor) => TyShape::Enum(vec![self.variant(ctor, args)]),
+                        Some(ctor) => {
+                            let mut variant = self.variant(ctor, args);
+                            variant.hidden |= self.hide_handlers;
+                            TyShape::Enum(vec![variant])
+                        }
                         None => TyShape::Opaque,
                     },
                     _ => TyShape::Opaque,
