@@ -212,6 +212,7 @@
   "by"
   "init"
   "release"
+  "provide"
 ] @keyword
 
 [
@@ -219,6 +220,7 @@
   "opaque"
   "suspend"
   "pure"
+  "dyn"
 ] @keyword.modifier
 
 "import" @keyword.import
