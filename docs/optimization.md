@@ -220,8 +220,9 @@ while still folding inexpensive calls.
   accumulator built by interpolation in a loop is linear instead of quadratic (200,000 appends:
   0.61 s to 0.004 s).
 - JS: an array that a loop variable holds and the loop uses linearly (reads, then an `Array.set`
-  passed to the next iteration) is copied on the first `Array.set` of an evaluation of the loop and
-  written in place after (`linear_arrays` in `emela-codegen-js`). 100,000 writes: 18.9 s to 0.09 s.
+  passed to the next iteration, directly or through `let` and branches) is copied on the first
+  `Array.set` of an evaluation of the loop and written in place after (`linear_arrays` in
+  `emela-codegen-js`). 100,000 direct writes: 18.9 s to 0.09 s.
 - Both runtimes: the run queue (JS), the fibers of a run and the children of a scope (C), and the
   lines and values of `Semaphore` and `Queue` (both) take an element out in constant time while
   keeping the order. 100,000 tasks in one `Task.map`: 3.66 s to 0.027 s on C and 3.3 s to 0.4 s on
