@@ -139,7 +139,7 @@ void __asan_unpoison_memory_region(void const volatile *addr, size_t size);
 em_ref em_bins[EM_BIN_MAX + 1];
 #if !defined(EM_ASAN)
 /* Per-size-class contiguous bump slabs (mimalloc-style, MSR-TR-2019-18). Each slab is carved
- * into exact `stride`-byte blocks (`sizeof(em_hdr) + slots * sizeof(em_word)`, a multiple of 8
+ * into exact `stride`-byte blocks (`em_obj_bytes(slots)`, a multiple of 8
  * bytes matching `em_obj` alignment) and is never passed to `free` or `realloc`: dead blocks
  * always return to `em_bins[slots]`. Disabled under ASan so per-object redzones and poisoning
  * catch every overflow and use-after-free. */
@@ -197,7 +197,7 @@ em_ref em_alloc_slow(const em_desc *desc, size_t nslots) {
   } else {
 #if !defined(EM_ASAN)
     if (binned) {
-      size_t stride = sizeof(em_hdr) + slots * sizeof(em_word);
+      size_t stride = em_obj_bytes(slots);
       char *cur = em_slab_cur[slots];
       if (cur != em_slab_end[slots]) {
         em_slab_cur[slots] = cur + stride;
@@ -213,7 +213,7 @@ em_ref em_alloc_slow(const em_desc *desc, size_t nslots) {
     } else
 #endif
     {
-      o = malloc(sizeof(em_hdr) + slots * sizeof(em_word));
+      o = malloc(em_obj_bytes(slots));
       if (o == NULL) em_out_of_memory();
     }
   }
@@ -637,7 +637,7 @@ static em_ref em_str_grow_alloc(size_t nslots, size_t len) {
       EM_UNPOISON(o, nslots);
     } else {
 #if !defined(EM_ASAN)
-      size_t stride = sizeof(em_hdr) + nslots * sizeof(em_word);
+      size_t stride = em_obj_bytes(nslots);
       if (em_slab_cur[nslots] == em_slab_end[nslots]) {
         size_t count = EM_SLAB_BYTES / stride;
         if (count < 1) count = 1;
@@ -652,7 +652,7 @@ static em_ref em_str_grow_alloc(size_t nslots, size_t len) {
     }
   }
   if (o == NULL) {
-    o = malloc(sizeof(em_hdr) + nslots * sizeof(em_word));
+    o = malloc(em_obj_bytes(nslots));
     if (o == NULL) em_out_of_memory();
   }
   o->hdr.u.h.rc = 1;
@@ -715,11 +715,11 @@ em_ref em_string_concat_owned(const em_ref *parts, size_t n) {
     em_release_block(a);
     return s;
   }
-  size_t fixed = sizeof(em_hdr) + sizeof(em_word) + 1;
+  size_t fixed = em_obj_bytes(1) + 1;
   if (EM_USABLE_SIZE(a) < fixed + total) {
     size_t grow_len = (na <= SIZE_MAX / 2 && 2 * na > total) ? 2 * na : total;
     size_t grow_slots = em_str_slots(grow_len);
-    size_t grow = sizeof(em_hdr) + grow_slots * sizeof(em_word);
+    size_t grow = em_obj_bytes(grow_slots);
     em_ref s = realloc(a, grow);
     if (s == NULL) em_out_of_memory();
     a = s;

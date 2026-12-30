@@ -53,7 +53,7 @@ effect Guard {
 handler StateObserver(): Guard {
   init { Self() }
   release {
-    st = use State[Int]
+    st <- State[Int]
     dbg("cleanup: #{st.get()}")
   }
 
@@ -61,7 +61,7 @@ handler StateObserver(): Guard {
 }
 
 fn cell_div_defect(n: Int, d: Int) -> Int uses { State[Int] } {
-  st = use State[Int]
+  st <- State[Int]
   loop go(i: 0) {
     if i < n {
       cur = st.get()
@@ -75,7 +75,7 @@ fn cell_div_defect(n: Int, d: Int) -> Int uses { State[Int] } {
 }
 
 fn cell_shift_defect(n: Int, by: Int) -> Int uses { State[Int] } {
-  st = use State[Int]
+  st <- State[Int]
   loop go(i: 0) {
     if i < n {
       cur = st.get()
@@ -90,12 +90,12 @@ fn cell_shift_defect(n: Int, by: Int) -> Int uses { State[Int] } {
 
 # Cell SRA soundness: non-tail `if` arm mutating State via a helper call and rejoining.
 fn bump_to_99() -> () uses { State[Int] } {
-  st = use State[Int]
+  st <- State[Int]
   st.set(99)
 }
 
 fn cell_rejoin_call(n: Int, flag: Bool) -> Int uses { State[Int] } {
-  st = use State[Int]
+  st <- State[Int]
   loop go(i: 0) {
     if flag && i == 1 {
       bump_to_99()

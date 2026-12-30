@@ -186,6 +186,12 @@ extern char *em_slab_end[EM_BIN_MAX + 1];
 #endif
 extern int64_t em_live;
 
+/* The bytes of an object with `nslots` slots. `slots` need not start right after the header: on ABIs
+ * where `em_word` is 8-aligned but pointers are 4 bytes, it is padded past `sizeof(em_hdr)`. */
+static inline size_t em_obj_bytes(size_t nslots) {
+  return offsetof(em_obj, slots) + nslots * sizeof(em_word);
+}
+
 /* Number of 8-byte slots a string/bytes of byte length `len` takes (1 length word + rounded bytes
  * including terminating NUL). */
 static inline size_t em_str_slots(size_t len) {
@@ -245,7 +251,7 @@ static inline em_ref em_alloc(const em_desc *desc, size_t nslots) {
     }
     char *cur = em_slab_cur[nslots];
     if (EM_LIKELY(cur != em_slab_end[nslots])) {
-      em_slab_cur[nslots] = cur + sizeof(em_hdr) + nslots * sizeof(em_word);
+      em_slab_cur[nslots] = cur + em_obj_bytes(nslots);
       o = (em_ref)cur;
       o->hdr.u.h.rc = 1;
       o->hdr.u.h.aux = 0;
