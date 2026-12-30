@@ -121,7 +121,14 @@ export async function createDirectory(path) {
   try {
     await fs.mkdir(path, { recursive: true });
   } catch (e) {
-    return classify(e, { ENOTDIR: "NotADirectory", EEXIST: "NotADirectory" });
+    // `mkdir` with `recursive` does not report EEXIST for a link: a dangling or looping
+    // link gives ENOENT or ELOOP. Anything there is NotADirectory, as in the C host.
+    try {
+      await fs.lstat(path);
+      return failed("NotADirectory", "");
+    } catch {
+      return classify(e, { ENOTDIR: "NotADirectory", EEXIST: "NotADirectory" });
+    }
   }
   // `mkdir` with `recursive` succeeds silently on some hosts when `path` is an existing file.
   if (!(await isDirectory(path))) return failed("NotADirectory", "");

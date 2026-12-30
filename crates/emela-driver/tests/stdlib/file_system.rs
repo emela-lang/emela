@@ -38,6 +38,60 @@ fn system_file_system_on_a_temporary_directory(target: Target) {
     assert_eq!(result, [], "{target}");
 }
 
+/// `create_directory` on a link is NotADirectory on every host (#1412): a dangling or
+/// looping link does not report EEXIST to a recursive `mkdir`.
+#[cfg(unix)]
+#[test]
+fn create_directory_on_links_is_not_a_directory() {
+    use std::os::unix::fs::symlink;
+
+    for target in [Target::Js, Target::Native] {
+        if target == Target::Native && c_backend().is_none() {
+            continue;
+        }
+        let root = temp_dir(&format!("system-fs-links-{target}"));
+        std::fs::create_dir_all(&root).unwrap();
+        symlink("nowhere", root.join("dangling")).unwrap();
+        symlink("loop", root.join("loop")).unwrap();
+        let root_str = root.to_string_lossy().replace('\\', "/");
+        let main = r#"
+import Std.FileSystem.{FileSystem, SystemFileSystem, NotADirectory, FileNotFound}
+import Std.Path
+
+const ROOT: String = "__ROOT__"
+
+fn at(name: String) -> String {
+  Path.join(ROOT, name)
+}
+
+fn outcome[E](body: fn() -> () fails E uses { FileSystem }) -> String fails E uses { FileSystem } {
+  {
+    body()
+    "ok"
+  } escape {
+    NotADirectory(..) -> "NotADirectory"
+    FileNotFound(..)  -> "FileNotFound"
+  }
+}
+
+@test
+fn links() {
+  with SystemFileSystem {
+    fs <- FileSystem
+    assert outcome(|| fs.create_directory(at("dangling"))) == "NotADirectory"
+    assert outcome(|| fs.create_directory(at("loop"))) == "NotADirectory"
+  }
+}
+
+fn main() {}
+"#
+        .replace("__ROOT__", &root_str);
+        let result = failures_on("system-fs-links", &main, target);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(result, [], "{target}");
+    }
+}
+
 on_targets!(path_functions, js, native);
 
 fn path_functions(target: Target) {

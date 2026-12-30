@@ -416,6 +416,16 @@ pub(super) fn create_directory(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.local_get(LEN);
     ins.i32_eqz();
     ins.br_if(2);
+    // A trailing `/` is skipped, as in the C host: (`ff/`) the prefixes were already made.
+    ins.local_get(PTR);
+    ins.local_get(LEN);
+    ins.i32_const(1);
+    ins.i32_sub();
+    ins.i32_add();
+    ins.i32_load8_u(mem(0, 1));
+    ins.i32_const('/' as i32);
+    ins.i32_eq();
+    ins.br_if(2);
     ins.local_get(ROOT);
     ins.local_get(PTR);
     ins.local_get(LEN);
@@ -462,8 +472,18 @@ pub(super) fn create_directory(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.i32_const(p.err as i32);
     ins.i32_load(mem(0, 4));
     ins.if_(BlockType::Empty);
+    // The directory was made or already there, so a stat failure here means what is there
+    // is not a directory reachable as one (a dangling or looping link, a file under a
+    // trailing `/`): NotADirectory, as in the C host. An empty path keeps its own error.
+    ins.local_get(LEN);
+    ins.i32_eqz();
+    ins.if_(BlockType::Empty);
     ins.call(outcome);
     ins.return_();
+    ins.end();
+    ins.i32_const(p.err as i32);
+    ins.i32_const(E_NOT_DIR);
+    ins.i32_store(mem(0, 4));
     ins.end();
     ins.i32_const(p.ty as i32);
     ins.i32_load(mem(0, 4));
