@@ -46,6 +46,7 @@
 //! | reuse / FBIP ([`defer`], [`reuse`]) | [`Stats::reuse`], [`Stats::unpacked`], [`Stats::rc_deferred`] | [`run_heap`] | the slots a `match` binds are moved out of a value held once, and its cell is written again by a constructor of the same size. [`LirRules::reuse`], on by default (C4) |
 //! | [`dce`] | [`Stats::dce`] | [`run_heap`] | dead pure `let`s with scalar destinations, on by default (C7/PR-028) |
 //! | [`switch`] | [`Stats::switch_cases_merged`], [`Stats::switch_direct`] | [`run_heap`] | canonical switch cases, shared bodies and direct bodies behind [`LirRules::switch`], on by default (E4) |
+//! | [`tail_suspend`] | [`Stats::tail_suspends`] | [`run_heap`] | a wait after which the function only returns pushes no frame. [`LirRules::tail_suspend`], on by default |
 //! | [`frame_prune`] | — | — | read-only analysis (C7/PR-028): the corpus has no stale saved slot, so no pass prunes a frame |
 //! | reachability pruning | — | after [`run_heap`], in the backends | remove functions that [`crate::analysis::reach`] neither calls nor references, behind [`LirRules::prune`]; off by default (E3) |
 //!
@@ -113,6 +114,7 @@ mod rc;
 pub mod reuse;
 mod sra;
 pub mod switch;
+pub mod tail_suspend;
 
 #[cfg(test)]
 use std::cell::RefCell;
@@ -199,6 +201,9 @@ pub struct Stats {
     pub unpacked: u32,
     /// `dup`/`drop` pairs of a view that disappeared when [`defer`] moved the `dup` down.
     pub rc_deferred: u32,
+    /// Suspension points that push no frame, because the function only returns after them
+    /// ([`tail_suspend`]).
+    pub tail_suspends: u32,
 }
 
 impl Stats {
@@ -233,6 +238,7 @@ impl Stats {
         self.reuse += other.reuse;
         self.unpacked += other.unpacked;
         self.rc_deferred += other.rc_deferred;
+        self.tail_suspends += other.tail_suspends;
     }
 }
 
@@ -309,6 +315,9 @@ pub struct LirRules {
     /// dispatch whose arms are all that one body, so it preserves behaviour and makes the emitted
     /// C and WASM smaller. This is the canonical form both backends read.
     pub switch: bool,
+    /// Suspension points in tail position push no frame at [`run_heap`] ([`tail_suspend`]). On by
+    /// default.
+    pub tail_suspend: bool,
     /// Function pruning in the backends (E3/PR-039): after the Heap IR, remove every function
     /// that reachability neither calls nor references, and remap the [`FnId`](crate::ir::FnId)s of
     /// the module and the entry roots (`crate::analysis::reach::prune_functions`). Off by default:
@@ -337,6 +346,7 @@ impl LirRules {
             borrow: true,
             reuse: true,
             switch: true,
+            tail_suspend: true,
             prune: true,
         }
     }
@@ -358,6 +368,7 @@ impl LirRules {
             borrow: false,
             reuse: false,
             switch: false,
+            tail_suspend: false,
             prune: false,
         }
     }
@@ -393,6 +404,7 @@ impl Default for LirRules {
             borrow: true,
             reuse: true,
             switch: true,
+            tail_suspend: true,
             prune: false,
         }
     }
@@ -598,6 +610,10 @@ pub fn run_heap_with(m: &mut Module, options: Options) -> Stats {
     // changed, and drop specialisation and reuse must see the final numbering (E4, [`switch`]).
     if options.rules.switch {
         stats.merge(switch::run(m));
+    }
+    // The edges go after switch normalisation, which compares arms with their edges.
+    if options.rules.tail_suspend {
+        stats.tail_suspends += tail_suspend::run(m);
     }
     // The first half of reuse moves the references of views down to where they are needed, which is
     // next to the `drop` of their base ([`defer`]).
@@ -829,6 +845,7 @@ mod tests {
             reuse: 1,
             unpacked: 2,
             rc_deferred: 1,
+            tail_suspends: 2,
             switch_cases_merged: 1,
             switch_direct: 1,
         });
@@ -860,6 +877,7 @@ mod tests {
             reuse: 4,
             unpacked: 1,
             rc_deferred: 2,
+            tail_suspends: 3,
             switch_cases_merged: 1,
             switch_direct: 2,
         });
@@ -891,6 +909,7 @@ mod tests {
         assert_eq!(total.reuse, 5);
         assert_eq!(total.unpacked, 3);
         assert_eq!(total.rc_deferred, 3);
+        assert_eq!(total.tail_suspends, 5);
         assert_eq!(total.switch_cases_merged, 2);
         assert_eq!(total.switch_direct, 3);
     }
@@ -917,6 +936,7 @@ mod tests {
                 && all.borrow
                 && all.reuse
                 && all.switch
+                && all.tail_suspend
         );
         let default = LirRules::default();
         assert!(default.array_loops && default.cell_fields && default.sra && default.sra_records);
@@ -926,6 +946,7 @@ mod tests {
                 && default.dce
                 && default.borrow
                 && default.switch
+                && default.tail_suspend
         );
         assert!(default.devirt && default.sra_closures && default.field_reads);
         assert!(default.reuse);
@@ -945,6 +966,7 @@ mod tests {
                 && !none.borrow
                 && !none.reuse
                 && !none.switch
+                && !none.tail_suspend
         );
     }
 

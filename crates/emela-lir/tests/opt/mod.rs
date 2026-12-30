@@ -14,3 +14,4 @@ mod rc_join;
 mod reuse;
 mod sra;
 mod sra_records;
+mod tail_suspend;

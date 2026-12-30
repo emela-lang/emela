@@ -61,7 +61,8 @@ LIR (after lowering; heap passes after reference counting)
                     tuples and records, reads of a product moved before
                     a field of it is consumed, rc cleanup with the borrow
                     elision, DCE, borrow inference, switch normalisation,
-                    and closure devirtualisation with closure SRA.
+                    removal of frames that only return, and closure
+                    devirtualisation with closure SRA.
                     Drop specialisation is implemented but opt-in because
                     its measured size cost has no measured runtime gain.
                     Reuse (C4) moves what a match binds out of a value held
@@ -522,6 +523,9 @@ cancels out. Three passes over the Heap IR remove it:
 The cell has a variable that owns it like any reference, so the balance check of the verifier covers
 it on every path, including the landings of defects and failures. A function that suspends is left
 alone, because its frame would have to save the cell.
+Moving the slots out without keeping the cell is possible there. It was measured with the programs of
+tasks under *Cells that are fields of a record* and left out: 0.5% to 2.5% fewer instructions, and
+no difference in CPU time.
 
 Measured with five programs (arm64, user time in ms before and after, the first quartile of 9
 alternating runs on a machine with other work):
@@ -617,6 +621,19 @@ machine with other work, before and after):
 
 The components of these programs shrink by 4% to 5%.
 
+### Waits at the end of a function
+
+A function that waits pushes a frame, from which it goes on when the wait is over. Where all it does
+then is to return the value it waited for, the frame only hands that value to the frame around it.
+`tail_suspend` takes the suspension edge away there, and the function returns to its caller, which
+asks for itself whether it came back suspended. The frame has to save nothing, the value must have
+the type that the function returns, and a defect or a failure must only pass through. The verifier
+accepts a missing edge at such a place only. A function without another edge is no state machine.
+
+Measured with the same programs as above, on top of `cell_fields` (25 runs): the producer and the
+consumer of a `Queue` take 0.93 of the CPU time on native and 0.91 on WASM, with 6.5% fewer
+instructions. The number of instructions of the two others changes by less than 0.5%.
+
 ## Terms
 
 | Term | Meaning |
@@ -704,7 +721,7 @@ The C and WASM backends uphold four representation invariants on top of the Heap
 | [`crates/emela-core/src/opt/analysis/`](../crates/emela-core/src/opt/analysis/) | The shared Core IR analyses: effects and defects, uses, call graph, ranges, equal sizes of arrays. |
 | [`crates/emela-lir/src/opt/mod.rs`](../crates/emela-lir/src/opt/mod.rs) | The LIR stages (`run_flow`, `run_mid`, `run_heap`), `Stats`, the shared analyses. |
 | [`crates/emela-lir/src/opt/analysis/`](../crates/emela-lir/src/opt/analysis/) | The shared LIR analyses: escape, liveness, borrow, ownership. |
-| [`crates/emela-lir/src/opt/`](../crates/emela-lir/src/opt/) | The LIR passes: loops over arrays without the tests that are known to hold (`array_loops`), cells stored in the record they are a field of (`cell_fields`), SRA of tuples and records, reads of a product moved before a field of it is consumed (`field_reads`), rc cleanup with the borrow elision, DCE, borrow inference and switch normalisation (E4), on by default. Switch normalisation writes the canonical case form the backends read: sorted and distinct keys, one case for the bodies that are the same sequence, and a direct block when every arm is that body. Drop specialisation is opt-in: with it on the M3 measurement grew the native binary by up to 7.5% and the C source by up to 3.7%, with no measured runtime gain. Reuse (`defer` and `reuse`, C4) is on by default. Closure devirtualisation (E5/PR-037) and closure SRA of a record's scalar captures (C5/PR-043, after E5) are on by default as of the default change recorded above; suspension frame pruning is reserved. |
+| [`crates/emela-lir/src/opt/`](../crates/emela-lir/src/opt/) | The LIR passes: loops over arrays without the tests that are known to hold (`array_loops`), cells stored in the record they are a field of (`cell_fields`), SRA of tuples and records, reads of a product moved before a field of it is consumed (`field_reads`), rc cleanup with the borrow elision, DCE, borrow inference, switch normalisation (E4) and the removal of frames that only return (`tail_suspend`), on by default. Switch normalisation writes the canonical case form the backends read: sorted and distinct keys, one case for the bodies that are the same sequence, and a direct block when every arm is that body. Drop specialisation is opt-in: with it on the M3 measurement grew the native binary by up to 7.5% and the C source by up to 3.7%, with no measured runtime gain. Reuse (`defer` and `reuse`, C4) is on by default. Closure devirtualisation (E5/PR-037) and closure SRA of a record's scalar captures (C5/PR-043, after E5) are on by default as of the default change recorded above; suspension frame pruning is reserved. |
 | [`crates/emela-lir/src/prepare.rs`](../crates/emela-lir/src/prepare.rs) | The shared pipeline from lowered Core IR to the `RefCounted` Heap IR for native backends, with validation supplied as a callback. |
 | [`crates/emela-lir/src/analysis/reach.rs`](../crates/emela-lir/src/analysis/reach.rs) | The target-independent reachability analysis: called and referenced functions, performed handler operations and reachable externals, on the Flow and Heap IR. `prune_functions` removes neither-called-nor-referenced functions behind `LirRules::prune` (off by default). Both backends read the same analysis for bodies and host imports. |
 | [`crates/emela-lir/src/analysis/values.rs`](../crates/emela-lir/src/analysis/values.rs) | Layer 6 by-value representation analysis (`Values`), shared by the C and WASM backends; parameterised by `Options` for their differences and `all_scalar` for flattened leaf layouts. |
