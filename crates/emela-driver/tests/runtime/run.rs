@@ -811,7 +811,35 @@ fn main() {
     let output = run_source("dbg-runtime-values", main);
     assert_eq!(
         (output.code, text(&output.stderr)),
-        (0, "undefined\nSome([])\n<queue>\n<semaphore>\n")
+        (0, "<task>\nSome([<task>])\n<queue>\n<semaphore>\n")
+    );
+}
+
+/// `dbg` shows a value of an `@external type` as `<external Name>`, whatever its type arguments
+/// are (`[trait.builtin]`).
+#[test]
+fn dbg_shows_the_name_of_a_host_type() {
+    let main = r#"@external
+type Handle
+
+@external
+type Row[A]
+
+@external(js, "Object")
+pure fn handle() -> Handle
+
+@external(js, "Object")
+pure fn row() -> Row[Int]
+
+fn main() {
+  _ = dbg(handle())
+  _ = dbg([Some(row())])
+}
+"#;
+    let output = run_source("dbg-host-types", main);
+    assert_eq!(
+        (output.code, text(&output.stderr)),
+        (0, "<external Handle>\n[Some(<external Row>)]\n")
     );
 }
 

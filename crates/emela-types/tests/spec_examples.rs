@@ -1804,3 +1804,41 @@ dyn handler LoggedFiles() -> Files {
   }
 }
 "##;
+
+/// 12.3 `[ext.host-type]`: a resource of the host is bound to a capability by a capability-bound
+/// type that wraps the host type. The handler that implements the effect makes the values.
+#[test]
+fn spec_12_3_wrapped_host_type() {
+    insta::assert_snapshot!(render_bodies(
+        r#"
+effect Files {
+  fn open(path: String) -> Handle
+  fn read(h: Handle) -> String
+}
+
+@external
+type RawHandle
+
+pub opaque type Handle(raw: RawHandle) uses Files
+
+@external(js, "./files.mjs", "open")
+fn open_handle(path: String) -> RawHandle
+
+@external(js, "./files.mjs", "read")
+fn read_handle(h: RawHandle) -> String
+
+handler HostFiles: Files {
+  fn open(path) { Handle(open_handle(path)) }
+
+  fn read(h) { read_handle(h.raw) }
+}
+
+fn first_line() -> String {
+  with files = HostFiles {
+    h = files.open("a")
+    files.read(h)
+  }
+}
+"#
+    ));
+}

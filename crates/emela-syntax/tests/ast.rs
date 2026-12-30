@@ -190,7 +190,7 @@ fn an_effect_alias_needs_a_path_and_nothing_after_it() {
 #[test]
 fn the_capability_bound_belongs_to_the_type_declaration() {
     use emela_syntax::{SyntaxKind, ast::TypeDecl};
-    let parsed = parse("@external\npub type Task[A] uses Tasks\n");
+    let parsed = parse("@intrinsic\npub type Task[A] uses Tasks\n");
     assert_eq!(parsed.diagnostics(), []);
     let ty = parsed
         .syntax()

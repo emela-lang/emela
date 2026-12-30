@@ -1,0 +1,61 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/exports.rs
+expression: "format!(\"{host_type}\\n{task}\")"
+---
+error[E5007]: host type `Handle` cannot have a `uses` clause
+   ╭─[ main.emel:6:13 ]
+   │
+ 6 │ type Handle uses Files
+   │             ─────┬────  
+   │                  ╰────── 
+───╯
+   = note: the host makes its values, so they do not record a capability of `Files`
+   = help: declare the host type without `uses`, and wrap it: `pub opaque type Handle(raw: RawHandle) uses Files`
+
+error[E1204]: a type with a `uses` clause needs fields
+   ╭─[ main.emel:8:6 ]
+   │
+ 8 │ type Unwritten uses Files
+   │      ────┬────  
+   │          ╰────── 
+───╯
+   = help: write its fields: `type Unwritten(raw: RawUnwritten) uses Files`
+
+2 errors
+
+error[E5006]: external function `hold` cannot take `Task[Int]`: it is not a boundary type
+   ╭─[ main.emel:4:12 ]
+   │
+ 4 │ fn hold(t: Task[Int]) -> ()
+   │            ────┬────  
+   │                ╰────── 
+───╯
+   = help: convert it to boundary types inside a handler
+
+error[E5006]: external function `give` cannot return `Task[Int]`: it is not a boundary type
+   ╭─[ main.emel:7:14 ]
+   │
+ 7 │ fn give() -> Task[Int]
+   │              ────┬────  
+   │                  ╰────── 
+───╯
+   = help: convert it to boundary types inside a handler
+
+error[E5101]: exported function `later` cannot take `Task[Int]`
+    ╭─[ main.emel:12:1 ]
+    │
+ 12 │ @export(js, "later")
+    │ ──────────┬─────────  
+    │           ╰─────────── 
+────╯
+
+error[E5006]: type parameter `A` of external function `stash` cannot be `Task[Int]`: it is not a boundary type
+    ╭─[ main.emel:21:28 ]
+    │
+ 21 │     with tasks = Tasks() { stash(tasks.start(|| 1)) }
+    │                            ──┬──  
+    │                              ╰──── 
+────╯
+   = help: convert it to boundary types inside a handler
+
+4 errors

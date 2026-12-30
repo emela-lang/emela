@@ -1,0 +1,12 @@
+exit: 0
+--- stdout
+--- stderr
+<task>
+<task>
+<task>
+Some([<task>])
+(<task>, hidden)
+Array.from_list([<task>])
+Job(name: "a", task: <task>)
+(1, hidden)
+<task>

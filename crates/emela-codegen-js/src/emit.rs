@@ -886,7 +886,7 @@ impl Emitter<'_> {
                 let fs: Vec<String> = items.iter().map(|t| self.show_fn(t)).collect();
                 format!("{}({v}, [{}])", self.rt("$showTuple"), fs.join(", "))
             }
-            Type::Enum(id, args) => {
+            Type::Enum(id, args) if !m.enums[*id].external => {
                 let mut s = format!("{}({v}", self.show_enum(*id));
                 for a in args {
                     let f = self.show_fn(a);
@@ -921,6 +921,10 @@ impl Emitter<'_> {
                     "invalid IR: showing type parameter {i} is only valid inside an enum show function"
                 );
                 format!("$a{i}")
+            }
+            Type::Enum(id, _) if self.m.enums[*id].external => {
+                let shown = self.m.enums[*id].external_display().unwrap_or_default();
+                format!("(() => {})", js_string(&shown))
             }
             Type::Enum(id, args) if args.is_empty() => self.show_enum(*id),
             Type::List(_) | Type::Array(_) | Type::Tuple(_) | Type::Enum(..) => {
@@ -960,8 +964,7 @@ impl Emitter<'_> {
         self.line(&format!("function {name}({}) {{", params.join(", ")));
         self.show_params = Some(def.params);
         self.indent += 1;
-        // The constructors of a value of the runtime are not shown (`Lowerer::scheduled_types`).
-        let variants = if def.external { &[] } else { &def.variants[..] };
+        let variants = &def.variants[..];
         let switch = variants.len() > 1;
         if switch {
             self.line("switch (v.$tag) {");

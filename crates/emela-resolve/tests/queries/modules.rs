@@ -52,7 +52,7 @@ fn experimental_names_are_scoped_to_their_owner() {
 fn task_effect_and_handler_have_distinct_uses() {
     let task = r#"@intrinsic
 pub effect Tasks[E, R] {}
-@external
+@intrinsic
 pub type Task[A] uses Tasks
 @intrinsic
 pub handler Tasks[E, R]: Tasks[E, R]
