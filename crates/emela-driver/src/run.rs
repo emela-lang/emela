@@ -545,7 +545,7 @@ pub fn run_wasmtime(
     wasmtime_command(entry, args)?.run(output)
 }
 
-fn wasmtime_spawn_error(wasmtime: &Path, err: &io::Error) -> Diagnostic {
+pub(crate) fn wasmtime_spawn_error(wasmtime: &Path, err: &io::Error) -> Diagnostic {
     WASMTIME.spawn_error(wasmtime, err)
 }
 
@@ -601,10 +601,12 @@ pub(crate) fn native_command(program: &Path, args: &[OsString]) -> ProgramComman
     command.args(args).stdin(Stdio::inherit());
     apply_program_cwd(&mut command);
     let program = program.to_path_buf();
-    ProgramCommand::new(command, move |err| {
-        Diagnostic::error(format!("cannot start `{}`: {err}", program.display()))
-    })
-    .with_path_words(&[0])
+    ProgramCommand::new(command, move |err| native_spawn_error(&program, err)).with_path_words(&[0])
+}
+
+/// A diagnostic about failing to start a native test/build executable.
+pub(crate) fn native_spawn_error(program: &Path, err: &io::Error) -> Diagnostic {
+    Diagnostic::error(format!("cannot start `{}`: {err}", program.display()))
 }
 
 #[cfg(test)]

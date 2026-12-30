@@ -61,11 +61,13 @@
 //! in sets and as capability values (spec 8.1).
 
 use std::fmt;
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::ops::Index;
 
 use emela_resolve::hir::{DefId, ExprId};
 use ena::unify::{NoError, UnifyKey, UnifyValue};
 use la_arena::{Arena, ArenaMap, Idx};
+use rustc_hash::FxBuildHasher;
 use smol_str::SmolStr;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -666,9 +668,28 @@ impl RowElem {
 /// first one inserted is kept). Order has no meaning, but for stable display the elements are
 /// sorted as tags, capabilities, type parameters, types, then set variables (tags, type parameters and set
 /// variables by number within their group).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default)]
 pub struct Row {
     elems: Vec<RowElem>,
+}
+
+/// Elements that [`order`] does not tell apart can be in another order.
+impl PartialEq for Row {
+    fn eq(&self, other: &Row) -> bool {
+        self.elems == other.elems
+            || self.elems.len() > 1
+                && self.elems.len() == other.elems.len()
+                && self.elems.iter().all(|e| other.elems.contains(e))
+    }
+}
+
+impl Eq for Row {}
+
+impl Hash for Row {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let hashes = self.elems.iter().map(|e| FxBuildHasher.hash_one(e));
+        hashes.fold(0, u64::wrapping_add).hash(state);
+    }
 }
 
 impl Row {

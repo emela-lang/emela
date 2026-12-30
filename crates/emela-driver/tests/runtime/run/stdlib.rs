@@ -563,6 +563,35 @@ fn main() {
 }
 
 #[test]
+fn number_parse_exponent_out_of_range_reports_the_whole_input() {
+    // #1448: an exponent outside the range of Int fails with the whole input in
+    // `ParseError.input` (`[api.prelude]`), not just the exponent digits.
+    let output = run_source(
+        "number-parse-exponent",
+        r##"import Std.Console.{Console, SystemConsole}
+import Std.Dynamic.Number
+
+fn number(s: String) -> String {
+  Number.to_string(Number.parse(s)) escape { ParseError(input:) -> "bad #{input}" }
+}
+
+fn main() {
+  with SystemConsole {
+    c <- Console
+    c.print_line(number("1e9999999999"))
+    c.print_line(number("1.5e-9999999999"))
+    c.print_line(number("1e3"))
+  }
+}
+"##,
+    );
+    assert_eq!(
+        (output.code, text(&output.stdout), text(&output.stderr)),
+        (0, "bad 1e9999999999\nbad 1.5e-9999999999\n1000\n", "")
+    );
+}
+
+#[test]
 fn int_and_int64_have_min_and_max_constants() {
     // #683: `[lex.literal]` says core provides a constant such as `Int.MIN` for the least
     // Int, which cannot be written as a literal. Like other core constants, they are
@@ -602,6 +631,34 @@ fn main() {
     assert_eq!(
         (output.code, text(&output.stdout), text(&output.stderr)),
         (0, "-9223372036854775808\n9223372036854775807\n", "")
+    );
+}
+
+#[test]
+fn shape_pattern_and_format_take_a_text_argument() {
+    // #1656: `[api.std.shape]` names the second parameter of `pattern` and `format`
+    // `text`, as for `description`; calling them with `text:` must type-check (E3103 otherwise).
+    let output = run_source(
+        "shape-text",
+        r##"import Std.Console.{Console, SystemConsole}
+import Std.Shape
+
+fn main() {
+  with SystemConsole {
+    c <- Console
+    pattern = Shape.pattern(Shape.String, text: "[0-9]+")
+    form = Shape.format(Shape.String, text: "date-time")
+    described = Shape.description(Shape.String, text: "a number")
+    c.print_line(if Option.is_some(Shape.note(pattern, "pattern")) { "pattern ok" } else { "pattern bad" })
+    c.print_line(if Option.is_some(Shape.note(form, "format")) { "format ok" } else { "format bad" })
+    c.print_line(if Option.is_some(Shape.note(described, "description")) { "description ok" } else { "description bad" })
+  }
+}
+"##,
+    );
+    assert_eq!(
+        (output.code, text(&output.stdout), text(&output.stderr)),
+        (0, "pattern ok\nformat ok\ndescription ok\n", "")
     );
 }
 

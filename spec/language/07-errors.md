@@ -15,6 +15,16 @@ error DbError(message: String) derive Show
 - The error set is the only place in the language where a union appears.
 - An error declaration, like a type, defines a type and a constructor with the same name. `NotFound(id: 1)` is an ordinary value of type `NotFound`, and it MAY be bound to a variable, passed to a function, or put in a data structure.
 - Only a single error type can be handled as a value. A type for a value that is "either NotFound or DbError" cannot be made.
+- The type of a field of an error MUST NOT hold a capability (E4411). A type holds a capability when it contains a capability type (`use E`), a capability-bound type (`Task[Int]`, 9.4), or a type or an enum with a field whose type holds a capability. A type written inside another type counts (`List[use Counter]`, the result of a function type), but the parameters of a function type do not (`error Retry(f: fn(use Counter) -> Int)`): the code that calls the function passes the capability. A function that captures a capability cannot be put in a field either, because the `uses` of the field cannot name the capability (E4301). To hand a capability back to the caller, return it as a value, for example in an enum.
+
+```emel
+error Bad(c: use Counter) # E4411
+
+type Box(c: use Counter)
+
+error Wrap(b: Box) # E4411: Box holds a capability
+```
+
 - An error declaration can also have derive, like a type (10.5). An error that reaches main or a test is displayed with the Show of its type (13.3, 14.3).
 
 ## 7.2 fail `[error.fail]`

@@ -26,3 +26,9 @@ fn old(xs: List[Int]) {
   alias = fn(x) { l <- Logger }
   last = fn(x) { x }
 }
+
+fn score() -> Int {
+  total = fn(n, # first
+    m) { n + m }
+  total(2, 5)
+}

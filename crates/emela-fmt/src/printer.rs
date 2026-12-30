@@ -33,6 +33,10 @@ pub(crate) struct Printer {
     pub(crate) pending: bool,
     /// The last thing printed ended with a forced newline.
     at_break: bool,
+    /// Comments held from the parameter list of an old-form lambda (`fn(n, # c` …), printed
+    /// after its body: in the new form a newline inside the list would end the statement
+    /// (`[lex.continuation]`, #1653).
+    param_comments: Vec<String>,
 }
 
 /// A newline, and `line` from column 0, whatever the current indentation is. `pretty` takes the
@@ -55,6 +59,7 @@ impl Printer {
             width,
             pending: false,
             at_break: true,
+            param_comments: Vec::new(),
         }
     }
 
@@ -133,6 +138,18 @@ impl Printer {
     /// [`Printer::print_trailing`] (after a parenthesis the printer adds, for one).
     pub(crate) fn hold_trailing(&mut self, token: &SyntaxToken) -> Vec<String> {
         self.comments.take_trailing(token)
+    }
+
+    /// Claims the leading comments of `token` now, for [`Printer::print_trailing`].
+    pub(crate) fn hold_leading(&mut self, token: &SyntaxToken) -> Vec<String> {
+        self.comments
+            .take_leading(token)
+            .into_iter()
+            .filter_map(|l| match l {
+                Leading::Comment(c) => Some(c),
+                Leading::Blank => None,
+            })
+            .collect()
     }
 
     pub(crate) fn print_trailing(&mut self, comments: Vec<String>) -> Doc {
