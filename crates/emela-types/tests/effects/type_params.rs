@@ -13,7 +13,7 @@ use std::fmt::Write;
 use emela_resolve::hir::{DefKind, DefModule};
 use emela_types::{CheckOptions, check_program_with};
 
-use common::{resolve_main, write_diagnostics};
+use common::{resolve_bundled, resolve_main, write_diagnostics};
 
 fn render(src: &str) -> String {
     let (program, module, resolve_diagnostics) = resolve_main(src);
@@ -90,7 +90,7 @@ fn render(src: &str) -> String {
 /// spec 8.8.
 #[test]
 fn state_source_typechecks() {
-    let (program, _, resolve_diagnostics) = resolve_main("fn unused() { () }\n");
+    let (program, _, resolve_diagnostics) = resolve_bundled();
     assert_eq!(resolve_diagnostics, []);
     let types = check_program_with(&program, &CheckOptions::default());
     assert_eq!(types.diags, []);

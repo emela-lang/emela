@@ -34,7 +34,7 @@ use crate::source::{ModuleId, ModuleMap};
 use crate::suggest::best_match;
 use crate::{Import, ModuleName};
 
-pub use lower::{alias_name, string_attr, string_attr_value};
+pub use lower::{alias_name, implicit_import, string_attr, string_attr_value};
 
 /// Module names live separately, in [`ModuleScope::modules`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

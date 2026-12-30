@@ -23,6 +23,7 @@ use crate::resolve::{Ns, Pending, Resolver, child_token, token_name};
 use crate::source::ModuleId;
 use crate::suggest::best_match;
 
+pub use generators::implicit_import;
 use strings::string_text;
 pub use strings::{string_attr, string_attr_value};
 
