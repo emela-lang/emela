@@ -741,19 +741,20 @@ impl BodyInfer<'_> {
         }
     }
 
-    /// What a lower bound with `keep` stands for in place of the element `a` of a solution, if
-    /// anything.
-    fn kept<'a>(&self, keep: Keep, a: &'a RowElem) -> Option<Cow<'a, RowElem>> {
+    /// What a lower bound with `keep` stands for in place of `solution`, that of a set variable.
+    fn kept<'a>(&self, keep: Keep, solution: &'a Row) -> Cow<'a, Row> {
+        let filter = |f: &dyn Fn(&RowElem) -> bool| {
+            Cow::Owned(Row::from_elems(
+                solution.elems().iter().filter(|e| f(e)).cloned(),
+            ))
+        };
         match keep {
-            Keep::All => Some(Cow::Borrowed(a)),
-            Keep::NotQuantified => (!is_quantified(a)).then_some(Cow::Borrowed(a)),
-            Keep::Opened(site) => self.open_sites[site].opened(a).map(Cow::Owned),
-            Keep::Hosts => match a {
-                RowElem::Tag(t) if self.program.is_provided_by_host(t.def) => {
-                    Some(Cow::Borrowed(a))
-                }
-                _ => None,
-            },
+            Keep::All => Cow::Borrowed(solution),
+            Keep::NotQuantified => filter(&|e| !is_quantified(e)),
+            Keep::Opened(site) => Cow::Owned(self.open_sites[site].opened(solution)),
+            Keep::Hosts => {
+                filter(&|e| matches!(e, RowElem::Tag(t) if self.program.is_provided_by_host(t.def)))
+            }
         }
     }
 
@@ -768,11 +769,7 @@ impl BodyInfer<'_> {
                         RowElem::Var(w) => solution.get(w).cloned().unwrap_or_default(),
                         e => self.ctx.resolve_row(&Row::from_elems([e.clone()])),
                     };
-                    for a in atoms.elems() {
-                        let Some(a) = self.kept(lower.keep, a) else {
-                            continue;
-                        };
-                        let a = &*a;
+                    for a in self.kept(lower.keep, &atoms).elems() {
                         if self.removed(a, &lower.minus, &lower.own) {
                             continue;
                         }
@@ -975,11 +972,7 @@ impl BodyInfer<'_> {
                         RowElem::Var(w) => (solution.get(w).cloned().unwrap_or_default(), Some(*w)),
                         e => (self.ctx.resolve_row(&Row::from_elems([e.clone()])), None),
                     };
-                    for a in atoms.elems() {
-                        let Some(a) = self.kept(lower.keep, a) else {
-                            continue;
-                        };
-                        let a = &*a;
+                    for a in self.kept(lower.keep, &atoms).elems() {
                         if self.removed(a, &lower.minus, &lower.own) {
                             continue;
                         }

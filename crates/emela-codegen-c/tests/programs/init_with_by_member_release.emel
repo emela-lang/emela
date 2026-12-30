@@ -1,0 +1,323 @@
+## `[effect.handler]`, `[effect.label]`: a handler member that an init opens through an item `X by S`
+## is released at the end of the with that opens the handler S denotes, or that makes the identity
+## S is, not of the with that lists the item (#1731, #1732). Where S denotes a handler that no with
+## inside the init opens, it lives as long as the handler whose init opened it.
+
+effect Reader {
+  fn read() -> String
+}
+
+effect Folder {
+  handler File(name: String): Reader
+}
+
+effect Files {
+  handler Open(path: String): Reader
+  handler Enter(path: String): Folder
+}
+
+effect Alt of Files
+
+effect Beta of Files
+
+effect Inside of Folder
+
+effect Store[A] {
+  handler Item(value: A): Reader
+}
+
+effect Numbers of Store[Int]
+
+handler Disk(name: String): Files {
+  init(name: String) { Self(name:) }
+
+  release { say("release #{self.name}") }
+
+  handler Enter(path: String): Folder {
+    init(path: String) { Self(path:) }
+
+    release { say("leave #{self.path}") }
+
+    handler File(name: String): Reader {
+      init(name: String) { Self(name:) }
+
+      fn read() { self.name }
+
+      release { say("close #{self.name}") }
+    }
+  }
+
+  handler Open(path: String): Reader {
+    init(path: String) { Self(path:) }
+
+    fn read() { self.path }
+
+    release { say("close #{self.path}") }
+  }
+}
+
+handler Shelf[A: Show](name: String): Store[A] {
+  init(name: String) { Self(name:) }
+
+  release { say("release #{self.name}") }
+
+  handler Item(value: A): Reader {
+    init(value: A) { Self(value:) }
+
+    fn read() { "#{self.value}" }
+
+    release { say("close #{self.value}") }
+  }
+}
+
+layer Pack(name: String) { Disk(name:) }
+
+fn say(text: String) {
+  _ = dbg(text)
+  ()
+}
+
+# The source is a handler: the with of the item opens it.
+handler ByHandler(): Reader {
+  init() {
+    with Alt by Disk(name: "disk") { say(Alt.Open("label").read()) }
+    with Files by Disk(name: "disk") { say(Files.Open("effect").read()) }
+    say("after the withs")
+    Self()
+  }
+
+  fn read() { "by a handler" }
+}
+
+# The source is a capability: its with opened it.
+handler ByCapability(): Reader {
+  init() {
+    with disk = Disk(name: "disk") {
+      with Files by disk { say(Files.Open("effect").read()) }
+      with Alt by disk {
+        say(Alt.Open("label 1").read())
+        say(disk.Open("direct").read())
+        say(Alt.Open("label 2").read())
+      }
+      other = disk
+      with Files by other { say(Files.Open("variable").read()) }
+      say("after the inner withs")
+    }
+    say("after the with")
+    Self()
+  }
+
+  fn read() { "by a capability" }
+}
+
+# The source is an effect or a label.
+handler ByName(): Reader {
+  init() {
+    with Disk(name: "disk") {
+      with Alt by Files { say(Alt.Open("label").read()) }
+      say("after the inner with")
+    }
+    with Alt by Disk(name: "disk") {
+      with Files by Alt { say(Files.Open("effect").read()) }
+      say("after the inner with")
+    }
+    Self()
+  }
+
+  fn read() { "by a name" }
+}
+
+handler Chain(): Reader {
+  init() {
+    with disk = Disk(name: "disk") {
+      with Beta by disk {
+        with Alt by Beta {
+          with Files by Alt { say(Files.Open("chain").read()) }
+          say("after Files")
+        }
+        say("after Alt")
+      }
+      say("after Beta")
+    }
+    say("after the with")
+    Self()
+  }
+
+  fn read() { "chain" }
+}
+
+# The items of one with, in any order. An inner with that provides the name again is the one used.
+handler OneWith(): Reader {
+  init() {
+    with Alt by Beta, Beta by Files, Disk(name: "disk") { say(Alt.Open("one with").read()) }
+    say("after the with")
+    with outer = Disk(name: "outer"), Disk(name: "unused") {
+      with Alt by outer {
+        with Files by Alt, Alt by Disk(name: "inner") {
+          say(Files.Open("inner effect").read())
+          say(Alt.Open("inner label").read())
+        }
+        say("after the inner with")
+        say(Alt.Open("outer label").read())
+      }
+      say("after Alt")
+    }
+    Self()
+  }
+
+  fn read() { "one with" }
+}
+
+# A later item for the same effect takes precedence.
+handler Overridden(): Reader {
+  init() {
+    with disk = Disk(name: "disk") {
+      with Disk(name: "never opened"), Files by disk { say(Files.Open("overridden").read()) }
+      say("after the inner with")
+    }
+    Self()
+  }
+
+  fn read() { "overridden" }
+}
+
+handler FromLayer(): Reader {
+  init() {
+    with Pack(name: "layer") {
+      with Alt by Files { say(Alt.Open("label").read()) }
+      say("after the inner with")
+    }
+    Self()
+  }
+
+  fn read() { "from a layer" }
+}
+
+# `x = E` and `x = L` make an identity: what is opened through it ends with their with.
+handler Identities(): Reader {
+  init() {
+    with Alt by Disk(name: "disk") {
+      with files = Alt { say(files.Open("identity of a label").read()) }
+      say("after the identity")
+      with files = Alt {
+        with Files by files { say(Files.Open("by the identity").read()) }
+        say("after the inner with")
+      }
+      say("after the identity")
+    }
+    with Disk(name: "disk") {
+      with files = Files {
+        with Alt by files { say(Alt.Open("by the identity").read()) }
+        say("after the inner with")
+      }
+      say("after the identity")
+    }
+    Self()
+  }
+
+  fn read() { "identities" }
+}
+
+# The handler of the source is itself a member, opened by an item or by the init.
+handler Members(): Reader {
+  init() {
+    with disk = Disk(name: "disk") {
+      with Inside by disk.Enter("item") { say(Inside.File("file 1").read()) }
+      folder = disk.Enter("expression")
+      with Inside by folder { say(Inside.File("file 2").read()) }
+      with Alt by disk {
+        with Folder by Alt.Enter("label") { say(Folder.File("file 3").read()) }
+      }
+      say("after the inner withs")
+    }
+    Self()
+  }
+
+  fn read() { "members" }
+}
+
+handler Typed(): Reader {
+  init() {
+    with Shelf[Int](name: "numbers") {
+      with texts = Shelf[String](name: "texts") {
+        with Store[String] by texts, Numbers by Store[Int] {
+          say(Numbers.Item(1).read())
+          say(Store.Item("text").read())
+          say(Store.Item(2).read())
+        }
+        say("after the inner with")
+      }
+      say("after the texts")
+    }
+    Self()
+  }
+
+  fn read() { "typed" }
+}
+
+# What is opened can leave the with of the item, which does not open the source.
+handler Leaving(): Reader {
+  init() {
+    with disk = Disk(name: "disk") {
+      one = with Files by disk { Files.Open("effect") }
+      two = with Alt by disk { Alt.Open("label") }
+      say("after the inner withs")
+      say("#{one.read()}, #{two.read()}")
+    }
+    Self()
+  }
+
+  fn read() { "leaving" }
+}
+
+# A with inside a closure is as any other.
+handler Closure(): Reader {
+  init() {
+    open = || {
+      with disk = Disk(name: "disk") {
+        with Files by disk { say(Files.Open("effect").read()) }
+        with Alt by disk { say(Alt.Open("label").read()) }
+        say("after the inner withs")
+      }
+    }
+    open()
+    Self()
+  }
+
+  fn read() { "closure" }
+}
+
+# An argument and a requirement of the init: no with inside the init opens them.
+handler Kept(argument: use Reader, effect_: use Reader, label: use Reader): Reader {
+  init(files: use Files) {
+    with Disk(name: "unrelated") {
+      argument = with Files by files { Files.Open("argument") }
+      effect_ = with Files by Alt { Files.Open("requirement 1") }
+      Self(argument:, effect_:, label: Alt.Open("requirement 2"))
+    }
+  }
+
+  fn read() { "#{self.argument.read()}, #{self.effect_.read()}, #{self.label.read()}" }
+
+  release { say("release Kept") }
+}
+
+fn show(reader: use Reader) { say("- #{reader.read()}") }
+
+fn main() {
+  with r = ByHandler() { show(r) }
+  with r = ByCapability() { show(r) }
+  with r = ByName() { show(r) }
+  with r = Chain() { show(r) }
+  with r = OneWith() { show(r) }
+  with r = Overridden() { show(r) }
+  with r = FromLayer() { show(r) }
+  with r = Identities() { show(r) }
+  with r = Members() { show(r) }
+  with r = Typed() { show(r) }
+  with r = Leaving() { show(r) }
+  with r = Closure() { show(r) }
+  with files = Disk(name: "argument"), Alt by Disk(name: "requirement") {
+    with r = Kept(files:) { show(r) }
+  }
+}
