@@ -52,7 +52,7 @@ point it at that directory — for example with
 [lazy.nvim](https://github.com/folke/lazy.nvim):
 
 ```lua
-{ dir = "/path/to/emela/editors/nvim", ft = "emela" }
+{ dir = "/path/to/emela/editors/nvim", ft = { "emela", "emelx" } }
 ```
 
 Or install the two files by hand into your config directory (`~/.config/nvim`
@@ -75,7 +75,8 @@ Open any `.emel` file and confirm the filetype and highlighting are active:
 ```
 
 In Neovim, the tree-sitter grammar in `editors/tree-sitter-emela` gives
-incremental parsing and more precise highlights. Once its parser is installed,
+incremental parsing and more precise highlights, also of the markup in
+`.emelx` files. Once its parser is installed,
 the filetype plugin uses it instead of the Vim syntax file. See
 [`editors/nvim/README.md`](../editors/nvim/README.md#tree-sitter-neovim) for
 installing it with nvim-treesitter or by hand.
@@ -83,7 +84,7 @@ installing it with nvim-treesitter or by hand.
 ## Zed
 
 Install [`editors/zed/`](../editors/zed) as a dev extension (`zed: install dev
-extension` in the command palette). See
+extension` in the command palette). It covers `.emel` and `.emelx` files. See
 [`editors/zed/README.md`](../editors/zed/README.md).
 
 ## VS Code
