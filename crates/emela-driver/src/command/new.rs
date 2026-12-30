@@ -100,9 +100,21 @@ fn check_name(last: &str) -> Result<(), Diagnostic> {
         Diagnostic::error(format!("`{last}` cannot be a Pome name: {error}")).with_help(match error {
             emela_resolve::NameError::NotSnakeCase => {
                 "use lowercase letters and digits with single `_` or `-` separators, starting with a letter"
+                    .to_owned()
             }
-            emela_resolve::NameError::NotTypeName { .. } => {
+            emela_resolve::NameError::NotTypeName { converted }
+                if converted.bytes().any(|b| b.is_ascii_lowercase()) =>
+            {
                 "the converted name must start with an uppercase letter and contain a lowercase letter, as in `river` becoming `River`"
+                    .to_owned()
+            }
+            // No lowercase letter survives conversion (`r` -> `R`): a module name is a
+            // type name, which requires a lowercase letter, and a single uppercase
+            // letter is a type parameter name instead (`[lex.name]`, #1091).
+            emela_resolve::NameError::NotTypeName { converted } => {
+                format!(
+                    "the converted name `{converted}` has no lowercase letter: a module name is a type name, and a single uppercase letter is a type parameter name; use a longer name such as `river`, which becomes `River`"
+                )
             }
         })
     })?;
@@ -214,6 +226,15 @@ mod tests {
             let help = &error.notes[0];
             assert!(help.contains("uppercase letter"), "{help}");
             assert!(help.contains("lowercase letter"), "{help}");
+            assert!(help.contains("`river`"), "{help}");
+        }
+        // #1091: a name whose conversion has no lowercase letter says why (a single
+        // uppercase letter is a type parameter name), not only what a type name needs.
+        for input in ["r", "x_y"] {
+            let error = check_name(input).unwrap_err();
+            let help = &error.notes[0];
+            assert!(help.contains("has no lowercase letter"), "{help}");
+            assert!(help.contains("type parameter"), "{help}");
             assert!(help.contains("`river`"), "{help}");
         }
         assert!(check_name("river").is_ok());
