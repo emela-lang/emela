@@ -1,0 +1,21 @@
+# experimental: dyn-handler
+dyn handler Disk() -> Files {
+  provide {
+    dyn handler Open(path) -> Reader + Writer fails Boom {
+      provide { fn read() { 1 } }
+    }
+    dyn handler Copy(path): Reader {
+      provide { fn read() { 1 } }
+    }
+    dyn handler Move(path) fails Boom {
+      provide { fn read() { 1 } }
+    }
+    dyn handler Bare(path) -> {
+      provide { fn read() { 1 } }
+    }
+    handler Fixed: Reader { fn read() { 1 } }
+    handler Other -> Reader { fn read() { 1 } }
+    handler Third fails Boom { fn read() { 1 } }
+    fn last() { 1 }
+  }
+}

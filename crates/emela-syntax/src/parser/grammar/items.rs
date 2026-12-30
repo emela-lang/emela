@@ -128,6 +128,15 @@ fn decl(p: &mut Parser<'_>, m: Marker) {
         ENUM_KW => enum_decl(p, m),
         CONST_KW => const_decl(p, m),
         EFFECT_KW => effect_decl(p, m),
+        HANDLER_KW if p.at_handler_without_dyn() => {
+            p.error_with_help(
+                "expected `dyn` before `handler`",
+                "write `dyn handler`, which has `->` before its effects",
+            );
+            // The declaration is read as a `dyn handler`, whose mark is empty.
+            p.start().complete(p, DYN_MARK);
+            dyn_handler_decl(p, m, false);
+        }
         HANDLER_KW => handler_decl(p, m),
         LAYER_KW => layer_decl(p, m),
         TRAIT_KW => trait_decl(p, m),
@@ -825,11 +834,38 @@ fn dyn_handler_decl(p: &mut Parser<'_>, m: Marker, member: bool) {
             handler_effects(p);
         }
         fails_clause(p);
+    } else if at_effects_of_member(p) || p.at_contextual_kw("fails") {
+        p.error_with_help(
+            "expected `{`",
+            "leave out the effects and `fails` here; the declaration of the member has them",
+        );
+        effects_of_member(p);
     }
     if p.at(L_BRACE) {
         block(p);
     }
     m.complete(p, HANDLER_DECL);
+}
+
+/// At the `:` or `->` of effects written in the implementation of a handler member, which has none
+/// (`[effect.dyn-handler]`).
+fn at_effects_of_member(p: &Parser<'_>) -> bool {
+    matches!(p.current(), COLON | THIN_ARROW)
+}
+
+/// The effects and the fails clause that the implementation of a handler member repeats from its
+/// declaration. They are kept in ERROR, so that the implementation is still read as one, with its
+/// body. The caller reports them.
+fn effects_of_member(p: &mut Parser<'_>) {
+    let m = p.start();
+    if at_effects_of_member(p) {
+        p.bump();
+        if p.at(TYPE_NAME) {
+            handler_effects(p);
+        }
+    }
+    fails_clause(p);
+    m.complete(p, ERROR);
 }
 
 /// `"{" { item NL } "}"`, the items of a handler body, of `provide` or of the implementation of a
@@ -868,6 +904,18 @@ pub(super) fn handler_items(p: &mut Parser<'_>, place: HandlerItems) {
             if place != HandlerItems::Handler {
                 let message = "write `handler M { ... }` or `dyn handler M(...) { ... }` here";
                 p.error(DiagnosticCode::ExpectedToken, message);
+                if p.nth(1) == TYPE_NAME
+                    && (matches!(p.nth(2), COLON | THIN_ARROW)
+                        || p.nth_at_contextual_kw(2, "fails"))
+                {
+                    p.bump();
+                    p.bump();
+                    effects_of_member(p);
+                    // `init` and `release` are part of the form already reported.
+                    handler_items(p, HandlerItems::Handler);
+                    m.complete(p, HANDLER_DECL);
+                    return;
+                }
             }
             handler_decl(p, m);
             return;

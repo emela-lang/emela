@@ -1,0 +1,81 @@
+---
+source: crates/emela-syntax/tests/parser.rs
+expression: parse_input(&src).debug_dump()
+input_file: crates/emela-syntax/test_data/parser/err/handler_arrow_unclosed.emel
+---
+ROOT@0..124
+  COMMENT@0..27 "# experimental: dyn-handler"
+  NEWLINE@27..28 "\n"
+  HANDLER_DECL@28..54
+    HANDLER_KW@28..35 "handler"
+    WHITESPACE@35..36 " "
+    TYPE_NAME@36..39 "One"
+    FIELD_LIST@39..41
+      L_PAREN@39..40 "("
+      R_PAREN@40..41 ")"
+    WHITESPACE@41..42 " "
+    ERROR@42..44
+      THIN_ARROW@42..44 "->"
+    WHITESPACE@44..45 " "
+    HANDLER_EFFECT@45..51
+      PATH@45..51
+        TYPE_NAME@45..51 "Reader"
+    WHITESPACE@51..52 " "
+    ITEM_LIST@52..54
+      L_BRACE@52..53 "{"
+      NEWLINE@53..54 "\n"
+  TYPE_DECL@54..80
+    TYPE_KW@54..58 "type"
+    WHITESPACE@58..59 " "
+    TYPE_NAME@59..68 "Unrelated"
+    FIELD_LIST@68..80
+      L_PAREN@68..69 "("
+      FIELD@69..79
+        LOWER_NAME@69..74 "value"
+        COLON@74..75 ":"
+        WHITESPACE@75..76 " "
+        PATH_TYPE@76..79
+          PATH@76..79
+            TYPE_NAME@76..79 "Int"
+      R_PAREN@79..80 ")"
+  NEWLINE@80..81 "\n"
+  FN_DECL@81..123
+    FN_KW@81..83 "fn"
+    WHITESPACE@83..84 " "
+    LOWER_NAME@84..89 "other"
+    PARAM_LIST@89..91
+      L_PAREN@89..90 "("
+      R_PAREN@90..91 ")"
+    WHITESPACE@91..92 " "
+    BLOCK_EXPR@92..123
+      L_BRACE@92..93 "{"
+      WHITESPACE@93..94 " "
+      PROVIDE_EXPR@94..121
+        PROVIDE_KW@94..101 "provide"
+        WHITESPACE@101..102 " "
+        ITEM_LIST@102..121
+          L_BRACE@102..103 "{"
+          WHITESPACE@103..104 " "
+          FN_DECL@104..119
+            FN_KW@104..106 "fn"
+            WHITESPACE@106..107 " "
+            LOWER_NAME@107..111 "read"
+            PARAM_LIST@111..113
+              L_PAREN@111..112 "("
+              R_PAREN@112..113 ")"
+            WHITESPACE@113..114 " "
+            BLOCK_EXPR@114..119
+              L_BRACE@114..115 "{"
+              WHITESPACE@115..116 " "
+              LITERAL@116..117
+                INT@116..117 "1"
+              WHITESPACE@117..118 " "
+              R_BRACE@118..119 "}"
+          WHITESPACE@119..120 " "
+          R_BRACE@120..121 "}"
+      WHITESPACE@121..122 " "
+      R_BRACE@122..123 "}"
+  NEWLINE@123..124 "\n"
+error[E1101]@42..44: expected `:`
+  = help: write `:` instead of `->`; only a `dyn handler` is written with `->`
+error[E1101]@54..58: expected `}`

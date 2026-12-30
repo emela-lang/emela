@@ -1,0 +1,19 @@
+# experimental: dyn-handler
+handler One() -> Reader {
+  provide { fn read() { 1 } }
+}
+
+pub handler Two[A](value: A, f: fn(A) -> Int) -> Reader + Writer {
+  fn local() { 1 }
+  with log = Logger { provide { fn read() { local() } } }
+}
+
+handler Three() -> Reader fails Boom { fail Boom }
+
+handler Four -> Reader { provide { fn read() { 1 } } }
+
+handler Five() -> Files {
+  dyn handler Open(path) { provide { fn read() { 1 } } }
+}
+
+handler Six() -> State[fn() -> Int fails Boom] { fn get() { || 1 } }
