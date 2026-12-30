@@ -522,6 +522,20 @@ enum Std.Exit.Exit[A, B] {
 external enum Std.Task.Task[A] {
 }
 
+enum Std.Stream.Overflow.Full[A] {
+  Full(incoming: A, capacity: Int)
+}
+
+enum Std.Stream.Overflow.Decision {
+  Wait
+  DropOldest
+  DropNewest
+}
+
+error enum Std.Stream.Overflow.BufferOverflow {
+  BufferOverflow(capacity: Int)
+}
+
 effect Std.Http.Exchange {
   suspend fn write(Bytes) -> Bool fails
   suspend fn finish() -> Std.Http.Response.Response fails

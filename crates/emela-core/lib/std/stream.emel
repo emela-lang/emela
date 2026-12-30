@@ -8,6 +8,7 @@ import Std.Exit
 import Std.Exit.{Failure, Success}
 import Std.Generator.{Done, Generator, Yield, Yielded}
 import Std.Queue.{Queue, QueueClosed}
+import Std.Stream.Overflow.{Decision, DropNewest, DropOldest, Full, Wait}
 import Std.Task.{Tasks}
 
 ## Reads up to `capacity` elements ahead, preserving order. Zero runs the source on demand.
@@ -21,25 +22,88 @@ pub fn buffer[A, E, R](
   |out| if capacity == 0 {
     seq(out)
   } else {
-    with slots = Queue[()](capacity:), values = Queue[A](capacity:), tasks = Tasks() {
-      producer = tasks.start(|| {
-        # Keep the terminal cause in the task result. A failing task would interrupt
-        # the consumer before it could drain the queue.
-        result = Exit.attempt(|| produce(seq, slots, values))
-        values.close()
-        result
-      })
-      loop drain() {
-        take(values) match {
-          Some(x) -> {
-            _ = slots.try_take()
-            out.yield(x)
-            drain()
+    with slots = Queue[()](capacity:) {
+      run_buffer(out, capacity, |values| produce(seq, slots, values), || { _ = slots.try_take() })
+    }
+  }
+}
+
+## When an element does not fit in the queue, let `overflow` decide what to do with it.
+## The queue holds at most `capacity` elements. The producer can have one more in hand.
+## The strategy runs in the producer. Its errors and requirements join those of the source.
+## A strategy that fails stops the source. The failure follows the retained elements.
+## Zero bypasses the queue and the strategy. A negative capacity is a defect.
+pub fn buffer_with[A, E, R](
+  seq: fn(use Yield[A, ()]) -> () fails E uses { R },
+  capacity: Int,
+  overflow: fn(Full[A]) -> Decision fails E uses { R },
+) -> fn(use Yield[A, ()]) -> () fails E uses { R } {
+  if capacity < 0 { panic("Stream.buffer_with needs a non-negative capacity, but got #{capacity}") }
+  |out| if capacity == 0 {
+    seq(out)
+  } else {
+    run_buffer(out, capacity, |values| produce_with(seq, values, capacity, overflow), || ())
+  }
+}
+
+fn produce_with[A, E, R](
+  seq: fn(use Yield[A, ()]) -> () fails E uses { R },
+  values: use Queue[A],
+  capacity: Int,
+  overflow: fn(Full[A]) -> Decision fails E uses { R },
+) -> () fails E uses { R } {
+  # A synchronous source that always drops could otherwise starve the consumer.
+  # Passing a token to a sibling makes repeated drops give other tasks a turn.
+  with turns = Queue[()](capacity: 1), tasks = Tasks() {
+    tasks.start(
+      || loop next() {
+        take(turns) match {
+          Some(_) -> next()
+          None    -> ()
+        }
+      },
+    )
+    for x <- seq {
+      if !values.try_offer(x) {
+        overflow(Full(incoming: x, capacity:)) match {
+          Wait       -> offer(values, x)
+          DropOldest -> {
+            # The consumer may have made room while the strategy ran.
+            if values.size() == capacity { _ = values.try_take() }
+            offer(values, x)
+            offer(turns, ())
           }
-          None -> producer.join() match {
-            Success(_)     -> ()
-            Failure(cause) -> Cause.raise(cause)
-          }
+          DropNewest -> offer(turns, ())
+        }
+      }
+    }
+  }
+}
+
+# Keep the terminal cause in the task result. A failing task would interrupt the
+# consumer before it could drain the queue.
+fn run_buffer[A, E, R](
+  out: use Yield[A, ()],
+  capacity: Int,
+  fill: fn(use Queue[A]) -> () fails E uses { R },
+  on_take: fn() -> () fails {} uses { R },
+) -> () fails E uses { R } {
+  with values = Queue[A](capacity:), tasks = Tasks() {
+    producer = tasks.start(|| {
+      result = Exit.attempt(|| fill(values))
+      values.close()
+      result
+    })
+    loop drain() {
+      take(values) match {
+        Some(x) -> {
+          on_take()
+          out.yield(x)
+          drain()
+        }
+        None -> producer.join() match {
+          Success(_)     -> ()
+          Failure(cause) -> Cause.raise(cause)
         }
       }
     }
@@ -55,7 +119,7 @@ fn produce[A, E, R](
 ) -> () fails E uses { R } {
   with g = Generator(|out, _: ()| seq(out)) {
     loop pull() {
-      slots.offer(()) escape { QueueClosed -> panic("the slots of buffer are never closed") }
+      offer(slots, ())
       g.next(()) match {
         Yielded(x) -> {
           if !values.try_offer(x) { panic("buffer lost a reserved slot") }
@@ -65,6 +129,11 @@ fn produce[A, E, R](
       }
     }
   }
+}
+
+# Only the producer closes a queue, after its last offer.
+fn offer[A](queue: use Queue[A], value: A) -> () {
+  queue.offer(value) escape { QueueClosed -> panic("buffer closed while producing") }
 }
 
 # Only a closed, drained queue ends the traversal. A QueueClosed from the source

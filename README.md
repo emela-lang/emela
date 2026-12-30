@@ -425,7 +425,7 @@ each with its host handler (`SystemConsole`, `SystemClock`, `SystemRandom`,
 host has (`SystemConsole`, `SystemClock`, `SystemRandom`, `SystemHttp`), the
 layer `Std.Process.Process` that adds the ones that need a process,
 `Std.State`, `Std.Task`, `Std.Exit`, `Std.Cause`, `Std.Queue`, `Std.Semaphore`,
-`Std.Generator`, `Std.Seq`, `Std.Stream`, the values
+`Std.Generator`, `Std.Seq`, `Std.Stream`, `Std.Stream.Overflow`, the values
 `Std.Map`, `Std.Set`, `Std.Array`, `Std.Bytes`, `Std.Dynamic`, `Std.Shape`,
 `Std.Json`, `Std.Path`, `Std.Instant` and `Std.Duration`, and
 `Std.Http.Request` and `Std.Http.Response`. The test handlers `TestConsole`,
@@ -592,6 +592,42 @@ elements a producer may request ahead of the consumer. Zero keeps the source
 on demand. `paginate` fetches pages until the continuation token is absent,
 even if an intermediate page is empty. `chunks` groups elements into lists.
 `rechunk` groups bytes across input boundaries.
+
+Use `buffer_with` when the incoming value determines what to do with a full
+queue. Pass a function of your own or combine functions from
+`Std.Stream.Overflow`. For example, skip an optional notification when the
+queue is full and report a typed error if a required one cannot fit.
+
+```emela
+import Std.Seq
+import Std.Stream
+import Std.Stream.Overflow.{BufferOverflow, Full}
+
+type Event(required: Bool, value: Int)
+
+fn required(full: Full[Event]) -> Bool {
+  full.incoming.required
+}
+
+fn consume(events: List[Event]) -> List[Int] fails BufferOverflow {
+  policy = Overflow.choose(required, Overflow.reject, Overflow.drop_newest)
+  events
+    |> Seq.from_list
+    |> Stream.buffer_with(capacity: 2, overflow: policy)
+    |> Seq.map(|event| event.value)
+    |> Seq.to_list
+}
+```
+
+`Overflow.wait` holds the incoming value until a place opens. `drop_oldest`
+makes room for it and `drop_newest` discards it. `reject` stops the source.
+The consumer receives the retained values in order before the failure.
+A strategy can fail with an error of its own or use a capability, for example
+to count dropped notifications with `State`. The traversal carries its errors
+and requirements. A zero capacity bypasses the strategy. With a positive
+capacity, `buffer_with` can have one extra value in hand while the queue is
+full. Use `buffer` to wait before reading, especially for listings and binary
+transfers where losing an element would lose data.
 
 The binary client effect `HttpStream` lets an upload consume a download.
 This example keeps at most two additional 64 KiB parts in the buffer.

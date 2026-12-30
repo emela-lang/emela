@@ -647,6 +647,34 @@ fn batches(xs: List[Int]) -> List[List[Int]] {
     ));
 }
 
+/// The predicate selects a strategy without running it. The selected strategy can
+/// add a typed error to the traversal (`[api.std.stream.overflow]`).
+#[test]
+fn spec_api_std_stream_overflow() {
+    insta::assert_snapshot!(render_bodies(
+        r#"
+import Std.Seq
+import Std.Stream
+import Std.Stream.Overflow.{BufferOverflow, Full}
+
+type Event(required: Bool, value: Int)
+
+fn required(full: Full[Event]) -> Bool {
+  full.incoming.required
+}
+
+fn consume(events: List[Event]) -> List[Int] fails BufferOverflow {
+  policy = Overflow.choose(required, Overflow.reject, Overflow.drop_newest)
+  events
+    |> Seq.from_list
+    |> Stream.buffer_with(capacity: 2, overflow: policy)
+    |> Seq.map(|event| event.value)
+    |> Seq.to_list
+}
+"#
+    ));
+}
+
 /// The scoped response of one HTTP exchange can feed another. Only the transport
 /// and its two failures are visible to the caller (`[api.std.http-stream]`).
 #[test]

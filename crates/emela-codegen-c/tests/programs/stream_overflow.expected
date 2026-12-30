@@ -1,0 +1,60 @@
+exit: 0
+--- stdout
+--- stderr
+"oldest"
+1
+5
+6
+"newest"
+1
+2
+3
+"reject"
+1
+2
+3
+"overflow at 2"
+"custom"
+1
+3
+4
+"rejected 6"
+"combined"
+1
+3
+4
+"rejected 5"
+1
+3
+4
+"overflow at 2"
+1
+2
+3
+"strategy closed"
+1
+2
+3
+"defect: strategy defect"
+(1, 4)
+1
+2
+3
+4
+5
+6
+[]
+6
+(1, 4)
+[1, 2, 3]
+[1, 2, 3]
+([1, 2, 3], [1, 2, 3])
+7
+"source failed"
+[1]
+Some(())
+[1]
+Some(())
+[1]
+Some(())
+"defect: Stream.buffer_with needs a non-negative capacity, but got -1"

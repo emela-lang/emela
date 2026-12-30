@@ -135,6 +135,10 @@ error enum Std.Generator.Break {
   Break
 }
 
+error enum Std.Stream.Overflow.BufferOverflow {
+  BufferOverflow(capacity: Int)
+}
+
 export fn main() -> Int fails {
   let a%0: Int = {
     find(1)?

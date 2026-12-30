@@ -95,6 +95,10 @@ const SOURCES: &[(&str, &str)] = &[
     ("Std.Seq", include_str!("../lib/std/seq.emel")),
     ("Std.Exit", include_str!("../lib/std/exit.emel")),
     ("Std.Task", include_str!("../lib/std/task.emel")),
+    (
+        "Std.Stream.Overflow",
+        include_str!("../lib/std/stream/overflow.emel"),
+    ),
     ("Std.Stream", include_str!("../lib/std/stream.emel")),
 ];
 

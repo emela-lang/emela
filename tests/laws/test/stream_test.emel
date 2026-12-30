@@ -1,8 +1,11 @@
 import Brix.Pbt.Gen
 import Brix.Pbt.Property
 import Std.Bytes
+import Std.Queue.{Queue}
 import Std.Seq
+import Std.State.{State}
 import Std.Stream
+import Std.Stream.Overflow.{BufferOverflow, Full}
 
 @test
 fn buffer_and_chunks_preserve_the_input() {
@@ -13,6 +16,61 @@ fn buffer_and_chunks_preserve_the_input() {
     assert groups.all(|g| g.length() > 0 && g.length() <= size)
     assert groups.take(groups.length() - 1).all(|g| g.length() == size)
   })
+}
+
+@test
+fn waiting_for_space_preserves_all_elements() {
+  Property.check(Gen.pair(Gen.list(Gen.int()), Gen.int_between(0, 16)), |(xs, capacity)| {
+    strategy = Overflow.choose(|full| full.capacity == capacity, Overflow.wait, Overflow.reject)
+    source = Stream.buffer_with(Seq.from_list(xs), capacity:, overflow: strategy)
+    kept = Seq.to_list(source) escape { BufferOverflow(_) -> panic("wrong capacity") }
+    assert kept == xs
+  })
+}
+
+@test
+fn a_strategy_can_wait_while_the_consumer_makes_room() {
+  with (
+    full = Queue[()](capacity: 1),
+    resume = Queue[()](capacity: 1),
+    done = Queue[()](capacity: 1),
+    calls = State(0),
+  ) {
+    policy = Overflow.choose(
+      |info: Full[Int]| {
+        calls.set(calls.get() + 1)
+        info.incoming == 4
+      },
+      |info| {
+        _ = full.try_offer(())
+        resume.take()
+        Overflow.drop_oldest(info)
+      },
+      Overflow.reject,
+    )
+    values = Stream.buffer_with(
+      |out| {
+        [1, 2, 3, 4].each(|n| out.yield(n))
+        _ = done.try_offer(())
+      },
+      capacity: 2,
+      overflow: policy,
+    )
+    # Wait at 1 for the queue to fill. Take 2 before allowing the strategy to return.
+    # Only 3 remains in the queue, so the incoming 4 fits without evicting 3.
+    with seen = State([]) {
+      for n <- values {
+        seen.set([n, ..seen.get()])
+        if n == 1 { full.take() }
+        if n == 2 {
+          _ = resume.try_offer(())
+          done.take()
+        }
+      }
+      assert seen.get().reverse() == [1, 2, 3, 4]
+      assert calls.get() == 1
+    }
+  }
 }
 
 @test

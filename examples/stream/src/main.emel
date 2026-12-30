@@ -6,6 +6,7 @@ import Std.Http.Response.{Response}
 import Std.Seq
 import Std.State.{State}
 import Std.Stream
+import Std.Stream.Overflow.{BufferOverflow, Decision, DropNewest, Full}
 
 # Use a token, even for an empty page. A filtered listing can have more pages.
 fn list_page(token: Option[String]) -> (List[String], Option[String]) {
@@ -14,6 +15,16 @@ fn list_page(token: Option[String]) -> (List[String], Option[String]) {
     Some("second") -> ([], Some("third"))
     Some(_)        -> (["three"], None)
   }
+}
+
+# Progress reports can be skipped. Keep a final status or signal that it did not fit.
+# This policy is for notifications only. Every part of the upload below must arrive.
+fn on_full(full: Full[Int]) -> Decision fails BufferOverflow {
+  if full.incoming == 100 { Overflow.reject(full) } else { Overflow.drop_newest(full) }
+}
+
+fn progress(updates: List[Int]) -> List[Int] fails BufferOverflow {
+  updates |> Seq.from_list |> Stream.buffer_with(capacity: 2, overflow: on_full) |> Seq.to_list
 }
 
 # The same function runs with SystemHttp on JS. An upload can consume an outer response.
@@ -52,6 +63,17 @@ fn main() {
   with State(Http.test_stream_server(server)), TestHttpStream {
     _ = dbg(copy("source", "destination"))
   }
+}
+
+@test
+fn progress_policy_is_independent_of_the_buffer() {
+  assert progress([0, 50, 100]) == [0, 50, 100]
+  assert on_full(Full(incoming: 75, capacity: 2)) == DropNewest
+  rejected = {
+    _ = on_full(Full(incoming: 100, capacity: 2))
+    False
+  } escape { BufferOverflow(capacity:) -> capacity == 2 }
+  assert rejected
 }
 
 @test
