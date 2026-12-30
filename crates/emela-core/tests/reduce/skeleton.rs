@@ -116,8 +116,7 @@ fn run_rules(mut m: Module, ids: &CoreFns, rules: Rules) -> Stats {
     )
 }
 
-/// The default is every rule of the default pipeline on; `bounds` and `cse` are the only flags
-/// off, because `bounds` waits for its milestone and `cse` has no rule yet.
+/// The default is every implemented rule of the pipeline on, including `bounds` and `cse`.
 #[test]
 fn default_rules_are_every_implemented_rule() {
     let default = Rules::default();
@@ -131,19 +130,11 @@ fn default_rules_are_every_implemented_rule() {
     assert!(default.delta, "{default:?}");
     assert!(default.fold, "{default:?}");
     assert!(default.algebra, "{default:?}");
-    assert!(!default.bounds, "{default:?}");
-    assert!(!default.cse, "{default:?}");
+    assert!(default.bounds, "{default:?}");
+    assert!(default.cse, "{default:?}");
 
-    assert_eq!(
-        default,
-        Rules {
-            bounds: false,
-            cse: false,
-            ..Rules::all()
-        }
-    );
+    assert_eq!(default, Rules::all());
     assert_ne!(default, Rules::none());
-    assert_ne!(default, Rules::all());
 }
 
 /// The counter of the rule called `name`.
@@ -159,6 +150,8 @@ fn counter(stats: &Stats, name: &str) -> u32 {
         "delta" => stats.delta,
         "fold" => stats.constant,
         "algebra" => stats.algebra,
+        "bounds" => stats.bounds,
+        "cse" => stats.cse,
         other => panic!("no counter for `{other}`"),
     }
 }
@@ -177,8 +170,6 @@ fn every_implemented_rule_fires_on_the_corpus() {
             "`{name}` did not fire on the corpus: {stats:?}"
         );
     }
-    assert_eq!(stats.bounds, 0, "{stats:?}");
-    assert_eq!(stats.cse, 0, "{stats:?}");
 }
 
 /// The way a case clears one rule's flag.
@@ -199,6 +190,8 @@ fn each_implemented_rule_can_be_turned_off() {
         ("delta", |r| r.delta = false),
         ("fold", |r| r.fold = false),
         ("algebra", |r| r.algebra = false),
+        ("bounds", |r| r.bounds = false),
+        ("cse", |r| r.cse = false),
     ];
     let (m, ids) = prepared();
     for (name, turn_off) in cases {
@@ -214,8 +207,6 @@ fn each_implemented_rule_can_be_turned_off() {
             !stats.is_empty(),
             "`{name}` off left nothing else to do: {stats:?}"
         );
-        assert_eq!(stats.bounds, 0, "{stats:?}");
-        assert_eq!(stats.cse, 0, "{stats:?}");
     }
 }
 

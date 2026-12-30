@@ -190,7 +190,8 @@ fn has_work(body: &Expr) -> bool {
             Expr::Builtin {
                 op: Builtin::ArrayMapRange,
                 ..
-            } => {
+            }
+            | Expr::Loop { .. } => {
                 *loops += 1;
                 inside = true;
             }

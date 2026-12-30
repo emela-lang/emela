@@ -579,6 +579,7 @@ impl<'a> Ctx<'a> {
                 let v = self.transfer(operand);
                 unary(*op, *ty, v)
             }
+            Expr::Builtin { op, args, .. } => self.transfer_builtin(*op, args),
             Expr::Lambda { params, body, .. } => {
                 let outer = self.env.clone();
                 for &param in params {
@@ -620,6 +621,74 @@ impl<'a> Ctx<'a> {
                 e.for_each_child(&mut |child| {
                     self.transfer(child);
                 });
+                Interval::Top
+            }
+        }
+    }
+
+    /// `builtin(args...)`: model bitwise masks, unsigned right shifts, container sizes, and byte loads.
+    #[inline(never)]
+    fn transfer_builtin(&mut self, op: crate::intrinsics::Builtin, args: &'a [Expr]) -> Interval {
+        match (op, args) {
+            (crate::intrinsics::Builtin::IntBitAnd, [lhs, rhs]) => {
+                let l = self.transfer(lhs);
+                let r = self.transfer(rhs);
+                if l.is_bottom() || r.is_bottom() {
+                    return Interval::Bottom;
+                }
+                let mut hi: Option<i128> = None;
+                if let (Some(lo), Some(h)) = (l.lo(), l.hi())
+                    && lo >= 0
+                {
+                    hi = Some(hi.map_or(h, |cur| cur.min(h)));
+                }
+                if let (Some(lo), Some(h)) = (r.lo(), r.hi())
+                    && lo >= 0
+                {
+                    hi = Some(hi.map_or(h, |cur| cur.min(h)));
+                }
+                match hi {
+                    Some(h) => Interval::range(0, h),
+                    None => Interval::Top,
+                }
+            }
+            (crate::intrinsics::Builtin::IntShiftRightUnsigned, [lhs, shift]) => {
+                let l = self.transfer(lhs);
+                let s = self.transfer(shift);
+                if l.is_bottom() || s.is_bottom() {
+                    Interval::Bottom
+                } else if let Some(lo) = s.lo()
+                    && (1..=31).contains(&lo)
+                {
+                    Interval::range(0, i128::from(u32::MAX >> (lo as u32)))
+                } else {
+                    Interval::Top
+                }
+            }
+            (
+                crate::intrinsics::Builtin::ArraySize | crate::intrinsics::Builtin::BytesSize,
+                [a],
+            ) => {
+                if self.transfer(a).is_bottom() {
+                    Interval::Bottom
+                } else {
+                    Interval::range(0, i128::from(i32::MAX))
+                }
+            }
+            (crate::intrinsics::Builtin::BytesGetOr, [b, i, d]) => {
+                let bi = self.transfer(b);
+                let ii = self.transfer(i);
+                let di = self.transfer(d);
+                if bi.is_bottom() || ii.is_bottom() || di.is_bottom() {
+                    Interval::Bottom
+                } else {
+                    Interval::range(0, 255).join(di)
+                }
+            }
+            _ => {
+                for a in args {
+                    self.transfer(a);
+                }
                 Interval::Top
             }
         }

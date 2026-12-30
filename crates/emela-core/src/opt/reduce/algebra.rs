@@ -151,25 +151,112 @@ fn law(e: &Expr) -> Outcome {
             (Some(true), _, _) => Outcome::Rewritten((**then).clone()),
             (Some(false), _, _) => Outcome::Rewritten((**else_).clone()),
             // `cond` is evaluated exactly once either way, and the literal arms do nothing.
-            (_, Some(true), Some(false)) => Outcome::Rewritten((**cond).clone()),
-            (_, Some(false), Some(true)) => Outcome::Rewritten(Expr::Unary {
+            (None, Some(true), Some(false)) => Outcome::Rewritten((**cond).clone()),
+            (None, Some(false), Some(true)) => Outcome::Rewritten(Expr::Unary {
                 op: UnOp::Not,
                 ty: OpTy::Bool,
-                operand: Box::new((**cond).clone()),
+                operand: cond.clone(),
             }),
+            _ if subst::is_trivial(cond) && subst::expr_eq_exact(then, else_) => {
+                Outcome::Rewritten((**then).clone())
+            }
             _ => Outcome::Keep,
         },
-        // The integer identity laws. The constant side is a literal and the other side is kept
-        // as it is, evaluated once at the same point; wrapping arithmetic has no overflow
-        // defect to lose, and a divisor of `1` has no defect. Float shapes never match
-        // `integer_const` (see the module contract).
-        Expr::Binary { op, ty, lhs, rhs } => match op {
-            BinOp::Add if integer_const(rhs, *ty) == Some(0) => Outcome::Rewritten((**lhs).clone()),
-            BinOp::Add if integer_const(lhs, *ty) == Some(0) => Outcome::Rewritten((**rhs).clone()),
-            BinOp::Sub if integer_const(rhs, *ty) == Some(0) => Outcome::Rewritten((**lhs).clone()),
-            BinOp::Mul if integer_const(rhs, *ty) == Some(1) => Outcome::Rewritten((**lhs).clone()),
-            BinOp::Mul if integer_const(lhs, *ty) == Some(1) => Outcome::Rewritten((**rhs).clone()),
-            BinOp::Div if integer_const(rhs, *ty) == Some(1) => Outcome::Rewritten((**lhs).clone()),
+        Expr::Binary {
+            op: BinOp::Eq,
+            ty: OpTy::Bool,
+            lhs,
+            rhs,
+        } => match (bool_lit(lhs), bool_lit(rhs)) {
+            (Some(true), _) => Outcome::Rewritten((**rhs).clone()),
+            (_, Some(true)) => Outcome::Rewritten((**lhs).clone()),
+            (Some(false), _) => Outcome::Rewritten(Expr::Unary {
+                op: UnOp::Not,
+                ty: OpTy::Bool,
+                operand: rhs.clone(),
+            }),
+            (_, Some(false)) => Outcome::Rewritten(Expr::Unary {
+                op: UnOp::Not,
+                ty: OpTy::Bool,
+                operand: lhs.clone(),
+            }),
+            _ if same_var(lhs, rhs) => Outcome::Rewritten(bool_expr(true)),
+            _ => Outcome::Keep,
+        },
+        Expr::Binary {
+            op: BinOp::Ne,
+            ty: OpTy::Bool,
+            lhs,
+            rhs,
+        } => match (bool_lit(lhs), bool_lit(rhs)) {
+            (Some(false), _) => Outcome::Rewritten((**rhs).clone()),
+            (_, Some(false)) => Outcome::Rewritten((**lhs).clone()),
+            (Some(true), _) => Outcome::Rewritten(Expr::Unary {
+                op: UnOp::Not,
+                ty: OpTy::Bool,
+                operand: rhs.clone(),
+            }),
+            (_, Some(true)) => Outcome::Rewritten(Expr::Unary {
+                op: UnOp::Not,
+                ty: OpTy::Bool,
+                operand: lhs.clone(),
+            }),
+            _ if same_var(lhs, rhs) => Outcome::Rewritten(bool_expr(false)),
+            _ => Outcome::Keep,
+        },
+        // Integer algebraic identities (never Float, because of -0.0 and NaN).
+        Expr::Binary { op, ty, lhs, rhs } if is_int_ty(*ty) => match op {
+            BinOp::Add => {
+                if is_zero_lit(lhs, *ty) {
+                    Outcome::Rewritten((**rhs).clone())
+                } else if is_zero_lit(rhs, *ty) {
+                    Outcome::Rewritten((**lhs).clone())
+                } else {
+                    Outcome::Keep
+                }
+            }
+            BinOp::Sub => {
+                if is_zero_lit(rhs, *ty) {
+                    Outcome::Rewritten((**lhs).clone())
+                } else if same_var(lhs, rhs) {
+                    Outcome::Rewritten(zero_lit(*ty))
+                } else {
+                    Outcome::Keep
+                }
+            }
+            BinOp::Mul => {
+                if is_one_lit(lhs, *ty) {
+                    Outcome::Rewritten((**rhs).clone())
+                } else if is_one_lit(rhs, *ty) {
+                    Outcome::Rewritten((**lhs).clone())
+                } else if (is_zero_lit(lhs, *ty) && subst::is_trivial(rhs))
+                    || (is_zero_lit(rhs, *ty) && subst::is_trivial(lhs))
+                {
+                    Outcome::Rewritten(zero_lit(*ty))
+                } else {
+                    Outcome::Keep
+                }
+            }
+            BinOp::Div => {
+                if is_one_lit(rhs, *ty) {
+                    Outcome::Rewritten((**lhs).clone())
+                } else {
+                    Outcome::Keep
+                }
+            }
+            BinOp::Rem => {
+                if is_one_lit(rhs, *ty) && subst::is_trivial(lhs) {
+                    Outcome::Rewritten(zero_lit(*ty))
+                } else {
+                    Outcome::Keep
+                }
+            }
+            BinOp::Eq | BinOp::Le | BinOp::Ge if same_var(lhs, rhs) => {
+                Outcome::Rewritten(bool_expr(true))
+            }
+            BinOp::Ne | BinOp::Lt | BinOp::Gt if same_var(lhs, rhs) => {
+                Outcome::Rewritten(bool_expr(false))
+            }
             _ => Outcome::Keep,
         },
         // `!!e` is `e`: both are Bool, and nothing is evaluated between the two `!`s.
@@ -187,6 +274,50 @@ fn law(e: &Expr) -> Outcome {
         },
         _ => Outcome::Keep,
     }
+}
+
+fn is_int_ty(ty: OpTy) -> bool {
+    matches!(
+        ty,
+        OpTy::Int | OpTy::Int64 | OpTy::UInt8 | OpTy::UInt | OpTy::UInt64
+    )
+}
+
+fn is_zero_lit(e: &Expr, ty: OpTy) -> bool {
+    matches!(
+        (ty, e),
+        (OpTy::Int, Expr::Lit(Lit::Int(0)))
+            | (OpTy::Int64, Expr::Lit(Lit::Int64(0)))
+            | (OpTy::UInt8, Expr::Lit(Lit::UInt8(0)))
+            | (OpTy::UInt, Expr::Lit(Lit::UInt(0)))
+            | (OpTy::UInt64, Expr::Lit(Lit::UInt64(0)))
+    )
+}
+
+fn is_one_lit(e: &Expr, ty: OpTy) -> bool {
+    matches!(
+        (ty, e),
+        (OpTy::Int, Expr::Lit(Lit::Int(1)))
+            | (OpTy::Int64, Expr::Lit(Lit::Int64(1)))
+            | (OpTy::UInt8, Expr::Lit(Lit::UInt8(1)))
+            | (OpTy::UInt, Expr::Lit(Lit::UInt(1)))
+            | (OpTy::UInt64, Expr::Lit(Lit::UInt64(1)))
+    )
+}
+
+fn zero_lit(ty: OpTy) -> Expr {
+    Expr::Lit(match ty {
+        OpTy::Int => Lit::Int(0),
+        OpTy::Int64 => Lit::Int64(0),
+        OpTy::UInt8 => Lit::UInt8(0),
+        OpTy::UInt => Lit::UInt(0),
+        OpTy::UInt64 => Lit::UInt64(0),
+        _ => unreachable!(),
+    })
+}
+
+fn same_var(lhs: &Expr, rhs: &Expr) -> bool {
+    matches!((lhs, rhs), (Expr::Var(a), Expr::Var(b)) if a == b)
 }
 
 /// A Bool literal expression.
@@ -331,17 +462,27 @@ mod tests {
         }
     }
 
-    /// The shapes next to the identities are not identities: `0 - x` is a negation, `x * 0`
-    /// would drop `x`, and no other constant is an identity.
+    /// The shapes next to the identities are not identities: `0 - x` is a negation, effectful
+    /// `call() * 0` would drop `call()`, and no other constant is an identity.
     #[test]
     fn non_identity_integer_shapes_are_kept() {
         let mut m = Module::new();
         let x = read(&mut m, "x", crate::ir::TypeId::INT);
+        let f = m.declare("f", false);
+        let call = Expr::Call {
+            callee: crate::ir::Callee::Direct {
+                f,
+                ty_args: Vec::new(),
+            },
+            args: Vec::new(),
+            fails: true,
+            suspends: false,
+        };
         for e in [
             binary(BinOp::Sub, OpTy::Int, int(0), x.clone()),
             binary(BinOp::Add, OpTy::Int, x.clone(), int(1)),
             binary(BinOp::Add, OpTy::Int, int(1), x.clone()),
-            binary(BinOp::Mul, OpTy::Int, x.clone(), int(0)),
+            binary(BinOp::Mul, OpTy::Int, call, int(0)),
             binary(BinOp::Mul, OpTy::Int, x.clone(), int(2)),
             binary(BinOp::Div, OpTy::Int, x.clone(), int(2)),
             binary(BinOp::Div, OpTy::Int, int(1), x.clone()),
@@ -350,6 +491,11 @@ mod tests {
         ] {
             assert!(matches!(law(&e), Outcome::Keep), "{e:?}");
         }
+        // A trivial `x * 0` reduces to `0`.
+        assert!(matches!(
+            law(&binary(BinOp::Mul, OpTy::Int, x, int(0))),
+            Outcome::Rewritten(Expr::Lit(Lit::Int(0)))
+        ));
     }
 
     /// Float identities are not identities on the bit pattern: `-0.0 + 0.0` is `+0.0`, and
@@ -411,11 +557,22 @@ mod tests {
     }
 
     /// `if c then true else false` is `c` and `if c then false else true` is `!c`; an `if`
-    /// whose arms are the same literal is neither (dropping `c` would drop its evaluation).
+    /// with an effectful condition whose arms are equal keeps the condition, while a trivial
+    /// condition collapses to the common arm.
     #[test]
     fn a_bool_if_is_its_condition_or_its_negation() {
         let mut m = Module::new();
         let c = read(&mut m, "c", crate::ir::TypeId::BOOL);
+        let f = m.declare("f", false);
+        let call = Expr::Call {
+            callee: crate::ir::Callee::Direct {
+                f,
+                ty_args: Vec::new(),
+            },
+            args: Vec::new(),
+            fails: true,
+            suspends: false,
+        };
         assert!(matches!(
             law(&if_(c.clone(), bool(true), bool(false))),
             Outcome::Rewritten(ref r) if *r == c
@@ -429,10 +586,54 @@ mod tests {
             }) if *operand == c
         ));
         for e in [
-            if_(c.clone(), bool(true), bool(true)),
-            if_(c.clone(), bool(false), bool(false)),
+            if_(call.clone(), bool(true), bool(true)),
+            if_(call, bool(false), bool(false)),
         ] {
             assert!(matches!(law(&e), Outcome::Keep), "{e:?}");
         }
+        assert!(matches!(
+            law(&if_(c.clone(), bool(true), bool(true))),
+            Outcome::Rewritten(Expr::Lit(Lit::Bool(true)))
+        ));
+        assert!(matches!(
+            law(&if_(c, bool(false), bool(false))),
+            Outcome::Rewritten(Expr::Lit(Lit::Bool(false)))
+        ));
+    }
+
+    /// `if c { 0.0 } else { -0.0 }` must NOT collapse: signed zeros have distinct bit patterns.
+    #[test]
+    fn if_preserves_distinct_signed_zeros() {
+        let mut m = Module::new();
+        let c = m.local("c", crate::ir::TypeId::BOOL);
+        let e = if_(
+            Expr::Var(c),
+            Expr::Lit(Lit::Float(0.0)),
+            Expr::Lit(Lit::Float(-0.0)),
+        );
+        assert!(
+            matches!(law(&e), Outcome::Keep),
+            "if c {{ 0.0 }} else {{ -0.0 }} must be preserved"
+        );
+
+        let same_pos = if_(
+            Expr::Var(c),
+            Expr::Lit(Lit::Float(0.0)),
+            Expr::Lit(Lit::Float(0.0)),
+        );
+        assert!(matches!(
+            law(&same_pos),
+            Outcome::Rewritten(Expr::Lit(Lit::Float(v))) if v.to_bits() == 0.0f64.to_bits()
+        ));
+
+        let same_neg = if_(
+            Expr::Var(c),
+            Expr::Lit(Lit::Float(-0.0)),
+            Expr::Lit(Lit::Float(-0.0)),
+        );
+        assert!(matches!(
+            law(&same_neg),
+            Outcome::Rewritten(Expr::Lit(Lit::Float(v))) if v.to_bits() == (-0.0f64).to_bits()
+        ));
     }
 }
