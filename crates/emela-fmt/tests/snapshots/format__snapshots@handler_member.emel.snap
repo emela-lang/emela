@@ -31,7 +31,13 @@ handler TracedFiles: Files {
 }
 
 fn open_in(fs: use Files, path: String) -> Int {
-  with f = fs.Open(path), g = Files.Open("b"), log = ConsoleLogger, s = Source by Plug(n: 1) {
+  with (
+    f = fs.Open(path),
+    g = Files.Open("b"),
+    log = ConsoleLogger,
+    Source by Plug(n: 1),
+    s = Source,
+  ) {
     count(f)
   }
 }
@@ -43,7 +49,7 @@ fn unbound(fs: use Files, path: String) -> Int {
 }
 
 fn on_the_right_of_by(fs: use Files, path: String) -> Int {
-  with Source by Files.Open(path), Sink by fs.Open("b"), s = Source by fs.Open("c") {
-    count(s)
+  with Source by Files.Open(path), Sink by fs.Open("b"), Input by fs.Open("c") {
+    count()
   }
 }

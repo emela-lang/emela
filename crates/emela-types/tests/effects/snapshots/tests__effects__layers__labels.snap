@@ -6,19 +6,21 @@ a: fn() -> () uses { Log }
 c: fn() -> () uses { Audit, Debug }
 direct: fn() -> () uses { Audit }
 run_hidden: ∀ E(f), R(f). fn(fn() -> () fails E(f) uses { R(f) }) -> () fails E(f) uses { R(f) }
-main: fn() -> ()
+main: fn() -> () uses { Debug }
 ticks: ∀ R: Immediate, E(f). fn(fn() -> () fails E(f) uses { R }) -> () fails E(f) uses { R }
 sleeps: fn() -> () uses { Ticks }
 handler PrintLog: use {}
 handler Tagged: use Other
-with Audit: init [Log <- Audit]
-with Debug: init [Log <- Debug]
+with Log by Audit: init [Log <- Audit]
+with Log by Debug: init [Log <- Debug]
 with PrintLog: init [PrintLog]
-with PrintLog, Audit by Log: init [PrintLog, Audit <- Log] Debug from 0
+with PrintLog, Audit by Log, Debug by Audit: init [PrintLog, Audit <- Log, Debug <- Audit]
+with PrintLog, Audit by Log: init [PrintLog, Audit <- Log]
 with PrintLog, Audit by PrintLog, Debug by Tagged, Other by Log: init [PrintLog, Audit by PrintLog, Other <- Log, Debug by Tagged]
 with Audit by PrintLog: init [Audit by PrintLog]
 with PrintLog, Audit by Log: init [PrintLog, Audit <- Log]
 with Other by Audit: init [Other <- Audit]
+`c()` unhandled effects Debug (Main)
 `ticks` NotImmediate { effects: ["Ticks"], sets: [], required: Bound { param: "R", callee: "ticks" } }
 --- R
 { (use Other).log(msg) }: Other
@@ -29,11 +31,11 @@ use Other: Other
 (use Log).log("a"): Log
 (use Log).log: Log
 use Log: Log
-{   with Audit { a() }   with Debug { a() } }: { Audit, Debug }
-with Audit { a() }: Audit
+{   with Log by Audit { a() }   with Log by Debug { a() } }: { Audit, Debug }
+with Log by Audit { a() }: Audit
 { a() }: Log
 a(): Log
-with Debug { a() }: Debug
+with Log by Debug { a() }: Debug
 { a() }: Log
 a(): Log
 { (use Audit).log("x") }: Audit
@@ -44,6 +46,10 @@ use Audit: Audit
 with PrintLog { f() }: '1
 { f() }: '1
 f(): '1
+{   with PrintLog, Audit by Log, Debug by Audit { c() }   with PrintLog, Audit by Log { c() }   with PrintLog, Audit by PrintLog, Debug by Tagged, Other by Log { c() }   with Audit by PrintLog { direct() }   with PrintLog, Audit by Log { with Other by Audit { run_hidden(|| (use Other).log("y")) } } }: Debug
+{ c() }: { Audit, Debug }
+c(): { Audit, Debug }
+with PrintLog, Audit by Log { c() }: Debug
 { c() }: { Audit, Debug }
 c(): { Audit, Debug }
 { c() }: { Audit, Debug }

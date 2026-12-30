@@ -1644,7 +1644,7 @@ fn main() {
 }
 
 /// `[effect.with]`: a bound item provides nothing by name. E4301 names the bound item on the way
-/// to the use by name; an item `L by P` that makes no handler cannot be bound (E4105). The helps
+/// to the use by name; one of an effect or a label binds the capability that serves it. The helps
 /// of W4401, E4404 and E5003 bind the capability that provides the effect (`with x = E`), also when
 /// the body of the `with` that provides it uses it by name: the item does not change those uses.
 #[test]
@@ -1684,7 +1684,7 @@ fn main() {
 
 fn bound_labels() {
   with PrimaryDb {
-    with side = Side by Db, db = Side { "#{side.name()} #{db.name()}" }
+    with Side by Db, side = Side, db = Db { "#{side.name()} #{db.name()}" }
   }
 }
 
@@ -1732,6 +1732,91 @@ fn callback_alone() {
     })
   }
 }
+"##,
+        )],
+        "home/main.emel",
+        &mut Typecheck::default(),
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// `[effect.label]`, `[diag.list]`: the messages and the helps of an item `X by S` and of the forms
+/// that are not items: an effect or a label on its own (E2106), a source that does not serve X
+/// (E4203), X written twice (E4204), an X that nothing uses (W4201), a source that an item of the
+/// same with binds (E2101) or that is an effect alias (E4404), and a label as the type of a
+/// capability (E2106).
+#[test]
+fn by_source_diagnostics() {
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r##"effect Log {
+  fn info(msg: String) -> ()
+}
+
+effect Audit of Log
+
+effect Clock {
+  fn now() -> Int
+}
+
+handler Quiet: Log {
+  fn info(msg) { () }
+}
+
+handler Fixed: Clock {
+  fn now() { 0 }
+}
+
+fn log() -> () uses { Log } {
+  l <- Log
+  l.info("a")
+}
+
+fn audit() -> () uses { Audit } {
+  l <- Audit
+  l.info("a")
+}
+
+fn alone() {
+  with Log { log() }
+  with Quiet, Audit { log() }
+  with Async { () }
+}
+
+fn host() {
+  with Async by Quiet { () }
+}
+
+fn wrong(n: Int, clock: use Clock) {
+  with Log by Fixed { log() }
+  with Audit by clock { audit() }
+  with Log by n { log() }
+  with Audit by n { audit() }
+  with Log by Log { log() }
+  with Audit by Audit { audit() }
+}
+
+fn twice(a: use Log) {
+  with Log by a, Log by Quiet { log() }
+}
+
+fn unused(a: use Log) {
+  with Log by a, Audit by a { () }
+}
+
+fn same_with(clock: use Clock) {
+  with a = Quiet, Audit by a { audit() }
+}
+
+fn alias() -> () uses { Audit } {
+  a <- Audit
+  with Log by a { log() }
+}
+
+fn label_type(a: use Audit) { a.info("a") }
+
+fn main() {}
 "##,
         )],
         "home/main.emel",

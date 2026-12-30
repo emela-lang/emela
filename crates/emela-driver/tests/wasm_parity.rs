@@ -467,7 +467,7 @@ effect Log {
 }
 
 effect Audit of Log
-effect Debug of Log default
+effect Debug of Log
 effect AuditA of Log
 effect AuditB of Log
 
@@ -494,12 +494,12 @@ fn a() { (use Log).log("from a") }
 fn b() { (use Log).log("from b") }
 
 fn c() {
-  with Audit { a() }
-  with Debug { b() }
+  with Log by Audit { a() }
+  with Log by Debug { b() }
 }
 
 fn d() {
-  with Audit { a() }
+  with Log by Audit { a() }
 }
 
 fn f() {
@@ -508,7 +508,7 @@ fn f() {
 }
 
 fn direct() {
-  log = use Audit
+  log <- Audit
   _ = List.map(["x", "y"], log.log)
   (use Debug).log("direct debug")
 }
@@ -528,12 +528,12 @@ fn tally() -> (Int, Int) uses { Hits, Misses } {
 }
 
 fn main() {
-  with PrintLog, Audit by AuditLog { c() }
+  with PrintLog, Audit by AuditLog, Debug by Log { c() }
   with PrintLog, Audit by Log, Debug by Tagged() { c() }
-  with PrintLog, AuditA by AuditLog, AuditB by Log { f() }
-  with PrintLog, Audit by AuditLog { direct() }
+  with PrintLog, AuditA by AuditLog, AuditB by Log, Debug by Log { f() }
+  with PrintLog, Audit by AuditLog, Debug by Log { direct() }
   with PrintLog, Audit by AuditLog {
-    with Tagged() { c() }
+    with Debug by Tagged() { c() }
   }
   (_, misses) = State.run(0, || {
     with Misses by State[Int] {

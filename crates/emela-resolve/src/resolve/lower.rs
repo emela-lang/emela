@@ -39,6 +39,7 @@ pub(crate) fn lower_item(resolver: &mut Resolver<'_>, pending: Pending) {
         ignored_type_params: Vec::new(),
         member_label: None,
         effect_aliases: FxHashMap::default(),
+        item_names: Vec::new(),
         alias_receiver: false,
         uses: Vec::new(),
         use_binds: FxHashMap::default(),
@@ -191,6 +192,9 @@ struct Lower<'r, 'a> {
     /// The effect aliases declared in the item (`x <- E`), with the effect and its type
     /// arguments (`[effect.use]`), and both as written.
     effect_aliases: FxHashMap<LocalId, (Res, Vec<TypeId>, SmolStr)>,
+    /// The names that the items of the `with`s being lowered bind, while the items themselves are
+    /// lowered: they are in scope only in the body (E2101, `[effect.with]`).
+    item_names: Vec<SmolStr>,
     /// Set while the base of `x.op` is lowered: a reference to an effect alias is allowed there.
     alias_receiver: bool,
     /// The `use E` expressions of the item, reported at its end (W4401).
@@ -829,7 +833,6 @@ impl Lower<'_, '_> {
             },
             span: self.span(l.syntax().text_range()),
             args: self.type_arg_list(l.base_type_args()),
-            default: l.is_default(),
         });
         Item::Effect(EffectItem {
             type_params,

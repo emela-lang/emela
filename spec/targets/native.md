@@ -68,6 +68,8 @@ The completions of external functions declared as `suspend fn` (`[ext.c-host]`) 
 - Timers are called in order of deadline, and in order of registration for the same deadline. A timer registered inside a callback is called in the next iteration, even if its deadline has passed.
 - Completions from other threads are delivered to fibers in the order they arrive.
 - If there is no fiber that can run, no work waiting for a non-blocking iteration, no registration (timers and file descriptors), and no completion not yet delivered, the launch has stalled. In this case, if there are fibers sleeping on TestClock, the one with the earliest time is woken, as in `[effect.state]`. Otherwise it is global exhaustion (`[dyn.suspend]`).
+- While a host runs a loop of its own inside a callback (`[ext.c-host]`), the event loop makes no iterations of its own. `em_run_ready` makes iterations that do not wait, in the order above. It makes at least one, and returns when no work waits for a non-blocking iteration, or before, after a finite and implementation-defined amount of work. It reads the clock at the start, and the deadlines of the calls of `em_after` after it are based on that value. The launch is not considered stalled before the callback returns.
+- When a callback that `em_run_ready` calls runs a loop of the host in turn, `em_run_ready` does in it all that is ready, including what the outer call has found and not done yet. The outer call goes on after the callback returns, with the value of the clock that was read last.
 - Tasks held by other threads are not by themselves a reason for the launch not to stall. To keep it waiting, the host holds its own registration (`[ext.c-host]`).
 
 ## 16.7.6 Exported functions `[target.native.export]`

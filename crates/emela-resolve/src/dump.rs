@@ -100,6 +100,15 @@ impl Dumper<'_> {
         }
     }
 
+    /// The capability right of `by` (`log`, `self.inner`).
+    fn cap_path(&mut self, value: ExprId) -> String {
+        match &self.program.exprs[value].kind {
+            ExprKind::Path(res) => self.res(*res),
+            ExprKind::Field { base, name } => format!("{}.{}", self.cap_path(*base), name.name),
+            _ => "?".to_owned(),
+        }
+    }
+
     fn res_list(&mut self, items: &[(Res, Span)]) -> String {
         items
             .iter()
@@ -235,9 +244,8 @@ impl Dumper<'_> {
                 let intrinsic = if e.is_intrinsic { " intrinsic" } else { "" };
                 self.line(0, format!("effect {name}{flags}{intrinsic}"));
                 if let Some(label) = &e.label {
-                    let default = if label.default { " default" } else { "" };
                     let base = self.res(label.base);
-                    self.line(1, format!("of {base}{default}"));
+                    self.line(1, format!("of {base}"));
                 }
                 self.type_params(1, &e.type_params);
                 for &op in &e.ops {
@@ -722,7 +730,10 @@ impl Dumper<'_> {
                         let label = format!("{bind}{target}{ty_args}{}", parens(&item.args));
                         match item.by {
                             Some((by, _)) => {
-                                let by = self.supplied(by, item.by_label, &item.by_cap);
+                                let by = match item.by_value {
+                                    Some(value) => self.cap_path(value),
+                                    None => self.supplied(by, item.by_label, &item.by_cap),
+                                };
                                 let by_args = self.ty_args(&item.by_args);
                                 format!("{label} by {by}{by_args}{}", parens(&item.by_init_args))
                             }

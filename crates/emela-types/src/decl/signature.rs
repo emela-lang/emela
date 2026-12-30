@@ -64,9 +64,6 @@ pub struct Signatures {
     /// Label → the effect it stands for (`effect AuditLog of Console`, issue #255). Labels whose
     /// base cannot be used (E4201) are absent.
     label_bases: ArenaMap<DefId, Tag>,
-    /// Effect → its labels declared `default`, in definition order. A `with` providing the effect
-    /// also provides them (issue #255).
-    default_labels: ArenaMap<DefId, Vec<DefId>>,
 }
 
 impl Signatures {
@@ -77,7 +74,6 @@ impl Signatures {
             layer_params: ArenaMap::default(),
             handler_effects: ArenaMap::default(),
             label_bases: ArenaMap::default(),
-            default_labels: ArenaMap::default(),
         }
     }
 
@@ -140,16 +136,6 @@ impl Signatures {
     /// The effect whose operations a capability of `tag` has: the base for a label, else `tag`.
     pub fn base_of<'a>(&'a self, tag: &'a Tag) -> &'a Tag {
         self.label_base(tag.def).unwrap_or(tag)
-    }
-
-    /// The labels of `effect` (with its type arguments) declared `default`.
-    pub fn default_labels<'a>(&'a self, effect: &'a Tag) -> impl Iterator<Item = DefId> + 'a {
-        self.default_labels
-            .get(effect.def)
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(move |&l| self.label_base(l) == Some(effect))
     }
 
     pub fn insert(&mut self, def: DefId, signature: Signature) {
@@ -238,14 +224,6 @@ impl Signatures {
                     if let Some(label) = &item.label
                         && let Some(base) = label_base(program, ty_table, def, label, diags)
                     {
-                        if label.default {
-                            match sigs.default_labels.get_mut(base.def) {
-                                Some(labels) => labels.push(def),
-                                None => {
-                                    sigs.default_labels.insert(base.def, vec![def]);
-                                }
-                            }
-                        }
                         sigs.label_bases.insert(def, base);
                     }
                     None

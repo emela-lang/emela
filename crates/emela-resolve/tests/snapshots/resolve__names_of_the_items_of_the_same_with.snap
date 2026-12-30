@@ -1,0 +1,10 @@
+---
+source: crates/emela-resolve/tests/resolve.rs
+expression: "diagnostics(..)"
+---
+error src/main.emel@238..241 `log`: undefined value `log`
+error src/main.emel@265..268 `log`: undefined value `log`
+error src/main.emel@336..339 `log`: undefined value `log`
+error src/main.emel@404..407 `log`: undefined value `log`
+error src/main.emel@410..413 `log`: undefined value `log`
+error src/main.emel@584..588 `logs`: undefined value `logs`

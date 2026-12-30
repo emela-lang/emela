@@ -130,8 +130,9 @@ pub(crate) struct Resolver<'a> {
     prelude: [FxHashMap<SmolStr, DefId>; 3],
     /// Trait functions and effect operations, looked up by name.
     members: FxHashMap<DefId, Vec<DefId>>,
-    /// Effects declared as labels (`effect AuditLog of Console`, issue #255).
-    labels: FxHashSet<DefId>,
+    /// Effects declared as labels (`effect AuditLog of Console`, `[effect.label]`), with the
+    /// underlying effect as written.
+    labels: FxHashMap<DefId, SmolStr>,
     /// The inner handlers of each handler, with their constructors, in declaration order
     /// (`[effect.handler]`).
     inner_handlers: FxHashMap<DefId, Vec<(DefId, Option<DefId>)>>,
@@ -254,7 +255,7 @@ impl<'a> Resolver<'a> {
             scopes: ArenaMap::default(),
             prelude,
             members,
-            labels: FxHashSet::default(),
+            labels: FxHashMap::default(),
             inner_handlers: FxHashMap::default(),
             variants,
             diagnostics: Vec::new(),
@@ -657,8 +658,11 @@ impl<'a> Resolver<'a> {
                     self.variants.insert(def, children.clone());
                 }
                 ast::Item::Effect(it) => {
-                    if it.label().is_some() {
-                        self.labels.insert(def);
+                    if let Some(label) = it.label() {
+                        let path = label.base().map(|p| p.syntax().text().to_string());
+                        let args = label.base_type_args().map(|l| l.text().to_string());
+                        self.labels
+                            .insert(def, path.into_iter().chain(args).collect());
                     }
                     let names = it.ops().filter_map(|op| op.name());
                     children = self.define_members(module, def, DefKind::Op, names);
@@ -1468,7 +1472,27 @@ impl<'a> Resolver<'a> {
 
     /// Whether `effect` is declared as a label ([`Resolver::labels`]).
     pub(crate) fn is_label(&self, effect: DefId) -> bool {
-        self.labels.contains(&effect)
+        self.labels.contains_key(&effect)
+    }
+
+    /// The underlying effect of the label `effect` as written in its declaration (`State[Int]`).
+    pub(crate) fn label_base_text(&self, effect: DefId) -> Option<SmolStr> {
+        self.labels.get(&effect).cloned()
+    }
+
+    /// Whether only the host provides `effect` ([`Program::is_provided_by_host`]), with the kind
+    /// that messages call it: `host effect`, `host kind`, or `effect` for External.
+    pub(crate) fn host_provided(&self, effect: DefId) -> Option<&'static str> {
+        let program = &self.program;
+        program.is_provided_by_host(effect).then(|| {
+            if program.is_host_kind(effect) {
+                "host kind"
+            } else if program.is_host_effect(effect) {
+                "host effect"
+            } else {
+                DefKind::Effect.describe()
+            }
+        })
     }
 
     /// The inner handlers of `handler` and their constructors ([`Resolver::inner_handlers`]).

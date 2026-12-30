@@ -205,12 +205,12 @@ pub const HANDLER_ARGS_UNKNOWN: &str = "E4107";
 /// it has to have.
 pub const ITEM_WITHOUT_PARENS: &str = "E4108";
 
-// E42xx: effect labels
+// E42xx: effect labels and the items `X by S`
 pub const LABEL_BASE: &str = "E4201";
-pub const NOT_A_LABEL: &str = "E4202";
-pub const LABEL_MISMATCH: &str = "E4203";
-pub const LABEL_PROVIDED_TWICE: &str = "E4204";
-pub const UNUSED_LABEL_PROVIDER: &str = "W4201";
+// E4202 is retired (`[diag.list]`): an effect that is not a label, in an item of a `with`.
+pub const SOURCE_MISMATCH: &str = "E4203";
+pub const PROVIDED_TWICE: &str = "E4204";
+pub const UNUSED_PROVIDER: &str = "W4201";
 
 // E43xx: R, Immediate, Pure and suspension
 /// The R of a body or of a function value is not included in the R that the declaration,

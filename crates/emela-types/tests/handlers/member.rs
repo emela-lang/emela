@@ -382,7 +382,7 @@ fn closing_local(s: use Slow) -> () {
 /// An item without a name that opens a handler member provides effects(M) by name in the body
 /// (`[effect.with]`, `[type.rules]`): `(Re ∖ effects(M)) ∪ { E } ∪ Ra`, with `{ c }` for
 /// `c.M(a)` and `{ L }` for `L.M(a)` through a label. Both effects of a member of several
-/// effects are provided, and so is a label of effects(M) declared `default` (`[effect.label]`).
+/// effects are provided, and no label of them (`[effect.label]`).
 /// The E of the init of M is the E of the `with`.
 #[test]
 fn member_items_without_a_name() {
@@ -401,7 +401,7 @@ effect Db {
 
 effect Audit of Files
 
-effect Traced of ReadFile default
+effect Traced of ReadFile
 
 fn first() -> Int uses { ReadFile } {
   file <- ReadFile
@@ -434,7 +434,7 @@ fn several() {
   }
 }
 
-fn with_default() {
+fn not_the_label() {
   with Files.Open("a") { first() + traced() }
 }
 
@@ -515,12 +515,11 @@ fn label_used() -> Int fails Missing uses { Files } {
 "#));
 }
 
-/// `L by F.M(a)` and `L by c.M(a)` open M and plug the handler opened into L
-/// (`[effect.label]`, `[type.rules]`): the item provides only L, not effects(M) nor their labels
-/// declared `default`, and requires F or c. E4203 when
-/// effects(M) does not contain the underlying effect of L, E4204 for `by` written twice for L,
-/// W4201 when L is never used. `x = L by F.M(a)` binds x to a capability of L and provides
-/// nothing by name. A member with parameters written without arguments is E4104, without a name
+/// `X by F.M(a)` and `X by c.M(a)` open M and serve X with the handler opened
+/// (`[effect.label]`, `[type.rules]`): the item provides only X, an effect or a label, not
+/// effects(M), and requires F or c. E4203 when
+/// effects(M) does not contain the effect of X, E4204 for `by` written twice for X,
+/// W4201 when X is never used. A member with parameters written without arguments is E4104, without a name
 /// and on the right of `by`.
 #[test]
 fn member_items_right_of_by() {
@@ -541,7 +540,7 @@ effect Source of ReadFile
 
 effect Reads of Query
 
-effect Traced of ReadFile default
+effect Traced of ReadFile
 
 fn copy() -> Int uses { Source } {
   file <- Source
@@ -572,8 +571,17 @@ fn of_several() {
   }
 }
 
-fn named() {
-  with s = Source by Files.Open("a") { s.read(1) + copy() }
+fn the_effect_itself(fs: use Files) {
+  with ReadFile by fs.Open("a") { first() + copy() }
+}
+
+fn one_of_several() {
+  with Execute by Db.Lock("a") {
+    execute <- Execute
+    execute.execute("b")
+    query <- Query
+    query.query("c")
+  }
 }
 
 fn mismatch() {
@@ -593,7 +601,7 @@ fn traced() -> Int uses { Traced } {
   file.read(1)
 }
 
-fn no_default() {
+fn not_another_label() {
   with Source by Files.Open("a") { copy() + traced() }
 }
 
@@ -636,7 +644,7 @@ fn by_effect() {
 }
 
 fn named() {
-  with l = IntLog by Store.Logger() { l.put(1) }
+  with l = Store.Logger() { l.put(1) }
 }
 
 fn without_a_name() {

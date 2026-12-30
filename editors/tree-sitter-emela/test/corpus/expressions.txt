@@ -709,11 +709,11 @@ fn f(db_url: String) {
                 (identifier)
                 (identifier)))))
         (with_item
+          (type_reference
+            (type_identifier))
           (supply
             (type_reference
-              (type_identifier)))
-          (type_reference
-            (type_identifier)))
+              (type_identifier))))
         (block
           (call_expression
             (identifier)
