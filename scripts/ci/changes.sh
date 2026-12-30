@@ -78,6 +78,6 @@ echo "base=$(git rev-parse "$base")" >> "$out"
 # The specification, the tool that checks it, and the compiler that builds the tool (mise.toml).
 flag spec '^(spec/|tools/spec/|scripts/spec(\.cmd)?$|mise\.toml$|\.github/workflows/ci-spec\.yml$)'
 # The tree-sitter grammar, its editor queries, and the Emela files it must parse.
-flag grammar '^editors/(tree-sitter-emela|zed|nvim)/|\.emel$'
+flag grammar '^editors/(tree-sitter-emela|zed|nvim)/|\.emelx?$'
 # The flake and what it packages.
 flag nix '^(nix/|flake\.(nix|lock)$|rust-toolchain\.toml$)'

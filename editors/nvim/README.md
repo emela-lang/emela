@@ -7,8 +7,8 @@ the same files work in Vim 9 and Neovim. In Neovim, the tree-sitter parser in
 - `ftdetect/emela.vim`: `*.emel` is the `emela` filetype
 - `syntax/emela.vim`: highlighting
 - `syntax/emelx.vim`, `ftplugin/emelx.vim`: `*.emelx`, Emela with markup (the experimental feature
-  `markup`), is the `emelx` filetype: the same as `emela`, and tags are highlighted. It does not use
-  tree-sitter. In the examples below, write `{ "emela", "emelx" }` for `"emela"` to have both
+  `markup`), is the `emelx` filetype: the same as `emela`, and tags are highlighted. It uses the same
+  tree-sitter parser, `emela`
 - `ftplugin/emela.vim`: `#` comments, two-space indentation as `emela fmt` writes it, and `gf` on
   a module path (`Http.Client` opens `src/http/client.emel`)
 - `plugin/emela.vim`: in Neovim, underlines capability values reported by the language server
@@ -25,11 +25,11 @@ Point `dir` at this directory in a local checkout:
 {
   dir = "~/src/emela/editors/nvim",
   name = "emela.vim",
-  ft = "emela",
+  ft = { "emela", "emelx" },
 }
 ```
 
-With `ft = "emela"` the plugin loads on the first `.emel` buffer; lazy.nvim reads `ftdetect/`
+With `ft` the plugin loads on the first `.emel` or `.emelx` buffer; lazy.nvim reads `ftdetect/`
 up front, so detection works before that.
 
 ### By hand
@@ -54,7 +54,8 @@ this directory into `~/.vim/pack/emela/start/`.
 ## Tree-sitter (Neovim)
 
 `ftplugin/emela.vim` starts tree-sitter highlighting (`vim.treesitter.start()`) when Neovim finds
-a parser named `emela`, and syntax/emela.vim stays off for that buffer. Without the parser,
+a parser named `emela`, and syntax/emela.vim stays off for that buffer. `ftplugin/emelx.vim` does
+the same for `.emelx` files with the same parser. Without the parser,
 nothing changes. To keep the Vim syntax even with the parser installed:
 
 ```lua
@@ -102,7 +103,7 @@ The queries also provide folds, indentation (nvim-treesitter's `indentexpr`) and
 
 ```lua
 vim.api.nvim_create_autocmd("FileType", {
-  pattern = "emela",
+  pattern = { "emela", "emelx" },
   callback = function()
     vim.wo.foldexpr = "v:lua.vim.treesitter.foldexpr()"
     vim.wo.foldmethod = "expr"
@@ -117,7 +118,8 @@ The highlight captures follow nvim-treesitter (`@keyword.function`, `@type.defin
 `@constructor`, `@module`, `@variable.member` and so on), so a color scheme that supports
 nvim-treesitter colors Emela without changes. A type name in an expression is `@constructor`
 (`None`, `NotFound(id:)`) unless it is on the left of `.`, where it is `@module` (`List.map`).
-`True` and `False` are `@boolean`.
+`True` and `False` are `@boolean`. In markup, the name of an element is `@tag`, that of an attribute
+`@tag.attribute`, and the angle brackets are `@tag.delimiter`.
 
 ## Highlight groups
 
@@ -167,11 +169,11 @@ where it is bound and wherever it is used, including inside closures. Which name
 capability is only known after name resolution and type checking, so this needs `emela lsp`;
 the regex-based syntax file cannot tell. Vim gets no underline.
 
-Start the server for `.emel` buffers:
+Start the server for `.emel` and `.emelx` buffers:
 
 ```lua
 vim.api.nvim_create_autocmd("FileType", {
-  pattern = "emela",
+  pattern = { "emela", "emelx" },
   callback = function(args)
     vim.lsp.start({
       name = "emela",
@@ -215,5 +217,5 @@ It also checks the links of the declaration keywords and, in Neovim, the capabil
 The semantic tokens themselves are tested in `crates/emela-lsp/tests/server.rs`.
 
 `treesitter` builds the parser with the tree-sitter CLI into a temporary directory, checks the
-capture at chosen positions of `test/fixture.emel`, and checks that every Emela file the compiler
+capture at chosen positions of `test/fixture.emel` and `test/fixture.emelx`, and checks that every Emela file the compiler
 accepts parses without errors.
