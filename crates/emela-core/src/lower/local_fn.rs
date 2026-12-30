@@ -4,7 +4,9 @@
 //! the enclosing scopes becomes leading parameters:
 //!
 //! the HIR locals of the enclosing scopes that the body refers to (its captures), in the order of
-//! their first reference, and the captures of the local fns the body refers to. The `with`s that
+//! their first reference, and the captures of the local fns the body refers to. When the body, or a
+//! local fn it refers to, passes `self` as the capability of the handler around it
+//! (`[effect.handler]`), that capability follows them. The `with`s that
 //! enclose the declaration provide nothing to the body: the side that calls the local fn passes
 //! its R in the evidence table (`[effect.with]`).
 //!
@@ -36,6 +38,8 @@ pub(super) struct Lifted {
     f: FnId,
     /// The HIR locals of the enclosing scopes whose values are passed first, in this order.
     captures: Vec<LocalId>,
+    /// Whether the capability of the handler around it ([`Lowerer::self_cap`]) follows them.
+    takes_self: bool,
     ty_args: Vec<TypeId>,
     call: Call,
     takes_ev: bool,
@@ -51,6 +55,11 @@ impl Lowerer<'_> {
         };
         let mut captures = Vec::new();
         self.captures(f.body, &mut captures, &mut FxHashSet::default());
+        let self_cap = match &self.self_cap {
+            Some((def, _)) if self.passes_self(f.body) => Some(*def),
+            _ => None,
+        };
+        let self_cap = self_cap.and_then(|def| Some((def, self.handler_tables(def)?.1)));
         let (type_params, set_params) = self.enclosing_type_params();
         let ty_args = self.enclosing_ty_args(type_params, &set_params);
         // Called directly by its name, as a top-level fn is: it takes the table only when its R
@@ -76,6 +85,7 @@ impl Lowerer<'_> {
             Lifted {
                 f: id,
                 captures: captures.clone(),
+                takes_self: self_cap.is_some(),
                 ty_args,
                 call,
                 takes_ev,
@@ -93,6 +103,12 @@ impl Lowerer<'_> {
             params.push(p);
             outer_locals.push((l, outer));
             self.locals.insert(l, p);
+        }
+        let outer_self = self.self_cap.clone();
+        if let Some((def, ty)) = self_cap {
+            let p = self.module.local("self", ty);
+            params.push(p);
+            self.self_cap = Some((def, Expr::Var(p)));
         }
         let outer_bound = std::mem::take(&mut self.bound);
         params.extend(f.sig.params.iter().map(|p| self.local(p.local)));
@@ -113,6 +129,7 @@ impl Lowerer<'_> {
         self.fn_origin = outer_origin;
         self.ev = outer_ev;
         self.bound = outer_bound;
+        self.self_cap = outer_self;
         for (l, outer) in outer_locals {
             self.locals.insert(l, outer);
         }
@@ -188,11 +205,26 @@ impl Lowerer<'_> {
 
     /// The values of the captures of `lifted`, at a call in its scope.
     fn capture_args(&self, lifted: &Lifted) -> Vec<Expr> {
-        lifted
-            .captures
-            .iter()
-            .map(|&l| Expr::Var(self.locals[l]))
-            .collect()
+        let captures = lifted.captures.iter();
+        let mut args: Vec<Expr> = captures.map(|&l| Expr::Var(self.locals[l])).collect();
+        if lifted.takes_self {
+            let (_, value) = self.self_cap.as_ref().expect("a call inside the handler");
+            args.push(value.clone());
+        }
+        args
+    }
+
+    /// Whether `expr` passes `self` as the capability of the handler around it, itself or in a
+    /// lifted local fn it refers to.
+    fn passes_self(&self, expr: ExprId) -> bool {
+        let hir = self.hir;
+        self.types.self_caps.contains(&expr)
+            || matches!(hir.exprs[expr].kind, ExprKind::Path(Res::Local(l))
+                if self.local_fns.get(l).is_some_and(|lifted| lifted.takes_self))
+            || hir
+                .child_exprs(expr)
+                .into_iter()
+                .any(|e| self.passes_self(e))
     }
 
     /// The body of a function or lambda that takes the evidence table `p`: the table its caller

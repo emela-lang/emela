@@ -1,0 +1,106 @@
+# experimental: dyn-handler
+# `self` passed as the capability of the handler (`[effect.handler]`) in a local fn (`[fn.local]`) of
+# an operation and of a release: by itself, through another local fn, in a local fn used as a value,
+# and in one that calls itself.
+effect Logger {
+  fn info(msg: String) -> ()
+  fn both(msg: String) -> ()
+  fn nested(msg: String) -> ()
+  fn value(msg: String) -> ()
+  fn times(msg: String, n: Int) -> Int
+}
+
+fn twice(log: use Logger, msg: String) -> () {
+  log.info(msg)
+  log.info(msg)
+}
+
+fn apply(f: fn(String) -> (), msg: String) -> () { f(msg) }
+
+handler Fields(mark: String): Logger {
+  init(mark: String) { Self(mark:) }
+  release {
+    fn bye() { twice(self, "bye") }
+    fn all() {
+      twice(self, "release")
+      bye()
+    }
+    all()
+  }
+  fn info(msg) {
+    _ = dbg("#{self.mark} #{msg}")
+  }
+  fn both(msg) {
+    fn f() { twice(self, msg) }
+    f()
+  }
+  fn nested(msg) {
+    fn inner(m: String) { twice(self, "#{self.mark}#{m}") }
+    fn outer() { inner(msg) }
+    outer()
+  }
+  fn value(msg) {
+    fn f(m: String) { twice(self, m) }
+    apply(f, msg)
+  }
+  fn times(msg, n) {
+    fn go(i: Int) -> Int {
+      if i == n {
+        i
+      } else {
+        twice(self, "#{msg}#{i}")
+        go(i + 1)
+      }
+    }
+    go(0)
+  }
+}
+
+dyn handler Captured(mark: String) -> Logger {
+  suffix = "!"
+  provide {
+    release {
+      fn all() { twice(self, "release") }
+      all()
+    }
+    fn info(msg) {
+      _ = dbg("#{mark} #{msg}#{suffix}")
+    }
+    fn both(msg) {
+      fn f() { twice(self, msg) }
+      f()
+    }
+    fn nested(msg) {
+      fn inner(m: String) { twice(self, "#{mark}#{m}") }
+      fn outer() { inner(msg) }
+      outer()
+    }
+    fn value(msg) {
+      fn f(m: String) { twice(self, m) }
+      apply(f, msg)
+    }
+    fn times(msg, n) {
+      fn go(i: Int) -> Int {
+        if i == n {
+          i
+        } else {
+          twice(self, "#{msg}#{i}")
+          go(i + 1)
+        }
+      }
+      go(0)
+    }
+  }
+}
+
+fn use_all(log: use Logger) -> () {
+  log.both("both")
+  log.nested("nested")
+  log.value("value")
+  _ = dbg(log.times("times", 2))
+}
+
+fn main() {
+  with log = Fields(mark: "a") { use_all(log) }
+  with log = Captured("b") { use_all(log) }
+}
