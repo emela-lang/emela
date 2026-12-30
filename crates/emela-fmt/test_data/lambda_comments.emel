@@ -1,0 +1,13 @@
+fn call(f: fn() -> Int) -> Int { f() }
+
+@test
+fn invokes() {
+  assert call(| # zero arguments
+  | 42) == 42
+}
+
+fn score() -> Int {
+  total = fn(n, # first
+    m) { n + m }
+  total(2, 5)
+}
