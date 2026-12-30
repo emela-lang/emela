@@ -175,7 +175,9 @@ em_ref em_alloc_slow(const em_desc *desc, size_t nslots) {
     em_bins[slots] = o->hdr.u.next;
     EM_UNPOISON(o, slots);
   } else {
-    o = malloc(sizeof(em_hdr) + slots * sizeof(em_word));
+    /* `slots` need not start right after the header: on ABIs where `em_word` is
+     * 8-aligned but pointers are 4 bytes, it is padded past `sizeof(em_hdr)`. */
+    o = malloc(offsetof(em_obj, slots) + slots * sizeof(em_word));
     if (o == NULL) em_out_of_memory();
   }
   o->hdr.u.h.rc = 1;
@@ -522,7 +524,7 @@ em_ref em_string_concat_owned(const em_ref *parts, size_t n) {
     em_drop(a);
     return s;
   }
-  size_t fixed = sizeof(em_hdr) + sizeof(em_word) + 1;
+  size_t fixed = offsetof(em_obj, slots) + sizeof(em_word) + 1;
   if (EM_USABLE_SIZE(a) < fixed + total) {
     a = realloc(a, fixed + (total > 2 * na ? total : 2 * na));
     if (a == NULL) em_out_of_memory();
