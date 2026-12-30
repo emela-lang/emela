@@ -656,7 +656,7 @@ impl Lower<'_, '_> {
             };
             let span = self.span(range);
             let name = format!(
-                "{}${}",
+                "{}.{}$default",
                 self.r.def(owner).name,
                 self.r.local(param.local).name
             );

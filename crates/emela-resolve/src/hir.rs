@@ -1158,9 +1158,12 @@ pub struct Program {
     ///
     /// Each value is the body of a fn of its own without parameters, whose E and R are empty. It
     /// has the type parameters of the fn it belongs to (the same definitions), so a call that
-    /// leaves the parameter out calls it with the type arguments of that call. The fn is named
-    /// `connect$port`, which no source can write, has no span, and is in no scope nor in
-    /// [`ModuleItems::items`].
+    /// leaves the parameter out calls it with the type arguments of that call. The fn has no span,
+    /// and is in no scope nor in [`ModuleItems::items`].
+    ///
+    /// It is named `connect.port$default`. Lowering makes names by adding `$` and a word to the name
+    /// of a fn (a local fn, a copy that suspends), and no fn is named `connect.port`, so none of them
+    /// is the same.
     ///
     /// A call has only the arguments written: type inference leaves the place of the others empty,
     /// and lowering calls these fns there.

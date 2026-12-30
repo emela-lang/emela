@@ -1508,7 +1508,14 @@ impl<'a> Lowerer<'a> {
             }
             _ => name,
         };
-        let location = self.hir.defs[def].span.and_then(|s| self.source_line(s));
+        // A default value is under its fn, as a local fn is (`Main.connect.port`).
+        let hir = self.hir;
+        let mut defaults = hir.defaults_of(hir.default_owner(def)).iter();
+        let (name, span) = match defaults.find(|d| d.def == def) {
+            Some(default) => (name.trim_end_matches("$default"), Some(default.span)),
+            None => (name.as_str(), hir.defs[def].span),
+        };
+        let location = span.and_then(|s| self.source_line(s));
         Arc::new(Origin {
             path: name.replace(": ", "."),
             location,
