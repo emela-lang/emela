@@ -1734,3 +1734,274 @@ fn top_level() -> Int {
 }
 "#));
 }
+
+const FILES: &str = r#"
+import Std.State
+import Std.State.{State}
+import Std.Task.{Spawn, Tasks}
+import Std.Http
+import Std.Http.Request.{Request}
+import Std.Http.Response
+import Std.Http.Response.{Response}
+
+enum Handle uses Files {
+  Handle(id: Int)
+}
+
+effect Files {
+  fn open() -> Handle
+}
+
+handler FakeFiles(n: Int): Files {
+  init(n: Int) { Self(n:) }
+
+  fn open() { Handle(id: self.n) }
+}
+
+type Pair[A](left: A, right: Int)
+
+type Maker(make: fn() -> Handle uses { Files })
+
+fn opened() -> Handle uses { Files } {
+  fs <- Files
+  fs.open()
+}
+
+fn count() -> Int uses { Files } {
+  Handle(id:) = opened()
+  id
+}
+
+fn go[A, R](job: fn() -> A uses { Files, R }) -> A uses { R } {
+  with FakeFiles(n: 2) { job() }
+}
+"#;
+
+/// A function that writes E out in the R of a parameter and does not have E in its own R provides E
+/// by name to the function passed there, whose result type does not contain the name E
+/// (`[effect.escape]`), however that function is written (#1682).
+#[test]
+fn results_that_name_a_provided_effect() {
+    insta::assert_snapshot!(render_bodies(&format!(
+        "{FILES}{}",
+        r#"
+type Runner(n: Int)
+
+fn run[A, R](r: Runner, job: fn() -> A uses { Files, R }) -> A uses { R } {
+  _ = r
+  with FakeFiles(n: 2) { job() }
+}
+
+fn called_in_a_closure() {
+  _ = go(|| opened())
+  ()
+}
+
+fn top_level_fn() {
+  _ = go(opened)
+  ()
+}
+
+fn bound_closure() {
+  f = || opened()
+  _ = go(f)
+  ()
+}
+
+fn effect_alias() {
+  _ = go(|| {
+    fs <- Files
+    fs.open()
+  })
+  ()
+}
+
+fn operation() uses { Files } {
+  fs <- Files
+  f = fs.open
+  _ = go(f)
+  ()
+}
+
+fn local_fn() {
+  fn f() -> Handle uses { Files } { opened() }
+  _ = go(f)
+  ()
+}
+
+fn method_call() {
+  _ = Runner(1).run(opened)
+  ()
+}
+
+fn piped() {
+  _ = opened |> go
+  _ = opened |> go()
+  ()
+}
+
+fn labelled() {
+  _ = go(job: opened)
+  ()
+}
+
+fn in_branches(b: Bool) {
+  f = || opened()
+  _ = go(if b { opened } else { f })
+  ()
+}
+
+fn in_an_option() {
+  f = || Some(opened())
+  _ = go(f)
+  ()
+}
+
+fn in_a_type() {
+  f = || Pair(left: opened(), right: 1)
+  _ = go(f)
+  ()
+}
+
+fn in_a_function_type() {
+  f = || opened
+  _ = go(f)
+  ()
+}
+
+fn inside_another_provider() {
+  with FakeFiles(n: 1) {
+    f = opened
+    _ = go(opened)
+    _ = go(f)
+    _ = go(|| f())
+    ()
+  }
+}
+
+fn made_outside_the_call() uses { Files } {
+  h = opened()
+  _ = go(|| h)
+  with FakeFiles(n: 1) {
+    k = opened()
+    f = || k
+    _ = go(f)
+    ()
+  }
+}
+
+fn local_provider() {
+  fn give(job: fn() -> Handle uses { Files }) -> Int uses {} {
+    with FakeFiles(n: 2) {
+      Handle(id:) = job()
+      id
+    }
+  }
+  _ = give(opened)
+  ()
+}
+
+type Seen(n: Int) uses State
+
+fn seen() -> Seen uses { State[Int] } { panic("no") }
+
+fn state_run() {
+  _ = State.run(1, seen)
+  ()
+}
+
+type Job(n: Int) uses Spawn
+
+fn job() -> Job uses { Spawn[{}, {}] } { panic("no") }
+
+fn launch[A](app: fn() -> A uses { Spawn[{}, {}] }) -> A uses {} { panic("no") }
+
+fn background() {
+  _ = launch(job)
+  ()
+}
+"#
+    )));
+}
+
+/// Where the result type does not have the name, or the callee does not provide the effect, there
+/// is no E4405 (`[effect.escape]`): the parameter does not write the effect out, or the R of the
+/// callee has it.
+#[test]
+fn results_that_may_name_an_effect() {
+    insta::assert_snapshot!(render_bodies(&format!(
+        "{FILES}{}",
+        r#"
+fn plain_result() -> Int { go(count) }
+
+fn bound_plain_result() -> Int {
+  f = || count()
+  go(f)
+}
+
+fn uses_only() -> Int uses { Files } {
+  f = || count
+  go(f)()
+}
+
+fn hidden(job: fn() -> Handle) -> Handle { job() }
+
+fn hidden_set() -> Int uses { Files } {
+  _ = hidden(opened)
+  _ = hidden(|| opened())
+  1
+}
+
+fn variable[A, R](job: fn() -> A uses { R }) -> A uses { R } { job() }
+
+fn set_variable() -> Int uses { Files } {
+  _ = variable(opened)
+  1
+}
+
+fn has_it[A](job: fn() -> A uses { Files }) -> A uses { Files } { job() }
+
+fn callee_has_the_effect() -> Int uses { Files } {
+  _ = has_it(opened)
+  _ = has_it(|| opened())
+  _ = opened |> has_it
+  1
+}
+
+fn callee_with_inferred_r() -> Int uses { Files } {
+  fn apply(job: fn() -> Handle uses { Files }) { job() }
+  _ = apply(opened)
+  again = |job: fn() -> Handle uses { Files }| job()
+  _ = again(opened)
+  1
+}
+
+fn hello(request: Request) -> Response {
+  _ = request
+  Response.new(200, "hello")
+}
+
+fn service(incoming: Http.Incoming) -> Http.Outgoing uses { Async, ProcessHost } {
+  Http.serve(hello, incoming)
+}
+
+fn in_state() -> Int {
+  (n, _) = State.run(1, bump)
+  n
+}
+
+fn bump() -> Int uses { State[Int] } {
+  st <- State[Int]
+  st.get()
+}
+
+fn constructor() -> Maker { Maker(make: opened) }
+
+fn in_a_group(tasks: use Tasks[{}, { Files }]) -> () uses { Files } {
+  _ = tasks.start(opened)
+  _ = tasks.start(|| opened())
+  ()
+}
+"#
+    )));
+}

@@ -380,11 +380,14 @@ pub(crate) struct BodyInfer<'a> {
     /// the effects they provide by name. `None` marks the body of an anonymous function or a local
     /// fn, whose R the withs around it do not provide (`[effect.with]`).
     name_providers: Vec<Option<(ExprId, Vec<Tag>)>>,
-    /// The R of the function being called, for the arguments checked next ([`Self::check_args`]).
-    callee_uses: Option<Row>,
+    /// The function being called, for the arguments checked next ([`Self::check_args`]).
+    callee: Option<args::Callee>,
     /// The effects that the function being called provides by name to the lambda checked next
     /// (`[effect.escape]`).
     provided_to_lambda: Option<Vec<Tag>>,
+    /// The arguments that a function may provide an effect to by name, for E4405 about their
+    /// result types once the sets are solved ([`Self::check_provided_results`]).
+    provisions: Vec<args::Provision>,
     /// `with` expressions → the items that open handler members, with the types of opening them.
     with_members: SparseMap<ExprId, Vec<(usize, crate::ty::FnTy)>>,
     /// Method calls (the `Field` callee) → the fn or trait function called (`[type.rules]`).
@@ -611,8 +614,9 @@ impl<'a> BodyInfer<'a> {
             member_callees: FxHashSet::default(),
             member_bound: FxHashSet::default(),
             name_providers: Vec::new(),
-            callee_uses: None,
+            callee: None,
             provided_to_lambda: None,
+            provisions: Vec::new(),
             with_members: SparseMap::new(),
             methods: SparseMap::new(),
             withs: Vec::new(),

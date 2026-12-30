@@ -1,0 +1,38 @@
+---
+source: crates/emela-types/tests/capabilities.rs
+expression: "render_bodies(&format!(\"{FILES}{}\",\nr#\"\nfn plain_result() -> Int { go(count) }\n\nfn bound_plain_result() -> Int {\n  f = || count()\n  go(f)\n}\n\nfn uses_only() -> Int uses { Files } {\n  f = || count\n  go(f)()\n}\n\nfn hidden(job: fn() -> Handle) -> Handle { job() }\n\nfn hidden_set() -> Int uses { Files } {\n  _ = hidden(opened)\n  _ = hidden(|| opened())\n  1\n}\n\nfn variable[A, R](job: fn() -> A uses { R }) -> A uses { R } { job() }\n\nfn set_variable() -> Int uses { Files } {\n  _ = variable(opened)\n  1\n}\n\nfn has_it[A](job: fn() -> A uses { Files }) -> A uses { Files } { job() }\n\nfn callee_has_the_effect() -> Int uses { Files } {\n  _ = has_it(opened)\n  _ = has_it(|| opened())\n  _ = opened |> has_it\n  1\n}\n\nfn callee_with_inferred_r() -> Int uses { Files } {\n  fn apply(job: fn() -> Handle uses { Files }) { job() }\n  _ = apply(opened)\n  again = |job: fn() -> Handle uses { Files }| job()\n  _ = again(opened)\n  1\n}\n\nfn hello(request: Request) -> Response {\n  _ = request\n  Response.new(200, \"hello\")\n}\n\nfn service(incoming: Http.Incoming) -> Http.Outgoing uses { Async, ProcessHost } {\n  Http.serve(hello, incoming)\n}\n\nfn in_state() -> Int {\n  (n, _) = State.run(1, bump)\n  n\n}\n\nfn bump() -> Int uses { State[Int] } {\n  st <- State[Int]\n  st.get()\n}\n\nfn constructor() -> Maker { Maker(make: opened) }\n\nfn in_a_group(tasks: use Tasks[{}, { Files }]) -> () uses { Files } {\n  _ = tasks.start(opened)\n  _ = tasks.start(|| opened())\n  ()\n}\n\"#))"
+---
+opened: fn() -> Handle uses { Files }
+count: fn() -> Int uses { Files }
+  id: Int
+go: ∀ A, R, E(job). fn(fn() -> A fails E(job) uses { Files, R }) -> A fails E(job) uses { R }
+  job: fn() -> '0 fails '2 uses { Files, '1 }
+plain_result: fn() -> Int
+bound_plain_result: fn() -> Int
+  f: fn() -> Int uses { Files }
+uses_only: fn() -> Int uses { Files }
+  f: fn() -> fn() -> Int uses { Files }
+hidden: ∀ E(job), R(job). fn(fn() -> Handle fails E(job) uses { R(job) }) -> Handle fails E(job) uses { R(job) }
+  job: fn() -> Handle fails '0 uses { '1 }
+hidden_set: fn() -> Int uses { Files }
+variable: ∀ A, R, E(job). fn(fn() -> A fails E(job) uses { R }) -> A fails E(job) uses { R }
+  job: fn() -> '0 fails '2 uses { '1 }
+set_variable: fn() -> Int uses { Files }
+has_it: ∀ A, E(job). fn(fn() -> A fails E(job) uses { Files }) -> A fails E(job) uses { Files }
+  job: fn() -> '0 fails '1 uses { Files }
+callee_has_the_effect: fn() -> Int uses { Files }
+callee_with_inferred_r: fn() -> Int uses { Files }
+  apply: fn(fn() -> Handle fails {} uses { Files }) -> Handle uses { Files }
+  job: fn() -> Handle uses { Files }
+  job: fn() -> Handle uses { Files }
+  again: fn(fn() -> Handle fails {} uses { Files }) -> Handle uses { Files }
+hello: fn(Request) -> Response
+  request: Request
+service: fn(Incoming) -> Outgoing uses { Async, ProcessHost }
+  incoming: Incoming
+in_state: fn() -> Int
+  n: Int
+bump: fn() -> Int uses { State[Int] }
+constructor: fn() -> Maker
+in_a_group: fn(use Tasks[{}, Files]) -> () uses { Files, tasks }
+  tasks: use Tasks[{}, Files]
