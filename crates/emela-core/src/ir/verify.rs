@@ -43,7 +43,7 @@
 use std::fmt;
 
 use rustc_hash::FxHashMap;
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, test))]
 use rustc_hash::FxHashSet;
 
 use crate::ir::dump::type_name;
@@ -145,7 +145,7 @@ fn run(m: &Module, strict: bool) -> Result<(), Vec<VerifyError>> {
 /// A pass that moves bindings runs it in debug builds while it holds the body. The locals of a
 /// monomorphic module are bound once ([`crate::monomorphize`] makes one per binder); before that,
 /// two branches may bind the same local.
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, test))]
 pub(crate) fn verify_body(m: &Module, f: FnId, body: &Expr) -> Result<(), Vec<VerifyError>> {
     let function = &m.functions[f];
     let mut v = Verifier {
@@ -179,7 +179,7 @@ pub(crate) fn verify_body(m: &Module, f: FnId, body: &Expr) -> Result<(), Vec<Ve
 }
 
 /// The walk of [`verify_body`] over the binders and reads of a body.
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, test))]
 struct Scopes {
     in_scope: FxHashSet<Local>,
     /// Every local bound so far, in scope or not.
@@ -187,7 +187,7 @@ struct Scopes {
     errors: Vec<(Local, &'static str)>,
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, test))]
 impl Scopes {
     fn bind(&mut self, l: Local, here: &mut Vec<Local>) {
         if !self.bound.insert(l) {

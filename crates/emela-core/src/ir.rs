@@ -19,7 +19,7 @@ pub(crate) mod dump;
 pub(crate) mod typing;
 pub(crate) mod verify;
 
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, test))]
 pub(crate) use verify::verify_body;
 pub use verify::{VerifyError, verify, verify_monomorphic};
 
