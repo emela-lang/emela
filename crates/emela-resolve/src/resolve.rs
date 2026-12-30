@@ -136,6 +136,8 @@ pub(crate) struct Resolver<'a> {
     /// The inner handlers of each handler, with their constructors, in declaration order
     /// (`[effect.handler]`).
     inner_handlers: FxHashMap<DefId, Vec<(DefId, Option<DefId>)>>,
+    /// The top-level `dyn handler`s (`[effect.dyn-handler]`).
+    dyn_handlers: FxHashSet<DefId>,
     /// The variants of each enum, in declaration order: the scope of the enum (`[data.enum]`).
     variants: FxHashMap<DefId, Vec<DefId>>,
     diagnostics: Vec<Diagnostic>,
@@ -180,6 +182,7 @@ pub fn resolve(
     for pending in labels.into_iter().chain(others) {
         lower::lower_item(&mut resolver, pending);
     }
+    lower::implement_members(&mut resolver);
     resolver.declare_delegations();
     resolver.check_fn_field_names();
     resolver.reject_old_names(files);
@@ -257,6 +260,7 @@ impl<'a> Resolver<'a> {
             members,
             labels: FxHashMap::default(),
             inner_handlers: FxHashMap::default(),
+            dyn_handlers: FxHashSet::default(),
             variants,
             diagnostics: Vec::new(),
         }
@@ -629,6 +633,9 @@ impl<'a> Resolver<'a> {
                 _ => self.insert(module, Ns::Type, name.clone(), entry),
             }
 
+            if matches!(&item, ast::Item::Handler(it) if it.is_dyn()) {
+                self.dyn_handlers.insert(def);
+            }
             let mut children = Vec::new();
             let mut ctor = None;
             match &item {
@@ -677,7 +684,7 @@ impl<'a> Resolver<'a> {
                 _ => {}
             }
             if let ast::Item::Handler(it) = &item {
-                self.collect_inner_handlers(module, def, it);
+                self.collect_inner_handlers(module, def, it.inner_handlers());
             }
             if matches!(kind, DefKind::Effect | DefKind::Trait) {
                 self.members.insert(def, children.clone());
@@ -749,15 +756,20 @@ impl<'a> Resolver<'a> {
     /// The inner handlers of a handler (`[effect.handler]`), recursively. They are not put in any
     /// scope: an inner handler cannot be referred to by name, and its init constructs its value
     /// with `Self`.
-    fn collect_inner_handlers(&mut self, module: ModuleId, outer: DefId, h: &ast::HandlerDecl) {
+    pub(crate) fn collect_inner_handlers(
+        &mut self,
+        module: ModuleId,
+        outer: DefId,
+        decls: impl Iterator<Item = ast::HandlerDecl>,
+    ) {
         let mut inner = Vec::new();
-        for it in h.inner_handlers() {
+        for it in decls {
             let Some(token) = it.name() else { continue };
             let (name, range) = token_name(&token);
             let def = self.alloc_def(module, name.clone(), range, DefKind::Handler, Some(outer));
             let ctor = (it.field_list().is_some() || it.init().is_some())
                 .then(|| self.alloc_def(module, name.clone(), range, DefKind::Ctor, Some(def)));
-            self.collect_inner_handlers(module, def, &it);
+            self.collect_inner_handlers(module, def, it.inner_handlers());
             inner.push((def, ctor));
         }
         if !inner.is_empty() {

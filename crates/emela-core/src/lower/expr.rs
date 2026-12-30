@@ -206,17 +206,7 @@ impl<'a> Lowerer<'a> {
     /// The capability of the handler whose operation body or release is being lowered: the value
     /// that the function of the handler makes from the state.
     pub(super) fn self_capability(&mut self) -> Option<Expr> {
-        let (def, state, ev) = self.self_cap?;
-        let args = state.into_iter().chain(ev).map(Expr::Var).collect();
-        Some(Expr::Call {
-            callee: Callee::Direct {
-                f: self.fn_id(def, 0),
-                ty_args: Vec::new(),
-            },
-            args,
-            fails: false,
-            suspends: false,
-        })
+        self.self_cap.as_ref().map(|(_, value)| value.clone())
     }
 
     /// What the capability `id` gives when it is passed as the effects `wanted`. `None` when `id` is
@@ -397,6 +387,7 @@ impl<'a> Lowerer<'a> {
             } => self.rejoin(*operand, error.as_ref(), e.span),
             ExprKind::Use { .. } => self.use_(id, e.span),
             ExprKind::With { handlers, body } => self.with(id, handlers, *body, e.span),
+            ExprKind::Provide { handler } => self.provide(*handler, e.span),
         }
     }
 

@@ -6,6 +6,6 @@ expression: "run(r#\"\neffect Reader {\n  fn query(sql: String) -> Int\n}\n\nhan
 `execute` DuplicateHandlerOp { op: "execute" }
 `Reader` SharedOperationName { handler: "Clash", op: "query", first: "Query", second: "Reader", is_member: false }
 `Audit` RepeatedHandlerEffect { handler: "Repeated", effect: "Audit", is_member: false }
-`execute` HandlerOpArgCount { op: "execute", expected: 1, found: 0 }
+`execute` HandlerOpArgCount { op: "execute", member: false, expected: 1, found: 0 }
 `OfLabel` HandlerOfLabel { handler: "OfLabel", item: "OfLabel", label: "Replica", base: "Query", owner: None }
 `WithAsync` HostEffectHandler { handler: "WithAsync", effect: "Async", is_member: false }

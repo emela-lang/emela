@@ -43,6 +43,7 @@ mod builtin_impls;
 mod bundled;
 mod call;
 mod derive_std;
+mod dynamic;
 mod expr;
 mod fiber;
 mod generator;
@@ -60,6 +61,7 @@ mod types;
 mod with;
 
 use bundled::Bundled;
+use dynamic::{DynItem, Rest, RestItem};
 pub use fiber::may_need_scheduler;
 use fiber::{OnFailure, RuntimeCall, StartCall, TaskItem};
 use local_fn::Lifted;
@@ -219,6 +221,7 @@ pub fn lower_with(
         ev: None,
         opened_cell: None,
         self_cap: None,
+        rest: None,
         with_cells: Vec::new(),
         bound: Vec::new(),
         paths: &input.paths,
@@ -302,6 +305,11 @@ pub fn lower_with(
     // need not be a copy for specialization zero, so use any one of them as the representative.
     let mut representatives = FxHashMap::default();
     for (&(def, _), &id) in &cx.fns {
+        // The copies of a `dyn handler` differ in what the function they are given may do
+        // (`lower/dynamic.rs`), so a call of one is not a call of another.
+        if matches!(hir.item(def), Some(Item::Handler(h)) if h.is_dyn()) {
+            continue;
+        }
         let first = *representatives.entry(def).or_insert(id);
         if id != first {
             cx.module.suspend_copies.insert(id, first);
@@ -501,10 +509,12 @@ struct Lowerer<'a> {
     /// Inside the init of a handler that opens handler members, the cell that keeps the release of
     /// what it opened, and whether that may suspend (`lower/member.rs`).
     opened_cell: Option<(Local, bool)>,
-    /// Inside the operation bodies and the release of a handler: the handler, and the state and
-    /// evidence table that the function making its value takes. `self` passed as the capability
-    /// of the handler calls that function (`[effect.handler]`).
-    self_cap: Option<(DefId, Option<Local>, Option<Local>)>,
+    /// Inside the operation bodies and the release of a handler: the handler, and the call of the
+    /// function that makes its value, which `self` passed as the capability of the handler is
+    /// (`[effect.handler]`).
+    self_cap: Option<(DefId, Expr)>,
+    /// Inside the body of a `dyn handler`: what its `provide`s go on with (`lower/dynamic.rs`).
+    rest: Option<Rest>,
     /// The cells of the `with`s inside an init that release the handler members opened through
     /// their handlers ([`emela_types::ProgramTypes::member_open_withs`]).
     with_cells: Vec<(ExprId, (Local, bool))>,
@@ -721,6 +731,9 @@ impl<'a> Lowerer<'a> {
         if let Some(&id) = self.fns.get(&(def, spec)) {
             return id;
         }
+        if matches!(self.hir.item(def), Some(Item::Handler(h)) if h.is_dyn()) {
+            return self.declare_dyn_handler(def, spec);
+        }
         let mut name = self.ir_name(def);
         if spec != 0 {
             name = format!("{name}$suspend{spec}");
@@ -832,6 +845,7 @@ impl<'a> Lowerer<'a> {
                 self.module.functions[id].constant = true;
                 (Vec::new(), Some(c.value))
             }
+            Some(Item::Handler(h)) if h.is_dyn() => return self.dyn_handler(id, def, spec),
             Some(Item::Handler(_)) => {
                 let (params, ret, body) = self.handler(def);
                 self.module.define(id, params, ret, body);
@@ -1002,9 +1016,15 @@ impl<'a> Lowerer<'a> {
         let members = self.hir.effect_members(def).to_vec();
         if !members.is_empty() {
             let base = types.sigs.base_of(&key.tag).clone();
-            for m in members {
-                let op = self.member_def(m, &base, key.ctx);
+            for &m in &members {
+                let op = self.member_def(m, &base, key.ctx, false);
                 ops.push(op);
+            }
+            for m in members {
+                if self.has_waiting_variant(m) {
+                    let op = self.member_def(m, &base, key.ctx, true);
+                    ops.push(op);
+                }
             }
         }
         // The effect of a built-in handler gets `$cell` last (`lower/builtin_handler.rs`).

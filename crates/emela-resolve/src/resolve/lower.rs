@@ -28,28 +28,7 @@ use strings::string_text;
 pub use strings::{string_attr, string_attr_value};
 
 pub(crate) fn lower_item(resolver: &mut Resolver<'_>, pending: Pending) {
-    let mut lower = Lower {
-        r: resolver,
-        module: pending.module,
-        locals: Vec::new(),
-        type_params: Vec::new(),
-        self_type: false,
-        handler: None,
-        type_arg: false,
-        ignored_type_params: Vec::new(),
-        member_label: None,
-        effect_aliases: FxHashMap::default(),
-        item_names: Vec::new(),
-        alias_receiver: false,
-        uses: Vec::new(),
-        use_binds: FxHashMap::default(),
-        region: 0,
-        regions: 0,
-        init_of: None,
-        inner_names: Vec::new(),
-        call_update: None,
-        fors: Vec::new(),
-    };
+    let mut lower = Lower::new(resolver, pending.module);
     let item = match &pending.item {
         ast::Item::Import(_) => return,
         ast::Item::Fn(f) => {
@@ -116,6 +95,119 @@ pub(crate) fn lower_item(resolver: &mut Resolver<'_>, pending: Pending) {
     };
     lower.r.insert_item(pending.def, item);
     lower.report_use_exprs();
+}
+
+/// The provide positions of `node`, an expression in a provide position, that are not checked at
+/// the provide positions inside them (`[effect.dyn-handler]`), in source order. A block that ends
+/// without an expression, and an `if` without `else`, are positions of the value `()`.
+fn provide_positions(node: &SyntaxNode, out: &mut Vec<TextRange>) {
+    let exprs = |n: &SyntaxNode| n.children().filter(|c| exprs::is_expr(c.kind()));
+    match node.kind() {
+        BLOCK_EXPR => {
+            for ensure in node.children().filter(|c| c.kind() == ENSURE_STMT) {
+                let instead = ensure.children().last();
+                if let Some(instead) = instead.filter(|c| c.kind() == BLOCK_EXPR) {
+                    provide_positions(&instead, out);
+                }
+            }
+            match node.children().last() {
+                Some(last) if exprs::is_expr(last.kind()) => provide_positions(&last, out),
+                _ => out.push(node.text_range()),
+            }
+        }
+        IF_EXPR => {
+            let branches: Vec<SyntaxNode> = exprs(node).skip(1).collect();
+            if branches.len() < 2 {
+                out.push(node.text_range());
+            }
+            for branch in branches {
+                provide_positions(&branch, out);
+            }
+        }
+        MATCH_EXPR => {
+            let arms = node.children().filter(|c| c.kind() == MATCH_ARM_LIST);
+            for arm in arms.flat_map(|l| l.children()) {
+                if let Some(body) = exprs(&arm).last() {
+                    provide_positions(&body, out);
+                }
+            }
+        }
+        WITH_EXPR => {
+            if let Some(body) = node.children().filter(|c| c.kind() == BLOCK_EXPR).last() {
+                provide_positions(&body, out);
+            }
+        }
+        PAREN_EXPR => {
+            if let Some(inner) = exprs(node).next() {
+                provide_positions(&inner, out);
+            }
+        }
+        _ => out.push(node.text_range()),
+    }
+}
+
+/// Gives each `provide` and each implementation of a static `handler` or `dyn handler` member the
+/// effects it implements, and looks up the operation or the member that each of its items
+/// implements (`[effect.dyn-handler]`). They come from the declaration of the member, which can be
+/// later or in another module, so this runs once every item is lowered. A handler is allocated
+/// after the one around it, so the effects of the outer one are known first.
+pub(crate) fn implement_members(resolver: &mut Resolver<'_>) {
+    let handlers: Vec<DefId> = resolver
+        .program
+        .defs
+        .iter()
+        .filter(|(_, d)| d.kind == DefKind::Handler)
+        .map(|(def, _)| def)
+        .collect();
+    for def in handlers {
+        let Some(Item::Handler(item)) = resolver.program.items.get(def) else {
+            continue;
+        };
+        let new_form = match item.kind {
+            HandlerKind::Plain => false,
+            HandlerKind::StaticMember | HandlerKind::Provide => true,
+            HandlerKind::Dyn { .. } => item.member.is_some(),
+        };
+        if !new_form {
+            continue;
+        }
+        let is_provide = item.kind == HandlerKind::Provide;
+        let names: Vec<Label> = item.ops.iter().map(|op| op.name.clone()).collect();
+        let data = &resolver.program.defs[def];
+        let (Some(parent), Some(span)) = (data.parent, data.span) else {
+            continue;
+        };
+        let name = data.name.clone();
+        let outer = match resolver.program.items.get(parent) {
+            Some(Item::Handler(outer)) => outer.effects.clone(),
+            _ => continue,
+        };
+        let mut lower = Lower::new(resolver, span.module);
+        let (member, effects) = if is_provide {
+            (None, outer)
+        } else {
+            let member = lower.member_of_effects(&outer, &name, span.range, true);
+            let effects = match member {
+                Res::Def(m) => match lower.r.program.items.get(m) {
+                    Some(Item::Member(m)) => m.effects.clone(),
+                    _ => Vec::new(),
+                },
+                _ => Vec::new(),
+            };
+            (Some(member), effects)
+        };
+        let ops: Vec<Res> = names
+            .iter()
+            .map(|op| lower.member_of_effects(&effects, &op.name, op.span.range, false))
+            .collect();
+        if let Some(Item::Handler(item)) = resolver.program.items.get_mut(def) {
+            item.effects = effects;
+            item.member = member;
+            for (op, res) in item.ops.iter_mut().zip(ops) {
+                op.op = res;
+            }
+        }
+    }
 }
 
 /// The name of an effect alias made for `use E` called in place, or of a variable that a
@@ -218,6 +310,41 @@ struct Lower<'r, 'a> {
     /// The bodies of `for`s and of functions around the expression, innermost last
     /// (`lower/generators.rs`).
     fors: Vec<generators::ForScope>,
+    /// The provide positions of the `dyn handler` whose setup is being lowered
+    /// (`[effect.dyn-handler]`).
+    provide_positions: Vec<TextRange>,
+    /// Whether an expression of the setup of a `dyn handler` is being lowered, where `self` is
+    /// E2108.
+    no_self: bool,
+}
+
+impl<'r, 'a> Lower<'r, 'a> {
+    fn new(r: &'r mut Resolver<'a>, module: ModuleId) -> Self {
+        Lower {
+            r,
+            module,
+            locals: Vec::new(),
+            type_params: Vec::new(),
+            self_type: false,
+            handler: None,
+            type_arg: false,
+            ignored_type_params: Vec::new(),
+            member_label: None,
+            effect_aliases: FxHashMap::default(),
+            item_names: Vec::new(),
+            alias_receiver: false,
+            uses: Vec::new(),
+            use_binds: FxHashMap::default(),
+            region: 0,
+            regions: 0,
+            init_of: None,
+            inner_names: Vec::new(),
+            call_update: None,
+            fors: Vec::new(),
+            provide_positions: Vec::new(),
+            no_self: false,
+        }
+    }
 }
 
 /// The handler whose init is being lowered ([`Lower::init_of`]).
@@ -803,8 +930,15 @@ impl Lower<'_, '_> {
             let sig = self.signature(m.syntax(), Vec::new(), params, m.is_suspend());
             self.pop_scope();
             let effects = self.handler_effects(m.effects());
+            let kind = if m.is_dyn() {
+                MemberKind::Dyn
+            } else if m.is_static() {
+                MemberKind::Static
+            } else {
+                MemberKind::Init
+            };
             self.r
-                .insert_item(def, Item::Member(MemberItem { sig, effects }));
+                .insert_item(def, Item::Member(MemberItem { sig, effects, kind }));
         }
         // Duplicate operations were skipped during collection, so match by name.
         for op in e.ops() {
@@ -863,11 +997,11 @@ impl Lower<'_, '_> {
         &mut self,
         def: DefId,
         effects: &[EffectRef],
-        h: &ast::HandlerDecl,
+        decls: impl Iterator<Item = ast::HandlerDecl>,
     ) -> Vec<DefId> {
         let inner = self.r.inner_handlers(def);
         let mut defs = Vec::new();
-        let decls = h.inner_handlers().filter(|it| it.name().is_some());
+        let decls = decls.filter(|it| it.name().is_some());
         for ((inner_def, inner_ctor), decl) in inner.into_iter().zip(decls) {
             let name = self.r.def(inner_def).name.clone();
             let range = self
@@ -875,7 +1009,13 @@ impl Lower<'_, '_> {
                 .def(inner_def)
                 .span
                 .map_or(TextRange::default(), |s| s.range);
-            let member = self.member_of_effects(effects, &name, range, true);
+            // The effects of a `provide` and of an implementation of `[effect.dyn-handler]` are
+            // known only once every item is lowered ([`implement_members`]).
+            let member = if decl.is_dyn() || decl.is_static_member() {
+                Res::Err
+            } else {
+                self.member_of_effects(effects, &name, range, true)
+            };
             let mut item = match self.handler_item(inner_def, inner_ctor, &decl) {
                 Item::Handler(item) => item,
                 _ => unreachable!("a handler item"),
@@ -921,12 +1061,26 @@ impl Lower<'_, '_> {
         }
         let mut fields = fields.unwrap_or_default();
         let effects = self.handler_effects(h.effects());
+        let kind = if h.is_dyn() {
+            HandlerKind::Dyn {
+                fails: h.fails().map(|c| self.error_set(&c)),
+                suspend: h.suspend_token().map(|t| self.span(t.text_range())),
+                positions: Vec::new(),
+            }
+        } else if h.is_static_member() {
+            HandlerKind::StaticMember
+        } else {
+            HandlerKind::Plain
+        };
         let is_intrinsic = h.declares_only()
             && h.syntax()
                 .children()
                 .filter_map(ast::Annotation::cast)
                 .any(|a| a.name().is_some_and(|n| n.text() == "intrinsic"))
             && self.r.is_core(self.module);
+        if let HandlerKind::Dyn { fails, suspend, .. } = kind {
+            return self.dyn_handler(h, type_params, effects, fails, suspend, is_intrinsic);
+        }
         // `init` runs on entering `with` and builds the handler value; there is no `self` yet. Its
         // parameters are in scope in its body only.
         // The init of a built-in handler declares only its parameters (`[task.background]`).
@@ -972,47 +1126,16 @@ impl Lower<'_, '_> {
             }
             (None, None) => (Vec::new(), None),
         };
-        let release = h.release().map(|b| {
-            self.push_scope();
-            let local = self.implicit_self(def);
-            let body = self.block(&b);
-            self.pop_scope();
-            (local, body)
-        });
+        let release = h.release().map(|b| self.release(def, &b));
+        // Those of a static member are looked up by [`implement_members`].
+        let known = (kind == HandlerKind::Plain).then_some(&effects[..]);
         let ops = h
             .fns()
-            .filter_map(|f| {
-                let token = f.name()?;
-                let (name, range) = token_name(&token);
-                let op = self.member_of_effects(&effects, &name, range, false);
-                // `@intrinsic` is for top-level fns only. The parser does not allow annotations
-                // inside bodies today, but check anyway.
-                self.r.check_intrinsic(self.module, f.syntax(), false);
-                self.push_scope();
-                let self_local = self.implicit_self(def);
-                self.push_scope();
-                let (params, lets) = self.pattern_params(f.param_list(), LocalKind::Param);
-                let body = match f.delegation() {
-                    Some(by) => Some(self.delegate(&by, None)),
-                    None => f.body().map(|b| self.fn_body(&b, lets)),
-                };
-                self.pop_scope();
-                self.pop_scope();
-                Some(HandlerOp {
-                    name: Label {
-                        name,
-                        span: self.span(range),
-                    },
-                    op,
-                    is_suspend: f.is_suspend(),
-                    self_local,
-                    params,
-                    body,
-                })
-            })
+            .filter_map(|f| self.handler_op(def, known, &f))
             .collect();
-        let inner = self.inner_handlers(def, &effects, h);
+        let inner = self.inner_handlers(def, &effects, h.inner_handlers());
         Item::Handler(HandlerItem {
+            kind,
             type_params,
             effects,
             fields,
@@ -1025,6 +1148,174 @@ impl Lower<'_, '_> {
             member: None,
             is_intrinsic,
         })
+    }
+
+    fn release(&mut self, handler: DefId, block: &ast::BlockExpr) -> (LocalId, ExprId) {
+        self.push_scope();
+        let local = self.implicit_self(handler);
+        let region = self.enter_region();
+        let body = self.in_function(|cx| cx.block(block));
+        self.region = region;
+        self.pop_scope();
+        (local, body)
+    }
+
+    /// An operation of `handler`, which implements an operation of one of `effects`. Without
+    /// them, [`implement_members`] looks it up.
+    fn handler_op(
+        &mut self,
+        handler: DefId,
+        effects: Option<&[EffectRef]>,
+        f: &ast::FnDecl,
+    ) -> Option<HandlerOp> {
+        let token = f.name()?;
+        let (name, range) = token_name(&token);
+        let op = match effects {
+            Some(effects) => self.member_of_effects(effects, &name, range, false),
+            None => Res::Err,
+        };
+        // `@intrinsic` is for top-level fns only. The parser does not allow annotations
+        // inside bodies today, but check anyway.
+        self.r.check_intrinsic(self.module, f.syntax(), false);
+        self.push_scope();
+        let self_local = self.implicit_self(handler);
+        self.push_scope();
+        let region = self.enter_region();
+        let (params, lets) = self.pattern_params(f.param_list(), LocalKind::Param);
+        let body = self.in_function(|cx| match f.delegation() {
+            Some(by) => Some(cx.delegate(&by, None)),
+            None => f.body().map(|b| cx.fn_body(&b, lets)),
+        });
+        self.region = region;
+        self.pop_scope();
+        self.pop_scope();
+        Some(HandlerOp {
+            name: Label {
+                name,
+                span: self.span(range),
+            },
+            op,
+            is_suspend: f.is_suspend(),
+            self_local,
+            params,
+            body,
+        })
+    }
+
+    /// A `dyn handler` or the implementation of a `dyn handler` member (`[effect.dyn-handler]`).
+    /// The parameters of an implementation are patterns.
+    fn dyn_handler(
+        &mut self,
+        h: &ast::HandlerDecl,
+        type_params: Vec<TypeParam>,
+        effects: Vec<EffectRef>,
+        fails: Option<ErrorSet>,
+        suspend: Option<Span>,
+        is_intrinsic: bool,
+    ) -> Item {
+        let mut leaves = Vec::new();
+        if let Some(body) = h.dyn_body() {
+            provide_positions(body.syntax(), &mut leaves);
+        }
+        let outer = std::mem::replace(&mut self.provide_positions, leaves.clone());
+        let outer_init = self.init_of.take();
+        let member = h.syntax().parent().is_some_and(|p| p.kind() == ITEM_LIST);
+        self.push_scope();
+        // The outer `self` cannot be used anywhere in a member.
+        let hidden = std::mem::replace(&mut self.no_self, true);
+        let (params, lets) = if member {
+            self.pattern_params(h.dyn_params(), LocalKind::Param)
+        } else {
+            (self.params(h.dyn_params(), LocalKind::Param), Vec::new())
+        };
+        let region = self.enter_region();
+        let body = h
+            .dyn_body()
+            .map(|b| self.in_function(|cx| cx.fn_body(&b, lets)));
+        self.region = region;
+        self.no_self = hidden;
+        self.pop_scope();
+        self.init_of = outer_init;
+        self.provide_positions = outer;
+        let positions = leaves.into_iter().map(|range| self.span(range)).collect();
+        Item::Handler(HandlerItem {
+            kind: HandlerKind::Dyn {
+                fails,
+                suspend,
+                positions,
+            },
+            type_params,
+            effects,
+            fields: Vec::new(),
+            ctor: None,
+            init: body,
+            init_params: params,
+            release: None,
+            ops: Vec::new(),
+            inner: Vec::new(),
+            member: None,
+            is_intrinsic,
+        })
+    }
+
+    /// `provide { ... }` (`[effect.dyn-handler]`). Outside a provide position it is E4018, and
+    /// what is inside is not checked, since it implements the effects of no handler.
+    fn provide(&mut self, node: &SyntaxNode) -> ExprKind {
+        let range = node.text_range();
+        let provide = ast::ProvideExpr::cast(node.clone()).expect("PROVIDE_EXPR");
+        let word = provide.provide_token().map_or(range, |t| t.text_range());
+        let outer = match self.handler {
+            Some((outer, _)) if self.provide_positions.contains(&range) => outer,
+            _ => {
+                self.error(word, DiagnosticKind::MisplacedProvide);
+                return ExprKind::Missing;
+            }
+        };
+        for second in provide.releases().skip(1) {
+            let range = second
+                .first_token()
+                .map_or(second.text_range(), |t| t.text_range());
+            self.error(range, DiagnosticKind::SecondRelease);
+        }
+        let name = self.r.def(outer).name.clone();
+        let def = self
+            .r
+            .alloc_def(self.module, name, word, DefKind::Handler, Some(outer));
+        self.r
+            .collect_inner_handlers(self.module, def, provide.inner_handlers());
+        let handler = self.handler.replace((def, None));
+        let positions = std::mem::take(&mut self.provide_positions);
+        let no_self = std::mem::replace(&mut self.no_self, false);
+        let names = self.inner_names.len();
+        let inner = self.r.inner_handlers(def);
+        self.inner_names
+            .extend(inner.iter().map(|(d, _)| self.r.def(*d).name.clone()));
+        let release = provide.release().map(|b| self.release(def, &b));
+        let ops = provide
+            .fns()
+            .filter_map(|f| self.handler_op(def, None, &f))
+            .collect();
+        let inner = self.inner_handlers(def, &[], provide.inner_handlers());
+        self.inner_names.truncate(names);
+        self.no_self = no_self;
+        self.provide_positions = positions;
+        self.handler = handler;
+        let item = HandlerItem {
+            kind: HandlerKind::Provide,
+            type_params: Vec::new(),
+            effects: Vec::new(),
+            fields: Vec::new(),
+            ctor: None,
+            init: None,
+            init_params: Vec::new(),
+            release,
+            ops,
+            inner,
+            member: None,
+            is_intrinsic: false,
+        };
+        self.r.insert_item(def, Item::Handler(item));
+        ExprKind::Provide { handler: def }
     }
 
     /// The body of an fn written `by e`: a call of e whose arguments

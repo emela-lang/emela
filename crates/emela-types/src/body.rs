@@ -38,6 +38,7 @@ mod effects;
 mod errors;
 mod growth;
 mod handlers;
+pub(crate) use handlers::in_provide;
 mod items;
 mod lambdas;
 mod members;
@@ -246,6 +247,17 @@ pub(crate) struct BodyInfer<'a> {
     /// The handler whose init is being inferred. A handler value's constructor can only be used
     /// in its own init (E4005).
     in_init: Option<DefId>,
+    /// Whether the body of a `dyn handler` is being inferred, what is in its `provide` included
+    /// (`[effect.dyn-handler]`). [`Self::in_init`] is then the top-level one, whose parameters the
+    /// whole body can use; a member is opened only as an item of `with`.
+    in_dyn: bool,
+    /// The handler whose `self` can be used in the expression being inferred, or, in the init of a
+    /// `handler`, the handler itself. `None` in the setup of a `dyn handler`.
+    self_handler: Option<DefId>,
+    /// The implicit `self` locals, with the handler that each is the value of.
+    self_owner: SparseMap<LocalId, DefId>,
+    /// The `dyn handler`s of the group, for E4019 ([`Self::check_provide_positions`]).
+    dyn_handlers: Vec<DefId>,
     /// References from other definitions in the group to `pending` definitions with written type
     /// parameters. Checked against the definitions' final types once the group is inferred
     /// ([`Self::finish`]).
@@ -444,6 +456,9 @@ enum Keep {
     /// For the capability of a handler member opened at an [`OpenSite`], by its index: in place of
     /// each capability of the provider, what [`OpenSite::opened`] gives for it.
     Opened(usize),
+    /// Only the host effects and host kinds: what the operations and the members in a `provide`
+    /// add to requires(H) (`[effect.dyn-handler]`).
+    Hosts,
 }
 
 /// The opening of a handler member as an expression inside a `with` inside an init
@@ -533,6 +548,10 @@ impl<'a> BodyInfer<'a> {
             waiting_parts: Vec::new(),
             non_suspending_bodies: Vec::new(),
             in_init: None,
+            in_dyn: false,
+            self_handler: None,
+            self_owner: Default::default(),
+            dyn_handlers: Vec::new(),
             deferred: Vec::new(),
             instance_sets: Vec::new(),
             locals: SparseMap::new(),
@@ -610,6 +629,7 @@ impl<'a> BodyInfer<'a> {
         self.binder = None;
         self.module = self.program.defs[def].module.clone();
         self.self_ty = None;
+        self.self_handler = None;
         (self.type_params, self.param_kinds) = match self.program.item(def) {
             // The handler's type parameters (`[effect.handler]`), or for an inner handler those
             // of its outer handler.
@@ -827,19 +847,25 @@ impl<'a> BodyInfer<'a> {
         }
     }
 
-    /// For an inner handler, the E its init may have: the `fails` of its handler member.
+    /// For an inner handler, the E its init may have: the `fails` of its handler member. For a
+    /// top-level `dyn handler` with a fails clause, the set written.
     pub(super) fn inner_init_fails(&mut self, handler: DefId) -> Option<Row> {
         let Some(Item::Handler(item)) = self.program.item(handler) else {
             return None;
         };
         let Some(Res::Def(member)) = item.member else {
-            return None;
+            return self.sigs.dyn_fails(handler).cloned();
         };
         self.inner_member_ty(handler, member).map(|f| f.fails)
     }
 
     /// A handler's init E, which goes into the E of `with` (spec 9.4).
+    ///
+    /// That of a `dyn handler` with a fails clause is the set written (`[effect.dyn-handler]`).
     fn handler_init_fails(&self, handler: DefId) -> Row {
+        if let Some(row) = self.sigs.dyn_fails(handler) {
+            return row.clone();
+        }
         if let Some(row) = self.handler_facts.fails.get(handler) {
             return row.clone();
         }
@@ -847,12 +873,6 @@ impl<'a> BodyInfer<'a> {
             Some(&(_, _, v)) => Row::var(v),
             None => Row::empty(),
         }
-    }
-
-    /// Whether the definition being inferred is a handler.
-    fn in_handler(&self) -> bool {
-        self.current
-            .is_some_and(|def| self.program.defs[def].kind == DefKind::Handler)
     }
 
     /// The monomorphic type and type parameters of a definition without a declared type in this
@@ -1043,6 +1063,8 @@ impl<'a> BodyInfer<'a> {
         self.check_fn_op_bodies();
         self.check_handler_cycles();
         self.check_coverage();
+        self.check_provide_positions();
+        self.check_used_by_name();
 
         let program = self.program;
         let mut inferred = Vec::new();
@@ -1144,7 +1166,10 @@ impl<'a> BodyInfer<'a> {
             .collect();
         let handler_fails = pending_handlers
             .iter()
-            .map(|&(h, _, v)| (h, self.ctx.resolve_row(&Row::var(v))))
+            .map(|&(h, _, v)| match self.sigs.dyn_fails(h) {
+                Some(row) => (h, row.clone()),
+                None => (h, self.ctx.resolve_row(&Row::var(v))),
+            })
             .collect();
         resolve_all(&mut self.ctx, &mut self.pats);
         resolve_all(&mut self.ctx, &mut self.locals);
@@ -1376,6 +1401,12 @@ impl<'a> BodyInfer<'a> {
                 None => Ty::Error,
             },
             ExprKind::Use { .. } => Ty::Error,
+            ExprKind::Provide { handler } => {
+                self.name_providers.push(None);
+                self.infer_in_provide(*handler);
+                self.name_providers.pop();
+                Ty::Never
+            }
             ExprKind::With { handlers, body } => {
                 self.infer_with_args(expr, handlers);
                 let insts = self.item_insts(expr, handlers);
@@ -1392,7 +1423,7 @@ impl<'a> BodyInfer<'a> {
                 .collect();
                 self.name_providers.push(Some((expr, provides)));
                 self.ctx.enter_scope(expr);
-                let in_init = self.in_init.is_some();
+                let in_init = self.in_init.is_some() && !self.in_dyn;
                 if in_init {
                     self.init_withs.push(expr);
                 }

@@ -16,7 +16,7 @@ mod types;
 
 pub(crate) use resolve::why_not_tail;
 
-pub(crate) use types::{ENSURE_NOTE, OPTION_ERROR_OPERATORS_NOTE};
+pub(crate) use types::{DYN_HANDLER_NOTE, ENSURE_NOTE, OPTION_ERROR_OPERATORS_NOTE};
 
 /// The prefix of notes that are help.
 pub const HELP_PREFIX: &str = "help: ";
@@ -152,6 +152,8 @@ impl Diagnostic {
         );
         let out = if feature {
             out.with_note(ENSURE_NOTE)
+        } else if diagnostic.code == DisabledDynHandler {
+            out.from_experimental_feature(emela_syntax::DYN_HANDLER)
         } else if matches!(diagnostic.code, MarkupText | MarkupUnclosed | MarkupName) {
             out.from_experimental_feature(emela_syntax::MARKUP)
         } else {
@@ -159,8 +161,12 @@ impl Diagnostic {
         };
         match &diagnostic.help {
             Some(help) => out.with_help(help),
-            None if diagnostic.code == DisabledEnsure => {
-                let feature = emela_syntax::ENSURE;
+            None if matches!(diagnostic.code, DisabledEnsure | DisabledDynHandler) => {
+                let feature = if diagnostic.code == DisabledEnsure {
+                    emela_syntax::ENSURE
+                } else {
+                    emela_syntax::DYN_HANDLER
+                };
                 out.with_help(format!(
                     "enable it with `{feature} = true` in the `[experimental]` of `Pome.toml`, \
                      or with `--experimental-{feature}`"

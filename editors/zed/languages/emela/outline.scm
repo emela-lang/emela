@@ -53,6 +53,19 @@
   ":" @context
   effect: (_) @context) @item
 
+(handler_declaration
+  (visibility)? @context
+  "dyn" @context
+  "handler" @context
+  name: (_) @name
+  "->" @context
+  effect: (_) @context) @item
+
+(handler_declaration
+  "handler" @context
+  name: (_) @name
+  !effect) @item
+
 (handler_init
   "init" @name) @item
 

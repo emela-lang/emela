@@ -6,11 +6,12 @@ use emela_types::{ArgsSource, Row, Supplier, Tag, Ty};
 use la_arena::ArenaMap;
 use rustc_hash::FxHashMap;
 
-use crate::ir::{Callee, EffectId, Expr, FnId, Lit, Local, Type, WITH_END, WithBind};
+use super::dynamic::Opened;
+use crate::ir::{Callee, EffectId, Expr, FnId, Lit, Local, Type, TypeId, WITH_END, WithBind};
 
 use super::{
-    EffectKey, Lowerer, OnFailure, TaskItem, direct, direct_marked, generic_call, is_stateful,
-    mentions,
+    DynItem, EffectKey, Lowerer, OnFailure, RestItem, TaskItem, direct, direct_marked,
+    generic_call, is_stateful, mentions,
 };
 
 type LayerKey = (usize, Vec<(DefId, usize)>);
@@ -211,8 +212,14 @@ impl<'a> Lowerer<'a> {
         // (`[effect.with]`): (origin, where its arguments are) → the tuple it opened and the
         // handlers in it.
         let mut opened_parts: Vec<((usize, ArgsSource), Local, Vec<Local>)> = Vec::new();
-        // The items of groups and backgrounds (`lower/fiber.rs`).
-        let mut tasks: Vec<TaskItem> = Vec::new();
+        // The items of groups and backgrounds (`lower/fiber.rs`), and those that open a
+        // `dyn handler` (`lower/dynamic.rs`).
+        let mut rests: Vec<RestItem> = Vec::new();
+        // The value and the marks of a `with` around a `provide` are those of the rest it calls
+        // (`lower/dynamic.rs`).
+        let around = self.rest_of_with(id).map(|r| (r.ret, r.marks));
+        let with_fails = around.is_some_and(|(_, marks)| marks.fails)
+            || self.types.errors.get(id).is_some_and(|r| !r.is_empty());
         for (i, (supplier, own)) in hs.iter().enumerate() {
             let own_id = self.effect_id(own);
             let handler_ty = self.module.handler_effect(own_id);
@@ -270,6 +277,38 @@ impl<'a> Lowerer<'a> {
                     let op = self.module.effects[effect].ops[index].clone();
                     let args =
                         self.bind_init_args(id, &info.binds[i], &written_args, &layer_item_args);
+                    if self.is_dyn_member(*member) {
+                        let rest = op.params.last().expect("the rest of the with");
+                        let h_ty = match self.module.ty(*rest) {
+                            Type::Fn(f) => f.params[0],
+                            _ => unreachable!("the rest of the with is a function"),
+                        };
+                        let l = self.module.local("h", h_ty);
+                        rests.push(RestItem::Dyn(DynItem {
+                            at: binds.len(),
+                            local: l,
+                            opened: Opened::Member {
+                                member: *member,
+                                provider: value,
+                                effect,
+                                op: index,
+                            },
+                            args,
+                            fails: with_fails,
+                        }));
+                        binds.push(WithBind::new(l, Expr::Lit(Lit::Unit)));
+                        if let Type::Tuple(tys) = self.module.ty(h_ty).clone() {
+                            let parts = self.member_parts(l, tys, &op.name, &mut binds);
+                            let k = self.member_part(*member, &info.binds[i].effect);
+                            let own = self.module.local("h", handler_ty);
+                            binds.push(WithBind::new(own, Expr::Var(parts[k])));
+                            locals.push(own);
+                            opened_parts.push((open_key, l, parts));
+                        } else {
+                            locals.push(l);
+                        }
+                        continue;
+                    }
                     let pair = self.module.local("opened", op.ret);
                     let open = Expr::Call {
                         callee: Callee::Op {
@@ -308,19 +347,7 @@ impl<'a> Lowerer<'a> {
                     // refers to the handler of its effect; a name bound to the item is the tuple.
                     if let Type::Tuple(tys) = self.module.ty(h_ty).clone() {
                         binds.push(WithBind::cleanup(l, value, &op.name, release));
-                        let n = tys.len();
-                        let mut parts = Vec::with_capacity(n);
-                        for (k, ty) in tys.into_iter().enumerate() {
-                            let part = self.module.local("h", ty);
-                            let value = super::member::tuple_get(l, k, n, ty, &mut self.module);
-                            binds.push(WithBind::managed(
-                                part,
-                                value,
-                                &op.name,
-                                Expr::Lit(Lit::Unit),
-                            ));
-                            parts.push(part);
-                        }
+                        let parts = self.member_parts(l, tys, &op.name, &mut binds);
                         let k = self.member_part(*member, &info.binds[i].effect);
                         let own = self.module.local("h", handler_ty);
                         binds.push(WithBind::new(own, Expr::Var(parts[k])));
@@ -404,7 +431,8 @@ impl<'a> Lowerer<'a> {
                         binds.push(WithBind::managed(l, value, "Generator", release));
                         continue;
                     };
-                    let fails = self.tasks_fail(id, &info.binds[i].ty_args, background);
+                    let fails =
+                        with_fails || self.tasks_fail(id, &info.binds[i].ty_args, background);
                     let background = match (background, args.into_iter().next()) {
                         (true, Some(value)) => {
                             let Some(f_ty) = self.on_failure_ty(id, info.binds[i].args) else {
@@ -421,14 +449,14 @@ impl<'a> Lowerer<'a> {
                         (false, _) => None,
                         (true, None) => return self.unsupported("Task.Background", span),
                     };
-                    tasks.push(TaskItem {
+                    rests.push(RestItem::Tasks(TaskItem {
                         at: binds.len(),
                         local: l,
                         effect: own_id,
                         background,
                         ev,
                         fails,
-                    });
+                    }));
                     binds.push(WithBind::new(l, Expr::Lit(Lit::Unit)));
                     continue;
                 }
@@ -441,7 +469,6 @@ impl<'a> Lowerer<'a> {
                 binds.push(WithBind::new(l, value));
                 continue;
             }
-            let f = self.fn_id(h, 0);
             // The type arguments of a handler with type parameters (`[effect.with]`): its
             // functions are generic, and its effects and requirements are instantiated.
             let bind = &info.binds[i];
@@ -506,6 +533,31 @@ impl<'a> Lowerer<'a> {
             } else {
                 l
             };
+            if item.is_dyn() {
+                let args = self.bind_init_args(id, &info.binds[i], &written_args, &layer_item_args);
+                rests.push(RestItem::Dyn(DynItem {
+                    at: binds.len(),
+                    local: target,
+                    opened: Opened::Handler {
+                        def: h,
+                        ty_args,
+                        ev: ctx,
+                    },
+                    args,
+                    fails: with_fails,
+                }));
+                binds.push(WithBind::new(target, Expr::Lit(Lit::Unit)));
+                if several {
+                    let name = hir.defs[h].name.as_str();
+                    let parts =
+                        self.bind_tuple_parts(h, &bind.ty_args, target, Some(name), &mut binds);
+                    let part = parts[self.tuple_index(h, &bind.ty_args, &bind.effect)];
+                    binds.push(WithBind::new(l, Expr::Var(part)));
+                    tuples.push(((h, info.binds[i].origin, info.binds[i].args), target, parts));
+                }
+                continue;
+            }
+            let f = self.fn_id(h, 0);
             if !is_stateful(item) {
                 binds.push(WithBind::new(
                     target,
@@ -670,20 +722,44 @@ impl<'a> Lowerer<'a> {
                 },
             ));
         }
-        let ret = self.ty(self.expr_ty(id));
-        let immediate = (self.types.effects.get(id)).is_some_and(|r| !self.row_suspends(r));
-        let with = self.wrap_task_items(binds, body, ret, tasks);
+        let ret = match around {
+            Some((ret, _)) => ret,
+            None => self.ty(self.expr_ty(id)),
+        };
+        let immediate = !around.is_some_and(|(_, marks)| marks.suspends)
+            && (self.types.effects.get(id)).is_some_and(|r| !self.row_suspends(r));
+        let with = self.wrap_rest_items(binds, body, ret, rests);
         if !immediate {
             return with;
         }
-        let fails = self.types.errors.get(id).is_some_and(|r| !r.is_empty());
         let value = self.module.local("value", ret);
-        self.immediate_withs.insert(value, fails);
+        self.immediate_withs.insert(value, with_fails);
         Expr::Let {
             var: value,
             value: Box::new(with),
             body: Box::new(Expr::Var(value)),
         }
+    }
+
+    /// The handlers in `all`, the tuple that the handler member `name` of several effects opens,
+    /// each bound so that it is marked released when the `with` ends.
+    fn member_parts(
+        &mut self,
+        all: Local,
+        tys: Vec<TypeId>,
+        name: &str,
+        binds: &mut Vec<WithBind>,
+    ) -> Vec<Local> {
+        let n = tys.len();
+        tys.into_iter()
+            .enumerate()
+            .map(|(k, ty)| {
+                let part = self.module.local("h", ty);
+                let value = super::member::tuple_get(all, k, n, ty, &mut self.module);
+                binds.push(WithBind::managed(part, value, name, Expr::Lit(Lit::Unit)));
+                part
+            })
+            .collect()
     }
 
     /// What the notes of an exhaustion call the capability of `bind`: the

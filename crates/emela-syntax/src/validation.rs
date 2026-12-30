@@ -24,19 +24,81 @@
 use rowan::{TextRange, TextSize};
 
 use crate::SyntaxKind::*;
-use crate::ast::{AstNode, EffectDecl, EnsureStmt, Supply};
+use crate::ast::{AstNode, EffectDecl, EnsureStmt, HandlerDecl, MemberSig, Supply};
 use crate::diagnostic::{Diagnostic, DiagnosticCode};
 use crate::lexer::classify_word;
-use crate::{SyntaxFeatures, SyntaxKind, SyntaxNode, SyntaxToken};
+use crate::{SyntaxFeatures, SyntaxKind, SyntaxNode, SyntaxToken, Token};
 
-/// `root` was read with `features`.
-pub(crate) fn validate(root: &SyntaxNode, features: SyntaxFeatures) -> Vec<Diagnostic> {
+/// `tokens` are the tokens of `src`, of which `root` was built, read with `features`.
+pub(crate) fn validate(
+    root: &SyntaxNode,
+    src: &str,
+    tokens: &[Token],
+    features: SyntaxFeatures,
+) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     walk(root, &mut diagnostics);
     if features.markup {
         markup(root, features, &mut diagnostics);
     }
+    // Few files have such a word, and the tree takes much longer to go through than the tokens.
+    let may_have_dyn_handler = |t: &Token| {
+        matches!(t.kind, HANDLER_KW | WITH_KW | LAYER_KW)
+            || (t.kind == LOWER_NAME && &src[t.range] == "provide")
+    };
+    if !features.dyn_handler && tokens.iter().any(may_have_dyn_handler) {
+        disabled_dyn_handler(root, &mut diagnostics);
+    }
     diagnostics
+}
+
+/// What the grammar has only with the feature `dyn-handler` (`[effect.dyn-handler]`), in a module
+/// that does not enable it: E1109 at `dyn`, at `provide` and at a static `handler` member
+/// (`[diag.list]`). A member of a capability opened without parentheses is not a form of its own
+/// there: its `(` is missing (E1101).
+fn disabled_dyn_handler(root: &SyntaxNode, out: &mut Vec<Diagnostic>) {
+    let mut disabled = |range, what: &str| {
+        let message = format!("{what} is experimental");
+        error(out, range, DiagnosticCode::DisabledDynHandler, &message);
+    };
+    let mut without_args = Vec::new();
+    for node in root.descendants() {
+        match node.kind() {
+            DYN_MARK => disabled(node.text_range(), "`dyn handler`"),
+            PROVIDE_EXPR => {
+                if let Some(word) = node.first_token() {
+                    disabled(word.text_range(), "`provide`");
+                }
+            }
+            MEMBER_SIG if is_static_member(&node) => {
+                disabled(name_or(&node), "a static `handler` member");
+            }
+            HANDLER_DECL if is_static_member(&node) => {
+                disabled(name_or(&node), "a static `handler` member");
+            }
+            SUPPLY
+                if child_kind(&node, CAP_MEMBER).is_some()
+                    && child_kind(&node, ARG_LIST).is_none() =>
+            {
+                without_args.push(node.text_range().end());
+            }
+            _ => {}
+        }
+    }
+    for end in without_args {
+        let code = DiagnosticCode::ExpectedToken;
+        error(out, TextRange::empty(end), code, "expected `(`");
+    }
+}
+
+/// Whether the declaration (MEMBER_SIG) or the implementation (HANDLER_DECL) is that of a static
+/// `handler` member.
+fn is_static_member(node: &SyntaxNode) -> bool {
+    if node.kind() == MEMBER_SIG {
+        MemberSig::cast(node.clone()).is_some_and(|m| m.is_static())
+    } else {
+        HandlerDecl::cast(node.clone()).is_some_and(|h| h.is_static_member())
+    }
 }
 
 /// Markup (experimental, `[grammar.markup]`): the names of tags and attributes are lower names
@@ -704,7 +766,7 @@ fn fn_decl(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
         }
         // A parameter of an operation of a handler is a pattern with an optional type, which the
         // type checker checks against the effect (`[effect.handler]`).
-        Some(HANDLER_DECL) => {
+        Some(HANDLER_DECL | PROVIDE_EXPR) => {
             if !has_body && !is_delegated(node) {
                 missing_body(node, out);
             }
@@ -1023,6 +1085,12 @@ fn missing_handler_bodies(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
             "expected `{`",
         );
     };
+    if child_kind(node, DYN_MARK).is_some() {
+        if child_kind(node, BLOCK_EXPR).is_none() {
+            expected(out, node.text_range().end());
+        }
+        return;
+    }
     let Some(list) = child_kind(node, ITEM_LIST) else {
         expected(out, node.text_range().end());
         return;

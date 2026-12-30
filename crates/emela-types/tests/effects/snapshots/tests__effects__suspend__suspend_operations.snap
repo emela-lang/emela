@@ -20,7 +20,7 @@ handler Mismatched: use {}
 `now` SuspendImpl { op: "now", takes_resume: false }
 `"x"` mismatch: expected `Int`, found `String`
 `ask` SuspendImpl { op: "ask", takes_resume: false }
-`ask` HandlerOpArgCount { op: "ask", expected: 0, found: 1 }
+`ask` HandlerOpArgCount { op: "ask", member: false, expected: 0, found: 1 }
 `with SystemClock { nap() }` unhandled effects Async (Declared) [host Async]
 `main` MainValueDiscarded { ty: "Int" }
 --- R

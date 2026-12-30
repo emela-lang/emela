@@ -1676,3 +1676,70 @@ pub handler FileLog: Log {
 "##
     ));
 }
+
+/// `[effect.dyn-handler]`: the example, with the definitions that it uses (補). It has no
+/// diagnostics.
+#[test]
+fn spec_dyn_handler() {
+    let (program, _, diagnostics) = common::resolve_main(DYN_HANDLER_EXAMPLE);
+    assert_eq!(diagnostics, []);
+    let types = emela_types::check_program(&program);
+    let found: Vec<_> = types.diags.iter().map(|d| &d.kind).collect();
+    assert!(found.is_empty(), "{found:?}");
+}
+
+const DYN_HANDLER_EXAMPLE: &str = r##"# experimental: dyn-handler
+error IoError
+error BindError
+type Fd(n: Int)
+effect Logger { fn info(msg: String) -> () }
+effect ReadFile { fn read(max: Int) -> Int }
+effect WriteFile { fn write(chunk: Int) -> () }
+effect Server { fn accept() -> Int }
+fn sys_open(path: String) -> Fd fails IoError { if path == "" { fail IoError } else { Fd(1) } }
+fn sys_read(fd: Fd, max: Int) -> Int { fd.n + max }
+fn sys_write(fd: Fd, chunk: Int) -> () { if fd.n > chunk { () } }
+fn sys_close(fd: Fd) -> () fails IoError { if fd.n > 9 { fail IoError } }
+fn sys_listen(port: Int) -> Fd fails BindError { if port > 0 { Fd(port) } else { fail BindError } }
+fn sys_accept(srv: Fd) -> Int { srv.n }
+fn sys_close_server(srv: Fd) -> () fails BindError { if srv.n > 9 { fail BindError } }
+
+effect Files {
+  suspend dyn handler Open(path: String) -> ReadFile + WriteFile fails IoError
+}
+
+handler SystemFiles: Files {
+  dyn handler Open(path) {
+    fd = sys_open(path)
+    provide {
+      fn read(max) { sys_read(fd, max) }
+      fn write(chunk) { sys_write(fd, chunk) }
+      release { sys_close(fd) escape { _ -> () } }
+    }
+  }
+}
+
+dyn handler NodeServer(port: Int) -> Server fails BindError {
+  srv = sys_listen(port)
+  provide {
+    fn accept() { sys_accept(srv) }
+    release { sys_close_server(srv) escape { _ -> () } }
+  }
+}
+
+dyn handler LoggedFiles() -> Files {
+  with log = Logger {
+    provide {
+      dyn handler Open(path) {
+        log.info("open #{path}")
+        fd = sys_open(path)
+        provide {
+          fn read(max) { sys_read(fd, max) }
+          fn write(chunk) { sys_write(fd, chunk) }
+          release { sys_close(fd) escape { _ -> () } }
+        }
+      }
+    }
+  }
+}
+"##;

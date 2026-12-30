@@ -134,6 +134,10 @@
         "named": true
       },
       {
+        "type": "provide_expression",
+        "named": true
+      },
+      {
         "type": "rejoin_expression",
         "named": true
       },
@@ -1540,6 +1544,10 @@
         "required": false,
         "types": [
           {
+            "type": "block",
+            "named": true
+          },
+          {
             "type": "declaration_list",
             "named": true
           }
@@ -1547,7 +1555,7 @@
       },
       "effect": {
         "multiple": true,
-        "required": true,
+        "required": false,
         "types": [
           {
             "type": "type_reference",
@@ -1571,6 +1579,16 @@
         "types": [
           {
             "type": "type_identifier",
+            "named": true
+          }
+        ]
+      },
+      "parameters": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "parameters",
             "named": true
           }
         ]
@@ -1600,6 +1618,10 @@
       "multiple": true,
       "required": false,
       "types": [
+        {
+          "type": "fails_clause",
+          "named": true
+        },
         {
           "type": "visibility",
           "named": true
@@ -1659,7 +1681,7 @@
       },
       "parameters": {
         "multiple": false,
-        "required": true,
+        "required": false,
         "types": [
           {
             "type": "parameters",
@@ -2667,6 +2689,22 @@
     }
   },
   {
+    "type": "provide_expression",
+    "named": true,
+    "fields": {
+      "body": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "declaration_list",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "rejoin_expression",
     "named": true,
     "fields": {
@@ -3569,6 +3607,10 @@
     "named": false
   },
   {
+    "type": "dyn",
+    "named": false
+  },
+  {
     "type": "effect",
     "named": false
   },
@@ -3670,6 +3712,10 @@
   },
   {
     "type": "opaque",
+    "named": false
+  },
+  {
+    "type": "provide",
     "named": false
   },
   {

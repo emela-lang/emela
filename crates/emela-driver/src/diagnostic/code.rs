@@ -191,6 +191,15 @@ pub const RELEASE_YIELDS: &str = "E4016";
 /// `[effect.handler]`: an implementation of an operation written `suspend fn`, with or without the
 /// parameter `resume`.
 pub const SUSPEND_IMPL: &str = "E4017";
+/// `[effect.dyn-handler]`: `provide` outside a provide position of a `dyn handler`.
+pub const MISPLACED_PROVIDE: &str = "E4018";
+/// `[effect.dyn-handler]`: a provide position without `provide` and not of type Never.
+pub const MISSING_PROVIDE: &str = "E4019";
+/// `[effect.dyn-handler]`: a second `release` in `provide`.
+pub const SECOND_RELEASE: &str = "E4020";
+/// `[effect.handler]`: an effect used by name in an operation of a static handler or in an inner
+/// handler, in a module that enables `dyn-handler`.
+pub const HANDLER_USES_BY_NAME: &str = "W4003";
 
 // E41xx: with, layers and handler members
 pub const HANDLER_CYCLE: &str = "E4101";
@@ -272,5 +281,5 @@ pub const CC_FAILED: &str = "E9103";
 /// The profiler of `--profile` started but failed, or may not sample the program
 /// (`[cmd.profile]`).
 pub const PROFILER_FAILED: &str = "E9104";
-/// `EMELA_NODE` was read to choose the JS host (`[cmd.build]`).
-pub const NODE_ENV_DEPRECATED: &str = "W9101";
+// W9101 (`EMELA_NODE` was read to choose the JS host) is retired. Its number is not reused
+// (`[diag]`).

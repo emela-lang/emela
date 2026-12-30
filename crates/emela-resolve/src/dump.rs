@@ -264,9 +264,14 @@ impl Dumper<'_> {
                     };
                     let suspend = if m.sig.is_suspend { " suspend" } else { "" };
                     let effects = self.effect_sum(&m.effects);
+                    let form = match m.kind {
+                        MemberKind::Init => "",
+                        MemberKind::Static => "static ",
+                        MemberKind::Dyn => "dyn ",
+                    };
                     self.line(
                         1,
-                        format!("handler member {member_name}{suspend}: {effects}"),
+                        format!("{form}handler member {member_name}{suspend}: {effects}"),
                     );
                     self.fn_body(2, &m.sig, None);
                 }
@@ -274,7 +279,13 @@ impl Dumper<'_> {
             Item::Member(_) => {}
             Item::Handler(h) => {
                 let effects = self.effect_sum(&h.effects);
-                self.line(0, format!("handler {name}{flags}: {effects}"));
+                let form = match h.kind {
+                    HandlerKind::Plain => "handler",
+                    HandlerKind::StaticMember => "static handler",
+                    HandlerKind::Dyn { .. } => "dyn handler",
+                    HandlerKind::Provide => "provide",
+                };
+                self.line(0, format!("{form} {name}{flags}: {effects}"));
                 self.type_params(1, &h.type_params);
                 for field in &h.fields {
                     let ty = self.ty(field.ty);
@@ -285,7 +296,7 @@ impl Dumper<'_> {
                     self.line(1, format!("ctor {ctor}"));
                 }
                 if let Some(init) = h.init {
-                    self.line(1, "init");
+                    self.line(1, if h.is_dyn() { "setup" } else { "init" });
                     self.params(2, &h.init_params);
                     self.expr(2, init);
                 }
@@ -715,6 +726,11 @@ impl Dumper<'_> {
                 let effect = self.res(*effect);
                 let args = self.ty_args(args);
                 self.line(depth, format!("use {effect}{args}"));
+            }
+            ExprKind::Provide { handler } => {
+                self.indent += depth;
+                self.item(*handler);
+                self.indent -= depth;
             }
             ExprKind::With { handlers, body } => {
                 let parens = |args: &Option<SupplyArgs>| if args.is_some() { "(..)" } else { "" };

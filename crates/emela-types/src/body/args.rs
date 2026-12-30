@@ -1,7 +1,7 @@
 //! Arguments: matched to the parameters by position and label, and checked against their types,
 //! capability arguments included.
 
-use emela_resolve::hir::{Arg, ExprId, ExprKind, Label, LocalKind, Res, Span};
+use emela_resolve::hir::{Arg, ExprId, ExprKind, Label, Res, Span};
 use smol_str::SmolStr;
 
 use super::{Assigned, BodyInfer};
@@ -133,12 +133,9 @@ impl BodyInfer<'_> {
         let ExprKind::Path(Res::Local(l)) = program.exprs[arg].kind else {
             return actual;
         };
-        let Some(handler) = self.current.filter(|_| self.in_handler()) else {
+        let Some(&handler) = self.self_owner.get(l) else {
             return actual;
         };
-        if program.locals[l].kind != LocalKind::SelfParam || self.in_init.is_some() {
-            return actual;
-        }
         let tags = self.sigs.handler_effects(handler).to_vec();
         let Some(first) = tags.first().cloned() else {
             return actual;

@@ -5,18 +5,23 @@
 //! one that its own `!` raised from one that a called function let through. The warning keeps it
 //! inside the module where `!` and `?` pass it: in the E of a `pub fn` (its fails clause, or the
 //! E inferred without one), and in the fails clauses of the functions of a `pub` trait and of the
-//! operations and handler members of a `pub` effect. The fails of the function types inside a
+//! operations and handler members of a `pub` effect. A `pub dyn handler` (Experimental
+//! `dyn-handler`) is as a `pub fn`. The fails of the function types inside a
 //! signature are not looked at, and an error set type parameter is not a concrete tag.
 
-use emela_resolve::hir::{DefId, DefModule, ErrorSet, Item, Program, Res, Span};
+use emela_resolve::hir::{
+    DefId, DefModule, ErrorSet, HandlerKind, Item, MemberKind, Program, Res, Span,
+};
+use la_arena::ArenaMap;
 
 use crate::decl::signature::Signatures;
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
-use crate::ty::{Ty, TyCons};
+use crate::ty::{Row, Ty, TyCons};
 
 pub(crate) fn check(
     program: &Program,
     sigs: &Signatures,
+    handler_fails: &ArenaMap<DefId, Row>,
     cons: &TyCons,
     diags: &mut Vec<Diagnostic>,
 ) {
@@ -29,11 +34,17 @@ pub(crate) fn check(
             .unwrap_or_else(|| program.defs[tag].name.clone())
     };
     let mut warn = |span: Option<Span>, tag: DefId, decl: DefId| {
+        let returns = match program.item(decl) {
+            Some(Item::Handler(_)) => false,
+            Some(Item::Member(m)) => m.kind != MemberKind::Dyn,
+            _ => true,
+        };
         diags.push(Diagnostic {
             span,
             kind: DiagnosticKind::PublicAbsence {
                 error: name_of(tag),
                 decl: program.defs[decl].name.clone(),
+                returns,
             },
         });
     };
@@ -77,6 +88,20 @@ pub(crate) fn check(
                         warn(data.span, missing, def);
                     }
                 }
+            },
+            Item::Handler(h) if data.is_pub && h.member.is_none() => match &h.kind {
+                HandlerKind::Dyn { fails, .. } if fails.is_some() => {
+                    for (tag, span) in written(fails) {
+                        warn(Some(span), tag, def);
+                    }
+                }
+                HandlerKind::Dyn { .. } => {
+                    let fails = handler_fails.get(def);
+                    if fails.is_some_and(|row| row.tags().any(|t| t.def == missing)) {
+                        warn(data.span, missing, def);
+                    }
+                }
+                _ => {}
             },
             Item::TraitFn(f) if parent_pub() => {
                 for (tag, span) in written(&f.sig.fails) {

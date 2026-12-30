@@ -40,6 +40,10 @@ handler PostgresUsers(conn: Connection): Users {
   fn find(id) { todo(self.conn) }
 }
 
+dyn handler Tagged(name: String) -> Logger fails NotFound {
+  provide { fn info(msg) { todo(name) } }
+}
+
 layer AppLive { PostgresUsers(), ConsoleLogger }
 
 impl Shape: Show {

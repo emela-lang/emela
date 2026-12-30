@@ -43,6 +43,8 @@ syntax keyword emelaInclude      import nextgroup=emelaModulePath skipwhite
 syntax keyword emelaStorageClass pub opaque suspend
 " `pure` is a keyword only before `fn` or `suspend fn` ([kw.contextual]).
 syntax match emelaStorageClass "\<pure\ze\s\+\%(suspend\s\+\)\?fn\>"
+" `dyn` is a keyword only before `handler`.
+syntax match emelaStorageClass "\<dyn\ze\s\+handler\>"
 syntax keyword emelaKeyword      fn nextgroup=emelaFuncDecl skipwhite
 syntax keyword emelaKeyword      const nextgroup=emelaConstDecl skipwhite
 syntax keyword emelaKeyword      impl
@@ -86,6 +88,8 @@ syntax match emelaContextual "\<\%(fails\|uses\)\ze\s\+[A-Z{]"
 syntax match emelaContextual "\<derive\ze\s\+\u"
 "   init { ... } and release { ... } in a handler
 syntax match emelaContextual "\<\%(init\|release\)\ze\s*{"
+"   provide { ... } in a dyn handler
+syntax match emelaContextual "\<provide\ze\s*{"
 "   fn name by e in an impl or a handler
 syntax match emelaDelegationBy "\<by\>" contained
 

@@ -67,6 +67,10 @@ const KEYWORDS: &[&str] = &[
 /// [`KEYWORDS`] in a module that enables it.
 const ENSURE_KEYWORDS: &[&str] = &["ensure", "instead"];
 
+/// The reserved word of the experimental feature `dyn-handler` (`[kw.reserved]`), offered with
+/// [`KEYWORDS`] in the body of a `dyn handler`.
+const PROVIDE_KEYWORDS: &[&str] = &["provide"];
+
 /// Filtering by the partially typed name is left to the editor.
 pub(crate) fn complete(
     program: &TypedProgram,
@@ -121,7 +125,12 @@ pub(crate) fn complete(
     let mut items = if let Some(rest) = line.trim_start().strip_prefix("import ") {
         cx.import(rest)
     } else if before[..start].ends_with('.') && !before[..start].ends_with("..") {
-        cx.after_dot(&before[..start - 1])
+        let left = &before[..start - 1];
+        if Tokens::new(left, features).path_of_item() {
+            cx.item_members(left, offset)
+        } else {
+            cx.after_dot(left)
+        }
     } else {
         let tokens = Tokens::new(&before[..start], features);
         match tokens.texts.last() {
@@ -158,7 +167,13 @@ pub(crate) fn complete(
                     } else {
                         &[]
                     };
-                    items.extend(KEYWORDS.iter().chain(ensure).map(|k| Completion {
+                    let provide = if cx.in_dyn_handler(offset) {
+                        PROVIDE_KEYWORDS
+                    } else {
+                        &[]
+                    };
+                    let keywords = KEYWORDS.iter().chain(ensure).chain(provide);
+                    items.extend(keywords.map(|k| Completion {
                         label: (*k).to_owned(),
                         kind: CompletionKind::Keyword,
                         documentation: None,
@@ -384,6 +399,70 @@ impl Context<'_> {
             Some(Left::Enum(e)) => self.variants(e),
             None => self.expr_members(TextSize::of(left)),
         }
+    }
+
+    /// The handler members that an item of a `with` or a `layer`, or the right of `by`, can open
+    /// after the `.` that follows `left` (`[lsp.completion]`): those of an effect or a label, or of
+    /// the effects of a capability in a variable. Empty when `left` is neither.
+    fn members_of_effect(&self, left: &str, offset: TextSize) -> Vec<Completion> {
+        let hir = self.hir();
+        let types = &self.program.types;
+        let name = left.trim_end();
+        let path = &name[name.trim_end_matches(|c| is_name_char(c) || c == '.').len()..];
+        let segments: Vec<&str> = path.split('.').collect();
+        let effect = match &segments[..] {
+            [name] => self.in_scope_named(name, DefKind::Effect),
+            [.., module, name] => self
+                .imported_module(module)
+                .and_then(|m| self.pub_named(m, name, DefKind::Effect)),
+            [] => None,
+        };
+        let effects: Vec<DefId> = match (effect, &segments[..]) {
+            (Some(effect), _) => vec![effect],
+            (None, [name]) => visible_locals(hir, self.module, self.text, offset)
+                .into_iter()
+                .find(|&local| hir.locals[local].name == *name)
+                .and_then(|local| match types.locals.get(local)? {
+                    Ty::Cap(effects, _) => Some(effects.iter().map(|e| e.def).collect()),
+                    _ => None,
+                })
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        self.items(
+            effects
+                .iter()
+                .flat_map(|&effect| hir.effect_members(effect))
+                .copied(),
+        )
+    }
+
+    /// What can follow the `.` after `left` in an item: the handler members, then the pub
+    /// definitions of a module of the same name, where a member is looked up first
+    /// (`[module.resolution]`). An item names no operation, so those of a capability are left out.
+    fn item_members(&self, left: &str, offset: TextSize) -> Vec<Completion> {
+        let mut members = self.members_of_effect(left, offset);
+        if members.is_empty() {
+            return self.after_dot(left);
+        }
+        let name = left.trim_end();
+        let path = &name[name.trim_end_matches(|c| is_name_char(c) || c == '.').len()..];
+        if let Some(Left::Module(m)) = self.dot_left(&path.split('.').collect::<Vec<_>>()) {
+            members.extend(self.members(m));
+        }
+        members
+    }
+
+    /// Whether the position is in the body of a `dyn handler` (`[effect.dyn-handler]`).
+    fn in_dyn_handler(&self, offset: TextSize) -> bool {
+        let hir = self.hir();
+        hir.items.iter().any(|(_, item)| match item {
+            Item::Handler(h) if h.is_dyn() => h.init.is_some_and(|body| {
+                let span = hir.exprs[body].span;
+                span.module == self.module && span.range.contains_inclusive(offset)
+            }),
+            _ => false,
+        })
     }
 
     /// The name left of `.` (`[module.resolution]`): an imported name or core module, otherwise
@@ -949,6 +1028,21 @@ impl<'a> Tokens<'a> {
             }
         }
 
+        // `dyn handler H(…) -> ` and `dyn handler H[…](…) -> ` (`[effect.dyn-handler]`).
+        if last == Some(K::THIN_ARROW)
+            && let Some(params) = self.group_before(end - 1)
+        {
+            let head = match self.kind(params.wrapping_sub(1)) {
+                Some(K::R_BRACK) => self.group_before(params).unwrap_or(params),
+                _ => params,
+            };
+            if self.kind(head.wrapping_sub(2)) == Some(K::HANDLER_KW)
+                && self.word_before(head.wrapping_sub(2), "dyn")
+            {
+                return Some(Slot::Effect);
+            }
+        }
+
         // `derive A, B, ` after the fields or the variants of a declaration (`[trait.derive]`).
         let list = self.list_before(end, K::COMMA);
         if self.word_before(list, "derive")
@@ -1060,6 +1154,65 @@ impl<'a> Tokens<'a> {
         };
         let names = (start..name_end).step_by(2);
         starts_item.then(|| names.map(|i| self.texts[i]).collect())
+    }
+
+    /// Whether the names that end these tokens (`Files`, `fs`, `Util.Files`) are the head of an item
+    /// of a `with` or a `layer`, or of the source on the right of `by`.
+    fn path_of_item(&self) -> bool {
+        use SyntaxKind as K;
+        let is_name = |i: usize| {
+            matches!(
+                self.kind(i),
+                Some(K::TYPE_NAME | K::UPPER_NAME | K::LOWER_NAME)
+            )
+        };
+        let end = self.kinds.len();
+        let mut start = end.wrapping_sub(1);
+        if !is_name(start) {
+            return false;
+        }
+        while self.kind(start.wrapping_sub(1)) == Some(K::DOT) && is_name(start.wrapping_sub(2)) {
+            start -= 2;
+        }
+        if self.word_before(start, "by") {
+            return true;
+        }
+        // The name that the item is bound to.
+        if self.kind(start.wrapping_sub(1)) == Some(K::EQ) && is_name(start.wrapping_sub(2)) {
+            start -= 2;
+        }
+        if let Some(&open) = self.open.last()
+            && self.kinds[open] == K::L_BRACE
+            && self.opens_layer(open)
+        {
+            return self.line_start[start] || self.item_start(open, start) == start;
+        }
+        // Back over the items before it, to `with` or `with (`.
+        let mut i = start;
+        while let Some(before) = i.checked_sub(1) {
+            if self.kinds[before] == K::WITH_KW {
+                return i == start || self.kinds[start - 1] == K::COMMA;
+            }
+            if self.open.contains(&before) {
+                return self.kinds[before] == K::L_PAREN
+                    && self.kind(before.wrapping_sub(1)) == Some(K::WITH_KW)
+                    && (i == start || self.kinds[start - 1] == K::COMMA);
+            }
+            if self.kinds[before] == K::R_BRACE {
+                return false;
+            }
+            i = self.opener[before].unwrap_or(before);
+        }
+        false
+    }
+
+    /// Whether the bracket `open` (`{`) is the body of a `layer L` or `layer L(…)`.
+    fn opens_layer(&self, open: usize) -> bool {
+        let name = match self.kind(open.wrapping_sub(1)) {
+            Some(SyntaxKind::R_PAREN) => self.group_before(open).unwrap_or(open),
+            _ => open,
+        };
+        self.kind(name.wrapping_sub(2)) == Some(SyntaxKind::LAYER_KW)
     }
 
     /// The kind at `i`, if there is a token there (an index below zero wraps and is out of range).

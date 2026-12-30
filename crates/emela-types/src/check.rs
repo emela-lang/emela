@@ -8,8 +8,8 @@
 //! recursion between definitions without declared types is not polymorphic.
 
 use emela_resolve::hir::{
-    Block, DefId, DefKind, DefModule, ExprId, ExprKind, Item, PatId, PatKind, Program, Res, Span,
-    Stmt, StrPart, TypeKind,
+    Block, DefId, DefKind, DefModule, ExprId, ExprKind, HandlerItem, Item, PatId, PatKind, Program,
+    Res, Span, Stmt, StrPart, TypeKind,
 };
 use la_arena::ArenaMap;
 use rustc_hash::FxHashMap;
@@ -232,7 +232,13 @@ fn check(program: &Program, options: &CheckOptions, known: Option<&KnownTypes>) 
         &mut types.diags,
     );
     crate::check::unused_type_params::check(program, &sigs, &mut types.diags);
-    public_absence::check(program, &sigs, &types.ty_table.cons, &mut types.diags);
+    public_absence::check(
+        program,
+        &sigs,
+        &types.handler_fails,
+        &types.ty_table.cons,
+        &mut types.diags,
+    );
     types.layers = layer::check_layers(
         program,
         &sigs,
@@ -305,7 +311,9 @@ fn groups(program: &Program, sigs: &Signatures, core: bool) -> Vec<Vec<DefId>> {
         .filter(|&def| match program.item(def) {
             Some(Item::Fn(item)) => item.body.is_some(),
             Some(Item::TraitFn(item)) => item.body.is_some() && sigs.get(def).is_some(),
-            Some(Item::Const(_) | Item::Handler(_)) => true,
+            Some(Item::Const(_)) => true,
+            // What is in a `provide` is inferred with the `dyn handler` around it.
+            Some(Item::Handler(_)) => !crate::body::in_provide(program, def),
             // The arguments of a layer's items are inferred, as the value of a const. Every
             // layer is, since an item without arguments may need them (E4104).
             Some(Item::Layer(_)) => true,
@@ -427,14 +435,7 @@ fn body_refs_and_methods(program: &Program, def: DefId) -> Refs {
             }
         }
         Some(Item::Handler(item)) => {
-            let bodies = item
-                .init
-                .iter()
-                .chain(item.release.iter().map(|(_, body)| body))
-                .chain(item.ops.iter().filter_map(|op| op.body.as_ref()));
-            for &body in bodies {
-                collect_expr_refs(program, body, &mut out);
-            }
+            collect_handler_refs(program, item, &mut out);
             // The requirements of inner handlers are the outer handler's (`[effect.handler]`).
             if let Some(span) = program.defs[def].span {
                 out.defs
@@ -450,6 +451,18 @@ fn body_refs_and_methods(program: &Program, def: DefId) -> Refs {
         }
     }
     out
+}
+
+/// What the init, the release and the operation bodies of a handler refer to.
+fn collect_handler_refs(program: &Program, item: &HandlerItem, out: &mut Refs) {
+    let bodies = item
+        .init
+        .iter()
+        .chain(item.release.iter().map(|(_, body)| body))
+        .chain(item.ops.iter().filter_map(|op| op.body.as_ref()));
+    for &body in bodies {
+        collect_expr_refs(program, body, out);
+    }
 }
 
 fn collect_expr_refs(program: &Program, expr: ExprId, out: &mut Refs) {
@@ -542,6 +555,15 @@ fn collect_expr_refs(program: &Program, expr: ExprId, out: &mut Refs) {
             go(*body, out);
         }
         ExprKind::Lambda { body, .. } => go(*body, out),
+        ExprKind::Provide { handler } => {
+            let mut handlers = vec![*handler];
+            while let Some(handler) = handlers.pop() {
+                if let Some(Item::Handler(item)) = program.item(handler) {
+                    collect_handler_refs(program, item, out);
+                    handlers.extend(item.inner.iter().rev());
+                }
+            }
+        }
     }
 }
 

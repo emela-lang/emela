@@ -192,13 +192,21 @@ fn declared_op(hir: &Program, handler: &HandlerItem, name: &str) -> Option<DefId
     })
 }
 
-/// The body of the handler declaration whose name is at `range`.
+/// The body of the handler declaration whose name is at `range`, or the items of the `provide`
+/// whose word is there.
 fn item_list(root: &SyntaxNode, range: TextRange) -> Option<SyntaxNode> {
     root.descendants()
-        .filter(|n| n.kind() == SyntaxKind::HANDLER_DECL)
         .find(|n| {
+            // The tree is read without the features of the module, where `provide` is a name.
+            let is_name = |kind| match n.kind() {
+                SyntaxKind::HANDLER_DECL => kind == SyntaxKind::TYPE_NAME,
+                SyntaxKind::PROVIDE_EXPR => {
+                    matches!(kind, SyntaxKind::PROVIDE_KW | SyntaxKind::LOWER_NAME)
+                }
+                _ => false,
+            };
             n.children_with_tokens()
-                .any(|e| e.kind() == SyntaxKind::TYPE_NAME && e.text_range() == range)
+                .any(|e| is_name(e.kind()) && e.text_range() == range)
         })?
         .children()
         .find(|n| n.kind() == SyntaxKind::ITEM_LIST)

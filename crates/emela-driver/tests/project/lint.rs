@@ -807,3 +807,47 @@ fn fixes_that_do_not_end_are_not_written() {
         ]
     );
 }
+
+/// `[module.pub-signature]` (Experimental `dyn-handler`): a `pub dyn handler` that omits the E of
+/// its setup is W3003, and `--fix` writes it after the effects.
+#[test]
+fn omitted_fails_of_dyn_handlers() {
+    let text = "\
+effect Reader {
+  fn read() -> Int
+}
+
+error Boom
+
+pub dyn handler Omits(n: Int) -> Reader {
+  if n > 9 { fail Boom } else { provide { fn read() { n } } }
+}
+
+pub dyn handler Written(n: Int) -> Reader fails Boom {
+  if n > 9 { fail Boom } else { provide { fn read() { n } } }
+}
+
+pub dyn handler Total() -> Reader {
+  provide { fn read() { 1 } }
+}
+
+dyn handler Private(n: Int) -> Reader {
+  if n > 9 { fail Boom } else { provide { fn read() { n } } }
+}
+";
+    let fs = MemoryFiles::new([
+        ("/app/Pome.toml", "[experimental]\ndyn-handler = true\n"),
+        ("/app/src/main.emel", text),
+    ]);
+    assert_eq!(
+        linted(&fs, &input(&fs)),
+        ["W3003 public dyn handler `Omits` omits `fails Boom`"]
+    );
+    let (reported, written) = fixed(&fs, &input(&fs), &[]);
+    assert_eq!(reported, Vec::<String>::new());
+    let new = text.replace(
+        "Omits(n: Int) -> Reader {",
+        "Omits(n: Int) -> Reader fails Boom {",
+    );
+    assert_eq!(written, [(PathBuf::from("/app/src/main.emel"), new)]);
+}

@@ -39,8 +39,11 @@
 //!   (a set variable). An implementation that waits for the host has Async in its R
 //!   (spec 8.7).
 
-use emela_resolve::hir::{BinaryOp, DefId, DefModule, ExprId, ExprKind, Item, Res, Stmt, WithItem};
+use emela_resolve::hir::{
+    BinaryOp, DefId, DefModule, ExprId, ExprKind, HandlerKind, Item, Res, Stmt, WithItem,
+};
 
+use super::handlers::in_provide;
 use super::{BodyInfer, Keep, RowDiff, fn_parts};
 use crate::decl::layer::{self, PendingWith, Supplier, WithBind, WithInfo};
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
@@ -115,68 +118,128 @@ impl BodyInfer<'_> {
                         .add_subset_of(SetKind::Effects, row, Row::empty(), Origin::Body(def));
                 }
                 Some(Item::Handler(_)) => {
-                    let deps = self.handler_deps(def);
-                    let bodies: Vec<(usize, ExprId)> = self
-                        .handler_bodies
-                        .iter()
-                        .filter(|b| b.handler == def)
-                        .map(|b| (b.index, b.body))
-                        .collect();
-                    for (index, body) in bodies {
-                        self.ctx.enter_scope(body);
-                        let row = self.expr_effects(body);
-                        self.ctx.exit_scope();
-                        let mut row = self.end_self(&row, def, true);
-                        // The capability parameters end with the body (`[effect.handler]`).
-                        if let Some(rigid) = self.quantified_lambdas.get(&body).cloned() {
-                            let minus: Vec<RowElem> = rigid.into_iter().map(RowElem::Cap).collect();
-                            row = self.subtract_elems(&row, &minus);
-                        }
-                        self.ctx.add_subset_of(
-                            SetKind::Effects,
-                            row,
-                            deps.clone(),
-                            Origin::HandlerOp {
-                                handler: def,
-                                index,
-                            },
-                        );
-                    }
-                    // The R of init and release bodies are dependencies too (spec 9.4). release
-                    // may call suspend operations (spec 8.4).
-                    let parts: Vec<(ExprId, bool)> = self
-                        .handler_parts
-                        .iter()
-                        .filter(|p| p.handler == def)
-                        .map(|p| (p.body, p.release))
-                        .collect();
-                    for (body, release) in parts {
-                        let row = self.expr_effects(body);
-                        let row = self.end_self(&row, def, release);
-                        self.ctx.add_subset_of(
-                            SetKind::Effects,
-                            row,
-                            deps.clone(),
-                            Origin::HandlerPart,
-                        );
-                    }
-                    // The requirements of the inner handlers are the outer handler's; they are
-                    // provided where the outer handler is (`[effect.handler]`).
-                    if let Some(Item::Handler(item)) = program.item(def) {
-                        for &inner in &item.inner {
-                            let row = self.handler_deps(inner);
-                            self.ctx.add_subset_of(
-                                SetKind::Effects,
-                                row,
-                                deps.clone(),
-                                Origin::HandlerPart,
-                            );
-                        }
-                    }
+                    self.handler_body_effects(def);
                 }
                 _ => {}
             }
         }
+    }
+
+    /// The R of the bodies of the handler `def`, which its dependencies contain. Returns the R of
+    /// the `release` of a `provide`, which is in the setup around it instead
+    /// (`[effect.dyn-handler]`).
+    fn handler_body_effects(&mut self, def: DefId) -> Row {
+        let program = self.program;
+        let deps = self.handler_deps(def);
+        let Some(Item::Handler(item)) = program.item(def) else {
+            return Row::empty();
+        };
+        let is_provide = item.kind == HandlerKind::Provide;
+        let bodies: Vec<(usize, ExprId)> = self
+            .handler_bodies
+            .iter()
+            .filter(|b| b.handler == def)
+            .map(|b| (b.index, b.body))
+            .collect();
+        for (index, body) in bodies {
+            // An unnamed `with` around a `provide` does not provide its effects to the operations
+            // inside (`[effect.dyn-handler]`).
+            let withs = std::mem::take(&mut self.with_stack);
+            self.ctx.enter_scope(body);
+            let row = self.expr_effects(body);
+            self.ctx.exit_scope();
+            self.with_stack = withs;
+            let mut row = self.end_self(&row, def, true);
+            // The capability parameters end with the body (`[effect.handler]`).
+            row = self.end_rigid(&row, body);
+            self.ctx.add_subset_of(
+                SetKind::Effects,
+                row,
+                deps.clone(),
+                Origin::HandlerOp {
+                    handler: def,
+                    index,
+                },
+            );
+        }
+        // The R of init and release bodies are dependencies too (spec 9.4). release
+        // may call suspend operations (spec 8.4).
+        let parts: Vec<(ExprId, bool)> = self
+            .handler_parts
+            .iter()
+            .filter(|p| p.handler == def)
+            .map(|p| (p.body, p.release))
+            .collect();
+        let mut released = Row::empty();
+        for (body, release) in parts {
+            let setup = item.is_dyn();
+            if setup {
+                self.ctx.enter_scope(body);
+            }
+            let row = self.expr_effects(body);
+            if setup {
+                self.ctx.exit_scope();
+            }
+            let row = self.end_self(&row, def, release);
+            if is_provide {
+                released = row;
+                continue;
+            }
+            let row = self.end_rigid(&row, body);
+            self.ctx
+                .add_subset_of(SetKind::Effects, row, deps.clone(), Origin::HandlerPart);
+        }
+        // The requirements of the inner handlers are the outer handler's; they are
+        // provided where the outer handler is (`[effect.handler]`). The `with` that opens the
+        // handler has only the host effects of a member that uses no effect by name (E4301).
+        for &inner in &item.inner {
+            if in_provide(program, inner) {
+                let withs = std::mem::take(&mut self.with_stack);
+                self.handler_body_effects(inner);
+                self.with_stack = withs;
+            }
+            let mut row = self.handler_deps(inner);
+            if matches!(program.item(inner), Some(Item::Handler(h)) if h.is_dyn()) {
+                row = self.host_part(&row);
+            }
+            self.ctx
+                .add_subset_of(SetKind::Effects, row, deps.clone(), Origin::HandlerPart);
+        }
+        released
+    }
+
+    /// The host effects and the host kinds of `row`.
+    fn host_part(&mut self, row: &Row) -> Row {
+        let mut out = Row::empty();
+        for e in self.ctx.resolve_row(row).elems() {
+            match e {
+                RowElem::Var(v) => {
+                    let d = self.ctx.new_effect_row_var();
+                    self.row_diffs.push(RowDiff {
+                        dst: d,
+                        src: *v,
+                        minus: Vec::new(),
+                        own: Vec::new(),
+                        keep: Keep::Hosts,
+                    });
+                    out.insert(RowElem::Var(d));
+                }
+                RowElem::Tag(t) if self.program.is_provided_by_host(t.def) => {
+                    out.insert(e.clone());
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// `row` without the unknown capability sets of the parameters of `body`, which end with it.
+    fn end_rigid(&mut self, row: &Row, body: ExprId) -> Row {
+        let Some(rigid) = self.quantified_lambdas.get(&body).cloned() else {
+            return row.clone();
+        };
+        let minus: Vec<RowElem> = rigid.into_iter().map(RowElem::Cap).collect();
+        self.subtract_elems(row, &minus)
     }
 
     /// Sub-expressions' R flows into the parent (spec 9.4). Records the computed R per
@@ -252,6 +315,19 @@ impl BodyInfer<'_> {
                 self.sub_effects(expr)
             }
             ExprKind::With { handlers, body } => self.with_effects(expr, handlers, *body),
+            // The `release` runs where the `dyn handler` ends, inside the `with`s around the
+            // `provide`; the operations run where they are called (`[effect.dyn-handler]`).
+            ExprKind::Provide { handler } => {
+                let released = self.handler_body_effects(*handler);
+                let deps = self.handler_deps(*handler);
+                let hosts = self.host_part(&deps);
+                if let Some(outer) = program.defs[*handler].parent {
+                    let outer = self.handler_deps(outer);
+                    self.ctx
+                        .add_subset_of(SetKind::Effects, hosts, outer, Origin::HandlerPart);
+                }
+                released
+            }
             // `x.op` without a call, through an effect alias: a function value that resolves
             // E when it is called (`[effect.use]`). E is in the R of its type, not in
             // the R of the function that makes it.
@@ -524,14 +600,10 @@ impl BodyInfer<'_> {
     /// captures (`[effect.use]`): they are in its R. A captured `self` is the capability of its
     /// handler.
     fn captured_caps(&mut self, binder: ExprId) -> Row {
-        let program = self.program;
         let mut out = Row::empty();
         let mut fn_param_caps = Row::empty();
         for local in self.captured_locals(binder) {
-            if program.locals[local].kind == emela_resolve::hir::LocalKind::SelfParam
-                && let Some(def) = self.current
-                && matches!(program.item(def), Some(Item::Handler(_)))
-            {
+            if let Some(&def) = self.self_owner.get(local) {
                 out.insert(RowElem::Cap(CapElem {
                     id: CapId::SelfOf(def),
                     name: "self".into(),
