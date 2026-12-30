@@ -563,6 +563,35 @@ fn main() {
 }
 
 #[test]
+fn number_parse_exponent_out_of_range_reports_the_whole_input() {
+    // #1448: an exponent outside the range of Int fails with the whole input in
+    // `ParseError.input` (`[api.prelude]`), not just the exponent digits.
+    let output = run_source(
+        "number-parse-exponent",
+        r##"import Std.Console.{Console, SystemConsole}
+import Std.Dynamic.Number
+
+fn number(s: String) -> String {
+  Number.to_string(Number.parse(s)) escape { ParseError(input:) -> "bad #{input}" }
+}
+
+fn main() {
+  with SystemConsole {
+    c <- Console
+    c.print_line(number("1e9999999999"))
+    c.print_line(number("1.5e-9999999999"))
+    c.print_line(number("1e3"))
+  }
+}
+"##,
+    );
+    assert_eq!(
+        (output.code, text(&output.stdout), text(&output.stderr)),
+        (0, "bad 1e9999999999\nbad 1.5e-9999999999\n1000\n", "")
+    );
+}
+
+#[test]
 fn int_and_int64_have_min_and_max_constants() {
     // #683: `[lex.literal]` says core provides a constant such as `Int.MIN` for the least
     // Int, which cannot be written as a literal. Like other core constants, they are
