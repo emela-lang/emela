@@ -140,6 +140,11 @@ pub(crate) fn build(
                     help: None,
                 });
             }
+            Event::Help(help) => {
+                if let Some(last) = sink.diagnostics.last_mut() {
+                    last.help = Some(help.to_owned());
+                }
+            }
             Event::Tombstone => {}
         }
     }

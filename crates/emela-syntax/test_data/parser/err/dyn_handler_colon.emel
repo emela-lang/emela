@@ -15,3 +15,11 @@ dyn handler Two(): {
 dyn handler Three: Reader {
   provide { fn read() { 1 } }
 }
+
+effect Named {
+  dyn handler :() -> Reader
+}
+
+dyn handler :() -> Reader {
+  provide { fn read() { 1 } }
+}

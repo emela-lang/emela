@@ -1,0 +1,19 @@
+# experimental: dyn-handler
+effect Files {
+  handler Fixed -> Reader
+  suspend handler Open(path: String) -> Reader + Writer fails Boom
+}
+
+handler One -> Reader {
+  fn read() { 1 }
+}
+
+handler Two(n: Int) -> Files {
+  handler Open -> Reader {
+    fn read() { 1 }
+  }
+}
+
+handler Three -> {
+  fn read() { 1 }
+}
