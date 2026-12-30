@@ -265,6 +265,7 @@ fn f() {
         alias,
         effect,
         member,
+        ..
     } = &errors[0].kind
     else {
         panic!("{errors:?}");
