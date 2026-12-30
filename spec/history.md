@@ -2,6 +2,10 @@
 
 This is the record of changes to the specification. New entries are added at the top. Each entry names the sections it changed. A number without a repository (`#1034`) is a pull request of emela-lang/emela, where the specification was kept until 2026-12; later entries name the pull request of emela-lang/spec.
 
+## 2026-12-30 (Unsigned integer types become stable)
+
+- `[intro.experimental]`, `[data.basic]`, `[lib.prelude]`, `[ext.c-host]`, `[api.uint8]`, `[api.uint]`, `[api.uint64]`, `[api.std.dynamic]`, `[api.std.dynamic.number]`, `[api.std.shape]`: The experimental feature `unsigned-int` becomes stable in 0.30.0, as decided on 2026-12-13. The types UInt8, UInt and UInt64, their core modules, the functions of `Std.Dynamic` and `Std.Dynamic.Number` for them, and the variants of `Shape` for them no longer depend on `[experimental]`. The name `unsigned-int` is accepted with W2304 (`[intro.experimental]`). The proposal is `unsigned-int` (emela-lang/emela#1021); this change is emela-lang/spec#34.
+
 ## 2026-12-30 (A function does not cross the boundary of the host: remove callbacks)
 
 - `[glossary.terms]`, `[grammar.decl]`, `[effect.host-access]`, `[effect.external]`, `[type.effect-bound]`, `[ext.decl]`, `[ext.boundary]`, `[ext.exception]`, `[ext.export]`, `[lib.layers]`, `[api.std.tcp]`, `[api.std.command]`, `[target.js.value]`, `[target.native.unsupported]`, `[target.native.export]`, `[target.wasm.external]`, `[fmt.signature]`, `[diag.list]`, `[open.list]`: A function type is no longer a boundary type. A function of the program is not given to the host (a callback), and a function of the host is not given to the program. The attribute `@borrowed` is removed with callbacks. That only boundary types cross the boundary is now checked for external functions, in their declarations and in the types given to their type parameters. `pure fn`, host kinds, and the constraints `Immediate` and `Pure` stay as they are. Adopted in the proposal `remove-callbacks` (emela-lang/spec#124).
