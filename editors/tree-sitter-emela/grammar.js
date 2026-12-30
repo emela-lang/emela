@@ -24,7 +24,8 @@ const PREC = {
 // The reserved words of [kw.reserved] that have syntax, with those of the experimental features:
 // the grammar does not know which features are enabled. `as` and the other words of [kw.future]
 // have none, so the grammar has no token for them. `provide` of the feature `dyn-handler`, which is
-// a name without it, is read as both (`provide_expression`, `_name`).
+// a name without it, is read as both (`provide_expression`, `_name`), and so is `scoped`, which is a
+// keyword only before `with` (`scoped_with_statement`).
 const RESERVED = [
   'fn', 'type', 'enum', 'error', 'const', 'trait', 'impl', 'effect', 'handler', 'layer', 'import',
   'pub', 'opaque', 'suspend',
@@ -550,14 +551,17 @@ module.exports = grammar({
       $.effect_alias,
       $.local_function,
       $.ensure_statement,
+      $.scoped_with_statement,
       $._expression,
     ),
 
     // An `identifier` where a statement or an expression may start. The grammar does not know
     // which features are enabled, and without the feature `dyn-handler` `provide` is a name.
+    // `scoped` is a name except before `with` on the same line ([kw.contextual]).
     _name: $ => choice(
       $.identifier,
       alias('provide', $.identifier),
+      alias('scoped', $.identifier),
     ),
 
     // `provide { fn now() { at }⏎ release { () } }` (Experimental `dyn-handler`,
@@ -583,6 +587,10 @@ module.exports = grammar({
       'instead',
       field('alternative', $.block),
     ),
+
+    // `scoped with hits = State(0), ConsoleLogger` (Experimental `scoped-with`, [fn.block]): a with
+    // whose body is the statements after it in its block.
+    scoped_with_statement: $ => seq('scoped', $._with_head),
 
     // `log <- Logger` ([effect.use]). `<-` is one token ([grammar.lex]).
     effect_alias: $ => seq(
@@ -770,10 +778,11 @@ module.exports = grammar({
 
     // The item list may be enclosed in parentheses, where line breaks continue the list
     // ([effect.with]). A trailing comma is allowed in both forms.
-    with_expression: $ => seq(
+    with_expression: $ => seq($._with_head, field('body', $.block)),
+
+    _with_head: $ => seq(
       'with',
       choice(commaSep1($.with_item), seq('(', commaSep1($.with_item), ')')),
-      field('body', $.block),
     ),
 
     // `loop go(i: 0, acc:) -> T { ... }` ([fn.loop]). The parentheses hold named arguments: the

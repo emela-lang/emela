@@ -203,7 +203,7 @@ contexts:
       scope: keyword.other.emela
     # Contextual keywords ([kw.contextual]). Outside their positions they are identifiers, which
     # this definition cannot tell apart, so only the forms that are rarely identifiers are matched.
-    - match: '\b(fails|uses|derive)\b|(?:^|(?<=\{))\s*\b(init|release)\b(?=\s*[({])|\bprovide\b(?=\s*\{)|\b(of|by)\b(?=\s+[A-Z])|(?<=[\w\]] )\bby\b(?=\s+[a-z])'
+    - match: '\b(fails|uses|derive)\b|(?:^|(?<=\{))\s*\b(init|release)\b(?=\s*[({])|\bprovide\b(?=\s*\{)|\bscoped\b(?=[ \t]+with\b)|\b(of|by)\b(?=\s+[A-Z])|(?<=[\w\]] )\bby\b(?=\s+[a-z])'
       scope: keyword.other.emela
     - match: '\bself\b'
       scope: variable.language.self.emela

@@ -242,7 +242,7 @@
         },
         {
           "comment": "Contextual keywords ([kw.contextual]). Outside their positions they are identifiers, which this grammar cannot tell apart, so only the forms that are rarely identifiers are matched.",
-          "match": "\\b(fails|uses|derive)\\b|(?:^|(?<=\\{))\\s*\\b(init|release)\\b(?=\\s*[({])|\\bprovide\\b(?=\\s*\\{)|\\b(of|by)\\b(?=\\s+[A-Z])|(?<=[\\w\\]] )\\bby\\b(?=\\s+[a-z])",
+          "match": "\\b(fails|uses|derive)\\b|(?:^|(?<=\\{))\\s*\\b(init|release)\\b(?=\\s*[({])|\\bprovide\\b(?=\\s*\\{)|\\bscoped\\b(?=[ \\t]+with\\b)|\\b(of|by)\\b(?=\\s+[A-Z])|(?<=[\\w\\]] )\\bby\\b(?=\\s+[a-z])",
           "name": "keyword.other.emela"
         },
         {

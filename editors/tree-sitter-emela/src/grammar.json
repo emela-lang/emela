@@ -3763,6 +3763,10 @@
         },
         {
           "type": "SYMBOL",
+          "name": "scoped_with_statement"
+        },
+        {
+          "type": "SYMBOL",
           "name": "_expression"
         }
       ]
@@ -3779,6 +3783,15 @@
           "content": {
             "type": "STRING",
             "value": "provide"
+          },
+          "named": true,
+          "value": "identifier"
+        },
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "STRING",
+            "value": "scoped"
           },
           "named": true,
           "value": "identifier"
@@ -3888,6 +3901,19 @@
             "type": "SYMBOL",
             "name": "block"
           }
+        }
+      ]
+    },
+    "scoped_with_statement": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "scoped"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "_with_head"
         }
       ]
     },
@@ -5149,6 +5175,23 @@
       "type": "SEQ",
       "members": [
         {
+          "type": "SYMBOL",
+          "name": "_with_head"
+        },
+        {
+          "type": "FIELD",
+          "name": "body",
+          "content": {
+            "type": "SYMBOL",
+            "name": "block"
+          }
+        }
+      ]
+    },
+    "_with_head": {
+      "type": "SEQ",
+      "members": [
+        {
           "type": "STRING",
           "value": "with"
         },
@@ -5243,14 +5286,6 @@
               ]
             }
           ]
-        },
-        {
-          "type": "FIELD",
-          "name": "body",
-          "content": {
-            "type": "SYMBOL",
-            "name": "block"
-          }
         }
       ]
     },

@@ -602,6 +602,10 @@
         {
           "type": "local_function",
           "named": true
+        },
+        {
+          "type": "scoped_with_statement",
+          "named": true
         }
       ]
     }
@@ -2760,6 +2764,21 @@
     }
   },
   {
+    "type": "scoped_with_statement",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "with_item",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "self_closing_tag",
     "named": true,
     "fields": {
@@ -3728,6 +3747,10 @@
   },
   {
     "type": "release",
+    "named": false
+  },
+  {
+    "type": "scoped",
     "named": false
   },
   {

@@ -76,6 +76,7 @@ fn literals() {
   waited = ready.await() + d.await()
   awaiting = ready.await
   ensure Some(limit) = lookup(id) where limit > 0 instead { "none" }
+  scoped with audit = Audit(limit)
   greeting = load(id) match {
     Some(user) where user.active -> user.name
     Some(user) -> user.name
