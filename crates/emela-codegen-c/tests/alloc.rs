@@ -839,3 +839,58 @@ fn main() {
         stats_run.stderr
     );
 }
+
+/// Regression for PR #1606 + #1624: `em_string_concat_owned` must handle short strings allocated
+/// in the slab/bin pool (`<= EM_STR_BIN_MAX` slots) without passing them to `EM_USABLE_SIZE` or
+/// `realloc`, both when growing across slab bin classes and when crossing into `malloc` blocks.
+/// Tested WITHOUT ASan (`-O2`, where slabs are active) AND with `common::run_c` (sanitizers +
+/// leak check).
+#[test]
+fn owned_string_concat_grows_across_slab_and_malloc_bins_without_asan() {
+    if cc().is_none() {
+        return;
+    }
+    let src = format!(
+        r##"{PRELUDE}
+fn grow(i: Int, acc: String) -> String {{
+  if i == 0 {{
+    acc
+  }} else {{
+    grow(i - 1, "#{{acc}}abcd")
+  }}
+}}
+
+fn grow_single(i: Int, acc: String) -> String {{
+  if i == 0 {{
+    acc
+  }} else {{
+    grow_single(i - 1, "#{{acc}}x")
+  }}
+}}
+
+fn main() {{
+  s1 = grow(100, "a")
+  s2 = grow_single(300, "z")
+  print(Int.to_string(String.byte_size(s1)))
+  print(Int.to_string(String.byte_size(s2)))
+  print(Bool.to_string(String.starts_with(s1, "aabcdabcd") && String.ends_with(s1, "abcd")))
+  print(Bool.to_string(String.starts_with(s2, "zxxxx") && String.ends_with(s2, "xxxx")))
+}}
+"##
+    );
+    let out = to_c(&src).expect("the program compiles");
+    assert!(
+        out.main.contains("em_string_concat_owned("),
+        "expected owned string concat fast path:\n{}",
+        out.main
+    );
+    // Plain -O2 without ASan (slabs enabled) + EMELA_LEAK_CHECK=1 (build_and_run enables it).
+    let plain = build_and_run(&out_dir("owned-concat-slab-plain"), &out, &["-O2"]);
+    assert_eq!((plain.code, plain.stderr.as_str()), (0, ""));
+    assert_eq!(plain.stdout, "401\n301\nTrue\nTrue\n");
+
+    // Also run under sanitizers + leak check.
+    let checked = common::run_c("owned-concat-slab-checked", &out);
+    assert_eq!((checked.code, checked.stderr.as_str()), (0, ""));
+    assert_eq!(checked.stdout, "401\n301\nTrue\nTrue\n");
+}

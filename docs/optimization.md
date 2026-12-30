@@ -631,6 +631,37 @@ Every rewrite and analysis keeps the following.
 A rewrite that cannot meet these gives up on that expression. Giving up is always allowed;
 changing behaviour is not.
 
+### Layer 6 backend invariants
+
+The C and WASM backends uphold four representation invariants on top of the Heap IR contract:
+
+- **Mixed-ref value layouts (never boxed):** A single-variant record or tuple holding at least one
+  heap reference may be held by value (C structs up to 32 bytes; WASM tuples up to 4 flattened
+  locals) only when a module-wide fixed-point check proves the type never crosses a boxing
+  boundary: no array/list/cell/multi-variant-enum element, no closure capture or indirect/op/entry
+  signature, no suspension frame, no `Coerce`, and exact `TypeId`/leaf agreement at every direct
+  call, return, loop init/recur, yield, and break. Because it is never boxed, every `dup`, `drop`,
+  and `unpack` acts directly on its `em_ref` leaves in field order, preserving exact Perceus
+  reference counts and finalizer timing.
+- **Static constant promotion (`rc == 0`):** A pure compile-time constant constructor, tuple, list
+  cell, or nullary closure whose fields are all compile-time scalars or other static references
+  may be emitted in read-only/static storage with `rc == 0`. `em_dup`, `em_drop`, `em_drop_block`,
+  and `em_unique` treat `rc == 0` as immortal and non-unique, so a promoted object is never
+  mutated in place, never reused as a Perceus cell, and never freed.
+- **Unchanged-field and unchanged-box reuse elision:** When a Perceus reuse site writes a
+  constructor into a uniquely owned cell (`cell != NULL`) unpacked from the same constructor, the
+  emitter skips writing the header and any slot proven to still hold the same variable (and skips
+  reallocating an unchanged scalar-aggregate box). Any overwritten reference slot is dropped
+  before or after replacement in the same order, and on an unwind/defect path every remaining
+  owned reference in the cell is still released cleanly.
+- **Size-class slab allocator and string growth:** Fixed-size objects (`EM_KIND_FIELDS`,
+  `EM_KIND_RUNTIME`) up to `EM_BIN_MAX` slots and short strings up to `EM_STR_BIN_MAX` slots
+  (23 bytes) may be carved from contiguous 16 KiB bump slabs (disabled under `EM_ASAN`). Slab
+  blocks are never passed to `free`, `realloc`, or `EM_USABLE_SIZE`: dead blocks return to
+  `em_bins[slots]`, and `em_string_concat_owned` checks `old_slots <= EM_STR_BIN_MAX` before
+  calling `EM_USABLE_SIZE` or `realloc`, allocating a fresh block and recycling the old short
+  string when growth leaves its slot class.
+
 ## File map
 
 | Where | What |

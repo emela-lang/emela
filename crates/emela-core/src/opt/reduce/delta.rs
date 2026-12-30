@@ -1491,13 +1491,13 @@ mod tests {
     fn post_mono_single_caller_loop_helper_with_escape_is_inlined() {
         let (mut m, helper, main) = loop_helper_with_escape_module(false);
         assert!(is_monomorphic(&m));
-        let stats = delta(&mut m, &CoreFns::default());
+        let stats = delta(&mut m, &CoreFns::default(), false);
         assert_eq!(stats.applied, 1, "{stats:?}");
         assert_eq!(count_direct_calls(&m.functions[main].body, helper), 0);
         crate::verify(&m).expect("inlined loop helper must verify");
         crate::verify_monomorphic(&m).expect("inlined loop helper must stay monomorphic");
         // Idempotent on a second sweep.
-        let again = delta(&mut m, &CoreFns::default());
+        let again = delta(&mut m, &CoreFns::default(), false);
         assert_eq!(again.applied, 0, "{again:?}");
     }
 
@@ -1505,7 +1505,7 @@ mod tests {
     fn pre_mono_single_caller_loop_helper_is_not_inlined() {
         let (mut m, helper, main) = loop_helper_with_escape_module(true);
         assert!(!is_monomorphic(&m));
-        let stats = delta(&mut m, &CoreFns::default());
+        let stats = delta(&mut m, &CoreFns::default(), false);
         assert_eq!(stats.applied, 0, "{stats:?}");
         assert_eq!(count_direct_calls(&m.functions[main].body, helper), 1);
     }
@@ -1532,7 +1532,7 @@ mod tests {
             value: Box::new(extra_call),
             body: Box::new(old_body),
         };
-        let stats = delta(&mut m, &CoreFns::default());
+        let stats = delta(&mut m, &CoreFns::default(), false);
         assert_eq!(stats.applied, 0, "multi-caller helper must not inline");
         assert_eq!(count_direct_calls(&m.functions[main].body, helper), 2);
 
@@ -1548,7 +1548,7 @@ mod tests {
             }],
             body: Box::new(prev),
         };
-        let stats = delta(&mut m, &CoreFns::default());
+        let stats = delta(&mut m, &CoreFns::default(), false);
         assert_eq!(stats.applied, 0, "helper with `with` must not inline");
         assert_eq!(count_direct_calls(&m.functions[main].body, helper), 1);
 
@@ -1564,7 +1564,7 @@ mod tests {
             };
         }
         m.functions[helper].body = big;
-        let stats = delta(&mut m, &CoreFns::default());
+        let stats = delta(&mut m, &CoreFns::default(), false);
         assert_eq!(stats.applied, 0, "oversize loop helper must not inline");
         assert_eq!(count_direct_calls(&m.functions[main].body, helper), 1);
     }

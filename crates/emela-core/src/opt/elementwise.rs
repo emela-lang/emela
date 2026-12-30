@@ -184,14 +184,14 @@ fn has_work(body: &Expr) -> bool {
                 for init in inits {
                     count(init, inside, loops, tests);
                 }
+                *loops += 1;
                 count(body, true, loops, tests);
                 return;
             }
             Expr::Builtin {
                 op: Builtin::ArrayMapRange,
                 ..
-            }
-            | Expr::Loop { .. } => {
+            } => {
                 *loops += 1;
                 inside = true;
             }

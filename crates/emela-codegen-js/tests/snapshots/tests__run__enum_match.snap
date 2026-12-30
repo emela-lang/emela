@@ -48,7 +48,7 @@ function norm1(p$0) {
 }
 
 function main() {
-  return `${describe($c0)}\n${describe($c1)}\n${describe($c2)}\n${describe($c3)}\n${describe(Shape$Empty)}\n${norm1($c4)}\n${$showBool($eq($c5, $c5, true))}\n${$showBool((!$eq(Shape$Empty, $c6, true)))}`;
+  return `${describe($c0)}\n${describe($c1)}\n${describe($c2)}\n${describe($c3)}\n${describe(Shape$Empty)}\n${norm1($c4)}\n${$showBool($eq($c5, $c5, true))}\n${$showBool(($c6.$tag !== 2))}`;
 }
 
 export { main };

@@ -147,6 +147,9 @@ pub(in crate::opt) fn bounds(m: &mut Module) -> RuleStats {
             inductions: &inductions,
         };
         let mut env = Env::new();
+        for &param in &m.functions[id].params {
+            env.set(param, Interval::Top);
+        }
         let mut sym = SymEnv::default();
         context.explore(&mut body, &mut env, &mut sym, &mut applied, &mut deopt);
         m.functions[id].body = body;
@@ -1074,6 +1077,125 @@ mod tests {
 
         let stats = bounds(&mut m);
         assert_eq!(stats.applied, 0, "negative start must keep bounds check");
+        assert_eq!(stats.deopt, 1);
+    }
+
+    /// Regression for PR #1604 review #1: narrowing `n` inside `if n == 3` must not leak into the
+    /// `+ n` after the join, so the bounds check on `i = (if n == 3 { 1 } else { 2 }) + n` stays.
+    #[test]
+    fn bounds_keeps_check_when_param_narrowed_in_one_branch() {
+        let mut m = Module::new();
+        let f = m.declare("pick", true);
+        let n = m.local("n", TypeId::INT);
+        let i = m.local("i", TypeId::INT);
+        let arr_ty = m.types.intern(Type::Array(TypeId::INT));
+        let a = m.local("a", arr_ty);
+        let x = m.local("x", TypeId::INT);
+        let list_ty = m.types.intern(Type::List(TypeId::INT));
+        let elems = (1..=6).map(|k| int(k * 10)).collect();
+        let arr_expr = Expr::Builtin {
+            op: Builtin::ArrayFromList,
+            ty_args: vec![TypeId::INT],
+            args: vec![Expr::List {
+                elems,
+                tail: None,
+                elem: TypeId::INT,
+            }],
+        };
+        let _ = list_ty;
+        let idx_expr = Expr::Binary {
+            op: BinOp::Add,
+            ty: OpTy::Int,
+            lhs: Box::new(Expr::If {
+                cond: Box::new(Expr::Binary {
+                    op: BinOp::Eq,
+                    ty: OpTy::Int,
+                    lhs: Box::new(Expr::Var(n)),
+                    rhs: Box::new(int(3)),
+                }),
+                then: Box::new(int(1)),
+                else_: Box::new(int(2)),
+            }),
+            rhs: Box::new(Expr::Var(n)),
+        };
+        let body = Expr::Let {
+            var: i,
+            value: Box::new(idx_expr),
+            body: Box::new(Expr::Let {
+                var: a,
+                value: Box::new(arr_expr),
+                body: Box::new(bounds_checked_load(a, i, x)),
+            }),
+        };
+        m.define(f, vec![n], TypeId::INT, body);
+
+        let stats = bounds(&mut m);
+        assert_eq!(
+            stats.applied, 0,
+            "narrowed branch range must not leak across if-join"
+        );
+        assert_eq!(stats.deopt, 1);
+    }
+
+    /// Regression for PR #1604 review #2: `if b || { fail } { 50 } else { 0 }` is NOT Bottom, so
+    /// the outer `if` must include `50` in `i`'s interval and keep the bounds check on a 3-element
+    /// array.
+    #[test]
+    fn bounds_keeps_check_when_short_circuit_or_has_failing_rhs() {
+        let mut m = Module::new();
+        let f = m.declare("pick_or", true);
+        let n = m.local("n", TypeId::INT);
+        let b = m.local("b", TypeId::BOOL);
+        let i = m.local("i", TypeId::INT);
+        let arr_ty = m.types.intern(Type::Array(TypeId::INT));
+        let a = m.local("a", arr_ty);
+        let x = m.local("x", TypeId::INT);
+
+        let arr_expr = Expr::Builtin {
+            op: Builtin::ArrayFromList,
+            ty_args: vec![TypeId::INT],
+            args: vec![Expr::List {
+                elems: vec![int(10), int(20), int(30)],
+                tail: None,
+                elem: TypeId::INT,
+            }],
+        };
+        let inner_if = Expr::If {
+            cond: Box::new(Expr::Binary {
+                op: BinOp::Or,
+                ty: OpTy::Bool,
+                lhs: Box::new(Expr::Var(b)),
+                rhs: Box::new(Expr::Fail(Box::new(Expr::Lit(crate::ir::Lit::Unit)))),
+            }),
+            then: Box::new(int(50)),
+            else_: Box::new(int(0)),
+        };
+        let outer_if = Expr::If {
+            cond: Box::new(Expr::Binary {
+                op: BinOp::Gt,
+                ty: OpTy::Int,
+                lhs: Box::new(Expr::Var(n)),
+                rhs: Box::new(int(0)),
+            }),
+            then: Box::new(inner_if),
+            else_: Box::new(int(1)),
+        };
+        let body = Expr::Let {
+            var: i,
+            value: Box::new(outer_if),
+            body: Box::new(Expr::Let {
+                var: a,
+                value: Box::new(arr_expr),
+                body: Box::new(bounds_checked_load(a, i, x)),
+            }),
+        };
+        m.define(f, vec![n, b], TypeId::INT, body);
+
+        let stats = bounds(&mut m);
+        assert_eq!(
+            stats.applied, 0,
+            "`b || fail` can return true -> 50, so bounds check on 3-element array must stay"
+        );
         assert_eq!(stats.deopt, 1);
     }
 }

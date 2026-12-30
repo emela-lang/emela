@@ -617,3 +617,64 @@ fn sum_wrap(a: Array[Int], n: Int) -> Int {
         "bound `n + 1` must wrap in 32-bit before widening:\n{dumped}"
     );
 }
+
+/// PR #1605 review regression: an `@external` function that is NOT declared `pure fn` may have
+/// host side effects (such as incrementing a C counter) and must NOT be copied into a fast inner
+/// loop, whereas an `@external pure fn` with a scalar signature may be copied.
+#[test]
+fn impure_scalar_external_is_not_duplicated_into_fast_loop() {
+    let impure_src = "
+@external(c, \"tick\")
+fn tick() -> Int
+
+effect Clock {
+  fn nest(a: Array[Float], m: Int) -> Float
+}
+
+handler Ticks: Clock {
+  fn nest(a: Array[Float], m: Int) -> Float {
+    loop go(i: 0, j: 0, s: 0.0) {
+      x = tick()
+      if j < Array.size(a) {
+        go(i, j + 1, s + Float.from_int(x) + at(a, j))
+      } else if i < m {
+        go(i + 1, 0, s)
+      } else {
+        s
+      }
+    }
+  }
+}
+";
+    let (m_impure, stats_impure) = looped(impure_src);
+    assert_eq!(
+        stats_impure.array_loops,
+        0,
+        "impure @external fn must NOT be copied into a fast array loop:\n{}",
+        dump(&m_impure)
+    );
+
+    let pure_src = "
+@external(c, \"pure_scale\")
+pure fn pure_scale(x: Float) -> Float
+
+fn scaled_sum(a: Array[Float], m: Int) -> Float {
+  loop go(i: 0, j: 0, s: 0.0) {
+    if j < Array.size(a) {
+      go(i, j + 1, s + pure_scale(at(a, j)))
+    } else if i < m {
+      go(i + 1, 0, s)
+    } else {
+      s
+    }
+  }
+}
+";
+    let (m_pure, stats_pure) = looped(pure_src);
+    assert_eq!(
+        stats_pure.array_loops,
+        1,
+        "`@external pure fn` with scalar signature should still optimize:\n{}",
+        dump(&m_pure)
+    );
+}

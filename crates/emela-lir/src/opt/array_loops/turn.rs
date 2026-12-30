@@ -548,16 +548,16 @@ pub(super) fn is_removable(value: &Value) -> bool {
     }
 }
 
-/// Precomputes which functions in `m` are non-failing, non-suspending external functions with a
-/// pure scalar signature (`I32 | I64 | F64` params and return), such as `sqrt(Float) -> Float`.
-/// They cannot touch arrays or Emela heap references, so copying calls to them into the fast loop
-/// preserves all bounds and ownership proofs.
+/// Precomputes which functions in `m` are `pure fn` external functions (`[ext.decl]`) that are
+/// non-failing, non-suspending, and have a pure scalar signature (`I32 | I64 | F64` params and
+/// return), such as `sqrt(Float) -> Float`. Non-`pure` externals may observe or mutate host state
+/// (counters, I/O) and must never be duplicated or reused across turns.
 pub(super) fn pure_scalar_externals(m: &Module) -> Vec<bool> {
     let is_num = |r: Repr| matches!(r, Repr::I32 | Repr::I64 | Repr::F64);
     m.functions
         .iter()
         .map(|(_, f)| {
-            f.external.is_some()
+            f.external.as_ref().is_some_and(|e| e.pure)
                 && !f.fails
                 && !f.suspends
                 && is_num(repr_of(&m.core, f.ret))

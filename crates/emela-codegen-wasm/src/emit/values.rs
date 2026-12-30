@@ -36,10 +36,10 @@
 //! of leaves is still the number of 8-byte slots a box of the value has, which is what the escape
 //! boundaries store (E1 step 5).
 
-use emela_core::{Builtin, Type, TypeId};
+use emela_core::{Type, TypeId};
 pub(crate) use emela_lir::analysis::values::Layout;
 use emela_lir::analysis::values::{FieldSpan, Options, Values as SharedValues};
-use emela_lir::{Callee, Const, FnId, Function, Module, Operand, Repr, Stmt, Term, Value, repr_of};
+use emela_lir::{Callee, FnId, Function, Module, Operand, Repr, Stmt, Term, Value, repr_of};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// Maximum number of flattened wasm locals allowed for a never-boxed mixed-ref tuple.
@@ -67,7 +67,8 @@ impl<'m> Values<'m> {
         let scalar_of: FxHashMap<TypeId, usize> = shared.assigned().collect();
 
         // Phase 2: extend with never-boxed mixed-ref tuples (`has_refs() == true`).
-        let mixed_excluded = mixed_excluded(m, roots, shared.excluded(), &scalar_layouts, &scalar_of);
+        let mixed_excluded =
+            mixed_excluded(m, roots, shared.excluded(), &scalar_layouts, &scalar_of);
         let mut values = Values {
             core: &m.core,
             layouts: scalar_layouts,

@@ -162,7 +162,7 @@ static inline void em_release_block(em_ref x) {
     EM_POISON(x, d->nfields);
   } else if (d->kind == EM_KIND_STRING) {
     size_t slots = em_str_slots(EM_STR_LEN(x));
-    if (slots <= EM_BIN_MAX) {
+    if (slots <= EM_STR_BIN_MAX) {
       x->hdr.u.next = em_bins[slots];
       em_bins[slots] = x;
       EM_POISON(x, slots);
@@ -179,14 +179,14 @@ em_ref em_alloc_slow(const em_desc *desc, size_t nslots) {
   em_stat_count(desc);
 #endif
   /* A fixed-size object takes the bin of its descriptor's slot count. Short strings (`nslots <=
-   * EM_BIN_MAX`) share the same size-class bins; their slot count is recovered from `slots[0].l`
-   * on release. */
+   * EM_STR_BIN_MAX`) share the small size-class bins; their slot count is recovered from
+   * `slots[0].l` on release. */
   size_t slots = nslots;
   bool binned = false;
   if (em_binned(desc)) {
     binned = nslots == desc->nfields;
     slots = nslots > desc->nfields ? nslots : desc->nfields;
-  } else if (desc->kind == EM_KIND_STRING && nslots <= EM_BIN_MAX) {
+  } else if (desc->kind == EM_KIND_STRING && nslots <= EM_STR_BIN_MAX) {
     binned = true;
   }
   em_ref o = NULL;
@@ -624,11 +624,49 @@ em_ref em_string_concat(const em_ref *parts, size_t n) {
   return s;
 }
 
+/* Allocates a replacement block for `em_string_concat_owned` when growing a uniquely owned short
+ * string out of its current slab/bin slot class. Mirrors `realloc` for `EMELA_ALLOC_STATS` (does
+ * not count internal buffer growth as a new logical String allocation) and keeps `em_live`
+ * unchanged because the caller immediately recycles `a` via `em_release_block`. */
+static em_ref em_str_grow_alloc(size_t nslots, size_t len) {
+  em_ref o = NULL;
+  if (nslots <= EM_STR_BIN_MAX) {
+    if (em_bins[nslots] != NULL) {
+      o = em_bins[nslots];
+      em_bins[nslots] = o->hdr.u.next;
+      EM_UNPOISON(o, nslots);
+    } else {
+#if !defined(EM_ASAN)
+      size_t stride = sizeof(em_hdr) + nslots * sizeof(em_word);
+      if (em_slab_cur[nslots] == em_slab_end[nslots]) {
+        size_t count = EM_SLAB_BYTES / stride;
+        if (count < 1) count = 1;
+        char *slab = malloc(count * stride);
+        if (slab == NULL) em_out_of_memory();
+        em_slab_cur[nslots] = slab;
+        em_slab_end[nslots] = slab + count * stride;
+      }
+      o = (em_ref)em_slab_cur[nslots];
+      em_slab_cur[nslots] += stride;
+#endif
+    }
+  }
+  if (o == NULL) {
+    o = malloc(sizeof(em_hdr) + nslots * sizeof(em_word));
+    if (o == NULL) em_out_of_memory();
+  }
+  o->hdr.u.h.rc = 1;
+  o->hdr.u.h.aux = 0;
+  o->hdr.desc = &em_desc_string;
+  o->slots[0].l = (int64_t)len;
+  return o;
+}
+
 /* `em_string_concat`, consuming the first part (the caller drops its reference to it here). A
- * uniquely owned heap String (count 1) grows in place: short strings (`<= EM_BIN_MAX` slots) may
- * live in a bump slab and are never passed to `EM_USABLE_SIZE` or `realloc` — they append in
+ * uniquely owned heap String (count 1) grows in place: short strings (`<= EM_STR_BIN_MAX` slots)
+ * may live in a bump slab and are never passed to `EM_USABLE_SIZE` or `realloc` — they append in
  * place when `total` stays in the same slot class and otherwise allocate a fresh string (using
- * geometric malloc headroom once past `EM_BIN_MAX`) and recycle `a` to its bin. Longer strings
+ * geometric malloc headroom once past `EM_STR_BIN_MAX`) and recycle `a` to its bin. Longer strings
  * come from `malloc` and extend geometrically with `realloc`, keeping an append loop linear. A
  * shared or static `a`, or one that also appears in a later part, is copied and released. */
 em_ref em_string_concat_owned(const em_ref *parts, size_t n) {
@@ -647,7 +685,7 @@ em_ref em_string_concat_owned(const em_ref *parts, size_t n) {
   }
   size_t old_slots = em_str_slots(na);
   size_t new_slots = em_str_slots(total);
-  if (old_slots <= EM_BIN_MAX) {
+  if (old_slots <= EM_STR_BIN_MAX) {
     if (new_slots == old_slots) {
       char *dst = EM_STR_BYTES(a) + na;
       for (size_t i = 1; i < n; i++) {
@@ -659,15 +697,12 @@ em_ref em_string_concat_owned(const em_ref *parts, size_t n) {
       a->slots[0].l = (int64_t)total;
       return a;
     }
-    em_ref s;
-    if (new_slots > EM_BIN_MAX) {
+    size_t alloc_slots = new_slots;
+    if (new_slots > EM_STR_BIN_MAX) {
       size_t grow_len = (na <= SIZE_MAX / 2 && 2 * na > total) ? 2 * na : total;
-      size_t grow_slots = em_str_slots(grow_len);
-      s = em_alloc_slow(&em_string_desc, grow_slots);
-      s->slots[0].l = (int64_t)total;
-    } else {
-      s = em_str_alloc(total);
+      alloc_slots = em_str_slots(grow_len);
     }
+    em_ref s = em_str_grow_alloc(alloc_slots, total);
     char *dst = EM_STR_BYTES(s);
     memcpy(dst, EM_STR_BYTES(a), na);
     dst += na;
@@ -678,7 +713,6 @@ em_ref em_string_concat_owned(const em_ref *parts, size_t n) {
     }
     *dst = '\0';
     em_release_block(a);
-    em_live--;
     return s;
   }
   size_t fixed = sizeof(em_hdr) + sizeof(em_word) + 1;

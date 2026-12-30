@@ -179,7 +179,7 @@ type TurnOff = fn(&mut Rules);
 /// the pipeline converging and leaves that rule's counter at zero.
 #[test]
 fn each_implemented_rule_can_be_turned_off() {
-    let cases: [(&str, TurnOff); 10] = [
+    let cases: [(&str, TurnOff); 12] = [
         ("zeta", |r| r.zeta = false),
         ("beta", |r| r.beta = false),
         ("eta", |r| r.eta = false),

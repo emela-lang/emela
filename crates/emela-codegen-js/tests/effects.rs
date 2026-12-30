@@ -70,6 +70,7 @@ fn external(m: &mut Module, name: &str, path: &str, params: Vec<TypeId>, ret: Ty
                 target: "js".into(),
                 host: HostRef::Global(path.into()),
             }],
+            pure: false,
         },
     );
     f

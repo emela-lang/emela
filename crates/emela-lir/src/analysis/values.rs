@@ -236,7 +236,9 @@ impl<'m> Values<'m> {
 
     /// Every `(TypeId, layout_index)` assigned an all-scalar layout.
     pub fn assigned(&self) -> impl Iterator<Item = (TypeId, usize)> + '_ {
-        self.of.iter().filter_map(|(&ty, &idx)| idx.map(|i| (ty, i)))
+        self.of
+            .iter()
+            .filter_map(|(&ty, &idx)| idx.map(|i| (ty, i)))
     }
 
     /// The layout of `ty`, built on first use. It has none if the module uses it in an
@@ -343,6 +345,11 @@ fn fields_of(core: &emela_core::Module, ty: TypeId) -> Option<(String, Vec<TypeI
     }
 }
 
+/// Maximum number of flattened scalar leaves allowed in a single by-value layout. Caps DAG-nested
+/// types such as `T_n = (T_{n-1}, T_{n-1})` so layout construction stays bounded instead of
+/// expanding `2^n` leaves.
+const MAX_SCALAR_LEAVES: usize = 64;
+
 /// Builds the layout of a candidate aggregate, flattening a nested record or tuple with `nested`.
 fn build_layout(
     core: &emela_core::Module,
@@ -351,6 +358,9 @@ fn build_layout(
     mut nested: impl FnMut(TypeId) -> Option<(usize, Vec<Repr>)>,
 ) -> Option<(Layout, Vec<Option<usize>>)> {
     let (name, fields) = fields_of(core, ty)?;
+    if fields.len() > MAX_SCALAR_LEAVES {
+        return None;
+    }
     let mut leaves = Vec::new();
     let mut spans = Vec::new();
     let mut nested_of = Vec::new();
@@ -369,11 +379,17 @@ fn build_layout(
                     return None;
                 }
                 let (index, child) = nested(field)?;
+                if leaves.len() + child.len() > MAX_SCALAR_LEAVES {
+                    return None;
+                }
                 leaves.extend_from_slice(&child);
                 nested_of.push(Some(index));
                 has_nested = true;
             }
             Repr::Void => return None,
+        }
+        if leaves.len() > MAX_SCALAR_LEAVES {
+            return None;
         }
         spans.push(FieldSpan {
             start,
@@ -886,5 +902,29 @@ mod tests {
         assert_eq!(values.index(ty), None);
         assert!(values.layouts().is_empty());
         assert!(!values.any());
+    }
+
+    /// Regression for PR #1502 review: DAG-nested types `T_n = (T_{n-1}, T_{n-1})` must not cause
+    /// exponential `2^n` leaf expansion in the shared `Values` analysis.
+    #[test]
+    fn dag_nested_tuple_does_not_expand_exponentially() {
+        for options in [Options::c(), Options::wasm(&[])] {
+            let mut core = emela_core::Module::new();
+            let mut ty = core.types.tuple(vec![TypeId::INT, TypeId::INT]);
+            for _ in 0..25 {
+                ty = core.types.tuple(vec![ty, ty]);
+            }
+            let mut m = Module::new(core);
+            let mut b = FnBuilder::new(&m.core, "f");
+            b.assign("v", ty, Value::Const(Const::Unit));
+            b.term(Term::Return(None));
+            m.add(b.finish());
+            let values = Values::new(&m, options);
+            assert_eq!(
+                values.index(ty),
+                None,
+                "2^26-leaf DAG tuple must stay boxed"
+            );
+        }
     }
 }

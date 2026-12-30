@@ -226,8 +226,7 @@ impl<'m> Values<'m> {
         }
 
         // Phase 2: extend with never-boxed mixed-ref layouts (`has_refs == true`).
-        let mut needs_boxing =
-            initial_needs_boxing(m, shared.excluded(), extra_roots, &all_types);
+        let mut needs_boxing = initial_needs_boxing(m, shared.excluded(), extra_roots, &all_types);
 
         let (layouts, of) = loop {
             let mut builder = MixedBuilder {

@@ -601,6 +601,7 @@ fn accum_tick(a: Array[Float]) -> Float {
 }
 
 fn main() {
+  dbg(tick(0.0, 0))
   dbg(accum_tick(Array.from_list([dbg(1.0), 2.0])))
   ()
 }
@@ -678,6 +679,8 @@ fn accum_order(a: Array[Float]) -> Float {
 }
 
 fn main() {
+  dbg(tick_one(0.0, 0))
+  dbg(tick_two(0.0, 0))
   dbg(accum_order(Array.from_list([dbg(1.0), 2.0])))
   ()
 }

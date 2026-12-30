@@ -174,6 +174,10 @@ void em_free_block(em_ref o);
 
 /* The largest slot count that has a bin (`em_bins` in the runtime). */
 #define EM_BIN_MAX 30
+/* The largest slot count for which short strings use the slab/bin pool (4 slots = up to 23 bytes,
+ * sharing bins with 2..4-field records). Longer variable-length strings use `malloc`/`free` so
+ * distinct string lengths do not pin separate per-size-class slabs until process exit. */
+#define EM_STR_BIN_MAX 4
 
 extern em_ref em_bins[EM_BIN_MAX + 1];
 #if !defined(EM_ASAN)
@@ -210,7 +214,7 @@ static inline void em_drop_block(em_ref o) {
     }
     if (d->kind == EM_KIND_STRING) {
       size_t slots = em_str_slots((size_t)o->slots[0].l);
-      if (slots <= EM_BIN_MAX) {
+      if (slots <= EM_STR_BIN_MAX) {
         o->hdr.u.next = em_bins[slots];
         em_bins[slots] = o;
         em_live--;
@@ -228,9 +232,8 @@ EM_COLD em_ref em_alloc_slow(const em_desc *desc, size_t nslots);
  * inline: the descriptor and the size are constants where the emitted code allocates. */
 static inline em_ref em_alloc(const em_desc *desc, size_t nslots) {
 #if !defined(EM_ASAN) && !defined(EMELA_ALLOC_STATS)
-  if (nslots <= EM_BIN_MAX &&
-      ((desc->kind == EM_KIND_FIELDS && desc->nfields == nslots) ||
-       desc->kind == EM_KIND_STRING)) {
+  if ((nslots <= EM_BIN_MAX && desc->kind == EM_KIND_FIELDS && desc->nfields == nslots) ||
+      (nslots <= EM_STR_BIN_MAX && desc->kind == EM_KIND_STRING)) {
     em_ref o = em_bins[nslots];
     if (EM_LIKELY(o != NULL)) {
       em_bins[nslots] = o->hdr.u.next;

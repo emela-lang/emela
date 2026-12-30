@@ -236,7 +236,7 @@ impl Emitter<'_> {
                     let value = self.operand(&args[2]);
                     let to = dst.map(var).unwrap_or_default();
                     cx.w.if_begin(&call("em_array_owned_at", [&a[0], &a[1]]));
-                    if let Some(changed) = self.partial_agg_store_fields(f, cx, i, args) {
+                    if let Some(changed) = self.partial_agg_store_fields(f, cx, index, args) {
                         if !changed.is_empty() {
                             let ptr_init = format!(
                                 "({c_ty} *)em_array_at_agg({}, {}, sizeof({c_ty}))",

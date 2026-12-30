@@ -156,7 +156,7 @@ pub fn of_body(m: &Module, body: &Expr) -> SizeFacts {
         tests: FxHashMap::default(),
         counters: FxHashSet::default(),
         loop_counters: FxHashSet::default(),
-        active_step_counters: FxHashSet::default(),
+        active_step_bounds: FxHashMap::default(),
         asked: Vec::new(),
         facts: SizeFacts::default(),
     };
@@ -169,8 +169,10 @@ pub fn of_body(m: &Module, body: &Expr) -> SizeFacts {
     let mut step_proven: FxHashMap<(Local, Local), bool> = FxHashMap::default();
     for asked in &walk.asked {
         let ok = asked.proven == Some(true);
-        let entry = proven.entry((asked.array, asked.index)).or_insert(true);
-        *entry &= ok;
+        if !asked.step_only {
+            let entry = proven.entry((asked.array, asked.index)).or_insert(true);
+            *entry &= ok;
+        }
         if asked.step_branch {
             let step_entry = step_proven
                 .entry((asked.array, asked.index))
@@ -577,6 +579,9 @@ struct Asked {
     proven: Option<bool>,
     /// Whether the read occurred inside the step branch of a recognised counted `Expr::Loop`.
     step_branch: bool,
+    /// Whether this ask only contributes to `loop_step_in_range` (for an already-unchecked load
+    /// inside a counted loop's step branch, consumed by `fusion::compose`).
+    step_only: bool,
 }
 
 /// What kind of read asked: the bounds test itself, a load behind it, or a read that gives a
@@ -603,8 +608,8 @@ struct Walk<'a> {
     /// The counters of the enclosing `Expr::Loop`s recognised by [`Walk::loop_counter_of`]. A
     /// read at one is decided where it stands, not at the start of its loop.
     loop_counters: FxHashSet<Term>,
-    /// Counters whose loop step branch is currently being walked.
-    active_step_counters: FxHashSet<Term>,
+    /// Active counted-loop step branches: maps `counter_term -> hi_term`.
+    active_step_bounds: FxHashMap<Term, Term>,
     asked: Vec<Asked>,
     facts: SizeFacts,
 }
@@ -683,20 +688,23 @@ impl<'a> Walk<'a> {
                     inits.iter().map(|init| self.expr(init)).collect();
                 let mut recognised = self.loop_counters_of(vars, inits, body);
                 let counted = counted_loop(vars, inits, body);
-                let mut step_counter_term = None;
+                let mut step_counter_bound: Option<(Term, Term)> = None;
                 if let Some((counter, _lo_expr, hi_expr, _step_branch, _exit_branch)) = counted {
                     let slot = vars.iter().position(|&v| v == counter).expect("in vars");
+                    let hi_term = self.expr(hi_expr);
                     let term = recognised[slot].or_else(|| {
                         let lo = init_terms[slot]?;
                         let zero = self.terms.int(0);
                         if !(self.terms.is_natural(lo) || self.terms.prove_le(zero, lo)) {
                             return None;
                         }
-                        self.term(hi_expr)?;
+                        hi_term?;
                         Some(self.terms.fresh(true))
                     });
                     recognised[slot] = term;
-                    step_counter_term = term;
+                    if let (Some(ct), Some(ht)) = (term, hi_term) {
+                        step_counter_bound = Some((ct, ht));
+                    }
                 }
                 for (x, counter) in vars.iter().zip(&recognised) {
                     match counter {
@@ -723,12 +731,18 @@ impl<'a> Walk<'a> {
                         w.expr(cond);
                         w.within(|w| {
                             w.assume(cond, step_is_then);
-                            let inserted = step_counter_term
-                                .map(|ct| w.active_step_counters.insert(ct))
-                                .unwrap_or(false);
+                            let prev = step_counter_bound
+                                .and_then(|(ct, ht)| w.active_step_bounds.insert(ct, ht));
                             w.expr(step_branch);
-                            if inserted && let Some(ct) = step_counter_term {
-                                w.active_step_counters.remove(&ct);
+                            if let Some((ct, _)) = step_counter_bound {
+                                match prev {
+                                    Some(old) => {
+                                        w.active_step_bounds.insert(ct, old);
+                                    }
+                                    None => {
+                                        w.active_step_bounds.remove(&ct);
+                                    }
+                                }
                             }
                         });
                         w.within(|w| {
@@ -949,6 +963,21 @@ impl<'a> Walk<'a> {
         let counter = self.value(i);
         if self.loop_counters.contains(&counter) {
             if kind == Ask::LoadUnchecked {
+                if let Some(&hi_term) = self.active_step_bounds.get(&counter) {
+                    let a_term = self.value(a);
+                    let size = self.terms.size(a_term);
+                    let proven =
+                        self.terms.is_natural(counter) && self.terms.prove_le(hi_term, size);
+                    self.asked.push(Asked {
+                        array: a,
+                        size,
+                        index: i,
+                        counter,
+                        proven: Some(proven),
+                        step_branch: true,
+                        step_only: true,
+                    });
+                }
                 return;
             }
             let a_term = self.value(a);
@@ -960,7 +989,8 @@ impl<'a> Walk<'a> {
                 index: i,
                 counter,
                 proven: Some(proven),
-                step_branch: self.active_step_counters.contains(&counter),
+                step_branch: self.active_step_bounds.contains_key(&counter),
+                step_only: false,
             });
         } else if self.counters.contains(&counter) {
             let a_term = self.value(a);
@@ -972,6 +1002,7 @@ impl<'a> Walk<'a> {
                 counter,
                 proven: None,
                 step_branch: false,
+                step_only: false,
             });
         }
     }

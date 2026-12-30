@@ -207,6 +207,7 @@ fn external(
                 target: "js".into(),
                 host: HostRef::Global(path.into()),
             }],
+            pure: false,
         },
     );
     m.functions[f].suspends = suspends;
@@ -550,6 +551,7 @@ fn external_suspend_global_yield_is_called_via_global_this() {
                 target: "js".into(),
                 host: HostRef::Global("yield".into()),
             }],
+            pure: false,
         },
     );
     let main = m.declare("main", true);

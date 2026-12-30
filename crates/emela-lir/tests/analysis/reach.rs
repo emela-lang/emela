@@ -223,6 +223,7 @@ fn heap_handler_operation_is_referenced_but_not_called() {
         name: "host".to_owned(),
         external: Some(External {
             bindings: Vec::new(),
+            pure: false,
         }),
         ..leaf(&fx, "host")
     });
@@ -611,6 +612,7 @@ fn externals_are_recorded_in_call_order() {
         name: "e2".to_owned(),
         external: Some(External {
             bindings: Vec::new(),
+            pure: false,
         }),
         ..leaf(&fx, "e2")
     });
@@ -618,6 +620,7 @@ fn externals_are_recorded_in_call_order() {
         name: "e1".to_owned(),
         external: Some(External {
             bindings: Vec::new(),
+            pure: false,
         }),
         ..leaf(&fx, "e1")
     });

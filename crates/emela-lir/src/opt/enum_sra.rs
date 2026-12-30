@@ -2729,9 +2729,9 @@ fn main() {
         let int_parse = lir
             .functions
             .iter()
-            .find(|(_, f)| f.name == "Int.parse")
+            .find(|(_, f)| f.name == "Int.parse" || f.name == "try_parse")
             .map(|(_, f)| crate::dump_function(&lir, f))
-            .expect("Int.parse in LIR");
+            .expect("Int.parse or inlined try_parse in LIR");
         assert!(int_parse.contains("$Int.parse_i64"), "{int_parse}");
         assert!(int_parse.contains("-9223372036854775808i64"), "{int_parse}");
         assert!(int_parse.contains("Int64.to_int"), "{int_parse}");

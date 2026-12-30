@@ -333,21 +333,6 @@ fn bool_lit(e: &Expr) -> Option<bool> {
     }
 }
 
-/// The integer literal `e` is, when its variant is the one `ty` names: `Some(0)` and `Some(1)`
-/// are the identities of the integer laws. A Float, Bool or String literal, and a literal of
-/// another integer type, are `None` here — never a candidate. The value is widened to `i128`,
-/// which holds every literal of the five integer types.
-fn integer_const(e: &Expr, ty: OpTy) -> Option<i128> {
-    match (ty, e) {
-        (OpTy::Int, Expr::Lit(Lit::Int(v))) => Some(i128::from(*v)),
-        (OpTy::Int64, Expr::Lit(Lit::Int64(v))) => Some(i128::from(*v)),
-        (OpTy::UInt8, Expr::Lit(Lit::UInt8(v))) => Some(i128::from(*v)),
-        (OpTy::UInt, Expr::Lit(Lit::UInt(v))) => Some(i128::from(*v)),
-        (OpTy::UInt64, Expr::Lit(Lit::UInt64(v))) => Some(i128::from(*v)),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
