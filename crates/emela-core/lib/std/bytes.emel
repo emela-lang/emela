@@ -133,9 +133,15 @@ fn ascii(codes: Array[Int]) -> String {
   Repr.decode_valid_utf8(from_array(codes).or(empty()))
 }
 
+const MAX_HEX_BYTES: Int = 1073741823
+
 ## Two lowercase hexadecimal digits per byte, with no separator (`"89504e47"`).
 pub fn to_hex(b: Bytes) -> String {
-  List.range(0, size(b) * 2)
+  n = size(b)
+  if n > MAX_HEX_BYTES {
+    panic("Bytes.to_hex result exceeds maximum string size")
+  }
+  List.range(0, n * 2)
     |> List.map(|i| {
       x = byte_at(b, i / 2)
       hex_digit(if i % 2 == 0 { x / 16 } else { x % 16 })
@@ -192,12 +198,17 @@ pub fn hex(s: String) -> Bytes {
 # position.
 
 const BASE64_PAD: Int = 0x3D
+const MAX_BASE64_BYTES: Int = 1610612733
 
 ## Base64 in the standard alphabet (`A`-`Z`, `a`-`z`, `0`-`9`, `+`, `/`) of RFC 4648 section 4,
 ## padded with `=` to a multiple of 4 characters.
 pub fn to_base64(b: Bytes) -> String {
-  groups = (size(b) + 2) / 3
-  unpadded = size(b) + groups
+  n = size(b)
+  if n > MAX_BASE64_BYTES {
+    panic("Bytes.to_base64 result exceeds maximum string size")
+  }
+  groups = (n + 2) / 3
+  unpadded = n + groups
   List.range(0, groups * 4)
     |> List.map(|i| {
       if i < unpadded {
