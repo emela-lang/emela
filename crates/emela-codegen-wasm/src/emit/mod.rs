@@ -39,6 +39,7 @@ mod suspend;
 mod values;
 
 use emela_core::{Builtin, EnumId, FiberOp, KernelOp, OPTION_NONE, OPTION_SOME, Type, TypeId};
+use emela_lir::analysis::owned_append::owned_append;
 use emela_lir::{
     Callee, CaseKey, Const, FnId, Function, LabelId, Module, OnFail, Operand, PrimOp, PrimTy, Repr,
     SeqId, Stage, Stmt, StmtId, SwitchOn, Term, Value, VarId, enum_repr, repr_of,
