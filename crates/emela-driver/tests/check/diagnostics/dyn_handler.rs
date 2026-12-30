@@ -1392,10 +1392,75 @@ fn aliased_members_in_members() {
                 false,
                 "provide {\nfn read() { 1 }\nrelease {\nwith r = OPEN { _ = r.read() } }\n}",
             ),
+            // An unnamed `with` in the setup provides its effects to the `release` too.
+            (
+                true,
+                "with Mem() {\nprovide {\nfn read() { 1 }\nrelease {\nwith r = OPEN { _ = r.read() } }\n}\n}",
+            ),
+            (
+                false,
+                "with m = Mem() {\nprovide {\nfn read() { 1 }\nrelease {\nwith r = OPEN { _ = r.read() } }\n}\n}",
+            ),
         ] {
             let program = format!("{head}\ndyn handler Sub(_) {{\n{body}\n}}\n{close}");
             cases.push((FILES, provided, program));
         }
     }
     check_open(cases);
+}
+
+/// An unnamed `with` in the setup of a `dyn handler` member provides its effects to the `release`,
+/// and not to the operations (`[effect.dyn-handler]`). What it does not provide is E4301 at its use
+/// in the `release`.
+#[test]
+fn releases_in_the_withs_of_a_setup() {
+    check(
+        r#"dyn handler Repo() -> Opens {
+  provide {
+    dyn handler Open() {
+      with Console {
+        provide {
+          fn read() {
+            audit()
+            1
+          }
+          release {
+            audit()
+            l <- Logger
+            l.info("x")
+          }
+        }
+      }
+    }
+  }
+}
+dyn handler Some(quiet: Bool) -> Opens {
+  provide {
+    dyn handler Open() {
+      if quiet {
+        provide {
+          fn read() { 1 }
+          release { audit() }
+        }
+      } else {
+        with Console {
+          provide {
+            fn read() { 1 }
+            release { audit() }
+          }
+        }
+      }
+    }
+  }
+}
+"#,
+        r#"
+7:13 error[E4301]: operation `read` uses `Logger` by name
+= help: bind it in `Repo` before its `provide`: `with x = Logger { provide { ... } }`
+= help: then provide it by name where it is needed: `with Logger by x { ... }`
+26:21 error[E4301]: the `release` of `Open` uses `Logger` by name
+= help: bind it in `Some` before its `provide`: `with x = Logger { provide { ... } }`
+= help: then provide it by name where it is needed: `with Logger by x { ... }`
+"#,
+    );
 }

@@ -558,19 +558,16 @@ impl BodyInfer<'_> {
         }
         for p in &self.handler_parts {
             let Some(h) = item(p.handler) else { continue };
-            // The `release` of a `provide` is a part of the `dyn handler` around it.
-            let owner = match h.kind {
-                HandlerKind::Provide => program.defs[p.handler].parent.unwrap_or(p.handler),
-                _ => p.handler,
-            };
-            if item(owner).is_none_or(|h| h.member.is_none()) {
+            // The `release` of a `provide` is found from the setup that it is in, whose `with`s
+            // provide their effects to it.
+            if h.member.is_none() || h.kind == HandlerKind::Provide {
                 continue;
             }
-            let closed = item(owner).is_some_and(HandlerItem::is_dyn);
+            let closed = h.is_dyn();
             let part = match (p.release, closed) {
-                (true, _) => HandlerBodyPart::Release(name(owner)),
-                (false, true) => HandlerBodyPart::Setup(name(owner)),
-                (false, false) => HandlerBodyPart::Init(name(owner)),
+                (true, _) => HandlerBodyPart::Release(name(p.handler)),
+                (false, true) => HandlerBodyPart::Setup(name(p.handler)),
+                (false, false) => HandlerBodyPart::Init(name(p.handler)),
             };
             bodies.push((p.handler, p.body, part, closed));
         }
@@ -607,10 +604,25 @@ impl BodyInfer<'_> {
             let top = program.outermost_handler(handler);
             // The type parameters in the effects are those of the top-level handler.
             let params = self.def_params(top);
+            let mut uses = Vec::new();
             for (origin, elems) in self.uses_by_name(&rows, body, &by_name) {
+                // What the setup leaves to a `provide` is used in its `release`.
+                let ExprKind::Provide { handler } = program.exprs[origin].kind else {
+                    uses.push((origin, elems, part.clone(), body));
+                    continue;
+                };
+                let Some((_, release)) = item(handler).and_then(|h| h.release) else {
+                    continue;
+                };
+                let owner = program.defs[handler].parent.unwrap_or(handler);
+                let part = HandlerBodyPart::Release(name(owner));
+                uses.extend(
+                    (self.uses_by_name(&rows, release, &elems).into_iter())
+                        .map(|(origin, elems)| (origin, elems, part.clone(), release)),
+                );
+            }
+            for (origin, elems, part, body) in uses {
                 let through = match &program.exprs[origin].kind {
-                    // What the `release` uses is reported there.
-                    ExprKind::Provide { .. } => continue,
                     // An expression that opens a handler member (`Files.Open(path)`) names the
                     // effect of the member itself, as an item of a with does.
                     ExprKind::Call { callee, .. } => self.member_opens.get(*callee).is_none(),
@@ -634,7 +646,7 @@ impl BodyInfer<'_> {
                 self.diags.push(Diagnostic {
                     span: Some(program.exprs[origin].span),
                     kind: DiagnosticKind::UsedByName(Box::new(UsedByName {
-                        part: part.clone(),
+                        part,
                         effects,
                         provide,
                         handler: name(top),
