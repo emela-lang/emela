@@ -1,0 +1,26 @@
+# [api.float], [target.number] Read back the shortest spelling on both sides
+# of the normal/subnormal boundary, and at the two ends of the finite range.
+@test
+fn finite_values_round_trip() {
+  [
+    5.0e-324,
+    2.225073858507201e-308,
+    2.2250738585072014e-308,
+    1.0000000000000002,
+    1.7976931348623157e308,
+  ].each(|x| {
+    assert Float.parse(Float.to_string(x)) == x
+    assert Float.parse(Float.to_string(-x)) == -x
+  })
+}
+
+# [api.float] Equal zeros choose the first argument. A reciprocal observes
+# its sign even though the two zeros compare equal.
+@test
+fn ties_keep_the_first_zero() {
+  neg = Float.parse("-0.0")
+  pos = Float.parse("0.0")
+  inf = 1.0 / 0.0
+  assert 1.0 / Float.min(pos, neg) == inf
+  assert 1.0 / Float.max(neg, pos) == -inf
+}

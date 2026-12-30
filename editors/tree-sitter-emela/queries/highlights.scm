@@ -295,3 +295,33 @@
     "#{"
     "}"
   ] @punctuation.special)
+
+; Markup of `.emelx` files
+
+(tag_name) @tag
+
+(attribute_name) @tag.attribute
+
+(opening_tag
+  [
+    "<"
+    ">"
+  ] @tag.delimiter)
+
+(self_closing_tag
+  [
+    "<"
+    "/>"
+  ] @tag.delimiter)
+
+(closing_tag
+  [
+    "</"
+    ">"
+  ] @tag.delimiter)
+
+(markup_hole
+  [
+    "{"
+    "}"
+  ] @punctuation.special)

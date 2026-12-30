@@ -125,19 +125,19 @@ capabilities: x, y
 
 | Declaration | Kind |
 |---|---|
-| fn | Function |
+| fn, local fn | Function |
 | type, error | Struct |
 | enum | Enum |
 | variant | EnumMember |
 | const | Constant |
 | effect, trait | Interface |
 | effect operation, fn of trait, impl, and handler | Method |
-| handler | Class |
+| handler, handler member, inner handler | Class |
 | layer, impl | Namespace |
 | field | Field |
 
-- The children in documentSymbol are the variants of an enum, the fields of a type, error, variant, and handler, the operations of an effect, and the fns of a trait, impl, and handler. Unnamed declarations are skipped. An impl is named `impl User: Show`, and its selection range is the name of the Trait.
-- `workspace/symbol` returns the declarations of the projects in `workspaceFolders` (or `rootUri` if absent) and of the projects of open documents. It is the flattened form of the nesting of documentSymbol.
+- The children in documentSymbol are the variants of an enum, the fields of a type, error, variant, and handler, the operations and handler members of an effect, the fns of a trait, impl, and handler, the inner handlers of a handler, and the local fns (`[fn.local]`) in the body of a fn, a method or another local fn. Unnamed declarations are skipped. An impl is named `impl User: Show`, and its selection range is the name of the Trait.
+- `workspace/symbol` returns the declarations of the projects in `workspaceFolders` (or `rootUri` if absent) and of the projects of open documents. It is the flattened form of the nesting of documentSymbol, without the local fns.
   - Modules that are not open are included. Dependency Pomes and the bundled core and std are not included. In single-file mode, only what is reachable from the entry through imports is included.
   - `query` filters by case-insensitive substring match on the name. If it is empty, everything is returned.
   - Only one symbol is returned per position. `containerName` is the name of the parent declaration or the name of the module.
@@ -221,8 +221,8 @@ capabilities: x, y
   - It is offered for a top-level fn with a body when the range covers the fn's header (from `fn` to just before the `{` of the body). It is also offered for fns that are not pub.
   - If the return type is omitted, `-> T` is added, together with `fails E` if the inferred E is not empty. Nothing is added to a fn that writes the return type and omits fails (because E is fixed to the written fails clause, `[error.fails]`).
   - If the `uses` clause is omitted, `uses { R }` is added if the inferred R is not empty. It goes after the fails clause or the return type.
-  - Hidden sets of function types in arguments (`E(f)`) are excluded from E and R. When a hidden set appears in the return type, the return type and fails are not added.
-  - A clause in which a definition appears that cannot be written unqualified in this file (types and errors of other modules not listed in an import) is not added.
+  - Hidden sets of the parameters are excluded from E and R: those of function types (`E(f)`), and those of capability types and capability-bound types (`c: use Logger`, `t: Task[A]`, `[type.rules]`). When a hidden set appears in the return type, the return type and fails are not added.
+  - A clause is not added when it contains a definition that cannot be written unqualified in this file (types and errors of other modules not listed in an import), a capability, a capability type (`use E`), an undetermined or broken type, or a tuple with one element.
   - The title has the form ``Add inferred `-> Int fails NotFound` ``.
 - `quickfix` fixes a diagnostic, and lists the target diagnostic in `diagnostics`.
   - The target diagnostic is chosen from the result of checking at the time of the request, by diagnostic code, file, and range of the primary location. It does not depend on `context.diagnostics`. Diagnostics without a code are not handled.
@@ -262,7 +262,7 @@ capabilities: x, y
 - The kind is `Type` for types and omitted annotations, and `Parameter` for the E and R of calls.
 - A type (`: Int`) is shown right after the name. Others are shown with a space on the left.
 - The following are shown.
-  - Omitted annotations of a top-level fn: if the return type is omitted, `-> T fails E uses { R }` (E and R only if not empty). If only the uses clause is omitted, `uses { R }`. Hidden sets (`E(f)`) are shown as is. Whether they can be written is not considered.
+  - Omitted annotations of a top-level fn and of a local fn: if the return type is omitted, `-> T fails E uses { R }` (E and R only if not empty, and R only if the uses clause is omitted too). If only the uses clause is omitted, `uses { R }`. Hidden sets (`E(f)`) are shown as is. Whether they can be written is not considered.
   - The type `: T` of bindings without type annotations (whose pattern is a single variable), of arguments of anonymous functions, and of arguments of handler operations and impl functions. Capability values, and types containing undetermined or broken types, are not shown.
   - The type arguments of a handler with type parameters at an item of a with, a layer, or the right of `by`, when they are not written (`[UserId, User]` right after `InMemoryRepo`). The kind is `Type`. They are not shown when they contain undetermined or broken types. Type arguments generalized into the enclosing declaration (`[effect.with]`) are shown in the display form of `[type.inference]`.
   - The E and R (`fails E uses { R }`) of calls and pipelines in statement position (a statement, the right side of a binding, the end of a block). Nothing is shown if both are empty. Nothing is shown for nested calls.

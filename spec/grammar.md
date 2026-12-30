@@ -75,7 +75,7 @@ sep          = "," | NL
 const_decl   = "const" upper_name [ ":" type ] "=" expr
 
 effect_decl  = "effect" type_name [ type_params ] "{" { effect_member NL } "}"
-             | "effect" type_name "of" type_ref [ "[" type { "," type } "]" ]   (* label; 8.9 *)
+             | "effect" type_name "of" type_ref [ "[" type_arg { "," type_arg } "]" ]   (* label; 8.9 *)
 effect_member = op_sig | member_sig
 op_sig       = [ "suspend" ] "fn" lower_name [ type_params ] "(" [ params ] ")"
                "->" type [ "fails" error_set ]     (* type_params only for built-in effects; 8.1 *)
@@ -84,7 +84,7 @@ member_sig   = [ "suspend" ] "handler" type_name "(" [ params ] ")" ":" effect_r
 
 handler_decl = "handler" type_name [ type_params ] [ "(" [ fields ] ")" ]
                ":" effect_ref { "+" effect_ref } [ "{" { handler_item NL } "}" ]
-effect_ref   = type_ref [ "[" type { "," type } "]" ]
+effect_ref   = type_ref [ "[" type_arg { "," type_arg } "]" ]
 handler_item = "init" [ "(" [ params ] ")" ] [ block ]
              | "release" block
              | "fn" lower_name "(" [ pat_param { "," pat_param } ] ")" block
@@ -115,7 +115,8 @@ The following restrictions apply outside the grammar.
 - `opaque` can be applied only to type and enum.
 - Each parameter of init or of a layer is a lower_name with a type (8.4, 8.5).
 - The type_params of a handler_decl are not allowed on an inner handler (E1213).
-- The type arguments of a supply can be written only when it names a handler with type parameters, or an effect with type parameters (on the right of `by` or in a named item, `[effect.label]`, `[effect.with]`). A set (`{ ... }`, `E1 | E2`) can be written only for a set type parameter of a built-in effect or built-in handler (Tasks, Spawn, Background, Generator, 8.1, 11.2).
+- The type arguments of a supply can be written only when it names a handler with type parameters, or an effect with type parameters (on the right of `by` or in a named item, `[effect.label]`, `[effect.with]`).
+- In the type arguments of an effect or a handler, a set (`{ ... }`, `E1 | E2`) can be written only for a set type parameter of a built-in effect or built-in handler (Tasks, Spawn, Background, Generator, 8.1, 11.2).
 - Whether a supply has parentheses is decided by what it names (`[effect.with]`). A layer, a handler member, a built-in handler and a handler that has an init, fields or a release have them. Any other handler, and an effect or a label on the right of `by` or in a named item, do not (E4104). Until 0.30, required parentheses MAY be left out where no argument is needed (W4101); from 0.30 it is a compile error (E4108).
 - A type_decl without fields is allowed only when it has `@external` (or `@intrinsic` in the bundled sources, 3.5).
 - A handler_decl without a body, and an init without a block, are allowed only in a top-level handler_decl with `@intrinsic` in the bundled sources (a built-in handler, 3.5). Elsewhere the missing `{` is a syntax error (E1101).
@@ -143,8 +144,8 @@ type_arg   = type
 
 error_set  = "{" "}" | error_item { "|" error_item }
 error_item = type_ref | upper_name                            (* an error tag or a set type parameter; they can be mixed *)
-effect_set = "{" [ effect_item { "," effect_item } ] "}" | type_ref | upper_name
-effect_item = type_ref [ "[" type { "," type } "]" ] | upper_name   (* an effect (type arguments allowed) or a set type parameter; they can be mixed *)
+effect_set = "{" [ effect_item { "," effect_item } ] "}" | effect_item
+effect_item = type_ref [ "[" type_arg { "," type_arg } "]" ] | upper_name   (* an effect (type arguments allowed) or a set type parameter; they can be mixed *)
 ```
 
 ## 17.5 Expressions `[grammar.expr]`
@@ -153,7 +154,7 @@ effect_item = type_ref [ "[" type { "," type } "]" ] | upper_name   (* an effect
 block      = "{" { stmt NL } "}"
 stmt       = binding | effect_alias | local_fn | ensure_stmt | expr
 binding    = pattern [ ":" type ] "=" expr
-effect_alias = lower_name "<-" type_ref [ "[" type { "," type } "]" ]
+effect_alias = lower_name "<-" type_ref [ "[" type_arg { "," type_arg } "]" ]
 local_fn   = "fn" lower_name "(" [ params ] ")" [ signature ] block
 ensure_stmt = "ensure" ( pattern "=" expr [ "where" expr ] | expr ) "instead" block   (* experimental ensure; [fn.ensure] *)
 
@@ -170,7 +171,7 @@ cmp_expr   = add_expr [ ( "==" | "!=" | "<" | "<=" | ">" | ">=" ) add_expr ]
 add_expr   = mul_expr { ( "+" | "-" ) mul_expr }
 mul_expr   = unary    { ( "*" | "/" | "%" ) unary }
 unary      = ( "!" | "-" ) unary
-           | "use" type_ref [ "[" type { "," type } "]" ]
+           | "use" type_ref [ "[" type_arg { "," type_arg } "]" ]
            | lambda
            | postfix
 postfix    = primary { "(" [ args ] ")" | "." lower_name | "." type_name "(" [ args ] ")" | "?" [ type_ref "?" ] | "!" }   (* "." type_name: a handler member, inside an init only; 8.4. "?" and "!": experimental option-error-operators *)

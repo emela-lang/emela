@@ -18,8 +18,9 @@ to observable behaviour. Optimisation never appears in `spec/` as a guarantee.
 
 ```text
 Core IR (target-neutral, before monomorphisation)
-  1 reductions      β ζ η ι δ, reuse of a matched value, constant folding,
-                    algebra
+  1 reductions      β ζ η ι δ, elimination of an escape, sinking of an
+                    allocation into the branch that reads it, reuse of a
+                    matched value, constant folding, algebra
   2 fusion          range / map / fold / filter over List and Array, Option
                     and Array.get or Bytes.get, strings
   3 loops           unswitching, removal of loop-invariant loop variables,
@@ -215,15 +216,44 @@ either build, shared by the test functions and their dependencies. Tests take no
 so even a large computation may be closed. The smaller budget leaves such work to the target
 while still folding inexpensive calls.
 
+### Failures that are handled where they are raised
+
+Three rules work together on a small check such as `Option.or_fail` with an `escape` around its call.
+δ copies the check into its caller, although it fails. If every failure in the target of the `escape`
+is then the last thing the target does, and its arm is known, `escape` puts the arm in the place of
+the failure and removes the `escape`. The error was an argument of the check, so the success path
+would still make it; `sink` moves it into the branch that fails.
+
+A failure in the value of a `let`, in a `loop` or in a `with` keeps the `escape`. After
+monomorphisation δ does not copy a function that fails, because the other two rules do not run
+again: with those copies, a derived decoder was about 5% slower on native.
+
+Speedup on loops of such calls (x86-64, gcc 14, wasmtime, Node 26):
+
+| | native | WASM | JS |
+|---|---|---|---|
+| `or_fail` with an `escape` around it | 1.8 | 2.0 | 1.8 |
+| a chain of small checks with one `escape` | 1.0 | 1.6 | 1.6 |
+| three `Dynamic.index` | 2.9 | 1.8 | 1.1 |
+| a derived decoder of a record | 1.0 | 1.1 | 1.0 |
+
+The output of the 285 programs measured shrinks by 0.1% on JS in total, and by less on WASM. A
+function that calls such checks many times in a row grows, by up to 34% on JS and 17% on WASM.
+
 ### Representation and runtime: linear growth
 
-- C: `String.append(a, b)` directly followed by the drop of `a` is emitted as
-  `em_string_append_owned`, which grows a uniquely owned `a` in place, geometrically. An
-  accumulator built by interpolation in a loop is linear instead of quadratic (200,000 appends:
-  0.61 s to 0.004 s).
+- C and WASM: a `String.append` or a `concat` (an interpolation or chained `String.append` of three
+  or more pieces) whose first piece is dropped in the run of drops directly after it, before any
+  drop that unpacks a value (`emela_lir::analysis::owned_append`), consumes that piece. A uniquely
+  owned String then grows in place, moving to a block of at least twice its length when it is full,
+  so a loop that adds to the end of an accumulator (`"#{acc}#{x}"`, `"#{acc},#{x}"`) is linear
+  instead of quadratic (200,000 three-piece appends: 36.7 s to 0.011 s on C and 8.7 s to 0.021 s on
+  WASM). An accumulator that is not the first piece (`"#{x},#{acc}"`), or that something else still
+  holds at each step, is copied every time.
 - JS: an array that a loop variable holds and the loop uses linearly (reads, then an `Array.set`
-  passed to the next iteration) is copied on the first `Array.set` of an evaluation of the loop and
-  written in place after (`linear_arrays` in `emela-codegen-js`). 100,000 writes: 18.9 s to 0.09 s.
+  passed to the next iteration, directly or through `let` and branches) is copied on the first
+  `Array.set` of an evaluation of the loop and written in place after (`linear_arrays` in
+  `emela-codegen-js`). 100,000 direct writes: 18.9 s to 0.09 s.
 - Both runtimes: the run queue (JS), the fibers of a run and the children of a scope (C), and the
   lines and values of `Semaphore` and `Queue` (both) take an element out in constant time while
   keeping the order. 100,000 tasks in one `Task.map`: 3.66 s to 0.027 s on C and 3.3 s to 0.4 s on

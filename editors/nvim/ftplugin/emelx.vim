@@ -6,6 +6,8 @@ if exists("b:did_ftplugin")
   finish
 endif
 
-" The settings are those of `.emel`. The tree-sitter parser does not know markup, and is not
-" started: it looks for a parser of the name of the filetype.
+" The settings are those of `.emel`. The tree-sitter parser named `emela` reads markup too.
+if has('nvim')
+  lua vim.treesitter.language.register("emela", "emelx")
+endif
 runtime! ftplugin/emela.vim

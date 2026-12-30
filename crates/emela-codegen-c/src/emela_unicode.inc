@@ -1,5 +1,5 @@
 /* Grapheme clusters (UAX #29, Unicode 17.0.0): `String.length`, `String.chars` and
- * `String.split` with an empty separator (spec 16.2).
+ * `String.split` with an empty separator (`[target.string]`).
  *
  * Included at the end of emela_runtime.c, so it reads the runtime's static helpers directly. The
  * rules are those of the WASM runtime

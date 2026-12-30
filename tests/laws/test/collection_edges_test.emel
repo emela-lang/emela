@@ -1,0 +1,39 @@
+import Std.Array
+import Std.Bytes
+
+# [api.list], [api.std.array], [api.std.bytes] Clamp before computing a length:
+# the difference between the two bounds does not fit in an Int.
+@test
+fn extreme_indices() {
+  lo = -2147483647 - 1
+  hi = 2147483647
+  xs = [0, 255]
+  a = Array.from_list(xs)
+  b = Bytes.hex("00ff")
+  [lo, -1, 2, hi].each(|i| {
+    assert List.get(xs, i) == None
+    assert Array.get(a, i) == None
+    assert Bytes.get(b, i) == None
+  })
+  assert List.take(xs, lo) == []
+  assert List.drop(xs, lo) == xs
+  assert List.take(xs, hi) == xs
+  assert List.drop(xs, hi) == []
+  assert Array.slice(a, lo, hi) == a
+  assert Bytes.slice(b, lo, hi) == b
+  assert Array.is_empty(Array.slice(a, hi, lo))
+  assert Bytes.is_empty(Bytes.slice(b, hi, lo))
+  assert Array.to_list(Array.slice(a, 1, hi)) == [255]
+  assert Bytes.to_list(Bytes.slice(b, lo, 1)) == [0]
+}
+
+# [api.list], [api.std.array] Equal keys occur in separate runs, including
+# the last unpaired element. The values themselves distinguish their order.
+@test
+fn sort_by_preserves_the_order_of_ties() {
+  xs = [21, 12, 11, 20, 13, 22, 10]
+  expected = [12, 11, 13, 10, 21, 20, 22]
+  by_tens = |a, b| Ord.compare(a / 10, b / 10)
+  assert List.sort_by(xs, by_tens) == expected
+  assert Array.to_list(Array.sort_by(Array.from_list(xs), by_tens)) == expected
+}

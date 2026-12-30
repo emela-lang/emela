@@ -1288,7 +1288,7 @@ pub enum Expr {
     },
     /// Arguments are in positional order; use `named::call_in_written_order` to reorder named
     /// arguments. `fails` tells whether the callee may fail (the function type's E is not empty,
-    /// `[error.fail]`). If false, the result need not be checked; if true, it does not always fail.
+    /// `[type.fn]`). If false, the result need not be checked; if true, it does not always fail.
     ///
     /// `suspends` tells whether the call may suspend (`[effect.decl]`, `[dyn.suspend]`). Inside a
     /// non-suspending function, lowering gives a true call to the scheduler, which runs it in place

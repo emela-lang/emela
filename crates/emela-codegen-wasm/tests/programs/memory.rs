@@ -1243,19 +1243,20 @@ fn main() {
 }
 
 #[test]
-fn growing_string_append_coalesces_freed_blocks() {
-    // Appending 1 KiB 50 times produces a 50 KiB string, while the cumulative allocations exceed
+fn growing_string_prepend_coalesces_freed_blocks() {
+    // Prepending 1 KiB 50 times produces a 50 KiB string, while the cumulative allocations exceed
     // 1.2 MiB (> LIMIT). Without coalescing in `G_FREE`, freed blocks > 256 B are never reused and
-    // linear memory grows quadratically into OOM.
+    // linear memory grows quadratically into OOM. The accumulator is the second argument, which an
+    // append never grows in place.
     run_limited(
-        "memory-growing-string-append",
+        "memory-growing-string-prepend",
         r#"
 fn make_chunk(s: String, n: Int) -> String {
   if n <= 0 { s } else { make_chunk(String.append(s, s), n - 1) }
 }
 
 fn build(acc: String, chunk: String, n: Int) -> String {
-  if n <= 0 { acc } else { build(String.append(acc, chunk), chunk, n - 1) }
+  if n <= 0 { acc } else { build(String.append(chunk, acc), chunk, n - 1) }
 }
 
 fn main() {
@@ -1318,7 +1319,7 @@ fn main() {
 
 #[test]
 fn small_allocations_split_coalesced_free_blocks() {
-    // Each step grows a > 256 B string via the `str_append` intrinsic (which frees no small
+    // Each step prepends to a > 256 B string via the `str_append` intrinsic (which frees no small
     // objects into the size-class bins) and allocates a long-lived 32 B `Link` node. Once the
     // handful of small strings from `make_chunk` are drained, all bins stay empty so `Link` falls
     // through to `G_FREE`. Without splitting `G_FREE` blocks for small requests, each `Link` pins
@@ -1346,7 +1347,7 @@ fn build(acc: String, chunk: String, xs: Chain, n: Int) -> (String, Chain) {
   if n <= 0 {
     (acc, xs)
   } else {
-    next = String.append(acc, chunk)
+    next = String.append(chunk, acc)
     build(next, chunk, Link(n, xs), n - 1)
   }
 }

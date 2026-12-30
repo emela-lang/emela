@@ -32,9 +32,7 @@
 use std::borrow::Cow;
 
 use crate::sparse::SparseMap;
-use crate::ty::{
-    CapElem, CapId, Row, RowElem, RowVar, Tag, Ty, TyParam, is_quantified, substitute_row,
-};
+use crate::ty::{CapElem, CapId, Row, RowElem, RowVar, Tag, Ty, TyParam, is_quantified};
 use emela_resolve::hir::{
     Arm, BinaryOp, Block, DefId, DefKind, DefModule, ExprId, ExprKind, Item, LocalId, PatId,
     PatKind, Program, Res, Span, Stmt, StrPart, WithItem,
@@ -42,7 +40,6 @@ use emela_resolve::hir::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use smol_str::SmolStr;
 
-use super::growth::{Growing, Limits};
 use super::suspend::SetsOf;
 use super::{BodyInfer, FnParts, Keep, RowDiff, fn_parts};
 use crate::diagnostic::LeakFrom;
@@ -664,33 +661,8 @@ impl BodyInfer<'_> {
     /// they are the whole point of the comparison. While solving, a constraint already recorded
     /// is not added again, so the rounds end.
     pub(super) fn solve_errors(&mut self) {
-        // Comparing tags with set type arguments (`Tasks[E, R]`, spec 11.2) and placing the
-        // solved E and R of the group's definitions at their references
-        // ([`Self::place_instance_sets`]) add constraints while solving, so solve again until no
-        // new constraint appears.
-        self.ctx.start_solving();
-        let collected = self.ctx.subset_count();
         let row_diffs = std::mem::take(&mut self.row_diffs);
-        let mut growing = Vec::new();
-        loop {
-            let count = self.ctx.subset_count();
-            let limits = self.growth_limits(collected, &row_diffs);
-            self.solve_round(&row_diffs);
-            if let Err(found) = self.place_instance_sets(limits.as_ref(), &growing) {
-                // This round may have determined a type variable, which the limits did not count.
-                if self.growth_limits(collected, &row_diffs) != limits {
-                    continue;
-                }
-                // Start again without what grows, so that its larger and larger elements are not
-                // reported wherever the set goes.
-                growing.push(found);
-                self.ctx.restart_solving(collected);
-                continue;
-            }
-            if self.ctx.subset_count() == count {
-                break;
-            }
-        }
+        let growing = self.solve_group(&row_diffs);
         let subsets = self.ctx.finish_solving();
         self.report_growing(&growing);
 
@@ -741,34 +713,6 @@ impl BodyInfer<'_> {
         }
     }
 
-    /// Adds, for each reference from another definition of the group to a definition whose E or
-    /// R is inferred, that the solved E (R) with the reference's type and set arguments placed is
-    /// contained in the E (R) of the reference's type (`InstanceSet`).
-    ///
-    /// The solution can name the referenced definition's type parameters and invisible sets
-    /// (`Bound(i)`), which mean nothing in the referring definition, so it is placed with the
-    /// arguments rather than included as is. Each round's solution only grows. It has an end
-    /// unless a reference makes the type arguments of an element larger each time, which `limits`
-    /// finds (`body/growth.rs`): that is the `Err`, and is left out once it is in `growing`.
-    fn place_instance_sets(
-        &mut self,
-        limits: Option<&Limits>,
-        growing: &[Growing],
-    ) -> Result<(), Growing> {
-        for (index, set) in self.instance_sets.clone().into_iter().enumerate() {
-            let placed = match limits {
-                Some(limits) => self.place_limited(index, limits, growing)?,
-                None => {
-                    let solved = self.ctx.resolve_row(&set.inferred);
-                    substitute_row(&solved, &set.args, &set.rows)
-                }
-            };
-            self.ctx
-                .add_subset_of(set.kind, placed, Row::var(set.instance), Origin::Instance);
-        }
-        Ok(())
-    }
-
     /// What a lower bound with `keep` stands for in place of the element `a` of a solution, if
     /// anything.
     fn kept<'a>(&self, keep: Keep, a: &'a RowElem) -> Option<Cow<'a, RowElem>> {
@@ -814,7 +758,7 @@ impl BodyInfer<'_> {
 
     /// Computes the least solution of the constraints collected so far. Also records where each
     /// capability first entered each set variable ([`BodyInfer::cap_provenance`]).
-    fn solve_round(&mut self, row_diffs: &[RowDiff]) {
+    pub(super) fn solve_round(&mut self, row_diffs: &[RowDiff]) {
         // Start from the set variables, not from the previous round's solution.
         let subsets = self.ctx.start_round();
 
@@ -2290,12 +2234,15 @@ impl BodyInfer<'_> {
         for &v in &vars {
             self.ctx.resolve_row(&Row::var(v));
         }
-        let mut cyclic = self.ctx.take_cyclic_rows();
-        cyclic.retain(|v| !self.leaked_items.contains(v));
-        cyclic.sort_by_key(|v| v.index());
+        let cyclic = self.ctx.take_cyclic_rows().into_iter();
+        let mut cyclic: Vec<(RowVar, Row)> = cyclic
+            .map(|v| (v, self.ctx.resolve_row(&Row::var(v))))
+            .collect();
+        cyclic.append(&mut self.infinite_sets);
+        cyclic.retain(|(v, _)| !self.leaked_items.contains(v));
+        cyclic.sort_by_key(|(v, _)| v.index());
         let mut spans: Vec<Option<Span>> = Vec::new();
-        for v in cyclic {
-            let set = self.ctx.resolve_row(&Row::var(v));
+        for (v, set) in cyclic {
             if !occurs_outside_caps(&set, v) {
                 continue;
             }

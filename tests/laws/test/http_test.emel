@@ -1,0 +1,126 @@
+import Std.Http.{Http, ConnectionFailed, TestHttp, TestServer}
+import Std.Http.Request.{Request, Get, Post}
+import Std.Http.Response.{Response, UnexpectedStatus}
+import Std.State.{State}
+
+# [api.std.http.request] Split before decoding. Escaped slashes stay in one
+# segment, and a plus means a space only in the query.
+@test
+fn path_and_query_keep_their_own_separators() {
+  root = Request.new(Get, "https://example.org")
+  assert root.path() == "/"
+  assert root.segments() == []
+  assert root.query() == []
+  assert Request.new(Get, "https://example.org?n").query() == [("n", "")]
+  req = Request.new(Get, "https://example.org//a+b/%2f//%E6%9D%B1/?a+b=c%2Bd&e=f=g?h")
+  assert req.path() == "//a+b/%2f//%E6%9D%B1/"
+  assert req.segments() == ["a+b", "/", "東"]
+  assert req.query() == [("a b", "c+d"), ("e", "f=g?h")]
+  assert Request.new(Get, "/go?next=https://example.org").query()
+    == [("next", "https://example.org")]
+}
+
+# [lib.layers] Use independent byte sequences on both sides of each UTF-8
+# length boundary. Unescaped text may occur next to an escaped byte.
+@test
+fn query_encoding_uses_uppercase_utf8_bytes() {
+  safe = "AZaz09-_.!~*'()"
+  pairs = [(safe, " +%&=/:{"), ("\u{7f}\u{80}\u{7ff}\u{800}", "\u{ffff}\u{10000}\u{10ffff}")]
+  encoded = "#{safe}=%20%2B%25%26%3D%2F%3A%7B&%7F%C2%80%DF%BF%E0%A0%80=%EF%BF%BF%F0%90%80%80%F4%8F%BF%BF"
+  assert Request.encode_query([("東", "🙂")]) == "%E6%9D%B1=%F0%9F%99%82"
+  assert Request.encode_query(pairs) == encoded
+  assert Request.decode_query(encoded) == pairs
+  assert Request.decode_query("k=é%4a%4f&k=%09&=&tail")
+    == [("k", "éJO"), ("k", "\t"), ("", ""), ("tail", "")]
+  assert Request.decode_query("") == []
+  assert Request.encode_query([]) == ""
+}
+
+# [api.std.http.request] The strict decoder fails with the whole input.
+# The accessors keep the whole bad segment or pair, and decode its neighbours.
+@test
+fn malformed_escapes_and_invalid_utf8() {
+  bad = [
+    "%",
+    "%1",
+    "%g0",
+    "%0g",
+    "%0G",
+    "%80",
+    "%C0%80",
+    "%E0%9F%BF",
+    "%ED%A0%80",
+    "%F0%8F%BF%BF",
+    "%F4%90%80%80",
+    "%E2%82",
+    "%C2%41",
+  ]
+  bad.each(|s| {
+    query = "a=%21&b+c=#{s}&d=%3f"
+    failure = {
+      Request.decode_query(query)
+      None
+    } escape {
+      ParseError(input:) -> Some(input)
+    }
+    assert failure == Some(query)
+    req = Request.new(Get, "/%2F/x#{s}/%41?#{query}")
+    assert req.segments() == ["/", "x#{s}", "A"]
+    assert req.query() == [("a", "!"), ("b+c", s), ("d", "?")]
+  })
+}
+
+# [api.std.http.request], [api.std.http.response]
+@test
+fn header_lookup_preserves_order_and_duplicates() {
+  req = Request.new(Get, "/").add_header("X", "a").add_header("Y", "b").add_header("x", "c")
+  res = Response.new(200, "").add_header("X", "a").add_header("Y", "b").add_header("x", "c")
+  assert req.headers == [("X", "a"), ("Y", "b"), ("x", "c")]
+  assert res.headers == req.headers
+  assert req.header("x") == Some("a")
+  assert res.header("x") == Some("a")
+  assert req.header_values("X") == ["a", "c"]
+  assert res.header_values("X") == ["a", "c"]
+  assert req.header("missing") == None
+  assert res.header("missing") == None
+}
+
+# [api.std.http.response] Only 2xx succeeds. In either case keep the body.
+@test
+fn require_ok_checks_both_ends() {
+  [200, 299].each(|n| {
+    res = Response.new(n, "ok").add_header("a", "b")
+    assert res.require_ok() == res
+  })
+  [199, 300].each(|n| {
+    failure = {
+      Response.new(n, "bad").require_ok()
+      None
+    } escape {
+      UnexpectedStatus(status:, body:) -> Some((status, body))
+    }
+    assert failure == Some((n, "bad"))
+  })
+}
+
+# [api.std.http] A failed request also counts towards the next response.
+@test
+fn test_server_counts_every_request() {
+  server = TestServer(
+    respond: |req, n| if n == 0 { None } else { Some(Response.new(404, "#{n}:#{req.body}")) },
+    sent: [],
+  )
+  with State(server), TestHttp {
+    failure = {
+      Http.get("/missing")
+      None
+    } escape {
+      ConnectionFailed(url:, message:) -> Some((url, message))
+    }
+    assert failure == Some(("/missing", "TestServer returned no response"))
+    assert Http.post("/item", "data") == Response.new(404, "1:data")
+    after <- State[TestServer]
+    post = Request(body: "data", ..Request.new(Post, "/item"))
+    assert after.get().sent == [Request.new(Get, "/missing"), post]
+  }
+}
