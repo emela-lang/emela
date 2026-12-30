@@ -297,6 +297,12 @@ pub(crate) struct BodyInfer<'a> {
     /// (`[effect.use]`), and quantified/skolem capabilities inside a captured function type's
     /// parameters. A tag removes only the same tag, not a capability of that effect.
     row_diffs: Vec<RowDiff>,
+    /// The elements whose inner sets were compared with those of a declared set
+    /// (`InferCtx::same_tag`, [`crate::infer::Origin::InnerSets`]).
+    inner_sets: Vec<errors::InnerSets>,
+    /// Capabilities that leave what made them through a set that does not fit, with where. E4405
+    /// for them comes after the others, which may know a better place ([`Self::check_leaks`]).
+    leaving: Vec<(CapElem, Option<Span>)>,
     /// Where each capability first entered each set variable, for E4405 (`[effect.escape]`): as
     /// an element of the set, or recorded by an error tag in the set (`[type.rules]`).
     cap_provenance: FxHashMap<(RowVar, crate::ty::CapId), Option<Span>>,
@@ -543,6 +549,8 @@ impl<'a> BodyInfer<'a> {
             coverage: Vec::new(),
             expr_rows: SparseMap::new(),
             row_diffs: Vec::new(),
+            inner_sets: Vec::new(),
+            leaving: Vec::new(),
             called: Default::default(),
             piped_calls: SparseMap::default(),
             binder: None,

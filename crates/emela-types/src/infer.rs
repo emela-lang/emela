@@ -13,7 +13,7 @@
 use std::borrow::Cow;
 
 use emela_resolve::hir::{DefId, ExprId, LocalId, Span};
-use ena::unify::InPlaceUnificationTable;
+use ena::unify::{InPlace, InPlaceUnificationTable, Snapshot};
 use rustc_hash::FxHashMap;
 use smol_str::SmolStr;
 
@@ -45,6 +45,10 @@ pub(crate) enum Origin {
         def: Option<DefId>,
         swapped: bool,
     },
+    /// The sets inside the type arguments of an effect that a body requires fit those of the
+    /// declared one. Comparing the two effects adds this while solving. `index` is into
+    /// `BodyInfer::inner_sets`, which has the effect; `swapped` is as for `Coerce`.
+    InnerSets { index: usize, swapped: bool },
     /// The E (R) of a definition's body is contained in the declared E (R).
     Body(DefId),
     /// The E of the body of a handler's `index`-th operation is contained in the E of the effect's
@@ -497,6 +501,14 @@ impl InferCtx {
         self.subsets.len()
     }
 
+    /// Gives the constraints after the first `count`, which [`Self::same_tag`] added, the origin
+    /// that `origin` makes of whether they are swapped ([`Origin::Coerce`]).
+    pub(crate) fn set_origins_after(&mut self, count: usize, origin: impl Fn(bool) -> Origin) {
+        for c in &mut self.subsets[count..] {
+            c.origin = origin(matches!(c.origin, Origin::Coerce { swapped: true, .. }));
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn subsets(&self) -> &[Subset] {
         &self.subsets
@@ -703,47 +715,55 @@ impl InferCtx {
         if a.def != b.def {
             return false;
         }
+        let snapshot = self.table.snapshot();
+        let ok = self.unify_args(a, b);
+        if ok {
+            self.table.commit(snapshot);
+            self.commit_scopes();
+            self.solving_quant.append(&mut self.pending_quant);
+            let (span, def) = self.origin;
+            for (sub, sup, kind, swapped) in std::mem::take(&mut self.row_buffer) {
+                let origin = Origin::Coerce { span, def, swapped };
+                self.add_subset_of(kind, sub, sup, origin);
+            }
+        } else {
+            self.undo_unify(snapshot);
+        }
+        ok
+    }
+
+    /// What [`Self::same_tag`] would relate, each set with the one that contains it, or `None` if
+    /// it would not hold. Unifies nothing.
+    pub(crate) fn tag_inclusions(&mut self, a: &Tag, b: &Tag) -> Option<Vec<(Row, Row)>> {
+        if a.def != b.def {
+            return None;
+        }
+        let snapshot = self.table.snapshot();
+        let ok = self.unify_args(a, b);
+        let rows = std::mem::take(&mut self.row_buffer);
+        self.undo_unify(snapshot);
+        ok.then(|| rows.into_iter().map(|(sub, sup, ..)| (sub, sup)).collect())
+    }
+
+    /// Unifies the type arguments of two tags of the same effect for [`Self::same_tag`], which
+    /// leaves the constraints in `row_buffer`.
+    fn unify_args(&mut self, a: &Tag, b: &Tag) -> bool {
+        self.row_buffer.clear();
         // The name of an effect recorded by a capability-bound type has no type arguments
         // (`Task[A]` records the name Tasks, `[type.rules]`): it is that effect with any.
         if a.args.is_empty() || b.args.is_empty() {
             return true;
         }
-        if a.args.len() != b.args.len() {
-            return false;
-        }
-        let snapshot = self.table.snapshot();
-        self.row_buffer.clear();
-        let ok = a.args.iter().zip(&b.args).all(|(x, y)| {
-            let variance = match (x, y) {
-                (Ty::Set(..), Ty::Set(..)) => Variance::Co,
-                _ => Variance::Inv,
-            };
-            self.unify_inner(x, y, variance).is_ok()
-        });
-        if ok {
-            self.table.commit(snapshot);
-            self.commit_scopes();
-            self.solving_quant.append(&mut self.pending_quant);
-            let origin = Origin::Coerce {
-                span: self.origin.0,
-                def: self.origin.1,
-                swapped: false,
-            };
-            for (sub, sup, kind, _) in std::mem::take(&mut self.row_buffer) {
-                self.add_subset_of(kind, sub, sup, origin.clone());
-            }
-        } else {
-            self.row_buffer.clear();
-            self.pending_binds.clear();
-            self.pending_unions.clear();
-            self.pending_quant.clear();
-            self.table.rollback_to(snapshot);
-        }
-        ok
+        a.args.len() == b.args.len()
+            && a.args.iter().zip(&b.args).all(|(x, y)| {
+                let variance = match (x, y) {
+                    (Ty::Set(..), Ty::Set(..)) => Variance::Co,
+                    _ => Variance::Inv,
+                };
+                self.unify_inner(x, y, variance).is_ok()
+            })
     }
 
-    /// Whether `row` has a tag that is the same as `tag` ([`Self::same_tag`]). If `row` has
-    /// several tags of the same effect, the first one that unifies is taken (an approximation).
     /// Whether [`Self::same_tag`] would hold, without unifying anything.
     pub(crate) fn could_be_same_tag(&mut self, a: &Tag, b: &Tag) -> bool {
         debug_assert!(!self.solving);
@@ -756,11 +776,21 @@ impl InferCtx {
             .iter()
             .zip(&b.args)
             .all(|(x, y)| self.unify_inner(x, y, Variance::Inv).is_ok());
-        self.row_buffer.clear();
-        self.table.rollback_to(snapshot);
+        self.undo_unify(snapshot);
         ok
     }
 
+    /// Restores the state before [`Self::unify_inner`], which `snapshot` is of.
+    fn undo_unify(&mut self, snapshot: Snapshot<InPlace<TyVar>>) {
+        self.row_buffer.clear();
+        self.pending_binds.clear();
+        self.pending_unions.clear();
+        self.pending_quant.clear();
+        self.table.rollback_to(snapshot);
+    }
+
+    /// Whether `row` has a tag that is the same as `tag` ([`Self::same_tag`]). If `row` has
+    /// several tags of the same effect, the first one that unifies is taken (an approximation).
     pub(crate) fn row_has_tag(&mut self, row: &Row, tag: &Tag) -> bool {
         let tags: Vec<Tag> = row.tags().cloned().collect();
         tags.iter().any(|t| t == tag) || tags.iter().any(|t| self.same_tag(t, tag))
@@ -811,13 +841,9 @@ impl InferCtx {
                 Ok(())
             }
             Err(kind) => {
-                self.row_buffer.clear();
-                self.pending_binds.clear();
-                self.pending_unions.clear();
-                self.pending_quant.clear();
                 // Roll back before resolving so partially bound type variables do not garble the
                 // display.
-                self.table.rollback_to(snapshot);
+                self.undo_unify(snapshot);
                 let kind = match kind {
                     TypeErrorKind::Mismatch { expected, actual } => TypeErrorKind::Mismatch {
                         expected: self.resolve_for_report(&expected),

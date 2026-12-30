@@ -8,12 +8,7 @@ small: fn() -> () uses { Spawn[{}, {}] }
 enough: fn() -> () uses { Spawn[{}, Async] }
 grouped: fn() -> ()
 handler HostDice: use Io
-`{
-  spawn <- Spawn
-  spawn.start(|| {
-    _ = roll()
-  })
-}` effect set mismatch: expected `uses {}`, found `uses { Io }`
+`spawn` effect set mismatch: expected `uses {}`, found `uses { Io }`
 `g.start(|| roll())` unhandled effects Io (Declared) [provide outside the group] [host Io] [Io from `roll`]
 --- R
 { random_int() }: { Io, Main.External }

@@ -20,9 +20,13 @@
 //! 1. With a name in place of `?e`, an element that no reference replaces. This solution tells
 //!    which set is inside which. One that is inside itself has no end, and is reported (E3002).
 //! 2. With what the names stand for.
+//!
+//! Both compare with the same effects of declared sets ([`Choice::First`]), so the second solution
+//! has the sets of the first.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::errors::Choice;
 use super::growth::{Growing, Limits, row_param_depth};
 use super::{BodyInfer, RowDiff};
 use crate::infer::{InferCtx, Origin, SetKind, inner_row_vars};
@@ -156,16 +160,16 @@ impl BodyInfer<'_> {
         self.ctx.start_solving();
         let start = (!self.instance_sets.is_empty()).then(|| self.ctx.clone());
         let mut nested = Nested::default();
-        self.solve_rounds(row_diffs, &mut nested);
+        self.solve_rounds(row_diffs, &mut nested, Choice::Wait);
         if let Some(start) = start
             && !nested.holds(&mut self.ctx)
         {
             self.solve_names(row_diffs, &start, &mut nested);
             self.restart_group(&start);
-            self.solve_rounds(row_diffs, &mut nested);
+            self.solve_rounds(row_diffs, &mut nested, Choice::First);
             if !nested.holds(&mut self.ctx) {
                 nested.require(&mut self.ctx);
-                self.solve_rounds(row_diffs, &mut nested);
+                self.solve_rounds(row_diffs, &mut nested, Choice::First);
             }
             debug_assert!(nested.holds(&mut self.ctx));
         }
@@ -192,7 +196,7 @@ impl BodyInfer<'_> {
         loop {
             self.restart_group(start);
             nested.names = Some(names);
-            self.solve_rounds(row_diffs, nested);
+            self.solve_rounds(row_diffs, nested, Choice::First);
             names = nested.names.take().expect("set above");
 
             let infinite = nested.infinite.len();
@@ -276,16 +280,23 @@ impl BodyInfer<'_> {
 
     /// Solves until no new constraint appears, with what `nested` places for the sets inside the
     /// elements. A constraint already recorded is not added again, so the rounds end.
-    fn solve_rounds(&mut self, row_diffs: &[RowDiff], nested: &mut Nested) {
+    ///
+    /// With [`Choice::Wait`], what waits is chosen then, and the rounds go on with what that adds.
+    fn solve_rounds(&mut self, row_diffs: &[RowDiff], nested: &mut Nested, choice: Choice) {
         let collected = self.ctx.subset_count();
+        let mut now = choice;
         loop {
             let count = self.ctx.subset_count();
             let limits = self.growth_limits(collected, row_diffs, nested);
-            self.solve_round(row_diffs);
+            let waits = self.solve_round(row_diffs, now);
+            now = choice;
             match self.place_instance_sets(limits.as_ref(), nested) {
                 Ok(placed) => {
                     if !placed && self.ctx.subset_count() == count {
-                        return;
+                        if !waits {
+                            return;
+                        }
+                        now = Choice::Closest;
                     }
                 }
                 // This round may have determined a type variable, which the limits did not count.

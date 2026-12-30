@@ -1131,3 +1131,308 @@ fn wider_accepted_via_binding() -> () uses { Log } {
 "#
     ));
 }
+
+/// In a function type inside a type argument of an effect, omitted `fails` and `uses` are empty
+/// (`[effect.decl]`), and type arguments are equal, not contained (`[type.rules]`). The sets of
+/// the function that the body gives are compared with those of a declared `uses` too, whether the
+/// type argument is known from the call or only once the sets are solved. The mistake is reported
+/// at the expression that requires the effect.
+#[test]
+fn sets_inside_the_type_arguments_of_a_declared_effect() {
+    insta::assert_snapshot!(render_effects(
+        r#"
+error Oops
+
+effect Cell[A] {
+  fn get() -> A
+  fn put(value: A) -> ()
+}
+
+effect Clock {
+  fn now() -> Int
+}
+
+fn put[A](value: A) -> () uses { Cell[A] } {
+  cell <- Cell[A]
+  cell.put(value)
+}
+
+fn now() -> Int uses { Clock } {
+  clock <- Clock
+  clock.now()
+}
+
+fn oops() -> Int fails Oops { fail Oops }
+
+fn needs_clock() -> () uses { Cell[fn() -> Int] } {
+  _ = 1
+  put(|| now())
+}
+
+fn may_fail() -> () uses { Cell[fn() -> Int] } { put(|| oops()) }
+
+fn named() -> () uses { Cell[fn() -> Int] } { put(oops) }
+
+fn parameter(f: fn() -> Int) -> () uses { Cell[fn() -> Int] } { put(f) }
+
+fn in_a_list() -> () uses { Cell[List[fn(Int) -> Int]] } { put([|n| n + now()]) }
+
+fn inferred() { put(|| now()) }
+
+fn through_inferred() -> () uses { Cell[fn() -> Int] } { inferred() }
+
+fn pure() { put(|| 5) }
+
+fn needs_less() -> () uses { Cell[fn() -> Int uses { Clock }] } { pure() }
+
+fn local() {
+  fn install() -> () uses { Cell[fn() -> Int] } { put(|| now()) }
+  install()
+}
+
+fn read() -> Int uses { Cell[fn() -> Int] } {
+  cell <- Cell[fn() -> Int]
+  f = cell.get()
+  f()
+}
+
+fn reads_what_fails() -> Int uses { Cell[fn() -> Int fails Oops] } { read() }
+
+fn run(f: fn() -> () uses { Cell[fn() -> Int] }) -> () uses { Cell[fn() -> Int] } { f() }
+
+fn argument() { run(|| put(|| now())) }
+
+trait Installs {
+  fn install(self) -> () uses { Cell[fn() -> Int] }
+}
+
+impl Int: Installs {
+  fn install(self) { put(|| self + now()) }
+}
+
+fn fits() -> () uses { Cell[fn() -> Int] } { put(|| 5) }
+
+fn fits_what_fails() -> () uses { Cell[fn() -> Int fails Oops] } {
+  put(|| 5)
+  put(|| oops())
+  put(oops)
+}
+
+fn fits_its_sets[E, R](f: fn() -> Int fails E uses { R }) -> () uses {
+  Cell[fn() -> Int fails E uses { R }]
+} {
+  put(f)
+  put(|| f() + 1)
+}
+"#
+    ));
+}
+
+/// The type argument of an effect that a body requires can be determined only by the declared
+/// `uses` (`Slot[A]` for `taken()`). The sets that come with the type are compared as well: what
+/// is taken out of one effect fits the other only with equal sets.
+#[test]
+fn sets_of_a_type_that_the_declared_uses_determines() {
+    insta::assert_snapshot!(render_effects(
+        r#"
+error Late
+
+error Oops
+
+effect Cell[A] {
+  fn put(value: A) -> ()
+}
+
+effect Slot[A] {
+  fn take() -> A
+}
+
+effect Clock {
+  fn now() -> Int
+}
+
+fn put[A](value: A) -> () uses { Cell[A] } {
+  cell <- Cell[A]
+  cell.put(value)
+}
+
+fn taken[A]() -> A uses { Slot[A] } {
+  slot <- Slot[A]
+  slot.take()
+}
+
+fn moved() -> () uses { Cell[fn() -> Int], Slot[fn() -> Int uses { Clock }] } {
+  f = taken()
+  put(f)
+}
+
+fn moved_in_a_list() -> () uses { Cell[List[fn() -> Int]], Slot[fn() -> Int uses { Clock }] } {
+  put([taken()])
+}
+
+fn may_fail_otherwise() -> () uses { Cell[fn() -> Int fails Late], Slot[fn() -> Int fails Oops] } {
+  put(taken())
+}
+
+fn fits() -> () uses { Cell[fn() -> Int uses { Clock }], Slot[fn() -> Int uses { Clock }] } {
+  put(taken())
+}
+"#
+    ));
+}
+
+/// With several effects that differ only in the sets inside their type arguments, a function goes
+/// into the one with its own sets, or else into one that it can be used in, whichever is written
+/// first.
+#[test]
+fn sets_that_fit_one_of_several_declared_effects() {
+    insta::assert_snapshot!(render_effects(&format!(
+        r#"{FUNCTION_STATE}
+error Oops
+
+fn oops() -> Int fails Oops {{ fail Oops }}
+
+fn smaller_first() -> () uses {{ State[fn() -> Int], State[fn() -> Int uses {{ Clock }}] }} {{
+  put(|| 5)
+  put(read)
+}}
+
+fn larger_first() -> () uses {{ State[fn() -> Int uses {{ Clock }}], State[fn() -> Int] }} {{
+  put(|| 5)
+  put(read)
+}}
+
+fn one_is_larger() -> () uses {{
+  State[fn() -> Int fails Oops],
+  State[fn() -> Int fails Oops uses {{ Clock }}],
+}} {{
+  put(read)
+}}
+
+fn in_a_list() -> () uses {{
+  State[List[fn() -> Int]],
+  State[List[fn() -> Int fails Oops]],
+}} {{
+  put([|| 5, oops])
+}}
+
+fn other_types() -> () uses {{ State[Int], State[fn() -> Int], State[fn(Int) -> Int] }} {{
+  put(1)
+  put(|n| n + read())
+}}
+
+fn none() -> () uses {{ State[fn() -> Int], State[fn() -> Int fails Oops] }} {{ put(read) }}
+"#
+    )));
+}
+
+/// The same where a definition of a group passes the function. What `picks` passes is known once the
+/// references between the definitions are solved. When the sets of a group are solved again
+/// (`body/nested.rs`), as for `outer`, a function goes into the effect written first each time.
+#[test]
+fn sets_that_fit_one_of_several_effects_in_a_group() {
+    insta::assert_snapshot!(render_effects(&format!(
+        r#"{FUNCTION_STATE}
+fn smaller_first(
+  f: fn() -> () uses {{ State[fn() -> Int], State[fn() -> Int uses {{ Clock }}] }},
+) -> () {{ _ = f }}
+
+fn larger_first(
+  f: fn() -> () uses {{ State[fn() -> Int uses {{ Clock }}], State[fn() -> Int] }},
+) -> () {{ _ = f }}
+
+fn picks[T](x: T) -> Int {{
+  smaller_first(|| put(|| ticks(x)))
+  0
+}}
+
+fn ticks[T](x: T) -> Int {{
+  _ = || picks(x)
+  read()
+}}
+
+fn outer[T](x: T) -> Int {{
+  put(|| inner(x))
+  0
+}}
+
+fn inner[T](x: T) -> Int {{
+  g = || put(|| 5)
+  larger_first(g)
+  g()
+  later(x)
+}}
+
+fn later[T](x: T) -> Int {{ more(x) }}
+
+fn more[T](x: T) -> Int {{
+  _ = || outer(x)
+  read()
+}}
+"#
+    )));
+}
+
+/// The sets of a function whose type is determined after its use are not made larger: `f` is what
+/// `State[fn() -> Int]` has. With its type written, each use of it can be.
+#[test]
+fn sets_of_a_function_of_a_declared_effect_joined_with_another() {
+    insta::assert_snapshot!(render_effects(&format!(
+        r#"{FUNCTION_STATE}
+fn get[A]() -> A uses {{ State[A] }} {{
+  st <- State[A]
+  st.get()
+}}
+
+fn written(b: Bool) -> Int uses {{ State[fn() -> Int], Clock }} {{
+  f: fn() -> Int = get()
+  g = if b {{ f }} else {{ read }}
+  g()
+}}
+
+fn not_written(b: Bool) -> Int uses {{ State[fn() -> Int], Clock }} {{
+  f = get()
+  g = if b {{ f }} else {{ read }}
+  g()
+}}
+"#
+    )));
+}
+
+/// A capability that leaves the `with` that made it through a set inside the type arguments of a
+/// declared effect. It is reported as that (E4405), and not again as sets that do not fit.
+#[test]
+fn a_capability_leaves_through_a_declared_effect() {
+    insta::assert_snapshot!(render_effects(
+        r#"
+effect Cell[A] {
+  fn put(value: A) -> ()
+}
+
+effect Counter {
+  fn next() -> Int
+}
+
+handler One: Counter {
+  fn next() { 1 }
+}
+
+fn put[A](value: A) -> () uses { Cell[A] } {
+  cell <- Cell[A]
+  cell.put(value)
+}
+
+fn run(f: fn() -> () uses { Cell[fn() -> Int] }) -> () uses { Cell[fn() -> Int] } { f() }
+
+fn leaves() -> () uses { Cell[fn() -> Int] } {
+  with c = One { put(|| c.next()) }
+}
+
+fn leaves_in_an_argument() {
+  run(|| {
+    with c = One { put(|| c.next()) }
+  })
+}
+"#
+    ));
+}
