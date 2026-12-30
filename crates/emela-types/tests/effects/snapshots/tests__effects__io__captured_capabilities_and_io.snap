@@ -16,7 +16,7 @@ handler HostDice: use Io
 handler Both: use Io
 handler Waits: use Async
 handler Closes: use {}
-`Loaded by Both(d:)` UnusedLabelProvider { label: "Loaded" }
+`Loaded by Both(d:)` UnusedProvider { effect: "Loaded", is_label: true }
 `with b = Both(d:) { b.roll() }` unhandled effects Io (Declared) [host Io] [Io from `Both`]
 `with w = Waits(d:) { w.wait() }` unhandled effects Async (Declared) [host Async]
 --- R

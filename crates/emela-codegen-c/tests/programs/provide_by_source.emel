@@ -1,0 +1,213 @@
+## `[effect.label]`: an item `X by S` provides the effect or the label X with its source S: a
+## handler, an opened handler member, an effect or a label that another provider has, or a
+## capability.
+import Std.Queue.{Queue, QueueClosed}
+import Std.State.{State}
+import Std.Task.{Tasks}
+
+effect Log {
+  fn log(msg: String) -> ()
+}
+
+effect Audit of Log
+
+effect Store {
+  fn get() -> String
+}
+
+effect Files {
+  handler Open(path: String): Log + Store
+}
+
+effect Counts of State[Int]
+
+handler Plain: Log {
+  fn log(msg) {
+    _ = dbg(msg)
+  }
+}
+
+handler Prefix(tag: String): Log {
+  init(tag: String) {
+    _ = dbg("open #{tag}")
+    Self(tag:)
+  }
+  release {
+    _ = dbg("close #{self.tag}")
+  }
+  fn log(msg) {
+    log <- Log
+    log.log("#{self.tag}: #{msg}")
+  }
+}
+
+# Its Store is that of the outer side, or that of the same with when it serves only Log.
+handler Both: Log + Store {
+  fn log(msg) {
+    store <- Store
+    _ = dbg("both #{store.get()}: #{msg}")
+  }
+  fn get() { "both" }
+}
+
+handler Fixed: Store {
+  fn get() { "fixed" }
+}
+
+handler Disk: Files {
+  handler Open(path: String): Log + Store {
+    init(path: String) {
+      _ = dbg("open file #{path}")
+      Self(path:)
+    }
+    release {
+      _ = dbg("close file #{self.path}")
+    }
+    fn log(msg) {
+      _ = dbg("#{self.path} < #{msg}")
+    }
+    fn get() { self.path }
+  }
+}
+
+type Pair(first: use Log, second: use Log + Store)
+
+fn say(msg: String) -> () uses { Log } {
+  log <- Log
+  log.log(msg)
+}
+
+fn audit(msg: String) -> () uses { Audit } {
+  log <- Audit
+  log.log(msg)
+}
+
+fn read() -> String uses { Store } {
+  store <- Store
+  store.get()
+}
+
+fn count() -> Int uses { State[Int] } {
+  n <- State[Int]
+  n.update(|v| v + 1)
+  n.get()
+}
+
+fn through(log: use Log + Store, msg: String) {
+  with Log by log, Store by log {
+    say(msg)
+    say(read())
+  }
+}
+
+fn argument(msg: String) -> String {
+  _ = dbg("argument #{msg}")
+  msg
+}
+
+# A capability in a field, and self (`cap_path`).
+handler Wrapped(inner: use Log): Log {
+  init(inner: use Log) { Self(inner:) }
+  fn log(msg) {
+    with Audit by self.inner { audit("(#{msg})") }
+    with Log by self.inner { say("[#{msg}]") }
+  }
+}
+
+effect Twice {
+  fn twice(msg: String) -> ()
+  fn once(msg: String) -> ()
+}
+
+fn twice(msg: String) -> () uses { Twice } {
+  t <- Twice
+  t.once(msg)
+  t.once(msg)
+}
+
+handler Doubled(log: use Log): Twice {
+  init(log: use Log) { Self(log:) }
+  fn twice(msg) {
+    with Twice by self { twice(msg) }
+  }
+  fn once(msg) { self.log.log(msg) }
+}
+
+fn pass(q: use Queue[Int]) -> List[Int] fails QueueClosed {
+  with Queue[Int] by q {
+    queue <- Queue[Int]
+    queue.offer(1)
+    queue.offer(2)
+    [queue.take(), queue.take()]
+  }
+}
+
+fn started() -> Int uses { Tasks[{}, {}] } {
+  tasks <- Tasks[{}, {}]
+  tasks.start(|| 20).join() + tasks.start(|| 1).join()
+}
+
+fn main() {
+  with Plain, Fixed {
+    # A handler of a label, and of the effect itself, whose own requirement the outer side meets.
+    with Audit by Prefix(tag: "a") {
+      audit("one")
+      say("two")
+    }
+    with Log by Prefix(tag: "b") { say("three") }
+    # The Log of Prefix is that of the outer side, not that of the item it overrides.
+    with Log by Prefix(tag: "outer") {
+      with Log by Prefix(tag: argument("overridden")), Plain { say("four") }
+      with Plain, Log by Prefix(tag: "later") { say("five") }
+      # Log serves the label, and the label serves Log.
+      with Audit by Log { audit("six") }
+      with Audit by Plain {
+        with Log by Audit { say("seven") }
+      }
+    }
+    # A handler of two effects serves one of them.
+    with Fixed, Log by Both { say(read()) }
+    # An opened handler member, of an effect and of a capability.
+    with Disk {
+      with Fixed, Log by Files.Open(path: "f") { say(read()) }
+      with files = Files, Fixed {
+        with Store by files.Open(path: "g") { say(read()) }
+      }
+    }
+    # A capability: a variable, of two effects, of a field, of self, and one picked by a match.
+    with both = Both, log = Plain {
+      through(both, "eight")
+      with Log by log { say("nine") }
+      pair = Pair(first: log, second: both)
+      with Log by pair.first, Store by pair.second { say(read()) }
+      picked = read() match {
+        "fixed" -> log
+        _       -> pair.first
+      }
+      with Audit by picked { audit("ten") }
+      with Wrapped(inner: log) { say("eleven") }
+      with Doubled(log:) {
+        t <- Twice
+        t.twice("twelve")
+      }
+    }
+    # Nothing is released at the end of a with whose source is a capability.
+    with prefix = Prefix(tag: "p") {
+      with Log by prefix { say("thirteen") }
+      _ = dbg("still open")
+      with Log by prefix { say("fourteen") }
+    }
+  }
+  with n = State(5), Counts by State(50) {
+    with State[Int] by n { _ = dbg(count()) }
+    with State[Int] by Counts { _ = dbg(count()) }
+    with State[Int] by State(500) { _ = dbg(count()) }
+    _ = dbg(n.get())
+  }
+  with q = Queue[Int](capacity: 2) {
+    _ = dbg(pass(q))
+  }
+  with tasks = Tasks() {
+    with Tasks[{}, {}] by tasks { _ = dbg(started()) }
+  }
+}

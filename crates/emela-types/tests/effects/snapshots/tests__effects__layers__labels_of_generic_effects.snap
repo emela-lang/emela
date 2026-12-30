@@ -4,22 +4,21 @@ expression: "render_handlers(r#\"\neffect Box[T] {\n  fn get() -> T\n}\n\neffect
 ---
 hits: fn() -> Int uses { Hits }
 name: fn() -> String uses { Names }
-main: fn() -> Int uses { Hits, Names }
+main: fn() -> Int uses { Names }
 handler IntBox: use {}
 handler StrBox: use {}
 with Hits by IntBox: init [Hits by IntBox]
 with IntBox, Hits by Box[Int]: init [IntBox, Hits <- Box]
-with StrBox: init [StrBox] Names from 0
-with IntBox: init [IntBox]
+with Names by StrBox: init [Names by StrBox]
+with StrBox: init [StrBox]
 with Hits by StrBox: init []
 with IntBox, Hits by Box[String]: init [IntBox]
 with IntBox, Hits by Box: init [IntBox]
 `of Box` MissingEffectTypeArgs { effect: "Box", params: ["T"], handler: None, open: None }
 `main` MainValueDiscarded { ty: "Int" }
 `name()` unhandled effects Names (Main)
-`StrBox` LabelMismatch { label: "Hits", base: "Box[Int]", provider: "StrBox", provided: "Box[String]" }
-`hits()` unhandled effects Hits (Main)
-`Box` LabelMismatch { label: "Hits", base: "Box[Int]", provider: "Box", provided: "Box[String]" }
+`StrBox` SourceMismatch { effect: "Hits", label_of: Some("Box[Int]"), source: "StrBox", reason: Provides("Box[String]") }
+`Box` SourceMismatch { effect: "Hits", label_of: Some("Box[Int]"), source: "Box[String]", reason: Provides("Box[String]") }
 `Box` MissingEffectTypeArgs { effect: "Box", params: ["T"], handler: None, open: None }
 --- R
 { (use Hits).get() + 1 }: Hits
@@ -31,22 +30,19 @@ use Hits: Hits
 (use Names).get(): Names
 (use Names).get: Names
 use Names: Names
-{   with Hits by IntBox { hits() }   with IntBox, Hits by Box[Int] { hits() }   with StrBox { name() }   with IntBox { name() }   with Hits by StrBox { hits() }   with IntBox, Hits by Box[String] { hits() }   with IntBox, Hits by Box { hits() } }: { Hits, Names }
+{   with Hits by IntBox { hits() }   with IntBox, Hits by Box[Int] { hits() }   with Names by StrBox { name() }   with StrBox { name() }   with Hits by StrBox { hits() }   with IntBox, Hits by Box[String] { hits() }   with IntBox, Hits by Box { hits() } }: Names
 { hits() }: Hits
 hits(): Hits
 { hits() }: Hits
 hits(): Hits
 { name() }: Names
 name(): Names
-with IntBox { name() }: Names
+with StrBox { name() }: Names
 { name() }: Names
 name(): Names
-with Hits by StrBox { hits() }: Hits
 { hits() }: Hits
 hits(): Hits
-with IntBox, Hits by Box[String] { hits() }: Hits
 { hits() }: Hits
 hits(): Hits
-with IntBox, Hits by Box { hits() }: Hits
 { hits() }: Hits
 hits(): Hits

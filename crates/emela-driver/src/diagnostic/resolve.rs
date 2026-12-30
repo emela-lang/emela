@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use emela_resolve::{DiagnosticKind, NameError, NotTail};
+use emela_resolve::{DiagnosticKind, EffectItemHelp, NameError, NotTail};
 use line_index::TextRange;
 
 use super::{Diagnostic, Location, Severity, Span};
@@ -133,6 +133,52 @@ impl Diagnostic {
                     Severity::Error,
                     code::UNDEFINED_NAME,
                     format!("cannot find {} `{name}` in this scope", expected.describe()),
+                )
+            }
+            DiagnosticKind::ItemNameInItems { name } => {
+                help = Some(format!(
+                    "the items of a `with` are evaluated outside it: bind `{name}` in an outer `with`"
+                ));
+                (
+                    Severity::Error,
+                    code::UNDEFINED_NAME,
+                    format!("cannot find value `{name}` in this scope"),
+                )
+            }
+            DiagnosticKind::EffectAsItem {
+                name,
+                found,
+                help: write,
+            } => {
+                help = Some(match write {
+                    EffectItemHelp::Handler => {
+                        format!("list a handler of `{name}`, or write `{name} by ...`")
+                    }
+                    EffectItemHelp::Label(base) => {
+                        format!("write `{base} by {name}` to make `{name}` serve `{base}`")
+                    }
+                    EffectItemHelp::Host => format!("only the host provides `{name}`"),
+                });
+                (
+                    Severity::Error,
+                    code::WRONG_KIND_OF_NAME,
+                    format!("expected handler or layer, found {found} `{name}`"),
+                )
+            }
+            DiagnosticKind::HostEffectProvided { name, found } => {
+                help = Some(format!("only the host provides `{name}`"));
+                (
+                    Severity::Error,
+                    code::WRONG_KIND_OF_NAME,
+                    format!("expected an effect or a label, found {found} `{name}`"),
+                )
+            }
+            DiagnosticKind::LabelAsCapability { name, base } => {
+                help = Some(format!("write `use {base}`"));
+                (
+                    Severity::Error,
+                    code::WRONG_KIND_OF_NAME,
+                    format!("expected an effect, found label `{name}`"),
                 )
             }
             DiagnosticKind::UndefinedMember {
@@ -367,9 +413,9 @@ impl Diagnostic {
                     "cannot update `Self` with `..`".to_owned(),
                 )
             }
-            DiagnosticKind::EffectAsType { name } => {
+            DiagnosticKind::EffectAsType { name, capability } => {
                 help = Some(format!(
-                    "write `use {name}` for the type of a capability of `{name}`"
+                    "write `use {capability}` for the type of a capability of `{capability}`"
                 ));
                 (
                     Severity::Error,

@@ -73,6 +73,7 @@ fn main() {
 ```
 
 - Several handlers in one `with`, separated by commas. A later handler for the same effect wins.
+- `X by S` provides only the effect or label X, from a handler (`Logger by FileLog(path: "a")`), an opened handler member, another effect or label (`Logger by Audit`), or a capability (`Logger by log`, `Logger by self.log`). A capability is not released at the end of that `with`. `effect Audit of Logger` declares a label, used by name (`audit <- Audit`); a capability of it has the type `use Logger`.
 - `with Process() { ... }` opens the system handlers a CLI needs (console, args, stdin, files, env, TCP, running other programs). `with Platform() { ... }` opens the ones that don't need a process.
 - `layer Name { H1 H2 }` names a bundle of handlers, opened as `with Name() { ... }`.
 - An item has parentheses when something is made or run for it, also without arguments: a handler with `init`, fields or `release` (`PrefixStore()`), a layer (`Process()`), a handler member (`Files.Scratch()`) and a built-in handler (`tasks = Tasks()`). A handler with only operations has none (`SystemConsole`; `SystemConsole()` is E4104). The same holds for the items of a layer and the right of `by`. Leaving the parentheses out is E4108.

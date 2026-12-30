@@ -617,7 +617,8 @@ fn const_decl(p: &mut Parser<'_>, m: Marker) {
 
 /// `"effect" type_name [ type_params ] "{" { effect_member NL } "}"` with
 /// `effect_member = op_sig | member_sig`, or a label
-/// `"effect" type_name "of" type_ref [ "[" type { "," type } "]" ] [ "default" ]`.
+/// `"effect" type_name "of" type_ref [ "[" type { "," type } "]" ]`. `default` after a label is
+/// read into the EFFECT_LABEL, and validation reports it (E1101, `[diag.list]`).
 fn effect_decl(p: &mut Parser<'_>, m: Marker) {
     p.bump_kind(EFFECT_KW);
     decl_name(p, TYPE_NAME);

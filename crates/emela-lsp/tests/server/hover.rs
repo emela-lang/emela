@@ -53,22 +53,22 @@ fn hover_shows_types_and_errors() {
     client.shutdown();
 }
 
-/// A label shows its declaration, at the declaration and at references (issue #255). Types keep
+/// A label shows its declaration, at the declaration and at references (`[lsp.hover]`). Types keep
 /// showing the label itself.
 #[test]
 fn hover_on_labels() {
-    let src = "effect Log {\n  fn log(msg: String) -> ()\n}\n\neffect Debug of Log default\n\nfn b() -> () uses { Debug } {\n  with Debug { (use Log).log(\"b\") }\n}\n";
+    let src = "effect Log {\n  fn log(msg: String) -> ()\n}\n\neffect Debug of Log\n\nfn b() -> () uses { Debug } {\n  with Log by Debug { (use Log).log(\"b\") }\n}\n";
     let files = [("/app/Pome.toml", ""), ("/app/src/main.emel", src)];
     let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
     let text = |hover: Option<lsp::Hover>| match hover.map(|h| h.contents) {
         Some(lsp::HoverContents::Markup(m)) => m.value,
         other => panic!("{other:?}"),
     };
-    let decl = "```emela\neffect Debug of Log default\n```";
+    let decl = "```emela\neffect Debug of Log\n```";
     assert_eq!(text(client.hover("/app/src/main.emel", 4, 8)), decl);
     // In the `uses` clause, and in `with`.
     assert_eq!(text(client.hover("/app/src/main.emel", 6, 20)), decl);
-    assert_eq!(text(client.hover("/app/src/main.emel", 7, 8)), decl);
+    assert_eq!(text(client.hover("/app/src/main.emel", 7, 15)), decl);
     assert_eq!(
         text(client.hover("/app/src/main.emel", 6, 3)),
         "```emela\nb: fn() -> () uses { Debug }\n```"
@@ -298,7 +298,7 @@ capabilities: Audit.Open
     assert_eq!(
         text(client.hover("/app/src/main.emel", 26, 4)),
         "```emela
-s: use Source
+s: use ReadFile
 capabilities: fs.Open
 ```"
     );

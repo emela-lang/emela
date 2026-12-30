@@ -14,6 +14,12 @@ effect Main.Audit
   of Main.Files
 effect Main.Source
   of Main.ReadFile
+effect Main.Sink
+  of Main.ReadFile
+type Main.Pair
+  field first: use Main.Files
+  field second: use Main.ReadFile
+  ctor Main.Pair.Pair
 fn Main.open_in
   param fs#2: use Main.Files
   param path#3: String
@@ -38,7 +44,7 @@ fn Main.plugged
   ret Int
   body
     block
-      with Main.Source by Main.Files.Open(..), s#6 = Main.Source by fs#4.Open(..), Main.Source by Main.Files.Open (through Main.Audit)(..)
+      with Main.Source by Main.Files.Open(..), Main.Sink by fs#4.Open(..), Main.ReadFile by Main.Files.Open (through Main.Audit)(..), s#6 = Main.Source
         args
           path#5
         args
@@ -51,5 +57,17 @@ fn Main.plugged
               s#6
             call
               field .read
-                use Main.Source
+                use Main.Sink
               1
+fn Main.by_capability
+  param fs#7: use Main.Files
+  param pair#8: Main.Pair
+  ret Int
+  body
+    block
+      with Main.Audit by fs#7, Main.Files by pair#8.first, Main.Source by pair#8.second
+        block
+          call
+            field .read
+              use Main.Source
+            1

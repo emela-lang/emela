@@ -40,7 +40,7 @@ fn items(fs: use Files, in_path: String) {
     src = Files.Open(path: in_path),
     dst = fs.Create(path: in_path),
     Sink by fs.Create(path: in_path),
-    audit = AuditLog by FileLog(path: in_path),
+    audit = AuditLog,
   ) {
     run()
   }
