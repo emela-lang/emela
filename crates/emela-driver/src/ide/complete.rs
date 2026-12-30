@@ -1413,9 +1413,13 @@ pub(super) fn visible_locals(
                 let data = &hir.locals[local];
                 // A parameter in place of a pattern has no name in scope; the names of the
                 // pattern come from the binding at the head of the body. What a `for` makes has
-                // none either: the loop is named with the reserved word.
+                // none either: the loop is named with the reserved word. Nor does the capability
+                // that an effect alias written as an argument stands for.
                 data.span.module == module
-                    && !matches!(data.kind, LocalKind::PatParam | LocalKind::ForSource)
+                    && !matches!(
+                        data.kind,
+                        LocalKind::PatParam | LocalKind::ForSource | LocalKind::AliasArgument
+                    )
                     && data.name != "for"
             }));
         }

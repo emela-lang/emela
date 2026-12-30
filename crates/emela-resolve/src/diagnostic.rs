@@ -59,6 +59,9 @@ pub enum NotTail {
     Rejoin { named: bool },
     /// The body of a `with`, whether or not its handlers have a release.
     WithBody,
+    /// The call itself takes the effect alias of this name as an argument, which puts it in the
+    /// body of a `with` (`[effect.use]`). The construct is the argument.
+    AliasArgument(SmolStr),
     /// The body of an anonymous function.
     Lambda,
     /// The body of a local fn.
@@ -191,6 +194,16 @@ pub enum DiagnosticKind {
     /// `Self` as an expression outside a handler (E2108, `[grammar.expr]`). Inside a handler it
     /// names the handler's constructor, and outside its init that is E4005.
     SelfValueOutside,
+    /// `Self` as an expression in a handler that has no init (E4005, `[effect.handler]`). `parens`
+    /// is whether an item of `with` that opens the handler has parentheses. `member` is whether it
+    /// implements a member, and `owner` the effect that declares that member, if it is known here.
+    /// In a handler with an init, type inference reports it.
+    SelfOutsideInit {
+        handler: SmolStr,
+        parens: bool,
+        member: bool,
+        owner: Option<SmolStr>,
+    },
     /// `use E` written as an expression (E4410, `[effect.use]`). `rewrite` is what replaces it.
     UseExpression {
         effect: SmolStr,
@@ -198,8 +211,9 @@ pub enum DiagnosticKind {
     },
     /// A name of the bundled std that was renamed, used by its old name (E2115).
     Renamed { old: SmolStr, new: SmolStr },
-    /// An effect alias written other than as the receiver of `x.op(...)` or `x.op` (E4404,
-    /// `[effect.use]`). `effect` is the effect it names, with its type arguments as written.
+    /// An effect alias written other than as the receiver of `x.op(...)` or `x.op` or as an
+    /// argument of a call (E4404, `[effect.use]`). `effect` is the effect it names, with its type
+    /// arguments as written.
     EffectAliasAsValue { name: SmolStr, effect: SmolStr },
     /// A handler member opened through an effect alias (`fs.Temporary()`, E4404,
     /// `[effect.use]`).
@@ -341,6 +355,8 @@ pub enum UseRewrite {
     InPlace { alias: SmolStr, op: SmolStr },
     /// `x = use E`, where x is only a receiver: `x <- E`.
     Binding { alias: SmolStr },
+    /// `f(use E)`: `x <- E` before the call, and `f(x)`.
+    Argument,
     /// Anywhere else, `name <- E` for its operations, or `with name = E { ... }` for the value
     /// (`[effect.with]`). `name` is the variable bound to `use E`, or `x`.
     Named { name: SmolStr },
@@ -497,6 +513,12 @@ impl fmt::Display for DiagnosticKind {
             DiagnosticKind::SelfValueOutside => {
                 f.write_str("`Self` can only be used as a value in the `init` of a handler")
             }
+            DiagnosticKind::SelfOutsideInit { handler, .. } => {
+                write!(
+                    f,
+                    "handler `{handler}` can only be constructed in its own `init`"
+                )
+            }
             DiagnosticKind::SelfUpdate => f.write_str("cannot update `Self` with `..`"),
             DiagnosticKind::HandlerNameAsValue { handler, .. } => {
                 write!(f, "the value of `{handler}` is made with `Self`")
@@ -510,7 +532,7 @@ impl fmt::Display for DiagnosticKind {
             DiagnosticKind::Renamed { old, new } => write!(f, "`{old}` was renamed `{new}`"),
             DiagnosticKind::EffectAliasAsValue { name, .. } => write!(
                 f,
-                "`{name}` is an effect alias, not a value: only `{name}.op(...)` and `{name}.op` can be written"
+                "`{name}` is an effect alias, not a value: only `{name}.op(...)`, `{name}.op` and an argument `f({name})` can be written"
             ),
             DiagnosticKind::MemberThroughEffectAlias { alias, member, .. } => write!(
                 f,

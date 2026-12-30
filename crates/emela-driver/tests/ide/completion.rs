@@ -217,6 +217,10 @@ fn names_of_with_items_and_effect_aliases() {
         at("with quiet = Quiet {\n    log <- Log\n    log.log(\"a\")\n  }\n  ‸"),
         [""; 0]
     );
+    // Around the arguments of a call that takes an alias (`[effect.use]`).
+    for call in ["f(log, ‸)", "f(log, _ = ‸)", "log |> f(‸)"] {
+        assert_eq!(at(&format!("log <- Log\n  {call}")), ["log"], "{call}");
+    }
 }
 
 /// `[lsp.completion]`: right after `with`, the handlers, the layers, and the effects and labels that

@@ -1,0 +1,209 @@
+## `[effect.use]`: an effect alias written as an argument of a call. `f(x)` with `x <- E` is
+## `with h = E { f(h) }`, so the call gets the capability that provides E by name there.
+
+import Std.Queue.{Queue, QueueClosed}
+import Std.State.{State}
+import Std.Task.{Tasks}
+
+effect Logger {
+  fn info(msg: String) -> ()
+}
+
+effect Clock {
+  fn now() -> Int
+  fn tell(log: use Logger) -> ()
+}
+
+effect Audit of Logger
+
+error Refused(reason: String)
+
+type Tag(name: String)
+
+handler Named(name: String): Logger {
+  init(name: String) { Self(name:) }
+
+  fn info(msg) {
+    _ = dbg("#{self.name}: #{msg}")
+    ()
+  }
+
+  release {
+    _ = dbg("release #{self.name}")
+    ()
+  }
+}
+
+handler Fixed(at: Int): Clock {
+  init(at: Int) { Self(at:) }
+  fn now() { self.at }
+  fn tell(_) {
+    _ = dbg("it is #{self.at}")
+    ()
+  }
+}
+
+# Its operation passes the capability that the alias reaches there: that of the outer handler.
+handler Polite: Logger {
+  fn info(msg) {
+    outer <- Logger
+    audit(outer, "please, #{msg}")
+  }
+}
+
+fn audit(log: use Logger, msg: String) { log.info(msg) }
+
+fn both(a: use Logger, b: use Logger) {
+  a.info("a")
+  b.info("b")
+}
+
+fn stamp(clock: use Clock, log: use Logger, msg: String) { log.info("#{clock.now()} #{msg}") }
+
+fn only(log: use Logger) { log.info("only") }
+
+fn greet(tag: Tag, log: use Logger) { log.info("tag #{tag.name}") }
+
+fn same[C: Capability](a: C, b: C) -> String {
+  _ = [a, b]
+  "same"
+}
+
+fn by_name(msg: String) -> String uses { Logger } {
+  log <- Logger
+  log.info(msg)
+  msg
+}
+
+fn apply(f: fn(use Logger) -> ()) uses { Logger } {
+  log <- Logger
+  f(log)
+}
+
+fn positions() uses { Logger, Clock, Io } {
+  log <- Logger
+  clock <- Clock
+  audit(log, "by position")
+  audit(msg: "with a label", log: log)
+  audit(log:, msg: "with the label alone")
+  log |> audit("on the left of a pipe")
+  log |> only
+  clock |> stamp(log, "in a call on the right of a pipe")
+  Tag(name: "x") |> greet(log)
+  Tag(name: "y").greet(log)
+  clock.tell(log)
+  (|l| only(l))(log)
+  apply(|l| l.info("a function value"))
+  apply(only)
+  both(log, log)
+  other <- Logger
+  both(log, other)
+  _ = dbg(same(log, other))
+}
+
+# What is evaluated around the alias, in order.
+fn pick(name: String) -> fn(use Logger, String, String) -> () {
+  _ = dbg("callee #{name}")
+  |log, a, b| log.info("#{name} #{a} #{b}")
+}
+
+fn order() uses { Logger, Io } {
+  log <- Logger
+  pick("f")(log, by_name("first"), by_name("second"))
+}
+
+# An error in another argument leaves the call.
+fn refuse() -> String fails Refused { fail Refused(reason: "no") }
+
+fn errors() uses { Logger } {
+  log <- Logger
+  audit(log, refuse()) escape { Refused(reason:) -> log.info("refused: #{reason}") }
+}
+
+# A `break` in another argument leaves the `for` around the call.
+fn breaks() uses { Logger } {
+  log <- Logger
+  for n <- |out| List.each([1, 2, 3], |n| out.yield(n)) {
+    audit(log, if n == 2 { break } else { "#{n}" })
+  }
+}
+
+fn count_down(n: Int, log: use Logger) -> Int {
+  if n == 0 {
+    log.info("zero")
+    0
+  } else {
+    count_down(n - 1, log)
+  }
+}
+
+# Not in tail position: each call is in a with of its own.
+fn nested(n: Int, given: use Logger) -> Int uses { Logger } {
+  log <- Logger
+  if n == 0 {
+    given.info("nested")
+    0
+  } else {
+    nested(n - 1, log)
+  }
+}
+
+fn labels() uses { Audit, Logger } {
+  a <- Audit
+  l <- Logger
+  both(a, l)
+}
+
+fn drain(q: use Queue[Int]) -> Int {
+  q.try_take() match {
+    Some(n) -> n + drain(q)
+    None    -> 0
+  }
+}
+
+fn rest() -> Int uses { Queue[Int] } {
+  q <- Queue[Int]
+  _ = q.try_offer(1)
+  _ = q.try_offer(2)
+  drain(q)
+}
+
+fn put(n: use State[Int], s: use State[String]) {
+  n.set(n.get() + 1)
+  s.set("#{s.get()}!")
+}
+
+fn states() -> String uses { State[Int], State[String] } {
+  n <- State[Int]
+  s <- State[String]
+  put(n, s)
+  put(s:, n:)
+  "#{n.get()} #{s.get()}"
+}
+
+fn spawn(tasks: use Tasks[{}, {}]) -> Int { tasks.start(|| 3).join() }
+
+fn main() {
+  with Named(name: "outer"), Fixed(at: 5) {
+    positions()
+    order()
+    errors()
+    breaks()
+    log <- Logger
+    _ = dbg(count_down(3, log))
+    _ = dbg(nested(3, log))
+    # E is resolved at each call.
+    with Named(name: "inner") { audit(log, "inside") }
+    with Polite { audit(log, "bow") }
+    # Inside a function that is called elsewhere, the caller provides it.
+    later = |msg| audit(log, msg)
+    with Named(name: "caller") { later("from the caller") }
+    with Audit by Named(name: "audit") { labels() }
+  }
+  with Queue[Int](capacity: 4) { _ = dbg(rest()) }
+  with State(1), State("s") { _ = dbg(states()) }
+  with Tasks() {
+    tasks <- Tasks
+    _ = dbg(spawn(tasks))
+  }
+}

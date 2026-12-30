@@ -149,9 +149,10 @@ impl BodyInfer<'_> {
             let row = self.expr_effects(body);
             self.ctx.exit_scope();
             self.with_stack = withs;
-            let mut row = self.end_self(&row, def, true);
+            let row = self.end_self(&row, def, true, Vec::new());
             // The capability parameters end with the body (`[effect.handler]`).
-            row = self.end_rigid(&row, body);
+            let rigid = self.rigid_of(body);
+            let row = self.subtract_elems(&row, &rigid);
             self.ctx.add_subset_of(
                 SetKind::Effects,
                 row,
@@ -180,12 +181,13 @@ impl BodyInfer<'_> {
             if setup {
                 self.ctx.exit_scope();
             }
-            let row = self.end_self(&row, def, release);
+            // The parameters of a member that is a `dyn handler` end with its setup.
+            let rigid = self.rigid_of(body);
+            let row = self.end_self(&row, def, release, rigid);
             if is_provide {
                 released = row;
                 continue;
             }
-            let row = self.end_rigid(&row, body);
             self.ctx
                 .add_subset_of(SetKind::Effects, row, deps.clone(), Origin::HandlerPart);
         }
@@ -231,15 +233,6 @@ impl BodyInfer<'_> {
             }
         }
         out
-    }
-
-    /// `row` without the unknown capability sets of the parameters of `body`, which end with it.
-    fn end_rigid(&mut self, row: &Row, body: ExprId) -> Row {
-        let Some(rigid) = self.quantified_lambdas.get(&body).cloned() else {
-            return row.clone();
-        };
-        let minus: Vec<RowElem> = rigid.into_iter().map(RowElem::Cap).collect();
-        self.subtract_elems(row, &minus)
     }
 
     /// Sub-expressions' R flows into the parent (spec 9.4). Records the computed R per
@@ -565,6 +558,12 @@ impl BodyInfer<'_> {
         row
     }
 
+    /// The unknown capability sets of the parameters of `body`, which end with it.
+    fn rigid_of(&self, body: ExprId) -> Vec<RowElem> {
+        let rigid = self.quantified_lambdas.get(&body).into_iter().flatten();
+        rigid.cloned().map(RowElem::Cap).collect()
+    }
+
     /// `row` without the `self` of the handler `def` ([`CapId::SelfOf`]): it ends with the body
     /// of the operation, the init or the release (`[effect.handler]`). Also without the sets
     /// `Bound(i)`: of its fields in an operation body or the release (`fields`,
@@ -576,12 +575,15 @@ impl BodyInfer<'_> {
     /// the operation bodies of the handlers of a module remove it, before requires(H) is computed
     /// (`[effect.external]`). It stays in the types of the closures and local fns written in the
     /// body, and enters this R where they are called.
-    fn end_self(&mut self, row: &Row, def: DefId, fields: bool) -> Row {
-        let mut minus = vec![RowElem::Cap(CapElem {
+    ///
+    /// `minus` is removed in the same step. The set variable that a step makes is outside the scope
+    /// of the body, so what a later step would remove from it is reported as leaving (E4405).
+    fn end_self(&mut self, row: &Row, def: DefId, fields: bool, mut minus: Vec<RowElem>) -> Row {
+        minus.push(RowElem::Cap(CapElem {
             id: CapId::SelfOf(def),
             name: Default::default(),
             tag: Tag::new(def),
-        })];
+        }));
         if fields {
             minus.extend(self.field_sets(def));
         } else {

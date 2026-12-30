@@ -224,14 +224,19 @@ impl BodyInfer<'_> {
     /// An item `x = E` or `x = L`, where `effect` is E or L (`[effect.with]`). E is written as in
     /// `use E`: with its type arguments, which only Tasks and Spawn may omit (`[task.group]`,
     /// `[task.background]`); the others are E4008, whose help also names opening the built-in
-    /// handler with the name of the effect. An effect that only the host provides is E4402.
+    /// handler with the name of the effect. An effect that only the host provides is E4402, unless
+    /// the item stands for an effect alias written as an argument (`[effect.use]`), which is
+    /// reported where it is declared (`check/host_use.rs`).
     fn bound_provider_inst(&mut self, item: &WithItem, effect: DefId) -> items::ItemInst {
         let program = self.program;
+        let is_written = program.alias_argument(std::slice::from_ref(item)).is_none();
         if program.is_provided_by_host(effect) {
-            self.diags.push(Diagnostic {
-                span: Some(item.span),
-                kind: DiagnosticKind::use_host_effect(program, effect, true),
-            });
+            if is_written {
+                self.diags.push(Diagnostic {
+                    span: Some(item.span),
+                    kind: DiagnosticKind::use_host_effect(program, effect, true),
+                });
+            }
             return items::ItemInst::default();
         }
         let reported = self.diags.len();
@@ -240,7 +245,7 @@ impl BodyInfer<'_> {
         } else {
             self.effect_tag_written(effect, &item.ty_args, item.span)
         };
-        if let Some(handler) = program.twin_handler(effect) {
+        if let Some(handler) = program.twin_handler(effect).filter(|_| is_written) {
             for d in &mut self.diags[reported..] {
                 if let DiagnosticKind::MissingEffectTypeArgs { open, .. } = &mut d.kind {
                     *open = Some(item_with_params(program, handler));
