@@ -35,7 +35,8 @@ fn spin(n: Int) -> () uses { Tick } {
   if n == 0 {
     ()
   } else {
-    (use Tick).tick()
+    tick <- Tick
+    tick.tick()
     spin(n - 1)
   }
 }
@@ -58,11 +59,12 @@ fn main() -> () uses { Async } {
     }
     print("total #{total}")
     with tasks = Tasks() {
-      outside = || print((use Name).name())
+      name <- Name
+      outside = || print(name.name())
       with Inner {
         a = tasks.start(outside)
-        b = tasks.start(|| print((use Name).name()))
-        print("body #{(use Name).name()}")
+        b = tasks.start(|| print(name.name()))
+        print("body #{name.name()}")
         a.join()
         b.join()
       }

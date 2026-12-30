@@ -88,7 +88,8 @@ fn both() {
   with out = Out, err = Err {
     out.print_line("a")
     err.print_line("b")
-    (use Console).print_line("c")
+    console <- Console
+    console.print_line("c")
   }
 }
 "#));
@@ -105,17 +106,15 @@ handler TracedFiles: Files {
   handler Open(inner: use ReadFile): ReadFile {
     init(path: String) { Self(inner: Files.Open(path)) }
     fn read(max) {
-      (use Console).print_line("read")
+      console <- Console
+      console.print_line("read")
       self.inner.read(max)
     }
   }
 }
 
 handler Opener(f: use ReadFile): Console {
-  init {
-    fs = use Files
-    Self(f: fs.Open("a"))
-  }
+  init { Self(f: Files.Open("a")) }
   fn print_line(s) { () }
 }
 
@@ -126,7 +125,8 @@ fn traced() -> Int fails Missing uses { Files, Console } {
 }
 
 fn opener() -> () fails Missing uses { Files } {
-  with Opener() { (use Console).print_line("x") }
+  console <- Console
+  with Opener() { console.print_line("x") }
 }
 "#));
 }
@@ -213,10 +213,14 @@ effect Quick {
 handler BadQuick: Quick {
   handler Open(path: String): ReadFile {
     init(path: String) {
-      (use Clock).sleep(1)
+      clock <- Clock
+      clock.sleep(1)
       Self(path:)
     }
-    release { (use Clock).sleep(1) }
+    release {
+      clock <- Clock
+      clock.sleep(1)
+    }
     fn read(max) { max }
   }
 }
@@ -224,10 +228,14 @@ handler BadQuick: Quick {
 handler GoodSlow: Slow {
   handler Open(path: String): ReadFile {
     init(path: String) {
-      (use Clock).sleep(1)
+      clock <- Clock
+      clock.sleep(1)
       Self(path:)
     }
-    release { (use Clock).sleep(1) }
+    release {
+      clock <- Clock
+      clock.sleep(1)
+    }
     fn read(max) { max }
   }
 }
@@ -353,7 +361,8 @@ handler Closing(inner: use Slow): Console {
 }
 
 fn closing(s: use Slow) -> () {
-  with Closing(inner: s) { (use Console).print_line("x") }
+  console <- Console
+  with Closing(inner: s) { console.print_line("x") }
 }
 
 handler ThroughLocal(inner: use Slow): Quick {
@@ -374,7 +383,8 @@ handler ClosingLocal(inner: use Slow): Console {
 }
 
 fn closing_local(s: use Slow) -> () {
-  with ClosingLocal(inner: s) { (use Console).print_line("x") }
+  console <- Console
+  with ClosingLocal(inner: s) { console.print_line("x") }
 }
 "#));
 }

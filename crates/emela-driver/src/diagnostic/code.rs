@@ -236,8 +236,8 @@ pub const BOUND_TYPE_OUTSIDE_HANDLER: &str = "E4407";
 pub const CAPABILITY_ON_SET: &str = "E4408";
 /// The operation `join` of Tasks called through a capability (`[task.group]`).
 pub const JOIN_THROUGH_CAPABILITY: &str = "E4409";
-/// `[effect.use]`: `use E` written as an expression is deprecated.
-pub const DEPRECATED_USE: &str = "W4401";
+/// `[effect.use]`: `use E` is a type and cannot be written as an expression.
+pub const USE_EXPRESSION: &str = "E4410";
 
 // E50xx: `@external`
 pub const MISSING_EXTERNAL_TARGET: &str = "E5001";

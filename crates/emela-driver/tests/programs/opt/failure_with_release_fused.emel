@@ -24,7 +24,8 @@ handler Session: Log {
 
 fn visit(n: Int, stop: Int) -> Int fails Stop uses { Log } {
   List.fold(List.range(0, n), 0, |acc, i| {
-    (use Log).log("at #{i}")
+    log <- Log
+    log.log("at #{i}")
     if i == stop { fail Stop(at: i) }
     acc + i
   })

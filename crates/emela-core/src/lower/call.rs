@@ -55,7 +55,7 @@ impl<'a> Lowerer<'a> {
                 ty_args,
                 call,
             } if !matches!(handler, Expr::Var(_) | Expr::Use { .. }) => {
-                // An expression that only looks up the evidence table (`(use X).op()`) has no
+                // An expression that only looks up the evidence table (`x.op()` with an effect alias x) has no
                 // side effects, so it is not bound.
                 let h_ty = self.module.handler(effect);
                 let l = self.module.local("h", h_ty);

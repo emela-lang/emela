@@ -18,8 +18,8 @@ handler Lines: Core.State[List[String]] {
 }
 
 fn count() -> Int uses { State[Int] } {
-  st = use State[Int]
-  (use State[Int]).set(st.get() + 1)
+  st <- State[Int]
+  st.set(st.get() + 1)
   st.get()
 }
 

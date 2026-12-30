@@ -31,9 +31,8 @@
 //!
 //! A capability set ([`SetKind::Caps`], `[type.rules]`) is the set that a capability type
 //! `use E` or a capability-bound type records. It shares the representation: its elements are
-//! capabilities, the name of an effect (a [`RowElem::Tag`], for `use E` written as an expression
-//! and for a value returned by an operation called through the name of its effect), set
-//! variables, and set type parameters (the set of a capability parameter). Calling an operation
+//! capabilities, the name of an effect (a [`RowElem::Tag`], for an effect alias and for a value
+//! returned by an operation called through the name of its effect), set variables, and set type parameters (the set of a capability parameter). Calling an operation
 //! of a value adds its capability set to R.
 //!
 //! # Schemes

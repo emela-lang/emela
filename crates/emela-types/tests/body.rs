@@ -1509,7 +1509,8 @@ fn use_impls() -> String fails Timeout {
   _ = call_generic(job)
   job.with_fn(|| fail Timeout)
   srv = Server(meta: 1, run: || {
-    (use Clock).tick()
+    clock <- Clock
+    clock.tick()
     fail Timeout
   })
   Show.show(srv)

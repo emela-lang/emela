@@ -37,18 +37,20 @@ fn go(i: Int, n: Int, acc: Int) -> Int uses { Log } {
   if i >= n {
     acc
   } else {
-    (use Log).log("at #{i}")
+    log <- Log
+    log.log("at #{i}")
     go(i + 1, n, acc + i)
   }
 }
 
 fn main() {
   with Outer() {
+    log <- Log
     with Inner() {
       dbg(sum_range(4))
-      (use Log).log("tail")
+      log.log("tail")
     }
-    (use Log).log("outside")
+    log.log("outside")
     dbg(sum_range(0))
   }
   dbg("after")

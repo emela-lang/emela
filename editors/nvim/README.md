@@ -164,7 +164,8 @@ The inside of `#{ ... }` is highlighted as ordinary code. Lexical errors (`1e9`,
 
 ## Capability values (Neovim and the language server)
 
-A capability value is a variable bound to `use X` (`log = use Logger`). Neovim underlines it
+A capability value is a variable of the type `use X` (`with log = Logger`, a parameter
+`log: use Logger`) or an effect alias (`log <- Logger`). Neovim underlines it
 where it is bound and wherever it is used, including inside closures. Which names hold a
 capability is only known after name resolution and type checking, so this needs `emela lsp`;
 the regex-based syntax file cannot tell. Vim gets no underline.

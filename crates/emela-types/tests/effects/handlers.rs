@@ -86,13 +86,15 @@ fn connect(url: String) -> Connection fails DbDown {
 
 handler PostgresUsers(conn: Connection): Users {
   init {
-    config = use Config
+    config <- Config
     Self(conn: connect(config.db_url()))
   }
 
   release {
-    (use Logger).info(self.conn.url)
-    (use Clock).sleep(10)
+    logger <- Logger
+    logger.info(self.conn.url)
+    clock <- Clock
+    clock.sleep(10)
   }
 
   fn find(id) { self.conn.url }
@@ -114,15 +116,18 @@ handler Unit(): Logger {
 }
 
 fn lookup() {
-  with EnvConfig, PostgresUsers() { (use Users).find(1) }
+  users <- Users
+  with EnvConfig, PostgresUsers() { users.find(1) }
 }
 
 fn reversed() {
-  with PostgresUsers(), EnvConfig { (use Users).find(1) }
+  users <- Users
+  with PostgresUsers(), EnvConfig { users.find(1) }
 }
 
 fn logged() {
-  with Quiet(), EnvConfig, PostgresUsers() { (use Users).find(1) }
+  users <- Users
+  with Quiet(), EnvConfig, PostgresUsers() { users.find(1) }
 }
 "#
     ));
@@ -251,7 +256,8 @@ handler Updated(n: Int): Logger {
 fn outside() { Self(n: 1) }
 
 fn main() {
-  with Counter(start: 1) { (use Logger).info("a") }
+  logger <- Logger
+  with Counter(start: 1) { logger.info("a") }
 }
 "#
     ));
@@ -295,7 +301,8 @@ handler Loud: Logger {
 fn order() {
   with a = Files.Open("a"), MemFiles, quiet = Quiet, b = Files.Open("b"), Loud {
     quiet.info("x")
-    (use Logger).info("y")
+    logger <- Logger
+    logger.info("y")
     a.read(1) + b.read(2)
   }
 }

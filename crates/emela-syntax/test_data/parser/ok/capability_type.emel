@@ -15,6 +15,6 @@ type Pool(dbs: List[use Db])
 
 fn each(dbs: List[use State[Int]], f: fn(use State[Int]) -> ()) {
   run = |db: use State[Int]| f(db)
-  x: use Db = use Db
+  x: use Db = pick(db)
   ()
 }

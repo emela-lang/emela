@@ -42,14 +42,15 @@ fn outcome[E](body: fn() -> () fails E uses { FileSystem }) -> String fails E us
 
 @test
 fn reads_text() {
-  (text, _) = on_files(|| (use FileSystem).read_text("docs/sub/b.txt"))
+  file_system <- FileSystem
+  (text, _) = on_files(|| file_system.read_text("docs/sub/b.txt"))
   assert text == "b"
 }
 
 @test
 fn read_errors() {
   (r, _) = on_files(|| {
-    fs = use FileSystem
+    fs <- FileSystem
     [
       outcome(|| { _ = fs.read_text("missing.txt") }),
       outcome(|| { _ = fs.read_text("docs") }),
@@ -62,7 +63,7 @@ fn read_errors() {
 @test
 fn writes_and_overwrites_in_path_order() {
   (_, TestFiles(files:, ..)) = on_files(|| {
-    fs = use FileSystem
+    fs <- FileSystem
     fs.write_text("docs/new.txt", "n")
     fs.write_text("top.txt", "replaced")
     fs.write_text("empty/e.txt", "e")
@@ -80,7 +81,7 @@ fn writes_and_overwrites_in_path_order() {
 @test
 fn appends_and_creates() {
   ((a, n), _) = on_files(|| {
-    fs = use FileSystem
+    fs <- FileSystem
     fs.append_text("docs/a.txt", "+")
     fs.append_text("new.txt", "first")
     (fs.read_text("docs/a.txt"), fs.read_text("new.txt"))
@@ -92,7 +93,7 @@ fn appends_and_creates() {
 @test
 fn write_errors() {
   (r, _) = on_files(|| {
-    fs = use FileSystem
+    fs <- FileSystem
     [
       outcome(|| fs.write_text("nowhere/x.txt", "x")),
       outcome(|| fs.write_text("top.txt/x.txt", "x")),
@@ -114,7 +115,7 @@ fn write_errors() {
 @test
 fn exists_and_is_directory() {
   (r, _) = on_files(|| {
-    fs = use FileSystem
+    fs <- FileSystem
     List.map(["top.txt", "docs", "docs/sub", "empty", "missing", "top.txt/x"], |p| {
       (fs.exists(p), fs.is_directory(p))
     })
@@ -126,7 +127,7 @@ fn exists_and_is_directory() {
 @test
 fn lists_names_in_order() {
   ((docs, empty), _) = on_files(|| {
-    fs = use FileSystem
+    fs <- FileSystem
     fs.write_text("docs/0.txt", "")
     (fs.list_directory("docs"), fs.list_directory("empty"))
   })
@@ -137,7 +138,7 @@ fn lists_names_in_order() {
 @test
 fn list_errors() {
   (r, _) = on_files(|| {
-    fs = use FileSystem
+    fs <- FileSystem
     [
       outcome(|| { _ = fs.list_directory("missing") }),
       outcome(|| { _ = fs.list_directory("top.txt") }),
@@ -150,7 +151,7 @@ fn list_errors() {
 @test
 fn creates_directories_with_parents() {
   ((r, listed), TestFiles(directories:, ..)) = on_files(|| {
-    fs = use FileSystem
+    fs <- FileSystem
     fs.create_directory("x/y/z")
     fs.create_directory("x/y")
     fs.create_directory("docs")
@@ -164,7 +165,7 @@ fn creates_directories_with_parents() {
 @test
 fn create_errors() {
   (r, _) = on_files(|| {
-    fs = use FileSystem
+    fs <- FileSystem
     [outcome(|| fs.create_directory("top.txt")), outcome(|| fs.create_directory("top.txt/x/y"))]
   })
   assert r == ["NotADirectory(top.txt)", "NotADirectory(top.txt/x/y)"]
@@ -173,7 +174,7 @@ fn create_errors() {
 @test
 fn removes_files_and_empty_directories() {
   ((before, after), TestFiles(files:, directories:)) = on_files(|| {
-    fs = use FileSystem
+    fs <- FileSystem
     fs.remove("docs/sub/b.txt")
     before = fs.is_directory("docs/sub")
     fs.remove("docs/sub")
@@ -189,7 +190,7 @@ fn removes_files_and_empty_directories() {
 @test
 fn remove_errors() {
   (r, _) = on_files(|| {
-    fs = use FileSystem
+    fs <- FileSystem
     [outcome(|| fs.remove("missing")), outcome(|| fs.remove("docs"))]
   })
   assert r == ["FileNotFound(missing)", "DirectoryNotEmpty(docs)"]

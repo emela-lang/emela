@@ -23,7 +23,7 @@ struct Narrowed {
 }
 
 impl<'a> Lowerer<'a> {
-    /// `use X` (spec 8.2, 8.3). The handler of the innermost `with` providing X in the same
+    /// A reference to an effect alias of X (`[effect.use]`). The handler of the innermost `with` providing X in the same
     /// function, or else from the evidence table passed by the caller. For effects with type
     /// arguments, the type arguments must match too (spec 8.1).
     pub(super) fn use_(&mut self, id: ExprId, span: Span) -> Expr {
@@ -92,7 +92,7 @@ impl<'a> Lowerer<'a> {
     /// (`List.each(xs, log.info)`). Becomes a lambda that just calls it. The capability value is
     /// evaluated at the reference.
     ///
-    /// Through an effect alias or `(use E)` (`x.op`, `(use E).op`), the handler is looked up when
+    /// Through an effect alias, the handler is looked up when
     /// the function value is called, in the table its caller passes (`[effect.use]`): the lambda
     /// is `|a| x.op(a)`.
     pub(super) fn op_value(&mut self, id: ExprId, base: ExprId, op: DefId, span: Span) -> Expr {
@@ -116,7 +116,7 @@ impl<'a> Lowerer<'a> {
         let param_tys: Vec<TypeId> = param_tys.iter().map(|t| self.ty(t)).collect();
         let ty = self.ty(self.expr_ty(id));
         let ev = ev.then(|| self.ev_local());
-        let at_call = ev.is_some() && self.hir.alias_uses.get(base).is_some();
+        let at_call = ev.is_some() && matches!(self.hir.exprs[base].kind, ExprKind::Use { .. });
         let value = if at_call {
             let (outer, bound) = (self.ev, std::mem::take(&mut self.bound));
             self.ev = ev;

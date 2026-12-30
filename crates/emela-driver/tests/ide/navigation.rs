@@ -72,12 +72,13 @@ effect Hits of State[Int]
 layer Kept { State(0) }
 
 fn main() {
+  hits <- Hits
   with State(1) {
-    with Hits by State[Int] { (use Hits).get() }
+    with Hits by State[Int] { hits.get() }
     with same = State[Int] { same.get() }
   }
   with x = State(2) { x.get() }
-  with Hits by State(3) { (use Hits).get() }
+  with Hits by State(3) { hits.get() }
 }
 ";
     let (analysis, program) = checked(&[("/app/Pome.toml", ""), ("/app/src/main.emel", text)]);
@@ -90,7 +91,7 @@ fn main() {
         ("State[Int]\n\nlayer", "pub effect "),
         ("State(0)", "pub handler "),
         ("State(1)", "pub handler "),
-        ("State[Int] { (use", "pub effect "),
+        ("State[Int] { hits", "pub effect "),
         ("State[Int] { same", "pub effect "),
         ("State(2)", "pub handler "),
         ("State(3)", "pub handler "),

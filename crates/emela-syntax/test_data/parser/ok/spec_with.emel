@@ -1,10 +1,8 @@
 fn h() {
   with ConsoleLogger { greet(1) }
   with AppTest, FixedClock { greet(1) }
-  with PrimaryDb {
-    primary = use Db
-    with ReplicaDb {
-      replica = use Db
+  with primary = PrimaryDb {
+    with replica = ReplicaDb {
       replica.query("...")
       primary.execute("...")
     }

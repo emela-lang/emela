@@ -17,7 +17,8 @@ handler ConsoleLog: Log {
 
 fn each_range(n: Int) -> () uses { Log } {
   _ = List.fold(List.range(0, n), 0, |acc, i| {
-    (use Log).log("at #{i}")
+    log <- Log
+    log.log("at #{i}")
     acc
   })
   ()

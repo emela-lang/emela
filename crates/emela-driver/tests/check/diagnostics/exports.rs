@@ -26,7 +26,8 @@ handler UnusedClock: Clock {
 }
 
 fn main() {
-  with WasmClock { dbg((use Clock).now()) }
+  clock <- Clock
+  with WasmClock { dbg(clock.now()) }
   ()
 }
 "#;
@@ -272,7 +273,10 @@ pub fn option() -> Option[Int] { None }
 pub fn generic[A](x: A) -> Int { 0 }
 
 @export(js, "logs")
-pub fn logs() -> () { (use Log).info("x") }
+pub fn logs() -> () {
+  log <- Log
+  log.info("x")
+}
 
 @export(js, "fails")
 pub fn fails() -> Int fails Oops { fail Oops }
@@ -295,7 +299,8 @@ fn export_target_errors() {
 @export(c, "wait")
 @export(js, "wait")
 fn wait(ms: Int) -> () {
-  with SystemClock { (use Clock).sleep(ms) }
+  clock <- Clock
+  with SystemClock { clock.sleep(ms) }
 }
 
 @export(c, "apply")
@@ -360,7 +365,8 @@ import Std.Console.{Console}
 
 @entry(Http.serve)
 pub fn app(request: Request) -> Response {
-  (use Console).print_line(request.url)
+  console <- Console
+  console.print_line(request.url)
   Response.new(200, "")
 }
 "#,
@@ -526,7 +532,8 @@ fn wrong_type(x: Int) -> Int { x }
 
 @entry(four)
 fn wrong_effects(s: String) -> String {
-  (use Log).info(s)
+  log <- Log
+  log.info(s)
   s
 }
 
@@ -557,6 +564,7 @@ handler HostClock: Clock {
 }
 
 fn main() {
+  clock <- Clock
   with HostClock { dbg(CALL) }
   ()
 }
@@ -570,15 +578,15 @@ fn only_called_operations_are_checked_for_the_target() {
         let analysis = check_files(&files, "home/main.emel", &mut Lower::default());
         render(&analysis.diagnostics, &analysis.sources, false)
     };
-    assert_eq!(render_main("(use Clock).now()"), "");
-    let called = render_main("(use Clock).sleep(1)");
+    assert_eq!(render_main("clock.now()"), "");
+    let called = render_main("clock.sleep(1)");
     assert!(
         called
             .contains("external function `wasm_sleep` has no `@external(js, ...)` for target `js`"),
         "{called}"
     );
     // An operation used as a value counts as used.
-    let as_value = render_main("List.map([1], (use Clock).sleep)");
+    let as_value = render_main("List.map([1], clock.sleep)");
     assert!(as_value.contains("`wasm_sleep`"), "{as_value}");
 }
 
@@ -604,20 +612,21 @@ handler StringStore: Store[String] {
 }
 
 fn main() {
-  with IntStore, StringStore { CALL }
+  store <- Store[ARG]
+  with IntStore, StringStore { store.put(VALUE) }
 }
 "#;
 
 #[test]
 fn operations_are_checked_per_effect_instance() {
-    let render_main = |call: &str| {
-        let main = STORES.replace("CALL", call);
+    let render_main = |arg: &str, value: &str| {
+        let main = STORES.replace("ARG", arg).replace("VALUE", value);
         let files = [("home/main.emel", main.as_str())];
         let analysis = check_files(&files, "home/main.emel", &mut Lower::default());
         render(&analysis.diagnostics, &analysis.sources, false)
     };
-    assert_eq!(render_main("(use Store[String]).put(\"a\")"), "");
-    let int = render_main("(use Store[Int]).put(1)");
+    assert_eq!(render_main("String", "\"a\""), "");
+    let int = render_main("Int", "1");
     assert!(
         int.contains(
             "external function `wasm_log_int` has no `@external(js, ...)` for target `js`"
@@ -777,7 +786,8 @@ import Std.Process.{Process}
 @entry(Http.serve)
 pub fn app(request: Request) -> Response {
   with Process() {
-    name = (use Env).get("NAME") match {
+    env <- Env
+    name = env.get("NAME") match {
       Some(n) -> n
       None    -> "world"
     }
@@ -793,7 +803,8 @@ import Std.Process.{Process}
 
 @export(js, "name")
 pub fn name() -> String {
-  with Process() { (use Env).get("NAME").or("") }
+  env <- Env
+  with Process() { env.get("NAME").or("") }
 }
 
 fn main() {}

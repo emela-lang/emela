@@ -247,7 +247,8 @@ handler ConsoleLog: Log {
 }
 
 fn shout(x: Int) -> Int uses { Log } {
-  (use Log).info(\"shout\")
+  log <- Log
+  log.info(\"shout\")
   x
 }
 

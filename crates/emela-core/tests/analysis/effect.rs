@@ -197,7 +197,8 @@ handler InstantClock: Clock {
 }
 
 fn nap() -> Int uses { Clock } {
-  (use Clock).sleep(1)
+  clock <- Clock
+  clock.sleep(1)
 }
 
 fn main() {
@@ -533,7 +534,7 @@ handler Asked: Ask {
 
 fn main() {
   with Asked {
-    h = use Ask
+    h <- Ask
     dbg(h.ask())
   }
 }

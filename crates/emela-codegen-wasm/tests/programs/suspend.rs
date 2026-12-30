@@ -35,7 +35,8 @@ handler Ticks: Tick {
 
 fn total(n: Int) -> Int uses { Tick } {
   if n == 0 { 0 } else {
-    x = (use Tick).tick()
+    tick <- Tick
+    x = tick.tick()
     x + total(n - 1)
   }
 }
@@ -78,11 +79,12 @@ handler Resumes: Values {
 
 fn main() -> () uses { Async } {
   with Resumes {
-    dbg((use Values).int())
-    dbg((use Values).long())
-    dbg((use Values).float())
-    dbg((use Values).text())
-    (use Values).unit()
+    values <- Values
+    dbg(values.int())
+    dbg(values.long())
+    dbg(values.float())
+    dbg(values.text())
+    values.unit()
     dbg("done")
     ()
   }
@@ -130,7 +132,8 @@ handler Res(label: String): Name {
 }
 
 fn waits() -> Int uses { Wait, Name, Io } {
-  n = (use Wait).wait()
+  wait <- Wait
+  n = wait.wait()
   dbg("after wait #{n}")
   n
 }
@@ -173,7 +176,8 @@ effect Wait {
 handler Ignores: Wait {
   fn wait() {
     dbg("waiting")
-    (use Queue[Int]).take() escape { QueueClosed -> panic("closed") }
+    queue <- Queue[Int]
+    queue.take() escape { QueueClosed -> panic("closed") }
   }
 }
 
@@ -190,7 +194,8 @@ handler Res: Name {
 fn main() -> () uses { Async } {
   with Res() {
     with Queue[Int](capacity: 1), Ignores {
-      dbg("never #{(use Wait).wait()}")
+      wait <- Wait
+      dbg("never #{wait.wait()}")
     }
     dbg("after with")
   }
@@ -262,7 +267,8 @@ effect Inner {
 handler Stuck: Inner {
   fn inner() {
     dbg("inner waits")
-    (use Queue[Int]).take() escape { QueueClosed -> panic("closed") }
+    queue <- Queue[Int]
+    queue.take() escape { QueueClosed -> panic("closed") }
   }
 }
 
@@ -273,7 +279,8 @@ effect Middle {
 handler Middles: Middle {
   fn middle() {
     with ResMiddle() {
-      (use Inner).inner()
+      inner <- Inner
+      inner.inner()
     }
   }
 }
@@ -285,7 +292,8 @@ effect Outer {
 handler Outers: Outer {
   fn outer() {
     with ResOuter() {
-      (use Middle).middle()
+      middle <- Middle
+      middle.middle()
     }
   }
 }
@@ -308,7 +316,8 @@ handler ResOuter: Name {
 
 fn main() -> () uses { Async } {
   with Queue[Int](capacity: 1), Stuck, Middles, Outers {
-    dbg((use Outer).outer())
+    outer <- Outer
+    dbg(outer.outer())
     ()
   }
 }
@@ -339,7 +348,8 @@ effect Wait {
 handler Stuck: Wait {
   fn wait() {
     dbg("waits")
-    (use Queue[Int]).take() escape { QueueClosed -> panic("closed") }
+    queue <- Queue[Int]
+    queue.take() escape { QueueClosed -> panic("closed") }
   }
 }
 
@@ -350,7 +360,8 @@ effect Outer {
 handler Outers: Outer {
   fn outer() {
     with Boom() {
-      (use Wait).wait()
+      wait <- Wait
+      wait.wait()
     }
   }
 }
@@ -370,7 +381,8 @@ handler Boom: Name {
 
 fn main() -> () uses { Async } {
   with Queue[Int](capacity: 1), Stuck, Outers {
-    dbg((use Outer).outer())
+    outer <- Outer
+    dbg(outer.outer())
     ()
   }
 }
@@ -400,13 +412,17 @@ effect Wait {
 }
 
 handler Ignores: Wait {
-  fn wait() { (use Queue[Int]).take() escape { QueueClosed -> panic("closed") } }
+  fn wait() {
+    queue <- Queue[Int]
+    queue.take() escape { QueueClosed -> panic("closed") }
+  }
 }
 
 @test
 fn waiting_one() -> () uses { Async, Io } {
   with Queue[Int](capacity: 1), Ignores {
-    dbg((use Wait).wait())
+    wait <- Wait
+    dbg(wait.wait())
     ()
   }
 }
@@ -451,7 +467,7 @@ fn passes_after() {
 fn many_points(points: usize, with_release: bool) -> (String, i32) {
     assert!(points > 0);
     let body: String = (0..points)
-        .map(|i| format!("  v{i} = (use Tick).tick() + {i}\n"))
+        .map(|i| format!("  v{i} = tick.tick() + {i}\n"))
         .collect();
     let last = points - 1;
     let name = if with_release {
@@ -486,6 +502,7 @@ handler Ticks: Tick {{
 }}
 {name}
 fn work() -> Int uses {{ Tick, Io }} {{
+  tick <- Tick
 {work}
 }}
 

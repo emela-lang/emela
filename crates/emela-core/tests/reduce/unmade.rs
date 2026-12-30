@@ -70,7 +70,8 @@ fn an_arm_for_a_constructor_that_nothing_applies_goes() {
     let (m, stats) = lower(
         SHAPES,
         "\
-    n = (use Host).wait()
+    host <- Host
+    n = host.wait()
     dbg(size(if n > 1 { Circle(n) } else { Square(n) }))",
     );
     assert!(m.scheduler.is_some());
@@ -86,7 +87,8 @@ fn a_program_that_does_not_wait_stays() {
     let (m, stats) = lower(
         SHAPES,
         "\
-    n = Option.or((use Host).find(), 3)
+    host <- Host
+    n = Option.or(host.find(), 3)
     dbg(size(if n > 1 { Circle(n) } else { Square(n) }))",
     );
     assert!(m.scheduler.is_none());
@@ -105,7 +107,11 @@ fn the_code_for_a_wait_that_the_program_does_not_make_goes() {
         ]
         .map(|name| (m.functions.iter()).any(|(_, f)| f.name.starts_with(name)))
     };
-    let (host, _) = lower("", "    dbg((use Host).wait())");
+    let (host, _) = lower(
+        "",
+        "    host <- Host
+    dbg(host.wait())",
+    );
     assert!(host.scheduler.is_some());
     assert_eq!(handles(&host), [false, false]);
     let (time, _) = lower(
@@ -116,13 +122,15 @@ import Std.State.{State}",
         "\
     start = Instant.from_unix_milliseconds(Int64.from_int(0))
     with (State(start), TestClock) {
-      (use Clock).sleep(5)
+      clock <- Clock
+      clock.sleep(5)
     }",
     );
     assert_eq!(handles(&time), [true, false]);
     let (task, _) = lower(
         "import Std.Task.{Task}",
-        "    dbg(Task.both(|| (use Host).wait(), || 1))",
+        "    host <- Host
+    dbg(Task.both(|| host.wait(), || 1))",
     );
     assert_eq!(handles(&task), [false, true]);
 }
@@ -151,7 +159,11 @@ const LAUNCH: [&str; 5] = ["start", "stalled", "crash", "crashed", "interrupt_la
 /// A launch that waits for the host has no code for releases.
 #[test]
 fn the_code_for_a_release_goes_from_a_program_without_one() {
-    let (m, _) = lower("", "    dbg((use Host).wait())");
+    let (m, _) = lower(
+        "",
+        "    host <- Host
+    dbg(host.wait())",
+    );
     assert_eq!(called(&m)[..5], LAUNCH);
     assert_eq!(
         called(&m)[5..],
@@ -181,7 +193,9 @@ handler Open: Get {{
             ),
             "\
     with Open() {
-      dbg((use Host).wait() + (use Get).get())
+      get <- Get
+      host <- Host
+      dbg(host.wait() + get.get())
     }",
         )
         .0
@@ -228,10 +242,14 @@ fn picked(first: Bool, a: use Later, b: use Later) -> Int uses { Async } {
 }
 ",
         "\
-    first = Option.is_some((use Host).find())
+    host <- Host
+    first = Option.is_some(host.find())
     with One {
-      a = use Later
-      with Two { dbg(picked(first, a, use Later)) }
+      with a = Later {
+        with Two {
+          with b = Later { dbg(picked(first, a, b)) }
+        }
+      }
     }",
     );
     assert_eq!(called(&m)[..5], LAUNCH);
@@ -256,7 +274,8 @@ fn grow(c: Chain, n: Int) -> Chain {
 }
 ",
         "\
-    n = (use Host).wait()
+    host <- Host
+    n = host.wait()
     grow(End(n), n) match {
       End(x)     -> dbg(x)
       Link(x, _) -> dbg(x * 10003)
@@ -276,7 +295,8 @@ fn a_body_that_gets_a_value_that_nothing_makes_goes() {
             SHAPES,
             &format!(
                 "\
-    n = (use Host).wait()
+    host <- Host
+    n = host.wait()
     dbg(List.map(if n > 1 {{ [] }} else {{ {shapes} }}, |s| size(s) + 10004))"
             ),
         )
@@ -296,8 +316,9 @@ fn the_values_of_the_target_count() {
     let (m, _) = lower(
         "",
         "\
-    n = (use Host).wait()
-    dbg((use Host).find() match {
+    host <- Host
+    n = host.wait()
+    dbg(host.find() match {
       Some(x) -> x * 10001
       None    -> 10002
     })
@@ -329,7 +350,8 @@ fn sum[A](t: Tree[A], each: fn(A) -> Int) -> Int {
 }
 ",
         "\
-    n = (use Host).wait()
+    host <- Host
+    n = host.wait()
     dbg(sum(if n > 1 { Leaf } else { Node(Leaf, n, Leaf) }, |x| x * 10001))
     dbg(sum(if n > 1 { Leaf } else { dbg(Leaf) }, |x: Bool| if x { 10002 } else { 1 }))",
     );
@@ -375,7 +397,7 @@ fn turn[A](n: Int) -> Turn[A] {
   } }
 }
 ",
-        &format!("    n = (use Host).wait()\n    dbg({calls})"),
+        &format!("    host <- Host\n    n = host.wait()\n    dbg({calls})"),
     );
     assert!(has(&m, "10001"));
 }
@@ -400,7 +422,8 @@ fn count[A](t: Tree[A]) -> Int {
 }
 ",
         "\
-    n = (use Host).wait()
+    host <- Host
+    n = host.wait()
     add = |x: Int| x + n
     dbg(count(Branch(Leaf([add]), Leaf(Some(add)))))",
     );
@@ -434,7 +457,8 @@ fn size[A, B, C](s: Shift[A, B, C]) -> Int {
 fn none(s: Shift[Never, Never, Never]) -> Int { size(s) + 10003 }
 ",
         "\
-    n = (use Host).wait()
+    host <- Host
+    n = host.wait()
     dbg([one(End(n)), two(End(n)), three(End(n)), four(End(n))].map(|s| size(s)))
     dbg(List.map([], none))",
     );
@@ -508,7 +532,8 @@ fn none(t: Tier0[Never]) -> Int {{ left(t) + 10007 }}
         ),
         &format!(
             "\
-    n = (use Host).wait()
+    host <- Host
+    n = host.wait()
     add = |x: Int| x + n
     dbg(here(Here(add)))
     dbg(last(Next(Last((add, add)), None)))
@@ -547,7 +572,8 @@ fn run(job: Job) -> Int uses { Host } {
 fn add(x: Int) -> Int { x + 10003 }
 ",
         "\
-    n = (use Host).wait()
+    host <- Host
+    n = host.wait()
     dbg(run(if n > 1 { Now(n) } else { Later(Some(add)) }))",
     );
     assert!(has(&m, "10001"));
@@ -580,10 +606,14 @@ fn picked(first: Bool, a: use Count, b: use Count) -> Int {
 }
 ",
         "\
-    n = (use Host).wait()
+    host <- Host
+    n = host.wait()
     with Up {
-      a = use Count
-      with Down { dbg(picked(n > 1, a, use Count)) }
+      with a = Count {
+        with Down {
+          with b = Count { dbg(picked(n > 1, a, b)) }
+        }
+      }
     }",
     );
     assert!(has(&m, "10001"));
@@ -604,7 +634,8 @@ fn check(n: Int) -> Int {
   }
 }
 ",
-        "    dbg(check((use Host).wait()))",
+        "    host <- Host
+    dbg(check(host.wait()))",
     );
     assert!(has(&m, "stopped by the guard"));
     assert!(has(&m, "10002"));

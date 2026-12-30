@@ -21,7 +21,7 @@ pub struct SemanticToken {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TokenKind {
-    /// A local holding a capability value (`log = use Logger`), or an effect alias
+    /// A local holding a capability value (`with log = Logger`), or an effect alias
     /// (`log <- Logger`).
     Capability,
 }
@@ -42,8 +42,8 @@ pub(crate) fn semantic_tokens(
         return Vec::new();
     };
     let hir = &program.hir;
-    // A local is a capability value if its type is one. If type checking gave up on it, a
-    // binding whose right-hand side is `use X` still counts.
+    // A local is a capability value if its type is one. A binding whose right-hand side is `use X`
+    // (E4410) counts too, also when X cannot be resolved (`[lsp.semantic-tokens]`).
     let mut capabilities: HashSet<LocalId> = program
         .types
         .locals
@@ -83,10 +83,7 @@ pub(crate) fn semantic_tokens(
             Some(expr.span.range)
         }
         // A reference to an effect alias is lowered to its own `use X`.
-        ExprKind::Use { .. }
-            if expr.span.module == module
-                && hir.alias_uses.get(id).copied().flatten().is_some() =>
-        {
+        ExprKind::Use { .. } if expr.span.module == module && hir.alias_uses.get(id).is_some() => {
             Some(expr.span.range)
         }
         _ => None,

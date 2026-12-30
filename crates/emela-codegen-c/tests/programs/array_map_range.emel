@@ -44,12 +44,14 @@ handler Console: Log {
 }
 
 fn lo_bound() -> Int uses { Log } {
-  (use Log).log("lo")
+  log <- Log
+  log.log("lo")
   -1
 }
 
 fn hi_bound() -> Int uses { Log } {
-  (use Log).log("hi")
+  log <- Log
+  log.log("hi")
   2
 }
 

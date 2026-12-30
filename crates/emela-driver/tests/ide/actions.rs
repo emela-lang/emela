@@ -45,14 +45,6 @@ fn fixes(text: &str, needle: &str, extra: &[(&str, &str)]) -> Vec<CodeAction> {
     actions(text, needle, extra, CodeActionKind::QuickFix)
 }
 
-/// The quick fixes but those of W4401, which every `use E` written as an expression gets.
-fn effect_fixes(text: &str, needle: &str) -> Vec<CodeAction> {
-    fixes(text, needle, &[])
-        .into_iter()
-        .filter(|a| a.diagnostics[0].code != Some(code::DEPRECATED_USE))
-        .collect()
-}
-
 fn refactors(text: &str, needle: &str) -> Vec<CodeAction> {
     actions(text, needle, &[], CodeActionKind::RefactorRewrite)
 }
@@ -326,7 +318,7 @@ fn adds_module_and_effect_imports() {
     assert_eq!(action.edits[0].1, "import Out\n");
     assert_clean(&apply(text, action), &extra);
 
-    let text = "fn f() { (use Console).print_line(\"hi\") }\n";
+    let text = "fn f() {\n  console <- Console\n  console.print_line(\"hi\")\n}\n";
     let actions = fixes(text, "Console", &[]);
     let action = actions
         .iter()
@@ -335,7 +327,7 @@ fn adds_module_and_effect_imports() {
     assert_clean(&apply(text, action), &[]);
 
     let extra = [("/app/src/log.emel", "pub effect Log { fn log() -> () }\n")];
-    let text = "fn f() -> () { (use Log).log() }\n";
+    let text = "fn f() -> () {\n  log <- Log\n  log.log()\n}\n";
     let actions = fixes(text, "Log", &extra);
     let action = actions
         .iter()
@@ -357,8 +349,8 @@ fn extends_written_annotations_without_losing_existing_members() {
     assert_eq!(actions.len(), 1);
     assert_clean(&apply(text, &actions[0]), &[]);
 
-    let text = "effect Log { fn log() -> () }\neffect Clock { fn now() -> Int }\nfn f() -> Int uses { Log } { (use Clock).now() }\n";
-    let actions = effect_fixes(text, "use Clock");
+    let text = "effect Log { fn log() -> () }\neffect Clock { fn now() -> Int }\nfn f() -> Int uses { Log } {\n  clock <- Clock\n  clock.now()\n}\n";
+    let actions = fixes(text, "clock.now()", &[]);
     assert_eq!(actions.len(), 1);
     assert!(actions[0].edits[0].1.contains("Log"));
     assert!(actions[0].edits[0].1.contains("Clock"));
@@ -434,7 +426,7 @@ fn extends_the_clauses_of_local_fns_and_loops() {
         ),
     ] {
         let text = format!("{head}{body}");
-        let found = effect_fixes(&text, needle);
+        let found = fixes(&text, needle, &[]);
         assert_eq!(found.len(), 1, "{body}");
         assert_eq!(
             found[0].title,
@@ -509,7 +501,7 @@ fn keeps_what_the_clause_says() {
         } else {
             "dbg(1)"
         };
-        let found = effect_fixes(&text, needle);
+        let found = fixes(&text, needle, &[]);
         assert_eq!(found.len(), 1, "{text}");
         let edited = apply(&text, &found[0]);
         assert_eq!(edited, program(expected));
@@ -565,12 +557,12 @@ fn no_fix_for_the_error_set_of_a_function_value() {
 
 #[test]
 fn effect_fixes_do_not_propagate_from_main_tests_or_constants() {
-    let text = "effect Log { fn log() -> () }\nfn main() -> () { (use Log).log() }\n";
-    assert!(effect_fixes(text, "use Log").is_empty());
-    let text = "effect Log { fn log() -> () }\n@test fn test_log() -> () { (use Log).log() }\n";
-    assert!(effect_fixes(text, "use Log").is_empty());
-    let text = "effect Log { fn log() -> () }\nconst X = (use Log).log()\n";
-    assert!(effect_fixes(text, "use Log").is_empty());
+    let text = "effect Log { fn log() -> () }\nfn main() -> () {\n  log <- Log\n  log.log()\n}\n";
+    assert!(fixes(text, "log.log()", &[]).is_empty());
+    let text = "effect Log { fn log() -> () }\n@test fn test_log() -> () {\n  log <- Log\n  log.log()\n}\n";
+    assert!(fixes(text, "log.log()", &[]).is_empty());
+    let text = "effect Log { fn log() -> () }\nconst X = {\n  log <- Log\n  log.log()\n}\n";
+    assert!(fixes(text, "log.log()", &[]).is_empty());
 }
 
 /// An import goes on a line of its own after that of the last import, past a comment there, and the
@@ -861,13 +853,13 @@ fn old_use_clause_is_rewritten() {
     let effect = "effect Db {\n  fn get() -> Int\n}\neffect Log {\n  fn info() -> ()\n}\n";
     for (text, at, title, expected) in [
         (
-            format!("{effect}fn f() -> Int use Db {{\n  (use Db).get()\n}}\n"),
+            format!("{effect}fn f() -> Int use Db {{\n  db <- Db\n  db.get()\n}}\n"),
             "use Db {",
             "Rewrite as `uses { Db }`",
             "fn f() -> Int uses { Db } {",
         ),
         (
-            format!("{effect}fn f() -> () use {{ Db, Log }} {{\n  (use Log).info()\n}}\n"),
+            format!("{effect}fn f() -> () use {{ Db, Log }} {{\n  log <- Log\n  log.info()\n}}\n"),
             "use {",
             "Rewrite as `uses { Db, Log }`",
             "fn f() -> () uses { Db, Log } {",
@@ -879,7 +871,7 @@ fn old_use_clause_is_rewritten() {
             "fn f(g: fn() -> () uses {}) {",
         ),
         (
-            format!("{effect}fn f() -> Int\n  use Db {{\n  (use Db).get()\n}}\n"),
+            format!("{effect}fn f() -> Int\n  use Db {{\n  db <- Db\n  db.get()\n}}\n"),
             "use Db {",
             "Rewrite as `uses { Db }`",
             "fn f() -> Int\n  uses { Db } {",
@@ -895,17 +887,19 @@ fn old_use_clause_is_rewritten() {
     }
 }
 
-/// W4401 (`[effect.use]`): `(use E).op(...)` and `x = use E` used only as a receiver are rewritten
-/// to effect aliases. A binding used otherwise is not, since an alias would not mean the same. The rewritten program has no W4401 left.
+/// E4410 (`[effect.use]`, `[lsp.code-action]`): `(use E).op(...)`, `use E.op(...)` and `x = use E`
+/// used only as a receiver are rewritten to effect aliases, with an automatic fix. A binding used
+/// otherwise is not, since an alias would not mean the same. The rewritten program has no E4410
+/// left.
 #[test]
-fn deprecated_uses_are_rewritten_to_effect_aliases() {
+fn use_expressions_are_rewritten_to_effect_aliases() {
     let prelude = "effect Logger {\n  fn info(msg: String) -> ()\n}\n\nhandler Quiet: Logger {\n  fn info(msg) { () }\n}\n\n";
-    let deprecated = |text: &str| {
+    let errors = |text: &str| {
         let (analysis, _, _) = checked(text, &[]);
         analysis
             .diagnostics
             .iter()
-            .filter(|d| d.code == Some(code::DEPRECATED_USE))
+            .filter(|d| d.code == Some(code::USE_EXPRESSION))
             .count()
     };
 
@@ -931,7 +925,23 @@ fn deprecated_uses_are_rewritten_to_effect_aliases() {
         "{edited}"
     );
     assert_clean(&edited, &[]);
-    assert_eq!(deprecated(&edited), 0);
+    assert_eq!(errors(&edited), 0);
+
+    // Without parentheses, in place and inside another expression.
+    let text = format!(
+        "{prelude}fn f() {{\n  use Logger.info(\"a\")\n  _ = [use Logger.info(\"b\")]\n}}\n"
+    );
+    let actions = fixes(&text, "use Logger.info(\"a", &[]);
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].title, "Rewrite as `logger <- Logger`");
+    assert!(actions[0].automatic);
+    let edited = apply(&text, &actions[0]);
+    let edited = apply(&edited, &fixes(&edited, "use Logger.info(\"b", &[])[0]);
+    assert!(
+        edited.ends_with("fn f() {\n  logger <- Logger\n  logger.info(\"a\")\n  logger2 <- Logger\n  _ = [logger2.info(\"b\")]\n}\n"),
+        "{edited}"
+    );
+    assert_eq!(errors(&edited), 0);
 
     // The new line ends as those of the file do.
     let text =
@@ -963,7 +973,7 @@ fn deprecated_uses_are_rewritten_to_effect_aliases() {
         "{edited}"
     );
     assert_clean(&edited, &[]);
-    assert_eq!(deprecated(&edited), 0);
+    assert_eq!(errors(&edited), 0);
 
     // Inside a later `with`, an alias could reach another handler: it is bound instead.
     let text =
@@ -971,13 +981,27 @@ fn deprecated_uses_are_rewritten_to_effect_aliases() {
     let actions = fixes(&text, "use Logger", &[]);
     assert_eq!(actions.len(), 1);
     assert_eq!(actions[0].title, "Bind `log` with `with log = Logger`");
+    assert!(!actions[0].automatic);
+
+    // There is no effect alias for an argument, a member of the effect, or an effect that only the
+    // host provides (E4402).
+    for (body, at) in [
+        ("  keep(use Logger)\n", "use Logger)"),
+        ("  (use Files).Open()\n", "use Files)"),
+        ("  (use Io).read()\n", "use Io)"),
+    ] {
+        let text = format!(
+            "{prelude}effect Files {{\n  handler Open(): Logger\n}}\n\nfn keep(log: use Logger) {{ () }}\n\nfn f() {{\n{body}}}\n"
+        );
+        assert!(fixes(&text, at, &[]).is_empty(), "{text}");
+    }
 }
 
-/// W4401 (`[lsp.code-action]`): the statements after `x = use E`, up to the end of its block, are
+/// E4410 (`[lsp.code-action]`): the statements after `x = use E`, up to the end of its block, are
 /// enclosed in `with x = E { ... }`, with the type arguments as written. The lines of a string
 /// stay as they are, and comments stay with the statements.
 #[test]
-fn a_deprecated_use_is_bound_by_a_named_item() {
+fn a_use_expression_is_bound_by_a_named_item() {
     let prelude = "import Std.State.{State}\nimport Std.Task.{Tasks}\n\neffect Logger {\n  fn info(msg: String) -> ()\n}\n\nfn keep(log: use Logger) -> Int {\n  log.info(\"kept\")\n  1\n}\n\nfn read(s: use State[Int]) -> Int { s.get() }\n\n";
     for (body, title, fixed) in [
         (

@@ -15,17 +15,17 @@ error[E5202]: exported function `wait` may suspend, which target `native` does n
 1 error
 == wasm
 error: exported function `add` has a `wasm` export, which the WASI 0.3 component target does not support yet
-    ╭─[ main.emel:12:1 ]
+    ╭─[ main.emel:13:1 ]
     │
- 12 │ @export(wasm, "env", "add")
+ 13 │ @export(wasm, "env", "add")
     │ ─────────────┬─────────────  
     │              ╰─────────────── 
 ────╯
 
 error: exported function `app` has a `wasm` export, which the WASI 0.3 component target does not support yet
-    ╭─[ main.emel:19:1 ]
+    ╭─[ main.emel:20:1 ]
     │
- 19 │ @entry(serve)
+ 20 │ @entry(serve)
     │ ──────┬──────  
     │       ╰──────── 
 ────╯

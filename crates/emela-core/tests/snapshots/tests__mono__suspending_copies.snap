@@ -20,10 +20,14 @@ export fn main() -> List[Int] {
 }
 
 suspend fn naps(xs%0: List[Int], ev%1: evidence) -> List[Int] {
-  let clock%2: handler Clock = use[Clock](ev%1)
-  List.map$suspend8[Int, Int, {}, {suspends, ev}](xs%0, suspend fn(ms%3: Int, ev%4: evidence) -> Int {
-    clock%2.Clock#sleep(ms%3)!
-  }, ev%1)!
+  with {
+    let h%2: handler Clock = use[Clock](ev%1)
+    let ev%3: evidence = ev%1
+  } {
+    List.map$suspend8[Int, Int, {}, {suspends, ev}](xs%0, suspend fn(ms%4: Int, ev%5: evidence) -> Int {
+      h%2.Clock#sleep(ms%4)!
+    }, ev%3)!
+  }
 }
 
 fn List.map[Int, Int, {}, {}](xs%0: List[Int], f%1: fn(Int) -> Int ev) -> List[Int] {

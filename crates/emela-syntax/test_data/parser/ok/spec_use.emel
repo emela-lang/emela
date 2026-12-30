@@ -1,10 +1,9 @@
 fn greet(id: Int) {
-  log   = use Logger
-  users = use Users
-
+  users <- Users
   user = users.find(id) |> Option.or_fail(NotFound(id:))
-  log.info("hello #{user.name}")
+  with log = Logger { keep(log, "hello #{user.name}") }
 
-  (use Clock).sleep(1000)
+  clock <- Clock
+  clock.sleep(1000)
   user
 }

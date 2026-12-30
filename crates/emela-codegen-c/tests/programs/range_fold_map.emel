@@ -56,11 +56,12 @@ fn suspending_fold(from: Int, to: Int) -> Int uses { Async } {
 
 fn effectful_fold(from: Int, to: Int) -> (Int, Int) {
   State.run(0, || {
-    st = use State[Int]
-    List.fold(List.range(from, to), 0, |acc, x| {
-      st.update(|n| n + 1)
-      acc + x
-    })
+    with st = State[Int] {
+      List.fold(List.range(from, to), 0, |acc, x| {
+        st.update(|n| n + 1)
+        acc + x
+      })
+    }
   })
 }
 
@@ -79,11 +80,12 @@ fn fold_strings(from: Int, to: Int) -> String {
 
 fn effectful_map(from: Int, to: Int) -> (List[Int], Int) {
   State.run(0, || {
-    st = use State[Int]
-    List.map(List.range(from, to), |x| {
-      st.update(|n| n + 1)
-      x * 2
-    })
+    with st = State[Int] {
+      List.map(List.range(from, to), |x| {
+        st.update(|n| n + 1)
+        x * 2
+      })
+    }
   })
 }
 

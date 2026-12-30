@@ -558,7 +558,6 @@ module.exports = grammar({
       $.escape_expression,
       $.binary_expression,
       $.unary_expression,
-      $.use_expression,
       $.call_expression,
       $.field_expression,
       $.divert_expression,
@@ -620,12 +619,6 @@ module.exports = grammar({
     unary_expression: $ => prec(PREC.unary, seq(
       field('operator', choice('!', '-')),
       field('operand', $._expression),
-    )),
-
-    use_expression: $ => prec.right(PREC.unary, seq(
-      'use',
-      field('effect', $.type_reference),
-      optional(field('type_arguments', $.type_arguments)),
     )),
 
     call_expression: $ => prec(PREC.postfix, seq(

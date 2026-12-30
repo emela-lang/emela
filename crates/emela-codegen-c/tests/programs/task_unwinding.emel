@@ -22,7 +22,8 @@ handler Ticks: Tick {
 
 fn spin(n: Int) -> () uses { Tick } {
   if n == 0 { () } else {
-    (use Tick).tick()
+    tick <- Tick
+    tick.tick()
     spin(n - 1)
   }
 }
@@ -117,12 +118,13 @@ fn main() -> () uses { Async } {
     print("bad #{show(bad)}")
     with Slowly {
       with tasks = Tasks() {
+        slow <- Slow
         with stop = Tasks() {
-          stop.start(|| (use Slow).slow(1000))
+          stop.start(|| slow.slow(1000))
           spin(15)
         }
         print("slow interrupted")
-        k = tasks.start(|| (use Slow).slow(10))
+        k = tasks.start(|| slow.slow(10))
         print("slow joined #{k.join()}")
       }
     }

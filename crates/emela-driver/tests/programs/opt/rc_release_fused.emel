@@ -27,7 +27,8 @@ handler Session: Log {
 fn total(n: Int) -> Int {
   a = Array.from_list(List.range(0, n))
   List.fold(List.range(0, n), from: 0, f: |acc, i| {
-    (use Log).log("at #{i}")
+    log <- Log
+    log.log("at #{i}")
     acc + (Array.get(a, i) |> Option.or(0))
   })
 }

@@ -83,7 +83,7 @@ fn or_suspending(a: Array[Int], i: Int) -> Int uses { Async } {
 # `d` reads an effect; it is evaluated even when the element is found.
 fn or_effectful(a: Array[Int], i: Int) -> Int {
   (value, updates) = State.run(0, || {
-    st = use State[Int]
+    st <- State[Int]
     st.update(|n| n + 1)
     Array.get(a, i) |> Option.or(st.get())
   })

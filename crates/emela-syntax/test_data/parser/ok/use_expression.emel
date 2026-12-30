@@ -1,0 +1,11 @@
+# `use E` written as an expression is not a syntax error: name resolution reports it (E4410).
+fn forms() {
+  log = use Logger
+  typed: use State[Int] = use State[Int]
+  (use Clock).sleep(1000)
+  use Clock.sleep(1)
+  n = use State[Int].get() + 1
+  keep(use Logger, [use Logger])
+  use Files.Open("a")
+  use Logger
+}

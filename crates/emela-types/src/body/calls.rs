@@ -51,6 +51,12 @@ impl BodyInfer<'_> {
         self.member_callees.insert(callee);
         // `x.f(a)` may be a method call (`[type.rules]`).
         let callee_ty = match &program.exprs[callee].kind {
+            // `use E(...)` and `x(...)` with an effect alias x are errors of name resolution (E4410,
+            // E4404). Only the arguments are left to check.
+            ExprKind::Use { .. } => {
+                self.infer_expr(callee);
+                Ty::Error
+            }
             ExprKind::Field { base, name } => {
                 let base_ty = self.infer_expr(*base);
                 match self.infer_dot(callee, *base, &base_ty, name, true) {

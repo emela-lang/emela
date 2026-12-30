@@ -1324,7 +1324,8 @@ impl<'a> BodyInfer<'a> {
                 Ty::Never
             }
             ExprKind::Escape { expr: inner, arms } => self.infer_escape(*inner, arms),
-            // `use X` is X's capability value (spec 8.2). X is added to R when the body's R is
+            // A reference to an effect alias of X, or `use X` written as an expression, which name
+            // resolution reports (E4410, `[effect.use]`). X is added to R when the body's R is
             // computed. A host effect and External have no operations; only the host provides
             // them (`[effect.host]`, `[effect.external]`). An effect alias is reported where it
             // is declared (`check/host_use.rs`).
@@ -1332,7 +1333,7 @@ impl<'a> BodyInfer<'a> {
                 effect: Res::Def(effect),
                 ..
             } if program.is_provided_by_host(*effect) => {
-                if program.alias_uses.get(expr).copied().flatten().is_none() {
+                if program.alias_uses.get(expr).is_none() {
                     self.diags.push(Diagnostic {
                         span: Some(e.span),
                         kind: DiagnosticKind::use_host_effect(program, *effect, false),
@@ -1340,7 +1341,7 @@ impl<'a> BodyInfer<'a> {
                 }
                 Ty::Error
             }
-            // A built-in effect's type arguments may be omitted (`use Tasks`, `[task.group]`); they are
+            // A built-in effect's type arguments may be omitted (`t <- Tasks`, `[task.group]`); they are
             // inferred.
             ExprKind::Use {
                 effect: Res::Def(effect),
@@ -1350,7 +1351,7 @@ impl<'a> BodyInfer<'a> {
                 let caps = self.use_caps(expr, &tag);
                 Ty::cap([tag], caps)
             }
-            // Effects with type parameters need their type arguments (`use State[Int]`, spec 8.1);
+            // Effects with type parameters need their type arguments (`s <- State[Int]`, spec 8.1);
             // omitting them is E4008.
             ExprKind::Use {
                 effect: Res::Def(effect),
@@ -1358,8 +1359,8 @@ impl<'a> BodyInfer<'a> {
             } => match self.effect_tag_written(*effect, args, e.span) {
                 Some(tag) => {
                     let caps = self.use_caps(expr, &tag);
-                    // A value is a capability of the effect that its handler implements, also
-                    // when a label names it (`[effect.label]`).
+                    // An effect alias keeps a label (`[effect.label]`). A capability has the type
+                    // of the label's underlying effect.
                     let tag = match program.alias_uses.get(expr) {
                         Some(_) => tag,
                         None => self.sigs.base_of(&tag).clone(),

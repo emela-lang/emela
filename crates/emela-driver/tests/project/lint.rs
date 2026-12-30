@@ -595,6 +595,43 @@ fn overlapping_fixes_wait_for_the_next_round() {
     assert_eq!(reported, Vec::<String>::new());
 }
 
+/// `[lsp.code-action]`: E4410 is fixed where an effect alias means the same, also without the
+/// parentheses; an argument and a binding that an alias cannot replace remain.
+#[test]
+fn use_expressions_are_fixed_where_an_alias_means_the_same() {
+    let head = format!("{LOGGER}fn keep(log: use Logger) -> () {{ log.info(\"kept\") }}\n\n");
+    let (text, reported) = fixed_main(&format!(
+        "{head}fn f() {{
+  use Logger.info(\"a\")
+  log = use Logger
+  log.info(\"b\")
+  kept = use Logger
+  keep(kept)
+  keep(use Logger)
+}}
+"
+    ));
+    assert_eq!(
+        text,
+        format!(
+            "{head}fn f() {{
+  logger <- Logger
+  logger.info(\"a\")
+  log <- Logger
+  log.info(\"b\")
+  kept = use Logger
+  keep(kept)
+  keep(use Logger)
+}}
+"
+        )
+    );
+    assert_eq!(
+        reported,
+        ["E4410 `use Logger` cannot be written as an expression"; 2]
+    );
+}
+
 /// `[lsp.code-action]`: a clause that cannot be written in the file is reported and not inserted,
 /// and the manual fixes are not applied.
 #[test]

@@ -58,8 +58,9 @@ handler Mismatched: Clock {
 }
 
 fn nap() {
-  (use Clock).sleep(10)
-  (use Clock).now()
+  clock <- Clock
+  clock.sleep(10)
+  clock.now()
 }
 
 fn instant() { with InstantClock { nap() } }
@@ -211,14 +212,18 @@ effect Logger {
 
 handler InstantClock: Clock {
   fn sleep(ms) { () }
-  fn now() { (use Clock).now() }
+  fn now() {
+    clock <- Clock
+    clock.now()
+  }
 }
 
 handler CapturedClock: Clock {
   fn sleep(ms) { () }
   fn now() {
-    clock = use Clock
-    (use Logger).info("now")
+    clock <- Clock
+    logger <- Logger
+    logger.info("now")
     clock.now() + (clock.now() |> (|x| x))
   }
 }
@@ -226,13 +231,17 @@ handler CapturedClock: Clock {
 handler LazyClock: Clock {
   fn sleep(ms) { () }
   fn now() {
-    clock = use Clock
-    later = || clock.sleep(1)
-    1
+    with clock = Clock {
+      later = || clock.sleep(1)
+      1
+    }
   }
 }
 
-fn stamp() -> Int uses { Clock } { (use Clock).now() }
+fn stamp() -> Int uses { Clock } {
+  clock <- Clock
+  clock.now()
+}
 
 handler ViaFn: Clock {
   fn sleep(ms) { () }
@@ -242,16 +251,17 @@ handler ViaFn: Clock {
 handler ViaClosure: Clock {
   fn sleep(ms) { () }
   fn now() {
-    clock = use Clock
-    f = || clock.now()
-    f()
+    with clock = Clock {
+      f = || clock.now()
+      f()
+    }
   }
 }
 
 handler ViaValue: Clock {
   fn sleep(ms) { () }
   fn now() {
-    clock = use Clock
+    clock <- Clock
     g = clock.now
     g()
   }
@@ -260,7 +270,8 @@ handler ViaValue: Clock {
 handler Sleeping: Clock {
   fn sleep(ms) { () }
   fn now() {
-    (use Clock).sleep(1)
+    clock <- Clock
+    clock.sleep(1)
     0
   }
 }
@@ -273,7 +284,8 @@ handler PureClock: Clock {
 handler LocalSleep: Clock {
   fn sleep(ms) { () }
   fn now() {
-    with PureClock { (use Clock).sleep(1) }
+    clock <- Clock
+    with PureClock { clock.sleep(1) }
     0
   }
 }
@@ -281,8 +293,9 @@ handler LocalSleep: Clock {
 handler MixedSleep: Clock {
   fn sleep(ms) { () }
   fn now() {
-    t = (use Clock).now()
-    with PureClock { (use Clock).sleep(1) }
+    clock <- Clock
+    t = clock.now()
+    with PureClock { clock.sleep(1) }
     t
   }
 }
@@ -319,14 +332,16 @@ fn update[A, R: Immediate](x: A, f: fn(A) -> A uses { R }) -> A uses { R } { f(x
 
 fn logs() -> Int {
   update(1, |x| {
-    (use Logger).info("x")
+    logger <- Logger
+    logger.info("x")
     x
   })
 }
 
 fn sleeps() -> Int {
   update(1, |x| {
-    (use Clock).sleep(1)
+    clock <- Clock
+    clock.sleep(1)
     x
   })
 }
@@ -345,8 +360,10 @@ fn trait_bound[R: Show](f: fn() -> () uses { R }) -> () uses { R } { f() }
 
 handler Ticking: Logger {
   fn info(msg) {
-    set_timeout(1, || (use Logger).info(msg))
-    set_timeout(1, || (use Clock).sleep(1))
+    logger <- Logger
+    set_timeout(1, || logger.info(msg))
+    clock <- Clock
+    set_timeout(1, || clock.sleep(1))
     set_timeout(1, || {
       fetch_text(msg)
       ()

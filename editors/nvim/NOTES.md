@@ -31,6 +31,6 @@
 
 # 能力の値の下線（Neovim）
 
-- （補）能力の値（`x = use X`．8.2）かどうかは名前の解決と型検査が要るので，正規表現の色付けでは扱わない．`emela lsp` の semantic tokens（型 `variable`，独自の修飾子 `capability`）に任せる
+- （補）能力の値（`with x = X`，`x <- X`．8.2）かどうかは名前の解決と型検査が要るので，正規表現の色付けでは扱わない．`emela lsp` の semantic tokens（型 `variable`，独自の修飾子 `capability`）に任せる
 - （補）`plugin/emela.vim` で `@lsp.typemod.variable.capability.emela` を `highlight default` で下線にする．配色を読み込むと消えるので，`ColorScheme` の自動コマンドで掛け直す．`default` なので，利用者や配色が先に決めていればそちらが勝つ
 - （補）Vim には semantic tokens がないので，`plugin/emela.vim` は Neovim でだけ働く

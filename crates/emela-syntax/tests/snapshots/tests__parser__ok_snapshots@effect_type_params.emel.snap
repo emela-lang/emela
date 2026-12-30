@@ -3,7 +3,7 @@ source: crates/emela-syntax/tests/parser.rs
 expression: parse.debug_dump()
 input_file: crates/emela-syntax/test_data/parser/ok/effect_type_params.emel
 ---
-ROOT@0..951
+ROOT@0..934
   COMMENT@0..47 "# エフェクトの型引数（8.1，8.8）．"
   NEWLINE@47..48 "\n"
   EFFECT_DECL@48..145
@@ -261,7 +261,7 @@ ROOT@0..951
       R_BRACE@345..346 "}"
   NEWLINE@346..347 "\n"
   NEWLINE@347..348 "\n"
-  FN_DECL@348..459
+  FN_DECL@348..442
     FN_KW@348..350 "fn"
     WHITESPACE@350..351 " "
     LOWER_NAME@351..356 "count"
@@ -294,420 +294,404 @@ ROOT@0..951
         WHITESPACE@383..384 " "
         R_BRACE@384..385 "}"
     WHITESPACE@385..386 " "
-    BLOCK_EXPR@386..459
+    BLOCK_EXPR@386..442
       L_BRACE@386..387 "{"
       NEWLINE@387..388 "\n"
       WHITESPACE@388..390 "  "
-      BINDING@390..409
-        NAME_REF@390..392
-          LOWER_NAME@390..392 "st"
+      EFFECT_ALIAS@390..406
+        LOWER_NAME@390..392 "st"
         WHITESPACE@392..393 " "
-        EQ@393..394 "="
-        WHITESPACE@394..395 " "
-        USE_EXPR@395..409
-          USE_KW@395..398 "use"
-          WHITESPACE@398..399 " "
-          PATH@399..404
-            TYPE_NAME@399..404 "State"
-          TYPE_ARG_LIST@404..409
-            L_BRACK@404..405 "["
-            PATH_TYPE@405..408
-              PATH@405..408
-                TYPE_NAME@405..408 "Int"
-            R_BRACK@408..409 "]"
-      NEWLINE@409..410 "\n"
-      WHITESPACE@410..412 "  "
-      CALL_EXPR@412..446
-        FIELD_EXPR@412..432
-          PAREN_EXPR@412..428
-            L_PAREN@412..413 "("
-            USE_EXPR@413..427
-              USE_KW@413..416 "use"
-              WHITESPACE@416..417 " "
-              PATH@417..422
-                TYPE_NAME@417..422 "State"
-              TYPE_ARG_LIST@422..427
-                L_BRACK@422..423 "["
-                PATH_TYPE@423..426
-                  PATH@423..426
-                    TYPE_NAME@423..426 "Int"
-                R_BRACK@426..427 "]"
-            R_PAREN@427..428 ")"
-          DOT@428..429 "."
-          LOWER_NAME@429..432 "set"
-        ARG_LIST@432..446
-          L_PAREN@432..433 "("
-          BIN_EXPR@433..445
-            CALL_EXPR@433..441
-              FIELD_EXPR@433..439
-                NAME_REF@433..435
-                  LOWER_NAME@433..435 "st"
-                DOT@435..436 "."
-                LOWER_NAME@436..439 "get"
-              ARG_LIST@439..441
-                L_PAREN@439..440 "("
-                R_PAREN@440..441 ")"
-            WHITESPACE@441..442 " "
-            PLUS@442..443 "+"
-            WHITESPACE@443..444 " "
-            LITERAL@444..445
-              INT@444..445 "1"
-          R_PAREN@445..446 ")"
-      NEWLINE@446..447 "\n"
-      WHITESPACE@447..449 "  "
-      CALL_EXPR@449..457
-        FIELD_EXPR@449..455
-          NAME_REF@449..451
-            LOWER_NAME@449..451 "st"
-          DOT@451..452 "."
-          LOWER_NAME@452..455 "get"
-        ARG_LIST@455..457
-          L_PAREN@455..456 "("
-          R_PAREN@456..457 ")"
-      NEWLINE@457..458 "\n"
-      R_BRACE@458..459 "}"
-  NEWLINE@459..460 "\n"
-  NEWLINE@460..461 "\n"
-  FN_DECL@461..526
-    FN_KW@461..463 "fn"
-    WHITESPACE@463..464 " "
-    LOWER_NAME@464..468 "both"
-    PARAM_LIST@468..470
-      L_PAREN@468..469 "("
-      R_PAREN@469..470 ")"
-    WHITESPACE@470..471 " "
-    USES_CLAUSE@471..517
-      LOWER_NAME@471..475 "uses"
-      WHITESPACE@475..476 " "
-      EFFECT_SET@476..517
-        L_BRACE@476..477 "{"
+        LEFT_ARROW@393..395 "<-"
+        WHITESPACE@395..396 " "
+        PATH@396..401
+          TYPE_NAME@396..401 "State"
+        TYPE_ARG_LIST@401..406
+          L_BRACK@401..402 "["
+          PATH_TYPE@402..405
+            PATH@402..405
+              TYPE_NAME@402..405 "Int"
+          R_BRACK@405..406 "]"
+      NEWLINE@406..407 "\n"
+      WHITESPACE@407..409 "  "
+      CALL_EXPR@409..429
+        FIELD_EXPR@409..415
+          NAME_REF@409..411
+            LOWER_NAME@409..411 "st"
+          DOT@411..412 "."
+          LOWER_NAME@412..415 "set"
+        ARG_LIST@415..429
+          L_PAREN@415..416 "("
+          BIN_EXPR@416..428
+            CALL_EXPR@416..424
+              FIELD_EXPR@416..422
+                NAME_REF@416..418
+                  LOWER_NAME@416..418 "st"
+                DOT@418..419 "."
+                LOWER_NAME@419..422 "get"
+              ARG_LIST@422..424
+                L_PAREN@422..423 "("
+                R_PAREN@423..424 ")"
+            WHITESPACE@424..425 " "
+            PLUS@425..426 "+"
+            WHITESPACE@426..427 " "
+            LITERAL@427..428
+              INT@427..428 "1"
+          R_PAREN@428..429 ")"
+      NEWLINE@429..430 "\n"
+      WHITESPACE@430..432 "  "
+      CALL_EXPR@432..440
+        FIELD_EXPR@432..438
+          NAME_REF@432..434
+            LOWER_NAME@432..434 "st"
+          DOT@434..435 "."
+          LOWER_NAME@435..438 "get"
+        ARG_LIST@438..440
+          L_PAREN@438..439 "("
+          R_PAREN@439..440 ")"
+      NEWLINE@440..441 "\n"
+      R_BRACE@441..442 "}"
+  NEWLINE@442..443 "\n"
+  NEWLINE@443..444 "\n"
+  FN_DECL@444..509
+    FN_KW@444..446 "fn"
+    WHITESPACE@446..447 " "
+    LOWER_NAME@447..451 "both"
+    PARAM_LIST@451..453
+      L_PAREN@451..452 "("
+      R_PAREN@452..453 ")"
+    WHITESPACE@453..454 " "
+    USES_CLAUSE@454..500
+      LOWER_NAME@454..458 "uses"
+      WHITESPACE@458..459 " "
+      EFFECT_SET@459..500
+        L_BRACE@459..460 "{"
+        WHITESPACE@460..461 " "
+        PATH_TYPE@461..471
+          PATH@461..466
+            TYPE_NAME@461..466 "State"
+          TYPE_ARG_LIST@466..471
+            L_BRACK@466..467 "["
+            PATH_TYPE@467..470
+              PATH@467..470
+                TYPE_NAME@467..470 "Int"
+            R_BRACK@470..471 "]"
+        COMMA@471..472 ","
+        WHITESPACE@472..473 " "
+        PATH@473..476
+          TYPE_NAME@473..476 "Log"
+        COMMA@476..477 ","
         WHITESPACE@477..478 " "
-        PATH_TYPE@478..488
+        PATH_TYPE@478..498
           PATH@478..483
             TYPE_NAME@478..483 "State"
-          TYPE_ARG_LIST@483..488
+          TYPE_ARG_LIST@483..498
             L_BRACK@483..484 "["
-            PATH_TYPE@484..487
-              PATH@484..487
-                TYPE_NAME@484..487 "Int"
-            R_BRACK@487..488 "]"
-        COMMA@488..489 ","
-        WHITESPACE@489..490 " "
-        PATH@490..493
-          TYPE_NAME@490..493 "Log"
-        COMMA@493..494 ","
-        WHITESPACE@494..495 " "
-        PATH_TYPE@495..515
-          PATH@495..500
-            TYPE_NAME@495..500 "State"
-          TYPE_ARG_LIST@500..515
-            L_BRACK@500..501 "["
-            TUPLE_TYPE@501..514
-              L_PAREN@501..502 "("
-              PATH_TYPE@502..505
-                PATH@502..505
-                  TYPE_NAME@502..505 "Int"
-              COMMA@505..506 ","
-              WHITESPACE@506..507 " "
-              PATH_TYPE@507..513
-                PATH@507..513
-                  TYPE_NAME@507..513 "String"
-              R_PAREN@513..514 ")"
-            R_BRACK@514..515 "]"
-        WHITESPACE@515..516 " "
-        R_BRACE@516..517 "}"
+            TUPLE_TYPE@484..497
+              L_PAREN@484..485 "("
+              PATH_TYPE@485..488
+                PATH@485..488
+                  TYPE_NAME@485..488 "Int"
+              COMMA@488..489 ","
+              WHITESPACE@489..490 " "
+              PATH_TYPE@490..496
+                PATH@490..496
+                  TYPE_NAME@490..496 "String"
+              R_PAREN@496..497 ")"
+            R_BRACK@497..498 "]"
+        WHITESPACE@498..499 " "
+        R_BRACE@499..500 "}"
+    WHITESPACE@500..501 " "
+    BLOCK_EXPR@501..509
+      L_BRACE@501..502 "{"
+      NEWLINE@502..503 "\n"
+      WHITESPACE@503..505 "  "
+      UNIT_EXPR@505..507
+        L_PAREN@505..506 "("
+        R_PAREN@506..507 ")"
+      NEWLINE@507..508 "\n"
+      R_BRACE@508..509 "}"
+  NEWLINE@509..510 "\n"
+  NEWLINE@510..511 "\n"
+  FN_DECL@511..640
+    PUB_KW@511..514 "pub"
+    WHITESPACE@514..515 " "
+    FN_KW@515..517 "fn"
     WHITESPACE@517..518 " "
-    BLOCK_EXPR@518..526
-      L_BRACE@518..519 "{"
-      NEWLINE@519..520 "\n"
-      WHITESPACE@520..522 "  "
-      UNIT_EXPR@522..524
-        L_PAREN@522..523 "("
-        R_PAREN@523..524 ")"
-      NEWLINE@524..525 "\n"
-      R_BRACE@525..526 "}"
-  NEWLINE@526..527 "\n"
-  NEWLINE@527..528 "\n"
-  FN_DECL@528..657
-    PUB_KW@528..531 "pub"
-    WHITESPACE@531..532 " "
-    FN_KW@532..534 "fn"
-    WHITESPACE@534..535 " "
-    LOWER_NAME@535..538 "run"
-    TYPE_PARAM_LIST@538..550
-      L_BRACK@538..539 "["
-      TYPE_PARAM@539..540
-        UPPER_NAME@539..540 "S"
-      COMMA@540..541 ","
-      WHITESPACE@541..542 " "
-      TYPE_PARAM@542..543
-        UPPER_NAME@542..543 "A"
-      COMMA@543..544 ","
-      WHITESPACE@544..545 " "
-      TYPE_PARAM@545..546
-        UPPER_NAME@545..546 "E"
-      COMMA@546..547 ","
-      WHITESPACE@547..548 " "
-      TYPE_PARAM@548..549
-        UPPER_NAME@548..549 "R"
-      R_BRACK@549..550 "]"
-    PARAM_LIST@550..615
-      L_PAREN@550..551 "("
-      NEWLINE_CONT@551..552 "\n"
-      WHITESPACE@552..554 "  "
-      PARAM@554..564
-        LOWER_NAME@554..561 "initial"
-        COLON@561..562 ":"
-        WHITESPACE@562..563 " "
-        TYPE_VAR@563..564
-          UPPER_NAME@563..564 "S"
-      COMMA@564..565 ","
-      NEWLINE_CONT@565..566 "\n"
-      WHITESPACE@566..568 "  "
-      PARAM@568..612
-        LOWER_NAME@568..572 "body"
-        COLON@572..573 ":"
-        WHITESPACE@573..574 " "
-        FN_TYPE@574..612
-          FN_KW@574..576 "fn"
-          PARAM_TYPE_LIST@576..578
-            L_PAREN@576..577 "("
-            R_PAREN@577..578 ")"
-          WHITESPACE@578..579 " "
-          RET_TYPE@579..583
-            THIN_ARROW@579..581 "->"
-            WHITESPACE@581..582 " "
-            TYPE_VAR@582..583
-              UPPER_NAME@582..583 "A"
-          WHITESPACE@583..584 " "
-          FAILS_CLAUSE@584..591
-            LOWER_NAME@584..589 "fails"
-            WHITESPACE@589..590 " "
-            ERROR_SET@590..591
-              TYPE_VAR@590..591
-                UPPER_NAME@590..591 "E"
-          WHITESPACE@591..592 " "
-          USES_CLAUSE@592..612
-            LOWER_NAME@592..596 "uses"
-            WHITESPACE@596..597 " "
-            EFFECT_SET@597..612
-              L_BRACE@597..598 "{"
-              WHITESPACE@598..599 " "
-              PATH_TYPE@599..607
-                PATH@599..604
-                  TYPE_NAME@599..604 "State"
-                TYPE_ARG_LIST@604..607
-                  L_BRACK@604..605 "["
-                  TYPE_VAR@605..606
-                    UPPER_NAME@605..606 "S"
-                  R_BRACK@606..607 "]"
-              COMMA@607..608 ","
-              WHITESPACE@608..609 " "
-              TYPE_VAR@609..610
-                UPPER_NAME@609..610 "R"
-              WHITESPACE@610..611 " "
-              R_BRACE@611..612 "}"
-      COMMA@612..613 ","
-      NEWLINE_CONT@613..614 "\n"
-      R_PAREN@614..615 ")"
-    WHITESPACE@615..616 " "
-    RET_TYPE@616..625
-      THIN_ARROW@616..618 "->"
-      WHITESPACE@618..619 " "
-      TUPLE_TYPE@619..625
-        L_PAREN@619..620 "("
-        TYPE_VAR@620..621
-          UPPER_NAME@620..621 "A"
-        COMMA@621..622 ","
-        WHITESPACE@622..623 " "
-        TYPE_VAR@623..624
-          UPPER_NAME@623..624 "S"
-        R_PAREN@624..625 ")"
-    WHITESPACE@625..626 " "
-    FAILS_CLAUSE@626..633
-      LOWER_NAME@626..631 "fails"
-      WHITESPACE@631..632 " "
-      ERROR_SET@632..633
-        TYPE_VAR@632..633
-          UPPER_NAME@632..633 "E"
-    WHITESPACE@633..634 " "
-    USES_CLAUSE@634..644
-      LOWER_NAME@634..638 "uses"
-      WHITESPACE@638..639 " "
-      EFFECT_SET@639..644
-        L_BRACE@639..640 "{"
-        WHITESPACE@640..641 " "
-        TYPE_VAR@641..642
-          UPPER_NAME@641..642 "R"
-        WHITESPACE@642..643 " "
-        R_BRACE@643..644 "}"
-    WHITESPACE@644..645 " "
-    BLOCK_EXPR@645..657
-      L_BRACE@645..646 "{"
-      NEWLINE@646..647 "\n"
-      WHITESPACE@647..649 "  "
-      CALL_EXPR@649..655
-        NAME_REF@649..653
-          LOWER_NAME@649..653 "todo"
-        ARG_LIST@653..655
-          L_PAREN@653..654 "("
-          R_PAREN@654..655 ")"
-      NEWLINE@655..656 "\n"
-      R_BRACE@656..657 "}"
-  NEWLINE@657..658 "\n"
-  NEWLINE@658..659 "\n"
-  COMMENT@659..788 "# 操作の型引数（8.1，11.2，17.3 の op_sig）．組み込みのエフェクトだけに許すのは型検査で見る．"
-  NEWLINE@788..789 "\n"
-  EFFECT_DECL@789..950
-    PUB_KW@789..792 "pub"
-    WHITESPACE@792..793 " "
-    EFFECT_KW@793..799 "effect"
-    WHITESPACE@799..800 " "
-    TYPE_NAME@800..805 "Tasks"
-    TYPE_PARAM_LIST@805..811
-      L_BRACK@805..806 "["
-      TYPE_PARAM@806..807
-        UPPER_NAME@806..807 "E"
-      COMMA@807..808 ","
-      WHITESPACE@808..809 " "
-      TYPE_PARAM@809..810
-        UPPER_NAME@809..810 "R"
-      R_BRACK@810..811 "]"
-    WHITESPACE@811..812 " "
-    ITEM_LIST@812..950
-      L_BRACE@812..813 "{"
-      NEWLINE@813..814 "\n"
-      WHITESPACE@814..816 "  "
-      OP_SIG@816..871
-        FN_KW@816..818 "fn"
-        WHITESPACE@818..819 " "
-        LOWER_NAME@819..824 "start"
-        TYPE_PARAM_LIST@824..827
-          L_BRACK@824..825 "["
-          TYPE_PARAM@825..826
-            UPPER_NAME@825..826 "A"
-          R_BRACK@826..827 "]"
-        PARAM_LIST@827..860
-          L_PAREN@827..828 "("
-          PARAM@828..859
-            LOWER_NAME@828..829 "f"
-            COLON@829..830 ":"
-            WHITESPACE@830..831 " "
-            FN_TYPE@831..859
-              FN_KW@831..833 "fn"
-              PARAM_TYPE_LIST@833..835
-                L_PAREN@833..834 "("
-                R_PAREN@834..835 ")"
-              WHITESPACE@835..836 " "
-              RET_TYPE@836..840
-                THIN_ARROW@836..838 "->"
-                WHITESPACE@838..839 " "
-                TYPE_VAR@839..840
-                  UPPER_NAME@839..840 "A"
-              WHITESPACE@840..841 " "
-              FAILS_CLAUSE@841..848
-                LOWER_NAME@841..846 "fails"
-                WHITESPACE@846..847 " "
-                ERROR_SET@847..848
-                  TYPE_VAR@847..848
-                    UPPER_NAME@847..848 "E"
-              WHITESPACE@848..849 " "
-              USES_CLAUSE@849..859
-                LOWER_NAME@849..853 "uses"
-                WHITESPACE@853..854 " "
-                EFFECT_SET@854..859
-                  L_BRACE@854..855 "{"
-                  WHITESPACE@855..856 " "
-                  TYPE_VAR@856..857
-                    UPPER_NAME@856..857 "R"
-                  WHITESPACE@857..858 " "
-                  R_BRACE@858..859 "}"
-          R_PAREN@859..860 ")"
-        WHITESPACE@860..861 " "
-        RET_TYPE@861..871
-          THIN_ARROW@861..863 "->"
-          WHITESPACE@863..864 " "
-          PATH_TYPE@864..871
-            PATH@864..868
-              TYPE_NAME@864..868 "Task"
-            TYPE_ARG_LIST@868..871
-              L_BRACK@868..869 "["
-              TYPE_VAR@869..870
-                UPPER_NAME@869..870 "A"
-              R_BRACK@870..871 "]"
-      NEWLINE@871..872 "\n"
-      WHITESPACE@872..874 "  "
-      OP_SIG@874..902
-        FN_KW@874..876 "fn"
-        WHITESPACE@876..877 " "
-        LOWER_NAME@877..885 "deferred"
-        TYPE_PARAM_LIST@885..888
-          L_BRACK@885..886 "["
-          TYPE_PARAM@886..887
-            UPPER_NAME@886..887 "A"
-          R_BRACK@887..888 "]"
-        PARAM_LIST@888..890
-          L_PAREN@888..889 "("
-          R_PAREN@889..890 ")"
-        WHITESPACE@890..891 " "
-        RET_TYPE@891..902
-          THIN_ARROW@891..893 "->"
-          WHITESPACE@893..894 " "
-          PATH_TYPE@894..902
-            PATH@894..899
-              TYPE_NAME@894..899 "Queue"
-            TYPE_ARG_LIST@899..902
-              L_BRACK@899..900 "["
-              TYPE_VAR@900..901
-                UPPER_NAME@900..901 "A"
-              R_BRACK@901..902 "]"
-      NEWLINE@902..903 "\n"
-      WHITESPACE@903..905 "  "
-      OP_SIG@905..948
-        SUSPEND_KW@905..912 "suspend"
-        WHITESPACE@912..913 " "
-        FN_KW@913..915 "fn"
-        WHITESPACE@915..916 " "
-        LOWER_NAME@916..920 "both"
-        TYPE_PARAM_LIST@920..926
-          L_BRACK@920..921 "["
-          TYPE_PARAM@921..922
-            UPPER_NAME@921..922 "A"
-          COMMA@922..923 ","
-          WHITESPACE@923..924 " "
-          TYPE_PARAM@924..925
-            UPPER_NAME@924..925 "B"
-          R_BRACK@925..926 "]"
-        PARAM_LIST@926..938
-          L_PAREN@926..927 "("
-          PARAM@927..931
-            LOWER_NAME@927..928 "a"
-            COLON@928..929 ":"
-            WHITESPACE@929..930 " "
-            TYPE_VAR@930..931
-              UPPER_NAME@930..931 "A"
-          COMMA@931..932 ","
-          WHITESPACE@932..933 " "
-          PARAM@933..937
-            LOWER_NAME@933..934 "b"
-            COLON@934..935 ":"
-            WHITESPACE@935..936 " "
-            TYPE_VAR@936..937
-              UPPER_NAME@936..937 "B"
-          R_PAREN@937..938 ")"
-        WHITESPACE@938..939 " "
-        RET_TYPE@939..948
-          THIN_ARROW@939..941 "->"
-          WHITESPACE@941..942 " "
-          TUPLE_TYPE@942..948
-            L_PAREN@942..943 "("
-            TYPE_VAR@943..944
-              UPPER_NAME@943..944 "A"
-            COMMA@944..945 ","
-            WHITESPACE@945..946 " "
-            TYPE_VAR@946..947
-              UPPER_NAME@946..947 "B"
-            R_PAREN@947..948 ")"
-      NEWLINE@948..949 "\n"
-      R_BRACE@949..950 "}"
-  NEWLINE@950..951 "\n"
+    LOWER_NAME@518..521 "run"
+    TYPE_PARAM_LIST@521..533
+      L_BRACK@521..522 "["
+      TYPE_PARAM@522..523
+        UPPER_NAME@522..523 "S"
+      COMMA@523..524 ","
+      WHITESPACE@524..525 " "
+      TYPE_PARAM@525..526
+        UPPER_NAME@525..526 "A"
+      COMMA@526..527 ","
+      WHITESPACE@527..528 " "
+      TYPE_PARAM@528..529
+        UPPER_NAME@528..529 "E"
+      COMMA@529..530 ","
+      WHITESPACE@530..531 " "
+      TYPE_PARAM@531..532
+        UPPER_NAME@531..532 "R"
+      R_BRACK@532..533 "]"
+    PARAM_LIST@533..598
+      L_PAREN@533..534 "("
+      NEWLINE_CONT@534..535 "\n"
+      WHITESPACE@535..537 "  "
+      PARAM@537..547
+        LOWER_NAME@537..544 "initial"
+        COLON@544..545 ":"
+        WHITESPACE@545..546 " "
+        TYPE_VAR@546..547
+          UPPER_NAME@546..547 "S"
+      COMMA@547..548 ","
+      NEWLINE_CONT@548..549 "\n"
+      WHITESPACE@549..551 "  "
+      PARAM@551..595
+        LOWER_NAME@551..555 "body"
+        COLON@555..556 ":"
+        WHITESPACE@556..557 " "
+        FN_TYPE@557..595
+          FN_KW@557..559 "fn"
+          PARAM_TYPE_LIST@559..561
+            L_PAREN@559..560 "("
+            R_PAREN@560..561 ")"
+          WHITESPACE@561..562 " "
+          RET_TYPE@562..566
+            THIN_ARROW@562..564 "->"
+            WHITESPACE@564..565 " "
+            TYPE_VAR@565..566
+              UPPER_NAME@565..566 "A"
+          WHITESPACE@566..567 " "
+          FAILS_CLAUSE@567..574
+            LOWER_NAME@567..572 "fails"
+            WHITESPACE@572..573 " "
+            ERROR_SET@573..574
+              TYPE_VAR@573..574
+                UPPER_NAME@573..574 "E"
+          WHITESPACE@574..575 " "
+          USES_CLAUSE@575..595
+            LOWER_NAME@575..579 "uses"
+            WHITESPACE@579..580 " "
+            EFFECT_SET@580..595
+              L_BRACE@580..581 "{"
+              WHITESPACE@581..582 " "
+              PATH_TYPE@582..590
+                PATH@582..587
+                  TYPE_NAME@582..587 "State"
+                TYPE_ARG_LIST@587..590
+                  L_BRACK@587..588 "["
+                  TYPE_VAR@588..589
+                    UPPER_NAME@588..589 "S"
+                  R_BRACK@589..590 "]"
+              COMMA@590..591 ","
+              WHITESPACE@591..592 " "
+              TYPE_VAR@592..593
+                UPPER_NAME@592..593 "R"
+              WHITESPACE@593..594 " "
+              R_BRACE@594..595 "}"
+      COMMA@595..596 ","
+      NEWLINE_CONT@596..597 "\n"
+      R_PAREN@597..598 ")"
+    WHITESPACE@598..599 " "
+    RET_TYPE@599..608
+      THIN_ARROW@599..601 "->"
+      WHITESPACE@601..602 " "
+      TUPLE_TYPE@602..608
+        L_PAREN@602..603 "("
+        TYPE_VAR@603..604
+          UPPER_NAME@603..604 "A"
+        COMMA@604..605 ","
+        WHITESPACE@605..606 " "
+        TYPE_VAR@606..607
+          UPPER_NAME@606..607 "S"
+        R_PAREN@607..608 ")"
+    WHITESPACE@608..609 " "
+    FAILS_CLAUSE@609..616
+      LOWER_NAME@609..614 "fails"
+      WHITESPACE@614..615 " "
+      ERROR_SET@615..616
+        TYPE_VAR@615..616
+          UPPER_NAME@615..616 "E"
+    WHITESPACE@616..617 " "
+    USES_CLAUSE@617..627
+      LOWER_NAME@617..621 "uses"
+      WHITESPACE@621..622 " "
+      EFFECT_SET@622..627
+        L_BRACE@622..623 "{"
+        WHITESPACE@623..624 " "
+        TYPE_VAR@624..625
+          UPPER_NAME@624..625 "R"
+        WHITESPACE@625..626 " "
+        R_BRACE@626..627 "}"
+    WHITESPACE@627..628 " "
+    BLOCK_EXPR@628..640
+      L_BRACE@628..629 "{"
+      NEWLINE@629..630 "\n"
+      WHITESPACE@630..632 "  "
+      CALL_EXPR@632..638
+        NAME_REF@632..636
+          LOWER_NAME@632..636 "todo"
+        ARG_LIST@636..638
+          L_PAREN@636..637 "("
+          R_PAREN@637..638 ")"
+      NEWLINE@638..639 "\n"
+      R_BRACE@639..640 "}"
+  NEWLINE@640..641 "\n"
+  NEWLINE@641..642 "\n"
+  COMMENT@642..771 "# 操作の型引数（8.1，11.2，17.3 の op_sig）．組み込みのエフェクトだけに許すのは型検査で見る．"
+  NEWLINE@771..772 "\n"
+  EFFECT_DECL@772..933
+    PUB_KW@772..775 "pub"
+    WHITESPACE@775..776 " "
+    EFFECT_KW@776..782 "effect"
+    WHITESPACE@782..783 " "
+    TYPE_NAME@783..788 "Tasks"
+    TYPE_PARAM_LIST@788..794
+      L_BRACK@788..789 "["
+      TYPE_PARAM@789..790
+        UPPER_NAME@789..790 "E"
+      COMMA@790..791 ","
+      WHITESPACE@791..792 " "
+      TYPE_PARAM@792..793
+        UPPER_NAME@792..793 "R"
+      R_BRACK@793..794 "]"
+    WHITESPACE@794..795 " "
+    ITEM_LIST@795..933
+      L_BRACE@795..796 "{"
+      NEWLINE@796..797 "\n"
+      WHITESPACE@797..799 "  "
+      OP_SIG@799..854
+        FN_KW@799..801 "fn"
+        WHITESPACE@801..802 " "
+        LOWER_NAME@802..807 "start"
+        TYPE_PARAM_LIST@807..810
+          L_BRACK@807..808 "["
+          TYPE_PARAM@808..809
+            UPPER_NAME@808..809 "A"
+          R_BRACK@809..810 "]"
+        PARAM_LIST@810..843
+          L_PAREN@810..811 "("
+          PARAM@811..842
+            LOWER_NAME@811..812 "f"
+            COLON@812..813 ":"
+            WHITESPACE@813..814 " "
+            FN_TYPE@814..842
+              FN_KW@814..816 "fn"
+              PARAM_TYPE_LIST@816..818
+                L_PAREN@816..817 "("
+                R_PAREN@817..818 ")"
+              WHITESPACE@818..819 " "
+              RET_TYPE@819..823
+                THIN_ARROW@819..821 "->"
+                WHITESPACE@821..822 " "
+                TYPE_VAR@822..823
+                  UPPER_NAME@822..823 "A"
+              WHITESPACE@823..824 " "
+              FAILS_CLAUSE@824..831
+                LOWER_NAME@824..829 "fails"
+                WHITESPACE@829..830 " "
+                ERROR_SET@830..831
+                  TYPE_VAR@830..831
+                    UPPER_NAME@830..831 "E"
+              WHITESPACE@831..832 " "
+              USES_CLAUSE@832..842
+                LOWER_NAME@832..836 "uses"
+                WHITESPACE@836..837 " "
+                EFFECT_SET@837..842
+                  L_BRACE@837..838 "{"
+                  WHITESPACE@838..839 " "
+                  TYPE_VAR@839..840
+                    UPPER_NAME@839..840 "R"
+                  WHITESPACE@840..841 " "
+                  R_BRACE@841..842 "}"
+          R_PAREN@842..843 ")"
+        WHITESPACE@843..844 " "
+        RET_TYPE@844..854
+          THIN_ARROW@844..846 "->"
+          WHITESPACE@846..847 " "
+          PATH_TYPE@847..854
+            PATH@847..851
+              TYPE_NAME@847..851 "Task"
+            TYPE_ARG_LIST@851..854
+              L_BRACK@851..852 "["
+              TYPE_VAR@852..853
+                UPPER_NAME@852..853 "A"
+              R_BRACK@853..854 "]"
+      NEWLINE@854..855 "\n"
+      WHITESPACE@855..857 "  "
+      OP_SIG@857..885
+        FN_KW@857..859 "fn"
+        WHITESPACE@859..860 " "
+        LOWER_NAME@860..868 "deferred"
+        TYPE_PARAM_LIST@868..871
+          L_BRACK@868..869 "["
+          TYPE_PARAM@869..870
+            UPPER_NAME@869..870 "A"
+          R_BRACK@870..871 "]"
+        PARAM_LIST@871..873
+          L_PAREN@871..872 "("
+          R_PAREN@872..873 ")"
+        WHITESPACE@873..874 " "
+        RET_TYPE@874..885
+          THIN_ARROW@874..876 "->"
+          WHITESPACE@876..877 " "
+          PATH_TYPE@877..885
+            PATH@877..882
+              TYPE_NAME@877..882 "Queue"
+            TYPE_ARG_LIST@882..885
+              L_BRACK@882..883 "["
+              TYPE_VAR@883..884
+                UPPER_NAME@883..884 "A"
+              R_BRACK@884..885 "]"
+      NEWLINE@885..886 "\n"
+      WHITESPACE@886..888 "  "
+      OP_SIG@888..931
+        SUSPEND_KW@888..895 "suspend"
+        WHITESPACE@895..896 " "
+        FN_KW@896..898 "fn"
+        WHITESPACE@898..899 " "
+        LOWER_NAME@899..903 "both"
+        TYPE_PARAM_LIST@903..909
+          L_BRACK@903..904 "["
+          TYPE_PARAM@904..905
+            UPPER_NAME@904..905 "A"
+          COMMA@905..906 ","
+          WHITESPACE@906..907 " "
+          TYPE_PARAM@907..908
+            UPPER_NAME@907..908 "B"
+          R_BRACK@908..909 "]"
+        PARAM_LIST@909..921
+          L_PAREN@909..910 "("
+          PARAM@910..914
+            LOWER_NAME@910..911 "a"
+            COLON@911..912 ":"
+            WHITESPACE@912..913 " "
+            TYPE_VAR@913..914
+              UPPER_NAME@913..914 "A"
+          COMMA@914..915 ","
+          WHITESPACE@915..916 " "
+          PARAM@916..920
+            LOWER_NAME@916..917 "b"
+            COLON@917..918 ":"
+            WHITESPACE@918..919 " "
+            TYPE_VAR@919..920
+              UPPER_NAME@919..920 "B"
+          R_PAREN@920..921 ")"
+        WHITESPACE@921..922 " "
+        RET_TYPE@922..931
+          THIN_ARROW@922..924 "->"
+          WHITESPACE@924..925 " "
+          TUPLE_TYPE@925..931
+            L_PAREN@925..926 "("
+            TYPE_VAR@926..927
+              UPPER_NAME@926..927 "A"
+            COMMA@927..928 ","
+            WHITESPACE@928..929 " "
+            TYPE_VAR@929..930
+              UPPER_NAME@929..930 "B"
+            R_PAREN@930..931 ")"
+      NEWLINE@931..932 "\n"
+      R_BRACE@932..933 "}"
+  NEWLINE@933..934 "\n"

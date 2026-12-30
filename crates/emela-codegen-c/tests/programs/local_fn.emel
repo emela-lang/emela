@@ -71,7 +71,7 @@ fn greeting() -> String uses { Name } {
   # calls the local fn does (`[effect.with]`).
   with Alice {
     fn greet(suffix: String) -> String {
-      n = use Name
+      n <- Name
       "#{n.name()}#{suffix}"
     }
     inner = greet("!")
@@ -82,9 +82,9 @@ fn greeting() -> String uses { Name } {
 }
 
 fn caller_name() -> fn() -> String uses { Name } {
-  # Without a `with` around it, `use Name` takes the handler of the caller.
+  # Without a `with` around it, the effect alias takes the handler of the caller.
   fn who() -> String {
-    n = use Name
+    n <- Name
     n.name()
   }
   who
