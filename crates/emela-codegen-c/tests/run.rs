@@ -7,7 +7,8 @@
 //! The programs of `tests/programs` are built with ASan and UBSan when cc supports them. Their
 //! build without the sanitizers is `emela-driver`'s: `codegen_programs_run_the_same_on_js_and_c` of
 //! its `parity` tests builds each of them as `emela build` does, with the leak check. The other
-//! programs here are built both ways.
+//! programs here are built both ways, or only with the sanitizers when neither build is optimised
+//! (`EMELA_CC_ARGS=-O0`).
 //!
 //! The harness is libtest-mimic (`harness = false`), so each program is a test of its own: the
 //! test runner spreads them over the CPUs and over the CI shards, which one test that loops over

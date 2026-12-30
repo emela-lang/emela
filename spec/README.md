@@ -50,7 +50,7 @@ Besides its number, every section has a stable name: the `` `[effect.handler]` `
 - All text is normative unless it says otherwise. Informative text starts its section or paragraph with "Informative."
 - "Is a compile error" means the program is rejected at compile time. Abnormal termination at run time is written "is a defect".
 - Requirement keywords are used as described in [`glossary.md`](glossary.md). Statements that describe meaning are in the present tense and are normative without a keyword. Choices left to an implementation are marked "implementation-defined" (`[target.unspecified]`).
-- Code examples use the extension `.emel` and match the output of `emela fmt`.
+- Code examples use the extension `.emel` and match the output of `emela fmt`. Code written within a line of text is shortened: `;` stands for a line break between statements or declarations, although Emela has no semicolons (`[lex.source]`).
 
 ## The specification and the implementation
 
