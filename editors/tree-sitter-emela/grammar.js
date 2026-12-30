@@ -23,9 +23,9 @@ const PREC = {
 
 // The reserved words of [kw.reserved] that have syntax, with those of the experimental features:
 // the grammar does not know which features are enabled. `as` and the other words of [kw.future]
-// have none, so the grammar has no token for them. `provide` of the feature `dyn-handler`, which is
-// a name without it, is read as both (`provide_expression`, `_name`), and so is `scoped`, which is a
-// keyword only before `with` (`scoped_with_statement`).
+// have none, so the grammar has no token for them. `Self` is not here: see `typeName`. `provide`
+// of the feature `dyn-handler`, which is a name without it, is read as both (`provide_expression`,
+// `_name`), and so is `scoped`, which is a keyword only before `with` (`scoped_with_statement`).
 const RESERVED = [
   'fn', 'type', 'enum', 'error', 'const', 'trait', 'impl', 'effect', 'handler', 'layer', 'import',
   'pub', 'opaque', 'suspend',
@@ -49,6 +49,8 @@ module.exports = grammar({
     $._derive_continues,
     // A run of text among the children of markup ([grammar.markup]).
     $.markup_text,
+    // Never produced. It comes after `Self` where a type name is written (`typeName`).
+    $.unreserved_type_name,
     // Valid in every state only during error recovery.
     $._error_sentinel,
   ],
@@ -87,6 +89,14 @@ module.exports = grammar({
     type_identifier: _ => /[A-Z][A-Z0-9]*[a-z][A-Za-z0-9]*/,
     constant_identifier: _ => /[A-Z][A-Z0-9_]*/,
 
+    // `type_name` of the specification, without a field and in each field that has one. They are
+    // rules, because the parser inserts a missing token only at the end of one.
+    _type_name: $ => typeName($),
+    _type_name_as_name: $ => typeName($, 'name'),
+    _type_name_as_module: $ => typeName($, 'module'),
+    _type_name_as_member: $ => typeName($, 'member'),
+    _type_name_as_field: $ => typeName($, 'field'),
+
     // Modules and declarations ([grammar.decl]).
 
     import: $ => seq(
@@ -96,13 +106,13 @@ module.exports = grammar({
     ),
 
     module_path: $ => seq(
-      $.type_identifier,
-      repeat(seq('.', $.type_identifier)),
+      $._type_name,
+      repeat(seq('.', $._type_name)),
     ),
 
     import_list: $ => seq(
       '{',
-      commaSep(choice($.identifier, $.type_identifier, $.constant_identifier)),
+      commaSep(choice($.identifier, $._type_name, $.constant_identifier)),
       '}',
     ),
 
@@ -134,7 +144,7 @@ module.exports = grammar({
 
     // `@entry(Http.serve)`: the qualified name of a function.
     annotation_path: $ => seq(
-      repeat1(seq(field('module', $.type_identifier), '.')),
+      repeat1(seq($._type_name_as_module, '.')),
       field('name', $.identifier),
     ),
 
@@ -206,7 +216,7 @@ module.exports = grammar({
     type_parameters: $ => seq('[', commaSep1($.type_parameter), ']'),
 
     type_parameter: $ => seq(
-      field('name', choice($.constant_identifier, $.type_identifier)),
+      choice(field('name', $.constant_identifier), $._type_name_as_name),
       optional(seq(':', $._bounds)),
     ),
 
@@ -215,7 +225,7 @@ module.exports = grammar({
     type_declaration: $ => seq(
       optional($._modifiers),
       'type',
-      field('name', $.type_identifier),
+      $._type_name_as_name,
       optional(field('type_parameters', $.type_parameters)),
       optional(field('fields', $.field_list)),
       optional($.bound_clause),
@@ -225,7 +235,7 @@ module.exports = grammar({
     enum_declaration: $ => seq(
       optional($._modifiers),
       'enum',
-      field('name', $.type_identifier),
+      $._type_name_as_name,
       optional(field('type_parameters', $.type_parameters)),
       optional($.bound_clause),
       field('body', $.variant_list),
@@ -244,7 +254,7 @@ module.exports = grammar({
 
     variant: $ => seq(
       repeat($.annotation),
-      field('name', $.type_identifier),
+      $._type_name_as_name,
       optional(field('fields', choice($.field_list, $.tuple_field_list))),
     ),
 
@@ -253,7 +263,7 @@ module.exports = grammar({
     error_declaration: $ => seq(
       optional($._modifiers),
       'error',
-      field('name', $.type_identifier),
+      $._type_name_as_name,
       optional(field('fields', $.field_list)),
       optional($._derive),
     ),
@@ -289,7 +299,7 @@ module.exports = grammar({
     effect_declaration: $ => seq(
       optional($._modifiers),
       'effect',
-      field('name', $.type_identifier),
+      $._type_name_as_name,
       choice(
         seq(
           optional(field('type_parameters', $.type_parameters)),
@@ -319,14 +329,14 @@ module.exports = grammar({
       choice(
         seq(
           'handler',
-          field('name', $.type_identifier),
+          $._type_name_as_name,
           optional(field('parameters', $.parameters)),
           ':',
         ),
         seq(
           'dyn',
           'handler',
-          field('name', $.type_identifier),
+          $._type_name_as_name,
           field('parameters', $.parameters),
           '->',
         ),
@@ -348,7 +358,7 @@ module.exports = grammar({
 
     _plain_handler: $ => seq(
       'handler',
-      field('name', $.type_identifier),
+      $._type_name_as_name,
       optional(field('type_parameters', $.type_parameters)),
       optional(field('fields', $.field_list)),
       ':',
@@ -361,7 +371,7 @@ module.exports = grammar({
     _dyn_handler: $ => seq(
       'dyn',
       'handler',
-      field('name', $.type_identifier),
+      $._type_name_as_name,
       optional(field('type_parameters', $.type_parameters)),
       field('parameters', $.parameters),
       '->',
@@ -377,14 +387,14 @@ module.exports = grammar({
       $._plain_handler,
       seq(
         'handler',
-        field('name', $.type_identifier),
+        $._type_name_as_name,
         field('body', alias($._handler_item_list, $.declaration_list)),
       ),
       seq(
         optional('suspend'),
         'dyn',
         'handler',
-        field('name', $.type_identifier),
+        $._type_name_as_name,
         field('parameters', alias($._pattern_parameters, $.parameters)),
         field('body', $.block),
       ),
@@ -410,7 +420,7 @@ module.exports = grammar({
     layer_declaration: $ => seq(
       optional($._modifiers),
       'layer',
-      field('name', $.type_identifier),
+      $._type_name_as_name,
       optional(field('parameters', $.parameters)),
       field('body', $.supply_list),
     ),
@@ -435,14 +445,14 @@ module.exports = grammar({
     member_supply: $ => seq(
       field('capability', $.identifier),
       '.',
-      field('member', $.type_identifier),
+      $._type_name_as_member,
       field('arguments', $.arguments),
     ),
 
     trait_declaration: $ => seq(
       optional($._modifiers),
       'trait',
-      field('name', $.type_identifier),
+      $._type_name_as_name,
       optional(seq(':', $._bounds)),
       field('body', alias($._method_list, $.declaration_list)),
     ),
@@ -475,8 +485,8 @@ module.exports = grammar({
     ),
 
     type_reference: $ => prec.right(seq(
-      repeat(seq(field('module', $.type_identifier), '.')),
-      field('name', $.type_identifier),
+      repeat(seq($._type_name_as_module, '.')),
+      $._type_name_as_name,
     )),
 
     generic_type: $ => seq(
@@ -696,7 +706,7 @@ module.exports = grammar({
     field_expression: $ => prec(PREC.postfix, seq(
       field('value', $._expression),
       '.',
-      field('field', choice($.identifier, $.type_identifier)),
+      choice(field('field', $.identifier), $._type_name_as_field),
     )),
 
     // Postfix `!` and `?` / `?T?` (Experimental `option-error-operators`, [grammar.expr]). A line
@@ -735,6 +745,8 @@ module.exports = grammar({
       $._name,
       $.constant_identifier,
       $.type_identifier,
+      // `Self(n:)` in the init of a handler ([grammar.expr]).
+      alias('Self', $.type_identifier),
       $.self,
       $.wildcard,
       $.unit,
@@ -1059,4 +1071,26 @@ function commaSep(rule) {
  */
 function sep1Plus(rule) {
   return seq(rule, repeat(seq('+', rule)));
+}
+
+/**
+ * `type_name` of the specification: a type name other than the reserved word `Self`
+ * ([kw.reserved]), in the field `name` if it is given.
+ *
+ * `reserved` covers only the tokens that `word` matches, and the lexer reads `Self` as a
+ * `type_identifier` in a state without a token for it. So `Self` is a token wherever a type name
+ * is, and nothing can follow it there: the parser inserts the missing token, which is an error
+ * (`(MISSING unreserved_type_name)`), and goes on. That token is a visible node, because
+ * `tree-sitter parse` does not report a hidden one that is missing. `Self` as a value is in
+ * `_primary_expression`, and as a type it is `self_type`.
+ *
+ * @param {GrammarSymbols<string>} $
+ * @param {string} [name]
+ */
+function typeName($, name) {
+  const named = (/** @type {RuleOrLiteral} */ rule) => name ? field(name, rule) : rule;
+  return choice(
+    named($.type_identifier),
+    seq(named(alias('Self', $.type_identifier)), $.unreserved_type_name),
+  );
 }
