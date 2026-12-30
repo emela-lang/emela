@@ -1,0 +1,31 @@
+---
+source: crates/emela-types/tests/effects/sets.rs
+expression: "render_effects(&format!(r#\"{FUNCTION_STATE}\nfn both[T](x: T) -> () uses {{ State[String], State[T] }} {{\n  put(\"a\")\n  put(x)\n}}\n\nfn first[T](x: T, n: Int) -> () {{\n  put(|| both(x))\n  with State(|| ()) {{ second(x, n) }}\n}}\n\nfn second[T](x: T, n: Int) -> () {{\n  if n > 0 {{ put(|| first(x, n - 1)) }}\n}}\n\"#))"
+---
+read: fn() -> Int uses { Clock }
+put: ∀ A. fn(A) -> () uses { State[A] }
+both: ∀ T. fn(T) -> () uses { State[String], State[T] }
+first: ∀ T. fn(T, Int) -> () uses { State[fn() -> () uses { State[String], State[T] }] }
+second: ∀ T. fn(T, Int) -> () uses { State[fn() -> () uses { State[fn() -> () uses { State[String], State[T] }] }] }
+--- R
+{   clock <- Clock   clock.now() }: Clock
+clock.now(): Clock
+clock.now: Clock
+clock: Clock
+{   st <- State[A]   st.set(value) }: State['0]
+st.set(value): State['0]
+st.set: State['0]
+st: State['0]
+{   put("a")   put(x) }: { State[String], State['0] }
+put("a"): State[String]
+put(x): State['0]
+{   put(|| both(x))   with State(|| ()) { second(x, n) } }: State[fn() -> () uses { State[String], State['0] }]
+put(|| both(x)): State[fn() -> () uses { State[String], State['0] }]
+both(x): { State[String], State['0] }
+{ second(x, n) }: State[fn() -> () uses { State[fn() -> () uses { State['0], State[String] }] }]
+second(x, n): State[fn() -> () uses { State[fn() -> () uses { State['0], State[String] }] }]
+{   if n > 0 { put(|| first(x, n - 1)) } }: State[fn() -> () uses { State[fn() -> () uses { State[String], State['0] }] }]
+if n > 0 { put(|| first(x, n - 1)) }: State[fn() -> () uses { State[fn() -> () uses { State[String], State['0] }] }]
+{ put(|| first(x, n - 1)) }: State[fn() -> () uses { State[fn() -> () uses { State[String], State['0] }] }]
+put(|| first(x, n - 1)): State[fn() -> () uses { State[fn() -> () uses { State[String], State['0] }] }]
+first(x, n - 1): State[fn() -> () uses { State[String], State['0] }]

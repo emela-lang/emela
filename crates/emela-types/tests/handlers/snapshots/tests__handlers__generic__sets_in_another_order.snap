@@ -1,0 +1,49 @@
+---
+source: crates/emela-types/tests/handlers/generic.rs
+expression: "repo(r#\"\nfn count_first() -> () uses { State[Int], State[String] } { () }\n\nfn text_first() -> () uses { State[String], State[Int] } { () }\n\nfn put[A](value: A) -> () uses { State[A] } {\n  state <- State[A]\n  state.set(value)\n}\n\nfn both() {\n  put(count_first)\n  put(text_first)\n}\n\nfn provided() { with Pass { both() } }\n\"#)"
+---
+count_first: fn() -> () uses { State[Int], State[String] }
+text_first: fn() -> () uses { State[String], State[Int] }
+put: ∀ A. fn(A) -> () uses { State[A] }
+  value: '0
+both: fn() -> () uses { State[fn() -> () uses { State[Int], State[String] }] }
+provided: fn() -> () uses { State[fn() -> () uses { State[Int], State[String] }] }
+handler InMemoryRepo: use State[List[('0, '1)]]
+handler Constant: use {}
+handler Pass: use State['0]
+item Pass: [fn() -> () uses { State[Int], State[String] }]
+`Eq` UnusedDerive { trait_name: "Eq", ty: "UserId" }
+--- R
+{     st <- State[List[(K, V)]]     List.find(st.get(), |(k, _)| k == key) |> Option.map(|(_, v)| v)   }: State[List[('0, '1)]]
+List.find(st.get(), |(k, _)| k == key) |> Option.map(|(_, v)| v): State[List[('0, '1)]]
+List.find(st.get(), |(k, _)| k == key): State[List[('0, '1)]]
+st.get(): State[List[('0, '1)]]
+st.get: State[List[('0, '1)]]
+st: State[List[('0, '1)]]
+{     st <- State[List[(K, V)]]     st.update(|xs| [(key, value), ..xs])   }: State[List[('0, '1)]]
+st.update(|xs| [(key, value), ..xs]): State[List[('0, '1)]]
+st.update: State[List[('0, '1)]]
+st: State[List[('0, '1)]]
+{     state <- State[S]     state.get()   }: State['0]
+state.get(): State['0]
+state.get: State['0]
+state: State['0]
+{     state <- State[S]     state.set(value)   }: State['0]
+state.set(value): State['0]
+state.set: State['0]
+state: State['0]
+{     state <- State[S]     state.update(f)   }: State['0]
+state.update(f): State['0]
+state.update: State['0]
+state: State['0]
+{   state <- State[A]   state.set(value) }: State['0]
+state.set(value): State['0]
+state.set: State['0]
+state: State['0]
+{   put(count_first)   put(text_first) }: State[fn() -> () uses { State[Int], State[String] }]
+put(count_first): State[fn() -> () uses { State[Int], State[String] }]
+put(text_first): State[fn() -> () uses { State[String], State[Int] }]
+{ with Pass { both() } }: State[fn() -> () uses { State[Int], State[String] }]
+with Pass { both() }: State[fn() -> () uses { State[Int], State[String] }]
+{ both() }: State[fn() -> () uses { State[Int], State[String] }]
+both(): State[fn() -> () uses { State[Int], State[String] }]
