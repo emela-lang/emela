@@ -746,6 +746,8 @@ pub enum InnerHandlerMismatch {
 pub struct UsedByName {
     pub part: HandlerBodyPart,
     pub effects: Vec<SmolStr>,
+    /// The first of `effects` with its type arguments, as the help writes it in a with.
+    pub provide: SmolStr,
     /// The top-level handler.
     pub handler: SmolStr,
     /// Whether the top-level handler is a `dyn handler`.

@@ -2051,7 +2051,7 @@ impl Diagnostic {
             Diagnostic::error(message).with_code(code::UNDECLARED_EFFECTS)
         };
         let handler = &used.handler;
-        let effect = used.effects.first().map_or("", |e| e.as_str());
+        let effect = &used.provide;
         let item = format!("`with x = {effect} {{ provide {{ ... }} }}`");
         let out = out.with_note(DYN_HANDLER_NOTE).with_help(if used.is_dyn {
             format!("bind it in `{handler}` before its `provide`: {item}")
