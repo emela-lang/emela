@@ -75,6 +75,15 @@ type Connection
 An `@external type` is an opaque type that represents a host object. It has no fields (`[kw.annotation]`), and the annotation takes no arguments. Emela can only pass its values around.
 
 - Writing an argument list on the annotation of an `@external type` is E1301, even an empty `()`. Two `@external` without arguments on the same type give no diagnostic.
+- An `@external type` cannot have a `uses` clause (E5007): the host makes its values, so they do not record a capability (`[type.rules]`). A capability-bound type is therefore never a boundary type (`[ext.boundary]`). To bind a resource of the host to a capability, wrap the host type in a capability-bound type. With `opaque`, other modules cannot take the host value out of it (E2105):
+
+  ```emel
+  @external
+  type RawHandle
+
+  pub opaque type Handle(raw: RawHandle) uses Files
+  ```
+
 - On the native target, a value of an `@external type` is a host pointer (`void *`). Emela neither frees nor inspects this value. Resources are freed from the release of a handler, by calling an external function that frees them (14.6).
 
 ## 12.4 Boundary types `[ext.boundary]`

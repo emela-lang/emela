@@ -39,7 +39,7 @@ pub effect Tasks[E, R] {
 }
 
 ## A task started by Tasks. It lives only while the capability does (9.4)
-@external
+@intrinsic
 pub type Task[A] uses Tasks
 
 ## Provides Tasks. Its release interrupts the tasks left and waits until they have unwound
