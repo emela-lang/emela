@@ -2390,6 +2390,58 @@ impl BodyInfer<'_> {
         for (cap, span) in std::mem::take(&mut self.leaving) {
             self.push_leak(&cap, span);
         }
+        self.check_provided_results();
+    }
+
+    /// The result type of a function passed to a parameter cannot have the name of an effect that
+    /// the callee provides to it by name (`[effect.escape]`). The callee does so when the
+    /// parameter writes the effect out and the callee's own R does not have it, which is known
+    /// only once the sets are solved for a callee whose R is inferred.
+    fn check_provided_results(&mut self) {
+        for p in std::mem::take(&mut self.provisions) {
+            let own = self.ctx.resolve_row(&p.own);
+            let mut provided = p.written;
+            provided
+                .retain(|t| !(own.effect_tags()).any(|o| self.ctx.tag_inclusions(t, o).is_some()));
+            if provided.is_empty() {
+                continue;
+            }
+            let Some(ty) = self.exprs.get(p.arg).cloned() else {
+                continue;
+            };
+            let Ty::Fn(f) = self.ctx.resolve(&ty) else {
+                continue;
+            };
+            let mut found = Vec::new();
+            caps_of(&f.ret, &mut found);
+            let program = self.program;
+            let span = match &program.exprs[p.arg].kind {
+                ExprKind::Lambda { body, .. } => tail_span(program, *body),
+                _ => tail_span(program, p.arg),
+            };
+            for t in provided {
+                // The type records the name of the effect, whatever provided it: a `with` around
+                // the call ([`CapId::Named`]), the caller of this function, or the callee.
+                let named = found.iter().any(|e| match e {
+                    RowElem::Tag(n) => n.def == t.def,
+                    RowElem::Cap(c) => {
+                        matches!(c.id, CapId::Named { effect, .. } if effect == t.def)
+                    }
+                    _ => false,
+                });
+                if named {
+                    let cap = CapElem {
+                        id: CapId::Named {
+                            provider: p.arg,
+                            effect: t.def,
+                        },
+                        name: program.defs[t.def].name.clone(),
+                        tag: t,
+                    };
+                    self.push_leak(&cap, Some(span));
+                }
+            }
+        }
     }
 
     /// E4405 for each function that was placed at a quantified function type, where it receives a

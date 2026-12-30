@@ -1,13 +1,14 @@
 //! Calls of functions, constructors and capability operations.
 
-use emela_resolve::hir::{Arg, DefId, ExprId, ExprKind, LocalKind, Program, Res, Span};
+use emela_resolve::hir::{Arg, DefId, DefKind, ExprId, ExprKind, LocalKind, Program, Res, Span};
 use smol_str::SmolStr;
 
+use super::args::Callee;
 use super::{BodyInfer, fn_parts, methods};
 use crate::FnTy;
 use crate::decl::signature::param_labels;
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
-use crate::ty::{Row, Ty};
+use crate::ty::{Row, RowElem, Ty};
 
 impl BodyInfer<'_> {
     /// Reorders the arguments by parameter position, then checks types (spec 6.2). `expr` is
@@ -136,7 +137,14 @@ impl BodyInfer<'_> {
             }
         };
 
-        self.callee_uses = Some(f.uses.clone());
+        let callee_def = match program.exprs[callee].kind {
+            ExprKind::Path(Res::Def(def)) => Some(def),
+            _ => through_cap,
+        };
+        self.callee = Some(match callee_def {
+            Some(def) => self.called_def(def, &f.uses),
+            None => self.called_value(callee, &f.uses),
+        });
         let defaults = match program.exprs[callee].kind {
             ExprKind::Path(Res::Def(def)) => default_indices(program, def),
             _ => Vec::new(),
@@ -145,6 +153,42 @@ impl BodyInfer<'_> {
         self.calls.insert(expr, slots);
 
         f.ret
+    }
+
+    /// The definition `def` as the function being called, whose R at the call is `uses`.
+    pub(super) fn called_def(&self, def: DefId, uses: &Row) -> Callee {
+        let kind = self.program.defs[def].kind;
+        let own = match kind {
+            DefKind::Ctor | DefKind::Error | DefKind::Member => None,
+            _ if self.sigs.get(def).is_none() => Some(uses.clone()),
+            _ => Some(without_vars(uses)),
+        };
+        Callee {
+            uses: uses.clone(),
+            own,
+            op: (kind == DefKind::Op).then_some(def),
+        }
+    }
+
+    /// The function value `callee` as the function being called. The R of a local fn may be
+    /// written; that of any other value is known once the sets are solved.
+    fn called_value(&self, callee: ExprId, uses: &Row) -> Callee {
+        let written = match self.program.exprs[callee].kind {
+            ExprKind::Path(Res::Local(local)) => {
+                (self.local_fns.get(local)).is_some_and(|f| f.uses_written)
+            }
+            _ => false,
+        };
+        let own = if written {
+            without_vars(uses)
+        } else {
+            uses.clone()
+        };
+        Callee {
+            uses: uses.clone(),
+            own: Some(own),
+            op: None,
+        }
     }
 
     /// The type `ty` of `callee`, resolved. A function of a quantified type takes the sets of its
@@ -216,6 +260,12 @@ impl BodyInfer<'_> {
             });
         }
     }
+}
+
+/// `row` without its set variables.
+fn without_vars(row: &Row) -> Row {
+    let elems = row.elems().iter();
+    Row::from_elems(elems.filter(|e| !matches!(e, RowElem::Var(_))).cloned())
 }
 
 /// The indices of the parameters of `def` that have a default value (`[fn.args]`).

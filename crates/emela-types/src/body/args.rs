@@ -1,14 +1,53 @@
 //! Arguments: matched to the parameters by position and label, and checked against their types,
 //! capability arguments included.
 
-use emela_resolve::hir::{Arg, ExprId, ExprKind, Label, Res, Span};
+use emela_resolve::hir::{Arg, DefId, ExprId, ExprKind, Label, Res, Span};
 use smol_str::SmolStr;
 
 use super::{Assigned, BodyInfer};
+use crate::FnTy;
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::ty::{CapElem, CapId, Row, RowElem, Tag, Ty};
 
+/// An argument passed to a parameter whose function type writes effects out in its R
+/// (`[effect.escape]`).
+pub(super) struct Provision {
+    pub(super) arg: ExprId,
+    /// The effects written out.
+    pub(super) written: Vec<Tag>,
+    /// The R of the callee ([`Callee::own`]).
+    pub(super) own: Row,
+}
+
+/// The function being called, for the arguments checked next ([`BodyInfer::check_args`]).
+pub(super) struct Callee {
+    /// Its R at the call.
+    pub(super) uses: Row,
+    /// Its own R, which tells the effects that it does not provide. The effects that a set type
+    /// parameter stands for at the call are not in it, so a declared R is without its variables; an
+    /// inferred one is known once the sets are solved. `None` when the callee runs none of its
+    /// arguments: a constructor only holds them, and a handler member is opened.
+    pub(super) own: Option<Row>,
+    /// The operation called. The type arguments of its effect can bring effects into the types of
+    /// its parameters (`Tasks[{}, { Files }]`), and those are not written out there.
+    pub(super) op: Option<DefId>,
+}
+
 impl BodyInfer<'_> {
+    /// The effects that the function type `f` of the `index`-th parameter of `callee` writes out
+    /// in its R.
+    fn written_effects(&self, callee: &Callee, index: usize, f: &FnTy) -> Vec<Tag> {
+        let declared = callee.op.and_then(|op| self.sigs.get(op));
+        let is_written = |t: &Tag| match declared.map(|sig| &sig.scheme.ty) {
+            Some(Ty::Fn(op)) => match op.params.get(index) {
+                Some(Ty::Fn(p)) => p.uses.tags().any(|d| d.def == t.def),
+                _ => false,
+            },
+            _ => true,
+        };
+        f.uses.tags().filter(|t| is_written(t)).cloned().collect()
+    }
+
     /// Assigns `args` to the parameters `params` ([`Self::assign_args`]), reports a wrong number
     /// of them at `span` (E3101), checks each argument against its parameter's type and infers
     /// the extra ones (spec 6.2). `defaults` are the indices of the `params` that have a default
@@ -80,23 +119,31 @@ impl BodyInfer<'_> {
                 kind,
             });
         }
-        let own = self.callee_uses.take();
-        for (slot, param_ty) in assigned.slots.iter().zip(params) {
+        let callee = self.callee.take();
+        for (index, (slot, param_ty)) in assigned.slots.iter().zip(params).enumerate() {
             if let Some(arg) = slot {
                 // A function whose parameter's R writes out an effect that its own R does not
                 // have provides that effect by name to the argument (`[effect.escape]`).
-                if let Some(own) = &own
-                    && matches!(self.program.exprs[*arg].kind, ExprKind::Lambda { .. })
-                    && let Ty::Fn(f) = &*self.ctx.shallow_resolve(param_ty)
+                if let Some(callee) = &callee
+                    && let Ty::Fn(f) = self.ctx.shallow_resolved(param_ty.clone())
                 {
-                    let provided: Vec<Tag> = f
-                        .uses
-                        .effect_tags()
-                        .filter(|t| !own.effect_tags().any(|o| o.def == t.def))
-                        .cloned()
-                        .collect();
-                    if !provided.is_empty() {
-                        self.provided_to_lambda = Some(provided);
+                    let written = self.written_effects(callee, index, &f);
+                    if matches!(self.program.exprs[*arg].kind, ExprKind::Lambda { .. }) {
+                        let own = |t: &Tag| callee.uses.effect_tags().any(|o| o.def == t.def);
+                        let provided: Vec<Tag> =
+                            written.iter().filter(|t| !own(t)).cloned().collect();
+                        if !provided.is_empty() {
+                            self.provided_to_lambda = Some(provided);
+                        }
+                    }
+                    if let Some(own) = &callee.own
+                        && !written.is_empty()
+                    {
+                        self.provisions.push(Provision {
+                            arg: *arg,
+                            written,
+                            own: own.clone(),
+                        });
                     }
                 }
                 if let Ty::Cap(wanted, _) = &*self.ctx.shallow_resolve(param_ty) {

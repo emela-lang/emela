@@ -1,0 +1,71 @@
+---
+source: crates/emela-types/tests/capabilities.rs
+expression: "render_bodies(&format!(\"{FILES}{}\",\nr#\"\ntype Runner(n: Int)\n\nfn run[A, R](r: Runner, job: fn() -> A uses { Files, R }) -> A uses { R } {\n  _ = r\n  with FakeFiles(n: 2) { job() }\n}\n\nfn called_in_a_closure() {\n  _ = go(|| opened())\n  ()\n}\n\nfn top_level_fn() {\n  _ = go(opened)\n  ()\n}\n\nfn bound_closure() {\n  f = || opened()\n  _ = go(f)\n  ()\n}\n\nfn effect_alias() {\n  _ = go(|| {\n    fs <- Files\n    fs.open()\n  })\n  ()\n}\n\nfn operation() uses { Files } {\n  fs <- Files\n  f = fs.open\n  _ = go(f)\n  ()\n}\n\nfn local_fn() {\n  fn f() -> Handle uses { Files } { opened() }\n  _ = go(f)\n  ()\n}\n\nfn method_call() {\n  _ = Runner(1).run(opened)\n  ()\n}\n\nfn piped() {\n  _ = opened |> go\n  _ = opened |> go()\n  ()\n}\n\nfn labelled() {\n  _ = go(job: opened)\n  ()\n}\n\nfn in_branches(b: Bool) {\n  f = || opened()\n  _ = go(if b { opened } else { f })\n  ()\n}\n\nfn in_an_option() {\n  f = || Some(opened())\n  _ = go(f)\n  ()\n}\n\nfn in_a_type() {\n  f = || Pair(left: opened(), right: 1)\n  _ = go(f)\n  ()\n}\n\nfn in_a_function_type() {\n  f = || opened\n  _ = go(f)\n  ()\n}\n\nfn inside_another_provider() {\n  with FakeFiles(n: 1) {\n    f = opened\n    _ = go(opened)\n    _ = go(f)\n    _ = go(|| f())\n    ()\n  }\n}\n\nfn made_outside_the_call() uses { Files } {\n  h = opened()\n  _ = go(|| h)\n  with FakeFiles(n: 1) {\n    k = opened()\n    f = || k\n    _ = go(f)\n    ()\n  }\n}\n\nfn local_provider() {\n  fn give(job: fn() -> Handle uses { Files }) -> Int uses {} {\n    with FakeFiles(n: 2) {\n      Handle(id:) = job()\n      id\n    }\n  }\n  _ = give(opened)\n  ()\n}\n\ntype Seen(n: Int) uses State\n\nfn seen() -> Seen uses { State[Int] } { panic(\"no\") }\n\nfn state_run() {\n  _ = State.run(1, seen)\n  ()\n}\n\ntype Job(n: Int) uses Spawn\n\nfn job() -> Job uses { Spawn[{}, {}] } { panic(\"no\") }\n\nfn launch[A](app: fn() -> A uses { Spawn[{}, {}] }) -> A uses {} { panic(\"no\") }\n\nfn background() {\n  _ = launch(job)\n  ()\n}\n\"#))"
+---
+opened: fn() -> Handle uses { Files }
+count: fn() -> Int uses { Files }
+  id: Int
+go: ∀ A, R, E(job). fn(fn() -> A fails E(job) uses { Files, R }) -> A fails E(job) uses { R }
+  job: fn() -> '0 fails '2 uses { Files, '1 }
+run: ∀ A, R, E(job). fn(Runner, fn() -> A fails E(job) uses { Files, R }) -> A fails E(job) uses { R }
+  r: Runner
+  job: fn() -> '0 fails '2 uses { Files, '1 }
+called_in_a_closure: fn() -> ()
+top_level_fn: fn() -> ()
+bound_closure: fn() -> ()
+  f: fn() -> Handle uses { Files }
+effect_alias: fn() -> ()
+operation: fn() -> () uses { Files }
+  f: fn() -> Handle uses { Files }
+local_fn: fn() -> ()
+  f: fn() -> Handle uses { Files }
+method_call: fn() -> ()
+piped: fn() -> ()
+labelled: fn() -> ()
+in_branches: fn(Bool) -> ()
+  b: Bool
+  f: fn() -> Handle uses { Files }
+in_an_option: fn() -> ()
+  f: fn() -> Option[Handle] uses { Files }
+in_a_type: fn() -> ()
+  f: fn() -> Pair[Handle] uses { Files }
+in_a_function_type: fn() -> ()
+  f: fn() -> fn() -> Handle uses { Files }
+inside_another_provider: fn() -> ()
+  f: fn() -> Handle uses { Files }
+made_outside_the_call: fn() -> () uses { Files }
+  h: Handle
+  k: Handle
+  f: fn() -> Handle uses { Files }
+local_provider: fn() -> () uses { Files }
+  give: fn(fn() -> Handle fails {} uses { Files }) -> Int uses { Files }
+  job: fn() -> Handle uses { Files }
+  id: Int
+seen: fn() -> Seen uses { State[Int] }
+state_run: fn() -> ()
+job: fn() -> Job uses { Spawn[{}, {}] }
+launch: ∀ A, E(app). fn(fn() -> A fails E(app) uses { Spawn[{}, {}] }) -> A fails E(app)
+  app: fn() -> '0 fails '1 uses { Spawn[{}, {}] }
+background: fn() -> ()
+`opened()` CapabilityLeak { cap: "Files", from: Call("Main.go"), made_at: Some(Span { module: Idx::<ModuleData>(0), range: 871..882 }) }
+`opened` CapabilityLeak { cap: "Files", from: Call("Main.go"), made_at: Some(Span { module: Idx::<ModuleData>(0), range: 921..927 }) }
+`f` CapabilityLeak { cap: "Files", from: Call("Main.go"), made_at: Some(Span { module: Idx::<ModuleData>(0), range: 985..986 }) }
+`fs.open()` CapabilityLeak { cap: "Files", from: Call("Main.go"), made_at: Some(Span { module: Idx::<ModuleData>(0), range: 1025..1063 }) }
+`f` CapabilityLeak { cap: "Files", from: Call("Main.go"), made_at: Some(Span { module: Idx::<ModuleData>(0), range: 1142..1143 }) }
+`f` CapabilityLeak { cap: "Files", from: Call("Main.go"), made_at: Some(Span { module: Idx::<ModuleData>(0), range: 1225..1226 }) }
+`opened` CapabilityLeak { cap: "Files", from: Call("the function"), made_at: Some(Span { module: Idx::<ModuleData>(0), range: 1275..1281 }) }
+`opened` CapabilityLeak { cap: "Files", from: Call("Main.go"), made_at: Some(Span { module: Idx::<ModuleData>(0), range: 1310..1316 }) }
+`opened` CapabilityLeak { cap: "Files", from: Call("Main.go"), made_at: Some(Span { module: Idx::<ModuleData>(0), range: 1329..1335 }) }
+`opened` CapabilityLeak { cap: "Files", from: Call("Main.go"), made_at: Some(Span { module: Idx::<ModuleData>(0), range: 1382..1388 }) }
+`if b { opened } else { f }` CapabilityLeak { cap: "Files", from: Call("Main.go"), made_at: Some(Span { module: Idx::<ModuleData>(0), range: 1451..1477 }) }
+`f` CapabilityLeak { cap: "Files", from: Call("Main.go"), made_at: Some(Span { module: Idx::<ModuleData>(0), range: 1540..1541 }) }
+`f` CapabilityLeak { cap: "Files", from: Call("Main.go"), made_at: Some(Span { module: Idx::<ModuleData>(0), range: 1617..1618 }) }
+`f` CapabilityLeak { cap: "Files", from: Call("Main.go"), made_at: Some(Span { module: Idx::<ModuleData>(0), range: 1679..1680 }) }
+`opened` CapabilityLeak { cap: "Files", from: Call("Main.go"), made_at: Some(Span { module: Idx::<ModuleData>(0), range: 1772..1778 }) }
+`f` CapabilityLeak { cap: "Files", from: Call("Main.go"), made_at: Some(Span { module: Idx::<ModuleData>(0), range: 1791..1792 }) }
+`f()` CapabilityLeak { cap: "Files", from: Call("Main.go"), made_at: Some(Span { module: Idx::<ModuleData>(0), range: 1805..1811 }) }
+`h` CapabilityLeak { cap: "Files", from: Call("Main.go"), made_at: Some(Span { module: Idx::<ModuleData>(0), range: 1895..1899 }) }
+`f` CapabilityLeak { cap: "Files", from: Call("Main.go"), made_at: Some(Span { module: Idx::<ModuleData>(0), range: 1967..1968 }) }
+`opened` CapabilityLeak { cap: "Files", from: Call("the function"), made_at: Some(Span { module: Idx::<ModuleData>(0), range: 2152..2158 }) }
+`seen` CapabilityLeak { cap: "State", from: Call("State.run"), made_at: Some(Span { module: Idx::<ModuleData>(0), range: 2289..2293 }) }
+`job` CapabilityLeak { cap: "Spawn", from: Call("Main.launch"), made_at: Some(Span { module: Idx::<ModuleData>(0), range: 2501..2504 }) }
