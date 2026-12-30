@@ -649,6 +649,13 @@ pub const OPTION_SOME: usize = 0;
 pub const OPTION_NONE: usize = 1;
 
 impl EnumDef {
+    /// Whether the values have a field that is written in place ([`VariantDef::mutable`]). Such a
+    /// value is one object that every reference sees change, so a backend must not copy it (hold it
+    /// by value, or store it inline in an array) or share it (as static data).
+    pub fn is_mutable(&self) -> bool {
+        self.variants.iter().any(|v| !v.mutable.is_empty())
+    }
+
     /// How the debug display shows every value of an [`external`](Self::external) type
     /// (`[trait.builtin]`): `<external Name>` for a host value, and `<task>` for a `Std.Task.Task`,
     /// the only one with a constructor. `None` for other types.
@@ -686,6 +693,9 @@ pub struct VariantDef {
     /// Field types, in `fields` order. Used to build show functions (the stand-in for Show) from
     /// types.
     pub tys: Vec<TypeId>,
+    /// The fields that are written in place (`Builtin::FieldSet`), by index. Empty in the Core IR:
+    /// the low IR makes them out of fields that are cells (`emela_lir::opt::cell_fields`).
+    pub mutable: Vec<usize>,
 }
 
 impl VariantDef {
@@ -694,6 +704,7 @@ impl VariantDef {
             name: name.to_owned(),
             fields: VariantFields::Unit,
             tys: Vec::new(),
+            mutable: Vec::new(),
         }
     }
 
@@ -702,6 +713,7 @@ impl VariantDef {
             name: name.to_owned(),
             fields: VariantFields::Positional(tys.len()),
             tys,
+            mutable: Vec::new(),
         }
     }
 
@@ -711,6 +723,7 @@ impl VariantDef {
             name: name.to_owned(),
             fields: VariantFields::Named(names),
             tys,
+            mutable: Vec::new(),
         }
     }
 }

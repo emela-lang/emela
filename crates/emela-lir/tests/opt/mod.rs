@@ -2,6 +2,7 @@
 
 mod array_loops;
 mod borrow_call;
+mod cell_fields;
 mod closure_sra;
 mod dce;
 mod devirt;
@@ -13,3 +14,4 @@ mod rc_join;
 mod reuse;
 mod sra;
 mod sra_records;
+mod tail_suspend;

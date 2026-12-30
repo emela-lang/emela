@@ -120,6 +120,7 @@ impl<'a> Lowerer<'a> {
             name: self.hir.defs[ctor].name.to_string(),
             fields,
             tys,
+            mutable: Vec::new(),
         }
     }
 

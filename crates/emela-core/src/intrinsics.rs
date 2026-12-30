@@ -281,6 +281,13 @@ pub enum Builtin {
     /// `$Bytes.load_unchecked(b, index)`: the byte at `index`, in `0..=255`. Only the low IR makes
     /// it (`emela_lir::opt::array_loops`), where it has proved that `0 <= index < Bytes.size(b)`.
     BytesLoadUnchecked,
+    /// The content of the field with this index of a record, where the field was a cell. Made only in
+    /// the low IR (`emela_lir::opt::cell_fields`). Like [`Builtin::CellGet`], it reads what the field
+    /// holds now, so it does not move across a [`Builtin::FieldSet`]. The arguments are the record.
+    FieldGet(u16),
+    /// Replaces the content of such a field. The arguments are the record and the content, and the
+    /// value is `()`. Made only in the low IR.
+    FieldSet(u16),
     /// `$Int.parse_i64(s)`: parses a decimal `Int` into an `Int64`, returning `i64::MIN` on
     /// invalid/out-of-range input without heap-allocating `Option[Int]`. Only the low IR makes it.
     IntParseI64,
@@ -729,6 +736,16 @@ impl Builtin {
             Builtin::BytesLoadUnchecked => {
                 info(Some("$Bytes"), "load_unchecked", &[Bytes, Int], Int)
             }
+            Builtin::FieldGet(_) => BuiltinInfo {
+                pure: false,
+                ty_params: 2,
+                ..info(Some("$Field"), "get", &[Param(0)], Param(1))
+            },
+            Builtin::FieldSet(_) => BuiltinInfo {
+                pure: false,
+                ty_params: 2,
+                ..info(Some("$Field"), "set", &[Param(0), Param(1)], Unit)
+            },
             Builtin::IntParseI64 => info(Some("$Int"), "parse_i64", &[String], Int64),
         }
     }

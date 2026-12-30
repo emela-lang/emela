@@ -114,7 +114,7 @@ fn read(stmt: &Stmt) -> Option<(VarId, usize, Option<VarId>)> {
 }
 
 /// Applies `use_` to the variables the statement itself uses, not those of the sequences in it.
-fn stmt_uses(stmt: &Stmt, mut use_: impl FnMut(VarId)) {
+pub(super) fn stmt_uses(stmt: &Stmt, mut use_: impl FnMut(VarId)) {
     match stmt {
         Stmt::Let { value, .. } => value.for_each_var(use_),
         Stmt::If { cond, .. } => operand_uses([cond], use_),
@@ -128,7 +128,7 @@ fn stmt_uses(stmt: &Stmt, mut use_: impl FnMut(VarId)) {
     }
 }
 
-fn term_uses(term: &Term, use_: impl FnMut(VarId)) {
+pub(super) fn term_uses(term: &Term, use_: impl FnMut(VarId)) {
     match term {
         Term::Yield(v) | Term::Return(v) | Term::Break { value: v, .. } => operand_uses(v, use_),
         Term::Fail(v) | Term::Defect(v, _) => operand_uses([v], use_),

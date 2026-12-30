@@ -272,6 +272,8 @@ pub fn builtin_may_defect(op: Builtin) -> bool {
         | Builtin::CellNew
         | Builtin::CellGet
         | Builtin::CellSet
+        | Builtin::FieldGet(_)
+        | Builtin::FieldSet(_)
         | Builtin::ShowNested
         | Builtin::ShowString
         | Builtin::DebugPrint => false,

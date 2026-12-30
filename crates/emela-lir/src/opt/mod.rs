@@ -36,6 +36,7 @@
 //! | [`analysis`] (`escape`, `liveness`, `borrow`, `ownership`) | — | every stage | `escape` and its parameter summary implemented (B3/PR-022); the others answer `Unknown` until B4/PR-023 and B6/PR-024 |
 //! | [`array_loops`] | [`Stats::array_loops`], [`Stats::array_fills`], [`Stats::array_loop_deopts`] | [`run_flow`] | the turns of a loop over arrays whose tests are known to hold run in a loop without them; `$Array.map_range` becomes a loop. [`LirRules::array_loops`], on by default |
 //! | borrow inference | [`Stats::borrow_functions`], [`Stats::borrow_params`], [`Stats::borrow_args`] | between `state_machines` and `insert_rc` | [`LirRules::borrow`], on by default (C2/PR-026). Not a rewrite: it writes the calling convention reference counting follows |
+//! | [`cell_fields`] | [`Stats::cell_fields`] | [`run_mid`] | a cell that is a field of a record is stored in the record. [`LirRules::cell_fields`], on by default |
 //! | [`sra`] | [`Stats::sra_tuples`], [`Stats::sra_records`] | [`run_mid`] | tuples, and records with [`LirRules::sra_records`] (C5/PR-043), on by default |
 //! | [`devirt`] | [`Stats::devirt`] | [`run_mid`] | closure records only called in their function (E5/PR-037), on by default |
 //! | [`closure_sra`] | [`Stats::sra_closures`] | [`run_mid`] | scalar captures of a closure record that E5 made direct, behind [`LirRules::sra_closures`], on by default (C5/PR-043) |
@@ -45,6 +46,7 @@
 //! | reuse / FBIP ([`defer`], [`reuse`]) | [`Stats::reuse`], [`Stats::unpacked`], [`Stats::rc_deferred`] | [`run_heap`] | the slots a `match` binds are moved out of a value held once, and its cell is written again by a constructor of the same size. [`LirRules::reuse`], on by default (C4) |
 //! | [`dce`] | [`Stats::dce`] | [`run_heap`] | dead pure `let`s with scalar destinations, on by default (C7/PR-028) |
 //! | [`switch`] | [`Stats::switch_cases_merged`], [`Stats::switch_direct`] | [`run_heap`] | canonical switch cases, shared bodies and direct bodies behind [`LirRules::switch`], on by default (E4) |
+//! | [`tail_suspend`] | [`Stats::tail_suspends`] | [`run_heap`] | a wait after which the function only returns pushes no frame. [`LirRules::tail_suspend`], on by default |
 //! | [`frame_prune`] | — | — | read-only analysis (C7/PR-028): the corpus has no stale saved slot, so no pass prunes a frame |
 //! | reachability pruning | — | after [`run_heap`], in the backends | remove functions that [`crate::analysis::reach`] neither calls nor references, behind [`LirRules::prune`]; off by default (E3) |
 //!
@@ -96,6 +98,7 @@
 pub mod analysis;
 mod array_loops;
 pub(crate) mod borrow_signature;
+pub mod cell_fields;
 mod cell_sra;
 pub mod closure_sra;
 pub mod dce;
@@ -111,6 +114,7 @@ mod rc;
 pub mod reuse;
 mod sra;
 pub mod switch;
+pub mod tail_suspend;
 
 #[cfg(test)]
 use std::cell::RefCell;
@@ -131,6 +135,8 @@ pub struct Stats {
     /// Loops over arrays that [`array_loops`] left alone, one per loop that reads or writes an
     /// array itself.
     pub array_loop_deopts: u32,
+    /// Fields of records that hold the content of their cell ([`cell_fields`]), one per field.
+    pub cell_fields: u32,
     /// Non-escaping tuples replaced by their fields (SRA).
     pub sra_tuples: u32,
     /// Non-escaping records replaced by their fields (SRA, C5/PR-043).
@@ -195,6 +201,9 @@ pub struct Stats {
     pub unpacked: u32,
     /// `dup`/`drop` pairs of a view that disappeared when [`defer`] moved the `dup` down.
     pub rc_deferred: u32,
+    /// Suspension points that push no frame, because the function only returns after them
+    /// ([`tail_suspend`]).
+    pub tail_suspends: u32,
 }
 
 impl Stats {
@@ -203,6 +212,7 @@ impl Stats {
         self.array_loops += other.array_loops;
         self.array_fills += other.array_fills;
         self.array_loop_deopts += other.array_loop_deopts;
+        self.cell_fields += other.cell_fields;
         self.sra_tuples += other.sra_tuples;
         self.sra_records += other.sra_records;
         self.sra_deopts += other.sra_deopts;
@@ -228,6 +238,7 @@ impl Stats {
         self.reuse += other.reuse;
         self.unpacked += other.unpacked;
         self.rc_deferred += other.rc_deferred;
+        self.tail_suspends += other.tail_suspends;
     }
 }
 
@@ -242,6 +253,9 @@ pub struct LirRules {
     /// without them, and `$Array.map_range` of a function written in place becomes a loop
     /// ([`array_loops`]). On by default.
     pub array_loops: bool,
+    /// Cells that are fields of a record at [`run_mid`]: the field holds the content, and the cell is
+    /// not made ([`cell_fields`]). On by default.
+    pub cell_fields: bool,
     /// SRA at [`run_mid`]: non-escaping tuples replaced by their fields.
     pub sra: bool,
     /// SRA of records at [`run_mid`]: a non-escaping record is replaced by its fields (C5/PR-043).
@@ -301,6 +315,9 @@ pub struct LirRules {
     /// dispatch whose arms are all that one body, so it preserves behaviour and makes the emitted
     /// C and WASM smaller. This is the canonical form both backends read.
     pub switch: bool,
+    /// Suspension points in tail position push no frame at [`run_heap`] ([`tail_suspend`]). On by
+    /// default.
+    pub tail_suspend: bool,
     /// Function pruning in the backends (E3/PR-039): after the Heap IR, remove every function
     /// that reachability neither calls nor references, and remap the [`FnId`](crate::ir::FnId)s of
     /// the module and the entry roots (`crate::analysis::reach::prune_functions`). Off by default:
@@ -316,6 +333,7 @@ impl LirRules {
     pub const fn all() -> Self {
         Self {
             array_loops: true,
+            cell_fields: true,
             sra: true,
             sra_records: true,
             devirt: true,
@@ -328,6 +346,7 @@ impl LirRules {
             borrow: true,
             reuse: true,
             switch: true,
+            tail_suspend: true,
             prune: true,
         }
     }
@@ -336,6 +355,7 @@ impl LirRules {
     pub const fn none() -> Self {
         Self {
             array_loops: false,
+            cell_fields: false,
             sra: false,
             sra_records: false,
             devirt: false,
@@ -348,6 +368,7 @@ impl LirRules {
             borrow: false,
             reuse: false,
             switch: false,
+            tail_suspend: false,
             prune: false,
         }
     }
@@ -370,6 +391,7 @@ impl Default for LirRules {
     fn default() -> Self {
         Self {
             array_loops: true,
+            cell_fields: true,
             sra: true,
             sra_records: true,
             devirt: true,
@@ -382,6 +404,7 @@ impl Default for LirRules {
             borrow: true,
             reuse: true,
             switch: true,
+            tail_suspend: true,
             prune: false,
         }
     }
@@ -500,6 +523,9 @@ pub fn run_mid_with(m: &mut Module, options: Options) -> Stats {
     #[cfg(test)]
     observe_mid_now(m);
     let mut stats = Stats::default();
+    if options.rules.cell_fields {
+        stats.cell_fields += cell_fields::run(m);
+    }
     if options.rules.sra {
         stats.merge(sra::run(m, options.rules.sra_records));
         if options.rules.sra_records {
@@ -584,6 +610,10 @@ pub fn run_heap_with(m: &mut Module, options: Options) -> Stats {
     // changed, and drop specialisation and reuse must see the final numbering (E4, [`switch`]).
     if options.rules.switch {
         stats.merge(switch::run(m));
+    }
+    // The edges go after switch normalisation, which compares arms with their edges.
+    if options.rules.tail_suspend {
+        stats.tail_suspends += tail_suspend::run(m);
     }
     // The first half of reuse moves the references of views down to where they are needed, which is
     // next to the `drop` of their base ([`defer`]).
@@ -791,6 +821,7 @@ mod tests {
             array_loops: 3,
             array_fills: 1,
             array_loop_deopts: 2,
+            cell_fields: 2,
             sra_tuples: 2,
             sra_records: 1,
             sra_deopts: 1,
@@ -814,6 +845,7 @@ mod tests {
             reuse: 1,
             unpacked: 2,
             rc_deferred: 1,
+            tail_suspends: 2,
             switch_cases_merged: 1,
             switch_direct: 1,
         });
@@ -821,6 +853,7 @@ mod tests {
             array_loops: 4,
             array_fills: 2,
             array_loop_deopts: 5,
+            cell_fields: 5,
             sra_tuples: 3,
             sra_records: 4,
             sra_deopts: 2,
@@ -844,6 +877,7 @@ mod tests {
             reuse: 4,
             unpacked: 1,
             rc_deferred: 2,
+            tail_suspends: 3,
             switch_cases_merged: 1,
             switch_direct: 2,
         });
@@ -851,6 +885,7 @@ mod tests {
         assert_eq!(total.array_loops, 7);
         assert_eq!(total.array_fills, 3);
         assert_eq!(total.array_loop_deopts, 7);
+        assert_eq!(total.cell_fields, 7);
         assert_eq!(total.sra_tuples, 5);
         assert_eq!(total.sra_records, 5);
         assert_eq!(total.field_reads, 3);
@@ -874,6 +909,7 @@ mod tests {
         assert_eq!(total.reuse, 5);
         assert_eq!(total.unpacked, 3);
         assert_eq!(total.rc_deferred, 3);
+        assert_eq!(total.tail_suspends, 5);
         assert_eq!(total.switch_cases_merged, 2);
         assert_eq!(total.switch_direct, 3);
     }
@@ -887,6 +923,7 @@ mod tests {
         let all = LirRules::all();
         assert!(
             all.array_loops
+                && all.cell_fields
                 && all.sra
                 && all.sra_records
                 && all.rc_cleanup
@@ -899,15 +936,17 @@ mod tests {
                 && all.borrow
                 && all.reuse
                 && all.switch
+                && all.tail_suspend
         );
         let default = LirRules::default();
-        assert!(default.array_loops && default.sra && default.sra_records);
+        assert!(default.array_loops && default.cell_fields && default.sra && default.sra_records);
         assert!(
             default.rc_cleanup
                 && default.rc_borrow
                 && default.dce
                 && default.borrow
                 && default.switch
+                && default.tail_suspend
         );
         assert!(default.devirt && default.sra_closures && default.field_reads);
         assert!(default.reuse);
@@ -915,6 +954,7 @@ mod tests {
         let none = LirRules::none();
         assert!(
             !none.array_loops
+                && !none.cell_fields
                 && !none.sra
                 && !none.sra_records
                 && !none.rc_cleanup
@@ -926,6 +966,7 @@ mod tests {
                 && !none.borrow
                 && !none.reuse
                 && !none.switch
+                && !none.tail_suspend
         );
     }
 

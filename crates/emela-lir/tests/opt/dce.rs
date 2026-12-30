@@ -20,6 +20,7 @@ fn only_dce(dce: bool) -> Options {
     Options {
         rules: LirRules {
             array_loops: false,
+            cell_fields: false,
             sra: false,
             sra_records: false,
             devirt: false,
@@ -32,6 +33,7 @@ fn only_dce(dce: bool) -> Options {
             borrow: false,
             reuse: false,
             switch: false,
+            tail_suspend: false,
             prune: false,
         },
     }

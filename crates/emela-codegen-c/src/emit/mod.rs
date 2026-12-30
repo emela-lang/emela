@@ -1589,7 +1589,11 @@ impl<'m> Emitter<'m> {
     fn may_mutate_agg_array(f: &Function, value: &Value) -> bool {
         match value {
             Value::Builtin {
-                op: Builtin::ArraySet | Builtin::ArrayStoreUnchecked | Builtin::CellSet,
+                op:
+                    Builtin::ArraySet
+                    | Builtin::ArrayStoreUnchecked
+                    | Builtin::CellSet
+                    | Builtin::FieldSet(_),
                 ..
             } => true,
             Value::Call { callee, args, .. } => {
