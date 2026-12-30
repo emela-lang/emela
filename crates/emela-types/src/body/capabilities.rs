@@ -5,15 +5,59 @@
 //! stored in a data structure and returned. Leaving the `with` that made it is checked with the
 //! scopes of type and set variables (`crate::scopes`, `body/errors.rs`).
 
-use emela_resolve::hir::ExprId;
+use emela_resolve::hir::{DefId, ExprId, Span, TypeId};
 use smol_str::SmolStr;
 
 use super::BodyInfer;
+use crate::decl::lower::{Omitted, Scope, effect_params};
 use crate::infer::{Origin, SetKind};
 use crate::ty::{CapElem, CapId, Row, RowElem, Tag, Ty};
 
 /// Capability sets (`[type.rules]`).
 impl BodyInfer<'_> {
+    /// The effect `effect` written in a body with its type arguments `args` (`use State[Int]`,
+    /// `x = State[Int]`, `[effect.use]`, `[effect.with]`). Missing type arguments are E4008. The
+    /// capability sets of capability types in the type arguments are inferred
+    /// (`use State[use Name]`, `[type.rules]`).
+    pub(super) fn effect_tag_written(
+        &mut self,
+        effect: DefId,
+        args: &[TypeId],
+        span: Span,
+    ) -> Option<Tag> {
+        let scope = Scope {
+            params: &self.type_params,
+            kinds: &self.param_kinds,
+            omitted: Omitted::Empty,
+            sets: true,
+            self_ty: self.self_ty.as_ref(),
+            result_caps: None,
+            quant: None,
+        };
+        let tag = self.ty_table.effect_tag(
+            self.program,
+            &scope,
+            effect,
+            args,
+            Some(span),
+            None,
+            &mut self.diags,
+        )?;
+        Some(tag.map_args(|a| self.infer_written_caps(a)))
+    }
+
+    /// The effect `effect` written without its type arguments, which are inferred (`use Tasks`,
+    /// `with tasks = Tasks`, `[task.group]`, `[task.background]`).
+    pub(super) fn effect_tag_omitted(&mut self, effect: DefId) -> Tag {
+        let args = (0..effect_params(self.program, effect).len())
+            .map(|i| match self.ty_table.set_kind(effect, i) {
+                Some(kind) => Ty::Set(kind, Row::var(self.ctx.new_row_var())),
+                None => self.ctx.new_var(),
+            })
+            .collect();
+        Tag::with_args(effect, args)
+    }
+
     /// The capability set of `use E` written as the expression `expr`. An effect alias (and
     /// `(use E).op`) is the effect itself, resolved at the call. A value of `use E` (W4401) is a
     /// capability of the name E ([`Self::anchor_name`]).
@@ -66,20 +110,20 @@ impl BodyInfer<'_> {
     /// put together with it (`[x, y]`): unification takes the union of sets (`[type.rules]`).
     /// Positions inside function types are kept as they are.
     pub(super) fn fresh_caps(&mut self, ty: &Ty) -> Ty {
-        match self.ctx.shallow_resolve(ty) {
+        match &*self.ctx.shallow_resolve(ty) {
             Ty::Cap(tags, caps) => {
                 let v = Row::var(self.ctx.new_row_var());
                 self.ctx
-                    .add_subset_of(SetKind::Caps, caps, v.clone(), Origin::Lambda);
-                Ty::Cap(tags, v)
+                    .add_subset_of(SetKind::Caps, caps.clone(), v.clone(), Origin::Lambda);
+                Ty::Cap(tags.clone(), v)
             }
             Ty::Set(SetKind::Caps, caps) => {
                 let v = Row::var(self.ctx.new_row_var());
                 self.ctx
-                    .add_subset_of(SetKind::Caps, caps, v.clone(), Origin::Lambda);
+                    .add_subset_of(SetKind::Caps, caps.clone(), v.clone(), Origin::Lambda);
                 Ty::Set(SetKind::Caps, v)
             }
-            ty @ (Ty::Fn(_) | Ty::Set(..)) => ty,
+            ty @ (Ty::Fn(_) | Ty::Set(..)) => ty.clone(),
             ty => ty.map_children(|child| self.fresh_caps(child)),
         }
     }

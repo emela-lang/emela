@@ -362,11 +362,12 @@ impl<'a> Verifier<'a> {
             }
             (Type::Tuple(xs), Type::Tuple(ys)) => all(xs, ys),
             (Type::Enum(i, xs), Type::Enum(j, ys)) => i == j && all(xs, ys),
-            (Type::Handler(x), Type::Handler(y)) if !self.strict => {
-                let effects = &self.m().effects;
-                let generic =
-                    |e: EffectId| effects[e].args.iter().any(|&t| self.t.types().has_param(t));
-                effects[*x].decl == effects[*y].decl && (generic(*x) || generic(*y))
+            (Type::Handler(i, xs), Type::Handler(j, ys)) => {
+                i == j
+                    && (all(xs, ys)
+                        || (!self.strict
+                            && (xs.iter().any(|&t| self.t.types().has_param(t))
+                                || ys.iter().any(|&t| self.t.types().has_param(t)))))
             }
             // Set type arguments of enums carry no values. Some are still the `()` placeholder
             // (`Exit[A, E]` from the concurrency operations).
@@ -391,21 +392,24 @@ impl<'a> Verifier<'a> {
         self.path.pop();
     }
 
-    /// Checks arguments against parameter types.
-    fn args(&mut self, args: &'a [Expr], params: &[TypeId]) {
-        if args.len() != params.len() {
-            self.error(format!(
-                "{} arguments for {} parameters",
-                args.len(),
-                params.len()
-            ));
+    /// Checks arguments against `n` parameters, whose types `param` gives. The types are asked for
+    /// one at a time: this runs for every call of every check, so it makes no list of them.
+    fn args(
+        &mut self,
+        args: &'a [Expr],
+        n: usize,
+        param: &dyn Fn(&mut Typer<'a>, usize) -> TypeId,
+    ) {
+        if args.len() != n {
+            self.error(format!("{} arguments for {n} parameters", args.len()));
         }
         for (i, arg) in args.iter().enumerate() {
-            match params.get(i) {
-                Some(&p) => self.sub_expect(Seg::Index("arg", i), arg, p),
-                None => {
-                    self.sub(Seg::Index("arg", i), arg);
-                }
+            let seg = Seg::Index("arg", i);
+            if i < n {
+                let expected = param(&mut self.t, i);
+                self.sub_expect(seg, arg, expected);
+            } else {
+                self.sub(seg, arg);
             }
         }
     }
@@ -470,9 +474,10 @@ impl<'a> Verifier<'a> {
                         info.ty_params
                     ));
                 }
-                let (params, ret) = self.t.builtin_sig(*op, ty_args);
-                self.args(args, &params);
-                ret
+                self.args(args, info.params.len(), &|t, i| {
+                    t.builtin_param(*op, i, ty_args)
+                });
+                self.t.builtin_ret(*op, ty_args)
             }
             Expr::Ctor {
                 ctor,
@@ -493,8 +498,8 @@ impl<'a> Verifier<'a> {
                     self.error(format!("no constructor {} in {}", ctor.variant, def.name));
                     return TypeId::ANY;
                 }
-                let fields = self.t.field_types(*ctor, ty_args);
-                self.args(args, &fields);
+                let fields = &m.variant(*ctor).tys;
+                self.args(args, fields.len(), &|t, i| t.subst(fields[i], ty_args));
                 self.t.intern(Type::Enum(ctor.enum_id, ty_args.clone()))
             }
             Expr::Field { base, ctor, index } => {
@@ -659,10 +664,9 @@ impl<'a> Verifier<'a> {
             }
             Expr::Recur(args) => {
                 match self.loops.last() {
-                    Some(vars) => {
-                        let tys: Vec<TypeId> = vars.iter().map(|&v| m.locals[v].ty).collect();
+                    Some(&vars) => {
                         self.path.push(Seg::Name("recur"));
-                        self.args(args, &tys);
+                        self.args(args, vars.len(), &|_, i| m.locals[vars[i]].ty);
                         self.path.pop();
                     }
                     None => self.error("recur outside a loop".to_owned()),
@@ -709,8 +713,7 @@ impl<'a> Verifier<'a> {
             Expr::Use { ctx, effect } => {
                 let t = self.sub(Seg::Name("use"), ctx);
                 self.table(t);
-                let h = m.handler_effect(*effect);
-                self.t.intern(Type::Handler(h))
+                self.t.intern(m.handler_type(*effect))
             }
             Expr::Provide { base, bindings } => {
                 if let Some(b) = base {
@@ -741,7 +744,7 @@ impl<'a> Verifier<'a> {
                     }
                     self.path.pop();
                 }
-                self.t.intern(Type::Handler(*effect))
+                self.t.intern(m.handler_type(*effect))
             }
             Expr::Fiber { op, args } => self.fiber(*op, args),
         }
@@ -785,11 +788,10 @@ impl<'a> Verifier<'a> {
         // A label's key holds a handler of its base (`EffectDef::label_of`).
         let effect = m.handler_effect(effect);
         let ok = match self.t.ty(t) {
-            Type::Handler(h) => {
-                let (key, handler) = (&m.effects[effect], &m.effects[*h]);
-                *h == effect
-                    || key.decl == handler.decl
-                        && instance_of(self.t.types(), &key.args, &handler.args)
+            Type::Handler(decl, h_args) => {
+                let key = &m.effects[effect];
+                *decl == m.effect_decl(effect)
+                    && (h_args == &key.args || instance_of(self.t.types(), &key.args, h_args))
             }
             _ => matches!(t, TypeId::NEVER | TypeId::ANY),
         };
@@ -885,13 +887,15 @@ impl<'a> Verifier<'a> {
                         func.name, func.suspends
                     ));
                 }
-                let (params, ret) = self.t.direct_sig(*f, ty_args);
-                self.args(args, &params);
-                ret
+                // The evidence table is one of the parameters.
+                self.args(args, func.params.len(), &|t, i| {
+                    t.subst(m.locals[func.params[i]].ty, ty_args)
+                });
+                self.t.subst(func.ret, ty_args)
             }
             Callee::Indirect(c) => {
                 let ct = self.sub(Seg::Name("callee"), c);
-                let Type::Fn(f) = self.t.ty(ct).clone() else {
+                let Type::Fn(f) = self.t.ty(ct) else {
                     if !matches!(ct, TypeId::ANY | TypeId::NEVER) {
                         let message = format!("calling a {}", self.name(ct));
                         self.error(message);
@@ -905,20 +909,22 @@ impl<'a> Verifier<'a> {
                         TypeId::ANY
                     };
                 };
-                if f.fails && !fails {
+                let (declared, ret, ev) = (f.params.len(), f.ret, f.ev);
+                let (may_fail, may_suspend) = (f.fails, f.suspends);
+                if may_fail && !fails {
                     self.error("a call to a fallible function value not marked fails".to_owned());
                 }
-                if f.suspends && !suspends {
+                if may_suspend && !suspends {
                     self.error(
                         "a call to a suspending function value not marked suspends".to_owned(),
                     );
                 }
-                let mut params = f.params.clone();
-                if f.ev {
-                    params.push(TypeId::EVIDENCE);
-                }
-                self.args(args, &params);
-                f.ret
+                let params = declared + usize::from(ev);
+                self.args(args, params, &|t, i| match t.ty(ct) {
+                    Type::Fn(f) if i < declared => f.params[i],
+                    _ => TypeId::EVIDENCE,
+                });
+                ret
             }
             Callee::Op {
                 handler,
@@ -928,7 +934,7 @@ impl<'a> Verifier<'a> {
             } => {
                 self.mono_all(ty_args, "type argument");
                 let h = self.sub(Seg::Name("handler"), handler);
-                let ty = self.t.intern(Type::Handler(*effect));
+                let ty = self.t.intern(m.handler_type(*effect));
                 self.expect(h, ty, "handler");
                 let def = &m.effects[*effect];
                 let Some(o) = def.ops.get(*op) else {
@@ -959,9 +965,8 @@ impl<'a> Verifier<'a> {
                         o.type_params
                     ));
                 }
-                let (params, ret) = self.t.op_sig(*effect, *op, ty_args);
-                self.args(args, &params);
-                ret
+                self.args(args, o.params.len(), &|t, i| t.subst(o.params[i], ty_args));
+                self.t.subst(o.ret, ty_args)
             }
         }
     }
@@ -1014,12 +1019,9 @@ impl<'a> Verifier<'a> {
             Pat::Bind(l) => self.expect(ty, m.locals[*l].ty, "binding"),
             Pat::Lit(lit) => self.expect(lit_type(lit), ty, "literal pattern"),
             Pat::Ctor { ctor, fields } => {
-                let fields_tys = match self.t.ty(ty) {
-                    Type::Enum(id, args) if *id == ctor.enum_id => {
-                        let args = args.clone();
-                        Some(self.t.field_types(*ctor, &args))
-                    }
-                    _ if unknown => None,
+                let known = match self.t.ty(ty) {
+                    Type::Enum(id, _) if *id == ctor.enum_id => true,
+                    _ if unknown => false,
                     _ => {
                         let message = format!(
                             "pattern {}.{} against {}",
@@ -1028,24 +1030,21 @@ impl<'a> Verifier<'a> {
                             self.name(ty)
                         );
                         self.error(message);
-                        None
+                        false
                     }
                 };
-                if let Some(tys) = &fields_tys
-                    && tys.len() != fields.len()
-                {
+                let declared = m.variant(*ctor).tys.len();
+                if known && declared != fields.len() {
                     self.error(format!(
-                        "{} field patterns for {} fields",
-                        fields.len(),
-                        tys.len()
+                        "{} field patterns for {declared} fields",
+                        fields.len()
                     ));
                 }
                 for (i, f) in fields.iter().enumerate() {
-                    let t = fields_tys
-                        .as_ref()
-                        .and_then(|tys| tys.get(i).copied())
-                        .unwrap_or(TypeId::ANY);
-                    self.pat(f, t);
+                    if !matches!(f, Pat::Wild) {
+                        let t = self.t.field_type(ty, *ctor, i).unwrap_or(TypeId::ANY);
+                        self.pat(f, t);
+                    }
                 }
             }
             Pat::Tuple(ps) => {
@@ -1142,6 +1141,7 @@ fn instance_of(types: &TypeTable, pattern: &[TypeId], actual: &[TypeId]) -> bool
             | (Type::Cell(q), Type::Cell(y)) => go(types, *q, *y, bound),
             (Type::Tuple(qs), Type::Tuple(ys)) => all(types, qs, ys, bound),
             (Type::Enum(i, qs), Type::Enum(j, ys)) => i == j && all(types, qs, ys, bound),
+            (Type::Handler(i, qs), Type::Handler(j, ys)) => i == j && all(types, qs, ys, bound),
             (Type::Fn(f), Type::Fn(g)) => {
                 all(types, &f.params, &g.params, bound) && go(types, f.ret, g.ret, bound)
             }

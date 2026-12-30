@@ -47,6 +47,8 @@
 //! | `loop::invariant_vars` | [`Stats::invariant_vars`] | loop-invariant loop variables |
 //! | `reduce::delta` | [`Stats::delta`] | δ reduction (A8/PR-017) |
 //! | `reduce::beta` | [`Stats::beta`] | β reduction (A3/PR-012) |
+//! | `reduce::escape` | [`Stats::escape`] | elimination of an `escape` |
+//! | `reduce::sink` | [`Stats::sink`] | an allocation only one branch reads |
 //! | `reduce::iota` | [`Stats::iota`] | ι reduction (A5/PR-014) |
 //! | `reduce::rebuild` | [`Stats::rebuild`] | reuse of a matched value |
 //! | `loop::split_vars` | [`Stats::split_vars`] | loop variables that are an `Option` of numbers or a product |
@@ -93,6 +95,10 @@
 //! - **δ, then β.** δ expands the direct calls; β applies the linear lambdas that survived the
 //!   expansion and the ones a copy brought in. β runs after δ for that reason, and both run after
 //!   the fusions.
+//! - **The elimination of `escape` after δ and β, before ι.** The two put the failures of a callee
+//!   inside the `escape` of its caller. The arm becomes a `match` of the error, which ι removes.
+//! - **Sinking after that.** The error that δ bound in front of the test of a callee is now read by
+//!   the branch that fails only, and is made there.
 //! - **ι, then constant folding and algebra.** δ and β expose a known constructor and a constant
 //!   condition; ι removes the match, and folding and the algebraic laws simplify the values and
 //!   conditions it leaves in the same sweep.
@@ -109,8 +115,8 @@
 //!   that lambda into a function value and make the loop's step an indirect call. The algebraic
 //!   laws also remove forwarding bodies, which leaves more wrapper lambdas for η to see.
 //!
-//! δ is the only rule that may grow the program, so it carries a budget; every shrinking rule runs
-//! before it, and a body δ copies is simplified on the next sweep.
+//! δ and `escape` (when copying a small shared arm) are the only rules that may grow the program,
+//! so both carry a budget; a body δ copies is simplified on the next sweep.
 //!
 //! # Status of the reduction kernel
 //!
@@ -141,9 +147,9 @@
 //! [`Options::default`].
 //!
 //! [`Rules::default`] turns every reduction rule of the default pipeline on: `zeta`, `beta`,
-//! `eta`, `iota`, `rebuild`, `delta`, `fold` and `algebra`. `bounds` (A11/PR-040) and `cse` (A12/PR-041) are
-//! implemented but off until their integrations; [`Rules::all`] turns every flag on and
-//! [`Rules::none`] turns every flag off. `loop::unswitch`,
+//! `eta`, `escape`, `sink`, `iota`, `rebuild`, `delta`, `fold` and `algebra`. `bounds` (A11/PR-040)
+//! and `cse` (A12/PR-041) are implemented but off until their integrations; [`Rules::all`] turns
+//! every flag on and [`Rules::none`] turns every flag off. `loop::unswitch`,
 //! `loop::invariant_vars` and `loop::split_vars` are loop transformations, not reduction rules, and have no flag: they run
 //! whatever the flags say.
 //! The flags are a programmatic API only: no command-line flag is added.
@@ -162,7 +168,8 @@
 //! [`run_with`] asserts that the sweep converged, so a pass that never settles fails the tests
 //! instead of stopping quietly. [`Stats::passes`] records how many sweeps changed the module,
 //! counting one when the first sweep already changed nothing. A rule's [`Stats::deopt`] is not a
-//! change and does not keep the sweep going.
+//! change and does not keep the sweep going. δ runs only in the first [`MAX_DELTA_PASSES`] sweeps,
+//! because a program can give it new candidates in any number of them.
 //!
 //! One sweep is not enough, because the order itself creates work for earlier passes:
 //!
@@ -189,7 +196,9 @@
 //! A build checks the module and monomorphizes it after [`run`] (`crate::mono`). It then resolves the
 //! handlers that are known at compile time (`handlers`, [`Stats::handlers`]), which copies functions
 //! for the handlers they get, and drops what nothing uses any more: the handlers, the
-//! functions, and the scheduler if nothing can suspend (`suspension`). After that it runs one
+//! functions, and the scheduler if nothing can suspend (`suspension`). If the scheduler stays, the
+//! code that only a value that nothing makes would reach goes as well (`unmade`,
+//! [`Stats::unmade`]). After that it runs one
 //! further stage on the monomorphic module, through `after_monomorphization`: the fusion law
 //! `array_get_match`, ζ for the bindings it leaves, δ reduction, and compile-time evaluation. This
 //! is not a second pipeline and it has no fixed point of its own; each runs once, with its
@@ -244,8 +253,10 @@
 //! Measures: the benches and allocation counts it targets
 //! ```
 //!
-//! In debug builds [`run_with`] checks the module with [`crate::ir::verify`] after every pass of every
-//! sweep, so a rewrite that breaks typing fails where it was made.
+//! In debug builds [`run_with`] checks the module with [`crate::ir::verify`] after every pass that
+//! rewrote it, so a rewrite that breaks typing fails where it was made. Most passes of a sweep find
+//! nothing to do and leave the module as the last check saw it. The module is checked once more at
+//! the end, which finds a rewrite that a pass did not count.
 
 use rustc_hash::FxHashMap;
 
@@ -261,6 +272,7 @@ pub mod reduce;
 pub(crate) mod suspension;
 #[cfg(test)]
 mod testing;
+pub(crate) mod unmade;
 
 /// The result of one reduction rule over one module.
 ///
@@ -297,6 +309,10 @@ pub struct Rules {
     pub beta: bool,
     /// η reduction: `λx. f x → f`.
     pub eta: bool,
+    /// Elimination of an `escape` whose failures all have a statically known arm.
+    pub escape: bool,
+    /// An allocation that one branch reads is made in that branch.
+    pub sink: bool,
     /// ι reduction: a match of a known constructor.
     pub iota: bool,
     /// A constructor of exactly the fields an enclosing `match` bound is the matched value.
@@ -334,6 +350,8 @@ impl Rules {
             zeta: true,
             beta: true,
             eta: true,
+            escape: true,
+            sink: true,
             iota: true,
             rebuild: true,
             delta: true,
@@ -355,6 +373,8 @@ impl Rules {
             zeta: false,
             beta: false,
             eta: false,
+            escape: false,
+            sink: false,
             iota: false,
             rebuild: false,
             delta: false,
@@ -381,6 +401,8 @@ impl Default for Rules {
             zeta: true,
             beta: true,
             eta: true,
+            escape: true,
+            sink: true,
             iota: true,
             rebuild: true,
             delta: true,
@@ -433,13 +455,13 @@ pub enum CoreFn {
     /// the range fusion matches some of them, and copying them into every caller would grow the
     /// output for no gain.
     Collection,
-    /// `Std.Array.map`, which the array pipeline laws match (D4/PR-031). Its body fails (its
-    /// function parameter is effect-polymorphic), so δ never copied it; recording it only makes
-    /// its identity visible.
+    /// `Std.Array.map`, which the array pipeline laws match (D4/PR-031).
     ArrayMap,
-    /// `Std.Array.fold`, which the array fold law matches (D4/PR-031). As with [`CoreFn::ArrayMap`],
-    /// δ already left it as a call.
+    /// `Std.Array.fold`, which the array fold law matches (D4/PR-031).
     ArrayFold,
+    /// A function of the scheduler whose calls [`suspension`] answers in a program that cannot
+    /// suspend. It is only recorded until then.
+    Answered,
 }
 
 /// The bundled core functions lowering identified, by IR function ([`CoreFn`]).
@@ -521,6 +543,10 @@ pub struct Stats {
     pub beta: u32,
     /// η reductions: forwarding lambdas removed.
     pub eta: u32,
+    /// `escape` expressions removed, with their arms moved to the failures they catch.
+    pub escape: u32,
+    /// Allocations moved into the one branch that reads them.
+    pub sink: u32,
     /// ι reductions: matches of a known constructor removed.
     pub iota: u32,
     /// Constructors of the fields an enclosing `match` bound replaced by the matched value.
@@ -555,6 +581,9 @@ pub struct Stats {
     /// Calls of an operation of a handler known at compile time turned into direct calls
     /// ([`handlers`]).
     pub handlers: u32,
+    /// Arms and bodies removed because only a value that nothing makes would reach them
+    /// ([`unmade`]).
+    pub unmade: u32,
     /// Sites a rule examined and left alone: a failed precondition, or an analysis that answered
     /// `Unknown`. A deopt is not a rewrite and does not keep the fixed-point loop going.
     pub deopt: u32,
@@ -597,6 +626,8 @@ impl Stats {
         self.zeta += other.zeta;
         self.beta += other.beta;
         self.eta += other.eta;
+        self.escape += other.escape;
+        self.sink += other.sink;
         self.iota += other.iota;
         self.rebuild += other.rebuild;
         self.delta += other.delta;
@@ -611,6 +642,7 @@ impl Stats {
         self.in_range += other.in_range;
         self.array_compose += other.array_compose;
         self.handlers += other.handlers;
+        self.unmade += other.unmade;
         self.deopt += other.deopt;
         self.passes += other.passes;
     }
@@ -647,6 +679,8 @@ impl Stats {
             && self.zeta == 0
             && self.beta == 0
             && self.eta == 0
+            && self.escape == 0
+            && self.sink == 0
             && self.iota == 0
             && self.rebuild == 0
             && self.delta == 0
@@ -661,6 +695,7 @@ impl Stats {
             && self.in_range == 0
             && self.array_compose == 0
             && self.handlers == 0
+            && self.unmade == 0
     }
 }
 
@@ -675,6 +710,11 @@ pub type PassStats = Stats;
 /// that confirms are enough; eight leaves room for a future pass without making a non-converging
 /// one expensive.
 const MAX_PASSES: u32 = 8;
+
+/// The sweeps in which δ runs. In a chain of functions that each handle the failure of the next one,
+/// every sweep removes one `escape` and so makes one more function a candidate. The chain can be
+/// longer than [`MAX_PASSES`]; what is left of it stays calls, and the last sweeps settle.
+const MAX_DELTA_PASSES: u32 = MAX_PASSES / 2;
 
 /// Runs the Core IR optimisation passes on `m` if `optimize`, and returns what they changed.
 ///
@@ -703,7 +743,7 @@ pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
     let mut stats = Stats::default();
     let mut changed_sweeps = 0;
     let mut converged = false;
-    for _ in 0..MAX_PASSES {
+    for pass in 0..MAX_PASSES {
         let mut sweep = Stats::default();
         // The reduction rules run in the table's order; a rule whose flag is off is skipped and
         // contributes nothing to the sweep.
@@ -711,12 +751,13 @@ pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
             let done = reduce::zeta(m);
             sweep.zeta += done.applied;
             sweep.deopt += done.deopt;
-            check(m);
+            check_after(m, done.applied > 0);
         }
-        sweep.merge(r#loop::unswitch(m));
-        check(m);
+        let done = r#loop::unswitch(m);
+        sweep.merge(done);
+        check_after(m, !done.is_empty());
         // The fusion laws run in the registry's order, which is the order of the table above.
-        // `fusion::run` adds their counters and verifies after each law that runs.
+        // `fusion::run` adds their counters and verifies after each law that rewrote the module.
         fusion::run(m, core_fns, laws, &mut sweep);
         // Bounds-check elimination reads the test the fusions have just built and the loop the
         // range fusion has just built. It runs before δ (and before the constant folder would
@@ -725,63 +766,77 @@ pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
             let done = reduce::bounds(m);
             sweep.bounds += done.applied;
             sweep.deopt += done.deopt;
-            check(m);
+            check_after(m, done.applied > 0);
         }
         // The loops lowering and the fusions built are all here, and bounds-check elimination
         // has read the fused loops as they were written; δ copies the loops this leaves.
-        sweep.merge(r#loop::invariant_vars(m));
-        check(m);
+        let done = r#loop::invariant_vars(m);
+        sweep.merge(done);
+        check_after(m, !done.is_empty());
         // δ keeps the inliner's place after the fusions, for the reason in the pipeline docs. β
         // runs after it so that it applies the lambdas that survive the expansion and the ones a
         // copy brought in.
-        if rules.delta {
-            let done = reduce::delta(m, core_fns);
+        if rules.delta && pass < MAX_DELTA_PASSES {
+            let done = reduce::delta(m, core_fns, true);
             sweep.delta += done.applied;
             sweep.deopt += done.deopt;
-            check(m);
+            check_after(m, done.applied > 0);
         }
         if rules.beta {
             let done = reduce::beta(m);
             sweep.beta += done.applied;
             sweep.deopt += done.deopt;
-            check(m);
+            check_after(m, done.applied > 0);
+        }
+        if rules.escape {
+            let done = reduce::escape(m);
+            sweep.escape += done.applied;
+            sweep.deopt += done.deopt;
+            check_after(m, done.applied > 0);
+        }
+        if rules.sink {
+            let done = reduce::sink(m);
+            sweep.sink += done.applied;
+            sweep.deopt += done.deopt;
+            check_after(m, done.applied > 0);
         }
         if rules.iota {
             let done = reduce::iota(m);
             sweep.iota += done.applied;
             sweep.deopt += done.deopt;
-            check(m);
+            check_after(m, done.applied > 0);
         }
         if rules.rebuild {
             let done = reduce::rebuild(m);
             sweep.rebuild += done.applied;
-            check(m);
+            check_after(m, done.applied > 0);
         }
-        sweep.merge(r#loop::split_vars(m));
-        check(m);
+        let done = r#loop::split_vars(m);
+        sweep.merge(done);
+        check_after(m, !done.is_empty());
         if rules.fold {
             let done = reduce::fold(m);
             sweep.constant += done.applied;
             sweep.deopt += done.deopt;
-            check(m);
+            check_after(m, done.applied > 0);
         }
         if rules.algebra {
             let done = reduce::algebra(m);
             sweep.algebra += done.applied;
             sweep.deopt += done.deopt;
-            check(m);
+            check_after(m, done.applied > 0);
         }
         if rules.cse {
             let done = reduce::cse(m);
             sweep.cse += done.applied;
             sweep.deopt += done.deopt;
-            check(m);
+            check_after(m, done.applied > 0);
         }
         if rules.eta {
             let done = reduce::eta(m);
             sweep.eta += done.applied;
             sweep.deopt += done.deopt;
-            check(m);
+            check_after(m, done.applied > 0);
         }
         stats.merge(sweep);
         if sweep.is_empty() {
@@ -794,6 +849,7 @@ pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
         converged,
         "the Core IR passes did not converge in {MAX_PASSES} sweeps (a compiler bug)"
     );
+    check(m);
     // One sweep is enough to see that there is nothing to do; report that as one.
     stats.passes = changed_sweeps.max(1);
     stats
@@ -826,6 +882,7 @@ pub(crate) fn after_monomorphization(
     m: &mut Module,
     core_fns: &CoreFns,
     options: Options,
+    ceval_fuel: u64,
 ) -> Stats {
     let rules = options.rules;
     let mut stats = fusion::after_monomorphization(m, core_fns, options.laws);
@@ -833,17 +890,18 @@ pub(crate) fn after_monomorphization(
         let done = reduce::zeta(m);
         stats.zeta += done.applied;
         stats.deopt += done.deopt;
-        check(m);
+        check_after(m, done.applied > 0);
     }
     if rules.delta {
-        let done = reduce::delta(m, core_fns);
+        let done = reduce::delta(m, core_fns, false);
         stats.delta += done.applied;
         stats.deopt += done.deopt;
-        check(m);
+        check_after(m, done.applied > 0);
     }
-    stats.merge(elementwise::run(m, options));
-    check(m);
-    stats.ceval += ceval::ceval(m);
+    let done = elementwise::run(m, options);
+    stats.merge(done);
+    check_after(m, !done.is_empty());
+    stats.ceval += ceval::ceval(m, ceval_fuel);
     check(m);
     stats
 }
@@ -861,11 +919,18 @@ pub(super) fn each_body(m: &mut Module, f: &mut impl FnMut(&mut Module, &mut Exp
     }
 }
 
-/// Checks that a pass left the module well typed. A failure is a compiler bug: the pass broke its
-/// postcondition, not the program.
+/// [`check`] after a pass, if the pass rewrote the module: it is otherwise as the last check saw it.
 ///
 /// The fusion registry calls this after each law it runs, at the points the five direct fusion
 /// calls had before the registry.
+fn check_after(m: &Module, rewrote: bool) {
+    if rewrote {
+        check(m);
+    }
+}
+
+/// Checks that a pass left the module well typed. A failure is a compiler bug: the pass broke its
+/// postcondition, not the program.
 pub(crate) fn check(m: &Module) {
     #[cfg(debug_assertions)]
     if let Err(errors) = crate::ir::verify(m) {
@@ -924,6 +989,8 @@ mod tests {
             algebra: 7,
             bounds: 8,
             cse: 9,
+            escape: 10,
+            sink: 11,
             ..Stats::default()
         });
         assert_eq!(total.zeta, 1);
@@ -935,6 +1002,8 @@ mod tests {
         assert_eq!(total.algebra, 7);
         assert_eq!(total.bounds, 8);
         assert_eq!(total.cse, 9);
+        assert_eq!(total.escape, 10);
+        assert_eq!(total.sink, 11);
         assert!(!total.is_empty());
     }
 

@@ -59,10 +59,23 @@ impl BodyInfer<'_> {
         name: &Label,
         call: bool,
     ) -> Dot {
+        // `x.` without a name is a syntax error.
+        if name.name.is_empty() {
+            return Dot::Value(Ty::Error);
+        }
         let base_ty = self.ctx.shallow_resolve(base_ty);
-        match &base_ty {
+        match &*base_ty {
             Ty::Cap(tags, _) => return Dot::Value(self.infer_op(expr, base, tags, name)),
-            Ty::Error | Ty::Never => return Dot::Value(Ty::Error),
+            Ty::Error => return Dot::Value(Ty::Error),
+            // `Never` satisfies the bound of every trait, but has no impl, and no module defines it,
+            // so there is no function to find.
+            Ty::Never => {
+                let kind = DiagnosticKind::NoFields {
+                    ty: Ty::Never,
+                    field: name.name.clone(),
+                };
+                return Dot::Value(self.field_error(name, kind));
+            }
             Ty::Var(_) => {
                 let kind = DiagnosticKind::FieldOnUnknownType {
                     field: name.name.clone(),
@@ -143,7 +156,7 @@ impl BodyInfer<'_> {
         let ty = self.open_fails(ty);
         self.exprs.insert(callee, ty.clone());
         self.methods.insert(callee, def);
-        let f = match self.ctx.shallow_resolve(&ty) {
+        let f = match self.ctx.shallow_resolved(ty) {
             Ty::Fn(f) if !f.params.is_empty() => *f,
             _ => {
                 for arg in args {
@@ -239,7 +252,7 @@ impl BodyInfer<'_> {
                 None => return written_first_param(self.program, def),
             },
         };
-        let Ty::Fn(f) = self.ctx.shallow_resolve(&ty) else {
+        let Ty::Fn(f) = self.ctx.shallow_resolved(ty) else {
             return None;
         };
         let first = self.ctx.shallow_resolve(f.params.first()?);

@@ -1,0 +1,7 @@
+# The types of the elements are type parameters of main, which are `Never`: no value of them is
+# made, but the empty values are ordered and shown (issue #1480).
+import Std.Map.{Map}
+
+fn main() {
+  dbg((List.sort([]), None, Map.from_list([])))
+}

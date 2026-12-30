@@ -19,10 +19,8 @@
 //! # Representation
 //!
 //! Lowering records `Std.Array.map` and `Std.Array.fold` as [`CoreFn::ArrayMap`] and
-//! [`CoreFn::ArrayFold`] ([`crate::lower`]'s `core_fn`). Both functions are marked as failing in
-//! the IR — their function parameter is effect-polymorphic, so a call to the parameter may fail —
-//! and δ never copies a function that fails, so recording the identities changes no other pass's
-//! decision: the call stays a call, and the laws can match it by identity, never by name.
+//! [`CoreFn::ArrayFold`] ([`crate::lower`]'s `core_fn`). δ never copies a recorded function, so the
+//! call stays a call, and the laws can match it by identity, never by name.
 //!
 //! `Std.Map` has no `map` and no law here. It has `map_values`, whose call shape is a different
 //! one (three value type parameters, a three-parameter fold step), and it rebuilds a tree rather
@@ -36,6 +34,7 @@
 
 use crate::intrinsics::Builtin;
 use crate::ir::{Callee, Expr, FnType, Lit, Local, Module, Type, TypeId};
+use crate::opt::analysis::effect::EffectSummaries;
 use crate::opt::{CoreFn, CoreFns, PassStats, each_body};
 
 use super::LawRun;
@@ -72,8 +71,8 @@ use super::option::has_repr;
 /// `Stats::deopt`.
 /// Measures: `Stats::array_map_map`; the array pipelines of a program that maps an array twice (the
 /// intermediate array, which is one flat allocation plus the list `Array.map` builds it from).
-pub(super) fn map_map(m: &mut Module, core_fns: &CoreFns) -> LawRun {
-    let run = compose_all(m, core_fns, |m, e, core_fns, summaries| {
+pub(super) fn map_map(m: &mut Module, core_fns: &CoreFns, summaries: &EffectSummaries) -> LawRun {
+    let run = compose_all(m, core_fns, summaries, |m, e, core_fns, summaries| {
         compose_map_over(m, e, core_fns, summaries, CoreFn::ArrayMap)
     });
     LawRun {
@@ -110,8 +109,8 @@ pub(super) fn map_map(m: &mut Module, core_fns: &CoreFns) -> LawRun {
 /// Measures: `Stats::array_fold_map`; the fold pipelines of a program that folds a mapped array
 /// (the intermediate array, which is one flat allocation plus the list `Array.map` builds it
 /// from).
-pub(super) fn fold_map(m: &mut Module, core_fns: &CoreFns) -> LawRun {
-    let run = compose_all(m, core_fns, |m, e, core_fns, summaries| {
+pub(super) fn fold_map(m: &mut Module, core_fns: &CoreFns, summaries: &EffectSummaries) -> LawRun {
+    let run = compose_all(m, core_fns, summaries, |m, e, core_fns, summaries| {
         compose_fold_over(
             m,
             e,

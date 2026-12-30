@@ -1,6 +1,6 @@
 //! Tests for direct-call inlining (δ reduction, `emela_core::opt::reduce::delta`).
 //!
-//! δ fires only on calls that are safe to copy: a small, non-recursive, non-failing,
+//! δ fires only on calls that are safe to copy: a small, non-recursive,
 //! non-suspending function whose body creates no handler, catches no failure and touches no
 //! evidence. The calls that stay are the interesting half of the tests: recursion, mutual
 //! recursion, size, the bundled collection functions and derived impls must be left alone.
@@ -179,9 +179,10 @@ fn main() {
     assert_eq!(calls_anywhere(&m, function(&m, "shout")), 0);
 }
 
-/// A failing function is not copied: its failure edge must stay a call.
+/// A function that fails is copied into the `escape` around its call, which then has nothing left
+/// to catch at run time.
 #[test]
-fn a_failing_function_is_not_inlined() {
+fn a_failing_function_is_inlined_into_its_escape() {
     let files = [(
         "main.emel",
         "\
@@ -196,9 +197,34 @@ fn main() {
 }
 ",
     )];
-    let (m, _) = lower_files_with_stats(&files, true);
+    let (m, stats) = lower_files_with_stats(&files, true);
     let positive = function(&m, "positive");
-    assert_eq!(calls_anywhere(&m, positive), 1, "{}", dump(&m));
+    assert_eq!(calls_anywhere(&m, positive), 0, "{}", dump(&m));
+    assert_eq!(stats.escape, 1, "{stats:?}");
+}
+
+/// Each function handles the failure of the one before it, so each sweep makes one more of them
+/// small enough to copy. A chain longer than the sweeps still settles, which debug builds assert.
+#[test]
+fn a_long_chain_of_handled_failures_settles() {
+    let mut source = "\
+error Stop(at: Int)
+
+fn check0(x: Int) -> Int fails Stop {
+  if x > 0 { x } else { fail Stop(at: x) }
+}
+"
+    .to_owned();
+    for i in 1..=12 {
+        source += &format!(
+            "\nfn check{i}(x: Int) -> Int fails Stop {{\n  check{}(x) escape {{ Stop(at:) -> fail Stop(at:) }}\n}}\n",
+            i - 1
+        );
+    }
+    source += "\nfn main() {\n  dbg(check12(1) escape { _ -> 0 })\n}\n";
+    let (m, stats) = lower_files_with_stats(&[("main.emel", source.as_str())], true);
+    assert!(stats.escape > 1, "{stats:?}");
+    assert_eq!(calls_anywhere(&m, function(&m, "check11")), 1);
 }
 
 /// A non-tail self call keeps the function recursive, so it is not copied.

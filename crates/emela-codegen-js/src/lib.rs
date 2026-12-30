@@ -1,7 +1,7 @@
 //! Emits JS from the Core IR.
 //!
-//! Functions that reach a suspend operation become generators (spec 16.5). The JS runtime is
-//! embedded with `include_str!` and written out alongside the output.
+//! Functions that reach a suspend operation become generators (`[target.impl-hint]`). The JS runtime
+//! is embedded with `include_str!` and written out alongside the output.
 //!
 //! The output is an ES module. `main` and the test functions are exported under their Emela names
 //! for the launcher and the test runner; the fns with `@export(js, ...)` are exported under their
@@ -26,7 +26,8 @@
 //! error value           { $tag: $err$Name, … }  ($tag is a per-error descriptor)
 //! failure               the runtime's $Fail (`error` holds the error value)
 //! handler value         an object of functions keyed by operation name
-//! evidence table        an object of handler values keyed by effect, chained by __proto__
+//! evidence table        an object of handler values keyed by effect, chained by __proto__; the
+//!                       empty table is null
 //! ```
 //!
 //! - List is cons cells rather than an array, so both the pattern `[x, ..rest]` and the

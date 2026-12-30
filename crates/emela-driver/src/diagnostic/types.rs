@@ -60,6 +60,16 @@ impl Diagnostic {
                 ),
                 String::new(),
             ),
+            emela_types::LeakFrom::QuantifiedKept => (
+                format!("capability `{cap}` leaves the function that received it"),
+                String::new(),
+            ),
+            emela_types::LeakFrom::QuantifiedReuse => (
+                format!(
+                    "this function receives a capability of `{cap}` here, and is used elsewhere too: a function bound inside a function is for one capability only"
+                ),
+                String::new(),
+            ),
         };
         let mut out = Diagnostic::error(message).with_code(code::CAPABILITY_LEAK);
         if let Some(span) = diagnostic.span.and_then(span_of) {
@@ -69,6 +79,19 @@ impl Diagnostic {
             && !made.is_empty()
         {
             out = out.with_label(at, made);
+        }
+        match from {
+            emela_types::LeakFrom::QuantifiedReuse => {
+                out = out.with_help(
+                    "bind it as an anonymous function with its type written (`f: fn(...) -> ... = |x| ...`), or make it a top-level fn",
+                );
+            }
+            emela_types::LeakFrom::QuantifiedKept => {
+                out = out.with_help(
+                    "if the function only uses the capability, bind it as an anonymous function with its type written (`f: fn(...) -> ... = |x| ...`), or make it a top-level fn",
+                );
+            }
+            _ => {}
         }
         out
     }
@@ -318,6 +341,17 @@ impl Diagnostic {
                     format!("no field `{name}` for type {}", show(ty)),
                 )
             }
+            TypeDiagnosticKind::SelfInDelegation { name, params } => {
+                help = Some(format!(
+                    "write the parameters: `fn {name}({}) {{ ... }}`",
+                    params.join(", ")
+                ));
+                (
+                    Severity::Error,
+                    Some(code::SELF_OUTSIDE),
+                    "`self` cannot be used on the right of `by` here".to_owned(),
+                )
+            }
             TypeDiagnosticKind::NoFields { ty, field } => (
                 Severity::Error,
                 Some(code::NO_FIELDS),
@@ -420,6 +454,14 @@ impl Diagnostic {
                         "refutable pattern in binding: {} not covered",
                         quoted_list("pattern", "patterns", missing)
                     ),
+                )
+            }
+            TypeDiagnosticKind::ConstInBinding { name } => {
+                help = Some("use `match` to compare a value with a const".to_owned());
+                (
+                    Severity::Error,
+                    Some(code::REFUTABLE_BINDING),
+                    format!("cannot write const `{name}` in the pattern of a binding"),
                 )
             }
             TypeDiagnosticKind::UnusedDerive { trait_name, ty } => {
@@ -1088,6 +1130,7 @@ impl Diagnostic {
                 effect,
                 params,
                 handler,
+                open,
             } => {
                 let holes = vec!["..."; params.len()].join(", ");
                 let message = match handler {
@@ -1102,7 +1145,11 @@ impl Diagnostic {
                         )
                     }
                     None => {
-                        help = Some(format!("write the types, like `{effect}[{holes}]`"));
+                        let types = format!("write the types, like `{effect}[{holes}]`");
+                        help = Some(match open {
+                            Some(open) => format!("{types}, or open a new one: `{open}`"),
+                            None => types,
+                        });
                         format!(
                             "missing type arguments for effect `{effect}[{}]`",
                             params.join(", ")
@@ -1308,19 +1355,20 @@ impl Diagnostic {
             ),
             TypeDiagnosticKind::UseHostEffect {
                 effect,
+                bound,
                 host_kind,
                 external,
-            } => (
-                Severity::Error,
-                Some(code::USE_HOST_EFFECT),
-                if *external {
-                    format!("`{effect}` cannot be used with `use`")
+            } => {
+                let verb = if *bound { "bound" } else { "used with `use`" };
+                let message = if *external {
+                    format!("`{effect}` cannot be {verb}")
                 } else if *host_kind {
-                    format!("`{effect}` is a host kind and cannot be used with `use`")
+                    format!("`{effect}` is a host kind and cannot be {verb}")
                 } else {
-                    format!("`{effect}` is a host effect and cannot be used with `use`")
-                },
-            ),
+                    format!("`{effect}` is a host effect and cannot be {verb}")
+                };
+                (Severity::Error, Some(code::USE_HOST_EFFECT), message)
+            }
             TypeDiagnosticKind::UsesOnPure => {
                 help = Some("remove it".to_owned());
                 (
@@ -1561,14 +1609,13 @@ impl Diagnostic {
             TypeDiagnosticKind::CallbackEffects {
                 effects,
                 callee,
-                bound_item,
+                first,
                 externals,
             } => {
-                if *bound_item {
-                    help = Some(
-                        "capture the capability of a named item (`with g = H { ... }`) and call its operations".to_owned(),
-                    );
-                }
+                help = Some(format!(
+                    "bind the capability that provides `{first}` (`with {} = {first} {{ ... }}`) and call its operations",
+                    emela_resolve::alias_name(first)
+                ));
                 // The External of another module (`[effect.external]`): only a handler of that
                 // module can give the callback to the host.
                 let only_externals = !externals.is_empty() && externals.len() == effects.len();

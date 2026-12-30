@@ -38,7 +38,7 @@ The fetch paths and environment variables are in "Fetching and the lock" of `[mo
 
 | Path (`<p>` is the escaped source path) | Contents |
 |---|---|
-| `<cache>/<p>@<version>/` | The contents of that version. Read-only, with files 0444 and directories 0555 |
+| `<cache>/<p>@<version>/` | The contents of that version. Read-only, with files 0444 and directories 0555. On Windows, files have the read-only attribute and directories are not marked |
 | `<cache>/download/<p>/@v/<version>.toml` | The verified `Pome.toml` of that version |
 | `<cache>/sumdb/<key name>/latest` | The largest checkpoint seen (signed) |
 
@@ -90,7 +90,7 @@ What the lock contains and how the lock is used are in "Fetching and the lock" o
 - Each table has `path` (the source path), `version`, `commit` (40 hexadecimal digits), `hash` (the `h1:` of the contents), and `manifest` (the `h1:` of `Pome.toml`). `external` and `dev` can be omitted.
 - The lock contains the whole dependency graph (the list of versions chosen by version selection). Direct dependencies alone would not be enough to fetch transitive dependencies and verify their hashes.
 - Tables are ordered by source path. Each source path appears only once (Pomes with different `/vN` have different source paths, so they can both appear).
-- The files containing `@external` that are counted in `external` are the `.emel` files, excluding those under `test/`, that have a line which, with whitespace removed, starts with `@external` (comment lines starting with `#` are not counted). Even when a version in the lock is reused, the files are counted again from the contents.
+- The files containing `@external` that are counted in `external` are the `.emel` files, excluding those under `test/`, that have a line which, with whitespace removed, starts with `@external` (comment lines starting with `#` are not counted). Experimental (`markup`): `.emelx` files are counted in the same way, also when such a line is in text of markup. Even when a version in the lock is reused, the files are counted again from the contents.
 - `dev = true` is set on a Pome that is not in the list of versions selected for the graph of `[dependencies]` alone, and is not reachable by following the requirements of the versions selected from `[dependencies]`. When a test dependency raises the version of a shared dependency and that version requires a new Pome, that Pome is also needed for normal builds, so it is not marked `dev`.
 - When there is no lock, or when a dependency in `Pome.toml` is not in the lock, `check`, `build`, `run`, and `test` print one `error: ` line to standard error suggesting `emela pome install`, and end with 1.
 - The language server looks only at the cache. If a dependency cannot be used, it reports E2306 on `Pome.toml`.

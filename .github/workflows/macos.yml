@@ -102,6 +102,9 @@ jobs:
         with:
           tool: cargo-nextest
       - name: Test
+        # As in ci-build.yml: only the library crates are built at that opt-level.
+        env:
+          RUSTC_WORKSPACE_WRAPPER: ${{ github.workspace }}/scripts/ci/rustc-optimize-libraries.sh
         run: >-
           cargo nextest run --workspace $EXCLUDE --locked --profile ci
           -E 'all()

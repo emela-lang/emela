@@ -1,5 +1,5 @@
 # The right side of a `for` that ends by a failure or a defect: the `for` drops the result of its
-# generator, so nothing has to determine the type of that result (`[fn.for]`).
+# generator, so nothing has to determine the type of that result (`[fn.loop]`).
 import Std.Generator.{Generator, Yield}
 import Std.Seq
 import Std.Exit.{Exit, Success, Failure}

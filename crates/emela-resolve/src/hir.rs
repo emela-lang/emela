@@ -122,10 +122,12 @@ pub enum LocalKind {
     /// The parameter in place of a pattern of a lambda (`|(a, b)| ...`) or of an fn of an impl
     /// or a handler (`fn insert((key, value), m)`, `[fn.decl]`). It has no name in scope; the
     /// body starts with a binding of the pattern to it. The name is the pattern's text, for
-    /// display.
+    /// display. Also a parameter of an fn written `by e` ([`Program::delegations`]), named as the
+    /// declaration names it.
     PatParam,
-    /// The capability that a `for` passes to its right side, which is a function of it
-    /// (`[fn.loop]`). It has no name in scope.
+    /// What a `for` makes (`[fn.loop]`): the capability that it passes to its right side, which is a
+    /// function of it, the input of that function, the generator, and each value taken from the
+    /// generator. It is not written and has no name in scope.
     ForSource,
     /// A binding `x = ...` and the variables in its pattern.
     Binding,
@@ -151,6 +153,14 @@ pub struct LocalData {
     pub span: Span,
 }
 
+impl LocalData {
+    /// Whether a `for` makes the local (`[fn.loop]`): a hidden one ([`LocalKind::ForSource`]), or
+    /// its loop, which is named with the reserved word.
+    pub fn is_made_by_for(&self) -> bool {
+        self.kind == LocalKind::ForSource || self.name == "for"
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Res {
     Def(DefId),
@@ -165,6 +175,17 @@ pub struct NameRef {
     /// The name token's position. `Http.Client.get` gives one reference per segment.
     pub span: Span,
     pub target: RefTarget,
+}
+
+/// An attribute in markup ([`Program::markup_attributes`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkupAttribute {
+    /// The fn that the tag names: a declared one, or a local one.
+    pub callee: RefTarget,
+    pub name: SmolStr,
+    pub span: Span,
+    /// Written without a value: the name is that of a variable too.
+    pub punned: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -479,12 +500,24 @@ pub struct WithItem {
     pub by_label: Option<DefId>,
     /// As `cap`, for a handler member of a capability right of `by` (`Source by fs.Open(p)`).
     pub by_cap: Option<(ExprId, Label)>,
-    /// The generator that a `for` makes (`[fn.for]`), not an item that is written. The `for` drops
+    /// The generator that a `for` makes (`[fn.loop]`), not an item that is written. The `for` drops
     /// its result, so the type of the result need not be determined.
     pub of_for: bool,
 }
 
 impl WithItem {
+    /// The effect or the label whose provider the item binds to its name (`x = E`, `x = L`,
+    /// `[effect.with]`). Such an item opens nothing: it gives the capability that provides the
+    /// effect by name another identity.
+    pub fn bound_effect(&self, program: &Program) -> Option<DefId> {
+        match (self.bind, self.by, self.res) {
+            (Some(_), None, Res::Def(def)) if program.defs[def].kind == DefKind::Effect => {
+                Some(def)
+            }
+            _ => None,
+        }
+    }
+
     /// The handler or layer that supplies the item (the right of `by`, else `res`), with the
     /// arguments written after it.
     pub fn supplier(&self) -> (Res, Option<&SupplyArgs>) {
@@ -833,10 +866,9 @@ pub struct HandlerOp {
     pub op: Res,
     /// Written `suspend fn`, the form before 0.30 (E4017).
     pub is_suspend: bool,
-    /// Written `fn name by e`, which is not implemented and has been reported.
-    pub is_delegated: bool,
     /// The implicit `self`.
     pub self_local: LocalId,
+    /// For `fn name by e`, the parameters of the declaration ([`Program::delegations`]).
     pub params: Vec<Param>,
     pub body: Option<ExprId>,
 }
@@ -894,8 +926,7 @@ pub struct ImplFn {
     pub name: Label,
     /// The trait function implemented.
     pub trait_fn: Res,
-    /// As [`HandlerOp::is_delegated`].
-    pub is_delegated: bool,
+    /// For `fn name by e`, the parameters of the declaration ([`Program::delegations`]).
     pub params: Vec<Param>,
     pub body: Option<ExprId>,
 }
@@ -962,6 +993,9 @@ pub struct Program {
     /// [`LocalData::span`]). Effect operations (`log.info`) are looked up by type inference, so
     /// they are not here either.
     pub refs: Vec<NameRef>,
+    /// The attributes of markup whose tag names a fn (`[fn.markup]`): references of its parameters
+    /// (`[lsp.navigation]`), which are only known once that fn is resolved.
+    pub markup_attributes: Vec<MarkupAttribute>,
     /// The exports made by `@entry` (spec 12.8), added after name resolution by
     /// `emela_types::add_entry_exports`, which knows the entry module. Empty until then.
     pub entry_exports: Vec<EntryExport>,
@@ -977,11 +1011,29 @@ pub struct Program {
     /// The right side E of each effect alias `x <- E` (`[effect.use]`), used or not: an alias
     /// itself has no expression.
     pub effect_aliases: Vec<EffectRef>,
+    /// Where each effect alias is in scope: from after its declaration, which is not a statement
+    /// of the HIR, to the end of its block.
+    pub alias_scopes: ArenaMap<LocalId, TextRange>,
     /// The `_` patterns that the pattern form of an ensure statement stands for (`[fn.ensure]`):
     /// `ensure P = v instead { b }` and the rest of its block are lowered to `v match { P -> {
     /// rest }⏎ _ -> { b } }`. The span of such a pattern is from `instead` to the end of its
     /// block, so the names of P, which are visible in the rest, are visible after it.
     pub instead_pats: ArenaMap<PatId, ()>,
+    /// The left side of a binding, or the pattern of an ensure statement → the expressions in it
+    /// that are no patterns (E1111), without those inside another one. A line that is being
+    /// written gives such a left side: `dbg(xs.` before a line `n = 1` is the binding
+    /// `dbg(xs.n) = 1`.
+    ///
+    /// They are in no body, and nothing in them is reported ([`Self::is_in_non_pattern`]). Type
+    /// inference gives them types for the editor.
+    pub non_patterns: ArenaMap<PatId, Vec<ExprId>>,
+    /// The bodies of the fns written `fn name by e` (`[trait.impl]`, `[effect.handler]`): each is a
+    /// call with e as the callee and every parameter of the declaration as an argument, `self`
+    /// included. Its parameters are not in scope in e. The form of the call depends on the type of
+    /// e: type inference leaves `self` out of the arguments of a method reference.
+    ///
+    /// The call and its arguments have the span of e, and the parameters an empty one.
+    pub delegations: ArenaMap<ExprId, Delegation>,
     /// Built-in handlers with the name of the one effect they implement (`Queue`, `Semaphore`,
     /// `[module.resolution]`): the effect → the handler. Only the effect is in the
     /// type namespace; the name means the handler at an item of a with or a layer and on the
@@ -995,6 +1047,15 @@ pub struct Program {
 }
 
 impl Program {
+    /// Whether `span` is in one of [`Self::non_patterns`].
+    pub fn is_in_non_pattern(&self, span: Span) -> bool {
+        self.non_patterns
+            .iter()
+            .flat_map(|(_, exprs)| exprs)
+            .map(|&e| self.exprs[e].span)
+            .any(|e| e.module == span.module && e.range.contains_range(span.range))
+    }
+
     /// Whether `def` is a definition of the bundled core that only an experimental feature
     /// provides, and `module` does not see that feature (`[intro.experimental]`,
     /// [`crate::experimental_feature`]). For `module`, `def` is as if it were not declared:
@@ -1050,6 +1111,17 @@ impl Program {
     pub fn is_provided_by_host(&self, def: DefId) -> bool {
         self.is_host_effect(def) || self.is_external_effect(def)
     }
+}
+
+/// How the body of an fn written `fn name by e` ([`Program::delegations`]) treats `self`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Delegation {
+    /// The `self` that e refers to in an fn of an impl, also when the trait function takes none:
+    /// where e can use it depends on the form of the call (E2108), which type inference decides.
+    /// `None` in a handler, where `self` is [`HandlerOp::self_local`].
+    pub self_local: Option<LocalId>,
+    /// Whether the first argument is `self`: the trait function takes it.
+    pub takes_self: bool,
 }
 
 /// The fn that `@entry(T)` on `f` exposes for each `@export` of `T` (spec 12.8): a top-level fn

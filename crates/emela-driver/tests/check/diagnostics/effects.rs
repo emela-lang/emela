@@ -1112,6 +1112,30 @@ fn not_an_effect() {
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
+/// `log.` whose operation is not written yet is a syntax error only: the alias is not a value
+/// there (E4404).
+#[test]
+fn effect_alias_before_a_dot_without_a_name() {
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"effect Logger {
+  fn info(msg: String) -> ()
+}
+
+fn write() -> () uses { Logger } {
+  log <- Logger
+  log.
+}
+"#,
+        )],
+        "home/main.emel",
+        &mut Typecheck::default(),
+    );
+    let codes: Vec<_> = analysis.diagnostics.iter().map(|d| d.code).collect();
+    assert_eq!(codes, [Some("E1101")]);
+}
+
 /// E2106 (`[effect.use]`): calling an operation directly on an effect name suggests declaring an
 /// effect alias (`x <- Effect`), not the deprecated `(use Effect).op(...)` form.
 #[test]
@@ -1405,7 +1429,7 @@ fn main() {
   with AppBase { () }
   with Disk, Files.Scratch { () }
   with Cell[Int] { () }
-  with tasks = Task.Tasks { () }
+  with Task.Tasks { () }
   with Cache by FakeKv { cached() }
   with FakeKv(1) { () }
   with AppBase(1) { () }
@@ -1620,9 +1644,9 @@ fn main() {
 }
 
 /// `[effect.with]`: a bound item provides nothing by name. E4301 names the bound item on the way
-/// to the use by name; a label item that makes no handler cannot be bound (E4105). The helps
-/// that suggest a bound item (W4401, E4404, E5003) are left out when the body of the `with` that
-/// provides the effect also uses it by name, since a bound item would send those uses elsewhere.
+/// to the use by name; an item `L by P` that makes no handler cannot be bound (E4105). The helps
+/// of W4401, E4404 and E5003 bind the capability that provides the effect (`with x = E`), also when
+/// the body of the `with` that provides it uses it by name: the item does not change those uses.
 #[test]
 fn bound_item_diagnostics() {
     let analysis = check_files_with_deprecated(
@@ -1707,6 +1731,73 @@ fn callback_alone() {
       _ = write_side()
     })
   }
+}
+"##,
+        )],
+        "home/main.emel",
+        &mut Typecheck::default(),
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// `[effect.with]`: what cannot be bound by a named item (E4104, E4008, E4402), and the helps that
+/// name one, with the type arguments as written and the variable that the program binds. An item
+/// `x = E` requires E, so E4301 does not suggest to remove its name.
+#[test]
+fn bind_by_name_diagnostics() {
+    let analysis = check_files_with_deprecated(
+        &[(
+            "home/main.emel",
+            r##"import Std.Queue.{Queue}
+import Std.State.{State}
+
+effect AuditLog {
+  fn info(msg: String) -> ()
+}
+
+effect Audit of AuditLog
+
+@external(js, "./host.mjs", "later")
+pure fn later(f: fn() -> ()) -> ()
+
+@external(js, "./host.mjs", "every")
+pure fn every(f: fn() -> () uses { State[List[Int]] }) -> ()
+
+fn write() uses { AuditLog } {
+  log <- AuditLog
+  log.info("a")
+}
+
+fn show(state: use State[Int]) -> Int { state.get() }
+
+fn forms() {
+  with q = Queue { () }
+  with s = State { () }
+  with a = AuditLog() { () }
+  with l = Audit() { () }
+  with h = Async { () }
+  with e = External { () }
+}
+
+fn helps() {
+  state <- State[Int]
+  _ = show(state)
+  fixed = use State[Int]
+  _ = show(fixed)
+  typed: use State[Int] = use State[Int]
+  _ = show(typed)
+}
+
+fn callbacks() {
+  later(|| write())
+  later(|| {
+    state <- State[Int]
+    state.set(1)
+  })
+}
+
+fn main() {
+  with log = AuditLog { log.info("a") }
 }
 "##,
         )],
@@ -2050,14 +2141,11 @@ fn put_it[A](x: A) -> Bool uses { Sink[A] } {
   s.put(x)
 }
 
-fn use_same[A](x: A, y: A) -> Bool uses { Sink[A] } {
-  put_it(x)
-  put_it(y)
-}
+fn change[A](x: A, f: fn(A) -> A) -> A { f(x) }
 
 fn no_with() {
   g = || False
-  use_same(g, || put_it(g))
+  change(g, |f| || put_it(f))
 }
 "#,
         )],
@@ -2425,6 +2513,50 @@ fn main() {
         )],
         "home/main.emel",
         &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// A function bound inside a function, placed where it receives a capability and used elsewhere too,
+/// is E4405 where it was placed, and the help says how to write it (`[type.rules]`, #1179).
+#[test]
+fn function_for_one_capability() {
+    let main = "\
+effect Counter {
+  fn next() -> Int
+}
+
+handler One: Counter {
+  fn next() { 1 }
+}
+
+fn fresh[T](g: fn(use Counter) -> T) -> T {
+  with c = One {
+    g(c)
+  }
+}
+
+fn local() -> Int {
+  fn h(c: use Counter) -> Int { c.next() }
+  fresh(h) + fresh(h)
+}
+
+fn inside() -> Int {
+  h = |c: use Counter| c.next()
+  k = || fresh(h)
+  k()
+}
+
+fn main() {
+  h = |c: use Counter| c.next()
+  _ = fresh(h) + fresh(h)
+  ()
+}
+";
+    let analysis = check_files(
+        &[("app/Pome.toml", ""), ("app/src/main.emel", main)],
+        "app",
+        &mut Typecheck::default(),
     );
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }

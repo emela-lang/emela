@@ -63,11 +63,11 @@ impl Emitter<'_> {
                 }
                 match self.ct(f.vars[d].ty) {
                     CTy::Scalar(r) => {
-                        cx.w.assign(&var(d), &format!("{}->{}", var(*base), slot(*index, r)));
+                        cx.w.assign(&var(d), &slot(&var(*base), *index, r));
                     }
                     // The field of an enum value, which holds a box of the value.
                     CTy::Agg(i) => {
-                        let e = self.unboxed(i, &format!("{}->slots[{index}].p", var(*base)));
+                        let e = self.unboxed(i, &slot(&var(*base), *index, Repr::Ref));
                         cx.w.assign(&var(d), &e);
                     }
                 }
@@ -125,21 +125,21 @@ impl Emitter<'_> {
                 if let Some(d) = dst {
                     match self.ct(f.vars[d].ty) {
                         CTy::Scalar(r) => {
-                            cx.w.assign(&var(d), &format!("{}->{}", var(*v), slot(0, r)));
+                            cx.w.assign(&var(d), &slot(&var(*v), 0, r));
                         }
                         CTy::Agg(i) => {
-                            let e = self.unboxed(i, &format!("{}->slots[0].p", var(*v)));
+                            let e = self.unboxed(i, &slot(&var(*v), 0, Repr::Ref));
                             cx.w.assign(&var(d), &e);
                         }
                     }
                 }
             }
-            Value::ListTail(v) => Self::assign(cx, dst, &format!("{}->slots[1].p", var(*v))),
+            Value::ListTail(v) => Self::assign(cx, dst, &slot(&var(*v), 1, Repr::Ref)),
             Value::FnRef(_) | Value::Closure(_) => {
                 self.internal(format!("unconverted closure in {}", f.name));
             }
             Value::MakeClosure { function, captures } => {
-                let fname = self.fn_names[ix(*function)].clone();
+                let fname = names::placeholder(ix(*function));
                 if captures.is_empty() {
                     let obj = self.static_closure(*function);
                     Self::assign(cx, dst, &obj);
@@ -168,10 +168,10 @@ impl Emitter<'_> {
                 if let Some(d) = dst {
                     match self.ct(f.vars[d].ty) {
                         CTy::Scalar(r) => {
-                            cx.w.assign(&var(d), &format!("{}->{}", var(*env), slot(index + 1, r)));
+                            cx.w.assign(&var(d), &slot(&var(*env), index + 1, r));
                         }
                         CTy::Agg(i) => {
-                            let from = format!("{}->slots[{}].p", var(*env), index + 1);
+                            let from = slot(&var(*env), index + 1, Repr::Ref);
                             let e = self.unboxed(i, &from);
                             cx.w.assign(&var(d), &e);
                         }
@@ -235,16 +235,7 @@ impl Emitter<'_> {
                 let a: Vec<String> = args.iter().map(|o| self.operand(o)).collect();
                 let e = match op {
                     RuntimeOp::ShowString => call("em_show_string", &a[..1]),
-                    // The parts are a compound literal, so that one String is allocated for
-                    // all of them (see `em_string_concat`); it lives until the end of the
-                    // enclosing block, which is longer than the call.
-                    RuntimeOp::Concat => call(
-                        "em_string_concat",
-                        [
-                            format!("(const em_ref[]){{{}}}", a.join(", ")),
-                            a.len().to_string(),
-                        ],
-                    ),
+                    RuntimeOp::Concat => concat_call("em_string_concat", a),
                     RuntimeOp::DebugPrint => call("em_debug_print", &a[..1]),
                     RuntimeOp::Defect => call("em_raise", &a[..1]),
                     RuntimeOp::DefectAt => call("em_raise_at", &a[..2]),
@@ -275,21 +266,32 @@ impl Emitter<'_> {
                 }
                 match (from, to) {
                     // A value held by value, boxed for `Any`: the box of the value inside the
-                    // box of `Any`.
+                    // box of `Any`, whose descriptor owns slot 0 so dropping the `Any` releases
+                    // it. The LIR reference counting treats this conversion as a view of the
+                    // by-value source, whose drop the C backend does not emit; the per-conversion
+                    // view slot holds the creation reference until this conversion runs again,
+                    // its source ends, or the function returns.
                     (CTy::Agg(i), CTy::Scalar(Repr::Ref)) => {
                         let boxed = self.box_of(&var(*v), i);
-                        let e = call("em_box", [word_of(Repr::Ref, &boxed)]);
-                        cx.w.assign(&var(d), &e);
+                        let e = call("em_box_ref", [word_of(Repr::Ref, &boxed)]);
+                        if let Some(slot) = cx.view_slot.take() {
+                            let local = view_slot(slot);
+                            cx.w.stmt(&call("em_drop", [local.clone()]));
+                            cx.w.assign(&var(d), &e);
+                            cx.w.assign(&local, &var(d));
+                        } else {
+                            cx.w.assign(&var(d), &e);
+                        }
                     }
                     (CTy::Scalar(Repr::Ref), CTy::Agg(i)) => {
-                        let e = self.unboxed(i, &format!("{}->slots[0].p", var(*v)));
+                        let e = self.unboxed(i, &slot(&var(*v), 0, Repr::Ref));
                         cx.w.assign(&var(d), &e);
                     }
                     (CTy::Scalar(a), CTy::Scalar(b)) => {
                         let e = if b == Repr::Ref {
                             call("em_box", [word_of(a, &var(*v))])
                         } else {
-                            format!("{}->{}", var(*v), slot(0, b))
+                            slot(&var(*v), 0, b)
                         };
                         cx.w.assign(&var(d), &e);
                     }

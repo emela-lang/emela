@@ -1,0 +1,487 @@
+# The Command effect and its handlers (the platform and test layers of `[lib.layers]`,
+# `[api.std.command]`).
+#
+# Runs another program and waits until it ends. Use it as `cmd <- Command` and
+# `cmd.run(Command.new("git", ["status"]))`, and provide it with `with SystemCommand { ... }`, or
+# with `with Process() { ... }` from `Std.Process`. No shell is involved: the arguments reach the
+# program as they are.
+#
+# The lifetime of the program is inside the call of `run`. `run` opens SystemChildProcess
+# (below) around its wait, and its release stops a program that is still running and waits
+# for its end. A release runs however the wait ends and is not interrupted (`[task.interrupt]`),
+# so neither an interruption nor OutputTooLarge leaves the program behind.
+#
+# The host gives back a `Child` that holds the result, since an external function cannot fail or
+# take a List (`[ext.boundary]`, `[ext.exception]`): `run` hands the request over piece by piece,
+# and takes the result apart with the functions below. On C, Emela does not free host values
+# (`[ext.host-type]`), so `host_stop` frees the Child at the end.
+#
+# There is no `wasm` binding: WASI 0.3 cannot start a program (`[target.wasm.external]`).
+# SystemCommand has no init and no release, so `with Process()` still builds there.
+
+import Std.Bytes.{Bytes}
+import Std.State.{State}
+
+# A change to one environment variable: its new value, or None to leave it out.
+type EnvChange(name: String, value: Option[String])
+  derive Eq, Show
+
+## The program to run and how. Made with `new` and changed with the functions below.
+##
+## `program` is looked up in the PATH of the environment given to it, unless it contains a `/`:
+## then it is the path of the file. A relative path, in `program` or in PATH, is resolved from the
+## directory the program runs in.
+# `env` has at most one change for each name, in the order of the names, so that the derived `==`
+# compares the last change to each name and not the order in which they were made. A field cannot have
+# the name of a function on the type (E3109), so those of `program`, `args` and `dir` are longer.
+pub opaque type Request(
+  program_name: String,
+  arguments: List[String],
+  directory: Option[String],
+  inherit_env: Bool,
+  env: List[EnvChange],
+  stdin: Bytes,
+  max_output: Int,
+)
+  derive Eq, Show
+
+## How the program ended.
+pub enum ExitStatus {
+  ## The program exited with this code.
+  Exited(code: Int)
+  ## The program was ended by this signal: its number on the system that ran the program. On JS, a
+  ## signal that Node.js has no name for (a real-time signal on Linux, SIGEMT on macOS) gives
+  ## `Exited(code: 0)` instead: the host does not tell the two apart.
+  Signaled(signal: Int)
+}
+  derive Eq, Show
+
+## How the program ended and what it wrote.
+pub type Output(status: ExitStatus, stdout: Bytes, stderr: Bytes) derive Eq, Show
+
+## No program of that name: not on the PATH given to it, or no file at the path.
+pub error ProgramNotFound(program: String) derive Show
+## The program wrote more than `limit` bytes to its standard output, or to its standard error. It
+## has been stopped, and what it wrote is dropped.
+pub error OutputTooLarge(program: String, limit: Int) derive Show
+## The program could not be started or waited for. `message` is the host's text, or one of the fixed
+## messages of `[api.std.command]`.
+pub error CommandFailure(program: String, message: String) derive Show
+## The program did not end with exit code 0, in `run_success`. `stderr` is its standard error, with
+## each part that is not UTF-8 replaced by U+FFFD.
+pub error UnexpectedExit(program: String, status: ExitStatus, stderr: String) derive Show
+
+## Runs programs and waits for them.
+pub effect Command {
+  ## Starts the program and waits until it has ended and its standard output and standard error are
+  ## closed. An exit code other than 0 is not a failure: look at `status`, or use `run_success`.
+  suspend fn run(request: Request) -> Output
+    fails ProgramNotFound | OutputTooLarge | CommandFailure
+}
+
+## 64 MiB.
+const DEFAULT_MAX_OUTPUT: Int = 67108864
+
+## Runs `program` with `args` in the directory and with the environment of this process, with an
+## empty standard input, and up to 64 MiB of output.
+pub fn new(program: String, args: List[String]) -> Request {
+  Request(
+    program_name: program,
+    arguments: args,
+    directory: None,
+    inherit_env: True,
+    env: [],
+    stdin: Bytes.empty(),
+    max_output: DEFAULT_MAX_OUTPUT,
+  )
+}
+
+## Replace the arguments and keep the rest.
+pub fn with_args(request: Request, args: List[String]) -> Request {
+  Request(arguments: args, ..request)
+}
+
+## Run the program in the directory `dir`.
+pub fn in_dir(request: Request, dir: String) -> Request {
+  Request(directory: Some(dir), ..request)
+}
+
+## Give the program the environment variable `name` with `value`.
+pub fn with_env(request: Request, name: String, value: String) -> Request {
+  Request(env: change_env(request.env, name, Some(value)), ..request)
+}
+
+## Do not give the program the environment variable `name`.
+pub fn without_env(request: Request, name: String) -> Request {
+  Request(env: change_env(request.env, name, None), ..request)
+}
+
+## Start from an empty environment instead of this process's. The changes made to the environment
+## so far are dropped too, so only the variables set afterwards are given to the program.
+pub fn clear_env(request: Request) -> Request {
+  Request(inherit_env: False, env: [], ..request)
+}
+
+## Write `input` to the standard input of the program, then close it.
+pub fn with_stdin(request: Request, input: Bytes) -> Request {
+  Request(stdin: input, ..request)
+}
+
+## Fail with OutputTooLarge once the program has written more than `bytes` bytes to its standard
+## output, or to its standard error. A defect if `bytes` is less than 1.
+pub fn with_max_output(request: Request, bytes: Int) -> Request {
+  if bytes < 1 {
+    panic("Command.with_max_output was given #{bytes}, which is less than 1")
+  }
+  Request(max_output: bytes, ..request)
+}
+
+## The program.
+pub fn program(request: Request) -> String {
+  request.program_name
+}
+
+## The arguments, in order.
+pub fn args(request: Request) -> List[String] {
+  request.arguments
+}
+
+## The directory given by the last `in_dir`, or None without one.
+pub fn dir(request: Request) -> Option[String] {
+  request.directory
+}
+
+## Puts the change to `name` in place of an earlier one, and keeps the names in order.
+fn change_env(changes: List[EnvChange], name: String, value: Option[String]) -> List[EnvChange] {
+  before = changes.filter(|c| c.name < name)
+  after = changes.filter(|c| c.name > name)
+  List.append(before, [EnvChange(name:, value:), ..after])
+}
+
+## Whether the program exited with code 0.
+pub fn success(output: Output) -> Bool {
+  output.status == Exited(code: 0)
+}
+
+## `run`, and UnexpectedExit when the program did not exit with code 0.
+pub fn run_success(request: Request) -> Output
+  fails UnexpectedExit | ProgramNotFound | OutputTooLarge | CommandFailure
+  uses { Command } {
+  cmd <- Command
+  output = cmd.run(request)
+  if success(output) {
+    output
+  } else {
+    fail UnexpectedExit(
+      program: request.program_name,
+      status: output.status,
+      stderr: decode_lossy(output.stderr),
+    )
+  }
+}
+
+# ---- Decoding the standard error ----
+
+## The text that `b` encodes in UTF-8, with each maximal invalid subsequence replaced by U+FFFD.
+fn decode_lossy(b: Bytes) -> String {
+  Bytes.decode_utf8(b) match {
+    Some(text) -> text
+    None       -> List.join(decode_onto(b, 0, 0, []).reverse(), "")
+  }
+}
+
+## Decodes `b` from `at`, after `parts` (newest first). The bytes from `from` to `at` are valid and
+## not in `parts` yet.
+fn decode_onto(b: Bytes, from: Int, at: Int, parts: List[String]) -> List[String] {
+  Bytes.get(b, at) match {
+    None -> [decode_slice(b, from, at), ..parts]
+    Some(lead) -> {
+      size = sequence_size(lead)
+      found = if size == 0 { 1 } else { sequence_prefix(b, at, lead, size) }
+      if found == size {
+        decode_onto(b, from, at + size, parts)
+      } else {
+        decode_onto(b, at + found, at + found, ["\u{FFFD}", decode_slice(b, from, at), ..parts])
+      }
+    }
+  }
+}
+
+fn decode_slice(b: Bytes, from: Int, to: Int) -> String {
+  Bytes.decode_utf8(Bytes.slice(b, from, to)).or("")
+}
+
+## The size of a sequence that starts with `lead`, or 0 when none does (Unicode 17.0, Table 3-7).
+fn sequence_size(lead: Int) -> Int {
+  if lead < 0x80 {
+    1
+  } else if lead < 0xC2 {
+    0
+  } else if lead < 0xE0 {
+    2
+  } else if lead < 0xF0 {
+    3
+  } else if lead < 0xF5 {
+    4
+  } else {
+    0
+  }
+}
+
+## How many bytes at `at` are the start of a well-formed sequence of `size` bytes: `size` when all
+## of it is there.
+fn sequence_prefix(b: Bytes, at: Int, lead: Int, size: Int) -> Int {
+  low = lead match {
+    0xE0 -> 0xA0
+    0xF0 -> 0x90
+    _    -> 0x80
+  }
+  high = lead match {
+    0xED -> 0x9F
+    0xF4 -> 0x8F
+    _    -> 0xBF
+  }
+  if size > 1 && continues(b, at + 1, low, high) { continued(b, at, 2, size) } else { 1 }
+}
+
+fn continued(b: Bytes, at: Int, found: Int, size: Int) -> Int {
+  if found < size && continues(b, at + found, 0x80, 0xBF) {
+    continued(b, at, found + 1, size)
+  } else {
+    found
+  }
+}
+
+fn continues(b: Bytes, i: Int, low: Int, high: Int) -> Bool {
+  Bytes.get(b, i) match {
+    Some(x) -> x >= low && x <= high
+    None    -> False
+  }
+}
+
+# ---- SystemCommand ----
+
+## A program to run, then the program running, then its result.
+@external
+type Child
+
+## A program with the environment of this process, or an empty one.
+@external(js, "./command.mjs", "prepare")
+@external(c, "./command.c", "emela_command_prepare")
+fn host_prepare(program: String, inherit_env: Bool, max_output: Int) -> Child uses { ProcessHost }
+
+@external(js, "./command.mjs", "addArg")
+@external(c, "./command.c", "emela_command_add_arg")
+fn host_add_arg(child: Child, arg: String) -> () uses { ProcessHost }
+
+@external(js, "./command.mjs", "setDir")
+@external(c, "./command.c", "emela_command_set_dir")
+fn host_set_dir(child: Child, dir: String) -> () uses { ProcessHost }
+
+@external(js, "./command.mjs", "setEnv")
+@external(c, "./command.c", "emela_command_set_env")
+fn host_set_env(child: Child, name: String, value: String) -> () uses { ProcessHost }
+
+@external(js, "./command.mjs", "unsetEnv")
+@external(c, "./command.c", "emela_command_unset_env")
+fn host_unset_env(child: Child, name: String) -> () uses { ProcessHost }
+
+## Starts the program and completes once it has ended and closed its output, or once there is an
+## error.
+@external(js, "./command.mjs", "run")
+@external(c, "./command.c", "emela_command_run")
+suspend fn host_run(child: Child, stdin: Bytes) -> () uses { ProcessHost }
+
+## Stops the program and the rest of its process group if `host_run` did not see its end, and
+## completes once they have ended. The Child cannot be used afterwards.
+@external(js, "./command.mjs", "stop")
+@external(c, "./command.c", "emela_command_stop")
+suspend fn host_stop(child: Child) -> () uses { ProcessHost }
+
+## The name of the error to fail with, or `""` when the program ended.
+@external(js, "./command.mjs", "error")
+@external(c, "./command.c", "emela_command_error")
+fn child_error(child: Child) -> String uses { ProcessHost }
+
+## The message for CommandFailure.
+@external(js, "./command.mjs", "message")
+@external(c, "./command.c", "emela_command_message")
+fn child_message(child: Child) -> String uses { ProcessHost }
+
+## The signal that ended the program, or 0 when it exited.
+@external(js, "./command.mjs", "signal")
+@external(c, "./command.c", "emela_command_signal")
+fn child_signal(child: Child) -> Int uses { ProcessHost }
+
+@external(js, "./command.mjs", "exitCode")
+@external(c, "./command.c", "emela_command_exit_code")
+fn child_exit_code(child: Child) -> Int uses { ProcessHost }
+
+## What the program wrote to standard output. Call it once: on C it hands the bytes over.
+@external(js, "./command.mjs", "stdout")
+@external(c, "./command.c", "emela_command_stdout")
+fn take_stdout(child: Child) -> Bytes uses { ProcessHost }
+
+## The same for standard error.
+@external(js, "./command.mjs", "stderr")
+@external(c, "./command.c", "emela_command_stderr")
+fn take_stderr(child: Child) -> Bytes uses { ProcessHost }
+
+## A Child that lives until the end of the with.
+effect ChildProcess {
+  fn child() -> Child
+}
+
+## Its release stops the program if it still runs.
+handler SystemChildProcess(child: Child): ChildProcess {
+  init(child: Child) { Self(child:) }
+
+  release { host_stop(self.child) }
+
+  fn child() { self.child }
+}
+
+## Whether `text` holds U+0000, which neither an argument nor the environment of a process can.
+fn has_nul(text: String) -> Bool {
+  String.contains(text, "\u{0}")
+}
+
+## Refuses what no host can start, with the same message on every target. The first of the table of
+## `[api.std.command]` that holds; the last one, the platform, is the host's to tell.
+fn check_request(request: Request) -> () fails CommandFailure {
+  program = request.program_name
+  if program == "" { fail CommandFailure(program:, message: "the program is empty") }
+  strings = [program, request.directory.or(""), ..request.arguments]
+  env_has_nul = List.any(request.env, |c| has_nul(c.name) || has_nul(c.value.or("")))
+  if env_has_nul || List.any(strings, has_nul) {
+    fail CommandFailure(program:, message: "a string of the request contains U+0000")
+  }
+  if List.any(request.env, |c| c.name == "" || String.contains(c.name, "=")) {
+    fail CommandFailure(
+      program:,
+      message: "the name of an environment variable is empty or contains `=`",
+    )
+  }
+}
+
+fn prepare(request: Request) -> Child uses { External, Io, ProcessHost } {
+  child = host_prepare(request.program_name, request.inherit_env, request.max_output)
+  List.each(request.arguments, |arg| host_add_arg(child, arg))
+  request.directory match {
+    Some(dir) -> host_set_dir(child, dir)
+    None      -> ()
+  }
+  List.each(request.env, |change| {
+    change.value match {
+      Some(value) -> host_set_env(child, change.name, value)
+      None        -> host_unset_env(child, change.name)
+    }
+  })
+  child
+}
+
+## The result of a Child after `host_run`.
+fn collect(child: Child, request: Request) -> Output
+  fails ProgramNotFound | OutputTooLarge | CommandFailure
+  uses { External, Io, ProcessHost } {
+  program = request.program_name
+  child_error(child) match {
+    ""                -> ()
+    "ProgramNotFound" -> fail ProgramNotFound(program:)
+    "OutputTooLarge"  -> fail OutputTooLarge(program:, limit: request.max_output)
+    _                 -> fail CommandFailure(program:, message: child_message(child))
+  }
+  signal = child_signal(child)
+  status = if signal == 0 { Exited(code: child_exit_code(child)) } else { Signaled(signal:) }
+  Output(status:, stdout: take_stdout(child), stderr: take_stderr(child))
+}
+
+## Runs the programs of the host: `node:child_process` on JS and `posix_spawn` on native. Each
+## program runs in a session and a process group of its own, which the programs it starts belong to
+## as well. When the waiting fiber is interrupted, or the output is too large, the group gets
+## SIGTERM, and SIGKILL if some of it is left after 2 seconds; `run` ends after they have ended. The
+## same happens before a SIGINT, SIGTERM or SIGHUP ends this process. The standard input of this
+## process is not given to the program. On Windows, and on a JS host without `node:child_process`,
+## `run` fails with CommandFailure. Requires Async, Io and ProcessHost. Has no state.
+pub handler SystemCommand: Command {
+  fn run(request) {
+    check_request(request)
+    output = with process = SystemChildProcess(prepare(request)) {
+      child = process.child()
+      host_run(child, request.stdin)
+      collect(child, request)
+    }
+    output
+  }
+}
+
+# ---- TestCommand ----
+
+## What TestCommand does for a request.
+pub enum Answer {
+  ## Returns `output`.
+  Ran(output: Output)
+  ## Fails with ProgramNotFound.
+  NotFound
+  ## Fails with OutputTooLarge.
+  TooLarge
+  ## Fails with CommandFailure.
+  CannotStart(message: String)
+}
+  derive Eq, Show
+
+## The state of TestCommand. `respond` takes a request and its count (from 0) and gives the answer,
+## and `received` holds the requests received so far, in order.
+pub type CommandScript(respond: fn(Request, Int) -> Option[Answer], received: List[Request])
+
+## The test handler. It keeps the script in `State[CommandScript]`, so list it with an item
+## `State(...)`:
+##
+## ```emela
+## ok = Output(status: Exited(code: 0), stdout: Bytes.encode_utf8("main\n"), stderr: Bytes.empty())
+## script = CommandScript(respond: |request, _| Some(Ran(output: ok)), received: [])
+## with State(script), TestCommand {
+##   cmd <- Command
+##   assert cmd.run(Command.new("git", ["branch"])) == ok
+##   after <- State[CommandScript]
+##   assert after.get().received == [Command.new("git", ["branch"])]
+## }
+## ```
+##
+## `run` adds the request to the end of `received`, and then does at once what `respond` answers. A
+## request for which `respond` returns None is a defect. It runs no program, so it behaves the same on
+## every platform.
+pub handler TestCommand: Command {
+  fn run(request) {
+    st <- State[CommandScript]
+    CommandScript(respond:, received:) = st.get()
+    st.set(CommandScript(respond:, received: List.append(received, [request])))
+    program = request.program_name
+    respond(request, List.length(received)) match {
+      Some(Ran(output:))          -> output
+      Some(NotFound)              -> fail ProgramNotFound(program:)
+      Some(TooLarge)              -> fail OutputTooLarge(program:, limit: request.max_output)
+      Some(CannotStart(message:)) -> fail CommandFailure(program:, message:)
+      None -> {
+        command = List.join(List.map([program, ..request.arguments], quoted), " ")
+        panic("TestCommand has no answer for `#{command}`")
+      }
+    }
+  }
+}
+
+## A word of a command as `emela run` writes it (`[cmd.build]`): as it is, or in single quotes.
+fn quoted(word: String) -> String {
+  if word != "" && Bytes.to_list(Bytes.encode_utf8(word)).all(is_plain) {
+    word
+  } else {
+    "'#{List.join(String.split(word, "'"), "'\\''")}'"
+  }
+}
+
+## Whether the byte is an ASCII letter, a digit or one of `-_./=:@%+,`.
+fn is_plain(byte: Int) -> Bool {
+  letter = byte >= 0x61 && byte <= 0x7A || byte >= 0x41 && byte <= 0x5A
+  digit = byte >= 0x30 && byte <= 0x39
+  letter || digit || List.any(Bytes.to_list(Bytes.encode_utf8("-_./=:@%+,")), |b| b == byte)
+}

@@ -3,7 +3,7 @@
 //! operations. They call each other as the IR nests, so they are one module; `Builder::value`,
 //! which the state machines of `suspend` lower values with too, stays in the parent.
 
-use emela_lir::DropKind;
+use emela_lir::{DropKind, Unpack};
 
 use super::*;
 
@@ -15,6 +15,16 @@ pub(super) const SWITCH_TABLE_MIN_CASES: usize = 3;
 /// and its `if`, which is more than one byte, so the table may be this much wider than the switch
 /// has cases.
 pub(super) const SWITCH_TABLE_WIDTH_SCALE: usize = 8;
+
+/// The number of references to release from which on the runtime takes a value apart.
+const UNPACK_CALL: usize = 3;
+
+/// Whether a `drop` that takes its value apart is a call of the runtime's `unpack`: it moves one slot
+/// out, no constructor gets the cell, and there are [`UNPACK_CALL`] references to release. It is
+/// written out otherwise, so that the common cells (a list cell, `Some`) cost no call.
+pub(super) fn unpacked_by_call(unpack: &Unpack) -> bool {
+    unpack.moved.len() == 1 && unpack.cell.is_none() && unpack.rest.len() >= UNPACK_CALL
+}
 
 /// A switch's scrutinee.
 #[derive(Clone, Copy)]
@@ -38,11 +48,52 @@ impl Builder<'_> {
         yield_dst: Option<VarId>,
     ) {
         let stmts = cx.f.seqs[id].stmts.clone();
-        for s in stmts {
+        let mut done = None;
+        for (i, &s) in stmts.iter().enumerate() {
+            if done == Some(s) {
+                continue;
+            }
+            if let Some(drop) = self.owned_append(cx, ins, &stmts[i..]) {
+                done = Some(drop);
+                continue;
+            }
             self.stmt(cx, ins, s);
         }
         let term = cx.f.seqs[id].term.clone();
         self.term(cx, ins, &term, yield_dst);
+    }
+
+    /// Emits the append that [`owned_append`] finds at the start of `stmts`, and returns the drop it
+    /// did. The length of the first part changes last, because a later part can be the same String.
+    pub(super) fn owned_append(
+        &mut self,
+        cx: &mut FnCtx,
+        ins: &mut InstructionSink,
+        stmts: &[StmtId],
+    ) -> Option<StmtId> {
+        let f = cx.f;
+        let append = owned_append(f, stmts)?;
+        let (first, rest) = append.parts.split_first()?;
+        let dst = cx.local(append.dst);
+        self.operand(cx, ins, first);
+        self.total_length(cx, ins, append.parts);
+        let reserve = self.rt("str_reserve_owned");
+        ins.call(reserve);
+        ins.local_set(dst);
+        // The number of bytes written so far stays on the stack.
+        self.operand(cx, ins, first);
+        ins.i32_load(mem(HDR, 4));
+        let put = self.rt("str_put");
+        for part in rest {
+            ins.local_get(dst);
+            self.operand(cx, ins, part);
+            ins.call(put);
+        }
+        ins.local_get(dst);
+        self.operand(cx, ins, first);
+        let finish = self.rt("str_finish_owned");
+        ins.call(finish);
+        Some(append.drop)
     }
 
     pub(super) fn term(
@@ -568,15 +619,21 @@ impl Builder<'_> {
         ins.end();
     }
 
-    /// A `drop` that takes its value apart (`emela_lir::opt::reuse`, [`emela_lir::Unpack`]).
-    fn unpack(
-        &mut self,
-        cx: &mut FnCtx,
-        ins: &mut InstructionSink,
-        v: VarId,
-        unpack: &emela_lir::Unpack,
-    ) {
+    /// A `drop` that takes its value apart (`emela_lir::opt::reuse`, [`Unpack`]).
+    fn unpack(&mut self, cx: &mut FnCtx, ins: &mut InstructionSink, v: VarId, unpack: &Unpack) {
         let v = cx.local(v);
+        if unpacked_by_call(unpack) {
+            let (slot, x) = unpack.moved[0];
+            ins.local_get(v);
+            if cx.aggregate(x).is_some() {
+                // `x` is held by value and took nothing over: its box goes with the rest.
+                ins.call(self.rt("drop"));
+            } else {
+                ins.i32_const(slot as i32 * 8);
+                ins.call(self.rt("unpack"));
+            }
+            return;
+        }
         ins.local_get(v);
         ins.i32_load(mem(0, 4));
         ins.i32_const(1);

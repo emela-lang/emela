@@ -3,6 +3,7 @@
 use emela_lir::opt::drop_spec::DropKind;
 
 use super::*;
+use crate::emit::lower::unpacked_by_call;
 
 /// The line written to standard error before a failed heap reservation traps. It is best effort:
 /// the specification does not require an allocation failure to write anything, and a reservation
@@ -41,6 +42,10 @@ pub(super) const FUNCS: &[Sig] = &[
 /// it had, and the lowering ([`drop_block_used`]) only adds it when a function has one.
 pub(super) const DROP_BLOCK_FUNCS: &[Sig] = &[("drop_block", &[ValType::I32], &[])];
 
+/// Taking an object with many references apart ([`unpacked_by_call`]), a module of its own for the
+/// same reason.
+pub(super) const UNPACK_FUNCS: &[Sig] = &[("unpack", &[ValType::I32, ValType::I32], &[])];
+
 pub(super) fn locals(name: &str) -> Vec<(u32, ValType)> {
     match name {
         "alloc" => i32s(7),                        // need, cur, prev, next, p, idx, rem
@@ -49,6 +54,7 @@ pub(super) fn locals(name: &str) -> Vec<(u32, ValType)> {
         "drop" => i32s(1),                         // rc
         "free" => vec![(13, ValType::I32), (1, ValType::I64)], // rc..size, slot, flags
         "free_large" => i32s(3),                   // prev, cur, next
+        "unpack" => i32s(1),                       // rc
         "ev_lookup" => i32s(3),                    // count, i, e
         _ => Vec::new(),                           // other modules own their locals
     }
@@ -81,6 +87,7 @@ pub(super) fn emit(b: &mut Builder, name: &str, ins: &mut InstructionSink) -> bo
         "free" => free(b, ins),
         "free_large" => free_large(ins),
         "drop_block" => drop_block(b, ins),
+        "unpack" => unpack(b, ins),
         "tag" => tag(ins),
         "is_error" => is_error(ins),
         "ev_lookup" => ev_lookup(ins),
@@ -99,6 +106,13 @@ pub(super) fn drop_block_used(b: &Builder) -> bool {
             .any(|k| matches!(k, DropKind::Block | DropKind::Cell(_)))
             || f.unpacks.values().any(|u| u.cell.is_none())
     })
+}
+
+/// Whether a function of the module takes an object apart with a call of `unpack`.
+pub(super) fn unpack_used(b: &Builder) -> bool {
+    b.m.functions
+        .iter()
+        .any(|(_, f)| f.unpacks.values().any(unpacked_by_call))
 }
 
 // ---- allocation and reference counting ----
@@ -130,6 +144,26 @@ fn bin_slot(b: &Builder, ins: &mut InstructionSink, size: u32, out: u32) {
     ins.i32_shl();
     ins.i32_add();
     ins.local_set(out);
+}
+
+/// Pushes the size in bytes of the block that holds the object in `p` (a local), which can be more
+/// than its object needs. The inverse of [`bin_slot`] for a block with a bin.
+pub(super) fn block_size(b: &Builder, ins: &mut InstructionSink, p: u32) {
+    ins.local_get(p);
+    ins.i32_load(mem(SIZE_AT, 4));
+    ins.i32_const(1);
+    ins.i32_and();
+    ins.if_(BlockType::Result(ValType::I32));
+    ins.local_get(p);
+    ins.i32_load(mem(SIZE_AT, 4));
+    ins.i32_const(bins_offset(b) as i32 - 8 + 1);
+    ins.i32_sub();
+    ins.i32_const(1);
+    ins.i32_shl();
+    ins.else_();
+    ins.local_get(p);
+    ins.i32_load(mem(SIZE_AT, 4));
+    ins.end();
 }
 
 fn bins_offset(b: &Builder) -> u32 {
@@ -693,6 +727,42 @@ fn drop_block(b: &Builder, ins: &mut InstructionSink) {
     ins.i32_load(mem(SIZE_AT, 4));
     ins.local_set(SIZE);
     free_raw(b, ins, 0, SIZE);
+}
+
+/// Takes one slot out of an object: the reference to the object becomes a reference to what the
+/// slot holds. The parameters are the object and the offset of the slot from the first one.
+fn unpack(b: &Builder, ins: &mut InstructionSink) {
+    const RC: u32 = 2;
+    ins.local_get(0);
+    ins.i32_load(mem(0, 4));
+    ins.local_tee(RC);
+    ins.i32_const(1);
+    ins.i32_eq();
+    ins.if_(BlockType::Empty);
+    // `free` finds the slot empty and releases the others.
+    ins.local_get(0);
+    ins.local_get(1);
+    ins.i32_add();
+    ins.i32_const(0);
+    ins.i32_store(mem(HDR, 4));
+    ins.local_get(0);
+    ins.call(rt(b, "free"));
+    ins.return_();
+    ins.end();
+    ins.local_get(0);
+    ins.local_get(1);
+    ins.i32_add();
+    ins.i32_load(mem(HDR, 4));
+    ins.call(rt(b, "dup"));
+    // Static data is not counted.
+    ins.local_get(RC);
+    ins.if_(BlockType::Empty);
+    ins.local_get(0);
+    ins.local_get(RC);
+    ins.i32_const(1);
+    ins.i32_sub();
+    ins.i32_store(mem(0, 4));
+    ins.end();
 }
 
 /// Gives up the reference in slot `i` of the object `q` (locals): when it was the last one, the

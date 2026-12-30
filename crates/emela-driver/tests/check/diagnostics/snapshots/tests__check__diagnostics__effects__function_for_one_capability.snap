@@ -1,0 +1,32 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/effects.rs
+expression: "render(&analysis.diagnostics, &analysis.sources, false)"
+---
+error[E4405]: capability `Counter` leaves the function that received it
+    ╭─[ src/main.emel:22:16 ]
+    │
+ 22 │   k = || fresh(h)
+    │                ┬  
+    │                ╰── 
+────╯
+   = help: if the function only uses the capability, bind it as an anonymous function with its type written (`f: fn(...) -> ... = |x| ...`), or make it a top-level fn
+
+error[E4405]: this function receives a capability of `Counter` here, and is used elsewhere too: a function bound inside a function is for one capability only
+    ╭─[ src/main.emel:28:13 ]
+    │
+ 28 │   _ = fresh(h) + fresh(h)
+    │             ┬  
+    │             ╰── 
+────╯
+   = help: bind it as an anonymous function with its type written (`f: fn(...) -> ... = |x| ...`), or make it a top-level fn
+
+error[E4405]: this function receives a capability of `Counter` here, and is used elsewhere too: a function bound inside a function is for one capability only
+    ╭─[ src/main.emel:28:24 ]
+    │
+ 28 │   _ = fresh(h) + fresh(h)
+    │                        ┬  
+    │                        ╰── 
+────╯
+   = help: bind it as an anonymous function with its type written (`f: fn(...) -> ... = |x| ...`), or make it a top-level fn
+
+3 errors

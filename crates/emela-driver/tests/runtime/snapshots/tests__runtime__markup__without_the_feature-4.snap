@@ -1,0 +1,10 @@
+---
+source: crates/emela-driver/tests/runtime/markup.rs
+expression: "rendered(&[(\"app/src/main.emelx\", view)], \"app/src/main.emelx\")"
+---
+error[E2008]: the entry `src/main.emelx` is not a module
+   ─[ src/main.emelx ]
+   = note: experimental feature `markup`
+   = help: enable it with `markup = true` in the `[experimental]` of `Pome.toml`, or with `--experimental-markup`
+
+1 error

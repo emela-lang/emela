@@ -414,3 +414,134 @@ fn together() {
 "#
     ));
 }
+
+/// The R of definitions that refer to each other with larger and larger type arguments has no
+/// finite solution: there is no polymorphic recursion within a group (`[type.inference]`). It is
+/// E4301 at the reference that makes the type larger, and nothing is reported in `main`.
+#[test]
+fn growing_type_arguments_in_a_group() {
+    insta::assert_snapshot!(render(
+        r#"
+import Std.State.{State}
+
+fn seen[A](n: Int, x: A) -> Int {
+  s <- State[A]
+  s.set(x)
+  next(n, x)
+}
+
+fn next[A](n: Int, x: A) -> Int {
+  if n <= 0 { 0 } else { seen(n - 1, [x]) }
+}
+
+fn twice[A](n: Int, x: A) -> Int {
+  s <- State[A]
+  s.set(x)
+  pair(n, x)
+}
+
+fn pair[A](n: Int, x: A) -> Int {
+  if n <= 0 { 0 } else { (|k| twice(k, (x, x)))(n - 1) }
+}
+
+fn main() {
+  with State(1) {
+    seen(1, 2) + twice(1, 2)
+  }
+}
+"#
+    ));
+}
+
+/// Like `growing_type_arguments_in_a_group`, through the requirements of a handler of the group: at
+/// the item of the `with`.
+#[test]
+fn growing_type_arguments_of_a_handler_in_a_group() {
+    insta::assert_snapshot!(render(
+        r#"
+import Std.State.{State}
+
+effect Walk[A] {
+  fn walk(x: A) -> Int
+}
+
+handler Step[A](seed: A): Walk[A] {
+  init(first: A) {
+    s <- State[A]
+    s.set(first)
+    _ = go(0, first)
+    Self(first)
+  }
+  fn walk(x) { 1 }
+}
+
+fn go[A](n: Int, x: A) -> Int {
+  if n <= 0 { 0 } else {
+    with Step([x]) { 1 }
+  }
+}
+"#
+    ));
+}
+
+/// Type arguments that change in a group, but not without end: they are swapped, go from one
+/// parameter to the next, are of a parameter that no effect names, are handled on the way, or are a
+/// deep type without a parameter.
+#[test]
+fn changing_type_arguments_in_a_group() {
+    insta::assert_snapshot!(render(
+        r#"
+import Std.State.{State}
+
+fn swap[A, B](n: Int, x: A, y: B) -> Int {
+  s <- State[A]
+  s.set(x)
+  swapped(n, x, y)
+}
+
+fn swapped[A, B](n: Int, x: A, y: B) -> Int {
+  if n <= 0 { 0 } else { swap(n - 1, y, x) }
+}
+
+fn shift[A, B, C](n: Int, x: A, y: B, z: C) -> Int {
+  s <- State[C]
+  s.set(z)
+  shifted(n, x, y)
+}
+
+fn shifted[A, B](n: Int, x: A, y: B) -> Int {
+  if n <= 0 { 0 } else { shift(n - 1, 0, [x], [y]) }
+}
+
+fn unnamed[A, B](n: Int, x: A, y: B) -> Int {
+  s <- State[B]
+  s.set(y)
+  deeper(n, x, y)
+}
+
+fn deeper[A, B](n: Int, x: A, y: B) -> Int {
+  if n <= 0 { 0 } else { unnamed(n - 1, [x], y) }
+}
+
+fn handled[A](n: Int, x: A) -> Int {
+  s <- State[A]
+  s.set(x)
+  with State([[[[x]]]]) { inside(n, x) }
+}
+
+fn inside[A](n: Int, x: A) -> Int {
+  if n <= 0 { 0 } else { handled(n - 1, [x]) }
+}
+
+fn deep[A, B](n: Int, x: A, y: B) -> Int {
+  s <- State[List[List[A]]]
+  s.set([[x]])
+  fixed(n, x, y)
+}
+
+fn fixed[A, B](n: Int, x: A, y: B) -> Int {
+  if n <= 0 { 0 } else { deep(n - 1, [[n]], [y]) }
+}
+"#
+    ));
+}

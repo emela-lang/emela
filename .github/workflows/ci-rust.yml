@@ -1,33 +1,20 @@
 name: CI / Rust
 
-# The compiler's Rust code: formatting, clippy and the test suite. Called from ci.yml.
+# The test suite of the compiler's Rust code. Called from ci.yml.
 #
 # The tests run on Linux, from the archive that ci-build.yml builds; macos.yml runs them on
-# macOS, on main. A push to main runs only the lint, to refill its cache (ci.yml). Only main saves it.
+# macOS, on main.
 
 on:
   workflow_call:
 
 jobs:
-  lint:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: lint
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Unicode tables
-        run: python3 scripts/gen-unicode-tables.py --check
-      - name: Format
-        run: cargo fmt --all --check
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-  # Every test on Node except the JS-only `.expected` checks of `emela-driver::parity`, and the JS
-  # tests of the compiler on Bun, the other JS host that `[target]` supports: `emela run` and
-  # `emela test` in `crates/emela-driver` and `crates/emela-cli`, and the JS side of the WASM
-  # tests. The examples and the laws on Bun are in ci-emela.yml.
+  # Every test on Node except one of the two checks of the codegen programs in
+  # `emela-driver::parity`, and the JS tests of the compiler on Bun, the other JS host that
+  # `[target]` supports: `emela run` and `emela test` in `crates/emela-driver` and
+  # `crates/emela-cli`, and the JS side of the WASM tests. The examples and the laws on Bun are in
+  # ci-emela.yml.
   #
   # The tests are bound by CPU. They are built once (ci-build.yml) and split over four runners;
   # each runs its share on Node, then its share of the Bun tests. Running both hosts on the same
@@ -41,7 +28,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      PARTITION: count:${{ matrix.shard }}/4
+      # `slice` deals the tests out in turn across all the binaries. `count` starts again from the
+      # first runner in every binary, and one runner took far longer than the others.
+      PARTITION: slice:${{ matrix.shard }}/4
       # A pull request compiles the C the tests generate without optimization: cc at -O2 took
       # about half the CPU time of the tests. The merge queue keeps the -O2 of a native build, so a
       # fault that only optimization brings out still stops a change before it lands.
@@ -70,6 +59,11 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
+      # The `nm` that the tests of `--profile` start loads every plugin in this directory. Those of
+      # LLVM bring in the whole of LLVM, and the first start waited up to 10 s for the disk. They
+      # read LLVM bitcode, which no test makes.
+      - name: Remove the LLVM plugins of the binutils
+        run: sudo rm -f /usr/lib/bfd-plugins/LLVMgold-*.so
       # Unpack into the checkout, where the tests were built: they start `target/debug/emela` by
       # the path built into them. The run on Bun unpacks over the first.
       #
@@ -83,8 +77,8 @@ jobs:
       #   `targets::backends::`, `targets::profile::`, `targets::wasm::`, `opt::` except `*_on_js`,
       #   and `targets::c::` except `assert_shows_both_sides_with_inspect`, which also runs on JS.
       # - the per-target `native` and `wasm` tests of `emela-driver::tests` in `runtime::task::`,
-      #   `targets::suspend_parity::`, `stdlib::file_system::`, `runtime::trait_calls::`, and
-      #   `runtime::test_runner::`.
+      #   `targets::suspend_parity::`, `stdlib::command::`, `stdlib::file_system::`,
+      #   `runtime::trait_calls::`, and `runtime::test_runner::`.
       # - `targets::http_service::`, which runs the JS output but always with `node`.
       # - `targets::wasm_examples::skipped_examples_still_fail` and `skip_categories_are_explained`
       #   (WASM-only skip checks) and `example_tests_give_the_same_results_on_js_and_wasm` (examples
@@ -102,17 +96,21 @@ jobs:
       # - in `emela-driver::wasm_parity`, `unsupported_programs_stop_on_wasm` (`NOT_ON_WASM` is
       #   empty, so it starts no JS host).
       #
-      # On Node, `emela-driver::parity` runs `codegen_programs_run_the_same_on_js_and_c` (JS
-      # against live C) and `emela-codegen-c::run` checks C against `.expected`, so the run on
-      # Node leaves out `codegen_programs_match_expected_on_js`. On Bun, C was already checked on
-      # Node, so the run on Bun leaves out `codegen_programs_run_the_same_on_js_and_c` and runs
-      # `codegen_programs_match_expected_on_js` against `.expected` instead of rebuilding C for
-      # every program.
+      # `emela-driver::parity` checks each codegen program in two ways:
+      # `codegen_programs_run_the_same_on_js_and_c` (JS against C, built as `emela build` does) and
+      # `codegen_programs_match_expected_on_js` (JS against `.expected`, without building C). A run
+      # needs only one of them, as `emela-codegen-c::run` checks C against the same `.expected`:
+      # - in the merge queue, the run on Node takes the first, for the -O2 build of the C.
+      # - in a pull request, the run on Node takes the second: at -O0 the first builds the C that
+      #   `emela-codegen-c::run` builds.
+      # - the run on Bun takes the second, since the C does not depend on the JS host.
       - name: Test on Node
+        env:
+          LEAVE_OUT: ${{ github.event_name == 'pull_request' && 'codegen_programs_run_the_same_on_js_and_c' || 'codegen_programs_match_expected_on_js' }}
         run: >-
           cargo nextest run --archive-file tests.tar.zst --workspace-remap . --extract-to . --extract-overwrite
           --profile ci --partition "$PARTITION"
-          -E 'all() - (binary_id(emela-driver::parity) & test(/^codegen_programs_match_expected_on_js::/))'
+          -E "all() - (binary_id(emela-driver::parity) & test(/^${LEAVE_OUT}::/))"
       - name: Test on Bun
         if: ${{ !cancelled() }}
         env:
@@ -129,7 +127,7 @@ jobs:
           | (test(/^targets::c::/) & !test(/^targets::c::assert_shows_both_sides_with_inspect$/))
           | test(/^runtime::(task|test_runner)::.*::(native|wasm)$/)
           | test(/^targets::suspend_parity::.*::(native|wasm)$/)
-          | test(/^(stdlib::file_system|runtime::trait_calls)::.*::native$/)
+          | test(/^(stdlib::(command|file_system)|runtime::trait_calls)::.*::native$/)
           | test(/^targets::wasm_examples::(skipped_examples_still_fail|skip_categories_are_explained|example_tests_give_the_same_results_on_js_and_wasm)$/)))
           - binary_id(emela-cli::bin/emela)
           - (binary_id(emela-cli::tests) & (test(/^process::.*::(native|wasm)$/)

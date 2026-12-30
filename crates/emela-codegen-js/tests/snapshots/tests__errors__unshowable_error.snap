@@ -9,8 +9,8 @@ expression: js
 // For the value representation, see the crate docs (crates/emela-codegen-js/src/lib.rs).
 // When inlined, the leading `export ` of each line is stripped, so write `export` only at the start of a line.
 
-// A defect (spec 16.5). An unrecoverable error, thrown with its own class.
-// `location` is where a failed assert is (`path:line:column`, spec 13.2), kept outside the message for the test
+// A defect (`[target.impl-hint]`). An unrecoverable error, thrown with its own class.
+// `location` is where a failed assert is (`path:line:column`, `[test.assert]`), kept outside the message for the test
 // runner; undefined for other defects.
 class $Defect extends Error {
   constructor(message, location) {
@@ -28,9 +28,9 @@ function $unreachable() {
   throw new $Defect("unreachable: no match arm matched");
 }
 
-// The value of a const (spec 5.6), evaluated by `init` on the first reference and remembered. `cell.state` is 0 (not
-// evaluated yet), 1 (being evaluated), 2 (`cell.value` is the value) or 3 (`cell.value` is the message and the location
-// of the defect the evaluation raised). A defect is remembered like a value: the value is pure, so evaluating again
+// The value of a const (`[data.const]`), evaluated by `init` on the first reference and remembered. `cell.state` is 0
+// (not evaluated yet), 1 (being evaluated), 2 (`cell.value` is the value) or 3 (`cell.value` is the message and the
+// location of the defect the evaluation raised). A defect is remembered like a value: the value is pure, so evaluating again
 // would raise it again. Its message names the const. Each reference raises a defect of its own, since a raised one may
 // get notes. Referring to a const while it is being evaluated is a defect; that defect keeps its message and is not
 // remembered by any const it passes through (each of them would raise it again anyway).
@@ -64,7 +64,7 @@ function $constant(cell, name, init) {
   }
 }
 
-// A failure (spec chapter 7). Errors are returned as values (16.5). `fail e` returns `new $Fail(e)`,
+// A failure (`[error]`). Errors are returned as values (`[target.impl-hint]`). `fail e` returns `new $Fail(e)`,
 // and if the result of a fallible call is a `$Fail`, it is passed on to the caller or to an escape.
 // `error` is the error value, and its `$tag` holds a per-error marker (`{ show }`).
 //
@@ -75,14 +75,14 @@ class $Fail {
     this.error = error;
   }
 
-  // Notes added when other fibers failed too (11.2) follow the display, one per line.
+  // Notes added when other fibers failed too (`[task.group]`) follow the display, one per line.
   [Symbol.for("emela.fail")]() {
     const shown = this.error.$tag.show(this.error);
     return this.notes === undefined ? shown : [shown, ...this.notes].join("\n");
   }
 }
 
-// Turns an exception thrown by an external function (spec 12.5) into a defect. A defect (raised inside an Emela
+// Turns an exception thrown by an external function (`[ext.exception]`) into a defect. A defect (raised inside an Emela
 // callback) is kept as is, and so is the runtime's own interruption, which a write of the bundled std raises on a
 // closed standard output (`$output`). The message is prefixed with the exception's name (`TypeError: …`).
 function $foreign(error) {
@@ -98,14 +98,14 @@ function $noExternal(name) {
   throw new $Defect(`external function \`${name}\` is not available on this target`);
 }
 
-// Replaces unpaired surrogates in a string received from the host with the replacement character (spec 12.5).
+// Replaces unpaired surrogates in a string received from the host with the replacement character (`[ext.exception]`).
 function $wellFormed(s) {
   if (typeof s !== "string") return s;
   if (typeof s.toWellFormed === "function") return s.toWellFormed();
   return s.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
 }
 
-// ---- Suspension and resumption (spec 8.4, 14.5, 16.5) ----
+// ---- Suspension and resumption (`[effect.handler]`, `[dyn.suspend]`, `[target.impl-hint]`) ----
 //
 // Suspending functions are generators, and suspending calls are chained with `yield*`. An operation is called like a
 // function value: its implementation returns the result (`[effect.handler]`). Which generator goes on when is up to the
@@ -123,13 +123,9 @@ function $scheduler(functions) {
 
 const $GeneratorPrototype = Object.getPrototypeOf(function* () {}).prototype;
 
+// Whether a call that may suspend called a suspending function, and so has a generator to go through.
 function $isGenerator(x) {
   return typeof x === "object" && x !== null && $GeneratorPrototype.isPrototypeOf(x);
-}
-
-// When a suspending call turns out to call a non-suspending function (or fn operation), return its value as is.
-function* $maybe(result) {
-  return $isGenerator(result) ? yield* result : result;
 }
 
 // Code that will run `run`. It has no generator until it first runs, and none if `run` does not suspend.
@@ -166,8 +162,8 @@ function $launchState(make) {
 
 const $later = typeof setImmediate === "function" ? setImmediate : (f) => setTimeout(f, 0);
 
-// A call of an `@external suspend fn` (12.2). The function gets `signal` as its last argument, and `promise` is what it
-// returned.
+// A call of an `@external suspend fn` (`[target.js.abort]`). The function gets `signal` as its last argument, and
+// `promise` is what it returned.
 class $HostCall {
   #controller = new AbortController();
   promise = undefined;
@@ -183,9 +179,12 @@ class $HostCall {
     return typeof this.promise?.then === "function";
   }
 
+  // Nothing takes what the host gives from now on. A rejection must not end the process as an unhandled one, also when
+  // the call was not waited for yet (`$whenDone`).
   cancel() {
     this.live = false;
     this.#controller.abort();
+    if (this.waits()) Promise.resolve(this.promise).catch(() => {});
   }
 
   // What the function gave, once it is not waited for any more.
@@ -206,7 +205,7 @@ function $whenDone(call, done) {
     call.value = value;
     done(failed);
   };
-  // A host exception (rejection) becomes a defect and is thrown at the waiting point (12.5).
+  // A host exception (rejection) becomes a defect and is thrown at the waiting point (`[target.js.abort]`).
   Promise.resolve(call.promise).then(
     (value) => end(false, value),
     (error) => end(true, $foreign(error)),
@@ -220,11 +219,14 @@ function $cancel(call) {
 // Runs the generator `gen` that called a suspending function to completion, as one launch. `done(ok, value)` is called with
 // `(true, return value)` when it finishes and `(false, exception)` on a defect. It is not called while it stays
 // suspended.
-// Returns the function the launcher calls when the event loop runs dry (`stalled` of the scheduler), which ends what waits
-// for the host with a defect, or unwinds the launch as interrupted if nothing does.
+// Returns two functions of the launcher. `stalled` is for when the event loop runs dry (`stalled` of the scheduler): it
+// ends what waits for the host with a defect, or unwinds the launch as interrupted if nothing does. `crash` is for an
+// exception that a callback of the host threw after the call that got the callback returned: it unwinds the launch, which
+// runs its releases, and `done` is then called with `(false, exception)` of the first one.
 function $start(gen, done) {
   let ok = true;
   let value;
+  let crashed;
   const launch = $s.start(
     function* () {
       try {
@@ -237,32 +239,48 @@ function $start(gen, done) {
     () => {
       $endedLaunches.add($state);
       $launches.delete($state);
+      if (crashed !== undefined) {
+        $s.crashed($state, $thrown(ok ? undefined : value));
+        ok = false;
+        value = crashed.error;
+      }
       done(ok, value);
     },
   );
-  return () => $s.stalled(launch);
+  return {
+    stalled: () => $s.stalled(launch),
+    crash: (error) => {
+      // The launch is still the running one, so the exception left the scheduler itself: it cannot unwind.
+      if ($state === launch) {
+        done(false, error);
+        return;
+      }
+      crashed ??= { error };
+      $s.crash(launch, $causeOf(error));
+    },
+  };
 }
 
-// The stall functions (`$start`'s result) of the launches of exported functions that have not ended.
+// The `stalled` functions (`$start`) of the launches of exported functions that have not ended.
 const $exportLaunches = new Set();
 let $exportWatching = false;
 
-// Runs the generator `gen` of an exported function that may suspend as one launch (16.6.2), and returns a Promise of
-// its value. The Promise rejects with the defect or the interruption the launch ends with. When the host reports that
-// its event loop is empty (`beforeExit`, where the host has one), the launches that have not ended are stalled, as
-// the launcher does for main.
+// Runs the generator `gen` of an exported function that may suspend as one launch (`[target.js.module]`), and
+// returns a Promise of its value. The Promise rejects with the defect or the interruption the launch ends with. When
+// the host reports that its event loop is empty (`beforeExit`, where the host has one), the launches that have not
+// ended are stalled, as the launcher does for main.
 function $export(gen) {
   return new Promise((resolve, reject) => {
     let ended = false;
-    let stalled;
-    stalled = $start(gen, (ok, value) => {
+    let launch;
+    launch = $start(gen, (ok, value) => {
       ended = true;
-      $exportLaunches.delete(stalled);
+      $exportLaunches.delete(launch?.stalled);
       if (ok) resolve(value);
       else reject(value);
     });
     if (ended) return;
-    $exportLaunches.add(stalled);
+    $exportLaunches.add(launch.stalled);
     if (!$exportWatching && typeof globalThis.process?.on === "function") {
       $exportWatching = true;
       globalThis.process.on("beforeExit", () => {
@@ -293,8 +311,9 @@ function $serve(request, ctx, launch) {
   });
 }
 
-// A continuation unwound while interrupted (11.4, 14.5). The scheduler raises it where the code waits. It unwinds like a
-// defect, but `Exit.attempt` does not catch it. The launcher and the test runner report it as `interrupted`.
+// A continuation unwound while interrupted (`[task.interrupt]`, `[dyn.suspend]`). The scheduler raises it where the
+// code waits. It unwinds like a defect, but `Exit.attempt` does not catch it. The launcher and the test runner
+// report it as `interrupted`.
 class $Interrupted extends Error {
   constructor() {
     super("interrupted");
@@ -302,7 +321,7 @@ class $Interrupted extends Error {
   }
 }
 
-// ---- Causes (spec chapter 11) ----
+// ---- Causes (`[task]`) ----
 
 // `Kernel.capture(f)`: how `f` ended as an `Exit`, also by an interruption. Returns a generator when `f` returned one.
 function $capture(f) {
@@ -335,13 +354,14 @@ function $exit(tag, value) {
 }
 
 // `CauseKind` (`Fail`, `Die`, in that order). An interruption is a third kind, which only the scheduler sees and which is
-// never a value of `CauseKind` (an interruption is not a cause, 11.6).
+// never a value of `CauseKind` (an interruption is not a cause, `[task.cause]`).
 const $CAUSE_FAIL = 0;
 const $CAUSE_DIE = 1;
 const $CAUSE_INTERRUPT = 2;
 const $causeKinds = [Object.freeze({ $tag: 0 }), Object.freeze({ $tag: 1 })];
 
-// Why code did not end with a value (11.5). `value` is the `$Fail` of a Fail and the thrown exception of the others.
+// Why code did not end with a value (`[task.cause]`). `value` is the `$Fail` of a Fail and the thrown exception of
+// the others.
 class $Cause {
   constructor(kind, value) {
     this.kind = kind;
@@ -363,7 +383,7 @@ function $isInterruption(c) {
   return c.kind === $CAUSE_INTERRUPT;
 }
 
-// Adds a line to the display of the cause (11.2).
+// Adds a line to the display of the cause (`[task.group]`).
 function $addNote(c, note) {
   if (c.kind === $CAUSE_FAIL) (c.value.notes ??= []).push(note);
   else c.value.message += `\n${note}`;
@@ -389,13 +409,14 @@ function $causeToString(c) {
   }
 }
 
-// `Cause.raise(c)` (11.6). A Fail is returned as the failure, and a Die is thrown again.
+// `Cause.raise(c)` (`[task.cause]`). A Fail is returned as the failure, and a Die is thrown again.
 function $causeRaise(c) {
   if (c.kind === $CAUSE_FAIL) return c.value;
   throw c.value;
 }
 
-// Marks the start of a release that may suspend: the current fiber is not interrupted until `$unhold` (11.4).
+// Marks the start of a release that may suspend: the current fiber is not interrupted until `$unhold`
+// (`[task.interrupt]`).
 function $hold() {
   $s.hold();
 }
@@ -405,14 +426,14 @@ function $unhold(thrown, name) {
   $s.released($thrown(thrown), name);
 }
 
-// ---- Releasing handlers (spec 8.4, 8.6, 14.2, 14.4) ----
+// ---- Releasing handlers (`[effect.handler]`, `[dyn.with]`, `[dyn.defect]`) ----
 
 // What a with ends with when the release of handler `name` threw `error` (a defect, or `$Interrupted` if a suspend
 // operation in it was dropped). `thrown` is what the body (and the releases inside it) threw, or undefined if it
 // ended with a value or an error.
-// If the body already ended in a defect, that first defect stays the result and the release's defect is added to
-// its message as a note. Otherwise the release's defect becomes the result (14.4). The scheduler decides it where the
-// program has one, for the defect of an exhaustion.
+// If the body already ended in a defect, that first defect stays the result and the release's defect is added to its
+// message as a note. Otherwise the release's defect becomes the result (`[dyn.defect]`). The scheduler decides it
+// where the program has one, for the defect of an exhaustion.
 function $releaseDefect(thrown, error, name) {
   if ($s !== null) return $s.release_failed($thrown(thrown), $causeOf(error), name).value;
   if (thrown === undefined || $isInterrupted(thrown)) return error;
@@ -431,8 +452,8 @@ function $isInterrupted(x) {
   return x instanceof Error && x.name === "Interrupted";
 }
 
-// A failed assert (spec 13.2). `text` is the source text of the expression and may be empty. `location` is where the
-// assert is, or undefined.
+// A failed assert (`[test.assert]`). `text` is the source text of the expression and may be empty. `location` is where
+// the assert is, or undefined.
 function $assertFail(text, location) {
   throw new $Defect(text === "" ? "assertion failed" : `assertion failed: ${text}`, location);
 }
@@ -501,30 +522,67 @@ function $list(items, tail = null) {
   return list;
 }
 
-// Structural equality. Walks with an explicit stack so long lists do not use up the call stack.
-function $eq(a, b) {
+// Structural equality. Walks with an explicit stack so long lists do not use up the call stack. The
+// first element or field is compared first: a difference at the head is found before the tail is walked.
+// `floats`: the type may have a Float in it. Then an object is also compared with itself, since it is
+// not equal to itself if it holds a NaN.
+// Many paths may lead to the same objects (`Node(t, t) == Node(u, u)`), so one in about 64 of the pairs
+// opened is remembered: its objects go into one group. The objects of a group are equal unless the walk
+// has yet to find a difference, so a pair within a group is not opened again. Each pair remembered joins
+// two groups, or puts an object compared with itself into its own, so the pairs opened stay in proportion
+// to the objects there are, however they are shared. The steps from one pair remembered to the next vary:
+// equal steps could keep time with a value that repeats, and miss the part that is shared.
+function $eq(a, b, floats = false) {
   const stack = [a, b];
+  let left = 64;
+  let seed = 0;
+  let groups;
   while (stack.length > 0) {
     const y = stack.pop();
     const x = stack.pop();
-    if (x === y) continue;
     if (typeof x !== "object" || typeof y !== "object" || x === null || y === null) {
       // NaN is not equal to NaN (as in IEEE).
-      return false;
+      if (x !== y) return false;
+      continue;
+    }
+    if (x === y && !floats) continue;
+    const group = groups && $groupOf(groups, x);
+    if (group !== undefined && (x === y || group === $groupOf(groups, y))) continue;
+    if (--left === 0) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
+      left = (seed >>> 25) + 1;
+      groups ??= new Map();
+      const other = $groupOf(groups, y) ?? y;
+      groups.set(other, other);
+      groups.set(group ?? x, other);
     }
     if (Array.isArray(x)) {
       if (!Array.isArray(y) || x.length !== y.length) return false;
-      for (let i = 0; i < x.length; i++) stack.push(x[i], y[i]);
+      for (let i = x.length - 1; i >= 0; i--) stack.push(x[i], y[i]);
       continue;
     }
-    const kx = Object.keys(x);
-    if (kx.length !== Object.keys(y).length) return false;
-    for (const k of kx) {
+    const keys = Object.keys(x);
+    if (keys.length !== Object.keys(y).length) return false;
+    for (let i = keys.length - 1; i >= 0; i--) {
+      const k = keys[i];
       if (!Object.hasOwn(y, k)) return false;
       stack.push(x[k], y[k]);
     }
   }
   return true;
+}
+
+// The object that stands for the group of `x`, or undefined if `x` is in none. Each object of a group
+// leads to another one, and the one that stands for the group to itself. Shortens the way there.
+function $groupOf(groups, x) {
+  let up = groups.get(x);
+  while (up !== undefined && up !== x) {
+    const next = groups.get(up);
+    groups.set(x, next);
+    x = up;
+    up = next;
+  }
+  return up;
 }
 
 // Strings are ordered lexicographically by code point. Returns a negative number, 0, or a positive number.
@@ -597,9 +655,9 @@ function $writeAll(fd, bytes) {
 // Writes `text` to standard output (`fd` 1) or standard error (`fd` 2).
 //
 // A write to a standard output whose reader has closed it (EPIPE) does not return: every fiber of every launch is
-// interrupted (11.4), and the fiber that wrote unwinds as interrupted from here. The launcher then exits with 141
-// and writes nothing. A closed standard error discards the write, and the program goes on. Other errors of the
-// host (no descriptor at all) discard the write, as `console.log` does.
+// interrupted (`[task.interrupt]`), and the fiber that wrote unwinds as interrupted from here. The launcher then
+// exits with 141 and writes nothing. A closed standard error discards the write, and the program goes on. Other
+// errors of the host (no descriptor at all) discard the write, as `console.log` does.
 function $output(fd, text) {
   if (!$hasStdout) {
     const line = text.endsWith("\n") ? text.slice(0, -1) : text;
@@ -676,7 +734,7 @@ function $launchMain(proc, main) {
       proc.exitCode = 1;
     }
   }
-  function crash(error) {
+  function fail(error) {
     if (over) return;
     over = true;
     if (error instanceof Error && error.name === "Interrupted") {
@@ -687,12 +745,16 @@ function $launchMain(proc, main) {
       stop(1, `${error?.stack ?? String(error)}\n`);
     }
   }
-  let cancel;
-  proc.on("uncaughtException", crash);
+  let launch;
+  // A callback that the host called later threw. What `main` has open is released before the program ends.
+  proc.on("uncaughtException", (error) => {
+    if (launch !== undefined && !over) launch.crash(error);
+    else fail(error);
+  });
   proc.on("beforeExit", () => {
     if (over) return;
-    if (cancel !== undefined) {
-      cancel();
+    if (launch !== undefined) {
+      launch.stalled();
       return;
     }
     over = true;
@@ -704,12 +766,12 @@ function $launchMain(proc, main) {
   try {
     const value = main();
     if (Object.prototype.toString.call(value) === "[object Generator]") {
-      cancel = $start(value, (ok, result) => (ok ? finish(result) : crash(result)));
+      launch = $start(value, (ok, result) => (ok ? finish(result) : fail(result)));
     } else {
       finish(value);
     }
   } catch (error) {
-    crash(error);
+    fail(error);
   }
 }
 
@@ -724,7 +786,7 @@ function $debugPrint(text) {
   $output(2, `${text}\n`);
 }
 
-// The Prelude's `inspect(value)` (spec 10.6). `show` is the display function generated from the
+// The Prelude's `inspect(value)` (`[trait.builtin]`). `show` is the display function generated from the
 // value's type.
 function $inspect(value, show) {
   return show(value);
@@ -746,7 +808,7 @@ function $cellSet(cell, value) {
 // The Prelude's Option (`Some(A)` is index 0, `None` is index 1).
 const $None = Object.freeze({ $tag: 1 });
 
-// ---- String (spec 16.2) ----
+// ---- String (`[target.string]`) ----
 
 let $segmenter;
 
@@ -1053,7 +1115,7 @@ function $hostArray(a, message, convert) {
   return out;
 }
 
-// ---- Numeric conversions (spec 16.1) ----
+// ---- Numeric conversions (`[target.number]`) ----
 
 function $itof(n) {
   return n;
@@ -1230,7 +1292,7 @@ function $ftrunc(x) {
   return $ftoi(x, Math.trunc(x));
 }
 
-// ---- Bitwise operations (spec 6.6) ----
+// ---- Bitwise operations (`[fn.operator]`) ----
 // A negative shift amount is a defect; an amount at or above the width (32 or 64) shifts out every bit.
 // JS `<<` and friends only look at the low 5 bits of the shift amount, so out-of-range amounts are handled first.
 
@@ -1296,7 +1358,7 @@ function $lushr(a, by) {
   return $shiftBy(by) >= 64 ? 0n : BigInt.asIntN(64, BigInt.asUintN(64, a) >> BigInt(by));
 }
 
-// ---- Display (a provisional Show implementation, spec 10.6) ----
+// ---- Display (a provisional Show implementation, `[trait.builtin]`) ----
 // Display functions determined by type are built by the generated code. This holds the ones for primitive types, lists, and tuples.
 
 function $showInt(n) {
@@ -1311,7 +1373,7 @@ function $showBool(b) {
   return b ? "True" : "False";
 }
 
-// `Int.parse` (spec 15.3): decimal digits with an optional sign, within the Int range. `None` otherwise.
+// `Int.parse` (`[api.int]`): decimal digits with an optional sign, within the Int range. `None` otherwise.
 function $iparse(s) {
   if (!/^[+-]?[0-9]+$/.test(s)) return $None;
   const n = Number(s);
@@ -1341,7 +1403,7 @@ function $ulparse(s) {
   return n > 18446744073709551615n ? $None : { $tag: 0, $0: n };
 }
 
-// `Float.parse` (spec 15.3): the forms `Float.to_string` writes. `None` otherwise.
+// `Float.parse` (`[api.float]`): the forms `Float.to_string` writes. `None` otherwise.
 function $fparse(s) {
   if (!/^[+-]?([0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?|Infinity)$|^NaN$/.test(s)) return $None;
   return { $tag: 0, $0: Number(s) };
@@ -1357,13 +1419,13 @@ function $showUnit(_) {
   return "()";
 }
 
-// A function value in the debug display (`dbg`, spec 10.6).
+// A function value in the debug display (`dbg`, `[trait.builtin]`).
 function $showFn(_) {
   return "<fn>";
 }
 
 // Strings are shown as written in source. Escapes are `\"`, `\\`, `\n`, and `\#` (only before `#{`).
-// Control characters with no escape in the language are shown as `\t`, `\r`, or `\u{…}` (undecided in spec 18.1 #11).
+// Control characters with no escape in the language are shown as `\t`, `\r`, or `\u{…}` (`[trait.builtin]`).
 const $strEscRe = /["\\]|#(?=\{)|[\u0000-\u001f\u007f]/g;
 
 function $showString(s) {
@@ -1400,7 +1462,6 @@ function $showTuple(t, shows) {
 // Generated code starts here.
 
 const $err$Callback = Object.freeze({ show: () => "Callback" });
-
 
 function main() {
   return new $Fail({ $tag: $err$Callback, f: (() => (1)) });

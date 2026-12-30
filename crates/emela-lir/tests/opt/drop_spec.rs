@@ -184,9 +184,7 @@ fn the_drop_kind_is_directed_by_the_type() {
 fn a_finalizer_or_an_untracked_type_stays_generic() {
     let mut core = CoreModule::new();
     let int = TypeId::INT;
-    let effect = core
-        .effects
-        .alloc(emela_core::EffectDef::new("E", Vec::new()));
+    let effect = core.add_effect(emela_core::EffectDef::new("E", Vec::new()));
     let handler = core.handler(effect);
     let cell = core.cell(int);
     let list = core.list(int);

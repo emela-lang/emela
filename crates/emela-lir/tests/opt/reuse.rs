@@ -228,3 +228,36 @@ fn the_pass_is_idempotent_and_optional() {
             .all(|(_, f)| f.reuse.is_empty() && f.unpacks.is_empty())
     );
 }
+
+/// [dyn.suspend] The tail is live across a suspending operation. Even if the chosen
+/// handler returns immediately, this function's frame cannot save a cell for reuse.
+#[test]
+fn a_rebuilt_list_cell_is_not_held_across_a_suspension() {
+    let (m, _) = heap(
+        r##"
+effect Mark {
+  suspend fn mark(s: String) -> String
+}
+
+handler Bang: Mark {
+  fn mark(s) { "#{s}!" }
+}
+
+fn rewrite(xs: List[String]) -> List[String] uses { Mark } {
+  m <- Mark
+  xs match {
+    [] -> []
+    [x, ..rest] -> [m.mark(x), ..rewrite(rest)]
+  }
+}
+
+fn main() {
+  with Bang { dbg(rewrite(["a", "b"])) }
+}
+"##,
+        true,
+    );
+    let (f, text) = function(&m, "rewrite");
+    assert!(f.suspends, "{text}");
+    assert!(f.unpacks.is_empty() && f.reuse.is_empty(), "{text}");
+}

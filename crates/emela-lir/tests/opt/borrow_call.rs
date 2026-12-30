@@ -467,9 +467,9 @@ fn a_borrowed_parameter_that_a_frame_saves_is_owned_by_the_frame() {
     );
 }
 
-/// A counted argument that the caller owns keeps the callee's parameter owned when the call may
-/// suspend: the caller's frame was built under the owned convention and does not save an argument
-/// the call would leave owned. `main` owns the evidence table it passes to the suspending `nap`.
+/// A counted argument keeps the callee's parameter owned when the call may suspend: the caller's
+/// frame was built under the owned convention and does not save an argument the call does not
+/// consume. `main` owns the evidence table it passes to the suspending `nap`.
 #[test]
 fn a_suspending_call_keeps_an_owned_argument_owned() {
     let mut m = staged(NAPS);
@@ -482,6 +482,89 @@ fn a_suspending_call_keeps_an_owned_argument_owned() {
     );
     insert_rc(&mut m);
     check(&m);
+}
+
+/// `size` reads a tuple across a suspension point.
+const SIZE: &str = "\
+effect Clock {
+  suspend fn sleep(ms: Int) -> Int
+}
+
+fn size(p: (List[Int], Int)) -> Int uses { Clock } {
+  (xs, n) = p
+  first = xs match {
+    [] -> n
+    [x, ..] -> x
+  }
+  clock <- Clock
+  first + clock.sleep(n)
+}
+";
+
+/// Checks that `size` owns its parameter when `caller` passes it one of its own at a call that may
+/// suspend: the frame of that call does not save the argument. Also checks whether `caller` keeps
+/// its own borrow (`caller_borrowed`) after C2 clears borrows that save nothing.
+fn a_parameter_passed_on_is_owned(caller: &str, caller_borrowed: bool, src: &str) {
+    let src = format!("{SIZE}{src}");
+    let mut m = to_state_machines(flow(&[("main.emel", &src)], Roots::All));
+    let size = function(&m, "size");
+    let caller = function(&m, caller);
+    let facts = borrow::analyze(&m)
+        .known()
+        .expect("a well-formed module has borrow facts");
+    assert!(
+        facts.borrowed_params[&size][0] && facts.borrowed_params[&caller][0],
+        "both parameters start borrowed"
+    );
+    insert_borrow_signature(&mut m);
+    assert_eq!(
+        m.functions[caller]
+            .borrowed
+            .first()
+            .copied()
+            .unwrap_or(false),
+        caller_borrowed,
+    );
+    assert_ne!(m.functions[size].borrowed.first(), Some(&true));
+    insert_rc(&mut m);
+    check(&m);
+}
+
+/// `keep` consumes the only view of `p`, so `p` goes back to the owned convention and `keep` owns
+/// the argument of `size`.
+#[test]
+fn a_parameter_that_goes_back_to_owned_clears_the_suspending_callee() {
+    a_parameter_passed_on_is_owned(
+        "keep",
+        false,
+        "
+fn keep(p: (List[Int], Int)) -> (List[Int], Int) uses { Clock } {
+  (xs, _) = p
+  n = size(p)
+  (xs, n)
+}
+",
+    );
+}
+
+/// Nothing calls `read`, so no caller that owns the value makes `read` own `p`. `p` stays borrowed
+/// up to the call of `size`, which must own it all the same.
+#[test]
+fn a_borrowed_parameter_of_an_uncalled_function_clears_the_suspending_callee() {
+    a_parameter_passed_on_is_owned(
+        "read",
+        true,
+        "
+fn read(p: (List[Int], Int)) -> Int uses { Clock } {
+  (xs, _) = p
+  first = xs match {
+    [] -> 0
+    [x, ..] -> x
+  }
+  first + size(p)
+}
+",
+    );
 }
 
 /// `Array.set` writes the array in place when its actual count is one, so its array argument must
