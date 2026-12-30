@@ -21,8 +21,6 @@
 //!   `:`, with the form to write (E1101, `[grammar.expr]`).
 //! - Report `by` after a named item of a `with`, and `default` after the declaration of a label
 //!   (E1101, `[effect.label]`), with the form to write.
-//! - Report `:` before the effects of a `dyn handler` (E1101, `[grammar.decl]`), with the `->` to
-//!   write.
 //! - Report brackets of type parameters or type arguments with nothing in them (E1101, E1102).
 
 use rowan::{TextRange, TextSize};
@@ -315,7 +313,6 @@ fn walk(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
                     message,
                 );
             }
-            dyn_handler_colon(node, out);
         }
         MATCH_GUARD => {
             if let Some(keyword) = crate::rewrite::guard_after_if(node) {
@@ -374,7 +371,6 @@ fn walk(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
                     &format!("write `{head}` instead of `implements`"),
                 );
             }
-            dyn_handler_colon(node, out);
             missing_handler_bodies(node, out);
         }
         LAMBDA_EXPR => {
@@ -538,25 +534,6 @@ fn named_by_item(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
         code: DiagnosticCode::ExpectedToken,
         message: format!("expected `{}`", if in_parens { ")" } else { "{" }),
         help,
-    });
-}
-
-/// E1101 for `:` in place of `->` before the effects of a `dyn handler` or a `dyn handler` member
-/// (`dyn handler One(): Reader`, `[grammar.decl]`). A `handler` has `:` there. The parser
-/// wrapped it in ERROR and read the declaration on.
-fn dyn_handler_colon(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
-    if child_kind(node, DYN_MARK).is_none() {
-        return;
-    }
-    let mut errors = node.children().filter(|c| c.kind() == ERROR);
-    let Some(colon) = errors.find(|c| has_token(c, COLON)) else {
-        return;
-    };
-    out.push(Diagnostic {
-        range: colon.text_range(),
-        code: DiagnosticCode::ExpectedToken,
-        message: "expected `->`".to_owned(),
-        help: Some("write `->` instead of `:` in a `dyn handler`".to_owned()),
     });
 }
 

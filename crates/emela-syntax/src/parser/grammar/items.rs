@@ -679,15 +679,10 @@ fn member_sig(p: &mut Parser<'_>, m: Marker) {
     decl_name(p, TYPE_NAME);
     if p.at(L_PAREN) {
         param_list(p);
-    } else if suspend || dynamic || !p.at(COLON) {
+    } else if suspend || dynamic || !matches!(p.current(), COLON | THIN_ARROW) {
         p.expect(L_PAREN);
     }
-    let marked = if dynamic {
-        dyn_arrow(p)
-    } else {
-        p.expect(COLON)
-    };
-    if marked || p.at(TYPE_NAME) {
+    if before_effects(p, dynamic) || p.at(TYPE_NAME) {
         handler_effects(p);
     }
     effects_and_errors(p);
@@ -743,15 +738,11 @@ fn handler_decl(p: &mut Parser<'_>, m: Marker) {
     }
     // Without `:`, the old `implements` (E1403, reported by validation) or a following type name
     // is still read as the effect.
-    if p.at(COLON) || p.at_contextual_kw("implements") || p.at(TYPE_NAME) {
-        if p.at_contextual_kw("implements") {
-            p.bump();
-        } else if !p.eat(COLON) {
-            p.error(DiagnosticCode::ExpectedToken, "expected `:`");
-        }
+    if p.at_contextual_kw("implements") {
+        p.bump();
         handler_effects(p);
-    } else {
-        p.error(DiagnosticCode::ExpectedToken, "expected `:`");
+    } else if before_effects(p, false) || p.at(TYPE_NAME) {
+        handler_effects(p);
     }
     // A built-in handler (`@intrinsic`) has no body; validation reports a missing body elsewhere
     // as before (`[kw.annotation]`).
@@ -786,17 +777,22 @@ fn dyn_mark(p: &mut Parser<'_>) -> bool {
     true
 }
 
-/// `"->"` before the effects of a `dyn handler`. The `:` of a `handler` in its place is wrapped in
-/// ERROR, so that the effects and the body after it are still read; validation reports it once with
-/// a help (E1101). Returns whether either is there.
-fn dyn_arrow(p: &mut Parser<'_>) -> bool {
-    if !p.at(COLON) {
-        return p.expect(THIN_ARROW);
+/// What is written before the effects: `":"` in a `handler`, `"->"` in a `dyn handler`
+/// (`[grammar.decl]`). Either one in place of the other is one E1101 with a help, and the effects
+/// and the body after it are still read. Returns whether either is there.
+fn before_effects(p: &mut Parser<'_>, dynamic: bool) -> bool {
+    if dynamic && p.at(COLON) {
+        p.replace(THIN_ARROW, "write `->` instead of `:` in a `dyn handler`");
+        true
+    } else if !dynamic && p.at(THIN_ARROW) {
+        p.replace(
+            COLON,
+            "write `:` instead of `->`; only a `dyn handler` is written with `->`",
+        );
+        true
+    } else {
+        p.expect(if dynamic { THIN_ARROW } else { COLON })
     }
-    let colon = p.start();
-    p.bump();
-    colon.complete(p, ERROR);
-    true
 }
 
 /// A top-level `dyn handler`, or with `member` the implementation of a `dyn handler` member
@@ -824,7 +820,7 @@ fn dyn_handler_decl(p: &mut Parser<'_>, m: Marker, member: bool) {
         param_list(p);
     }
     if !member {
-        if dyn_arrow(p) || p.at(TYPE_NAME) {
+        if before_effects(p, true) || p.at(TYPE_NAME) {
             handler_effects(p);
         }
         fails_clause(p);
