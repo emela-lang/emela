@@ -28,6 +28,10 @@ effect Reader {
   fn read() -> String
 }
 
+effect Copies {
+  dyn handler Of(source: use Reader, path: String) -> Reader fails Refused
+}
+
 handler PrintLog: Logger {
   fn info(msg) { print("log: #{msg}") }
 }
@@ -196,6 +200,28 @@ dyn handler Nested(quiet: Bool) -> Files fails Refused {
   }
 }
 
+## The setup of a member uses the capability that it is given, and one of the outer setup.
+dyn handler Copied() -> Copies fails Refused {
+  scoped with files = Files
+  provide {
+    dyn handler Of(source, path) {
+      first = source.read()
+      scoped with other = files.Open(path)
+      scoped with both = State("#{first} + #{other.read()}")
+      provide {
+        fn read() { "#{both.get()}, #{source.read()}" }
+        release { print("close the copy of #{source.read()}") }
+      }
+    }
+  }
+}
+
+fn copies() {
+  scoped with copies = Copied(), source = Files.Open("a")
+  scoped with copy = copies.Of(source, "b")
+  print(copy.read())
+}
+
 fn read_all() {
   scoped with a = Files.Open("a"), b = Files.Open("b")
   print(a.read())
@@ -236,6 +262,10 @@ fn main() {
   show("quiet", || {
     scoped with Nested(quiet: True)
     read_all()
+  })
+  show("copies", || {
+    scoped with LoggedFiles("root")
+    copies()
   })
   show("loud", || {
     scoped with Nested(quiet: False)

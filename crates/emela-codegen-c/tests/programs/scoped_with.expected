@@ -88,6 +88,17 @@ b!
 [outer] closed b!
 [outer] closed a!
 close outer
+# copies
+open files
+[files] files at root
+[files] open root/a
+[files] open root/b
+root/a is file 1 + root/b is file 2, root/a is file 1
+close the copy of root/a is file 1
+[files] close root/b
+[files] close root/a
+[files] 2 opened
+close files
 # loud
 open outer
 open inner
