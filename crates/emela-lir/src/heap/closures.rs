@@ -80,6 +80,7 @@ pub fn convert_closures(m: &mut Module) {
             };
             m.functions[id].stmts[s] = Stmt::Let {
                 dst,
+                dsts: Vec::new(),
                 value: new,
                 on_defect: None,
                 on_suspend: None,
@@ -184,6 +185,7 @@ fn lift(m: &Module, id: FnId, s: StmtId, name: &str) -> (Function, Vec<VarId>) {
         .map(|(v, index)| {
             f.stmts.alloc(Stmt::Let {
                 dst: Some(v),
+                dsts: Vec::new(),
                 value: Value::EnvGet { env, index },
                 on_defect: None,
                 on_suspend: None,
@@ -232,6 +234,7 @@ fn wrapper(m: &Module, target: FnId, ty: TypeId) -> Function {
     });
     let call = f.stmts.alloc(Stmt::Let {
         dst: r,
+        dsts: Vec::new(),
         value: Value::Call {
             callee: Callee::Direct(target),
             args,
@@ -244,7 +247,7 @@ fn wrapper(m: &Module, target: FnId, ty: TypeId) -> Function {
     let term = if m.core.ty(t.ret) == &Type::Never {
         Term::Unreachable
     } else {
-        Term::Return(r.map(Operand::Var))
+        Term::Return(r.map(Operand::Var).into_iter().collect())
     };
     f.body = Some(f.seqs.alloc(Seq {
         stmts: vec![call],

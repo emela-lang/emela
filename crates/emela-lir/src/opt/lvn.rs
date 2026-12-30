@@ -138,6 +138,7 @@ fn visit_seq(
                 value,
                 on_defect: None,
                 on_suspend: None,
+                ..
             } => {
                 let d_ty = f.vars[d].ty;
                 let d_repr = f.vars[d].repr;
@@ -673,19 +674,7 @@ fn rewrite_term_uses(term: &mut Term, env: &Env) {
     let rw_op = |o: &mut Operand| {
         *o = env.resolve_operand(o);
     };
-    match term {
-        Term::Yield(Some(o))
-        | Term::Return(Some(o))
-        | Term::Break { value: Some(o), .. }
-        | Term::Fail(o)
-        | Term::Defect(o, _) => rw_op(o),
-        Term::Recur(args) => args.iter_mut().for_each(rw_op),
-        Term::Yield(None)
-        | Term::Return(None)
-        | Term::Break { value: None, .. }
-        | Term::Unwind
-        | Term::Unreachable => {}
-    }
+    term.operands_mut().iter_mut().for_each(rw_op);
 }
 
 #[cfg(test)]
@@ -749,7 +738,7 @@ mod tests {
                 args: vec![r1.into(), r2.into()],
             },
         );
-        b.term(Term::Return(Some(sum.into())));
+        b.term(Term::Return(vec![sum.into()]));
         let mut func = b.finish();
         func.ret = TypeId::INT;
         m.define(id, func);
@@ -819,7 +808,7 @@ mod tests {
                 b.term(Term::Yield(Some(Const::Int(0).into())));
             },
         );
-        b.term(Term::Return(Some(out.into())));
+        b.term(Term::Return(vec![out.into()]));
         let mut func = b.finish();
         func.ret = TypeId::INT;
         let mut m = Module::new(core);

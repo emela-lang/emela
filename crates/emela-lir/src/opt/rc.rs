@@ -411,14 +411,11 @@ fn action(m: &Module, f: &Function, id: StmtId, v: VarId) -> Action {
         Stmt::Dup(x) if *x == v => Action::Consume,
         Stmt::Drop(x) if *x == v => Action::Drop,
         Stmt::Let {
-            dst,
-            value,
-            on_suspend,
-            ..
+            value, on_suspend, ..
         } => {
             // A variable is defined once, so the region cannot reach its definition; a landing
             // that redefines it is a malformed function and a deopt.
-            if *dst == Some(v) {
+            if stmt.defs().any(|d| d == v) {
                 return Action::Consume;
             }
             let mut consume = on_suspend.as_ref().is_some_and(|s| s.saved.contains(&v));
@@ -740,7 +737,7 @@ mod tests {
             b.stmt(Stmt::Drop(p));
             let _b = b.assign("b", TypeId::INT, Value::ListHead(p));
             b.stmt(Stmt::Drop(p));
-            b.term(Term::Return(Some(a.into())));
+            b.term(Term::Return(vec![a.into()]));
         });
         assert_eq!(fx.run().rc_pairs, 1);
         let text = fx.dump(id);
@@ -761,7 +758,7 @@ mod tests {
         b.stmt(Stmt::Dup(d));
         let a = b.assign("a", TypeId::INT, Value::ListHead(d));
         b.stmt(Stmt::Drop(d));
-        b.term(Term::Return(Some(a.into())));
+        b.term(Term::Return(vec![a.into()]));
         let mut f = b.finish();
         f.env = Some(vec![list]);
         let id = fx.m.add(f);
@@ -785,7 +782,7 @@ mod tests {
             b.stmt(Stmt::Drop(p));
             let h = b.assign("h", TypeId::INT, Value::ListHead(t));
             b.stmt(Stmt::Drop(t));
-            b.term(Term::Return(Some(h.into())));
+            b.term(Term::Return(vec![h.into()]));
         });
         let f = fx.m.functions[id].clone();
         assert_eq!(fx.pairs(&f), 0, "a view of a local lost its reference");
@@ -802,7 +799,7 @@ mod tests {
         let g = fx.build("g", |b| {
             b.set_ret(TypeId::INT);
             let _p = b.param("p", list);
-            b.term(Term::Return(Some(Const::Int(0).into())));
+            b.term(Term::Return(vec![Const::Int(0).into()]));
         });
         let id = fx.build("consume", |b| {
             b.set_ret(TypeId::INT);
@@ -819,7 +816,7 @@ mod tests {
                 },
             );
             b.stmt(Stmt::Drop(p));
-            b.term(Term::Return(Some(n.into())));
+            b.term(Term::Return(vec![n.into()]));
         });
         let f = fx.m.functions[id].clone();
         assert_eq!(
@@ -859,7 +856,7 @@ mod tests {
                 |b| b.term(Term::Yield(Some(Const::Int(1).into()))),
             );
             b.stmt(Stmt::Drop(p));
-            b.term(Term::Return(Some(r.into())));
+            b.term(Term::Return(vec![r.into()]));
         });
         let f = fx.m.functions[id].clone();
         assert_eq!(fx.pairs(&f), 0, "a drop on one path only was paired");
@@ -899,7 +896,7 @@ mod tests {
                 },
             );
             b.stmt(Stmt::Drop(p));
-            b.term(Term::Return(Some(r.into())));
+            b.term(Term::Return(vec![r.into()]));
         });
         assert_eq!(fx.run().rc_pairs, 1);
         let text = fx.dump(id);
@@ -925,7 +922,7 @@ mod tests {
         b.stmt(Stmt::Drop(d));
         b.stmt(Stmt::Drop(q));
         b.stmt(Stmt::Drop(r));
-        b.term(Term::Return(Some(a.into())));
+        b.term(Term::Return(vec![a.into()]));
         let mut f = b.finish();
         f.env = Some(vec![list]);
         let id = fx.m.add(f);
@@ -953,7 +950,7 @@ mod tests {
         let (list, thunk) = (fx.list, fx.thunk);
         let h = fx.build("h", |b| {
             b.set_ret(TypeId::INT);
-            b.term(Term::Return(Some(Const::Int(0).into())));
+            b.term(Term::Return(vec![Const::Int(0).into()]));
         });
         fx.m.functions[h].defects = true;
         let mut b = FnBuilder::new(&fx.m.core, "landing");
@@ -968,6 +965,7 @@ mod tests {
         });
         b.stmt(Stmt::Let {
             dst: Some(n),
+            dsts: Vec::new(),
             value: Value::Call {
                 callee: crate::ir::Callee::Direct(h),
                 args: vec![],
@@ -979,7 +977,7 @@ mod tests {
         });
         let _a = b.assign("a", TypeId::INT, Value::ListHead(d));
         b.stmt(Stmt::Drop(d));
-        b.term(Term::Return(Some(n.into())));
+        b.term(Term::Return(vec![n.into()]));
         let mut f = b.finish();
         f.env = Some(vec![list]);
         f.defects = true;
@@ -998,7 +996,7 @@ mod tests {
         let (list, thunk) = (fx.list, fx.thunk);
         let h = fx.build("h2", |b| {
             b.set_ret(TypeId::INT);
-            b.term(Term::Return(Some(Const::Int(0).into())));
+            b.term(Term::Return(vec![Const::Int(0).into()]));
         });
         fx.m.functions[h].defects = true;
         let mut b = FnBuilder::new(&fx.m.core, "kept");
@@ -1013,6 +1011,7 @@ mod tests {
         });
         b.stmt(Stmt::Let {
             dst: Some(n),
+            dsts: Vec::new(),
             value: Value::Call {
                 callee: crate::ir::Callee::Direct(h),
                 args: vec![],
@@ -1024,7 +1023,7 @@ mod tests {
         });
         let _a = b.assign("a", TypeId::INT, Value::ListHead(d));
         b.stmt(Stmt::Drop(d));
-        b.term(Term::Return(Some(n.into())));
+        b.term(Term::Return(vec![n.into()]));
         let mut f = b.finish();
         f.env = Some(vec![list]);
         f.defects = true;
@@ -1044,6 +1043,7 @@ mod tests {
         let d = b.var("d", list);
         b.stmt(Stmt::Let {
             dst: Some(d),
+            dsts: Vec::new(),
             value: Value::EnvGet { env, index: 0 },
             on_defect: None,
             on_suspend: Some(crate::ir::Suspend {
@@ -1054,7 +1054,7 @@ mod tests {
         b.stmt(Stmt::Dup(d));
         let a = b.assign("a", TypeId::INT, Value::ListHead(d));
         b.stmt(Stmt::Drop(d));
-        b.term(Term::Return(Some(a.into())));
+        b.term(Term::Return(vec![a.into()]));
         let mut f = b.finish();
         f.suspends = true;
         f.env = Some(vec![list]);
@@ -1083,7 +1083,7 @@ mod tests {
             b.stmt(Stmt::Drop(p));
             let _b = b.assign("b", TypeId::INT, Value::ListHead(p));
             b.stmt(Stmt::Drop(p));
-            b.term(Term::Return(Some(a.into())));
+            b.term(Term::Return(vec![a.into()]));
         });
         assert_eq!(fx.run().rc_pairs, 1);
         let after_first = crate::dump(&fx.m);
@@ -1114,7 +1114,7 @@ mod tests {
             b.stmt(Stmt::Drop(t));
             let _e = b.assign("e", TypeId::BOOL, Value::ListIsEmpty(root));
             b.stmt(Stmt::Drop(root));
-            b.term(Term::Return(Some(h.into())));
+            b.term(Term::Return(vec![h.into()]));
         });
         assert_eq!(fx.run_with(false).rc_borrow_pairs, 0);
         assert_eq!(fx.run_with(true).rc_borrow_pairs, 1);
@@ -1145,7 +1145,7 @@ mod tests {
             b.stmt(Stmt::Drop(t));
             let _e = b.assign("e", TypeId::BOOL, Value::ListIsEmpty(root));
             b.stmt(Stmt::Drop(root));
-            b.term(Term::Return(Some(h.into())));
+            b.term(Term::Return(vec![h.into()]));
         });
         fx.m.stage = Stage::RefCounted;
         let facts = Facts::new(&fx.m, id, &Fact::Unknown);

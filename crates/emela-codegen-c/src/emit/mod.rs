@@ -77,6 +77,7 @@ pub(crate) fn emit(
         } else {
             Values::none(m)
         },
+        results: FxHashMap::default(),
         descs: FxHashMap::default(),
         array_descs: FxHashMap::default(),
         lits: FxHashMap::default(),
@@ -96,6 +97,7 @@ pub(crate) fn emit(
         symbols: profiling.then(Symbols::default),
     };
     e.values.declare(&mut e.types);
+    e.declare_results();
     // The bodies come first: the output has a function once for all that are the same.
     let bodies: Vec<String> = m
         .functions
@@ -304,6 +306,9 @@ struct Emitter<'m> {
     fn_names: Vec<String>,
     /// The types that are held by value, and their C structs.
     values: Values<'m>,
+    /// The structs that functions with several results return ([`Function::results`]), by the C
+    /// types of their members, so that functions that differ only in the Core types are the same C.
+    results: FxHashMap<Vec<String>, usize>,
     descs: FxHashMap<DescKey, usize>,
     /// The descriptor of an array of inline values, by `value_size` (the only field that differs
     /// between them).
@@ -939,6 +944,44 @@ impl<'m> Emitter<'m> {
         }
     }
 
+    /// The C types of the results of `f`, if it returns the parts of its value.
+    fn result_tys(&self, f: &Function) -> Option<Vec<String>> {
+        let tys = f.results.as_ref()?.iter();
+        Some(tys.map(|&t| self.ty_cty(t).to_owned()).collect())
+    }
+
+    /// Declares `typedef struct { int32_t r0; em_ref r1; } em_mv0;` for every list of results.
+    fn declare_results(&mut self) {
+        for (_, f) in self.m.functions.iter() {
+            let Some(tys) = self.result_tys(f).filter(|tys| tys.len() > 1) else {
+                continue;
+            };
+            if self.results.contains_key(&tys) {
+                continue;
+            }
+            let n = self.results.len();
+            let members: Vec<String> = tys
+                .iter()
+                .enumerate()
+                .map(|(i, ty)| format!("{ty} r{i};"))
+                .collect();
+            self.types.raw(&format!(
+                "typedef struct {{ {} }} em_mv{n};",
+                members.join(" ")
+            ));
+            self.results.insert(tys, n);
+        }
+    }
+
+    /// The C type that `f` returns: its value, its only result, or the struct of its results.
+    fn ret_cty(&self, f: &Function) -> String {
+        match self.result_tys(f) {
+            None => self.ty_cty(f.ret).to_owned(),
+            Some(tys) if tys.len() == 1 => tys[0].clone(),
+            Some(tys) => format!("em_mv{}", self.results[&tys]),
+        }
+    }
+
     /// `RET name(PARAMS)`.
     fn signature(&self, id: FnId, f: &Function, suffix: &str) -> String {
         let params = f
@@ -946,7 +989,7 @@ impl<'m> Emitter<'m> {
             .iter()
             .map(|&p| param(self.ty_cty(f.vars[p].ty), &var(p)));
         signature(
-            self.ty_cty(f.ret),
+            &self.ret_cty(f),
             &format!("{}{suffix}", names::placeholder(ix(id))),
             params,
         )
@@ -1490,17 +1533,15 @@ impl<'m> Emitter<'m> {
         for (_, seq) in f.seqs.iter() {
             match &seq.term {
                 Term::Yield(Some(o))
-                | Term::Return(Some(o))
                 | Term::Fail(o)
                 | Term::Break { value: Some(o), .. }
                 | Term::Defect(o, _) => check_op(o),
-                Term::Recur(ops) => {
+                Term::Return(ops) | Term::Recur(ops) => {
                     for o in ops {
                         check_op(o);
                     }
                 }
                 Term::Yield(None)
-                | Term::Return(None)
                 | Term::Break { value: None, .. }
                 | Term::Unwind
                 | Term::Unreachable => {}
@@ -1621,7 +1662,11 @@ impl<'m> Emitter<'m> {
         let (view_source, cells) = self.analyze_cells(f, body);
         let mut cx = Cx {
             f,
-            dummy: dummy(ret, &self.values),
+            dummy: match f.results.as_deref() {
+                None => dummy(ret, &self.values),
+                Some(&[ty]) => dummy(self.ct(ty), &self.values),
+                Some(_) => Some(format!("({}){{0}}", self.ret_cty(f))),
+            },
             w: Writer::indented(1),
             labels: FxHashMap::default(),
             loops: Vec::new(),
@@ -1859,13 +1904,19 @@ impl<'m> Emitter<'m> {
                     cx.goto(&y.end);
                 }
             }
-            Term::Return(v) => match v {
-                Some(v) => {
+            Term::Return(vs) => match &vs[..] {
+                [] => cx.dummy_return(),
+                [v] => {
                     let v = self.operand(v);
                     cx.release_views();
                     cx.w.ret(Some(&v));
                 }
-                None => cx.dummy_return(),
+                vs => {
+                    let vs: Vec<String> = vs.iter().map(|v| self.operand(v)).collect();
+                    cx.release_views();
+                    let ty = self.ret_cty(cx.f);
+                    cx.w.ret(Some(&format!("({ty}){{{}}}", vs.join(", "))));
+                }
             },
             Term::Fail(v) => {
                 let v = self.operand(v);
@@ -1925,6 +1976,7 @@ impl<'m> Emitter<'m> {
         match &f.stmts[id] {
             Stmt::Let {
                 dst,
+                dsts,
                 value,
                 on_defect,
                 on_suspend,
@@ -1935,7 +1987,14 @@ impl<'m> Emitter<'m> {
                 }
                 cx.cell = f.reuse.get(&id).copied();
                 cx.view_slot = cx.view_slots.get(&id).copied();
-                self.value(cx, *dst, value);
+                match value {
+                    Value::Call {
+                        callee: Callee::Direct(g),
+                        args,
+                        ..
+                    } if !dsts.is_empty() => self.call_results(cx, dsts, *g, args),
+                    _ => self.value(cx, *dst, value),
+                }
                 if cx.cell.take().is_some() {
                     self.internal(format!("a value that takes no cell in {}", f.name));
                 }
@@ -1980,8 +2039,8 @@ impl<'m> Emitter<'m> {
                     Some(_) => self.internal(format!("Flow IR failure edge in {}", f.name)),
                     None => {}
                 }
-                if let Some(d) = dst {
-                    cx.release_var_views(*d);
+                for d in f.stmts[id].defs() {
+                    cx.release_var_views(d);
                 }
             }
             Stmt::If {
@@ -2601,6 +2660,22 @@ impl<'m> Emitter<'m> {
                 cx.w.end();
             }
         }
+    }
+
+    /// Calls a function that returns the parts of its value ([`Function::results`]).
+    fn call_results(&mut self, cx: &mut Cx<'_>, dsts: &[VarId], g: FnId, args: &[Operand]) {
+        let a: Vec<String> = args.iter().map(|o| self.operand(o)).collect();
+        let e = call(&names::placeholder(ix(g)), &a);
+        if let &[dst] = dsts {
+            return cx.w.assign(&var(dst), &e);
+        }
+        cx.w.block_begin();
+        let ty = self.ret_cty(&self.m.functions[g]);
+        cx.w.decl(&ty, "r", Some(&e));
+        for (i, &dst) in dsts.iter().enumerate() {
+            cx.w.assign(&var(dst), &format!("r.r{i}"));
+        }
+        cx.w.end();
     }
 
     /// Calls the closure record `closure` with itself as the environment, then `args`. The C

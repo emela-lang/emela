@@ -319,7 +319,9 @@ impl Check<'_> {
         let f = self.f;
         let stmt = &f.stmts[s];
         match stmt {
-            Stmt::Let { dst, value, .. } => {
+            Stmt::Let {
+                dst, dsts, value, ..
+            } => {
                 let mut uses = Vec::new();
                 value_uses(self.m, f, value, &mut |v, mode| uses.push((v, mode)));
                 for &(v, mode) in &uses {
@@ -359,6 +361,9 @@ impl Check<'_> {
                 if let Some(d) = dst {
                     let n = i32::from(!is_view(f, value));
                     self.define(&mut tokens, *d, n);
+                }
+                for &d in dsts {
+                    self.define(&mut tokens, d, 1);
                 }
                 Some(tokens)
             }

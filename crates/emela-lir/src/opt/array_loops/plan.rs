@@ -893,8 +893,8 @@ impl NameCheck<'_> {
                     Err(Misused)
                 }
             }
-            Term::Yield(v) | Term::Return(v) | Term::Break { value: v, .. } => {
-                if now.written && v.iter().all(good) {
+            Term::Yield(_) | Term::Return(_) | Term::Break { .. } => {
+                if now.written && seq.term.operands().iter().all(good) {
                     Ok(None)
                 } else {
                     Err(Misused)

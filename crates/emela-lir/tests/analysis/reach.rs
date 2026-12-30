@@ -25,7 +25,7 @@ fn caller(fx: &Fixture, name: &str, callee: FnId) -> Function {
             on_fail: None,
         },
     );
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     b.finish()
 }
 
@@ -40,12 +40,12 @@ fn call_body(b: &mut FnBuilder<'_>, callee: FnId) {
             on_fail: None,
         },
     );
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
 }
 
 fn leaf(fx: &Fixture, name: &str) -> Function {
     let mut b = FnBuilder::new(&fx.core, name);
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     b.finish()
 }
 
@@ -87,7 +87,7 @@ fn flow_closure_bodies_are_followed() {
                 on_fail: None,
             },
         );
-        b.term(Term::Return(None));
+        b.term(Term::Return(vec![]));
     });
     b.assign(
         "f",
@@ -99,7 +99,7 @@ fn flow_closure_bodies_are_followed() {
             suspends: false,
         })),
     );
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     let build = m.add(b.finish());
 
     let reach = Reachability::walk(&m, &[build]);
@@ -116,7 +116,7 @@ fn fn_ref_names_and_reaches_its_target() {
     let g = m.add(leaf(&fx, "g"));
     let mut b = FnBuilder::new(&fx.core, "main");
     b.assign("f", fx.thunk, Value::FnRef(g));
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     let main = m.add(b.finish());
 
     let reach = Reachability::walk(&m, &[main]);
@@ -170,7 +170,7 @@ fn flow_handler_operation_is_deferred_until_performed() {
             ops: vec![p, q],
         },
     );
-    b.term(Term::Return(Some(h.into())));
+    b.term(Term::Return(vec![h.into()]));
     let mk = m.add(b.finish());
 
     let mut b = FnBuilder::new(&fx.core, "main");
@@ -197,7 +197,7 @@ fn flow_handler_operation_is_deferred_until_performed() {
             on_fail: None,
         },
     );
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     let main = m.add(b.finish());
 
     let reach = Reachability::walk(&m, &[main]);
@@ -256,7 +256,7 @@ fn heap_handler_operation_is_referenced_but_not_called() {
             ops: vec![p, q],
         },
     );
-    b.term(Term::Return(Some(h.into())));
+    b.term(Term::Return(vec![h.into()]));
     let mk = m.add(b.finish());
 
     let mut b = FnBuilder::new(&fx.core, "main");
@@ -283,7 +283,7 @@ fn heap_handler_operation_is_referenced_but_not_called() {
             on_fail: None,
         },
     );
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     let main = m.add(b.finish());
 
     let reach = Reachability::walk(&m, &[main]);
@@ -337,7 +337,7 @@ fn heap_handler_operation_also_called_indirectly_is_called() {
             ops: vec![q],
         },
     );
-    b.term(Term::Return(Some(h.into())));
+    b.term(Term::Return(vec![h.into()]));
     let mk = m.add(b.finish());
 
     let mut b = FnBuilder::new(&fx.core, "main");
@@ -351,7 +351,7 @@ fn heap_handler_operation_also_called_indirectly_is_called() {
             on_fail: None,
         },
     );
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     let main = m.add(b.finish());
 
     let reach = Reachability::walk(&m, &[main]);
@@ -374,7 +374,7 @@ fn returning_an_operation_closure_keeps_its_body_reachable() {
         let mut body = FnBuilder::new(&fx.core, name);
         body.param("env", fx.string_to_unit);
         body.param("message", emela_core::TypeId::STRING);
-        body.term(Term::Return(None));
+        body.term(Term::Return(vec![]));
         let function = m.add(Function {
             env: Some(Vec::new()),
             ..body.finish()
@@ -401,7 +401,7 @@ fn returning_an_operation_closure_keeps_its_body_reachable() {
         },
     );
     b.set_ret(fx.string_to_unit);
-    b.term(Term::Return(Some(line.into())));
+    b.term(Term::Return(vec![line.into()]));
     let make = m.add(b.finish());
     emela_lir::verify(&m).unwrap();
 
@@ -438,7 +438,7 @@ fn one_closure_in_two_handler_slots_keeps_both_operations() {
             ops: vec![q, q],
         },
     );
-    b.term(Term::Return(Some(h.into())));
+    b.term(Term::Return(vec![h.into()]));
     let mk = m.add(b.finish());
 
     let mut b = FnBuilder::new(&fx.core, "main");
@@ -466,7 +466,7 @@ fn one_closure_in_two_handler_slots_keeps_both_operations() {
             on_fail: None,
         },
     );
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     let main = m.add(b.finish());
 
     let reach = Reachability::walk(&m, &[main]);
@@ -516,7 +516,7 @@ fn handler_operation_follows_a_coerced_temporary() {
             ops: vec![p, q],
         },
     );
-    b.term(Term::Return(Some(h.into())));
+    b.term(Term::Return(vec![h.into()]));
     let mk = m.add(b.finish());
 
     let mut b = FnBuilder::new(&fx.core, "main");
@@ -543,7 +543,7 @@ fn handler_operation_follows_a_coerced_temporary() {
             on_fail: None,
         },
     );
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     let main = m.add(b.finish());
 
     let reach = Reachability::walk(&m, &[main]);
@@ -581,7 +581,7 @@ fn performing_the_operation_in_another_function_reaches_the_body() {
             ops: vec![q],
         },
     );
-    b.term(Term::Return(Some(h.into())));
+    b.term(Term::Return(vec![h.into()]));
     let mk = m.add(b.finish());
 
     // The handler value is passed to another function, which performs the operation.
@@ -600,7 +600,7 @@ fn performing_the_operation_in_another_function_reaches_the_body() {
             on_fail: None,
         },
     );
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     let perform = m.add(b.finish());
 
     let mut b = FnBuilder::new(&fx.core, "main");
@@ -623,7 +623,7 @@ fn performing_the_operation_in_another_function_reaches_the_body() {
             on_fail: None,
         },
     );
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     let main = m.add(b.finish());
 
     let reach = Reachability::walk(&m, &[main]);
@@ -640,10 +640,10 @@ fn error_shows_and_consts_are_roots() {
     let show = m.add(leaf(&fx, "show$E"));
     let mut b = FnBuilder::new(&fx.core, "K");
     b.set_constant();
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     let konst = m.add(b.finish());
     let mut b = FnBuilder::new(&fx.core, "main");
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     let main = m.add(b.finish());
     m.error_shows.push((fx.parse_error, show));
 
@@ -685,7 +685,7 @@ fn externals_are_recorded_in_call_order() {
             },
         );
     }
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     let main = m.add(b.finish());
 
     let reach = Reachability::walk(&m, &[main]);
@@ -737,7 +737,7 @@ fn pruning_remaps_every_function_name() {
             ops: vec![f],
         },
     );
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     let main = m.add(b.finish());
 
     let reach = Reachability::walk(&m, &[main]);

@@ -100,7 +100,7 @@ fn a_parameter_only_read_is_borrowable() {
         b.set_ret(TypeId::INT);
         let x = b.param("x", pair);
         let a = b.assign("a", TypeId::INT, Value::TupleGet { base: x, index: 0 });
-        b.term(Term::Return(Some(a.into())));
+        b.term(Term::Return(vec![a.into()]));
     });
     assert_eq!(fx.params(id), vec![true]);
 }
@@ -112,7 +112,7 @@ fn a_returned_parameter_is_not_borrowable() {
     let (id, _) = fx.build("id", |b| {
         b.set_ret(pair);
         let x = b.param("x", pair);
-        b.term(Term::Return(Some(x.into())));
+        b.term(Term::Return(vec![x.into()]));
     });
     assert_eq!(fx.params(id), vec![false]);
 }
@@ -132,7 +132,7 @@ fn a_parameter_stored_in_a_list_is_not_borrowable() {
                 tail: None,
             },
         );
-        b.term(Term::Return(Some(xs.into())));
+        b.term(Term::Return(vec![xs.into()]));
     });
     assert_eq!(fx.params(id), vec![false]);
 }
@@ -143,7 +143,7 @@ fn a_parameter_captured_by_a_closure_is_not_borrowable() {
     let (pair, thunk) = (fx.pair, fx.thunk);
     let (g, _) = fx.build("g", |b| {
         b.set_ret(TypeId::INT);
-        b.term(Term::Return(Some(int(0))));
+        b.term(Term::Return(vec![int(0)]));
     });
     let (id, _) = fx.build("capture", |b| {
         let x = b.param("x", pair);
@@ -155,7 +155,7 @@ fn a_parameter_captured_by_a_closure_is_not_borrowable() {
                 captures: vec![x],
             },
         );
-        b.term(Term::Return(None));
+        b.term(Term::Return(vec![]));
     });
     assert_eq!(fx.params(id), vec![false]);
 }
@@ -174,6 +174,7 @@ fn a_parameter_saved_by_a_suspension_is_not_borrowable() {
         };
         b.stmt(Stmt::Let {
             dst: None,
+            dsts: Vec::new(),
             value: yield_,
             on_defect: None,
             on_suspend: Some(Suspend {
@@ -181,7 +182,7 @@ fn a_parameter_saved_by_a_suspension_is_not_borrowable() {
                 saved: vec![x],
             }),
         });
-        b.term(Term::Return(None));
+        b.term(Term::Return(vec![]));
     });
     assert_eq!(fx.params(id), vec![false]);
 }
@@ -194,7 +195,7 @@ fn a_parameter_passed_to_a_borrowable_callee_is_borrowable() {
         b.set_ret(TypeId::INT);
         let x = b.param("x", pair);
         let a = b.assign("a", TypeId::INT, Value::TupleGet { base: x, index: 0 });
-        b.term(Term::Return(Some(a.into())));
+        b.term(Term::Return(vec![a.into()]));
     });
     let (caller, _) = fx.build("caller", |b| {
         b.set_ret(TypeId::INT);
@@ -209,7 +210,7 @@ fn a_parameter_passed_to_a_borrowable_callee_is_borrowable() {
                 on_fail: None,
             },
         );
-        b.term(Term::Return(Some(n.into())));
+        b.term(Term::Return(vec![n.into()]));
     });
     assert_eq!(fx.params(caller), vec![true]);
 }
@@ -221,7 +222,7 @@ fn a_parameter_passed_to_a_non_borrowable_callee_is_not_borrowable() {
     let (id, _) = fx.build("id", |b| {
         b.set_ret(pair);
         let x = b.param("x", pair);
-        b.term(Term::Return(Some(x.into())));
+        b.term(Term::Return(vec![x.into()]));
     });
     let (caller, _) = fx.build("caller", |b| {
         b.set_ret(pair);
@@ -236,7 +237,7 @@ fn a_parameter_passed_to_a_non_borrowable_callee_is_not_borrowable() {
                 on_fail: None,
             },
         );
-        b.term(Term::Return(Some(y.into())));
+        b.term(Term::Return(vec![y.into()]));
     });
     assert_eq!(fx.params(caller), vec![false]);
 }
@@ -260,7 +261,7 @@ fn the_array_argument_of_array_set_is_not_borrowable() {
                 args: vec![a.into(), i.into(), v.into()],
             },
         );
-        b.term(Term::Return(Some(r.into())));
+        b.term(Term::Return(vec![r.into()]));
     });
     assert_eq!(
         fx.params(id),
@@ -294,7 +295,7 @@ fn the_array_of_array_get_and_array_size_is_borrowable() {
                 args: vec![a.into(), n.into()],
             },
         );
-        b.term(Term::Return(Some(r.into())));
+        b.term(Term::Return(vec![r.into()]));
     });
     assert_eq!(fx.params(id), vec![true]);
 }
@@ -317,7 +318,7 @@ fn the_array_of_an_unchecked_load_is_borrowable() {
                 args: vec![a.into(), i.into()],
             },
         );
-        b.term(Term::Return(Some(x.into())));
+        b.term(Term::Return(vec![x.into()]));
     });
     assert_eq!(fx.params(id), vec![true, true]);
 }
@@ -351,7 +352,7 @@ fn an_array_read_by_an_unchecked_load_and_also_kept_is_not_borrowable() {
                 args: vec![a.into(), int(1), x.into()],
             },
         );
-        b.term(Term::Return(Some(s.into())));
+        b.term(Term::Return(vec![s.into()]));
     });
     assert_eq!(fx.params(set), vec![false]);
 
@@ -367,7 +368,7 @@ fn an_array_read_by_an_unchecked_load_and_also_kept_is_not_borrowable() {
                 tail: None,
             },
         );
-        b.term(Term::Return(Some(xs.into())));
+        b.term(Term::Return(vec![xs.into()]));
     });
     assert_eq!(fx.params(store), vec![false]);
 
@@ -375,7 +376,7 @@ fn an_array_read_by_an_unchecked_load_and_also_kept_is_not_borrowable() {
         b.set_ret(array);
         let a = b.param("a", array);
         load(b, a);
-        b.term(Term::Return(Some(a.into())));
+        b.term(Term::Return(vec![a.into()]));
     });
     assert_eq!(fx.params(give), vec![false]);
 }
@@ -405,7 +406,7 @@ fn an_array_read_by_array_get_and_also_set_or_stored_is_not_borrowable() {
                 args: vec![a.into(), int(0), v.into()],
             },
         );
-        b.term(Term::Return(Some(s.into())));
+        b.term(Term::Return(vec![s.into()]));
     });
     assert_eq!(fx.params(set), vec![false, false]);
 
@@ -429,7 +430,7 @@ fn an_array_read_by_array_get_and_also_set_or_stored_is_not_borrowable() {
                 tail: None,
             },
         );
-        b.term(Term::Return(Some(xs.into())));
+        b.term(Term::Return(vec![xs.into()]));
     });
     assert_eq!(fx.params(store), vec![false]);
 }
@@ -453,7 +454,7 @@ fn the_default_of_array_get_or_is_not_borrowable() {
                 args: vec![a.into(), i.into(), d.into()],
             },
         );
-        b.term(Term::Return(Some(r.into())));
+        b.term(Term::Return(vec![r.into()]));
     });
     assert_eq!(fx.params(id), vec![true, true, false]);
 }
@@ -492,7 +493,7 @@ fn strings_only_read_by_string_builtins_are_borrowable() {
                 args: vec![s.into(), t.into()],
             },
         );
-        b.term(Term::Return(Some(r.into())));
+        b.term(Term::Return(vec![r.into()]));
     });
     assert_eq!(fx.params(id), vec![true, true, false]);
 }
@@ -542,7 +543,7 @@ fn bytes_only_read_by_bytes_builtins_are_borrowable() {
                 args: vec![got_or.into(), int(0), int(-1)],
             },
         );
-        b.term(Term::Return(Some(r.into())));
+        b.term(Term::Return(vec![r.into()]));
     });
     assert_eq!(fx.params(id), vec![true, true, true, false]);
 }
@@ -565,7 +566,7 @@ fn an_indirect_call_makes_its_arguments_non_borrowable_but_not_its_callee() {
                 on_fail: None,
             },
         );
-        b.term(Term::Return(Some(n.into())));
+        b.term(Term::Return(vec![n.into()]));
     });
     assert_eq!(fx.params(id), vec![true, false]);
 }
@@ -587,7 +588,7 @@ fn an_external_callee_makes_its_arguments_non_borrowable() {
                 on_fail: None,
             },
         );
-        b.term(Term::Return(None));
+        b.term(Term::Return(vec![]));
     });
     assert_eq!(fx.params(caller), vec![false]);
 }
@@ -611,7 +612,7 @@ fn a_cycle_that_only_passes_the_value_keeps_it_unborrowable() {
                 on_fail: None,
             },
         );
-        b_.term(Term::Return(None));
+        b_.term(Term::Return(vec![]));
     });
     fx.define(b, |b_| {
         let y = b_.param("y", pair);
@@ -624,7 +625,7 @@ fn a_cycle_that_only_passes_the_value_keeps_it_unborrowable() {
                 on_fail: None,
             },
         );
-        b_.term(Term::Return(None));
+        b_.term(Term::Return(vec![]));
     });
     assert_eq!(fx.params(a), vec![false]);
     assert_eq!(fx.params(b), vec![false]);
@@ -648,13 +649,13 @@ fn a_cycle_that_reaches_a_read_is_borrowable_at_the_fixpoint() {
                 on_fail: None,
             },
         );
-        b.term(Term::Return(None));
+        b.term(Term::Return(vec![]));
     });
     fx.define(read, |b| {
         b.set_ret(TypeId::INT);
         let x = b.param("x", pair);
         let n = b.assign("n", TypeId::INT, Value::TupleGet { base: x, index: 0 });
-        b.term(Term::Return(Some(n.into())));
+        b.term(Term::Return(vec![n.into()]));
     });
     assert_eq!(fx.params(read), vec![true]);
     assert_eq!(fx.params(a), vec![true]);
@@ -671,7 +672,7 @@ fn an_environment_parameter_read_by_env_get_is_borrowable() {
         let env = b.param("env", thunk);
         let x = b.assign("x", pair, Value::EnvGet { env, index: 0 });
         let a = b.assign("a", TypeId::INT, Value::TupleGet { base: x, index: 0 });
-        b.term(Term::Return(Some(a.into())));
+        b.term(Term::Return(vec![a.into()]));
     });
     fx.m.functions[id].env = Some(vec![pair]);
     assert_eq!(fx.params(id), vec![true]);
@@ -715,7 +716,7 @@ fn a_parameter_read_by_every_view_is_borrowable() {
                 args: vec![m.into(), tag.into()],
             },
         );
-        b.term(Term::Return(Some(k.into())));
+        b.term(Term::Return(vec![k.into()]));
     });
     assert_eq!(fx.params(id), vec![true, true]);
 }
@@ -728,7 +729,7 @@ fn the_facts_are_deterministic() {
         b.set_ret(TypeId::INT);
         let x = b.param("x", pair);
         let a = b.assign("a", TypeId::INT, Value::TupleGet { base: x, index: 0 });
-        b.term(Term::Return(Some(a.into())));
+        b.term(Term::Return(vec![a.into()]));
     });
     fx.build("caller", |b| {
         let x = b.param("x", pair);
@@ -741,7 +742,7 @@ fn the_facts_are_deterministic() {
                 on_fail: None,
             },
         );
-        b.term(Term::Return(None));
+        b.term(Term::Return(vec![]));
     });
     assert_eq!(borrow::analyze(&fx.m), borrow::analyze(&fx.m));
 }
@@ -767,7 +768,7 @@ fn an_unkeyed_position_is_unknown_not_unborrowable() {
     let (id, _) = fx.build("f", |b| {
         b.set_ret(TypeId::INT);
         b.param("x", TypeId::INT);
-        b.term(Term::Return(Some(int(0))));
+        b.term(Term::Return(vec![int(0)]));
     });
     let facts = fx.facts();
     assert_eq!(facts.borrowed(id, 99), Fact::Unknown);
@@ -780,7 +781,7 @@ fn an_unused_parameter_is_borrowable() {
     let (id, _) = fx.build("ignore", |b| {
         b.set_ret(TypeId::INT);
         b.param("x", pair);
-        b.term(Term::Return(Some(int(0))));
+        b.term(Term::Return(vec![int(0)]));
     });
     assert_eq!(fx.params(id), vec![true], "no use takes the reference");
 }

@@ -574,7 +574,7 @@ fn sum_min_step(a: Array[Float], n: Int) -> Float {
             b.term(emela_lir::Term::Yield(Some(res.into())));
         },
     );
-    b.term(emela_lir::Term::Return(Some(out.into())));
+    b.term(emela_lir::Term::Return(vec![out.into()]));
     let func = b.finish();
     let mut m = Module::new(core);
     m.add(func);

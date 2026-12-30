@@ -367,18 +367,21 @@ fn same_stmt(
         (
             Stmt::Let {
                 dst: d1,
+                dsts: r1,
                 value: v1,
                 on_defect: l1,
                 on_suspend: s1,
             },
             Stmt::Let {
                 dst: d2,
+                dsts: r2,
                 value: v2,
                 on_defect: l2,
                 on_suspend: s2,
             },
         ) => {
             d1 == d2
+                && r1 == r2
                 && v1 == v2
                 && s1 == s2
                 && match (l1, l2) {
@@ -614,7 +617,7 @@ mod tests {
             ],
             None,
         );
-        b.term(Term::Return(None));
+        b.term(Term::Return(vec![]));
         let (mut m, id) = module(&core, b.finish());
 
         let stats = run(&mut m);
@@ -641,7 +644,7 @@ mod tests {
             vec![(CaseKey::Variant(0), only)],
             None,
         );
-        b.term(Term::Return(None));
+        b.term(Term::Return(vec![]));
         let (mut m, id) = module(&core, b.finish());
 
         let stats = run(&mut m);
@@ -668,7 +671,7 @@ mod tests {
             vec![(CaseKey::Lit(Const::Int(0)), case)],
             Some(default),
         );
-        b.term(Term::Return(None));
+        b.term(Term::Return(vec![]));
         let (mut m, id) = module(&core, b.finish());
 
         let stats = run(&mut m);
@@ -695,7 +698,7 @@ mod tests {
             vec![(CaseKey::Variant(0), red)],
             Some(default),
         );
-        b.term(Term::Return(None));
+        b.term(Term::Return(vec![]));
         let (mut m, id) = module(&core, b.finish());
 
         let stats = run(&mut m);
@@ -722,7 +725,7 @@ mod tests {
             vec![(CaseKey::Variant(0), red), (CaseKey::Variant(1), green)],
             None,
         );
-        b.term(Term::Return(None));
+        b.term(Term::Return(vec![]));
         let (mut m, id) = module(&core, b.finish());
         let before = dump(&m, id);
 
@@ -758,7 +761,7 @@ mod tests {
             ],
             None,
         );
-        b.term(Term::Return(None));
+        b.term(Term::Return(vec![]));
         let (mut m, id) = module(&core, b.finish());
 
         let stats = run(&mut m);
@@ -779,7 +782,7 @@ mod tests {
         let call = {
             let mut b = FnBuilder::new(core, "call");
             b.set_fails();
-            b.term(Term::Return(None));
+            b.term(Term::Return(vec![]));
             b.finish()
         };
         let mut m = Module::new(core.clone());
@@ -793,6 +796,7 @@ mod tests {
         let body = handler(&mut b, s, error);
         b.stmt(Stmt::Let {
             dst: None,
+            dsts: Vec::new(),
             value: Value::Call {
                 callee: Callee::Direct(call_id),
                 args: Vec::new(),
@@ -802,7 +806,7 @@ mod tests {
             on_defect: None,
             on_suspend: None,
         });
-        b.term(Term::Return(None));
+        b.term(Term::Return(vec![]));
         let id = m.add(b.finish());
         m.stage = Stage::RefCounted;
         (m, id)
@@ -884,7 +888,7 @@ mod tests {
                 .collect(),
             None,
         );
-        dense.term(Term::Return(None));
+        dense.term(Term::Return(vec![]));
 
         let mut sparse = FnBuilder::new(&core, "sparse");
         let s = sparse.param("s", ty);
@@ -900,7 +904,7 @@ mod tests {
             vec![(CaseKey::Variant(0), a), (CaseKey::Variant(2), c)],
             Some(default),
         );
-        sparse.term(Term::Return(None));
+        sparse.term(Term::Return(vec![]));
 
         let (dense_m, dense_id) = module(&core, dense.finish());
         let (sparse_m, sparse_id) = module(&core, sparse.finish());
@@ -935,15 +939,15 @@ mod tests {
         let mut b = FnBuilder::new(&core, "f");
         b.set_ret(TypeId::FLOAT);
         let n = b.param("n", TypeId::INT);
-        let negative = b.seq(|b| b.term(Term::Return(Some(Const::Float(-0.0).into()))));
-        let positive = b.seq(|b| b.term(Term::Return(Some(Const::Float(0.0).into()))));
+        let negative = b.seq(|b| b.term(Term::Return(vec![Const::Float(-0.0).into()])));
+        let positive = b.seq(|b| b.term(Term::Return(vec![Const::Float(0.0).into()])));
         b.switch(
             None,
             SwitchOn::Lit(n),
             vec![(CaseKey::Lit(Const::Int(0)), negative)],
             Some(positive),
         );
-        b.term(Term::Return(Some(Const::Float(1.0).into())));
+        b.term(Term::Return(vec![Const::Float(1.0).into()]));
         let (mut m, id) = module(&core, b.finish());
 
         let stats = run(&mut m);
@@ -959,43 +963,47 @@ mod tests {
     fn different_landings_and_suspensions_are_not_merged() {
         let core = CoreModule::new();
         let mut b = FnBuilder::new(&core, "f");
-        let landing_a = b.seq(|b| b.term(Term::Return(None)));
-        let landing_a2 = b.seq(|b| b.term(Term::Return(None)));
+        let landing_a = b.seq(|b| b.term(Term::Return(vec![])));
+        let landing_a2 = b.seq(|b| b.term(Term::Return(vec![])));
         let landing_b = b.seq(|b| {
             b.let_(None, Value::Const(Const::Int(2)));
-            b.term(Term::Return(None));
+            b.term(Term::Return(vec![]));
         });
         let body_a = b.seq(|b| {
             b.stmt(Stmt::Let {
                 dst: None,
+                dsts: Vec::new(),
                 value: Value::Const(Const::Int(1)),
                 on_defect: Some(landing_a),
                 on_suspend: None,
             });
-            b.term(Term::Return(None));
+            b.term(Term::Return(vec![]));
         });
         let body_a2 = b.seq(|b| {
             b.stmt(Stmt::Let {
                 dst: None,
+                dsts: Vec::new(),
                 value: Value::Const(Const::Int(1)),
                 on_defect: Some(landing_a2),
                 on_suspend: None,
             });
-            b.term(Term::Return(None));
+            b.term(Term::Return(vec![]));
         });
         let body_b = b.seq(|b| {
             b.stmt(Stmt::Let {
                 dst: None,
+                dsts: Vec::new(),
                 value: Value::Const(Const::Int(1)),
                 on_defect: Some(landing_b),
                 on_suspend: None,
             });
-            b.term(Term::Return(None));
+            b.term(Term::Return(vec![]));
         });
         let param = b.param("s", TypeId::INT);
         let body_c = b.seq(|b| {
             b.stmt(Stmt::Let {
                 dst: None,
+                dsts: Vec::new(),
                 value: Value::Const(Const::Int(1)),
                 on_defect: None,
                 on_suspend: Some(Suspend {
@@ -1003,11 +1011,12 @@ mod tests {
                     saved: Vec::new(),
                 }),
             });
-            b.term(Term::Return(None));
+            b.term(Term::Return(vec![]));
         });
         let body_d = b.seq(|b| {
             b.stmt(Stmt::Let {
                 dst: None,
+                dsts: Vec::new(),
                 value: Value::Const(Const::Int(1)),
                 on_defect: None,
                 on_suspend: Some(Suspend {
@@ -1015,7 +1024,7 @@ mod tests {
                     saved: vec![param],
                 }),
             });
-            b.term(Term::Return(None));
+            b.term(Term::Return(vec![]));
         });
         let f = b.finish();
 
@@ -1048,7 +1057,7 @@ mod tests {
             ],
             None,
         );
-        b.term(Term::Return(None));
+        b.term(Term::Return(vec![]));
         let (mut m, id) = module(&core, b.finish());
 
         let first = run(&mut m);
@@ -1074,7 +1083,7 @@ mod tests {
             vec![(CaseKey::Variant(0), red), (CaseKey::Variant(1), green)],
             None,
         );
-        b.term(Term::Return(None));
+        b.term(Term::Return(vec![]));
         let (mut m, id) = module(&core, b.finish());
         let before = dump(&m, id);
 

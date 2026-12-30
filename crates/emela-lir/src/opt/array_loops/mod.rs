@@ -200,7 +200,7 @@ impl<'a> Pass<'a> {
                 self.look(q);
             }
         }
-        turn::each_operand(&old.term, |o| {
+        old.term.operands().iter().for_each(|o| {
             if let Operand::Var(v) = o {
                 *self.uses.entry(*v).or_default() += 1;
             }
@@ -577,7 +577,8 @@ fn returns(f: &Function, id: SeqId) -> bool {
         };
         seq.stmts.iter().all(nested)
             && match &seq.term {
-                Term::Return(Some(_)) | Term::Defect(..) | Term::Unreachable => true,
+                Term::Return(vs) => !vs.is_empty(),
+                Term::Defect(..) | Term::Unreachable => true,
                 Term::Yield(_) => !outermost,
                 _ => false,
             }
@@ -734,7 +735,7 @@ impl Sweep<'_> {
     /// sequence nested there, so going backwards meets the uses first.
     fn sequence(&mut self, id: SeqId) {
         let old = self.f.seqs[id].clone();
-        turn::each_operand(&old.term, |o| self.use_operand(o));
+        old.term.operands().iter().for_each(|o| self.use_operand(o));
         let mut kept: Stmts = Vec::new();
         for &s in old.stmts.iter().rev() {
             if self.is_new(s) && self.is_unused(s) {

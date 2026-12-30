@@ -91,6 +91,9 @@ pub enum ErrorKind {
     RecurOutsideLoop,
     /// A function or closure body that can reach its end (`yield`).
     MissingTerminator,
+    /// [`Function::results`] on a function that is called other than by a direct call, or that
+    /// may suspend.
+    SeveralResults,
     /// `fail`, or a failure edge to the body itself, in a body that cannot fail.
     FailInInfallible,
     /// A fallible call without failure edge, or an infallible one with one.
@@ -192,7 +195,8 @@ fn ix<T>(id: la_arena::Idx<T>) -> usize {
 struct Frame {
     /// The outer variables the body may use (`None` for the function).
     captures: Option<FxHashSet<VarId>>,
-    ret: Repr,
+    /// What a `return` gives.
+    results: Vec<Repr>,
     fails: bool,
 }
 
@@ -346,9 +350,26 @@ impl Checker<'_> {
             (None, None) => self.error(ErrorKind::MissingBody, "no body".into()),
             _ => {}
         }
+        if f.results.is_some()
+            && (f.exported
+                || f.constant
+                || f.suspends
+                || f.external.is_some()
+                || f.env.is_some()
+                || self
+                    .m
+                    .error_shows
+                    .iter()
+                    .any(|&(_, show)| std::ptr::eq(&self.m.functions[show], f)))
+        {
+            self.error(
+                ErrorKind::SeveralResults,
+                "several results where the caller expects one value".into(),
+            );
+        }
         self.frames.push(Frame {
             captures: None,
-            ret: repr_of(self.core, f.ret),
+            results: self.results_of(f),
             fails: f.fails,
         });
         self.enclosing.push(Encl::Frame);
@@ -437,6 +458,26 @@ impl Checker<'_> {
         }
     }
 
+    /// [`Self::expect`] of several values; a missing one is `void`.
+    fn expect_all(&mut self, found: &[Repr], expected: &[Repr], what: &str) {
+        for i in 0..found.len().max(expected.len()) {
+            let at = |rs: &[Repr]| rs.get(i).copied().unwrap_or(Repr::Void);
+            self.expect(at(found), at(expected), what);
+        }
+    }
+
+    /// The representations of the results of `f`; none for a value without representation.
+    fn results_of(&self, f: &Function) -> Vec<Repr> {
+        let whole = std::slice::from_ref(&f.ret);
+        f.results
+            .as_deref()
+            .unwrap_or(whole)
+            .iter()
+            .map(|&t| repr_of(self.core, t))
+            .filter(|&r| r != Repr::Void)
+            .collect()
+    }
+
     /// Checks operands against expected representations (`None`: not checked).
     fn args(&mut self, args: &[Operand], expected: &[Option<Repr>], what: &str) {
         let found: Vec<Repr> = args.iter().map(|a| self.operand(a)).collect();
@@ -481,7 +522,7 @@ impl Checker<'_> {
                 }
                 let stmt = &f.stmts[s];
                 c.stmt(s, stmt);
-                if let Some(d) = stmt.dst() {
+                for d in stmt.defs() {
                     c.define(d);
                 }
             }
@@ -496,10 +537,12 @@ impl Checker<'_> {
         match s {
             Stmt::Let {
                 dst,
+                dsts,
                 value,
                 on_defect,
                 on_suspend,
             } => {
+                self.dsts(dsts, value);
                 let expect = self.value(value, *dst);
                 self.on_defect(value, *on_defect);
                 self.on_suspend(id, value, on_suspend.as_ref());
@@ -604,6 +647,19 @@ impl Checker<'_> {
                 self.enclosing.pop();
             }
         }
+    }
+
+    /// Checks the destinations of a call of a function with several results.
+    fn dsts(&mut self, dsts: &[VarId], value: &Value) {
+        let expected = match value {
+            Value::Call {
+                callee: Callee::Direct(id),
+                ..
+            } if self.m.functions[*id].results.is_some() => self.results_of(&self.m.functions[*id]),
+            _ => Vec::new(),
+        };
+        let found: Vec<Repr> = dsts.iter().map(|&d| self.f.vars[d].repr).collect();
+        self.expect_all(&found, &expected, "results of a call");
     }
 
     fn switch(&mut self, on: SwitchOn, cases: &[crate::ir::Case], has_default: bool) {
@@ -715,11 +771,11 @@ impl Checker<'_> {
                     YieldTo::Stmt(expected) => self.expect(r, expected, "yield"),
                 }
             }
-            Term::Return(v) => {
-                let r = self.opt_operand(v);
+            Term::Return(vs) => {
+                let found: Vec<Repr> = vs.iter().map(|v| self.operand(v)).collect();
                 if self.leaves_body("return") {
-                    let expected = self.frames.last().expect("no frame").ret;
-                    self.expect(r, expected, "return");
+                    let expected = self.frames.last().expect("no frame").results.clone();
+                    self.expect_all(&found, &expected, "return");
                 }
             }
             Term::Fail(v) => {
@@ -1168,7 +1224,7 @@ impl Checker<'_> {
                 }
                 self.frames.push(Frame {
                     captures: Some(c.captures.iter().copied().collect()),
-                    ret: repr_of(self.core, ft.ret),
+                    results: vec![repr_of(self.core, ft.ret)],
                     fails: ft.fails,
                 });
                 self.enclosing.push(Encl::Frame);
@@ -1540,7 +1596,10 @@ impl Checker<'_> {
                     );
                 }
                 self.on_fail(on_fail, target.fails, &what);
-                Expect::Exactly(repr_of(self.core, target.ret))
+                Expect::Exactly(match target.results {
+                    Some(_) => Repr::Void,
+                    None => repr_of(self.core, target.ret),
+                })
             }
             Callee::Indirect(c) => {
                 let r = self.use_var(*c);

@@ -291,6 +291,7 @@ fn makes(core: &CoreModule, f: &Function, s: StmtId) -> Option<usize> {
         value,
         on_defect: None,
         on_suspend: None,
+        ..
     } = &f.stmts[s]
     else {
         return None;

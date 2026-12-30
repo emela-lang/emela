@@ -235,6 +235,7 @@ fn main() {
                 s,
                 Stmt::Let {
                     dst: Some(d),
+                    dsts: _,
                     value: Value::TupleGet { .. },
                     ..
                 } if f.vars[*d].repr == emela_lir::Repr::Ref
@@ -284,6 +285,7 @@ fn main() {
         .find_map(|(s, stmt)| match stmt {
             Stmt::Let {
                 dst: Some(d),
+                dsts: _,
                 value: Value::EnvGet { .. },
                 ..
             } => Some((s, *d)),
@@ -370,11 +372,12 @@ fn a_parameter_is_unknown_in_the_callee() {
     let marker = b.var("marker", TypeId::INT);
     let marker_stmt = b.stmt(Stmt::Let {
         dst: Some(marker),
+        dsts: Vec::new(),
         value: Value::Const(Const::Int(0)),
         on_defect: None,
         on_suspend: None,
     });
-    b.term(Term::Return(Some(p.into())));
+    b.term(Term::Return(vec![p.into()]));
     let (m, id) = fx.module(b.finish(), Stage::StateMachines);
 
     let refs = facts(&m);
@@ -396,6 +399,7 @@ fn a_value_saved_by_a_frame_is_not_unique() {
     let s_v = let_stmt(b.function(), v);
     let suspend_stmt = b.stmt(Stmt::Let {
         dst: None,
+        dsts: Vec::new(),
         value: Value::Fiber {
             op: emela_core::FiberOp::Kernel(emela_core::KernelOp::Stop),
             args: Vec::new(),
@@ -407,7 +411,7 @@ fn a_value_saved_by_a_frame_is_not_unique() {
             saved: vec![v],
         }),
     });
-    b.term(Term::Return(Some(v.into())));
+    b.term(Term::Return(vec![v.into()]));
     let (m, id) = fx.module(b.finish(), Stage::StateMachines);
 
     let refs = facts(&m);
@@ -433,7 +437,7 @@ fn a_value_aliased_by_a_second_binding_is_not_unique() {
     let s_t = let_stmt(b.function(), t);
     let y = b.assign("y", pair, Value::Coerce(t));
     let s_y = let_stmt(b.function(), y);
-    b.term(Term::Return(Some(y.into())));
+    b.term(Term::Return(vec![y.into()]));
     let (m, id) = fx.module(b.finish(), Stage::StateMachines);
 
     let refs = facts(&m);
@@ -461,7 +465,7 @@ fn an_unkeyed_statement_is_unknown_not_not_unique() {
     b.set_ret(pair);
     let t = b.assign("t", pair, tuple());
     let marker = b.stmt(Stmt::Dup(t));
-    b.term(Term::Return(Some(t.into())));
+    b.term(Term::Return(vec![t.into()]));
     let (m, id) = fx.module(b.finish(), Stage::StateMachines);
 
     let refs = facts(&m);
@@ -516,7 +520,7 @@ fn a_module_before_defects_are_explicit_has_no_facts() {
     let mut b = FnBuilder::new(&fx.m.core, "f");
     b.set_ret(pair);
     let t = b.assign("t", pair, tuple());
-    b.term(Term::Return(Some(t.into())));
+    b.term(Term::Return(vec![t.into()]));
     let (m, _) = fx.module(b.finish(), Stage::Flow);
     assert!(ownership::analyze(&m).is_unknown());
 }

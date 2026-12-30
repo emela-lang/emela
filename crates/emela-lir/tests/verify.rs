@@ -33,7 +33,7 @@ fn identity(m: &mut Module, name: &str, flags: impl FnOnce(&mut FnBuilder)) -> e
     b.set_ret(TypeId::INT);
     flags(&mut b);
     let n = b.param("n", TypeId::INT);
-    b.term(Term::Return(Some(n.into())));
+    b.term(Term::Return(vec![n.into()]));
     let f = b.finish();
     m.add(f)
 }
@@ -61,7 +61,7 @@ fn use_before_definition_and_outside_scope() {
         |b| b.let_(Some(inner), Value::Const(emela_lir::Const::Int(2))),
         |_| {},
     );
-    b.term(Term::Return(Some(inner.into())));
+    b.term(Term::Return(vec![inner.into()]));
     let f = b.finish();
     let errors = verify_function(&m, &f);
     let messages: Vec<String> = errors.iter().map(|e| e.to_string()).collect();
@@ -82,7 +82,7 @@ fn redefined() {
     let x = b.var("x", TypeId::INT);
     b.let_(Some(x), Value::Const(emela_lir::Const::Int(1)));
     b.let_(Some(x), Value::Const(emela_lir::Const::Int(2)));
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     assert_eq!(kinds(&m, &b.finish()), [ErrorKind::Redefined]);
 }
 
@@ -102,9 +102,9 @@ fn uncaptured() {
                 args: vec![prefix.into(), text.into()],
             },
         );
-        b.term(Term::Return(None));
+        b.term(Term::Return(vec![]));
     });
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     assert_eq!(kinds(&m, &b.finish()), [ErrorKind::Uncaptured]);
 }
 
@@ -114,7 +114,7 @@ fn bad_variables() {
     let param = m.core.type_param(0);
     let mut b = FnBuilder::new(&m.core, "f");
     b.var("generic", param);
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     let mut f = b.finish();
     f.vars.alloc(VarData {
         hint: "unit".into(),
@@ -145,7 +145,7 @@ fn repr_mismatch() {
     // An i32 operation on an f64, and a destination of the wrong representation.
     b.assign("y", TypeId::INT, add(x, int(1)));
     b.assign("z", TypeId::INT, Value::Const(emela_lir::Const::Float(1.0)));
-    b.term(Term::Return(Some(x.into())));
+    b.term(Term::Return(vec![x.into()]));
     let errors = verify_function(&m, &b.finish());
     let messages: Vec<String> = errors.iter().map(|e| e.message.clone()).collect();
     assert_eq!(
@@ -173,7 +173,7 @@ fn arity() {
             on_fail: None,
         },
     );
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     assert_eq!(kinds(&m, &b.finish()), [ErrorKind::Arity]);
 }
 
@@ -181,7 +181,7 @@ fn arity() {
 fn void_destination() {
     let (_, mut m) = module();
     let mut b = FnBuilder::new(&m.core, "unit");
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     let f = b.finish();
     let unit = m.add(f);
     let mut b = FnBuilder::new(&m.core, "f");
@@ -195,7 +195,7 @@ fn void_destination() {
             on_fail: None,
         },
     );
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     assert_eq!(kinds(&m, &b.finish()), [ErrorKind::VoidDestination]);
 }
 
@@ -203,7 +203,7 @@ fn void_destination() {
 fn closure_without_destination() {
     let (_, m) = module();
     let mut b = FnBuilder::new(&m.core, "f");
-    let body = b.seq(|b| b.term(Term::Return(None)));
+    let body = b.seq(|b| b.term(Term::Return(vec![])));
     b.let_(
         None,
         Value::Closure(Box::new(Closure {
@@ -213,7 +213,7 @@ fn closure_without_destination() {
             suspends: false,
         })),
     );
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     assert_eq!(kinds(&m, &b.finish()), [ErrorKind::MissingDestination]);
 }
 
@@ -233,7 +233,7 @@ fn wrong_type_and_bad_index() {
             index: 5,
         },
     );
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     assert_eq!(
         kinds(&m, &b.finish()),
         [ErrorKind::WrongType, ErrorKind::BadIndex]
@@ -253,7 +253,7 @@ fn bad_prim() {
             args: vec![string("a"), string("b")],
         },
     );
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     assert_eq!(kinds(&m, &b.finish()), [ErrorKind::BadPrim]);
 }
 
@@ -272,7 +272,7 @@ fn a_case_with_several_keys_covers_its_constructors() {
         }],
         default: None,
     });
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     assert!(kinds(&m, &b.finish()).is_empty());
 }
 
@@ -304,7 +304,7 @@ fn switch_errors() {
         vec![(CaseKey::Lit(emela_lir::Const::Int(0)), e)],
         None,
     );
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     assert_eq!(
         kinds(&m, &b.finish()),
         [
@@ -335,7 +335,7 @@ fn labels() {
         label: elsewhere,
         body,
     });
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     assert_eq!(
         kinds(&m, &b.finish()),
         [ErrorKind::UnknownLabel, ErrorKind::LabelRedefined]
@@ -353,7 +353,7 @@ fn break_value_mismatch() {
             value: Some(string("no")),
         })
     });
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     assert_eq!(kinds(&m, &b.finish()), [ErrorKind::ReprMismatch]);
 }
 
@@ -460,7 +460,7 @@ fn failure_edge_to_a_block_of_another_type() {
         );
         b.term(Term::Unreachable);
     });
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     let errors = verify_function(&m, &b.finish());
     assert_eq!(errors.len(), 1);
     assert_eq!(errors[0].kind, ErrorKind::ReprMismatch);
@@ -485,9 +485,9 @@ fn escape_from_cleanup() {
                 })
             },
         );
-        b.protect(None, |_| {}, |b| b.term(Term::Return(None)));
+        b.protect(None, |_| {}, |b| b.term(Term::Return(vec![])));
     });
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     assert_eq!(
         kinds(&m, &b.finish()),
         [ErrorKind::EscapeFromCleanup, ErrorKind::EscapeFromCleanup]
@@ -509,7 +509,7 @@ fn suspend_mismatch() {
             on_fail: None,
         },
     );
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     assert_eq!(kinds(&m, &b.finish()), [ErrorKind::SuspendMismatch]);
 }
 
@@ -531,7 +531,7 @@ fn a_body_that_contains_itself() {
     let mut b = FnBuilder::new(&m.core, "f");
     b.set_suspends();
     b.block(None, "again", |_, _| {});
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     let mut f = b.finish();
     let whole = f.body.expect("a body");
     for (_, stmt) in f.stmts.iter_mut() {
@@ -554,7 +554,7 @@ fn shared_node() {
         then: arm,
         else_: arm,
     });
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     assert_eq!(kinds(&m, &b.finish()), [ErrorKind::SharedNode]);
 }
 
@@ -601,7 +601,7 @@ fn make_checks_fields_with_type_arguments() {
             args: vec![Operand::Const(emela_lir::Const::Float(1.0))],
         },
     );
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     assert_eq!(
         kinds(&m, &b.finish()),
         [ErrorKind::ReprMismatch, ErrorKind::Arity]
@@ -613,7 +613,7 @@ fn all_errors_of_all_functions_are_reported() {
     let (_, mut m) = module();
     let mut b = FnBuilder::new(&m.core, "one");
     b.set_ret(TypeId::INT);
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     let f = b.finish();
     m.add(f);
     let mut b = FnBuilder::new(&m.core, "two");
@@ -637,7 +637,7 @@ fn closures_and_the_stage() {
     // A nested closure and a function reference after closure conversion.
     let target = identity(&mut m, "id", |_| {});
     let mut b = FnBuilder::new(&m.core, "nested");
-    let body = b.seq(|b| b.term(Term::Return(Some(int(1)))));
+    let body = b.seq(|b| b.term(Term::Return(vec![int(1)])));
     let c = b.var("c", fx.thunk);
     b.let_(
         Some(c),
@@ -649,7 +649,7 @@ fn closures_and_the_stage() {
         })),
     );
     b.assign("r", fx.thunk, Value::FnRef(target));
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     let nested = b.finish();
     // A closure record of a function that is not lifted.
     let mut b = FnBuilder::new(&m.core, "record");
@@ -661,7 +661,7 @@ fn closures_and_the_stage() {
             captures: vec![],
         },
     );
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     let record = b.finish();
     assert_eq!(
         kinds(&m, &record),
@@ -689,6 +689,7 @@ fn defects_and_the_stage() {
     let landing = b.seq(|b| b.term(Term::Unwind));
     b.stmt(Stmt::Let {
         dst: None,
+        dsts: Vec::new(),
         value: Value::Call {
             callee: Callee::Indirect(g),
             args: vec![int(1)],
@@ -731,6 +732,7 @@ fn defects_and_the_stage() {
     let unwinds = b.seq(|b| b.term(Term::Unwind));
     b.stmt(Stmt::Let {
         dst: None,
+        dsts: Vec::new(),
         value: Value::Call {
             callee: Callee::Direct(id),
             args: vec![int(1)],
@@ -742,11 +744,12 @@ fn defects_and_the_stage() {
     });
     b.stmt(Stmt::Let {
         dst: None,
+        dsts: Vec::new(),
         value: Value::Const(Const::Int(1)),
         on_defect: Some(unwinds),
         on_suspend: None,
     });
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     let mut f = b.finish();
     f.defects = true;
     assert_eq!(
@@ -774,7 +777,7 @@ fn reference_counts() {
     let mut b = FnBuilder::new(&m.core, "keep");
     b.set_ret(TypeId::STRING);
     let s = b.param("s", TypeId::STRING);
-    b.term(Term::Return(Some(s.into())));
+    b.term(Term::Return(vec![s.into()]));
     let keep = b.finish();
     let keep = m.add(keep);
     assert_eq!(verify(&m), Ok(()));
@@ -787,7 +790,7 @@ fn reference_counts() {
     // A leak.
     let mut b = FnBuilder::new(&m.core, "leak");
     b.param("s", TypeId::STRING);
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     assert_eq!(kinds(&m, &b.finish()), [ErrorKind::RcImbalance]);
     // A second consumption, and a borrowed use after the last reference.
     let mut b = FnBuilder::new(&m.core, "twice");
@@ -803,7 +806,7 @@ fn reference_counts() {
             args: vec![s.into()],
         },
     );
-    b.term(Term::Return(Some(s.into())));
+    b.term(Term::Return(vec![s.into()]));
     assert_eq!(
         kinds(&m, &b.finish()),
         [ErrorKind::RcImbalance, ErrorKind::RcImbalance]
@@ -813,14 +816,14 @@ fn reference_counts() {
     let c = b.param("c", TypeId::BOOL);
     let s = b.param("s", TypeId::STRING);
     b.if_(None, c, |b| b.stmt_drop(s), |_| {});
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     assert_eq!(kinds(&m, &b.finish()), [ErrorKind::RcImbalance]);
     // A dup and drop before the stage.
     m.stage = Stage::DefectsExplicit;
     let mut b = FnBuilder::new(&m.core, "early");
     let s = b.param("s", TypeId::STRING);
     b.stmt(Stmt::Drop(s));
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     assert_eq!(kinds(&m, &b.finish()), [ErrorKind::StageViolation]);
 }
 
@@ -845,7 +848,7 @@ fn a_local_base_view_needs_the_marker_to_be_borrowed_without_a_reference() {
     let t = b.assign("t", fx.ints, Value::ListTail(root));
     let h = b.assign("h", TypeId::INT, Value::ListHead(t));
     b.stmt(Stmt::Drop(root));
-    b.term(Term::Return(Some(h.into())));
+    b.term(Term::Return(vec![h.into()]));
     let mut f = b.finish();
     assert_eq!(kinds(&m, &f), [ErrorKind::RcImbalance]);
     f.rc_local_bases.insert(t);
@@ -874,7 +877,7 @@ fn environments() {
     b.set_ret(TypeId::INT);
     let env = b.param("env", fx.thunk);
     let x = b.assign("x", TypeId::INT, Value::EnvGet { env, index: 0 });
-    b.term(Term::Return(Some(x.into())));
+    b.term(Term::Return(vec![x.into()]));
     let mut f = b.finish();
     f.env = Some(vec![TypeId::INT]);
     let lifted = m.add(f);
@@ -892,7 +895,7 @@ fn environments() {
         },
     );
     b.assign("y", TypeId::INT, Value::EnvGet { env: p, index: 0 });
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     assert_eq!(
         kinds(&m, &b.finish()),
         [ErrorKind::BadEnvironment, ErrorKind::BadEnvironment]
@@ -901,7 +904,7 @@ fn environments() {
     let mut b = FnBuilder::new(&m.core, "far");
     let env = b.param("env", fx.thunk);
     b.assign("y", TypeId::INT, Value::EnvGet { env, index: 1 });
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     let mut f = b.finish();
     f.env = Some(vec![TypeId::INT]);
     assert_eq!(kinds(&m, &f), [ErrorKind::BadIndex]);

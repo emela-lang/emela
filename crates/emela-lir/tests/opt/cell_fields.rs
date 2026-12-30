@@ -269,7 +269,7 @@ fn a_cell_of_a_record_becomes_the_field() {
                 args: vec![c.into(), n.into()],
             },
         );
-        b.term(Term::Return(None));
+        b.term(Term::Return(vec![]));
     });
     assert_eq!(changed, 1);
     assert!(!text.contains("$Cell"), "{text}");
@@ -304,7 +304,7 @@ fn a_cell_in_the_cell_stays() {
             },
         );
         read(b, held);
-        b.term(Term::Return(None));
+        b.term(Term::Return(vec![]));
     });
     assert_eq!(changed, 1);
     assert_eq!(text.matches("$Cell.new").count(), 1, "{text}");
@@ -335,7 +335,7 @@ fn a_cell_that_two_records_share_stays() {
         let c = r.new_cell(b);
         b.assign("a", r.ty, r.make(c));
         b.assign("b", r.ty, r.make(c));
-        b.term(Term::Return(None));
+        b.term(Term::Return(vec![]));
     });
     assert_eq!(changed, 0, "{text}");
 }
@@ -353,7 +353,7 @@ fn a_cell_that_is_passed_on_stays() {
         let first = r.count(b, v);
         read(b, first);
         let second = r.count(b, v);
-        b.term(Term::Return(Some(second.into())));
+        b.term(Term::Return(vec![second.into()]));
     });
     assert_eq!(changed, 0, "{text}");
 }
@@ -370,9 +370,9 @@ fn a_cell_that_a_function_value_captures_stays() {
         let f = b.var("f", thunk);
         b.closure(f, vec![], vec![count], false, |b| {
             let n = read(b, count);
-            b.term(Term::Return(Some(n.into())));
+            b.term(Term::Return(vec![n.into()]));
         });
-        b.term(Term::Return(None));
+        b.term(Term::Return(vec![]));
     });
     assert_eq!(changed, 0, "{text}");
 }

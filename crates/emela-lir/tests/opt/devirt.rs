@@ -588,7 +588,7 @@ fn a_call_site_that_does_not_fit_the_target_deopts() {
     b.set_ret(TypeId::INT);
     b.param("env", wide);
     let _ = b.param("x", TypeId::INT);
-    b.term(Term::Return(Some(Operand::Const(Const::Int(0)))));
+    b.term(Term::Return(vec![Operand::Const(Const::Int(0))]));
     let mut g = b.finish();
     g.env = Some(Vec::new());
     let g = m.add(g);
@@ -615,7 +615,7 @@ fn a_call_site_that_does_not_fit_the_target_deopts() {
             on_fail: Some(emela_lir::OnFail::Propagate),
         },
     );
-    b.term(Term::Return(Some(t.into())));
+    b.term(Term::Return(vec![t.into()]));
     m.add(b.finish());
     m.stage = Stage::ClosuresConverted;
     check(&m);

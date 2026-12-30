@@ -183,6 +183,9 @@ impl<'m> Values<'m> {
                 values.layout(var.ty);
             }
             values.layout(f.ret);
+            for &ty in f.results.iter().flatten() {
+                values.layout(ty);
+            }
         }
         values
     }
@@ -838,7 +841,7 @@ mod tests {
         let mut m = Module::new(core);
         let mut b = FnBuilder::new(&m.core, "f");
         b.assign("v", ty, Value::Const(Const::Unit));
-        b.term(Term::Return(None));
+        b.term(Term::Return(vec![]));
         m.add(b.finish());
         let m: &'static Module = Box::leak(Box::new(m));
         (Values::new(m, options), ty)
@@ -904,7 +907,7 @@ mod tests {
         let mut m = Module::new(core);
         let mut b = FnBuilder::new(&m.core, "f");
         b.assign("v", ty, Value::Const(Const::Unit));
-        b.term(Term::Return(None));
+        b.term(Term::Return(vec![]));
         m.add(b.finish());
         let values = Values::none(&m);
         assert_eq!(values.index(ty), None);
@@ -925,7 +928,7 @@ mod tests {
             let mut m = Module::new(core);
             let mut b = FnBuilder::new(&m.core, "f");
             b.assign("v", ty, Value::Const(Const::Unit));
-            b.term(Term::Return(None));
+            b.term(Term::Return(vec![]));
             m.add(b.finish());
             let values = Values::new(&m, options);
             assert_eq!(

@@ -526,7 +526,7 @@ impl Fixture {
                 args: vec![read.into(), x.into()],
             },
         );
-        b.term(Term::Return(Some(sum.into())));
+        b.term(Term::Return(vec![sum.into()]));
         let mut f = b.finish();
         f.env = Some(env);
         self.m.add(f)
@@ -569,7 +569,7 @@ impl Fixture {
                 on_fail: None,
             },
         );
-        b.term(Term::Return(Some(call.into())));
+        b.term(Term::Return(vec![call.into()]));
         self.m.add(b.finish())
     }
 }
@@ -723,7 +723,7 @@ fn two_records_of_one_function_get_their_own_specialisations() {
             args: vec![n1.into(), n2.into()],
         },
     );
-    b.term(Term::Return(Some(sum.into())));
+    b.term(Term::Return(vec![sum.into()]));
     let caller = fx.m.add(b.finish());
     stage(&mut fx.m);
 
@@ -764,7 +764,7 @@ fn an_environment_used_beyond_its_reads_keeps_the_record() {
             args: vec![read.into(), x.into()],
         },
     );
-    b.term(Term::Return(Some(sum.into())));
+    b.term(Term::Return(vec![sum.into()]));
     let mut g = b.finish();
     g.env = Some(vec![TypeId::INT]);
     let target = fx.m.add(g);
@@ -816,7 +816,7 @@ fn direct_and_indirect_calls_of_one_closure_keep_the_record() {
             on_fail: None,
         },
     );
-    b.term(Term::Return(Some(second.into())));
+    b.term(Term::Return(vec![second.into()]));
     let caller = fx.m.add(b.finish());
     stage(&mut fx.m);
     let stats = opt::run_mid_with(&mut fx.m, only_sra());

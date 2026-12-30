@@ -68,9 +68,7 @@
 use rustc_hash::FxHashMap;
 
 use super::Stats;
-use crate::ir::{
-    Callee, FnId, Function, Module, Operand, Stmt, StmtId, SwitchOn, Term, Value, VarId,
-};
+use crate::ir::{Callee, FnId, Function, Module, Operand, Stmt, StmtId, SwitchOn, Value, VarId};
 use crate::opt::analysis::Fact;
 use crate::opt::analysis::escape::{self, EscapeSets};
 use crate::repr::{Repr, repr_of};
@@ -217,26 +215,15 @@ fn uses(f: &Function) -> FxHashMap<VarId, Uses> {
         }
     }
 
-    fn term(t: &Term, uses: &mut FxHashMap<VarId, Uses>) {
-        let mut operand = |o: &Operand| operand(uses, o);
-        match t {
-            Term::Yield(v) | Term::Return(v) | Term::Break { value: v, .. } => {
-                if let Some(v) = v {
-                    operand(v);
-                }
-            }
-            Term::Fail(v) | Term::Defect(v, _) => operand(v),
-            Term::Recur(args) => args.iter().for_each(&mut operand),
-            Term::Unwind | Term::Unreachable => {}
-        }
-    }
-
     let mut uses = FxHashMap::default();
     for (_, seq) in f.seqs.iter() {
         for &id in &seq.stmts {
             stmt(f, id, &mut uses);
         }
-        term(&seq.term, &mut uses);
+        seq.term
+            .operands()
+            .iter()
+            .for_each(|o| operand(&mut uses, o));
     }
     uses
 }
@@ -252,6 +239,7 @@ fn candidates(f: &Function, uses: &FxHashMap<VarId, Uses>) -> Vec<Candidate> {
                 value: Value::MakeClosure { function, .. },
                 on_defect: None,
                 on_suspend: None,
+                ..
             } = &f.stmts[id]
             else {
                 continue;

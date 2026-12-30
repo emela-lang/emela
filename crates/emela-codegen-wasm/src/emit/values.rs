@@ -79,6 +79,9 @@ impl<'m> Values<'m> {
                 values.try_mixed_tuple(var.ty, &mixed_excluded);
             }
             values.try_mixed_tuple(f.ret, &mixed_excluded);
+            for &ty in f.results.iter().flatten() {
+                values.try_mixed_tuple(ty, &mixed_excluded);
+            }
         }
         values
     }
@@ -292,6 +295,7 @@ fn mixed_excluded(
                 mixed.insert(var.ty);
             }
             mixed.insert(f.ret);
+            mixed.extend(f.results.iter().flatten());
         }
         for (_, stmt) in f.stmts.iter() {
             let Stmt::Let {
@@ -467,11 +471,16 @@ fn mixed_excluded(
         };
         for (_, f) in m.functions.iter() {
             for (_, seq) in f.seqs.iter() {
-                if let Term::Return(Some(Operand::Var(v))) = &seq.term {
-                    let vt = f.vars[*v].ty;
-                    if vt != f.ret && repr_key(&mut probe, vt) != repr_key(&mut probe, f.ret) {
-                        extra_mixed.insert(vt);
-                        extra_mixed.insert(f.ret);
+                let Term::Return(vs) = &seq.term else {
+                    continue;
+                };
+                let results = f.results.as_deref().unwrap_or(std::slice::from_ref(&f.ret));
+                for (o, &rt) in vs.iter().zip(results) {
+                    if operand_key(&mut probe, f, o) != repr_key(&mut probe, rt) {
+                        extra_mixed.insert(rt);
+                        if let Operand::Var(v) = o {
+                            extra_mixed.insert(f.vars[*v].ty);
+                        }
                     }
                 }
             }
@@ -488,7 +497,10 @@ fn mixed_excluded(
                     }
                     continue;
                 }
-                let Stmt::Let { dst, value, .. } = stmt else {
+                let Stmt::Let {
+                    dst, dsts, value, ..
+                } = stmt
+                else {
                     continue;
                 };
                 match value {
@@ -519,6 +531,13 @@ fn mixed_excluded(
                             {
                                 extra_mixed.insert(dt);
                                 extra_mixed.insert(callee.ret);
+                            }
+                        }
+                        for (&d, &rt) in dsts.iter().zip(callee.results.iter().flatten()) {
+                            let dt = f.vars[d].ty;
+                            if repr_key(&mut probe, dt) != repr_key(&mut probe, rt) {
+                                extra_mixed.insert(dt);
+                                extra_mixed.insert(rt);
                             }
                         }
                     }
@@ -586,7 +605,7 @@ mod tests {
         let mut m = Module::new(core);
         let mut b = FnBuilder::new(&m.core, "f");
         build(&mut b);
-        b.term(Term::Return(None));
+        b.term(Term::Return(vec![]));
         let f = b.finish();
         m.add(f);
         let m: &'static Module = Box::leak(Box::new(m));
@@ -858,7 +877,7 @@ mod tests {
         let fty = core.fn_type(Vec::new(), TypeId::INT);
         let mut m = Module::new(core);
         let mut g = FnBuilder::new(&m.core, "g");
-        g.term(Term::Return(None));
+        g.term(Term::Return(vec![]));
         let g = m.add(g.finish());
         let mut f = FnBuilder::new(&m.core, "f");
         let p = f.assign("p", rec, Value::Const(Const::Unit));
@@ -870,7 +889,7 @@ mod tests {
                 captures: vec![p],
             },
         );
-        f.term(Term::Return(None));
+        f.term(Term::Return(vec![]));
         m.add(f.finish());
         let m: &'static Module = Box::leak(Box::new(m));
         let values = Values::new(m, &[]);
@@ -925,7 +944,7 @@ mod tests {
                 index: 0,
             },
         );
-        f.term(Term::Return(None));
+        f.term(Term::Return(vec![]));
         let main = m.add(f.finish());
         emela_lir::to_heap_with_options(&mut m, false, emela_lir::opt::Options::default());
         if let Err(errors) = emela_lir::verify(&m) {
@@ -1028,7 +1047,7 @@ mod tests {
         let mut m = Module::new(core);
         let mut g = FnBuilder::new(&m.core, "g");
         g.param("p", rec);
-        g.term(Term::Return(None));
+        g.term(Term::Return(vec![]));
         let g = m.add(g.finish());
         let mut f = FnBuilder::new(&m.core, "f");
         let p = f.assign("p", rec, Value::Const(Const::Unit));
@@ -1041,7 +1060,7 @@ mod tests {
                 on_fail: None,
             },
         );
-        f.term(Term::Return(None));
+        f.term(Term::Return(vec![]));
         m.add(f.finish());
         let m: &'static Module = Box::leak(Box::new(m));
         let values = Values::new(m, &[]);
@@ -1058,7 +1077,7 @@ mod tests {
         let mut m = Module::new(core);
         let mut g = FnBuilder::new(&m.core, "g");
         g.param("p", rec);
-        g.term(Term::Return(None));
+        g.term(Term::Return(vec![]));
         let g = m.add(g.finish());
         let mut f = FnBuilder::new(&m.core, "f");
         f.assign(
@@ -1069,7 +1088,7 @@ mod tests {
                 captures: Vec::new(),
             },
         );
-        f.term(Term::Return(None));
+        f.term(Term::Return(vec![]));
         m.add(f.finish());
         let m: &'static Module = Box::leak(Box::new(m));
         let values = Values::new(m, &[]);
@@ -1089,7 +1108,7 @@ mod tests {
         let mut m = Module::new(core);
         let mut g = FnBuilder::new(&m.core, "g");
         g.param("p", rec);
-        g.term(Term::Return(None));
+        g.term(Term::Return(vec![]));
         let g = m.add(g.finish());
         let mut f = FnBuilder::new(&m.core, "f");
         let c = f.assign(
@@ -1110,7 +1129,7 @@ mod tests {
                 on_fail: None,
             },
         );
-        f.term(Term::Return(None));
+        f.term(Term::Return(vec![]));
         m.add(f.finish());
         let m: &'static Module = Box::leak(Box::new(m));
         let values = Values::new(m, &[]);
@@ -1331,7 +1350,7 @@ mod tests {
             tup,
             Value::Tuple(vec![Operand::Var(s), Operand::Var(n)]),
         );
-        g.term(Term::Return(Some(Operand::Var(t))));
+        g.term(Term::Return(vec![Operand::Var(t)]));
         let g = m.add(g.finish());
         let mut f = FnBuilder::new(&m.core, "caller");
         let s = f.param("s", TypeId::STRING);
@@ -1353,7 +1372,7 @@ mod tests {
                 index: 0,
             },
         );
-        f.term(Term::Return(None));
+        f.term(Term::Return(vec![]));
         m.add(f.finish());
         let m: &'static Module = Box::leak(Box::new(m));
         let values = Values::new(m, &[]);
@@ -1427,7 +1446,7 @@ mod tests {
             tup,
             Value::Tuple(vec![Operand::Var(s), Operand::Const(Const::Int(1))]),
         );
-        g.term(Term::Return(Some(Operand::Var(t))));
+        g.term(Term::Return(vec![Operand::Var(t)]));
         let g = m.add(g.finish());
         let mut f = FnBuilder::new(&m.core, "f");
         f.assign(
@@ -1438,7 +1457,7 @@ mod tests {
                 captures: Vec::new(),
             },
         );
-        f.term(Term::Return(None));
+        f.term(Term::Return(vec![]));
         m.add(f.finish());
         let m: &'static Module = Box::leak(Box::new(m));
         let values = Values::new(m, &[]);

@@ -291,8 +291,7 @@ impl Walk<'_> {
             }
             Term::Yield(None) | Term::Break { value: None, .. } => {}
             Term::Recur(args) => self.keep(args),
-            Term::Return(Some(v)) => self.keep(std::slice::from_ref(v)),
-            Term::Return(None) => {}
+            Term::Return(vs) => self.keep(vs),
             Term::Fail(v) | Term::Defect(v, _) => self.keep(std::slice::from_ref(v)),
             Term::Unwind | Term::Unreachable => {}
         }

@@ -315,16 +315,7 @@ fn stmt_uses(f: &Function, id: StmtId, uses: &mut FxHashMap<VarId, Uses>) {
 }
 
 fn term_uses(t: &Term, uses: &mut FxHashMap<VarId, Uses>) {
-    match t {
-        Term::Yield(v) | Term::Return(v) | Term::Break { value: v, .. } => {
-            if let Some(v) = v {
-                operand_use(uses, v);
-            }
-        }
-        Term::Fail(v) | Term::Defect(v, _) => operand_use(uses, v),
-        Term::Recur(args) => operands_use(uses, args),
-        Term::Unwind | Term::Unreachable => {}
-    }
+    operands_use(uses, t.operands());
 }
 
 /// The plan for `f`: every tuple that is built locally, read only by `tuple_get`, holds no finalizer
@@ -347,6 +338,7 @@ fn plan(
                     value: Value::Tuple(args),
                     on_defect: None,
                     on_suspend: None,
+                    ..
                 } if !may_hold_finalizer(&m.core, f.vars[*tuple].ty) => {
                     plan_tuple(f, escaping, uses, id, *tuple, args, &mut plan);
                 }
@@ -355,6 +347,7 @@ fn plan(
                     value: Value::Make { ctor, args },
                     on_defect,
                     on_suspend,
+                    ..
                 } if records => {
                     if !is_record(m, f, *record, ctor, args) {
                         continue;
@@ -625,19 +618,8 @@ pub(super) fn rewrite_stmt(stmt: &mut Stmt, substitution: &FxHashMap<VarId, VarI
 }
 
 pub(super) fn rewrite_term(term: &mut Term, substitution: &FxHashMap<VarId, VarId>) {
-    match term {
-        Term::Yield(v) | Term::Return(v) | Term::Break { value: v, .. } => {
-            if let Some(v) = v {
-                rename_operand(v, substitution);
-            }
-        }
-        Term::Fail(v) | Term::Defect(v, _) => rename_operand(v, substitution),
-        Term::Recur(args) => {
-            for o in args {
-                rename_operand(o, substitution);
-            }
-        }
-        Term::Unwind | Term::Unreachable => {}
+    for o in term.operands_mut() {
+        rename_operand(o, substitution);
     }
 }
 
@@ -807,7 +789,7 @@ mod tests {
                     args: vec![x.into(), y.into()],
                 },
             );
-            b.term(Term::Return(Some(sum.into())));
+            b.term(Term::Return(vec![sum.into()]));
         });
         assert_eq!(fx.run().sra_tuples, 1);
         let text = dump(&fx, id);
@@ -845,7 +827,7 @@ mod tests {
                     args: vec![sum.into(), z.into()],
                 },
             );
-            b.term(Term::Return(Some(total.into())));
+            b.term(Term::Return(vec![total.into()]));
         });
         assert_eq!(fx.run().sra_tuples, 1);
         let text = dump(&fx, id);
@@ -864,7 +846,7 @@ mod tests {
             b.set_ret(TypeId::INT);
             let t = b.assign("t", pair, Value::Tuple(vec![int(1), int(2)]));
             let x = b.assign("x", TypeId::INT, Value::TupleGet { base: t, index: 5 });
-            b.term(Term::Return(Some(x.into())));
+            b.term(Term::Return(vec![x.into()]));
         });
         fx.m.stage = Stage::ClosuresConverted;
 
@@ -883,7 +865,7 @@ mod tests {
             b.set_ret(TypeId::INT);
             let t = b.assign("t", pair, Value::Tuple(vec![int(1), int(2)]));
             let x = b.assign("x", TypeId::INT, Value::TupleGet { base: t, index: 0 });
-            b.term(Term::Return(Some(x.into())));
+            b.term(Term::Return(vec![x.into()]));
         });
         assert_eq!(fx.run().sra_tuples, 1);
         let text = dump(&fx, id);
@@ -898,11 +880,11 @@ mod tests {
         let pair = fx.pair;
         let (f, ()) = fx.build("f", |b| {
             b.set_ret(TypeId::INT);
-            b.term(Term::Return(Some(int(1))));
+            b.term(Term::Return(vec![int(1)]));
         });
         let (g, ()) = fx.build("g", |b| {
             b.set_ret(TypeId::INT);
-            b.term(Term::Return(Some(int(2))));
+            b.term(Term::Return(vec![int(2)]));
         });
         let (id, _) = fx.build("order", |b| {
             b.set_ret(TypeId::INT);
@@ -938,7 +920,7 @@ mod tests {
                     args: vec![x.into(), y.into()],
                 },
             );
-            b.term(Term::Return(Some(sum.into())));
+            b.term(Term::Return(vec![sum.into()]));
         });
         assert_eq!(fx.run().sra_tuples, 1);
         let text = dump(&fx, id);
@@ -962,7 +944,7 @@ mod tests {
         let (_, text) = no_sra(&mut fx, |b| {
             b.set_ret(pair);
             let t = b.assign("t", pair, Value::Tuple(vec![int(1), int(2)]));
-            b.term(Term::Return(Some(t.into())));
+            b.term(Term::Return(vec![t.into()]));
         });
         assert!(text.contains("tuple("), "{text}");
     }
@@ -981,7 +963,7 @@ mod tests {
                     tail: None,
                 },
             );
-            b.term(Term::Return(None));
+            b.term(Term::Return(vec![]));
         });
         assert!(text.contains("tuple("), "{text}");
     }
@@ -995,7 +977,7 @@ mod tests {
         b.set_ret(TypeId::INT);
         let env = b.param("env", thunk);
         let _ = env;
-        b.term(Term::Return(Some(int(0))));
+        b.term(Term::Return(vec![int(0)]));
         let mut g = b.finish();
         g.env = Some(vec![pair]);
         let g = fx.m.add(g);
@@ -1009,7 +991,7 @@ mod tests {
                     captures: vec![t],
                 },
             );
-            b.term(Term::Return(None));
+            b.term(Term::Return(vec![]));
         });
         assert!(text.contains("tuple("), "{text}");
     }
@@ -1021,7 +1003,7 @@ mod tests {
         let (_, text) = no_sra(&mut fx, |b| {
             let t = b.assign("t", pair, Value::Tuple(vec![int(1), int(2)]));
             b.assign("boxed", TypeId::ANY, Value::Coerce(t));
-            b.term(Term::Return(None));
+            b.term(Term::Return(vec![]));
         });
         assert!(text.contains("tuple("), "{text}");
     }
@@ -1036,7 +1018,7 @@ mod tests {
             b.loop_(None, vec![(v, t.into())], |b| {
                 b.term(Term::Yield(None));
             });
-            b.term(Term::Return(None));
+            b.term(Term::Return(vec![]));
         });
         assert!(text.contains("tuple("), "{text}");
     }
@@ -1050,7 +1032,7 @@ mod tests {
             let s = b.param("s", TypeId::STRING);
             let t = b.assign("t", ref_pair, Value::Tuple(vec![s.into(), int(1)]));
             let x = b.assign("x", TypeId::STRING, Value::TupleGet { base: t, index: 0 });
-            b.term(Term::Return(Some(x.into())));
+            b.term(Term::Return(vec![x.into()]));
         });
         assert_eq!(fx.run().sra_tuples, 1);
         let text = dump(&fx, id);
@@ -1071,7 +1053,7 @@ mod tests {
             let t = b.assign("t", held, Value::Tuple(vec![c.into(), int(1)]));
             let x = b.assign("x", cells, Value::TupleGet { base: t, index: 0 });
             let empty = b.assign("empty", TypeId::INT, Value::ListIsEmpty(x));
-            b.term(Term::Return(Some(empty.into())));
+            b.term(Term::Return(vec![empty.into()]));
         });
         assert!(text.contains("tuple("), "{text}");
     }
@@ -1087,7 +1069,7 @@ mod tests {
             let xs = b.param("xs", list_pair);
             let t = b.assign("t", held, Value::Tuple(vec![xs.into(), int(1)]));
             let x = b.assign("x", list_point, Value::TupleGet { base: t, index: 0 });
-            b.term(Term::Return(Some(x.into())));
+            b.term(Term::Return(vec![x.into()]));
         });
         assert!(text.contains("tuple("), "{text}");
     }
@@ -1098,11 +1080,11 @@ mod tests {
         let pair = fx.pair;
         let (g, ()) = fx.build("g", |b| {
             b.set_ret(TypeId::INT);
-            b.term(Term::Return(Some(int(1))));
+            b.term(Term::Return(vec![int(1)]));
         });
         let (h, ()) = fx.build("h", |b| {
             b.set_ret(TypeId::INT);
-            b.term(Term::Return(Some(int(2))));
+            b.term(Term::Return(vec![int(2)]));
         });
         let (_, text) = no_sra(&mut fx, |b| {
             b.set_ret(TypeId::INT);
@@ -1128,7 +1110,7 @@ mod tests {
             );
             let t = b.assign("t", pair, Value::Tuple(vec![a.into(), other.into()]));
             let x = b.assign("x", TypeId::INT, Value::TupleGet { base: t, index: 0 });
-            b.term(Term::Return(Some(x.into())));
+            b.term(Term::Return(vec![x.into()]));
         });
         // Both calls stay: dropping `other`'s definition would drop a call.
         assert_eq!(text.matches("tuple(").count(), 1, "{text}");
@@ -1168,7 +1150,7 @@ mod tests {
                     args: vec![sum.into(), w.into()],
                 },
             );
-            b.term(Term::Return(Some(total.into())));
+            b.term(Term::Return(vec![total.into()]));
         });
         assert_eq!(fx.run().sra_tuples, 2);
         let text = dump(&fx, id);
@@ -1188,7 +1170,7 @@ mod tests {
             let b_ = b.param("b", TypeId::INT);
             let t = b.assign("t", pair, Value::Tuple(vec![a.into(), b_.into()]));
             let _dead = b.assign("dead", TypeId::INT, Value::TupleGet { base: t, index: 0 });
-            b.term(Term::Return(Some(int(0))));
+            b.term(Term::Return(vec![int(0)]));
         });
         assert!(text.contains("tuple("), "{text}");
     }
@@ -1209,7 +1191,7 @@ mod tests {
                     index: 0,
                 },
             );
-            b.term(Term::Return(Some(x.into())));
+            b.term(Term::Return(vec![x.into()]));
         });
         assert_eq!(fx.run().sra_tuples, 1);
         let text = dump(&fx, id);
@@ -1224,7 +1206,7 @@ mod tests {
             b.set_ret(TypeId::INT);
             let t = b.assign("t", pair, Value::Tuple(vec![int(1), int(2)]));
             let x = b.assign("x", TypeId::INT, Value::TupleGet { base: t, index: 0 });
-            b.term(Term::Return(Some(x.into())));
+            b.term(Term::Return(vec![x.into()]));
         });
         assert_eq!(fx.run().sra_tuples, 1);
         let after_first = crate::dump(&fx.m);
@@ -1252,7 +1234,7 @@ mod tests {
                     args: vec![x.into(), y.into()],
                 },
             );
-            b.term(Term::Return(Some(sum.into())));
+            b.term(Term::Return(vec![sum.into()]));
         });
         assert_eq!(fx.run().sra_tuples, 1);
     }
@@ -1315,7 +1297,7 @@ mod tests {
                     args: vec![x.into(), y.into()],
                 },
             );
-            b.term(Term::Return(Some(sum.into())));
+            b.term(Term::Return(vec![sum.into()]));
         });
         let stats = fx.run();
         assert_eq!(stats.sra_records, 1);
@@ -1350,7 +1332,7 @@ mod tests {
                     index: 0,
                 },
             );
-            b.term(Term::Return(Some(x.into())));
+            b.term(Term::Return(vec![x.into()]));
         });
         assert_eq!(fx.run().sra_records, 1);
         let text = dump(&fx, id);
@@ -1392,7 +1374,7 @@ mod tests {
                 vec![(CaseKey::Variant(0), arm)],
                 None,
             );
-            b.term(Term::Return(Some(s.into())));
+            b.term(Term::Return(vec![s.into()]));
         });
         assert_eq!(fx.run().sra_records, 1);
         let text = dump(&fx, id);
@@ -1421,7 +1403,7 @@ mod tests {
             let s = b.var("s", TypeId::INT);
             let arm = b.seq(|b| b.term(Term::Yield(Some(int(7)))));
             b.switch(Some(s), SwitchOn::Tag(p), Vec::new(), Some(arm));
-            b.term(Term::Return(Some(s.into())));
+            b.term(Term::Return(vec![s.into()]));
         });
         assert_eq!(fx.run().sra_records, 1);
         let text = dump(&fx, id);
@@ -1444,7 +1426,7 @@ mod tests {
                     args: vec![int(1), int(2)],
                 },
             );
-            b.term(Term::Return(Some(p.into())));
+            b.term(Term::Return(vec![p.into()]));
         });
         assert!(text.contains("make"), "{text}");
     }
@@ -1470,7 +1452,7 @@ mod tests {
                     tail: None,
                 },
             );
-            b.term(Term::Return(None));
+            b.term(Term::Return(vec![]));
         });
         assert!(text.contains("make"), "{text}");
     }
@@ -1483,7 +1465,7 @@ mod tests {
         b.set_ret(TypeId::INT);
         let env = b.param("env", thunk);
         let _ = env;
-        b.term(Term::Return(Some(int(0))));
+        b.term(Term::Return(vec![int(0)]));
         let mut g = b.finish();
         g.env = Some(vec![point]);
         let g = fx.m.add(g);
@@ -1504,7 +1486,7 @@ mod tests {
                     captures: vec![p],
                 },
             );
-            b.term(Term::Return(None));
+            b.term(Term::Return(vec![]));
         });
         assert!(text.contains("make"), "{text}");
     }
@@ -1560,7 +1542,7 @@ mod tests {
                     args: vec![same.into(), n.into()],
                 },
             );
-            b.term(Term::Return(Some(sum.into())));
+            b.term(Term::Return(vec![sum.into()]));
         });
         assert_eq!(fx.run().sra_records, 1);
         let text = dump(&fx, id);
@@ -1574,11 +1556,11 @@ mod tests {
         let (point, ctor) = (fx.point, fx.point_ctor);
         let (g, ()) = fx.build("g", |b| {
             b.set_ret(TypeId::INT);
-            b.term(Term::Return(Some(int(1))));
+            b.term(Term::Return(vec![int(1)]));
         });
         let (h, ()) = fx.build("h", |b| {
             b.set_ret(TypeId::INT);
-            b.term(Term::Return(Some(int(2))));
+            b.term(Term::Return(vec![int(2)]));
         });
         let (_, text) = no_record_sra(&mut fx, |b| {
             b.set_ret(TypeId::INT);
@@ -1619,7 +1601,7 @@ mod tests {
                     index: 0,
                 },
             );
-            b.term(Term::Return(Some(x.into())));
+            b.term(Term::Return(vec![x.into()]));
         });
         // Dropping `other` would drop a call, so the record stays.
         assert!(text.contains("call g"), "{text}");
@@ -1633,10 +1615,11 @@ mod tests {
         let (id, _) = fx.build("landing", |b| {
             b.set_ret(TypeId::INT);
             let a = b.param("a", TypeId::INT);
-            let landing = b.seq(|b| b.term(Term::Return(Some(int(0)))));
+            let landing = b.seq(|b| b.term(Term::Return(vec![int(0)])));
             let p = b.var("p", point);
             b.stmt(Stmt::Let {
                 dst: Some(p),
+                dsts: Vec::new(),
                 value: Value::Make {
                     ctor,
                     args: vec![a.into(), int(1)],
@@ -1653,7 +1636,7 @@ mod tests {
                     index: 0,
                 },
             );
-            b.term(Term::Return(Some(x.into())));
+            b.term(Term::Return(vec![x.into()]));
         });
         // A defect landing cannot exist at `ClosuresConverted` in valid IR, so this asks the
         // planning step directly instead of building a module the verifier would reject.
@@ -1677,6 +1660,7 @@ mod tests {
             let p = b.var("p", point);
             b.stmt(Stmt::Let {
                 dst: Some(p),
+                dsts: Vec::new(),
                 value: Value::Make {
                     ctor,
                     args: vec![a.into(), int(1)],
@@ -1696,7 +1680,7 @@ mod tests {
                     index: 0,
                 },
             );
-            b.term(Term::Return(Some(x.into())));
+            b.term(Term::Return(vec![x.into()]));
         });
         let f = &fx.m.functions[id];
         let escaping = escape::escaping(&fx.m, f);
@@ -1730,7 +1714,7 @@ mod tests {
                     index: 0,
                 },
             );
-            b.term(Term::Return(Some(x.into())));
+            b.term(Term::Return(vec![x.into()]));
         });
         let f = &fx.m.functions[id];
         let escaping = escape::escaping(&fx.m, f);
@@ -1775,7 +1759,7 @@ mod tests {
                     index: 1,
                 },
             );
-            b.term(Term::Return(Some(k.into())));
+            b.term(Term::Return(vec![k.into()]));
         });
         let stats = fx.run();
         assert_eq!(stats.sra_records, 0);
@@ -1798,7 +1782,7 @@ mod tests {
                     args: vec![int(1), int(2)],
                 },
             );
-            b.term(Term::Return(None));
+            b.term(Term::Return(vec![]));
         });
         assert!(text.contains("make"), "{text}");
     }
@@ -1827,7 +1811,7 @@ mod tests {
                     index: 0,
                 },
             );
-            b.term(Term::Return(Some(x.into())));
+            b.term(Term::Return(vec![x.into()]));
         });
         let stats = fx.run();
         assert_eq!(stats.sra_records, 1);
@@ -1861,7 +1845,7 @@ mod tests {
                     index: 0,
                 },
             );
-            b.term(Term::Return(Some(x.into())));
+            b.term(Term::Return(vec![x.into()]));
         });
         fx.m.stage = Stage::ClosuresConverted;
         let before = crate::dump(&fx.m);
@@ -1886,7 +1870,7 @@ mod tests {
                 },
             );
             let t = b.assign("t", TypeId::INT, Value::Tag(p));
-            b.term(Term::Return(Some(t.into())));
+            b.term(Term::Return(vec![t.into()]));
         });
         assert!(text.contains("make"), "{text}");
     }

@@ -38,6 +38,7 @@ pub fn owned_append<'a>(f: &'a Function, stmts: &[StmtId]) -> Option<OwnedAppend
             },
         on_defect: None,
         on_suspend: None,
+        ..
     } = &f.stmts[first]
     else {
         return None;
@@ -77,6 +78,7 @@ mod tests {
         });
         let concat = Stmt::Let {
             dst: Some(r),
+            dsts: Vec::new(),
             value: Value::Runtime {
                 op: RuntimeOp::Concat,
                 args: [a, b, a].map(Operand::Var).to_vec(),

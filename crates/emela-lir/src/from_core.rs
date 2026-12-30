@@ -322,7 +322,7 @@ impl<'s> Lower<'s> {
             return l.f;
         }
         if let Ok(v) = l.expr(body) {
-            l.term(Term::Return(v.op));
+            l.term(Term::Return(v.op.into_iter().collect()));
         }
         l.finish()
     }
@@ -512,6 +512,7 @@ impl<'s> Lower<'s> {
         let v = self.var(hint, ty);
         self.push(Stmt::Let {
             dst: Some(v),
+            dsts: Vec::new(),
             value,
             on_defect: None,
             on_suspend: None,

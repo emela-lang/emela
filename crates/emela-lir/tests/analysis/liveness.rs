@@ -40,6 +40,7 @@ fn read(value: VarId) -> Value {
 fn let_(dst: Option<VarId>, value: Value) -> Stmt {
     Stmt::Let {
         dst,
+        dsts: Vec::new(),
         value,
         on_defect: None,
         on_suspend: None,
@@ -58,7 +59,7 @@ fn straight_line_liveness_reaches_the_end_and_kills_unused_definitions() {
     let _sx = b.stmt(let_(Some(x), Value::Const(Const::Int(1))));
     let marker = b.stmt(let_(None, Value::Const(Const::Int(0))));
     let sdead = b.stmt(let_(Some(dead), Value::Const(Const::Int(2))));
-    b.term(Term::Return(Some(x.into())));
+    b.term(Term::Return(vec![x.into()]));
     let (m, f) = module(b.finish(), Stage::RefCounted);
 
     let sets = known(&m);
@@ -103,7 +104,7 @@ fn an_if_join_takes_the_union_of_its_arms() {
             b.term(Term::Yield(Some(e.into())));
         },
     );
-    b.term(Term::Return(Some(result.into())));
+    b.term(Term::Return(vec![result.into()]));
     let (m, f) = module(b.finish(), Stage::RefCounted);
 
     let sets = known(&m);
@@ -160,7 +161,7 @@ fn a_switch_join_takes_the_union_of_its_cases() {
         ],
         Some(default),
     );
-    b.term(Term::Return(Some(result.into())));
+    b.term(Term::Return(vec![result.into()]));
     let (m, f) = module(b.finish(), Stage::RefCounted);
 
     let sets = known(&m);
@@ -199,7 +200,7 @@ fn a_loop_carries_a_variable_around_its_back_edge_to_a_fixpoint() {
         b.term(Term::Recur(vec![i.into()]));
     });
     let s_body = s_body.expect("the loop body has a statement");
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     let (m, f) = module(b.finish(), Stage::RefCounted);
 
     let sets = known(&m);
@@ -243,11 +244,12 @@ fn a_defect_landing_keeps_its_variables_live_before_the_statement() {
     });
     let may_defect = b.stmt(Stmt::Let {
         dst: Some(d),
+        dsts: Vec::new(),
         value: Value::Const(Const::Int(2)),
         on_defect: Some(landing),
         on_suspend: None,
     });
-    b.term(Term::Return(Some(d.into())));
+    b.term(Term::Return(vec![d.into()]));
     let (m, f) = module(b.finish(), Stage::RefCounted);
 
     let sets = known(&m);
@@ -284,6 +286,7 @@ fn a_suspension_keeps_a_saved_variable_live_before_the_suspension_point() {
     let before_suspension = b.stmt(let_(None, Value::Const(Const::Int(0))));
     let suspension = b.stmt(Stmt::Let {
         dst: Some(d),
+        dsts: Vec::new(),
         value: Value::Const(Const::Int(2)),
         on_defect: None,
         on_suspend: Some(Suspend {
@@ -292,7 +295,7 @@ fn a_suspension_keeps_a_saved_variable_live_before_the_suspension_point() {
         }),
     });
     b.stmt(let_(Some(u), read(v)));
-    b.term(Term::Return(Some(u.into())));
+    b.term(Term::Return(vec![u.into()]));
     let (m, f) = module(b.finish(), Stage::StateMachines);
 
     let sets = known(&m);
@@ -324,7 +327,7 @@ fn unreachable_statements_are_handled_without_panicking() {
         None,
         cond,
         |b| b.term(Term::Unreachable),
-        |b| b.term(Term::Return(Some(x.into()))),
+        |b| b.term(Term::Return(vec![x.into()])),
     );
     b.term(Term::Unreachable);
     let (m, f) = module(b.finish(), Stage::RefCounted);
@@ -345,7 +348,7 @@ fn flow_and_closure_stages_answer_unknown() {
     b.set_ret(TypeId::INT);
     let x = b.var("x", TypeId::INT);
     b.stmt(let_(Some(x), Value::Const(Const::Int(1))));
-    b.term(Term::Return(Some(x.into())));
+    b.term(Term::Return(vec![x.into()]));
     let f = b.finish();
 
     for stage in [Stage::Flow, Stage::ClosuresConverted] {
@@ -367,7 +370,7 @@ fn heap_stages_answer_known() {
     let x = b.var("x", TypeId::INT);
     let _sx = b.stmt(let_(Some(x), Value::Const(Const::Int(1))));
     let marker = b.stmt(let_(None, Value::Const(Const::Int(0))));
-    b.term(Term::Return(Some(x.into())));
+    b.term(Term::Return(vec![x.into()]));
     let f = b.finish();
 
     for stage in [

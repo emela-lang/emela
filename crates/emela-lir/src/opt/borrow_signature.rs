@@ -412,7 +412,7 @@ fn analyze_loops(f: &Function, root: SeqId) -> FxHashMap<StmtId, LoopSummary> {
             let empty = FxHashSet::default();
             for &sid in seq.stmts.iter().rev() {
                 let stmt = &self.f.stmts[sid];
-                if let Some(d) = stmt.dst() {
+                for d in stmt.defs() {
                     live.remove(&d);
                 }
                 match stmt {
@@ -606,7 +606,7 @@ fn loop_inits_live_after(f: &Function, root: SeqId) -> FxHashMap<StmtId, FxHashS
             let empty = FxHashSet::default();
             for &sid in seq.stmts.iter().rev() {
                 let stmt = &self.f.stmts[sid];
-                if let Some(d) = stmt.dst() {
+                for d in stmt.defs() {
                     live.remove(&d);
                 }
                 match stmt {
@@ -817,6 +817,7 @@ fn loop_var_can_borrow(
                         value,
                         on_defect,
                         on_suspend,
+                        ..
                     } => {
                         if on_suspend.is_some() {
                             self.ok = false;
@@ -1111,7 +1112,7 @@ fn justified_by_callers(
             let empty = FxHashSet::default();
             for &sid in seq.stmts.iter().rev() {
                 let stmt = &self.caller.stmts[sid];
-                if let Some(d) = stmt.dst() {
+                for d in stmt.defs() {
                     live.remove(&d);
                 }
                 match stmt {

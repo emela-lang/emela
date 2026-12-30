@@ -330,7 +330,9 @@ impl<'a> Reader<'a> {
             }
             t => {
                 let mut steady = true;
-                each_operand(t, |o| steady &= self.info(o).steady);
+                t.operands()
+                    .iter()
+                    .for_each(|o| steady &= self.info(o).steady);
                 (None, same && steady)
             }
         }
@@ -648,15 +650,6 @@ pub(super) fn copies_seq(
         .stmts
         .iter()
         .all(|&s| copies(f, s, pure_externals, budget))
-}
-
-pub(super) fn each_operand(t: &Term, mut f: impl FnMut(&Operand)) {
-    match t {
-        Term::Yield(v) | Term::Return(v) | Term::Break { value: v, .. } => v.iter().for_each(f),
-        Term::Fail(v) | Term::Defect(v, _) => f(v),
-        Term::Recur(args) => args.iter().for_each(f),
-        Term::Unwind | Term::Unreachable => {}
-    }
 }
 
 /// The condition and the sides of the `if` that the sequence ends with, if the way through the
@@ -1009,7 +1002,7 @@ fn used_vars(f: &Function, id: StmtId, out: &mut FxHashSet<VarId>) {
         for &s in &f.seqs[q].stmts {
             used_vars(f, s, out);
         }
-        each_operand(&f.seqs[q].term, |o| {
+        f.seqs[q].term.operands().iter().for_each(|o| {
             if let Operand::Var(v) = o {
                 out.insert(*v);
             }

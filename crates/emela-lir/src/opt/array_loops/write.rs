@@ -82,6 +82,7 @@ pub(super) fn define(
     let dst = var(f, hint, held);
     out.push(f.stmts.alloc(Stmt::Let {
         dst: Some(dst),
+        dsts: Vec::new(),
         value,
         on_defect: None,
         on_suspend: None,
@@ -795,6 +796,7 @@ impl<'a> Writer<'a> {
             let dst = dst.map(|d| self.renamed(d));
             out.push(self.f.stmts.alloc(Stmt::Let {
                 dst,
+                dsts: Vec::new(),
                 value: load,
                 on_defect: None,
                 on_suspend: None,
@@ -820,6 +822,7 @@ impl<'a> Writer<'a> {
             let dst = dst.map(|d| self.renamed(d));
             out.push(self.f.stmts.alloc(Stmt::Let {
                 dst,
+                dsts: Vec::new(),
                 value: load,
                 on_defect: None,
                 on_suspend: None,
@@ -835,6 +838,7 @@ impl<'a> Writer<'a> {
         let dst = dst.map(|d| self.renamed(d));
         out.push(self.f.stmts.alloc(Stmt::Let {
             dst,
+            dsts: Vec::new(),
             value,
             on_defect: None,
             on_suspend: None,
@@ -966,8 +970,8 @@ impl<'a> Writer<'a> {
                 }
                 self.next(next_vals, out)
             }
-            Term::Return(Some(v)) if self.fill.is_some() => {
-                let v = self.operand(v);
+            Term::Return(vs) if self.fill.is_some() && !vs.is_empty() => {
+                let v = self.operand(&vs[0]);
                 let fill = self.fill.as_ref().expect("just seen");
                 let (array, lo) = (fill.array.clone(), int(fill.lo));
                 let j = self.counter.clone();
@@ -984,7 +988,7 @@ impl<'a> Writer<'a> {
                 self.next(vec![array], out)
             }
             Term::Yield(v) => Term::Yield(given(self, v)),
-            Term::Return(v) => Term::Return(given(self, v)),
+            Term::Return(vs) => Term::Return(vs.iter().map(|v| self.operand(v)).collect()),
             Term::Fail(v) => Term::Fail(self.operand(v)),
             Term::Break { label, value } => Term::Break {
                 label: *label,

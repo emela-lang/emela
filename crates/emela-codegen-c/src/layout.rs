@@ -223,6 +223,9 @@ impl<'m> Values<'m> {
                 record_ty(var.ty);
             }
             record_ty(f.ret);
+            for &ty in f.results.iter().flatten() {
+                record_ty(ty);
+            }
         }
 
         // Phase 2: extend with never-boxed mixed-ref layouts (`has_refs == true`).
@@ -636,6 +639,7 @@ fn initial_needs_boxing(
     for &fn_id in &excluded_fns {
         let f = &m.functions[fn_id];
         out.insert(f.ret);
+        out.extend(f.results.iter().flatten());
         for &p in &f.params {
             out.insert(f.vars[p].ty);
         }
@@ -649,6 +653,7 @@ fn initial_needs_boxing(
         for (_, stmt) in f.stmts.iter() {
             let Stmt::Let {
                 dst,
+                dsts,
                 value,
                 on_suspend,
                 ..
@@ -715,6 +720,13 @@ fn initial_needs_boxing(
                                     if dt != target.ret {
                                         out.insert(dt);
                                         out.insert(target.ret);
+                                    }
+                                }
+                                for (&d, &rt) in dsts.iter().zip(target.results.iter().flatten()) {
+                                    let dt = f.vars[d].ty;
+                                    if dt != rt {
+                                        out.insert(dt);
+                                        out.insert(rt);
                                     }
                                 }
                             }
@@ -982,11 +994,14 @@ fn check_control_types(
         }
     }
     match &seq.term {
-        Term::Return(Some(o)) => {
-            let ot = operand_ty(f, o);
-            if ot != f.ret {
-                out.insert(ot);
-                out.insert(f.ret);
+        Term::Return(vs) => {
+            let results = f.results.as_deref().unwrap_or(std::slice::from_ref(&f.ret));
+            for (o, &rt) in vs.iter().zip(results) {
+                let ot = operand_ty(f, o);
+                if ot != rt {
+                    out.insert(ot);
+                    out.insert(rt);
+                }
             }
         }
         Term::Fail(o) => {
@@ -1046,7 +1061,7 @@ mod tests {
         let mut m = Module::new(core);
         let mut b = FnBuilder::new(&m.core, "f");
         build(&mut b);
-        b.term(Term::Return(None));
+        b.term(Term::Return(vec![]));
         let f = b.finish();
         m.add(f);
         let m: &'static Module = Box::leak(Box::new(m));

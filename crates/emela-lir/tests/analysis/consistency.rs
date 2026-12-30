@@ -178,6 +178,7 @@ fn read(value: VarId) -> Value {
 fn let_(dst: Option<VarId>, value: Value) -> Stmt {
     Stmt::Let {
         dst,
+        dsts: Vec::new(),
         value,
         on_defect: None,
         on_suspend: None,
@@ -283,12 +284,12 @@ fn borrow_true_only_shrinks_when_a_use_is_added() {
         b.set_ret(TypeId::INT);
         let x = b.param("x", pair);
         let a = b.assign("a", TypeId::INT, Value::TupleGet { base: x, index: 0 });
-        b.term(Term::Return(Some(a.into())));
+        b.term(Term::Return(vec![a.into()]));
     });
     let (with_return, _) = fx.build("with_return", |b| {
         b.set_ret(pair);
         let x = b.param("x", pair);
-        b.term(Term::Return(Some(x.into())));
+        b.term(Term::Return(vec![x.into()]));
     });
 
     let facts = borrow_facts(&fx.m);
@@ -385,7 +386,7 @@ fn liveness_module(extra_use: bool) -> (Module, FnId, Vec<StmtId>) {
         Value::Const(Const::Int(2))
     };
     let s_y = b.stmt(let_(Some(y), used));
-    b.term(Term::Return(Some(y.into())));
+    b.term(Term::Return(vec![y.into()]));
     let f = b.finish();
     let mut m = Module::new(core);
     let id = m.add(f);
@@ -483,7 +484,7 @@ fn escape_marks_a_parameter_saved_by_a_suspension() {
     let pair = fx.pair;
     let (suspend, _) = fx.build("suspend_once", |b| {
         b.set_ret(TypeId::INT);
-        b.term(Term::Return(Some(int(0))));
+        b.term(Term::Return(vec![int(0)]));
     });
     let (id, (x, suspension)) = fx.build("live", |b| {
         b.set_suspends();
@@ -492,6 +493,7 @@ fn escape_marks_a_parameter_saved_by_a_suspension() {
         let _marker = b.stmt(let_(None, Value::Const(Const::Int(0))));
         let suspension = b.stmt(Stmt::Let {
             dst: None,
+            dsts: Vec::new(),
             value: Value::Call {
                 callee: Callee::Direct(suspend),
                 args: Vec::new(),
@@ -506,7 +508,7 @@ fn escape_marks_a_parameter_saved_by_a_suspension() {
         });
         // A read after the suspension, so `x` is live before it as well.
         let a = b.assign("a", TypeId::INT, Value::TupleGet { base: x, index: 0 });
-        b.term(Term::Return(Some(a.into())));
+        b.term(Term::Return(vec![a.into()]));
         (x, suspension)
     });
 
@@ -537,12 +539,12 @@ fn borrow_marks_only_the_reads_as_borrowable() {
         b.set_ret(TypeId::INT);
         let x = b.param("x", pair);
         let a = b.assign("a", TypeId::INT, Value::TupleGet { base: x, index: 0 });
-        b.term(Term::Return(Some(a.into())));
+        b.term(Term::Return(vec![a.into()]));
     });
     let (returned, _) = fx.build("returned", |b| {
         b.set_ret(pair);
         let x = b.param("x", pair);
-        b.term(Term::Return(Some(x.into())));
+        b.term(Term::Return(vec![x.into()]));
     });
     let (set, _) = fx.build("set", |b| {
         b.set_ret(array);
@@ -557,7 +559,7 @@ fn borrow_marks_only_the_reads_as_borrowable() {
                 args: vec![a.into(), i.into(), v.into()],
             },
         );
-        b.term(Term::Return(Some(r.into())));
+        b.term(Term::Return(vec![r.into()]));
     });
 
     let facts = borrow_facts(&fx.m);
@@ -621,6 +623,7 @@ fn liveness_a_failure_landing_keeps_its_variables_live() {
     });
     let call = b.stmt(Stmt::Let {
         dst: None,
+        dsts: Vec::new(),
         value: Value::Call {
             callee: Callee::Indirect(callee),
             args: Vec::new(),
@@ -633,7 +636,7 @@ fn liveness_a_failure_landing_keeps_its_variables_live() {
         on_defect: None,
         on_suspend: None,
     });
-    b.term(Term::Return(Some(int(0))));
+    b.term(Term::Return(vec![int(0)]));
     let f = b.finish();
     let mut m = Module::new(core);
     let id = m.add(f);
@@ -661,7 +664,7 @@ fn flow_module_with_dead_constant() -> Module {
     b.set_ret(TypeId::INT);
     let x = b.var("x", TypeId::INT);
     b.stmt(let_(Some(x), Value::Const(Const::Int(1))));
-    b.term(Term::Return(Some(int(0))));
+    b.term(Term::Return(vec![int(0)]));
     let f = b.finish();
     let mut m = Module::new(core);
     m.add(f);
@@ -698,7 +701,7 @@ fn liveness_none_is_no_answer_not_an_empty_set() {
     let x = b.var("x", TypeId::INT);
     let let_x = b.stmt(let_(Some(x), Value::Const(Const::Int(1))));
     let dup = b.stmt(Stmt::Dup(x));
-    b.term(Term::Return(Some(x.into())));
+    b.term(Term::Return(vec![x.into()]));
     let f = b.finish();
     let mut m = Module::new(core);
     let id = m.add(f);
@@ -906,7 +909,7 @@ fn a_coerced_parameter_is_borrowable_and_escaping_today() {
         b.set_ret(TypeId::UNIT);
         let x = b.param("x", pair);
         let _y = b.assign("y", TypeId::ANY, Value::Coerce(x));
-        b.term(Term::Return(None));
+        b.term(Term::Return(vec![]));
     });
     assert_eq!(
         borrow_facts(&fx.m).borrowed_params[&id],
@@ -1017,13 +1020,13 @@ fn ordered_module(reverse: bool) -> (Module, FnId, FnId) {
     b.set_ret(TypeId::INT);
     let x = b.param("x", pair);
     let a = b.assign("a", TypeId::INT, Value::TupleGet { base: x, index: 0 });
-    b.term(Term::Return(Some(a.into())));
+    b.term(Term::Return(vec![a.into()]));
     let read = b.finish();
 
     let mut b = FnBuilder::new(&core, "make");
     b.set_ret(pair);
     let x = b.param("x", pair);
-    b.term(Term::Return(Some(x.into())));
+    b.term(Term::Return(vec![x.into()]));
     let make = b.finish();
 
     let mut m = Module::new(core);
@@ -1333,7 +1336,7 @@ fn the_hand_built_fixture_has_a_body_and_a_keyed_let() {
     let (id, _) = fx.build("f", |b| {
         b.set_ret(pair);
         let t = b.assign("t", pair, Value::Tuple(vec![int(1), int(2)]));
-        b.term(Term::Return(Some(t.into())));
+        b.term(Term::Return(vec![t.into()]));
     });
     let f = &fx.m.functions[id];
     assert!(f.body.is_some());

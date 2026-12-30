@@ -141,6 +141,7 @@ fn new_cell(stmt: &Stmt) -> Option<(VarId, &Operand)> {
                 },
             on_defect: None,
             on_suspend: None,
+            ..
         } => Some((*c, args.first()?)),
         _ => None,
     }

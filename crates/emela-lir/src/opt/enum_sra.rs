@@ -241,6 +241,7 @@ fn collect_int_parse_uses(
                 value: Value::Field { base, ctor, index },
                 on_defect: None,
                 on_suspend: None,
+                ..
             } if *base == opt_var => {
                 if !in_some_arm
                     || ctor.enum_id != enum_id
@@ -300,6 +301,7 @@ fn try_fuse_int_parse(
                     },
                 on_defect: None,
                 on_suspend: None,
+                ..
             } = &f.stmts[let_id]
             else {
                 continue;
@@ -367,6 +369,7 @@ fn try_fuse_int_parse(
                 });
                 let check_stmt = f.stmts.alloc(Stmt::Let {
                     dst: Some(is_ok),
+                    dsts: Vec::new(),
                     value: Value::Prim {
                         op: PrimOp::Ne,
                         ty: PrimTy::I64,
@@ -841,6 +844,7 @@ fn resolve_yielded_var(
             value: Value::Make { ctor, args },
             on_defect: None,
             on_suspend: None,
+            ..
         } if *d == yv && ctor.enum_id == enum_id => {
             info.exits.push(MakeExit {
                 seq_id,
@@ -1635,19 +1639,7 @@ fn rename_vars_in_term(term: &mut Term, map: &FxHashMap<VarId, VarId>) {
             *v = to;
         }
     };
-    match term {
-        Term::Yield(Some(o))
-        | Term::Return(Some(o))
-        | Term::Break { value: Some(o), .. }
-        | Term::Fail(o)
-        | Term::Defect(o, _) => ren_op(o),
-        Term::Recur(args) => args.iter_mut().for_each(ren_op),
-        Term::Yield(None)
-        | Term::Return(None)
-        | Term::Break { value: None, .. }
-        | Term::Unwind
-        | Term::Unreachable => {}
-    }
+    term.operands_mut().iter_mut().for_each(ren_op);
 }
 
 fn clear_stmt_dst(stmt: &mut Stmt) {
@@ -1746,23 +1738,10 @@ fn stmt_direct_vars(stmt: &Stmt, f: &mut impl FnMut(VarId)) {
 }
 
 fn term_vars(term: &Term, f: &mut impl FnMut(VarId)) {
-    match term {
-        Term::Yield(Some(Operand::Var(v)))
-        | Term::Return(Some(Operand::Var(v)))
-        | Term::Break {
-            value: Some(Operand::Var(v)),
-            ..
+    for o in term.operands() {
+        if let Operand::Var(v) = o {
+            f(*v);
         }
-        | Term::Fail(Operand::Var(v))
-        | Term::Defect(Operand::Var(v), _) => f(*v),
-        Term::Recur(args) => {
-            for o in args {
-                if let Operand::Var(v) = o {
-                    f(*v);
-                }
-            }
-        }
-        _ => {}
     }
 }
 
@@ -1798,9 +1777,7 @@ fn collect_used_vars_in_seq(f: &Function, seq_id: SeqId, out: &mut FxHashSet<Var
 }
 
 fn collect_defined_vars_in_stmt(f: &Function, sid: StmtId, out: &mut FxHashSet<VarId>) {
-    if let Some(d) = f.stmts[sid].dst() {
-        out.insert(d);
-    }
+    out.extend(f.stmts[sid].defs());
     if let Stmt::Loop { vars, .. } = &f.stmts[sid] {
         out.extend(vars.iter().copied());
     }
@@ -2018,7 +1995,7 @@ mod tests {
             vec![(CaseKey::Variant(0), arm0), (CaseKey::Variant(1), arm1)],
             None,
         );
-        b.term(Term::Return(Some(out.into())));
+        b.term(Term::Return(vec![out.into()]));
 
         let mut func = b.finish();
         func.ret = TypeId::INT;
@@ -2150,7 +2127,7 @@ mod tests {
                 b.term(Term::Yield(Some(sw_out.into())));
             },
         );
-        b.term(Term::Return(Some(res.into())));
+        b.term(Term::Return(vec![res.into()]));
 
         let mut func = b.finish();
         func.ret = TypeId::INT;
@@ -2347,7 +2324,7 @@ mod tests {
                 b.term(Term::Yield(Some(sw_out.into())));
             },
         );
-        b.term(Term::Return(Some(res.into())));
+        b.term(Term::Return(vec![res.into()]));
 
         let mut func = b.finish();
         func.ret = TypeId::INT;
@@ -2436,7 +2413,7 @@ mod tests {
             );
             b.term(Term::Unreachable);
         });
-        b.term(Term::Return(Some(res.into())));
+        b.term(Term::Return(vec![res.into()]));
 
         let mut func = b.finish();
         func.ret = TypeId::INT;
@@ -2534,7 +2511,7 @@ mod tests {
                 value: Some(Const::Int(0).into()),
             });
         });
-        b.term(Term::Return(Some(res.into())));
+        b.term(Term::Return(vec![res.into()]));
 
         let mut func = b.finish();
         func.ret = TypeId::INT;
@@ -2589,7 +2566,7 @@ mod tests {
             vec![(CaseKey::Variant(0), arm0), (CaseKey::Variant(1), arm1)],
             None,
         );
-        b.term(Term::Return(Some(opt.into())));
+        b.term(Term::Return(vec![opt.into()]));
 
         let mut func = b.finish();
         func.ret = option_int;
@@ -2931,7 +2908,7 @@ fn main() {
                 }
                 b.term(Term::Yield(Some(sw_out.into())));
             });
-            b.term(Term::Return(Some(res.into())));
+            b.term(Term::Return(vec![res.into()]));
 
             let mut func = b.finish();
             func.ret = TypeId::INT;

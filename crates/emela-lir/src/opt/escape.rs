@@ -118,7 +118,7 @@ mod tests {
             b.set_ret(TypeId::INT);
             let t = b.assign("t", pair, Value::Tuple(vec![int(1), int(2)]));
             let x = b.assign("x", TypeId::INT, Value::TupleGet { base: t, index: 0 });
-            b.term(Term::Return(Some(x.into())));
+            b.term(Term::Return(vec![x.into()]));
             t
         });
         assert!(!fx.escaping(id).contains(&t));
@@ -131,7 +131,7 @@ mod tests {
         let (id, t) = fx.build("ret", |b| {
             b.set_ret(pair);
             let t = b.assign("t", pair, Value::Tuple(vec![int(1), int(2)]));
-            b.term(Term::Return(Some(t.into())));
+            b.term(Term::Return(vec![t.into()]));
             t
         });
         assert!(fx.escaping(id).contains(&t));
@@ -151,7 +151,7 @@ mod tests {
                     tail: None,
                 },
             );
-            b.term(Term::Return(None));
+            b.term(Term::Return(vec![]));
             t
         });
         assert!(fx.escaping(id).contains(&t));
@@ -163,7 +163,7 @@ mod tests {
         let thunk = fx.thunk;
         let (g, ()) = fx.build("g", |b| {
             b.set_ret(TypeId::INT);
-            b.term(Term::Return(Some(int(0))));
+            b.term(Term::Return(vec![int(0)]));
         });
         let pair = fx.pair;
         let (id, t) = fx.build("capture", |b| {
@@ -176,7 +176,7 @@ mod tests {
                     captures: vec![t],
                 },
             );
-            b.term(Term::Return(None));
+            b.term(Term::Return(vec![]));
             t
         });
         assert!(fx.escaping(id).contains(&t));
@@ -198,7 +198,7 @@ mod tests {
                     on_fail: None,
                 },
             );
-            b.term(Term::Return(None));
+            b.term(Term::Return(vec![]));
             t
         });
         assert!(fx.escaping(id).contains(&t));
@@ -211,7 +211,7 @@ mod tests {
         let (id, t) = fx.build("box", |b| {
             let t = b.assign("t", pair, Value::Tuple(vec![int(1), int(2)]));
             b.assign("boxed", TypeId::ANY, Value::Coerce(t));
-            b.term(Term::Return(None));
+            b.term(Term::Return(vec![]));
             t
         });
         assert!(fx.escaping(id).contains(&t));
@@ -223,7 +223,7 @@ mod tests {
         let pair = fx.pair;
         let (id, p) = fx.build("param", |b| {
             let p = b.param("p", pair);
-            b.term(Term::Return(None));
+            b.term(Term::Return(vec![]));
             p
         });
         assert!(fx.escaping(id).contains(&p));
@@ -237,7 +237,7 @@ mod tests {
             b.set_ret(nested);
             let inner = b.assign("inner", pair, Value::Tuple(vec![int(1), int(2)]));
             let outer = b.assign("outer", nested, Value::Tuple(vec![inner.into(), int(3)]));
-            b.term(Term::Return(Some(outer.into())));
+            b.term(Term::Return(vec![outer.into()]));
             inner
         });
         assert!(fx.escaping(id).contains(&inner));
@@ -249,7 +249,7 @@ mod tests {
         let pair = fx.pair;
         let (g, ()) = fx.build("suspend_once", |b| {
             b.set_ret(TypeId::INT);
-            b.term(Term::Return(Some(int(0))));
+            b.term(Term::Return(vec![int(0)]));
         });
         let (id, t) = fx.build("live", |b| {
             b.set_suspends();
@@ -264,7 +264,7 @@ mod tests {
                 },
             );
             let x = b.assign("x", TypeId::INT, Value::TupleGet { base: t, index: 0 });
-            b.term(Term::Return(Some(x.into())));
+            b.term(Term::Return(vec![x.into()]));
             t
         });
         assert!(fx.escaping(id).contains(&t));
@@ -276,7 +276,7 @@ mod tests {
         let pair = fx.pair;
         let (g, ()) = fx.build("suspend_again", |b| {
             b.set_ret(TypeId::INT);
-            b.term(Term::Return(Some(int(0))));
+            b.term(Term::Return(vec![int(0)]));
         });
         let (id, t) = fx.build("dead", |b| {
             b.set_suspends();
@@ -291,7 +291,7 @@ mod tests {
                     on_fail: None,
                 },
             );
-            b.term(Term::Return(Some(x.into())));
+            b.term(Term::Return(vec![x.into()]));
             t
         });
         assert!(!fx.escaping(id).contains(&t));
@@ -311,7 +311,7 @@ mod tests {
                     bindings: vec![(effect, h)],
                 },
             );
-            b.term(Term::Return(None));
+            b.term(Term::Return(vec![]));
             h
         });
         assert!(fx.escaping(id).contains(&h));
@@ -335,7 +335,7 @@ mod tests {
                     on_fail: None,
                 },
             );
-            b.term(Term::Return(None));
+            b.term(Term::Return(vec![]));
             t
         });
         assert!(fx.escaping(id).contains(&t));
@@ -357,7 +357,7 @@ mod tests {
             let t = b.assign("t", pair, Value::Tuple(vec![int(1), int(2)]));
             let x = b.assign("x", TypeId::INT, Value::TupleGet { base: t, index: 0 });
             b.stmt(Stmt::Drop(t));
-            b.term(Term::Return(Some(x.into())));
+            b.term(Term::Return(vec![x.into()]));
             t
         });
         assert!(!fx.escaping(id).contains(&t));

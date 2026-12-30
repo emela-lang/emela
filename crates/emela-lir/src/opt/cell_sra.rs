@@ -85,6 +85,7 @@ fn walk_seq(f: &mut Function, seq_id: SeqId, count: &mut u32) {
                     });
                     let init_stmt = f.stmts.alloc(Stmt::Let {
                         dst: Some(init_var),
+                        dsts: Vec::new(),
                         value: Value::Builtin {
                             op: Builtin::CellGet,
                             args: vec![Operand::Var(cand.cell)],
@@ -491,20 +492,10 @@ fn seq_closure_captures_any(f: &Function, seq_id: SeqId, vars: &FxHashSet<VarId>
 }
 
 fn record_term_vars(term: &Term, out: &mut FxHashSet<VarId>) {
-    let mut rec = |o: &Operand| {
+    for o in term.operands() {
         if let Operand::Var(v) = o {
             out.insert(*v);
         }
-    };
-    match term {
-        Term::Yield(v) | Term::Return(v) | Term::Break { value: v, .. } => {
-            if let Some(o) = v {
-                rec(o);
-            }
-        }
-        Term::Fail(o) | Term::Defect(o, _) => rec(o),
-        Term::Recur(args) => args.iter().for_each(rec),
-        Term::Unwind | Term::Unreachable => {}
     }
 }
 
@@ -573,6 +564,7 @@ fn check_rejoin_seq(
                 value,
                 on_defect: None,
                 on_suspend: None,
+                ..
             } => match value {
                 Value::Builtin {
                     op: Builtin::CellGet,
@@ -654,6 +646,7 @@ fn check_recur_seq(
                 value,
                 on_defect: None,
                 on_suspend: None,
+                ..
             } => match value {
                 Value::Builtin {
                     op: Builtin::CellGet,
@@ -788,6 +781,7 @@ fn rewrite_recur_seq(
             }
             Stmt::Let {
                 dst,
+                dsts,
                 mut value,
                 on_defect,
                 on_suspend,
@@ -795,6 +789,7 @@ fn rewrite_recur_seq(
                 subst_value(f, &mut value, subst, &mut out);
                 f.stmts[sid] = Stmt::Let {
                     dst,
+                    dsts,
                     value,
                     on_defect,
                     on_suspend,
@@ -850,6 +845,7 @@ fn rewrite_recur_seq(
     } else if can_yield_to_loop && !ended_with_tail_if && matches!(term, Term::Yield(_)) {
         let flush = f.stmts.alloc(Stmt::Let {
             dst: None,
+            dsts: Vec::new(),
             value: Value::Builtin {
                 op: Builtin::CellSet,
                 args: vec![Operand::Var(cell), cur.clone()],
@@ -889,6 +885,7 @@ fn rewrite_rejoin_seq(
             }
             Stmt::Let {
                 dst,
+                dsts,
                 mut value,
                 on_defect,
                 on_suspend,
@@ -896,6 +893,7 @@ fn rewrite_rejoin_seq(
                 subst_value(f, &mut value, subst, &mut out);
                 f.stmts[sid] = Stmt::Let {
                     dst,
+                    dsts,
                     value,
                     on_defect,
                     on_suspend,
@@ -968,6 +966,7 @@ fn flush_exit_seq(
     subst_seq_deep(f, seq_id, subst);
     let flush = f.stmts.alloc(Stmt::Let {
         dst: None,
+        dsts: Vec::new(),
         value: Value::Builtin {
             op: Builtin::CellSet,
             args: vec![Operand::Var(cell), cur.clone()],
@@ -988,6 +987,7 @@ fn subst_seq_deep(f: &mut Function, seq_id: SeqId, subst: &FxHashMap<VarId, Oper
         match f.stmts[sid].clone() {
             Stmt::Let {
                 dst,
+                dsts,
                 mut value,
                 on_defect,
                 on_suspend,
@@ -1009,6 +1009,7 @@ fn subst_seq_deep(f: &mut Function, seq_id: SeqId, subst: &FxHashMap<VarId, Oper
                 }
                 f.stmts[sid] = Stmt::Let {
                     dst,
+                    dsts,
                     value,
                     on_defect,
                     on_suspend,
@@ -1116,6 +1117,7 @@ fn subst_var_materialize(
             let tmp = f.vars.alloc(f.vars[v].clone());
             let stmt = f.stmts.alloc(Stmt::Let {
                 dst: Some(tmp),
+                dsts: Vec::new(),
                 value: Value::Const(k.clone()),
                 on_defect: None,
                 on_suspend: None,
@@ -1208,19 +1210,8 @@ fn subst_value(
 }
 
 fn subst_term(t: &mut Term, subst: &FxHashMap<VarId, Operand>) {
-    match t {
-        Term::Yield(v) | Term::Return(v) | Term::Break { value: v, .. } => {
-            if let Some(o) = v {
-                *o = subst_op(o, subst);
-            }
-        }
-        Term::Fail(o) | Term::Defect(o, _) => *o = subst_op(o, subst),
-        Term::Recur(args) => {
-            for o in args.iter_mut() {
-                *o = subst_op(o, subst);
-            }
-        }
-        Term::Unwind | Term::Unreachable => {}
+    for o in t.operands_mut() {
+        *o = subst_op(o, subst);
     }
 }
 
@@ -1353,7 +1344,7 @@ mod tests {
                     b.term(Term::Yield(None));
                 },
             );
-            b.term(Term::Return(Some(out.into())));
+            b.term(Term::Return(vec![out.into()]));
 
             let func = b.finish();
             let mut m = Module::new(core);
@@ -1388,7 +1379,7 @@ mod tests {
                 args: vec![mc.into(), Const::Int(99).into()],
             },
         );
-        mutate.term(Term::Return(None));
+        mutate.term(Term::Return(vec![]));
         let mutate_id = m.add(mutate.finish());
 
         let mut b = FnBuilder::new(&m.core, "rejoin_call");
@@ -1477,7 +1468,7 @@ mod tests {
             );
             b.term(Term::Yield(Some(arm_out.into())));
         });
-        b.term(Term::Return(Some(out.into())));
+        b.term(Term::Return(vec![out.into()]));
         m.add(b.finish());
 
         assert_eq!(
@@ -1572,7 +1563,7 @@ mod tests {
             );
             b.term(Term::Yield(Some(arm_out.into())));
         });
-        b.term(Term::Return(Some(out.into())));
+        b.term(Term::Return(vec![out.into()]));
 
         let func = b.finish();
         let mut m = Module::new(core);
@@ -1667,7 +1658,7 @@ mod tests {
             );
             b.term(Term::Yield(Some(arm_out.into())));
         });
-        b.term(Term::Return(Some(out.into())));
+        b.term(Term::Return(vec![out.into()]));
 
         let func = b.finish();
         let mut m = Module::new(core);
@@ -1764,14 +1755,14 @@ mod tests {
                 |b| {
                     let clo = b.var("clo", thunk_ty);
                     b.closure(clo, vec![], vec![x], false, |b| {
-                        b.term(Term::Return(Some(x.into())));
+                        b.term(Term::Return(vec![x.into()]));
                     });
                     b.term(Term::Yield(Some(clo.into())));
                 },
             );
             b.term(Term::Yield(Some(arm_out.into())));
         });
-        b.term(Term::Return(Some(out.into())));
+        b.term(Term::Return(vec![out.into()]));
 
         let func = b.finish();
         let mut m = Module::new(core);
@@ -1880,7 +1871,7 @@ mod tests {
                 );
                 b.term(Term::Yield(Some(arm_out.into())));
             });
-            b.term(Term::Return(Some(out.into())));
+            b.term(Term::Return(vec![out.into()]));
 
             let func = b.finish();
             let mut m = Module::new(core);

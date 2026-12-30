@@ -720,9 +720,9 @@ mod tests {
         let n = b.assign("n", TypeId::INT, Value::Const(Const::Int(1)));
         let f = b.var("f", thunk);
         b.closure(f, vec![], vec![n], false, |b| {
-            b.term(Term::Return(Some(n.into())));
+            b.term(Term::Return(vec![n.into()]));
         });
-        b.term(Term::Return(None));
+        b.term(Term::Return(vec![]));
         let function = b.finish();
         let mut m = Module::new(core);
         m.add(function);

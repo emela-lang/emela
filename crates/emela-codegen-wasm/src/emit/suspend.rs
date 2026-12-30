@@ -643,9 +643,9 @@ fn compile_term(mcx: &mut Mcx<'_, '_>, buf: &mut Chunk, term: &Term, y: YieldTo)
                 terminate(mcx, buf);
             }
         },
-        Term::Return(v) => {
+        Term::Return(vs) => {
             let mut ins = InstructionSink::new(&mut buf.bytes);
-            if let Some(v) = v {
+            for v in vs {
                 mcx.operand(&mut ins, v);
             }
             ins.return_();
@@ -773,6 +773,7 @@ fn compile_stmt(mcx: &mut Mcx<'_, '_>, buf: &mut Chunk, id: StmtId) {
     match stmt {
         Stmt::Let {
             dst,
+            dsts,
             value,
             on_defect,
             on_suspend,
@@ -790,7 +791,7 @@ fn compile_stmt(mcx: &mut Mcx<'_, '_>, buf: &mut Chunk, id: StmtId) {
             };
             {
                 let mut ins = InstructionSink::new(&mut buf.bytes);
-                mcx.b.value(&mut mcx.cx, &mut ins, dst, &value);
+                mcx.b.let_value(&mut mcx.cx, &mut ins, dst, &dsts, &value);
             }
             if let Some(edge) = on_suspend {
                 let repr = value_repr(mcx.b, &mcx.cx, &value);
@@ -1223,9 +1224,11 @@ fn compile_landing_inline(mcx: &mut Mcx<'_, '_>, buf: &mut Chunk, seq: SeqId) {
     let stmts = mcx.f.seqs[seq].stmts.clone();
     for id in stmts {
         match mcx.f.stmts[id].clone() {
-            Stmt::Let { dst, value, .. } => {
+            Stmt::Let {
+                dst, dsts, value, ..
+            } => {
                 let mut ins = InstructionSink::new(&mut buf.bytes);
-                mcx.b.value(&mut mcx.cx, &mut ins, dst, &value);
+                mcx.b.let_value(&mut mcx.cx, &mut ins, dst, &dsts, &value);
             }
             Stmt::Dup(v) => {
                 if mcx.cx.aggregate(v).is_some() {
@@ -1273,9 +1276,9 @@ fn compile_landing_inline(mcx: &mut Mcx<'_, '_>, buf: &mut Chunk, seq: SeqId) {
         Term::Unreachable => {
             ins.unreachable();
         }
-        Term::Return(v) => {
-            if let Some(v) = v {
-                mcx.operand(&mut ins, &v);
+        Term::Return(vs) => {
+            for v in &vs {
+                mcx.operand(&mut ins, v);
             }
             ins.return_();
         }

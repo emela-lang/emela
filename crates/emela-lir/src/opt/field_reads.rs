@@ -129,12 +129,7 @@ pub(super) fn stmt_uses(stmt: &Stmt, mut use_: impl FnMut(VarId)) {
 }
 
 pub(super) fn term_uses(term: &Term, use_: impl FnMut(VarId)) {
-    match term {
-        Term::Yield(v) | Term::Return(v) | Term::Break { value: v, .. } => operand_uses(v, use_),
-        Term::Fail(v) | Term::Defect(v, _) => operand_uses([v], use_),
-        Term::Recur(args) => operand_uses(args, use_),
-        Term::Unwind | Term::Unreachable => {}
-    }
+    operand_uses(term.operands(), use_);
 }
 
 fn operand_uses<'a>(os: impl IntoIterator<Item = &'a Operand>, mut use_: impl FnMut(VarId)) {

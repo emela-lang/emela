@@ -138,6 +138,11 @@ pub struct Function {
     /// The Core type of the return value. The function returns nothing if its representation is
     /// [`Repr::Void`].
     pub ret: TypeId,
+    /// The Core types of the results, for a function that returns the parts of its value instead of
+    /// one value of type `ret` ([`multi_return`](crate::opt::multi_return)). Each has a
+    /// representation. Its `return`s have one operand per result and its calls one destination
+    /// per result ([`Stmt::Let::dsts`]), so nothing but a direct call may call it.
+    pub results: Option<Vec<TypeId>>,
     /// Whether it may fail: `fail` and the `on_fail fail` edge are allowed only then, and direct
     /// calls to it must have a failure edge.
     pub fails: bool,
@@ -249,6 +254,7 @@ impl Function {
             params: Vec::new(),
             borrowed: Vec::new(),
             ret: TypeId::UNIT,
+            results: None,
             fails: false,
             suspends: false,
             constant: false,
@@ -303,8 +309,9 @@ pub enum Term {
     /// the protected body's value. Without a value when the statement has no destination. Not
     /// allowed at the end of a function or closure body, and a cleanup ends with it without value.
     Yield(Option<Operand>),
-    /// Returns from the enclosing function or closure. Without a value when it returns nothing.
-    Return(Option<Operand>),
+    /// Returns from the enclosing function or closure: no operand when it returns nothing, one for
+    /// a value, and one per result in a function with [`Function::results`].
+    Return(Vec<Operand>),
     /// Fails the enclosing function or closure with the error value (`ref`).
     Fail(Operand),
     /// Leaves the enclosing block with the label, giving its value.
@@ -329,6 +336,28 @@ pub enum Term {
     Unreachable,
 }
 
+impl Term {
+    /// The operands, in order.
+    pub fn operands(&self) -> &[Operand] {
+        match self {
+            Term::Yield(v) | Term::Break { value: v, .. } => v.as_slice(),
+            Term::Return(vs) | Term::Recur(vs) => vs,
+            Term::Fail(v) | Term::Defect(v, _) => std::slice::from_ref(v),
+            Term::Unwind | Term::Unreachable => &[],
+        }
+    }
+
+    /// [`Term::operands`], to replace them.
+    pub fn operands_mut(&mut self) -> &mut [Operand] {
+        match self {
+            Term::Yield(v) | Term::Break { value: v, .. } => v.as_mut_slice(),
+            Term::Return(vs) | Term::Recur(vs) => vs,
+            Term::Fail(v) | Term::Defect(v, _) => std::slice::from_mut(v),
+            Term::Unwind | Term::Unreachable => &mut [],
+        }
+    }
+}
+
 /// A statement. Each optional `dst` is the variable defined by the statement, visible to the
 /// statements after it in the same sequence (and the sequences nested in those). `None` when the
 /// value has no representation or is unused.
@@ -345,8 +374,12 @@ pub enum Stmt {
     /// back with a pending defect. It does not see `dst` and cannot yield. `on_suspend` (Heap IR,
     /// from [`Stage::StateMachines`], in suspending functions) is what happens when the value
     /// comes back suspended.
+    ///
+    /// A call of a function with [`Function::results`] defines `dsts`, one variable per result
+    /// whether it is used or not, and has no `dst`. For every other value `dsts` is empty.
     Let {
         dst: Option<VarId>,
+        dsts: Vec<VarId>,
         value: Value,
         on_defect: Option<SeqId>,
         on_suspend: Option<Suspend>,
@@ -398,7 +431,17 @@ pub enum Stmt {
 }
 
 impl Stmt {
-    /// The variable the statement defines.
+    /// The variables the statement defines for what comes after it.
+    pub fn defs(&self) -> impl Iterator<Item = VarId> + '_ {
+        let dsts: &[VarId] = match self {
+            Stmt::Let { dsts, .. } => dsts,
+            _ => &[],
+        };
+        self.dst().into_iter().chain(dsts.iter().copied())
+    }
+
+    /// The variable of the statement's single value. A call of a function with
+    /// [`Function::results`] has none: see [`Stmt::defs`].
     pub fn dst(&self) -> Option<VarId> {
         match self {
             Stmt::Let { dst, .. }

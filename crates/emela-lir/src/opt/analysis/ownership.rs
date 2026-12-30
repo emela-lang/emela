@@ -492,6 +492,7 @@ fn transfer(
     match &f.stmts[sid] {
         Stmt::Let {
             dst,
+            dsts,
             value,
             on_suspend,
             ..
@@ -519,6 +520,9 @@ fn transfer(
                     // A parameter, a call or builtin result, a compound value: not proven.
                     state.remove(d);
                 }
+            }
+            for &d in dsts {
+                state.remove(d);
             }
 
             // A view that is used after its definition gets a `dup` from the counting pass, so the
@@ -602,11 +606,13 @@ fn term_transfer(f: &Function, flow: &Flow<'_>, id: SeqId, state: &mut Statement
                 }
             }
         }
-        Term::Return(Some(v)) => {
-            if let Operand::Var(v) = v
-                && counted(f, *v)
-            {
-                not_unique(state, *v);
+        Term::Return(vs) => {
+            for o in vs {
+                if let Operand::Var(v) = o
+                    && counted(f, *v)
+                {
+                    not_unique(state, *v);
+                }
             }
         }
         Term::Fail(v) | Term::Defect(v, _) => {
@@ -616,11 +622,7 @@ fn term_transfer(f: &Function, flow: &Flow<'_>, id: SeqId, state: &mut Statement
                 not_unique(state, *v);
             }
         }
-        Term::Yield(None)
-        | Term::Return(None)
-        | Term::Break { value: None, .. }
-        | Term::Unwind
-        | Term::Unreachable => {}
+        Term::Yield(None) | Term::Break { value: None, .. } | Term::Unwind | Term::Unreachable => {}
     }
 }
 
@@ -746,18 +748,7 @@ fn uses_of(f: &Function) -> FxHashSet<VarId> {
                 }
             }
         };
-        match &seq.term {
-            Term::Yield(v) | Term::Return(v) | Term::Break { value: v, .. } => {
-                operands(v.as_slice(), &mut used);
-            }
-            Term::Fail(v) | Term::Defect(v, _) => {
-                if let Operand::Var(v) = v {
-                    used.insert(*v);
-                }
-            }
-            Term::Recur(args) => operands(args, &mut used),
-            Term::Unwind | Term::Unreachable => {}
-        }
+        operands(seq.term.operands(), &mut used);
     }
     used
 }

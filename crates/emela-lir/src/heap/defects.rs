@@ -473,6 +473,7 @@ impl<'a> Explicit<'a> {
     fn let_(&mut self, dst: Option<VarId>, value: Value) -> StmtId {
         self.out.stmts.alloc(Stmt::Let {
             dst,
+            dsts: Vec::new(),
             value,
             on_defect: None,
             on_suspend: None,
@@ -718,10 +719,10 @@ impl<'a> Explicit<'a> {
                 }
                 Term::Yield(v)
             }
-            Term::Return(v) => {
-                let v = v.as_ref().map(|v| self.c.operand(out, v));
+            Term::Return(vs) => {
+                let vs = self.c.operands(out, vs);
                 self.exit(0, stmts);
-                Term::Return(v)
+                Term::Return(vs)
             }
             Term::Fail(v) => {
                 let v = self.c.operand(out, v);
@@ -757,7 +758,9 @@ impl<'a> Explicit<'a> {
                     },
                 ..
             } => return,
-            Stmt::Let { dst, value, .. } => {
+            Stmt::Let {
+                dst, dsts, value, ..
+            } => {
                 if let Value::Prim { op, ty, args } = value
                     && needs_zero_test(*op, *ty, args)
                 {
@@ -778,6 +781,10 @@ impl<'a> Explicit<'a> {
                 let on_defect = may_defect(self.m, &value).then(|| self.unwinding(Vec::new()));
                 Stmt::Let {
                     dst: self.fresh_dst(*dst),
+                    dsts: dsts
+                        .iter()
+                        .map(|&d| self.c.fresh(&mut self.out, d))
+                        .collect(),
                     value,
                     on_defect,
                     on_suspend: None,
