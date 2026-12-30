@@ -622,8 +622,8 @@ pub(crate) fn rename(
     if at_self {
         return Err(RenameError::NotRenamable);
     }
-    // The new name has to be a name in every module that would write it: a feature of a module
-    // may reserve the word there.
+    // The new name has to be a name in every module that would write it: which words are reserved
+    // may depend on the features of the module.
     let is_name = places.iter().all(|name| {
         let features = analysis.modules.syntax_features(name.span.module);
         lex_one(new_name, features) == Some(kind)

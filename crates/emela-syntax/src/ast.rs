@@ -366,7 +366,7 @@ impl EnsureStmt {
     pub fn guard(&self) -> Option<SyntaxNode> {
         self.0.children().find(|n| n.kind() == MATCH_GUARD)
     }
-    /// The word `instead`. A LOWER_NAME without the feature `ensure`.
+    /// The word `instead`. A RESERVED_KW without the feature `ensure`.
     pub fn instead_token(&self) -> Option<SyntaxToken> {
         self.0
             .children_with_tokens()

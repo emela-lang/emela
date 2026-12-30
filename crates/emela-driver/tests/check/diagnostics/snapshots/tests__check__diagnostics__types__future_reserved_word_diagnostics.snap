@@ -1,0 +1,109 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/types.rs
+expression: "render(&analysis.diagnostics, &analysis.sources, false)"
+---
+error[E1101]: expected field name
+   ╭─[ main.emel:1:10 ]
+   │
+ 1 │ type Box(nil: Int)
+   │          ─┬─  
+   │           ╰─── 
+───╯
+
+error[E1101]: expected `)`
+   ╭─[ main.emel:1:13 ]
+   │
+ 1 │ type Box(nil: Int)
+   │             ┬  
+   │             ╰── 
+───╯
+
+error[E1109]: expected newline after declaration
+   ╭─[ main.emel:1:13 ]
+   │
+ 1 │ type Box(nil: Int)
+   │             ┬  
+   │             ╰── 
+───╯
+
+error[E1101]: expected lower name
+   ╭─[ main.emel:3:4 ]
+   │
+ 3 │ fn typeof(a: Int) -> Int {
+   │    ───┬──  
+   │       ╰──── 
+───╯
+
+error[E1204]: a function without a body must be `@external`
+   ╭─[ main.emel:7:4 ]
+   │
+ 7 │ fn parameter(finally: Int) -> Int {
+   │    ────┬────  
+   │        ╰────── 
+───╯
+
+error[E1101]: expected parameter name
+   ╭─[ main.emel:7:14 ]
+   │
+ 7 │ fn parameter(finally: Int) -> Int {
+   │              ───┬───  
+   │                 ╰───── 
+───╯
+
+error[E1101]: expected `)`
+   ╭─[ main.emel:7:21 ]
+   │
+ 7 │ fn parameter(finally: Int) -> Int {
+   │                     ┬  
+   │                     ╰── 
+───╯
+
+error[E1109]: expected newline after declaration
+   ╭─[ main.emel:7:21 ]
+   │
+ 7 │ fn parameter(finally: Int) -> Int {
+   │                     ┬  
+   │                     ╰── 
+───╯
+
+error[E1102]: expected expression
+    ╭─[ main.emel:12:3 ]
+    │
+ 12 │   null = 1
+    │   ──┬─  
+    │     ╰─── 
+────╯
+
+error[E1109]: expected newline or `}` after statement
+    ╭─[ main.emel:12:8 ]
+    │
+ 12 │   null = 1
+    │        ┬  
+    │        ╰── 
+────╯
+
+error[E1102]: expected expression
+    ╭─[ main.emel:13:11 ]
+    │
+ 13 │   x = 1 + continue
+    │           ────┬───  
+    │               ╰───── 
+────╯
+
+error[E1101]: expected lower name
+    ╭─[ main.emel:14:9 ]
+    │
+ 14 │   y = x.ensure
+    │         ───┬──  
+    │            ╰──── 
+────╯
+
+error[E1109]: expected newline or `}` after statement
+    ╭─[ main.emel:14:9 ]
+    │
+ 14 │   y = x.ensure
+    │         ───┬──  
+    │            ╰──── 
+────╯
+
+13 errors

@@ -509,10 +509,10 @@ fn option_error_operators_follow_each_pome() {
 
 /// `[intro.experimental]`, `[module.pome]`: each Pome is read with its own features. quince enables
 /// `ensure` and writes an ensure statement; in the project, which does not, one is E1109, and
-/// `ensure` and `instead` are names (W1001, `[kw.future]`).
+/// `ensure` and `instead` are reserved words without syntax (`[kw.future]`).
 #[test]
 fn ensure_follows_each_pome() {
-    let main = "import Quince\n\nfn main() {\n  instead = Quince.first([1])\n  ensure instead > 0 instead { () }\n  ()\n}\n";
+    let main = "import Quince\n\nfn main() {\n  x = Quince.first([1])\n  ensure x > 0 instead { () }\n  instead\n}\n";
     let fs = MemoryFiles::new([
         ("app/Pome.toml", ""),
         ("app/src/main.emel", main),
@@ -530,16 +530,15 @@ fn ensure_follows_each_pome() {
         diagnostics(&fs, deps),
         [
             "E1109 `ensure` is an experimental statement",
-            "W1001 `instead` will be a reserved word",
-            "W1001 `instead` will be a reserved word",
+            "E1102 expected expression",
         ]
     );
 }
 
-/// Renaming writes the new name in every Pome that uses it, so a word that the feature `ensure`
-/// reserves in one of them is refused, wherever the renaming starts (`[kw.reserved]`).
+/// Renaming to a reserved word is refused, whether or not a Pome that uses the name enables the
+/// feature that gives the word syntax (`[kw.reserved]`, `[kw.future]`).
 #[test]
-fn renaming_follows_the_reserved_words_of_each_pome() {
+fn renaming_to_a_reserved_word_is_refused_in_every_pome() {
     let main = "import Quince\n\nfn main() {\n  one = Quince.first()\n  dbg(one)\n  ()\n}\n";
     let quince = "pub fn first() -> Int { 1 }\n";
     let fs = MemoryFiles::new([
@@ -550,25 +549,22 @@ fn renaming_follows_the_reserved_words_of_each_pome() {
         ("deps/http-kit/Pome.toml", ""),
         ("deps/http-kit/src/lib.emel", "pub fn get() -> Int { 3 }\n"),
     ]);
-    let renames = |app: &[&str], dependency: &[&str], path: &str, text: &str, name: &str| {
+    let renames = |app: &[&str], dependency: &[&str], path: &str, text: &str, new_name: &str| {
         let mut input = Input::resolve(&fs, Path::new("app")).unwrap();
         input.dependencies = dependencies(None, COMPILER);
         input.dependencies.pomes[0].experimental = Features::new(dependency.iter().copied());
         input.experimental = app.iter().map(|name| (*name).to_owned()).collect();
         let (analysis, program) = check(&fs, &input, &mut Typecheck::default());
         let file = analysis.sources.file_id(Path::new(path)).unwrap();
-        let at = u32::try_from(text.find(name).unwrap()).unwrap().into();
-        <Typecheck>::rename(&program.unwrap(), &analysis, file, at, "instead").is_ok()
+        let at = u32::try_from(text.find("first").unwrap()).unwrap().into();
+        <Typecheck>::rename(&program.unwrap(), &analysis, file, at, new_name).is_ok()
     };
     let from_main = ("/app/src/main.emel", main);
     let from_quince = ("/deps/quince/src/lib.emel", quince);
     for (path, text) in [from_main, from_quince] {
-        assert!(renames(&[], &[], path, text, "first"), "{path}");
-        assert!(!renames(&["ensure"], &[], path, text, "first"), "{path}");
-        assert!(!renames(&[], &["ensure"], path, text, "first"), "{path}");
+        for (app, dependency) in [(&[][..], &[][..]), (&["ensure"], &[]), (&[], &["ensure"])] {
+            assert!(renames(app, dependency, path, text, "head"), "{path}");
+            assert!(!renames(app, dependency, path, text, "instead"), "{path}");
+        }
     }
-    // A name that only a Pome without the feature uses.
-    let (path, text) = from_main;
-    assert!(renames(&[], &["ensure"], path, text, "one"));
-    assert!(!renames(&["ensure"], &[], path, text, "one"));
 }

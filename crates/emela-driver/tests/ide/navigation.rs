@@ -716,16 +716,17 @@ fn ensure_in_ide_queries() {
     let items = Typecheck::complete(&program, &analysis, file, at(without_rest, "\n}"));
     assert!(items.iter().any(|c| c.label == "got"), "{items:?}");
 
-    // Without the feature they are names.
+    // Without the feature they have no syntax, so they are not offered, and they are not names
+    // either.
     let names = "fn main() -> Int {\n  o = 1\n  o + 1\n}\n";
-    for (manifest, reserved) in [("", false), (enabled, true)] {
+    for (manifest, offered) in [("", false), (enabled, true)] {
         let (analysis, program) = checked(&[("/app/Pome.toml", manifest), (main, names)]);
         let file = analysis.sources.file_id(Path::new(main)).unwrap();
         let o = at(names, "o + 1");
         let items = Typecheck::complete(&program, &analysis, file, o);
-        assert_eq!(items.iter().any(|c| c.label == "instead"), reserved);
+        assert_eq!(items.iter().any(|c| c.label == "instead"), offered);
         let renamed = Typecheck::rename(&program, &analysis, file, o, "instead");
-        assert_eq!(renamed.is_err(), reserved, "{renamed:?}");
+        assert!(renamed.is_err(), "{renamed:?}");
     }
 }
 

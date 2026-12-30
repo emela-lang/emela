@@ -1,7 +1,7 @@
 ---
 source: crates/emela-syntax/tests/markup.rs
 expression: parse.debug_dump()
-input_file: crates/emela-syntax/test_data/parser/markup/warn_names.emelx
+input_file: crates/emela-syntax/test_data/parser/markup/err_reserved_names.emelx
 ---
 ROOT@0..35
   FN_DECL@0..34
@@ -35,9 +35,7 @@ ROOT@0..35
       NEWLINE@32..33 "\n"
       R_BRACE@33..34 "}"
   NEWLINE@34..35 "\n"
-warning[W1001]@12..16: `null` will be a reserved word
-  = help: rename it; `null` is reserved from 0.30
-warning[W1001]@17..20: `nil` will be a reserved word
-  = help: rename it; `nil` is reserved from 0.30
-warning[W1001]@27..31: `null` will be a reserved word
-  = help: rename it; `null` is reserved from 0.30
+error[E1503]@12..16: tag `null` is not a lower name
+  = help: `null` is a reserved word; name the fn `null_`
+error[E1503]@17..20: attribute `nil` is not a lower name: it is the name of a parameter
+  = help: `nil` is a reserved word; name the parameter `nil_`

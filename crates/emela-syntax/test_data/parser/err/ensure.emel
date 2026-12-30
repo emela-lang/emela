@@ -1,6 +1,6 @@
 # experimental: ensure
 # With the feature `ensure`, `ensure` and `instead` are reserved words: neither can be written as
-# an identifier, and neither is W1001.
+# an identifier.
 type Box(ensure: Bool)
 
 fn instead(ensure: Bool) -> Bool {
