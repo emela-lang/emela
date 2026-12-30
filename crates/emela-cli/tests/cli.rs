@@ -1380,6 +1380,39 @@ fn run_and_test_stop_on_a_js_host_that_is_too_old() {
     }
 }
 
+/// `emela test --target wasm` with a Wasmtime that cannot be started reports the Wasmtime
+/// install note (E9101, `[target.wasm.run]`), not the JS host one (#1659).
+#[test]
+fn test_wasm_reports_the_wasmtime_note_when_wasmtime_is_missing() {
+    let project = Project::new(
+        "missing-wasmtime",
+        &[
+            ("Pome.toml", ""),
+            (
+                "src/main.emel",
+                "@test\nfn passes() { assert 2 + 2 == 4 }\n",
+            ),
+        ],
+    );
+    let run = project.emela_with_env(
+        &["test", "--target", "wasm"],
+        &[("EMELA_WASMTIME", Path::new("missing-test-wasm-runtime"))],
+    );
+    assert_eq!(run.code, Some(1), "{run:?}");
+    assert!(
+        run.stderr
+            .contains("error[E9101]: `missing-test-wasm-runtime` not found"),
+        "{run:?}"
+    );
+    assert!(
+        run.stderr.contains(
+            "install Wasmtime 49 or later and add it to PATH, or set EMELA_WASMTIME to the wasmtime executable"
+        ),
+        "{run:?}"
+    );
+    assert!(!run.stderr.contains("EMELA_JS_HOST"), "{run:?}");
+}
+
 /// A JS host of the required version or later, a Bun that is new enough although its major
 /// version is below that of Node, and a host whose version cannot be read, are started
 /// (`[cmd.build]`).
