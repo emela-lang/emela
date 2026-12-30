@@ -207,13 +207,13 @@ struct Lower<'r, 'a> {
     /// The number of regions made so far.
     regions: u32,
     /// The handler whose init is being lowered, anonymous functions and local fns inside it
-    /// included (W4001, E4014, `[effect.handler]`).
+    /// included (E4014, `[effect.handler]`).
     init_of: Option<InitOf>,
     /// The names of the inner handlers of the handlers being lowered. They are in no scope, so
     /// a constructor pattern with one of them is reported as E4015 instead of an undefined name.
     inner_names: Vec<SmolStr>,
     /// The callee of the record update being lowered and the update as written, taken by the
-    /// callee when it names the handler of [`Self::init_of`] (W4001, E4014).
+    /// callee when it names the handler of [`Self::init_of`] (E4014).
     call_update: Option<(TextRange, CallUpdate)>,
     /// The bodies of `for`s and of functions around the expression, innermost last
     /// (`lower/generators.rs`).
@@ -224,8 +224,7 @@ struct Lower<'r, 'a> {
 struct InitOf {
     handler: DefId,
     ctor: DefId,
-    /// An inner handler, whose name is never in scope: written for its value, it is E4014
-    /// without a deprecation.
+    /// An inner handler, whose name is never in scope.
     inner: bool,
     /// The names of its fields, in declaration order.
     fields: Vec<SmolStr>,

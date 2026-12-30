@@ -80,9 +80,7 @@ pub(super) fn quickfixes(
                 span.range,
                 diagnostic.message.contains("take `resume`"),
             ),
-            Some(code::DEPRECATED_HANDLER_NAME_AS_VALUE | code::HANDLER_NAME_AS_VALUE) => {
-                handler_name_to_self(tree.syntax(), span.range)
-            }
+            Some(code::HANDLER_NAME_AS_VALUE) => handler_name_to_self(tree.syntax(), span.range),
             Some(code::ITEM_WITHOUT_PARENS) => item_parens(tree.syntax(), span.range),
             Some(code::UNUSED_TYPE_PARAM) => {
                 unused_type_param(program, module, span.range, tree.syntax())
@@ -180,7 +178,6 @@ fn has_automatic_fix(diagnostic: &Diagnostic) -> bool {
                 c,
                 code::OMITTED_ANNOTATIONS
                     | code::RENAMED_IN_STD
-                    | code::DEPRECATED_HANDLER_NAME_AS_VALUE
                     | code::HANDLER_NAME_AS_VALUE
                     | code::ITEM_WITHOUT_PARENS
                     | code::DEPRECATED_USE
@@ -628,11 +625,11 @@ fn item_parens(root: &SyntaxNode, range: TextRange) -> Option<Fix> {
     Some((title, vec![(at, "()".to_owned())]))
 }
 
-/// The name of a handler written for its value inside its init (W4001, E4014,
-/// `[lsp.code-action]`) becomes `Self`. For a record update `H(n: 2, ..a)`, `..a` becomes the
-/// fields not written, each read from `a`, in the order of the declaration (`Self(n: 2, m: a.m)`),
-/// and goes with its `,` when every field is written. A record update whose expression after
-/// `..` is not a name gets no fix: the rewrite would evaluate it once for each field.
+/// The name of a handler written for its value inside its init (E4014, `[lsp.code-action]`)
+/// becomes `Self`. For a record update `H(n: 2, ..a)`, `..a` becomes the fields not written, each
+/// read from `a`, in the order of the declaration (`Self(n: 2, m: a.m)`), and goes with its `,`
+/// when every field is written. A record update whose expression after `..` is not a name gets no
+/// fix: the rewrite would evaluate it once for each field.
 ///
 /// The handler is the innermost one around the name: the diagnostic is reported only inside its
 /// own init, and an inner handler is a declaration of its own inside the outer one.
@@ -805,10 +802,10 @@ fn missing_arms(
     let missing = program.types.diags.iter().find_map(|d| {
         let span = d.span?;
         match &d.kind {
-            DiagnosticKind::NonExhaustiveMatch { missing }
+            DiagnosticKind::NonExhaustiveMatch { arms, .. }
                 if span.module == module && span.range == range =>
             {
-                Some(missing)
+                Some(arms)
             }
             _ => None,
         }

@@ -6,6 +6,7 @@ This section defines the shape of the source the formatter outputs. The formatte
 
 - The line width is 100. Width is counted as display width, and a full-width character counts as 2. A line that does not fit because a string or name is long can exceed the width.
 - A file with a syntax error is not formatted. E1404 (`use` in the place of the uses clause), E1405 (`fn(...)` in an expression) and E1406 (a guard written after `if`) are not syntax errors here: the formatter rewrites them (`[fmt.signature]`, `[fmt.closure]`, `[fmt.block]`). It also rewrites `uses {}` on an external function as `pure fn` (W5001, and E5002 from the minor version after the one that adds `Io`, `[fmt.signature]`).
+- `use E` written as an expression (E4410, and E4402 for a host effect, a host kind or External, `[effect.use]`) is not a syntax error here either, also with `.` or `(` directly after it. The formatter does not rewrite it: the expression is kept as written, and the file is formatted.
 - The formatter re-reads the formatted result and confirms that it has no syntax error and that its token sequence and order of comments match the input, apart from these rewrites. If they do not match, it is an internal error, and the input is not rewritten.
 - Line endings are normalized to LF, trailing whitespace is removed, and the file ends with a single newline. An empty file is output empty.
 - The indentation and width cannot be changed. The formatting options the language server receives (`[lsp.formatting]`) do not change them either.
@@ -28,7 +29,7 @@ This section defines the shape of the source the formatter outputs. The formatte
 - The blocks of if, else if, and else are broken together. If any of them is multiline, all of them are multiline.
 - One space is placed on each side of the `<-` of a `for` and before its block (`for x <- xs { ... }`).
 - A `}` followed by `else {` on the next line is normalized to `} else {` (rule 3 of `[lex.continuation]`). However, if the `}` is followed by a trailing comment, `else` is placed on the next line.
-- The formatter rewrites `if` before the guard of a match or escape arm (W1401, E1406) as `where`.
+- The formatter rewrites `if` before the guard of a match or escape arm (E1406) as `where`.
 - Experimental (`ensure`). The formatter writes the `instead` of an ensure statement on the line where the condition, or the value and the guard, end, after one space. However, if that line ends with a trailing comment, `instead` is placed on the next line. The instead block follows the first item of this section. A long ensure statement is broken only by the rules of `[fmt.wrap]` inside the condition, the value or the guard, and inside the instead block: the formatter does not break before `where` or `instead`, or after `=`.
 - The `->` of match and escape arms is aligned only among the arms of the same sequence that fit on one line. If alignment makes some arm exceed the width, the arm with the longest head (pattern and guard) is excluded from alignment and alignment is redone. Arms that contain comments are not aligned.
 - Experimental (`dyn-handler`). `provide { ... }` is formatted as a block of items, like a handler body (`[fmt.decl]`): one space between `provide` and `{`, items one per line (with up to one blank line kept), and `release { ... }` formatted as a block by the first item of this section.
