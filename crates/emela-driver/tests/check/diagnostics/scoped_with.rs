@@ -28,7 +28,7 @@ fn check(src: &str, expected: &[&str]) {
 /// E1117 with its note and help.
 #[test]
 fn the_note_and_the_help_of_the_feature() {
-    let src = "effect Logger {}\nhandler Quiet: Logger {}\nfn main() {\n  scoped with Quiet\n}\n";
+    let src = "effect Logger { fn info() -> () }\nhandler Quiet: Logger { fn info() { () } }\nfn main() {\n  scoped with Quiet\n}\n";
     let rendered = |manifest: &str| {
         let mut frontend = Typecheck::default();
         let files = [("app/Pome.toml", manifest), ("app/src/main.emel", src)];
