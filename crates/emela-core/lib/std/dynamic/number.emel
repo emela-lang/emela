@@ -67,7 +67,9 @@ fn exponent_part(s: String, b: Bytes, i: Int) -> Int fails ParseError {
     fail ParseError(input: s)
   }
   sign = if c == MINUS { "-" } else { "" }
-  Int.parse("#{sign}#{digits(b, from, end)}")
+  Int.parse("#{sign}#{digits(b, from, end)}") escape {
+    ParseError(..) -> fail ParseError(input: s)
+  }
 }
 
 ## The number `n`, exactly.
