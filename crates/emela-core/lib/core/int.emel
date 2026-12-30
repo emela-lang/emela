@@ -3,6 +3,13 @@
 # `parse` is written in Emela over the private builtin `parse_or_none`, since a builtin cannot
 # fail.
 
+## The smallest Int. A literal is checked as a positive number, so the minimum is written as a
+## difference (`[lex.literal]`).
+pub const MIN: Int = 0 - 2147483647 - 1
+
+## The largest Int.
+pub const MAX: Int = 2147483647
+
 ## Decimal digits, with `-` if negative.
 @intrinsic
 pub fn to_string(n: Int) -> String

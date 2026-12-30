@@ -313,6 +313,13 @@ impl<'a> Lowerer<'a> {
         (open(errors) || open(effects)).then_some(FnSets { errors, effects })
     }
 
+    /// Whether the E `errors` has set type parameters and nothing else, so that it is empty in some
+    /// instantiations of the definition being lowered.
+    pub(super) fn only_set_params(&mut self, errors: &Row) -> bool {
+        let set = self.set_ty(errors);
+        matches!(self.module.ty(set), Type::Set(s) if !s.fails && !s.params.is_empty())
+    }
+
     /// Whether the declared (or generalized) type's E is not empty. Opaque sets (set type
     /// parameters, generalized sets) count as not empty.
     pub(super) fn declared_fails(&self, def: DefId) -> bool {

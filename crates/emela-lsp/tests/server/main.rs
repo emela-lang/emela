@@ -758,3 +758,37 @@ const MAIN: &str = "/app/src/main.emel";
 fn labels(items: &[(String, lsp::CompletionItemKind, Option<String>)]) -> Vec<&str> {
     items.iter().map(|(l, _, _)| l.as_str()).collect()
 }
+
+/// The browser drives `Session` one message at a time. Failed requests
+/// must leave the handshake open for the next initialize request.
+#[test]
+fn session_retries_initialize_after_invalid_params() {
+    use lsp_server::ErrorCode;
+    let mut session = emela_lsp::Session::new(MemoryFiles::default(), emela_driver::ParseOnly::new);
+    let mut request = |number: i32, method: &str, params: serde_json::Value| {
+        let id = RequestId::from(number);
+        let req = Request::new(id.clone(), method.to_owned(), params);
+        let mut replies = session.handle(req.into());
+        assert_eq!(replies.len(), 1, "{method}");
+        let Some(Message::Response(reply)) = replies.pop() else {
+            panic!("expected a response to {method}");
+        };
+        assert_eq!(reply.id, id);
+        reply.response_result
+    };
+
+    let invalid = request(1, Initialize::METHOD, json!({"capabilities": false}));
+    assert_eq!(invalid.unwrap_err().code, ErrorCode::InvalidParams as i32);
+
+    let early = request(2, Shutdown::METHOD, json!(null));
+    assert_eq!(
+        early.unwrap_err().code,
+        ErrorCode::ServerNotInitialized as i32
+    );
+
+    let ready = request(3, Initialize::METHOD, json!({"capabilities": {}}));
+    assert_eq!(ready.unwrap()["capabilities"]["hoverProvider"], true);
+
+    let done = request(4, Shutdown::METHOD, json!(null));
+    assert_eq!(done.unwrap(), json!(null));
+}

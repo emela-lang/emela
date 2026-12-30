@@ -15,11 +15,12 @@
 use emela_core::{Builtin, TypeId};
 use rustc_hash::FxHashMap;
 
-use super::plan::{Limit, Places, Plan, array_of, cond_of, poly_of};
+use super::plan::{Limit, Places, Plan, array_of, bytes_of, cond_of, poly_of};
 use super::poly::{ArrayId, Atom, Cond, Poly};
 use super::turn::{Defs, Info, Role, Sym, Turn, is_total};
 use crate::ir::{
-    Const, Function, Operand, PrimOp, PrimTy, Seq, SeqId, Stmt, StmtId, Term, Value, VarData, VarId,
+    Callee, Const, Function, Operand, PrimOp, PrimTy, Seq, SeqId, Stmt, StmtId, Term, Value,
+    VarData, VarId,
 };
 use crate::repr::Repr;
 
@@ -202,6 +203,8 @@ pub(super) struct Writer<'a> {
     /// it does not hold too.
     pub guard: Option<Operand>,
     pub fill: Option<Fill>,
+    /// The variables for `Role::Opposite` slots in the new loop, in slot order.
+    opposites: Vec<(usize, VarId)>,
     counter: Operand,
     /// The statements at the start of a turn.
     top: Stmts,
@@ -235,6 +238,7 @@ impl<'a> Writer<'a> {
             before: Vec::new(),
             guard: None,
             fill: None,
+            opposites: Vec::new(),
             counter: int(0),
             top: Vec::new(),
             now: FxHashMap::default(),
@@ -278,15 +282,18 @@ impl<'a> Writer<'a> {
     }
 
     fn atom(&mut self, a: Atom) -> Operand {
-        let array = match a {
+        let (op, array) = match a {
             Atom::Counter => unreachable!("the counter has no value in front of the loop"),
             Atom::Start(slot) => return self.turn.start.values[slot].clone(),
             Atom::Var(v) => return self.outer(v),
-            Atom::Size(ArrayId::Fixed(v)) => self.outer(v),
-            Atom::Size(ArrayId::Carried(slot)) => self.turn.start.values[slot].clone(),
+            Atom::Size(ArrayId::Fixed(v)) => (Builtin::ArraySize, self.outer(v)),
+            Atom::Size(ArrayId::Carried(slot)) => {
+                (Builtin::ArraySize, self.turn.start.values[slot].clone())
+            }
+            Atom::Size(ArrayId::Bytes(v)) => (Builtin::BytesSize, self.outer(v)),
         };
         let value = Value::Builtin {
-            op: Builtin::ArraySize,
+            op,
             args: vec![array],
         };
         define(self.f, &mut self.before, "size", INT, value)
@@ -377,7 +384,21 @@ impl<'a> Writer<'a> {
     fn limit(&mut self, l: &Limit) -> Operand {
         let (high, low) = (self.wide_number(&l.high), self.wide_number(&l.low));
         let room = self.early(PrimOp::Sub, PrimTy::I64, high, low);
-        self.early(PrimOp::Add, PrimTy::I64, room, int64(l.extra))
+        let room = self.early(PrimOp::Add, PrimTy::I64, room, int64(l.extra));
+        if l.half {
+            define(
+                self.f,
+                &mut self.before,
+                "half",
+                INT64,
+                Value::Builtin {
+                    op: Builtin::Int64ShiftRight,
+                    args: vec![room, int(1)],
+                },
+            )
+        } else {
+            room
+        }
     }
 
     fn least_of(&mut self, end: Option<Operand>, x: Operand) -> Operand {
@@ -396,10 +417,9 @@ impl<'a> Writer<'a> {
     /// The number at which the loop has to end so that its counter does not become this one. A
     /// counter that is above it already never does.
     fn stop(&mut self, stop: &Poly) -> Operand {
-        let start = self.turn.start.values[self.turn.counter].clone();
-        let n = self.number(stop);
-        let ahead = self.early(PrimOp::Le, PrimTy::I32, start, n.clone());
-        let n = self.wide(n);
+        let start = self.wide(self.turn.counter_start());
+        let n = self.wide_number(stop);
+        let ahead = self.early(PrimOp::Le, PrimTy::I64, start, n.clone());
         let (yes, no) = ((vec![], n), (vec![], int64(self.most())));
         choose(self.f, &mut self.before, "t", INT64, ahead, yes, no)
     }
@@ -407,7 +427,7 @@ impl<'a> Writer<'a> {
     /// Decides in front of the loop how far the new loop can go, and whether it can start.
     pub(super) fn entry(&mut self) -> Entry {
         let (plan, step) = (self.plan, i64::from(self.turn.step));
-        let first = self.wide(self.turn.start.values[self.turn.counter].clone());
+        let first = self.wide(self.turn.counter_start());
         let mut end = None;
         for l in &plan.limits {
             let x = self.limit(l);
@@ -418,8 +438,8 @@ impl<'a> Writer<'a> {
             end = Some(self.least_of(end, x));
         }
         // `high` is at most the largest Int.
-        let capped =
-            (plan.limits.iter()).any(|l| l.low.as_constant() == Some(0) && l.extra <= 1 - step);
+        let capped = (plan.limits.iter())
+            .any(|l| !l.half && l.low.as_constant() == Some(0) && l.extra <= 1 - step);
         let most = int64(self.most());
         let end = match end {
             Some(e) if capped => e,
@@ -434,11 +454,11 @@ impl<'a> Writer<'a> {
     /// Whether every turn that counts from the start up to `hi` can run in the new loop. `known`
     /// is `hi` as the turn knows it.
     pub(super) fn whole(&mut self, hi: Operand, known: Option<&Poly>) -> Operand {
-        let first = self.wide(self.turn.start.values[self.turn.counter].clone());
+        let first = self.wide(self.turn.counter_start());
         let end = self.wide(hi);
         let mut ok = bool(true);
         for l in &self.plan.limits {
-            let same = Some(&l.high) == known && l.low.as_constant() == Some(0);
+            let same = !l.half && Some(&l.high) == known && l.low.as_constant() == Some(0);
             if !(same && l.extra >= 0) {
                 let x = self.limit(l);
                 let enough = self.early(PrimOp::Le, PrimTy::I64, end.clone(), x);
@@ -455,13 +475,20 @@ impl<'a> Writer<'a> {
         for floor in &plan.floors {
             let low = floor.low.as_constant().map(i64::from);
             let min = floor.min.as_constant().map(i64::from);
-            if let (Some(j), Some(low), Some(min)) = (least, low, min)
-                && j + low >= min
+            let max_min = min.unwrap_or(i64::from(i32::MAX));
+            if let (Some(j), Some(low)) = (least, low)
+                && j + low >= max_min + floor.extra
             {
                 continue;
             }
             let (low, min) = (self.wide_number(&floor.low), self.wide_number(&floor.min));
+            let min = self.early(PrimOp::Add, PrimTy::I64, min, int64(floor.extra));
             let sum = self.early(PrimOp::Add, PrimTy::I64, first.clone(), low);
+            if let Operand::Const(Const::Int64(s)) = sum
+                && s >= max_min + floor.extra
+            {
+                continue;
+            }
             let c = self.early(PrimOp::Le, PrimTy::I64, min, sum);
             ok = self.and(ok, c);
         }
@@ -536,11 +563,14 @@ impl<'a> Writer<'a> {
 
     // The loop's variables.
 
-    /// Makes the variables of the new loop: the counter, and then one for each slot that a turn
-    /// changes otherwise.
+    /// Makes the variables of the new loop: the counter, and then one for each `Carried` or
+    /// `Opposite` slot (in slot order).
     pub(super) fn variables(&mut self) -> Vec<VarId> {
         let turn = self.turn;
-        let counter = like(self.f, turn.start.vars[turn.counter]);
+        let counter = match turn.counter {
+            Some(c) => like(self.f, turn.start.vars[c]),
+            None => var(self.f, "k", INT),
+        };
         self.counter = Operand::Var(counter);
         let mut vars = vec![counter];
         for (slot, &old) in turn.start.vars.iter().enumerate() {
@@ -556,6 +586,12 @@ impl<'a> Writer<'a> {
                     self.top = top;
                     self.now.insert(old, o);
                 }
+                Role::Opposite => {
+                    let new = like(self.f, old);
+                    self.now.insert(old, Operand::Var(new));
+                    self.opposites.push((slot, new));
+                    vars.push(new);
+                }
                 Role::Carried => {
                     let new = like(self.f, old);
                     self.now.insert(old, Operand::Var(new));
@@ -569,11 +605,14 @@ impl<'a> Writer<'a> {
     /// What the variable of a slot that moves with the counter holds when the counter is `at`.
     pub(super) fn moved(&mut self, slot: usize, at: Operand, out: &mut Stmts) -> Operand {
         let turn = self.turn;
-        if slot == turn.counter {
+        let Some(c) = turn.counter else {
+            unreachable!("`Role::Steps` only exists with a real counter");
+        };
+        if slot == c {
             return at;
         }
         let of = |slot: usize| turn.start.values[slot].clone();
-        let apart = self.early(PrimOp::Sub, PrimTy::I32, of(slot), of(turn.counter));
+        let apart = self.early(PrimOp::Sub, PrimTy::I32, of(slot), of(c));
         prim(self.f, out, PrimOp::Add, PrimTy::I32, at, apart)
     }
 
@@ -595,7 +634,12 @@ impl<'a> Writer<'a> {
             | Value::Builtin { args, .. }
             | Value::Make { args, .. }
             | Value::Runtime { args, .. }
-            | Value::Tuple(args) => {
+            | Value::Tuple(args)
+            | Value::Call {
+                callee: Callee::Direct(_),
+                args,
+                ..
+            } => {
                 for a in args {
                     *a = self.operand(a);
                 }
@@ -656,7 +700,9 @@ impl<'a> Writer<'a> {
             Sym::Bool(c) => self.plan.truth(c).map(bool),
             Sym::Int(p) if info.ready && *p != Poly::atom(Atom::Var(v)) => Some(self.number(p)),
             Sym::Int(p) if !info.ready => self.position(p),
-            Sym::Array(ArrayId::Fixed(a)) if info.ready && *a != v => Some(self.outer(*a)),
+            Sym::Array(ArrayId::Fixed(a) | ArrayId::Bytes(a)) if info.ready && *a != v => {
+                Some(self.outer(*a))
+            }
             _ => None,
         }
     }
@@ -735,6 +781,51 @@ impl<'a> Writer<'a> {
                 return;
             }
         }
+        if let Value::Builtin {
+            op: Builtin::ArrayGetOr,
+            args,
+        } = value
+            && let (Some(arr), Operand::Var(idx)) = (array_of(self.turn, &args[0]), &args[1])
+            && self.plan.masked_arrays.contains(&(arr, *idx))
+        {
+            let load = Value::Builtin {
+                op: Builtin::ArrayLoadUnchecked,
+                args: vec![self.operand(&args[0]), self.operand(&args[1])],
+            };
+            let dst = dst.map(|d| self.renamed(d));
+            out.push(self.f.stmts.alloc(Stmt::Let {
+                dst,
+                value: load,
+                on_defect: None,
+                on_suspend: None,
+            }));
+            return;
+        }
+        if let Value::Builtin {
+            op: Builtin::BytesGetOr,
+            args,
+        } = value
+            && let Some(b) = bytes_of(self.turn, &args[0])
+            && (matches!(&args[1], Operand::Var(idx) if self.plan.masked_arrays.contains(&(b, *idx)))
+                || poly_of(self.turn, &args[1]).is_some_and(|at| {
+                    at.split_counter()
+                        .is_some_and(|(slope, _)| slope == Poly::constant(1))
+                        && self.plan.find(Some(b), &at).is_some()
+                }))
+        {
+            let load = Value::Builtin {
+                op: Builtin::BytesLoadUnchecked,
+                args: vec![self.operand(&args[0]), self.operand(&args[1])],
+            };
+            let dst = dst.map(|d| self.renamed(d));
+            out.push(self.f.stmts.alloc(Stmt::Let {
+                dst,
+                value: load,
+                on_defect: None,
+                on_suspend: None,
+            }));
+            return;
+        }
         let in_place = self.writes_in_place(value);
         let (own, mut value) = self.value(value);
         out.extend(own);
@@ -777,6 +868,9 @@ impl<'a> Writer<'a> {
         };
         let known = match self.operand(&cond) {
             Operand::Const(Const::Bool(b)) => Some(b),
+            _ if matches!(cond, Operand::Var(c) if self.plan.known_true_vars.contains(&c)) => {
+                Some(true)
+            }
             _ => self.plan.truth(&cond_of(self.turn, &cond)),
         };
         let left = if let Some(b) = known {
@@ -845,9 +939,32 @@ impl<'a> Writer<'a> {
         match t {
             Term::Recur(args) => {
                 let turn = self.turn;
-                let carried = turn.carried().map(|slot| self.operand(&args[slot]));
-                let carried = carried.collect();
-                self.next(carried, out)
+                let step = int(turn.step);
+                let mut next_vals = Vec::new();
+                for slot in turn.loop_vars() {
+                    match turn.roles[slot] {
+                        Role::Carried => next_vals.push(self.operand(&args[slot])),
+                        Role::Opposite => {
+                            let cur = self
+                                .opposites
+                                .iter()
+                                .find(|&&(s, _)| s == slot)
+                                .expect("opposite loop var")
+                                .1;
+                            let dec = prim(
+                                self.f,
+                                out,
+                                PrimOp::Sub,
+                                PrimTy::I32,
+                                Operand::Var(cur),
+                                step.clone(),
+                            );
+                            next_vals.push(dec);
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                self.next(next_vals, out)
             }
             Term::Return(Some(v)) if self.fill.is_some() => {
                 let v = self.operand(v);

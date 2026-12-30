@@ -1,0 +1,90 @@
+# experimental: dyn-handler
+# A `with` that opens a `dyn handler` (`[effect.dyn-handler]`) in a function whose E is a set type
+# parameter: the same function is used with an empty E and with one that is not.
+effect Name {
+  fn name() -> String
+}
+
+effect Names {
+  dyn handler Open(name: String) -> Name
+}
+
+error Bad derive Show
+
+dyn handler Named(name: String) -> Name {
+  provide {
+    release { _ = dbg("release #{name}") }
+    fn name() { name }
+  }
+}
+
+# Its setup opens another one around the `provide`.
+dyn handler Twice(name: String) -> Name {
+  with Named("#{name}#{name}") {
+    provide {
+      fn name() {
+        name
+      }
+    }
+  }
+}
+
+dyn handler Directory() -> Names {
+  provide {
+    dyn handler Open(name) {
+      provide {
+        release { _ = dbg("close #{name}") }
+        fn name() { name }
+      }
+    }
+  }
+}
+
+fn named[A, E, R](body: fn() -> A fails E uses { Name, R }) -> A fails E uses { Io, R } {
+  with Named("a") { body() }
+}
+
+fn twice[A, E, R](body: fn() -> A fails E uses { Name, R }) -> A fails E uses { Io, R } {
+  with Twice("b") { body() }
+}
+
+fn opened[A, E, R](body: fn() -> A fails E uses { Name, R }) -> A fails E uses { Io, Names, R } {
+  with Names.Open("c") { body() }
+}
+
+# The function adds a failure of its own, so its E is never empty.
+fn or_bad[A, E, R](body: fn() -> A fails E uses { Name, R }) -> A fails Bad | E uses { Io, R } {
+  with Named("d") {
+    value = body()
+    name <- Name
+    if name.name() == "" { fail Bad }
+    value
+  }
+}
+
+fn length(fails: Bool) -> Int fails Bad uses { Name } {
+  name <- Name
+  if fails { fail Bad }
+  name.name().length()
+}
+
+fn show() -> String uses { Name } {
+  name <- Name
+  name.name()
+}
+
+fn main() {
+  _ = dbg(named(show))
+  _ = dbg(named(|| length(False)) escape { Bad -> 0 })
+  _ = dbg(named(|| length(True)) escape { Bad -> 0 })
+  _ = dbg(twice(show))
+  _ = dbg(twice(|| length(True)) escape { Bad -> 0 })
+  _ = dbg(or_bad(show) escape { Bad -> "bad" })
+  _ = dbg(or_bad(|| length(True)) escape { Bad -> 0 })
+  with Directory() {
+    _ = dbg(opened(show))
+    opened(|| { _ = show() })
+    _ = dbg(opened(|| length(False)) escape { Bad -> 0 })
+    _ = dbg(opened(|| length(True)) escape { Bad -> 0 })
+  }
+}

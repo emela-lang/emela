@@ -1,0 +1,18 @@
+---
+source: crates/emela-fmt/tests/format.rs
+expression: "check(&name, &src, 100)"
+input_file: crates/emela-fmt/test_data/comments_after_separators.emel
+---
+enum Signal {
+  Wait
+  ## allowed to cross
+  Go
+}
+
+fn signal() -> Signal { Go }
+
+@external(js, "./source.mjs", "today")
+fn today() -> Int
+  uses {
+    ProcessHost # calendar
+  }

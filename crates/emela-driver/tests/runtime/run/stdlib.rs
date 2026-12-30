@@ -592,6 +592,49 @@ fn main() {
 }
 
 #[test]
+fn int_and_int64_have_min_and_max_constants() {
+    // #683: `[lex.literal]` says core provides a constant such as `Int.MIN` for the least
+    // Int, which cannot be written as a literal. Like other core constants, they are
+    // imported by name.
+    let output = run_source(
+        "int-min-max",
+        r##"import Std.Console.{Console, SystemConsole}
+import Int.{MAX, MIN}
+
+fn main() {
+  with SystemConsole {
+    c <- Console
+    c.print_line(Int.to_string(MIN))
+    c.print_line(Int.to_string(MAX))
+  }
+}
+"##,
+    );
+    assert_eq!(
+        (output.code, text(&output.stdout), text(&output.stderr)),
+        (0, "-2147483648\n2147483647\n", "")
+    );
+    let output = run_source(
+        "int64-min-max",
+        r##"import Std.Console.{Console, SystemConsole}
+import Int64.{MAX, MIN}
+
+fn main() {
+  with SystemConsole {
+    c <- Console
+    c.print_line(Int64.to_string(MIN))
+    c.print_line(Int64.to_string(MAX))
+  }
+}
+"##,
+    );
+    assert_eq!(
+        (output.code, text(&output.stdout), text(&output.stderr)),
+        (0, "-9223372036854775808\n9223372036854775807\n", "")
+    );
+}
+
+#[test]
 fn test_http_answers_from_the_test_server() {
     // The bundled TestHttp decides responses by passing the request and its attempt number (from
     // 0) to the respond of State[TestServer]; `None` becomes ConnectionFailed. Sent requests are

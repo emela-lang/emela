@@ -3,7 +3,7 @@
 
 use emela_resolve::hir::{
     DefId, DefKind, ExprId, ExprKind, Item, LayerMember, MemberKind, Program, Res, Span,
-    SupplyArgs, WithItem,
+    SupplyArgs, ThroughAlias, WithItem,
 };
 use smol_str::SmolStr;
 
@@ -72,7 +72,7 @@ impl BodyInfer<'_> {
             .enumerate()
             .map(|(i, item)| {
                 cap_rows.push(Vec::new());
-                if let Some((f, member)) = self.infer_member_item(item) {
+                if let Some((mut f, member)) = self.infer_member_item(item) {
                     let ret = f.ret.clone();
                     // The left of `by` takes no arguments.
                     if item.by.is_some() {
@@ -144,7 +144,13 @@ impl BodyInfer<'_> {
                         self.set_local(local, ty);
                         self.member_bound.insert(local);
                     }
+                    if let Some(alias) = &item.through_alias {
+                        self.unify_alias_args(alias, &f.uses, item.supplier_span());
+                    }
                     self.record_member(expr, i, item, member, &f);
+                    if let Some(alias) = &item.through_alias {
+                        f.uses = self.through_alias_uses(alias, &f.uses);
+                    }
                     opened.push((i, f));
                     return args;
                 }
@@ -221,17 +227,58 @@ impl BodyInfer<'_> {
         }
     }
 
+    /// Gives the effect in `uses`, the R of opening a handler member by the name of its effect, the
+    /// type arguments of the alias that the member is written through. The alias itself is checked
+    /// where it is declared.
+    fn unify_alias_args(&mut self, alias: &ThroughAlias, uses: &Row, span: Span) {
+        let reported = self.diags.len();
+        let written = if alias.ty_args.is_empty() {
+            Some(self.effect_tag_omitted(alias.effect))
+        } else {
+            self.effect_tag_written(alias.effect, &alias.ty_args, span)
+        };
+        self.diags.truncate(reported);
+        let opened = uses.effect_tags().next().cloned();
+        if let (Some(written), Some(opened)) = (written, opened) {
+            self.ctx.same_tag(&written, &opened);
+        }
+    }
+
+    /// `uses` with the effect as a name of its own ([`CapId::Named`]) that `alias` provides: a
+    /// `with` that provides the effect by name removes it, and what is left of it in the R of a
+    /// body tells that this item would use the effect by name there
+    /// ([`Self::check_through_aliases`]). E4404 reports the item, so E4301 does not.
+    fn through_alias_uses(&mut self, alias: &ThroughAlias, uses: &Row) -> Row {
+        self.through_aliases.push(alias.alias);
+        Row::from_elems(uses.elems().iter().map(|e| match e {
+            RowElem::Tag(tag) => RowElem::Cap(CapElem {
+                id: CapId::Named {
+                    provider: alias.alias,
+                    effect: tag.def,
+                },
+                name: self.program.defs[tag.def].name.clone(),
+                tag: tag.clone(),
+            }),
+            e => e.clone(),
+        }))
+    }
+
     /// An item `x = E` or `x = L`, where `effect` is E or L (`[effect.with]`). E is written as in
     /// `use E`: with its type arguments, which only Tasks and Spawn may omit (`[task.group]`,
     /// `[task.background]`); the others are E4008, whose help also names opening the built-in
-    /// handler with the name of the effect. An effect that only the host provides is E4402.
+    /// handler with the name of the effect. An effect that only the host provides is E4402, unless
+    /// the item stands for an effect alias written as an argument (`[effect.use]`), which is
+    /// reported where it is declared (`check/host_use.rs`).
     fn bound_provider_inst(&mut self, item: &WithItem, effect: DefId) -> items::ItemInst {
         let program = self.program;
+        let is_written = program.alias_argument(std::slice::from_ref(item)).is_none();
         if program.is_provided_by_host(effect) {
-            self.diags.push(Diagnostic {
-                span: Some(item.span),
-                kind: DiagnosticKind::use_host_effect(program, effect, true),
-            });
+            if is_written {
+                self.diags.push(Diagnostic {
+                    span: Some(item.span),
+                    kind: DiagnosticKind::use_host_effect(program, effect, true),
+                });
+            }
             return items::ItemInst::default();
         }
         let reported = self.diags.len();
@@ -240,7 +287,7 @@ impl BodyInfer<'_> {
         } else {
             self.effect_tag_written(effect, &item.ty_args, item.span)
         };
-        if let Some(handler) = program.twin_handler(effect) {
+        if let Some(handler) = program.twin_handler(effect).filter(|_| is_written) {
             for d in &mut self.diags[reported..] {
                 if let DiagnosticKind::MissingEffectTypeArgs { open, .. } = &mut d.kind {
                     *open = Some(item_with_params(program, handler));

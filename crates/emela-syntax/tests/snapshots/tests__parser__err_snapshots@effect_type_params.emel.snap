@@ -81,6 +81,7 @@ ROOT@0..89
       NEWLINE_CONT@86..87 "\n"
       R_BRACE@87..88 "}"
   NEWLINE@88..89 "\n"
+error[E1101]@13..14: expected type parameter name
 error[E1101]@46..47: expected type name
 error[E1101]@61..63: expected `]`
 error[E1101]@61..63: expected `{`

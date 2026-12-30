@@ -28,6 +28,9 @@ pub const ENSURE: &str = "ensure";
 /// The experimental feature of dynamic handlers (`[intro.experimental]`, `[effect.dyn-handler]`).
 pub const DYN_HANDLER: &str = "dyn-handler";
 
+/// The experimental feature of the statement `scoped with` (`[intro.experimental]`, `[fn.block]`).
+pub const SCOPED_WITH: &str = "scoped-with";
+
 /// The experimental feature of `.emelx` files (`[intro.experimental]`, `[fn.markup]`).
 pub const MARKUP: &str = "markup";
 
@@ -51,6 +54,9 @@ pub struct SyntaxFeatures {
     /// [`DYN_HANDLER`]: `provide` is a reserved word (`[kw.reserved]`). Without it, `provide` is a
     /// name, and a `dyn handler`, a `provide { ... }` and a static `handler` member are E1109.
     pub dyn_handler: bool,
+    /// [`SCOPED_WITH`]: a statement can be a `scoped with`. Without it, one is E1109. The nodes are
+    /// the same either way.
+    pub scoped_with: bool,
     /// [`MARKUP`]: the source is that of a `.emelx` file. A project that does not enable the
     /// feature has no such file (`[module.name]`), so this does not say whether it does.
     pub markup: bool,
@@ -62,6 +68,7 @@ impl SyntaxFeatures {
         SyntaxFeatures {
             ensure: is_enabled(ENSURE),
             dyn_handler: is_enabled(DYN_HANDLER),
+            scoped_with: is_enabled(SCOPED_WITH),
             markup: false,
         }
     }

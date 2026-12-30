@@ -47,7 +47,7 @@ error[E2101]: cannot find value `a` in this scope
 ────╯
    = help: the items of a `with` are evaluated outside it: bind `a` in an outer `with`
 
-error[E4404]: `a` is an effect alias, not a value: only `a.op(...)` and `a.op` can be written
+error[E4404]: `a` is an effect alias, not a value: only `a.op(...)`, `a.op` and an argument `f(a)` can be written
     ╭─[ main.emel:62:15 ]
     │
  62 │   with Log by a { log() }

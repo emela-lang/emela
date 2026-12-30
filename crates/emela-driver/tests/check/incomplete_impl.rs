@@ -63,6 +63,30 @@ fn complete_and_default_only_impls_are_valid() {
     );
 }
 
+/// The built-in traits have no source trait functions, but their methods are still required:
+/// an empty `impl ... : Ord` is E3301 missing `compare` (#1647).
+#[test]
+fn builtin_trait_methods_are_required() {
+    let analysis = checked("type Key(value: Int) derive Eq\nimpl Key: Ord {}\n", &[]);
+    assert_eq!(analysis.error_count(), 1, "{analysis:?}");
+    let diagnostic = &analysis.diagnostics[0];
+    assert_eq!(diagnostic.code, Some(code::INCOMPLETE_IMPL));
+    assert_eq!(
+        diagnostic.message,
+        "incomplete impl: missing methods `compare`"
+    );
+
+    let analysis = checked(
+        "type Key(value: Int)\nimpl Key: Eq {}\nimpl Key: Show { fn show(self) { \"k\" } }\n",
+        &[],
+    );
+    assert_eq!(analysis.error_count(), 1, "{analysis:?}");
+    assert_eq!(
+        analysis.diagnostics[0].message,
+        "incomplete impl: missing methods `eq`"
+    );
+}
+
 #[test]
 fn derives_and_builtin_implementations_do_not_require_source_methods() {
     let analysis = checked(

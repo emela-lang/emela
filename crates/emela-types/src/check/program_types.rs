@@ -93,6 +93,10 @@ pub struct ProgramTypes {
     /// Lowering marks these and no others as suspending, since E4303 lets the body of an fn
     /// operation open every other handler.
     pub waiting_parts: rustc_hash::FxHashSet<(DefId, bool)>,
+    /// The references to effect aliases through which a handler member is opened (E4404), in a body
+    /// that cannot use the effect by name but where a `with` provides it to that item
+    /// (`[effect.dyn-handler]`): opening the member through the effect is allowed there.
+    pub by_name: Vec<emela_resolve::hir::Span>,
     /// The E of a handler's init, which goes into the E of `with` (spec 9.4). Only for inferred
     /// handlers.
     pub handler_fails: ArenaMap<DefId, Row>,

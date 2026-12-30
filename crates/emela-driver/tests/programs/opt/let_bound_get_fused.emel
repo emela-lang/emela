@@ -1,0 +1,69 @@
+# A mutation pair: these are the let-bound forms the Option fusions take as input after
+# forwarding, a `match` and an `Option.or` on a name bound to `Array.get` or `Bytes.get`.
+# `let_bound_get_expanded.emel` is the same program with each read written nested in its
+# consumer. Both must print the same, including the `dbg` evaluations in the index and
+# default positions and the out-of-range reads.
+
+import Std.Array.{Array}
+import Std.Bytes.{Bytes}
+
+fn array_match(a: Array[Int], i: Int) -> Int {
+  t = Array.get(a, i)
+  t match {
+    Some(x) -> x
+    None -> -1
+  }
+}
+
+fn array_or(a: Array[Int], i: Int, d: Int) -> Int {
+  t = Array.get(a, i)
+  Option.or(t, d)
+}
+
+fn nested(a: Array[Int], i: Int) -> Int {
+  t = Array.get(a, i)
+  t match {
+    Some(x) -> Array.get(a, i + 1) match {
+      Some(y) -> x + y
+      None -> x
+    }
+    None -> -1
+  }
+}
+
+fn effectful(a: Array[Int], i: Int) -> Int {
+  t = Array.get(a, dbg(i))
+  Option.or(t, dbg(9))
+}
+
+fn byte_match(b: Bytes, i: Int) -> Int {
+  t = Bytes.get(b, i)
+  t match {
+    Some(x) -> x
+    None -> -1
+  }
+}
+
+fn byte_or(b: Bytes, i: Int, d: Int) -> Int {
+  t = Bytes.get(b, i)
+  Option.or(t, d)
+}
+
+fn main() {
+  a = Array.from_list([10, 20, 30])
+  b = Bytes.encode_utf8("ab")
+  dbg(array_match(a, 1))
+  dbg(array_match(a, 3))
+  dbg(array_match(a, -1))
+  dbg(array_or(a, 0, -1))
+  dbg(array_or(a, 9, -1))
+  dbg(nested(a, 0))
+  dbg(nested(a, 2))
+  dbg(nested(a, 3))
+  dbg(effectful(a, 2))
+  dbg(effectful(a, 5))
+  dbg(byte_match(b, 1))
+  dbg(byte_match(b, 2))
+  dbg(byte_match(b, -1))
+  dbg(byte_or(b, 9, -1))
+}

@@ -711,3 +711,217 @@ handler Misnamed(inner: use ReadFile): ReadFile {
 "#
     ));
 }
+
+/// `src` after the declarations that the tests of groups with an unknown R share, and the
+/// initialization order of each `with` of it, in source order. `src` has no mistake.
+fn unknown_task_orders(src: &str) -> Vec<String> {
+    const DECLS: &str = r#"
+import Std.Generator.{Generator, Yield}
+import Std.Task.{Spawn, Tasks}
+
+effect Logger {
+  fn info(msg: String) -> ()
+}
+
+effect Audit of Logger
+
+effect Clock {
+  fn now() -> Int
+}
+
+effect Kick {
+  fn kick() -> ()
+}
+
+handler Quiet: Logger {
+  fn info(_) { () }
+}
+
+handler Fixed: Clock {
+  fn now() { 0 }
+}
+
+handler Stamped: Logger {
+  fn info(_) {
+    clock <- Clock
+    _ = clock.now()
+    ()
+  }
+}
+
+handler TaskKick: Kick {
+  fn kick() {
+    tasks <- Tasks[{}, {}]
+    _ = tasks.start(|| ())
+    ()
+  }
+}
+
+handler SpawnKick: Kick {
+  fn kick() {
+    spawn <- Spawn[{}, {}]
+    spawn.start(|| ())
+  }
+}
+
+layer Both {
+  Stamped
+  Fixed
+}
+"#;
+    let out = render_handlers(&format!("{DECLS}{src}"));
+    let diagnostics: Vec<&str> = out
+        .lines()
+        .filter(|l| l.starts_with('`') || l.starts_with("resolve:"))
+        .collect();
+    assert_eq!(diagnostics, Vec::<&str>::new(), "{src}");
+    out.lines()
+        .filter(|l| l.starts_with("with "))
+        .filter_map(|l| Some(l.split_once(": init ")?.1.to_owned()))
+        .collect()
+}
+
+/// The tasks of a group or a background may have an R that the function does not know: that of a
+/// function type without a uses clause, or a set parameter. Every item without a name of the same
+/// with provides its effects to them wherever it is written (`[task.group]`,
+/// `[task.background]`), so the group is initialized after all of them and released before them
+/// (`[dyn.with]`, issue #1698).
+#[test]
+fn a_group_whose_tasks_have_an_unknown_requirement_follows_the_items_without_a_name() {
+    let one = |items: &str, start: &str| {
+        let of = |head: &str| {
+            let found = unknown_task_orders(&format!(
+                "{head} {{\n  with {items} {{\n    {start}\n    ()\n  }}\n}}\n"
+            ));
+            assert_eq!(found.len(), 1, "{found:?}");
+            found[0].clone()
+        };
+        let hidden = of("fn go(job: fn() -> () fails {})");
+        let param = of("fn go[R](job: fn() -> () fails {} uses { R })");
+        assert_eq!(hidden, param, "{items}");
+        hidden
+    };
+    let tasks = |items: &str| one(items, "t.start(job).join()");
+    let background = |items: &str| one(items, "b.start(job)");
+    const B: &str = "b = Task.Background(on_failure: |_| ())";
+
+    assert_eq!(tasks("t = Tasks(), Quiet"), "[Quiet, Tasks]");
+    assert_eq!(tasks("Quiet, t = Tasks()"), "[Quiet, Tasks]");
+    assert_eq!(background(&format!("{B}, Quiet")), "[Quiet, Background]");
+    assert_eq!(background(&format!("Quiet, {B}")), "[Quiet, Background]");
+    // The requirements of the items keep their order among them.
+    assert_eq!(
+        tasks("t = Tasks(), Stamped, Fixed"),
+        "[Fixed, Stamped, Tasks]"
+    );
+    assert_eq!(tasks("t = Tasks(), Both()"), "[Fixed, Stamped, Tasks]");
+    assert_eq!(
+        one(
+            "t = Tasks(), Audit by Quiet",
+            "t.start(job).join()\n    audit <- Audit\n    audit.info(\"a\")"
+        ),
+        "[Audit by Quiet, Tasks]"
+    );
+    // A named item provides nothing by name: the written order is kept.
+    assert_eq!(tasks("t = Tasks(), q = Quiet"), "[Tasks, Quiet]");
+    assert_eq!(tasks("q = Quiet, t = Tasks()"), "[Quiet, Tasks]");
+    assert_eq!(
+        tasks("q = Quiet, t = Tasks(), Fixed"),
+        "[Quiet, Fixed, Tasks]"
+    );
+    // The function that on_failure calls is in the R of the tasks too.
+    assert_eq!(
+        one(
+            "b = Task.Background(on_failure: |_| job()), Quiet",
+            "b.start(|| ())"
+        ),
+        "[Quiet, Background]"
+    );
+}
+
+/// Where the R of the tasks is known, the group waits only for the items that it needs.
+#[test]
+fn a_group_whose_tasks_have_a_known_requirement_follows_only_what_they_need() {
+    assert_eq!(
+        unknown_task_orders(
+            r#"
+fn go(job: fn() -> () uses { Clock }) {
+  with t = Tasks(), Fixed, Quiet { t.start(job).join() }
+}
+
+fn none() {
+  with t = Tasks(), Quiet { t.start(|| ()).join() }
+}
+"#
+        ),
+        ["[Fixed, Tasks, Quiet]", "[Tasks, Quiet]"]
+    );
+}
+
+/// An unknown R is not a requirement on an effect that an item provides, so it makes no cycle
+/// (E4101). An item that requires the group is initialized after it, and of two groups that each
+/// have tasks with an unknown R, the one written first is initialized first.
+#[test]
+fn an_unknown_requirement_of_tasks_is_not_a_cycle() {
+    assert_eq!(
+        unknown_task_orders(
+            r#"
+fn requires_the_group(job: fn() -> () fails {}) {
+  with TaskKick, Tasks(), Quiet {
+    tasks <- Tasks
+    kick <- Kick
+    kick.kick()
+    tasks.start(job).join()
+  }
+}
+
+fn requires_the_background(job: fn() -> () fails {}) {
+  with Task.Background(on_failure: |_| ()), SpawnKick, Quiet {
+    spawn <- Spawn
+    kick <- Kick
+    kick.kick()
+    spawn.start(job)
+  }
+}
+
+fn two(job: fn() -> () fails {}) {
+  with Tasks(), Task.Background(on_failure: |_| ()), Quiet {
+    tasks <- Tasks
+    spawn <- Spawn
+    spawn.start(job)
+    tasks.start(job).join()
+  }
+}
+"#
+        ),
+        [
+            "[Quiet, Tasks, TaskKick]",
+            "[Quiet, Background, SpawnKick]",
+            "[Quiet, Tasks, Background]",
+        ]
+    );
+}
+
+/// The R of the body of a generator is the requirements of the handler
+/// (`[api.std.generator]`), and may be unknown as that of the tasks of a group.
+#[test]
+fn a_generator_whose_body_has_an_unknown_requirement_follows_the_items_without_a_name() {
+    assert_eq!(
+        unknown_task_orders(
+            r#"
+fn emit(out: use Yield[Int, ()], job: fn() -> () fails {}) {
+  job()
+  out.yield(1)
+}
+
+fn go(job: fn() -> () fails {}) {
+  with g = Generator(|out, _: ()| emit(out, job)), Quiet {
+    _ = g.next(())
+    ()
+  }
+}
+"#
+        ),
+        ["[Quiet, Generator]"]
+    );
+}

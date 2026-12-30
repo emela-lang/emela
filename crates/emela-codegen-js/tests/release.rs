@@ -215,6 +215,7 @@ fn external(
                 target: "js".into(),
                 host: HostRef::Global(path.into()),
             }],
+            pure: false,
         },
     );
     m.functions[f].suspends = suspends;

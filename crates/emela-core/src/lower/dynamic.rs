@@ -26,7 +26,8 @@
 //! Its operation takes a rest that may fail and returns `()`: the value of the rest is passed in a
 //! cell of the opening `with`, since an operation has one type for all of its calls. A member that
 //! is not `suspend` has two operations, for a rest that may suspend and one that does not. A
-//! `suspend dyn handler` has only the first.
+//! `suspend dyn handler` has only the first, and where nothing in the program may suspend, the
+//! others have only the second.
 //!
 //! # `provide`
 //!
@@ -108,7 +109,17 @@ pub(super) struct DynItem {
     /// The arguments of its parameters.
     pub(super) args: Vec<Expr>,
     /// Whether the `with` may fail, which includes the setup and the rest.
-    pub(super) fails: bool,
+    pub(super) fails: WithFails,
+}
+
+/// Whether a `with` that opens a `dyn handler` may fail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WithFails {
+    No,
+    Yes,
+    /// Its E has only set type parameters, so an instantiation of the enclosing definition may
+    /// never fail.
+    IfInstantiated,
 }
 
 /// What a [`DynItem`] opens.
@@ -560,7 +571,7 @@ impl Lowerer<'_> {
         let takes = self.module.locals[item.local].ty;
         let mut marks = RestMarks {
             suspends: self.rest_suspends(&rest),
-            fails: item.fails,
+            fails: item.fails != WithFails::No,
         };
         let mut args = item.args;
         let (member, provider, effect, op) = match item.opened {
@@ -570,8 +581,13 @@ impl Lowerer<'_> {
                 args.extend(ev);
                 let mut ty_args = ty_args;
                 ty_args.push(ret);
-                let call = super::direct_marked(&self.module, f, args, item.fails);
-                return generic_call(call, &ty_args);
+                let call = super::direct_marked(&self.module, f, args, marks.fails);
+                let call = generic_call(call, &ty_args);
+                // The copy for a rest that does not fail is not marked as failing by the rest.
+                return match item.fails {
+                    WithFails::No => call,
+                    fails => self.caught(call, fails),
+                };
             }
             Opened::Member {
                 member,
@@ -700,19 +716,26 @@ impl Lowerer<'_> {
         }
     }
 
-    /// `open`, a call of a member's operation, which may fail by its type. If the `with` cannot
+    /// `open`, a call that opens a `dyn handler` and may fail by its type. If the `with` cannot
     /// fail, no failure comes out of it, which the IR has to be told.
-    fn caught(&self, open: Expr, fails: bool) -> Expr {
-        if fails {
-            return open;
-        }
-        Expr::Escape {
-            body: Box::new(open),
-            arms: vec![Arm {
+    ///
+    /// Whether it can is not known when its E is a set type parameter: the copy of the `dyn
+    /// handler` and the operation of a member are marked as failing in every instantiation, while
+    /// the enclosing function is not in one with an empty E. An `Escape` without arms passes a
+    /// failure on where the instantiation can fail, and says that none arrives where it cannot.
+    fn caught(&self, open: Expr, fails: WithFails) -> Expr {
+        let arms = match fails {
+            WithFails::Yes => return open,
+            WithFails::IfInstantiated => Vec::new(),
+            WithFails::No => vec![Arm {
                 pat: Pat::Wild,
                 guard: None,
                 body: no_value(),
             }],
+        };
+        Expr::Escape {
+            body: Box::new(open),
+            arms,
         }
     }
 

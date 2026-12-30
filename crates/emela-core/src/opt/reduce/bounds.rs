@@ -147,10 +147,112 @@ pub(in crate::opt) fn bounds(m: &mut Module) -> RuleStats {
             inductions: &inductions,
         };
         let mut env = Env::new();
-        context.explore(&mut body, &mut env, &mut applied, &mut deopt);
+        for &param in &m.functions[id].params {
+            env.set(param, Interval::Top);
+        }
+        let mut sym = SymEnv::default();
+        context.explore(&mut body, &mut env, &mut sym, &mut applied, &mut deopt);
         m.functions[id].body = body;
     }
     RuleStats { applied, deopt }
+}
+
+/// Path-sensitive symbolic size facts: which locals hold `Array.size(a)` and which indices are
+/// already proved strictly less than `Array.size(a)`.
+#[derive(Clone, Default)]
+struct SymEnv {
+    size_of: FxHashMap<Local, Local>,
+    lt_size: FxHashSet<(Local, Local)>,
+    lit_lt_size: FxHashSet<(i32, Local)>,
+}
+
+impl SymEnv {
+    fn array_of_size(&self, e: &Expr) -> Option<Local> {
+        match e {
+            Expr::Builtin {
+                op: Builtin::ArraySize,
+                args,
+                ..
+            } => match args.as_slice() {
+                [Expr::Var(arr)] => Some(*arr),
+                _ => None,
+            },
+            Expr::Var(v) => self.size_of.get(v).copied(),
+            _ => None,
+        }
+    }
+
+    fn record_lt(&mut self, idx: &Expr, arr: Local) {
+        match idx {
+            Expr::Var(v) => {
+                self.lt_size.insert((*v, arr));
+            }
+            Expr::Lit(Lit::Int(k)) => {
+                self.lit_lt_size.insert((*k, arr));
+            }
+            _ => {}
+        }
+    }
+
+    fn is_lt_size(&self, idx: &Expr, arr: Local) -> bool {
+        match idx {
+            Expr::Var(v) => self.lt_size.contains(&(*v, arr)),
+            Expr::Lit(Lit::Int(k)) => self.lit_lt_size.contains(&(*k, arr)),
+            _ => false,
+        }
+    }
+
+    fn record_let(&mut self, var: Local, value: &Expr) {
+        if let Some(arr) = self.array_of_size(value) {
+            self.size_of.insert(var, arr);
+        }
+        if let Expr::Var(src) = value {
+            let extra: Vec<Local> = self
+                .lt_size
+                .iter()
+                .filter_map(|&(v, a)| (v == *src).then_some(a))
+                .collect();
+            for arr in extra {
+                self.lt_size.insert((var, arr));
+            }
+        }
+    }
+
+    fn narrow(&mut self, cond: &Expr, truth: bool) {
+        match cond {
+            Expr::Binary {
+                op: BinOp::And,
+                ty: OpTy::Bool,
+                lhs,
+                rhs,
+            } if truth => {
+                self.narrow(lhs, true);
+                self.narrow(rhs, true);
+            }
+            Expr::Binary {
+                op,
+                ty: OpTy::Int,
+                lhs,
+                rhs,
+            } => {
+                let op = if truth { *op } else { negate(*op) };
+                match op {
+                    BinOp::Lt => {
+                        if let Some(arr) = self.array_of_size(rhs) {
+                            self.record_lt(lhs, arr);
+                        }
+                    }
+                    BinOp::Gt => {
+                        if let Some(arr) = self.array_of_size(lhs) {
+                            self.record_lt(rhs, arr);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The facts one function's walk needs.
@@ -164,94 +266,141 @@ struct Context<'a> {
 
 impl Context<'_> {
     /// Walks `e` with `env`, rewrites the sites it can prove, and counts both.
-    fn explore(&self, e: &mut Expr, env: &mut Env, applied: &mut u32, deopt: &mut u32) {
+    fn explore(
+        &self,
+        e: &mut Expr,
+        env: &mut Env,
+        sym: &mut SymEnv,
+        applied: &mut u32,
+        deopt: &mut u32,
+    ) {
         match e {
-            Expr::Let { var, value, body } => {
+            Expr::Let { .. } => {
+                // Walk linear `Let` chains iteratively so deeply nested blocks (e.g. generated
+                // test tables) use O(1) stack frames and one `Env`/`SymEnv` snapshot instead of
+                // O(depth) stack frames and O(depth^2) clones.
                 let base = env.clone();
-                self.explore(value, env, applied, deopt);
-                let interval = ranges::of_expr(self.m, value, env);
-                env.set(*var, interval);
-                self.explore(body, env, applied, deopt);
+                let base_sym = sym.clone();
+                let mut cur = e;
+                while let Expr::Let { var, value, body } = cur {
+                    self.explore(value, env, sym, applied, deopt);
+                    let interval = ranges::of_expr(self.m, value, env);
+                    env.set(*var, interval);
+                    sym.record_let(*var, value);
+                    cur = body;
+                }
+                self.explore(cur, env, sym, applied, deopt);
                 *env = base;
+                *sym = base_sym;
             }
             Expr::If { .. } => {
-                if self.rewrite_if(e, env, applied, deopt) {
+                if self.rewrite_if(e, env, sym, applied, deopt) {
                     return;
                 }
                 let Expr::If { cond, then, else_ } = e else {
                     unreachable!("the match is on an `if`")
                 };
-                self.explore(cond, env, applied, deopt);
+                self.explore(cond, env, sym, applied, deopt);
                 let base = env.clone();
-                self.narrow(cond, true, env);
-                self.explore(then, env, applied, deopt);
+                let base_sym = sym.clone();
+                self.narrow(cond, true, env, sym);
+                sym.narrow(cond, true);
+                self.explore(then, env, sym, applied, deopt);
                 *env = base.clone();
-                self.narrow(cond, false, env);
-                self.explore(else_, env, applied, deopt);
+                *sym = base_sym.clone();
+                self.narrow(cond, false, env, sym);
+                sym.narrow(cond, false);
+                self.explore(else_, env, sym, applied, deopt);
                 *env = base;
+                *sym = base_sym;
             }
             Expr::Match { scrutinee, arms } => {
                 let base = env.clone();
-                self.explore(scrutinee, env, applied, deopt);
+                let base_sym = sym.clone();
+                self.explore(scrutinee, env, sym, applied, deopt);
                 for arm in arms {
                     *env = base.clone();
+                    *sym = base_sym.clone();
                     self.bind_pattern(&arm.pat, env);
                     if let Some(guard) = &mut arm.guard {
-                        self.explore(guard, env, applied, deopt);
+                        self.explore(guard, env, sym, applied, deopt);
                     }
-                    self.explore(&mut arm.body, env, applied, deopt);
+                    self.explore(&mut arm.body, env, sym, applied, deopt);
                 }
                 *env = base;
+                *sym = base_sym;
             }
             Expr::Escape { body, arms } => {
                 let base = env.clone();
-                self.explore(body, env, applied, deopt);
+                let base_sym = sym.clone();
+                self.explore(body, env, sym, applied, deopt);
                 for arm in arms {
                     *env = base.clone();
+                    *sym = base_sym.clone();
                     self.bind_pattern(&arm.pat, env);
                     if let Some(guard) = &mut arm.guard {
-                        self.explore(guard, env, applied, deopt);
+                        self.explore(guard, env, sym, applied, deopt);
                     }
-                    self.explore(&mut arm.body, env, applied, deopt);
+                    self.explore(&mut arm.body, env, sym, applied, deopt);
                 }
                 *env = base;
+                *sym = base_sym;
             }
             Expr::Loop { vars, inits, body } => {
                 let base = env.clone();
-                for init in inits {
-                    self.explore(init, env, applied, deopt);
+                let base_sym = sym.clone();
+                for init in inits.iter_mut() {
+                    self.explore(init, env, sym, applied, deopt);
                 }
-                for &var in vars.iter() {
-                    env.set(var, self.loop_interval(var));
+                let init_intervals: Vec<Interval> = inits
+                    .iter()
+                    .map(|init| ranges::of_expr(self.m, init, env))
+                    .collect();
+                for (slot, &var) in vars.iter().enumerate() {
+                    let mut iv = self.loop_interval(var);
+                    if matches!(iv, Interval::Top)
+                        && self.m.locals[var].ty == crate::ir::TypeId::INT
+                        && init_intervals[slot].lo().is_some_and(|lo| lo >= 0)
+                        && is_nonneg_unit_step_loop_var(var, slot, body)
+                    {
+                        iv = Interval::range(0, i32::MAX as i128);
+                    }
+                    env.set(var, iv);
                 }
-                self.explore(body, env, applied, deopt);
+                self.explore(body, env, sym, applied, deopt);
                 *env = base;
+                *sym = base_sym;
             }
             Expr::Lambda { params, body, .. } => {
                 let base = env.clone();
+                let base_sym = sym.clone();
                 for &param in params.iter() {
                     env.set(param, Interval::Top);
                 }
-                self.explore(body, env, applied, deopt);
+                self.explore(body, env, sym, applied, deopt);
                 *env = base;
+                *sym = base_sym;
             }
             Expr::With { binds, body } => {
                 let base = env.clone();
+                let base_sym = sym.clone();
                 for bind in binds {
-                    self.explore(&mut bind.value, env, applied, deopt);
+                    self.explore(&mut bind.value, env, sym, applied, deopt);
                     let interval = ranges::of_expr(self.m, &bind.value, env);
                     env.set(bind.var, interval);
+                    sym.record_let(bind.var, &bind.value);
                     if let Some(release) = &mut bind.release {
-                        self.explore(&mut release.body, env, applied, deopt);
+                        self.explore(&mut release.body, env, sym, applied, deopt);
                     }
                 }
-                self.explore(body, env, applied, deopt);
+                self.explore(body, env, sym, applied, deopt);
                 *env = base;
+                *sym = base_sym;
             }
             // No other constructor binds a local. Its children are evaluated with the current
             // environment, and a child that does not bind cannot narrow what its siblings see.
             _ => crate::tail::for_each_child_mut(e, &mut |child| {
-                self.explore(child, env, applied, deopt);
+                self.explore(child, env, sym, applied, deopt);
             }),
         }
     }
@@ -259,7 +408,14 @@ impl Context<'_> {
     /// Rewrites the `if` at `e` when it is a provable bounds test, and returns whether it did.
     ///
     /// On a deopt the site is counted here and `e` is left for the caller to walk normally.
-    fn rewrite_if(&self, e: &mut Expr, env: &mut Env, applied: &mut u32, deopt: &mut u32) -> bool {
+    fn rewrite_if(
+        &self,
+        e: &mut Expr,
+        env: &mut Env,
+        sym: &mut SymEnv,
+        applied: &mut u32,
+        deopt: &mut u32,
+    ) -> bool {
         // The proof only borrows the expression; the condition is copied before the `if` is
         // replaced, so the replacement does not hold a borrow of what it overwrites.
         let (index, array, cond) = {
@@ -271,10 +427,12 @@ impl Context<'_> {
             };
             (index, array, (**cond).clone())
         };
-        let provable = self
+        let interval = ranges::of_expr(self.m, &index, env);
+        let const_provable = self
             .length(array)
-            .is_some_and(|len| in_bounds(ranges::of_expr(self.m, &index, env), len));
-        if !provable {
+            .is_some_and(|len| in_bounds(interval, len));
+        let sym_provable = interval.lo().is_some_and(|lo| lo >= 0) && sym.is_lt_size(&index, array);
+        if !const_provable && !sym_provable {
             *deopt += 1;
             return false;
         }
@@ -286,9 +444,12 @@ impl Context<'_> {
         // The then branch runs only under the condition, so its nested sites may use its
         // narrowing. The narrowing is not needed for the proof of this site.
         let base = env.clone();
-        self.narrow(&cond, true, env);
-        self.explore(e, env, applied, deopt);
+        let base_sym = sym.clone();
+        self.narrow(&cond, true, env, sym);
+        sym.narrow(&cond, true);
+        self.explore(e, env, sym, applied, deopt);
         *env = base;
+        *sym = base_sym;
         true
     }
 
@@ -347,10 +508,15 @@ impl Context<'_> {
     /// This is the consumer's copy of the narrowing [`ranges`] does for an `if`: only a comparison
     /// on `Int` or `Int64`, only an operand that is a plain variable, and only when the other
     /// operand has a bound. A narrowing that is not provable does nothing.
-    fn narrow(&self, cond: &Expr, truth: bool, env: &mut Env) {
+    fn narrow(&self, cond: &Expr, truth: bool, env: &mut Env, sym: &SymEnv) {
         let Expr::Binary { op, ty, lhs, rhs } = cond else {
             return;
         };
+        if truth && *op == BinOp::And && *ty == OpTy::Bool {
+            self.narrow(lhs, true, env, sym);
+            self.narrow(rhs, true, env, sym);
+            return;
+        }
         if !matches!(
             op,
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
@@ -371,22 +537,29 @@ impl Context<'_> {
         let op = if truth { *op } else { negate(*op) };
         let left = ranges::of_expr(self.m, lhs, env);
         let right = ranges::of_expr(self.m, rhs, env);
+        // Any `Int` operand is at most `i32::MAX`, so `x < y` (for any `Int` `y`, including
+        // `Array.size(a)`) guarantees `x <= i32::MAX - 1`, which in turn proves `x + 1` cannot
+        // wrap negative.
+        let right_hi = right.hi().or((*ty == OpTy::Int).then_some(type_hi));
+        let left_hi = left.hi().or((*ty == OpTy::Int).then_some(type_hi));
+        let right_lo = right.lo().or_else(|| sym.array_of_size(rhs).map(|_| 0i128));
+        let left_lo = left.lo().or_else(|| sym.array_of_size(lhs).map(|_| 0i128));
         match op {
             BinOp::Lt => {
-                narrow_hi(env, lhs, right.hi().map(|v| v - 1), type_lo, type_hi);
-                narrow_lo(env, rhs, left.lo().map(|v| v + 1), type_lo, type_hi);
+                narrow_hi(env, lhs, right_hi.map(|v| v - 1), type_lo, type_hi);
+                narrow_lo(env, rhs, left_lo.map(|v| v + 1), type_lo, type_hi);
             }
             BinOp::Le => {
-                narrow_hi(env, lhs, right.hi(), type_lo, type_hi);
-                narrow_lo(env, rhs, left.lo(), type_lo, type_hi);
+                narrow_hi(env, lhs, right_hi, type_lo, type_hi);
+                narrow_lo(env, rhs, left_lo, type_lo, type_hi);
             }
             BinOp::Gt => {
-                narrow_lo(env, lhs, right.lo().map(|v| v + 1), type_lo, type_hi);
-                narrow_hi(env, rhs, left.hi().map(|v| v - 1), type_lo, type_hi);
+                narrow_lo(env, lhs, right_lo.map(|v| v + 1), type_lo, type_hi);
+                narrow_hi(env, rhs, left_hi.map(|v| v - 1), type_lo, type_hi);
             }
             BinOp::Ge => {
-                narrow_lo(env, lhs, right.lo(), type_lo, type_hi);
-                narrow_hi(env, rhs, left.hi(), type_lo, type_hi);
+                narrow_lo(env, lhs, right_lo, type_lo, type_hi);
+                narrow_hi(env, rhs, left_hi, type_lo, type_hi);
             }
             BinOp::Eq => {
                 narrow_meet(env, lhs, right, type_lo, type_hi);
@@ -668,5 +841,440 @@ fn constant_of(m: &Module, constants: &FxHashMap<Local, i128>, e: &Expr) -> Opti
     match e {
         Expr::Var(var) => constants.get(var).copied(),
         other => ranges::of_expr(m, other, &Env::new()).as_point(),
+    }
+}
+
+/// Proves that an `Int` loop variable `var` starting at `>= 0` never wraps negative: every `Recur`
+/// of the loop either keeps `var` unchanged or updates it to `var + 1` under a guard that proves
+/// `var < some_int` (hence `var <= i32::MAX - 1`, so `var + 1` cannot overflow).
+fn is_nonneg_unit_step_loop_var(var: Local, slot: usize, body: &Expr) -> bool {
+    let mut step_locals = FxHashSet::default();
+    let mut saw_recur = false;
+    let ok = check_nonneg_recurs(var, slot, body, false, &mut step_locals, &mut saw_recur);
+    ok && saw_recur
+}
+
+fn is_var_plus_one(e: &Expr, var: Local, step_locals: &FxHashSet<Local>) -> bool {
+    match e {
+        Expr::Var(v) => step_locals.contains(v),
+        Expr::Binary {
+            op: BinOp::Add,
+            ty: OpTy::Int,
+            lhs,
+            rhs,
+        } => {
+            matches!((&**lhs, &**rhs), (Expr::Var(v), Expr::Lit(Lit::Int(1))) if *v == var)
+                || matches!((&**lhs, &**rhs), (Expr::Lit(Lit::Int(1)), Expr::Var(v)) if *v == var)
+        }
+        _ => false,
+    }
+}
+
+fn cond_proves_lt_max(cond: &Expr, truth: bool, var: Local) -> bool {
+    match cond {
+        Expr::Binary {
+            op: BinOp::And,
+            ty: OpTy::Bool,
+            lhs,
+            rhs,
+        } if truth => cond_proves_lt_max(lhs, true, var) || cond_proves_lt_max(rhs, true, var),
+        Expr::Binary {
+            op,
+            ty: OpTy::Int,
+            lhs,
+            rhs,
+        } => {
+            let op = if truth { *op } else { negate(*op) };
+            match op {
+                BinOp::Lt => matches!(&**lhs, Expr::Var(v) if *v == var),
+                BinOp::Gt => matches!(&**rhs, Expr::Var(v) if *v == var),
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+fn check_nonneg_recurs(
+    var: Local,
+    slot: usize,
+    e: &Expr,
+    lt_max: bool,
+    step_locals: &mut FxHashSet<Local>,
+    saw_recur: &mut bool,
+) -> bool {
+    match e {
+        Expr::Loop { .. } | Expr::Lambda { .. } => true,
+        Expr::Recur(args) => {
+            *saw_recur = true;
+            let Some(arg) = args.get(slot) else {
+                return false;
+            };
+            matches!(arg, Expr::Var(v) if *v == var)
+                || (lt_max && is_var_plus_one(arg, var, step_locals))
+        }
+        Expr::Let {
+            var: lv,
+            value,
+            body,
+        } => {
+            if !check_nonneg_recurs(var, slot, value, lt_max, step_locals, saw_recur) {
+                return false;
+            }
+            let added = is_var_plus_one(value, var, step_locals) && step_locals.insert(*lv);
+            let ok = check_nonneg_recurs(var, slot, body, lt_max, step_locals, saw_recur);
+            if added {
+                step_locals.remove(lv);
+            }
+            ok
+        }
+        Expr::If { cond, then, else_ } => {
+            if !check_nonneg_recurs(var, slot, cond, lt_max, step_locals, saw_recur) {
+                return false;
+            }
+            let then_lt = lt_max || cond_proves_lt_max(cond, true, var);
+            let else_lt = lt_max || cond_proves_lt_max(cond, false, var);
+            check_nonneg_recurs(var, slot, then, then_lt, step_locals, saw_recur)
+                && check_nonneg_recurs(var, slot, else_, else_lt, step_locals, saw_recur)
+        }
+        _ => {
+            let mut ok = true;
+            e.for_each_child(&mut |child| {
+                if ok {
+                    ok = check_nonneg_recurs(var, slot, child, lt_max, step_locals, saw_recur);
+                }
+            });
+            ok
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bounds;
+    use crate::build::*;
+    use crate::intrinsics::Builtin;
+    use crate::ir::{BinOp, Expr, Module, OpTy, Type, TypeId};
+    use crate::verify;
+
+    fn bounds_checked_load(a: crate::ir::Local, i: crate::ir::Local, x: crate::ir::Local) -> Expr {
+        Expr::If {
+            cond: Box::new(Expr::Binary {
+                op: BinOp::And,
+                ty: OpTy::Bool,
+                lhs: Box::new(Expr::Binary {
+                    op: BinOp::Ge,
+                    ty: OpTy::Int,
+                    lhs: Box::new(Expr::Var(i)),
+                    rhs: Box::new(int(0)),
+                }),
+                rhs: Box::new(Expr::Binary {
+                    op: BinOp::Lt,
+                    ty: OpTy::Int,
+                    lhs: Box::new(Expr::Var(i)),
+                    rhs: Box::new(Expr::Builtin {
+                        op: Builtin::ArraySize,
+                        ty_args: vec![TypeId::INT],
+                        args: vec![Expr::Var(a)],
+                    }),
+                }),
+            }),
+            then: Box::new(Expr::Let {
+                var: x,
+                value: Box::new(Expr::Builtin {
+                    op: Builtin::ArrayLoadUnchecked,
+                    ty_args: vec![TypeId::INT],
+                    args: vec![Expr::Var(a), Expr::Var(i)],
+                }),
+                body: Box::new(Expr::Var(x)),
+            }),
+            else_: Box::new(int(0)),
+        }
+    }
+
+    #[test]
+    fn eliminates_symbolic_bounds_check_under_size_guard_loop() {
+        let mut m = Module::new();
+        let f = m.declare("sum_dyn", true);
+        let arr_ty = m.types.intern(Type::Array(TypeId::INT));
+        let a = m.local("a", arr_ty);
+        let n = m.local("n", TypeId::INT);
+        let i = m.local("i", TypeId::INT);
+        let acc = m.local("acc", TypeId::INT);
+        let x = m.local("x", TypeId::INT);
+
+        let body = Expr::Let {
+            var: n,
+            value: Box::new(Expr::Builtin {
+                op: Builtin::ArraySize,
+                ty_args: vec![TypeId::INT],
+                args: vec![Expr::Var(a)],
+            }),
+            body: Box::new(Expr::Loop {
+                vars: vec![i, acc],
+                inits: vec![int(0), int(0)],
+                body: Box::new(Expr::If {
+                    cond: Box::new(Expr::Binary {
+                        op: BinOp::Ge,
+                        ty: OpTy::Int,
+                        lhs: Box::new(Expr::Var(i)),
+                        rhs: Box::new(Expr::Var(n)),
+                    }),
+                    then: Box::new(Expr::Var(acc)),
+                    else_: Box::new(Expr::Recur(vec![
+                        Expr::Binary {
+                            op: BinOp::Add,
+                            ty: OpTy::Int,
+                            lhs: Box::new(Expr::Var(i)),
+                            rhs: Box::new(int(1)),
+                        },
+                        Expr::Binary {
+                            op: BinOp::Add,
+                            ty: OpTy::Int,
+                            lhs: Box::new(Expr::Var(acc)),
+                            rhs: Box::new(bounds_checked_load(a, i, x)),
+                        },
+                    ])),
+                }),
+            }),
+        };
+        m.define(f, vec![a], TypeId::INT, body);
+
+        assert!(verify(&m).is_ok());
+        let stats = bounds(&mut m);
+        assert_eq!(stats.applied, 1, "symbolic bounds check should be removed");
+        assert!(verify(&m).is_ok());
+    }
+
+    #[test]
+    fn negative_init_in_symbolic_loop_still_deopts() {
+        let mut m = Module::new();
+        let f = m.declare("neg_start", true);
+        let arr_ty = m.types.intern(Type::Array(TypeId::INT));
+        let a = m.local("a", arr_ty);
+        let i = m.local("i", TypeId::INT);
+        let x = m.local("x", TypeId::INT);
+
+        let body = Expr::Loop {
+            vars: vec![i],
+            inits: vec![int(-1)],
+            body: Box::new(Expr::If {
+                cond: Box::new(Expr::Binary {
+                    op: BinOp::Ge,
+                    ty: OpTy::Int,
+                    lhs: Box::new(Expr::Var(i)),
+                    rhs: Box::new(Expr::Builtin {
+                        op: Builtin::ArraySize,
+                        ty_args: vec![TypeId::INT],
+                        args: vec![Expr::Var(a)],
+                    }),
+                }),
+                then: Box::new(int(0)),
+                else_: Box::new(bounds_checked_load(a, i, x)),
+            }),
+        };
+        m.define(f, vec![a], TypeId::INT, body);
+
+        let stats = bounds(&mut m);
+        assert_eq!(stats.applied, 0, "negative start must keep bounds check");
+        assert_eq!(stats.deopt, 1);
+    }
+
+    /// Regression for PR #1604 review #1: narrowing `n` inside `if n == 3` must not leak into the
+    /// `+ n` after the join, so the bounds check on `i = (if n == 3 { 1 } else { 2 }) + n` stays.
+    #[test]
+    fn bounds_keeps_check_when_param_narrowed_in_one_branch() {
+        let mut m = Module::new();
+        let f = m.declare("pick", true);
+        let n = m.local("n", TypeId::INT);
+        let i = m.local("i", TypeId::INT);
+        let arr_ty = m.types.intern(Type::Array(TypeId::INT));
+        let a = m.local("a", arr_ty);
+        let x = m.local("x", TypeId::INT);
+        let list_ty = m.types.intern(Type::List(TypeId::INT));
+        let elems = (1..=6).map(|k| int(k * 10)).collect();
+        let arr_expr = Expr::Builtin {
+            op: Builtin::ArrayFromList,
+            ty_args: vec![TypeId::INT],
+            args: vec![Expr::List {
+                elems,
+                tail: None,
+                elem: TypeId::INT,
+            }],
+        };
+        let _ = list_ty;
+        let idx_expr = Expr::Binary {
+            op: BinOp::Add,
+            ty: OpTy::Int,
+            lhs: Box::new(Expr::If {
+                cond: Box::new(Expr::Binary {
+                    op: BinOp::Eq,
+                    ty: OpTy::Int,
+                    lhs: Box::new(Expr::Var(n)),
+                    rhs: Box::new(int(3)),
+                }),
+                then: Box::new(int(1)),
+                else_: Box::new(int(2)),
+            }),
+            rhs: Box::new(Expr::Var(n)),
+        };
+        let body = Expr::Let {
+            var: i,
+            value: Box::new(idx_expr),
+            body: Box::new(Expr::Let {
+                var: a,
+                value: Box::new(arr_expr),
+                body: Box::new(bounds_checked_load(a, i, x)),
+            }),
+        };
+        m.define(f, vec![n], TypeId::INT, body);
+
+        let stats = bounds(&mut m);
+        assert_eq!(
+            stats.applied, 0,
+            "narrowed branch range must not leak across if-join"
+        );
+        assert_eq!(stats.deopt, 1);
+    }
+
+    /// Regression for PR #1604 review #2: `if b || { fail } { 50 } else { 0 }` is NOT Bottom, so
+    /// the outer `if` must include `50` in `i`'s interval and keep the bounds check on a 3-element
+    /// array.
+    #[test]
+    fn bounds_keeps_check_when_short_circuit_or_has_failing_rhs() {
+        let mut m = Module::new();
+        let f = m.declare("pick_or", true);
+        let n = m.local("n", TypeId::INT);
+        let b = m.local("b", TypeId::BOOL);
+        let i = m.local("i", TypeId::INT);
+        let arr_ty = m.types.intern(Type::Array(TypeId::INT));
+        let a = m.local("a", arr_ty);
+        let x = m.local("x", TypeId::INT);
+
+        let arr_expr = Expr::Builtin {
+            op: Builtin::ArrayFromList,
+            ty_args: vec![TypeId::INT],
+            args: vec![Expr::List {
+                elems: vec![int(10), int(20), int(30)],
+                tail: None,
+                elem: TypeId::INT,
+            }],
+        };
+        let inner_if = Expr::If {
+            cond: Box::new(Expr::Binary {
+                op: BinOp::Or,
+                ty: OpTy::Bool,
+                lhs: Box::new(Expr::Var(b)),
+                rhs: Box::new(Expr::Fail(Box::new(Expr::Lit(crate::ir::Lit::Unit)))),
+            }),
+            then: Box::new(int(50)),
+            else_: Box::new(int(0)),
+        };
+        let outer_if = Expr::If {
+            cond: Box::new(Expr::Binary {
+                op: BinOp::Gt,
+                ty: OpTy::Int,
+                lhs: Box::new(Expr::Var(n)),
+                rhs: Box::new(int(0)),
+            }),
+            then: Box::new(inner_if),
+            else_: Box::new(int(1)),
+        };
+        let body = Expr::Let {
+            var: i,
+            value: Box::new(outer_if),
+            body: Box::new(Expr::Let {
+                var: a,
+                value: Box::new(arr_expr),
+                body: Box::new(bounds_checked_load(a, i, x)),
+            }),
+        };
+        m.define(f, vec![n, b], TypeId::INT, body);
+
+        let stats = bounds(&mut m);
+        assert_eq!(
+            stats.applied, 0,
+            "`b || fail` can return true -> 50, so bounds check on 3-element array must stay"
+        );
+        assert_eq!(stats.deopt, 1);
+    }
+
+    /// Regression for Astra review finding: `Int.bit_and(loop_to_k, 0) + k` must keep its bounds
+    /// check on a 20-element array because `k` is an unbounded parameter.
+    #[test]
+    fn bounds_keeps_check_when_outer_bound_used_after_widened_loop() {
+        let mut m = Module::new();
+        let f = m.declare("pick_loop_k", true);
+        let k = m.local("k", TypeId::INT);
+        let j = m.local("j", TypeId::INT);
+        let acc = m.local("acc", TypeId::INT);
+        let idx = m.local("idx", TypeId::INT);
+        let arr_ty = m.types.intern(Type::Array(TypeId::INT));
+        let a = m.local("a", arr_ty);
+        let x = m.local("x", TypeId::INT);
+
+        let arr_expr = Expr::Builtin {
+            op: Builtin::ArrayFromList,
+            ty_args: vec![TypeId::INT],
+            args: vec![Expr::List {
+                elems: (0..20).map(int).collect(),
+                tail: None,
+                elem: TypeId::INT,
+            }],
+        };
+        let loop_expr = Expr::Loop {
+            vars: vec![j, acc],
+            inits: vec![int(0), int(0)],
+            body: Box::new(Expr::If {
+                cond: Box::new(Expr::Binary {
+                    op: BinOp::Lt,
+                    ty: OpTy::Int,
+                    lhs: Box::new(Expr::Var(j)),
+                    rhs: Box::new(Expr::Var(k)),
+                }),
+                then: Box::new(Expr::Recur(vec![
+                    Expr::Binary {
+                        op: BinOp::Add,
+                        ty: OpTy::Int,
+                        lhs: Box::new(Expr::Var(j)),
+                        rhs: Box::new(int(1)),
+                    },
+                    Expr::Binary {
+                        op: BinOp::Add,
+                        ty: OpTy::Int,
+                        lhs: Box::new(Expr::Var(acc)),
+                        rhs: Box::new(Expr::Var(j)),
+                    },
+                ])),
+                else_: Box::new(Expr::Var(acc)),
+            }),
+        };
+        let idx_expr = Expr::Binary {
+            op: BinOp::Add,
+            ty: OpTy::Int,
+            lhs: Box::new(Expr::Builtin {
+                op: Builtin::IntBitAnd,
+                ty_args: Vec::new(),
+                args: vec![loop_expr, int(0)],
+            }),
+            rhs: Box::new(Expr::Var(k)),
+        };
+        let body = Expr::Let {
+            var: idx,
+            value: Box::new(idx_expr),
+            body: Box::new(Expr::Let {
+                var: a,
+                value: Box::new(arr_expr),
+                body: Box::new(bounds_checked_load(a, idx, x)),
+            }),
+        };
+        m.define(f, vec![k], TypeId::INT, body);
+
+        let stats = bounds(&mut m);
+        assert_eq!(
+            stats.applied, 0,
+            "widened loop exit narrowing of `k` must not eliminate bounds check"
+        );
+        assert_eq!(stats.deopt, 1);
     }
 }

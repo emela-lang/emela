@@ -268,7 +268,7 @@ fn token_class(kind: SyntaxKind, text: &str) -> Option<&'static str> {
         LOWER_NAME
             if matches!(
                 text,
-                "fails" | "uses" | "derive" | "init" | "release" | "pure" | "dyn"
+                "fails" | "uses" | "derive" | "init" | "release" | "pure" | "dyn" | "scoped"
             ) =>
         {
             Some("kw")

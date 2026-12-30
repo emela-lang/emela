@@ -122,13 +122,13 @@
 //! # Status of the reduction kernel
 //!
 //! A0/PR-002 added the rules and the order above; each rule landed with its own pull request
-//! (A2–A8). A10/PR-019 turns the rules of A2–A8 on by default, so [`run`] and [`run_with`] with
-//! [`Options::default`] run the whole pipeline. A11/PR-040 adds bounds-check elimination, which
-//! stays off until its milestone measures it. A rule whose flag is off is skipped entirely and
-//! contributes nothing to [`Stats`], not even a deopt.
+//! (A2–A8). A10/PR-019 turns the rules of A2–A8 on by default, and `bounds` (A11/PR-040) is on by
+//! default too, so [`run`] and [`run_with`] with [`Options::default`] run the pipeline with
+//! `bounds` enabled. A rule whose flag is off is skipped entirely and contributes nothing to
+//! [`Stats`], not even a deopt.
 //!
-//! `bounds` (A11/PR-040) and `cse` (A12/PR-041) are implemented but stay off in
-//! [`Rules::default`] until their integrations measure them; [`Rules::all`] turns both on.
+//! `cse` (A12/PR-041) is implemented but stays off in [`Rules::default`] (see
+//! `docs/ir-optimization-bounds-cse.md`); [`Rules::all`] turns it on too.
 //!
 //! # Fusion laws
 //!
@@ -142,22 +142,25 @@
 //!
 //! # Feature flags
 //!
-//! [`Rules`] has one flag per reduction rule of [`reduce`], plus a reserved flag for the later
-//! bounds-check rule. [`fusion::Laws`] has one flag per fusion law. [`Options`] holds both
-//! and is the argument of [`run_with`]; [`run`] keeps its old signature and uses
+//! [`Rules`] has one flag per reduction rule of [`reduce`], bounds-check elimination
+//! (`bounds`, A11/PR-040) included. [`fusion::Laws`] has one flag per fusion law.
+//! [`Options`] holds both and is the argument of [`run_with`]; [`run`] keeps its old signature
+//! and uses
 //! [`Options::default`].
 //!
 //! [`Rules::default`] turns every reduction rule of the default pipeline on: `zeta`, `beta`,
-//! `eta`, `escape`, `sink`, `iota`, `rebuild`, `delta`, `fold` and `algebra`. `bounds` (A11/PR-040)
-//! and `cse` (A12/PR-041) are implemented but off until their integrations; [`Rules::all`] turns
-//! every flag on and [`Rules::none`] turns every flag off. `loop::unswitch`,
+//! `eta`, `escape`, `sink`, `iota`, `rebuild`, `delta`, `fold`, `algebra` and `bounds`
+//! (A11/PR-040). `cse` (A12/PR-041) is implemented but stays off in [`Rules::default`];
+//! [`Rules::all`] turns every flag on and [`Rules::none`] turns every flag off. `loop::unswitch`,
 //! `loop::invariant_vars` and `loop::split_vars` are loop transformations, not reduction rules, and have no flag: they run
 //! whatever the flags say.
 //! The flags are a programmatic API only: no command-line flag is added.
 //!
-//! [`fusion::Laws::default`] turns on the five fusion laws that existed before D3/D5 and leaves the
-//! three pipeline laws (`map_map`, `fold_map`, `filter_map`, D3/PR-030), the new string law
-//! (D5/PR-032) and the reserved one off. A disabled law is skipped entirely and contributes nothing
+//! [`fusion::Laws::default`] turns on every implemented fusion law: the laws that were opt-in when
+//! they were added (the D3/PR-030 pipeline laws, the D4/PR-031 array laws and the D5/PR-032 string
+//! law) have run on the corpus and the differential tests since, so the default pipeline runs them
+//! too. Only the reserved `array_pipeline` is off, and it has no body, so it never runs whatever its
+//! flag says. A disabled law is skipped entirely and contributes nothing
 //! to [`Stats`], not even a deopt;
 //! [`fusion::Laws::none`] therefore turns the fusions off without touching the rest of the
 //! pipeline. The reserved laws have no body and never run, whatever their flag says.
@@ -200,15 +203,20 @@
 //! functions, and the scheduler if nothing can suspend (`suspension`). If the scheduler stays, the
 //! code that only a value that nothing makes would reach goes as well (`unmade`,
 //! [`Stats::unmade`]). After that it runs one
-//! further stage on the monomorphic module, through `after_monomorphization`: the fusion law
-//! `array_get_match`, ζ for the bindings it leaves, δ reduction, and compile-time evaluation. This
-//! is not a second pipeline and it has no fixed point of its own; each runs once, with its
-//! existing contract, budget and counter.
+//! further stage on the monomorphic module, through `after_monomorphization`: forwarding, the
+//! Option fusion laws and `array_map`, ζ for the bindings they leave, δ reduction, ζ again for
+//! the parameter bindings δ leaves, β for the let-bound lambdas δ copied in, the same
+//! forwarding, Option fusions and `array_map` on what δ and β exposed, ζ once more, the
+//! `elementwise` group, and compile-time evaluation. This is not a
+//! second pipeline and it has no fixed point of its own; each runs once, with its existing
+//! contract, budget and counter.
 //!
-//! `array_get_match` runs there because it declines an element type that is a type parameter,
-//! which may be instantiated with a type without representation. A generic function such as
-//! `Array.sort_by` therefore keeps its `match Array.get(a, i)` until its copy has a concrete
-//! element type; without the second run every element it reads is wrapped in a `Some`.
+//! `array_get_match` and `option_or` run there because they decline an element type that is a
+//! type parameter, which may be instantiated with a type without representation. A generic
+//! function such as `Array.sort_by` therefore keeps its `match Array.get(a, i)` until its copy
+//! has a concrete element type; without the second run every element it reads is wrapped in a
+//! `Some`. The run after δ is for the reads δ copies into a caller behind its parameter
+//! bindings, which no earlier sweep saw in that function.
 //!
 //! The reason for δ is the rule's `set_params` precondition. Before monomorphisation a callee whose E or
 //! R still mentions a set type parameter is left as a call, because its evidence and type
@@ -270,6 +278,7 @@ pub mod fusion;
 pub(crate) mod handlers;
 pub mod r#loop;
 pub mod reduce;
+pub(crate) mod spec_ho;
 pub(crate) mod suspension;
 #[cfg(test)]
 mod testing;
@@ -297,11 +306,12 @@ impl RuleStats {
 
 /// The reduction rules [`run_with`] may run, one flag per rule.
 ///
-/// [`Rules::default`] turns on every rule of the default pipeline. `bounds` (A11/PR-040) and
-/// `cse` (A12/PR-041) are implemented but stay off until their integrations. [`Rules::all`] turns
-/// every flag on, which the per-rule tests use, and [`Rules::none`] turns every flag off. The
-/// loop transformations of [`r#loop`] and the fusion laws of [`fusion`] are not gated here; the
-/// loop transformations have no flag, and the laws have their own.
+/// [`Rules::default`] turns on every rule of the default pipeline, including `bounds`
+/// (A11/PR-040). `cse` (A12/PR-041) is implemented but stays off in [`Rules::default`] (see
+/// `docs/ir-optimization-bounds-cse.md`). [`Rules::all`] turns every flag on, which the per-rule
+/// tests use, and [`Rules::none`] turns every flag off. The loop transformations of [`r#loop`] and
+/// the fusion laws of [`fusion`] are not gated here; the loop transformations have no flag, and
+/// the laws have their own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rules {
     /// ζ reduction: `let x = v in e → e[x := v]` and the dead trivial let.
@@ -325,10 +335,12 @@ pub struct Rules {
     /// Algebraic reduction of Bool and integer operations.
     pub algebra: bool,
     /// Bounds-check elimination: the test of a fused `Array.get` whose index is provably in the
-    /// array (A11/PR-040). Off in [`Rules::default`] until its milestone measures it.
+    /// array (A11/PR-040). On in [`Rules::default`].
     pub bounds: bool,
     /// Common subexpression elimination of a straight-line `let` chain (A12/PR-041). Off in
-    /// [`Rules::default`] until the M5 integration.
+    /// [`Rules::default`]: measured with byte-identical WASM and native output where it fires
+    /// and no measured runtime change, so it has no demonstrated benefit to carry a default
+    /// change yet.
     pub cse: bool,
     /// Names for the parts of a `let`-bound value. This rule and the four after it run only after
     /// monomorphisation, in the group [`elementwise`].
@@ -393,29 +405,12 @@ impl Rules {
 }
 
 impl Default for Rules {
-    /// Every rule of the default pipeline on; `bounds` and `cse` off.
-    ///
-    /// This is the default pipeline (A10/PR-019). [`Rules::all`] differs only in the two flags
-    /// that are not in the default pipeline yet (A11/PR-040, A12/PR-041).
+    /// Every implemented rule of the pipeline on, including `bounds` (A11/PR-040), with `cse`
+    /// (A12/PR-041) left off (see `docs/ir-optimization-bounds-cse.md`).
     fn default() -> Self {
         Self {
-            zeta: true,
-            beta: true,
-            eta: true,
-            escape: true,
-            sink: true,
-            iota: true,
-            rebuild: true,
-            delta: true,
-            fold: true,
-            algebra: true,
-            bounds: false,
             cse: false,
-            flatten: true,
-            project: true,
-            copy: true,
-            dead: true,
-            in_range: true,
+            ..Self::all()
         }
     }
 }
@@ -423,7 +418,8 @@ impl Default for Rules {
 /// The options of [`run_with`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Options {
-    /// Which reduction rules to run. [`Rules::default`] (every implemented rule on) by default.
+    /// Which reduction rules to run. [`Rules::default`] (every default rule including `bounds` on,
+    /// `cse` off) by default.
     pub rules: Rules,
     /// Which fusion laws to run. [`fusion::Laws::default`] (the implemented laws on) by default,
     /// so `Options::default()` is the pipeline from before the registry.
@@ -482,6 +478,8 @@ pub struct Stats {
     /// guards. The historical name; it no longer counts a `let` copied out of a loop, because copy
     /// propagation is ζ reduction.
     pub hoist: u32,
+    /// Pure, total, allocation-free loop-invariant expressions hoisted by [`r#loop::licm`].
+    pub licm: u32,
     /// `Option.or(Array.get(a, i), d)` rewritten to the internal `ArrayGetOr`.
     pub option_or: u32,
     /// Loop variables removed by [`r#loop::invariant_vars`] because every `Recur` of their loop
@@ -579,6 +577,9 @@ pub struct Stats {
     /// Loops over an array composed into the loop that read the array they built: one loop and
     /// one array less each.
     pub array_compose: u32,
+    /// Higher-order recursive/loop functions specialized for a known pure lambda argument
+    /// ([`spec_ho`]).
+    pub spec_ho: u32,
     /// Calls of an operation of a handler known at compile time turned into direct calls
     /// ([`handlers`]).
     pub handlers: u32,
@@ -602,6 +603,7 @@ impl Stats {
     /// the sweep count alone; merging the results of two runs adds their sweeps.
     pub fn merge(&mut self, other: Stats) {
         self.hoist += other.hoist;
+        self.licm += other.licm;
         self.invariant_vars += other.invariant_vars;
         self.split_vars += other.split_vars;
         self.option_or += other.option_or;
@@ -642,6 +644,7 @@ impl Stats {
         self.dead += other.dead;
         self.in_range += other.in_range;
         self.array_compose += other.array_compose;
+        self.spec_ho += other.spec_ho;
         self.handlers += other.handlers;
         self.unmade += other.unmade;
         self.deopt += other.deopt;
@@ -655,6 +658,7 @@ impl Stats {
     /// a change either: a rule that declines every site did not rewrite the module.
     pub fn is_empty(&self) -> bool {
         self.hoist == 0
+            && self.licm == 0
             && self.invariant_vars == 0
             && self.split_vars == 0
             && self.option_or == 0
@@ -695,6 +699,7 @@ impl Stats {
             && self.dead == 0
             && self.in_range == 0
             && self.array_compose == 0
+            && self.spec_ho == 0
             && self.handlers == 0
             && self.unmade == 0
     }
@@ -744,6 +749,7 @@ pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
     let mut stats = Stats::default();
     let mut changed_sweeps = 0;
     let mut converged = false;
+    let mut licm_budget = r#loop::LicmBudget::default();
     for pass in 0..MAX_PASSES {
         let mut sweep = Stats::default();
         // The reduction rules run in the table's order; a rule whose flag is off is skipped and
@@ -826,12 +832,21 @@ pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
             sweep.algebra += done.applied;
             sweep.deopt += done.deopt;
             check_after(m, done.applied > 0);
+            let done = reduce::strength(m);
+            sweep.algebra += done.applied;
+            sweep.deopt += done.deopt;
+            check_after(m, done.applied > 0);
         }
         if rules.cse {
             let done = reduce::cse(m);
             sweep.cse += done.applied;
             sweep.deopt += done.deopt;
             check_after(m, done.applied > 0);
+        }
+        if rules.zeta && rules.algebra {
+            let done = r#loop::licm_with_budget(m, &mut licm_budget);
+            sweep.merge(done);
+            check_after(m, !done.is_empty());
         }
         if rules.eta {
             let done = reduce::eta(m);
@@ -856,9 +871,10 @@ pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
     stats
 }
 
-/// Runs the stage after monomorphisation: the laws `array_get_match` and `array_map`, ζ and δ
-/// reduction, the group [`elementwise`] and the compile-time evaluation, once each, on a
-/// monomorphic module.
+/// Runs the stage after monomorphisation: forwarding and the Option fusion laws and `array_map`,
+/// ζ and δ reduction, ζ, β and the same forwarding and Option fusions again on what δ copied
+/// in, the group [`elementwise`] and the compile-time evaluation, once each, on a monomorphic
+/// module.
 ///
 /// The input must be the module [`crate::mono`] produced, with `core_fns` rebuilt for its function
 /// ids. Every rule keeps its existing budget, and there is no fixed-point loop over the stage. The
@@ -868,7 +884,18 @@ pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
 ///
 /// The fusion laws come first, so that δ measures and copies a body without the `Some` and the
 /// call. ζ runs only when one of them changed something: it removes the copies of the array and
-/// the index they bind, which would otherwise count a reference per read.
+/// the index they bind, which would otherwise count a reference per read. After δ, ζ removes the
+/// parameter bindings δ left around a copied body when δ changed something, β applies the
+/// let-bound lambdas those copies brought in, the Option fusions run again on the reads those
+/// bindings hid, and ζ removes the copies they bind.
+///
+/// β keeps its contract here unchanged ([`reduce::beta`]): it runs after the ζ above, which
+/// substitutes a parameter binding `let f = g` to the variable a lambda is bound to, the shape
+/// a copied wrapper body (`f(x)`, with the caller's lambda passed for `f`) becomes; it binds
+/// each argument once, left to right, before the body, so an effectful or defecting argument
+/// keeps its place and count; and the ζ after the fusions removes the parameter bindings β
+/// leaves when the argument is a variable or a literal. β runs once and δ does not run again
+/// after it, so there is no β↔δ cycle; a lambda bound to a parameter by β itself is left alone.
 ///
 /// δ keeps its contract and is not a different rule here; the only difference is that the module
 /// is monomorphic, so a callee with no set type parameters (an effect-polymorphic wrapper before
@@ -893,15 +920,125 @@ pub(crate) fn after_monomorphization(
         stats.deopt += done.deopt;
         check_after(m, done.applied > 0);
     }
+    if rules.bounds {
+        let done = reduce::bounds(m);
+        stats.bounds += done.applied;
+        stats.deopt += done.deopt;
+        check_after(m, done.applied > 0);
+    }
+    let spec_ho_applied = if rules.delta {
+        let n = spec_ho::run(m);
+        stats.spec_ho += n;
+        check_after(m, n > 0);
+        n
+    } else {
+        0
+    };
     if rules.delta {
         let done = reduce::delta(m, core_fns, false);
         stats.delta += done.applied;
         stats.deopt += done.deopt;
         check_after(m, done.applied > 0);
+        let mut expanded = done.applied > 0 || spec_ho_applied > 0;
+        if expanded {
+            // δ leaves a parameter binding around every value it copies in. ζ removes the
+            // copies, so a read δ copied behind them reaches its match or `Option.or`, and the
+            // Option fusions run again on what δ exposed (see [`fusion::after_monomorphization`]).
+            if rules.zeta {
+                let done = reduce::zeta(m);
+                stats.zeta += done.applied;
+                stats.deopt += done.deopt;
+                check_after(m, done.applied > 0);
+            }
+            // A wrapper body δ copied in calls its parameter; at a call site that parameter is
+            // bound to the caller's lambda, and ζ above substituted the binding when the caller
+            // passed a variable. β applies that let-bound lambda where the call was (see the
+            // stage documentation), before the fusions run again on what it exposes.
+            let mut beta_changed = false;
+            if rules.beta {
+                let done = reduce::beta(m);
+                beta_changed = done.applied > 0;
+                stats.beta += done.applied;
+                stats.deopt += done.deopt;
+                check_after(m, done.applied > 0);
+            }
+            let fused = fusion::after_monomorphization(m, core_fns, options.laws);
+            let changed = !fused.is_empty() || beta_changed;
+            stats.merge(fused);
+            if changed && rules.zeta {
+                let done = reduce::zeta(m);
+                stats.zeta += done.applied;
+                stats.deopt += done.deopt;
+                check_after(m, done.applied > 0);
+            }
+        }
+        // After the fusion stage, `Option.or` no longer needs to stay unexpanded as a fusion hook;
+        // letting δ expand it eliminates `Some` wrappers around `Map.get`, `Bytes.decode_utf8`, etc.
+        if core_fns.values().any(|cf| matches!(cf, CoreFn::OptionOr)) {
+            let delta_core_fns: CoreFns = core_fns
+                .iter()
+                .filter(|(_, cf)| !matches!(cf, CoreFn::OptionOr))
+                .map(|(&k, &v)| (k, v))
+                .collect();
+            let done_opt = reduce::delta(m, &delta_core_fns, false);
+            stats.delta += done_opt.applied;
+            stats.deopt += done_opt.deopt;
+            check_after(m, done_opt.applied > 0);
+            expanded |= done_opt.applied > 0;
+        }
+        if expanded {
+            if rules.zeta {
+                let z = reduce::zeta(m);
+                stats.zeta += z.applied;
+                stats.deopt += z.deopt;
+                check_after(m, z.applied > 0);
+            }
+            if rules.iota {
+                let i = reduce::iota(m);
+                stats.iota += i.applied;
+                stats.deopt += i.deopt;
+                check_after(m, i.applied > 0);
+                if i.applied > 0 {
+                    if rules.zeta {
+                        let z = reduce::zeta(m);
+                        stats.zeta += z.applied;
+                        stats.deopt += z.deopt;
+                        check_after(m, z.applied > 0);
+                    }
+                    let i2 = reduce::iota(m);
+                    stats.iota += i2.applied;
+                    stats.deopt += i2.deopt;
+                    check_after(m, i2.applied > 0);
+                }
+            }
+            if rules.zeta {
+                let z = reduce::zeta(m);
+                stats.zeta += z.applied;
+                stats.deopt += z.deopt;
+                check_after(m, z.applied > 0);
+            }
+            if rules.fold {
+                let f = reduce::fold(m);
+                stats.constant += f.applied;
+                stats.deopt += f.deopt;
+                check_after(m, f.applied > 0);
+            }
+            if rules.bounds {
+                let b = reduce::bounds(m);
+                stats.bounds += b.applied;
+                stats.deopt += b.deopt;
+                check_after(m, b.applied > 0);
+            }
+        }
     }
     let done = elementwise::run(m, options);
     stats.merge(done);
     check_after(m, !done.is_empty());
+    if rules.zeta && rules.algebra {
+        let done = r#loop::licm(m);
+        stats.merge(done);
+        check_after(m, !done.is_empty());
+    }
     stats.ceval += ceval::ceval(m, ceval_fuel);
     check(m);
     stats
@@ -1075,16 +1212,11 @@ mod tests {
                 || none.cse)
         );
 
-        assert_eq!(
-            Rules::default(),
-            Rules {
-                bounds: false,
-                cse: false,
-                ..all
-            }
-        );
-        assert_ne!(Rules::default(), none);
-        assert_ne!(Rules::default(), all);
+        let default = Rules::default();
+        assert!(default.bounds);
+        assert!(!default.cse);
+        assert_eq!(default, Rules { cse: false, ..all });
+        assert_ne!(default, none);
     }
 
     /// The empty rules do not change the convergence of the pipeline: an empty module takes one

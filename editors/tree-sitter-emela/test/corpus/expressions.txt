@@ -831,6 +831,77 @@ fn f() {
       (identifier))))
 
 ==================
+Scoped with
+==================
+fn f(scoped: Int) {
+  scoped with hits = State(0), ConsoleLogger
+  scoped with (
+    Audit by hits,
+    file = Files.Open(path), # why
+  )
+  scoped with Quiet,
+  scoped = scoped + 1
+  scoped
+  with Quiet { scoped }
+}
+
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_reference
+          (type_identifier))))
+    (block
+      (scoped_with_statement
+        (with_item
+          (identifier)
+          (supply
+            (type_reference
+              (type_identifier))
+            (arguments
+              (integer))))
+        (with_item
+          (supply
+            (type_reference
+              (type_identifier)))))
+      (scoped_with_statement
+        (with_item
+          (type_reference
+            (type_identifier))
+          (identifier))
+        (with_item
+          (identifier)
+          (supply
+            (type_reference
+              (type_identifier)
+              (type_identifier))
+            (arguments
+              (identifier))))
+        (comment))
+      (scoped_with_statement
+        (with_item
+          (supply
+            (type_reference
+              (type_identifier)))))
+      (binding
+        (identifier)
+        (binary_expression
+          (identifier)
+          (integer)))
+      (identifier)
+      (with_expression
+        (with_item
+          (supply
+            (type_reference
+              (type_identifier))))
+        (block
+          (identifier))))))
+
+==================
 ensure is not a name
 :error
 ==================
@@ -850,3 +921,91 @@ fn f() {
 }
 
 ---
+
+==================
+`Self` as a value
+==================
+
+handler Fixed(n: Int): Store {
+  init(n: Int) {
+    fixed = Self(n:)
+    keep(fixed, Self)
+  }
+}
+
+---
+
+(source_file
+  (handler_declaration
+    name: (type_identifier)
+    fields: (field_list
+      (field
+        name: (identifier)
+        type: (type_reference
+          name: (type_identifier))))
+    effect: (type_reference
+      name: (type_identifier))
+    body: (declaration_list
+      (handler_init
+        parameters: (parameters
+          (parameter
+            name: (identifier)
+            type: (type_reference
+              name: (type_identifier))))
+        body: (block
+          (binding
+            pattern: (identifier)
+            value: (call_expression
+              function: (type_identifier)
+              arguments: (arguments
+                (named_argument
+                  name: (identifier)))))
+          (call_expression
+            function: (identifier)
+            arguments: (arguments
+              (identifier)
+              (type_identifier))))))))
+
+==================
+`Self` as a type
+==================
+
+trait Merge {
+  fn merge(self, other: Self) -> Self fails Conflict
+  fn all(self, f: fn(Self) -> Self) -> List[Self]
+}
+
+---
+
+(source_file
+  (trait_declaration
+    name: (type_identifier)
+    body: (declaration_list
+      (function_declaration
+        name: (identifier)
+        parameters: (parameters
+          (parameter
+            (self))
+          (parameter
+            name: (identifier)
+            type: (self_type)))
+        return_type: (self_type)
+        (fails_clause
+          (type_reference
+            name: (type_identifier))))
+      (function_declaration
+        name: (identifier)
+        parameters: (parameters
+          (parameter
+            (self))
+          (parameter
+            name: (identifier)
+            type: (function_type
+              parameters: (parameter_types
+                (self_type))
+              return_type: (self_type))))
+        return_type: (generic_type
+          type: (type_reference
+            name: (type_identifier))
+          type_arguments: (type_arguments
+            (self_type)))))))

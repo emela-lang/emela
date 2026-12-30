@@ -1,11 +1,13 @@
-//! Records and tuples that the WASM backend may hold by value in WASM locals (E1, steps 1–5).
+//! Records and tuples that the WASM backend holds by value in WASM locals (E1, steps 1–5).
 //!
+//! Eligibility and the leaf layout are shared with the C backend in
+//! `emela_lir::analysis::values` ([`Options::wasm`](emela_lir::analysis::values::Options::wasm)).
 //! A record (`type Point(x: Int, y: Int)`, an enum with exactly one variant) or a tuple whose
-//! leaves are all `i32`, `i64` or `f64` can be represented as a **span of WASM locals**: one local
-//! per scalar leaf of its layout, in field order. A nested record or tuple expands in place, so
-//! the leaves are the slots a box of the value would have (`8` bytes each). The WASM Heap IR is
-//! unchanged: these values still have [`Repr::Ref`] there; only the emitter's local layout differs
-//! (the C backend's `layout.rs` makes the same decision with C structs).
+//! leaves are all `i32`, `i64` or `f64` has a layout whose leaves are a **span of WASM locals**:
+//! one local per scalar leaf of the layout, in field order. A nested record or tuple expands in
+//! place, so the leaves are the slots a box of the value would have (`8` bytes each). The WASM
+//! Heap IR is unchanged: these values still have [`Repr::Ref`](emela_lir::Repr::Ref) there; only
+//! the emitter's local layout differs.
 //!
 //! # Escape boundaries
 //!
@@ -18,49 +20,14 @@
 //! A read of an inline all-scalar array element whose destination is held by value needs no box
 //! at all: `ArrayGetOr`/`ArrayLoadUnchecked` load its leaves directly (E2 step 3).
 //!
-//! # What is never held by value here
+//! # The call ABI and exclusions
 //!
-//! A type keeps `Repr::Ref` when the module uses it in a way that cannot be boxed soundly:
-//!
-//! - a parameter or result of a function whose wasm signature is reached through another calling
-//!   convention (an exported, external or const function, the entry, an error `show` function);
-//! - the result of a suspending function or effect operation, or of a call that may suspend, when it
-//!   has more than one leaf: it is reported through the runtime's one-word resume channel;
-//! - an element of `Cell` (its content is one word and is excluded with the type it contains);
-//! - an argument of a builtin or a runtime operation (except `Array.set` and `Array.fill`, whose
-//!   value is boxed), and a function value passed to a fiber operation (the runtime passes its
-//!   result as one word, selected by representation);
-//! - the result of a function value passed to an effect operation with type parameters of its own
-//!   (`start[A]` of `Tasks`): the operation's one implementation takes every `A` as a reference.
-//!
-//! A type that is excluded, or that contains an excluded field, has no layout, and the emitter
-//! keeps its boxed representation everywhere. The exclusion is a whole-module property: a type is
-//! held by value only if every use in the whole program is one the converted slices handle.
-//!
-//! # The call ABI
-//!
-//! Every call of a function type uses one signature. A function whose wasm signature no other
-//! calling convention sees (not exported, external, a const, the entry or an error `show`) follows
-//! the layouts: an `Agg` parameter is its leaves, and an `Agg` result is zero or several wasm
-//! results. A function used as a value (`MakeClosure`) follows the same rule, so a direct call and
-//! a `call_indirect` of its type agree. A lifted closure keeps its environment as one reference
-//! parameter; only its other parameters and its result may flatten.
-//!
-//! A suspending function follows the same rule. Its ordinary wrapper, the state-machine body (its
-//! parameters then the frame pointer), its trampoline and every call of its type use the signature
-//! the layouts give, so a direct call, a closure and a `call_indirect` agree. A by-value variable
-//! saved across a suspension occupies one frame slot per scalar leaf, and the frame's descriptor
-//! marks each of those slots inert; the restore path reads them back in the same order.
-//!
-//! An effect operation uses the layouts of its parameters: its implementation is a closure of the
-//! same function type. A suspending operation's result of more than one leaf stays
-//! boxed, because it comes back to a suspended caller through the one-word resume channel. A function value passed to a
-//! fiber operation stays boxed with its parameters and result, because the runtime calls it and
-//! carries one word (E1 step 4's documented limits). So does the result of one passed to an
-//! operation with type parameters of its own, whose implementation calls it as a function that
-//! returns `Any`.
-//! No proposal is needed: `[target.unspecified]` leaves the memory representation of values to
-//! the implementation, and this changes only how many objects are allocated.
+//! Every call of a function type uses one signature. A function whose WASM signature no other
+//! calling convention sees (not exported, external, a const, the entry, an error `show` function)
+//! follows the layouts: an `Agg` parameter is its leaves, and an `Agg` result is zero or several
+//! WASM results. A suspending function follows the same rule; only a multi-leaf result that
+//! crosses the runtime's one-word resume channel stays boxed. See
+//! [`emela_lir::analysis::values`] for the whole-module exclusion rules.
 //!
 //! # The layout
 //!
@@ -69,38 +36,14 @@
 //! of leaves is still the number of 8-byte slots a box of the value has, which is what the escape
 //! boundaries store (E1 step 5).
 
-use emela_core::{Builtin, Type, TypeId};
-use emela_lir::{Callee, Const, FnId, Function, Module, Operand, Repr, Stmt, Value, repr_of};
+use emela_core::{Type, TypeId};
+pub(crate) use emela_lir::analysis::values::Layout;
+use emela_lir::analysis::values::{FieldSpan, Options, Values as SharedValues};
+use emela_lir::{Callee, FnId, Function, Module, Operand, Repr, Stmt, Term, Value, repr_of};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-/// The scalar leaves of a value, in field order.
-#[derive(Debug, Clone)]
-pub(crate) struct Layout {
-    /// The record, tuple or variant name (for diagnostics and tests).
-    pub(crate) name: String,
-    /// The flattened leaves. A nested value expands in place.
-    pub(crate) leaves: Vec<Repr>,
-    /// The leaf range of each field, in field-definition order.
-    pub(crate) fields: Vec<FieldSpan>,
-}
-
-impl Layout {
-    /// The number of 8-byte slots the value would occupy in a box: one per leaf.
-    pub(crate) fn slots(&self) -> usize {
-        self.leaves.len()
-    }
-
-    /// The first leaf and the number of leaves of field `index`.
-    pub(crate) fn field(&self, index: usize) -> FieldSpan {
-        self.fields[index]
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct FieldSpan {
-    pub(crate) start: usize,
-    pub(crate) len: usize,
-}
+/// Maximum number of flattened wasm locals allowed for a never-boxed mixed-ref tuple.
+const MAX_MIXED_LEAVES: usize = 4;
 
 /// The types of a module that can be held by value, with their layouts.
 #[derive(Debug)]
@@ -109,10 +52,6 @@ pub(crate) struct Values<'m> {
     layouts: Vec<Layout>,
     /// The layout of each type that was asked for (`None`: held as it was).
     of: FxHashMap<TypeId, Option<usize>>,
-    /// The types the module uses in a way that this local-only slice cannot convert.
-    excluded: FxHashSet<TypeId>,
-    /// The types whose layout is being built, to stop at a type that would contain itself.
-    building: FxHashSet<TypeId>,
 }
 
 impl<'m> Values<'m> {
@@ -122,19 +61,24 @@ impl<'m> Values<'m> {
     /// `main`, or the test functions): their signatures are not flattened, because the entry
     /// thunk calls them with the boxed form.
     pub(crate) fn new(m: &'m Module, roots: &[FnId]) -> Values<'m> {
+        // Phase 1: build all-scalar layouts via the shared Layer 6 `emela_lir::analysis::values`.
+        let shared = SharedValues::new(m, Options::wasm(roots));
+        let scalar_layouts = shared.layouts().to_vec();
+        let scalar_of: FxHashMap<TypeId, usize> = shared.assigned().collect();
+
+        // Phase 2: extend with never-boxed mixed-ref tuples (`has_refs() == true`).
+        let mixed_excluded =
+            mixed_excluded(m, roots, shared.excluded(), &scalar_layouts, &scalar_of);
         let mut values = Values {
             core: &m.core,
-            layouts: Vec::new(),
-            of: FxHashMap::default(),
-            excluded: excluded(m, roots),
-            building: FxHashSet::default(),
+            layouts: scalar_layouts,
+            of: scalar_of.into_iter().map(|(k, v)| (k, Some(v))).collect(),
         };
-        // The variables and the results are every type the emitter has to name.
         for (_, f) in m.functions.iter() {
             for (_, var) in f.vars.iter() {
-                values.layout(var.ty);
+                values.try_mixed_tuple(var.ty, &mixed_excluded);
             }
-            values.layout(f.ret);
+            values.try_mixed_tuple(f.ret, &mixed_excluded);
         }
         values
     }
@@ -145,8 +89,6 @@ impl<'m> Values<'m> {
             core: &m.core,
             layouts: Vec::new(),
             of: FxHashMap::default(),
-            excluded: FxHashSet::default(),
-            building: FxHashSet::default(),
         }
     }
 
@@ -165,19 +107,17 @@ impl<'m> Values<'m> {
         !self.layouts.is_empty()
     }
 
-    /// The layout of `ty`, built on first use. It has none if the module uses it in an
-    /// unconvertible way, or if a field has no scalar form.
-    fn layout(&mut self, ty: TypeId) -> Option<usize> {
+    /// Tries to assign a never-boxed mixed-ref tuple layout to `ty` if not already laid out and
+    /// not in `mixed_excluded`.
+    fn try_mixed_tuple(&mut self, ty: TypeId, mixed_excluded: &FxHashSet<TypeId>) -> Option<usize> {
         if let Some(&known) = self.of.get(&ty) {
             return known;
         }
-        if self.excluded.contains(&ty) || self.building.contains(&ty) {
-            self.of.insert(ty, None);
-            return None;
-        }
-        self.building.insert(ty);
-        let layout = self.build(ty);
-        self.building.remove(&ty);
+        let layout = if !mixed_excluded.contains(&ty) {
+            self.build_mixed_tuple(ty)
+        } else {
+            None
+        };
         let index = layout.map(|l| {
             self.layouts.push(l);
             self.layouts.len() - 1
@@ -186,116 +126,60 @@ impl<'m> Values<'m> {
         index
     }
 
-    /// The layout of `ty`, or `None` if it is not a record or tuple that can be held by value.
-    fn build(&mut self, ty: TypeId) -> Option<Layout> {
-        let core = self.core;
-        build_layout(core, ty, true, |field| {
-            let index = self.layout(field)?;
-            Some(self.layouts[index].leaves.clone())
+    /// A never-boxed mixed-ref tuple layout: `1..=MAX_MIXED_LEAVES` leaves with at least one
+    /// `Repr::Ref` leaf. Each field is a scalar, a nested all-scalar value, or a single `Ref`.
+    fn build_mixed_tuple(&self, ty: TypeId) -> Option<Layout> {
+        let Type::Tuple(elems) = self.core.ty(ty) else {
+            return None;
+        };
+        if elems.is_empty() {
+            return None;
+        }
+        let mut leaves = Vec::new();
+        let mut spans = Vec::new();
+        let mut nested = false;
+        for &field in elems {
+            let start = leaves.len();
+            match repr_of(self.core, field) {
+                Repr::I32 => leaves.push(Repr::I32),
+                Repr::I64 => leaves.push(Repr::I64),
+                Repr::F64 => leaves.push(Repr::F64),
+                Repr::Ref => match self.of.get(&field).copied().flatten() {
+                    Some(index) if !self.layouts[index].has_refs() => {
+                        nested = true;
+                        leaves.extend_from_slice(&self.layouts[index].leaves);
+                    }
+                    Some(_) => return None,
+                    None => leaves.push(Repr::Ref),
+                },
+                Repr::Void => return None,
+            }
+            spans.push(FieldSpan {
+                start,
+                len: leaves.len() - start,
+            });
+        }
+        if leaves.is_empty() || leaves.len() > MAX_MIXED_LEAVES || !leaves.contains(&Repr::Ref) {
+            return None;
+        }
+        let size = 8 * leaves.len();
+        Some(Layout {
+            name: "tuple".to_owned(),
+            leaves,
+            fields: spans,
+            size,
+            tag: 0,
+            nested,
         })
     }
 }
 
-/// The all-scalar layout of `ty` as an array element that can be stored inline (E2), ignoring
-/// how the module uses it.
-///
-/// This is the pure part of [`Values`]'s predicate: a non-empty tuple or a single-variant,
-/// non-error, non-external enum whose fields are scalars. It does not apply the local-only
-/// exclusions (a function parameter, an array element and so on), so an array of the type can
-/// store it inline even though the local-only slice would keep it boxed (E2).
-///
-/// A field of reference representation is rejected, directly or through a nested record. An
-/// inline element is copied slot for slot and has no per-field reference map, so it holds only
-/// scalar leaves. A nested record stays a box of its own: the array stores a reference to it (E1
-/// step 5), or an inline element of several leaves once E2's element layout is widened (a later
-/// step).
-pub(crate) fn all_scalar(core: &emela_core::Module, ty: TypeId) -> Option<Layout> {
-    build_layout(core, ty, false, |_| None)
-}
-
-/// The name and field types of a candidate aggregate, resolving a field's type parameter.
-fn fields_of(core: &emela_core::Module, ty: TypeId) -> Option<(String, Vec<TypeId>)> {
-    match core.ty(ty) {
-        Type::Tuple(elems) => Some(("tuple".to_owned(), elems.clone())),
-        Type::Enum(id, args) => {
-            let def = &core.enums[*id];
-            // A record: one variant with fields. A multi-variant enum needs a tag, which this
-            // prototype does not give a value form; an error must be distinguishable by pointer,
-            // and an external type is a host handle.
-            if def.error || def.external || def.variants.len() != 1 {
-                return None;
-            }
-            let variant = &def.variants[0];
-            if variant.tys.is_empty() {
-                return None;
-            }
-            let resolved: Vec<TypeId> = variant
-                .tys
-                .iter()
-                .map(|&t| match core.ty(t) {
-                    Type::Param(i) if *i < args.len() => args[*i],
-                    _ => t,
-                })
-                .collect();
-            Some((variant.name.clone(), resolved))
-        }
-        _ => None,
-    }
-}
-
-/// Builds the layout of a candidate aggregate, flattening a nested record or tuple with `nested`.
-fn build_layout(
-    core: &emela_core::Module,
-    ty: TypeId,
-    allow_nested: bool,
-    mut nested: impl FnMut(TypeId) -> Option<Vec<Repr>>,
-) -> Option<Layout> {
-    let (name, fields) = fields_of(core, ty)?;
-    let mut leaves = Vec::new();
-    let mut spans = Vec::new();
-    for field in fields {
-        let start = leaves.len();
-        match repr_of(core, field) {
-            Repr::I32 => leaves.push(Repr::I32),
-            Repr::I64 => leaves.push(Repr::I64),
-            Repr::F64 => leaves.push(Repr::F64),
-            // A nested record or tuple, held inline. Anything else is a reference, which has no
-            // place in a value. An array element rejects every reference field (see
-            // [`all_scalar`]).
-            Repr::Ref => {
-                if !allow_nested {
-                    return None;
-                }
-                leaves.extend_from_slice(&nested(field)?);
-            }
-            Repr::Void => return None,
-        }
-        spans.push(FieldSpan {
-            start,
-            len: leaves.len() - start,
-        });
-    }
-    if leaves.is_empty() {
-        return None;
-    }
-    Some(Layout {
-        name,
-        leaves,
-        fields: spans,
-    })
-}
-
-/// Adds `ty` and every type argument reachable from it to `out`. Used where a value is stored in a
-/// position that cannot box it (a cell's content, a boxed function signature, a call by the runtime, a
-/// one-word resume channel), so that nothing nested inside it can be held by value either.
+/// Adds `ty` and every type argument reachable from it to `out`.
 fn mark_subtree(core: &emela_core::Module, ty: TypeId, out: &mut FxHashSet<TypeId>) {
     let mut seen = FxHashSet::default();
     mark_subtree_in(core, ty, out, &mut seen);
 }
 
-/// [`mark_subtree`] with the types already visited. A type may already be excluded (a
-/// function type whose value is taken, for example) while one of its parts is not: the walk must
-/// still reach the parts, so it tracks its own visits rather than stopping at the exclusion set.
 fn mark_subtree_in(
     core: &emela_core::Module,
     ty: TypeId,
@@ -333,23 +217,6 @@ fn mark_subtree_in(
     }
 }
 
-/// Whether the wasm signature of `f` follows the layouts of its parameters and result.
-///
-/// The signature is flattened only when no other calling convention can see it: the function is
-/// not exported, external, a const, a root the entry thunk calls, or an error's `show` function
-/// (the descriptor calls it through the table). Otherwise its parameters and result keep the
-/// boxed form, so the entry, the external hosts, the runtime and the table need no change.
-///
-/// A suspending function follows the same rule. Its wrapper, its state-machine body, its
-/// trampoline and every call of its type use one signature derived from the layouts, so a direct
-/// call, a closure and a `call_indirect` agree. The one exception is its result, which crosses the
-/// runtime's resume channel as a single word: [`excluded`] keeps a result of more than one leaf
-/// boxed. A suspension edge in a function that is not marked suspending is a bug the ordinary
-/// emitter reports; it is kept boxed defensively.
-///
-/// A function used as a value is not excluded: an indirect call now uses the same layouts as a
-/// direct call, so `call_indirect`, a handler operation and every direct call of the type agree.
-/// A lifted closure's environment parameter stays one reference (its type is not a value).
 fn flat_function(m: &Module, id: FnId, f: &Function, roots: &FxHashSet<FnId>) -> bool {
     let edge = f.stmts.iter().any(|(_, s)| {
         matches!(
@@ -368,70 +235,63 @@ fn flat_function(m: &Module, id: FnId, f: &Function, roots: &FxHashSet<FnId>) ->
         && (f.suspends || !edge)
 }
 
-/// The number of scalar leaves of `ty`'s layout, ignoring how the module uses it.
-///
-/// Eligibility is a whole-module property, but the rules for the result of a suspending function
-/// and of a call that may suspend need the shape of the type before the exclusion set is final. A
-/// type with no layout is `None`.
-fn candidate_leaves(core: &emela_core::Module, ty: TypeId) -> Option<usize> {
-    let mut probe = Values {
-        core,
-        layouts: Vec::new(),
-        of: FxHashMap::default(),
-        excluded: FxHashSet::default(),
-        building: FxHashSet::default(),
-    };
-    let index = probe.layout(ty)?;
-    Some(probe.layouts[index].leaves.len())
-}
-
-/// The types of `m` that the converted slices cannot hold by value.
-///
-/// The first pass marks the positions that always need a reference. The loop repeats until it is
-/// stable: a direct call whose parameter type has no layout keeps its argument boxed.
-fn excluded(m: &Module, roots: &[FnId]) -> FxHashSet<TypeId> {
+/// Computes the exclusion set for never-boxed mixed-ref tuples, starting from the shared
+/// all-scalar exclusion set and iterating to a fixed point over direct calls and tuple ops.
+fn mixed_excluded(
+    m: &Module,
+    roots: &[FnId],
+    scalar_excluded: &FxHashSet<TypeId>,
+    scalar_layouts: &[Layout],
+    scalar_of: &FxHashMap<TypeId, usize>,
+) -> FxHashSet<TypeId> {
     let core = &m.core;
-    let mut out = FxHashSet::default();
+    let mut mixed = scalar_excluded.clone();
     let roots: FxHashSet<FnId> = roots.iter().copied().collect();
     let flat = |id: FnId| flat_function(m, id, &m.functions[id], &roots);
 
-    // A cell stores its content as one word. It cannot box a value (the content is excluded with
-    // the type it contains), so `Cell` keeps the boxed form.
     for ty in core.types.iter() {
-        if let Type::Cell(elem) = ty {
-            mark_subtree(core, *elem, &mut out);
+        match ty {
+            Type::Cell(elem) | Type::Array(elem) | Type::List(elem) => {
+                mark_subtree(core, *elem, &mut mixed);
+            }
+            Type::Tuple(elems) => {
+                for &e in elems {
+                    mixed.insert(e);
+                }
+            }
+            Type::Enum(_, args) => {
+                for &a in args {
+                    mark_subtree(core, a, &mut mixed);
+                }
+            }
+            _ => {}
         }
     }
 
-    // A suspending operation may come back to its caller through the one-word resume channel, whether
-    // or not an implementation in the module suspends, so its result follows the rule for the result
-    // of a suspending function below.
     for (_, effect) in core.effects.iter() {
-        for op in effect.ops.iter().filter(|op| op.suspend) {
-            if candidate_leaves(core, op.ret).is_some_and(|leaves| leaves > 1) {
-                out.insert(op.ret);
+        for op in effect.ops.iter() {
+            for &p in &op.params {
+                mixed.insert(p);
             }
+            mixed.insert(op.ret);
         }
     }
 
     for (id, f) in m.functions.iter() {
-        // A parameter or result of a function whose signature is not flattened is part of a
-        // boxed wasm signature, and its call sites pass a reference. A signature that is
-        // flattened keeps the layout of each parameter and the result (E1 step 3); a parameter
-        // whose own type is excluded still crosses the flattened signature as a reference.
-        if !flat(id) {
-            for &p in &f.params {
-                out.insert(f.vars[p].ty);
+        let has_suspend_edge = f.stmts.iter().any(|(_, s)| {
+            matches!(
+                s,
+                Stmt::Let {
+                    on_suspend: Some(_),
+                    ..
+                }
+            )
+        });
+        if !flat(id) || f.suspends || has_suspend_edge {
+            for (_, var) in f.vars.iter() {
+                mixed.insert(var.ty);
             }
-            out.insert(f.ret);
-        }
-        // The result of a suspending function is reported by its trampoline through the runtime's
-        // one-word resume channel (`out_word`, then the next frame's `in_word`). A result of more
-        // than one leaf cannot cross it, so the type stays boxed module-wide; a one-leaf result is
-        // the same single word a scalar result is. A result without a layout is already boxed.
-        if flat(id) && f.suspends && candidate_leaves(core, f.ret).is_some_and(|leaves| leaves > 1)
-        {
-            out.insert(f.ret);
+            mixed.insert(f.ret);
         }
         for (_, stmt) in f.stmts.iter() {
             let Stmt::Let {
@@ -443,100 +303,39 @@ fn excluded(m: &Module, roots: &[FnId]) -> FxHashSet<TypeId> {
             else {
                 continue;
             };
-            // The value of a call that may suspend comes back through the same one-word channel.
-            // The rules above cover the suspending functions and operations of the module. A call
-            // through a function value is marked by the type of that value, and the module may
-            // have no suspending function with its result.
-            if let (Some(d), Some(_)) = (dst, on_suspend)
-                && candidate_leaves(core, f.vars[*d].ty).is_some_and(|leaves| leaves > 1)
-            {
-                out.insert(f.vars[*d].ty);
+            if let (Some(d), Some(_)) = (dst, on_suspend) {
+                mixed.insert(f.vars[*d].ty);
             }
-            // A variable saved across a suspension is copied into consecutive frame slots, one per
-            // scalar leaf (see `emit::suspend`), so its type may be held by value too.
-            // A call returns its leaves when the callee's signature follows the layouts, so its
-            // destination is buildable in place like a construction. A value read out of a box
-            // (`Field`, `ListHead`, `EnvGet`, `Coerce`, an array element) is unboxed into locals
-            // (E1 step 5). A construction whose destination has no layout stores each field in a
-            // box (an `Agg` field is itself boxed). Everything else (a builtin, a runtime
-            // operation, a fiber operation) needs one reference, so the type stays boxed.
-            let call = matches!(value, Value::Call { .. });
-            let direct = call
-                || matches!(
-                    value,
-                    Value::Make { .. }
-                        | Value::Tuple(_)
-                        | Value::Field { .. }
-                        | Value::TupleGet { .. }
-                        | Value::ListHead(_)
-                        | Value::EnvGet { .. }
-                        | Value::Coerce(_)
-                        | Value::Builtin {
-                            op: Builtin::ArrayGetOr | Builtin::ArrayLoadUnchecked,
-                            ..
-                        }
-                        // A unit constant bound to a record-typed variable is test scaffolding
-                        // (the Core IR never produces one: `()` has no representation).
-                        | Value::Const(Const::Unit)
-                );
-            if let (Some(d), false) = (dst, direct) {
-                out.insert(f.vars[*d].ty);
+            let mixed_dst_ok = match value {
+                Value::Tuple(_) => true,
+                Value::Call {
+                    callee: Callee::Direct(g),
+                    suspends: false,
+                    ..
+                } if flat(*g) && !m.functions[*g].suspends => true,
+                _ => false,
+            };
+            if let (Some(d), false) = (dst, mixed_dst_ok) {
+                mixed.insert(f.vars[*d].ty);
             }
-            // Operands that cross into a reference-shaped position.
-            let mut mark = |o: &Operand| {
+            let mut mark_mixed = |o: &Operand| {
                 if let Operand::Var(v) = o {
-                    out.insert(f.vars[*v].ty);
+                    mixed.insert(f.vars[*v].ty);
                 }
             };
             match value {
-                // A primitive takes words and cannot read a value held in locals. A builtin takes
-                // references or words and the runtime duplicates what it keeps.
-                Value::Prim { args, .. } => {
+                Value::Prim { args, .. } | Value::Builtin { args, .. } => {
                     for a in args {
-                        mark(a);
+                        mark_mixed(a);
                     }
                 }
-                // `Array.set` consumes the array and borrows the index and value; `Array.GetOr`
-                // takes the array, the index and a default value of the element type. The emitter
-                // boxes a value held in locals (E1 step 5) or copies its leaves, so the element
-                // type may stay by value.
-                Value::Builtin {
-                    op: Builtin::ArraySet | Builtin::ArrayGetOr,
-                    args,
-                } => {
-                    for a in &args[..2.min(args.len())] {
-                        mark(a);
-                    }
-                }
-                // The emitter boxes the value of `Array.fill`, so its type may stay by value.
-                Value::Builtin {
-                    op: Builtin::ArrayFill,
-                    ..
-                } => {}
-                // The `map_range` loop calls the closure with the signature of its layout and boxes
-                // the leaves it returns, so the element type may stay by value.
-                Value::Builtin {
-                    op: Builtin::ArrayMapRange,
-                    ..
-                } => {}
-                Value::Builtin { args, .. } => {
-                    for a in args {
-                        mark(a);
-                    }
-                }
-                // The runtime calls the function value with one word as its result. Exclude the
-                // whole function value, including its parameters and result.
                 Value::Fiber { args, .. } | Value::Runtime { args, .. } => {
                     for a in args {
                         if let Operand::Var(v) = a {
-                            mark_subtree(core, f.vars[*v].ty, &mut out);
+                            mark_subtree(core, f.vars[*v].ty, &mut mixed);
                         }
                     }
                 }
-                // An operation with type parameters of its own (`start[A]` of Tasks) has one
-                // implementation, which calls the function it is given as one that returns `Any`:
-                // the signature of a boxed result, whatever `A` is. What the result contains may
-                // stay by value.
                 Value::Call {
                     callee: Callee::Op { effect, op, .. },
                     args,
@@ -545,116 +344,238 @@ fn excluded(m: &Module, roots: &[FnId]) -> FxHashSet<TypeId> {
                     for a in args {
                         if let Operand::Var(v) = a {
                             let ty = f.vars[*v].ty;
-                            out.insert(ty);
+                            mixed.insert(ty);
                             if let Type::Fn(ft) = core.ty(ty) {
-                                out.insert(ft.ret);
+                                mixed.insert(ft.ret);
                             }
                         }
                     }
                 }
-                // A direct call uses the callee's layout-derived signature. An indirect or
-                // operation call uses the layout of each parameter, exactly as the closure it
-                // enters does. A parameter that has no layout is already boxed, so nothing needs
-                // to be marked here; a direct call whose signature stays boxed has its parameter
-                // types excluded above (the function is not flat).
-                Value::Call { callee, args, .. } => {
-                    let flattened = matches!(callee, Callee::Direct(g) if flat(*g))
-                        || matches!(callee, Callee::Indirect(_) | Callee::Op { .. });
-                    if !flattened {
+                Value::Call {
+                    callee,
+                    args,
+                    suspends,
+                    ..
+                } => {
+                    let mixed_direct = !suspends
+                        && matches!(callee, Callee::Direct(g) if flat(*g) && !m.functions[*g].suspends);
+                    if !mixed_direct {
                         for a in args {
-                            mark(a);
+                            mark_mixed(a);
+                        }
+                        if let Callee::Indirect(c) = callee {
+                            mixed.insert(f.vars[*c].ty);
+                            if let Type::Fn(ft) = core.ty(f.vars[*c].ty) {
+                                for &p in &ft.params {
+                                    mixed.insert(p);
+                                }
+                                mixed.insert(ft.ret);
+                            }
                         }
                     }
                 }
-                // A list head, a capture, a field of a boxed construction and `Any` are boxed at
-                // the boundary (E1 step 5), so their element types may stay by value.
-                Value::List { .. }
-                | Value::MakeClosure { .. }
-                | Value::Coerce(_)
-                | Value::Make { .. }
-                | Value::Tuple(_) => {}
+                Value::List { elems, tail } => {
+                    for e in elems {
+                        mark_mixed(e);
+                    }
+                    if let Some(t) = tail {
+                        mark_mixed(t);
+                    }
+                }
+                Value::MakeClosure { function, captures } => {
+                    let target = &m.functions[*function];
+                    for &p in &target.params {
+                        mixed.insert(target.vars[p].ty);
+                    }
+                    mixed.insert(target.ret);
+                    for &c in captures {
+                        mixed.insert(f.vars[c].ty);
+                    }
+                }
+                Value::FnRef(g) => {
+                    let target = &m.functions[*g];
+                    for &p in &target.params {
+                        mixed.insert(target.vars[p].ty);
+                    }
+                    mixed.insert(target.ret);
+                }
+                Value::Coerce(v) => {
+                    mixed.insert(f.vars[*v].ty);
+                }
+                Value::Make { args, .. } | Value::Tuple(args) => {
+                    for a in args {
+                        mark_mixed(a);
+                    }
+                }
                 Value::Handler { ops, .. } => {
                     for &v in ops {
-                        out.insert(f.vars[v].ty);
+                        mixed.insert(f.vars[v].ty);
                     }
                 }
                 Value::IsError { error, .. } | Value::AsError { error, .. } => {
-                    out.insert(f.vars[*error].ty);
+                    mixed.insert(f.vars[*error].ty);
                 }
                 Value::ListIsEmpty(v) | Value::ListHead(v) | Value::ListTail(v) => {
-                    out.insert(f.vars[*v].ty);
+                    mixed.insert(f.vars[*v].ty);
                 }
                 Value::EvLookup { ev, .. } => {
-                    out.insert(f.vars[*ev].ty);
+                    mixed.insert(f.vars[*ev].ty);
                 }
                 Value::EvExtend { base, bindings } => {
                     if let Some(b) = base {
-                        out.insert(f.vars[*b].ty);
+                        mixed.insert(f.vars[*b].ty);
                     }
                     for &(_, v) in bindings {
-                        out.insert(f.vars[v].ty);
+                        mixed.insert(f.vars[v].ty);
                     }
                 }
                 Value::EnvGet { env, .. } => {
-                    out.insert(f.vars[*env].ty);
+                    mixed.insert(f.vars[*env].ty);
                 }
-                // A `Field`/`TupleGet` reads a base; a tag and a constant have no operands.
-                Value::Field { .. } | Value::Tag(_) | Value::TupleGet { .. } => {}
-                Value::Const(_) | Value::FnRef(_) | Value::Closure(_) => {}
+                Value::Field { base, .. } | Value::Tag(base) => {
+                    mixed.insert(f.vars[*base].ty);
+                }
+                Value::TupleGet { .. } | Value::Const(_) | Value::Closure(_) => {}
             }
         }
     }
 
-    // A flattened call passes a parameter the boxed form when the layout of the parameter type
-    // is not available; a call's argument has the parameter's type, so this only completes a
-    // type the signature already keeps boxed. Repeat, because excluding it can make another
-    // parameter unbuildable.
     loop {
-        let mut extra = FxHashSet::default();
+        let mut extra_mixed = FxHashSet::default();
         let mut probe = Values {
             core,
-            layouts: Vec::new(),
-            of: FxHashMap::default(),
-            excluded: out.clone(),
-            building: FxHashSet::default(),
+            layouts: scalar_layouts.to_vec(),
+            of: scalar_of.iter().map(|(&k, &v)| (k, Some(v))).collect(),
+        };
+        let repr_key = |probe: &mut Values<'_>, ty: TypeId| -> Vec<Repr> {
+            match probe.try_mixed_tuple(ty, &mixed) {
+                Some(i) => probe.layouts[i].leaves.clone(),
+                None => {
+                    let r = repr_of(core, ty);
+                    if r == Repr::Void { Vec::new() } else { vec![r] }
+                }
+            }
+        };
+        let operand_key = |probe: &mut Values<'_>, f: &Function, o: &Operand| -> Vec<Repr> {
+            match o {
+                Operand::Var(v) => repr_key(probe, f.vars[*v].ty),
+                Operand::Const(c) => {
+                    let r = c.repr();
+                    if r == Repr::Void { Vec::new() } else { vec![r] }
+                }
+            }
         };
         for (_, f) in m.functions.iter() {
-            for (_, stmt) in f.stmts.iter() {
-                let Stmt::Let { value, .. } = stmt else {
-                    continue;
-                };
-                if let Value::Call {
-                    callee: Callee::Direct(g),
-                    args,
-                    ..
-                } = value
-                    && flat(*g)
-                {
-                    let callee = &m.functions[*g];
-                    for (a, &p) in args.iter().zip(&callee.params) {
-                        if probe.layout(callee.vars[p].ty).is_none()
-                            && let Operand::Var(v) = a
-                        {
-                            extra.insert(f.vars[*v].ty);
-                        }
+            for (_, seq) in f.seqs.iter() {
+                if let Term::Return(Some(Operand::Var(v))) = &seq.term {
+                    let vt = f.vars[*v].ty;
+                    if vt != f.ret && repr_key(&mut probe, vt) != repr_key(&mut probe, f.ret) {
+                        extra_mixed.insert(vt);
+                        extra_mixed.insert(f.ret);
                     }
                 }
             }
+            for (_, stmt) in f.stmts.iter() {
+                if let Stmt::Loop { vars, inits, .. } = stmt {
+                    for (init, &lv) in inits.iter().zip(vars) {
+                        let lt = f.vars[lv].ty;
+                        if operand_key(&mut probe, f, init) != repr_key(&mut probe, lt) {
+                            extra_mixed.insert(lt);
+                            if let Operand::Var(v) = init {
+                                extra_mixed.insert(f.vars[*v].ty);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let Stmt::Let { dst, value, .. } = stmt else {
+                    continue;
+                };
+                match value {
+                    Value::Call {
+                        callee: Callee::Direct(g),
+                        args,
+                        ..
+                    } if flat(*g) => {
+                        let callee = &m.functions[*g];
+                        for (a, &p) in args.iter().zip(&callee.params) {
+                            if let Operand::Var(v) = a {
+                                let pt = callee.vars[p].ty;
+                                let at = f.vars[*v].ty;
+                                if probe.try_mixed_tuple(pt, &mixed).is_none()
+                                    || probe.try_mixed_tuple(at, &mixed).is_none()
+                                    || repr_key(&mut probe, at) != repr_key(&mut probe, pt)
+                                {
+                                    extra_mixed.insert(pt);
+                                    extra_mixed.insert(at);
+                                }
+                            }
+                        }
+                        if let Some(d) = dst {
+                            let dt = f.vars[*d].ty;
+                            if probe.try_mixed_tuple(callee.ret, &mixed).is_none()
+                                || probe.try_mixed_tuple(dt, &mixed).is_none()
+                                || repr_key(&mut probe, dt) != repr_key(&mut probe, callee.ret)
+                            {
+                                extra_mixed.insert(dt);
+                                extra_mixed.insert(callee.ret);
+                            }
+                        }
+                    }
+                    Value::Tuple(elems) => {
+                        if let Some(d) = dst {
+                            let dt = f.vars[*d].ty;
+                            if let Some(idx) = probe.try_mixed_tuple(dt, &mixed)
+                                && probe.layouts[idx].has_refs()
+                            {
+                                let expected_leaves = probe.layouts[idx].leaves.clone();
+                                let mut pushed = Vec::new();
+                                for a in elems {
+                                    pushed.extend(operand_key(&mut probe, f, a));
+                                }
+                                if pushed != expected_leaves {
+                                    extra_mixed.insert(dt);
+                                }
+                            }
+                        }
+                    }
+                    Value::TupleGet { base, index } => {
+                        if let Some(d) = dst {
+                            let bt = f.vars[*base].ty;
+                            if let Some(idx) = probe.try_mixed_tuple(bt, &mixed)
+                                && probe.layouts[idx].has_refs()
+                            {
+                                let span = probe.layouts[idx].field(*index);
+                                let field_leaves = probe.layouts[idx].leaves
+                                    [span.start..span.start + span.len]
+                                    .to_vec();
+                                let dt = f.vars[*d].ty;
+                                if repr_key(&mut probe, dt) != field_leaves {
+                                    extra_mixed.insert(bt);
+                                    extra_mixed.insert(dt);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
-        let before = out.len();
-        out.extend(extra);
-        if out.len() == before {
+        let before = mixed.len();
+        mixed.extend(extra_mixed);
+        if mixed.len() == before {
             break;
         }
     }
-    out
+    mixed
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use emela_core::{EffectDef, EnumDef, OpDef, VariantDef};
-    use emela_lir::{Const, FnBuilder, Term, Value};
+    use emela_core::{EffectDef, EnumDef, OpDef, Type, VariantDef};
+    use emela_lir::analysis::values::{FieldSpan, all_scalar};
+    use emela_lir::{Callee, Const, FnBuilder, Operand, Repr, Term, Value};
 
     /// The layouts of a module with one function, whose body `build` writes. The module is
     /// leaked, so that the layouts can borrow it for the length of a test.
@@ -1359,9 +1280,10 @@ mod tests {
     }
 
     #[test]
-    fn a_nested_record_has_no_inline_array_layout_yet() {
-        // An inline array element has no per-field reference map, so it holds only scalar leaves.
-        // A nested record is still boxed (E1 step 5) and a wider element layout is E2 step 3.
+    fn a_nested_record_expands_into_the_inline_array_layout() {
+        // A nested record of scalar fields expands in place: it has no reference leaf, so the
+        // array element is still a flat span of 8-byte scalar slots when the record is held by
+        // value.
         let mut core = emela_core::Module::new();
         let inner = record(
             &mut core,
@@ -1369,7 +1291,10 @@ mod tests {
             vec![("x", TypeId::INT), ("y", TypeId::INT)],
         );
         let outer = record(&mut core, "Line", vec![("a", inner), ("b", inner)]);
-        assert!(all_scalar(&core, outer).is_none());
+        let layout = all_scalar(&core, outer).expect("a nested all-scalar record");
+        assert_eq!(layout.slots(), 4);
+        assert_eq!(layout.size, 32);
+        assert!(layout.nested);
     }
 
     #[test]
@@ -1388,5 +1313,151 @@ mod tests {
             None,
             "the signature of an exported function keeps it boxed"
         );
+    }
+
+    // ---- never-boxed mixed-ref tuples ----
+
+    #[test]
+    fn a_never_boxed_mixed_ref_tuple_is_held_by_value() {
+        let mut core = emela_core::Module::new();
+        let tup = core.tuple(vec![TypeId::STRING, TypeId::INT]);
+        let mut m = Module::new(core);
+        let mut g = FnBuilder::new(&m.core, "make_pair");
+        let s = g.param("s", TypeId::STRING);
+        let n = g.param("n", TypeId::INT);
+        g.set_ret(tup);
+        let t = g.assign(
+            "t",
+            tup,
+            Value::Tuple(vec![Operand::Var(s), Operand::Var(n)]),
+        );
+        g.term(Term::Return(Some(Operand::Var(t))));
+        let g = m.add(g.finish());
+        let mut f = FnBuilder::new(&m.core, "caller");
+        let s = f.param("s", TypeId::STRING);
+        let pair = f.assign(
+            "pair",
+            tup,
+            Value::Call {
+                callee: Callee::Direct(g),
+                args: vec![Operand::Var(s), Operand::Const(Const::Int(1))],
+                suspends: false,
+                on_fail: None,
+            },
+        );
+        f.assign(
+            "first",
+            TypeId::STRING,
+            Value::TupleGet {
+                base: pair,
+                index: 0,
+            },
+        );
+        f.term(Term::Return(None));
+        m.add(f.finish());
+        let m: &'static Module = Box::leak(Box::new(m));
+        let values = Values::new(m, &[]);
+        let l = values.get(values.index(tup).expect("never-boxed mixed-ref tuple"));
+        assert_eq!(l.leaves, [Repr::Ref, Repr::I32]);
+        assert!(l.has_refs());
+    }
+
+    #[test]
+    fn a_mixed_ref_tuple_in_a_list_keeps_the_box() {
+        let mut core = emela_core::Module::new();
+        let tup = core.tuple(vec![TypeId::STRING, TypeId::INT]);
+        let list = core.types.list(tup);
+        let values = values_of(core, |b| {
+            let s = b.param("s", TypeId::STRING);
+            let t = b.assign(
+                "t",
+                tup,
+                Value::Tuple(vec![Operand::Var(s), Operand::Const(Const::Int(1))]),
+            );
+            b.assign(
+                "xs",
+                list,
+                Value::List {
+                    elems: vec![Operand::Var(t)],
+                    tail: None,
+                },
+            );
+        });
+        assert_eq!(values.index(tup), None);
+    }
+
+    #[test]
+    fn a_mixed_ref_tuple_with_more_than_four_leaves_keeps_the_box() {
+        let mut core = emela_core::Module::new();
+        let tup = core.tuple(vec![
+            TypeId::STRING,
+            TypeId::INT,
+            TypeId::INT,
+            TypeId::INT,
+            TypeId::INT,
+        ]);
+        let values = values_of(core, |b| {
+            let s = b.param("s", TypeId::STRING);
+            b.assign(
+                "t",
+                tup,
+                Value::Tuple(vec![
+                    Operand::Var(s),
+                    Operand::Const(Const::Int(1)),
+                    Operand::Const(Const::Int(2)),
+                    Operand::Const(Const::Int(3)),
+                    Operand::Const(Const::Int(4)),
+                ]),
+            );
+        });
+        assert_eq!(values.index(tup), None);
+    }
+
+    #[test]
+    fn a_mixed_ref_tuple_in_a_closure_keeps_the_box() {
+        let mut core = emela_core::Module::new();
+        let tup = core.tuple(vec![TypeId::STRING, TypeId::INT]);
+        let fty = core.fn_type(vec![TypeId::STRING], tup);
+        let mut m = Module::new(core);
+        let mut g = FnBuilder::new(&m.core, "g");
+        let s = g.param("s", TypeId::STRING);
+        g.set_ret(tup);
+        let t = g.assign(
+            "t",
+            tup,
+            Value::Tuple(vec![Operand::Var(s), Operand::Const(Const::Int(1))]),
+        );
+        g.term(Term::Return(Some(Operand::Var(t))));
+        let g = m.add(g.finish());
+        let mut f = FnBuilder::new(&m.core, "f");
+        f.assign(
+            "c",
+            fty,
+            Value::MakeClosure {
+                function: g,
+                captures: Vec::new(),
+            },
+        );
+        f.term(Term::Return(None));
+        m.add(f.finish());
+        let m: &'static Module = Box::leak(Box::new(m));
+        let values = Values::new(m, &[]);
+        assert_eq!(values.index(tup), None);
+    }
+
+    #[test]
+    fn a_mixed_ref_tuple_in_a_suspending_function_keeps_the_box() {
+        let mut core = emela_core::Module::new();
+        let tup = core.tuple(vec![TypeId::STRING, TypeId::INT]);
+        let values = values_of(core, |b| {
+            b.set_suspends();
+            let s = b.param("s", TypeId::STRING);
+            b.assign(
+                "t",
+                tup,
+                Value::Tuple(vec![Operand::Var(s), Operand::Const(Const::Int(1))]),
+            );
+        });
+        assert_eq!(values.index(tup), None);
     }
 }

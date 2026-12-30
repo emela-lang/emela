@@ -900,8 +900,12 @@ fn compile_stmt(mcx: &mut Mcx<'_, '_>, buf: &mut Chunk, id: StmtId) {
             mcx.b.internal(format!("protect left in {}", mcx.f.name));
         }
         Stmt::Dup(v) => {
-            // A value held by value owns no reference: nothing to count.
-            if mcx.cx.aggregate(v).is_some() {
+            // A value held by value in a suspending function owns no reference: nothing to count.
+            if let Some(n) = mcx.cx.aggregate(v) {
+                debug_assert!(
+                    (0..n).all(|i| mcx.cx.leaf_repr(v, i) != Repr::Ref),
+                    "mixed-ref tuples are excluded from suspending functions"
+                );
                 return;
             }
             let mut ins = InstructionSink::new(&mut buf.bytes);
@@ -910,8 +914,12 @@ fn compile_stmt(mcx: &mut Mcx<'_, '_>, buf: &mut Chunk, id: StmtId) {
             ins.call(dup);
         }
         Stmt::Drop(v) => {
-            // A value held by value owns no reference: nothing to release.
-            if mcx.cx.aggregate(v).is_some() {
+            // A value held by value in a suspending function owns no reference: nothing to release.
+            if let Some(n) = mcx.cx.aggregate(v) {
+                debug_assert!(
+                    (0..n).all(|i| mcx.cx.leaf_repr(v, i) != Repr::Ref),
+                    "mixed-ref tuples are excluded from suspending functions"
+                );
                 return;
             }
             let mut ins = InstructionSink::new(&mut buf.bytes);

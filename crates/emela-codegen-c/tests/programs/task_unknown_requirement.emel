@@ -1,0 +1,177 @@
+import Std.Task
+import Std.Task.{Tasks}
+
+## Shown with dbg, so that the program runs on WASM too (`wasm_corpus.rs`).
+fn say(s: String) -> () {
+  _ = dbg(s)
+  ()
+}
+
+effect Logger {
+  fn info(msg: String) -> ()
+}
+
+effect Audit of Logger
+
+effect Prefix {
+  fn prefix() -> String
+}
+
+handler Outer: Logger {
+  fn info(msg) { say("  outer: #{msg}") }
+}
+
+handler Inner(): Logger {
+  init {
+    say("  init Inner")
+    Self()
+  }
+  fn info(msg) { say("  inner: #{msg}") }
+  release { say("  release Inner") }
+}
+
+handler Prefixed(): Logger {
+  init {
+    prefix <- Prefix
+    say("  init Prefixed with #{prefix.prefix()}")
+    Self()
+  }
+  fn info(msg) {
+    prefix <- Prefix
+    say("  #{prefix.prefix()}: #{msg}")
+  }
+  release { say("  release Prefixed") }
+}
+
+handler Fixed(): Prefix {
+  init {
+    say("  init Fixed")
+    Self()
+  }
+  fn prefix() { "fixed" }
+  release { say("  release Fixed") }
+}
+
+layer Both {
+  Prefixed()
+  Fixed()
+}
+
+fn pay() -> () uses { Logger } {
+  log <- Logger
+  log.info("paid")
+}
+
+fn audited() -> () uses { Audit } {
+  log <- Audit
+  log.info("audited")
+}
+
+fn group_first(job: fn() -> ()) {
+  with tasks = Tasks(), Inner() { tasks.start(job).join() }
+}
+
+fn group_last(job: fn() -> ()) {
+  with Inner(), tasks = Tasks() { tasks.start(job).join() }
+}
+
+fn group_param[R](job: fn() -> () uses { R }) {
+  with tasks = Tasks(), Inner() { tasks.start(job).join() }
+}
+
+fn group_layer(job: fn() -> ()) {
+  with tasks = Tasks(), Both() { tasks.start(job).join() }
+}
+
+fn group_label(job: fn() -> ()) {
+  with tasks = Tasks(), Audit by Inner() {
+    tasks.start(job).join()
+    log <- Audit
+    log.info("body")
+  }
+}
+
+fn group_named(job: fn() -> ()) {
+  with first = Inner(), tasks = Tasks(), last = Inner() {
+    tasks.start(job).join()
+    tasks.start(|| first.info("named")).join()
+    last.info("body")
+  }
+}
+
+fn group_inside(job: fn() -> ()) {
+  with tasks = Tasks() {
+    with Inner() { tasks.start(job).join() }
+  }
+}
+
+## The tasks run after the body, and Inner is released after they end.
+fn background_first(job: fn() -> () fails {}) {
+  with bg = Task.Background(on_failure: |_| ()), Inner() {
+    bg.start(job)
+    say("  body ends")
+  }
+}
+
+fn background_last(job: fn() -> () fails {}) {
+  with Inner(), bg = Task.Background(on_failure: |_| ()) {
+    bg.start(job)
+    say("  body ends")
+  }
+}
+
+fn background_param[R](job: fn() -> () fails {} uses { R }) {
+  with bg = Task.Background(on_failure: |_| ()), Inner() {
+    bg.start(job)
+    say("  body ends")
+  }
+}
+
+fn background_layer(job: fn() -> () fails {}) {
+  with bg = Task.Background(on_failure: |_| ()), Both() { bg.start(job) }
+}
+
+fn background_label(job: fn() -> () fails {}) {
+  with bg = Task.Background(on_failure: |_| ()), Audit by Inner() {
+    bg.start(job)
+    log <- Audit
+    log.info("body")
+  }
+}
+
+fn on_failure(job: fn() -> () fails {}) {
+  with bg = Task.Background(on_failure: |_| job()), Inner() { bg.start(|| panic("failed")) }
+}
+
+## `[task.group]`, `[task.background]`: an item without a name provides its effects to the group
+## wherever it is written in the with, also when the R of the tasks is not known where the with is.
+fn main() {
+  with Outer, Audit by Logger {
+    say("group first")
+    group_first(pay)
+    say("group last")
+    group_last(pay)
+    say("group, set parameter")
+    group_param(pay)
+    say("group, layer")
+    group_layer(pay)
+    say("group, X by S")
+    group_label(audited)
+    say("group, named items")
+    group_named(pay)
+    say("group, with inside its body")
+    group_inside(pay)
+    say("background first")
+    background_first(pay)
+    say("background last")
+    background_last(pay)
+    say("background, set parameter")
+    background_param(pay)
+    say("background, layer")
+    background_layer(pay)
+    say("background, X by S")
+    background_label(audited)
+    say("background, on_failure")
+    on_failure(pay)
+  }
+}

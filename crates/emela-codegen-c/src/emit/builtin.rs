@@ -35,6 +35,7 @@ impl Emitter<'_> {
             Builtin::BytesToList => named("em_bytes_to_list"),
             Builtin::BytesGet => named("em_bytes_get"),
             Builtin::BytesGetOr => named("em_bytes_get_or"),
+            Builtin::BytesLoadUnchecked => named("em_bytes_load_unchecked"),
             Builtin::BytesSlice => named("em_bytes_slice"),
             Builtin::BytesConcat => named("em_bytes_concat"),
             Builtin::BytesEncodeUtf8 | Builtin::BytesDecodeValidUtf8 => named("em_bytes_same"),
@@ -54,13 +55,16 @@ impl Emitter<'_> {
             // itself can stay in registers.
             Builtin::ArrayFill => {
                 let desc = self.array_of(dst.map(|d| f.vars[d].ty));
+                let storage = dst
+                    .map(|d| self.array_elem_storage(f.vars[d].ty))
+                    .unwrap_or(ElemStorage::Word { refs: false });
                 match args {
-                    [value, _] => match self.values.index(Self::operand_ty(f, value)) {
-                        Some(i) => {
-                            let copy = format!("({}[1]){{{}}}", self.values.get(i).c_ty, a[0]);
+                    [value, _] => match storage {
+                        ElemStorage::Inline { index, .. } => {
+                            let copy = format!("({}[1]){{{}}}", self.values.get(index).c_ty, a[0]);
                             call("em_array_fill_agg", [copy, a[1].clone(), desc])
                         }
-                        None => {
+                        ElemStorage::Word { .. } => {
                             let value = self.word(f, value);
                             call("em_array_fill", [value, a[1].clone(), desc])
                         }
@@ -72,32 +76,32 @@ impl Emitter<'_> {
                     }
                 }
             }
-            Builtin::ArrayToList => match self.elem_of(f, &args[0]) {
-                Some(i) => {
-                    let elem = self.elem_desc(i);
+            Builtin::ArrayToList => match self.elem_storage_of(f, &args[0]) {
+                ElemStorage::Inline { layout, .. } => {
+                    let elem = self.elem_desc(&layout);
                     call("em_array_to_list_agg", [a[0].clone(), elem])
                 }
-                None => named("em_array_to_list"),
+                ElemStorage::Word { .. } => named("em_array_to_list"),
             },
             Builtin::ArraySize => named("em_array_size"),
-            Builtin::ArrayGet => match self.elem_of(f, &args[0]) {
-                Some(i) => {
-                    let elem = self.elem_desc(i);
+            Builtin::ArrayGet => match self.elem_storage_of(f, &args[0]) {
+                ElemStorage::Inline { layout, .. } => {
+                    let elem = self.elem_desc(&layout);
                     call("em_array_get_agg", [a[0].clone(), a[1].clone(), elem])
                 }
-                None => named("em_array_get"),
+                ElemStorage::Word { .. } => named("em_array_get"),
             },
             // The Core IR fusions of `Option.or(Array.get(..), d)` and `match Array.get(..)`.
             // They return a word, unpacked into the destination's representation; a value is
             // written to the destination directly.
-            Builtin::ArrayGetOr => match self.elem_of(f, &args[0]) {
-                Some(i) => {
+            Builtin::ArrayGetOr => match self.elem_storage_of(f, &args[0]) {
+                ElemStorage::Inline { index, .. } => {
                     let Some(dst) = dst else {
                         self.internal(format!("get_or without a destination in {}", f.name));
                         return;
                     };
                     let d = self.operand(&args[2]);
-                    let c_ty = self.values.get(i).c_ty.clone();
+                    let c_ty = self.values.get(index).c_ty.clone();
                     let (arr, idx) = (&a[0], &a[1]);
                     cx.w.assign(
                         &var(dst),
@@ -108,7 +112,7 @@ impl Emitter<'_> {
                     );
                     return;
                 }
-                None => {
+                ElemStorage::Word { .. } => {
                     // A word array: `ref` is the static answer the inline read would otherwise
                     // read from the descriptor (see `elem_refs`).
                     let refs = self.elem_refs(f, args, &a[0]);
@@ -120,13 +124,13 @@ impl Emitter<'_> {
                     }
                 }
             },
-            Builtin::ArrayLoadUnchecked => match self.elem_of(f, &args[0]) {
-                Some(i) => {
+            Builtin::ArrayLoadUnchecked => match self.elem_storage_of(f, &args[0]) {
+                ElemStorage::Inline { index, .. } => {
                     let Some(dst) = dst else {
                         self.internal(format!("a load without a destination in {}", f.name));
                         return;
                     };
-                    let c_ty = self.values.get(i).c_ty.clone();
+                    let c_ty = self.values.get(index).c_ty.clone();
                     cx.w.assign(
                         &var(dst),
                         &format!(
@@ -134,9 +138,12 @@ impl Emitter<'_> {
                             a[0], a[1]
                         ),
                     );
+                    if let Operand::Var(arr_v) = args[0] {
+                        cx.seq_agg_loads.insert(dst, (arr_v, args[1].clone()));
+                    }
                     return;
                 }
-                None => match dst.map(|d| f.vars[d].repr) {
+                ElemStorage::Word { .. } => match dst.map(|d| f.vars[d].repr) {
                     // A number is read through a pointer to numbers rather than as a word (see
                     // `EM_ARRAY_F64`).
                     Some(Repr::F64) => {
@@ -144,6 +151,13 @@ impl Emitter<'_> {
                     }
                     Some(Repr::I64) => {
                         format!("EM_ARRAY_I64({0})[EM_READ_AT({0}, {1})]", a[0], a[1])
+                    }
+                    // Read 32-bit scalar elements directly as `int32_t` rather than returning a
+                    // 64-bit `em_word` through `em_array_load_unchecked`, so reads pair cleanly
+                    // with both 32-bit and 64-bit stores without store-to-load forwarding stalls.
+                    Some(Repr::I32) => {
+                        let at = call("EM_READ_AT", [&a[0], &a[1]]);
+                        call("EM_SLOT", [&a[0], &format!("1 + {at}"), "i"])
                     }
                     repr => {
                         let refs = self.elem_refs(f, args, &a[0]);
@@ -159,38 +173,106 @@ impl Emitter<'_> {
                 },
             },
             // The position is in range and nothing else holds the array (`opt::array_loops`), so
-            // this is the store alone. The elements are numbers. The array itself is the value.
-            Builtin::ArrayStoreUnchecked => {
-                let repr = Self::operand_repr(f, &args[2]);
-                let at = call("EM_WRITE_AT", [&a[0], &a[1]]);
-                let to = match repr {
-                    Repr::F64 => format!("EM_ARRAY_F64({})[{at}]", a[0]),
-                    Repr::I64 => format!("EM_ARRAY_I64({})[{at}]", a[0]),
-                    Repr::I32 => format!("{}->slots[1 + {at}].i", a[0]),
-                    Repr::Ref | Repr::Void => {
-                        self.internal(format!("an unchecked store of a `{repr}` in {}", f.name));
-                        return;
+            // this is the store alone. Handles 1-word numbers, inline value-aggregates (`Body`),
+            // and boxed ref-free aggregates (when kept boxed by `layout.rs`).
+            Builtin::ArrayStoreUnchecked => match self.elem_storage_of(f, &args[0]) {
+                ElemStorage::Inline { index: i, .. } => {
+                    let c_ty = self.values.get(i).c_ty.clone();
+                    let at = call("EM_WRITE_AT", [&a[0], &a[1]]);
+                    if let Some(changed) = self.partial_agg_store_fields(f, cx, i, args) {
+                        if changed.is_empty() {
+                            cx.w.stmt(&format!("(void){at}"));
+                        } else {
+                            let ptr_init = format!(
+                                "({c_ty} *)em_array_at_agg({}, {at}, sizeof({c_ty}))",
+                                a[0]
+                            );
+                            cx.w.block(|w| {
+                                w.decl(&format!("{c_ty} *"), "em_p", Some(&ptr_init));
+                                for (member, rhs) in &changed {
+                                    w.assign(&format!("em_p->{member}"), rhs);
+                                }
+                            });
+                        }
+                        return Self::assign(cx, dst, &a[0]);
                     }
-                };
-                cx.w.assign(&to, &a[2]);
-                a[0].clone()
-            }
+                    cx.w.assign(
+                        &format!("*({c_ty} *)em_array_at_agg({}, {at}, sizeof({c_ty}))", a[0]),
+                        &a[2],
+                    );
+                    a[0].clone()
+                }
+                ElemStorage::Word { .. } => {
+                    let repr = Self::operand_repr(f, &args[2]);
+                    let at = call("EM_WRITE_AT", [&a[0], &a[1]]);
+                    match repr {
+                        Repr::F64 => {
+                            cx.w.assign(&format!("EM_ARRAY_F64({})[{at}]", a[0]), &a[2]);
+                        }
+                        Repr::I64 => {
+                            cx.w.assign(&format!("EM_ARRAY_I64({})[{at}]", a[0]), &a[2]);
+                        }
+                        Repr::I32 => {
+                            // Store the whole 64-bit word (zeroing the upper 32 bits) so later
+                            // whole-word readers (`em_array_set`, structural equality, etc.) never
+                            // hit a 32-to-64-bit store-to-load forwarding stall or read padding.
+                            set_slot(
+                                &mut cx.w,
+                                &a[0],
+                                &format!("1 + {at}"),
+                                &word_of(Repr::I32, &a[2]),
+                            );
+                        }
+                        Repr::Ref => {
+                            // Borrowed reference per `heap::rc`: dup incoming, drop overwritten.
+                            cx.w.stmt(&call("em_dup", [&a[2]]));
+                            cx.w.stmt(&format!(
+                                "{{ em_ref em_old = {}->slots[1 + {at}].p; {}->slots[1 + {at}].p = {}; em_drop(em_old); }}",
+                                a[0], a[0], a[2]
+                            ));
+                        }
+                        Repr::Void => {
+                            self.internal(format!(
+                                "an unchecked store of a `{repr}` in {}",
+                                f.name
+                            ));
+                            return;
+                        }
+                    }
+                    a[0].clone()
+                }
+            },
             // Consumes the array (`heap::rc`); the value is passed as a word, or as the struct.
-            Builtin::ArraySet => match self.elem_of(f, &args[0]) {
+            Builtin::ArraySet => match self.elem_storage_of(f, &args[0]) {
                 // The write in place is inline and typed. The runtime gets the address of a copy,
                 // so the value itself can stay in registers.
-                Some(i) if dst.is_some() => {
-                    let c_ty = self.values.get(i).c_ty.clone();
+                ElemStorage::Inline { index, .. } if dst.is_some() => {
+                    let c_ty = self.values.get(index).c_ty.clone();
                     let value = self.operand(&args[2]);
                     let to = dst.map(var).unwrap_or_default();
                     cx.w.if_begin(&call("em_array_owned_at", [&a[0], &a[1]]));
-                    cx.w.assign(
-                        &format!(
-                            "*({c_ty} *)em_array_at_agg({}, {}, sizeof({c_ty}))",
-                            a[0], a[1]
-                        ),
-                        &value,
-                    );
+                    if let Some(changed) = self.partial_agg_store_fields(f, cx, index, args) {
+                        if !changed.is_empty() {
+                            let ptr_init = format!(
+                                "({c_ty} *)em_array_at_agg({}, {}, sizeof({c_ty}))",
+                                a[0], a[1]
+                            );
+                            cx.w.block(|w| {
+                                w.decl(&format!("{c_ty} *"), "em_p", Some(&ptr_init));
+                                for (member, rhs) in &changed {
+                                    w.assign(&format!("em_p->{member}"), rhs);
+                                }
+                            });
+                        }
+                    } else {
+                        cx.w.assign(
+                            &format!(
+                                "*({c_ty} *)em_array_at_agg({}, {}, sizeof({c_ty}))",
+                                a[0], a[1]
+                            ),
+                            &value,
+                        );
+                    }
                     cx.w.assign(&to, &a[0]);
                     cx.w.else_begin();
                     cx.w.decl(&c_ty, "copy", Some(&value));
@@ -201,14 +283,14 @@ impl Emitter<'_> {
                     cx.w.end();
                     return;
                 }
-                Some(_) => {
+                ElemStorage::Inline { .. } => {
                     let value = self.operand(&args[2]);
                     call(
                         "em_array_set_agg",
                         [a[0].clone(), a[1].clone(), format!("&{value}")],
                     )
                 }
-                None => {
+                ElemStorage::Word { .. } => {
                     let refs = self.elem_refs(f, args, &a[0]);
                     // A `()` has no representation and is not among the arguments.
                     let value = match args.get(2) {
@@ -324,6 +406,7 @@ impl Emitter<'_> {
             Builtin::ArraySlice => named("em_array_slice"),
             Builtin::IntToString => named("em_int_to_string"),
             Builtin::IntParse => named("em_int_parse"),
+            Builtin::IntParseI64 => named("em_int_parse_i64"),
             Builtin::IntCheckedAdd => named("em_int_checked_add"),
             Builtin::IntCheckedSub => named("em_int_checked_sub"),
             // An unsigned value is its bits (`emela_lir::repr_of`), so the bitwise operations are
@@ -476,6 +559,56 @@ impl Emitter<'_> {
             }
         };
         Self::assign(cx, dst, &e);
+    }
+
+    /// If `args[2]` is a scalar-only value aggregate constructed in the same sequence with at least
+    /// one field copied unchanged from an earlier load of `(args[0], args[1])`, returns only the
+    /// `(member, rhs)` pairs that changed so the caller can write them directly through `em_p`.
+    fn partial_agg_store_fields(
+        &mut self,
+        f: &Function,
+        cx: &Cx<'_>,
+        i: usize,
+        args: &[Operand],
+    ) -> Option<Vec<(String, String)>> {
+        let Operand::Var(arr_v) = args[0] else {
+            return None;
+        };
+        let Operand::Var(new_v) = args[2] else {
+            return None;
+        };
+        if self.values.index(f.vars[new_v].ty) != Some(i) {
+            return None;
+        }
+        let field_args = cx.agg_ctors.get(&new_v)?.clone();
+        let mut unchanged = vec![false; field_args.len()];
+        let mut any_unchanged = false;
+        for (k, fa) in field_args.iter().enumerate() {
+            if let Operand::Var(fv) = fa
+                && let Some(&(src_v, src_k)) = cx.agg_field_reads.get(fv)
+                && src_k == k
+                && self.values.index(f.vars[src_v].ty) == Some(i)
+                && cx.seq_agg_loads.get(&src_v) == Some(&(arr_v, args[1].clone()))
+            {
+                unchanged[k] = true;
+                any_unchanged = true;
+            }
+        }
+        if !any_unchanged {
+            return None;
+        }
+        Some(
+            field_args
+                .iter()
+                .enumerate()
+                .filter(|&(k, _)| !unchanged[k])
+                .map(|(k, fa)| {
+                    let member = self.values.get(i).member(k).to_owned();
+                    let rhs = self.operand(fa);
+                    (member, rhs)
+                })
+                .collect(),
+        )
     }
 }
 

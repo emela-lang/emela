@@ -106,6 +106,15 @@ mod tests {
             (7, record, text.clone())
         );
         assert!(lookup.signed_checkpoint.starts_with("sum.example.test\n"));
+
+        // Index zero is valid, but leading zeroes are not.
+        let parse =
+            |index: &str| Lookup::parse(&format!("{index}\n{text}\n{}", lookup.signed_checkpoint));
+        assert_eq!(parse("0").unwrap().index, 0);
+        assert_eq!(parse("10").unwrap().index, 10);
+        for index in ["", "00", "07"] {
+            assert!(parse(index).is_none(), "{index:?}");
+        }
         assert!(Record::parse(&text.replace("v1.0.0/Pome.toml", "v1.0.1/Pome.toml")).is_none());
     }
 }
