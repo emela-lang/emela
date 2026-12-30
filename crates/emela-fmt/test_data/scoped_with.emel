@@ -28,6 +28,14 @@ fn comments() -> Int {
   1
 }
 
+# A comment at the end of the line does not break the list, and goes after a list that breaks.
+fn comments_at_the_end(url: String) -> Int {
+  scoped with hits = State(0), ConsoleLogger # both
+  scoped with (misses = State(1), Quiet,) # in parentheses
+  scoped with PostgresUsers(url: url, pool_size: 16, timeout_ms: 5000), WorkerKv(binding: url), log = ConsoleLogger # long
+  1
+}
+
 fn in_blocks(xs: List[Int]) -> List[Int] {
   xs.map(|x| {
       scoped with s = State(x)

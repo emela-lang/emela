@@ -476,7 +476,8 @@ impl Printer {
     /// the parts of a with outside parentheses ends the statement (`[lex.continuation]`).
     ///
     /// A `scoped with` (Experimental `scoped-with`, `[fmt.block]`) is laid out in the same way, with
-    /// the end of the statement in place of the `{`.
+    /// the end of the statement in place of the `{`. A comment at the end of its line is about the
+    /// statement: it goes after the item list and does not break it.
     pub(super) fn with_expr(&mut self, node: &SyntaxNode) -> Doc {
         let mut scoped = None;
         let mut keyword = None;
@@ -505,6 +506,10 @@ impl Printer {
             }
         }
         let parenthesized = items.len() > 1 || open.as_ref().is_some_and(comment_between_items);
+        let at_end = match node.last_token() {
+            Some(last) if body.is_none() => self.hold_trailing(&last),
+            _ => Vec::new(),
+        };
 
         let mut out = RcDoc::nil();
         for word in [scoped, keyword].into_iter().flatten() {
@@ -534,7 +539,7 @@ impl Printer {
             out = out.append(self.space());
             out = out.append(self.block(&body).assemble(false).group());
         }
-        out
+        out.append(self.print_trailing(at_end))
     }
 
     /// The item list of a with as one group: `A, B` when it fits, otherwise `(`, one item per
