@@ -1101,10 +1101,10 @@ fn items_without_parentheses_get_them() {
     }
 }
 
-/// W4001 and E4014 (`[lsp.code-action]`): the name of a handler written for its value inside its
+/// E4014 (`[lsp.code-action]`): the name of a handler written for its value inside its
 /// init becomes `Self`, and the `..x` of a record update becomes the fields not written, each read
-/// from x. No fix for a record update whose expression after `..` is not a name, nor for W4002.
-/// The rewritten program has no W4001 left.
+/// from x. No fix for a record update whose expression after `..` is not a name, nor for E4015.
+/// The rewritten program has no E4014 left.
 #[test]
 fn handler_names_are_rewritten_to_self() {
     let prelude = "effect Counts {\n  fn get() -> Int\n}\n\n";
@@ -1113,7 +1113,7 @@ fn handler_names_are_rewritten_to_self() {
         analysis
             .diagnostics
             .iter()
-            .filter(|d| d.code == Some(code::DEPRECATED_HANDLER_NAME_AS_VALUE))
+            .filter(|d| d.code == Some(code::HANDLER_NAME_AS_VALUE))
             .count()
     };
 
@@ -1124,6 +1124,10 @@ fn handler_names_are_rewritten_to_self() {
     let actions = fixes(&text, "Counter(n: 1", &[]);
     assert_eq!(actions.len(), 1);
     assert_eq!(actions[0].title, "Write `Self` in place of `Counter`");
+    assert_eq!(
+        actions[0].diagnostics[0].code,
+        Some(code::HANDLER_NAME_AS_VALUE)
+    );
     let edited = apply(&text, &actions[0]);
     assert!(edited.contains("init { Self(n: 1, m: 2) }"), "{edited}");
     assert_clean(&edited, &[]);
@@ -1169,7 +1173,7 @@ fn handler_names_are_rewritten_to_self() {
     );
     assert!(fixes(&text, "Counter(n: 2", &[]).is_empty());
 
-    // An inner handler (E4014).
+    // An inner handler.
     let text = "effect Files {\n  handler Open(path: String): Reader\n}\n\neffect Reader {\n  fn read() -> String\n}\n\nhandler Fs: Files {\n  handler Open(p: String): Reader {\n    init(path: String) { Open(p: path) }\n\n    fn read() { self.p }\n  }\n}\n".to_owned();
     let actions = fixes(&text, "Open(p: path)", &[]);
     assert_eq!(actions.len(), 1);
@@ -1184,7 +1188,7 @@ fn handler_names_are_rewritten_to_self() {
     );
     assert_clean(&edited, &[]);
 
-    // A pattern (W4002): no fix.
+    // A pattern (E4015): no fix.
     let text = format!(
         "{prelude}handler Counter(n: Int): Counts {{\n  init {{ Self(n: 1) }}\n\n  fn get() {{\n    self match {{\n      Counter(n:) -> n\n    }}\n  }}\n}}\n"
     );

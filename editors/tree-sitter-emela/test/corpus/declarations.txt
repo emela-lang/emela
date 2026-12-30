@@ -267,7 +267,7 @@ effect AuditLog of Logger default
 
 handler PostgresUsers(conn: Connection): Users {
   init {
-    PostgresUsers(conn: connect())
+    Self(conn: connect())
   }
   release {
     close(self.conn)

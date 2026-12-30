@@ -1301,9 +1301,9 @@ fn forms() {
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
-/// W4001, W4002, E4014 and E4015 (`[effect.handler]`): the name of a handler written for its
-/// value. The help of a record update lists every field; the help of a pattern reads a field. E4006
-/// names `Self` in its help.
+/// E4014 and E4015 (`[effect.handler]`): the name of a handler written for its value. The
+/// help of a record update lists every field; the help of a pattern reads a field. E4006 names
+/// `Self` in its help.
 #[test]
 fn handler_value_by_name_diagnostics() {
     let analysis = check_files(

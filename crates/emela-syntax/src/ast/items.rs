@@ -714,7 +714,7 @@ mod tests {
     #[test]
     fn 効果とハンドラ() {
         let items = items(
-            "effect Clock {\n  suspend fn sleep(ms: Int) -> ()\n  fn now() -> Instant\n}\nhandler Pg(conn: Conn): Users {\n  init { Pg(conn: open()) }\n  release { close(self.conn) }\n  fn find(id) { 1 }\n}\nlayer App { Env, Pg }",
+            "effect Clock {\n  suspend fn sleep(ms: Int) -> ()\n  fn now() -> Instant\n}\nhandler Pg(conn: Conn): Users {\n  init { Self(conn: open()) }\n  release { close(self.conn) }\n  fn find(id) { 1 }\n}\nlayer App { Env, Pg }",
         );
         let Item::Effect(clock) = &items[0] else {
             panic!("expected `effect`")
@@ -853,7 +853,7 @@ mod tests {
     #[test]
     fn 型引数のある効果とハンドラ() {
         let items = items(
-            "effect State[S] {\n  fn get() -> S\n  fn fork[A](f: A) -> A\n}\nhandler Counter(start: Int): State[Int] {\n  init(start: Int) { Counter(start:) }\n  release { () }\n  fn get() { self.start }\n  fn fork(f) { f }\n}",
+            "effect State[S] {\n  fn get() -> S\n  fn fork[A](f: A) -> A\n}\nhandler Counter(start: Int): State[Int] {\n  init(start: Int) { Self(start:) }\n  release { () }\n  fn get() { self.start }\n  fn fork(f) { f }\n}",
         );
         let Item::Effect(state) = &items[0] else {
             unreachable!()
@@ -903,7 +903,7 @@ mod tests {
 
     #[test]
     fn init_に括弧がなければ引数はない() {
-        let items = items("handler Hd: Ev {\n  init { Hd }\n}");
+        let items = items("handler Hd: Ev {\n  init { Self }\n}");
         let Item::Handler(h) = &items[0] else {
             unreachable!()
         };
