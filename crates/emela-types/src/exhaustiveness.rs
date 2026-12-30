@@ -115,7 +115,8 @@ pub struct VariantShape<T> {
     pub name: SmolStr,
     pub fields: Vec<T>,
     /// Whether the constructor cannot be written where the match is (that of an opaque type of
-    /// another module). An example shows `_` in its place (`[fn.match]`).
+    /// another module, or that of a handler in an example written as an arm). An example shows
+    /// `_` in its place (`[fn.match]`).
     pub hidden: bool,
 }
 

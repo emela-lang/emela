@@ -864,7 +864,6 @@ impl Lower<'_, '_> {
                 range,
                 DiagnosticKind::HandlerNamePattern {
                     handler: name,
-                    deprecated: true,
                     field: pattern_field(path),
                 },
             );
@@ -899,7 +898,6 @@ impl Lower<'_, '_> {
                 range,
                 DiagnosticKind::HandlerNamePattern {
                     handler: name.clone(),
-                    deprecated: false,
                     field: pattern_field(path),
                 },
             );
@@ -914,10 +912,10 @@ impl Lower<'_, '_> {
         Some(Res::Def(ctor))
     }
 
-    /// W4001 or E4014 (`[effect.handler]`) for the name of a handler written for its value inside
-    /// its own init. `def` is what `path` resolves to; `range` is the expression, which is the
-    /// callee of [`Self::call_update`] for a record update. Outside the init, a constructor of a
-    /// handler is E4005, reported by type inference.
+    /// E4014 (`[effect.handler]`) for the name of a handler written for its value inside its own
+    /// init. `def` is what `path` resolves to; `range` is the expression, which is the callee of
+    /// [`Self::call_update`] for a record update. Outside the init, a constructor of a handler is
+    /// E4005, reported by type inference.
     fn handler_name_as_value(&mut self, def: DefId, path: &ast::Path, range: TextRange) {
         let Some(init) = self.init_of.as_ref().filter(|i| i.ctor == def) else {
             return;
@@ -943,14 +941,9 @@ impl Lower<'_, '_> {
             return;
         };
         let (handler, name_range) = token_name(&last);
-        let deprecated = !init.inner;
         self.error(
             name_range,
-            DiagnosticKind::HandlerNameAsValue {
-                handler,
-                deprecated,
-                update,
-            },
+            DiagnosticKind::HandlerNameAsValue { handler, update },
         );
     }
 
@@ -971,7 +964,6 @@ impl Lower<'_, '_> {
                 range,
                 DiagnosticKind::HandlerNamePattern {
                     handler: name.clone(),
-                    deprecated: false,
                     field: pattern_field(path),
                 },
             );
@@ -1856,8 +1848,8 @@ fn call_update(node: &SyntaxNode) -> Option<(TextRange, super::CallUpdate)> {
     Some((callee.text_range(), super::CallUpdate { written, base }))
 }
 
-/// The field that the help of E4015 and W4002 reads with `.`: the first one the pattern at
-/// `path` names, or `n`, as in the help that the specification gives (`[diag.list]`).
+/// The field that the help of E4015 reads with `.`: the first one the pattern at `path`
+/// names, or `n`, as in the help that the specification gives (`[diag.list]`).
 fn pattern_field(path: &ast::Path) -> SmolStr {
     let node = path.syntax().parent();
     // `Counter(n:)` on the left of `=` is a call whose callee is the path.
