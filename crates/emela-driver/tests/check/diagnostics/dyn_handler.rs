@@ -613,6 +613,79 @@ dyn handler Fixed() -> Slow {
     assert_eq!(found.join("\n"), expected);
 }
 
+/// A type parameter of the handler in an effect used by name has its name, also in an inner
+/// handler and in the type arguments found for `join`.
+#[test]
+fn type_parameters_in_effects_by_name() {
+    let declarations = r#"import Std.State.{State}
+import Std.Task.{Task, Tasks}
+effect Cell[S] { suspend fn run(value: S) -> Int }
+effect Cells[S] { suspend dyn handler Open(value: S) -> Cell[S] }
+fn keep[A](value: A) -> () uses { State[A] } {
+  s <- State[A]
+  s.set(value)
+}
+fn spawn[A](value: A) -> Task[Int] uses { Tasks[{}, { State[A] }] } {
+  ts <- Tasks[{}, { State[A] }]
+  ts.start(|| {
+    keep(value)
+    3
+  })
+}
+"#;
+    let src = r#"handler Old[B]: Cell[B] {
+  fn run(value) {
+    keep(value)
+    t = spawn(value)
+    t.join()
+  }
+}
+dyn handler Outer[C]() -> Cells[C] {
+  provide {
+    dyn handler Open(value) {
+      keep(value)
+      provide {
+        fn run(value) {
+          keep(value)
+          1
+        }
+      }
+    }
+  }
+}
+dyn handler Fixed[B]() -> Cell[B] {
+  with x = State[B], y = Tasks[{}, { State[B] }] {
+    provide {
+      fn run(value) {
+        with State[B] by x { keep(value) }
+        with Tasks[{}, { State[B] }] by y {
+          t = spawn(value)
+          t.join()
+        }
+      }
+    }
+  }
+}
+"#;
+    let found = diagnostics("[experimental]\ndyn-handler = true\n", declarations, src);
+    let expected = r#"3:5 warning[W4003]: operation `run` uses `State[B]` by name
+= help: make `Old` a `dyn handler` and bind it before its `provide`: `with x = State[B] { provide { ... } }`
+= help: then provide it by name where it is needed: `with State[B] by x { ... }`
+4:9 warning[W4003]: operation `run` uses `Tasks[{}, State[B]]` by name
+= help: make `Old` a `dyn handler` and bind it before its `provide`: `with x = Tasks[{}, State[B]] { provide { ... } }`
+= help: then provide it by name where it is needed: `with Tasks[{}, State[B]] by x { ... }`
+5:5 warning[W4003]: operation `run` uses `Tasks` by name
+= help: make `Old` a `dyn handler` and bind it before its `provide`: `with x = Tasks[{}, State[B]] { provide { ... } }`
+= help: then provide it by name where it is needed: `with Tasks[{}, State[B]] by x { ... }`
+11:7 error[E4301]: the setup of `Open` uses `State[C]` by name
+= help: bind it in `Outer` before its `provide`: `with x = State[C] { provide { ... } }`
+= help: then provide it by name where it is needed: `with State[C] by x { ... }`
+14:11 error[E4301]: operation `run` uses `State[C]` by name
+= help: bind it in `Outer` before its `provide`: `with x = State[C] { provide { ... } }`
+= help: then provide it by name where it is needed: `with State[C] by x { ... }`"#;
+    assert_eq!(found.join("\n"), expected);
+}
+
 /// An effect alias written as an argument of a call uses its effect by name, at the call
 /// (`[effect.use]`). A setup may do so.
 #[test]

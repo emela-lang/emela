@@ -13,7 +13,7 @@ use crate::decl::lower::is_intrinsic_effect;
 use crate::diagnostic::{Diagnostic, DiagnosticKind, HandlerBodyPart, UsedByName};
 use crate::infer::SetKind;
 use crate::sparse::SparseMap;
-use crate::ty::{CapElem, CapId, Row, RowElem, Tag, Ty, substitute, substitute_bound};
+use crate::ty::{CapElem, CapId, Row, RowElem, Tag, Ty, TyParam, substitute, substitute_bound};
 
 impl BodyInfer<'_> {
     /// Infers a handler's init, release and operation bodies (spec 8.4).
@@ -602,6 +602,8 @@ impl BodyInfer<'_> {
                 .cloned()
                 .collect();
             let top = program.outermost_handler(handler);
+            // The type parameters in the effects are those of the top-level handler.
+            let params = self.def_params(top);
             for (origin, elems) in self.uses_by_name(&rows, body, &by_name) {
                 let through = match &program.exprs[origin].kind {
                     // What the `release` uses is reported there.
@@ -618,12 +620,12 @@ impl BodyInfer<'_> {
                 };
                 let cons = &self.ty_table.cons;
                 let provide = elems.first().map_or_else(SmolStr::default, |e| {
-                    self.effect_to_provide(rows.get(body), e)
+                    self.effect_to_provide(rows.get(body), e, &params)
                 });
                 let effects = (elems.into_iter())
                     .map(|e| {
                         let row = Row::from_elems([e]);
-                        SmolStr::new(row.display_effects(cons, &[]).to_string())
+                        SmolStr::new(row.display_effects(cons, &params).to_string())
                     })
                     .collect();
                 self.diags.push(Diagnostic {
@@ -645,13 +647,13 @@ impl BodyInfer<'_> {
     /// The effect `elem` as an item of a with writes it, for the help. The name of an effect that a
     /// capability-bound type records has no type arguments (`[type.rules]`), and an item needs them
     /// (E4008): they are those of the only other use of the effect in `body`, the R of the body, or
-    /// `...` when that does not tell them.
-    fn effect_to_provide(&self, body: Option<&Row>, elem: &RowElem) -> SmolStr {
+    /// `...` when that does not tell them. `bound` names the type parameters of the handler.
+    fn effect_to_provide(&self, body: Option<&Row>, elem: &RowElem, bound: &[TyParam]) -> SmolStr {
         let program = self.program;
         let cons = &self.ty_table.cons;
         let show = |e: &RowElem| {
             let row = Row::from_elems([e.clone()]);
-            SmolStr::new(row.display_effects(cons, &[]).to_string())
+            SmolStr::new(row.display_effects(cons, bound).to_string())
         };
         let RowElem::Tag(tag) = elem else {
             return show(elem);
