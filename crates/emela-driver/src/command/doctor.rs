@@ -435,17 +435,43 @@ fn cc_probe() -> String {
     text
 }
 
-/// The `#include <...>` lines of the runtime's sources, each once, in order.
-fn runtime_headers() -> Vec<&'static str> {
-    let mut lines: Vec<&'static str> = Vec::new();
+/// The `#include <...>` lines of the runtime's sources, each once, in order, each wrapped in
+/// the conditional directives that guard it in its source: without them the probe would try
+/// to include the other platform's headers (the runtime reads `<malloc/malloc.h>` on macOS
+/// and `<malloc.h>` elsewhere, `#1210`) and fail where a build would succeed.
+fn runtime_headers() -> Vec<String> {
+    let mut blocks: Vec<String> = Vec::new();
     for (_, source) in emela_codegen_c::RUNTIME_FILES {
+        // The directives of each enclosing conditional, in order, outermost first.
+        let mut guards: Vec<Vec<&str>> = Vec::new();
         for line in source.lines().map(str::trim) {
-            if line.starts_with("#include <") && !lines.contains(&line) {
-                lines.push(line);
+            if line.starts_with("#if") {
+                guards.push(vec![line]);
+            } else if (line.starts_with("#elif") || line.starts_with("#else"))
+                && let Some(frame) = guards.last_mut()
+            {
+                frame.push(line);
+            } else if line.starts_with("#endif") {
+                guards.pop();
+            } else if line.starts_with("#include <") {
+                let mut block = String::new();
+                for frame in &guards {
+                    for directive in frame {
+                        block.push_str(directive);
+                        block.push('\n');
+                    }
+                }
+                block.push_str(line);
+                for _ in &guards {
+                    block.push_str("\n#endif");
+                }
+                if !blocks.contains(&block) {
+                    blocks.push(block);
+                }
             }
         }
     }
-    lines
+    blocks
 }
 
 fn git_spec() -> Spec {
@@ -813,6 +839,21 @@ mod process_tests {
         let node = fake(real.path(), "node", "#!/bin/sh\n", 0o755);
         let env = path_env(&[plain.path(), nested.path(), real.path()]);
         assert_eq!(find_executable(Path::new("node"), &env), Some(node));
+    }
+
+    #[test]
+    fn the_probe_keeps_the_guards_of_the_runtime_headers() {
+        // #1210: the two malloc headers are each guarded by platform in the runtime, and
+        // the probe must keep the guards instead of including both on every platform.
+        let probe = cc_probe();
+        assert!(
+            probe.contains("#if defined(__APPLE__)\n#include <malloc/malloc.h>\n#endif"),
+            "{probe}"
+        );
+        assert!(
+            probe.contains("#elif defined(__GLIBC__)\n#include <malloc.h>"),
+            "{probe}"
+        );
     }
 
     #[test]
