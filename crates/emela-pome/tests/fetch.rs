@@ -43,6 +43,18 @@ fn downloads_from_the_proxy_and_checks_the_checksum_database() {
             .permissions()
             .readonly()
     );
+    // `[pome.fetch]`: on Windows only files are marked read-only, directories are not,
+    // so that the cache can be removed without `-Force` (#1614).
+    #[cfg(windows)]
+    {
+        assert!(
+            !std::fs::metadata(dir.join("src"))
+                .unwrap()
+                .permissions()
+                .readonly()
+        );
+        assert!(!std::fs::metadata(&dir).unwrap().permissions().readonly());
+    }
     assert!(fetcher.cache().checkpoint_file("sum.example.test").exists());
 
     // Building from the lock uses the cache and does not ask anyone.

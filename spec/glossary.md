@@ -56,7 +56,6 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 | identity (what types and R tell apart among capabilities: the item that opens a capability makes one, and each item `x = E` that binds it makes another, which ends with that with) | identity |
 | capability type (the type `use E` of a capability), capability parameter (a parameter of type `use E`) | capability type、capability parameter |
 | capability-bound type (a type declared with `uses E`, whose values live only while a capability of E does) | capability-bound type |
-| borrowed callback (a callback passed to a `@borrowed` parameter of an external function) | borrowed callback |
 | named item (`with x = Item`) | 名前付きの項目 |
 | provide by name (a with removing the name of an effect from R) | 名前で供給する |
 | widen (treating a capability in R as the name of its effect) | 広げる |

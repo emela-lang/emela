@@ -396,6 +396,12 @@ pub struct ProgramCommand {
     command: Command,
     spawn_error: Box<dyn Fn(&io::Error) -> Diagnostic>,
     profiler: Option<Profiler>,
+    /// Indexes (the program is 0) of the words that are paths the command built: the
+    /// entry module, `main.wasm`, the executable, the preopened directory. They are
+    /// shown with `/` as the separator in [`ProgramCommand::command_line`]
+    /// (`[cmd.build]`, #1613); the arguments after `--` are the program's own and shown
+    /// as they are.
+    path_words: Vec<usize>,
 }
 
 impl ProgramCommand {
@@ -407,7 +413,14 @@ impl ProgramCommand {
             command,
             spawn_error: Box::new(spawn_error),
             profiler: None,
+            path_words: Vec::new(),
         }
+    }
+
+    /// Marks `words` as paths the command built, to be shown with `/` separators.
+    pub(crate) fn with_path_words(mut self, words: &[usize]) -> ProgramCommand {
+        self.path_words.extend(words);
+        self
     }
 
     /// Runs the program under `profiler` (`[cmd.profile]`). [`ProgramCommand::command_line`] stays
@@ -422,7 +435,15 @@ impl ProgramCommand {
     pub fn command_line(&self) -> String {
         std::iter::once(self.command.get_program())
             .chain(self.command.get_args())
-            .map(|arg| shell_word(&arg.to_string_lossy()))
+            .enumerate()
+            .map(|(index, arg)| {
+                let word = arg.to_string_lossy();
+                if self.path_words.contains(&index) {
+                    shell_word(&shown_path_word(&word))
+                } else {
+                    shell_word(&word)
+                }
+            })
             .collect::<Vec<_>>()
             .join(" ")
     }
@@ -445,6 +466,18 @@ impl ProgramCommand {
         output.profile = Some(session.finish(None)?);
         Ok(output)
     }
+}
+
+/// A built path as shown on the `running` line: separators are `/` on every platform, and the
+/// `\\?\` prefix that canonicalization adds on Windows is dropped, since a pasted line with it
+/// does not start the same command on a POSIX shell (`[cmd.build]`, #1613).
+fn shown_path_word(word: &str) -> String {
+    let word = word
+        .strip_prefix(r"\\?\UNC\")
+        .map(|rest| format!(r"\\{rest}"))
+        .or_else(|| word.strip_prefix(r"\\?\").map(str::to_owned))
+        .unwrap_or_else(|| word.to_owned());
+    word.replace('\\', "/")
 }
 
 /// `word` as it would be typed in a POSIX shell: as is when it has no characters the shell
@@ -470,10 +503,13 @@ pub(crate) fn wasmtime_command(
     let wasmtime = wasmtime_program();
     check_wasmtime_version(&wasmtime)?;
     let mut command = wasmtime_run_command(&wasmtime, entry);
+    // The last argument is the entry, the one before it the preopened directory.
+    let entry_word = command.get_args().count();
     command.args(args).stdin(Stdio::inherit());
-    Ok(ProgramCommand::new(command, move |err| {
-        wasmtime_spawn_error(&wasmtime, err)
-    }))
+    Ok(
+        ProgramCommand::new(command, move |err| wasmtime_spawn_error(&wasmtime, err))
+            .with_path_words(&[entry_word - 1, entry_word]),
+    )
 }
 
 /// The command that serves the HTTP service `entry` with `wasmtime serve -S p3=y,cli=y`
@@ -492,9 +528,11 @@ pub(crate) fn wasmtime_serve_command(
         .arg(entry_for_child(entry))
         .stdin(Stdio::inherit());
     apply_program_cwd(&mut command);
-    Ok(ProgramCommand::new(command, move |err| {
-        wasmtime_spawn_error(&wasmtime, err)
-    }))
+    let entry_word = command.get_args().count();
+    Ok(
+        ProgramCommand::new(command, move |err| wasmtime_spawn_error(&wasmtime, err))
+            .with_path_words(&[entry_word]),
+    )
 }
 
 /// Runs the `.wasm` component `entry` with `wasmtime` (WASI 0.3). `args` are passed to the
@@ -520,7 +558,7 @@ pub(crate) fn node_command(node: &Path, entry: &Path, args: &[OsString]) -> Prog
         .stdin(Stdio::inherit());
     apply_program_cwd(&mut command);
     let node = node.to_path_buf();
-    ProgramCommand::new(command, move |err| spawn_error(&node, err))
+    ProgramCommand::new(command, move |err| spawn_error(&node, err)).with_path_words(&[1])
 }
 
 /// Runs the `.mjs` `entry` on node. `args` are passed to the program.
@@ -566,6 +604,7 @@ pub(crate) fn native_command(program: &Path, args: &[OsString]) -> ProgramComman
     ProgramCommand::new(command, move |err| {
         Diagnostic::error(format!("cannot start `{}`: {err}", program.display()))
     })
+    .with_path_words(&[0])
 }
 
 #[cfg(test)]
@@ -605,6 +644,23 @@ mod tests {
             command.command_line(),
             r#"node target/emela/js/main.mjs 'a b' 'it'\''s' --x=1"#
         );
+    }
+
+    #[test]
+    fn command_line_shows_built_paths_with_slashes() {
+        // #1613 (`[cmd.build]`): the entry is shown with `/` and without `\\?\`, while a
+        // program argument keeps its backslashes.
+        let command = node_command(
+            Path::new("node"),
+            Path::new(r"\\?\C:\app\target\emela\js\main.mjs"),
+            &[r"a\b".into()],
+        );
+        assert_eq!(
+            command.command_line(),
+            r"node C:/app/target/emela/js/main.mjs 'a\b'"
+        );
+        let command = native_command(Path::new(r"C:\app\target\emela\native\main"), &[]);
+        assert_eq!(command.command_line(), "C:/app/target/emela/native/main");
     }
 
     #[test]

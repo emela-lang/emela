@@ -1392,6 +1392,67 @@ fn still_checked() -> () uses { Logger } {
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
+/// The help of E4410 for `use E` as an argument (`[diag.list]`): an effect alias before the call
+/// where one can be written as the argument, and otherwise also the item `with x = E`. A
+/// constructor takes no effect alias, since its result holds the capability (E4405).
+#[test]
+fn use_expression_as_an_argument() {
+    let alias = "= help: write `x <- Logger` before the call, and pass `x`";
+    let bind = "= help: write `x <- Logger`, or bind it: `with x = Logger { ... }`";
+    for (body, expected) in [
+        ("keep(use Logger)", alias),
+        ("keep(log: use Logger)", alias),
+        ("use Logger |> keep", alias),
+        ("use Logger |> keep()", alias),
+        ("given.keep(use Logger)", alias),
+        ("Some(use Logger)", bind),
+        ("use Logger |> Some", bind),
+        ("Box(log: use Logger)", bind),
+        ("Box(log: use Logger, ..box)", bind),
+        ("keep((use Logger))", bind),
+        ("keep({ use Logger })", bind),
+        ("[use Logger]", bind),
+        ("loop go(l: use Logger) { () }", bind),
+        ("with Kept(use Logger) { () }", bind),
+    ] {
+        let src = format!(
+            r#"effect Logger {{
+  fn info(msg: String) -> ()
+}}
+
+effect Keep {{
+  fn keep(log: use Logger) -> ()
+}}
+
+type Box(log: use Logger)
+
+handler Kept(log: use Logger): Logger {{
+  init(log: use Logger) {{ Self(log:) }}
+  fn info(msg) {{ () }}
+}}
+
+fn keep(log: use Logger) {{ () }}
+
+fn f(given: use Keep, box: Box) {{
+  {body}
+  ()
+}}
+"#
+        );
+        let analysis = check_files(
+            &[("home/main.emel", &src)],
+            "home/main.emel",
+            &mut Typecheck::default(),
+        );
+        let out = render(&analysis.diagnostics, &analysis.sources, false);
+        let (_, after) = out
+            .split_once("error[E4410]: `use Logger` cannot be written as an expression")
+            .unwrap_or_else(|| panic!("{body}\n{out}"));
+        let help = after.lines().find(|l| l.contains("= help: "));
+        assert_eq!(help.map(str::trim), Some(expected), "{body}\n{out}");
+    }
+}
+
 /// E4014 and E4015 (`[effect.handler]`): the name of a handler written for its value. The
 /// help of a record update lists every field; the help of a pattern reads a field. E4006 names
 /// `Self` in its help.
@@ -1810,14 +1871,14 @@ fn use_alone() -> String {
 fn alias_with_uses_by_name() -> String {
   with PrimaryDb {
     d <- Db
-    "#{show(d)} #{write_side()}"
+    "#{show({ d })} #{write_side()}"
   }
 }
 
 fn alias_alone() -> String {
   with PrimaryDb {
     d <- Db
-    "#{show(d)} #{d.name()}"
+    "#{show({ d })} #{d.name()}"
   }
 }
 
@@ -1971,7 +2032,7 @@ fn forms() {
 
 fn helps() {
   state <- State[Int]
-  _ = show(state)
+  _ = show({ state })
   with fixed = State[Int] {
     _ = show(fixed)
     typed: use State[Int] = use State[Int]

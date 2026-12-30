@@ -106,14 +106,33 @@ pub(super) fn suspend_impl(root: &SyntaxNode, range: TextRange, takes_resume: bo
         TextRange::new(value.text_range().end(), tail.text_range().end()),
         String::new(),
     ));
+    // With a trailing comma after the sole parameter (`fn now(resume,)`), so that no
+    // comma is left behind in the parameter list (#1297).
+    let mut end = last.text_range().end();
+    if params.len() == 1
+        && let Some(mut token) = last.last_token().and_then(|t| t.next_token())
+    {
+        loop {
+            match token.kind() {
+                SyntaxKind::COMMA => {
+                    end = token.text_range().end();
+                    break;
+                }
+                SyntaxKind::WHITESPACE => {
+                    let Some(next) = token.next_token() else {
+                        break;
+                    };
+                    token = next;
+                }
+                _ => break,
+            }
+        }
+    }
     let start = match params.len() {
         1 => last.text_range().start(),
         n => params[n - 2].text_range().end(),
     };
-    edits.push((
-        TextRange::new(start, last.text_range().end()),
-        String::new(),
-    ));
+    edits.push((TextRange::new(start, end), String::new()));
     Some((title, edits))
 }
 

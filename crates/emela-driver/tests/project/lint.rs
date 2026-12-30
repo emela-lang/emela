@@ -271,6 +271,21 @@ pub fn walk(n: Int) -> Int {{
     assert_eq!(shown(&analysis), Vec::<String>::new());
 }
 
+/// `[fn.loop]`: the rest of a `scoped with` (Experimental `scoped-with`) is the body of a with, so a
+/// self call that ends it is not in tail position.
+#[test]
+fn a_self_call_in_the_rest_of_a_scoped_with() {
+    let found = self_calls(
+        "[experimental]\nscoped-with = true\n",
+        "pub fn walk(n: Int) -> Int {
+  scoped with Quiet
+  if n == 0 { 0 } else { walk(n - 1) }
+}
+",
+    );
+    assert_eq!(pairs(&found), [("walk(n - 1)", "scoped with Quiet")]);
+}
+
 /// `[fn.loop]`: a call looks like a tail call through every construct that hands on its tail
 /// position. The innermost `escape` or `with` around it is the one shown.
 #[test]
@@ -433,7 +448,46 @@ fn odd(n: Int) -> Bool { with Quiet { if n == 0 { False } else { even(n - 1) } }
     assert_eq!(pairs(&found), []);
 }
 
-/// `[fn.loop]`: a call to the name of a loop expression there stays E3111.
+/// `[effect.use]`: a call with an effect alias as an argument is in the body of a `with`, which
+/// this lint shows at the argument. A call that only has one in a nested call is a tail call.
+#[test]
+fn a_self_call_that_takes_an_effect_alias() {
+    let found = self_calls(
+        "",
+        "fn walk(n: Int, l: use Logger) -> Int uses { Logger } {
+  log <- Logger
+  if n == 0 { size(l) } else { walk(n - 1, log) }
+}
+
+fn piped(l: use Logger, n: Int) -> Int uses { Logger } {
+  log <- Logger
+  if n == 0 { size(l) } else { log |> piped(n - 1) }
+}
+
+fn in_with(l: use Logger, n: Int) -> Int uses { Logger } {
+  log <- Logger
+  with Quiet { if n == 0 { size(l) } else { in_with(log, n - 1) } }
+}
+
+fn size(l: use Logger) -> Int { 1 }
+
+fn nested(n: Int) -> Int {
+  log <- Logger
+  if n == 0 { 0 } else { nested(n - size(log)) }
+}
+",
+    );
+    assert_eq!(
+        pairs(&found),
+        [
+            ("walk(n - 1, log)", "log"),
+            ("piped(n - 1)", "log"),
+            ("in_with(log, n - 1)", "log"),
+        ]
+    );
+}
+
+/// `[fn.loop]`: a call to the name of a loop expression in the body of a `with` stays E3111.
 #[test]
 fn a_call_to_a_loop_in_a_with_is_an_error() {
     let fs = project(&[(
@@ -446,6 +500,21 @@ fn a_call_to_a_loop_in_a_with_is_an_error() {
         linted(&fs, &input(&fs)),
         ["E3111 call to `go` is not in tail position"]
     );
+    // An effect alias as an argument puts the call in the body of a `with` (`[effect.use]`).
+    for call in ["go(log, m - 1)", "log |> go(m - 1)", "go(m: m - 1, log:)"] {
+        let fs = project(&[(
+            "/app/src/main.emel",
+            &format!(
+                "{SCOPES}fn f(first: use Logger) -> Int {{\n  loop go(log: first, m: 3) {{\n    log <- Logger\n    if m == 0 {{ 0 }} else {{ {call} }}\n  }}\n}}\n"
+            ),
+        )]);
+        // The parameter of the loop is `first`, so E4405 is reported too.
+        assert_eq!(
+            linted(&fs, &input(&fs))[0],
+            "E3111 call to `go` is not in tail position",
+            "{call}"
+        );
+    }
 }
 
 /// `[fn.loop]`: the rest of a block after an ensure statement and the instead block hand on the

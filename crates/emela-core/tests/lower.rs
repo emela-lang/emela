@@ -1737,6 +1737,88 @@ fn f(xs: List[Int], n: Int) -> Int {
     }
 }
 
+/// A `scoped with` and its rest lower to what the with that they stand for lowers to (Experimental
+/// `scoped-with`, `[fn.block]`): several in one block, with a binding, an effect alias, a local fn and
+/// an ensure statement between them, and around a `provide` (`[effect.dyn-handler]`).
+#[test]
+fn scoped_with_lowers_to_with() {
+    let head = "# experimental: scoped-with
+# experimental: dyn-handler
+# experimental: ensure
+import Std.State.{State}
+effect Logger { fn info(msg: String) -> () }
+handler Quiet: Logger { fn info(_) { () } }
+";
+    let main = "
+fn main() {
+  with Counted(1) {
+    log <- Logger
+    log.info(\"a\")
+  }
+  dbg(f(3))
+}
+";
+    let written = "
+fn f(n: Int) -> Int {
+  before = n + 1
+  scoped with a = State(before), Quiet
+  log <- Logger
+  log.info(\"a\")
+  ensure n > 0 instead { a.get() }
+  fn twice(k: Int) -> Int { k * 2 }
+  scoped with (
+    b = State(twice(a.get())),
+  )
+  b.update(|k| k + 1)
+  a.get() + b.get()
+}
+
+dyn handler Counted(from: Int) -> Logger {
+  scoped with n = State(from)
+  start = n.get()
+  scoped with log = Quiet
+  provide {
+    fn info(msg) { n.update(|k| k + start) }
+    release { log.info(\"end\") }
+  }
+}
+";
+    let rewritten = "
+fn f(n: Int) -> Int {
+  before = n + 1
+  with a = State(before), Quiet {
+    log <- Logger
+    log.info(\"a\")
+    ensure n > 0 instead { a.get() }
+    fn twice(k: Int) -> Int { k * 2 }
+    with b = State(twice(a.get())) {
+      b.update(|k| k + 1)
+      a.get() + b.get()
+    }
+  }
+}
+
+dyn handler Counted(from: Int) -> Logger {
+  with n = State(from) {
+    start = n.get()
+    with log = Quiet {
+      provide {
+        fn info(msg) { n.update(|k| k + start) }
+        release { log.info(\"end\") }
+      }
+    }
+  }
+}
+";
+    for optimize in [false, true] {
+        let lowered = |f: &str| {
+            let src = format!("{head}{f}{main}");
+            dump(&lower_files_with(&[("main.emel", &src)], optimize))
+        };
+        assert_eq!(lowered(written), lowered(rewritten));
+    }
+}
+
 /// A `const` holding a function value returns that function type itself, takes no parameters
 /// (including no evidence table), and never fails or suspends when referenced (issue #1335,
 /// `[data.const]`).

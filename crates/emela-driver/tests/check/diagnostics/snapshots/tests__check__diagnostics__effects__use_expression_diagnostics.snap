@@ -81,7 +81,7 @@ error[E4410]: `use Logger` cannot be written as an expression
     │        ─────┬────  
     │             ╰────── 
 ────╯
-   = help: write `x <- Logger`, or bind it: `with x = Logger { ... }`
+   = help: write `x <- Logger` before the call, and pass `x`
 
 error[E4410]: `use Audit` cannot be written as an expression
     ╭─[ main.emel:36:8 ]
@@ -90,7 +90,7 @@ error[E4410]: `use Audit` cannot be written as an expression
     │        ────┬────  
     │            ╰────── 
 ────╯
-   = help: write `x <- Audit`, or bind it: `with x = Audit { ... }`
+   = help: write `x <- Audit` before the call, and pass `x`
 
 error[E4410]: `use AuditLog` cannot be written as an expression
     ╭─[ main.emel:37:4 ]

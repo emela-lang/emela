@@ -26,7 +26,8 @@
 //! Its operation takes a rest that may fail and returns `()`: the value of the rest is passed in a
 //! cell of the opening `with`, since an operation has one type for all of its calls. A member that
 //! is not `suspend` has two operations, for a rest that may suspend and one that does not. A
-//! `suspend dyn handler` has only the first.
+//! `suspend dyn handler` has only the first, and where nothing in the program may suspend, the
+//! others have only the second.
 //!
 //! # `provide`
 //!

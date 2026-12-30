@@ -1050,8 +1050,8 @@ fn use_expressions_are_rewritten_to_effect_aliases() {
     assert_eq!(actions[0].title, "Bind `log` with `with log = Logger`");
     assert!(!actions[0].automatic);
 
-    // There is no effect alias for an argument, a member of the effect, or an effect that only the
-    // host provides (E4402).
+    // No fix for an argument, whose help does name an effect alias, for a member of the effect, or
+    // for an effect that only the host provides (E4402).
     for (body, at) in [
         ("  keep(use Logger)\n", "use Logger)"),
         ("  (use Files).Open()\n", "use Files)"),
@@ -1539,11 +1539,11 @@ fn old_names_of_std_are_rewritten() {
     };
     let actions = fix(text, "Group() {\n    q");
     assert_eq!(actions.len(), 1);
-    assert_eq!(actions[0].title, "Rename to `Tasks`");
+    assert_eq!(actions[0].title, "Write `Tasks`");
     let edited = apply(text, &actions[0]);
     let actions = fix(&edited, "poll()");
     assert_eq!(actions.len(), 1);
-    assert_eq!(actions[0].title, "Rename to `try_take`");
+    assert_eq!(actions[0].title, "Write `try_take`");
     let edited = apply(&edited, &actions[0]);
     assert_eq!(
         edited,
@@ -1562,6 +1562,35 @@ fn old_names_of_std_are_rewritten() {
             .all(|d| d.message.contains("Deferred")),
         "{}",
         emela_driver::render(&analysis.diagnostics, &analysis.sources, false)
+    );
+}
+
+/// E2115 (#1297): an import that already lists the new name takes both old names out with
+/// edits that do not overlap, and the title is `Write \`...\`` (`[lsp.code-action]`).
+#[test]
+fn old_names_of_std_import_that_already_lists_the_new_name() {
+    let text = "import Std.Task.{Tasks, Group, TaskGroup}\n\nfn one(tasks: use TaskGroup[{}, {}]) -> Int { tasks.start(|| 1).join() }\n\nfn main() {\n  with tasks = Group() { dbg(one(tasks)) }\n  ()\n}\n";
+    let fs = MemoryFiles::new([("/app/Pome.toml", ""), ("/app/src/main.emel", text)]);
+    let input = Input::resolve(&fs, Path::new("/app")).unwrap();
+    let (analysis, program) = check_with_all_std(&fs, &input, &mut Typecheck::default());
+    let program = program.unwrap();
+    let file = analysis
+        .sources
+        .file_id(Path::new("/app/src/main.emel"))
+        .unwrap();
+    let at = TextSize::try_from(text.find("Group() {").unwrap()).unwrap();
+    let actions: Vec<_> = Typecheck::code_actions(&program, &analysis, file, TextRange::empty(at))
+        .into_iter()
+        .filter(|a| a.kind == CodeActionKind::QuickFix)
+        .collect();
+    assert_eq!(actions.len(), 1, "{actions:?}");
+    assert_eq!(actions[0].title, "Write `Tasks`");
+    let edited = apply(text, &actions[0]);
+    assert_eq!(
+        edited,
+        text.replace("{Tasks, Group, TaskGroup}", "{Tasks}")
+            .replace("use TaskGroup", "use Tasks")
+            .replace("= Group", "= Tasks")
     );
 }
 
@@ -1597,6 +1626,11 @@ fn suspend_implementations_are_rewritten_to_return() {
     assert_clean(&new, &[]);
 
     let wait = "  fn wait(ms) { ms }\n";
+    // A trailing comma after the sole parameter is taken out with it (#1297).
+    let old = format!("{wait}  suspend fn all(k,) {{ k(()) }}\n");
+    let new = program(&format!("{wait}  fn all() {{ () }}\n"));
+    assert_eq!(fixed(&old, "all(k,").as_deref(), Some(new.as_str()));
+
     let old = format!("{wait}  suspend fn all(k) {{ k(()) }}\n");
     let new = program(&format!("{wait}  fn all() {{ () }}\n"));
     assert_eq!(fixed(&old, "all(k)").as_deref(), Some(new.as_str()));

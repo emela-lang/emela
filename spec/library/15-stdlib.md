@@ -8,7 +8,7 @@ The Prelude is visible from every module without an import. It contains only pur
 
 | Category | Contents |
 |---|---|
-| Types | Int Int64 Float Bool String Never List Option Ordering |
+| Types | Int Int64 UInt8 UInt UInt64 Float Bool String Never List Option Ordering |
 | Constructors | True False Some None Less Equal Greater |
 | Traits | Eq Ord Show |
 | Functions | panic todo dbg inspect |
@@ -19,7 +19,6 @@ Other functions are called qualified by their module name, as in `List.map`.
 - `inspect[A: Show](value: A) -> String` returns the result of the Show implementation. A String is enclosed in `"` (10.6).
 - Bool (`False < True`) and Ordering satisfy Eq, Ord, and Show. Option satisfies whatever `A` satisfies.
 - Experimental (`option-error-operators`). The Prelude also includes the type `Result` with constructors `Ok` and `Err` (`[api.prelude]`, `[api.result]`). `Result[A, E]` satisfies `Eq`, `Ord`, or `Show` when both `A` and `E` do. The error that postfix `!` raises on `None`, `Option.Missing`, is in the module `Option`, not in the Prelude (`[api.option]`).
-- Experimental (`unsigned-int`). The Prelude also includes the types `UInt8`, `UInt` and `UInt64` (`[data.basic]`). They satisfy Eq, Ord and Show (`[trait.builtin]`).
 
 ## 15.2 Four layers `[lib.layers]`
 
@@ -154,7 +153,7 @@ pub effect FileSystem {
   - A relative path is resolved from the current directory of the process. A path is represented as a String, and there is no normalization (resolving `..`), conversion to an absolute path, or expansion of `~`.
   - The system handler SystemFileSystem uses `node:fs/promises` on JS and is bundled in Process.
   - The test handler TestFileSystem keeps its state in `State[TestFiles]` and resumes immediately. With `pub type TestFiles(files: List[(String, String)], directories: List[String])`, files keeps pairs of a path and its contents in path order. The ancestors of a file are treated as directories. Paths are compared as strings. Errors are raised under the same rules as SystemFileSystem. FileAccessDenied, InvalidText, and FileSystemFailure cannot be raised, so to test them, the user writes a small handler.
-  - The R of FileSystem is not Immediate, so it cannot be used inside the callback of an external function (9.5). This is because a JS callback cannot wait. To handle files when something happens on the host, wait for it with an `@external suspend fn` (`[ext.call]`) in place of a callback.
+  - The R of FileSystem is not Immediate (9.5). To handle files when something happens on the host, wait for it with an `@external suspend fn` (`[ext.call]`).
 - Http (`Std.Http`) has a client, and the entry adapter `serve` for HTTP services (`[lib.http-service]`). The client has one operation, `send`, and requests and responses are values. Common forms are functions on top of send. A handler author only has to implement send, and the code that builds requests can be tested as ordinary functions. Requests are in the module `Std.Http.Request` and responses in `Std.Http.Response`, each with the functions on them (`[api.std.http.request]`, `[api.std.http.response]`).
 
 ```emel

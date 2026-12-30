@@ -1,16 +1,18 @@
 //! Diagnostics of emela-types and of the lowering to Core IR.
 
+use emela_resolve::BindIn;
 use emela_resolve::ModuleId;
 use emela_resolve::hir::MemberKind;
 use emela_resolve::hir::PureForm;
 use emela_types::{
     DiagnosticKind as TypeDiagnosticKind, EffectContext, HandlerBodyPart, ImmediateSource,
-    InnerHandlerMismatch, IoSource, PureSource, SetKind, SourceMismatchReason, SuspendingCall, Ty,
-    TyCons, TypeError, TypeErrorKind, UsedByName,
+    InnerHandlerMismatch, IoSource, OpenedThrough, PureSource, SetKind, SourceMismatchReason,
+    SuspendingCall, Ty, TyCons, TypeError, TypeErrorKind, UsedByName,
 };
 use la_arena::ArenaMap;
 use smol_str::SmolStr;
 
+use super::resolve::bind_before_provide;
 use super::{Diagnostic, Severity, Span};
 use crate::diagnostic::code;
 use crate::source::FileId;
@@ -47,6 +49,10 @@ impl Diagnostic {
             emela_types::LeakFrom::With => (
                 format!("capability `{cap}` leaves the `with` that made it"),
                 "made here; it ends with this `with`".to_owned(),
+            ),
+            emela_types::LeakFrom::AliasedCall => (
+                format!("capability `{cap}` leaves the call that it was passed to"),
+                "passed here; it ends with this call".to_owned(),
             ),
             emela_types::LeakFrom::Call(callee) => (
                 if callee == "the function" {
@@ -99,6 +105,11 @@ impl Diagnostic {
             emela_types::LeakFrom::QuantifiedKept => {
                 out = out.with_help(
                     "if the function only uses the capability, bind it as an anonymous function with its type written (`f: fn(...) -> ... = |x| ...`), or make it a top-level fn",
+                );
+            }
+            emela_types::LeakFrom::AliasedCall => {
+                out = out.with_note(
+                    "an effect alias passed as an argument is a capability for that call only",
                 );
             }
             _ => {}
@@ -874,15 +885,24 @@ impl Diagnostic {
                 member,
                 effect,
                 kind,
+                through,
             } => {
                 let args = if *kind == MemberKind::Static {
                     ""
                 } else {
                     "(...)"
                 };
-                help = Some(format!(
-                    "open it as an item of `with`: `with x = {effect}.{member}{args} {{ ... }}`"
-                ));
+                let item = |through: &str| {
+                    format!("open it as an item of `with`: `with x = {through}.{member}{args} {{ ... }}`")
+                };
+                help = Some(match through {
+                    OpenedThrough::Effect => item(effect),
+                    OpenedThrough::Variable(name) => item(name),
+                    OpenedThrough::Expr => format!(
+                        "bind the capability to a variable, and {}",
+                        item(&emela_resolve::alias_name(effect))
+                    ),
+                });
                 (
                     Severity::Error,
                     Some(code::MEMBER_OUTSIDE_INIT),
@@ -2041,14 +2061,13 @@ impl Diagnostic {
         } else {
             Diagnostic::error(message).with_code(code::UNDECLARED_EFFECTS)
         };
-        let handler = &used.handler;
-        let effect = used.effects.first().map_or("", |e| e.as_str());
-        let item = format!("`with x = {effect} {{ provide {{ ... }} }}`");
-        let out = out.with_note(DYN_HANDLER_NOTE).with_help(if used.is_dyn {
-            format!("bind it in `{handler}` before its `provide`: {item}")
-        } else {
-            format!("make `{handler}` a `dyn handler` and bind it before its `provide`: {item}")
-        });
+        let bind_in = BindIn {
+            handler: used.handler.clone(),
+            is_dyn: used.is_dyn,
+        };
+        let effect = &used.provide;
+        let out =
+            (out.with_note(DYN_HANDLER_NOTE)).with_help(bind_before_provide(&bind_in, "x", effect));
         if !used.through {
             return out;
         }

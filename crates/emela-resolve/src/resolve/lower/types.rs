@@ -31,12 +31,14 @@ impl Lower<'_, '_> {
                     .children()
                     .find(|n| n.kind() == TYPE_ARG_LIST)
                     .map(|list| {
-                        list.children()
+                        let args: Vec<_> = list
+                            .children()
                             .map(|t| {
                                 self.type_arg = true;
                                 self.lower_type(&t)
                             })
-                            .collect()
+                            .collect();
+                        self.or_missing(args, &list)
                     })
                     .unwrap_or_default();
                 TypeKind::Path { res, args }
@@ -230,7 +232,18 @@ impl Lower<'_, '_> {
         let Some(list) = list else {
             return Vec::new();
         };
-        list.children().map(|t| self.lower_type(&t)).collect()
+        let args = list.children().map(|t| self.lower_type(&t)).collect();
+        self.or_missing(args, &list)
+    }
+
+    /// The types `args` of a TYPE_ARG_LIST. An empty `[]` is a syntax error (E1102,
+    /// `[grammar.type]`) and stands for one type that could not be read, so that it is told apart
+    /// from no list.
+    fn or_missing(&mut self, mut args: Vec<TypeId>, list: &SyntaxNode) -> Vec<TypeId> {
+        if args.is_empty() {
+            args.push(self.alloc_type(TypeKind::Missing, list.text_range()));
+        }
+        args
     }
 
     fn set_items(&mut self, clause: &SyntaxNode, expected: Expected) -> Vec<(Res, Span)> {

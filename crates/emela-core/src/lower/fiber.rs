@@ -548,6 +548,12 @@ impl Lowerer<'_> {
         def.unwrap_or_else(|| panic!("no fn {name} in {SCHEDULER}"))
     }
 
+    /// Whether `Rootstock.Scheduler` is among the modules read. If it is not, nothing in the
+    /// program may suspend ([`may_need_scheduler`]).
+    pub(super) fn has_scheduler_source(&self) -> bool {
+        self.bundled_defs(SCHEDULER, "start").next().is_some()
+    }
+
     /// Makes the functions that the target calls ([`Scheduler`]), once something of the program
     /// may suspend or uses the scheduler. Returns whether it made them now, with bodies to lower.
     pub(super) fn add_scheduler(&mut self) -> bool {

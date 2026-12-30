@@ -980,7 +980,7 @@ impl TyTable {
             });
             return Some(Tag::with_args(effect, vec![Ty::Error; params.len()]));
         }
-        if !check_arity(name, params.len(), args, span, diags) {
+        if !check_arity(program, name, params.len(), args, span, diags) {
             return Some(Tag::with_args(effect, vec![Ty::Error; params.len()]));
         }
         let mut inner = Scope {
@@ -1090,7 +1090,7 @@ impl TyTable {
             _ => 0,
         };
 
-        if !check_arity(&data.name, expected, args, span, diags) {
+        if !check_arity(program, &data.name, expected, args, span, diags) {
             return Ty::Error;
         }
 
@@ -1411,7 +1411,11 @@ fn decl_params(program: &Program, def: DefId, sets: &[Option<SetKind>]) -> Vec<T
 ///
 /// Checked here rather than in name resolution, because the type checker is what knows the
 /// arity of built-in types (`List`).
+///
+/// With a type argument that could not be read, how many were meant is unknown, and the syntax
+/// error is the only diagnostic ([`has_missing_arg`]).
 fn check_arity(
+    program: &Program,
     name: &SmolStr,
     expected: usize,
     args: &[TypeId],
@@ -1419,18 +1423,27 @@ fn check_arity(
     diags: &mut Vec<Diagnostic>,
 ) -> bool {
     if args.len() != expected {
-        diags.push(Diagnostic {
-            span,
-            kind: DiagnosticKind::WrongTypeArgCount {
-                name: name.clone(),
-                expected,
-                found: args.len(),
-            },
-        });
+        if !has_missing_arg(program, args) {
+            diags.push(Diagnostic {
+                span,
+                kind: DiagnosticKind::WrongTypeArgCount {
+                    name: name.clone(),
+                    expected,
+                    found: args.len(),
+                },
+            });
+        }
         false
     } else {
         true
     }
+}
+
+/// Whether one of the written type arguments could not be read (`List[]`, `Pair[Int, +]`), which
+/// is already reported as a syntax error.
+pub(crate) fn has_missing_arg(program: &Program, args: &[TypeId]) -> bool {
+    args.iter()
+        .any(|&a| matches!(program.types[a].kind, TypeKind::Missing))
 }
 
 /// Type parameter definitions of a type, enum or effect; empty for anything else.
