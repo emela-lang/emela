@@ -841,10 +841,12 @@ fn main() {
             .find(|line| line.starts_with(&format!("emela-alloc {name} ")))
             .map(|line| line.rsplit_once(' ').unwrap().1.parse::<u64>().unwrap())
     };
+    // Static promotion hoists the 2 constant list elements and the 1000 constant `Option.or`
+    // defaults, leaving the 100 `$Array.map_range` elements and the 1000 `step` updates.
     assert_eq!(
         count("Body"),
-        Some(2102),
-        "the boxed form boxes the 100 `$Array.map_range` elements and every read"
+        Some(1100),
+        "the boxed form boxes the 100 `$Array.map_range` elements and the 1000 `step` results"
     );
 }
 
@@ -937,6 +939,793 @@ fn main() {
     assert!(head("cell").starts_with("static inline "), "{main}");
     assert!(!head("sum").contains("inline"), "{main}");
     assert!(!head("once").contains("inline"), "{main}");
+}
+
+/// Never-boxed mixed-ref tuples `(String, Int)` and `(List[Int], Int)` and single-variant records
+/// are emitted as C structs by value, eliminating all heap tuple/record allocations while keeping
+/// exact reference counts (0 leaks under `EMELA_LEAK_CHECK=1` and sanitizers).
+#[test]
+fn never_boxed_mixed_ref_tuples_and_records_allocate_zero_heap_tuples() {
+    if cc().is_none() {
+        return;
+    }
+    let src = format!(
+        "{PRELUDE}{}",
+        r##"
+type ParseOut(items: List[Int], pos: Int)
+
+fn build_str(n: Int, acc: String) -> (String, Int) {
+  if n == 0 {
+    (acc, 0)
+  } else {
+    (s, k) = build_str(n - 1, String.append(acc, "a"))
+    (s, k + 1)
+  }
+}
+
+fn build_list(n: Int) -> (List[Int], Int) {
+  if n == 0 {
+    ([], 0)
+  } else {
+    (xs, sum) = build_list(n - 1)
+    ([n, ..xs], sum + n)
+  }
+}
+
+fn build_rec(n: Int) -> ParseOut {
+  if n == 0 {
+    ParseOut(items: [], pos: 0)
+  } else {
+    r = build_rec(n - 1)
+    ParseOut(items: [n, ..r.items], pos: r.pos + 1)
+  }
+}
+
+fn main() {
+  (s, count) = build_str(25, "")
+  (xs, sum) = build_list(25)
+  rec = build_rec(25)
+  print("#{String.byte_size(s)} #{count} #{List.length(xs)} #{sum} #{List.length(rec.items)} #{rec.pos}")
+}
+"##
+    );
+    let out = to_c("mixed-ref-zero-alloc", &src, true, true);
+    assert!(
+        out.main
+            .contains("typedef struct { em_ref f0; int32_t f1; int32_t p1; }"),
+        "expected mixed-ref C struct typedef in:\n{}",
+        &out.main[..out.main.len().min(2000)]
+    );
+
+    // Run plain + sanitized builds with EMELA_LEAK_CHECK=1.
+    let checked = run_c("mixed-ref-zero-alloc", &out);
+    assert_eq!(
+        (
+            checked.stdout.as_str(),
+            checked.stderr.as_str(),
+            checked.code
+        ),
+        ("25 25 25 325 25 25\n", "", 0)
+    );
+
+    // Verify 0 heap `tuple` and 0 heap `ParseOut` allocations via EMELA_ALLOC_STATS.
+    let stats_run = build_and_run(
+        &out_dir("mixed-ref-zero-alloc-stats"),
+        &out,
+        &["-O1", "-DEMELA_ALLOC_STATS"],
+    );
+    assert_eq!(stats_run.code, 0, "{}", stats_run.stderr);
+    assert_eq!(stats_run.stdout, checked.stdout);
+    let count = |stderr: &str, name: &str| {
+        stderr
+            .lines()
+            .find(|line| line.starts_with(&format!("emela-alloc {name} ")))
+            .map(|line| line.rsplit_once(' ').unwrap().1.parse::<u64>().unwrap())
+    };
+    assert_eq!(
+        count(&stats_run.stderr, "tuple"),
+        None,
+        "expected 0 heap tuple allocations:\n{}",
+        stats_run.stderr
+    );
+    assert_eq!(
+        count(&stats_run.stderr, "ParseOut"),
+        None,
+        "expected 0 heap ParseOut record allocations:\n{}",
+        stats_run.stderr
+    );
+
+    // Confirm the boxed build (`values = false`) allocates heap tuples and ParseOut records and
+    // prints identical output.
+    let boxed = to_c("mixed-ref-zero-alloc-boxed", &src, true, false);
+    let boxed_stats = build_and_run(
+        &out_dir("mixed-ref-zero-alloc-boxed"),
+        &boxed,
+        &["-O1", "-DEMELA_ALLOC_STATS"],
+    );
+    assert_eq!(boxed_stats.code, 0, "{}", boxed_stats.stderr);
+    assert_eq!(boxed_stats.stdout, checked.stdout);
+    assert!(
+        count(&boxed_stats.stderr, "tuple").unwrap_or(0) >= 25,
+        "expected boxed build to allocate heap tuples:\n{}",
+        boxed_stats.stderr
+    );
+    assert!(
+        count(&boxed_stats.stderr, "ParseOut").unwrap_or(0) >= 25,
+        "expected boxed build to allocate heap ParseOut records:\n{}",
+        boxed_stats.stderr
+    );
+}
+
+/// Mixed-ref value layouts maintain exact reference counts across `unpack` (moving some fields and
+/// dropping `rest`), `dup`/`drop` sharing across branches, borrowed parameters, reuse-cell
+/// handoffs between heap `Cons` cells and mixed-ref tuples, failure unwinding, and defect
+/// unwinding (all under `EMELA_LEAK_CHECK=1` and sanitizers, with LIR opt on and off).
+#[test]
+fn mixed_ref_unpack_dup_drop_reuse_and_unwinding_have_zero_leaks() {
+    if cc().is_none() {
+        return;
+    }
+    let src = format!(
+        "import Std.Exit.{{Exit, Success, Failure}}\n{PRELUDE}{}",
+        r##"
+error ParseErr(pos: Int)
+
+fn make_pair(n: Int) -> (String, Int) {
+  (String.append("item-", Int.to_string(n)), n)
+}
+
+fn make_two_refs(n: Int) -> (String, List[Int]) {
+  (String.append("k-", Int.to_string(n)), [n, n + 1])
+}
+
+fn inspect_borrowed(p: (String, Int)) -> Int {
+  (s, n) = p
+  String.byte_size(s) + n
+}
+
+fn share_across_branches(flag: Bool, n: Int) -> String {
+  p = make_pair(n)
+  a = inspect_borrowed(p)
+  q = if flag { p } else { make_pair(n + 10) }
+  (s, m) = q
+  "#{s}:#{a}:#{m}"
+}
+
+fn drop_rest_field(n: Int) -> String {
+  (s, _xs) = make_two_refs(n)
+  s
+}
+
+# Unpacks a heap 2-slot `Cons` cell right before returning a mixed-ref 2-tuple (exercises dropping
+# a live reuse cell in `Emitter::aggregate`), and unpacks a mixed-ref 2-tuple right before
+# constructing a heap `Cons` cell (exercises nulling the cell in `Emitter::unpack`).
+fn cons_to_tuple(xs: List[String]) -> (String, Int) {
+  xs match {
+    [head, ..tail] -> (String.append(head, "!"), List.length(tail))
+    [] -> ("empty", 0)
+  }
+}
+
+fn tuple_to_cons(n: Int, tail: List[String]) -> List[String] {
+  (s, _k) = make_pair(n)
+  [s, ..tail]
+}
+
+fn may_fail(n: Int) -> (String, Int) fails ParseErr {
+  kept = make_pair(n)
+  if n < 0 {
+    fail ParseErr(pos: n)
+  }
+  (s, k) = kept
+  (String.append(s, ":ok"), k + 1)
+}
+
+fn caller_holds_across_fail(n: Int) -> String {
+  live = make_two_refs(n)
+  res = may_fail(n) escape {
+    ParseErr(pos:) -> ("err:#{pos}", 0)
+  }
+  (ls, lxs) = live
+  (rs, rk) = res
+  "#{ls}/#{List.length(lxs)}/#{rs}/#{rk}"
+}
+
+fn may_panic(n: Int) -> (String, Int) {
+  kept = make_pair(n)
+  if n < 0 {
+    panic("boom")
+  }
+  kept
+}
+
+fn caller_holds_across_defect(n: Int) -> String {
+  Exit.attempt(|| {
+    live = make_two_refs(n)
+    (s, k) = may_panic(n)
+    (ls, _lxs) = live
+    "#{ls}+#{s}:#{k}"
+  }) match {
+    Success(msg) -> msg
+    Failure(_) -> "caught"
+  }
+}
+
+fn main() {
+  print(share_across_branches(True, 3))
+  print(share_across_branches(False, 3))
+  print(drop_rest_field(7))
+  (cs, cn) = cons_to_tuple([String.append("a", "b"), String.append("c", "d")])
+  print("#{cs}:#{cn}")
+  ys = tuple_to_cons(9, [String.append("x", "y")])
+  print("#{List.length(ys)}")
+  print(caller_holds_across_fail(5))
+  print(caller_holds_across_fail(-2))
+  print(caller_holds_across_defect(4))
+  print(caller_holds_across_defect(-1))
+}
+"##
+    );
+    let on = to_c("mixed-ref-rc-on", &src, true, true);
+    let checked = run_c("mixed-ref-rc-on", &on);
+    assert_eq!(checked.code, 0, "{}", checked.stderr);
+    assert!(checked.stderr.is_empty(), "{}", checked.stderr);
+
+    let noopt = run("mixed-ref-rc-noopt", &src, false, true);
+    let boxed = run("mixed-ref-rc-boxed", &src, true, false);
+    let boxed_noopt = run("mixed-ref-rc-boxed-noopt", &src, false, false);
+    for (what, got) in [
+        ("by-value without LIR opt", &noopt),
+        ("boxed with LIR opt", &boxed),
+        ("boxed without LIR opt", &boxed_noopt),
+    ] {
+        assert_eq!(
+            (got.stdout.as_str(), got.stderr.as_str(), got.code),
+            (
+                checked.stdout.as_str(),
+                checked.stderr.as_str(),
+                checked.code
+            ),
+            "{what} differs from optimized by-value build"
+        );
+    }
+    assert_eq!(checked.stdout.lines().count(), 9, "{}", checked.stdout);
+}
+
+/// Real-world `Std.Json.parse` (`(Dynamic, Int)` / `(String, Int)`) and `Std.Map.remove`
+/// (`(Int, Int, Map[Int, Int])` in `remove_min`/`remove_max`) allocate zero heap tuples.
+#[test]
+fn std_json_and_map_remove_allocate_zero_heap_tuples() {
+    if cc().is_none() {
+        return;
+    }
+    let src = format!(
+        "import Std.Json\nimport Std.Map.{{Map}}\n{PRELUDE}{}",
+        r##"
+fn build_map(n: Int, m: Map[Int, Int]) -> Map[Int, Int] {
+  if n == 0 { m } else { build_map(n - 1, m.insert(n, n * 3)) }
+}
+
+fn drain_map(n: Int, m: Map[Int, Int]) -> Map[Int, Int] {
+  if n == 0 { m } else { drain_map(n - 1, m.remove(n)) }
+}
+
+fn main() {
+  json = "{\"users\":[{\"name\":\"alice\\n1\",\"scores\":[1,2,3,true,false,null]},{\"name\":\"bob\",\"scores\":[4,5,6]}],\"ok\":true}"
+  parsed = Json.parse(json) escape { _ -> panic("json") }
+  out = Json.to_string(parsed)
+
+  m = build_map(60, Map.empty())
+  m2 = drain_map(40, m)
+  print("#{String.byte_size(out)} #{m2.size()}")
+}
+"##
+    );
+    let out = to_c("mixed-ref-json-map", &src, true, true);
+    let checked = run_c("mixed-ref-json-map", &out);
+    assert_eq!(checked.code, 0, "{}", checked.stderr);
+    assert!(checked.stderr.is_empty(), "{}", checked.stderr);
+
+    let stats_run = build_and_run(
+        &out_dir("mixed-ref-json-map-stats"),
+        &out,
+        &["-O1", "-DEMELA_ALLOC_STATS"],
+    );
+    assert_eq!(stats_run.code, 0, "{}", stats_run.stderr);
+    let count = |stderr: &str, name: &str| {
+        stderr
+            .lines()
+            .find(|line| line.starts_with(&format!("emela-alloc {name} ")))
+            .map(|line| line.rsplit_once(' ').unwrap().1.parse::<u64>().unwrap())
+    };
+    assert_eq!(
+        count(&stats_run.stderr, "tuple"),
+        None,
+        "expected 0 heap tuple allocations in Std.Json.parse + Std.Map.remove:\n{}",
+        stats_run.stderr
+    );
+
+    let boxed = to_c("mixed-ref-json-map-boxed", &src, true, false);
+    let boxed_stats = build_and_run(
+        &out_dir("mixed-ref-json-map-boxed"),
+        &boxed,
+        &["-O1", "-DEMELA_ALLOC_STATS"],
+    );
+    assert_eq!(boxed_stats.code, 0, "{}", boxed_stats.stderr);
+    assert_eq!(boxed_stats.stdout, checked.stdout);
+    assert!(
+        count(&boxed_stats.stderr, "tuple").unwrap_or(0) >= 20,
+        "expected boxed build to allocate heap tuples:\n{}",
+        boxed_stats.stderr
+    );
+}
+
+/// Perceus unchanged-box elision for scalar-value fields in reused cells: updating a persistent
+/// tree holding boxed `Stats` values keeps ancestor `Node`s' boxed `Stats` in place instead of
+/// dropping and re-boxing on every ancestor, while properly dropping the old box on changed
+/// (`Equal`) updates, removals (`None`), shared trees, and defect unwinding (`EMELA_LEAK_CHECK=1`
+/// + sanitizers).
+#[test]
+fn map_updates_elide_unchanged_scalar_value_boxes_without_leaking() {
+    if cc().is_none() {
+        return;
+    }
+    let src = format!(
+        "import Std.Exit.{{Exit, Success, Failure}}\n{PRELUDE}{}",
+        r##"
+type Stats(count: Int, total: Int64, weight: Float)
+
+enum Tree {
+  Empty
+  Node(key: Int, value: Stats, left: Tree, right: Tree)
+}
+
+fn tree_insert(t: Tree, k: Int, v: Stats) -> Tree {
+  t match {
+    Empty -> Node(key: k, value: v, left: Empty, right: Empty)
+    Node(key: nk, value: nv, left:, right:) -> {
+      if k < nk {
+        Node(key: nk, value: nv, left: tree_insert(left, k, v), right:)
+      } else if k > nk {
+        Node(key: nk, value: nv, left:, right: tree_insert(right, k, v))
+      } else {
+        Node(key: nk, value: v, left:, right:)
+      }
+    }
+  }
+}
+
+fn tree_update(t: Tree, k: Int, f: fn(Option[Stats]) -> Option[Stats]) -> Tree {
+  t match {
+    Empty -> f(None) match {
+      Some(v) -> Node(key: k, value: v, left: Empty, right: Empty)
+      None -> Empty
+    }
+    Node(key: nk, value: nv, left:, right:) -> {
+      if k < nk {
+        Node(key: nk, value: nv, left: tree_update(left, k, f), right:)
+      } else if k > nk {
+        Node(key: nk, value: nv, left:, right: tree_update(right, k, f))
+      } else {
+        f(Some(nv)) match {
+          Some(v) -> Node(key: nk, value: v, left:, right:)
+          None -> merge(left, right)
+        }
+      }
+    }
+  }
+}
+
+fn merge(l: Tree, r: Tree) -> Tree {
+  l match {
+    Empty -> r
+    Node(key:, value:, left:, right:) -> Node(key:, value:, left:, right: merge(right, r))
+  }
+}
+
+fn build_balanced(lo: Int, hi: Int) -> Tree {
+  if lo > hi {
+    Empty
+  } else {
+    mid = (lo + hi) / 2
+    s = Stats(count: mid, total: Int64.from_int(mid * 10), weight: Float.from_int(mid) * 0.5)
+    Node(key: mid, value: s, left: build_balanced(lo, mid - 1), right: build_balanced(mid + 1, hi))
+  }
+}
+
+fn insert_existing(i: Int, t: Tree) -> Tree {
+  if i == 0 {
+    t
+  } else {
+    k = (i % 64) + 1
+    s = Stats(count: i + 100, total: Int64.from_int(i * 3), weight: Float.from_int(k) * 1.25)
+    insert_existing(i - 1, tree_insert(t, k, s))
+  }
+}
+
+fn update_existing(i: Int, t: Tree) -> Tree {
+  if i == 0 {
+    t
+  } else {
+    k = (i % 64) + 1
+    next = tree_update(t, k, |opt| opt match {
+      Some(st) -> Some(Stats(count: st.count + 1, total: st.total + Int64.from_int(1), weight: st.weight + 0.5))
+      None -> Some(Stats(count: 1, total: Int64.from_int(1), weight: 0.5))
+    })
+    update_existing(i - 1, next)
+  }
+}
+
+fn remove_some(i: Int, t: Tree) -> Tree {
+  if i == 0 {
+    t
+  } else {
+    remove_some(i - 1, tree_update(t, i, |_| None))
+  }
+}
+
+fn tree_stats(t: Tree) -> (Int, Int, Int64) {
+  t match {
+    Empty -> (0, 0, Int64.from_int(0))
+    Node(value:, left:, right:, ..) -> {
+      (ls, lc, lt) = tree_stats(left)
+      (rs, rc, rt) = tree_stats(right)
+      (1 + ls + rs, value.count + lc + rc, value.total + lt + rt)
+    }
+  }
+}
+
+fn summarize(t: Tree) -> String {
+  (n, c, tot) = tree_stats(t)
+  "#{n}:#{c}:#{tot}"
+}
+
+fn main() {
+  # 1. Seed 64 keys, then overwrite existing keys 200 times via tree_insert and 200 times via tree_update.
+  t0 = build_balanced(1, 64)
+  t1 = insert_existing(200, t0)
+  t2 = update_existing(200, t1)
+
+  # 2. Shared tree path: keep `t2` live while updating `t3` so `cell == NULL` slow paths run.
+  t3 = tree_update(t2, 17, |opt| opt match {
+    Some(st) -> Some(Stats(count: st.count + 50, total: st.total, weight: st.weight))
+    None -> None
+  })
+
+  # 3. Defect inside `tree_update` callback on a uniquely owned tree (exercises DropKind::Cell
+  #    releasing kept Stats boxes along on_defect landings).
+  defect_res = Exit.attempt(|| {
+    tmp = build_balanced(1, 16)
+    _ = tree_update(tmp, 8, |_| panic("update boom"))
+    0
+  }) match {
+    Success(_) -> "unexpected"
+    Failure(_) -> "caught"
+  }
+
+  # 4. Non-reusing drop paths (`tree_update -> None` calling `merge`).
+  t4 = remove_some(20, t3)
+
+  print("#{summarize(t2)} | #{summarize(t4)} | #{defect_res}")
+}
+"##
+    );
+    let out = to_c("map-kept-boxed", &src, true, true);
+
+    // Emitted C for `tree_insert` / `tree_update` must drop kept boxes with `em_drop_block`
+    // on changed slots / unused cell drops and skip re-boxing on unchanged ancestor paths.
+    assert!(
+        out.main.contains("em_drop_block(EM_SLOT("),
+        "expected kept-box `em_drop_block(EM_SLOT(...))` in generated C"
+    );
+    assert!(
+        out.main.contains("if (EM_LIKELY("),
+        "expected Perceus reuse specialization split in generated C"
+    );
+
+    // Plain `-O1` + ASan/UBSan `-O0` with `EMELA_LEAK_CHECK=1`: 0 leaks, 0 double-frees.
+    let checked = run_c("map-kept-boxed", &out);
+    assert_eq!(checked.code, 0, "{}", checked.stderr);
+    assert!(checked.stderr.is_empty(), "{}", checked.stderr);
+
+    // Compare against all other optimization/layout combinations: identical observable output.
+    for (label, opt, vals) in [
+        ("by-value without LIR opt", false, true),
+        ("boxed with LIR opt", true, false),
+        ("boxed without LIR opt", false, false),
+    ] {
+        let got = run(&format!("map-kept-boxed-{opt}-{vals}"), &src, opt, vals);
+        assert_eq!(
+            (got.stdout.as_str(), got.stderr.as_str(), got.code),
+            (
+                checked.stdout.as_str(),
+                checked.stderr.as_str(),
+                checked.code
+            ),
+            "{label} differs from optimized by-value build"
+        );
+    }
+
+    // Measure `Stats` box allocations on a focused tree_insert workload (64 keys, 1000 updates on
+    // existing keys). Without unchanged-box elision, ~5 ancestor nodes per update re-box `Stats`
+    // (~5000+ extra boxes); with unchanged-box elision, every ancestor keeps its existing `Stats`
+    // box in place, so only the initial 64 seed nodes + 1 box per updated leaf allocate.
+    let bench_src = format!(
+        "{PRELUDE}{}",
+        r##"
+type Stats(count: Int, total: Int64, weight: Float)
+
+enum Tree {
+  Empty
+  Node(key: Int, value: Stats, left: Tree, right: Tree)
+}
+
+fn build_balanced(lo: Int, hi: Int) -> Tree {
+  if lo > hi {
+    Empty
+  } else {
+    mid = (lo + hi) / 2
+    s = Stats(count: mid, total: Int64.from_int(mid), weight: 1.0)
+    Node(key: mid, value: s, left: build_balanced(lo, mid - 1), right: build_balanced(mid + 1, hi))
+  }
+}
+
+fn tree_insert(t: Tree, k: Int, v: Stats) -> Tree {
+  t match {
+    Empty -> Node(key: k, value: v, left: Empty, right: Empty)
+    Node(key: nk, value: nv, left:, right:) -> {
+      if k < nk {
+        Node(key: nk, value: nv, left: tree_insert(left, k, v), right:)
+      } else if k > nk {
+        Node(key: nk, value: nv, left:, right: tree_insert(right, k, v))
+      } else {
+        Node(key: nk, value: v, left:, right:)
+      }
+    }
+  }
+}
+
+fn churn(i: Int, t: Tree) -> Tree {
+  if i == 0 {
+    t
+  } else {
+    k = (i % 64) + 1
+    churn(i - 1, tree_insert(t, k, Stats(count: i, total: Int64.from_int(k), weight: 2.0)))
+  }
+}
+
+fn tree_size(t: Tree) -> Int {
+  t match {
+    Empty -> 0
+    Node(left:, right:, ..) -> 1 + tree_size(left) + tree_size(right)
+  }
+}
+
+fn main() {
+  t = churn(1000, build_balanced(1, 64))
+  print("#{tree_size(t)}")
+}
+"##
+    );
+    let bench_out = to_c("map-kept-boxed-stats", &bench_src, true, true);
+    let stats_run = build_and_run(
+        &out_dir("map-kept-boxed-stats"),
+        &bench_out,
+        &["-O1", "-DEMELA_ALLOC_STATS"],
+    );
+    assert_eq!(stats_run.code, 0, "{}", stats_run.stderr);
+    assert_eq!(stats_run.stdout, "64\n");
+    let alloc_count = |name: &str| {
+        stats_run
+            .stderr
+            .lines()
+            .find(|line| line.starts_with(&format!("emela-alloc {name} ")))
+            .and_then(|line| line.rsplit_once(' '))
+            .map(|(_, n)| n.parse::<u64>().unwrap())
+            .unwrap_or(0)
+    };
+    let node_allocs = alloc_count("Node");
+    let stats_allocs = alloc_count("Stats");
+    assert!(
+        node_allocs <= 70,
+        "expected <= 70 Node allocations (64 seed nodes, 0 during 1000 updates), got {node_allocs}:\n{}",
+        stats_run.stderr
+    );
+    assert!(
+        stats_allocs <= node_allocs + 1010,
+        "expected <= {} Stats boxes (1 per seed node + 1 per leaf update, 0 per ancestor), got {stats_allocs}:\n{}",
+        node_allocs + 1010,
+        stats_run.stderr
+    );
+}
+
+/// Aggregate `ArrayStoreUnchecked` partial-field update (`n-body` pattern): updating a subset of
+/// fields of a value-aggregate array element loaded in the same sequence emits direct member
+/// writes only for the changed fields, while remaining bit-identical and leak-free across edge
+/// cases (external `sqrt` call in between, swapped fields, all-unchanged copy, intervening array
+/// write).
+#[test]
+fn array_store_unchecked_emits_partial_field_updates_for_aggregates() {
+    if cc().is_none() {
+        return;
+    }
+    let src = format!(
+        "import Std.Array.{{Array}}\n{PRELUDE}{}",
+        r##"
+@external(c, "sqrt")
+pure fn c_sqrt(x: Float) -> Float
+
+type Body(x: Float, y: Float, z: Float, vx: Float, vy: Float, vz: Float, mass: Float)
+
+fn at(bodies: Array[Body], i: Int) -> Body {
+  Array.get(bodies, i) match {
+    Some(b) -> b
+    None -> panic("out of range")
+  }
+}
+
+fn attract(bodies: Array[Body], a: Body, i: Int, j: Int, dt: Float) -> Array[Body] {
+  if j >= Array.size(bodies) {
+    Array.set(bodies, i, a)
+  } else {
+    b = at(bodies, j)
+    dx = a.x - b.x
+    dy = a.y - b.y
+    dz = a.z - b.z
+    d2 = dx * dx + dy * dy + dz * dz
+    mag = dt / (d2 * c_sqrt(d2))
+    am = a.mass * mag
+    bm = b.mass * mag
+    moved = Body(vx: b.vx + dx * am, vy: b.vy + dy * am, vz: b.vz + dz * am, ..b)
+    next = Body(vx: a.vx - dx * bm, vy: a.vy - dy * bm, vz: a.vz - dz * bm, ..a)
+    attract(Array.set(bodies, j, moved), next, i, j + 1, dt)
+  }
+}
+
+fn velocities(bodies: Array[Body], i: Int, dt: Float) -> Array[Body] {
+  if i >= Array.size(bodies) {
+    bodies
+  } else {
+    a = at(bodies, i)
+    velocities(attract(bodies, a, i, i + 1, dt), i + 1, dt)
+  }
+}
+
+fn positions(bodies: Array[Body], i: Int, dt: Float) -> Array[Body] {
+  if i >= Array.size(bodies) {
+    bodies
+  } else {
+    a = at(bodies, i)
+    moved = Body(x: a.x + dt * a.vx, y: a.y + dt * a.vy, z: a.z + dt * a.vz, ..a)
+    positions(Array.set(bodies, i, moved), i + 1, dt)
+  }
+}
+
+fn damp_velocities(bodies: Array[Body], i: Int, factor: Float) -> Array[Body] {
+  if i >= Array.size(bodies) {
+    bodies
+  } else {
+    a = at(bodies, i)
+    moved = Body(vx: a.vx * factor, vy: a.vy * factor, vz: a.vz * factor, ..a)
+    damp_velocities(Array.set(bodies, i, moved), i + 1, factor)
+  }
+}
+
+fn swap_xy(bodies: Array[Body], i: Int) -> Array[Body] {
+  if i >= Array.size(bodies) {
+    bodies
+  } else {
+    a = at(bodies, i)
+    swapped = Body(x: a.y, y: a.x, ..a)
+    swap_xy(Array.set(bodies, i, swapped), i + 1)
+  }
+}
+
+fn identity_pass(bodies: Array[Body], i: Int) -> Array[Body] {
+  if i >= Array.size(bodies) {
+    bodies
+  } else {
+    a = at(bodies, i)
+    copy = Body(x: a.x, y: a.y, z: a.z, vx: a.vx, vy: a.vy, vz: a.vz, mass: a.mass)
+    identity_pass(Array.set(bodies, i, copy), i + 1)
+  }
+}
+
+fn simulate(bodies: Array[Body], steps: Int) -> Array[Body] {
+  if steps <= 0 {
+    bodies
+  } else {
+    simulate(positions(velocities(bodies, 0, 0.01), 0, 0.01), steps - 1)
+  }
+}
+
+fn main() {
+  init = Array.from_list([
+    Body(x: 0.0, y: 0.0, z: 0.0, vx: 0.0, vy: 0.0, vz: 0.0, mass: 39.47841760435743),
+    Body(x: 4.8414314424647209, y: -1.1603200440274284, z: -0.1036220444711231, vx: 0.6063263929958320, vy: 2.8119868449162600, vz: -0.0252183616598876, mass: 0.0376936748703895),
+    Body(x: 8.3433667182445799, y: 4.1247985641243048, z: -0.4035234171143214, vx: -1.0107743461787924, vy: 1.8256623712304119, vz: 0.0084157613765842, mass: 0.0112863261319688),
+  ])
+  b1 = simulate(init, 20)
+  b2 = damp_velocities(b1, 0, 0.999)
+  b3 = swap_xy(b2, 0)
+  b4 = identity_pass(b3, 0)
+  out = Array.fold(b4, from: "", f: |acc, b| {
+    row = "#{Float.to_string(b.x)},#{Float.to_string(b.y)},#{Float.to_string(b.z)},#{Float.to_string(b.vx)},#{Float.to_string(b.vy)},#{Float.to_string(b.vz)},#{Float.to_string(b.mass)};"
+    String.append(acc, row)
+  })
+  print(out)
+}
+"##
+    );
+    let out = to_c("nbody-partial-store", &src, true, true);
+
+    // Must emit partial-field `em_p->f3/f4/f5` (`damp_velocities`) and `em_p->f0/f1/f2`
+    // (`positions`) writes via `em_array_at_agg` instead of whole-struct 56-byte stores.
+    let blocks: Vec<&str> = out
+        .main
+        .split("*em_p = (")
+        .skip(1)
+        .map(|rest| rest.split_once('}').map_or(rest, |(b, _)| b))
+        .collect();
+    assert!(
+        blocks.len() >= 2,
+        "expected >= 2 partial-field store blocks (damp_velocities + positions), got {}",
+        blocks.len()
+    );
+    let has_vel_only = blocks.iter().any(|b| {
+        b.contains("em_p->f3 =")
+            && b.contains("em_p->f4 =")
+            && b.contains("em_p->f5 =")
+            && !b.contains("em_p->f0 =")
+            && !b.contains("em_p->f1 =")
+            && !b.contains("em_p->f2 =")
+            && !b.contains("em_p->f6 =")
+    });
+    let has_pos_only = blocks.iter().any(|b| {
+        b.contains("em_p->f0 =")
+            && b.contains("em_p->f1 =")
+            && b.contains("em_p->f2 =")
+            && !b.contains("em_p->f3 =")
+            && !b.contains("em_p->f4 =")
+            && !b.contains("em_p->f5 =")
+            && !b.contains("em_p->f6 =")
+    });
+    assert!(
+        has_vel_only,
+        "expected damp_velocities partial-field store writing only f3, f4, f5"
+    );
+    assert!(
+        has_pos_only,
+        "expected positions partial-field store writing only f0, f1, f2"
+    );
+
+    // Verify bit-identical results and 0 leaks across plain `-O1`, ASan/UBSan `-O0`, unoptimized,
+    // and boxed builds.
+    let checked = run_c("nbody-partial-store", &out);
+    assert_eq!(checked.code, 0, "{}", checked.stderr);
+    assert!(checked.stderr.is_empty(), "{}", checked.stderr);
+
+    for (label, opt, vals) in [
+        ("by-value without LIR opt", false, true),
+        ("boxed with LIR opt", true, false),
+        ("boxed without LIR opt", false, false),
+    ] {
+        let got = run(
+            &format!("nbody-partial-store-{opt}-{vals}"),
+            &src,
+            opt,
+            vals,
+        );
+        assert_eq!(
+            (got.stdout.as_str(), got.stderr.as_str(), got.code),
+            (
+                checked.stdout.as_str(),
+                checked.stderr.as_str(),
+                checked.code
+            ),
+            "{label} differs from partial-field store build"
+        );
+    }
 }
 
 /// A Bytes argument occupies two C parameters, even with handles on

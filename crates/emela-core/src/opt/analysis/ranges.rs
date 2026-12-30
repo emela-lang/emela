@@ -89,11 +89,15 @@
 //! tail position starts the next iteration with its arguments bound to `vars`. The analysis starts
 //! from the intervals of the `inits` and joins, for each variable, the interval of every `Recur`
 //! argument computed in the current environment. The environment of a round is a superset of the
-//! one before it, so the sequence is monotone. A loop runs at most [`LOOP_ROUNDS`] rounds before
-//! it must have reached a fixed point; a variable that is still growing then is widened to Top and
-//! recorded as Top, and one more round gives the result. The cap makes the analysis terminate on a
-//! loop whose counter has no provable bound (`i = i + 1` with no guard); the deopt is Top, never a
-//! wrong interval.
+//! one before it, so the sequence is monotone. Top-level loops run at most [`LOOP_ROUNDS`] rounds
+//! before unstable loop variables are widened to Top; nested loops (`depth > 1`) use a two-round
+//! cap, and once a walk reaches [`MAX_LOOP_VISITS`] loop-body evaluations any subsequent loop
+//! immediately widens its loop variables to Top and transfers `body` strictly once so deep loop
+//! nests stay linear in nesting depth. Widening mutates `loop_env` directly (never copying
+//! post-body narrowings of outer variables from `self.env`), and `transfer_loop` restores
+//! `pre_env` on exit so narrowings learned inside the loop body cannot leak past the loop. The
+//! cap makes the analysis terminate on a loop whose counter has no provable bound (`i = i + 1`
+//! with no guard); the deopt is Top, never a wrong interval.
 //!
 //! An `If` in the loop body narrows its branches with the condition, using the bound the condition
 //! gives (for example `i < hi` with `hi` known narrows the then-branch to `i <= hi - 1`). That is
@@ -136,6 +140,11 @@ use super::{Analysis, AnalysisId, Fact};
 /// of rounds. A loop without one grows by one each round and would otherwise never stop; after
 /// this many rounds the analysis deopts to Top instead of running for an unbounded time.
 pub const LOOP_ROUNDS: usize = 16;
+
+/// Total loop-body evaluations allowed inside a single [`of_expr`] / [`of_function`] walk before
+/// remaining loops immediately widen unstable variables to `Top`. Prevents exponential blowup on
+/// deeply nested loops while preserving full precision on ordinary loops.
+const MAX_LOOP_VISITS: usize = 64;
 
 /// An inclusive integer interval, with a bottom and a top.
 ///
@@ -403,19 +412,19 @@ impl Env {
         self.bindings.insert(local, interval);
     }
 
-    /// Joins another environment into this one: the hull on a key both hold, the other side's
-    /// interval on a key only it holds.
-    fn join_into(&mut self, other: &Env) {
-        for (&local, &interval) in &other.bindings {
-            match self.bindings.get(&local) {
-                Some(&mine) => {
-                    self.bindings.insert(local, mine.join(interval));
-                }
-                None => {
-                    self.bindings.insert(local, interval);
+    /// Joins two branch environments: absence means `Top`, so a local present in only one branch
+    /// is `Top` in the other and therefore `Top` (absent) after the join.
+    fn join_pair(a: &Env, b: &Env) -> Env {
+        let mut out = Env::new();
+        for (&local, &ia) in &a.bindings {
+            if let Some(&ib) = b.bindings.get(&local) {
+                let j = ia.join(ib);
+                if !j.is_top() {
+                    out.bindings.insert(local, j);
                 }
             }
         }
+        out
     }
 }
 
@@ -497,6 +506,8 @@ struct Ctx<'a> {
     inductions: Vec<Induction>,
     /// One frame per enclosing `Loop`; a `Recur` appends to the innermost.
     recur_stack: Vec<Vec<RecurSite<'a>>>,
+    /// Total number of loop-body evaluations performed in this walk.
+    loop_visits: usize,
 }
 
 impl<'a> Ctx<'a> {
@@ -507,6 +518,7 @@ impl<'a> Ctx<'a> {
             ranges: Ranges::default(),
             inductions: Vec::new(),
             recur_stack: Vec::new(),
+            loop_visits: 0,
         }
     }
 
@@ -530,12 +542,6 @@ impl<'a> Ctx<'a> {
         self.ranges.insert(local, entry);
     }
 
-    /// Forgets the range of `local`: it is unknown, not bounded by what was seen.
-    fn deopt(&mut self, local: Local) {
-        self.env.set(local, Interval::Top);
-        self.ranges.insert(local, Interval::Top);
-    }
-
     /// The interval of `e` in the current environment, without recording.
     fn interval(&self, e: &'a Expr) -> Interval {
         of_expr(self.m, e, &self.env)
@@ -551,24 +557,73 @@ impl<'a> Ctx<'a> {
                 interval
             }
             Expr::Fn { .. } => Interval::Top,
-            Expr::Let { var, value, body } => {
-                let interval = self.transfer(value);
-                self.bind(*var, interval);
-                self.transfer(body)
+            Expr::Let { .. } => {
+                // Walk linear `Let` chains iteratively so long straight-line blocks (e.g.
+                // generated test tables) use O(1) stack frames.
+                let mut cur = e;
+                while let Expr::Let { var, value, body } = cur {
+                    let interval = self.transfer(value);
+                    self.bind(*var, interval);
+                    cur = body;
+                }
+                self.transfer(cur)
             }
             Expr::If { cond, then, else_ } => self.transfer_if(cond, then, else_),
             Expr::Match { scrutinee, arms } => self.transfer_match(scrutinee, arms),
             Expr::Escape { body, arms } => {
-                let mut result = self.transfer(body);
+                let base = self.env.clone();
+                let body_interval = self.transfer(body);
+                let mut result = body_interval;
+                let mut reachable_envs = Vec::new();
+                if !body_interval.is_bottom() {
+                    reachable_envs.push(self.env.clone());
+                }
                 // The error value is not an Int or Int64 the analysis knows.
                 for arm in arms {
+                    self.env = base.clone();
                     self.bind_pattern(&arm.pat, Interval::Top);
                     if let Some(guard) = &arm.guard {
                         self.transfer(guard);
                     }
-                    result = result.join(self.transfer(&arm.body));
+                    let arm_interval = self.transfer(&arm.body);
+                    result = result.join(arm_interval);
+                    if !arm_interval.is_bottom() {
+                        reachable_envs.push(self.env.clone());
+                    }
                 }
+                self.env = match reachable_envs.split_first() {
+                    Some((first, rest)) => rest
+                        .iter()
+                        .fold(first.clone(), |acc, env| Env::join_pair(&acc, env)),
+                    None => base,
+                };
                 result
+            }
+            Expr::Binary {
+                op: op @ (BinOp::And | BinOp::Or),
+                ty,
+                lhs,
+                rhs,
+            } => {
+                let l = self.transfer(lhs);
+                if l.is_bottom() {
+                    return Interval::Bottom;
+                }
+                // Short-circuit: `rhs` only evaluates when `lhs` does not already decide the
+                // result, so a `Bottom` on `rhs` does not make the whole expression `Bottom`
+                // unless `lhs` is guaranteed to take the non-short-circuiting path.
+                let short_val = if *op == BinOp::And { 0 } else { 1 };
+                let cont_truth = *op == BinOp::And;
+                if l == Interval::point(short_val) {
+                    return l;
+                }
+                let saved = self.env.clone();
+                self.refine(lhs, cont_truth);
+                let r = self.transfer(rhs);
+                if l != Interval::point(1 - short_val) {
+                    self.env = saved;
+                }
+                binary(*op, *ty, l, r)
             }
             Expr::Binary { op, ty, lhs, rhs } => {
                 let l = self.transfer(lhs);
@@ -579,6 +634,7 @@ impl<'a> Ctx<'a> {
                 let v = self.transfer(operand);
                 unary(*op, *ty, v)
             }
+            Expr::Builtin { op, args, .. } => self.transfer_builtin(*op, args),
             Expr::Lambda { params, body, .. } => {
                 let outer = self.env.clone();
                 for &param in params {
@@ -625,6 +681,74 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// `builtin(args...)`: model bitwise masks, unsigned right shifts, container sizes, and byte loads.
+    #[inline(never)]
+    fn transfer_builtin(&mut self, op: crate::intrinsics::Builtin, args: &'a [Expr]) -> Interval {
+        match (op, args) {
+            (crate::intrinsics::Builtin::IntBitAnd, [lhs, rhs]) => {
+                let l = self.transfer(lhs);
+                let r = self.transfer(rhs);
+                if l.is_bottom() || r.is_bottom() {
+                    return Interval::Bottom;
+                }
+                let mut hi: Option<i128> = None;
+                if let (Some(lo), Some(h)) = (l.lo(), l.hi())
+                    && lo >= 0
+                {
+                    hi = Some(hi.map_or(h, |cur| cur.min(h)));
+                }
+                if let (Some(lo), Some(h)) = (r.lo(), r.hi())
+                    && lo >= 0
+                {
+                    hi = Some(hi.map_or(h, |cur| cur.min(h)));
+                }
+                match hi {
+                    Some(h) => Interval::range(0, h),
+                    None => Interval::Top,
+                }
+            }
+            (crate::intrinsics::Builtin::IntShiftRightUnsigned, [lhs, shift]) => {
+                let l = self.transfer(lhs);
+                let s = self.transfer(shift);
+                if l.is_bottom() || s.is_bottom() {
+                    Interval::Bottom
+                } else if let Some(lo) = s.lo()
+                    && (1..=31).contains(&lo)
+                {
+                    Interval::range(0, i128::from(u32::MAX >> (lo as u32)))
+                } else {
+                    Interval::Top
+                }
+            }
+            (
+                crate::intrinsics::Builtin::ArraySize | crate::intrinsics::Builtin::BytesSize,
+                [a],
+            ) => {
+                if self.transfer(a).is_bottom() {
+                    Interval::Bottom
+                } else {
+                    Interval::range(0, i128::from(i32::MAX))
+                }
+            }
+            (crate::intrinsics::Builtin::BytesGetOr, [b, i, d]) => {
+                let bi = self.transfer(b);
+                let ii = self.transfer(i);
+                let di = self.transfer(d);
+                if bi.is_bottom() || ii.is_bottom() || di.is_bottom() {
+                    Interval::Bottom
+                } else {
+                    Interval::range(0, 255).join(di)
+                }
+            }
+            _ => {
+                for a in args {
+                    self.transfer(a);
+                }
+                Interval::Top
+            }
+        }
+    }
+
     /// `if cond then else_`: narrow both branches by the condition and join their results.
     fn transfer_if(&mut self, cond: &'a Expr, then: &'a Expr, else_: &'a Expr) -> Interval {
         if self.transfer(cond).is_bottom() {
@@ -637,8 +761,12 @@ impl<'a> Ctx<'a> {
         self.refine(cond, false);
         let else_interval = self.transfer(else_);
         let else_env = std::mem::replace(&mut self.env, base);
-        self.env.join_into(&then_env);
-        self.env.join_into(&else_env);
+        self.env = match (then_interval.is_bottom(), else_interval.is_bottom()) {
+            (true, true) => self.env.clone(),
+            (true, false) => else_env,
+            (false, true) => then_env,
+            (false, false) => Env::join_pair(&then_env, &else_env),
+        };
         then_interval.join(else_interval)
     }
 
@@ -647,7 +775,7 @@ impl<'a> Ctx<'a> {
         let scrutinee_interval = self.transfer(scrutinee);
         let base = self.env.clone();
         let mut result = Interval::Bottom;
-        let mut arm_envs = Vec::with_capacity(arms.len());
+        let mut reachable_envs = Vec::with_capacity(arms.len());
         for arm in arms {
             self.env = base.clone();
             if let Expr::Var(local) = scrutinee
@@ -659,13 +787,19 @@ impl<'a> Ctx<'a> {
             if let Some(guard) = &arm.guard {
                 self.transfer(guard);
             }
-            result = result.join(self.transfer(&arm.body));
-            arm_envs.push(std::mem::replace(&mut self.env, base.clone()));
+            let arm_interval = self.transfer(&arm.body);
+            result = result.join(arm_interval);
+            let arm_env = std::mem::replace(&mut self.env, base.clone());
+            if !arm_interval.is_bottom() {
+                reachable_envs.push(arm_env);
+            }
         }
-        self.env = base;
-        for env in &arm_envs {
-            self.env.join_into(env);
-        }
+        self.env = match reachable_envs.split_first() {
+            Some((first, rest)) => rest
+                .iter()
+                .fold(first.clone(), |acc, env| Env::join_pair(&acc, env)),
+            None => base,
+        };
         if arms.is_empty() {
             Interval::Bottom
         } else {
@@ -776,51 +910,90 @@ impl<'a> Ctx<'a> {
         let mut loop_env = self.env.clone();
         self.recur_stack.push(Vec::new());
 
-        let mut rounds = 0usize;
-        let mut widened = false;
-        let (result, sites) = loop {
-            rounds += 1;
-            if let Some(frame) = self.recur_stack.last_mut() {
-                frame.clear();
+        let depth = self.recur_stack.len();
+        let (result, sites) = if self.loop_visits >= MAX_LOOP_VISITS {
+            // Already over the per-walk loop budget: widen every loop variable directly to `Top`
+            // and transfer the body strictly once so deep loop nests stay linear O(depth).
+            for var in vars {
+                loop_env.set(*var, Interval::Top);
+                self.ranges.insert(*var, Interval::Top);
             }
+            self.env = loop_env.clone();
             let result = self.transfer(body);
             let sites = std::mem::take(
                 self.recur_stack
                     .last_mut()
                     .expect("the frame pushed above is still there"),
             );
+            (result, sites)
+        } else {
+            let mut rounds = 0usize;
+            let mut widened = false;
+            loop {
+                rounds += 1;
+                self.loop_visits += 1;
+                if let Some(frame) = self.recur_stack.last_mut() {
+                    frame.clear();
+                }
+                self.env = loop_env.clone();
+                let result = self.transfer(body);
+                let sites = std::mem::take(
+                    self.recur_stack
+                        .last_mut()
+                        .expect("the frame pushed above is still there"),
+                );
 
-            let mut changed = false;
-            let mut next = loop_env.clone();
-            for (index, var) in vars.iter().enumerate() {
-                let back = sites
-                    .iter()
-                    .filter_map(|site| site.intervals.get(index).copied())
-                    .fold(Interval::Bottom, Interval::join);
-                let joined = loop_env.get(*var).join(back);
-                if joined != loop_env.get(*var) {
-                    changed = true;
+                let mut changed = false;
+                let mut next = loop_env.clone();
+                for (index, var) in vars.iter().enumerate() {
+                    let back = sites
+                        .iter()
+                        .filter_map(|site| site.intervals.get(index).copied())
+                        .fold(Interval::Bottom, Interval::join);
+                    let prev = loop_env.get(*var);
+                    let joined = prev.join(back);
+                    if joined != prev {
+                        changed = true;
+                    }
+                    next.set(*var, joined);
                 }
-                next.set(*var, joined);
-            }
-            if !changed {
-                break (result, sites);
-            }
-            loop_env = next;
-            if rounds >= LOOP_ROUNDS && !widened {
-                // No fixed point after the cap: deopt every loop variable to Top. A Top variable
-                // is absorbing, so the next round cannot change and the loop stops.
-                widened = true;
-                for var in vars {
-                    self.deopt(*var);
+                if !changed {
+                    break (result, sites);
                 }
-                loop_env = self.env.clone();
+                loop_env = next;
+                // Top-level loops run up to `LOOP_ROUNDS` rounds for exact fixpoints; nested loops
+                // (`depth > 1`) or walks past `MAX_LOOP_VISITS` widen loop variables to `Top`
+                // directly in `loop_env` (never copying post-body branch narrowings of outer
+                // variables from `self.env`).
+                let over_budget = self.loop_visits >= MAX_LOOP_VISITS;
+                let round_cap = if depth > 1 { 2 } else { LOOP_ROUNDS };
+                if (over_budget || rounds >= round_cap) && !widened {
+                    widened = true;
+                    for var in vars {
+                        loop_env.set(*var, Interval::Top);
+                        self.ranges.insert(*var, Interval::Top);
+                    }
+                    if over_budget {
+                        if let Some(frame) = self.recur_stack.last_mut() {
+                            frame.clear();
+                        }
+                        self.env = loop_env.clone();
+                        let final_result = self.transfer(body);
+                        let final_sites = std::mem::take(
+                            self.recur_stack
+                                .last_mut()
+                                .expect("the frame pushed above is still there"),
+                        );
+                        break (final_result, final_sites);
+                    }
+                }
             }
-            self.env = loop_env.clone();
         };
 
         self.recur_stack.pop();
-        self.env = loop_env;
+        // Restore `pre_env`: loop variables are out of scope after the loop, and narrowings of
+        // outer variables learned inside the loop body must not leak past the loop.
+        self.env = pre_env.clone();
         self.record_inductions(vars, &init_intervals, &sites, body, &pre_env);
         result
     }
@@ -998,11 +1171,44 @@ fn binary(op: BinOp, ty: OpTy, l: Interval, r: Interval) -> Interval {
                 Interval::range(0, 1)
             }
         }
-        BinOp::And | BinOp::Or => {
-            if l.is_bottom() || r.is_bottom() {
+        BinOp::And => {
+            if l.is_bottom() {
                 Interval::Bottom
+            } else if l == Interval::point(0) {
+                Interval::point(0)
+            } else if l == Interval::point(1) {
+                if r.is_bottom() {
+                    Interval::Bottom
+                } else {
+                    r.clip(0, 1)
+                }
             } else {
-                Interval::range(0, 1)
+                let r_part = if r.is_bottom() {
+                    Interval::Bottom
+                } else {
+                    r.clip(0, 1)
+                };
+                Interval::point(0).join(r_part)
+            }
+        }
+        BinOp::Or => {
+            if l.is_bottom() {
+                Interval::Bottom
+            } else if l == Interval::point(1) {
+                Interval::point(1)
+            } else if l == Interval::point(0) {
+                if r.is_bottom() {
+                    Interval::Bottom
+                } else {
+                    r.clip(0, 1)
+                }
+            } else {
+                let r_part = if r.is_bottom() {
+                    Interval::Bottom
+                } else {
+                    r.clip(0, 1)
+                };
+                Interval::point(1).join(r_part)
             }
         }
         BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
@@ -1167,8 +1373,8 @@ fn is_var(e: &Expr, local: Local) -> bool {
 }
 
 /// The constant a `Recur` argument adds to `var`, if it has the shape `var + c`, `c + var` or
-/// `var - c`.
-fn step_of(e: &Expr, var: Local) -> Option<i128> {
+/// `var - c`. Shared with the `sizes` analysis, which reads the same step for a loop counter.
+pub(in crate::opt) fn step_of(e: &Expr, var: Local) -> Option<i128> {
     let Expr::Binary { op, lhs, rhs, .. } = e else {
         return None;
     };
@@ -1227,8 +1433,9 @@ fn constant_step(sites: &[RecurSite<'_>], index: usize, var: Local) -> Option<i1
 /// Only a `let*`-wrapped `if` is recognised: any other shape has no provable trip count. The
 /// continuing branch must be the `Recur` itself (behind `let`s): a branch that reaches the back
 /// edge only on some of its paths can also leave the loop early, and then the guard does not
-/// determine how many back edges are taken.
-fn loop_guard(body: &Expr) -> Option<(&Expr, bool)> {
+/// determine how many back edges are taken. Shared with the `sizes` analysis, which reads the
+/// same guard shape for a loop counter.
+pub(in crate::opt) fn loop_guard(body: &Expr) -> Option<(&Expr, bool)> {
     let mut current = body;
     while let Expr::Let { body, .. } = current {
         current = body;
@@ -1300,6 +1507,183 @@ mod tests {
             Interval::range(0, 2).partial_cmp(&Interval::range(1, 3)),
             None,
             "overlapping but not nested intervals are incomparable"
+        );
+    }
+
+    /// Narrowing a local in one branch of an `if` must NOT survive after the join when the other
+    /// branch leaves that local unbounded (`Top` / absent from `Env`).
+    #[test]
+    fn branch_narrowing_does_not_leak_after_join() {
+        let mut m = Module::new();
+        let n = m.local("n", TypeId::INT);
+        let cond = Expr::Binary {
+            op: BinOp::Eq,
+            ty: OpTy::Int,
+            lhs: Box::new(Expr::Var(n)),
+            rhs: Box::new(Expr::Lit(Lit::Int(3))),
+        };
+        let branch = Expr::If {
+            cond: Box::new(cond),
+            then: Box::new(Expr::Lit(Lit::Int(1))),
+            else_: Box::new(Expr::Lit(Lit::Int(2))),
+        };
+        // `(if n == 3 { 1 } else { 2 }) + n` with `n` absent (Top) in `Env`.
+        let expr = Expr::Binary {
+            op: BinOp::Add,
+            ty: OpTy::Int,
+            lhs: Box::new(branch),
+            rhs: Box::new(Expr::Var(n)),
+        };
+        let iv = of_expr(&m, &expr, &Env::new());
+        assert_eq!(
+            iv,
+            Interval::Top,
+            "n is Top after the if-join, so `(if n == 3 {{ 1 }} else {{ 2 }}) + n` must be Top"
+        );
+    }
+
+    /// Short-circuit `b || { fail }` and `b && { fail }` can still produce a Bool when `b`
+    /// short-circuits, so they must NOT evaluate to `Interval::Bottom`.
+    #[test]
+    fn short_circuit_or_and_with_bottom_rhs_is_not_bottom() {
+        let mut m = Module::new();
+        let b = m.local("b", TypeId::BOOL);
+        let fail_expr = Expr::Fail(Box::new(Expr::Lit(Lit::Unit)));
+
+        let or_expr = Expr::Binary {
+            op: BinOp::Or,
+            ty: OpTy::Bool,
+            lhs: Box::new(Expr::Var(b)),
+            rhs: Box::new(fail_expr.clone()),
+        };
+        assert_eq!(of_expr(&m, &or_expr, &Env::new()), Interval::point(1));
+
+        let and_expr = Expr::Binary {
+            op: BinOp::And,
+            ty: OpTy::Bool,
+            lhs: Box::new(Expr::Var(b)),
+            rhs: Box::new(fail_expr.clone()),
+        };
+        assert_eq!(of_expr(&m, &and_expr, &Env::new()), Interval::point(0));
+
+        // When the LHS forces evaluation of the RHS, the result IS Bottom.
+        let forced_or = Expr::Binary {
+            op: BinOp::Or,
+            ty: OpTy::Bool,
+            lhs: Box::new(Expr::Lit(Lit::Bool(false))),
+            rhs: Box::new(fail_expr.clone()),
+        };
+        assert_eq!(of_expr(&m, &forced_or, &Env::new()), Interval::Bottom);
+
+        let forced_and = Expr::Binary {
+            op: BinOp::And,
+            ty: OpTy::Bool,
+            lhs: Box::new(Expr::Lit(Lit::Bool(true))),
+            rhs: Box::new(fail_expr),
+        };
+        assert_eq!(of_expr(&m, &forced_and, &Env::new()), Interval::Bottom);
+    }
+
+    /// Deeply nested loops (16 levels) must converge quickly in linear time without exponential
+    /// re-evaluation even after the per-walk loop budget is reached.
+    #[test]
+    fn deeply_nested_loops_converge_quickly() {
+        let mut m = Module::new();
+        let f = m.declare("nested", true);
+        let mut body = Expr::Lit(Lit::Int(0));
+        for depth in 0..16 {
+            let i = m.local(&format!("i{depth}"), TypeId::INT);
+            let acc = m.local(&format!("acc{depth}"), TypeId::INT);
+            let step = Expr::Binary {
+                op: BinOp::Add,
+                ty: OpTy::Int,
+                lhs: Box::new(Expr::Var(i)),
+                rhs: Box::new(Expr::Lit(Lit::Int(1))),
+            };
+            let next_acc = Expr::Binary {
+                op: BinOp::Add,
+                ty: OpTy::Int,
+                lhs: Box::new(Expr::Var(acc)),
+                rhs: Box::new(body),
+            };
+            body = Expr::Loop {
+                vars: vec![i, acc],
+                inits: vec![Expr::Lit(Lit::Int(0)), Expr::Lit(Lit::Int(0))],
+                body: Box::new(Expr::If {
+                    cond: Box::new(Expr::Binary {
+                        op: BinOp::Lt,
+                        ty: OpTy::Int,
+                        lhs: Box::new(Expr::Var(i)),
+                        rhs: Box::new(Expr::Lit(Lit::Int(100))),
+                    }),
+                    then: Box::new(Expr::Recur(vec![step, next_acc])),
+                    else_: Box::new(Expr::Var(acc)),
+                }),
+            };
+        }
+        m.define(f, vec![], TypeId::INT, body);
+        let start = std::time::Instant::now();
+        let _ = of_function(&m, f);
+        assert!(
+            start.elapsed() < std::time::Duration::from_millis(200),
+            "16-deep nested loop range analysis took {:?}",
+            start.elapsed()
+        );
+    }
+
+    /// Regression for Astra review finding: widening a loop whose exit branch narrowed an outer
+    /// variable `k` (e.g. `!(j < k)` -> `k <= 15` on round 16) must NOT leak that narrowing past
+    /// the loop into subsequent expressions such as `Int.bit_and(loop_val, 0) + k`.
+    #[test]
+    fn loop_exit_narrowing_of_outer_var_does_not_leak_past_loop() {
+        let mut m = Module::new();
+        let k = m.local("k", TypeId::INT);
+        let j = m.local("j", TypeId::INT);
+        let acc = m.local("acc", TypeId::INT);
+        let loop_expr = Expr::Loop {
+            vars: vec![j, acc],
+            inits: vec![Expr::Lit(Lit::Int(0)), Expr::Lit(Lit::Int(0))],
+            body: Box::new(Expr::If {
+                cond: Box::new(Expr::Binary {
+                    op: BinOp::Lt,
+                    ty: OpTy::Int,
+                    lhs: Box::new(Expr::Var(j)),
+                    rhs: Box::new(Expr::Var(k)),
+                }),
+                then: Box::new(Expr::Recur(vec![
+                    Expr::Binary {
+                        op: BinOp::Add,
+                        ty: OpTy::Int,
+                        lhs: Box::new(Expr::Var(j)),
+                        rhs: Box::new(Expr::Lit(Lit::Int(1))),
+                    },
+                    Expr::Binary {
+                        op: BinOp::Add,
+                        ty: OpTy::Int,
+                        lhs: Box::new(Expr::Var(acc)),
+                        rhs: Box::new(Expr::Var(j)),
+                    },
+                ])),
+                else_: Box::new(Expr::Var(acc)),
+            }),
+        };
+        let masked = Expr::Builtin {
+            op: crate::intrinsics::Builtin::IntBitAnd,
+            ty_args: Vec::new(),
+            args: vec![loop_expr, Expr::Lit(Lit::Int(0))],
+        };
+        let idx = Expr::Binary {
+            op: BinOp::Add,
+            ty: OpTy::Int,
+            lhs: Box::new(masked),
+            rhs: Box::new(Expr::Var(k)),
+        };
+        let mut env = Env::new();
+        env.set(k, Interval::Top);
+        assert_eq!(
+            of_expr(&m, &idx, &env),
+            Interval::Top,
+            "outer `k` must stay Top after loop widening so `Int.bit_and(loop, 0) + k` is Top"
         );
     }
 }

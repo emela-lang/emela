@@ -201,12 +201,14 @@ pub fn builtin_may_defect(op: Builtin) -> bool {
         | Builtin::BytesSize
         | Builtin::BytesGet
         | Builtin::BytesGetOr
+        | Builtin::BytesLoadUnchecked
         | Builtin::BytesSlice
         | Builtin::BytesConcat
         | Builtin::BytesEncodeUtf8
         | Builtin::BytesDecodeValidUtf8
         | Builtin::IntToString
         | Builtin::IntParse
+        | Builtin::IntParseI64
         | Builtin::IntCheckedAdd
         | Builtin::IntCheckedSub
         | Builtin::IntBitAnd

@@ -2134,6 +2134,7 @@ fn external_global_avoids_top_level_and_param_shadowing() {
                 target: "js".into(),
                 host: HostRef::Global("atob".into()),
             }],
+            pure: false,
         },
     );
 
@@ -2151,6 +2152,7 @@ fn external_global_avoids_top_level_and_param_shadowing() {
                 target: "js".into(),
                 host: HostRef::Global("hostObj.add".into()),
             }],
+            pure: false,
         },
     );
 
@@ -2168,6 +2170,7 @@ fn external_global_avoids_top_level_and_param_shadowing() {
                 target: "js".into(),
                 host: HostRef::Global("HOST_VAL.get".into()),
             }],
+            pure: false,
         },
     );
 
@@ -2184,6 +2187,7 @@ fn external_global_avoids_top_level_and_param_shadowing() {
                 target: "js".into(),
                 host: HostRef::Global("a-b".into()),
             }],
+            pure: false,
         },
     );
     let call_gt = m.declare("call_gt", false);
@@ -2196,6 +2200,7 @@ fn external_global_avoids_top_level_and_param_shadowing() {
                 target: "js".into(),
                 host: HostRef::Global("globalThis.extra".into()),
             }],
+            pure: false,
         },
     );
 
@@ -2212,6 +2217,7 @@ fn external_global_avoids_top_level_and_param_shadowing() {
                 target: "js".into(),
                 host: HostRef::Global(dollar_name.clone()),
             }],
+            pure: false,
         },
     );
 
@@ -2285,6 +2291,7 @@ fn external_global_handles_js_reserved_leading_segments() {
                     target: "js".into(),
                     host: HostRef::Global(host.into()),
                 }],
+                pure: false,
             },
         );
         f
@@ -2310,6 +2317,7 @@ fn external_global_handles_js_reserved_leading_segments() {
                 target: "js".into(),
                 host: HostRef::Global("typeof".into()),
             }],
+            pure: false,
         },
     );
 
@@ -2327,6 +2335,7 @@ fn external_global_handles_js_reserved_leading_segments() {
                 target: "js".into(),
                 host: HostRef::Global("eval".into()),
             }],
+            pure: false,
         },
     );
 
@@ -2425,6 +2434,7 @@ fn callback_range_error_names_the_second_argument() {
                 target: "js".into(),
                 host: HostRef::Global("JSON.stringify".into()),
             }],
+            pure: false,
         },
     );
     let key = m.local("key", TypeId::STRING);

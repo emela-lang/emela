@@ -47,6 +47,7 @@ impl Builder<'_> {
         id: SeqId,
         yield_dst: Option<VarId>,
     ) {
+        let mark = cx.static_trail.len();
         let stmts = cx.f.seqs[id].stmts.clone();
         let mut done = None;
         for (i, &s) in stmts.iter().enumerate() {
@@ -61,6 +62,7 @@ impl Builder<'_> {
         }
         let term = cx.f.seqs[id].term.clone();
         self.term(cx, ins, &term, yield_dst);
+        cx.pop_statics(mark);
     }
 
     /// Emits the append that [`owned_append`] finds at the start of `stmts`, and returns the drop it
@@ -157,6 +159,9 @@ impl Builder<'_> {
                 // widest `recur`.
                 let mut slot = 0u32;
                 for (o, &v) in args.iter().zip(&vars) {
+                    if matches!(o, Operand::Var(src) if *src == v) {
+                        continue;
+                    }
                     self.operand(cx, ins, o);
                     if let Some(n) = cx.aggregate(v) {
                         for i in (0..n).rev() {
@@ -171,7 +176,10 @@ impl Builder<'_> {
                     }
                 }
                 let mut slot = 0u32;
-                for &v in &vars {
+                for (o, &v) in args.iter().zip(&vars) {
+                    if matches!(o, Operand::Var(src) if *src == v) {
+                        continue;
+                    }
                     if let Some(n) = cx.aggregate(v) {
                         for i in 0..n {
                             let r = cx.leaf_repr(v, i);
@@ -311,15 +319,30 @@ impl Builder<'_> {
             Stmt::Protect { .. } => self.internal(format!("protect left in {}", cx.f.name)),
             Stmt::Dup(v) => self.dup(cx, ins, v),
             Stmt::Drop(v) => {
-                // A value held by value owns no reference: nothing to release.
-                if cx.aggregate(v).is_some() {
+                if let Some(n) = cx.aggregate(v) {
+                    if let Some(unpack) = cx.f.unpacks.get(&id) {
+                        self.unpack_aggregate(cx, ins, v, unpack);
+                        return;
+                    }
+                    // All-scalar values have no `Ref` leaves; mixed-ref tuples drop each `Ref`
+                    // leaf directly.
+                    let mut drop_fn = None;
+                    for i in 0..n {
+                        if cx.leaf_repr(v, i) == Repr::Ref {
+                            let f = *drop_fn.get_or_insert_with(|| self.rt("drop"));
+                            ins.local_get(cx.leaf(v, i));
+                            ins.call(f);
+                        }
+                    }
                     return;
                 }
                 if let Some(unpack) = cx.f.unpacks.get(&id) {
                     self.unpack(cx, ins, v, unpack);
                     return;
                 }
-                if cx.f.drop_kinds.get(&id) == Some(&DropKind::Static) {
+                if cx.f.drop_kinds.get(&id) == Some(&DropKind::Static)
+                    || cx.static_vars.contains_key(&v)
+                {
                     return;
                 }
                 ins.local_get(cx.local(v));
@@ -355,7 +378,12 @@ impl Builder<'_> {
         dst: Option<VarId>,
         scrutinee: Scrutinee,
     ) {
-        if matches!(scrutinee, Scrutinee::Lit(_)) {
+        if let Scrutinee::Lit(v) = scrutinee {
+            if cx.f.vars[v].repr == Repr::I32
+                && let Some((min, width)) = lit_i32_table_span(cases)
+            {
+                return self.switch_lit_table(cx, ins, cases, default, dst, v, min, width);
+            }
             return self.switch_chain(cx, ins, cases, 0, default, dst, scrutinee);
         }
         // The verifier gives a tag switch only variant keys, in range of the enum, each once.
@@ -374,6 +402,66 @@ impl Builder<'_> {
             return self.switch_chain(cx, ins, cases, 0, default, dst, scrutinee);
         }
         self.switch_table(cx, ins, cases, default, dst, scrutinee, width);
+    }
+
+    /// A dense `i32` literal switch dispatched with `br_table` on `scrutinee.wrapping_sub(min)`.
+    /// Values outside `[min, min + width - 1]` wrap to `>= width` unsigned and take the default.
+    #[allow(clippy::too_many_arguments)]
+    fn switch_lit_table(
+        &mut self,
+        cx: &mut FnCtx,
+        ins: &mut InstructionSink,
+        cases: &[emela_lir::Case],
+        default: &Option<SeqId>,
+        dst: Option<VarId>,
+        v: VarId,
+        min: i32,
+        width: usize,
+    ) {
+        let n = cases.len();
+        ins.block(BlockType::Empty);
+        cx.push(Lbl::Other);
+        ins.block(BlockType::Empty);
+        cx.push(Lbl::Other);
+        for _ in 0..n {
+            ins.block(BlockType::Empty);
+            cx.push(Lbl::Other);
+        }
+        ins.local_get(cx.local(v));
+        if min != 0 {
+            ins.i32_const(min);
+            ins.i32_sub();
+        }
+        let mut targets = vec![n as u32; width];
+        for (i, case) in cases.iter().enumerate() {
+            for key in &case.keys {
+                if let CaseKey::Lit(Const::Int(k)) = key {
+                    let off = (*k as i64 - min as i64) as usize;
+                    // First matching case wins if a duplicate key ever survived `--no-opt`.
+                    if targets[off] == n as u32 {
+                        targets[off] = i as u32;
+                    }
+                }
+            }
+        }
+        ins.br_table(targets, n as u32);
+        for (i, case) in cases.iter().enumerate() {
+            cx.pop();
+            ins.end();
+            let body = case.body;
+            self.seq(cx, ins, body, dst);
+            ins.br((n - i) as u32);
+        }
+        cx.pop();
+        ins.end();
+        match default {
+            Some(d) => self.seq(cx, ins, *d, dst),
+            None => {
+                ins.unreachable();
+            }
+        }
+        cx.pop();
+        ins.end();
     }
 
     /// A switch as one nested block per case, dispatched by `br_table`, with a block around them
@@ -575,41 +663,98 @@ impl Builder<'_> {
         ins: &mut InstructionSink,
         dst: Option<VarId>,
         desc: u32,
+        key: Option<&DescKey>,
         args: &[Operand],
     ) {
         let Some(d) = dst else {
             self.internal(format!("allocation without a destination in {}", cx.f.name));
             return;
         };
+        if let Some(cell) = cx.cell.take() {
+            let origin = cx.cell_origins.get(&cell);
+            let same_desc = match (origin.and_then(|o| o.desc.as_ref()), key) {
+                (Some(orig), Some(cur)) => orig == cur,
+                _ => false,
+            };
+            let source = origin.map(|o| o.source);
+            let unchanged: Vec<bool> = args
+                .iter()
+                .enumerate()
+                .map(|(i, a)| {
+                    matches!(
+                        (source, a),
+                        (Some(src), Operand::Var(v))
+                            if cx.slot_views.get(v) == Some(&(src, i))
+                    )
+                })
+                .collect();
+            let any_unchanged = unchanged.iter().any(|&u| u);
+            let alloc = self.rt("alloc");
+            let cell_local = cx.local(cell);
+            if any_unchanged {
+                // Perceus reuse specialization (PLDI 2021 §3.3): when the recycled cell is
+                // non-null, its rc is already 1, its descriptor already matches when `same_desc`,
+                // and every unchanged slot already holds its value in place.
+                ins.local_get(cell_local);
+                ins.if_(BlockType::Empty);
+                if !same_desc {
+                    ins.local_get(cell_local);
+                    ins.i32_const(desc as i32);
+                    ins.i32_store(mem(8, 4));
+                }
+                for (i, a) in args.iter().enumerate() {
+                    if !unchanged[i] {
+                        self.store_slot(cx, ins, cell, i, a);
+                    }
+                }
+                ins.local_get(cell_local);
+                ins.local_set(cx.local(d));
+                ins.else_();
+                ins.i32_const(args.len() as i32);
+                ins.i32_const(desc as i32);
+                ins.call(alloc);
+                ins.local_set(cx.local(d));
+                for (i, a) in args.iter().enumerate() {
+                    self.store_slot(cx, ins, d, i, a);
+                }
+                ins.end();
+                return;
+            }
+            // No unchanged slots: share one slot-store loop after the branch, and skip rewriting
+            // the descriptor word when it already matches.
+            ins.local_get(cell_local);
+            ins.if_(BlockType::Result(ValType::I32));
+            if !same_desc {
+                ins.local_get(cell_local);
+                ins.i32_const(desc as i32);
+                ins.i32_store(mem(8, 4));
+            }
+            ins.local_get(cell_local);
+            ins.else_();
+            ins.i32_const(args.len() as i32);
+            ins.i32_const(desc as i32);
+            ins.call(alloc);
+            ins.end();
+            ins.local_set(cx.local(d));
+            for (i, a) in args.iter().enumerate() {
+                self.store_slot(cx, ins, d, i, a);
+            }
+            return;
+        }
         self.alloc(cx, ins, d, desc, args.len());
         for (i, a) in args.iter().enumerate() {
             self.store_slot(cx, ins, d, i, a);
         }
     }
 
-    /// Adds a reference to the value of `v`.
-    fn dup(&mut self, cx: &mut FnCtx, ins: &mut InstructionSink, v: VarId) {
-        // A value held by value owns no reference: nothing to count (the C backend's
-        // `count` does the same).
-        if cx.aggregate(v).is_some() {
-            return;
-        }
-        ins.local_get(cx.local(v));
-        // `dup`: count the object unless it is null or static (rc == 0).
-        let obj = cx.scratch(Repr::I32, 0);
-        let rc = cx.scratch(Repr::Ref, 0);
-        ins.local_set(obj);
+    /// Inline `dup` on a reference already stored in local `obj`, using `rc` as scratch.
+    pub(super) fn dup_local(ins: &mut InstructionSink, obj: u32, rc: u32) {
         ins.local_get(obj);
-        ins.i32_eqz();
         ins.if_(BlockType::Empty);
-        ins.else_();
         ins.local_get(obj);
         ins.i32_load(mem(0, 4));
-        ins.local_set(rc);
-        ins.local_get(rc);
-        ins.i32_eqz();
+        ins.local_tee(rc);
         ins.if_(BlockType::Empty);
-        ins.else_();
         ins.local_get(obj);
         ins.local_get(rc);
         ins.i32_const(1);
@@ -617,6 +762,60 @@ impl Builder<'_> {
         ins.i32_store(mem(0, 4));
         ins.end();
         ins.end();
+    }
+
+    /// Adds a reference to the value of `v`.
+    pub(super) fn dup(&mut self, cx: &mut FnCtx, ins: &mut InstructionSink, v: VarId) {
+        if let Some(n) = cx.aggregate(v) {
+            // All-scalar values have no `Ref` leaves; mixed-ref tuples dup each `Ref` leaf.
+            let rc = cx.scratch(Repr::I32, 0);
+            for i in 0..n {
+                if cx.leaf_repr(v, i) == Repr::Ref {
+                    Self::dup_local(ins, cx.leaf(v, i), rc);
+                }
+            }
+            return;
+        }
+        // Promoted static heap objects and string literals have `rc == 0` and need no check.
+        if cx.static_vars.contains_key(&v) {
+            return;
+        }
+        Self::dup_local(ins, cx.local(v), cx.scratch(Repr::I32, 0));
+    }
+
+    /// A `drop` that takes apart an unboxed mixed-ref tuple: every `moved` field transfers its
+    /// reference to its view local with no work, every `rest` field drops its `Ref` leaves, and
+    /// any reuse cell becomes null (`0`) because the tuple was never heap-allocated.
+    fn unpack_aggregate(
+        &mut self,
+        cx: &mut FnCtx,
+        ins: &mut InstructionSink,
+        v: VarId,
+        unpack: &Unpack,
+    ) {
+        let Some(layout_idx) = self.layout(cx.f.vars[v].ty) else {
+            self.internal(format!(
+                "unpacked aggregate without layout in {}",
+                cx.f.name
+            ));
+            return;
+        };
+        let mut drop_fn = None;
+        for &slot in &unpack.rest {
+            let span = self.values.get(layout_idx).field(slot);
+            for k in 0..span.len {
+                let leaf_idx = (span.start + k) as u32;
+                if cx.leaf_repr(v, leaf_idx) == Repr::Ref {
+                    let f = *drop_fn.get_or_insert_with(|| self.rt("drop"));
+                    ins.local_get(cx.leaf(v, leaf_idx));
+                    ins.call(f);
+                }
+            }
+        }
+        if let Some(cell) = unpack.cell {
+            ins.i32_const(0);
+            ins.local_set(cx.local(cell));
+        }
     }
 
     /// A `drop` that takes its value apart (`emela_lir::opt::reuse`, [`Unpack`]).
@@ -1155,5 +1354,281 @@ pub(super) fn to_word(ins: &mut InstructionSink, repr: Repr) {
         Repr::Void => {
             ins.i64_const(0);
         }
+    }
+}
+
+/// Maximum `br_table` size for an `i32` literal switch (keeps sparse tables compact).
+const LIT_SWITCH_TABLE_MAX_WIDTH: u64 = 256;
+
+/// `(min, width)` for an `i32` literal switch when dense enough for a `br_table`.
+fn lit_i32_table_span(cases: &[emela_lir::Case]) -> Option<(i32, usize)> {
+    let mut count = 0usize;
+    let mut min = i32::MAX;
+    let mut max = i32::MIN;
+    for case in cases {
+        for key in &case.keys {
+            let CaseKey::Lit(Const::Int(k)) = key else {
+                return None;
+            };
+            count += 1;
+            min = min.min(*k);
+            max = max.max(*k);
+        }
+    }
+    if count < SWITCH_TABLE_MIN_CASES {
+        return None;
+    }
+    let width = (max as i64 - min as i64 + 1) as u64;
+    if width > LIT_SWITCH_TABLE_MAX_WIDTH || width > (SWITCH_TABLE_WIDTH_SCALE * count) as u64 {
+        return None;
+    }
+    Some((min, width as usize))
+}
+
+/// Origin of a Perceus reuse cell (`Unpack::cell`): the unpacked variable and, when statically
+/// known from enclosing branches or field projections, the descriptor key of its heap object.
+pub(super) struct CellOrigin {
+    pub(super) source: VarId,
+    pub(super) desc: Option<DescKey>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReuseShape {
+    Ctor(emela_core::CtorRef),
+    Tuple,
+    Cons,
+}
+
+/// Inspects `f` before lowering to map each reuse cell variable (`unpack.cell == Some(cell)`) to
+/// its unpacked source and original descriptor key, and each non-aggregate single-slot view
+/// (`Field`, `TupleGet`, `ListHead`, `ListTail`) to `(source, slot_index)`.
+pub(super) fn analyze_reuse(
+    f: &Function,
+    core: &emela_core::Module,
+    is_aggregate: impl Fn(VarId) -> bool,
+) -> (
+    FxHashMap<VarId, CellOrigin>,
+    FxHashMap<VarId, (VarId, usize)>,
+) {
+    if f.unpacks.is_empty() || f.reuse.is_empty() {
+        return (FxHashMap::default(), FxHashMap::default());
+    }
+    let Some(body) = f.body else {
+        return (FxHashMap::default(), FxHashMap::default());
+    };
+    let mut slot_views = FxHashMap::default();
+    for (_, stmt) in f.stmts.iter() {
+        let Stmt::Let {
+            dst: Some(d),
+            value,
+            ..
+        } = stmt
+        else {
+            continue;
+        };
+        // A view held by value in locals was unboxed and its box was released by `unpack`,
+        // so a reuse site must re-box it rather than treating the slot as unchanged.
+        if is_aggregate(*d) || f.vars[*d].repr == Repr::Void {
+            continue;
+        }
+        let origin = match value {
+            Value::Field { base, index, .. } | Value::TupleGet { base, index } => (*base, *index),
+            Value::ListHead(base) => (*base, 0),
+            Value::ListTail(base) => (*base, 1),
+            _ => continue,
+        };
+        slot_views.insert(*d, origin);
+    }
+    let mut cell_origins = FxHashMap::default();
+    let mut walker = ReuseOriginWalker {
+        core,
+        f,
+        is_aggregate: &is_aggregate,
+        shapes: FxHashMap::default(),
+        trail: Vec::new(),
+        empty_tests: FxHashMap::default(),
+        cell_origins: &mut cell_origins,
+    };
+    walker.seq(body);
+    (cell_origins, slot_views)
+}
+
+struct ReuseOriginWalker<'a, F: Fn(VarId) -> bool> {
+    core: &'a emela_core::Module,
+    f: &'a Function,
+    is_aggregate: &'a F,
+    shapes: FxHashMap<VarId, ReuseShape>,
+    trail: Vec<(VarId, Option<ReuseShape>)>,
+    empty_tests: FxHashMap<VarId, VarId>,
+    cell_origins: &'a mut FxHashMap<VarId, CellOrigin>,
+}
+
+impl<F: Fn(VarId) -> bool> ReuseOriginWalker<'_, F> {
+    fn set(&mut self, v: VarId, shape: ReuseShape) {
+        if self.shapes.get(&v) != Some(&shape) {
+            let before = self.shapes.insert(v, shape);
+            self.trail.push((v, before));
+        }
+    }
+
+    fn undo(&mut self, mark: usize) {
+        for (v, before) in self.trail.drain(mark..).rev() {
+            match before {
+                Some(shape) => self.shapes.insert(v, shape),
+                None => self.shapes.remove(&v),
+            };
+        }
+    }
+
+    fn seq(&mut self, id: SeqId) {
+        let start = self.trail.len();
+        for &stmt_id in &self.f.seqs[id].stmts {
+            match &self.f.stmts[stmt_id] {
+                Stmt::Let {
+                    dst,
+                    value,
+                    on_defect,
+                    ..
+                } => {
+                    match value {
+                        Value::Field { base, ctor, .. } => {
+                            self.set(*base, ReuseShape::Ctor(*ctor));
+                        }
+                        Value::TupleGet { base, .. } => {
+                            self.set(*base, ReuseShape::Tuple);
+                        }
+                        Value::ListHead(v) | Value::ListTail(v) => {
+                            self.set(*v, ReuseShape::Cons);
+                        }
+                        _ => {}
+                    }
+                    if let Some(d) = *dst {
+                        match value {
+                            Value::Make { ctor, .. } => {
+                                self.set(d, ReuseShape::Ctor(*ctor));
+                            }
+                            Value::Tuple(_) => {
+                                self.set(d, ReuseShape::Tuple);
+                            }
+                            Value::List { elems, .. } if !elems.is_empty() => {
+                                self.set(d, ReuseShape::Cons);
+                            }
+                            Value::ListIsEmpty(v) => {
+                                self.empty_tests.insert(d, *v);
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let Some(landing) = on_defect {
+                        self.seq(*landing);
+                    }
+                    if let Some(OnFail::Handle { body, .. }) = value_on_fail(value) {
+                        self.seq(*body);
+                    }
+                }
+                Stmt::Drop(v) => {
+                    if let Some(unpack) = self.f.unpacks.get(&stmt_id)
+                        && let Some(cell) = unpack.cell
+                        && !(self.is_aggregate)(*v)
+                    {
+                        let desc = self.shapes.get(v).and_then(|&shape| {
+                            shape_desc_key(self.core, self.f.vars[*v].ty, shape)
+                        });
+                        self.cell_origins
+                            .insert(cell, CellOrigin { source: *v, desc });
+                    }
+                }
+                Stmt::If {
+                    cond, then, else_, ..
+                } => {
+                    if let Operand::Var(c) = cond
+                        && let Some(&list) = self.empty_tests.get(c)
+                    {
+                        self.seq(*then);
+                        let mark = self.trail.len();
+                        self.set(list, ReuseShape::Cons);
+                        self.seq(*else_);
+                        self.undo(mark);
+                    } else {
+                        self.seq(*then);
+                        self.seq(*else_);
+                    }
+                }
+                Stmt::Switch {
+                    on, cases, default, ..
+                } => {
+                    let enum_scrutinee = match on {
+                        SwitchOn::Tag(v) => match self.core.ty(self.f.vars[*v].ty) {
+                            Type::Enum(enum_id, _) => Some((*v, *enum_id)),
+                            _ => None,
+                        },
+                        SwitchOn::Lit(_) => None,
+                    };
+                    for case in cases {
+                        let mark = self.trail.len();
+                        if let (Some((v, enum_id)), &[CaseKey::Variant(variant)]) =
+                            (enum_scrutinee, case.keys.as_slice())
+                        {
+                            self.set(
+                                v,
+                                ReuseShape::Ctor(emela_core::CtorRef { enum_id, variant }),
+                            );
+                        }
+                        self.seq(case.body);
+                        self.undo(mark);
+                    }
+                    if let Some(d) = default {
+                        self.seq(*d);
+                    }
+                }
+                Stmt::Loop { body, .. } | Stmt::Block { body, .. } => {
+                    self.seq(*body);
+                }
+                Stmt::Dup(_) | Stmt::Protect { .. } => {}
+            }
+        }
+        self.undo(start);
+    }
+}
+
+fn shape_desc_key(core: &emela_core::Module, ty: TypeId, shape: ReuseShape) -> Option<DescKey> {
+    match (core.ty(ty), shape) {
+        (Type::List(elem), ReuseShape::Cons) => {
+            Some(Builder::list_desc_key(repr_of(core, *elem) == Repr::Ref))
+        }
+        (Type::Tuple(fields), ReuseShape::Tuple) => Some(DescKey {
+            kind: 0,
+            tag: 0,
+            enum_id: -1,
+            name: "tuple".to_owned(),
+            show: None,
+            refs: fields
+                .iter()
+                .map(|&t| repr_of(core, t) == Repr::Ref)
+                .collect(),
+            stride: 0,
+        }),
+        (Type::Enum(id, args), ReuseShape::Ctor(ctor)) if *id == ctor.enum_id => {
+            let def = &core.enums[*id];
+            if def.error || def.external || enum_repr(core, *id) != Repr::Ref {
+                return None;
+            }
+            let variant = def.variants.get(ctor.variant)?;
+            let refs = variant
+                .tys
+                .iter()
+                .map(|&t| emela_lir::repr_of_subst(core, t, args) == Repr::Ref)
+                .collect();
+            Some(DescKey {
+                kind: 0,
+                tag: ctor.variant as u32,
+                enum_id: -1,
+                name: variant.name.clone(),
+                show: None,
+                refs,
+                stride: 0,
+            })
+        }
+        _ => None,
     }
 }

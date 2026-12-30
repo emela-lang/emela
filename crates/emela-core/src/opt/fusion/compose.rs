@@ -58,7 +58,7 @@ use rustc_hash::FxHashMap;
 use crate::intrinsics::Builtin;
 use crate::ir::{Callee, Expr, Lit, Local, Module, TypeId};
 use crate::opt::RuleStats;
-use crate::opt::analysis::sizes::{SizeFacts, never_returns};
+use crate::opt::analysis::sizes::{SizeFacts, counted_loop, counted_loop_mut, never_returns};
 use crate::opt::elementwise::{Context, writes_itself};
 use crate::opt::reduce::subst::{is_atom, size};
 
@@ -173,10 +173,32 @@ impl<'a> Collect<'a, '_> {
                 let frame = self.frame();
                 self.elsewhere(frame, body);
             }
-            Expr::Loop { inits, body, .. } => {
+            Expr::Loop { vars, inits, body } => {
                 inits.iter().for_each(|init| self.expr(init));
-                // An iteration that ends in `recur` has written too.
-                self.at.writes = self.most_writes(|w| w.framed(body));
+                if let Some((counter, _lo, hi, step_branch, exit_branch)) =
+                    counted_loop(vars, inits, body)
+                    && !self.subtree_may_write(step_branch)
+                {
+                    self.expr(hi);
+                    let step_frame = self.frame();
+                    self.loops.insert(
+                        counter,
+                        Loop {
+                            at: self.at,
+                            body: step_frame,
+                            nodes: size(step_branch),
+                        },
+                    );
+                    self.at.writes = self.most_writes(|w| {
+                        let outer = std::mem::replace(&mut w.at.frame, step_frame);
+                        w.expr(step_branch);
+                        w.at.frame = outer;
+                        w.framed(exit_branch);
+                    });
+                } else {
+                    // An iteration that ends in `recur` has written too.
+                    self.at.writes = self.most_writes(|w| w.framed(body));
+                }
             }
             Expr::With { binds, body } => {
                 // What a `with` acquires and releases is not looked at: nothing moves across it.
@@ -222,7 +244,7 @@ impl<'a> Collect<'a, '_> {
                 if self.index.contains_key(b) =>
             {
                 let producer = &mut self.producers[self.index[b]];
-                if self.facts.in_range(*b, *i)
+                if self.facts.in_loop_entry_range(*b, *i)
                     && self.loops.get(i).is_some_and(|l| l.body == self.at.frame)
                 {
                     producer.loads.push(*i);
@@ -285,6 +307,15 @@ impl<'a> Collect<'a, '_> {
             } => self.cx.may_write(*f),
             _ => writes_itself(e),
         }
+    }
+
+    fn subtree_may_write(&self, e: &Expr) -> bool {
+        if self.may_write(e) {
+            return true;
+        }
+        let mut found = false;
+        e.for_each_child(&mut |c| found |= self.subtree_may_write(c));
+        found
     }
 
     fn write(&mut self) {
@@ -467,6 +498,19 @@ impl Compose<'_> {
         {
             let rest = std::mem::replace(body, Expr::Lit(Lit::Unit));
             *body = elements
+                .into_iter()
+                .rev()
+                .fold(rest, |body, (var, value)| Expr::Let {
+                    var,
+                    value: Box::new(value),
+                    body: Box::new(body),
+                });
+        } else if let Expr::Loop { vars, inits, body } = at
+            && let Some((i, step_branch)) = counted_loop_mut(vars, inits, body)
+            && let Some(elements) = self.moved.remove(&i)
+        {
+            let rest = std::mem::replace(step_branch, Expr::Lit(Lit::Unit));
+            *step_branch = elements
                 .into_iter()
                 .rev()
                 .fold(rest, |body, (var, value)| Expr::Let {
@@ -753,5 +797,156 @@ mod tests {
         let read = p.a.load(p.b, p.i);
         let reader = p.reader(read);
         p.declined(producer, reader, "a long element");
+    }
+
+    /// A counted `Expr::Loop` (such as `Array.fold` or a dot product) reading an `ArrayMapRange`
+    /// producer composes the producer into the loop with zero intermediate array allocation.
+    #[test]
+    fn a_counted_loop_reader_composes_the_producer() {
+        let mut p = Pair::new();
+        let acc = p.a.m.local("acc", TypeId::FLOAT);
+        let element = p.element();
+        let producer = p.producer(element);
+        let step_i = Expr::Binary {
+            op: BinOp::Add,
+            ty: OpTy::Int,
+            lhs: Box::new(var(p.i)),
+            rhs: Box::new(int(1)),
+        };
+        let cond = Expr::Binary {
+            op: BinOp::Lt,
+            ty: OpTy::Int,
+            lhs: Box::new(var(p.i)),
+            rhs: Box::new(p.a.size(var(p.b))),
+        };
+        let fold_loop = Expr::Loop {
+            vars: vec![p.i, acc],
+            inits: vec![int(0), float(0.0)],
+            body: Box::new(if_(
+                cond,
+                Expr::Recur(vec![step_i, add(var(acc), p.a.load(p.b, p.i))]),
+                var(acc),
+            )),
+        };
+        let (stats, body) = run(
+            &mut p.a,
+            vec![p.x],
+            TypeId::FLOAT,
+            let_(p.b, producer, fold_loop),
+        );
+        assert_eq!((stats.applied, stats.deopt), (1, 0));
+        let dumped = format!("{body:?}");
+        assert!(
+            !dumped.contains("ArrayMapRange"),
+            "producer array should be eliminated: {dumped}"
+        );
+    }
+
+    /// A counted `Expr::Loop` whose bound (`i < 5`) is NOT proved `<= Array.size(b)` at the
+    /// step-branch entry must not hoist the producer element above an inner `if i < Array.size(b)`
+    /// guard — otherwise iterations `i >= Array.size(x)` would read out of bounds from `x`.
+    #[test]
+    fn counted_loop_with_inner_index_guard_does_not_compose() {
+        let mut p = Pair::new();
+        let acc = p.a.m.local("acc", TypeId::FLOAT);
+        let producer = p.producer(p.element());
+        let step_i = Expr::Binary {
+            op: BinOp::Add,
+            ty: OpTy::Int,
+            lhs: Box::new(var(p.i)),
+            rhs: Box::new(int(1)),
+        };
+        let outer_cond = Expr::Binary {
+            op: BinOp::Lt,
+            ty: OpTy::Int,
+            lhs: Box::new(var(p.i)),
+            rhs: Box::new(int(5)),
+        };
+        let inner_cond = Expr::Binary {
+            op: BinOp::Lt,
+            ty: OpTy::Int,
+            lhs: Box::new(var(p.i)),
+            rhs: Box::new(p.a.size(var(p.b))),
+        };
+        let guarded_read = if_(inner_cond, p.a.load(p.b, p.i), float(0.0));
+        let fold_loop = Expr::Loop {
+            vars: vec![p.i, acc],
+            inits: vec![int(0), float(0.0)],
+            body: Box::new(if_(
+                outer_cond,
+                Expr::Recur(vec![step_i, add(var(acc), guarded_read)]),
+                var(acc),
+            )),
+        };
+        let before = let_(p.b, producer, fold_loop);
+        let (stats, body) = run(&mut p.a, vec![p.x], TypeId::FLOAT, before.clone());
+        assert_eq!(stats.applied, 0, "must not compose above inner guard");
+        assert_eq!(body, before);
+    }
+
+    /// Even an inner `if 5 <= Array.size(b)` guard inside the step branch must not authorize
+    /// hoisting the producer element to the entry of the step branch.
+    #[test]
+    fn counted_loop_with_inner_size_order_guard_does_not_compose() {
+        let mut p = Pair::new();
+        let acc = p.a.m.local("acc", TypeId::FLOAT);
+        let producer = p.producer(p.element());
+        let step_i = Expr::Binary {
+            op: BinOp::Add,
+            ty: OpTy::Int,
+            lhs: Box::new(var(p.i)),
+            rhs: Box::new(int(1)),
+        };
+        let outer_cond = Expr::Binary {
+            op: BinOp::Lt,
+            ty: OpTy::Int,
+            lhs: Box::new(var(p.i)),
+            rhs: Box::new(int(5)),
+        };
+        let inner_order = Expr::Binary {
+            op: BinOp::Le,
+            ty: OpTy::Int,
+            lhs: Box::new(int(5)),
+            rhs: Box::new(p.a.size(var(p.b))),
+        };
+        let inner_ge0 = Expr::Binary {
+            op: BinOp::Ge,
+            ty: OpTy::Int,
+            lhs: Box::new(var(p.i)),
+            rhs: Box::new(int(0)),
+        };
+        let inner_lt = Expr::Binary {
+            op: BinOp::Lt,
+            ty: OpTy::Int,
+            lhs: Box::new(var(p.i)),
+            rhs: Box::new(p.a.size(var(p.b))),
+        };
+        let inner_bounds = Expr::Binary {
+            op: BinOp::And,
+            ty: OpTy::Bool,
+            lhs: Box::new(inner_ge0),
+            rhs: Box::new(inner_lt),
+        };
+        let guarded_read = if_(
+            inner_order,
+            if_(inner_bounds, p.a.load(p.b, p.i), float(0.0)),
+            float(0.0),
+        );
+        let fold_loop = Expr::Loop {
+            vars: vec![p.i, acc],
+            inits: vec![int(0), float(0.0)],
+            body: Box::new(if_(
+                outer_cond,
+                Expr::Recur(vec![step_i, add(var(acc), guarded_read)]),
+                var(acc),
+            )),
+        };
+        let before = let_(p.b, producer, fold_loop);
+        let (stats, body) = run(&mut p.a, vec![p.x], TypeId::FLOAT, before.clone());
+        assert_eq!(
+            stats.applied, 0,
+            "must not compose using inner 5 <= Array.size(b) guard"
+        );
+        assert_eq!(body, before);
     }
 }

@@ -36,6 +36,11 @@ impl Emitter<'_> {
         let ret = self.ct(f.ret);
         let (c_ty, boxed) = match ret {
             CTy::Agg(i) => {
+                debug_assert!(
+                    !self.values.get(i).has_refs,
+                    "mixed-ref value layout {} cannot be returned by an entry thunk",
+                    self.values.get(i).c_ty
+                );
                 let c_ty = self.cty(ret).to_owned();
                 let boxed = self.box_of("v", i);
                 (c_ty, Some(boxed))
