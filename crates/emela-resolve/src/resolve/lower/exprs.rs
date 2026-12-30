@@ -304,6 +304,7 @@ impl Lower<'_, '_> {
                 self.pop_scope();
                 ExprKind::With { handlers, body }
             }
+            PROVIDE_EXPR => self.provide(node),
             LOOP_EXPR => {
                 let lp = ast::LoopExpr::cast(node.clone()).expect("LOOP_EXPR");
                 return self.loop_expr(&lp);
@@ -730,7 +731,7 @@ impl Lower<'_, '_> {
 
     pub(super) fn value(&mut self, name: &SmolStr, range: TextRange, kind: SyntaxKind) -> Res {
         if kind == SELF_KW {
-            return match self.lookup_local("self") {
+            return match self.lookup_local("self").filter(|_| !self.no_self) {
                 Some(local) => {
                     self.refer(range, RefTarget::Local(local));
                     Res::Local(local)
@@ -967,6 +968,13 @@ impl Lower<'_, '_> {
                     field: pattern_field(path),
                 },
             );
+            return;
+        }
+        if let Some(def) = handler
+            && self.r.dyn_handlers.contains(&def)
+        {
+            let handler = name.clone();
+            self.error(range, DiagnosticKind::DynHandlerValue { handler });
             return;
         }
         // A type, effect or module name written as a value.
@@ -1771,7 +1779,7 @@ fn pat_literal(node: &SyntaxNode) -> PatKind {
     PatKind::Lit(Literal::String(text))
 }
 
-fn is_expr(kind: SyntaxKind) -> bool {
+pub(super) fn is_expr(kind: SyntaxKind) -> bool {
     matches!(
         kind,
         LITERAL
@@ -1799,6 +1807,7 @@ fn is_expr(kind: SyntaxKind) -> bool {
             | ESCAPE_EXPR
             | LAMBDA_EXPR
             | LOOP_EXPR
+            | PROVIDE_EXPR
             | FOR_EXPR
             | BREAK_EXPR
             | MARKUP_ELEMENT

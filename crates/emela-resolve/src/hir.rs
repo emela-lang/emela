@@ -464,6 +464,13 @@ pub enum ExprKind {
         params: Vec<Param>,
         body: ExprId,
     },
+    /// `provide { ... }` in a provide position of a `dyn handler` (`[effect.dyn-handler]`). Its
+    /// operations, members and `release` are a handler of their own, of the kind
+    /// [`HandlerKind::Provide`] and in no scope, whose parent is the `dyn handler`. They see the
+    /// locals around the expression.
+    Provide {
+        handler: DefId,
+    },
 }
 
 /// An item listed in `with`. `res` is a handler, a layer or a handler member, or, for a named item,
@@ -850,10 +857,47 @@ pub struct MemberItem {
     /// The effects that the handler implements, after `:` and joined by `+` (`[grammar.decl]`),
     /// with their type arguments and where each is written.
     pub effects: Vec<EffectRef>,
+    pub kind: MemberKind,
+}
+
+/// How a handler member is declared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemberKind {
+    /// `handler M(params): E`, implemented by a `handler` with an optional init.
+    Init,
+    /// `handler M: E` (`[effect.dyn-handler]`), which has no parameters.
+    Static,
+    /// `dyn handler M(params) -> E` (`[effect.dyn-handler]`).
+    Dyn,
+}
+
+/// How a handler is written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HandlerKind {
+    /// `handler H: E { ... }`, at the top level or for a member declared with parentheses.
+    Plain,
+    /// `handler M { ... }`, the implementation of a static `handler` member
+    /// (`[effect.dyn-handler]`). Its effects are those of the member's declaration.
+    StaticMember,
+    /// A `dyn handler` or the implementation of a `dyn handler` member (`[effect.dyn-handler]`).
+    /// `init` is its body and `init_params` are its parameters; it has no operations of its own.
+    /// The effects of an implementation are those of the member's declaration.
+    Dyn {
+        /// The fails clause of a top-level one. `None` leaves E to inference.
+        fails: Option<ErrorSet>,
+        /// Where `suspend` is written before it (E4017).
+        suspend: Option<Span>,
+        /// The provide positions of the body, as written. One that is a `provide { ... }` has an
+        /// [`ExprKind::Provide`] with its span; any other must be of type Never (E4019).
+        positions: Vec<Span>,
+    },
+    /// `provide { ... }`, with the effects of the `dyn handler` around it.
+    Provide,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HandlerItem {
+    pub kind: HandlerKind,
     /// The type parameters (`[effect.handler]`): the `S` of `handler Memory[S](value: S)`.
     /// [`DefKind::TypeParam`]s whose parent is the handler. Those of an inner handler are E1213.
     pub type_params: Vec<TypeParam>,
@@ -879,6 +923,13 @@ pub struct HandlerItem {
     /// (`Queue`, `[kw.annotation]`). The runtime implements its init, release and operations;
     /// the fields declared after its name are the parameters of its init.
     pub is_intrinsic: bool,
+}
+
+impl HandlerItem {
+    /// Whether it is a `dyn handler` or the implementation of a `dyn handler` member.
+    pub fn is_dyn(&self) -> bool {
+        matches!(self.kind, HandlerKind::Dyn { .. })
+    }
 }
 
 /// Parameter types come from the effect declaration.
@@ -1253,8 +1304,9 @@ impl Program {
     }
 
     /// The expressions directly inside `expr`, in source order: operands, arguments, statements,
-    /// arm guards and bodies, the arguments of `with` items, and the bodies of lambdas and local
-    /// fns.
+    /// arm guards and bodies, the arguments of `with` items, and the bodies of lambdas, of local
+    /// fns, and of the operations and the `release` of a `provide`. The members implemented in a
+    /// `provide` are handlers of their own ([`HandlerItem::inner`]).
     pub fn child_exprs(&self, expr: ExprId) -> Vec<ExprId> {
         let mut out = Vec::new();
         match &self.exprs[expr].kind {
@@ -1332,6 +1384,12 @@ impl Program {
                 out.push(*body);
             }
             ExprKind::Lambda { body, .. } => out.push(*body),
+            ExprKind::Provide { handler } => {
+                if let Some(Item::Handler(h)) = self.item(*handler) {
+                    out.extend(h.ops.iter().filter_map(|op| op.body));
+                    out.extend(h.release.map(|(_, body)| body));
+                }
+            }
         }
         out
     }
@@ -1365,6 +1423,12 @@ impl Program {
             .find(|&m| self.defs[m].name == name)
     }
 
+    /// Whether `def` is the handler that a `provide { ... }` makes (`[effect.dyn-handler]`), which
+    /// has no name: its span is the word `provide`.
+    pub fn is_provide(&self, def: DefId) -> bool {
+        matches!(self.item(def), Some(Item::Handler(h)) if h.kind == HandlerKind::Provide)
+    }
+
     /// The top-level handler that an inner handler is inside, or the handler itself.
     pub fn outermost_handler(&self, mut handler: DefId) -> DefId {
         while let Some(parent) = self.defs[handler].parent
@@ -1373,6 +1437,24 @@ impl Program {
             handler = parent;
         }
         handler
+    }
+
+    /// The `dyn handler` whose parameters the body of `handler` and what is in it can use
+    /// (`[effect.dyn-handler]`): the top-level one, or the member of a `handler` that `handler` is
+    /// or is in. `None` for the bodies of a `handler`, which use its fields.
+    pub fn sets_owner(&self, mut handler: DefId) -> Option<DefId> {
+        let mut found = None;
+        loop {
+            match self.item(handler) {
+                Some(Item::Handler(h)) if h.is_dyn() => found = Some(handler),
+                Some(Item::Handler(_)) => {}
+                _ => return found,
+            }
+            match self.defs[handler].parent {
+                Some(parent) => handler = parent,
+                None => return found,
+            }
+        }
     }
 }
 

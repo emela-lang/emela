@@ -14,10 +14,10 @@ passes: ∀ E, R(f). fn(fn() -> Int fails E uses { R(f) }) -> Int fails E uses {
   f: fn() -> Int fails '0 uses { '1 }
 decided: fn(Option[Int]) -> Int fails NotFound
   o: Option[Int]
-`Option.Missing` PublicAbsence { error: "Option.Missing", decl: "written" }
-`inferred` PublicAbsence { error: "Option.Missing", decl: "inferred" }
-`Option.Missing` PublicAbsence { error: "Option.Missing", decl: "lookup" }
-`Option.Missing` PublicAbsence { error: "Option.Missing", decl: "get" }
+`Option.Missing` PublicAbsence { error: "Option.Missing", decl: "written", returns: true }
+`inferred` PublicAbsence { error: "Option.Missing", decl: "inferred", returns: true }
+`Option.Missing` PublicAbsence { error: "Option.Missing", decl: "lookup", returns: true }
+`Option.Missing` PublicAbsence { error: "Option.Missing", decl: "get", returns: true }
 --- E
 {   o! }: Option.Missing
 o!: Option.Missing

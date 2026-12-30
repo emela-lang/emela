@@ -1,0 +1,557 @@
+//! Diagnostics of dynamic handlers (Experimental `dyn-handler`, `[effect.dyn-handler]`): the code,
+//! the place and the message of each, as `[diag.list]` gives them. Those of the feature carry its
+//! note.
+
+use emela_driver::{Typecheck, render};
+
+use super::check_files;
+
+/// What the programs below use.
+const DECLARATIONS: &str = r#"import Std.Clock.{Clock}
+error Boom derive Show
+effect Logger { fn info(msg: String) -> () }
+effect Reader { fn read() -> Int }
+effect Files {
+  handler Fixed: Reader
+  dyn handler Open(path: String) -> Reader fails Boom
+}
+effect Plain { handler Old(n: Int): Reader }
+effect Opens { dyn handler Open() -> Reader }
+handler Console: Logger { fn info(_) { () } }
+fn audit() -> () uses { Logger } {
+  l <- Logger
+  l.info("a")
+}
+"#;
+
+/// The diagnostics of `src` after `declarations`, without the lines of the source: the first line
+/// of each with its place in `src`, then its helps.
+fn diagnostics(manifest: &str, declarations: &str, src: &str) -> Vec<String> {
+    let mut frontend = Typecheck::default();
+    let whole = format!("{declarations}{src}");
+    let analysis = check_files(
+        &[("app/Pome.toml", manifest), ("app/src/main.emel", &whole)],
+        "app",
+        &mut frontend,
+    );
+    let before = declarations.lines().count();
+    let mut out: Vec<String> = Vec::new();
+    for line in render(&analysis.diagnostics, &analysis.sources, false).lines() {
+        if line.starts_with("error") || line.starts_with("warning") {
+            out.push(line.to_owned());
+        } else if let Some((_, place)) = line.split_once("─[ ") {
+            let mut parts = place.trim_end_matches(" ]").rsplit(':');
+            let column = parts.next().unwrap_or_default();
+            let line: usize = parts
+                .next()
+                .and_then(|l| l.parse().ok())
+                .unwrap_or_default();
+            let last = out.last_mut().expect("a diagnostic before its place");
+            *last = format!("{}:{column} {last}", line.saturating_sub(before));
+        } else if line.starts_with("   = help: ") {
+            out.push(line.trim().to_owned());
+        }
+    }
+    out
+}
+
+/// `src` with the feature has the diagnostics `expected`, one per line.
+#[track_caller]
+fn check(src: &str, expected: &str) {
+    let found = diagnostics("[experimental]\ndyn-handler = true\n", DECLARATIONS, src);
+    let expected: Vec<&str> = expected
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    assert_eq!(found, expected, "\n{}", found.join("\n"));
+}
+
+/// E4018: `provide` outside the body of a `dyn handler` and outside its provide positions.
+#[test]
+fn misplaced_provide() {
+    check(
+        r#"fn f() -> Int { provide { fn read() { 1 } } }
+handler HHx: Reader {
+  fn read() { provide { fn read() { 1 } } }
+}
+dyn handler HAx() -> Reader {
+  x = provide { fn read() { 1 } }
+  g = || provide { fn read() { 1 } }
+  fn h() { provide { fn read() { 1 } } }
+  provide { fn read() { 1 } } escape { _ -> panic("") }
+}
+dyn handler HBx() -> Reader {
+  provide {
+    fn read() { provide { fn read() { 1 } } }
+    release { provide { fn read() { 1 } } }
+  }
+}
+"#,
+        r#"
+1:17 error[E4018]: `provide` cannot be written here: it must be in a provide position of a `dyn handler`
+3:15 error[E4018]: `provide` cannot be written here: it must be in a provide position of a `dyn handler`
+6:7 error[E4018]: `provide` cannot be written here: it must be in a provide position of a `dyn handler`
+7:10 error[E4018]: `provide` cannot be written here: it must be in a provide position of a `dyn handler`
+8:12 error[E4018]: `provide` cannot be written here: it must be in a provide position of a `dyn handler`
+9:3 error[E4018]: `provide` cannot be written here: it must be in a provide position of a `dyn handler`
+13:17 error[E4018]: `provide` cannot be written here: it must be in a provide position of a `dyn handler`
+14:15 error[E4018]: `provide` cannot be written here: it must be in a provide position of a `dyn handler`
+9:40 warning[W3201]: no error is raised here
+"#,
+    );
+}
+
+/// E4019: a provide position that is neither `provide` nor of type Never.
+#[test]
+fn missing_provide() {
+    check(
+        r#"dyn handler HAx(n: Int) -> Reader {
+  if n > 0 { provide { fn read() { 1 } } }
+}
+dyn handler HBx(n: Int) -> Reader {
+  if n > 0 { provide { fn read() { 1 } } } else { 1 }
+}
+dyn handler HCx(n: Int) -> Reader {
+  n match {
+    0 -> provide { fn read() { 1 } }
+    1 -> panic("one")
+    2 -> fail Boom
+    _ -> ()
+  }
+}
+dyn handler HDx() -> Reader {
+  loop go(i: 0) { if i > 3 { i } else { go(i + 1) } }
+}
+dyn handler HEx() -> Reader {
+  x = 1
+}
+dyn handler HFx() -> Reader {}
+dyn handler HGx() -> Reader {
+  with Console { () }
+}
+"#,
+        r#"
+2:3 error[E4019]: this path of `dyn handler` ends without `provide`
+5:51 error[E4019]: this path of `dyn handler` ends without `provide`
+12:10 error[E4019]: this path of `dyn handler` ends without `provide`
+16:3 error[E4019]: this path of `dyn handler` ends without `provide`
+= help: bind the value of the loop, and write `provide` after it
+18:29 error[E4019]: this path of `dyn handler` ends without `provide`
+21:29 error[E4019]: this path of `dyn handler` ends without `provide`
+23:18 error[E4019]: this path of `dyn handler` ends without `provide`
+"#,
+    );
+}
+
+/// E4001, E4002, E2102, E4020 and E4007 in `provide`, and the type of an operation.
+#[test]
+fn provide_items() {
+    check(
+        r#"dyn handler HAx() -> Reader + Logger {
+  provide {
+    fn read() { 1 }
+    fn nope() { 1 }
+    release { () }
+    release { () }
+  }
+}
+dyn handler HBx() -> Reader {
+  provide {
+    fn read() { 1 }
+    fn read() { 2 }
+  }
+}
+dyn handler HCx() -> Reader {
+  provide {
+    fn read() { "s" }
+    release { fail Boom }
+  }
+}
+"#,
+        r#"
+4:8 error[E2102]: effect `Reader + Logger` has no `nope`
+6:5 error[E4020]: `release` is written more than once in `provide`
+2:3 error[E4001]: handler `HAx` does not implement operation `info`
+12:8 error[E4002]: operation `read` is implemented more than once
+17:17 error[E3001]: type mismatch: expected `Int`, found `String`
+18:15 error[E4007]: `release` of handler `HCx` cannot fail, but this may fail with error `Boom`
+= help: handle it with `escape`, or turn it into a defect with `panic`
+"#,
+    );
+}
+
+/// E4011, E3101, E3001, E4017 and E1213 at the implementation of a member.
+#[test]
+fn member_implementations() {
+    check(
+        r#"handler HAx: Files {
+  dyn handler Fixed() { provide { fn read() { 1 } } }
+  handler Open { fn read() { 1 } }
+}
+handler HBx: Files {
+  handler Fixed { fn read() { 1 } }
+  dyn handler Open(a, b) { provide { fn read() { 1 } } }
+}
+handler HCx: Files {
+  handler Fixed { fn read() { 1 } }
+  dyn handler Open(a: Int) { provide { fn read() { 1 } } }
+}
+handler HDx: Files {
+  handler Fixed { fn read() { 1 } }
+  suspend dyn handler Open(a) { provide { fn read() { 1 } } }
+}
+handler HEx: Files {
+  handler Fixed { fn read() { 1 } }
+}
+handler HFx: Plain {
+  dyn handler Old(n) { provide { fn read() { n } } }
+}
+suspend dyn handler Slow() -> Reader { provide { fn read() { 1 } } }
+handler HGx: Files {
+  handler Fixed { fn read() { 1 } }
+  dyn handler Open[T](a) { provide { fn read() { 1 } } }
+}
+"#,
+        r#"
+2:15 error[E4011]: handler member `Fixed` of `Files` is a static `handler`
+= help: write `handler Fixed { ... }`
+3:11 error[E4011]: handler member `Open` of `Files` is a `dyn handler`
+= help: write `dyn handler Open(...) { ... }`
+7:15 error[E3101]: wrong number of parameters: handler member `Open` takes 1, found 2
+11:23 error[E3001]: type mismatch: expected `String`, found `Int`
+15:23 error[E4017]: the implementation of `Open` cannot be written `suspend dyn handler`
+= help: remove `suspend`
+17:9 error[E4001]: handler `HEx` does not implement handler member `Open`
+21:15 error[E4011]: handler member `Old` of `Plain` is declared with `handler` and parameters
+= help: write `handler Old: ...` with an `init`
+23:21 error[E4017]: `dyn handler` `Slow` cannot be written `suspend`
+= help: remove `suspend`
+26:20 error[E1213]: inner handler `Open` cannot have type parameters
+= help: an inner handler implements a handler member declared by the effect; use the type parameters of the outer handler
+"#,
+    );
+}
+
+/// E4106, E4104, E4108 and E3110: a `dyn handler` and the members are opened only as an item, with
+/// the parentheses that the declaration has.
+#[test]
+fn opening() {
+    check(
+        r#"dyn handler HAx(n: Int) -> Reader { provide { fn read() { n } } }
+dyn handler Zero() -> Reader { provide { fn read() { 1 } } }
+fn f() {
+  a = HAx(1)
+  b = Files.Open("a")
+  c = Files.Fixed
+  ()
+}
+fn g() uses { Files } {
+  with HAx { () }
+  with HAx() { () }
+  with Zero { () }
+  with x = Files.Fixed() { () }
+  with x = Files.Open { () } escape { _ -> () }
+  with x = Files.Open(paths: "a") { () } escape { _ -> () }
+}
+"#,
+        r#"
+4:7 error[E4106]: `dyn handler` `HAx` can only be opened in `with`
+= help: open it as an item of `with`: `with HAx(...) { ... }`
+5:7 error[E4106]: handler member `Open` can only be opened in `with` or called in an `init`
+= help: open it as an item of `with`: `with x = Files.Open(...) { ... }`
+6:7 error[E4106]: handler member `Fixed` can only be opened in `with` or called in an `init`
+= help: open it as an item of `with`: `with x = Files.Fixed { ... }`
+10:8 error[E4104]: handler `HAx` needs arguments for its `init`
+= help: write `HAx(n: ...)`
+11:11 error[E3101]: wrong number of arguments: `HAx` takes 1, found 0
+12:8 error[E4108]: handler `Zero` is opened without parentheses
+= help: write `Zero()`
+13:23 error[E4104]: handler member `Fixed` takes no arguments
+= help: write `Fixed` without parentheses
+14:12 error[E4104]: handler member `Open` needs arguments
+= help: write `Files.Open(path: ...)`
+15:23 error[E3103]: no parameter named `paths` in `Open`
+"#,
+    );
+}
+
+/// E3201 and W3003: the E of the setup against `fails`, of the handler and of the member.
+#[test]
+fn setup_errors() {
+    check(
+        r#"pub dyn handler HAx(n: Int) -> Reader {
+  _ = if n > 0 { fail Boom } else { () }
+  provide { fn read() { 1 } }
+}
+dyn handler HBx(n: Int) -> Reader fails {} {
+  _ = if n > 0 { fail Boom } else { () }
+  provide { fn read() { 1 } }
+}
+handler HCx: Opens {
+  dyn handler Open() {
+    _ = if 1 > 0 { fail Boom } else { () }
+    provide { fn read() { 1 } }
+  }
+}
+fn f() -> Int { with HAx(1) { 1 } }
+dyn handler Declared() -> Reader fails Boom { provide { fn read() { 1 } } }
+fn g() -> Int { with Declared() { 1 } }
+"#,
+        r#"
+6:18 error[E3201]: error `Boom` is not declared in `fails`
+= help: add it to `fails` or handle it with `escape`
+11:20 error[E3201]: unhandled error `Boom`
+= help: handle it with `escape`, or declare it with `fails`
+15:17 error[E3201]: unhandled error `Boom`
+= help: handle it with `escape`, or declare it with `fails`
+17:17 error[E3201]: unhandled error `Boom`
+= help: handle it with `escape`, or declare it with `fails`
+"#,
+    );
+}
+
+/// E2108: `self` in a setup.
+#[test]
+fn self_in_setup() {
+    check(
+        r#"dyn handler HAx() -> Reader + Files {
+  s = self
+  provide {
+    fn read() { 1 }
+    handler Fixed { fn read() { 1 } }
+    dyn handler Open(p) {
+      t = self
+      provide { fn read() { 1 } }
+    }
+  }
+}
+"#,
+        r#"
+2:7 error[E2108]: `self` can only be used in handlers, impls, and traits
+7:11 error[E2108]: `self` can only be used in handlers, impls, and traits
+"#,
+    );
+}
+
+/// E4301: what a `provide` implements, and a `dyn handler` member of a `handler`, use an effect by
+/// name. The setup and the `release` of a top-level `dyn handler` may.
+#[test]
+fn effects_by_name() {
+    check(
+        r#"dyn handler Repo() -> Reader + Files {
+  audit()
+  with Console {
+    provide {
+      fn read() {
+        l <- Logger
+        l.info("x")
+        audit()
+        with Console { audit() }
+        1
+      }
+      handler Fixed {
+        fn read() {
+          audit()
+          1
+        }
+      }
+      dyn handler Open(p) {
+        with log = Logger {
+          audit()
+          provide {
+            fn read() { 1 }
+            release { audit() }
+          }
+        }
+      }
+      release { audit() }
+    }
+  }
+}
+"#,
+        r#"
+7:9 error[E4301]: operation `read` uses `Logger` by name
+= help: bind it in `Repo` before its `provide`: `with x = Logger { provide { ... } }`
+8:9 error[E4301]: operation `read` uses `Logger` by name
+= help: bind it in `Repo` before its `provide`: `with x = Logger { provide { ... } }`
+= help: then provide it by name where it is needed: `with Logger by x { ... }`
+14:11 error[E4301]: operation `read` uses `Logger` by name
+= help: bind it in `Repo` before its `provide`: `with x = Logger { provide { ... } }`
+= help: then provide it by name where it is needed: `with Logger by x { ... }`
+19:9 error[E4301]: the setup of `Open` uses `Logger` by name
+= help: bind it in `Repo` before its `provide`: `with x = Logger { provide { ... } }`
+20:11 error[E4301]: the setup of `Open` uses `Logger` by name
+= help: bind it in `Repo` before its `provide`: `with x = Logger { provide { ... } }`
+= help: then provide it by name where it is needed: `with Logger by x { ... }`
+23:23 error[E4301]: the `release` of `Open` uses `Logger` by name
+= help: bind it in `Repo` before its `provide`: `with x = Logger { provide { ... } }`
+= help: then provide it by name where it is needed: `with Logger by x { ... }`
+"#,
+    );
+    check(
+        r#"handler Old: Files {
+  handler Fixed {
+    fn read() {
+      audit()
+      1
+    }
+  }
+  dyn handler Open(p) {
+    audit()
+    provide { fn read() { 1 } }
+  }
+}
+handler Old2: Reader {
+  fn read() {
+    audit()
+    1
+  }
+}
+"#,
+        r#"
+4:7 warning[W4003]: operation `read` uses `Logger` by name
+= help: make `Old` a `dyn handler` and bind it before its `provide`: `with x = Logger { provide { ... } }`
+= help: then provide it by name where it is needed: `with Logger by x { ... }`
+9:5 error[E4301]: the setup of `Open` uses `Logger` by name
+= help: make `Old` a `dyn handler` and bind it before its `provide`: `with x = Logger { provide { ... } }`
+= help: then provide it by name where it is needed: `with Logger by x { ... }`
+15:5 warning[W4003]: operation `read` uses `Logger` by name
+= help: make `Old2` a `dyn handler` and bind it before its `provide`: `with x = Logger { provide { ... } }`
+= help: then provide it by name where it is needed: `with Logger by x { ... }`
+"#,
+    );
+}
+
+/// The head of a top-level `dyn handler`: E4013, E1101 and names.
+#[test]
+fn heads() {
+    check(
+        r#"dyn handler HAx[S]() -> Reader { provide { fn read() { 1 } } }
+dyn handler HDx() -> Nope { provide { fn read() { 1 } } }
+dyn handler HEx() -> Clock { provide { fn now() { 1 } } }
+"#,
+        r#"
+2:22 error[E2101]: cannot find effect `Nope` in this scope
+1:17 error[E4013]: type parameter `S` of handler `HAx` does not appear in its effects, fields or init parameters
+3:30 error[E4001]: handler `HEx` does not implement operation `sleep`
+3:51 error[E3001]: type mismatch: expected `Instant`, found `Int`
+"#,
+    );
+    check(
+        "dyn handler HBx() -> Reader\n",
+        r#"
+1:28 error[E1101]: expected `{`
+"#,
+    );
+    check(
+        "dyn handler HCx -> Reader { provide { fn read() { 1 } } }\n",
+        r#"
+1:17 error[E1101]: expected `(`
+"#,
+    );
+}
+
+/// E4303: a member that is not `suspend` cannot wait in its setup or its `release`.
+#[test]
+fn waiting_members() {
+    check(
+        r#"dyn handler HAx(c: use Clock) -> Opens {
+  provide {
+    dyn handler Open() {
+      c.sleep(1)
+      provide {
+        fn read() {
+          c.sleep(1)
+          1
+        }
+        release { c.sleep(1) }
+      }
+    }
+  }
+}
+"#,
+        r#"
+4:7 error[E4303]: operation `sleep` of `Clock` is a `suspend fn` and may suspend, but handler member `Open` of `Opens` is not a `suspend dyn handler`
+= help: declare `Open` as a `suspend dyn handler` in the effect
+7:11 error[E4303]: operation `sleep` of `Clock` is a `suspend fn` and may suspend, but operation `read` is not a `suspend fn`
+= help: declare `read` as a `suspend fn` in the effect
+10:19 error[E4303]: operation `sleep` of `Clock` is a `suspend fn` and may suspend, but handler member `Open` of `Opens` is not a `suspend dyn handler`
+= help: declare `Open` as a `suspend dyn handler` in the effect
+"#,
+    );
+}
+
+/// `[intro.experimental]`: without the feature a `dyn handler` is E1109 with the help that enables
+/// it, and `dyn` and `provide` are names.
+#[test]
+fn without_the_feature() {
+    let src = r#"effect Reader { fn read() -> Int }
+effect Files {
+  handler Fixed: Reader
+  suspend dyn handler Open(path: String) -> Reader
+}
+dyn handler One() -> Reader { provide { fn read() { 1 } } }
+fn names(dyn: Int, provide: Int) -> Int { dyn + provide }
+"#;
+    let found = diagnostics("", "", src);
+    let help = "= help: enable it with `dyn-handler = true` in the `[experimental]` of `Pome.toml`, or with `--experimental-dyn-handler`";
+    let expected = [
+        "3:11 error[E1109]: a static `handler` member is experimental",
+        help,
+        "4:11 error[E1109]: `dyn handler` is experimental",
+        help,
+        "6:1 error[E1109]: `dyn handler` is experimental",
+        help,
+        "6:31 error[E1109]: `provide` is experimental",
+        help,
+    ];
+    assert_eq!(found, expected, "\n{}", found.join("\n"));
+}
+
+/// `[error.fails]`: `Option.Missing` in the inferred E of a `pub dyn handler` is W3203.
+#[test]
+fn missing_in_a_public_signature() {
+    let manifest = "[experimental]\ndyn-handler = true\noption-error-operators = true\n";
+    let src = "pub dyn handler First(xs: List[Int]) -> Reader {
+  x = xs.get(0)!
+  provide { fn read() { x } }
+}
+";
+    let found = diagnostics(manifest, DECLARATIONS, src);
+    let expected = "warning[W3203]: error `Option.Missing` is in the public signature of `First`";
+    assert!(found.iter().any(|d| d.ends_with(expected)), "{found:#?}");
+}
+
+/// E4016: a release cannot yield through a capability that it captures, by itself or through a
+/// function that it calls.
+#[test]
+fn release_that_yields() {
+    let declarations = "import Std.Generator.{Yield}
+effect Reader { fn read() -> Int }
+fn helper(out: use Yield[Int, ()]) { out.yield(2) }
+";
+    let src = "dyn handler HAx(out: use Yield[Int, ()]) -> Reader {
+  provide {
+    fn read() { 1 }
+    release { out.yield(1) }
+  }
+}
+dyn handler HBx(out: use Yield[Int, ()]) -> Reader {
+  provide {
+    fn read() { 1 }
+    release { helper(out) }
+  }
+}
+";
+    let help = "= help: yield the value at the end of the code inside the `with` instead";
+    assert_eq!(
+        diagnostics("[experimental]\ndyn-handler = true\n", declarations, src),
+        [
+            "4:15 error[E4016]: a release cannot `yield`, but `release` of handler `HAx` may",
+            help,
+            "10:15 error[E4016]: a release cannot `yield`, but `release` of handler `HBx` may",
+            help,
+        ]
+    );
+}

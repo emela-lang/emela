@@ -1,5 +1,6 @@
 //! Expressions (spec 17.5).
 
+use super::items::{HandlerItems, handler_items};
 use super::patterns::pattern;
 use super::types::{effect_type_args, effects_and_errors, path, ret_type, type_};
 use super::{
@@ -73,6 +74,9 @@ pub(crate) fn stmt(p: &mut Parser<'_>) {
     }
     if p.at(LOWER_NAME) && p.nth(1) == LEFT_ARROW {
         effect_alias(p);
+        return;
+    }
+    if disabled_provide(p) {
         return;
     }
     let Some(lhs) = expr(p) else { return };
@@ -348,10 +352,33 @@ fn arm(p: &mut Parser<'_>) {
         g.complete(p, MATCH_GUARD);
     }
     // Even without the arrow, an expression on the same line is read as the body.
-    if p.expect(THIN_ARROW) || !matches!(p.current(), NEWLINE | R_BRACE | EOF) {
+    if (p.expect(THIN_ARROW) || !matches!(p.current(), NEWLINE | R_BRACE | EOF))
+        && !disabled_provide(p)
+    {
         expr(p);
     }
     m.complete(p, MATCH_ARM);
+}
+
+/// `"provide" "{" { provide_item NL } "}"` (Experimental `dyn-handler`, `[effect.dyn-handler]`).
+fn provide_expr(p: &mut Parser<'_>) {
+    p.bump();
+    handler_items(p, HandlerItems::Provide);
+}
+
+/// `provide { ... }` where `provide` is a name, because the module does not enable the feature
+/// `dyn-handler`. No statement, no body of an arm and no
+/// expression in parentheses starts with a name followed by `{`, so this
+/// changes no program without a syntax error. Validation reports it (E1109). Returns whether it
+/// was read.
+fn disabled_provide(p: &mut Parser<'_>) -> bool {
+    if !p.at_contextual_kw("provide") || p.nth(1) != L_BRACE {
+        return false;
+    }
+    let m = p.start();
+    provide_expr(p);
+    m.complete(p, PROVIDE_EXPR);
+    true
 }
 
 /// `"with" ( with_items | "(" with_items ")" ) block`, `with_items = with_item { "," with_item }`,
@@ -502,7 +529,8 @@ fn loop_param_list(p: &mut Parser<'_>) {
 
 /// `lower_name "." type_name "(" [ args ] ")"`: a handler member of a capability as an item of
 /// `with`, as an item of `layer`, or on the right of `by` (`[grammar.decl]`, `[grammar.expr]`).
-/// The arguments are required; without them, the error is reported and the item is still a SUPPLY.
+/// Only a static `handler` member has no arguments (Experimental `dyn-handler`,
+/// `[effect.dyn-handler]`); in a module without the feature, validation reports the missing `(`.
 pub(super) fn cap_member_supply(p: &mut Parser<'_>) {
     let m = p.start();
     let c = p.start();
@@ -512,8 +540,6 @@ pub(super) fn cap_member_supply(p: &mut Parser<'_>) {
     c.complete(p, CAP_MEMBER);
     if p.at(L_PAREN) {
         arg_list(p);
-    } else {
-        p.expect(L_PAREN);
     }
     m.complete(p, SUPPLY);
 }
@@ -742,6 +768,10 @@ fn primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
             with_expr(p);
             WITH_EXPR
         }
+        PROVIDE_KW => {
+            provide_expr(p);
+            PROVIDE_EXPR
+        }
         LOOP_KW => {
             loop_expr(p);
             LOOP_EXPR
@@ -792,7 +822,9 @@ fn paren_expr(p: &mut Parser<'_>) -> SyntaxKind {
     let mut trailing_comma = false;
     while !p.at(R_PAREN) && !p.at_eof() {
         count += 1;
-        expr(p);
+        if !disabled_provide(p) {
+            expr(p);
+        }
         trailing_comma = p.eat(COMMA);
         if !trailing_comma {
             break;

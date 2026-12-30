@@ -191,6 +191,15 @@ pub const RELEASE_YIELDS: &str = "E4016";
 /// `[effect.handler]`: an implementation of an operation written `suspend fn`, with or without the
 /// parameter `resume`.
 pub const SUSPEND_IMPL: &str = "E4017";
+/// `[effect.dyn-handler]`: `provide` outside a provide position of a `dyn handler`.
+pub const MISPLACED_PROVIDE: &str = "E4018";
+/// `[effect.dyn-handler]`: a provide position without `provide` and not of type Never.
+pub const MISSING_PROVIDE: &str = "E4019";
+/// `[effect.dyn-handler]`: a second `release` in `provide`.
+pub const SECOND_RELEASE: &str = "E4020";
+/// `[effect.handler]`: an effect used by name in an operation of a static handler or in an inner
+/// handler, in a module that enables `dyn-handler`.
+pub const HANDLER_USES_BY_NAME: &str = "W4003";
 
 // E41xx: with, layers and handler members
 pub const HANDLER_CYCLE: &str = "E4101";

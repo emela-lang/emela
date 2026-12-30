@@ -1361,6 +1361,20 @@ fn missing_handler_operations_are_stubbed() {
     }
 }
 
+/// E4001 in the `provide` of a `dyn handler` (experimental `dyn-handler`): the operations are added
+/// to the `provide`.
+#[test]
+fn missing_operations_of_provide_are_stubbed() {
+    let text = "effect Reader {\n  fn read(max: Int) -> Int\n}\n\ndyn handler One() -> Reader {\n  provide {}\n}\n";
+    let manifest = [("/app/Pome.toml", "[experimental]\ndyn-handler = true\n")];
+    let actions = fixes(text, "provide", &manifest);
+    assert_eq!(actions.len(), 1, "{actions:?}");
+    assert_eq!(actions[0].title, "Implement missing operations");
+    let edited = apply(text, &actions[0]);
+    assert!(edited.contains("fn read(max) { todo() }"), "{edited}");
+    assert_clean(&edited, &manifest);
+}
+
 /// E4001 has no quick fix when only handler members are missing: they are not stubbed.
 #[test]
 fn missing_handler_members_are_not_stubbed() {

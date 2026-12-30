@@ -60,7 +60,9 @@ is the more permissive one, since an editor has to highlight code that is still 
   and `instead`.
 - The grammar does not know which experimental features a project enables, and reads the syntax of
   all of them. `ensure` and `instead` are reserved words with and without the feature `ensure`, and
-  the grammar reads an ensure statement (`[fn.ensure]`) in every file.
+  the grammar reads an ensure statement (`[fn.ensure]`) in every file. `provide` is a name without
+  the feature `dyn-handler`, so it is a keyword before a block of items (`[effect.dyn-handler]`) and
+  a name elsewhere.
 - Markup (`[grammar.markup]`) is read in every file, since a parser does not know the name of the file.
   Where an operand starts, `<` can only begin markup, so only one form reads differently in a
   `.emel` file: a line in a block that continues a comparison with `<` directly before a name

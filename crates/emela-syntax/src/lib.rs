@@ -25,6 +25,9 @@ pub use validation::{has_pattern_shape, loop_init_type_help};
 /// The experimental feature of the ensure statement (`[intro.experimental]`, `[fn.ensure]`).
 pub const ENSURE: &str = "ensure";
 
+/// The experimental feature of dynamic handlers (`[intro.experimental]`, `[effect.dyn-handler]`).
+pub const DYN_HANDLER: &str = "dyn-handler";
+
 /// The experimental feature of `.emelx` files (`[intro.experimental]`, `[fn.markup]`).
 pub const MARKUP: &str = "markup";
 
@@ -45,6 +48,9 @@ pub struct SyntaxFeatures {
     /// Without it, they are reserved words without syntax (`[kw.future]`), and an ensure statement
     /// is E1109.
     pub ensure: bool,
+    /// [`DYN_HANDLER`]: `provide` is a reserved word (`[kw.reserved]`). Without it, `provide` is a
+    /// name, and a `dyn handler`, a `provide { ... }` and a static `handler` member are E1109.
+    pub dyn_handler: bool,
     /// [`MARKUP`]: the source is that of a `.emelx` file. A project that does not enable the
     /// feature has no such file (`[module.name]`), so this does not say whether it does.
     pub markup: bool,
@@ -55,6 +61,7 @@ impl SyntaxFeatures {
     pub fn new(is_enabled: impl Fn(&str) -> bool) -> SyntaxFeatures {
         SyntaxFeatures {
             ensure: is_enabled(ENSURE),
+            dyn_handler: is_enabled(DYN_HANDLER),
             markup: false,
         }
     }
@@ -124,7 +131,7 @@ pub fn parse_with(src: &str, features: SyntaxFeatures) -> Parse {
     parser::root(&mut p);
     let (green, mut parse_diagnostics) = parser::build(src, &lexed.tokens, p.finish());
     let root = SyntaxNode::new_root(green.clone());
-    parse_diagnostics.extend(validation::validate(&root, features));
+    parse_diagnostics.extend(validation::validate(&root, src, &lexed.tokens, features));
     // Parser and validation diagnostics are sorted by position, keeping emission order for ties.
     parse_diagnostics.sort_by_key(|d| (d.range.start(), d.range.end()));
     let mut diagnostics = lexed.diagnostics;
