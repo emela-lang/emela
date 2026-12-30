@@ -60,6 +60,16 @@ impl Diagnostic {
                 ),
                 String::new(),
             ),
+            emela_types::LeakFrom::QuantifiedKept => (
+                format!("capability `{cap}` leaves the function that received it"),
+                String::new(),
+            ),
+            emela_types::LeakFrom::QuantifiedReuse => (
+                format!(
+                    "this function receives a capability of `{cap}` here, and is used elsewhere too: a function bound inside a function is for one capability only"
+                ),
+                String::new(),
+            ),
         };
         let mut out = Diagnostic::error(message).with_code(code::CAPABILITY_LEAK);
         if let Some(span) = diagnostic.span.and_then(span_of) {
@@ -69,6 +79,19 @@ impl Diagnostic {
             && !made.is_empty()
         {
             out = out.with_label(at, made);
+        }
+        match from {
+            emela_types::LeakFrom::QuantifiedReuse => {
+                out = out.with_help(
+                    "bind it as an anonymous function with its type written (`f: fn(...) -> ... = |x| ...`), or make it a top-level fn",
+                );
+            }
+            emela_types::LeakFrom::QuantifiedKept => {
+                out = out.with_help(
+                    "if the function only uses the capability, bind it as an anonymous function with its type written (`f: fn(...) -> ... = |x| ...`), or make it a top-level fn",
+                );
+            }
+            _ => {}
         }
         out
     }

@@ -199,7 +199,7 @@ pub(crate) fn emit(
     out.blank();
     out.append(std::mem::take(&mut e.types));
     if !e.host_protos.is_empty() {
-        out.comment("Host functions (spec 12.4).");
+        out.comment("Host functions (`[ext.boundary]`).");
         out.append(std::mem::take(&mut e.host_protos));
         out.blank();
     }
@@ -380,6 +380,9 @@ struct ResumePoint {
 /// The most statements a function may have to be marked `inline`.
 const MAX_INLINE_STMTS: usize = 64;
 
+/// The number of references to release from which on the runtime takes a value apart.
+const UNPACK_CALL: usize = 3;
+
 /// The functions to mark `inline`: small, without a loop, and called by a function that has one.
 ///
 /// A step of a loop is often a helper of a few comparisons, each of which may stop the program. A
@@ -440,12 +443,12 @@ fn unboxed(c_ty: &str, boxed: &str) -> String {
 /// frees the frame, takes the input as the suspended value's result and jumps after it.
 fn resume_dispatch(w: &mut Writer, f: &Function, resumes: &[ResumePoint]) {
     w.if_("em_fr != NULL", |w| {
-        w.switch("em_fr->slots[1].i", |w| {
+        w.switch(&slot("em_fr", 1, Repr::I32), |w| {
             for r in resumes {
                 w.case(&r.state.to_string(), |w| {
                     for (i, (v, c_ty)) in r.saved.iter().enumerate() {
                         let v = *v;
-                        let from = format!("em_fr->{}", slot(i + 3, f.vars[v].repr));
+                        let from = slot("em_fr", i + 3, f.vars[v].repr);
                         if let Some(c_ty) = c_ty {
                             // The frame owns the box; the struct is its bytes and owns nothing.
                             w.assign(&var(v), &unboxed(c_ty, &from));
@@ -540,9 +543,15 @@ fn dummy(t: CTy, values: &Values<'_>) -> Option<String> {
     }
 }
 
-/// `slots[i].a`: the member of a slot holding a value of the representation.
-fn slot(i: usize, r: Repr) -> String {
-    format!("slots[{i}].{}", acc(r))
+/// `EM_SLOT(object, i, a)`: a slot of an object, read as a value of the representation.
+fn slot(object: &str, i: usize, r: Repr) -> String {
+    call("EM_SLOT", [object, &i.to_string(), acc(r)])
+}
+
+/// `EM_SET_SLOT(object, i, word);`: stores a word ([`word_of`]) in a slot of an object. `i` is an
+/// expression.
+fn set_slot(w: &mut Writer, object: &str, i: &str, word: &str) {
+    w.stmt(&call("EM_SET_SLOT", [object, i, word]));
 }
 
 /// `(em_word){.a = value}`: a word holding a value of the representation.
@@ -997,7 +1006,7 @@ impl<'m> Emitter<'m> {
     }
 
     /// The function a const's callers call: evaluates the body once and remembers the value or
-    /// the defect (spec 5.6).
+    /// the defect (`[data.const]`).
     fn const_wrapper(&mut self, out: &mut Writer, id: FnId, f: &Function, ret: CTy) {
         // A value is remembered as a box, whose bytes every reader copies out.
         let (ret, value) = match ret {
@@ -1389,7 +1398,7 @@ impl<'m> Emitter<'m> {
         cx.w.decl("em_ref", "fr", Some(&frame));
         for (i, &v) in edge.saved.iter().enumerate() {
             let w = self.word(f, &Operand::Var(v));
-            cx.w.assign(&format!("fr->slots[{}]", i + 3), &w);
+            set_slot(&mut cx.w, "fr", &(i + 3).to_string(), &w);
         }
         cx.w.stmt("em_frame_push(fr)");
         cx.dummy_return();
@@ -1461,12 +1470,12 @@ impl<'m> Emitter<'m> {
         cx.w.assign(&target, &new);
         let mut slot = 0;
         if let Some(first) = first {
-            cx.w.assign(&format!("{target}->slots[0]"), &first);
+            set_slot(&mut cx.w, &target, "0", &first);
             slot = 1;
         }
         for a in args {
             let w = self.word(cx.f, a);
-            cx.w.assign(&format!("{target}->slots[{slot}]"), &w);
+            set_slot(&mut cx.w, &target, &slot.to_string(), &w);
             slot += 1;
         }
     }
@@ -1492,6 +1501,10 @@ impl<'m> Emitter<'m> {
     }
 
     /// A `drop` that takes its value apart (`opt::reuse`, [`Unpack`]).
+    ///
+    /// It is written out here, where cc sees the count of a cell with few references (a list cell,
+    /// `Some`) and what becomes of it. For a cell with [`UNPACK_CALL`] references to release, those
+    /// releases are most of the code, and the runtime makes them (`em_unpack`).
     fn unpack(&mut self, cx: &mut Cx<'_>, v: VarId, unpack: &Unpack) {
         let f = cx.f;
         let v = var(v);
@@ -1503,9 +1516,15 @@ impl<'m> Emitter<'m> {
         let mut rest = unpack.rest.clone();
         rest.extend(boxed.iter().map(|&(slot, _)| slot));
         rest.sort_unstable();
+        if let ([(slot, _)], None) = (&moved[..], unpack.cell)
+            && rest.len() >= UNPACK_CALL
+        {
+            cx.w.stmt(&call("em_unpack", [v, slot.to_string()]));
+            return;
+        }
         cx.w.if_begin(&call("em_unique", [v.clone()]));
-        for slot in rest {
-            cx.w.stmt(&call("em_drop", [format!("{v}->slots[{slot}].p")]));
+        for i in rest {
+            cx.w.stmt(&call("em_drop", [slot(&v, i, Repr::Ref)]));
         }
         match unpack.cell {
             Some(cell) => cx.w.assign(&var(cell), &v),
@@ -1693,7 +1712,7 @@ impl<'m> Emitter<'m> {
                 let def = &self.core().effects[*effect].ops[*op];
                 let ret = self.ct(def.ret);
                 let h = var(*handler);
-                let closure = format!("{h}->slots[{}].p", op + 1);
+                let closure = slot(&h, op + 1, Repr::Ref);
                 cx.w.block_begin();
                 let e = self.closure_call(&closure, ret, f, args, &a);
                 Self::assign(cx, dst, &e);

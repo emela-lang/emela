@@ -414,7 +414,7 @@ impl BodyInfer<'_> {
     /// determined. A layer has nothing to generalize into.
     ///
     /// A `for` drops the result of its generator, so what is left only in the type of that result is
-    /// not an error (`[fn.for]`): it becomes `()`, after every item is checked, so that an item
+    /// not an error (`[fn.loop]`): it becomes `()`, after every item is checked, so that an item
     /// that shares it is still reported.
     pub(super) fn check_items_determined(&mut self, generalized: &[(DefId, Vec<(TyVar, u32)>)]) {
         let mut sites: Vec<(Option<ExprId>, usize, ItemInst)> = Vec::new();

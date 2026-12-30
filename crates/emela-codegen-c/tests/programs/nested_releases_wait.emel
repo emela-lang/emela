@@ -1,0 +1,72 @@
+# The ways out of nested_releases where each step and each release waits first.
+import Std.Cause.{Cause}
+import Std.Clock.{Clock, TestClock}
+import Std.Exit.{Exit, Failure, Success}
+import Std.Instant.{Instant}
+import Std.State
+
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+pure fn print(s: String) -> ()
+
+error Stop(at: Int) derive Show
+
+effect Res {
+  fn size() -> Int
+}
+
+handler Open(name: String, breaks: Bool): Res {
+  init(name: String, breaks: Bool) { Self(name:, breaks:) }
+  fn size() { String.length(self.name) }
+  release {
+    clock <- Clock
+    clock.sleep(1)
+    print("close #{self.name}")
+    if self.breaks { panic("cannot close #{self.name}") } else { () }
+  }
+}
+
+## Raises a defect at step `at`, or fails at step `-at`.
+fn step(at: Int, n: Int) -> Int fails Stop uses { Clock, Io } {
+  clock <- Clock
+  clock.sleep(1)
+  if at == n { panic("step #{n}") } else { () }
+  if at + n == 0 { fail Stop(n) } else { () }
+  n
+}
+
+## The bits of `broken` say which releases fail.
+fn nested(at: Int, broken: Int) -> Int fails Stop uses { Clock, Io } {
+  with a = Open("a", broken % 2 == 1) {
+    one = step(at, 1)
+    two = with b = Open("b", broken / 2 % 2 == 1) {
+      three = with c = Open("c", broken / 4 == 1) {
+        step(at, 2) + 12 / (at - 3) + c.size()
+      }
+      three + step(at, 4) + b.size()
+    }
+    one + two + step(at, 5) + a.size()
+  }
+}
+
+fn show(at: Int, broken: Int) -> () uses { Clock, Io } {
+  if broken == 8 {
+    ()
+  } else {
+    Exit.attempt(|| nested(at, broken)) match {
+      Success(n) -> print("#{at} #{broken}: #{n}")
+      Failure(c) -> print("#{at} #{broken}: #{Cause.to_string(c)}")
+    }
+    show(at, broken + 1)
+  }
+}
+
+fn main() -> () uses { Io } {
+  start = Instant.from_unix_milliseconds(Int64.from_int(0))
+  _ = State.run(start, || {
+    with TestClock {
+      List.each([-2, 0, 1, 2, 3, 4, 5], |at| show(at, 0))
+    }
+  })
+  ()
+}

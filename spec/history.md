@@ -2,6 +2,26 @@
 
 This is the record of changes to the specification. New entries are added at the top. Each entry names the sections it changed. A number without a repository (`#1034`) is a pull request of emela-lang/emela, where the specification was kept until 2026-12; later entries name the pull request of emela-lang/spec.
 
+## 2026-12-30 (A Pure set type parameter receives an element last)
+
+- `[type.rules]`, `[open.list]`: When an element can go into one of several set type parameters, those that have to be `Pure` are now taken after those that have to be `Immediate`, whatever the order of declaration. An effect that is Immediate no longer goes into a `Pure` parameter when an `Immediate` one can take it. Adopted in the proposal `pure-parameter-last` (emela-lang/spec#141).
+
+## 2026-12-30 (Which set type parameter receives an element)
+
+- `[type.rules]`, `[open.list]`: When a set with two or more set type parameters (`Node[{ M, R }]`, `fails E | F`) has to contain an element that is not written out in it, the element goes into the first parameter whose limits allow it, unless another constraint already puts it into one, and not always into the first one. This decides `[open.list]` #28 and accepts correct programs that are now rejected with E3201, E4301 or E4302. Adopted in the proposal `set-parameter-choice` (emela-lang/spec#139).
+
+## 2026-12-30 (Std.Command, how long the end of this process waits after SIGKILL)
+
+- `[api.std.command]`: When a signal ends this process, or when the launch ends, `SystemCommand` MAY stop waiting for a program an implementation-defined time after it has sent SIGKILL. When a fiber is interrupted, it waits until all of the program has ended, as today. Adopted in the proposal `command-exit-wait` (emela-lang/spec#119).
+
+## 2026-12-30 (An effect alias as an argument)
+
+- `[effect.use]`, `[effect.escape]`, `[lsp.code-action]`, `[diag.list]`: - An effect alias can be written as an argument of a call: `drain(q)` after `q <- Queue[Int]`. - It is a short form of the named item `x = E` (`bind-by-name-provider`, spec#37): `drain(q)` means `with h = Queue[Int] { drain(h) }`, where h is a fresh name. - Types, R and the check that the capability does not leave the call (E4405) follow from that form. The proposal adds no typing rule. ```emel fn drain(q: use Queue[Int]) -> Int { q.try_take() match { Some(n) -> n + drain(q) None -> 0 } } fn rest() -> Int uses { Queue[Int] } { q <- Queue[Int] _ = q.try_offer(1) drain(q) } ``` Adopted in the proposal `effect-alias-argument` (emela-lang/spec#100).
+
+## 2026-12-30 (A lint for self calls that only look like tail calls)
+
+- `[fn.loop]`, `[diag.list]`: `emela lint` reports a call of a function to itself that looks like a tail call but is inside the target of an `escape` or the body of a `with`, where it is not guaranteed not to consume stack (W3102). `[fn.loop]` already says that the linter warns about it, but gives neither a code nor a definition of "looks like a tail call". This proposal adds both. Adopted in the proposal `lint-self-call-not-guaranteed` (emela-lang/spec#121).
+
 ## 2026-12-29 (Provide an effect or a label in a with: `X by S`)
 
 - `[module.resolution]`, `[effect.use]`, `[effect.with]`, `[effect.layer]`, `[effect.label]`, `[type.rules]`, `[trait.builtin]`, `[kw.contextual]`, `[grammar.decl]`, `[grammar.expr]`, `[glossary.terms]`, `[lsp.hover]`, `[lsp.completion]`, `[diag.list]`, `[open.next]`: - The item `L by P` of a with becomes `X by S`. X is an effect or a label. S, the source, is a handler or a handler member to open, an effect or a label, or a capability. The item provides X by name with the handler that S denotes. - An effect can now stand on the left of `by` (`Console by AuditLog`), and a capability on the right (`Console by log`). The second is item 1 of emela-lang/spec#19. - The label item without `by` (`L`), the named label item (`x = L by P`) and `default` are removed. `with L` is written `with E by L`. - The declaration of a label, `effect L of E`, stays. `default` is removed from it. - `use L` is no longer a type: nothing makes a capability of a label. ```emel effect AuditLog of Console effect DebugLog of Console fn report() -> () uses { AuditLog, DebugLog } { with Console by AuditLog { audit() } # was: with AuditLog { audit() } with Console by DebugLog { debug() } } fn main() { with SystemConsole, AuditLog by FileLog(path: "audit.log"), DebugLog by Console { report() } } ``` Adopted in the proposal `remove-labels` (emela-lang/spec#74).

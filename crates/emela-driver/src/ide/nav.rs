@@ -9,8 +9,8 @@ use std::collections::{HashMap, HashSet};
 
 use emela_resolve::ModuleId;
 use emela_resolve::hir::{
-    DefId, DefKind, ExprId, ExprKind, HandlerItem, Item, Label, LocalId, LocalKind, Param, PatKind,
-    Program, RefTarget, Res, Span, Stmt, SupplyArgs,
+    Arg, DefId, DefKind, ExprId, ExprKind, HandlerItem, Item, Label, LocalId, LocalKind, Param,
+    PatKind, Program, RefTarget, Res, Span, Stmt, SupplyArgs,
 };
 use emela_syntax::ast::{self, AstNode};
 use emela_syntax::{SyntaxFeatures, SyntaxKind, SyntaxNode, SyntaxToken};
@@ -310,19 +310,29 @@ impl<'a> Names<'a> {
 
     /// What the shortest name at the position refers to or declares. The end of a name (a cursor
     /// right after it) counts too, but names that contain the position are preferred. The word of
-    /// a shorthand is the variable that it passes, and nothing if there is no such variable.
+    /// a shorthand is the variable that it passes, and nothing if there is no such variable; an
+    /// attribute of markup is the parameter (`[lsp.navigation]`).
     fn at(&self, module: ModuleId, offset: TextSize) -> Option<Symbol> {
         let name = self
             .names
             .iter()
             .filter(|name| name.span.module == module && name.span.range.contains_inclusive(offset))
-            .min_by_key(|name| (!name.span.range.contains(offset), name.span.range.len()))?;
-        (!self.is_label_of_pun(name)).then_some(name.symbol)
+            .min_by_key(|name| {
+                let other_place = match self.puns.get(&name.span) {
+                    Some(Pun::Attribute) => !self.is_label_of_pun(name),
+                    _ => self.is_label_of_pun(name),
+                };
+                let range = name.span.range;
+                (!range.contains(offset), range.len(), other_place)
+            })?;
+        let is_label = self.is_label_of_pun(name);
+        (!is_label || self.puns.get(&name.span) == Some(&Pun::Attribute)).then_some(name.symbol)
     }
 
     /// Whether the name is the label, and not the variable, of a shorthand argument.
     fn is_label_of_pun(&self, name: &Name) -> bool {
-        name.place != Place::Use && self.puns.get(&name.span) == Some(&Pun::Arg)
+        let pun = self.puns.get(&name.span);
+        name.place != Place::Use && matches!(pun, Some(Pun::Arg | Pun::Attribute))
     }
 
     /// Every place where the symbol is written.
@@ -398,9 +408,9 @@ fn supplied(hir: &Program) -> impl Iterator<Item = Supplied<'_>> {
     }))
 }
 
-/// The labels of named arguments, with the parameters they name (`[fn.args]`). The label of an
-/// argument of a constructor names a field, and that of an initial value of a loop expression
-/// declares the parameter (`[fn.loop]`); both are left out.
+/// The labels of named arguments and the attributes of markup, with the parameters they name
+/// (`[fn.args]`, `[fn.markup]`). The label of an argument of a constructor names a field, and that of
+/// an initial value of a loop expression declares the parameter (`[fn.loop]`); both are left out.
 fn labels(program: &TypedProgram) -> Vec<(Span, LocalId)> {
     let hir = &program.hir;
     let types = &program.types;
@@ -450,13 +460,22 @@ fn labels(program: &TypedProgram) -> Vec<(Span, LocalId)> {
         };
         Some((params, item.args?.args.as_slice()))
     });
+    let attributes: HashSet<Span> = hir.markup_attributes.iter().map(|a| a.span).collect();
+    // The `children` that markup passes have a label that is not written, with the span of the list.
+    let is_written = |arg: &&Arg| {
+        let label = arg.label.as_ref().map(|label| label.span);
+        arg.punned
+            || label != Some(hir.exprs[arg.value].span)
+            || label.is_some_and(|span| attributes.contains(&span))
+    };
     let mut labels = Vec::new();
     for (params, args) in calls.chain(items) {
         let by_name: HashMap<&str, LocalId> = params
             .iter()
             .map(|p| (hir.locals[p.local].name.as_str(), p.local))
             .collect();
-        for label in args.iter().filter_map(|arg| arg.label.as_ref()) {
+        let args = args.iter().filter(is_written);
+        for label in args.filter_map(|arg| arg.label.as_ref()) {
             if let Some(&param) = by_name.get(label.name.as_str())
                 && hir.locals[param].span != label.span
             {
@@ -580,8 +599,9 @@ impl std::fmt::Display for RenameError {
 }
 
 /// Replacement text for each definition and reference. Punned named arguments and field patterns
-/// (`NotFound(id:)`, `User(name:)`) stand for a label and a variable. When one of the two is
-/// renamed, both are written: `id: new_name`, or `new_name: id` for the label.
+/// (`NotFound(id:)`, `User(name:)`), and attributes of markup without a value (`id`), stand for a
+/// label and a variable. When one of the two is renamed, both are written: `id: new_name`, or
+/// `new_name: id` for the label; `id={new_name}`, or `new_name={id}` for the attribute.
 pub(crate) fn rename(
     program: &TypedProgram,
     analysis: &Analysis,
@@ -652,6 +672,14 @@ pub(crate) fn rename(
         }
         let text = analysis.sources[at.file].text();
         let old = &text[std::ops::Range::<usize>::from(at.range)];
+        if names.puns.get(&span) == Some(&Pun::Attribute) && word.label != word.variable {
+            let (label, variable) = match word.label {
+                true => (new_name, old),
+                false => (old, new_name),
+            };
+            edits.push((at, format!("{label}={{{variable}}}")));
+            continue;
+        }
         let after = names
             .puns
             .contains_key(&span)
@@ -779,16 +807,18 @@ fn lex_one(text: &str, features: SyntaxFeatures) -> Option<SyntaxKind> {
     (tokens.next().is_none() && token.range.len() == TextSize::of(text)).then_some(token.kind)
 }
 
-/// What the word of a shorthand `x:` is besides a label.
+/// What the word of a shorthand is besides a label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pun {
     /// `NotFound(id:)`: the variable that is passed.
     Arg,
+    /// `<Item id />` in markup: the variable that is passed.
+    Attribute,
     /// `User(name:)` in a pattern: the variable that is bound.
     Pat,
 }
 
-/// Name positions of punned named arguments and field patterns.
+/// Name positions of punned named arguments, attributes and field patterns.
 fn puns(program: &TypedProgram) -> HashMap<Span, Pun> {
     let hir = &program.hir;
     let calls = hir.exprs.iter().filter_map(|(_, expr)| match &expr.kind {
@@ -802,6 +832,8 @@ fn puns(program: &TypedProgram) -> HashMap<Span, Pun> {
         .filter(|arg| arg.punned)
         .map(|arg| (hir.exprs[arg.value].span, Pun::Arg))
         .collect();
+    let attributes = hir.markup_attributes.iter().filter(|a| a.punned);
+    puns.extend(attributes.map(|a| (a.span, Pun::Attribute)));
     for (_, pat) in hir.pats.iter() {
         if let PatKind::Ctor {
             args: Some(args), ..
@@ -915,8 +947,8 @@ pub enum SymbolKind {
 
 /// Declarations in source order. Declarations that parsed are returned even with syntax errors;
 /// those whose name cannot be read are skipped.
-pub fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
-    let parse = emela_syntax::parse(text);
+pub fn document_symbols(path: &std::path::Path, text: &str) -> Vec<DocumentSymbol> {
+    let parse = emela_syntax::parse_file(path, text);
     parse
         .tree()
         .items()
@@ -968,7 +1000,7 @@ pub fn workspace_symbols(analysis: &Analysis, query: &str) -> Vec<WorkspaceSymbo
             continue;
         }
         flatten(
-            document_symbols(analysis.sources[file].text()),
+            document_symbols(analysis.sources[file].path(), analysis.sources[file].text()),
             file,
             &analysis.module(module).name.to_string(),
             &query,

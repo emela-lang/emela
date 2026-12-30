@@ -8,8 +8,9 @@ let s:checked = 0
 
 function! s:Open(path) abort
   execute 'silent edit! ' . fnameescape(a:path)
-  if &filetype !=# 'emela'
-    call add(s:failures, a:path . ': filetype is "' . &filetype . '", not "emela"')
+  let l:filetype = a:path =~# '\.emelx$' ? 'emelx' : 'emela'
+  if &filetype !=# l:filetype
+    call add(s:failures, a:path . ': filetype is "' . &filetype . '", not "' . l:filetype . '"')
   endif
 endfunction
 
@@ -100,7 +101,6 @@ call s:Expect('pure fn sin', 'pure', 'emelaStorageClass')
 call s:Expect('pure fn sin', 'fn', 'emelaKeyword')
 call s:Expect('pure fn sin', 'sin', 'emelaFuncDecl')
 call s:Expect('suspend fn find', 'suspend', 'emelaStorageClass')
-call s:Expect('pure fn sin', 'pure', 'emelaStorageClass')
 call s:Expect('suspend fn find', 'find', 'emelaFuncDecl')
 call s:Expect('suspend fn find', 'fails', 'emelaContextual')
 call s:Expect('suspend fn find', 'NotFound', 'emelaType')
@@ -217,6 +217,11 @@ call s:Expect('first = users', 'u|', 'emelaClosureParam')
 call s:Expect('flags = True', '||', 'emelaOperator')
 call s:Expect('first = users', 'match', 'emelaConditional')
 call s:Expect('first = users', 'None', 'emelaPreludeConstructor')
+call s:Expect('for user <-', 'for', 'emelaRepeat')
+call s:Expect('for user <-', '<-', 'emelaOperator')
+call s:Expect('    break', 'break', 'emelaRepeat')
+" `yield` is not reserved: it is an ordinary name.
+call s:Expect('out.yield(user)', 'yield', 'emelaFunctionCall')
 
 " Declaration keywords and modifiers get the same color as `fn`.
 function! s:ExpectLinked(group, target) abort
@@ -244,7 +249,7 @@ call s:ExpectEqual('commentstring', &l:commentstring, '# %s')
 call s:ExpectEqual('comments', &l:comments, ':##,:#')
 call s:ExpectEqual('shiftwidth', &l:shiftwidth, 2)
 call s:ExpectEqual('expandtab', &l:expandtab, 1)
-call s:ExpectEqual('suffixesadd', &l:suffixesadd, '.emel')
+call s:ExpectEqual('suffixesadd', &l:suffixesadd, '.emel,.emelx')
 call s:ExpectEqual('module Http.Client', EmelaModuleToPath('Http.Client'), 'http/client')
 call s:ExpectEqual('module Data.Json.{', EmelaModuleToPath('Data.Json.{Json,'), 'data/json')
 call s:ExpectEqual('module JsonCodec', EmelaModuleToPath('JsonCodec'), 'json_codec')
@@ -280,9 +285,51 @@ call s:Expect('浅い字下げの文字列', '浅い', 'emelaString')
 call s:Expect('} else { "" }', 'else', 'emelaConditional')
 
 " ---------------------------------------------------------------------------
+" Markup (`.emelx`)
+call s:Open(s:here . '/fixture.emelx')
+call s:ExpectNoErrors()
+call s:ExpectEqual('commentstring of .emelx', &l:commentstring, '# %s')
+call s:ExpectEqual('shiftwidth of .emelx', &l:shiftwidth, 2)
+call s:Expect('import AntiWebUI', 'import', 'emelaInclude')
+call s:Expect('small = count <limit', '<limit', 'emelaOperator')
+call s:Expect('early = "a"', '<limit_name', 'emelaOperator')
+call s:Expect('<column class', '<column', 'emelxTag')
+call s:Expect('<column class', 'class', 'emelxAttribute')
+call s:Expect('<column class', '"wide', 'emelxString')
+call s:Expect('<column class', '#{', 'emelaInterpDelim')
+call s:Expect('<column class', '{8', 'emelaInterpDelim')
+call s:Expect('<column class', '8', 'emelaNumber')
+call s:Expect('<column class', '>', 'emelxTag')
+" The text of an element is not code: a quote does not open a string.
+call s:Expect("<label>It's", '"quoted"', 'emelxChild')
+call s:Expect("<label>It's", 'of', 'emelxChild')
+call s:Expect("<label>It's", 'count', 'emelaInterp')
+call s:Expect("<label>It's", '</label>', 'emelxTag')
+call s:Expect('<button on_click', 'on_click', 'emelxAttribute')
+call s:Expect('<button on_click', '|t|', 'emelaDelimiter')
+call s:Expect('<button on_click', 'if', 'emelaConditional')
+call s:Expect('<button on_click', '< 3', 'emelaOperator')
+call s:Expect('<button on_click', 'else', 'emelaConditional')
+call s:Expect('<button on_click', '+1', 'emelxChild')
+call s:Expect('<image source', '/>', 'emelxTag')
+" Markup in a hole, and the code that goes on after it.
+call s:Expect('{if small', 'if', 'emelaConditional')
+call s:Expect('<label>small', '<label>', 'emelxTag')
+call s:Expect('<label>small', 'small', 'emelxElement')
+call s:Expect('} else {', 'else', 'emelaConditional')
+call s:Expect('<><label>large', '<>', 'emelxTag')
+call s:Expect('<><label>large', '</>', 'emelxTag')
+call s:Expect('</column>', '</column>', 'emelxTag')
+call s:Expect('</column>', ',', '')
+call s:Expect('<label>last', '<label', 'emelxTag')
+call s:Expect('fn after', 'fn', 'emelaKeyword')
+call s:Expect('fn after', '"a string"', 'emelaString')
+
+" ---------------------------------------------------------------------------
 " The examples and the formatter's test data (most of it from the spec) are valid Emela, so
 " nothing in them should be highlighted as an error.
 let s:files = globpath(s:root, 'examples/**/*.emel', 0, 1)
+      \ + globpath(s:root, 'crates/emela-fmt/test_data/*.emelx', 0, 1)
       \ + globpath(s:root, 'crates/emela-fmt/test_data/*.emel', 0, 1)
 for s:file in s:files
   call s:Open(s:file)

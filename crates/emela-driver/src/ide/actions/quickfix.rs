@@ -30,7 +30,7 @@ pub(super) fn quickfixes(
     range: Option<TextRange>,
 ) -> Vec<CodeAction> {
     let text = analysis.sources[file].text();
-    let tree = emela_syntax::parse(text).tree();
+    let tree = emela_syntax::parse_file(analysis.sources[file].path(), text).tree();
     let local_fns = OnceCell::new();
     let mut actions = Vec::new();
     for diagnostic in &analysis.diagnostics {
@@ -129,7 +129,8 @@ pub(super) fn quickfixes(
         if matches!(
             diagnostic.code,
             Some(code::UNDEFINED_NAME | code::UNDEFINED_MEMBER)
-        ) && let Some(name) = nearby_name(program, analysis, file, span.range)
+        ) && !in_markup_text(tree.syntax(), span.range)
+            && let Some(name) = nearby_name(program, analysis, file, span.range, tree.syntax())
         {
             // The name of a punned argument is also its label. A label that the callee has stays;
             // for one that it does not have (E3103), the name is what is misspelled.
@@ -137,15 +138,26 @@ pub(super) fn quickfixes(
                 .diagnostics
                 .iter()
                 .any(|d| d.code == Some(code::UNKNOWN_LABEL) && d.location == diagnostic.location);
-            let colon = punned_colon(tree.syntax(), span.range).filter(|_| label);
-            let (new, edit) = match colon {
-                Some(colon) => (
+            let end = TextRange::empty(span.range.end());
+            let (new, edits) = if !label {
+                (name.clone(), vec![(span.range, name)])
+            } else if let Some(colon) = punned_colon(tree.syntax(), span.range) {
+                (
                     format!("{}: {name}", &text[span.range]),
-                    (TextRange::empty(colon.end()), format!(" {name}")),
-                ),
-                None => (name.clone(), (span.range, name)),
+                    vec![(TextRange::empty(colon.end()), format!(" {name}"))],
+                )
+            } else if is_punned_attribute(tree.syntax(), span.range) {
+                (
+                    format!("{}={{{name}}}", &text[span.range]),
+                    vec![(end, format!("={{{name}}}"))],
+                )
+            } else {
+                let close = closing_tag_name(tree.syntax(), span.range);
+                let ranges = std::iter::once(span.range).chain(close);
+                let edits = ranges.map(|range| (range, name.clone())).collect();
+                (name, edits)
             };
-            actions.push(fix(format!("Replace with `{new}`"), diagnostic, vec![edit]));
+            actions.push(fix(format!("Replace with `{new}`"), diagnostic, edits));
         }
     }
     actions
@@ -691,14 +703,21 @@ fn nearby_name(
     analysis: &Analysis,
     file: FileId,
     range: TextRange,
+    root: &SyntaxNode,
 ) -> Option<String> {
     use crate::ide::complete::CompletionKind;
 
     let text = analysis.sources[file].text();
     let name = &text[range];
     let uppercase = name.chars().next()?.is_uppercase();
+    // In an opening tag only the names of attributes are offered, but this one is a variable too:
+    // one in scope at the element.
+    let at = markup_name(root, range)
+        .filter(|n| n.kind() == SyntaxKind::MARKUP_ATTR)
+        .and_then(|attribute| attribute.parent())
+        .map_or(range.start(), |element| element.text_range().start());
     let candidates: Vec<smol_str::SmolStr> =
-        crate::ide::complete::complete(program, analysis, file, range.start())
+        crate::ide::complete::complete(program, analysis, file, at)
             .into_iter()
             .filter(|c| !matches!(c.kind, CompletionKind::Keyword | CompletionKind::Label))
             .filter(|c| {
@@ -726,6 +745,45 @@ fn punned_colon(root: &SyntaxNode, range: TextRange) -> Option<TextRange> {
         .children_with_tokens()
         .find(|e| e.kind() == SyntaxKind::COLON)
         .map(|colon| colon.text_range())
+}
+
+/// Whether `range` is text in markup, or a `<>`: what is undefined there is the fn that the markup
+/// calls without writing its name (`[fn.markup]`), and not what is written.
+fn in_markup_text(root: &SyntaxNode, range: TextRange) -> bool {
+    use SyntaxKind::{MARKUP_FRAGMENT, MARKUP_L_ANGLE, MARKUP_TEXT, MARKUP_TEXT_RUN};
+    let kind = root.covering_element(range).kind();
+    matches!(
+        kind,
+        MARKUP_TEXT | MARKUP_TEXT_RUN | MARKUP_FRAGMENT | MARKUP_L_ANGLE
+    )
+}
+
+/// The name in markup at `range`, and the node it names.
+fn markup_name(root: &SyntaxNode, range: TextRange) -> Option<SyntaxNode> {
+    let name = root.covering_element(range).into_token()?;
+    (name.kind() == SyntaxKind::MARKUP_NAME).then(|| name.parent())?
+}
+
+/// Whether `range` is the name of an attribute without a value, `count` for `count={count}`.
+fn is_punned_attribute(root: &SyntaxNode, range: TextRange) -> bool {
+    markup_name(root, range).is_some_and(|n| {
+        n.kind() == SyntaxKind::MARKUP_ATTR
+            && !(n.children_with_tokens()).any(|e| e.kind() == SyntaxKind::EQ)
+    })
+}
+
+/// The name in the closing tag of the element whose tag is at `range`, if it is the same.
+fn closing_tag_name(root: &SyntaxNode, range: TextRange) -> Option<TextRange> {
+    let element = markup_name(root, range).filter(|n| n.kind() == SyntaxKind::MARKUP_ELEMENT)?;
+    let name = |node: &SyntaxNode| {
+        (node.children_with_tokens())
+            .filter_map(|e| e.into_token())
+            .find(|t| t.kind() == SyntaxKind::MARKUP_NAME)
+    };
+    let close = (element.children()).find(|n| n.kind() == SyntaxKind::MARKUP_CLOSE)?;
+    let close =
+        name(&close).filter(|c| Some(c.text()) == name(&element).as_ref().map(|t| t.text()));
+    close.map(|c| c.text_range())
 }
 
 fn touches(target: TextRange, range: TextRange) -> bool {
@@ -785,9 +843,9 @@ fn missing_arms(
             ))
         })
         .collect::<Option<Vec<_>>>()
-        .unwrap_or_else(|| vec!["_ -> todo()".to_owned()]);
+        .unwrap_or_default();
     // Witnesses are examples, not necessarily an exhaustive list (spec 6.5).
-    if missing.len() >= emela_types::WITNESS_LIMIT {
+    if arms.is_empty() || missing.len() >= emela_types::WITNESS_LIMIT {
         arms.push("_ -> todo()".to_owned());
     }
     Some((

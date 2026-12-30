@@ -8,6 +8,7 @@
 
 mod exprs;
 mod items;
+mod markup;
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -34,6 +35,19 @@ pub(crate) struct Printer {
     at_break: bool,
 }
 
+/// A newline, and `line` from column 0, whatever the current indentation is. `pretty` takes the
+/// indentation after a newline from the next piece, so the newline and the line's contents are
+/// un-nested together. An empty line still needs a piece right after the newline, hence the
+/// zero-width marker.
+fn from_column_0(line: Doc) -> Doc {
+    RcDoc::nesting(move |indent| {
+        RcDoc::hardline()
+            .append(RcDoc::column(|_| RcDoc::nil()))
+            .append(line.clone())
+            .nest(-(indent as isize))
+    })
+}
+
 impl Printer {
     pub(crate) fn new(root: &SyntaxNode, width: usize) -> Self {
         Printer {
@@ -55,25 +69,22 @@ impl Printer {
     }
 
     /// A piece of a multiline string `"""`. The text is printed as is, without adding
-    /// indentation after its newlines, because the indentation is part of the value.
+    /// indentation after its newlines, because the indentation is part of the value. A CR that is
+    /// not in a CR LF is part of the value too.
     pub(crate) fn raw_tok(&mut self, token: &SyntaxToken) -> Doc {
         let mut doc = RcDoc::nil();
-        for (i, line) in token.text().split('\n').enumerate() {
-            let line = text(line.strip_suffix('\r').unwrap_or(line));
+        let mut lines = token.text().split('\n').enumerate().peekable();
+        while let Some((i, line)) = lines.next() {
+            // The last line has no LF after it, so its CR is not in a CR LF.
+            let line = match lines.peek() {
+                Some(_) => text(line.strip_suffix('\r').unwrap_or(line)),
+                None => text(line),
+            };
             if i == 0 {
                 doc = doc.append(line);
                 continue;
             }
-            // Cancel the current indentation and write from column 0. `pretty` takes the
-            // indentation after a newline from the next piece, so the newline and the line's
-            // contents are un-nested together. An empty line still needs a piece right after the
-            // newline, hence the zero-width marker.
-            doc = doc.append(RcDoc::nesting(move |indent| {
-                RcDoc::hardline()
-                    .append(RcDoc::column(|_| RcDoc::nil()))
-                    .append(line.clone())
-                    .nest(-(indent as isize))
-            }));
+            doc = doc.append(from_column_0(line));
         }
         self.tok_as(token, doc)
     }
@@ -446,6 +457,8 @@ impl Printer {
             MATCH_ARM_LIST => self.arm_list(node),
             WITH_EXPR => self.with_expr(node),
             LAMBDA_EXPR => self.lambda(node),
+            MARKUP_ELEMENT | MARKUP_FRAGMENT => self.markup(node),
+            MARKUP_HOLE => self.markup_hole(node),
             _ => self.verbatim(node),
         }
     }

@@ -25,9 +25,9 @@
 //! - Shaped is `Ref(name)` if `name` is in `visiting`, and otherwise a Record or Variants whose
 //!   fields are read with `name` added to `visiting`: what `Std.Shape.visit` gives.
 
-use emela_resolve::hir::{DefId, DefKind, DefModule, Fields, Item};
+use emela_resolve::hir::{DefId, DefKind, Fields, Item};
 use emela_types::Ty;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 
 use super::Lowerer;
 use crate::ir::{Arm, BinOp, Callee, CtorRef, Expr, FnId, Lit, Local, OpTy, Pat, Type, TypeId};
@@ -35,13 +35,9 @@ use crate::ir::{Arm, BinOp, Callee, CtorRef, Expr, FnId, Lit, Local, OpTy, Pat, 
 const DYNAMIC: &str = "Std.Dynamic";
 const SHAPE: &str = "Std.Shape";
 
-/// The definitions of `Std.Dynamic` and `Std.Shape` that derived impls use, and the names of the IR
-/// functions, each gathered once instead of by a scan per use.
+/// The names of the IR functions, gathered once instead of by a scan per derived impl.
 #[derive(Default)]
-pub(super) struct Lookups {
-    /// `(module, name, kind)` → definition, for the modules [`DYNAMIC`] and [`SHAPE`]. `None`
-    /// until first used.
-    defs: Option<FxHashMap<(&'static str, String, DefKind), DefId>>,
+pub(super) struct Names {
     /// The names of `Module::functions[..named]`.
     names: FxHashSet<String>,
     named: usize,
@@ -256,7 +252,7 @@ impl Lowerer<'_> {
         let field_ty = self.module.intern(Type::Enum(option, vec![dynamic]));
         let pair = self.module.tuple(vec![TypeId::STRING, field_ty]);
         let to_field = self
-            .std_def(DYNAMIC, "to_field", DefKind::TraitFn)
+            .bundled_def(DYNAMIC, "to_field", DefKind::TraitFn)
             .expect("`Std.Dynamic.Encode.to_field`, which derived impls call, is missing");
         self.match_ctors(d, x, |cx, c, xs| {
             let contents = if c.named {
@@ -751,7 +747,7 @@ impl Lowerer<'_> {
         args: Vec<Expr>,
     ) -> Expr {
         let def = self
-            .std_def(module, name, DefKind::Fn)
+            .bundled_def(module, name, DefKind::Fn)
             .unwrap_or_else(|| panic!("`{module}.{name}`, which derived impls call, is missing"));
         self.derived_call(def, ty_args, args)
     }
@@ -773,43 +769,10 @@ impl Lowerer<'_> {
     /// The type `name` of the std module `module` with the type arguments `args`.
     fn std_type(&mut self, module: &'static str, name: &str, args: Vec<TypeId>) -> TypeId {
         let id = self
-            .std_def(module, name, DefKind::Type)
-            .or_else(|| self.std_def(module, name, DefKind::Enum))
-            .or_else(|| self.std_def(module, name, DefKind::Error))
-            .and_then(|def| self.enums.get(def).copied())
+            .bundled_type(module, name)
+            .map(|(_, id)| id)
             .unwrap_or_else(|| panic!("`{module}.{name}`, which derived impls use, is missing"));
         self.module.intern(Type::Enum(id, args))
-    }
-
-    /// The definition `name` of kind `kind` in the bundled module `module` ([`DYNAMIC`],
-    /// [`SHAPE`] or `Std.Generator`).
-    pub(super) fn std_def(
-        &mut self,
-        module: &'static str,
-        name: &str,
-        kind: DefKind,
-    ) -> Option<DefId> {
-        let hir = self.hir;
-        let defs = self.derive_std.defs.get_or_insert_with(|| {
-            let mut defs = FxHashMap::default();
-            for (def, d) in hir.defs.iter() {
-                let DefModule::Source(m) = d.module else {
-                    continue;
-                };
-                let Some(items) = hir.modules.get(m).filter(|items| items.is_core) else {
-                    continue;
-                };
-                let module = [DYNAMIC, SHAPE, super::generator::GENERATOR]
-                    .into_iter()
-                    .find(|&std| items.name.to_string() == std);
-                if let Some(module) = module {
-                    defs.entry((module, d.name.to_string(), d.kind))
-                        .or_insert(def);
-                }
-            }
-            defs
-        });
-        defs.get(&(module, name.to_owned(), kind)).copied()
     }
 }
 

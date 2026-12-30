@@ -1,4 +1,4 @@
-//! Emits `assert` (spec 13.2).
+//! Emits `assert` (`[test.assert]`).
 //!
 //! For a comparison, each side is evaluated once into a temporary. Only when the comparison is
 //! false are both sides turned into strings with their show functions and a defect thrown with

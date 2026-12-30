@@ -240,11 +240,11 @@ impl<'a> Lowerer<'a> {
                     return target;
                 }
                 let data = &hir.defs[def];
-                let module = match &data.module {
-                    DefModule::Source(m) => self.modules[*m].name.to_string(),
-                    _ => String::new(),
+                let module = match data.module {
+                    DefModule::Source(m) => self.module_names[m].as_str(),
+                    _ => "",
                 };
-                let Some(op) = Builtin::lookup_intrinsic(&module, &data.name) else {
+                let Some(op) = Builtin::lookup_intrinsic(module, &data.name) else {
                     return Err(self.unsupported(&format!("{module}.{}", data.name), span));
                 };
                 let ty_args = match self.types.type_args.get(callee) {

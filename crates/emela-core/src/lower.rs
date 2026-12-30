@@ -39,6 +39,7 @@ use crate::opt::{CoreFn, CoreFns, suspension, unmade};
 
 mod builtin_handler;
 mod builtin_impls;
+mod bundled;
 mod call;
 mod derive_std;
 mod expr;
@@ -57,6 +58,7 @@ mod traits;
 mod types;
 mod with;
 
+use bundled::Bundled;
 use fiber::{OnFailure, RuntimeCall, StartCall, TaskItem};
 use local_fn::Lifted;
 use suspend::Specialization;
@@ -179,11 +181,19 @@ pub fn lower_with(
     roots: Roots,
     optimize: bool,
 ) -> Result<Lowered, Vec<LowerError>> {
+    assert!(
+        input.types.has_core,
+        "lowering reads the types of the expressions in the bundled core"
+    );
     let hir = input.hir;
+    let modules = input.modules.iter();
+    let module_names = modules.map(|(id, m)| (id, m.name.to_string())).collect();
     let mut cx = Lowerer {
         hir,
         types: input.types,
         modules: input.modules,
+        module_names: &module_names,
+        bundled: Bundled::new(hir, input.modules, &module_names),
         sources: &input.sources,
         entry: input.entry,
         tests: &input.tests,
@@ -221,7 +231,7 @@ pub fn lower_with(
         fn_name: String::new(),
         fn_origin: None,
         line_starts: ArenaMap::default(),
-        derive_std: derive_std::Lookups::default(),
+        derive_std: derive_std::Names::default(),
         core_fns: FxHashMap::default(),
     };
     if roots == Roots::Exported {
@@ -351,6 +361,10 @@ pub fn lower_with(
             &mut mono.module,
             &core_fns,
             crate::opt::Options::default(),
+            match roots {
+                Roots::Tests => crate::opt::ceval::TEST_FUEL,
+                _ => crate::opt::ceval::FUEL,
+            },
         ));
     }
     let tests = match roots {
@@ -417,6 +431,10 @@ struct Lowerer<'a> {
     hir: &'a Program,
     types: &'a ProgramTypes,
     modules: &'a ModuleMap,
+    /// The names of the modules (`Std.Task`).
+    module_names: &'a ArenaMap<ModuleId, String>,
+    /// The definitions of the bundled modules by name (`lower/bundled.rs`).
+    bundled: Bundled<'a>,
     sources: &'a ArenaMap<ModuleId, &'a str>,
     entry: Option<ModuleId>,
     tests: &'a [DefId],
@@ -500,8 +518,8 @@ struct Lowerer<'a> {
     fn_origin: Option<Arc<Origin>>,
     /// The offsets of the line starts of the modules that [`Lowerer::source_line`] has read.
     line_starts: ArenaMap<ModuleId, Vec<usize>>,
-    /// What the derived impls of std traits look up, once (`derive_std.rs`).
-    derive_std: derive_std::Lookups,
+    /// The names that the derived impls of std traits cannot take (`derive_std.rs`).
+    derive_std: derive_std::Names,
     /// The bundled core functions a Core IR pass recognises by identity (`opt::CoreFn`), by IR
     /// function. [`Lowerer::fn_id`] records every copy, `$suspend` ones too. Passed to
     /// [`crate::opt::run`]; not stored in the module, which monomorphization rebuilds.
@@ -1282,9 +1300,8 @@ impl<'a> Lowerer<'a> {
         if !self.modules.is_core(module) {
             return None;
         }
-        let module = self.modules[module].name.to_string();
         let name = self.hir.defs[def].name.as_str();
-        match (module.as_str(), name) {
+        match (self.module_names[module].as_str(), name) {
             ("Option", "or") => Some(CoreFn::OptionOr),
             ("List", "fold") => Some(CoreFn::ListFold),
             ("List", "map") => Some(CoreFn::ListMap),
@@ -1348,7 +1365,7 @@ impl<'a> Lowerer<'a> {
         };
         match &data.module {
             DefModule::Source(m) if Some(*m) == self.entry => name,
-            DefModule::Source(m) => format!("{}.{name}", self.modules[*m].name),
+            DefModule::Source(m) => format!("{}.{name}", self.module_names[*m]),
             DefModule::Prelude => name,
             DefModule::Builtin(m) => format!("{m}.{name}"),
         }
@@ -1361,7 +1378,7 @@ impl<'a> Lowerer<'a> {
         // `User: Show.show`.
         let name = match self.hir.defs[def].module {
             DefModule::Source(m) if Some(m) == self.entry => {
-                format!("{}.{name}", self.modules[m].name)
+                format!("{}.{name}", self.module_names[m])
             }
             _ => name,
         };

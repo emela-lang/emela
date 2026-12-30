@@ -798,6 +798,39 @@ fn main() {
     }
 }
 
+/// `Cause.to_string` calls the `show` of the error, which may panic and may not finish. The kind of a
+/// cause is a field of it.
+#[test]
+fn showing_a_cause_may_defect_and_diverge() {
+    let m = module(
+        "\
+import Std.Cause
+import Std.Cause.{Cause, CauseKind, Fail}
+import Std.Exit
+import Std.Exit.{Failure, Success}
+
+error Bad derive Show
+
+fn render(cause: Cause[Bad]) -> String { Cause.to_string(cause) }
+fn kind(cause: Cause[Bad]) -> CauseKind { Cause.kind(cause) }
+
+fn main() {
+  Exit.attempt(|| if True { fail Bad }) match {
+    Success(_) -> ()
+    Failure(cause) -> {
+      dbg((render(cause), kind(cause) == Fail))
+      ()
+    }
+  }
+}
+",
+    );
+    let render = summary(&m, "render");
+    assert!(render.may_defect && render.may_diverge, "{render:?}");
+    let kind = summary(&m, "kind");
+    assert!(!kind.may_defect && !kind.may_diverge, "{kind:?}");
+}
+
 // ---------------------------------------------------------------------------------------------
 // The module map
 // ---------------------------------------------------------------------------------------------
@@ -876,4 +909,36 @@ fn main() {
         summary(&loud, "h").may_use_effect,
         "h inherits g's stderr write"
     );
+}
+
+/// A cycle is known to diverge before any body is visited. Later changes
+/// must still reach earlier callers, including a caller outside the cycle.
+#[test]
+fn a_late_defect_propagates_through_a_cycle() {
+    let m = module(
+        "\
+fn outer(x: Int) -> Int { first(x) }
+
+fn first(x: Int) -> Int {
+  if x == 0 { 0 } else { second(x - 1) }
+}
+
+fn second(x: Int) -> Int {
+  if x == 0 { divide(x) } else { first(x - 1) }
+}
+
+fn divide(x: Int) -> Int { 1 / x }
+
+fn main() { dbg(outer(2)) }
+",
+    );
+    let summaries = effect::of_module(&m);
+    for name in ["outer", "first", "second"] {
+        assert_eq!(
+            summaries[&function(&m, name)],
+            only(false, false, false, true, true),
+            "{name}"
+        );
+    }
+    assert!(!summaries[&function(&m, "divide")].may_diverge);
 }

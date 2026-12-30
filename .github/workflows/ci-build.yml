@@ -63,6 +63,14 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 2
+      # release-plz updates CHANGELOG.md before the README is edited. Run the existing
+      # std-only tests before building the workspace. They still run in the full suite.
+      - name: Check the release in the README
+        if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-plz-')
+        run: |
+          CARGO_MANIFEST_DIR="$PWD/crates/emela-cli" rustc --edition=2024 --test \
+            crates/emela-cli/tests/readme.rs -o "$RUNNER_TEMP/readme-tests"
+          "$RUNNER_TEMP/readme-tests"
       # Every test job waits for this one, so ci.yml starts it at once, not after its job `changes`:
       # a job waits several seconds for a runner, and the two waits would add up. It looks at the
       # change itself, as that job does, and does nothing more when no test needs the build.

@@ -59,6 +59,50 @@ fn highlights_respect_binding_identity_and_file() {
     );
 }
 
+/// The name of a built-in handler and its effect is the handler where an item opens it
+/// (`[module.resolution]`): at an item of a `with` or a layer, and with parentheses in a named item
+/// and on the right of `by`.
+#[test]
+fn definition_of_a_handler_with_the_name_of_its_effect() {
+    let text = "\
+import Std.State.{State}
+
+effect Hits of State[Int]
+
+layer Kept { State(0) }
+
+fn main() {
+  with State(1) {
+    with Hits by State[Int] { (use Hits).get() }
+    with same = State[Int] { same.get() }
+  }
+  with x = State(2) { x.get() }
+  with Hits by State(3) { (use Hits).get() }
+}
+";
+    let (analysis, program) = checked(&[("/app/Pome.toml", ""), ("/app/src/main.emel", text)]);
+    assert!(!analysis.has_errors());
+    let file = analysis
+        .sources
+        .file_id(Path::new("/app/src/main.emel"))
+        .unwrap();
+    for (needle, declared) in [
+        ("State[Int]\n\nlayer", "pub effect "),
+        ("State(0)", "pub handler "),
+        ("State(1)", "pub handler "),
+        ("State[Int] { (use", "pub effect "),
+        ("State[Int] { same", "pub effect "),
+        ("State(2)", "pub handler "),
+        ("State(3)", "pub handler "),
+    ] {
+        let target = Typecheck::definition(&program, &analysis, file, at(text, needle)).unwrap();
+        assert_eq!(spelling(&analysis, &target), "State");
+        let source = analysis.sources[target.file].text();
+        let before = &source[..usize::from(target.range.start())];
+        assert!(before.ends_with(declared), "{needle}: {before}");
+    }
+}
+
 #[test]
 fn nominal_types_and_trait_implementations_survive_errors() {
     let text = "import Data.{Boxed, Choice, One, Speak}\nfn use_it(item: Boxed, choice: Choice) {\n  copy = item\n  copy\n  choice\n}\nfn broken() -> Int { missing }\nfn call(item: Boxed) { Speak.speak(item) }\n";
@@ -169,7 +213,7 @@ fn workspace_symbols_exclude_dependencies_and_core() {
 #[test]
 fn folds_bodies_records_imports_and_comments_without_checking() {
     let text = "import First\nimport Second\n\n# first\n## second\ntype User(\n  id: Int,\n  name: String,\n)\nenum Choice {\n  One\n  Two\n}\nfn broken() {\n  missing match {\n    _ -> {\n      unknown\n    }\n  }\n}\nfn unfinished(\n";
-    let folds = folding_ranges(text);
+    let folds = folding_ranges(Path::new("main.emel"), text);
     assert_eq!(
         folds.iter().filter(|f| f.kind == FoldKind::Imports).count(),
         1
@@ -185,8 +229,35 @@ fn folds_bodies_records_imports_and_comments_without_checking() {
         .collect();
     assert_eq!(regions.len(), 5, "{regions:?}");
     assert!(regions.iter().any(|r| r.starts_with("(\n  id:")));
-    assert!(folding_ranges("# one\n\n# two\nfn empty() {}\n").is_empty());
-    assert!(folding_ranges("const TEXT = \"# not a comment\"\n").is_empty());
+    assert!(folding_ranges(Path::new("main.emel"), "# one\n\n# two\nfn empty() {}\n").is_empty());
+    assert!(
+        folding_ranges(Path::new("main.emel"), "const TEXT = \"# not a comment\"\n").is_empty()
+    );
+}
+
+/// A `.emelx` is read with markup (experimental `markup`): `#` in the text of markup is a
+/// character, not a comment, so the lines below fold as the element, not as comments, and the
+/// symbols after the markup are found.
+#[test]
+fn emelx_text_is_not_a_comment() {
+    let text = "fn view() {\n  <p>\n    # one\n    # two\n  </p>\n}\n\nfn after() {}\n";
+    let folds = folding_ranges(Path::new("view.emelx"), text);
+    assert_eq!(
+        folds.iter().filter(|f| f.kind == FoldKind::Comment).count(),
+        0,
+        "{folds:?}"
+    );
+    let plain = folding_ranges(Path::new("view.emel"), text);
+    assert_eq!(
+        plain.iter().filter(|f| f.kind == FoldKind::Comment).count(),
+        1,
+        "{plain:?}"
+    );
+    let symbols = emela_driver::document_symbols(Path::new("view.emelx"), text);
+    assert_eq!(
+        symbols.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+        ["view", "after"]
+    );
 }
 
 #[test]
@@ -197,7 +268,7 @@ fn selections_are_strictly_nested_and_handle_empty_or_broken_files() {
         TextSize::of(text),
         at(text, "# comment"),
     ];
-    let chains = selection_ranges(text, &offsets);
+    let chains = selection_ranges(Path::new("main.emel"), text, &offsets);
     assert_eq!(chains.len(), offsets.len());
     for (chain, offset) in chains.iter().zip(offsets) {
         assert!(!chain.is_empty());
@@ -210,8 +281,46 @@ fn selections_are_strictly_nested_and_handle_empty_or_broken_files() {
         assert_eq!(chain.last(), Some(&TextRange::up_to(TextSize::of(text))));
     }
     assert_eq!(
-        selection_ranges("", &[0.into()]),
+        selection_ranges(Path::new("main.emel"), "", &[0.into()]),
         [vec![TextRange::empty(0.into())]]
+    );
+}
+
+#[test]
+fn inlay_hints_use_the_enclosing_generic_function_even_in_a_partial_range() {
+    let text = "fn first[A](x: A) {
+  y = x
+  y
+}
+
+type Mark(value: Int)
+
+fn second[B](x: B) {
+  fn inner(z: B) { z }
+  y = inner(x)
+  y
+}
+";
+    let (analysis, program) = checked(&[("/app/Pome.toml", ""), ("/app/src/main.emel", text)]);
+    let file = analysis
+        .sources
+        .file_id(Path::new("/app/src/main.emel"))
+        .unwrap();
+    let hints = |range| {
+        Typecheck::inlay_hints(&program, &analysis, file, range)
+            .into_iter()
+            .map(|h| (h.offset, h.label))
+            .collect::<Vec<_>>()
+    };
+    let start = at(text, " { z }");
+    let end = at(text, " = inner(x)");
+    assert_eq!(
+        hints(TextRange::new(start, end)),
+        [(start, "-> B".to_owned()), (end, ": B".to_owned())]
+    );
+    assert_eq!(
+        hints(TextRange::empty(at(text, " = x"))),
+        [(at(text, " = x"), ": A".to_owned())]
     );
 }
 
@@ -222,7 +331,11 @@ fn selections_at_the_end_of_a_line_start_from_its_last_token() {
     for newline in ["\n", "\r\n"] {
         let text = "fn f() {\n  x = foo\n  x # c\n}\n".replace('\n', newline);
         let end_of = |needle: &str| at(&text, needle) + TextSize::of(needle);
-        let chains = selection_ranges(&text, &[end_of("foo"), end_of("}"), end_of("f() {")]);
+        let chains = selection_ranges(
+            Path::new("main.emel"),
+            &text,
+            &[end_of("foo"), end_of("}"), end_of("f() {")],
+        );
         let found: Vec<Vec<&str>> = chains
             .iter()
             .map(|chain| chain.iter().take(2).map(|r| &text[*r]).collect())
@@ -233,7 +346,7 @@ fn selections_at_the_end_of_a_line_start_from_its_last_token() {
             [vec!["foo", "x = foo"], vec!["}", body], vec!["{", body],]
         );
         // Between two of whitespace, a newline and a comment, the one on the right.
-        let chains = selection_ranges(&text, &[end_of("# c")]);
+        let chains = selection_ranges(Path::new("main.emel"), &text, &[end_of("# c")]);
         assert_eq!(&text[chains[0][0]], newline);
     }
 }
@@ -477,7 +590,7 @@ fn local_fns_in_ide_queries() {
         assert!(shown.contains("Counts up."), "{shown}");
     }
 
-    let symbols = emela_driver::document_symbols(text);
+    let symbols = emela_driver::document_symbols(Path::new("main.emel"), text);
     let main = &symbols[0];
     assert_eq!(main.name, "main");
     let children: Vec<&str> = main.children.iter().map(|c| c.name.as_str()).collect();
@@ -832,5 +945,160 @@ fn capabilities_of_fields_are_named_in_handler_bodies() {
                 .contents,
             format!("```emela\n{shown}\n```")
         );
+    }
+}
+
+/// `[lsp.navigation]`: the tags of an element are references of the fn, and the name of an attribute
+/// is one of the parameter. What markup implies (`text`, `children`) is no reference. An attribute
+/// without a value names a variable too, and is written out when one of the two is renamed.
+#[test]
+fn markup_in_ide_queries() {
+    let html = "\
+pub fn text(s: String) -> String { s }
+
+pub fn box(size: fn() -> Int, children: List[fn() -> String]) -> String { \"#{size()}\" }
+";
+    let main = "\
+import Html.{box, text}
+
+fn page(size: Int) -> String {
+  <box size>
+    in #{size}
+    <box size={size + 1}></box>
+  </box>
+}
+
+fn main() {}
+";
+    let (analysis, program) = checked(&[
+        ("/app/Pome.toml", "[experimental]\nmarkup = true\n"),
+        ("/app/src/html.emel", html),
+        ("/app/src/main.emelx", main),
+    ]);
+    let file = |name: &str| {
+        let (_, data) = (analysis.modules.iter())
+            .find(|(_, m)| m.file.ends_with(name))
+            .unwrap();
+        analysis.sources.file_id(&data.file).unwrap()
+    };
+    let (html_file, main_file) = (file("html.emel"), file("main.emelx"));
+    // (needle, how far into it) in `main`.
+    let place = |needle: &str, skip: u32| at(main, needle) + TextSize::new(skip);
+    let define = |offset| {
+        let to = Typecheck::definition(&program, &analysis, main_file, offset).unwrap();
+        (to.file, to.range.start())
+    };
+    let fn_box = (html_file, at(html, "box"));
+    let param_size = (html_file, at(html, "size"));
+    assert_eq!(define(place("<box size>", 1)), fn_box);
+    assert_eq!(define(place("</box>\n}", 2)), fn_box);
+    assert_eq!(define(place("size={", 0)), param_size);
+    assert_eq!(define(place("<box size>", 5)), param_size);
+    assert_eq!(
+        define(place("size + 1", 0)),
+        (main_file, at(main, "size: Int"))
+    );
+
+    let references = |file, offset| {
+        let found = Typecheck::references(&program, &analysis, file, offset, false);
+        let in_main = |t: &NavTarget| {
+            assert_eq!(
+                t.file,
+                if t.file == html_file {
+                    html_file
+                } else {
+                    main_file
+                }
+            );
+            (t.file == main_file).then(|| u32::from(t.range.start()))
+        };
+        found.iter().filter_map(in_main).collect::<Vec<_>>()
+    };
+    let start = |needle: &str, skip: u32| u32::from(place(needle, skip));
+    assert_eq!(
+        references(html_file, at(html, "box")),
+        [
+            start("{box, text}", 1),
+            start("<box size>", 1),
+            start("<box size={", 1),
+            start("</box>", 2),
+            start("</box>\n}", 2),
+        ]
+    );
+    assert_eq!(
+        references(html_file, at(html, "size")),
+        [start("<box size>", 5), start("size={", 0)]
+    );
+    assert_eq!(references(html_file, at(html, "text")), [start("text}", 0)]);
+
+    let renamed = |file, offset, to: &str| {
+        let edits = Typecheck::rename(&program, &analysis, file, offset, to).unwrap();
+        let mut out = main.to_owned();
+        for (target, text) in edits.iter().rev().filter(|(t, _)| t.file == main_file) {
+            out.replace_range(std::ops::Range::<usize>::from(target.range), text);
+        }
+        out
+    };
+    assert_eq!(
+        renamed(html_file, at(html, "size"), "width"),
+        main.replace("<box size>", "<box width={size}>")
+            .replace("size={", "width={")
+    );
+    assert_eq!(
+        renamed(main_file, at(main, "size: Int"), "n"),
+        main.replace("size: Int", "n: Int")
+            .replace("<box size>", "<box size={n}>")
+            .replace("#{size}", "#{n}")
+            .replace("size + 1", "n + 1")
+    );
+    let tags = renamed(main_file, place("</box>\n}", 2), "frame");
+    assert_eq!(tags, main.replace("box", "frame"));
+}
+
+/// The same for a tag that names a local fn, and hover on the name of an attribute.
+#[test]
+fn a_local_fn_as_a_tag() {
+    let main = "\
+fn page() -> Int {
+  fn box(size: fn() -> Int) -> Int { size() }
+  size = 1
+  <box size />
+}
+
+fn main() {}
+";
+    let (analysis, program) = checked(&[
+        ("/app/Pome.toml", "[experimental]\nmarkup = true\n"),
+        ("/app/src/main.emelx", main),
+    ]);
+    let (_, data) = analysis
+        .modules
+        .iter()
+        .find(|(_, m)| m.file.ends_with("main.emelx"))
+        .unwrap();
+    let file = analysis.sources.file_id(&data.file).unwrap();
+    let renamed = |needle: &str, to: &str| {
+        let edits = Typecheck::rename(&program, &analysis, file, at(main, needle), to).unwrap();
+        let mut out = main.to_owned();
+        for (target, text) in edits.iter().rev() {
+            out.replace_range(std::ops::Range::<usize>::from(target.range), text);
+        }
+        out
+    };
+    assert_eq!(
+        renamed("size = 1", "n"),
+        main.replace("size = 1", "n = 1")
+            .replace("<box size", "<box size={n}")
+    );
+    assert_eq!(
+        renamed("size: fn", "width"),
+        main.replace("size: fn", "width: fn")
+            .replace("size()", "width()")
+            .replace("<box size", "<box width={size}")
+    );
+    for skip in [0, 2] {
+        let offset = at(main, "size />") + TextSize::new(skip);
+        let hover = Typecheck::hover(&program, &analysis, file, offset).unwrap();
+        assert_eq!(hover.contents, "```emela\nsize: fn() -> Int\n```");
     }
 }

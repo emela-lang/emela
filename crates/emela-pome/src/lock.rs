@@ -37,8 +37,8 @@ pub struct Locked {
     pub commit: String,
     pub hash: H1,
     pub manifest: H1,
-    /// The `.emel` files with `@external` (spec 4.7); empty for a Pome without them. Shown in
-    /// the lock so that a review sees when a new version reaches the host in more places.
+    /// The source files with `@external` (spec 4.7); empty for a Pome without them. Shown in the
+    /// lock so that a review sees when a new version reaches the host in more places.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub external: Vec<String>,
     /// Reached only through `[dev-dependencies]` (spec 4.7): `build` and `run` do not get it.
@@ -50,14 +50,17 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
-/// The `.emel` files of a tree with an `@external` annotation, sorted. An annotation is a line
+/// The source files of a tree with an `@external` annotation, sorted. An annotation is a line
 /// starting with `@external` (comments start with `#`, so they do not count). Files under `test/`
 /// are left out: a dependency's tests are never read (spec 13.1). Lines are scanned without
-/// parsing, so this crate does not depend on emela-syntax.
+/// parsing, so this crate does not depend on emela-syntax. So a line in the text of markup, in a
+/// `.emelx` file (experimental `markup`), counts too (`[pome.lock]`).
 pub fn external_files<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Vec<String> {
     let mut found: Vec<String> = files
         .into_iter()
-        .filter(|(path, _)| path.ends_with(".emel") && !path.starts_with("test/"))
+        .filter(|(path, _)| {
+            (path.ends_with(".emel") || path.ends_with(".emelx")) && !path.starts_with("test/")
+        })
         .filter(|(_, content)| {
             String::from_utf8_lossy(content)
                 .lines()
@@ -179,7 +182,7 @@ mod tests {
 
     #[test]
     fn lists_files_with_external() {
-        let files: [(&str, &[u8]); 5] = [
+        let files: [(&str, &[u8]); 6] = [
             (
                 "src/kv.emel",
                 b"pub effect Kv {}\n@external(js, \"./kv.mjs\", \"get\")\nfn get() -> Int\n",
@@ -191,11 +194,18 @@ mod tests {
             ("src/kv.mjs", b"@external\n"),
             ("src/b.emel", b"  @external\n  type T\n"),
             (
+                "src/view.emelx",
+                b"@external(js, \"./dom.mjs\", \"mount\")\nfn mount() -> ()\n",
+            ),
+            (
                 "test/fake.emel",
                 b"@external(js, \"./f.mjs\", \"f\")\nfn f() -> Int\n",
             ),
         ];
-        assert_eq!(external_files(files), ["src/b.emel", "src/kv.emel"]);
+        assert_eq!(
+            external_files(files),
+            ["src/b.emel", "src/kv.emel", "src/view.emelx"]
+        );
     }
 
     #[test]
