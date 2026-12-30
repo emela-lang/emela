@@ -874,14 +874,14 @@ Functions on sequences. A sequence is a function that takes a capability of Yiel
 |---|---|---|---|
 | `from_list` | `from_list[A](xs: List[A]) -> Seq[A, {}, {}]` | Emela | Yields the elements of `xs` in order |
 | `map` | `map[A, B, E, R](seq: Seq[A, E, R], f: fn(A) -> B fails {} uses {}) -> Seq[B, E, R]` | Emela | Yields `f(x)` for each element |
-| `filter` | `filter[A, E, R](seq: Seq[A, E, R], keep: fn(A) -> Bool fails {} uses {}) -> Seq[A, E, R]` | Emela | Yields the elements for which `keep` is True |
+| `filter` | `filter[A, E, R](seq: Seq[A, E, R], f: fn(A) -> Bool fails {} uses {}) -> Seq[A, E, R]` | Emela | Yields the elements for which `f` is True |
 | `take` | `take[A, E, R](seq: Seq[A, E, R], n: Int) -> Seq[A, E, R]` | Emela | Yields the first `n` elements, and then closes `seq`. When `n` is 0 or less, yields nothing and does not start `seq` |
-| `scan` | `scan[A, S, E, R](seq: Seq[A, E, R], init: S, f: fn(S, A) -> S fails {} uses {}) -> Seq[(S, A), E, R]` | Emela | Yields the accumulated value after each element, with the element (`(f(acc, x), x)`) |
+| `scan` | `scan[A, S, E, R](seq: Seq[A, E, R], from: S, f: fn(S, A) -> S fails {} uses {}) -> Seq[(S, A), E, R]` | Emela | Yields the accumulated value after each element, with the element (`(f(acc, x), x)`) |
 | `to_list` | `to_list[A, E, R](seq: Seq[A, E, R]) -> List[A] fails E uses { R }` | Emela | The elements in order |
-| `find` | `find[A, E, R](seq: Seq[A, E, R], matches: fn(A) -> Bool) -> Option[A] fails E uses { R }` | Emela | The first element for which `matches` is True. Closes `seq` there |
-| `fold` | `fold[A, S, E, R](seq: Seq[A, E, R], init: S, f: fn(S, A) -> S) -> S fails E uses { R }` | Emela | Folds from the front |
+| `find` | `find[A, E, R](seq: Seq[A, E, R], f: fn(A) -> Bool fails {} uses {}) -> Option[A] fails E uses { R }` | Emela | The first element for which `f` is True. Closes `seq` there |
+| `fold` | `fold[A, S, E, R](seq: Seq[A, E, R], from: S, f: fn(S, A) -> S fails {} uses {}) -> S fails E uses { R }` | Emela | Folds from the front |
 
-- The functions passed as `f`, `keep` and `matches` are pure. A transformation that uses effects is written as a `for` that yields.
+- The functions passed as `f` are pure. A transformation or a fold that uses effects is written with a `for` or with `next` of a generator (`[api.std.generator]`).
 
 ### Std.Http (`std/http.emel`, `std/http.mjs`) `[api.std.http]`
 
