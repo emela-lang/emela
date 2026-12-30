@@ -16,6 +16,8 @@ There are 29 reserved words, and none of them can be used as an identifier in an
 
 Experimental (`ensure`). `ensure` and `instead` are also reserved words, of the category Expressions. `ensure` starts an ensure statement, and `instead` comes before the block that gives the value of the block in place of its rest (`[fn.ensure]`). Without the feature, they are in `[kw.future]`.
 
+Experimental (`dyn-handler`). `provide` is also a reserved word, of the category Expressions (`[effect.dyn-handler]`). Without the feature, `provide` is an ordinary identifier.
+
 ## 3.2 Contextual keywords `[kw.contextual]`
 
 The following words act as keywords only in the positions shown. In any other position they are ordinary identifiers.
@@ -25,10 +27,11 @@ The following words act as keywords only in the positions shown. In any other po
 | `fails` | Function signatures and function types |
 | `uses` | Function signatures and function types |
 | `derive` | The end of a type, enum, or error declaration, and the body of a trait |
-| `init` `release` | The body of a handler |
+| `init` `release` | The body of a handler (and `release` inside `provide { ... }`, experimental `dyn-handler`, `[effect.dyn-handler]`) |
 | `of` | Label declarations (8.9) |
 | `by` | with items (8.9), and after the name of an fn in an impl or a handler (10.2, 8.4) |
 | `pure` | Before `fn` or `suspend fn` in a top-level fn declaration (`[ext.decl]`) |
+| `dyn` | Experimental (`dyn-handler`). Immediately before `handler` in a top-level `dyn handler` declaration, an effect member declaration, or a member implementation (`[effect.dyn-handler]`) |
 
 ## 3.3 Reserved for the future `[kw.future]`
 
@@ -61,3 +64,5 @@ An attribute has the form `@name(arguments)` and is placed immediately before a 
 | `@tag("name")` | Variants of enums | The tag of the variant in a derived Encode, Decode and Shaped, instead of the name of the variant |
 
 The argument of `@key` and `@tag` is one string literal. `@key` on anything but a field, `@tag` on anything but a variant, either of them twice on one field or variant, or any other argument is a compile error (E3310). The fields of an error declaration are fields of a type (7.1). Two fields of one type or of one variant with the same key, or two variants of one enum with the same tag, is a compile error (E3309). The attributes have no effect on code that is not derived: a field is still accessed and constructed by its name.
+
+Experimental (`dyn-handler`). `@intrinsic` MAY also be attached to a top-level `dyn handler` without a body in the bundled sources (`[effect.dyn-handler]`).
