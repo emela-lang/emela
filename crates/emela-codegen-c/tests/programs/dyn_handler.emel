@@ -1,0 +1,242 @@
+# experimental: dyn-handler
+# Dynamic handlers (`[effect.dyn-handler]`): the order of the setups, the operations and the
+# releases, which paths reach a `provide`, and how a value, a failure and a defect leave them.
+import Std.Exit
+import Std.Process.{EXIT_SUCCESS, ExitCode}
+
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+pure fn print(s: String) -> ()
+
+error Refused(port: Int) derive Show
+error Late derive Show
+
+effect ReadFile {
+  fn read(max: Int) -> String
+}
+
+effect WriteFile {
+  fn write(chunk: String) -> ()
+}
+
+effect Files {
+  handler Fixed: ReadFile
+  dyn handler Open(path: String, retries: Int) -> ReadFile + WriteFile fails Refused
+  dyn handler Scratch() -> ReadFile
+}
+
+effect Logger {
+  fn info(msg: String) -> ()
+}
+
+effect Audit of Logger
+
+effect Server {
+  fn accept() -> Int fails Late
+}
+
+handler Console: Logger {
+  fn info(msg) { print("log: #{msg}") }
+}
+
+## Parameters, setup, operations and release capture the same locals.
+dyn handler Tagged(tag: String) -> Logger {
+  print("open #{tag}")
+  prefix = "[#{tag}]"
+  provide {
+    fn info(msg) { print("#{prefix} #{msg}") }
+    release { print("close #{prefix}") }
+  }
+}
+
+## Each branch has its own `provide`, and one fails instead.
+dyn handler Listen(port: Int) -> Server fails Refused {
+  if port == 0 {
+    fail Refused(port:)
+  } else if port == 1 {
+    provide {
+      fn accept() { fail Late }
+      release { print("close failing") }
+    }
+  } else {
+    port % 2 match {
+      0 -> {
+        next = port * 10
+        provide { fn accept() { next } }
+      }
+      _ -> provide {
+        fn accept() { port }
+        release { print("close odd") }
+      }
+    }
+  }
+}
+
+## A handler of the setup is captured by the operations and closed after the `release`.
+dyn handler LoggedFiles(root: String) -> Files {
+  with log = Logger {
+    log.info("files at #{root}")
+    with inner = Tagged("inner") {
+      provide {
+        handler Fixed {
+          fn read(max) { "#{root}: #{max}" }
+        }
+        dyn handler Open(path, tries) {
+          log.info("open #{root}/#{path}")
+          _ = if path == "missing" { fail Refused(port: tries) } else { () }
+          full = "#{root}/#{path}"
+          provide {
+            fn read(max) { "#{full} #{max}" }
+            fn write(chunk) { inner.info("#{full} <- #{chunk}") }
+            release { log.info("close #{full}") }
+          }
+        }
+        dyn handler Scratch() {
+          provide { fn read(max) { "scratch #{max} in #{root}" } }
+        }
+        release { log.info("files closed") }
+      }
+    }
+  }
+}
+
+## A `dyn handler` member of a `handler`.
+handler PlainFiles: Files {
+  handler Fixed {
+    fn read(_) { "fixed" }
+  }
+  dyn handler Open(path, retries) {
+    ensure_open(path, retries)
+    provide {
+      fn read(_) { path }
+      fn write(_) { () }
+      release { print("plain close #{path}") }
+    }
+  }
+  dyn handler Scratch() {
+    print("scratch")
+    provide {
+      fn read(max) { "s#{max}" }
+      release { print("scratch closed") }
+    }
+  }
+}
+
+fn ensure_open(path: String, retries: Int) -> () fails Refused {
+  if path == "" { fail Refused(port: retries) } else { print("plain open #{path}") }
+}
+
+## Type parameters, and a value of the body whose type the handler does not know.
+effect Store[S] {
+  fn get() -> S
+}
+
+dyn handler Constant[S](value: S) -> Store[S] {
+  provide {
+    fn get() { value }
+    release { print("constant closed") }
+  }
+}
+
+## `self` as a capability.
+fn twice(log: use Logger, msg: String) -> () {
+  log.info(msg)
+  log.info(msg)
+}
+
+effect Pair {
+  fn both(msg: String) -> ()
+}
+
+dyn handler Selfish(mark: String) -> Pair + Logger {
+  provide {
+    fn info(msg) { print("#{mark}#{msg}") }
+    fn both(msg) { twice(self, msg) }
+    release { twice(self, "bye") }
+  }
+}
+
+layer Both(tag: String) {
+  Tagged(tag)
+  Listen(port: 4)
+}
+
+fn listen(port: Int) -> String {
+  with Tagged("a"), Listen(port:), log = Tagged("b") {
+    server <- Server
+    logger <- Logger
+    n = server.accept()
+    logger.info("accepted")
+    log.info("accepted")
+    "port #{n}"
+  } escape {
+    Refused(port:) -> "refused #{port}"
+    Late           -> "late"
+  }
+}
+
+fn copy(path: String) -> String fails Refused uses { Files } {
+  with src = Files.Open(path, retries: 2), Files.Fixed, s = Files.Scratch() {
+    fixed <- ReadFile
+    src.write(fixed.read(1))
+    "#{src.read(3)}, #{s.read(4)}"
+  }
+}
+
+fn files(path: String) -> String uses { Files } {
+  copy(path) escape { Refused(port:) -> "refused after #{port}" }
+}
+
+fn layered() -> String fails Refused {
+  with Both("layer") {
+    log <- Logger
+    server <- Server
+    log.info("layered")
+    "#{server.accept() escape { _ -> 0 }}"
+  }
+}
+
+@noinline
+fn boom() -> Int { panic("boom") }
+
+pub fn main() -> ExitCode {
+  print(listen(0))
+  print(listen(1))
+  print(listen(2))
+  print(listen(3))
+  with Console, LoggedFiles("/r") {
+    print(files("x"))
+    print(files("missing"))
+  }
+  with PlainFiles {
+    print(files("y"))
+    print(files(""))
+  }
+  with Constant(42) {
+    store <- Store[Int]
+    print("#{store.get() + 1}")
+  }
+  with Constant([1, 2]) {
+    store <- Store[List[Int]]
+    print("#{store.get().length()}")
+  }
+  with Selfish(">") {
+    pair <- Pair
+    log <- Logger
+    pair.both("m")
+    log.info("n")
+  }
+  print(layered() escape { Refused(..) -> "refused" })
+  with Audit by Tagged("audit") {
+    audit <- Audit
+    audit.info("x")
+  }
+  ended = Exit.attempt(|| with Tagged("defect") { boom() })
+  print(
+    ended match {
+      Exit.Success(_) -> "value"
+      Exit.Failure(_) -> "defect"
+    },
+  )
+  EXIT_SUCCESS
+}

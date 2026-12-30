@@ -906,3 +906,75 @@ fn markup_of_any_shape() {
     }
     assert_eq!(formatted, 1_000);
 }
+
+/// Experimental `dyn-handler` (`[fmt.block]`, `[fmt.decl]`): one space around `dyn` and before
+/// `->`, the parameters broken when the head does not fit, and the items of `provide` one per line
+/// unless they were on one.
+#[test]
+fn dyn_handler_を整形する() {
+    let src = r##"effect   Files {
+  handler   Fixed :Reader
+  suspend   dyn   handler Open( path:String )->Reader+Writer fails   IoError
+  dyn handler Scratch()->Reader
+}
+pub dyn   handler  LoggedFiles[S]( a:Int,b : S )->Files+Logger   fails   Boom|Other{
+  with log=Logger{
+    provide{
+      # comment
+      dyn handler Open( path ){
+        log.info("open")
+        provide{
+          fn read(max){sys_read(fd, max)}
+
+          release{ sys_close(fd) escape { _ -> () } }
+        }
+      }
+      handler Fixed{ fn read(){1} }
+    }
+  }
+}
+dyn handler VeryLongNameOfAHandler(first_parameter: String, second_parameter: Int) -> FirstEffect + SecondEffect fails FirstError { provide { fn read() { 1 } } }
+dyn handler One() -> Reader { provide { fn read() { 1 } } }
+dyn handler Two(n: Int) -> Reader { if n > 0 { provide { fn read() { 1 } } } else { provide { fn read() { 2 }
+ fn write() { 2 } } } }
+"##;
+    let formatted = r##"effect Files {
+  handler Fixed: Reader
+  suspend dyn handler Open(path: String) -> Reader + Writer fails IoError
+  dyn handler Scratch() -> Reader
+}
+pub dyn handler LoggedFiles[S](a: Int, b: S) -> Files + Logger fails Boom | Other {
+  with log = Logger {
+    provide {
+      # comment
+      dyn handler Open(path) {
+        log.info("open")
+        provide {
+          fn read(max) { sys_read(fd, max) }
+
+          release { sys_close(fd) escape { _ -> () } }
+        }
+      }
+      handler Fixed { fn read() { 1 } }
+    }
+  }
+}
+dyn handler VeryLongNameOfAHandler(
+  first_parameter: String,
+  second_parameter: Int,
+) -> FirstEffect + SecondEffect fails FirstError { provide { fn read() { 1 } } }
+dyn handler One() -> Reader { provide { fn read() { 1 } } }
+dyn handler Two(n: Int) -> Reader {
+  if n > 0 {
+    provide { fn read() { 1 } }
+  } else {
+    provide {
+      fn read() { 2 }
+      fn write() { 2 }
+    }
+  }
+}
+"##;
+    assert_eq!(format(src).unwrap(), formatted);
+    assert_eq!(format(formatted).unwrap(), formatted);
+}

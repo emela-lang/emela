@@ -167,12 +167,12 @@ fn reports_an_unknown_experimental_feature() {
     client.shutdown();
 }
 
-/// `[lsp.project]`, `[intro.experimental]`: the server checks postfix `!` and `?` and the ensure
-/// statement as the commands do: with the feature enabled in `[experimental]`, a program that uses
+/// `[lsp.project]`, `[intro.experimental]`: the server checks postfix `!` and `?`, the ensure
+/// statement and `dyn handler` as the commands do: with the feature enabled in `[experimental]`, a program that uses
 /// them has no diagnostics; without it, each is E1109.
 #[test]
 fn checks_with_the_experimental_features_of_the_project() {
-    let cases: [(&str, &str, &[&str]); 2] = [
+    let cases: [(&str, &str, &[&str]); 3] = [
         (
             "option-error-operators",
             "fn first(xs: List[Int]) -> Option[Int] {\n  { xs.get(0)! + 1 }?\n}\n",
@@ -182,6 +182,11 @@ fn checks_with_the_experimental_features_of_the_project() {
             "ensure",
             "fn first(xs: List[Int]) -> Int {\n  ensure [x, ..] = xs instead { 0 }\n  x\n}\n",
             &["E1109"],
+        ),
+        (
+            "dyn-handler",
+            "effect Reader {\n  fn read() -> Int\n}\n\ndyn handler One() -> Reader {\n  provide { fn read() { 1 } }\n}\n",
+            &["E1109", "E1109"],
         ),
     ];
     for (feature, program, without) in cases {

@@ -1,0 +1,142 @@
+# experimental: dyn-handler
+# Dynamic handlers that suspend, and groups of tasks around a `provide` (`[effect.dyn-handler]`):
+# the body of the `with` that opens the handler is the body of the group.
+import Std.Cause
+import Std.Clock.{Clock, SystemClock}
+import Std.Exit
+import Std.Exit.{Failure, Success}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Tasks}
+
+error Boom derive Show
+
+effect Mail {
+  fn send(msg: String) -> ()
+  suspend fn flush() -> Int
+}
+
+effect Stream {
+  suspend fn next() -> Int
+}
+
+effect Streams {
+  suspend dyn handler Slow(from: Int) -> Stream
+  dyn handler Quick(from: Int) -> Stream
+}
+
+fn say(s: String) -> () uses { Io } {
+  dbg(s)
+  ()
+}
+
+## The setup, an operation and the release wait.
+dyn handler Clocked(wall: use Clock) -> Streams {
+  wall.sleep(1)
+  say("streams open")
+  provide {
+    dyn handler Slow(from) {
+      wall.sleep(1)
+      say("slow open")
+      provide {
+        fn next() {
+          wall.sleep(1)
+          from + 1
+        }
+        release {
+          wall.sleep(1)
+          say("slow closed")
+        }
+      }
+    }
+    dyn handler Quick(from) {
+      say("quick open")
+      provide {
+        fn next() { from * 10 }
+        release { say("quick closed") }
+      }
+    }
+    release {
+      wall.sleep(1)
+      say("streams closed")
+    }
+  }
+}
+
+## A worker of the group takes what the operations put in the queue.
+dyn handler Worker(fails_at: Int) -> Mail {
+  with sent = Queue[String](capacity: 10), done = Queue[Int](capacity: 10), tasks = Tasks() {
+    tasks.start(|| {
+      loop go(n: 1) {
+        msg = sent.take() escape { QueueClosed -> "" }
+        say("worker #{n}: #{msg}")
+        _ = if n == fails_at { fail Boom } else { () }
+        done.offer(n) escape { QueueClosed -> () }
+        go(n + 1)
+      }
+    })
+    provide {
+      fn send(msg) { _ = sent.try_offer(msg) escape { QueueClosed -> False } }
+      fn flush() { done.take() escape { QueueClosed -> 0 } }
+      release { say("mail closed") }
+    }
+  }
+}
+
+fn mail(fails_at: Int) -> String fails Boom uses { Async, Io } {
+  with Worker(fails_at) {
+    mail <- Mail
+    mail.send("a")
+    first = mail.flush()
+    mail.send("b")
+    # Neither receives a failure of the group around the body.
+    second = Exit.attempt(|| mail.flush()) match {
+      Success(n) -> n
+      Failure(c) -> {
+        say("attempt: #{Cause.to_string(c)}")
+        0
+      }
+    }
+    "flushed #{first}, #{second}"
+  }
+}
+
+## The rest of the `with` waits, or does not, for a handler that does neither.
+fn rest(from: Int, wall: use Clock) -> Int uses { Streams, Async } {
+  a = with s = Streams.Quick(from) {
+    wall.sleep(1)
+    s.next()
+  }
+  b = with Streams.Quick(from) { from }
+  a + b
+}
+
+fn interrupted(wall: use Clock) -> () uses { Async, Io } {
+  with tasks = Tasks() {
+    tasks.start(|| {
+      with Clocked(wall) {
+        with s = Streams.Slow(1) {
+          say("next #{s.next()}")
+          wall.sleep(10000)
+          say("not reached")
+        }
+      }
+    })
+    wall.sleep(50)
+    say("interrupts")
+  }
+}
+
+fn main() {
+  with wall = SystemClock {
+    with Clocked(wall) {
+      with s = Streams.Slow(4), q = Streams.Quick(4) {
+        say("#{s.next()} #{q.next()}")
+      }
+      say("rest #{rest(2, wall)}")
+    }
+    interrupted(wall)
+  }
+  say(mail(0) escape { Boom -> "boom" })
+  say(mail(1) escape { Boom -> "boom" })
+  say(mail(2) escape { Boom -> "boom" })
+}

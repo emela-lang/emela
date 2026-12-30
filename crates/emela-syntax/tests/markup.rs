@@ -6,6 +6,7 @@ use proptest::prelude::*;
 
 const MARKUP: SyntaxFeatures = SyntaxFeatures {
     ensure: false,
+    dyn_handler: false,
     markup: true,
 };
 

@@ -191,6 +191,7 @@ fn pure_fn() {
 
 const ENSURE: SyntaxFeatures = SyntaxFeatures {
     ensure: true,
+    dyn_handler: false,
     markup: false,
 };
 
@@ -340,4 +341,81 @@ fn reserved_field_names() {
     }
     assert!(!parse("type Self(x: Int)\n").diagnostics().is_empty());
     assert!(parse("type SelfBox(x: Int)\n").diagnostics().is_empty());
+}
+
+const DYN_HANDLER: SyntaxFeatures = SyntaxFeatures {
+    ensure: false,
+    dyn_handler: true,
+    markup: false,
+};
+
+/// Experimental `dyn-handler` (`[effect.dyn-handler]`): `dyn handler` at the top level, as a member
+/// and as its implementation, static `handler` members, and `provide { ... }`. The tree is the same
+/// without the feature, where each is E1109.
+#[test]
+fn dyn_handler_の構文木() {
+    let src = "\
+effect Files {
+  handler Fixed: Reader
+  suspend dyn handler Open(path: String) -> Reader + Writer
+    fails NotFound | Denied
+}
+
+pub dyn handler Logged[S](name: S) -> Files fails Boom {
+  with log = Logger {
+    if ready() {
+      provide {
+        handler Fixed { fn read() { 1 } }
+        dyn handler Open(path) {
+          provide {
+            fn read() { 2 }
+            fn write by log.info
+            release { close(path) }
+          }
+        }
+      }
+    } else { fail Boom }
+  }
+}
+";
+    let with = parse_with(src, DYN_HANDLER);
+    let without = parse(src);
+    let dump = with.debug_dump();
+    assert!(with.diagnostics().is_empty(), "{dump}");
+    let count = |kind| {
+        let nodes = with.syntax().descendants();
+        nodes.filter(|n| n.kind() == kind).count()
+    };
+    assert_eq!(count(SyntaxKind::MEMBER_SIG), 2, "{dump}");
+    assert_eq!(count(SyntaxKind::HANDLER_DECL), 3, "{dump}");
+    assert_eq!(count(SyntaxKind::DYN_MARK), 3, "{dump}");
+    assert_eq!(count(SyntaxKind::PROVIDE_EXPR), 2, "{dump}");
+    assert_eq!(count(SyntaxKind::HANDLER_RELEASE), 1, "{dump}");
+
+    assert_eq!(nodes(&with), nodes(&without));
+    let reported: Vec<_> = without
+        .diagnostics()
+        .iter()
+        .map(|d| {
+            (
+                d.code.as_str(),
+                &src[std::ops::Range::<usize>::from(d.range)],
+            )
+        })
+        .collect();
+    let experimental = ["Fixed", "dyn", "dyn", "provide", "Fixed", "dyn", "provide"];
+    assert_eq!(reported, experimental.map(|text| ("E1109", text)));
+}
+
+/// `provide` is a reserved word only with the feature `dyn-handler` (`[kw.reserved]`), and `dyn` is
+/// a name everywhere but before `handler` (`[kw.contextual]`).
+#[test]
+fn provide_と_dyn_を名前に使う() {
+    let provide = "fn provide(provide: Int) -> Int { if provide > 0 { provide } else { 0 } }\n";
+    let parsed = parse(provide);
+    assert!(parsed.diagnostics().is_empty(), "{}", parsed.debug_dump());
+    assert!(!parse_with(provide, DYN_HANDLER).diagnostics().is_empty());
+    let dynamic = "fn dyn(dyn: Int) -> Int { dyn + 1 }\n";
+    let parsed = parse_with(dynamic, DYN_HANDLER);
+    assert!(parsed.diagnostics().is_empty(), "{}", parsed.debug_dump());
 }

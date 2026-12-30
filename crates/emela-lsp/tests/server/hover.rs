@@ -1305,3 +1305,125 @@ fn main() {
     );
     client.shutdown();
 }
+
+/// Experimental `dyn-handler` (`[lsp.hover]`, `[lsp.symbol]`, `[lsp.completion]`): the name of a
+/// `dyn handler` shows its parameters, effects and E, written or inferred, the outline has what
+/// its `provide` implements, and the members are offered where an item can open one.
+#[test]
+fn dyn_handlers_in_the_editor() {
+    let src = r#"error Boom
+
+effect Reader {
+  fn read(max: Int) -> Int
+}
+
+effect Logger {
+  fn info(msg: String) -> ()
+}
+
+effect Files {
+  handler Fixed: Reader
+  dyn handler Open(path: String) -> Reader fails Boom
+}
+
+pub dyn handler MemFiles[S](extra: S, size: Int) -> Files {
+  base = if size < 0 { fail Boom } else { size }
+  log <- Logger
+  log.info("open")
+  provide {
+    handler Fixed {
+      fn read(max) { max + base }
+    }
+    dyn handler Open(path) {
+      provide {
+        fn read(max) { max + path.length() }
+        release { () }
+      }
+    }
+  }
+}
+
+fn count(fs: use Files) -> Int fails Boom {
+  with r = fs.Open("a") {
+    r.read(1)
+  }
+}
+"#;
+    let manifest = "[experimental]\ndyn-handler = true\n";
+    let files = [("/app/Pome.toml", manifest), ("/app/src/main.emel", src)];
+    let main = "/app/src/main.emel";
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    let at = |text: &str, offset: usize| {
+        let before = &text[..offset];
+        let line = before.matches('\n').count() as u32;
+        let column = before.rsplit('\n').next().unwrap().len() as u32;
+        (line, column)
+    };
+    for (needle, expected) in [
+        (
+            "MemFiles[S]",
+            "dyn handler MemFiles[S](extra: S, size: Int) -> Files fails Boom\nuses { Logger }",
+        ),
+        ("Open(path) {", "dyn handler Open(path: String) -> Reader"),
+        ("Fixed {", "handler Fixed: Reader"),
+        ("path) {", "path: String"),
+    ] {
+        let (line, column) = at(src, src.find(needle).unwrap());
+        let shown = shown(client.hover(main, line, column)).map(|(text, _)| text);
+        assert_eq!(shown.as_deref(), Some(expected), "{needle}");
+    }
+
+    let symbols = client.document_symbols(main).expect("symbols");
+    let names = |s: &lsp::DocumentSymbol| -> Vec<String> {
+        s.children
+            .iter()
+            .flatten()
+            .map(|c| c.name.clone())
+            .collect()
+    };
+    let handler = symbols.iter().find(|s| s.name == "MemFiles").unwrap();
+    assert_eq!(names(handler), ["Fixed", "Open"]);
+    assert_eq!(names(&handler.children.as_ref().unwrap()[1]), ["read"]);
+
+    client.open(main, 1, src);
+    let item = r#"with r = fs.Open("a")"#;
+    for (version, (old, new, offered)) in [
+        (item, "with r = fs.~", &["Fixed", "Open"][..]),
+        (item, "with Files.~", &["Fixed", "Open"]),
+        (item, "with Reader by fs.~", &["Fixed", "Open"]),
+        (
+            "fn count",
+            "layer L { Files.~ }\n\nfn count",
+            &["Fixed", "Open"],
+        ),
+        ("r.read(1)", "fs.~", &[]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = src.replacen(old, new, 1);
+        let (line, column) = at(&text, text.find('~').unwrap());
+        client.change(main, version as i32 + 2, &text.replace('~', ""));
+        let items = client.complete(main, line, column).unwrap();
+        assert_eq!(super::labels(&items), offered, "{new}");
+    }
+    // `provide` is a word of the body of a `dyn handler`, and only effects follow `->`.
+    for (version, (old, new, has, has_not)) in [
+        ("  provide {", "  ~\n  provide {", "provide", "Never"),
+        ("r.read(1)", "~", "r", "provide"),
+        (") -> Files {", ") -> ~ {", "Files", "Int"),
+        ("handler Fixed: Reader", "handler Fixed: ~", "Reader", "Int"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = src.replacen(old, new, 1);
+        let (line, column) = at(&text, text.find('~').unwrap());
+        client.change(main, version as i32 + 10, &text.replace('~', ""));
+        let items = client.complete(main, line, column).unwrap();
+        let labels = super::labels(&items);
+        assert!(labels.contains(&has), "{new}: {labels:?}");
+        assert!(!labels.contains(&has_not), "{new}: {labels:?}");
+    }
+    client.shutdown();
+}
