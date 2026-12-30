@@ -376,37 +376,25 @@ fn build_and_run_with(dir: &Path, out: &COutput, flags: &[&str]) -> Run {
     }
 }
 
-/// Compiles `src` to C and runs it, once plainly and once with ASan and UBSan when cc supports
-/// them (the outputs must agree). The second build also stops at an element that is read or
-/// written without a test where the compiler was wrong to leave it out (`EM_CHECK_ARRAYS`): a
-/// write into an array that something else holds is no error for the sanitizers. `None` without a
-/// C compiler.
+/// Compiles `src` to C and runs it as [`run_c`] does. `None` without a C compiler.
 pub fn run(name: &str, src: &str) -> Option<Run> {
     cc()?;
-    let out = to_c_built(src).unwrap_or_else(|e| panic!("C compilation failed: {e:#?}"));
-    Some(run_c(name, &out))
+    Some(run_c(name, &compiled(src)))
 }
 
-/// [`run`] of a compiled program. Appends flags from `EMELA_CC_ARGS` (split on whitespace, matching
-/// `[target.native.cc]`) to the plain build so PR CI's `-O0` applies here too.
+/// Compiles `src` to C and runs it with the sanitizers only, or plainly when cc supports none of
+/// them. For a program that another test builds plainly. `None` without a C compiler.
+pub fn run_sanitized(name: &str, src: &str) -> Option<Run> {
+    cc()?;
+    let out = compiled(src);
+    Some(sanitized_run(name, &out).unwrap_or_else(|| plain_run(name, &out)))
+}
+
+/// Runs `out` once plainly and once with ASan and UBSan when cc supports them. The outputs must
+/// agree.
 pub fn run_c(name: &str, out: &COutput) -> Run {
-    let mut plain_flags = vec!["-O1".to_owned()];
-    if let Ok(extra) = std::env::var("EMELA_CC_ARGS") {
-        plain_flags.extend(extra.split_ascii_whitespace().map(str::to_owned));
-    }
-    let plain_refs: Vec<&str> = plain_flags.iter().map(String::as_str).collect();
-    let plain = build_and_run(&out_dir(name), out, &plain_refs);
-    if let Some(flag) = sanitizers() {
-        let checked = build_and_run(
-            &out_dir(&format!("{name}-san")),
-            out,
-            &[
-                "-O0",
-                flag,
-                "-fno-sanitize-recover=all",
-                "-DEM_CHECK_ARRAYS",
-            ],
-        );
+    let plain = plain_run(name, out);
+    if let Some(checked) = sanitized_run(name, out) {
         assert_eq!(
             (&plain.stdout, &plain.stderr, plain.code),
             (&checked.stdout, &checked.stderr, checked.code),
@@ -414,4 +402,34 @@ pub fn run_c(name: &str, out: &COutput) -> Run {
         );
     }
     plain
+}
+
+fn compiled(src: &str) -> COutput {
+    to_c_built(src).unwrap_or_else(|e| panic!("C compilation failed: {e:#?}"))
+}
+
+/// Builds `out` without the sanitizers and runs it. Appends flags from `EMELA_CC_ARGS` (split on
+/// whitespace, matching `[target.native.cc]`) so PR CI's `-O0` applies here too.
+fn plain_run(name: &str, out: &COutput) -> Run {
+    let mut flags = vec!["-O1".to_owned()];
+    if let Ok(extra) = std::env::var("EMELA_CC_ARGS") {
+        flags.extend(extra.split_ascii_whitespace().map(str::to_owned));
+    }
+    let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
+    build_and_run(&out_dir(name), out, &flags)
+}
+
+/// Builds `out` with ASan and UBSan and runs it, or `None` when cc supports neither. This build
+/// also stops at an element that is read or written without a test where the compiler was wrong to
+/// leave it out (`EM_CHECK_ARRAYS`): a write into an array that something else holds is no error
+/// for the sanitizers.
+fn sanitized_run(name: &str, out: &COutput) -> Option<Run> {
+    let flag = sanitizers()?;
+    let flags = [
+        "-O0",
+        flag,
+        "-fno-sanitize-recover=all",
+        "-DEM_CHECK_ARRAYS",
+    ];
+    Some(build_and_run(&out_dir(&format!("{name}-san")), out, &flags))
 }
