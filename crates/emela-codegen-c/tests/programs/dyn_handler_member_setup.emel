@@ -67,18 +67,18 @@ handler Plain: Files {
   }
 }
 
-fn find(path: String) -> Int fails Missing uses { Files } {
+fn find(path: String) -> String fails Missing uses { Files } {
   with r = Files.Open(path) {
-    print(r.read())
+    text = r.read()
     if path == "b" {
       fail Missing(path)
     }
-    1
+    text
   }
 }
 
 fn attempt(path: String) -> String uses { Files } {
-  "#{find(path)}" escape { Missing(path:) -> "missing #{path}" }
+  find(path) escape { Missing(path:) -> "missing #{path}" }
 }
 
 fn main() {
