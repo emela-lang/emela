@@ -1,0 +1,50 @@
+import Std.Bytes.{Bytes}
+
+@test
+fn to_hex_writes_two_lowercase_digits_for_each_byte() {
+  assert Bytes.to_hex(Bytes.empty()) == ""
+  assert Bytes.from_list([0, 9, 10, 15, 16, 159, 160, 255]).map(Bytes.to_hex)
+    == Some("00090a0f109fa0ff")
+}
+
+@test
+fn from_hex_reads_both_cases() {
+  assert Bytes.from_hex("") == Some(Bytes.empty())
+  assert Bytes.from_hex("09afAF") == Bytes.from_list([0x09, 0xAF, 0xAF])
+  assert Bytes.from_hex("aBcDeF") == Bytes.from_list([0xAB, 0xCD, 0xEF])
+}
+
+@test
+fn an_odd_number_of_digits_is_none() {
+  assert Bytes.from_hex("0") == None
+  assert Bytes.from_hex("abc") == None
+}
+
+# The neighbours of the three ranges of digits, whitespace, and either digit of a byte.
+@test
+fn any_other_character_is_none() {
+  bad = ["/", ":", "@", "G", "`", "g", " ", "\n", "=", "\u{0}"]
+  assert bad.filter(|c| Bytes.from_hex("0#{c}") != None) == []
+  assert bad.filter(|c| Bytes.from_hex("#{c}0") != None) == []
+  assert Bytes.from_hex("00 0") == None
+  assert Bytes.from_hex("0x00") == None
+}
+
+# Of 2, 3 and 4 bytes in UTF-8, and a fullwidth digit.
+@test
+fn a_character_that_is_not_ascii_is_none() {
+  assert Bytes.from_hex("é") == None
+  assert Bytes.from_hex("a日") == None
+  assert Bytes.from_hex("🚀") == None
+  assert Bytes.from_hex("\u{FF10}") == None
+}
+
+@test
+fn a_long_sequence_goes_and_comes_back() {
+  long = Bytes.from_list(List.range(0, 10000).map(|n| n * 7 % 256)).or(Bytes.empty())
+  hex = Bytes.to_hex(long)
+  assert hex.byte_size() == 20000
+  assert Bytes.from_hex(hex) == Some(long)
+  assert Bytes.from_hex("#{hex}0g") == None
+  assert Bytes.from_hex("g0#{hex}") == None
+}
