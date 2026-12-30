@@ -40,9 +40,7 @@ use crate::pipeline::{
 };
 use crate::profile::{Profiler, TestTime};
 use crate::project::Input;
-use crate::run::{
-    Deadline, Output, exit_code, join_reader, read_to_end_on_thread, spawn_error, wait_child,
-};
+use crate::run::{Deadline, Output, exit_code, join_reader, read_to_end_on_thread, wait_child};
 use crate::source::{FileId, FileSystem, SourceFile};
 use crate::target::Target;
 
@@ -334,7 +332,11 @@ pub fn test<F: Frontend, B: TestBackend<F::Program>>(
     let Some((entry, selected, filtered_out, _lock)) = prepared else {
         return (analysis, None);
     };
-    let (program, command) = match backend.runner() {
+    let (program, command, spawn_error): (
+        PathBuf,
+        Command,
+        fn(&Path, &std::io::Error) -> Diagnostic,
+    ) = match backend.runner() {
         Runner::BuildOnly => {
             analysis.diagnostics.push(build_only_diagnostic("test"));
             return (analysis, None);
@@ -347,12 +349,12 @@ pub fn test<F: Frontend, B: TestBackend<F::Program>>(
             let mut command = Command::new(&options.js_host);
             command.arg(crate::run::entry_for_child(&entry));
             crate::run::apply_program_cwd(&mut command);
-            (options.js_host.clone(), command)
+            (options.js_host.clone(), command, crate::run::spawn_error)
         }
         Runner::Native => {
             let mut command = Command::new(crate::run::entry_for_child(&entry));
             crate::run::apply_program_cwd(&mut command);
-            (entry.clone(), command)
+            (entry.clone(), command, crate::run::native_spawn_error)
         }
         Runner::Wasmtime => {
             let wasmtime = crate::run::wasmtime_program();
@@ -361,7 +363,7 @@ pub fn test<F: Frontend, B: TestBackend<F::Program>>(
                 return (analysis, None);
             }
             let command = crate::run::wasmtime_run_command(&wasmtime, &entry);
-            (wasmtime, command)
+            (wasmtime, command, crate::run::wasmtime_spawn_error)
         }
     };
     let profiler = backend.profiler();
@@ -372,6 +374,7 @@ pub fn test<F: Frontend, B: TestBackend<F::Program>>(
     let mut display = report::Display::new(options.reporter, options.color, out);
     let ran = run_tests(
         &program,
+        spawn_error,
         command,
         &selected,
         options.output,
@@ -504,6 +507,7 @@ enum Outcome {
 #[allow(clippy::type_complexity)]
 fn run_tests(
     program: &Path,
+    spawn_error: fn(&Path, &std::io::Error) -> Diagnostic,
     mut command: Command,
     selected: &[String],
     output: Output,
