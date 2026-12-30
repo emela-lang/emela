@@ -1,6 +1,7 @@
 fn f() {
   a < b < c
   connect(port: 5432, "localhost")
+  u match { User(id: x, n) -> n }
   a + b = 1
   g(_, [x, ..])
   [..rest] = xs

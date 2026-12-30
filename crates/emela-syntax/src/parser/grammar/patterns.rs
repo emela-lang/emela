@@ -86,6 +86,7 @@ fn pat_args(p: &mut Parser<'_>) {
     let m = p.start();
     p.bump_kind(L_PAREN);
     let mut seen_rest = false;
+    let mut seen_named = false;
     while !p.at(R_PAREN) && !p.at_eof() {
         if seen_rest {
             p.error(DiagnosticCode::MisplacedListRest, "`..` must come last");
@@ -101,7 +102,15 @@ fn pat_args(p: &mut Parser<'_>) {
                 pattern(p);
             }
             f.complete(p, FIELD_PAT);
+            seen_named = true;
         } else {
+            // Constructors follow the same rule as calls (`[fn.args]`, E1107, #954).
+            if seen_named {
+                p.error(
+                    DiagnosticCode::PositionalAfterNamed,
+                    "positional arguments cannot follow named arguments",
+                );
+            }
             pattern(p);
         }
         if !p.eat(COMMA) {
