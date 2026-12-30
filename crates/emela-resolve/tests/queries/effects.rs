@@ -131,6 +131,35 @@ fn f(fs: use Files) {
     assert_eq!(children, [r#""c""#, "fs", r#""d""#, "{ () }"]);
 }
 
+/// A missing source in `X by S` must not turn X into its own supplier
+/// (`[effect.label]`). Keep even misplaced arguments on X for diagnostics.
+#[test]
+fn an_incomplete_by_keeps_the_effect_separate_from_its_supplier() {
+    for (target, args) in [("Store[Int]", None), ("Store[Int](1)", Some("(1)"))] {
+        let src = format!("effect Store[A] {{}}\nfn f() {{ with {target} by {{ () }} }}\n");
+        let p = recovered(&src);
+        let handlers = p
+            .exprs
+            .values()
+            .find_map(|e| match &e.kind {
+                ExprKind::With { handlers, .. } => Some(handlers.as_slice()),
+                _ => None,
+            })
+            .unwrap();
+        let [item] = handlers else {
+            panic!("{handlers:?}");
+        };
+        assert_eq!(item.res, Res::Def(def_named(&p, "Store", DefKind::Effect)));
+        let [ty] = item.ty_args.as_slice() else {
+            panic!("{item:?}");
+        };
+        assert_eq!(&src[p.types[*ty].span.unwrap().range], "Int");
+        assert_eq!(item.args.as_ref().map(|a| &src[a.span.range]), args);
+        assert_eq!(item.supplier(), (Res::Err, None));
+        assert!(item.supplier_ty_args().is_empty());
+    }
+}
+
 /// Even an unused alias must be checked. Each use of its sibling is
 /// resolved separately but refers back to the same alias declaration.
 #[test]
