@@ -195,3 +195,39 @@ fn literal_less_than_in_text_is_an_error_not_a_new_element() {
     assert_eq!(&src[error.range], "<");
     assert_eq!(usize::from(error.range.start()), src.find("< 2").unwrap());
 }
+
+/// Recovery from a comma inside a hole can stop at the next attribute's
+/// closing brace. Spaces between empty holes in the tag must not become
+/// content of the surrounding paragraph.
+#[test]
+fn recovered_tag_spacing_is_not_markup_text() {
+    use emela_syntax::{MarkupText::Text, markup_text};
+    let text = "fn f() { <p>left{first, <b x={value} {} {}/>}right</p> }";
+    let parsed = parse_markup(text);
+    assert!(!parsed.diagnostics().is_empty());
+    let parts: Vec<_> = parsed
+        .syntax()
+        .descendants()
+        .filter(|n| n.kind() == SyntaxKind::MARKUP_TEXT_RUN)
+        .flat_map(|run| markup_text(&run))
+        .collect();
+    assert_eq!(parts, [Text("left".into()), Text("right".into())]);
+}
+
+#[test]
+fn a_digit_can_follow_but_cannot_start_a_tag_name() {
+    let src = "<h1></1h>";
+    let lexed = emela_syntax::lex_with(src, MARKUP);
+    let [error] = lexed.diagnostics.as_slice() else {
+        panic!("{lexed:?}");
+    };
+    assert_eq!(error.code, emela_syntax::DiagnosticCode::MarkupText);
+    assert_eq!(&src[error.range], "1");
+    let names: Vec<_> = lexed
+        .tokens
+        .iter()
+        .filter(|t| t.kind == SyntaxKind::MARKUP_NAME)
+        .map(|t| &src[t.range])
+        .collect();
+    assert_eq!(names, ["h1", "h"]);
+}
