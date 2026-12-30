@@ -10,5 +10,5 @@ widen: ∀ M, R. fn(Node[M]) -> Node[{ M, R }]
   node: Node['0]
 narrowed: fn(Node[{ Clock, Log }]) -> Node[Clock]
   node: Node[{ Clock, Log }]
-`quiet` NotImmediate { effects: ["Clock"], sets: [], required: Bound { param: "R", callee: "quiet" } }
+`quiet` NotImmediate { effects: ["Clock"], sets: [], required: SetBound { param: "R", callee: "quiet" } }
 `widen(node)` effect set mismatch: expected `uses { Clock }`, found `uses { Clock, Log }`

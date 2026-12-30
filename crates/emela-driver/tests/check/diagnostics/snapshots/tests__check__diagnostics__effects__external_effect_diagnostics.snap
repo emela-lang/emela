@@ -3,89 +3,80 @@ source: crates/emela-driver/tests/check/diagnostics/effects.rs
 expression: "render(&analysis.diagnostics, &analysis.sources, false)"
 ---
 error[E5002]: the uses of external function `marked` can contain only `ProcessHost` and `PageHost`
-    ╭─[ src/main.emel:15:26 ]
-    │
- 15 │ fn marked() -> () uses { External }
-    │                          ────┬───  
-    │                              ╰───── 
-────╯
+   ╭─[ src/main.emel:9:26 ]
+   │
+ 9 │ fn marked() -> () uses { External }
+   │                          ────┬───  
+   │                              ╰───── 
+───╯
    = help: `External` is added to every external function that is not a `pure fn`
 
 error[E4301]: effect set mismatch: expected `uses {}`, found `uses { Io, Main.External }`
-    ╭─[ src/main.emel:35:12 ]
+    ╭─[ src/main.emel:28:12 ]
     │
- 35 │     st.set(|s| host_log(s))
+ 28 │     st.set(|s| host_log(s))
     │            ───────┬───────  
     │                   ╰───────── 
 ────╯
    = help: `External` of `Main` is removed only in the handlers of `Main`
 
 error[E4301]: effect set mismatch: expected `uses {}`, found `uses { Io, Main.External }`
-    ╭─[ src/main.emel:37:20 ]
+    ╭─[ src/main.emel:30:20 ]
     │
- 37 │   fn kept() { keep(|s| host_log(s)) }
+ 30 │   fn kept() { keep(|s| host_log(s)) }
     │                    ───────┬───────  
     │                           ╰───────── 
 ────╯
    = help: `External` of `Main` is removed only in the handlers of `Main`
 
 error[E4301]: effect set mismatch: expected `uses {}`, found `uses { Io, Main.External }`
-    ╭─[ src/main.emel:38:30 ]
+    ╭─[ src/main.emel:31:30 ]
     │
- 38 │   fn carry() { fail Carry(f: |s| host_log(s)) }
+ 31 │   fn carry() { fail Carry(f: |s| host_log(s)) }
     │                              ───────┬───────  
     │                                     ╰───────── 
 ────╯
    = help: `External` of `Main` is removed only in the handlers of `Main`
 
 error[E4301]: effect set mismatch: expected `uses {}`, found `uses { Io, Main.External }`
-    ╭─[ src/main.emel:39:15 ]
+    ╭─[ src/main.emel:32:15 ]
     │
- 39 │   fn hand() { take_back() }
-    │               ─────┬─────  
-    │                    ╰─────── 
-────╯
-   = help: `External` of `Main` is removed only in the handlers of `Main`
-
-error[E5003]: effect `Log.External` cannot be used by a callback of external function `register`
-    ╭─[ src/main.emel:40:15 ]
-    │
- 40 │   fn give() { register(Log.ping()) }
+ 32 │   fn hand() { host_log }
     │               ────┬───  
     │                   ╰───── 
 ────╯
-   = help: only a handler of `Log` can give it to the host
+   = help: `External` of `Main` is removed only in the handlers of `Main`
 
 error[E4003]: handler `Host` cannot implement `External`: only the host provides it
-    ╭─[ src/main.emel:55:9 ]
+    ╭─[ src/main.emel:47:9 ]
     │
- 55 │ handler Host: External {
+ 47 │ handler Host: External {
     │         ──┬─  
     │           ╰─── 
 ────╯
 
 error[E4402]: `External` cannot be used with `use`
-    ╭─[ src/main.emel:59:7 ]
+    ╭─[ src/main.emel:51:7 ]
     │
- 59 │   _ = use External
+ 51 │   _ = use External
     │       ──────┬─────  
     │             ╰─────── 
 ────╯
 
 error[E4301]: effects `Io`, `Main.External` are not declared in `uses`
-    ╭─[ src/main.emel:64:7 ]
+    ╭─[ src/main.emel:57:3 ]
     │
- 64 │   f = take_back()
-    │       ─────┬─────  
-    │            ╰─────── 
+ 57 │   f("outside")
+    │   ──────┬─────  
+    │         ╰─────── 
 ────╯
-   = note: `Io` comes from `take_back`, and a `with` does not remove it
+   = note: `Io` comes from `f`, and a `with` does not remove it
    = help: `External` of `Main` is removed only in the handlers of `Main`; call it in a handler of `Main`, or declare in `Main` an effect and a handler that call it
 
 error[E4301]: effects `Io`, `Log.External` are not declared in `uses`
-    ╭─[ src/main.emel:70:3 ]
+    ╭─[ src/main.emel:62:3 ]
     │
- 70 │   g()
+ 62 │   g()
     │   ─┬─  
     │    ╰─── 
 ────╯
@@ -93,14 +84,14 @@ error[E4301]: effects `Io`, `Log.External` are not declared in `uses`
    = help: `External` of `Log` is removed only in the handlers of `Log`; call it in a handler of `Log`, or declare in `Log` an effect and a handler that call it
 
 error[E4301]: effect `Main.External` is not provided in `main`
-    ╭─[ src/main.emel:74:3 ]
+    ╭─[ src/main.emel:66:3 ]
     │
- 74 │ ╭─▶   with Tasks() {
+ 66 │ ╭─▶   with Tasks() {
     ┆ ┆   
- 79 │ ├─▶   }
+ 71 │ ├─▶   }
     │ │         
     │ ╰───────── 
 ────╯
    = help: `External` of `Main` is removed only in the handlers of `Main`; call it in a handler of `Main`, or declare in `Main` an effect and a handler that call it
 
-11 errors
+10 errors

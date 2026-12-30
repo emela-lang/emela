@@ -232,7 +232,7 @@ fn new_fiber(id: Int, root: Root, parent: Parent, outer: Option[Fiber]) -> Fiber
   )
 }
 
-## The state of code that no launch runs (a program that does not suspend, a callback of the host).
+## The state of code that no launch runs (a program that does not suspend).
 ## Its fiber stands for that code. What a call in place leaves goes to its root, which runs nothing.
 fn new_launch() -> Launch {
   root = new_root(False)

@@ -144,9 +144,6 @@ layer Live(io: use Io) {
 
 const NONE: Option[use Io] = None
 
-@external(js, "./x.mjs", "x")
-fn host(f: fn(use Io) -> ()) -> ()
-
 fn params(a: use Async, b: use Io, c: use ProcessHost, d: use External) -> () { () }
 
 fn result(io: Int) -> use Io { panic("x") }
@@ -304,9 +301,7 @@ handler MixedSleep: Clock {
 }
 
 /// `R: Immediate` (spec 9.5). An effect is Immediate when it has no suspend fn and is not Async; a
-/// set type parameter only when it has the bound. Callbacks passed to external functions must be
-/// Immediate too, and their R cannot contain an effect other than a host effect at all (E5003,
-/// `[ext.boundary]`).
+/// set type parameter only when it has the bound.
 #[test]
 fn immediate_constraint() {
     insta::assert_snapshot!(render_effects(
@@ -319,14 +314,8 @@ effect Clock {
   suspend fn sleep(ms: Int) -> ()
 }
 
-@external(js, "setTimeout")
-fn set_timeout(ms: Int, f: fn() -> ()) -> ()
-
 @external(js, "./ffi.mjs", "fetchText")
 suspend fn fetch_text(url: String) -> String
-
-@external(js, "onTick")
-fn on_tick(f: fn() -> () uses { Clock }) -> ()
 
 fn update[A, R: Immediate](x: A, f: fn(A) -> A uses { R }) -> A uses { R } { f(x) }
 
@@ -358,18 +347,7 @@ fn not_effect[A: Immediate](x: A) -> A { x }
 
 fn trait_bound[R: Show](f: fn() -> () uses { R }) -> () uses { R } { f() }
 
-handler Ticking: Logger {
-  fn info(msg) {
-    logger <- Logger
-    set_timeout(1, || logger.info(msg))
-    clock <- Clock
-    set_timeout(1, || clock.sleep(1))
-    set_timeout(1, || {
-      fetch_text(msg)
-      ()
-    })
-  }
-}
+fn waits() -> String { update("a", |x| fetch_text(x)) }
 "#
     ));
 }

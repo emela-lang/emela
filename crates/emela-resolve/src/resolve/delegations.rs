@@ -84,11 +84,7 @@ impl Resolver<'_> {
                     span: empty,
                 }),
             };
-            params.push(Param {
-                local,
-                ty: None,
-                borrowed: None,
-            });
+            params.push(Param { local, ty: None });
             let value = self.program.exprs.alloc(Expr {
                 kind: ExprKind::Path(Res::Local(local)),
                 span,

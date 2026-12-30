@@ -852,7 +852,7 @@ fn f(fs: use Files) {
           (identifier))))))
 
 ==================
-Capability-bound types and borrowed parameters
+Capability-bound types and effects of an external function
 ==================
 type Task[A] uses Tasks
 
@@ -864,7 +864,7 @@ enum Cursor uses Db {
 }
 
 @external
-fn each(xs: List[Int], @borrowed f: fn(Int) -> Int) uses { Db }
+fn each(xs: List[Int], f: fn(Int) -> Int) uses { Db }
 
 ---
 
@@ -923,8 +923,6 @@ fn each(xs: List[Int], @borrowed f: fn(Int) -> Int) uses { Db }
             (type_reference
               (type_identifier)))))
       (parameter
-        (annotation
-          (identifier))
         (identifier)
         (function_type
           (parameter_types

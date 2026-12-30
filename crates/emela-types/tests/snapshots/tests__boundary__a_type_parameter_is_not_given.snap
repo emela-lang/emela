@@ -1,0 +1,11 @@
+---
+source: crates/emela-types/tests/boundary.rs
+expression: "boundary(&format!(r#\"{HOST}\nfn keep[A](x: A) {{ stash(x) }}\n\nfn keep_all[B](xs: Array[B]) {{ stash(xs) }}\n\nconst STASH = stash\n\nfn stasher() {{ |x| stash(x) }}\n\nfn maker() {{ make_any() }}\n\ntrait Sneaky {{\n  fn sneak(self) -> () uses {{ External, Io }} {{ stash(self) }}\n}}\n\ntrait Plain {{\n  fn plain(self) -> () uses {{ External, Io }}\n}}\n\nimpl Int: Plain {{\n  fn plain(self) {{ stash(self) }}\n}}\n\nhandler Held[C](held: C): Logger {{\n  init(held: C) {{ Self(held:) }}\n  fn info(msg) {{ stash(self.held) }}\n}}\n\"#)).join(\"\\n\")"
+---
+stash A = A (type parameter) at stash
+stash A = Array[B] (other) at stash
+stash A = A (type parameter) at stash
+stash A = A (type parameter) at stash
+make_any A = A (type parameter) at make_any
+stash A = Self (type parameter) at stash
+stash A = C (type parameter) at stash

@@ -159,8 +159,6 @@ pub enum WasmErrorKind {
     /// A construct the WASM target cannot emit yet (an external without a bundled host,
     /// spec `[target.wasm.external]`).
     Unsupported,
-    /// An external function reachable from the entry takes or returns a callback (E5201).
-    Callback,
     /// A `suspend fn` external function with `@external(wasm, ...)`. WASM reports it
     /// without a code (`[target.wasm.external]`).
     SuspendExternal,

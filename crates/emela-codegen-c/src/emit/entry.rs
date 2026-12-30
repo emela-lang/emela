@@ -67,7 +67,7 @@ impl Emitter<'_> {
     /// The C functions of the exported fns (`[target.native.export]`): for each host name, a function
     /// with external linkage and the prototype of the table in `[ext.boundary]`. It stores its
     /// arguments in statics and runs a thunk as one launch; the thunk converts them, calls the fn
-    /// and stores the converted value. A fn with a callback is not supported yet.
+    /// and stores the converted value.
     pub(super) fn c_exports(&mut self, out: &mut Writer, exports: &[(FnId, Vec<String>)]) {
         for (id, names) in exports {
             let f = &self.m.functions[*id];
@@ -238,16 +238,9 @@ impl Emitter<'_> {
             ));
             return;
         }
-        // Not E5201, which is about external functions: an exported fn with a callback has no
-        // code of its own yet (the form of callbacks in C is open, `[open.list]` #38).
-        let what = if matches!(self.core().ty(ty), Type::Fn(_)) {
-            format!(
-                "exported function `{function}` takes a callback, which target `native` does not support yet"
-            )
-        } else {
-            let name = emela_lir::core_ty(self.core(), ty);
-            format!("exported function `{function}` uses the type {name}, which cannot cross to C")
-        };
+        let name = emela_lir::core_ty(self.core(), ty);
+        let what =
+            format!("exported function `{function}` uses the type {name}, which cannot cross to C");
         self.errors.push(CError::new(CErrorKind::Unsupported, what));
     }
 

@@ -19,7 +19,7 @@ const HOST: &str = "\
 suspend fn host_wait() -> Int
 
 @external(c, \"./host.c\", \"test_find\")
-fn host_find() -> Option[Int]
+fn host_find() -> Int
 
 effect Host {
   suspend fn wait() -> Int
@@ -28,7 +28,10 @@ effect Host {
 
 handler TestHost: Host {
   fn wait() { host_wait() }
-  fn find() { host_find() }
+  fn find() {
+    n = host_find()
+    if n < 0 { None } else { Some(n) }
+  }
 }
 ";
 

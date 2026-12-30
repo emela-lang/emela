@@ -38,19 +38,44 @@ pub fn f(a: Int, b: List[Int]) -> List[Int] { b }
     );
 }
 
-/// Types made of boundary types (an `@external` type, a callback) are boundary types.
+/// An `@external` type is a boundary type whatever its type arguments are (`[ext.boundary]`).
 #[test]
-fn boundary_types_include_external_types_and_callbacks() {
+fn external_types_are_boundary_types() {
     let found = diagnostics(
         r#"
+import Std.Array.{Array}
+
 @external
-type Handle
+type Conn
+
+@external
+type Handle[A]
 
 @export(js, "f")
-pub fn f(a: Handle, g: fn(Handle) -> Handle fails {} uses {}) -> Handle { g(a) }
+pub fn f(a: Conn, b: Handle[Int], c: Array[Handle[List[Int]]]) -> Handle[fn() -> () fails {} uses {}] { panic("") }
 "#,
     );
     assert!(found.is_empty(), "{found:?}");
+}
+
+/// A function type is not a boundary type, so an `@export` fn that is not an entry adapter has none
+/// in its parameters or its return value (E5101, `[ext.export]`).
+#[test]
+fn an_exported_fn_has_no_function_type() {
+    let found = diagnostics(
+        r#"
+@export(js, "f")
+pub fn f(a: Int, g: fn(Int) -> Int fails {} uses {}) -> fn(Int) -> Int fails {} uses {} { g }
+"#,
+    );
+    let rets: Vec<bool> = found
+        .iter()
+        .map(|d| match d {
+            DiagnosticKind::NotBoundary { ty, ret, .. } if ty.starts_with("fn(Int)") => *ret,
+            d => panic!("{d:?}"),
+        })
+        .collect();
+    assert_eq!(rets, [false, true], "{found:?}");
 }
 
 /// The R of an `@export` fn is empty except for Async (E4301), with the export-specific context.

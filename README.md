@@ -212,7 +212,7 @@ builds an executable for this machine with its C compiler, or `--target wasm`, w
 writes a WASI 0.3 component `main.wasm` (`target/emela/wasm`) and runs it with `wasmtime`;
 `[build] target = "..."` in `Pome.toml` changes the default. JS and WASM run
 every construct of the language. The native target does not have `String.length`,
-`String.chars`, callbacks across `@external` or HTTP services yet
+`String.chars`, Arrays across `@external` or HTTP services yet
 ([`[target.native.unsupported]`](spec/targets/native.md)). The client of `Std.Http`
 (`SystemHttp`) runs only on JS: a program that sends a request does not
 compile for native or WASM (E5001, [`[target.wasm.external]`](spec/targets/wasm.md)).

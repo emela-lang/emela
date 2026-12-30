@@ -20,14 +20,14 @@ immediate: ∀ R: Immediate, E(f). fn(fn() -> Int fails E(f) uses { R }) -> Int 
 inferred: ∀ E(f), R(f). fn(fn() -> Int fails E(f) uses { R(f) }) -> Int fails E(f) uses { R(f) }
 on_type: ∀ A. fn(A) -> A
 handler HostDice: use Io
-`twice` NotPure { effects: ["Io"], caps: [], sets: [], required: Bound { param: "R", callee: "twice" } }
-`twice` NotPure { effects: ["Dice"], caps: [], sets: [], required: Bound { param: "R", callee: "twice" } }
-`twice` NotPure { effects: ["Async", "Main.External"], caps: [], sets: [], required: Bound { param: "R", callee: "twice" } }
-`twice` NotPure { effects: ["Async", "Main.External"], caps: [], sets: [], required: Bound { param: "R", callee: "twice" } }
-`twice` NotPure { effects: ["Io", "Dice"], caps: [], sets: [], required: Bound { param: "R", callee: "twice" } }
-`twice` NotPure { effects: [], caps: ["d"], sets: [], required: Bound { param: "R", callee: "twice" } }
-`twice` NotPure { effects: [], caps: [], sets: ["R"], required: Bound { param: "R", callee: "twice" } }
-`twice` NotPure { effects: [], caps: [], sets: ["R(f)"], required: Bound { param: "R", callee: "twice" } }
+`twice` NotPure { effects: ["Io"], caps: [], sets: [], required: SetBound { param: "R", callee: "twice" } }
+`twice` NotPure { effects: ["Dice"], caps: [], sets: [], required: SetBound { param: "R", callee: "twice" } }
+`twice` NotPure { effects: ["Async", "Main.External"], caps: [], sets: [], required: SetBound { param: "R", callee: "twice" } }
+`twice` NotPure { effects: ["Async", "Main.External"], caps: [], sets: [], required: SetBound { param: "R", callee: "twice" } }
+`twice` NotPure { effects: ["Io", "Dice"], caps: [], sets: [], required: SetBound { param: "R", callee: "twice" } }
+`twice` NotPure { effects: [], caps: ["d"], sets: [], required: SetBound { param: "R", callee: "twice" } }
+`twice` NotPure { effects: [], caps: [], sets: ["R"], required: SetBound { param: "R", callee: "twice" } }
+`twice` NotPure { effects: [], caps: [], sets: ["R(f)"], required: SetBound { param: "R", callee: "twice" } }
 `Pure` SetConstraintOnNonEffect { constraint: "Pure", param: "A" }
 `Box` AutoTraitImpl { trait_name: "Pure" }
 --- R
