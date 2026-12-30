@@ -578,6 +578,11 @@ impl Printer {
         if let Some(t) = &close {
             let items = self.take_leading(t);
             inner = inner.append(self.closing_comments(items, n > 0));
+            // A comment trailing the closing parenthesis ends the header's line, so it
+            // belongs inside the parentheses: printed after `)`, the group could stay flat
+            // without them and break only on the next format (#1671).
+            let held = self.hold_trailing(t);
+            inner = inner.append(self.print_trailing(held));
         }
         let end = self.line_();
         let close_doc = match &close {
@@ -895,6 +900,19 @@ impl Printer {
         }
         let normal = first_doc.clone().append(tail.nest(INDENT)).group();
         if class == op_class(PIPE2) && !inside_brackets(node) {
+            // A trailing comment after the chain forces a newline after it. When the chain
+            // cannot fit flat anyway, the added parentheses break around it and the newline
+            // before the closing parenthesis already ends the comment's line, so the pending
+            // newline is consumed here instead of breaking again after `)` (#1671).
+            // `normal` starts after an indent, a pattern and `where ` on its line, which
+            // the flat width does not count.
+            if self.pending && Self::first_line_width(&normal) + 12 > self.width() {
+                self.pending = false;
+                return text("(")
+                    .append(RcDoc::hardline().append(normal).nest(INDENT))
+                    .append(RcDoc::hardline())
+                    .append(text(")"));
+            }
             return or_chain_in_parens(text("("), normal, text(")"), false, true);
         }
         // When a single pipe breaks only inside a hugged body (`xs |> List.map(|x| {`), do
@@ -961,7 +979,12 @@ pub(super) fn paren_or_chain(node: &SyntaxNode) -> Option<SyntaxNode> {
 /// Only arms that fit on one line are aligned. If alignment pushes any arm past the width, the
 /// arm with the longest head is dropped from the alignment and it is retried.
 fn aligned_arms(arms: &[ArmDoc], indent: usize, width: usize) -> Doc {
-    let mut aligned: Vec<bool> = arms.iter().map(|a| a.widths.is_some()).collect();
+    // An arm that does not fit on one line even unaligned is never aligned: counting it
+    // would make the retry below drop the widest heads instead (#1671).
+    let mut aligned: Vec<bool> = arms
+        .iter()
+        .map(|a| a.widths.is_some_and(|(h, b)| indent + h + 4 + b <= width))
+        .collect();
     let column = loop {
         let column = arms
             .iter()

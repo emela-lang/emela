@@ -1,0 +1,29 @@
+fn pick(opt: Option[Int], xs: List[Int]) -> Int {
+  opt match {
+    Some(102030) -> 1
+    None -> xs |> List.reverse() |> List.reverse() |> List.reverse() |> List.reverse() |> List.length()
+    Some(_) -> 3
+  }
+}
+
+fn flag(x: Int) -> Int {
+  x match {
+    n where n == 10000 || n == 10001 || n == 10002 || n == 10003 || n == 10004 || n == 10005 || n == 0 # limit
+     -> 1
+    _ -> 2
+  }
+}
+
+effect Left { fn left() -> Int }
+effect Right { fn right() -> Int }
+handler One: Left { fn left() { 1 } }
+handler Two: Right { fn right() { 2 } }
+fn add(a: Int, b: Int) -> Int { a + b }
+
+fn read() -> Int {
+  add(
+    with (x = One, y = Two) # provide both
+    { x.left() + y.right() },
+    2,
+  )
+}
