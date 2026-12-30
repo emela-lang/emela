@@ -764,8 +764,12 @@ impl Lower<'_, '_> {
                 // whose value is what `provide` makes.
                 Some((def, None)) => {
                     let handler = self.r.def(def).name.clone();
-                    let parens = self.handler_parens;
-                    let kind = DiagnosticKind::SelfOutsideInit { handler, parens };
+                    let kind = DiagnosticKind::SelfOutsideInit {
+                        handler,
+                        parens: self.handler_parens,
+                        member: self.handler_member,
+                        owner: self.handler_owner.map(|e| self.r.def(e).name.clone()),
+                    };
                     self.error(range, kind);
                     Res::Err
                 }

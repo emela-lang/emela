@@ -192,9 +192,15 @@ pub enum DiagnosticKind {
     /// names the handler's constructor, and outside its init that is E4005.
     SelfValueOutside,
     /// `Self` as an expression in a handler that has no init (E4005, `[effect.handler]`). `parens`
-    /// is whether an item of `with` that opens the handler has parentheses. In a handler with an
-    /// init, type inference reports it.
-    SelfOutsideInit { handler: SmolStr, parens: bool },
+    /// is whether an item of `with` that opens the handler has parentheses. `member` is whether it
+    /// implements a member, and `owner` the effect that declares that member, if it is known here.
+    /// In a handler with an init, type inference reports it.
+    SelfOutsideInit {
+        handler: SmolStr,
+        parens: bool,
+        member: bool,
+        owner: Option<SmolStr>,
+    },
     /// `use E` written as an expression (E4410, `[effect.use]`). `rewrite` is what replaces it.
     UseExpression {
         effect: SmolStr,
