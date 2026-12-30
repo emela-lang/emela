@@ -220,3 +220,34 @@ fn requantify_ty(ty: &Ty, binder: ExprId, quantified: &mut Row) -> Ty {
         ty => ty.map_children(|c| requantify_ty(c, binder, quantified)),
     }
 }
+
+/// Returning to the function type quantifies only the sets of the
+/// current lambda. An enclosing lambda can have the same slot number.
+#[test]
+fn requantification_distinguishes_nested_binders() {
+    use la_arena::RawIdx;
+    let outer = ExprId::from_raw(RawIdx::from_u32(0));
+    let inner = ExprId::from_raw(RawIdx::from_u32(1));
+    let effect = DefId::from_raw(RawIdx::from_u32(0));
+    let cap = |id| {
+        RowElem::Cap(CapElem {
+            id,
+            name: "any".into(),
+            tag: Tag::new(effect),
+        })
+    };
+    let enclosing = cap(CapId::Rigid {
+        binder: outer,
+        index: 1,
+    });
+    let local = cap(CapId::Rigid {
+        binder: inner,
+        index: 1,
+    });
+    let row = Row::from_elems([enclosing.clone(), local]);
+    let mut uses = Row::empty();
+    let result = requantify_row(&row, inner, &mut uses);
+    let bound = cap(CapId::Quant(1));
+    assert_eq!(result, Row::from_elems([enclosing, bound.clone()]));
+    assert_eq!(uses, Row::from_elems([bound]));
+}

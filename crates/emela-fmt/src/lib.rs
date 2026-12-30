@@ -469,3 +469,6 @@ pub fn comment_texts(root: &SyntaxNode) -> Vec<String> {
         .map(|t| t.text().trim_end().to_owned())
         .collect()
 }
+
+#[cfg(test)]
+mod verification;

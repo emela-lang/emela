@@ -393,3 +393,40 @@ impl CompletedMarker {
         parent
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `pure` remains a name unless the complete declaration prefix
+    /// follows it (`[kw.contextual]`), even when a lambda follows `=`.
+    #[test]
+    fn pure_requires_a_function_after_the_optional_suspend() {
+        for (src, expected) in [
+            ("pure fn f()", true),
+            ("pure suspend fn f()", true),
+            ("pure suspend", false),
+            ("pure = fn(x) { x }", false),
+            ("pure(x)", false),
+        ] {
+            let p = Parser::new(src, &crate::lex(src).tokens);
+            assert_eq!(p.at_pure_fn(), expected, "{src}");
+        }
+    }
+
+    /// Optional punctuation must make progress on a match, leaving the
+    /// next token untouched on a miss, including at end of input.
+    #[test]
+    fn optional_comma_consumes_exactly_one_token() {
+        let src = ", name";
+        let mut p = Parser::new(src, &crate::lex(src).tokens);
+        assert!(p.eat(COMMA));
+        assert_eq!(p.position(), 1);
+        assert!(!p.eat(COMMA));
+        assert_eq!(p.current(), LOWER_NAME);
+        assert!(p.eat(LOWER_NAME));
+        assert!(!p.eat(COMMA));
+        assert!(p.at_eof());
+        assert_eq!(p.position(), 2);
+    }
+}

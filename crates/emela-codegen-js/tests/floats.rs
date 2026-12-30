@@ -87,6 +87,16 @@ fn operands_and_copies_are_numbers() {
     assert_eq!(l.held(TypeId::FLOAT, done, next), ["x", "y"]);
 }
 
+/// In a Fibonacci step the copy to the first slot should stay numeric
+/// when both slots are used only in arithmetic.
+#[test]
+fn copying_a_float_to_an_arithmetic_operand_keeps_it_numeric() {
+    let l = Loop::new();
+    let sum = float_op(BinOp::Add, var(l.x), var(l.y));
+    let (done, next) = (var(l.x), l.next(var(l.y), sum));
+    assert_eq!(l.held(TypeId::FLOAT, done, next), ["x", "y"]);
+}
+
 #[test]
 fn an_argument_of_a_call_is_an_object() {
     // go(i - 1, f(x), y + 1.0)

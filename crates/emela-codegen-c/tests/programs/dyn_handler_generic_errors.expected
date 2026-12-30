@@ -1,0 +1,24 @@
+exit: 0
+--- stdout
+--- stderr
+"release a"
+"a"
+"release a"
+1
+"release a"
+0
+"release bb"
+"b"
+"release bb"
+0
+"release d"
+"d"
+"release d"
+0
+"close c"
+"c"
+"close c"
+"close c"
+1
+"close c"
+0

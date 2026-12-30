@@ -1727,3 +1727,46 @@ fn main() {
         );
     }
 }
+
+/// A Bytes argument occupies two C parameters, even with handles on
+/// both sides of it. The export boxes incoming handles and unwraps its
+/// result before returning to the host (`[target.native.export]`).
+#[test]
+fn exported_handles_around_a_byte_slice() {
+    let src = r#"import Std.Bytes.{Bytes}
+
+@external
+type Handle
+
+@export(c, "pick_handle")
+fn pick(a: Handle, data: Bytes, b: Handle) -> Handle {
+  if Bytes.size(data) == 0 { b } else { a }
+}
+
+fn main() {}
+"#;
+    let mut out = common::to_c_built(src).unwrap_or_else(|e| panic!("{e:#?}"));
+    // A raw host pointer cannot be used as a reference-counted object.
+    assert!(out.main.contains("em_host_box("), "{}", out.main);
+    if cc().is_none() {
+        return;
+    }
+    // Call from the host before the program starts. A call back into
+    // an export while Emela is running would be a defect.
+    out.main.push_str(
+        r#"
+#include <stdio.h>
+__attribute__((constructor)) static void check_handles(void) {
+  int a = 1, b = 2;
+  const uint8_t data[] = {0, 255};
+  void *nonempty = pick_handle(&a, data, sizeof data, &b);
+  void *empty = pick_handle(&a, NULL, 0, &b);
+  printf("%d %d\n", nonempty == &a, empty == &b);
+}
+"#,
+    );
+    let run = build_and_run(&out_dir("export-handles-bytes"), &out, &["-O0"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(run.stdout, "1 1\n");
+    assert!(run.stderr.is_empty(), "{run:?}");
+}

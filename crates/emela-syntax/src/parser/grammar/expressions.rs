@@ -954,3 +954,28 @@ fn arg_list(p: &mut Parser<'_>) {
     p.expect(R_PAREN);
     m.complete(p, ARG_LIST);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A failed lookahead must survive a rewind to that name. A later
+    /// occurrence can still be a statement with the feature disabled.
+    #[test]
+    fn ensure_lookahead_remembers_only_the_word_at_this_position() {
+        let src = "ensure = x\nensure ok instead { 0 }";
+        let mut p = Parser::new(src, &crate::lex(src).tokens);
+        let start = p.checkpoint();
+        assert!(!disabled_ensure_stmt(&mut p));
+        assert_eq!(p.position(), 0);
+        p.bump();
+        p.rewind(start);
+        assert!(p.is_lone_ensure());
+        for kind in [RESERVED_KW, EQ, LOWER_NAME, NEWLINE] {
+            p.bump_kind(kind);
+        }
+        assert!(!p.is_lone_ensure());
+        assert!(disabled_ensure_stmt(&mut p));
+        assert!(p.at_eof());
+    }
+}
