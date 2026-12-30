@@ -328,8 +328,8 @@ impl BodyInfer<'_> {
                 }
                 released
             }
-            // `x.op` without a call, through an effect alias or `(use E)`: a function value that
-            // resolves E when it is called (`[effect.use]`). E is in the R of its type, not in
+            // `x.op` without a call, through an effect alias: a function value that resolves
+            // E when it is called (`[effect.use]`). E is in the R of its type, not in
             // the R of the function that makes it.
             ExprKind::Field { base, .. }
                 if self.ops.get(expr).is_some()

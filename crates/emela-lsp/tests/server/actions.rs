@@ -22,12 +22,13 @@ fn find(id: Int) {
 }
 
 fn greet() {
-  log = use Logger
+  log <- Logger
   log.info(\"hi\")
 }
 
 fn both(id: Int) -> Int {
-  (use Logger).info(\"x\")
+  logger <- Logger
+  logger.info(\"x\")
   id
 }
 
@@ -81,12 +82,12 @@ fn apply[A](f: fn() -> A) {
         )
     );
     // Errors that cannot be written unqualified are not added.
-    assert_eq!(client.code_actions(MAIN, (21, 4), (21, 4)), Some(vec![]));
+    assert_eq!(client.code_actions(MAIN, (22, 4), (22, 4)), Some(vec![]));
     // The invisible sets of function arguments are not written (they are implicitly added to
     // written clauses).
     assert_eq!(
-        client.code_actions(MAIN, (25, 4), (25, 4)),
-        action("Add inferred `-> A`", (25, 25), " -> A")
+        client.code_actions(MAIN, (26, 4), (26, 4)),
+        action("Add inferred `-> A`", (26, 25), " -> A")
     );
     // Not offered inside a body.
     assert_eq!(client.code_actions(MAIN, (8, 4), (8, 4)), Some(vec![]));
@@ -338,9 +339,13 @@ const LINTED: &str = "effect Logger {
 }
 
 pub fn greet() {
-  (use Logger).info(\"a\")
+  log <- Logger
+  log.info(\"a\")
   1
 }
+
+@external(js, \"./x.mjs\", \"now\")
+fn now() -> Int uses {}
 ";
 
 /// The actions of one kind, or of every kind that needs no asking.
@@ -367,7 +372,7 @@ fn omitted_annotations_are_published_with_a_quickfix() {
     let files = [("/app/Pome.toml", ""), (MAIN, LINTED)];
     let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
     let published = client.diagnostics();
-    assert_eq!(codes(&published), ["W4401", "W3003"]);
+    assert_eq!(codes(&published), ["W5001", "W3003"]);
     assert_eq!(published.diagnostics[1].range, range((4, 7), (4, 12)));
 
     let title = "Add inferred `-> Int uses { Logger }`";
@@ -420,7 +425,8 @@ fn fix_all_applies_the_automatic_quickfixes() {
                 edits,
                 [
                     (range((4, 14), (4, 14)), " -> Int uses { Logger }"),
-                    (range((5, 2), (5, 14)), "logger <- Logger\n  logger"),
+                    (range((11, 0), (11, 0)), "pure "),
+                    (range((11, 15), (11, 23)), ""),
                 ]
             );
         }

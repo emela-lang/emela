@@ -24,7 +24,8 @@ fn sum_range(n: Int) -> Int {
 fn main() {
   with Session() {
     dbg(sum_range(4))
-    (use Log).log("inside")
+    log <- Log
+    log.log("inside")
   }
   dbg("after")
 }

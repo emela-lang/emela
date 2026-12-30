@@ -26,14 +26,13 @@ error[E4401]: effect `Db` has no operation `info`
     │        ╰─── 
 ────╯
 
-error[E4405]: capability `Db` leaves the `with` that made it
-    ╭─[ src/main.emel:22:5 ]
+error[E4405]: capability `db` leaves the `with` that made it
+    ╭─[ src/main.emel:21:5 ]
     │
- 20 │   with PrimaryDb {
-    │        ────┬────  
-    │            ╰────── made here; it ends with this `with`
-    │ 
- 22 │     db
+ 20 │   with db = PrimaryDb {
+    │             ────┬────  
+    │                 ╰────── made here; it ends with this `with`
+ 21 │     db
     │     ─┬  
     │      ╰── 
 ────╯

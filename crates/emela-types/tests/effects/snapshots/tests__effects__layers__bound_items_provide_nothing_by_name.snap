@@ -1,6 +1,6 @@
 ---
 source: crates/emela-types/tests/effects/layers.rs
-expression: "render_handlers(r##\"\neffect Db {\n  fn name() -> String\n}\n\neffect Clock {\n  fn now() -> Int\n}\n\neffect Side of Db\n\neffect Names of Db default\n\nerror Down\n\nhandler PrimaryDb: Db {\n  fn name() { \"primary\" }\n}\n\nfn probe(n: Int) -> () fails Down { if n > 0 { fail Down } else { () } }\n\nhandler ReplicaDb: Db {\n  init {\n    probe(0)\n    Self\n  }\n\n  fn name() { \"replica\" }\n}\n\nhandler Both: Db + Clock {\n  fn name() { \"both\" }\n  fn now() { 0 }\n}\n\nhandler NeedsDb: Clock {\n  fn now() {\n    _ = (use Db).name()\n    0\n  }\n}\n\nfn write_side() -> String uses { Db } { (use Db).name() }\n\nfn names() -> String uses { Names } { (use Names).name() }\n\nfn show(side: use Side) -> String { side.name() }\n\nfn now() -> Int uses { Clock } { (use Clock).now() }\n\nfn left_to_caller() {\n  with replica = ReplicaDb() { \"#{replica.name()} #{write_side()}\" }\n}\n\nfn outer() {\n  with PrimaryDb {\n    with replica = ReplicaDb() { \"#{replica.name()} #{write_side()}\" }\n  }\n}\n\nfn several() {\n  with both = Both { \"#{both.name()} #{now()}\" }\n}\n\nfn label() {\n  with side = Side by ReplicaDb() { \"#{show(side)} #{write_side()}\" }\n}\n\nfn no_default() {\n  with replica = ReplicaDb() { names() }\n}\n\nfn requirement() {\n  with replica = ReplicaDb(), NeedsDb { now() }\n}\n\nfn never_overridden() {\n  with PrimaryDb, a = ReplicaDb(), b = PrimaryDb {\n    \"#{a.name()} #{b.name()} #{write_side()}\"\n  }\n}\n\"##)"
+expression: "render_handlers(r##\"\neffect Db {\n  fn name() -> String\n}\n\neffect Clock {\n  fn now() -> Int\n}\n\nerror Down\n\nhandler PrimaryDb: Db {\n  fn name() { \"primary\" }\n}\n\nfn probe(n: Int) -> () fails Down { if n > 0 { fail Down } else { () } }\n\nhandler ReplicaDb: Db {\n  init {\n    probe(0)\n    Self\n  }\n\n  fn name() { \"replica\" }\n}\n\nhandler Both: Db + Clock {\n  fn name() { \"both\" }\n  fn now() { 0 }\n}\n\nhandler NeedsDb: Clock {\n  fn now() {\n    db <- Db\n    _ = db.name()\n    0\n  }\n}\n\nfn write_side() -> String uses { Db } {\n  db <- Db\n  db.name()\n}\n\nfn now() -> Int uses { Clock } {\n  clock <- Clock\n  clock.now()\n}\n\nfn left_to_caller() {\n  with replica = ReplicaDb() { \"#{replica.name()} #{write_side()}\" }\n}\n\nfn outer() {\n  with PrimaryDb {\n    with replica = ReplicaDb() { \"#{replica.name()} #{write_side()}\" }\n  }\n}\n\nfn several() {\n  with both = Both { \"#{both.name()} #{now()}\" }\n}\n\nfn requirement() {\n  with replica = ReplicaDb(), NeedsDb { now() }\n}\n\nfn never_overridden() {\n  with PrimaryDb, a = ReplicaDb(), b = PrimaryDb {\n    \"#{a.name()} #{b.name()} #{write_side()}\"\n  }\n}\n\"##)"
 ---
 probe: fn(Int) -> () fails Down
 write_side: fn() -> String uses { Db }
@@ -22,18 +22,18 @@ with both = Both: init [Both, Both]
 with replica = ReplicaDb(), NeedsDb: init [ReplicaDb, NeedsDb]
 with PrimaryDb, a = ReplicaDb(), b = PrimaryDb: init [PrimaryDb, ReplicaDb, PrimaryDb]
 --- R
-{     _ = (use Db).name()     0   }: Db
-(use Db).name(): Db
-(use Db).name: Db
-use Db: Db
-{ (use Db).name() }: Db
-(use Db).name(): Db
-(use Db).name: Db
-use Db: Db
-{ (use Clock).now() }: Clock
-(use Clock).now(): Clock
-(use Clock).now: Clock
-use Clock: Clock
+{     db <- Db     _ = db.name()     0   }: Db
+db.name(): Db
+db.name: Db
+db: Db
+{   db <- Db   db.name() }: Db
+db.name(): Db
+db.name: Db
+db: Db
+{   clock <- Clock   clock.now() }: Clock
+clock.now(): Clock
+clock.now: Clock
+clock: Clock
 {   with replica = ReplicaDb() { "#{replica.name()} #{write_side()}" } }: Db
 with replica = ReplicaDb() { "#{replica.name()} #{write_side()}" }: Db
 { "#{replica.name()} #{write_side()}" }: { Db, replica }

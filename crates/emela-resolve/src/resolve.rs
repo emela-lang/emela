@@ -1556,7 +1556,7 @@ impl Resolver<'_> {
     }
 
     /// The entry of [`Program::alias_uses`] for `expr`, if there is one.
-    pub(crate) fn alias_use(&self, expr: ExprId) -> Option<Option<LocalId>> {
+    pub(crate) fn alias_use(&self, expr: ExprId) -> Option<LocalId> {
         self.program.alias_uses.get(expr).copied()
     }
 
@@ -1607,7 +1607,7 @@ impl Resolver<'_> {
     }
 
     /// Records into [`Program::alias_uses`].
-    pub(crate) fn set_alias_use(&mut self, expr: ExprId, alias: Option<LocalId>) {
+    pub(crate) fn set_alias_use(&mut self, expr: ExprId, alias: LocalId) {
         self.program.alias_uses.insert(expr, alias);
     }
 

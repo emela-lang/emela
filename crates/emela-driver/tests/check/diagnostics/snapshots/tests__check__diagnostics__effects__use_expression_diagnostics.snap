@@ -1,0 +1,192 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/effects.rs
+expression: "render(&analysis.diagnostics, &analysis.sources, false)"
+---
+error[E4410]: `use Logger` cannot be written as an expression
+    ╭─[ main.emel:21:4 ]
+    │
+ 21 │   (use Logger).info("in parentheses")
+    │    ─────┬────  
+    │         ╰────── 
+────╯
+   = help: write `logger <- Logger` before the statement, and call `logger.info` here
+
+error[E4410]: `use AuditLog` cannot be written as an expression
+    ╭─[ main.emel:22:3 ]
+    │
+ 22 │   use AuditLog.add("without parentheses")
+    │   ──────┬─────  
+    │         ╰─────── 
+────╯
+   = help: write `audit_log <- AuditLog` before the statement, and call `audit_log.add` here
+
+error[E4410]: `use State[Int]` cannot be written as an expression
+    ╭─[ main.emel:23:8 ]
+    │
+ 23 │   n = (use State[Int]).get() + use State[Int].get()
+    │        ───────┬──────  
+    │               ╰──────── 
+────╯
+   = help: write `state <- State[Int]` before the statement, and call `state.get` here
+
+error[E4410]: `use State[Int]` cannot be written as an expression
+    ╭─[ main.emel:23:32 ]
+    │
+ 23 │   n = (use State[Int]).get() + use State[Int].get()
+    │                                ───────┬──────  
+    │                                       ╰──────── 
+────╯
+   = help: write `state <- State[Int]` before the statement, and call `state.get` here
+
+error[E4410]: `use AuditLog` cannot be written as an expression
+    ╭─[ main.emel:24:10 ]
+    │
+ 24 │   put = (use AuditLog).add
+    │          ──────┬─────  
+    │                ╰─────── 
+────╯
+   = help: write `audit_log <- AuditLog` before the statement, and call `audit_log.add` here
+
+error[E4410]: `use Logger` cannot be written as an expression
+    ╭─[ main.emel:26:9 ]
+    │
+ 26 │   log = use Logger
+    │         ─────┬────  
+    │              ╰────── 
+────╯
+   = help: write `log <- Logger`
+
+error[E4410]: `use Logger` cannot be written as an expression
+    ╭─[ main.emel:31:11 ]
+    │
+ 31 │   outer = use Logger
+    │           ─────┬────  
+    │                ╰────── 
+────╯
+   = help: write `outer <- Logger`, or bind it: `with outer = Logger { ... }`
+
+error[E4410]: `use State[Int]` cannot be written as an expression
+    ╭─[ main.emel:33:27 ]
+    │
+ 33 │   typed: use State[Int] = use State[Int]
+    │                           ───────┬──────  
+    │                                  ╰──────── 
+────╯
+   = help: write `typed <- State[Int]`, or bind it: `with typed = State[Int] { ... }`
+
+error[E4410]: `use Logger` cannot be written as an expression
+    ╭─[ main.emel:35:8 ]
+    │
+ 35 │   keep(use Logger)
+    │        ─────┬────  
+    │             ╰────── 
+────╯
+   = help: write `x <- Logger`, or bind it: `with x = Logger { ... }`
+
+error[E4410]: `use Audit` cannot be written as an expression
+    ╭─[ main.emel:36:8 ]
+    │
+ 36 │   keep(use Audit)
+    │        ────┬────  
+    │            ╰────── 
+────╯
+   = help: write `x <- Audit`, or bind it: `with x = Audit { ... }`
+
+error[E4410]: `use AuditLog` cannot be written as an expression
+    ╭─[ main.emel:37:4 ]
+    │
+ 37 │   (use AuditLog).Open("a")
+    │    ──────┬─────  
+    │          ╰─────── 
+────╯
+   = help: write `x <- AuditLog`, or bind it: `with x = AuditLog { ... }`
+
+error[E4410]: `use Logger` cannot be written as an expression
+    ╭─[ main.emel:38:10 ]
+    │
+ 38 │   all = [use Logger]
+    │          ─────┬────  
+    │               ╰────── 
+────╯
+   = help: write `x <- Logger`, or bind it: `with x = Logger { ... }`
+
+error[E4410]: `use Logger` cannot be written as an expression
+    ╭─[ main.emel:39:3 ]
+    │
+ 39 │   use Logger("called")
+    │   ─────┬────  
+    │        ╰────── 
+────╯
+   = help: write `x <- Logger`, or bind it: `with x = Logger { ... }`
+
+error[E4410]: `use Logger` cannot be written as an expression
+    ╭─[ main.emel:40:3 ]
+    │
+ 40 │   use Logger
+    │   ─────┬────  
+    │        ╰────── 
+────╯
+   = help: write `x <- Logger`, or bind it: `with x = Logger { ... }`
+
+error[E4410]: `use Logger` cannot be written as an expression
+    ╭─[ main.emel:44:4 ]
+    │
+ 44 │   (use Logger).info(1)
+    │    ─────┬────  
+    │         ╰────── 
+────╯
+   = help: write `logger <- Logger` before the statement, and call `logger.info` here
+
+error[E4410]: `use Logger` cannot be written as an expression
+    ╭─[ main.emel:45:4 ]
+    │
+ 45 │   (use Logger).missing()
+    │    ─────┬────  
+    │         ╰────── 
+────╯
+   = help: write `logger <- Logger` before the statement, and call `logger.missing` here
+
+error[E4410]: `use AuditLog` cannot be written as an expression
+    ╭─[ main.emel:46:4 ]
+    │
+ 46 │   (use AuditLog).add("not in uses")
+    │    ──────┬─────  
+    │          ╰─────── 
+────╯
+   = help: write `audit_log <- AuditLog` before the statement, and call `audit_log.add` here
+
+error[E4106]: handler member `Open` can only be opened in `with` or called in an `init`
+    ╭─[ main.emel:37:18 ]
+    │
+ 37 │   (use AuditLog).Open("a")
+    │                  ──┬─  
+    │                    ╰─── 
+────╯
+   = help: open it as an item of `with`: `with x = AuditLog.Open(...) { ... }`
+
+error[E3001]: type mismatch: expected `String`, found `Int`
+    ╭─[ main.emel:44:21 ]
+    │
+ 44 │   (use Logger).info(1)
+    │                     ┬  
+    │                     ╰── 
+────╯
+
+error[E4401]: effect `Logger` has no operation `missing`
+    ╭─[ main.emel:45:16 ]
+    │
+ 45 │   (use Logger).missing()
+    │                ───┬───  
+    │                   ╰───── 
+────╯
+
+error[E4301]: effect `AuditLog` is not declared in `uses`
+    ╭─[ main.emel:46:4 ]
+    │
+ 46 │   (use AuditLog).add("not in uses")
+    │    ──────┬─────  
+    │          ╰─────── 
+────╯
+   = help: add it to `uses` or provide it with `with`
+
+21 errors

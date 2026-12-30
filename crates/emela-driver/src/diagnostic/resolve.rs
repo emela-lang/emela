@@ -329,22 +329,22 @@ impl Diagnostic {
                     "`Self` can only be used as a value in the `init` of a handler".to_owned(),
                 )
             }
-            DiagnosticKind::DeprecatedUse { effect, rewrite } => {
+            DiagnosticKind::UseExpression { effect, rewrite } => {
                 help = Some(match rewrite {
-                    emela_resolve::DeprecatedRewrite::InPlace { alias, op } => format!(
+                    emela_resolve::UseRewrite::InPlace { alias, op } => format!(
                         "write `{alias} <- {effect}` before the statement, and call `{alias}.{op}` here"
                     ),
-                    emela_resolve::DeprecatedRewrite::Binding { alias } => {
+                    emela_resolve::UseRewrite::Binding { alias } => {
                         format!("write `{alias} <- {effect}`")
                     }
-                    emela_resolve::DeprecatedRewrite::Named { name } => format!(
+                    emela_resolve::UseRewrite::Named { name } => format!(
                         "write `{name} <- {effect}`, or bind it: `with {name} = {effect} {{ ... }}`"
                     ),
                 });
                 (
-                    Severity::Warning,
-                    code::DEPRECATED_USE,
-                    format!("`use {effect}` as an expression is deprecated"),
+                    Severity::Error,
+                    code::USE_EXPRESSION,
+                    format!("`use {effect}` cannot be written as an expression"),
                 )
             }
             DiagnosticKind::Renamed { old, new } => {

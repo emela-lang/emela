@@ -207,10 +207,11 @@ fn name(id: Int) -> String fails NotFound {
 
 fn main() {
   with SystemConsole {
-    console = use Console
+    console <- Console
     console.print_line(name(0))
     console.print_line(name(1) escape { NotFound(id:) -> "no #{id}" })
-    (use Console).print_error_line("done")
+    console2 <- Console
+    console2.print_error_line("done")
   }
 }
 "#,
@@ -232,14 +233,21 @@ fn label_provider_uses_a_handler_of_the_same_with() {
 effect AuditLog of Console
 
 handler PrefixConsole: Console {
-  fn print_line(text) { (use Console).print_line("[audit] #{text}") }
-  fn print_error_line(text) { (use Console).print_error_line("[audit] #{text}") }
+  fn print_line(text) {
+    console <- Console
+    console.print_line("[audit] #{text}")
+  }
+  fn print_error_line(text) {
+    console <- Console
+    console.print_error_line("[audit] #{text}")
+  }
 }
 
 fn main() {
   with SystemConsole, AuditLog by PrefixConsole {
-    (use AuditLog).print_line("x")
-    (use AuditLog).print_error_line("y")
+    audit_log <- AuditLog
+    audit_log.print_line("x")
+    audit_log.print_error_line("y")
   }
 }
 "#,
@@ -280,14 +288,17 @@ handler EmptyConfig: Config {
 
 handler Pool(url: String, opened: Int): Users {
   init {
-    url = (use Config).db_url()
+    config <- Config
+    url = config.db_url()
     if url == "" { fail DbDown }
-    (use Console).print_line("open #{url}")
+    console <- Console
+    console.print_line("open #{url}")
     Self(url:, opened: 1)
   }
 
   release {
-    (use Console).print_line("close #{self.url}")
+    console <- Console
+    console.print_line("close #{self.url}")
   }
 
   fn find(id) { "user #{id} via #{self.url}" }
@@ -295,11 +306,15 @@ handler Pool(url: String, opened: Int): Users {
 
 handler Spare: Users {
   init {
-    (use Console).print_line("open spare")
+    console <- Console
+    console.print_line("open spare")
     Self
   }
 
-  release { (use Console).print_line("close spare") }
+  release {
+    console <- Console
+    console.print_line("close spare")
+  }
 
   fn find(id) { "spare #{id}" }
 }
@@ -310,7 +325,10 @@ handler Fragile: Wait {
 }
 
 handler Stuck: Wait {
-  fn forever() { (use Queue[()]).take() escape { QueueClosed -> panic("closed") } }
+  fn forever() {
+    queue <- Queue[()]
+    queue.take() escape { QueueClosed -> panic("closed") }
+  }
 }
 
 layer AppLive {
@@ -331,11 +349,13 @@ fn stateful_handlers_and_layers_run() {
     let output = run_stateful(
         "stateful",
         r#"fn main() {
+  console <- Console
+  users <- Users
   with SystemConsole, AppLive() {
-    (use Console).print_line((use Users).find(1))
+    console.print_line(users.find(1))
   }
   with SystemConsole, AppLive(), Spare() {
-    (use Console).print_line((use Users).find(2))
+    console.print_line(users.find(2))
   }
 }
 "#,
@@ -359,16 +379,21 @@ fn failing_init_releases_what_was_initialized() {
         "stateful-init-fails",
         r#"handler SpareFirst: Config {
   init {
-    (use Console).print_line("open config")
+    console <- Console
+    console.print_line("open config")
     Self
   }
-  release { (use Console).print_line("close config") }
+  release {
+    console <- Console
+    console.print_line("close config")
+  }
   fn db_url() { "" }
 }
 
 fn main() {
   with SystemConsole, SpareFirst(), Pool() {
-    (use Console).print_line("body")
+    console <- Console
+    console.print_line("body")
   }
 }
 "#,
@@ -387,7 +412,8 @@ fn release_defects_follow_the_body() {
         "stateful-release-defect",
         r#"fn main() {
   with SystemConsole, EnvConfig, Pool(), Fragile() {
-    (use Wait).forever()
+    wait <- Wait
+    wait.forever()
   }
 }
 "#,
@@ -427,11 +453,11 @@ fn exhausted_main_releases_first() {
     for (name, main) in [
         (
             "stateful-interrupted",
-            "fn main() {\n  with SystemConsole, AppLive(), Queue[()](capacity: 1), Stuck { (use Wait).forever() }\n}\n",
+            "fn main() {\n  wait <- Wait\n  with SystemConsole, AppLive(), Queue[()](capacity: 1), Stuck { wait.forever() }\n}\n",
         ),
         (
             "stateful-interrupted-async",
-            "fn main() {\n  with SystemConsole, SystemClock, AppLive(), Queue[()](capacity: 1), Stuck {\n    (use Clock).sleep(1)\n    (use Wait).forever()\n  }\n}\n",
+            "fn main() {\n  with SystemConsole, SystemClock, AppLive(), Queue[()](capacity: 1), Stuck {\n    clock <- Clock\n    clock.sleep(1)\n    wait <- Wait\n    wait.forever()\n  }\n}\n",
         ),
     ] {
         let output = run_stateful(name, main);
@@ -517,7 +543,7 @@ fn show(o: Ordering) -> String {
 
 fn main() {
   with SystemConsole {
-    c = use Console
+    c <- Console
     d = Duration.add(Duration.minutes(2), Duration.seconds(3))
     c.print_line(Duration.to_string(d))
     c.print_line(Int64.to_string(Duration.to_seconds(Duration.milliseconds(-1500))))
@@ -705,7 +731,8 @@ effect Files {
 handler SlowFiles: Files {
   handler Open(path: String): ReadFile {
     init(path: String) {
-      (use Clock).sleep(1)
+      clock <- Clock
+      clock.sleep(1)
       Self(path:)
     }
 
@@ -730,7 +757,8 @@ fn effects_with_a_suspend_handler_member_may_suspend() {
 
 fn main() {
   with SystemConsole, SystemClock, SlowFiles {
-    (use Console).print_line("#{count()}")
+    console <- Console
+    console.print_line("#{count()}")
   }
 }
 "##,
@@ -751,7 +779,9 @@ handler Keeps(inner: use ReadFile): Holder {
 
 fn main() {
   with SystemConsole, SystemClock, SlowFiles, Keeps() {
-    (use Console).print_line("#{(use Holder).total()}")
+    console <- Console
+    holder <- Holder
+    console.print_line("#{holder.total()}")
   }
 }
 "##,

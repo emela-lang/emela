@@ -285,7 +285,7 @@ fn a_waiting_implementation_returns_its_result() {
         call_suspends(resolve, vec![var(ms)])
     });
 
-    // suspend fn wait(ev) = (use Clock).sleep(5) + (use Clock).sleep(7)
+    // suspend fn wait(ev) = { clock <- Clock; clock.sleep(5) + clock.sleep(7) }
     let wait = m.declare("wait", false);
     m.functions[wait].suspends = true;
     let ev = m.local("ev", TypeId::EVIDENCE);

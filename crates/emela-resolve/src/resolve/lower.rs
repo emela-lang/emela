@@ -94,7 +94,7 @@ pub(crate) fn lower_item(resolver: &mut Resolver<'_>, pending: Pending) {
         ast::Item::Impl(i) => lower.impl_item(pending.def, i),
     };
     lower.r.insert_item(pending.def, item);
-    lower.report_deprecated_uses();
+    lower.report_use_exprs();
 }
 
 /// The provide positions of `node`, an expression in a provide position, that are not checked at
@@ -230,8 +230,8 @@ pub fn alias_name(effect: &str) -> SmolStr {
     out.into()
 }
 
-/// A `use E` written as an expression (W4401, `[effect.use]`), reported when the item is done.
-struct DeprecatedUse {
+/// A `use E` written as an expression (E4410, `[effect.use]`), reported when the item is done.
+struct UseExpr {
     expr: ExprId,
     range: TextRange,
     /// The effect as written after `use` (`State[Int]`).
@@ -240,7 +240,7 @@ struct DeprecatedUse {
 }
 
 enum UseForm {
-    /// `(use E).op(...)` or `(use E).op`.
+    /// `(use E).op(...)`, `use E.op(...)`, or either without the call.
     InPlace { op: SmolStr },
     /// `x = use E`.
     Binding(LocalId),
@@ -289,8 +289,8 @@ struct Lower<'r, 'a> {
     item_names: Vec<SmolStr>,
     /// Set while the base of `x.op` is lowered: a reference to an effect alias is allowed there.
     alias_receiver: bool,
-    /// The `use E` expressions of the item, reported at its end (W4401).
-    uses: Vec<DeprecatedUse>,
+    /// The `use E` expressions of the item, reported at its end (E4410).
+    uses: Vec<UseExpr>,
     /// The variables bound to `use E` in the item ([`UseBind`]).
     use_binds: FxHashMap<LocalId, UseBind>,
     /// The current region: a function body, a lambda, a local fn or a `with` body. A variable

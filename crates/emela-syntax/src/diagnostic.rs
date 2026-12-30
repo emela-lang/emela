@@ -47,8 +47,6 @@ pub enum DiagnosticCode {
     /// `a < b < c`
     ChainedComparison,
     PositionalAfterNamed,
-    /// Calling an operation of `use X` without parentheses. `use Clock.sleep(1)`
-    UnparenthesizedUse,
     /// `<-` after an operand (`a<-1`), or the right side of `x <- R` that is not an effect name
     /// (`x <- 1`, `[grammar.lex]`).
     LeftArrow,
@@ -161,7 +159,6 @@ impl DiagnosticCode {
             Self::InterpolationInPattern => "E1105",
             Self::ChainedComparison => "E1106",
             Self::PositionalAfterNamed => "E1107",
-            Self::UnparenthesizedUse => "E1108",
             Self::ExpectedStatementEnd | Self::DisabledEnsure | Self::DisabledDynHandler => "E1109",
             Self::PatternFormOutsidePattern => "E1110",
             Self::InvalidBindingTarget => "E1111",

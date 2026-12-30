@@ -1,6 +1,6 @@
 ---
 source: crates/emela-types/tests/effects/suspend.rs
-expression: "render_effects(r#\"\neffect Clock {\n  suspend fn sleep(ms: Int) -> ()\n  fn now() -> Int\n}\n\neffect Logger {\n  fn info(msg: String) -> ()\n}\n\nhandler InstantClock: Clock {\n  suspend fn sleep(ms, resume) { resume(()) }\n  fn now() { (use Clock).now() }\n}\n\nhandler CapturedClock: Clock {\n  suspend fn sleep(ms, resume) { resume(()) }\n  fn now() {\n    clock = use Clock\n    (use Logger).info(\"now\")\n    clock.now() + (clock.now() |> (|x| x))\n  }\n}\n\nhandler LazyClock: Clock {\n  suspend fn sleep(ms, resume) { resume(()) }\n  fn now() {\n    clock = use Clock\n    later = || clock.sleep(1)\n    1\n  }\n}\n\nfn stamp() -> Int uses { Clock } { (use Clock).now() }\n\nhandler ViaFn: Clock {\n  suspend fn sleep(ms, resume) { resume(()) }\n  fn now() { stamp() }\n}\n\nhandler ViaClosure: Clock {\n  suspend fn sleep(ms, resume) { resume(()) }\n  fn now() {\n    clock = use Clock\n    f = || clock.now()\n    f()\n  }\n}\n\nhandler ViaValue: Clock {\n  suspend fn sleep(ms, resume) { resume(()) }\n  fn now() {\n    clock = use Clock\n    g = clock.now\n    g()\n  }\n}\n\nhandler Sleeping: Clock {\n  suspend fn sleep(ms, resume) { resume(()) }\n  fn now() {\n    (use Clock).sleep(1)\n    0\n  }\n}\n\nhandler PureClock: Clock {\n  suspend fn sleep(ms, resume) { resume(()) }\n  fn now() { 0 }\n}\n\nhandler LocalSleep: Clock {\n  suspend fn sleep(ms, resume) { resume(()) }\n  fn now() {\n    with PureClock { (use Clock).sleep(1) }\n    0\n  }\n}\n\nhandler MixedSleep: Clock {\n  suspend fn sleep(ms, resume) { resume(()) }\n  fn now() {\n    t = (use Clock).now()\n    with PureClock { (use Clock).sleep(1) }\n    t\n  }\n}\n\"#)"
+expression: "render_effects(r#\"\neffect Clock {\n  suspend fn sleep(ms: Int) -> ()\n  fn now() -> Int\n}\n\neffect Logger {\n  fn info(msg: String) -> ()\n}\n\nhandler InstantClock: Clock {\n  fn sleep(ms) { () }\n  fn now() {\n    clock <- Clock\n    clock.now()\n  }\n}\n\nhandler CapturedClock: Clock {\n  fn sleep(ms) { () }\n  fn now() {\n    clock <- Clock\n    logger <- Logger\n    logger.info(\"now\")\n    clock.now() + (clock.now() |> (|x| x))\n  }\n}\n\nhandler LazyClock: Clock {\n  fn sleep(ms) { () }\n  fn now() {\n    with clock = Clock {\n      later = || clock.sleep(1)\n      1\n    }\n  }\n}\n\nfn stamp() -> Int uses { Clock } {\n  clock <- Clock\n  clock.now()\n}\n\nhandler ViaFn: Clock {\n  fn sleep(ms) { () }\n  fn now() { stamp() }\n}\n\nhandler ViaClosure: Clock {\n  fn sleep(ms) { () }\n  fn now() {\n    with clock = Clock {\n      f = || clock.now()\n      f()\n    }\n  }\n}\n\nhandler ViaValue: Clock {\n  fn sleep(ms) { () }\n  fn now() {\n    clock <- Clock\n    g = clock.now\n    g()\n  }\n}\n\nhandler Sleeping: Clock {\n  fn sleep(ms) { () }\n  fn now() {\n    clock <- Clock\n    clock.sleep(1)\n    0\n  }\n}\n\nhandler PureClock: Clock {\n  fn sleep(ms) { () }\n  fn now() { 0 }\n}\n\nhandler LocalSleep: Clock {\n  fn sleep(ms) { () }\n  fn now() {\n    clock <- Clock\n    with PureClock { clock.sleep(1) }\n    0\n  }\n}\n\nhandler MixedSleep: Clock {\n  fn sleep(ms) { () }\n  fn now() {\n    clock <- Clock\n    t = clock.now()\n    with PureClock { clock.sleep(1) }\n    t\n  }\n}\n\"#)"
 ---
 stamp: fn() -> Int uses { Clock }
 handler InstantClock: use Clock
@@ -16,51 +16,54 @@ handler MixedSleep: use Clock
 `stamp()` SuspendingFnOp { op: "now", call: Fn { callee: Some("stamp"), effects: ["Clock"] } }
 `f()` SuspendingFnOp { op: "now", call: Fn { callee: Some("f"), effects: ["Clock"] } }
 `g()` SuspendingFnOp { op: "now", call: Fn { callee: Some("g"), effects: ["Clock"] } }
-`(use Clock).sleep(1)` SuspendingFnOp { op: "now", call: Op { effect: "Clock", op: "sleep" } }
-`(use Clock).sleep(1)` SuspendingFnOp { op: "now", call: Op { effect: "Clock", op: "sleep" } }
+`clock.sleep(1)` SuspendingFnOp { op: "now", call: Op { effect: "Clock", op: "sleep" } }
+`clock.sleep(1)` SuspendingFnOp { op: "now", call: Op { effect: "Clock", op: "sleep" } }
 --- R
-{ (use Clock).now() }: Clock
-(use Clock).now(): Clock
-(use Clock).now: Clock
-use Clock: Clock
-{     clock = use Clock     (use Logger).info("now")     clock.now() + (clock.now() |> (|x| x))   }: { Clock, Logger }
-use Clock: Clock
-(use Logger).info("now"): Logger
-(use Logger).info: Logger
-use Logger: Logger
+{     clock <- Clock     clock.now()   }: Clock
+clock.now(): Clock
+clock.now: Clock
+clock: Clock
+{     clock <- Clock     logger <- Logger     logger.info("now")     clock.now() + (clock.now() |> (|x| x))   }: { Clock, Logger }
+logger.info("now"): Logger
+logger.info: Logger
+logger: Logger
 clock.now() + (clock.now() |> (|x| x)): Clock
 clock.now(): Clock
+clock.now: Clock
+clock: Clock
 clock.now() |> (|x| x): Clock
 clock.now(): Clock
-{     clock = use Clock     later = || clock.sleep(1)     1   }: Clock
-use Clock: Clock
-clock.sleep(1): Clock
-{ (use Clock).now() }: Clock
-(use Clock).now(): Clock
-(use Clock).now: Clock
-use Clock: Clock
+clock.now: Clock
+clock: Clock
+{     with clock = Clock {       later = || clock.sleep(1)       1     }   }: Clock
+with clock = Clock {       later = || clock.sleep(1)       1     }: Clock
+clock.sleep(1): clock
+{   clock <- Clock   clock.now() }: Clock
+clock.now(): Clock
+clock.now: Clock
+clock: Clock
 { stamp() }: Clock
 stamp(): Clock
-{     clock = use Clock     f = || clock.now()     f()   }: Clock
-use Clock: Clock
-clock.now(): Clock
-f(): Clock
-{     clock = use Clock     g = clock.now     g()   }: Clock
-use Clock: Clock
+{     with clock = Clock {       f = || clock.now()       f()     }   }: Clock
+with clock = Clock {       f = || clock.now()       f()     }: Clock
+{       f = || clock.now()       f()     }: clock
+clock.now(): clock
+f(): clock
+{     clock <- Clock     g = clock.now     g()   }: Clock
 g(): Clock
-{     (use Clock).sleep(1)     0   }: Clock
-(use Clock).sleep(1): Clock
-(use Clock).sleep: Clock
-use Clock: Clock
-{ (use Clock).sleep(1) }: Clock
-(use Clock).sleep(1): Clock
-(use Clock).sleep: Clock
-use Clock: Clock
-{     t = (use Clock).now()     with PureClock { (use Clock).sleep(1) }     t   }: Clock
-(use Clock).now(): Clock
-(use Clock).now: Clock
-use Clock: Clock
-{ (use Clock).sleep(1) }: Clock
-(use Clock).sleep(1): Clock
-(use Clock).sleep: Clock
-use Clock: Clock
+{     clock <- Clock     clock.sleep(1)     0   }: Clock
+clock.sleep(1): Clock
+clock.sleep: Clock
+clock: Clock
+{ clock.sleep(1) }: Clock
+clock.sleep(1): Clock
+clock.sleep: Clock
+clock: Clock
+{     clock <- Clock     t = clock.now()     with PureClock { clock.sleep(1) }     t   }: Clock
+clock.now(): Clock
+clock.now: Clock
+clock: Clock
+{ clock.sleep(1) }: Clock
+clock.sleep(1): Clock
+clock.sleep: Clock
+clock: Clock

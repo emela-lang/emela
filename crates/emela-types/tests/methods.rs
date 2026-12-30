@@ -41,7 +41,8 @@ fn check(u: User) -> User fails Bad {
 }
 
 fn logged(u: User) -> User uses { Log } {
-  (use Log).write(u.name)
+  log <- Log
+  log.write(u.name)
   u
 }
 

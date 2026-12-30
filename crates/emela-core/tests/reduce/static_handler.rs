@@ -188,25 +188,34 @@ fn main() { with Plus(1) { dbg(nested(9)) } }",
 /// does not take a parameter for each path.
 #[test]
 fn a_copy_takes_few_parameters_for_handlers_that_depend_on_many() {
+    let aliases = |names: &[&str]| -> String {
+        let alias = |n: &&str| format!("  {} <- {n}\n", n.to_lowercase());
+        names.iter().map(alias).collect()
+    };
     let mut src = String::new();
     let mut open = String::new();
     let names = ["Aa", "Bb", "Cc", "Dd", "Ee", "Ff", "Gg"];
     for (i, name) in names.iter().enumerate() {
         let sum: String = names[..i]
             .iter()
-            .map(|n| format!(" + (use {n}).get()"))
+            .map(|n| format!(" + {}.get()", n.to_lowercase()))
             .collect();
+        let opened = aliases(&names[..i]);
         src += &format!(
             "effect {name} {{ fn get() -> Int }}\n\
              handler {name}Of(n: Int): {name} {{\n  init(n: Int) {{ Self(n:) }}\n  \
-             fn get() {{ self.n{sum} }}\n}}\n"
+             fn get() {{\n{opened}  self.n{sum}\n  }}\n}}\n"
         );
         open += &format!("{name}Of({i}),\n");
     }
-    let all: Vec<String> = names.iter().map(|n| format!("(use {n}).get()")).collect();
+    let all: Vec<String> = names
+        .iter()
+        .map(|n| format!("{}.get()", n.to_lowercase()))
+        .collect();
+    let opened = aliases(&names);
     let uses = names.join(", ");
     src += &format!(
-        "fn all(n: Int) -> Int uses {{ {uses} }} {{\n  \
+        "fn all(n: Int) -> Int uses {{ {uses} }} {{\n{opened}  \
          if n == 0 {{ 0 }} else {{ {} + all(n - 1) }}\n}}\n\
          fn main() {{\n  with (\n{open}) {{ dbg(all(3)) }}\n  ()\n}}\n",
         all.join(" + ")
@@ -266,7 +275,8 @@ handler Sleeps(n: Int): Slow {
     ()
   }
   fn wait() {
-    (use Clock).sleep(1)
+    clock <- Clock
+    clock.sleep(1)
     self.n
   }
 }
@@ -297,7 +307,8 @@ fn a_program_that_waits_keeps_the_scheduler() {
     let (m, _) = lower(&format!(
         "{WAITS}
 fn main() -> () uses {{ Async }} {{
-  with (SystemClock, Sleeps(1), Plus(2)) {{ dbg((use Slow).wait() + sum(3, 0)) }}
+  slow <- Slow
+  with (SystemClock, Sleeps(1), Plus(2)) {{ dbg(slow.wait() + sum(3, 0)) }}
   ()
 }}"
     ));
@@ -340,7 +351,8 @@ fn main() {{ with Plus(2) {{ {attempt} }} }}"
 {WAITS}
 fn main() -> () uses {{ Async }} {{
   with (SystemClock, Sleeps(1), Plus(2)) {{
-    dbg((use Slow).wait())
+    slow <- Slow
+    dbg(slow.wait())
     {attempt}
   }}
   ()
@@ -381,7 +393,8 @@ fn main() {{ with Plus(2) {{ dbg({raise}) }} }}"
 {WAITS}
 fn main() -> () uses {{ Async }} {{
   with (SystemClock, Sleeps(1), Plus(2)) {{
-    dbg((use Slow).wait())
+    slow <- Slow
+    dbg(slow.wait())
     dbg({raise})
   }}
   ()
@@ -409,7 +422,8 @@ handler Unused: Other { fn other() { 1 } }
 
 fn main() {
   with (Unused, Plus(2)) {
-    dbg(List.map([1, 2], |x| (use Num).add(x)))
+    num <- Num
+    dbg(List.map([1, 2], |x| num.add(x)))
   }
   ()
 }",

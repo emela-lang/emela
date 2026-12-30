@@ -64,7 +64,8 @@ handler AwaitingInFn: Blocking {
 fn outside() { fetch_text("x") }
 
 fn main() {
-  with JsHttp { (use Http).get("x") }
+  http <- Http
+  with JsHttp { http.get("x") }
 }
 "#
     ));
@@ -111,9 +112,15 @@ fn declared() -> Int uses { ProcessHost } { 1 }
 
 fn outside() { read_host("x") }
 
-fn load() -> String { with SystemFiles { (use Files).read("a") } }
+fn load() -> String {
+  files <- Files
+  with SystemFiles { files.read("a") }
+}
 
-fn in_page() -> String { with PageFiles { (use Files).read("a") } }
+fn in_page() -> String {
+  files <- Files
+  with PageFiles { files.read("a") }
+}
 
 fn provided() -> Int { with Process { declared() } }
 

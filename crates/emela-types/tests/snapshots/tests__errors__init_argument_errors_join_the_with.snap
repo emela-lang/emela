@@ -1,6 +1,6 @@
 ---
 source: crates/emela-types/tests/errors.rs
-expression: "render_errors(r#\"\nerror Bad\n\neffect Kv {\n  fn get(key: String) -> String\n}\n\nhandler RemoteKv(url: String): Kv {\n  init(url: String) { RemoteKv(url:) }\n  fn get(key) { self.url }\n}\n\nhandler FakeKv: Kv {\n  fn get(key) { \"\" }\n}\n\nfn url() -> String fails Bad { fail Bad }\n\nfn live() -> String fails Bad {\n  with RemoteKv(url: url()) { (use Kv).get(\"a\") }\n}\n\nfn overridden() -> String {\n  with RemoteKv(url: url()), FakeKv { (use Kv).get(\"a\") }\n}\n\nlayer Failing {\n  RemoteKv(url: url())\n}\n\"#)"
+expression: "render_errors(r#\"\nerror Bad\n\neffect Kv {\n  fn get(key: String) -> String\n}\n\nhandler RemoteKv(url: String): Kv {\n  init(url: String) { Self(url:) }\n  fn get(key) { self.url }\n}\n\nhandler FakeKv: Kv {\n  fn get(key) { \"\" }\n}\n\nfn url() -> String fails Bad { fail Bad }\n\nfn live() -> String fails Bad {\n  kv <- Kv\n  with RemoteKv(url: url()) { kv.get(\"a\") }\n}\n\nfn overridden() -> String {\n  kv <- Kv\n  with RemoteKv(url: url()), FakeKv { kv.get(\"a\") }\n}\n\nlayer Failing {\n  RemoteKv(url: url())\n}\n\"#)"
 ---
 url: fn() -> String fails Bad
 live: fn() -> String fails Bad
@@ -9,8 +9,8 @@ overridden: fn() -> String
 --- E
 { fail Bad }: Bad
 fail Bad: Bad
-{   with RemoteKv(url: url()) { (use Kv).get("a") } }: Bad
-with RemoteKv(url: url()) { (use Kv).get("a") }: Bad
+{   kv <- Kv   with RemoteKv(url: url()) { kv.get("a") } }: Bad
+with RemoteKv(url: url()) { kv.get("a") }: Bad
 url(): Bad
 url(): Bad
 url(): Bad

@@ -24,8 +24,7 @@ pub handler SystemFiles: Files {
 handler TracedFiles: Files {
   handler Open(inner: use ReadFile): ReadFile {
     init(path: String) {
-      fs = use Files
-      Self(inner: fs.Open(path))
+      Self(inner: Files.Open(path))
     }
   }
 }

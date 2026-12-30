@@ -6,5 +6,5 @@ handler H: State[ {
 }
 
 fn f() {
-  use State[Int
+  s <- State[Int
 }

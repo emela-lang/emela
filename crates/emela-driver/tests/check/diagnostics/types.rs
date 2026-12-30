@@ -3,7 +3,7 @@
 
 use emela_driver::{Location, Lower, Target, Typecheck, render};
 
-use super::{check_files, check_files_with_deprecated};
+use super::check_files;
 
 #[test]
 fn type_checking_reports_in_source_order() {
@@ -61,8 +61,7 @@ fn an_expression_in_place_of_a_pattern_is_only_e1111() {
     // The line, the code, the message and the notes of each diagnostic.
     let found = |text: &str| -> Vec<_> {
         let files = [("home/main.emel", text)];
-        let analysis =
-            check_files_with_deprecated(&files, "home/main.emel", &mut Typecheck::default());
+        let analysis = check_files(&files, "home/main.emel", &mut Typecheck::default());
         let of = |d: emela_driver::Diagnostic| {
             let Some(Location::Span(span)) = d.location else {
                 panic!("{d:?}");
@@ -136,7 +135,7 @@ fn an_expression_in_place_of_a_pattern_is_only_e1111() {
         ),
         (
             "fn f() {\n  log = use Log\n  »g(log).size = 1\n  log.write(\"a\")\n}\n",
-            vec!["W4401"],
+            vec!["E4410"],
         ),
     ] {
         assert_eq!(check(program), others, "{program}");
@@ -596,7 +595,7 @@ fn unhandled() -> Int {
 
 fn undeclared() {
   fn say() -> () uses {} {
-    log = use Log
+    log <- Log
     log.info("x")
   }
   say()

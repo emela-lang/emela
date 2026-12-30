@@ -392,8 +392,8 @@ mod tests {
 
     #[test]
     fn use_で始まる行は続かない() {
-        // `use` starts an expression; the old clause on its own line is left to the parser
-        // (E1404).
+        // A `use` in a body is not a clause (E4410), and the old clause on its own line is left to
+        // the parser (E1404).
         assert_eq!(
             newlines("fn f() {\n  a\n  use Log\n}"),
             [NEWLINE, NEWLINE, NEWLINE]

@@ -19,7 +19,7 @@ handler ConsoleLogger: Logger {
 
 handler PostgresUsers(conn: Connection): Users {
   init {
-    config = use Config
+    config <- Config
     Self(conn: pg_connect(config.db_url()))
   }
   release {

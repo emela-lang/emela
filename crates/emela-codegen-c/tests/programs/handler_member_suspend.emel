@@ -21,10 +21,14 @@ handler Ticks: Tick {
 handler SlowFiles: Files {
   handler Open(path: String): ReadFile {
     init(path: String) {
-      (use Tick).tick("open #{path}")
+      tick <- Tick
+      tick.tick("open #{path}")
       Self(path:)
     }
-    release { (use Tick).tick("close #{self.path}") }
+    release {
+      tick <- Tick
+      tick.tick("close #{self.path}")
+    }
     fn read(max) { max * 2 }
   }
 }
@@ -42,11 +46,13 @@ effect Streams {
 handler Base: Streams {
   handler Open(n: Int): Stream {
     init(n: Int) {
-      (use Tick).tick("open stream #{n}")
+      tick <- Tick
+      tick.tick("open stream #{n}")
       Self(n:)
     }
     fn next() {
-      (use Tick).tick("next #{self.n}")
+      tick <- Tick
+      tick.tick("next #{self.n}")
       self.n
     }
   }

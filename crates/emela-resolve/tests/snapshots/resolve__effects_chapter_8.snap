@@ -1,6 +1,6 @@
 ---
 source: crates/emela-resolve/tests/resolve.rs
-expression: "run(&[(\"app.emel\",\nr##\"import Effects.{Logger, Users, Clock, Config, User, NotFound}\n\npub handler ConsoleLogger: Logger {\n  fn info(msg) { console_log(msg) }\n}\n\n@external(js, \"console.log\")\nfn console_log(msg: String) -> ()\n\n@external(js, \"pg.connect\")\nfn pg_connect(url: String) -> Connection\n\n@external(js, \"pg.close\")\nfn pg_close(conn: Connection) -> ()\n\n@external\ntype Connection\n\npub handler PostgresUsers(conn: Connection): Users {\n  init {\n    config = use Config\n    Self(conn: pg_connect(config.db_url()))\n  }\n\n  release {\n    pg_close(self.conn)\n  }\n\n  fn find(id) { todo() }\n}\n\npub handler EnvConfig: Config {\n  fn db_url() { \"postgres://\" }\n}\n\npub handler JsClock: Clock {\n  fn sleep(ms) {\n    ()\n  }\n  fn now() { todo() }\n}\n\npub layer AppLive {\n  EnvConfig\n  ConsoleLogger\n  JsClock\n  PostgresUsers\n}\n\nfn greet(id: Int) {\n  log   = use Logger\n  users = use Users\n\n  user = users.find(id) |> Option.or_fail(NotFound(id:))\n  log.info(\"hello #{user.name}\")\n\n  (use Clock).sleep(1000)\n  user\n}\n\nfn main() {\n  with AppLive { greet(1) }\n  with AppLive, ConsoleLogger {\n    primary = use Logger\n    with ConsoleLogger {\n      primary.info(\"x\")\n    }\n  }\n}\n\"##,),\n(\"effects.emel\",\nr##\"pub type User(id: Int, name: String)\n\npub error NotFound(id: Int)\n\npub effect Logger {\n  fn info(msg: String) -> ()\n}\n\npub effect Users {\n  fn find(id: Int) -> Option[User]\n}\n\npub effect Config {\n  fn db_url() -> String\n}\n\npub effect Clock {\n  suspend fn sleep(ms: Int) -> ()\n  fn now() -> Time.Instant\n}\n\nfn update[A, R: Immediate](x: A, f: fn(A) -> A uses { R }) -> A uses { R } {\n  f(x)\n}\n\"##,),])"
+expression: "run(&[(\"app.emel\",\nr##\"import Effects.{Logger, Users, Clock, Config, User, NotFound}\n\npub handler ConsoleLogger: Logger {\n  fn info(msg) { console_log(msg) }\n}\n\n@external(js, \"console.log\")\nfn console_log(msg: String) -> ()\n\n@external(js, \"pg.connect\")\nfn pg_connect(url: String) -> Connection\n\n@external(js, \"pg.close\")\nfn pg_close(conn: Connection) -> ()\n\n@external\ntype Connection\n\npub handler PostgresUsers(conn: Connection): Users {\n  init {\n    config <- Config\n    Self(conn: pg_connect(config.db_url()))\n  }\n\n  release {\n    pg_close(self.conn)\n  }\n\n  fn find(id) { todo() }\n}\n\npub handler EnvConfig: Config {\n  fn db_url() { \"postgres://\" }\n}\n\npub handler JsClock: Clock {\n  fn sleep(ms) {\n    ()\n  }\n  fn now() { todo() }\n}\n\npub layer AppLive {\n  EnvConfig\n  ConsoleLogger\n  JsClock\n  PostgresUsers\n}\n\nfn greet(id: Int) {\n  log <- Logger\n  users <- Users\n\n  user = users.find(id) |> Option.or_fail(NotFound(id:))\n  log.info(\"hello #{user.name}\")\n\n  clock <- Clock\n  clock.sleep(1000)\n  user\n}\n\nfn main() {\n  with AppLive { greet(1) }\n  with AppLive, ConsoleLogger {\n    with primary = Logger {\n      with ConsoleLogger {\n        primary.info(\"x\")\n      }\n    }\n  }\n}\n\"##,),\n(\"effects.emel\",\nr##\"pub type User(id: Int, name: String)\n\npub error NotFound(id: Int)\n\npub effect Logger {\n  fn info(msg: String) -> ()\n}\n\npub effect Users {\n  fn find(id: Int) -> Option[User]\n}\n\npub effect Config {\n  fn db_url() -> String\n}\n\npub effect Clock {\n  suspend fn sleep(ms: Int) -> ()\n  fn now() -> Time.Instant\n}\n\nfn update[A, R: Immediate](x: A, f: fn(A) -> A uses { R }) -> A uses { R } {\n  f(x)\n}\n\"##,),])"
 ---
 == App (src/app.emel)
 handler App.ConsoleLogger pub: Effects.Logger
@@ -26,8 +26,6 @@ handler App.PostgresUsers pub: Effects.Users
   ctor App.PostgresUsers.PostgresUsers
   init
     block
-      let config#5 =
-        use Effects.Config
       call
         App.PostgresUsers.PostgresUsers
         conn:
@@ -35,68 +33,64 @@ handler App.PostgresUsers pub: Effects.Users
             App.pg_connect
             call
               field .db_url
-                config#5
-  release self#6
+                use Effects.Config
+  release self#5
     block
       call
         App.pg_close
         field .conn
-          self#6
-  fn find -> Effects.Users.find self#7
-    param id#8
+          self#5
+  fn find -> Effects.Users.find self#6
+    param id#7
     body
       block
         call
           todo
 handler App.EnvConfig pub: Effects.Config
-  fn db_url -> Effects.Config.db_url self#9
+  fn db_url -> Effects.Config.db_url self#8
     body
       block
         "postgres://"
 handler App.JsClock pub: Effects.Clock
-  fn sleep -> Effects.Clock.sleep self#10
-    param ms#11
+  fn sleep -> Effects.Clock.sleep self#9
+    param ms#10
     body
       block
         ()
-  fn now -> Effects.Clock.now self#12
+  fn now -> Effects.Clock.now self#11
     body
       block
         call
           todo
 layer App.AppLive pub { App.EnvConfig, App.ConsoleLogger, App.JsClock, App.PostgresUsers }
 fn App.greet
-  param id#13: Int
+  param id#12: Int
   body
     block
-      let log#14 =
-        use Effects.Logger
-      let users#15 =
-        use Effects.Users
-      let user#16 =
+      let user#13 =
         Pipe
           call
             field .find
-              users#15
-            id#13
+              use Effects.Users
+            id#12
           call
             @Option.or_fail
             call
               Effects.NotFound
               id: (punned)
-                id#13
+                id#12
       call
         field .info
-          log#14
+          use Effects.Logger
         interpolated
           "hello "
           field .name
-            user#16
+            user#13
       call
         field .sleep
           use Effects.Clock
         1000
-      user#16
+      user#13
 fn App.main
   body
     block
@@ -107,14 +101,14 @@ fn App.main
             1
       with App.AppLive, App.ConsoleLogger
         block
-          let primary#17 =
-            use Effects.Logger
-          with App.ConsoleLogger
+          with primary#14 = Effects.Logger
             block
-              call
-                field .info
-                  primary#17
-                "x"
+              with App.ConsoleLogger
+                block
+                  call
+                    field .info
+                      primary#14
+                    "x"
 == Effects (src/effects.emel)
 type Effects.User pub
   field id: Int

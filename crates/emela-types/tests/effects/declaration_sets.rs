@@ -42,7 +42,8 @@ handler MemDb: Db {
 
 fn db_handler() {
   Handler(run: |req| {
-    body = (use Db).query(req.path)
+    db <- Db
+    body = db.query(req.path)
     Response(body:)
   })
 }
@@ -69,7 +70,8 @@ fn inferred(req: Request) {
 
 fn too_much() -> Handler[NotFound, Db] {
   Handler(run: |req| {
-    (use Clock).sleep(1)
+    clock <- Clock
+    clock.sleep(1)
     fail Timeout
   })
 }
@@ -89,10 +91,12 @@ fn server(s: Server[NotFound], req: Request) -> Response fails NotFound uses { D
 
 fn tickers() {
   a = Ticker(tick: || {
-    (use Db).query("x")
+    db <- Db
+    db.query("x")
     ()
   })
-  b = Ticker(tick: || (use Clock).sleep(1))
+  clock <- Clock
+  b = Ticker(tick: || clock.sleep(1))
 }
 "#
     ));
@@ -272,9 +276,11 @@ type Handler[E, R](run: fn(Request) -> Response fails E uses { R })
 
 fn both() -> Handler[NotFound | Timeout, { Db, Log }] {
   Handler(run: |req| {
-    (use Log).info(req.path)
+    log <- Log
+    log.info(req.path)
     if req.path == "/" { fail Timeout }
-    body = (use Db).query(req.path)
+    db <- Db
+    body = db.query(req.path)
     if body == "" { fail NotFound }
     Response(body:)
   })
@@ -290,7 +296,8 @@ fn too_much() -> Handler[{}, {}] {
 
 fn wrap[E, R](h: Handler[E, R]) -> Handler[E | Timeout, { R, Log }] {
   Handler(run: |req| {
-    (use Log).info("wrap")
+    log <- Log
+    log.info("wrap")
     h.run(req)
   })
 }
@@ -314,7 +321,8 @@ effect Tick {
 }
 
 fn tree(top: Top[Tick], kids: Kids[{ Tick }], loose: Loose[Int]) -> Tree[Tick] {
-  Tree(run: || (use Tick).tick(), kids:)
+  tick <- Tick
+  Tree(run: || tick.tick(), kids:)
 }
 "#;
     let shown = render_bodies(&[tree, kids, more, loose, uses].concat());
@@ -364,7 +372,8 @@ fn render[R](node: Node[R]) -> String uses { R } {
 
 fn page() -> String {
   with MemDb {
-    render(Element(tag: "p", children: [|| Text(|| (use Db).query("x"))]))
+    db <- Db
+    render(Element(tag: "p", children: [|| Text(|| db.query("x"))]))
   }
 }
 

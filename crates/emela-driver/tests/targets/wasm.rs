@@ -106,7 +106,8 @@ import Std.Clock.{Clock, SystemClock}
 
 fn main() {
   with SystemClock {
-    nap = || (use Clock).sleep(1)
+    clock <- Clock
+    nap = || clock.sleep(1)
     nap()
     dbg("slept")
   }
@@ -345,7 +346,7 @@ fn a_release_defect_keeps_the_first_defect() {
            fn get() { self.n }\n\
          }\n\
          fn work() -> Int {\n\
-           zero = (use Pool).get()\n\
+           pool <- Pool\nzero = pool.get()\n\
            1 / zero\n\
          }\n\
          fn main() {\n\
@@ -370,7 +371,7 @@ fn a_release_defect_keeps_the_first_defect() {
            fn get() { self.n }\n\
          }\n\
          fn main() {\n\
-           with Outer() { dbg((use Pool).get()) }\n\
+           pool <- Pool\nwith Outer() { dbg(pool.get()) }\n\
          }\n",
     );
     assert!(!analysis.has_errors(), "{:?}", analysis.diagnostics);
@@ -479,7 +480,8 @@ import Std.Clock.{Clock, SystemClock}
 
 fn main() -> () uses { Async } {
   with SystemClock {
-    (use Clock).sleep(0)
+    clock <- Clock
+    clock.sleep(0)
     ()
   }
 }

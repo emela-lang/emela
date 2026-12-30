@@ -8,8 +8,8 @@ use rowan::{TextRange, TextSize};
 use smol_str::SmolStr;
 
 use super::strings::string_text;
-use super::{Binder, DeprecatedUse, Lower, UseBind, UseForm, alias_name};
-use crate::diagnostic::{DeprecatedRewrite, DiagnosticKind, Expected};
+use super::{Binder, Lower, UseBind, UseExpr, UseForm, alias_name};
+use crate::diagnostic::{DiagnosticKind, Expected, UseRewrite};
 use crate::hir::*;
 use crate::resolve::{Ns, child_token, token_name};
 use crate::suggest::best_match;
@@ -199,7 +199,7 @@ impl Lower<'_, '_> {
                     .trim_start_matches("use")
                     .trim()
                     .into();
-                self.uses.push(DeprecatedUse {
+                self.uses.push(UseExpr {
                     expr: id,
                     range,
                     effect,
@@ -500,7 +500,7 @@ impl Lower<'_, '_> {
             self.error(range, DiagnosticKind::EffectAliasAsValue { name, effect });
         }
         let id = self.alloc_expr(ExprKind::Use { effect, args }, range);
-        self.r.set_alias_use(id, Some(local));
+        self.r.set_alias_use(id, local);
         Some(id)
     }
 
@@ -527,31 +527,40 @@ impl Lower<'_, '_> {
         }
     }
 
-    /// W4401 for each `use E` written as an expression in the item (`[effect.use]`), with the
+    /// E4410 for each `use E` written as an expression in the item (`[effect.use]`), with the
     /// replacement in the help: an effect alias where it means the same, and otherwise an effect
-    /// alias or a named item that binds the capability (`with x = E`, `[effect.with]`).
-    pub(super) fn report_deprecated_uses(&mut self) {
+    /// alias or a named item that binds the capability (`with x = E`, `[effect.with]`). For an
+    /// effect that only the host provides, type checking reports E4402 instead.
+    pub(super) fn report_use_exprs(&mut self) {
         for u in std::mem::take(&mut self.uses) {
+            if let ExprKind::Use {
+                effect: Res::Def(effect),
+                ..
+            } = self.r.expr(u.expr).kind
+                && self.r.host_provided(effect).is_some()
+            {
+                continue;
+            }
             let rewrite = match &u.form {
-                UseForm::InPlace { op } => DeprecatedRewrite::InPlace {
+                UseForm::InPlace { op } => UseRewrite::InPlace {
                     alias: alias_name(&u.effect),
                     op: op.clone(),
                 },
                 UseForm::Binding(local) if self.use_binds[local].receiver_only => {
-                    DeprecatedRewrite::Binding {
+                    UseRewrite::Binding {
                         alias: self.r.local(*local).name.clone(),
                     }
                 }
-                UseForm::Binding(local) | UseForm::Annotated(local) => DeprecatedRewrite::Named {
+                UseForm::Binding(local) | UseForm::Annotated(local) => UseRewrite::Named {
                     name: self.r.local(*local).name.clone(),
                 },
-                UseForm::Value => DeprecatedRewrite::Named {
+                UseForm::Value => UseRewrite::Named {
                     name: SmolStr::new_static("x"),
                 },
             };
             self.error(
                 u.range,
-                DiagnosticKind::DeprecatedUse {
+                DiagnosticKind::UseExpression {
                     effect: u.effect,
                     rewrite,
                 },
@@ -1378,14 +1387,13 @@ impl Lower<'_, '_> {
                 self.alias_receiver = false;
                 if let ExprKind::Use { .. } = self.r.expr(e).kind {
                     match self.r.alias_use(e) {
-                        Some(Some(local)) if !op => {
+                        Some(local) if !op => {
                             let span = self.r.expr(e).span.range;
                             self.member_through_alias(local, span, &name);
                         }
-                        // `(use E).op` is `{ h <- E; h.op }`. `(use E).M(...)`, which opens a
-                        // handler member, is not expanded (`[effect.use]`).
+                        // An effect alias cannot open a handler member (E4404), so it does not
+                        // replace `(use E).M(...)`.
                         None if op => {
-                            self.r.set_alias_use(e, None);
                             self.set_use_form(e, UseForm::InPlace { op: name.clone() });
                         }
                         _ => {}

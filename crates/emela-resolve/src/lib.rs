@@ -24,8 +24,8 @@ mod suggest;
 
 pub use builtins::{BuiltinKind, BuiltinModules, BuiltinTable, NoBuiltins};
 pub use diagnostic::{
-    DeprecatedRewrite, Diagnostic, DiagnosticKind, EffectItemHelp, Expected, MISPLACED_PROVIDE,
-    NotTail, SECOND_RELEASE, shown_path,
+    Diagnostic, DiagnosticKind, EffectItemHelp, Expected, MISPLACED_PROVIDE, NotTail,
+    SECOND_RELEASE, UseRewrite, shown_path,
 };
 pub use dump::dump_module;
 pub use graph::{Import, ImportEdge, ImportGraph, build_import_graph};

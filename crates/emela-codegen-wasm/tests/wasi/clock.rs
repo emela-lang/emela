@@ -25,7 +25,7 @@ import Std.Clock.{Clock, SystemClock}
 
 fn main() {
   with SystemClock {
-    clock = use Clock
+    clock <- Clock
     dbg("before")
     clock.sleep(200)
     dbg("after")
@@ -51,7 +51,7 @@ import Std.Clock.{Clock, SystemClock}
 
 fn main() {
   with SystemClock {
-    clock = use Clock
+    clock <- Clock
     clock.sleep(0)
     dbg("zero")
     clock.sleep(-5)
@@ -84,7 +84,7 @@ fn main() {
   start = Instant.from_unix_milliseconds(Int64.from_int(0))
   (_, end) = State.run(start, || {
     with TestClock {
-      clock = use Clock
+      clock <- Clock
       dbg(Instant.to_unix_milliseconds(clock.now()))
       clock.sleep(1000)
       dbg(Instant.to_unix_milliseconds(clock.now()))
@@ -122,8 +122,9 @@ import Std.Instant.{Instant}
 import Std.State.{State}
 
 fn sleeper(label: String, ms: Int) -> () uses { Clock, Io } {
-  (use Clock).sleep(ms)
-  dbg("#{label} #{Instant.to_unix_milliseconds((use Clock).now())}")
+  clock <- Clock
+  clock.sleep(ms)
+  dbg("#{label} #{Instant.to_unix_milliseconds(clock.now())}")
   ()
 }
 
@@ -167,7 +168,7 @@ effect Outer {
 
 handler OuterHandler: Outer {
   fn go() {
-    clock = use Clock
+    clock <- Clock
     clock.sleep(100)
     7
   }
@@ -178,9 +179,11 @@ fn main() {
   (_, end) = State.run(start, || {
     with TestClock {
       with OuterHandler {
-        dbg("go #{(use Outer).go()}")
+        outer <- Outer
+        dbg("go #{outer.go()}")
       }
-      dbg("now #{Instant.to_unix_milliseconds((use Clock).now())}")
+      clock <- Clock
+      dbg("now #{Instant.to_unix_milliseconds(clock.now())}")
     }
   })
   dbg("end #{Instant.to_unix_milliseconds(end)}")
@@ -216,19 +219,22 @@ effect Ping {
 
 handler Pinging: Ping {
   fn ping() {
-    (use Clock).sleep(5)
+    clock <- Clock
+    clock.sleep(5)
     1
   }
 }
 
 handler Retrying: Retry {
   fn go() {
-    clock = use Clock
-    clock.sleep(100)
-    clock.sleep(50)
-    List.map(List.range(0, 3), |i| clock.sleep(10))
-    n = (use Ping).ping()
-    n
+    with clock = Clock {
+      clock.sleep(100)
+      clock.sleep(50)
+      List.map(List.range(0, 3), |i| clock.sleep(10))
+      ping <- Ping
+      n = ping.ping()
+      n
+    }
   }
 }
 
@@ -237,7 +243,8 @@ fn main() {
   (_, end) = State.run(start, || {
     with TestClock {
       with Pinging, Retrying {
-        dbg("go #{(use Retry).go()}")
+        retry <- Retry
+        dbg("go #{retry.go()}")
       }
     }
   })
@@ -270,10 +277,11 @@ effect Outer {
 
 handler Ignoring: Outer {
   fn go() {
-    clock = use Clock
+    clock <- Clock
     clock.sleep(10)
     dbg("waiting")
-    (use Queue[Int]).take() escape { QueueClosed -> panic("closed") }
+    queue <- Queue[Int]
+    queue.take() escape { QueueClosed -> panic("closed") }
   }
 }
 
@@ -282,7 +290,8 @@ fn main() {
   State.run(start, || {
     with TestClock {
       with Queue[Int](capacity: 1), Ignoring {
-        dbg("go #{(use Outer).go()}")
+        outer <- Outer
+        dbg("go #{outer.go()}")
       }
     }
   })

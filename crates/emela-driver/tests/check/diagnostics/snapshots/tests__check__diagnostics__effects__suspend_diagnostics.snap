@@ -20,77 +20,77 @@ error[E4303]: external function `fetch_text` may suspend, but operation `get` is
    = help: declare `get` as a `suspend fn` in the effect
 
 error[E4303]: calling `stamp` may suspend because it uses effect `Clock`, but operation `tick` is not a `suspend fn`
-    ╭─[ main.emel:35:15 ]
+    ╭─[ main.emel:40:5 ]
     │
- 35 │   fn tick() { stamp() + (use Clock).now() }
-    │               ───┬───  
-    │                  ╰───── 
+ 40 │     stamp() + clock.now()
+    │     ───┬───  
+    │        ╰───── 
 ────╯
    = help: declare `tick` as a `suspend fn` in the effect, or call the `fn` operations of `Clock` directly instead of through a function
 
 error[E4304]: `Immediate` can only constrain effect sets, but `A` is not used in `uses`
-    ╭─[ main.emel:40:18 ]
+    ╭─[ main.emel:46:18 ]
     │
- 40 │ fn not_effect[A: Immediate](x: A) -> A { x }
+ 46 │ fn not_effect[A: Immediate](x: A) -> A { x }
     │                  ────┬────  
     │                      ╰────── 
 ────╯
 
 error[E3007]: `E` of `Handler` is an error set, found type `Int`
-    ╭─[ main.emel:44:24 ]
+    ╭─[ main.emel:50:24 ]
     │
- 44 │ fn handlers(a: Handler[Int, Clock], b: Handler[Clock, Clock], c: List[Clock], d: List[{}]) { () }
+ 50 │ fn handlers(a: Handler[Int, Clock], b: Handler[Clock, Clock], c: List[Clock], d: List[{}]) { () }
     │                        ─┬─  
     │                         ╰─── 
 ────╯
    = help: write an error or an error set type parameter
 
 error[E3007]: `E` of `Handler` is an error set, found effect `Clock`
-    ╭─[ main.emel:44:48 ]
+    ╭─[ main.emel:50:48 ]
     │
- 44 │ fn handlers(a: Handler[Int, Clock], b: Handler[Clock, Clock], c: List[Clock], d: List[{}]) { () }
+ 50 │ fn handlers(a: Handler[Int, Clock], b: Handler[Clock, Clock], c: List[Clock], d: List[{}]) { () }
     │                                                ──┬──  
     │                                                  ╰──── 
 ────╯
    = help: write an error or an error set type parameter
 
 error[E2110]: effect `Clock` cannot be used as a type
-    ╭─[ main.emel:44:71 ]
+    ╭─[ main.emel:50:71 ]
     │
- 44 │ fn handlers(a: Handler[Int, Clock], b: Handler[Clock, Clock], c: List[Clock], d: List[{}]) { () }
+ 50 │ fn handlers(a: Handler[Int, Clock], b: Handler[Clock, Clock], c: List[Clock], d: List[{}]) { () }
     │                                                                       ──┬──  
     │                                                                         ╰──── 
 ────╯
    = help: write `use Clock` for the type of a capability of `Clock`
 
 error[E3008]: expected a type, found a set: sets can only be passed to set type parameters
-    ╭─[ main.emel:44:87 ]
+    ╭─[ main.emel:50:87 ]
     │
- 44 │ fn handlers(a: Handler[Int, Clock], b: Handler[Clock, Clock], c: List[Clock], d: List[{}]) { () }
+ 50 │ fn handlers(a: Handler[Int, Clock], b: Handler[Clock, Clock], c: List[Clock], d: List[{}]) { () }
     │                                                                                       ─┬  
     │                                                                                        ╰── 
 ────╯
 
 error[E4402]: `Async` is a host effect and cannot be used with `use`
-    ╭─[ main.emel:47:3 ]
+    ╭─[ main.emel:53:3 ]
     │
- 47 │   use Async
+ 53 │   use Async
     │   ────┬────  
     │       ╰────── 
 ────╯
 
 error[E4302]: effect `Clock` may suspend, but `R` of `update` must be `Immediate`
-    ╭─[ main.emel:49:3 ]
+    ╭─[ main.emel:55:3 ]
     │
- 49 │   update(1, |n| {
+ 55 │   update(1, |n| {
     │   ───┬──  
     │      ╰──── 
 ────╯
 
 error[E4302]: effect set `R(g)` may suspend, but `R` of `update` must be `Immediate`
-    ╭─[ main.emel:53:3 ]
+    ╭─[ main.emel:60:3 ]
     │
- 53 │   update(1, g)
+ 60 │   update(1, g)
     │   ───┬──  
     │      ╰──── 
 ────╯

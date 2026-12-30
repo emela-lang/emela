@@ -28,7 +28,8 @@ fn go(i: Int, n: Int, stop: Int, acc: Int) -> Int fails Stop uses { Log } {
   if i >= n {
     acc
   } else {
-    (use Log).log("at #{i}")
+    log <- Log
+    log.log("at #{i}")
     if i == stop { fail Stop(at: i) }
     go(i + 1, n, stop, acc + i)
   }

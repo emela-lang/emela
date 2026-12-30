@@ -20,7 +20,8 @@ fn go(i: Int, n: Int) -> () uses { Log } {
   if i >= n {
     ()
   } else {
-    (use Log).log("at #{i}")
+    log <- Log
+    log.log("at #{i}")
     go(i + 1, n)
   }
 }

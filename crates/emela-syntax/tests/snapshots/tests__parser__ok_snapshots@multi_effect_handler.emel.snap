@@ -3,7 +3,7 @@ source: crates/emela-syntax/tests/parser.rs
 expression: parse.debug_dump()
 input_file: crates/emela-syntax/test_data/parser/ok/multi_effect_handler.emel
 ---
-ROOT@0..712
+ROOT@0..703
   HANDLER_DECL@0..218
     HANDLER_KW@0..7 "handler"
     WHITESPACE@7..8 " "
@@ -364,7 +364,7 @@ ROOT@0..712
       R_BRACE@574..575 "}"
   NEWLINE@575..576 "\n"
   NEWLINE@576..577 "\n"
-  FN_DECL@577..711
+  FN_DECL@577..702
     FN_KW@577..579 "fn"
     WHITESPACE@579..580 " "
     LOWER_NAME@580..584 "each"
@@ -429,11 +429,11 @@ ROOT@0..712
                 TYPE_NAME@651..656 "Query"
       R_PAREN@656..657 ")"
     WHITESPACE@657..658 " "
-    BLOCK_EXPR@658..711
+    BLOCK_EXPR@658..702
       L_BRACE@658..659 "{"
       NEWLINE@659..660 "\n"
       WHITESPACE@660..662 "  "
-      BINDING@662..704
+      BINDING@662..695
         NAME_REF@662..663
           LOWER_NAME@662..663 "x"
         COLON@663..664 ":"
@@ -451,16 +451,13 @@ ROOT@0..712
         WHITESPACE@689..690 " "
         EQ@690..691 "="
         WHITESPACE@691..692 " "
-        USE_EXPR@692..704
-          USE_KW@692..695 "use"
-          WHITESPACE@695..696 " "
-          PATH@696..704
-            TYPE_NAME@696..704 "ReadFile"
-      NEWLINE@704..705 "\n"
-      WHITESPACE@705..707 "  "
-      UNIT_EXPR@707..709
-        L_PAREN@707..708 "("
-        R_PAREN@708..709 ")"
-      NEWLINE@709..710 "\n"
-      R_BRACE@710..711 "}"
-  NEWLINE@711..712 "\n"
+        NAME_REF@692..695
+          LOWER_NAME@692..695 "src"
+      NEWLINE@695..696 "\n"
+      WHITESPACE@696..698 "  "
+      UNIT_EXPR@698..700
+        L_PAREN@698..699 "("
+        R_PAREN@699..700 ")"
+      NEWLINE@700..701 "\n"
+      R_BRACE@701..702 "}"
+  NEWLINE@702..703 "\n"

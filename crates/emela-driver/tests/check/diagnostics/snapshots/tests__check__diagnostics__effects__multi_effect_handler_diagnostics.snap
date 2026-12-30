@@ -62,9 +62,9 @@ error[E4401]: effect `Query` has no operation `execute`
 ────╯
 
 error[E4203]: label `Replica` stands for `Query`, but `Only` provides `Execute`
-    ╭─[ main.emel:49:19 ]
+    ╭─[ main.emel:50:19 ]
     │
- 49 │   with Replica by Only { (use Replica).query("a") }
+ 50 │   with Replica by Only { replica.query("a") }
     │                   ──┬─  
     │                     ╰─── 
 ────╯

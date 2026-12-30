@@ -1,6 +1,6 @@
 ---
 source: crates/emela-types/tests/effects/type_params.rs
-expression: "render(r#\"\nimport Std.Console.{Console}\nimport Std.State.{State}\n\nhandler Zero: State[Int] {\n  fn get() { 0 }\n  fn set(value) { () }\n  fn update(f) { () }\n}\n\nhandler One: State[Int] {\n  fn get() { 1 }\n  fn set(value) { () }\n  fn update(f) { () }\n}\n\nhandler Empty: State[String] {\n  fn get() { \"\" }\n  fn set(value) { () }\n  fn update(f) { () }\n}\n\nhandler Wrong: State[Int] {\n  fn get() { \"x\" }\n  fn set(value) { value + 1 }\n  fn update(f) { () }\n}\n\nhandler Reads: Console {\n  fn print_line(text) {\n    n = (use State[Int]).get()\n    ()\n  }\n  fn print_error_line(text) { () }\n}\n\nlayer Both {\n  Zero\n  Empty\n}\n\nlayer Twice {\n  Zero\n  One\n}\n\nfn later_wins() { with Zero, One { (use State[Int]).get() } }\n\nfn layered() { with Both() { (use State[String]).get() } }\n\nfn same_with() { with Zero, Reads { (use Console).print_line(\"x\") } }\n\nfn outside() { with Reads { (use Console).print_line(\"x\") } }\n\"#)"
+expression: "render(r#\"\nimport Std.Console.{Console}\nimport Std.State.{State}\n\nhandler Zero: State[Int] {\n  fn get() { 0 }\n  fn set(value) { () }\n  fn update(f) { () }\n}\n\nhandler One: State[Int] {\n  fn get() { 1 }\n  fn set(value) { () }\n  fn update(f) { () }\n}\n\nhandler Empty: State[String] {\n  fn get() { \"\" }\n  fn set(value) { () }\n  fn update(f) { () }\n}\n\nhandler Wrong: State[Int] {\n  fn get() { \"x\" }\n  fn set(value) { value + 1 }\n  fn update(f) { () }\n}\n\nhandler Reads: Console {\n  fn print_line(text) {\n    state <- State[Int]\n    n = state.get()\n    ()\n  }\n  fn print_error_line(text) { () }\n}\n\nlayer Both {\n  Zero\n  Empty\n}\n\nlayer Twice {\n  Zero\n  One\n}\n\nfn later_wins() {\n  state <- State[Int]\n  with Zero, One { state.get() }\n}\n\nfn layered() {\n  state <- State[String]\n  with Both() { state.get() }\n}\n\nfn same_with() {\n  console <- Console\n  with Zero, Reads { console.print_line(\"x\") }\n}\n\nfn outside() {\n  console <- Console\n  with Reads { console.print_line(\"x\") }\n}\n\"#)"
 ---
 later_wins: fn() -> Int
 layered: fn() -> String
@@ -15,25 +15,25 @@ handler Reads: use State[Int]
 `value + 1` mismatch: expected `()`, found `Int`
 `One` DuplicateLayerEffect { layer: "Twice", effect: "State[Int]", first: "Zero", second: "One", items: ("Twice()", "One"), is_member: false }
 --- R
-{     n = (use State[Int]).get()     ()   }: State[Int]
-(use State[Int]).get(): State[Int]
-(use State[Int]).get: State[Int]
-use State[Int]: State[Int]
-{ (use State[Int]).get() }: State[Int]
-(use State[Int]).get(): State[Int]
-(use State[Int]).get: State[Int]
-use State[Int]: State[Int]
-{ (use State[String]).get() }: State[String]
-(use State[String]).get(): State[String]
-(use State[String]).get: State[String]
-use State[String]: State[String]
-{ (use Console).print_line("x") }: Console
-(use Console).print_line("x"): Console
-(use Console).print_line: Console
-use Console: Console
-{ with Reads { (use Console).print_line("x") } }: State[Int]
-with Reads { (use Console).print_line("x") }: State[Int]
-{ (use Console).print_line("x") }: Console
-(use Console).print_line("x"): Console
-(use Console).print_line: Console
-use Console: Console
+{     state <- State[Int]     n = state.get()     ()   }: State[Int]
+state.get(): State[Int]
+state.get: State[Int]
+state: State[Int]
+{ state.get() }: State[Int]
+state.get(): State[Int]
+state.get: State[Int]
+state: State[Int]
+{ state.get() }: State[String]
+state.get(): State[String]
+state.get: State[String]
+state: State[String]
+{ console.print_line("x") }: Console
+console.print_line("x"): Console
+console.print_line: Console
+console: Console
+{   console <- Console   with Reads { console.print_line("x") } }: State[Int]
+with Reads { console.print_line("x") }: State[Int]
+{ console.print_line("x") }: Console
+console.print_line("x"): Console
+console.print_line: Console
+console: Console
