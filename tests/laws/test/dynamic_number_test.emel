@@ -129,6 +129,19 @@ fn rejects_other_text() {
   assert ["", "-", "-01", "+1", ".5", "1.", "1e", "1e+", "1 "].all(parse_fails)
 }
 
+# `１` is a digit outside ASCII, and the code point of `İ` ends in the byte of `0`.
+@test
+fn rejects_characters_outside_ascii() {
+  assert ["１", "1é", "1İ", "1.İ", "1.5😀", "1e5é", "1eİ"].all(parse_fails)
+}
+
+@test
+fn reads_and_writes_long_runs_of_digits() {
+  assert read("-12345678901234.000567890123").to_string() == "-12345678901234.000567890123"
+  assert read("0.0001234567890123").to_string() == "0.0001234567890123"
+  assert read("1200.0034e-0000000002").to_string() == "12.000034"
+}
+
 @test
 fn keeps_the_exponent_in_the_range_of_int() {
   assert read("1e2147483647").to_string() == "1e2147483647"
