@@ -8,3 +8,15 @@ pub fn show_nested[A: Show](value: A) -> String
 ## this module cannot name: `Std.Bytes` imports it.
 @intrinsic
 pub fn decode_valid_utf8[A](b: A) -> String
+
+## The unit of `s` at `i`, or -1 out of range. A unit is what the strings of the target are made of,
+## a UTF-8 byte or a UTF-16 code unit, so a position means nothing outside the program that found it.
+## On every target a unit below 0x80 is that ASCII character, and every unit of another character is
+## 0x80 or more: code that looks only for ASCII characters is the same on all of them.
+@intrinsic
+pub fn unit_at(s: String, i: Int) -> Int
+
+## The part of `s` between two positions of `unit_at`, `from` not above `to`. Nothing checks that
+## they do not split a character: each must be 0, the end, or just before or after an ASCII character.
+@intrinsic
+pub fn slice_units(s: String, from: Int, to: Int) -> String

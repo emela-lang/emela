@@ -327,6 +327,11 @@ function that calls such checks many times in a row grows, by up to 34% on JS an
   instead of quadratic (200,000 three-piece appends: 36.7 s to 0.011 s on C and 8.7 s to 0.021 s on
   WASM). An accumulator that is not the first piece (`"#{x},#{acc}"`), or that something else still
   holds at each step, is copied every time.
+- `Std.Json` and `Std.Dynamic.Number` read a String in place, by the units of the target
+  (`Rootstock.Repr.unit_at` and `slice_units`): UTF-16 code units on JS, bytes elsewhere. The low IR
+  has no such builtins: there a String and a Bytes are one object, and lowering gives the read and
+  the slice of a Bytes. Reading and writing JSON takes a quarter to a half less CPU time on Node,
+  where a String had to be encoded first, and the same as before on C and WASM.
 - JS: an array that a loop variable holds and the loop uses linearly (reads, then an `Array.set`
   passed to the next iteration, directly or through `let` and branches) is copied on the first
   `Array.set` of an evaluation of the loop and written in place after (`linear_arrays` in

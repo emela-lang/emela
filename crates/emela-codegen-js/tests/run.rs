@@ -2477,3 +2477,38 @@ fn fieldless_enum_equality_compares_tags() {
     assert!(r.js.contains(".$tag !=="), "{}", r.js);
     assert!(!r.js.contains("$eq("), "{}", r.js);
 }
+
+/// A part of a long String does not keep the String in memory (`$stringSliceUnits`), also once the
+/// engine has optimized the function, which is when it leaves out what it can.
+#[test]
+fn a_part_of_a_string_does_not_keep_the_string() {
+    const SCRIPT: &str = r#"
+import { $stringSliceUnits } from "./emela_runtime.mjs";
+const body = "0123456789abcdef".repeat(64 * 1024);
+const input = (i) => Buffer.from(`${i} the part that is kept ${body}`).toString("latin1");
+const warm = input(0);
+let units = 0;
+for (let i = 0; i < 1000000; i++) units += $stringSliceUnits(warm, i, i + 16 + (i & 31)).length;
+const kept = [];
+for (let i = 0; i < 100; i++) kept.push($stringSliceUnits(input(i), 0, 24));
+gc();
+const { heapUsed, external } = process.memoryUsage();
+const all = kept.every((s, i) => s === `${i} the part that is kept `.padEnd(24, "0").slice(0, 24));
+console.log(all, units > 0, heapUsed + external < 50e6 ? "small" : heapUsed + external);
+"#;
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("codegen-js/string_slice_memory");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(RUNTIME_FILE), RUNTIME).unwrap();
+    std::fs::write(dir.join("main.mjs"), SCRIPT).unwrap();
+    let out = Command::new("node")
+        .args(["--expose-gc", "main.mjs"])
+        .current_dir(&dir)
+        .output()
+        .expect("cannot start node");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "true true small\n",
+        "{stderr}"
+    );
+}
