@@ -2,6 +2,10 @@
 
 This is the record of changes to the specification. New entries are added at the top. Each entry names the sections it changed. A number without a repository (`#1034`) is a pull request of emela-lang/emela, where the specification was kept until 2026-12; later entries name the pull request of emela-lang/spec.
 
+## 2026-12-30 (A type given to an external function is determined)
+
+- `[ext.decl]`, `[diag.list]`: A type variable that is still undetermined after inference is not a boundary type, so giving one to a type parameter of an external function is a compile error (E5006) that asks for a type annotation. The help of E5006 also changes in two forms where it could not be followed: a type parameter made by generalization, and `Self` in a trait. Adopted in the proposal `undetermined-boundary-type` (emela-lang/spec#180).
+
 ## 2026-12-30 (A task of an HTTP service can use ProcessHost)
 
 - `[lib.http-service]`, `[api.std.http]`: The tasks that the fn of an HTTP service starts with Spawn can have the host kind ProcessHost in their R, as the fn itself can. In the type of `Http.serve`, `Spawn[F, { Async }]` becomes `Spawn[F, { Async, ProcessHost }]`. Adopted in the proposal `http-task-process-host` (emela-lang/spec#178).
