@@ -102,8 +102,8 @@ type PreludeTrait = (
     &'static str,
     &'static [(&'static str, &'static [&'static str])],
 );
-/// The traits of spec 15.1 and the built-in traits determined automatically, `Immediate`, `Pure`
-/// and `Capability` (spec 9.5, `[trait.builtin]`), with their functions and the
+/// The traits of spec 15.1 and the built-in traits determined automatically, `Immediate`, `Pure`,
+/// `Capability` and `Transferable` (spec 9.5, `[trait.builtin]`), with their functions and the
 /// names of their parameters. The function types belong to type inference.
 const PRELUDE_TRAITS: &[PreludeTrait] = &[
     ("Eq", &[("eq", &["self", "other"])]),
@@ -112,6 +112,7 @@ const PRELUDE_TRAITS: &[PreludeTrait] = &[
     ("Immediate", &[]),
     ("Pure", &[]),
     ("Capability", &[]),
+    ("Transferable", &[]),
 ];
 /// The functions of spec 15.1.
 const PRELUDE_FNS: &[&str] = &["panic", "todo", "dbg", "inspect"];

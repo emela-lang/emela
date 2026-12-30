@@ -79,6 +79,12 @@ pub const FEATURES: &[Feature] = &[
         stage: Stage::Experimental,
         summary: "`.emelx` files, in which markup can be written",
     },
+    Feature {
+        name: emela_resolve::TRANSFERABLE,
+        since: "0.30.0",
+        stage: Stage::Experimental,
+        summary: "The `Transferable` bound for data that can be copied between separate heaps",
+    },
 ];
 
 /// `capture-checking`, removed in 0.29 (`[effect.escape]`): its name is accepted with W2304.

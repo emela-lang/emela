@@ -1673,6 +1673,19 @@ impl Diagnostic {
                 Some(code::NOT_IMPLEMENTED),
                 format!("type `{ty}` does not implement `{trait_name}`"),
             ),
+            TypeDiagnosticKind::NotTransferable { ty, reason } => {
+                note = Some(reason.to_string());
+                (
+                    Severity::Error,
+                    Some(code::NOT_IMPLEMENTED),
+                    format!("type `{ty}` does not implement `Transferable`"),
+                )
+            }
+            TypeDiagnosticKind::TransferableDerive => (
+                Severity::Error,
+                Some(code::NOT_IMPLEMENTED),
+                "`Transferable` is determined automatically and cannot be derived".to_owned(),
+            ),
             TypeDiagnosticKind::NotDerivable { trait_name } => (
                 Severity::Error,
                 Some(code::NOT_IMPLEMENTED),
@@ -1757,11 +1770,11 @@ impl Diagnostic {
                     "`{constraint}` can only constrain effect sets, but `{param}` is not used in `uses`"
                 ),
             ),
-            TypeDiagnosticKind::CapabilityOnSet { param, set } => (
+            TypeDiagnosticKind::ValueConstraintOnSet { constraint, param, set } => (
                 Severity::Error,
                 Some(code::CAPABILITY_ON_SET),
                 format!(
-                    "`Capability` can only constrain ordinary type parameters, but `{param}` is \
+                    "`{constraint}` can only constrain ordinary type parameters, but `{param}` is \
                      used in `{}`",
                     match set {
                         SetKind::Errors => "fails",
@@ -1843,6 +1856,21 @@ impl Diagnostic {
         }
         if let Some(help) = help {
             out = out.with_help(help);
+        }
+        let feature = match &diagnostic.kind {
+            TypeDiagnosticKind::NotTransferable { .. } | TypeDiagnosticKind::TransferableDerive => {
+                Some(emela_resolve::TRANSFERABLE)
+            }
+            TypeDiagnosticKind::AutoTraitImpl { trait_name } => {
+                emela_resolve::experimental_feature(None, trait_name)
+            }
+            TypeDiagnosticKind::ValueConstraintOnSet { constraint, .. } => {
+                emela_resolve::experimental_feature(None, constraint)
+            }
+            _ => None,
+        };
+        if let Some(feature) = feature {
+            out = out.from_experimental_feature(feature);
         }
         out
     }

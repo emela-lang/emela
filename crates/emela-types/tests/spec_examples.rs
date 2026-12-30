@@ -369,6 +369,27 @@ fn pick(c: Bool, n: Int) -> Int {
     ));
 }
 
+/// `[trait.transferable]`. The bound is checked at the reference to `keep`.
+#[test]
+fn spec_transferable_frame() {
+    insta::assert_snapshot!(render_bodies(
+        r#"
+# experimental: transferable
+import Std.Bytes.{Bytes}
+
+type Frame(sequence: Int, data: Bytes)
+
+fn keep[A: Transferable](x: A) -> A {
+  x
+}
+
+fn forward(frame: Frame) -> Frame {
+  keep(frame)
+}
+"#
+    ));
+}
+
 /// 7.1 An error declaration defines a type and constructor of the same name. Error values are
 /// ordinary values.
 #[test]

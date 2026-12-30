@@ -18,8 +18,8 @@ use crate::decl::lower::{TyTable, prelude_bounds, with_traits};
 use crate::decl::signature::{Signature, Signatures, param_labels};
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::ty::{
-    CAPABILITY, IMMEDIATE, PURE, ParamKind, Prim, Row, RowElem, Scheme, SetKind, Ty, TyParam,
-    substitute,
+    CAPABILITY, IMMEDIATE, PURE, ParamKind, Prim, Row, RowElem, Scheme, SetKind, TRANSFERABLE, Ty,
+    TyParam, substitute,
 };
 
 /// The traits of the Prelude (spec 10.6) whose implementations for the primitive types and tuples
@@ -29,7 +29,7 @@ const BUILTIN_TRAITS: &[&str] = &["Eq", "Ord", "Show"];
 /// The built-in traits determined automatically from the type, which no impl may implement
 /// (`[trait.builtin]`, E3312). Immediate is a constraint on effect sets (spec 9.5); Capability is
 /// satisfied by capability types ([`is_capability_type`]).
-const AUTO_TRAITS: &[&str] = &["Immediate", "Pure", "Capability"];
+const AUTO_TRAITS: &[&str] = &["Immediate", "Pure", CAPABILITY, TRANSFERABLE];
 
 /// Whether `trait_def` is one of the Prelude's [`AUTO_TRAITS`].
 fn is_auto_trait(program: &Program, trait_def: DefId) -> bool {
@@ -123,6 +123,8 @@ pub struct ImplHead {
 pub struct Unsatisfied {
     pub ty: Ty,
     pub trait_def: DefId,
+    /// For `Transferable`, the component that keeps the value local.
+    pub transfer_reason: Option<Box<str>>,
 }
 
 impl Traits {
@@ -205,7 +207,8 @@ impl Traits {
     /// - The primitive types and tuples satisfy the Prelude's Eq, Ord and Show when their
     ///   elements do, except Float, which is not Ord (spec 10.6). The compiler provides these
     ///   impls. `List` and `Option` have theirs in core (`impl List[A: Eq]: Eq`).
-    /// - Undetermined types (type variables) and broken types are not reported.
+    /// - Broken types are not reported. Undetermined types are accepted except when a
+    ///   `Transferable` requirement would be lost at generalization (`[trait.transferable]`).
     pub fn satisfies(
         &self,
         program: &Program,
@@ -214,10 +217,25 @@ impl Traits {
         trait_def: DefId,
         env: &[TyParam],
     ) -> Result<(), Unsatisfied> {
+        let trait_data = &program.defs[trait_def];
+        let has_bound = |i: u32| {
+            env.get(i as usize)
+                .is_some_and(|p| p.traits.iter().any(|&t| self.implies(t, trait_def)))
+        };
+        if trait_data.module == DefModule::Prelude && trait_data.name == TRANSFERABLE {
+            return super::transfer::check(program, ty_table, ty, has_bound).map_err(|reason| {
+                Unsatisfied {
+                    ty: ty.clone(),
+                    trait_def,
+                    transfer_reason: Some(reason.into_boxed_str()),
+                }
+            });
+        }
         let fail = || {
             Err(Unsatisfied {
                 ty: ty.clone(),
                 trait_def,
+                transfer_reason: None,
             })
         };
         let all = |tys: &[Ty], traits: &dyn Fn(usize) -> Vec<DefId>| {
@@ -229,16 +247,20 @@ impl Traits {
             Ok(())
         };
         match ty {
-            Ty::Error | Ty::Never | Ty::Var(_) | Ty::Set(..) => return Ok(()),
-            Ty::Bound(i) => {
-                let given = env
-                    .get(*i as usize)
-                    .map_or(&[][..], |p| p.traits.as_slice());
-                if given.iter().any(|&t| self.implies(t, trait_def)) {
-                    return Ok(());
+            Ty::Error | Ty::Never | Ty::Set(..) => return Ok(()),
+            Ty::Var(_) => {
+                // A reference to a function bounded by a subtrait can escape in the same
+                // way as a direct `Transferable` reference in an inferred return type.
+                if !self.supertraits(trait_def).is_empty()
+                    && let Some(t) = program.prelude_def(TRANSFERABLE)
+                    && self.implies(trait_def, t)
+                {
+                    return self.satisfies(program, ty_table, ty, t, env);
                 }
-                return fail();
+                return Ok(());
             }
+            Ty::Bound(i) if has_bound(*i) => return Ok(()),
+            Ty::Bound(_) => return fail(),
             // Capability is decided by the form of the type alone; no impl can add to it
             // (`[trait.builtin]`).
             _ if program.prelude_def(CAPABILITY) == Some(trait_def) => {
@@ -267,7 +289,6 @@ impl Traits {
                 head.params.get(i).map_or(Vec::new(), |p| p.traits.clone())
             });
         }
-        let trait_data = &program.defs[trait_def];
         let builtin_trait = trait_data.module == DefModule::Prelude
             && BUILTIN_TRAITS.contains(&trait_data.name.as_str());
         let builtin_ty = match ty {
@@ -403,7 +424,11 @@ fn register_derives(
             let Some(derivable) = derivable(program, trait_def) else {
                 diags.push(Diagnostic {
                     span: Some(span),
-                    kind: DiagnosticKind::NotDerivable { trait_name },
+                    kind: if program.prelude_def(TRANSFERABLE) == Some(trait_def) {
+                        DiagnosticKind::TransferableDerive
+                    } else {
+                        DiagnosticKind::NotDerivable { trait_name }
+                    },
                 });
                 continue;
             };
@@ -615,6 +640,12 @@ pub(crate) fn not_implemented(
     e: &Unsatisfied,
     params: &[TyParam],
 ) -> DiagnosticKind {
+    if let Some(reason) = &e.transfer_reason {
+        return DiagnosticKind::NotTransferable {
+            ty: e.ty.display_with(&ty_table.cons, params).to_string().into(),
+            reason: SmolStr::new(reason.as_ref()),
+        };
+    }
     DiagnosticKind::NotImplemented {
         ty: e.ty.display_with(&ty_table.cons, params).to_string().into(),
         trait_name: program.defs[e.trait_def].name.clone(),
@@ -871,7 +902,7 @@ fn register(
 
 /// Checks the bounds written on a set type parameter in an impl head (`impl Server[E, R: ...]: T`).
 ///
-/// - `Capability` is E4408 (`[trait.builtin]`).
+/// - `Capability` and `Transferable` are E4408 (`[trait.builtin]`).
 /// - `Immediate` and `Pure` on an error set are E4304 (`[type.effect-bound]`).
 /// - `Immediate` and `Pure` on an effect set are accepted when the type's own declaration already
 ///   puts them on that parameter, and otherwise `not supported yet` (impls are not conditional on
@@ -886,6 +917,7 @@ fn check_impl_set_bounds(
     diags: &mut Vec<Diagnostic>,
 ) {
     let capability = program.prelude_def(CAPABILITY);
+    let transferable = program.prelude_def(TRANSFERABLE);
     let immediate = program.prelude_def(IMMEDIATE);
     let pure = program.prelude_def(PURE);
     for &(res, span) in &tp.bounds {
@@ -895,10 +927,18 @@ fn check_impl_set_bounds(
         if program.defs[d].kind != DefKind::Trait {
             continue;
         }
-        if Some(d) == capability {
+        let value_constraint = if Some(d) == capability {
+            Some(CAPABILITY)
+        } else if Some(d) == transferable {
+            Some(TRANSFERABLE)
+        } else {
+            None
+        };
+        if let Some(constraint) = value_constraint {
             diags.push(Diagnostic {
                 span: Some(span),
-                kind: DiagnosticKind::CapabilityOnSet {
+                kind: DiagnosticKind::ValueConstraintOnSet {
+                    constraint,
                     param: name.clone(),
                     set,
                 },

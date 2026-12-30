@@ -41,6 +41,10 @@ pub enum DiagnosticKind {
     /// A type does not satisfy a trait (E3302, spec 10.1–10.3): a constraint at a call, or a
     /// supertrait at an impl. `ty` is displayed.
     NotImplemented { ty: SmolStr, trait_name: SmolStr },
+    /// A structural bound failed at a reference (E3302, `[trait.transferable]`).
+    NotTransferable { ty: SmolStr, reason: SmolStr },
+    /// The compiler decides `Transferable` without a derive (E3302).
+    TransferableDerive,
     /// A `derive` of a trait the compiler has no derivation for (E3302, spec 10.5).
     NotDerivable { trait_name: SmolStr },
     /// `derive Decode` or `derive ObjectKey` on an opaque type (E3308, spec 10.5): the derived
@@ -561,10 +565,14 @@ pub enum DiagnosticKind {
         constraint: &'static str,
         param: SmolStr,
     },
-    /// `Capability` on an error set or effect set type parameter (E4408, `[trait.builtin]`).
+    /// A value constraint on an error set or effect set type parameter (E4408, `[trait.builtin]`).
     /// `set` is the clause the parameter is used in.
-    CapabilityOnSet { param: SmolStr, set: SetKind },
-    /// An impl of a built-in trait that is determined automatically, Immediate, Pure or Capability
+    ValueConstraintOnSet {
+        constraint: &'static str,
+        param: SmolStr,
+        set: SetKind,
+    },
+    /// An impl of a built-in trait that is determined automatically
     /// (E3312, `[trait.builtin]`).
     AutoTraitImpl { trait_name: SmolStr },
     /// A set (`{ Db }`, `A | B`) in a non-set type argument position (E3008, spec 9.2).

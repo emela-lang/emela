@@ -194,6 +194,8 @@ pub(crate) const PURE: &str = "Pure";
 
 /// The name of the built-in trait Capability (`[trait.builtin]`).
 pub(crate) const CAPABILITY: &str = "Capability";
+/// The automatically checked value bound (`[trait.transferable]`).
+pub(crate) const TRANSFERABLE: &str = "Transferable";
 
 /// A type parameter and its constraints (`A: Ord + Show`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

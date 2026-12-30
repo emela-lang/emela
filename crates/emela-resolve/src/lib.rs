@@ -48,6 +48,9 @@ pub const PRELUDE: &str = "Prelude";
 /// from the modules that do not enable it ([`ModuleMap::set_features`]).
 pub const OPTION_ERROR_OPERATORS: &str = "option-error-operators";
 
+/// The experimental `Transferable` bound on ordinary types (`[trait.transferable]`).
+pub const TRANSFERABLE: &str = "transferable";
+
 /// The experimental feature `ensure` (`[fn.ensure]`), which the parser reads.
 pub use emela_syntax::ENSURE;
 
@@ -62,7 +65,10 @@ pub const UNSIGNED_INT: &str = "unsigned-int";
 /// ([`hir::Program::hides_experimental`]).
 pub fn experimental_feature(owner: Option<&[SmolStr]>, name: &str) -> Option<&'static str> {
     let names: &[(&str, &[&str])] = match owner {
-        None => &[(OPTION_ERROR_OPERATORS, &["Result", "Ok", "Err"])],
+        None => &[
+            (OPTION_ERROR_OPERATORS, &["Result", "Ok", "Err"]),
+            (TRANSFERABLE, &["Transferable"]),
+        ],
         Some([m]) if m == PRELUDE => &[(OPTION_ERROR_OPERATORS, &["Result", "Ok", "Err"])],
         Some([m]) if m == "Option" => &[(OPTION_ERROR_OPERATORS, &["Missing"])],
         _ => return None,

@@ -1,0 +1,8 @@
+---
+source: crates/emela-types/tests/spec_examples.rs
+expression: "render_bodies(r#\"\n# experimental: transferable\nimport Std.Bytes.{Bytes}\n\ntype Frame(sequence: Int, data: Bytes)\n\nfn keep[A: Transferable](x: A) -> A {\n  x\n}\n\nfn forward(frame: Frame) -> Frame {\n  keep(frame)\n}\n\"#)"
+---
+keep: ∀ A: Transferable. fn(A) -> A
+  x: '0
+forward: fn(Frame) -> Frame
+  frame: Frame
