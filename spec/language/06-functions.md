@@ -47,8 +47,19 @@ connect(host: "localhost", port: 5432)
 - When the variable name and the argument name are the same, it can be shortened to `NotFound(id:)`. The same holds in patterns: `User(name:)` binds `name`.
 - Constructors with named fields follow the same rule, so both `Circle(1.0)` and `Circle(radius: 1.0)` can be written.
 - Parameter names are part of the public API, and renaming one is a breaking change.
+- Experimental (`default-arguments`). A parameter of a top-level fn can have a default value, written after its type (`port: Int = 5432`). A call that names the fn (a direct call, `x |> f(...)`, `x |> f` and a method call) and does not pass the parameter passes the value of that expression. Any parameter except `self` can have one, in any position. On a parameter of anything other than a top-level fn it is a compile error (E1215).
+- Experimental (`default-arguments`). A default expression is evaluated at each call that leaves the parameter out, after the arguments that are written, and in the order of the parameters. It sees the names of the module of the fn and the type parameters of the fn, and not the other parameters (E2101). It is checked against the type of the parameter for every instantiation of the type parameters. Its E and R are empty (E3201, E4301).
+- Experimental (`default-arguments`). A default value is not part of the type of the fn. A function value has every parameter, and so has an `@export` fn that the host calls (`[ext.export]`).
+
+```emel
+fn connect(host: String, port: Int = 5432, tls: Bool = False) -> String { ... }
+
+connect("localhost")
+connect("localhost", tls: True)
+```
+
 - Named arguments can be used only when calling an fn (a top-level fn or a local fn), the name of a loop expression inside its body (6.8), or a constructor referred to by name, and when calling an operation on a capability value (`log.info(msg: "hi")`, where the argument names are the parameter names in the declaration of the effect operation). Function values such as local variables and lambdas have no parameter names (the function type `fn(A) -> B` has no names), so they can be called with positional arguments only (E3103).
-- A wrong number of arguments is E3101, a label with no matching parameter is E3103, and passing to the same parameter twice is E3104. A call that has a label error (E3103, E3104) does not also get an error for the number of arguments.
+- A wrong number of arguments, or a call that does not pass a parameter without a default value, is E3101, a label with no matching parameter is E3103, and passing to the same parameter twice is E3104. A call that has a label error (E3103, E3104) does not also get an error for the number of arguments.
 
 ## 6.3 Blocks and bindings `[fn.block]`
 
