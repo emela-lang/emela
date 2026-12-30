@@ -111,17 +111,18 @@ fn rest(from: Int, wall: use Clock) -> Int uses { Streams, Async } {
 }
 
 fn interrupted(wall: use Clock) -> () uses { Async, Io } {
-  with tasks = Tasks() {
+  with ready = Queue[Int](capacity: 1), tasks = Tasks() {
     tasks.start(|| {
       with Clocked(wall) {
         with s = Streams.Slow(1) {
           say("next #{s.next()}")
+          ready.offer(1) escape { QueueClosed -> () }
           wall.sleep(10000)
           say("not reached")
         }
       }
     })
-    wall.sleep(50)
+    _ = ready.take() escape { QueueClosed -> 0 }
     say("interrupts")
   }
 }
