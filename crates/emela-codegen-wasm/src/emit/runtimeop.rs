@@ -123,6 +123,23 @@ impl<'m> Builder<'m> {
         ins.local_set(cx.local(dst));
     }
 
+    /// Pushes the sum of the byte lengths of `parts` as an i64.
+    pub(super) fn total_length(
+        &mut self,
+        cx: &mut FnCtx,
+        ins: &mut InstructionSink,
+        parts: &[Operand],
+    ) {
+        for (i, part) in parts.iter().enumerate() {
+            self.operand(cx, ins, part);
+            ins.i32_load(mem(HDR, 4));
+            ins.i64_extend_i32_u();
+            if i > 0 {
+                ins.i64_add();
+            }
+        }
+    }
+
     /// `concat(parts…)`: the byte lengths are read once to make one String, then each part is
     /// copied into it. The destination local holds the new String while the parts are copied;
     /// the offset of each part is the sum of the lengths before it, which is read again there
@@ -141,14 +158,7 @@ impl<'m> Builder<'m> {
         // A pure value whose result is unused allocates nothing.
         let Some(dst) = dst else { return };
         debug_assert!(args.len() > 1, "a concat of fewer than two parts");
-        for (i, a) in args.iter().enumerate() {
-            self.operand(cx, ins, a);
-            ins.i32_load(mem(HDR, 4));
-            ins.i64_extend_i32_u();
-            if i > 0 {
-                ins.i64_add();
-            }
-        }
+        self.total_length(cx, ins, args);
         let new = self.rt("str_new");
         ins.call(new);
         ins.local_set(cx.local(dst));

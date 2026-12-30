@@ -5,6 +5,7 @@ mod notes;
 mod protocol;
 mod run;
 mod smoke;
+mod string_append;
 mod suspend;
 mod task;
 mod unicode;

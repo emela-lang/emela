@@ -208,6 +208,23 @@ fn undetermined() {
     ));
 }
 
+/// `[type.rules]`: a function taken out with `!` can be used as one with a larger E, as the result
+/// of a call can.
+#[test]
+fn diverted_function_with_a_larger_set() {
+    insta::assert_snapshot!(render(
+        r#"
+error Late
+
+fn late() -> Int fails Late { fail Late }
+
+fn pair[A](a: A, b: A) -> (A, A) { (a, b) }
+
+fn found(find: fn() -> Option[fn() -> Int]) { pair(find()!, late) }
+"#
+    ));
+}
+
 /// E3205 and W3201 for `?T?` (`[error.escape]`, `[type.rules]`).
 #[test]
 fn rejoin_errors() {

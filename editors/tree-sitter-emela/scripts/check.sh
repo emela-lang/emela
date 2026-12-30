@@ -20,8 +20,9 @@ tree-sitter test
 # old form of anonymous functions (E1405) are not whole files that it accepts.
 list=$(mktemp)
 trap 'rm -f "$list"' EXIT
-find "$root/examples" "$root/crates" "$root/tests" -name '*.emel' \
+find "$root/examples" "$root/crates" "$root/tests" \( -name '*.emel' -o -name '*.emelx' \) \
   -not -path '*/test_data/parser/err/*' -not -path '*/test_data/lexer/*' \
+  -not -path '*/test_data/parser/markup/err_*' \
   -not -path '*/emela-fmt/test_data/old_lambdas.emel' > "$list"
 # On Windows the tree-sitter CLI cannot open the paths of Git Bash (`/d/...`), and only arguments
 # are converted, not the content of a file.

@@ -502,8 +502,9 @@ fn size(p: (List[Int], Int)) -> Int uses { Clock } {
 ";
 
 /// Checks that `size` owns its parameter when `caller` passes it one of its own at a call that may
-/// suspend: the frame of that call does not save the argument.
-fn a_parameter_passed_on_is_owned(caller: &str, src: &str) {
+/// suspend: the frame of that call does not save the argument. Also checks whether `caller` keeps
+/// its own borrow (`caller_borrowed`) after C2 clears borrows that save nothing.
+fn a_parameter_passed_on_is_owned(caller: &str, caller_borrowed: bool, src: &str) {
     let src = format!("{SIZE}{src}");
     let mut m = to_state_machines(flow(&[("main.emel", &src)], Roots::All));
     let size = function(&m, "size");
@@ -516,6 +517,14 @@ fn a_parameter_passed_on_is_owned(caller: &str, src: &str) {
         "both parameters start borrowed"
     );
     insert_borrow_signature(&mut m);
+    assert_eq!(
+        m.functions[caller]
+            .borrowed
+            .first()
+            .copied()
+            .unwrap_or(false),
+        caller_borrowed,
+    );
     assert_ne!(m.functions[size].borrowed.first(), Some(&true));
     insert_rc(&mut m);
     check(&m);
@@ -527,6 +536,7 @@ fn a_parameter_passed_on_is_owned(caller: &str, src: &str) {
 fn a_parameter_that_goes_back_to_owned_clears_the_suspending_callee() {
     a_parameter_passed_on_is_owned(
         "keep",
+        false,
         "
 fn keep(p: (List[Int], Int)) -> (List[Int], Int) uses { Clock } {
   (xs, _) = p
@@ -543,6 +553,7 @@ fn keep(p: (List[Int], Int)) -> (List[Int], Int) uses { Clock } {
 fn a_borrowed_parameter_of_an_uncalled_function_clears_the_suspending_callee() {
     a_parameter_passed_on_is_owned(
         "read",
+        true,
         "
 fn read(p: (List[Int], Int)) -> Int uses { Clock } {
   (xs, _) = p
