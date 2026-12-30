@@ -95,6 +95,15 @@ fn allocations(stderr: &str, tag: &str) -> u64 {
         .map_or(0, |n| n.trim().parse().unwrap())
 }
 
+/// `stderr` without the allocation summary lines that `-DEMELA_ALLOC_STATS` prints.
+fn strip_allocs(stderr: &str) -> String {
+    stderr
+        .lines()
+        .filter(|l| !l.starts_with("emela-alloc ") && !l.starts_with("emela-alloc-total "))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[test]
 fn native_keeps_its_behaviour_and_allocates_less() {
     let (cc, mut flags) = cc_command();
@@ -116,12 +125,13 @@ fn native_keeps_its_behaviour_and_allocates_less() {
             &run_name,
         )
     };
+    let output = |run: &(i32, String, String)| (run.0, run.1.clone(), strip_allocs(&run.2));
 
     // The leak check fails a run with its own exit code.
     let [off, two, four] = LIMITS.map(|words| observe("multi_return", words));
     assert_eq!(off.0, 0, "{}", off.2);
-    assert_eq!((&two.0, &two.1), (&off.0, &off.1), "{}", two.2);
-    assert_eq!((&four.0, &four.1), (&off.0, &off.1), "{}", four.2);
+    assert_eq!(output(&two), output(&off), "{}", two.2);
+    assert_eq!(output(&four), output(&off), "{}", four.2);
     let total = |run: &(i32, String, String)| allocations(&run.2, "total");
     assert!(total(&two) < total(&off), "{} {}", total(&two), total(&off));
     assert!(
@@ -138,8 +148,8 @@ fn native_keeps_its_behaviour_and_allocates_less() {
     assert!(wide[0] > 0 && wide[0] == wide[2], "{wide:?}");
 
     let [off, two, four] = LIMITS.map(|words| observe("multi_return_defect", words));
-    assert_eq!((two.0, two.1), (off.0, off.1.clone()), "{}", two.2);
-    assert_eq!((four.0, four.1), (off.0, off.1), "{}", four.2);
+    assert_eq!(output(&two), output(&off), "{}", two.2);
+    assert_eq!(output(&four), output(&off), "{}", four.2);
 }
 
 #[test]

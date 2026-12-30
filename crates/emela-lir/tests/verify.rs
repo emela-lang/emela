@@ -930,14 +930,20 @@ fn results_of_a_function() {
     assert_eq!(kinds(&m, &f), []);
     let f = parts(&mut m, vec![string("a")], |_| {});
     let mismatch = ErrorKind::ReprMismatch;
-    assert_eq!(kinds(&m, &f), [mismatch, mismatch]);
+    assert_eq!(kinds(&m, &f), [mismatch]);
+    let f = parts(
+        &mut m,
+        vec![Const::Bool(true).into(), string("a"), Const::Unit.into()],
+        |_| {},
+    );
+    assert_eq!(kinds(&m, &f), [mismatch]);
     let f = parts(&mut m, good(), |b| {
         b.set_exported();
     });
     assert_eq!(kinds(&m, &f), [ErrorKind::SeveralResults]);
     let mut f = parts(&mut m, good(), |_| {});
     f.results.as_mut().unwrap().push(TypeId::UNIT);
-    assert_eq!(kinds(&m, &f), [ErrorKind::SeveralResults]);
+    assert_eq!(kinds(&m, &f), [ErrorKind::SeveralResults, mismatch]);
 }
 
 #[test]
@@ -950,7 +956,7 @@ fn destinations_of_a_call_with_results() {
         (vec![TypeId::BOOL, TypeId::STRING], vec![]),
         (vec![TypeId::BOOL], vec![mismatch]),
         (vec![TypeId::STRING, TypeId::BOOL], vec![mismatch; 2]),
-        (vec![], vec![mismatch; 2]),
+        (vec![], vec![mismatch]),
         (
             vec![TypeId::INT, TypeId::ANY],
             vec![ErrorKind::WrongType; 2],

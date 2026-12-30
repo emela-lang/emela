@@ -459,11 +459,29 @@ impl Checker<'_> {
         }
     }
 
-    /// [`Self::expect`] of several values; a missing one is `void`.
+    /// [`Self::expect`] of several values: both the count and each representation must match.
     fn expect_all(&mut self, found: &[Repr], expected: &[Repr], what: &str) {
-        for i in 0..found.len().max(expected.len()) {
-            let at = |rs: &[Repr]| rs.get(i).copied().unwrap_or(Repr::Void);
-            self.expect(at(found), at(expected), what);
+        if found.len() != expected.len() {
+            if found.len() <= 1 && expected.len() <= 1 {
+                let f = found.first().copied().unwrap_or(Repr::Void);
+                let e = expected.first().copied().unwrap_or(Repr::Void);
+                if f != e {
+                    self.expect(f, e, what);
+                    return;
+                }
+            }
+            self.error(
+                ErrorKind::ReprMismatch,
+                format!(
+                    "{what}: expected {} results, found {}",
+                    expected.len(),
+                    found.len()
+                ),
+            );
+            return;
+        }
+        for (&f, &e) in found.iter().zip(expected) {
+            self.expect(f, e, what);
         }
     }
 
@@ -1238,9 +1256,10 @@ impl Checker<'_> {
                         "a closure's suspends disagrees with its type".into(),
                     );
                 }
+                let ret = repr_of(self.core, ft.ret);
                 self.frames.push(Frame {
                     captures: Some(c.captures.iter().copied().collect()),
-                    results: vec![repr_of(self.core, ft.ret)],
+                    results: if ret == Repr::Void { vec![] } else { vec![ret] },
                     fails: ft.fails,
                 });
                 self.enclosing.push(Encl::Frame);
