@@ -391,16 +391,22 @@ pub fn run_sanitized(name: &str, src: &str) -> Option<Run> {
 }
 
 /// Runs `out` once plainly and once with ASan and UBSan when cc supports them. The outputs must
-/// agree.
+/// agree. The sanitized build is not optimised, so when `EMELA_CC_ARGS` turns the optimisations of the
+/// plain one off too, the plain one is the same code with fewer checks: it is left out.
 pub fn run_c(name: &str, out: &COutput) -> Run {
-    let plain = plain_run(name, out);
-    if let Some(checked) = sanitized_run(name, out) {
-        assert_eq!(
-            (&plain.stdout, &plain.stderr, plain.code),
-            (&checked.stdout, &checked.stderr, checked.code),
-            "the sanitized build of {name} behaves differently"
-        );
+    let Some(checked) = sanitized_run(name, out) else {
+        return plain_run(name, out);
+    };
+    let level = |flag: &&String| flag.starts_with("-O");
+    if plain_flags().iter().rfind(level).unwrap() == "-O0" {
+        return checked;
     }
+    let plain = plain_run(name, out);
+    assert_eq!(
+        (&plain.stdout, &plain.stderr, plain.code),
+        (&checked.stdout, &checked.stderr, checked.code),
+        "the sanitized build of {name} behaves differently"
+    );
     plain
 }
 
@@ -408,15 +414,21 @@ fn compiled(src: &str) -> COutput {
     to_c_built(src).unwrap_or_else(|e| panic!("C compilation failed: {e:#?}"))
 }
 
-/// Builds `out` without the sanitizers and runs it. Appends flags from `EMELA_CC_ARGS` (split on
-/// whitespace, matching `[target.native.cc]`) so PR CI's `-O0` applies here too.
+/// Builds `out` without the sanitizers and runs it.
 fn plain_run(name: &str, out: &COutput) -> Run {
+    let flags = plain_flags();
+    let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
+    build_and_run(&out_dir(name), out, &flags)
+}
+
+/// The flags of the builds without the sanitizers. Appends the ones from `EMELA_CC_ARGS` (split on
+/// whitespace, matching `[target.native.cc]`) so PR CI's `-O0` applies here too.
+fn plain_flags() -> Vec<String> {
     let mut flags = vec!["-O1".to_owned()];
     if let Ok(extra) = std::env::var("EMELA_CC_ARGS") {
         flags.extend(extra.split_ascii_whitespace().map(str::to_owned));
     }
-    let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
-    build_and_run(&out_dir(name), out, &flags)
+    flags
 }
 
 /// Builds `out` with ASan and UBSan and runs it, or `None` when cc supports neither. This build
