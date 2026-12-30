@@ -778,3 +778,259 @@ dyn handler HBx(out: use Yield[Int, ()]) -> Reader {
         ]
     );
 }
+
+/// E4404 (`[diag.list]`): the help for a handler member opened through an effect alias names a
+/// form that can be written there. Each case is the program with the alias, the help, and the
+/// program that follows the help, which has no error.
+#[test]
+fn members_through_effect_aliases() {
+    let declarations = "effect Reader { fn read() -> Int }
+effect Files { dyn handler Open(path: String) -> Reader }
+effect Store[A] { dyn handler Open(a: A) -> Reader }
+effect Folder {
+  handler Fixed: Reader
+  dyn handler Sub(path: String) -> Reader
+}
+effect Nested { dyn handler Deep(path: String) -> Folder }
+";
+    let through_effect = "open it through the effect: `x = Files.Open(...)`";
+    let bind_in_outer =
+        "bind it in `Outer` before its `provide`: `with files = Files { provide { ... } }`";
+    let make_dyn = "make `Outer` a `dyn handler` and bind it before its `provide`: `with files = Files { provide { ... } }`";
+    let cases = [
+        // An operation in the `provide` of a top-level `dyn handler`.
+        (
+            "dyn handler Outer() -> Reader {
+  files <- Files
+  provide { fn read() { with r = files.Open(\"a\") { r.read() } } }
+}
+",
+            bind_in_outer,
+            "dyn handler Outer() -> Reader {
+  with files = Files {
+    provide { fn read() { with r = files.Open(\"a\") { r.read() } } }
+  }
+}
+",
+        ),
+        // The effect has its type arguments as written.
+        (
+            "dyn handler Outer() -> Reader {
+  store <- Store[Int]
+  provide { fn read() { with r = store.Open(1) { r.read() } } }
+}
+",
+            "bind it in `Outer` before its `provide`: `with store = Store[Int] { provide { ... } }`",
+            "dyn handler Outer() -> Reader {
+  with store = Store[Int] {
+    provide { fn read() { with r = store.Open(1) { r.read() } } }
+  }
+}
+",
+        ),
+        // The `release`.
+        (
+            "dyn handler Outer() -> Reader {
+  files <- Files
+  provide {
+    fn read() { 1 }
+    release { with r = files.Open(\"a\") { _ = r.read() } }
+  }
+}
+",
+            bind_in_outer,
+            "dyn handler Outer() -> Reader {
+  with files = Files {
+    provide {
+      fn read() { 1 }
+      release { with r = files.Open(\"a\") { _ = r.read() } }
+    }
+  }
+}
+",
+        ),
+        // The setup of a top-level `dyn handler`.
+        (
+            "dyn handler Outer() -> Reader {
+  files <- Files
+  with r = files.Open(\"a\") { provide { fn read() { r.read() } } }
+}
+",
+            through_effect,
+            "dyn handler Outer() -> Reader {
+  with r = Files.Open(\"a\") { provide { fn read() { r.read() } } }
+}
+",
+        ),
+        // A static member, and the setup of a `dyn handler` member.
+        (
+            "dyn handler Outer() -> Folder {
+  files <- Files
+  provide {
+    handler Fixed { fn read() { with r = files.Open(\"a\") { r.read() } } }
+    dyn handler Sub(p) { provide { fn read() { 1 } } }
+  }
+}
+",
+            bind_in_outer,
+            "dyn handler Outer() -> Folder {
+  with files = Files {
+    provide {
+      handler Fixed { fn read() { with r = files.Open(\"a\") { r.read() } } }
+      dyn handler Sub(p) { provide { fn read() { 1 } } }
+    }
+  }
+}
+",
+        ),
+        (
+            "dyn handler Outer() -> Folder {
+  files <- Files
+  provide {
+    handler Fixed { fn read() { 1 } }
+    dyn handler Sub(p) { with r = files.Open(p) { provide { fn read() { r.read() } } } }
+  }
+}
+",
+            bind_in_outer,
+            "dyn handler Outer() -> Folder {
+  with files = Files {
+    provide {
+      handler Fixed { fn read() { 1 } }
+      dyn handler Sub(p) { with r = files.Open(p) { provide { fn read() { r.read() } } } }
+    }
+  }
+}
+",
+        ),
+        // Two levels of members: the help names the outermost `dyn handler`.
+        (
+            "dyn handler Outer() -> Nested {
+  provide {
+    dyn handler Deep(_) {
+      files <- Files
+      provide {
+        handler Fixed { fn read() { 1 } }
+        dyn handler Sub(p) { provide { fn read() { with r = files.Open(p) { r.read() } } } }
+      }
+    }
+  }
+}
+",
+            bind_in_outer,
+            "dyn handler Outer() -> Nested {
+  with files = Files {
+    provide {
+      dyn handler Deep(_) {
+        provide {
+          handler Fixed { fn read() { 1 } }
+          dyn handler Sub(p) { provide { fn read() { with r = files.Open(p) { r.read() } } } }
+        }
+      }
+    }
+  }
+}
+",
+        ),
+        // A `dyn handler` member of a top-level `handler`: in its `provide`, and in its setup.
+        (
+            "handler Outer: Folder {
+  handler Fixed { fn read() { 1 } }
+  dyn handler Sub(p) {
+    files <- Files
+    provide { fn read() { with r = files.Open(p) { r.read() } } }
+  }
+}
+",
+            make_dyn,
+            "dyn handler Outer() -> Folder {
+  with files = Files {
+    provide {
+      handler Fixed { fn read() { 1 } }
+      dyn handler Sub(p) { provide { fn read() { with r = files.Open(p) { r.read() } } } }
+    }
+  }
+}
+",
+        ),
+        (
+            "handler Outer: Folder {
+  handler Fixed { fn read() { 1 } }
+  dyn handler Sub(p) {
+    files <- Files
+    with r = files.Open(p) { provide { fn read() { r.read() } } }
+  }
+}
+",
+            make_dyn,
+            "dyn handler Outer() -> Folder {
+  with files = Files {
+    provide {
+      handler Fixed { fn read() { 1 } }
+      dyn handler Sub(p) { with r = files.Open(p) { provide { fn read() { r.read() } } } }
+    }
+  }
+}
+",
+        ),
+        // A static member of a top-level `handler`, after its `dyn handler` member.
+        (
+            "handler Outer: Folder {
+  dyn handler Sub(p) { provide { fn read() { 1 } } }
+  handler Fixed {
+    fn read() {
+      files <- Files
+      with r = files.Open(\"a\") { r.read() }
+    }
+  }
+}
+",
+            through_effect,
+            "handler Outer: Folder {
+  dyn handler Sub(p) { provide { fn read() { 1 } } }
+  handler Fixed { fn read() { with r = Files.Open(\"a\") { r.read() } } }
+}
+",
+        ),
+        // An operation of a `handler`, and a function.
+        (
+            "handler Outer: Reader {
+  fn read() {
+    files <- Files
+    with r = files.Open(\"a\") { r.read() }
+  }
+}
+",
+            through_effect,
+            "handler Outer: Reader {
+  fn read() { with r = Files.Open(\"a\") { r.read() } }
+}
+",
+        ),
+        (
+            "fn read() -> Int uses { Files } {
+  files <- Files
+  with r = files.Open(\"a\") { r.read() }
+}
+",
+            through_effect,
+            "fn read() -> Int uses { Files } {
+  with r = Files.Open(\"a\") { r.read() }
+}
+",
+        ),
+    ];
+    let run = |src| diagnostics("[experimental]\ndyn-handler = true\n", declarations, src);
+    // `3:5 error[E4404]: ...`; an error may have no code (`error: ...`) or no place.
+    let is_error = |l: &String| l.split(' ').take(2).any(|word| word.starts_with("error"));
+    for (src, help, followed) in cases {
+        let found = run(src);
+        let at = found.iter().position(|l| l.contains("error[E4404]"));
+        let at = at.unwrap_or_else(|| panic!("no E4404 in\n{src}{found:#?}"));
+        assert_eq!(found[at + 1], format!("= help: {help}"), "{src}");
+        let errors = found.iter().filter(|l| is_error(l)).count();
+        assert_eq!(errors, 1, "{src}{found:#?}");
+        let found = run(followed);
+        assert!(!found.iter().any(is_error), "{followed}{found:#?}");
+    }
+}

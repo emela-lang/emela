@@ -17,7 +17,7 @@ use rowan::TextRange;
 use rustc_hash::FxHashMap;
 use smol_str::SmolStr;
 
-use crate::diagnostic::{DiagnosticKind, Expected};
+use crate::diagnostic::{BindIn, DiagnosticKind, Expected};
 use crate::hir::*;
 use crate::resolve::{Ns, Pending, Resolver, child_token, token_name};
 use crate::source::ModuleId;
@@ -329,6 +329,10 @@ struct Lower<'r, 'a> {
     /// Whether an expression of the setup of a `dyn handler` is being lowered, where `self` is
     /// E2108.
     no_self: bool,
+    /// Set in what a `provide` implements and in a `dyn handler` member of a `handler`, where an
+    /// effect cannot be used by name (E4301, `[effect.dyn-handler]`): the top-level handler
+    /// around it.
+    bind_in: Option<BindIn>,
 }
 
 impl<'r, 'a> Lower<'r, 'a> {
@@ -360,6 +364,7 @@ impl<'r, 'a> Lower<'r, 'a> {
             fors: Vec::new(),
             provide_positions: Vec::new(),
             no_self: false,
+            bind_in: None,
         }
     }
 }
@@ -1260,6 +1265,18 @@ impl Lower<'_, '_> {
         self.push_scope();
         // The outer `self` cannot be used anywhere in a member.
         let hidden = std::mem::replace(&mut self.no_self, true);
+        let bind_in = self.bind_in.clone();
+        if member && self.bind_in.is_none() {
+            // Not in a `provide`, so the top-level handler is a `handler`.
+            self.bind_in = self.handler.map(|(def, _)| BindIn {
+                handler: self
+                    .r
+                    .def(self.r.program.outermost_handler(def))
+                    .name
+                    .clone(),
+                is_dyn: false,
+            });
+        }
         let (params, lets) = if member {
             self.pattern_params(h.dyn_params(), LocalKind::Param)
         } else {
@@ -1271,6 +1288,7 @@ impl Lower<'_, '_> {
             .map(|b| self.in_function(|cx| cx.fn_body(&b, lets)));
         self.region = region;
         self.no_self = hidden;
+        self.bind_in = bind_in;
         self.pop_scope();
         self.init_of = outer_init;
         self.provide_positions = outer;
@@ -1323,6 +1341,12 @@ impl Lower<'_, '_> {
         let handler = self.handler.replace((def, None));
         let positions = std::mem::take(&mut self.provide_positions);
         let no_self = std::mem::replace(&mut self.no_self, false);
+        // A `provide` that is not in a member is that of the top-level `dyn handler`.
+        let bind_in = self.bind_in.clone();
+        self.bind_in.get_or_insert_with(|| BindIn {
+            handler: self.r.def(outer).name.clone(),
+            is_dyn: true,
+        });
         let names = self.inner_names.len();
         let inner = self.r.inner_handlers(def);
         self.inner_names
@@ -1334,6 +1358,7 @@ impl Lower<'_, '_> {
             .collect();
         let inner = self.inner_handlers(def, &[], provide.inner_handlers());
         self.inner_names.truncate(names);
+        self.bind_in = bind_in;
         self.no_self = no_self;
         self.provide_positions = positions;
         self.handler = handler;

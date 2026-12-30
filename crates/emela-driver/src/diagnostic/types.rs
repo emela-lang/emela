@@ -1,5 +1,6 @@
 //! Diagnostics of emela-types and of the lowering to Core IR.
 
+use emela_resolve::BindIn;
 use emela_resolve::ModuleId;
 use emela_resolve::hir::MemberKind;
 use emela_resolve::hir::PureForm;
@@ -11,6 +12,7 @@ use emela_types::{
 use la_arena::ArenaMap;
 use smol_str::SmolStr;
 
+use super::resolve::bind_before_provide;
 use super::{Diagnostic, Severity, Span};
 use crate::diagnostic::code;
 use crate::source::FileId;
@@ -2050,14 +2052,13 @@ impl Diagnostic {
         } else {
             Diagnostic::error(message).with_code(code::UNDECLARED_EFFECTS)
         };
-        let handler = &used.handler;
+        let bind_in = BindIn {
+            handler: used.handler.clone(),
+            is_dyn: used.is_dyn,
+        };
         let effect = &used.provide;
-        let item = format!("`with x = {effect} {{ provide {{ ... }} }}`");
-        let out = out.with_note(DYN_HANDLER_NOTE).with_help(if used.is_dyn {
-            format!("bind it in `{handler}` before its `provide`: {item}")
-        } else {
-            format!("make `{handler}` a `dyn handler` and bind it before its `provide`: {item}")
-        });
+        let out =
+            (out.with_note(DYN_HANDLER_NOTE)).with_help(bind_before_provide(&bind_in, "x", effect));
         if !used.through {
             return out;
         }

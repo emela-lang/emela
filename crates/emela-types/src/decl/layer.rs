@@ -8,7 +8,8 @@
 //!   effect the later one wins, and earlier ones are removed (never initialized).
 //! - Initialization order follows dependencies ("deps(H)" in spec 9.4). A handler depending on a
 //!   handler in the same `with` that provides another effect is initialized after it. Without
-//!   cycles, the order is the first one that preserves source order.
+//!   cycles, the order is the first one that preserves source order. A group or a background whose
+//!   tasks have an unknown R is initialized after the items that provide by name ([`init_order`]).
 //! - Errors inside a layer (two handlers providing the same effect, E4102; dependency cycles,
 //!   E4101; mutual inclusion, E4103) are reported once, at the layer declaration
 //!   ([`check_layers`]), and not repeated at `with`.
@@ -1030,27 +1031,80 @@ fn depends(entries: &[Entry], deps: &[Row], with: Option<ExprId>, i: usize, j: u
     }
 }
 
+/// Whether `row`, a resolved R, has a set whose effects are not known here: the hidden set of a
+/// parameter's function type, or a set parameter.
+fn has_unknown_set(row: &Row) -> bool {
+    row.elems()
+        .iter()
+        .any(|e| matches!(e, RowElem::Var(_) | RowElem::Bound(_)))
+}
+
+/// `i` may use the effect that `j` provides by name: the requirements of `i` have an unknown set.
+/// Only a built-in handler with set type parameters has such requirements: the R of the tasks of a
+/// group or a background, or of the body of a generator. The items without a name provide their
+/// effects to the tasks wherever they are written (`[task.group]`, `[task.background]`). The
+/// effects of `i` itself are met from outside (`[effect.with]`).
+fn may_depend(entries: &[Entry], deps: &[Row], i: usize, j: usize) -> bool {
+    let provider = &entries[j];
+    j != i
+        && provider.named
+        && !entries[i].own.iter().any(|t| meets(t, &provider.effect))
+        && has_unknown_set(&deps[i])
+}
+
+/// Whether `to` is reached from `from` by the edges `after`.
+fn reaches(after: &[Vec<bool>], from: usize, to: usize) -> bool {
+    let mut seen = vec![false; after.len()];
+    let mut stack = vec![from];
+    while let Some(v) = stack.pop() {
+        if v == to {
+            return true;
+        }
+        if !std::mem::replace(&mut seen[v], true) {
+            stack.extend((0..after.len()).filter(|&w| after[v][w]));
+        }
+    }
+    false
+}
+
 /// Initialization order, as indices into `entries`; dependencies come first. On a dependency
 /// cycle, returns the indices along the cycle as `Err`. `with` is the `with` expression the
 /// entries are the items of, and `None` for the items of a layer declaration, which has no named
 /// items.
+///
+/// An item whose requirements have an unknown set follows the items that it may use
+/// ([`may_depend`]) as far as the dependencies allow. The effects in the set are not known, so this
+/// is no requirement and never makes a cycle: an item that itself depends on the group follows the
+/// group. Where two such items may use each other, the written order is kept.
 pub(crate) fn init_order(
     entries: &[Entry],
     deps: &[Row],
     with: Option<ExprId>,
 ) -> Result<Vec<usize>, Vec<usize>> {
-    let depends = |i, j| depends(entries, deps, with, i, j);
-    if let Some(cycle) = find_cycle(entries.len(), |i| {
-        (0..entries.len()).filter(|&j| depends(i, j)).collect()
-    }) {
+    let n = entries.len();
+    // `after[i][j]`: `i` is initialized after `j`.
+    let mut after: Vec<Vec<bool>> = (0..n)
+        .map(|i| (0..n).map(|j| depends(entries, deps, with, i, j)).collect())
+        .collect();
+    if let Some(cycle) = find_cycle(n, |i| (0..n).filter(|&j| after[i][j]).collect()) {
         return Err(cycle);
     }
+    // The pairs in the written order come first, so that they win over the others.
+    let (written, reversed): (Vec<_>, Vec<_>) = (0..n)
+        .flat_map(|i| (0..n).map(move |j| (i, j)))
+        .filter(|&(i, j)| may_depend(entries, deps, i, j))
+        .partition(|&(i, j)| j < i);
+    for (i, j) in written.into_iter().chain(reversed) {
+        if !reaches(&after, j, i) {
+            after[i][j] = true;
+        }
+    }
     // Among those whose dependencies are all placed, pick the first in source order.
-    let mut done = vec![false; entries.len()];
+    let mut done = vec![false; n];
     let mut order = Vec::new();
-    while order.len() < entries.len() {
-        let next = (0..entries.len())
-            .find(|&i| !done[i] && (0..entries.len()).all(|j| done[j] || !depends(i, j)))
+    while order.len() < n {
+        let next = (0..n)
+            .find(|&i| !done[i] && (0..n).all(|j| done[j] || !after[i][j]))
             .expect("acyclic, so an order exists");
         done[next] = true;
         order.push(next);

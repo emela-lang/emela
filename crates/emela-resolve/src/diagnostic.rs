@@ -216,11 +216,13 @@ pub enum DiagnosticKind {
     /// arguments as written.
     EffectAliasAsValue { name: SmolStr, effect: SmolStr },
     /// A handler member opened through an effect alias (`fs.Temporary()`, E4404,
-    /// `[effect.use]`).
+    /// `[effect.use]`). `effect` is the name of the effect, or, with `bind_in`, the effect with its
+    /// type arguments as written. `bind_in` is set where the effect cannot be used by name.
     MemberThroughEffectAlias {
         alias: SmolStr,
         effect: SmolStr,
         member: SmolStr,
+        bind_in: Option<BindIn>,
     },
     /// `Self` as the target of a record update `Self(f: e, ..r)` (E2111, `[grammar.expr]`).
     SelfUpdate,
@@ -589,6 +591,15 @@ impl fmt::Display for DiagnosticKind {
             ),
         }
     }
+}
+
+/// The top-level handler that binds an effect before its `provide`, for code that cannot use the
+/// effect by name (`[effect.dyn-handler]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindIn {
+    pub handler: SmolStr,
+    /// Whether it is a `dyn handler`. A `handler` has no `provide`, and has to become one first.
+    pub is_dyn: bool,
 }
 
 /// The message of [`DiagnosticKind::MisplacedProvide`].
