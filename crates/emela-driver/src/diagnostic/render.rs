@@ -122,22 +122,9 @@ pub(crate) fn render_with(
 
     let span = |span: Span| -> (String, Range<usize>) {
         let path = sources.display_path(sources[span.file].path());
+
         (path, span.range.start().into()..span.range.end().into())
     };
-    // A diagnostic without a source range gets just its path after ariadne's heading.
-    let (report_span, path_only) = match &diagnostic.location {
-        Some(Location::Span(s)) => (span(*s), None),
-        Some(Location::File(file)) => (
-            span(Span::new(*file, Default::default())),
-            Some(sources.display_path(sources[*file].path())),
-        ),
-        Some(Location::Path(path)) => ((String::new(), 0..0), Some(sources.display_path(path))),
-        None => ((String::new(), 0..0), None),
-    };
-
-    let mut builder = Report::build(kind, report_span.clone())
-        .with_config(config)
-        .with_message(&diagnostic.message);
     // ariadne lays labels out in the given order and splits frames when the position goes back,
     // so pass them sorted by file and position.
     let mut labels: Vec<(Span, Option<&str>)> = Vec::new();
@@ -154,6 +141,28 @@ pub(crate) fn render_with(
             .map(|label| (label.span, Some(label.message.as_str()))),
     );
     labels.sort_by_key(|(span, _)| (span.file, span.range.start(), span.range.end()));
+
+    // A diagnostic without a source range gets just its path after ariadne's heading.
+    let (report_span, path_only) = match &diagnostic.location {
+        Some(Location::Span(s)) => (span(*s), None),
+        Some(Location::File(file)) => (
+            span(Span::new(*file, Default::default())),
+            Some(sources.display_path(sources[*file].path())),
+        ),
+        Some(Location::Path(path)) => ((String::new(), 0..0), Some(sources.display_path(path))),
+        // Without a primary span, ariadne takes the heading position from the first
+        // label's *character* offset and reads it as a byte offset, which lands in the
+        // wrong column (or inside a character) after multibyte text (#1673). Give it
+        // the first label's byte span as the report span instead.
+        None => match labels.first() {
+            Some((first, _)) => (span(*first), None),
+            None => ((String::new(), 0..0), None),
+        },
+    };
+
+    let mut builder = Report::build(kind, report_span.clone())
+        .with_config(config)
+        .with_message(&diagnostic.message);
     for (label_span, message) in labels {
         let label = Label::new(span(label_span));
         builder.add_label(match message {
@@ -238,6 +247,34 @@ mod tests {
                 out.contains("3 │   f(\"a b\", y)\n"),
                 "{separator:?}: {out}"
             );
+        }
+    }
+
+    /// A diagnostic with labels but no primary span (E4405 when the leak place is none)
+    /// takes its heading position from the first label. The column counts Unicode scalar
+    /// values (`[diag]`), also after multibyte text on earlier lines (#1673).
+    #[test]
+    fn a_label_only_diagnostic_heads_at_its_label_after_multibyte_text() {
+        for comment in [
+            "# 例",
+            "# 値を一つずつ渡す。受け取った値が順に増えているかを後から調べる。",
+        ] {
+            let text = format!(
+                "{comment}\nfn main() {{\n  push = |sink| sink.yield(8)\n  for n <- push {{\n    assert n == 8\n  }}\n}}\n"
+            );
+            let mut sources = SourceDb::new();
+            let file = sources.add("/p/main.emel", &text);
+            let at = text.find("push {").unwrap();
+            let span = Span::new(
+                file,
+                line_index::TextRange::new(at.try_into().unwrap(), (at + 4).try_into().unwrap()),
+            );
+            let out = render_one(
+                &Diagnostic::error("here").with_label(span, "received by this function"),
+                &sources,
+                false,
+            );
+            assert!(out.contains("main.emel:4:12 ]"), "{comment}: {out}");
         }
     }
 
