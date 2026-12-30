@@ -468,7 +468,8 @@ handler Ignore: Log {
 }
 
 fn logging(x: Int) -> Int uses { Log } {
-  (use Log).log(\"at #{x}\")
+  log <- Log
+  log.log(\"at #{x}\")
   x
 }
 

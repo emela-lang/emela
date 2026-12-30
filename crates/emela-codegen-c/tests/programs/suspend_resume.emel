@@ -21,7 +21,8 @@ handler Ticks: Tick {
 
 fn spin(n: Int) -> () uses { Tick } {
   if n == 0 { () } else {
-    (use Tick).tick()
+    tick <- Tick
+    tick.tick()
     spin(n - 1)
   }
 }
@@ -52,7 +53,8 @@ fn main() -> () uses { Async } {
   with Tasks(), Ticks, Slowly {
     with tasks = Tasks() {
       a = tasks.start(|| {
-        v = (use Slow).slow(15)
+        slow <- Slow
+        v = slow.slow(15)
         print("caller got #{v}")
         v
       })
@@ -65,7 +67,8 @@ fn main() -> () uses { Async } {
     }
   }
   with FailsEarly {
-    r = (use Late).late() escape { Nope -> -1 }
+    late <- Late
+    r = late.late() escape { Nope -> -1 }
     print("failed early #{r}")
   }
 }

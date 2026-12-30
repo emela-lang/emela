@@ -37,46 +37,46 @@ error[E1213]: inner handler `Open` cannot have type parameters
    = help: an inner handler implements a handler member declared by the effect; use the type parameters of the outer handler
 
 error[E4107]: cannot infer the type arguments of handler `Blank[A]`
-    ╭─[ main.emel:59:21 ]
+    ╭─[ main.emel:68:21 ]
     │
- 59 │ fn unknown() { with Blank() { () } }
+ 68 │ fn unknown() { with Blank() { () } }
     │                     ──┬──  
     │                       ╰──── 
 ────╯
    = help: write them, like `Blank[...]`
 
 error[E4107]: cannot infer the type arguments of handler `Empty[A]`: both `Cell[List[Int]]` and `Cell[List[String]]` fit
-    ╭─[ main.emel:61:21 ]
+    ╭─[ main.emel:70:21 ]
     │
- 61 │ fn two_fit() { with Empty { (ints(), strings()) } }
+ 70 │ fn two_fit() { with Empty { (ints(), strings()) } }
     │                     ──┬──  
     │                       ╰──── 
 ────╯
    = help: write them, like `Empty[...]`
 
 error[E4107]: cannot infer the type arguments of handler `Pass[S]`: it may override `Cell[Int]` of `Fixed`
-    ╭─[ main.emel:63:33 ]
+    ╭─[ main.emel:74:15 ]
     │
- 63 │ fn may_override() { with Fixed, Pass { (use Cell[Int]).get() } }
-    │                          ──┬──  ──┬─  
-    │                            ╰────────── `Fixed` provides `Cell[Int]` here
-    │                                   │   
-    │                                   ╰─── 
+ 74 │   with Fixed, Pass { cell.get() }
+    │        ──┬──  ──┬─  
+    │          ╰────────── `Fixed` provides `Cell[Int]` here
+    │                 │   
+    │                 ╰─── 
 ────╯
    = help: write them, like `Pass[...]`
 
 error[E3101]: wrong number of type arguments: `Fixed` takes 0, found 1
-    ╭─[ main.emel:65:25 ]
+    ╭─[ main.emel:77:25 ]
     │
- 65 │ fn not_generic() { with Fixed[Int] { () } }
+ 77 │ fn not_generic() { with Fixed[Int] { () } }
     │                         ──┬──  
     │                           ╰──── 
 ────╯
 
 error[E4107]: cannot infer the type arguments of handler `Blank[A]`
-    ╭─[ main.emel:68:3 ]
+    ╭─[ main.emel:80:3 ]
     │
- 68 │   Blank()
+ 80 │   Blank()
     │   ──┬──  
     │     ╰──── 
 ────╯

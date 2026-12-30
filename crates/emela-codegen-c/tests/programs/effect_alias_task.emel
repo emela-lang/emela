@@ -18,13 +18,14 @@ handler Shout: Greeter {
 
 fn main() -> () uses { Async } {
   with Shout {
+    greeter <- Greeter
     with tasks = Tasks() {
       with Plain {
         g <- Greeter
         h = || g.greet("alias")
         a = tasks.start(|| dbg(h()))
-        b = tasks.start(|| dbg((use Greeter).greet("in place")))
-        _ = dbg((use Greeter).greet("body"))
+        b = tasks.start(|| dbg(greeter.greet("in place")))
+        _ = dbg(greeter.greet("body"))
         _ = a.join()
         _ = b.join()
         ()
@@ -43,7 +44,7 @@ fn main() -> () uses { Async } {
         }
       }
       s <- Tasks
-      _ = s.start(|| dbg((use Greeter).greet("alias start"))).join()
+      _ = s.start(|| dbg(greeter.greet("alias start"))).join()
       ()
     }
   }

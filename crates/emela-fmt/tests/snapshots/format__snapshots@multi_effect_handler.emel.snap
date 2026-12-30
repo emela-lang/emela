@@ -22,6 +22,6 @@ fn copy(src: use ReadFile, dst: use ReadFile + WriteFile) -> () {
 }
 
 fn each(f: fn(use Query + Execute) -> use Query) {
-  x: use ReadFile + WriteFile = use ReadFile
+  g = |x: use ReadFile + WriteFile| x
   ()
 }

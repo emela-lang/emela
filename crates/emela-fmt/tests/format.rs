@@ -317,8 +317,8 @@ fn uses_節は波括弧で書き前の形の_use_は書き換える() {
         ),
         // `use` as an expression and set type arguments of named types are not touched.
         (
-            "fn f(h: Handler[E, Db]) {\n  log = use Log\n  (use Db).get()\n}\n",
-            "fn f(h: Handler[E, Db]) {\n  log = use Log\n  (use Db).get()\n}\n",
+            "fn f(h: Handler[E, Db]) {\n  log <- Log\n  db <- Db\n  db.get()\n}\n",
+            "fn f(h: Handler[E, Db]) {\n  log <- Log\n  db <- Db\n  db.get()\n}\n",
         ),
         // `uses` as a name.
         (
@@ -331,6 +331,32 @@ fn uses_節は波括弧で書き前の形の_use_は書き換える() {
         assert_eq!(out, expected, "{src}");
         check("uses", src, 100);
     }
+}
+
+/// `use E` written as an expression (E4410, `[effect.use]`) is not a syntax error: the file is
+/// formatted and the expression kept, in every form.
+#[test]
+fn use_expressions_are_kept() {
+    let src = "fn f() {
+  log   =   use Logger
+  s: use State[Int]=use   State[ Int ]
+  (use   Logger).info( \"a\" )
+  use Logger.info( \"b\" )
+  keep( use Logger,[use Logger] )
+  use   Logger
+}
+";
+    let formatted = "fn f() {
+  log = use Logger
+  s: use State[Int] = use State[Int]
+  (use Logger).info(\"a\")
+  use Logger.info(\"b\")
+  keep(use Logger, [use Logger])
+  use Logger
+}
+";
+    assert_eq!(format(src).unwrap(), formatted);
+    assert_eq!(format(formatted).unwrap(), formatted);
 }
 
 /// E1211 (a uses clause on an effect operation) is a syntax error for the formatter, also when

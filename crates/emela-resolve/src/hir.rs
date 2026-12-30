@@ -448,8 +448,9 @@ pub enum ExprKind {
         fields: Vec<Arg>,
         base: ExprId,
     },
-    /// `use X`. `effect` points to the effect; `args` are its type arguments (`use State[Int]`,
-    /// spec 8.1).
+    /// A reference to an effect alias `x <- X` ([`Program::alias_uses`]), or `use X` written as an
+    /// expression, which is an error (E4410, `[effect.use]`). `effect` points to the effect;
+    /// `args` are its type arguments (`State[Int]`, spec 8.1).
     Use {
         effect: Res,
         args: Vec<TypeId>,
@@ -1076,12 +1077,11 @@ pub struct Program {
     /// Paths to a handler member named through a label (`Audit.Open` inside an init,
     /// `[effect.label]`) → the label. The path resolves to the member of the label's base.
     pub member_labels: ArenaMap<ExprId, DefId>,
-    /// The `use E` expressions resolved at the call (`[effect.use]`): each reference `x` of an
-    /// effect alias `x <- E`, lowered to `use E` and recorded with `Some(x)`, and the receiver
-    /// `use E` of `(use E).op(...)` and `(use E).op`, recorded with `None` (the expansion
-    /// `{ h <- E; h.op(...) }`). Such a `use E` is not a capability value: it makes no root
-    /// (`[effect.escape]`), and `x.op` without a call resolves E each time it is called.
-    pub alias_uses: ArenaMap<ExprId, Option<LocalId>>,
+    /// The references to effect aliases (`[effect.use]`): each reference `x` of `x <- E` is lowered
+    /// to its own [`ExprKind::Use`] and recorded here with x. It is not a capability value: it
+    /// makes no root (`[effect.escape]`), and `x.op` without a call resolves E each time it is
+    /// called.
+    pub alias_uses: ArenaMap<ExprId, LocalId>,
     /// The right side E of each effect alias `x <- E` (`[effect.use]`), used or not: an alias
     /// itself has no expression.
     pub effect_aliases: Vec<EffectRef>,

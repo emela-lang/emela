@@ -108,7 +108,8 @@ handler Retrying: Retry {
 }
 
 fn ten() -> Int uses { Retry } {
-  (use Retry).go() + (use Retry).go() + (use Retry).go() + (use Retry).go() + (use Retry).go() + (use Retry).go() + (use Retry).go() + (use Retry).go() + (use Retry).go() + (use Retry).go()
+  retry <- Retry
+  retry.go() + retry.go() + retry.go() + retry.go() + retry.go() + retry.go() + retry.go() + retry.go() + retry.go() + retry.go()
 }
 
 fn rounds(n: Int, total: Int) -> Int uses { Retry } {
@@ -146,7 +147,8 @@ effect Retry {
 
 handler Retrying: Retry {
   fn go() {
-    (use Clock).sleep(1)
+    clock <- Clock
+    clock.sleep(1)
     1
   }
 }
@@ -155,7 +157,8 @@ fn rounds(n: Int, total: Int) -> Int uses { Retry } {
   if n == 0 {
     total
   } else {
-    rounds(n - 1, total + (use Retry).go())
+    retry <- Retry
+    rounds(n - 1, total + retry.go())
   }
 }
 
@@ -201,7 +204,8 @@ fn round(i: Int) -> Int uses { Clock } {
   b = length(Exit.attempt(|| fail Boom(text: "boom #{i}")))
   c = length(Exit.attempt(|| panic("bad #{i}")))
   d = length(Exit.attempt(|| {
-    (use Clock).sleep(1)
+    clock <- Clock
+    clock.sleep(1)
     fail Boom(text: "late #{i}")
   }))
   e = Exit.attempt(|| fail Boom(text: "again #{i}")) match {
@@ -437,7 +441,8 @@ import Std.Env.{Env, SystemEnv}
 
 fn main() {
   with SystemEnv {
-    dbg((use Env).get("EMELA_TEST"))
+    env <- Env
+    dbg(env.get("EMELA_TEST"))
   }
 }
 "#,
@@ -773,7 +778,8 @@ import Std.Env.{Env, SystemEnv}
 fn main() {
   dbg("before")
   with SystemEnv {
-    dbg((use Env).get("EMELA_TEST_HUGE_0"))
+    env <- Env
+    dbg(env.get("EMELA_TEST_HUGE_0"))
   }
   dbg("after")
 }
@@ -925,7 +931,8 @@ fn round(i: Int) -> Int uses { Async, Clock } {
   with tasks = Tasks() {
     hs = List.map(List.range(0, 20), |j| {
       tasks.start(|| {
-        (use Clock).sleep(1)
+        clock <- Clock
+        clock.sleep(1)
         i + j
       })
     })
@@ -1025,8 +1032,9 @@ effect Retry {
 
 handler Retrying: Retry {
   fn go() {
-    (use Clock).sleep(1)
-    (use Clock).sleep(1)
+    clock <- Clock
+    clock.sleep(1)
+    clock.sleep(1)
     1
   }
 }
@@ -1035,7 +1043,8 @@ fn rounds(n: Int, total: Int) -> Int uses { Retry } {
   if n == 0 {
     total
   } else {
-    rounds(n - 1, total + (use Retry).go())
+    retry <- Retry
+    rounds(n - 1, total + retry.go())
   }
 }
 
@@ -1070,7 +1079,8 @@ import Std.State.{State}
 fn round(i: Int) -> Int uses { Async, Clock } {
   with tasks = Tasks() {
     h = tasks.start(|| {
-      (use Clock).sleep(1)
+      clock <- Clock
+      clock.sleep(1)
       1
     })
     0

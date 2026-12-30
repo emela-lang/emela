@@ -390,7 +390,8 @@ handler InstantClock: Clock {
 
 fn run(base: Int) -> Int uses { Clock } {
   f = |x: Int| x + base
-  (use Clock).sleep(1)
+  clock <- Clock
+  clock.sleep(1)
   f(2)
 }
 

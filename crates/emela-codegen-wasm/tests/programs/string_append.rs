@@ -90,7 +90,8 @@ fn three_pieces(piece: String, acc: String, i: Int, n: Int) -> Int {
 
 fn suspending(acc: String, i: Int, n: Int) -> Int uses { Piece } {
   if i == n { String.byte_size(acc) } else {
-    piece = (use Piece).piece(i)
+    piece2 <- Piece
+    piece = piece2.piece(i)
     suspending("#{acc},#{piece}", i + 1, n)
   }
 }

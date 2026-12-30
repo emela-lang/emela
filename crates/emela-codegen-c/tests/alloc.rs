@@ -571,7 +571,8 @@ fn main() {{
   xs = [1, 2, 3] |> List.map(|x| x + 1)
   dbg(Int.to_string(List.fold(xs, 0, |acc, x| acc + x)))
   with Res() {{
-    dbg((use Name).name())
+    name <- Name
+    dbg(name.name())
   }}
 }}
 "#

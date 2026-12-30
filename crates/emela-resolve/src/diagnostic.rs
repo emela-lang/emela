@@ -195,11 +195,10 @@ pub enum DiagnosticKind {
     /// is whether an item of `with` that opens the handler has parentheses. In a handler with an
     /// init, type inference reports it.
     SelfOutsideInit { handler: SmolStr, parens: bool },
-    /// `use E` written as an expression, which is deprecated (W4401, `[effect.use]`). `rewrite`
-    /// is what replaces it.
-    DeprecatedUse {
+    /// `use E` written as an expression (E4410, `[effect.use]`). `rewrite` is what replaces it.
+    UseExpression {
         effect: SmolStr,
-        rewrite: DeprecatedRewrite,
+        rewrite: UseRewrite,
     },
     /// A name of the bundled std that was renamed, used by its old name (E2115).
     Renamed { old: SmolStr, new: SmolStr },
@@ -338,10 +337,11 @@ pub enum EffectItemHelp {
     Host,
 }
 
-/// What replaces a deprecated `use E` ([`DiagnosticKind::DeprecatedUse`]).
+/// What replaces a `use E` written as an expression ([`DiagnosticKind::UseExpression`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DeprecatedRewrite {
-    /// `(use E).op(...)`: `alias <- E` before the statement, and `alias.op(...)` in place.
+pub enum UseRewrite {
+    /// `(use E).op(...)` and `use E.op(...)`: `alias <- E` before the statement, and
+    /// `alias.op(...)` in place.
     InPlace { alias: SmolStr, op: SmolStr },
     /// `x = use E`, where x is only a receiver: `x <- E`.
     Binding { alias: SmolStr },
@@ -355,9 +355,7 @@ impl DiagnosticKind {
     pub fn is_warning(&self) -> bool {
         matches!(
             self,
-            DiagnosticKind::ShadowedByTypeParam { .. }
-                | DiagnosticKind::ShadowsPrelude { .. }
-                | DiagnosticKind::DeprecatedUse { .. }
+            DiagnosticKind::ShadowedByTypeParam { .. } | DiagnosticKind::ShadowsPrelude { .. }
         )
     }
 }
@@ -516,8 +514,8 @@ impl fmt::Display for DiagnosticKind {
             DiagnosticKind::HandlerNamePattern { handler, .. } => {
                 write!(f, "handler `{handler}` cannot be matched by its name")
             }
-            DiagnosticKind::DeprecatedUse { effect, .. } => {
-                write!(f, "`use {effect}` as an expression is deprecated")
+            DiagnosticKind::UseExpression { effect, .. } => {
+                write!(f, "`use {effect}` cannot be written as an expression")
             }
             DiagnosticKind::Renamed { old, new } => write!(f, "`{old}` was renamed `{new}`"),
             DiagnosticKind::EffectAliasAsValue { name, .. } => write!(

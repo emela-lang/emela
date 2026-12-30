@@ -90,7 +90,8 @@ fn completion_of_names_in_scope() {
     let items = client.complete(MAIN, 14, 3).unwrap();
     let names = labels(&items);
     assert_eq!(names[..2], ["log", "name"]);
-    assert_eq!(items[0].2.as_deref(), Some("use Logger"));
+    // An effect alias is not a value and has no type.
+    assert_eq!(items[0].2, None);
     assert_eq!(items[1].2.as_deref(), Some("String"));
     assert!(!names.contains(&"Prelude"), "{names:?}");
     for name in [
@@ -107,9 +108,14 @@ fn completion_of_names_in_scope() {
     assert!(!labels(&items).contains(&"log"), "{items:?}");
     let items = client.complete(MAIN, 12, 12).unwrap();
     assert!(!labels(&items).contains(&"log"), "{items:?}");
-    // Only effects after `use`; after `with`, handlers, layers, and the effects that `X by S` can
-    // provide.
-    let items = client.complete(MAIN, 12, 12).unwrap();
+    // After `with`, handlers, layers, and the effects that `X by S` can provide.
+    let items = client.complete(MAIN, 19, 7).unwrap();
+    assert_eq!(labels(&items), ["Logger", "Quiet"]);
+    // Only effects right after `use`, in the type of a capability, and `uses`
+    // (`[lsp.completion]`).
+    let src = format!("{NAV_MAIN}\nfn later(log: use L\n");
+    client.open(MAIN, 3, &src);
+    let items = client.complete(MAIN, 22, 19).unwrap();
     assert!(labels(&items).contains(&"Logger"), "{items:?}");
     assert!(
         items
@@ -117,11 +123,8 @@ fn completion_of_names_in_scope() {
             .all(|i| i.1 == lsp::CompletionItemKind::INTERFACE),
         "{items:?}"
     );
-    let items = client.complete(MAIN, 19, 7).unwrap();
-    assert_eq!(labels(&items), ["Logger", "Quiet"]);
-    // Only effects right after `uses` too (`[lsp.completion]`).
     let src = format!("{NAV_MAIN}\nfn later() -> () uses L\n");
-    client.open(MAIN, 2, &src);
+    client.open(MAIN, 4, &src);
     let items = client.complete(MAIN, 22, 23).unwrap();
     assert!(labels(&items).contains(&"Logger"), "{items:?}");
     assert!(
@@ -544,7 +547,7 @@ handler Quiet: Logger {
 fn add(a: Int, b: Int) -> Int { a + b }
 
 fn greet(s: String) {
-  log = use Logger
+  log <- Logger
   s |> log.info
   s |> log.info()
 }
@@ -758,7 +761,7 @@ effect Clock {
 fn main() {
   l = Line(from: Point(x: 1, y: 2), to: Point(x: 3, y: 4))
   b = Box(value: l)
-  c = use Clock
+  c <- Clock
   0
 }
 ";

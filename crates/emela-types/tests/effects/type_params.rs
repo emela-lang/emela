@@ -125,12 +125,13 @@ import Std.Console.{Console}
 import Std.State.{State}
 
 fn greet(id: Int) -> () uses { Console } {
-  (use Console).print_line("Hello, alice!")
+  console <- Console
+  console.print_line("Hello, alice!")
 }
 
 handler TestConsole: Console {
   fn print_line(text) {
-    st = use State[List[String]]
+    st <- State[List[String]]
     st.set([text, ..st.get()])
   }
   fn print_error_line(text) { () }
@@ -160,14 +161,18 @@ import Std.Duration.{Duration}
 
 handler TestClock: Clock {
   fn sleep(ms) {
-    (use State[Instant]).update(|t| Instant.add(t, Duration.milliseconds(Int64.from_int(ms))))
+    state <- State[Instant]
+    state.update(|t| Instant.add(t, Duration.milliseconds(Int64.from_int(ms))))
     ()
   }
-  fn now() { (use State[Instant]).get() }
+  fn now() {
+    state <- State[Instant]
+    state.get()
+  }
 }
 
 fn elapsed() -> Duration uses { Clock } {
-  clock = use Clock
+  clock <- Clock
   start = clock.now()
   clock.sleep(1500)
   clock.now() |> Instant.since(start)
@@ -203,14 +208,18 @@ handler Empty: State[String] {
 }
 
 fn both() -> () uses { State[Int], State[String] } {
-  n = (use State[Int]).get()
-  s = (use State[String]).get()
+  state <- State[Int]
+  n = state.get()
+  state2 <- State[String]
+  s = state2.get()
   ()
 }
 
 fn inferred() {
-  (use State[Int]).update(|n| n + 1)
-  (use State[String]).get()
+  state <- State[Int]
+  state.update(|n| n + 1)
+  state2 <- State[String]
+  state2.get()
 }
 
 fn only_int() { with Zero { both() } }
@@ -219,8 +228,10 @@ fn both_provided() { with Zero, Empty { both() } }
 
 fn counted() {
   State.run(0, || {
-    (use State[Int]).update(|n| n + 1)
-    (use State[String]).get()
+    state <- State[Int]
+    state.update(|n| n + 1)
+    state2 <- State[String]
+    state2.get()
   })
 }
 
@@ -243,7 +254,7 @@ fn generic_state() {
 import Std.State.{State}
 
 fn modify[S](f: fn(S) -> S fails {} uses {}) -> S uses { State[S] } {
-  st = use State[S]
+  st <- State[S]
   st.update(f)
   st.get()
 }
@@ -289,16 +300,26 @@ handler TooMany: State[Int, String] {
   fn update(f) { () }
 }
 
-fn omitted() { (use State).get() }
+fn omitted() {
+  state <- State
+  state.get()
+}
 
 fn clause() -> () uses { State } { () }
 
-fn logger() { (use Logger[Int]).info("a") }
+fn logger() {
+  logger2 <- Logger[Int]
+  logger2.info("a")
+}
 
-fn wrong_value() { (use State[Int]).set("a") }
+fn wrong_value() {
+  state <- State[Int]
+  state.set("a")
+}
 
 fn undeclared() -> () uses { State[Int] } {
-  (use State[String]).set("a")
+  state <- State[String]
+  state.set("a")
 }
 
 fn as_type(x: State[Int]) { () }
@@ -342,7 +363,8 @@ handler Wrong: State[Int] {
 
 handler Reads: Console {
   fn print_line(text) {
-    n = (use State[Int]).get()
+    state <- State[Int]
+    n = state.get()
     ()
   }
   fn print_error_line(text) { () }
@@ -358,13 +380,25 @@ layer Twice {
   One
 }
 
-fn later_wins() { with Zero, One { (use State[Int]).get() } }
+fn later_wins() {
+  state <- State[Int]
+  with Zero, One { state.get() }
+}
 
-fn layered() { with Both() { (use State[String]).get() } }
+fn layered() {
+  state <- State[String]
+  with Both() { state.get() }
+}
 
-fn same_with() { with Zero, Reads { (use Console).print_line("x") } }
+fn same_with() {
+  console <- Console
+  with Zero, Reads { console.print_line("x") }
+}
 
-fn outside() { with Reads { (use Console).print_line("x") } }
+fn outside() {
+  console <- Console
+  with Reads { console.print_line("x") }
+}
 "#
     ));
 }

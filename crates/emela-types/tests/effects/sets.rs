@@ -20,11 +20,13 @@ effect Clock {
 }
 
 fn log(msg: String) {
-  (use Logger).info(msg)
+  logger <- Logger
+  logger.info(msg)
 }
 
 fn maybe(c: Bool) -> Int {
-  if c { (use Clock).now() } else { 0 }
+  clock <- Clock
+  if c { clock.now() } else { 0 }
 }
 
 fn both() {
@@ -55,7 +57,8 @@ handler Quiet: Logger {
 
 handler Stamped: Logger {
   fn info(msg) {
-    t = (use Clock).now()
+    clock <- Clock
+    t = clock.now()
     ()
   }
 }
@@ -65,8 +68,10 @@ handler Fixed: Clock {
 }
 
 fn greet() {
-  (use Logger).info("hi")
-  (use Clock).now()
+  logger <- Logger
+  logger.info("hi")
+  clock <- Clock
+  clock.now()
 }
 
 fn partly() {
@@ -74,7 +79,8 @@ fn partly() {
 }
 
 fn needs_clock() {
-  with Stamped { (use Logger).info("x") }
+  logger <- Logger
+  with Stamped { logger.info("x") }
 }
 
 fn sibling() {
@@ -102,15 +108,22 @@ effect Pong {
 }
 
 handler HPing: Ping {
-  fn ping() { (use Pong).pong() }
+  fn ping() {
+    pong <- Pong
+    pong.pong()
+  }
 }
 
 handler HPong: Pong {
-  fn pong() { (use Ping).ping() }
+  fn pong() {
+    ping <- Ping
+    ping.ping()
+  }
 }
 
 fn f() {
-  with HPing, HPong { (use Ping).ping() }
+  ping <- Ping
+  with HPing, HPong { ping.ping() }
 }
 "#
     ));
@@ -130,12 +143,12 @@ effect Users {
 }
 
 fn by_label() {
-  users = use Users
+  users <- Users
   users.find(id: 1)
 }
 
 fn wrong() {
-  users = use Users
+  users <- Users
   a = users.find("x")
   users.fnd(1)
 }
@@ -158,23 +171,27 @@ effect Clock {
 }
 
 fn declared() -> () uses { Logger } {
-  (use Logger).info("a")
+  logger <- Logger
+  logger.info("a")
 }
 
 fn too_many() -> () uses { Logger } {
-  (use Clock).now()
+  clock <- Clock
+  clock.now()
   ()
 }
 
 fn pure_only() -> () uses {} {
-  (use Logger).info("a")
+  logger <- Logger
+  logger.info("a")
 }
 
 fn run_pure(f: fn() -> () uses {}) { f() }
 
 fn callers() {
   run_pure(|| ())
-  run_pure(|| (use Logger).info("x"))
+  logger <- Logger
+  run_pure(|| logger.info("x"))
   run_pure(declared)
 }
 "#
@@ -255,14 +272,16 @@ fn apply(f: fn(Int) -> Int, x: Int) -> Int { f(x) }
 fn update[A, R](x: A, f: fn(A) -> A uses { R }) -> A uses { R } { f(x) }
 
 fn make() {
-  || (use Logger).info("later")
+  logger <- Logger
+  || logger.info("later")
 }
 
 fn callers() {
-  a = apply(|n| { (use Logger).info("n")
+  logger <- Logger
+  a = apply(|n| { logger.info("n")
   n }, 1)
   b = update(1, |n| n + 1)
-  c = List.map([1], |n| (use Logger).info("m"))
+  c = List.map([1], |n| logger.info("m"))
   f = make()
 }
 
@@ -286,25 +305,20 @@ effect Logger {
 type Box(log: Int)
 
 fn f() {
-  log = use Logger
-  xs = [log]
-  p = (log, 1)
-  s = Some(log)
-  pipe = log |> Some
-  id = |x| x
-  id(log)
-  log
+  with log = Logger {
+    xs = [log]
+    p = (log, 1)
+    s = Some(log)
+    pipe = log |> Some
+    id = |x| x
+    id(log)
+    ()
+  }
 }
 
-fn g() {
-  log = use Logger
-  || log
-}
+fn g(log: use Logger) { || log }
 
-fn h() {
-  log = use Logger
-  || log.info("closure")
-}
+fn h(log: use Logger) { || log.info("closure") }
 "#
     ));
 }
@@ -323,18 +337,24 @@ handler Quiet: Logger {
   fn info(msg) { () }
 }
 
-const C: () = (use Logger).info("c")
+const C: () = {
+  logger <- Logger
+  logger.info("c")
+}
 
 fn main() {
-  (use Logger).info("main")
+  logger <- Logger
+  logger.info("main")
 }
 
 fn test_inside() {
-  with Quiet { (use Logger).info("ok") }
+  logger <- Logger
+  with Quiet { logger.info("ok") }
 }
 
 fn test_outside() -> () uses { Logger } {
-  (use Logger).info("t")
+  logger <- Logger
+  logger.info("t")
 }
 "#
     ));
@@ -381,7 +401,8 @@ fn not_provided[R](f: fn() -> () uses { Quiet, R }) -> () uses { R } {
 
 fn wrap[R](f: fn() -> () uses { R }) -> fn() -> () uses { Quiet, R } {
   || {
-    (use Quiet).hush()
+    quiet <- Quiet
+    quiet.hush()
     f()
   }
 }
@@ -391,14 +412,16 @@ fn forward(g: fn() -> ()) {
 }
 
 fn callers() {
+  logger <- Logger
+  quiet <- Quiet
   a = run(|| {
-    (use Quiet).hush()
-    (use Logger).info("x")
+    quiet.hush()
+    logger.info("x")
   })
-  b = run(|| (use Quiet).hush())
+  b = run(|| quiet.hush())
   c = run(|| ())
-  d = run_hidden(|| (use Quiet).hush())
-  e = run(wrap(|| (use Logger).info("y")))
+  d = run_hidden(|| quiet.hush())
+  e = run(wrap(|| logger.info("y")))
 }
 "#
     ));
@@ -417,7 +440,7 @@ effect Log {
 
 fn inferred() {
   fn say(m: String) {
-    log = use Log
+    log <- Log
     log.info(m)
   }
   say("a")
@@ -425,7 +448,7 @@ fn inferred() {
 
 fn never_called() -> Int {
   fn say(m: String) {
-    log = use Log
+    log <- Log
     log.info(m)
   }
   1
@@ -433,7 +456,7 @@ fn never_called() -> Int {
 
 fn declared() uses { Log } {
   fn say(m: String) -> () uses { Log } {
-    log = use Log
+    log <- Log
     log.info(m)
   }
   say("a")
@@ -441,15 +464,15 @@ fn declared() uses { Log } {
 
 fn undeclared() {
   fn say(m: String) -> () uses {} {
-    log = use Log
+    log <- Log
     log.info(m)
   }
   say("a")
 }
 
-fn returns_capability() {
+fn returns_capability(log: use Log) {
   fn get() {
-    use Log
+    log
   }
   get()
 }
@@ -607,7 +630,7 @@ fn d[B, A](y: B, x: A, f: fn(A) -> Bool, n: Int) {
     );
 }
 
-/// `[effect.use]`, `[type.rules]`: a call through an effect alias or `(use E).op(...)` adds E to
+/// `[effect.use]`, `[type.rules]`: a call through an effect alias adds E to
 /// the R of the innermost function that contains it, a closure or a local fn included. A `with`
 /// around the closure removes E only from the R of its own body; the closure's type keeps it.
 /// `x.op` without a call is a function value whose R contains E.
@@ -631,7 +654,8 @@ fn made_inside() -> fn(String) -> String uses { Greeter } {
 }
 
 fn in_place() -> fn(String) -> String uses { Greeter } {
-  with Plain { |s| (use Greeter).greet(s) }
+  greeter <- Greeter
+  with Plain { |s| greeter.greet(s) }
 }
 
 fn op_value() -> fn(String) -> String uses { Greeter } {
@@ -671,7 +695,7 @@ handler Quiet: Log {
 
 fn inferred(n: Int) {
   loop go(i: n) {
-    log = use Log
+    log <- Log
     log.info("x")
     if i > 0 { go(i - 1) } else { () }
   }
@@ -680,7 +704,7 @@ fn inferred(n: Int) {
 fn provided(n: Int) {
   with Quiet {
     loop go(i: n) {
-      log = use Log
+      log <- Log
       log.info("x")
       if i > 0 { go(i - 1) } else { () }
     }
@@ -690,7 +714,7 @@ fn provided(n: Int) {
 fn undeclared(n: Int) {
   with Quiet {
     loop go(i: n) -> () uses {} {
-      log = use Log
+      log <- Log
       log.info("x")
     }
   }

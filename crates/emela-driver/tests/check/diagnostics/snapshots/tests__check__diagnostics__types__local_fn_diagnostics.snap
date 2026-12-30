@@ -65,11 +65,11 @@ error[E3201]: unhandled error `Boom`
    = help: handle it with `escape`, or declare it with `fails`
 
 error[E4301]: effect `Log` is not declared in `uses`
-    ╭─[ main.emel:32:11 ]
+    ╭─[ main.emel:33:5 ]
     │
- 32 │     log = use Log
-    │           ───┬───  
-    │              ╰───── 
+ 33 │     log.info("x")
+    │     ─┬─  
+    │      ╰─── 
 ────╯
    = help: add it to `uses` or provide it with `with`
 

@@ -15,7 +15,8 @@ error Boom
 
 fn main() {
   with SystemClock {
-    (use Clock).sleep(1)
+    clock <- Clock
+    clock.sleep(1)
     fail Boom
   }
 }
@@ -175,7 +176,8 @@ fn spin(n: Int) -> () uses { Tick } {
   if n == 0 {
     ()
   } else {
-    (use Tick).tick()
+    tick <- Tick
+    tick.tick()
     spin(n - 1)
   }
 }

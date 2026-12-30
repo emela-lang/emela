@@ -1,6 +1,6 @@
 ---
 source: crates/emela-syntax/src/parser/grammar/tests.rs
-expression: "dump_all(&[\"count + 1\", \"a + b * c - d\", \"-x * y\", \"a || b && !c\",\n\"radius > 0.0\", \"List.partition(xs, is_even)\", \"fail Invalid(input:)\",\n\"connect(\\\"localhost\\\", port: 5432)\",\n\"scores\\n  |> List.filter(is_valid)\\n  |> List.fold(init: 0, f: add)\",\n\"use Logger\", \"(use Clock).sleep(1000)\",\n\"users.find(id) |> Option.or_fail(NotFound(id:))\",\n\"log.info(\\\"hello #{user.name}\\\")\", \"assert x == 1\", \"self.name\", \"MAX_SIZE\",\n\"()\", \"(a + b) * c\", \"(a, b,)\", \"[]\", \"[x, y, ..rest]\",\n\"[x, ..List.tail(xs)]\",], |p| { expressions::expr(p); },)"
+expression: "dump_all(&[\"count + 1\", \"a + b * c - d\", \"-x * y\", \"a || b && !c\",\n\"radius > 0.0\", \"List.partition(xs, is_even)\", \"fail Invalid(input:)\",\n\"connect(\\\"localhost\\\", port: 5432)\",\n\"scores\\n  |> List.filter(is_valid)\\n  |> List.fold(init: 0, f: add)\",\n\"use Logger\", \"(use Clock).sleep(1000)\", \"use Clock.sleep(1)\",\n\"use State[Int].get()\", \"use Logger(1)\",\n\"users.find(id) |> Option.or_fail(NotFound(id:))\",\n\"log.info(\\\"hello #{user.name}\\\")\", \"assert x == 1\", \"self.name\", \"MAX_SIZE\",\n\"()\", \"(a + b) * c\", \"(a, b,)\", \"[]\", \"[x, y, ..rest]\",\n\"[x, ..List.tail(xs)]\",], |p| { expressions::expr(p); },)"
 ---
 === count + 1
 ROOT@0..9
@@ -205,6 +205,55 @@ ROOT@0..23
       LITERAL@18..22
         INT@18..22 "1000"
       R_PAREN@22..23 ")"
+=== use Clock.sleep(1)
+ROOT@0..18
+  CALL_EXPR@0..18
+    FIELD_EXPR@0..15
+      USE_EXPR@0..9
+        USE_KW@0..3 "use"
+        WHITESPACE@3..4 " "
+        PATH@4..9
+          TYPE_NAME@4..9 "Clock"
+      DOT@9..10 "."
+      LOWER_NAME@10..15 "sleep"
+    ARG_LIST@15..18
+      L_PAREN@15..16 "("
+      LITERAL@16..17
+        INT@16..17 "1"
+      R_PAREN@17..18 ")"
+=== use State[Int].get()
+ROOT@0..20
+  CALL_EXPR@0..20
+    FIELD_EXPR@0..18
+      USE_EXPR@0..14
+        USE_KW@0..3 "use"
+        WHITESPACE@3..4 " "
+        PATH@4..9
+          TYPE_NAME@4..9 "State"
+        TYPE_ARG_LIST@9..14
+          L_BRACK@9..10 "["
+          PATH_TYPE@10..13
+            PATH@10..13
+              TYPE_NAME@10..13 "Int"
+          R_BRACK@13..14 "]"
+      DOT@14..15 "."
+      LOWER_NAME@15..18 "get"
+    ARG_LIST@18..20
+      L_PAREN@18..19 "("
+      R_PAREN@19..20 ")"
+=== use Logger(1)
+ROOT@0..13
+  CALL_EXPR@0..13
+    USE_EXPR@0..10
+      USE_KW@0..3 "use"
+      WHITESPACE@3..4 " "
+      PATH@4..10
+        TYPE_NAME@4..10 "Logger"
+    ARG_LIST@10..13
+      L_PAREN@10..11 "("
+      LITERAL@11..12
+        INT@11..12 "1"
+      R_PAREN@12..13 ")"
 === users.find(id) |> Option.or_fail(NotFound(id:))
 ROOT@0..47
   BIN_EXPR@0..47

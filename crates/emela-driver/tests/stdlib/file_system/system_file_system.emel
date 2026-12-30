@@ -35,7 +35,7 @@ fn outcome[E](body: fn() -> () fails E uses { FileSystem }) -> String fails E us
 @test
 fn writes_reads_and_appends() {
   with SystemFileSystem {
-    fs = use FileSystem
+    fs <- FileSystem
     fs.write_text(at("a.txt"), "héllo 👍")
     fs.append_text(at("a.txt"), "!")
     fs.append_text(at("b.txt"), "new")
@@ -49,7 +49,7 @@ fn writes_reads_and_appends() {
 @test
 fn directories() {
   with SystemFileSystem {
-    fs = use FileSystem
+    fs <- FileSystem
     fs.create_directory(at("d/x/y"))
     fs.create_directory(at("d/x/y"))
     fs.write_text(at("d/b.txt"), "")
@@ -69,7 +69,7 @@ fn directories() {
 @test
 fn errors() {
   with SystemFileSystem {
-    fs = use FileSystem
+    fs <- FileSystem
     fs.create_directory(at("e/sub"))
     fs.write_text(at("e/f.txt"), "f")
     r = [
@@ -110,7 +110,7 @@ fn errors() {
 @test
 fn invalid_text_and_bom() {
   with SystemFileSystem {
-    fs = use FileSystem
+    fs <- FileSystem
     assert outcome(|| { _ = fs.read_text(at("invalid.bin")) }) == "InvalidText"
     text = fs.read_text(at("bom.txt"))
     assert String.code_points(text) == [65279, 120]

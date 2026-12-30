@@ -616,7 +616,8 @@ fn expr_bp(p: &mut Parser<'_>, min: u8) -> Option<CompletedMarker> {
     Some(lhs)
 }
 
-/// `( "!" | "-" ) unary | "use" type_ref [ "[" type { "," type } "]" ] | lambda | postfix`
+/// `( "!" | "-" ) unary | lambda | postfix`, and `use E` as the operand of a postfix, which is not
+/// in the grammar.
 fn unary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     match p.current() {
         // `lambda = ( "||" | "|" [ lambda_param { "," lambda_param } ] "|" ) expr`. `|` and `||`
@@ -645,15 +646,10 @@ fn unary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
             } else {
                 p.expect(TYPE_NAME);
             }
+            // `use E` is a type, not an expression (`[grammar.expr]`). It is read with what
+            // follows it, without an error here: name resolution reports it (E4410,
+            // `[effect.use]`), and the formatter keeps it.
             let use_expr = m.complete(p, USE_EXPR);
-            if !p.at(DOT) && !p.at(L_PAREN) {
-                return Some(use_expr);
-            }
-            // Treat it as forgotten parentheses: one diagnostic, then read the rest as a call.
-            p.error(
-                DiagnosticCode::UnparenthesizedUse,
-                "wrap `use` in parentheses to call its operations: `(use X).op()`",
-            );
             Some(postfix_ops(p, use_expr))
         }
         _ => {

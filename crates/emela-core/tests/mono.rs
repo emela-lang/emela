@@ -54,7 +54,8 @@ fn main() {
   dbg(List.map([1, 2], |x| x + 1))
   dbg(List.map([\"a\"], String.length))
   with Fixed {
-    dbg(List.map([1], |x| x + (use Clock).now()))
+    clock <- Clock
+    dbg(List.map([1], |x| x + clock.now()))
   }
 }
 ",
@@ -197,8 +198,9 @@ fn state_run_and_effects_with_type_arguments() {
 import Std.State.{State}
 
 fn modify[S](f: fn(S) -> S fails {} uses {}) -> S uses { State[S] } {
-  (use State[S]).update(f)
-  (use State[S]).get()
+  state <- State[S]
+  state.update(f)
+  state.get()
 }
 
 fn twice[T](f: fn(T) -> T fails {} uses {}) -> T uses { State[T] } {
@@ -208,7 +210,8 @@ fn twice[T](f: fn(T) -> T fails {} uses {}) -> T uses { State[T] } {
 
 fn both() -> String uses { State[Int], State[String] } {
   n = modify(|n| n + 1)
-  (use State[String]).set(\"n=#{n}\")
+  state <- State[String]
+  state.set(\"n=#{n}\")
   twice(|s| String.append(s, \"!\"))
 }
 
@@ -659,8 +662,9 @@ fn monomorphizing_twice_changes_nothing() {
 import Std.State.{State}
 
 fn modify[S](f: fn(S) -> S fails {} uses {}) -> S uses { State[S] } {
-  (use State[S]).update(f)
-  (use State[S]).get()
+  state <- State[S]
+  state.update(f)
+  state.get()
 }
 
 pub fn keep[A](x: A) -> A {
@@ -692,8 +696,9 @@ handler InstantClock: Clock {
 }
 
 fn naps(xs: List[Int]) -> List[Int] uses { Clock } {
-  clock = use Clock
-  List.map(xs, |ms| clock.sleep(ms))
+  with clock = Clock {
+    List.map(xs, |ms| clock.sleep(ms))
+  }
 }
 
 fn main() {
@@ -956,12 +961,16 @@ effect Depth {
 }
 handler Deep[T](depth: Int): Depth {
   init(x: T, n: Int) {
-    depth = if n == 0 { 0 } else { with Deep([x], n - 1) { (use Depth).depth() + 1 } }
+    depth2 <- Depth
+    depth = if n == 0 { 0 } else { with Deep([x], n - 1) { depth2.depth() + 1 } }
     Self(depth:)
   }
   fn depth() { self.depth }
 }
-fn main() { with Deep(1, 2) { dbg((use Depth).depth()) } }
+fn main() {
+  depth <- Depth
+  with Deep(1, 2) { dbg(depth.depth()) }
+}
 ",
         "Deep",
         "recursion of `Deep`",
@@ -1318,8 +1327,11 @@ fn main() {
   h = compose(|x| x + 1, |y| y * 2)
   dbg(h(1))
   with Quiet {
-    k = compose(|x| { (use Log).info(\"x\")
-      x }, |y| y)
+    k = compose(|x| {
+      log <- Log
+      log.info(\"x\")
+      x
+    }, |y| y)
     dbg(k(2))
   }
 }
@@ -1434,7 +1446,8 @@ fn main() -> String {
   b = call_generic(job)
   _ = job.with_fn(|| fail Timeout) escape { Timeout -> () }
   srv = Server(meta: 42, run: || {
-    (use Clock).tick()
+    clock <- Clock
+    clock.tick()
     fail Timeout
   })
   _ = dbg(srv)

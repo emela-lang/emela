@@ -3,10 +3,10 @@ source: crates/emela-syntax/tests/parser.rs
 expression: parse.debug_dump()
 input_file: crates/emela-syntax/test_data/parser/ok/signature_continuation.emel
 ---
-ROOT@0..679
+ROOT@0..669
   COMMENT@0..94 "# fails と uses の後に名前か { が続く行は前の行に続く（2.5 の規則4）．"
   NEWLINE@94..95 "\n"
-  FN_DECL@95..239
+  FN_DECL@95..229
     PUB_KW@95..98 "pub"
     WHITESPACE@98..99 " "
     FN_KW@99..101 "fn"
@@ -60,7 +60,7 @@ ROOT@0..679
         WHITESPACE@200..201 " "
         R_BRACE@201..202 "}"
     WHITESPACE@202..203 " "
-    BLOCK_EXPR@203..239
+    BLOCK_EXPR@203..229
       L_BRACE@203..204 "{"
       NEWLINE@204..205 "\n"
       WHITESPACE@205..207 "  "
@@ -83,262 +83,255 @@ ROOT@0..679
         LITERAL@226..227
           INT@226..227 "2"
       NEWLINE@227..228 "\n"
-      WHITESPACE@228..230 "  "
-      USE_EXPR@230..237
-        USE_KW@230..233 "use"
-        WHITESPACE@233..234 " "
-        PATH@234..237
-          TYPE_NAME@234..237 "Log"
-      NEWLINE@237..238 "\n"
-      R_BRACE@238..239 "}"
-  NEWLINE@239..240 "\n"
-  NEWLINE@240..241 "\n"
-  EFFECT_DECL@241..331
-    EFFECT_KW@241..247 "effect"
-    WHITESPACE@247..248 " "
-    TYPE_NAME@248..253 "Store"
-    WHITESPACE@253..254 " "
-    ITEM_LIST@254..331
-      L_BRACE@254..255 "{"
-      NEWLINE@255..256 "\n"
-      WHITESPACE@256..258 "  "
-      OP_SIG@258..301
-        FN_KW@258..260 "fn"
-        WHITESPACE@260..261 " "
-        LOWER_NAME@261..265 "load"
-        PARAM_LIST@265..274
-          L_PAREN@265..266 "("
-          PARAM@266..273
-            LOWER_NAME@266..268 "id"
-            COLON@268..269 ":"
-            WHITESPACE@269..270 " "
-            PATH_TYPE@270..273
-              PATH@270..273
-                TYPE_NAME@270..273 "Int"
-          R_PAREN@273..274 ")"
-        WHITESPACE@274..275 " "
-        RET_TYPE@275..282
-          THIN_ARROW@275..277 "->"
-          WHITESPACE@277..278 " "
-          PATH_TYPE@278..282
-            PATH@278..282
-              TYPE_NAME@278..282 "Item"
-        NEWLINE_CONT@282..283 "\n"
-        WHITESPACE@283..287 "    "
-        FAILS_CLAUSE@287..301
-          LOWER_NAME@287..292 "fails"
-          WHITESPACE@292..293 " "
-          ERROR_SET@293..301
-            PATH@293..301
-              TYPE_NAME@293..301 "NotFound"
-      NEWLINE@301..302 "\n"
-      WHITESPACE@302..304 "  "
-      OP_SIG@304..329
-        FN_KW@304..306 "fn"
-        WHITESPACE@306..307 " "
-        LOWER_NAME@307..311 "save"
-        PARAM_LIST@311..323
-          L_PAREN@311..312 "("
-          PARAM@312..322
-            LOWER_NAME@312..316 "item"
-            COLON@316..317 ":"
-            WHITESPACE@317..318 " "
-            PATH_TYPE@318..322
-              PATH@318..322
-                TYPE_NAME@318..322 "Item"
-          R_PAREN@322..323 ")"
-        WHITESPACE@323..324 " "
-        RET_TYPE@324..329
-          THIN_ARROW@324..326 "->"
-          WHITESPACE@326..327 " "
-          UNIT_TYPE@327..329
-            L_PAREN@327..328 "("
-            R_PAREN@328..329 ")"
-      NEWLINE@329..330 "\n"
-      R_BRACE@330..331 "}"
-  NEWLINE@331..332 "\n"
-  NEWLINE@332..333 "\n"
-  FN_DECL@333..390
-    ANNOTATION@333..364
-      AT@333..334 "@"
-      LOWER_NAME@334..342 "external"
-      ANNOT_ARG_LIST@342..364
-        L_PAREN@342..343 "("
-        ANNOT_ARG@343..345
-          LOWER_NAME@343..345 "js"
-        COMMA@345..346 ","
-        WHITESPACE@346..347 " "
-        ANNOT_ARG@347..356
-          STRING@347..356
-            STRING_QUOTE@347..348 "\""
-            STRING_TEXT@348..355 "./x.mjs"
-            STRING_QUOTE@355..356 "\""
-        COMMA@356..357 ","
-        WHITESPACE@357..358 " "
-        ANNOT_ARG@358..363
-          STRING@358..363
-            STRING_QUOTE@358..359 "\""
-            STRING_TEXT@359..362 "now"
-            STRING_QUOTE@362..363 "\""
-        R_PAREN@363..364 ")"
-    NEWLINE@364..365 "\n"
-    FN_KW@365..367 "fn"
-    WHITESPACE@367..368 " "
-    LOWER_NAME@368..371 "now"
-    PARAM_LIST@371..373
-      L_PAREN@371..372 "("
-      R_PAREN@372..373 ")"
-    WHITESPACE@373..374 " "
-    RET_TYPE@374..380
-      THIN_ARROW@374..376 "->"
-      WHITESPACE@376..377 " "
-      PATH_TYPE@377..380
-        PATH@377..380
-          TYPE_NAME@377..380 "Int"
-    NEWLINE_CONT@380..381 "\n"
-    WHITESPACE@381..383 "  "
-    USES_CLAUSE@383..390
-      LOWER_NAME@383..387 "uses"
-      WHITESPACE@387..388 " "
-      EFFECT_SET@388..390
-        L_BRACE@388..389 "{"
-        R_BRACE@389..390 "}"
-  NEWLINE@390..391 "\n"
-  NEWLINE@391..392 "\n"
-  COMMENT@392..469 "# fails 節の error set で終わる行の次の | は続く（規則5）．"
-  NEWLINE@469..470 "\n"
-  FN_DECL@470..560
-    FN_KW@470..472 "fn"
-    WHITESPACE@472..473 " "
-    LOWER_NAME@473..477 "load"
-    PARAM_LIST@477..486
-      L_PAREN@477..478 "("
-      PARAM@478..485
-        LOWER_NAME@478..480 "id"
-        COLON@480..481 ":"
-        WHITESPACE@481..482 " "
-        PATH_TYPE@482..485
-          PATH@482..485
-            TYPE_NAME@482..485 "Int"
-      R_PAREN@485..486 ")"
-    WHITESPACE@486..487 " "
-    RET_TYPE@487..494
-      THIN_ARROW@487..489 "->"
-      WHITESPACE@489..490 " "
-      PATH_TYPE@490..494
-        PATH@490..494
-          TYPE_NAME@490..494 "User"
-    NEWLINE_CONT@494..495 "\n"
-    WHITESPACE@495..497 "  "
-    FAILS_CLAUSE@497..538
-      LOWER_NAME@497..502 "fails"
-      WHITESPACE@502..503 " "
-      ERROR_SET@503..538
-        PATH@503..511
-          TYPE_NAME@503..511 "NotFound"
-        NEWLINE_CONT@511..512 "\n"
-        WHITESPACE@512..514 "  "
-        PIPE@514..515 "|"
-        WHITESPACE@515..516 " "
-        PATH@516..523
-          TYPE_NAME@516..523 "DbError"
-        NEWLINE_CONT@523..524 "\n"
-        WHITESPACE@524..526 "  "
-        PIPE@526..527 "|"
-        WHITESPACE@527..528 " "
-        PATH@528..538
-          TYPE_NAME@528..532 "Http"
-          DOT@532..533 "."
-          TYPE_NAME@533..538 "Error"
-    NEWLINE_CONT@538..539 "\n"
-    WHITESPACE@539..541 "  "
-    USES_CLAUSE@541..552
-      LOWER_NAME@541..545 "uses"
-      WHITESPACE@545..546 " "
-      EFFECT_SET@546..552
-        L_BRACE@546..547 "{"
-        WHITESPACE@547..548 " "
-        PATH@548..550
-          TYPE_NAME@548..550 "Db"
-        WHITESPACE@550..551 " "
-        R_BRACE@551..552 "}"
-    WHITESPACE@552..553 " "
-    BLOCK_EXPR@553..560
-      L_BRACE@553..554 "{"
-      NEWLINE@554..555 "\n"
-      WHITESPACE@555..557 "  "
-      LITERAL@557..558
-        INT@557..558 "1"
-      NEWLINE@558..559 "\n"
-      R_BRACE@559..560 "}"
-  NEWLINE@560..561 "\n"
-  NEWLINE@561..562 "\n"
-  COMMENT@562..597 "# 束縛の型注釈でも続く．"
-  NEWLINE@597..598 "\n"
-  FN_DECL@598..678
-    FN_KW@598..600 "fn"
-    WHITESPACE@600..601 " "
-    LOWER_NAME@601..605 "bind"
-    PARAM_LIST@605..607
-      L_PAREN@605..606 "("
-      R_PAREN@606..607 ")"
-    WHITESPACE@607..608 " "
-    BLOCK_EXPR@608..678
-      L_BRACE@608..609 "{"
-      NEWLINE@609..610 "\n"
-      WHITESPACE@610..612 "  "
-      BINDING@612..672
-        NAME_REF@612..613
-          LOWER_NAME@612..613 "f"
-        COLON@613..614 ":"
-        WHITESPACE@614..615 " "
-        FN_TYPE@615..668
-          FN_KW@615..617 "fn"
-          PARAM_TYPE_LIST@617..619
-            L_PAREN@617..618 "("
-            R_PAREN@618..619 ")"
-          WHITESPACE@619..620 " "
-          RET_TYPE@620..626
-            THIN_ARROW@620..622 "->"
-            WHITESPACE@622..623 " "
-            PATH_TYPE@623..626
-              PATH@623..626
-                TYPE_NAME@623..626 "Int"
-          NEWLINE_CONT@626..627 "\n"
-          WHITESPACE@627..631 "    "
-          FAILS_CLAUSE@631..652
-            LOWER_NAME@631..636 "fails"
-            WHITESPACE@636..637 " "
-            ERROR_SET@637..652
-              PATH@637..641
-                TYPE_NAME@637..641 "Boom"
-              NEWLINE_CONT@641..642 "\n"
-              WHITESPACE@642..646 "    "
-              PIPE@646..647 "|"
-              WHITESPACE@647..648 " "
-              PATH@648..652
-                TYPE_NAME@648..652 "Bust"
-          NEWLINE_CONT@652..653 "\n"
-          WHITESPACE@653..657 "    "
-          USES_CLAUSE@657..668
-            LOWER_NAME@657..661 "uses"
-            WHITESPACE@661..662 " "
-            EFFECT_SET@662..668
-              L_BRACE@662..663 "{"
-              WHITESPACE@663..664 " "
-              PATH@664..666
-                TYPE_NAME@664..666 "Db"
-              WHITESPACE@666..667 " "
-              R_BRACE@667..668 "}"
-        WHITESPACE@668..669 " "
-        EQ@669..670 "="
-        WHITESPACE@670..671 " "
-        NAME_REF@671..672
-          LOWER_NAME@671..672 "g"
-      NEWLINE@672..673 "\n"
-      WHITESPACE@673..675 "  "
-      NAME_REF@675..676
-        LOWER_NAME@675..676 "f"
-      NEWLINE@676..677 "\n"
-      R_BRACE@677..678 "}"
-  NEWLINE@678..679 "\n"
+      R_BRACE@228..229 "}"
+  NEWLINE@229..230 "\n"
+  NEWLINE@230..231 "\n"
+  EFFECT_DECL@231..321
+    EFFECT_KW@231..237 "effect"
+    WHITESPACE@237..238 " "
+    TYPE_NAME@238..243 "Store"
+    WHITESPACE@243..244 " "
+    ITEM_LIST@244..321
+      L_BRACE@244..245 "{"
+      NEWLINE@245..246 "\n"
+      WHITESPACE@246..248 "  "
+      OP_SIG@248..291
+        FN_KW@248..250 "fn"
+        WHITESPACE@250..251 " "
+        LOWER_NAME@251..255 "load"
+        PARAM_LIST@255..264
+          L_PAREN@255..256 "("
+          PARAM@256..263
+            LOWER_NAME@256..258 "id"
+            COLON@258..259 ":"
+            WHITESPACE@259..260 " "
+            PATH_TYPE@260..263
+              PATH@260..263
+                TYPE_NAME@260..263 "Int"
+          R_PAREN@263..264 ")"
+        WHITESPACE@264..265 " "
+        RET_TYPE@265..272
+          THIN_ARROW@265..267 "->"
+          WHITESPACE@267..268 " "
+          PATH_TYPE@268..272
+            PATH@268..272
+              TYPE_NAME@268..272 "Item"
+        NEWLINE_CONT@272..273 "\n"
+        WHITESPACE@273..277 "    "
+        FAILS_CLAUSE@277..291
+          LOWER_NAME@277..282 "fails"
+          WHITESPACE@282..283 " "
+          ERROR_SET@283..291
+            PATH@283..291
+              TYPE_NAME@283..291 "NotFound"
+      NEWLINE@291..292 "\n"
+      WHITESPACE@292..294 "  "
+      OP_SIG@294..319
+        FN_KW@294..296 "fn"
+        WHITESPACE@296..297 " "
+        LOWER_NAME@297..301 "save"
+        PARAM_LIST@301..313
+          L_PAREN@301..302 "("
+          PARAM@302..312
+            LOWER_NAME@302..306 "item"
+            COLON@306..307 ":"
+            WHITESPACE@307..308 " "
+            PATH_TYPE@308..312
+              PATH@308..312
+                TYPE_NAME@308..312 "Item"
+          R_PAREN@312..313 ")"
+        WHITESPACE@313..314 " "
+        RET_TYPE@314..319
+          THIN_ARROW@314..316 "->"
+          WHITESPACE@316..317 " "
+          UNIT_TYPE@317..319
+            L_PAREN@317..318 "("
+            R_PAREN@318..319 ")"
+      NEWLINE@319..320 "\n"
+      R_BRACE@320..321 "}"
+  NEWLINE@321..322 "\n"
+  NEWLINE@322..323 "\n"
+  FN_DECL@323..380
+    ANNOTATION@323..354
+      AT@323..324 "@"
+      LOWER_NAME@324..332 "external"
+      ANNOT_ARG_LIST@332..354
+        L_PAREN@332..333 "("
+        ANNOT_ARG@333..335
+          LOWER_NAME@333..335 "js"
+        COMMA@335..336 ","
+        WHITESPACE@336..337 " "
+        ANNOT_ARG@337..346
+          STRING@337..346
+            STRING_QUOTE@337..338 "\""
+            STRING_TEXT@338..345 "./x.mjs"
+            STRING_QUOTE@345..346 "\""
+        COMMA@346..347 ","
+        WHITESPACE@347..348 " "
+        ANNOT_ARG@348..353
+          STRING@348..353
+            STRING_QUOTE@348..349 "\""
+            STRING_TEXT@349..352 "now"
+            STRING_QUOTE@352..353 "\""
+        R_PAREN@353..354 ")"
+    NEWLINE@354..355 "\n"
+    FN_KW@355..357 "fn"
+    WHITESPACE@357..358 " "
+    LOWER_NAME@358..361 "now"
+    PARAM_LIST@361..363
+      L_PAREN@361..362 "("
+      R_PAREN@362..363 ")"
+    WHITESPACE@363..364 " "
+    RET_TYPE@364..370
+      THIN_ARROW@364..366 "->"
+      WHITESPACE@366..367 " "
+      PATH_TYPE@367..370
+        PATH@367..370
+          TYPE_NAME@367..370 "Int"
+    NEWLINE_CONT@370..371 "\n"
+    WHITESPACE@371..373 "  "
+    USES_CLAUSE@373..380
+      LOWER_NAME@373..377 "uses"
+      WHITESPACE@377..378 " "
+      EFFECT_SET@378..380
+        L_BRACE@378..379 "{"
+        R_BRACE@379..380 "}"
+  NEWLINE@380..381 "\n"
+  NEWLINE@381..382 "\n"
+  COMMENT@382..459 "# fails 節の error set で終わる行の次の | は続く（規則5）．"
+  NEWLINE@459..460 "\n"
+  FN_DECL@460..550
+    FN_KW@460..462 "fn"
+    WHITESPACE@462..463 " "
+    LOWER_NAME@463..467 "load"
+    PARAM_LIST@467..476
+      L_PAREN@467..468 "("
+      PARAM@468..475
+        LOWER_NAME@468..470 "id"
+        COLON@470..471 ":"
+        WHITESPACE@471..472 " "
+        PATH_TYPE@472..475
+          PATH@472..475
+            TYPE_NAME@472..475 "Int"
+      R_PAREN@475..476 ")"
+    WHITESPACE@476..477 " "
+    RET_TYPE@477..484
+      THIN_ARROW@477..479 "->"
+      WHITESPACE@479..480 " "
+      PATH_TYPE@480..484
+        PATH@480..484
+          TYPE_NAME@480..484 "User"
+    NEWLINE_CONT@484..485 "\n"
+    WHITESPACE@485..487 "  "
+    FAILS_CLAUSE@487..528
+      LOWER_NAME@487..492 "fails"
+      WHITESPACE@492..493 " "
+      ERROR_SET@493..528
+        PATH@493..501
+          TYPE_NAME@493..501 "NotFound"
+        NEWLINE_CONT@501..502 "\n"
+        WHITESPACE@502..504 "  "
+        PIPE@504..505 "|"
+        WHITESPACE@505..506 " "
+        PATH@506..513
+          TYPE_NAME@506..513 "DbError"
+        NEWLINE_CONT@513..514 "\n"
+        WHITESPACE@514..516 "  "
+        PIPE@516..517 "|"
+        WHITESPACE@517..518 " "
+        PATH@518..528
+          TYPE_NAME@518..522 "Http"
+          DOT@522..523 "."
+          TYPE_NAME@523..528 "Error"
+    NEWLINE_CONT@528..529 "\n"
+    WHITESPACE@529..531 "  "
+    USES_CLAUSE@531..542
+      LOWER_NAME@531..535 "uses"
+      WHITESPACE@535..536 " "
+      EFFECT_SET@536..542
+        L_BRACE@536..537 "{"
+        WHITESPACE@537..538 " "
+        PATH@538..540
+          TYPE_NAME@538..540 "Db"
+        WHITESPACE@540..541 " "
+        R_BRACE@541..542 "}"
+    WHITESPACE@542..543 " "
+    BLOCK_EXPR@543..550
+      L_BRACE@543..544 "{"
+      NEWLINE@544..545 "\n"
+      WHITESPACE@545..547 "  "
+      LITERAL@547..548
+        INT@547..548 "1"
+      NEWLINE@548..549 "\n"
+      R_BRACE@549..550 "}"
+  NEWLINE@550..551 "\n"
+  NEWLINE@551..552 "\n"
+  COMMENT@552..587 "# 束縛の型注釈でも続く．"
+  NEWLINE@587..588 "\n"
+  FN_DECL@588..668
+    FN_KW@588..590 "fn"
+    WHITESPACE@590..591 " "
+    LOWER_NAME@591..595 "bind"
+    PARAM_LIST@595..597
+      L_PAREN@595..596 "("
+      R_PAREN@596..597 ")"
+    WHITESPACE@597..598 " "
+    BLOCK_EXPR@598..668
+      L_BRACE@598..599 "{"
+      NEWLINE@599..600 "\n"
+      WHITESPACE@600..602 "  "
+      BINDING@602..662
+        NAME_REF@602..603
+          LOWER_NAME@602..603 "f"
+        COLON@603..604 ":"
+        WHITESPACE@604..605 " "
+        FN_TYPE@605..658
+          FN_KW@605..607 "fn"
+          PARAM_TYPE_LIST@607..609
+            L_PAREN@607..608 "("
+            R_PAREN@608..609 ")"
+          WHITESPACE@609..610 " "
+          RET_TYPE@610..616
+            THIN_ARROW@610..612 "->"
+            WHITESPACE@612..613 " "
+            PATH_TYPE@613..616
+              PATH@613..616
+                TYPE_NAME@613..616 "Int"
+          NEWLINE_CONT@616..617 "\n"
+          WHITESPACE@617..621 "    "
+          FAILS_CLAUSE@621..642
+            LOWER_NAME@621..626 "fails"
+            WHITESPACE@626..627 " "
+            ERROR_SET@627..642
+              PATH@627..631
+                TYPE_NAME@627..631 "Boom"
+              NEWLINE_CONT@631..632 "\n"
+              WHITESPACE@632..636 "    "
+              PIPE@636..637 "|"
+              WHITESPACE@637..638 " "
+              PATH@638..642
+                TYPE_NAME@638..642 "Bust"
+          NEWLINE_CONT@642..643 "\n"
+          WHITESPACE@643..647 "    "
+          USES_CLAUSE@647..658
+            LOWER_NAME@647..651 "uses"
+            WHITESPACE@651..652 " "
+            EFFECT_SET@652..658
+              L_BRACE@652..653 "{"
+              WHITESPACE@653..654 " "
+              PATH@654..656
+                TYPE_NAME@654..656 "Db"
+              WHITESPACE@656..657 " "
+              R_BRACE@657..658 "}"
+        WHITESPACE@658..659 " "
+        EQ@659..660 "="
+        WHITESPACE@660..661 " "
+        NAME_REF@661..662
+          LOWER_NAME@661..662 "g"
+      NEWLINE@662..663 "\n"
+      WHITESPACE@663..665 "  "
+      NAME_REF@665..666
+        LOWER_NAME@665..666 "f"
+      NEWLINE@666..667 "\n"
+      R_BRACE@667..668 "}"
+  NEWLINE@668..669 "\n"

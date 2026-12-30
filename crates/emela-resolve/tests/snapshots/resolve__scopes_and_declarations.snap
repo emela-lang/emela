@@ -1,6 +1,6 @@
 ---
 source: crates/emela-resolve/tests/resolve.rs
-expression: "run(&[(\"lib.emel\", \"pub trait Named {}\\npub type Thing(x: Int)\\n\",),\n(\"main.emel\",\nr##\"import Lib\ntype User(id: Int)\neffect Log {\n  fn info(msg: String) -> ()\n  fn info(code: Int) -> Int\n}\neffect Audit of Log\neffect State[S] {\n  fn get() -> S\n}\nhandler Quiet: Audit {\n  fn info(msg) { () }\n}\nhandler Pg(conn: Int): Log {\n  fn info(msg) { () }\n}\nenum Shape {\n  Dot\n}\neffect Spawn {\n  fn fork[T](x: T) -> T\n  fn join(x: T) -> Int\n}\n@intrinsic\ntype Raw\n@intrinsic\neffect Hidden {}\n\n@entry(Lib.Thing.make)\nfn serve() { 1 }\n\nfn first[A](a: A) -> A { a }\nfn second(x: A) -> Int { 1 }\nfn conn(p: Pg) -> Int { 1 }\n\nimpl User: Lib.Named {\n  fn name(self) {\n    f = |self| self\n    1\n  }\n}\nimpl User: Lib.Thing {}\n\nfn effects(o: Option[Int], p: User) -> Int uses { State[Int], Audit } {\n  s = use State[Int]\n  Some(v) = o\n  q = Nope(id: 1, ..p)\n  r = Dot(id: 1, ..p)\n  with Audit by State[Int] { 1 }\n  1\n}\n\"##,),])"
+expression: "run(&[(\"lib.emel\", \"pub trait Named {}\\npub type Thing(x: Int)\\n\",),\n(\"main.emel\",\nr##\"import Lib\ntype User(id: Int)\neffect Log {\n  fn info(msg: String) -> ()\n  fn info(code: Int) -> Int\n}\neffect Audit of Log\neffect State[S] {\n  fn get() -> S\n}\nhandler Quiet: Audit {\n  fn info(msg) { () }\n}\nhandler Pg(conn: Int): Log {\n  fn info(msg) { () }\n}\nenum Shape {\n  Dot\n}\neffect Spawn {\n  fn fork[T](x: T) -> T\n  fn join(x: T) -> Int\n}\n@intrinsic\ntype Raw\n@intrinsic\neffect Hidden {}\n\n@entry(Lib.Thing.make)\nfn serve() { 1 }\n\nfn first[A](a: A) -> A { a }\nfn second(x: A) -> Int { 1 }\nfn conn(p: Pg) -> Int { 1 }\n\nimpl User: Lib.Named {\n  fn name(self) {\n    f = |self| self\n    1\n  }\n}\nimpl User: Lib.Thing {}\n\nfn effects(o: Option[Int], p: User) -> Int uses { State[Int], Audit } {\n  s <- State[Int]\n  Some(v) = o\n  q = Nope(id: 1, ..p)\n  r = Dot(id: 1, ..p)\n  with Audit by State[Int] { 1 }\n  1\n}\n\"##,),])"
 ---
 == Lib (src/lib.emel)
 trait Lib.Named pub
@@ -87,18 +87,16 @@ fn Main.effects
   uses {Main.State[Int], Main.Audit}
   body
     block
-      let s#15 =
-        use Main.State[Int]
-      let Option.Some(v#16) =
+      let Option.Some(v#15) =
         o#13
-      let q#17 =
+      let q#16 =
         update
           <error>
           id:
             1
           ..
             p#14
-      let r#18 =
+      let r#17 =
         update
           Main.Shape.Dot
           id:
@@ -119,5 +117,5 @@ error src/main.emel@475..476 `A`: undefined type parameter `A`
 error src/main.emel@502..504 `Pg`: expected type, found handler `Pg`
 error src/main.emel@548..552 `name`: `Named` has no `name`
 error src/main.emel@608..613 `Thing`: expected trait, found type `Thing`
-error src/main.emel@731..735 `Nope`: undefined constructor `Nope` (did you mean `None`?)
-error src/main.emel@754..757 `Dot`: enum variant `Dot` cannot be updated
+error src/main.emel@728..732 `Nope`: undefined constructor `Nope` (did you mean `None`?)
+error src/main.emel@751..754 `Dot`: enum variant `Dot` cannot be updated

@@ -205,7 +205,8 @@ fn spin(n: Int) -> () uses { Tick } {
   if n == 0 {
     ()
   } else {
-    (use Tick).tick()
+    tick <- Tick
+    tick.tick()
     spin(n - 1)
   }
 }
@@ -259,7 +260,8 @@ fn spin(n: Int) -> () uses { Tick } {
   if n == 0 {
     ()
   } else {
-    (use Tick).tick()
+    tick <- Tick
+    tick.tick()
     spin(n - 1)
   }
 }
@@ -342,7 +344,8 @@ fn spin(n: Int) -> () uses { Tick } {
   if n == 0 {
     ()
   } else {
-    (use Tick).tick()
+    tick <- Tick
+    tick.tick()
     spin(n - 1)
   }
 }
@@ -423,7 +426,8 @@ fn spin(n: Int) -> () uses { Tick } {
   if n == 0 {
     ()
   } else {
-    (use Tick).tick()
+    tick <- Tick
+    tick.tick()
     spin(n - 1)
   }
 }
@@ -494,7 +498,8 @@ fn spin(n: Int) -> () uses { Tick } {
   if n == 0 {
     ()
   } else {
-    (use Tick).tick()
+    tick <- Tick
+    tick.tick()
     spin(n - 1)
   }
 }
@@ -556,7 +561,8 @@ fn spin(n: Int) -> () uses { Tick } {
   if n == 0 {
     ()
   } else {
-    (use Tick).tick()
+    tick <- Tick
+    tick.tick()
     spin(n - 1)
   }
 }
@@ -612,7 +618,8 @@ fn step(n: Int, tag: String) -> Int uses { Tick, Io } {
   if n == 0 {
     0
   } else {
-    (use Tick).tick()
+    tick <- Tick
+    tick.tick()
     if n % 500 == 0 {
       dbg("#{tag} #{n}")
       ()

@@ -1,6 +1,6 @@
 ---
 source: crates/emela-types/tests/effects/init_arguments.rs
-expression: "render_effects(r#\"\neffect Config {\n  fn url() -> String\n}\n\neffect Kv {\n  fn get(key: String) -> String\n}\n\nhandler LazyKv(url: fn() -> String uses { Config }): Kv {\n  init(url: fn() -> String uses { Config }) { LazyKv(url:) }\n  fn get(key) { (self.url)() }\n}\n\nhandler TakesString(url: String): Kv {\n  init(url: String) { TakesString(url:) }\n  fn get(key) { self.url }\n}\n\nfn closure() {\n  c = use Config\n  with LazyKv(url: || c.url()) { (use Kv).get(\"a\") }\n}\n\nfn value() {\n  c = use Config\n  with TakesString(url: c) { (use Kv).get(\"a\") }\n}\n\"#)"
+expression: "render_effects(r#\"\neffect Config {\n  fn url() -> String\n}\n\neffect Kv {\n  fn get(key: String) -> String\n}\n\nhandler LazyKv(url: fn() -> String uses { Config }): Kv {\n  init(url: fn() -> String uses { Config }) { Self(url:) }\n  fn get(key) { (self.url)() }\n}\n\nhandler TakesString(url: String): Kv {\n  init(url: String) { Self(url:) }\n  fn get(key) { self.url }\n}\n\nfn closure() {\n  c <- Config\n  kv <- Kv\n  with LazyKv(url: || c.url()) { kv.get(\"a\") }\n}\n\nfn value() {\n  with c = Config {\n    kv <- Kv\n    with TakesString(url: c) { kv.get(\"a\") }\n  }\n}\n\"#)"
 ---
 closure: fn() -> String uses { Config }
 value: fn() -> String uses { Config }
@@ -10,17 +10,18 @@ handler TakesString: use {}
 --- R
 { (self.url)() }: Config
 (self.url)(): Config
-{   c = use Config   with LazyKv(url: || c.url()) { (use Kv).get("a") } }: Config
-use Config: Config
-with LazyKv(url: || c.url()) { (use Kv).get("a") }: Config
+{   c <- Config   kv <- Kv   with LazyKv(url: || c.url()) { kv.get("a") } }: Config
+with LazyKv(url: || c.url()) { kv.get("a") }: Config
 c.url(): Config
-{ (use Kv).get("a") }: Kv
-(use Kv).get("a"): Kv
-(use Kv).get: Kv
-use Kv: Kv
-{   c = use Config   with TakesString(url: c) { (use Kv).get("a") } }: Config
-use Config: Config
-{ (use Kv).get("a") }: Kv
-(use Kv).get("a"): Kv
-(use Kv).get: Kv
-use Kv: Kv
+c.url: Config
+c: Config
+{ kv.get("a") }: Kv
+kv.get("a"): Kv
+kv.get: Kv
+kv: Kv
+{   with c = Config {     kv <- Kv     with TakesString(url: c) { kv.get("a") }   } }: Config
+with c = Config {     kv <- Kv     with TakesString(url: c) { kv.get("a") }   }: Config
+{ kv.get("a") }: Kv
+kv.get("a"): Kv
+kv.get: Kv
+kv: Kv

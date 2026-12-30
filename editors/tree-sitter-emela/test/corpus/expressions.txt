@@ -47,7 +47,7 @@ fn f() {
   finished = Todo(done: True, ..todo)
   List.map(xs, |(a, b): (Int, Int)| a + b)
   Http.Client.get(url)
-  (use Clock).sleep(1000)
+  clock.sleep(1000)
 }
 
 ---
@@ -110,10 +110,7 @@ fn f() {
           (identifier)))
       (call_expression
         (field_expression
-          (parenthesized_expression
-            (use_expression
-              (type_reference
-                (type_identifier))))
+          (identifier)
           (identifier))
         (arguments
           (integer))))))

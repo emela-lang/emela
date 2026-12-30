@@ -212,9 +212,11 @@ layer App(c: use Counter) {
 }
 
 fn same_with() -> Int uses { Counter } {
-  with Holder(c: use Counter), FromProbe {
-    c <- Counter
-    c.next()
+  with c = Counter {
+    with Holder(c:), FromProbe {
+      counter <- Counter
+      counter.next()
+    }
   }
 }
 
@@ -392,7 +394,11 @@ fn plain() { with b = Boxes.Put(1) { 0 } }
 
 fn overridden(s: use Slow) { with Sources.Open(s, 1), Steady { 0 } }
 
-fn same_with() { with x = Sources.Open(use Slow, 1), Steady { 0 } }
+fn same_with() {
+  with s = Slow {
+    with x = Sources.Open(s, 1), Steady { 0 }
+  }
+}
 
 fn removed() {
   with s = Fixed {
@@ -481,7 +487,11 @@ fn inside() { with Inside() { 0 } }
 
 fn generic(c: use Counter) { with Generic(v: c) { 0 } }
 
-fn same_with() { with ByName(s: use Slow), Fixed { 0 } }
+fn same_with() {
+  with s = Slow {
+    with ByName(s:), Fixed { 0 }
+  }
+}
 "#
     )));
 }

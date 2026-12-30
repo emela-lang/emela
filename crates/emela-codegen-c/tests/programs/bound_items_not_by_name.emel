@@ -36,7 +36,7 @@ handler Pool(conn: use Conn, other: use Conn): Conn {
   init {
     with replica = ReplicaDb {
       _ = dbg(replica.name())
-      Self(conn: Db.Open("pool"), other: (use Db).Open("use"))
+      Self(conn: Db.Open("pool"), other: Db.Open("use"))
     }
   }
 
@@ -52,11 +52,11 @@ fn show(side: use Db) -> String { side.name() }
 
 fn main() {
   with PrimaryDb {
-    # An effect alias, `(use E).op` and the R of a function go to the outer handler.
+    # An effect alias and the R of a function go to the outer handler.
     with replica = ReplicaDb {
       db <- Db
       _ = dbg("#{replica.name()} #{write_side()} #{db.name()}")
-      _ = dbg((use Db).name())
+      _ = dbg(db.name())
     }
     # So does an item that opens a handler member through the effect.
     with replica = ReplicaDb {
@@ -76,7 +76,7 @@ fn main() {
     with replica = ReplicaDb {
       with Side by Db {
         side <- Side
-        _ = dbg(show(use Side))
+        with s = Side { _ = dbg(show(s)) }
         with c = Side.Open("l") {
           _ = dbg(c.who())
         }

@@ -12,7 +12,10 @@ impl Wrapper: Service {
 handler Logging(inner: use Files): Files {
   init(inner: use Files) { Self(inner:) }
 
-  fn read by (use Files).read
+  fn read by {
+    files <- Files
+    files.read
+  }
 
   handler Open(file: use File): File {
     fn next by self.file

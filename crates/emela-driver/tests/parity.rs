@@ -411,12 +411,16 @@ effect Wait {
 }
 
 handler Ignores: Wait {
-  fn wait() { (use Queue[Int]).take() escape { QueueClosed -> panic("closed") } }
+  fn wait() {
+    queue <- Queue[Int]
+    queue.take() escape { QueueClosed -> panic("closed") }
+  }
 }
 
 fn spin(n: Int) -> () uses { Tick } {
   if n == 0 { () } else {
-    (use Tick).tick()
+    tick <- Tick
+    tick.tick()
     spin(n - 1)
   }
 }
@@ -463,7 +467,8 @@ fn waits_forever() {
 
 @test
 fn dropped_in_place() {
-  with Queue[Int](capacity: 1), Ignores { assert (use Wait).wait() == 1 }
+  wait <- Wait
+  with Queue[Int](capacity: 1), Ignores { assert wait.wait() == 1 }
 }
 
 @test

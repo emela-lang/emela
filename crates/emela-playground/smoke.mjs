@@ -26,11 +26,12 @@ fn find(id: Int) -> String fails NotFound {
 
 fn main() {
   with Process() {
-    console = use Console
+    console <- Console
+    files <- FileSystem
     console.print_line("Hello, #{find(1)}!")
     console.print_line(find(2) escape { NotFound(_) -> "guest" })
     [1, 2, 3].each(|x| console.print_line("#{x * 2}"))
-    console.print_line("#{(use FileSystem).exists("main.emel")}")
+    console.print_line("#{files.exists("main.emel")}")
   }
 }
 `;

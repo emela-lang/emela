@@ -84,7 +84,8 @@ fn twice(f: fn(Int) -> Int, x: Int) -> Int { f(f(x)) }
 
 fn main() {
   with Fixed() {
-    k = (use Ask).ask()
+    ask <- Ask
+    k = ask.ask()
     print("#{twice(|x| x * k, 3)}")
   }
 }
@@ -125,7 +126,8 @@ handler Instant: Clock {
 }
 
 fn nap(ms: Int) -> Int uses { Clock } {
-  n = (use Clock).sleep(ms)
+  clock <- Clock
+  n = clock.sleep(ms)
   n + ms
 }
 

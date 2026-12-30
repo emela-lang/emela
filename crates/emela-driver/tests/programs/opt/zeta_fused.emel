@@ -24,7 +24,8 @@ handler Session: Log {
 type Point(x: Int, y: Int)
 
 fn visit(n: Int, stop: Int) -> () fails Stop uses { Log } {
-  (use Log).log("visit #{n}")
+  log <- Log
+  log.log("visit #{n}")
   if n == stop {
     fail Stop(at: n)
   }
@@ -39,7 +40,8 @@ fn main() {
   dbg("z #{z}")
   with Session() {
     n = z + 1
-    (use Log).log("inside #{n}")
+    log <- Log
+    log.log("inside #{n}")
     dbg(visit(n, 2))
   } escape {
     Stop(at:) -> {

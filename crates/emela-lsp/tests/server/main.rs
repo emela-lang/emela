@@ -721,7 +721,7 @@ handler Quiet: Logger {
 }
 
 fn greet(name: String) {
-  log = use Logger
+  log <- Logger
   log.info(Log.prefix(name))
 }
 

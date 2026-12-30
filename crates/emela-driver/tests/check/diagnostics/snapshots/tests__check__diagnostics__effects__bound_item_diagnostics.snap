@@ -2,7 +2,7 @@
 source: crates/emela-driver/tests/check/diagnostics/effects.rs
 expression: "render(&analysis.diagnostics, &analysis.sources, false)"
 ---
-warning[W4401]: `use Db` as an expression is deprecated
+error[E4410]: `use Db` cannot be written as an expression
     ╭─[ main.emel:39:9 ]
     │
  39 │     x = use Db
@@ -11,7 +11,7 @@ warning[W4401]: `use Db` as an expression is deprecated
 ────╯
    = help: write `x <- Db`, or bind it: `with x = Db { ... }`
 
-warning[W4401]: `use Db` as an expression is deprecated
+error[E4410]: `use Db` cannot be written as an expression
     ╭─[ main.emel:46:9 ]
     │
  46 │     x = use Db
@@ -69,4 +69,4 @@ error[E5003]: effect `Db` cannot be used by a callback of external function `lat
 ────╯
    = help: bind the capability that provides `Db` (`with db = Db { ... }`) and call its operations
 
-5 errors, 2 warnings
+7 errors

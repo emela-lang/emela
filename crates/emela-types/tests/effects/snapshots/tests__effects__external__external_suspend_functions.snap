@@ -1,6 +1,6 @@
 ---
 source: crates/emela-types/tests/effects/external.rs
-expression: "render_effects(r#\"\neffect Http {\n  suspend fn get(url: String) -> String\n}\n\n@external(js, \"./ffi.mjs\", \"fetchText\")\nfn fetch_text(url: String) -> String uses { Async }\n\nhandler JsHttp: Http {\n  fn get(url) { fetch_text(url) }\n}\n\neffect Blocking {\n  fn get(url: String) -> String\n}\n\nhandler AwaitingInFn: Blocking {\n  fn get(url) { fetch_text(url) }\n}\n\nfn outside() { fetch_text(\"x\") }\n\nfn main() {\n  with JsHttp { (use Http).get(\"x\") }\n}\n\"#)"
+expression: "render_effects(r#\"\neffect Http {\n  suspend fn get(url: String) -> String\n}\n\n@external(js, \"./ffi.mjs\", \"fetchText\")\nsuspend fn fetch_text(url: String) -> String\n\nhandler JsHttp: Http {\n  fn get(url) { fetch_text(url) }\n}\n\neffect Blocking {\n  fn get(url: String) -> String\n}\n\nhandler AwaitingInFn: Blocking {\n  fn get(url) { fetch_text(url) }\n}\n\nfn outside() { fetch_text(\"x\") }\n\nfn main() {\n  http <- Http\n  with JsHttp { http.get(\"x\") }\n}\n\"#)"
 ---
 fetch_text: fn(String) -> String uses { Async, Main.External }
 outside: fn() -> String uses { Async, Main.External }
@@ -16,9 +16,9 @@ fetch_text(url): { Async, Main.External }
 fetch_text(url): { Async, Main.External }
 { fetch_text("x") }: { Async, Main.External }
 fetch_text("x"): { Async, Main.External }
-{   with JsHttp { (use Http).get("x") } }: Async
-with JsHttp { (use Http).get("x") }: Async
-{ (use Http).get("x") }: Http
-(use Http).get("x"): Http
-(use Http).get: Http
-use Http: Http
+{   http <- Http   with JsHttp { http.get("x") } }: Async
+with JsHttp { http.get("x") }: Async
+{ http.get("x") }: Http
+http.get("x"): Http
+http.get: Http
+http: Http

@@ -1,14 +1,14 @@
 ---
 source: crates/emela-resolve/tests/resolve.rs
-expression: "diagnostics(&[(\"main.emel\",\nr##\"type User(id: Int)\neffect Log {\n  fn info(msg: String) -> ()\n}\neffect Audit of Log\nhandler Quiet: Log {\n  fn info(msg) { () }\n}\nfn helper() { 1 }\n\nfn f[Eff]() -> Int uses { Eff } {\n  with User { 1 }\n  with User by Quiet { 1 }\n  with Audit by User { 1 }\n  with Audit by Quiet { 1 }\n  use Eff\n  xs: List[Quiet] = []\n  1\n}\n\ntrait Named: User {}\nimpl User: User {}\nfn g[A: User](a: A) -> Int { 1 }\n\"##,)])"
+expression: "diagnostics(&[(\"main.emel\",\nr##\"type User(id: Int)\neffect Log {\n  fn info(msg: String) -> ()\n}\neffect Audit of Log\nhandler Quiet: Log {\n  fn info(msg) { () }\n}\nlayer App { Quiet }\nfn helper() { 1 }\n\nfn f[Eff]() -> Int uses { Eff } {\n  with User { 1 }\n  with User by Quiet { 1 }\n  with Audit by User { 1 }\n  with Audit by Quiet { 1 }\n  with Quiet by Audit { 1 }\n  with Audit by App { 1 }\n  eff <- Eff\n  xs: List[Quiet] = []\n  1\n}\n\ntrait Named: User {}\nimpl User: User {}\nfn g[A: User](a: A) -> Int { 1 }\n\"##,)])"
 ---
 error src/main.emel@208..212 `User`: expected handler or layer, found type `User`
 error src/main.emel@226..230 `User`: expected an effect or a label, found type `User`
 error src/main.emel@262..266 `User`: expected handler or effect, found type `User`
 error src/main.emel@308..313 `Quiet`: expected an effect or a label, found handler `Quiet`
 error src/main.emel@345..348 `App`: expected handler or effect, found layer `App`
-error src/main.emel@361..364 `Eff`: expected effect, found type parameter `Eff`
-error src/main.emel@376..381 `Quiet`: expected type, found handler `Quiet`
-error src/main.emel@408..412 `User`: expected trait, found type `User`
-error src/main.emel@427..431 `User`: expected trait, found type `User`
-error src/main.emel@443..447 `User`: expected trait, found type `User`
+error src/main.emel@364..367 `Eff`: expected effect, found type parameter `Eff`
+error src/main.emel@379..384 `Quiet`: expected type, found handler `Quiet`
+error src/main.emel@411..415 `User`: expected trait, found type `User`
+error src/main.emel@430..434 `User`: expected trait, found type `User`
+error src/main.emel@446..450 `User`: expected trait, found type `User`

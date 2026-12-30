@@ -36,29 +36,29 @@ error[E4402]: `ProcessHost` is a host kind and cannot be used with `use`
 ────╯
 
 error[E4301]: effect `PageHost` is not provided in exported function `f`
-    ╭─[ main.emel:26:24 ]
+    ╭─[ main.emel:28:3 ]
     │
- 26 │ pub fn f() -> String { with PageFiles { (use Files).title() } }
-    │                        ───────────────────┬──────────────────  
-    │                                           ╰──────────────────── 
+ 28 │   with PageFiles { files.title() }
+    │   ────────────────┬───────────────  
+    │                   ╰───────────────── 
 ────╯
    = note: the host of an exported function provides only `Async` and `Io`, not `PageHost`
 
 error[E4301]: effect `PageHost` is not provided in `main`
-    ╭─[ main.emel:29:3 ]
+    ╭─[ main.emel:33:3 ]
     │
- 29 │   with PageFiles { (use Files).title() }
-    │   ───────────────────┬──────────────────  
-    │                      ╰──────────────────── 
+ 33 │   with PageFiles { files.title() }
+    │   ────────────────┬───────────────  
+    │                   ╰───────────────── 
 ────╯
    = note: `main` provides `Async` and `Io`, and the host kind `ProcessHost`, not `PageHost`
 
 error[E4301]: effect `FileSystem` is not provided in `main`
-    ╭─[ main.emel:30:22 ]
+    ╭─[ main.emel:35:21 ]
     │
- 30 │   with Platform() { (use FileSystem).exists("x") }
-    │                      ───────┬──────  
-    │                             ╰──────── 
+ 35 │   with Platform() { file_system.exists("x") }
+    │                     ─────┬─────  
+    │                          ╰─────── 
 ────╯
    = help: `Platform` has only the handlers every host has; use `Process` for the ones that need a process
 

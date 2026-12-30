@@ -1,6 +1,6 @@
 ---
 source: crates/emela-types/tests/effects/layers.rs
-expression: "render_handlers(r#\"\neffect Log {\n  fn log(msg: String) -> ()\n}\n\neffect Other {\n  fn other() -> ()\n}\n\neffect Audit of Log\neffect Nested of Audit\neffect Bad of Async\n\nhandler PrintLog: Log {\n  fn log(msg) { () }\n}\n\nhandler OtherH: Other {\n  fn other() { () }\n}\n\nhandler AuditH: Audit {\n  fn log(msg) { () }\n}\n\nfn a() { (use Log).log(\"a\") }\n\nfn uses_audit() { (use Audit).log(\"x\") }\n\nfn main() {\n  with Log { a() }\n  with Log by PrintLog { a() }\n  with PrintLog, Audit by OtherH { uses_audit() }\n  with PrintLog, Audit by PrintLog, Audit by Log { uses_audit() }\n}\n\nfn undefault() {\n  with PrintLog { uses_audit() }\n}\n\nfn unused(f: fn() -> ()) {\n  with PrintLog, Audit by PrintLog { a() }\n  with PrintLog, Audit by PrintLog { f() }\n}\n\"#)"
+expression: "render_handlers(r#\"\neffect Log {\n  fn log(msg: String) -> ()\n}\n\neffect Other {\n  fn other() -> ()\n}\n\neffect Audit of Log\neffect Nested of Audit\neffect Bad of Async\n\nhandler PrintLog: Log {\n  fn log(msg) { () }\n}\n\nhandler OtherH: Other {\n  fn other() { () }\n}\n\nhandler AuditH: Audit {\n  fn log(msg) { () }\n}\n\nfn a() {\n  log <- Log\n  log.log(\"a\")\n}\n\nfn uses_audit() {\n  audit <- Audit\n  audit.log(\"x\")\n}\n\nfn main() {\n  with Log by OtherH { a() }\n  with Log by PrintLog { a() }\n  with Log by PrintLog, Log by Audit { a() }\n  with PrintLog, Log by PrintLog { a() }\n  with PrintLog, Audit by OtherH { uses_audit() }\n  with PrintLog, Audit by PrintLog, Audit by Log { uses_audit() }\n}\n\nfn not_from_the_underlying() {\n  with PrintLog { uses_audit() }\n}\n\nfn unused(f: fn() -> ()) {\n  with PrintLog, Audit by PrintLog { a() }\n  with PrintLog, Audit by PrintLog { f() }\n  with PrintLog { with Log by PrintLog { f() } }\n}\n\"#)"
 ---
 a: fn() -> () uses { Log }
 uses_audit: fn() -> () uses { Audit }
@@ -31,14 +31,14 @@ with Log by PrintLog: init [PrintLog]
 `Audit by Log` ProvidedTwice { effect: "Audit", is_label: true }
 `Audit by PrintLog` UnusedProvider { effect: "Audit", is_label: true }
 --- R
-{ (use Log).log("a") }: Log
-(use Log).log("a"): Log
-(use Log).log: Log
-use Log: Log
-{ (use Audit).log("x") }: Audit
-(use Audit).log("x"): Audit
-(use Audit).log: Audit
-use Audit: Audit
+{   log <- Log   log.log("a") }: Log
+log.log("a"): Log
+log.log: Log
+log: Log
+{   audit <- Audit   audit.log("x") }: Audit
+audit.log("x"): Audit
+audit.log: Audit
+audit: Audit
 {   with Log by OtherH { a() }   with Log by PrintLog { a() }   with Log by PrintLog, Log by Audit { a() }   with PrintLog, Log by PrintLog { a() }   with PrintLog, Audit by OtherH { uses_audit() }   with PrintLog, Audit by PrintLog, Audit by Log { uses_audit() } }: Audit
 { a() }: Log
 a(): Log

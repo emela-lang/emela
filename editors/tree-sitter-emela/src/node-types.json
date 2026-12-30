@@ -166,10 +166,6 @@
         "named": true
       },
       {
-        "type": "use_expression",
-        "named": true
-      },
-      {
         "type": "wildcard",
         "named": true
       },
@@ -3229,32 +3225,6 @@
     "type": "unit_type",
     "named": true,
     "fields": {}
-  },
-  {
-    "type": "use_expression",
-    "named": true,
-    "fields": {
-      "effect": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "type_reference",
-            "named": true
-          }
-        ]
-      },
-      "type_arguments": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "type_arguments",
-            "named": true
-          }
-        ]
-      }
-    }
   },
   {
     "type": "uses_clause",

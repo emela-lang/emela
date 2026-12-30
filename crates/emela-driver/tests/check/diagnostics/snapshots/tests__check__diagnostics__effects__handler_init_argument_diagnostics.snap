@@ -20,54 +20,54 @@ error[E3201]: unhandled error `Down`
    = help: the arguments in a layer must be pure; take the value as a parameter of `Failing`, or list `WorkerKv` after the layer: `with Failing(), WorkerKv(...) { ... }`
 
 error[E4301]: arguments in layer `Reading` cannot use effect `Config`
-    ╭─[ main.emel:32:22 ]
+    ╭─[ main.emel:35:7 ]
     │
- 32 │   WorkerKv(binding: (use Config).url(), retries: 1)
-    │                      ─────┬────  
-    │                           ╰────── 
+ 35 │       config.url()
+    │       ───┬──  
+    │          ╰──── 
 ────╯
    = help: the arguments in a layer must be pure; take the value as a parameter of `Reading`, or list `WorkerKv` after the layer: `with Reading(), WorkerKv(...) { ... }`
 
 error[E4104]: handler `WorkerKv` needs arguments for its `init`
-    ╭─[ main.emel:36:3 ]
+    ╭─[ main.emel:42:3 ]
     │
- 36 │   WorkerKv
+ 42 │   WorkerKv
     │   ────┬───  
     │       ╰───── 
 ────╯
    = help: write `WorkerKv(binding: ..., retries: ...)`
 
 warning[W3001]: the value of type `String` returned by `main` is discarded
-    ╭─[ main.emel:39:4 ]
+    ╭─[ main.emel:45:4 ]
     │
- 39 │ fn main() {
+ 45 │ fn main() {
     │    ──┬─  
     │      ╰─── 
 ────╯
    = help: return `()`, or return an `ExitCode` to choose the exit code
 
 error[E4104]: handler `WorkerKv` needs arguments for its `init`
-    ╭─[ main.emel:40:8 ]
+    ╭─[ main.emel:47:8 ]
     │
- 40 │   with WorkerKv { (use Kv).get("a") }
+ 47 │   with WorkerKv { kv.get("a") }
     │        ────┬───  
     │            ╰───── 
 ────╯
    = help: write `WorkerKv(binding: ..., retries: ...)`
 
 error[E4104]: handler `FakeKv` takes no arguments
-    ╭─[ main.emel:41:14 ]
+    ╭─[ main.emel:48:14 ]
     │
- 41 │   with FakeKv() { (use Kv).get("a") }
+ 48 │   with FakeKv() { kv.get("a") }
     │              ─┬  
     │               ╰── 
 ────╯
    = help: write `FakeKv` without parentheses
 
 error[E3101]: wrong number of arguments: `WorkerKv` takes 2, found 1
-    ╭─[ main.emel:42:16 ]
+    ╭─[ main.emel:49:16 ]
     │
- 42 │   with WorkerKv(binding: "a") { (use Kv).get("a") }
+ 49 │   with WorkerKv(binding: "a") { kv.get("a") }
     │                ───────┬──────  
     │                       ╰──────── 
 ────╯
