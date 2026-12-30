@@ -14,45 +14,17 @@ use crate::version::Version;
 
 /// The environment variable that names the JS host (`[cmd.build]`).
 pub const JS_HOST_ENV: &str = "EMELA_JS_HOST";
-/// The deprecated environment variable that named the JS host before [`JS_HOST_ENV`]. It is read
-/// after [`JS_HOST_ENV`], and reading it reports W9101 (`[cmd.build]`).
-pub const NODE_ENV: &str = "EMELA_NODE";
 
-/// The JS host chosen from the environment (`[cmd.build]`).
-#[derive(Debug, Clone)]
-pub struct JsHost {
-    /// The command that runs the JS output.
-    pub program: PathBuf,
-    /// W9101 when `EMELA_NODE` was read. The caller reports it when it uses the JS host.
-    pub warning: Option<Diagnostic>,
+/// `EMELA_JS_HOST` if it is set and not empty, otherwise `node` (`[cmd.build]`).
+pub(crate) fn js_host_in(env: &dyn Fn(&str) -> Option<OsString>) -> PathBuf {
+    env(JS_HOST_ENV)
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| PathBuf::from("node"), PathBuf::from)
 }
 
-/// `EMELA_JS_HOST` if it is set and not empty, otherwise `EMELA_NODE` if it is set and not
-/// empty, otherwise `node` (`[cmd.build]`).
-///
-/// `EMELA_NODE` counts as read when it is set and not empty, also when `EMELA_JS_HOST` takes
-/// precedence. An empty value chooses nothing, the same as an unset one, so it is not reported.
-pub(crate) fn js_host_in(env: &dyn Fn(&str) -> Option<OsString>) -> JsHost {
-    let value = |key| env(key).filter(|v: &OsString| !v.is_empty());
-    let node = value(NODE_ENV);
-    let warning = node.is_some().then(|| {
-        Diagnostic::warning(format!("{NODE_ENV} is deprecated; use {JS_HOST_ENV}"))
-            .with_code(code::NODE_ENV_DEPRECATED)
-    });
-    let program = value(JS_HOST_ENV)
-        .or(node)
-        .map_or_else(|| PathBuf::from("node"), PathBuf::from);
-    JsHost { program, warning }
-}
-
-/// The JS host chosen from the environment of this process ([`js_host_in`]).
-pub fn js_host() -> JsHost {
-    js_host_in(&|key| std::env::var_os(key))
-}
-
-/// The command of the JS host chosen from the environment of this process, without the warning.
+/// The command of the JS host chosen from the environment of this process ([`js_host_in`]).
 pub fn js_host_program() -> PathBuf {
-    js_host().program
+    js_host_in(&|key| std::env::var_os(key))
 }
 
 /// A JS host that the JS target supports (`[target]`).
@@ -219,61 +191,22 @@ mod tests {
         move |key| pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
     }
 
-    fn chosen(pairs: &[(&str, &str)]) -> (PathBuf, Option<(String, Option<String>)>) {
-        let host = js_host_in(&vars(pairs));
-        (
-            host.program,
-            host.warning.map(|w| (w.message, w.code.map(str::to_owned))),
-        )
-    }
-
-    fn warned() -> Option<(String, Option<String>)> {
-        Some((
-            "EMELA_NODE is deprecated; use EMELA_JS_HOST".to_owned(),
-            Some("W9101".to_owned()),
-        ))
-    }
-
     #[test]
     fn the_js_host_is_node_when_nothing_is_set() {
-        assert_eq!(chosen(&[]), (PathBuf::from("node"), None));
-        assert_eq!(
-            chosen(&[("EMELA_JS_HOST", ""), ("EMELA_NODE", "")]),
-            (PathBuf::from("node"), None)
-        );
+        // `EMELA_NODE` is not read.
+        for env in [&[][..], &[("EMELA_JS_HOST", "")], &[("EMELA_NODE", "bun")]] {
+            assert_eq!(js_host_in(&vars(env)), PathBuf::from("node"), "{env:?}");
+        }
     }
 
     #[test]
     fn emela_js_host_names_the_js_host() {
-        assert_eq!(
-            chosen(&[("EMELA_JS_HOST", "bun")]),
-            (PathBuf::from("bun"), None)
-        );
-        assert_eq!(
-            chosen(&[("EMELA_JS_HOST", "/opt/bun/bin/bun")]),
-            (PathBuf::from("/opt/bun/bin/bun"), None)
-        );
-    }
-
-    #[test]
-    fn emela_node_is_read_with_w0902() {
-        assert_eq!(
-            chosen(&[("EMELA_NODE", "/opt/node/bin/node")]),
-            (PathBuf::from("/opt/node/bin/node"), warned())
-        );
-        // An empty `EMELA_JS_HOST` chooses nothing.
-        assert_eq!(
-            chosen(&[("EMELA_JS_HOST", ""), ("EMELA_NODE", "bun")]),
-            (PathBuf::from("bun"), warned())
-        );
-    }
-
-    #[test]
-    fn emela_js_host_takes_precedence_and_emela_node_still_warns() {
-        assert_eq!(
-            chosen(&[("EMELA_JS_HOST", "bun"), ("EMELA_NODE", "node")]),
-            (PathBuf::from("bun"), warned())
-        );
+        for host in ["bun", "/opt/bun/bin/bun"] {
+            assert_eq!(
+                js_host_in(&vars(&[("EMELA_JS_HOST", host)])),
+                PathBuf::from(host)
+            );
+        }
     }
 
     /// The host, the version as written, its major and minor, and whether it is too old.

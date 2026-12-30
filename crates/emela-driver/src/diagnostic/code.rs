@@ -272,5 +272,5 @@ pub const CC_FAILED: &str = "E9103";
 /// The profiler of `--profile` started but failed, or may not sample the program
 /// (`[cmd.profile]`).
 pub const PROFILER_FAILED: &str = "E9104";
-/// `EMELA_NODE` was read to choose the JS host (`[cmd.build]`).
-pub const NODE_ENV_DEPRECATED: &str = "W9101";
+// W9101 (`EMELA_NODE` was read to choose the JS host) is retired. Its number is not reused
+// (`[diag]`).
