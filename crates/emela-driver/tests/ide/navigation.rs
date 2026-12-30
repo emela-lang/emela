@@ -730,6 +730,43 @@ fn ensure_in_ide_queries() {
     }
 }
 
+/// A `scoped with` (Experimental `scoped-with`, `[fn.block]`): hover shows the type of a name that it
+/// binds and highlights find its uses. Completion offers the name from after the statement to the end
+/// of the block, also before the rest is written (E1117), and not in the items nor after the block.
+#[test]
+fn scoped_with_in_ide_queries() {
+    let enabled = "[experimental]\nscoped-with = true\n";
+    let main = "/app/src/main.emel";
+    let text = "import Std.State.{State}\n\nfn main() -> Int {\n  n = {\n    scoped with hits = State(0)\n    # Here.\n    hits.get()\n\n  }\n  n + 1\n}\n";
+    let (analysis, program) = checked(&[("/app/Pome.toml", enabled), (main, text)]);
+    let file = analysis.sources.file_id(Path::new(main)).unwrap();
+    let shown = Typecheck::hover(&program, &analysis, file, at(text, "hits ="))
+        .unwrap()
+        .contents;
+    assert!(shown.contains("hits: use State[Int]"), "{shown}");
+    let ranges = Typecheck::document_highlights(&program, &analysis, file, at(text, "hits.get"));
+    let starts: Vec<TextSize> = ranges.iter().map(|r| r.start()).collect();
+    assert_eq!(starts, [at(text, "hits ="), at(text, "hits.get")]);
+    let offers = |needle: &str| {
+        Typecheck::complete(&program, &analysis, file, at(text, needle))
+            .iter()
+            .any(|c| c.label == "hits")
+    };
+    for needle in ["    # Here", "hits.get", "\n  }"] {
+        assert!(offers(needle), "{needle}");
+    }
+    for needle in ["0)", "n + 1"] {
+        assert!(!offers(needle), "{needle}");
+    }
+
+    let without_rest =
+        "import Std.State.{State}\n\nfn main() -> Int {\n  scoped with hits = State(0)\n  \n}\n";
+    let (analysis, program) = checked(&[("/app/Pome.toml", enabled), (main, without_rest)]);
+    let file = analysis.sources.file_id(Path::new(main)).unwrap();
+    let items = Typecheck::complete(&program, &analysis, file, at(without_rest, "\n}"));
+    assert!(items.iter().any(|c| c.label == "hits"), "{items:?}");
+}
+
 /// `[lsp.navigation]`: a position finds the name that is written there. The pattern in place of a
 /// parameter and the operation that a `for` calls are not names, and the label of an argument
 /// is the name of the parameter.

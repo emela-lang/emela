@@ -271,6 +271,21 @@ pub fn walk(n: Int) -> Int {{
     assert_eq!(shown(&analysis), Vec::<String>::new());
 }
 
+/// `[fn.loop]`: the rest of a `scoped with` (Experimental `scoped-with`) is the body of a with, so a
+/// self call that ends it is not in tail position.
+#[test]
+fn a_self_call_in_the_rest_of_a_scoped_with() {
+    let found = self_calls(
+        "[experimental]\nscoped-with = true\n",
+        "pub fn walk(n: Int) -> Int {
+  scoped with Quiet
+  if n == 0 { 0 } else { walk(n - 1) }
+}
+",
+    );
+    assert_eq!(pairs(&found), [("walk(n - 1)", "scoped with Quiet")]);
+}
+
 /// `[fn.loop]`: a call looks like a tail call through every construct that hands on its tail
 /// position. The innermost `escape` or `with` around it is the one shown.
 #[test]

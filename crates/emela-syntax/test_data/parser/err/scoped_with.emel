@@ -1,0 +1,29 @@
+# experimental: scoped-with
+# E1117: nothing comes after it in its block, whatever block it is.
+fn last(c: Bool) {
+  if c { scoped with Quiet }
+  scoped with Quiet
+  scoped with (
+    Quiet,
+  )
+  # Only a comment.
+}
+
+# At least one item is required, and it has no block of its own (E1101, E1109).
+fn parts() {
+  scoped with
+  scoped with ()
+  scoped with 1
+  scoped with Quiet { 1 }
+  scoped with Quiet {
+    1
+  }
+  2
+}
+
+# It is a statement, not an expression.
+fn expression() {
+  x = scoped with Quiet
+  f(scoped with Quiet)
+  1
+}

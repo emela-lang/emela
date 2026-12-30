@@ -280,38 +280,7 @@ impl Lower<'_, '_> {
                 }
                 ExprKind::Escape { expr, arms }
             }
-            WITH_EXPR => {
-                let outer = self.item_names.len();
-                self.item_names.extend(
-                    node.children()
-                        .filter(|c| c.kind() == WITH_BIND)
-                        .filter_map(|c| child_token(&c, LOWER_NAME))
-                        .map(|t| token_name(&t).0),
-                );
-                let items: Vec<(WithItem, Option<(SmolStr, TextRange)>)> =
-                    node.children().filter_map(|c| self.with_item(&c)).collect();
-                self.item_names.truncate(outer);
-                // A bound name (`src = Files.Open(path)`, `[effect.with]`) is in scope in the
-                // body only; the arguments of the items are evaluated outside the `with`.
-                self.push_scope();
-                let mut binder = Binder::default();
-                let handlers = items
-                    .into_iter()
-                    .map(|(mut item, bind)| {
-                        if let Some((name, range)) = bind {
-                            item.bind =
-                                Some(self.bind(&mut binder, name, LocalKind::Binding, range));
-                        }
-                        item
-                    })
-                    .collect();
-                self.bind_all(binder);
-                let region = self.enter_region();
-                let body = self.child_expr(node, 0);
-                self.region = region;
-                self.pop_scope();
-                ExprKind::With { handlers, body }
-            }
+            WITH_EXPR => self.with(node, |cx| cx.child_expr(node, 0)),
             PROVIDE_EXPR => self.provide(node),
             LOOP_EXPR => {
                 let lp = ast::LoopExpr::cast(node.clone()).expect("LOOP_EXPR");
@@ -350,8 +319,10 @@ impl Lower<'_, '_> {
         let children: Vec<SyntaxNode> = node
             .children()
             .filter(|c| {
-                matches!(c.kind(), BINDING | LOCAL_FN | EFFECT_ALIAS | ENSURE_STMT)
-                    || is_expr(c.kind())
+                matches!(
+                    c.kind(),
+                    BINDING | LOCAL_FN | EFFECT_ALIAS | ENSURE_STMT | SCOPED_WITH
+                ) || is_expr(c.kind())
             })
             .collect();
         let end = child_token(node, R_BRACE)
@@ -359,7 +330,8 @@ impl Lower<'_, '_> {
         self.stmts(&children, end)
     }
 
-    /// The statements of a block that ends at `end`, or those after an ensure statement in it.
+    /// The statements of a block that ends at `end`, or those after an ensure statement or a
+    /// `scoped with` in it.
     fn stmts(&mut self, children: &[SyntaxNode], end: TextSize) -> Block {
         let mut stmts = Vec::new();
         let mut tail = None;
@@ -374,6 +346,9 @@ impl Lower<'_, '_> {
             } else if let Some(ensure) = ast::EnsureStmt::cast(child.clone()) {
                 tail = Some(self.ensure(&ensure, &children[i + 1..], end));
                 break;
+            } else if let Some(with) = ast::ScopedWith::cast(child.clone()) {
+                tail = Some(self.scoped_with(&with, &children[i + 1..], end));
+                break;
             } else {
                 let e = self.expr(child);
                 if last {
@@ -384,6 +359,58 @@ impl Lower<'_, '_> {
             }
         }
         Block { stmts, tail }
+    }
+
+    /// A with whose items are children of `node`, and whose body `body` lowers.
+    fn with(&mut self, node: &SyntaxNode, body: impl FnOnce(&mut Self) -> ExprId) -> ExprKind {
+        let outer = self.item_names.len();
+        self.item_names.extend(
+            node.children()
+                .filter(|c| c.kind() == WITH_BIND)
+                .filter_map(|c| child_token(&c, LOWER_NAME))
+                .map(|t| token_name(&t).0),
+        );
+        let items: Vec<(WithItem, Option<(SmolStr, TextRange)>)> =
+            node.children().filter_map(|c| self.with_item(&c)).collect();
+        self.item_names.truncate(outer);
+        // A bound name (`src = Files.Open(path)`, `[effect.with]`) is in scope in the body only; the
+        // arguments of the items are evaluated outside the `with`.
+        self.push_scope();
+        let mut binder = Binder::default();
+        let handlers = items
+            .into_iter()
+            .map(|(mut item, bind)| {
+                if let Some((name, range)) = bind {
+                    item.bind = Some(self.bind(&mut binder, name, LocalKind::Binding, range));
+                }
+                item
+            })
+            .collect();
+        self.bind_all(binder);
+        let region = self.enter_region();
+        let body = body(self);
+        self.region = region;
+        self.pop_scope();
+        ExprKind::With { handlers, body }
+    }
+
+    /// A `scoped with` and `rest`, the statements after it in its block, which ends at `end`
+    /// (Experimental `scoped-with`, `[fn.block]`): `with items { rest }`. As that of a with, the
+    /// span of the expression has its body in it: the type checker tells by the spans whether a
+    /// with is inside another expression. One without a rest is reported by syntax validation
+    /// (E1117).
+    fn scoped_with(
+        &mut self,
+        with: &ast::ScopedWith,
+        rest: &[SyntaxNode],
+        end: TextSize,
+    ) -> ExprId {
+        let stmt = with.syntax().text_range();
+        let kind = self.with(with.syntax(), |cx| cx.rest_block(rest, stmt, end));
+        let last = rest.last().map_or(stmt, |last| last.text_range());
+        let expr = self.alloc_expr(kind, stmt.cover(last));
+        self.r.set_scoped_with(expr, stmt);
+        expr
     }
 
     /// An ensure statement and `rest`, the statements after it in its block, which ends at `end`
@@ -397,7 +424,7 @@ impl Lower<'_, '_> {
         let value = self.opt_expr(ensure.value(), stmt);
         if !ensure.is_pattern_form() {
             let instead = self.opt_expr(ensure.instead(), stmt);
-            let then_branch = self.ensure_rest(rest, stmt, end);
+            let then_branch = self.rest_block(rest, stmt, end);
             let kind = ExprKind::If {
                 cond: value,
                 then_branch,
@@ -429,7 +456,7 @@ impl Lower<'_, '_> {
             });
         let wild = self.alloc_pat(PatKind::Wild, instead_range);
         self.r.set_instead_pat(wild);
-        let body = self.ensure_rest(rest, stmt, end);
+        let body = self.rest_block(rest, stmt, end);
         self.pop_scope();
         let arms = vec![
             Arm { pat, guard, body },
@@ -446,9 +473,9 @@ impl Lower<'_, '_> {
         self.alloc_expr(kind, stmt)
     }
 
-    /// The block of the statements after the ensure statement at `stmt`, up to `end`. `Missing`,
-    /// with the range where they would be, if there are none.
-    fn ensure_rest(&mut self, rest: &[SyntaxNode], stmt: TextRange, end: TextSize) -> ExprId {
+    /// The block of the statements after the ensure statement or the `scoped with` at `stmt`, up to
+    /// `end`. `Missing`, with the range where they would be, if there are none.
+    fn rest_block(&mut self, rest: &[SyntaxNode], stmt: TextRange, end: TextSize) -> ExprId {
         let Some(first) = rest.first() else {
             return self.alloc_expr(ExprKind::Missing, TextRange::new(stmt.end(), end));
         };

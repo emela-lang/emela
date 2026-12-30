@@ -11,6 +11,7 @@ mod exports;
 mod generators;
 mod operators;
 mod project;
+mod scoped_with;
 mod types;
 mod variants;
 

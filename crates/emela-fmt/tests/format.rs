@@ -143,6 +143,19 @@ fn ensure_文の構文エラーは機能があるときの読み方で出す() {
     );
 }
 
+/// So is a `scoped with` (Experimental `scoped-with`): it is formatted in every file, and refused
+/// where it has nothing after it.
+#[test]
+fn scoped_with_は機能を知らずに読む() {
+    let src = "fn f() {\n  scoped with Quiet\n  1\n}\n";
+    assert_eq!(format(src).unwrap(), src);
+    let Err(FormatError::Syntax(errors)) = format("fn f() {\n  scoped with Quiet\n}\n") else {
+        panic!("a `scoped with` without a rest is formatted");
+    };
+    let codes: Vec<_> = errors.iter().map(|d| d.code.as_str()).collect();
+    assert_eq!(codes, ["E1117"]);
+}
+
 #[test]
 fn 空のファイルとコメントだけのファイル() {
     assert_eq!(format("").unwrap(), "");

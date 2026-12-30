@@ -1,0 +1,46 @@
+# experimental: scoped-with
+# A `scoped with` (`[fn.block]`): its items in both forms, in each kind of block.
+fn items() -> Int {
+  scoped with ConsoleLogger
+  scoped with hits = State(0), Audit by hits, Files.Open(path)
+  scoped with (Quiet)
+  scoped with (
+    AppTest(), # the last wins
+    f = fs.Open(path),
+  )
+  scoped with Quiet,
+  hits.get()
+}
+
+fn blocks(o: Option[Int]) {
+  o match {
+    Some(n) -> { scoped with s = State(n)
+      s.get() }
+    None -> 0
+  }
+  for x <- xs {
+    scoped with Quiet
+    x
+  }
+  f(|x| {
+    scoped with Quiet
+    # A comment.
+    x
+  })
+  {
+    scoped with Quiet
+    fn g() { 1 }
+    x = g()
+  }
+}
+
+# `scoped` is a name everywhere else, also before a `with` on the next line.
+fn scoped(scoped: Int) {
+  scoped = scoped + 1
+  scoped <- Logger
+  scoped.with_all()
+  scoped(scoped:)
+  scoped
+  with Quiet { scoped }
+  scoped
+}

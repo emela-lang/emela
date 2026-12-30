@@ -831,6 +831,77 @@ fn f() {
       (identifier))))
 
 ==================
+Scoped with
+==================
+fn f(scoped: Int) {
+  scoped with hits = State(0), ConsoleLogger
+  scoped with (
+    Audit by hits,
+    file = Files.Open(path), # why
+  )
+  scoped with Quiet,
+  scoped = scoped + 1
+  scoped
+  with Quiet { scoped }
+}
+
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_reference
+          (type_identifier))))
+    (block
+      (scoped_with_statement
+        (with_item
+          (identifier)
+          (supply
+            (type_reference
+              (type_identifier))
+            (arguments
+              (integer))))
+        (with_item
+          (supply
+            (type_reference
+              (type_identifier)))))
+      (scoped_with_statement
+        (with_item
+          (type_reference
+            (type_identifier))
+          (identifier))
+        (with_item
+          (identifier)
+          (supply
+            (type_reference
+              (type_identifier)
+              (type_identifier))
+            (arguments
+              (identifier))))
+        (comment))
+      (scoped_with_statement
+        (with_item
+          (supply
+            (type_reference
+              (type_identifier)))))
+      (binding
+        (identifier)
+        (binary_expression
+          (identifier)
+          (integer)))
+      (identifier)
+      (with_expression
+        (with_item
+          (supply
+            (type_reference
+              (type_identifier))))
+        (block
+          (identifier))))))
+
+==================
 ensure is not a name
 :error
 ==================

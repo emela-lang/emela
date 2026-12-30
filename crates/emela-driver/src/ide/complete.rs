@@ -1467,7 +1467,7 @@ pub(super) fn visible_locals(
             _ => {}
         }
     }
-    for (_, Expr { kind, span }) in hir.exprs.iter() {
+    for (expr, Expr { kind, span }) in hir.exprs.iter() {
         if span.module != module {
             continue;
         }
@@ -1519,7 +1519,10 @@ pub(super) fn visible_locals(
             }
             ExprKind::With { handlers, body } => {
                 let names = handlers.iter().filter_map(|item| item.bind).collect();
-                add(names, span_of(*body));
+                // Those of a `scoped with` from after the statement, where its body is written.
+                let body = span_of(*body);
+                let start = (hir.scoped_withs.get(expr)).map_or(body.start(), |stmt| stmt.end());
+                add(names, TextRange::new(start, body.end()));
             }
             ExprKind::Lambda { params, body } => {
                 let mut names = of_params(params);

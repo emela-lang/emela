@@ -1,0 +1,459 @@
+---
+source: crates/emela-syntax/tests/parser.rs
+expression: parse.debug_dump()
+input_file: crates/emela-syntax/test_data/parser/ok/scoped_with.emel
+---
+ROOT@0..865
+  COMMENT@0..27 "# experimental: scoped-with"
+  NEWLINE@27..28 "\n"
+  COMMENT@28..109 "# A `scoped with` (`[fn.block]`): its items in both forms, in each kind of block."
+  NEWLINE@109..110 "\n"
+  FN_DECL@110..352
+    FN_KW@110..112 "fn"
+    WHITESPACE@112..113 " "
+    LOWER_NAME@113..118 "items"
+    PARAM_LIST@118..120
+      L_PAREN@118..119 "("
+      R_PAREN@119..120 ")"
+    WHITESPACE@120..121 " "
+    RET_TYPE@121..127
+      THIN_ARROW@121..123 "->"
+      WHITESPACE@123..124 " "
+      PATH_TYPE@124..127
+        PATH@124..127
+          TYPE_NAME@124..127 "Int"
+    WHITESPACE@127..128 " "
+    BLOCK_EXPR@128..352
+      L_BRACE@128..129 "{"
+      NEWLINE@129..130 "\n"
+      WHITESPACE@130..132 "  "
+      SCOPED_WITH@132..157
+        LOWER_NAME@132..138 "scoped"
+        WHITESPACE@138..139 " "
+        WITH_KW@139..143 "with"
+        WHITESPACE@143..144 " "
+        PATH@144..157
+          TYPE_NAME@144..157 "ConsoleLogger"
+      NEWLINE@157..158 "\n"
+      WHITESPACE@158..160 "  "
+      SCOPED_WITH@160..220
+        LOWER_NAME@160..166 "scoped"
+        WHITESPACE@166..167 " "
+        WITH_KW@167..171 "with"
+        WHITESPACE@171..172 " "
+        WITH_BIND@172..187
+          LOWER_NAME@172..176 "hits"
+          WHITESPACE@176..177 " "
+          EQ@177..178 "="
+          WHITESPACE@178..179 " "
+          SUPPLY@179..187
+            PATH@179..184
+              TYPE_NAME@179..184 "State"
+            ARG_LIST@184..187
+              L_PAREN@184..185 "("
+              LITERAL@185..186
+                INT@185..186 "0"
+              R_PAREN@186..187 ")"
+        COMMA@187..188 ","
+        WHITESPACE@188..189 " "
+        WITH_BY@189..202
+          PATH@189..194
+            TYPE_NAME@189..194 "Audit"
+          WHITESPACE@194..195 " "
+          LOWER_NAME@195..197 "by"
+          WHITESPACE@197..198 " "
+          NAME_REF@198..202
+            LOWER_NAME@198..202 "hits"
+        COMMA@202..203 ","
+        WHITESPACE@203..204 " "
+        SUPPLY@204..220
+          PATH@204..214
+            TYPE_NAME@204..209 "Files"
+            DOT@209..210 "."
+            TYPE_NAME@210..214 "Open"
+          ARG_LIST@214..220
+            L_PAREN@214..215 "("
+            NAME_REF@215..219
+              LOWER_NAME@215..219 "path"
+            R_PAREN@219..220 ")"
+      NEWLINE@220..221 "\n"
+      WHITESPACE@221..223 "  "
+      SCOPED_WITH@223..242
+        LOWER_NAME@223..229 "scoped"
+        WHITESPACE@229..230 " "
+        WITH_KW@230..234 "with"
+        WHITESPACE@234..235 " "
+        L_PAREN@235..236 "("
+        PATH@236..241
+          TYPE_NAME@236..241 "Quiet"
+        R_PAREN@241..242 ")"
+      NEWLINE@242..243 "\n"
+      WHITESPACE@243..245 "  "
+      SCOPED_WITH@245..316
+        LOWER_NAME@245..251 "scoped"
+        WHITESPACE@251..252 " "
+        WITH_KW@252..256 "with"
+        WHITESPACE@256..257 " "
+        L_PAREN@257..258 "("
+        NEWLINE_CONT@258..259 "\n"
+        WHITESPACE@259..263 "    "
+        SUPPLY@263..272
+          PATH@263..270
+            TYPE_NAME@263..270 "AppTest"
+          ARG_LIST@270..272
+            L_PAREN@270..271 "("
+            R_PAREN@271..272 ")"
+        COMMA@272..273 ","
+        WHITESPACE@273..274 " "
+        COMMENT@274..289 "# the last wins"
+        NEWLINE_CONT@289..290 "\n"
+        WHITESPACE@290..294 "    "
+        WITH_BIND@294..311
+          LOWER_NAME@294..295 "f"
+          WHITESPACE@295..296 " "
+          EQ@296..297 "="
+          WHITESPACE@297..298 " "
+          SUPPLY@298..311
+            CAP_MEMBER@298..305
+              LOWER_NAME@298..300 "fs"
+              DOT@300..301 "."
+              TYPE_NAME@301..305 "Open"
+            ARG_LIST@305..311
+              L_PAREN@305..306 "("
+              NAME_REF@306..310
+                LOWER_NAME@306..310 "path"
+              R_PAREN@310..311 ")"
+        COMMA@311..312 ","
+        NEWLINE_CONT@312..313 "\n"
+        WHITESPACE@313..315 "  "
+        R_PAREN@315..316 ")"
+      NEWLINE@316..317 "\n"
+      WHITESPACE@317..319 "  "
+      SCOPED_WITH@319..337
+        LOWER_NAME@319..325 "scoped"
+        WHITESPACE@325..326 " "
+        WITH_KW@326..330 "with"
+        WHITESPACE@330..331 " "
+        PATH@331..336
+          TYPE_NAME@331..336 "Quiet"
+        COMMA@336..337 ","
+      NEWLINE@337..338 "\n"
+      WHITESPACE@338..340 "  "
+      CALL_EXPR@340..350
+        FIELD_EXPR@340..348
+          NAME_REF@340..344
+            LOWER_NAME@340..344 "hits"
+          DOT@344..345 "."
+          LOWER_NAME@345..348 "get"
+        ARG_LIST@348..350
+          L_PAREN@348..349 "("
+          R_PAREN@349..350 ")"
+      NEWLINE@350..351 "\n"
+      R_BRACE@351..352 "}"
+  NEWLINE@352..353 "\n"
+  NEWLINE@353..354 "\n"
+  FN_DECL@354..638
+    FN_KW@354..356 "fn"
+    WHITESPACE@356..357 " "
+    LOWER_NAME@357..363 "blocks"
+    PARAM_LIST@363..379
+      L_PAREN@363..364 "("
+      PARAM@364..378
+        LOWER_NAME@364..365 "o"
+        COLON@365..366 ":"
+        WHITESPACE@366..367 " "
+        PATH_TYPE@367..378
+          PATH@367..373
+            TYPE_NAME@367..373 "Option"
+          TYPE_ARG_LIST@373..378
+            L_BRACK@373..374 "["
+            PATH_TYPE@374..377
+              PATH@374..377
+                TYPE_NAME@374..377 "Int"
+            R_BRACK@377..378 "]"
+      R_PAREN@378..379 ")"
+    WHITESPACE@379..380 " "
+    BLOCK_EXPR@380..638
+      L_BRACE@380..381 "{"
+      NEWLINE@381..382 "\n"
+      WHITESPACE@382..384 "  "
+      MATCH_EXPR@384..469
+        NAME_REF@384..385
+          LOWER_NAME@384..385 "o"
+        WHITESPACE@385..386 " "
+        MATCH_KW@386..391 "match"
+        WHITESPACE@391..392 " "
+        MATCH_ARM_LIST@392..469
+          L_BRACE@392..393 "{"
+          NEWLINE@393..394 "\n"
+          WHITESPACE@394..398 "    "
+          MATCH_ARM@398..451
+            VARIANT_PAT@398..405
+              PATH@398..402
+                TYPE_NAME@398..402 "Some"
+              PAT_ARG_LIST@402..405
+                L_PAREN@402..403 "("
+                IDENT_PAT@403..404
+                  LOWER_NAME@403..404 "n"
+                R_PAREN@404..405 ")"
+            WHITESPACE@405..406 " "
+            THIN_ARROW@406..408 "->"
+            WHITESPACE@408..409 " "
+            BLOCK_EXPR@409..451
+              L_BRACE@409..410 "{"
+              WHITESPACE@410..411 " "
+              SCOPED_WITH@411..435
+                LOWER_NAME@411..417 "scoped"
+                WHITESPACE@417..418 " "
+                WITH_KW@418..422 "with"
+                WHITESPACE@422..423 " "
+                WITH_BIND@423..435
+                  LOWER_NAME@423..424 "s"
+                  WHITESPACE@424..425 " "
+                  EQ@425..426 "="
+                  WHITESPACE@426..427 " "
+                  SUPPLY@427..435
+                    PATH@427..432
+                      TYPE_NAME@427..432 "State"
+                    ARG_LIST@432..435
+                      L_PAREN@432..433 "("
+                      NAME_REF@433..434
+                        LOWER_NAME@433..434 "n"
+                      R_PAREN@434..435 ")"
+              NEWLINE@435..436 "\n"
+              WHITESPACE@436..442 "      "
+              CALL_EXPR@442..449
+                FIELD_EXPR@442..447
+                  NAME_REF@442..443
+                    LOWER_NAME@442..443 "s"
+                  DOT@443..444 "."
+                  LOWER_NAME@444..447 "get"
+                ARG_LIST@447..449
+                  L_PAREN@447..448 "("
+                  R_PAREN@448..449 ")"
+              WHITESPACE@449..450 " "
+              R_BRACE@450..451 "}"
+          NEWLINE@451..452 "\n"
+          WHITESPACE@452..456 "    "
+          MATCH_ARM@456..465
+            VARIANT_PAT@456..460
+              PATH@456..460
+                TYPE_NAME@456..460 "None"
+            WHITESPACE@460..461 " "
+            THIN_ARROW@461..463 "->"
+            WHITESPACE@463..464 " "
+            LITERAL@464..465
+              INT@464..465 "0"
+          NEWLINE@465..466 "\n"
+          WHITESPACE@466..468 "  "
+          R_BRACE@468..469 "}"
+      NEWLINE@469..470 "\n"
+      WHITESPACE@470..472 "  "
+      FOR_EXPR@472..517
+        FOR_KW@472..475 "for"
+        WHITESPACE@475..476 " "
+        IDENT_PAT@476..477
+          LOWER_NAME@476..477 "x"
+        WHITESPACE@477..478 " "
+        LEFT_ARROW@478..480 "<-"
+        WHITESPACE@480..481 " "
+        NAME_REF@481..483
+          LOWER_NAME@481..483 "xs"
+        WHITESPACE@483..484 " "
+        BLOCK_EXPR@484..517
+          L_BRACE@484..485 "{"
+          NEWLINE@485..486 "\n"
+          WHITESPACE@486..490 "    "
+          SCOPED_WITH@490..507
+            LOWER_NAME@490..496 "scoped"
+            WHITESPACE@496..497 " "
+            WITH_KW@497..501 "with"
+            WHITESPACE@501..502 " "
+            PATH@502..507
+              TYPE_NAME@502..507 "Quiet"
+          NEWLINE@507..508 "\n"
+          WHITESPACE@508..512 "    "
+          NAME_REF@512..513
+            LOWER_NAME@512..513 "x"
+          NEWLINE@513..514 "\n"
+          WHITESPACE@514..516 "  "
+          R_BRACE@516..517 "}"
+      NEWLINE@517..518 "\n"
+      WHITESPACE@518..520 "  "
+      CALL_EXPR@520..577
+        NAME_REF@520..521
+          LOWER_NAME@520..521 "f"
+        ARG_LIST@521..577
+          L_PAREN@521..522 "("
+          LAMBDA_EXPR@522..576
+            PARAM_LIST@522..525
+              PIPE@522..523 "|"
+              PARAM@523..524
+                LOWER_NAME@523..524 "x"
+              PIPE@524..525 "|"
+            WHITESPACE@525..526 " "
+            BLOCK_EXPR@526..576
+              L_BRACE@526..527 "{"
+              NEWLINE@527..528 "\n"
+              WHITESPACE@528..532 "    "
+              SCOPED_WITH@532..549
+                LOWER_NAME@532..538 "scoped"
+                WHITESPACE@538..539 " "
+                WITH_KW@539..543 "with"
+                WHITESPACE@543..544 " "
+                PATH@544..549
+                  TYPE_NAME@544..549 "Quiet"
+              NEWLINE@549..550 "\n"
+              WHITESPACE@550..554 "    "
+              COMMENT@554..566 "# A comment."
+              NEWLINE@566..567 "\n"
+              WHITESPACE@567..571 "    "
+              NAME_REF@571..572
+                LOWER_NAME@571..572 "x"
+              NEWLINE@572..573 "\n"
+              WHITESPACE@573..575 "  "
+              R_BRACE@575..576 "}"
+          R_PAREN@576..577 ")"
+      NEWLINE@577..578 "\n"
+      WHITESPACE@578..580 "  "
+      BLOCK_EXPR@580..636
+        L_BRACE@580..581 "{"
+        NEWLINE@581..582 "\n"
+        WHITESPACE@582..586 "    "
+        SCOPED_WITH@586..603
+          LOWER_NAME@586..592 "scoped"
+          WHITESPACE@592..593 " "
+          WITH_KW@593..597 "with"
+          WHITESPACE@597..598 " "
+          PATH@598..603
+            TYPE_NAME@598..603 "Quiet"
+        NEWLINE@603..604 "\n"
+        WHITESPACE@604..608 "    "
+        LOCAL_FN@608..620
+          FN_KW@608..610 "fn"
+          WHITESPACE@610..611 " "
+          LOWER_NAME@611..612 "g"
+          PARAM_LIST@612..614
+            L_PAREN@612..613 "("
+            R_PAREN@613..614 ")"
+          WHITESPACE@614..615 " "
+          BLOCK_EXPR@615..620
+            L_BRACE@615..616 "{"
+            WHITESPACE@616..617 " "
+            LITERAL@617..618
+              INT@617..618 "1"
+            WHITESPACE@618..619 " "
+            R_BRACE@619..620 "}"
+        NEWLINE@620..621 "\n"
+        WHITESPACE@621..625 "    "
+        BINDING@625..632
+          NAME_REF@625..626
+            LOWER_NAME@625..626 "x"
+          WHITESPACE@626..627 " "
+          EQ@627..628 "="
+          WHITESPACE@628..629 " "
+          CALL_EXPR@629..632
+            NAME_REF@629..630
+              LOWER_NAME@629..630 "g"
+            ARG_LIST@630..632
+              L_PAREN@630..631 "("
+              R_PAREN@631..632 ")"
+        NEWLINE@632..633 "\n"
+        WHITESPACE@633..635 "  "
+        R_BRACE@635..636 "}"
+      NEWLINE@636..637 "\n"
+      R_BRACE@637..638 "}"
+  NEWLINE@638..639 "\n"
+  NEWLINE@639..640 "\n"
+  COMMENT@640..716 "# `scoped` is a name everywhere else, also before a `with` on the next line."
+  NEWLINE@716..717 "\n"
+  FN_DECL@717..864
+    FN_KW@717..719 "fn"
+    WHITESPACE@719..720 " "
+    LOWER_NAME@720..726 "scoped"
+    PARAM_LIST@726..739
+      L_PAREN@726..727 "("
+      PARAM@727..738
+        LOWER_NAME@727..733 "scoped"
+        COLON@733..734 ":"
+        WHITESPACE@734..735 " "
+        PATH_TYPE@735..738
+          PATH@735..738
+            TYPE_NAME@735..738 "Int"
+      R_PAREN@738..739 ")"
+    WHITESPACE@739..740 " "
+    BLOCK_EXPR@740..864
+      L_BRACE@740..741 "{"
+      NEWLINE@741..742 "\n"
+      WHITESPACE@742..744 "  "
+      BINDING@744..763
+        NAME_REF@744..750
+          LOWER_NAME@744..750 "scoped"
+        WHITESPACE@750..751 " "
+        EQ@751..752 "="
+        WHITESPACE@752..753 " "
+        BIN_EXPR@753..763
+          NAME_REF@753..759
+            LOWER_NAME@753..759 "scoped"
+          WHITESPACE@759..760 " "
+          PLUS@760..761 "+"
+          WHITESPACE@761..762 " "
+          LITERAL@762..763
+            INT@762..763 "1"
+      NEWLINE@763..764 "\n"
+      WHITESPACE@764..766 "  "
+      EFFECT_ALIAS@766..782
+        LOWER_NAME@766..772 "scoped"
+        WHITESPACE@772..773 " "
+        LEFT_ARROW@773..775 "<-"
+        WHITESPACE@775..776 " "
+        PATH@776..782
+          TYPE_NAME@776..782 "Logger"
+      NEWLINE@782..783 "\n"
+      WHITESPACE@783..785 "  "
+      CALL_EXPR@785..802
+        FIELD_EXPR@785..800
+          NAME_REF@785..791
+            LOWER_NAME@785..791 "scoped"
+          DOT@791..792 "."
+          LOWER_NAME@792..800 "with_all"
+        ARG_LIST@800..802
+          L_PAREN@800..801 "("
+          R_PAREN@801..802 ")"
+      NEWLINE@802..803 "\n"
+      WHITESPACE@803..805 "  "
+      CALL_EXPR@805..820
+        NAME_REF@805..811
+          LOWER_NAME@805..811 "scoped"
+        ARG_LIST@811..820
+          L_PAREN@811..812 "("
+          NAMED_ARG@812..819
+            LOWER_NAME@812..818 "scoped"
+            COLON@818..819 ":"
+          R_PAREN@819..820 ")"
+      NEWLINE@820..821 "\n"
+      WHITESPACE@821..823 "  "
+      NAME_REF@823..829
+        LOWER_NAME@823..829 "scoped"
+      NEWLINE@829..830 "\n"
+      WHITESPACE@830..832 "  "
+      WITH_EXPR@832..853
+        WITH_KW@832..836 "with"
+        WHITESPACE@836..837 " "
+        PATH@837..842
+          TYPE_NAME@837..842 "Quiet"
+        WHITESPACE@842..843 " "
+        BLOCK_EXPR@843..853
+          L_BRACE@843..844 "{"
+          WHITESPACE@844..845 " "
+          NAME_REF@845..851
+            LOWER_NAME@845..851 "scoped"
+          WHITESPACE@851..852 " "
+          R_BRACE@852..853 "}"
+      NEWLINE@853..854 "\n"
+      WHITESPACE@854..856 "  "
+      NAME_REF@856..862
+        LOWER_NAME@856..862 "scoped"
+      NEWLINE@862..863 "\n"
+      R_BRACE@863..864 "}"
+  NEWLINE@864..865 "\n"

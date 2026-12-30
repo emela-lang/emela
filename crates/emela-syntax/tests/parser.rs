@@ -218,6 +218,7 @@ fn pure_fn() {
 const ENSURE: SyntaxFeatures = SyntaxFeatures {
     ensure: true,
     dyn_handler: false,
+    scoped_with: false,
     markup: false,
 };
 
@@ -322,7 +323,7 @@ proptest! {
 #[test]
 fn contextual_names_in_records() {
     for word in [
-        "fails", "uses", "derive", "init", "release", "of", "by", "pure",
+        "fails", "uses", "derive", "init", "release", "of", "by", "pure", "scoped",
     ] {
         let src =
             format!("type Box({word}: Int)\nfn {word}({word}: Int) {{ Box({word}:).{word} }}\n");
@@ -373,6 +374,7 @@ fn reserved_field_names() {
 const DYN_HANDLER: SyntaxFeatures = SyntaxFeatures {
     ensure: false,
     dyn_handler: true,
+    scoped_with: false,
     markup: false,
 };
 
@@ -440,6 +442,32 @@ pub dyn handler Logged[S](name: S) -> Files fails Boom {
     assert_eq!(nodes(&with), nodes(&without));
     let codes = without.diagnostics().iter().map(|d| d.code.as_str());
     assert_eq!(codes.collect::<Vec<_>>(), ["E1109", "E1109"]);
+}
+
+/// `[fmt]`, `[intro.experimental]`: a file with `scoped with` has the same nodes without the feature,
+/// and each one is only E1109 at `scoped`.
+#[test]
+fn 機能がなくても_scoped_with_の木は同じ() {
+    let src = std::fs::read_to_string("test_data/parser/ok/scoped_with.emel").unwrap();
+    let with = parse_input(&src);
+    let without = parse(&src);
+    assert!(with.diagnostics().is_empty(), "{}", with.debug_dump());
+    assert_eq!(nodes(&with), nodes(&without));
+    let reported: Vec<_> = (without.diagnostics().iter())
+        .map(|d| (d.code, d.range))
+        .collect();
+    let root = with.syntax();
+    let written: Vec<_> = root
+        .descendants()
+        .filter(|n| n.kind() == SyntaxKind::SCOPED_WITH)
+        .map(|n| {
+            let scoped = n.first_token().unwrap();
+            assert_eq!(scoped.text(), "scoped");
+            (DiagnosticCode::DisabledScopedWith, scoped.text_range())
+        })
+        .collect();
+    assert!(!written.is_empty());
+    assert_eq!(reported, written);
 }
 
 /// `provide` is a reserved word only with the feature `dyn-handler` (`[kw.reserved]`), and `dyn` is

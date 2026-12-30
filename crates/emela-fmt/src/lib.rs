@@ -96,9 +96,11 @@ fn format_source(src: &str, width: usize, markup: bool) -> Result<String, Format
 /// Parses `src`, with the syntax errors that the formatter does not rewrite.
 ///
 /// The output depends only on the input (`[fmt]`), so the formatter is not told whether the
-/// features `ensure` and `dyn-handler` are enabled (`[intro.experimental]`). It reads every file with
-/// `ensure`: `ensure` and `instead` are reserved words without it as well (`[kw.future]`), so a file
+/// features `ensure`, `dyn-handler` and `scoped-with` are enabled (`[intro.experimental]`). It reads
+/// every file with `ensure`: `ensure` and `instead` are reserved words without it as well (`[kw.future]`), so a file
 /// that has no syntax error without the feature has neither word, and has the same tree either way.
+/// It reads every file with `scoped-with` for the same reason: a `scoped with` is a syntax error
+/// without it.
 /// `provide` is a reserved word with `dyn-handler` and a name without it (`[kw.reserved]`): the
 /// reading without errors is taken, and when both have errors, the one with the fewest, whose errors
 /// are those of what was meant. A source with a `dyn handler`, which is E1109 without the feature, is
@@ -108,6 +110,7 @@ fn read(src: &str, markup: bool) -> (Parse, Vec<Diagnostic>) {
         let features = SyntaxFeatures {
             ensure: true,
             dyn_handler,
+            scoped_with: true,
             markup,
         };
         let parse = emela_syntax::parse_with(src, features);
@@ -339,7 +342,7 @@ fn single_node_tokens(node: &SyntaxNode, out: &mut Vec<(SyntaxKind, String)>) {
             }
         }
         SyntaxKind::LAMBDA_EXPR => lambda_tokens(node, out),
-        SyntaxKind::WITH_EXPR => with_tokens(node, out),
+        SyntaxKind::WITH_EXPR | SyntaxKind::SCOPED_WITH => with_tokens(node, out),
         SyntaxKind::FN_DECL => fn_tokens(node, out),
         SyntaxKind::MARKUP_TEXT_RUN => markup_text_tokens(node, out),
         _ => meaningful_tokens(node, out),
@@ -382,8 +385,8 @@ fn markup_text_tokens(node: &SyntaxNode, out: &mut Vec<(SyntaxKind, String)>) {
     }
 }
 
-/// The tokens of a with without the parentheses around its item list and without a comma after
-/// its last item (see [`normalized_tokens`]).
+/// The tokens of a with or a `scoped with` without the parentheses around its item list and without
+/// a comma after its last item (see [`normalized_tokens`]).
 fn with_tokens(node: &SyntaxNode, out: &mut Vec<(SyntaxKind, String)>) {
     use SyntaxKind::*;
     let children: Vec<_> = node
@@ -395,7 +398,7 @@ fn with_tokens(node: &SyntaxNode, out: &mut Vec<(SyntaxKind, String)>) {
         match child {
             rowan::NodeOrToken::Token(t) if matches!(t.kind(), L_PAREN | R_PAREN) => {}
             rowan::NodeOrToken::Token(t)
-                if t.kind() == COMMA && matches!(next, Some(R_PAREN | BLOCK_EXPR)) => {}
+                if t.kind() == COMMA && matches!(next, None | Some(R_PAREN | BLOCK_EXPR)) => {}
             rowan::NodeOrToken::Token(t) => push_token(t, out),
             rowan::NodeOrToken::Node(n) => single_node_tokens(n, out),
         }

@@ -262,6 +262,7 @@ pub enum Stmt {
     EffectAlias(EffectAlias),
     LocalFn(LocalFn),
     Ensure(EnsureStmt),
+    ScopedWith(ScopedWith),
     Expr(Expr),
 }
 
@@ -272,6 +273,7 @@ impl Stmt {
             EFFECT_ALIAS => return Some(Stmt::EffectAlias(EffectAlias(node))),
             LOCAL_FN => return Some(Stmt::LocalFn(LocalFn(node))),
             ENSURE_STMT => return Some(Stmt::Ensure(EnsureStmt(node))),
+            SCOPED_WITH => return Some(Stmt::ScopedWith(ScopedWith(node))),
             _ => {}
         }
         Expr::cast(node).map(Stmt::Expr)
@@ -389,6 +391,12 @@ impl EnsureStmt {
             .find(|n| n.kind() == ERROR && n.first_token().is_some_and(|t| t.kind() == COLON))
     }
 }
+
+ast_node!(
+    /// `scoped with hits = State(0)` (Experimental `scoped-with`, `[fn.block]`).
+    ScopedWith,
+    SCOPED_WITH
+);
 
 /// Only the main expressions are typed; the rest go in `Other`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

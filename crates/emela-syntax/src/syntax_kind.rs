@@ -447,6 +447,11 @@ pub enum SyntaxKind {
     MATCH_GUARD,
     /// `with ConsoleLogger, FixedClock { ... }`
     WITH_EXPR,
+    /// `scoped with hits = State(0), ConsoleLogger` (Experimental `scoped-with`, `[fn.block]`): a
+    /// with whose body is the statements after it in its block.
+    ///
+    /// Children: `scoped` (a LOWER_NAME), `with`, and the items as in a WITH_EXPR.
+    SCOPED_WITH,
     /// `provide { fn now() { at }⏎ release { () } }` (Experimental `dyn-handler`,
     /// `[effect.dyn-handler]`). Its ITEM_LIST has the items of a handler body: FN_DECL,
     /// HANDLER_DECL and HANDLER_RELEASE.
@@ -679,6 +684,7 @@ mod tests {
         let features = crate::SyntaxFeatures {
             ensure: true,
             dyn_handler: true,
+            scoped_with: true,
             markup: true,
         };
         for token in crate::lexer::lex_with(src, features).tokens {

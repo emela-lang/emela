@@ -57,13 +57,15 @@ fn for_expr(p: &mut Parser<'_>) -> CompletedMarker {
     m.complete(p, FOR_EXPR)
 }
 
-/// `binding | effect_alias | ensure_stmt | expr`．`binding = pattern [ ":" type ] "=" expr`
+/// `binding | effect_alias | ensure_stmt | scoped_with | expr`．
+/// `binding = pattern [ ":" type ] "=" expr`
 ///
 /// The left side is parsed as an expression first, and rewrapped in BINDING if `:` or `=`
 /// follows. A lower_name immediately followed by `<-` starts an effect alias
 /// (`[grammar.expr]`). A statement that starts with the reserved word `ensure` is an ensure
 /// statement; without the feature `ensure`, where the word has no syntax, one that has the form of
-/// an ensure statement is read as one and reported ([`disabled_ensure_stmt`]).
+/// an ensure statement is read as one and reported ([`disabled_ensure_stmt`]). `scoped` directly
+/// followed by `with` on the same line starts a [`scoped_with`]; anywhere else it is a name.
 pub(crate) fn stmt(p: &mut Parser<'_>) {
     if p.at(ENSURE_KW) {
         ensure_stmt(p);
@@ -77,6 +79,12 @@ pub(crate) fn stmt(p: &mut Parser<'_>) {
         return;
     }
     if disabled_provide(p) {
+        return;
+    }
+    // A line break between the two is a NEWLINE, because no line that starts with `with` continues
+    // the one before it (`[lex.continuation]`).
+    if p.at_contextual_kw("scoped") && p.nth(1) == WITH_KW {
+        scoped_with(p);
         return;
     }
     let Some(lhs) = expr(p) else { return };
@@ -205,7 +213,8 @@ fn effect_alias(p: &mut Parser<'_>) {
     m.complete(p, EFFECT_ALIAS);
 }
 
-/// `"{" { stmt NL } "}"`. `stmt = binding | effect_alias | local_fn | ensure_stmt | expr`.
+/// `"{" { stmt NL } "}"`. `stmt = binding | effect_alias | local_fn | ensure_stmt |
+/// scoped_with | expr`.
 ///
 /// A local fn (`[fn.local]`) and a top-level declaration both start with `fn` at the start of a
 /// line. When the braces of the input balance, it is a local fn, as the grammar says. When they
@@ -399,19 +408,36 @@ fn disabled_provide(p: &mut Parser<'_>) -> bool {
 /// capability (`Console by self.inner`), the expression that [`cap_path`] reads. `by` after a named
 /// item is read too, and validation reports it (E1101).
 fn with_expr(p: &mut Parser<'_>) {
-    p.bump_kind(WITH_KW);
-    if p.eat(L_PAREN) {
-        with_items(p, R_PAREN);
-        p.expect(R_PAREN);
-    } else {
-        with_items(p, L_BRACE);
-    }
+    with_head(p, &[L_BRACE]);
     block_or_error(p);
 }
 
-/// `with_item { "," with_item } [ "," ]`, up to `end` (`)` or the `{` of the body), which is left
-/// for the caller. At least one item is read: an empty list reports the missing item (E1101).
-fn with_items(p: &mut Parser<'_>, end: SyntaxKind) {
+/// `scoped_with = "scoped" "with" ( with_items | "(" with_items ")" )` (Experimental
+/// `scoped-with`, `[fn.block]`). Its body is the rest of its block, so it has none of its own.
+/// Without the feature it is read too, and validation reports it (E1109): a name followed by `with`
+/// on the same line is a syntax error anyway.
+fn scoped_with(p: &mut Parser<'_>) {
+    let m = p.start();
+    p.bump();
+    with_head(p, &[NEWLINE, R_BRACE, EOF]);
+    m.complete(p, SCOPED_WITH);
+}
+
+/// `with` and its items. `ends` is what can follow the items written without parentheses.
+fn with_head(p: &mut Parser<'_>, ends: &[SyntaxKind]) {
+    p.bump_kind(WITH_KW);
+    if p.eat(L_PAREN) {
+        with_items(p, &[R_PAREN]);
+        p.expect(R_PAREN);
+    } else {
+        with_items(p, ends);
+    }
+}
+
+/// `with_item { "," with_item } [ "," ]`, up to one of `ends` (`)`, the `{` of the body, or the end
+/// of a `scoped with`), which is left for the caller. At least one item is read: an empty list
+/// reports the missing item (E1101).
+fn with_items(p: &mut Parser<'_>, ends: &[SyntaxKind]) {
     loop {
         let bind = (p.at(LOWER_NAME) && p.nth(1) == EQ).then(|| {
             let m = p.start();
@@ -444,7 +470,7 @@ fn with_items(p: &mut Parser<'_>, end: SyntaxKind) {
         if let Some(m) = bind {
             m.complete(p, WITH_BIND);
         }
-        if !p.eat(COMMA) || p.at(end) {
+        if !p.eat(COMMA) || ends.contains(&p.current()) {
             break;
         }
     }

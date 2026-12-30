@@ -1,0 +1,114 @@
+exit: 0
+--- stdout
+11
+# order
+before
+open a
+open b
+[a] first
+[b] by name
+open c
+open d
+[c] the inner one
+[d] named
+close d
+close c
+close b
+close a
+value
+30
+# blocks
+open block
+[block] in
+close block
+after the block
+open branch
+[branch] y is 5
+close branch
+open for 1
+[for 1] item
+close for 1
+open for 2
+close for 2
+20
+# none
+none
+# zero
+open checked
+[checked] not positive
+close checked
+zero
+# one
+open checked
+log: positive
+close checked
+1
+# init
+open outer
+close outer
+refused at init
+# rest
+open outer
+open inner
+[inner] open
+close inner
+close outer
+refused at rest
+# defect
+open defect
+[defect] open
+close defect
+a defect
+# files
+open files
+[files] files at root
+[files] open root/a
+[files] open root/b
+root/a is file 1
+[files] open root/c
+root/c is file 3
+root/b is file 2
+[files] close root/c
+[files] close root/b
+[files] close root/a
+[files] 3 opened
+close files
+# missing
+open files
+[files] files at root
+[files] 1 opened
+close files
+refused at open
+# quiet
+open outer
+a!
+c!
+b!
+[outer] closed c!
+[outer] closed b!
+[outer] closed a!
+close outer
+# copies
+open files
+[files] files at root
+[files] open root/a
+[files] open root/b
+root/a is file 1 + root/b is file 2, root/a is file 1
+close the copy of root/a is file 1
+[files] close root/b
+[files] close root/a
+[files] 2 opened
+close files
+# loud
+open outer
+open inner
+[inner] a
+[inner] b
+loud a
+[inner] c
+loud c
+loud b
+[outer] released
+close inner
+close outer
+--- stderr

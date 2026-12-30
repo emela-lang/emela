@@ -90,6 +90,8 @@ syntax match emelaContextual "\<derive\ze\s\+\u"
 syntax match emelaContextual "\<\%(init\|release\)\ze\s*{"
 "   provide { ... } in a dyn handler
 syntax match emelaContextual "\<provide\ze\s*{"
+"   scoped with H, at the start of a statement
+syntax match emelaContextual "\<scoped\ze\s\+with\>"
 "   fn name by e in an impl or a handler
 syntax match emelaDelegationBy "\<by\>" contained
 
