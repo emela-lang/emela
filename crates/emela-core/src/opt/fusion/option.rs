@@ -30,8 +30,10 @@ use super::LawRun;
 /// Rewrites `Option.or(Array.get(a, i), d)` to `ArrayGetOr(a, i, d)`.
 ///
 /// Preconditions: the callee is the bundled core `Option.or` ([`CoreFn::OptionOr`]), the call
-/// neither fails nor suspends, its one type argument is the element type of the `Array.get`, and
-/// that type is known to have a representation ([`has_repr`]).
+/// neither fails nor suspends, its element type is the element type of the `Array.get` (the
+/// call's one type argument before monomorphisation; after it, calls carry none and the
+/// element type is the callee copy's result type), and that type is known to have a
+/// representation ([`has_repr`]).
 /// Postconditions: the value is the element at `i`, or `d`; each of `a`, `i`, `d` is evaluated
 /// once, in that order. `d` is evaluated even when `i` is in range, as before.
 /// Preserves: evaluation order, failures and effects of the arguments, and drop points. The
@@ -57,16 +59,18 @@ pub(super) fn option_or(m: &mut Module, core_fns: &CoreFns) -> LawRun {
 
 /// Rewrites `match Array.get(a, i) { Some(x) -> …; None -> … }` to a bounds test and a load.
 ///
-/// Preconditions: the scrutinee is a direct `Array.get(a, i)`; the arms are exactly one
-/// `Some(x)` or `Some(_)` and one `None`, in either order, with no guards; the element type is
-/// known to have a representation ([`has_repr`]).
+/// Preconditions: the scrutinee is a direct `Array.get(a, i)` (a `let`-bound read reaches this
+/// form by forwarding, which runs before the laws; see [`super::forward`]); the arms are exactly
+/// one `Some(x)` or `Some(_)` and one `None`, in either order, with no guards; the element type
+/// is known to have a representation ([`has_repr`]).
 /// Postconditions: `a` and `i` are evaluated once each, in that order, before the test; the
 /// `Some` arm's body sees the element, and the `None` arm's body runs when `i < 0` or
 /// `i >= Array.size(a)`. The `Some` wrapper is not made.
 /// Preserves: evaluation order, failures and effects of the scrutinee and both bodies, and drop
 /// points.
-/// Deopt: a `match` on a `let`-bound scrutinee (`let t = Array.get(..); match t`) is not fused
-/// yet; neither is any other pattern shape, a guarded arm, or an element type that may have no
+/// Deopt: a `match` on a `let`-bound scrutinee that forwarding cannot move to the scrutinee
+/// (read twice, read after a non-inert evaluation, or read only where it may not run); neither
+/// is any other pattern shape, a guarded arm, or an element type that may have no
 /// representation.
 /// Measures: `matmul` (its `match Array.get` is most of its `Some` allocations).
 ///
@@ -162,9 +166,17 @@ fn fuse_option_or(
     else {
         return None;
     };
-    if core_fns.get(f) != Some(&CoreFn::OptionOr) || ty_args.len() != 1 || args.len() != 2 {
+    if core_fns.get(f) != Some(&CoreFn::OptionOr) || args.len() != 2 {
         return None;
     }
+    // Before monomorphisation the element type is the call's single type argument. After it,
+    // calls carry no type arguments (the instantiation is in the callee's identity), and the
+    // element type is the callee copy's result type.
+    let elem = match ty_args.as_slice() {
+        [elem] => *elem,
+        [] => m.functions[*f].ret,
+        _ => return None,
+    };
     let Expr::Builtin {
         op,
         ty_args: get_ty_args,
@@ -173,7 +185,6 @@ fn fuse_option_or(
     else {
         return None;
     };
-    let elem = ty_args[0];
     if *op != get || get_args.len() != 2 || read_elem(m, get, get_ty_args) != Some(elem) {
         return None;
     }

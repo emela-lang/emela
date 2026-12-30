@@ -478,6 +478,9 @@ pub struct HostExport {
 pub struct External {
     /// The per-target `@external` arguments, in written order.
     pub bindings: Vec<ExternalBinding>,
+    /// Whether the declaration is a `pure fn` (`[ext.decl]`): no host side effects, so calls may
+    /// be duplicated or moved across loop iterations.
+    pub pure: bool,
 }
 
 impl External {

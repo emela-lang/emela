@@ -957,6 +957,50 @@ fn delegations_in_ide_queries() {
     assert_eq!(hints, [(written, ": String".to_owned())]);
 }
 
+/// At a handler item the inferred type argument can carry a capability
+/// inside a tuple. Hover uses the init label even when the field has a
+/// different name (`[lsp.hover]`).
+#[test]
+fn generic_handler_hover_uses_the_init_label() {
+    let text = r#"effect Store {
+  fn size() -> Int
+}
+
+effect Read[A] {
+  fn get() -> A
+}
+
+handler Memo[A](payload: A): Read[A] {
+  init(seed: A) { Self(payload: seed) }
+  fn get() { self.payload }
+}
+
+fn f(db: use Store) {
+  with first = Memo(seed: (1, db)) { 0 }
+  with second = Memo(seed: (1, 2)) { 0 }
+}
+"#;
+    let path = "/app/src/main.emel";
+    let (analysis, program) = checked(&[("/app/Pome.toml", ""), (path, text)]);
+    assert!(
+        !analysis.has_errors(),
+        "{}",
+        emela_driver::render(&analysis.diagnostics, &analysis.sources, false)
+    );
+    let file = analysis.sources.file_id(Path::new(path)).unwrap();
+    for (needle, expected) in [
+        ("Memo(seed: (1, db)", Some("uses { seed }")),
+        ("Memo(seed: (1, 2)", None),
+    ] {
+        let hover = Typecheck::hover(&program, &analysis, file, at(text, needle)).unwrap();
+        let uses = hover
+            .contents
+            .lines()
+            .find(|line| line.starts_with("uses "));
+        assert_eq!(uses, expected, "{}", hover.contents);
+    }
+}
+
 /// In the bodies of a handler, the hover names a capability of a field by the field, after the type
 /// parameters of the handler, also in `release` and in an inner handler (`[lsp.hover]`).
 #[test]

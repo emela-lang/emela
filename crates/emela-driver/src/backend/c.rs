@@ -65,9 +65,11 @@ pub struct CoreC {
     cc: Option<(PathBuf, Vec<String>)>,
     /// Whether the LIR optimisation passes run (`emela_lir::to_heap_with`). On by default.
     optimize: bool,
-    /// Which LIR passes run (see [`emela_lir::opt::Options`]). The default: the M3 memory passes
-    /// that pay for themselves run, as do switch normalisation and closure devirtualisation with
-    /// closure SRA; drop specialisation does not.
+    /// Which LIR passes run (see [`emela_lir::opt::Options`]). The default
+    /// (`emela_lir::opt::LirRules::default`): array loops, SRA, the `rc` cleanup with the
+    /// local-base borrow elision, DCE, borrow inference, reuse, switch normalisation, and
+    /// closure devirtualisation with closure SRA run; record SRA, drop specialisation and
+    /// reachability function pruning do not.
     lir_options: emela_lir::opt::Options,
     /// Whether to make a profiling build and run it under the profiler (`[cmd.profile]`).
     profiling: bool,

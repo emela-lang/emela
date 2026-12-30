@@ -18,24 +18,30 @@
 //! exact in 32 bits.
 
 use emela_core::Builtin;
+use rustc_hash::FxHashSet;
 
 use super::poly::{ArrayId, Atom, Cond, Poly};
 use super::turn::{Role, Sym, Turn};
 use crate::ir::{Const, Function, Operand, SeqId, Stmt, StmtId, Term, Value, VarId};
 
-/// `counter < high - low + extra`, in exact arithmetic on the 32-bit values of `high` and `low`.
+/// `counter < high - low + extra` (or when `half`, `counter < ((high - low + extra) >> 1)`), in
+/// exact 64-bit arithmetic on the 32-bit values of `high` and `low`.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Limit {
     pub high: Poly,
     pub low: Poly,
     pub extra: i64,
+    /// When true, encodes `2 * counter < high - low + extra - 1`, solved as
+    /// `counter < ((high - low + extra) >> 1)` (exact floor division by 2 in 64-bit arithmetic).
+    pub half: bool,
 }
 
-/// `start + low >= min`, in exact arithmetic on the 32-bit values of `low` and `min`.
+/// `start + low >= min + extra`, in exact arithmetic on the 32-bit values of `low` and `min`.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Floor {
     pub low: Poly,
     pub min: Poly,
+    pub extra: i64,
 }
 
 /// The positions `slope * counter + base + n` of one array, for `n` from `low` to `high`, that
@@ -63,6 +69,10 @@ pub(super) struct Plan {
     pub stops: Vec<Poly>,
     /// Conditions that stay the same while the loop runs, to be tested before it.
     pub entry: Vec<Cond>,
+    /// `(array, masked_idx)` pairs proven in bounds by `entry` (`0 <= mask < size(array)`).
+    pub masked_arrays: FxHashSet<(ArrayId, VarId)>,
+    /// Condition variables proven `true` by `entry` (masked bounds checks).
+    pub known_true_vars: FxHashSet<VarId>,
     /// A number that the counter is known not to be below when the checks before the loop run. What
     /// those checks are there to make sure of is no reason to leave one of them out, so this is not
     /// the same as what [`Self::facts`] say.
@@ -132,8 +142,14 @@ pub(super) fn lasting(c: &Cond, in_region: bool) -> Lasting {
             None => Lasting::No,
         },
         Cond::Lt(a, b) | Cond::Le(a, b) => match (a.has_counter(), b.has_counter()) {
-            (true, false) if matches!(unit_slope(a), Some((1, _))) => Lasting::Yes,
-            (false, true) if matches!(unit_slope(b), Some((1, _))) => Lasting::Yes,
+            (true, false) if matches!(unit_slope(a), Some((1 | -1, _))) => Lasting::Yes,
+            (false, true) if matches!(unit_slope(b), Some((1 | -1, _))) => Lasting::Yes,
+            (true, true)
+                if matches!(unit_slope(a), Some((1, _)))
+                    && matches!(unit_slope(b), Some((-1, _))) =>
+            {
+                Lasting::Yes
+            }
             _ => Lasting::No,
         },
         _ => Lasting::No,
@@ -167,21 +183,56 @@ impl Plan {
         match &c {
             Cond::Lt(a, b) | Cond::Le(a, b) => {
                 let strict = matches!(c, Cond::Lt(..));
-                if let Some((1, low)) = unit_slope(a) {
-                    // counter + low < b
-                    self.floor(low.clone(), Poly::constant(i32::MIN));
-                    self.limit(b.clone(), low, i64::from(!strict));
-                } else if let Some((1, low)) = unit_slope(b) {
-                    // a < counter + low: it goes on holding while the sum does not wrap.
-                    if !(in_region && low.as_constant() == Some(0)) {
-                        self.floor(low.clone(), a.clone());
-                        // `a` itself is not enough, and a floor has no strict form.
-                        self.hopeless |= strict;
+                match (a.has_counter(), b.has_counter()) {
+                    (true, false) => {
+                        if let Some((1, low)) = unit_slope(a) {
+                            // counter + low < b
+                            self.floor(low.clone(), Poly::constant(i32::MIN));
+                            self.limit(b.clone(), low, i64::from(!strict));
+                        } else if let Some((-1, rest)) = unit_slope(a) {
+                            // rest - counter < b: once it holds on turn 0, it keeps holding as
+                            // counter grows, as long as `i32::MIN <= rest - counter <= i32::MAX`.
+                            self.floor(Poly::constant(i32::MAX), rest.clone());
+                            self.limit(rest.clone(), Poly::constant(i32::MIN), 1);
+                            if !in_region {
+                                // `rest - start < b` (or `<=`)  <=>  `start + b >= rest (+ 1)`.
+                                self.floor_extra(b.clone(), rest, i64::from(strict));
+                            }
+                        }
                     }
-                    // A sum with a number that is not positive stays in range with the counter.
-                    if low.as_constant().is_none_or(|n| n > 0) {
-                        self.limit(Poly::constant(i32::MAX), low, 1);
+                    (false, true) => {
+                        if let Some((1, low)) = unit_slope(b) {
+                            // a < counter + low: it goes on holding while the sum does not wrap.
+                            if !(in_region && low.as_constant() == Some(0)) {
+                                self.floor(low.clone(), a.clone());
+                                // `a` itself is not enough, and a floor has no strict form.
+                                self.hopeless |= strict;
+                            }
+                            // A sum with a number that is not positive stays in range with the counter.
+                            if low.as_constant().is_none_or(|n| n > 0) {
+                                self.limit(Poly::constant(i32::MAX), low, 1);
+                            }
+                        } else if let Some((-1, rest)) = unit_slope(b) {
+                            // a < rest - counter  <=>  counter < rest - a (+ 1 if Le),
+                            // while `i32::MIN <= rest - counter <= i32::MAX`.
+                            self.floor(Poly::constant(i32::MAX), rest.clone());
+                            self.limit(rest.clone(), Poly::constant(i32::MIN), 1);
+                            self.limit(rest, a.clone(), i64::from(!strict));
+                        }
                     }
+                    (true, true) => {
+                        if let (Some((1, a_rest)), Some((-1, b_rest))) =
+                            (unit_slope(a), unit_slope(b))
+                        {
+                            // counter + a_rest < b_rest - counter  <=>  2*counter < b_rest - a_rest
+                            self.floor(a_rest.clone(), Poly::constant(i32::MIN));
+                            self.limit(Poly::constant(i32::MAX), a_rest.clone(), 1);
+                            self.floor(Poly::constant(i32::MAX), b_rest.clone());
+                            self.limit(b_rest.clone(), Poly::constant(i32::MIN), 1);
+                            self.half_limit(b_rest, a_rest, if strict { 1 } else { 2 });
+                        }
+                    }
+                    (false, false) => {}
                 }
             }
             Cond::Ne(a, b) => {
@@ -194,7 +245,15 @@ impl Plan {
         self.facts.push(c);
     }
 
-    fn limit(&mut self, high: Poly, low: Poly, mut extra: i64) {
+    fn limit(&mut self, high: Poly, low: Poly, extra: i64) {
+        self.add_limit(high, low, extra, false);
+    }
+
+    fn half_limit(&mut self, high: Poly, low: Poly, extra: i64) {
+        self.add_limit(high, low, extra, true);
+    }
+
+    fn add_limit(&mut self, high: Poly, low: Poly, mut extra: i64, half: bool) {
         // An exact constant can move to the constant side.
         let (mut high, mut low) = (high, low);
         if let Some(n) = high.as_constant() {
@@ -208,31 +267,55 @@ impl Plan {
         match self
             .limits
             .iter_mut()
-            .find(|l| l.high == high && l.low == low)
+            .find(|l| l.high == high && l.low == low && l.half == half)
         {
             Some(l) => l.extra = l.extra.min(extra),
-            None => self.limits.push(Limit { high, low, extra }),
+            None => self.limits.push(Limit {
+                high,
+                low,
+                extra,
+                half,
+            }),
         }
     }
 
     fn floor(&mut self, low: Poly, min: Poly) {
-        let least = Some(i32::MIN);
+        self.floor_extra(low, min, 0);
+    }
+
+    fn floor_extra(&mut self, low: Poly, mut min: Poly, mut extra: i64) {
+        if let Some(n) = min.as_constant() {
+            extra += i64::from(n);
+            min = Poly::default();
+        }
+        let least = i64::from(i32::MIN);
         // A sum with a number that is not negative is not below the least `Int`.
-        if min.as_constant() == least && low.as_constant().is_some_and(|n| n >= 0) {
+        if min.as_constant() == Some(0)
+            && extra <= least
+            && low.as_constant().is_some_and(|n| n >= 0)
+        {
             return;
         }
         // The highest floor under the same sum.
-        if let Some(f) = self.floors.iter_mut().find(|f| f.low == low) {
-            match (f.min.as_constant(), min.as_constant()) {
-                (Some(a), Some(b)) => f.min = Poly::constant(a.max(b)),
-                (a, _) if a == least => f.min = min,
-                (_, b) if b == least => {}
-                _ if f.min == min => {}
-                _ => self.floors.push(Floor { low, min }),
-            }
+        if let Some(f) = self
+            .floors
+            .iter_mut()
+            .find(|f| f.low == low && f.min == min)
+        {
+            f.extra = f.extra.max(extra);
             return;
         }
-        self.floors.push(Floor { low, min });
+        if min.as_constant() == Some(0)
+            && extra <= least
+            && self.floors.iter().any(|f| f.low == low)
+        {
+            return;
+        }
+        if min.as_constant() != Some(0) || extra > least {
+            self.floors
+                .retain(|f| !(f.low == low && f.min.as_constant() == Some(0) && f.extra <= least));
+        }
+        self.floors.push(Floor { low, min, extra });
     }
 
     /// Adds the position `at` of `array` to those that every turn uses.
@@ -394,6 +477,16 @@ pub(super) fn plan(
             plan.limit(size, low, -(i64::from(p.high) - i64::from(p.low)));
         }
     }
+    // Keep every opposite-stepping variable `rest - counter` from underflowing `i32::MIN` (even on
+    // the final decrement that hands off to the fallback loop).
+    for (slot, role) in turn.roles.iter().enumerate() {
+        if *role == Role::Opposite
+            && let Some(p) = turn.infos.get(&turn.start.vars[slot]).and_then(|i| i.int())
+            && let Some((-1, rest)) = unit_slope(p)
+        {
+            plan.limit(rest, Poly::constant(i32::MIN), 1 - i64::from(turn.step));
+        }
+    }
     // Without a number to stop at, the new loop would try to run to the largest `Int`.
     let ends = !plan.limits.is_empty() || !plan.stops.is_empty();
     (whole || (tests > 0 && ends)).then_some(plan)
@@ -428,6 +521,19 @@ pub(super) fn array_of(turn: &Turn, o: &Operand) -> Option<ArrayId> {
         Operand::Var(v) => match turn.infos.get(v) {
             Some(i) => i.array(),
             None => Some(ArrayId::Fixed(*v)),
+        },
+    }
+}
+
+pub(super) fn bytes_of(turn: &Turn, o: &Operand) -> Option<ArrayId> {
+    match o {
+        Operand::Const(_) => None,
+        Operand::Var(v) => match turn.infos.get(v) {
+            Some(i) => match i.array() {
+                Some(b @ ArrayId::Bytes(_)) => Some(b),
+                _ => None,
+            },
+            None => Some(ArrayId::Bytes(*v)),
         },
     }
 }
@@ -504,11 +610,80 @@ impl Gain<'_> {
                 }
                 true
             }
+            Stmt::Let {
+                value:
+                    Value::Builtin {
+                        op: Builtin::ArrayGetOr,
+                        args,
+                    },
+                ..
+            } => {
+                if let (Some(arr), Operand::Var(idx)) = (array_of(self.turn, &args[0]), &args[1])
+                    && let Some(mask) = self.turn.mask_bounds.get(idx)
+                {
+                    self.plan
+                        .entry
+                        .push(Cond::le(Poly::constant(0), mask.clone()));
+                    self.plan
+                        .entry
+                        .push(Cond::lt(mask.clone(), Poly::atom(Atom::Size(arr))));
+                    self.plan.masked_arrays.insert((arr, *idx));
+                    self.tests += 1;
+                }
+                true
+            }
+            Stmt::Let {
+                value:
+                    Value::Builtin {
+                        op: Builtin::BytesGetOr,
+                        args,
+                    },
+                ..
+            } => {
+                if let Some(b) = bytes_of(self.turn, &args[0]) {
+                    if let Operand::Var(idx) = &args[1]
+                        && let Some(mask) = self.turn.mask_bounds.get(idx)
+                    {
+                        self.plan
+                            .entry
+                            .push(Cond::le(Poly::constant(0), mask.clone()));
+                        self.plan
+                            .entry
+                            .push(Cond::lt(mask.clone(), Poly::atom(Atom::Size(b))));
+                        self.plan.masked_arrays.insert((b, *idx));
+                        self.tests += 1;
+                    } else if let Some(at) = poly_of(self.turn, &args[1])
+                        && at
+                            .split_counter()
+                            .is_some_and(|(slope, _)| slope == Poly::constant(1))
+                    {
+                        self.plan.place(b, &at);
+                        self.tests += 1;
+                    }
+                }
+                true
+            }
             Stmt::Let { .. } => true,
             Stmt::If {
                 cond, then, else_, ..
             } => {
                 let (then, else_) = (*then, *else_);
+                if let Operand::Var(cv) = cond
+                    && only_defects(f, else_)
+                    && let Some(&(arr, idx)) = self.turn.masked_conds.get(cv)
+                    && let Some(mask) = self.turn.mask_bounds.get(&idx)
+                {
+                    self.plan
+                        .entry
+                        .push(Cond::le(Poly::constant(0), mask.clone()));
+                    self.plan
+                        .entry
+                        .push(Cond::lt(mask.clone(), Poly::atom(Atom::Size(arr))));
+                    self.plan.known_true_vars.insert(*cv);
+                    self.tests += 1;
+                    self.always_seq(then, in_place);
+                    return !may_leave(f, then);
+                }
                 let c = cond_of(self.turn, cond);
                 let (c, side) = if only_defects(f, else_) {
                     (c, then)

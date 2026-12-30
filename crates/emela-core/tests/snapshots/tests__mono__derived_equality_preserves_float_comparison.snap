@@ -1,0 +1,11 @@
+---
+source: crates/emela-core/tests/mono.rs
+expression: "parts(&m, &[\"Sample: Eq.\"])"
+---
+fn Sample: Eq.eq(self%0: Sample, other%1: Sample) -> Bool {
+  match self%0 {
+    Sample.Sample(key: x%2, value: x%3) -> match other%1 {
+      Sample.Sample(key: y%4, value: y%5) -> (Key: Eq.eq(x%2, y%4) &&[Bool] (x%3 ==[Float] y%5))
+    }
+  }
+}

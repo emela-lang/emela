@@ -2866,3 +2866,6 @@ fn ty_occurs_outside_caps(ty: &Ty, v: RowVar) -> bool {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

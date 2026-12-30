@@ -874,14 +874,14 @@ Functions on sequences. A sequence is a function that takes a capability of Yiel
 |---|---|---|---|
 | `from_list` | `from_list[A](xs: List[A]) -> Seq[A, {}, {}]` | Emela | Yields the elements of `xs` in order |
 | `map` | `map[A, B, E, R](seq: Seq[A, E, R], f: fn(A) -> B fails {} uses {}) -> Seq[B, E, R]` | Emela | Yields `f(x)` for each element |
-| `filter` | `filter[A, E, R](seq: Seq[A, E, R], keep: fn(A) -> Bool fails {} uses {}) -> Seq[A, E, R]` | Emela | Yields the elements for which `keep` is True |
+| `filter` | `filter[A, E, R](seq: Seq[A, E, R], f: fn(A) -> Bool fails {} uses {}) -> Seq[A, E, R]` | Emela | Yields the elements for which `f` is True |
 | `take` | `take[A, E, R](seq: Seq[A, E, R], n: Int) -> Seq[A, E, R]` | Emela | Yields the first `n` elements, and then closes `seq`. When `n` is 0 or less, yields nothing and does not start `seq` |
-| `scan` | `scan[A, S, E, R](seq: Seq[A, E, R], init: S, f: fn(S, A) -> S fails {} uses {}) -> Seq[(S, A), E, R]` | Emela | Yields the accumulated value after each element, with the element (`(f(acc, x), x)`) |
+| `scan` | `scan[A, S, E, R](seq: Seq[A, E, R], from: S, f: fn(S, A) -> S fails {} uses {}) -> Seq[(S, A), E, R]` | Emela | Yields the accumulated value after each element, with the element (`(f(acc, x), x)`) |
 | `to_list` | `to_list[A, E, R](seq: Seq[A, E, R]) -> List[A] fails E uses { R }` | Emela | The elements in order |
-| `find` | `find[A, E, R](seq: Seq[A, E, R], matches: fn(A) -> Bool) -> Option[A] fails E uses { R }` | Emela | The first element for which `matches` is True. Closes `seq` there |
-| `fold` | `fold[A, S, E, R](seq: Seq[A, E, R], init: S, f: fn(S, A) -> S) -> S fails E uses { R }` | Emela | Folds from the front |
+| `find` | `find[A, E, R](seq: Seq[A, E, R], f: fn(A) -> Bool fails {} uses {}) -> Option[A] fails E uses { R }` | Emela | The first element for which `f` is True. Closes `seq` there |
+| `fold` | `fold[A, S, E, R](seq: Seq[A, E, R], from: S, f: fn(S, A) -> S fails {} uses {}) -> S fails E uses { R }` | Emela | Folds from the front |
 
-- The functions passed as `f`, `keep` and `matches` are pure. A transformation that uses effects is written as a `for` that yields.
+- The functions passed as `f` are pure. A transformation or a fold that uses effects is written with a `for` or with `next` of a generator (`[api.std.generator]`).
 
 ### Std.Http (`std/http.emel`, `std/http.mjs`) `[api.std.http]`
 
@@ -900,7 +900,7 @@ The client effect, its errors, and the entry adapter for HTTP services. Requests
 | `TestHttp` | `handler TestHttp: Http` | The state is `State[TestServer]`. Appends the request to `sent` and resumes immediately with the response from `respond`. `None` means ConnectionFailed |
 | `Incoming` | `@external type Incoming` | The request as the host handed it over. Used only when writing an export by hand |
 | `Outgoing` | `@external type Outgoing` | The response for the host to send |
-| `serve` | `serve[E, F](app: fn(Request) -> Response fails E uses { Spawn[F, { Async }], Async, ProcessHost }, incoming: Incoming) -> Outgoing uses { Async, ProcessHost }` | An entry adapter (`[ext.entry]`). `@entry(Http.serve)` makes the fn the entry of an HTTP service (`[lib.http-service]`) |
+| `serve` | `serve[E, F](app: fn(Request) -> Response fails E uses { Spawn[F, { Async, ProcessHost }], Async, ProcessHost }, incoming: Incoming) -> Outgoing uses { Async, ProcessHost }` | An entry adapter (`[ext.entry]`). `@entry(Http.serve)` makes the fn the entry of an HTTP service (`[lib.http-service]`) |
 
 - `request`, `add_header`, `header`, `headers`, `encode_query`, `require_ok`, and `response` remain for one minor version with `@deprecated`, pointing to their new places (`Request.new`, `Request.add_header`, `Response.header`, `Response.header_values`, `Request.encode_query`, `Response.require_ok`, `Response.new`).
 - The message of ConnectionFailed is the text of the host's exception. If cause information is available, the cause's code and text, joined by a space, are appended after `: ` (`fetch failed: ECONNREFUSED connect ECONNREFUSED 127.0.0.1:1234`). The text depends on the host.
@@ -1006,7 +1006,7 @@ pub fn read_exact(conn: Connection, n: Int) -> Bytes fails ConnectionClosed | Tc
 - There is no timeout. Write it with `Task.timeout` (`[task.combinators]`). When a fiber waiting in `connect`, `read`, `write` or `upgrade_tls` is interrupted, the wait is abandoned (`[ext.call]`, `[ext.c-host]`). The connection stays open.
 - The release of `SystemTcp` closes the connections it opened that are still open. A connection can be used only inside the with of the handler that opened it. Passing a connection to an operation, `close` included, after that with has ended, or passing it to another handler than the one that opened it, is a defect (``a connection was used outside the with of the handler that opened it``).
 - Two concurrent `read`s on the same connection, or two concurrent `write`s, are a defect (``two reads of a connection ran at once``, ``two writes of a connection ran at once``). A `read` and a `write` on the same connection MAY run concurrently.
-- Tcp is not Immediate (`[type.effect-bound]`).
+- The operations of Tcp are `suspend fn`, so Tcp is not Immediate, and an effect set that contains it cannot be given to a type parameter `R: Immediate` (E4302, `[type.effect-bound]`).
 - `SystemTcp` requires the host kind ProcessHost (`[effect.host-kind]`): a page of a web browser has no TCP. It uses `node:net` and `node:tls` on JS. On native it resolves names with `getaddrinfo` on another thread and waits on non-blocking sockets with `em_on_readable` and `em_on_writable` (`[ext.c-host]`). On WASM it uses `wasi:sockets@0.3.0`, and performs TLS inside the component (`[target.wasm.external]`). `upgrade_tls` has no native implementation yet, and calling it on native is a compile error (E5001).
 
 impl (`[trait.derive]`): Every error has `derive Show` (their contents are shown when they reach main or a test; `[dyn.error]`).
@@ -1084,7 +1084,7 @@ pub fn run_success(request: Request) -> Output
 - When the fiber waiting in `run` is interrupted, the program is stopped, and the interruption goes on after that (`[task.interrupt]`). There is no timeout: write it with `Task.timeout` (`[task.combinators]`). Several `run`s MAY wait at the same time.
 - When SIGINT, SIGTERM or SIGHUP ends this process, every program that `SystemCommand` is running is stopped first, and then the process ends by that signal. No fiber of this program runs in between. A signal that the process ignores stops nothing.
 - In that case, and when the launch ends while a program is being stopped, `SystemCommand` MAY stop waiting for the program an implementation-defined time after it has sent SIGKILL. When the fiber waiting in `run` is interrupted, it MUST NOT: the interruption goes on only after all of the program has ended.
-- Command is not Immediate (`[type.effect-bound]`).
+- The operation of Command is a `suspend fn`, so Command is not Immediate, and an effect set that contains it cannot be given to a type parameter `R: Immediate` (E4302, `[type.effect-bound]`).
 - `SystemCommand` requires the host kind ProcessHost (`[effect.host-kind]`). It is not available on WASM (`[target.wasm.external]`). On Windows, and on a JS host without `node:child_process`, its `run` fails with CommandFailure without starting anything (above).
 - `SystemCommand` has no state. Its init and release call no external function, so a `with` that names it, or `Process`, reaches no external function of it until `run` is called (`[ext.decl]`).
 - The `run` of `TestCommand` appends the request to the end of `received` and then calls `respond` with the request and the length of `received` before the append. It resumes at once: with `output` for `Ran`, and with ProgramNotFound, OutputTooLarge (with the `max_output` of the request as `limit`) or CommandFailure (with `message`) for `NotFound`, `TooLarge` and `CannotStart`. The `program` of each error is that of the request. When `respond` returns None, it is a defect (``TestCommand has no answer for `<command>` ``), where `<command>` is the program followed by the arguments, each word written as in the line ``running `<command>` `` of `[cmd.build]`. It does not check the request for the cases of the table above: only `respond` decides the result. It behaves the same on every platform, Windows included.

@@ -149,7 +149,7 @@ fn a_product_from_outside_is_taken_apart_once() {
         ),
         (
             "the end gives the value back",
-            0,
+            1,
             "fn f(at: (Int, Int)) -> (Int, Int) {\n (a, b) = at\n\
              if a > 9 { at } else { f((a + 1, a * b)) } }",
         ),

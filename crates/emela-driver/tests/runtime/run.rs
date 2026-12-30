@@ -344,6 +344,7 @@ fn bundled_files_are_written_next_to_the_output() {
                     name: "now".into(),
                 },
             }],
+            pure: false,
         },
     );
     let main = m.declare("main", true);

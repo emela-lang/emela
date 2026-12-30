@@ -777,3 +777,51 @@ fn an_environment_used_beyond_its_reads_keeps_the_record() {
     assert_eq!(stats.sra_closure_deopts, 1);
     assert_eq!(dump(&fx.m), before);
 }
+
+/// The direct call can be specialized only if every use of the record
+/// can be rewritten. An indirect call still needs the closure itself.
+#[test]
+fn direct_and_indirect_calls_of_one_closure_keep_the_record() {
+    let mut fx = Fixture::new();
+    let target = fx.target("g", vec![TypeId::INT]);
+    let mut b = FnBuilder::new(&fx.m.core, "run");
+    b.set_ret(TypeId::INT);
+    let a = b.param("a", TypeId::INT);
+    let x = b.param("x", TypeId::INT);
+    let record = b.assign(
+        "record",
+        fx.ty,
+        Value::MakeClosure {
+            function: target,
+            captures: vec![a],
+        },
+    );
+    let first = b.assign(
+        "first",
+        TypeId::INT,
+        Value::Call {
+            callee: Callee::Direct(target),
+            args: vec![record.into(), x.into()],
+            suspends: false,
+            on_fail: None,
+        },
+    );
+    let second = b.assign(
+        "second",
+        TypeId::INT,
+        Value::Call {
+            callee: Callee::Indirect(record),
+            args: vec![first.into()],
+            suspends: false,
+            on_fail: None,
+        },
+    );
+    b.term(Term::Return(Some(second.into())));
+    let caller = fx.m.add(b.finish());
+    stage(&mut fx.m);
+    let stats = opt::run_mid_with(&mut fx.m, only_sra());
+    assert_eq!(stats.sra_closures, 0);
+    check(&fx.m);
+    let body = text(&fx.m, caller);
+    assert!(body.contains("make_closure"), "{body}");
+}

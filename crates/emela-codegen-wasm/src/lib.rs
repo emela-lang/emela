@@ -97,8 +97,11 @@ pub struct WasmOptions {
     /// E2 step 2: store an array element that is an all-scalar record or tuple inline (one
     /// 8-byte slot per scalar leaf) instead of a reference to a separately allocated box.
     ///
-    /// Off by default. It changes the array descriptor's element stride and the array runtime,
-    /// but not the IR: an element is still represented as a reference. Construction (`from_list`,
+    /// Off by default. The eligibility and flattened element layout come from the shared
+    /// `emela_lir::ArrayElementForm`; the descriptor's stride and element box descriptor use the
+    /// same layout as the C runtime contract. Nested all-scalar records expand in place when
+    /// `values` is on (the by-value boxed form is the flat leaf span); with `values` off they stay
+    /// boxed because the boxed form stores nested fields as references. Construction (`from_list`,
     /// `fill`, `map_range`), `Array.set`, `slice`, `concat` and `copy` copy the element's slots and
     /// never allocate one box per element. Elements that contain a reference are rejected (there is
     /// no per-field drop map).
@@ -224,6 +227,10 @@ pub fn compile_with_wasm_options(
     lir_options: emela_lir::opt::Options,
     options: WasmOptions,
 ) -> Result<WasmOutput, Vec<WasmError>> {
+    // WASM keeps its own preparation instead of `emela_lir::prepare::prepare_with_check` because
+    // an HTTP service selects the `wasi:http` export root and `Run::Service`/`WasmOptions` are
+    // WASM-specific. The shared pieces (`emela_lir::from_core`, `to_heap_with_options`,
+    // `analysis::reach`) stay in `emela_lir`.
     let service = matches!(entry, Entry::Main) && core.http_service;
     let roots: Vec<FnId> = match entry {
         // An HTTP service starts from the fn `@entry(Http.serve)` made: its `wasm` export is

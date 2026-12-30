@@ -16,6 +16,8 @@ use proptest::prelude::*;
 
 const WIDTHS: &[usize] = &[100, 80, 60, 40, 30, 20, 10, 1];
 
+mod boundaries;
+
 fn inputs() -> Vec<(String, String)> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("test_data");
     let mut inputs: Vec<_> = std::fs::read_dir(&dir)

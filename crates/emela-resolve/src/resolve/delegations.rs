@@ -117,3 +117,31 @@ fn declared_params(program: &Program, item: Option<&Item>, def: DefId) -> Option
     let name = |p: &Param| program.locals[p.local].name.clone();
     Some(sig.params.iter().map(name).collect())
 }
+
+/// Before signatures are lowered, `Show.show` is known from the Prelude.
+/// An effect operation with the same name has no fallback signature.
+#[test]
+fn a_missing_operation_signature_does_not_borrow_a_prelude_parameter() {
+    use crate::{MemoryFs, NoBuiltins, collect_modules};
+    use std::path::Path;
+
+    let fs = MemoryFs::new(["src/main.emel"]);
+    let (modules, errors) = collect_modules(&fs, Path::new("src"), false);
+    assert!(errors.is_empty());
+    let main = modules.iter().next().unwrap().0;
+    let mut resolver = Resolver::new(&modules, &NoBuiltins);
+    resolver.add_module(main);
+    let file = emela_syntax::parse("effect Screen { fn show(value: Int) -> () }\n");
+    resolver.collect(main, &file.tree());
+    let program = &resolver.program;
+    let params = |kind| {
+        let (id, _) = program
+            .defs
+            .iter()
+            .find(|(_, d)| d.kind == kind && d.name == "show")
+            .unwrap();
+        declared_params(program, program.item(id), id)
+    };
+    assert_eq!(params(DefKind::TraitFn).unwrap(), ["self"]);
+    assert_eq!(params(DefKind::Op), None);
+}

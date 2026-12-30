@@ -449,7 +449,10 @@ fn an_external_call_is_conservative_but_cannot_fail() {
         host,
         vec![],
         TypeId::UNIT,
-        emela_core::External { bindings: vec![] },
+        emela_core::External {
+            bindings: vec![],
+            pure: false,
+        },
     );
     let caller = m.declare("caller", false);
     m.define(

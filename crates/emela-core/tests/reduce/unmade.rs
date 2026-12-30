@@ -84,6 +84,25 @@ fn an_arm_for_a_constructor_that_nothing_applies_goes() {
     assert!(!has(&m, "10003"));
 }
 
+/// A non-returning right operand does not make the continuation unreachable.
+/// Both operators can skip that operand and deliver a boolean.
+#[test]
+fn short_circuiting_keeps_the_continuation() {
+    let (m, _) = lower(
+        "",
+        "\
+    host <- Host
+    n = host.wait()
+    dbg(n >= 0 || panic(\"negative\"))
+    dbg(n == 1 && panic(\"one\"))
+    dbg(n * 10001)",
+    );
+    assert!(m.scheduler.is_some());
+    assert!(has(&m, "negative"));
+    assert!(has(&m, "\"one\""));
+    assert!(has(&m, "10001"));
+}
+
 /// The same program without a wait has no scheduler, and the pass does not run.
 #[test]
 fn a_program_that_does_not_wait_stays() {

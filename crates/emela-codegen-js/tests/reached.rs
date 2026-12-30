@@ -111,6 +111,7 @@ fn an_external_function_keeps_its_import() {
                     name: "ping".into(),
                 },
             }],
+            pure: false,
         },
     );
     function(&mut m, "main", true, TypeId::UNIT, unit());
