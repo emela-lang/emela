@@ -1376,7 +1376,8 @@ impl BodyInfer<'_> {
                     self.report_local_fn_effects(*local, &missing)
                 }
                 // Lambda types' E and R, handler dependencies and the E and R of references
-                // within the group are set variables, so these always hold.
+                // within the group are set variables, so these always hold. `InnerSets` has
+                // become `Coerce` above.
                 (
                     Origin::Lambda
                     | Origin::HandlerPart

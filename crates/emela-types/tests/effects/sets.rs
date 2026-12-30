@@ -1007,6 +1007,59 @@ fn single() -> Int {
     ));
 }
 
+/// An effect that two set parameters can take goes into the one that has it already (`[type.rules]`).
+/// Whether the effect of `puts` is the same one depends on the set inside it, which is solved with
+/// the others of the group. In the second program, the group has a set inside itself too.
+#[test]
+fn sets_inside_effects_for_one_of_several_parameters_in_a_group() {
+    let src = |next: &str| {
+        format!(
+            r#"{FUNCTION_STATE}
+effect Cell[A] {{
+  fn hold(value: A) -> ()
+}}
+
+fn split[A, B](
+  f: fn() -> () uses {{ A, B }},
+  g: fn() -> () uses {{ B }},
+  h: fn() -> () fails {{}} uses {{ A }},
+) -> () uses {{ Cell[fn() -> () uses {{ A }}] }} {{
+  _ = (f, g)
+  c <- Cell[fn() -> () uses {{ A }}]
+  c.hold(h)
+}}
+
+fn kept() -> () uses {{ State[fn() -> Int uses {{ Clock }}] }} {{ put(read) }}
+
+fn splits[T](x: T) -> Int {{
+  split(kept, || puts(x), || ())
+  0
+}}
+
+fn puts[T](x: T) -> () {{ put(|| ticks(x)) }}
+
+fn ticks[T](x: T) -> Int {{ reads(x) }}
+
+fn reads[T](x: T) -> Int {{
+  _ = || {next}(x)
+  read()
+}}
+"#
+        )
+    };
+    insta::assert_snapshot!(render_effects(&src("splits")));
+
+    let again = r#"
+fn again[T](x: T) -> Int {
+  put(|| again_too(x))
+  splits(x)
+}
+
+fn again_too[T](x: T) -> Int { again(x) }
+"#;
+    insta::assert_snapshot!(render_effects(&(src("again") + again)));
+}
+
 /// The sets of a group inside one another, 30 levels.
 #[test]
 fn sets_inside_many_sets_of_a_group() {

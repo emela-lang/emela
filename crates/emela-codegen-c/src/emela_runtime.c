@@ -2154,7 +2154,7 @@ void em_released(em_ref d, em_ref name) {
 }
 
 /* The with ends with what the scheduler says. A program without one has no exhaustions: the first
- * defect stays the result, and the later one becomes a note on it (14.4). */
+ * defect stays the result, and the later one becomes a note on it (`[dyn.defect]`). */
 static void em_release_ended(em_ref d, em_ref name) {
   em_ref failure = em_defect;
   em_defect = NULL;

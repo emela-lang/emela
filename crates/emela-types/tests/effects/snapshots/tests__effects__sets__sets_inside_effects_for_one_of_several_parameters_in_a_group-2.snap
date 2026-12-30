@@ -1,0 +1,47 @@
+---
+source: crates/emela-types/tests/effects/sets.rs
+expression: "render_effects(&(src(\"again\") + again))"
+---
+read: fn() -> Int uses { Clock }
+put: ∀ A. fn(A) -> () uses { State[A] }
+split: ∀ A, B, E(f), E(g). fn(fn() -> () fails E(f) uses { A, B }, fn() -> () fails E(g) uses { B }, fn() -> () fails {} uses { A }) -> () fails E(f) | E(g) uses { Cell[fn() -> () uses { A }] }
+kept: fn() -> () uses { State[fn() -> Int uses { Clock }] }
+splits: ∀ T. fn(T) -> Int uses { Cell[fn() -> () uses { State[fn() -> Int uses { Clock }] }] }
+puts: ∀ T. fn(T) -> () uses { State[fn() -> Int uses { Clock }] }
+ticks: ∀ T. fn(T) -> Int uses { Clock }
+reads: ∀ T. fn(T) -> Int uses { Clock }
+again: ∀ T. fn(T) -> Int uses { Cell[fn() -> () uses { State[fn() -> Int uses { Clock }] }], State[fn() -> Int uses { Cell[fn() -> () uses { State[fn() -> Int uses { Clock }] }] }] }
+again_too: ∀ T. fn(T) -> Int uses { Cell[fn() -> () uses { State[fn() -> Int uses { Clock }] }] }
+`put(|| again_too(x))` infinite type: the set occurs in `{ Cell[fn() -> () uses { State[fn() -> Int uses { Clock }] }], State[fn() -> Int uses { ?e44 }] }`
+--- R
+{   clock <- Clock   clock.now() }: Clock
+clock.now(): Clock
+clock.now: Clock
+clock: Clock
+{   st <- State[A]   st.set(value) }: State['0]
+st.set(value): State['0]
+st.set: State['0]
+st: State['0]
+{   _ = (f, g)   c <- Cell[fn() -> () uses { A }]   c.hold(h) }: Cell[fn() -> () uses { '0 }]
+c.hold(h): Cell[fn() -> () uses { '0 }]
+c.hold: Cell[fn() -> () uses { '0 }]
+c: Cell[fn() -> () uses { '0 }]
+{ put(read) }: State[fn() -> Int uses { Clock }]
+put(read): State[fn() -> Int uses { Clock }]
+{   split(kept, || puts(x), || ())   0 }: Cell[fn() -> () uses { State[fn() -> Int uses { Clock }] }]
+split(kept, || puts(x), || ()): Cell[fn() -> () uses { State[fn() -> Int uses { Clock }] }]
+puts(x): State[fn() -> Int uses { Clock }]
+{ put(|| ticks(x)) }: State[fn() -> Int uses { Clock }]
+put(|| ticks(x)): State[fn() -> Int uses { Clock }]
+ticks(x): Clock
+{ reads(x) }: Clock
+reads(x): Clock
+{   _ = || again(x)   read() }: Clock
+again(x): Cell[fn() -> () uses { State[fn() -> Int uses { Clock }] }]
+read(): Clock
+{   put(|| again_too(x))   splits(x) }: { Cell[fn() -> () uses { State[fn() -> Int uses { Clock }] }], State[fn() -> Int uses { Cell[fn() -> () uses { State[fn() -> Int uses { Clock }] }] }] }
+put(|| again_too(x)): State[fn() -> Int uses { Cell[fn() -> () uses { State[fn() -> Int uses { Clock }] }] }]
+again_too(x): Cell[fn() -> () uses { State[fn() -> Int uses { Clock }] }]
+splits(x): Cell[fn() -> () uses { State[fn() -> Int uses { Clock }] }]
+{ again(x) }: Cell[fn() -> () uses { State[fn() -> Int uses { Clock }] }]
+again(x): Cell[fn() -> () uses { State[fn() -> Int uses { Clock }] }]
