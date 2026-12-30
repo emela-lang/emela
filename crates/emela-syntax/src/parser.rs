@@ -264,6 +264,50 @@ impl<'t> Parser<'t> {
         self.at(SUSPEND_KW) && self.nth_at_contextual_kw(1, "dyn") && self.nth(2) == HANDLER_KW
     }
 
+    /// At a `handler` that is a `dyn handler` without its `dyn`: `->` is before its effects, and it
+    /// has a fails clause or a `provide { ... }` in its body, which no top-level `handler`
+    /// has (`[grammar.decl]`). A `provide` in the implementation of a `dyn handler` member is not its
+    /// own. `->` alone stands in place of `:`.
+    pub(crate) fn at_handler_without_dyn(&self) -> bool {
+        let is_word = |n: usize, word: &str| {
+            let token = self.tokens.get(self.pos + n);
+            token.is_some_and(|t| matches!(t.kind, LOWER_NAME | PROVIDE_KW) && t.text == word)
+        };
+        if self.peek(0) != HANDLER_KW {
+            return false;
+        }
+        let mut n = 1;
+        let mut arrow = false;
+        let mut depth = 0usize;
+        loop {
+            match self.peek(n) {
+                L_PAREN | L_BRACK => depth += 1,
+                R_PAREN | R_BRACK => depth = depth.saturating_sub(1),
+                NEWLINE | EOF => return false,
+                THIN_ARROW if depth == 0 => arrow = true,
+                LOWER_NAME if arrow && is_word(n, "fails") => return true,
+                L_BRACE if depth == 0 => break,
+                _ => {}
+            }
+            n += 1;
+        }
+        if !arrow {
+            return false;
+        }
+        loop {
+            match self.peek(n) {
+                L_BRACE => depth += 1,
+                R_BRACE if depth <= 1 => return false,
+                R_BRACE => depth -= 1,
+                EOF => return false,
+                HANDLER_KW if is_word(n - 1, "dyn") => return false,
+                _ if is_word(n, "provide") && self.peek(n + 1) == L_BRACE => return true,
+                _ => {}
+            }
+            n += 1;
+        }
+    }
+
     /// The indentation of the current token's line.
     pub(crate) fn line_indent(&self) -> usize {
         self.tokens.get(self.pos).map_or(0, |t| t.line_indent)
@@ -335,14 +379,16 @@ impl<'t> Parser<'t> {
         });
     }
 
+    /// Reports a missing token (E1101) with `help`.
+    pub(crate) fn error_with_help(&mut self, message: impl Into<String>, help: &'static str) {
+        self.error(DiagnosticCode::ExpectedToken, message);
+        self.events.push(Event::Help(help));
+    }
+
     /// Reports the token here, which stands in place of `kind`, with `help`, and wraps it in ERROR,
     /// so that what follows `kind` can still be read.
     pub(crate) fn replace(&mut self, kind: SyntaxKind, help: &'static str) {
-        self.error(
-            DiagnosticCode::ExpectedToken,
-            format!("expected {}", kind.describe()),
-        );
-        self.events.push(Event::Help(help));
+        self.error_with_help(format!("expected {}", kind.describe()), help);
         let m = self.start();
         self.bump();
         m.complete(self, SyntaxKind::ERROR);

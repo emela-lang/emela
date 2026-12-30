@@ -857,6 +857,69 @@ fn g() -> Int { with r = HBx(1) { r.read() } }
     );
 }
 
+/// A `handler` with `->` and a `provide` or `fails` lacks its `dyn`: one E1101, and it is read and
+/// opened as a `dyn handler`. With neither, the `->` stands in place of `:`.
+#[test]
+fn handler_without_dyn() {
+    check(
+        r#"handler HAx() -> Reader { provide { fn read() { 1 } } }
+pub handler HBx[A](value: A, f: fn(A) -> Int) -> Reader fails Boom {
+  n = f(value)
+  if n == 0 { fail Boom }
+  with log = Logger { provide { fn read() { n } } }
+}
+handler HCx() -> Reader fails Boom { fail Boom }
+handler HDx() -> Files {
+  dyn handler Open(path) { provide { fn read() { 1 } } }
+  handler Fixed { fn read() { 1 } }
+}
+fn f() -> Int { with r = HAx() { r.read() } }
+fn g() -> Int fails Boom uses { Logger } { with r = HBx(1, |n| n) { r.read() } }
+"#,
+        r#"
+1:1 error[E1101]: expected `dyn` before `handler`
+= help: write `dyn handler`, which has `->` before its effects
+2:5 error[E1101]: expected `dyn` before `handler`
+= help: write `dyn handler`, which has `->` before its effects
+7:1 error[E1101]: expected `dyn` before `handler`
+= help: write `dyn handler`, which has `->` before its effects
+8:15 error[E1101]: expected `:`
+= help: write `:` instead of `->`; only a `dyn handler` is written with `->`
+"#,
+    );
+}
+
+/// The implementation of a handler member has no effects and no `fails` (`[effect.dyn-handler]`):
+/// repeating those of the declaration is one E1101, and the implementation is still read.
+#[test]
+fn effects_of_a_member_implementation() {
+    let body = "{ provide { fn read() { 1 } } }";
+    for (written, column) in [
+        ("-> Reader", 28),
+        (": Reader", 27),
+        ("-> Reader fails Boom", 28),
+        ("fails Boom", 28),
+    ] {
+        let space = if written.starts_with(':') { "" } else { " " };
+        check(
+            &format!(
+                "dyn handler HAx() -> Files {{\n  provide {{\n    handler Fixed {{ fn read() {{ 1 }} }}\n    dyn handler Open(path){space}{written} {body}\n  }}\n}}\n"
+            ),
+            &format!(
+                "4:{column} error[E1101]: expected `{{`\n= help: leave out the effects and `fails` here; the declaration of the member has them"
+            ),
+        );
+    }
+    for written in [": Reader", " -> Reader"] {
+        check(
+            &format!(
+                "dyn handler HAx() -> Files {{\n  provide {{\n    dyn handler Open(path) {body}\n    handler Fixed{written} {{ fn read() {{ 1 }} }}\n  }}\n}}\n"
+            ),
+            "4:5 error[E1101]: write `handler M { ... }` or `dyn handler M(...) { ... }` here",
+        );
+    }
+}
+
 /// E4303: a member that is not `suspend` cannot wait in its setup or its `release`.
 #[test]
 fn waiting_members() {
