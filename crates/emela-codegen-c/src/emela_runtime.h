@@ -231,6 +231,18 @@ static inline void em_cell_free(em_ref o, size_t nslots) {
   em_free_block(o);
 }
 
+/* All of it for a cell with many references of which one is moved: the reference to `o` becomes a
+ * reference to what `slot` holds. `em_free` finds the slot empty and releases the others. */
+static inline void em_unpack(em_ref o, uint32_t slot) {
+  if (em_unique(o)) {
+    o->slots[slot].p = NULL;
+    em_free(o);
+  } else {
+    em_dup(o->slots[slot].p);
+    em_drop_shared(o);
+  }
+}
+
 /* Gives back a cell that nothing was written into, if there is one (NULL otherwise). */
 static inline void em_cell_drop(em_ref cell, size_t nslots) {
   if (cell != NULL) em_cell_free(cell, nslots);
@@ -383,10 +395,11 @@ int32_t em_str_cmp(em_ref a, em_ref b);
 int32_t em_string_length(em_ref s);
 int32_t em_string_byte_size(em_ref s);
 em_ref em_string_append(em_ref a, em_ref b);
-em_ref em_string_append_owned(em_ref a, em_ref b);
 /* The parts joined in order in one allocation (at least two): each part is borrowed and the result
  * is owned. At most one non-empty part returns a reference to that part, as `em_string_append`. */
 em_ref em_string_concat(const em_ref *parts, size_t n);
+/* The same, but the first part is consumed: it grows in place when nothing else holds it. */
+em_ref em_string_concat_owned(const em_ref *parts, size_t n);
 int32_t em_string_contains(em_ref s, em_ref sub);
 int32_t em_string_starts_with(em_ref s, em_ref prefix);
 int32_t em_string_ends_with(em_ref s, em_ref suffix);
@@ -688,6 +701,7 @@ em_ref em_kernel_capture(em_ref f, int32_t repr);
 em_ref em_kernel_interruption(void);
 int32_t em_kernel_is_interruption(em_ref c);
 void em_kernel_add_note(em_ref c, em_ref note);
+em_ref em_kernel_copy(em_ref c);
 em_ref em_kernel_marks(em_ref c, em_ref make);
 void em_kernel_when_done(em_ref call, em_ref done);
 void em_kernel_cancel(em_ref call);

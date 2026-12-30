@@ -656,6 +656,75 @@ fn main() {
     );
 }
 
+/// A cause with a note is raised many times (`[task.cause]`), and nothing of that is kept.
+#[test]
+fn raising_a_noted_failure_again_keeps_nothing() {
+    let Some(_) = wasmtime() else { return };
+    let bytes = compile_checked(
+        r#"
+import Std.Cause
+import Std.Exit
+import Std.Exit.{Exit, Failure, Success}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Tasks}
+
+error Boom(id: Int, tags: List[String]) derive Show
+
+effect Mark {
+  fn mark() -> ()
+}
+
+handler Bad: Mark {
+  fn mark() { () }
+  release { panic("release") }
+}
+
+fn again[A, E](exit: Exit[A, E]) -> A fails E {
+  exit match {
+    Success(value) -> value
+    Failure(cause) -> Cause.raise(cause)
+  }
+}
+
+fn repeat(n: Int, exit: Exit[(), Boom]) -> () {
+  if n > 0 {
+    again(exit) escape { Boom(_, _) -> () }
+    repeat(n - 1, exit)
+  } else {
+    ()
+  }
+}
+
+fn main() {
+  with never = Queue[Int](capacity: 1) {
+    noted = Exit.attempt(|| {
+      with tasks = Tasks() {
+        tasks.start(|| with Bad() { never.take() escape { QueueClosed -> 0 } })
+        tasks.start(|| fail Boom(id: 1, tags: ["t"])).join()
+      }
+    })
+    repeat(12000, noted)
+    noted match {
+      Success(_)     -> dbg("Success")
+      Failure(cause) -> dbg(Cause.to_string(cause))
+    }
+    ()
+  }
+}
+"#,
+    );
+    let run = run_bytes_with_command(&out_dir("memory-raise-again"), &bytes, |command| {
+        command.arg("-W").arg("max-memory-size=524288");
+    });
+    assert_eq!(
+        (run.code, run.stderr.as_str()),
+        (
+            0,
+            "\"error: Boom(id: 1, tags: [\\\"t\\\"])\\nnote: another task also failed: defect: release\"\n"
+        )
+    );
+}
+
 #[test]
 fn exit_attempt_does_not_catch_an_allocation_failure() {
     let Some(_) = wasmtime() else { return };
@@ -1174,19 +1243,20 @@ fn main() {
 }
 
 #[test]
-fn growing_string_append_coalesces_freed_blocks() {
-    // Appending 1 KiB 50 times produces a 50 KiB string, while the cumulative allocations exceed
+fn growing_string_prepend_coalesces_freed_blocks() {
+    // Prepending 1 KiB 50 times produces a 50 KiB string, while the cumulative allocations exceed
     // 1.2 MiB (> LIMIT). Without coalescing in `G_FREE`, freed blocks > 256 B are never reused and
-    // linear memory grows quadratically into OOM.
+    // linear memory grows quadratically into OOM. The accumulator is the second argument, which an
+    // append never grows in place.
     run_limited(
-        "memory-growing-string-append",
+        "memory-growing-string-prepend",
         r#"
 fn make_chunk(s: String, n: Int) -> String {
   if n <= 0 { s } else { make_chunk(String.append(s, s), n - 1) }
 }
 
 fn build(acc: String, chunk: String, n: Int) -> String {
-  if n <= 0 { acc } else { build(String.append(acc, chunk), chunk, n - 1) }
+  if n <= 0 { acc } else { build(String.append(chunk, acc), chunk, n - 1) }
 }
 
 fn main() {
@@ -1249,7 +1319,7 @@ fn main() {
 
 #[test]
 fn small_allocations_split_coalesced_free_blocks() {
-    // Each step grows a > 256 B string via the `str_append` intrinsic (which frees no small
+    // Each step prepends to a > 256 B string via the `str_append` intrinsic (which frees no small
     // objects into the size-class bins) and allocates a long-lived 32 B `Link` node. Once the
     // handful of small strings from `make_chunk` are drained, all bins stay empty so `Link` falls
     // through to `G_FREE`. Without splitting `G_FREE` blocks for small requests, each `Link` pins
@@ -1277,7 +1347,7 @@ fn build(acc: String, chunk: String, xs: Chain, n: Int) -> (String, Chain) {
   if n <= 0 {
     (acc, xs)
   } else {
-    next = String.append(acc, chunk)
+    next = String.append(chunk, acc)
     build(next, chunk, Link(n, xs), n - 1)
   }
 }

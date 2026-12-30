@@ -12,7 +12,7 @@
 //! U+FFFD (`[ext.exception]`), an unsigned integer received from the host is checked to be in the
 //! range of its type, and a Bytes received from the host is checked to be a `Uint8Array` and copied
 //! (`[target.js.value]`). The wrapper for an `@external suspend fn` is a generator that awaits the
-//! Promise the host returns, passing an AbortSignal as the last argument (`[ext.call]`).
+//! Promise the host returns, passing an AbortSignal as the last argument (`[target.js.abort]`).
 
 use std::collections::HashSet;
 
@@ -404,7 +404,7 @@ impl Emitter<'_> {
     }
 
     /// Calls the host function `callee` with `args` (converted JS expressions) and an AbortSignal
-    /// as the last argument (`[ext.call]`). The runtime aborts it when the waiting fiber is
+    /// as the last argument (`[target.js.abort]`). The runtime aborts it when the waiting fiber is
     /// interrupted.
     fn suspending_external(
         &mut self,

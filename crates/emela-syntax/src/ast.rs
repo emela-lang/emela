@@ -414,7 +414,9 @@ impl Expr {
             PATH_EXPR | UNDERSCORE_EXPR | UNIT_EXPR | PAREN_EXPR | TUPLE_EXPR | LIST_EXPR
             | REST_EXPR | FIELD_EXPR | PREFIX_EXPR | DIVERT_EXPR | REJOIN_EXPR | USE_EXPR
             | FAIL_EXPR | ASSERT_EXPR | MATCH_EXPR | WITH_EXPR | ESCAPE_EXPR | LAMBDA_EXPR
-            | LOOP_EXPR | FOR_EXPR | BREAK_EXPR => Expr::Other(node),
+            | LOOP_EXPR | FOR_EXPR | BREAK_EXPR | MARKUP_ELEMENT | MARKUP_FRAGMENT => {
+                Expr::Other(node)
+            }
             _ => return None,
         })
     }

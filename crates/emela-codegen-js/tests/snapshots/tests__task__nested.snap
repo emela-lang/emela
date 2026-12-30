@@ -60,11 +60,12 @@ function* main$gen0(c$0, n$1, s$2, ev$3) {
 }
 
 function* main$gen1(c$0, ev$4) {
+  let $y;
   const _$5 = log("init O");
   const h$6 = { name: (() => ("O")) };
   let $t0;
   try {
-    const _$7 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$0.sleep(300))));
+    const _$7 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), ($isGenerator($y = c$0.sleep(300)) ? yield* $y : $y));
     const _$8 = log("outer child done");
     return undefined;
   } catch ($e) {
@@ -96,12 +97,13 @@ function* main$gen2(c$0, n$1, ev$10) {
 }
 
 function* main$gen3(c$0, n$1, s2$11, ev$12) {
+  let $y;
   const _$15 = Rootstock_Scheduler_fork$any_fails(s2$11, ((ev$13) => main$gen4(c$0, ev$13)));
   const _$16 = log("init I");
   const h$17 = { name: (() => ("I")) };
   let $t2;
   try {
-    return (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(n$1.sleep(1))));
+    return (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), ($isGenerator($y = n$1.sleep(1)) ? yield* $y : $y));
   } catch ($e) {
     $t2 = $e;
     throw $e;
@@ -116,7 +118,8 @@ function* main$gen3(c$0, n$1, s2$11, ev$12) {
 }
 
 function* main$gen4(c$0, ev$13) {
-  const _$14 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$0.sleep(5))));
+  let $y;
+  const _$14 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), ($isGenerator($y = c$0.sleep(5)) ? yield* $y : $y));
   return new $Fail(Oops$Oops);
 }
 

@@ -354,6 +354,47 @@ fn main() -> () uses {{ Async }} {{
     );
 }
 
+/// `Cause.raise` raises a copy of the cause, about which the scheduler notes what it noted about the
+/// cause. In a program that cannot suspend nothing reads that, and the copy needs no scheduler.
+#[test]
+fn raising_a_cause_alone_needs_no_scheduler() {
+    let raise = "Exit.attempt(|| 10 / sum(3, 0)) match {
+      Success(n) -> n
+      Failure(cause) -> Cause.raise(cause)
+    }";
+    let imports = "import Std.Cause.{Cause}\nimport Std.Exit.{Exit, Failure, Success}";
+    let (m, _) = lower(&format!(
+        "{imports}
+fn main() {{ with Plus(2) {{ dbg({raise}) }} }}"
+    ));
+    assert!(m.scheduler.is_none());
+    assert_eq!(functions(&m, "Rootstock.Scheduler.renew").len(), 1);
+    assert!(functions(&m, "Rootstock.Scheduler.copy_marks").is_empty());
+    let [keep_marks] = functions(&m, "Rootstock.Scheduler.keep_marks")[..] else {
+        panic!("one function keep_marks");
+    };
+    assert!(matches!(keep_marks.body, Expr::Lit(Lit::Unit)));
+
+    // With something that waits, the copy gets the marks.
+    let (m, _) = lower(&format!(
+        "{imports}
+{WAITS}
+fn main() -> () uses {{ Async }} {{
+  with (SystemClock, Sleeps(1), Plus(2)) {{
+    dbg((use Slow).wait())
+    dbg({raise})
+  }}
+  ()
+}}"
+    ));
+    assert!(m.scheduler.is_some());
+    assert!(
+        functions(&m, "Rootstock.Scheduler.keep_marks")
+            .iter()
+            .all(|f| !matches!(f.body, Expr::Lit(_)))
+    );
+}
+
 /// A function value gets the whole table. The handlers in it that nothing looks up go, the one
 /// that the function looks up stays.
 #[test]

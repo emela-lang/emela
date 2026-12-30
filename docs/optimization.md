@@ -18,8 +18,9 @@ to observable behaviour. Optimisation never appears in `spec/` as a guarantee.
 
 ```text
 Core IR (target-neutral, before monomorphisation)
-  1 reductions      β ζ η ι δ, reuse of a matched value, constant folding,
-                    algebra
+  1 reductions      β ζ η ι δ, elimination of an escape, sinking of an
+                    allocation into the branch that reads it, reuse of a
+                    matched value, constant folding, algebra
   2 fusion          range / map / fold / filter over List and Array, Option
                     and Array.get or Bytes.get, strings
   3 loops           unswitching, removal of loop-invariant loop variables,
@@ -60,7 +61,8 @@ Lowering and code generation
   6 representation  string concat, value records (on by default in the
                     WASM backend since E1 step 6), unboxed arrays (opt-in,
                     E2), tagging, dead code and import pruning, switches,
-                    one C function for the copies whose C is the same
+                    one C function for the copies whose C is the same,
+                    one WASM function for those whose code is the same
 Runtime
   A fixed implementation of reference counting, allocation, strings and
   the scheduler. It is not an optimisation layer: no JIT, no runtime
@@ -158,6 +160,8 @@ interrupted and nothing reads the note, so both calls have a constant for an ans
 that only attempts has no scheduler either. The 13 such programs of the tests shrank by 62% to 92% on
 JS, by 56% to 98% in C and by 44% to 82% on WASM: the shortest went from 303 KB to 6 KB of C. For four
 of them the compiler executed 14% to 22% fewer instructions on C, and clang 57% to 85% fewer at `-O0`.
+`Cause.raise` calls a function of the scheduler too: it raises a copy of the cause, and notes about the
+copy what is noted about the cause. That call has a constant for an answer as well.
 
 ### Code for values that nothing makes
 
@@ -206,23 +210,62 @@ time. Work on a whole array, string or value (a copy, an `Array.repeat`, a compa
 its size, and a string counts by its length in the size of a value written back.
 
 This moves work from run time to compile time, which the non-goals above exclude for runtime
-profiling and JIT but not for evaluation at compile time. The fuel bounds the cost: 10^8 steps in
-a release build of the compiler (about two seconds at most), 10^6 in a debug build. A program
-whose result depends on its input, or whose closed work exceeds the fuel, runs as before.
+profiling and JIT but not for evaluation at compile time. The module budget is 10^8 steps in
+a release build of the compiler and 10^6 in a debug build. For `emela test` it is 10^5 steps in
+either build, shared by the test functions and their dependencies. Tests take no arguments,
+so even a large computation may be closed. The smaller budget leaves such work to the target
+while still folding inexpensive calls.
+
+### Failures that are handled where they are raised
+
+Three rules work together on a small check such as `Option.or_fail` with an `escape` around its call.
+δ copies the check into its caller, although it fails. If every failure in the target of the `escape`
+is then the last thing the target does, and its arm is known, `escape` puts the arm in the place of
+the failure and removes the `escape`. The error was an argument of the check, so the success path
+would still make it; `sink` moves it into the branch that fails.
+
+A guard such as `if bad { fail E }` with more after it has its failure in the value of a `let`. If only
+one branch of that value returns, `escape` moves what follows into it, which puts the failure last.
+It does so only where the `escape` then disappears: elsewhere the `let`s stay in one chain for the
+fusions. The `escape` stays if any other `let` value may fail, or if a `loop` or `with` in it may. After
+monomorphisation δ does not copy a function that fails, because the other two rules do not run
+again: with those copies, a derived decoder was about 5% slower on native.
+
+Speedup on loops of such calls (x86-64, gcc 14, wasmtime, Node 26):
+
+| | native | WASM | JS |
+|---|---|---|---|
+| `or_fail` with an `escape` around it | 1.8 | 2.0 | 1.8 |
+| a chain of small checks with one `escape` | 1.0 | 1.6 | 1.6 |
+| three `Dynamic.index` | 2.9 | 1.8 | 1.1 |
+| a derived decoder of a record | 1.0 | 1.1 | 1.0 |
+
+The output of the 285 programs measured shrinks by 0.1% on JS in total, and by less on WASM. A
+function that calls such checks many times in a row grows, by up to 34% on JS and 17% on WASM.
 
 ### Representation and runtime: linear growth
 
-- C: `String.append(a, b)` directly followed by the drop of `a` is emitted as
-  `em_string_append_owned`, which grows a uniquely owned `a` in place, geometrically. An
-  accumulator built by interpolation in a loop is linear instead of quadratic (200,000 appends:
-  0.61 s to 0.004 s).
+- C and WASM: a `String.append` or a `concat` (an interpolation or chained `String.append` of three
+  or more pieces) whose first piece is dropped in the run of drops directly after it, before any
+  drop that unpacks a value (`emela_lir::analysis::owned_append`), consumes that piece. A uniquely
+  owned String then grows in place, moving to a block of at least twice its length when it is full,
+  so a loop that adds to the end of an accumulator (`"#{acc}#{x}"`, `"#{acc},#{x}"`) is linear
+  instead of quadratic (200,000 three-piece appends: 36.7 s to 0.011 s on C and 8.7 s to 0.021 s on
+  WASM). An accumulator that is not the first piece (`"#{x},#{acc}"`), or that something else still
+  holds at each step, is copied every time.
 - JS: an array that a loop variable holds and the loop uses linearly (reads, then an `Array.set`
-  passed to the next iteration) is copied on the first `Array.set` of an evaluation of the loop and
-  written in place after (`linear_arrays` in `emela-codegen-js`). 100,000 writes: 18.9 s to 0.09 s.
+  passed to the next iteration, directly or through `let` and branches) is copied on the first
+  `Array.set` of an evaluation of the loop and written in place after (`linear_arrays` in
+  `emela-codegen-js`). 100,000 direct writes: 18.9 s to 0.09 s.
 - Both runtimes: the run queue (JS), the fibers of a run and the children of a scope (C), and the
   lines and values of `Semaphore` and `Queue` (both) take an element out in constant time while
   keeping the order. 100,000 tasks in one `Task.map`: 3.66 s to 0.027 s on C and 3.3 s to 0.4 s on
   JS; 300,000 values through a `Queue`: 6.05 s to 0.01 s on C and 6.24 s to 0.15 s on JS.
+- The scheduler (`Rootstock.Scheduler`): the fibers of a root and the tasks of a scope that have not
+  ended are a list, the last one first (`Fibers`). One that ended stays in it until most of them have
+  ended, and then all of those go, so a fiber starts and ends in constant time on average. No program
+  needs the code of a map for them. 100,000 tasks in one `Task.map` take 52% fewer instructions on C
+  than with a `Map` from the number of the fiber, and 19% fewer on JS.
 
 ### Arrays without lists, boxes or options
 
@@ -420,6 +463,14 @@ The test and the two ways after it cost code. The programs pinned in `bytes_stab
 to 1.7%, and the two that contain the scheduler by 4.9% and 5.1%. The C source of the five programs
 above grows by 1.7% to 6.3%.
 
+The C backend leaves the two ways to a function of the runtime (`em_unpack`) when one slot is moved
+out, no constructor gets the cell, and at least three references are to be released. Such cells are
+records with many fields, of which the scheduler of `lib/rootstock` has several. For a cell with
+fewer references (a list cell, `Some`), the code stays written out, where the C compiler sees the
+count of the cell. The C source of 461 programs of this repository shrinks by 5.3% in total, and
+none grows. Six programs of tasks, lists and maps execute between 0.2% fewer and 0.1% more
+instructions (arm64, clang -O2).
+
 ### A product that holds its fields
 
 A tuple or record holds a reference to each of its fields for as long as it remains live. While the
@@ -524,7 +575,7 @@ changing behaviour is not.
 | [`crates/emela-lir/src/opt/`](../crates/emela-lir/src/opt/) | The LIR passes: loops over arrays without the tests that are known to hold (`array_loops`), SRA of tuples and records, reads of a product moved before a field of it is consumed (`field_reads`), rc cleanup with the borrow elision, DCE, borrow inference and switch normalisation (E4), on by default. Switch normalisation writes the canonical case form the backends read: sorted and distinct keys, one case for the bodies that are the same sequence, and a direct block when every arm is that body. Drop specialisation is opt-in: with it on the M3 measurement grew the native binary by up to 7.5% and the C source by up to 3.7%, with no measured runtime gain. Reuse (`defer` and `reuse`, C4) is on by default. Closure devirtualisation (E5/PR-037) and closure SRA of a record's scalar captures (C5/PR-043, after E5) are on by default as of the default change recorded above; suspension frame pruning is reserved. |
 | [`crates/emela-lir/src/analysis/reach.rs`](../crates/emela-lir/src/analysis/reach.rs) | The target-independent reachability analysis: called and referenced functions, performed handler operations and reachable externals, on the Flow and Heap IR. `prune_functions` removes neither-called-nor-referenced functions behind `LirRules::prune` (off by default). Both backends read the same analysis for bodies and host imports. |
 | [`crates/emela-codegen-c/`](../crates/emela-codegen-c/) | The C backend: representation and layout; a canonical switch is one C `switch` with a label per key; the copies of a function whose C is the same are one C function (`merge.rs`). |
-| [`crates/emela-codegen-wasm/`](../crates/emela-codegen-wasm/) | The WASM backend: representation (records and tuples by value by default, array elements inline only with E2), dead code elimination, and the switch encoding (`br_table` or the chain of `if`s, chosen from the canonical keys). `WasmOptions::boxed()` restores the pre-E1-step-6 representation. |
+| [`crates/emela-codegen-wasm/`](../crates/emela-codegen-wasm/) | The WASM backend: representation (records and tuples by value by default, array elements inline only with E2), dead code elimination, and the switch encoding (`br_table` or the chain of `if`s, chosen from the canonical keys); the functions whose code is the same are one function (`emit/merge.rs`). `WasmOptions::boxed()` restores the pre-E1-step-6 representation. |
 | [`crates/emela-codegen-js/src/emit/reached.rs`](../crates/emela-codegen-js/src/emit/reached.rs) | What the JS output declares: the functions that the host and the runtime may call, what those reach, and the constructors and errors in their bodies. |
 
 A pass's rustdoc states the contract; the module rustdoc states the pipeline and the fixed

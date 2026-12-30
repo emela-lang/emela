@@ -36,7 +36,7 @@ use emela_resolve::hir::{DefId, DefModule, Item};
 
 use super::Lowerer;
 use crate::ir::{
-    Arm, Callee, CtorRef, EffectId, EnumId, Expr, FnType, Lit, Local, OpDef, Pat, Type, TypeId,
+    Arm, Callee, CtorRef, EffectId, Expr, FnType, Lit, Local, OpDef, Pat, Type, TypeId,
 };
 
 /// The name of the operation that returns the runtime object (`Lowerer::cell_op`). It cannot
@@ -72,10 +72,7 @@ impl Lowerer<'_> {
         let DefModule::Source(m) = data.module else {
             return None;
         };
-        match (
-            self.modules[m].name.to_string().as_str(),
-            data.name.as_str(),
-        ) {
+        match (self.module_names[m].as_str(), data.name.as_str()) {
             ("Std.Queue", "Queue") => Some("<queue>"),
             ("Std.Semaphore", "Semaphore") => Some("<semaphore>"),
             ("Std.Generator", "Generator") => Some("<generator>"),
@@ -162,22 +159,6 @@ impl Lowerer<'_> {
         })
     }
 
-    /// The definitions `name` of the bundled module `module`: a type and its constructor share one.
-    pub(super) fn bundled_defs(&self, module: &str, name: &str) -> impl Iterator<Item = DefId> {
-        self.hir.defs.iter().filter_map(move |(def, data)| {
-            let here = data.name == name
-                && matches!(&data.module, DefModule::Source(m)
-                    if self.modules[*m].name.to_string() == module);
-            here.then_some(def)
-        })
-    }
-
-    /// The type `name` of the bundled module `module`, with its enum.
-    pub(super) fn bundled_type(&self, module: &str, name: &str) -> Option<(DefId, EnumId)> {
-        self.bundled_defs(module, name)
-            .find_map(|def| Some((def, *self.enums.get(def)?)))
-    }
-
     /// A call of the function `name` of `Rootstock.Runtime`, whose type parameters are those of
     /// the runtime object of type `cell_ty`.
     pub(super) fn runtime_call(&mut self, name: &str, cell_ty: TypeId, args: Vec<Expr>) -> Expr {
@@ -201,8 +182,7 @@ impl Lowerer<'_> {
         if !self.hir.modules.get(module)?.is_core || !def.is_pub {
             return None;
         }
-        let module = self.modules[module].name.to_string();
-        let module = module.rsplit('.').next()?;
+        let module = self.module_names[module].rsplit('.').next()?;
         Some(format!("{module}.{}", def.name))
     }
 
@@ -344,7 +324,7 @@ impl Lowerer<'_> {
         Some(match (which, op.name.as_str()) {
             (_, CELL_OP) => c(),
             (Builtin::Queue, "offer") => {
-                let closed = self.std_error("Std.Queue", "QueueClosed")?;
+                let closed = self.bundled_ctor("Std.Queue", "QueueClosed")?;
                 Expr::If {
                     cond: Box::new(self.runtime_call("offer", cell_ty, vec![c(), p(0)])),
                     then: Box::new(Expr::Lit(Lit::Unit)),
@@ -352,7 +332,7 @@ impl Lowerer<'_> {
                 }
             }
             (Builtin::Queue, "take") => {
-                let closed = self.std_error("Std.Queue", "QueueClosed")?;
+                let closed = self.bundled_ctor("Std.Queue", "QueueClosed")?;
                 let some = self.module.some_ctor();
                 let x = self.module.local("x", op.ret);
                 Expr::Match {
@@ -390,7 +370,7 @@ impl Lowerer<'_> {
                 }
             }
             (Builtin::Semaphore, "TryPermits") => {
-                let none = self.std_error("Std.Semaphore", "NoPermits")?;
+                let none = self.bundled_ctor("Std.Semaphore", "NoPermits")?;
                 let opened = self.permits(op.ret, cell, params[0], op.suspend)?;
                 Expr::If {
                     cond: Box::new(self.runtime_call("try_acquire", cell_ty, vec![c(), p(0)])),
@@ -476,19 +456,6 @@ impl Lowerer<'_> {
             suspends: suspend,
         };
         Some(Expr::Tuple(vec![value, release]))
-    }
-
-    /// The constructor `name` (of an error or of an enum) of the bundled module `module`.
-    pub(super) fn std_error(&self, module: &str, name: &str) -> Option<CtorRef> {
-        self.hir.defs.iter().find_map(|(def, data)| {
-            let here = matches!(&data.module, DefModule::Source(m)
-                if self.modules[*m].name.to_string() == module);
-            if here && data.name == name {
-                self.ctors.get(def).copied()
-            } else {
-                None
-            }
-        })
     }
 }
 

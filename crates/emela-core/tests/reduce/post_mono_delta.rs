@@ -102,6 +102,33 @@ fn an_effect_polymorphic_wrapper_is_inlined_after_monomorphisation() {
     assert_eq!(calls_anywhere(&m, apply), 0, "{}", dump(&m));
 }
 
+/// The copy of a wrapper for a function that fails stays a call: no later pass takes the failure
+/// away.
+#[test]
+fn a_wrapper_that_fails_is_left_after_monomorphisation() {
+    let files = [(
+        "main.emel",
+        "\
+error Odd
+
+fn apply[E](f: fn(Int) -> Int fails E, x: Int) -> Int fails E {
+  f(x)
+}
+
+fn half(x: Int) -> Int fails Odd {
+  if x % 2 == 0 { x / 2 } else { fail Odd }
+}
+
+fn main() {
+  dbg(apply(half, dbg(3)) escape { Odd -> 0 })
+}
+",
+    )];
+    let (m, _) = lower_files_mono_with_stats(&files, "c", true);
+    let apply = function(&m, "apply");
+    assert_eq!(calls_anywhere(&m, apply), 1, "{}", dump(&m));
+}
+
 /// `--no-opt` keeps the wrapper call; monomorphisation alone does not inline.
 #[test]
 fn no_opt_keeps_the_wrapper_after_monomorphisation() {

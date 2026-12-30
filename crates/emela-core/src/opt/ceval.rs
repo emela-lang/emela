@@ -18,7 +18,7 @@
 //!                operation, a call that may fail or suspend, an external function, `dbg`,
 //!                `inspect`, `panic`, `todo`, an assertion, a builtin it does not implement, a
 //!                division by zero, an index out of bounds, a match no arm takes). The evaluation
-//!                of one module takes at most FUEL steps in all, where work on a whole array,
+//!                of one module shares a step budget. Work on a whole array,
 //!                string or value (a copy, a comparison) counts by its size.
 //! Postconditions: the replaced expression is a literal, a tuple, a constructor or a list
 //!                 literal of at most MAX_NODES nodes, where a string counts by its length, of the
@@ -31,7 +31,8 @@
 //!            Only running time, allocations and code size change.
 //! Deopt: an expression the interpreter stops on, one whose value has no constant form (a closure,
 //!        an array, a value too large), and every expression once the fuel is spent, stays.
-//! Budget: FUEL interpreter steps per module; MAX_NODES nodes per written value.
+//! Budget: TEST_FUEL interpreter steps per module for test roots, FUEL otherwise.
+//!         MAX_NODES nodes per written value.
 //! Measures: [`crate::opt::Stats::ceval`].
 //! ```
 //!
@@ -70,6 +71,9 @@ pub const FUEL: u64 = 100_000_000;
 /// value for which it needs more. One that runs out takes the time for all of them, for nothing.
 #[cfg(debug_assertions)]
 pub const FUEL: u64 = 1_000_000;
+/// Tests take no arguments, so even expensive calls in their bodies can be closed.
+/// Keep cheap folds, but leave long computations to the test runner.
+pub(crate) const TEST_FUEL: u64 = 100_000;
 /// The largest value written back, in expression nodes.
 pub const MAX_NODES: usize = 4096;
 /// The bytes of a string that count as one node of a value written back: about what a node takes in
@@ -1220,23 +1224,23 @@ fn mentions_param(m: &Module, ty: TypeId) -> bool {
 
 /// Runs the pass on every function of the monomorphic module `m`. Returns the expressions it
 /// replaced and the bindings it removed.
-pub(crate) fn ceval(m: &mut Module) -> u32 {
+pub(crate) fn ceval(m: &mut Module, fuel: u64) -> u32 {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("emela-ceval".into())
             .stack_size(STACK)
-            .spawn_scoped(scope, || ceval_on_this_thread(m))
+            .spawn_scoped(scope, || ceval_on_this_thread(m, fuel))
             .map_or(0, |h| {
                 h.join().unwrap_or_else(|p| std::panic::resume_unwind(p))
             })
     })
 }
 
-fn ceval_on_this_thread(m: &mut Module) -> u32 {
+fn ceval_on_this_thread(m: &mut Module, fuel: u64) -> u32 {
     let snapshot = m.clone();
     let mut cx = Cx {
         snapshot: &snapshot,
-        fuel: FUEL,
+        fuel,
         count: 0,
         no_value: FxHashMap::default(),
         sites: Vec::new(),

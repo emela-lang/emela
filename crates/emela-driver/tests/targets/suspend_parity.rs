@@ -906,6 +906,84 @@ fn a_value_given_by_a_queue_is_not_lost_to_an_interruption(target: Target) {
     );
 }
 
+/// A call of the host that has completed returns first (`[task.interrupt]`): the group fails after the
+/// sleep has ended and before the task that slept goes on, so that task goes on, and unwinds where it
+/// next waits. The host has turns while the tasks that do nothing begin, and by then the time of the
+/// sleep is over.
+const COMPLETED_BEFORE_A_FAILURE: &str = r#"
+import Std.Clock.{Clock, SystemClock}
+import Std.Duration
+import Std.Exit.{Failure, Success, attempt}
+import Std.Instant.{Instant}
+import Std.Task.{Tasks}
+
+error Boom
+
+## Keeps the thread until `time`.
+fn spin(time: Instant) -> () uses { Clock } {
+  clock <- Clock
+  if clock.now() < time { spin(time) } else { () }
+}
+
+fn work() -> () fails Boom uses { Async, Clock, Io } {
+  clock <- Clock
+  with tasks = Tasks() {
+    tasks.start(|| {
+      clock.sleep(1)
+      dbg("slept")
+      clock.sleep(1)
+      dbg("not reached")
+    })
+    tasks.start(|| spin(Instant.add(clock.now(), Duration.milliseconds(Int64.from_int(20)))))
+    List.range(0, 5000).each(|_| {
+      tasks.start(|| ())
+      ()
+    })
+    tasks.start(|| {
+      dbg("fails")
+      fail Boom
+    })
+    clock.sleep(60000)
+  }
+}
+
+fn main() {
+  with SystemClock {
+    attempt(work) match {
+      Success(_) -> dbg("success")
+      Failure(_) -> dbg("failure")
+    }
+    ()
+  }
+}
+"#;
+
+on_targets!(
+    a_completed_host_call_is_not_lost_to_an_interruption,
+    js,
+    native,
+    wasm
+);
+
+fn a_completed_host_call_is_not_lost_to_an_interruption(target: Target) {
+    let Some(outcome) = run_if_available(
+        "completed-before-failure",
+        COMPLETED_BEFORE_A_FAILURE,
+        target,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        outcome,
+        (
+            0,
+            String::new(),
+            "\"fails\"\n\"slept\"\n\"failure\"\n".to_owned()
+        ),
+        "{target}"
+    );
+}
+
 /// Interrupting a task unwinds every implementation it is nested in, innermost first (spec
 /// 14.5): the inner implementation's sleep is abandoned with the outer one, so its continuation
 /// does not run after the scope ends.

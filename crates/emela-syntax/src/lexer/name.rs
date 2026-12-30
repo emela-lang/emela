@@ -152,7 +152,10 @@ mod tests {
     #[test]
     fn ensure_と_instead_は機能があれば予約語() {
         check(&[("ensure", Some(LOWER_NAME)), ("instead", Some(LOWER_NAME))]);
-        let features = SyntaxFeatures { ensure: true };
+        let features = SyntaxFeatures {
+            ensure: true,
+            ..Default::default()
+        };
         assert_eq!(classify_name("ensure", features), Some(ENSURE_KW));
         assert_eq!(classify_name("instead", features), Some(INSTEAD_KW));
     }

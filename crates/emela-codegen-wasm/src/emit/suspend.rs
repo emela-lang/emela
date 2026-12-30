@@ -600,7 +600,16 @@ fn emit_trampoline(b: &mut Builder<'_>, f: &Function, mp: MachinePlan) -> WasmFu
 
 fn compile_seq(mcx: &mut Mcx<'_, '_>, buf: &mut Chunk, id: SeqId, y: YieldTo) {
     let stmts = mcx.f.seqs[id].stmts.clone();
-    for s in stmts {
+    let mut done = None;
+    for (i, &s) in stmts.iter().enumerate() {
+        if done == Some(s) {
+            continue;
+        }
+        let mut ins = InstructionSink::new(&mut buf.bytes);
+        if let Some(drop) = mcx.b.owned_append(&mut mcx.cx, &mut ins, &stmts[i..]) {
+            done = Some(drop);
+            continue;
+        }
         compile_stmt(mcx, buf, s);
     }
     let term = mcx.f.seqs[id].term.clone();

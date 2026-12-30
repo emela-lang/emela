@@ -1,0 +1,4 @@
+exit: 0
+--- stdout
+--- stderr
+(-1, 4, 5, -7)

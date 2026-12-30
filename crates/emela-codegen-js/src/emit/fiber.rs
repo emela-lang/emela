@@ -52,8 +52,7 @@ impl Emitter<'_> {
                     if !suspends {
                         return call;
                     }
-                    self.in_generator();
-                    return format!("(yield* {}({call}))", self.rt("$maybe"));
+                    return self.maybe(&call);
                 }
                 KernelOp::Recast { .. } => return vs,
                 KernelOp::Code => "$code",
@@ -63,6 +62,7 @@ impl Emitter<'_> {
                 KernelOp::Interruption { .. } => "$interruption",
                 KernelOp::IsInterruption => "$isInterruption",
                 KernelOp::AddNote => "$addNote",
+                KernelOp::Copy => "$copyCause",
                 KernelOp::Marks => "$marks",
                 KernelOp::WhenDone => "$whenDone",
                 KernelOp::Cancel => "$cancel",

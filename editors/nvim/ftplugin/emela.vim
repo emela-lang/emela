@@ -20,7 +20,7 @@ setlocal expandtab shiftwidth=2 softtabstop=2 tabstop=8
 
 " `gf` on a module path: `Http.Client` is `src/http/client.emel`, `JsonCodec` is `json_codec.emel`
 " (spec 4.1).
-setlocal suffixesadd=.emel
+setlocal suffixesadd=.emel,.emelx
 setlocal include=^\\s*import\\s\\+
 setlocal includeexpr=EmelaModuleToPath(v:fname)
 

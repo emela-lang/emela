@@ -5,8 +5,10 @@
 //! (spec 9.3).
 
 use emela_resolve::ModuleId;
-use emela_resolve::hir::{DefId, DefKind, ExprKind, Item, LocalKind, RefTarget, Res};
-use emela_types::{CapId, Row, RowElem, SetKind, Supplier, Ty, TyParam};
+use emela_resolve::hir::{
+    DefId, DefKind, Expr, ExprId, ExprKind, Item, LocalId, LocalKind, Program, RefTarget, Res, Span,
+};
+use emela_types::{CapElem, CapId, ParamKind, Row, RowElem, SetKind, Supplier, Ty, TyParam};
 use line_index::{TextRange, TextSize};
 
 use crate::check::analysis::Analysis;
@@ -47,6 +49,18 @@ pub(crate) fn hover(
     file: FileId,
     offset: TextSize,
 ) -> Option<HoverInfo> {
+    // An attribute name in markup: the parameter it passes.
+    if let Some(tag) = crate::ide::markup::start_tag(program, analysis, file, offset)
+        && let Some((name, range)) = tag.name
+    {
+        let (_, ty) = crate::ide::markup::params(program, tag.callee)
+            .into_iter()
+            .find(|(label, _)| *label == name)?;
+        return Some(HoverInfo {
+            range,
+            contents: code(&format!("{name}: {ty}")),
+        });
+    }
     let mut info = hover_type(program, analysis, file, offset);
     let module = analysis.files.iter().find(|(_, f)| **f == file)?.0;
     let hir = &program.hir;
@@ -125,7 +139,8 @@ pub(crate) fn hover(
             let ExprKind::Field { base, name } = &e.kind else {
                 return None;
             };
-            (name.span.module == module && name.span.range.contains(offset))
+            // The `next` that a `for` calls is not written: it has the span of its expression.
+            (name.span.module == module && name.span.range.contains(offset) && name.span != e.span)
                 .then_some((id, e, *base, name))
         })
         .min_by_key(|(_, e, _, _)| e.span.range.len())
@@ -290,36 +305,43 @@ fn hover_type(
         });
     }
 
-    // Type parameters of the enclosing definition (names of `Bound(i)` in body types): those of
-    // a handler in its bodies (`self: Memory[S]`, `[lsp.hover]`). Inside `init`, `RowElem::Bound`
-    // numbers `init`'s capability sets from 0 separately from the handler's type parameters.
-    let owner = enclosing_def(program, module, offset);
-    let scope = match owner.and_then(|def| types.sigs.get(def)) {
-        Some(sig) => DisplayScope::from_params(sig.scheme.params.clone()),
-        None => match enclosing_handler(program, module, offset) {
-            Some((h, true)) => DisplayScope::for_init(program, h),
-            Some((h, false)) => DisplayScope::for_handler(program, h),
-            None => DisplayScope::empty(),
-        },
-    };
+    let scope = DisplayScope::at(program, module, offset);
 
     // Local binding sites (parameters, binding patterns).
     let local = hir
         .locals
         .iter()
         .filter(|(_, data)| data.span.module == module && contains(data.span.range))
+        .filter(|(_, data)| !data.is_made_by_for())
         .min_by_key(|(_, data)| data.span.range.len());
+    // A reference to a hidden local is not written: it has the range of a pattern, or of the right
+    // side of a `for`.
+    let is_hidden = |e: &Expr| match e.kind {
+        ExprKind::Path(Res::Local(local)) => matches!(
+            hir.locals[local].kind,
+            LocalKind::PatParam | LocalKind::ForSource
+        ),
+        _ => false,
+    };
     let expr = hir
         .exprs
         .iter()
-        .filter(|(_, e)| e.span.module == module && contains(e.span.range))
-        .min_by_key(|(_, e)| e.span.range.len());
+        .filter(|(_, e)| e.span.module == module && contains(e.span.range) && !is_hidden(e))
+        .min_by_key(|(_, e)| e.span.range.len())
+        .map(|(id, e)| match for_of(hir, e.span) {
+            Some(id) => (id, &hir.exprs[id]),
+            None => (id, e),
+        });
 
     // A name that refers to a definition is no expression in an import, a pattern, a type or an
     // item of a `with`, and is then inside the expression or the local found above, if any.
-    // `Color.Red` is an expression that names `Red`, and the name `Color` is inside it.
+    // `Color.Red` is an expression that names `Red`, and the name `Color` is inside it. The name
+    // may be the whole pattern of a parameter (`|Red| 1`), whose local is not a name.
     if let Some((def, range)) = referred_at(program, module, offset)
-        && local.is_none_or(|(_, data)| range.len() < data.span.range.len())
+        && local.is_none_or(|(_, data)| {
+            range.len() < data.span.range.len()
+                || (data.kind == LocalKind::PatParam && range == data.span.range)
+        })
         && expr.is_none_or(|(_, e)| {
             range.len() < e.span.range.len() && e.kind != ExprKind::Path(Res::Def(def))
         })
@@ -336,13 +358,7 @@ fn hover_type(
             if e.is_none_or(|(_, e)| data.span.range.len() <= e.span.range.len()) =>
         {
             let ty = types.locals.get(local)?;
-            // A parameter's binding site is outside the body: the type parameters are those of
-            // its function or handler.
-            let scope = if scope.params.is_empty() {
-                param_binding_scope(program, local).unwrap_or(scope)
-            } else {
-                scope
-            };
+            let scope = DisplayScope::of_local(program, local);
             let ty = scope.shift_ty(ty);
             Some(HoverInfo {
                 range: data.span.range,
@@ -375,7 +391,7 @@ fn hover_type(
                     )
                 }
                 _ => {
-                    let ty = scope.shift_ty(types.exprs.get(expr)?);
+                    let ty = hide_for_source(hir, &scope.shift_ty(types.exprs.get(expr)?));
                     // Suspend operations on capability values (`clock.sleep`).
                     let prefix = types
                         .ops
@@ -411,6 +427,52 @@ fn hover_type(
             })
         }
         _ => None,
+    }
+}
+
+/// The `for` whose word or whole is at `span`. The expressions that a `for` is lowered to have
+/// these spans, and are not written (`[fn.loop]`). The one that stands for the `for` is made last:
+/// the `with` of its generator, or the escape around it that catches a `break`.
+fn for_of(hir: &Program, span: Span) -> Option<ExprId> {
+    let whole = hir.exprs.iter().find_map(|(_, e)| match &e.kind {
+        ExprKind::With { handlers, .. } => {
+            let item = handlers.iter().find(|item| item.of_for)?;
+            let word = hir.locals[item.bind?].span;
+            (span == word || span == e.span).then_some(e.span)
+        }
+        _ => None,
+    })?;
+    let made = hir.exprs.iter().rfind(|(_, e)| e.span == whole);
+    made.map(|(id, _)| id)
+}
+
+/// `ty` with `any` for the capability that a `for` passes to its right side, whose name is not
+/// written (`[fn.loop]`): the type of the right side as it is before the `for` calls it.
+fn hide_for_source(hir: &Program, ty: &Ty) -> Ty {
+    let is_of_for = |lambda: ExprId| match &hir.exprs[lambda].kind {
+        ExprKind::Lambda { params, .. } => params
+            .first()
+            .is_some_and(|p| hir.locals[p.local].kind == LocalKind::ForSource),
+        _ => false,
+    };
+    let row = |row: Row| {
+        Row::from_elems(row.elems().iter().map(|e| match e {
+            RowElem::Cap(c) => match c.id {
+                CapId::Rigid { binder, index } if is_of_for(binder) => RowElem::Cap(CapElem {
+                    id: CapId::Quant(index),
+                    name: "any".into(),
+                    tag: c.tag.clone(),
+                }),
+                _ => e.clone(),
+            },
+            e => e.clone(),
+        }))
+    };
+    match ty.map_children(|t| hide_for_source(hir, t)) {
+        Ty::Fn(f) => Ty::func_sets(f.params, f.ret, f.fails, row(f.uses)),
+        Ty::Cap(tags, caps) => Ty::Cap(tags, row(caps)),
+        Ty::Set(kind, set) => Ty::Set(kind, row(set)),
+        ty => ty,
     }
 }
 
@@ -480,11 +542,12 @@ fn definition_text(program: &TypedProgram, def: DefId) -> Option<String> {
         .or_else(|| layer_text(program, def))
         .or_else(|| label_text(program, def))
         .or_else(|| {
-            let kind = match hir.item(def)? {
-                Item::Type(_) => "type",
-                Item::Enum(_) => "enum",
-                Item::Trait(_) => "trait",
-                Item::Effect(_) => "effect",
+            // A built-in type (`Int`) has no item.
+            let kind = match hir.defs[def].kind {
+                DefKind::Type | DefKind::BuiltinType => "type",
+                DefKind::Enum => "enum",
+                DefKind::Trait => "trait",
+                DefKind::Effect => "effect",
                 _ => return None,
             };
             Some(format!("{kind} {name}"))
@@ -497,59 +560,118 @@ fn definition_text(program: &TypedProgram, def: DefId) -> Option<String> {
 /// handler.
 ///
 /// A handler with type parameters is `handler Memory[S](value: S): State[S]`, or with the type
-/// arguments of an item (`item`, already displayable) substituted,
-/// `handler Memory[Int](value: Int): State[Int]` (`[lsp.hover]`).
+/// arguments of an item substituted, `handler Memory[Int](value: Int): State[Int]`
+/// (`[lsp.hover]`). `item` is these type arguments and the names of the type parameters in them.
 pub(crate) fn handler_text(
     program: &TypedProgram,
     def: DefId,
-    item_args: Option<&[emela_types::Ty]>,
+    item: Option<(&[Ty], &DisplayScope)>,
 ) -> Option<String> {
     let hir = &program.hir;
     let types = &program.types;
     let cons = &types.ty_table.cons;
-    let Some(Item::Handler(item)) = hir.item(def) else {
+    let Some(Item::Handler(handler)) = hir.item(def) else {
         return None;
     };
     let own = types.ty_table.handler_params(def);
+    // The type parameters of the handler, then the hidden capability sets of its fields.
     let bound: &[TyParam] = types
         .ty_table
         .con(def)
         .map_or(&[], |c| types.ty_table.cons[c].params.as_slice());
-    let mut text = format!("handler {}", hir.defs[def].name);
-    let inst = |ty: &emela_types::Ty| match item_args {
-        Some(args) => emela_types::substitute_bound(ty, args),
-        None => ty.clone(),
-    };
-    if !own.is_empty() {
-        let names: Vec<String> = match item_args {
-            Some(args) => args.iter().map(|t| t.display(cons).to_string()).collect(),
-            None => own.iter().map(|p| p.name.to_string()).collect(),
-        };
-        text.push_str(&format!("[{}]", names.join(", ")));
+    // The captured capabilities are shown by the parameters of init that give them, also where a
+    // type argument of the item has them (`[lsp.hover]`).
+    let init = types.sigs.init_params(def);
+    let mut caps = init.map_or_else(Vec::new, |p| p.cap_names.clone());
+    let mut captured_by_args = Vec::new();
+    if let (Some(params), Some((args, _))) = (init, item) {
+        for i in types.sigs.init_captures_by_args(def, args) {
+            if let Some(Some(name)) = params.labels.get(i)
+                && !caps.contains(name)
+            {
+                captured_by_args.push(RowElem::Bound(caps.len() as u32));
+                caps.push(name.clone());
+            }
+        }
     }
-    let ctor_ty = item
-        .ctor
-        .and_then(|ctor| types.sigs.get(ctor))
-        .map(|sig| &sig.scheme.ty);
-    if let (Some(ctor), Some(emela_types::Ty::Fn(f))) = (item.ctor, ctor_ty) {
-        let labels = &types.sigs.get(ctor)?.labels;
-        let fields: Vec<String> = labels
+
+    // The names of `Bound(i)` in what is shown: these capabilities, the type parameters of the
+    // handler, or where the item is written, and the hidden capability sets of the fields.
+    let mut names: Vec<TyParam> = caps.iter().cloned().map(TyParam::set).collect();
+    let cap_args = numbered_from(&names, 0);
+    let args: Vec<Ty> = match item {
+        Some((args, scope)) => {
+            let moved = numbered_from(&scope.params, names.len());
+            names.extend(scope.params.iter().cloned());
+            args.iter()
+                .take(own.len())
+                .map(|t| emela_types::substitute_bound(&scope.shift_ty(t), &moved))
+                .collect()
+        }
+        None => {
+            let args = numbered_from(own, names.len());
+            names.extend(own.iter().cloned());
+            args
+        }
+    };
+    let hidden = bound.get(own.len()..).unwrap_or_default();
+    let mut of_fields = args.clone();
+    of_fields.extend(numbered_from(hidden, names.len()));
+    names.extend(hidden.iter().cloned());
+    let in_fields = |ty: &Ty| emela_types::substitute_bound(ty, &of_fields);
+    // In the init, `RowElem::Bound(k)` is the capability set k of its parameters, or a type
+    // parameter of a built-in handler that is a set (`Background[E, R]`), which takes none. The
+    // two are numbered apart from `Ty::Bound(i)`, which is moved after them.
+    let sets = own.len().max(cap_args.len());
+    let mut of_init: Vec<Ty> = (0..sets)
+        .map(|k| match own.get(k) {
+            Some(p) if p.kind == ParamKind::Set => args.get(k),
+            _ => cap_args.get(k),
+        })
+        .map(|set| set.cloned().unwrap_or(Ty::Error))
+        .collect();
+    of_init.extend(of_fields.iter().cloned());
+    let in_init =
+        |ty: &Ty| emela_types::substitute_bound(&shift_ty_bound(ty, sets as u32), &of_init);
+    let in_init_row = |row: &Row| match in_init(&Ty::Set(SetKind::Effects, row.clone())) {
+        Ty::Set(_, row) => row,
+        _ => row.clone(),
+    };
+    let params = |labels: &[Option<smol_str::SmolStr>], tys: &[Ty], inst: &dyn Fn(&Ty) -> Ty| {
+        let params: Vec<String> = labels
             .iter()
-            .zip(&f.params)
+            .zip(tys)
             .map(|(l, ty)| {
                 let ty = inst(ty);
                 format!(
                     "{}: {}",
                     l.as_deref().unwrap_or("_"),
-                    ty.display_with(cons, bound)
+                    ty.display_with(cons, &names)
                 )
             })
             .collect();
-        text.push_str(&format!("({})", fields.join(", ")));
+        format!("({})", params.join(", "))
+    };
+
+    let mut text = format!("handler {}", hir.defs[def].name);
+    if !own.is_empty() {
+        let shown: Vec<String> = match item {
+            Some(_) => args
+                .iter()
+                .map(|t| t.display_with(cons, &names).to_string())
+                .collect(),
+            None => own.iter().map(|p| p.name.to_string()).collect(),
+        };
+        text.push_str(&format!("[{}]", shown.join(", ")));
+    }
+    if let Some(ctor) = handler.ctor.and_then(|ctor| types.sigs.get(ctor))
+        && let Ty::Fn(f) = &ctor.scheme.ty
+    {
+        text.push_str(&params(&ctor.labels, &f.params, &in_fields));
     }
     // An effect with type arguments is shown as `handler H: State[Int]` (spec 8.1), and the
     // effects of a handler of several effects joined by `+` (`[effect.handler]`).
-    let effects: Vec<String> = item
+    let effects: Vec<String> = handler
         .effects
         .iter()
         .filter_map(|e| {
@@ -562,8 +684,8 @@ pub(crate) fn handler_text(
                 .iter()
                 .find(|t| t.def == effect);
             Some(match tag {
-                Some(tag) => Row::of_tag(tag.map_args(inst))
-                    .display_effects(cons, bound)
+                Some(tag) => Row::of_tag(tag.map_args(in_fields))
+                    .display_effects(cons, &names)
                     .to_string(),
                 None => hir.defs[effect].name.to_string(),
             })
@@ -573,65 +695,47 @@ pub(crate) fn handler_text(
         text.push_str(&format!(": {}", effects.join(" + ")));
     }
     // The parameters of init, which a `with` passes arguments to (`[effect.handler]`).
-    let params = types.sigs.init_params(def).map(|p| {
-        let params: Vec<String> = p
-            .labels
-            .iter()
-            .zip(&p.tys)
-            .map(|(l, ty)| {
-                let ty = inst(ty);
-                format!(
-                    "{}: {}",
-                    l.as_deref().unwrap_or("_"),
-                    ty.display_with(cons, bound)
-                )
-            })
-            .collect();
-        format!("({})", params.join(", "))
-    });
+    let init_params = init.map(|p| params(&p.labels, &p.tys, &in_init));
     let fails = types
         .handler_fails
         .get(def)
         .filter(|f| !f.is_empty())
-        .map(|f| format!(" fails {}", f.display(cons)));
-    if params.is_some() || fails.is_some() {
+        .map(|f| format!(" fails {}", in_init_row(f).display_with(cons, &names)));
+    if init_params.is_some() || fails.is_some() {
         text.push_str(&format!(
             "\ninit{}{}",
-            params.unwrap_or_default(),
+            init_params.unwrap_or_default(),
             fails.unwrap_or_default()
         ));
     }
-    // requires(H) and captures(H) (`[type.rules]`, `[lsp.hover]`). The captured capabilities are
-    // shown by the parameters of init that give them, also where a type argument of the item has
-    // them.
-    let mut deps = types
-        .handler_uses
-        .get(def)
-        .cloned()
-        .unwrap_or_default()
-        .union(&types.sigs.init_captures(def))
-        .map_tys(inst);
-    let init = types.sigs.init_params(def);
-    let mut cap_names = init.map_or_else(Vec::new, |p| p.cap_names.clone());
-    if let (Some(params), Some(args)) = (init, item_args) {
-        for i in types.sigs.init_captures_by_args(def, args) {
-            if let Some(Some(name)) = params.labels.get(i)
-                && !cap_names.contains(name)
-            {
-                deps.insert(RowElem::Bound(cap_names.len() as u32));
-                cap_names.push(name.clone());
-            }
-        }
+    // requires(H) and captures(H) (`[type.rules]`, `[lsp.hover]`).
+    let mut deps = in_init_row(
+        &types
+            .handler_uses
+            .get(def)
+            .cloned()
+            .unwrap_or_default()
+            .union(&types.sigs.init_captures(def)),
+    );
+    for captured in captured_by_args {
+        deps.insert(captured);
     }
     if !deps.is_empty() {
-        let scope = DisplayScope::with_caps(&cap_names, bound);
-        let deps = scope.shift_row(&deps);
-        text.push_str(&format!(
-            "\nuses {}",
-            deps.display_uses(cons, &scope.params)
-        ));
+        text.push_str(&format!("\nuses {}", deps.display_uses(cons, &names)));
     }
     Some(text)
+}
+
+/// The type parameters `params` as type arguments, `Bound(first)` and on.
+fn numbered_from(params: &[TyParam], first: usize) -> Vec<Ty> {
+    params
+        .iter()
+        .zip(first as u32..)
+        .map(|(param, i)| match param.kind {
+            ParamKind::Type => Ty::Bound(i),
+            ParamKind::Set => Ty::Set(SetKind::Caps, Row::from_elems([RowElem::Bound(i)])),
+        })
+        .collect()
 }
 
 /// The handler with type parameters named at an item of a `with`, of a layer or on the right of
@@ -647,10 +751,9 @@ fn item_handler(
         .into_iter()
         .find(|i| i.range.contains(offset))?;
     let args = generalized_args(program, item.owner, &item.args);
-    Some((
-        item.range,
-        handler_text(program, item.handler, Some(&args))?,
-    ))
+    let scope = DisplayScope::at(program, module, item.range.start());
+    let text = handler_text(program, item.handler, Some((&args, &scope)))?;
+    Some((item.range, text))
 }
 
 /// The type arguments `args` of an item in the body of `owner`, with the type variables
@@ -703,6 +806,11 @@ pub(crate) fn item_args_in(
         Res::Def(d) if !types.ty_table.handler_params(d).is_empty() => Some(d),
         _ => None,
     };
+    // The name is the last segment of the path (`Lib.Memory`).
+    let name_range = |def: DefId, path: Span| {
+        let len = TextSize::of(hir.defs[def].name.as_str());
+        TextRange::at(path.range.end() - len, len)
+    };
     for (expr, items) in types.with_ty_args.iter() {
         let e = &hir.exprs[expr];
         if e.span.module != module {
@@ -719,14 +827,11 @@ pub(crate) fn item_args_in(
             };
             if let Some(def) = generic(res)
                 && !args.is_empty()
+                && !item.of_for
             {
-                let range = TextRange::at(
-                    span.range.start(),
-                    TextSize::of(hir.defs[def].name.as_str()),
-                );
                 out.push(ItemArgs {
                     handler: def,
-                    range,
+                    range: name_range(def, span),
                     args: args.clone(),
                     owner,
                     written: !item.supplier_ty_args().is_empty(),
@@ -747,7 +852,7 @@ pub(crate) fn item_args_in(
             {
                 out.push(ItemArgs {
                     handler: def,
-                    range: m.span.range,
+                    range: name_range(def, m.span),
                     args: args.clone(),
                     owner: None,
                     written: !m.ty_args.is_empty(),
@@ -800,12 +905,39 @@ fn enclosing_handler(
 /// independently. Placing the capability set names first and shifting `Ty::Bound(i)` by
 /// `ty_offset` keeps the two index spaces separate in [`Ty::display_with`] and
 /// [`Row::display_uses`].
-struct DisplayScope {
-    params: Vec<TyParam>,
+pub(crate) struct DisplayScope {
+    /// The names, for a type or a set moved with [`Self::shift_ty`] or [`Self::shift_row`].
+    pub(crate) params: Vec<TyParam>,
     ty_offset: u32,
 }
 
 impl DisplayScope {
+    /// The names in the types of the bodies at `offset`: those of the definition around it, for a
+    /// handler also in its bodies (`self: Memory[S]`, `[lsp.hover]`).
+    pub(crate) fn at(program: &TypedProgram, module: ModuleId, offset: TextSize) -> Self {
+        let def = enclosing_def(program, module, offset);
+        if let Some(sig) = def.and_then(|def| program.types.sigs.get(def)) {
+            return Self::from_params(sig.scheme.params.clone());
+        }
+        match enclosing_handler(program, module, offset) {
+            Some((h, true)) => Self::for_init(program, h),
+            Some((h, false)) => Self::for_handler(program, h),
+            None => Self::empty(),
+        }
+    }
+
+    /// The names in the type of `local`. The place that binds a parameter is outside the body: the
+    /// names are those of its function or handler.
+    pub(crate) fn of_local(program: &TypedProgram, local: LocalId) -> Self {
+        let span = program.hir.locals[local].span;
+        let scope = Self::at(program, span.module, span.range.start());
+        if scope.params.is_empty() {
+            param_binding_scope(program, local).unwrap_or(scope)
+        } else {
+            scope
+        }
+    }
+
     fn empty() -> Self {
         DisplayScope {
             params: Vec::new(),
@@ -851,11 +983,11 @@ impl DisplayScope {
         Self::with_caps(cap_names, ty_params)
     }
 
-    fn shift_ty(&self, ty: &Ty) -> Ty {
+    pub(crate) fn shift_ty(&self, ty: &Ty) -> Ty {
         shift_ty_bound(ty, self.ty_offset)
     }
 
-    fn shift_row(&self, row: &Row) -> Row {
+    pub(crate) fn shift_row(&self, row: &Row) -> Row {
         if self.ty_offset == 0 {
             row.clone()
         } else {
@@ -875,14 +1007,11 @@ fn shift_ty_bound(ty: &Ty, offset: u32) -> Ty {
 }
 
 /// The display scope for a parameter's binding site (outside the body of its fn or handler), and
-/// for a name bound by a pattern parameter of an operation of a handler.
-fn param_binding_scope(
-    program: &TypedProgram,
-    local: emela_resolve::hir::LocalId,
-) -> Option<DisplayScope> {
+/// for a name bound by a pattern parameter of an fn of an impl or of a handler.
+fn param_binding_scope(program: &TypedProgram, local: LocalId) -> Option<DisplayScope> {
     let hir = &program.hir;
-    // A name bound by a pattern parameter of an operation is not a parameter itself: the hidden
-    // parameter of the pattern holds it, and lies before the body, as the parameters do.
+    // A name bound by a pattern parameter is not a parameter itself: the hidden parameter of the
+    // pattern holds it, and lies before the body, as the parameters do.
     let span = hir.locals[local].span;
     let holds = |p: &emela_resolve::hir::Param| {
         let hidden = &hir.locals[p.local];
@@ -891,11 +1020,19 @@ fn param_binding_scope(
                 && hidden.span.module == span.module
                 && hidden.span.range.contains_range(span.range))
     };
+    let of_fn = |def: DefId| {
+        let sig = program.types.sigs.get(def)?;
+        Some(DisplayScope::from_params(sig.scheme.params.clone()))
+    };
     for (def, _) in hir.defs.iter() {
         match hir.item(def) {
-            Some(Item::Fn(f)) if f.sig.params.iter().any(|p| p.local == local) => {
-                let sig = program.types.sigs.get(def)?;
-                return Some(DisplayScope::from_params(sig.scheme.params.clone()));
+            Some(Item::Fn(f) | Item::TraitFn(f)) if f.sig.params.iter().any(holds) => {
+                return of_fn(def);
+            }
+            Some(Item::Impl(i)) => {
+                if let Some(f) = i.fns.iter().find(|f| f.params.iter().any(holds)) {
+                    return of_fn(f.def);
+                }
             }
             Some(Item::Handler(h)) if h.init_params.iter().any(|p| p.local == local) => {
                 return Some(DisplayScope::for_init(program, def));
@@ -995,24 +1132,50 @@ pub(crate) fn label_text(program: &TypedProgram, def: DefId) -> Option<String> {
     Some(format!("effect {} of {base}{default}", hir.defs[def].name))
 }
 
-/// The top-level definition (fn or const) whose body contains `offset`.
+/// The last top-level declaration starting at or before `offset`. The resolver records
+/// module items in source order, with a name span (the whole item for an impl).
+/// The caller checks the exact name or body, since the offset can be between items.
+pub(super) fn preceding_item(
+    program: &TypedProgram,
+    module: emela_resolve::ModuleId,
+    offset: TextSize,
+) -> Option<DefId> {
+    let hir = &program.hir;
+    let items = &hir.modules.get(module)?.items;
+    let end = items.partition_point(|&def| {
+        hir.defs[def]
+            .span
+            .is_some_and(|span| span.range.start() <= offset)
+    });
+    items[..end].last().copied()
+}
+
+/// The definition whose body contains `offset`: a top-level fn or const, a default function of a
+/// trait, or a function of an impl.
 pub(crate) fn enclosing_def(
     program: &TypedProgram,
     module: emela_resolve::ModuleId,
     offset: TextSize,
 ) -> Option<DefId> {
     let hir = &program.hir;
-    hir.defs.iter().map(|(def, _)| def).find(|&def| {
-        let body = match hir.item(def) {
-            Some(Item::Fn(item)) => item.body,
-            Some(Item::Const(item)) => Some(item.value),
-            _ => None,
-        };
-        body.is_some_and(|body| {
-            let span = hir.exprs[body].span;
-            span.module == module && span.range.contains(offset)
-        })
-    })
+    let contains = |body: emela_resolve::hir::ExprId| {
+        let span = hir.exprs[body].span;
+        span.module == module && span.range.contains(offset)
+    };
+    let def = preceding_item(program, module, offset)?;
+    match hir.item(def)? {
+        Item::Fn(item) => item.body.filter(|&body| contains(body)).map(|_| def),
+        Item::Const(item) => contains(item.value).then_some(def),
+        Item::Trait(tr) => tr.fns.iter().copied().find(|&f| {
+            matches!(hir.item(f), Some(Item::TraitFn(item)) if item.body.is_some_and(contains))
+        }),
+        Item::Impl(imp) => imp
+            .fns
+            .iter()
+            .find(|f| f.body.is_some_and(contains))
+            .map(|f| f.def),
+        _ => None,
+    }
 }
 
 /// The marker placed before the type of a suspend fn (effect operations and

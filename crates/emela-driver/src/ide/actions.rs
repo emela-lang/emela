@@ -60,7 +60,7 @@ pub(crate) fn code_actions(
         return Vec::new();
     };
     let text = analysis.sources[file].text();
-    let parse = emela_syntax::parse(text);
+    let parse = emela_syntax::parse_file(analysis.sources[file].path(), text);
     let mut actions = Vec::new();
     for item in parse.tree().items() {
         let ast::Item::Fn(f) = item else { continue };
@@ -340,11 +340,14 @@ struct Names<'a> {
 
 impl<'a> Names<'a> {
     fn new(program: &'a TypedProgram, analysis: &'a Analysis, module: ModuleId) -> Self {
-        let text = analysis
+        let imported = analysis
             .files
             .get(module)
-            .map_or("", |&file| analysis.sources[file].text());
-        let imported = emela_syntax::parse(text)
+            .map(|&file| {
+                let source = &analysis.sources[file];
+                emela_syntax::parse_file(source.path(), source.text())
+            })
+            .unwrap_or_else(|| emela_syntax::parse(""))
             .tree()
             .imports()
             .filter_map(|import| {

@@ -1689,3 +1689,210 @@ fn leak_through_sink_put() {
 }
 "#));
 }
+
+/// A function placed at a quantified function type cannot return what it receives (`[type.rules]`),
+/// however it is written and whatever is done with the value (#1179).
+#[test]
+fn quantified_function_returns_what_it_receives() {
+    insta::assert_snapshot!(run(r#"
+effect Desk {
+  fn stamp() -> Ticket
+}
+
+type Ticket(n: Int) uses Desk
+
+type Pair[A](left: A, right: Int)
+
+error Lost(ticket: Ticket)
+
+handler Clerk: Desk {
+  fn stamp() { Ticket(1) }
+}
+
+fn asked[A, E, Q](f: fn(Ticket) -> A fails E uses { Q }) -> A fails E uses { Q } {
+  with desk = Clerk {
+    f(desk.stamp())
+  }
+}
+
+fn with_counter[A](f: fn(use Counter) -> A) -> A uses { Counters } {
+  with c = Counters.Open(1) {
+    f(c)
+  }
+}
+
+fn same(t: Ticket) -> Ticket { t }
+
+fn worth(t: Ticket) -> Int { t.n }
+
+fn top_level_fn() -> Int { asked(same).n }
+
+fn bound_closure() {
+  back = |t| same(t)
+  _ = asked(back)
+  ()
+}
+
+fn inside_a_type() {
+  back = |t| Pair(left: same(t), right: 1)
+  asked(back).right
+}
+
+fn inside_a_function() {
+  back = |t| || worth(t)
+  asked(back)()
+}
+
+fn a_capability() {
+  with Plain {
+    h = |c| c
+    _ = with_counter(h)
+    ()
+  }
+}
+
+fn in_an_error() {
+  lose = |t: Ticket| if t.n == 1 { 1 } else { fail Lost(t) }
+  asked(lose) escape { Lost(t) -> 0 }
+}
+
+fn directly() {
+  _ = asked(|t| t)
+  ()
+}
+
+fn allowed() -> Int {
+  with outer = Clerk {
+    taken = outer.stamp()
+    value = |t| worth(t)
+    other = |t| {
+      _ = worth(t)
+      taken
+    }
+    asked(worth) + asked(value) + asked(other).n
+  }
+}
+"#));
+}
+
+/// A function bound inside a function is not generalized over the capability that it takes
+/// (`[fn.block]`): one placed at a quantified function type and used elsewhere too is E4405 at
+/// each place where it was placed. One whose type is written, or a top-level fn, can be used any
+/// number of times (#1179).
+#[test]
+fn quantified_function_used_elsewhere() {
+    insta::assert_snapshot!(run(r#"
+fn fresh[T](g: fn(use Counter) -> T) -> T uses { Counters } {
+  with c2 = Counters.Open(2) {
+    g(c2)
+  }
+}
+
+fn top(c: use Counter) -> Int { c.next() }
+
+fn then_called() -> Int {
+  with Plain, c1 = Counters.Open(1) {
+    h = |c: use Counter| c.next()
+    fresh(h) + h(c1)
+  }
+}
+
+fn placed_twice() -> Int {
+  with Plain {
+    h = |c: use Counter| c.next()
+    fresh(h) + fresh(h)
+  }
+}
+
+fn local_fn() -> Int {
+  with Plain, c1 = Counters.Open(1) {
+    fn h(c: use Counter) -> Int { c.next() }
+    h(c1) + fresh(h)
+  }
+}
+
+fn uses_written() -> Int uses { Counters } {
+  h = |c: use Counter| c.next()
+  fresh(h) + fresh(h)
+}
+
+fn inside_a_lambda() -> Int {
+  with Plain {
+    h = |c: use Counter| c.next()
+    k = || fresh(h) + fresh(h)
+    k()
+  }
+}
+
+fn bound_outside_the_with() -> Int {
+  h = |c: use Counter| c.next()
+  with Plain {
+    fresh(h)
+  }
+}
+
+fn through_a_type_argument() -> Int {
+  with Plain {
+    h = |c: use Counter| c.next()
+    (n, _) = State.run(h, || {
+      s <- State[fn(use Counter) -> Int]
+      fresh(s.get())
+    })
+    n + fresh(h)
+  }
+}
+
+fn left_in_r() -> Int {
+  h = |c: use Counter| c.next()
+  fresh(h) + fresh(h)
+}
+
+fn calls_it() -> Int uses { Counters } {
+  fresh(top) + left_in_r()
+}
+
+effect Run {
+  fn go() -> Int
+}
+
+handler Runner: Run {
+  fn go() { left_in_r() }
+}
+
+fn opens_its_handler() -> Int uses { Counters } {
+  n = fresh(top)
+  with r = Runner {
+    n + r.go()
+  }
+}
+
+fn returned_too() {
+  with Plain {
+    h = |c| c
+    _ = fresh(h)
+    _ = fresh(h).next()
+    ()
+  }
+}
+
+fn once() -> Int {
+  with Plain {
+    h = |c: use Counter| c.next()
+    fresh(h)
+  }
+}
+
+fn type_written() -> Int {
+  with Plain, c1 = Counters.Open(1) {
+    h: fn(use Counter) -> Int = |c| c.next()
+    fresh(h) + fresh(h) + h(c1)
+  }
+}
+
+fn top_level() -> Int {
+  with Plain, c1 = Counters.Open(1) {
+    fresh(top) + fresh(top) + top(c1)
+  }
+}
+"#));
+}

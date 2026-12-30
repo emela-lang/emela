@@ -1,0 +1,29 @@
+---
+source: crates/emela-types/tests/effects/sets.rs
+expression: "render_effects(&format!(r#\"{FUNCTION_STATE}\nfn get[A]() -> A uses {{ State[A] }} {{\n  st <- State[A]\n  st.get()\n}}\n\nfn written(b: Bool) -> Int uses {{ State[fn() -> Int], Clock }} {{\n  f: fn() -> Int = get()\n  g = if b {{ f }} else {{ read }}\n  g()\n}}\n\nfn not_written(b: Bool) -> Int uses {{ State[fn() -> Int], Clock }} {{\n  f = get()\n  g = if b {{ f }} else {{ read }}\n  g()\n}}\n\"#))"
+---
+read: fn() -> Int uses { Clock }
+put: ∀ A. fn(A) -> () uses { State[A] }
+get: ∀ A. fn() -> A uses { State[A] }
+written: fn(Bool) -> Int uses { Clock, State[fn() -> Int] }
+not_written: fn(Bool) -> Int uses { Clock, State[fn() -> Int] }
+`get()` effect set mismatch: expected `uses {}`, found `uses { Clock }`
+--- R
+{   clock <- Clock   clock.now() }: Clock
+clock.now(): Clock
+clock.now: Clock
+clock: Clock
+{   st <- State[A]   st.set(value) }: State['0]
+st.set(value): State['0]
+st.set: State['0]
+st: State['0]
+{   st <- State[A]   st.get() }: State['0]
+st.get(): State['0]
+st.get: State['0]
+st: State['0]
+{   f: fn() -> Int = get()   g = if b { f } else { read }   g() }: { Clock, State[fn() -> Int] }
+get(): State[fn() -> Int]
+g(): Clock
+{   f = get()   g = if b { f } else { read }   g() }: { Clock, State[fn() -> Int uses { Clock }] }
+get(): State[fn() -> Int uses { Clock }]
+g(): Clock

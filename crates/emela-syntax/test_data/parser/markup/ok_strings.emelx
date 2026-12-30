@@ -1,0 +1,7 @@
+fn f() {
+  <p title="""
+    hello #{name}
+    """
+    b="c"
+  />
+}

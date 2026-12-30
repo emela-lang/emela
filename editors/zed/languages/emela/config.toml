@@ -1,6 +1,6 @@
 name = "Emela"
 grammar = "emela"
-path_suffixes = ["emel"]
+path_suffixes = ["emel", "emelx"]
 line_comments = ["## ", "# "]
 # `emela fmt` indents by two spaces and never uses tabs.
 tab_size = 2

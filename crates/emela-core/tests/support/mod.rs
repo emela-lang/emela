@@ -46,7 +46,7 @@ pub fn resolve_files<'s>(
     core: &[(&str, &'s str)],
 ) -> (Program, ModuleMap, ModuleId, ArenaMap<ModuleId, &'s str>) {
     let fs = MemoryFs::new(files.iter().map(|(path, _)| format!("src/{path}")));
-    let (mut modules, diagnostics) = collect_modules(&fs, Path::new("src"));
+    let (mut modules, diagnostics) = collect_modules(&fs, Path::new("src"), false);
     assert_eq!(diagnostics, []);
     let mut texts: ArenaMap<ModuleId, &str> = ArenaMap::default();
     for (path, src) in files {
@@ -237,6 +237,20 @@ pub fn lower_files_mono_with_stats(
     )
     .unwrap_or_else(|e| panic!("{e:?}"));
     (lowered.module, lowered.stats)
+}
+
+/// Lowers from the exported roots for the target language `js`, as a build does, with the Core IR
+/// optimisations off. Errors are formatted as by [`try_lower`].
+pub fn try_lower_mono_off(files: &[(&str, &str)]) -> Result<Module, Vec<String>> {
+    try_lower_rooted_lowered_lang(
+        files,
+        Roots::Exported,
+        emela_core::core_sources(),
+        emela_core::bundled_files(),
+        false,
+        Some("js"),
+    )
+    .map(|l| l.module)
 }
 
 /// Lowers with the Core IR passes off, then runs the reduction pipeline with `rules`.

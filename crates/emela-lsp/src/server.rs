@@ -8,11 +8,12 @@ mod navigation;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use emela_driver::{
-    Analysis, CodeActionKind, Diagnostic, FileId, FileSystem, Frontend, Input, NavTarget,
+    Analysis, CodeActionKind, Diagnostic, FileId, FileSystem, Frontend, InlayHint, Input, NavTarget,
 };
+use emela_pome::project::PomeError;
 use lsp_server::{
     Connection, ErrorCode, Message, Notification, ProtocolError, Request, RequestId, Response,
 };
@@ -42,7 +43,7 @@ const LOCK_FILE: &str = "Pome.lock";
 
 /// The files whose contents on disk can change a check, as glob patterns for the client's file
 /// watcher: sources, manifests and locks at any depth (nested projects included).
-const WATCHED_GLOBS: [&str; 3] = ["**/*.emel", "**/Pome.toml", "**/Pome.lock"];
+const WATCHED_GLOBS: [&str; 4] = ["**/*.emel", "**/*.emelx", "**/Pome.toml", "**/Pome.lock"];
 
 /// The id of the one request the server sends. A string, so it never collides with the client's
 /// own numbering in logs.
@@ -259,6 +260,14 @@ struct Document {
     version: i32,
 }
 
+/// Scrolling changes the requested range, but the hints depend on the checked project.
+/// Keep only the last file's hints and let the check cache evict the analysis.
+struct FileHints {
+    analysis: Weak<Analysis>,
+    file: FileId,
+    hints: Vec<InlayHint>,
+}
+
 struct Folder {
     /// The path as it came from the editor.
     original: PathBuf,
@@ -273,6 +282,7 @@ struct Server<Fs, M, F: Frontend> {
     make_frontend: M,
     /// Shared by diagnostics and requests, so the requests that follow an edit reuse its check.
     checks: CheckCache<F::Program>,
+    last_hints: Option<FileHints>,
     /// Folders with a `Pome.toml` are analyzed even if no file is open.
     workspace: Vec<Folder>,
     documents: HashMap<Uri, Document>,
@@ -297,6 +307,7 @@ where
             fs,
             make_frontend,
             checks: CheckCache::default(),
+            last_hints: None,
             workspace: Vec::new(),
             documents: HashMap::new(),
             published: HashMap::new(),
@@ -513,11 +524,28 @@ where
             .unwrap_or(index.len())
             .max(start);
         let range = line_index::TextRange::new(start, end);
-        let hints = F::inlay_hints(&program, &analysis, file, range)
-            .iter()
-            .map(|hint| convert::inlay_hint(index, hint))
-            .collect();
-        Some(hints)
+        let key = Rc::downgrade(&analysis);
+        let saved = match &mut self.last_hints {
+            Some(saved) if saved.file == file && saved.analysis.ptr_eq(&key) => saved,
+            slot => slot.insert(FileHints {
+                analysis: key,
+                file,
+                hints: F::inlay_hints(
+                    &program,
+                    &analysis,
+                    file,
+                    line_index::TextRange::up_to(index.len()),
+                ),
+            }),
+        };
+        Some(
+            saved
+                .hints
+                .iter()
+                .filter(|hint| range.contains_inclusive(hint.offset))
+                .map(|hint| convert::inlay_hint(index, hint))
+                .collect(),
+        )
     }
 
     /// Marks capability values (spec 8.2) for the whole file. `null` for files that cannot be
@@ -747,7 +775,7 @@ where
         let path = self.path_of(uri)?;
         let text = self.fs.read_to_string(&path).ok()?;
         let index = line_index::LineIndex::new(&text);
-        let symbols = emela_driver::document_symbols(&text)
+        let symbols = emela_driver::document_symbols(&path, &text)
             .iter()
             .map(|symbol| convert::document_symbol(&index, symbol))
             .collect();
@@ -984,7 +1012,9 @@ where
         let Some(path) = uri_to_path(&event.uri) else {
             return false;
         };
-        let read_by_check = path.extension().is_some_and(|ext| ext == "emel")
+        let read_by_check = path
+            .extension()
+            .is_some_and(|ext| ext == "emel" || ext == "emelx")
             || path
                 .file_name()
                 .is_some_and(|name| name == PROJECT_FILE || name == LOCK_FILE);
@@ -1190,7 +1220,7 @@ fn with_dependencies(fs: &dyn FileSystem, input: Input) -> (Input, Option<Diagno
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from);
     let result = emela_pome::fetch::config::Config::from_env(|k| std::env::var(k).ok(), home)
-        .map_err(emela_pome::project::PomeError::Usage)
+        .map_err(PomeError::Usage)
         .and_then(|mut config| {
             config.sources.clear();
             let fetcher = emela_pome::fetch::Fetcher::new(config, Offline);
@@ -1203,10 +1233,16 @@ fn with_dependencies(fs: &dyn FileSystem, input: Input) -> (Input, Option<Diagno
         }
         Err(e) => {
             let diagnostic = emela_driver::dependency_diagnostic(&e).unwrap_or_else(|| {
-                Diagnostic::error(format!("the dependencies cannot be used: {e}"))
+                let unusable = Diagnostic::error(format!("the dependencies cannot be used: {e}"))
                     .with_code(emela_driver::code::DEPENDENCIES_NOT_READY)
-                    .with_note("run `emela pome install` to get them")
-                    .at(emela_driver::Location::Path(input.base.join(PROJECT_FILE)))
+                    .at(emela_driver::Location::Path(input.base.join(PROJECT_FILE)));
+                match e {
+                    PomeError::Lock(_) | PomeError::Fetch(_) => {
+                        unusable.with_note("run `emela pome install` to get them")
+                    }
+                    // It stops at the others too, such as a mistake in `Pome.toml`.
+                    _ => unusable,
+                }
             });
             (input, Some(diagnostic))
         }

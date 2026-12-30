@@ -305,7 +305,7 @@ pub fn next[Y, I, A, E](g: Generator[Y, I, A, E], input: I) -> Exit[Step[Y, A], 
     Some(value) -> Success(Yielded(value))
     None -> read(g.result) match {
       Some(Success(value)) -> Success(Done(value))
-      Some(Failure(cause)) -> Failure(cause)
+      Some(Failure(cause)) -> Failure(Scheduler.renew(cause))
       None                 -> panic("a generator ended without a result")
     }
   }

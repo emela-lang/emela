@@ -461,8 +461,8 @@ em_ref em_string_append(em_ref a, em_ref b) {
 }
 
 /* The usable size of a malloc block, so that a String knows how far it can grow in place. Zero
- * where the C library does not say: such a String is always reallocated to the exact length
- * doubled, which keeps an append loop linear. */
+ * where the C library does not say: such a String is always reallocated, and whether an append loop
+ * is linear is then up to `realloc`. */
 #if defined(__APPLE__)
 #include <malloc/malloc.h>
 #define EM_USABLE_SIZE(p) malloc_size(p)
@@ -472,32 +472,6 @@ em_ref em_string_append(em_ref a, em_ref b) {
 #else
 #define EM_USABLE_SIZE(p) ((size_t)0)
 #endif
-
-/* `a` followed by `b`, consuming `a` (the caller drops its reference to `a` here). A uniquely
- * owned heap `a` (count 1) is grown in place: its block is extended geometrically, so a loop that
- * appends to an accumulator copies each byte a constant number of times. A shared or static `a`
- * is copied as `em_string_append` does and then released. `b` is borrowed. */
-em_ref em_string_append_owned(em_ref a, em_ref b) {
-  size_t na = EM_STR_LEN(a), nb = EM_STR_LEN(b);
-  if (nb == 0) return a;
-  if (a->hdr.u.h.rc != 1 || na == 0) {
-    em_ref s = em_string_append(a, b);
-    em_drop(a);
-    return s;
-  }
-  size_t need = sizeof(em_hdr) + sizeof(em_word) + na + nb + 1;
-  size_t have = EM_USABLE_SIZE(a);
-  if (have < need) {
-    size_t grow = sizeof(em_hdr) + sizeof(em_word) + 2 * (na + nb) + 1;
-    em_ref s = realloc(a, grow);
-    if (s == NULL) em_out_of_memory();
-    a = s;
-  }
-  memcpy(EM_STR_BYTES(a) + na, EM_STR_BYTES(b), nb);
-  a->slots[0].l = (int64_t)(na + nb);
-  EM_STR_BYTES(a)[na + nb] = '\0';
-  return a;
-}
 
 /* The parts joined in order: their byte lengths are added up once, one String is allocated and
  * each part is copied into it. At most one non-empty part gives a reference to a part, as
@@ -527,6 +501,41 @@ em_ref em_string_concat(const em_ref *parts, size_t n) {
     dst += len;
   }
   return s;
+}
+
+/* `em_string_concat`, consuming the first part (the caller drops its reference to it here). A
+ * uniquely owned heap String (count 1) grows in place, moving to a block of at least twice its
+ * length when it is full, so a loop that appends to an accumulator copies each byte a constant
+ * number of times. A shared or static one is copied. So is one that is also a later part: `realloc`
+ * may free the block that part is read from, and no other String lies in it. */
+em_ref em_string_concat_owned(const em_ref *parts, size_t n) {
+  em_ref a = parts[0];
+  size_t na = EM_STR_LEN(a), total = na;
+  bool again = false;
+  for (size_t i = 1; i < n; i++) {
+    total += EM_STR_LEN(parts[i]);
+    again |= parts[i] == a;
+  }
+  if (total == na) return a;
+  if (a->hdr.u.h.rc != 1 || na == 0 || again) {
+    em_ref s = em_string_concat(parts, n);
+    em_drop(a);
+    return s;
+  }
+  size_t fixed = sizeof(em_hdr) + sizeof(em_word) + 1;
+  if (EM_USABLE_SIZE(a) < fixed + total) {
+    a = realloc(a, fixed + (total > 2 * na ? total : 2 * na));
+    if (a == NULL) em_out_of_memory();
+  }
+  char *dst = EM_STR_BYTES(a) + na;
+  for (size_t i = 1; i < n; i++) {
+    size_t len = EM_STR_LEN(parts[i]);
+    memcpy(dst, EM_STR_BYTES(parts[i]), len);
+    dst += len;
+  }
+  *dst = '\0';
+  a->slots[0].l = (int64_t)total;
+  return a;
 }
 
 /* The byte offset of the first `sub` in `s` at or after `from`, or -1. */
@@ -1972,20 +1981,26 @@ static em_ref em_notes_of(em_ref error) {
   return NULL;
 }
 
-/* Adds the note to the error in `*slot`. A static error (a constructor without fields) is
- * copied first, so that the notes stay with this failure. */
+/* Another object for the error `e`, with the lines noted about it. Takes both. */
+static em_ref em_noted(em_ref e, em_ref lines) {
+  const em_desc *d = e->hdr.desc;
+  em_ref copy = em_alloc(d, d->nfields);
+  for (uint32_t i = 0; i < d->nfields; i++) {
+    copy->slots[i] = e->slots[i];
+    if (d->refs[i]) em_dup(copy->slots[i].p);
+  }
+  em_drop(e);
+  em_dup(copy);
+  em_vec_push(&em_note_errors, copy);
+  em_vec_push(&em_note_lines, lines);
+  return copy;
+}
+
+/* Adds the note to the error in `*slot`. The notes stay with this failure, so the error is replaced by
+ * another object if another failure may have the same one: the program may fail with the same value
+ * again, and `em_kernel_copy` gives the error of a cause to another. */
 static void em_notes_add(em_ref *slot, em_ref note) {
   em_ref e = *slot;
-  if (e->hdr.u.h.rc == 0) {
-    const em_desc *d = e->hdr.desc;
-    em_ref copy = em_alloc(d, d->nfields);
-    for (uint32_t i = 0; i < d->nfields; i++) {
-      copy->slots[i] = e->slots[i];
-      if (d->refs[i]) em_dup(copy->slots[i].p);
-    }
-    *slot = copy;
-    e = copy;
-  }
   for (size_t i = 0; i < em_note_errors.len; i++) {
     if (em_note_errors.items[i] == e) {
       em_ref old = em_note_lines.items[i];
@@ -1993,15 +2008,19 @@ static void em_notes_add(em_ref *slot, em_ref note) {
       em_buf_put(&b, EM_STR_BYTES(old), EM_STR_LEN(old));
       em_buf_puts(&b, "\n");
       em_buf_put(&b, EM_STR_BYTES(note), EM_STR_LEN(note));
-      em_note_lines.items[i] = em_buf_finish(&b);
-      em_drop(old);
+      em_ref lines = em_buf_finish(&b);
+      if (e->hdr.u.h.rc == 2) {
+        /* Only `*slot` and the table have it. */
+        em_note_lines.items[i] = lines;
+        em_drop(old);
+      } else {
+        *slot = em_noted(e, lines);
+      }
       return;
     }
   }
-  em_dup(e);
   em_dup(note);
-  em_vec_push(&em_note_errors, e);
-  em_vec_push(&em_note_lines, note);
+  *slot = em_noted(e, note);
 }
 
 static void em_notes_clear(void) {
@@ -2079,6 +2098,19 @@ void em_kernel_add_note(em_ref c, em_ref note) {
   else em_defect_extend(c->slots[1].p, "", "\n", note);
 }
 
+em_ref em_kernel_copy(em_ref c) {
+  em_ref v = c->slots[1].p;
+  if (c->slots[0].i == EM_CAUSE_FAIL) {
+    /* The error is copied when one of the two gets a note (`em_notes_add`). */
+    em_dup(v);
+    return em_cause_new(EM_CAUSE_FAIL, v);
+  }
+  em_dup(em_defect_message(v));
+  em_ref copy = em_defect_new(v->hdr.desc, em_defect_message(v), v->slots[EM_DEFECT_LOCATION].p);
+  copy->slots[EM_DEFECT_SELF_REFERENCE] = v->slots[EM_DEFECT_SELF_REFERENCE];
+  return em_cause_new(c->slots[0].i, copy);
+}
+
 em_ref em_kernel_marks(em_ref c, em_ref make) {
   if (c->slots[0].i == EM_CAUSE_FAIL) em_unreachable();
   em_ref *marks = &c->slots[1].p->slots[EM_DEFECT_MARKS].p;
@@ -2154,7 +2186,7 @@ void em_released(em_ref d, em_ref name) {
 }
 
 /* The with ends with what the scheduler says. A program without one has no exhaustions: the first
- * defect stays the result, and the later one becomes a note on it (14.4). */
+ * defect stays the result, and the later one becomes a note on it (`[dyn.defect]`). */
 static void em_release_ended(em_ref d, em_ref name) {
   em_ref failure = em_defect;
   em_defect = NULL;
@@ -3278,6 +3310,20 @@ void em_write_stderr(const char *bytes, size_t n, bool newline) {
 
 static bool em_started = false;
 
+/* Opens `/dev/null` for each standard stream that is closed: reading it gives an empty input, and what
+ * is written to it is discarded. Otherwise the wake pipe, or a file opened later, would get its
+ * number. */
+static void em_open_closed_streams(void) {
+  for (int fd = STDIN_FILENO; fd <= STDERR_FILENO; fd++) {
+    if (fcntl(fd, F_GETFD) != -1 || errno != EBADF) continue;
+    /* The streams below are open, so this is the lowest free number, which `open` gives. */
+    if (open("/dev/null", O_RDWR) < 0) {
+      perror("emela: /dev/null");
+      abort();
+    }
+  }
+}
+
 /* The arguments of the process after the name of the program (`Args` of `Std.Process`). */
 static int em_argc = 0;
 static char **em_argv = NULL;
@@ -3285,8 +3331,10 @@ static char **em_argv = NULL;
 void em_start(int argc, char **argv) {
   if (em_started) return;
   em_started = true;
-  /* A write to a closed pipe fails with EPIPE instead (`[target.native.run]`). */
+  /* A write to a closed pipe fails with EPIPE instead (`[target.native.run]`), also of the messages
+   * below. */
   signal(SIGPIPE, SIG_IGN);
+  em_open_closed_streams();
   if (argc > 1 && argv != NULL) {
     em_argc = argc - 1;
     em_argv = argv + 1;

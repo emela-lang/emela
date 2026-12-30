@@ -98,20 +98,22 @@ W3003 is reported for a top-level `pub fn` with a body in the following cases. H
 
 Writing the return type and omitting only fails is not reported: it declares that there are no errors (`[type.inference]`).
 
+Experimental (`dyn-handler`). W3003 is also reported for a top-level `pub dyn handler` with a body that omits its `fails` clause when its inferred E is not empty (`[effect.dyn-handler]`). The quick fix inserts the inferred `fails` clause (`[lsp.code-action]`).
+
 ## 4.6 Name resolution `[module.resolution]`
 
 The names in a module are split into three namespaces (types, constructors, and values) plus module names.
 
 | Namespace | Contents |
 |---|---|
-| Types | type, enum, error, effect, handler, layer, trait |
-| Constructors | type constructors, enum variants, errors, handlers with fields |
+| Types | type, enum, error, effect, handler (and `dyn handler`, experimental `dyn-handler`), layer, trait |
+| Constructors | type constructors, enum variants, errors, handlers with fields (a `dyn handler` has no fields and is not a constructor, experimental `dyn-handler`) |
 | Values | fn, const |
 
 - Which namespace is looked up depends on where the name is written. On the left of `.`, modules and Traits are looked up, effects, only to name their handler members (`Files.Open`, 8.3), and enums, only to name their variants (`Kind.Whitespace`, 5.4). In a type position, only types are looked up. For a type name in an expression or a pattern, only constructors are looked up. This is why the module `Email` and the type `Email` in 4.4 do not collide.
 - A method call (`x.f(...)`, `[type.rules]`) looks up the functions of the module that defines the type of x without looking at the scope, so that module does not need to be imported. The functions of traits are looked up only in the traits that can be written unqualified in the calling module.
 - `import Email` alone does not make the type `Email` usable unqualified. Write `Email.Email`, or import it with `import Email.{Email}`.
-- A name on the left of `.` is looked up among the module's definitions and imports, and if not found, among the built-in modules and the Traits of the Prelude. If both a module and a Trait are found at the same level, it is a compile error (E2107). If both a module and an effect are found, `X.M` names the handler member M of the effect if it has one, and otherwise the definition M of the module.
+- A name on the left of `.` is looked up among the module's definitions and imports, and if not found, among the built-in modules and the Traits of the Prelude. If both a module and a Trait are found at the same level, it is a compile error (E2107). If both a module and an effect are found, `X.M` names the handler member M of the effect if it has one (including static `handler` members and `dyn handler` members, experimental `dyn-handler`, `[effect.dyn-handler]`), and otherwise the definition M of the module.
 - The B in `A.B.f` is limited to a pub Trait of module A. There are no nested modules. An operation cannot be named on an effect (`Logger.info` is a compile error, 8.2); only its handler members can.
 - In the `import A.B.{x}` form, B is also brought into scope as a module. Each listed name imports the pub definitions with that name from every namespace that has it (for a type, the type and the constructor).
 - Imported names are not re-exported. Other modules can look up only the names that a module defines. Importing the same definition twice is not a duplicate.
@@ -143,7 +145,7 @@ fn main() {
 - Binding the same name twice in one pattern or one parameter list is a compile error (E2109). In a binding, the right-hand side is resolved first, and then the names of the pattern are added.
 - A local fn binds its name in the value namespace from the declaration to the end of its block, and inside its own body. Inside the block it hides a top-level fn, a const or an import of the same name. A type name in a local fn is resolved in the scope of the enclosing declaration, including its type parameters.
 - The name and the parameters of a loop expression are bound in the value namespace inside its body only (`[fn.loop]`). Inside the body they hide a top-level fn, a const or an import of the same name.
-- `self` is visible inside the operations and the release of a handler. It is not visible inside init (because init is the side that creates the handler value). A handler with fields has a constructor with the same name, and init can write `PostgresUsers(conn: ...)`.
+- `self` is visible inside the operations and the release of a handler. It is not visible inside init (because init is the side that creates the handler value). A handler with fields has a constructor with the same name, and init can write `PostgresUsers(conn: ...)`. Experimental (`dyn-handler`): in a `dyn handler`, `self` is visible inside the operations and the release of its `provide { ... }`, and not in the setup (`[effect.dyn-handler]`).
 - The top-level constructor pattern of an escape arm is limited to errors (E2106). `_` is allowed (7.3). A variable passes name resolution but is a compile error in type checking (E3203, 7.3).
 - If a name in an import list is not found, it is E2102. If it is found but none of the definitions are pub, it is E2104.
 - Importing two different definitions with the same name is E2103.

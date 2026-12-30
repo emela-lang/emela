@@ -1,0 +1,31 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/types.rs
+expression: out
+---
+error: not supported yet: recursion of `grow` with ever larger type arguments
+   ╭─[ main.emel:1:4 ]
+   │
+ 1 │ fn grow[A](n: Int, x: A) -> Int fails {} uses {} {
+   │    ──┬─  
+   │      ╰─── 
+───╯
+
+1 error
+error: not supported yet: recursion of `Deep.deep` with ever larger type arguments
+   ╭─[ main.emel:2:6 ]
+   │
+ 2 │   fn deep(self, n: Int) -> Int {
+   │      ──┬─  
+   │        ╰─── 
+───╯
+
+1 error
+error: not supported yet: `Eq.eq` for `Nest`, which contains itself with ever larger type arguments
+   ╭─[ main.emel:1:6 ]
+   │
+ 1 │ enum Nest[A] {
+   │      ──┬─  
+   │        ╰─── 
+───╯
+
+1 error

@@ -5,11 +5,11 @@
 //! aggregates a function builds (a record, a tuple) and the code that consumes them end up in the
 //! same function, where the escape analysis of the LIR can see that they do not escape.
 //!
-//! What is copied is deliberately narrow. A callee must be small, take few parameters, not fail,
-//! not suspend, not be in a cycle of the call graph, and not be one of the bundled collection
+//! What is copied is deliberately narrow. A callee must be small, take few parameters, not suspend,
+//! not be in a cycle of the call graph, and not be one of the bundled collection
 //! functions or a compiler-generated helper. Before monomorphisation a trait function (whose impl
 //! monomorphization picks) and a derived impl are left alone too; after it the call is to the
-//! chosen impl function and δ judges it like any other. Its body must not raise or catch a failure,
+//! chosen impl function and δ judges it like any other. Its body must not catch a failure,
 //! install a handler, extend or look up an evidence table, call an operation, or contain a loop.
 //! Everything else is left as a call.
 //!
@@ -21,20 +21,23 @@
 //! Equation: f v → [v/x]body(f), with fresh locals and the call's type arguments; c → l for a
 //!           const `c` whose initializer is the literal `l`
 //! Preconditions: a direct call to a function that is small, non-recursive (no path back to itself
-//!                in the call graph), neither failing nor suspending, and whose body has no Fail,
-//!                Escape, With, Handler, Provide (but the empty table), Use, Op call, Fiber or
-//!                Loop. The call is neither
-//!                failing nor suspending, its arity and type-argument count match the callee's, and
+//!                in the call graph), not suspending, and whose body has no Escape, With, Handler,
+//!                Provide (but the empty table), Use, Op call, Fiber or Loop. After
+//!                monomorphisation it does not fail either (see "The two stages"). The call is
+//!                not suspending, its arity and type-argument count match the callee's, and
 //!                the copy fits the expansion budget. The callee has no set type parameters; the
 //!                rule runs before and after monomorphisation (see "The two stages"), and after it
 //!                every function satisfies this precondition.
 //! Postconditions: the call is the callee's body with fresh locals and the call's type arguments;
 //!                 each argument is evaluated once, left to right, into the fresh local of its
 //!                 parameter before the body runs. The callee stays in the module. A second run of
-//!                 the same stage changes nothing. A reference to a literal const is that literal.
+//!                 the same stage changes nothing, unless the first one ended at the limit on
+//!                 sweeps. A reference to a literal const is that literal.
 //! Preserves: evaluation order, effects, failures, suspension points, drop points and evidence. The
 //!            arguments are evaluated where they were, once each; the body runs where the call was.
-//!            Since the callee cannot fail and has no `with`, no release order can change.
+//!            A `Fail` of the callee goes to the innermost `escape` around it, which is the one
+//!            that caught the failure of the call. Since the callee has no `with`, no release
+//!            order can change.
 //! Deopt: a call that is indirect, to an external function, to a const whose initializer is not a
 //!        literal, to a compiler-generated helper (a name with `$`), in a cycle, too large, to a
 //!        bundled collection function, to a trait function (including a derived impl; before
@@ -44,7 +47,8 @@
 //! Budget: at most [`MAX_PARAMS`] parameters (the evidence table counts), a callee body of at most
 //!         [`MAX_CALLEE_NODES`] nodes, and at most [`MAX_EXPANDED_NODES`] nodes per call site. A
 //!         site over the per-call budget is abandoned whole, and the same deterministic sweep
-//!         abandons it again on the next run.
+//!         abandons it again on the next run. The first stage runs in at most `MAX_DELTA_PASSES`
+//!         sweeps of the pipeline.
 //! Measures: [`crate::opt::Stats::delta`]; `nbody` (`zero_body`, `get_body`) and `fannkuch` (its
 //!           tuple helpers), by bringing the record and tuple that escape only because they cross
 //!           a call into one function for the LIR's scalar replacement of aggregates. The stage
@@ -74,9 +78,13 @@
 //! impl function, and δ judges that function by the same size and shape rules as any other; before
 //! monomorphisation it is a dispatch entry and is left alone. The call graph counts a trait call as
 //! a may-call to every impl, so an impl that calls back through the trait function is on a cycle
-//! and is not copied. Functions that still fail, suspend, contain `Loop`, `Use`, `With`, operations
+//! and is not copied. Functions that suspend, contain `Loop`, `Use`, `With`, operations
 //! or evidence are rejected in both stages by the existing [`is_candidate`] and [`forbidden`]
 //! checks.
+//!
+//! The second stage does not copy a function that fails. The rules that remove an `escape` and move
+//! the making of an error out of the way ([`mod@super::escape`], [`mod@super::sink`]) run only in
+//! the first, so a copy would mostly repeat the code of the failure at every call.
 //!
 //! The second stage's invariant is that its input is monomorphic and that its [`CoreFns`] map is
 //! rebuilt for the output function ids through `Monomorphized::origins`: each output function → the
@@ -150,12 +158,13 @@ const MAX_EXPANDED_NODES: usize = 128;
 ///
 /// See the module docs for the contract. `core_fns` identifies the bundled functions that the
 /// fusions match or that are too costly to copy into every caller; none of them is inlined.
-pub(in crate::opt) fn delta(m: &mut Module, core_fns: &CoreFns) -> RuleStats {
+/// `failing` is whether a function that fails may be copied (see "The two stages").
+pub(in crate::opt) fn delta(m: &mut Module, core_fns: &CoreFns, failing: bool) -> RuleStats {
     let graph = call_graph(m);
     let cyclic = cyclic_functions(&graph);
     let mut candidates: FxHashSet<FnId> = FxHashSet::default();
     for (id, _) in m.functions.iter() {
-        if is_candidate(m, id, core_fns, &cyclic) {
+        if (failing || !m.functions[id].fails) && is_candidate(m, id, core_fns, &cyclic) {
             candidates.insert(id);
         }
     }
@@ -206,7 +215,7 @@ pub(in crate::opt) fn delta(m: &mut Module, core_fns: &CoreFns) -> RuleStats {
 /// Whether the call to `f` may be copied: the checks that do not depend on the call itself.
 fn is_candidate(m: &Module, f: FnId, core_fns: &CoreFns, cyclic: &[bool]) -> bool {
     let func = &m.functions[f];
-    if func.external.is_some() || func.constant || func.fails || func.suspends {
+    if func.external.is_some() || func.constant || func.suspends {
         return false;
     }
     // A function whose E or R still has a set type parameter is generic over effects; its evidence
@@ -253,8 +262,7 @@ fn forbidden(e: &Expr) -> bool {
             base: None,
             bindings,
         } if bindings.is_empty() => return false,
-        Expr::Fail(_)
-        | Expr::Escape { .. }
+        Expr::Escape { .. }
         | Expr::With { .. }
         | Expr::Handler { .. }
         | Expr::Provide { .. }
@@ -316,7 +324,6 @@ fn rewrite(
     }
     let Expr::Call {
         callee: Callee::Direct { f, .. },
-        fails,
         suspends,
         ..
     } = e
@@ -329,26 +336,23 @@ fn rewrite(
         }
         return;
     }
-    if *fails || *suspends {
+    if *suspends {
         *deopt += 1;
         return;
     }
     let mut budget = MAX_EXPANDED_NODES;
-    match expand(m, e.clone(), candidates, &mut budget) {
-        Expansion::Done(expanded) => {
-            *e = expanded;
-            *changed += 1;
-        }
-        Expansion::NotEligible(_) | Expansion::Exhausted => *deopt += 1,
+    match expand(m, e, candidates, &mut budget) {
+        Expansion::Done => *changed += 1,
+        Expansion::NotEligible | Expansion::Exhausted => *deopt += 1,
     }
 }
 
 /// What [`expand`] decided about a call.
 enum Expansion {
     /// The call was replaced.
-    Done(Expr),
-    /// The call is not one to expand (including a malformed one); it is returned unchanged.
-    NotEligible(Expr),
+    Done,
+    /// The call is not one to expand (including a malformed one); it stays unchanged.
+    NotEligible,
     /// The expansion would exceed the budget; the whole call site is left alone.
     Exhausted,
 }
@@ -356,42 +360,25 @@ enum Expansion {
 /// Replaces `call` by the body of its callee if it is a call to a candidate.
 fn expand(
     m: &mut Module,
-    call: Expr,
+    call: &mut Expr,
     candidates: &FxHashSet<FnId>,
     budget: &mut usize,
 ) -> Expansion {
-    let eligible = match &call {
-        Expr::Call {
-            callee: Callee::Direct { f, .. },
-            fails: false,
-            suspends: false,
-            ..
-        } => candidates.contains(f),
-        _ => false,
-    };
-    if !eligible {
-        return Expansion::NotEligible(call);
-    }
     let Expr::Call {
-        callee,
+        callee: Callee::Direct { f, ty_args },
         args,
-        fails,
-        suspends,
+        fails: _,
+        suspends: false,
     } = call
     else {
-        unreachable!()
+        return Expansion::NotEligible;
     };
-    let Callee::Direct { f, ty_args } = callee else {
-        unreachable!()
-    };
-    let params = m.functions[f].params.clone();
-    if params.len() != args.len() || ty_args.len() != m.functions[f].type_params {
-        return Expansion::NotEligible(Expr::Call {
-            callee: Callee::Direct { f, ty_args },
-            args,
-            fails,
-            suspends,
-        });
+    let f = *f;
+    if !candidates.contains(&f)
+        || m.functions[f].params.len() != args.len()
+        || m.functions[f].type_params != ty_args.len()
+    {
+        return Expansion::NotEligible;
     }
     // Check the part of the cost that is known before allocating anything. A copy charges one
     // node per body node and then one more per argument, so a body that does not fit on its own
@@ -401,24 +388,28 @@ fn expand(
         return Expansion::Exhausted;
     }
     *budget -= args.len();
+    let params = m.functions[f].params.clone();
     let body = m.functions[f].body.clone();
     let mut map = FxHashMap::default();
     let mut vars = Vec::with_capacity(params.len());
     for &p in &params {
-        vars.push(copy_local(m, p, &ty_args, &mut map));
+        vars.push(copy_local(m, p, ty_args, &mut map));
     }
-    let Some(mut body) = copy_expr(m, &body, &ty_args, &mut map, candidates, budget) else {
+    let Some(mut body) = copy_expr(m, &body, ty_args, &mut map, candidates, budget) else {
         return Expansion::Exhausted;
     };
     // The arguments are bound left to right before the body: `let p0 = a0; let p1 = a1; body`.
-    for (var, value) in vars.into_iter().zip(args).rev() {
+    // A nested expansion can still fail while copying the body. Only now can
+    // we move the arguments without losing the original call on deopt.
+    for (var, value) in vars.into_iter().zip(std::mem::take(args)).rev() {
         body = Expr::Let {
             var,
             value: Box::new(value),
             body: Box::new(body),
         };
     }
-    Expansion::Done(body)
+    *call = body;
+    Expansion::Done
 }
 
 /// The local `old` becomes in a copy: the same hint, its type with `args` substituted.
@@ -465,7 +456,7 @@ fn copy_expr(
         return None;
     }
     *budget -= 1;
-    let copied = match e {
+    let mut copied = match e {
         Expr::Lit(lit) => Expr::Lit(lit.clone()),
         Expr::Var(l) => Expr::Var(copy_local(m, *l, args, map)),
         Expr::Fn { f, ty_args } => Expr::Fn {
@@ -655,12 +646,13 @@ fn copy_expr(
             args: copy_exprs(m, fs, args, map, candidates, budget)?,
         },
     };
-    if matches!(&copied, Expr::Call { .. }) {
-        return match expand(m, copied, candidates, budget) {
-            Expansion::Done(expanded) => Some(expanded),
-            Expansion::NotEligible(call) => Some(call),
-            Expansion::Exhausted => None,
-        };
+    if matches!(copied, Expr::Call { .. })
+        && matches!(
+            expand(m, &mut copied, candidates, budget),
+            Expansion::Exhausted
+        )
+    {
+        return None;
     }
     Some(copied)
 }
@@ -809,7 +801,8 @@ fn collect_calls(m: &Module, e: &Expr, out: &mut Vec<usize>) {
 }
 
 /// Which functions are in a cycle of `graph`: a component of more than one function, or a self
-/// call. A self tail call is a `Loop` by then, so it does not count as a self call.
+/// call. A self tail call for the same instantiation is a `Loop` by then ([`crate::tail`]), so it
+/// does not count as a self call.
 fn cyclic_functions(graph: &[Vec<usize>]) -> Vec<bool> {
     let n = graph.len();
     let mut order = Vec::with_capacity(n);
@@ -899,6 +892,43 @@ mod tests {
         is_candidate(m, f, &CoreFns::default(), &cyclic)
     }
 
+    /// The outer call fits, but copying the inner call leaves no steps for
+    /// its expansion. The argument must still be there on a later attempt.
+    #[test]
+    fn nested_exhaustion_preserves_the_outer_argument() {
+        let (mut m, id) = module_with("id", 1, |_, ps| Expr::Var(ps[0]));
+        let call = |f, value| Expr::Call {
+            callee: Callee::Direct {
+                f,
+                ty_args: Vec::new(),
+            },
+            args: vec![value],
+            fails: false,
+            suspends: false,
+        };
+        let wrapper = m.declare("wrapper", false);
+        let x = m.local("x", TypeId::INT);
+        m.define(wrapper, vec![x], TypeId::INT, call(id, Expr::Var(x)));
+        let candidates = [id, wrapper].into_iter().collect();
+        let mut site = call(wrapper, Expr::Lit(Lit::Int(42)));
+        let original = site.clone();
+        let mut budget = 3;
+        assert!(matches!(
+            expand(&mut m, &mut site, &candidates, &mut budget),
+            Expansion::Exhausted
+        ));
+        assert_eq!(site, original);
+        let mut budget = MAX_EXPANDED_NODES;
+        assert!(matches!(
+            expand(&mut m, &mut site, &candidates, &mut budget),
+            Expansion::Done
+        ));
+        let Expr::Let { value, .. } = site else {
+            panic!("expected a binding for the argument");
+        };
+        assert_eq!(*value, Expr::Lit(Lit::Int(42)));
+    }
+
     #[test]
     fn a_plain_function_is_a_candidate() {
         let (m, f) = module_with("f", 1, |_, ps| Expr::Var(ps[0]));
@@ -965,11 +995,8 @@ mod tests {
     }
 
     #[test]
-    fn a_failing_or_suspending_function_is_not_a_candidate() {
+    fn a_suspending_function_is_not_a_candidate() {
         let (mut m, f) = module_with("f", 0, |_, _| Expr::Lit(Lit::Unit));
-        m.functions[f].fails = true;
-        assert!(!candidate(&m, f));
-        m.functions[f].fails = false;
         m.functions[f].suspends = true;
         assert!(!candidate(&m, f));
     }

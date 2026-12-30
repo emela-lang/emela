@@ -2141,15 +2141,58 @@ fn put_it[A](x: A) -> Bool uses { Sink[A] } {
   s.put(x)
 }
 
-fn use_same[A](x: A, y: A) -> Bool uses { Sink[A] } {
-  put_it(x)
-  put_it(y)
-}
+fn change[A](x: A, f: fn(A) -> A) -> A { f(x) }
 
 fn no_with() {
   g = || False
-  use_same(g, || put_it(g))
+  change(g, |f| || put_it(f))
 }
+"#,
+        )],
+        "home/main.emel",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// Definitions that refer to each other: a function put into a `State` that puts itself there again
+/// has an infinite type (E3002), and one that names a type argument that grows with each call has
+/// no finite set (E4301, `[type.inference]`). Checking both ends.
+#[test]
+fn sets_without_end_in_a_group() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"import Std.State.{State}
+
+effect Sink[A] {
+  fn put(value: A) -> ()
+}
+
+fn keep[A](value: A) -> () uses { State[A] } {
+  st <- State[A]
+  st.set(value)
+}
+
+fn sink[A](value: A) -> () uses { Sink[A] } {
+  s <- Sink[A]
+  s.put(value)
+}
+
+pub fn even[T](x: T) -> Bool {
+  keep(|| odd(x))
+  True
+}
+
+pub fn odd[T](x: T) -> Bool { even(x) }
+
+pub fn once[T](x: T) -> () {
+  keep(|| sink(x))
+  twice(x)
+}
+
+pub fn twice[T](x: T) -> () { once([x]) }
 "#,
         )],
         "home/main.emel",
@@ -2516,6 +2559,50 @@ fn main() {
         )],
         "home/main.emel",
         &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// A function bound inside a function, placed where it receives a capability and used elsewhere too,
+/// is E4405 where it was placed, and the help says how to write it (`[type.rules]`, #1179).
+#[test]
+fn function_for_one_capability() {
+    let main = "\
+effect Counter {
+  fn next() -> Int
+}
+
+handler One: Counter {
+  fn next() { 1 }
+}
+
+fn fresh[T](g: fn(use Counter) -> T) -> T {
+  with c = One {
+    g(c)
+  }
+}
+
+fn local() -> Int {
+  fn h(c: use Counter) -> Int { c.next() }
+  fresh(h) + fresh(h)
+}
+
+fn inside() -> Int {
+  h = |c: use Counter| c.next()
+  k = || fresh(h)
+  k()
+}
+
+fn main() {
+  h = |c: use Counter| c.next()
+  _ = fresh(h) + fresh(h)
+  ()
+}
+";
+    let analysis = check_files(
+        &[("app/Pome.toml", ""), ("app/src/main.emel", main)],
+        "app",
+        &mut Typecheck::default(),
     );
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
