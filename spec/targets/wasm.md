@@ -27,7 +27,7 @@ This section defines what can be observed about the component emitted with `--ta
 
 ## 16.8.3 External functions `[target.wasm.external]`
 
-- A fn with `@external(wasm, ...)` that is reachable from the entry point is a compile error with no code: `` external function `f` has a `wasm` import, which the WASI 0.3 component target does not support yet ``. A component can only import the interfaces of its WIT world, and declaring the WIT of a host written by a user is not supported yet (`[open.list]` #56). Only this error is reported for such a fn, not also an error for its parameter types, for being a `suspend fn` or for taking a callback. E5201 and E0428 are not used on this target.
+- A fn with `@external(wasm, ...)` that is reachable from the entry point is a compile error with no code: `` external function `f` has a `wasm` import, which the WASI 0.3 component target does not support yet ``. A component can only import the interfaces of its WIT world, and declaring the WIT of a host written by a user is not supported yet (`[open.list]` #56). Only this error is reported for such a fn, not also an error for its parameter types, for being a `suspend fn` or for taking a callback. E5201 is not used on this target.
 - The rule above also applies to a fn written by a user that names the same WASI 0.3 function as a std handler below. Only the bundled external functions of `Std` are host calls.
 - These handlers of the std platform work on WASM. They reach the host through the runtime in `main.wasm`, so the rule above does not apply to them.
 
