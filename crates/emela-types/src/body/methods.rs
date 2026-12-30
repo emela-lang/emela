@@ -304,6 +304,12 @@ impl BodyInfer<'_> {
             .iter()
             .map(|&f| {
                 let data = &program.defs[f];
+                // A fn of the calling module itself is written unqualified
+                // (`[module.resolution]` does not include the current module name), so the
+                // help must not propose `Module.name` for it (#1676).
+                if data.module == self.module && data.kind != DefKind::TraitFn {
+                    return SmolStr::new(data.name.as_str());
+                }
                 let owner = match (data.kind, data.parent, &data.module) {
                     (DefKind::TraitFn, Some(t), _) => program.defs[t].name.clone(),
                     (_, _, DefModule::Source(m)) => program.modules[*m].name.last().clone(),

@@ -60,14 +60,14 @@ error[E3005]: the type of this value must be known to call `area`
 ────╯
    = help: add a type annotation
 
-error[E3110]: ambiguous method `size` for `Point`: `Main.size` and `Seq.size`
+error[E3110]: ambiguous method `size` for `Point`: `size` and `Seq.size`
     ╭─[ src/main.emel:56:5 ]
     │
  56 │   p.size()
     │     ──┬─  
     │       ╰─── 
 ────╯
-   = help: write `Main.size(p)` or `Seq.size(p)`
+   = help: write `size(p)` or `Seq.size(p)`
 
 error[E3110]: ambiguous method `size` for `Rec`: the field `size` and `Seq.size`
     ╭─[ src/main.emel:60:5 ]

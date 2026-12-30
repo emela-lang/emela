@@ -279,6 +279,33 @@ fn two_traits(s: Shapes.Square) -> Int {
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
+/// E3110 (`[module.resolution]`): a candidate fn of the calling module itself is proposed
+/// unqualified, since the current module's name is not one of the names usable there (#1676).
+#[test]
+fn ambiguous_method_help_writes_the_same_module_fn_unqualified() {
+    let analysis = check_files(
+        &[(
+            "qualify_bad.emel",
+            r#"type Meter(points: Int)
+
+impl Meter: Show { fn show(self) { "trait" } }
+fn show(meter: Meter) -> String { "free" }
+
+fn text(meter: Meter) -> String { meter.show() }
+"#,
+        )],
+        "qualify_bad.emel",
+        &mut Typecheck::default(),
+    );
+    let output = render(&analysis.diagnostics, &analysis.sources, false);
+    assert!(output.contains("error[E3110]"), "{output}");
+    assert!(
+        output.contains("help: write `show(meter)` or `Show.show(meter)`"),
+        "{output}"
+    );
+    assert!(!output.contains("QualifyBad.show"), "{output}");
+}
+
 /// A method call needs no import of the module that defines the type (`[module.resolution]`),
 /// and finds the traits imported by name, defined in the module, and of the Prelude.
 #[test]
