@@ -36,6 +36,7 @@
 //! | [`analysis`] (`escape`, `liveness`, `borrow`, `ownership`) | — | every stage | `escape` and its parameter summary implemented (B3/PR-022); the others answer `Unknown` until B4/PR-023 and B6/PR-024 |
 //! | [`array_loops`] | [`Stats::array_loops`], [`Stats::array_fills`], [`Stats::array_loop_deopts`] | [`run_flow`] | the turns of a loop over arrays whose tests are known to hold run in a loop without them; `$Array.map_range` becomes a loop. [`LirRules::array_loops`], on by default |
 //! | borrow inference | [`Stats::borrow_functions`], [`Stats::borrow_params`], [`Stats::borrow_args`] | between `state_machines` and `insert_rc` | [`LirRules::borrow`], on by default (C2/PR-026). Not a rewrite: it writes the calling convention reference counting follows |
+//! | [`cell_fields`] | [`Stats::cell_fields`] | [`run_mid`] | a cell that is a field of a record is stored in the record. [`LirRules::cell_fields`], on by default |
 //! | [`sra`] | [`Stats::sra_tuples`], [`Stats::sra_records`] | [`run_mid`] | tuples, and records with [`LirRules::sra_records`] (C5/PR-043), on by default |
 //! | [`devirt`] | [`Stats::devirt`] | [`run_mid`] | closure records only called in their function (E5/PR-037), on by default |
 //! | [`closure_sra`] | [`Stats::sra_closures`] | [`run_mid`] | scalar captures of a closure record that E5 made direct, behind [`LirRules::sra_closures`], on by default (C5/PR-043) |
@@ -96,6 +97,7 @@
 pub mod analysis;
 mod array_loops;
 pub(crate) mod borrow_signature;
+pub mod cell_fields;
 mod cell_sra;
 pub mod closure_sra;
 pub mod dce;
@@ -131,6 +133,8 @@ pub struct Stats {
     /// Loops over arrays that [`array_loops`] left alone, one per loop that reads or writes an
     /// array itself.
     pub array_loop_deopts: u32,
+    /// Fields of records that hold the content of their cell ([`cell_fields`]), one per field.
+    pub cell_fields: u32,
     /// Non-escaping tuples replaced by their fields (SRA).
     pub sra_tuples: u32,
     /// Non-escaping records replaced by their fields (SRA, C5/PR-043).
@@ -203,6 +207,7 @@ impl Stats {
         self.array_loops += other.array_loops;
         self.array_fills += other.array_fills;
         self.array_loop_deopts += other.array_loop_deopts;
+        self.cell_fields += other.cell_fields;
         self.sra_tuples += other.sra_tuples;
         self.sra_records += other.sra_records;
         self.sra_deopts += other.sra_deopts;
@@ -242,6 +247,9 @@ pub struct LirRules {
     /// without them, and `$Array.map_range` of a function written in place becomes a loop
     /// ([`array_loops`]). On by default.
     pub array_loops: bool,
+    /// Cells that are fields of a record at [`run_mid`]: the field holds the content, and the cell is
+    /// not made ([`cell_fields`]). On by default.
+    pub cell_fields: bool,
     /// SRA at [`run_mid`]: non-escaping tuples replaced by their fields.
     pub sra: bool,
     /// SRA of records at [`run_mid`]: a non-escaping record is replaced by its fields (C5/PR-043).
@@ -316,6 +324,7 @@ impl LirRules {
     pub const fn all() -> Self {
         Self {
             array_loops: true,
+            cell_fields: true,
             sra: true,
             sra_records: true,
             devirt: true,
@@ -336,6 +345,7 @@ impl LirRules {
     pub const fn none() -> Self {
         Self {
             array_loops: false,
+            cell_fields: false,
             sra: false,
             sra_records: false,
             devirt: false,
@@ -370,6 +380,7 @@ impl Default for LirRules {
     fn default() -> Self {
         Self {
             array_loops: true,
+            cell_fields: true,
             sra: true,
             sra_records: true,
             devirt: true,
@@ -500,6 +511,9 @@ pub fn run_mid_with(m: &mut Module, options: Options) -> Stats {
     #[cfg(test)]
     observe_mid_now(m);
     let mut stats = Stats::default();
+    if options.rules.cell_fields {
+        stats.cell_fields += cell_fields::run(m);
+    }
     if options.rules.sra {
         stats.merge(sra::run(m, options.rules.sra_records));
         if options.rules.sra_records {
@@ -791,6 +805,7 @@ mod tests {
             array_loops: 3,
             array_fills: 1,
             array_loop_deopts: 2,
+            cell_fields: 2,
             sra_tuples: 2,
             sra_records: 1,
             sra_deopts: 1,
@@ -821,6 +836,7 @@ mod tests {
             array_loops: 4,
             array_fills: 2,
             array_loop_deopts: 5,
+            cell_fields: 5,
             sra_tuples: 3,
             sra_records: 4,
             sra_deopts: 2,
@@ -851,6 +867,7 @@ mod tests {
         assert_eq!(total.array_loops, 7);
         assert_eq!(total.array_fills, 3);
         assert_eq!(total.array_loop_deopts, 7);
+        assert_eq!(total.cell_fields, 7);
         assert_eq!(total.sra_tuples, 5);
         assert_eq!(total.sra_records, 5);
         assert_eq!(total.field_reads, 3);
@@ -887,6 +904,7 @@ mod tests {
         let all = LirRules::all();
         assert!(
             all.array_loops
+                && all.cell_fields
                 && all.sra
                 && all.sra_records
                 && all.rc_cleanup
@@ -901,7 +919,7 @@ mod tests {
                 && all.switch
         );
         let default = LirRules::default();
-        assert!(default.array_loops && default.sra && default.sra_records);
+        assert!(default.array_loops && default.cell_fields && default.sra && default.sra_records);
         assert!(
             default.rc_cleanup
                 && default.rc_borrow
@@ -915,6 +933,7 @@ mod tests {
         let none = LirRules::none();
         assert!(
             !none.array_loops
+                && !none.cell_fields
                 && !none.sra
                 && !none.sra_records
                 && !none.rc_cleanup

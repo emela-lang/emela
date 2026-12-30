@@ -269,13 +269,15 @@ pub(super) fn by_value(core: &CoreModule, ty: TypeId, args: &[TypeId], depth: u3
         },
         Type::Tuple(fields) => fields.iter().all(|&t| by_value(core, t, args, depth + 1)),
         Type::Enum(id, own) if plain(core, *id) => {
-            let [variant] = core.enums[*id].variants.as_slice() else {
+            let def = &core.enums[*id];
+            let [variant] = def.variants.as_slice() else {
                 return false;
             };
-            variant
-                .tys
-                .iter()
-                .all(|&t| by_value(core, t, own, depth + 1))
+            !def.is_mutable()
+                && variant
+                    .tys
+                    .iter()
+                    .all(|&t| by_value(core, t, own, depth + 1))
         }
         _ => repr_of(core, ty) != Repr::Ref,
     }

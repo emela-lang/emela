@@ -13,7 +13,8 @@
 //!           [`Value::ListIsEmpty`], [`Value::IsError`], a [`Stmt::Switch`] scrutinee, a
 //!           [`Value::Prim`], the index of `Array.set`, the array and the index of `Array.get`,
 //!           of `Array.get_or` and of the load that a `match` on `Array.get` is fused into
-//!           ([`Builtin::ArrayLoadUnchecked`]), the array of `Array.size`, the bytes of
+//!           ([`Builtin::ArrayLoadUnchecked`]), the array of `Array.size`, the
+//!           record whose mutable field is read or written, the bytes of
 //!           `Bytes.size`, `Bytes.get` and `Bytes.get_or`, the string of `String.length`,
 //!           `String.byte_size`, `String.code_points` and `String.chars`, both strings of
 //!           `String.contains`, `String.starts_with` and `String.ends_with`, and the runtime
@@ -450,7 +451,10 @@ fn reads_argument(op: Builtin, index: usize) -> bool {
         | Builtin::UInt8Parse
         | Builtin::UIntParse
         | Builtin::UInt64Parse
-        | Builtin::FloatParse => index == 0,
+        | Builtin::FloatParse
+        // The record: a write changes what it holds, and neither keeps a reference to it.
+        | Builtin::FieldGet(_)
+        | Builtin::FieldSet(_) => index == 0,
         // Both strings are compared in place; the result is a Boolean.
         Builtin::StringContains | Builtin::StringStartsWith | Builtin::StringEndsWith => index <= 1,
         _ => false,

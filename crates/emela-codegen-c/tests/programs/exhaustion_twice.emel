@@ -1,0 +1,37 @@
+# Each with has a state of its own: that one was exhausted, or ended, says nothing about the next.
+import Std.Cause.{Cause}
+import Std.Exit.{Exit, Failure, Success}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Tasks}
+
+fn stuck(n: Int) -> Int fails QueueClosed uses { Async } {
+  with q = Queue[Int](capacity: 1) {
+    if n > 0 { q.offer(n) } else { () }
+    q.take() + q.take()
+  }
+}
+
+fn done(n: Int) -> Int fails QueueClosed uses { Async } {
+  with q = Queue[Int](capacity: 1), tasks = Tasks() {
+    _ = tasks.start(|| {
+      q.offer(n)
+      q.offer(n + 1)
+    })
+    q.take() + q.take()
+  }
+}
+
+fn show[E](exit: Exit[Int, E]) -> () {
+  _ = exit match {
+    Success(n) -> dbg("#{n}")
+    Failure(c) -> dbg(Cause.to_string(c))
+  }
+}
+
+fn main() -> () {
+  show(Exit.attempt(|| done(1)))
+  show(Exit.attempt(|| stuck(0)))
+  show(Exit.attempt(|| done(10)))
+  show(Exit.attempt(|| stuck(1)))
+  show(Exit.attempt(|| done(20)))
+}

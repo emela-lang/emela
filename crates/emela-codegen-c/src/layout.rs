@@ -555,7 +555,8 @@ fn aggregate_fields(core: &emela_core::Module, ty: TypeId) -> Option<(String, Ve
             let def = &core.enums[*id];
             // A record: one variant with fields. An enum with several variants needs a tag,
             // which this prototype does not give a value form.
-            if def.error || def.external || def.variants.len() != 1 {
+            // One that is written in place is one object.
+            if def.error || def.external || def.is_mutable() || def.variants.len() != 1 {
                 return None;
             }
             let variant = &def.variants[0];

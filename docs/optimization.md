@@ -55,7 +55,8 @@ Monomorphic Core IR (after monomorphisation)
                     evaluation (below) follows it.
 LIR (after lowering; heap passes after reference counting)
   5 LIR             analyses: escape, liveness, borrow, ownership;
-                    passes: loops over arrays without the tests that are
+                    passes: cells stored in the record they are a field
+                    of, loops over arrays without the tests that are
                     known to hold (before reference counting), SRA of
                     tuples and records, reads of a product moved before
                     a field of it is consumed, rc cleanup with the borrow
@@ -590,6 +591,32 @@ Hoisting field reads can leave a parameter with no unconsumed view. Borrow infer
 parameter owned, so a caller that retains the value emits an extra `dup` (JSON writing makes 2% to
 6% more `dup`s, with no measured change in runtime).
 
+### Cells that are fields of a record
+
+The scheduler of `lib/rootstock` keeps its state in records of cells. As written, each cell is an
+object of its own: a fiber is fourteen objects, and a read of its state follows two references.
+`cell_fields` stores the content in the field instead. It runs at the start of `run_mid`, where a
+cell that a function value captures is an operand of `make_closure`, and changes a field when every
+cell put into it is made next to the record and goes nowhere else, and every read of the field is
+used by a read or a write of the content only. Otherwise the field keeps its cell in the whole
+program. A closure that uses such a cell must not capture the record instead: a record that holds
+the closure would then never be released.
+
+A record with such a field (`EnumDef::is_mutable`) is one object that every reference sees change,
+so a backend never holds it by value, stores it inline in an array, or shares one made of constants
+as static data. The JS backend compiles from the Core IR and is not affected.
+
+Measured with three programs of tasks (arm64, smallest CPU time in ms of 9 alternating runs on a
+machine with other work, before and after):
+
+| Program | Native | WASM | Allocations (native) |
+|---|---|---|---|
+| `Task.both` in a loop | 549 to 411 | 1194 to 896 | 45.6 to 31.0 million |
+| `Task.map` over lists | 178 to 133 | 292 to 238 | 10.0 to 7.4 million |
+| a producer and a consumer of a `Queue` | 40 to 33 | 93 to 78 | 2.5 to 2.3 million |
+
+The components of these programs shrink by 4% to 5%.
+
 ## Terms
 
 | Term | Meaning |
@@ -677,7 +704,7 @@ The C and WASM backends uphold four representation invariants on top of the Heap
 | [`crates/emela-core/src/opt/analysis/`](../crates/emela-core/src/opt/analysis/) | The shared Core IR analyses: effects and defects, uses, call graph, ranges, equal sizes of arrays. |
 | [`crates/emela-lir/src/opt/mod.rs`](../crates/emela-lir/src/opt/mod.rs) | The LIR stages (`run_flow`, `run_mid`, `run_heap`), `Stats`, the shared analyses. |
 | [`crates/emela-lir/src/opt/analysis/`](../crates/emela-lir/src/opt/analysis/) | The shared LIR analyses: escape, liveness, borrow, ownership. |
-| [`crates/emela-lir/src/opt/`](../crates/emela-lir/src/opt/) | The LIR passes: loops over arrays without the tests that are known to hold (`array_loops`), SRA of tuples and records, reads of a product moved before a field of it is consumed (`field_reads`), rc cleanup with the borrow elision, DCE, borrow inference and switch normalisation (E4), on by default. Switch normalisation writes the canonical case form the backends read: sorted and distinct keys, one case for the bodies that are the same sequence, and a direct block when every arm is that body. Drop specialisation is opt-in: with it on the M3 measurement grew the native binary by up to 7.5% and the C source by up to 3.7%, with no measured runtime gain. Reuse (`defer` and `reuse`, C4) is on by default. Closure devirtualisation (E5/PR-037) and closure SRA of a record's scalar captures (C5/PR-043, after E5) are on by default as of the default change recorded above; suspension frame pruning is reserved. |
+| [`crates/emela-lir/src/opt/`](../crates/emela-lir/src/opt/) | The LIR passes: loops over arrays without the tests that are known to hold (`array_loops`), cells stored in the record they are a field of (`cell_fields`), SRA of tuples and records, reads of a product moved before a field of it is consumed (`field_reads`), rc cleanup with the borrow elision, DCE, borrow inference and switch normalisation (E4), on by default. Switch normalisation writes the canonical case form the backends read: sorted and distinct keys, one case for the bodies that are the same sequence, and a direct block when every arm is that body. Drop specialisation is opt-in: with it on the M3 measurement grew the native binary by up to 7.5% and the C source by up to 3.7%, with no measured runtime gain. Reuse (`defer` and `reuse`, C4) is on by default. Closure devirtualisation (E5/PR-037) and closure SRA of a record's scalar captures (C5/PR-043, after E5) are on by default as of the default change recorded above; suspension frame pruning is reserved. |
 | [`crates/emela-lir/src/prepare.rs`](../crates/emela-lir/src/prepare.rs) | The shared pipeline from lowered Core IR to the `RefCounted` Heap IR for native backends, with validation supplied as a callback. |
 | [`crates/emela-lir/src/analysis/reach.rs`](../crates/emela-lir/src/analysis/reach.rs) | The target-independent reachability analysis: called and referenced functions, performed handler operations and reachable externals, on the Flow and Heap IR. `prune_functions` removes neither-called-nor-referenced functions behind `LirRules::prune` (off by default). Both backends read the same analysis for bodies and host imports. |
 | [`crates/emela-lir/src/analysis/values.rs`](../crates/emela-lir/src/analysis/values.rs) | Layer 6 by-value representation analysis (`Values`), shared by the C and WASM backends; parameterised by `Options` for their differences and `all_scalar` for flattened leaf layouts. |

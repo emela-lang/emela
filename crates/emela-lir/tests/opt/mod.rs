@@ -2,6 +2,7 @@
 
 mod array_loops;
 mod borrow_call;
+mod cell_fields;
 mod closure_sra;
 mod dce;
 mod devirt;

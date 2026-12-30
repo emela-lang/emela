@@ -519,29 +519,30 @@ impl Emitter<'_> {
                 set_slot(&mut cx.w, &var(d), "0", &w);
                 return;
             }
-            Builtin::CellGet => {
+            Builtin::CellGet | Builtin::FieldGet(_) => {
                 if let Some(d) = dst {
                     let r = f.vars[d].repr;
-                    cx.w.assign(&var(d), &slot(&a[0], 0, r));
+                    cx.w.assign(&var(d), &slot(&a[0], content_slot(op), r));
                     if r == Repr::Ref {
                         cx.w.stmt(&call("em_dup", [var(d)]));
                     }
                 }
                 return;
             }
-            Builtin::CellSet => {
+            Builtin::CellSet | Builtin::FieldSet(_) => {
+                let at = content_slot(op);
                 let Some(v) = args.get(1) else { return };
                 match Self::operand_repr(f, v) {
                     Repr::Ref => {
                         cx.w.block(|w| {
-                            w.decl("em_ref", "old", Some(&slot(&a[0], 0, Repr::Ref)));
-                            w.assign(&format!("{}->slots[0].p", a[0]), &a[1]);
+                            w.decl("em_ref", "old", Some(&slot(&a[0], at, Repr::Ref)));
+                            w.assign(&format!("{}->slots[{at}].p", a[0]), &a[1]);
                             w.stmt("em_drop(old)");
                         });
                     }
                     Repr::Void => {}
                     r => {
-                        cx.w.assign(&format!("{}->slots[0].{}", a[0], acc(r)), &a[1])
+                        cx.w.assign(&format!("{}->slots[{at}].{}", a[0], acc(r)), &a[1])
                     }
                 }
                 return;
@@ -615,4 +616,12 @@ impl Emitter<'_> {
 /// Whether the shift amount (the second argument) is a constant from 0 to below `width`.
 fn const_amount(args: &[Operand], width: i32) -> bool {
     matches!(args.get(1), Some(Operand::Const(Const::Int(by))) if (0..width).contains(by))
+}
+
+/// The slot that holds what `op` reads or writes: that of a cell, or that of the field of a record.
+fn content_slot(op: Builtin) -> usize {
+    match op {
+        Builtin::FieldGet(i) | Builtin::FieldSet(i) => usize::from(i),
+        _ => 0,
+    }
 }

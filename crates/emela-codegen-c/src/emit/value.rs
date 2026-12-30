@@ -44,6 +44,7 @@ impl Emitter<'_> {
                     return;
                 }
                 let is_error = def.error;
+                let mutable = def.is_mutable();
                 let key = DescKey {
                     tag: ctor.variant as u32,
                     enum_id: if is_error {
@@ -72,6 +73,8 @@ impl Emitter<'_> {
                         cx.static_trail.push(d);
                     }
                 } else if !is_error
+                    // One that is written in place is a new object each time.
+                    && !mutable
                     && cx.cell.is_none()
                     && let Some(d) = dst
                     && let Some(words) = args

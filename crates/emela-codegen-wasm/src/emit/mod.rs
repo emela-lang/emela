@@ -1365,6 +1365,7 @@ impl<'m> Builder<'m> {
                     return;
                 }
                 let is_error = def.error;
+                let mutable = def.is_mutable();
                 let refs: Vec<bool> = args
                     .iter()
                     .map(|a| Self::operand_repr(cx.f, a) == Repr::Ref)
@@ -1395,6 +1396,8 @@ impl<'m> Builder<'m> {
                         cx.record_static(d, StaticSlot::Ptr(o));
                     }
                 } else if !is_error
+                    // One that is written in place is a new object each time.
+                    && !mutable
                     && cx.cell.is_none()
                     && let Some(d) = dst
                     && let Some(slots) = args

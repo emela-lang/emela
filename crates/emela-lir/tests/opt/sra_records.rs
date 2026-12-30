@@ -54,6 +54,7 @@ fn sra(records: bool) -> Options {
     Options {
         rules: LirRules {
             array_loops: false,
+            cell_fields: false,
             sra: true,
             sra_records: records,
             devirt: false,
