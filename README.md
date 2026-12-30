@@ -627,7 +627,8 @@ to count dropped notifications with `State`. The traversal carries its errors
 and requirements. A zero capacity bypasses the strategy. With a positive
 capacity, `buffer_with` can have one extra value in hand while the queue is
 full. Use `buffer` to wait before reading, especially for listings and binary
-transfers where losing an element would lose data.
+transfers where losing an element would lose data. A failure stops an upload
+but cannot undo bytes already sent.
 
 The binary client effect `HttpStream` lets an upload consume a download.
 This example keeps at most two additional 64 KiB parts in the buffer.

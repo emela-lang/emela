@@ -1,6 +1,6 @@
 import Std.Bytes
 import Std.Bytes.{Bytes}
-import Std.Http.{ConnectionFailed, HttpStream, InvalidUrl, TestHttpStream}
+import Std.Http.{ConnectionFailed, HttpStream, InvalidUrl, TestHttpStream, TestStreamServer}
 import Std.Http.Request.{Request, Put}
 import Std.Http.Response.{Response}
 import Std.Seq
@@ -74,6 +74,22 @@ fn progress_policy_is_independent_of_the_buffer() {
     False
   } escape { BufferOverflow(capacity:) -> capacity == 2 }
   assert rejected
+}
+
+# Rejecting a part stops the exchange. The receiver may already have a prefix.
+@test
+fn overflow_reaches_the_sender_before_a_response() {
+  with State(Http.test_stream_server(server)), TestHttpStream {
+    data = Seq.from_list([Bytes.hex("efbbbf00"), Bytes.hex("fffe"), Bytes.hex("80")])
+    parts = Stream.buffer_with(data, capacity: 1, overflow: Overflow.reject)
+    limit = Http.send_stream(Request.new(Put, "destination"), parts, |_| {
+      panic("a rejected upload cannot finish")
+    }) escape { BufferOverflow(capacity:) -> capacity }
+    assert limit == 1
+    state <- State[TestStreamServer]
+    sent = Http.sent_streams(state.get()).map(|(_, chunks)| Bytes.concat(chunks).to_hex())
+    assert sent == ["efbbbf00fffe"]
+  }
 }
 
 @test
