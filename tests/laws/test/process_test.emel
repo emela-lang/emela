@@ -1,0 +1,74 @@
+import Std.Cause.{Die}
+import Std.Exit
+import Std.Process.{
+  Args,
+  EXIT_FAILURE,
+  EXIT_SUCCESS,
+  Stderr,
+  StderrText,
+  Stdin,
+  StdinLines,
+  Stdout,
+  StdoutText,
+  SystemArgs,
+  TestStderr,
+  TestStdin,
+  TestStdout,
+}
+import Std.State.{State}
+
+# [api.std.process], [cmd.test.output] Arguments under the test runner
+# exclude both the program name and the runner's own arguments.
+@test
+fn test_arguments_are_empty() {
+  with SystemArgs {
+    args <- Args
+    assert args.list() == []
+    assert args.get(-1) == None
+    assert args.get(0) == None
+    assert args.get(1) == None
+  }
+}
+
+# [api.std.process] Both input operations share one cursor. The two
+# outputs keep their own histories, including any initial text.
+@test
+fn test_streams_preserve_empty_lines_and_nuls() {
+  input = StdinLines(lines: ["", "a\u{0}b", "", "c", ""])
+  start = StdoutText(text: "out:")
+  errors = StderrText(text: "err:")
+  with State(input), TestStdin, State(start), TestStdout, State(errors), TestStderr {
+    stdin <- Stdin
+    stdout <- Stdout
+    stderr <- Stderr
+    assert stdin.read_line() == Some("")
+    assert stdin.read_line() == Some("a\u{0}b")
+    stderr.print("1")
+    stdout.print_line(stdin.read_text())
+    stderr.print_line("2")
+    stdout.print("end")
+    assert stdin.read_line() == None
+    assert stdin.read_text() == ""
+    unread <- State[StdinLines]
+    assert unread.get().lines == []
+    out <- State[StdoutText]
+    err <- State[StderrText]
+    assert out.get().text == "out:\nc\n\nend"
+    assert err.get().text == "err:12\n"
+  }
+}
+
+# [api.std.process] The full byte range is available, including codes
+# also used for failure and defects by the runner.
+@test
+fn exit_codes_round_trip_in_range_only() {
+  assert Process.exit_code(0) == EXIT_SUCCESS
+  assert Process.exit_code(1) == EXIT_FAILURE
+  List.range(0, 256).each(|n| assert Process.exit_code_to_int(Process.exit_code(n)) == n)
+  [-1, 256].each(|n| {
+    Exit.attempt(|| Process.exit_code(n)) match {
+      Exit.Success(_) -> panic("accepted exit code #{n}")
+      Exit.Failure(c) -> assert Cause.kind(c) == Die
+    }
+  })
+}

@@ -1,9 +1,9 @@
 ---
 source: crates/emela-syntax/tests/parser.rs
-expression: parse(&src).debug_dump()
+expression: parse_input(&src).debug_dump()
 input_file: crates/emela-syntax/test_data/parser/err/old_use_clause.emel
 ---
-ROOT@0..687
+ROOT@0..739
   COMMENT@0..79 "# 前の形の効果の節 use（E1404）．uses 節として読み続ける．"
   NEWLINE@79..80 "\n"
   FN_DECL@80..106
@@ -411,41 +411,41 @@ ROOT@0..687
       R_BRACE@612..613 "}"
   NEWLINE@613..614 "\n"
   NEWLINE@614..615 "\n"
-  COMMENT@615..646 "# 本体の中の use は式．"
-  NEWLINE@646..647 "\n"
-  FN_DECL@647..686
-    FN_KW@647..649 "fn"
-    WHITESPACE@649..650 " "
-    LOWER_NAME@650..654 "body"
-    PARAM_LIST@654..656
-      L_PAREN@654..655 "("
-      R_PAREN@655..656 ")"
-    WHITESPACE@656..657 " "
-    BLOCK_EXPR@657..686
-      L_BRACE@657..658 "{"
-      NEWLINE@658..659 "\n"
-      WHITESPACE@659..661 "  "
-      USE_EXPR@661..668
-        USE_KW@661..664 "use"
-        WHITESPACE@664..665 " "
-        PATH@665..668
-          TYPE_NAME@665..668 "Log"
-      NEWLINE@668..669 "\n"
-      WHITESPACE@669..671 "  "
-      BINDING@671..684
-        NAME_REF@671..674
-          LOWER_NAME@671..674 "log"
-        WHITESPACE@674..675 " "
-        EQ@675..676 "="
-        WHITESPACE@676..677 " "
-        USE_EXPR@677..684
-          USE_KW@677..680 "use"
-          WHITESPACE@680..681 " "
-          PATH@681..684
-            TYPE_NAME@681..684 "Log"
-      NEWLINE@684..685 "\n"
-      R_BRACE@685..686 "}"
-  NEWLINE@686..687 "\n"
+  COMMENT@615..698 "# 本体の中の use は句ではない（名前の解決が E4410 にする）．"
+  NEWLINE@698..699 "\n"
+  FN_DECL@699..738
+    FN_KW@699..701 "fn"
+    WHITESPACE@701..702 " "
+    LOWER_NAME@702..706 "body"
+    PARAM_LIST@706..708
+      L_PAREN@706..707 "("
+      R_PAREN@707..708 ")"
+    WHITESPACE@708..709 " "
+    BLOCK_EXPR@709..738
+      L_BRACE@709..710 "{"
+      NEWLINE@710..711 "\n"
+      WHITESPACE@711..713 "  "
+      USE_EXPR@713..720
+        USE_KW@713..716 "use"
+        WHITESPACE@716..717 " "
+        PATH@717..720
+          TYPE_NAME@717..720 "Log"
+      NEWLINE@720..721 "\n"
+      WHITESPACE@721..723 "  "
+      BINDING@723..736
+        NAME_REF@723..726
+          LOWER_NAME@723..726 "log"
+        WHITESPACE@726..727 " "
+        EQ@727..728 "="
+        WHITESPACE@728..729 " "
+        USE_EXPR@729..736
+          USE_KW@729..732 "use"
+          WHITESPACE@732..733 " "
+          PATH@733..736
+            TYPE_NAME@733..736 "Log"
+      NEWLINE@736..737 "\n"
+      R_BRACE@737..738 "}"
+  NEWLINE@738..739 "\n"
 error[E1404]@94..97: write `uses { Db }` instead of `use Db`
 error[E1404]@129..132: write `uses { Db, Log }` instead of `use { Db, Log }`
 error[E1404]@179..182: write `uses {}` instead of `use {}`

@@ -10,7 +10,7 @@ use std::fmt::Write;
 
 use emela_types::check_program;
 
-use common::{render_bodies, render_bodies_recovering, resolve_main};
+use common::{render_bodies, render_bodies_recovering, resolve_bundled, resolve_main};
 
 fn run(src: &str) -> String {
     render_bodies(src)
@@ -19,7 +19,7 @@ fn run(src: &str) -> String {
 /// The bundled Prelude and core sources type-check without diagnostics.
 #[test]
 fn core_sources_typecheck() {
-    let (program, module, _) = resolve_main("");
+    let (program, module, _) = resolve_bundled();
     let types = check_program(&program);
     let cons = &types.ty_table.cons;
     let mut out = String::new();
@@ -31,6 +31,22 @@ fn core_sources_typecheck() {
     }
     let _ = cons;
     assert_eq!(out, "");
+}
+
+/// `for` uses `Std.Generator`, which a program need not import. Without that module the `for` would
+/// be a missing expression, with no diagnostic.
+#[test]
+fn for_needs_no_import() {
+    let src = "fn f() {\n  for x <- |out| { out.yield(1) } { dbg(x) }\n}\n";
+    insta::assert_snapshot!(run(src), @r"
+    f: fn() -> () uses { Io }
+      out: use Yield[Int, ()]
+      _: ()
+      x: Int
+      _: use Generator[Int, (), (), {}]
+      for: fn() -> () uses { Io, _ }
+      _: Int
+    ");
 }
 
 #[test]
@@ -1493,7 +1509,8 @@ fn use_impls() -> String fails Timeout {
   _ = call_generic(job)
   job.with_fn(|| fail Timeout)
   srv = Server(meta: 1, run: || {
-    (use Clock).tick()
+    clock <- Clock
+    clock.tick()
     fail Timeout
   })
   Show.show(srv)
@@ -1537,4 +1554,67 @@ impl Plain[A: Immediate]: Bad1 {
   fn bad1(self) { () }
 }
 "##));
+}
+
+/// [data.type], [type.inference] Both occurrences of A are replaced. Only
+/// the nested B constrains the result, even without a result annotation.
+#[test]
+fn update_changes_a_repeated_parameter() {
+    insta::assert_snapshot!(run(r#"
+type Batch[A, B](first: A, rest: List[A], meta: Option[B])
+
+fn swap_out(b: Batch[Int, Bool]) {
+  Batch(rest: ["b"], first: "a", ..b)
+}
+"#), @r"
+    swap_out: fn(Batch[Int, Bool]) -> Batch[String, Bool]
+      b: Batch[Int, Bool]
+    ");
+}
+
+/// [type.inference] Each empty list introduces a fresh element type.
+/// The 27th and 28th parameters must not wrap back to A and B.
+#[test]
+fn generalized_names_after_z() {
+    let names =
+        "A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z, T26, T27";
+    let lists = names
+        .split(", ")
+        .map(|name| format!("List[{name}]"))
+        .collect::<Vec<_>>();
+    let items = ["[]"; 28].join(", ");
+    let src = format!("fn empty() {{ ({items}) }}");
+    assert_eq!(
+        run(&src).trim(),
+        format!("empty: ∀ {names}. fn() -> ({})", lists.join(", "))
+    );
+}
+
+/// [fn.match] The 64-example limit applies to the missing constructors,
+/// not to the size of the enum. Do not assume a particular display order.
+#[test]
+fn missing_variants_at_the_cutoff() {
+    for count in [63, 64, 65] {
+        let names: Vec<_> = (0..count).map(|i| format!("Case{i}")).collect();
+        let src = format!(
+            "enum Choice {{ Seen, {} }}\nfn test_choice(c: Choice) {{ c match {{ Seen -> 0 }} }}",
+            names.join(", ")
+        );
+        let (program, module, diagnostics) = resolve_main(&src);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let types = check_program(&program);
+        let mut local = types
+            .diags
+            .iter()
+            .filter(|d| d.span.is_some_and(|s| s.module == module));
+        let d = local.next().expect("E3102");
+        assert!(local.next().is_none());
+        let emela_types::DiagnosticKind::NonExhaustiveMatch { missing, .. } = &d.kind else {
+            panic!("expected E3102, got {d:?}");
+        };
+        assert_eq!(missing.len(), count.min(64));
+        let unique: std::collections::HashSet<_> = missing.iter().map(|s| s.as_str()).collect();
+        assert_eq!(unique.len(), missing.len());
+        assert!(unique.iter().all(|s| names.iter().any(|name| name == *s)));
+    }
 }

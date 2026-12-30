@@ -343,13 +343,19 @@ fn kinds(f: fn() -> Int uses {{ ProcessHost }}) {{ twice(f) }}
 
 fn rolled() {{ twice(roll) }}
 
-fn asked() {{ twice(|| (use Dice).roll()) }}
+fn asked() {{
+  dice <- Dice
+  twice(|| dice.roll())
+}}
 
 fn waited() {{ twice(wait) }}
 
 fn waited_and_rolled() {{ twice(|| wait() + roll()) }}
 
-fn both() {{ twice(|| roll() + (use Dice).roll()) }}
+fn both() {{
+  dice <- Dice
+  twice(|| roll() + dice.roll())
+}}
 
 fn captured(d: use Dice) {{ twice(|| d.roll()) }}
 
@@ -413,7 +419,10 @@ fn lent() {{
   with d = HostDice {{ sort_by(|| d.roll()) }}
 }}
 
-fn by_name() {{ sort_with(|| (use Dice).roll()) }}
+fn by_name() {{
+  dice <- Dice
+  sort_with(|| dice.roll())
+}}
 
 fn suspends() {{ sort_with(|| wait()) }}
 

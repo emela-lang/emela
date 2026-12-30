@@ -90,7 +90,8 @@ fn completion_of_names_in_scope() {
     let items = client.complete(MAIN, 14, 3).unwrap();
     let names = labels(&items);
     assert_eq!(names[..2], ["log", "name"]);
-    assert_eq!(items[0].2.as_deref(), Some("use Logger"));
+    // An effect alias is not a value and has no type.
+    assert_eq!(items[0].2, None);
     assert_eq!(items[1].2.as_deref(), Some("String"));
     assert!(!names.contains(&"Prelude"), "{names:?}");
     for name in [
@@ -107,8 +108,14 @@ fn completion_of_names_in_scope() {
     assert!(!labels(&items).contains(&"log"), "{items:?}");
     let items = client.complete(MAIN, 12, 12).unwrap();
     assert!(!labels(&items).contains(&"log"), "{items:?}");
-    // Only effects after `use`; only handlers and layers after `with`.
-    let items = client.complete(MAIN, 12, 12).unwrap();
+    // After `with`, handlers, layers, and the effects that `X by S` can provide.
+    let items = client.complete(MAIN, 19, 7).unwrap();
+    assert_eq!(labels(&items), ["Logger", "Quiet"]);
+    // Only effects right after `use`, in the type of a capability, and `uses`
+    // (`[lsp.completion]`).
+    let src = format!("{NAV_MAIN}\nfn later(log: use L\n");
+    client.open(MAIN, 3, &src);
+    let items = client.complete(MAIN, 22, 19).unwrap();
     assert!(labels(&items).contains(&"Logger"), "{items:?}");
     assert!(
         items
@@ -116,11 +123,8 @@ fn completion_of_names_in_scope() {
             .all(|i| i.1 == lsp::CompletionItemKind::INTERFACE),
         "{items:?}"
     );
-    let items = client.complete(MAIN, 19, 7).unwrap();
-    assert_eq!(labels(&items), ["Quiet"]);
-    // Only effects right after `uses` too (`[lsp.completion]`).
     let src = format!("{NAV_MAIN}\nfn later() -> () uses L\n");
-    client.open(MAIN, 2, &src);
+    client.open(MAIN, 4, &src);
     let items = client.complete(MAIN, 22, 23).unwrap();
     assert!(labels(&items).contains(&"Logger"), "{items:?}");
     assert!(
@@ -197,8 +201,31 @@ fn signature_help_in_calls() {
 fn cursor(text: &str) -> (String, u32, u32) {
     let (before, after) = text.split_once('~').unwrap();
     let line = before.matches('\n').count();
-    let column = before.rsplit('\n').next().unwrap().len();
+    let column = before.rsplit('\n').next().unwrap().encode_utf16().count();
     (format!("{before}{after}"), line as u32, column as u32)
+}
+
+/// Checks the signature help at the `~` of each program (its label and the active parameter, both
+/// empty for no signature help) and the labels of arguments offered there.
+fn check_calls(programs: &[(String, &str, &str, &[&str])]) {
+    let mut client = Client::initialize(&nav_files(), Some("/app"), Typecheck::default);
+    client.open(MAIN, 1, TWO);
+    for (version, (program, label, active, offered)) in (2..).zip(programs) {
+        let (text, line, column) = cursor(program);
+        client.change(MAIN, version, &text);
+        let help = client.signature(MAIN, line, column);
+        let help = help.map(|(label, params, active)| {
+            let active = active.map(|i| params[i as usize].clone());
+            (label, active.unwrap_or_default())
+        });
+        let (found, found_active) = help.unwrap_or_default();
+        assert_eq!((&*found, &*found_active), (*label, *active), "{program}");
+        let items = client.complete(MAIN, line, column).unwrap();
+        let mut labels = labels(&items);
+        labels.retain(|label| label.ends_with(':'));
+        assert_eq!(labels, *offered, "{program}");
+    }
+    client.shutdown();
 }
 
 const TWO: &str = "fn two(first: String, second: String) -> String { \"#{first}#{second}\" }\n";
@@ -225,6 +252,8 @@ fn strings_and_comments_do_not_move_the_active_argument() {
         // The parentheses are those of the call.
         ("two (\"a\", ~)", Some(1)),
         ("(two)(\"a\", ~)", Some(1)),
+        // The position is in UTF-16.
+        ("two(\"\u{3042}, \u{1f600}\", ~)", Some(1)),
         ("two(two(\"a\", \"b\")~", Some(0)),
     ]
     .into_iter()
@@ -246,6 +275,212 @@ fn strings_and_comments_do_not_move_the_active_argument() {
         let (text, line, column) = cursor(&format!("{TWO}fn main() {{\n  _ = {call}\n}}\n"));
         client.change(MAIN, i as i32 + 20, &text);
         assert_eq!(client.signature(MAIN, line, column), None, "{call}");
+    }
+    client.shutdown();
+}
+
+const TWO_LABEL: &str = "two(first: String, second: String) -> String";
+
+/// Until a call is closed, all that is before the cursor and after its last argument is inside its
+/// parentheses: space, line breaks and comments.
+#[test]
+fn signature_help_in_a_call_that_is_not_closed() {
+    let body = |body: &str| format!("{TWO}fn main() {{\n  {body}\n}}\n");
+    let (first, second) = ("first: String", "second: String");
+    let both = &["first:", "second:"][..];
+    check_calls(&[
+        (body("two( ~"), TWO_LABEL, first, both),
+        (body("two(\n    ~"), TWO_LABEL, first, both),
+        (body("two(\n    # one, two\n    ~"), TWO_LABEL, first, both),
+        (body("two(\"a\", ~"), TWO_LABEL, second, &["second:"]),
+        (body("two(\"a\",\n    ~"), TWO_LABEL, second, &["second:"]),
+        // The inner call is closed, so the outer one is the innermost.
+        (body("two(two(\"a\", \"b\") ~"), TWO_LABEL, first, &[]),
+        (
+            body("two(two(\"a\", \"b\"), two( ~"),
+            TWO_LABEL,
+            first,
+            both,
+        ),
+        (body("\"#{two(\"a\", ~"), TWO_LABEL, second, &["second:"]),
+        // At the end of the file.
+        (
+            format!("{TWO}fn main() {{\n  two(\"a\", ~"),
+            TWO_LABEL,
+            second,
+            &["second:"],
+        ),
+        // After a closed call, and where the text of the call has ended.
+        (body("two(\"a\", \"b\") ~"), "", "", &[]),
+        (body("two(\"a\"\n}\n\nfn other() {\n  ~"), "", "", &[]),
+    ]);
+}
+
+/// The commas between the parameters of a lambda do not separate the arguments of the call.
+#[test]
+fn a_lambda_with_parameters_is_one_argument() {
+    let decl = "fn apply(op: fn(Int, Int) -> Int, value: Int) { op(value, 1) }\n";
+    let body = |body: &str| format!("{decl}fn main() {{\n  _ = {body}\n}}\n");
+    let op = "op: fn(Int, Int) -> Int fails E(op) uses { R(op) }";
+    let label = &*format!("apply({op}, value: Int) -> Int fails E(op) uses {{ R(op) }}");
+    let value = "value: Int";
+    let offered = &["value:"][..];
+    check_calls(&[
+        (body("apply(|x, y| ~x + y, 1)"), label, op, &[]),
+        (body("apply(|x, ~y| x + y, 1)"), label, op, &[]),
+        (body("apply(|x, ~"), label, op, &[]),
+        (body("apply(op: |x, y| ~x + y, value: 1)"), label, op, &[]),
+        (body("apply(|x, y| x + y, ~)"), label, value, offered),
+        (body("apply(op: |x, y| x + y, ~)"), label, value, offered),
+        (body("apply(|_, _| 1, value: ~1)"), label, value, &[]),
+        // A lambda that returns a lambda, one with a function type in its parameters, and one
+        // without parameters.
+        (body("apply(|x, y| |z, w| x, ~)"), label, value, offered),
+        (
+            body("apply(|f: fn(Int, Int) -> Int, y| f(y, y), ~)"),
+            label,
+            value,
+            offered,
+        ),
+        (body("apply(|| 1, ~)"), label, value, offered),
+    ]);
+}
+
+/// A method, a local fn, the name of a loop expression and the update of a record have the name
+/// and the labels of what they call (`[type.rules]`, `[fn.args]`, `[data.type]`). The receiver of a
+/// method is not an argument in the parentheses.
+#[test]
+fn signature_help_and_labels_of_other_calls() {
+    let decl = "type Box[A](size: Int, value: A)\n\nfn add[A](box: Box[A], left: Int, right: Int) -> \
+                Int { box.size + left + right }\n\n";
+    let body = |body: &str| {
+        format!("{decl}fn main() {{\n  box = Box(size: 1, value: \"a\")\n  {body}\n}}\n")
+    };
+    let add = "add(left: Int, right: Int) -> Int";
+    let pair = |call: &str| body(&format!("fn pair(a: Int, b: Bool) {{ a }}\n  {call}"));
+    let pair_label = "pair(a: Int, b: Bool) -> Int";
+    let new = "Box(size: Int, value: A) -> Box[A]";
+    let (left, right) = ("left: Int", "right: Int");
+    check_calls(&[
+        (body("box.add(~)"), add, left, &["left:", "right:"]),
+        (body("box.add(1, ~)"), add, right, &["right:"]),
+        (body("box.add(right: ~2, left: 1)"), add, right, &[]),
+        (body("box.add(1, ~"), add, right, &["right:"]),
+        // The left side of a pipe comes after the receiver.
+        (
+            body("1 |> box.add(~)"),
+            "add(right: Int) -> Int",
+            right,
+            &["right:"],
+        ),
+        (pair("pair(~)"), pair_label, "a: Int", &["a:", "b:"]),
+        (pair("pair(b: ~True, a: 1)"), pair_label, "b: Bool", &[]),
+        // The value of a variable has no labels, and neither has the function that it is.
+        (
+            pair("f = pair\n  f(1, ~)"),
+            "f(Int, Bool) -> Int",
+            "Bool",
+            &[],
+        ),
+        (
+            body("loop go(i: 0, last: 3) { if i == last { i } else { go(i + 1, ~) } }"),
+            "go(i: Int, last: Int) -> Int",
+            "last: Int",
+            &["last:"],
+        ),
+        // The head of a loop expression declares the names.
+        (
+            body("loop go(i: 0, ~last: 3) { if i == last { i } else { go(i + 1, last) } }"),
+            "go(i: Int, last: Int) -> Int",
+            "last: Int",
+            &[],
+        ),
+        (
+            body("Box(~, ..box)"),
+            new,
+            "size: Int",
+            &["size:", "value:"],
+        ),
+        (
+            body("Box(size: 2, va~, ..box)"),
+            new,
+            "value: A",
+            &["value:"],
+        ),
+        (body("Box(size: 2, ..~box)"), new, "", &[]),
+    ]);
+}
+
+/// The labels offered are those of the parameters that no argument before the cursor gives, by its
+/// position or by its label. An argument with the label of a given one is no parameter (E3104).
+#[test]
+fn labels_of_given_parameters() {
+    let body = |body: &str| format!("{TWO}fn main() {{\n  _ = {body}\n}}\n");
+    let (first, second) = ("first: String", "second: String");
+    let both = &["first:", "second:"][..];
+    check_calls(&[
+        (body("two(~)"), TWO_LABEL, first, both),
+        (body("two(\"a\", ~)"), TWO_LABEL, second, &["second:"]),
+        (
+            body("two(first: \"a\", ~)"),
+            TWO_LABEL,
+            second,
+            &["second:"],
+        ),
+        (
+            body("two(second: \"b\", ~)"),
+            TWO_LABEL,
+            second,
+            &["first:"],
+        ),
+        (body("two(\"a\", first: ~\"b\")"), TWO_LABEL, "", &[]),
+        (
+            body("two(first: \"a\", second: \"b\", first: ~\"c\")"),
+            TWO_LABEL,
+            "",
+            &[],
+        ),
+    ]);
+}
+
+/// `uses` and `fails` start a clause only in a signature or a function type (`[kw.contextual]`).
+/// After a variable of that name, all names are offered, also when a comment or a line break is
+/// between.
+#[test]
+fn variables_named_as_a_clause_do_not_change_the_candidates() {
+    let mut client = Client::initialize(&nav_files(), Some("/app"), Typecheck::default);
+    client.open(MAIN, 1, TWO);
+    let body = |body: &str| format!("{TWO}fn main() {{\n  {body}\n}}\n");
+    let mut version = 1;
+    let mut offers_fn = |text: String| {
+        let (text, line, column) = cursor(&text);
+        version += 1;
+        client.change(MAIN, version, &text);
+        let items = client.complete(MAIN, line, column).unwrap();
+        labels(&items).contains(&"two")
+    };
+    for word in ["uses", "fails"] {
+        for line in [
+            "_ = NAME",
+            "_ = 1 + NAME # keep",
+            "two(\"a\", \"b\")\n  NAME",
+        ] {
+            let line = line.replace("NAME", word);
+            assert!(
+                offers_fn(body(&format!("{word} = 1\n  {line}\n  tw~"))),
+                "{line}"
+            );
+        }
+    }
+    for clause in [
+        "fn f() uses ~",
+        "fn f() -> Int\n  uses ~",
+        "fn f() -> List[Int] uses ~",
+        "fn f(g: fn() -> Int uses ~",
+        "fn f() -> Int fails ~",
+        "fn f() -> Int\n  fails ~",
+    ] {
+        assert!(!offers_fn(format!("{TWO}{clause}")), "{clause}");
     }
     client.shutdown();
 }
@@ -312,7 +547,7 @@ handler Quiet: Logger {
 fn add(a: Int, b: Int) -> Int { a + b }
 
 fn greet(s: String) {
-  log = use Logger
+  log <- Logger
   s |> log.info
   s |> log.info()
 }
@@ -526,7 +761,7 @@ effect Clock {
 fn main() {
   l = Line(from: Point(x: 1, y: 2), to: Point(x: 3, y: 4))
   b = Box(value: l)
-  c = use Clock
+  c <- Clock
   0
 }
 ";
@@ -987,4 +1222,74 @@ fn completion_hides_the_names_of_disabled_features() {
         }
         client.shutdown();
     }
+}
+
+/// `[lsp.completion]` (experimental `markup`): `#` in the text is not a comment, so the interpolation
+/// after it is completed, and an opening tag offers the attributes that it does not have yet.
+#[test]
+fn completion_in_markup() {
+    const PATH: &str = "/app/src/main.emelx";
+    let src = "\
+effect Count {
+  fn get() -> Int
+}
+
+fn text(s: String) -> String { s }
+fn button(on_click: fn() -> Int, title: fn() -> String, children: List[fn() -> String]) -> String {
+  \"\"
+}
+
+fn f(count: use Count) -> String {
+  <button title=\"t\" >#{count.}</button>
+}
+fn g(name: String) -> String {
+  <>uses {nam}</>
+}
+fn fragment(children: List[fn() -> String]) -> String { \"\" }
+fn main() {}
+";
+    let enabled = "[experimental]\nmarkup = true\n";
+    let files = [("/app/Pome.toml", enabled), (PATH, src)];
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    client.open(PATH, 1, src);
+    let line = |text: &str| src.lines().position(|l| l.contains(text)).unwrap() as u32;
+    let row = line("<button title");
+    let col = |text: &str| {
+        let l = src.lines().nth(row as usize).unwrap();
+        (l.find(text).unwrap() + text.len()) as u32
+    };
+    let items = client.complete(PATH, row, col("count.")).unwrap();
+    assert_eq!(labels(&items), ["get"]);
+    let items = client.complete(PATH, row, col("\"t\" ")).unwrap();
+    assert_eq!(labels(&items), ["on_click"]);
+    // The text before a hole is not code.
+    let items = client.complete(PATH, line("uses {nam}"), 13).unwrap();
+    assert!(labels(&items).contains(&"name"));
+    client.shutdown();
+}
+
+/// `[lsp.completion]` (experimental `markup`): in a tag that has no end yet, the names in the code
+/// after it are not attributes that are written.
+#[test]
+fn completion_in_an_unfinished_tag() {
+    const PATH: &str = "/app/src/main.emelx";
+    let complete = |tag: &str, column: u32| {
+        let src = format!(
+            "fn b(size: fn() -> Int, title: fn() -> Int) -> Int {{ size() + title() }}\nfn f() -> Int {{\n  {tag}\n}}\nfn title() -> Int {{ 1 }}\nfn main() {{}}\n"
+        );
+        let enabled = "[experimental]\nmarkup = true\n";
+        let files = [("/app/Pome.toml", enabled), (PATH, src.as_str())];
+        let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+        client.open(PATH, 1, &src);
+        let items = client.complete(PATH, 2, column).unwrap();
+        let found: Vec<String> = labels(&items).iter().map(|l| l.to_string()).collect();
+        client.shutdown();
+        found
+    };
+    assert_eq!(complete("<b ", 5), ["size", "title"]);
+    assert_eq!(complete("<b ti", 7), ["size", "title"]);
+    assert_eq!(complete("<b size={1} ti", 16), ["title"]);
+    // The attributes after the cursor in the tag count.
+    assert_eq!(complete("<b  size={1}", 5), ["title"]);
+    assert_eq!(complete("<b  size={1} />", 5), ["title"]);
 }

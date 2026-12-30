@@ -23,9 +23,9 @@ struct Narrowed {
 }
 
 impl<'a> Lowerer<'a> {
-    /// `use X` (spec 8.2, 8.3). The handler of the innermost `with` providing X in the same
-    /// function, or else from the evidence table passed by the caller. For effects with type
-    /// arguments, the type arguments must match too (spec 8.1).
+    /// A reference to an effect alias of X (`[effect.use]`). The handler of the innermost `with`
+    /// providing X in the same function, or else from the evidence table passed by the caller. For
+    /// effects with type arguments, the type arguments must match too (spec 8.1).
     pub(super) fn use_(&mut self, id: ExprId, span: Span) -> Expr {
         let Some(Ty::Cap(tags, _)) = self.types.exprs.get(id) else {
             return self.unsupported("unresolved effect", span);
@@ -33,7 +33,15 @@ impl<'a> Lowerer<'a> {
         let [tag] = tags.as_slice() else {
             return self.unsupported("`use` of several effects", span);
         };
-        let key = self.key_here(tag);
+        // The capability that provides a label is one of its underlying effect (`[effect.label]`).
+        let label = match self.hir.exprs[id].kind {
+            ExprKind::Use {
+                effect: Res::Def(effect),
+                ..
+            } if self.types.sigs.label_base(effect).is_some() => Some(Tag::new(effect)),
+            _ => None,
+        };
+        let key = self.key_here(label.as_ref().unwrap_or(tag));
         match self.lookup_effect(&key) {
             Some(e) => e,
             // Unreachable once type checking has checked R.
@@ -84,9 +92,8 @@ impl<'a> Lowerer<'a> {
     /// (`List.each(xs, log.info)`). Becomes a lambda that just calls it. The capability value is
     /// evaluated at the reference.
     ///
-    /// Through an effect alias or `(use E)` (`x.op`, `(use E).op`), the handler is looked up when
-    /// the function value is called, in the table its caller passes (`[effect.use]`): the lambda
-    /// is `|a| x.op(a)`.
+    /// Through an effect alias, the handler is looked up when the function value is called, in the
+    /// table its caller passes (`[effect.use]`): the lambda is `|a| x.op(a)`.
     pub(super) fn op_value(&mut self, id: ExprId, base: ExprId, op: DefId, span: Span) -> Expr {
         let Some(Ty::Cap(tags, _)) = self.types.exprs.get(base).cloned() else {
             return self.unsupported("effect operation", span);
@@ -108,7 +115,7 @@ impl<'a> Lowerer<'a> {
         let param_tys: Vec<TypeId> = param_tys.iter().map(|t| self.ty(t)).collect();
         let ty = self.ty(self.expr_ty(id));
         let ev = ev.then(|| self.ev_local());
-        let at_call = ev.is_some() && self.hir.alias_uses.get(base).is_some();
+        let at_call = ev.is_some() && matches!(self.hir.exprs[base].kind, ExprKind::Use { .. });
         let value = if at_call {
             let (outer, bound) = (self.ev, std::mem::take(&mut self.bound));
             self.ev = ev;
@@ -199,17 +206,7 @@ impl<'a> Lowerer<'a> {
     /// The capability of the handler whose operation body or release is being lowered: the value
     /// that the function of the handler makes from the state.
     pub(super) fn self_capability(&mut self) -> Option<Expr> {
-        let (def, state, ev) = self.self_cap?;
-        let args = state.into_iter().chain(ev).map(Expr::Var).collect();
-        Some(Expr::Call {
-            callee: Callee::Direct {
-                f: self.fn_id(def, 0),
-                ty_args: Vec::new(),
-            },
-            args,
-            fails: false,
-            suspends: false,
-        })
+        self.self_cap.as_ref().map(|(_, value)| value.clone())
     }
 
     /// What the capability `id` gives when it is passed as the effects `wanted`. `None` when `id` is
@@ -390,6 +387,7 @@ impl<'a> Lowerer<'a> {
             } => self.rejoin(*operand, error.as_ref(), e.span),
             ExprKind::Use { .. } => self.use_(id, e.span),
             ExprKind::With { handlers, body } => self.with(id, handlers, *body, e.span),
+            ExprKind::Provide { handler } => self.provide(*handler, e.span),
         }
     }
 

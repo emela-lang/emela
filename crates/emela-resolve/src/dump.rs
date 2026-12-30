@@ -100,6 +100,15 @@ impl Dumper<'_> {
         }
     }
 
+    /// The capability right of `by` (`log`, `self.inner`).
+    fn cap_path(&mut self, value: ExprId) -> String {
+        match &self.program.exprs[value].kind {
+            ExprKind::Path(res) => self.res(*res),
+            ExprKind::Field { base, name } => format!("{}.{}", self.cap_path(*base), name.name),
+            _ => "?".to_owned(),
+        }
+    }
+
     fn res_list(&mut self, items: &[(Res, Span)]) -> String {
         items
             .iter()
@@ -235,9 +244,8 @@ impl Dumper<'_> {
                 let intrinsic = if e.is_intrinsic { " intrinsic" } else { "" };
                 self.line(0, format!("effect {name}{flags}{intrinsic}"));
                 if let Some(label) = &e.label {
-                    let default = if label.default { " default" } else { "" };
                     let base = self.res(label.base);
-                    self.line(1, format!("of {base}{default}"));
+                    self.line(1, format!("of {base}"));
                 }
                 self.type_params(1, &e.type_params);
                 for &op in &e.ops {
@@ -256,9 +264,14 @@ impl Dumper<'_> {
                     };
                     let suspend = if m.sig.is_suspend { " suspend" } else { "" };
                     let effects = self.effect_sum(&m.effects);
+                    let form = match m.kind {
+                        MemberKind::Init => "",
+                        MemberKind::Static => "static ",
+                        MemberKind::Dyn => "dyn ",
+                    };
                     self.line(
                         1,
-                        format!("handler member {member_name}{suspend}: {effects}"),
+                        format!("{form}handler member {member_name}{suspend}: {effects}"),
                     );
                     self.fn_body(2, &m.sig, None);
                 }
@@ -266,7 +279,13 @@ impl Dumper<'_> {
             Item::Member(_) => {}
             Item::Handler(h) => {
                 let effects = self.effect_sum(&h.effects);
-                self.line(0, format!("handler {name}{flags}: {effects}"));
+                let form = match h.kind {
+                    HandlerKind::Plain => "handler",
+                    HandlerKind::StaticMember => "static handler",
+                    HandlerKind::Dyn { .. } => "dyn handler",
+                    HandlerKind::Provide => "provide",
+                };
+                self.line(0, format!("{form} {name}{flags}: {effects}"));
                 self.type_params(1, &h.type_params);
                 for field in &h.fields {
                     let ty = self.ty(field.ty);
@@ -277,7 +296,7 @@ impl Dumper<'_> {
                     self.line(1, format!("ctor {ctor}"));
                 }
                 if let Some(init) = h.init {
-                    self.line(1, "init");
+                    self.line(1, if h.is_dyn() { "setup" } else { "init" });
                     self.params(2, &h.init_params);
                     self.expr(2, init);
                 }
@@ -708,6 +727,11 @@ impl Dumper<'_> {
                 let args = self.ty_args(args);
                 self.line(depth, format!("use {effect}{args}"));
             }
+            ExprKind::Provide { handler } => {
+                self.indent += depth;
+                self.item(*handler);
+                self.indent -= depth;
+            }
             ExprKind::With { handlers, body } => {
                 let parens = |args: &Option<SupplyArgs>| if args.is_some() { "(..)" } else { "" };
                 let names = handlers
@@ -722,7 +746,10 @@ impl Dumper<'_> {
                         let label = format!("{bind}{target}{ty_args}{}", parens(&item.args));
                         match item.by {
                             Some((by, _)) => {
-                                let by = self.supplied(by, item.by_label, &item.by_cap);
+                                let by = match item.by_value {
+                                    Some(value) => self.cap_path(value),
+                                    None => self.supplied(by, item.by_label, &item.by_cap),
+                                };
                                 let by_args = self.ty_args(&item.by_args);
                                 format!("{label} by {by}{by_args}{}", parens(&item.by_init_args))
                             }

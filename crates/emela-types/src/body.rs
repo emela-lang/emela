@@ -38,10 +38,12 @@ mod effects;
 mod errors;
 mod growth;
 mod handlers;
+pub(crate) use handlers::in_provide;
 mod items;
 mod lambdas;
 mod members;
 mod methods;
+mod nested;
 mod non_patterns;
 mod operators;
 mod patterns;
@@ -245,6 +247,17 @@ pub(crate) struct BodyInfer<'a> {
     /// The handler whose init is being inferred. A handler value's constructor can only be used
     /// in its own init (E4005).
     in_init: Option<DefId>,
+    /// Whether the body of a `dyn handler` is being inferred, what is in its `provide` included
+    /// (`[effect.dyn-handler]`). [`Self::in_init`] is then the top-level one, whose parameters the
+    /// whole body can use; a member is opened only as an item of `with`.
+    in_dyn: bool,
+    /// The handler whose `self` can be used in the expression being inferred, or, in the init of a
+    /// `handler`, the handler itself. `None` in the setup of a `dyn handler`.
+    self_handler: Option<DefId>,
+    /// The implicit `self` locals, with the handler that each is the value of.
+    self_owner: SparseMap<LocalId, DefId>,
+    /// The `dyn handler`s of the group, for E4019 ([`Self::check_provide_positions`]).
+    dyn_handlers: Vec<DefId>,
     /// References from other definitions in the group to `pending` definitions with written type
     /// parameters. Checked against the definitions' final types once the group is inferred
     /// ([`Self::finish`]).
@@ -296,9 +309,27 @@ pub(crate) struct BodyInfer<'a> {
     /// (`[effect.use]`), and quantified/skolem capabilities inside a captured function type's
     /// parameters. A tag removes only the same tag, not a capability of that effect.
     row_diffs: Vec<RowDiff>,
+    /// The elements whose inner sets were compared with those of a declared set
+    /// (`InferCtx::same_tag`, [`crate::infer::Origin::InnerSets`]).
+    inner_sets: Vec<errors::InnerSets>,
+    /// Capabilities that leave what made them through a set that does not fit, with where. E4405
+    /// for them comes after the others, which may know a better place ([`Self::check_leaks`]).
+    leaving: Vec<(CapElem, Option<Span>)>,
     /// Where each capability first entered each set variable, for E4405 (`[effect.escape]`): as
     /// an element of the set, or recorded by an error tag in the set (`[type.rules]`).
     cap_provenance: FxHashMap<(RowVar, crate::ty::CapId), Option<Span>>,
+    /// The sets of different definitions of the group that contain themselves through one another
+    /// (`body/nested.rs`).
+    infinite_sets: Vec<(RowVar, Row)>,
+    /// The skolems that reached the R of a definition or of an expression outside the call that
+    /// made them, with the place to report when the function that received one has no span, and
+    /// those reported as leaving through a value ([`Self::report_reused`]).
+    reused_skolems: Vec<(u32, crate::ty::CapElem, Option<Span>)>,
+    leaked_skolems: Vec<u32>,
+    /// The skolems in the types of the definitions referred to, and in the R of the handlers that
+    /// a `with` opens, with the first reference or item. They were made when those definitions were
+    /// inferred, so their numbers mean nothing here.
+    foreign_skolems: FxHashMap<u32, Span>,
     /// `escape` inner expressions, the errors their arms catch and their arm `_`, for the W3201
     /// check.
     escapes: Vec<errors::Escape>,
@@ -425,6 +456,9 @@ enum Keep {
     /// For the capability of a handler member opened at an [`OpenSite`], by its index: in place of
     /// each capability of the provider, what [`OpenSite::opened`] gives for it.
     Opened(usize),
+    /// Only the host effects and host kinds: what the operations and the members in a `provide`
+    /// add to requires(H) (`[effect.dyn-handler]`).
+    Hosts,
 }
 
 /// The opening of a handler member as an expression inside a `with` inside an init
@@ -514,6 +548,10 @@ impl<'a> BodyInfer<'a> {
             waiting_parts: Vec::new(),
             non_suspending_bodies: Vec::new(),
             in_init: None,
+            in_dyn: false,
+            self_handler: None,
+            self_owner: Default::default(),
+            dyn_handlers: Vec::new(),
             deferred: Vec::new(),
             instance_sets: Vec::new(),
             locals: SparseMap::new(),
@@ -530,6 +568,8 @@ impl<'a> BodyInfer<'a> {
             coverage: Vec::new(),
             expr_rows: SparseMap::new(),
             row_diffs: Vec::new(),
+            inner_sets: Vec::new(),
+            leaving: Vec::new(),
             called: Default::default(),
             piped_calls: SparseMap::default(),
             binder: None,
@@ -540,6 +580,10 @@ impl<'a> BodyInfer<'a> {
             rejoins: Vec::new(),
             named_rejoins: Vec::new(),
             cap_provenance: FxHashMap::default(),
+            infinite_sets: Vec::new(),
+            reused_skolems: Vec::new(),
+            leaked_skolems: Vec::new(),
+            foreign_skolems: FxHashMap::default(),
             expr_effects: SparseMap::new(),
             ops: SparseMap::new(),
             member_opens: SparseMap::new(),
@@ -585,6 +629,7 @@ impl<'a> BodyInfer<'a> {
         self.binder = None;
         self.module = self.program.defs[def].module.clone();
         self.self_ty = None;
+        self.self_handler = None;
         (self.type_params, self.param_kinds) = match self.program.item(def) {
             // The handler's type parameters (`[effect.handler]`), or for an inner handler those
             // of its outer handler.
@@ -802,19 +847,25 @@ impl<'a> BodyInfer<'a> {
         }
     }
 
-    /// For an inner handler, the E its init may have: the `fails` of its handler member.
+    /// For an inner handler, the E its init may have: the `fails` of its handler member. For a
+    /// top-level `dyn handler` with a fails clause, the set written.
     pub(super) fn inner_init_fails(&mut self, handler: DefId) -> Option<Row> {
         let Some(Item::Handler(item)) = self.program.item(handler) else {
             return None;
         };
         let Some(Res::Def(member)) = item.member else {
-            return None;
+            return self.sigs.dyn_fails(handler).cloned();
         };
         self.inner_member_ty(handler, member).map(|f| f.fails)
     }
 
     /// A handler's init E, which goes into the E of `with` (spec 9.4).
+    ///
+    /// That of a `dyn handler` with a fails clause is the set written (`[effect.dyn-handler]`).
     fn handler_init_fails(&self, handler: DefId) -> Row {
+        if let Some(row) = self.sigs.dyn_fails(handler) {
+            return row.clone();
+        }
         if let Some(row) = self.handler_facts.fails.get(handler) {
             return row.clone();
         }
@@ -822,12 +873,6 @@ impl<'a> BodyInfer<'a> {
             Some(&(_, _, v)) => Row::var(v),
             None => Row::empty(),
         }
-    }
-
-    /// Whether the definition being inferred is a handler.
-    fn in_handler(&self) -> bool {
-        self.current
-            .is_some_and(|def| self.program.defs[def].kind == DefKind::Handler)
     }
 
     /// The monomorphic type and type parameters of a definition without a declared type in this
@@ -869,6 +914,7 @@ impl<'a> BodyInfer<'a> {
                 ty_table: self.ty_table,
                 sigs: self.sigs,
                 module: &self.module,
+                hide_handlers: false,
             };
             match site {
                 CoverageSite::Match {
@@ -882,10 +928,15 @@ impl<'a> BodyInfer<'a> {
                     }
                     let result = shapes.check_arms(&ty, &arms);
                     if !result.missing.is_empty() {
+                        let writable = Shapes {
+                            hide_handlers: true,
+                            ..shapes
+                        };
                         self.diags.push(Diagnostic {
                             span: Some(self.program.exprs[scrutinee].span),
                             kind: DiagnosticKind::NonExhaustiveMatch {
                                 missing: witnesses(&result.missing),
+                                arms: witnesses(&writable.check_arms(&ty, &arms).missing),
                             },
                         });
                     }
@@ -1005,12 +1056,15 @@ impl<'a> BodyInfer<'a> {
         self.check_rejoins();
         self.check_result_errors();
         self.check_leaks();
+        self.report_reused();
         self.check_infinite_sets();
         self.check_immediates();
         self.check_pures();
         self.check_fn_op_bodies();
         self.check_handler_cycles();
         self.check_coverage();
+        self.check_provide_positions();
+        self.check_used_by_name();
 
         let program = self.program;
         let mut inferred = Vec::new();
@@ -1112,7 +1166,10 @@ impl<'a> BodyInfer<'a> {
             .collect();
         let handler_fails = pending_handlers
             .iter()
-            .map(|&(h, _, v)| (h, self.ctx.resolve_row(&Row::var(v))))
+            .map(|&(h, _, v)| match self.sigs.dyn_fails(h) {
+                Some(row) => (h, row.clone()),
+                None => (h, self.ctx.resolve_row(&Row::var(v))),
+            })
             .collect();
         resolve_all(&mut self.ctx, &mut self.pats);
         resolve_all(&mut self.ctx, &mut self.locals);
@@ -1243,10 +1300,13 @@ impl<'a> BodyInfer<'a> {
             }
             ExprKind::Path(Res::Err) => Ty::Error,
             ExprKind::Block(block) => self.infer_block(block, e.span, expected),
-            ExprKind::Call { callee, args } => match program.delegations.get(expr) {
-                Some(&by) => self.infer_delegation(expr, by, *callee, args, e.span),
-                None => self.infer_call(expr, *callee, args, e.span),
-            },
+            ExprKind::Call { callee, args } => {
+                let ty = match program.delegations.get(expr) {
+                    Some(&by) => self.infer_delegation(expr, by, *callee, args, e.span),
+                    None => self.infer_call(expr, *callee, args, e.span),
+                };
+                self.open_fails(ty)
+            }
             ExprKind::If {
                 cond,
                 then_branch,
@@ -1255,7 +1315,10 @@ impl<'a> BodyInfer<'a> {
             ExprKind::Match { scrutinee, arms } => self.infer_match(*scrutinee, arms, expected),
             ExprKind::Binary { op, lhs, rhs } => self.infer_binary(expr, *op, *lhs, *rhs, e.span),
             ExprKind::Unary { op, operand } => self.infer_unary(*op, *operand, e.span),
-            ExprKind::Divert(operand) => self.infer_divert(expr, *operand),
+            ExprKind::Divert(operand) => {
+                let ty = self.infer_divert(expr, *operand);
+                self.open_fails(ty)
+            }
             ExprKind::Rejoin {
                 expr: operand,
                 error,
@@ -1264,7 +1327,10 @@ impl<'a> BodyInfer<'a> {
                 self.infer_lambda(expr, params, *body, e.span, expected)
             }
             ExprKind::List { elems, rest } => self.infer_list(elems, *rest, e.span, expected),
-            ExprKind::Field { base, name } => self.infer_field(expr, *base, name),
+            ExprKind::Field { base, name } => {
+                let ty = self.infer_field(expr, *base, name);
+                self.open_fails(ty)
+            }
             ExprKind::Interpolated(parts) => {
                 for part in parts {
                     if let StrPart::Interp(expr) = part {
@@ -1289,7 +1355,8 @@ impl<'a> BodyInfer<'a> {
                 Ty::Never
             }
             ExprKind::Escape { expr: inner, arms } => self.infer_escape(*inner, arms),
-            // `use X` is X's capability value (spec 8.2). X is added to R when the body's R is
+            // A reference to an effect alias of X, or `use X` written as an expression, which name
+            // resolution reports (E4410, `[effect.use]`). X is added to R when the body's R is
             // computed. A host effect and External have no operations; only the host provides
             // them (`[effect.host]`, `[effect.external]`). An effect alias is reported where it
             // is declared (`check/host_use.rs`).
@@ -1297,7 +1364,7 @@ impl<'a> BodyInfer<'a> {
                 effect: Res::Def(effect),
                 ..
             } if program.is_provided_by_host(*effect) => {
-                if program.alias_uses.get(expr).copied().flatten().is_none() {
+                if program.alias_uses.get(expr).is_none() {
                     self.diags.push(Diagnostic {
                         span: Some(e.span),
                         kind: DiagnosticKind::use_host_effect(program, *effect, false),
@@ -1305,8 +1372,8 @@ impl<'a> BodyInfer<'a> {
                 }
                 Ty::Error
             }
-            // A built-in effect's type arguments may be omitted (`use Tasks`, `[task.group]`); they are
-            // inferred.
+            // A built-in effect's type arguments may be omitted (`t <- Tasks`, `[task.group]`); they
+            // are inferred.
             ExprKind::Use {
                 effect: Res::Def(effect),
                 args,
@@ -1315,7 +1382,7 @@ impl<'a> BodyInfer<'a> {
                 let caps = self.use_caps(expr, &tag);
                 Ty::cap([tag], caps)
             }
-            // Effects with type parameters need their type arguments (`use State[Int]`, spec 8.1);
+            // Effects with type parameters need their type arguments (`s <- State[Int]`, spec 8.1);
             // omitting them is E4008.
             ExprKind::Use {
                 effect: Res::Def(effect),
@@ -1323,11 +1390,23 @@ impl<'a> BodyInfer<'a> {
             } => match self.effect_tag_written(*effect, args, e.span) {
                 Some(tag) => {
                     let caps = self.use_caps(expr, &tag);
+                    // An effect alias keeps a label (`[effect.label]`). A capability has the type
+                    // of the label's underlying effect.
+                    let tag = match program.alias_uses.get(expr) {
+                        Some(_) => tag,
+                        None => self.sigs.base_of(&tag).clone(),
+                    };
                     Ty::cap([tag], caps)
                 }
                 None => Ty::Error,
             },
             ExprKind::Use { .. } => Ty::Error,
+            ExprKind::Provide { handler } => {
+                self.name_providers.push(None);
+                self.infer_in_provide(*handler);
+                self.name_providers.pop();
+                Ty::Never
+            }
             ExprKind::With { handlers, body } => {
                 self.infer_with_args(expr, handlers);
                 let insts = self.item_insts(expr, handlers);
@@ -1344,7 +1423,7 @@ impl<'a> BodyInfer<'a> {
                 .collect();
                 self.name_providers.push(Some((expr, provides)));
                 self.ctx.enter_scope(expr);
-                let in_init = self.in_init.is_some();
+                let in_init = self.in_init.is_some() && !self.in_dyn;
                 if in_init {
                     self.init_withs.push(expr);
                 }
@@ -1407,18 +1486,38 @@ impl<'a> BodyInfer<'a> {
         }
     }
 
-    /// The type of a reference to a function value, with fresh set variables added to E and R. A
-    /// function with a smaller E (R) may be used as one with a larger E (R), so functions with
-    /// different E can be combined in merged branches or list elements.
+    /// The type of one use of a value (a reference, the result of a call, a field), where the
+    /// functions in it can get a larger E and R. A function with a smaller E (R) may be used as one
+    /// with a larger E (R), also as an element of a list or a tuple and as the result of a function
+    /// (`[type.rules]`), so functions with different E can be combined in merged branches or list
+    /// elements, or given to the same type parameter. The value itself and its other uses keep
+    /// their sets.
     fn open_fails(&mut self, ty: Ty) -> Ty {
         match self.ctx.shallow_resolved(ty) {
             Ty::Fn(mut f) => {
-                f.fails.insert(crate::RowElem::Var(self.ctx.new_row_var()));
-                f.uses.insert(crate::RowElem::Var(self.ctx.new_row_var()));
+                f.fails = self.widened(SetKind::Errors, f.fails);
+                f.uses = self.widened(SetKind::Effects, f.uses);
+                f.ret = self.open_fails(f.ret);
                 Ty::Fn(f)
             }
+            Ty::Tuple(elems) => Ty::Tuple(elems.into_iter().map(|e| self.open_fails(e)).collect()),
+            Ty::List(elem) => Ty::List(Box::new(self.open_fails(*elem))),
             ty => ty,
         }
+    }
+
+    /// `row` with one fresh set variable, which contains those in it, in place of them.
+    fn widened(&mut self, kind: SetKind, row: Row) -> Row {
+        let is_var = |e: &RowElem| matches!(e, RowElem::Var(_));
+        let (vars, known): (Vec<_>, Vec<_>) = row.elems().iter().cloned().partition(is_var);
+        let wider = self.ctx.new_row_var();
+        self.ctx.add_subset_of(
+            kind,
+            Row::from_elems(vars),
+            Row::var(wider),
+            Origin::Instance,
+        );
+        Row::from_elems(known.into_iter().chain([RowElem::Var(wider)]))
     }
 
     /// With an expected type, `()` is placed at it.
@@ -1440,6 +1539,15 @@ impl<'a> BodyInfer<'a> {
             self.require_immediate(def, &sig.scheme.params, &rows, span);
             self.require_traits(&sig.scheme.params, &tys, span);
             self.require_known_self(def, &sig.scheme, &tys, span);
+            sig.scheme.ty.visit(&mut |t| {
+                if let Ty::Fn(f) = t {
+                    for c in f.uses.caps() {
+                        if let crate::ty::CapId::Skolem(i) = c.id {
+                            self.foreign_skolems.entry(i).or_insert(span);
+                        }
+                    }
+                }
+            });
             let ty = substitute(&sig.scheme.ty, &tys, &rows);
             return (self.anchor_names(&ty), tys, rows);
         }

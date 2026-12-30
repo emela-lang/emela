@@ -1,6 +1,19 @@
 effect AuditLog of
 effect DebugLog of Console { fn f() -> () }
+effect Hits of State[Int] default
 
 fn main() {
   with AuditLog by { c() }
+}
+
+# An item `X by S` cannot be named.
+fn named() {
+  with log = AuditLog by FileLog(path: "a") { c() }
+  with (log = AuditLog by Console, n = Hits by hits) { c() }
+}
+
+# A handler member is opened through a variable, and a source is a path.
+fn sources() {
+  with AuditLog by self.fs.Open("a"), DebugLog by make() { c() }
+  with AuditLog by if a { b } else { c } { c() }
 }

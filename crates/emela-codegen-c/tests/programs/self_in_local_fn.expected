@@ -1,0 +1,31 @@
+exit: 0
+--- stdout
+--- stderr
+"a both"
+"a both"
+"a anested"
+"a anested"
+"a value"
+"a value"
+"a times0"
+"a times0"
+"a times1"
+"a times1"
+2
+"a release"
+"a release"
+"a bye"
+"a bye"
+"b both!"
+"b both!"
+"b bnested!"
+"b bnested!"
+"b value!"
+"b value!"
+"b times0!"
+"b times0!"
+"b times1!"
+"b times1!"
+2
+"b release!"
+"b release!"

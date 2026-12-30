@@ -230,7 +230,8 @@ handler ConsoleLog: Log {
 
 fn run() -> Int uses { Log } {
   f = |x| {
-    (use Log).info(\"f\")
+    log <- Log
+    log.info(\"f\")
     x + 1
   }
   f(1)
@@ -268,7 +269,8 @@ handler Instant: Tick {
 
 fn main() {
   with Instant {
-    f = |n| (use Tick).tick(n) + 1
+    tick <- Tick
+    f = |n| tick.tick(n) + 1
     dbg(f(1))
   }
 }

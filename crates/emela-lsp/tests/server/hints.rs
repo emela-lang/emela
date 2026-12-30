@@ -3,7 +3,42 @@
 use emela_driver::{ParseOnly, Typecheck};
 use lsp_types as lsp;
 
-use super::{Client, MAIN, Token, assert_no_errors, codes, range};
+use super::{Client, Disk, MAIN, Token, assert_no_errors, codes, range};
+
+#[test]
+fn scrolling_and_switching_files_show_only_current_inlay_hints() {
+    let util = "/app/src/util.emel";
+    let disk = Disk::new(&[
+        ("/app/Pome.toml", ""),
+        (MAIN, "import Util\n\nfn main() {\n  v = Util.u()\n  v\n}\n"),
+        (util, "pub fn u() -> Int { 1 }\n"),
+    ]);
+    let mut client = Client::initialize_on(
+        disk.clone(),
+        Some("/app"),
+        serde_json::json!({}),
+        Typecheck::default,
+    );
+    let binding = range((3, 3), (3, 3));
+    assert_eq!(
+        client.inlay_hints_in(MAIN, binding),
+        Some(vec![(3, 3, ": Int".into(), false)])
+    );
+    assert_eq!(
+        client.inlay_hints_in(MAIN, range((0, 0), (2, 9))),
+        Some(vec![(2, 9, "-> Int".into(), true)])
+    );
+    assert_eq!(client.inlay_hints(util), Some(vec![]));
+    assert_eq!(client.inlay_hints(MAIN).unwrap().len(), 2);
+
+    // The source of main did not change. Its inferred types depend on the file on disk.
+    disk.write(util, "pub fn u() -> String { \"\" }\n");
+    assert_eq!(
+        client.inlay_hints_in(MAIN, binding),
+        Some(vec![(3, 3, ": String".into(), false)])
+    );
+    client.shutdown();
+}
 
 /// Shows the unwritten types, E and R inline (spec 9.3).
 #[test]
@@ -23,7 +58,7 @@ handler Quiet: Logger {
 }
 
 fn greet() {
-  log = use Logger
+  log <- Logger
   log.info(\"hi\")
   n = find(1)
   List.map([n], |x| x)
@@ -242,20 +277,23 @@ handler Loud: Logger {
 }
 
 fn greet(names: List[String]) {
-  log = use Logger
-  List.map(names, |n| log.info(\"hi #{n}\"))
-  (use Logger).info(\"bye\")
+  with log = Logger {
+    List.map(names, |n| log.info(\"hi #{n}\"))
+    logger <- Logger
+    logger.info(\"bye\")
+  }
 }
 
 fn main() {
   with Quiet {
-    outer = use Logger
-    with Loud {
-      inner = use Logger
-      inner.info(\"a\")
-      outer.info(\"b\")
+    with outer = Logger {
+      with Loud {
+        inner <- Logger
+        inner.info(\"a\")
+        outer.info(\"b\")
+      }
+      greet([\"x\"])
     }
-    greet([\"x\"])
   }
 }
 ";
@@ -292,21 +330,23 @@ fn semantic_tokens_mark_capability_values() {
         client.semantic_tokens(MAIN, None).unwrap(),
         [
             // The binding and its use in a closure.
-            cap(13, 2, 3),
-            cap(14, 22, 3),
-            // Nested `with`: both the outer and the inner value.
-            cap(20, 4, 5),
-            cap(22, 6, 5),
-            cap(23, 6, 5),
-            cap(24, 6, 5),
+            cap(13, 7, 3),
+            cap(14, 24, 3),
+            cap(15, 4, 6),
+            cap(16, 4, 6),
+            // Nested `with`: both the outer value and the inner alias.
+            cap(22, 9, 5),
+            cap(24, 8, 5),
+            cap(25, 8, 5),
+            cap(26, 8, 5),
         ]
     );
     // A range gets only the tokens inside it.
     assert_eq!(
         client
-            .semantic_tokens(MAIN, Some(range((22, 0), (24, 0))))
+            .semantic_tokens(MAIN, Some(range((24, 0), (26, 0))))
             .unwrap(),
-        [cap(22, 6, 5), cap(23, 6, 5)]
+        [cap(24, 8, 5), cap(25, 8, 5)]
     );
     client.shutdown();
     // Frontends without types give none.
@@ -336,7 +376,7 @@ fn broken( {
     let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
     // Syntax, name and type errors.
     let published = codes(&client.diagnostics());
-    for code in ["E1101", "E2101", "E3001"] {
+    for code in ["E1101", "E2101", "E3001", "E4410"] {
         assert!(published.iter().any(|c| c == code), "{published:?}");
     }
     assert_eq!(
@@ -344,7 +384,8 @@ fn broken( {
         [
             cap(5, 2, 3),
             cap(7, 2, 3),
-            // `use` of an unknown effect is still a capability value.
+            // `use E` is not an expression (E4410), but its variable is still a capability value,
+            // also when the effect is unknown.
             cap(8, 2, 3),
             cap(9, 2, 3),
         ]

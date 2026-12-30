@@ -188,25 +188,34 @@ fn main() { with Plus(1) { dbg(nested(9)) } }",
 /// does not take a parameter for each path.
 #[test]
 fn a_copy_takes_few_parameters_for_handlers_that_depend_on_many() {
+    let aliases = |names: &[&str]| -> String {
+        let alias = |n: &&str| format!("  {} <- {n}\n", n.to_lowercase());
+        names.iter().map(alias).collect()
+    };
     let mut src = String::new();
     let mut open = String::new();
     let names = ["Aa", "Bb", "Cc", "Dd", "Ee", "Ff", "Gg"];
     for (i, name) in names.iter().enumerate() {
         let sum: String = names[..i]
             .iter()
-            .map(|n| format!(" + (use {n}).get()"))
+            .map(|n| format!(" + {}.get()", n.to_lowercase()))
             .collect();
+        let opened = aliases(&names[..i]);
         src += &format!(
             "effect {name} {{ fn get() -> Int }}\n\
              handler {name}Of(n: Int): {name} {{\n  init(n: Int) {{ Self(n:) }}\n  \
-             fn get() {{ self.n{sum} }}\n}}\n"
+             fn get() {{\n{opened}  self.n{sum}\n  }}\n}}\n"
         );
         open += &format!("{name}Of({i}),\n");
     }
-    let all: Vec<String> = names.iter().map(|n| format!("(use {n}).get()")).collect();
+    let all: Vec<String> = names
+        .iter()
+        .map(|n| format!("{}.get()", n.to_lowercase()))
+        .collect();
+    let opened = aliases(&names);
     let uses = names.join(", ");
     src += &format!(
-        "fn all(n: Int) -> Int uses {{ {uses} }} {{\n  \
+        "fn all(n: Int) -> Int uses {{ {uses} }} {{\n{opened}  \
          if n == 0 {{ 0 }} else {{ {} + all(n - 1) }}\n}}\n\
          fn main() {{\n  with (\n{open}) {{ dbg(all(3)) }}\n  ()\n}}\n",
         all.join(" + ")
@@ -266,7 +275,8 @@ handler Sleeps(n: Int): Slow {
     ()
   }
   fn wait() {
-    (use Clock).sleep(1)
+    clock <- Clock
+    clock.sleep(1)
     self.n
   }
 }
@@ -297,7 +307,8 @@ fn a_program_that_waits_keeps_the_scheduler() {
     let (m, _) = lower(&format!(
         "{WAITS}
 fn main() -> () uses {{ Async }} {{
-  with (SystemClock, Sleeps(1), Plus(2)) {{ dbg((use Slow).wait() + sum(3, 0)) }}
+  slow <- Slow
+  with (SystemClock, Sleeps(1), Plus(2)) {{ dbg(slow.wait() + sum(3, 0)) }}
   ()
 }}"
     ));
@@ -340,7 +351,8 @@ fn main() {{ with Plus(2) {{ {attempt} }} }}"
 {WAITS}
 fn main() -> () uses {{ Async }} {{
   with (SystemClock, Sleeps(1), Plus(2)) {{
-    dbg((use Slow).wait())
+    slow <- Slow
+    dbg(slow.wait())
     {attempt}
   }}
   ()
@@ -351,6 +363,48 @@ fn main() -> () uses {{ Async }} {{
         functions(&m, "Rootstock.Scheduler.is_unwound")
             .iter()
             .all(|f| { !matches!(f.body, Expr::Lit(_)) })
+    );
+}
+
+/// `Cause.raise` raises a copy of the cause, about which the scheduler notes what it noted about the
+/// cause. In a program that cannot suspend nothing reads that, and the copy needs no scheduler.
+#[test]
+fn raising_a_cause_alone_needs_no_scheduler() {
+    let raise = "Exit.attempt(|| 10 / sum(3, 0)) match {
+      Success(n) -> n
+      Failure(cause) -> Cause.raise(cause)
+    }";
+    let imports = "import Std.Cause.{Cause}\nimport Std.Exit.{Exit, Failure, Success}";
+    let (m, _) = lower(&format!(
+        "{imports}
+fn main() {{ with Plus(2) {{ dbg({raise}) }} }}"
+    ));
+    assert!(m.scheduler.is_none());
+    assert_eq!(functions(&m, "Rootstock.Scheduler.renew").len(), 1);
+    assert!(functions(&m, "Rootstock.Scheduler.copy_marks").is_empty());
+    let [keep_marks] = functions(&m, "Rootstock.Scheduler.keep_marks")[..] else {
+        panic!("one function keep_marks");
+    };
+    assert!(matches!(keep_marks.body, Expr::Lit(Lit::Unit)));
+
+    // With something that waits, the copy gets the marks.
+    let (m, _) = lower(&format!(
+        "{imports}
+{WAITS}
+fn main() -> () uses {{ Async }} {{
+  with (SystemClock, Sleeps(1), Plus(2)) {{
+    slow <- Slow
+    dbg(slow.wait())
+    dbg({raise})
+  }}
+  ()
+}}"
+    ));
+    assert!(m.scheduler.is_some());
+    assert!(
+        functions(&m, "Rootstock.Scheduler.keep_marks")
+            .iter()
+            .all(|f| !matches!(f.body, Expr::Lit(_)))
     );
 }
 
@@ -368,7 +422,8 @@ handler Unused: Other { fn other() { 1 } }
 
 fn main() {
   with (Unused, Plus(2)) {
-    dbg(List.map([1, 2], |x| (use Num).add(x)))
+    num <- Num
+    dbg(List.map([1, 2], |x| num.add(x)))
   }
   ()
 }",

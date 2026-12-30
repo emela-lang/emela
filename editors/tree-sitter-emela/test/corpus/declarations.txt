@@ -263,11 +263,11 @@ effect Users {
   suspend fn find(id: Int) -> User fails NotFound | DbError
 }
 
-effect AuditLog of Logger default
+effect AuditLog of Logger
 
 handler PostgresUsers(conn: Connection): Users {
   init {
-    PostgresUsers(conn: connect())
+    Self(conn: connect())
   }
   release {
     close(self.conn)
@@ -492,20 +492,20 @@ fn h(x: Handler[NotFound | Timeout, { Db, Log }], y: (Int, String), z: ()) -> fn
             (type_reference
               (type_identifier))))
         (with_item
-          (supply
-            (type_reference
-              (type_identifier)))
-          (type_reference
-            (type_identifier)))
-        (with_item
-          (supply
-            (type_reference
-              (type_identifier)))
           (type_reference
             (type_identifier))
-          (type_arguments
+          (supply
             (type_reference
               (type_identifier))))
+        (with_item
+          (type_reference
+            (type_identifier))
+          (supply
+            (type_reference
+              (type_identifier))
+            (type_arguments
+              (type_reference
+                (type_identifier)))))
         (block
           (call_expression
             (identifier)
@@ -778,7 +778,8 @@ fn copy(src: use ReadFile, dst: use ReadFile + WriteFile) -> () {
 Handler members without a name and on the right of `by`
 ==================
 fn f(fs: use Files) {
-  with Files.Open(p), fs.Open(p), Source by Files.Open(p), s = Sink by fs.Open(p) { () }
+  with Files.Open(p), fs.Open(p), Source by Files.Open(p), Sink by fs.Open(p) { () }
+  with Log by log, State[Int] by self.a.b, Std.Log by by { by }
 }
 
 ---
@@ -808,26 +809,47 @@ fn f(fs: use Files) {
             (arguments
               (identifier))))
         (with_item
-          (supply
-            (type_reference
-              (type_identifier)))
           (type_reference
-            (type_identifier)
             (type_identifier))
-          (arguments
-            (identifier)))
-        (with_item
-          (identifier)
           (supply
             (type_reference
-              (type_identifier)))
+              (type_identifier)
+              (type_identifier))
+            (arguments
+              (identifier))))
+        (with_item
+          (type_reference
+            (type_identifier))
           (member_supply
             (identifier)
             (type_identifier)
             (arguments
               (identifier))))
         (block
-          (unit))))))
+          (unit)))
+      (with_expression
+        (with_item
+          (type_reference
+            (type_identifier))
+          (identifier))
+        (with_item
+          (type_reference
+            (type_identifier))
+          (type_arguments
+            (type_reference
+              (type_identifier)))
+          (field_expression
+            (field_expression
+              (self)
+              (identifier))
+            (identifier)))
+        (with_item
+          (type_reference
+            (type_identifier)
+            (type_identifier))
+          (identifier))
+        (block
+          (identifier))))))
 
 ==================
 Capability-bound types and borrowed parameters
@@ -988,18 +1010,18 @@ fn main() {
                 (identifier)
                 (integer)))))
         (with_item
-          (supply
-            (type_reference
-              (type_identifier)))
           (type_reference
             (type_identifier))
-          (type_arguments
+          (supply
             (type_reference
-              (type_identifier)))
-          (arguments
-            (named_argument
-              (identifier)
-              (integer))))
+              (type_identifier))
+            (type_arguments
+              (type_reference
+                (type_identifier)))
+            (arguments
+              (named_argument
+                (identifier)
+                (integer)))))
         (block
           (unit))))))
 
@@ -1314,3 +1336,133 @@ fn by(by: Int) -> Int { by }
       (type_identifier))
     (block
       (identifier))))
+
+==================
+Dynamic handlers and `provide`
+==================
+effect Files {
+  handler Fixed: Reader
+  suspend dyn handler Open(path: String) -> Reader + Writer fails NotFound
+}
+
+pub dyn handler Logged[S](name: S) -> Files fails Boom {
+  with log = Logger {
+    provide {
+      dyn handler Open(path) {
+        provide {
+          fn read(max) { max }
+
+          release { close(path) }
+        }
+      }
+      handler Fixed {
+        fn read(max) { max }
+      }
+    }
+  }
+}
+
+fn provide(provide: Int) -> Int {
+  if provide { provide(provide) } else { provide }
+}
+
+---
+
+(source_file
+  (effect_declaration
+    (type_identifier)
+    (declaration_list
+      (handler_member
+        (type_identifier)
+        (type_reference
+          (type_identifier)))
+      (handler_member
+        (type_identifier)
+        (parameters
+          (parameter
+            (identifier)
+            (type_reference
+              (type_identifier))))
+        (type_reference
+          (type_identifier))
+        (type_reference
+          (type_identifier))
+        (fails_clause
+          (type_reference
+            (type_identifier))))))
+  (handler_declaration
+    (visibility)
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (constant_identifier)))
+    (parameters
+      (parameter
+        (identifier)
+        (type_variable
+          (constant_identifier))))
+    (type_reference
+      (type_identifier))
+    (fails_clause
+      (type_reference
+        (type_identifier)))
+    (block
+      (with_expression
+        (with_item
+          (identifier)
+          (supply
+            (type_reference
+              (type_identifier))))
+        (block
+          (provide_expression
+            (declaration_list
+              (handler_declaration
+                (type_identifier)
+                (parameters
+                  (pattern_parameter
+                    (identifier)))
+                (block
+                  (provide_expression
+                    (declaration_list
+                      (function_declaration
+                        (identifier)
+                        (parameters
+                          (pattern_parameter
+                            (identifier)))
+                        (block
+                          (identifier)))
+                      (handler_release
+                        (block
+                          (call_expression
+                            (identifier)
+                            (arguments
+                              (identifier)))))))))
+              (handler_declaration
+                (type_identifier)
+                (declaration_list
+                  (function_declaration
+                    (identifier)
+                    (parameters
+                      (pattern_parameter
+                        (identifier)))
+                    (block
+                      (identifier)))))))))))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_reference
+          (type_identifier))))
+    (type_reference
+      (type_identifier))
+    (block
+      (if_expression
+        (identifier)
+        (block
+          (call_expression
+            (identifier)
+            (arguments
+              (identifier))))
+        (block
+          (identifier))))))

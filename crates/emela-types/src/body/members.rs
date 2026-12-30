@@ -1,6 +1,8 @@
 //! Field access, capability operations and handler members, and updates of constructors.
 
-use emela_resolve::hir::{Arg, DefId, ExprId, ExprKind, Item, Label, Res, Span, TypeKind};
+use emela_resolve::hir::{
+    Arg, DefId, ExprId, ExprKind, Item, Label, MemberKind, Res, Span, TypeKind,
+};
 use smol_str::SmolStr;
 
 use super::{BodyInfer, FieldTy, Keep, OpenSite, RowDiff, cap_effects_name};
@@ -214,12 +216,21 @@ impl BodyInfer<'_> {
     /// init (E4106, `[effect.use]`, `[effect.handler]`). Records the opening.
     pub(super) fn check_member_open(&mut self, expr: ExprId, member: DefId, span: Span) {
         self.member_opens.insert(expr, member);
-        if self.in_init.is_none() || !self.member_callees.contains(&expr) {
+        let kind = match self.program.item(member) {
+            Some(Item::Member(m)) => m.kind,
+            _ => MemberKind::Init,
+        };
+        if self.in_init.is_none()
+            || self.in_dyn
+            || kind != MemberKind::Init
+            || !self.member_callees.contains(&expr)
+        {
             self.diags.push(Diagnostic {
                 span: Some(span),
                 kind: DiagnosticKind::MemberOutsideInit {
                     member: self.program.defs[member].name.clone(),
                     effect: self.member_effect_name(member),
+                    kind,
                 },
             });
         }

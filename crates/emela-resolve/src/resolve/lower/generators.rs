@@ -21,8 +21,9 @@
 //! the arm `Break -> fail Break` above it. `p` is bound by a binding, so a pattern that can fail to
 //! match is reported as it is in a binding.
 
-use emela_syntax::SyntaxNode;
-use rowan::TextRange;
+use emela_syntax::ast::{self, AstNode};
+use emela_syntax::{EmelaLanguage, SyntaxKind, SyntaxNode};
+use rowan::{GreenNodeData, Language, NodeOrToken, TextRange};
 use smol_str::SmolStr;
 
 use super::Lower;
@@ -41,13 +42,32 @@ pub(super) enum ForScope {
     Function,
 }
 
+/// The module of the definitions that `for` and `break` are lowered to.
+fn generator_module() -> ModuleName {
+    ModuleName::new([crate::STD, "Generator"])
+}
+
+/// The bundled module that `file` uses without importing it, which [`crate::imports`] does not
+/// list: `Std.Generator`, for a `for`. A program is resolved with it, or the `for` is lowered to a
+/// missing expression.
+pub fn implicit_import(file: &ast::SourceFile) -> Option<ModuleName> {
+    // Every module read is searched, so this walks the green tree, without its positions.
+    let for_expr = EmelaLanguage::kind_to_raw(SyntaxKind::FOR_EXPR);
+    let root = file.syntax().green();
+    let mut nodes: Vec<&GreenNodeData> = vec![&root];
+    while let Some(node) = nodes.pop() {
+        if node.kind() == for_expr {
+            return Some(generator_module());
+        }
+        nodes.extend(node.children().filter_map(NodeOrToken::into_node));
+    }
+    None
+}
+
 impl Lower<'_, '_> {
     /// The definition `name` of `Std.Generator`. `None` without the bundled sources.
     fn generator_def(&self, ns: Ns, name: &str) -> Option<DefId> {
-        let module = self
-            .r
-            .modules()
-            .lookup(&ModuleName::new([crate::STD, "Generator"]))?;
+        let module = self.r.modules().lookup(&generator_module())?;
         self.r.scope_entry(module, ns, name).map(|e| e.target)
     }
 
@@ -320,6 +340,7 @@ impl Lower<'_, '_> {
             by_args: Vec::new(),
             by_init_args: None,
             by_label: None,
+            by_value: None,
             by_cap: None,
             of_for: true,
         };

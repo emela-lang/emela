@@ -112,7 +112,33 @@ fn 古い_impl_の頭の_for_は_e1402_だけになる() {
     let dump = parse.debug_dump();
     let errors: Vec<_> = parse.diagnostics().iter().map(|d| d.code).collect();
     assert_eq!(errors, [DiagnosticCode::OldImplHead], "{dump}");
-    assert!(parse.warnings().is_empty(), "{dump}");
+}
+
+/// A guard written after `if` is E1406 at `if` and nothing else, and its tree is that of a guard
+/// written after `where` but for the keyword (`[grammar.expr]`, `[diag.list]`).
+#[test]
+fn if_の後ろのガードは_e1406_で_where_として読む() {
+    let source = |keyword: &str| {
+        format!("fn f(o: Option[Int]) {{\n  o match {{ Some(x) {keyword} x > 0 -> x }}\n}}\n")
+    };
+    let old = source("if");
+    let parse_old = parse(&old);
+    let dump = parse_old.debug_dump();
+    let [error] = parse_old.diagnostics() else {
+        panic!("{dump}");
+    };
+    assert_eq!(error.code, DiagnosticCode::GuardAfterIf);
+    assert_eq!(error.code.as_str(), "E1406");
+    assert_eq!(&old[error.range], "if");
+    assert_eq!(error.message, "write `where` before a guard, not `if`");
+    assert_eq!(error.help.as_deref(), Some("write `where` instead of `if`"));
+    let kinds = |parse: &Parse| -> Vec<SyntaxKind> {
+        let nodes = parse.syntax().descendants();
+        nodes.map(|n| n.kind()).collect()
+    };
+    let new = parse(&source("where"));
+    assert!(new.diagnostics().is_empty(), "{}", new.debug_dump());
+    assert_eq!(kinds(&parse_old), kinds(&new));
 }
 
 /// `for` and `break` are reserved words (`[kw.reserved]`) with syntax of their own, and not names.
@@ -191,6 +217,7 @@ fn pure_fn() {
 
 const ENSURE: SyntaxFeatures = SyntaxFeatures {
     ensure: true,
+    dyn_handler: false,
     markup: false,
 };
 
@@ -213,7 +240,6 @@ fn 機能がなくても_ensure_文の木は同じ() {
     let without = parse(&src);
     assert!(with.diagnostics().is_empty(), "{}", with.debug_dump());
     assert_eq!(nodes(&with), nodes(&without));
-    assert!(without.warnings().is_empty(), "{}", without.debug_dump());
     let reported: Vec<_> = without
         .diagnostics()
         .iter()
@@ -272,18 +298,159 @@ proptest! {
         }
     }
 
-    /// Without the feature, `ensure` and `instead` are names (`[kw.future]`): a source without a
-    /// syntax error has the tree of the same source with other names in their place. So no
-    /// program is read as an ensure statement that was not one.
+    /// Without the feature, `ensure` and `instead` are reserved words without syntax
+    /// (`[kw.future]`): a source that has one of them has a syntax error.
     #[test]
-    fn 機能がなければ構文エラーのない入力の読み方は変わらない(
+    fn 機能がなければ_ensure_と_instead_のある入力は構文エラー(
         src in r##"(ensure |ensure|instead |instead|instead \{ |if |else |\{ |\}|\(|\)|= |== |a |\|x\| |\n|\n|1){0,16}"##
     ) {
         let src = format!("fn f() {{\n{src}\n}}\n");
-        let renamed = src.replace("ensure", "renamed").replace("instead", "another");
-        let (names, others) = (parse(&src), parse(&renamed));
-        if others.diagnostics().is_empty() {
-            prop_assert!(names.diagnostics().is_empty(), "{}", names.debug_dump());
+        let parse = parse(&src);
+        let reserved = parse
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|e| e.into_token())
+            .any(|t| t.kind() == SyntaxKind::RESERVED_KW);
+        if reserved {
+            prop_assert!(!parse.diagnostics().is_empty(), "{}", parse.debug_dump());
         }
     }
+}
+
+/// [kw.contextual], [grammar.decl], [grammar.expr]: the same name in a field,
+/// parameter, shorthand argument and field selection.
+#[test]
+fn contextual_names_in_records() {
+    for word in [
+        "fails", "uses", "derive", "init", "release", "of", "by", "pure",
+    ] {
+        let src =
+            format!("type Box({word}: Int)\nfn {word}({word}: Int) {{ Box({word}:).{word} }}\n");
+        let parsed = parse(&src);
+        assert!(parsed.diagnostics().is_empty(), "{}", parsed.debug_dump());
+    }
+}
+
+/// [lex.continuation], [grammar.expr]: a match opens a block inside the interpolation.
+/// The newline after its closing brace belongs to the interpolation again.
+#[test]
+fn match_inside_interpolation() {
+    let src = r##"fn show(x: Int) {
+  "#{x
+    match # choose
+    {
+      0 -> "zero"
+      n -> "#{n}"
+    }
+    # the outer interpolation
+  }"
+}
+"##;
+    for src in [src.to_owned(), src.replace('\n', "\r\n")] {
+        let parsed = parse(&src);
+        assert!(parsed.diagnostics().is_empty(), "{}", parsed.debug_dump());
+        assert_eq!(parsed.syntax().text().to_string(), src);
+    }
+}
+
+/// [kw.reserved], [kw.future]: the whole word is reserved, not its prefixes.
+#[test]
+fn reserved_field_names() {
+    let words = "fn type enum error const trait impl effect handler layer import \
+                 pub opaque suspend if else match where fail escape use with assert \
+                 loop for break self as var return while let mut in do try catch \
+                 throw async defer macro mod finally continue null nil typeof ensure instead";
+    for word in words.split_whitespace() {
+        let bad = parse(&format!("type Box({word}: Int)\n"));
+        assert!(!bad.diagnostics().is_empty(), "{word}");
+        let good = parse(&format!("type Box({word}_id: Int)\n"));
+        assert!(good.diagnostics().is_empty(), "{}", good.debug_dump());
+    }
+    assert!(!parse("type Self(x: Int)\n").diagnostics().is_empty());
+    assert!(parse("type SelfBox(x: Int)\n").diagnostics().is_empty());
+}
+
+const DYN_HANDLER: SyntaxFeatures = SyntaxFeatures {
+    ensure: false,
+    dyn_handler: true,
+    markup: false,
+};
+
+/// Experimental `dyn-handler` (`[effect.dyn-handler]`): `dyn handler` at the top level, as a member
+/// and as its implementation, static `handler` members, and `provide { ... }`. The tree is the same
+/// without the feature, where each is E1109.
+#[test]
+fn dyn_handler_の構文木() {
+    let src = "\
+effect Files {
+  handler Fixed: Reader
+  suspend dyn handler Open(path: String) -> Reader + Writer
+    fails NotFound | Denied
+}
+
+pub dyn handler Logged[S](name: S) -> Files fails Boom {
+  with log = Logger {
+    if ready() {
+      provide {
+        handler Fixed { fn read() { 1 } }
+        dyn handler Open(path) {
+          provide {
+            fn read() { 2 }
+            fn write by log.info
+            release { close(path) }
+          }
+        }
+      }
+    } else { fail Boom }
+  }
+}
+";
+    let with = parse_with(src, DYN_HANDLER);
+    let without = parse(src);
+    let dump = with.debug_dump();
+    assert!(with.diagnostics().is_empty(), "{dump}");
+    let count = |kind| {
+        let nodes = with.syntax().descendants();
+        nodes.filter(|n| n.kind() == kind).count()
+    };
+    assert_eq!(count(SyntaxKind::MEMBER_SIG), 2, "{dump}");
+    assert_eq!(count(SyntaxKind::HANDLER_DECL), 3, "{dump}");
+    assert_eq!(count(SyntaxKind::DYN_MARK), 3, "{dump}");
+    assert_eq!(count(SyntaxKind::PROVIDE_EXPR), 2, "{dump}");
+    assert_eq!(count(SyntaxKind::HANDLER_RELEASE), 1, "{dump}");
+
+    assert_eq!(nodes(&with), nodes(&without));
+    let reported: Vec<_> = without
+        .diagnostics()
+        .iter()
+        .map(|d| {
+            (
+                d.code.as_str(),
+                &src[std::ops::Range::<usize>::from(d.range)],
+            )
+        })
+        .collect();
+    let experimental = ["Fixed", "dyn", "dyn", "provide", "Fixed", "dyn", "provide"];
+    assert_eq!(reported, experimental.map(|text| ("E1109", text)));
+
+    // In parentheses, which are no provide position of their own.
+    let src = "dyn handler One() -> Reader {\n  (provide { fn read() { 1 } })\n}\n";
+    let (with, without) = (parse_with(src, DYN_HANDLER), parse(src));
+    assert!(with.diagnostics().is_empty(), "{}", with.debug_dump());
+    assert_eq!(nodes(&with), nodes(&without));
+    let codes = without.diagnostics().iter().map(|d| d.code.as_str());
+    assert_eq!(codes.collect::<Vec<_>>(), ["E1109", "E1109"]);
+}
+
+/// `provide` is a reserved word only with the feature `dyn-handler` (`[kw.reserved]`), and `dyn` is
+/// a name everywhere but before `handler` (`[kw.contextual]`).
+#[test]
+fn provide_と_dyn_を名前に使う() {
+    let provide = "fn provide(provide: Int) -> Int { if provide > 0 { provide } else { 0 } }\n";
+    let parsed = parse(provide);
+    assert!(parsed.diagnostics().is_empty(), "{}", parsed.debug_dump());
+    assert!(!parse_with(provide, DYN_HANDLER).diagnostics().is_empty());
+    let dynamic = "fn dyn(dyn: Int) -> Int { dyn + 1 }\n";
+    let parsed = parse_with(dynamic, DYN_HANDLER);
+    assert!(parsed.diagnostics().is_empty(), "{}", parsed.debug_dump());
 }

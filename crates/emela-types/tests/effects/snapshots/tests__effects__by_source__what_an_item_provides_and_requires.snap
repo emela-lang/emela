@@ -1,0 +1,120 @@
+---
+source: crates/emela-types/tests/effects/by_source.rs
+expression: "render_handlers(&format!(\"{DECLS}{}\", ..))"
+---
+log: fn() -> () uses { Logger }
+audit: fn() -> () uses { Audit }
+now: fn() -> Int uses { Clock }
+by_handler: fn() -> ()
+by_init: fn(String) -> () fails Missing
+by_label: fn() -> () uses { Audit }
+label_by_label: fn() -> () uses { Trace }
+by_member: fn(String) -> () uses { Files }
+by_member_of_a_capability: fn(use Files) -> () uses { files }
+by_capability: fn(use Logger) -> () uses { l }
+label_by_capability: fn(use Logger) -> () uses { l }
+by_field: fn(Pair) -> Int uses { p, p }
+not_the_other_label: fn(use Logger) -> () uses { Logger, l }
+only_one_of_two: fn() -> Int uses { Clock }
+both_of_a_capability: fn(use Logger + Clock) -> Int uses { b }
+once: fn() -> () uses { Twice }
+handler Quiet: use {}
+handler Loud: use {}
+handler Fixed: use {}
+handler Stamped: use Clock
+handler Disk: use {}
+handler Open: use {}
+handler Wrapped: use {}
+handler Doubled: use {}
+handler Loud: init fails Missing
+with Logger by Quiet: init [Quiet]
+with Logger by Loud(tag:): init [Loud]
+with Logger by Audit: init [Logger <- Audit]
+with Audit by Trace: init [Audit <- Trace]
+with Logger by Files.Open(path:): init [open Open]
+with Audit by files.Open("a"): init [open Open]
+with Logger by l: init [Logger <- l]
+with Audit by l: init [Audit <- l]
+with Logger by p.log, Clock by p.both: init [Logger <- p.log, Clock <- p.both]
+with Audit by l: init [Audit <- l]
+with Logger by Stamped: init [Stamped]
+with Logger by b, Clock by b: init [Logger <- b, Clock <- b]
+with Audit by self.inner: init [Audit <- self.inner]
+with Twice by self: init [Twice <- self]
+--- R
+{     clock <- Clock     _ = clock.now()   }: Clock
+clock.now(): Clock
+clock.now: Clock
+clock: Clock
+{   l <- Logger   l.info("a") }: Logger
+l.info("a"): Logger
+l.info: Logger
+l: Logger
+{   l <- Audit   l.info("a") }: Audit
+l.info("a"): Audit
+l.info: Audit
+l: Audit
+{   clock <- Clock   clock.now() }: Clock
+clock.now(): Clock
+clock.now: Clock
+clock: Clock
+{ log() }: Logger
+log(): Logger
+{ log() }: Logger
+log(): Logger
+{ with Logger by Audit { log() } }: Audit
+with Logger by Audit { log() }: Audit
+{ log() }: Logger
+log(): Logger
+{ with Audit by Trace { audit() } }: Trace
+with Audit by Trace { audit() }: Trace
+{ audit() }: Audit
+audit(): Audit
+{ with Logger by Files.Open(path:) { log() } }: Files
+with Logger by Files.Open(path:) { log() }: Files
+{ log() }: Logger
+log(): Logger
+{ with Audit by files.Open("a") { audit() } }: '0
+with Audit by files.Open("a") { audit() }: '0
+{ audit() }: Audit
+audit(): Audit
+{ with Logger by l { log() } }: '0
+with Logger by l { log() }: '0
+{ log() }: Logger
+log(): Logger
+{ with Audit by l { audit() } }: '0
+with Audit by l { audit() }: '0
+{ audit() }: Audit
+audit(): Audit
+{   with Logger by p.log, Clock by p.both {     log()     now()   } }: { '0, '1 }
+with Logger by p.log, Clock by p.both {     log()     now()   }: { '0, '1 }
+{     log()     now()   }: { Logger, Clock }
+log(): Logger
+now(): Clock
+{   with Audit by l {     audit()     log()   } }: { Logger, '0 }
+with Audit by l {     audit()     log()   }: { Logger, '0 }
+{     audit()     log()   }: { Logger, Audit }
+audit(): Audit
+log(): Logger
+{   with Logger by Stamped {     log()     now()   } }: Clock
+with Logger by Stamped {     log()     now()   }: Clock
+{     log()     now()   }: { Logger, Clock }
+log(): Logger
+now(): Clock
+{   with Logger by b, Clock by b {     log()     now()   } }: '0
+with Logger by b, Clock by b {     log()     now()   }: '0
+{     log()     now()   }: { Logger, Clock }
+log(): Logger
+now(): Clock
+{     with Audit by self.inner { audit() }   }: '0
+with Audit by self.inner { audit() }: '0
+{ audit() }: Audit
+audit(): Audit
+{   t <- Twice   t.once() }: Twice
+t.once(): Twice
+t.once: Twice
+t: Twice
+{     with Twice by self { once() }   }: self
+with Twice by self { once() }: self
+{ once() }: Twice
+once(): Twice

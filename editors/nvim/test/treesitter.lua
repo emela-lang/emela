@@ -1,5 +1,5 @@
 -- Checks the tree-sitter highlighting headlessly: the capture at chosen positions of
--- fixture.emel, and that the Emela files of the repository parse without errors. Run through
+-- fixture.emel and fixture.emelx, and that the Emela files of the repository parse without errors. Run through
 -- `run.sh treesitter`, which builds the parser first.
 
 local here = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h")
@@ -13,7 +13,7 @@ end
 
 local function open(path)
   vim.cmd("silent edit! " .. vim.fn.fnameescape(path))
-  if vim.bo.filetype ~= "emela" then
+  if vim.bo.filetype ~= vim.fn.fnamemodify(path, ":e"):gsub("^emel$", "emela") then
     fail(path .. ": filetype is " .. vim.bo.filetype)
   end
   if not vim.treesitter.highlighter.active[vim.api.nvim_get_current_buf()] then
@@ -101,6 +101,10 @@ expect("  release {", "release", "keyword")
 expect("    close(self.conn)", "close", "function.call")
 expect("    close(self.conn)", "self", "variable.builtin")
 expect("    close(self.conn)", "conn", "variable.member")
+expect("dyn handler Tagged(name: String)", "dyn", "keyword.modifier")
+expect("dyn handler Tagged(name: String)", "handler", "keyword.type")
+expect("dyn handler Tagged(name: String)", "Tagged", "type.definition")
+expect("  provide {", "provide", "keyword")
 expect("layer AppLive { PostgresUsers(), ConsoleLogger }", "layer", "keyword.type")
 expect("impl Shape: Show {", "impl", "keyword")
 expect("  fn show(self)", "self", "variable.builtin")
@@ -139,14 +143,49 @@ expect("  for user <- active(users) {", "user", "variable")
 expect("    break", "break", "keyword.repeat")
 expect("    out.yield(user)", "yield", "function.method.call")
 
+open(here .. "/fixture.emelx")
+
+expect_no_errors()
+expect("  small = count <limit", "<", "operator")
+expect('  early = "a" <limit_name', "<", "operator")
+expect('    <column class="wide', "<", "tag.delimiter")
+expect('    <column class="wide', "column", "tag")
+expect('    <column class="wide', "class", "tag.attribute")
+expect('    <column class="wide', "=", "operator")
+expect('    <column class="wide', "wide", "string")
+expect('    <column class="wide', "count", "variable")
+expect('    <column class="wide', "{", "punctuation.special", 2)
+expect('    <column class="wide', "8", "number")
+expect('    <column class="wide', ">", "tag.delimiter")
+expect("      <label>It's", "It's", "(none)")
+expect("      <label>It's", '"quoted"', "(none)")
+expect("      <label>It's", "#{", "punctuation.special")
+expect("      <label>It's", "limit", "variable")
+expect("      <label>It's", "</", "tag.delimiter")
+expect("      <label>It's", "label", "tag", 2)
+expect("      <button on_click", "if", "keyword.conditional")
+expect("      <button on_click", "<", "operator", 2)
+expect("      <button on_click", "go", "function.call")
+expect("      <button on_click", "+1", "(none)")
+expect("      <image source", "/>", "tag.delimiter")
+expect("      {if small {", "if", "keyword.conditional")
+expect("        <><label>large", "<>", "tag.delimiter")
+expect("    </column>,", ",", "punctuation.delimiter")
+expect("  <label>last</label>", "label", "tag")
+expect("fn after()", "fn", "keyword.function")
+expect("fn after()", '"a string"', "string")
+
 -- Files that must parse without errors: everything but the compiler's error cases, the
 -- statement-level lexer inputs, and the formatter's input in the old form of anonymous functions
--- (E1405).
+-- (E1405), and the parser's input with `use E` written as an expression (E4410).
 local files = vim.fn.globpath(root, "{examples,crates,tests}/**/*.emel", false, true)
+vim.list_extend(files, vim.fn.globpath(root, "{examples,crates,tests}/**/*.emelx", false, true))
 for _, path in ipairs(files) do
   if not path:find("/test_data/parser/err/", 1, true)
+    and not path:find("/test_data/parser/markup/err_", 1, true)
     and not path:find("/test_data/lexer/", 1, true)
     and not path:find("/emela-fmt/test_data/old_lambdas.emel", 1, true)
+    and not path:find("/parser/ok/use_expression.emel", 1, true)
   then
     open(path)
     expect_no_errors()

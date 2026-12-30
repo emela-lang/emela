@@ -1,5 +1,5 @@
 // The external scanner: statement-ending newlines ([lex.continuation]) and string bodies
-// ([lex.literal]).
+// ([lex.literal]), and the text of markup ([grammar.markup]).
 //
 // A newline is an extra (whitespace) unless the grammar accepts NEWLINE at that point and the
 // line does not continue. Inside `(`, `[` and `#{` the grammar never accepts NEWLINE, so the
@@ -16,6 +16,7 @@ enum TokenType {
   INTERPOLATION_START,
   SIGNATURE_CONTINUES,
   DERIVE_CONTINUES,
+  MARKUP_TEXT,
   ERROR_SENTINEL,
 };
 
@@ -43,6 +44,11 @@ static inline void skip(TSLexer *lexer) { lexer->advance(lexer, true); }
 static inline bool is_name_char(int32_t c) {
   return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
          c == '_';
+}
+
+// The start of the name of a tag, as the compiler's lexer reads it.
+static inline bool is_tag_name_start(int32_t c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
 }
 
 static inline bool is_blank(int32_t c) { return c == ' ' || c == '\t' || c == '\r'; }
@@ -91,10 +97,14 @@ static bool continues_line(TSLexer *lexer, const bool *valid_symbols) {
     case '/':
     case '%':
     case '+':
-    case '<':
     case '>':
     case '.':
       return true;
+    // Where the line break can end a statement, a `<` directly before a name or `>` begins markup
+    // ([grammar.markup]). The formatter writes the operator with a space after it.
+    case '<':
+      advance(lexer);
+      return !is_tag_name_start(lexer->lookahead) && lexer->lookahead != '>';
     // `|>` continues (rule 1). `||` starts a lambda without parameters, and `|` a lambda,
     // except after the error set of a fails clause, where `|` continues it (rule 5). The scanner
     // keeps no state, so it takes the signatures for those places, as the grammar marks them;
@@ -122,17 +132,12 @@ static bool continues_line(TSLexer *lexer, const bool *valid_symbols) {
 
   char name[sizeof "instead" + 1];
   read_name(lexer, name, sizeof name);
-  // Rule 1 and rule 3.
-  if (equals(name, "else") || equals(name, "escape")) return true;
+  // Rule 1 and rule 3 (`instead` with the experimental feature `ensure`; the grammar reads the
+  // syntax of all features).
+  if (equals(name, "else") || equals(name, "escape") || equals(name, "instead")) return true;
   // Rule 1: a postfix `match` is always followed by `{`.
   if (equals(name, "match")) {
     skip_trivia(lexer);
-    return lexer->lookahead == '{';
-  }
-  // Rule 3: the `instead` of an ensure statement is followed on the same line by its block. Any
-  // other `instead` is a name of a module without the feature `ensure`.
-  if (equals(name, "instead")) {
-    while (is_blank(lexer->lookahead)) advance(lexer);
     return lexer->lookahead == '{';
   }
   // Rule 4: `fails` or `uses` followed on the same line by a type name, an uppercase name or
@@ -256,6 +261,28 @@ static bool scan_multiline_string_content(TSLexer *lexer) {
   return has_content;
 }
 
+// A run of text among the children of markup, up to a tag, a hole or an interpolation. The white
+// space around it is not part of the token. `#` without `{` is text here, not a comment.
+static bool scan_markup_text(TSLexer *lexer) {
+  while (is_blank(lexer->lookahead) || lexer->lookahead == '\n') skip(lexer);
+  bool has_content = false;
+  lexer->mark_end(lexer);
+  for (;;) {
+    int32_t c = lexer->lookahead;
+    if (lexer->eof(lexer) || c == '<' || c == '>' || c == '{' || c == '}') break;
+    advance(lexer);
+    if (c == '#' && lexer->lookahead == '{') {
+      return finish_before_interpolation(lexer, has_content, MARKUP_TEXT);
+    }
+    if (!is_blank(c) && c != '\n') {
+      has_content = true;
+      lexer->mark_end(lexer);
+    }
+  }
+  lexer->result_symbol = MARKUP_TEXT;
+  return has_content;
+}
+
 bool tree_sitter_emela_external_scanner_scan(void *payload, TSLexer *lexer,
                                              const bool *valid_symbols) {
   (void)payload;
@@ -263,6 +290,7 @@ bool tree_sitter_emela_external_scanner_scan(void *payload, TSLexer *lexer,
 
   if (valid_symbols[STRING_CONTENT]) return scan_string_content(lexer);
   if (valid_symbols[MULTILINE_STRING_CONTENT]) return scan_multiline_string_content(lexer);
+  if (valid_symbols[MARKUP_TEXT]) return scan_markup_text(lexer);
   if (valid_symbols[NEWLINE]) return scan_newline(lexer, valid_symbols);
   return false;
 }

@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use emela_resolve::{DiagnosticKind, NameError, NotTail};
+use emela_resolve::{DiagnosticKind, EffectItemHelp, NameError, NotTail};
 use line_index::TextRange;
 
 use super::{Diagnostic, Location, Severity, Span};
@@ -135,6 +135,52 @@ impl Diagnostic {
                     format!("cannot find {} `{name}` in this scope", expected.describe()),
                 )
             }
+            DiagnosticKind::ItemNameInItems { name } => {
+                help = Some(format!(
+                    "the items of a `with` are evaluated outside it: bind `{name}` in an outer `with`"
+                ));
+                (
+                    Severity::Error,
+                    code::UNDEFINED_NAME,
+                    format!("cannot find value `{name}` in this scope"),
+                )
+            }
+            DiagnosticKind::EffectAsItem {
+                name,
+                found,
+                help: write,
+            } => {
+                help = Some(match write {
+                    EffectItemHelp::Handler => {
+                        format!("list a handler of `{name}`, or write `{name} by ...`")
+                    }
+                    EffectItemHelp::Label(base) => {
+                        format!("write `{base} by {name}` to make `{name}` serve `{base}`")
+                    }
+                    EffectItemHelp::Host => format!("only the host provides `{name}`"),
+                });
+                (
+                    Severity::Error,
+                    code::WRONG_KIND_OF_NAME,
+                    format!("expected handler or layer, found {found} `{name}`"),
+                )
+            }
+            DiagnosticKind::HostEffectProvided { name, found } => {
+                help = Some(format!("only the host provides `{name}`"));
+                (
+                    Severity::Error,
+                    code::WRONG_KIND_OF_NAME,
+                    format!("expected an effect or a label, found {found} `{name}`"),
+                )
+            }
+            DiagnosticKind::LabelAsCapability { name, base } => {
+                help = Some(format!("write `use {base}`"));
+                (
+                    Severity::Error,
+                    code::WRONG_KIND_OF_NAME,
+                    format!("expected an effect, found label `{name}`"),
+                )
+            }
             DiagnosticKind::UndefinedMember {
                 name,
                 owner,
@@ -252,6 +298,27 @@ impl Diagnostic {
                 };
                 (Severity::Error, code::SELF_OUTSIDE, message.to_owned())
             }
+            DiagnosticKind::MisplacedProvide => {
+                note = Some(crate::diagnostic::DYN_HANDLER_NOTE.to_owned());
+                let message = emela_resolve::MISPLACED_PROVIDE.to_owned();
+                (Severity::Error, code::MISPLACED_PROVIDE, message)
+            }
+            DiagnosticKind::DynHandlerValue { handler } => {
+                note = Some(crate::diagnostic::DYN_HANDLER_NOTE.to_owned());
+                help = Some(format!(
+                    "open it as an item of `with`: `with {handler}(...) {{ ... }}`"
+                ));
+                (
+                    Severity::Error,
+                    code::MEMBER_OUTSIDE_INIT,
+                    format!("`dyn handler` `{handler}` can only be opened in `with`"),
+                )
+            }
+            DiagnosticKind::SecondRelease => {
+                note = Some(crate::diagnostic::DYN_HANDLER_NOTE.to_owned());
+                let message = emela_resolve::SECOND_RELEASE.to_owned();
+                (Severity::Error, code::SECOND_RELEASE, message)
+            }
             DiagnosticKind::SelfValueOutside => {
                 help = Some(
                     "inside a handler's `init`, `Self(...)` constructs that handler".to_owned(),
@@ -262,25 +329,25 @@ impl Diagnostic {
                     "`Self` can only be used as a value in the `init` of a handler".to_owned(),
                 )
             }
-            DiagnosticKind::DeprecatedUse { effect, rewrite } => {
+            DiagnosticKind::UseExpression { effect, rewrite } => {
                 help = Some(match rewrite {
-                    emela_resolve::DeprecatedRewrite::InPlace { alias, op } => format!(
+                    emela_resolve::UseRewrite::InPlace { alias, op } => format!(
                         "write `{alias} <- {effect}` before the statement, and call `{alias}.{op}` here"
                     ),
-                    emela_resolve::DeprecatedRewrite::Binding { alias } => {
+                    emela_resolve::UseRewrite::Binding { alias } => {
                         format!("write `{alias} <- {effect}`")
                     }
-                    emela_resolve::DeprecatedRewrite::Argument => {
+                    emela_resolve::UseRewrite::Argument => {
                         format!("write `x <- {effect}` before the call, and pass `x`")
                     }
-                    emela_resolve::DeprecatedRewrite::Named { name } => format!(
+                    emela_resolve::UseRewrite::Named { name } => format!(
                         "write `{name} <- {effect}`, or bind it: `with {name} = {effect} {{ ... }}`"
                     ),
                 });
                 (
-                    Severity::Warning,
-                    code::DEPRECATED_USE,
-                    format!("`use {effect}` as an expression is deprecated"),
+                    Severity::Error,
+                    code::USE_EXPRESSION,
+                    format!("`use {effect}` cannot be written as an expression"),
                 )
             }
             DiagnosticKind::Renamed { old, new } => {
@@ -319,48 +386,24 @@ impl Diagnostic {
                     ),
                 )
             }
-            DiagnosticKind::HandlerNameAsValue {
-                handler,
-                deprecated,
-                update,
-            } => {
+            DiagnosticKind::HandlerNameAsValue { handler, update } => {
                 help = Some(match update {
                     Some(update) => format!("write `Self` with every field, as in `{update}`"),
                     None => format!("write `Self` in place of `{handler}`"),
                 });
-                if *deprecated {
-                    (
-                        Severity::Warning,
-                        code::DEPRECATED_HANDLER_NAME_AS_VALUE,
-                        format!("constructing `{handler}` by its name is deprecated"),
-                    )
-                } else {
-                    (
-                        Severity::Error,
-                        code::HANDLER_NAME_AS_VALUE,
-                        format!("the value of `{handler}` is made with `Self`"),
-                    )
-                }
+                (
+                    Severity::Error,
+                    code::HANDLER_NAME_AS_VALUE,
+                    format!("the value of `{handler}` is made with `Self`"),
+                )
             }
-            DiagnosticKind::HandlerNamePattern {
-                handler,
-                deprecated,
-                field,
-            } => {
+            DiagnosticKind::HandlerNamePattern { handler, field } => {
                 help = Some(format!("read the fields with `.`, as in `self.{field}`"));
-                if *deprecated {
-                    (
-                        Severity::Warning,
-                        code::DEPRECATED_HANDLER_NAME_PATTERN,
-                        format!("matching `{handler}` by its name is deprecated"),
-                    )
-                } else {
-                    (
-                        Severity::Error,
-                        code::HANDLER_NAME_PATTERN,
-                        format!("handler `{handler}` cannot be matched by its name"),
-                    )
-                }
+                (
+                    Severity::Error,
+                    code::HANDLER_NAME_PATTERN,
+                    format!("handler `{handler}` cannot be matched by its name"),
+                )
             }
             DiagnosticKind::SelfUpdate => {
                 help = Some("`Self` constructs a handler from its fields only".to_owned());
@@ -370,9 +413,9 @@ impl Diagnostic {
                     "cannot update `Self` with `..`".to_owned(),
                 )
             }
-            DiagnosticKind::EffectAsType { name } => {
+            DiagnosticKind::EffectAsType { name, capability } => {
                 help = Some(format!(
-                    "write `use {name}` for the type of a capability of `{name}`"
+                    "write `use {capability}` for the type of a capability of `{capability}`"
                 ));
                 (
                     Severity::Error,

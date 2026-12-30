@@ -2,7 +2,7 @@
 source: crates/emela-driver/tests/check/diagnostics/effects.rs
 expression: "render(&analysis.diagnostics, &analysis.sources, false)"
 ---
-warning[W4401]: `use Db` as an expression is deprecated
+error[E4410]: `use Db` cannot be written as an expression
     ╭─[ main.emel:39:9 ]
     │
  39 │     x = use Db
@@ -11,7 +11,7 @@ warning[W4401]: `use Db` as an expression is deprecated
 ────╯
    = help: write `x <- Db`, or bind it: `with x = Db { ... }`
 
-warning[W4401]: `use Db` as an expression is deprecated
+error[E4410]: `use Db` cannot be written as an expression
     ╭─[ main.emel:46:9 ]
     │
  46 │     x = use Db
@@ -51,15 +51,6 @@ error[E4301]: effect `Db` is not provided in `main`
    = note: `replica` is a bound item, so it does not provide `Db` by name
    = help: remove `replica =` to provide it by name, or call through `replica`
 
-error[E4105]: label item `Side by Db` cannot be bound to a name: it makes no handler
-    ╭─[ main.emel:33:17 ]
-    │
- 33 │     with side = Side by Db, db = Side { "#{side.name()} #{db.name()}" }
-    │                 ─────┬────  
-    │                      ╰────── 
-────╯
-   = help: list it without a name, and write `side <- Side` in the body
-
 error[E5003]: effect `Db` cannot be used by a callback of external function `later`: the host calls it without handlers
     ╭─[ main.emel:68:5 ]
     │
@@ -78,4 +69,4 @@ error[E5003]: effect `Db` cannot be used by a callback of external function `lat
 ────╯
    = help: bind the capability that provides `Db` (`with db = Db { ... }`) and call its operations
 
-6 errors, 2 warnings
+7 errors

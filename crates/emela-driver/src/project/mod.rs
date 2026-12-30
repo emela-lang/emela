@@ -247,6 +247,11 @@ impl Input {
         }
     }
 
+    /// Whether the experimental feature `markup` is enabled, with [`Input::experimental`].
+    pub(crate) fn enables_markup(&self, fs: &dyn FileSystem) -> bool {
+        enables_markup(fs, &self.base, &self.experimental)
+    }
+
     /// Whether a project without an entry has one in a `.emelx` file, which is no source where the
     /// experimental feature `markup` is not enabled.
     pub(crate) fn has_entry_with_markup(&self, fs: &dyn FileSystem) -> bool {

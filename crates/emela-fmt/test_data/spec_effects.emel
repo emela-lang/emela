@@ -13,11 +13,12 @@ fn handlers() {
   }
 
   with PrimaryDb {
-    primary = use Db
-    with ReplicaDb {
-      replica = use Db
-      replica.query("...")      # ReplicaDb
-      primary.execute("...")    # PrimaryDb
+    with primary = Db {
+      with ReplicaDb {
+        replica <- Db
+        replica.query("...")      # ReplicaDb
+        primary.execute("...")    # PrimaryDb
+      }
     }
   }
 }
@@ -28,8 +29,9 @@ fn main() {
 
 fn make_greeter() {
   with ConsoleLogger {
-    log = use Logger
-    || log.info("hi")    # エラー: log を抱えたまま with の外に出る
+    with log = Logger {
+      || log.info("hi")    # エラー: log を抱えたまま with の外に出る
+    }
   }
 }
 

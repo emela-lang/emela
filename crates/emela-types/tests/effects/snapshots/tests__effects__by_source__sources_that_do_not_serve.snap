@@ -1,0 +1,65 @@
+---
+source: crates/emela-types/tests/effects/by_source.rs
+expression: "render_effects(&format!(\"{DECLS}{}\", ..))"
+---
+log: fn() -> () uses { Logger }
+audit: fn() -> () uses { Audit }
+now: fn() -> Int uses { Clock }
+f: fn(Int, use Clock, Pair, use State[String]) -> ()
+g: ∀ S. fn(use State[S]) -> ()
+handler Quiet: use {}
+handler Loud: use {}
+handler Fixed: use {}
+handler Stamped: use Clock
+handler Disk: use {}
+handler Open: use {}
+`Fixed` SourceMismatch { effect: "Logger", label_of: None, source: "Fixed", reason: Provides("Clock") }
+`Fixed` SourceMismatch { effect: "Audit", label_of: Some("Logger"), source: "Fixed", reason: Provides("Clock") }
+`Clock` SourceMismatch { effect: "Logger", label_of: None, source: "Clock", reason: Provides("Clock") }
+`clock` SourceMismatch { effect: "Logger", label_of: None, source: "clock", reason: Provides("Clock") }
+`clock` SourceMismatch { effect: "Audit", label_of: Some("Logger"), source: "clock", reason: Provides("Clock") }
+`n` SourceMismatch { effect: "Logger", label_of: None, source: "n", reason: Type(Prim(Int)) }
+`p.n` SourceMismatch { effect: "Audit", label_of: Some("Logger"), source: "p.n", reason: Type(Prim(Int)) }
+`Logger` SourceMismatch { effect: "Logger", label_of: None, source: "Logger", reason: Itself }
+`Audit` SourceMismatch { effect: "Audit", label_of: Some("Logger"), source: "Audit", reason: Itself }
+`s` SourceMismatch { effect: "State[Int]", label_of: None, source: "s", reason: Provides("State[String]") }
+`State` SourceMismatch { effect: "State[Int]", label_of: None, source: "State[String]", reason: Provides("State[String]") }
+`s` SourceMismatch { effect: "Hits", label_of: Some("State[Int]"), source: "s", reason: Provides("State[String]") }
+`Hits by State("a")` UnusedProvider { effect: "Hits", is_label: true }
+`"a"` mismatch: expected `Int`, found `String`
+`s` SourceMismatch { effect: "State[Int]", label_of: None, source: "s", reason: Provides("State[S]") }
+--- R
+{     clock <- Clock     _ = clock.now()   }: Clock
+clock.now(): Clock
+clock.now: Clock
+clock: Clock
+{   l <- Logger   l.info("a") }: Logger
+l.info("a"): Logger
+l.info: Logger
+l: Logger
+{   l <- Audit   l.info("a") }: Audit
+l.info("a"): Audit
+l.info: Audit
+l: Audit
+{   clock <- Clock   clock.now() }: Clock
+clock.now(): Clock
+clock.now: Clock
+clock: Clock
+{ log() }: Logger
+log(): Logger
+{ audit() }: Audit
+audit(): Audit
+{ log() }: Logger
+log(): Logger
+{ log() }: Logger
+log(): Logger
+{ audit() }: Audit
+audit(): Audit
+{ log() }: Logger
+log(): Logger
+{ audit() }: Audit
+audit(): Audit
+{ log() }: Logger
+log(): Logger
+{ audit() }: Audit
+audit(): Audit

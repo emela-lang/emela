@@ -6,9 +6,10 @@
 //! with a message without it.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::net::{Shutdown, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::time::Duration;
 
 use emela_driver::{
     CoreJs, CoreWasm, Input, Lower, MemoryFiles, Output, RunOptions, Target, build, run,
@@ -47,12 +48,8 @@ fn build_service_with(name: &str, main: &str, more: &[(&str, &str)]) -> PathBuf 
     let input = Input::resolve(&fs, Path::new("app")).unwrap();
     let dir = out_dir(name);
     let (analysis, entry) = build(&fs, &input, &mut Lower::default(), &mut CoreJs, &dir);
-    // The programs still write `use E` as an expression (W4401, deprecated).
     assert!(
-        analysis
-            .diagnostics
-            .iter()
-            .all(|d| d.code == Some(emela_driver::code::DEPRECATED_USE)),
+        analysis.diagnostics.is_empty(),
         "{:?}",
         analysis.diagnostics
     );
@@ -94,17 +91,25 @@ effect Note {
 
 handler Noted: Note {
   init {
-    (use Console).print_line("init")
+    console <- Console
+    console.print_line("init")
     Self
   }
-  fn note(text) { (use Console).print_line(text) }
-  release { (use Console).print_line("release") }
+  fn note(text) {
+    console <- Console
+    console.print_line(text)
+  }
+  release {
+    console <- Console
+    console.print_line("release")
+  }
 }
 
 @entry(Http.serve)
 pub fn app(request: Request) -> Response fails Teapot {
   with SystemConsole, SystemClock, Noted() {
-    (use Note).note("#{request.method} #{request.url}")
+    note <- Note
+    note.note("#{request.method} #{request.url}")
     (request.method, Request.segments(request)) match {
       (Get, ["echo", ..rest]) -> Response.new(
         200,
@@ -112,8 +117,9 @@ pub fn app(request: Request) -> Response fails Teapot {
       )
       (Post, ["echo"]) -> Response.new(200, request.body)
       (_, ["slow", ms]) -> {
-        (use Clock).sleep(Int.parse(ms) escape { ParseError(input: _) -> 0 })
-        (use Note).note("woke #{ms}")
+        clock <- Clock
+        clock.sleep(Int.parse(ms) escape { ParseError(input: _) -> 0 })
+        note.note("woke #{ms}")
         Response.new(200, ms)
       }
       (_, ["typed"]) -> Response.new(201, "{}") |> Response.add_header("Content-Type", "application/json")
@@ -324,6 +330,44 @@ impl Server {
             .collect();
         format!("{}\n{body}", kept.join("\n"))
     }
+
+    /// Sends `requests` on one connection, and nothing after them if `ends`. Returns the status, the
+    /// `connection` header and the body of each response up to the end of the connection.
+    fn answers(&self, requests: impl AsRef<[u8]>, ends: bool) -> Vec<String> {
+        let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(60)))
+            .unwrap();
+        stream.write_all(requests.as_ref()).unwrap();
+        if ends {
+            stream.shutdown(Shutdown::Write).unwrap();
+        }
+        let mut received = String::new();
+        stream.read_to_string(&mut received).unwrap();
+        let mut rest = received.as_str();
+        let mut answers = Vec::new();
+        while !rest.is_empty() {
+            let (head, after) = rest.split_once("\r\n\r\n").unwrap();
+            let header = |wanted: &str| {
+                head.lines().find_map(|line| {
+                    let (name, value) = line.split_once(": ")?;
+                    name.eq_ignore_ascii_case(wanted).then_some(value)
+                })
+            };
+            let status = &head["HTTP/1.1 ".len()..][..3];
+            if status == "100" {
+                rest = after;
+                continue;
+            }
+            let length = header("content-length").unwrap().parse().unwrap();
+            let (body, next) = after
+                .split_at_checked(length)
+                .unwrap_or_else(|| panic!("{received}"));
+            answers.push(format!("{status} {} {body}", header("connection").unwrap()));
+            rest = next;
+        }
+        answers
+    }
 }
 
 impl Drop for Server {
@@ -392,18 +436,113 @@ fn serve_mjs_answers_requests_it_cannot_pass_on() {
     assert_eq!(connect, not_allowed);
     assert_eq!(unknown, not_allowed);
     assert_eq!(known, not_allowed);
-    let bad = "HTTP/1.1 400 Bad Request\ncontent-type: text/plain;charset=UTF-8\nBad Request";
-    assert_eq!(host, bad);
-    assert_eq!(malformed, bad);
     assert_eq!(
-        large,
-        "HTTP/1.1 431 Request Header Fields Too Large\ncontent-type: text/plain;charset=UTF-8\n\
-         Request Header Fields Too Large"
+        host,
+        "HTTP/1.1 400 Bad Request\ncontent-type: text/plain;charset=UTF-8\nBad Request"
     );
+    // Without a body: the request may be a HEAD.
+    assert_eq!(malformed, "HTTP/1.1 400 Bad Request\n");
+    assert_eq!(large, "HTTP/1.1 431 Request Header Fields Too Large\n");
     assert_eq!(
         echo,
         "HTTP/1.1 200 OK\ncontent-type: text/plain;charset=UTF-8\nstill here"
     );
+}
+
+/// The requests of one connection are answered in order (RFC 9112, 9.3.2) and once each, also when
+/// the server cannot pass on the last one and when the client stops sending after it.
+#[test]
+fn serve_mjs_answers_the_requests_of_a_connection_in_order() {
+    let request =
+        |line: &str, headers: &str| format!("{line} HTTP/1.1\r\nhost: h.test\r\n{headers}\r\n");
+    let slow = request("GET /slow/30", "");
+    let known = request("PROPFIND /echo", "");
+    let chunked = "transfer-encoding: chunked\r\n";
+    let broken = |method: &str| {
+        let head = request(&format!("{method} /echo"), chunked);
+        format!("{head}no size\r\n")
+    };
+    let first = "200 keep-alive 30";
+    let refused = "405 close Method Not Allowed";
+    let bad = "400 close Bad Request";
+    let refusals = [
+        (request("CONNECT h.test:80", ""), vec![refused]),
+        (request("FOO /echo", ""), vec![refused]),
+        (
+            format!("{known}{}", request("GET /echo", "no colon\r\n")),
+            vec!["405 keep-alive Method Not Allowed", "400 close "],
+        ),
+        (broken("POST"), vec![bad]),
+        (broken("GET"), vec![bad]),
+        // Methods of other protocols that the parser of node knows.
+        (request("PLAY /echo", ""), vec![refused]),
+        (request("PRI /echo", ""), vec![refused]),
+        // The body breaks off after the answer.
+        (
+            broken("PROPFIND"),
+            vec!["405 keep-alive Method Not Allowed"],
+        ),
+        (
+            format!("POST /echo HTTP/1.1\r\n{chunked}\r\nno size\r\n"),
+            vec!["400 keep-alive Bad Request"],
+        ),
+    ];
+    let with_expect = |line: &str, value: &str| {
+        let headers = format!("expect: {value}\r\nconnection: close\r\ncontent-length: 3\r\n");
+        format!("{}abc", request(line, &headers))
+    };
+    let expectations = [
+        (
+            with_expect("POST /echo", "100-continue"),
+            vec!["200 close abc"],
+        ),
+        (with_expect("POST /echo", "other"), vec!["200 close abc"]),
+        (with_expect("PROPFIND /echo", "other"), vec![refused]),
+    ];
+    let dir = build_service("serve-order", APP);
+    let server = Server::start(&dir, &["--addr", "127.0.0.1:0"], &[]);
+    let mut wrong = Vec::new();
+    let mut check = |sent: &str, ends: bool, expected: &[&str]| {
+        let answers = server.answers(sent, ends);
+        if answers != expected {
+            wrong.push(format!("{sent}({ends}) {answers:?}, not {expected:?}"));
+        }
+    };
+    for (sent, expected) in &refusals {
+        check(sent, false, expected);
+    }
+    for (sent, expected) in refusals.iter().chain(&expectations) {
+        let expected = [&[first], &expected[..]].concat();
+        check(&format!("{slow}{sent}"), false, &expected);
+    }
+    for (sent, expected) in &refusals {
+        let expected = [&[first], &expected[..]].concat();
+        check(&format!("{slow}{sent}"), true, &expected);
+    }
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// `[lib.http-service]`: the body is read whatever the method is, although a Fetch API Request cannot
+/// be made with a body for GET.
+#[test]
+fn serve_mjs_reads_the_body_of_a_get() {
+    let get = |body: &[u8]| {
+        let length = body.len();
+        let head = format!(
+            "GET /echo HTTP/1.1\r\nhost: h.test\r\nconnection: close\r\ncontent-length: {length}\r\n\r\n"
+        );
+        [head.as_bytes(), body].concat()
+    };
+    let dir = build_service("serve-get-body", APP);
+    let server = Server::start(&dir, &["--addr", "127.0.0.1:0"], &[]);
+    let echo = server.answers(get("\u{feff}東京".as_bytes()), false);
+    let not_utf8 = server.answers(get(b"\xff"), false);
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(echo, ["200 close [] [] [(\"content-length\", \"9\")] 東京"]);
+    assert_eq!(not_utf8, ["400 close Bad Request"]);
 }
 
 /// The address: `--addr`, otherwise HOST and PORT (either alone), otherwise 127.0.0.1:8080. A
@@ -491,12 +630,8 @@ fn run_starts_serve_mjs() {
     let exists = serve.exists();
     let _ = std::fs::remove_dir_all(&options.out_dir);
     let _ = std::fs::remove_dir_all(&node_dir);
-    // The programs still write `use E` as an expression (W4401, deprecated).
     assert!(
-        analysis
-            .diagnostics
-            .iter()
-            .all(|d| d.code == Some(emela_driver::code::DEPRECATED_USE)),
+        analysis.diagnostics.is_empty(),
         "{:?}",
         analysis.diagnostics
     );
@@ -707,8 +842,8 @@ fn have_wasmtime() -> bool {
 
 /// The same requests give the same responses and the same output on JS (`serve.mjs`) and on WASM
 /// (`wasmtime serve`, `[target.wasm.output]`, `[target.wasm.run]`). Only the order of the response
-/// headers may differ (`[lib.http-service]`), so they are compared sorted, and the authority of
-/// `url`, which `wasmtime serve` does not give.
+/// headers and the authority of `url` can differ (`[lib.http-service]`). The headers are
+/// compared sorted. The WASM host may supply the request authority or leave it empty.
 #[test]
 fn wasm_serves_the_same_as_js() {
     if !have_wasmtime() {
@@ -726,12 +861,8 @@ fn wasm_serves_the_same_as_js() {
         &mut CoreWasm::default(),
         &wasm,
     );
-    // The programs still write `use E` as an expression (W4401, deprecated).
     assert!(
-        analysis
-            .diagnostics
-            .iter()
-            .all(|d| d.code == Some(emela_driver::code::DEPRECATED_USE)),
+        analysis.diagnostics.is_empty(),
         "{:?}",
         analysis.diagnostics
     );
@@ -761,11 +892,14 @@ fn wasm_serves_the_same_as_js() {
     let _ = std::fs::remove_dir_all(&wasm);
 
     assert_eq!(wasm_responses, js_responses);
-    // `wasmtime serve` gives no authority, so `url` has an empty one there (`[lib.http-service]`).
-    assert_eq!(
-        wasm_lines,
-        js_lines.replace("http://127.0.0.1:PORT/", "http:///")
-    );
+    // Wasmtime 52 supplies the same authority as JS. Wasmtime 49 leaves it empty
+    // on every request. Compare the entire trace in either case.
+    if wasm_lines != js_lines {
+        assert_eq!(
+            wasm_lines,
+            js_lines.replace("http://127.0.0.1:PORT/", "http:///")
+        );
+    }
     insta::assert_snapshot!(format!("{js_responses}---\n{js_lines}"));
 }
 
@@ -789,7 +923,8 @@ handler Forgets: Wait {
 @entry(Http.serve)
 pub fn app(request: Request) -> Response {
   if Request.path(request) == "/stall" {
-    with Queue[()](capacity: 1), Forgets { (use Wait).wait() }
+    wait <- Wait
+    with Queue[()](capacity: 1), Forgets { wait.wait() }
   }
   Response.new(200, "ok")
 }
@@ -845,12 +980,8 @@ await show(new Request("http://example.com/ok"));
         &mut CoreWasm::default(),
         &wasm,
     );
-    // The programs still write `use E` as an expression (W4401, deprecated).
     assert!(
-        analysis
-            .diagnostics
-            .iter()
-            .all(|d| d.code == Some(emela_driver::code::DEPRECATED_USE)),
+        analysis.diagnostics.is_empty(),
         "{:?}",
         analysis.diagnostics
     );
@@ -1047,21 +1178,32 @@ fn wasm_answers_before_spawned_tasks() {
         .args(["serve", "-S", "p3=y,cli=y", "--addr", "127.0.0.1:0"])
         .arg(entry.unwrap());
     let served = Served::start(wasmtime, wasm.join("served.log"));
+    // Observe the order at the client. Starting the first request on a busy host
+    // can itself take longer than the task sleeps.
     let script = format!(
-        r#"const started = Date.now();
+        r#"import {{ readFileSync }} from "node:fs";
 const res = await fetch({:?} + "/a");
-console.log(res.status, await res.text(), Date.now() - started < 400);
+const body = await res.text();
+console.log(res.status, body, !readFileSync("served.log", "utf8").includes("after /a"));
 "#,
         served.base
     );
     let out = Command::new("node")
+        .current_dir(&wasm)
         .arg("--input-type=module")
         .arg("-e")
         .arg(script)
         .output()
         .expect("cannot start node");
-    std::thread::sleep(std::time::Duration::from_millis(800));
-    let lines = served.program_lines();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let started = std::time::Instant::now();
+    let lines = loop {
+        let lines = served.program_lines();
+        if lines.contains("after /a\n") || started.elapsed().as_secs() >= 5 {
+            break lines;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
     drop(served);
     let _ = std::fs::remove_dir_all(&wasm);
     assert_eq!(text(&out.stdout), "200 ok /a true\n");

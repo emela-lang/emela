@@ -205,6 +205,13 @@ impl Printer {
     /// For nodes the printer does not expect. Prints the source text as is and marks the
     /// comments inside as printed.
     pub(crate) fn verbatim(&mut self, node: &SyntaxNode) -> Doc {
+        self.verbatim_dedented(node, 0)
+    }
+
+    /// [`Self::verbatim`], with up to `dedent` spaces removed from the start of every line after
+    /// the first: the printer indents those lines again, so removing the indentation the source
+    /// had keeps the output the same when it is formatted again.
+    pub(crate) fn verbatim_dedented(&mut self, node: &SyntaxNode, dedent: usize) -> Doc {
         // The caller has already printed the leading `##` and newline, so start from the
         // first significant token.
         let Some(first) = first_significant_token(node) else {
@@ -223,12 +230,32 @@ impl Printer {
         }
         let start = first.text_range().start() - node.text_range().start();
         let source = node.text().to_string();
+        // The lines of a multiline string: their indentation is part of its value.
+        let strings: Vec<rowan::TextRange> = node
+            .descendants_with_tokens()
+            .filter(|e| e.kind() == STRING_TEXT)
+            .map(|e| e.text_range() - first.text_range().start())
+            .collect();
         let mut out = RcDoc::nil();
+        let mut at = rowan::TextSize::new(0);
         for (i, line) in source[usize::from(start)..].split('\n').enumerate() {
+            let in_string = i > 0
+                && strings
+                    .iter()
+                    .any(|s| s.contains(at - rowan::TextSize::new(1)));
+            at += rowan::TextSize::of(line) + rowan::TextSize::new(1);
+            // Only the CR of a CR LF is not part of the value of a string.
+            let mut line = line.strip_suffix('\r').unwrap_or(line);
+            if in_string {
+                out = out.append(super::from_column_0(text(line)));
+                continue;
+            }
             if i > 0 {
                 out = out.append(RcDoc::hardline());
+                let spaces = line.len() - line.trim_start_matches(' ').len();
+                line = &line[spaces.min(dedent)..];
             }
-            out = out.append(text(line.trim_end_matches('\r')));
+            out = out.append(text(line));
         }
         self.at_break = false;
         match last {
@@ -337,7 +364,7 @@ impl Printer {
             .group()
     }
 
-    /// `"where" expr`. A guard written after `if` (W1401) is printed with `where`
+    /// `"where" expr`. A guard written after `if` (E1406) is printed with `where`
     /// (`[fmt.block]`); the arm measures the printed head, so the `->` are aligned after the
     /// rewrite.
     pub(super) fn guard(&mut self, node: &SyntaxNode) -> Doc {

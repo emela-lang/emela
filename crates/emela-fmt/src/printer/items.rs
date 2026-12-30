@@ -140,8 +140,8 @@ impl Printer {
                         unbreakable(&doc)
                     }
                     ITEM_LIST | VARIANT_LIST => self.item_list(&n),
-                    // `pure`, whose node has one token.
-                    PURE_MARK => match first_significant_token(&n) {
+                    // `pure` and `dyn`, whose nodes have one token.
+                    PURE_MARK | DYN_MARK => match first_significant_token(&n) {
                         Some(t) => self.tok(&t),
                         None => RcDoc::nil(),
                     },

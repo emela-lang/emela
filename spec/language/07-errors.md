@@ -143,7 +143,7 @@ The hidden set variable of a function that a parameter function receives (the in
 
 An error not included in the E of the declaration is E3201. The diagnostic points, for each error, at the first expression that raised it. The first expression is found by following, in written order, the subexpressions whose E contains that error, down to an expression that cannot be followed further (a `fail` or a call). Multiple errors raised from the same expression are reported as one.
 
-- Experimental (`option-error-operators`). Every postfix `!` on an `Option` raises the same `Option.Missing`, so postfix `?` cannot tell one that a `!` in its operand raised from one that a called function let through (`[error.escape]`). When the E of a public declaration has it as a concrete tag, W3203 is reported: the E of a `pub fn` (its fails clause, or the E inferred when the clause is omitted, `[module.pub-signature]`), and the `fails` of a function of a `pub` trait (`[trait.effects]`) and of an operation or a handler member of a `pub` effect (`[effect.decl]`). Only the E of the declaration itself is checked, not the fails of the function types in its parameters or return type, and an error set type parameter is not a concrete tag.
+- Experimental (`option-error-operators`). Every postfix `!` on an `Option` raises the same `Option.Missing`, so postfix `?` cannot tell one that a `!` in its operand raised from one that a called function let through (`[error.escape]`). When the E of a public declaration has it as a concrete tag, W3203 is reported: the E of a `pub fn` (its fails clause, or the E inferred when the clause is omitted, `[module.pub-signature]`), the `fails` of a function of a `pub` trait (`[trait.effects]`), the `fails` of an operation or a handler member of a `pub` effect (`[effect.decl]`), and (experimental `dyn-handler`) the E of a top-level `pub dyn handler` (its `fails` clause, or the E inferred when omitted, `[effect.dyn-handler]`). Only the E of the declaration itself is checked, not the fails of the function types in its parameters or return type, and an error set type parameter is not a concrete tag.
 
 ## 7.5 defect `[error.defect]`
 
@@ -166,7 +166,7 @@ Whether resource exhaustion is a defect is implementation-defined (`[dyn.memory]
 The wording of the messages, like the diagnostics in Appendix A, is not part of the specification and MAY change for improvement.
 
 - Even when a defect happens, the release of handlers runs (Chapter 14).
-- A defect can be observed only at a boundary. A boundary is the top level of the program, the test runner, or `Exit.attempt` (11.5).
+- A defect can be observed only at a boundary. A boundary is the top level of the program, the test runner, or `Exit.attempt` (`[task.cause]`).
 - To turn an expected error into a defect, call panic in an escape arm. The conversion in the other direction is possible only at a boundary.
 - When a defect reaches the top level of the program, `emela run` prints one line `defect: <message>` to standard error and exits with exit code 101.
 

@@ -209,10 +209,10 @@
   "uses"
   "derive"
   "of"
-  "default"
   "by"
   "init"
   "release"
+  "provide"
 ] @keyword
 
 [
@@ -220,6 +220,7 @@
   "opaque"
   "suspend"
   "pure"
+  "dyn"
 ] @keyword.modifier
 
 "import" @keyword.import
@@ -293,5 +294,35 @@
 (interpolation
   [
     "#{"
+    "}"
+  ] @punctuation.special)
+
+; Markup of `.emelx` files
+
+(tag_name) @tag
+
+(attribute_name) @attribute
+
+(opening_tag
+  [
+    "<"
+    ">"
+  ] @punctuation.bracket)
+
+(self_closing_tag
+  [
+    "<"
+    "/>"
+  ] @punctuation.bracket)
+
+(closing_tag
+  [
+    "</"
+    ">"
+  ] @punctuation.bracket)
+
+(markup_hole
+  [
+    "{"
     "}"
   ] @punctuation.special)

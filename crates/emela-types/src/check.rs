@@ -8,14 +8,15 @@
 //! recursion between definitions without declared types is not polymorphic.
 
 use emela_resolve::hir::{
-    Block, DefId, DefKind, DefModule, ExprId, ExprKind, Item, PatId, PatKind, Program, Res, Span,
-    Stmt, StrPart, TypeKind,
+    Block, DefId, DefKind, DefModule, ExprId, ExprKind, HandlerItem, Item, PatId, PatKind, Program,
+    Res, Span, Stmt, StrPart, TypeKind,
 };
 use la_arena::ArenaMap;
 use rustc_hash::FxHashMap;
 use smol_str::SmolStr;
 
 use crate::body::{BodyInfer, HandlerFacts};
+use crate::check::known::KnownTypes;
 use crate::check::program_types::ProgramTypes;
 use crate::check::scc::strongly_connected;
 use crate::decl::builtin::Builtins;
@@ -29,6 +30,7 @@ mod const_cycle;
 pub(crate) mod entry_main;
 pub(crate) mod export;
 mod host_use;
+pub(crate) mod known;
 pub(crate) mod program_types;
 mod public_absence;
 mod scc;
@@ -53,6 +55,24 @@ pub fn check_program(program: &Program) -> ProgramTypes {
 }
 
 pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramTypes {
+    check(program, options, None)
+}
+
+/// [`check_program_with`], but takes what is in the bodies of the bundled core from `known`, made
+/// from an earlier check, instead of inferring it again. The tables then have nothing for the
+/// expressions in the core, so this is for what does not look into it: not for lowering.
+///
+/// If `program` does not read the modules of the core that `known` was made from, infers
+/// everything.
+pub fn check_program_knowing(
+    program: &Program,
+    options: &CheckOptions,
+    known: &KnownTypes,
+) -> ProgramTypes {
+    check(program, options, Some(known))
+}
+
+fn check(program: &Program, options: &CheckOptions, known: Option<&KnownTypes>) -> ProgramTypes {
     let mut closed: FxHashMap<DefId, EffectContext> = FxHashMap::default();
     if let Some(main) = options.main {
         closed.insert(main, EffectContext::Main);
@@ -128,6 +148,7 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
         layer_ty_args: ArenaMap::default(),
         layer_members: ArenaMap::default(),
         layer_cap_args: ArenaMap::default(),
+        has_core: true,
         traits,
         diags,
     };
@@ -135,7 +156,10 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
     let mut waiting_parts = Vec::new();
     let mut non_suspending_bodies = Vec::new();
     let mut non_patterns = Vec::new();
-    for group in groups(program, &sigs) {
+    if let Some(known) = known {
+        types.has_core = !known.add_to(program, &mut sigs, &mut types, &mut waiting_parts);
+    }
+    for group in groups(program, &sigs, types.has_core) {
         let mut infer = body_infer(program, &types, &sigs, &closed, &builtins);
         for &def in &group {
             if sigs.get(def).is_none() {
@@ -208,7 +232,13 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
         &mut types.diags,
     );
     crate::check::unused_type_params::check(program, &sigs, &mut types.diags);
-    public_absence::check(program, &sigs, &types.ty_table.cons, &mut types.diags);
+    public_absence::check(
+        program,
+        &sigs,
+        &types.handler_fails,
+        &types.ty_table.cons,
+        &mut types.diags,
+    );
     types.layers = layer::check_layers(
         program,
         &sigs,
@@ -267,16 +297,23 @@ fn body_infer<'a>(
 
 /// Orders the definitions to infer (fns with bodies, consts, handlers, layers, trait default
 /// implementations and impl functions with signatures) into groups that refer to each other,
-/// callees first.
-fn groups(program: &Program, sigs: &Signatures) -> Vec<Vec<DefId>> {
+/// callees first. Without `core`, only the layers of the bundled core: [`KnownTypes`] has the
+/// rest.
+fn groups(program: &Program, sigs: &Signatures, core: bool) -> Vec<Vec<DefId>> {
+    let is_core = |def: DefId| in_core(program, &program.defs[def].module);
+    let is_known =
+        |def: DefId| !core && is_core(def) && !matches!(program.item(def), Some(Item::Layer(_)));
     let nodes: Vec<DefId> = program
         .defs
         .iter()
         .map(|(def, _)| def)
+        .filter(|&def| !is_known(def))
         .filter(|&def| match program.item(def) {
             Some(Item::Fn(item)) => item.body.is_some(),
             Some(Item::TraitFn(item)) => item.body.is_some() && sigs.get(def).is_some(),
-            Some(Item::Const(_) | Item::Handler(_)) => true,
+            Some(Item::Const(_)) => true,
+            // What is in a `provide` is inferred with the `dyn handler` around it.
+            Some(Item::Handler(_)) => !crate::body::in_provide(program, def),
             // The arguments of a layer's items are inferred, as the value of a const. Every
             // layer is, since an item without arguments may need them (E4104).
             Some(Item::Layer(_)) => true,
@@ -398,14 +435,7 @@ fn body_refs_and_methods(program: &Program, def: DefId) -> Refs {
             }
         }
         Some(Item::Handler(item)) => {
-            let bodies = item
-                .init
-                .iter()
-                .chain(item.release.iter().map(|(_, body)| body))
-                .chain(item.ops.iter().filter_map(|op| op.body.as_ref()));
-            for &body in bodies {
-                collect_expr_refs(program, body, &mut out);
-            }
+            collect_handler_refs(program, item, &mut out);
             // The requirements of inner handlers are the outer handler's (`[effect.handler]`).
             if let Some(span) = program.defs[def].span {
                 out.defs
@@ -421,6 +451,18 @@ fn body_refs_and_methods(program: &Program, def: DefId) -> Refs {
         }
     }
     out
+}
+
+/// What the init, the release and the operation bodies of a handler refer to.
+fn collect_handler_refs(program: &Program, item: &HandlerItem, out: &mut Refs) {
+    let bodies = item
+        .init
+        .iter()
+        .chain(item.release.iter().map(|(_, body)| body))
+        .chain(item.ops.iter().filter_map(|op| op.body.as_ref()));
+    for &body in bodies {
+        collect_expr_refs(program, body, out);
+    }
 }
 
 fn collect_expr_refs(program: &Program, expr: ExprId, out: &mut Refs) {
@@ -513,6 +555,15 @@ fn collect_expr_refs(program: &Program, expr: ExprId, out: &mut Refs) {
             go(*body, out);
         }
         ExprKind::Lambda { body, .. } => go(*body, out),
+        ExprKind::Provide { handler } => {
+            let mut handlers = vec![*handler];
+            while let Some(handler) = handlers.pop() {
+                if let Some(Item::Handler(item)) = program.item(handler) {
+                    collect_handler_refs(program, item, out);
+                    handlers.extend(item.inner.iter().rev());
+                }
+            }
+        }
     }
 }
 

@@ -50,7 +50,7 @@ import Std.Console.{Console, SystemConsole}
 
 fn main() {
   with SystemConsole {
-    c = use Console
+    c <- Console
     c.print_line("one")
     c.print_line("two")
     c.print_error_line("three")
@@ -77,9 +77,10 @@ import Std.Env.{Env, SystemEnv}
 
 fn main() {
   with SystemEnv {
-    dbg((use Env).get("EMELA_TEST_SET"))
-    dbg((use Env).get("EMELA_TEST_EMPTY"))
-    dbg((use Env).get("EMELA_TEST_UNSET"))
+    env <- Env
+    dbg(env.get("EMELA_TEST_SET"))
+    dbg(env.get("EMELA_TEST_EMPTY"))
+    dbg(env.get("EMELA_TEST_UNSET"))
   }
 }
 "#,
@@ -114,7 +115,8 @@ import Std.Env.{Env, SystemEnv}
 
 fn main() {
   with SystemEnv {
-    dbg((use Env).get("EMELA_TEST_DUP"))
+    env <- Env
+    dbg(env.get("EMELA_TEST_DUP"))
   }
 }
 "#,
@@ -143,9 +145,9 @@ fn env_indexes_many_names() {
     let names: Vec<String> = (0..20).map(|i| format!("EMELA_TEST_MANY_{i:02}")).collect();
     let mut body = String::new();
     for name in &names {
-        body.push_str(&format!("    dbg((use Env).get(\"{name}\"))\n"));
+        body.push_str(&format!("    env <- Env\n    dbg(env.get(\"{name}\"))\n"));
     }
-    body.push_str("    dbg((use Env).get(\"EMELA_TEST_MANY_MISSING\"))\n");
+    body.push_str("    env <- Env\n    dbg(env.get(\"EMELA_TEST_MANY_MISSING\"))\n");
     let src = format!(
         "import Std.Env.{{Env, SystemEnv}}\n\nfn main() {{\n  with SystemEnv {{\n{body}  }}\n}}\n"
     );
@@ -186,9 +188,10 @@ import Std.Env.{Env, SystemEnv}
 
 fn main() {
   with SystemEnv {
-    dbg((use Env).get("EMELA_TEST_BAD"))
-    dbg((use Env).get("EMELA_TEST_SET"))
-    dbg((use Env).get("EMELA_TEST_UNICODE"))
+    env <- Env
+    dbg(env.get("EMELA_TEST_BAD"))
+    dbg(env.get("EMELA_TEST_SET"))
+    dbg(env.get("EMELA_TEST_UNICODE"))
   }
 }
 "#,
@@ -230,8 +233,9 @@ import Std.Random.{Random, SystemRandom}
 
 fn main() {
   with SystemRandom {
-    ints = List.map(List.range(0, 200), |_| (use Random).int())
-    floats = List.map(List.range(0, 200), |_| (use Random).float())
+    random <- Random
+    ints = List.map(List.range(0, 200), |_| random.int())
+    floats = List.map(List.range(0, 200), |_| random.float())
     dbg(List.all(ints, |x| x >= -2147483647 - 1 && x <= 2147483647))
     dbg(List.any(ints, |x| x < 0))
     dbg(List.all(floats, |x| x >= 0.0 && x < 1.0))
@@ -255,7 +259,8 @@ import Std.Instant.{Instant}
 
 fn main() {
   with SystemClock {
-    before = Instant.to_unix_milliseconds((use Clock).now())
+    clock <- Clock
+    before = Instant.to_unix_milliseconds(clock.now())
     dbg(before > 1577836800000)
     dbg(before < 4102444800000)
   }
@@ -277,7 +282,8 @@ import Std.Console.{Console, SystemConsole}
 
 fn main() {
   with SystemConsole {
-    (use Console).print_line("console")
+    console <- Console
+    console.print_line("console")
   }
 }
 "#,
@@ -297,7 +303,8 @@ import Std.Platform.{Platform}
 
 fn main() {
   with Platform() {
-    (use Console).print_line("platform")
+    console <- Console
+    console.print_line("platform")
   }
 }
 "#,
@@ -321,7 +328,8 @@ import Std.Process.{Process}
 
 fn main() {
   with Process() {
-    dbg((use Env).get("EMELA_TEST_UNSET"))
+    env <- Env
+    dbg(env.get("EMELA_TEST_UNSET"))
   }
 }
 "#,
@@ -344,7 +352,8 @@ import Std.Random.{Random}
 
 fn main() {
   with Platform() {
-    dbg((use Random).float() >= 0.0 && (use Random).float() < 1.0)
+    random <- Random
+    dbg(random.float() >= 0.0 && random.float() < 1.0)
   }
 }
 "#,
@@ -368,7 +377,8 @@ import Std.Platform.{Platform}
 
 fn main() {
   with Platform() {
-    dbg(Instant.to_unix_milliseconds((use Clock).now()) > Int64.from_int(0))
+    clock <- Clock
+    dbg(Instant.to_unix_milliseconds(clock.now()) > Int64.from_int(0))
   }
 }
 "#,
@@ -401,7 +411,8 @@ import Std.Platform.{Platform}
 
 fn main() {
   with Platform() {
-    (use Console).print_line("no http")
+    console <- Console
+    console.print_line("no http")
   }
 }
 "#,
@@ -422,7 +433,7 @@ import Std.State.{State}
 fn main() {
   (_, lines) = State.run([], || {
     with TestConsole {
-      c = use Console
+      c <- Console
       c.print_line("a")
       c.print_error_line("dropped")
       c.print_line("b")
@@ -432,7 +443,8 @@ fn main() {
   start = Instant.from_unix_milliseconds(Int64.from_int(1000))
   (_, t) = State.run(start, || {
     with TestClock {
-      (use Clock).now()
+      clock <- Clock
+      clock.now()
     }
   })
   dbg(Instant.to_unix_milliseconds(t))
@@ -456,7 +468,8 @@ import Std.Http.Request.{Get}
 
 fn main() {
   with SystemHttp {
-    look = || (use Http).send(Request.new(Get, "https://example.com")).status
+    http <- Http
+    look = || http.send(Request.new(Get, "https://example.com")).status
     dbg(look() escape {
       InvalidUrl(url: _) -> 0
       ConnectionFailed(url: _, message: _) -> 0
@@ -479,7 +492,8 @@ import Std.Http.Request.{Get}
 
 fn main() {
   with SystemHttp {
-    dbg((use Http).send(Request.new(Get, "https://example.com")).status escape {
+    http <- Http
+    dbg(http.send(Request.new(Get, "https://example.com")).status escape {
       InvalidUrl(url: _) -> 0
       ConnectionFailed(url: _, message: _) -> 0
       ResponseNotText(url: _) -> 0
@@ -523,7 +537,8 @@ fn twice(f: fn() -> Int fails InvalidUrl | ConnectionFailed | ResponseNotText) {
 
 fn main() {
   with SystemHttp {
-    twice(|| (use Http).send(Request.new(Get, "https://example.com")).status)
+    http <- Http
+    twice(|| http.send(Request.new(Get, "https://example.com")).status)
   }
 }
 "#,
@@ -539,7 +554,8 @@ import Std.Http.Request.{Get}
 
 fn main() {
   with SystemHttp {
-    look = || (use Http).send(Request.new(Get, "https://example.com")).status
+    http <- Http
+    look = || http.send(Request.new(Get, "https://example.com")).status
     outer = || look()
     dbg(outer() escape {
       InvalidUrl(url: _) -> 0
@@ -563,9 +579,13 @@ import Std.Clock.{Clock, SystemClock}
 import Std.Instant.{Instant}
 
 handler Logged: Clock {
-  fn now() { (use Clock).now() }
+  fn now() {
+    clock <- Clock
+    clock.now()
+  }
   fn sleep(ms) {
-    (use Clock).sleep(ms)
+    clock <- Clock
+    clock.sleep(ms)
     ()
   }
 }
@@ -573,7 +593,8 @@ handler Logged: Clock {
 fn main() {
   with SystemClock {
     with Logged {
-      t = (use Clock).now()
+      clock <- Clock
+      t = clock.now()
       dbg(Instant.to_unix_milliseconds(t) > Int64.from_int(0))
     }
   }
@@ -603,7 +624,8 @@ handler Timed(id: Int): Res {
   init { Self(id: 7) }
 
   release {
-    t = (use Clock).now()
+    clock <- Clock
+    t = clock.now()
     dbg(Instant.to_unix_milliseconds(t) > Int64.from_int(0))
   }
 
@@ -612,7 +634,8 @@ handler Timed(id: Int): Res {
 
 fn main() {
   with SystemClock, Timed() {
-    dbg((use Res).id())
+    res <- Res
+    dbg(res.id())
   }
 }
 "#,

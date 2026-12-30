@@ -272,7 +272,6 @@ pub fn get(url: String) -> Response
   uses { Http } {
   fails = 1
   uses = 2
-  use Log
 }
 
 ---
@@ -304,10 +303,7 @@ pub fn get(url: String) -> Response
         (integer))
       (binding
         (identifier)
-        (integer))
-      (use_expression
-        (type_reference
-          (type_identifier))))))
+        (integer)))))
 
 ==================
 A declaration without a body ends at its newline
@@ -533,7 +529,7 @@ fn g() -> Int
       (integer))))
 
 ==================
-instead at the start of a line continues when its block follows
+instead at the start of a line continues
 ==================
 fn f() {
   ensure a # why
@@ -544,8 +540,6 @@ fn f() {
       0
     }
   a
-  instead
-  { 0 }
   insteadX
 }
 
@@ -573,7 +567,4 @@ fn f() {
         (block
           (integer)))
       (identifier)
-      (identifier)
-      (block
-        (integer))
       (identifier))))

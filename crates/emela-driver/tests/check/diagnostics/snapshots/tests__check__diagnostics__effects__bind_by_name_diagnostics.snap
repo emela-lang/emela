@@ -11,21 +11,12 @@ error[E4404]: `state` is an effect alias, not a value: only `state.op(...)`, `st
 ────╯
    = help: to pass the capability that provides `State[Int]`, bind it: `with state = State[Int] { ... }`
 
-warning[W4401]: `use State[Int]` as an expression is deprecated
-    ╭─[ main.emel:35:11 ]
+error[E4410]: `use State[Int]` cannot be written as an expression
+    ╭─[ main.emel:37:29 ]
     │
- 35 │   fixed = use State[Int]
-    │           ───────┬──────  
-    │                  ╰──────── 
-────╯
-   = help: write `fixed <- State[Int]`, or bind it: `with fixed = State[Int] { ... }`
-
-warning[W4401]: `use State[Int]` as an expression is deprecated
-    ╭─[ main.emel:37:27 ]
-    │
- 37 │   typed: use State[Int] = use State[Int]
-    │                           ───────┬──────  
-    │                                  ╰──────── 
+ 37 │     typed: use State[Int] = use State[Int]
+    │                             ───────┬──────  
+    │                                    ╰──────── 
 ────╯
    = help: write `typed <- State[Int]`, or bind it: `with typed = State[Int] { ... }`
 
@@ -91,30 +82,30 @@ error[E4402]: `External` cannot be bound
 ────╯
 
 error[E5003]: effect `AuditLog` cannot be used by a callback of external function `later`: the host calls it without handlers
-    ╭─[ main.emel:42:3 ]
+    ╭─[ main.emel:43:3 ]
     │
- 42 │   later(|| write())
+ 43 │   later(|| write())
     │   ──┬──  
     │     ╰──── 
 ────╯
    = help: bind the capability that provides `AuditLog` (`with audit_log = AuditLog { ... }`) and call its operations
 
 error[E5003]: effect `State` cannot be used by a callback of external function `later`: the host calls it without handlers
-    ╭─[ main.emel:43:3 ]
+    ╭─[ main.emel:44:3 ]
     │
- 43 │   later(|| {
+ 44 │   later(|| {
     │   ──┬──  
     │     ╰──── 
 ────╯
    = help: bind the capability that provides `State[Int]` (`with state = State[Int] { ... }`) and call its operations
 
 error[E4301]: effect `AuditLog` is not provided in `main`
-    ╭─[ main.emel:50:3 ]
+    ╭─[ main.emel:51:3 ]
     │
- 50 │   with log = AuditLog { log.info("a") }
+ 51 │   with log = AuditLog { log.info("a") }
     │   ──────────────────┬──────────────────  
     │                     ╰──────────────────── 
 ────╯
    = help: provide it with `with`
 
-11 errors, 2 warnings
+12 errors

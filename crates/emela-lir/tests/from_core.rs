@@ -223,7 +223,8 @@ handler Counted(n: Int): Pool {
 }
 
 fn work() -> Int uses { Pool } {
-  (use Pool).get() + 1
+  pool <- Pool
+  pool.get() + 1
 }
 
 fn main() {
@@ -251,7 +252,7 @@ handler Quiet: Log {
 }
 
 fn report(x: Int) -> Int uses { Log } {
-  log = use Log
+  log <- Log
   log.info(\"x\")
   x + log.count()
 }
@@ -279,7 +280,8 @@ handler InstantClock: Clock {
 }
 
 fn nap(ms: Int) -> Int uses { Clock } {
-  (use Clock).sleep(ms) + 1
+  clock <- Clock
+  clock.sleep(ms) + 1
 }
 
 fn main() {
@@ -327,7 +329,10 @@ effect Wait {
 
 handler Later: Wait {
   init { Self }
-  release { (use Wait).wait() }
+  release {
+    wait <- Wait
+    wait.wait()
+  }
   fn wait() { () }
 }
 

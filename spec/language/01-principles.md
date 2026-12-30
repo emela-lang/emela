@@ -8,13 +8,13 @@ Every language feature belongs to one of the following three. A feature that bel
 
 - Defining data: `type`, `enum`, `error`
 - Functions that operate on data: `fn`, `match`, `|>`
-- Making side effects explicit: `effect`, `use`, `with`
+- Making side effects explicit: `effect`, `<-`, `with`
 
 ## 1.2 Two levels `[intro.layers]`
 
 | Level | Who writes it | What it contains |
 |---|---|---|
-| Everyday level | People who write applications | `type` `enum` `error` `fn` `match` `use` `with` `fail` `escape` |
+| Everyday level | People who write applications | `type` `enum` `error` `fn` `match` `<-` `with` `fail` `escape` |
 | Foundation level | People who write libraries and runtime boundaries | `effect` `handler` `layer` `suspend` `trait` `impl`, `fails` clauses and `uses` clauses, constraints, `@external` |
 
 If writing code at the everyday level requires knowledge of the foundation level, that is treated as a design flaw.
@@ -48,5 +48,6 @@ An experimental feature is a part of the specification that is not yet stable. A
 | `unsigned-int` | 0.29.2 | The unsigned integer types `UInt8`, `UInt` and `UInt64`, their core modules, the functions of `Std.Dynamic` and `Std.Dynamic.Number` for them, and the variants of `Shape` for them (`[data.basic]`) |
 | `ensure` | — | The ensure statement (`[fn.ensure]`) and the reserved words `ensure` and `instead` |
 | `markup` | — | `.emelx` files, in which markup can be written (`[fn.markup]`) |
+| `dyn-handler` | — | Dynamic handlers (`dyn handler`), `provide { ... }`, static `handler` members, operations that capture their dependencies, and `dyn`/`provide` (`[effect.dyn-handler]`) |
 
 Each proposal that adds an experimental feature adds a row.

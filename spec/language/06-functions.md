@@ -1,6 +1,8 @@
 # 6. Functions and expressions `[fn]`
 
-There is one form of call, `name(arguments)`, and functions and constructors follow the same rules. Every syntactic element is an expression; the only statement is a binding.
+There is one form of call, `name(arguments)`, and functions and constructors follow the same rules. Every syntactic element is an expression, except the statements: a binding, an effect alias (`x <- E`, `[effect.use]`) and a local fn (`[fn.local]`).
+
+Experimental (`ensure`). An ensure statement (`[fn.ensure]`) is a statement too.
 
 ## 6.1 Function declarations `[fn.decl]`
 

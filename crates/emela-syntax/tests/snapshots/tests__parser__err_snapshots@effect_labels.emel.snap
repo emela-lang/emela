@@ -3,7 +3,7 @@ source: crates/emela-syntax/tests/parser.rs
 expression: parse(&src).debug_dump()
 input_file: crates/emela-syntax/test_data/parser/err/effect_labels.emel
 ---
-ROOT@0..105
+ROOT@0..509
   EFFECT_DECL@0..18
     EFFECT_KW@0..6 "effect"
     WHITESPACE@6..7 " "
@@ -23,7 +23,7 @@ ROOT@0..105
       PATH@38..45
         TYPE_NAME@38..45 "Console"
   WHITESPACE@45..46 " "
-  ERROR@46..64
+  ERROR@46..63
     L_BRACE@46..47 "{"
     WHITESPACE@47..48 " "
     FN_KW@48..50 "fn"
@@ -39,42 +39,287 @@ ROOT@0..105
     WHITESPACE@60..61 " "
     R_BRACE@61..62 "}"
     NEWLINE@62..63 "\n"
-    NEWLINE@63..64 "\n"
-  FN_DECL@64..104
-    FN_KW@64..66 "fn"
-    WHITESPACE@66..67 " "
-    LOWER_NAME@67..71 "main"
-    PARAM_LIST@71..73
-      L_PAREN@71..72 "("
-      R_PAREN@72..73 ")"
-    WHITESPACE@73..74 " "
-    BLOCK_EXPR@74..104
-      L_BRACE@74..75 "{"
-      NEWLINE@75..76 "\n"
-      WHITESPACE@76..78 "  "
-      WITH_EXPR@78..102
-        WITH_KW@78..82 "with"
-        WHITESPACE@82..83 " "
-        WITH_BY@83..94
-          PATH@83..91
-            TYPE_NAME@83..91 "AuditLog"
-          WHITESPACE@91..92 " "
-          LOWER_NAME@92..94 "by"
-        WHITESPACE@94..95 " "
-        BLOCK_EXPR@95..102
-          L_BRACE@95..96 "{"
-          WHITESPACE@96..97 " "
-          CALL_EXPR@97..100
-            NAME_REF@97..98
-              LOWER_NAME@97..98 "c"
-            ARG_LIST@98..100
-              L_PAREN@98..99 "("
-              R_PAREN@99..100 ")"
-          WHITESPACE@100..101 " "
-          R_BRACE@101..102 "}"
-      NEWLINE@102..103 "\n"
-      R_BRACE@103..104 "}"
-  NEWLINE@104..105 "\n"
+  EFFECT_DECL@63..96
+    EFFECT_KW@63..69 "effect"
+    WHITESPACE@69..70 " "
+    TYPE_NAME@70..74 "Hits"
+    WHITESPACE@74..75 " "
+    EFFECT_LABEL@75..96
+      LOWER_NAME@75..77 "of"
+      WHITESPACE@77..78 " "
+      PATH@78..83
+        TYPE_NAME@78..83 "State"
+      TYPE_ARG_LIST@83..88
+        L_BRACK@83..84 "["
+        PATH_TYPE@84..87
+          PATH@84..87
+            TYPE_NAME@84..87 "Int"
+        R_BRACK@87..88 "]"
+      WHITESPACE@88..89 " "
+      LOWER_NAME@89..96 "default"
+  NEWLINE@96..97 "\n"
+  NEWLINE@97..98 "\n"
+  FN_DECL@98..138
+    FN_KW@98..100 "fn"
+    WHITESPACE@100..101 " "
+    LOWER_NAME@101..105 "main"
+    PARAM_LIST@105..107
+      L_PAREN@105..106 "("
+      R_PAREN@106..107 ")"
+    WHITESPACE@107..108 " "
+    BLOCK_EXPR@108..138
+      L_BRACE@108..109 "{"
+      NEWLINE@109..110 "\n"
+      WHITESPACE@110..112 "  "
+      WITH_EXPR@112..136
+        WITH_KW@112..116 "with"
+        WHITESPACE@116..117 " "
+        WITH_BY@117..128
+          PATH@117..125
+            TYPE_NAME@117..125 "AuditLog"
+          WHITESPACE@125..126 " "
+          LOWER_NAME@126..128 "by"
+        WHITESPACE@128..129 " "
+        BLOCK_EXPR@129..136
+          L_BRACE@129..130 "{"
+          WHITESPACE@130..131 " "
+          CALL_EXPR@131..134
+            NAME_REF@131..132
+              LOWER_NAME@131..132 "c"
+            ARG_LIST@132..134
+              L_PAREN@132..133 "("
+              R_PAREN@133..134 ")"
+          WHITESPACE@134..135 " "
+          R_BRACE@135..136 "}"
+      NEWLINE@136..137 "\n"
+      R_BRACE@137..138 "}"
+  NEWLINE@138..139 "\n"
+  NEWLINE@139..140 "\n"
+  COMMENT@140..175 "# An item `X by S` cannot be named."
+  NEWLINE@175..176 "\n"
+  FN_DECL@176..303
+    FN_KW@176..178 "fn"
+    WHITESPACE@178..179 " "
+    LOWER_NAME@179..184 "named"
+    PARAM_LIST@184..186
+      L_PAREN@184..185 "("
+      R_PAREN@185..186 ")"
+    WHITESPACE@186..187 " "
+    BLOCK_EXPR@187..303
+      L_BRACE@187..188 "{"
+      NEWLINE@188..189 "\n"
+      WHITESPACE@189..191 "  "
+      WITH_EXPR@191..240
+        WITH_KW@191..195 "with"
+        WHITESPACE@195..196 " "
+        WITH_BIND@196..232
+          LOWER_NAME@196..199 "log"
+          WHITESPACE@199..200 " "
+          EQ@200..201 "="
+          WHITESPACE@201..202 " "
+          WITH_BY@202..232
+            PATH@202..210
+              TYPE_NAME@202..210 "AuditLog"
+            WHITESPACE@210..211 " "
+            LOWER_NAME@211..213 "by"
+            WHITESPACE@213..214 " "
+            SUPPLY@214..232
+              PATH@214..221
+                TYPE_NAME@214..221 "FileLog"
+              ARG_LIST@221..232
+                L_PAREN@221..222 "("
+                NAMED_ARG@222..231
+                  LOWER_NAME@222..226 "path"
+                  COLON@226..227 ":"
+                  WHITESPACE@227..228 " "
+                  STRING@228..231
+                    STRING_QUOTE@228..229 "\""
+                    STRING_TEXT@229..230 "a"
+                    STRING_QUOTE@230..231 "\""
+                R_PAREN@231..232 ")"
+        WHITESPACE@232..233 " "
+        BLOCK_EXPR@233..240
+          L_BRACE@233..234 "{"
+          WHITESPACE@234..235 " "
+          CALL_EXPR@235..238
+            NAME_REF@235..236
+              LOWER_NAME@235..236 "c"
+            ARG_LIST@236..238
+              L_PAREN@236..237 "("
+              R_PAREN@237..238 ")"
+          WHITESPACE@238..239 " "
+          R_BRACE@239..240 "}"
+      NEWLINE@240..241 "\n"
+      WHITESPACE@241..243 "  "
+      WITH_EXPR@243..301
+        WITH_KW@243..247 "with"
+        WHITESPACE@247..248 " "
+        L_PAREN@248..249 "("
+        WITH_BIND@249..274
+          LOWER_NAME@249..252 "log"
+          WHITESPACE@252..253 " "
+          EQ@253..254 "="
+          WHITESPACE@254..255 " "
+          WITH_BY@255..274
+            PATH@255..263
+              TYPE_NAME@255..263 "AuditLog"
+            WHITESPACE@263..264 " "
+            LOWER_NAME@264..266 "by"
+            WHITESPACE@266..267 " "
+            PATH@267..274
+              TYPE_NAME@267..274 "Console"
+        COMMA@274..275 ","
+        WHITESPACE@275..276 " "
+        WITH_BIND@276..292
+          LOWER_NAME@276..277 "n"
+          WHITESPACE@277..278 " "
+          EQ@278..279 "="
+          WHITESPACE@279..280 " "
+          WITH_BY@280..292
+            PATH@280..284
+              TYPE_NAME@280..284 "Hits"
+            WHITESPACE@284..285 " "
+            LOWER_NAME@285..287 "by"
+            WHITESPACE@287..288 " "
+            NAME_REF@288..292
+              LOWER_NAME@288..292 "hits"
+        R_PAREN@292..293 ")"
+        WHITESPACE@293..294 " "
+        BLOCK_EXPR@294..301
+          L_BRACE@294..295 "{"
+          WHITESPACE@295..296 " "
+          CALL_EXPR@296..299
+            NAME_REF@296..297
+              LOWER_NAME@296..297 "c"
+            ARG_LIST@297..299
+              L_PAREN@297..298 "("
+              R_PAREN@298..299 ")"
+          WHITESPACE@299..300 " "
+          R_BRACE@300..301 "}"
+      NEWLINE@301..302 "\n"
+      R_BRACE@302..303 "}"
+  NEWLINE@303..304 "\n"
+  NEWLINE@304..305 "\n"
+  COMMENT@305..377 "# A handler member is opened through a variable, and a source is a path."
+  NEWLINE@377..378 "\n"
+  FN_DECL@378..508
+    FN_KW@378..380 "fn"
+    WHITESPACE@380..381 " "
+    LOWER_NAME@381..388 "sources"
+    PARAM_LIST@388..390
+      L_PAREN@388..389 "("
+      R_PAREN@389..390 ")"
+    WHITESPACE@390..391 " "
+    BLOCK_EXPR@391..508
+      L_BRACE@391..392 "{"
+      NEWLINE@392..393 "\n"
+      WHITESPACE@393..395 "  "
+      WITH_EXPR@395..449
+        WITH_KW@395..399 "with"
+        WHITESPACE@399..400 " "
+        WITH_BY@400..429
+          PATH@400..408
+            TYPE_NAME@400..408 "AuditLog"
+          WHITESPACE@408..409 " "
+          LOWER_NAME@409..411 "by"
+          WHITESPACE@411..412 " "
+          FIELD_EXPR@412..429
+            FIELD_EXPR@412..419
+              NAME_REF@412..416
+                SELF_KW@412..416 "self"
+              DOT@416..417 "."
+              LOWER_NAME@417..419 "fs"
+            DOT@419..420 "."
+            ERROR@420..429
+              TYPE_NAME@420..424 "Open"
+              ARG_LIST@424..429
+                L_PAREN@424..425 "("
+                STRING@425..428
+                  STRING_QUOTE@425..426 "\""
+                  STRING_TEXT@426..427 "a"
+                  STRING_QUOTE@427..428 "\""
+                R_PAREN@428..429 ")"
+        COMMA@429..430 ","
+        WHITESPACE@430..431 " "
+        WITH_BY@431..447
+          PATH@431..439
+            TYPE_NAME@431..439 "DebugLog"
+          WHITESPACE@439..440 " "
+          LOWER_NAME@440..442 "by"
+          WHITESPACE@442..443 " "
+          NAME_REF@443..447
+            LOWER_NAME@443..447 "make"
+        UNIT_EXPR@447..449
+          L_PAREN@447..448 "("
+          R_PAREN@448..449 ")"
+      WHITESPACE@449..450 " "
+      ERROR@450..457
+        L_BRACE@450..451 "{"
+        WHITESPACE@451..452 " "
+        LOWER_NAME@452..453 "c"
+        L_PAREN@453..454 "("
+        R_PAREN@454..455 ")"
+        WHITESPACE@455..456 " "
+        R_BRACE@456..457 "}"
+      NEWLINE@457..458 "\n"
+      WHITESPACE@458..460 "  "
+      WITH_EXPR@460..498
+        WITH_KW@460..464 "with"
+        WHITESPACE@464..465 " "
+        WITH_BY@465..476
+          PATH@465..473
+            TYPE_NAME@465..473 "AuditLog"
+          WHITESPACE@473..474 " "
+          LOWER_NAME@474..476 "by"
+        WHITESPACE@476..477 " "
+        IF_EXPR@477..498
+          IF_KW@477..479 "if"
+          WHITESPACE@479..480 " "
+          NAME_REF@480..481
+            LOWER_NAME@480..481 "a"
+          WHITESPACE@481..482 " "
+          BLOCK_EXPR@482..487
+            L_BRACE@482..483 "{"
+            WHITESPACE@483..484 " "
+            NAME_REF@484..485
+              LOWER_NAME@484..485 "b"
+            WHITESPACE@485..486 " "
+            R_BRACE@486..487 "}"
+          WHITESPACE@487..488 " "
+          ELSE_KW@488..492 "else"
+          WHITESPACE@492..493 " "
+          BLOCK_EXPR@493..498
+            L_BRACE@493..494 "{"
+            WHITESPACE@494..495 " "
+            NAME_REF@495..496
+              LOWER_NAME@495..496 "c"
+            WHITESPACE@496..497 " "
+            R_BRACE@497..498 "}"
+      WHITESPACE@498..499 " "
+      ERROR@499..506
+        L_BRACE@499..500 "{"
+        WHITESPACE@500..501 " "
+        LOWER_NAME@501..502 "c"
+        L_PAREN@502..503 "("
+        R_PAREN@503..504 ")"
+        WHITESPACE@504..505 " "
+        R_BRACE@505..506 "}"
+      NEWLINE@506..507 "\n"
+      R_BRACE@507..508 "}"
+  NEWLINE@508..509 "\n"
 error[E1101]@18..19: expected type name
 error[E1109]@46..47: expected newline after declaration
-error[E1101]@95..96: expected type name
+error[E1101]@89..96: expected newline after declaration
+  = help: remove `default`, and write `Hits by State[Int]` in the `with` that provides `State[Int]`
+error[E1101]@129..130: expected type name
+error[E1101]@211..213: expected `{`
+  = help: write `log = FileLog(path: "a")`
+error[E1101]@264..266: expected `)`
+  = help: write `log = Console`
+error[E1101]@285..287: expected `)`
+error[E1101]@420..424: expected lower name
+error[E1101]@447..448: expected `{`
+error[E1109]@450..451: expected newline or `}` after statement
+error[E1101]@477..479: expected type name
+error[E1101]@477..479: expected `{`
+error[E1109]@499..500: expected newline or `}` after statement

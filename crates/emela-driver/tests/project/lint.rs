@@ -66,6 +66,38 @@ fn fixed_main(text: &str) -> (String, Vec<String>) {
 
 const LOGGER: &str = "effect Logger {\n  fn info(msg: String) -> ()\n}\n\n";
 
+/// The quick fix of E1406 is automatic (`[lsp.code-action]`), so `--fix` rewrites a guard written
+/// after `if`, and the result has no diagnostic.
+#[test]
+fn a_guard_after_if_is_fixed() {
+    let text = |keyword: &str| {
+        format!(
+            "error Boom(code: Int)
+
+fn f(o: Option[Int]) -> Int {{
+  o match {{
+    Some(x) {keyword} x > 0 -> x
+    _ -> 0
+  }}
+}}
+
+fn g() -> Int fails Boom {{
+  fail Boom(code: 1)
+}}
+
+fn main() {{
+  dbg(g() escape {{
+    Boom(code:) {keyword} code > 0 -> f(Some(code))
+    Boom(_) -> 0
+  }})
+  ()
+}}
+"
+        )
+    };
+    assert_eq!(fixed_main(&text("if")), (text("where"), vec![]));
+}
+
 /// `[module.pub-signature]`: where W3003 is reported, and the clauses its message shows.
 #[test]
 fn omitted_annotations_are_reported() {
@@ -649,6 +681,43 @@ fn overlapping_fixes_wait_for_the_next_round() {
     assert_eq!(reported, Vec::<String>::new());
 }
 
+/// `[lsp.code-action]`: E4410 is fixed where an effect alias means the same, also without the
+/// parentheses; an argument and a binding that an alias cannot replace remain.
+#[test]
+fn use_expressions_are_fixed_where_an_alias_means_the_same() {
+    let head = format!("{LOGGER}fn keep(log: use Logger) -> () {{ log.info(\"kept\") }}\n\n");
+    let (text, reported) = fixed_main(&format!(
+        "{head}fn f() {{
+  use Logger.info(\"a\")
+  log = use Logger
+  log.info(\"b\")
+  kept = use Logger
+  keep(kept)
+  keep(use Logger)
+}}
+"
+    ));
+    assert_eq!(
+        text,
+        format!(
+            "{head}fn f() {{
+  logger <- Logger
+  logger.info(\"a\")
+  log <- Logger
+  log.info(\"b\")
+  kept = use Logger
+  keep(kept)
+  keep(use Logger)
+}}
+"
+        )
+    );
+    assert_eq!(
+        reported,
+        ["E4410 `use Logger` cannot be written as an expression"; 2]
+    );
+}
+
 /// `[lsp.code-action]`: a clause that cannot be written in the file is reported and not inserted,
 /// and the manual fixes are not applied.
 #[test]
@@ -791,4 +860,48 @@ fn fixes_that_do_not_end_are_not_written() {
             "- internal error: the automatic quick fixes do not come to an end"
         ]
     );
+}
+
+/// `[module.pub-signature]` (Experimental `dyn-handler`): a `pub dyn handler` that omits the E of
+/// its setup is W3003, and `--fix` writes it after the effects.
+#[test]
+fn omitted_fails_of_dyn_handlers() {
+    let text = "\
+effect Reader {
+  fn read() -> Int
+}
+
+error Boom
+
+pub dyn handler Omits(n: Int) -> Reader {
+  if n > 9 { fail Boom } else { provide { fn read() { n } } }
+}
+
+pub dyn handler Written(n: Int) -> Reader fails Boom {
+  if n > 9 { fail Boom } else { provide { fn read() { n } } }
+}
+
+pub dyn handler Total() -> Reader {
+  provide { fn read() { 1 } }
+}
+
+dyn handler Private(n: Int) -> Reader {
+  if n > 9 { fail Boom } else { provide { fn read() { n } } }
+}
+";
+    let fs = MemoryFiles::new([
+        ("/app/Pome.toml", "[experimental]\ndyn-handler = true\n"),
+        ("/app/src/main.emel", text),
+    ]);
+    assert_eq!(
+        linted(&fs, &input(&fs)),
+        ["W3003 public dyn handler `Omits` omits `fails Boom`"]
+    );
+    let (reported, written) = fixed(&fs, &input(&fs), &[]);
+    assert_eq!(reported, Vec::<String>::new());
+    let new = text.replace(
+        "Omits(n: Int) -> Reader {",
+        "Omits(n: Int) -> Reader fails Boom {",
+    );
+    assert_eq!(written, [(PathBuf::from("/app/src/main.emel"), new)]);
 }

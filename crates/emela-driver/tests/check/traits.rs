@@ -15,11 +15,9 @@ fn checked(files: &[(&str, &str)]) -> Analysis {
 /// The errors and warnings of `main.emel` as `code message @ source text`.
 fn diagnostics(main: &str) -> Vec<String> {
     let analysis = checked(&[("/app/src/main.emel", main)]);
-    // W4401: the programs still write `use E` as an expression (deprecated).
     analysis
         .diagnostics
         .iter()
-        .filter(|d| d.code != Some(emela_driver::code::DEPRECATED_USE))
         .map(|d| {
             let at = match d.location {
                 Some(Location::Span(span)) => &main[span.range],
@@ -92,7 +90,7 @@ fn impl_functions_take_as_many_parameters_as_the_trait() {
 #[test]
 fn impl_errors_and_effects_stay_within_the_traits_declaration() {
     let main = format!(
-        "{POINT}error Oops\neffect Log {{\n  fn write(line: String) -> ()\n}}\ntrait Check {{\n  fn check(self) -> Int fails Oops\n  fn quiet(self) -> Int\n}}\nimpl Point: Check {{\n  fn check(self) {{ fail Oops }}\n  fn quiet(self) {{\n    log = use Log\n    log.write(\"x\")\n    fail Oops\n  }}\n}}\n"
+        "{POINT}error Oops\neffect Log {{\n  fn write(line: String) -> ()\n}}\ntrait Check {{\n  fn check(self) -> Int fails Oops\n  fn quiet(self) -> Int\n}}\nimpl Point: Check {{\n  fn check(self) {{ fail Oops }}\n  fn quiet(self) {{\n    log <- Log\n    log.write(\"x\")\n    fail Oops\n  }}\n}}\n"
     );
     let found = diagnostics(&main);
     assert_eq!(found.len(), 2, "{found:#?}");
@@ -606,10 +604,10 @@ fn constraints_and_derives_give_the_operators() {
     assert_clean(&[("/app/src/main.emel", main)]);
 }
 
-const CAPABILITY_EFFECTS: &str = "effect Db {\n  fn query(q: String) -> Int\n}\n\neffect Replica of Db\n\neffect State[S] {\n  fn get() -> S\n}\n\neffect Logger {\n  fn info(msg: String) -> ()\n}\n";
+const CAPABILITY_EFFECTS: &str = "effect Db {\n  fn query(q: String) -> Int\n}\n\neffect State[S] {\n  fn get() -> S\n}\n\neffect Logger {\n  fn info(msg: String) -> ()\n}\n";
 
 /// `[trait.builtin]`, `[effect.use]`: Capability is satisfied only by capability types, with
-/// their type arguments and labels. A type that contains one, a function type and other types do
+/// their type arguments. A type that contains one, a function type and other types do
 /// not satisfy it (E3302).
 #[test]
 fn capability_is_satisfied_only_by_capability_types() {
@@ -617,9 +615,8 @@ fn capability_is_satisfied_only_by_capability_types() {
         "{CAPABILITY_EFFECTS}
 fn keep[C: Capability](c: C) -> C {{ c }}
 
-fn effects(db: use Db, r: use Replica, s: use State[Int], both: use Db + Logger) -> () {{
+fn effects(db: use Db, s: use State[Int], both: use Db + Logger) -> () {{
   keep(db)
-  keep(r)
   keep(s)
   keep(both)
   ()
@@ -708,4 +705,37 @@ fn capability_and_immediate_cannot_be_implemented() {
             "E3312 `Immediate` is determined automatically and cannot be implemented @ Point",
         ]
     );
+}
+
+/// [trait.impl] A default-only impl still has an owner. A local bound
+/// on the type parameter does not make the generic type local.
+#[test]
+fn local_bound_does_not_own_the_impl() {
+    let remote = "pub type Boxed[A](value: A)\n";
+    let labels = "pub trait Label { fn label(self) -> Int { 1 } }\n";
+    let main = "import Boxes.{Boxed}\nimport Labels.{Label}\ntrait Local { fn n(self) -> Int }\nimpl Boxed[A: Local]: Label {}\n";
+    let analysis = checked(&[
+        ("/app/src/main.emel", main),
+        ("/app/src/boxes.emel", remote),
+        ("/app/src/labels.emel", labels),
+    ]);
+    let errors: Vec<_> = analysis
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == emela_driver::Severity::Error)
+        .collect();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].code, Some("E3306"));
+    let Some(Location::Span(span)) = errors[0].location else {
+        panic!("missing span");
+    };
+    assert_eq!(&main[span.range], "Boxed[A: Local]");
+
+    let local = main
+        .replace("import Boxes.{Boxed}\n", "")
+        .replace("trait Local", &format!("{remote}trait Local"));
+    assert_clean(&[
+        ("/app/src/main.emel", &local),
+        ("/app/src/labels.emel", labels),
+    ]);
 }

@@ -38,15 +38,25 @@ enum Dest {
     Assign(String),
 }
 
+/// Which owned arrays of the innermost loop may be written in place right now.
+enum InPlace {
+    None,
+    /// Any owned array: used while emitting `Recur` arguments (each non-target argument is
+    /// read-only for its array).
+    All,
+    /// Only the owned array with this copy flag: used while emitting the value of a `let` that
+    /// binds one of its holders, so an exit-path `Array.set` of another owned array still copies.
+    Flag(String),
+}
+
 struct LoopCtx {
     label: String,
     cells: Vec<String>,
-    /// The loop variables that hold an array the loop owns once it has copied it (see
-    /// [`linear_arrays`]), with the JS flag that says whether it has.
-    owned: Vec<(Local, String)>,
-    /// Whether the arguments of a `Recur` of the loop are being emitted. Only an `Array.set` among
-    /// them may write in place: an expression that ends the loop may still read the array.
-    recurring: bool,
+    /// The locals that hold an array the loop owns once it has copied it (see [`linear_arrays`]),
+    /// with the JS flag that says whether it has.
+    owned: HashMap<Local, String>,
+    /// Which owned arrays may be written in place in the expression currently being emitted.
+    in_place: InPlace,
 }
 
 pub(crate) struct Emitter<'m> {
@@ -468,9 +478,7 @@ impl Emitter<'_> {
             Expr::Var(l) => self.local(*l),
             Expr::Fn { f, .. } => self.fn_js(*f).to_owned(),
             Expr::Let { var, value, body } => {
-                let v = self.value(value);
-                let name = self.local(*var);
-                self.line(&format!("const {name} = {v};"));
+                self.let_(*var, value);
                 self.value(body)
             }
             Expr::Call {
@@ -499,17 +507,20 @@ impl Emitter<'_> {
                 if let Builtin::Dbg | Builtin::Inspect = op {
                     vs.push(self.show_fn(&ty_args[0]));
                 }
-                // `Array.set` that a `Recur` passes on, of an array the innermost loop owns: the
+                // `Array.set` of an array the innermost loop owns, where it may write in place: the
                 // first one copies it (and the loop owns the copy), every later one writes into it.
                 // One of the result of another always writes into it: the inner one has run.
                 let nested = matches!(args.first(), Some(Expr::Builtin { .. }));
                 let owned = match written_array(e) {
-                    Some(v) => self
-                        .loops
-                        .last()
-                        .filter(|l| l.recurring)
-                        .and_then(|l| l.owned.iter().find(|(o, _)| *o == v))
-                        .map(|(_, flag)| flag.clone()),
+                    Some(v) => self.loops.last().and_then(|l| {
+                        let flag = l.owned.get(&v)?;
+                        let allowed = match &l.in_place {
+                            InPlace::None => false,
+                            InPlace::All => true,
+                            InPlace::Flag(f) => f == flag,
+                        };
+                        allowed.then(|| flag.clone())
+                    }),
                     None => None,
                 };
                 if nested && owned.is_some() {
@@ -873,7 +884,7 @@ impl Emitter<'_> {
         if ty == OpTy::Structural {
             let mut typer = Typer::new(self.m);
             let ty = typer.type_of(lhs);
-            return self.structural_js(op, &mut typer, ty, &vs[0], &vs[1]);
+            return self.structural_js(op, &mut typer, ty, (lhs, &vs[0]), (rhs, &vs[1]));
         }
         self.binary_js(op, ty, &vs[0], &vs[1])
     }
@@ -973,9 +984,7 @@ impl Emitter<'_> {
     fn stmt(&mut self, e: &Expr, dest: &Dest) {
         match e {
             Expr::Let { var, value, body } => {
-                let v = self.value(value);
-                let name = self.local(*var);
-                self.line(&format!("const {name} = {v};"));
+                self.let_(*var, value);
                 self.stmt(body, dest);
             }
             Expr::If { cond, then, else_ } if !is_simple(e) => {
@@ -1025,11 +1034,11 @@ impl Emitter<'_> {
                         .collect();
                     self.line(&format!("let {};", decls.join(", ")));
                 }
-                let mut owned = Vec::new();
-                for k in linear_arrays(vars, body) {
+                let mut owned = HashMap::new();
+                for holders in linear_arrays(vars, body) {
                     let flag = self.tmp();
                     self.line(&format!("let {flag} = false;"));
-                    owned.push((vars[k], flag));
+                    owned.extend(holders.into_iter().map(|l| (l, flag.clone())));
                 }
                 self.line(&format!("{label}: for (;;) {{"));
                 self.indent += 1;
@@ -1041,7 +1050,7 @@ impl Emitter<'_> {
                     label: label.clone(),
                     cells,
                     owned,
-                    recurring: false,
+                    in_place: InPlace::None,
                 });
                 self.stmt(body, dest);
                 self.loops.pop();
@@ -1053,9 +1062,7 @@ impl Emitter<'_> {
             }
             Expr::Recur(args) => {
                 let es: Vec<&Expr> = args.iter().collect();
-                self.set_recurring(true);
-                let vs = self.values_in_order(&es);
-                self.set_recurring(false);
+                let vs = self.in_place(InPlace::All, |e| e.values_in_order(&es));
                 let ctx = self.loops.last().expect("invalid IR: Recur outside a Loop");
                 assert_eq!(
                     ctx.cells.len(),
@@ -1081,10 +1088,26 @@ impl Emitter<'_> {
         }
     }
 
-    /// Sets [`LoopCtx::recurring`] of the innermost loop.
-    fn set_recurring(&mut self, recurring: bool) {
-        let ctx = self.loops.last_mut();
-        ctx.expect("invalid IR: Recur outside a Loop").recurring = recurring;
+    /// Runs `emit` with [`LoopCtx::in_place`] of the innermost loop set to `mode`.
+    fn in_place<T>(&mut self, mode: InPlace, emit: impl FnOnce(&mut Self) -> T) -> T {
+        let set = |e: &mut Self, to| {
+            let ctx = e.loops.last_mut().expect("invalid IR: outside a Loop");
+            std::mem::replace(&mut ctx.in_place, to)
+        };
+        let outer = set(self, mode);
+        let emitted = emit(self);
+        set(self, outer);
+        emitted
+    }
+
+    fn let_(&mut self, var: Local, value: &Expr) {
+        let flag = self.loops.last().and_then(|l| l.owned.get(&var)).cloned();
+        let v = match flag {
+            Some(flag) => self.in_place(InPlace::Flag(flag), |e| e.value(value)),
+            None => self.value(value),
+        };
+        let name = self.local(var);
+        self.line(&format!("const {name} = {v};"));
     }
 
     fn match_(&mut self, scrutinee: &Expr, arms: &[Arm], dest: &Dest) {
@@ -1571,73 +1594,190 @@ const GENERATED_GLOBALS: &[&str] = &[
     "Error",
 ];
 
-/// The positions of the loop variables that the loop uses linearly as arrays, so that a copy the
-/// loop makes of one can be written in place.
+/// The loop variables that the loop uses linearly as arrays, so that a copy the loop makes of one
+/// can be written in place. Each comes with the other locals that hold its array: those that a
+/// `let` of the loop body binds to what the array became.
 ///
-/// A variable `v` at position `k` qualifies when every iteration of the loop body uses it only
+/// In every iteration one local at a time holds the array of the variable at position `k`, at first
+/// the variable itself. The variable qualifies when, in the order of evaluation, the loop body uses
+/// the holder only
 ///
 /// - as the array read by `Array.size`, `Array.get`, `Array.get_or` or an unchecked load, outside
 ///   any lambda (the read happens while the body runs);
-/// - as the array of an `Array.set` that is the `k`-th argument of a `Recur` of this loop, or as
-///   that argument itself, with no read of `v` evaluated after it in the `Recur`. The array of the
-///   `Array.set` may itself be such an `Array.set`, nested to any depth, with no read of `v`
-///   evaluated after the innermost one;
+/// - in an expression that passes the array on (see [`Linear::walk`]): the holder itself, an
+///   `Array.set` of it or of the result of such an `Array.set`, or an `if`, a `match` or a `let`
+///   that ends in one of these on every path. It is the value of a `let`, whose variable is then
+///   the holder, or the `k`-th argument of a `Recur` of this loop;
 /// - anywhere in an expression in tail position that ends the loop (no `Recur` of this loop in
-///   it), since nothing in it writes in place: an `Array.set` there makes a copy.
+///   it) once `walk` stops descending into it; any `Array.set` inside such an exit expression
+///   makes a copy, while a `let` on an exit path that binds an `Array.set` of the holder can still
+///   write in place when no later expression reads the old holder.
 ///
-/// Every `Recur` of this loop passes `v` itself or `Array.set(v, …)` at position `k`, where `v` may
-/// be the result of a nested `Array.set(v, …)`, which only the outer one sees. Then the
-/// array a `Recur` passes on is either the one the iteration started with or the result of the
-/// `Array.set`, and nothing else holds the result of an `Array.set`: no lambda, no data structure
-/// and no other function has seen it, and no read follows the write. The first `Array.set` of an
-/// evaluation of the loop copies the array (the variable's initial value may be shared), and the
-/// later ones may write into that copy, which no one else can observe.
-fn linear_arrays(vars: &[Local], body: &Expr) -> Vec<usize> {
+/// A local that was the holder is not used at all, nor is the holder after an `Array.set` of it.
+///
+/// Every `Recur` of this loop then passes at position `k` either the array the iteration started
+/// with or the result of its last `Array.set`, and nothing else holds the result of an `Array.set`:
+/// no lambda, no data structure and no other function has seen it, and no read follows a write to
+/// it but through the new holder. The first `Array.set` of an evaluation of the loop copies the
+/// array (the variable's initial value may be shared), and the later ones may write into that
+/// copy, which no one else can observe.
+fn linear_arrays(vars: &[Local], body: &Expr) -> Vec<HashSet<Local>> {
     (0..vars.len())
-        .filter(|&k| {
-            let v = vars[k];
-            let mut sets = false;
-            tail_linear(body, v, k, &mut sets) && sets
+        .filter_map(|k| {
+            let mut linear = Linear {
+                k,
+                holders: HashSet::from([vars[k]]),
+                trail: Vec::new(),
+                holder: Some(vars[k]),
+                written: false,
+                recurs_written: false,
+            };
+            (linear.walk(body, true) && linear.recurs_written).then_some(linear.holders)
         })
         .collect()
 }
 
-/// Whether the tail position `e` of the loop body uses `v` linearly (see [`linear_arrays`]).
-/// `sets` becomes true when a `Recur` passes `Array.set(v, …)`.
-fn tail_linear(e: &Expr, v: Local, k: usize, sets: &mut bool) -> bool {
-    match e {
-        Expr::Recur(args) => {
-            for (j, a) in args.iter().enumerate() {
-                if j < k {
-                    if !reads_only(a, v) {
-                        return false;
+/// The state of [`linear_arrays`] for one loop variable, on the path being walked.
+struct Linear {
+    /// The position of the variable.
+    k: usize,
+    /// Every local that is or was the holder. Those of other paths stay in it: a local is bound
+    /// once, so they do not occur on this one.
+    holders: HashSet<Local>,
+    /// Additions to `holders`, so a failed `let` value can undo its own before falling back to an
+    /// exit expression.
+    trail: Vec<Local>,
+    /// The local that holds the array. `None` after an `Array.set`, until a `let` binds the result.
+    holder: Option<Local>,
+    /// Whether the path has an `Array.set` of the array.
+    written: bool,
+    /// Whether a path with an `Array.set` of the array reaches a `Recur`.
+    recurs_written: bool,
+}
+
+impl Linear {
+    /// Whether `e` uses the array linearly (see [`linear_arrays`]). `e` is an expression in tail
+    /// position of the loop body if `tail`, and one that has to pass the array on otherwise.
+    fn walk(&mut self, e: &Expr, tail: bool) -> bool {
+        match e {
+            Expr::Let { var, value, body } => {
+                if !self.reads_only(value) {
+                    let saved = (self.holder, self.written, self.trail.len());
+                    if !self.walk(value, false) {
+                        (self.holder, self.written) = (saved.0, saved.1);
+                        for l in self.trail.drain(saved.2..) {
+                            self.holders.remove(&l);
+                        }
+                        return tail && self.exit(e);
                     }
-                } else if j == k {
-                    match a {
-                        Expr::Var(x) if *x == v => {}
-                        _ if sets_linearly(a, v) => *sets = true,
-                        _ => return false,
-                    }
-                } else if mentions(a, v) {
-                    return false;
+                    self.holders.insert(*var);
+                    self.trail.push(*var);
+                    self.holder = Some(*var);
                 }
+                self.walk(body, tail)
             }
-            true
+            Expr::If { cond, then, else_ } => {
+                if !self.reads_only(cond) {
+                    return tail && self.exit(e);
+                }
+                self.branches([&**then, &**else_], tail)
+            }
+            Expr::Match { scrutinee, arms } => {
+                if !self.reads_only(scrutinee)
+                    || !arms
+                        .iter()
+                        .flat_map(|a| &a.guard)
+                        .all(|g| self.reads_only(g))
+                {
+                    return tail && self.exit(e);
+                }
+                self.branches(arms.iter().map(|a| &a.body), tail)
+            }
+            Expr::Recur(args) if tail => {
+                let linear = args.iter().enumerate().all(|(j, a)| {
+                    if j == self.k {
+                        self.walk(a, false)
+                    } else {
+                        self.reads_only(a)
+                    }
+                });
+                self.recurs_written |= self.written;
+                linear
+            }
+            // Any other expression in tail position ends the loop, unless it holds a `Recur` of
+            // this loop somewhere this walk does not follow.
+            _ if tail => self.exit(e),
+            Expr::Var(l) => self.holds(*l),
+            Expr::Builtin {
+                op: Builtin::ArraySet,
+                args,
+                ..
+            } => {
+                // The emitter looks for the variable through nothing but `Array.set` (see
+                // [`written_array`]).
+                let linear = match args.split_first() {
+                    Some((array @ (Expr::Var(_) | Expr::Builtin { .. }), rest)) => {
+                        self.walk(array, false) && rest.iter().all(|a| self.reads_only(a))
+                    }
+                    _ => false,
+                };
+                self.holder = None;
+                self.written = true;
+                linear
+            }
+            _ => false,
         }
-        Expr::Let { value, body, .. } => reads_only(value, v) && tail_linear(body, v, k, sets),
-        Expr::If { cond, then, else_ } => {
-            reads_only(cond, v) && tail_linear(then, v, k, sets) && tail_linear(else_, v, k, sets)
+    }
+
+    /// [`Linear::walk`] of expressions of which one is evaluated.
+    fn branches<'a>(&mut self, es: impl IntoIterator<Item = &'a Expr>, tail: bool) -> bool {
+        let (holder, before) = (self.holder, self.written);
+        let mut written = before;
+        let linear = es.into_iter().all(|e| {
+            (self.holder, self.written) = (holder, before);
+            let linear = self.walk(e, tail);
+            written |= self.written;
+            linear
+        });
+        (self.holder, self.written) = (None, written);
+        linear
+    }
+
+    fn holds(&self, l: Local) -> bool {
+        self.holder == Some(l)
+    }
+
+    fn exit(&self, e: &Expr) -> bool {
+        !has_recur(e) && !mentions(e, &|l| self.holders.contains(&l) && !self.holds(l))
+    }
+
+    /// Whether every occurrence in `e` of a local that is or was the holder is the holder as the
+    /// array of a read, outside any lambda.
+    fn reads_only(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Var(l) => !self.holders.contains(l),
+            Expr::Builtin {
+                op:
+                    Builtin::ArraySize
+                    | Builtin::ArrayGet
+                    | Builtin::ArrayGetOr
+                    | Builtin::ArrayLoadUnchecked,
+                args,
+                ..
+            } => {
+                let rest = match args.split_first() {
+                    Some((Expr::Var(l), rest)) if self.holds(*l) => rest,
+                    _ => &args[..],
+                };
+                rest.iter().all(|a| self.reads_only(a))
+            }
+            Expr::Lambda { body, .. } => !mentions(body, &|l| self.holders.contains(&l)),
+            _ => {
+                let mut ok = true;
+                e.for_each_child(&mut |c| ok = ok && self.reads_only(c));
+                ok
+            }
         }
-        Expr::Match { scrutinee, arms } => {
-            reads_only(scrutinee, v)
-                && arms.iter().all(|arm| {
-                    arm.guard.as_ref().is_none_or(|g| reads_only(g, v))
-                        && tail_linear(&arm.body, v, k, sets)
-                })
-        }
-        // Any other expression in tail position ends the loop, unless it holds a `Recur` of this
-        // loop somewhere this walk does not follow.
-        _ => !has_recur(e),
     }
 }
 
@@ -1657,59 +1797,13 @@ fn written_array(e: &Expr) -> Option<Local> {
     }
 }
 
-/// Whether `e` is an `Array.set` of `v`, or of the result of such an `Array.set`, that evaluates no
-/// read of `v` after its first write.
-fn sets_linearly(e: &Expr, v: Local) -> bool {
-    match e {
-        Expr::Builtin {
-            op: Builtin::ArraySet,
-            args,
-            ..
-        } => match args.split_first() {
-            Some((Expr::Var(x), rest)) => *x == v && rest.iter().all(|a| reads_only(a, v)),
-            Some((inner, rest)) => sets_linearly(inner, v) && !rest.iter().any(|a| mentions(a, v)),
-            None => false,
-        },
-        _ => false,
-    }
-}
-
-/// Whether every occurrence of `v` in `e` is the array of a read, outside any lambda.
-fn reads_only(e: &Expr, v: Local) -> bool {
-    match e {
-        Expr::Var(x) => *x != v,
-        Expr::Builtin {
-            op:
-                Builtin::ArraySize
-                | Builtin::ArrayGet
-                | Builtin::ArrayGetOr
-                | Builtin::ArrayLoadUnchecked,
-            args,
-            ..
-        } => {
-            let rest = if matches!(args.first(), Some(Expr::Var(x)) if *x == v) {
-                &args[1..]
-            } else {
-                &args[..]
-            };
-            rest.iter().all(|a| reads_only(a, v))
-        }
-        Expr::Lambda { body, .. } => !mentions(body, v),
-        _ => {
-            let mut ok = true;
-            e.for_each_child(&mut |c| ok &= reads_only(c, v));
-            ok
-        }
-    }
-}
-
-/// Whether `v` occurs in `e`.
-fn mentions(e: &Expr, v: Local) -> bool {
-    if matches!(e, Expr::Var(x) if *x == v) {
-        return true;
+/// Whether a local of which `is` holds occurs in `e`.
+fn mentions(e: &Expr, is: &dyn Fn(Local) -> bool) -> bool {
+    if let Expr::Var(l) = e {
+        return is(*l);
     }
     let mut found = false;
-    e.for_each_child(&mut |c| found |= mentions(c, v));
+    e.for_each_child(&mut |c| found = found || mentions(c, is));
     found
 }
 
@@ -1750,7 +1844,7 @@ mod tests {
         let (a, n) = (m.local("a", TypeId::UNIT), m.local("n", TypeId::INT));
         let linear = |array: Expr, count: Expr| {
             let recur = Expr::Recur(vec![array, count]);
-            linear_arrays(&[a, n], &if_(bool(true), var(a), recur)) == [0]
+            !linear_arrays(&[a, n], &if_(bool(true), var(a), recur)).is_empty()
         };
         let inner = || set(var(a), int(0), read(a, 1));
 
@@ -1769,6 +1863,134 @@ mod tests {
             set(set(var(a), int(0), var(a)), int(1), int(5)),
             int(0)
         ));
+    }
+
+    #[test]
+    fn sets_bound_by_let_are_linear() {
+        let mut m = Module::new();
+        let [a, b, c, n, x] = ["a", "b", "c", "n", "x"].map(|l| m.local(l, TypeId::INT));
+        let holders = |body: Expr| linear_arrays(&[a, n], &if_(bool(true), var(a), body));
+        let linear = |body: Expr| !holders(body).is_empty();
+        let recur = |array: Expr, count: Expr| Expr::Recur(vec![array, count]);
+        let write = |v: Local| set(var(v), int(0), read(v, 1));
+
+        let chain = |last: Expr| let_(b, write(a), let_(x, read(b, 0), let_(c, write(b), last)));
+        assert_eq!(
+            holders(chain(recur(var(c), read(c, 0)))),
+            [HashSet::from([a, b, c])]
+        );
+        assert!(linear(chain(recur(write(c), var(x)))));
+        assert!(linear(chain(if_(
+            bool(true),
+            Expr::Tuple(vec![var(c), var(c)]),
+            recur(var(c), int(0))
+        ))));
+        // A `let` in the value of another.
+        assert!(linear(let_(
+            c,
+            let_(b, write(a), write(b)),
+            recur(var(c), int(0))
+        )));
+
+        // Each branch passes the array on, written or not.
+        let branch = |then: Expr| let_(b, if_(bool(true), then, var(a)), recur(write(b), int(0)));
+        assert!(linear(branch(write(a))));
+        assert!(linear(let_(
+            b,
+            match_(read(a, 0), vec![arm(Pat::Wild, write(a))]),
+            recur(var(b), int(0))
+        )));
+        assert!(linear(if_(
+            bool(true),
+            let_(b, write(a), recur(var(b), int(0))),
+            recur(var(a), read(a, 0))
+        )));
+        // Another array, which the loop does not own.
+        assert!(!linear(branch(var(n))));
+        assert!(!linear(branch(set(var(n), int(0), int(1)))));
+
+        // The array before the write, in any place after it.
+        for late in [
+            recur(var(a), int(0)),
+            recur(var(b), read(a, 0)),
+            recur(set(var(b), int(0), read(a, 0)), int(0)),
+            let_(x, read(a, 0), recur(var(b), int(0))),
+            if_(bool(true), var(a), recur(var(b), int(0))),
+            if_(
+                bool(true),
+                Expr::Tuple(vec![var(a), var(b)]),
+                recur(var(b), int(0)),
+            ),
+        ] {
+            assert!(!linear(let_(b, write(a), late)));
+        }
+        // A read of the holder after a write of it in the same `Recur`.
+        assert!(!linear(let_(b, write(a), recur(write(b), read(b, 0)))));
+
+        // The holder where the loop does not follow it.
+        let thunk = lambda(vec![], TypeId::INT, read(b, 0));
+        for escaping in [
+            thunk,
+            Expr::Tuple(vec![var(b), int(0)]),
+            call_value(var(n), vec![var(b)]),
+        ] {
+            let body = let_(x, escaping, recur(var(b), int(0)));
+            assert!(!linear(let_(b, write(a), body)));
+        }
+        assert!(!linear(let_(b, write(a), recur(var(b), var(b)))));
+
+        // No iteration follows the write, so the loop has nothing to gain.
+        assert!(!linear(if_(
+            bool(true),
+            let_(b, write(a), var(b)),
+            recur(var(a), int(0))
+        )));
+
+        // Exit paths that pass the current holder to a call inside a `let` or `if` condition.
+        let exit_call = let_(
+            x,
+            call_value(var(n), vec![var(b)]),
+            Expr::Tuple(vec![var(x), var(n)]),
+        );
+        assert_eq!(
+            holders(let_(
+                b,
+                write(a),
+                if_(bool(true), exit_call, recur(var(b), int(0)))
+            )),
+            [HashSet::from([a, b])]
+        );
+        let exit_if = if_(call_value(var(n), vec![var(b)]), int(1), int(2));
+        assert!(linear(let_(
+            b,
+            write(a),
+            if_(bool(true), exit_if, recur(var(b), int(0)))
+        )));
+        // A nested `let` inside an exit value must not stay in `holders` (its `Array.set` copies).
+        let nested_exit = let_(
+            x,
+            let_(c, write(b), call_value(var(n), vec![var(c)])),
+            Expr::Tuple(vec![var(b), var(x)]),
+        );
+        assert_eq!(
+            holders(let_(
+                b,
+                write(a),
+                if_(bool(true), nested_exit, recur(var(b), int(0)))
+            )),
+            [HashSet::from([a, b])]
+        );
+        // An exit `let` that still mentions the old holder after the write is rejected.
+        let bad_exit = let_(
+            x,
+            call_value(var(n), vec![var(b)]),
+            Expr::Tuple(vec![var(a), var(x)]),
+        );
+        assert!(!linear(let_(
+            b,
+            write(a),
+            if_(bool(true), bad_exit, recur(var(b), int(0)))
+        )));
     }
 
     #[test]

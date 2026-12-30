@@ -1,0 +1,45 @@
+exit: 0
+--- stdout
+--- stderr
+"open a"
+"a: one"
+"two"
+"close a"
+"open b"
+"b: three"
+"close b"
+"open outer"
+"four"
+"open later"
+"outer: later: five"
+"close later"
+"outer: six"
+"seven"
+"close outer"
+"both fixed: fixed"
+"open file f"
+"f < fixed"
+"close file f"
+"open file g"
+"g"
+"close file g"
+"both fixed: eight"
+"both fixed: both"
+"nine"
+"both"
+"ten"
+"(eleven)"
+"[eleven]"
+"twelve"
+"twelve"
+"open p"
+"p: thirteen"
+"still open"
+"p: fourteen"
+"close p"
+6
+51
+501
+6
+[1, 2]
+21

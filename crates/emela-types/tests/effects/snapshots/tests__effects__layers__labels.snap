@@ -1,66 +1,72 @@
 ---
 source: crates/emela-types/tests/effects/layers.rs
-expression: "render_handlers(r#\"\neffect Log {\n  fn log(msg: String) -> ()\n}\n\neffect Clock {\n  suspend fn sleep(ms: Int) -> ()\n}\n\neffect Audit of Log\neffect Debug of Log default\neffect Other of Log\neffect Ticks of Clock\n\nhandler PrintLog: Log {\n  fn log(msg) { () }\n}\n\nhandler Tagged: Log {\n  fn log(msg) { (use Other).log(msg) }\n}\n\nfn a() { (use Log).log(\"a\") }\n\nfn c() {\n  with Audit { a() }\n  with Debug { a() }\n}\n\nfn direct() { (use Audit).log(\"x\") }\n\nfn run_hidden(f: fn() -> ()) { with PrintLog { f() } }\n\nfn main() {\n  with PrintLog, Audit by Log { c() }\n  with PrintLog, Audit by PrintLog, Debug by Tagged, Other by Log { c() }\n  with Audit by PrintLog { direct() }\n  with PrintLog, Audit by Log { with Other by Audit { run_hidden(|| (use Other).log(\"y\")) } }\n}\n\nfn ticks[R: Immediate](f: fn() -> () uses { R }) { f() }\n\nfn sleeps() { ticks(|| (use Ticks).sleep(1)) }\n\"#)"
+expression: "render_handlers(r#\"\neffect Log {\n  fn log(msg: String) -> ()\n}\n\neffect Clock {\n  suspend fn sleep(ms: Int) -> ()\n}\n\neffect Audit of Log\neffect Debug of Log\neffect Other of Log\neffect Ticks of Clock\n\nhandler PrintLog: Log {\n  fn log(msg) { () }\n}\n\nhandler Tagged: Log {\n  fn log(msg) {\n    other <- Other\n    other.log(msg)\n  }\n}\n\nfn a() {\n  log <- Log\n  log.log(\"a\")\n}\n\nfn c() {\n  with Log by Audit { a() }\n  with Log by Debug { a() }\n}\n\nfn direct() {\n  audit <- Audit\n  audit.log(\"x\")\n}\n\nfn run_hidden(f: fn() -> ()) { with PrintLog { f() } }\n\nfn main() {\n  with PrintLog, Audit by Log, Debug by Audit { c() }\n  with PrintLog, Audit by Log { c() }\n  with PrintLog, Audit by PrintLog, Debug by Tagged, Other by Log { c() }\n  with Audit by PrintLog { direct() }\n  other <- Other\n  with PrintLog, Audit by Log { with Other by Audit { run_hidden(|| other.log(\"y\")) } }\n}\n\nfn ticks[R: Immediate](f: fn() -> () uses { R }) { f() }\n\nfn sleeps() {\n  ticks2 <- Ticks\n  ticks(|| ticks2.sleep(1))\n}\n\"#)"
 ---
 a: fn() -> () uses { Log }
 c: fn() -> () uses { Audit, Debug }
 direct: fn() -> () uses { Audit }
 run_hidden: ∀ E(f), R(f). fn(fn() -> () fails E(f) uses { R(f) }) -> () fails E(f) uses { R(f) }
-main: fn() -> ()
+main: fn() -> () uses { Debug }
 ticks: ∀ R: Immediate, E(f). fn(fn() -> () fails E(f) uses { R }) -> () fails E(f) uses { R }
 sleeps: fn() -> () uses { Ticks }
 handler PrintLog: use {}
 handler Tagged: use Other
-with Audit: init [Log <- Audit]
-with Debug: init [Log <- Debug]
+with Log by Audit: init [Log <- Audit]
+with Log by Debug: init [Log <- Debug]
 with PrintLog: init [PrintLog]
-with PrintLog, Audit by Log: init [PrintLog, Audit <- Log] Debug from 0
+with PrintLog, Audit by Log, Debug by Audit: init [PrintLog, Audit <- Log, Debug <- Audit]
+with PrintLog, Audit by Log: init [PrintLog, Audit <- Log]
 with PrintLog, Audit by PrintLog, Debug by Tagged, Other by Log: init [PrintLog, Audit by PrintLog, Other <- Log, Debug by Tagged]
 with Audit by PrintLog: init [Audit by PrintLog]
 with PrintLog, Audit by Log: init [PrintLog, Audit <- Log]
 with Other by Audit: init [Other <- Audit]
+`c()` unhandled effects Debug (Main)
 `ticks` NotImmediate { effects: ["Ticks"], sets: [], required: Bound { param: "R", callee: "ticks" } }
 --- R
-{ (use Other).log(msg) }: Other
-(use Other).log(msg): Other
-(use Other).log: Other
-use Other: Other
-{ (use Log).log("a") }: Log
-(use Log).log("a"): Log
-(use Log).log: Log
-use Log: Log
-{   with Audit { a() }   with Debug { a() } }: { Audit, Debug }
-with Audit { a() }: Audit
+{     other <- Other     other.log(msg)   }: Other
+other.log(msg): Other
+other.log: Other
+other: Other
+{   log <- Log   log.log("a") }: Log
+log.log("a"): Log
+log.log: Log
+log: Log
+{   with Log by Audit { a() }   with Log by Debug { a() } }: { Audit, Debug }
+with Log by Audit { a() }: Audit
 { a() }: Log
 a(): Log
-with Debug { a() }: Debug
+with Log by Debug { a() }: Debug
 { a() }: Log
 a(): Log
-{ (use Audit).log("x") }: Audit
-(use Audit).log("x"): Audit
-(use Audit).log: Audit
-use Audit: Audit
+{   audit <- Audit   audit.log("x") }: Audit
+audit.log("x"): Audit
+audit.log: Audit
+audit: Audit
 { with PrintLog { f() } }: '1
 with PrintLog { f() }: '1
 { f() }: '1
 f(): '1
+{   with PrintLog, Audit by Log, Debug by Audit { c() }   with PrintLog, Audit by Log { c() }   with PrintLog, Audit by PrintLog, Debug by Tagged, Other by Log { c() }   with Audit by PrintLog { direct() }   other <- Other   with PrintLog, Audit by Log { with Other by Audit { run_hidden(|| other.log("y")) } } }: Debug
+{ c() }: { Audit, Debug }
+c(): { Audit, Debug }
+with PrintLog, Audit by Log { c() }: Debug
 { c() }: { Audit, Debug }
 c(): { Audit, Debug }
 { c() }: { Audit, Debug }
 c(): { Audit, Debug }
 { direct() }: Audit
 direct(): Audit
-{ with Other by Audit { run_hidden(|| (use Other).log("y")) } }: Audit
-with Other by Audit { run_hidden(|| (use Other).log("y")) }: Audit
-{ run_hidden(|| (use Other).log("y")) }: Other
-run_hidden(|| (use Other).log("y")): Other
-(use Other).log("y"): Other
-(use Other).log: Other
-use Other: Other
+{ with Other by Audit { run_hidden(|| other.log("y")) } }: Audit
+with Other by Audit { run_hidden(|| other.log("y")) }: Audit
+{ run_hidden(|| other.log("y")) }: Other
+run_hidden(|| other.log("y")): Other
+other.log("y"): Other
+other.log: Other
+other: Other
 { f() }: '0
 f(): '0
-{ ticks(|| (use Ticks).sleep(1)) }: Ticks
-ticks(|| (use Ticks).sleep(1)): Ticks
-(use Ticks).sleep(1): Ticks
-(use Ticks).sleep: Ticks
-use Ticks: Ticks
+{   ticks2 <- Ticks   ticks(|| ticks2.sleep(1)) }: Ticks
+ticks(|| ticks2.sleep(1)): Ticks
+ticks2.sleep(1): Ticks
+ticks2.sleep: Ticks
+ticks2: Ticks

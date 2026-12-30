@@ -229,7 +229,7 @@
           "name": "storage.type.emela"
         },
         {
-          "match": "\\b(pub|opaque|suspend)\\b|\\bpure\\b(?=\\s+(?:suspend\\s+)?fn\\b)",
+          "match": "\\b(pub|opaque|suspend)\\b|\\bpure\\b(?=\\s+(?:suspend\\s+)?fn\\b)|\\bdyn\\b(?=\\s+handler\\b)",
           "name": "storage.modifier.emela"
         },
         {
@@ -242,11 +242,7 @@
         },
         {
           "comment": "Contextual keywords ([kw.contextual]). Outside their positions they are identifiers, which this grammar cannot tell apart, so only the forms that are rarely identifiers are matched.",
-          "match": "\\b(fails|uses|derive)\\b|(?:^|(?<=\\{))\\s*\\b(init|release)\\b(?=\\s*[({])|\\b(of|by)\\b(?=\\s+[A-Z])",
-          "name": "keyword.other.emela"
-        },
-        {
-          "match": "\\b(default)\\s*$",
+          "match": "\\b(fails|uses|derive)\\b|(?:^|(?<=\\{))\\s*\\b(init|release)\\b(?=\\s*[({])|\\bprovide\\b(?=\\s*\\{)|\\b(of|by)\\b(?=\\s+[A-Z])|(?<=[\\w\\]] )\\bby\\b(?=\\s+[a-z])",
           "name": "keyword.other.emela"
         },
         {

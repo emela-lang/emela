@@ -72,12 +72,13 @@ effect Hits of State[Int]
 layer Kept { State(0) }
 
 fn main() {
+  hits <- Hits
   with State(1) {
-    with Hits by State[Int] { (use Hits).get() }
+    with Hits by State[Int] { hits.get() }
     with same = State[Int] { same.get() }
   }
   with x = State(2) { x.get() }
-  with Hits by State(3) { (use Hits).get() }
+  with Hits by State(3) { hits.get() }
 }
 ";
     let (analysis, program) = checked(&[("/app/Pome.toml", ""), ("/app/src/main.emel", text)]);
@@ -90,7 +91,7 @@ fn main() {
         ("State[Int]\n\nlayer", "pub effect "),
         ("State(0)", "pub handler "),
         ("State(1)", "pub handler "),
-        ("State[Int] { (use", "pub effect "),
+        ("State[Int] { hits", "pub effect "),
         ("State[Int] { same", "pub effect "),
         ("State(2)", "pub handler "),
         ("State(3)", "pub handler "),
@@ -283,6 +284,44 @@ fn selections_are_strictly_nested_and_handle_empty_or_broken_files() {
     assert_eq!(
         selection_ranges(Path::new("main.emel"), "", &[0.into()]),
         [vec![TextRange::empty(0.into())]]
+    );
+}
+
+#[test]
+fn inlay_hints_use_the_enclosing_generic_function_even_in_a_partial_range() {
+    let text = "fn first[A](x: A) {
+  y = x
+  y
+}
+
+type Mark(value: Int)
+
+fn second[B](x: B) {
+  fn inner(z: B) { z }
+  y = inner(x)
+  y
+}
+";
+    let (analysis, program) = checked(&[("/app/Pome.toml", ""), ("/app/src/main.emel", text)]);
+    let file = analysis
+        .sources
+        .file_id(Path::new("/app/src/main.emel"))
+        .unwrap();
+    let hints = |range| {
+        Typecheck::inlay_hints(&program, &analysis, file, range)
+            .into_iter()
+            .map(|h| (h.offset, h.label))
+            .collect::<Vec<_>>()
+    };
+    let start = at(text, " { z }");
+    let end = at(text, " = inner(x)");
+    assert_eq!(
+        hints(TextRange::new(start, end)),
+        [(start, "-> B".to_owned()), (end, ": B".to_owned())]
+    );
+    assert_eq!(
+        hints(TextRange::empty(at(text, " = x"))),
+        [(at(text, " = x"), ": A".to_owned())]
     );
 }
 
@@ -677,17 +716,139 @@ fn ensure_in_ide_queries() {
     let items = Typecheck::complete(&program, &analysis, file, at(without_rest, "\n}"));
     assert!(items.iter().any(|c| c.label == "got"), "{items:?}");
 
-    // Without the feature they are names.
+    // Without the feature they have no syntax, so they are not offered, and they are not names
+    // either.
     let names = "fn main() -> Int {\n  o = 1\n  o + 1\n}\n";
-    for (manifest, reserved) in [("", false), (enabled, true)] {
+    for (manifest, offered) in [("", false), (enabled, true)] {
         let (analysis, program) = checked(&[("/app/Pome.toml", manifest), (main, names)]);
         let file = analysis.sources.file_id(Path::new(main)).unwrap();
         let o = at(names, "o + 1");
         let items = Typecheck::complete(&program, &analysis, file, o);
-        assert_eq!(items.iter().any(|c| c.label == "instead"), reserved);
+        assert_eq!(items.iter().any(|c| c.label == "instead"), offered);
         let renamed = Typecheck::rename(&program, &analysis, file, o, "instead");
-        assert_eq!(renamed.is_err(), reserved, "{renamed:?}");
+        assert!(renamed.is_err(), "{renamed:?}");
     }
+}
+
+/// `[lsp.navigation]`: a position finds the name that is written there. The pattern in place of a
+/// parameter and the operation that a `for` calls are not names, and the label of an argument
+/// is the name of the parameter.
+#[test]
+fn navigation_finds_the_name_at_the_position() {
+    let text = "import Std.Generator.{Yield}
+
+effect Files {
+  handler Open(path: String): Reader
+}
+
+effect Reader {
+  fn read() -> String
+}
+
+fn first(files: use Files) -> String {
+  with reader = files.Open(path: \"a\") { reader.read() }
+}
+
+fn upto(out: use Yield[Int, ()], last: Int) -> () {
+  out.yield(last)
+}
+
+fn main() {
+  for x <- |to| upto(to, last: 3) { _ = dbg(x) }
+  _ = dbg([(1, 2)].fold(0, |acc, (_, n)| acc + n))
+}
+";
+    let main = "/app/src/main.emel";
+    let (analysis, program) = checked(&[("/app/Pome.toml", ""), (main, text)]);
+    assert!(!analysis.has_errors(), "{:?}", analysis.diagnostics);
+    let file = analysis.sources.file_id(Path::new(main)).unwrap();
+    let definition = |needle: &str| {
+        Typecheck::definition(&program, &analysis, file, at(text, needle)).map(|t| {
+            assert_eq!(t.file, file);
+            t.range.start()
+        })
+    };
+    let references = |needle: &str| -> Vec<TextSize> {
+        Typecheck::references(&program, &analysis, file, at(text, needle), false)
+            .iter()
+            .map(|t| t.range.start())
+            .collect()
+    };
+
+    assert_eq!(definition("to| upto"), Some(at(text, "to| upto")));
+    assert_eq!(references("to| upto"), [at(text, "to, last")]);
+    for needle in ["for x", "_, n)"] {
+        assert_eq!(definition(needle), None, "{needle}");
+        assert_eq!(references(needle), [], "{needle}");
+    }
+
+    assert_eq!(definition("last: 3"), Some(at(text, "last: Int")));
+    assert_eq!(
+        references("last: Int"),
+        [at(text, "last)"), at(text, "last: 3")]
+    );
+
+    assert_eq!(
+        definition("Open(path: \"a\")"),
+        Some(at(text, "Open(path: String)"))
+    );
+    assert_eq!(
+        references("Open(path: String)"),
+        [at(text, "Open(path: \"a\")")]
+    );
+    assert_eq!(definition("path: \"a\""), Some(at(text, "path: String")));
+}
+
+/// The `self` of a handler has no place where it is written first, and the label of an argument
+/// has the type of the parameter that it names.
+#[test]
+fn navigation_of_self_and_labels_in_handlers() {
+    let text = "type Request(value: Int)
+
+type Reply(n: Int)
+
+effect Api {
+  fn send(req: Request) -> Reply
+}
+
+handler Local(base: Int): Api {
+  init(base: Int) { Self(base:) }
+  fn send(input) { Reply(self.base + input.value + self.base) }
+}
+
+fn main() {
+  with api = Local(base: 1) { _ = dbg(api.send(req: Request(1)).n) }
+}
+";
+    let main = "/app/src/main.emel";
+    let (analysis, program) = checked(&[("/app/Pome.toml", ""), (main, text)]);
+    assert!(!analysis.has_errors(), "{:?}", analysis.diagnostics);
+    let file = analysis.sources.file_id(Path::new(main)).unwrap();
+    let highlights = |needle: &str| -> Vec<TextSize> {
+        Typecheck::document_highlights(&program, &analysis, file, at(text, needle))
+            .iter()
+            .map(|range| range.start())
+            .collect()
+    };
+    assert_eq!(
+        highlights("self.base +"),
+        [at(text, "self.base +"), at(text, "self.base)")]
+    );
+    assert_eq!(
+        highlights("Local(base: Int)"),
+        [
+            at(text, "Local(base: Int)"),
+            at(text, "Self(base:)"),
+            at(text, "Local(base: 1)")
+        ]
+    );
+    let type_definition = |needle: &str| {
+        Typecheck::type_definition(&program, &analysis, file, at(text, needle))
+            .map(|target| spelling(&analysis, &target).to_owned())
+    };
+    assert_eq!(type_definition("req: Request(1)"), Some("Request".into()));
+    assert_eq!(type_definition("req: Request)"), Some("Request".into()));
+    assert_eq!(type_definition("base: 1"), None);
 }
 
 /// The right of `by` (`[trait.impl]`, `[effect.handler]`) has hover, go-to-definition and
@@ -786,5 +947,160 @@ fn capabilities_of_fields_are_named_in_handler_bodies() {
                 .contents,
             format!("```emela\n{shown}\n```")
         );
+    }
+}
+
+/// `[lsp.navigation]`: the tags of an element are references of the fn, and the name of an attribute
+/// is one of the parameter. What markup implies (`text`, `children`) is no reference. An attribute
+/// without a value names a variable too, and is written out when one of the two is renamed.
+#[test]
+fn markup_in_ide_queries() {
+    let html = "\
+pub fn text(s: String) -> String { s }
+
+pub fn box(size: fn() -> Int, children: List[fn() -> String]) -> String { \"#{size()}\" }
+";
+    let main = "\
+import Html.{box, text}
+
+fn page(size: Int) -> String {
+  <box size>
+    in #{size}
+    <box size={size + 1}></box>
+  </box>
+}
+
+fn main() {}
+";
+    let (analysis, program) = checked(&[
+        ("/app/Pome.toml", "[experimental]\nmarkup = true\n"),
+        ("/app/src/html.emel", html),
+        ("/app/src/main.emelx", main),
+    ]);
+    let file = |name: &str| {
+        let (_, data) = (analysis.modules.iter())
+            .find(|(_, m)| m.file.ends_with(name))
+            .unwrap();
+        analysis.sources.file_id(&data.file).unwrap()
+    };
+    let (html_file, main_file) = (file("html.emel"), file("main.emelx"));
+    // (needle, how far into it) in `main`.
+    let place = |needle: &str, skip: u32| at(main, needle) + TextSize::new(skip);
+    let define = |offset| {
+        let to = Typecheck::definition(&program, &analysis, main_file, offset).unwrap();
+        (to.file, to.range.start())
+    };
+    let fn_box = (html_file, at(html, "box"));
+    let param_size = (html_file, at(html, "size"));
+    assert_eq!(define(place("<box size>", 1)), fn_box);
+    assert_eq!(define(place("</box>\n}", 2)), fn_box);
+    assert_eq!(define(place("size={", 0)), param_size);
+    assert_eq!(define(place("<box size>", 5)), param_size);
+    assert_eq!(
+        define(place("size + 1", 0)),
+        (main_file, at(main, "size: Int"))
+    );
+
+    let references = |file, offset| {
+        let found = Typecheck::references(&program, &analysis, file, offset, false);
+        let in_main = |t: &NavTarget| {
+            assert_eq!(
+                t.file,
+                if t.file == html_file {
+                    html_file
+                } else {
+                    main_file
+                }
+            );
+            (t.file == main_file).then(|| u32::from(t.range.start()))
+        };
+        found.iter().filter_map(in_main).collect::<Vec<_>>()
+    };
+    let start = |needle: &str, skip: u32| u32::from(place(needle, skip));
+    assert_eq!(
+        references(html_file, at(html, "box")),
+        [
+            start("{box, text}", 1),
+            start("<box size>", 1),
+            start("<box size={", 1),
+            start("</box>", 2),
+            start("</box>\n}", 2),
+        ]
+    );
+    assert_eq!(
+        references(html_file, at(html, "size")),
+        [start("<box size>", 5), start("size={", 0)]
+    );
+    assert_eq!(references(html_file, at(html, "text")), [start("text}", 0)]);
+
+    let renamed = |file, offset, to: &str| {
+        let edits = Typecheck::rename(&program, &analysis, file, offset, to).unwrap();
+        let mut out = main.to_owned();
+        for (target, text) in edits.iter().rev().filter(|(t, _)| t.file == main_file) {
+            out.replace_range(std::ops::Range::<usize>::from(target.range), text);
+        }
+        out
+    };
+    assert_eq!(
+        renamed(html_file, at(html, "size"), "width"),
+        main.replace("<box size>", "<box width={size}>")
+            .replace("size={", "width={")
+    );
+    assert_eq!(
+        renamed(main_file, at(main, "size: Int"), "n"),
+        main.replace("size: Int", "n: Int")
+            .replace("<box size>", "<box size={n}>")
+            .replace("#{size}", "#{n}")
+            .replace("size + 1", "n + 1")
+    );
+    let tags = renamed(main_file, place("</box>\n}", 2), "frame");
+    assert_eq!(tags, main.replace("box", "frame"));
+}
+
+/// The same for a tag that names a local fn, and hover on the name of an attribute.
+#[test]
+fn a_local_fn_as_a_tag() {
+    let main = "\
+fn page() -> Int {
+  fn box(size: fn() -> Int) -> Int { size() }
+  size = 1
+  <box size />
+}
+
+fn main() {}
+";
+    let (analysis, program) = checked(&[
+        ("/app/Pome.toml", "[experimental]\nmarkup = true\n"),
+        ("/app/src/main.emelx", main),
+    ]);
+    let (_, data) = analysis
+        .modules
+        .iter()
+        .find(|(_, m)| m.file.ends_with("main.emelx"))
+        .unwrap();
+    let file = analysis.sources.file_id(&data.file).unwrap();
+    let renamed = |needle: &str, to: &str| {
+        let edits = Typecheck::rename(&program, &analysis, file, at(main, needle), to).unwrap();
+        let mut out = main.to_owned();
+        for (target, text) in edits.iter().rev() {
+            out.replace_range(std::ops::Range::<usize>::from(target.range), text);
+        }
+        out
+    };
+    assert_eq!(
+        renamed("size = 1", "n"),
+        main.replace("size = 1", "n = 1")
+            .replace("<box size", "<box size={n}")
+    );
+    assert_eq!(
+        renamed("size: fn", "width"),
+        main.replace("size: fn", "width: fn")
+            .replace("size()", "width()")
+            .replace("<box size", "<box width={size}")
+    );
+    for skip in [0, 2] {
+        let offset = at(main, "size />") + TextSize::new(skip);
+        let hover = Typecheck::hover(&program, &analysis, file, offset).unwrap();
+        assert_eq!(hover.contents, "```emela\nsize: fn() -> Int\n```");
     }
 }

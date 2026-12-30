@@ -3,7 +3,7 @@
 //! The scheduler is written in Emela (`Rootstock.Scheduler`), and lowering calls its functions.
 //! `@intrinsic` functions of `Std.Cause` and `Rootstock.Kernel`, on which it is written, are lowered
 //! to `Expr::Fiber` in the Core IR ([`FiberFn`]), and those of `Std.Task`, `Std.Exit` and `Std.Clock` are
-//! functions of the scheduler ([`scheduled_name`]). An item of a with that names the built-in handler `Tasks` or
+//! functions of the scheduler ([`SCHEDULED`]). An item of a with that names the built-in handler `Tasks` or
 //! `Task.Background` makes a run-time scope, and its capability is a handler value that lowering
 //! builds there ([`TaskItem`]). Its operation start becomes an ordinary operation call that wraps
 //! the task function at the call site ([`StartCall`]). The built-in handlers Queue and Semaphore
@@ -50,7 +50,7 @@
 use emela_resolve::hir::{DefId, DefModule, ExprId, Span};
 use emela_types::{FnTy, Tag, Ty};
 
-use super::{Call, Lowerer, Target};
+use super::{Call, Lowerer, RestItem, Target};
 use crate::intrinsics::Builtin;
 use crate::ir::{
     Arm, Callee, CtorRef, EXIT_FAILURE, EXIT_SUCCESS, EffectId, EnumId, Expr, FiberOp, FnId,
@@ -86,6 +86,7 @@ fn kernel_op(name: &str) -> Option<KernelOp> {
         "enter" => KernelOp::Enter,
         "is_interruption" => KernelOp::IsInterruption,
         "add_note" => KernelOp::AddNote,
+        "copy" => KernelOp::Copy,
         "marks" => KernelOp::Marks,
         "when_done" => KernelOp::WhenDone,
         "cancel" => KernelOp::Cancel,
@@ -94,14 +95,30 @@ fn kernel_op(name: &str) -> Option<KernelOp> {
     })
 }
 
-/// The function of `Rootstock.Scheduler` that an intrinsic of std is. It has the same type parameters.
-fn scheduled_name(module: &str, name: &str) -> Option<&'static str> {
-    Some(match (module, name) {
-        ("Std.Task", "join") => "join",
-        ("Std.Exit", "attempt") => "attempt",
-        ("Std.Clock", "sleep_until") => "sleep_until",
-        _ => return None,
-    })
+/// The intrinsics of std, each with its module, that are functions of `Rootstock.Scheduler`. Those
+/// have the same names and the same type parameters.
+const SCHEDULED: [(&str, &str); 3] = [
+    ("Std.Task", "join"),
+    ("Std.Exit", "attempt"),
+    ("Std.Clock", "sleep_until"),
+];
+
+/// Whether lowering a program that has the module `module`, whose source is `text`, may use
+/// `Rootstock.Scheduler` or `Rootstock.Runtime`. Lowering calls their functions by name, so the
+/// imports of a program do not show that it needs them.
+///
+/// Lowering uses them for the intrinsics that the scheduler implements, for `Cause.raise`, which
+/// raises a copy that the scheduler makes ([`Target::Raise`]), for code that may suspend and for the
+/// built-in handlers. Code may suspend only because of an effect that is not Immediate
+/// ([`emela_types::is_immediate_effect`]): Async, or one whose declaration has a `suspend fn` or a
+/// `suspend handler`. The built-in handlers provide such effects, except the one of `Std.State`,
+/// which uses neither module. The words in a comment count too: such a module is taken to need
+/// them.
+pub fn may_need_scheduler(module: &str, text: &str) -> bool {
+    SCHEDULED.iter().any(|&(scheduled, _)| scheduled == module)
+        || module == "Std.Cause"
+        || text.contains("suspend")
+        || text.contains("Async")
 }
 
 /// Whether `e` contains a direct call of `f`.
@@ -134,7 +151,7 @@ impl FiberFn {
 }
 
 /// An item of a with that names `Tasks` or `Task.Background`, found while lowering the with.
-/// Its bind is a placeholder until [`Lowerer::wrap_task_items`] puts the rest of the with inside
+/// Its bind is a placeholder until [`Lowerer::wrap_rest_items`] puts the rest of the with inside
 /// the run-time scope.
 pub(super) struct TaskItem {
     /// The index of its placeholder in the binds of the with.
@@ -309,7 +326,11 @@ impl Lowerer<'_> {
         let simple = |op| Some(Ok(Target::Fiber(op)));
         match which {
             FiberFn::CauseToString => simple(FiberOp::CauseToString),
-            FiberFn::CauseRaise => simple(FiberOp::CauseRaise { fails: call.fails }),
+            FiberFn::CauseRaise => Some(Ok(Target::Raise {
+                renew: self.scheduler_fn("renew"),
+                errors: self.errors_arg(call.fails),
+                fails: call.fails,
+            })),
             FiberFn::CauseKind => match self.ret_enum(&fn_ty) {
                 Some(kind) => simple(FiberOp::CauseKind { kind }),
                 None => Some(Err(self.unsupported("Cause.kind", span))),
@@ -369,24 +390,25 @@ impl Lowerer<'_> {
     }
 
     /// The definition that a call of `def` calls: the function of `Rootstock.Scheduler` for an
-    /// intrinsic that is written in Emela ([`scheduled_name`]).
+    /// intrinsic that is written in Emela ([`SCHEDULED`]).
     pub(super) fn scheduled_def(&self, def: DefId) -> DefId {
         let data = &self.hir.defs[def];
         let DefModule::Source(module) = &data.module else {
             return def;
         };
-        scheduled_name(&self.module_names[*module], &data.name)
-            .and_then(|name| self.bundled_defs(SCHEDULER, name).next())
-            .unwrap_or(def)
+        if SCHEDULED.contains(&(self.module_names[*module].as_str(), data.name.as_str())) {
+            self.scheduler_def(&data.name)
+        } else {
+            def
+        }
     }
 
     /// Whether `e` contains a call of `Std.Clock.sleep_until`, which waits though its R is empty.
+    /// A program without the scheduler ([`may_need_scheduler`]) has none.
     pub(super) fn sleeps(&self, e: &Expr) -> bool {
-        let def = self.scheduler_def("sleep_until");
-        let Some(&sleep) = self.fns.get(&(def, 0)) else {
-            return false;
-        };
-        calls(e, sleep)
+        let def = self.bundled_defs(SCHEDULER, "sleep_until").next();
+        let sleep = def.and_then(|def| self.fns.get(&(def, 0)));
+        sleep.is_some_and(|&sleep| calls(e, sleep))
     }
 
     /// `Std.Task.Task`, which std only names, is a type of the scheduler. Called before the constructors are defined.
@@ -571,27 +593,16 @@ impl Lowerer<'_> {
             .position(|o| o.name == "start")
     }
 
-    /// `with` binds and body, with the rest of the with after each of `items` put inside its
-    /// run-time scope (see the module documentation).
-    pub(super) fn wrap_task_items(
+    /// The run-time scope of the group or background `item`, with the rest of its with inside: the
+    /// binds `after` it, the later `items` and the body (see the module documentation).
+    pub(super) fn run_scope(
         &mut self,
-        mut binds: Vec<WithBind>,
+        item: &TaskItem,
+        after: Vec<WithBind>,
         body: Expr,
         ret: TypeId,
-        mut items: Vec<TaskItem>,
+        items: Vec<RestItem>,
     ) -> Expr {
-        if items.is_empty() {
-            return Expr::With {
-                binds,
-                body: Box::new(body),
-            };
-        }
-        let item = items.remove(0);
-        let after = binds.split_off(item.at + 1);
-        binds.pop();
-        for other in &mut items {
-            other.at -= item.at;
-        }
         let scope_ty = self.scheduler_ty("Scope");
         let scope = self.module.local("s", scope_ty);
         let on_failure = item
@@ -599,10 +610,10 @@ impl Lowerer<'_> {
             .as_ref()
             .map(|f| (self.module.local("on_failure", f.ty), f));
         let handler =
-            self.task_handler_value(&item, scope, on_failure.as_ref().map(|(l, f)| (*l, *f)));
+            self.task_handler_value(item, scope, on_failure.as_ref().map(|(l, f)| (*l, *f)));
         let mut inner = vec![WithBind::new(item.local, handler)];
         inner.extend(after);
-        let inner = self.wrap_task_items(inner, body, ret, items);
+        let inner = self.wrap_rest_items(inner, body, ret, items);
         // A function of `Rootstock.Scheduler` takes a function value of the language.
         let ev = self.ev_local();
         let inner_ty = self.module.func(FnType {
@@ -620,21 +631,14 @@ impl Lowerer<'_> {
             body: Box::new(inner),
             suspends: true,
         };
-        let run = self.scheduled_scope(&item, body, ret);
-        let run = match on_failure {
+        let run = self.scheduled_scope(item, body, ret);
+        match on_failure {
             Some((l, f)) => Expr::Let {
                 var: l,
                 value: Box::new(f.value.clone()),
                 body: Box::new(run),
             },
             None => run,
-        };
-        if binds.is_empty() {
-            return run;
-        }
-        Expr::With {
-            binds,
-            body: Box::new(run),
         }
     }
 

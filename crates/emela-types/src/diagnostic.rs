@@ -3,7 +3,7 @@
 //!
 //! The driver decides the wording and error codes; this module only holds the contents.
 
-use emela_resolve::hir::{DefId, Program, PureForm, Span};
+use emela_resolve::hir::{DefId, MemberKind, Program, PureForm, Span};
 use smol_str::SmolStr;
 
 use crate::infer::TypeError;
@@ -169,7 +169,12 @@ pub enum DiagnosticKind {
     /// A parameter of a layer without a type (E3006, `[effect.layer]`).
     MissingLayerParamType { layer: SmolStr, param: SmolStr },
     /// E3102, spec 6.5. `missing` holds examples of missing values (`Rect(_, _)`).
-    NonExhaustiveMatch { missing: Vec<SmolStr> },
+    /// `arms` holds those to write as further arms, which have `_` in place of a handler
+    /// (`[effect.handler]`).
+    NonExhaustiveMatch {
+        missing: Vec<SmolStr>,
+        arms: Vec<SmolStr>,
+    },
     /// A binding pattern that can fail (E3108, spec 6.3). `missing` holds examples of values that
     /// do not match. `ensure` tells whether the module can write an ensure statement instead
     /// (Experimental `ensure`, `[fn.ensure]`), which the help then names.
@@ -224,11 +229,16 @@ pub enum DiagnosticKind {
     ResultNotError { found: Ty },
     /// `Option.Missing` (`error`) in the E of a public declaration `decl` (W3203,
     /// Experimental `option-error-operators`, `[error.fails]`). A warning.
-    PublicAbsence { error: SmolStr, decl: SmolStr },
-    /// A label item of `with` (`with L`, `L by P`) whose provided effect the body never uses
-    /// (W4201, issue #255). `label` is the label written. Only when the body's R is fully known
-    /// (no sets with unknown contents).
-    UnusedLabelProvider { label: SmolStr },
+    ///
+    /// `returns` is false for a `dyn handler` and a `dyn handler` member, which return no value.
+    PublicAbsence {
+        error: SmolStr,
+        decl: SmolStr,
+        returns: bool,
+    },
+    /// An item `X by S` of a `with` whose X (`effect`) neither the body nor another item uses
+    /// (W4201, `[effect.label]`). Only when the body's R is fully known (no hidden set).
+    UnusedProvider { effect: SmolStr, is_label: bool },
     /// The capability's effect has no operation of that name (E4401, spec 8.2).
     UnknownOperation { effect: SmolStr, op: SmolStr },
     /// The body's R not contained in the R allowed by the declaration or context (E4301, spec
@@ -284,17 +294,15 @@ pub enum DiagnosticKind {
     /// A layer bound to a name in `with` (E4105, `[effect.with]`): it provides more than one
     /// effect.
     BoundLayer { layer: SmolStr },
-    /// A label item that makes no handler (`L by P` where P is an effect) bound to a name (E4105,
-    /// `[effect.with]`). `item` is the item as written without its name, `name` the name it is
-    /// bound to, and `effect` the effect it provides when it has no name.
-    BoundLabelItem {
-        item: SmolStr,
-        name: SmolStr,
-        effect: SmolStr,
-    },
     /// A handler member opened outside a `with` item and an init (E4106, `[effect.use]`,
     /// `[effect.handler]`).
-    MemberOutsideInit { member: SmolStr, effect: SmolStr },
+    /// `kind` is how the member is declared: only one declared with `handler` and parentheses is
+    /// opened in an init, and a static one is opened without parentheses (`[effect.dyn-handler]`).
+    MemberOutsideInit {
+        member: SmolStr,
+        effect: SmolStr,
+        kind: MemberKind,
+    },
     /// Two effects listed after the `:` of a handler or a handler member have an operation (or
     /// handler member) of the same name (E4012, `[effect.handler]`, `[effect.decl]`).
     SharedOperationName {
@@ -330,8 +338,11 @@ pub enum DiagnosticKind {
     DuplicateHandlerOp { op: SmolStr },
     /// A handler operation's parameter count differs from the effect's declaration (E3101,
     /// spec 8.4).
+    ///
+    /// Or that of the implementation of a `dyn handler` member (`member`).
     HandlerOpArgCount {
         op: SmolStr,
+        member: bool,
         expected: usize,
         found: usize,
     },
@@ -403,19 +414,17 @@ pub enum DiagnosticKind {
         base: SmolStr,
         reason: LabelBaseReason,
     },
-    /// An effect that is not a label written where one is needed (E4202, issue #255): listed in
-    /// `with` (`with Console`), or left of `by` (`Console by H`).
-    NotALabel { name: SmolStr, by: bool },
-    /// The provider plugged into a label provides another effect (E4203, issue #255).
-    /// `provided` is what `provider` provides.
-    LabelMismatch {
-        label: SmolStr,
-        base: SmolStr,
-        provider: SmolStr,
-        provided: SmolStr,
+    /// The source of an item `X by S` cannot serve X (E4203, `[effect.label]`). `effect` is X, and
+    /// `label_of` its underlying effect if it is a label. `source` is S as written, without
+    /// arguments.
+    SourceMismatch {
+        effect: SmolStr,
+        label_of: Option<SmolStr>,
+        source: SmolStr,
+        reason: SourceMismatchReason,
     },
-    /// The same label is given a provider twice in one `with` (E4204, issue #255).
-    LabelProvidedTwice { label: SmolStr },
+    /// Two items `X by S` for the same X in one `with` (E4204, `[effect.label]`).
+    ProvidedTwice { effect: SmolStr, is_label: bool },
     /// A handler or a handler member written for a label (E4003, `[effect.label]`,
     /// `[effect.decl]`). A label takes a handler of its base with `by`. `owner` is `Some` with the
     /// enclosing effect's name for a handler member declaration. `item` is how the right of `by`
@@ -481,6 +490,8 @@ pub enum DiagnosticKind {
     /// `suspend` contains a call that may suspend, and its R is not Immediate (E4303,
     /// `[effect.decl]`). Reported once per call.
     SuspendingMemberPart {
+        /// Whether it is a `dyn handler` member.
+        is_dyn: bool,
         member: SmolStr,
         effect: SmolStr,
         call: SuspendingCall,
@@ -491,6 +502,16 @@ pub enum DiagnosticKind {
     /// The implementation of an operation is written `suspend fn` (E4017, `[effect.handler]`):
     /// the form before 0.30. `takes_resume`: with a last parameter `resume`.
     SuspendImpl { op: SmolStr, takes_resume: bool },
+    /// `suspend` written on a top-level `dyn handler`, or with `member` on the implementation of a
+    /// `dyn handler` member (E4017, `[effect.dyn-handler]`).
+    SuspendDynHandler { handler: SmolStr, member: bool },
+    /// A provide position of the `dyn handler` that is neither `provide` nor of type Never (E4019,
+    /// `[effect.dyn-handler]`). `is_loop` is a loop expression.
+    MissingProvide { is_loop: bool },
+    /// Effects used by name in a body of a handler where only captured capabilities can be used
+    /// (E4301, `[effect.dyn-handler]`), or, with `deprecated`, are to be from the stabilization of
+    /// `dyn-handler` (W4003, `[effect.handler]`).
+    UsedByName(Box<UsedByName>),
     /// An effect set required to be `Immediate` contains an effect that may suspend, or a set not
     /// known to be Immediate (E4302, spec 9.5). `effects` lists the effects that may suspend
     /// (those with a suspend fn, or Async); `sets` names set type parameters without an
@@ -663,6 +684,17 @@ pub enum SuspendingCall {
     },
 }
 
+/// Why the source of an item `X by S` cannot serve X ([`DiagnosticKind::SourceMismatch`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SourceMismatchReason {
+    /// These effects are what the source provides.
+    Provides(SmolStr),
+    /// The source is a value of this type, not a capability.
+    Type(Ty),
+    /// The source is X itself.
+    Itself,
+}
+
 /// Why a label's base cannot be used (E4201).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LabelBaseReason {
@@ -705,6 +737,31 @@ pub enum InnerHandlerMismatch {
     },
     /// It implements another effect than the member declares.
     Effect { expected: SmolStr, found: SmolStr },
+    /// It is written in another form than the member is declared with (`[effect.dyn-handler]`).
+    Form { member: MemberKind },
+}
+
+/// See [`DiagnosticKind::UsedByName`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsedByName {
+    pub part: HandlerBodyPart,
+    pub effects: Vec<SmolStr>,
+    /// The top-level handler.
+    pub handler: SmolStr,
+    /// Whether the top-level handler is a `dyn handler`.
+    pub is_dyn: bool,
+    /// Whether the effect comes from a function that is called or a handler that is opened.
+    pub through: bool,
+    pub deprecated: bool,
+}
+
+/// A body of a handler, with the name of the operation or the handler member.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HandlerBodyPart {
+    Operation(SmolStr),
+    Init(SmolStr),
+    Setup(SmolStr),
+    Release(SmolStr),
 }
 
 /// Where the host effect Io in a body comes from, for the note of E4301 (`[effect.host-access]`).
@@ -797,7 +854,7 @@ impl DiagnosticKind {
                 | DiagnosticKind::NoErrorRaised
                 | DiagnosticKind::RejoinUnraised { .. }
                 | DiagnosticKind::PublicAbsence { .. }
-                | DiagnosticKind::UnusedLabelProvider { .. }
+                | DiagnosticKind::UnusedProvider { .. }
                 | DiagnosticKind::UnusedDerive { .. }
                 | DiagnosticKind::MainValueDiscarded { .. }
                 | DiagnosticKind::UnusedTypeParam { .. }
@@ -830,6 +887,15 @@ pub enum LeakFrom {
     Call(SmolStr),
     /// An operation, the init or the release of the handler whose `self` it is.
     Handler(SmolStr),
-    /// A function placed at a quantified function type, which receives the capability.
+    /// A function placed at a quantified function type, which receives the capability and returns
+    /// it, or fails with it.
     Quantified,
+    /// The same, when the capability goes into a type fixed outside the function: the function puts
+    /// it in a value outside, or the function is bound to a name outside, and its parameter has the
+    /// one type of that name.
+    QuantifiedKept,
+    /// The same, when the function neither returns the capability nor keeps it: it is bound to a
+    /// name and used elsewhere too, and its type is not generalized over the capability that it
+    /// takes (`[fn.block]`), so the other use has the capability in its R.
+    QuantifiedReuse,
 }

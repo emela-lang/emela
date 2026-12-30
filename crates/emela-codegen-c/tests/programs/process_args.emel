@@ -5,7 +5,8 @@ import Std.Process.{Args, Process}
 
 fn main() {
   with Process() {
-    a = use Args
-    (use Console).print_line("#{a.list()} #{a.get(0)} #{a.get(-1)}")
+    a <- Args
+    console <- Console
+    console.print_line("#{a.list()} #{a.get(0)} #{a.get(-1)}")
   }
 }

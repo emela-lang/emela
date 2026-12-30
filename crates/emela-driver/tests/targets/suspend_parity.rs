@@ -147,7 +147,10 @@ effect Wait {
 }
 
 handler Ignores: Wait {
-  fn wait() { (use Queue[Int]).take() escape { QueueClosed -> panic("closed") } }
+  fn wait() {
+    queue <- Queue[Int]
+    queue.take() escape { QueueClosed -> panic("closed") }
+  }
 }
 
 effect Name {
@@ -167,7 +170,8 @@ handler Res: Name {
 fn main() -> () uses { Async } {
   with Res() {
     with Queue[Int](capacity: 1), Ignores {
-      dbg("body #{(use Wait).wait()}")
+      wait <- Wait
+      dbg("body #{wait.wait()}")
     }
   }
   ()
@@ -191,7 +195,10 @@ effect Wait {
 }
 
 handler Ignores: Wait {
-  fn wait() { (use Queue[Int]).take() escape { QueueClosed -> panic("closed") } }
+  fn wait() {
+    queue <- Queue[Int]
+    queue.take() escape { QueueClosed -> panic("closed") }
+  }
 }
 
 effect Name {
@@ -203,7 +210,8 @@ handler Res: Name {
   fn name() { "res" }
   release {
     dbg("release res")
-    dbg("tick #{(use Tick).tick()}")
+    tick <- Tick
+    dbg("tick #{tick.tick()}")
   }
 }
 
@@ -211,7 +219,8 @@ fn main() -> () uses { Async } {
   with Ticks {
     with Res() {
       with Queue[Int](capacity: 1), Ignores {
-        dbg("body #{(use Wait).wait()}")
+        wait <- Wait
+        dbg("body #{wait.wait()}")
       }
     }
   }
@@ -229,7 +238,10 @@ effect Wait {
 }
 
 handler Ignores: Wait {
-  fn wait() { (use Queue[Int]).take() escape { QueueClosed -> panic("closed") } }
+  fn wait() {
+    queue <- Queue[Int]
+    queue.take() escape { QueueClosed -> panic("closed") }
+  }
 }
 
 effect Go {
@@ -240,7 +252,8 @@ handler Slow: Go {
   fn go() {
     with InnerRes() {
       dbg("impl body")
-      (use Wait).wait()
+      wait <- Wait
+      wait.wait()
       dbg("impl after wait")
       1
     }
@@ -265,7 +278,8 @@ handler InnerRes: Name {
 
 fn caller() -> Int uses { Go, Io } {
   with OuterRes() {
-    v = (use Go).go()
+    go <- Go
+    v = go.go()
     dbg("caller got #{v}")
     v
   }
@@ -334,7 +348,7 @@ fn main() {
   start = Instant.from_unix_milliseconds(Int64.from_int(0))
   (_, end) = State.run(start, || {
     with TestClock {
-      clock = use Clock
+      clock <- Clock
       dbg(Instant.to_unix_milliseconds(clock.now()))
       clock.sleep(250)
       dbg(Instant.to_unix_milliseconds(clock.now()))
@@ -346,7 +360,8 @@ fn main() {
   })
   dbg(Instant.to_unix_milliseconds(end))
   with SystemClock {
-    (use Clock).sleep(0)
+    clock2 <- Clock
+    clock2.sleep(0)
     dbg("real zero")
   }
 }
@@ -383,19 +398,22 @@ effect Ping { suspend fn ping() -> Int }
 
 handler Pinging: Ping {
   fn ping() {
-    (use Clock).sleep(5)
+    clock <- Clock
+    clock.sleep(5)
     1
   }
 }
 
 handler Retrying: Retry {
   fn go() {
-    clock = use Clock
-    clock.sleep(100)
-    clock.sleep(50)
-    List.map(List.range(0, 3), |i| clock.sleep(10))
-    n = (use Ping).ping()
-    n
+    with clock = Clock {
+      clock.sleep(100)
+      clock.sleep(50)
+      List.map(List.range(0, 3), |i| clock.sleep(10))
+      ping <- Ping
+      n = ping.ping()
+      n
+    }
   }
 }
 
@@ -404,7 +422,8 @@ fn main() {
   (_, end) = State.run(start, || {
     with TestClock {
       with Pinging, Retrying {
-        dbg("go #{(use Retry).go()}")
+        retry <- Retry
+        dbg("go #{retry.go()}")
       }
     }
   })
@@ -435,26 +454,30 @@ effect Ping { suspend fn ping() -> Int }
 
 handler Pinging: Ping {
   fn ping() {
-    (use Clock).sleep(10)
+    clock <- Clock
+    clock.sleep(10)
     1
   }
 }
 
 handler Retrying: Retry {
   fn go() {
-    clock = use Clock
-    clock.sleep(10)
-    clock.sleep(10)
-    List.map(List.range(0, 3), |i| clock.sleep(10))
-    n = (use Ping).ping()
-    n
+    with clock = Clock {
+      clock.sleep(10)
+      clock.sleep(10)
+      List.map(List.range(0, 3), |i| clock.sleep(10))
+      ping <- Ping
+      n = ping.ping()
+      n
+    }
   }
 }
 
 fn main() {
   with SystemClock {
     with Pinging, Retrying {
-      dbg("go #{(use Retry).go()}")
+      retry <- Retry
+      dbg("go #{retry.go()}")
     }
   }
 }
@@ -528,14 +551,16 @@ handler InnerRes: Tag {
 fn inner() -> Int {
   with InnerRes() {
     with Ignores {
-      (use Wait).wait()
+      wait <- Wait
+      wait.wait()
     }
   }
 }
 
 handler Going: Outer {
   fn go() {
-    (use Clock).sleep(100)
+    clock <- Clock
+    clock.sleep(100)
     dbg("woke")
     n = inner()
     n
@@ -548,7 +573,8 @@ fn main() {
     with TestClock {
       with MainRes() {
         with Going {
-          dbg("go #{(use Outer).go()}")
+          outer <- Outer
+          dbg("go #{outer.go()}")
         }
       }
     }
@@ -604,17 +630,21 @@ handler MainRes: Name {
 
 handler Dropping: Ping {
   fn ping() {
-    (use Clock).sleep(5)
+    clock <- Clock
+    clock.sleep(5)
     dbg("ping waits")
-    (use Queue[Int]).take() escape { QueueClosed -> panic("closed") }
+    queue <- Queue[Int]
+    queue.take() escape { QueueClosed -> panic("closed") }
   }
 }
 
 handler Retrying: Retry {
   fn go() {
-    (use Clock).sleep(100)
+    clock <- Clock
+    clock.sleep(100)
     dbg("go woke")
-    n = (use Ping).ping()
+    ping <- Ping
+    n = ping.ping()
     n
   }
 }
@@ -625,7 +655,8 @@ fn main() {
     with TestClock {
       with MainRes() {
         with Queue[Int](capacity: 1), Dropping, Retrying {
-          dbg("go #{(use Retry).go()}")
+          retry <- Retry
+          dbg("go #{retry.go()}")
         }
       }
     }
@@ -671,7 +702,8 @@ fn spin(n: Int) -> () uses { Tick } {
   if n == 0 {
     ()
   } else {
-    (use Tick).tick()
+    tick <- Tick
+    tick.tick()
     spin(n - 1)
   }
 }
@@ -682,7 +714,8 @@ effect Retry {
 
 handler Retrying: Retry {
   fn go() {
-    (use Clock).sleep(1)
+    clock <- Clock
+    clock.sleep(1)
     spin(1998)
     1
   }
@@ -694,10 +727,12 @@ fn main() -> () uses { Async } {
     with tasks = Tasks() {
       with TestClock {
         with Ticks, Retrying {
-          dbg("go #{(use Retry).go()}")
+          retry <- Retry
+          dbg("go #{retry.go()}")
           spin(2000)
           dbg("after resume")
-          (use Clock).sleep(10)
+          clock <- Clock
+          clock.sleep(10)
           dbg("after sleep")
           ()
         }
@@ -804,7 +839,8 @@ fn main() {
     with TestClock {
       v = with outer = Tasks() {
         t = outer.start(|| {
-          (use Clock).sleep(10)
+          clock <- Clock
+          clock.sleep(10)
           5
         })
         with tasks = Tasks() {
@@ -863,14 +899,15 @@ fn main() {
     with TestClock {
       v = with q = Queue(capacity: 1) {
         with tasks = Tasks() {
+          clock <- Clock
           h = tasks.start(|| {
             n = q.take() escape { QueueClosed -> panic("closed") }
             dbg("child got #{n}")
-            (use Clock).sleep(10)
+            clock.sleep(10)
             dbg("not reached")
             n
           })
-          (use Clock).sleep(10)
+          clock.sleep(10)
           q.try_offer(5)
           dbg("body returns")
           1
@@ -906,6 +943,84 @@ fn a_value_given_by_a_queue_is_not_lost_to_an_interruption(target: Target) {
     );
 }
 
+/// A call of the host that has completed returns first (`[task.interrupt]`): the group fails after the
+/// sleep has ended and before the task that slept goes on, so that task goes on, and unwinds where it
+/// next waits. The host has turns while the tasks that do nothing begin, and by then the time of the
+/// sleep is over.
+const COMPLETED_BEFORE_A_FAILURE: &str = r#"
+import Std.Clock.{Clock, SystemClock}
+import Std.Duration
+import Std.Exit.{Failure, Success, attempt}
+import Std.Instant.{Instant}
+import Std.Task.{Tasks}
+
+error Boom
+
+## Keeps the thread until `time`.
+fn spin(time: Instant) -> () uses { Clock } {
+  clock <- Clock
+  if clock.now() < time { spin(time) } else { () }
+}
+
+fn work() -> () fails Boom uses { Async, Clock, Io } {
+  clock <- Clock
+  with tasks = Tasks() {
+    tasks.start(|| {
+      clock.sleep(1)
+      dbg("slept")
+      clock.sleep(1)
+      dbg("not reached")
+    })
+    tasks.start(|| spin(Instant.add(clock.now(), Duration.milliseconds(Int64.from_int(20)))))
+    List.range(0, 5000).each(|_| {
+      tasks.start(|| ())
+      ()
+    })
+    tasks.start(|| {
+      dbg("fails")
+      fail Boom
+    })
+    clock.sleep(60000)
+  }
+}
+
+fn main() {
+  with SystemClock {
+    attempt(work) match {
+      Success(_) -> dbg("success")
+      Failure(_) -> dbg("failure")
+    }
+    ()
+  }
+}
+"#;
+
+on_targets!(
+    a_completed_host_call_is_not_lost_to_an_interruption,
+    js,
+    native,
+    wasm
+);
+
+fn a_completed_host_call_is_not_lost_to_an_interruption(target: Target) {
+    let Some(outcome) = run_if_available(
+        "completed-before-failure",
+        COMPLETED_BEFORE_A_FAILURE,
+        target,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        outcome,
+        (
+            0,
+            String::new(),
+            "\"fails\"\n\"slept\"\n\"failure\"\n".to_owned()
+        ),
+        "{target}"
+    );
+}
+
 /// Interrupting a task unwinds every implementation it is nested in, innermost first (spec
 /// 14.5): the inner implementation's sleep is abandoned with the outer one, so its continuation
 /// does not run after the scope ends.
@@ -925,7 +1040,8 @@ effect Outer {
 
 handler SlowInner: Inner {
   fn inner() {
-    (use Clock).sleep(100)
+    clock <- Clock
+    clock.sleep(100)
     dbg("inner ran")
     1
   }
@@ -933,8 +1049,10 @@ handler SlowInner: Inner {
 
 handler CallingOuter: Outer {
   fn outer() {
-    (use Clock).sleep(10)
-    n = (use Inner).inner()
+    clock <- Clock
+    clock.sleep(10)
+    inner <- Inner
+    n = inner.inner()
     dbg("outer after inner")
     n
   }
@@ -946,12 +1064,14 @@ fn main() -> () uses { Async } {
     with TestClock {
       with CallingOuter, SlowInner {
         with tasks = Tasks() {
+          clock <- Clock
           with stop = Tasks() {
-            stop.start(|| (use Outer).outer())
-            (use Clock).sleep(20)
-            (use Clock).sleep(30)
+            outer <- Outer
+            stop.start(|| outer.outer())
+            clock.sleep(20)
+            clock.sleep(30)
           }
-          (use Clock).sleep(200)
+          clock.sleep(200)
           dbg("child interrupted")
           ()
         }

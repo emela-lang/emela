@@ -95,6 +95,7 @@ fn eager_refs(program: &Program, expr: ExprId, out: &mut Vec<DefId>) {
         | ExprKind::Path(_)
         | ExprKind::Unit
         | ExprKind::Use { .. }
+        | ExprKind::Provide { .. }
         | ExprKind::Lambda { .. } => {}
         ExprKind::Interpolated(parts) => {
             for part in parts {

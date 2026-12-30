@@ -1,9 +1,9 @@
 //! Handlers (`[effect.handler]`): the functions a handler definition becomes.
 
-use emela_resolve::hir::{DefId, Item, Res};
+use emela_resolve::hir::{DefId, HandlerKind, Item, Res};
 use emela_types::{Row, Tag, Ty};
 
-use crate::ir::{EffectId, Expr, FnType, Lit, Local, TypeId};
+use crate::ir::{Callee, EffectId, Expr, FnType, Lit, Local, TypeId};
 
 use super::{Lowerer, is_stateful};
 
@@ -27,31 +27,12 @@ impl<'a> Lowerer<'a> {
             unreachable!("a handler definition");
         };
         let span = hir.defs[def].span;
-        // The effects in the order of `Ty::Cap`, which is the order of the operation tables of a
-        // handler of several effects (`[effect.handler]`).
-        let tags = match Ty::cap(
-            self.types.sigs.handler_effects(def).iter().cloned(),
-            Row::empty(),
-        ) {
-            Ty::Cap(tags, _) if !tags.is_empty() => tags,
-            _ => {
-                return (
-                    Vec::new(),
-                    TypeId::UNIT,
-                    self.unsupported_at("handler of an unknown effect", span),
-                );
-            }
-        };
-        let effect_ids: Vec<EffectId> = tags
-            .iter()
-            .map(|t| self.effect_id(&self.key_here(t)))
-            .collect();
-        let ret = match effect_ids.as_slice() {
-            [one] => self.module.handler(*one),
-            many => {
-                let elems = many.iter().map(|&e| self.module.handler(e)).collect();
-                self.module.tuple(elems)
-            }
+        let Some((tables, ret)) = self.handler_tables(def) else {
+            return (
+                Vec::new(),
+                TypeId::UNIT,
+                self.unsupported_at("handler of an unknown effect", span),
+            );
         };
         let takes_ev = self
             .types
@@ -79,23 +60,75 @@ impl<'a> Lowerer<'a> {
             params.push(ev);
             self.ev = Some(ev);
         }
-        self.self_cap = Some((
-            def,
-            stateful.then(|| params[0]),
-            self.ev.filter(|_| takes_ev),
-        ));
+        let value = Expr::Call {
+            callee: Callee::Direct {
+                f: self.fn_id(def, 0),
+                ty_args: Vec::new(),
+            },
+            args: params.iter().copied().map(Expr::Var).collect(),
+            fails: false,
+            suspends: false,
+        };
+        self.self_cap = Some((def, value));
+        let value = self.handler_value(def, &tables);
+        self.self_cap = None;
+        // Missing operations have already been reported by the type checker (E4001).
+        let value =
+            value.unwrap_or_else(|| self.unsupported_at("handler with missing operations", span));
+        (params, ret, value)
+    }
+
+    /// The effects of `def`, in the order of `Ty::Cap`, which is the order of the operation tables
+    /// of a handler of several effects (`[effect.handler]`), and the type of its value. `None` if
+    /// its effects are not known.
+    pub(super) fn handler_tables(&mut self, def: DefId) -> Option<(Vec<(Tag, EffectId)>, TypeId)> {
+        let effects = self.types.sigs.handler_effects(def).iter().cloned();
+        let tags = match Ty::cap(effects, Row::empty()) {
+            Ty::Cap(tags, _) if !tags.is_empty() => tags,
+            _ => return None,
+        };
+        let tables: Vec<(Tag, EffectId)> = tags
+            .into_iter()
+            .map(|t| {
+                let id = self.effect_id(&self.key_here(&t));
+                (t, id)
+            })
+            .collect();
+        let ret = match tables.as_slice() {
+            [(_, one)] => self.module.handler(*one),
+            many => {
+                let elems = many.iter().map(|(_, e)| self.module.handler(*e)).collect();
+                self.module.tuple(elems)
+            }
+        };
+        Some((tables, ret))
+    }
+
+    /// The handler value of `def`, whose effects are `effects` ([`Self::handler_tables`]): the
+    /// operations and members as lambdas over the locals in scope. `None` if one is missing.
+    pub(super) fn handler_value(
+        &mut self,
+        def: DefId,
+        effects: &[(Tag, EffectId)],
+    ) -> Option<Expr> {
+        let hir = self.hir;
+        let Some(Item::Handler(h)) = hir.item(def) else {
+            unreachable!("a handler definition");
+        };
         // One table per effect; an operation goes into the table of the effect that declares it.
-        let mut tables: Vec<Vec<Option<Expr>>> = effect_ids
+        let mut tables: Vec<Vec<Option<Expr>>> = effects
             .iter()
-            .map(|&e| vec![None; self.module.effects[e].ops.len()])
+            .map(|(_, e)| vec![None; self.module.effects[*e].ops.len()])
             .collect();
         let table_of = |o: DefId| {
             let parent = hir.defs[o].parent?;
-            tags.iter().position(|t| t.def == parent)
+            effects.iter().position(|(t, _)| t.def == parent)
         };
         for op in &h.ops {
             let place = match op.op {
-                Res::Def(o) => table_of(o).and_then(|k| Some((k, self.op_index(tags[k].def, o)?))),
+                Res::Def(o) => {
+                    table_of(o).and_then(|k| Some((k, self.op_index(effects[k].0.def, o)?)))
+                }
                 _ => None,
             };
             let (Some((k, index)), Some(body)) = (place, op.body) else {
@@ -149,38 +182,34 @@ impl<'a> Lowerer<'a> {
             let Some(k) = table_of(member) else {
                 continue;
             };
-            let Some(index) = self.member_index(tags[k].def, member) else {
-                continue;
-            };
-            let op = self.module.effects[effect_ids[k]].ops[index].clone();
-            tables[k][index] = Some(self.member_impl(inner, &op));
+            for (index, op) in self.member_ops(&effects[k].0, effects[k].1, member) {
+                tables[k][index] = Some(self.member_impl(inner, &op));
+            }
         }
         if tables.iter().flatten().any(Option::is_none) {
-            // Missing operations have already been reported by the type checker (E4001).
-            return (
-                params,
-                ret,
-                self.unsupported_at("handler with missing operations", span),
-            );
+            return None;
         }
-        self.self_cap = None;
-        let name = hir.defs[def].name.to_string();
+        let name = match h.kind {
+            // The handler that a `provide` makes is that of the `dyn handler` around it.
+            HandlerKind::Provide => hir.defs[def].parent.unwrap_or(def),
+            _ => def,
+        };
+        let name = hir.defs[name].name.to_string();
         let mut values: Vec<Expr> = tables
             .into_iter()
-            .zip(&effect_ids)
-            .map(|(ops, &effect)| Expr::Handler {
+            .zip(effects)
+            .map(|(ops, &(_, effect))| Expr::Handler {
                 name: name.clone(),
                 effect,
-                ops: ops.into_iter().map(Option::unwrap).collect(),
+                ops: ops.into_iter().flatten().collect(),
             })
             .collect();
         // A handler of several effects returns the tuple of its tables, which share `self`.
-        let value = if values.len() == 1 {
+        Some(if values.len() == 1 {
             values.pop().expect("one table")
         } else {
             Expr::Tuple(values)
-        };
-        (params, ret, value)
+        })
     }
 
     /// Lowers the bodies of a stateful handler's init and release functions.
@@ -244,7 +273,16 @@ impl<'a> Lowerer<'a> {
             self.module.locals[state].ty = state_ty;
             let mut params = vec![state];
             params.extend(ev_param(self));
-            self.self_cap = Some((def, Some(state), self.ev));
+            let value = Expr::Call {
+                callee: Callee::Direct {
+                    f: self.fn_id(def, 0),
+                    ty_args: Vec::new(),
+                },
+                args: params.iter().copied().map(Expr::Var).collect(),
+                fails: false,
+                suspends: false,
+            };
+            self.self_cap = Some((def, value));
             // The release block's value is discarded (spec 8.4), but the function returns it as is.
             let ret = self.ty(self.expr_ty(body));
             let body = self.expr(body);

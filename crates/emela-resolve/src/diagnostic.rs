@@ -104,6 +104,23 @@ pub enum DiagnosticKind {
         expected: Expected,
         suggestion: Option<SmolStr>,
     },
+    /// A value that is not defined, written in an item of a `with` that binds a name `name`
+    /// (`with log = H, Audit by log`, E2101): the items are evaluated outside the `with`
+    /// (`[effect.with]`).
+    ItemNameInItems { name: SmolStr },
+    /// An effect or a label written as an item of a `with` on its own (E2106, `[effect.label]`).
+    /// `found` is its kind for the message.
+    EffectAsItem {
+        name: SmolStr,
+        found: &'static str,
+        help: EffectItemHelp,
+    },
+    /// The X of an item `X by S` is a host effect, a host kind or External, which only the host
+    /// provides (E2106, `[effect.label]`). `found` is its kind for the message.
+    HostEffectProvided { name: SmolStr, found: &'static str },
+    /// A label written in a capability type (`use AuditLog`, E2106, `[effect.label]`). `base` is
+    /// its underlying effect as written in its declaration.
+    LabelAsCapability { name: SmolStr, base: SmolStr },
     /// A module, trait or effect has no item with that name (E2102). Used for import lists,
     /// `Module.f`, `Trait.f`, handler operations and impl functions.
     UndefinedMember {
@@ -168,14 +185,19 @@ pub enum DiagnosticKind {
     Ambiguous { name: SmolStr },
     /// `self` or `Self` where it cannot be used (E2108).
     SelfOutside { self_type: bool },
+    /// `provide` outside a provide position of a `dyn handler` (E4018, `[effect.dyn-handler]`).
+    MisplacedProvide,
+    /// A `release` after the first of a `provide` (E4020, `[effect.dyn-handler]`).
+    SecondRelease,
+    /// The name of a `dyn handler` as an expression (E4106, `[effect.dyn-handler]`).
+    DynHandlerValue { handler: SmolStr },
     /// `Self` as an expression outside a handler (E2108, `[grammar.expr]`). Inside a handler it
     /// names the handler's constructor, and outside its init that is E4005.
     SelfValueOutside,
-    /// `use E` written as an expression, which is deprecated (W4401, `[effect.use]`). `rewrite`
-    /// is what replaces it.
-    DeprecatedUse {
+    /// `use E` written as an expression (E4410, `[effect.use]`). `rewrite` is what replaces it.
+    UseExpression {
         effect: SmolStr,
-        rewrite: DeprecatedRewrite,
+        rewrite: UseRewrite,
     },
     /// A name of the bundled std that was renamed, used by its old name (E2115).
     Renamed { old: SmolStr, new: SmolStr },
@@ -193,24 +215,20 @@ pub enum DiagnosticKind {
     /// `Self` as the target of a record update `Self(f: e, ..r)` (E2111, `[grammar.expr]`).
     SelfUpdate,
     /// The name of a handler written for its value inside its own init, as a constructor or a
-    /// record update (`[effect.handler]`): W4001 when `deprecated`, E4014 for an inner handler.
-    /// `update` is the `Self(...)` that a record update is rewritten to, with every field.
+    /// record update (E4014, `[effect.handler]`). `update` is the `Self(...)` that a
+    /// record update is rewritten to, with every field.
     HandlerNameAsValue {
         handler: SmolStr,
-        deprecated: bool,
         update: Option<String>,
     },
-    /// A constructor pattern that names a handler (`[effect.handler]`): W4002 when
-    /// `deprecated`, E4015 for an inner handler or a handler without a constructor. `field` is
-    /// the field the help reads with `.`.
-    HandlerNamePattern {
-        handler: SmolStr,
-        deprecated: bool,
-        field: SmolStr,
-    },
+    /// A constructor pattern that names a handler (E4015, `[effect.handler]`). `field` is the
+    /// field the help reads with `.`.
+    HandlerNamePattern { handler: SmolStr, field: SmolStr },
     /// An effect name in a type position (E2110, spec 8.2). The type of a capability of the effect
     /// is written `use E`, which the help suggests.
-    EffectAsType { name: SmolStr },
+    /// `capability` is what to write after `use`: the effect, or the underlying effect of a
+    /// label.
+    EffectAsType { name: SmolStr, capability: SmolStr },
     /// The same name bound twice in one pattern or parameter list (E2109).
     DuplicateBinding {
         name: SmolStr,
@@ -267,16 +285,16 @@ pub enum Expected {
     Effect,
     /// The contents of a layer.
     HandlerOrLayer,
-    /// `with X`: a handler, a layer, or a label. Any effect fits here: whether it is a label is
-    /// left to type checking (E4202).
+    /// `with X`: a handler or a layer, or a handler member, which is not named in the message. An
+    /// effect or a label has a help of its own ([`DiagnosticKind::EffectAsItem`]).
     WithItem,
     /// `with x = X`: a handler, a layer (E4105, left to type checking), an effect or a label, which
     /// binds the capability that provides it by name (`[effect.with]`), or a handler member, which
     /// is not named in the message, as for `WithItem`.
     BoundItem,
-    /// The left of `by` in `with L by P`.
-    Label,
-    /// The right of `by` in `with L by P`: a handler, an effect, or a handler member
+    /// The X of an item `X by S`.
+    Provided,
+    /// The source S of an item `X by S`: a handler, an effect, or a handler member
     /// (`[effect.label]`). A handler member is not named in the message, as for `WithItem`.
     HandlerOrEffect,
     /// `fail e`, escape arms, the `fails` clause.
@@ -297,9 +315,9 @@ impl Expected {
             Expected::ModuleOrTrait => "module or trait",
             Expected::Effect => "effect",
             Expected::HandlerOrLayer => "handler or layer",
-            Expected::WithItem => "handler, layer or label",
+            Expected::WithItem => "handler or layer",
             Expected::BoundItem => "handler, effect or label",
-            Expected::Label => "label",
+            Expected::Provided => "an effect or a label",
             Expected::HandlerOrEffect => "handler or effect",
             Expected::Error => "error",
             Expected::Trait => "trait",
@@ -308,10 +326,22 @@ impl Expected {
     }
 }
 
-/// What replaces a deprecated `use E` ([`DiagnosticKind::DeprecatedUse`]).
+/// What to write for an effect or a label listed on its own ([`DiagnosticKind::EffectAsItem`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DeprecatedRewrite {
-    /// `(use E).op(...)`: `alias <- E` before the statement, and `alias.op(...)` in place.
+pub enum EffectItemHelp {
+    /// An effect: a handler of it, or an item that provides it.
+    Handler,
+    /// A label of this effect, as written in its declaration: an item in which it is the source.
+    Label(SmolStr),
+    /// Only the host provides it.
+    Host,
+}
+
+/// What replaces a `use E` written as an expression ([`DiagnosticKind::UseExpression`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UseRewrite {
+    /// `(use E).op(...)` and `use E.op(...)`: `alias <- E` before the statement, and
+    /// `alias.op(...)` in place.
     InPlace { alias: SmolStr, op: SmolStr },
     /// `x = use E`, where x is only a receiver: `x <- E`.
     Binding { alias: SmolStr },
@@ -327,17 +357,7 @@ impl DiagnosticKind {
     pub fn is_warning(&self) -> bool {
         matches!(
             self,
-            DiagnosticKind::ShadowedByTypeParam { .. }
-                | DiagnosticKind::ShadowsPrelude { .. }
-                | DiagnosticKind::DeprecatedUse { .. }
-                | DiagnosticKind::HandlerNameAsValue {
-                    deprecated: true,
-                    ..
-                }
-                | DiagnosticKind::HandlerNamePattern {
-                    deprecated: true,
-                    ..
-                }
+            DiagnosticKind::ShadowedByTypeParam { .. } | DiagnosticKind::ShadowsPrelude { .. }
         )
     }
 }
@@ -410,6 +430,20 @@ impl fmt::Display for DiagnosticKind {
                 write!(f, "undefined {} `{name}`", expected.describe())?;
                 suggest(f, suggestion)
             }
+            DiagnosticKind::ItemNameInItems { name } => write!(f, "undefined value `{name}`"),
+            DiagnosticKind::EffectAsItem { name, found, .. } => write!(
+                f,
+                "expected {}, found {found} `{name}`",
+                Expected::WithItem.describe()
+            ),
+            DiagnosticKind::HostEffectProvided { name, found } => write!(
+                f,
+                "expected {}, found {found} `{name}`",
+                Expected::Provided.describe()
+            ),
+            DiagnosticKind::LabelAsCapability { name, .. } => {
+                write!(f, "expected an effect, found label `{name}`")
+            }
             DiagnosticKind::UndefinedMember {
                 name,
                 owner,
@@ -461,28 +495,23 @@ impl fmt::Display for DiagnosticKind {
             DiagnosticKind::SelfOutside { self_type: true } => {
                 f.write_str("`Self` can only be used in traits and impls")
             }
+            DiagnosticKind::MisplacedProvide => f.write_str(MISPLACED_PROVIDE),
+            DiagnosticKind::DynHandlerValue { handler } => {
+                write!(f, "`dyn handler` `{handler}` can only be opened in `with`")
+            }
+            DiagnosticKind::SecondRelease => f.write_str(SECOND_RELEASE),
             DiagnosticKind::SelfValueOutside => {
                 f.write_str("`Self` can only be used as a value in the `init` of a handler")
             }
             DiagnosticKind::SelfUpdate => f.write_str("cannot update `Self` with `..`"),
-            DiagnosticKind::HandlerNameAsValue {
-                handler,
-                deprecated: true,
-                ..
-            } => write!(f, "constructing `{handler}` by its name is deprecated"),
             DiagnosticKind::HandlerNameAsValue { handler, .. } => {
                 write!(f, "the value of `{handler}` is made with `Self`")
             }
-            DiagnosticKind::HandlerNamePattern {
-                handler,
-                deprecated: true,
-                ..
-            } => write!(f, "matching `{handler}` by its name is deprecated"),
             DiagnosticKind::HandlerNamePattern { handler, .. } => {
                 write!(f, "handler `{handler}` cannot be matched by its name")
             }
-            DiagnosticKind::DeprecatedUse { effect, .. } => {
-                write!(f, "`use {effect}` as an expression is deprecated")
+            DiagnosticKind::UseExpression { effect, .. } => {
+                write!(f, "`use {effect}` cannot be written as an expression")
             }
             DiagnosticKind::Renamed { old, new } => write!(f, "`{old}` was renamed `{new}`"),
             DiagnosticKind::EffectAliasAsValue { name, .. } => write!(
@@ -493,7 +522,7 @@ impl fmt::Display for DiagnosticKind {
                 f,
                 "handler member `{member}` cannot be opened through effect alias `{alias}`"
             ),
-            DiagnosticKind::EffectAsType { name } => {
+            DiagnosticKind::EffectAsType { name, .. } => {
                 write!(f, "effect `{name}` cannot be used as a type")
             }
             DiagnosticKind::DuplicateBinding { name, .. } => {
@@ -545,6 +574,13 @@ impl fmt::Display for DiagnosticKind {
         }
     }
 }
+
+/// The message of [`DiagnosticKind::MisplacedProvide`].
+pub const MISPLACED_PROVIDE: &str =
+    "`provide` cannot be written here: it must be in a provide position of a `dyn handler`";
+
+/// The message of [`DiagnosticKind::SecondRelease`].
+pub const SECOND_RELEASE: &str = "`release` is written more than once in `provide`";
 
 #[cfg(test)]
 mod tests {

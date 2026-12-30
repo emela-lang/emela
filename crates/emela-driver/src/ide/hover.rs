@@ -34,7 +34,7 @@ pub struct HoverInfo {
 ///   (shows whether Async remains).
 /// - A layer name: `layer L { handlers in initialization order }`, plus `uses { R }` for dependencies
 ///   unmet inside the layer.
-/// - A label name: its declaration, `effect Debug of Log default`.
+/// - A label name: its declaration, `effect Debug of Log`.
 /// - A name that refers to a definition, wherever it is written (an import, a pattern, an item of
 ///   a `with`): as the name of that definition.
 /// - A local, or a reference to one: likewise `name: type`.
@@ -51,6 +51,18 @@ pub(crate) fn hover(
     file: FileId,
     offset: TextSize,
 ) -> Option<HoverInfo> {
+    // An attribute name in markup: the parameter it passes.
+    if let Some(tag) = crate::ide::markup::start_tag(program, analysis, file, offset)
+        && let Some((name, range)) = tag.name
+    {
+        let (_, ty) = crate::ide::markup::params(program, tag.callee)
+            .into_iter()
+            .find(|(label, _)| *label == name)?;
+        return Some(HoverInfo {
+            range,
+            contents: code(&format!("{name}: {ty}")),
+        });
+    }
     let mut info = hover_type(program, analysis, file, offset);
     let module = analysis.files.iter().find(|(_, f)| **f == file)?.0;
     let hir = &program.hir;
@@ -553,8 +565,10 @@ fn declared_at(
     offset: TextSize,
 ) -> Option<(DefId, TextRange)> {
     program.hir.defs.iter().find_map(|(def, data)| {
-        // An impl's span covers the whole block, not a definition name.
-        let span = data.span.filter(|_| data.kind != DefKind::Impl)?;
+        // An impl's span covers the whole block, and that of a `provide` its word; neither is the
+        // name of a definition.
+        let named = data.kind != DefKind::Impl && !program.hir.is_provide(def);
+        let span = data.span.filter(|_| named)?;
         (span.module == module && span.range.contains(offset)).then_some((def, span.range))
     })
 }
@@ -631,6 +645,9 @@ fn definition_text(program: &TypedProgram, def: DefId) -> Option<String> {
 /// A handler with type parameters is `handler Memory[S](value: S): State[S]`, or with the type
 /// arguments of an item substituted, `handler Memory[Int](value: Int): State[Int]`
 /// (`[lsp.hover]`). `item` is these type arguments and the names of the type parameters in them.
+///
+/// A `dyn handler` is `dyn handler H[A](params) -> E fails Err`, with the E of its setup, written
+/// or inferred.
 pub(crate) fn handler_text(
     program: &TypedProgram,
     def: DefId,
@@ -722,7 +739,8 @@ pub(crate) fn handler_text(
         format!("({})", params.join(", "))
     };
 
-    let mut text = format!("handler {}", hir.defs[def].name);
+    let dynamic = if handler.is_dyn() { "dyn " } else { "" };
+    let mut text = format!("{dynamic}handler {}", hir.defs[def].name);
     if !own.is_empty() {
         let shown: Vec<String> = match item {
             Some(_) => args
@@ -760,17 +778,22 @@ pub(crate) fn handler_text(
             })
         })
         .collect();
-    if !effects.is_empty() {
+    // The parameters of init, which a `with` passes arguments to (`[effect.handler]`).
+    let mut init_params = init.map(|p| params(&p.labels, &p.tys, &in_init));
+    if handler.is_dyn() {
+        let params = init_params.take().unwrap_or_else(|| "()".to_owned());
+        text.push_str(&format!("{params} -> {}", effects.join(" + ")));
+    } else if !effects.is_empty() {
         text.push_str(&format!(": {}", effects.join(" + ")));
     }
-    // The parameters of init, which a `with` passes arguments to (`[effect.handler]`).
-    let init_params = init.map(|p| params(&p.labels, &p.tys, &in_init));
     let fails = types
         .handler_fails
         .get(def)
         .filter(|f| !f.is_empty())
         .map(|f| format!(" fails {}", in_init_row(f).display_with(cons, &names)));
-    if init_params.is_some() || fails.is_some() {
+    if handler.is_dyn() {
+        text.push_str(&fails.unwrap_or_default());
+    } else if init_params.is_some() || fails.is_some() {
         text.push_str(&format!(
             "\ninit{}{}",
             init_params.unwrap_or_default(),
@@ -1180,9 +1203,8 @@ pub(crate) fn layer_text(program: &TypedProgram, def: DefId) -> Option<String> {
     Some(text)
 }
 
-/// The declaration of a label as written: `effect Debug of Log default` (issue #255). Whether
-/// it falls back to its base is read from the declaration; types keep showing the label itself.
-/// `None` if `def` is not a label.
+/// The declaration of a label as written: `effect Debug of Log` (`[lsp.hover]`). Types keep showing the
+/// label itself. `None` if `def` is not a label.
 pub(crate) fn label_text(program: &TypedProgram, def: DefId) -> Option<String> {
     let hir = &program.hir;
     let Some(Item::Effect(effect)) = hir.item(def) else {
@@ -1197,8 +1219,25 @@ pub(crate) fn label_text(program: &TypedProgram, def: DefId) -> Option<String> {
         (None, Res::Def(base)) => hir.defs[base].name.to_string(),
         (None, _) => "?".to_owned(),
     };
-    let default = if label.default { " default" } else { "" };
-    Some(format!("effect {} of {base}{default}", hir.defs[def].name))
+    Some(format!("effect {} of {base}", hir.defs[def].name))
+}
+
+/// The last top-level declaration starting at or before `offset`. The resolver records
+/// module items in source order, with a name span (the whole item for an impl).
+/// The caller checks the exact name or body, since the offset can be between items.
+pub(super) fn preceding_item(
+    program: &TypedProgram,
+    module: emela_resolve::ModuleId,
+    offset: TextSize,
+) -> Option<DefId> {
+    let hir = &program.hir;
+    let items = &hir.modules.get(module)?.items;
+    let end = items.partition_point(|&def| {
+        hir.defs[def]
+            .span
+            .is_some_and(|span| span.range.start() <= offset)
+    });
+    items[..end].last().copied()
 }
 
 /// The definition whose body contains `offset`: a top-level fn or const, a default function of a
@@ -1209,18 +1248,24 @@ pub(crate) fn enclosing_def(
     offset: TextSize,
 ) -> Option<DefId> {
     let hir = &program.hir;
-    hir.defs.iter().map(|(def, _)| def).find(|&def| {
-        let body = match hir.item(def) {
-            Some(Item::Fn(item) | Item::TraitFn(item)) => item.body,
-            Some(Item::Const(item)) => Some(item.value),
-            Some(_) => None,
-            None => hir.impl_fn(def).and_then(|(_, f)| f.body),
-        };
-        body.is_some_and(|body| {
-            let span = hir.exprs[body].span;
-            span.module == module && span.range.contains(offset)
-        })
-    })
+    let contains = |body: emela_resolve::hir::ExprId| {
+        let span = hir.exprs[body].span;
+        span.module == module && span.range.contains(offset)
+    };
+    let def = preceding_item(program, module, offset)?;
+    match hir.item(def)? {
+        Item::Fn(item) => item.body.filter(|&body| contains(body)).map(|_| def),
+        Item::Const(item) => contains(item.value).then_some(def),
+        Item::Trait(tr) => tr.fns.iter().copied().find(|&f| {
+            matches!(hir.item(f), Some(Item::TraitFn(item)) if item.body.is_some_and(contains))
+        }),
+        Item::Impl(imp) => imp
+            .fns
+            .iter()
+            .find(|f| f.body.is_some_and(contains))
+            .map(|f| f.def),
+        _ => None,
+    }
 }
 
 /// The marker placed before the type of a suspend fn (effect operations and

@@ -174,6 +174,9 @@ fn 式() {
             "scores\n  |> List.filter(is_valid)\n  |> List.fold(init: 0, f: add)",
             "use Logger",
             "(use Clock).sleep(1000)",
+            "use Clock.sleep(1)",
+            "use State[Int].get()",
+            "use Logger(1)",
             "users.find(id) |> Option.or_fail(NotFound(id:))",
             "log.info(\"hello #{user.name}\")",
             "assert x == 1",
@@ -198,7 +201,6 @@ fn 式のエラー() {
         &[
             "a < b < c",
             "f(x: 1, 2)",
-            "use Clock.sleep(1)",
             "[..a]",
             "[x, ..a, ..b]",
             "f(1, ",

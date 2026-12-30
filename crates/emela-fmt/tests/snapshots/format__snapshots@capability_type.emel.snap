@@ -19,6 +19,6 @@ handler PostgresUsers(db: use Db): Users {
 
 fn each(dbs: List[use Db]) {
   run = |db: use Db| db.query("x")
-  x: use Db = use Db
+  x: use Db = pick(db)
   ()
 }

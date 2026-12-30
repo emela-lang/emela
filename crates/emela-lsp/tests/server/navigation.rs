@@ -643,7 +643,7 @@ fn rename_across_files() {
 /// the handler keeps `Self`, and `Self` itself cannot be renamed.
 #[test]
 fn self_in_init_refers_to_the_handler() {
-    let src = "effect Log {\n  fn log(msg: String) -> ()\n}\n\nhandler Tagged(tag: String): Log {\n  init { Self(tag: \"a\") }\n  fn log(msg) { () }\n}\n\nfn main() {\n  with Tagged() { (use Log).log(\"x\") }\n}\n";
+    let src = "effect Log {\n  fn log(msg: String) -> ()\n}\n\nhandler Tagged(tag: String): Log {\n  init { Self(tag: \"a\") }\n  fn log(msg) { () }\n}\n\nfn main() {\n  log <- Log\n  with Tagged() { log.log(\"x\") }\n}\n";
     let path = "/tmp/main.emel";
     let mut client = Client::initialize(&[(path, src)], None, Typecheck::default);
     assert_eq!(
@@ -655,7 +655,7 @@ fn self_in_init_refers_to_the_handler() {
         client.rename(path, 4, 9, "Labelled"),
         Ok(vec![
             edit((4, 8), (4, 14), "Labelled"),
-            edit((10, 7), (10, 13), "Labelled"),
+            edit((11, 7), (11, 13), "Labelled"),
         ])
     );
     assert_eq!(client.prepare_rename(path, 5, 9), None);
@@ -678,13 +678,13 @@ fn rename_keeps_punned_labels() {
         client.rename(path, 4, 8, "key"),
         Ok(vec![
             edit((4, 8), (4, 10), "key"),
-            edit((5, 16), (5, 18), "id: key")
+            edit((5, 19), (5, 19), " key")
         ])
     );
     assert_eq!(
         client.rename(path, 10, 20, "who"),
         Ok(vec![
-            edit((10, 9), (10, 13), "name: who"),
+            edit((10, 14), (10, 14), " who"),
             edit((10, 19), (10, 23), "who")
         ])
     );

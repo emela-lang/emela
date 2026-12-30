@@ -129,9 +129,6 @@ struct Sig {
 /// What a defined function's body does, as far as the structural check needs to know.
 #[derive(Default)]
 struct Body {
-    /// The body is the single `unreachable` instruction: the runtime emitted a stub for a
-    /// function that no reachable code calls.
-    stub: bool,
     /// The body copies memory, as an inline box does.
     has_copy: bool,
     /// The functions the body calls.
@@ -214,14 +211,8 @@ fn calls(bytes: &[u8]) -> Calls {
                     .expect("the body parses")
                     .into_iter();
                 let mut parsed = Body::default();
-                let mut operators = 0usize;
-                let mut first_unreachable = false;
                 for op in ops {
                     let op = op.expect("the operator parses");
-                    if operators == 0 {
-                        first_unreachable = matches!(op, Operator::Unreachable);
-                    }
-                    operators += 1;
                     match op {
                         Operator::Call { function_index } => {
                             let i = function_index as usize;
@@ -235,10 +226,6 @@ fn calls(bytes: &[u8]) -> Calls {
                         _ => {}
                     }
                 }
-                parsed.stub = first_unreachable
-                    && operators <= 2
-                    && parsed.callees.is_empty()
-                    && !parsed.has_copy;
                 bodies.push(parsed);
             }
             _ => {}
@@ -322,47 +309,20 @@ fn inline_reads_agree_with_the_boxed_reads() {
 fn inline_reads_do_not_call_the_boxing_helpers() {
     let off = calls(&build("reads-calls-off", READS, true, false, true));
     let on = calls(&build("reads-calls-on", READS, true, true, true));
-    assert_eq!(
-        off.sigs, on.sigs,
-        "both forms must keep the same function index space"
-    );
-
-    // The boxing read helpers are the functions of the element-read shapes that allocate a box,
-    // copy the element into it and are no longer called with both options on. `array_get_or_agg`
-    // is `(a, index, d, elem_desc) -> box` and `array_load_unchecked_agg` is
-    // `(a, index, elem_desc) -> box`; each calls `alloc` and `memory.copy`.
-    let mut helpers = 0;
-    for i in 0..off.sigs.len() {
-        let sig = &off.sigs[i];
-        let read_shape = matches!(sig.params.len(), 3 | 4)
-            && sig.params.iter().all(|&ty| ty == ValType::I32)
-            && sig.results == [ValType::I32];
-        if !read_shape {
-            continue;
-        }
-        let (Some(before), Some(after)) = (&off.bodies[i], &on.bodies[i]) else {
-            continue;
-        };
-        if !before.has_copy
-            || !before
-                .callees
-                .iter()
-                .any(|&c| is_alloc_sig(&off.sigs[c as usize]))
-            || off.counts[i] == 0
-            || !after.stub
-        {
-            continue;
-        }
+    // `array_get_or_agg` is `(a, index, d, elem_desc) -> box` and `array_load_unchecked_agg` is
+    // `(a, index, elem_desc) -> box`.
+    for (arity, helper) in [(4, "array_get_or_agg"), (3, "array_load_unchecked_agg")] {
         assert_eq!(
-            on.counts[i], 0,
-            "an inline read must not call the boxing helper at function {i}"
+            called_boxing_reads(&off, arity),
+            1,
+            "the boxed form calls `{helper}`"
         );
-        helpers += 1;
+        assert_eq!(
+            called_boxing_reads(&on, arity),
+            0,
+            "an inline read must not call `{helper}`"
+        );
     }
-    assert!(
-        helpers >= 2,
-        "the boxed `ArrayGetOr` and `ArrayLoadUnchecked` helpers must disappear"
-    );
 
     // `ArrayGetOr` is the only four-`i32` read helper in this program, so its call count alone is
     // decisive; no box is allocated on the inline path.

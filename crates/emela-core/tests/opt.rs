@@ -468,7 +468,8 @@ handler Ignore: Log {
 }
 
 fn logging(x: Int) -> Int uses { Log } {
-  (use Log).log(\"at #{x}\")
+  log <- Log
+  log.log(\"at #{x}\")
   x
 }
 
@@ -999,4 +1000,21 @@ fn main() {
             .all(|l| l.matches(", ").count() == 1),
         "every recur passes the two loop variables only: {search}"
     );
+}
+
+/// [dyn.order] The sole read is in the second argument. A scalar division before it is
+/// inert only with a known nonzero divisor. Moving the map past a defect loses its output.
+#[test]
+fn forwarding_stops_at_a_possible_integer_defect() {
+    for (first, forwarded) in [("n / 2", 1), ("n / n", 0), ("n % n", 0)] {
+        let src = format!(
+            "fn test(n: Int) -> (Int, List[Int]) {{
+  xs = List.map([1, 2], |i| dbg(i))
+  ({first}, xs)
+}}
+fn main() {{ dbg(test(0)) }}"
+        );
+        let (_, stats) = lower_files_with_stats(&[("main.emel", &src)], true);
+        assert_eq!(stats.forward, forwarded, "{first}: {stats:?}");
+    }
 }

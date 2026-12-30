@@ -1,0 +1,112 @@
+# A string of two or more pieces whose first piece dies there takes that piece over, and grows it in
+# place when nothing else holds it. The value is the one a copy gives, whatever else holds the
+# first piece and wherever its bytes come from.
+
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+pure fn print(s: String) -> ()
+
+@external(js, "./sleep.mjs", "sleep")
+@external(c, "./sleep.c", "emela_test_sleep")
+suspend fn sleep(ms: Int) -> Int
+
+effect Nap {
+  suspend fn nap(ms: Int) -> Int
+}
+
+handler Naps: Nap {
+  fn nap(ms) { sleep(ms) }
+}
+
+# `n`, unknown to the compiler: it does not evaluate a wait, and a wait on some targets is known to
+# give its argument.
+fn unknown(n: Int) -> Int uses { Nap } {
+  nap <- Nap
+  if n == 0 { 0 } else { nap.nap(0) + 1 + unknown(n - 1) }
+}
+
+fn repeat(s: String, n: Int) -> String {
+  String.join(List.map(List.range(0, n), |_| s), "")
+}
+
+fn append(acc: String, piece: String, n: Int) -> String {
+  if n <= 0 { acc } else { append(String.append(acc, piece), piece, n - 1) }
+}
+
+fn interpolate(acc: String, piece: String, n: Int) -> String {
+  if n <= 0 { acc } else { interpolate("#{acc},#{piece}", piece, n - 1) }
+}
+
+# The piece dies before the accumulator does.
+fn count_down(n: Int, piece: String, acc: String) -> String {
+  if n <= 0 {
+    "#{acc}#{piece}"
+  } else {
+    count_down(n - 1, Int.to_string(n % 10), "#{acc}#{piece}é")
+  }
+}
+
+fn waiting(acc: String, n: Int) -> String uses { Nap } {
+  if n <= 0 {
+    acc
+  } else {
+    nap <- Nap
+    _ = if n % 1000 == 0 { nap.nap(1) } else { 0 }
+    waiting("#{acc}-#{n % 10}", n - 1)
+  }
+}
+
+fn twice(s: String) -> String { "#{s},#{s}" }
+
+fn doubled(s: String) -> String { String.append(s, s) }
+
+# `other` is `s` under another name.
+fn aliased(s: String, same: Bool) -> String {
+  other = if same { s } else { "" }
+  "#{s}<#{other}>#{s}"
+}
+
+# How many lengths up to `n` give a wrong string, when `s` has room left and when it is full.
+fn wrong(n: Int, total: Int) -> Int {
+  if n <= 0 {
+    total
+  } else {
+    s = repeat("a", n)
+    checks = [
+      append("", "a", n) == s,
+      twice(append("", "a", n)) == String.join([s, s], ","),
+      doubled(append("", "a", n)) == repeat("a", 2 * n),
+      aliased(append("", "a", n), True) == String.join([s, "<", s, ">", s], ""),
+      String.append(append("", "a", n), repeat("é", 200)) == String.join([s, repeat("é", 200)], ""),
+    ]
+    wrong(n - 1, total + List.length(List.filter(checks, |ok| !ok)))
+  }
+}
+
+fn main() -> () uses { Async } {
+  with Naps {
+    n = unknown(3)
+    # A literal must stay what it is.
+    print(append("ab", "é", n))
+    print(interpolate("ab", "日", n))
+    print(interpolate("ab", "-", n))
+    # So must a string that something else holds.
+    shared = append("", "k", n)
+    print(interpolate(shared, shared, n))
+    print(append(shared, "🙂", n))
+    print(twice(shared))
+    print(aliased(shared, n == 3))
+    print(shared)
+    # Empty pieces, first and later.
+    print("[#{append("", "", n)}] [#{interpolate("", "", n)}] [#{append(shared, "", n)}]")
+    # A NUL is a byte like any other.
+    nul = interpolate(append("", "\u{0}", n), "\u{0}", n)
+    print(
+      "#{String.byte_size(nul)} #{nul == String.join(["\u{0}\u{0}\u{0}", "\u{0}", "\u{0}", "\u{0}"], ",")}",
+    )
+    print(count_down(4 * n, "", ""))
+    print(waiting(append("", "w", n), 4 * n))
+    print(Int.to_string(String.byte_size(waiting("", 1000 * n))))
+    print(Int.to_string(wrong(100 * n, 0)))
+  }
+}

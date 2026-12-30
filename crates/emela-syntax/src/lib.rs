@@ -25,6 +25,9 @@ pub use validation::{has_pattern_shape, loop_init_type_help};
 /// The experimental feature of the ensure statement (`[intro.experimental]`, `[fn.ensure]`).
 pub const ENSURE: &str = "ensure";
 
+/// The experimental feature of dynamic handlers (`[intro.experimental]`, `[effect.dyn-handler]`).
+pub const DYN_HANDLER: &str = "dyn-handler";
+
 /// The experimental feature of `.emelx` files (`[intro.experimental]`, `[fn.markup]`).
 pub const MARKUP: &str = "markup";
 
@@ -41,9 +44,13 @@ pub const MARKUP_EXTENSION: &str = "emelx";
 /// example) uses [`parse_file`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SyntaxFeatures {
-    /// [`ENSURE`]: `ensure` and `instead` are reserved words (`[kw.reserved]`). Without it, they
-    /// are names until 0.30 (W1001, `[kw.future]`), and an ensure statement is E1109.
+    /// [`ENSURE`]: `ensure` and `instead` are the words of an ensure statement (`[kw.reserved]`).
+    /// Without it, they are reserved words without syntax (`[kw.future]`), and an ensure statement
+    /// is E1109.
     pub ensure: bool,
+    /// [`DYN_HANDLER`]: `provide` is a reserved word (`[kw.reserved]`). Without it, `provide` is a
+    /// name, and a `dyn handler`, a `provide { ... }` and a static `handler` member are E1109.
+    pub dyn_handler: bool,
     /// [`MARKUP`]: the source is that of a `.emelx` file. A project that does not enable the
     /// feature has no such file (`[module.name]`), so this does not say whether it does.
     pub markup: bool,
@@ -54,6 +61,7 @@ impl SyntaxFeatures {
     pub fn new(is_enabled: impl Fn(&str) -> bool) -> SyntaxFeatures {
         SyntaxFeatures {
             ensure: is_enabled(ENSURE),
+            dyn_handler: is_enabled(DYN_HANDLER),
             markup: false,
         }
     }
@@ -72,7 +80,6 @@ impl SyntaxFeatures {
 pub struct Parse {
     green: GreenNode,
     diagnostics: Vec<Diagnostic>,
-    warnings: Vec<Diagnostic>,
 }
 
 impl Parse {
@@ -89,22 +96,14 @@ impl Parse {
         &self.diagnostics
     }
 
-    /// The warnings ([`DiagnosticCode::is_warning`]), sorted by position. They are kept apart
-    /// from [`Parse::diagnostics`], so that a file with only warnings has no syntax error.
-    pub fn warnings(&self) -> &[Diagnostic] {
-        &self.warnings
-    }
-
     /// Dumps the tree one element per line, followed by the diagnostics as
-    /// `error[E1001]@start..end: message` and the warnings as `warning[W1401]@start..end: message`.
+    /// `error[E1001]@start..end: message`.
     pub fn debug_dump(&self) -> String {
         let mut out = debug_tree(&self.syntax());
-        let errors = self.diagnostics.iter().map(|d| ("error", d));
-        let warnings = self.warnings.iter().map(|d| ("warning", d));
-        for (severity, diagnostic) in errors.chain(warnings) {
+        for diagnostic in &self.diagnostics {
             writeln!(
                 out,
-                "{severity}[{}]@{:?}: {}",
+                "error[{}]@{:?}: {}",
                 diagnostic.code, diagnostic.range, diagnostic.message
             )
             .unwrap();
@@ -135,16 +134,9 @@ pub fn parse_with(src: &str, features: SyntaxFeatures) -> Parse {
     parse_diagnostics.extend(validation::validate(&root, src, &lexed.tokens, features));
     // Parser and validation diagnostics are sorted by position, keeping emission order for ties.
     parse_diagnostics.sort_by_key(|d| (d.range.start(), d.range.end()));
-    let (warnings, parse_diagnostics): (Vec<_>, Vec<_>) = parse_diagnostics
-        .into_iter()
-        .partition(|d| d.code.is_warning());
     let mut diagnostics = lexed.diagnostics;
     diagnostics.extend(parse_diagnostics);
-    Parse {
-        green,
-        diagnostics,
-        warnings,
-    }
+    Parse { green, diagnostics }
 }
 
 /// Nodes as `KIND@start..end`, tokens as `KIND@start..end "text"`, indented two spaces per level.

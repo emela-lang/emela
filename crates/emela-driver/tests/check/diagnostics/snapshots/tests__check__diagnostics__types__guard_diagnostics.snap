@@ -2,7 +2,7 @@
 source: crates/emela-driver/tests/check/diagnostics/types.rs
 expression: "render(&analysis.diagnostics, &analysis.sources, false)"
 ---
-warning[W1401]: a guard written after `if` is deprecated
+error[E1406]: write `where` before a guard, not `if`
    ╭─[ main.emel:5:13 ]
    │
  5 │     Some(x) if x > 0 -> x
@@ -11,7 +11,7 @@ warning[W1401]: a guard written after `if` is deprecated
 ───╯
    = help: write `where` instead of `if`
 
-warning[W1401]: a guard written after `if` is deprecated
+error[E1406]: write `where` before a guard, not `if`
     ╭─[ main.emel:17:17 ]
     │
  17 │     Boom(code:) if code > 0 -> code
@@ -20,4 +20,4 @@ warning[W1401]: a guard written after `if` is deprecated
 ────╯
    = help: write `where` instead of `if`
 
-2 warnings
+2 errors

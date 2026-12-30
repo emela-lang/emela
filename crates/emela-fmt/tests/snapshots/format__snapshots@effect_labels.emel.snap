@@ -4,11 +4,23 @@ expression: "check(&name, &src, 100)"
 input_file: crates/emela-fmt/test_data/effect_labels.emel
 ---
 effect AuditLog of Console
-pub effect DebugLog of Console default
+pub effect DebugLog of Console
 effect Counter of State[Int]
 
 fn main() {
   with SystemConsole, AuditLog by HandlerA { c() }
   with AuditLog by Console, DebugLog by Std.FileLog { c() }
   with Counter by State[Int] { c() }
+  with Console by AuditLog, State[Int] by counter { c() }
+}
+
+handler Inner(log: use Console): Console {
+  fn print(s) {
+    with Console by self.log { c() }
+    with (
+      Console by self,
+      Counter by a_field_of_the_argument.with_a_long_name.and_another_name,
+      AuditLog by log,
+    ) { c() }
+  }
 }

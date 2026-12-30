@@ -34,7 +34,7 @@ use crate::source::{ModuleId, ModuleMap};
 use crate::suggest::best_match;
 use crate::{Import, ModuleName};
 
-pub use lower::{alias_name, string_attr, string_attr_value};
+pub use lower::{alias_name, implicit_import, string_attr, string_attr_value};
 
 /// Module names live separately, in [`ModuleScope::modules`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -130,11 +130,14 @@ pub(crate) struct Resolver<'a> {
     prelude: [FxHashMap<SmolStr, DefId>; 3],
     /// Trait functions and effect operations, looked up by name.
     members: FxHashMap<DefId, Vec<DefId>>,
-    /// Effects declared as labels (`effect AuditLog of Console`, issue #255).
-    labels: FxHashSet<DefId>,
+    /// Effects declared as labels (`effect AuditLog of Console`, `[effect.label]`), with the
+    /// underlying effect as written.
+    labels: FxHashMap<DefId, SmolStr>,
     /// The inner handlers of each handler, with their constructors, in declaration order
     /// (`[effect.handler]`).
     inner_handlers: FxHashMap<DefId, Vec<(DefId, Option<DefId>)>>,
+    /// The top-level `dyn handler`s (`[effect.dyn-handler]`).
+    dyn_handlers: FxHashSet<DefId>,
     /// The variants of each enum, in declaration order: the scope of the enum (`[data.enum]`).
     variants: FxHashMap<DefId, Vec<DefId>>,
     diagnostics: Vec<Diagnostic>,
@@ -179,6 +182,7 @@ pub fn resolve(
     for pending in labels.into_iter().chain(others) {
         lower::lower_item(&mut resolver, pending);
     }
+    lower::implement_members(&mut resolver);
     resolver.declare_delegations();
     resolver.check_fn_field_names();
     resolver.reject_old_names(files);
@@ -254,8 +258,9 @@ impl<'a> Resolver<'a> {
             scopes: ArenaMap::default(),
             prelude,
             members,
-            labels: FxHashSet::default(),
+            labels: FxHashMap::default(),
             inner_handlers: FxHashMap::default(),
+            dyn_handlers: FxHashSet::default(),
             variants,
             diagnostics: Vec::new(),
         }
@@ -628,6 +633,9 @@ impl<'a> Resolver<'a> {
                 _ => self.insert(module, Ns::Type, name.clone(), entry),
             }
 
+            if matches!(&item, ast::Item::Handler(it) if it.is_dyn()) {
+                self.dyn_handlers.insert(def);
+            }
             let mut children = Vec::new();
             let mut ctor = None;
             match &item {
@@ -657,8 +665,11 @@ impl<'a> Resolver<'a> {
                     self.variants.insert(def, children.clone());
                 }
                 ast::Item::Effect(it) => {
-                    if it.label().is_some() {
-                        self.labels.insert(def);
+                    if let Some(label) = it.label() {
+                        let path = label.base().map(|p| p.syntax().text().to_string());
+                        let args = label.base_type_args().map(|l| l.text().to_string());
+                        self.labels
+                            .insert(def, path.into_iter().chain(args).collect());
                     }
                     let names = it.ops().filter_map(|op| op.name());
                     children = self.define_members(module, def, DefKind::Op, names);
@@ -673,7 +684,7 @@ impl<'a> Resolver<'a> {
                 _ => {}
             }
             if let ast::Item::Handler(it) = &item {
-                self.collect_inner_handlers(module, def, it);
+                self.collect_inner_handlers(module, def, it.inner_handlers());
             }
             if matches!(kind, DefKind::Effect | DefKind::Trait) {
                 self.members.insert(def, children.clone());
@@ -745,15 +756,20 @@ impl<'a> Resolver<'a> {
     /// The inner handlers of a handler (`[effect.handler]`), recursively. They are not put in any
     /// scope: an inner handler cannot be referred to by name, and its init constructs its value
     /// with `Self`.
-    fn collect_inner_handlers(&mut self, module: ModuleId, outer: DefId, h: &ast::HandlerDecl) {
+    pub(crate) fn collect_inner_handlers(
+        &mut self,
+        module: ModuleId,
+        outer: DefId,
+        decls: impl Iterator<Item = ast::HandlerDecl>,
+    ) {
         let mut inner = Vec::new();
-        for it in h.inner_handlers() {
+        for it in decls {
             let Some(token) = it.name() else { continue };
             let (name, range) = token_name(&token);
             let def = self.alloc_def(module, name.clone(), range, DefKind::Handler, Some(outer));
             let ctor = (it.field_list().is_some() || it.init().is_some())
                 .then(|| self.alloc_def(module, name.clone(), range, DefKind::Ctor, Some(def)));
-            self.collect_inner_handlers(module, def, &it);
+            self.collect_inner_handlers(module, def, it.inner_handlers());
             inner.push((def, ctor));
         }
         if !inner.is_empty() {
@@ -1468,7 +1484,27 @@ impl<'a> Resolver<'a> {
 
     /// Whether `effect` is declared as a label ([`Resolver::labels`]).
     pub(crate) fn is_label(&self, effect: DefId) -> bool {
-        self.labels.contains(&effect)
+        self.labels.contains_key(&effect)
+    }
+
+    /// The underlying effect of the label `effect` as written in its declaration (`State[Int]`).
+    pub(crate) fn label_base_text(&self, effect: DefId) -> Option<SmolStr> {
+        self.labels.get(&effect).cloned()
+    }
+
+    /// Whether only the host provides `effect` ([`Program::is_provided_by_host`]), with the kind
+    /// that messages call it: `host effect`, `host kind`, or `effect` for External.
+    pub(crate) fn host_provided(&self, effect: DefId) -> Option<&'static str> {
+        let program = &self.program;
+        program.is_provided_by_host(effect).then(|| {
+            if program.is_host_kind(effect) {
+                "host kind"
+            } else if program.is_host_effect(effect) {
+                "host effect"
+            } else {
+                DefKind::Effect.describe()
+            }
+        })
     }
 
     /// The inner handlers of `handler` and their constructors ([`Resolver::inner_handlers`]).
@@ -1520,7 +1556,7 @@ impl Resolver<'_> {
     }
 
     /// The entry of [`Program::alias_uses`] for `expr`, if there is one.
-    pub(crate) fn alias_use(&self, expr: ExprId) -> Option<Option<LocalId>> {
+    pub(crate) fn alias_use(&self, expr: ExprId) -> Option<LocalId> {
         self.program.alias_uses.get(expr).copied()
     }
 
@@ -1638,7 +1674,7 @@ impl Resolver<'_> {
     }
 
     /// Records into [`Program::alias_uses`].
-    pub(crate) fn set_alias_use(&mut self, expr: ExprId, alias: Option<LocalId>) {
+    pub(crate) fn set_alias_use(&mut self, expr: ExprId, alias: LocalId) {
         self.program.alias_uses.insert(expr, alias);
     }
 

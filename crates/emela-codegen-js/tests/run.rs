@@ -971,6 +971,197 @@ fn closures_in_loop_capture_each_iteration() {
     assert_eq!(run("closures_in_loop", m), "1234\n");
 }
 
+/// `Array.set(a, i, x)` on Int.
+fn array_set(a: Expr, i: Expr, x: Expr) -> Expr {
+    builtin_ty(Builtin::ArraySet, vec![TypeId::INT], vec![a, i, x])
+}
+
+/// `Array.get_or(a, i, 0)` on Int.
+fn array_at(a: Local, i: Expr) -> Expr {
+    let args = vec![var(a), i, int(0)];
+    builtin_ty(Builtin::ArrayGetOr, vec![TypeId::INT], args)
+}
+
+/// The parameters of `go` in [`run_array_loop`], and locals of the same type as `a`.
+struct ArrayLoop {
+    a: Local,
+    i: Local,
+    other: Local,
+    b: Local,
+    c: Local,
+}
+
+/// Makes the end of an iteration of `go` in [`run_array_loop`]. The function it gets makes the call
+/// of `go` for `i + 1` from the other two arguments.
+type Step = fn(&mut Module, &ArrayLoop, &dyn Fn(Expr, Expr) -> Expr) -> Expr;
+
+/// Emits and runs
+///
+/// `fn go(a, i, other) = if i == 4 then (a, other) else step`
+///
+/// and returns the JS and `(go(start, 0, start), start)`, where `start` is `[5, 6, 7, 8]`.
+fn run_array_loop(name: &str, step: Step) -> (String, String) {
+    let mut m = Module::new();
+    let ints = m.intern(Type::Array(TypeId::INT));
+    let pair = m.intern(Type::Tuple(vec![ints, ints]));
+    let go = m.declare("go", false);
+    let [a, other, b, c, start] = ["a", "other", "b", "c", "start"].map(|l| m.local(l, ints));
+    let i = m.local("i", TypeId::INT);
+    let locals = ArrayLoop { a, i, other, b, c };
+    let next = step(&mut m, &locals, &|a, other| {
+        call(go, vec![a, int_op(BinOp::Add, var(i), int(1)), other])
+    });
+    let done = int_op(BinOp::Eq, var(i), int(4));
+    let body = if_(done, Expr::Tuple(vec![var(a), var(other)]), next);
+    m.define(go, vec![a, i, other], pair, body);
+
+    let elems = list(TypeId::INT, [5, 6, 7, 8].map(int).to_vec());
+    let from_list = builtin_ty(Builtin::ArrayFromList, vec![TypeId::INT], vec![elems]);
+    let result = call(go, vec![var(start), int(0), var(start)]);
+    let ret = m.intern(Type::Tuple(vec![pair, ints]));
+    let body = let_(start, from_list, Expr::Tuple(vec![result, var(start)]));
+    main_fn(&mut m, ret, body);
+    tail::loopify(&mut m);
+    let r = run_with(name, &m, RuntimeMode::Import(None));
+    assert!(r.stderr.is_empty(), "node failed:\n{}\n{}", r.stderr, r.js);
+    (r.js, r.stdout)
+}
+
+#[test]
+fn array_sets_bound_by_let_write_in_place() {
+    // The first iteration writes only after the branches, where `b` is still `start`.
+    // b = if i % 2 == 1 { c = set(a, i, a[i] + 10); set(c, 0, c[0] + 1) } else { a }
+    // if b[3] > 20 { (set(b, 0, 99), b) } else { d = set(b, 3, b[3] + 1); go(d, i + 1, other) }
+    let (js, stdout) = run_array_loop("array_sets_bound_by_let", |m, l, go| {
+        let d = m.local("d", Type::Array(TypeId::INT));
+        let add = |v: Local, i: Expr, n: i32| {
+            array_set(
+                var(v),
+                i.clone(),
+                int_op(BinOp::Add, array_at(v, i), int(n)),
+            )
+        };
+        let odd = int_op(BinOp::Eq, int_op(BinOp::Rem, var(l.i), int(2)), int(1));
+        let written = let_(l.c, add(l.a, var(l.i), 10), add(l.c, int(0), 1));
+        let_(
+            l.b,
+            if_(odd, written, var(l.a)),
+            if_(
+                int_op(BinOp::Gt, array_at(l.b, int(3)), int(20)),
+                // The way out reads the array after the write, so the write makes a copy.
+                Expr::Tuple(vec![array_set(var(l.b), int(0), int(99)), var(l.b)]),
+                let_(d, add(l.b, int(3), 1), go(var(d), var(l.other))),
+            ),
+        )
+    });
+    insta::assert_snapshot!("array_sets_bound_by_let", js);
+    assert_eq!(stdout, "99,16,7,21,7,16,7,21,5,6,7,8\n");
+}
+
+#[test]
+fn array_sets_bound_by_let_copy_an_array_still_in_use() {
+    let check = |name: &str, expected: &str, step: Step| {
+        let (js, stdout) = run_array_loop(name, step);
+        assert_eq!(stdout, format!("{expected}\n"), "{name}\n{js}");
+        assert!(!js.contains("$arrayPut"), "{name}\n{js}");
+    };
+    // b = set(a, i, 0); go(set(b, 3, a[i]), i + 1, other)
+    check("array_read_late", "0,0,0,7,5,6,7,8,5,6,7,8", |_, l, go| {
+        let last = array_set(var(l.b), int(3), array_at(l.a, var(l.i)));
+        let zero = array_set(var(l.a), var(l.i), int(0));
+        let_(l.b, zero, go(last, var(l.other)))
+    });
+    // b = set(a, i, 0); f = || b[0]; c = set(b, 0, 7); go(set(c, i, f()), i + 1, other)
+    check("array_captured", "7,0,7,7,5,6,7,8,5,6,7,8", |m, l, go| {
+        let thunk = m.intern(fn_ty(vec![], TypeId::INT));
+        let f = m.local("f", fn_ty(vec![], TypeId::INT));
+        let late = array_set(var(l.c), var(l.i), call_value(var(f), vec![]));
+        let_(
+            l.b,
+            array_set(var(l.a), var(l.i), int(0)),
+            let_(
+                f,
+                lambda(vec![], thunk, array_at(l.b, int(0))),
+                let_(
+                    l.c,
+                    array_set(var(l.b), int(0), int(7)),
+                    go(late, var(l.other)),
+                ),
+            ),
+        )
+    });
+    // b = if i % 2 == 0 { set(a, i, 0) } else { other }; go(set(b, 3, i), i + 1, other)
+    check(
+        "array_of_a_branch",
+        "5,6,7,3,5,6,7,8,5,6,7,8",
+        |_, l, go| {
+            let even = int_op(BinOp::Eq, int_op(BinOp::Rem, var(l.i), int(2)), int(0));
+            let zero = array_set(var(l.a), var(l.i), int(0));
+            let_(
+                l.b,
+                if_(even, zero, var(l.other)),
+                go(array_set(var(l.b), int(3), var(l.i)), var(l.other)),
+            )
+        },
+    );
+}
+
+#[test]
+fn two_owned_arrays_in_one_loop_update_independently() {
+    // Both `a` and `other` start from the same `start` array, so each must copy on its first write
+    // and then update in place without aliasing the other or `start`.
+    let (js, stdout) = run_array_loop("two_owned_arrays", |_, l, go| {
+        let add = |v: Local, n: i32| {
+            array_set(
+                var(v),
+                var(l.i),
+                int_op(BinOp::Add, array_at(v, var(l.i)), int(n)),
+            )
+        };
+        let_(
+            l.b,
+            add(l.a, 10),
+            let_(l.c, add(l.other, 20), go(var(l.b), var(l.c))),
+        )
+    });
+    assert_eq!(stdout, "15,16,17,18,25,26,27,28,5,6,7,8\n", "{js}");
+    assert_eq!(js.matches("$arrayPut(").count(), 2, "{js}");
+}
+
+#[test]
+fn exit_path_set_of_another_owned_array_still_copies() {
+    // On the exit path, `o2 = set(other, 0, set(a, 0, 99)[0])` binds a holder of `other`,
+    // so `set(a, 0, 99)` inside its value must still copy and leave the returned `a` intact.
+    let (js, stdout) = run_array_loop("two_owned_arrays_exit_copy", |m, l, go| {
+        let o2 = m.local("o2", Type::Array(TypeId::INT));
+        let tmp = m.local("tmp", Type::Array(TypeId::INT));
+        let exit = let_(
+            o2,
+            array_set(
+                var(l.other),
+                int(0),
+                let_(
+                    tmp,
+                    array_set(var(l.a), int(0), int(99)),
+                    array_at(tmp, int(0)),
+                ),
+            ),
+            Expr::Tuple(vec![var(l.a), var(o2)]),
+        );
+        let step = let_(
+            l.b,
+            array_set(var(l.a), int(0), int(1)),
+            let_(
+                l.c,
+                array_set(var(l.other), int(0), int(2)),
+                go(var(l.b), var(l.c)),
+            ),
+        );
+        if_(int_op(BinOp::Eq, var(l.i), int(1)), exit, step)
+    });
+    assert_eq!(stdout, "1,6,7,8,99,6,7,8,5,6,7,8\n", "{js}");
+}
+
 #[test]
 fn inline_runtime_runs_standalone() {
     // Even in the same scope as the runtime, user function names do not clash.
@@ -2195,4 +2386,69 @@ globalThis.obj = { delete: (n) => n + 80 };"#;
     assert!(js.contains("globalThis[\"eval\"]("), "{js}");
     let expected_sum = 11 + 22 + 33 + 44 + 55 + 66 + 77 + 88;
     assert_eq!(stdout, format!("{expected_sum} custom:9 undefined\n"));
+}
+
+#[test]
+fn fieldless_enum_equality_compares_tags() {
+    let mut m = Module::new();
+    let color = m.add_enum(EnumDef {
+        name: "Color".into(),
+        params: 0,
+        variants: vec![VariantDef::unit("Red"), VariantDef::unit("Green")],
+        error: false,
+        external: false,
+    });
+    let color_ty = m.enum_type(color, vec![]);
+    let red = CtorRef {
+        enum_id: color,
+        variant: 0,
+    };
+    let green = CtorRef {
+        enum_id: color,
+        variant: 1,
+    };
+
+    let same = m.declare("same", false);
+    let a = m.local("a", color_ty);
+    let b = m.local("b", color_ty);
+    m.define(
+        same,
+        vec![a, b],
+        TypeId::BOOL,
+        bin(BinOp::Eq, OpTy::Structural, var(a), var(b)),
+    );
+
+    let diff = m.declare("diff", false);
+    let c = m.local("c", color_ty);
+    let d = m.local("d", color_ty);
+    m.define(
+        diff,
+        vec![c, d],
+        TypeId::BOOL,
+        bin(BinOp::Ne, OpTy::Structural, var(c), var(d)),
+    );
+
+    let body = Expr::Concat(vec![
+        value_part(
+            call(same, vec![ctor(red, vec![]), ctor(red, vec![])]),
+            TypeId::BOOL,
+        ),
+        lit_part(" "),
+        value_part(
+            call(same, vec![ctor(red, vec![]), ctor(green, vec![])]),
+            TypeId::BOOL,
+        ),
+        lit_part(" "),
+        value_part(
+            call(diff, vec![ctor(red, vec![]), ctor(green, vec![])]),
+            TypeId::BOOL,
+        ),
+    ]);
+    main_fn(&mut m, TypeId::STRING, body);
+
+    let r = run_with("fieldless_enum_equality", &m, RuntimeMode::Import(None));
+    assert_eq!(r.stdout, "True False True\n");
+    assert!(r.js.contains(".$tag ==="), "{}", r.js);
+    assert!(r.js.contains(".$tag !=="), "{}", r.js);
+    assert!(!r.js.contains("$eq("), "{}", r.js);
 }

@@ -214,12 +214,6 @@ mod tests {
                 })
                 .collect();
             assert!(errors.is_empty(), "syntax errors in {module}: {errors:#?}");
-            // The bundled sources are written in the current forms: no deprecated form (W1401).
-            let warnings = parse.warnings();
-            assert!(
-                warnings.is_empty(),
-                "syntax warnings in {module}: {warnings:#?}"
-            );
             let errors = parse
                 .syntax()
                 .descendants()
@@ -252,6 +246,7 @@ mod tests {
         ("Rootstock.Kernel", "is_interruption"),
         ("Rootstock.Kernel", "recast"),
         ("Rootstock.Kernel", "add_note"),
+        ("Rootstock.Kernel", "copy"),
         ("Rootstock.Kernel", "marks"),
         ("Rootstock.Kernel", "when_done"),
         ("Rootstock.Kernel", "cancel"),

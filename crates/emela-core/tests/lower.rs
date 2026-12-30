@@ -155,7 +155,7 @@ fn public_roots_remain_available_to_external_backends() {
 
 #[test]
 fn self_tail_calls_come_out_as_loops() {
-    // Lowering loopifies once for every backend (spec 16.3).
+    // Lowering loopifies for every backend (`[target.tail-call]`).
     let m = lower_files(&[(
         "main.emel",
         "fn main() -> Int { count(10, 0) }\n\nfn count(n: Int, acc: Int) -> Int {\n  if n == 0 { acc } else { count(n - 1, acc + 1) }\n}\n",
@@ -299,6 +299,67 @@ fn every_core_function_lowers() {
     // Handlers and external functions are lowered too (the bundled SystemConsole).
     assert!(names.contains(&"Std.Console.SystemConsole"), "{names:?}");
     assert!(names.contains(&"Std.Console.console_log"));
+}
+
+/// Everything of the bundled modules that do not need the scheduler, by
+/// [`emela_core::may_need_scheduler`], lowers without it.
+#[test]
+fn std_that_does_not_wait_lowers_without_the_scheduler() {
+    let mut modules = emela_core::core_sources().to_vec();
+    modules.retain(|(name, text)| {
+        !emela_core::may_need_scheduler(name, text)
+            && (!name.starts_with("Rootstock.") || *name == "Rootstock.Repr")
+    });
+    // Without the modules that import one that is left out.
+    loop {
+        let names: Vec<&str> = modules.iter().map(|(name, _)| *name).collect();
+        let before = modules.len();
+        modules.retain(|(_, text)| {
+            let (_, imports) = support::parse_core(text);
+            imports
+                .iter()
+                .all(|i| names.contains(&i.path.to_string().as_str()))
+        });
+        if modules.len() == before {
+            break;
+        }
+    }
+    let names: Vec<&str> = modules.iter().map(|(name, _)| *name).collect();
+    for name in ["List", "Std.Console", "Std.Json", "Std.Map", "Std.State"] {
+        assert!(names.contains(&name), "{name} is not in {names:?}");
+    }
+    let files = [("main.emel", "fn main() { 0 }\n")];
+    let bundled = emela_core::bundled_files();
+    if let Err(errors) = try_lower_with_off(&files, Roots::All, &modules, bundled) {
+        panic!("{errors:#?}");
+    }
+}
+
+/// `Cause.raise` calls the scheduler, also in a program that imports nothing else that needs it.
+#[test]
+fn raising_a_cause_reads_the_scheduler() {
+    let main = "\
+import Std.Cause
+import Std.Cause.{Cause}
+
+fn again(c: Cause[{}]) -> Int { Cause.raise(c) }
+
+fn main() {
+  dbg(List.length([again]))
+}
+";
+    let m = dump(&lower_files(&[("main.emel", main)]));
+    assert!(m.contains("Rootstock.Scheduler.renew"), "{m}");
+}
+
+/// `for` is lowered to definitions of `Std.Generator`, which a program need not import.
+#[test]
+fn for_needs_no_import() {
+    let lower = |first: &str| {
+        let main = "fn main() {\n  for x <- |out| { out.yield(1) } { dbg(x) }\n}\n";
+        dump(&lower_files(&[("main.emel", &format!("{first}\n{main}"))]))
+    };
+    assert_eq!(lower("# No import"), lower("import Std.Generator"));
 }
 
 #[test]
@@ -618,14 +679,16 @@ handler Fixed: Clock {
 
 handler ClockStamp: Stamp {
   fn stamp(s) {
-    t = (use Clock).now()
+    clock <- Clock
+    t = clock.now()
     if t > 100 { fail Late }
     \"#{s}@#{t}\"
   }
 }
 
 fn stamped(s: String) {
-  (use Stamp).stamp(s)
+  stamp <- Stamp
+  stamp.stamp(s)
 }
 
 fn apply(f: fn() -> Int) -> Int {
@@ -634,12 +697,14 @@ fn apply(f: fn() -> Int) -> Int {
 
 fn main() {
   with Fixed, ClockStamp {
-    clock = use Clock
-    dbg(stamped(\"a\") escape { Late -> \"late\" })
-    dbg(apply(|| clock.now() + (use Clock).now()))
-    dbg(List.map([1], |x| x + (use Clock).now()))
-    f = clock.now
-    dbg(f())
+    with clock = Clock {
+      dbg(stamped(\"a\") escape { Late -> \"late\" })
+      clock2 <- Clock
+      dbg(apply(|| clock.now() + clock2.now()))
+      dbg(List.map([1], |x| x + clock2.now()))
+      f = clock.now
+      dbg(f())
+    }
   }
 }
 ",
@@ -689,7 +754,8 @@ handler Env: Config {
 
 handler Pool(url: String, n: Int): Users {
   init {
-    u = (use Config).url()
+    config <- Config
+    u = config.url()
     if u == \"\" { fail Down }
     Self(url: u, n: 1)
   }
@@ -708,8 +774,9 @@ layer AppLive {
 }
 
 fn main() {
-  dbg(with AppLive() { (use Users).find(1) } escape { Down -> \"down\" })
-  with AppLive(), Spare() { dbg((use Users).find(2)) }
+  users <- Users
+  dbg(with AppLive() { users.find(1) } escape { Down -> \"down\" })
+  with AppLive(), Spare() { dbg(users.find(2)) }
 }
 ",
     )]);
@@ -753,7 +820,8 @@ handler Tx(conn: Int): Execute + Query {
 fn read_only(q: use Query) -> Int { q.query(\"a\") }
 
 fn main() {
-  dbg(with Tx() { (use Query).query(\"b\") })
+  query <- Query
+  dbg(with Tx() { query.query(\"b\") })
   dbg(with tx = Tx() { read_only(tx) + tx.query(\"c\") })
 }
 ",
@@ -794,7 +862,10 @@ handler Env(url: String): Config {
 }
 
 handler Pool(url: String): Users {
-  init(n: Int) { Self(url: (use Config).url()) }
+  init(n: Int) {
+    config <- Config
+    Self(url: config.url())
+  }
   fn find(id) { self.url }
 }
 
@@ -809,9 +880,10 @@ layer AppLive {
 }
 
 fn main() {
-  with Pool(n: port()), Env(url: \"a\") { dbg((use Users).find(1)) }
-  with AppLive(), Pool(n: 2) { dbg((use Users).find(2)) }
-  with Pool(n: port()), Spare { dbg((use Users).find(3)) }
+  users <- Users
+  with Pool(n: port()), Env(url: \"a\") { dbg(users.find(1)) }
+  with AppLive(), Pool(n: 2) { dbg(users.find(2)) }
+  with Pool(n: port()), Spare { dbg(users.find(3)) }
 }
 ",
     )]);
@@ -838,13 +910,13 @@ fn state_handler_and_effect_type_args() {
         "main.emel",
         "\
 import Std.State.{State}\n\nfn modify[S](f: fn(S) -> S fails {} uses {}) -> S uses { State[S] } {
-  (use State[S]).update(f)
-  (use State[S]).get()
+  state <- State[S]\n  state.update(f)
+  state.get()
 }
 
 fn main() {
   with State(\"\"), n = State(1), State(2) {
-    (use State[String]).set(\"x\")
+    state <- State[String]\n    state.set(\"x\")
     n.set(modify(|n| n + 1))
   }
 }
@@ -920,11 +992,12 @@ effect Log { fn info(msg: String) -> () }
 fn main() -> Int uses { Log, Async } {
   with d = Queue(capacity: 1) {
     with s = Tasks() {
-      a = s.start(|| (use Log).info(\"a\"))
+      log <- Log
+      a = s.start(|| log.info(\"a\"))
       b = s.start(|| 2)
       d.try_offer(1)
       a.join()
-      e = Exit.attempt(|| (use Log).info(\"e\"))
+      e = Exit.attempt(|| log.info(\"e\"))
       b.join() + d.take() escape { QueueClosed -> panic(\"closed\") }
     }
   }
@@ -955,8 +1028,9 @@ effect Log { fn info(msg: String) -> () }
 error Oops
 
 fn main() -> () uses { Log, Async } {
-  with bg = Task.Background(on_failure: |c| (use Log).info(Cause.to_string(c))) {
-    bg.start(|| (use Log).info(\"a\"))
+  log <- Log
+  with bg = Task.Background(on_failure: |c| log.info(Cause.to_string(c))) {
+    bg.start(|| log.info(\"a\"))
     bg.start(|| fail Oops)
     ()
   }
@@ -989,7 +1063,8 @@ effect Log { fn info(msg: String) -> () }
 
 fn limited(s: use Semaphore) -> Int uses { Log, Async } {
   with p = s.Permits(n: 2) {
-    (use Log).info(\"in\")
+    log <- Log
+    log.info(\"in\")
     p.count()
   }
 }
@@ -1046,7 +1121,8 @@ handler JsHost: Host {
 }
 
 fn main() {
-  with JsHost { dbg((use Host).get()) }
+  host <- Host
+  with JsHost { dbg(host.get()) }
 }
 ",
     )]);
@@ -1163,14 +1239,16 @@ handler FetchingClock: Clock {
 }
 
 fn naps(xs: List[Int]) -> List[Int] uses { Clock } {
-  clock = use Clock
-  List.map(xs, |ms| clock.sleep(ms) + clock.now())
+  with clock = Clock {
+    List.map(xs, |ms| clock.sleep(ms) + clock.now())
+  }
 }
 
 fn main() {
   with SystemClock { dbg(naps([1, 2])) }
-  with InstantClock { dbg((use Clock).sleep(1)) }
-  with FetchingClock { dbg((use Clock).sleep(1)) }
+  clock <- Clock
+  with InstantClock { dbg(clock.sleep(1)) }
+  with FetchingClock { dbg(clock.sleep(1)) }
   dbg(List.map([1], |x| x))
 }
 ",
@@ -1221,13 +1299,16 @@ handler SystemClock: Clock {
 
 handler InstantClock: Clock {
   fn sleep(ms) { 0 }
-  fn now() { (use Clock).now() + 1 }
+  fn now() {
+    clock <- Clock
+    clock.now() + 1
+  }
 }
 
 handler CapturedClock: Clock {
   fn sleep(ms) { 0 }
   fn now() {
-    clock = use Clock
+    clock <- Clock
     clock.now()
   }
 }
@@ -1240,15 +1321,17 @@ handler PureClock: Clock {
 handler LocalSleep: Clock {
   fn sleep(ms) { 0 }
   fn now() {
-    with PureClock { (use Clock).sleep(1) }
+    clock <- Clock
+    with PureClock { clock.sleep(1) }
   }
 }
 
 fn main() {
   with SystemClock {
-    with InstantClock { dbg((use Clock).now()) }
-    with CapturedClock { dbg((use Clock).now()) }
-    with LocalSleep { dbg((use Clock).now()) }
+    clock <- Clock
+    with InstantClock { dbg(clock.now()) }
+    with CapturedClock { dbg(clock.now()) }
+    with LocalSleep { dbg(clock.now()) }
   }
 }
 ",

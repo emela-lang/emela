@@ -6,6 +6,7 @@ This section defines the shape of the source the formatter outputs. The formatte
 
 - The line width is 100. Width is counted as display width, and a full-width character counts as 2. A line that does not fit because a string or name is long can exceed the width.
 - A file with a syntax error is not formatted. E1404 (`use` in the place of the uses clause), E1405 (`fn(...)` in an expression) and E1406 (a guard written after `if`) are not syntax errors here: the formatter rewrites them (`[fmt.signature]`, `[fmt.closure]`, `[fmt.block]`). It also rewrites `uses {}` on an external function as `pure fn` (W5001, and E5002 from the minor version after the one that adds `Io`, `[fmt.signature]`).
+- `use E` written as an expression (E4410, and E4402 for a host effect, a host kind or External, `[effect.use]`) is not a syntax error here either, also with `.` or `(` directly after it. The formatter does not rewrite it: the expression is kept as written, and the file is formatted.
 - The formatter re-reads the formatted result and confirms that it has no syntax error and that its token sequence and order of comments match the input, apart from these rewrites. If they do not match, it is an internal error, and the input is not rewritten.
 - Line endings are normalized to LF, trailing whitespace is removed, and the file ends with a single newline. An empty file is output empty.
 - The indentation and width cannot be changed. The formatting options the language server receives (`[lsp.formatting]`) do not change them either.
@@ -28,9 +29,10 @@ This section defines the shape of the source the formatter outputs. The formatte
 - The blocks of if, else if, and else are broken together. If any of them is multiline, all of them are multiline.
 - One space is placed on each side of the `<-` of a `for` and before its block (`for x <- xs { ... }`).
 - A `}` followed by `else {` on the next line is normalized to `} else {` (rule 3 of `[lex.continuation]`). However, if the `}` is followed by a trailing comment, `else` is placed on the next line.
-- The formatter rewrites `if` before the guard of a match or escape arm (W1401, E1406) as `where`.
+- The formatter rewrites `if` before the guard of a match or escape arm (E1406) as `where`.
 - Experimental (`ensure`). The formatter writes the `instead` of an ensure statement on the line where the condition, or the value and the guard, end, after one space. However, if that line ends with a trailing comment, `instead` is placed on the next line. The instead block follows the first item of this section. A long ensure statement is broken only by the rules of `[fmt.wrap]` inside the condition, the value or the guard, and inside the instead block: the formatter does not break before `where` or `instead`, or after `=`.
 - The `->` of match and escape arms is aligned only among the arms of the same sequence that fit on one line. If alignment makes some arm exceed the width, the arm with the longest head (pattern and guard) is excluded from alignment and alignment is redone. Arms that contain comments are not aligned.
+- Experimental (`dyn-handler`). `provide { ... }` is formatted as a block of items, like a handler body (`[fmt.decl]`): one space between `provide` and `{`, items one per line (with up to one blank line kept), and `release { ... }` formatted as a block by the first item of this section.
 
 ## Wrapping `[fmt.wrap]`
 
@@ -77,7 +79,7 @@ pub fn get(url: String) -> Response
 
 ## Declarations `[fmt.decl]`
 
-- The heads of declarations follow the same rules as fn. Sequences of type parameters, arguments, and fields are written directly after the name, and everything else is separated by one space.
+- The heads of declarations follow the same rules as fn. Sequences of type parameters, arguments, and fields are written directly after the name, and everything else is separated by one space. Experimental (`dyn-handler`): `dyn handler` declarations and `dyn handler` member declarations follow the signature wrapping rules of `[fmt.signature]` (`->` on the `)` line, `fails` wrapped if needed, one space between `dyn` and `handler`).
 - Attributes are placed one per line. The inside of `@external(js, "x")` is formatted by the same rules as an argument sequence. A field attribute (`@json("n") name: String`) is placed on the same line as the field.
 - The bodies of enum variants, layer handlers, effect, handler, trait, and impl are put one item per line with the separating commas removed if they span multiple lines in the original source (the form in the example of `[data.enum]`). If the original is on one line, they keep the `{ Red, Green, Blue }` form as long as they fit, and become multiline otherwise. Up to one blank line between items is kept.
 - An fn written with `by` (`fn compare by compare_my_float`) is put on one line if it fits. A line break after `by` would end the item (`[lex.continuation]`), so the formatter does not break after `by`, as after the `=` of a binding (`[fmt.wrap]`): an expression that does not fit is broken inside it by the rules of `[fmt.wrap]`.
@@ -103,6 +105,6 @@ Experimental (`markup`). `emela fmt` formats `.emelx` files as `.emel` files, an
 
 - The value of a run of text (`[fn.markup]`) does not change. The formatter adds no line break next to text.
 - An opening tag is written on one line, or, when it does not fit, with one attribute on each line, indented one level, and its `>` or `/>` on a line of its own.
-- When there is no line break among the children, they stay on the line of the tags. Otherwise, each line of them is indented one level inside the element.
+- When there is no line break among the children, they stay on the line of the tags. Otherwise, each line of them is indented one level inside the element. Blank lines among the children are removed.
 - An element that has a comment inside a hole that has an expression is kept as written, and only indented.
 - A hole with only comments stays at its place among the children. The first comment follows the `{`, each further one is on a line of its own, indented one level inside the hole, and the `}` is on a line of its own.

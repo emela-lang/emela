@@ -21,8 +21,11 @@ pub use check::entry_main::is_exit_code;
 pub use check::export::{
     HostExports, add_entry_exports, host_exports, is_entry_adapter, is_http_serve, is_http_service,
 };
+pub use check::known::KnownTypes;
 pub use check::program_types::{ProgramTypes, methods_of};
-pub use check::{CheckOptions, body_refs, check_program, check_program_with};
+pub use check::{
+    CheckOptions, body_refs, check_program, check_program_knowing, check_program_with,
+};
 pub use decl::layer::{
     ArgsSource, LayerHoverItem, LayerInfo, LayerMemberOpened, MemberProvider, Supplier, WithBind,
     WithInfo, layer_member_as_written, member_as_written,
@@ -31,9 +34,9 @@ pub use decl::lower::{TyTable, is_immediate_effect, is_immediate_param};
 pub use decl::signature::{InitParams, Signature, Signatures};
 pub use decl::traits::{ImplHead, Traits, Unsatisfied, derivable, head_def, is_capability_type};
 pub use diagnostic::{
-    BoundItem, Diagnostic, DiagnosticKind, EffectContext, HandlerArgsReason, ImmediateSource,
-    InnerHandlerMismatch, IoSource, LabelBaseReason, LayerArg, LeakFrom, MatchOnLogical,
-    PureSource, SuspendingCall,
+    BoundItem, Diagnostic, DiagnosticKind, EffectContext, HandlerArgsReason, HandlerBodyPart,
+    ImmediateSource, InnerHandlerMismatch, IoSource, LabelBaseReason, LayerArg, LeakFrom,
+    MatchOnLogical, PureSource, SourceMismatchReason, SuspendingCall, UsedByName,
 };
 pub use exhaustiveness::{
     Arm, CtorTable, Lit, MatchCheck, Pat, TyShape, VariantShape, WITNESS_LIMIT, Witness,

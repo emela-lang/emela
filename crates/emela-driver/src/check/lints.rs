@@ -1,7 +1,9 @@
 //! Lints (`[diag]`): warnings about how a correct program is written. `emela lint` and the language
 //! server report them, through [`crate::lint`]; `check`, `build`, `run` and `test` do not.
 
-use emela_resolve::hir::{BinaryOp, Block, ExprId, ExprKind, Item, LocalKind, Res, Stmt};
+use emela_resolve::hir::{
+    BinaryOp, Block, DefId, ExprId, ExprKind, HandlerKind, Item, LocalKind, Res, Stmt,
+};
 use emela_resolve::{ModuleId, NotTail};
 use emela_types::Ty;
 use line_index::TextRange;
@@ -36,7 +38,8 @@ struct Lint {
 }
 
 /// W3003 (`[module.pub-signature]`): a top-level `pub fn` with a body that omits its return type,
-/// or its uses clause when the inferred R is not empty.
+/// or its uses clause when the inferred R is not empty, and a `pub dyn handler`
+/// ([`omitted_fails`]).
 ///
 /// The message shows the clauses that are omitted. Hidden sets are left out of E and R, since no
 /// clause can name them; in the return type they are shown.
@@ -53,6 +56,21 @@ fn omitted_annotations(
     };
     for &def in &items.items {
         let data = &hir.defs[def];
+        if let Some(fails) = omitted_fails(program, def)
+            && let Some(span) = data.span
+        {
+            lints.push(Lint {
+                module,
+                at: span.range,
+                diagnostic: Diagnostic::warning(format!(
+                    "public dyn handler `{}` omits `{fails}`",
+                    data.name
+                ))
+                .with_code(code::OMITTED_ANNOTATIONS)
+                .with_note(crate::diagnostic::DYN_HANDLER_NOTE)
+                .with_span(Span::new(file, span.range)),
+            });
+        }
         let (Some(Item::Fn(item)), Some(span), Some(sig)) =
             (hir.item(def), data.span, program.types.sigs.get(def))
         else {
@@ -95,6 +113,28 @@ fn omitted_annotations(
             .with_span(Span::new(file, span.range)),
         });
     }
+}
+
+/// The fails clause that the `pub dyn handler` `def` omits, when the E of its setup is not empty
+/// (`[effect.dyn-handler]`).
+pub(crate) fn omitted_fails(program: &TypedProgram, def: DefId) -> Option<String> {
+    let hir = &program.hir;
+    let Some(Item::Handler(item)) = hir.item(def) else {
+        return None;
+    };
+    if !hir.defs[def].is_pub
+        || item.init.is_none()
+        || !matches!(item.kind, HandlerKind::Dyn { fails: None, .. })
+    {
+        return None;
+    }
+    let table = &program.types.ty_table;
+    let params = table.con(def).map_or(&[][..], |c| &table.cons[c].params);
+    let fails = visible(
+        program.types.handler_fails.get(def)?,
+        item.type_params.len() as u32,
+    );
+    (!fails.is_empty()).then(|| format!("fails {}", fails.display_with(&table.cons, params)))
 }
 
 /// W3102 (`[fn.loop]`): a call of a top-level fn or a local fn to itself that looks like a tail

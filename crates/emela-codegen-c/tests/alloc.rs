@@ -383,8 +383,52 @@ fn main() {{
         ),
         Some(11),
         "one String per iteration: the second append consumes the first one's String and grows \
-         it in place (`em_string_append_owned`), and one for the result"
+         it in place (`em_string_concat_owned`), and one for the result"
     );
+}
+
+/// A loop that adds to the end of a string keeps one String, which grows in place, whichever of the
+/// two dies first.
+#[test]
+fn an_append_loop_allocates_its_accumulator_once() {
+    if cc().is_none() {
+        return;
+    }
+    let src = format!(
+        r##"{PRELUDE}
+fn two_pieces(acc: String, piece: String, n: Int) -> String {{
+  if n == 0 {{ acc }} else {{ two_pieces("#{{acc}}#{{piece}}", piece, n - 1) }}
+}}
+
+fn three_pieces(acc: String, piece: String, n: Int) -> String {{
+  if n == 0 {{ acc }} else {{ three_pieces("#{{acc}},#{{piece}}", piece, n - 1) }}
+}}
+
+fn piece_first(piece: String, acc: String, n: Int) -> String {{
+  if n == 0 {{ acc }} else {{ piece_first(Int.to_string(n), "#{{acc}},#{{piece}}", n - 1) }}
+}}
+
+fn main() {{
+  print(two_pieces("a", "b", 3))
+  print(three_pieces("a", "b", 3))
+  print(piece_first("b", "a", 1000) |> String.starts_with("a,b,1000,999,") |> Bool.to_string)
+}}
+"##
+    );
+    let out =
+        to_c_with_laws(&src, emela_core::opt::fusion::Laws::none()).expect("the program compiles");
+    let got = build_and_run(
+        &out_dir("append-loop-alloc"),
+        &out,
+        &["-O1", "-DEMELA_ALLOC_STATS"],
+    );
+    assert_eq!(got.code, 0, "{}", got.stderr);
+    assert_eq!(got.stdout, "abbb\na,b,b,b\nTrue\n");
+    let report = got.stderr.find("emela-alloc ").expect("a report");
+    let counts = check_stats(&got.stderr[report..]);
+    let strings = counts.iter().find(|(name, _)| name == "String");
+    // The first step of each loop copies the literal, and 1,000 pieces are strings themselves.
+    assert_eq!(strings.map(|(_, c)| *c), Some(1003));
 }
 
 #[test]
@@ -527,7 +571,8 @@ fn main() {{
   xs = [1, 2, 3] |> List.map(|x| x + 1)
   dbg(Int.to_string(List.fold(xs, 0, |acc, x| acc + x)))
   with Res() {{
-    dbg((use Name).name())
+    name <- Name
+    dbg(name.name())
   }}
 }}
 "#

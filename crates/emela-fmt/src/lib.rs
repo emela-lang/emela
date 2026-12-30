@@ -5,13 +5,12 @@
 //! `pretty` (Wadler-style).
 //!
 //! Files with syntax errors are not formatted: the contents of an ERROR node do not follow the
-//! grammar, so reprinting them could break the file. The old effect clause (E1404) and the old
-//! form of an anonymous function (E1405) are not syntax errors here: the parser reads the old
-//! clause into the tree of a uses clause, which the printer writes in its canonical form, and the
-//! old anonymous function is printed in the new form (`[fmt.io]`, `[fmt.signature]`,
-//! `[fmt.closure]`). A guard written after `if` (W1401) is a warning, kept apart from the errors
-//! by the parser, and is printed with `where` (`[fmt.block]`). An external function written with
-//! `uses {}` (W5001) is printed as a `pure fn` (`[fmt.signature]`).
+//! grammar, so reprinting them could break the file. The old effect clause (E1404), the old form
+//! of an anonymous function (E1405) and a guard written after `if` (E1406) are not syntax errors
+//! here: the parser reads the old clause into the tree of a uses clause, which the printer writes
+//! in its canonical form, the old anonymous function is printed in the new form, and the guard is
+//! printed with `where` (`[fmt.io]`, `[fmt.signature]`, `[fmt.closure]`, `[fmt.block]`). An
+//! external function written with `uses {}` (W5001) is printed as a `pure fn` (`[fmt.signature]`).
 
 mod comments;
 mod printer;
@@ -59,7 +58,21 @@ pub fn format(src: &str) -> Result<String, FormatError> {
 /// `width` is a target for the display width of a line. Tokens that cannot fit (such as long
 /// strings) exceed it.
 pub fn format_with_width(src: &str, width: usize) -> Result<String, FormatError> {
-    let (parse, errors) = read(src);
+    format_source(src, width, false)
+}
+
+/// Formats a `.emelx` file, which can have markup (experimental `markup`, `[fmt.markup]`).
+pub fn format_markup(src: &str) -> Result<String, FormatError> {
+    format_markup_with_width(src, DEFAULT_WIDTH)
+}
+
+/// [`format_markup`] with a target width ([`format_with_width`]).
+pub fn format_markup_with_width(src: &str, width: usize) -> Result<String, FormatError> {
+    format_source(src, width, true)
+}
+
+fn format_source(src: &str, width: usize, markup: bool) -> Result<String, FormatError> {
+    let (parse, errors) = read(src, markup);
     if !errors.is_empty() {
         return Err(FormatError::Syntax(errors));
     }
@@ -72,10 +85,10 @@ pub fn format_with_width(src: &str, width: usize) -> Result<String, FormatError>
             printer.remaining_comments()
         )));
     }
-    let out = finish(&printer::render(&doc, width));
+    let out = finish(&printer::render(&doc, width), markup);
     // An output equal to an input without anything to rewrite was read above already.
     if out != src || !parse.diagnostics().is_empty() {
-        verify(&root, &out)?;
+        verify(&root, &out, markup)?;
     }
     Ok(out)
 }
@@ -83,35 +96,37 @@ pub fn format_with_width(src: &str, width: usize) -> Result<String, FormatError>
 /// Parses `src`, with the syntax errors that the formatter does not rewrite.
 ///
 /// The output depends only on the input (`[fmt]`), so the formatter is not told whether the
-/// feature `ensure` is enabled (`[intro.experimental]`). `ensure` and `instead` are reserved words
-/// with it and names without it (`[kw.future]`): the reading without errors is taken, and when
-/// both have errors, the one with fewer, whose errors are those of what was meant. A source with
-/// an ensure statement, which is E1109 as a whole without the feature, is meant to be read with
-/// it.
-fn read(src: &str) -> (Parse, Vec<Diagnostic>) {
-    let read_with = |features| {
+/// features `ensure` and `dyn-handler` are enabled (`[intro.experimental]`). It reads every file with
+/// `ensure`: `ensure` and `instead` are reserved words without it as well (`[kw.future]`), so a file
+/// that has no syntax error without the feature has neither word, and has the same tree either way.
+/// `provide` is a reserved word with `dyn-handler` and a name without it (`[kw.reserved]`): the
+/// reading without errors is taken, and when both have errors, the one with the fewest, whose errors
+/// are those of what was meant. A source with a `dyn handler`, which is E1109 without the feature, is
+/// meant to be read with it.
+fn read(src: &str, markup: bool) -> (Parse, Vec<Diagnostic>) {
+    let read_with = |dyn_handler| {
+        let features = SyntaxFeatures {
+            ensure: true,
+            dyn_handler,
+            markup,
+        };
         let parse = emela_syntax::parse_with(src, features);
-        let errors: Vec<Diagnostic> = parse
-            .diagnostics()
-            .iter()
+        let errors: Vec<Diagnostic> = (parse.diagnostics().iter())
             .filter(|d| !is_rewritten(d))
             .cloned()
             .collect();
         (parse, errors)
     };
-    let with_ensure = read_with(SyntaxFeatures {
-        ensure: true,
-        ..Default::default()
-    });
-    if with_ensure.1.is_empty() {
-        return with_ensure;
+    let with = read_with(true);
+    if with.1.is_empty() {
+        return with;
     }
-    let without = read_with(SyntaxFeatures::default());
-    let writes_ensure = (without.1.iter()).any(|d| d.code == DiagnosticCode::DisabledEnsure);
-    if !writes_ensure && without.1.len() < with_ensure.1.len() {
+    let without = read_with(false);
+    let writes_disabled = (without.1.iter()).any(|d| d.code == DiagnosticCode::DisabledDynHandler);
+    if !writes_disabled && without.1.len() < with.1.len() {
         without
     } else {
-        with_ensure
+        with
     }
 }
 
@@ -119,18 +134,24 @@ fn read(src: &str) -> (Parse, Vec<Diagnostic>) {
 ///
 /// Whitespace before a newline inside a multiline string `"""` is part of the value, so it is
 /// kept. After a CR of the value the newline is a CR LF: an LF alone would make a CR LF of the two,
-/// and the CR would no longer be part of the value.
-fn finish(rendered: &str) -> String {
+/// and the CR would no longer be part of the value. In the text of markup, only that is stripped
+/// which is not part of the value (`[fn.markup]`).
+fn finish(rendered: &str, markup: bool) -> String {
     let mut in_string = std::collections::HashSet::new();
-    for token in emela_syntax::lex(rendered).tokens {
-        if matches!(
-            token.kind,
-            SyntaxKind::STRING_TEXT | SyntaxKind::TRIPLE_QUOTE
-        ) {
-            let start = usize::from(token.range.start());
-            for (i, _) in rendered[token.range].match_indices('\n') {
-                in_string.insert(start + i);
-            }
+    let mut in_text = std::collections::HashSet::new();
+    let features = SyntaxFeatures {
+        markup,
+        ..Default::default()
+    };
+    for token in emela_syntax::lex_with(rendered, features).tokens {
+        let newlines = match token.kind {
+            SyntaxKind::STRING_TEXT | SyntaxKind::TRIPLE_QUOTE => &mut in_string,
+            SyntaxKind::MARKUP_TEXT => &mut in_text,
+            _ => continue,
+        };
+        let start = usize::from(token.range.start());
+        for (i, _) in rendered[token.range].match_indices('\n') {
+            newlines.insert(start + i);
         }
     }
     let mut out = String::with_capacity(rendered.len());
@@ -144,6 +165,8 @@ fn finish(rendered: &str) -> String {
             if body.ends_with('\r') {
                 out.push('\r');
             }
+        } else if in_text.contains(&newline_at) {
+            out.push_str(body.trim_end_matches([' ', '\t', '\r']));
         } else {
             out.push_str(body.trim_end());
         }
@@ -161,14 +184,14 @@ fn finish(rendered: &str) -> String {
 fn is_rewritten(diagnostic: &Diagnostic) -> bool {
     matches!(
         diagnostic.code,
-        DiagnosticCode::OldUseClause | DiagnosticCode::OldLambda
+        DiagnosticCode::OldUseClause | DiagnosticCode::OldLambda | DiagnosticCode::GuardAfterIf
     )
 }
 
 /// Checks that formatting did not change the meaning: the output must parse without errors, and
 /// its tokens (`normalized_tokens`) and comments must match the input's.
-fn verify(before: &SyntaxNode, out: &str) -> Result<(), FormatError> {
-    let (parse, _) = read(out);
+fn verify(before: &SyntaxNode, out: &str, markup: bool) -> Result<(), FormatError> {
+    let (parse, _) = read(out, markup);
     if let Some(d) = parse.diagnostics().first() {
         return Err(FormatError::Internal(format!(
             "the output has a syntax error: {} at {:?}",
@@ -318,6 +341,7 @@ fn single_node_tokens(node: &SyntaxNode, out: &mut Vec<(SyntaxKind, String)>) {
         SyntaxKind::LAMBDA_EXPR => lambda_tokens(node, out),
         SyntaxKind::WITH_EXPR => with_tokens(node, out),
         SyntaxKind::FN_DECL => fn_tokens(node, out),
+        SyntaxKind::MARKUP_TEXT_RUN => markup_text_tokens(node, out),
         _ => meaningful_tokens(node, out),
     }
 }
@@ -342,6 +366,18 @@ fn fn_tokens(node: &SyntaxNode, out: &mut Vec<(SyntaxKind, String)>) {
             }
             rowan::NodeOrToken::Node(n) if n == clause => {}
             rowan::NodeOrToken::Node(n) => single_node_tokens(&n, out),
+        }
+    }
+}
+
+/// A run of the text of markup as its value (`emela_syntax::markup_text`): the formatter moves the
+/// line breaks and the indentation of markup, which changes the white space of the text but not its
+/// value. A run that leaves nothing (white space between two elements) gives no token.
+fn markup_text_tokens(node: &SyntaxNode, out: &mut Vec<(SyntaxKind, String)>) {
+    for part in emela_syntax::markup_text(node) {
+        match part {
+            emela_syntax::MarkupText::Text(value) => out.push((SyntaxKind::MARKUP_TEXT, value)),
+            emela_syntax::MarkupText::Interpolation(n) => single_node_tokens(&n, out),
         }
     }
 }

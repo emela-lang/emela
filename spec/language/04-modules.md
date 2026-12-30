@@ -98,20 +98,22 @@ W3003 is reported for a top-level `pub fn` with a body in the following cases. H
 
 Writing the return type and omitting only fails is not reported: it declares that there are no errors (`[type.inference]`).
 
+Experimental (`dyn-handler`). W3003 is also reported for a top-level `pub dyn handler` with a body that omits its `fails` clause when its inferred E is not empty (`[effect.dyn-handler]`). The quick fix inserts the inferred `fails` clause (`[lsp.code-action]`).
+
 ## 4.6 Name resolution `[module.resolution]`
 
 The names in a module are split into three namespaces (types, constructors, and values) plus module names.
 
 | Namespace | Contents |
 |---|---|
-| Types | type, enum, error, effect, handler, layer, trait |
-| Constructors | type constructors, enum variants, errors, handlers with fields |
+| Types | type, enum, error, effect, handler (and `dyn handler`, experimental `dyn-handler`), layer, trait |
+| Constructors | type constructors, enum variants, errors, handlers with fields (a `dyn handler` has no fields and is not a constructor, experimental `dyn-handler`) |
 | Values | fn, const |
 
 - Which namespace is looked up depends on where the name is written. On the left of `.`, modules and Traits are looked up, effects, only to name their handler members (`Files.Open`, 8.3), and enums, only to name their variants (`Kind.Whitespace`, 5.4). In a type position, only types are looked up. For a type name in an expression or a pattern, only constructors are looked up. This is why the module `Email` and the type `Email` in 4.4 do not collide.
 - A method call (`x.f(...)`, `[type.rules]`) looks up the functions of the module that defines the type of x without looking at the scope, so that module does not need to be imported. The functions of traits are looked up only in the traits that can be written unqualified in the calling module.
 - `import Email` alone does not make the type `Email` usable unqualified. Write `Email.Email`, or import it with `import Email.{Email}`.
-- A name on the left of `.` is looked up among the module's definitions and imports, and if not found, among the built-in modules and the Traits of the Prelude. If both a module and a Trait are found at the same level, it is a compile error (E2107). If both a module and an effect are found, `X.M` names the handler member M of the effect if it has one, and otherwise the definition M of the module.
+- A name on the left of `.` is looked up among the module's definitions and imports, and if not found, among the built-in modules and the Traits of the Prelude. If both a module and a Trait are found at the same level, it is a compile error (E2107). If both a module and an effect are found, `X.M` names the handler member M of the effect if it has one (including static `handler` members and `dyn handler` members, experimental `dyn-handler`, `[effect.dyn-handler]`), and otherwise the definition M of the module.
 - The B in `A.B.f` is limited to a pub Trait of module A. There are no nested modules. An operation cannot be named on an effect (`Logger.info` is a compile error, 8.2); only its handler members can.
 - In the `import A.B.{x}` form, B is also brought into scope as a module. Each listed name imports the pub definitions with that name from every namespace that has it (for a type, the type and the constructor).
 - Imported names are not re-exported. Other modules can look up only the names that a module defines. Importing the same definition twice is not a duplicate.
@@ -134,7 +136,7 @@ fn main() {
 
 - A duplicate in the same namespace is a compile error (E2103). Declaring the same name twice among effect operations, trait functions, fields, or a list of type parameters is the same compile error. Two enums in the same module MAY have variants with the same name; a variant does not collide with a variant of another enum. A variant still collides with any other constructor of the module (a type with fields, an error, a handler with fields) and with a type of the same name: `type Green` and a variant `Green` are duplicates.
 - When a name V is a variant of two or more enums of a module M that are visible at that place, the unqualified V and `M.V` are a compile error (E2114), and `import M.{V}` imports two different definitions with the same name (E2103). Variants that are not pub do not count outside their module. `E.V` is never ambiguous.
-- A built-in handler (marked `@intrinsic` in the bundled sources) MAY have the same name as the one effect it implements (`State`, `Tasks`, `Semaphore`, `Queue`, 8.8, 11.2, 11.8, 11.9, and `Generator`, `[api.std.generator]`). The name refers to the handler where it is followed by parentheses in an item of a with or a layer or on the right of `by` (`with q = Queue(capacity: 1)`), and to the effect everywhere else (a uses clause, `use E`, `x <- E`, `L of E`, the E of `E.M(...)`, a named item `x = E` without parentheses). Until 0.30, it also refers to the handler in those items without parentheses (`with tasks = Tasks`, W4101, `[effect.with]`). A handler written by a user with the name of an effect in the same module is still E2103.
+- A built-in handler (marked `@intrinsic` in the bundled sources) MAY have the same name as the one effect it implements (`State`, `Tasks`, `Semaphore`, `Queue`, 8.8, 11.2, 11.8, 11.9, and `Generator`, `[api.std.generator]`). The name refers to the handler where it is followed by parentheses in an item of a with or a layer or on the right of `by` (`with q = Queue(capacity: 1)`), and to the effect everywhere else (a uses clause, `use E`, `x <- E`, `L of E`, the E of `E.M(...)`, a named item `x = E` without parentheses). An item without a name that is written without parentheses (`with Tasks { ... }`) lacks the parentheses of the handler, and is E4108, or E4104 where an argument is needed (`[effect.with]`). A handler written by a user with the name of an effect in the same module is still E2103.
 - A module's definitions and imports MAY shadow a name with the same name in the Prelude. The compiler warns (W2102). This keeps existing code from breaking when names are added to the Prelude (the same idea as type parameters in 2.3).
 - Built-in modules (String, List, and so on) can be written on the left of `.` without an import. When a name X in a type position is found nowhere, and a built-in module X has a type X with the same name, the name resolves to that type (`Option[List[User]]` can be written without an import). This rule does not apply to source modules.
 - Immediate and Pure (9.5), Async (8.7) and `Io` (`[effect.host-access]`) are visible without an import.
@@ -143,13 +145,13 @@ fn main() {
 - Binding the same name twice in one pattern or one parameter list is a compile error (E2109). In a binding, the right-hand side is resolved first, and then the names of the pattern are added.
 - A local fn binds its name in the value namespace from the declaration to the end of its block, and inside its own body. Inside the block it hides a top-level fn, a const or an import of the same name. A type name in a local fn is resolved in the scope of the enclosing declaration, including its type parameters.
 - The name and the parameters of a loop expression are bound in the value namespace inside its body only (`[fn.loop]`). Inside the body they hide a top-level fn, a const or an import of the same name.
-- `self` is visible inside the operations and the release of a handler. It is not visible inside init (because init is the side that creates the handler value). A handler with fields has a constructor with the same name, and init can write `PostgresUsers(conn: ...)`.
+- `self` is visible inside the operations and the release of a handler. It is not visible inside init (because init is the side that creates the handler value). A handler with fields has a constructor with the same name, and init can write `PostgresUsers(conn: ...)`. Experimental (`dyn-handler`): in a `dyn handler`, `self` is visible inside the operations and the release of its `provide { ... }`, and not in the setup (`[effect.dyn-handler]`).
 - The top-level constructor pattern of an escape arm is limited to errors (E2106). `_` is allowed (7.3). A variable passes name resolution but is a compile error in type checking (E3203, 7.3).
 - If a name in an import list is not found, it is E2102. If it is found but none of the definitions are pub, it is E2104.
 - Importing two different definitions with the same name is E2103.
 - When `M.x` looks up a definition that is not pub, E2104 is reported, and checking continues as if the name resolved to that definition.
 - Writing a module name in a type position is E2106, "a module, not a type" (for example, writing `fn f(e: Email)` with only `import Email`).
-- Writing a handler, layer, or trait in a type position is E2106, and writing an effect there is E2110. A `fails` clause accepts only errors and type parameters. A `uses` clause accepts only effects and type parameters. A `use X` expression accepts only effects. `with` and the contents of a layer accept only handlers or layers (and, in a with, items `X by S`, `[effect.label]`, and, in a named item of a with, an effect or a label, `[effect.with]`). Constraints, derive, impl, and supertraits accept only traits. Anything else is E2106.
+- Writing a handler, layer, or trait in a type position is E2106, and writing an effect there is E2110. A `fails` clause accepts only errors and type parameters. A `uses` clause accepts only effects and type parameters. A capability type `use X` accepts only effects. `with` and the contents of a layer accept only handlers or layers (and, in a with, items `X by S`, `[effect.label]`, and, in a named item of a with, an effect or a label, `[effect.with]`). Constraints, derive, impl, and supertraits accept only traits. Anything else is E2106.
 - Inside the modules of the bundled core, the warning for shadowing the Prelude (W2102) is not reported.
 
 ## 4.7 Pome `[module.pome]`

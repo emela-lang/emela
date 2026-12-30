@@ -15,6 +15,8 @@ generate() {
       -e 's/@variable\.member/@property/g' \
       -e 's/@variable\.builtin/@variable.special/g' \
       -e 's/@module/@type/g' \
+      -e 's/@tag\.attribute/@attribute/g' \
+      -e 's/@tag\.delimiter/@punctuation.bracket/g' \
       -e 's/ @spell//g' \
       "$source"
 }

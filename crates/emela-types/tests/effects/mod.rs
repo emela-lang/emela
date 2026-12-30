@@ -16,6 +16,7 @@ use common::{resolve_main, write_diagnostics};
 
 mod alias_argument;
 mod bind_by_name;
+mod by_source;
 mod declaration_sets;
 mod external;
 mod handlers;
@@ -135,21 +136,15 @@ fn render(src: &str, handlers: bool) -> String {
                         Supplier::Handler(h) => name(*h),
                         Supplier::Effect(t) => format!("{} <- {}", name(b.effect.def), name(t.def)),
                         Supplier::Member { member, .. } => format!("open {}", name(*member)),
+                        Supplier::Cap(cap) => {
+                            let range = program.exprs[*cap].span.range;
+                            let cap = &src[usize::from(range.start())..usize::from(range.end())];
+                            format!("{} <- {cap}", name(b.effect.def))
+                        }
                     }
                 })
                 .collect();
-            let defaults: Vec<String> = hs
-                .defaults
-                .iter()
-                .map(|(t, i)| format!(" {} from {i}", program.defs[t.def].name))
-                .collect();
-            writeln!(
-                out,
-                "{head}: init [{}]{}",
-                names.join(", "),
-                defaults.concat()
-            )
-            .unwrap();
+            writeln!(out, "{head}: init [{}]", names.join(", ")).unwrap();
         }
     }
     for d in &resolve_diagnostics {

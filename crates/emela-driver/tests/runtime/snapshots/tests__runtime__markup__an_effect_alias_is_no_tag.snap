@@ -20,20 +20,4 @@ error[E4404]: `text` is an effect alias, not a value: only `text.op(...)`, `text
 ────╯
    = help: to pass the capability that provides `Console`, bind it: `with text = Console { ... }`
 
-error[E3001]: type mismatch: expected `fn() -> ?0`, found `use Console`
-   ╭─[ src/main.emelx:5:4 ]
-   │
- 5 │   <log />
-   │    ─┬─  
-   │     ╰─── 
-───╯
-
-error[E3001]: type mismatch: expected `fn(?2) -> ?3`, found `use Console`
-    ╭─[ src/main.emelx:10:5 ]
-    │
- 10 │   <>a</>
-    │     ┬  
-    │     ╰── 
-────╯
-
-4 errors
+2 errors

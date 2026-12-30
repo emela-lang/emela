@@ -112,9 +112,10 @@ fn push_module_path(path: &mut PathBuf, module: &str) {
 #[derive(Debug, Default)]
 pub struct Parsed {
     pub imports: Vec<Import>,
-    /// The modules of the imports with a syntax error, which are not in `imports`. They are read
-    /// too, so that the names in such an import are not reported as missing.
-    pub broken_imports: Vec<ModuleName>,
+    /// The modules to read besides those of `imports`: the ones of the imports with a syntax error,
+    /// so that the names in such an import are not reported as missing, and the one that the source
+    /// uses without an import ([`emela_resolve::implicit_import`]).
+    pub also_read: Vec<ModuleName>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -423,12 +424,14 @@ impl<P> Backend<P> for NoJsBackend {
 /// checks.
 ///
 /// The module table is always complete. A project reads and analyzes every module; a single file
-/// only those reachable from the entry through imports. Of the bundled modules, those of std are
-/// read only when an import reaches them. The others always are: a source uses them without an
-/// import (`[module.resolution]`), and so does the compiler. A module that no import reaches adds
-/// nothing to the others: an impl is in the module of its trait or its type (`[trait.impl]`).
+/// only those reachable from the entry through imports. Of the bundled modules, those that a
+/// source uses without an import (`[module.resolution]`) are always read. Those of std and under
+/// `Rootstock` are read when an import reaches them or the compiler uses them itself:
+/// `Std.Generator` for a `for` ([`emela_resolve::implicit_import`]), and those under `Rootstock`
+/// for a program that may wait ([`emela_core::may_need_scheduler`]). A module that is not read
+/// adds nothing to the others: an impl is in the module of its trait or its type (`[trait.impl]`).
 ///
-/// Every module of std is read when they come from a directory (`[cmd.lib-dir]`). Who names one is
+/// Every bundled module is read when they come from a directory (`[cmd.lib-dir]`). Who names one is
 /// developing them, and gets their errors whatever the input imports.
 pub fn check<F: Frontend>(
     fs: &dyn FileSystem,
@@ -438,7 +441,7 @@ pub fn check<F: Frontend>(
     check_reading(fs, input, frontend, false)
 }
 
-/// [`check`], but reads every module of std. For the documentation and the language server, which
+/// [`check`], but reads every bundled module. For the documentation and the language server, which
 /// show modules that no source imports; what is reported about the sources is the same.
 pub fn check_with_all_std<F: Frontend>(
     fs: &dyn FileSystem,
@@ -553,7 +556,7 @@ fn check_reading<F: Frontend>(
         .map(|(id, _)| id)
         .filter(|&id| {
             if analysis.modules.is_core(id) {
-                all_std || !analysis.modules.is_std(id)
+                all_std || !analysis.modules.is_std(id) && !analysis.modules.is_rootstock(id)
             } else {
                 !input.single_file || analysis.entry == Some(id)
             }
@@ -566,6 +569,7 @@ fn check_reading<F: Frontend>(
     let mut imports: ArenaMap<ModuleId, Vec<Import>> = ArenaMap::default();
     // Diagnostics are ordered by module, not by reading order.
     let mut file_diagnostics: ArenaMap<ModuleId, Vec<Diagnostic>> = ArenaMap::default();
+    let mut needs_scheduler = false;
     while let Some(module) = work.pop() {
         let path = &analysis.modules[module].file;
         let read = match core_texts.remove(module) {
@@ -592,10 +596,19 @@ fn check_reading<F: Frontend>(
         let parsed = frontend.parse(module, file, &analysis.sources[file], features);
         file_diagnostics.insert(module, parsed.diagnostics);
         let imported = parsed.imports.iter().map(|import| &import.path);
-        for name in imported.chain(&parsed.broken_imports) {
-            if let Some(target) = analysis.modules.lookup(name)
-                && !queued.contains_idx(target)
-            {
+        let mut reached: Vec<ModuleId> = imported
+            .chain(&parsed.also_read)
+            .filter_map(|name| analysis.modules.lookup(name))
+            .collect();
+        let name = analysis.modules[module].name.to_string();
+        if !needs_scheduler && emela_core::may_need_scheduler(&name, analysis.sources[file].text())
+        {
+            needs_scheduler = true;
+            let modules = analysis.modules.iter().map(|(id, _)| id);
+            reached.extend(modules.filter(|&id| analysis.modules.is_rootstock(id)));
+        }
+        for target in reached {
+            if !queued.contains_idx(target) {
                 queued.insert(target, ());
                 work.push(target);
             }

@@ -354,6 +354,7 @@ fn the_alias_is_still_no_value() {
         "with Kept(log) { () }",
         "with k = Kept(log:) { () }",
         "with Audit by Kept(log) { audit2() }\n}\nfn audit2() uses { Audit } {\n  a <- Audit\n  audit(a)",
+        "with Audit by log { () }",
         "\"#{log}\"",
     ] {
         let out = render_effects(&format!(

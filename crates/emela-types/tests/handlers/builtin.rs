@@ -243,14 +243,15 @@ layer Fresh {
 
 fn named() -> Int uses { Queue[Int] } {
   q <- Queue
-  (use Queue[Int]).size() + q.size()
+  queue <- Queue[Int]
+  queue.size() + q.size()
 }
 
 fn given(q: use Queue[Int]) -> Int { q.size() }
 
 fn provided() -> Int {
   with Queue[Int](capacity: 2) {
-    named() + given(use Queue[Int])
+    with q = Queue[Int] { named() + given(q) }
   }
 }
 

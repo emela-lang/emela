@@ -661,7 +661,11 @@ fn fails() {
         &mut CoreJs,
         None,
     );
-    assert_eq!(errors(&analysis), Vec::<&emela_driver::Diagnostic>::new());
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
     let report = report.unwrap();
     let results: Vec<_> = report
         .results
@@ -731,7 +735,11 @@ fn escapes() {
         &mut CoreJs,
         None,
     );
-    assert_eq!(errors(&analysis), Vec::<&emela_driver::Diagnostic>::new());
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
     let report = report.unwrap();
     let results: Vec<_> = report
         .results
@@ -841,8 +849,8 @@ handler DownStore: Store {
 }
 
 fn total(keys: List[String]) -> Int fails Down {
-  store = use Store
-  List.fold(keys, 0, |acc, k| acc + store.get(k))
+  with store = Store {
+    List.fold(keys, 0, |acc, k| acc + store.get(k))\n  }
 }
 
 @test
@@ -858,7 +866,7 @@ fn down() {
 
 @test
 fn printed() {
-  with SystemConsole { (use Console).print_line(\"from test\") }
+  console <- Console\n  with SystemConsole { console.print_line(\"from test\") }
 }
 ",
         ),
@@ -870,7 +878,11 @@ fn printed() {
         &mut CoreJs,
         None,
     );
-    assert_eq!(errors(&analysis), Vec::<&emela_driver::Diagnostic>::new());
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
     let report = report.unwrap();
     let results: Vec<_> = report
         .results
@@ -1003,7 +1015,7 @@ fn tests_can_use_js_clock() {
         ("app/Pome.toml", ""),
         (
             "app/src/main.emel",
-            "import Std.Clock.{Clock, SystemClock}\nimport Std.Instant.{Instant}\nimport Std.Duration.{Duration}\n\nfn main() {}\n\n@test\nfn clock_moves_forward() {\n  with SystemClock {\n    start = (use Clock).now()\n    (use Clock).sleep(20)\n    d = (use Clock).now() |> Instant.since(start)\n    assert Duration.to_milliseconds(d) >= 15\n  }\n}\n",
+            "import Std.Clock.{Clock, SystemClock}\nimport Std.Instant.{Instant}\nimport Std.Duration.{Duration}\n\nfn main() {}\n\n@test\nfn clock_moves_forward() {\n  with SystemClock {\n    clock <- Clock\n    start = clock.now()\n    clock.sleep(20)\n    d = clock.now() |> Instant.since(start)\n    assert Duration.to_milliseconds(d) >= 15\n  }\n}\n",
         ),
     ];
     let (analysis, report, _) = run_tests(
@@ -1013,7 +1025,11 @@ fn tests_can_use_js_clock() {
         &mut CoreJs,
         None,
     );
-    assert_eq!(errors(&analysis), Vec::<&emela_driver::Diagnostic>::new());
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
     let report = report.unwrap();
     assert!(
         matches!(report.results[0].outcome, TestOutcome::Passed),
@@ -1045,10 +1061,14 @@ effect Wait {
 
 handler Pool(name: String): Users {
   init {
-    (use Console).print_line("open")
+    console <- Console
+    console.print_line("open")
     Self(name: "pool")
   }
-  release { (use Console).print_line("close #{self.name}") }
+  release {
+    console <- Console
+    console.print_line("close #{self.name}")
+  }
   fn find(id) { "#{self.name} #{id}" }
 }
 
@@ -1058,24 +1078,30 @@ handler Broken: Wait {
 }
 
 handler Stuck: Wait {
-  fn forever() { (use Queue[()]).take() escape { QueueClosed -> panic("closed") } }
+  fn forever() {
+    queue <- Queue[()]
+    queue.take() escape { QueueClosed -> panic("closed") }
+  }
 }
 
 fn main() {}
 
 @test
 fn finds() {
-  with SystemConsole, Pool() { assert (use Users).find(1) == "pool 1" }
+  users <- Users
+  with SystemConsole, Pool() { assert users.find(1) == "pool 1" }
 }
 
 @test
 fn init_fails() {
-  with SystemConsole, Pool(), Broken() { (use Users).find(1) }
+  users <- Users
+  with SystemConsole, Pool(), Broken() { users.find(1) }
 }
 
 @test
 fn stuck() {
-  with SystemConsole, Pool(), Queue[()](capacity: 1), Stuck { (use Wait).forever() }
+  wait <- Wait
+  with SystemConsole, Pool(), Queue[()](capacity: 1), Stuck { wait.forever() }
 }
 "##,
         ),
@@ -1087,7 +1113,11 @@ fn stuck() {
         &mut CoreJs,
         None,
     );
-    assert_eq!(errors(&analysis), Vec::<&emela_driver::Diagnostic>::new());
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
     let outcomes: Vec<_> = report
         .unwrap()
         .results
@@ -1138,11 +1168,12 @@ import Std.Duration.{Duration}
 error Boom
 
 fn greet(id: Int) -> () uses { Console } {
-  (use Console).print_line("Hello, #{id}!")
+  console <- Console
+  console.print_line("Hello, #{id}!")
 }
 
 fn wait_twice() -> Duration uses { Clock } {
-  clock = use Clock
+  clock <- Clock
   start = clock.now()
   clock.sleep(250)
   clock.sleep(750)
@@ -1167,8 +1198,10 @@ fn clock_moves() {
 fn two_states() {
   ((_, s), n) = State.run(1, || {
     State.run("a", || {
-      (use State[Int]).update(|n| n + 41)
-      (use State[String]).update(|s| String.append(s, "b"))
+      state <- State[Int]
+      state.update(|n| n + 41)
+      state2 <- State[String]
+      state2.update(|s| String.append(s, "b"))
     })
   })
   assert n == 42
@@ -1178,7 +1211,8 @@ fn two_states() {
 @test
 fn failure_drops_the_state() {
   State.run(0, || {
-    (use State[Int]).set(1)
+    state <- State[Int]
+    state.set(1)
     fail Boom
   })
 }
@@ -1192,7 +1226,11 @@ fn failure_drops_the_state() {
         &mut CoreJs,
         None,
     );
-    assert_eq!(errors(&analysis), Vec::<&emela_driver::Diagnostic>::new());
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
     let outcomes: Vec<_> = report
         .unwrap()
         .results
@@ -1316,6 +1354,74 @@ fn run_on_target(
     Some((out, locations))
 }
 
+const CLOSED_CALLS: &str = "\
+fn count(i: Int, n: Int) -> Int {
+  if i == n { i } else { count(i + 1, n) }
+}
+
+@test
+fn counts() {
+  assert count(0, 3) == count(0, 50000)
+}
+
+@test
+fn after() {
+  assert count(0, 50000) == 50000
+}
+";
+
+/// The small call still folds. The other fits the normal build budget even in
+/// debug, but exceeds the budget for a test module.
+#[test]
+fn test_lowering_leaves_expensive_calls_for_the_target() {
+    use emela_core::{AssertCond, Lit};
+
+    let fs = MemoryFiles::new([("app/Pome.toml", ""), ("app/src/main.emel", CLOSED_CALLS)]);
+    let input = Input::resolve(&fs, Path::new("app")).unwrap();
+    let (analysis, program) = check(&fs, &input, &mut LowerTests::default());
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let program = program.unwrap();
+    let body = &program.module.functions[program.tests[0].function].body;
+    let Expr::Assert(assertion) = body else {
+        panic!("{body:?}");
+    };
+    assert!(
+        matches!(
+            &assertion.cond,
+            AssertCond::Compare {
+                lhs: Expr::Lit(Lit::Int(3)),
+                rhs: Expr::Call { .. },
+                ..
+            }
+        ),
+        "{body:?}"
+    );
+}
+
+on_targets!(closed_calls_keep_the_assert_location, js, native, wasm);
+
+/// [cmd.test.outcome] and [test.assert]: after ceval stops, the target
+/// computes the other operand and reports both values at the original site.
+fn closed_calls_keep_the_assert_location(target: Target) {
+    let fs = MemoryFiles::new([("app/Pome.toml", ""), ("app/src/main.emel", CLOSED_CALLS)]);
+    let input = Input::resolve(&fs, Path::new("app")).unwrap();
+    let Some((out, _)) = run_on_target("closed-calls", &fs, &input, target, Reporter::Agent) else {
+        return;
+    };
+    assert_eq!(
+        out,
+        "FAIL counts src/main.emel:7:3\n\
+         defect: assertion failed: count(0, 3) == count(0, 50000)\n  left: 3\n right: 50000\n\
+         \n\
+         test result: FAILED. 1 passed; 1 failed; 0 filtered out\n",
+        "{target}"
+    );
+}
+
 on_targets!(failures_show_where_the_assert_is, js, native, wasm);
 
 /// A defect from a failed assert has the location of the assert expression, and the test runner
@@ -1410,7 +1516,8 @@ fn passes() {
 
 @test
 fn release_fails_too() {
-  with Leaky() { assert (use Res).get() == 2 }
+  res <- Res
+  with Leaky() { assert res.get() == 2 }
 }
 
 @test
@@ -1461,7 +1568,7 @@ fn in_a_const_again() {
             ("passes".to_owned(), None),
             (
                 "release_fails_too".to_owned(),
-                location("src/main.emel:81:18")
+                location("src/main.emel:82:18")
             ),
             ("in_a_const".to_owned(), location("src/main.emel:30:3")),
             (
@@ -1542,12 +1649,16 @@ effect Wait {
 }
 
 handler Parked: Wait {
-  fn wait() { (use Queue[Int]).take() escape { QueueClosed -> panic("closed") } }
+  fn wait() {
+    queue <- Queue[Int]
+    queue.take() escape { QueueClosed -> panic("closed") }
+  }
 }
 
 @test
 fn stalls() -> () uses { Async } {
-  with Queue[Int](capacity: 1), Parked { _ = (use Wait).wait() }
+  wait <- Wait
+  with Queue[Int](capacity: 1), Parked { _ = wait.wait() }
 }
 
 @test
@@ -1707,13 +1818,4 @@ fn runs_after() {
         out.contains("test result: ok. 2 passed; 0 failed"),
         "{target}: {out}"
     );
-}
-
-/// The diagnostics but W4401: the programs still write `use E` as an expression (deprecated).
-fn errors(analysis: &emela_driver::Analysis) -> Vec<&emela_driver::Diagnostic> {
-    analysis
-        .diagnostics
-        .iter()
-        .filter(|d| d.code != Some(emela_driver::code::DEPRECATED_USE))
-        .collect()
 }

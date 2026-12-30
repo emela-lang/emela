@@ -155,11 +155,11 @@ fn with_wasm_hosts(src: &str) -> String {
         }
         if is_print(line) {
             out.push_str(
-                "fn print(s: String) -> () uses { Io } {\n  with SystemConsole { (use Console).print_line(s) }\n}\n",
+                "fn print(s: String) -> () uses { Io } {\n  console <- Console\n  with SystemConsole { console.print_line(s) }\n}\n",
             );
         } else if is_sleep(line) {
             out.push_str(
-                "fn sleep(ms: Int) -> Int uses { Async, Io } {\n  with SystemClock { (use Clock).sleep(ms) }\n  ms\n}\n",
+                "fn sleep(ms: Int) -> Int uses { Async, Io } {\n  clock <- Clock\n  with SystemClock { clock.sleep(ms) }\n  ms\n}\n",
             );
         } else {
             for attribute in attributes.iter() {
@@ -250,7 +250,7 @@ fn main() -> ExitCode {
     }
     for (name, path) in programs(&generators()) {
         // Its `never` has no WASM host.
-        if name == "host_exhaustion" {
+        if name.starts_with("host_exhaustion") {
             continue;
         }
         trials.push(Trial::test(

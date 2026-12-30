@@ -3,7 +3,7 @@ source: crates/emela-syntax/tests/parser.rs
 expression: parse.debug_dump()
 input_file: crates/emela-syntax/test_data/parser/ok/capability_type.emel
 ---
-ROOT@0..493
+ROOT@0..495
   FN_DECL@0..104
     FN_KW@0..2 "fn"
     WHITESPACE@2..3 " "
@@ -265,7 +265,7 @@ ROOT@0..493
       R_PAREN@361..362 ")"
   NEWLINE@362..363 "\n"
   NEWLINE@363..364 "\n"
-  FN_DECL@364..492
+  FN_DECL@364..494
     FN_KW@364..366 "fn"
     WHITESPACE@366..367 " "
     LOWER_NAME@367..371 "each"
@@ -325,7 +325,7 @@ ROOT@0..493
               R_PAREN@425..426 ")"
       R_PAREN@426..427 ")"
     WHITESPACE@427..428 " "
-    BLOCK_EXPR@428..492
+    BLOCK_EXPR@428..494
       L_BRACE@428..429 "{"
       NEWLINE@429..430 "\n"
       WHITESPACE@430..432 "  "
@@ -366,7 +366,7 @@ ROOT@0..493
               R_PAREN@463..464 ")"
       NEWLINE@464..465 "\n"
       WHITESPACE@465..467 "  "
-      BINDING@467..485
+      BINDING@467..487
         NAME_REF@467..468
           LOWER_NAME@467..468 "x"
         COLON@468..469 ":"
@@ -379,16 +379,19 @@ ROOT@0..493
         WHITESPACE@476..477 " "
         EQ@477..478 "="
         WHITESPACE@478..479 " "
-        USE_EXPR@479..485
-          USE_KW@479..482 "use"
-          WHITESPACE@482..483 " "
-          PATH@483..485
-            TYPE_NAME@483..485 "Db"
-      NEWLINE@485..486 "\n"
-      WHITESPACE@486..488 "  "
-      UNIT_EXPR@488..490
-        L_PAREN@488..489 "("
-        R_PAREN@489..490 ")"
-      NEWLINE@490..491 "\n"
-      R_BRACE@491..492 "}"
-  NEWLINE@492..493 "\n"
+        CALL_EXPR@479..487
+          NAME_REF@479..483
+            LOWER_NAME@479..483 "pick"
+          ARG_LIST@483..487
+            L_PAREN@483..484 "("
+            NAME_REF@484..486
+              LOWER_NAME@484..486 "db"
+            R_PAREN@486..487 ")"
+      NEWLINE@487..488 "\n"
+      WHITESPACE@488..490 "  "
+      UNIT_EXPR@490..492
+        L_PAREN@490..491 "("
+        R_PAREN@491..492 ")"
+      NEWLINE@492..493 "\n"
+      R_BRACE@493..494 "}"
+  NEWLINE@494..495 "\n"

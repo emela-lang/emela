@@ -317,7 +317,7 @@ fn check(spec: &Spec, env: &dyn Fn(&str) -> Option<OsString>) -> ProgramCheck {
 /// The JS host (`[cmd.build]`). Before it has reported itself, it is named by the file name of
 /// its command (`node`, `bun`).
 fn js_host_spec(env: &dyn Fn(&str) -> Option<OsString>) -> Spec {
-    let program = crate::js_host::js_host_in(env).program;
+    let program = crate::js_host::js_host_in(env);
     let name = program
         .file_name()
         .map_or_else(|| "node".to_owned(), |n| n.to_string_lossy().into_owned());
@@ -952,7 +952,7 @@ mod process_tests {
             ("EMELA_CC_ARGS", " -std=c23  -lsqlite3 "),
         ]);
         assert_eq!(
-            crate::js_host::js_host_in(&env).program,
+            crate::js_host::js_host_in(&env),
             PathBuf::from("/opt/bun/bin/bun")
         );
         assert_eq!(
@@ -980,10 +980,7 @@ mod process_tests {
                 ("EMELA_CC", "  "),
             ]),
         ] {
-            assert_eq!(
-                crate::js_host::js_host_in(&env).program,
-                PathBuf::from("node")
-            );
+            assert_eq!(crate::js_host::js_host_in(&env), PathBuf::from("node"));
             assert_eq!(
                 crate::run::wasmtime_program_in(&env),
                 PathBuf::from("wasmtime")

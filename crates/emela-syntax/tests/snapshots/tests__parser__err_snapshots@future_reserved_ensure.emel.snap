@@ -1,0 +1,203 @@
+---
+source: crates/emela-syntax/tests/parser.rs
+expression: parse_input(&src).debug_dump()
+input_file: crates/emela-syntax/test_data/parser/err/future_reserved_ensure.emel
+---
+ROOT@0..441
+  COMMENT@0..95 "# Without the feature `ensure`, `ensure` and `instead` are reserved words of [kw.future]: where"
+  NEWLINE@95..96 "\n"
+  COMMENT@96..185 "# they are not the words of an ensure statement, they have the errors of the other words."
+  NEWLINE@185..186 "\n"
+  IMPORT@186..206
+    IMPORT_KW@186..192 "import"
+    WHITESPACE@192..193 " "
+    PATH@193..196
+      TYPE_NAME@193..196 "Lib"
+    IMPORT_LIST@196..206
+      DOT@196..197 "."
+      L_BRACE@197..198 "{"
+      ERROR@198..205
+        RESERVED_KW@198..205 "instead"
+      R_BRACE@205..206 "}"
+  NEWLINE@206..207 "\n"
+  NEWLINE@207..208 "\n"
+  TYPE_DECL@208..223
+    TYPE_KW@208..212 "type"
+    WHITESPACE@212..213 " "
+    TYPE_NAME@213..216 "Box"
+    FIELD_LIST@216..223
+      L_PAREN@216..217 "("
+      FIELD@217..223
+        ERROR@217..223
+          RESERVED_KW@217..223 "ensure"
+  ERROR@223..232
+    COLON@223..224 ":"
+    WHITESPACE@224..225 " "
+    TYPE_NAME@225..229 "Bool"
+    R_PAREN@229..230 ")"
+    NEWLINE@230..231 "\n"
+    NEWLINE@231..232 "\n"
+  FN_DECL@232..266
+    FN_KW@232..234 "fn"
+    WHITESPACE@234..235 " "
+    ERROR@235..241
+      RESERVED_KW@235..241 "ensure"
+    PARAM_LIST@241..250
+      L_PAREN@241..242 "("
+      PARAM@242..249
+        LOWER_NAME@242..243 "a"
+        COLON@243..244 ":"
+        WHITESPACE@244..245 " "
+        PATH_TYPE@245..249
+          PATH@245..249
+            TYPE_NAME@245..249 "Bool"
+      R_PAREN@249..250 ")"
+    WHITESPACE@250..251 " "
+    RET_TYPE@251..258
+      THIN_ARROW@251..253 "->"
+      WHITESPACE@253..254 " "
+      PATH_TYPE@254..258
+        PATH@254..258
+          TYPE_NAME@254..258 "Bool"
+    WHITESPACE@258..259 " "
+    BLOCK_EXPR@259..266
+      L_BRACE@259..260 "{"
+      NEWLINE@260..261 "\n"
+      WHITESPACE@261..263 "  "
+      NAME_REF@263..264
+        LOWER_NAME@263..264 "a"
+      NEWLINE@264..265 "\n"
+      R_BRACE@265..266 "}"
+  NEWLINE@266..267 "\n"
+  NEWLINE@267..268 "\n"
+  FN_DECL@268..288
+    FN_KW@268..270 "fn"
+    WHITESPACE@270..271 " "
+    LOWER_NAME@271..280 "parameter"
+    PARAM_LIST@280..288
+      L_PAREN@280..281 "("
+      PARAM@281..288
+        ERROR@281..288
+          RESERVED_KW@281..288 "instead"
+  ERROR@288..316
+    COLON@288..289 ":"
+    WHITESPACE@289..290 " "
+    TYPE_NAME@290..294 "Bool"
+    R_PAREN@294..295 ")"
+    WHITESPACE@295..296 " "
+    THIN_ARROW@296..298 "->"
+    WHITESPACE@298..299 " "
+    TYPE_NAME@299..303 "Bool"
+    WHITESPACE@303..304 " "
+    L_BRACE@304..305 "{"
+    NEWLINE@305..306 "\n"
+    WHITESPACE@306..308 "  "
+    TYPE_NAME@308..312 "True"
+    NEWLINE@312..313 "\n"
+    R_BRACE@313..314 "}"
+    NEWLINE@314..315 "\n"
+    NEWLINE@315..316 "\n"
+  FN_DECL@316..440
+    FN_KW@316..318 "fn"
+    WHITESPACE@318..319 " "
+    LOWER_NAME@319..336 "uses_of_the_words"
+    PARAM_LIST@336..346
+      L_PAREN@336..337 "("
+      PARAM@337..345
+        LOWER_NAME@337..340 "box"
+        COLON@340..341 ":"
+        WHITESPACE@341..342 " "
+        PATH_TYPE@342..345
+          PATH@342..345
+            TYPE_NAME@342..345 "Box"
+      R_PAREN@345..346 ")"
+    WHITESPACE@346..347 " "
+    RET_TYPE@347..353
+      THIN_ARROW@347..349 "->"
+      WHITESPACE@349..350 " "
+      PATH_TYPE@350..353
+        PATH@350..353
+          TYPE_NAME@350..353 "Int"
+    WHITESPACE@353..354 " "
+    BLOCK_EXPR@354..440
+      L_BRACE@354..355 "{"
+      NEWLINE@355..356 "\n"
+      WHITESPACE@356..358 "  "
+      BINDING@358..369
+        NAME_REF@358..359
+          LOWER_NAME@358..359 "x"
+        WHITESPACE@359..360 " "
+        EQ@360..361 "="
+        WHITESPACE@361..362 " "
+        ERROR@362..369
+          RESERVED_KW@362..369 "instead"
+      NEWLINE@369..370 "\n"
+      WHITESPACE@370..372 "  "
+      BINDING@372..380
+        NAME_REF@372..373
+          LOWER_NAME@372..373 "y"
+        WHITESPACE@373..374 " "
+        EQ@374..375 "="
+        WHITESPACE@375..376 " "
+        FIELD_EXPR@376..380
+          NAME_REF@376..379
+            LOWER_NAME@376..379 "box"
+          DOT@379..380 "."
+      ERROR@380..386
+        RESERVED_KW@380..386 "ensure"
+      NEWLINE@386..387 "\n"
+      WHITESPACE@387..389 "  "
+      ERROR@389..395
+        RESERVED_KW@389..395 "ensure"
+      ERROR@395..398
+        L_PAREN@395..396 "("
+        LOWER_NAME@396..397 "x"
+        R_PAREN@397..398 ")"
+      NEWLINE@398..399 "\n"
+      WHITESPACE@399..401 "  "
+      ERROR@401..407
+        RESERVED_KW@401..407 "ensure"
+      WHITESPACE@407..408 " "
+      ERROR@408..411
+        EQ@408..409 "="
+        WHITESPACE@409..410 " "
+        LOWER_NAME@410..411 "x"
+      NEWLINE@411..412 "\n"
+      WHITESPACE@412..414 "  "
+      ERROR@414..420
+        RESERVED_KW@414..420 "ensure"
+      WHITESPACE@420..421 " "
+      ERROR@421..425
+        EQ2@421..423 "=="
+        WHITESPACE@423..424 " "
+        LOWER_NAME@424..425 "x"
+      NEWLINE@425..426 "\n"
+      WHITESPACE@426..428 "  "
+      ERROR@428..434
+        RESERVED_KW@428..434 "ensure"
+      NEWLINE@434..435 "\n"
+      WHITESPACE@435..437 "  "
+      LITERAL@437..438
+        INT@437..438 "1"
+      NEWLINE@438..439 "\n"
+      R_BRACE@439..440 "}"
+  NEWLINE@440..441 "\n"
+error[E1101]@198..205: expected name to import
+error[E1101]@217..223: expected field name
+error[E1101]@223..224: expected `)`
+error[E1109]@223..224: expected newline after declaration
+error[E1101]@235..241: expected lower name
+error[E1204]@271..280: a function without a body must be `@external`
+error[E1101]@281..288: expected parameter name
+error[E1101]@288..289: expected `)`
+error[E1109]@288..289: expected newline after declaration
+error[E1102]@362..369: expected expression
+error[E1101]@380..386: expected lower name
+error[E1109]@380..386: expected newline or `}` after statement
+error[E1102]@389..395: expected expression
+error[E1109]@395..396: expected newline or `}` after statement
+error[E1102]@401..407: expected expression
+error[E1109]@408..409: expected newline or `}` after statement
+error[E1102]@414..420: expected expression
+error[E1109]@421..423: expected newline or `}` after statement
+error[E1102]@428..434: expected expression

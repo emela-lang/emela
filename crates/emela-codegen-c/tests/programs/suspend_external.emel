@@ -20,9 +20,10 @@ handler Naps: Nap {
 
 fn main() {
   with Naps {
-    nap = use Nap
-    print("#{nap.nap(5)}")
-    print("#{Task.all([|| nap.nap(30), || nap.nap(10)])}")
-    print("#{Task.race([|| nap.nap(60000), || nap.nap(1)])}")
+    with nap = Nap {
+      print("#{nap.nap(5)}")
+      print("#{Task.all([|| nap.nap(30), || nap.nap(10)])}")
+      print("#{Task.race([|| nap.nap(60000), || nap.nap(1)])}")
+    }
   }
 }

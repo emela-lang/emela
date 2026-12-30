@@ -22,7 +22,8 @@ handler Inner(n: Int): Pool {
 }
 
 fn work(xs: List[Int]) -> Int {
-  zero = (use Pool).get()
+  pool <- Pool
+  zero = pool.get()
   total = List.fold(xs, from: 0, f: |a, x| a + x)
   print("total #{total}")
   total / zero
@@ -31,7 +32,8 @@ fn work(xs: List[Int]) -> Int {
 fn main() {
   with Outer() {
     with Inner() {
-      print("inner #{(use Pool).get()}")
+      pool <- Pool
+      print("inner #{pool.get()}")
     }
     work([1, 2, 3])
   }

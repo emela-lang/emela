@@ -1,0 +1,140 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/effects.rs
+expression: render(&analysis.diagnostics, &analysis.sources, false)
+---
+error[E2106]: expected handler or layer, found effect `Log`
+    ╭─[ main.emel:30:8 ]
+    │
+ 30 │   with Log { log() }
+    │        ─┬─  
+    │         ╰─── 
+────╯
+   = help: list a handler of `Log`, or write `Log by ...`
+
+error[E2106]: expected handler or layer, found label `Audit`
+    ╭─[ main.emel:31:15 ]
+    │
+ 31 │   with Quiet, Audit { log() }
+    │               ──┬──  
+    │                 ╰──── 
+────╯
+   = help: write `Log by Audit` to make `Audit` serve `Log`
+
+error[E2106]: expected handler or layer, found host effect `Async`
+    ╭─[ main.emel:32:8 ]
+    │
+ 32 │   with Async { () }
+    │        ──┬──  
+    │          ╰──── 
+────╯
+   = help: only the host provides `Async`
+
+error[E2106]: expected an effect or a label, found host effect `Async`
+    ╭─[ main.emel:36:8 ]
+    │
+ 36 │   with Async by Quiet { () }
+    │        ──┬──  
+    │          ╰──── 
+────╯
+   = help: only the host provides `Async`
+
+error[E2101]: cannot find value `a` in this scope
+    ╭─[ main.emel:57:28 ]
+    │
+ 57 │   with a = Quiet, Audit by a { audit() }
+    │                            ┬  
+    │                            ╰── 
+────╯
+   = help: the items of a `with` are evaluated outside it: bind `a` in an outer `with`
+
+error[E4404]: `a` is an effect alias, not a value: only `a.op(...)`, `a.op` and an argument `f(a)` can be written
+    ╭─[ main.emel:62:15 ]
+    │
+ 62 │   with Log by a { log() }
+    │               ┬  
+    │               ╰── 
+────╯
+   = help: to pass the capability that provides `Audit`, bind it: `with a = Audit { ... }`
+
+error[E2106]: expected an effect, found label `Audit`
+    ╭─[ main.emel:65:22 ]
+    │
+ 65 │ fn label_type(a: use Audit) { a.info("a") }
+    │                      ──┬──  
+    │                        ╰──── 
+────╯
+   = help: write `use Log`
+
+error[E4203]: effect `Log` cannot be served by `Fixed`: it provides `Clock`
+    ╭─[ main.emel:40:15 ]
+    │
+ 40 │   with Log by Fixed { log() }
+    │               ──┬──  
+    │                 ╰──── 
+────╯
+
+error[E4203]: label `Audit` stands for `Log`, but `clock` provides `Clock`
+    ╭─[ main.emel:41:17 ]
+    │
+ 41 │   with Audit by clock { audit() }
+    │                 ──┬──  
+    │                   ╰──── 
+────╯
+
+error[E4203]: effect `Log` cannot be served by `n`: its type is `Int`
+    ╭─[ main.emel:42:15 ]
+    │
+ 42 │   with Log by n { log() }
+    │               ┬  
+    │               ╰── 
+────╯
+
+error[E4203]: label `Audit` cannot be served by `n`: its type is `Int`
+    ╭─[ main.emel:43:17 ]
+    │
+ 43 │   with Audit by n { audit() }
+    │                 ┬  
+    │                 ╰── 
+────╯
+
+error[E4203]: effect `Log` cannot be served by itself
+    ╭─[ main.emel:44:15 ]
+    │
+ 44 │   with Log by Log { log() }
+    │               ─┬─  
+    │                ╰─── 
+────╯
+
+error[E4203]: label `Audit` cannot be served by itself
+    ╭─[ main.emel:45:17 ]
+    │
+ 45 │   with Audit by Audit { audit() }
+    │                 ──┬──  
+    │                   ╰──── 
+────╯
+
+error[E4204]: effect `Log` is given a provider more than once in this `with`
+    ╭─[ main.emel:49:18 ]
+    │
+ 49 │   with Log by a, Log by Quiet { log() }
+    │                  ──────┬─────  
+    │                        ╰─────── 
+────╯
+
+warning[W4201]: effect `Log` is listed here but never used
+    ╭─[ main.emel:53:8 ]
+    │
+ 53 │   with Log by a, Audit by a { () }
+    │        ────┬───  
+    │            ╰───── 
+────╯
+
+warning[W4201]: label `Audit` is listed here but never used
+    ╭─[ main.emel:53:18 ]
+    │
+ 53 │   with Log by a, Audit by a { () }
+    │                  ─────┬────  
+    │                       ╰────── 
+────╯
+
+14 errors, 2 warnings

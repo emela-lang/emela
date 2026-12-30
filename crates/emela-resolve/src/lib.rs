@@ -24,13 +24,14 @@ mod suggest;
 
 pub use builtins::{BuiltinKind, BuiltinModules, BuiltinTable, NoBuiltins};
 pub use diagnostic::{
-    DeprecatedRewrite, Diagnostic, DiagnosticKind, Expected, NotTail, shown_path,
+    Diagnostic, DiagnosticKind, EffectItemHelp, Expected, MISPLACED_PROVIDE, NotTail,
+    SECOND_RELEASE, UseRewrite, shown_path,
 };
 pub use dump::dump_module;
 pub use graph::{Import, ImportEdge, ImportGraph, build_import_graph};
 pub use module_name::ModuleName;
 pub use naming::{NameError, is_type_name, to_type_name};
-pub use resolve::{alias_name, imports, resolve, string_attr, string_attr_value};
+pub use resolve::{alias_name, implicit_import, imports, resolve, string_attr, string_attr_value};
 pub use source::{
     DirEntry, EXTENSION, MemoryFs, ModuleData, ModuleId, ModuleMap, OsFs, Package, PackageId,
     SourceFs, collect_modules, is_source_file,
@@ -49,7 +50,7 @@ pub const PRELUDE: &str = "Prelude";
 pub const OPTION_ERROR_OPERATORS: &str = "option-error-operators";
 
 /// The experimental feature `ensure` (`[fn.ensure]`), which the parser reads.
-pub use emela_syntax::ENSURE;
+pub use emela_syntax::{DYN_HANDLER, ENSURE};
 
 /// The experimental feature of the unsigned integer types (`[intro.experimental]`), stable since
 /// 0.30: its name is still accepted, with W2304.

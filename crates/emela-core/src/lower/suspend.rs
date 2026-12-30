@@ -70,7 +70,13 @@ impl Lowerer<'_> {
     /// otherwise. The type checker decides E4303 with the same effects: a task in a field may be
     /// joined (`[task.group]`).
     pub(super) fn held_set(&self, i: u32) -> Option<&[Tag]> {
-        if let Some((handler, ..)) = self.self_cap {
+        let inner = self.self_cap.as_ref().map(|(handler, _)| *handler);
+        let owner = (inner.or(self.current_def)).and_then(|def| self.hir.sets_owner(def));
+        if let Some(owner) = owner.or(self.rest.as_ref().map(|r| r.handler)) {
+            let params = self.types.sigs.init_params(owner)?;
+            return params.cap_effects.get(i as usize).map(Vec::as_slice);
+        }
+        if let Some(handler) = inner {
             return self.types.ty_table.decl_caps(handler)?.hidden_effects(i);
         }
         let def = self.current_def?;

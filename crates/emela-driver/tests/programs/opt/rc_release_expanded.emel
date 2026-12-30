@@ -21,7 +21,8 @@ handler Session: Log {
 }
 
 fn add_at(a: Array[Int], i: Int, acc: Int) -> Int uses { Log } {
-  (use Log).log("at #{i}")
+  log <- Log
+  log.log("at #{i}")
   acc + (Array.get(a, i) |> Option.or(0))
 }
 
