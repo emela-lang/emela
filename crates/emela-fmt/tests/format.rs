@@ -8,6 +8,7 @@
 //! Line breaking depends on the width, so the properties are checked at several widths.
 
 use std::path::Path;
+use std::sync::LazyLock;
 
 use emela_fmt::{FormatError, comment_texts, format, format_with_width, normalized_tokens};
 use emela_syntax::{Parse, SyntaxFeatures, parse, parse_with};
@@ -664,17 +665,25 @@ fn add_comments(src: &str, seeds: &[u8]) -> String {
     out
 }
 
+/// The name, the text and the formatted text of every input, which every case below starts from.
+static FORMATTED: LazyLock<Vec<(String, String, String)>> = LazyLock::new(|| {
+    let formatted = |(name, src): (String, String)| {
+        let out = format(&src).unwrap_or_else(|e| panic!("cannot format {name}: {e}"));
+        (name, src, out)
+    };
+    inputs().into_iter().map(formatted).collect()
+});
+
 proptest! {
     // Each case formats every input, so keep the number of cases small.
     #![proptest_config(ProptestConfig::with_cases(32))]
 
     #[test]
     fn 空白の量によらず同じ結果(seeds in proptest::collection::vec(any::<u8>(), 1..32)) {
-        for (name, src) in inputs() {
-            let shuffled = reshuffle(&src, &seeds);
-            let expected = format(&src).unwrap();
+        for (name, src, expected) in FORMATTED.iter() {
+            let shuffled = reshuffle(src, &seeds);
             let got = format(&shuffled).unwrap_or_else(|e| panic!("{name}: {e}\n{shuffled}"));
-            prop_assert_eq!(got, expected, "{}", name);
+            prop_assert_eq!(&got, expected, "{}", name);
         }
     }
 
@@ -682,8 +691,8 @@ proptest! {
     /// (comments are also added on the line before `derive`).
     #[test]
     fn コメントを足しても壊れない(seeds in proptest::collection::vec(any::<u8>(), 1..64)) {
-        for (name, src) in inputs() {
-            let commented = add_comments(&src, &seeds);
+        for (name, src, _) in FORMATTED.iter() {
+            let commented = add_comments(src, &seeds);
             for width in [100, 30] {
                 check(&format!("{name}\n{commented}"), &commented, width);
             }
@@ -692,11 +701,10 @@ proptest! {
 
     #[test]
     fn 括弧の中の改行によらず同じ結果(seeds in proptest::collection::vec(any::<u8>(), 1..64)) {
-        for (name, src) in inputs() {
-            let rebroken = rebreak(&src, &seeds);
-            let expected = format(&src).unwrap();
+        for (name, src, expected) in FORMATTED.iter() {
+            let rebroken = rebreak(src, &seeds);
             let got = format(&rebroken).unwrap_or_else(|e| panic!("{name}: {e}\n{rebroken}"));
-            prop_assert_eq!(got, expected, "{}\n{}", name, rebroken);
+            prop_assert_eq!(&got, expected, "{}\n{}", name, rebroken);
         }
     }
 }
