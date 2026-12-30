@@ -30,6 +30,9 @@ fn boundary(src: &str) -> Vec<String> {
                 let what = match what {
                     NonBoundary::Function => "function",
                     NonBoundary::TypeParam => "type parameter",
+                    NonBoundary::GeneralizedParam => "generalized type parameter",
+                    NonBoundary::SelfParam => "Self",
+                    NonBoundary::Undetermined => "undetermined",
                     NonBoundary::Other => "other",
                 };
                 let at = &src[d.span.unwrap().range];
@@ -249,6 +252,58 @@ impl Int: Plain {{
 handler Held[C](held: C): Logger {{
   init(held: C) {{ Self(held:) }}
   fn info(msg) {{ stash(self.held) }}
+}}
+"#
+        ))
+        .join("\n")
+    );
+}
+
+/// A type that nothing determines, or an Array of one, is not a boundary type: each reference that
+/// gives it is E5006. A type argument of an `@external type` does not count, and neither does a
+/// type that is wrong for another reason.
+#[test]
+fn an_undetermined_type_is_not_given() {
+    insta::assert_snapshot!(
+        boundary(&format!(
+            r#"{HOST}
+@external(js, "./h.mjs", "makeHandle")
+fn make_handle[A]() -> Handle[A]
+
+@external(js, "./h.mjs", "first")
+fn first[A](xs: Array[A]) -> ()
+
+fn any() {{ stash(make_any()) }}
+
+fn empty() {{ stash(Array.from_list([])) }}
+
+fn nested() {{ stash(Array.from_list([Array.from_list([])])) }}
+
+fn element() {{ first(Array.from_list([])) }}
+
+fn handle() {{ stash(make_handle()) }}
+
+fn dropped() {{
+  _ = make_any()
+  ()
+}}
+
+fn unused() {{
+  keep = stash
+  ()
+}}
+
+fn annotated() {{
+  n: Int = make_any()
+  stash(n)
+  xs: Array[Int] = Array.from_list([])
+  stash(xs)
+}}
+
+fn later() {{
+  x = make_any()
+  stash(x)
+  x + 1
 }}
 "#
         ))

@@ -16,11 +16,11 @@ use crate::ty::{RowElem, Ty};
 /// it is one in the declaration of an external function, since the type given to it is checked at
 /// each reference (`[ext.decl]`), and nowhere else.
 ///
-/// A type that is not known does not count against `ty`: `Ty::Error` is reported already, and
-/// `[ext.decl]` does not say what a type variable left undetermined after inference is.
+/// A type variable left undetermined after inference is not one: no type is chosen for it.
+/// `Ty::Error` counts as one, since it is reported already.
 pub(crate) fn is_boundary(program: &Program, ty_table: &TyTable, ty: &Ty, param: bool) -> bool {
     match ty {
-        Ty::Prim(_) | Ty::Error | Ty::Var(_) => true,
+        Ty::Prim(_) | Ty::Error => true,
         Ty::Bound(_) => param,
         Ty::Named(con, args) => match program.item(ty_table.def(*con)) {
             // The built-in types, `Bytes` and `Array[A]`.
@@ -32,6 +32,19 @@ pub(crate) fn is_boundary(program: &Program, ty_table: &TyTable, ty: &Ty, param:
             Some(Item::Type(t)) => t.ctor.is_none(),
             _ => false,
         },
+        _ => false,
+    }
+}
+
+/// Whether `ty`, which is not a boundary type, is one that inference did not determine, or an
+/// `Array` of one. A type annotation can make it a boundary type.
+pub(crate) fn is_undetermined(program: &Program, ty_table: &TyTable, ty: &Ty) -> bool {
+    match ty {
+        Ty::Var(_) => true,
+        Ty::Named(con, args) => {
+            matches!(program.item(ty_table.def(*con)), Some(Item::Type(t)) if t.is_intrinsic)
+                && args.iter().any(|a| is_undetermined(program, ty_table, a))
+        }
         _ => false,
     }
 }

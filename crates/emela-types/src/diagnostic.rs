@@ -792,8 +792,15 @@ pub enum BoundaryPlace {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NonBoundary {
     Function,
-    /// A type parameter of the definition with the reference, or `Self`.
+    /// A type parameter written in the definition with the reference.
     TypeParam,
+    /// A type parameter that generalization made of the definition with the reference. Nothing in
+    /// the source has its name.
+    GeneralizedParam,
+    /// `Self` in a trait.
+    SelfParam,
+    /// A type that inference does not determine, or an Array of one.
+    Undetermined,
     Other,
 }
 

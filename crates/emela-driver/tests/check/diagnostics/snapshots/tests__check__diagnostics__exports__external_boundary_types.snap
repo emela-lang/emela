@@ -1,6 +1,6 @@
 ---
 source: crates/emela-driver/tests/check/diagnostics/exports.rs
-expression: "export_diagnostics(&[(\"home/main.emel\",\nr#\"@external(js, \"./h.mjs\", \"onClick\")\nfn on_click(id: String, f: fn() -> ()) -> ()\n\n@external(js, \"./h.mjs\", \"takeBack\")\nfn take_back() -> fn() -> ()\n\n@external(js, \"./h.mjs\", \"hostList\")\nfn host_list(xs: (Int, Int)) -> List[Int]\n\n@external(js, \"./h.mjs\", \"stash\")\nfn stash[A](x: A) -> ()\n\nfn tuple() { stash((|| (), 1)) }\n\nfn function() { stash(|| ()) }\n\nfn keep[B](x: B) { stash(x) }\n\nconst STASH = stash\n\ntrait Sneaky {\n  fn sneak(self) -> () uses { External, Io } { stash(self) }\n}\n\nfn main() {}\n\"#,)])"
+expression: "export_diagnostics(&[(\"home/main.emel\",\nr#\"@external(js, \"./h.mjs\", \"onClick\")\nfn on_click(id: String, f: fn() -> ()) -> ()\n\n@external(js, \"./h.mjs\", \"takeBack\")\nfn take_back() -> fn() -> ()\n\n@external(js, \"./h.mjs\", \"hostList\")\nfn host_list(xs: (Int, Int)) -> List[Int]\n\n@external(js, \"./h.mjs\", \"stash\")\nfn stash[A](x: A) -> ()\n\n@external(js, \"./h.mjs\", \"makeAny\")\nfn make_any[A]() -> A\n\nfn undetermined() { stash(make_any()) }\n\nfn tuple() { stash((|| (), 1)) }\n\nfn function() { stash(|| ()) }\n\nfn keep[B](x: B) { stash(x) }\n\nconst STASH = stash\n\ntrait Sneaky {\n  fn sneak(self) -> () uses { External, Io } { stash(self) }\n}\n\nfn main() {}\n\"#,)])"
 ---
 error[E5006]: external function `on_click` cannot take a function: a function type is not a boundary type
    ╭─[ main.emel:2:28 ]
@@ -38,49 +38,67 @@ error[E5006]: external function `host_list` cannot return `List[Int]`: it is not
 ───╯
    = help: convert it to boundary types inside a handler
 
-error[E5006]: type parameter `A` of external function `stash` cannot be `(fn() -> (), Int)`: it is not a boundary type
-    ╭─[ main.emel:13:14 ]
+error[E5006]: cannot infer the type given to type parameter `A` of external function `stash`
+    ╭─[ main.emel:16:21 ]
     │
- 13 │ fn tuple() { stash((|| (), 1)) }
+ 16 │ fn undetermined() { stash(make_any()) }
+    │                     ──┬──  
+    │                       ╰──── 
+────╯
+   = help: add a type annotation
+
+error[E5006]: cannot infer the type given to type parameter `A` of external function `make_any`
+    ╭─[ main.emel:16:27 ]
+    │
+ 16 │ fn undetermined() { stash(make_any()) }
+    │                           ────┬───  
+    │                               ╰───── 
+────╯
+   = help: add a type annotation
+
+error[E5006]: type parameter `A` of external function `stash` cannot be `(fn() -> (), Int)`: it is not a boundary type
+    ╭─[ main.emel:18:14 ]
+    │
+ 18 │ fn tuple() { stash((|| (), 1)) }
     │              ──┬──  
     │                ╰──── 
 ────╯
    = help: convert it to boundary types inside a handler
 
 error[E5006]: type parameter `A` of external function `stash` cannot be `fn() -> ()`: it is not a boundary type
-    ╭─[ main.emel:15:17 ]
+    ╭─[ main.emel:20:17 ]
     │
- 15 │ fn function() { stash(|| ()) }
+ 20 │ fn function() { stash(|| ()) }
     │                 ──┬──  
     │                   ╰──── 
 ────╯
    = help: wait for the host with an `@external suspend fn`, or hold a function of the host as a value of an `@external type`
 
 error[E5006]: type parameter `A` of external function `stash` cannot be `B`: a type parameter can stand for a type that is not a boundary type
-    ╭─[ main.emel:17:20 ]
+    ╭─[ main.emel:22:20 ]
     │
- 17 │ fn keep[B](x: B) { stash(x) }
+ 22 │ fn keep[B](x: B) { stash(x) }
     │                    ──┬──  
     │                      ╰──── 
 ────╯
    = help: write a boundary type in place of `B`
 
 error[E5006]: type parameter `A` of external function `stash` cannot be `A`: a type parameter can stand for a type that is not a boundary type
-    ╭─[ main.emel:19:15 ]
+    ╭─[ main.emel:24:15 ]
     │
- 19 │ const STASH = stash
+ 24 │ const STASH = stash
     │               ──┬──  
     │                 ╰──── 
 ────╯
-   = help: write a boundary type in place of `A`
+   = help: add a type annotation with a boundary type
 
 error[E5006]: type parameter `A` of external function `stash` cannot be `Self`: a type parameter can stand for a type that is not a boundary type
-    ╭─[ main.emel:22:48 ]
+    ╭─[ main.emel:27:48 ]
     │
- 22 │   fn sneak(self) -> () uses { External, Io } { stash(self) }
+ 27 │   fn sneak(self) -> () uses { External, Io } { stash(self) }
     │                                                ──┬──  
     │                                                  ╰──── 
 ────╯
-   = help: write a boundary type in place of `Self`
+   = help: convert the value to a boundary type, and pass that
 
-9 errors
+11 errors

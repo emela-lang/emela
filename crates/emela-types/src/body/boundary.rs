@@ -13,7 +13,7 @@ use smol_str::SmolStr;
 use super::BodyInfer;
 use super::refs::{mentions_bound, without_set_vars};
 use crate::Scheme;
-use crate::check::boundary::is_boundary;
+use crate::check::boundary::{is_boundary, is_undetermined};
 use crate::decl::signature::Signature;
 use crate::diagnostic::{BoundaryPlace, Diagnostic, DiagnosticKind, NonBoundary};
 use crate::infer::replace_vars;
@@ -56,7 +56,8 @@ impl BodyInfer<'_> {
     /// parameters that replaced type variables.
     ///
     /// A type variable that is neither solved nor generalized by the definition with the reference
-    /// (`stash(make_any())`) gives no diagnostic: `[ext.decl]` does not say what it is.
+    /// (`stash(make_any())`) is not a boundary type. Choosing one would discard or misread what the
+    /// host returns, so each reference that gives it asks for a type annotation.
     pub(super) fn check_boundaries(
         &mut self,
         inferred: &[(DefId, Signature)],
@@ -88,7 +89,19 @@ impl BodyInfer<'_> {
                     place: BoundaryPlace::TypeParam(ob.param),
                     what: match ty {
                         Ty::Fn(_) => NonBoundary::Function,
+                        Ty::Bound(i) if quantified.values().any(|q| *q == i) => {
+                            NonBoundary::GeneralizedParam
+                        }
+                        // `Self` is a reserved word, so no written type parameter has the name.
+                        Ty::Bound(i)
+                            if params.get(i as usize).is_some_and(|p| p.name == "Self") =>
+                        {
+                            NonBoundary::SelfParam
+                        }
                         Ty::Bound(_) => NonBoundary::TypeParam,
+                        _ if is_undetermined(program, self.ty_table, &ty) => {
+                            NonBoundary::Undetermined
+                        }
                         _ => NonBoundary::Other,
                     },
                 },

@@ -642,6 +642,13 @@ impl Diagnostic {
                             .to_owned()
                     }
                     NonBoundary::TypeParam => format!("write a boundary type in place of `{ty}`"),
+                    NonBoundary::GeneralizedParam => {
+                        "add a type annotation with a boundary type".to_owned()
+                    }
+                    NonBoundary::SelfParam => {
+                        "convert the value to a boundary type, and pass that".to_owned()
+                    }
+                    NonBoundary::Undetermined => "add a type annotation".to_owned(),
                     NonBoundary::Other => "convert it to boundary types inside a handler".to_owned(),
                 });
                 let cannot = match place {
@@ -650,8 +657,16 @@ impl Diagnostic {
                     BoundaryPlace::TypeParam(_) => "cannot be",
                 };
                 let message = match (place, what) {
-                    (BoundaryPlace::TypeParam(param), NonBoundary::TypeParam) => format!(
+                    (
+                        BoundaryPlace::TypeParam(param),
+                        NonBoundary::TypeParam
+                        | NonBoundary::GeneralizedParam
+                        | NonBoundary::SelfParam,
+                    ) => format!(
                         "type parameter `{param}` of external function `{function}` {cannot} `{ty}`: a type parameter can stand for a type that is not a boundary type"
+                    ),
+                    (BoundaryPlace::TypeParam(param), NonBoundary::Undetermined) => format!(
+                        "cannot infer the type given to type parameter `{param}` of external function `{function}`"
                     ),
                     (BoundaryPlace::TypeParam(param), _) => format!(
                         "type parameter `{param}` of external function `{function}` {cannot} `{ty}`: it is not a boundary type"

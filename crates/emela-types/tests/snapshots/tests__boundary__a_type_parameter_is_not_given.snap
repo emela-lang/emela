@@ -4,8 +4,8 @@ expression: "boundary(&format!(r#\"{HOST}\nfn keep[A](x: A) {{ stash(x) }}\n\nfn
 ---
 stash A = A (type parameter) at stash
 stash A = Array[B] (other) at stash
-stash A = A (type parameter) at stash
-stash A = A (type parameter) at stash
-make_any A = A (type parameter) at make_any
-stash A = Self (type parameter) at stash
+stash A = A (generalized type parameter) at stash
+stash A = A (generalized type parameter) at stash
+make_any A = A (generalized type parameter) at make_any
+stash A = Self (Self) at stash
 stash A = C (type parameter) at stash

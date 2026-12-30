@@ -678,6 +678,11 @@ fn host_list(xs: (Int, Int)) -> List[Int]
 @external(js, "./h.mjs", "stash")
 fn stash[A](x: A) -> ()
 
+@external(js, "./h.mjs", "makeAny")
+fn make_any[A]() -> A
+
+fn undetermined() { stash(make_any()) }
+
 fn tuple() { stash((|| (), 1)) }
 
 fn function() { stash(|| ()) }
