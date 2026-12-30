@@ -32,9 +32,7 @@
 use std::borrow::Cow;
 
 use crate::sparse::SparseMap;
-use crate::ty::{
-    CapElem, CapId, Row, RowElem, RowVar, Tag, Ty, TyParam, is_quantified, substitute_row,
-};
+use crate::ty::{CapElem, CapId, Row, RowElem, RowVar, Tag, Ty, TyParam, is_quantified};
 use emela_resolve::hir::{
     Arm, BinaryOp, Block, DefId, DefKind, DefModule, ExprId, ExprKind, Item, LocalId, PatId,
     PatKind, Program, Res, Span, Stmt, StrPart, WithItem,
@@ -42,7 +40,6 @@ use emela_resolve::hir::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use smol_str::SmolStr;
 
-use super::growth::{Growing, Limits};
 use super::suspend::SetsOf;
 use super::{BodyInfer, FnParts, Keep, RowDiff, fn_parts};
 use crate::diagnostic::LeakFrom;
@@ -72,6 +69,18 @@ pub(super) struct InnerSets {
     body: ExprId,
     /// The definition whose type parameters the sets name.
     def: Option<DefId>,
+}
+
+/// Which effect of a declared set to compare one with that can be several of them, as they differ
+/// only in the sets inside their type arguments ([`BodyInfer::compare_inner_sets`]).
+#[derive(Clone, Copy)]
+pub(super) enum Choice {
+    /// None in this round.
+    Wait,
+    /// The one that fits the solution best ([`BodyInfer::closest`]).
+    Closest,
+    /// The first one, whatever the solution is.
+    First,
 }
 
 /// An `escape`, kept for the W3201 check after the error sets are solved.
@@ -674,44 +683,8 @@ impl BodyInfer<'_> {
     /// they are the whole point of the comparison. While solving, a constraint already recorded
     /// is not added again, so the rounds end.
     pub(super) fn solve_errors(&mut self) {
-        // Comparing tags with set type arguments (`Tasks[E, R]`, spec 11.2) and placing the
-        // solved E and R of the group's definitions at their references
-        // ([`Self::place_instance_sets`]) add constraints while solving, so solve again until no
-        // new constraint appears.
-        self.ctx.start_solving();
-        let collected = self.ctx.subset_count();
         let row_diffs = std::mem::take(&mut self.row_diffs);
-        let mut growing = Vec::new();
-        // The elements with a type that is not determined are compared when no new constraint
-        // appears without them, and the rounds go on with what that determines. `decided` is how
-        // many there were the last time.
-        let mut decide = false;
-        let mut decided = 0;
-        loop {
-            let count = self.ctx.subset_count();
-            let limits = self.growth_limits(collected, &row_diffs);
-            let undecided = self.solve_round(&row_diffs, decide);
-            if let Err(found) = self.place_instance_sets(limits.as_ref(), &growing) {
-                // This round may have determined a type variable, which the limits did not count.
-                if self.growth_limits(collected, &row_diffs) != limits {
-                    continue;
-                }
-                // Start again without what grows, so that its larger and larger elements are not
-                // reported wherever the set goes.
-                growing.push(found);
-                self.ctx.restart_solving(collected);
-                decided = 0;
-                continue;
-            }
-            if std::mem::take(&mut decide) || self.ctx.subset_count() > count {
-                continue;
-            }
-            if undecided == decided {
-                break;
-            }
-            decide = true;
-            decided = undecided;
-        }
+        let growing = self.solve_group(&row_diffs);
         let subsets = self.ctx.finish_solving();
         self.report_growing(&growing);
 
@@ -762,34 +735,6 @@ impl BodyInfer<'_> {
         }
     }
 
-    /// Adds, for each reference from another definition of the group to a definition whose E or
-    /// R is inferred, that the solved E (R) with the reference's type and set arguments placed is
-    /// contained in the E (R) of the reference's type (`InstanceSet`).
-    ///
-    /// The solution can name the referenced definition's type parameters and invisible sets
-    /// (`Bound(i)`), which mean nothing in the referring definition, so it is placed with the
-    /// arguments rather than included as is. Each round's solution only grows. It has an end
-    /// unless a reference makes the type arguments of an element larger each time, which `limits`
-    /// finds (`body/growth.rs`): that is the `Err`, and is left out once it is in `growing`.
-    fn place_instance_sets(
-        &mut self,
-        limits: Option<&Limits>,
-        growing: &[Growing],
-    ) -> Result<(), Growing> {
-        for (index, set) in self.instance_sets.clone().into_iter().enumerate() {
-            let placed = match limits {
-                Some(limits) => self.place_limited(index, limits, growing)?,
-                None => {
-                    let solved = self.ctx.resolve_row(&set.inferred);
-                    substitute_row(&solved, &set.args, &set.rows)
-                }
-            };
-            self.ctx
-                .add_subset_of(set.kind, placed, Row::var(set.instance), Origin::Instance);
-        }
-        Ok(())
-    }
-
     /// What a lower bound with `keep` stands for in place of the element `a` of a solution, if
     /// anything.
     fn kept<'a>(&self, keep: Keep, a: &'a RowElem) -> Option<Cow<'a, RowElem>> {
@@ -834,11 +779,9 @@ impl BodyInfer<'_> {
     }
 
     /// Computes the least solution of the constraints collected so far. Also records where each
-    /// capability first entered each set variable ([`BodyInfer::cap_provenance`]). Returns how many
-    /// elements were left out of the comparison with a fixed set, or without `decide` would be
-    /// ([`Self::compare_inner_sets`]).
-    fn solve_round(&mut self, row_diffs: &[RowDiff], decide: bool) -> usize {
-        let mut undecided = 0;
+    /// capability first entered each set variable ([`BodyInfer::cap_provenance`]). Returns whether
+    /// a comparison waits, as `choice` says ([`Self::compare_inner_sets`]).
+    pub(super) fn solve_round(&mut self, row_diffs: &[RowDiff], choice: Choice) -> bool {
         // Start from the set variables, not from the previous round's solution.
         let subsets = self.ctx.start_round();
 
@@ -871,7 +814,7 @@ impl BodyInfer<'_> {
         // Set variables with an upper bound (contained in a set without set variables, or in a
         // declared set of a local fn that does not hold them). Not generalized.
         let mut upper: FxHashSet<RowVar> = FxHashSet::default();
-        // The constraints on those sets, with a set variable in `sub`.
+        // The constraints on those sets.
         let mut fixed: Vec<(&Subset, Row, Row)> = Vec::new();
         for c in &subsets {
             let sub = self.ctx.resolve_row(&c.sub);
@@ -918,10 +861,7 @@ impl BodyInfer<'_> {
                             ceilings.entry(v).or_default().push((c.kind, sup.clone()));
                         }
                     }
-                    undecided += self.compare_inner_sets(c, &sub, &sup, decide);
-                    if sub.vars().next().is_some() {
-                        fixed.push((c, sub, sup));
-                    }
+                    fixed.push((c, sub, sup));
                 }
             }
         }
@@ -1074,12 +1014,13 @@ impl BodyInfer<'_> {
                 break;
             }
         }
+        let mut waits = false;
         for (c, sub, sup) in fixed {
+            let mut elems = sub.clone();
             for v in sub.vars() {
-                if let Some(row) = solution.get(&v) {
-                    undecided += self.compare_inner_sets(c, row, &sup, decide);
-                }
+                elems.extend(solution.get(&v).unwrap_or(&Row::empty()));
             }
+            waits |= self.compare_inner_sets(c, &elems, &sup, &mut solution, choice);
         }
         self.ctx.set_row_solution(solution);
         // The capabilities that an error tag records in its set type arguments (`[type.rules]`)
@@ -1097,7 +1038,7 @@ impl BodyInfer<'_> {
                 }
             }
         }
-        undecided
+        waits
     }
 
     /// Compares the elements of `sub` that have sets inside their type arguments with `sup`, for a
@@ -1109,28 +1050,52 @@ impl BodyInfer<'_> {
     /// and checked.
     ///
     /// The comparison determines the types that are not yet (`State[?A]`), which can turn out to
-    /// have sets. It is made only with `decide`, when nothing else determines them. Returns how
-    /// many elements have such a type.
-    fn compare_inner_sets(&mut self, c: &Subset, sub: &Row, sup: &Row, decide: bool) -> usize {
-        let mut undecided = 0;
+    /// have sets.
+    ///
+    /// Several effects of `sup` can differ only in their inner sets. `choice` is which one to
+    /// compare with. Returns whether that waits.
+    fn compare_inner_sets(
+        &mut self,
+        c: &Subset,
+        sub: &Row,
+        sup: &Row,
+        solution: &mut FxHashMap<RowVar, Row>,
+        choice: Choice,
+    ) -> bool {
+        // A capability set has the effects without their type arguments (`Self::contains_elem`).
+        if c.kind == SetKind::Caps {
+            return false;
+        }
+        let mut waits = false;
         for e in sub.elems() {
-            let Some(tag) = e.effect_tag() else {
-                continue;
+            let tag = match e {
+                RowElem::Tag(tag) => tag,
+                RowElem::Cap(cap) if matches!(cap.id, CapId::Named { .. }) => &cap.tag,
+                _ => continue,
             };
-            let (mut sets, mut open) = (false, false);
+            let mut sets = false;
             for arg in &tag.args {
                 arg.visit(&mut |ty| {
-                    sets |= matches!(ty, Ty::Set(..) | Ty::Fn(_) | Ty::Cap(..));
-                    open |= matches!(ty, Ty::Var(_));
+                    sets |= matches!(ty, Ty::Set(..) | Ty::Fn(_) | Ty::Cap(..) | Ty::Var(_));
                 });
             }
-            if !(sets || open) || sup.contains(e) {
+            if !sets || sup.contains(e) {
                 continue;
             }
-            undecided += usize::from(open);
-            if open && !decide {
-                continue;
+            let mut same = same_effects(sup, e);
+            if same.len() > 1 {
+                same.retain(|t| self.ctx.tag_inclusions(t, tag).is_some());
             }
+            let to = match (same.as_slice(), choice) {
+                ([], _) => continue,
+                ([only], _) => only,
+                ([first, ..], Choice::First) => first,
+                (several, Choice::Closest) => self.closest(several, tag, solution),
+                (_, Choice::Wait) => {
+                    waits = true;
+                    continue;
+                }
+            };
             let saved = self.ctx.origin();
             let def = match &c.origin {
                 Origin::Coerce { def, .. } => *def,
@@ -1138,7 +1103,7 @@ impl BodyInfer<'_> {
             };
             self.ctx.set_origin(self.origin_span(&c.origin), def);
             let count = self.ctx.subset_count();
-            self.contains_elem(c.kind, sup, e);
+            self.ctx.same_tag(to, tag);
             self.ctx.set_origin(saved.0, saved.1);
             if self.ctx.subset_count() == count {
                 continue;
@@ -1172,7 +1137,35 @@ impl BodyInfer<'_> {
             };
             self.ctx.set_origins_after(count, origin);
         }
-        undecided
+        waits
+    }
+
+    /// Which of the effects `same` to compare `tag` with: the first one whose inner sets are those
+    /// that `tag` has in `solution`, or else the first one whose can be when the set variables
+    /// become larger, or else the first one, for the report.
+    fn closest<'a>(
+        &mut self,
+        same: &[&'a Tag],
+        tag: &Tag,
+        solution: &mut FxHashMap<RowVar, Row>,
+    ) -> &'a Tag {
+        let inclusions = same.iter().map(|t| self.ctx.tag_inclusions(t, tag));
+        let inclusions: Vec<Vec<(Row, Row)>> = inclusions.map(Option::unwrap_or_default).collect();
+        let index = self.ctx.with_row_solution(solution, |ctx| {
+            let mut find = |larger: bool| {
+                inclusions.iter().position(|inclusions| {
+                    inclusions.iter().all(|(sub, sup)| {
+                        larger && sup.vars().next().is_some() || {
+                            let (sub, sup) = (ctx.resolve_row(sub), ctx.resolve_row(sup));
+                            sub.elems().iter().all(|e| sup.contains(e))
+                        }
+                    })
+                })
+            };
+            find(false).or_else(|| find(true)).unwrap_or(0)
+        });
+        self.ctx.take_cyclic_rows();
+        same[index]
     }
 
     /// The body whose E or R is the subset of a constraint with this origin, and the definition
@@ -2483,12 +2476,15 @@ impl BodyInfer<'_> {
         for &v in &vars {
             self.ctx.resolve_row(&Row::var(v));
         }
-        let mut cyclic = self.ctx.take_cyclic_rows();
-        cyclic.retain(|v| !self.leaked_items.contains(v));
-        cyclic.sort_by_key(|v| v.index());
+        let cyclic = self.ctx.take_cyclic_rows().into_iter();
+        let mut cyclic: Vec<(RowVar, Row)> = cyclic
+            .map(|v| (v, self.ctx.resolve_row(&Row::var(v))))
+            .collect();
+        cyclic.append(&mut self.infinite_sets);
+        cyclic.retain(|(v, _)| !self.leaked_items.contains(v));
+        cyclic.sort_by_key(|(v, _)| v.index());
         let mut spans: Vec<Option<Span>> = Vec::new();
-        for v in cyclic {
-            let set = self.ctx.resolve_row(&Row::var(v));
+        for (v, set) in cyclic {
             if !occurs_outside_caps(&set, v) {
                 continue;
             }
@@ -2772,6 +2768,18 @@ fn external_module(program: &emela_resolve::hir::Program, elems: &[RowElem]) -> 
             .map(|m| SmolStr::new(program.modules[m].name.to_string())),
         _ => None,
     })
+}
+
+/// The effects of `row` that its element `e` is compared with ([`BodyInfer::contains_elem`]) if it is
+/// in there with other type arguments.
+fn same_effects<'a>(row: &'a Row, e: &RowElem) -> Vec<&'a Tag> {
+    let named = (row.caps())
+        .filter(|c| matches!(e, RowElem::Tag(_)) && matches!(c.id, CapId::Named { .. }))
+        .map(|c| &c.tag);
+    let def = e.effect_tag().map(|t| t.def);
+    (row.tags().chain(named))
+        .filter(|t| Some(t.def) == def)
+        .collect()
 }
 
 /// Whether the set variable `v` occurs in `row` other than inside a capability (`RowElem::Cap`,

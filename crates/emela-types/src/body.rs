@@ -42,6 +42,7 @@ mod items;
 mod lambdas;
 mod members;
 mod methods;
+mod nested;
 mod non_patterns;
 mod operators;
 mod patterns;
@@ -305,6 +306,9 @@ pub(crate) struct BodyInfer<'a> {
     /// Where each capability first entered each set variable, for E4405 (`[effect.escape]`): as
     /// an element of the set, or recorded by an error tag in the set (`[type.rules]`).
     cap_provenance: FxHashMap<(RowVar, crate::ty::CapId), Option<Span>>,
+    /// The sets of different definitions of the group that contain themselves through one another
+    /// (`body/nested.rs`).
+    infinite_sets: Vec<(RowVar, Row)>,
     /// The skolems that reached the R of a definition or of an expression outside the call that
     /// made them, with the place to report when the function that received one has no span, and
     /// those reported as leaving through a value ([`Self::report_reused`]).
@@ -557,6 +561,7 @@ impl<'a> BodyInfer<'a> {
             rejoins: Vec::new(),
             named_rejoins: Vec::new(),
             cap_provenance: FxHashMap::default(),
+            infinite_sets: Vec::new(),
             reused_skolems: Vec::new(),
             leaked_skolems: Vec::new(),
             foreign_skolems: FxHashMap::default(),

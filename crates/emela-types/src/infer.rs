@@ -13,7 +13,7 @@
 use std::borrow::Cow;
 
 use emela_resolve::hir::{DefId, ExprId, LocalId, Span};
-use ena::unify::InPlaceUnificationTable;
+use ena::unify::{InPlace, InPlaceUnificationTable, Snapshot};
 use rustc_hash::FxHashMap;
 use smol_str::SmolStr;
 
@@ -127,7 +127,7 @@ pub(crate) struct SkolemizedFn {
 }
 
 /// Holds the type variable table and the collected type errors.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct InferCtx {
     table: InPlaceUnificationTable<TyVar>,
     errors: Vec<TypeError>,
@@ -150,6 +150,8 @@ pub struct InferCtx {
     row_solution: Option<FxHashMap<RowVar, Row>>,
     /// Whether the inclusion constraints are being solved ([`Self::start_solving`]).
     solving: bool,
+    /// The constraint of each reference's set while solving ([`Self::place_in`]).
+    placed: FxHashMap<RowVar, usize>,
     /// Quantified function types already opened while solving, so repeated `same_tag` calls
     /// across rounds reuse the same skolems and set variables instead of adding new constraints
     /// forever.
@@ -399,6 +401,31 @@ impl InferCtx {
         });
     }
 
+    /// Adds the constraint that `sub` is contained in `instance`, the set of a reference
+    /// ([`Origin::Instance`]), to the one that the earlier rounds of solving made: a round adds what
+    /// these did and more. Returns whether it has an element that they did not add.
+    pub(crate) fn place_in(&mut self, kind: SetKind, sub: Row, instance: RowVar) -> bool {
+        if sub.is_empty() {
+            return false;
+        }
+        if kind == SetKind::Effects {
+            self.effect_vars.insert(instance);
+        }
+        let index = *self.placed.entry(instance).or_insert_with(|| {
+            self.subsets.push(Subset {
+                sub: Row::empty(),
+                sup: Row::var(instance),
+                origin: Origin::Instance,
+                kind,
+            });
+            self.subsets.len() - 1
+        });
+        let placed = &mut self.subsets[index].sub;
+        let before = placed.elems().len();
+        placed.extend(&sub);
+        placed.elems().len() > before
+    }
+
     /// The set variables with a solution, and their solutions.
     pub(crate) fn solution_entries(&self) -> Vec<(RowVar, Row)> {
         self.row_solution
@@ -411,6 +438,7 @@ impl InferCtx {
     /// are already recorded are not added again.
     pub(crate) fn start_solving(&mut self) {
         self.solving = true;
+        self.placed.clear();
         self.solving_quant.clear();
         self.pending_quant.clear();
     }
@@ -436,9 +464,31 @@ impl InferCtx {
         self.start_solving();
     }
 
-    /// Forgets the solution: [`Self::resolve`] leaves set variables as they are.
-    pub(crate) fn forget_row_solution(&mut self) {
-        self.row_solution = None;
+    /// The elements of the solution of `row`, with the set variables inside their types as they
+    /// are. [`Self::resolve_row`] replaces those with their solutions too.
+    pub(crate) fn open_row(&mut self, row: &Row) -> Row {
+        let solution = self.row_solution.take().unwrap_or_default();
+        let elems = row.flat_map(|e| match e {
+            RowElem::Var(v) => solution.get(v).cloned().unwrap_or_default(),
+            e => Row::from_elems([e.clone()]),
+        });
+        // Without a solution, only the type variables are followed.
+        let elems = self.resolve_row(&elems);
+        self.row_solution = Some(solution);
+        elems
+    }
+
+    /// What `f` returns with `solution` as the solution of the set variables. The set variables
+    /// that it does not have are empty.
+    pub(crate) fn with_row_solution<T>(
+        &mut self,
+        solution: &mut FxHashMap<RowVar, Row>,
+        f: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let own = self.row_solution.replace(std::mem::take(solution));
+        let result = f(self);
+        *solution = std::mem::replace(&mut self.row_solution, own).unwrap_or_default();
+        result
     }
 
     /// The first `count` constraints.
@@ -665,23 +715,8 @@ impl InferCtx {
         if a.def != b.def {
             return false;
         }
-        // The name of an effect recorded by a capability-bound type has no type arguments
-        // (`Task[A]` records the name Tasks, `[type.rules]`): it is that effect with any.
-        if a.args.is_empty() || b.args.is_empty() {
-            return true;
-        }
-        if a.args.len() != b.args.len() {
-            return false;
-        }
         let snapshot = self.table.snapshot();
-        self.row_buffer.clear();
-        let ok = a.args.iter().zip(&b.args).all(|(x, y)| {
-            let variance = match (x, y) {
-                (Ty::Set(..), Ty::Set(..)) => Variance::Co,
-                _ => Variance::Inv,
-            };
-            self.unify_inner(x, y, variance).is_ok()
-        });
+        let ok = self.unify_args(a, b);
         if ok {
             self.table.commit(snapshot);
             self.commit_scopes();
@@ -692,13 +727,41 @@ impl InferCtx {
                 self.add_subset_of(kind, sub, sup, origin);
             }
         } else {
-            self.row_buffer.clear();
-            self.pending_binds.clear();
-            self.pending_unions.clear();
-            self.pending_quant.clear();
-            self.table.rollback_to(snapshot);
+            self.undo_unify(snapshot);
         }
         ok
+    }
+
+    /// What [`Self::same_tag`] would relate, each set with the one that contains it, or `None` if
+    /// it would not hold. Unifies nothing.
+    pub(crate) fn tag_inclusions(&mut self, a: &Tag, b: &Tag) -> Option<Vec<(Row, Row)>> {
+        if a.def != b.def {
+            return None;
+        }
+        let snapshot = self.table.snapshot();
+        let ok = self.unify_args(a, b);
+        let rows = std::mem::take(&mut self.row_buffer);
+        self.undo_unify(snapshot);
+        ok.then(|| rows.into_iter().map(|(sub, sup, ..)| (sub, sup)).collect())
+    }
+
+    /// Unifies the type arguments of two tags of the same effect for [`Self::same_tag`], which
+    /// leaves the constraints in `row_buffer`.
+    fn unify_args(&mut self, a: &Tag, b: &Tag) -> bool {
+        self.row_buffer.clear();
+        // The name of an effect recorded by a capability-bound type has no type arguments
+        // (`Task[A]` records the name Tasks, `[type.rules]`): it is that effect with any.
+        if a.args.is_empty() || b.args.is_empty() {
+            return true;
+        }
+        a.args.len() == b.args.len()
+            && a.args.iter().zip(&b.args).all(|(x, y)| {
+                let variance = match (x, y) {
+                    (Ty::Set(..), Ty::Set(..)) => Variance::Co,
+                    _ => Variance::Inv,
+                };
+                self.unify_inner(x, y, variance).is_ok()
+            })
     }
 
     /// Whether [`Self::same_tag`] would hold, without unifying anything.
@@ -713,9 +776,17 @@ impl InferCtx {
             .iter()
             .zip(&b.args)
             .all(|(x, y)| self.unify_inner(x, y, Variance::Inv).is_ok());
-        self.row_buffer.clear();
-        self.table.rollback_to(snapshot);
+        self.undo_unify(snapshot);
         ok
+    }
+
+    /// Restores the state before [`Self::unify_inner`], which `snapshot` is of.
+    fn undo_unify(&mut self, snapshot: Snapshot<InPlace<TyVar>>) {
+        self.row_buffer.clear();
+        self.pending_binds.clear();
+        self.pending_unions.clear();
+        self.pending_quant.clear();
+        self.table.rollback_to(snapshot);
     }
 
     /// Whether `row` has a tag that is the same as `tag` ([`Self::same_tag`]). If `row` has
@@ -770,13 +841,9 @@ impl InferCtx {
                 Ok(())
             }
             Err(kind) => {
-                self.row_buffer.clear();
-                self.pending_binds.clear();
-                self.pending_unions.clear();
-                self.pending_quant.clear();
                 // Roll back before resolving so partially bound type variables do not garble the
                 // display.
-                self.table.rollback_to(snapshot);
+                self.undo_unify(snapshot);
                 let kind = match kind {
                     TypeErrorKind::Mismatch { expected, actual } => TypeErrorKind::Mismatch {
                         expected: self.resolve_for_report(&expected),
@@ -1360,6 +1427,23 @@ pub(crate) fn free_row_vars(ty: &Ty) -> Vec<(RowVar, SetKind)> {
     let mut out = Vec::new();
     collect_row_vars(ty, &mut out);
     out
+}
+
+/// The set variables inside the types of the elements of `row`, where [`InferCtx::resolve_row`]
+/// follows them.
+pub(crate) fn inner_row_vars(row: &Row) -> Vec<RowVar> {
+    let mut out = Vec::new();
+    for e in row.elems() {
+        match e {
+            RowElem::Of(ty) => collect_row_vars(ty, &mut out),
+            RowElem::Tag(t) => (t.args.iter()).for_each(|a| collect_row_vars(a, &mut out)),
+            RowElem::Cap(c) => (c.tag.args.iter())
+                .filter(|a| !matches!(a, Ty::Set(..)))
+                .for_each(|a| collect_row_vars(a, &mut out)),
+            RowElem::Var(_) | RowElem::Bound(_) => {}
+        }
+    }
+    out.into_iter().map(|(v, _)| v).collect()
 }
 
 fn collect_row_vars(ty: &Ty, out: &mut Vec<(RowVar, SetKind)>) {

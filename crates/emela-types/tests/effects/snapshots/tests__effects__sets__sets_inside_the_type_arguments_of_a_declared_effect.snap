@@ -1,6 +1,6 @@
 ---
 source: crates/emela-types/tests/effects/sets.rs
-expression: "render_effects(r#\"\nerror Oops\n\neffect Cell[A] {\n  fn get() -> A\n  fn put(value: A) -> ()\n}\n\neffect Clock {\n  fn now() -> Int\n}\n\nfn put[A](value: A) -> () uses { Cell[A] } {\n  cell <- Cell[A]\n  cell.put(value)\n}\n\nfn now() -> Int uses { Clock } {\n  clock <- Clock\n  clock.now()\n}\n\nfn oops() -> Int fails Oops { fail Oops }\n\nfn needs_clock() -> () uses { Cell[fn() -> Int] } {\n  _ = 1\n  put(|| now())\n}\n\nfn may_fail() -> () uses { Cell[fn() -> Int] } { put(|| oops()) }\n\nfn named() -> () uses { Cell[fn() -> Int] } { put(oops) }\n\nfn parameter(f: fn() -> Int) -> () uses { Cell[fn() -> Int] } { put(f) }\n\nfn in_a_list() -> () uses { Cell[List[fn(Int) -> Int]] } { put([|n| n + now()]) }\n\nfn inferred() { put(|| now()) }\n\nfn through_inferred() -> () uses { Cell[fn() -> Int] } { inferred() }\n\nfn local() {\n  fn install() -> () uses { Cell[fn() -> Int] } { put(|| now()) }\n  install()\n}\n\nfn read() -> Int uses { Cell[fn() -> Int] } {\n  cell <- Cell[fn() -> Int]\n  f = cell.get()\n  f()\n}\n\nfn reads_what_fails() -> Int uses { Cell[fn() -> Int fails Oops] } { read() }\n\nfn run(f: fn() -> () uses { Cell[fn() -> Int] }) -> () uses { Cell[fn() -> Int] } { f() }\n\nfn argument() { run(|| put(|| now())) }\n\ntrait Installs {\n  fn install(self) -> () uses { Cell[fn() -> Int] }\n}\n\nimpl Int: Installs {\n  fn install(self) { put(|| self + now()) }\n}\n\nfn fits() -> () uses { Cell[fn() -> Int] } { put(|| 5) }\n\nfn fits_what_fails() -> () uses { Cell[fn() -> Int fails Oops] } {\n  put(|| 5)\n  put(|| oops())\n  put(oops)\n}\n\nfn fits_its_sets[E, R](f: fn() -> Int fails E uses { R }) -> () uses {\n  Cell[fn() -> Int fails E uses { R }]\n} {\n  put(f)\n  put(|| f() + 1)\n}\n\"#)"
+expression: "render_effects(r#\"\nerror Oops\n\neffect Cell[A] {\n  fn get() -> A\n  fn put(value: A) -> ()\n}\n\neffect Clock {\n  fn now() -> Int\n}\n\nfn put[A](value: A) -> () uses { Cell[A] } {\n  cell <- Cell[A]\n  cell.put(value)\n}\n\nfn now() -> Int uses { Clock } {\n  clock <- Clock\n  clock.now()\n}\n\nfn oops() -> Int fails Oops { fail Oops }\n\nfn needs_clock() -> () uses { Cell[fn() -> Int] } {\n  _ = 1\n  put(|| now())\n}\n\nfn may_fail() -> () uses { Cell[fn() -> Int] } { put(|| oops()) }\n\nfn named() -> () uses { Cell[fn() -> Int] } { put(oops) }\n\nfn parameter(f: fn() -> Int) -> () uses { Cell[fn() -> Int] } { put(f) }\n\nfn in_a_list() -> () uses { Cell[List[fn(Int) -> Int]] } { put([|n| n + now()]) }\n\nfn inferred() { put(|| now()) }\n\nfn through_inferred() -> () uses { Cell[fn() -> Int] } { inferred() }\n\nfn pure() { put(|| 5) }\n\nfn needs_less() -> () uses { Cell[fn() -> Int uses { Clock }] } { pure() }\n\nfn local() {\n  fn install() -> () uses { Cell[fn() -> Int] } { put(|| now()) }\n  install()\n}\n\nfn read() -> Int uses { Cell[fn() -> Int] } {\n  cell <- Cell[fn() -> Int]\n  f = cell.get()\n  f()\n}\n\nfn reads_what_fails() -> Int uses { Cell[fn() -> Int fails Oops] } { read() }\n\nfn run(f: fn() -> () uses { Cell[fn() -> Int] }) -> () uses { Cell[fn() -> Int] } { f() }\n\nfn argument() { run(|| put(|| now())) }\n\ntrait Installs {\n  fn install(self) -> () uses { Cell[fn() -> Int] }\n}\n\nimpl Int: Installs {\n  fn install(self) { put(|| self + now()) }\n}\n\nfn fits() -> () uses { Cell[fn() -> Int] } { put(|| 5) }\n\nfn fits_what_fails() -> () uses { Cell[fn() -> Int fails Oops] } {\n  put(|| 5)\n  put(|| oops())\n  put(oops)\n}\n\nfn fits_its_sets[E, R](f: fn() -> Int fails E uses { R }) -> () uses {\n  Cell[fn() -> Int fails E uses { R }]\n} {\n  put(f)\n  put(|| f() + 1)\n}\n\"#)"
 ---
 put: ∀ A. fn(A) -> () uses { Cell[A] }
 now: fn() -> Int uses { Clock }
@@ -12,6 +12,8 @@ parameter: ∀ E(f), R(f). fn(fn() -> Int fails E(f) uses { R(f) }) -> () fails 
 in_a_list: fn() -> () uses { Cell[List[fn(Int) -> Int]] }
 inferred: fn() -> () uses { Cell[fn() -> Int uses { Clock }] }
 through_inferred: fn() -> () uses { Cell[fn() -> Int] }
+pure: fn() -> () uses { Cell[fn() -> Int] }
+needs_less: fn() -> () uses { Cell[fn() -> Int uses { Clock }] }
 local: fn() -> () uses { Cell[fn() -> Int] }
 read: fn() -> Int uses { Cell[fn() -> Int] }
 reads_what_fails: fn() -> Int uses { Cell[fn() -> Int fails Oops] }
@@ -27,6 +29,7 @@ fits_its_sets: ∀ E, R. fn(fn() -> Int fails E uses { R }) -> () uses { Cell[fn
 `put(f)` effect set mismatch: expected `uses {}`, found `uses { R(f) }`
 `put([|n| n + now()])` effect set mismatch: expected `uses {}`, found `uses { Clock }`
 `inferred()` effect set mismatch: expected `uses {}`, found `uses { Clock }`
+`pure()` effect set mismatch: expected `uses { Clock }`, found `uses {}`
 `put(|| now())` effect set mismatch: expected `uses {}`, found `uses { Clock }`
 `read()` error set mismatch: expected `fails Oops`, found `fails {}`
 `|| put(|| now())` effect set mismatch: expected `uses {}`, found `uses { Clock }`
@@ -58,6 +61,10 @@ put(|| now()): Cell[fn() -> Int uses { Clock }]
 now(): Clock
 { inferred() }: Cell[fn() -> Int uses { Clock }]
 inferred(): Cell[fn() -> Int uses { Clock }]
+{ put(|| 5) }: Cell[fn() -> Int]
+put(|| 5): Cell[fn() -> Int]
+{ pure() }: Cell[fn() -> Int]
+pure(): Cell[fn() -> Int]
 {   fn install() -> () uses { Cell[fn() -> Int] } { put(|| now()) }   install() }: Cell[fn() -> Int]
 { put(|| now()) }: Cell[fn() -> Int uses { Clock }]
 put(|| now()): Cell[fn() -> Int uses { Clock }]

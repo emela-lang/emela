@@ -22,6 +22,7 @@ use crate::ty::{CapElem, CapId, RowVar, TyVar};
 /// The index of a scope. `0` is the body of the definition, outside every `with`.
 pub(crate) type ScopeId = u32;
 
+#[derive(Clone)]
 pub(crate) struct Scopes {
     /// The parent of each scope; the root has none.
     parents: Vec<Option<ScopeId>>,
