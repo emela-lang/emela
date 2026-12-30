@@ -1,0 +1,16 @@
+exit: 0
+--- stdout
+close a
+close unnamed
+read a
+close b
+close unnamed
+missing b
+named: open a
+named: read
+close named
+read a
+plain: open b
+close plain
+missing b
+--- stderr

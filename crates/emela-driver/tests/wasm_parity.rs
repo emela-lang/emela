@@ -355,7 +355,8 @@ handler Hi: Greet {
 }
 
 fn greet(name: String) -> String uses { Greet } {
-  (use Greet).hello(name)
+  greet2 <- Greet
+  greet2.hello(name)
 }
 
 fn main() {
@@ -449,7 +450,7 @@ fn bump(lines: List[String]) -> List[String] {
 
 fn main() {
   (_, final) = State.run([], || {
-    st = use State[List[String]]
+    st <- State[List[String]]
     st.update(bump)
     st.update(bump)
   })
@@ -490,8 +491,14 @@ handler Tagged(tag: String): Log {
   fn log(msg) { _ = dbg("#{self.tag}: #{msg}") }
 }
 
-fn a() { (use Log).log("from a") }
-fn b() { (use Log).log("from b") }
+fn a() {
+  log <- Log
+  log.log("from a")
+}
+fn b() {
+  log <- Log
+  log.log("from b")
+}
 
 fn c() {
   with Log by Audit { a() }
@@ -510,21 +517,26 @@ fn f() {
 fn direct() {
   log <- Audit
   _ = List.map(["x", "y"], log.log)
-  (use Debug).log("direct debug")
+  debug <- Debug
+  debug.log("direct debug")
 }
 
 effect Hits of State[Int]
 effect Misses of State[Int]
 
 fn count(hit: Bool) {
-  if hit { (use Hits).update(|n| n + 1) } else { (use Misses).update(|n| n + 1) }
+  hits <- Hits
+  misses <- Misses
+  if hit { hits.update(|n| n + 1) } else { misses.update(|n| n + 1) }
 }
 
 fn tally() -> (Int, Int) uses { Hits, Misses } {
   count(True)
   count(False)
   count(True)
-  ((use Hits).get(), (use Misses).get())
+  hits <- Hits
+  misses <- Misses
+  (hits.get(), misses.get())
 }
 
 fn main() {
@@ -595,7 +607,8 @@ handler FixedQuery: Query {
 
 handler Logged: Query + Audit {
   fn query(sql) {
-    (use Audit).note("logged #{sql}")
+    audit <- Audit
+    audit.note("logged #{sql}")
     1
   }
   fn note(msg) { _ = dbg("own note #{msg}") }
@@ -619,8 +632,10 @@ fn audited(c: use Query + Audit + Execute) -> Int {
 }
 
 fn both() -> Int uses { Query, Execute } {
-  (use Execute).execute("by name")
-  (use Query).query("by name")
+  execute <- Execute
+  execute.execute("by name")
+  query <- Query
+  query.query("by name")
 }
 
 fn main() {
@@ -629,9 +644,11 @@ fn main() {
   _ = dbg(with e = Everything { audited(e) })
   _ = dbg(with Tx(conn: 3), FixedQuery { both() })
   _ = dbg(with App() { both() })
-  _ = dbg(with Replica by Tx(conn: 4) { (use Replica).query("replica") })
+  replica <- Replica
+  _ = dbg(with Replica by Tx(conn: 4) { replica.query("replica") })
   with Everything {
-    _ = dbg(with Logged { (use Query).query("x") })
+    query <- Query
+    _ = dbg(with Logged { query.query("x") })
   }
 }
 "##,
@@ -726,14 +743,16 @@ handler Plain(): Log {
 }
 
 fn main() {
+  log <- Log
   with Tagged(tag: "a"), Counter() {
-    (use Log).log("next #{(use Count).next()}")
+    count <- Count
+    log.log("next #{count.next()}")
   }
   with Quiet() {
-    (use Log).log("hi")
+    log.log("hi")
   }
   with Plain() {
-    (use Log).log("hi")
+    log.log("hi")
   }
 }
 "##,
@@ -766,7 +785,8 @@ handler Tagged(tag: String): Log {
 
 handler Counter(start: Int): Count {
   init(start: Int) {
-    (use Log).log("counter from #{start}")
+    log <- Log
+    log.log("counter from #{start}")
     Self(start:)
   }
   fn next() { self.start + 1 }
@@ -801,23 +821,26 @@ layer AppLive {
 }
 
 fn main() {
+  count <- Count
+  log <- Log
   with Counter(start: number("one", 3)), Tagged(times: 2, tag: note("two")) {
-    (use Log).log("next #{(use Count).next()}")
+    log.log("next #{count.next()}")
   }
   with AppLive() {
-    (use Log).log("next #{(use Count).next()}")
+    log.log("next #{count.next()}")
   }
   with AppLive(), Tagged(tag: note("local"), times: 3) {
-    (use Log).log("next #{(use Count).next()}")
+    log.log("next #{count.next()}")
   }
   with Tagged(tag: note("skipped"), times: 4), Quiet {
-    (use Log).log("quiet")
+    log.log("quiet")
   }
   with Audit by Tagged(tag: "audit", times: 5) {
-    (use Audit).log("audited")
+    audit <- Audit
+    audit.log("audited")
   }
   with Tagged(tag: note("first"), times: 6), Counter(start: bad("second")) {
-    (use Log).log("unreachable")
+    log.log("unreachable")
   } escape {
     Bad -> say("failed with Bad")
   }
@@ -1022,7 +1045,8 @@ fn limit() -> Int {
 fn main() {
   dbg(1)
   with Leaky() {
-    if (use Pool).get() == 1 { assert LIMIT == 3 }
+    pool <- Pool
+    if pool.get() == 1 { assert LIMIT == 3 }
   }
 }
 "#,

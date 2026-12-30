@@ -31,12 +31,14 @@ impl Lower<'_, '_> {
                     .children()
                     .find(|n| n.kind() == TYPE_ARG_LIST)
                     .map(|list| {
-                        list.children()
+                        let args: Vec<_> = list
+                            .children()
                             .map(|t| {
                                 self.type_arg = true;
                                 self.lower_type(&t)
                             })
-                            .collect()
+                            .collect();
+                        self.or_missing(args, &list)
                     })
                     .unwrap_or_default();
                 TypeKind::Path { res, args }
@@ -230,7 +232,18 @@ impl Lower<'_, '_> {
         let Some(list) = list else {
             return Vec::new();
         };
-        list.children().map(|t| self.lower_type(&t)).collect()
+        let args = list.children().map(|t| self.lower_type(&t)).collect();
+        self.or_missing(args, &list)
+    }
+
+    /// The types `args` of a TYPE_ARG_LIST. An empty `[]` is a syntax error (E1102,
+    /// `[grammar.type]`) and stands for one type that could not be read, so that it is told apart
+    /// from no list.
+    fn or_missing(&mut self, mut args: Vec<TypeId>, list: &SyntaxNode) -> Vec<TypeId> {
+        if args.is_empty() {
+            args.push(self.alloc_type(TypeKind::Missing, list.text_range()));
+        }
+        args
     }
 
     fn set_items(&mut self, clause: &SyntaxNode, expected: Expected) -> Vec<(Res, Span)> {
@@ -338,11 +351,11 @@ impl Lower<'_, '_> {
             Expected::Trait => kind == DefKind::Trait,
             _ => true,
         };
-        // `use X` cannot take type arguments.
+        // `x <- X` and `use X` do not take a type parameter.
         let fits = fits
             && !(expected == Expected::Effect
                 && kind == DefKind::TypeParam
-                && path_in_use_expr(path));
+                && names_used_effect(path));
         if !fits && expected == Expected::Type && kind == DefKind::Effect {
             let capability = self.r.label_base_text(def).unwrap_or_else(|| name.clone());
             self.error(range, DiagnosticKind::EffectAsType { name, capability });
@@ -586,15 +599,15 @@ fn path_has_args(path: &ast::Path) -> bool {
         .is_some_and(|supply| supply.arg_list().is_some())
 }
 
-/// The `X` of `use X` (not an element of a `uses` clause).
-/// Whether the path names the effect of `use X` or of the type `use X` (CAP_TYPE, with or without
-/// type arguments). Neither takes a type parameter (`[effect.use]`).
-fn path_in_use_expr(path: &ast::Path) -> bool {
+/// Whether the path names the effect of an effect alias `x <- X`, of the type `use X` (CAP_TYPE,
+/// with or without type arguments), or of `use X` written as an expression. None of them takes a
+/// type parameter (`[effect.use]`).
+fn names_used_effect(path: &ast::Path) -> bool {
     let Some(parent) = path.syntax().parent() else {
         return false;
     };
     match parent.kind() {
-        USE_EXPR | CAP_TYPE => true,
+        EFFECT_ALIAS | USE_EXPR | CAP_TYPE => true,
         PATH_TYPE => parent.parent().is_some_and(|p| p.kind() == CAP_TYPE),
         _ => false,
     }

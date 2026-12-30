@@ -131,10 +131,7 @@ fn resolve_sources(
     }
     let (_, graph_diagnostics) = build_import_graph(&modules, &import_lists);
     assert_eq!(graph_diagnostics, []);
-    let (program, mut diagnostics) = resolve(&modules, &trees, &NoBuiltins);
-    // W4401 (`use E` written as an expression is deprecated, `[effect.use]`) is checked by the
-    // tests of diagnostics; the programs here still use the deprecated forms.
-    diagnostics.retain(|d| !matches!(d.kind, emela_resolve::DiagnosticKind::DeprecatedUse { .. }));
+    let (program, diagnostics) = resolve(&modules, &trees, &NoBuiltins);
     (program, main, diagnostics, syntax)
 }
 
@@ -191,7 +188,7 @@ pub fn describe(src: &str, cons: &TyCons, d: &TypeDiagnostic) -> String {
             "`{text}` integer literal `{literal}` out of range for `{}`",
             ty.display(cons)
         ),
-        DiagnosticKind::NonExhaustiveMatch { missing } => {
+        DiagnosticKind::NonExhaustiveMatch { missing, .. } => {
             format!(
                 "`{text}` non-exhaustive match: {} not covered",
                 missing.join(", ")

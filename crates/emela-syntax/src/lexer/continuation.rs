@@ -108,13 +108,14 @@ fn starts_postfix_match(line: &[Token]) -> bool {
         && kinds.find(|&kind| !is_skipped(kind)) == Some(SyntaxKind::L_BRACE)
 }
 
-/// Rule 3 of `[lex.continuation]` for `instead` without the feature `ensure`, where it is a name:
-/// a line starting with `instead {` continues the previous one, so that an ensure statement
-/// written there is read as one (E1109, `[diag.list]`). A statement never starts with a name
-/// followed by `{` on its line, so this changes no program without a syntax error.
+/// Rule 3 of `[lex.continuation]` for `instead` without the feature `ensure`, where it is a
+/// reserved word without syntax (`[kw.future]`): a line starting with `instead {` continues the
+/// previous one, so that an ensure statement written there is read as one (E1109, `[diag.list]`).
+/// No statement starts with a reserved word of `[kw.future]`, so this changes no program without
+/// a syntax error.
 fn starts_instead_block(src: &str, line: &[Token]) -> bool {
     line.first()
-        .is_some_and(|t| t.kind == SyntaxKind::LOWER_NAME && &src[t.range] == "instead")
+        .is_some_and(|t| t.kind == SyntaxKind::RESERVED_KW && &src[t.range] == "instead")
         && second_on_line(line) == Some(SyntaxKind::L_BRACE)
 }
 
@@ -272,10 +273,10 @@ mod tests {
         );
     }
 
-    /// Without the feature, `instead` is a name. A name is never followed by `{` on its line at
-    /// the start of a statement, so only that continues the previous line.
+    /// Without the feature, only an `instead` followed by `{` on its line is read as that of an
+    /// ensure statement.
     #[test]
-    fn 名前としての_instead_で始まる行は新しい文() {
+    fn 機能がなければ_instead_はブロックが続くときだけ続き() {
         assert_eq!(newlines("ensure a\ninstead { b }"), [NEWLINE_CONT]);
         assert_eq!(newlines("a\ninstead"), [NEWLINE]);
         assert_eq!(newlines("a\ninstead = 1"), [NEWLINE]);
@@ -391,8 +392,8 @@ mod tests {
 
     #[test]
     fn use_で始まる行は続かない() {
-        // `use` starts an expression; the old clause on its own line is left to the parser
-        // (E1404).
+        // A `use` in a body is not a clause (E4410), and the old clause on its own line is left to
+        // the parser (E1404).
         assert_eq!(
             newlines("fn f() {\n  a\n  use Log\n}"),
             [NEWLINE, NEWLINE, NEWLINE]

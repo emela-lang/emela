@@ -2,7 +2,7 @@
 source: crates/emela-driver/tests/check/diagnostics/effects.rs
 expression: "render(&analysis.diagnostics, &analysis.sources, false)"
 ---
-warning[W4001]: constructing `Counter` by its name is deprecated
+error[E4014]: the value of `Counter` is made with `Self`
     ╭─[ main.emel:15:9 ]
     │
  15 │     a = Counter(n: 1, m: 2)
@@ -11,7 +11,7 @@ warning[W4001]: constructing `Counter` by its name is deprecated
 ────╯
    = help: write `Self` in place of `Counter`
 
-warning[W4001]: constructing `Counter` by its name is deprecated
+error[E4014]: the value of `Counter` is made with `Self`
     ╭─[ main.emel:16:5 ]
     │
  16 │     Counter(n: 2, ..a)
@@ -20,7 +20,7 @@ warning[W4001]: constructing `Counter` by its name is deprecated
 ────╯
    = help: write `Self` with every field, as in `Self(n: 2, m: a.m)`
 
-warning[W4002]: matching `Counter` by its name is deprecated
+error[E4015]: handler `Counter` cannot be matched by its name
     ╭─[ main.emel:21:7 ]
     │
  21 │       Counter(n:, ..) -> n
@@ -65,4 +65,4 @@ error[E4006]: handler `NoInit` has fields but no `init`
 ────╯
    = help: add `init { ... }` that returns `Self(...)`
 
-4 errors, 3 warnings
+7 errors

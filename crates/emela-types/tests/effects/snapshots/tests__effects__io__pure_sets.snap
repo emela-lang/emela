@@ -1,6 +1,6 @@
 ---
 source: crates/emela-types/tests/effects/io.rs
-expression: "render_effects(&format!(r#\"\n{RANDOM}\n@external(js, \"./x.mjs\", \"wait\")\nfn wait() -> Int uses {{ Async }}\n\n@external(js, \"./x.mjs\", \"home\")\nfn home() -> Int uses {{ ProcessHost }}\n\nfn twice[R: Pure](f: fn() -> Int uses {{ R }}) -> Int uses {{ R }} {{ f() + f() }}\n\nfn now[R: Immediate](f: fn() -> Int uses {{ R }}) -> Int uses {{ R }} {{ f() }}\n\nfn kinds(f: fn() -> Int uses {{ ProcessHost }}) {{ twice(f) }}\n\nfn rolled() {{ twice(roll) }}\n\nfn asked() {{ twice(|| (use Dice).roll()) }}\n\nfn waited() {{ twice(wait) }}\n\nfn waited_and_rolled() {{ twice(|| wait() + roll()) }}\n\nfn both() {{ twice(|| roll() + (use Dice).roll()) }}\n\nfn captured(d: use Dice) {{ twice(|| d.roll()) }}\n\nfn passes[R: Pure](f: fn() -> Int uses {{ R }}) -> Int uses {{ R }} {{ now(f) + twice(f) }}\n\nfn immediate[R: Immediate](f: fn() -> Int uses {{ R }}) -> Int uses {{ R }} {{ twice(f) }}\n\nfn inferred(f: fn() -> Int) {{ twice(f) }}\n\nfn on_type[A: Pure](a: A) -> A {{ a }}\n\ntype Box(n: Int)\n\nimpl Box: Pure {{\n}}\n\"#))"
+expression: "render_effects(&format!(r#\"\n{RANDOM}\n@external(js, \"./x.mjs\", \"wait\")\nsuspend fn wait() -> Int\n\n@external(js, \"./x.mjs\", \"home\")\nfn home() -> Int uses {{ ProcessHost }}\n\nfn twice[R: Pure](f: fn() -> Int uses {{ R }}) -> Int uses {{ R }} {{ f() + f() }}\n\nfn now[R: Immediate](f: fn() -> Int uses {{ R }}) -> Int uses {{ R }} {{ f() }}\n\nfn kinds(f: fn() -> Int uses {{ ProcessHost }}) {{ twice(f) }}\n\nfn rolled() {{ twice(roll) }}\n\nfn asked() {{\n  dice <- Dice\n  twice(|| dice.roll())\n}}\n\nfn waited() {{ twice(wait) }}\n\nfn waited_and_rolled() {{ twice(|| wait() + roll()) }}\n\nfn both() {{\n  dice <- Dice\n  twice(|| roll() + dice.roll())\n}}\n\nfn captured(d: use Dice) {{ twice(|| d.roll()) }}\n\nfn passes[R: Pure](f: fn() -> Int uses {{ R }}) -> Int uses {{ R }} {{ now(f) + twice(f) }}\n\nfn immediate[R: Immediate](f: fn() -> Int uses {{ R }}) -> Int uses {{ R }} {{ twice(f) }}\n\nfn inferred(f: fn() -> Int) {{ twice(f) }}\n\nfn on_type[A: Pure](a: A) -> A {{ a }}\n\ntype Box(n: Int)\n\nimpl Box: Pure {{\n}}\n\"#))"
 ---
 random_int: fn() -> Int uses { Io, Main.External }
 roll: fn() -> Int uses { Io }
@@ -49,11 +49,11 @@ f(): '0
 twice(f): ProcessHost
 { twice(roll) }: Io
 twice(roll): Io
-{ twice(|| (use Dice).roll()) }: Dice
-twice(|| (use Dice).roll()): Dice
-(use Dice).roll(): Dice
-(use Dice).roll: Dice
-use Dice: Dice
+{   dice <- Dice   twice(|| dice.roll()) }: Dice
+twice(|| dice.roll()): Dice
+dice.roll(): Dice
+dice.roll: Dice
+dice: Dice
 { twice(wait) }: { Async, Main.External }
 twice(wait): { Async, Main.External }
 { twice(|| wait() + roll()) }: { Async, Main.External }
@@ -61,13 +61,13 @@ twice(|| wait() + roll()): { Async, Main.External }
 wait() + roll(): { Async, Main.External }
 wait(): { Async, Main.External }
 roll(): Io
-{ twice(|| roll() + (use Dice).roll()) }: { Io, Dice }
-twice(|| roll() + (use Dice).roll()): { Io, Dice }
-roll() + (use Dice).roll(): { Io, Dice }
+{   dice <- Dice   twice(|| roll() + dice.roll()) }: { Io, Dice }
+twice(|| roll() + dice.roll()): { Io, Dice }
+roll() + dice.roll(): { Io, Dice }
 roll(): Io
-(use Dice).roll(): Dice
-(use Dice).roll: Dice
-use Dice: Dice
+dice.roll(): Dice
+dice.roll: Dice
+dice: Dice
 { twice(|| d.roll()) }: '0
 twice(|| d.roll()): '0
 d.roll(): '0

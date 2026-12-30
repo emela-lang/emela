@@ -9,23 +9,24 @@
 //! - Report the old impl and handler heads with the head to write instead (E1402, E1403), the
 //!   old effect clause `use` with the uses clause to write instead (E1404), and the old form of an
 //!   anonymous function with the closure to write instead (E1405).
-//! - Report a guard written after `if` instead of `where` (W1401).
-//! - Report a word that is reserved from 0.30 written as an identifier (W1001).
+//! - Report a guard written after `if` instead of `where` (E1406).
 //! - Report `pure` where it cannot be written (E5005).
 //! - Report an anonymous function written as a statement that is not the last of its block
 //!   (E1112).
 //! - Report what a local fn cannot have (E1212, E1213) and a local fn as the last statement of its
 //!   block (E1214).
-//! - Report an ensure statement as the last statement of its block (E1116).
+//! - Report an ensure statement or a `scoped with` as the last statement of its block (E1116,
+//!   E1117).
 //! - Report an element of the parentheses of a loop expression that is not a name followed by
 //!   `:`, with the form to write (E1101, `[grammar.expr]`).
 //! - Report `by` after a named item of a `with`, and `default` after the declaration of a label
 //!   (E1101, `[effect.label]`), with the form to write.
+//! - Report brackets of type parameters or type arguments with nothing in them (E1101, E1102).
 
 use rowan::{TextRange, TextSize};
 
 use crate::SyntaxKind::*;
-use crate::ast::{AstNode, EffectDecl, EnsureStmt, Supply};
+use crate::ast::{AstNode, EffectDecl, EnsureStmt, HandlerDecl, MemberSig, Supply};
 use crate::diagnostic::{Diagnostic, DiagnosticCode};
 use crate::lexer::classify_word;
 use crate::{SyntaxFeatures, SyntaxKind, SyntaxNode, SyntaxToken, Token};
@@ -39,14 +40,94 @@ pub(crate) fn validate(
 ) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     walk(root, &mut diagnostics);
-    // Few files have such a word, and the tree takes much longer to go through than the tokens.
-    if (tokens.iter()).any(|t| is_future_reserved(t.kind, &src[t.range])) {
-        future_reserved_names(root, &mut diagnostics);
-    }
     if features.markup {
         markup(root, features, &mut diagnostics);
     }
+    // Few files have such a word, and the tree takes much longer to go through than the tokens.
+    let may_have_dyn_handler = |t: &Token| {
+        matches!(t.kind, HANDLER_KW | WITH_KW | LAYER_KW)
+            || (t.kind == LOWER_NAME && &src[t.range] == "provide")
+    };
+    if !features.dyn_handler && tokens.iter().any(may_have_dyn_handler) {
+        disabled_dyn_handler(root, &mut diagnostics);
+    }
+    let may_have_scoped_with = |t: &Token| t.kind == LOWER_NAME && &src[t.range] == "scoped";
+    if tokens.iter().any(may_have_scoped_with) {
+        scoped_withs(root, features, &mut diagnostics);
+    }
     diagnostics
+}
+
+/// What the grammar has only with the feature `dyn-handler` (`[effect.dyn-handler]`), in a module
+/// that does not enable it: E1109 at `dyn`, at `provide` and at a static `handler` member
+/// (`[diag.list]`). A member of a capability opened without parentheses is not a form of its own
+/// there: its `(` is missing (E1101).
+fn disabled_dyn_handler(root: &SyntaxNode, out: &mut Vec<Diagnostic>) {
+    let mut disabled = |range, what: &str| {
+        let message = format!("{what} is experimental");
+        error(out, range, DiagnosticCode::DisabledDynHandler, &message);
+    };
+    let mut without_args = Vec::new();
+    for node in root.descendants() {
+        match node.kind() {
+            DYN_MARK => disabled(node.text_range(), "`dyn handler`"),
+            PROVIDE_EXPR => {
+                if let Some(word) = node.first_token() {
+                    disabled(word.text_range(), "`provide`");
+                }
+            }
+            MEMBER_SIG if is_static_member(&node) => {
+                disabled(name_or(&node), "a static `handler` member");
+            }
+            HANDLER_DECL if is_static_member(&node) => {
+                disabled(name_or(&node), "a static `handler` member");
+            }
+            SUPPLY
+                if child_kind(&node, CAP_MEMBER).is_some()
+                    && child_kind(&node, ARG_LIST).is_none() =>
+            {
+                without_args.push(node.text_range().end());
+            }
+            _ => {}
+        }
+    }
+    for end in without_args {
+        let code = DiagnosticCode::ExpectedToken;
+        error(out, TextRange::empty(end), code, "expected `(`");
+    }
+}
+
+/// Each `scoped with` (Experimental `scoped-with`, `[fn.block]`): without the feature E1109 at
+/// `scoped` (`[diag.list]`), and not E1117; with it E1117 for one that is the last statement of
+/// its block, which has no body. Not for one without an item (E1101).
+fn scoped_withs(root: &SyntaxNode, features: SyntaxFeatures, out: &mut Vec<Diagnostic>) {
+    for node in root.descendants().filter(|n| n.kind() == SCOPED_WITH) {
+        let Some(scoped) = node.first_token() else {
+            continue;
+        };
+        if !features.scoped_with {
+            let code = DiagnosticCode::DisabledScopedWith;
+            let message = "`scoped with` is an experimental statement";
+            error(out, scoped.text_range(), code, message);
+        } else if node.next_sibling().is_none() && node.first_child().is_some() {
+            out.push(Diagnostic {
+                range: scoped.text_range(),
+                code: DiagnosticCode::ScopedWithWithoutRest,
+                message: "this `scoped with` has nothing after it".to_owned(),
+                help: Some("write after it the statements that use what it opens".to_owned()),
+            });
+        }
+    }
+}
+
+/// Whether the declaration (MEMBER_SIG) or the implementation (HANDLER_DECL) is that of a static
+/// `handler` member.
+fn is_static_member(node: &SyntaxNode) -> bool {
+    if node.kind() == MEMBER_SIG {
+        MemberSig::cast(node.clone()).is_some_and(|m| m.is_static())
+    } else {
+        HandlerDecl::cast(node.clone()).is_some_and(|h| h.is_static_member())
+    }
 }
 
 /// Markup (experimental, `[grammar.markup]`): the names of tags and attributes are lower names
@@ -163,41 +244,6 @@ fn markup_closed(node: &SyntaxNode, open: Option<SyntaxToken>, out: &mut Vec<Dia
     });
 }
 
-/// The words added to `[kw.future]` that stay names until 0.30. In 0.30 they move to `keyword`
-/// in `lexer/name.rs` (they become `RESERVED_KW`), and W1001 is removed.
-const RESERVED_FROM_0_30: &[&str] = &[
-    "finally", "continue", "null", "nil", "typeof", "ensure", "instead",
-];
-
-/// Whether a token is one of [`RESERVED_FROM_0_30`]. The words are all lower case, so only a
-/// `LOWER_NAME` token, or a name in markup, can be one.
-fn is_future_reserved(kind: SyntaxKind, text: &str) -> bool {
-    matches!(kind, LOWER_NAME | MARKUP_NAME) && RESERVED_FROM_0_30.contains(&text)
-}
-
-/// W1001: each of [`RESERVED_FROM_0_30`] written as an identifier, in any position (a
-/// declaration, a parameter, a field, a local, a use), at the word (`[kw.future]`). `ensure` and
-/// `instead` are not names in an ensure statement, which E1109 reports; with the feature `ensure`,
-/// they are reserved words everywhere.
-fn future_reserved_names(root: &SyntaxNode, out: &mut Vec<Diagnostic>) {
-    let names = root
-        .descendants_with_tokens()
-        .filter_map(|e| e.into_token())
-        .filter(|t| is_future_reserved(t.kind(), t.text()));
-    for token in names {
-        let word = token.text();
-        if token.parent().is_some_and(|p| p.kind() == ENSURE_STMT) {
-            continue;
-        }
-        out.push(Diagnostic {
-            range: token.text_range(),
-            code: DiagnosticCode::FutureReservedName,
-            message: format!("`{word}` will be a reserved word"),
-            help: Some(format!("rename it; `{word}` is reserved from 0.30")),
-        });
-    }
-}
-
 fn walk(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
     if node.kind() == BINDING {
         let mut children = node.children();
@@ -273,7 +319,7 @@ fn walk(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
                 out.push(Diagnostic {
                     range: keyword.text_range(),
                     code: DiagnosticCode::GuardAfterIf,
-                    message: "a guard written after `if` is deprecated".to_owned(),
+                    message: "write `where` before a guard, not `if`".to_owned(),
                     help: Some("write `where` instead of `if`".to_owned()),
                 });
             }
@@ -357,6 +403,7 @@ fn walk(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
             }
             return;
         }
+        TYPE_PARAM_LIST | TYPE_ARG_LIST => empty_type_list(node, out),
         LOOP_PARAM => loop_param(node, out),
         WITH_BIND => named_by_item(node, out),
         EFFECT_LABEL => label_default(node, out),
@@ -377,6 +424,34 @@ fn walk(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
     for child in node.children() {
         walk(&child, out);
     }
+}
+
+/// Brackets hold at least one type parameter (E1101, `[grammar.decl]`) or type argument (E1102,
+/// `[grammar.type]`). The parser reads an empty `[]` as a list without elements. The diagnostic is
+/// at the `]`, where the element is expected; without a `]`, the missing `]` is the only one, and
+/// the parser reports the element that is missing before a comma (`[,]`).
+///
+/// Not where the brackets themselves cannot be written, which has its own diagnostic: after the
+/// name of a local fn (E1213) and in an initial value of a loop expression (an ERROR node, E1101).
+fn empty_type_list(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
+    if node.first_child().is_some()
+        || has_token(node, COMMA)
+        || node
+            .parent()
+            .is_some_and(|p| matches!(p.kind(), LOCAL_FN | ERROR))
+    {
+        return;
+    }
+    let Some(close) = node.last_token().filter(|t| t.kind() == R_BRACK) else {
+        return;
+    };
+    let (code, message) = if node.kind() == TYPE_PARAM_LIST {
+        let code = DiagnosticCode::ExpectedToken;
+        (code, "expected type parameter name")
+    } else {
+        (DiagnosticCode::ExpectedNode, "expected type")
+    };
+    error(out, close.text_range(), code, message);
 }
 
 /// E1101 for an element of the parentheses of a loop expression that the parser read without a
@@ -749,7 +824,7 @@ fn fn_decl(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
         }
         // A parameter of an operation of a handler is a pattern with an optional type, which the
         // type checker checks against the effect (`[effect.handler]`).
-        Some(HANDLER_DECL) => {
+        Some(HANDLER_DECL | PROVIDE_EXPR) => {
             if !has_body && !is_delegated(node) {
                 missing_body(node, out);
             }
@@ -1068,6 +1143,12 @@ fn missing_handler_bodies(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
             "expected `{`",
         );
     };
+    if child_kind(node, DYN_MARK).is_some() {
+        if child_kind(node, BLOCK_EXPR).is_none() {
+            expected(out, node.text_range().end());
+        }
+        return;
+    }
     let Some(list) = child_kind(node, ITEM_LIST) else {
         expected(out, node.text_range().end());
         return;

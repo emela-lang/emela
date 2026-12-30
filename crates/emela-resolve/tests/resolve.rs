@@ -39,12 +39,6 @@ fn run(files: &[(&str, &str)]) -> String {
 /// `core` is the bundled core's sources (file name and contents), placed under `<core>/`.
 /// Only the `src/` modules are dumped.
 fn run_with_core(files: &[(&str, &str)], core: &[(&str, &str)]) -> String {
-    run_impl(files, core, false)
-}
-
-/// W4401 (`use E` written as an expression is deprecated) is left out unless `deprecated`: most
-/// programs here still use the deprecated forms.
-fn run_impl(files: &[(&str, &str)], core: &[(&str, &str)], deprecated: bool) -> String {
     let fs = MemoryFs::new(files.iter().map(|(path, _)| format!("src/{path}")));
     let (mut modules, diagnostics) = collect_modules(&fs, Path::new("src"), false);
     assert_eq!(diagnostics, []);
@@ -93,11 +87,7 @@ fn run_impl(files: &[(&str, &str)], core: &[(&str, &str)], deprecated: bool) -> 
     }
     let (_, graph_diagnostics) = build_import_graph(&modules, &import_lists);
     assert_eq!(graph_diagnostics, []);
-    let (program, mut diagnostics) = resolve(&modules, &trees, &builtins());
-    if !deprecated {
-        diagnostics
-            .retain(|d| !matches!(d.kind, emela_resolve::DiagnosticKind::DeprecatedUse { .. }));
-    }
+    let (program, diagnostics) = resolve(&modules, &trees, &builtins());
 
     let mut out = String::new();
     for (id, data) in modules.iter().filter(|(id, _)| !modules.is_core(*id)) {
@@ -357,7 +347,7 @@ type Connection
 
 pub handler PostgresUsers(conn: Connection): Users {
   init {
-    config = use Config
+    config <- Config
     Self(conn: pg_connect(config.db_url()))
   }
 
@@ -387,22 +377,24 @@ pub layer AppLive {
 }
 
 fn greet(id: Int) {
-  log   = use Logger
-  users = use Users
+  log <- Logger
+  users <- Users
 
   user = users.find(id) |> Option.or_fail(NotFound(id:))
   log.info("hello #{user.name}")
 
-  (use Clock).sleep(1000)
+  clock <- Clock
+  clock.sleep(1000)
   user
 }
 
 fn main() {
   with AppLive { greet(1) }
   with AppLive, ConsoleLogger {
-    primary = use Logger
-    with ConsoleLogger {
-      primary.info("x")
+    with primary = Logger {
+      with ConsoleLogger {
+        primary.info("x")
+      }
     }
   }
 }
@@ -773,7 +765,7 @@ handler Console: User {
 layer App { Logger, Console }
 
 fn f(x: Logger) -> Int fails User uses { Console } {
-  log = use User
+  log <- User
   with Logger { 1 }
   fail Empty
   y = 1 escape {
@@ -1010,8 +1002,10 @@ layer AppLive {
 
 fn main() {
   name = "KV"
-  with WorkerKv(binding: name, retries: 1) { (use Kv).get("a") }
-  with AppLive, AuditKv by WorkerKv(name, 2) { (use AuditKv).get("a") }
+  kv <- Kv
+  with WorkerKv(binding: name, retries: 1) { kv.get("a") }
+  audit_kv <- AuditKv
+  with AppLive, AuditKv by WorkerKv(name, 2) { audit_kv.get("a") }
 }
 "##,
     )]));
@@ -1033,8 +1027,9 @@ handler WorkerKv(binding: String): Kv {
 }
 
 fn main(base: Int) {
-  with WorkerKv(binding: "a", ..base) { (use Kv).get("a") }
-  with WorkerKv(binding: missing) { (use Kv).get("a") }
+  kv <- Kv
+  with WorkerKv(binding: "a", ..base) { kv.get("a") }
+  with WorkerKv(binding: missing) { kv.get("a") }
 }
 "##,
     )]));
@@ -1309,7 +1304,7 @@ fn f[Eff]() -> Int uses { Eff } {
   with Audit by Quiet { 1 }
   with Quiet by Audit { 1 }
   with Audit by App { 1 }
-  use Eff
+  eff <- Eff
   xs: List[Quiet] = []
   1
 }
@@ -1357,9 +1352,10 @@ fn types(a: use Audit, h: use Hits, b: use Log + Audit) -> Audit { () }
 
 fn aliases(log: use Log) {
   a <- Audit
-  b = use Audit
-  with Log by a { b.info("a") }
-  with c = Audit { c.info("a") }
+  with b = Audit {
+    with Log by a { b.info("a") }
+    with c = Audit { c.info("a") }
+  }
 }
 "##,
     )]));
@@ -1560,7 +1556,7 @@ impl User: Lib.Named {
 impl User: Lib.Thing {}
 
 fn effects(o: Option[Int], p: User) -> Int uses { State[Int], Audit } {
-  s = use State[Int]
+  s <- State[Int]
   Some(v) = o
   q = Nope(id: 1, ..p)
   r = Dot(id: 1, ..p)
@@ -2226,8 +2222,8 @@ fn g() -> Int {
     )]));
 }
 
-/// An effect alias `x <- E` is not a value: each reference is lowered to its own `use E`, and
-/// `(use E).op` is marked the same way (`[effect.use]`). The HIR shows both.
+/// An effect alias `x <- E` is not a value: each reference is lowered to its own `use E`
+/// (`[effect.use]`), which the HIR shows.
 #[test]
 fn effect_alias() {
     insta::assert_snapshot!(run(&[(
@@ -2240,7 +2236,7 @@ fn greet() {
   log <- Logger
   log.info("a")
   f = log.info
-  (use Logger).info("b")
+  log.info("b")
   g = |s| log.info(s)
   g("c")
 }
@@ -2298,11 +2294,12 @@ handler Quiet: Logger {
     )]));
 }
 
-/// W4401: `use E` written as an expression is deprecated, in either form (`[effect.use]`). The
-/// help names an effect alias where it means the same: for `(use E).op(...)`, and for `x = use E`
-/// whose x is only the receiver of operations in the same function and outside later `with`s.
+/// E4410: `use E` written as an expression, in every form (`[effect.use]`). The help names an
+/// effect alias where it means the same: for `(use E).op(...)` and `use E.op(...)`, and for
+/// `x = use E` whose x is only the receiver of operations in the same function and outside later
+/// `with`s. An effect that only the host provides is left to type checking (E4402).
 #[test]
-fn deprecated_use() {
+fn use_expression() {
     let src = r##"effect Logger {
   fn info(msg: String) -> ()
 }
@@ -2319,6 +2316,7 @@ fn keep(x: use Logger) -> use Logger { x }
 
 fn forms() {
   (use Logger).info("a")
+  use Logger.info("without parentheses")
   f = (use LogStore).put
   receiver = use Logger
   receiver.info("b")
@@ -2329,9 +2327,14 @@ fn forms() {
   inner = use Logger
   with Quiet { inner.info("e") }
   keep(use Logger)
+  annotated: use Logger = use Logger
+  annotated.info("f")
+  in_parens = (use Logger)
+  use Logger(1)
+  _ = use External
 }
 "##;
-    let out = run_impl(&[("main.emel", src)], &[], true);
+    let out = run(&[("main.emel", src)]);
     let diagnostics = out.split("== diagnostics\n").nth(1).unwrap_or_default();
     insta::assert_snapshot!(diagnostics);
 }
@@ -2399,11 +2402,10 @@ fn external_effect_names() {
 }
 
 /// The name of a handler does not stand for its value (`[effect.handler]`). Inside its own init,
-/// a constructor or a record update with the name is W4001; a constructor pattern that names a
-/// handler is W4002, wherever it is written. `Self` is not reported. For an inner handler, the
-/// name is E4014 or E4015 instead of an undefined name (E2101), and so is a pattern of a handler
-/// without parentheses that has no constructor (E4015, in place of E2106). A pattern of a handler
-/// without parentheses that has init, and so a constructor, keeps its meaning (W4002).
+/// a constructor or a record update with the name is E4014; a constructor pattern that names a
+/// handler is E4015, wherever it is written. `Self` is not reported. An inner handler, whose name
+/// is in no scope, is reported with the same codes instead of an undefined name (E2101), and so is
+/// a pattern of a handler without parentheses that has no constructor (E4015, in place of E2106).
 #[test]
 fn handler_value_by_name() {
     let src = r##"effect Counts {
@@ -2478,7 +2480,7 @@ handler Fs: Files {
   }
 }
 "##;
-    let out = run_impl(&[("main.emel", src)], &[], true);
+    let out = run(&[("main.emel", src)]);
     let diagnostics = out.split("== diagnostics\n").nth(1).unwrap_or_default();
     insta::assert_snapshot!(diagnostics);
 }

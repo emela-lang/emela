@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use emela_resolve::{DiagnosticKind, EffectItemHelp, NameError, NotTail};
+use emela_resolve::{BindIn, DiagnosticKind, EffectItemHelp, NameError, NotTail};
 use line_index::TextRange;
 
 use super::{Diagnostic, Location, Severity, Span};
@@ -13,6 +13,19 @@ use crate::source::SourceDb;
 /// How the uses of a Deferred are written with a Queue (E2115, `[task.queue]`).
 const DEFERRED_HELP: &str = "use a `Queue(capacity: 1)`: `try_offer` for `complete` and `take` for \
                              `await`; for a stop signal, `close`, and `is_closed` at each step";
+
+/// The help of E4301 and E4404 for code that cannot use `effect` by name
+/// (`[effect.dyn-handler]`): `effect` is bound to `name` before the `provide` of the top-level
+/// handler.
+pub(super) fn bind_before_provide(bind_in: &BindIn, name: &str, effect: &str) -> String {
+    let BindIn { handler, is_dyn } = bind_in;
+    let item = format!("`with {name} = {effect} {{ provide {{ ... }} }}`");
+    if *is_dyn {
+        format!("bind it in `{handler}` before its `provide`: {item}")
+    } else {
+        format!("make `{handler}` a `dyn handler` and bind it before its `provide`: {item}")
+    }
+}
 
 impl Diagnostic {
     /// Points to a file by ID if its path is in the source table, otherwise keeps the path.
@@ -298,6 +311,27 @@ impl Diagnostic {
                 };
                 (Severity::Error, code::SELF_OUTSIDE, message.to_owned())
             }
+            DiagnosticKind::MisplacedProvide => {
+                note = Some(crate::diagnostic::DYN_HANDLER_NOTE.to_owned());
+                let message = emela_resolve::MISPLACED_PROVIDE.to_owned();
+                (Severity::Error, code::MISPLACED_PROVIDE, message)
+            }
+            DiagnosticKind::DynHandlerValue { handler } => {
+                note = Some(crate::diagnostic::DYN_HANDLER_NOTE.to_owned());
+                help = Some(format!(
+                    "open it as an item of `with`: `with {handler}(...) {{ ... }}`"
+                ));
+                (
+                    Severity::Error,
+                    code::MEMBER_OUTSIDE_INIT,
+                    format!("`dyn handler` `{handler}` can only be opened in `with`"),
+                )
+            }
+            DiagnosticKind::SecondRelease => {
+                note = Some(crate::diagnostic::DYN_HANDLER_NOTE.to_owned());
+                let message = emela_resolve::SECOND_RELEASE.to_owned();
+                (Severity::Error, code::SECOND_RELEASE, message)
+            }
             DiagnosticKind::SelfValueOutside => {
                 help = Some(
                     "inside a handler's `init`, `Self(...)` constructs that handler".to_owned(),
@@ -308,22 +342,55 @@ impl Diagnostic {
                     "`Self` can only be used as a value in the `init` of a handler".to_owned(),
                 )
             }
-            DiagnosticKind::DeprecatedUse { effect, rewrite } => {
+            DiagnosticKind::SelfOutsideInit {
+                handler,
+                setup,
+                parens,
+                member,
+                owner,
+            } => {
+                let args = if *parens { "(...)" } else { "" };
+                // A member is no name of its own: it is opened through its effect.
+                help = Some(match owner {
+                    _ if *setup => {
+                        "a `dyn handler` makes its value with `provide { ... }`, not with `Self`"
+                            .to_owned()
+                    }
+                    Some(owner) => format!(
+                        "use `with {owner}.{handler}{args} {{ ... }}`; `init` and `release` run there"
+                    ),
+                    None if *member => format!(
+                        "open `{handler}` in `with`, through its effect or a capability of it; `init` and `release` run there"
+                    ),
+                    None => format!(
+                        "use `with {handler}{args} {{ ... }}`; `init` and `release` run there"
+                    ),
+                });
+                (
+                    Severity::Error,
+                    code::HANDLER_CTOR_OUTSIDE_INIT,
+                    format!("handler `{handler}` can only be constructed in its own `init`"),
+                )
+            }
+            DiagnosticKind::UseExpression { effect, rewrite } => {
                 help = Some(match rewrite {
-                    emela_resolve::DeprecatedRewrite::InPlace { alias, op } => format!(
+                    emela_resolve::UseRewrite::InPlace { alias, op } => format!(
                         "write `{alias} <- {effect}` before the statement, and call `{alias}.{op}` here"
                     ),
-                    emela_resolve::DeprecatedRewrite::Binding { alias } => {
+                    emela_resolve::UseRewrite::Binding { alias } => {
                         format!("write `{alias} <- {effect}`")
                     }
-                    emela_resolve::DeprecatedRewrite::Named { name } => format!(
+                    emela_resolve::UseRewrite::Argument => {
+                        format!("write `x <- {effect}` before the call, and pass `x`")
+                    }
+                    emela_resolve::UseRewrite::Named { name } => format!(
                         "write `{name} <- {effect}`, or bind it: `with {name} = {effect} {{ ... }}`"
                     ),
                 });
                 (
-                    Severity::Warning,
-                    code::DEPRECATED_USE,
-                    format!("`use {effect}` as an expression is deprecated"),
+                    Severity::Error,
+                    code::USE_EXPRESSION,
+                    format!("`use {effect}` cannot be written as an expression"),
                 )
             }
             DiagnosticKind::Renamed { old, new } => {
@@ -342,18 +409,21 @@ impl Diagnostic {
                     Severity::Error,
                     code::EFFECT_ALIAS_MISUSE,
                     format!(
-                        "`{name}` is an effect alias, not a value: only `{name}.op(...)` and `{name}.op` can be written"
+                        "`{name}` is an effect alias, not a value: only `{name}.op(...)`, `{name}.op` and an argument `f({name})` can be written"
                     ),
                 )
             }
             DiagnosticKind::MemberThroughEffectAlias {
                 alias,
                 effect,
+                written,
                 member,
+                bind_in,
             } => {
-                help = Some(format!(
-                    "open it through the effect: `x = {effect}.{member}(...)`"
-                ));
+                help = Some(match bind_in {
+                    Some(bind_in) => bind_before_provide(bind_in, alias, written),
+                    None => format!("open it through the effect: `x = {effect}.{member}(...)`"),
+                });
                 (
                     Severity::Error,
                     code::EFFECT_ALIAS_MISUSE,
@@ -362,48 +432,24 @@ impl Diagnostic {
                     ),
                 )
             }
-            DiagnosticKind::HandlerNameAsValue {
-                handler,
-                deprecated,
-                update,
-            } => {
+            DiagnosticKind::HandlerNameAsValue { handler, update } => {
                 help = Some(match update {
                     Some(update) => format!("write `Self` with every field, as in `{update}`"),
                     None => format!("write `Self` in place of `{handler}`"),
                 });
-                if *deprecated {
-                    (
-                        Severity::Warning,
-                        code::DEPRECATED_HANDLER_NAME_AS_VALUE,
-                        format!("constructing `{handler}` by its name is deprecated"),
-                    )
-                } else {
-                    (
-                        Severity::Error,
-                        code::HANDLER_NAME_AS_VALUE,
-                        format!("the value of `{handler}` is made with `Self`"),
-                    )
-                }
+                (
+                    Severity::Error,
+                    code::HANDLER_NAME_AS_VALUE,
+                    format!("the value of `{handler}` is made with `Self`"),
+                )
             }
-            DiagnosticKind::HandlerNamePattern {
-                handler,
-                deprecated,
-                field,
-            } => {
+            DiagnosticKind::HandlerNamePattern { handler, field } => {
                 help = Some(format!("read the fields with `.`, as in `self.{field}`"));
-                if *deprecated {
-                    (
-                        Severity::Warning,
-                        code::DEPRECATED_HANDLER_NAME_PATTERN,
-                        format!("matching `{handler}` by its name is deprecated"),
-                    )
-                } else {
-                    (
-                        Severity::Error,
-                        code::HANDLER_NAME_PATTERN,
-                        format!("handler `{handler}` cannot be matched by its name"),
-                    )
-                }
+                (
+                    Severity::Error,
+                    code::HANDLER_NAME_PATTERN,
+                    format!("handler `{handler}` cannot be matched by its name"),
+                )
             }
             DiagnosticKind::SelfUpdate => {
                 help = Some("`Self` constructs a handler from its fields only".to_owned());
@@ -593,6 +639,9 @@ pub(crate) fn why_not_tail(reason: &NotTail) -> String {
             "it is inside the target of the escape that this `?T?` stands for".to_owned()
         }
         NotTail::WithBody => "the body of a `with` is not in tail position".to_owned(),
+        NotTail::AliasArgument(alias) => format!(
+            "`{alias}` is an effect alias: a call that takes one as an argument is in the body of a `with`, which is not in tail position"
+        ),
         NotTail::Lambda => "it is inside this anonymous function".to_owned(),
         NotTail::LocalFn => "it is inside this local function".to_owned(),
         NotTail::Loop(inner) => format!("it is inside loop `{inner}`"),

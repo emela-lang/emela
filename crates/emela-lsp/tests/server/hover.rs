@@ -57,7 +57,7 @@ fn hover_shows_types_and_errors() {
 /// showing the label itself.
 #[test]
 fn hover_on_labels() {
-    let src = "effect Log {\n  fn log(msg: String) -> ()\n}\n\neffect Debug of Log\n\nfn b() -> () uses { Debug } {\n  with Log by Debug { (use Log).log(\"b\") }\n}\n";
+    let src = "effect Log {\n  fn log(msg: String) -> ()\n}\n\neffect Debug of Log\n\nfn b() -> () uses { Debug } {\n  with Log by Debug {\n    log <- Log\n    log.log(\"b\")\n  }\n}\n";
     let files = [("/app/Pome.toml", ""), ("/app/src/main.emel", src)];
     let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
     let text = |hover: Option<lsp::Hover>| match hover.map(|h| h.contents) {
@@ -109,7 +109,7 @@ fn hover_on_negative_number_pattern() {
 
 #[test]
 fn hover_shows_effects() {
-    let src = "effect Logger {\n  fn info(msg: String) -> ()\n}\n\nhandler Quiet: Logger {\n  fn info(msg) { () }\n}\n\nfn greet() {\n  log = use Logger\n  log.info(\"hi\")\n}\n\nfn main() {\n  with Quiet { greet() }\n}\n";
+    let src = "effect Logger {\n  fn info(msg: String) -> ()\n}\n\nhandler Quiet: Logger {\n  fn info(msg) { () }\n}\n\nfn greet() {\n  with log = Logger {\n    log.info(\"hi\")\n  }\n}\n\nfn main() {\n  with Quiet { greet() }\n}\n";
     let files = [("/app/Pome.toml", ""), ("/app/src/main.emel", src)];
     let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
     let text = |hover: Option<lsp::Hover>| match hover.map(|h| h.contents) {
@@ -121,27 +121,27 @@ fn hover_shows_effects() {
         text(client.hover("/app/src/main.emel", 8, 4)),
         "```emela\ngreet: fn() -> () uses { Logger }\n```"
     );
-    // A local variable holding a capability, provided by the caller (`[lsp.hover]`).
+    // The capability of a named item, provided by the caller (`[lsp.hover]`).
     assert_eq!(
-        text(client.hover("/app/src/main.emel", 9, 2)),
-        "```emela\nlog: use Logger\ncapabilities: Logger\n```"
+        text(client.hover("/app/src/main.emel", 9, 7)),
+        "```emela\nlog: use Logger\ncapabilities: log\n```"
     );
     // An operation call expression shows its type and R.
     assert_eq!(
-        text(client.hover("/app/src/main.emel", 10, 16)),
-        "```emela\n()\nuses { Logger }\n```"
+        text(client.hover("/app/src/main.emel", 10, 18)),
+        "```emela\n()\nuses { log }\n```"
     );
     // A call inside `with` shows R; outside it does not.
     assert_eq!(
-        text(client.hover("/app/src/main.emel", 14, 21)),
+        text(client.hover("/app/src/main.emel", 15, 21)),
         "```emela\n()\nuses { Logger }\n```"
     );
     assert_eq!(
-        text(client.hover("/app/src/main.emel", 14, 3)),
+        text(client.hover("/app/src/main.emel", 15, 3)),
         "```emela\n()\n```"
     );
     assert_eq!(
-        text(client.hover("/app/src/main.emel", 13, 4)),
+        text(client.hover("/app/src/main.emel", 14, 4)),
         "```emela\nmain: fn() -> ()\n```"
     );
     client.shutdown();
@@ -200,8 +200,7 @@ fn main() {
     ()
   }
   with PrimaryDb {
-    p = use Db
-    ()
+    with p = Db { () }
   }
 }
 ";
@@ -225,15 +224,15 @@ fn main() {
         "```emela\nn: Int\n```"
     );
     assert_eq!(
-        text(client.hover("/app/src/main.emel", 20, 4)),
-        "```emela\np: use Db\ncapabilities: PrimaryDb\n```"
+        text(client.hover("/app/src/main.emel", 20, 9)),
+        "```emela\np: use Db\ncapabilities: p\n```"
     );
     client.shutdown();
 }
 
-/// `[lsp.hover]`: for an item without a name that opens a handler member, also on the right of
-/// `by`, the line `capabilities: ...` names the handler member as written without its arguments
-/// (`Files.Open`, `fs.Open`, `Audit.Open` through a label).
+/// `[lsp.hover]`: for an item without a name that opens a handler member, the line
+/// `capabilities: ...` names the handler member as written without its arguments (`Files.Open`,
+/// `fs.Open`, `Audit.Open` through a label), also on the right of `by`.
 #[test]
 fn hover_names_handler_member_items() {
     let src = "effect ReadFile {
@@ -246,24 +245,24 @@ effect Files {
 
 effect Audit of Files
 
-effect Source of ReadFile
+fn files() -> List[use ReadFile] uses { ReadFile } { [] }
 
 fn open_in(fs: use Files) -> Int uses { Files, Audit } {
   a = with Files.Open(\"a\") {
-    p = use ReadFile
-    p.read(1)
+    p = files()
+    List.length(p)
   }
   b = with fs.Open(\"b\") {
-    q = use ReadFile
-    q.read(1)
+    q = files()
+    List.length(q)
   }
   c = with Audit.Open(\"c\") {
-    r = use ReadFile
-    r.read(1)
+    r = files()
+    List.length(r)
   }
-  d = with Source by fs.Open(\"d\") {
-    s = use Source
-    s.read(1)
+  d = with ReadFile by fs.Open(\"d\") {
+    s = files()
+    List.length(s)
   }
   a + b + c + d
 }
@@ -277,28 +276,28 @@ fn open_in(fs: use Files) -> Int uses { Files, Audit } {
     assert_eq!(
         text(client.hover("/app/src/main.emel", 14, 4)),
         "```emela
-p: use ReadFile
+p: List[use ReadFile]
 capabilities: Files.Open
 ```"
     );
     assert_eq!(
         text(client.hover("/app/src/main.emel", 18, 4)),
         "```emela
-q: use ReadFile
+q: List[use ReadFile]
 capabilities: fs.Open
 ```"
     );
     assert_eq!(
         text(client.hover("/app/src/main.emel", 22, 4)),
         "```emela
-r: use ReadFile
+r: List[use ReadFile]
 capabilities: Audit.Open
 ```"
     );
     assert_eq!(
         text(client.hover("/app/src/main.emel", 26, 4)),
         "```emela
-s: use ReadFile
+s: List[use ReadFile]
 capabilities: fs.Open
 ```"
     );
@@ -405,7 +404,7 @@ fn count(path: String) -> Int {
 /// `suspend`, and handler names show their dependencies.
 #[test]
 fn hover_shows_suspend_and_async() {
-    let src = "effect Clock {\n  suspend fn sleep(ms: Int) -> ()\n}\n\n@external(js, \"setTimeout\")\nsuspend fn set_timeout(ms: Int) -> ()\n\nhandler JsClock: Clock {\n  fn sleep(ms) {\n    set_timeout(ms)\n  }\n}\n\nfn main() {\n  with JsClock { (use Clock).sleep(1) }\n}\n";
+    let src = "effect Clock {\n  suspend fn sleep(ms: Int) -> ()\n}\n\n@external(js, \"setTimeout\")\nsuspend fn set_timeout(ms: Int) -> ()\n\nhandler JsClock: Clock {\n  fn sleep(ms) {\n    set_timeout(ms)\n  }\n}\n\nfn main() {\n  clock <- Clock\n  with JsClock { clock.sleep(1) }\n}\n";
     let files = [("/app/Pome.toml", ""), ("/app/src/main.emel", src)];
     let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
     let text = |hover: Option<lsp::Hover>| match hover.map(|h| h.contents) {
@@ -421,7 +420,7 @@ fn hover_shows_suspend_and_async() {
         "```emela\nhandler JsClock: Clock\nuses { Async }\n```"
     );
     assert_eq!(
-        text(client.hover("/app/src/main.emel", 14, 31)),
+        text(client.hover("/app/src/main.emel", 15, 26)),
         "```emela\nsuspend fn(Int) -> () uses { Clock }\nuses { Clock }\n```"
     );
     // Async may remain in main's R (spec 8.3).
@@ -437,7 +436,7 @@ fn hover_shows_suspend_and_async() {
 /// the unmet dependencies; `self` shows the handler value's type.
 #[test]
 fn hover_shows_stateful_handlers_and_layers() {
-    let src = "error Down\n\neffect Config {\n  fn url() -> String\n}\n\neffect Users {\n  fn find(id: Int) -> String\n}\n\nfn connect(url: String) -> String fails Down { url }\n\nhandler DbUsers(conn: String): Users {\n  init { Self(conn: connect((use Config).url())) }\n  fn find(id) { self.conn }\n}\n\nlayer App {\n  DbUsers()\n}\n";
+    let src = "error Down\n\neffect Config {\n  fn url() -> String\n}\n\neffect Users {\n  fn find(id: Int) -> String\n}\n\nfn connect(url: String) -> String fails Down { url }\n\nhandler DbUsers(conn: String): Users {\n  init {\n    config <- Config\n    Self(conn: connect(config.url()))\n  }\n  fn find(id) { self.conn }\n}\n\nlayer App {\n  DbUsers()\n}\n";
     let files = [("/app/Pome.toml", ""), ("/app/src/main.emel", src)];
     let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
     let text = |hover: Option<lsp::Hover>| match hover.map(|h| h.contents) {
@@ -449,11 +448,11 @@ fn hover_shows_stateful_handlers_and_layers() {
         "```emela\nhandler DbUsers(conn: String): Users\ninit fails Down\nuses { Config }\n```"
     );
     assert_eq!(
-        text(client.hover("/app/src/main.emel", 14, 16)),
+        text(client.hover("/app/src/main.emel", 17, 16)),
         "```emela\nself: DbUsers\n```"
     );
     assert_eq!(
-        text(client.hover("/app/src/main.emel", 17, 7)),
+        text(client.hover("/app/src/main.emel", 20, 7)),
         "```emela\nlayer App { DbUsers }\ninit fails Down\nuses { Config }\n```"
     );
     client.shutdown();
@@ -503,8 +502,7 @@ layer AppFiles(conf: String, fs: use Files) {
 fn check_caps() -> String fails OpenErr {
   with outer = MemFiles {
     with AppFiles(conf: \"a.toml\", fs: outer) {
-      r = use ReadFile
-      r.read()
+      with r = ReadFile { r.read() }
     }
   }
 }
@@ -524,8 +522,8 @@ fn check_caps() -> String fails OpenErr {
         "```emela\nlayer AppFiles(conf: String, fs: use Files) { MemFiles, Files.Open, fs.Scratch }\ninit fails OpenErr\nuses { fs }\n```"
     );
     assert_eq!(
-        text(client.hover("/app/src/main.emel", 38, 6)),
-        "```emela\nr: use ReadFile\ncapabilities: Files.Open\n```"
+        text(client.hover("/app/src/main.emel", 38, 11)),
+        "```emela\nr: use ReadFile\ncapabilities: r\n```"
     );
     client.shutdown();
 }
@@ -535,7 +533,7 @@ fn check_caps() -> String fails OpenErr {
 /// the arguments of a `with` item goes to its definition.
 #[test]
 fn handler_init_arguments() {
-    let src = "effect Kv {\n  fn get(key: String) -> String\n}\n\nconst NAME: String = \"KV\"\n\nhandler WorkerKv(binding: String): Kv {\n  init(binding: String, retries: Int) { Self(binding:) }\n  fn get(key) { self.binding }\n}\n\nfn main() {\n  with WorkerKv(binding: NAME, retries: 1) { (use Kv).get(\"a\") }\n}\n";
+    let src = "effect Kv {\n  fn get(key: String) -> String\n}\n\nconst NAME: String = \"KV\"\n\nhandler WorkerKv(binding: String): Kv {\n  init(binding: String, retries: Int) { Self(binding:) }\n  fn get(key) { self.binding }\n}\n\nfn main() {\n  kv <- Kv\n  with WorkerKv(binding: NAME, retries: 1) { kv.get(\"a\") }\n}\n";
     let files = [("/app/Pome.toml", ""), ("/app/src/main.emel", src)];
     let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
     let text = |hover: Option<lsp::Hover>| match hover.map(|h| h.contents) {
@@ -551,7 +549,7 @@ fn handler_init_arguments() {
         "```emela\nbinding: String\n```"
     );
     let def = client
-        .definition("/app/src/main.emel", 12, 26)
+        .definition("/app/src/main.emel", 13, 26)
         .expect("a definition");
     assert_eq!(def.range, range((4, 6), (4, 10)));
     client.shutdown();
@@ -561,7 +559,7 @@ fn handler_init_arguments() {
 /// capability shows `use Cell[Int]`, and an operation shows its type with the arguments substituted.
 #[test]
 fn hover_shows_effect_type_args() {
-    let src = "effect Cell[S] {\n  fn get() -> S\n}\n\nhandler Zero: Cell[Int] {\n  fn get() { 0 }\n}\n\nfn read() -> Int uses { Cell[Int] } {\n  cell = use Cell[Int]\n  cell.get()\n}\n";
+    let src = "effect Cell[S] {\n  fn get() -> S\n}\n\nhandler Zero: Cell[Int] {\n  fn get() { 0 }\n}\n\nfn read() -> Int uses { Cell[Int] } {\n  with cell = Cell[Int] {\n    cell.get()\n  }\n}\n";
     let files = [("/app/Pome.toml", ""), ("/app/src/main.emel", src)];
     let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
     let text = |hover: Option<lsp::Hover>| match hover.map(|h| h.contents) {
@@ -573,12 +571,12 @@ fn hover_shows_effect_type_args() {
         "```emela\nhandler Zero: Cell[Int]\n```"
     );
     assert_eq!(
-        text(client.hover("/app/src/main.emel", 9, 3)),
-        "```emela\ncell: use Cell[Int]\ncapabilities: Cell\n```"
+        text(client.hover("/app/src/main.emel", 9, 8)),
+        "```emela\ncell: use Cell[Int]\ncapabilities: cell\n```"
     );
     assert_eq!(
-        text(client.hover("/app/src/main.emel", 10, 8)),
-        "```emela\nfn() -> Int uses { Cell[Int] }\n```"
+        text(client.hover("/app/src/main.emel", 10, 10)),
+        "```emela\nfn() -> Int uses { cell }\n```"
     );
     client.shutdown();
 }
@@ -1098,9 +1096,11 @@ fn one(color: Lib.Color) -> Int {
 
 fn main() {
   with cell = Lib.Memory(value: 1) { cell.get() }
-  with Hits by Lib.Memory(value: 2) { (use Hits).get() }
+  hits <- Hits
+  with Hits by Lib.Memory(value: 2) { hits.get() }
   with total = State.State(3) { total.get() }
-  with Total by State.State(4) { (use Total).get() }
+  total2 <- Total
+  with Total by State.State(4) { total2.get() }
   with line = Semaphore(permits: 5) { line.available() }
   [Lib.Red].map(|Lib.Red| 1)
   one(Lib.Red)
@@ -1303,5 +1303,150 @@ fn main() {
         "{}",
         contents.value
     );
+    client.shutdown();
+}
+
+/// After an effect and a module of one name, `with` offers the handler members of the effect and the
+/// handlers of the module (`[lsp.completion]`).
+#[test]
+fn members_of_an_effect_and_a_module_of_one_name() {
+    let src = "import Store\n\neffect Reader {\n  fn read() -> Int\n}\n\neffect Store {\n  handler Open(n: Int): Reader\n}\n\nfn main() {\n  with Store.Live { () }\n}\n";
+    let store = "pub effect Quiet {\n  fn hush() -> ()\n}\n\npub handler Live: Quiet {\n  fn hush() { () }\n}\n";
+    let main = "/app/src/main.emel";
+    let files = [
+        ("/app/Pome.toml", ""),
+        ("/app/src/store.emel", store),
+        (main, src),
+    ];
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    client.open(main, 1, src);
+    client.change(main, 2, &src.replace("Store.Live", "Store."));
+    let column = "  with Store.".len() as u32;
+    let items = client.complete(main, 11, column).unwrap();
+    let labels = super::labels(&items);
+    for name in ["Open", "Live"] {
+        assert!(labels.contains(&name), "{name}: {labels:?}");
+    }
+}
+
+/// Experimental `dyn-handler` (`[lsp.hover]`, `[lsp.symbol]`, `[lsp.completion]`): the name of a
+/// `dyn handler` shows its parameters, effects and E, written or inferred, the outline has what
+/// its `provide` implements, and the members are offered where an item can open one.
+#[test]
+fn dyn_handlers_in_the_editor() {
+    let src = r#"error Boom
+
+effect Reader {
+  fn read(max: Int) -> Int
+}
+
+effect Logger {
+  fn info(msg: String) -> ()
+}
+
+effect Files {
+  handler Fixed: Reader
+  dyn handler Open(path: String) -> Reader fails Boom
+}
+
+pub dyn handler MemFiles[S](extra: S, size: Int) -> Files {
+  base = if size < 0 { fail Boom } else { size }
+  log <- Logger
+  log.info("open")
+  provide {
+    handler Fixed {
+      fn read(max) { max + base }
+    }
+    dyn handler Open(path) {
+      provide {
+        fn read(max) { max + path.length() }
+        release { () }
+      }
+    }
+  }
+}
+
+fn count(fs: use Files) -> Int fails Boom {
+  with r = fs.Open("a") {
+    r.read(1)
+  }
+}
+"#;
+    let manifest = "[experimental]\ndyn-handler = true\n";
+    let files = [("/app/Pome.toml", manifest), ("/app/src/main.emel", src)];
+    let main = "/app/src/main.emel";
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    let at = |text: &str, offset: usize| {
+        let before = &text[..offset];
+        let line = before.matches('\n').count() as u32;
+        let column = before.rsplit('\n').next().unwrap().len() as u32;
+        (line, column)
+    };
+    for (needle, expected) in [
+        (
+            "MemFiles[S]",
+            "dyn handler MemFiles[S](extra: S, size: Int) -> Files fails Boom\nuses { Logger }",
+        ),
+        ("Open(path) {", "dyn handler Open(path: String) -> Reader"),
+        ("Fixed {", "handler Fixed: Reader"),
+        ("path) {", "path: String"),
+    ] {
+        let (line, column) = at(src, src.find(needle).unwrap());
+        let shown = shown(client.hover(main, line, column)).map(|(text, _)| text);
+        assert_eq!(shown.as_deref(), Some(expected), "{needle}");
+    }
+
+    let symbols = client.document_symbols(main).expect("symbols");
+    let names = |s: &lsp::DocumentSymbol| -> Vec<String> {
+        s.children
+            .iter()
+            .flatten()
+            .map(|c| c.name.clone())
+            .collect()
+    };
+    let handler = symbols.iter().find(|s| s.name == "MemFiles").unwrap();
+    assert_eq!(names(handler), ["Fixed", "Open"]);
+    assert_eq!(names(&handler.children.as_ref().unwrap()[1]), ["read"]);
+
+    client.open(main, 1, src);
+    let item = r#"with r = fs.Open("a")"#;
+    for (version, (old, new, offered)) in [
+        (item, "with r = fs.~", &["Fixed", "Open"][..]),
+        (item, "with Files.~", &["Fixed", "Open"]),
+        (item, "with Reader by fs.~", &["Fixed", "Open"]),
+        (
+            "fn count",
+            "layer L { Files.~ }\n\nfn count",
+            &["Fixed", "Open"],
+        ),
+        ("r.read(1)", "fs.~", &[]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = src.replacen(old, new, 1);
+        let (line, column) = at(&text, text.find('~').unwrap());
+        client.change(main, version as i32 + 2, &text.replace('~', ""));
+        let items = client.complete(main, line, column).unwrap();
+        assert_eq!(super::labels(&items), offered, "{new}");
+    }
+    // `provide` is a word of the body of a `dyn handler`, and only effects follow `->`.
+    for (version, (old, new, has, has_not)) in [
+        ("  provide {", "  ~\n  provide {", "provide", "Fixed"),
+        ("r.read(1)", "~", "r", "provide"),
+        (") -> Files {", ") -> ~ {", "Files", "Int"),
+        ("handler Fixed: Reader", "handler Fixed: ~", "Reader", "Int"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = src.replacen(old, new, 1);
+        let (line, column) = at(&text, text.find('~').unwrap());
+        client.change(main, version as i32 + 10, &text.replace('~', ""));
+        let items = client.complete(main, line, column).unwrap();
+        let labels = super::labels(&items);
+        assert!(labels.contains(&has), "{new}: {labels:?}");
+        assert!(!labels.contains(&has_not), "{new}: {labels:?}");
+    }
     client.shutdown();
 }

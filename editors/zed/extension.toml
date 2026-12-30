@@ -1,10 +1,14 @@
 id = "emela"
 name = "Emela"
-description = "Emela syntax highlighting through tree-sitter."
+description = "Emela syntax highlighting through tree-sitter, and its language server."
 version = "0.1.0"
 schema_version = 1
 authors = ["Emela contributors"]
 repository = "https://github.com/emela-lang/emela"
+
+[language_servers.emela]
+name = "Emela"
+languages = ["Emela"]
 
 [grammars.emela]
 repository = "https://github.com/emela-lang/emela"

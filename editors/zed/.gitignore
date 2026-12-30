@@ -1,3 +1,4 @@
 # Built by zed: install dev extension.
 grammars/
 extension.wasm
+target/

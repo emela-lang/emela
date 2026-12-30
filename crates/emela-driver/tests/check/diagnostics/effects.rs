@@ -3,7 +3,7 @@
 
 use emela_driver::{Lower, Resolve, Typecheck, render};
 
-use super::{check_files, check_files_with_deprecated};
+use super::check_files;
 
 /// The diagnostics of an escape arm `_` and of a variable arm (E3203, W3101, W3201,
 /// `[error.escape]`).
@@ -59,41 +59,51 @@ handler Half: Logger {
 }
 
 handler Stamped: Logger {
-  fn info(a, b) { (use Clock).now()
-  () }
+  fn info(a, b) {
+    clock <- Clock
+    clock.now()
+    ()
+  }
   fn warn(msg) { () }
 }
 
 handler Ticking: Clock {
-  fn now() { (use Logger).info("tick")
-  0 }
+  fn now() {
+    logger <- Logger
+    logger.info("tick")
+    0
+  }
 }
 
 @external(js, "console.log")
 fn console_log(text: String) -> ()
 
 fn only(f: fn() -> () uses {}) -> () uses {} {
-  (use Logger).infoo("x")
+  logger <- Logger
+  logger.infoo("x")
   f()
 }
 
 fn misuse() {
-  log = use Logger
-  only(|| log.info("x"))
-  console_log("x")
-  xs = [log]
-  Some(log)
-  with Stamped, Ticking { () }
-  log
+  with log = Logger {
+    only(|| log.info("x"))
+    console_log("x")
+    xs = [log]
+    Some(log)
+    with Stamped, Ticking { () }
+    log
+  }
 }
 
 fn main() {
-  (use Clock).now()
+  clock <- Clock
+  clock.now()
 }
 
 @test
 fn logs() {
-  (use Logger).info("t")
+  logger <- Logger
+  logger.info("t")
 }
 "#,
         )],
@@ -126,12 +136,14 @@ effect State[S] {
 }
 
 fn old() -> Int use Db {
-  (use Db).get()
+  db <- Db
+  db.get()
 }
 
 fn own_line() -> Int
   use { Db, Logger } {
-  (use Db).get()
+  db <- Db
+  db.get()
 }
 
 fn old_type(f: fn() -> () use {}) -> () uses {} {
@@ -139,17 +151,21 @@ fn old_type(f: fn() -> () use {}) -> () uses {} {
 }
 
 fn undeclared() -> () uses {} {
-  (use Logger).info("x")
+  logger <- Logger
+  logger.info("x")
 }
 
 fn two() -> () uses {} {
-  (use Logger).info("x")
-  (use Db).get()
+  logger <- Logger
+  logger.info("x")
+  db <- Db
+  db.get()
   ()
 }
 
 fn mismatch() {
-  old_type(|| (use Logger).info("x"))
+  logger <- Logger
+  old_type(|| logger.info("x"))
 }
 
 fn untyped() -> Int uses State {
@@ -209,10 +225,16 @@ effect Ticks {
   fn tick() -> Int
 }
 
-fn stamp() -> Int uses { Clock } { (use Clock).now() }
+fn stamp() -> Int uses { Clock } {
+  clock <- Clock
+  clock.now()
+}
 
 handler Stamped: Ticks {
-  fn tick() { stamp() + (use Clock).now() }
+  fn tick() {
+    clock <- Clock
+    stamp() + clock.now()
+  }
 }
 
 fn update[A, R: Immediate](x: A, f: fn(A) -> A uses { R }) -> A uses { R } { f(x) }
@@ -227,14 +249,16 @@ fn misuse(g: fn(Int) -> Int) {
   use Async
   fetch_text("x")
   update(1, |n| {
-    (use Clock).sleep(n)
+    clock <- Clock
+    clock.sleep(n)
     n
   })
   update(1, g)
 }
 
 fn main() {
-  with SystemClock { (use Clock).sleep(1) }
+  clock <- Clock
+  with SystemClock { clock.sleep(1) }
 }
 "#,
         )],
@@ -282,11 +306,17 @@ handler Quiet: Logger {
 }
 
 handler HPing: Ping {
-  fn ping() { (use Pong).pong() }
+  fn ping() {
+    pong <- Pong
+    pong.pong()
+  }
 }
 
 handler HPong: Pong {
-  fn pong() { (use Ping).ping() }
+  fn pong() {
+    ping <- Ping
+    ping.ping()
+  }
 }
 
 layer Loud {
@@ -417,7 +447,8 @@ fn widen(q: use Query) -> () {
 }
 
 fn wrong() -> Int {
-  with Replica by Only { (use Replica).query("a") }
+  replica <- Replica
+  with Replica by Only { replica.query("a") }
 }
 "#,
         )],
@@ -490,9 +521,15 @@ handler Zero: Cell[Int] {
   fn get() { 0 }
 }
 
-fn omitted() { (use Cell).get() }
+fn omitted() {
+  cell <- Cell
+  cell.get()
+}
 
-fn too_many() { (use Cell[Int, Int]).get() }
+fn too_many() {
+  cell <- Cell[Int, Int]
+  cell.get()
+}
 
 handler One: Cell[Int] {
   fn get() { 1 }
@@ -504,8 +541,10 @@ handler Empty: Cell[String] {
 
 fn leftover() -> Int uses {} {
   with Zero {
-    (use Cell[String]).get()
-    (use Cell[Int]).get()
+    cell2 <- Cell[String]
+    cell2.get()
+    cell <- Cell[Int]
+    cell.get()
   }
 }
 
@@ -528,7 +567,7 @@ layer Twice {
 
 #[test]
 fn bundled_console_checks_cleanly() {
-    let main = "import Std.Console.{Console, SystemConsole}\n\nfn main() {\n  with SystemConsole {\n    (use Console).print_line(\"hi\")\n  }\n}\n";
+    let main = "import Std.Console.{Console, SystemConsole}\n\nfn main() {\n  with SystemConsole {\n    console <- Console\n    console.print_line(\"hi\")\n  }\n}\n";
     let files = [("home/main.emel", main)];
     for analysis in [
         check_files(&files, "home/main.emel", &mut Resolve::default()),
@@ -578,7 +617,13 @@ layer Failing {
 }
 
 layer Reading {
-  WorkerKv(binding: (use Config).url(), retries: 1)
+  WorkerKv(
+    binding: {
+      config <- Config
+      config.url()
+    },
+    retries: 1,
+  )
 }
 
 layer Unconfigured {
@@ -586,9 +631,10 @@ layer Unconfigured {
 }
 
 fn main() {
-  with WorkerKv { (use Kv).get("a") }
-  with FakeKv() { (use Kv).get("a") }
-  with WorkerKv(binding: "a") { (use Kv).get("a") }
+  kv <- Kv
+  with WorkerKv { kv.get("a") }
+  with FakeKv() { kv.get("a") }
+  with WorkerKv(binding: "a") { kv.get("a") }
 }
 "#,
         )],
@@ -624,8 +670,7 @@ fn values(db: use Db) -> List[use Db] {
 }
 
 fn leaks() -> use Db {
-  with PrimaryDb {
-    db = use Db
+  with db = PrimaryDb {
     db
   }
 }
@@ -799,7 +844,8 @@ handler WrongParams: Files {
 handler Sleepy: Files {
   handler Open(path: String): ReadFile {
     init(path: String) {
-      (use Clock).sleep(1)
+      clock <- Clock
+      clock.sleep(1)
       Self(path:)
     }
     fn read(max) { max }
@@ -947,11 +993,16 @@ handler Host: ProcessHost {
 fn grab() { use ProcessHost }
 
 @export(js, "f")
-pub fn f() -> String { with PageFiles { (use Files).title() } }
+pub fn f() -> String {
+  files <- Files
+  with PageFiles { files.title() }
+}
 
 fn main() {
-  with PageFiles { (use Files).title() }
-  with Platform() { (use FileSystem).exists("x") }
+  files <- Files
+  with PageFiles { files.title() }
+  file_system <- FileSystem
+  with Platform() { file_system.exists("x") }
   ()
 }
 "#,
@@ -963,7 +1014,8 @@ fn main() {
 }
 
 /// E4402 (`[effect.host-access]`) at the effect in a type and in an effect alias, once at each
-/// place, with a message for a host effect, a host kind and External.
+/// place, with a message for a host effect, a host kind and External. `use E` of one written as an
+/// expression has this error only, not E4410 (`[effect.use]`).
 #[test]
 fn use_of_host_effect_diagnostics() {
     let analysis = check_files(
@@ -987,6 +1039,14 @@ fn e() {
   io <- Io
   io.read()
   ()
+}
+
+fn f(g: fn(Int) -> ()) {
+  x = use Async
+  (use Io).read()
+  use ProcessHost.read()
+  g(use External)
+  use PageHost
 }
 
 fn main() { () }
@@ -1137,7 +1197,7 @@ fn write() -> () uses { Logger } {
 }
 
 /// E2106 (`[effect.use]`): calling an operation directly on an effect name suggests declaring an
-/// effect alias (`x <- Effect`), not the deprecated `(use Effect).op(...)` form.
+/// effect alias (`x <- Effect`), not `use Effect`, which is not an expression.
 #[test]
 fn effect_operation_called_by_effect_name() {
     let analysis = check_files(
@@ -1268,15 +1328,26 @@ fn main() {
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
-/// W4401 (`[effect.use]`): `use E` written as an expression is deprecated, in either form. The
-/// help names the effect alias that means the same where there is one.
+/// E4410 (`[effect.use]`): `use E` written as an expression, in every form. The help names the
+/// effect alias that means the same where there is one, with the type arguments as written and the
+/// name that the program binds. What uses such an expression is still checked, and it causes no
+/// other error.
 #[test]
-fn deprecated_use_diagnostics() {
-    let analysis = check_files_with_deprecated(
+fn use_expression_diagnostics() {
+    let analysis = check_files(
         &[(
             "home/main.emel",
-            r#"effect Logger {
+            r#"import Std.State.{State}
+
+effect Logger {
   fn info(msg: String) -> ()
+}
+
+effect Audit of Logger
+
+effect AuditLog {
+  fn add(msg: String) -> ()
+  handler Open(path: String): Logger
 }
 
 handler Quiet: Logger {
@@ -1285,13 +1356,33 @@ handler Quiet: Logger {
 
 fn keep(log: use Logger) -> () { log.info("kept") }
 
-fn forms() {
-  (use Logger).info("in place")
+fn receivers() {
+  (use Logger).info("in parentheses")
+  use AuditLog.add("without parentheses")
+  n = (use State[Int]).get() + use State[Int].get()
+  put = (use AuditLog).add
+  put("function value")
   log = use Logger
   log.info("receiver")
+}
+
+fn values() -> use Logger {
   outer = use Logger
   with Quiet { outer.info("inner with") }
+  typed: use State[Int] = use State[Int]
+  typed.set(1)
   keep(use Logger)
+  keep(use Audit)
+  (use AuditLog).Open("a")
+  all = [use Logger]
+  use Logger("called")
+  use Logger
+}
+
+fn still_checked() -> () uses { Logger } {
+  (use Logger).info(1)
+  (use Logger).missing()
+  (use AuditLog).add("not in uses")
 }
 "#,
         )],
@@ -1301,9 +1392,70 @@ fn forms() {
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
-/// W4001, W4002, E4014 and E4015 (`[effect.handler]`): the name of a handler written for its
-/// value. The help of a record update lists every field; the help of a pattern reads a field. E4006
-/// names `Self` in its help.
+/// The help of E4410 for `use E` as an argument (`[diag.list]`): an effect alias before the call
+/// where one can be written as the argument, and otherwise also the item `with x = E`. A
+/// constructor takes no effect alias, since its result holds the capability (E4405).
+#[test]
+fn use_expression_as_an_argument() {
+    let alias = "= help: write `x <- Logger` before the call, and pass `x`";
+    let bind = "= help: write `x <- Logger`, or bind it: `with x = Logger { ... }`";
+    for (body, expected) in [
+        ("keep(use Logger)", alias),
+        ("keep(log: use Logger)", alias),
+        ("use Logger |> keep", alias),
+        ("use Logger |> keep()", alias),
+        ("given.keep(use Logger)", alias),
+        ("Some(use Logger)", bind),
+        ("use Logger |> Some", bind),
+        ("Box(log: use Logger)", bind),
+        ("Box(log: use Logger, ..box)", bind),
+        ("keep((use Logger))", bind),
+        ("keep({ use Logger })", bind),
+        ("[use Logger]", bind),
+        ("loop go(l: use Logger) { () }", bind),
+        ("with Kept(use Logger) { () }", bind),
+    ] {
+        let src = format!(
+            r#"effect Logger {{
+  fn info(msg: String) -> ()
+}}
+
+effect Keep {{
+  fn keep(log: use Logger) -> ()
+}}
+
+type Box(log: use Logger)
+
+handler Kept(log: use Logger): Logger {{
+  init(log: use Logger) {{ Self(log:) }}
+  fn info(msg) {{ () }}
+}}
+
+fn keep(log: use Logger) {{ () }}
+
+fn f(given: use Keep, box: Box) {{
+  {body}
+  ()
+}}
+"#
+        );
+        let analysis = check_files(
+            &[("home/main.emel", &src)],
+            "home/main.emel",
+            &mut Typecheck::default(),
+        );
+        let out = render(&analysis.diagnostics, &analysis.sources, false);
+        let (_, after) = out
+            .split_once("error[E4410]: `use Logger` cannot be written as an expression")
+            .unwrap_or_else(|| panic!("{body}\n{out}"));
+        let help = after.lines().find(|l| l.contains("= help: "));
+        assert_eq!(help.map(str::trim), Some(expected), "{body}\n{out}");
+    }
+}
+
+/// E4014 and E4015 (`[effect.handler]`): the name of a handler written for its value. The
+/// help of a record update lists every field; the help of a pattern reads a field. E4006 names
+/// `Self` in its help.
 #[test]
 fn handler_value_by_name_diagnostics() {
     let analysis = check_files(
@@ -1497,7 +1649,10 @@ handler Fixed: Cell[Int] {
 }
 
 handler Pass[S]: Cell[S] {
-  fn get() { (use Cell[S]).get() }
+  fn get() {
+    cell <- Cell[S]
+    cell.get()
+  }
 }
 
 handler Empty[A]: Cell[List[A]] {
@@ -1509,15 +1664,24 @@ handler Blank[A](xs: List[A]): Logger {
   fn info(msg) { () }
 }
 
-fn ints() -> List[Int] uses { Cell[List[Int]] } { (use Cell[List[Int]]).get() }
+fn ints() -> List[Int] uses { Cell[List[Int]] } {
+  cell <- Cell[List[Int]]
+  cell.get()
+}
 
-fn strings() -> List[String] uses { Cell[List[String]] } { (use Cell[List[String]]).get() }
+fn strings() -> List[String] uses { Cell[List[String]] } {
+  cell <- Cell[List[String]]
+  cell.get()
+}
 
 fn unknown() { with Blank() { () } }
 
 fn two_fit() { with Empty { (ints(), strings()) } }
 
-fn may_override() { with Fixed, Pass { (use Cell[Int]).get() } }
+fn may_override() {
+  cell <- Cell[Int]
+  with Fixed, Pass { cell.get() }
+}
 
 fn not_generic() { with Fixed[Int] { () } }
 
@@ -1576,7 +1740,8 @@ handler MySpawn: Spawn[{}, {}] {
 fn main() {
   with tasks = Tasks() {
     with PostgresUsers {
-      tasks.start(|| (use Users).find(1))
+      users <- Users
+      tasks.start(|| users.find(1))
     }
     ()
   }
@@ -1585,7 +1750,8 @@ fn main() {
 fn declared() -> () uses { Async } {
   with tasks = Tasks() {
     with PostgresUsers {
-      tasks.start(|| (use Users).find(1))
+      users <- Users
+      tasks.start(|| users.find(1))
     }
     ()
   }
@@ -1645,11 +1811,11 @@ fn main() {
 
 /// `[effect.with]`: a bound item provides nothing by name. E4301 names the bound item on the way
 /// to the use by name; one of an effect or a label binds the capability that serves it. The helps
-/// of W4401, E4404 and E5003 bind the capability that provides the effect (`with x = E`), also when
+/// of E4410, E4404 and E5003 bind the capability that provides the effect (`with x = E`), also when
 /// the body of the `with` that provides it uses it by name: the item does not change those uses.
 #[test]
 fn bound_item_diagnostics() {
-    let analysis = check_files_with_deprecated(
+    let analysis = check_files(
         &[(
             "home/main.emel",
             r##"effect Db {
@@ -1705,14 +1871,14 @@ fn use_alone() -> String {
 fn alias_with_uses_by_name() -> String {
   with PrimaryDb {
     d <- Db
-    "#{show(d)} #{write_side()}"
+    "#{show({ d })} #{write_side()}"
   }
 }
 
 fn alias_alone() -> String {
   with PrimaryDb {
     d <- Db
-    "#{show(d)} #{d.name()}"
+    "#{show({ d })} #{d.name()}"
   }
 }
 
@@ -1830,7 +1996,7 @@ fn main() {}
 /// `x = E` requires E, so E4301 does not suggest to remove its name.
 #[test]
 fn bind_by_name_diagnostics() {
-    let analysis = check_files_with_deprecated(
+    let analysis = check_files(
         &[(
             "home/main.emel",
             r##"import Std.Queue.{Queue}
@@ -1866,11 +2032,12 @@ fn forms() {
 
 fn helps() {
   state <- State[Int]
-  _ = show(state)
-  fixed = use State[Int]
-  _ = show(fixed)
-  typed: use State[Int] = use State[Int]
-  _ = show(typed)
+  _ = show({ state })
+  with fixed = State[Int] {
+    _ = show(fixed)
+    typed: use State[Int] = use State[Int]
+    _ = show(typed)
+  }
 }
 
 fn callbacks() {

@@ -72,12 +72,13 @@ effect Hits of State[Int]
 layer Kept { State(0) }
 
 fn main() {
+  hits <- Hits
   with State(1) {
-    with Hits by State[Int] { (use Hits).get() }
+    with Hits by State[Int] { hits.get() }
     with same = State[Int] { same.get() }
   }
   with x = State(2) { x.get() }
-  with Hits by State(3) { (use Hits).get() }
+  with Hits by State(3) { hits.get() }
 }
 ";
     let (analysis, program) = checked(&[("/app/Pome.toml", ""), ("/app/src/main.emel", text)]);
@@ -90,7 +91,7 @@ fn main() {
         ("State[Int]\n\nlayer", "pub effect "),
         ("State(0)", "pub handler "),
         ("State(1)", "pub handler "),
-        ("State[Int] { (use", "pub effect "),
+        ("State[Int] { hits", "pub effect "),
         ("State[Int] { same", "pub effect "),
         ("State(2)", "pub handler "),
         ("State(3)", "pub handler "),
@@ -715,17 +716,55 @@ fn ensure_in_ide_queries() {
     let items = Typecheck::complete(&program, &analysis, file, at(without_rest, "\n}"));
     assert!(items.iter().any(|c| c.label == "got"), "{items:?}");
 
-    // Without the feature they are names.
+    // Without the feature they have no syntax, so they are not offered, and they are not names
+    // either.
     let names = "fn main() -> Int {\n  o = 1\n  o + 1\n}\n";
-    for (manifest, reserved) in [("", false), (enabled, true)] {
+    for (manifest, offered) in [("", false), (enabled, true)] {
         let (analysis, program) = checked(&[("/app/Pome.toml", manifest), (main, names)]);
         let file = analysis.sources.file_id(Path::new(main)).unwrap();
         let o = at(names, "o + 1");
         let items = Typecheck::complete(&program, &analysis, file, o);
-        assert_eq!(items.iter().any(|c| c.label == "instead"), reserved);
+        assert_eq!(items.iter().any(|c| c.label == "instead"), offered);
         let renamed = Typecheck::rename(&program, &analysis, file, o, "instead");
-        assert_eq!(renamed.is_err(), reserved, "{renamed:?}");
+        assert!(renamed.is_err(), "{renamed:?}");
     }
+}
+
+/// A `scoped with` (Experimental `scoped-with`, `[fn.block]`): hover shows the type of a name that it
+/// binds and highlights find its uses. Completion offers the name from after the statement to the end
+/// of the block, also before the rest is written (E1117), and not in the items nor after the block.
+#[test]
+fn scoped_with_in_ide_queries() {
+    let enabled = "[experimental]\nscoped-with = true\n";
+    let main = "/app/src/main.emel";
+    let text = "import Std.State.{State}\n\nfn main() -> Int {\n  n = {\n    scoped with hits = State(0)\n    # Here.\n    hits.get()\n\n  }\n  n + 1\n}\n";
+    let (analysis, program) = checked(&[("/app/Pome.toml", enabled), (main, text)]);
+    let file = analysis.sources.file_id(Path::new(main)).unwrap();
+    let shown = Typecheck::hover(&program, &analysis, file, at(text, "hits ="))
+        .unwrap()
+        .contents;
+    assert!(shown.contains("hits: use State[Int]"), "{shown}");
+    let ranges = Typecheck::document_highlights(&program, &analysis, file, at(text, "hits.get"));
+    let starts: Vec<TextSize> = ranges.iter().map(|r| r.start()).collect();
+    assert_eq!(starts, [at(text, "hits ="), at(text, "hits.get")]);
+    let offers = |needle: &str| {
+        Typecheck::complete(&program, &analysis, file, at(text, needle))
+            .iter()
+            .any(|c| c.label == "hits")
+    };
+    for needle in ["    # Here", "hits.get", "\n  }"] {
+        assert!(offers(needle), "{needle}");
+    }
+    for needle in ["0)", "n + 1"] {
+        assert!(!offers(needle), "{needle}");
+    }
+
+    let without_rest =
+        "import Std.State.{State}\n\nfn main() -> Int {\n  scoped with hits = State(0)\n  \n}\n";
+    let (analysis, program) = checked(&[("/app/Pome.toml", enabled), (main, without_rest)]);
+    let file = analysis.sources.file_id(Path::new(main)).unwrap();
+    let items = Typecheck::complete(&program, &analysis, file, at(without_rest, "\n}"));
+    assert!(items.iter().any(|c| c.label == "hits"), "{items:?}");
 }
 
 /// `[lsp.navigation]`: a position finds the name that is written there. The pattern in place of a

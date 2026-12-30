@@ -1,0 +1,181 @@
+---
+source: crates/emela-syntax/tests/parser.rs
+expression: parse.debug_dump()
+input_file: crates/emela-syntax/test_data/parser/ok/use_expression.emel
+---
+ROOT@0..315
+  COMMENT@0..93 "# `use E` written as an expression is not a syntax error: name resolution reports it (E4410)."
+  NEWLINE@93..94 "\n"
+  FN_DECL@94..314
+    FN_KW@94..96 "fn"
+    WHITESPACE@96..97 " "
+    LOWER_NAME@97..102 "forms"
+    PARAM_LIST@102..104
+      L_PAREN@102..103 "("
+      R_PAREN@103..104 ")"
+    WHITESPACE@104..105 " "
+    BLOCK_EXPR@105..314
+      L_BRACE@105..106 "{"
+      NEWLINE@106..107 "\n"
+      WHITESPACE@107..109 "  "
+      BINDING@109..125
+        NAME_REF@109..112
+          LOWER_NAME@109..112 "log"
+        WHITESPACE@112..113 " "
+        EQ@113..114 "="
+        WHITESPACE@114..115 " "
+        USE_EXPR@115..125
+          USE_KW@115..118 "use"
+          WHITESPACE@118..119 " "
+          PATH@119..125
+            TYPE_NAME@119..125 "Logger"
+      NEWLINE@125..126 "\n"
+      WHITESPACE@126..128 "  "
+      BINDING@128..166
+        NAME_REF@128..133
+          LOWER_NAME@128..133 "typed"
+        COLON@133..134 ":"
+        WHITESPACE@134..135 " "
+        CAP_TYPE@135..149
+          USE_KW@135..138 "use"
+          WHITESPACE@138..139 " "
+          PATH_TYPE@139..149
+            PATH@139..144
+              TYPE_NAME@139..144 "State"
+            TYPE_ARG_LIST@144..149
+              L_BRACK@144..145 "["
+              PATH_TYPE@145..148
+                PATH@145..148
+                  TYPE_NAME@145..148 "Int"
+              R_BRACK@148..149 "]"
+        WHITESPACE@149..150 " "
+        EQ@150..151 "="
+        WHITESPACE@151..152 " "
+        USE_EXPR@152..166
+          USE_KW@152..155 "use"
+          WHITESPACE@155..156 " "
+          PATH@156..161
+            TYPE_NAME@156..161 "State"
+          TYPE_ARG_LIST@161..166
+            L_BRACK@161..162 "["
+            PATH_TYPE@162..165
+              PATH@162..165
+                TYPE_NAME@162..165 "Int"
+            R_BRACK@165..166 "]"
+      NEWLINE@166..167 "\n"
+      WHITESPACE@167..169 "  "
+      CALL_EXPR@169..192
+        FIELD_EXPR@169..186
+          PAREN_EXPR@169..180
+            L_PAREN@169..170 "("
+            USE_EXPR@170..179
+              USE_KW@170..173 "use"
+              WHITESPACE@173..174 " "
+              PATH@174..179
+                TYPE_NAME@174..179 "Clock"
+            R_PAREN@179..180 ")"
+          DOT@180..181 "."
+          LOWER_NAME@181..186 "sleep"
+        ARG_LIST@186..192
+          L_PAREN@186..187 "("
+          LITERAL@187..191
+            INT@187..191 "1000"
+          R_PAREN@191..192 ")"
+      NEWLINE@192..193 "\n"
+      WHITESPACE@193..195 "  "
+      CALL_EXPR@195..213
+        FIELD_EXPR@195..210
+          USE_EXPR@195..204
+            USE_KW@195..198 "use"
+            WHITESPACE@198..199 " "
+            PATH@199..204
+              TYPE_NAME@199..204 "Clock"
+          DOT@204..205 "."
+          LOWER_NAME@205..210 "sleep"
+        ARG_LIST@210..213
+          L_PAREN@210..211 "("
+          LITERAL@211..212
+            INT@211..212 "1"
+          R_PAREN@212..213 ")"
+      NEWLINE@213..214 "\n"
+      WHITESPACE@214..216 "  "
+      BINDING@216..244
+        NAME_REF@216..217
+          LOWER_NAME@216..217 "n"
+        WHITESPACE@217..218 " "
+        EQ@218..219 "="
+        WHITESPACE@219..220 " "
+        BIN_EXPR@220..244
+          CALL_EXPR@220..240
+            FIELD_EXPR@220..238
+              USE_EXPR@220..234
+                USE_KW@220..223 "use"
+                WHITESPACE@223..224 " "
+                PATH@224..229
+                  TYPE_NAME@224..229 "State"
+                TYPE_ARG_LIST@229..234
+                  L_BRACK@229..230 "["
+                  PATH_TYPE@230..233
+                    PATH@230..233
+                      TYPE_NAME@230..233 "Int"
+                  R_BRACK@233..234 "]"
+              DOT@234..235 "."
+              LOWER_NAME@235..238 "get"
+            ARG_LIST@238..240
+              L_PAREN@238..239 "("
+              R_PAREN@239..240 ")"
+          WHITESPACE@240..241 " "
+          PLUS@241..242 "+"
+          WHITESPACE@242..243 " "
+          LITERAL@243..244
+            INT@243..244 "1"
+      NEWLINE@244..245 "\n"
+      WHITESPACE@245..247 "  "
+      CALL_EXPR@247..277
+        NAME_REF@247..251
+          LOWER_NAME@247..251 "keep"
+        ARG_LIST@251..277
+          L_PAREN@251..252 "("
+          USE_EXPR@252..262
+            USE_KW@252..255 "use"
+            WHITESPACE@255..256 " "
+            PATH@256..262
+              TYPE_NAME@256..262 "Logger"
+          COMMA@262..263 ","
+          WHITESPACE@263..264 " "
+          LIST_EXPR@264..276
+            L_BRACK@264..265 "["
+            USE_EXPR@265..275
+              USE_KW@265..268 "use"
+              WHITESPACE@268..269 " "
+              PATH@269..275
+                TYPE_NAME@269..275 "Logger"
+            R_BRACK@275..276 "]"
+          R_PAREN@276..277 ")"
+      NEWLINE@277..278 "\n"
+      WHITESPACE@278..280 "  "
+      CALL_EXPR@280..299
+        USE_EXPR@280..294
+          USE_KW@280..283 "use"
+          WHITESPACE@283..284 " "
+          PATH@284..294
+            TYPE_NAME@284..289 "Files"
+            DOT@289..290 "."
+            TYPE_NAME@290..294 "Open"
+        ARG_LIST@294..299
+          L_PAREN@294..295 "("
+          STRING@295..298
+            STRING_QUOTE@295..296 "\""
+            STRING_TEXT@296..297 "a"
+            STRING_QUOTE@297..298 "\""
+          R_PAREN@298..299 ")"
+      NEWLINE@299..300 "\n"
+      WHITESPACE@300..302 "  "
+      USE_EXPR@302..312
+        USE_KW@302..305 "use"
+        WHITESPACE@305..306 " "
+        PATH@306..312
+          TYPE_NAME@306..312 "Logger"
+      NEWLINE@312..313 "\n"
+      R_BRACE@313..314 "}"
+  NEWLINE@314..315 "\n"

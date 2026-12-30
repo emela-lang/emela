@@ -106,10 +106,12 @@ pub enum SyntaxKind {
     /// `break`
     BREAK_KW,
     /// `ensure`, with the experimental feature `ensure` (`[kw.reserved]`). Without it, a
-    /// LOWER_NAME.
+    /// RESERVED_KW.
     ENSURE_KW,
     /// `instead`, as ENSURE_KW.
     INSTEAD_KW,
+    /// `provide` with the experimental feature `dyn-handler`. A LOWER_NAME without it.
+    PROVIDE_KW,
     /// `self`
     SELF_KW,
     /// `Self`
@@ -119,9 +121,8 @@ pub enum SyntaxKind {
     /// Words reserved for the future (spec 3.3). They have no syntax, so they share one kind.
     ///
     /// `var` `return` `while` `let` `mut` `in` `do` `try` `catch` `throw`
-    /// `async` `defer` `macro` `mod`
-    ///
-    /// The words of spec 3.3 that are reserved from 0.30 are `LOWER_NAME` until then (W1001).
+    /// `async` `defer` `macro` `mod` `finally` `continue` `null` `nil` `typeof`, and `ensure` and
+    /// `instead` without the experimental feature `ensure`
     RESERVED_KW,
 
     // Punctuation
@@ -321,6 +322,9 @@ pub enum SyntaxKind {
     ERROR_SET,
     /// The contextual keyword `pure` before a top-level `fn` (`[ext.decl]`).
     PURE_MARK,
+    /// `dyn` before `handler` (Experimental `dyn-handler`, `[effect.dyn-handler]`), in a
+    /// HANDLER_DECL or a MEMBER_SIG.
+    DYN_MARK,
     /// `by e` after the name of an fn in an impl or a handler (`[trait.impl]`,
     /// `[effect.handler]`), in place of the parameters and the body.
     DELEGATION,
@@ -439,10 +443,19 @@ pub enum SyntaxKind {
     MATCH_ARM_LIST,
     /// `Circle(r) where r > 0.0 -> r`
     MATCH_ARM,
-    /// `where r > 0.0`, or `if r > 0.0` (W1401). Also the guard of an ENSURE_STMT.
+    /// `where r > 0.0`, or `if r > 0.0` (E1406). Also the guard of an ENSURE_STMT.
     MATCH_GUARD,
     /// `with ConsoleLogger, FixedClock { ... }`
     WITH_EXPR,
+    /// `scoped with hits = State(0), ConsoleLogger` (Experimental `scoped-with`, `[fn.block]`): a
+    /// with whose body is the statements after it in its block.
+    ///
+    /// Children: `scoped` (a LOWER_NAME), `with`, and the items as in a WITH_EXPR.
+    SCOPED_WITH,
+    /// `provide { fn now() { at }⏎ release { () } }` (Experimental `dyn-handler`,
+    /// `[effect.dyn-handler]`). Its ITEM_LIST has the items of a handler body: FN_DECL,
+    /// HANDLER_DECL and HANDLER_RELEASE.
+    PROVIDE_EXPR,
     /// An item of `with` that plugs a provider into a label. `AuditLog by HandlerA`
     WITH_BY,
     /// A handler with the arguments of its init, as an item of `with` or `layer` or the right
@@ -562,6 +575,7 @@ impl SyntaxKind {
             FOR_KW => "`for`",
             BREAK_KW => "`break`",
             ENSURE_KW => "`ensure`",
+            PROVIDE_KW => "`provide`",
             INSTEAD_KW => "`instead`",
             SELF_KW => "`self`",
             SELF_TYPE_KW => "`Self`",
@@ -661,7 +675,7 @@ mod tests {
     fn 記号と予約語は書いたとおりの綴りで呼ぶ() {
         let src = concat!(
             "fn type enum error const trait impl effect handler layer import pub opaque suspend ",
-            "if else match where fail escape use with assert loop for break ensure instead self Self as _ ",
+            "if else match where fail escape use with assert loop for break ensure instead provide self Self as _ ",
             "( ) [ ] { } , . .. : = -> | |> + - * / % ! ? == != < <= <- > >= && || @ ",
             "\"#{x}\"\n\"\"\"\nt\n\"\"\"\n",
             "<a b={x}><c /></a>",
@@ -669,6 +683,8 @@ mod tests {
         let mut seen = BTreeSet::new();
         let features = crate::SyntaxFeatures {
             ensure: true,
+            dyn_handler: true,
+            scoped_with: true,
             markup: true,
         };
         for token in crate::lexer::lex_with(src, features).tokens {

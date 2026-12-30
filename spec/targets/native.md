@@ -52,7 +52,6 @@ The native target makes an executable for the machine that runs the compiler. Th
 
 Only the entry point and the functions reachable from it are checked. For `emela build` and `emela run`, an exported fn is an entry point, as main is (`[ext.export]`); for `emela test`, only the test functions are. Unreachable ones are not a compile error even if they contain unsupported constructs.
 
-- An external function that takes or returns a callback is E5201. The message is ``external function `f` takes a callback, which target `native` does not support yet`` (`returns a callback` when it returns one).
 - An external function without `@external(c, ...)` (the language of the native target, `[ext.decl]`) is E5001 if it is reachable from the entry point. One that is emitted without being reachable is a defect (``external function `f` is not available on this target``) when called (`[ext.decl]`).
 - HTTP services (`[lib.http-service]`). `@entry(Http.serve)` is a compile error when the target is `native` (E5203).
 - An external function, or an exported fn, that takes or returns a type that contains an Array is E5204 (`[ext.boundary]`).
@@ -75,7 +74,6 @@ The completions of external functions declared as `suspend fn` (`[ext.c-host]`) 
 ## 16.7.6 Exported functions `[target.native.export]`
 
 - An `@export(c, "name")` is emitted as a function with external linkage in the executable named `name`, with the prototype given by the table of 12.4. The three-argument form is E1301 on the native target.
-- A parameter or return value of a function type is not supported yet on the native target. It is a compile error with no code: ``exported function `f` takes a callback, which target `native` does not support yet`` (the form of callbacks is open, 18.1 #38).
 - A String argument is copied into an Emela string, and sequences that are not valid UTF-8 are replaced as for the return value of an external function (12.4). A NULL argument is a defect of the launch, with the message ``exported function `f` was given NULL``. A String return value is passed to the host as NUL-terminated UTF-8 allocated with `malloc`, which the host frees. A return value that contains U+0000 is a defect of the launch, with the message `a string passed to C contains U+0000`.
 - A Bytes argument is received as `const uint8_t *data, size_t len` and copied into a Bytes. A NULL `data` with a `len` greater than 0 is a defect of the launch, with the message ``exported function `f` was given NULL``, and a `len` greater than 2^31 - 1 is a defect of the launch, with the message ``exported function `f` was given more bytes than a Bytes can hold``. A Bytes return value is passed to the host as an `em_bytes` (12.4) whose `data` is allocated with `malloc`, or is NULL when `len` is 0, and the host frees it.
 - When the launch of an exported fn ends with a defect, the process ends as it does when main ends with one (`defect: <message>` and exit code 101). The exported function does not return to the host.

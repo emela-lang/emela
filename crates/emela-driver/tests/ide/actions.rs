@@ -45,14 +45,6 @@ fn fixes(text: &str, needle: &str, extra: &[(&str, &str)]) -> Vec<CodeAction> {
     actions(text, needle, extra, CodeActionKind::QuickFix)
 }
 
-/// The quick fixes but those of W4401, which every `use E` written as an expression gets.
-fn effect_fixes(text: &str, needle: &str) -> Vec<CodeAction> {
-    fixes(text, needle, &[])
-        .into_iter()
-        .filter(|a| a.diagnostics[0].code != Some(code::DEPRECATED_USE))
-        .collect()
-}
-
 fn refactors(text: &str, needle: &str) -> Vec<CodeAction> {
     actions(text, needle, &[], CodeActionKind::RefactorRewrite)
 }
@@ -131,6 +123,73 @@ fn missing_arms_of_an_opaque_type_have_a_wildcard() {
         "\n    Some(_) -> todo()\n    None -> todo()"
     );
     assert_clean(&apply(text, &actions[0]), &extra);
+}
+
+/// A pattern cannot name a handler (E4015, `[effect.handler]`), so the arms inserted for a match on
+/// its value have `_` in its place, also inside a tuple, a constructor or a list. They bring no
+/// E4015 of their own, make the match exhaustive, and none is redundant. The constructors of other
+/// types stay.
+#[test]
+fn missing_arms_do_not_name_a_handler() {
+    // The scrutinee, the arms written, the number of handler names in them, and the arms inserted.
+    let cases: [(&str, &str, usize, &[&str]); 8] = [
+        ("self", "", 0, &["_"]),
+        ("(self, True)", "(_, True) -> 1", 0, &["(_, False)"]),
+        ("self", "Counter(1, _) -> 1", 1, &["_"]),
+        ("self", "Counter(1, Some(2)) -> 1", 1, &["_"]),
+        (
+            "(self, True)",
+            "(Counter(1, _), True) -> 1",
+            1,
+            &["(_, False)", "(_, _)"],
+        ),
+        (
+            "(True, self)",
+            "(True, Counter(1, _)) -> 1\n      (False, Counter(_, None)) -> 2",
+            2,
+            &["(False, _)", "(True, _)"],
+        ),
+        (
+            "Some(self)",
+            "Some(Counter(1, _)) -> 1",
+            1,
+            &["Some(_)", "None"],
+        ),
+        (
+            "[self]",
+            "[Counter(1, _)] -> 1",
+            1,
+            &["[_]", "[]", "[_, _, ..]"],
+        ),
+    ];
+    for (scrutinee, written, names, inserted) in cases {
+        let text = format!(
+            "effect Counts {{\n  fn get() -> Int\n}}\n\nhandler Counter(n: Int, o: Option[Int]): Counts {{\n  init {{ Self(n: 0, o: None) }}\n\n  fn get() {{\n    {scrutinee} match {{\n      {written}\n    }}\n  }}\n}}\n"
+        );
+        let actions = fixes(&text, &format!("{scrutinee} match"), &[]);
+        assert_eq!(actions.len(), 1, "{text}");
+        assert_eq!(
+            actions[0].edits[0]
+                .1
+                .trim()
+                .lines()
+                .map(str::trim)
+                .collect::<Vec<_>>(),
+            inserted
+                .iter()
+                .map(|p| format!("{p} -> todo()"))
+                .collect::<Vec<_>>(),
+            "{text}"
+        );
+        // What is left is reported for the names that were written.
+        let (analysis, _, _) = checked(&apply(&text, &actions[0]), &[]);
+        let codes: Vec<_> = analysis.diagnostics.iter().map(|d| d.code).collect();
+        assert_eq!(
+            codes,
+            vec![Some(code::HANDLER_NAME_PATTERN); names],
+            "{text}"
+        );
+    }
 }
 
 /// The arms inserted for a match on consts of an opaque type make it exhaustive, and none of them is
@@ -326,7 +385,7 @@ fn adds_module_and_effect_imports() {
     assert_eq!(action.edits[0].1, "import Out\n");
     assert_clean(&apply(text, action), &extra);
 
-    let text = "fn f() { (use Console).print_line(\"hi\") }\n";
+    let text = "fn f() {\n  console <- Console\n  console.print_line(\"hi\")\n}\n";
     let actions = fixes(text, "Console", &[]);
     let action = actions
         .iter()
@@ -335,7 +394,7 @@ fn adds_module_and_effect_imports() {
     assert_clean(&apply(text, action), &[]);
 
     let extra = [("/app/src/log.emel", "pub effect Log { fn log() -> () }\n")];
-    let text = "fn f() -> () { (use Log).log() }\n";
+    let text = "fn f() -> () {\n  log <- Log\n  log.log()\n}\n";
     let actions = fixes(text, "Log", &extra);
     let action = actions
         .iter()
@@ -357,8 +416,8 @@ fn extends_written_annotations_without_losing_existing_members() {
     assert_eq!(actions.len(), 1);
     assert_clean(&apply(text, &actions[0]), &[]);
 
-    let text = "effect Log { fn log() -> () }\neffect Clock { fn now() -> Int }\nfn f() -> Int uses { Log } { (use Clock).now() }\n";
-    let actions = effect_fixes(text, "use Clock");
+    let text = "effect Log { fn log() -> () }\neffect Clock { fn now() -> Int }\nfn f() -> Int uses { Log } {\n  clock <- Clock\n  clock.now()\n}\n";
+    let actions = fixes(text, "clock.now()", &[]);
     assert_eq!(actions.len(), 1);
     assert!(actions[0].edits[0].1.contains("Log"));
     assert!(actions[0].edits[0].1.contains("Clock"));
@@ -434,7 +493,7 @@ fn extends_the_clauses_of_local_fns_and_loops() {
         ),
     ] {
         let text = format!("{head}{body}");
-        let found = effect_fixes(&text, needle);
+        let found = fixes(&text, needle, &[]);
         assert_eq!(found.len(), 1, "{body}");
         assert_eq!(
             found[0].title,
@@ -509,7 +568,7 @@ fn keeps_what_the_clause_says() {
         } else {
             "dbg(1)"
         };
-        let found = effect_fixes(&text, needle);
+        let found = fixes(&text, needle, &[]);
         assert_eq!(found.len(), 1, "{text}");
         let edited = apply(&text, &found[0]);
         assert_eq!(edited, program(expected));
@@ -565,12 +624,12 @@ fn no_fix_for_the_error_set_of_a_function_value() {
 
 #[test]
 fn effect_fixes_do_not_propagate_from_main_tests_or_constants() {
-    let text = "effect Log { fn log() -> () }\nfn main() -> () { (use Log).log() }\n";
-    assert!(effect_fixes(text, "use Log").is_empty());
-    let text = "effect Log { fn log() -> () }\n@test fn test_log() -> () { (use Log).log() }\n";
-    assert!(effect_fixes(text, "use Log").is_empty());
-    let text = "effect Log { fn log() -> () }\nconst X = (use Log).log()\n";
-    assert!(effect_fixes(text, "use Log").is_empty());
+    let text = "effect Log { fn log() -> () }\nfn main() -> () {\n  log <- Log\n  log.log()\n}\n";
+    assert!(fixes(text, "log.log()", &[]).is_empty());
+    let text = "effect Log { fn log() -> () }\n@test fn test_log() -> () {\n  log <- Log\n  log.log()\n}\n";
+    assert!(fixes(text, "log.log()", &[]).is_empty());
+    let text = "effect Log { fn log() -> () }\nconst X = {\n  log <- Log\n  log.log()\n}\n";
+    assert!(fixes(text, "log.log()", &[]).is_empty());
 }
 
 /// An import goes on a line of its own after that of the last import, past a comment there, and the
@@ -799,7 +858,7 @@ fn old_lambdas_are_rewritten() {
     assert_clean(&edited, &[]);
 }
 
-/// A guard written after `if` (W1401) gets a quick fix that replaces `if` with `where`
+/// A guard written after `if` (E1406) gets a quick fix that replaces `if` with `where`
 /// (`[lsp.code-action]`), in a match arm and in an escape arm.
 #[test]
 fn guard_after_if_is_rewritten_as_where() {
@@ -807,7 +866,7 @@ fn guard_after_if_is_rewritten_as_where() {
     let actions = fixes(text, "if x", &[]);
     assert_eq!(actions.len(), 1);
     assert_eq!(actions[0].title, "Replace `if` with `where`");
-    assert_eq!(actions[0].diagnostics[0].code, Some("W1401"));
+    assert_eq!(actions[0].diagnostics[0].code, Some("E1406"));
     let edited = apply(text, &actions[0]);
     assert!(edited.contains("Some(x) where x > 0 -> x"), "{edited}");
     let actions = fixes(&edited, "if code", &[]);
@@ -861,13 +920,13 @@ fn old_use_clause_is_rewritten() {
     let effect = "effect Db {\n  fn get() -> Int\n}\neffect Log {\n  fn info() -> ()\n}\n";
     for (text, at, title, expected) in [
         (
-            format!("{effect}fn f() -> Int use Db {{\n  (use Db).get()\n}}\n"),
+            format!("{effect}fn f() -> Int use Db {{\n  db <- Db\n  db.get()\n}}\n"),
             "use Db {",
             "Rewrite as `uses { Db }`",
             "fn f() -> Int uses { Db } {",
         ),
         (
-            format!("{effect}fn f() -> () use {{ Db, Log }} {{\n  (use Log).info()\n}}\n"),
+            format!("{effect}fn f() -> () use {{ Db, Log }} {{\n  log <- Log\n  log.info()\n}}\n"),
             "use {",
             "Rewrite as `uses { Db, Log }`",
             "fn f() -> () uses { Db, Log } {",
@@ -879,7 +938,7 @@ fn old_use_clause_is_rewritten() {
             "fn f(g: fn() -> () uses {}) {",
         ),
         (
-            format!("{effect}fn f() -> Int\n  use Db {{\n  (use Db).get()\n}}\n"),
+            format!("{effect}fn f() -> Int\n  use Db {{\n  db <- Db\n  db.get()\n}}\n"),
             "use Db {",
             "Rewrite as `uses { Db }`",
             "fn f() -> Int\n  uses { Db } {",
@@ -895,17 +954,19 @@ fn old_use_clause_is_rewritten() {
     }
 }
 
-/// W4401 (`[effect.use]`): `(use E).op(...)` and `x = use E` used only as a receiver are rewritten
-/// to effect aliases. A binding used otherwise is not, since an alias would not mean the same. The rewritten program has no W4401 left.
+/// E4410 (`[effect.use]`, `[lsp.code-action]`): `(use E).op(...)`, `use E.op(...)` and `x = use E`
+/// used only as a receiver are rewritten to effect aliases, with an automatic fix. A binding used
+/// otherwise is not, since an alias would not mean the same. The rewritten program has no E4410
+/// left.
 #[test]
-fn deprecated_uses_are_rewritten_to_effect_aliases() {
+fn use_expressions_are_rewritten_to_effect_aliases() {
     let prelude = "effect Logger {\n  fn info(msg: String) -> ()\n}\n\nhandler Quiet: Logger {\n  fn info(msg) { () }\n}\n\n";
-    let deprecated = |text: &str| {
+    let errors = |text: &str| {
         let (analysis, _, _) = checked(text, &[]);
         analysis
             .diagnostics
             .iter()
-            .filter(|d| d.code == Some(code::DEPRECATED_USE))
+            .filter(|d| d.code == Some(code::USE_EXPRESSION))
             .count()
     };
 
@@ -931,7 +992,23 @@ fn deprecated_uses_are_rewritten_to_effect_aliases() {
         "{edited}"
     );
     assert_clean(&edited, &[]);
-    assert_eq!(deprecated(&edited), 0);
+    assert_eq!(errors(&edited), 0);
+
+    // Without parentheses, in place and inside another expression.
+    let text = format!(
+        "{prelude}fn f() {{\n  use Logger.info(\"a\")\n  _ = [use Logger.info(\"b\")]\n}}\n"
+    );
+    let actions = fixes(&text, "use Logger.info(\"a", &[]);
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].title, "Rewrite as `logger <- Logger`");
+    assert!(actions[0].automatic);
+    let edited = apply(&text, &actions[0]);
+    let edited = apply(&edited, &fixes(&edited, "use Logger.info(\"b", &[])[0]);
+    assert!(
+        edited.ends_with("fn f() {\n  logger <- Logger\n  logger.info(\"a\")\n  logger2 <- Logger\n  _ = [logger2.info(\"b\")]\n}\n"),
+        "{edited}"
+    );
+    assert_eq!(errors(&edited), 0);
 
     // The new line ends as those of the file do.
     let text =
@@ -963,7 +1040,7 @@ fn deprecated_uses_are_rewritten_to_effect_aliases() {
         "{edited}"
     );
     assert_clean(&edited, &[]);
-    assert_eq!(deprecated(&edited), 0);
+    assert_eq!(errors(&edited), 0);
 
     // Inside a later `with`, an alias could reach another handler: it is bound instead.
     let text =
@@ -971,13 +1048,27 @@ fn deprecated_uses_are_rewritten_to_effect_aliases() {
     let actions = fixes(&text, "use Logger", &[]);
     assert_eq!(actions.len(), 1);
     assert_eq!(actions[0].title, "Bind `log` with `with log = Logger`");
+    assert!(!actions[0].automatic);
+
+    // No fix for an argument, whose help does name an effect alias, for a member of the effect, or
+    // for an effect that only the host provides (E4402).
+    for (body, at) in [
+        ("  keep(use Logger)\n", "use Logger)"),
+        ("  (use Files).Open()\n", "use Files)"),
+        ("  (use Io).read()\n", "use Io)"),
+    ] {
+        let text = format!(
+            "{prelude}effect Files {{\n  handler Open(): Logger\n}}\n\nfn keep(log: use Logger) {{ () }}\n\nfn f() {{\n{body}}}\n"
+        );
+        assert!(fixes(&text, at, &[]).is_empty(), "{text}");
+    }
 }
 
-/// W4401 (`[lsp.code-action]`): the statements after `x = use E`, up to the end of its block, are
+/// E4410 (`[lsp.code-action]`): the statements after `x = use E`, up to the end of its block, are
 /// enclosed in `with x = E { ... }`, with the type arguments as written. The lines of a string
 /// stay as they are, and comments stay with the statements.
 #[test]
-fn a_deprecated_use_is_bound_by_a_named_item() {
+fn a_use_expression_is_bound_by_a_named_item() {
     let prelude = "import Std.State.{State}\nimport Std.Task.{Tasks}\n\neffect Logger {\n  fn info(msg: String) -> ()\n}\n\nfn keep(log: use Logger) -> Int {\n  log.info(\"kept\")\n  1\n}\n\nfn read(s: use State[Int]) -> Int { s.get() }\n\n";
     for (body, title, fixed) in [
         (
@@ -1101,10 +1192,10 @@ fn items_without_parentheses_get_them() {
     }
 }
 
-/// W4001 and E4014 (`[lsp.code-action]`): the name of a handler written for its value inside its
+/// E4014 (`[lsp.code-action]`): the name of a handler written for its value inside its
 /// init becomes `Self`, and the `..x` of a record update becomes the fields not written, each read
-/// from x. No fix for a record update whose expression after `..` is not a name, nor for W4002.
-/// The rewritten program has no W4001 left.
+/// from x. No fix for a record update whose expression after `..` is not a name, nor for E4015.
+/// The rewritten program has no E4014 left.
 #[test]
 fn handler_names_are_rewritten_to_self() {
     let prelude = "effect Counts {\n  fn get() -> Int\n}\n\n";
@@ -1113,7 +1204,7 @@ fn handler_names_are_rewritten_to_self() {
         analysis
             .diagnostics
             .iter()
-            .filter(|d| d.code == Some(code::DEPRECATED_HANDLER_NAME_AS_VALUE))
+            .filter(|d| d.code == Some(code::HANDLER_NAME_AS_VALUE))
             .count()
     };
 
@@ -1124,6 +1215,10 @@ fn handler_names_are_rewritten_to_self() {
     let actions = fixes(&text, "Counter(n: 1", &[]);
     assert_eq!(actions.len(), 1);
     assert_eq!(actions[0].title, "Write `Self` in place of `Counter`");
+    assert_eq!(
+        actions[0].diagnostics[0].code,
+        Some(code::HANDLER_NAME_AS_VALUE)
+    );
     let edited = apply(&text, &actions[0]);
     assert!(edited.contains("init { Self(n: 1, m: 2) }"), "{edited}");
     assert_clean(&edited, &[]);
@@ -1169,7 +1264,7 @@ fn handler_names_are_rewritten_to_self() {
     );
     assert!(fixes(&text, "Counter(n: 2", &[]).is_empty());
 
-    // An inner handler (E4014).
+    // An inner handler.
     let text = "effect Files {\n  handler Open(path: String): Reader\n}\n\neffect Reader {\n  fn read() -> String\n}\n\nhandler Fs: Files {\n  handler Open(p: String): Reader {\n    init(path: String) { Open(p: path) }\n\n    fn read() { self.p }\n  }\n}\n".to_owned();
     let actions = fixes(&text, "Open(p: path)", &[]);
     assert_eq!(actions.len(), 1);
@@ -1184,7 +1279,7 @@ fn handler_names_are_rewritten_to_self() {
     );
     assert_clean(&edited, &[]);
 
-    // A pattern (W4002): no fix.
+    // A pattern (E4015): no fix.
     let text = format!(
         "{prelude}handler Counter(n: Int): Counts {{\n  init {{ Self(n: 1) }}\n\n  fn get() {{\n    self match {{\n      Counter(n:) -> n\n    }}\n  }}\n}}\n"
     );
@@ -1288,6 +1383,20 @@ fn missing_handler_operations_are_stubbed() {
         assert_eq!(edited, format!("{effect}{expected}"));
         assert_clean(&edited, &[]);
     }
+}
+
+/// E4001 in the `provide` of a `dyn handler` (experimental `dyn-handler`): the operations are added
+/// to the `provide`.
+#[test]
+fn missing_operations_of_provide_are_stubbed() {
+    let text = "effect Reader {\n  fn read(max: Int) -> Int\n}\n\ndyn handler One() -> Reader {\n  provide {}\n}\n";
+    let manifest = [("/app/Pome.toml", "[experimental]\ndyn-handler = true\n")];
+    let actions = fixes(text, "provide", &manifest);
+    assert_eq!(actions.len(), 1, "{actions:?}");
+    assert_eq!(actions[0].title, "Implement missing operations");
+    let edited = apply(text, &actions[0]);
+    assert!(edited.contains("fn read(max) { todo() }"), "{edited}");
+    assert_clean(&edited, &manifest);
 }
 
 /// E4001 has no quick fix when only handler members are missing: they are not stubbed.
@@ -1430,11 +1539,11 @@ fn old_names_of_std_are_rewritten() {
     };
     let actions = fix(text, "Group() {\n    q");
     assert_eq!(actions.len(), 1);
-    assert_eq!(actions[0].title, "Rename to `Tasks`");
+    assert_eq!(actions[0].title, "Write `Tasks`");
     let edited = apply(text, &actions[0]);
     let actions = fix(&edited, "poll()");
     assert_eq!(actions.len(), 1);
-    assert_eq!(actions[0].title, "Rename to `try_take`");
+    assert_eq!(actions[0].title, "Write `try_take`");
     let edited = apply(&edited, &actions[0]);
     assert_eq!(
         edited,
@@ -1453,6 +1562,35 @@ fn old_names_of_std_are_rewritten() {
             .all(|d| d.message.contains("Deferred")),
         "{}",
         emela_driver::render(&analysis.diagnostics, &analysis.sources, false)
+    );
+}
+
+/// E2115 (#1297): an import that already lists the new name takes both old names out with
+/// edits that do not overlap, and the title is `Write \`...\`` (`[lsp.code-action]`).
+#[test]
+fn old_names_of_std_import_that_already_lists_the_new_name() {
+    let text = "import Std.Task.{Tasks, Group, TaskGroup}\n\nfn one(tasks: use TaskGroup[{}, {}]) -> Int { tasks.start(|| 1).join() }\n\nfn main() {\n  with tasks = Group() { dbg(one(tasks)) }\n  ()\n}\n";
+    let fs = MemoryFiles::new([("/app/Pome.toml", ""), ("/app/src/main.emel", text)]);
+    let input = Input::resolve(&fs, Path::new("/app")).unwrap();
+    let (analysis, program) = check_with_all_std(&fs, &input, &mut Typecheck::default());
+    let program = program.unwrap();
+    let file = analysis
+        .sources
+        .file_id(Path::new("/app/src/main.emel"))
+        .unwrap();
+    let at = TextSize::try_from(text.find("Group() {").unwrap()).unwrap();
+    let actions: Vec<_> = Typecheck::code_actions(&program, &analysis, file, TextRange::empty(at))
+        .into_iter()
+        .filter(|a| a.kind == CodeActionKind::QuickFix)
+        .collect();
+    assert_eq!(actions.len(), 1, "{actions:?}");
+    assert_eq!(actions[0].title, "Write `Tasks`");
+    let edited = apply(text, &actions[0]);
+    assert_eq!(
+        edited,
+        text.replace("{Tasks, Group, TaskGroup}", "{Tasks}")
+            .replace("use TaskGroup", "use Tasks")
+            .replace("= Group", "= Tasks")
     );
 }
 
@@ -1488,6 +1626,11 @@ fn suspend_implementations_are_rewritten_to_return() {
     assert_clean(&new, &[]);
 
     let wait = "  fn wait(ms) { ms }\n";
+    // A trailing comma after the sole parameter is taken out with it (#1297).
+    let old = format!("{wait}  suspend fn all(k,) {{ k(()) }}\n");
+    let new = program(&format!("{wait}  fn all() {{ () }}\n"));
+    assert_eq!(fixed(&old, "all(k,").as_deref(), Some(new.as_str()));
+
     let old = format!("{wait}  suspend fn all(k) {{ k(()) }}\n");
     let new = program(&format!("{wait}  fn all() {{ () }}\n"));
     assert_eq!(fixed(&old, "all(k)").as_deref(), Some(new.as_str()));

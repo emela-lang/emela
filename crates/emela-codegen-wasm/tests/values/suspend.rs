@@ -228,14 +228,16 @@ handler Waiter: Wait {
 }
 
 fn shift(p: Point) -> Meter uses { Wait } {
-  n = (use Wait).wait()
+  wait <- Wait
+  n = wait.wait()
   Meter(v: p.x + 3 + n)
 }
 
 fn same(p: Point) -> Point { p }
 
 fn rebuild(p: Point) -> Meter uses { Wait } {
-  (use Wait).wait()
+  wait <- Wait
+  wait.wait()
   q = same(Point(x: p.x + 1, f: p.f + 0.5))
   Meter(v: q.x + 1)
 }
@@ -256,7 +258,8 @@ fn main() -> () uses { Async } {
     dbg(rebuild(p).v)
     base = 10
     g = |q: Point| {
-      n = (use Wait).wait()
+      wait <- Wait
+      n = wait.wait()
       q.x + 3 + n + base
     }
     dbg(g(Point(x: 1, f: 2.0)))
@@ -332,7 +335,8 @@ handler Waiter: Wait {
 }
 
 fn pair() -> Pair uses { Wait } {
-  n = (use Wait).wait()
+  wait <- Wait
+  n = wait.wait()
   Pair(a: n, b: n + 1)
 }
 
@@ -417,18 +421,21 @@ handler Waiter: Wait {
 }
 
 fn work(p: Point) -> Int uses { Wait } {
-  n = (use Wait).wait()
+  wait <- Wait
+  n = wait.wait()
   p.x + p.y + n
 }
 
 fn local() -> Int uses { Wait } {
   p = Point(x: 4, y: 5)
-  n = (use Wait).wait()
+  wait <- Wait
+  n = wait.wait()
   p.x + p.y + n
 }
 
 fn mixed(m: Mix) -> Int uses { Wait, Io } {
-  n = (use Wait).wait()
+  wait <- Wait
+  n = wait.wait()
   dbg(m.f)
   m.n + Int64.to_int(m.big) + n
 }
@@ -483,19 +490,22 @@ type Mix(n: Int, f: Float, big: Int64)
 type Nested(p: Point, n: Int)
 
 fn work(p: Point) -> Int uses { Clock } {
-  (use Clock).sleep(10)
+  clock <- Clock
+  clock.sleep(10)
   p.x + p.y
 }
 
 fn local() -> Int uses { Clock } {
   m = Mix(n: 4, f: 0.5, big: Int64.from_int(2))
-  (use Clock).sleep(10)
+  clock <- Clock
+  clock.sleep(10)
   m.n + Int64.to_int(m.big)
 }
 
 fn nested() -> Int uses { Clock } {
   q = Nested(p: Point(x: 1, y: 2), n: 3)
-  (use Clock).sleep(10)
+  clock <- Clock
+  clock.sleep(10)
   q.p.x + q.p.y + q.n
 }
 
@@ -548,7 +558,8 @@ effect Wait {
 handler Ignores: Wait {
   fn wait() {
     dbg("waiting")
-    (use Queue[Int]).take() escape { QueueClosed -> panic("closed") }
+    queue <- Queue[Int]
+    queue.take() escape { QueueClosed -> panic("closed") }
   }
 }
 
@@ -563,7 +574,8 @@ handler Res: Name {
 }
 
 fn waits(p: Point) -> Int uses { Wait } {
-  n = (use Wait).wait()
+  wait <- Wait
+  n = wait.wait()
   p.x + p.y + n
 }
 
@@ -616,7 +628,8 @@ handler Asker: Ask {
 
 fn main() -> () uses { Async } {
   with Asker {
-    dbg((use Ask).ask(Point(x: 1.0, y: 3.0)))
+    ask <- Ask
+    dbg(ask.ask(Point(x: 1.0, y: 3.0)))
     ()
   }
 }
@@ -665,7 +678,8 @@ effect Slow {
 
 handler Slowpoke: Slow {
   fn slow(p) {
-    (use Clock).sleep(10)
+    clock <- Clock
+    clock.sleep(10)
     p.x + p.y
   }
 }
@@ -674,7 +688,8 @@ fn main() {
   start = Instant.from_unix_milliseconds(Int64.from_int(0))
   (_, end) = State.run(start, || {
     with Slowpoke, TestClock {
-      dbg((use Slow).slow(Point(x: 2, y: 3)))
+      slow <- Slow
+      dbg(slow.slow(Point(x: 2, y: 3)))
     }
   })
   dbg(Instant.to_unix_milliseconds(end))
@@ -720,7 +735,8 @@ handler Asker: Ask {
 
 fn main() -> () uses { Async } {
   with Asker {
-    q = (use Ask).ask(Point(x: 1, y: 2))
+    ask <- Ask
+    q = ask.ask(Point(x: 1, y: 2))
     dbg(q.x)
     dbg(q.y)
     ()
@@ -860,7 +876,8 @@ fn sum_wide(k: Int, w: Wide) -> Int {
 
 fn walk(n: Int, w: Wide) -> Int uses { Wait } {
   if n == 0 {
-    (use Wait).wait()
+    wait <- Wait
+    wait.wait()
     sum_wide(0, w)
   } else {
     r = walk(n - 1, Wide(a: w.a, b: w.b, c: w.c, d: w.d, e: w.e, f: w.f, g: w.g, h: w.h, i: w.i, j: w.j))

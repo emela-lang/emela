@@ -414,7 +414,8 @@ handler InstantClock: Clock {
 }
 
 fn nap(ms: Int, label: String) -> String uses { Clock } {
-  n = (use Clock).sleep(ms)
+  clock <- Clock
+  n = clock.sleep(ms)
   \"#{label} #{ms} #{n}\"
 }
 
@@ -1188,7 +1189,8 @@ fn g(p: (Array[Int], Int), i: Int) -> Int uses { Clock } {
     g(p, i - 1)
   } else {
     (a, n) = p
-    (use Clock).sleep(Array.size(a) + n)
+    clock <- Clock
+    clock.sleep(Array.size(a) + n)
   }
 }
 

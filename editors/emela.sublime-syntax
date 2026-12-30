@@ -28,6 +28,7 @@ contexts:
     - include: annotations
     - include: imports
     - include: declarations
+    - include: with_items
     - include: keywords
     - include: types
     - include: functions
@@ -197,13 +198,13 @@ contexts:
       scope: storage.type.function.emela
     - match: '\b(type|enum|error|effect|handler|layer|trait|const)\b'
       scope: storage.type.emela
-    - match: '\b(pub|opaque|suspend)\b|\bpure\b(?=\s+(?:suspend\s+)?fn\b)'
+    - match: '\b(pub|opaque|suspend)\b|\bpure\b(?=\s+(?:suspend\s+)?fn\b)|\bdyn\b(?=\s+handler\b)'
       scope: storage.modifier.emela
     - match: '\b(impl|use|with|assert)\b'
       scope: keyword.other.emela
     # Contextual keywords ([kw.contextual]). Outside their positions they are identifiers, which
     # this definition cannot tell apart, so only the forms that are rarely identifiers are matched.
-    - match: '\b(fails|uses|derive)\b|(?:^|(?<=\{))\s*\b(init|release)\b(?=\s*[({])|\b(of|by)\b(?=\s+[A-Z])|(?<=[\w\]] )\bby\b(?=\s+[a-z])'
+    - match: '\b(fails|uses|derive)\b|(?:^|(?<=\{))\s*\b(init|release)\b(?=\s*[({])|\bprovide\b(?=\s*\{)|\bscoped\b(?=[ \t]+with\b)|\bof\b(?=\s+[A-Z])'
       scope: keyword.other.emela
     - match: '\bself\b'
       scope: variable.language.self.emela
@@ -212,6 +213,51 @@ contexts:
     # Reserved words without syntax ([kw.reserved], [kw.future]).
     - match: '\b(as|var|return|while|let|mut|in|do|try|catch|throw|async|defer|macro|mod|finally|continue|null|nil|typeof)\b'
       scope: invalid.illegal.reserved.emela
+
+  # The items of a with, `with X by S, H {` and `with (X by S, H) {`. The list ends at the `{` of the
+  # body, or at the end of the line (`scoped with`); a list in parentheses may span lines.
+  with_items:
+    - match: '\b(with)\s*\('
+      captures:
+        1: keyword.other.emela
+      push:
+        - match: '\)'
+          pop: true
+        - include: with_item
+    - match: '\bwith\b'
+      scope: keyword.other.emela
+      push:
+        - match: '(?=[{})\]])|$'
+          pop: true
+        - include: with_item
+
+  with_item:
+    # `X by S` ([kw.contextual]). As a name, `by` is never followed by another name here.
+    - match: '\bby\b(?=\s+[A-Za-z_])'
+      scope: keyword.other.emela
+    - include: with_nested
+    - include: code
+
+  # The brackets in an item, whose contents are ordinary code.
+  with_nested:
+    - match: '\('
+      push:
+        - match: '\)'
+          pop: true
+        - include: with_nested
+        - include: code
+    - match: '\['
+      push:
+        - match: '\]'
+          pop: true
+        - include: with_nested
+        - include: code
+    - match: '\{'
+      push:
+        - match: '\}'
+          pop: true
+        - include: with_nested
+        - include: code
 
   types:
     - match: '\b(True|False)\b'

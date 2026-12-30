@@ -36,7 +36,7 @@ The meaning of an omitted clause in a function type depends on where the type is
 | Position | Meaning when omitted |
 |---|---|
 | Inside a parameter type of a fn (at any depth: `f: fn(A) -> B`, `fs: List[fn(A) -> B]`) | Anything. A hidden set variable is placed for each omitted clause. Its errors and effects are added to the side that calls the function |
-| Return type, type annotation of a binding, type annotation of an anonymous function's parameter or of a parameter of an fn in an impl or a handler | Inferred from the body. On a parameter of an anonymous function that has an expected type, taken from that type, and on a parameter of an fn in an impl or a handler, from the declaration it implements (8.4, 10.2). It can refer to hidden set variables of the parameters (anonymous functions are not generalized, so they cannot place hidden set variables) |
+| Return type, type annotation of a binding, type annotation of an anonymous function's parameter or of a parameter of an fn in an impl or a handler (experimental `dyn-handler`: or of a parameter of the implementation of a `dyn handler` member, `[effect.dyn-handler]`) | Inferred from the body. On a parameter of an anonymous function that has an expected type, taken from that type, and on a parameter of an fn in an impl or a handler, or on a parameter of the implementation of a `dyn handler` member, from the declaration it implements (8.4, 10.2). It can refer to hidden set variables of the parameters (anonymous functions are not generalized, so they cannot place hidden set variables) |
 | Inside a declaration (fields of type, enum, error, and handler; effect operations and handler members; the parameters of the init of a handler and of a layer; Trait functions; const; experimental `dyn-handler`: parameters of `dyn handler` declarations and `dyn handler` member declarations, `[effect.dyn-handler]`) | Empty. Only functions that do not fail and have no effects |
 
 To hold an effectful function inside a declaration, make it explicit with type parameters.
@@ -68,7 +68,7 @@ A local fn (6.9) follows the same table. Its E and R are inferred as part of the
 
 E and R usually do not appear in source. The LSP displays them.
 
-An effect not included in the declared R is a compile error (E4301). The diagnostic points, for each effect, at the first expression (`use` or a call) that requires it. The first expression is determined in the same way as for E3201 (7.4).
+An effect not included in the declared R is a compile error (E4301). The diagnostic points, for each effect, at the first expression that requires it. The first expression is determined in the same way as for E3201 (7.4).
 
 Definitions whose types are inferred (a fn without a return type, a fn whose return type contains a function type with omitted clauses, a fn without a uses clause, a const without a type) are inferred for each group of mutually referencing definitions, starting from the groups that are referenced.
 
@@ -99,7 +99,6 @@ The T, E, and R of each expression are determined as follows. Unless stated othe
 | `C(fi: ei, ..r)` | The type of C (type arguments are determined from ei and the fields carried over from r) | Ei ∪ Er | Ri ∪ Rr |
 | `fail e` | Never | { the tag of e } | {} |
 | `e escape { Ti -> ei }` | The common type of the type of e and the types of the arms (Never disappears in the join) | (Ee ∖ {Ti}) ∪ Egi ∪ Eei (Ti are the tags whose arm accepts every value. They are not removed from set variables. gi are the guards of the arms. When there is an arm `_`, the E is Egi ∪ Eei. 7.3) | Re ∪ Rgi ∪ Rei |
-| `use X` | `use X`, a capability of the name X (0.29 only, 8.2) | {} | { X } |
 | `with H { e }` | The type of e | Ee ∪ (E of init) ∪ (E of the arguments of init) | (Re ∖ provides(H) ∖ the capabilities of the items) ∪ requires(H) ∪ captures(H) ∪ (R of the arguments of init), where provides(H) is the effects of the items without a name (a named item provides nothing by name, 8.3) |
 | `with x = E.M(a) { e }` | The type of e | Ee ∪ Ea ∪ (E of the init of M) | (Re ∖ { x }) ∪ { E } ∪ captures(E.M(a)) ∪ Ra |
 | `with x = c.M(a) { e }` | The type of e | Ee ∪ Ea ∪ (E of the init of M) | (Re ∖ { x }) ∪ { c } ∪ captures(c.M(a)) ∪ Ra |
@@ -154,15 +153,17 @@ Capabilities (8.2, 8.3) are told apart in types and in R.
 - If the type of a value that a closure or a local fn captures contains capabilities, including through capability-bound types, those capabilities are in the R of the function. A capability in the uses clause of a function type is not counted among the capabilities in that type, because it enters R where the function is called.
 - A type declaration or an enum declaration may have `uses E` after its fields, before `derive` (a capability-bound type, `@external pub type Task[A] uses Tasks`, `enum Handle uses Files { ... }`): its values live only while a capability of E does. An error declaration cannot have it. When an operation of a capability c of E returns a value of such a type, the type of the value records c; an operation called through the name of E records the name E. A value of such a type is treated as containing the capability.
 - A value of a capability-bound type of E can be constructed only inside a handler that implements E: in its init, its release and its operation bodies, including the anonymous functions inside them (E4407). The value records `self`, the capability of the handler (8.4). A constructor pattern does not make a value, so it can be written anywhere. An `@external` type cannot be constructed in Emela. Experimental (`dyn-handler`): for a `dyn handler` implementing E, construction is allowed only inside `provide { ... }` (its operation bodies, its `release` block, and anonymous functions inside them), not in setup before `provide` (`[effect.dyn-handler]`).
-- In 0.29, `use E` written as an expression is a capability of the name E in types (W4401). A with that provides E by name counts the name E in types as its own capability (8.6).
+- A with that provides E by name counts the name E in types as its own capability (8.6).
 
 ## 9.5 Constraints on effects `[type.effect-bound]`
 
 Effect sets can be written as type parameters, and constraints can be put on them with the same syntax as for Traits.
 
 ```emel
-@external(js, "./dom.mjs", "onClick")
-fn on_click[R: Immediate](id: String, callback: fn() -> () uses { R }) -> ()
+fn twice[R: Immediate](f: fn() -> () uses { R }) -> () uses { R } {
+  f()
+  f()
+}
 ```
 
 Immediate is a built-in constraint that means "does not suspend, and completes on the spot when called". The compiler determines it automatically from declarations, and users never write implementations of it.
@@ -170,20 +171,18 @@ Immediate is a built-in constraint that means "does not suspend, and completes o
 - An effect is Immediate when it has no suspend fn, no suspend handler member (experimental `dyn-handler`: including `suspend dyn handler` member), and is not Async.
 - An effect set is Immediate when all its elements are Immediate. The empty set is Immediate. A host kind is Immediate (`[effect.host-kind]`).
 
-Only the places where suspension would cause problems (such as callbacks passed to external functions) require this constraint. Instead of marking call sites, type checking forbids suspension there.
+Only the places where suspension would cause problems require this constraint. Instead of marking call sites, type checking forbids suspension there.
 
 - Immediate can be put only on type parameters written in a uses clause (effect sets). Putting it on an ordinary type parameter or an error set type parameter is a compile error (E4304). Trait constraints cannot be put on effect set type parameters: this is a compile error with no code (`not supported yet: trait bounds on effect sets`).
 - An `R: Immediate` constraint is checked against the instantiated set where the definition (a fn or a constructor) is referenced (E4302). The diagnostic is reported at the reference (the name of the callee), and the missing elements in the same reference are combined into one diagnostic. It is not checked in type annotations (`Ticker[Clock]`), because values can be made only by constructors.
 - A hidden effect set in a parameter type has no Immediate constraint, so it cannot be passed to an `R: Immediate` parameter. When the constraint is needed, write `: Immediate` on a named type parameter.
-- A hidden effect set in a parameter type of an external function has the Immediate constraint. A uses clause written in a function type of a parameter of an external function declaration is a compile error unless it is Immediate.
 - In a definition whose type is inferred, when a set variable passed to a position that requires Immediate is generalized, that type parameter gets the Immediate constraint.
 - Whether an effect is Immediate is determined only by its declaration and does not depend on handlers. In the implementation of a fn operation, and in the init and the release of a handler that implements a handler member without `suspend` (experimental `dyn-handler`: and in the setup and every `release` block of a `dyn handler` member without `suspend`, `[effect.dyn-handler]`), the R is Immediate or the body contains no call that may suspend (8.1, E4303), so a call of a fn operation, or opening a handler member without `suspend`, does not suspend whichever handler it reaches, and an operation or a handler member of an Immediate effect never suspends.
 
 Pure is a built-in constraint that means "has no effect". The compiler determines it automatically, and users never write implementations of it.
 
 - An effect set is Pure when every element of it is a host kind (`[effect.host-kind]`). The empty set is Pure. A set that has an effect, a label or a capability is not Pure, and Async, `Io` and External are effects (`[effect.host]`, `[effect.external]`). A computation whose R is Pure needs nothing from a with or from the host, other than the kind of the host. A set that is Pure is Immediate.
-- Pure is put, checked and inferred as Immediate is: only on type parameters written in a uses clause (E4304), checked against the instantiated set where the definition is referenced (E4302), and given to a type parameter when a set variable passed to a position that requires it is generalized; a type parameter that would get both Immediate and Pure gets only Pure, since a set that is Pure is Immediate. A hidden effect set in a parameter type has no Pure constraint, except in a pure fn (below).
-- A hidden effect set in a parameter type of a pure fn (`[ext.decl]`) has the Pure constraint besides Immediate, and a uses clause written in a function type of a parameter of a pure fn is a compile error unless it is Pure (E4302). A pure fn reads and changes nothing outside the program, and a callback that the host calls during a call of it is part of that call, so the callback has no effect either. A callback of any external function already has no effect that is not Immediate (above), and no effect of the program (`[ext.boundary]`); a callback passed to a pure fn also has no `Io`, no External, and no capability, even for a parameter marked `@borrowed`. The host kinds in its R are still added to the side that calls the pure fn (`[type.fn]`).
+- Pure is put, checked and inferred as Immediate is: only on type parameters written in a uses clause (E4304), checked against the instantiated set where the definition is referenced (E4302), and given to a type parameter when a set variable passed to a position that requires it is generalized; a type parameter that would get both Immediate and Pure gets only Pure, since a set that is Pure is Immediate. A hidden effect set in a parameter type has no Pure constraint.
 
 ## 9.6 What the type system does not have `[type.not]`
 

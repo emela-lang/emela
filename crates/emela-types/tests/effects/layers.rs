@@ -52,25 +52,36 @@ handler FixedClock: Clock {
 
 handler RealClock: Clock {
   fn now() {
-    (use Logger).info("now")
+    logger <- Logger
+    logger.info("now")
     1
   }
 }
 
 handler DbUsers(url: String): Users {
-  init { Self(url: (use Config).db_url()) }
+  init {
+    config <- Config
+    Self(url: config.db_url())
+  }
   fn find(id) {
-    (use Logger).info(self.url)
+    logger <- Logger
+    logger.info(self.url)
     self.url
   }
 }
 
 handler HPing: Ping {
-  fn ping() { (use Pong).pong() }
+  fn ping() {
+    pong <- Pong
+    pong.pong()
+  }
 }
 
 handler HPong: Pong {
-  fn pong() { (use Ping).ping() }
+  fn pong() {
+    ping <- Ping
+    ping.ping()
+  }
 }
 
 layer Base {
@@ -111,23 +122,28 @@ layer PingPong {
 }
 
 fn main() {
-  with AppLive() { (use Users).find(1) }
+  users <- Users
+  with AppLive() { users.find(1) }
 }
 
 fn partial() {
-  with Partial() { (use Users).find(1) }
+  users <- Users
+  with Partial() { users.find(1) }
 }
 
 fn test_override() {
-  with AppLive(), FixedClock { (use Clock).now() }
+  clock <- Clock
+  with AppLive(), FixedClock { clock.now() }
 }
 
 fn later_wins() {
-  with ConsoleLogger, SilentLogger { (use Logger).info("x") }
+  logger <- Logger
+  with ConsoleLogger, SilentLogger { logger.info("x") }
 }
 
 fn ping_pong() {
-  with PingPong() { (use Ping).ping() }
+  ping <- Ping
+  with PingPong() { ping.ping() }
 }
 
 fn loops() {
@@ -162,17 +178,26 @@ handler PrintLog: Log {
 }
 
 handler Tagged: Log {
-  fn log(msg) { (use Other).log(msg) }
+  fn log(msg) {
+    other <- Other
+    other.log(msg)
+  }
 }
 
-fn a() { (use Log).log("a") }
+fn a() {
+  log <- Log
+  log.log("a")
+}
 
 fn c() {
   with Log by Audit { a() }
   with Log by Debug { a() }
 }
 
-fn direct() { (use Audit).log("x") }
+fn direct() {
+  audit <- Audit
+  audit.log("x")
+}
 
 fn run_hidden(f: fn() -> ()) { with PrintLog { f() } }
 
@@ -181,12 +206,16 @@ fn main() {
   with PrintLog, Audit by Log { c() }
   with PrintLog, Audit by PrintLog, Debug by Tagged, Other by Log { c() }
   with Audit by PrintLog { direct() }
-  with PrintLog, Audit by Log { with Other by Audit { run_hidden(|| (use Other).log("y")) } }
+  other <- Other
+  with PrintLog, Audit by Log { with Other by Audit { run_hidden(|| other.log("y")) } }
 }
 
 fn ticks[R: Immediate](f: fn() -> () uses { R }) { f() }
 
-fn sleeps() { ticks(|| (use Ticks).sleep(1)) }
+fn sleeps() {
+  ticks2 <- Ticks
+  ticks(|| ticks2.sleep(1))
+}
 "#
     ));
 }
@@ -223,9 +252,15 @@ handler AuditH: Audit {
   fn log(msg) { () }
 }
 
-fn a() { (use Log).log("a") }
+fn a() {
+  log <- Log
+  log.log("a")
+}
 
-fn uses_audit() { (use Audit).log("x") }
+fn uses_audit() {
+  audit <- Audit
+  audit.log("x")
+}
 
 fn main() {
   with Log by OtherH { a() }
@@ -271,9 +306,15 @@ handler StrBox: Box[String] {
   fn get() { "s" }
 }
 
-fn hits() -> Int { (use Hits).get() + 1 }
+fn hits() -> Int {
+  hits2 <- Hits
+  hits2.get() + 1
+}
 
-fn name() -> String { (use Names).get() }
+fn name() -> String {
+  names <- Names
+  names.get()
+}
 
 fn main() {
   with Hits by IntBox { hits() }
@@ -330,14 +371,21 @@ handler Both: Db + Clock {
 
 handler NeedsDb: Clock {
   fn now() {
-    _ = (use Db).name()
+    db <- Db
+    _ = db.name()
     0
   }
 }
 
-fn write_side() -> String uses { Db } { (use Db).name() }
+fn write_side() -> String uses { Db } {
+  db <- Db
+  db.name()
+}
 
-fn now() -> Int uses { Clock } { (use Clock).now() }
+fn now() -> Int uses { Clock } {
+  clock <- Clock
+  clock.now()
+}
 
 fn left_to_caller() {
   with replica = ReplicaDb() { "#{replica.name()} #{write_side()}" }
@@ -404,7 +452,8 @@ fn bound_alone() -> String uses { Side } {
 }
 
 fn unbound() -> String uses { Db } {
-  with Side by Db { (use Side).name() }
+  side <- Side
+  with Side by Db { side.name() }
 }
 
 fn two_bound() -> String {
@@ -412,7 +461,8 @@ fn two_bound() -> String {
 }
 
 fn two_unbound() {
-  with Side by PrimaryDb, Side by ReplicaDb { (use Side).name() }
+  side <- Side
+  with Side by PrimaryDb, Side by ReplicaDb { side.name() }
 }
 
 fn bound_unused() {
@@ -480,27 +530,36 @@ layer MemInt(n: Int) {
 }
 
 fn partial_override() -> String fails BadUrl uses { Env } {
-  with AppLive(host: (use Env).get("HOST"), port: 80, kv: "c"), StaticCache(binding: "override") {
-    "#{(use Db).url()}:#{(use Cache).binding()}"
+  env <- Env
+  with AppLive(host: env.get("HOST"), port: 80, kv: "c"), StaticCache(binding: "override") {
+    cache <- Cache
+    db <- Db
+    "#{db.url()}:#{cache.binding()}"
   }
 }
 
 fn full_override() -> String {
-  with AppLive(host: (use Env).get("HOST"), port: 80, kv: "c"), StaticDb(url: "x"), StaticCache(binding: "y") {
-    "#{(use Db).url()}:#{(use Cache).binding()}"
+  env <- Env
+  with AppLive(host: env.get("HOST"), port: 80, kv: "c"), StaticDb(url: "x"), StaticCache(binding: "y") {
+    cache <- Cache
+    db <- Db
+    "#{db.url()}:#{cache.binding()}"
   }
 }
 
 fn use_empty_parens() -> String {
-  with EmptyParens() { (use Db).url() }
+  db <- Db
+  with EmptyParens() { db.url() }
 }
 
 fn use_nested() -> String {
-  with Outer(h: "localhost") { (use Db).url() }
+  db <- Db
+  with Outer(h: "localhost") { db.url() }
 }
 
 fn use_generic_inferred() -> Int {
-  with MemInt(n: 42) { (use Store[Int]).get() }
+  store <- Store[Int]
+  with MemInt(n: 42) { store.get() }
 }
 "##,
     );
@@ -603,25 +662,31 @@ layer SusLayer {
 fn use_app_files() -> String fails OpenErr {
   with outer = MemFiles {
     with AppFiles(conf: "a.toml", fs: outer) {
-      "#{(use ReadFile).read()}:#{(use ScratchFile).name()}"
+      read_file <- ReadFile
+      scratch_file <- ScratchFile
+      "#{read_file.read()}:#{scratch_file.name()}"
     }
   }
 }
 
 fn use_unmet() -> String fails OpenErr uses { Files } {
-  with UnmetFiles(conf: "b.toml") { (use ReadFile).read() }
+  read_file <- ReadFile
+  with UnmetFiles(conf: "b.toml") { read_file.read() }
 }
 
 fn use_zero_param() -> String uses { Files } {
-  with ZeroParamMember() { (use ScratchFile).name() }
+  scratch_file <- ScratchFile
+  with ZeroParamMember() { scratch_file.name() }
 }
 
 fn override_member_no_error() -> String {
-  with UnmetFiles(conf: "b.toml"), FixedRead { (use ReadFile).read() }
+  read_file <- ReadFile
+  with UnmetFiles(conf: "b.toml"), FixedRead { read_file.read() }
 }
 
 fn missing_open_err() -> String uses { Files } {
-  with UnmetFiles(conf: "b.toml") { (use ReadFile).read() }
+  read_file <- ReadFile
+  with UnmetFiles(conf: "b.toml") { read_file.read() }
 }
 
 handler BadSync: SyncOp {
@@ -846,24 +911,28 @@ layer OuterSwapped(log: use Log, fs: use Files) {
 
 fn direct_layer() -> String fails ReadErr {
   with fs = MemFiles {
-    with Wrapped(fs:) { (use Cache).get() }
+    cache <- Cache
+    with Wrapped(fs:) { cache.get() }
   }
 }
 
 fn nested_layer() -> String fails ReadErr {
   with fs = MemFiles {
-    with Outer(fs:) { (use Cache).get() }
+    cache <- Cache
+    with Outer(fs:) { cache.get() }
   }
 }
 
 fn swapped_nested_layer() -> String fails ReadErr {
   with log = NoopLog, fs = MemFiles {
-    with OuterSwapped(log:, fs:) { (use Cache).get() }
+    cache <- Cache
+    with OuterSwapped(log:, fs:) { cache.get() }
   }
 }
 
 fn forwarded_cap(fs: use Files) -> String fails ReadErr {
-  with Wrapped(fs:) { (use Cache).get() }
+  cache <- Cache
+  with Wrapped(fs:) { cache.get() }
 }
 "##,
     );
@@ -939,23 +1008,27 @@ fn run_pure(f: fn() -> String fails ReadErr uses {}) -> String fails ReadErr {
 }
 
 fn missing_effect() -> String fails ReadErr uses {} {
-  with Wrapped(fs: use Files) { (use Cache).get() }
+  cache <- Cache
+  with fs = Files { with Wrapped(fs:) { cache.get() } }
 }
 
 fn missing_cap() -> String fails ReadErr {
   with fs = MemFiles {
-    run_pure(|| { with Wrapped(fs:) { (use Cache).get() } })
+    cache <- Cache
+    run_pure(|| { with Wrapped(fs:) { cache.get() } })
   }
 }
 
 fn missing_init_err() -> String {
   with fs = MemFiles {
-    with Wrapped(fs:) { (use Cache).get() }
+    cache <- Cache
+    with Wrapped(fs:) { cache.get() }
   }
 }
 
 fn missing_layer_args() -> String fails ReadErr {
-  with Wrapped { (use Cache).get() }
+  cache <- Cache
+  with Wrapped { cache.get() }
 }
 "##,
     );

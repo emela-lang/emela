@@ -574,7 +574,8 @@ fn main() {{
   sum = List.fold(xs, 0, |acc, x| acc + x)
   dbg(Int.to_string(sum + List.length(xs)))
   with Res() {{
-    dbg((use Name).name())
+    name <- Name
+    dbg(name.name())
   }}
 }}
 "#

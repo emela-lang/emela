@@ -45,7 +45,7 @@ fn run_moved(project: &Path) -> String {
     String::from_utf8_lossy(&out.stdout).into()
 }
 
-const MAIN: &str = "import Std.Console.{Console, SystemConsole}\n\n@external(js, \"./ffi.mjs\", \"greet\")\npure fn greet(name: String) -> String\n\nfn main() {\n  with SystemConsole {\n    console = use Console\n    console.print_line(greet(\"Pome\"))\n  }\n}\n";
+const MAIN: &str = "import Std.Console.{Console, SystemConsole}\n\n@external(js, \"./ffi.mjs\", \"greet\")\npure fn greet(name: String) -> String\n\nfn main() {\n  with SystemConsole {\n    console <- Console\n    console.print_line(greet(\"Pome\"))\n  }\n}\n";
 
 #[test]
 fn copies_the_projects_host_files() {
@@ -76,7 +76,7 @@ fn copies_the_projects_host_files() {
 #[test]
 fn copies_a_dependencys_host_files() {
     let dir = tempfile::tempdir().unwrap();
-    let app = "import Shout\nimport Std.Console.{Console, SystemConsole}\n\nfn main() {\n  with SystemConsole {\n    console = use Console\n    console.print_line(Shout.loud(\"pome\"))\n  }\n}\n";
+    let app = "import Shout\nimport Std.Console.{Console, SystemConsole}\n\nfn main() {\n  with SystemConsole {\n    console <- Console\n    console.print_line(Shout.loud(\"pome\"))\n  }\n}\n";
     write(
         dir.path(),
         &[

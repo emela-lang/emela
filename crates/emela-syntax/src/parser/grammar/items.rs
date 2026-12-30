@@ -2,8 +2,8 @@
 
 use super::expressions::{block, cap_member_supply, expr, supply};
 use super::types::{
-    effect_type_args, effects_and_errors, old_uses_clause_on_next_line, path, ret_type, type_,
-    uses_clause,
+    effect_type_args, effects_and_errors, fails_clause, old_uses_clause_on_next_line, path,
+    ret_type, type_, uses_clause,
 };
 use super::{newlines_with_doc, param_list, pattern_param_list};
 use crate::SyntaxKind::*;
@@ -121,6 +121,7 @@ fn decl(p: &mut Parser<'_>, m: Marker) {
         mark.complete(p, PURE_MARK);
     }
     match p.current() {
+        _ if p.at_dyn_handler() || p.at_suspend_dyn_handler() => dyn_handler_decl(p, m, false),
         FN_KW | SUSPEND_KW => fn_decl(p, m, false),
         TYPE_KW => type_decl(p, m),
         ERROR_KW => error_decl(p, m),
@@ -642,7 +643,10 @@ fn effect_decl(p: &mut Parser<'_>, m: Marker) {
         type_param_list(p);
     }
     item_list_in(p, true, |p, m| {
-        let at_member = p.at(HANDLER_KW) || (p.at(SUSPEND_KW) && p.nth(1) == HANDLER_KW);
+        let at_member = p.at(HANDLER_KW)
+            || (p.at(SUSPEND_KW) && p.nth(1) == HANDLER_KW)
+            || p.at_dyn_handler()
+            || p.at_suspend_dyn_handler();
         if at_member {
             member_sig(p, m);
             return;
@@ -663,17 +667,23 @@ fn effect_decl(p: &mut Parser<'_>, m: Marker) {
 /// `[ "suspend" ] "handler" type_name "(" [ params ] ")" ":" effect_ref { "+" effect_ref }
 /// [ "fails" error_set ]`, a handler member (`[effect.decl]`).
 ///
+/// Experimental `dyn-handler` (`[effect.dyn-handler]`): `"handler" type_name ":" effects`, a static
+/// member, and `[ "suspend" ] "dyn" "handler" type_name "(" [ params ] ")" "->" effects
+/// [ "fails" error_set ]`, a dynamic one.
+///
 /// A uses clause is read as for an operation (`effects_and_errors`); validation reports it.
 fn member_sig(p: &mut Parser<'_>, m: Marker) {
-    p.eat(SUSPEND_KW);
+    let suspend = p.eat(SUSPEND_KW);
+    let dynamic = dyn_mark(p);
     p.expect(HANDLER_KW);
     decl_name(p, TYPE_NAME);
     if p.at(L_PAREN) {
         param_list(p);
-    } else {
+    } else if suspend || dynamic || !p.at(COLON) {
         p.expect(L_PAREN);
     }
-    if p.expect(COLON) || p.at(TYPE_NAME) {
+    let before_effects = if dynamic { THIN_ARROW } else { COLON };
+    if p.expect(before_effects) || p.at(TYPE_NAME) {
         handler_effects(p);
     }
     effects_and_errors(p);
@@ -745,24 +755,121 @@ fn handler_decl(p: &mut Parser<'_>, m: Marker) {
         m.complete(p, HANDLER_DECL);
         return;
     }
+    handler_items(p, HandlerItems::Handler);
+    m.complete(p, HANDLER_DECL);
+}
+
+/// Where a list of the items that implement effects is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum HandlerItems {
+    /// The body of a `handler` with `:`.
+    Handler,
+    /// `provide { ... }`, which has no init.
+    Provide,
+    /// The implementation of a static `handler` member, which has no init and no release.
+    StaticMember,
+}
+
+/// `"dyn"` before `handler`, as a node of its own, so that the name of the handler is still the
+/// only name token of the declaration. Returns whether it is there.
+fn dyn_mark(p: &mut Parser<'_>) -> bool {
+    if !p.at_dyn_handler() {
+        return false;
+    }
+    let mark = p.start();
+    p.bump();
+    mark.complete(p, DYN_MARK);
+    true
+}
+
+/// A top-level `dyn handler`, or with `member` the implementation of a `dyn handler` member
+/// (Experimental `dyn-handler`, `[grammar.decl]`):
+///
+/// `"dyn" "handler" type_name [ type_params ] "(" [ params ] ")" "->" effect_ref { "+" effect_ref }
+/// [ "fails" error_set ] [ block ]`,
+/// `"dyn" "handler" type_name "(" [ pat_param { "," pat_param } ] ")" block`
+///
+/// `suspend` before it is read, and the type checker reports it (E4017). The body is left out only
+/// in the bundled sources; validation reports it elsewhere.
+fn dyn_handler_decl(p: &mut Parser<'_>, m: Marker, member: bool) {
+    p.eat(SUSPEND_KW);
+    dyn_mark(p);
+    p.bump_kind(HANDLER_KW);
+    decl_name(p, TYPE_NAME);
+    if p.at(L_BRACK) {
+        type_param_list(p);
+    }
+    if !p.at(L_PAREN) {
+        p.expect(L_PAREN);
+    } else if member {
+        pattern_param_list(p);
+    } else {
+        param_list(p);
+    }
+    if !member {
+        if p.expect(THIN_ARROW) || p.at(TYPE_NAME) {
+            handler_effects(p);
+        }
+        fails_clause(p);
+    }
+    if p.at(L_BRACE) {
+        block(p);
+    }
+    m.complete(p, HANDLER_DECL);
+}
+
+/// `"{" { item NL } "}"`, the items of a handler body, of `provide` or of the implementation of a
+/// static `handler` member.
+pub(super) fn handler_items(p: &mut Parser<'_>, place: HandlerItems) {
     item_list_in(p, true, |p, m| {
-        let kind = if p.at_contextual_kw("init") && matches!(p.nth(1), L_BRACE | L_PAREN) {
+        let init = p.at_contextual_kw("init") && matches!(p.nth(1), L_BRACE | L_PAREN);
+        let release = p.at_contextual_kw("release") && p.nth(1) == L_BRACE;
+        let kind = if init {
+            if place != HandlerItems::Handler {
+                let message = "`init` can only be written in a `handler` with `:`";
+                p.error(DiagnosticCode::ExpectedToken, message);
+            }
             HANDLER_INIT
-        } else if p.at_contextual_kw("release") && p.nth(1) == L_BRACE {
+        } else if release {
+            if place == HandlerItems::StaticMember {
+                let message = "a static `handler` member has no `release`";
+                p.error(DiagnosticCode::ExpectedToken, message);
+            }
             HANDLER_RELEASE
+        } else if p.at_dyn_handler() || p.at_suspend_dyn_handler() {
+            dyn_handler_decl(p, m, true);
+            return;
         } else if matches!(p.current(), FN_KW | SUSPEND_KW) {
             fn_decl(p, m, true);
             return;
+        } else if p.at(HANDLER_KW) && p.nth(1) == TYPE_NAME && p.nth(2) == L_BRACE {
+            // The implementation of a static `handler` member (Experimental `dyn-handler`).
+            p.bump();
+            p.bump();
+            handler_items(p, HandlerItems::StaticMember);
+            m.complete(p, HANDLER_DECL);
+            return;
         } else if p.at(HANDLER_KW) {
             // An inner handler, which implements a handler member (`[effect.handler]`).
+            if place != HandlerItems::Handler {
+                let message = "write `handler M { ... }` or `dyn handler M(...) { ... }` here";
+                p.error(DiagnosticCode::ExpectedToken, message);
+            }
             handler_decl(p, m);
             return;
         } else {
-            item_error(
-                p,
-                m,
-                "expected `init`, `release`, operation (`fn`) or inner handler (`handler`)",
-            );
+            let expected = match place {
+                HandlerItems::Handler => {
+                    "expected `init`, `release`, operation (`fn`) or inner handler (`handler`)"
+                }
+                HandlerItems::Provide => {
+                    "expected `release`, operation (`fn`) or member (`handler`, `dyn handler`)"
+                }
+                HandlerItems::StaticMember => {
+                    "expected operation (`fn`) or member (`handler`, `dyn handler`)"
+                }
+            };
+            item_error(p, m, expected);
             return;
         };
         p.bump();
@@ -776,7 +883,6 @@ fn handler_decl(p: &mut Parser<'_>, m: Marker) {
         }
         m.complete(p, kind);
     });
-    m.complete(p, HANDLER_DECL);
 }
 
 /// `"layer" type_name [ "(" [ params ] ")" ] "{" supply { sep supply } "}"`
@@ -930,7 +1036,9 @@ fn item_list_in(p: &mut Parser<'_>, handlers: bool, mut item: impl FnMut(&mut Pa
     }
     loop {
         let doc = newlines_with_doc(p);
-        if p.at(R_BRACE) || p.at_eof() || (p.at_top_decl_start() && !(handlers && p.at(HANDLER_KW)))
+        if p.at(R_BRACE)
+            || p.at_eof()
+            || (p.at_top_decl_start() && !(handlers && (p.at(HANDLER_KW) || p.at_dyn_handler())))
         {
             if let Some(doc) = doc {
                 doc.abandon(p);

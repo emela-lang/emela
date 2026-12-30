@@ -11,7 +11,7 @@ called: fn({unknown}) -> {unknown}
 aliases: fn() -> ()
 allowed: ∀ E(f). fn(fn() -> () fails E(f) uses { Async, ProcessHost, Main.External }) -> () fails E(f) uses { Io }
 handler Held: use {}
-resolve: `value` is an effect alias, not a value: only `value.op(...)` and `value.op` can be written
+resolve: `value` is an effect alias, not a value: only `value.op(...)`, `value.op` and an argument `f(value)` can be written
 `Io` UseHostEffect { effect: "Io", bound: false, host_kind: false, external: false }
 `Io` UseHostEffect { effect: "Io", bound: false, host_kind: false, external: false }
 `Io` UseHostEffect { effect: "Io", bound: false, host_kind: false, external: false }

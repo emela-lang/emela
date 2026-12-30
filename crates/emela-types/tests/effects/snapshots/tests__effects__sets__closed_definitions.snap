@@ -1,27 +1,28 @@
 ---
 source: crates/emela-types/tests/effects/sets.rs
-expression: "render_effects(r#\"\neffect Logger {\n  fn info(msg: String) -> ()\n}\n\nhandler Quiet: Logger {\n  fn info(msg) { () }\n}\n\nconst C: () = (use Logger).info(\"c\")\n\nfn main() {\n  (use Logger).info(\"main\")\n}\n\nfn test_inside() {\n  with Quiet { (use Logger).info(\"ok\") }\n}\n\nfn test_outside() -> () uses { Logger } {\n  (use Logger).info(\"t\")\n}\n\"#)"
+expression: "render_effects(r#\"\neffect Logger {\n  fn info(msg: String) -> ()\n}\n\nhandler Quiet: Logger {\n  fn info(msg) { () }\n}\n\nconst C: () = {\n  logger <- Logger\n  logger.info(\"c\")\n}\n\nfn main() {\n  logger <- Logger\n  logger.info(\"main\")\n}\n\nfn test_inside() {\n  logger <- Logger\n  with Quiet { logger.info(\"ok\") }\n}\n\nfn test_outside() -> () uses { Logger } {\n  logger <- Logger\n  logger.info(\"t\")\n}\n\"#)"
 ---
 main: fn() -> () uses { Logger }
 test_inside: fn() -> ()
 test_outside: fn() -> () uses { Logger }
 handler Quiet: use {}
-`use Logger` unhandled effects Logger (Const)
-`use Logger` unhandled effects Logger (Main)
-`use Logger` unhandled effects Logger (Test { name: "test_outside" })
+`logger` unhandled effects Logger (Const)
+`logger` unhandled effects Logger (Main)
+`logger` unhandled effects Logger (Test { name: "test_outside" })
 --- R
-(use Logger).info("c"): Logger
-(use Logger).info: Logger
-use Logger: Logger
-{   (use Logger).info("main") }: Logger
-(use Logger).info("main"): Logger
-(use Logger).info: Logger
-use Logger: Logger
-{ (use Logger).info("ok") }: Logger
-(use Logger).info("ok"): Logger
-(use Logger).info: Logger
-use Logger: Logger
-{   (use Logger).info("t") }: Logger
-(use Logger).info("t"): Logger
-(use Logger).info: Logger
-use Logger: Logger
+{   logger <- Logger   logger.info("c") }: Logger
+logger.info("c"): Logger
+logger.info: Logger
+logger: Logger
+{   logger <- Logger   logger.info("main") }: Logger
+logger.info("main"): Logger
+logger.info: Logger
+logger: Logger
+{ logger.info("ok") }: Logger
+logger.info("ok"): Logger
+logger.info: Logger
+logger: Logger
+{   logger <- Logger   logger.info("t") }: Logger
+logger.info("t"): Logger
+logger.info: Logger
+logger: Logger

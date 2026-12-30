@@ -40,6 +40,10 @@ handler PostgresUsers(conn: Connection): Users {
   fn find(id) { todo(self.conn) }
 }
 
+dyn handler Tagged(name: String) -> Logger fails NotFound {
+  provide { fn info(msg) { todo(name) } }
+}
+
 layer AppLive { PostgresUsers(), ConsoleLogger }
 
 impl Shape: Show {
@@ -72,6 +76,7 @@ fn literals() {
   waited = ready.await() + d.await()
   awaiting = ready.await
   ensure Some(limit) = lookup(id) where limit > 0 instead { "none" }
+  scoped with audit = Audit(limit)
   greeting = load(id) match {
     Some(user) where user.active -> user.name
     Some(user) -> user.name
@@ -88,3 +93,27 @@ impl Wrapper: Service {
   fn query by self.inner.query
   fn by(self, by) { by }
 }
+
+effect Audit of Logger
+effect Hits of State[Int]
+
+fn wire(self, of: Int, by: use Logger) -> Int {
+  with Audit by ConsoleLogger { audit(of) }
+  with first = FileLog(path: by), Logger by first { audit(by) }
+  with Hits by Memory[Int](initial: of), State[Int] by by { by.info(of) }
+  with Logger by Tagged(name: { by }, f: || { with Audit by by { by } }) { wired() }
+  with (
+    Http.Log by ConsoleLogger,
+    Hits
+      by Memory[Int](initial: plus(1, by)),
+  ) { plus(2, by) }
+  message = "in #{ with Audit by by { by } } by"
+  scoped with Audit by self.inner.by
+  by = of
+  of(by) + by(of)
+}
+
+fn of(by) { by }
+
+# A layer has no item with `by`, so this is a syntax error and `by` is not a keyword.
+layer Wrong { ConsoleLogger, Audit by ConsoleLogger }

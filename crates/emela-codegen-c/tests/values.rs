@@ -167,7 +167,8 @@ pub fn round_trip_suspending_check[A](
 ) -> Bool uses { Async } {
   with TestPauses {
     v: Value = recast(value)
-    _ = (use TestPause).pause(1)
+    test_pause <- TestPause
+    _ = test_pause.pause(1)
     before = check(value)
     out: A = unbox_value(v)
     before && check(out)

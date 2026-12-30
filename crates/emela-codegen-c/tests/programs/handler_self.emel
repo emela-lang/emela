@@ -46,13 +46,15 @@ handler Plain(): Log {
 }
 
 fn main() {
+  log <- Log
   with Tagged(tag: "a"), Counter() {
-    (use Log).log("next #{(use Count).next()}")
+    count <- Count
+    log.log("next #{count.next()}")
   }
   with Quiet() {
-    (use Log).log("hi")
+    log.log("hi")
   }
   with Plain() {
-    (use Log).log("hi")
+    log.log("hi")
   }
 }

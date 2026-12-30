@@ -1,0 +1,62 @@
+exit: 0
+--- stdout
+open a
+close [a]
+refused 0
+open a
+open b
+close [b]
+close failing
+close [a]
+late
+open a
+open b
+[a] accepted
+[b] accepted
+close [b]
+close [a]
+port 20
+open a
+open b
+[a] accepted
+[b] accepted
+close [b]
+close odd
+close [a]
+port 3
+log: files at /r
+open inner
+log: open /r/x
+[inner] /r/x <- /r: 1
+log: close /r/x
+/r/x 3, scratch 4 in /r
+log: open /r/missing
+refused after 2
+log: files closed
+close [inner]
+plain open y
+scratch
+scratch closed
+plain close y
+y, s4
+refused after 2
+43
+constant closed
+2
+constant closed
+>m
+>m
+>n
+>bye
+>bye
+open layer
+[layer] layered
+close [layer]
+40
+open audit
+[audit] x
+close [audit]
+open defect
+close [defect]
+defect
+--- stderr

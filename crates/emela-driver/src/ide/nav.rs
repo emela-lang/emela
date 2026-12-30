@@ -264,7 +264,7 @@ impl<'a> Names<'a> {
         let defs = hir
             .defs
             .iter()
-            .filter(|(_, data)| data.kind != DefKind::Impl)
+            .filter(|&(def, data)| data.kind != DefKind::Impl && !hir.is_provide(def))
             .filter_map(|(def, data)| Some((data.span?, Symbol::Def(def))));
         // A pattern in place of a parameter is not a name, nor are the `self` of a handler, which
         // has the span of the handler's name, the parameters of an fn written `by e`, whose span is
@@ -622,8 +622,8 @@ pub(crate) fn rename(
     if at_self {
         return Err(RenameError::NotRenamable);
     }
-    // The new name has to be a name in every module that would write it: a feature of a module
-    // may reserve the word there.
+    // The new name has to be a name in every module that would write it: which words are reserved
+    // may depend on the features of the module.
     let is_name = places.iter().all(|name| {
         let features = analysis.modules.syntax_features(name.span.module);
         lex_one(new_name, features) == Some(kind)
@@ -1080,7 +1080,8 @@ fn item_symbol(item: &ast::Item) -> Option<DocumentSymbol> {
     })
 }
 
-/// A handler with its fields, operations and inner handlers (`[effect.handler]`).
+/// A handler with its fields, operations and inner handlers (`[effect.handler]`). Those of a
+/// `dyn handler` are in the `provide { ... }` of its body (`[effect.dyn-handler]`).
 fn handler_symbol(h: &ast::HandlerDecl) -> Option<DocumentSymbol> {
     let mut children = fields(h.field_list());
     children.extend(methods(h.fns()));
@@ -1088,7 +1089,32 @@ fn handler_symbol(h: &ast::HandlerDecl) -> Option<DocumentSymbol> {
         h.inner_handlers()
             .filter_map(|inner| handler_symbol(&inner)),
     );
+    if let Some(body) = h.dyn_body() {
+        children.extend(provided(body.syntax()));
+    }
     Some(symbol(h.syntax(), h.name()?, SymbolKind::Handler, children))
+}
+
+/// The operations and inner handlers of each `provide { ... }` in the body `node` of a
+/// `dyn handler`, and its local fns, in source order.
+fn provided(node: &SyntaxNode) -> Vec<DocumentSymbol> {
+    let mut out = Vec::new();
+    for child in node.children() {
+        if let Some(provide) = ast::ProvideExpr::cast(child.clone()) {
+            out.extend(methods(provide.fns()));
+            let inner = provide.inner_handlers();
+            out.extend(inner.filter_map(|inner| handler_symbol(&inner)));
+        } else if let Some(f) = ast::LocalFn::cast(child.clone()) {
+            let locals = local_fns(f.syntax());
+            out.extend(
+                f.name()
+                    .map(|name| symbol(f.syntax(), name, SymbolKind::LocalFn, locals)),
+            );
+        } else {
+            out.extend(provided(&child));
+        }
+    }
+    out
 }
 
 fn symbol(

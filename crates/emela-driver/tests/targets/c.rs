@@ -63,12 +63,11 @@ fn run_c(name: &str, main: &str, backend: &mut CoreC) -> (Analysis, Option<RunOu
     result
 }
 
-/// The diagnostics but W4401: the programs still write `use E` as an expression (deprecated).
+/// The codes and messages of the diagnostics.
 fn codes(analysis: &Analysis) -> Vec<(Option<&str>, &str)> {
     analysis
         .diagnostics
         .iter()
-        .filter(|d| d.code != Some(emela_driver::code::DEPRECATED_USE))
         .map(|d| (d.code, d.message.as_str()))
         .collect()
 }
@@ -95,11 +94,13 @@ fn check(n: Int) -> Int fails Bad {
 
 fn main() {
   with SystemConsole, SystemEnv, SystemRandom {
-    console = use Console
+    console <- Console
     console.print_line("hi from c")
-    x = (use Random).float()
+    random <- Random
+    x = random.float()
     console.print_line("#{x >= 0.0 && x < 1.0}")
-    console.print_line("#{(use Env).get("EMELA_SURELY_UNSET_VARIABLE")}")
+    env <- Env
+    console.print_line("#{env.get("EMELA_SURELY_UNSET_VARIABLE")}")
     console.print_error_line("to stderr")
     console.print_line("#{check(1)}")
     console.print_line("#{check(2)}")
@@ -167,7 +168,8 @@ effect Tick {
 }
 
 fn main() {
-  with Clock { (use Tick).tick() }
+  tick <- Tick
+  with Clock { tick.tick() }
   ()
 }
 "##;
@@ -868,44 +870,48 @@ handler CHost: Host {
 
 fn main() {
   with SystemConsole, SystemClock, CHost {
-    console = use Console
-    host = use Host
-    console.print_line(host.greet("c"))
-    console.print_line("#{host.double(21, 10)}")
-    console.print_line("#{host.threaded(41)}")
-    console.print_line("#{Task.timeout(20, || host.double(5, 60000))}")
-    console.print_line("#{Task.all([|| host.double(1, 30), || host.double(2, 10)])}")
-    console.print_line("#{Task.race([|| host.double(3, 60000), || host.double(4, 10)])}")
+    console <- Console
+    with host = Host {
+      console.print_line(host.greet("c"))
+      console.print_line("#{host.double(21, 10)}")
+      console.print_line("#{host.threaded(41)}")
+      console.print_line("#{Task.timeout(20, || host.double(5, 60000))}")
+      console.print_line("#{Task.all([|| host.double(1, 30), || host.double(2, 10)])}")
+      console.print_line("#{Task.race([|| host.double(3, 60000), || host.double(4, 10)])}")
+    }
   }
 }
 
 @test
 fn completed_twice() {
-  with CHost { (use Host).twice() }
+  host <- Host
+  with CHost { host.twice() }
 }
 
 @test
 fn completed_twice_later() {
   with CHost {
-    host = use Host
+    host <- Host
     host.double(host.twice_later(), 60000)
   }
 }
 
 @test
 fn host_defect() {
-  with CHost { (use Host).broken() }
+  host <- Host
+  with CHost { host.broken() }
 }
 
 @test
 fn abandoned() {
-  with CHost { (use Host).forgotten() }
+  host <- Host
+  with CHost { host.forgotten() }
 }
 
 @test
 fn completed_again_from_a_callback() {
   with CHost {
-    host = use Host
+    host <- Host
     assert host.keep() == 1
     host.again_later()
   }
@@ -914,7 +920,7 @@ fn completed_again_from_a_callback() {
 @test
 fn completed_again_from_a_thread() {
   with CHost {
-    host = use Host
+    host <- Host
     assert host.keep() == 1
     host.again_threaded()
   }
@@ -922,7 +928,8 @@ fn completed_again_from_a_thread() {
 
 @test
 fn after_the_others() {
-  with CHost { assert (use Host).double(2, 1) == 4 }
+  host <- Host
+  with CHost { assert host.double(2, 1) == 4 }
 }
 "##;
 
@@ -1382,15 +1389,16 @@ handler CTurnHost: TurnHost {
 
 fn main() {
   with CTurnHost {
-    host = use TurnHost
-    _ = Task.all([|| host.readable_registers_timer(), || host.due_timer("readable:existing")])
-    host.writable_registers_timer()
-    host.from_thread()
-    host.timer_and_ready_fd("inbox")
-    host.ready_fd_complete()
-    host.timer_and_ready_fd("fd_resumed")
-    _ = Task.all([|| host.timer_registers_timer(), || host.due_timer("timer:existing")])
-    ()
+    with host = TurnHost {
+      _ = Task.all([|| host.readable_registers_timer(), || host.due_timer("readable:existing")])
+      host.writable_registers_timer()
+      host.from_thread()
+      host.timer_and_ready_fd("inbox")
+      host.ready_fd_complete()
+      host.timer_and_ready_fd("fd_resumed")
+      _ = Task.all([|| host.timer_registers_timer(), || host.due_timer("timer:existing")])
+      ()
+    }
   }
 }
 "##;
@@ -2023,25 +2031,26 @@ handler CHost: Host {
 
 fn main() {
   with SystemConsole, SystemClock, CHost {
-    console = use Console
-    host = use Host
-    console.print_line("#{host_sum(Bytes.hex("0102ff"))} #{host_sum(Bytes.empty())}")
-    console.print_line("#{host_sizes(Bytes.hex("0102"), "abc", Bytes.empty())}")
-    console.print_line(Bytes.to_hex(host_reverse(Bytes.hex("010203"))))
-    console.print_line("#{Bytes.size(host_empty())} #{Bytes.size(host_reverse(Bytes.empty()))}")
-    console.print_line(Bytes.to_hex(host.reverse_now(Bytes.hex("0a0b"))))
-    console.print_line(Bytes.to_hex(host.reverse_threaded(Bytes.hex("0a0b0c"))))
-    n = host_sum(Bytes.hex("07"))
-    console.print_line(
-      "#{Task.timeout(10, || host.hold(Bytes.encode_utf8("bytes #{n}"), "string #{n}"))}"
-    )
-    # Values of the same sizes as the ones the interrupted call was given, made after the
-    # interruption and before the host reads those.
-    other_string = "string #{n + 1}"
-    other_bytes = Bytes.encode_utf8("bytes #{n + 1}")
-    host_release()
-    console.print_line(host.held())
-    console.print_line("#{String.byte_size(other_string)} #{Bytes.size(other_bytes)}")
+    console <- Console
+    with host = Host {
+      console.print_line("#{host_sum(Bytes.hex("0102ff"))} #{host_sum(Bytes.empty())}")
+      console.print_line("#{host_sizes(Bytes.hex("0102"), "abc", Bytes.empty())}")
+      console.print_line(Bytes.to_hex(host_reverse(Bytes.hex("010203"))))
+      console.print_line("#{Bytes.size(host_empty())} #{Bytes.size(host_reverse(Bytes.empty()))}")
+      console.print_line(Bytes.to_hex(host.reverse_now(Bytes.hex("0a0b"))))
+      console.print_line(Bytes.to_hex(host.reverse_threaded(Bytes.hex("0a0b0c"))))
+      n = host_sum(Bytes.hex("07"))
+      console.print_line(
+        "#{Task.timeout(10, || host.hold(Bytes.encode_utf8("bytes #{n}"), "string #{n}"))}"
+      )
+      # Values of the same sizes as the ones the interrupted call was given, made after the
+      # interruption and before the host reads those.
+      other_string = "string #{n + 1}"
+      other_bytes = Bytes.encode_utf8("bytes #{n + 1}")
+      host_release()
+      console.print_line(host.held())
+      console.print_line("#{String.byte_size(other_string)} #{Bytes.size(other_bytes)}")
+    }
   }
 }
 
@@ -2057,17 +2066,20 @@ fn returned_too_many() {
 
 @test
 fn completed_with_null() {
-  with CHost { assert Bytes.size((use Host).null_now()) == 2 }
+  host <- Host
+  with CHost { assert Bytes.size(host.null_now()) == 2 }
 }
 
 @test
 fn completed_with_too_many() {
-  with CHost { assert Bytes.size((use Host).huge_later()) == 1 }
+  host <- Host
+  with CHost { assert Bytes.size(host.huge_later()) == 1 }
 }
 
 @test
 fn completed_with_bytes_for_a_string() {
-  with CHost { assert (use Host).bytes_for_string() == "" }
+  host <- Host
+  with CHost { assert host.bytes_for_string() == "" }
 }
 "##;
 

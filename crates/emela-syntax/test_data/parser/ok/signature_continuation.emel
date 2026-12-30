@@ -4,7 +4,6 @@ pub fn get(url: String) -> Response
   uses { Http } {
   fails = 1
   uses = 2
-  use Log
 }
 
 effect Store {

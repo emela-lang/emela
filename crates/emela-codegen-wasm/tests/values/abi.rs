@@ -91,7 +91,8 @@ fn announce(n: Int, p: Point) -> Point uses { Console } {
   if n == 0 {
     p
   } else {
-    (use Console).print_line("announce")
+    console <- Console
+    console.print_line("announce")
     announce(n - 1, Point(x: p.x + 1, y: p.y))
   }
 }

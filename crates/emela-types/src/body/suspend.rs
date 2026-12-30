@@ -20,7 +20,9 @@
 //!   `@external suspend fn`, and by the callee type's R (not Immediate) for functions and
 //!   function values.
 
-use emela_resolve::hir::{BinaryOp, DefId, ExprId, ExprKind, Item, LocalKind, Res, Span, WithItem};
+use emela_resolve::hir::{
+    BinaryOp, DefId, ExprId, ExprKind, HandlerKind, Item, LocalKind, Res, Span, WithItem,
+};
 use smol_str::SmolStr;
 
 use super::{BodyInfer, ImmediateObligation, NonSuspendingBody, WaitingPart};
@@ -277,16 +279,6 @@ pub(super) enum SetsOf {
     Init(DefId),
 }
 
-impl SetsOf {
-    fn part(handler: DefId, release: bool) -> Self {
-        if release {
-            SetsOf::Fields(handler)
-        } else {
-            SetsOf::Init(handler)
-        }
-    }
-}
-
 impl<'a> BodyInfer<'a> {
     /// The set of a field that `elem` is in an operation body or the release of the handler
     /// `fields` ([`Self::field_sets`]).
@@ -387,7 +379,7 @@ impl<'a> BodyInfer<'a> {
                     b.handler,
                     Some(b.index),
                     b.body,
-                    Some(SetsOf::Fields(b.handler)),
+                    Some(self.part_sets(b.handler, true)),
                 )
             })
             .collect();
@@ -396,7 +388,7 @@ impl<'a> BodyInfer<'a> {
                 .iter()
                 .filter(|p| {
                     matches!(
-                        program.item(p.handler),
+                        program.item(self.part_owner(p.handler)),
                         Some(Item::Handler(h)) if matches!(
                             h.member,
                             Some(Res::Def(m)) if matches!(
@@ -411,12 +403,16 @@ impl<'a> BodyInfer<'a> {
                         p.handler,
                         None,
                         p.body,
-                        Some(SetsOf::part(p.handler, p.release)),
+                        Some(self.part_sets(p.handler, p.release)),
                     )
                 }),
         );
         for (handler, index, body, sets) in bodies {
-            let Some(Item::Handler(h)) = program.item(handler) else {
+            let owner = match index {
+                Some(_) => handler,
+                None => self.part_owner(handler),
+            };
+            let Some(Item::Handler(h)) = program.item(owner) else {
                 continue;
             };
             // If the body's R is Immediate, the body does not suspend even if it contains calls
@@ -436,6 +432,7 @@ impl<'a> BodyInfer<'a> {
                         _ => unreachable!("an inner handler of a handler member"),
                     };
                     DiagnosticKind::SuspendingMemberPart {
+                        is_dyn: h.is_dyn(),
                         member: program.defs[member].name.clone(),
                         effect: program.defs[member]
                             .parent
@@ -464,6 +461,27 @@ impl<'a> BodyInfer<'a> {
         }
     }
 
+    /// The handler that opening runs the init or the release of `handler` for: the `dyn handler`
+    /// around a `provide` (`[effect.dyn-handler]`).
+    fn part_owner(&self, handler: DefId) -> DefId {
+        match self.program.item(handler) {
+            Some(Item::Handler(h)) if h.kind == HandlerKind::Provide => {
+                self.program.defs[handler].parent.unwrap_or(handler)
+            }
+            _ => handler,
+        }
+    }
+
+    /// What the sets `Bound(i)` are in a body of `handler`: those of the parameters of the
+    /// `dyn handler` around it ([`Program::sets_owner`]), if there is one.
+    pub(super) fn part_sets(&self, handler: DefId, fields: bool) -> SetsOf {
+        match self.program.sets_owner(handler) {
+            Some(owner) => SetsOf::Init(owner),
+            None if fields => SetsOf::Fields(handler),
+            None => SetsOf::Init(handler),
+        }
+    }
+
     /// Records which inits and releases of the group's handlers may suspend.
     fn find_waiting_parts(&mut self) {
         let parts: Vec<_> = self
@@ -472,13 +490,13 @@ impl<'a> BodyInfer<'a> {
             .map(|p| (p.handler, p.body, p.release))
             .collect();
         for (handler, body, release) in parts {
-            let sets = Some(SetsOf::part(handler, release));
+            let sets = Some(self.part_sets(handler, release));
             if self.immediate_body(body, sets) {
                 continue;
             }
             let (calls, withs) = self.suspending_calls(body, sets);
             self.waiting_parts.push(WaitingPart {
-                handler,
+                handler: self.part_owner(handler),
                 release,
                 waits: !calls.is_empty(),
                 withs,

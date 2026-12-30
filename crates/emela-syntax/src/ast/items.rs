@@ -389,6 +389,14 @@ impl MemberSig {
     pub fn is_suspend(&self) -> bool {
         token(&self.0, SUSPEND_KW).is_some()
     }
+    /// Whether it is a `dyn handler` member (Experimental `dyn-handler`, `[effect.dyn-handler]`).
+    pub fn is_dyn(&self) -> bool {
+        has_dyn_mark(&self.0)
+    }
+    /// Whether it is a static `handler` member (Experimental `dyn-handler`): no parentheses.
+    pub fn is_static(&self) -> bool {
+        !self.is_dyn() && !self.is_suspend() && self.param_list().is_none()
+    }
     pub fn name(&self) -> Option<SyntaxToken> {
         token(&self.0, TYPE_NAME)
     }
@@ -436,6 +444,36 @@ impl HandlerDecl {
     pub fn field_list(&self) -> Option<FieldList> {
         child(&self.0)
     }
+    /// Whether it is a `dyn handler`, or the implementation of a `dyn handler` member
+    /// (Experimental `dyn-handler`, `[effect.dyn-handler]`).
+    pub fn is_dyn(&self) -> bool {
+        has_dyn_mark(&self.0)
+    }
+    /// `suspend` before a `dyn handler` (E4017).
+    pub fn suspend_token(&self) -> Option<SyntaxToken> {
+        token(&self.0, SUSPEND_KW)
+    }
+    /// The parameters of a `dyn handler`.
+    pub fn dyn_params(&self) -> Option<ParamList> {
+        child(&self.0)
+    }
+    /// The body of a `dyn handler`.
+    pub fn dyn_body(&self) -> Option<BlockExpr> {
+        child(&self.0)
+    }
+    /// The error set of the fails clause of a `dyn handler`.
+    pub fn fails(&self) -> Option<SyntaxNode> {
+        self.0.children().find(|n| n.kind() == FAILS_CLAUSE)
+    }
+    /// Whether it is the implementation of a static `handler` member (Experimental
+    /// `dyn-handler`): `handler M { ... }` inside a handler or `provide`.
+    pub fn is_static_member(&self) -> bool {
+        !self.is_dyn()
+            && self.0.parent().is_some_and(|p| p.kind() == ITEM_LIST)
+            && token(&self.0, COLON).is_none()
+            && self.effects().next().is_none()
+            && self.has_body()
+    }
     /// The effects after `:`, joined by `+` (`Query + Execute`, `[effect.handler]`).
     pub fn effects(&self) -> impl Iterator<Item = HandlerEffect> {
         self.0.children().filter_map(HandlerEffect::cast)
@@ -449,6 +487,9 @@ impl HandlerDecl {
     /// block, which declares the parameters of the init. Only a built-in handler is written so
     /// (`Task.Background`, `[kw.annotation]`).
     pub fn declares_only(&self) -> bool {
+        if self.is_dyn() {
+            return self.dyn_body().is_none();
+        }
         let Some(list) = self.0.children().find(|n| n.kind() == ITEM_LIST) else {
             return true;
         };
@@ -474,6 +515,41 @@ impl HandlerDecl {
     pub fn inner_handlers(&self) -> impl Iterator<Item = HandlerDecl> {
         items(&self.0)
     }
+}
+
+ast_node!(
+    /// `provide { fn now() { at }⏎ release { () } }` (Experimental `dyn-handler`,
+    /// `[effect.dyn-handler]`).
+    ProvideExpr,
+    PROVIDE_EXPR
+);
+
+impl ProvideExpr {
+    /// The word `provide`.
+    pub fn provide_token(&self) -> Option<SyntaxToken> {
+        self.0.first_token()
+    }
+    /// The operation implementations.
+    pub fn fns(&self) -> impl Iterator<Item = FnDecl> {
+        items(&self.0)
+    }
+    /// The implementations of handler members.
+    pub fn inner_handlers(&self) -> impl Iterator<Item = HandlerDecl> {
+        items(&self.0)
+    }
+    /// The HANDLER_RELEASE nodes. More than one is E4020.
+    pub fn releases(&self) -> impl Iterator<Item = SyntaxNode> {
+        let list = self.0.children().find(|n| n.kind() == ITEM_LIST);
+        let items = list.into_iter().flat_map(|l| l.children());
+        items.filter(|n| n.kind() == HANDLER_RELEASE)
+    }
+    pub fn release(&self) -> Option<BlockExpr> {
+        item_block(&self.0, HANDLER_RELEASE)
+    }
+}
+
+fn has_dyn_mark(node: &SyntaxNode) -> bool {
+    node.children().any(|n| n.kind() == DYN_MARK)
 }
 
 ast_node!(
@@ -707,7 +783,7 @@ mod tests {
     #[test]
     fn 効果とハンドラ() {
         let items = items(
-            "effect Clock {\n  suspend fn sleep(ms: Int) -> ()\n  fn now() -> Instant\n}\nhandler Pg(conn: Conn): Users {\n  init { Pg(conn: open()) }\n  release { close(self.conn) }\n  fn find(id) { 1 }\n}\nlayer App { Env, Pg }",
+            "effect Clock {\n  suspend fn sleep(ms: Int) -> ()\n  fn now() -> Instant\n}\nhandler Pg(conn: Conn): Users {\n  init { Self(conn: open()) }\n  release { close(self.conn) }\n  fn find(id) { 1 }\n}\nlayer App { Env, Pg }",
         );
         let Item::Effect(clock) = &items[0] else {
             panic!("expected `effect`")
@@ -846,7 +922,7 @@ mod tests {
     #[test]
     fn 型引数のある効果とハンドラ() {
         let items = items(
-            "effect State[S] {\n  fn get() -> S\n  fn fork[A](f: A) -> A\n}\nhandler Counter(start: Int): State[Int] {\n  init(start: Int) { Counter(start:) }\n  release { () }\n  fn get() { self.start }\n  fn fork(f) { f }\n}",
+            "effect State[S] {\n  fn get() -> S\n  fn fork[A](f: A) -> A\n}\nhandler Counter(start: Int): State[Int] {\n  init(start: Int) { Self(start:) }\n  release { () }\n  fn get() { self.start }\n  fn fork(f) { f }\n}",
         );
         let Item::Effect(state) = &items[0] else {
             unreachable!()
@@ -886,7 +962,7 @@ mod tests {
         assert_eq!(text(init_params[0].name()), "start");
         assert_eq!(
             counter.init().unwrap().syntax().text().to_string(),
-            "{ Counter(start:) }"
+            "{ Self(start:) }"
         );
         assert_eq!(
             counter.release().unwrap().syntax().text().to_string(),
@@ -896,7 +972,7 @@ mod tests {
 
     #[test]
     fn init_に括弧がなければ引数はない() {
-        let items = items("handler Hd: Ev {\n  init { Hd }\n}");
+        let items = items("handler Hd: Ev {\n  init { Self }\n}");
         let Item::Handler(h) = &items[0] else {
             unreachable!()
         };

@@ -214,12 +214,6 @@ mod tests {
                 })
                 .collect();
             assert!(errors.is_empty(), "syntax errors in {module}: {errors:#?}");
-            // The bundled sources are written in the current forms: no deprecated form (W1401).
-            let warnings = parse.warnings();
-            assert!(
-                warnings.is_empty(),
-                "syntax warnings in {module}: {warnings:#?}"
-            );
             let errors = parse
                 .syntax()
                 .descendants()

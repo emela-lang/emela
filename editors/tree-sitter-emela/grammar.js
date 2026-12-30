@@ -21,14 +21,16 @@ const PREC = {
   postfix: 8,
 };
 
-// The reserved words of [kw.reserved] that have syntax. `as` and the words of [kw.future] have
-// none, so the grammar has no token for them; `ensure` and `instead`, which have syntax with the
-// feature `ensure` and are names without it, are read as both (`ensure_statement`, `_name`).
+// The reserved words of [kw.reserved] that have syntax, with those of the experimental features:
+// the grammar does not know which features are enabled. `as` and the other words of [kw.future]
+// have none, so the grammar has no token for them. `Self` is not here: see `typeName`. `provide`
+// of the feature `dyn-handler`, which is a name without it, is read as both (`provide_expression`,
+// `_name`), and so is `scoped`, which is a keyword only before `with` (`scoped_with_statement`).
 const RESERVED = [
   'fn', 'type', 'enum', 'error', 'const', 'trait', 'impl', 'effect', 'handler', 'layer', 'import',
   'pub', 'opaque', 'suspend',
   'if', 'else', 'match', 'where', 'fail', 'escape', 'use', 'with', 'assert', 'loop',
-  'self', 'for', 'break',
+  'self', 'for', 'break', 'ensure', 'instead',
 ];
 
 module.exports = grammar({
@@ -47,6 +49,8 @@ module.exports = grammar({
     $._derive_continues,
     // A run of text among the children of markup ([grammar.markup]).
     $.markup_text,
+    // Never produced. It comes after `Self` where a type name is written (`typeName`).
+    $.unreserved_type_name,
     // Valid in every state only during error recovery.
     $._error_sentinel,
   ],
@@ -62,8 +66,8 @@ module.exports = grammar({
   conflicts: $ => [
     // `import A.B.{...}`: the token after `.` tells whether the path goes on.
     [$.module_path],
-    // `ensure (a)` is a call, `ensure (a) instead { ... }` an ensure statement.
-    [$.ensure_statement, $._name],
+    // `if provide { ... }`: a condition, unless a block of items follows.
+    [$.provide_expression, $._name],
   ],
 
   supertypes: $ => [$._expression, $._pattern, $._type, $._declaration],
@@ -85,6 +89,14 @@ module.exports = grammar({
     type_identifier: _ => /[A-Z][A-Z0-9]*[a-z][A-Za-z0-9]*/,
     constant_identifier: _ => /[A-Z][A-Z0-9_]*/,
 
+    // `type_name` of the specification, without a field and in each field that has one. They are
+    // rules, because the parser inserts a missing token only at the end of one.
+    _type_name: $ => typeName($),
+    _type_name_as_name: $ => typeName($, 'name'),
+    _type_name_as_module: $ => typeName($, 'module'),
+    _type_name_as_member: $ => typeName($, 'member'),
+    _type_name_as_field: $ => typeName($, 'field'),
+
     // Modules and declarations ([grammar.decl]).
 
     import: $ => seq(
@@ -94,13 +106,13 @@ module.exports = grammar({
     ),
 
     module_path: $ => seq(
-      $.type_identifier,
-      repeat(seq('.', $.type_identifier)),
+      $._type_name,
+      repeat(seq('.', $._type_name)),
     ),
 
     import_list: $ => seq(
       '{',
-      commaSep(choice($.identifier, $.type_identifier, $.constant_identifier)),
+      commaSep(choice($.identifier, $._type_name, $.constant_identifier)),
       '}',
     ),
 
@@ -132,7 +144,7 @@ module.exports = grammar({
 
     // `@entry(Http.serve)`: the qualified name of a function.
     annotation_path: $ => seq(
-      repeat1(seq(field('module', $.type_identifier), '.')),
+      repeat1(seq($._type_name_as_module, '.')),
       field('name', $.identifier),
     ),
 
@@ -204,7 +216,7 @@ module.exports = grammar({
     type_parameters: $ => seq('[', commaSep1($.type_parameter), ']'),
 
     type_parameter: $ => seq(
-      field('name', choice($.constant_identifier, $.type_identifier)),
+      choice(field('name', $.constant_identifier), $._type_name_as_name),
       optional(seq(':', $._bounds)),
     ),
 
@@ -213,7 +225,7 @@ module.exports = grammar({
     type_declaration: $ => seq(
       optional($._modifiers),
       'type',
-      field('name', $.type_identifier),
+      $._type_name_as_name,
       optional(field('type_parameters', $.type_parameters)),
       optional(field('fields', $.field_list)),
       optional($.bound_clause),
@@ -223,7 +235,7 @@ module.exports = grammar({
     enum_declaration: $ => seq(
       optional($._modifiers),
       'enum',
-      field('name', $.type_identifier),
+      $._type_name_as_name,
       optional(field('type_parameters', $.type_parameters)),
       optional($.bound_clause),
       field('body', $.variant_list),
@@ -242,7 +254,7 @@ module.exports = grammar({
 
     variant: $ => seq(
       repeat($.annotation),
-      field('name', $.type_identifier),
+      $._type_name_as_name,
       optional(field('fields', choice($.field_list, $.tuple_field_list))),
     ),
 
@@ -251,7 +263,7 @@ module.exports = grammar({
     error_declaration: $ => seq(
       optional($._modifiers),
       'error',
-      field('name', $.type_identifier),
+      $._type_name_as_name,
       optional(field('fields', $.field_list)),
       optional($._derive),
     ),
@@ -287,7 +299,7 @@ module.exports = grammar({
     effect_declaration: $ => seq(
       optional($._modifiers),
       'effect',
-      field('name', $.type_identifier),
+      $._type_name_as_name,
       choice(
         seq(
           optional(field('type_parameters', $.type_parameters)),
@@ -309,35 +321,83 @@ module.exports = grammar({
     operation: $ => seq(repeat($.annotation), $._function_head),
 
     // A handler member of an effect ([effect.decl]).
+    // Experimental `dyn-handler` ([effect.dyn-handler]): one without parameters, and `dyn handler`,
+    // whose effects follow `->`. `dyn` is a keyword only before `handler` ([kw.contextual]).
     handler_member: $ => seq(
       repeat($.annotation),
       optional('suspend'),
-      'handler',
-      field('name', $.type_identifier),
-      field('parameters', $.parameters),
-      ':',
-      // The effects of the handler it opens, joined by `+` (`[grammar.decl]`).
-      sep1Plus(seq(
-        field('effect', $.type_reference),
-        optional(field('type_arguments', $.type_arguments)),
-      )),
+      choice(
+        seq(
+          'handler',
+          $._type_name_as_name,
+          optional(field('parameters', $.parameters)),
+          ':',
+        ),
+        seq(
+          'dyn',
+          'handler',
+          $._type_name_as_name,
+          field('parameters', $.parameters),
+          '->',
+        ),
+      ),
+      $._handler_effects,
       optional(seq(optional($._signature_continues), $.fails_clause)),
     ),
 
+    // The effects of a handler, joined by `+` (`[grammar.decl]`).
+    _handler_effects: $ => sep1Plus(seq(
+      field('effect', $.type_reference),
+      optional(field('type_arguments', $.type_arguments)),
+    )),
+
     handler_declaration: $ => seq(
       optional($._modifiers),
+      choice($._plain_handler, $._dyn_handler),
+    ),
+
+    _plain_handler: $ => seq(
       'handler',
-      field('name', $.type_identifier),
+      $._type_name_as_name,
       optional(field('type_parameters', $.type_parameters)),
       optional(field('fields', $.field_list)),
       ':',
-      // The effects it implements, joined by `+` (`[grammar.decl]`).
-      sep1Plus(seq(
-        field('effect', $.type_reference),
-        optional(field('type_arguments', $.type_arguments)),
-      )),
+      $._handler_effects,
       // A built-in (`@intrinsic`) handler has no body ([grammar.decl]).
       optional(field('body', alias($._handler_item_list, $.declaration_list))),
+    ),
+
+    // `dyn handler Tagged(name: String) -> Logger fails E { ... }` ([effect.dyn-handler]).
+    _dyn_handler: $ => seq(
+      'dyn',
+      'handler',
+      $._type_name_as_name,
+      optional(field('type_parameters', $.type_parameters)),
+      field('parameters', $.parameters),
+      '->',
+      $._handler_effects,
+      optional(seq(optional($._signature_continues), $.fails_clause)),
+      // A built-in (`@intrinsic`) one has no body.
+      optional(field('body', $.block)),
+    ),
+
+    // The implementation of a handler member. That of a `handler M: E` has no effects, and that of
+    // a `dyn handler` the names of its parameters only ([effect.dyn-handler]).
+    _inner_handler: $ => choice(
+      $._plain_handler,
+      seq(
+        'handler',
+        $._type_name_as_name,
+        field('body', alias($._handler_item_list, $.declaration_list)),
+      ),
+      seq(
+        optional('suspend'),
+        'dyn',
+        'handler',
+        $._type_name_as_name,
+        field('parameters', alias($._pattern_parameters, $.parameters)),
+        field('body', $.block),
+      ),
     ),
 
     _handler_item_list: $ => itemList($, choice(
@@ -345,7 +405,7 @@ module.exports = grammar({
       $.handler_release,
       alias($._implementation_function, $.function_declaration),
       // An inner handler, which implements a handler member ([effect.handler]).
-      $.handler_declaration,
+      alias($._inner_handler, $.handler_declaration),
     )),
 
     handler_init: $ => seq(
@@ -360,7 +420,7 @@ module.exports = grammar({
     layer_declaration: $ => seq(
       optional($._modifiers),
       'layer',
-      field('name', $.type_identifier),
+      $._type_name_as_name,
       optional(field('parameters', $.parameters)),
       field('body', $.supply_list),
     ),
@@ -385,14 +445,14 @@ module.exports = grammar({
     member_supply: $ => seq(
       field('capability', $.identifier),
       '.',
-      field('member', $.type_identifier),
+      $._type_name_as_member,
       field('arguments', $.arguments),
     ),
 
     trait_declaration: $ => seq(
       optional($._modifiers),
       'trait',
-      field('name', $.type_identifier),
+      $._type_name_as_name,
       optional(seq(':', $._bounds)),
       field('body', alias($._method_list, $.declaration_list)),
     ),
@@ -425,8 +485,8 @@ module.exports = grammar({
     ),
 
     type_reference: $ => prec.right(seq(
-      repeat(seq(field('module', $.type_identifier), '.')),
-      field('name', $.type_identifier),
+      repeat(seq($._type_name_as_module, '.')),
+      $._type_name_as_name,
     )),
 
     generic_type: $ => seq(
@@ -501,12 +561,25 @@ module.exports = grammar({
       $.effect_alias,
       $.local_function,
       $.ensure_statement,
+      $.scoped_with_statement,
       $._expression,
     ),
 
     // An `identifier` where a statement or an expression may start. The grammar does not know
-    // which features are enabled, and without the feature `ensure` the word is a name.
-    _name: $ => choice($.identifier, alias('ensure', $.identifier)),
+    // which features are enabled, and without the feature `dyn-handler` `provide` is a name.
+    // `scoped` is a name except before `with` on the same line ([kw.contextual]).
+    _name: $ => choice(
+      $.identifier,
+      alias('provide', $.identifier),
+      alias('scoped', $.identifier),
+    ),
+
+    // `provide { fn now() { at }⏎ release { () } }` (Experimental `dyn-handler`,
+    // [effect.dyn-handler]).
+    provide_expression: $ => seq(
+      'provide',
+      field('body', alias($._handler_item_list, $.declaration_list)),
+    ),
 
     // `ensure c instead { ... }` and `ensure P = v where g instead { ... }` (Experimental
     // `ensure`, [fn.ensure]). The left side of `=` is read as in a binding.
@@ -524,6 +597,10 @@ module.exports = grammar({
       'instead',
       field('alternative', $.block),
     ),
+
+    // `scoped with hits = State(0), ConsoleLogger` (Experimental `scoped-with`, [fn.block]): a with
+    // whose body is the statements after it in its block.
+    scoped_with_statement: $ => seq('scoped', $._with_head),
 
     // `log <- Logger` ([effect.use]). `<-` is one token ([grammar.lex]).
     effect_alias: $ => seq(
@@ -558,7 +635,6 @@ module.exports = grammar({
       $.escape_expression,
       $.binary_expression,
       $.unary_expression,
-      $.use_expression,
       $.call_expression,
       $.field_expression,
       $.divert_expression,
@@ -595,7 +671,7 @@ module.exports = grammar({
 
     match_arm: $ => seq(
       field('pattern', $._pattern),
-      // Until 0.30 a guard may also be written after `if` (W1401, [grammar.expr]).
+      // A guard written after `if` (E1406) is read as a guard too, as the compiler does.
       optional(seq(choice('where', 'if'), field('guard', $._expression))),
       '->',
       field('value', $._expression),
@@ -622,12 +698,6 @@ module.exports = grammar({
       field('operand', $._expression),
     )),
 
-    use_expression: $ => prec.right(PREC.unary, seq(
-      'use',
-      field('effect', $.type_reference),
-      optional(field('type_arguments', $.type_arguments)),
-    )),
-
     call_expression: $ => prec(PREC.postfix, seq(
       field('function', $._expression),
       field('arguments', $.arguments),
@@ -636,7 +706,7 @@ module.exports = grammar({
     field_expression: $ => prec(PREC.postfix, seq(
       field('value', $._expression),
       '.',
-      field('field', choice($.identifier, $.type_identifier)),
+      choice(field('field', $.identifier), $._type_name_as_field),
     )),
 
     // Postfix `!` and `?` / `?T?` (Experimental `option-error-operators`, [grammar.expr]). A line
@@ -675,6 +745,8 @@ module.exports = grammar({
       $._name,
       $.constant_identifier,
       $.type_identifier,
+      // `Self(n:)` in the init of a handler ([grammar.expr]).
+      alias('Self', $.type_identifier),
       $.self,
       $.wildcard,
       $.unit,
@@ -684,6 +756,7 @@ module.exports = grammar({
       $.block,
       $.if_expression,
       $.with_expression,
+      $.provide_expression,
       $.loop_expression,
       $.for_expression,
       $.break_expression,
@@ -717,10 +790,11 @@ module.exports = grammar({
 
     // The item list may be enclosed in parentheses, where line breaks continue the list
     // ([effect.with]). A trailing comma is allowed in both forms.
-    with_expression: $ => seq(
+    with_expression: $ => seq($._with_head, field('body', $.block)),
+
+    _with_head: $ => seq(
       'with',
       choice(commaSep1($.with_item), seq('(', commaSep1($.with_item), ')')),
-      field('body', $.block),
     ),
 
     // `loop go(i: 0, acc:) -> T { ... }` ([fn.loop]). The parentheses hold named arguments: the
@@ -997,4 +1071,26 @@ function commaSep(rule) {
  */
 function sep1Plus(rule) {
   return seq(rule, repeat(seq('+', rule)));
+}
+
+/**
+ * `type_name` of the specification: a type name other than the reserved word `Self`
+ * ([kw.reserved]), in the field `name` if it is given.
+ *
+ * `reserved` covers only the tokens that `word` matches, and the lexer reads `Self` as a
+ * `type_identifier` in a state without a token for it. So `Self` is a token wherever a type name
+ * is, and nothing can follow it there: the parser inserts the missing token, which is an error
+ * (`(MISSING unreserved_type_name)`), and goes on. That token is a visible node, because
+ * `tree-sitter parse` does not report a hidden one that is missing. `Self` as a value is in
+ * `_primary_expression`, and as a type it is `self_type`.
+ *
+ * @param {GrammarSymbols<string>} $
+ * @param {string} [name]
+ */
+function typeName($, name) {
+  const named = (/** @type {RuleOrLiteral} */ rule) => name ? field(name, rule) : rule;
+  return choice(
+    named($.type_identifier),
+    seq(named(alias('Self', $.type_identifier)), $.unreserved_type_name),
+  );
 }

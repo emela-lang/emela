@@ -416,7 +416,8 @@ handler InstantClock: Clock {
 }
 
 fn run(base: Int) -> Int uses { Clock } {
-  f = |x: Int| (use Clock).sleep(x) + base
+  clock <- Clock
+  f = |x: Int| clock.sleep(x) + base
   f(1)
 }
 
@@ -456,7 +457,8 @@ handler InstantClock: Clock {
 }
 
 fn run(base: Int) -> Int uses { Clock } {
-  f = |x: Int| (use Clock).sleep(x) + base
+  clock <- Clock
+  f = |x: Int| clock.sleep(x) + base
   f(1)
 }
 

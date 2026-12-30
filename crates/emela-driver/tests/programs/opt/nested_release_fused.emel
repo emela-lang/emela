@@ -34,18 +34,20 @@ handler Inner: Log {
 
 fn sum_range(n: Int) -> Int uses { Log } {
   List.fold(List.range(0, n), 0, |acc, i| {
-    (use Log).log("at #{i}")
+    log <- Log
+    log.log("at #{i}")
     acc + i
   })
 }
 
 fn main() {
   with Outer() {
+    log <- Log
     with Inner() {
       dbg(sum_range(4))
-      (use Log).log("tail")
+      log.log("tail")
     }
-    (use Log).log("outside")
+    log.log("outside")
     dbg(sum_range(0))
   }
   dbg("after")

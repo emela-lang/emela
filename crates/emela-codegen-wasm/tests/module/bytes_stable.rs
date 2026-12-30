@@ -108,7 +108,8 @@ import Std.Platform.{Platform}
 
 fn main() {
   with Platform() {
-    (use Console).print_line("platform")
+    console <- Console
+    console.print_line("platform")
   }
 }
 "#,
@@ -122,9 +123,10 @@ import Std.State.{State}
 
 fn main() {
   (_, final) = State.run([], || {
-    st = use State[List[String]]
-    st.update(|xs| List.append(xs, ["x"]))
-    st.update(|xs| List.append(xs, ["y"]))
+    with st = State[List[String]] {
+      st.update(|xs| List.append(xs, ["x"]))
+      st.update(|xs| List.append(xs, ["y"]))
+    }
   })
   dbg(final)
   dbg(Int.parse("42"))

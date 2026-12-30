@@ -1,6 +1,6 @@
 ---
 source: crates/emela-types/tests/effects/external.rs
-expression: "render_effects(r#\"\neffect Files {\n  fn read(path: String) -> String\n}\n\n@external(js, \"./fs.mjs\", \"readText\")\nfn read_host(path: String) -> String uses { ProcessHost }\n\n@external(js, \"./dom.mjs\", \"title\")\nfn title_host() -> String uses { PageHost }\n\nhandler SystemFiles: Files {\n  fn read(path) { read_host(path) }\n}\n\nhandler PageFiles: Files {\n  fn read(path) { title_host() }\n}\n\nhandler Process: ProcessHost {\n}\n\nhandler Page: PageHost {\n}\n\nfn grab() { use ProcessHost }\n\nfn declared() -> Int uses { ProcessHost } { 1 }\n\nfn outside() { read_host(\"x\") }\n\nfn load() -> String { with SystemFiles { (use Files).read(\"a\") } }\n\nfn in_page() -> String { with PageFiles { (use Files).read(\"a\") } }\n\nfn provided() -> Int { with Process { declared() } }\n\nfn main() {\n  load()\n  declared()\n  in_page()\n}\n\nfn test_load() {\n  load()\n  in_page()\n}\n\"#)"
+expression: "render_effects(r#\"\neffect Files {\n  fn read(path: String) -> String\n}\n\n@external(js, \"./fs.mjs\", \"readText\")\nfn read_host(path: String) -> String uses { ProcessHost }\n\n@external(js, \"./dom.mjs\", \"title\")\nfn title_host() -> String uses { PageHost }\n\nhandler SystemFiles: Files {\n  fn read(path) { read_host(path) }\n}\n\nhandler PageFiles: Files {\n  fn read(path) { title_host() }\n}\n\nhandler Process: ProcessHost {\n}\n\nhandler Page: PageHost {\n}\n\nfn grab() { use ProcessHost }\n\nfn declared() -> Int uses { ProcessHost } { 1 }\n\nfn outside() { read_host(\"x\") }\n\nfn load() -> String {\n  files <- Files\n  with SystemFiles { files.read(\"a\") }\n}\n\nfn in_page() -> String {\n  files <- Files\n  with PageFiles { files.read(\"a\") }\n}\n\nfn provided() -> Int { with Process { declared() } }\n\nfn main() {\n  load()\n  declared()\n  in_page()\n}\n\nfn test_load() {\n  load()\n  in_page()\n}\n\"#)"
 ---
 read_host: fn(String) -> String uses { Io, ProcessHost, Main.External }
 title_host: fn() -> String uses { Io, PageHost, Main.External }
@@ -29,18 +29,18 @@ read_host(path): { Io, ProcessHost, Main.External }
 title_host(): { Io, PageHost, Main.External }
 { read_host("x") }: { Io, ProcessHost, Main.External }
 read_host("x"): { Io, ProcessHost, Main.External }
-{ with SystemFiles { (use Files).read("a") } }: { Io, ProcessHost }
-with SystemFiles { (use Files).read("a") }: { Io, ProcessHost }
-{ (use Files).read("a") }: Files
-(use Files).read("a"): Files
-(use Files).read: Files
-use Files: Files
-{ with PageFiles { (use Files).read("a") } }: { Io, PageHost }
-with PageFiles { (use Files).read("a") }: { Io, PageHost }
-{ (use Files).read("a") }: Files
-(use Files).read("a"): Files
-(use Files).read: Files
-use Files: Files
+{   files <- Files   with SystemFiles { files.read("a") } }: { Io, ProcessHost }
+with SystemFiles { files.read("a") }: { Io, ProcessHost }
+{ files.read("a") }: Files
+files.read("a"): Files
+files.read: Files
+files: Files
+{   files <- Files   with PageFiles { files.read("a") } }: { Io, PageHost }
+with PageFiles { files.read("a") }: { Io, PageHost }
+{ files.read("a") }: Files
+files.read("a"): Files
+files.read: Files
+files: Files
 { with Process { declared() } }: ProcessHost
 with Process { declared() }: ProcessHost
 { declared() }: ProcessHost

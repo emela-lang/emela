@@ -61,7 +61,8 @@ pub(crate) enum Origin {
     /// The E of a handler's release body is empty (spec 8.4).
     Release(DefId),
     /// The E of the init of an inner handler is contained in the `fails` of its handler member
-    /// (`[effect.decl]`).
+    /// (`[effect.decl]`), and that of the setup of a top-level `dyn handler` in its fails clause
+    /// (`[effect.dyn-handler]`).
     MemberInit(DefId),
     /// The R of the body of `main` or a test function is empty (spec 8.3, 13.3).
     Closed(DefId),

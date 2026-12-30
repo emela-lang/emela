@@ -15,11 +15,9 @@ fn checked(files: &[(&str, &str)]) -> Analysis {
 /// The errors and warnings of `main.emel` as `code message @ source text`.
 fn diagnostics(main: &str) -> Vec<String> {
     let analysis = checked(&[("/app/src/main.emel", main)]);
-    // W4401: the programs still write `use E` as an expression (deprecated).
     analysis
         .diagnostics
         .iter()
-        .filter(|d| d.code != Some(emela_driver::code::DEPRECATED_USE))
         .map(|d| {
             let at = match d.location {
                 Some(Location::Span(span)) => &main[span.range],
@@ -92,7 +90,7 @@ fn impl_functions_take_as_many_parameters_as_the_trait() {
 #[test]
 fn impl_errors_and_effects_stay_within_the_traits_declaration() {
     let main = format!(
-        "{POINT}error Oops\neffect Log {{\n  fn write(line: String) -> ()\n}}\ntrait Check {{\n  fn check(self) -> Int fails Oops\n  fn quiet(self) -> Int\n}}\nimpl Point: Check {{\n  fn check(self) {{ fail Oops }}\n  fn quiet(self) {{\n    log = use Log\n    log.write(\"x\")\n    fail Oops\n  }}\n}}\n"
+        "{POINT}error Oops\neffect Log {{\n  fn write(line: String) -> ()\n}}\ntrait Check {{\n  fn check(self) -> Int fails Oops\n  fn quiet(self) -> Int\n}}\nimpl Point: Check {{\n  fn check(self) {{ fail Oops }}\n  fn quiet(self) {{\n    log <- Log\n    log.write(\"x\")\n    fail Oops\n  }}\n}}\n"
     );
     let found = diagnostics(&main);
     assert_eq!(found.len(), 2, "{found:#?}");

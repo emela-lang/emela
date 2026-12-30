@@ -18,12 +18,14 @@ handler PrintLog: Log {
 
 handler Prefixed(prefix: String): Store {
   init {
-    (use Log).log("open")
+    log <- Log
+    log.log("open")
     Self(prefix: "p")
   }
 
   release {
-    (use Log).log("close #{self.prefix}")
+    log <- Log
+    log.log("close #{self.prefix}")
   }
 
   fn get(key) { "#{self.prefix}/#{key}" }
@@ -35,12 +37,13 @@ handler Counter(start: Int): Store {
 }
 
 fn lookup(keys: List[String]) -> List[String] {
-  store = use Store
-  List.map(keys, |k| store.get(k))
+  with store = Store {
+    List.map(keys, |k| store.get(k))
+  }
 }
 
 fn count(n: Int) -> Int {
-  st = use State[Int]
+  st <- State[Int]
   if n == 0 {
     st.get()
   } else {
@@ -55,12 +58,13 @@ fn main() {
     with Counter() {
       print("#{lookup(["c"])}")
     }
-    print((use Store).get("d"))
+    store <- Store
+    print(store.get("d"))
   }
   (total, final) = State.run(0, || count(100))
   print("#{total} #{final}")
   (lines, kept) = State.run(["start"], || {
-    st = use State[List[String]]
+    st <- State[List[String]]
     st.set(List.append(st.get(), ["more"]))
     st.update(|xs| [List.length(xs) |> Int.to_string, ..xs])
     st.get()

@@ -24,7 +24,8 @@ mod suggest;
 
 pub use builtins::{BuiltinKind, BuiltinModules, BuiltinTable, NoBuiltins};
 pub use diagnostic::{
-    DeprecatedRewrite, Diagnostic, DiagnosticKind, EffectItemHelp, Expected, NotTail, shown_path,
+    BindIn, Diagnostic, DiagnosticKind, EffectItemHelp, Expected, MISPLACED_PROVIDE, NotTail,
+    SECOND_RELEASE, UseRewrite, shown_path,
 };
 pub use dump::dump_module;
 pub use graph::{Import, ImportEdge, ImportGraph, build_import_graph};
@@ -48,8 +49,9 @@ pub const PRELUDE: &str = "Prelude";
 /// from the modules that do not enable it ([`ModuleMap::set_features`]).
 pub const OPTION_ERROR_OPERATORS: &str = "option-error-operators";
 
-/// The experimental feature `ensure` (`[fn.ensure]`), which the parser reads.
-pub use emela_syntax::ENSURE;
+/// The experimental features that the parser reads: `dyn-handler` (`[effect.dyn-handler]`), `ensure`
+/// (`[fn.ensure]`) and `scoped-with` (`[fn.block]`).
+pub use emela_syntax::{DYN_HANDLER, ENSURE, SCOPED_WITH};
 
 /// The experimental feature of the unsigned integer types (`[intro.experimental]`), stable since
 /// 0.30: its name is still accepted, with W2304.

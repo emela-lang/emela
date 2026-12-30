@@ -19,8 +19,7 @@ fn CapturedClock(ev%0: evidence) -> handler Clock {
       0
     }
     now: fn() -> Int {
-      let clock%2: handler Clock = use[Clock](ev%0)
-      clock%2.Clock#now()
+      (use[Clock](ev%0)).Clock#now()
     }
   }
 }

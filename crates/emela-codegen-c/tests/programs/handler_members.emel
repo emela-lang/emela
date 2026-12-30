@@ -33,12 +33,12 @@ handler TracedFiles: Files {
   handler Open(inner: use ReadFile, outer: use ReadFile): ReadFile {
     init(path: String) {
       first = Files.Open("#{path}.1")
-      fs = use Files
-      Self(inner: first, outer: fs.Open("#{path}.2"))
+      Self(inner: first, outer: Files.Open("#{path}.2"))
     }
     release { _ = dbg("close traced") }
     fn read(max) {
-      (use Logger).info("read #{max}")
+      logger <- Logger
+      logger.info("read #{max}")
       self.inner.read(max) + self.outer.read(max)
     }
   }
@@ -75,7 +75,7 @@ fn main() {
   # The provider in the same `with` is initialized before the item that opens its member.
   with a = Files.Open("a"), MemFiles(), b = Files.Open("bb") {
     _ = dbg(copy(a, b))
-    _ = dbg(open_in(use Files, "ccc"))
+    with fs = Files { _ = dbg(open_in(fs, "ccc")) }
     with TracedFiles, Quiet {
       with t = Files.Open("t") {
         _ = dbg(count(t))
@@ -91,7 +91,8 @@ fn main() {
   # A bound item that a later item overrides still refers to its own handler.
   with quiet = Quiet, Loud {
     quiet.info("bound")
-    (use Logger).info("by name")
+    logger <- Logger
+    logger.info("by name")
   }
   # An init opens a handler member through a capability it takes, and keeps it: the item
   # requires that capability (#949). The member opened is released after the handler.

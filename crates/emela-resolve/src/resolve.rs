@@ -26,9 +26,9 @@ use smol_str::SmolStr;
 use crate::builtins::{BuiltinKind, BuiltinModules, build_prelude};
 use crate::diagnostic::{Diagnostic, DiagnosticKind, Expected};
 use crate::hir::{
-    DefData, DefId, DefKind, DefModule, EffectRef, Expr, ExprId, ExprKind, Fields, Item, LocalData,
-    LocalId, LocalKind, ModuleItems, NameRef, Pat, PatId, Program, RefTarget, Res, Span, Stmt,
-    TypeId, TypeKind, TypeRef,
+    DefData, DefId, DefKind, DefModule, EffectRef, EffectSet, ErrorSet, Expr, ExprId, ExprKind,
+    Fields, Item, LocalData, LocalId, LocalKind, ModuleItems, NameRef, Pat, PatId, Program,
+    RefTarget, Res, Span, Stmt, TypeId, TypeKind, TypeRef,
 };
 use crate::source::{ModuleId, ModuleMap};
 use crate::suggest::best_match;
@@ -136,6 +136,8 @@ pub(crate) struct Resolver<'a> {
     /// The inner handlers of each handler, with their constructors, in declaration order
     /// (`[effect.handler]`).
     inner_handlers: FxHashMap<DefId, Vec<(DefId, Option<DefId>)>>,
+    /// The top-level `dyn handler`s (`[effect.dyn-handler]`).
+    dyn_handlers: FxHashSet<DefId>,
     /// The variants of each enum, in declaration order: the scope of the enum (`[data.enum]`).
     variants: FxHashMap<DefId, Vec<DefId>>,
     diagnostics: Vec<Diagnostic>,
@@ -180,6 +182,7 @@ pub fn resolve(
     for pending in labels.into_iter().chain(others) {
         lower::lower_item(&mut resolver, pending);
     }
+    lower::implement_members(&mut resolver);
     resolver.declare_delegations();
     resolver.check_fn_field_names();
     resolver.reject_old_names(files);
@@ -257,6 +260,7 @@ impl<'a> Resolver<'a> {
             members,
             labels: FxHashMap::default(),
             inner_handlers: FxHashMap::default(),
+            dyn_handlers: FxHashSet::default(),
             variants,
             diagnostics: Vec::new(),
         }
@@ -629,6 +633,9 @@ impl<'a> Resolver<'a> {
                 _ => self.insert(module, Ns::Type, name.clone(), entry),
             }
 
+            if matches!(&item, ast::Item::Handler(it) if it.is_dyn()) {
+                self.dyn_handlers.insert(def);
+            }
             let mut children = Vec::new();
             let mut ctor = None;
             match &item {
@@ -677,7 +684,7 @@ impl<'a> Resolver<'a> {
                 _ => {}
             }
             if let ast::Item::Handler(it) = &item {
-                self.collect_inner_handlers(module, def, it);
+                self.collect_inner_handlers(module, def, it.inner_handlers());
             }
             if matches!(kind, DefKind::Effect | DefKind::Trait) {
                 self.members.insert(def, children.clone());
@@ -749,15 +756,20 @@ impl<'a> Resolver<'a> {
     /// The inner handlers of a handler (`[effect.handler]`), recursively. They are not put in any
     /// scope: an inner handler cannot be referred to by name, and its init constructs its value
     /// with `Self`.
-    fn collect_inner_handlers(&mut self, module: ModuleId, outer: DefId, h: &ast::HandlerDecl) {
+    pub(crate) fn collect_inner_handlers(
+        &mut self,
+        module: ModuleId,
+        outer: DefId,
+        decls: impl Iterator<Item = ast::HandlerDecl>,
+    ) {
         let mut inner = Vec::new();
-        for it in h.inner_handlers() {
+        for it in decls {
             let Some(token) = it.name() else { continue };
             let (name, range) = token_name(&token);
             let def = self.alloc_def(module, name.clone(), range, DefKind::Handler, Some(outer));
             let ctor = (it.field_list().is_some() || it.init().is_some())
                 .then(|| self.alloc_def(module, name.clone(), range, DefKind::Ctor, Some(def)));
-            self.collect_inner_handlers(module, def, &it);
+            self.collect_inner_handlers(module, def, it.inner_handlers());
             inner.push((def, ctor));
         }
         if !inner.is_empty() {
@@ -1544,7 +1556,7 @@ impl Resolver<'_> {
     }
 
     /// The entry of [`Program::alias_uses`] for `expr`, if there is one.
-    pub(crate) fn alias_use(&self, expr: ExprId) -> Option<Option<LocalId>> {
+    pub(crate) fn alias_use(&self, expr: ExprId) -> Option<LocalId> {
         self.program.alias_uses.get(expr).copied()
     }
 
@@ -1562,6 +1574,73 @@ impl Resolver<'_> {
 
     pub(crate) fn local(&self, local: LocalId) -> &LocalData {
         &self.program.locals[local]
+    }
+
+    /// Whether the type arguments `a` and `b` are the same types as written, name by name
+    /// (`[effect.use]`). A clause of a function type that is left out is the empty one, and the
+    /// order in a set does not matter.
+    pub(crate) fn same_types(&self, a: &[TypeId], b: &[TypeId]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(&a, &b)| self.same_type(a, b))
+    }
+
+    fn same_type(&self, a: TypeId, b: TypeId) -> bool {
+        let types = &self.program.types;
+        let is_unit = |ty: Option<TypeId>| ty.is_none_or(|t| types[t].kind == TypeKind::Unit);
+        let same_effects = |a: &[EffectRef], b: &[EffectRef]| {
+            let within = |a: &[EffectRef], b: &[EffectRef]| {
+                a.iter().all(|x| {
+                    b.iter()
+                        .any(|y| x.res == y.res && self.same_types(&x.args, &y.args))
+                })
+            };
+            within(a, b) && within(b, a)
+        };
+        let same_errors = |a: &[(Res, Span)], b: &[(Res, Span)]| {
+            let within = |a: &[(Res, Span)], b: &[(Res, Span)]| {
+                a.iter().all(|(x, _)| b.iter().any(|(y, _)| x == y))
+            };
+            within(a, b) && within(b, a)
+        };
+        fn errors(set: &Option<ErrorSet>) -> &[(Res, Span)] {
+            set.as_ref().map_or(&[], |s| &s.items)
+        }
+        fn effects(set: &Option<EffectSet>) -> &[EffectRef] {
+            set.as_ref().map_or(&[], |s| &s.items)
+        }
+        match (&types[a].kind, &types[b].kind) {
+            (TypeKind::Path { res: r, args: x }, TypeKind::Path { res: s, args: y }) => {
+                r == s && self.same_types(x, y)
+            }
+            (TypeKind::SelfType, TypeKind::SelfType) | (TypeKind::Unit, TypeKind::Unit) => true,
+            (TypeKind::Tuple(x), TypeKind::Tuple(y)) => self.same_types(x, y),
+            (
+                TypeKind::Fn {
+                    params: p,
+                    ret: r,
+                    fails: e,
+                    uses: u,
+                },
+                TypeKind::Fn {
+                    params: q,
+                    ret: s,
+                    fails: f,
+                    uses: v,
+                },
+            ) => {
+                let same_ret = match (r, s) {
+                    (Some(r), Some(s)) => self.same_type(*r, *s),
+                    _ => is_unit(*r) && is_unit(*s),
+                };
+                same_ret
+                    && self.same_types(p, q)
+                    && same_errors(errors(e), errors(f))
+                    && same_effects(effects(u), effects(v))
+            }
+            (TypeKind::Cap(x), TypeKind::Cap(y)) => same_effects(x, y),
+            (TypeKind::ErrorSet(x), TypeKind::ErrorSet(y)) => same_errors(&x.items, &y.items),
+            (TypeKind::EffectSet(x), TypeKind::EffectSet(y)) => same_effects(&x.items, &y.items),
+            _ => false,
+        }
     }
 
     pub(crate) fn alloc_expr(&mut self, expr: Expr) -> ExprId {
@@ -1595,7 +1674,7 @@ impl Resolver<'_> {
     }
 
     /// Records into [`Program::alias_uses`].
-    pub(crate) fn set_alias_use(&mut self, expr: ExprId, alias: Option<LocalId>) {
+    pub(crate) fn set_alias_use(&mut self, expr: ExprId, alias: LocalId) {
         self.program.alias_uses.insert(expr, alias);
     }
 
@@ -1612,6 +1691,11 @@ impl Resolver<'_> {
     /// Records into [`Program::instead_pats`].
     pub(crate) fn set_instead_pat(&mut self, pat: PatId) {
         self.program.instead_pats.insert(pat, ());
+    }
+
+    /// Records into [`Program::scoped_withs`].
+    pub(crate) fn set_scoped_with(&mut self, with: ExprId, stmt: TextRange) {
+        self.program.scoped_withs.insert(with, stmt);
     }
 
     /// Records into [`Program::non_patterns`].

@@ -5,13 +5,12 @@
 //! `pretty` (Wadler-style).
 //!
 //! Files with syntax errors are not formatted: the contents of an ERROR node do not follow the
-//! grammar, so reprinting them could break the file. The old effect clause (E1404) and the old
-//! form of an anonymous function (E1405) are not syntax errors here: the parser reads the old
-//! clause into the tree of a uses clause, which the printer writes in its canonical form, and the
-//! old anonymous function is printed in the new form (`[fmt.io]`, `[fmt.signature]`,
-//! `[fmt.closure]`). A guard written after `if` (W1401) is a warning, kept apart from the errors
-//! by the parser, and is printed with `where` (`[fmt.block]`). An external function written with
-//! `uses {}` (W5001) is printed as a `pure fn` (`[fmt.signature]`).
+//! grammar, so reprinting them could break the file. The old effect clause (E1404), the old form
+//! of an anonymous function (E1405) and a guard written after `if` (E1406) are not syntax errors
+//! here: the parser reads the old clause into the tree of a uses clause, which the printer writes
+//! in its canonical form, the old anonymous function is printed in the new form, and the guard is
+//! printed with `where` (`[fmt.io]`, `[fmt.signature]`, `[fmt.closure]`, `[fmt.block]`). An
+//! external function written with `uses {}` (W5001) is printed as a `pure fn` (`[fmt.signature]`).
 
 mod comments;
 mod printer;
@@ -97,38 +96,40 @@ fn format_source(src: &str, width: usize, markup: bool) -> Result<String, Format
 /// Parses `src`, with the syntax errors that the formatter does not rewrite.
 ///
 /// The output depends only on the input (`[fmt]`), so the formatter is not told whether the
-/// feature `ensure` is enabled (`[intro.experimental]`). `ensure` and `instead` are reserved words
-/// with it and names without it (`[kw.future]`): the reading without errors is taken, and when
-/// both have errors, the one with fewer, whose errors are those of what was meant. A source with
-/// an ensure statement, which is E1109 as a whole without the feature, is meant to be read with
-/// it.
+/// features `ensure`, `dyn-handler` and `scoped-with` are enabled (`[intro.experimental]`). It reads
+/// every file with `ensure`: `ensure` and `instead` are reserved words without it as well (`[kw.future]`), so a file
+/// that has no syntax error without the feature has neither word, and has the same tree either way.
+/// It reads every file with `scoped-with` for the same reason: a `scoped with` is a syntax error
+/// without it.
+/// `provide` is a reserved word with `dyn-handler` and a name without it (`[kw.reserved]`): the
+/// reading without errors is taken, and when both have errors, the one with the fewest, whose errors
+/// are those of what was meant. A source with a `dyn handler`, which is E1109 without the feature, is
+/// meant to be read with it.
 fn read(src: &str, markup: bool) -> (Parse, Vec<Diagnostic>) {
-    let read_with = |features| {
+    let read_with = |dyn_handler| {
+        let features = SyntaxFeatures {
+            ensure: true,
+            dyn_handler,
+            scoped_with: true,
+            markup,
+        };
         let parse = emela_syntax::parse_with(src, features);
-        let errors: Vec<Diagnostic> = parse
-            .diagnostics()
-            .iter()
+        let errors: Vec<Diagnostic> = (parse.diagnostics().iter())
             .filter(|d| !is_rewritten(d))
             .cloned()
             .collect();
         (parse, errors)
     };
-    let with_ensure = read_with(SyntaxFeatures {
-        ensure: true,
-        markup,
-    });
-    if with_ensure.1.is_empty() {
-        return with_ensure;
+    let with = read_with(true);
+    if with.1.is_empty() {
+        return with;
     }
-    let without = read_with(SyntaxFeatures {
-        ensure: false,
-        markup,
-    });
-    let writes_ensure = (without.1.iter()).any(|d| d.code == DiagnosticCode::DisabledEnsure);
-    if !writes_ensure && without.1.len() < with_ensure.1.len() {
+    let without = read_with(false);
+    let writes_disabled = (without.1.iter()).any(|d| d.code == DiagnosticCode::DisabledDynHandler);
+    if !writes_disabled && without.1.len() < with.1.len() {
         without
     } else {
-        with_ensure
+        with
     }
 }
 
@@ -186,7 +187,7 @@ fn finish(rendered: &str, markup: bool) -> String {
 fn is_rewritten(diagnostic: &Diagnostic) -> bool {
     matches!(
         diagnostic.code,
-        DiagnosticCode::OldUseClause | DiagnosticCode::OldLambda
+        DiagnosticCode::OldUseClause | DiagnosticCode::OldLambda | DiagnosticCode::GuardAfterIf
     )
 }
 
@@ -341,7 +342,7 @@ fn single_node_tokens(node: &SyntaxNode, out: &mut Vec<(SyntaxKind, String)>) {
             }
         }
         SyntaxKind::LAMBDA_EXPR => lambda_tokens(node, out),
-        SyntaxKind::WITH_EXPR => with_tokens(node, out),
+        SyntaxKind::WITH_EXPR | SyntaxKind::SCOPED_WITH => with_tokens(node, out),
         SyntaxKind::FN_DECL => fn_tokens(node, out),
         SyntaxKind::MARKUP_TEXT_RUN => markup_text_tokens(node, out),
         _ => meaningful_tokens(node, out),
@@ -384,8 +385,8 @@ fn markup_text_tokens(node: &SyntaxNode, out: &mut Vec<(SyntaxKind, String)>) {
     }
 }
 
-/// The tokens of a with without the parentheses around its item list and without a comma after
-/// its last item (see [`normalized_tokens`]).
+/// The tokens of a with or a `scoped with` without the parentheses around its item list and without
+/// a comma after its last item (see [`normalized_tokens`]).
 fn with_tokens(node: &SyntaxNode, out: &mut Vec<(SyntaxKind, String)>) {
     use SyntaxKind::*;
     let children: Vec<_> = node
@@ -397,7 +398,7 @@ fn with_tokens(node: &SyntaxNode, out: &mut Vec<(SyntaxKind, String)>) {
         match child {
             rowan::NodeOrToken::Token(t) if matches!(t.kind(), L_PAREN | R_PAREN) => {}
             rowan::NodeOrToken::Token(t)
-                if t.kind() == COMMA && matches!(next, Some(R_PAREN | BLOCK_EXPR)) => {}
+                if t.kind() == COMMA && matches!(next, None | Some(R_PAREN | BLOCK_EXPR)) => {}
             rowan::NodeOrToken::Token(t) => push_token(t, out),
             rowan::NodeOrToken::Node(n) => single_node_tokens(n, out),
         }

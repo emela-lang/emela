@@ -273,7 +273,8 @@ error Empty
 
 fn work(k: Int) -> Int fails Empty uses { Pool } {
   if k == 0 { fail Empty }
-  (use Pool).get() + k
+  pool <- Pool
+  pool.get() + k
 }
 
 fn main() {
@@ -300,9 +301,10 @@ handler Strict: Pool {
 }
 
 fn pick(xs: List[Int]) -> Int uses { Pool } {
+  pool <- Pool
   xs match {
     [] -> panic(\"empty\")
-    [x, ..] -> x / (use Pool).get()
+    [x, ..] -> x / pool.get()
   }
 }
 
@@ -409,7 +411,7 @@ handler Prefixed(prefix: String): Log {
 }
 
 fn report(x: Int) -> Int uses { Log } {
-  log = use Log
+  log <- Log
   log.info(\"x\")
   x + log.count()
 }
@@ -441,17 +443,22 @@ handler InstantClock: Clock {
 
 handler Napper: Clock {
   init { Self }
-  release { (use Clock).sleep(0) }
+  release {
+    clock <- Clock
+    clock.sleep(0)
+  }
   fn sleep(ms) { ms }
 }
 
 fn nap(ms: Int, label: String) -> Int uses { Clock, Io } {
   with Napper() { dbg(label) }
-  (use Clock).sleep(ms) + 1
+  clock <- Clock
+  clock.sleep(ms) + 1
 }
 
 fn count(i: Int, acc: Int) -> Int uses { Clock } {
-  if i == 0 { acc } else { count(i - 1, acc + (use Clock).sleep(i)) }
+  clock <- Clock
+  if i == 0 { acc } else { count(i - 1, acc + clock.sleep(i)) }
 }
 
 fn twice(f: fn() -> Int uses { Clock, Io }) -> Int uses { Clock, Io } {
@@ -568,8 +575,9 @@ handler InstantClock: Clock {
 }
 
 fn nap(ms: Int, label: String) -> String uses { Clock } {
-  n = (use Clock).sleep(ms)
-  m = (use Clock).sleep(ms)
+  clock <- Clock
+  n = clock.sleep(ms)
+  m = clock.sleep(ms)
   \"#{label} #{ms} #{n} #{m}\"
 }
 

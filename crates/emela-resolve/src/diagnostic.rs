@@ -12,10 +12,16 @@ use crate::naming::NameError;
 
 /// A path as the compiler and tools show it: a relative path (a file in the project, relative to
 /// the project directory) has its components separated by `/` on every OS, so the output of a
-/// project is the same on Windows (#812). An absolute path keeps the separators of the OS.
+/// project is the same on Windows (#812). An absolute path is written with `/` as the separator
+/// too, and without the `\\?\` prefix that `std::fs::canonicalize` adds on Windows
+/// (`[module.name]`, #1612).
 pub fn shown_path(path: &Path) -> String {
     if path.is_absolute() || path.has_root() {
-        return path.display().to_string();
+        let shown = path.display().to_string();
+        #[cfg(windows)]
+        return windows_shown(&shown);
+        #[cfg(not(windows))]
+        return shown;
     }
     let mut shown = String::new();
     for component in path.components() {
@@ -25,6 +31,19 @@ pub fn shown_path(path: &Path) -> String {
         shown.push_str(&component.as_os_str().to_string_lossy());
     }
     shown
+}
+
+/// A Windows absolute path as shown in a diagnostic: the verbatim prefix `\\?\` that
+/// canonicalization adds is dropped (`\\?\UNC\server\share` becomes `//server/share`), and
+/// every separator becomes `/`.
+#[cfg(any(windows, test))]
+fn windows_shown(shown: &str) -> String {
+    let shown = shown
+        .strip_prefix(r"\\?\UNC\")
+        .map(|rest| format!(r"\\{rest}"))
+        .or_else(|| shown.strip_prefix(r"\\?\").map(str::to_owned))
+        .unwrap_or_else(|| shown.to_owned());
+    shown.replace('\\', "/")
 }
 
 /// `range` is the range within `file`, when known.
@@ -59,6 +78,9 @@ pub enum NotTail {
     Rejoin { named: bool },
     /// The body of a `with`, whether or not its handlers have a release.
     WithBody,
+    /// The call itself takes the effect alias of this name as an argument, which puts it in the
+    /// body of a `with` (`[effect.use]`). The construct is the argument.
+    AliasArgument(SmolStr),
     /// The body of an anonymous function.
     Lambda,
     /// The body of a local fn.
@@ -182,45 +204,62 @@ pub enum DiagnosticKind {
     Ambiguous { name: SmolStr },
     /// `self` or `Self` where it cannot be used (E2108).
     SelfOutside { self_type: bool },
+    /// `provide` outside a provide position of a `dyn handler` (E4018, `[effect.dyn-handler]`).
+    MisplacedProvide,
+    /// A `release` after the first of a `provide` (E4020, `[effect.dyn-handler]`).
+    SecondRelease,
+    /// The name of a `dyn handler` as an expression (E4106, `[effect.dyn-handler]`).
+    DynHandlerValue { handler: SmolStr },
     /// `Self` as an expression outside a handler (E2108, `[grammar.expr]`). Inside a handler it
     /// names the handler's constructor, and outside its init that is E4005.
     SelfValueOutside,
-    /// `use E` written as an expression, which is deprecated (W4401, `[effect.use]`). `rewrite`
-    /// is what replaces it.
-    DeprecatedUse {
+    /// `Self` as an expression in a handler that has no init (E4005, `[effect.handler]`). `setup`
+    /// is whether it is in the setup of a `dyn handler`, where `provide` makes the value. `parens`
+    /// is whether an item of `with` that opens the handler has parentheses. `member` is whether it
+    /// implements a member, and `owner` the effect that declares that member, if it is known here.
+    /// In a handler with an init, type inference reports it.
+    SelfOutsideInit {
+        handler: SmolStr,
+        setup: bool,
+        parens: bool,
+        member: bool,
+        owner: Option<SmolStr>,
+    },
+    /// `use E` written as an expression (E4410, `[effect.use]`). `rewrite` is what replaces it.
+    UseExpression {
         effect: SmolStr,
-        rewrite: DeprecatedRewrite,
+        rewrite: UseRewrite,
     },
     /// A name of the bundled std that was renamed, used by its old name (E2115).
     Renamed { old: SmolStr, new: SmolStr },
-    /// An effect alias written other than as the receiver of `x.op(...)` or `x.op` (E4404,
-    /// `[effect.use]`). `effect` is the effect it names, with its type arguments as written.
+    /// An effect alias written other than as the receiver of `x.op(...)` or `x.op` or as an
+    /// argument of a call (E4404, `[effect.use]`). `effect` is the effect it names, with its type
+    /// arguments as written.
     EffectAliasAsValue { name: SmolStr, effect: SmolStr },
     /// A handler member opened through an effect alias (`fs.Temporary()`, E4404,
-    /// `[effect.use]`).
+    /// `[effect.use]`). `effect` is the name of the effect, and `written` the effect with its type
+    /// arguments as written. `bind_in` is set where the effect cannot be used by name
+    /// unless a `with` provides it there, which type inference finds
+    /// ([`Diagnostic::open_by_name`]).
     MemberThroughEffectAlias {
         alias: SmolStr,
         effect: SmolStr,
+        written: SmolStr,
         member: SmolStr,
+        bind_in: Option<BindIn>,
     },
     /// `Self` as the target of a record update `Self(f: e, ..r)` (E2111, `[grammar.expr]`).
     SelfUpdate,
     /// The name of a handler written for its value inside its own init, as a constructor or a
-    /// record update (`[effect.handler]`): W4001 when `deprecated`, E4014 for an inner handler.
-    /// `update` is the `Self(...)` that a record update is rewritten to, with every field.
+    /// record update (E4014, `[effect.handler]`). `update` is the `Self(...)` that a
+    /// record update is rewritten to, with every field.
     HandlerNameAsValue {
         handler: SmolStr,
-        deprecated: bool,
         update: Option<String>,
     },
-    /// A constructor pattern that names a handler (`[effect.handler]`): W4002 when
-    /// `deprecated`, E4015 for an inner handler or a handler without a constructor. `field` is
-    /// the field the help reads with `.`.
-    HandlerNamePattern {
-        handler: SmolStr,
-        deprecated: bool,
-        field: SmolStr,
-    },
+    /// A constructor pattern that names a handler (E4015, `[effect.handler]`). `field` is the
+    /// field the help reads with `.`.
+    HandlerNamePattern { handler: SmolStr, field: SmolStr },
     /// An effect name in a type position (E2110, spec 8.2). The type of a capability of the effect
     /// is written `use E`, which the help suggests.
     /// `capability` is what to write after `use`: the effect, or the underlying effect of a
@@ -334,13 +373,16 @@ pub enum EffectItemHelp {
     Host,
 }
 
-/// What replaces a deprecated `use E` ([`DiagnosticKind::DeprecatedUse`]).
+/// What replaces a `use E` written as an expression ([`DiagnosticKind::UseExpression`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DeprecatedRewrite {
-    /// `(use E).op(...)`: `alias <- E` before the statement, and `alias.op(...)` in place.
+pub enum UseRewrite {
+    /// `(use E).op(...)` and `use E.op(...)`: `alias <- E` before the statement, and
+    /// `alias.op(...)` in place.
     InPlace { alias: SmolStr, op: SmolStr },
     /// `x = use E`, where x is only a receiver: `x <- E`.
     Binding { alias: SmolStr },
+    /// `f(use E)`: `x <- E` before the call, and `f(x)`.
+    Argument,
     /// Anywhere else, `name <- E` for its operations, or `with name = E { ... }` for the value
     /// (`[effect.with]`). `name` is the variable bound to `use E`, or `x`.
     Named { name: SmolStr },
@@ -351,17 +393,7 @@ impl DiagnosticKind {
     pub fn is_warning(&self) -> bool {
         matches!(
             self,
-            DiagnosticKind::ShadowedByTypeParam { .. }
-                | DiagnosticKind::ShadowsPrelude { .. }
-                | DiagnosticKind::DeprecatedUse { .. }
-                | DiagnosticKind::HandlerNameAsValue {
-                    deprecated: true,
-                    ..
-                }
-                | DiagnosticKind::HandlerNamePattern {
-                    deprecated: true,
-                    ..
-                }
+            DiagnosticKind::ShadowedByTypeParam { .. } | DiagnosticKind::ShadowsPrelude { .. }
         )
     }
 }
@@ -499,33 +531,34 @@ impl fmt::Display for DiagnosticKind {
             DiagnosticKind::SelfOutside { self_type: true } => {
                 f.write_str("`Self` can only be used in traits and impls")
             }
+            DiagnosticKind::MisplacedProvide => f.write_str(MISPLACED_PROVIDE),
+            DiagnosticKind::DynHandlerValue { handler } => {
+                write!(f, "`dyn handler` `{handler}` can only be opened in `with`")
+            }
+            DiagnosticKind::SecondRelease => f.write_str(SECOND_RELEASE),
             DiagnosticKind::SelfValueOutside => {
                 f.write_str("`Self` can only be used as a value in the `init` of a handler")
             }
+            DiagnosticKind::SelfOutsideInit { handler, .. } => {
+                write!(
+                    f,
+                    "handler `{handler}` can only be constructed in its own `init`"
+                )
+            }
             DiagnosticKind::SelfUpdate => f.write_str("cannot update `Self` with `..`"),
-            DiagnosticKind::HandlerNameAsValue {
-                handler,
-                deprecated: true,
-                ..
-            } => write!(f, "constructing `{handler}` by its name is deprecated"),
             DiagnosticKind::HandlerNameAsValue { handler, .. } => {
                 write!(f, "the value of `{handler}` is made with `Self`")
             }
-            DiagnosticKind::HandlerNamePattern {
-                handler,
-                deprecated: true,
-                ..
-            } => write!(f, "matching `{handler}` by its name is deprecated"),
             DiagnosticKind::HandlerNamePattern { handler, .. } => {
                 write!(f, "handler `{handler}` cannot be matched by its name")
             }
-            DiagnosticKind::DeprecatedUse { effect, .. } => {
-                write!(f, "`use {effect}` as an expression is deprecated")
+            DiagnosticKind::UseExpression { effect, .. } => {
+                write!(f, "`use {effect}` cannot be written as an expression")
             }
             DiagnosticKind::Renamed { old, new } => write!(f, "`{old}` was renamed `{new}`"),
             DiagnosticKind::EffectAliasAsValue { name, .. } => write!(
                 f,
-                "`{name}` is an effect alias, not a value: only `{name}.op(...)` and `{name}.op` can be written"
+                "`{name}` is an effect alias, not a value: only `{name}.op(...)`, `{name}.op` and an argument `f({name})` can be written"
             ),
             DiagnosticKind::MemberThroughEffectAlias { alias, member, .. } => write!(
                 f,
@@ -584,6 +617,32 @@ impl fmt::Display for DiagnosticKind {
     }
 }
 
+impl Diagnostic {
+    /// For E4404 of a handler member ([`DiagnosticKind::MemberThroughEffectAlias`]) where a `with`
+    /// provides the effect by name: the help opens the member through the effect.
+    pub fn open_by_name(&mut self) {
+        if let DiagnosticKind::MemberThroughEffectAlias { bind_in, .. } = &mut self.kind {
+            *bind_in = None;
+        }
+    }
+}
+
+/// The top-level handler that binds an effect before its `provide`, for code that cannot use the
+/// effect by name (`[effect.dyn-handler]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindIn {
+    pub handler: SmolStr,
+    /// Whether it is a `dyn handler`. A `handler` has no `provide`, and has to become one first.
+    pub is_dyn: bool,
+}
+
+/// The message of [`DiagnosticKind::MisplacedProvide`].
+pub const MISPLACED_PROVIDE: &str =
+    "`provide` cannot be written here: it must be in a provide position of a `dyn handler`";
+
+/// The message of [`DiagnosticKind::SecondRelease`].
+pub const SECOND_RELEASE: &str = "`release` is written more than once in `provide`";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -606,10 +665,22 @@ mod tests {
             shown_path(Path::new(r"src\http\client.emel")),
             "src/http/client.emel"
         );
-        // An absolute path is outside the project and keeps the separators of the OS.
+        // An absolute path outside the project is also written with `/` (`[module.name]`).
+        assert_eq!(shown_path(Path::new(r"C:\p\src\a.emel")), "C:/p/src/a.emel");
         assert_eq!(
-            shown_path(Path::new(r"C:\p\src\a.emel")),
-            r"C:\p\src\a.emel"
+            shown_path(Path::new(r"\\?\C:\p\src\a.emel")),
+            "C:/p/src/a.emel"
         );
+    }
+
+    #[test]
+    fn windows_shown_strips_the_verbatim_prefix() {
+        assert_eq!(windows_shown(r"C:\p\src\a.emel"), "C:/p/src/a.emel");
+        assert_eq!(windows_shown(r"\\?\C:\p\src\a.emel"), "C:/p/src/a.emel");
+        assert_eq!(
+            windows_shown(r"\\?\UNC\server\share\a.emel"),
+            "//server/share/a.emel"
+        );
+        assert_eq!(windows_shown(r"\src\a.emel"), "/src/a.emel");
     }
 }

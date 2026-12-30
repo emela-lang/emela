@@ -1,9 +1,9 @@
 ---
 source: crates/emela-syntax/tests/parser.rs
-expression: "parse.debug_dump()\ntest parser::ok_snapshots ... FAILED\n\nfailures:\n\nfailures:\n    parser::ok_snapshots\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 20 filtered out; finished in 0.57s\n\n  stderr ───\nsnapshot assertion from glob for 'ok_snapshots@delegation_by.emel' failed in line 22\n\n"
+expression: parse.debug_dump()
 input_file: crates/emela-syntax/test_data/parser/ok/delegation_by.emel
 ---
-ROOT@0..511
+ROOT@0..534
   COMMENT@0..97 "# `fn name by e` in an impl, a handler and an inner handler (`[trait.impl]`, `[effect.handler]`)."
   NEWLINE@97..98 "\n"
   IMPL_DECL@98..152
@@ -135,7 +135,7 @@ ROOT@0..511
       R_BRACE@285..286 "}"
   NEWLINE@286..287 "\n"
   NEWLINE@287..288 "\n"
-  HANDLER_DECL@288..510
+  HANDLER_DECL@288..533
     HANDLER_KW@288..295 "handler"
     WHITESPACE@295..296 " "
     TYPE_NAME@296..303 "Logging"
@@ -157,7 +157,7 @@ ROOT@0..511
       PATH@323..328
         TYPE_NAME@323..328 "Files"
     WHITESPACE@328..329 " "
-    ITEM_LIST@329..510
+    ITEM_LIST@329..533
       L_BRACE@329..330 "{"
       NEWLINE@330..331 "\n"
       WHITESPACE@331..333 "  "
@@ -193,94 +193,104 @@ ROOT@0..511
       NEWLINE@372..373 "\n"
       NEWLINE@373..374 "\n"
       WHITESPACE@374..376 "  "
-      FN_DECL@376..403
+      FN_DECL@376..426
         FN_KW@376..378 "fn"
         WHITESPACE@378..379 " "
         LOWER_NAME@379..383 "read"
         WHITESPACE@383..384 " "
-        DELEGATION@384..403
+        DELEGATION@384..426
           LOWER_NAME@384..386 "by"
           WHITESPACE@386..387 " "
-          FIELD_EXPR@387..403
-            PAREN_EXPR@387..398
-              L_PAREN@387..388 "("
-              USE_EXPR@388..397
-                USE_KW@388..391 "use"
-                WHITESPACE@391..392 " "
-                PATH@392..397
-                  TYPE_NAME@392..397 "Files"
-              R_PAREN@397..398 ")"
-            DOT@398..399 "."
-            LOWER_NAME@399..403 "read"
-      NEWLINE@403..404 "\n"
-      NEWLINE@404..405 "\n"
-      WHITESPACE@405..407 "  "
-      HANDLER_DECL@407..508
-        HANDLER_KW@407..414 "handler"
-        WHITESPACE@414..415 " "
-        TYPE_NAME@415..419 "Open"
-        FIELD_LIST@419..435
-          L_PAREN@419..420 "("
-          FIELD@420..434
-            LOWER_NAME@420..424 "file"
-            COLON@424..425 ":"
-            WHITESPACE@425..426 " "
-            CAP_TYPE@426..434
-              USE_KW@426..429 "use"
-              WHITESPACE@429..430 " "
-              PATH@430..434
-                TYPE_NAME@430..434 "File"
-          R_PAREN@434..435 ")"
-        COLON@435..436 ":"
-        WHITESPACE@436..437 " "
-        HANDLER_EFFECT@437..441
-          PATH@437..441
-            TYPE_NAME@437..441 "File"
-        WHITESPACE@441..442 " "
-        ITEM_LIST@442..508
-          L_BRACE@442..443 "{"
-          NEWLINE@443..444 "\n"
-          WHITESPACE@444..448 "    "
-          FN_DECL@448..480
-            FN_KW@448..450 "fn"
-            WHITESPACE@450..451 " "
-            LOWER_NAME@451..455 "next"
-            WHITESPACE@455..456 " "
-            DELEGATION@456..480
-              LOWER_NAME@456..458 "by"
-              WHITESPACE@458..459 " "
-              FIELD_EXPR@459..480
-                FIELD_EXPR@459..468
-                  NAME_REF@459..463
-                    SELF_KW@459..463 "self"
-                  DOT@463..464 "."
-                  LOWER_NAME@464..468 "file"
-                NEWLINE_CONT@468..469 "\n"
-                WHITESPACE@469..475 "      "
-                DOT@475..476 "."
-                LOWER_NAME@476..480 "next"
-          NEWLINE@480..481 "\n"
-          WHITESPACE@481..485 "    "
-          FN_DECL@485..504
-            FN_KW@485..487 "fn"
-            WHITESPACE@487..488 " "
-            LOWER_NAME@488..493 "close"
-            PARAM_LIST@493..497
-              L_PAREN@493..494 "("
-              PARAM@494..496
-                LOWER_NAME@494..496 "by"
-              R_PAREN@496..497 ")"
-            WHITESPACE@497..498 " "
-            BLOCK_EXPR@498..504
-              L_BRACE@498..499 "{"
-              WHITESPACE@499..500 " "
-              NAME_REF@500..502
-                LOWER_NAME@500..502 "by"
-              WHITESPACE@502..503 " "
-              R_BRACE@503..504 "}"
-          NEWLINE@504..505 "\n"
-          WHITESPACE@505..507 "  "
-          R_BRACE@507..508 "}"
-      NEWLINE@508..509 "\n"
-      R_BRACE@509..510 "}"
-  NEWLINE@510..511 "\n"
+          BLOCK_EXPR@387..426
+            L_BRACE@387..388 "{"
+            NEWLINE@388..389 "\n"
+            WHITESPACE@389..393 "    "
+            EFFECT_ALIAS@393..407
+              LOWER_NAME@393..398 "files"
+              WHITESPACE@398..399 " "
+              LEFT_ARROW@399..401 "<-"
+              WHITESPACE@401..402 " "
+              PATH@402..407
+                TYPE_NAME@402..407 "Files"
+            NEWLINE@407..408 "\n"
+            WHITESPACE@408..412 "    "
+            FIELD_EXPR@412..422
+              NAME_REF@412..417
+                LOWER_NAME@412..417 "files"
+              DOT@417..418 "."
+              LOWER_NAME@418..422 "read"
+            NEWLINE@422..423 "\n"
+            WHITESPACE@423..425 "  "
+            R_BRACE@425..426 "}"
+      NEWLINE@426..427 "\n"
+      NEWLINE@427..428 "\n"
+      WHITESPACE@428..430 "  "
+      HANDLER_DECL@430..531
+        HANDLER_KW@430..437 "handler"
+        WHITESPACE@437..438 " "
+        TYPE_NAME@438..442 "Open"
+        FIELD_LIST@442..458
+          L_PAREN@442..443 "("
+          FIELD@443..457
+            LOWER_NAME@443..447 "file"
+            COLON@447..448 ":"
+            WHITESPACE@448..449 " "
+            CAP_TYPE@449..457
+              USE_KW@449..452 "use"
+              WHITESPACE@452..453 " "
+              PATH@453..457
+                TYPE_NAME@453..457 "File"
+          R_PAREN@457..458 ")"
+        COLON@458..459 ":"
+        WHITESPACE@459..460 " "
+        HANDLER_EFFECT@460..464
+          PATH@460..464
+            TYPE_NAME@460..464 "File"
+        WHITESPACE@464..465 " "
+        ITEM_LIST@465..531
+          L_BRACE@465..466 "{"
+          NEWLINE@466..467 "\n"
+          WHITESPACE@467..471 "    "
+          FN_DECL@471..503
+            FN_KW@471..473 "fn"
+            WHITESPACE@473..474 " "
+            LOWER_NAME@474..478 "next"
+            WHITESPACE@478..479 " "
+            DELEGATION@479..503
+              LOWER_NAME@479..481 "by"
+              WHITESPACE@481..482 " "
+              FIELD_EXPR@482..503
+                FIELD_EXPR@482..491
+                  NAME_REF@482..486
+                    SELF_KW@482..486 "self"
+                  DOT@486..487 "."
+                  LOWER_NAME@487..491 "file"
+                NEWLINE_CONT@491..492 "\n"
+                WHITESPACE@492..498 "      "
+                DOT@498..499 "."
+                LOWER_NAME@499..503 "next"
+          NEWLINE@503..504 "\n"
+          WHITESPACE@504..508 "    "
+          FN_DECL@508..527
+            FN_KW@508..510 "fn"
+            WHITESPACE@510..511 " "
+            LOWER_NAME@511..516 "close"
+            PARAM_LIST@516..520
+              L_PAREN@516..517 "("
+              PARAM@517..519
+                LOWER_NAME@517..519 "by"
+              R_PAREN@519..520 ")"
+            WHITESPACE@520..521 " "
+            BLOCK_EXPR@521..527
+              L_BRACE@521..522 "{"
+              WHITESPACE@522..523 " "
+              NAME_REF@523..525
+                LOWER_NAME@523..525 "by"
+              WHITESPACE@525..526 " "
+              R_BRACE@526..527 "}"
+          NEWLINE@527..528 "\n"
+          WHITESPACE@528..530 "  "
+          R_BRACE@530..531 "}"
+      NEWLINE@531..532 "\n"
+      R_BRACE@532..533 "}"
+  NEWLINE@533..534 "\n"

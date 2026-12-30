@@ -149,7 +149,8 @@ handler Hi: Greet {
 }
 
 fn greet(name: String) -> String uses { Greet } {
-  (use Greet).hello(name)
+  greet2 <- Greet
+  greet2.hello(name)
 }
 
 fn main() {
@@ -393,7 +394,7 @@ fn bump(lines: List[String]) -> List[String] {
 
 fn main() {
   (_, final) = State.run([], || {
-    st = use State[List[String]]
+    st <- State[List[String]]
     st.update(bump)
     st.update(bump)
   })
@@ -420,13 +421,16 @@ effect Counter {
 }
 
 handler CounterHandler: Counter {
-  fn add() { (use State[List[String]]).update(|lines| List.append(lines, ["a"])) }
+  fn add() {
+    state <- State[List[String]]
+    state.update(|lines| List.append(lines, ["a"]))
+  }
 }
 
 fn main() {
   (_, final) = State.run([], || {
     with CounterHandler {
-      c = use Counter
+      c <- Counter
       c.add()
       c.add()
     }
@@ -449,7 +453,7 @@ import Std.State.{State}
 
 fn main() {
   (_, final) = State.run("a", || {
-    st = use State[String]
+    st <- State[String]
     st.update(|s| String.append(s, "b"))
     st.update(|s| String.append(s, "c"))
   })
@@ -672,7 +676,8 @@ handler Inner: Pool {
 }
 
 fn work(xs: List[Int]) -> Int {
-  zero = (use Pool).get()
+  pool <- Pool
+  zero = pool.get()
   total = List.fold(xs, 0, |a, x| a + x)
   dbg("total #{total}")
   total / zero
@@ -681,7 +686,8 @@ fn work(xs: List[Int]) -> Int {
 fn main() {
   with Outer() {
     with Inner() {
-      dbg("inner #{(use Pool).get()}")
+      pool <- Pool
+      dbg("inner #{pool.get()}")
     }
     work([1, 2, 3])
   }
@@ -994,7 +1000,7 @@ fn or_suspending(a: Array[Int], i: Int) -> Int uses { Async } {
 
 fn or_effectful(a: Array[Int], i: Int) -> Int {
   (value, updates) = State.run(0, || {
-    st = use State[Int]
+    st <- State[Int]
     st.update(|n| n + 1)
     Array.get(a, i) |> Option.or(st.get())
   })
@@ -1196,19 +1202,21 @@ fn main() -> () uses { Async, Io } {
     List.fold(List.range(0, 3), 0, |acc, x| tasks.start(|| acc + x).join())
   })
   (value, updates) = State.run(0, || {
-    st = use State[Int]
-    List.fold(List.range(0, 3), 0, |acc, x| {
-      st.update(|n| n + 1)
-      acc + x
-    })
+    with st = State[Int] {
+      List.fold(List.range(0, 3), 0, |acc, x| {
+        st.update(|n| n + 1)
+        acc + x
+      })
+    }
   })
   dbg((value, updates))
   (mapped, map_updates) = State.run(0, || {
-    st = use State[Int]
-    List.map(List.range(0, 3), |x| {
-      st.update(|n| n + 1)
-      x * 2
-    })
+    with st = State[Int] {
+      List.map(List.range(0, 3), |x| {
+        st.update(|n| n + 1)
+        x * 2
+      })
+    }
   })
   dbg((mapped, map_updates))
   dbg(List.map(List.range(0, 3), |x| Int.to_string(x)))

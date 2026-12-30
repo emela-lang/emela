@@ -1,0 +1,56 @@
+# The words of [kw.future] are not names in any position: E1101 where a name is expected, and
+# E1102 where an expression, a type or a pattern is.
+import Lib.{null}
+
+type Box(nil: Int)
+
+fn continue(count: Int) -> Int {
+  count
+}
+
+fn parameter(finally: Int) -> Int {
+  1
+}
+
+fn binding() -> Int {
+  null = 1
+  2
+}
+
+fn local() -> Int {
+  fn nil(x: Int) -> Int {
+    x
+  }
+  1
+}
+
+fn closure() -> Int {
+  f = |typeof| 1
+  2
+}
+
+fn use_as_a_value() -> Int {
+  x = null
+  y = 1 + nil
+  x
+}
+
+fn select(b: Box) -> Int {
+  b.nil
+}
+
+fn label() -> Box {
+  Box(nil: 1)
+}
+
+fn arm(x: Option[Int]) -> Int {
+  x match {
+    Some(typeof) -> 1
+    None -> 2
+  }
+}
+
+fn statement() -> Int {
+  continue
+  1
+}
