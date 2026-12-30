@@ -1306,6 +1306,29 @@ fn main() {
     client.shutdown();
 }
 
+/// After an effect and a module of one name, `with` offers the handler members of the effect and the
+/// handlers of the module (`[lsp.completion]`).
+#[test]
+fn members_of_an_effect_and_a_module_of_one_name() {
+    let src = "import Store\n\neffect Reader {\n  fn read() -> Int\n}\n\neffect Store {\n  handler Open(n: Int): Reader\n}\n\nfn main() {\n  with Store.Live { () }\n}\n";
+    let store = "pub effect Quiet {\n  fn hush() -> ()\n}\n\npub handler Live: Quiet {\n  fn hush() { () }\n}\n";
+    let main = "/app/src/main.emel";
+    let files = [
+        ("/app/Pome.toml", ""),
+        ("/app/src/store.emel", store),
+        (main, src),
+    ];
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    client.open(main, 1, src);
+    client.change(main, 2, &src.replace("Store.Live", "Store."));
+    let column = "  with Store.".len() as u32;
+    let items = client.complete(main, 11, column).unwrap();
+    let labels = super::labels(&items);
+    for name in ["Open", "Live"] {
+        assert!(labels.contains(&name), "{name}: {labels:?}");
+    }
+}
+
 /// Experimental `dyn-handler` (`[lsp.hover]`, `[lsp.symbol]`, `[lsp.completion]`): the name of a
 /// `dyn handler` shows its parameters, effects and E, written or inferred, the outline has what
 /// its `provide` implements, and the members are offered where an item can open one.

@@ -197,13 +197,16 @@ fn declared_op(hir: &Program, handler: &HandlerItem, name: &str) -> Option<DefId
 fn item_list(root: &SyntaxNode, range: TextRange) -> Option<SyntaxNode> {
     root.descendants()
         .find(|n| {
-            let name = match n.kind() {
-                SyntaxKind::HANDLER_DECL => SyntaxKind::TYPE_NAME,
-                SyntaxKind::PROVIDE_EXPR => SyntaxKind::PROVIDE_KW,
-                _ => return false,
+            // The tree is read without the features of the module, where `provide` is a name.
+            let is_name = |kind| match n.kind() {
+                SyntaxKind::HANDLER_DECL => kind == SyntaxKind::TYPE_NAME,
+                SyntaxKind::PROVIDE_EXPR => {
+                    matches!(kind, SyntaxKind::PROVIDE_KW | SyntaxKind::LOWER_NAME)
+                }
+                _ => false,
             };
             n.children_with_tokens()
-                .any(|e| e.kind() == name && e.text_range() == range)
+                .any(|e| is_name(e.kind()) && e.text_range() == range)
         })?
         .children()
         .find(|n| n.kind() == SyntaxKind::ITEM_LIST)

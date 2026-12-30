@@ -126,15 +126,10 @@ pub(crate) fn complete(
         cx.import(rest)
     } else if before[..start].ends_with('.') && !before[..start].ends_with("..") {
         let left = &before[..start - 1];
-        let members = if Tokens::new(left, features).path_of_item() {
-            cx.members_of_effect(left, offset)
+        if Tokens::new(left, features).path_of_item() {
+            cx.item_members(left, offset)
         } else {
-            Vec::new()
-        };
-        if members.is_empty() {
             cx.after_dot(left)
-        } else {
-            members
         }
     } else {
         let tokens = Tokens::new(&before[..start], features);
@@ -440,6 +435,22 @@ impl Context<'_> {
                 .flat_map(|&effect| hir.effect_members(effect))
                 .copied(),
         )
+    }
+
+    /// What can follow the `.` after `left` in an item: the handler members, then the pub
+    /// definitions of a module of the same name, where a member is looked up first
+    /// (`[module.resolution]`). An item names no operation, so those of a capability are left out.
+    fn item_members(&self, left: &str, offset: TextSize) -> Vec<Completion> {
+        let mut members = self.members_of_effect(left, offset);
+        if members.is_empty() {
+            return self.after_dot(left);
+        }
+        let name = left.trim_end();
+        let path = &name[name.trim_end_matches(|c| is_name_char(c) || c == '.').len()..];
+        if let Some(Left::Module(m)) = self.dot_left(&path.split('.').collect::<Vec<_>>()) {
+            members.extend(self.members(m));
+        }
+        members
     }
 
     /// Whether the position is in the body of a `dyn handler` (`[effect.dyn-handler]`).
