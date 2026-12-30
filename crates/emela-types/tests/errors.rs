@@ -788,3 +788,47 @@ fn named_arg_wider_rejected() {
 "#
     ));
 }
+
+/// [error.escape], [error.fails] A guard leaves a hole in one tag.
+/// Both other tags originate at the same call, even with a later raise.
+#[test]
+fn union_after_partial_escape() {
+    let src = r#"
+error Flag(value: Option[Bool])
+error Lost
+error Busy
+fn read() -> Int fails Flag | Lost | Busy { fail Busy }
+fn recover() {
+  read() escape {
+    Flag(None) -> 0
+    Flag(Some(True)) -> 1
+    Flag(Some(False)) where True -> 2
+  }
+}
+fn check() -> Int fails Flag {
+  recover()
+  fail Lost
+}
+"#;
+    let (program, module, diagnostics) = crate::common::resolve_main(src);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let types = emela_types::check_program(&program);
+    let local: Vec<_> = types
+        .diags
+        .iter()
+        .filter(|d| d.span.is_some_and(|s| s.module == module))
+        .collect();
+    assert_eq!(local.len(), 1, "{local:?}");
+    let d = local[0];
+    let emela_types::DiagnosticKind::UnhandledErrors { errors, .. } = &d.kind else {
+        panic!("expected E3201, got {d:?}");
+    };
+    let mut tags: Vec<_> = errors.iter().map(|tag| tag.as_str()).collect();
+    tags.sort_unstable();
+    assert_eq!(tags, ["Busy", "Lost"]);
+    let start = src.rfind("recover()").unwrap();
+    assert_eq!(
+        std::ops::Range::<usize>::from(d.span.unwrap().range),
+        start..start + "recover()".len()
+    );
+}

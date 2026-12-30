@@ -1,0 +1,10 @@
+exit: 0
+--- stdout
+--- stderr
+"rest"
+"first"
+"base"
+("first", ["rest"], Some(True))
+"first!"
+"false"
+"offline"
