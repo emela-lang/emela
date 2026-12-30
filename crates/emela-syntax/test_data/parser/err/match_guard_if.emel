@@ -1,4 +1,4 @@
-# Until 0.30, a guard written after `if` keeps its meaning and is reported with W1401.
+# A guard written after `if` is E1406 at `if`, and is read as one written after `where`.
 fn area(shape: Shape) -> Float {
   shape match {
     Circle(radius:) if radius > 0.0 -> 3.14 * radius * radius

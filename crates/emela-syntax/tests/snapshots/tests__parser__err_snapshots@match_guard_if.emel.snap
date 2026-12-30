@@ -1,0 +1,321 @@
+---
+source: crates/emela-syntax/tests/parser.rs
+expression: parse_input(&src).debug_dump()
+input_file: crates/emela-syntax/test_data/parser/err/match_guard_if.emel
+---
+ROOT@0..558
+  COMMENT@0..88 "# A guard written after `if` is E1406 at `if`, and is read as one written after `where`."
+  NEWLINE@88..89 "\n"
+  FN_DECL@89..248
+    FN_KW@89..91 "fn"
+    WHITESPACE@91..92 " "
+    LOWER_NAME@92..96 "area"
+    PARAM_LIST@96..110
+      L_PAREN@96..97 "("
+      PARAM@97..109
+        LOWER_NAME@97..102 "shape"
+        COLON@102..103 ":"
+        WHITESPACE@103..104 " "
+        PATH_TYPE@104..109
+          PATH@104..109
+            TYPE_NAME@104..109 "Shape"
+      R_PAREN@109..110 ")"
+    WHITESPACE@110..111 " "
+    RET_TYPE@111..119
+      THIN_ARROW@111..113 "->"
+      WHITESPACE@113..114 " "
+      PATH_TYPE@114..119
+        PATH@114..119
+          TYPE_NAME@114..119 "Float"
+    WHITESPACE@119..120 " "
+    BLOCK_EXPR@120..248
+      L_BRACE@120..121 "{"
+      NEWLINE@121..122 "\n"
+      WHITESPACE@122..124 "  "
+      MATCH_EXPR@124..246
+        NAME_REF@124..129
+          LOWER_NAME@124..129 "shape"
+        WHITESPACE@129..130 " "
+        MATCH_KW@130..135 "match"
+        WHITESPACE@135..136 " "
+        MATCH_ARM_LIST@136..246
+          L_BRACE@136..137 "{"
+          NEWLINE@137..138 "\n"
+          WHITESPACE@138..142 "    "
+          MATCH_ARM@142..199
+            VARIANT_PAT@142..157
+              PATH@142..148
+                TYPE_NAME@142..148 "Circle"
+              PAT_ARG_LIST@148..157
+                L_PAREN@148..149 "("
+                FIELD_PAT@149..156
+                  LOWER_NAME@149..155 "radius"
+                  COLON@155..156 ":"
+                R_PAREN@156..157 ")"
+            WHITESPACE@157..158 " "
+            MATCH_GUARD@158..173
+              IF_KW@158..160 "if"
+              WHITESPACE@160..161 " "
+              BIN_EXPR@161..173
+                NAME_REF@161..167
+                  LOWER_NAME@161..167 "radius"
+                WHITESPACE@167..168 " "
+                GT@168..169 ">"
+                WHITESPACE@169..170 " "
+                LITERAL@170..173
+                  FLOAT@170..173 "0.0"
+            WHITESPACE@173..174 " "
+            THIN_ARROW@174..176 "->"
+            WHITESPACE@176..177 " "
+            BIN_EXPR@177..199
+              BIN_EXPR@177..190
+                LITERAL@177..181
+                  FLOAT@177..181 "3.14"
+                WHITESPACE@181..182 " "
+                STAR@182..183 "*"
+                WHITESPACE@183..184 " "
+                NAME_REF@184..190
+                  LOWER_NAME@184..190 "radius"
+              WHITESPACE@190..191 " "
+              STAR@191..192 "*"
+              WHITESPACE@192..193 " "
+              NAME_REF@193..199
+                LOWER_NAME@193..199 "radius"
+          NEWLINE@199..200 "\n"
+          WHITESPACE@200..204 "    "
+          MATCH_ARM@204..242
+            WILDCARD_PAT@204..205
+              UNDERSCORE@204..205 "_"
+            WHITESPACE@205..236 "                               "
+            THIN_ARROW@236..238 "->"
+            WHITESPACE@238..239 " "
+            LITERAL@239..242
+              FLOAT@239..242 "0.0"
+          NEWLINE@242..243 "\n"
+          WHITESPACE@243..245 "  "
+          R_BRACE@245..246 "}"
+      NEWLINE@246..247 "\n"
+      R_BRACE@247..248 "}"
+  NEWLINE@248..249 "\n"
+  NEWLINE@249..250 "\n"
+  FN_DECL@250..396
+    FN_KW@250..252 "fn"
+    WHITESPACE@252..253 " "
+    LOWER_NAME@253..257 "load"
+    PARAM_LIST@257..266
+      L_PAREN@257..258 "("
+      PARAM@258..265
+        LOWER_NAME@258..260 "id"
+        COLON@260..261 ":"
+        WHITESPACE@261..262 " "
+        PATH_TYPE@262..265
+          PATH@262..265
+            TYPE_NAME@262..265 "Int"
+      R_PAREN@265..266 ")"
+    WHITESPACE@266..267 " "
+    RET_TYPE@267..276
+      THIN_ARROW@267..269 "->"
+      WHITESPACE@269..270 " "
+      PATH_TYPE@270..276
+        PATH@270..276
+          TYPE_NAME@270..276 "String"
+    WHITESPACE@276..277 " "
+    BLOCK_EXPR@277..396
+      L_BRACE@277..278 "{"
+      NEWLINE@278..279 "\n"
+      WHITESPACE@279..281 "  "
+      ESCAPE_EXPR@281..394
+        CALL_EXPR@281..289
+          NAME_REF@281..285
+            LOWER_NAME@281..285 "find"
+          ARG_LIST@285..289
+            L_PAREN@285..286 "("
+            NAME_REF@286..288
+              LOWER_NAME@286..288 "id"
+            R_PAREN@288..289 ")"
+        WHITESPACE@289..290 " "
+        ESCAPE_KW@290..296 "escape"
+        WHITESPACE@296..297 " "
+        MATCH_ARM_LIST@297..394
+          L_BRACE@297..298 "{"
+          NEWLINE@298..299 "\n"
+          WHITESPACE@299..303 "    "
+          MATCH_ARM@303..342
+            VARIANT_PAT@303..316
+              PATH@303..311
+                TYPE_NAME@303..311 "NotFound"
+              PAT_ARG_LIST@311..316
+                L_PAREN@311..312 "("
+                IDENT_PAT@312..315
+                  LOWER_NAME@312..315 "key"
+                R_PAREN@315..316 ")"
+            WHITESPACE@316..317 " "
+            MATCH_GUARD@317..329
+              IF_KW@317..319 "if"
+              WHITESPACE@319..320 " "
+              BIN_EXPR@320..329
+                NAME_REF@320..323
+                  LOWER_NAME@320..323 "key"
+                WHITESPACE@323..324 " "
+                EQ2@324..326 "=="
+                WHITESPACE@326..327 " "
+                NAME_REF@327..329
+                  LOWER_NAME@327..329 "id"
+            WHITESPACE@329..330 " "
+            THIN_ARROW@330..332 "->"
+            WHITESPACE@332..333 " "
+            STRING@333..342
+              STRING_QUOTE@333..334 "\""
+              STRING_TEXT@334..341 "missing"
+              STRING_QUOTE@341..342 "\""
+          NEWLINE@342..343 "\n"
+          WHITESPACE@343..347 "    "
+          MATCH_ARM@347..390
+            VARIANT_PAT@347..357
+              PATH@347..354
+                TYPE_NAME@347..354 "DbError"
+              PAT_ARG_LIST@354..357
+                L_PAREN@354..355 "("
+                WILDCARD_PAT@355..356
+                  UNDERSCORE@355..356 "_"
+                R_PAREN@356..357 ")"
+            WHITESPACE@357..374 "                 "
+            THIN_ARROW@374..376 "->"
+            WHITESPACE@376..377 " "
+            STRING@377..390
+              STRING_QUOTE@377..378 "\""
+              STRING_TEXT@378..389 "unavailable"
+              STRING_QUOTE@389..390 "\""
+          NEWLINE@390..391 "\n"
+          WHITESPACE@391..393 "  "
+          R_BRACE@393..394 "}"
+      NEWLINE@394..395 "\n"
+      R_BRACE@395..396 "}"
+  NEWLINE@396..397 "\n"
+  NEWLINE@397..398 "\n"
+  FN_DECL@398..557
+    FN_KW@398..400 "fn"
+    WHITESPACE@400..401 " "
+    LOWER_NAME@401..405 "sign"
+    PARAM_LIST@405..430
+      L_PAREN@405..406 "("
+      PARAM@406..420
+        LOWER_NAME@406..407 "o"
+        COLON@407..408 ":"
+        WHITESPACE@408..409 " "
+        PATH_TYPE@409..420
+          PATH@409..415
+            TYPE_NAME@409..415 "Option"
+          TYPE_ARG_LIST@415..420
+            L_BRACK@415..416 "["
+            PATH_TYPE@416..419
+              PATH@416..419
+                TYPE_NAME@416..419 "Int"
+            R_BRACK@419..420 "]"
+      COMMA@420..421 ","
+      WHITESPACE@421..422 " "
+      PARAM@422..429
+        LOWER_NAME@422..423 "b"
+        COLON@423..424 ":"
+        WHITESPACE@424..425 " "
+        PATH_TYPE@425..429
+          PATH@425..429
+            TYPE_NAME@425..429 "Bool"
+      R_PAREN@429..430 ")"
+    WHITESPACE@430..431 " "
+    RET_TYPE@431..437
+      THIN_ARROW@431..433 "->"
+      WHITESPACE@433..434 " "
+      PATH_TYPE@434..437
+        PATH@434..437
+          TYPE_NAME@434..437 "Int"
+    WHITESPACE@437..438 " "
+    BLOCK_EXPR@438..557
+      L_BRACE@438..439 "{"
+      NEWLINE@439..440 "\n"
+      WHITESPACE@440..442 "  "
+      MATCH_EXPR@442..555
+        NAME_REF@442..443
+          LOWER_NAME@442..443 "o"
+        WHITESPACE@443..444 " "
+        MATCH_KW@444..449 "match"
+        WHITESPACE@449..450 " "
+        MATCH_ARM_LIST@450..555
+          L_BRACE@450..451 "{"
+          NEWLINE@451..452 "\n"
+          WHITESPACE@452..456 "    "
+          MATCH_ARM@456..501
+            VARIANT_PAT@456..463
+              PATH@456..460
+                TYPE_NAME@456..460 "Some"
+              PAT_ARG_LIST@460..463
+                L_PAREN@460..461 "("
+                IDENT_PAT@461..462
+                  LOWER_NAME@461..462 "x"
+                R_PAREN@462..463 ")"
+            WHITESPACE@463..464 " "
+            MATCH_GUARD@464..496
+              IF_KW@464..466 "if"
+              WHITESPACE@466..467 " "
+              IF_EXPR@467..496
+                IF_KW@467..469 "if"
+                WHITESPACE@469..470 " "
+                NAME_REF@470..471
+                  LOWER_NAME@470..471 "b"
+                WHITESPACE@471..472 " "
+                BLOCK_EXPR@472..481
+                  L_BRACE@472..473 "{"
+                  WHITESPACE@473..474 " "
+                  BIN_EXPR@474..479
+                    NAME_REF@474..475
+                      LOWER_NAME@474..475 "x"
+                    WHITESPACE@475..476 " "
+                    GT@476..477 ">"
+                    WHITESPACE@477..478 " "
+                    LITERAL@478..479
+                      INT@478..479 "0"
+                  WHITESPACE@479..480 " "
+                  R_BRACE@480..481 "}"
+                WHITESPACE@481..482 " "
+                ELSE_KW@482..486 "else"
+                WHITESPACE@486..487 " "
+                BLOCK_EXPR@487..496
+                  L_BRACE@487..488 "{"
+                  WHITESPACE@488..489 " "
+                  BIN_EXPR@489..494
+                    NAME_REF@489..490
+                      LOWER_NAME@489..490 "x"
+                    WHITESPACE@490..491 " "
+                    LT@491..492 "<"
+                    WHITESPACE@492..493 " "
+                    LITERAL@493..494
+                      INT@493..494 "0"
+                  WHITESPACE@494..495 " "
+                  R_BRACE@495..496 "}"
+            WHITESPACE@496..497 " "
+            THIN_ARROW@497..499 "->"
+            WHITESPACE@499..500 " "
+            LITERAL@500..501
+              INT@500..501 "1"
+          NEWLINE@501..502 "\n"
+          WHITESPACE@502..506 "    "
+          MATCH_ARM@506..551
+            WILDCARD_PAT@506..507
+              UNDERSCORE@506..507 "_"
+            WHITESPACE@507..547 "                                        "
+            THIN_ARROW@547..549 "->"
+            WHITESPACE@549..550 " "
+            LITERAL@550..551
+              INT@550..551 "0"
+          NEWLINE@551..552 "\n"
+          WHITESPACE@552..554 "  "
+          R_BRACE@554..555 "}"
+      NEWLINE@555..556 "\n"
+      R_BRACE@556..557 "}"
+  NEWLINE@557..558 "\n"
+error[E1406]@158..160: write `where` before a guard, not `if`
+  = help: write `where` instead of `if`
+error[E1406]@317..319: write `where` before a guard, not `if`
+  = help: write `where` instead of `if`
+error[E1406]@464..466: write `where` before a guard, not `if`
+  = help: write `where` instead of `if`

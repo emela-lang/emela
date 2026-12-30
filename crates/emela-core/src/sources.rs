@@ -214,7 +214,8 @@ mod tests {
                 })
                 .collect();
             assert!(errors.is_empty(), "syntax errors in {module}: {errors:#?}");
-            // The bundled sources are written in the current forms: no deprecated form (W1401).
+            // The bundled sources are written in the current forms: no name that will be a
+            // reserved word (W1001).
             let warnings = parse.warnings();
             assert!(
                 warnings.is_empty(),
