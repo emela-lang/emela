@@ -474,14 +474,19 @@ impl Printer {
     /// unless a comment in the source parentheses sits outside the item's own brackets: the
     /// parentheses are then kept, because the comment ends its line and a line break between
     /// the parts of a with outside parentheses ends the statement (`[lex.continuation]`).
+    ///
+    /// A `scoped with` (Experimental `scoped-with`, `[fmt.block]`) is laid out in the same way, with
+    /// the end of the statement in place of the `{`.
     pub(super) fn with_expr(&mut self, node: &SyntaxNode) -> Doc {
+        let mut scoped = None;
         let mut keyword = None;
         let mut open = None;
         let mut close = None;
         let mut items: Vec<(SyntaxNode, Option<SyntaxToken>)> = Vec::new();
         let mut body = None;
-        // The formatter refuses a file with syntax errors, so the children are `with`, an
-        // optional `(`, the items with their commas, an optional `)` and the body.
+        // The formatter refuses a file with syntax errors, so the children are `scoped` in a
+        // `scoped with`, `with`, an optional `(`, the items with their commas, an optional `)`, and
+        // the body of a with.
         for child in significant_children(node) {
             match child {
                 rowan::NodeOrToken::Token(t) => match t.kind() {
@@ -492,6 +497,7 @@ impl Printer {
                             last.1 = Some(t);
                         }
                     }
+                    LOWER_NAME => scoped = Some(t),
                     _ => keyword = Some(t),
                 },
                 rowan::NodeOrToken::Node(n) if n.kind() == BLOCK_EXPR => body = Some(n),
@@ -500,8 +506,11 @@ impl Printer {
         }
         let parenthesized = items.len() > 1 || open.as_ref().is_some_and(comment_between_items);
 
-        let mut out = keyword.map_or_else(RcDoc::nil, |t| self.tok(&t));
-        out = out.append(self.space());
+        let mut out = RcDoc::nil();
+        for word in [scoped, keyword].into_iter().flatten() {
+            out = out.append(self.tok(&word));
+            out = out.append(self.space());
+        }
         let header = if parenthesized {
             self.with_items_in_parens(open, items, close)
         } else {

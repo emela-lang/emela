@@ -1626,6 +1626,11 @@ impl Resolver<'_> {
         self.program.instead_pats.insert(pat, ());
     }
 
+    /// Records into [`Program::scoped_withs`].
+    pub(crate) fn set_scoped_with(&mut self, with: ExprId, stmt: TextRange) {
+        self.program.scoped_withs.insert(with, stmt);
+    }
+
     /// Records into [`Program::non_patterns`].
     pub(crate) fn set_non_patterns(&mut self, pat: PatId, exprs: Vec<ExprId>) {
         self.program.non_patterns.insert(pat, exprs);
