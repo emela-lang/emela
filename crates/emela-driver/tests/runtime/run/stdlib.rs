@@ -630,7 +630,11 @@ impl LocalServer {
         let dir = out_dir(&format!("{name}-server"));
         std::fs::create_dir_all(&dir).unwrap();
         let script = dir.join("server.mjs");
-        std::fs::write(&script, LOCAL_SERVER).unwrap();
+        std::fs::write(
+            &script,
+            [LOCAL_SERVER, include_str!("http_stream.mjs")].concat(),
+        )
+        .unwrap();
         let mut child = std::process::Command::new("node")
             .arg(&script)
             .stdout(std::process::Stdio::piped())
@@ -667,6 +671,7 @@ closed.listen(0, "127.0.0.1", () => {
   const closedPort = closed.address().port;
   closed.close(() => {
     const server = http.createServer((req, res) => {
+      if (streamRequest(req, res)) return;
       let body = "";
       req.setEncoding("utf8");
       req.on("data", (c) => (body += c));
@@ -699,6 +704,63 @@ closed.listen(0, "127.0.0.1", () => {
   });
 });
 "#;
+
+#[test]
+fn system_http_streams_follow_demand() {
+    let (_, host) = emela_core::bundled_files()
+        .iter()
+        .find(|(path, _)| *path == "std/http.mjs")
+        .unwrap();
+    let script = [*host, include_str!("http_stream_demand.mjs")].join("\n");
+    let (_, output) = super::run_js("http-stream-demand", super::MAIN, &script, &[]);
+    let output = output.unwrap();
+    assert_eq!(
+        (output.code, text(&output.stdout), text(&output.stderr)),
+        (0, "ok\n", "")
+    );
+}
+
+#[test]
+fn system_http_streams_binary_bodies() {
+    let server = LocalServer::start("http-stream");
+    let main = include_str!("http_stream.emel")
+        .replace("BASE_URL", &format!("http://127.0.0.1:{}", server.port))
+        .replace(
+            "CLOSED_URL",
+            &format!("http://127.0.0.1:{}", server.closed_port),
+        );
+    let output = emela_driver::with_program_timeout(std::time::Duration::from_secs(25), || {
+        run_source("http-stream", &main)
+    });
+    assert_eq!(
+        (output.code, text(&output.stdout), text(&output.stderr)),
+        (
+            0,
+            "",
+            r#""yes"
+(201, Some("application/octet-stream"), Some("ok"), ["a=1", "b=2"])
+"00fffeefbbbf80"
+(201, Some("application/x-custom"), Some("7"))
+"efbbbf00ff8001"
+404
+"00ff"
+"efbbbf80"
+"01"
+"closed"
+"40"
+-1
+(204, [])
+302
+-2
+-3
+-4
+-5
+"upload closed"
+"wait closed"
+"#
+        )
+    );
+}
 
 #[test]
 fn system_http_talks_to_a_local_server() {

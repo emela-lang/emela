@@ -1,0 +1,104 @@
+# The second part of the upload needs an acknowledgement from a separate request.
+# The end of the download needs one from the callback. Both require actual streaming.
+import Std.Bytes
+import Std.Bytes.{Bytes}
+import Std.Generator.{Yield}
+import Std.Http.{Http, ConnectionFailed, InvalidUrl, ResponseNotText}
+import Std.Http.Request.{Request, Head, Put}
+import Std.Platform.{Platform}
+import Std.Seq
+import Std.Stream
+import Std.Task.{Tasks}
+
+const BASE: String = "BASE_URL"
+
+fn upload(out: use Yield[Bytes, ()]) -> ()
+  fails InvalidUrl | ConnectionFailed | ResponseNotText
+  uses { Http, Io } {
+  out.yield(Bytes.empty())
+  out.yield(Bytes.hex("00ff"))
+  _ = dbg(Http.get("#{BASE}/seen").body)
+  out.yield(Bytes.hex("feefbbbf80"))
+}
+
+error SourceError
+
+fn abort_upload(out: use Yield[Bytes, ()]) -> ()
+  fails SourceError | InvalidUrl | ConnectionFailed | ResponseNotText
+  uses { Http } {
+  out.yield(Bytes.hex("ff00"))
+  _ = Http.get("#{BASE}/upload-started")
+  fail SourceError
+}
+
+fn main() {
+  with Platform() {
+    req = Request.new(Put, "#{BASE}/upload").add_header("X-Sent", "ok")
+    _ = dbg(
+      Http.send_stream(req, upload, |head| {
+        _ = dbg(
+          (
+            head.status,
+            head.header("X-Type"),
+            head.header("x-sent"),
+            head.header_values("set-cookie"),
+          ),
+        )
+        Bytes.concat(Seq.to_list(Http.chunks)).to_hex()
+      }),
+    )
+    # The source waits for the PUT to start before sending the last three bytes.
+    Http.get_stream("#{BASE}/source", |head| {
+      destination = Request.new(Put, "#{BASE}/copy")
+        |> Request.add_header("Content-Type", "application/x-custom")
+        |> Request.add_header("Content-Length", head.header("content-length").or("0"))
+      parts = Stream.rechunk(Http.chunks, size: 4) |> Stream.buffer(capacity: 2)
+      Http.send_stream(destination, parts, |reply| {
+        _ = dbg((reply.status, reply.header("x-type"), reply.header("x-length")))
+        _ = dbg(Bytes.concat(Seq.to_list(Http.chunks)).to_hex())
+      })
+    })
+    Http.get_stream("#{BASE}/download", |head| {
+      _ = dbg(head.status)
+      prefix = Seq.to_list(Seq.take(Stream.rechunk(Http.chunks, size: 2), 1))
+      _ = dbg(Bytes.concat(prefix).to_hex())
+      _ = Http.get("#{BASE}/continue")
+      _ = dbg(Bytes.concat(Seq.to_list(Http.chunks)).to_hex())
+    })
+    Http.get_stream("#{BASE}/partial", |_| {
+      for part <- Stream.buffer(Http.chunks, capacity: 1) {
+        _ = dbg(part.to_hex())
+        break
+      }
+    })
+    _ = dbg(Http.get("#{BASE}/closed").body)
+    _ = dbg(
+      Http.get_stream("#{BASE}/truncated", |_| {
+        _ = dbg(Bytes.concat(Seq.to_list(Seq.take(Http.chunks, 1))).to_hex())
+        _ = Http.get("#{BASE}/cut")
+        Seq.to_list(Http.chunks).length()
+      }) escape { ConnectionFailed(_, _) -> -1 },
+    )
+    _ = dbg(
+      Http.send_stream(Request.new(Head, "#{BASE}/empty"), |_| (), |head| {
+        (head.status, Seq.to_list(Http.chunks))
+      }),
+    )
+    _ = dbg(Http.get_stream("#{BASE}/redirect", |head| head.status))
+    _ = dbg(Http.get_stream("bad url", |_| 1) escape { InvalidUrl(_) -> -2 })
+    _ = dbg(Http.get_stream("file:///never", |_| 1) escape { InvalidUrl(_) -> -3 })
+    _ = dbg(Http.get_stream("CLOSED_URL", |_| 1) escape { ConnectionFailed(_, _) -> -4 })
+    _ = dbg(
+      Http.send_stream(Request.new(Put, "#{BASE}/cancel-upload"), abort_upload, |_| 0) escape {
+        SourceError -> -5
+      },
+    )
+    _ = dbg(Http.get("#{BASE}/upload-closed").body)
+    # Leave the group while the child is waiting for the headers.
+    with tasks = Tasks() {
+      _ = tasks.start(|| Http.get_stream("#{BASE}/wait", |res| res.status))
+      _ = Http.get("#{BASE}/wait-started")
+    }
+    _ = dbg(Http.get("#{BASE}/wait-closed").body)
+  }
+}

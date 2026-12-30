@@ -1,0 +1,14 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/generators.rs
+expression: "rendered(r#\"import Std.Seq\nimport Std.Stream\nimport Std.Stream.Overflow\n\nfn read() -> List[Int] fails {} {\n  values = Stream.buffer_with(Seq.from_list([1, 2, 3]), capacity: 1, overflow: Overflow.reject)\n  Seq.to_list(values)\n}\n\nfn main() { () }\n\"#)"
+---
+error[E3201]: error `BufferOverflow` is not declared in `fails`
+   ╭─[ src/main.emel:7:3 ]
+   │
+ 7 │   Seq.to_list(values)
+   │   ─────────┬─────────  
+   │            ╰─────────── 
+───╯
+   = help: add it to `fails` or handle it with `escape`
+
+1 error

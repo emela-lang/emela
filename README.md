@@ -425,12 +425,12 @@ each with its host handler (`SystemConsole`, `SystemClock`, `SystemRandom`,
 host has (`SystemConsole`, `SystemClock`, `SystemRandom`, `SystemHttp`), the
 layer `Std.Process.Process` that adds the ones that need a process,
 `Std.State`, `Std.Task`, `Std.Exit`, `Std.Cause`, `Std.Queue`, `Std.Semaphore`,
-`Std.Generator`, `Std.Seq`, the values
+`Std.Generator`, `Std.Seq`, `Std.Stream`, `Std.Stream.Overflow`, the values
 `Std.Map`, `Std.Set`, `Std.Array`, `Std.Bytes`, `Std.Dynamic`, `Std.Shape`,
 `Std.Json`, `Std.Path`, `Std.Instant` and `Std.Duration`, and
 `Std.Http.Request` and `Std.Http.Response`. The test handlers `TestConsole`,
-`TestClock`, `TestFileSystem`, `TestHttp`, `TestCommand`, `TestStdin`, `TestStdout` and
-`TestStderr` keep their state in `State`. The core modules (`List`, `Option`,
+`TestClock`, `TestFileSystem`, `TestHttp`, `TestHttpStream`, `TestCommand`,
+`TestStdin`, `TestStdout` and `TestStderr` keep their state in `State`. The core modules (`List`, `Option`,
 `String`, `Int`, `Int64`, `UInt8`, `UInt`, `UInt64`, `Float`, `Bool`) need no
 import.
 Every function is listed in [`spec/library/api.md`](spec/library/api.md);
@@ -552,8 +552,8 @@ fn show(day: String) {
 }
 ```
 
-`Http` is a client with one operation, `send`; requests and responses are
-values, and a 4xx or 5xx status is a response, not a failure. `TestHttp`
+The text client effect `Http` has one operation, `send`. Requests and responses
+are values. A 4xx or 5xx status is returned in the response. `TestHttp`
 answers with a function, so tests need no network. From
 [`examples/http`](examples/http):
 
@@ -584,6 +584,86 @@ fn a_404_is_not_a_failure() {
 With `with Platform() { ... }`, the same code sends real requests through
 `fetch`. For a deadline, wrap the call in `Task.timeout`; interrupting a task
 that waits on `send` aborts the request.
+
+## Streams and binary HTTP bodies
+
+`Std.Stream` works with the sequences of `Std.Seq`. `buffer` bounds how many
+elements a producer may request ahead of the consumer. Zero keeps the source
+on demand. `paginate` fetches pages until the continuation token is absent,
+even if an intermediate page is empty. `chunks` groups elements into lists.
+`rechunk` groups bytes across input boundaries.
+
+Use `buffer_with` when the incoming value determines what to do with a full
+queue. Pass a function of your own or combine functions from
+`Std.Stream.Overflow`. For example, skip an optional notification when the
+queue is full and report a typed error if a required one cannot fit.
+
+```emela
+import Std.Seq
+import Std.Stream
+import Std.Stream.Overflow.{BufferOverflow, Full}
+
+type Event(required: Bool, value: Int)
+
+fn required(full: Full[Event]) -> Bool {
+  full.incoming.required
+}
+
+fn consume(events: List[Event]) -> List[Int] fails BufferOverflow {
+  policy = Overflow.choose(required, Overflow.reject, Overflow.drop_newest)
+  events
+    |> Seq.from_list
+    |> Stream.buffer_with(capacity: 2, overflow: policy)
+    |> Seq.map(|event| event.value)
+    |> Seq.to_list
+}
+```
+
+`Overflow.wait` holds the incoming value until a place opens. `drop_oldest`
+makes room for it and `drop_newest` discards it. `reject` stops the source.
+The consumer receives the retained values in order before the failure.
+A strategy can fail with an error of its own or use a capability, for example
+to count dropped notifications with `State`. The traversal carries its errors
+and requirements. A zero capacity bypasses the strategy. With a positive
+capacity, `buffer_with` can have one extra value in hand while the queue is
+full. Use `buffer` to wait before reading, especially for listings and binary
+transfers where losing an element would lose data. A failure stops an upload
+but cannot undo bytes already sent.
+
+The binary client effect `HttpStream` lets an upload consume a download.
+This example keeps at most two additional 64 KiB parts in the buffer.
+The transport and the current input and output parts take additional space.
+
+```emela
+import Std.Http.{ConnectionFailed, HttpStream, InvalidUrl}
+import Std.Http.Request.{Request, Put}
+import Std.Stream
+
+fn copy(source: String, destination: String) -> Int
+  fails InvalidUrl | ConnectionFailed
+  uses { HttpStream } {
+  Http.get_stream(source, |head| {
+    if head.status != 200 {
+      head.status
+    } else {
+      parts = Stream.rechunk(Http.chunks, size: 65536) |> Stream.buffer(capacity: 2)
+      Http.send_stream(Request.new(Put, destination), parts, |reply| reply.status)
+    }
+  })
+}
+```
+
+Leave the text body of the request empty. Read `Http.chunks` inside the
+callback. A second traversal continues at the current position. Leaving the
+callback cancels any unfinished transfer. Streaming requests return redirects
+to the caller and do not replay the upload.
+
+`Platform()` supplies both clients through `SystemHttp` on JS. In tests use
+`State(Http.test_stream_server(respond)), TestHttpStream` for binary transfers
+and `TestHttp` for text. For a portable test, provide the test handler directly.
+Including `Platform()` also brings in `SystemHttp`, whose host functions have
+no native or WASM bindings. [`examples/stream`](examples/stream) pages through
+a listing and copies binary data with the test handler on all three targets.
 
 ## HTTP services
 
@@ -732,8 +812,8 @@ Set.from_list(["a", "b"])
   operations is E5001 ([`tcp`](https://github.com/emela-lang/spec/blob/main/proposals/tcp.md) is implemented in steps).
 - `Std.Command` starts programs on POSIX systems, on JS and native: on WASM,
   calling its operation is E5001, and on Windows it fails.
-- `FileSystem` and `Http` handle UTF-8 text only; `Std.Bytes` exists, but they
-  do not read or write it yet.
+- `FileSystem` and HTTP services handle UTF-8 text only. The HTTP client can
+  transfer binary data through `HttpStream` on JS.
 - Only `Eq`, `Ord`, `Show`, `Encode`, `Decode`, `ObjectKey` and `Shaped` can be
   derived.
 - The JavaScript target assumes a server host: Node.js 22 or later, or Bun

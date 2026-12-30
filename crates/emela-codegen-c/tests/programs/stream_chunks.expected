@@ -1,0 +1,25 @@
+exit: 0
+--- stdout
+--- stderr
+None
+[1, 2]
+None
+Some("empty")
+Some("last")
+[[1, 2], [3, 4], [5]]
+Some("last")
+[3, 4, 5]
+Some("bad")
+[-1]
+[[1], [2]]
+[]
+[1, 2]
+"partial discarded"
+["00", "ff", "fe", "01", "ab", "ab", "03", "04", "05", "99"]
+["00fffe", "01abab", "030405", "99"]
+["00fffe01ab", "ab03040599"]
+["00fffe01abab03040599"]
+["00fffe01abab03040599"]
+[]
+"defect: Stream.chunks needs a positive size, but got 0"
+"defect: Stream.rechunk needs a positive size, but got -3"

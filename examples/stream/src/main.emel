@@ -1,0 +1,101 @@
+import Std.Bytes
+import Std.Bytes.{Bytes}
+import Std.Http.{ConnectionFailed, HttpStream, InvalidUrl, TestHttpStream, TestStreamServer}
+import Std.Http.Request.{Request, Put}
+import Std.Http.Response.{Response}
+import Std.Seq
+import Std.State.{State}
+import Std.Stream
+import Std.Stream.Overflow.{BufferOverflow, Decision, DropNewest, Full}
+
+# Use a token, even for an empty page. A filtered listing can have more pages.
+fn list_page(token: Option[String]) -> (List[String], Option[String]) {
+  token match {
+    None           -> (["one", "two"], Some("second"))
+    Some("second") -> ([], Some("third"))
+    Some(_)        -> (["three"], None)
+  }
+}
+
+# Progress reports can be skipped. Keep a final status or signal that it did not fit.
+# This policy is for notifications only. Every part of the upload below must arrive.
+fn on_full(full: Full[Int]) -> Decision fails BufferOverflow {
+  if full.incoming == 100 { Overflow.reject(full) } else { Overflow.drop_newest(full) }
+}
+
+fn progress(updates: List[Int]) -> List[Int] fails BufferOverflow {
+  updates |> Seq.from_list |> Stream.buffer_with(capacity: 2, overflow: on_full) |> Seq.to_list
+}
+
+# The same function runs with SystemHttp on JS. An upload can consume an outer response.
+# Keep at most two parts of four bytes in the buffer, in addition to the part being sent.
+fn copy(source: String, destination: String) -> Int
+  fails InvalidUrl | ConnectionFailed
+  uses { HttpStream } {
+  Http.get_stream(source, |head| {
+    if head.status != 200 {
+      head.status
+    } else {
+      request = Request.new(Put, destination).add_header("content-type", "application/octet-stream")
+      parts = Stream.rechunk(Http.chunks, size: 4) |> Stream.buffer(capacity: 2)
+      Http.send_stream(request, parts, |reply| reply.status)
+    }
+  })
+}
+
+fn server(req: Request, parts: List[Bytes], _n: Int) -> Option[(Response, List[Bytes])] {
+  req.url match {
+    "source" -> Some(
+      (Response.new(200, ""), [Bytes.hex("00ff01"), Bytes.hex("0203040506"), Bytes.hex("07")]),
+    )
+    "destination" -> {
+      ok = parts.map(Bytes.to_hex) == ["00ff0102", "03040506", "07"]
+      Some((Response.new(if ok { 201 } else { 400 }, ""), []))
+    }
+    _ -> Some((Response.new(404, ""), []))
+  }
+}
+
+fn main() {
+  for batch <- Stream.chunks(Stream.paginate(None, list_page), size: 2) {
+    _ = dbg(batch)
+  }
+  with State(Http.test_stream_server(server)), TestHttpStream {
+    _ = dbg(copy("source", "destination"))
+  }
+}
+
+@test
+fn progress_policy_is_independent_of_the_buffer() {
+  assert progress([0, 50, 100]) == [0, 50, 100]
+  assert on_full(Full(incoming: 75, capacity: 2)) == DropNewest
+  rejected = {
+    _ = on_full(Full(incoming: 100, capacity: 2))
+    False
+  } escape { BufferOverflow(capacity:) -> capacity == 2 }
+  assert rejected
+}
+
+# Rejecting a part stops the exchange. The receiver may already have a prefix.
+@test
+fn overflow_reaches_the_sender_before_a_response() {
+  with State(Http.test_stream_server(server)), TestHttpStream {
+    data = Seq.from_list([Bytes.hex("efbbbf00"), Bytes.hex("fffe"), Bytes.hex("80")])
+    parts = Stream.buffer_with(data, capacity: 1, overflow: Overflow.reject)
+    limit = Http.send_stream(Request.new(Put, "destination"), parts, |_| {
+      panic("a rejected upload cannot finish")
+    }) escape { BufferOverflow(capacity:) -> capacity }
+    assert limit == 1
+    state <- State[TestStreamServer]
+    sent = Http.sent_streams(state.get()).map(|(_, chunks)| Bytes.concat(chunks).to_hex())
+    assert sent == ["efbbbf00fffe"]
+  }
+}
+
+@test
+fn copies_binary_data_in_bounded_parts() {
+  with State(Http.test_stream_server(server)), TestHttpStream {
+    assert copy("source", "destination") == 201
+    assert copy("not-found", "destination") == 404
+  }
+}

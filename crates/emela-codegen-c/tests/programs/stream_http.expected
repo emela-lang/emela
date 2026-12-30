@@ -1,0 +1,16 @@
+exit: 0
+--- stdout
+--- stderr
+"closed early"
+413
+404
+(201, Some("1"))
+[]
+(["00ff"], ["efbbbf80"])
+(204, [])
+-1
+-2
+-3
+-4
+-5
+[("bytes", []), ("copy", ["00ff", "efbbbf80"]), ("empty", []), ("missing", []), ("fail", ["0102"]), ("bytes", []), ("no", [])]

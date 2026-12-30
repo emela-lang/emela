@@ -4,9 +4,9 @@
 // Lists cannot cross the boundary, so the request is built by `newRequest` and `withHeader`, and
 // the response headers are read one by one by index.
 //
-// A request with a body and no content-type gets `text/plain;charset=UTF-8` here: Node's fetch adds
-// it for a string body, Bun's (as of 1.4.4) does not. The body of a response is decoded with the
-// default `ignoreBOM: false`, so a leading BOM is dropped.
+// The text client supplies `text/plain;charset=UTF-8` for a body without a content-type.
+// Node's fetch adds it for a string body, Bun's (as of 1.4.4) does not. The default
+// `ignoreBOM: false` drops a leading BOM. The streaming client passes bytes unchanged.
 
 const RESPONSE = 0;
 const INVALID_URL = 1;
@@ -92,6 +92,135 @@ export const body = (res) => res.body;
 export const headerCount = (res) => res.headers.length;
 export const headerName = (res, index) => res.headers[index][0];
 export const headerValue = (res, index) => res.headers[index][1];
+
+// Binary exchanges. A TransformStream with no readable-side queue makes each
+// write wait for fetch to pull it. The response stays unread until readStream.
+const STREAM_END = 4;
+const sent = { outcome: RESPONSE };
+const end = { outcome: STREAM_END };
+
+export function openStream(req) {
+  let url;
+  try {
+    url = new URL(req.url);
+  } catch {
+    return failure(INVALID_URL, "");
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return failure(INVALID_URL, "");
+  try {
+    const headers = new Headers(req.headers);
+    const acceptsBody = req.method !== "GET" && req.method !== "HEAD";
+    if (acceptsBody && !headers.has("content-type")) headers.set("content-type", "application/octet-stream");
+    const stream = { url, method: req.method, headers, acceptsBody, abort: new AbortController() };
+    return { outcome: RESPONSE, stream };
+  } catch (e) {
+    return failure(CONNECTION_FAILED, describe(e));
+  }
+}
+
+export const stream = res => res.stream;
+export const chunk = res => res.chunk;
+
+// Observe rejection as soon as the request starts, even if the next Emela call
+// is delayed. An early reply also has to wake a writer waiting for demand.
+async function requestStream(s, body) {
+  let head;
+  try {
+    const res = await fetch(s.url, {
+      method: s.method,
+      headers: s.headers,
+      body,
+      duplex: "half",
+      redirect: "manual",
+      signal: s.abort.signal,
+    });
+    s.reader = res.body?.getReader();
+    head = { outcome: RESPONSE, status: res.status, headers: responseHeaders(res.headers) };
+  } catch (e) {
+    head = failure(CONNECTION_FAILED, describe(e));
+  }
+  if (!s.finishing) {
+    s.early = head.outcome === RESPONSE ? end : head;
+    s.upload.terminate();
+  }
+  return head;
+}
+
+// Each suspension gets its own signal. The fetch and its reader belong to the
+// whole exchange, including the intervals between suspensions.
+async function transfer(s, signal, operation) {
+  const cancel = () => closeStream(s);
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    if (signal?.aborted) cancel();
+    if (s.abort.signal.aborted) return failure(CONNECTION_FAILED, "the exchange was closed");
+    return await operation();
+  } catch (e) {
+    return failure(CONNECTION_FAILED, describe(e));
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+  }
+}
+
+export function writeStream(s, bytes, signal) {
+  return transfer(s, signal, async () => {
+    if (s.finishing) return failure(CONNECTION_FAILED, "the upload has ended");
+    if (!s.acceptsBody) return failure(CONNECTION_FAILED, "GET and HEAD cannot have a body");
+    if (!s.writer) {
+      const pipe = new TransformStream({ start(controller) { s.upload = controller; } });
+      s.writer = pipe.writable.getWriter();
+      s.response = requestStream(s, pipe.readable);
+    }
+    if (s.early) return s.early;
+    try {
+      await s.writer.write(bytes);
+      return s.early ?? sent;
+    } catch (e) {
+      if (s.abort.signal.aborted) throw e;
+      // fetch can cancel its reader before it delivers an early response. The
+      // writer alone cannot distinguish that case from a transport failure.
+      const head = await s.response;
+      return head.outcome === RESPONSE ? end : head;
+    }
+  });
+}
+
+export function finishStream(s, signal) {
+  return transfer(s, signal, async () => {
+    if (s.finishing) return failure(CONNECTION_FAILED, "the upload has ended");
+    s.finishing = true;
+    if (!s.writer) {
+      s.response = requestStream(s, s.acceptsBody ? new Uint8Array() : undefined);
+    } else if (!s.early) {
+      // The reader may already have been canceled. In either case fetch supplies
+      // the response or the reason the exchange failed.
+      await s.writer.close().catch(() => {});
+    }
+    const head = await s.response;
+    s.ready = head.outcome === RESPONSE;
+    return head;
+  });
+}
+
+export function readStream(s, signal) {
+  return transfer(s, signal, async () => {
+    if (!s.ready) return failure(CONNECTION_FAILED, "the upload has not ended");
+    while (s.reader) {
+      const { done, value } = await s.reader.read();
+      if (done) break;
+      if (value.byteLength > 0) return { outcome: RESPONSE, chunk: value };
+    }
+    s.done = true;
+    return end;
+  });
+}
+
+export function closeStream(s) {
+  if (s.done || s.abort.signal.aborted) return;
+  s.abort.abort();
+  if (s.upload && !s.finishing) s.upload.terminate();
+  if (s.reader) s.reader.cancel().catch(() => {});
+}
 
 // Host functions for `serve` (http.emel), the entry of an HTTP service (`[lib.http-service]`).
 // The incoming request is a Fetch API Request and the outgoing response a Fetch API Response.

@@ -1,0 +1,93 @@
+# The bound is on upstream calls, including one in flight. No clock or scheduler delay is needed.
+import Std.Cause
+import Std.Exit
+import Std.Exit.{Failure, Success}
+import Std.Generator.{Yield}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Seq
+import Std.State.{State}
+import Std.Stream
+
+error Broken(n: Int) derive Show
+
+effect Resource {
+  fn touch() -> ()
+}
+
+handler Open: Resource {
+  fn touch() { () }
+  release {
+    count <- State[Int]
+    _ = dbg("released after #{count.get()}")
+  }
+}
+
+fn numbers(out: use Yield[Int, ()]) -> () uses { State[Int], Queue[()], Io } {
+  count <- State[Int]
+  ready <- Queue[()]
+  with Open() {
+    loop next(n: 1) {
+      count.set(n)
+      if n == 3 { _ = ready.try_offer(()) }
+      out.yield(n)
+      next(n + 1)
+    }
+  }
+}
+
+fn broken(out: use Yield[Int, ()]) -> () fails Broken {
+  out.yield(7)
+  out.yield(8)
+  fail Broken(n: 9)
+}
+
+fn dies(out: use Yield[Int, ()]) -> () {
+  out.yield(20)
+  panic("source defect")
+}
+
+fn closed(out: use Yield[Int, ()]) -> () fails QueueClosed {
+  out.yield(3)
+  fail QueueClosed
+}
+
+fn main() {
+  with State(0), Queue[()](capacity: 1) {
+    count <- State[Int]
+    ready <- Queue[()]
+    # Neither construction nor taking zero starts the source.
+    _ = dbg(Seq.to_list(Seq.take(Stream.buffer(numbers, capacity: 2), 0)))
+    _ = dbg(count.get())
+    for x <- Stream.buffer(numbers, capacity: 2) {
+      # Give the producer time to fill both slots, leaving the first value in the consumer.
+      ready.take() escape { QueueClosed -> panic("ready was closed") }
+      _ = dbg((x, count.get()))
+      break
+    }
+    _ = dbg("closed")
+    # Zero capacity never gets ahead of the consumer.
+    _ = dbg(Seq.to_list(Seq.take(Stream.buffer(numbers, capacity: 0), 2)))
+  }
+  empty: List[Int] = []
+  _ = dbg(Seq.to_list(Stream.buffer(Seq.from_list(empty), capacity: 1)))
+  _ = dbg(Seq.to_list(Stream.buffer(Seq.from_list([1, 2, 3, 4]), capacity: 1)))
+  # The same sequence can be traversed again with a fresh buffer.
+  values = Stream.buffer(Seq.from_list([5, 6]), capacity: 4)
+  _ = dbg((Seq.to_list(values), Seq.to_list(values)))
+  # A failure is observed after the prefix. Taking only a prefix need not observe it.
+  { for n <- Stream.buffer(broken, capacity: 4) { _ = dbg(n) } } escape {
+    Broken(n:) -> { _ = dbg("caught #{n}") }
+  }
+  _ = dbg(Seq.to_list(Seq.take(Stream.buffer(broken, capacity: 4), 1)) escape { Broken(_) -> [] })
+  { for n <- Stream.buffer(closed, capacity: 1) { _ = dbg(n) } } escape {
+    QueueClosed -> { _ = dbg("source closed") }
+  }
+  Exit.attempt(|| for n <- Stream.buffer(dies, capacity: 2) { _ = dbg(n) }) match {
+    Success(_)     -> panic("lost the defect")
+    Failure(cause) -> { _ = dbg(Cause.to_string(cause)) }
+  }
+  Exit.attempt(|| Stream.buffer(Seq.from_list([1]), capacity: -1)) match {
+    Success(_)     -> panic("accepted a negative capacity")
+    Failure(cause) -> { _ = dbg(Cause.to_string(cause)) }
+  }
+}

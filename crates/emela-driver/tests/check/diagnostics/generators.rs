@@ -409,3 +409,46 @@ fn main() { () }
 "#
     ));
 }
+
+/// A strategy can add a typed failure to a sequence. It must be handled or
+/// declared when consuming it (`[api.std.stream.overflow]`).
+#[test]
+fn unhandled_buffer_overflow() {
+    insta::assert_snapshot!(rendered(
+        r#"import Std.Seq
+import Std.Stream
+import Std.Stream.Overflow
+
+fn read() -> List[Int] fails {} {
+  values = Stream.buffer_with(Seq.from_list([1, 2, 3]), capacity: 1, overflow: Overflow.reject)
+  Seq.to_list(values)
+}
+
+fn main() { () }
+"#
+    ));
+}
+
+/// A buffered response still needs its body provider. A bound reader cannot
+/// outlive the exchange that opened it (`[api.std.http-stream]`, `[effect.escape]`).
+#[test]
+fn http_stream_body_scope() {
+    insta::assert_snapshot!(rendered(
+        r#"import Std.Http.{ResponseBody, SystemHttp}
+import Std.Seq
+import Std.Stream
+
+fn escape_reader() {
+  with SystemHttp {
+    Http.get_stream("https://example.com/", |_| {
+      with body = ResponseBody { || body.read() }
+    })
+  }
+}
+
+fn main() {
+  _ = Seq.to_list(Stream.buffer(Http.chunks, capacity: 1))
+}
+"#
+    ));
+}

@@ -1,0 +1,24 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/generators.rs
+expression: "rendered(r#\"import Std.Http.{ResponseBody, SystemHttp}\nimport Std.Seq\nimport Std.Stream\n\nfn escape_reader() {\n  with SystemHttp {\n    Http.get_stream(\"https://example.com/\", |_| {\n      with body = ResponseBody { || body.read() }\n    })\n  }\n}\n\nfn main() {\n  _ = Seq.to_list(Stream.buffer(Http.chunks, capacity: 1))\n}\n\"#)"
+---
+error[E4405]: capability `body` leaves the `with` that made it
+   ╭─[ src/main.emel:8:34 ]
+   │
+ 8 │       with body = ResponseBody { || body.read() }
+   │                   ──────┬─────   ───────┬──────  
+   │                         ╰──────────────────────── made here; it ends with this `with`
+   │                                         │        
+   │                                         ╰──────── 
+───╯
+
+error[E4301]: effect `ResponseBody` is not provided in `main`
+    ╭─[ src/main.emel:14:7 ]
+    │
+ 14 │   _ = Seq.to_list(Stream.buffer(Http.chunks, capacity: 1))
+    │       ──────────────────────────┬─────────────────────────  
+    │                                 ╰─────────────────────────── 
+────╯
+   = help: provide it with `with`
+
+2 errors

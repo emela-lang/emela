@@ -1,11 +1,14 @@
-# The Http effect (a client), its handlers and the functions over `send` (the platform and test
-# layers of `[lib.layers]`), and the entry adapter `serve` of HTTP services (`[lib.http-service]`).
+# Text and streaming HTTP clients (`[api.std.http]`, `[api.std.http-stream]`), their system
+# and test handlers, and the entry adapter `serve` for HTTP services (`[lib.http-service]`).
 #
 # Use it as `Http.get(url)` and provide it with `with SystemHttp { ... }`, or with
 # `with Platform() { ... }` from `Std.Platform`. Requests and responses are values in
 # `Std.Http.Request` and `Std.Http.Response`, so building a request is an ordinary function that
 # tests can call without a handler.
 
+import Std.Bytes.{Bytes}
+import Std.Generator.{Yield}
+import Std.Map.{Map}
 import Std.State.{State}
 import Std.Console.{Console, SystemConsole}
 import Std.Cause
@@ -27,6 +30,88 @@ pub effect Http {
   ## Sends `request` and returns its response.
   suspend fn send(request: Request) -> Response
     fails InvalidUrl | ConnectionFailed | ResponseNotText
+}
+
+## Opens one scoped binary exchange. Implementations can handle a body of any length.
+## `SystemHttp` provides this effect alongside `Http`. Use `TestHttpStream` in tests.
+pub effect HttpStream {
+  ## Starts an exchange whose release cancels unfinished work.
+  suspend handler Open(request: Request): Exchange fails InvalidUrl | ConnectionFailed
+}
+
+## The operations of a binary exchange, in protocol order. Use `send_stream` to drive them.
+pub effect Exchange {
+  ## Waits for the transport to accept a nonempty part. False stops the upload because
+  ## the server has already replied.
+  suspend fn write(chunk: Bytes) -> Bool fails ConnectionFailed
+  ## Ends the upload and waits for the status and headers. The text body is empty.
+  suspend fn finish() -> Response fails ConnectionFailed
+  ## Returns the next nonempty part, or None at the end of the response.
+  suspend fn read() -> Option[Bytes] fails ConnectionFailed
+}
+
+## The unread part of a response. Available while the callback of `send_stream` runs.
+pub effect ResponseBody {
+  ## Waits for bytes. None at the end, including on further calls.
+  suspend fn read() -> Option[Bytes] fails ConnectionFailed
+}
+
+# Give only the read side to the callback. The upload may itself use ResponseBody
+# from an outer request, so provide this capability only after it has finished.
+handler Body(exchange: use Exchange): ResponseBody {
+  init(exchange: use Exchange) { Self(exchange:) }
+  fn read() { self.exchange.read() }
+}
+
+## Yields the remaining bytes of the current response, one nonempty part at a time.
+## A second traversal continues where the first one stopped. Use `Stream.rechunk` for
+## fixed-size parts and `Stream.buffer` to read ahead.
+pub fn chunks(out: use Yield[Bytes, ()]) -> () fails ConnectionFailed uses { ResponseBody } {
+  body <- ResponseBody
+  loop next() {
+    body.read() match {
+      Some(chunk) -> {
+        out.yield(chunk)
+        next()
+      }
+      None -> ()
+    }
+  }
+}
+
+## Sends a sequence of Bytes, then calls `f` with the status and headers. The request
+## and response text bodies are empty. Read the response with `for part <- Http.chunks`
+## inside `f`. Leaving `f` closes the exchange even on failure or interruption.
+pub fn send_stream[A, E, R](
+  request: Request,
+  body: fn(use Yield[Bytes, ()]) -> () fails E uses { R },
+  f: fn(Response) -> A fails E uses { ResponseBody, R },
+) -> A fails InvalidUrl | ConnectionFailed | E uses { HttpStream, R } {
+  if request.body != "" {
+    fail ConnectionFailed(
+      url: request.url,
+      message: "a streaming request must have an empty text body",
+    )
+  }
+  with exchange = HttpStream.Open(request) {
+    for chunk <- body {
+      if !chunk.is_empty() {
+        if request.method == Get || request.method == Head {
+          fail ConnectionFailed(url: request.url, message: "GET and HEAD cannot have a body")
+        }
+        if !exchange.write(chunk) { break }
+      }
+    }
+    head = exchange.finish()
+    with Body(exchange) { f(head) }
+  }
+}
+
+## Sends a GET and runs `f` with its status, headers and a scoped response body.
+pub fn get_stream[A, E, R](url: String, f: fn(Response) -> A fails E uses { ResponseBody, R }) -> A
+  fails InvalidUrl | ConnectionFailed | E
+  uses { HttpStream, R } {
+  send_stream(Request.new(Get, url), |_| (), f)
 }
 
 ## Sends a GET request to `url`.
@@ -105,7 +190,8 @@ fn host_with_header(req: HostRequest, name: String, value: String) -> HostReques
 @external(js, "./http.mjs", "send")
 suspend fn host_send(req: HostRequest) -> HostResponse
 
-## 0 for a response, 1 for InvalidUrl, 2 for ConnectionFailed, 3 for ResponseNotText.
+## 0 for a response, 1 for InvalidUrl, 2 for ConnectionFailed, 3 for ResponseNotText,
+## 4 for the end of a streaming upload or download.
 @external(js, "./http.mjs", "outcome")
 fn host_outcome(res: HostResponse) -> Int
 
@@ -139,26 +225,92 @@ fn method_name(method: Method) -> String {
   }
 }
 
-## The host's HTTP client (JS `fetch`). It follows redirects, keeps no cookies and ignores the
-## proxy environment variables. Interrupting the fiber waiting on `send` aborts the request
-## (`[ext.call]`). Requires Async and Io.
-pub handler SystemHttp: Http {
+# Binary exchanges use the same request and response metadata. Only a single chunk
+# crosses the host boundary per read or write. The host owns the transport until release.
+@external
+type HostStream
+
+@external(js, "./http.mjs", "openStream")
+fn host_open_stream(req: HostRequest) -> HostResponse
+
+@external(js, "./http.mjs", "stream")
+fn host_stream(res: HostResponse) -> HostStream
+
+@external(js, "./http.mjs", "writeStream")
+suspend fn host_write_stream(stream: HostStream, chunk: Bytes) -> HostResponse
+
+@external(js, "./http.mjs", "finishStream")
+suspend fn host_finish_stream(stream: HostStream) -> HostResponse
+
+@external(js, "./http.mjs", "readStream")
+suspend fn host_read_stream(stream: HostStream) -> HostResponse
+
+@external(js, "./http.mjs", "chunk")
+fn host_chunk(res: HostResponse) -> Bytes
+
+@external(js, "./http.mjs", "closeStream")
+fn host_close_stream(stream: HostStream) -> ()
+
+fn to_host_request(request: Request) -> HostRequest {
+  start = host_request(method_name(request.method), request.url, request.body)
+  request.headers.fold(from: start, f: |req, (name, value)| host_with_header(req, name, value))
+}
+
+fn from_host_response(res: HostResponse, body: String) -> Response {
+  headers = List.range(0, host_header_count(res)).map(|i| {
+    (host_header_name(res, i), host_header_value(res, i))
+  })
+  Response(status: host_status(res), headers:, body:)
+}
+
+# False at an early reply to a write or the end of the response on a read.
+fn has_chunk(res: HostResponse, url: String) -> Bool fails ConnectionFailed {
+  host_outcome(res) match {
+    0 -> True
+    4 -> False
+    _ -> fail ConnectionFailed(url:, message: host_message(res))
+  }
+}
+
+## The host's HTTP client (JS `fetch`). Text requests follow redirects. Streaming
+## requests return redirects to the caller, so an upload is never replayed.
+## Interrupting a wait aborts the request (`[ext.call]`). Requires Async and Io.
+pub handler SystemHttp: Http + HttpStream {
   fn send(request) {
-    start = host_request(method_name(request.method), request.url, request.body)
-    req = request.headers.fold(from: start, f: |req, (name, value)| {
-      host_with_header(req, name, value)
-    })
-    res = host_send(req)
+    res = host_send(to_host_request(request))
     host_outcome(res) match {
       1 -> fail InvalidUrl(url: request.url)
       2 -> fail ConnectionFailed(url: request.url, message: host_message(res))
       3 -> fail ResponseNotText(url: request.url)
-      _ -> {
-        headers = List.range(0, host_header_count(res)).map(|i| {
-          (host_header_name(res, i), host_header_value(res, i))
-        })
-        Response(status: host_status(res), headers:, body: host_body(res))
+      _ -> from_host_response(res, host_body(res))
+    }
+  }
+
+  handler Open(url: String, stream: HostStream): Exchange {
+    init(request: Request) {
+      res = host_open_stream(to_host_request(request))
+      host_outcome(res) match {
+        1 -> fail InvalidUrl(url: request.url)
+        2 -> fail ConnectionFailed(url: request.url, message: host_message(res))
+        _ -> Self(url: request.url, stream: host_stream(res))
       }
+    }
+
+    release { host_close_stream(self.stream) }
+
+    fn write(chunk) { has_chunk(host_write_stream(self.stream, chunk), self.url) }
+
+    fn finish() {
+      res = host_finish_stream(self.stream)
+      if host_outcome(res) != 0 {
+        fail ConnectionFailed(url: self.url, message: host_message(res))
+      }
+      from_host_response(res, "")
+    }
+
+    fn read() {
+      res = host_read_stream(self.stream)
+      if has_chunk(res, self.url) { Some(host_chunk(res)) } else { None }
     }
   }
 }
@@ -191,6 +343,99 @@ pub handler TestHttp: Http {
     respond(request, server.sent.length()) match {
       Some(res) -> res
       None -> fail ConnectionFailed(url: request.url, message: "TestServer returned no response")
+    }
+  }
+}
+
+# Test exchanges are indexed by opening order. Each has a separate cursor, including
+# when a download is streamed into another upload. Build uploads in reverse order.
+type TestExchange(request: Request, reversed: List[Bytes], remaining: Option[List[Bytes]])
+
+## The state used by TestHttpStream. Make one with `test_stream_server` and inspect
+## the requests with `sent_streams`.
+pub opaque type TestStreamServer(
+  respond: fn(Request, List[Bytes], Int) -> Option[(Response, List[Bytes])],
+  exchanges: Map[Int, TestExchange],
+)
+
+## Makes a test server. The function receives the request, its nonempty chunks and
+## the zero-based request number. Return status and headers paired with binary parts,
+## or None for a connection failure.
+pub fn test_stream_server(
+  f: fn(Request, List[Bytes], Int) -> Option[(Response, List[Bytes])] fails {} uses {},
+) -> TestStreamServer {
+  TestStreamServer(respond: f, exchanges: Map.empty())
+}
+
+## The requests opened so far and the parts written to them, in order, including
+## the prefixes of uploads interrupted before completion.
+pub fn sent_streams(server: TestStreamServer) -> List[(Request, List[Bytes])] {
+  server.exchanges.values().map(|x| (x.request, x.reversed.reverse()))
+}
+
+fn test_exchange(n: Int) -> TestExchange uses { State[TestStreamServer] } {
+  st <- State[TestStreamServer]
+  st.get().exchanges.get(n) match {
+    Some(x) -> x
+    None    -> panic("the state of TestHttpStream was replaced during an exchange")
+  }
+}
+
+fn save_exchange(n: Int, x: TestExchange) -> () uses { State[TestStreamServer] } {
+  st <- State[TestStreamServer]
+  st.update(|s| TestStreamServer(exchanges: s.exchanges.insert(n, x), ..s))
+}
+
+## The binary HTTP test handler. Provide `State(Http.test_stream_server(f))` with it.
+## The handler keeps the parts for assertions and needs no network or host effects.
+pub handler TestHttpStream: HttpStream {
+  handler Open(n: Int): Exchange {
+    init(request: Request) {
+      st <- State[TestStreamServer]
+      n = st.get().exchanges.size()
+      save_exchange(n, TestExchange(request:, reversed: [], remaining: None))
+      Self(n:)
+    }
+
+    release {
+      x = test_exchange(self.n)
+      save_exchange(self.n, TestExchange(remaining: Some([]), ..x))
+    }
+
+    fn write(chunk) {
+      x = test_exchange(self.n)
+      if x.remaining.is_some() { panic("the upload has ended") }
+      save_exchange(self.n, TestExchange(reversed: [chunk, ..x.reversed], ..x))
+      True
+    }
+
+    fn finish() {
+      x = test_exchange(self.n)
+      if x.remaining.is_some() { panic("the upload has ended") }
+      st <- State[TestStreamServer]
+      respond = st.get().respond
+      respond(x.request, x.reversed.reverse(), self.n) match {
+        Some((head, parts)) -> {
+          save_exchange(self.n, TestExchange(remaining: Some(parts.filter(|b| !b.is_empty())), ..x))
+          Response(body: "", ..head)
+        }
+        None -> fail ConnectionFailed(
+          url: x.request.url,
+          message: "TestStreamServer returned no response",
+        )
+      }
+    }
+
+    fn read() {
+      x = test_exchange(self.n)
+      x.remaining match {
+        None     -> panic("the upload has not ended")
+        Some([]) -> None
+        Some([part, ..parts]) -> {
+          save_exchange(self.n, TestExchange(remaining: Some(parts), ..x))
+          Some(part)
+        }
+      }
     }
   }
 }

@@ -1,0 +1,6 @@
+---
+source: crates/emela-types/tests/spec_examples.rs
+expression: "render_bodies(r#\"\nimport Std.Seq\nimport Std.Stream\n\nfn batches(xs: List[Int]) -> List[List[Int]] {\n  xs |> Seq.from_list |> Stream.buffer(capacity: 2) |> Stream.chunks(size: 3) |> Seq.to_list\n}\n\"#)"
+---
+batches: fn(List[Int]) -> List[List[Int]]
+  xs: List[Int]

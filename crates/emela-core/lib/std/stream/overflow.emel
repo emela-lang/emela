@@ -1,0 +1,40 @@
+# Decisions for a full queue in Std.Stream.buffer_with (`[api.std.stream.overflow]`).
+
+## The element that did not fit and the capacity of the queue, in elements.
+pub type Full[A](incoming: A, capacity: Int)
+
+## How to handle the incoming element. A strategy can also fail with a typed error.
+pub enum Decision { Wait, DropOldest, DropNewest } derive Eq, Show
+
+## The strategy rejected the incoming element because the queue was full.
+pub error BufferOverflow(capacity: Int) derive Show
+
+## Keep the incoming element until there is room. To wait before reading, use Stream.buffer.
+pub fn wait[A](full: Full[A]) -> Decision {
+  Wait
+}
+
+## Make room for the incoming element by discarding the oldest queued element if necessary.
+pub fn drop_oldest[A](full: Full[A]) -> Decision {
+  DropOldest
+}
+
+## Discard the incoming element and leave the queue alone.
+pub fn drop_newest[A](full: Full[A]) -> Decision {
+  DropNewest
+}
+
+## Stop reading. The consumer receives the elements already accepted, then BufferOverflow.
+pub fn reject[A](full: Full[A]) -> Decision fails BufferOverflow {
+  fail BufferOverflow(capacity: full.capacity)
+}
+
+## Apply `test` once per overflow, then call only the selected strategy with the same input.
+## The returned function carries the errors and requirements of all three arguments.
+pub fn choose[A, E, R](
+  test: fn(Full[A]) -> Bool fails E uses { R },
+  yes: fn(Full[A]) -> Decision fails E uses { R },
+  no: fn(Full[A]) -> Decision fails E uses { R },
+) -> fn(Full[A]) -> Decision fails E uses { R } {
+  |full| if test(full) { yes(full) } else { no(full) }
+}

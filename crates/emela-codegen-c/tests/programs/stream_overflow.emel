@@ -1,0 +1,154 @@
+# Hold the consumer at the first handoff until the producer has closed its source.
+# No wall clock or assumption about how often the producer runs is needed.
+import Std.Cause
+import Std.Exit
+import Std.Exit.{Failure, Success}
+import Std.Generator.{Yield}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Seq
+import Std.State.{State}
+import Std.Stream
+import Std.Stream.Overflow.{BufferOverflow, Decision, Full}
+
+error Rejected(n: Int) derive Show
+error SourceFailed derive Show
+
+effect Resource {
+  fn touch() -> ()
+}
+
+handler Signal: Resource {
+  fn touch() { () }
+  release {
+    ready <- Queue[()]
+    _ = ready.try_offer(())
+  }
+}
+
+fn burst(out: use Yield[Int, ()]) -> () uses { Queue[()] } {
+  with Signal() {
+    [1, 2, 3, 4, 5, 6].each(|n| out.yield(n))
+  }
+}
+
+fn slow[E](strategy: fn(Full[Int]) -> Decision fails E uses {}) -> () fails E uses { Io } {
+  with Queue[()](capacity: 1) {
+    ready <- Queue[()]
+    for n <- Stream.buffer_with(burst, capacity: 2, overflow: strategy) {
+      if n == 1 { ready.take() escape { QueueClosed -> panic("closed") } }
+      _ = dbg(n)
+    }
+  }
+}
+
+fn decide(full: Full[Int]) -> Decision fails Rejected {
+  if full.incoming == 6 { fail Rejected(n: full.incoming) }
+  if full.incoming == 4 { Overflow.drop_oldest(full) } else { Overflow.drop_newest(full) }
+}
+
+fn broken(out: use Yield[Int, ()]) -> () fails SourceFailed {
+  out.yield(7)
+  fail SourceFailed
+}
+
+fn always_full(out: use Yield[Int, ()]) -> () uses { Queue[()] } {
+  with Signal() {
+    loop next(n: 1) {
+      out.yield(n)
+      next(n + 1)
+    }
+  }
+}
+
+fn counted(out: use Yield[Int, ()]) -> () uses { State[Int], Queue[()] } {
+  count <- State[Int]
+  ready <- Queue[()]
+  [1, 2, 3, 4, 5, 6].each(|n| {
+    count.set(n)
+    if n == 4 { _ = ready.try_offer(()) }
+    out.yield(n)
+  })
+}
+
+fn main() {
+  _ = dbg("oldest")
+  slow(Overflow.drop_oldest)
+  _ = dbg("newest")
+  slow(Overflow.drop_newest)
+  _ = dbg("reject")
+  slow(Overflow.reject) escape {
+    BufferOverflow(capacity:) -> { _ = dbg("overflow at #{capacity}") }
+  }
+  _ = dbg("custom")
+  slow(decide) escape { Rejected(n:) -> { _ = dbg("rejected #{n}") } }
+  _ = dbg("combined")
+  for limit <- Seq.from_list([5, 6]) {
+    policy = Overflow.choose(
+      |full: Full[Int]| full.incoming < 5,
+      Overflow.drop_oldest,
+      Overflow.choose(
+        |full| full.incoming == limit,
+        |full| fail Rejected(n: full.incoming),
+        Overflow.reject,
+      ),
+    )
+    slow(policy) escape {
+      Rejected(n:)              -> { _ = dbg("rejected #{n}") }
+      BufferOverflow(capacity:) -> { _ = dbg("overflow at #{capacity}") }
+    }
+  }
+  # The strategy's own failure, including QueueClosed, is never the internal end marker.
+  slow(|_| fail QueueClosed) escape { QueueClosed -> { _ = dbg("strategy closed") } }
+  Exit.attempt(|| slow(|_| panic("strategy defect"))) match {
+    Success(_)     -> panic("lost the defect")
+    Failure(cause) -> { _ = dbg(Cause.to_string(cause)) }
+  }
+  # The pending element blocks further reads. There is no pull after a rejection.
+  with State(0), Queue[()](capacity: 1) {
+    count <- State[Int]
+    ready <- Queue[()]
+    for n <- Stream.buffer_with(counted, capacity: 2, overflow: Overflow.wait) {
+      if n == 1 {
+        ready.take() escape { QueueClosed -> panic("closed") }
+        _ = dbg((n, count.get()))
+      }
+      _ = dbg(n)
+    }
+    checked = Stream.buffer_with(counted, capacity: 2, overflow: Overflow.reject)
+    _ = dbg(Seq.to_list(Seq.take(checked, 0)) escape { BufferOverflow(_) -> panic("started") })
+    _ = dbg(count.get())
+    {
+      for n <- Seq.take(checked, 1) {
+        ready.take() escape { QueueClosed -> panic("closed") }
+        _ = dbg((n, count.get()))
+      }
+    } escape { BufferOverflow(_) -> panic("early") }
+  }
+  source = Seq.from_list([1, 2, 3])
+  # Exactly filling the queue is fine, as is demand-only traversal.
+  for cap <- Seq.from_list([2, 0]) {
+    xs = Stream.buffer_with(source, capacity: cap, overflow: Overflow.reject)
+    _ = dbg(Seq.to_list(xs) escape { BufferOverflow(_) -> panic("unexpected overflow") })
+  }
+  kept = Stream.buffer_with(source, capacity: 1, overflow: Overflow.wait)
+  _ = dbg((Seq.to_list(kept), Seq.to_list(kept)))
+  {
+    for n <- Stream.buffer_with(broken, capacity: 1, overflow: Overflow.reject) { _ = dbg(n) }
+  } escape {
+    SourceFailed      -> { _ = dbg("source failed") }
+    BufferOverflow(_) -> panic("unexpected overflow")
+  }
+  # Even a synchronous unbounded source must let the consumer run and close it.
+  with Queue[()](capacity: 1) {
+    ready <- Queue[()]
+    for policy <- Seq.from_list([Overflow.drop_newest, Overflow.drop_oldest, Overflow.wait]) {
+      values = Stream.buffer_with(always_full, capacity: 1, overflow: policy)
+      _ = dbg(Seq.to_list(Seq.take(values, 1)))
+      _ = dbg(ready.try_take())
+    }
+  }
+  Exit.attempt(|| Stream.buffer_with(source, capacity: -1, overflow: Overflow.wait)) match {
+    Success(_)     -> panic("accepted a negative capacity")
+    Failure(cause) -> { _ = dbg(Cause.to_string(cause)) }
+  }
+}

@@ -1,0 +1,10 @@
+---
+source: crates/emela-types/tests/spec_examples.rs
+expression: "render_bodies(r#\"\nimport Std.Seq\nimport Std.Stream\nimport Std.Stream.Overflow.{BufferOverflow, Full}\n\ntype Event(required: Bool, value: Int)\n\nfn required(full: Full[Event]) -> Bool {\n  full.incoming.required\n}\n\nfn consume(events: List[Event]) -> List[Int] fails BufferOverflow {\n  policy = Overflow.choose(required, Overflow.reject, Overflow.drop_newest)\n  events\n    |> Seq.from_list\n    |> Stream.buffer_with(capacity: 2, overflow: policy)\n    |> Seq.map(|event| event.value)\n    |> Seq.to_list\n}\n\"#)"
+---
+required: fn(Full[Event]) -> Bool
+  full: Full[Event]
+consume: fn(List[Event]) -> List[Int] fails BufferOverflow
+  events: List[Event]
+  policy: fn(Full[Event]) -> Decision fails BufferOverflow
+  event: Event

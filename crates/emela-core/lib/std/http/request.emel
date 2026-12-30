@@ -1,5 +1,5 @@
 # HTTP requests as values (spec `[api.std.http.request]`): the request a client sends with
-# `Http.send`, and the request an HTTP service receives (`[lib.http-service]`).
+# `Http.send` or `Http.send_stream`, and the request an HTTP service receives (`[lib.http-service]`).
 #
 # The URL functions work on the text of `url` and never fail: `path` is the part after the
 # authority, and `segments` and `query` percent-decode their parts, keeping a part as written when
@@ -14,7 +14,8 @@
 pub enum Method { Get, Head, Post, Put, Patch, Delete, Options }
   derive Eq, Show
 
-## A request. `headers` are sent in the written order. The body is text, sent as UTF-8.
+## A request. `headers` are sent in the written order. `Http.send` sends `body` as UTF-8.
+## For `Http.send_stream`, leave `body` empty and supply the bytes separately.
 pub type Request(method: Method, url: String, headers: List[(String, String)], body: String)
   derive Eq, Show
 
