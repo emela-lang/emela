@@ -522,6 +522,20 @@ pub struct WithItem {
     /// The generator that a `for` makes (`[fn.loop]`), not an item that is written. The `for` drops
     /// its result, so the type of the result need not be determined.
     pub of_for: bool,
+    /// The item, or the right of its `by`, opens its handler member through an effect alias, where
+    /// the effect may not be used by name (E4404, `[effect.use]`). It is read as one that opens the
+    /// member through the effect, which tells whether the help can suggest that.
+    pub through_alias: Option<ThroughAlias>,
+}
+
+/// See [`WithItem::through_alias`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThroughAlias {
+    /// The reference to the alias, where E4404 is reported.
+    pub alias: ExprId,
+    /// The effect or the label that the alias names, with its type arguments.
+    pub effect: DefId,
+    pub ty_args: Vec<TypeId>,
 }
 
 impl WithItem {
@@ -542,6 +556,7 @@ impl WithItem {
             by_cap: None,
             by_value: None,
             of_for: false,
+            through_alias: None,
         }
     }
 

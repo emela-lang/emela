@@ -332,8 +332,8 @@ struct Lower<'r, 'a> {
     /// E2108.
     no_self: bool,
     /// Set in what a `provide` implements and in a `dyn handler` member of a `handler`, where an
-    /// effect cannot be used by name (E4301, `[effect.dyn-handler]`): the top-level handler
-    /// around it.
+    /// effect cannot be used by name unless a `with` in it provides the effect (E4301,
+    /// `[effect.dyn-handler]`): the top-level handler around it.
     bind_in: Option<BindIn>,
 }
 
@@ -1347,17 +1347,18 @@ impl Lower<'_, '_> {
         let positions = std::mem::take(&mut self.provide_positions);
         let setup = std::mem::replace(&mut self.in_setup, false);
         let no_self = std::mem::replace(&mut self.no_self, false);
+        let names = self.inner_names.len();
+        let inner = self.r.inner_handlers(def);
+        self.inner_names
+            .extend(inner.iter().map(|(d, _)| self.r.def(*d).name.clone()));
+        // The `release` of a top-level `dyn handler` may use effects by name.
+        let release = provide.release().map(|b| self.release(def, &b));
         // A `provide` that is not in a member is that of the top-level `dyn handler`.
         let bind_in = self.bind_in.clone();
         self.bind_in.get_or_insert_with(|| BindIn {
             handler: self.r.def(outer).name.clone(),
             is_dyn: true,
         });
-        let names = self.inner_names.len();
-        let inner = self.r.inner_handlers(def);
-        self.inner_names
-            .extend(inner.iter().map(|(d, _)| self.r.def(*d).name.clone()));
-        let release = provide.release().map(|b| self.release(def, &b));
         let ops = provide
             .fns()
             .filter_map(|f| self.handler_op(def, None, &f))

@@ -416,11 +416,12 @@ impl Diagnostic {
             DiagnosticKind::MemberThroughEffectAlias {
                 alias,
                 effect,
+                written,
                 member,
                 bind_in,
             } => {
                 help = Some(match bind_in {
-                    Some(bind_in) => bind_before_provide(bind_in, alias, effect),
+                    Some(bind_in) => bind_before_provide(bind_in, alias, written),
                     None => format!("open it through the effect: `x = {effect}.{member}(...)`"),
                 });
                 (

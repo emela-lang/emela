@@ -118,6 +118,8 @@ pub(crate) struct BodyTypes {
     /// Layers → per member, the capability-set arguments passed to a nested layer.
     pub(crate) layer_cap_args: Vec<(DefId, Vec<Vec<Row>>)>,
     pub(crate) waiting_parts: Vec<WaitingPart>,
+    /// See [`crate::ProgramTypes::by_name`].
+    pub(crate) by_name: Vec<Span>,
     pub(crate) non_suspending_bodies: Vec<NonSuspendingBody>,
     /// See [`BodyInfer::non_patterns`].
     pub(crate) non_patterns: Vec<(DefId, ExprId)>,
@@ -243,6 +245,13 @@ pub(crate) struct BodyInfer<'a> {
     handler_bodies: Vec<HandlerBody>,
     handler_parts: Vec<HandlerPart>,
     waiting_parts: Vec<WaitingPart>,
+    /// The references to effect aliases through which an item opens a handler member
+    /// ([`emela_resolve::hir::WithItem::through_alias`]).
+    through_aliases: Vec<ExprId>,
+    /// Those whose effect is in a written set ([`Self::note_written_sets`]), with the effect.
+    written_aliases: Vec<(ExprId, Tag)>,
+    /// See [`crate::ProgramTypes::by_name`].
+    by_name: Vec<Span>,
     non_suspending_bodies: Vec<NonSuspendingBody>,
     /// The handler whose init is being inferred. A handler value's constructor can only be used
     /// in its own init (E4005).
@@ -546,6 +555,9 @@ impl<'a> BodyInfer<'a> {
             handler_bodies: Vec::new(),
             handler_parts: Vec::new(),
             waiting_parts: Vec::new(),
+            through_aliases: Vec::new(),
+            written_aliases: Vec::new(),
+            by_name: Vec::new(),
             non_suspending_bodies: Vec::new(),
             in_init: None,
             in_dyn: false,
@@ -1211,6 +1223,7 @@ impl<'a> BodyInfer<'a> {
             layer_members,
             layer_cap_args,
             waiting_parts: self.waiting_parts,
+            by_name: self.by_name,
             non_suspending_bodies: self.non_suspending_bodies,
             non_patterns: self.non_patterns,
         }
