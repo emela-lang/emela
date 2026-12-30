@@ -58,12 +58,44 @@ pub(in crate::emit::runtime) const FUNCS: &[Sig] = &[
     ("is_white_space", &[ValType::I32], &[ValType::I32]),
 ];
 
+/// An append that consumes its first part (`Builder::owned_append`). A module of its own, appended
+/// after every other one: a program without such an append keeps the function indices and the bytes
+/// it had.
+pub(in crate::emit::runtime) const OWNED_APPEND_FUNCS: &[Sig] = &[
+    (
+        "str_reserve_owned",
+        &[ValType::I32, ValType::I64],
+        &[ValType::I32],
+    ),
+    (
+        "str_put",
+        &[ValType::I32, ValType::I32, ValType::I32],
+        &[ValType::I32],
+    ),
+    (
+        "str_finish_owned",
+        &[ValType::I32, ValType::I32, ValType::I32],
+        &[],
+    ),
+];
+
+/// Asks every function, because the state machine of an unreachable one is emitted too.
+pub(in crate::emit::runtime) fn owned_append_used(b: &Builder) -> bool {
+    b.m.functions.iter().any(|(_, f)| {
+        f.seqs.iter().any(|(_, seq)| {
+            (0..seq.stmts.len()).any(|i| owned_append(f, &seq.stmts[i..]).is_some())
+        })
+    })
+}
+
 pub(in crate::emit::runtime) fn locals(name: &str) -> Vec<(u32, ValType)> {
     match name {
         "str_new" => i32s(2),                           // p, n
         "str_eq" => i32s(3),                            // la, lb, i
         "str_cmp" => i32s(6),                           // la, lb, n, i, x, y
         "str_append" => i32s(4),                        // la, lb, p, off
+        "str_reserve_owned" => i32s(3),                 // la, p, zero
+        "str_put" => i32s(1),                           // len
         "str_starts_with" | "str_ends_with" => i32s(3), // n, m, i
         "str_find" => i32s(7),                          // n, m, i, j, first, spread, zero
         "str_slice" => i32s(1),                         // p
@@ -89,6 +121,9 @@ pub(in crate::emit::runtime) fn emit(
         "str_eq" => str_eq(ins),
         "str_cmp" => str_cmp(ins),
         "str_append" => str_append(b, ins),
+        "str_reserve_owned" => str_reserve_owned(b, ins),
+        "str_put" => str_put(ins),
+        "str_finish_owned" => str_finish_owned(b, ins),
         "str_byte_size" => str_byte_size(ins),
         "str_contains" => str_contains(b, ins),
         "str_starts_with" => str_starts_with(ins),
@@ -303,11 +338,87 @@ fn str_append(b: &mut Builder, ins: &mut InstructionSink) {
     ins.local_get(P);
 }
 
+/// `str_reserve_owned(a, total)`: a string that starts with the bytes of `a` and has room for
+/// `total`. It is `a` when nothing else holds it and its block has room, and a new string otherwise.
+///
+/// A uniquely owned `a` moves to a block of at least twice its length, so a loop that appends to an
+/// accumulator copies each byte a constant number of times. `str_new` refuses a doubled length past
+/// `MAX_STR_BYTES`: `a` and any result would then take more than the whole memory.
+fn str_reserve_owned(b: &mut Builder, ins: &mut InstructionSink) {
+    const LA: u32 = 2;
+    const P: u32 = 3;
+    const ZERO: u32 = 4;
+    let twice = |ins: &mut InstructionSink| {
+        ins.local_get(LA);
+        ins.i64_extend_i32_u();
+        ins.i64_const(1);
+        ins.i64_shl();
+    };
+    ins.local_get(0);
+    ins.i32_load(mem(HDR, 4));
+    ins.local_set(LA);
+    ins.local_get(0);
+    ins.i32_load(mem(0, 4));
+    ins.i32_const(1);
+    ins.i32_eq();
+    ins.if_(BlockType::Result(ValType::I64));
+    super::alloc::block_size(b, ins, 0);
+    ins.i32_const((HDR + 4) as i32);
+    ins.i32_sub();
+    ins.i64_extend_i32_u();
+    ins.local_get(1);
+    ins.i64_ge_u();
+    ins.if_(BlockType::Empty);
+    ins.local_get(0);
+    ins.return_();
+    ins.end();
+    ins.local_get(1);
+    twice(ins);
+    ins.local_get(1);
+    twice(ins);
+    ins.i64_gt_u();
+    ins.select();
+    ins.else_();
+    ins.local_get(1);
+    ins.end();
+    ins.call(rt(b, "str_new"));
+    ins.local_set(P);
+    copy_bytes(ins, P, ZERO, 0, LA);
+    ins.local_get(P);
+}
+
+/// `str_put(off, p, part)`: copies the bytes of `part` to `p` from the byte `off`, and returns the
+/// offset after them.
+fn str_put(ins: &mut InstructionSink) {
+    const LEN: u32 = 3;
+    ins.local_get(2);
+    ins.i32_load(mem(HDR, 4));
+    ins.local_set(LEN);
+    copy_bytes(ins, 1, 0, 2, LEN);
+    ins.local_get(0);
+    ins.local_get(LEN);
+    ins.i32_add();
+}
+
+/// `str_finish_owned(total, p, a)`: gives `p` its length, and releases `a` unless it is `p`.
+fn str_finish_owned(b: &mut Builder, ins: &mut InstructionSink) {
+    ins.local_get(1);
+    ins.local_get(0);
+    ins.i32_store(mem(HDR, 4));
+    ins.local_get(1);
+    ins.local_get(2);
+    ins.i32_ne();
+    ins.if_(BlockType::Empty);
+    ins.local_get(2);
+    ins.call(rt(b, "drop"));
+    ins.end();
+}
+
 /// Copies `len` bytes of the source string `src` (a local) to the string `dst` (a local) starting
 /// at the byte offset in `off` (a local).
 ///
-/// The destination is a fresh string in every caller, so the regions do not overlap; `memory.copy`
-/// also has memmove semantics in case they ever do.
+/// The destination range holds no live bytes in any caller, so the regions do not overlap;
+/// `memory.copy` also has memmove semantics in case they ever do.
 fn copy_bytes(ins: &mut InstructionSink, dst: u32, off: u32, src: u32, len: u32) {
     ins.local_get(dst);
     ins.i32_const((HDR + 4) as i32);

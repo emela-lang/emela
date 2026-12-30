@@ -25,6 +25,7 @@
 //! [`CTy`] is the C type of a value: a scalar by representation, or the struct of a layout.
 
 use emela_core::{Builtin, EnumId, FiberOp, HostModule, HostRef, KernelOp, Type, TypeId};
+use emela_lir::analysis::owned_append::owned_append;
 use emela_lir::{
     Callee, CaseKey, Const, DropKind, FnId, Function, LabelId, Module, OnFail, Operand, PrimOp,
     PrimTy, Repr, RuntimeOp, SeqId, Stage, Stmt, StmtId, Suspend, SwitchOn, Term, Unpack, Value,
@@ -589,6 +590,16 @@ fn acc(r: Repr) -> &'static str {
     }
 }
 
+/// A call of a runtime function that takes the parts of a String and their number. The parts are a
+/// compound literal, which lives until the end of the enclosing block: longer than the call.
+fn concat_call(name: &str, parts: Vec<String>) -> String {
+    let n = parts.len().to_string();
+    call(
+        name,
+        [format!("(const em_ref[]){{{}}}", parts.join(", ")), n],
+    )
+}
+
 fn stmt_label(s: StmtId, what: &str) -> String {
     format!("s{}_{what}", ix(s))
 }
@@ -1071,16 +1082,19 @@ impl<'m> Emitter<'m> {
     fn seq(&mut self, cx: &mut Cx<'_>, id: SeqId, y: Option<&Yield>) {
         let f = cx.f;
         let seq = &f.seqs[id];
-        let mut i = 0;
-        while i < seq.stmts.len() {
-            if let Some(next) = seq.stmts.get(i + 1)
-                && self.owned_append(cx, seq.stmts[i], *next)
-            {
-                i += 2;
+        let mut done = None;
+        for (i, &s) in seq.stmts.iter().enumerate() {
+            if done == Some(s) {
                 continue;
             }
-            self.stmt(cx, seq.stmts[i]);
-            i += 1;
+            if let Some(append) = owned_append(f, &seq.stmts[i..]) {
+                let parts = append.parts.iter().map(|o| self.operand(o)).collect();
+                let e = concat_call("em_string_concat_owned", parts);
+                cx.w.assign(&var(append.dst), &e);
+                done = Some(append.drop);
+                continue;
+            }
+            self.stmt(cx, s);
         }
         self.term(cx, &seq.term, y);
     }
@@ -1160,41 +1174,6 @@ impl<'m> Emitter<'m> {
         let saved = std::mem::replace(&mut cx.w, aside);
         body(self, cx);
         std::mem::replace(&mut cx.w, saved)
-    }
-
-    /// `dst = String.append(a, b)` directly followed by the drop of `a`: the append consumes `a`
-    /// instead, so a uniquely owned `a` grows in place (`em_string_append_owned`) and a loop that
-    /// appends to an accumulator is linear instead of quadratic. The pair is emitted as one call;
-    /// the drop of `a` happens inside it, at the same point, and nothing between the two
-    /// statements observes `a`. Returns false, emitting nothing, for any other pair.
-    fn owned_append(&mut self, cx: &mut Cx<'_>, first: StmtId, second: StmtId) -> bool {
-        let f = cx.f;
-        let Stmt::Let {
-            dst: Some(dst),
-            value:
-                Value::Builtin {
-                    op: Builtin::StringAppend,
-                    args,
-                },
-            on_defect: None,
-            on_suspend: None,
-        } = &f.stmts[first]
-        else {
-            return false;
-        };
-        let [Operand::Var(a), b] = args.as_slice() else {
-            return false;
-        };
-        if !matches!(f.stmts[second], Stmt::Drop(d) if d == *a)
-            || matches!(b, Operand::Var(v) if v == a)
-            || *dst == *a
-            || f.reuse.contains_key(&first)
-        {
-            return false;
-        }
-        let b = self.operand(b);
-        cx.w.assign(&var(*dst), &call("em_string_append_owned", [var(*a), b]));
-        true
     }
 
     fn stmt(&mut self, cx: &mut Cx<'_>, id: StmtId) {

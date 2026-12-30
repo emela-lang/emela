@@ -48,11 +48,52 @@ impl Builder<'_> {
         yield_dst: Option<VarId>,
     ) {
         let stmts = cx.f.seqs[id].stmts.clone();
-        for s in stmts {
+        let mut done = None;
+        for (i, &s) in stmts.iter().enumerate() {
+            if done == Some(s) {
+                continue;
+            }
+            if let Some(drop) = self.owned_append(cx, ins, &stmts[i..]) {
+                done = Some(drop);
+                continue;
+            }
             self.stmt(cx, ins, s);
         }
         let term = cx.f.seqs[id].term.clone();
         self.term(cx, ins, &term, yield_dst);
+    }
+
+    /// Emits the append that [`owned_append`] finds at the start of `stmts`, and returns the drop it
+    /// did. The length of the first part changes last, because a later part can be the same String.
+    pub(super) fn owned_append(
+        &mut self,
+        cx: &mut FnCtx,
+        ins: &mut InstructionSink,
+        stmts: &[StmtId],
+    ) -> Option<StmtId> {
+        let f = cx.f;
+        let append = owned_append(f, stmts)?;
+        let (first, rest) = append.parts.split_first()?;
+        let dst = cx.local(append.dst);
+        self.operand(cx, ins, first);
+        self.total_length(cx, ins, append.parts);
+        let reserve = self.rt("str_reserve_owned");
+        ins.call(reserve);
+        ins.local_set(dst);
+        // The number of bytes written so far stays on the stack.
+        self.operand(cx, ins, first);
+        ins.i32_load(mem(HDR, 4));
+        let put = self.rt("str_put");
+        for part in rest {
+            ins.local_get(dst);
+            self.operand(cx, ins, part);
+            ins.call(put);
+        }
+        ins.local_get(dst);
+        self.operand(cx, ins, first);
+        let finish = self.rt("str_finish_owned");
+        ins.call(finish);
+        Some(append.drop)
     }
 
     pub(super) fn term(
