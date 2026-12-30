@@ -13,6 +13,7 @@ use la_arena::ArenaMap;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smol_str::SmolStr;
 
+use super::error_fields::Held;
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::infer::InferCtx;
 use crate::ty::{
@@ -26,7 +27,8 @@ pub(crate) enum Omitted<'a> {
     /// Inside a declaration (fields, consts, ...): empty.
     Empty,
     /// The field types of a type, enum or error declaration: omitted clauses are empty, and each
-    /// capability set is a hidden set type parameter of the declaration ([`FieldCaps`]).
+    /// capability set is a hidden set type parameter of the declaration ([`FieldCaps`]). An error
+    /// has none (E4411, `[error.decl]`).
     Fields(&'a mut FieldCaps),
     /// Inside a top-level fn's parameter types: adds an invisible set type parameter.
     Hidden(&'a mut Hidden),
@@ -164,7 +166,7 @@ impl Hidden {
     }
 }
 
-/// The hidden capability set type parameters of a type, enum or error declaration
+/// The hidden capability set type parameters of a type or enum declaration
 /// (`[type.rules]`), placed after its written type parameters: first the set of a
 /// capability-bound type (`uses E`), then one for each place a capability type or a type with
 /// hidden sets of its own is written in the fields, in the order of the fields.
@@ -363,6 +365,8 @@ pub struct TyTable {
     /// The order the hidden sets of declarations were found in: one whose fields refer to
     /// another comes after it, unless they refer to each other.
     caps_order: ArenaMap<DefId, u32>,
+    /// The types of the fields of errors that hold a capability (E4411, `[error.decl]`).
+    error_fields: FxHashMap<TypeId, Held>,
 }
 
 impl TyTable {
@@ -439,6 +443,7 @@ impl TyTable {
             inner_handlers,
             caps: ArenaMap::default(),
             caps_order: ArenaMap::default(),
+            error_fields: super::error_fields::find(program),
         };
         table.find_decl_caps(program);
         table
@@ -449,12 +454,18 @@ impl TyTable {
         self.caps.get(def)
     }
 
+    /// What the type `field` of a field of an error holds, when it holds a capability (E4411,
+    /// `[error.decl]`).
+    pub(crate) fn held_by_error(&self, field: TypeId) -> Option<Held> {
+        self.error_fields.get(&field).copied()
+    }
+
     /// The effect of a capability-bound type (`[type.rules]`).
     pub fn bound_effect(&self, def: DefId) -> Option<DefId> {
         self.caps.get(def).and_then(|c| c.bound)
     }
 
-    /// Finds the hidden capability sets of every type, enum and error declaration
+    /// Finds the hidden capability sets of every type, enum and handler declaration
     /// ([`DeclCaps`]). A declaration whose fields have a type with hidden sets of its own gets a
     /// set for each of them, so the declarations are read in the order of their references. A
     /// declaration that refers to itself passes its own sets; one that refers to a declaration
@@ -464,10 +475,8 @@ impl TyTable {
             .defs
             .iter()
             .filter(|(def, d)| {
-                matches!(
-                    d.kind,
-                    DefKind::Type | DefKind::Enum | DefKind::Error | DefKind::Handler
-                ) && self.by_def.get(*def).is_some()
+                matches!(d.kind, DefKind::Type | DefKind::Enum | DefKind::Handler)
+                    && self.by_def.get(*def).is_some()
             })
             .map(|(def, _)| def)
             .collect();
@@ -539,6 +548,10 @@ impl TyTable {
     /// Reads the field types of `owner` with `fields` giving its hidden sets, and returns those
     /// of the constructor `ctor`. The fields of the other constructors are read too, for the
     /// numbering of the sets, without their diagnostics.
+    ///
+    /// The type of a field of an error that holds a capability is E4411 where the error is declared
+    /// ([`super::error_fields`]), and is `Ty::Error` here, so that what is made with the error is
+    /// not reported again.
     pub(crate) fn lower_fields(
         &self,
         program: &Program,
@@ -566,7 +579,11 @@ impl TyTable {
                 quant: None,
             };
             if of == ctor {
-                out.push(self.lower_in(program, &mut scope, ty, true, diags));
+                let lowered = self.lower_in(program, &mut scope, ty, true, diags);
+                out.push(match self.held_by_error(ty) {
+                    Some(_) => Ty::Error,
+                    None => lowered,
+                });
             } else {
                 self.lower_in(program, &mut scope, ty, true, &mut others);
             }
@@ -2004,10 +2021,7 @@ fn visit_decl(
         type_refs(program, ty, &mut refs);
     }
     for r in refs {
-        if matches!(
-            program.defs[r].kind,
-            DefKind::Type | DefKind::Enum | DefKind::Error
-        ) {
+        if matches!(program.defs[r].kind, DefKind::Type | DefKind::Enum) {
             visit_decl(program, r, state, order);
         }
     }
@@ -2042,7 +2056,7 @@ fn type_refs(program: &Program, ty: TypeId, out: &mut Vec<DefId>) {
 
 /// The fields of the constructors of a type, enum or error, with their constructor (the error
 /// itself for an error) and their names (the index for an unnamed one).
-fn decl_fields(program: &Program, def: DefId) -> Vec<(DefId, SmolStr, TypeId)> {
+pub(crate) fn decl_fields(program: &Program, def: DefId) -> Vec<(DefId, SmolStr, TypeId)> {
     let fields = |ctor: DefId, f: &Fields| -> Vec<(DefId, SmolStr, TypeId)> {
         match f {
             Fields::None => Vec::new(),

@@ -1608,6 +1608,27 @@ fn main() {
     );
 }
 
+/// 7.1: a field of an error cannot hold a capability (E4411, `[error.decl]`). A parameter of a
+/// function type in the field does not count.
+#[test]
+fn spec_7_1_errors_hold_no_capability() {
+    insta::assert_snapshot!(render_bodies(
+        r#"
+effect Counter {
+  fn next() -> Int
+}
+
+error Bad(c: use Counter) # E4411
+
+type Box(c: use Counter)
+
+error Wrap(b: Box) # E4411: Box holds a capability
+
+error Retry(f: fn(use Counter) -> Int)
+"#
+    ));
+}
+
 /// 8.6 A closure whose R contains the capability of a named item, as the value of the `with`
 /// that made it, is E4405 (`[effect.escape]`). A closure used up inside the `with` is fine.
 #[test]

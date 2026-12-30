@@ -42,8 +42,6 @@ type Sink(n: Int)
 
 fn write(sink: Sink, log: use Logger) { log.info("a") }
 
-error Bad(log: use Logger)
-
 error Stop
 
 fn audit(log: use Logger) { log.info("a") }
@@ -260,8 +258,8 @@ fn the_rest_of_the_call_keeps_its_type() {
     );
 }
 
-/// `[effect.escape]`: the capability ends with the call (E4405), wherever the value or the error of
-/// the call would take it.
+/// `[effect.escape]`: the capability ends with the call (E4405), wherever the value of the call
+/// would take it.
 #[test]
 fn the_capability_ends_with_the_call() {
     for body in [
@@ -277,7 +275,6 @@ fn the_capability_ends_with_the_call() {
         "boxed(log).log.info(\"a\")",
         "id([hold(log)])",
         "audit(id(log))",
-        "fail Bad(log:)",
         "x: use Logger = id(log)\n  ()",
         "with Quiet { id(log) }",
         // A group outlives the call.

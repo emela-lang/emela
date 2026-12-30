@@ -738,66 +738,171 @@ handler Late: Db {
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
-/// `[effect.escape]`, `[type.rules]`: a capability that errors record leaves the `with` that made
-/// it through the type argument of its handler when the errors are raised in the functions passed
-/// at that type (E4405). It is reported once, where it first enters that type argument: here each
-/// function passed raises its error itself, so at the first function, whether the errors are of the
-/// same type or of two types in either order.
+/// `[error.decl]`: a field of an error cannot hold a capability (E4411), whether its type is a
+/// capability type, a capability-bound type, or a type that has one in a field.
 #[test]
-fn capability_through_errors_at_the_first() {
+fn capabilities_in_errors() {
     let main = "\
-type Handle(id: Int) uses Sink
+import Std.Task.{Task}
 
-error Boom(h: Handle)
-
-error Bang(h: Handle)
-
-effect Sink[A] {
-  fn make() -> Handle
-  fn put(value: A) -> Bool
+effect Counter {
+  fn next() -> Int
 }
 
-handler Ignore[A]: Sink[A] {
-  fn make() { Handle(id: 0) }
-  fn put(value) { True }
-}
+error Bad(c: use Counter)
 
-fn same() -> Bool {
-  with s = Ignore[fn() -> Never uses {}] {
-    h = s.make()
-    _ = s.put(|| fail Boom(h:))
-    s.put(|| fail Boom(h:))
-  }
-}
+error Leak(f: Task[Int])
 
-fn boom_first() -> Bool {
-  with s = Ignore[fn() -> Never uses {}] {
-    h = s.make()
-    _ = s.put(|| fail Boom(h:))
-    s.put(|| fail Bang(h:))
-  }
-}
+type Box(c: use Counter)
 
-fn bang_first() -> Bool {
-  with s = Ignore[fn() -> Never uses {}] {
-    h = s.make()
-    _ = s.put(|| fail Bang(h:))
-    s.put(|| fail Boom(h:))
-  }
-}
+error Wrap(b: Box)
+
+error Retry(f: fn(use Counter) -> Int)
 ";
     let analysis = check_files(
         &[("app/Pome.toml", ""), ("app/src/main.emel", main)],
         "app",
         &mut Typecheck::default(),
     );
-    let leaks: Vec<_> = analysis
-        .diagnostics
-        .iter()
-        .filter(|d| d.code == Some("E4405"))
-        .cloned()
-        .collect();
-    insta::assert_snapshot!(render(&leaks, &analysis.sources, false));
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// `[effect.escape]`: a capability cannot leave its with in an error, wherever the error is written
+/// in `fails`, since the declaration of the error is E4411 (`[error.decl]`): on a fn (#1066), on
+/// an operation of a handler that holds the capability (#1633), on a handler member, on the function
+/// type of a parameter and on that of a binding.
+#[test]
+fn capabilities_do_not_leave_in_errors() {
+    let counters = "\
+effect Counter {
+  fn next() -> Int
+}
+
+effect Counters {
+  handler Open(start: Int): Counter
+}
+
+handler Plain: Counters {
+  handler Open(start: Int): Counter {
+    init(start: Int) { Self(start:) }
+    release { _ = dbg(\"released\") }
+    fn next() { self.start + 1 }
+  }
+}
+
+error Bad(c: use Counter)
+
+fn main() {
+  _ = dbg(leak() escape { Bad(c:) -> c.next() })
+}
+";
+    for (place, leak) in [
+        (
+            "fn",
+            "\
+fn give(c: use Counter) -> Int fails Bad { fail Bad(c:) }
+
+fn leak() -> Int fails Bad {
+  with p = Plain {
+    with c = p.Open(1) { give(c) }
+  }
+}
+",
+        ),
+        (
+            "operation",
+            "\
+effect Try {
+  fn go() -> Int fails Bad
+}
+
+effect Tries {
+  handler Held(c: use Counter): Try
+}
+
+handler PlainTry: Tries {
+  handler Held(c: use Counter): Try {
+    init(c: use Counter) { Self(c:) }
+    fn go() { fail Bad(c: self.c) }
+  }
+}
+
+fn leak() -> Int fails Bad {
+  with p = Plain, q = PlainTry {
+    with c = p.Open(1) {
+      with t = q.Held(c) { t.go() }
+    }
+  }
+}
+",
+        ),
+        (
+            "handler member",
+            "\
+effect Try {
+  fn go() -> Int
+}
+
+effect Tries {
+  handler Held(c: use Counter): Try fails Bad
+}
+
+handler PlainTry: Tries {
+  handler Held(n: Int): Try {
+    init(c: use Counter) { if c.next() > 0 { fail Bad(c:) } else { Self(n: 0) } }
+    fn go() { self.n }
+  }
+}
+
+fn leak() -> Int fails Bad {
+  with p = Plain, q = PlainTry {
+    with c = p.Open(1) {
+      with t = q.Held(c) { t.go() }
+    }
+  }
+}
+",
+        ),
+        (
+            "parameter",
+            "\
+fn call(f: fn() -> Int fails Bad) -> Int fails Bad { f() }
+
+fn leak() -> Int fails Bad {
+  with p = Plain {
+    with c = p.Open(1) { call(|| fail Bad(c:)) }
+  }
+}
+",
+        ),
+        (
+            "binding",
+            "\
+fn leak() -> Int fails Bad {
+  with p = Plain {
+    with c = p.Open(1) {
+      f: fn() -> Int fails Bad = || fail Bad(c:)
+      f()
+    }
+  }
+}
+",
+        ),
+    ] {
+        let main = format!("{counters}\n{leak}");
+        let analysis = check_files(
+            &[("app/Pome.toml", ""), ("app/src/main.emel", &main)],
+            "app",
+            &mut Typecheck::default(),
+        );
+        let codes: Vec<_> = analysis.diagnostics.iter().map(|d| d.code).collect();
+        assert_eq!(
+            codes,
+            [Some("E4411")],
+            "{place}: {}",
+            render(&analysis.diagnostics, &analysis.sources, false)
+        );
+    }
 }
 
 /// Handler members (`[effect.decl]`, `[effect.handler]`, `[effect.with]`, `[effect.layer]`): a
