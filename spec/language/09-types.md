@@ -171,7 +171,7 @@ Immediate is a built-in constraint that means "does not suspend, and completes o
 - An effect is Immediate when it has no suspend fn, no suspend handler member (experimental `dyn-handler`: including `suspend dyn handler` member), and is not Async.
 - An effect set is Immediate when all its elements are Immediate. The empty set is Immediate. A host kind is Immediate (`[effect.host-kind]`).
 
-Only the places where suspension would cause problems require this constraint. Instead of marking call sites, type checking forbids suspension there.
+Only the places where suspension would cause problems require this constraint: for example, a function that calls the function it is given between reading a state and writing it, so that no other task changes the state in between (`[task.basic]`). Instead of marking call sites, type checking forbids suspension there.
 
 - Immediate can be put only on type parameters written in a uses clause (effect sets). Putting it on an ordinary type parameter or an error set type parameter is a compile error (E4304). Trait constraints cannot be put on effect set type parameters: this is a compile error with no code (`not supported yet: trait bounds on effect sets`).
 - An `R: Immediate` constraint is checked against the instantiated set where the definition (a fn or a constructor) is referenced (E4302). The diagnostic is reported at the reference (the name of the callee), and the missing elements in the same reference are combined into one diagnostic. It is not checked in type annotations (`Ticker[Clock]`), because values can be made only by constructors.
