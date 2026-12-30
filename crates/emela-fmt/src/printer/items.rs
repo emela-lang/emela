@@ -6,7 +6,7 @@ use pretty::RcDoc;
 
 use super::exprs::{newline_before, unbreakable};
 use super::{
-    Doc, INDENT, Printer, child_token, first_significant_token, has_newline_child,
+    Doc, INDENT, Pieces, Printer, child_token, first_significant_token, has_newline_child,
     significant_children, text,
 };
 use crate::comments::Leading;
@@ -14,27 +14,27 @@ use crate::comments::Leading;
 impl Printer {
     /// Keeps at most one blank line between declarations and ends with a newline.
     pub(crate) fn root(&mut self, node: &SyntaxNode) -> Doc {
-        let mut out = RcDoc::nil();
+        let mut out = Pieces::default();
         let mut started = false;
         for decl in node.children() {
             if started {
-                out = out.append(self.hard());
+                out.push(self.hard());
             }
             if let Some(first) = first_significant_token(&decl) {
-                out = out.append(self.leading_lines(&first, !started));
+                out.push(self.leading_lines(&first, !started));
             }
-            out = out.append(self.decl(&decl));
+            out.push(self.decl(&decl));
             started = true;
         }
         let items = self.take_leading_eof();
         let has_comments = items
             .iter()
             .any(|l| matches!(l, crate::comments::Leading::Comment(_)));
-        out = out.append(self.closing_comments(items, started));
+        out.push(self.closing_comments(items, started));
         if started || has_comments {
-            out = out.append(self.hard());
+            out.push(self.hard());
         }
-        out
+        out.join()
     }
 
     fn decl(&mut self, node: &SyntaxNode) -> Doc {
@@ -53,7 +53,7 @@ impl Printer {
     /// Each annotation goes on its own line. Type parameter, parameter and field lists attach
     /// to the name.
     pub(crate) fn decl_seq(&mut self, node: &SyntaxNode) -> Doc {
-        let mut out = RcDoc::nil();
+        let mut out = Pieces::default();
         // The `fails` and `uses` clauses read so far, put into `out` as one group (below).
         let mut clauses: Option<Doc> = None;
         let mut first = true;
@@ -62,9 +62,9 @@ impl Printer {
         for child in significant_children(node) {
             if made_pure.is_some() && child.as_node() == made_pure.as_ref() {
                 if let Some(c) = clauses.take() {
-                    out = out.append(c.group());
+                    out.push(c.group());
                 }
-                out = out.append(self.comments_around(child.as_node().unwrap()));
+                out.push(self.comments_around(child.as_node().unwrap()));
                 continue;
             }
             if made_pure.is_some()
@@ -72,9 +72,9 @@ impl Printer {
                 && t.kind() == FN_KW
             {
                 if !first {
-                    out = out.append(self.space());
+                    out.push(self.space());
                 }
-                out = out.append(self.tok_as(t, RcDoc::text("pure fn")));
+                out.push(self.tok_as(t, RcDoc::text("pure fn")));
                 first = false;
                 continue;
             }
@@ -99,11 +99,11 @@ impl Printer {
                 continue;
             }
             if let Some(c) = clauses.take() {
-                out = out.append(c.group());
+                out.push(c.group());
             }
             if child.kind() == ANNOTATION {
-                let doc = self.element(&child);
-                out = out.append(doc).append(self.hard());
+                out.push(self.element(&child));
+                out.push(self.hard());
                 continue;
             }
             let attached = matches!(
@@ -123,11 +123,11 @@ impl Printer {
                     .is_some_and(|t| newline_before(&t));
                 let brk = self.brk(on_next_line);
                 let doc = self.element(&child);
-                out = out.append(brk.append(doc).nest(INDENT).group());
+                out.push(brk.append(doc).nest(INDENT).group());
                 continue;
             }
             if !first && !attached {
-                out = out.append(self.space());
+                out.push(self.space());
             }
             first = false;
             let doc = match child {
@@ -148,22 +148,23 @@ impl Printer {
                     _ => self.node(&n),
                 },
             };
-            out = out.append(doc);
+            out.push(doc);
         }
         if let Some(c) = clauses {
-            out = out.append(c.group());
+            out.push(c.group());
         }
-        out
+        out.join()
     }
 
     /// The comments before and after `clause`, which is not printed: a comment on a line of its own
     /// goes on the next line, and one at the end of a line stays there. `clause` has none inside.
     fn comments_around(&mut self, clause: &SyntaxNode) -> Doc {
-        let mut out = RcDoc::nil();
+        let mut out = Pieces::default();
         if let Some(t) = clause.first_token() {
             for item in self.take_leading(&t) {
                 if let Leading::Comment(c) = item {
-                    out = out.append(self.hard()).append(self.print_comment(&c));
+                    out.push(self.hard());
+                    out.push(self.print_comment(&c));
                 }
             }
         }
@@ -174,10 +175,11 @@ impl Printer {
                 } else {
                     RcDoc::text(" ")
                 };
-                out = out.append(sep).append(self.print_comment(&c));
+                out.push(sep);
+                out.push(self.print_comment(&c));
             }
         }
-        out
+        out.join()
     }
 
     /// A declaration body `{ ... }`: enum variants, layer handlers, and the items of effects,
@@ -198,7 +200,7 @@ impl Printer {
         };
         let forced = self.pending;
         let first_break = self.brk(multi);
-        let mut body = RcDoc::nil();
+        let mut body = Pieces::default();
         let mut count = 0;
         // A comment trailing a comma that the multiline layout drops: printed after the
         // variant, the newline that follows it would not count as the comma it replaces
@@ -223,25 +225,25 @@ impl Printer {
                     if multi {
                         held = self.hold_trailing(t);
                     }
-                    body = body.append(self.tok_as(t, doc));
+                    body.push(self.tok_as(t, doc));
                 }
                 rowan::NodeOrToken::Token(t) if t.kind() == R_BRACE => {
                     close_token = Some(t.clone())
                 }
                 rowan::NodeOrToken::Token(t) if t.kind() == L_BRACE => {}
-                rowan::NodeOrToken::Token(t) => body = body.append(self.tok(t)),
+                rowan::NodeOrToken::Token(t) => body.push(self.tok(t)),
                 rowan::NodeOrToken::Node(n) => {
                     if count > 0 {
-                        body = body.append(self.brk(multi));
+                        body.push(self.brk(multi));
                     }
                     for comment in held.drain(..) {
-                        body = body.append(text(&comment)).append(RcDoc::hardline());
+                        body.push(text(&comment));
+                        body.push(RcDoc::hardline());
                     }
                     if let Some(first) = first_significant_token(n) {
-                        body = body.append(self.leading_lines(&first, count == 0));
+                        body.push(self.leading_lines(&first, count == 0));
                     }
-                    let doc = self.item(n);
-                    body = body.append(doc);
+                    body.push(self.item(n));
                     count += 1;
                 }
             }
@@ -251,9 +253,10 @@ impl Printer {
             let items = self.take_leading(t);
             has_closing = items.iter().any(|l| matches!(l, Leading::Comment(_)));
             for comment in held.drain(..) {
-                body = body.append(RcDoc::hardline()).append(text(&comment));
+                body.push(RcDoc::hardline());
+                body.push(text(&comment));
             }
-            body = body.append(self.closing_comments(items, count > 0));
+            body.push(self.closing_comments(items, count > 0));
         }
         let last_break = self.brk(multi);
         let close = match &close_token {
@@ -268,7 +271,7 @@ impl Printer {
             };
             return open.append(inner).append(close);
         }
-        open.append(first_break.append(body).nest(INDENT))
+        open.append(first_break.append(body.join()).nest(INDENT))
             .append(last_break)
             .append(close)
             .group()

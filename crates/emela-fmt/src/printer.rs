@@ -39,6 +39,36 @@ pub(crate) struct Printer {
     param_comments: Vec<String>,
 }
 
+/// Pieces printed one after another, for a sequence whose length depends on the source.
+///
+/// `pretty` walks and drops a document recursively. Adding each piece with `append` nests the
+/// document as deep as the sequence is long, which overflows the stack on a long file, so
+/// [`Pieces::join`] nests it only logarithmically deep. (`RcDoc::concat` appends one by one too.)
+#[derive(Default)]
+pub(crate) struct Pieces(Vec<Doc>);
+
+impl Pieces {
+    pub(crate) fn push(&mut self, piece: Doc) {
+        self.0.push(piece);
+    }
+
+    pub(crate) fn join(self) -> Doc {
+        let mut pieces = self.0;
+        while pieces.len() > 1 {
+            let mut rest = pieces.into_iter();
+            pieces = std::iter::from_fn(|| {
+                let left = rest.next()?;
+                Some(match rest.next() {
+                    Some(right) => left.append(right),
+                    None => left,
+                })
+            })
+            .collect();
+        }
+        pieces.pop().unwrap_or_else(RcDoc::nil)
+    }
+}
+
 /// A newline, and `line` from column 0, whatever the current indentation is. `pretty` takes the
 /// indentation after a newline from the next piece, so the newline and the line's contents are
 /// un-nested together. An empty line still needs a piece right after the newline, hence the
@@ -77,7 +107,7 @@ impl Printer {
     /// indentation after its newlines, because the indentation is part of the value. A CR that is
     /// not in a CR LF is part of the value too.
     pub(crate) fn raw_tok(&mut self, token: &SyntaxToken) -> Doc {
-        let mut doc = RcDoc::nil();
+        let mut doc = Pieces::default();
         let mut lines = token.text().split('\n').enumerate().peekable();
         while let Some((i, line)) = lines.next() {
             // The last line has no LF after it, so its CR is not in a CR LF.
@@ -86,19 +116,19 @@ impl Printer {
                 None => text(line),
             };
             if i == 0 {
-                doc = doc.append(line);
+                doc.push(line);
                 continue;
             }
-            doc = doc.append(from_column_0(line));
+            doc.push(from_column_0(line));
         }
-        self.tok_as(token, doc)
+        self.tok_as(token, doc.join())
     }
 
     /// Prints `doc` in place of `token`, handling comments as `tok` does.
     pub(crate) fn tok_as(&mut self, token: &SyntaxToken, doc: Doc) -> Doc {
-        let mut out = RcDoc::nil();
+        let mut out = Pieces::default();
         if self.pending {
-            out = out.append(RcDoc::hardline());
+            out.push(RcDoc::hardline());
             self.pending = false;
             self.at_break = true;
         }
@@ -113,15 +143,17 @@ impl Printer {
             .collect();
         if !leading.is_empty() {
             if !self.at_break {
-                out = out.append(RcDoc::hardline());
+                out.push(RcDoc::hardline());
             }
             for c in leading {
-                out = out.append(text(&c)).append(RcDoc::hardline());
+                out.push(text(&c));
+                out.push(RcDoc::hardline());
             }
         }
-        out = out.append(doc);
+        out.push(doc);
         self.at_break = false;
-        out.append(self.trailing(token))
+        out.push(self.trailing(token));
+        out.join()
     }
 
     /// Forces the next separator to be a newline.
@@ -207,20 +239,21 @@ impl Printer {
     }
 
     fn leading_items(&mut self, items: Vec<Leading>, first: bool) -> Doc {
-        let mut out = RcDoc::nil();
+        let mut out = Pieces::default();
         let mut emitted = !first;
         for item in items {
             match item {
-                Leading::Blank if emitted => out = out.append(RcDoc::hardline()),
+                Leading::Blank if emitted => out.push(RcDoc::hardline()),
                 Leading::Blank => {}
                 Leading::Comment(c) => {
-                    out = out.append(text(&c)).append(RcDoc::hardline());
+                    out.push(text(&c));
+                    out.push(RcDoc::hardline());
                     emitted = true;
                     self.at_break = true;
                 }
             }
         }
-        out
+        out.join()
     }
 
     /// Leading comments of a list element. Blank lines are dropped.
@@ -238,7 +271,7 @@ impl Printer {
     /// last element's line. `started` is false when nothing has been printed yet (an empty
     /// block).
     pub(crate) fn closing_comments(&mut self, items: Vec<Leading>, started: bool) -> Doc {
-        let mut out = RcDoc::nil();
+        let mut out = Pieces::default();
         let mut blank = false;
         let mut any = started;
         for item in items {
@@ -246,19 +279,19 @@ impl Printer {
                 Leading::Blank => blank = any,
                 Leading::Comment(c) => {
                     if any {
-                        out = out.append(RcDoc::hardline());
+                        out.push(RcDoc::hardline());
                         if blank {
-                            out = out.append(RcDoc::hardline());
+                            out.push(RcDoc::hardline());
                         }
                     }
-                    out = out.append(text(&c));
+                    out.push(text(&c));
                     any = true;
                     blank = false;
                     self.pending = true;
                 }
             }
         }
-        out
+        out.join()
     }
 
     pub(crate) fn take_leading(&mut self, token: &SyntaxToken) -> Vec<Leading> {
@@ -516,16 +549,16 @@ impl ListParts {
                 .append(self.close.clone())
                 .group();
         }
-        let mut inner = RcDoc::nil();
+        let mut inner = Pieces::default();
         for (b, e) in self.breaks.iter().zip(&self.elements) {
-            inner = inner.append(b.clone()).append(e.clone());
+            inner.push(b.clone());
+            inner.push(e.clone());
         }
-        inner = inner
-            .append(self.last_comma.clone())
-            .append(self.closing.clone());
+        inner.push(self.last_comma.clone());
+        inner.push(self.closing.clone());
         self.open
             .clone()
-            .append(inner.nest(INDENT))
+            .append(inner.join().nest(INDENT))
             .append(self.end_break.clone())
             .append(self.close.clone())
             .group()
