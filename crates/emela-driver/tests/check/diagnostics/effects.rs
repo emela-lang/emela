@@ -2155,6 +2155,52 @@ fn no_with() {
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
+/// Definitions that refer to each other: a function put into a `State` that puts itself there again
+/// has an infinite type (E3002), and one that names a type argument that grows with each call has
+/// no finite set (E4301, `[type.inference]`). Checking both ends.
+#[test]
+fn sets_without_end_in_a_group() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"import Std.State.{State}
+
+effect Sink[A] {
+  fn put(value: A) -> ()
+}
+
+fn keep[A](value: A) -> () uses { State[A] } {
+  st <- State[A]
+  st.set(value)
+}
+
+fn sink[A](value: A) -> () uses { Sink[A] } {
+  s <- Sink[A]
+  s.put(value)
+}
+
+pub fn even[T](x: T) -> Bool {
+  keep(|| odd(x))
+  True
+}
+
+pub fn odd[T](x: T) -> Bool { even(x) }
+
+pub fn once[T](x: T) -> () {
+  keep(|| sink(x))
+  twice(x)
+}
+
+pub fn twice[T](x: T) -> () { once([x]) }
+"#,
+        )],
+        "home/main.emel",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
 /// Leaving a group or a background waits for its tasks, so opening one in the body of an fn operation
 /// is a call that may suspend, reported as the release (E4303, `[effect.decl]`). It is accepted where
 /// the R of the body is Immediate, as for any other such call.

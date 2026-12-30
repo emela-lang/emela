@@ -1,0 +1,73 @@
+# Generic functions that call each other and keep functions in a `State`: the effects of the kept
+# functions, in the type argument of `State`, are inferred for all of them together
+# (`[type.inference]`).
+
+import Std.State.{State}
+
+effect Clock {
+  fn now() -> Int
+}
+
+handler Fixed: Clock {
+  fn now() { 7 }
+}
+
+fn read() -> Int uses { Clock } {
+  clock <- Clock
+  clock.now()
+}
+
+fn put[A](value: A) -> () uses { State[A] } {
+  st <- State[A]
+  st.set(value)
+}
+
+fn take[A]() -> A uses { State[A] } {
+  st <- State[A]
+  st.get()
+}
+
+# The `with` of one is around the call of the other, which keeps a call of the first.
+fn plan[T](x: T, n: Int) -> () { put(|| finish(x, n)) }
+
+fn finish[T](x: T, n: Int) -> Int {
+  if n <= 0 {
+    read()
+  } else {
+    with State(|| read()) {
+      plan(x, n - 1)
+      rest = take()
+      rest() + 1
+    }
+  }
+}
+
+# A function that keeps a function that keeps a function.
+fn first[T](x: T, n: Int) -> () { put(|| second(x, n)) }
+
+fn second[T](x: T, n: Int) -> Int {
+  put(|| third(x, n))
+  n
+}
+
+fn third[T](x: T, n: Int) -> Int { if n <= 0 { read() } else { whole(x, n - 1) + 100 } }
+
+fn whole[T](x: T, n: Int) -> Int {
+  with State[fn() -> Int uses { State[fn() -> Int uses { Clock }] }](|| 0) {
+    first(x, n)
+    middle = take()
+    with State(|| 0) {
+      steps = middle()
+      last = take()
+      steps + last()
+    }
+  }
+}
+
+fn main() {
+  with Fixed {
+    _ = dbg(finish("x", 3))
+    _ = dbg(whole("x", 0))
+    _ = dbg(whole("x", 2))
+  }
+}

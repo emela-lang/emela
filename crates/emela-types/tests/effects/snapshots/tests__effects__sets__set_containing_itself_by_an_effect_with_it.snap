@@ -1,0 +1,26 @@
+---
+source: crates/emela-types/tests/effects/sets.rs
+expression: "render_effects(r#\"\neffect Both[A, B] {\n  fn both(a: A, b: B) -> ()\n}\n\neffect Cell[A] {\n  fn hold(value: A) -> ()\n}\n\nhandler Keep[A, B](kept: A): Both[A, B] {\n  init(kept: A) { Self(kept:) }\n\n  fn both(a, b) { () }\n}\n\nfn both[A, B](a: A, b: B) -> () uses { Both[A, B] } {\n  e <- Both[A, B]\n  e.both(a, b)\n}\n\nfn hold[A](value: A) -> () uses { Cell[A] } {\n  c <- Cell[A]\n  c.hold(value)\n}\n\nfn pair[T](x: T) -> () { both(x, || single()) }\n\nfn single() -> Int {\n  f = Some(|| 5)\n  hold(f)\n  g = Some(|| {\n    hold(f)\n    1\n  })\n  with Keep[Option[fn() -> Int], fn() -> Int](g) { pair(f) }\n  0\n}\n\"#)"
+---
+both: ∀ A, B. fn(A, B) -> () uses { Both[A, B] }
+hold: ∀ A. fn(A) -> () uses { Cell[A] }
+pair: ∀ T. fn(T) -> () uses { Both[T, fn() -> Int uses { Cell[Option[fn() -> Int]] }] }
+single: fn() -> Int uses { Cell[Option[fn() -> Int]] }
+handler Keep: use {}
+`Some(|| 5)` infinite type: the set occurs in `{ Cell[Option[fn() -> Int uses { ?e11 }]] }`
+--- R
+{   e <- Both[A, B]   e.both(a, b) }: Both['0, '1]
+e.both(a, b): Both['0, '1]
+e.both: Both['0, '1]
+e: Both['0, '1]
+{   c <- Cell[A]   c.hold(value) }: Cell['0]
+c.hold(value): Cell['0]
+c.hold: Cell['0]
+c: Cell['0]
+{ both(x, || single()) }: Both['0, fn() -> Int uses { Cell[Option[fn() -> Int]] }]
+both(x, || single()): Both['0, fn() -> Int uses { Cell[Option[fn() -> Int]] }]
+single(): Cell[Option[fn() -> Int]]
+{   f = Some(|| 5)   hold(f)   g = Some(|| {     hold(f)     1   })   with Keep[Option[fn() -> Int], fn() -> Int](g) { pair(f) }   0 }: Cell[Option[fn() -> Int]]
+hold(f): Cell[Option[fn() -> Int]]
+{     hold(f)     1   }: Cell[Option[fn() -> Int]]
+hold(f): Cell[Option[fn() -> Int]]
