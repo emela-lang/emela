@@ -903,7 +903,10 @@ pub(super) fn handler_items(p: &mut Parser<'_>, place: HandlerItems) {
             if place != HandlerItems::Handler {
                 let message = "write `handler M { ... }` or `dyn handler M(...) { ... }` here";
                 p.error(DiagnosticCode::ExpectedToken, message);
-                if p.nth(1) == TYPE_NAME && matches!(p.nth(2), COLON | THIN_ARROW) {
+                if p.nth(1) == TYPE_NAME
+                    && (matches!(p.nth(2), COLON | THIN_ARROW)
+                        || p.nth_at_contextual_kw(2, "fails"))
+                {
                     p.bump();
                     p.bump();
                     effects_of_member(p);

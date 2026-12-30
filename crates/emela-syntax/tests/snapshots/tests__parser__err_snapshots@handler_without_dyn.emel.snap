@@ -3,7 +3,7 @@ source: crates/emela-syntax/tests/parser.rs
 expression: parse_input(&src).debug_dump()
 input_file: crates/emela-syntax/test_data/parser/err/handler_without_dyn.emel
 ---
-ROOT@0..427
+ROOT@0..497
   COMMENT@0..27 "# experimental: dyn-handler"
   NEWLINE@27..28 "\n"
   HANDLER_DECL@28..85
@@ -314,6 +314,69 @@ ROOT@0..427
       NEWLINE@424..425 "\n"
       R_BRACE@425..426 "}"
   NEWLINE@426..427 "\n"
+  NEWLINE@427..428 "\n"
+  HANDLER_DECL@428..496
+    HANDLER_KW@428..435 "handler"
+    WHITESPACE@435..436 " "
+    TYPE_NAME@436..439 "Six"
+    FIELD_LIST@439..441
+      L_PAREN@439..440 "("
+      R_PAREN@440..441 ")"
+    WHITESPACE@441..442 " "
+    ERROR@442..444
+      THIN_ARROW@442..444 "->"
+    WHITESPACE@444..445 " "
+    HANDLER_EFFECT@445..474
+      PATH@445..450
+        TYPE_NAME@445..450 "State"
+      TYPE_ARG_LIST@450..474
+        L_BRACK@450..451 "["
+        FN_TYPE@451..473
+          FN_KW@451..453 "fn"
+          PARAM_TYPE_LIST@453..455
+            L_PAREN@453..454 "("
+            R_PAREN@454..455 ")"
+          WHITESPACE@455..456 " "
+          RET_TYPE@456..462
+            THIN_ARROW@456..458 "->"
+            WHITESPACE@458..459 " "
+            PATH_TYPE@459..462
+              PATH@459..462
+                TYPE_NAME@459..462 "Int"
+          WHITESPACE@462..463 " "
+          FAILS_CLAUSE@463..473
+            LOWER_NAME@463..468 "fails"
+            WHITESPACE@468..469 " "
+            ERROR_SET@469..473
+              PATH@469..473
+                TYPE_NAME@469..473 "Boom"
+        R_BRACK@473..474 "]"
+    WHITESPACE@474..475 " "
+    ITEM_LIST@475..496
+      L_BRACE@475..476 "{"
+      WHITESPACE@476..477 " "
+      FN_DECL@477..494
+        FN_KW@477..479 "fn"
+        WHITESPACE@479..480 " "
+        LOWER_NAME@480..483 "get"
+        PARAM_LIST@483..485
+          L_PAREN@483..484 "("
+          R_PAREN@484..485 ")"
+        WHITESPACE@485..486 " "
+        BLOCK_EXPR@486..494
+          L_BRACE@486..487 "{"
+          WHITESPACE@487..488 " "
+          LAMBDA_EXPR@488..492
+            PARAM_LIST@488..490
+              PIPE2@488..490 "||"
+            WHITESPACE@490..491 " "
+            LITERAL@491..492
+              INT@491..492 "1"
+          WHITESPACE@492..493 " "
+          R_BRACE@493..494 "}"
+      WHITESPACE@494..495 " "
+      R_BRACE@495..496 "}"
+  NEWLINE@496..497 "\n"
 error[E1101]@28..35: expected `dyn` before `handler`
   = help: write `dyn handler`, which has `->` before its effects
 error[E1101]@91..98: expected `dyn` before `handler`
@@ -324,4 +387,6 @@ error[E1101]@286..293: expected `dyn` before `handler`
   = help: write `dyn handler`, which has `->` before its effects
 error[E1101]@299..301: expected `(`
 error[E1101]@357..359: expected `:`
+  = help: write `:` instead of `->`; only a `dyn handler` is written with `->`
+error[E1101]@442..444: expected `:`
   = help: write `:` instead of `->`; only a `dyn handler` is written with `->`

@@ -15,6 +15,7 @@ dyn handler Disk() -> Files {
     }
     handler Fixed: Reader { fn read() { 1 } }
     handler Other -> Reader { fn read() { 1 } }
+    handler Third fails Boom { fn read() { 1 } }
     fn last() { 1 }
   }
 }

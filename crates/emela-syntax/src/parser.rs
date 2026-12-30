@@ -265,13 +265,24 @@ impl<'t> Parser<'t> {
     }
 
     /// At a `handler` that is a `dyn handler` without its `dyn`: `->` is before its effects, and it
-    /// has a fails clause or a `provide { ... }` in its body, which no top-level `handler`
-    /// has (`[grammar.decl]`). A `provide` in the implementation of a `dyn handler` member is not its
-    /// own. `->` alone stands in place of `:`.
+    /// has a fails clause or a `provide { ... }` in its body, which no top-level `handler` has
+    /// (`[grammar.decl]`). `->` alone stands in place of `:`.
+    ///
+    /// The body of a `dyn handler` has a `handler` only inside `provide`. One before any `provide`
+    /// is a member in the body of a `handler`, or the next declaration.
     pub(crate) fn at_handler_without_dyn(&self) -> bool {
         let is_word = |n: usize, word: &str| {
             let token = self.tokens.get(self.pos + n);
             token.is_some_and(|t| matches!(t.kind, LOWER_NAME | PROVIDE_KW) && t.text == word)
+        };
+        // Where a body without its `}` ends ([`Parser::at_top_decl_start`]).
+        let starts_decl = |n: usize| {
+            let token = self.tokens.get(self.pos + n);
+            token.is_some_and(|t| {
+                t.line_start
+                    && DECL_START.contains(&t.kind)
+                    && !matches!(t.kind, FN_KW | SUSPEND_KW)
+            })
         };
         if self.peek(0) != HANDLER_KW {
             return false;
@@ -285,7 +296,7 @@ impl<'t> Parser<'t> {
                 R_PAREN | R_BRACK => depth = depth.saturating_sub(1),
                 NEWLINE | EOF => return false,
                 THIN_ARROW if depth == 0 => arrow = true,
-                LOWER_NAME if arrow && is_word(n, "fails") => return true,
+                LOWER_NAME if arrow && depth == 0 && is_word(n, "fails") => return true,
                 L_BRACE if depth == 0 => break,
                 _ => {}
             }
@@ -300,7 +311,8 @@ impl<'t> Parser<'t> {
                 R_BRACE if depth <= 1 => return false,
                 R_BRACE => depth -= 1,
                 EOF => return false,
-                HANDLER_KW if is_word(n - 1, "dyn") => return false,
+                HANDLER_KW => return false,
+                _ if starts_decl(n) => return false,
                 _ if is_word(n, "provide") && self.peek(n + 1) == L_BRACE => return true,
                 _ => {}
             }

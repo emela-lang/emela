@@ -910,7 +910,7 @@ fn effects_of_a_member_implementation() {
             ),
         );
     }
-    for written in [": Reader", " -> Reader"] {
+    for written in [": Reader", " -> Reader", " fails Boom"] {
         check(
             &format!(
                 "dyn handler HAx() -> Files {{\n  provide {{\n    dyn handler Open(path) {body}\n    handler Fixed{written} {{ fn read() {{ 1 }} }}\n  }}\n}}\n"

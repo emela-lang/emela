@@ -1,0 +1,4 @@
+# experimental: dyn-handler
+handler One() -> Reader {
+type Unrelated(value: Int)
+fn other() { provide { fn read() { 1 } } }

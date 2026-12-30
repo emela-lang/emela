@@ -3,10 +3,10 @@ source: crates/emela-syntax/tests/parser.rs
 expression: parse_input(&src).debug_dump()
 input_file: crates/emela-syntax/test_data/parser/err/member_impl_effects.emel
 ---
-ROOT@0..518
+ROOT@0..567
   COMMENT@0..27 "# experimental: dyn-handler"
   NEWLINE@27..28 "\n"
-  HANDLER_DECL@28..517
+  HANDLER_DECL@28..566
     DYN_MARK@28..31
       LOWER_NAME@28..31 "dyn"
     WHITESPACE@31..32 " "
@@ -23,14 +23,14 @@ ROOT@0..518
       PATH@50..55
         TYPE_NAME@50..55 "Files"
     WHITESPACE@55..56 " "
-    BLOCK_EXPR@56..517
+    BLOCK_EXPR@56..566
       L_BRACE@56..57 "{"
       NEWLINE@57..58 "\n"
       WHITESPACE@58..60 "  "
-      PROVIDE_EXPR@60..515
+      PROVIDE_EXPR@60..564
         PROVIDE_KW@60..67 "provide"
         WHITESPACE@67..68 " "
-        ITEM_LIST@68..515
+        ITEM_LIST@68..564
           L_BRACE@68..69 "{"
           NEWLINE@69..70 "\n"
           WHITESPACE@70..74 "    "
@@ -318,27 +318,62 @@ ROOT@0..518
               R_BRACE@490..491 "}"
           NEWLINE@491..492 "\n"
           WHITESPACE@492..496 "    "
-          FN_DECL@496..511
-            FN_KW@496..498 "fn"
-            WHITESPACE@498..499 " "
-            LOWER_NAME@499..503 "last"
-            PARAM_LIST@503..505
-              L_PAREN@503..504 "("
-              R_PAREN@504..505 ")"
-            WHITESPACE@505..506 " "
-            BLOCK_EXPR@506..511
-              L_BRACE@506..507 "{"
-              WHITESPACE@507..508 " "
-              LITERAL@508..509
-                INT@508..509 "1"
-              WHITESPACE@509..510 " "
-              R_BRACE@510..511 "}"
-          NEWLINE@511..512 "\n"
-          WHITESPACE@512..514 "  "
-          R_BRACE@514..515 "}"
-      NEWLINE@515..516 "\n"
-      R_BRACE@516..517 "}"
-  NEWLINE@517..518 "\n"
+          HANDLER_DECL@496..540
+            HANDLER_KW@496..503 "handler"
+            WHITESPACE@503..504 " "
+            TYPE_NAME@504..509 "Third"
+            WHITESPACE@509..510 " "
+            ERROR@510..520
+              FAILS_CLAUSE@510..520
+                LOWER_NAME@510..515 "fails"
+                WHITESPACE@515..516 " "
+                ERROR_SET@516..520
+                  PATH@516..520
+                    TYPE_NAME@516..520 "Boom"
+            WHITESPACE@520..521 " "
+            ITEM_LIST@521..540
+              L_BRACE@521..522 "{"
+              WHITESPACE@522..523 " "
+              FN_DECL@523..538
+                FN_KW@523..525 "fn"
+                WHITESPACE@525..526 " "
+                LOWER_NAME@526..530 "read"
+                PARAM_LIST@530..532
+                  L_PAREN@530..531 "("
+                  R_PAREN@531..532 ")"
+                WHITESPACE@532..533 " "
+                BLOCK_EXPR@533..538
+                  L_BRACE@533..534 "{"
+                  WHITESPACE@534..535 " "
+                  LITERAL@535..536
+                    INT@535..536 "1"
+                  WHITESPACE@536..537 " "
+                  R_BRACE@537..538 "}"
+              WHITESPACE@538..539 " "
+              R_BRACE@539..540 "}"
+          NEWLINE@540..541 "\n"
+          WHITESPACE@541..545 "    "
+          FN_DECL@545..560
+            FN_KW@545..547 "fn"
+            WHITESPACE@547..548 " "
+            LOWER_NAME@548..552 "last"
+            PARAM_LIST@552..554
+              L_PAREN@552..553 "("
+              R_PAREN@553..554 ")"
+            WHITESPACE@554..555 " "
+            BLOCK_EXPR@555..560
+              L_BRACE@555..556 "{"
+              WHITESPACE@556..557 " "
+              LITERAL@557..558
+                INT@557..558 "1"
+              WHITESPACE@558..559 " "
+              R_BRACE@559..560 "}"
+          NEWLINE@560..561 "\n"
+          WHITESPACE@561..563 "  "
+          R_BRACE@563..564 "}"
+      NEWLINE@564..565 "\n"
+      R_BRACE@565..566 "}"
+  NEWLINE@566..567 "\n"
 error[E1101]@97..99: expected `{`
   = help: leave out the effects and `fails` here; the declaration of the member has them
 error[E1101]@195..196: expected `{`
@@ -349,3 +384,4 @@ error[E1101]@353..355: expected `{`
   = help: leave out the effects and `fails` here; the declaration of the member has them
 error[E1101]@402..409: write `handler M { ... }` or `dyn handler M(...) { ... }` here
 error[E1101]@448..455: write `handler M { ... }` or `dyn handler M(...) { ... }` here
+error[E1101]@496..503: write `handler M { ... }` or `dyn handler M(...) { ... }` here
