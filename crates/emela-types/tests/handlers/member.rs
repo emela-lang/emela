@@ -622,6 +622,49 @@ fn no_args() {
 "#));
 }
 
+/// Type arguments on a handler member item are counted against the type parameters of the
+/// effect that declares the member (E3101, #1651), as for a handler item.
+#[test]
+fn member_item_type_arg_count() {
+    insta::assert_snapshot!(run(r#"
+effect Gauge {
+  fn read() -> Int
+}
+
+effect Factory {
+  handler Open(): Gauge
+}
+
+handler Fixed: Factory {
+  handler Open(): Gauge {
+    init { Self() }
+    fn read() { 9 }
+  }
+}
+
+fn excess() { with Factory.Open[Int]() { () } }
+
+effect Source[T] {
+  fn get() -> T
+}
+
+effect Maker[A] {
+  handler Open(): Source[A]
+}
+
+handler FixedMaker: Maker[Int] {
+  handler Open(): Source[Int] {
+    init { Self() }
+    fn get() { 1 }
+  }
+}
+
+fn too_many() { with Maker.Open[String, Bool]() { () } }
+
+fn right_count() { with Maker.Open[Int]() { () } }
+"#));
+}
+
 /// `L by F.M(a)` where M belongs to an effect with type parameters that the arguments do not
 /// determine (`[effect.label]`): effects(M) fit the underlying effect of L, so the item provides L
 /// and requires F for the type arguments of L. Without a name, effects(M) fit the effects the body

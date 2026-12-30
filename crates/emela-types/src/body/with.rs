@@ -10,7 +10,7 @@ use smol_str::SmolStr;
 use super::{BodyInfer, cap_effects_name, items, through_label};
 use crate::decl::layer::{
     LayerMemberOpened, MemberProvider, OpenedMember, Served, Supplier, cap_as_written,
-    handler_has_parens, handler_tags,
+    handler_has_parens, handler_tags, member_as_written,
 };
 use crate::diagnostic::{Diagnostic, DiagnosticKind, SourceMismatchReason};
 use crate::infer::{Origin, SetKind};
@@ -531,6 +531,23 @@ impl BodyInfer<'_> {
         }
     }
 
+    /// E3101 when the type arguments written on a member item do not match the `expected`
+    /// visible type parameters, as for a handler item (`[grammar.decl]`, #1651). No type
+    /// arguments written is always accepted: they are then found by inference.
+    fn check_member_ty_args(&mut self, item: &WithItem, expected: usize) {
+        let written = item.supplier_ty_args();
+        if !written.is_empty() && written.len() != expected {
+            self.diags.push(Diagnostic {
+                span: Some(item.span),
+                kind: DiagnosticKind::WrongTypeArgCount {
+                    name: member_as_written(self.program, item),
+                    expected,
+                    found: written.len(),
+                },
+            });
+        }
+    }
+
     /// For an item of `with` that opens a handler member, also on the right of `by`, the type of
     /// opening it (`[type.rules]`): the parameters of the init, the capability opened, the
     /// member's E, and the R that names the effect (`Files`), the label (`Audit`) or the
@@ -542,6 +559,18 @@ impl BodyInfer<'_> {
         let program = self.program;
         let (ty, member) = match (item.supplier().0, item.supplier_cap()) {
             (Res::Def(member), _) if program.defs[member].kind == DefKind::Member => {
+                // The type arguments written on a member item are counted as for a handler
+                // item (E3101): those of the effect that declares the member and of the
+                // member itself (`Factory.Open[Int]`, #1651).
+                let own = match program.item(member) {
+                    Some(Item::Member(m)) => m.sig.type_params.len(),
+                    _ => 0,
+                };
+                let owner = program.defs[member]
+                    .parent
+                    .map(|effect| crate::decl::lower::effect_params(program, effect).len())
+                    .unwrap_or(0);
+                self.check_member_ty_args(item, owner + own);
                 let ty = self.instantiate_def(member, item.supplier_span()).0;
                 let ty = match item.supplier_label() {
                     Some(label) => through_label(ty, label),
@@ -582,6 +611,13 @@ impl BodyInfer<'_> {
                     return None;
                 };
                 self.member_opens.insert(*cap, member);
+                // Through a capability the effect's type arguments are already fixed by the
+                // capability's type, so only the member's own can be written (E3101, #1651).
+                let own = match program.item(member) {
+                    Some(Item::Member(m)) => m.sig.type_params.len(),
+                    _ => 0,
+                };
+                self.check_member_ty_args(item, own);
                 (self.cap_member_ty(*cap, &tag, member), member)
             }
             _ => return None,
