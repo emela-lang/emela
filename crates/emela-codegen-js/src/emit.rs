@@ -1619,6 +1619,7 @@ fn linear_arrays(vars: &[Local], body: &Expr) -> Vec<HashSet<Local>> {
             let mut linear = Linear {
                 k,
                 holders: HashSet::from([vars[k]]),
+                trail: Vec::new(),
                 holder: Some(vars[k]),
                 written: false,
                 recurs_written: false,
@@ -1635,6 +1636,9 @@ struct Linear {
     /// Every local that is or was the holder. Those of other paths stay in it: a local is bound
     /// once, so they do not occur on this one.
     holders: HashSet<Local>,
+    /// Additions to `holders`, so a failed `let` value can undo its own before falling back to an
+    /// exit expression.
+    trail: Vec<Local>,
     /// The local that holds the array. `None` after an `Array.set`, until a `let` binds the result.
     holder: Option<Local>,
     /// Whether the path has an `Array.set` of the array.
@@ -1650,24 +1654,36 @@ impl Linear {
         match e {
             Expr::Let { var, value, body } => {
                 if !self.reads_only(value) {
+                    let saved = (self.holder, self.written, self.trail.len());
                     if !self.walk(value, false) {
-                        return false;
+                        (self.holder, self.written) = (saved.0, saved.1);
+                        for l in self.trail.drain(saved.2..) {
+                            self.holders.remove(&l);
+                        }
+                        return tail && self.exit(e);
                     }
                     self.holders.insert(*var);
+                    self.trail.push(*var);
                     self.holder = Some(*var);
                 }
                 self.walk(body, tail)
             }
             Expr::If { cond, then, else_ } => {
-                self.reads_only(cond) && self.branches([&**then, &**else_], tail)
+                if !self.reads_only(cond) {
+                    return tail && self.exit(e);
+                }
+                self.branches([&**then, &**else_], tail)
             }
             Expr::Match { scrutinee, arms } => {
-                self.reads_only(scrutinee)
-                    && arms
+                if !self.reads_only(scrutinee)
+                    || !arms
                         .iter()
                         .flat_map(|a| &a.guard)
                         .all(|g| self.reads_only(g))
-                    && self.branches(arms.iter().map(|a| &a.body), tail)
+                {
+                    return tail && self.exit(e);
+                }
+                self.branches(arms.iter().map(|a| &a.body), tail)
             }
             Expr::Recur(args) if tail => {
                 let linear = args.iter().enumerate().all(|(j, a)| {
@@ -1682,9 +1698,7 @@ impl Linear {
             }
             // Any other expression in tail position ends the loop, unless it holds a `Recur` of
             // this loop somewhere this walk does not follow.
-            _ if tail => {
-                !has_recur(e) && !mentions(e, &|l| self.holders.contains(&l) && !self.holds(l))
-            }
+            _ if tail => self.exit(e),
             Expr::Var(l) => self.holds(*l),
             Expr::Builtin {
                 op: Builtin::ArraySet,
@@ -1723,6 +1737,10 @@ impl Linear {
 
     fn holds(&self, l: Local) -> bool {
         self.holder == Some(l)
+    }
+
+    fn exit(&self, e: &Expr) -> bool {
+        !has_recur(e) && !mentions(e, &|l| self.holders.contains(&l) && !self.holds(l))
     }
 
     /// Whether every occurrence in `e` of a local that is or was the holder is the holder as the
@@ -1918,6 +1936,52 @@ mod tests {
             bool(true),
             let_(b, write(a), var(b)),
             recur(var(a), int(0))
+        )));
+
+        // Exit paths that pass the current holder to a call inside a `let` or `if` condition.
+        let exit_call = let_(
+            x,
+            call_value(var(n), vec![var(b)]),
+            Expr::Tuple(vec![var(x), var(n)]),
+        );
+        assert_eq!(
+            holders(let_(
+                b,
+                write(a),
+                if_(bool(true), exit_call, recur(var(b), int(0)))
+            )),
+            [HashSet::from([a, b])]
+        );
+        let exit_if = if_(call_value(var(n), vec![var(b)]), int(1), int(2));
+        assert!(linear(let_(
+            b,
+            write(a),
+            if_(bool(true), exit_if, recur(var(b), int(0)))
+        )));
+        // A nested `let` inside an exit value must not stay in `holders` (its `Array.set` copies).
+        let nested_exit = let_(
+            x,
+            let_(c, write(b), call_value(var(n), vec![var(c)])),
+            Expr::Tuple(vec![var(b), var(x)]),
+        );
+        assert_eq!(
+            holders(let_(
+                b,
+                write(a),
+                if_(bool(true), nested_exit, recur(var(b), int(0)))
+            )),
+            [HashSet::from([a, b])]
+        );
+        // An exit `let` that still mentions the old holder after the write is rejected.
+        let bad_exit = let_(
+            x,
+            call_value(var(n), vec![var(b)]),
+            Expr::Tuple(vec![var(a), var(x)]),
+        );
+        assert!(!linear(let_(
+            b,
+            write(a),
+            if_(bool(true), bad_exit, recur(var(b), int(0)))
         )));
     }
 
