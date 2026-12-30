@@ -20,21 +20,21 @@ error[E4410]: `use Db` cannot be written as an expression
 ────╯
    = help: write `x <- Db`, or bind it: `with x = Db { ... }`
 
-error[E4404]: `d` is an effect alias, not a value: only `d.op(...)` and `d.op` can be written
-    ╭─[ main.emel:54:13 ]
+error[E4404]: `d` is an effect alias, not a value: only `d.op(...)`, `d.op` and an argument `f(d)` can be written
+    ╭─[ main.emel:54:15 ]
     │
- 54 │     "#{show(d)} #{write_side()}"
-    │             ┬  
-    │             ╰── 
+ 54 │     "#{show({ d })} #{write_side()}"
+    │               ┬  
+    │               ╰── 
 ────╯
    = help: to pass the capability that provides `Db`, bind it: `with d = Db { ... }`
 
-error[E4404]: `d` is an effect alias, not a value: only `d.op(...)` and `d.op` can be written
-    ╭─[ main.emel:61:13 ]
+error[E4404]: `d` is an effect alias, not a value: only `d.op(...)`, `d.op` and an argument `f(d)` can be written
+    ╭─[ main.emel:61:15 ]
     │
- 61 │     "#{show(d)} #{d.name()}"
-    │             ┬  
-    │             ╰── 
+ 61 │     "#{show({ d })} #{d.name()}"
+    │               ┬  
+    │               ╰── 
 ────╯
    = help: to pass the capability that provides `Db`, bind it: `with d = Db { ... }`
 

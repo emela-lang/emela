@@ -140,8 +140,14 @@ pub enum LocalKind {
     /// call. Its parameters are [`LocalKind::Param`].
     Loop,
     /// The x of an effect alias `x <- E` (`[effect.use]`). It is not a value: each reference is
-    /// lowered to its own `use E` ([`Program::alias_uses`]).
+    /// lowered to its own `use E` ([`Program::alias_uses`]), or, as an argument of a call, to an
+    /// [`LocalKind::AliasArgument`].
     EffectAlias,
+    /// The h of the `with h = E { f(h) }` that a call `f(x)` with an effect alias x of E is
+    /// lowered to (`[effect.use]`, [`Program::aliased_call`]). It has the name of x, for messages,
+    /// but it is written nowhere: it has no name in scope, and its range is empty. A reference to
+    /// it has the range of the argument, and [`Program::refs`] has the alias there.
+    AliasArgument,
     /// Variables in the patterns of match and escape arms.
     ArmBinding,
 }
@@ -1392,6 +1398,26 @@ impl Program {
             }
         }
         out
+    }
+
+    /// The call that `expr` is lowered around, if `expr` is not a `with` that is written but the
+    /// one of a call with an effect alias as an argument (`[effect.use]`). A call here is a call
+    /// or a pipe.
+    pub fn aliased_call(&self, expr: ExprId) -> Option<ExprId> {
+        match &self.exprs[expr].kind {
+            ExprKind::With { handlers, body } if self.alias_argument(handlers).is_some() => {
+                Some(*body)
+            }
+            _ => None,
+        }
+    }
+
+    /// The first effect alias written as an argument, if `items` are those of the `with` of
+    /// [`Self::aliased_call`]: its name, with the item, whose span is the argument.
+    pub fn alias_argument<'a>(&'a self, items: &'a [WithItem]) -> Option<(&'a str, &'a WithItem)> {
+        let item = items.first()?;
+        let local = &self.locals[item.bind?];
+        (local.kind == LocalKind::AliasArgument).then_some((local.name.as_str(), item))
     }
 
     /// The operations of an effect. A label has those of its base (one level: the base of a

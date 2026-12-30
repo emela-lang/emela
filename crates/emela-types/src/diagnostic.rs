@@ -879,6 +879,9 @@ pub struct MatchOnLogical {
 pub enum LeakFrom {
     /// The `with` that made it.
     With,
+    /// The call that an effect alias was passed to as an argument, which is the body of a `with`
+    /// that is not written (`[effect.use]`).
+    AliasedCall,
     /// A function that provides its effect, or the capability, to the function passed to it
     /// (`Tasks`).
     Call(SmolStr),

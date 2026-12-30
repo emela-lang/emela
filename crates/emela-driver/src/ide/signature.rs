@@ -241,6 +241,7 @@ pub(crate) fn callee_type(program: &TypedProgram, callee: ExprId) -> Option<Call
             ExprKind::Path(Res::Local(local)) => types.locals.get(*local).cloned(),
             _ => None,
         })?;
+    let ty = crate::ide::hover::shown_ty(hir, &ty);
     let (ty, params) = display_scope(program, callee, ty);
     Some((name, ty, params, labels))
 }

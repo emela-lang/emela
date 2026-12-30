@@ -59,6 +59,9 @@ pub enum NotTail {
     Rejoin { named: bool },
     /// The body of a `with`, whether or not its handlers have a release.
     WithBody,
+    /// The call itself takes the effect alias of this name as an argument, which puts it in the
+    /// body of a `with` (`[effect.use]`). The construct is the argument.
+    AliasArgument(SmolStr),
     /// The body of an anonymous function.
     Lambda,
     /// The body of a local fn.
@@ -198,8 +201,9 @@ pub enum DiagnosticKind {
     },
     /// A name of the bundled std that was renamed, used by its old name (E2115).
     Renamed { old: SmolStr, new: SmolStr },
-    /// An effect alias written other than as the receiver of `x.op(...)` or `x.op` (E4404,
-    /// `[effect.use]`). `effect` is the effect it names, with its type arguments as written.
+    /// An effect alias written other than as the receiver of `x.op(...)` or `x.op` or as an
+    /// argument of a call (E4404, `[effect.use]`). `effect` is the effect it names, with its type
+    /// arguments as written.
     EffectAliasAsValue { name: SmolStr, effect: SmolStr },
     /// A handler member opened through an effect alias (`fs.Temporary()`, E4404,
     /// `[effect.use]`).
@@ -341,6 +345,8 @@ pub enum UseRewrite {
     InPlace { alias: SmolStr, op: SmolStr },
     /// `x = use E`, where x is only a receiver: `x <- E`.
     Binding { alias: SmolStr },
+    /// `f(use E)`: `x <- E` before the call, and `f(x)`.
+    Argument,
     /// Anywhere else, `name <- E` for its operations, or `with name = E { ... }` for the value
     /// (`[effect.with]`). `name` is the variable bound to `use E`, or `x`.
     Named { name: SmolStr },
@@ -510,7 +516,7 @@ impl fmt::Display for DiagnosticKind {
             DiagnosticKind::Renamed { old, new } => write!(f, "`{old}` was renamed `{new}`"),
             DiagnosticKind::EffectAliasAsValue { name, .. } => write!(
                 f,
-                "`{name}` is an effect alias, not a value: only `{name}.op(...)` and `{name}.op` can be written"
+                "`{name}` is an effect alias, not a value: only `{name}.op(...)`, `{name}.op` and an argument `f({name})` can be written"
             ),
             DiagnosticKind::MemberThroughEffectAlias { alias, member, .. } => write!(
                 f,

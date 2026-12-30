@@ -2,16 +2,7 @@
 source: crates/emela-driver/tests/check/diagnostics/effects.rs
 expression: "render(&analysis.diagnostics, &analysis.sources, false)"
 ---
-error[E4404]: `log` is an effect alias, not a value: only `log.op(...)` and `log.op` can be written
-    ╭─[ main.emel:21:8 ]
-    │
- 21 │   keep(log)
-    │        ─┬─  
-    │         ╰─── 
-────╯
-   = help: to pass the capability that provides `Logger`, bind it: `with log = Logger { ... }`
-
-error[E4404]: `log` is an effect alias, not a value: only `log.op(...)` and `log.op` can be written
+error[E4404]: `log` is an effect alias, not a value: only `log.op(...)`, `log.op` and an argument `f(log)` can be written
     ╭─[ main.emel:22:3 ]
     │
  22 │   log
@@ -37,4 +28,4 @@ error[E2106]: expected effect, found handler `Plain`
     │          ╰──── 
 ────╯
 
-4 errors
+3 errors

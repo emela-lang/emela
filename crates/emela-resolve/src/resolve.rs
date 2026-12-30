@@ -26,9 +26,9 @@ use smol_str::SmolStr;
 use crate::builtins::{BuiltinKind, BuiltinModules, build_prelude};
 use crate::diagnostic::{Diagnostic, DiagnosticKind, Expected};
 use crate::hir::{
-    DefData, DefId, DefKind, DefModule, EffectRef, Expr, ExprId, ExprKind, Fields, Item, LocalData,
-    LocalId, LocalKind, ModuleItems, NameRef, Pat, PatId, Program, RefTarget, Res, Span, Stmt,
-    TypeId, TypeKind, TypeRef,
+    DefData, DefId, DefKind, DefModule, EffectRef, EffectSet, ErrorSet, Expr, ExprId, ExprKind,
+    Fields, Item, LocalData, LocalId, LocalKind, ModuleItems, NameRef, Pat, PatId, Program,
+    RefTarget, Res, Span, Stmt, TypeId, TypeKind, TypeRef,
 };
 use crate::source::{ModuleId, ModuleMap};
 use crate::suggest::best_match;
@@ -1574,6 +1574,73 @@ impl Resolver<'_> {
 
     pub(crate) fn local(&self, local: LocalId) -> &LocalData {
         &self.program.locals[local]
+    }
+
+    /// Whether the type arguments `a` and `b` are the same types as written, name by name
+    /// (`[effect.use]`). A clause of a function type that is left out is the empty one, and the
+    /// order in a set does not matter.
+    pub(crate) fn same_types(&self, a: &[TypeId], b: &[TypeId]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(&a, &b)| self.same_type(a, b))
+    }
+
+    fn same_type(&self, a: TypeId, b: TypeId) -> bool {
+        let types = &self.program.types;
+        let is_unit = |ty: Option<TypeId>| ty.is_none_or(|t| types[t].kind == TypeKind::Unit);
+        let same_effects = |a: &[EffectRef], b: &[EffectRef]| {
+            let within = |a: &[EffectRef], b: &[EffectRef]| {
+                a.iter().all(|x| {
+                    b.iter()
+                        .any(|y| x.res == y.res && self.same_types(&x.args, &y.args))
+                })
+            };
+            within(a, b) && within(b, a)
+        };
+        let same_errors = |a: &[(Res, Span)], b: &[(Res, Span)]| {
+            let within = |a: &[(Res, Span)], b: &[(Res, Span)]| {
+                a.iter().all(|(x, _)| b.iter().any(|(y, _)| x == y))
+            };
+            within(a, b) && within(b, a)
+        };
+        fn errors(set: &Option<ErrorSet>) -> &[(Res, Span)] {
+            set.as_ref().map_or(&[], |s| &s.items)
+        }
+        fn effects(set: &Option<EffectSet>) -> &[EffectRef] {
+            set.as_ref().map_or(&[], |s| &s.items)
+        }
+        match (&types[a].kind, &types[b].kind) {
+            (TypeKind::Path { res: r, args: x }, TypeKind::Path { res: s, args: y }) => {
+                r == s && self.same_types(x, y)
+            }
+            (TypeKind::SelfType, TypeKind::SelfType) | (TypeKind::Unit, TypeKind::Unit) => true,
+            (TypeKind::Tuple(x), TypeKind::Tuple(y)) => self.same_types(x, y),
+            (
+                TypeKind::Fn {
+                    params: p,
+                    ret: r,
+                    fails: e,
+                    uses: u,
+                },
+                TypeKind::Fn {
+                    params: q,
+                    ret: s,
+                    fails: f,
+                    uses: v,
+                },
+            ) => {
+                let same_ret = match (r, s) {
+                    (Some(r), Some(s)) => self.same_type(*r, *s),
+                    _ => is_unit(*r) && is_unit(*s),
+                };
+                same_ret
+                    && self.same_types(p, q)
+                    && same_errors(errors(e), errors(f))
+                    && same_effects(effects(u), effects(v))
+            }
+            (TypeKind::Cap(x), TypeKind::Cap(y)) => same_effects(x, y),
+            (TypeKind::ErrorSet(x), TypeKind::ErrorSet(y)) => same_errors(&x.items, &y.items),
+            (TypeKind::EffectSet(x), TypeKind::EffectSet(y)) => same_effects(&x.items, &y.items),
+            _ => false,
+        }
     }
 
     pub(crate) fn alloc_expr(&mut self, expr: Expr) -> ExprId {

@@ -1050,8 +1050,8 @@ fn use_expressions_are_rewritten_to_effect_aliases() {
     assert_eq!(actions[0].title, "Bind `log` with `with log = Logger`");
     assert!(!actions[0].automatic);
 
-    // There is no effect alias for an argument, a member of the effect, or an effect that only the
-    // host provides (E4402).
+    // No fix for an argument, whose help does name an effect alias, for a member of the effect, or
+    // for an effect that only the host provides (E4402).
     for (body, at) in [
         ("  keep(use Logger)\n", "use Logger)"),
         ("  (use Files).Open()\n", "use Files)"),

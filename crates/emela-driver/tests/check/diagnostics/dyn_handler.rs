@@ -423,6 +423,39 @@ handler Old2: Reader {
     );
 }
 
+/// An effect alias written as an argument of a call uses its effect by name, at the call
+/// (`[effect.use]`). A setup may do so.
+#[test]
+fn effect_aliases_as_arguments() {
+    check(
+        r#"fn send(l: use Logger) { l.info("a") }
+dyn handler Repo() -> Reader {
+  l <- Logger
+  send(l)
+  provide {
+    fn read() {
+      send(l)
+      1
+    }
+  }
+}
+handler Old: Reader {
+  fn read() {
+    l <- Logger
+    send(l)
+    1
+  }
+}
+"#,
+        r#"
+7:7 error[E4301]: operation `read` uses `Logger` by name
+= help: bind it in `Repo` before its `provide`: `with x = Logger { provide { ... } }`
+15:5 warning[W4003]: operation `read` uses `Logger` by name
+= help: make `Old` a `dyn handler` and bind it before its `provide`: `with x = Logger { provide { ... } }`
+"#,
+    );
+}
+
 /// The head of a top-level `dyn handler`: E4013, E1101 and names.
 #[test]
 fn heads() {
