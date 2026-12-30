@@ -138,6 +138,9 @@ impl Emitter<'_> {
                             a[0], a[1]
                         ),
                     );
+                    if let Operand::Var(arr_v) = args[0] {
+                        cx.seq_agg_loads.insert(dst, (arr_v, args[1].clone()));
+                    }
                     return;
                 }
                 ElemStorage::Word { .. } => match dst.map(|d| f.vars[d].repr) {
@@ -163,19 +166,36 @@ impl Emitter<'_> {
                 },
             },
             // The position is in range and nothing else holds the array (`opt::array_loops`), so
-            // this is the store alone. Handles 1-word numbers, inline value-aggregates, and boxed
-            // ref-free aggregates (when kept boxed by `layout.rs`).
-            Builtin::ArrayStoreUnchecked => match self.elem_of(f, &args[0]) {
-                Some(i) => {
+            // this is the store alone. Handles 1-word numbers, inline value-aggregates (`Body`),
+            // and boxed ref-free aggregates (when kept boxed by `layout.rs`).
+            Builtin::ArrayStoreUnchecked => match self.elem_storage_of(f, &args[0]) {
+                ElemStorage::Inline { index: i, .. } => {
                     let c_ty = self.values.get(i).c_ty.clone();
                     let at = call("EM_WRITE_AT", [&a[0], &a[1]]);
+                    if let Some(changed) = self.partial_agg_store_fields(f, cx, i, args) {
+                        if changed.is_empty() {
+                            cx.w.stmt(&format!("(void){at}"));
+                        } else {
+                            let ptr_init = format!(
+                                "({c_ty} *)em_array_at_agg({}, {at}, sizeof({c_ty}))",
+                                a[0]
+                            );
+                            cx.w.block(|w| {
+                                w.decl(&format!("{c_ty} *"), "em_p", Some(&ptr_init));
+                                for (member, rhs) in &changed {
+                                    w.assign(&format!("em_p->{member}"), rhs);
+                                }
+                            });
+                        }
+                        return Self::assign(cx, dst, &a[0]);
+                    }
                     cx.w.assign(
                         &format!("*({c_ty} *)em_array_at_agg({}, {at}, sizeof({c_ty}))", a[0]),
                         &a[2],
                     );
                     a[0].clone()
                 }
-                None => {
+                ElemStorage::Word { .. } => {
                     let repr = Self::operand_repr(f, &args[2]);
                     let at = call("EM_WRITE_AT", [&a[0], &a[1]]);
                     match repr {
@@ -216,13 +236,28 @@ impl Emitter<'_> {
                     let value = self.operand(&args[2]);
                     let to = dst.map(var).unwrap_or_default();
                     cx.w.if_begin(&call("em_array_owned_at", [&a[0], &a[1]]));
-                    cx.w.assign(
-                        &format!(
-                            "*({c_ty} *)em_array_at_agg({}, {}, sizeof({c_ty}))",
-                            a[0], a[1]
-                        ),
-                        &value,
-                    );
+                    if let Some(changed) = self.partial_agg_store_fields(f, cx, i, args) {
+                        if !changed.is_empty() {
+                            let ptr_init = format!(
+                                "({c_ty} *)em_array_at_agg({}, {}, sizeof({c_ty}))",
+                                a[0], a[1]
+                            );
+                            cx.w.block(|w| {
+                                w.decl(&format!("{c_ty} *"), "em_p", Some(&ptr_init));
+                                for (member, rhs) in &changed {
+                                    w.assign(&format!("em_p->{member}"), rhs);
+                                }
+                            });
+                        }
+                    } else {
+                        cx.w.assign(
+                            &format!(
+                                "*({c_ty} *)em_array_at_agg({}, {}, sizeof({c_ty}))",
+                                a[0], a[1]
+                            ),
+                            &value,
+                        );
+                    }
                     cx.w.assign(&to, &a[0]);
                     cx.w.else_begin();
                     cx.w.decl(&c_ty, "copy", Some(&value));
@@ -509,6 +544,56 @@ impl Emitter<'_> {
             }
         };
         Self::assign(cx, dst, &e);
+    }
+
+    /// If `args[2]` is a scalar-only value aggregate constructed in the same sequence with at least
+    /// one field copied unchanged from an earlier load of `(args[0], args[1])`, returns only the
+    /// `(member, rhs)` pairs that changed so the caller can write them directly through `em_p`.
+    fn partial_agg_store_fields(
+        &mut self,
+        f: &Function,
+        cx: &Cx<'_>,
+        i: usize,
+        args: &[Operand],
+    ) -> Option<Vec<(String, String)>> {
+        let Operand::Var(arr_v) = args[0] else {
+            return None;
+        };
+        let Operand::Var(new_v) = args[2] else {
+            return None;
+        };
+        if self.values.index(f.vars[new_v].ty) != Some(i) {
+            return None;
+        }
+        let field_args = cx.agg_ctors.get(&new_v)?.clone();
+        let mut unchanged = vec![false; field_args.len()];
+        let mut any_unchanged = false;
+        for (k, fa) in field_args.iter().enumerate() {
+            if let Operand::Var(fv) = fa
+                && let Some(&(src_v, src_k)) = cx.agg_field_reads.get(fv)
+                && src_k == k
+                && self.values.index(f.vars[src_v].ty) == Some(i)
+                && cx.seq_agg_loads.get(&src_v) == Some(&(arr_v, args[1].clone()))
+            {
+                unchanged[k] = true;
+                any_unchanged = true;
+            }
+        }
+        if !any_unchanged {
+            return None;
+        }
+        Some(
+            field_args
+                .iter()
+                .enumerate()
+                .filter(|&(k, _)| !unchanged[k])
+                .map(|(k, fa)| {
+                    let member = self.values.get(i).member(k).to_owned();
+                    let rhs = self.operand(fa);
+                    (member, rhs)
+                })
+                .collect(),
+        )
     }
 }
 

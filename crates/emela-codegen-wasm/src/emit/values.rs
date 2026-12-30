@@ -36,14 +36,23 @@
 //! of leaves is still the number of 8-byte slots a box of the value has, which is what the escape
 //! boundaries store (E1 step 5).
 
-use emela_core::TypeId;
+use emela_core::{Builtin, Type, TypeId};
 pub(crate) use emela_lir::analysis::values::Layout;
-use emela_lir::analysis::values::{Options, Values as SharedValues};
-use emela_lir::{FnId, Module};
+use emela_lir::analysis::values::{FieldSpan, Options, Values as SharedValues};
+use emela_lir::{Callee, Const, FnId, Function, Module, Operand, Repr, Stmt, Term, Value, repr_of};
+use rustc_hash::{FxHashMap, FxHashSet};
+
+/// Maximum number of flattened wasm locals allowed for a never-boxed mixed-ref tuple.
+const MAX_MIXED_LEAVES: usize = 4;
 
 /// The types of a module that can be held by value, with their layouts.
 #[derive(Debug)]
-pub(crate) struct Values<'m>(SharedValues<'m>);
+pub(crate) struct Values<'m> {
+    core: &'m emela_core::Module,
+    layouts: Vec<Layout>,
+    /// The layout of each type that was asked for (`None`: held as it was).
+    of: FxHashMap<TypeId, Option<usize>>,
+}
 
 impl<'m> Values<'m> {
     /// The layouts of `m`, for the types the whole module uses in a way the emitter converts.
@@ -52,28 +61,512 @@ impl<'m> Values<'m> {
     /// `main`, or the test functions): their signatures are not flattened, because the entry
     /// thunk calls them with the boxed form.
     pub(crate) fn new(m: &'m Module, roots: &[FnId]) -> Values<'m> {
-        Values(SharedValues::new(m, Options::wasm(roots)))
+        // Phase 1: build all-scalar layouts via the shared Layer 6 `emela_lir::analysis::values`.
+        let shared = SharedValues::new(m, Options::wasm(roots));
+        let scalar_layouts = shared.layouts().to_vec();
+        let scalar_of: FxHashMap<TypeId, usize> = shared.assigned().collect();
+
+        // Phase 2: extend with never-boxed mixed-ref tuples (`has_refs() == true`).
+        let mixed_excluded = mixed_excluded(m, roots, shared.excluded(), &scalar_layouts, &scalar_of);
+        let mut values = Values {
+            core: &m.core,
+            layouts: scalar_layouts,
+            of: scalar_of.into_iter().map(|(k, v)| (k, Some(v))).collect(),
+        };
+        for (_, f) in m.functions.iter() {
+            for (_, var) in f.vars.iter() {
+                values.try_mixed_tuple(var.ty, &mixed_excluded);
+            }
+            values.try_mixed_tuple(f.ret, &mixed_excluded);
+        }
+        values
     }
 
     /// No layouts: every value keeps its boxed representation.
     pub(crate) fn none(m: &'m Module) -> Values<'m> {
-        Values(SharedValues::none(m))
+        Values {
+            core: &m.core,
+            layouts: Vec::new(),
+            of: FxHashMap::default(),
+        }
     }
 
     /// The index of the layout of `ty`, if it is held by value.
     pub(crate) fn index(&self, ty: TypeId) -> Option<usize> {
-        self.0.index(ty)
+        self.of.get(&ty).copied().flatten()
     }
 
     pub(crate) fn get(&self, index: usize) -> &Layout {
-        self.0.get(index)
+        &self.layouts[index]
     }
 
     /// Whether any type of the module is held by value. A function with no such type needs no
     /// scratch local for a box.
     pub(crate) fn any(&self) -> bool {
-        self.0.any()
+        !self.layouts.is_empty()
     }
+
+    /// Tries to assign a never-boxed mixed-ref tuple layout to `ty` if not already laid out and
+    /// not in `mixed_excluded`.
+    fn try_mixed_tuple(&mut self, ty: TypeId, mixed_excluded: &FxHashSet<TypeId>) -> Option<usize> {
+        if let Some(&known) = self.of.get(&ty) {
+            return known;
+        }
+        let layout = if !mixed_excluded.contains(&ty) {
+            self.build_mixed_tuple(ty)
+        } else {
+            None
+        };
+        let index = layout.map(|l| {
+            self.layouts.push(l);
+            self.layouts.len() - 1
+        });
+        self.of.insert(ty, index);
+        index
+    }
+
+    /// A never-boxed mixed-ref tuple layout: `1..=MAX_MIXED_LEAVES` leaves with at least one
+    /// `Repr::Ref` leaf. Each field is a scalar, a nested all-scalar value, or a single `Ref`.
+    fn build_mixed_tuple(&self, ty: TypeId) -> Option<Layout> {
+        let Type::Tuple(elems) = self.core.ty(ty) else {
+            return None;
+        };
+        if elems.is_empty() {
+            return None;
+        }
+        let mut leaves = Vec::new();
+        let mut spans = Vec::new();
+        let mut nested = false;
+        for &field in elems {
+            let start = leaves.len();
+            match repr_of(self.core, field) {
+                Repr::I32 => leaves.push(Repr::I32),
+                Repr::I64 => leaves.push(Repr::I64),
+                Repr::F64 => leaves.push(Repr::F64),
+                Repr::Ref => match self.of.get(&field).copied().flatten() {
+                    Some(index) if !self.layouts[index].has_refs() => {
+                        nested = true;
+                        leaves.extend_from_slice(&self.layouts[index].leaves);
+                    }
+                    Some(_) => return None,
+                    None => leaves.push(Repr::Ref),
+                },
+                Repr::Void => return None,
+            }
+            spans.push(FieldSpan {
+                start,
+                len: leaves.len() - start,
+            });
+        }
+        if leaves.is_empty() || leaves.len() > MAX_MIXED_LEAVES || !leaves.contains(&Repr::Ref) {
+            return None;
+        }
+        let size = 8 * leaves.len();
+        Some(Layout {
+            name: "tuple".to_owned(),
+            leaves,
+            fields: spans,
+            size,
+            tag: 0,
+            nested,
+        })
+    }
+}
+
+/// Adds `ty` and every type argument reachable from it to `out`.
+fn mark_subtree(core: &emela_core::Module, ty: TypeId, out: &mut FxHashSet<TypeId>) {
+    let mut seen = FxHashSet::default();
+    mark_subtree_in(core, ty, out, &mut seen);
+}
+
+fn mark_subtree_in(
+    core: &emela_core::Module,
+    ty: TypeId,
+    out: &mut FxHashSet<TypeId>,
+    seen: &mut FxHashSet<TypeId>,
+) {
+    if !seen.insert(ty) {
+        return;
+    }
+    out.insert(ty);
+    match core.ty(ty) {
+        Type::Tuple(ts) => {
+            for &t in ts {
+                mark_subtree_in(core, t, out, seen);
+            }
+        }
+        Type::Enum(_, args) => {
+            for &t in args {
+                mark_subtree_in(core, t, out, seen);
+            }
+        }
+        Type::Array(t) | Type::List(t) | Type::Cell(t) => mark_subtree_in(core, *t, out, seen),
+        Type::Fn(f) => {
+            for &t in &f.params {
+                mark_subtree_in(core, t, out, seen);
+            }
+            mark_subtree_in(core, f.ret, out, seen);
+        }
+        Type::Set(s) => {
+            for &t in &s.params {
+                mark_subtree_in(core, t, out, seen);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn flat_function(m: &Module, id: FnId, f: &Function, roots: &FxHashSet<FnId>) -> bool {
+    let edge = f.stmts.iter().any(|(_, s)| {
+        matches!(
+            s,
+            Stmt::Let {
+                on_suspend: Some(_),
+                ..
+            }
+        )
+    });
+    !f.exported
+        && f.external.is_none()
+        && !f.constant
+        && !roots.contains(&id)
+        && !m.error_shows.iter().any(|&(_, show)| show == id)
+        && (f.suspends || !edge)
+}
+
+/// Computes the exclusion set for never-boxed mixed-ref tuples, starting from the shared
+/// all-scalar exclusion set and iterating to a fixed point over direct calls and tuple ops.
+fn mixed_excluded(
+    m: &Module,
+    roots: &[FnId],
+    scalar_excluded: &FxHashSet<TypeId>,
+    scalar_layouts: &[Layout],
+    scalar_of: &FxHashMap<TypeId, usize>,
+) -> FxHashSet<TypeId> {
+    let core = &m.core;
+    let mut mixed = scalar_excluded.clone();
+    let roots: FxHashSet<FnId> = roots.iter().copied().collect();
+    let flat = |id: FnId| flat_function(m, id, &m.functions[id], &roots);
+
+    for ty in core.types.iter() {
+        match ty {
+            Type::Cell(elem) | Type::Array(elem) | Type::List(elem) => {
+                mark_subtree(core, *elem, &mut mixed);
+            }
+            Type::Tuple(elems) => {
+                for &e in elems {
+                    mixed.insert(e);
+                }
+            }
+            Type::Enum(_, args) => {
+                for &a in args {
+                    mark_subtree(core, a, &mut mixed);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for (_, effect) in core.effects.iter() {
+        for op in effect.ops.iter() {
+            for &p in &op.params {
+                mixed.insert(p);
+            }
+            mixed.insert(op.ret);
+        }
+    }
+
+    for (id, f) in m.functions.iter() {
+        let has_suspend_edge = f.stmts.iter().any(|(_, s)| {
+            matches!(
+                s,
+                Stmt::Let {
+                    on_suspend: Some(_),
+                    ..
+                }
+            )
+        });
+        if !flat(id) || f.suspends || has_suspend_edge {
+            for (_, var) in f.vars.iter() {
+                mixed.insert(var.ty);
+            }
+            mixed.insert(f.ret);
+        }
+        for (_, stmt) in f.stmts.iter() {
+            let Stmt::Let {
+                dst,
+                value,
+                on_suspend,
+                ..
+            } = stmt
+            else {
+                continue;
+            };
+            if let (Some(d), Some(_)) = (dst, on_suspend) {
+                mixed.insert(f.vars[*d].ty);
+            }
+            let mixed_dst_ok = match value {
+                Value::Tuple(_) => true,
+                Value::Call {
+                    callee: Callee::Direct(g),
+                    suspends: false,
+                    ..
+                } if flat(*g) && !m.functions[*g].suspends => true,
+                _ => false,
+            };
+            if let (Some(d), false) = (dst, mixed_dst_ok) {
+                mixed.insert(f.vars[*d].ty);
+            }
+            let mut mark_mixed = |o: &Operand| {
+                if let Operand::Var(v) = o {
+                    mixed.insert(f.vars[*v].ty);
+                }
+            };
+            match value {
+                Value::Prim { args, .. } | Value::Builtin { args, .. } => {
+                    for a in args {
+                        mark_mixed(a);
+                    }
+                }
+                Value::Fiber { args, .. } | Value::Runtime { args, .. } => {
+                    for a in args {
+                        if let Operand::Var(v) = a {
+                            mark_subtree(core, f.vars[*v].ty, &mut mixed);
+                        }
+                    }
+                }
+                Value::Call {
+                    callee: Callee::Op { effect, op, .. },
+                    args,
+                    ..
+                } if core.effects[*effect].ops[*op].type_params > 0 => {
+                    for a in args {
+                        if let Operand::Var(v) = a {
+                            let ty = f.vars[*v].ty;
+                            mixed.insert(ty);
+                            if let Type::Fn(ft) = core.ty(ty) {
+                                mixed.insert(ft.ret);
+                            }
+                        }
+                    }
+                }
+                Value::Call {
+                    callee,
+                    args,
+                    suspends,
+                    ..
+                } => {
+                    let mixed_direct = !suspends
+                        && matches!(callee, Callee::Direct(g) if flat(*g) && !m.functions[*g].suspends);
+                    if !mixed_direct {
+                        for a in args {
+                            mark_mixed(a);
+                        }
+                        if let Callee::Indirect(c) = callee {
+                            mixed.insert(f.vars[*c].ty);
+                            if let Type::Fn(ft) = core.ty(f.vars[*c].ty) {
+                                for &p in &ft.params {
+                                    mixed.insert(p);
+                                }
+                                mixed.insert(ft.ret);
+                            }
+                        }
+                    }
+                }
+                Value::List { elems, tail } => {
+                    for e in elems {
+                        mark_mixed(e);
+                    }
+                    if let Some(t) = tail {
+                        mark_mixed(t);
+                    }
+                }
+                Value::MakeClosure { function, captures } => {
+                    let target = &m.functions[*function];
+                    for &p in &target.params {
+                        mixed.insert(target.vars[p].ty);
+                    }
+                    mixed.insert(target.ret);
+                    for &c in captures {
+                        mixed.insert(f.vars[c].ty);
+                    }
+                }
+                Value::FnRef(g) => {
+                    let target = &m.functions[*g];
+                    for &p in &target.params {
+                        mixed.insert(target.vars[p].ty);
+                    }
+                    mixed.insert(target.ret);
+                }
+                Value::Coerce(v) => {
+                    mixed.insert(f.vars[*v].ty);
+                }
+                Value::Make { args, .. } | Value::Tuple(args) => {
+                    for a in args {
+                        mark_mixed(a);
+                    }
+                }
+                Value::Handler { ops, .. } => {
+                    for &v in ops {
+                        mixed.insert(f.vars[v].ty);
+                    }
+                }
+                Value::IsError { error, .. } | Value::AsError { error, .. } => {
+                    mixed.insert(f.vars[*error].ty);
+                }
+                Value::ListIsEmpty(v) | Value::ListHead(v) | Value::ListTail(v) => {
+                    mixed.insert(f.vars[*v].ty);
+                }
+                Value::EvLookup { ev, .. } => {
+                    mixed.insert(f.vars[*ev].ty);
+                }
+                Value::EvExtend { base, bindings } => {
+                    if let Some(b) = base {
+                        mixed.insert(f.vars[*b].ty);
+                    }
+                    for &(_, v) in bindings {
+                        mixed.insert(f.vars[v].ty);
+                    }
+                }
+                Value::EnvGet { env, .. } => {
+                    mixed.insert(f.vars[*env].ty);
+                }
+                Value::Field { base, .. } | Value::Tag(base) => {
+                    mixed.insert(f.vars[*base].ty);
+                }
+                Value::TupleGet { .. } | Value::Const(_) | Value::Closure(_) => {}
+            }
+        }
+    }
+
+    loop {
+        let mut extra_mixed = FxHashSet::default();
+        let mut probe = Values {
+            core,
+            layouts: scalar_layouts.to_vec(),
+            of: scalar_of.iter().map(|(&k, &v)| (k, Some(v))).collect(),
+        };
+        let repr_key = |probe: &mut Values<'_>, ty: TypeId| -> Vec<Repr> {
+            match probe.try_mixed_tuple(ty, &mixed) {
+                Some(i) => probe.layouts[i].leaves.clone(),
+                None => {
+                    let r = repr_of(core, ty);
+                    if r == Repr::Void { Vec::new() } else { vec![r] }
+                }
+            }
+        };
+        let operand_key = |probe: &mut Values<'_>, f: &Function, o: &Operand| -> Vec<Repr> {
+            match o {
+                Operand::Var(v) => repr_key(probe, f.vars[*v].ty),
+                Operand::Const(c) => {
+                    let r = c.repr();
+                    if r == Repr::Void { Vec::new() } else { vec![r] }
+                }
+            }
+        };
+        for (_, f) in m.functions.iter() {
+            for (_, seq) in f.seqs.iter() {
+                if let Term::Return(Some(Operand::Var(v))) = &seq.term {
+                    let vt = f.vars[*v].ty;
+                    if vt != f.ret && repr_key(&mut probe, vt) != repr_key(&mut probe, f.ret) {
+                        extra_mixed.insert(vt);
+                        extra_mixed.insert(f.ret);
+                    }
+                }
+            }
+            for (_, stmt) in f.stmts.iter() {
+                if let Stmt::Loop { vars, inits, .. } = stmt {
+                    for (init, &lv) in inits.iter().zip(vars) {
+                        let lt = f.vars[lv].ty;
+                        if operand_key(&mut probe, f, init) != repr_key(&mut probe, lt) {
+                            extra_mixed.insert(lt);
+                            if let Operand::Var(v) = init {
+                                extra_mixed.insert(f.vars[*v].ty);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let Stmt::Let { dst, value, .. } = stmt else {
+                    continue;
+                };
+                match value {
+                    Value::Call {
+                        callee: Callee::Direct(g),
+                        args,
+                        ..
+                    } if flat(*g) => {
+                        let callee = &m.functions[*g];
+                        for (a, &p) in args.iter().zip(&callee.params) {
+                            if let Operand::Var(v) = a {
+                                let pt = callee.vars[p].ty;
+                                let at = f.vars[*v].ty;
+                                if probe.try_mixed_tuple(pt, &mixed).is_none()
+                                    || probe.try_mixed_tuple(at, &mixed).is_none()
+                                    || repr_key(&mut probe, at) != repr_key(&mut probe, pt)
+                                {
+                                    extra_mixed.insert(pt);
+                                    extra_mixed.insert(at);
+                                }
+                            }
+                        }
+                        if let Some(d) = dst {
+                            let dt = f.vars[*d].ty;
+                            if probe.try_mixed_tuple(callee.ret, &mixed).is_none()
+                                || probe.try_mixed_tuple(dt, &mixed).is_none()
+                                || repr_key(&mut probe, dt) != repr_key(&mut probe, callee.ret)
+                            {
+                                extra_mixed.insert(dt);
+                                extra_mixed.insert(callee.ret);
+                            }
+                        }
+                    }
+                    Value::Tuple(elems) => {
+                        if let Some(d) = dst {
+                            let dt = f.vars[*d].ty;
+                            if let Some(idx) = probe.try_mixed_tuple(dt, &mixed)
+                                && probe.layouts[idx].has_refs()
+                            {
+                                let expected_leaves = probe.layouts[idx].leaves.clone();
+                                let mut pushed = Vec::new();
+                                for a in elems {
+                                    pushed.extend(operand_key(&mut probe, f, a));
+                                }
+                                if pushed != expected_leaves {
+                                    extra_mixed.insert(dt);
+                                }
+                            }
+                        }
+                    }
+                    Value::TupleGet { base, index } => {
+                        if let Some(d) = dst {
+                            let bt = f.vars[*base].ty;
+                            if let Some(idx) = probe.try_mixed_tuple(bt, &mixed)
+                                && probe.layouts[idx].has_refs()
+                            {
+                                let span = probe.layouts[idx].field(*index);
+                                let field_leaves = probe.layouts[idx].leaves
+                                    [span.start..span.start + span.len]
+                                    .to_vec();
+                                let dt = f.vars[*d].ty;
+                                if repr_key(&mut probe, dt) != field_leaves {
+                                    extra_mixed.insert(bt);
+                                    extra_mixed.insert(dt);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let before = mixed.len();
+        mixed.extend(extra_mixed);
+        if mixed.len() == before {
+            break;
+        }
+    }
+    mixed
 }
 
 #[cfg(test)]
@@ -819,5 +1312,151 @@ mod tests {
             None,
             "the signature of an exported function keeps it boxed"
         );
+    }
+
+    // ---- never-boxed mixed-ref tuples ----
+
+    #[test]
+    fn a_never_boxed_mixed_ref_tuple_is_held_by_value() {
+        let mut core = emela_core::Module::new();
+        let tup = core.tuple(vec![TypeId::STRING, TypeId::INT]);
+        let mut m = Module::new(core);
+        let mut g = FnBuilder::new(&m.core, "make_pair");
+        let s = g.param("s", TypeId::STRING);
+        let n = g.param("n", TypeId::INT);
+        g.set_ret(tup);
+        let t = g.assign(
+            "t",
+            tup,
+            Value::Tuple(vec![Operand::Var(s), Operand::Var(n)]),
+        );
+        g.term(Term::Return(Some(Operand::Var(t))));
+        let g = m.add(g.finish());
+        let mut f = FnBuilder::new(&m.core, "caller");
+        let s = f.param("s", TypeId::STRING);
+        let pair = f.assign(
+            "pair",
+            tup,
+            Value::Call {
+                callee: Callee::Direct(g),
+                args: vec![Operand::Var(s), Operand::Const(Const::Int(1))],
+                suspends: false,
+                on_fail: None,
+            },
+        );
+        f.assign(
+            "first",
+            TypeId::STRING,
+            Value::TupleGet {
+                base: pair,
+                index: 0,
+            },
+        );
+        f.term(Term::Return(None));
+        m.add(f.finish());
+        let m: &'static Module = Box::leak(Box::new(m));
+        let values = Values::new(m, &[]);
+        let l = values.get(values.index(tup).expect("never-boxed mixed-ref tuple"));
+        assert_eq!(l.leaves, [Repr::Ref, Repr::I32]);
+        assert!(l.has_refs());
+    }
+
+    #[test]
+    fn a_mixed_ref_tuple_in_a_list_keeps_the_box() {
+        let mut core = emela_core::Module::new();
+        let tup = core.tuple(vec![TypeId::STRING, TypeId::INT]);
+        let list = core.types.list(tup);
+        let values = values_of(core, |b| {
+            let s = b.param("s", TypeId::STRING);
+            let t = b.assign(
+                "t",
+                tup,
+                Value::Tuple(vec![Operand::Var(s), Operand::Const(Const::Int(1))]),
+            );
+            b.assign(
+                "xs",
+                list,
+                Value::List {
+                    elems: vec![Operand::Var(t)],
+                    tail: None,
+                },
+            );
+        });
+        assert_eq!(values.index(tup), None);
+    }
+
+    #[test]
+    fn a_mixed_ref_tuple_with_more_than_four_leaves_keeps_the_box() {
+        let mut core = emela_core::Module::new();
+        let tup = core.tuple(vec![
+            TypeId::STRING,
+            TypeId::INT,
+            TypeId::INT,
+            TypeId::INT,
+            TypeId::INT,
+        ]);
+        let values = values_of(core, |b| {
+            let s = b.param("s", TypeId::STRING);
+            b.assign(
+                "t",
+                tup,
+                Value::Tuple(vec![
+                    Operand::Var(s),
+                    Operand::Const(Const::Int(1)),
+                    Operand::Const(Const::Int(2)),
+                    Operand::Const(Const::Int(3)),
+                    Operand::Const(Const::Int(4)),
+                ]),
+            );
+        });
+        assert_eq!(values.index(tup), None);
+    }
+
+    #[test]
+    fn a_mixed_ref_tuple_in_a_closure_keeps_the_box() {
+        let mut core = emela_core::Module::new();
+        let tup = core.tuple(vec![TypeId::STRING, TypeId::INT]);
+        let fty = core.fn_type(vec![TypeId::STRING], tup);
+        let mut m = Module::new(core);
+        let mut g = FnBuilder::new(&m.core, "g");
+        let s = g.param("s", TypeId::STRING);
+        g.set_ret(tup);
+        let t = g.assign(
+            "t",
+            tup,
+            Value::Tuple(vec![Operand::Var(s), Operand::Const(Const::Int(1))]),
+        );
+        g.term(Term::Return(Some(Operand::Var(t))));
+        let g = m.add(g.finish());
+        let mut f = FnBuilder::new(&m.core, "f");
+        f.assign(
+            "c",
+            fty,
+            Value::MakeClosure {
+                function: g,
+                captures: Vec::new(),
+            },
+        );
+        f.term(Term::Return(None));
+        m.add(f.finish());
+        let m: &'static Module = Box::leak(Box::new(m));
+        let values = Values::new(m, &[]);
+        assert_eq!(values.index(tup), None);
+    }
+
+    #[test]
+    fn a_mixed_ref_tuple_in_a_suspending_function_keeps_the_box() {
+        let mut core = emela_core::Module::new();
+        let tup = core.tuple(vec![TypeId::STRING, TypeId::INT]);
+        let values = values_of(core, |b| {
+            b.set_suspends();
+            let s = b.param("s", TypeId::STRING);
+            b.assign(
+                "t",
+                tup,
+                Value::Tuple(vec![Operand::Var(s), Operand::Const(Const::Int(1))]),
+            );
+        });
+        assert_eq!(values.index(tup), None);
     }
 }

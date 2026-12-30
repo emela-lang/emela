@@ -84,9 +84,9 @@ impl Builder<'_> {
         })
     }
 
-    /// The descriptor of a list cell (`{head, tail}`), whose head is a reference or a word.
-    pub(super) fn list_desc(&mut self, head_ref: bool) -> u32 {
-        self.desc(DescKey {
+    /// The descriptor key of a list cell (`{head, tail}`), whose head is a reference or a word.
+    pub(super) fn list_desc_key(head_ref: bool) -> DescKey {
+        DescKey {
             kind: 0,
             tag: 0,
             enum_id: -1,
@@ -94,7 +94,12 @@ impl Builder<'_> {
             show: None,
             refs: vec![head_ref, true],
             stride: 0,
-        })
+        }
+    }
+
+    /// The descriptor of a list cell (`{head, tail}`), whose head is a reference or a word.
+    pub(super) fn list_desc(&mut self, head_ref: bool) -> u32 {
+        self.desc(Self::list_desc_key(head_ref))
     }
 
     pub(crate) fn desc(&mut self, key: DescKey) -> u32 {
@@ -226,7 +231,10 @@ impl Builder<'_> {
         let Type::Array(elem) = *core.ty(ty) else {
             return None;
         };
-        let allow_nested = self.values.index(elem).is_some();
+        let allow_nested = self
+            .values
+            .index(elem)
+            .is_some_and(|i| !self.values.get(i).has_refs());
         match ArrayElementForm::of_array_with(core, ty, allow_nested) {
             ArrayElementForm::Inline(layout) => Some(layout),
             ArrayElementForm::Word { .. } => None,
@@ -280,6 +288,50 @@ impl Builder<'_> {
         self.write_u32(o + 8, desc);
         self.nullary.insert(desc, o);
         o
+    }
+
+    /// A promoted static constant heap object (`rc == 0`) with compile-time constant slot words.
+    pub(crate) fn static_obj(&mut self, desc: u32, slots: &[StaticSlot]) -> u32 {
+        let key = (desc, slots.to_vec());
+        if let Some(&o) = self.static_objs.get(&key) {
+            return o;
+        }
+        let o = self.alloc_static(HDR + slots.len() as u32 * 8);
+        self.write_u32(o + 8, desc);
+        for (i, slot) in slots.iter().enumerate() {
+            let off = (o + HDR + i as u32 * 8) as usize;
+            match *slot {
+                StaticSlot::I32(n) => self.data[off..off + 4].copy_from_slice(&n.to_le_bytes()),
+                StaticSlot::Ptr(p) => self.data[off..off + 4].copy_from_slice(&p.to_le_bytes()),
+                StaticSlot::I64(n) => self.data[off..off + 8].copy_from_slice(&n.to_le_bytes()),
+                StaticSlot::F64(b) => self.data[off..off + 8].copy_from_slice(&b.to_le_bytes()),
+            }
+        }
+        self.static_objs.insert(key, o);
+        o
+    }
+
+    pub(crate) fn static_const(&mut self, c: &Const) -> StaticSlot {
+        match c {
+            Const::Int(n) => StaticSlot::I32(*n),
+            Const::Int64(n) => StaticSlot::I64(*n),
+            Const::Float(x) => StaticSlot::F64(x.to_bits()),
+            Const::Bool(b) => StaticSlot::I32(i32::from(*b)),
+            Const::String(s) => StaticSlot::Ptr(self.string_literal(s.as_bytes())),
+            Const::Unit => StaticSlot::I32(0),
+        }
+    }
+
+    pub(super) fn static_slot_of(&mut self, cx: &FnCtx, o: &Operand) -> Option<StaticSlot> {
+        match o {
+            Operand::Const(c) => Some(self.static_const(c)),
+            Operand::Var(v) => {
+                if cx.aggregate(*v).is_some() {
+                    return None;
+                }
+                cx.static_vars.get(v).copied()
+            }
+        }
     }
 
     /// A static closure record (rc == 0) without captures.
@@ -384,11 +436,17 @@ impl Builder<'_> {
                     ins.local_set(cx.leaf(d, i));
                 }
             }
-            // An unused result is given up like any other value: the leaves own no reference, so
-            // each is dropped from the operand stack.
+            // An unused result is given up: drop any `Ref` leaf through the runtime and discard
+            // scalar leaves from the operand stack (in reverse field order).
             None => {
-                for _ in &leaves {
-                    ins.drop();
+                let mut drop_fn = None;
+                for &r in leaves.iter().rev() {
+                    if r == Repr::Ref {
+                        let f = *drop_fn.get_or_insert_with(|| self.rt("drop"));
+                        ins.call(f);
+                    } else {
+                        ins.drop();
+                    }
                 }
             }
         }

@@ -480,12 +480,14 @@ fn main() {{
 #[test]
 fn a_record_with_many_references_is_taken_apart_in_a_call() {
     // The evaluation at compile time gives up on so many steps.
+    // Five references (40 bytes) stay heap-allocated beyond the inline mixed-ref value threshold,
+    // exercising `em_unpack`.
     let src = format!(
         r##"{PRELUDE}
-type Parts(a: String, b: String, c: String, d: String)
+type Parts(a: String, b: String, c: String, d: String, e: String)
 
 fn turned(p: Parts, n: Int) -> Parts {{
-  if n == 0 {{ p }} else {{ turned(Parts(p.b, p.c, p.d, "#{{p.a}}"), n - 1) }}
+  if n == 0 {{ p }} else {{ turned(Parts(p.b, p.c, p.d, p.e, "#{{p.a}}"), n - 1) }}
 }}
 
 fn last(p: Parts, n: Int) -> String {{
@@ -493,10 +495,10 @@ fn last(p: Parts, n: Int) -> String {{
 }}
 
 fn main() {{
-  p = turned(Parts("a", "b", "c", "d"), 100000)
+  p = turned(Parts("a", "b", "c", "d", "e"), 100000)
   print(last(p, 0))
   print(last(p, 100001))
-  print("#{{p.a}}#{{p.b}}#{{p.c}}#{{p.d}}")
+  print("#{{p.a}}#{{p.b}}#{{p.c}}#{{p.d}}#{{p.e}}")
 }}
 "##
     );
@@ -507,7 +509,7 @@ fn main() {{
     }
     let got = build_and_run(&out_dir("unpack-call"), &out, &["-O1"]);
     assert_eq!((got.code, got.stderr.as_str()), (0, ""));
-    assert_eq!(got.stdout, "c\nd\nabcd\n");
+    assert_eq!(got.stdout, "c\nd\nabcde\n");
 }
 
 #[test]
@@ -568,8 +570,9 @@ handler Res: Name {{
 }}
 
 fn main() {{
-  xs = [1, 2, 3] |> List.map(|x| x + 1)
-  dbg(Int.to_string(List.fold(xs, 0, |acc, x| acc + x)))
+  xs = List.range(1, 4)
+  sum = List.fold(xs, 0, |acc, x| acc + x)
+  dbg(Int.to_string(sum + List.length(xs)))
   with Res() {{
     dbg((use Name).name())
   }}
@@ -648,4 +651,191 @@ int main(void) {
         "the message, and nothing else: the leak check does not run on this path"
     );
     assert_eq!(ran.status.signal(), Some(6), "the program aborts");
+}
+
+/// Perceus reuse specialization (PLDI 2021 §3.3): when a reused heap cell keeps the same
+/// descriptor and one or more slots hold their original unpacked views, the emitted C splits
+/// `if (EM_LIKELY(cell != NULL))` and writes only the changed slots on the fast path.
+#[test]
+fn perceus_reuse_elides_unchanged_fields_on_tree_and_list_updates() {
+    if cc().is_none() {
+        return;
+    }
+    let src = format!(
+        "{PRELUDE}{}",
+        r##"
+enum Tree {
+  Leaf
+  Node(key: Int, label: String, left: Tree, right: Tree)
+}
+
+fn insert_tree(t: Tree, k: Int, v: String) -> Tree {
+  t match {
+    Leaf -> Node(key: k, label: v, left: Leaf, right: Leaf)
+    Node(key:, label:, left:, right:) -> {
+      if k < key {
+        Node(key:, label:, left: insert_tree(left, k, v), right:)
+      } else {
+        if k > key {
+          Node(key:, label:, left:, right: insert_tree(right, k, v))
+        } else {
+          Node(key:, label: v, left:, right:)
+        }
+      }
+    }
+  }
+}
+
+fn sum_labels(t: Tree) -> Int {
+  t match {
+    Leaf -> 0
+    Node(key:, label:, left:, right:) -> key + String.byte_size(label) + sum_labels(left) + sum_labels(right)
+  }
+}
+
+fn keep_positive(xs: List[Int]) -> List[Int] {
+  xs match {
+    [] -> []
+    [x, ..rest] -> if x > 0 { [x, ..keep_positive(rest)] } else { keep_positive(rest) }
+  }
+}
+
+fn bump_nth(xs: List[Int], n: Int) -> List[Int] {
+  xs match {
+    [] -> []
+    [x, ..rest] -> if n == 0 { [x + 10, ..rest] } else { [x, ..bump_nth(rest, n - 1)] }
+  }
+}
+
+fn build_tree(i: Int, t: Tree) -> Tree {
+  if i == 0 {
+    t
+  } else {
+    key = (i * 7) % 15
+    build_tree(i - 1, insert_tree(t, key, String.append("k", Int.to_string(i))))
+  }
+}
+
+fn churn_tree(i: Int, t: Tree) -> Tree {
+  if i == 0 {
+    t
+  } else {
+    key = (i * 7) % 15
+    churn_tree(i - 1, insert_tree(t, key, String.append("u", Int.to_string(i))))
+  }
+}
+
+fn main() {
+  # Build 15 unique keys, then update existing keys 40 times in place.
+  t0 = build_tree(15, Leaf)
+  t1 = churn_tree(40, t0)
+  # Retain `t1` across another update so the shared (`cell == NULL`) slow path runs too.
+  t2 = insert_tree(t1, 7, String.append("shared-", "7"))
+
+  # List cons reuse: unchanged head (`keep_positive`, `bump_nth` recursive branch) and unchanged
+  # tail (`bump_nth` base branch), both uniquely owned and shared.
+  xs = List.map(List.range(-5, 6), |i| i)
+  ys = keep_positive(xs)
+  zs = bump_nth(ys, 2)
+  zs_shared = bump_nth(zs, 0)
+
+  print("#{sum_labels(t1)} #{sum_labels(t2)} #{List.length(zs)} #{List.length(zs_shared)}")
+}
+"##
+    );
+    let out = to_c(&src).expect("the program compiles");
+
+    // Inspect `insert_tree`: every reuse site must split `if (EM_LIKELY(... != NULL))` and write
+    // only the single changed slot on the fast path instead of all 4 slots.
+    let start = out
+        .main
+        .find("/* insert_tree */")
+        .expect("insert_tree definition");
+    let end = out.main[start..]
+        .find("\n}\n")
+        .map(|i| start + i)
+        .expect("end of insert_tree");
+    let insert_body = &out.main[start..end];
+    let fast_splits: Vec<&str> = insert_body.split("if (EM_LIKELY(").skip(1).collect();
+    assert!(
+        fast_splits.len() >= 3,
+        "expected >= 3 reuse specialization splits in insert_tree:\n{insert_body}"
+    );
+    for split in &fast_splits {
+        let (fast_arm, rest) = split.split_once("} else {").expect("fast/slow split");
+        let slow_arm = rest
+            .split_once("\n    }")
+            .or_else(|| rest.split_once("\n      }"))
+            .map_or(rest, |(a, _)| a);
+        assert_eq!(
+            fast_arm.matches("EM_SET_SLOT(").count(),
+            1,
+            "expected only 1 changed slot store on fast path:\n{fast_arm}"
+        );
+        assert!(
+            !fast_arm.contains("->hdr.desc"),
+            "same-descriptor reuse should skip descriptor write:\n{fast_arm}"
+        );
+        assert_eq!(
+            slow_arm.matches("EM_SET_SLOT(").count(),
+            4,
+            "expected all 4 slot stores on slow path:\n{slow_arm}"
+        );
+    }
+
+    // Inspect `keep_positive` and `bump_nth`: cons reuse splits and writes only 1 slot on fast path.
+    for fn_name in ["keep_positive", "bump_nth"] {
+        let s = out
+            .main
+            .find(&format!("/* {fn_name} */"))
+            .unwrap_or_else(|| panic!("{fn_name} definition"));
+        let e = out.main[s..]
+            .find("\n}\n")
+            .map(|i| s + i)
+            .expect("end of fn");
+        let body = &out.main[s..e];
+        let splits: Vec<&str> = body.split("if (EM_LIKELY(").skip(1).collect();
+        assert!(
+            !splits.is_empty(),
+            "expected reuse split in {fn_name}:\n{body}"
+        );
+        for split in splits {
+            let (fast_arm, _) = split.split_once("} else {").expect("fast/slow split");
+            assert_eq!(
+                fast_arm.matches("EM_SET_SLOT(").count(),
+                1,
+                "expected only 1 changed cons slot store on fast path in {fn_name}:\n{fast_arm}"
+            );
+        }
+    }
+
+    // Run plain `-O1` and ASan/UBSan `-O0` with `EMELA_LEAK_CHECK=1`.
+    let checked = common::run_c("perceus-reuse-spec", &out);
+    assert_eq!(checked.code, 0, "{}", checked.stderr);
+    assert!(checked.stderr.is_empty(), "{}", checked.stderr);
+
+    // Verify 0 extra `Node` allocations during the 40 in-place updates of the 15-node tree
+    // (only the 15 initial nodes + at most depth-many nodes for the single shared `t2` update).
+    let stats_run = build_and_run(
+        &out_dir("perceus-reuse-spec-stats"),
+        &out,
+        &["-O1", "-DEMELA_ALLOC_STATS"],
+    );
+    assert_eq!(stats_run.code, 0, "{}", stats_run.stderr);
+    assert_eq!(stats_run.stdout, checked.stdout);
+    let report: Vec<&str> = stats_run
+        .stderr
+        .lines()
+        .skip_while(|line| !line.starts_with("emela-alloc "))
+        .collect();
+    let counts = check_stats(&report.join("\n"));
+    let node_allocs = counts
+        .iter()
+        .find(|(name, _)| name == "Node")
+        .map_or(0, |(_, c)| *c);
+    assert!(
+        node_allocs <= 30,
+        "expected <= 30 Node allocations (15 initial + shared path), got {node_allocs}:\n{}",
+        stats_run.stderr
+    );
 }

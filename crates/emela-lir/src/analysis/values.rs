@@ -66,6 +66,11 @@ impl Layout {
     pub fn field(&self, index: usize) -> FieldSpan {
         self.fields[index]
     }
+
+    /// Whether any leaf is a heap reference (`Repr::Ref`), i.e. a never-boxed mixed-ref layout.
+    pub fn has_refs(&self) -> bool {
+        self.leaves.contains(&Repr::Ref)
+    }
 }
 
 /// The leaf range `[start, start + len)` of one field.
@@ -222,6 +227,16 @@ impl<'m> Values<'m> {
     /// Whether any type of the module is held by value.
     pub fn any(&self) -> bool {
         !self.layouts.is_empty()
+    }
+
+    /// The types excluded from all-scalar by-value layouts.
+    pub fn excluded(&self) -> &FxHashSet<TypeId> {
+        &self.excluded
+    }
+
+    /// Every `(TypeId, layout_index)` assigned an all-scalar layout.
+    pub fn assigned(&self) -> impl Iterator<Item = (TypeId, usize)> + '_ {
+        self.of.iter().filter_map(|(&ty, &idx)| idx.map(|i| (ty, i)))
     }
 
     /// The layout of `ty`, built on first use. It has none if the module uses it in an

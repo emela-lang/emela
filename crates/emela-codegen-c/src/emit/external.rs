@@ -79,6 +79,31 @@ impl HostTy {
 }
 
 impl Emitter<'_> {
+    /// Whether a direct call to `f` cannot raise a defect on target C (spec 12.5: C has no
+    /// exceptions). Requires a `c` binding, non-suspending, no `String` parameter (`em_cstr`
+    /// checks for U+0000), and no `String`/`Bytes` return (which check for NULL / max length).
+    pub(super) fn c_external_cannot_defect(&self, f: &Function) -> bool {
+        let Some(ext) = &f.external else {
+            return false;
+        };
+        if f.suspends || ext.binding("c").is_none() {
+            return false;
+        }
+        for &p in &f.params {
+            match self.host_ty(f.vars[p].ty) {
+                Some(HostTy::String) | None => return false,
+                Some(_) => {}
+            }
+        }
+        if f.ret == TypeId::UNIT || f.ret == TypeId::NEVER {
+            return true;
+        }
+        !matches!(
+            self.host_ty(f.ret),
+            Some(HostTy::String | HostTy::Bytes) | None
+        )
+    }
+
     /// An external function: converts the arguments for C, calls the host function and converts
     /// the result back (`[ext.boundary]`). The arguments are borrowed.
     pub(super) fn external(
@@ -89,7 +114,11 @@ impl Emitter<'_> {
         ext: &emela_core::External,
     ) {
         let sig = self.signature(id, f, "");
-        out.static_func(&sig, |w| self.external_body(w, f, ext));
+        if self.c_external_cannot_defect(f) && self.symbols.is_none() {
+            out.inline_func(&sig, |w| self.external_body(w, f, ext));
+        } else {
+            out.static_func(&sig, |w| self.external_body(w, f, ext));
+        }
     }
 
     pub(super) fn external_body(
