@@ -625,8 +625,8 @@ fn which_types_need_a_value_of_never() {
     let boxed = "type Box[A](x: A)\n";
     // Holds itself with ever larger arguments.
     let grown = "enum Tree[A] {\n  Branch(Tree[List[A]], Tree[Option[A]])\n  Leaf(A)\n}\n";
-    // Need a value of `Never` too. The target makes values of them.
-    let given = "@external(c, \"./host.c\", \"tree\")\nfn given() -> List[Tree[Int]]\n";
+    // Need a value of `Never` too, so the program has only an empty List of them.
+    let given = "fn given() -> List[Tree[Int]] { [] }\n";
     let first = format!("enum Tree[A] {{\n  Branch(Never, Tree[List[A]])\n}}\n\n{given}");
     let last = format!("enum Tree[A] {{\n  Branch(Tree[List[A]], Never)\n}}\n\n{given}");
     for (decls, made, ty, has_values) in [

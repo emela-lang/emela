@@ -1464,7 +1464,11 @@ fn collect_row_vars(ty: &Ty, out: &mut Vec<(RowVar, SetKind)>) {
     ty.for_each_child(|child| collect_row_vars(child, out));
 }
 
-fn replace_vars(ty: &Ty, map: &FxHashMap<TyVar, u32>, rows: &FxHashMap<RowVar, u32>) -> Ty {
+pub(crate) fn replace_vars(
+    ty: &Ty,
+    map: &FxHashMap<TyVar, u32>,
+    rows: &FxHashMap<RowVar, u32>,
+) -> Ty {
     let replace_row = |row: &Row| {
         row.flat_map(|e| match e {
             RowElem::Var(v) => match rows.get(v) {

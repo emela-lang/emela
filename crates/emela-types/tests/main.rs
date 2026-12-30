@@ -6,6 +6,7 @@
 mod common;
 
 mod body;
+mod boundary;
 mod capabilities;
 mod delegations;
 mod effects;

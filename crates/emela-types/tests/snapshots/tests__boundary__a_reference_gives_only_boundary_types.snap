@@ -1,0 +1,14 @@
+---
+source: crates/emela-types/tests/boundary.rs
+expression: "boundary(&format!(r#\"{HOST}\nfn uses_it(log: use Logger) {{\n  stash(|| ())\n  stash((|| (), 1))\n  stash([1])\n  stash(Box(|| ()))\n  stash(Some(1))\n  stash(log)\n  stash(Array.from_list([|| ()]))\n  _ = size(make_list())\n  f: fn() -> () fails {{}} uses {{}} = make_any()\n  f()\n}}\n\nconst STASH_LIST: fn(List[Int]) -> () uses {{ External, Io }} = stash\n\"#)).join(\"\\n\")"
+---
+stash A = fn() -> () (function) at stash
+stash A = (fn() -> (), Int) (other) at stash
+stash A = List[Int] (other) at stash
+stash A = Box (other) at stash
+stash A = Option[Int] (other) at stash
+stash A = use Logger (other) at stash
+stash A = Array[fn() -> ()] (other) at stash
+size A = List[Int] (other) at size
+make_any A = fn() -> () (function) at make_any
+stash A = List[Int] (other) at stash

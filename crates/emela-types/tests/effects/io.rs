@@ -27,20 +27,14 @@ suspend fn wait() -> ()
 @external(js, "./h.mjs", "waitEmpty")
 suspend fn wait_empty() -> () uses {}
 
-@external(js, "./h.mjs", "waitBack")
-suspend fn wait_back() -> (fn(String) -> ()) uses { ProcessHost }
+@external(js, "./h.mjs", "waitName")
+suspend fn wait_name() -> String uses { ProcessHost }
 
 @external(js, "./h.mjs", "fold")
 pure fn fold_case(s: String) -> String
 
 @external(js, "./h.mjs", "old")
 fn old_fold(s: String) -> String uses {}
-
-@external(js, "./h.mjs", "back")
-fn take_back() -> fn(String) -> ()
-
-@external(js, "./h.mjs", "pureBack")
-pure fn pure_back() -> fn(String) -> ()
 
 handler FileLog: Log {
   fn info(msg) { host_write(msg) }
@@ -375,112 +369,6 @@ impl Box: Pure {{
     )));
 }
 
-/// `[type.effect-bound]`, `[ext.boundary]`: a callback of a pure fn is Pure (E4302), also when the
-/// function is declared with `uses {}`. What is reported already is not reported again: an effect
-/// of the program and a capability without `@borrowed` (E5003), and an effect that is not
-/// Immediate (E4302 for Immediate).
-#[test]
-fn callbacks_of_pure_fns() {
-    insta::assert_snapshot!(render_effects(&format!(
-        r#"
-{RANDOM}
-@external(js, "./x.mjs", "wait")
-suspend fn wait() -> Int
-
-@external(js, "./x.mjs", "sort")
-pure fn sort_with(f: fn() -> Int) -> Int
-
-@external(js, "./x.mjs", "sortBy")
-pure fn sort_by(@borrowed f: fn() -> Int) -> Int
-
-@external(js, "./x.mjs", "old")
-fn sort_old(f: fn() -> Int) -> Int uses {{}}
-
-@external(js, "./x.mjs", "each")
-fn each(f: fn() -> Int) -> Int
-
-fn plain() {{ sort_with(|| 1) }}
-
-fn io() {{ sort_with(roll) }}
-
-fn external() {{ sort_with(random_int) }}
-
-fn old() {{ sort_old(roll) }}
-
-fn allowed() {{ each(random_int) }}
-
-fn borrowed(d: use Dice) {{ sort_by(|| d.roll()) }}
-
-fn kept() {{
-  with d = HostDice {{ sort_with(|| d.roll()) }}
-}}
-
-fn lent() {{
-  with d = HostDice {{ sort_by(|| d.roll()) }}
-}}
-
-fn by_name() {{
-  dice <- Dice
-  sort_with(|| dice.roll())
-}}
-
-fn suspends() {{ sort_with(|| wait()) }}
-
-fn pass[R](f: fn() -> Int uses {{ R }}) -> Int uses {{ R }} {{ sort_with(f) }}
-"#
-    )));
-}
-
-/// `[type.effect-bound]`: a uses clause written in a parameter type of a pure fn is Pure (E4302),
-/// reported once with what else is wrong there. `@borrowed` on such a parameter is W5002, and on a
-/// parameter that is not a function E5004.
-#[test]
-fn declared_callbacks_of_pure_fns() {
-    insta::assert_snapshot!(render_effects(
-        r#"
-effect Db {
-  fn get() -> Int
-}
-
-@external(js, "./x.mjs", "a")
-pure fn io(f: fn() -> Int uses { Io }) -> Int
-
-@external(js, "./x.mjs", "b")
-pure fn external(f: fn() -> Int uses { External }) -> Int
-
-@external(js, "./x.mjs", "c")
-pure fn waits(f: fn() -> Int uses { Async, Io }) -> Int
-
-@external(js, "./x.mjs", "d")
-pure fn db(f: fn() -> Int uses { Db }) -> Int
-
-@external(js, "./x.mjs", "e")
-pure fn set[R](f: fn() -> Int uses { R }) -> Int
-
-@external(js, "./x.mjs", "f")
-pure fn immediate[R: Immediate](f: fn() -> Int uses { R }) -> Int
-
-@external(js, "./x.mjs", "g")
-pure fn pure_set[R: Pure](f: fn() -> Int uses { R }) -> Int
-
-@external(js, "./x.mjs", "h")
-pure fn kinds(f: fn() -> Int uses { ProcessHost }) -> Int
-
-@external(js, "./x.mjs", "i")
-fn old(f: fn() -> Int uses { Io }) -> Int uses {}
-
-@external(js, "./x.mjs", "j")
-pure fn borrowed(@borrowed f: fn() -> Int, @borrowed n: Int) -> Int
-
-@external(js, "./x.mjs", "k")
-fn old_borrowed(@borrowed f: fn() -> Int) -> Int uses {}
-
-@external(js, "./x.mjs", "l")
-fn reaches(f: fn() -> Int uses { Io }, @borrowed g: fn() -> Int) -> Int
-"#
-    ));
-}
-
 /// `[task]`: a task that reaches the host has Io in its R, which the Spawn or the group must have,
 /// itself or by Async, and the note names where Io comes from.
 #[test]
@@ -572,9 +460,8 @@ fn missing_async(d: use Dice) -> Int uses {{}} {{ with w = Waits(d:) {{ w.wait()
     )));
 }
 
-/// `[type.effect-bound]`, `[ext.boundary]`: a capability in a field of a handler, or given to its
-/// init, is not Pure (E4302). A callback of a pure fn that E5003 or Immediate reports is not
-/// reported again.
+/// `[type.effect-bound]`: a capability in a field of a handler, or given to its
+/// init, is not Pure (E4302), whether its effect is Immediate or not.
 #[test]
 fn captured_capabilities_are_not_pure() {
     insta::assert_snapshot!(render_effects(&format!(
@@ -584,31 +471,21 @@ effect Wait {{
   suspend fn wait() -> Int
 }}
 
-@external(js, "./x.mjs", "a")
-pure fn sort_with(f: fn() -> Int) -> Int
-
-@external(js, "./x.mjs", "b")
-pure fn sort_by(@borrowed f: fn() -> Int) -> Int
-
 fn twice[R: Pure](f: fn() -> Int uses {{ R }}) -> Int uses {{ R }} {{ f() + f() }}
 
 handler Fields(d: use Dice, w: use Wait): Dice {{
   init(d: use Dice, w: use Wait) {{ Self(d:, w:) }}
   fn roll() {{
-    _ = twice(|| self.d.roll())
-    _ = sort_with(|| self.d.roll())
-    sort_by(|| self.d.roll())
+    twice(|| self.d.roll())
   }}
   release {{
-    _ = sort_by(|| self.w.wait())
+    _ = twice(|| self.w.wait())
   }}
 }}
 
 handler Given(n: Int): Dice {{
   init(given: use Dice) {{
-    _ = twice(|| given.roll())
-    _ = sort_with(|| given.roll())
-    Self(n: sort_by(|| given.roll()))
+    Self(n: twice(|| given.roll()))
   }}
   fn roll() {{ self.n }}
 }}

@@ -22,17 +22,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use common::{PRELUDE, Run, cc, out_dir, run, run_c, run_sanitized, to_c};
-use emela_codegen_c::CErrorKind;
 use libtest_mimic::{Arguments, Trial};
 
 fn main() -> ExitCode {
     let mut trials = vec![
         Trial::test("official_grapheme_break_test", || {
             official_grapheme_break_test();
-            Ok(())
-        }),
-        Trial::test("callbacks_to_c_are_rejected", || {
-            callbacks_to_c_are_rejected();
             Ok(())
         }),
         Trial::test("unicode_tables_header_is_self_contained", || {
@@ -131,13 +126,6 @@ fn program_behaves_as_on_js(
         got.stdout,
         got.stderr
     );
-}
-
-/// The message of the only error compiling `src` (after [`PRELUDE`]) to C.
-fn error_of(src: &str) -> (CErrorKind, String) {
-    let errors = to_c(&format!("{PRELUDE}{src}")).expect_err("compiling should fail");
-    assert_eq!(errors.len(), 1, "{errors:#?}");
-    (errors[0].kind, errors[0].message.clone())
 }
 
 /// A string literal for an Emela source: everything outside printable ASCII is escaped.
@@ -266,20 +254,4 @@ fn sanitizers_report_undefined_behaviour() {
             "the stderr does not name the error of `{statements}`: {got:?}"
         );
     }
-}
-
-fn callbacks_to_c_are_rejected() {
-    let (kind, message) = error_of(
-        r#"
-@external(c, "emela_on")
-pure fn on(f: fn(Int) -> Int) -> ()
-
-fn main() { on(|x| x) }
-"#,
-    );
-    assert_eq!(kind, CErrorKind::Callback);
-    assert_eq!(
-        message,
-        "external function `on` takes a callback, which target `native` does not support yet"
-    );
 }

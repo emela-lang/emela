@@ -205,9 +205,7 @@ module.exports = grammar({
 
     parameter: $ => choice(
       $.self,
-      // `@borrowed` (12.4).
       seq(
-        repeat($.annotation),
         field('name', $.identifier),
         optional(seq(':', field('type', $._type))),
       ),

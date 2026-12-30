@@ -3,70 +3,52 @@ source: crates/emela-driver/tests/check/diagnostics/effects.rs
 expression: "render(&analysis.diagnostics, &analysis.sources, false)"
 ---
 error[E4410]: `use Db` cannot be written as an expression
-    ╭─[ main.emel:39:9 ]
+    ╭─[ main.emel:36:9 ]
     │
- 39 │     x = use Db
+ 36 │     x = use Db
     │         ───┬──  
     │            ╰──── 
 ────╯
    = help: write `x <- Db`, or bind it: `with x = Db { ... }`
 
 error[E4410]: `use Db` cannot be written as an expression
-    ╭─[ main.emel:46:9 ]
+    ╭─[ main.emel:43:9 ]
     │
- 46 │     x = use Db
+ 43 │     x = use Db
     │         ───┬──  
     │            ╰──── 
 ────╯
    = help: write `x <- Db`, or bind it: `with x = Db { ... }`
 
 error[E4404]: `d` is an effect alias, not a value: only `d.op(...)`, `d.op` and an argument `f(d)` can be written
-    ╭─[ main.emel:54:15 ]
+    ╭─[ main.emel:51:15 ]
     │
- 54 │     "#{show({ d })} #{write_side()}"
+ 51 │     "#{show({ d })} #{write_side()}"
     │               ┬  
     │               ╰── 
 ────╯
    = help: to pass the capability that provides `Db`, bind it: `with d = Db { ... }`
 
 error[E4404]: `d` is an effect alias, not a value: only `d.op(...)`, `d.op` and an argument `f(d)` can be written
-    ╭─[ main.emel:61:15 ]
+    ╭─[ main.emel:58:15 ]
     │
- 61 │     "#{show({ d })} #{d.name()}"
+ 58 │     "#{show({ d })} #{d.name()}"
     │               ┬  
     │               ╰── 
 ────╯
    = help: to pass the capability that provides `Db`, bind it: `with d = Db { ... }`
 
 error[E4301]: effect `Db` is not provided in `main`
-    ╭─[ main.emel:27:30 ]
+    ╭─[ main.emel:24:30 ]
     │
- 26 │   with replica = ReplicaDb {
+ 23 │   with replica = ReplicaDb {
     │                  ────┬────  
     │                      ╰────── `replica` is bound here
- 27 │     _ = "#{replica.name()} #{write_side()}"
+ 24 │     _ = "#{replica.name()} #{write_side()}"
     │                              ──────┬─────  
     │                                    ╰─────── 
 ────╯
    = note: `replica` is a bound item, so it does not provide `Db` by name
    = help: remove `replica =` to provide it by name, or call through `replica`
 
-error[E5003]: effect `Db` cannot be used by a callback of external function `later`: the host calls it without handlers
-    ╭─[ main.emel:68:5 ]
-    │
- 68 │     later(|| {
-    │     ──┬──  
-    │       ╰──── 
-────╯
-   = help: bind the capability that provides `Db` (`with db = Db { ... }`) and call its operations
-
-error[E5003]: effect `Db` cannot be used by a callback of external function `later`: the host calls it without handlers
-    ╭─[ main.emel:76:5 ]
-    │
- 76 │     later(|| {
-    │     ──┬──  
-    │       ╰──── 
-────╯
-   = help: bind the capability that provides `Db` (`with db = Db { ... }`) and call its operations
-
-7 errors
+5 errors

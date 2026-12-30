@@ -140,7 +140,7 @@ fn test_load() {
 
 /// The uses clause of an external function contains only ProcessHost and PageHost, or nothing
 /// (`[ext.call]`). Any other effect, Async and a set type parameter included, is E5002, at the
-/// effect.
+/// effect. The function type that the set needs is E5006.
 #[test]
 fn external_uses_only_host_effects() {
     insta::assert_snapshot!(render_effects(
@@ -167,15 +167,11 @@ pure fn pure() -> ()
     ));
 }
 
-/// `[effect.external]`, `[ext.call]`: what each external function adds to R, and the External in
-/// the functions it returns. `uses` omitted adds External and Io; host kinds add them and the host
-/// kinds; a `pure fn` adds nothing, and `uses {}` on a `suspend fn` is not one. A returned function has External
-/// and the host effects in its R, and so do the functions it returns in turn; the parameters of
-/// those function types are callbacks and are left as written. `fails` and `uses` omitted on a
-/// returned function type are empty (`[ext.boundary]`, issue #815). A private fn that calls an
-/// external function has External in R; the init, the release and the operation bodies of a
-/// handler of the module remove it, inner handlers included, and a closure written in a body
-/// keeps it.
+/// `[effect.external]`, `[ext.call]`: what each external function adds to R. `uses` omitted adds
+/// External and Io; host kinds add them and the host kinds; a `pure fn` adds nothing, and `uses {}`
+/// on a `suspend fn` is not one. A private fn that calls an external function has External in R;
+/// the init, the release and the operation bodies of a handler of the module remove it, inner
+/// handlers included, and a closure written in a body keeps it.
 #[test]
 fn external_effect() {
     insta::assert_snapshot!(render_effects(
@@ -199,15 +195,6 @@ pure fn fold_case(s: String) -> String
 
 @external(js, "./h.mjs", "wait")
 suspend fn wait() -> () uses {}
-
-@external(js, "./h.mjs", "back")
-fn take_back() -> fn(String) -> ()
-
-@external(js, "./h.mjs", "nested")
-fn nested() -> fn(fn(Int) -> Int) -> fn(String) -> () uses { ProcessHost }
-
-@external(js, "./h.mjs", "pure")
-pure fn pure_back() -> fn(Int) -> Int fails {} uses {}
 
 fn tagged(tag: String, msg: String) { host_write("[#{tag}] #{msg}") }
 

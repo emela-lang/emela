@@ -1,0 +1,15 @@
+---
+source: crates/emela-types/tests/boundary.rs
+expression: "boundary(r#\"\nimport Std.Array.{Array}\n\neffect Logger {\n  fn info(msg: String) -> ()\n}\n\ntype Box(f: fn() -> ())\n\n@external(js, \"./h.mjs\", \"a\")\nfn on_click(id: String, f: fn() -> ()) -> ()\n\n@external(js, \"./h.mjs\", \"b\")\npure fn sort_with(f: fn(Int, Int) -> Bool) -> ()\n\n@external(js, \"./h.mjs\", \"c\")\nfn take_back() -> fn(String) -> ()\n\n@external(js, \"./h.mjs\", \"d\")\nsuspend fn later(xs: List[Int]) -> (Int, Int)\n\n@external(js, \"./h.mjs\", \"e\")\nfn host_box(b: Box) -> Option[Int]\n\n@external(js, \"./h.mjs\", \"f\")\nfn host_cap(l: use Logger) -> ()\n\n@external(js, \"./h.mjs\", \"g\")\nfn stop() -> Never\n\n@external(js, \"./h.mjs\", \"h\")\nfn nested(fs: Array[fn() -> ()], xs: Array[List[Int]]) -> ()\n\"#).join(\"\\n\")"
+---
+on_click takes fn() -> () (function) at fn() -> ()
+sort_with takes fn(Int, Int) -> Bool (function) at fn(Int, Int) -> Bool
+take_back returns fn(String) -> () (function) at fn(String) -> ()
+later takes List[Int] (other) at List[Int]
+later returns (Int, Int) (other) at (Int, Int)
+host_box takes Box (other) at Box
+host_box returns Option[Int] (other) at Option[Int]
+host_cap takes use Logger (other) at use Logger
+stop returns Never (other) at Never
+nested takes Array[fn() -> ()] (other) at Array[fn() -> ()]
+nested takes Array[List[Int]] (other) at Array[List[Int]]

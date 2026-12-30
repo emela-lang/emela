@@ -12,8 +12,8 @@
 //! Suspending functions are emitted from the Heap IR's state machines. The scheduler is written in
 //! Emela (`Rootstock.Scheduler`); the runtime runs, stops and continues code for it
 //! (`Rootstock.Kernel`) and calls it (`em_sched`). `suspend fn` external functions complete a
-//! task later, through the runtime's event loop ([`EMELA_H_FILE`], `[ext.c-host]`). There are no
-//! callbacks to host functions; reaching one is a [`CError`].
+//! task later, through the runtime's event loop ([`EMELA_H_FILE`], `[ext.c-host]`). A type
+//! that cannot cross to C at the boundary (an Array) is a [`CError`].
 
 mod check;
 mod emit;
@@ -86,8 +86,6 @@ pub struct CError {
 pub enum CErrorKind {
     /// A feature the native target does not support yet.
     Unsupported,
-    /// An external function reachable from the entry takes or returns a callback (E5201).
-    Callback,
     /// An external function reachable from the entry, or an exported fn, takes or returns a type
     /// the native target does not support at the boundary yet: an Array (E5204,
     /// `[ext.boundary]`).
@@ -109,7 +107,6 @@ impl From<emela_lir::prepare::ErrorKind> for CErrorKind {
     fn from(kind: emela_lir::prepare::ErrorKind) -> Self {
         match kind {
             emela_lir::prepare::ErrorKind::Unsupported => CErrorKind::Unsupported,
-            emela_lir::prepare::ErrorKind::Callback => CErrorKind::Callback,
             emela_lir::prepare::ErrorKind::BoundaryType => CErrorKind::BoundaryType,
             emela_lir::prepare::ErrorKind::Internal => CErrorKind::Internal,
         }
@@ -132,7 +129,6 @@ impl From<CError> for emela_lir::prepare::Error {
         emela_lir::prepare::Error {
             kind: match error.kind {
                 CErrorKind::Unsupported => emela_lir::prepare::ErrorKind::Unsupported,
-                CErrorKind::Callback => emela_lir::prepare::ErrorKind::Callback,
                 CErrorKind::BoundaryType => emela_lir::prepare::ErrorKind::BoundaryType,
                 CErrorKind::Internal => emela_lir::prepare::ErrorKind::Internal,
             },

@@ -17,6 +17,7 @@ use emela_resolve::hir::{
 use rowan::TextRange;
 use smol_str::SmolStr;
 
+use crate::check::boundary::is_boundary;
 use crate::decl::lower::TyTable;
 use crate::decl::signature::{Signature, Signatures};
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
@@ -223,11 +224,7 @@ fn entry_fn(program: &mut Program, f: DefId, adapter: DefId, attr: Span) -> Opti
             kind: LocalKind::Param,
             span,
         });
-        params.push(Param {
-            local,
-            ty,
-            borrowed: None,
-        });
+        params.push(Param { local, ty });
         args.push(Arg {
             label: None,
             value: expr(program, ExprKind::Path(Res::Local(local))),
@@ -376,7 +373,7 @@ pub(crate) fn check(
             )
         };
         for ty in fn_ty.params.iter().skip(skip) {
-            if !is_boundary(program, ty_table, ty) {
+            if !is_boundary(program, ty_table, ty, false) {
                 diags.push(Diagnostic {
                     span,
                     kind: DiagnosticKind::NotBoundary {
@@ -387,7 +384,7 @@ pub(crate) fn check(
                 });
             }
         }
-        if !is_boundary(program, ty_table, &fn_ty.ret) {
+        if !is_boundary(program, ty_table, &fn_ty.ret, false) {
             diags.push(Diagnostic {
                 span,
                 kind: DiagnosticKind::NotBoundary {
@@ -507,7 +504,8 @@ fn may_suspend(program: &Program, sig: &Signature) -> bool {
 }
 
 /// E4301 when the E of `def` is not empty. A hidden set variable of a parameter's function type
-/// counts (spec 9.4 adds it to the fn's E), so a callback parameter is written with `fails {}`.
+/// counts (spec 9.4 adds it to the fn's E), so the first
+/// parameter of an entry adapter is written with `fails {}`.
 fn export_fails(
     program: &Program,
     ty_table: &TyTable,
@@ -541,28 +539,5 @@ fn def_module(program: &Program, def: DefId) -> Option<ModuleId> {
     match program.defs[def].module {
         DefModule::Source(m) => Some(m),
         _ => None,
-    }
-}
-
-/// `[ext.boundary]`: the integer types, Float, Bool, String, Bytes, `()`, an `@external type`,
-/// `Array[A]` of a boundary type `A` other than a function type, and function types made of these.
-fn is_boundary(program: &Program, ty_table: &TyTable, ty: &Ty) -> bool {
-    match ty {
-        Ty::Prim(_) => true,
-        Ty::Named(con, args) => match program.item(ty_table.def(*con)) {
-            // `Array[A]` (`[ext.boundary]`), the built-in type with a type parameter, when its
-            // element type is a boundary type other than a function type.
-            Some(Item::Type(t)) if t.is_intrinsic && !args.is_empty() => args
-                .iter()
-                .all(|a| !matches!(a, Ty::Fn(_)) && is_boundary(program, ty_table, a)),
-            // `Bytes` and `@external type`s.
-            Some(Item::Type(t)) => args.is_empty() && t.ctor.is_none(),
-            _ => false,
-        },
-        Ty::Fn(f) => {
-            f.params.iter().all(|p| is_boundary(program, ty_table, p))
-                && is_boundary(program, ty_table, &f.ret)
-        }
-        _ => false,
     }
 }

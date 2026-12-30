@@ -659,7 +659,7 @@ fn run_stops_at_syntax_error_like_check() {
 /// `@export(js, "default", "name")` a property of the default export; `@entry` exports the fn
 /// through the adapter (`[ext.entry]`). A pub fn without `@export` is not exported. A fn that does
 /// not suspend returns its value and throws a defect; one that may suspend returns a Promise.
-/// Arguments and return values cross as boundary values (`[target.js.value]`), callbacks too.
+/// Arguments and return values cross as boundary values (`[target.js.value]`).
 #[test]
 fn js_exports_are_called_by_the_host() {
     let main = r##"import Std.Clock.{Clock, SystemClock}
@@ -669,9 +669,7 @@ fn js_exports_are_called_by_the_host() {
 pub fn add(a: Int, b: Int) -> Int { a + b }
 
 @export(js, "greet")
-fn greet(name: String, suffix: fn(String) -> String fails {} uses {}) -> String {
-  "hello, #{suffix(name)}"
-}
+fn greet(name: String) -> String { "hello, #{name}" }
 
 @export(js, "half")
 fn half(n: Int) -> Int { 10 / n }
@@ -716,7 +714,7 @@ fn main() {
     assert!(entry.is_some());
     let harness = r#"import host, * as m from "./main.mjs";
 console.log(m.add(2, 3), host.add(4, 5), host.run(10), Object.keys(host).join(","));
-console.log(m.greet("ann", (s) => s + "!"));
+console.log(m.greet("ann"));
 console.log(typeof m.hidden, typeof m.twice, typeof m.run);
 try { m.half(0); } catch (e) { console.log(e.name, e.message); }
 const p = m.late(5);
@@ -733,7 +731,7 @@ await m.late_boom(0).catch((e) => console.log(e.name, e.message));
     assert_eq!(
         (text(&out.stdout), text(&out.stderr)),
         (
-            "5 9 21 add,run\nhello, ann!\nundefined undefined undefined\n\
+            "5 9 21 add,run\nhello, ann\nundefined undefined undefined\n\
              Defect division by zero\ntrue 10\nDefect division by zero\n",
             ""
         )
@@ -754,8 +752,11 @@ fn again(f: fn() -> Int fails {} uses {}) -> Int {
   }
 }
 
+@external(js, "globalThis.origin")
+pure fn origin(n: Int) -> Int
+
 @export(js, "ask")
-fn ask(n: Int, f: fn(Int) -> Int fails {} uses {}) -> Int { again(|| f(n)) }
+fn ask(n: Int) -> Int { again(|| origin(n)) }
 
 @export(js, "half")
 fn half(n: Int) -> Int { again(|| 10 / n) }
@@ -769,9 +770,9 @@ fn main() { () }
     let (analysis, entry) = build(&fs, &input, &mut Lower::default(), &mut CoreJs, &dir);
     assert!(entry.is_some(), "{:?}", analysis.diagnostics);
     let harness = r#"import * as m from "./main.mjs";
-function origin() { return null.length; }
+globalThis.origin = function origin() { return null.length; };
 const caught = (f) => { try { f(); } catch (e) { return e; } };
-const foreign = caught(() => m.ask(1, () => origin()));
+const foreign = caught(() => m.ask(1));
 console.log(foreign.name, foreign.stack.includes("origin"), foreign.stack.includes("copyCause"));
 const defect = caught(() => m.half(0));
 console.log(defect.name, defect.message, defect.stack.includes("copyCause"));
@@ -905,7 +906,7 @@ console.log(await a);
 }
 
 /// `[target.js.value]`, `[ext.boundary]`: a Bytes crosses as a `Uint8Array`. One from JS (a return
-/// value, a value a suspend fn resolves to, an argument of a callback or of an exported fn) is
+/// value, a value a suspend fn resolves to, an argument of an exported fn) is
 /// copied, only the bytes its view shows; a subclass (`Buffer`) is accepted, and any other value,
 /// including a `Uint8Array` of another realm, is a defect.
 #[test]
@@ -920,9 +921,6 @@ suspend fn later_bytes() -> Bytes
 
 @external(js, "globalThis.mutate")
 pure fn mutate() -> ()
-
-@external(js, "globalThis.apply")
-pure fn apply(f: fn(Bytes) -> Int) -> Int
 
 effect Source {
   suspend fn next() -> Bytes
@@ -953,9 +951,6 @@ fn later() -> String {
   source <- Source
   with HostSource { Bytes.to_hex(source.next()) }
 }
-
-@export(js, "applied")
-fn applied() -> Int { apply(Bytes.size) }
 
 fn main() {
   dbg(size(Bytes.empty()))
@@ -992,10 +987,6 @@ show(() => m.size(new Int8Array(2)));
 show(() => m.size(vm.runInNewContext("new Uint8Array(2)")));
 globalThis.hostBytes = () => "0203";
 show(() => m.fromHost());
-globalThis.apply = (f) => f(new Uint8Array(3));
-show(() => m.applied());
-globalThis.apply = (f) => f(new DataView(new ArrayBuffer(3)));
-show(() => m.applied());
 globalThis.laterBytes = async () => new Uint8Array([7]);
 console.log(await m.later());
 globalThis.laterBytes = async () => 7;
@@ -1017,8 +1008,6 @@ await m.later().catch((e) => console.log(e.name, e.message));
              Defect argument `b` of `size` is not a `Uint8Array`\n\
              Defect argument `b` of `size` is not a `Uint8Array`\n\
              Defect external function `host_bytes` returned a value that is not a `Uint8Array`\n\
-             3\n\
-             Defect argument `1` of `apply` is not a `Uint8Array`\n\
              07\n\
              Defect external function `later_bytes` returned a value that is not a `Uint8Array`\n",
             ""
@@ -1027,7 +1016,7 @@ await m.later().catch((e) => console.log(e.name, e.message));
 }
 
 /// `[target.js.value]`: a UInt8 or a UInt crosses as a number and a UInt64 as a bigint. One from JS
-/// (a return value, an element of an Array, an argument of an exported fn or of a callback) that
+/// (a return value, an element of an Array, an argument of an exported fn) that
 /// is not an integer in the range of the type (NaN and the infinities included), or not of the
 /// right JS type, is a defect that names the expected type. `-0` is read as 0.
 #[test]
@@ -1046,9 +1035,6 @@ pure fn host_word() -> UInt
 @external(js, "globalThis.hostLong")
 pure fn host_long() -> UInt64
 
-@external(js, "globalThis.apply")
-pure fn apply(f: fn(UInt) -> UInt) -> UInt
-
 @export(js, "byte")
 fn byte() -> UInt8 { host_byte() }
 
@@ -1060,9 +1046,6 @@ fn long() -> UInt64 { host_long() }
 
 @export(js, "next")
 fn next(n: UInt64) -> UInt64 { n + 1 }
-
-@export(js, "applied")
-fn applied() -> UInt { apply(|n| n + 1) }
 
 @export(js, "levels")
 fn levels() -> Int { Array.size(host_levels()) }
@@ -1106,10 +1089,6 @@ globalThis.hostLong = () => 1;
 show(() => m.long());
 show(() => m.next(18446744073709551614n));
 show(() => m.next(-1n));
-globalThis.apply = (f) => f(4294967294);
-show(() => m.applied());
-globalThis.apply = (f) => f(-1);
-show(() => m.applied());
 globalThis.hostByte = () => -0;
 show(() => Object.is(m.byte(), 0));
 globalThis.hostByte = () => NaN;
@@ -1143,8 +1122,6 @@ show(() => m.levels());
              Defect external function `host_long` returned a value outside the range of `UInt64`\n\
              18446744073709551615n\n\
              Defect argument `n` of `next` is outside the range of `UInt64`\n\
-             4294967295\n\
-             Defect argument `1` of `apply` is outside the range of `UInt`\n\
              true\n\
              Defect external function `host_byte` returned a value outside the range of `UInt8`\n\
              Defect external function `host_word` returned a value outside the range of `UInt`\n\
@@ -1170,7 +1147,7 @@ fn main_with_a_host_export_runs() {
 
 /// `[target.js.value]`, `[ext.boundary]`: an Array crosses as a JS `Array` whose elements are
 /// represented by the same table. One from JS (a return value, a value a suspend fn resolves to, an
-/// argument of a callback or of an exported fn) must satisfy `Array.isArray`; it is copied, each
+/// argument of an exported fn) must satisfy `Array.isArray`; it is copied, each
 /// element converted as a single value would be (a String normalized, a nested Array and a Bytes
 /// checked and copied), and a hole read as `undefined`. An Array passed to JS is a JS `Array`.
 #[test]
@@ -1198,9 +1175,6 @@ pure fn mutate() -> ()
 
 @external(js, "globalThis.sum")
 pure fn sum(xs: Array[Int]) -> Int
-
-@external(js, "globalThis.apply")
-pure fn apply(f: fn(Array[Int]) -> Int) -> Int
 
 effect Source {
   suspend fn next() -> Array[String]
@@ -1245,9 +1219,6 @@ fn later() -> String {
   source <- Source
   with HostSource { "#{source.next()}" }
 }
-
-@export(js, "applied")
-fn applied() -> Int { apply(Array.size) }
 
 fn main() {
   dbg(size(Array.empty()))
@@ -1299,10 +1270,6 @@ console.log(Array.isArray(out), Array.isArray(out[0]), JSON.stringify(out));
 show(() => m.echo([["x"], "y"]));
 globalThis.sum = (xs) => { console.log(Array.isArray(xs)); return xs.reduce((a, b) => a + b, 0); };
 show(() => m.summed());
-globalThis.apply = (f) => f([4, 5]);
-show(() => m.applied());
-globalThis.apply = (f) => f(new Set([1]));
-show(() => m.applied());
 globalThis.laterRows = async () => ["later"];
 console.log(await m.later());
 globalThis.laterRows = async () => "later";
@@ -1337,8 +1304,6 @@ await m.later().catch((e) => console.log(e.name, e.message));
              Defect argument `a` of `echo` is not an array\n\
              true\n\
              6\n\
-             2\n\
-             Defect argument `1` of `apply` is not an array\n\
              Array.from_list([\"later\"])\n\
              Defect external function `later_rows` returned a value that is not an array\n",
             ""

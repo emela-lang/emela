@@ -753,14 +753,14 @@ proptest! {
 
 /// `uses {}` on an external function that is not a `suspend fn` is rewritten as `pure fn`, together
 /// with `use {}` (E1404), and the output has nothing left to rewrite (`[fmt.signature]`,
-/// `[fmt.io]`). `@borrowed` stays. A clause with a comment inside is not rewritten.
+/// `[fmt.io]`). A clause with a comment inside is not rewritten.
 #[test]
 fn uses_nothing_external_is_rewritten_as_pure_fn() {
-    let src = "@external(js, \"a\")\nfn a(x: Int) -> Int uses {}\n\n@external(js, \"b\")\npub fn b(@borrowed f: fn() -> Int) -> Int use {}\n\n@external(js, \"c\")\nfn c(x: Int) -> Int # why\n  uses {}\n";
+    let src = "@external(js, \"a\")\nfn a(x: Int) -> Int uses {}\n\n@external(js, \"b\")\npub fn b(f: Int) -> Int use {}\n\n@external(js, \"c\")\nfn c(x: Int) -> Int # why\n  uses {}\n";
     let out = check("uses_nothing", src, 100);
     assert_eq!(
         out,
-        "@external(js, \"a\")\npure fn a(x: Int) -> Int\n\n@external(js, \"b\")\npub pure fn b(@borrowed f: fn() -> Int) -> Int\n\n@external(js, \"c\")\npure fn c(x: Int) -> Int # why\n"
+        "@external(js, \"a\")\npure fn a(x: Int) -> Int\n\n@external(js, \"b\")\npub pure fn b(f: Int) -> Int\n\n@external(js, \"c\")\npure fn c(x: Int) -> Int # why\n"
     );
     // The comments around the clause stay.
     let src =

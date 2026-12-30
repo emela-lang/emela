@@ -1,24 +1,16 @@
 ---
 source: crates/emela-types/tests/effects/io.rs
-expression: "render_effects(&format!(r#\"\n{RANDOM}\neffect Wait {{\n  suspend fn wait() -> Int\n}}\n\n@external(js, \"./x.mjs\", \"a\")\npure fn sort_with(f: fn() -> Int) -> Int\n\n@external(js, \"./x.mjs\", \"b\")\npure fn sort_by(@borrowed f: fn() -> Int) -> Int\n\nfn twice[R: Pure](f: fn() -> Int uses {{ R }}) -> Int uses {{ R }} {{ f() + f() }}\n\nhandler Fields(d: use Dice, w: use Wait): Dice {{\n  init(d: use Dice, w: use Wait) {{ Self(d:, w:) }}\n  fn roll() {{\n    _ = twice(|| self.d.roll())\n    _ = sort_with(|| self.d.roll())\n    sort_by(|| self.d.roll())\n  }}\n  release {{\n    _ = sort_by(|| self.w.wait())\n  }}\n}}\n\nhandler Given(n: Int): Dice {{\n  init(given: use Dice) {{\n    _ = twice(|| given.roll())\n    _ = sort_with(|| given.roll())\n    Self(n: sort_by(|| given.roll()))\n  }}\n  fn roll() {{ self.n }}\n}}\n\"#))"
+expression: "render_effects(&format!(r#\"\n{RANDOM}\neffect Wait {{\n  suspend fn wait() -> Int\n}}\n\nfn twice[R: Pure](f: fn() -> Int uses {{ R }}) -> Int uses {{ R }} {{ f() + f() }}\n\nhandler Fields(d: use Dice, w: use Wait): Dice {{\n  init(d: use Dice, w: use Wait) {{ Self(d:, w:) }}\n  fn roll() {{\n    twice(|| self.d.roll())\n  }}\n  release {{\n    _ = twice(|| self.w.wait())\n  }}\n}}\n\nhandler Given(n: Int): Dice {{\n  init(given: use Dice) {{\n    Self(n: twice(|| given.roll()))\n  }}\n  fn roll() {{ self.n }}\n}}\n\"#))"
 ---
 random_int: fn() -> Int uses { Io, Main.External }
 roll: fn() -> Int uses { Io }
-sort_with: ∀ E(f), R(f): Pure. fn(fn() -> Int fails E(f) uses { R(f) }) -> Int fails E(f) uses { R(f) }
-sort_by: ∀ E(f), R(f): Pure. fn(fn() -> Int fails E(f) uses { R(f) }) -> Int fails E(f) uses { R(f) }
 twice: ∀ R: Pure, E(f). fn(fn() -> Int fails E(f) uses { R }) -> Int fails E(f) uses { R }
 handler HostDice: use Io
 handler Fields: use {}
 handler Given: use {}
-`@borrowed` BorrowedOnPure { function: "sort_by", form: Keyword }
-`twice` NotPure { effects: [], caps: ["self", "self.d"], sets: [], required: Bound { param: "R", callee: "twice" } }
-`sort_with` CallbackCapabilities { caps: ["self", "self.d"], callee: "sort_with" }
-`sort_by` NotPure { effects: [], caps: ["self", "self.d"], sets: [], required: Callback { callee: "sort_by", form: Keyword } }
-`sort_by` NotImmediate { effects: ["Wait"], sets: [], required: ExternalCallback { callee: "sort_by" } }
-`sort_by` NotPure { effects: [], caps: ["self"], sets: [], required: Callback { callee: "sort_by", form: Keyword } }
-`twice` NotPure { effects: [], caps: ["given"], sets: [], required: Bound { param: "R", callee: "twice" } }
-`sort_with` CallbackCapabilities { caps: ["given"], callee: "sort_with" }
-`sort_by` NotPure { effects: [], caps: ["given"], sets: [], required: Callback { callee: "sort_by", form: Keyword } }
+`twice` NotPure { effects: [], caps: ["self", "self.d"], sets: [], required: SetBound { param: "R", callee: "twice" } }
+`twice` NotPure { effects: [], caps: ["self", "self.w"], sets: [], required: SetBound { param: "R", callee: "twice" } }
+`twice` NotPure { effects: [], caps: ["given"], sets: [], required: SetBound { param: "R", callee: "twice" } }
 --- R
 { random_int() }: { Io, Main.External }
 random_int(): { Io, Main.External }
@@ -32,21 +24,13 @@ dice: Dice
 f() + f(): '0
 f(): '0
 f(): '0
-{     _ = twice(|| self.d.roll())     _ = sort_with(|| self.d.roll())     sort_by(|| self.d.roll())   }: { self, '0 }
+{     twice(|| self.d.roll())   }: { self, '0 }
 twice(|| self.d.roll()): { self, '0 }
 self.d.roll(): '0
-sort_with(|| self.d.roll()): { self, '0 }
-self.d.roll(): '0
-sort_by(|| self.d.roll()): { self, '0 }
-self.d.roll(): '0
-{     _ = sort_by(|| self.w.wait())   }: { self, '1 }
-sort_by(|| self.w.wait()): { self, '1 }
+{     _ = twice(|| self.w.wait())   }: { self, '1 }
+twice(|| self.w.wait()): { self, '1 }
 self.w.wait(): '1
-{     _ = twice(|| given.roll())     _ = sort_with(|| given.roll())     Self(n: sort_by(|| given.roll()))   }: '0
+{     Self(n: twice(|| given.roll()))   }: '0
+Self(n: twice(|| given.roll())): '0
 twice(|| given.roll()): '0
-given.roll(): '0
-sort_with(|| given.roll()): '0
-given.roll(): '0
-Self(n: sort_by(|| given.roll())): '0
-sort_by(|| given.roll()): '0
 given.roll(): '0
