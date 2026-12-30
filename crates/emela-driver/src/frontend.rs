@@ -75,11 +75,12 @@ impl Frontend for ParseOnly {
             .chain(parse.warnings())
             .map(|d| Diagnostic::from_syntax(file, d))
             .collect();
-        let (imports, broken_imports) = imports(&parse);
+        let (imports, mut also_read) = imports(&parse);
+        also_read.extend(emela_resolve::implicit_import(&parse.tree()));
         self.parses.insert(module, parse);
         Parsed {
             imports,
-            broken_imports,
+            also_read,
             diagnostics,
         }
     }
