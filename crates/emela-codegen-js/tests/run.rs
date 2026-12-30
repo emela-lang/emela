@@ -2413,51 +2413,6 @@ fn byte_products_wrap_modulo_256() {
     assert_eq!(r.stdout, "255\n0\n1\n", "{}", r.js);
 }
 
-/// `JSON.stringify` calls its replacer with the key and value. A callback's
-/// array elements are checked on entry. Report their parameter's one-based
-/// position in the function that accepted it (`[ext.boundary]`).
-#[test]
-fn callback_range_error_names_the_second_argument() {
-    let mut m = Module::new();
-    let numbers = m.intern(Type::Array(TypeId::INT));
-    let bytes = m.intern(Type::Array(TypeId::UINT8));
-    let callback = m.intern(fn_ty(vec![TypeId::STRING, bytes], TypeId::UINT8));
-    let encode = m.declare("encode", false);
-    let input = m.local("input", numbers);
-    let replace = m.local("replace", callback);
-    m.define_external(
-        encode,
-        vec![input, replace],
-        TypeId::STRING,
-        External {
-            bindings: vec![ExternalBinding {
-                target: "js".into(),
-                host: HostRef::Global("JSON.stringify".into()),
-            }],
-            pure: false,
-        },
-    );
-    let key = m.local("key", TypeId::STRING);
-    let value = m.local("value", bytes);
-    let first = builtin_ty(
-        Builtin::ArrayGetOr,
-        vec![TypeId::UINT8],
-        vec![var(value), int(0), uint8(0)],
-    );
-    let replacer = lambda(vec![key, value], callback, first);
-    let input = builtin_ty(
-        Builtin::ArrayFill,
-        vec![TypeId::INT],
-        vec![int(256), int(1)],
-    );
-    main_fn(&mut m, TypeId::STRING, call(encode, vec![input, replacer]));
-    let out = run("callback_array_range", m);
-    assert_eq!(
-        out,
-        "defect: argument `2` of `encode` is outside the range of `UInt8`\n"
-    );
-}
-
 #[test]
 fn fieldless_enum_equality_compares_tags() {
     let mut m = Module::new();

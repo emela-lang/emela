@@ -6,9 +6,8 @@
 //! values.
 
 use emela_resolve::hir::{
-    DefId, DefKind, DefModule, EffectItem, EffectRef, Fields, FnItem, FnSig, HandlerItem,
-    HandlerKind, Item, LabelOf, LocalKind, MemberItem, Param, Program, PureForm, Res, Span, TypeId,
-    TypeKind,
+    DefId, DefKind, DefModule, EffectItem, Fields, FnItem, FnSig, HandlerItem, HandlerKind, Item,
+    LabelOf, LocalKind, MemberItem, Param, Program, PureForm, Res, Span, TypeId, TypeKind,
 };
 use la_arena::ArenaMap;
 use smol_str::SmolStr;
@@ -16,10 +15,9 @@ use smol_str::SmolStr;
 use crate::decl::layer::item_as_opened;
 use crate::decl::lower::{
     FieldCaps, Hidden, Omitted, Scope, TyTable, effect_params, has_omitted_fails, has_omitted_uses,
-    is_immediate_effect, is_intrinsic_effect, prelude_bounds, set_bounds, ty_params,
-    type_param_defs, with_traits,
+    is_intrinsic_effect, prelude_bounds, set_bounds, ty_params, type_param_defs, with_traits,
 };
-use crate::diagnostic::{Diagnostic, DiagnosticKind, ImmediateSource, LabelBaseReason, PureSource};
+use crate::diagnostic::{Diagnostic, DiagnosticKind, LabelBaseReason};
 use crate::ty::{
     CAPABILITY, IMMEDIATE, PURE, ParamKind, Row, RowElem, Scheme, SetKind, Tag, Ty, TyParam,
     caps_in, is_quantified, substitute,
@@ -171,10 +169,9 @@ impl Signatures {
         let mut implementations = Vec::new();
 
         for (def, _) in program.defs.iter() {
-            check_borrowed(program, def, diags);
             let sig = match program.item(def) {
                 Some(Item::Fn(item)) => {
-                    check_bounds(program, ty_table, def, item, diags);
+                    check_bounds(program, ty_table, item, diags);
                     if item.is_external {
                         check_external_uses(program, def, item, diags);
                     }
@@ -462,50 +459,6 @@ fn takes_member_types(item: &HandlerItem) -> bool {
     }
 }
 
-/// `@borrowed` can be written only on a parameter of function type of an external function
-/// (E5004, `[ext.boundary]`). On one of a pure fn it has no effect (W5002).
-fn check_borrowed(program: &Program, def: DefId, diags: &mut Vec<Diagnostic>) {
-    let (params, external): (Vec<&Param>, bool) = match program.item(def) {
-        Some(Item::Fn(f) | Item::TraitFn(f)) => (f.sig.params.iter().collect(), f.is_external),
-        Some(Item::Op(o)) => (o.sig.params.iter().collect(), false),
-        Some(Item::Member(m)) => (m.sig.params.iter().collect(), false),
-        Some(Item::Layer(l)) => (l.params.iter().collect(), false),
-        Some(Item::Handler(h)) => (
-            h.init_params
-                .iter()
-                .chain(h.ops.iter().flat_map(|o| &o.params))
-                .collect(),
-            false,
-        ),
-        _ => return,
-    };
-    let pure = match program.item(def) {
-        Some(Item::Fn(f)) => f.pure_form(),
-        _ => None,
-    };
-    for p in params {
-        let Some(span) = p.borrowed else {
-            continue;
-        };
-        let fn_typed =
-            p.ty.is_some_and(|t| matches!(program.types[t].kind, TypeKind::Fn { .. }));
-        if !(external && fn_typed) {
-            diags.push(Diagnostic {
-                span: Some(span),
-                kind: DiagnosticKind::BorrowedPosition,
-            });
-        } else if let Some(form) = pure {
-            diags.push(Diagnostic {
-                span: Some(span),
-                kind: DiagnosticKind::BorrowedOnPure {
-                    function: program.defs[def].name.clone(),
-                    form,
-                },
-            });
-        }
-    }
-}
-
 /// The uses clause of an external function contains only ProcessHost and PageHost, and a pure fn
 /// has none (E5002, `[ext.call]`, `[ext.decl]`). A set type parameter or an effect of the program
 /// would let the host function run outside a handler. An empty clause declares a pure fn, which is
@@ -622,12 +575,12 @@ impl Default for Signatures {
 /// `None` if no return type is written (it is inferred from the body). Also `None` if the
 /// return type contains a function type with `fails` or `uses` omitted, since that E and R are
 /// inferred from the body, except for an external function, which has no body: there they are
-/// empty (`[ext.boundary]`, a hidden set variable is taken as empty). A fn with a body and no
+/// taken as empty, and the function type itself is E5006 (`[ext.boundary]`). A fn with a body and no
 /// `uses` clause is `None` too, since R is inferred (spec 9.3). For a fn without a body
 /// (`@external`, `@intrinsic`), an omitted `uses` means an empty R.
 ///
-/// An external function has the External of its module in R and in the functions it returns
-/// ([`add_external`], `[effect.external]`).
+/// An external function has the External of its module in R ([`add_external`],
+/// `[effect.external]`).
 fn fn_signature(
     program: &Program,
     ty_table: &TyTable,
@@ -648,9 +601,8 @@ fn fn_signature(
     let ret_ty = ty_table.lower_in(program, &mut scope, ret, true, diags);
     let fails = params.declared_fails(program, ty_table, &item.sig, diags);
     let mut uses = params.declared_uses(program, ty_table, &item.sig, diags);
-    let mut ret_ty = ret_ty;
     if item.is_external {
-        add_external(program, def, item, &mut uses, &mut ret_ty);
+        add_external(program, def, item, &mut uses);
     }
     // `@external suspend fn` requires Async (spec 12.2).
     if item.sig.is_suspend
@@ -669,14 +621,9 @@ fn fn_signature(
 }
 
 /// Adds the External of the module that declares the external function `def` and the host effect Io
-/// (`[effect.host-access]`) to its R `uses`, and, with the host kinds of its uses clause, to the R
-/// of the functions it returns: `ret` when it is a function type, and the return types of those
-/// function types in turn (`[effect.external]`). The host may return a host function or a callback it received
-/// earlier. The parameters of those function types are callbacks that Emela passes to the host
-/// and are left as written (`[ext.boundary]`).
-///
-/// A pure fn adds nothing (`[ext.call]`).
-fn add_external(program: &Program, def: DefId, item: &FnItem, uses: &mut Row, ret: &mut Ty) {
+/// (`[effect.host-access]`) to its R `uses` (`[effect.external]`). A pure fn adds nothing
+/// (`[ext.call]`).
+fn add_external(program: &Program, def: DefId, item: &FnItem, uses: &mut Row) {
     if item.pure_form().is_some() {
         return;
     }
@@ -686,20 +633,11 @@ fn add_external(program: &Program, def: DefId, item: &FnItem, uses: &mut Row, re
     let Some(external) = program.external_effect(module) else {
         return;
     };
-    let mut added = uses.clone();
-    added.insert(RowElem::Tag(Tag::new(external)));
+    uses.insert(RowElem::Tag(Tag::new(external)));
     // Io stays in R up to the entry, where the handlers of the module remove External
     // (`[effect.host-access]`).
     if let Some(io) = program.prelude_def("Io") {
-        added.insert(RowElem::Tag(Tag::new(io)));
-    }
-    *uses = added.clone();
-    let mut ret = ret;
-    while let Ty::Fn(f) = ret {
-        for e in added.elems() {
-            f.uses.insert(e.clone());
-        }
-        ret = &mut f.ret;
+        uses.insert(RowElem::Tag(Tag::new(io)));
     }
 }
 
@@ -772,16 +710,7 @@ fn prelude_trait_fn_signature(
 ///   (E4408).
 /// - Bounds other than Immediate and Pure (traits) on an effect set are "not supported yet". Trait bounds
 ///   on ordinary type parameters are checked where the fn is referenced (spec 10.3).
-/// - A `uses` clause written in a function-typed parameter of an external function must be
-///   Immediate, and one of a pure fn also Pure (E4302). An omitted `uses` clause is an invisible
-///   set and gets the bound ([`FnParams::new`]).
-fn check_bounds(
-    program: &Program,
-    ty_table: &TyTable,
-    def: DefId,
-    item: &FnItem,
-    diags: &mut Vec<Diagnostic>,
-) {
+fn check_bounds(program: &Program, ty_table: &TyTable, item: &FnItem, diags: &mut Vec<Diagnostic>) {
     let sig = &item.sig;
     let types: Vec<TypeId> = sig
         .params
@@ -791,22 +720,8 @@ fn check_bounds(
         .collect();
     let set_constraints = [IMMEDIATE, PURE].map(|name| program.prelude_def(name));
     let capability = program.prelude_def(CAPABILITY);
-    let mut constrained = Vec::new();
-    // Where Pure is required, Immediate alone is not enough.
-    let required = if item.pure_form().is_some() {
-        &[PURE][..]
-    } else {
-        &[IMMEDIATE, PURE]
-    };
     let defs: Vec<DefId> = sig.type_params.iter().map(|tp| tp.def).collect();
     let sets = ty_table.classify_fn_sets(program, &defs, types.iter().copied(), sig.uses.as_ref());
-    let kinds: Vec<ParamKind> = sets
-        .iter()
-        .map(|s| match s {
-            Some(_) => ParamKind::Set,
-            None => ParamKind::Type,
-        })
-        .collect();
     for (i, tp) in sig.type_params.iter().enumerate() {
         let in_uses = sets[i] == Some(SetKind::Effects)
             || sig
@@ -844,12 +759,6 @@ fn check_bounds(
             }
             continue;
         }
-        if set_bounds(program, tp)
-            .iter()
-            .any(|b| required.contains(&b.as_str()))
-        {
-            constrained.push(tp.def);
-        }
         for &(res, span) in &tp.bounds {
             if matches!(res, Res::Def(d) if !set_constraints.contains(&Some(d)) && Some(d) != capability)
             {
@@ -861,164 +770,6 @@ fn check_bounds(
                 });
             }
         }
-    }
-    if !item.is_external {
-        return;
-    }
-    // The `uses` clauses of an external function's callbacks. An effect other than a host
-    // effect cannot be there at all (`[ext.boundary]`); a host effect and a set must be
-    // Immediate, and in a pure fn Pure. A set of a pure fn is reported for Pure alone, since a
-    // Pure set is Immediate, and an effect that is not Immediate is not reported for Pure too.
-    struct Found {
-        callback: Vec<SmolStr>,
-        /// The first of `callback` as written, for the help.
-        first: Option<EffectRef>,
-        effects: Vec<SmolStr>,
-        /// Host effects that are Immediate (Io), which only a pure fn does not allow.
-        host: Vec<SmolStr>,
-        sets: Vec<SmolStr>,
-    }
-    fn walk(program: &Program, ty: TypeId, constrained: &[DefId], found: &mut Found) {
-        match &program.types[ty].kind {
-            TypeKind::Path { args, .. } => {
-                for &a in args {
-                    walk(program, a, constrained, found);
-                }
-            }
-            TypeKind::Tuple(elems) => {
-                for &e in elems {
-                    walk(program, e, constrained, found);
-                }
-            }
-            TypeKind::Fn {
-                params, ret, uses, ..
-            } => {
-                let items = || uses.iter().flat_map(|u| &u.items);
-                let has_async = items().any(|item| {
-                    matches!(item.res, Res::Def(d) if program.prelude_def("Async") == Some(d))
-                });
-                for item in items() {
-                    let Res::Def(d) = item.res else {
-                        continue;
-                    };
-                    // Async has Io (`[effect.host-access]`), so Io is not reported beside it.
-                    if has_async && program.prelude_def("Io") == Some(d) {
-                        continue;
-                    }
-                    let name = program.defs[d].name.clone();
-                    let list = match program.defs[d].kind {
-                        DefKind::Effect if !program.is_host_effect(d) => &mut found.callback,
-                        DefKind::Effect if !is_immediate_effect(program, d) => &mut found.effects,
-                        DefKind::Effect if !program.is_host_kind(d) => &mut found.host,
-                        DefKind::TypeParam if !constrained.contains(&d) => &mut found.sets,
-                        _ => continue,
-                    };
-                    if !list.contains(&name) {
-                        list.push(name);
-                    }
-                    if found.first.is_none() && !found.callback.is_empty() {
-                        found.first = Some(item.clone());
-                    }
-                }
-                for &p in params {
-                    walk(program, p, constrained, found);
-                }
-                if let Some(r) = ret {
-                    walk(program, *r, constrained, found);
-                }
-            }
-            TypeKind::SelfType
-            | TypeKind::Unit
-            | TypeKind::Missing
-            | TypeKind::Cap(_)
-            | TypeKind::ErrorSet(_)
-            | TypeKind::EffectSet(_) => {}
-        }
-    }
-    for p in &sig.params {
-        let Some(ty) = p.ty else {
-            continue;
-        };
-        let mut found = Found {
-            callback: Vec::new(),
-            first: None,
-            effects: Vec::new(),
-            host: Vec::new(),
-            sets: Vec::new(),
-        };
-        walk(program, ty, &constrained, &mut found);
-        let Found {
-            callback,
-            first,
-            effects,
-            host,
-            mut sets,
-        } = found;
-        if !callback.is_empty() {
-            let first = first.and_then(|e| {
-                let Res::Def(d) = e.res else {
-                    return None;
-                };
-                let scope = Scope {
-                    params: &defs,
-                    kinds: &kinds,
-                    omitted: Omitted::Empty,
-                    sets: true,
-                    self_ty: None,
-                    result_caps: None,
-                    quant: None,
-                };
-                // Mistakes in the type arguments are reported with the signature.
-                let ignored = &mut Vec::new();
-                let tag = ty_table.effect_tag(program, &scope, d, &e.args, None, None, ignored)?;
-                let params: Vec<TyParam> = defs
-                    .iter()
-                    .map(|&d| TyParam::new(program.defs[d].name.clone()))
-                    .collect();
-                let row = Row::of_tag(tag);
-                let shown = row.display_effects(&ty_table.cons, &params).to_string();
-                Some(SmolStr::from(shown))
-            });
-            diags.push(Diagnostic {
-                span: program.types[ty].span,
-                kind: DiagnosticKind::CallbackEffects {
-                    externals: Vec::new(),
-                    effects: callback,
-                    callee: None,
-                    first: first.unwrap_or_default(),
-                },
-            });
-        }
-        if let Some(form) = item.pure_form() {
-            let sets = std::mem::take(&mut sets);
-            if !host.is_empty() || !sets.is_empty() {
-                diags.push(Diagnostic {
-                    span: program.types[ty].span,
-                    kind: DiagnosticKind::NotPure {
-                        effects: host,
-                        caps: Vec::new(),
-                        sets,
-                        required: PureSource::Declared {
-                            callee: program.defs[def].name.clone(),
-                            form,
-                        },
-                    },
-                });
-            }
-        }
-        if effects.is_empty() && sets.is_empty() {
-            continue;
-        }
-        diags.push(Diagnostic {
-            span: program.types[ty].span,
-            kind: DiagnosticKind::NotImmediate {
-                effects,
-                sets,
-                required: ImmediateSource::ExternalCallback {
-                    callee: program.defs[def].name.clone(),
-                },
-            },
-        });
     }
 }
 
@@ -1592,12 +1343,7 @@ impl FnParams {
             .into_iter()
             .chain(own_params)
             .collect();
-        let bound = match (item.is_external, item.pure_form()) {
-            (_, Some(_)) => Some(PURE),
-            (true, None) => Some(IMMEDIATE),
-            (false, None) => None,
-        };
-        let hidden = Hidden::new(defs.len(), bound);
+        let hidden = Hidden::new(defs.len());
         FnParams {
             defs,
             kinds,

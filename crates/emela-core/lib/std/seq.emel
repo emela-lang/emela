@@ -16,13 +16,13 @@ pub fn map[A, B, E, R](
   |out| for x <- seq { out.yield(f(x)) }
 }
 
-## The elements for which `keep` is True.
+## The elements for which `f` is True.
 pub fn filter[A, E, R](
   seq: fn(use Yield[A, ()]) -> () fails E uses { R },
-  keep: fn(A) -> Bool fails {} uses {},
+  f: fn(A) -> Bool fails {} uses {},
 ) -> fn(use Yield[A, ()]) -> () fails E uses { R } {
   |out| for x <- seq {
-    if keep(x) { out.yield(x) }
+    if f(x) { out.yield(x) }
   }
 }
 
@@ -49,11 +49,11 @@ pub fn take[A, E, R](
 ## The accumulated value after each element, with the element: `(f(acc, x), x)`.
 pub fn scan[A, S, E, R](
   seq: fn(use Yield[A, ()]) -> () fails E uses { R },
-  init: S,
+  from: S,
   f: fn(S, A) -> S fails {} uses {},
 ) -> fn(use Yield[(S, A), ()]) -> () fails E uses { R } {
   |out| with g = Generator(|o, _: ()| seq(o)) {
-    loop step(acc: init) {
+    loop step(acc: from) {
       g.next(()) match {
         Yielded(x) -> {
           next = f(acc, x)
@@ -73,17 +73,17 @@ pub fn to_list[A, E, R](seq: fn(use Yield[A, ()]) -> () fails E uses { R }) -> L
   fold(seq, [], |acc, x| [x, ..acc]).reverse()
 }
 
-## The first element for which `matches` is True.
+## The first element for which `f` is True.
 pub fn find[A, E, R](
   seq: fn(use Yield[A, ()]) -> () fails E uses { R },
-  matches: fn(A) -> Bool,
+  f: fn(A) -> Bool fails {} uses {},
 ) -> Option[A]
   fails E
   uses { R } {
   with g = Generator(|o, _: ()| seq(o)) {
     loop step() {
       g.next(()) match {
-        Yielded(x) -> if matches(x) { Some(x) } else { step() }
+        Yielded(x) -> if f(x) { Some(x) } else { step() }
         Done(_)    -> None
       }
     }
@@ -93,13 +93,13 @@ pub fn find[A, E, R](
 ## Folds from the front.
 pub fn fold[A, S, E, R](
   seq: fn(use Yield[A, ()]) -> () fails E uses { R },
-  init: S,
-  f: fn(S, A) -> S,
+  from: S,
+  f: fn(S, A) -> S fails {} uses {},
 ) -> S
   fails E
   uses { R } {
   with g = Generator(|o, _: ()| seq(o)) {
-    loop step(acc: init) {
+    loop step(acc: from) {
       g.next(()) match {
         Yielded(x) -> step(f(acc, x))
         Done(_)    -> acc

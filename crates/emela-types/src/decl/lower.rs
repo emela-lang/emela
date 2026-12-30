@@ -63,17 +63,13 @@ pub(crate) struct Hidden {
     positive: Row,
     /// Likewise for invisible effect sets; included in the declared R.
     positive_uses: Row,
-    /// The bound of invisible effect sets: the callbacks of an external function are Immediate,
-    /// and those of a pure fn Pure (`[type.effect-bound]`).
-    bound: Option<&'static str>,
     /// The capability sets of the capability types in the parameter types, with the effects of
     /// each (`[type.rules]`). The result type of the function takes its sets from them.
     caps: Vec<(Vec<DefId>, Row)>,
 }
 
 impl Hidden {
-    /// `bound` is given to the invisible effect sets ([`IMMEDIATE`] or [`PURE`]).
-    pub(crate) fn new(base: usize, bound: Option<&'static str>) -> Self {
+    pub(crate) fn new(base: usize) -> Self {
         Hidden {
             base,
             params: Vec::new(),
@@ -81,7 +77,6 @@ impl Hidden {
             in_param: [0, 0, 0],
             positive: Row::empty(),
             positive_uses: Row::empty(),
-            bound,
             caps: Vec::new(),
         }
     }
@@ -149,11 +144,7 @@ impl Hidden {
             n => format!("{prefix}({}, {n})", self.param),
         };
         let i = (self.base + self.params.len()) as u32;
-        let mut param = TyParam::set(name);
-        if effects && let Some(bound) = self.bound {
-            param.bounds.push(SmolStr::new(bound));
-        }
-        self.params.push(param);
+        self.params.push(TyParam::set(name));
         let row = Row::from_elems([RowElem::Bound(i)]);
         if positive {
             if effects {

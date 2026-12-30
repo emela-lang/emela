@@ -1,0 +1,12 @@
+---
+source: crates/emela-types/tests/boundary.rs
+expression: "boundary(&format!(r#\"{HOST}\n@external(js, \"./h.mjs\", \"makeHandle\")\nfn make_handle[A]() -> Handle[A]\n\n@external(js, \"./h.mjs\", \"first\")\nfn first[A](xs: Array[A]) -> ()\n\nfn any() {{ stash(make_any()) }}\n\nfn empty() {{ stash(Array.from_list([])) }}\n\nfn nested() {{ stash(Array.from_list([Array.from_list([])])) }}\n\nfn element() {{ first(Array.from_list([])) }}\n\nfn handle() {{ stash(make_handle()) }}\n\nfn dropped() {{\n  _ = make_any()\n  ()\n}}\n\nfn unused() {{\n  keep = stash\n  ()\n}}\n\nfn annotated() {{\n  n: Int = make_any()\n  stash(n)\n  xs: Array[Int] = Array.from_list([])\n  stash(xs)\n}}\n\nfn later() {{\n  x = make_any()\n  stash(x)\n  x + 1\n}}\n\"#)).join(\"\\n\")"
+---
+stash A = ?2 (undetermined) at stash
+make_any A = ?2 (undetermined) at make_any
+stash A = Array[?2] (undetermined) at stash
+stash A = Array[Array[?3]] (undetermined) at stash
+first A = ?2 (undetermined) at first
+make_handle A = ?2 (undetermined) at make_handle
+make_any A = ?1 (undetermined) at make_any
+stash A = ?1 (undetermined) at stash

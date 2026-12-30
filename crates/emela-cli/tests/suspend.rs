@@ -83,7 +83,9 @@ import Std.Task.{Tasks}
 
 const CLOCK_MJS: &str =
     "export function after(ms) { return new Promise((f) => setTimeout(() => f(ms), ms)); }
-export function later(ms, f) { setTimeout(f, ms); }
+export function defectLater(ms, message) {
+  setTimeout(() => { throw Object.assign(new Error(message), { name: \"Defect\" }); }, ms);
+}
 export function throwLater(ms) { setTimeout(() => { throw new RangeError(\"host\"); }, ms); }
 ";
 
@@ -304,23 +306,24 @@ fn main() {
     assert!(!js.contains("function* InstantTimer_now"), "{js}");
 }
 
-/// Calls of the host that call back after they returned, and handlers whose release prints.
+/// Calls of the host that throw after they returned, a defect or another exception, and handlers
+/// whose release prints.
 /// `Slow` waits in it, and the release of `Broken` is a defect.
-const LATER: &str = r##"@external(js, "./clock.mjs", "later")
-fn later(ms: Int, f: fn() -> ()) -> ()
+const LATER: &str = r##"@external(js, "./clock.mjs", "defectLater")
+fn defect_later(ms: Int, message: String) -> ()
 
 @external(js, "./clock.mjs", "throwLater")
 fn throw_later(ms: Int) -> ()
 
 effect Host {
   suspend fn wait(ms: Int) -> Int
-  fn later(ms: Int, f: fn() -> ()) -> ()
+  fn defect_later(ms: Int, message: String) -> ()
   fn throw_later(ms: Int) -> ()
 }
 
 handler JsHost: Host {
   fn wait(ms) { after(ms) }
-  fn later(ms, f) { later(ms, f) }
+  fn defect_later(ms, message) { defect_later(ms, message) }
   fn throw_later(ms) { throw_later(ms) }
 }
 
@@ -351,10 +354,10 @@ handler Broken(text: String): Open {
 
 "##;
 
-/// A defect in a callback that the host calls later ends the program like a defect of `main`
+/// A defect that the host throws outside a call ends the program like a defect of `main`
 /// (`[cmd.build]`): what is open is released first (`[error.defect]`, `[dyn.with]`).
 #[test]
-fn a_defect_in_a_later_callback_runs_the_releases() {
+fn a_later_defect_runs_the_releases() {
     let cases = [
         // The releases of the body and of a task, also those that wait.
         (
@@ -369,7 +372,7 @@ fn a_defect_in_a_later_callback_runs_the_releases() {
     })
     with Slow("in the body") {
       host <- Host
-      host.later(5, || panic("boom"))
+      host.defect_later(5, "boom")
       _ = host.wait(5000)
       _ = dbg("not reached")
       ()
@@ -385,7 +388,7 @@ fn a_defect_in_a_later_callback_runs_the_releases() {
             r#"fn main() {
   with JsHost, Slow("main") {
     host <- Host
-    host.later(5, || panic("boom"))
+    host.defect_later(5, "boom")
   }
   _ = dbg("after the with")
   ()
@@ -401,8 +404,8 @@ fn a_defect_in_a_later_callback_runs_the_releases() {
     with Broken("outer") {
       with Broken("inner") {
         host <- Host
-        host.later(5, || panic("boom"))
-        host.later(10, || panic("again"))
+        host.defect_later(5, "boom")
+        host.defect_later(10, "again")
         _ = host.wait(5000)
         ()
       }
@@ -420,7 +423,7 @@ fn a_defect_in_a_later_callback_runs_the_releases() {
   with JsHost, Broken("outer") {
     with Slow("inner") {
       host <- Host
-      host.later(5, || panic("boom"))
+      host.defect_later(5, "boom")
     }
     panic("second")
   }
@@ -435,7 +438,7 @@ fn a_defect_in_a_later_callback_runs_the_releases() {
   _ = Exit.attempt(|| {
     with JsHost, Plain("main") {
       host <- Host
-      host.later(5, || panic("boom"))
+      host.defect_later(5, "boom")
       host.wait(5000)
     }
   })
@@ -464,7 +467,7 @@ fn a_defect_in_a_later_callback_runs_the_releases() {
 /// An exception of the host that is not a defect prints its stack and ends with 1 (`[cmd.build]`),
 /// after the releases.
 #[test]
-fn an_exception_in_a_later_callback_runs_the_releases() {
+fn a_later_exception_runs_the_releases() {
     let project = Project::new(
         "host-exception",
         &format!(
@@ -491,16 +494,16 @@ fn an_exception_in_a_later_callback_runs_the_releases() {
 /// The defect ends the running test, which the next one waits for, also when the test has a wait for
 /// the time of TestClock.
 #[test]
-fn a_defect_in_a_later_callback_ends_the_test_after_the_releases() {
+fn a_later_defect_ends_the_test_after_the_releases() {
     let project = Project::new(
-        "later-callback-tests",
+        "later-defect-tests",
         &format!(
             "{LATER}{}",
             r#"@test
 fn waits_in_a_release() {
   with JsHost, Slow("the first") {
     host <- Host
-    host.later(5, || panic("boom"))
+    host.defect_later(5, "boom")
     _ = host.wait(5000)
     ()
   }
@@ -516,7 +519,7 @@ fn waits_for_a_virtual_time() {
         ()
       })
       host <- Host
-      host.later(5, || panic("boom"))
+      host.defect_later(5, "boom")
       _ = host.wait(5000)
       ()
     }

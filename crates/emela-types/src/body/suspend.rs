@@ -9,11 +9,7 @@
 //!   must have no suspend fn and not be Async, and each set type parameter must have an
 //!   `Immediate` bound. Set variables not yet generalized get the `Immediate` bound when they are
 //!   generalized.
-//! - Invisible sets from an omitted `uses` on a function-typed parameter of an external function
-//!   carry an `Immediate` bound (callbacks must be Immediate, spec 9.5), so the same mechanism
-//!   checks them.
-//! - Pure (`body/pure.rs`) is recorded in the same place. The invisible sets of a pure fn are
-//!   checked for both.
+//! - Pure (`body/pure.rs`) is recorded in the same place.
 //! - The body of an fn operation implementation must either have an Immediate R or contain no
 //!   call that may suspend (E4303, spec 8.1). Whether a call may suspend is decided by the
 //!   operation's declaration (`suspend fn` or not) for operation calls, always for
@@ -25,17 +21,15 @@ use emela_resolve::hir::{
 };
 use smol_str::SmolStr;
 
-use super::{BodyInfer, ImmediateObligation, NonSuspendingBody, WaitingPart};
+use super::{BodyInfer, NonSuspendingBody, SetObligation, WaitingPart};
 use crate::decl::lower::{is_immediate_effect, is_immediate_param};
-use crate::diagnostic::{Diagnostic, DiagnosticKind, ImmediateSource, PureSource, SuspendingCall};
+use crate::diagnostic::{Diagnostic, DiagnosticKind, SetBound, SuspendingCall};
 use crate::ty::{CapElem, IMMEDIATE, PURE, Row, RowElem, Tag, Ty, TyParam, cap_param_name};
 
 impl BodyInfer<'_> {
     /// A reference to `def` instantiated type parameters `params` with the sets `rows`. Records
-    /// the instantiations of set type parameters with an `Immediate` bound, to check later.
-    /// For an external function, the External of its module may be in the R of a callback
-    /// (`[ext.boundary]`, `[effect.external]`): the host calls it as a host side effect that a
-    /// handler of that module gave the host.
+    /// the instantiations of set type parameters with an `Immediate` or a `Pure` bound, to check
+    /// later.
     pub(super) fn require_immediate(
         &mut self,
         def: DefId,
@@ -44,87 +38,27 @@ impl BodyInfer<'_> {
         span: Span,
     ) {
         let program = self.program;
-        let external = matches!(program.item(def), Some(Item::Fn(f)) if f.is_external);
         for (p, row) in params.iter().zip(rows) {
-            let pure = p.bounds.iter().any(|b| b == PURE);
-            if !pure && !p.bounds.iter().any(|b| b == IMMEDIATE) {
-                continue;
-            }
-            let callee = program.defs[def].name.clone();
-            // An external function's invisible sets (`R(f)`) are callback Rs. Written type
-            // parameters are reported as bounds.
-            let borrowed = external && self.borrowed_param(def, &p.name);
-            let source = if external && p.name.contains('(') {
-                ImmediateSource::ExternalCallback { callee }
+            let has = |bound: &str| p.bounds.iter().any(|b| b == bound);
+            // A Pure set is Immediate (`[type.effect-bound]`), so Pure is checked alone.
+            let list = if has(PURE) {
+                &mut self.pures
+            } else if has(IMMEDIATE) {
+                &mut self.immediates
             } else {
-                ImmediateSource::Bound {
-                    param: p.name.clone(),
-                    callee,
-                }
+                continue;
             };
-            let allowed_external = match program.defs[def].module {
-                emela_resolve::hir::DefModule::Source(m) if external => program.external_effect(m),
-                _ => None,
-            };
-            if pure {
-                let callback = matches!(source, ImmediateSource::ExternalCallback { .. });
-                let form = match program.item(def) {
-                    Some(Item::Fn(f)) if callback => f.pure_form(),
-                    _ => None,
-                };
-                self.pures.push(super::pure::PureObligation {
-                    row: row.clone(),
-                    span,
-                    owner: self.current,
-                    in_init: self.in_init.is_some(),
-                    required: match form {
-                        Some(form) => PureSource::Callback {
-                            callee: program.defs[def].name.clone(),
-                            form,
-                        },
-                        None => PureSource::Bound {
-                            param: p.name.clone(),
-                            callee: program.defs[def].name.clone(),
-                        },
-                    },
-                    borrowed,
-                    allowed_external,
-                });
-                // A Pure set is Immediate (`[type.effect-bound]`), so Immediate is checked apart
-                // only for a callback, whose effects that are not Immediate are reported for it.
-                if form.is_none() {
-                    continue;
-                }
-            }
-            self.immediates.push(ImmediateObligation {
-                pure,
+            list.push(SetObligation {
                 row: row.clone(),
                 span,
                 owner: self.current,
                 in_init: self.in_init.is_some(),
-                source,
-                borrowed,
-                allowed_external,
+                required: SetBound {
+                    param: p.name.clone(),
+                    callee: program.defs[def].name.clone(),
+                },
             });
         }
-    }
-
-    /// Whether the parameter of the external function `def` that the invisible set `set` (`R(f)`)
-    /// belongs to is `@borrowed` (`[ext.boundary]`).
-    fn borrowed_param(&self, def: DefId, set: &str) -> bool {
-        let program = self.program;
-        let Some(Item::Fn(f)) = program.item(def) else {
-            return false;
-        };
-        let name = set
-            .split_once('(')
-            .map(|(_, rest)| rest.trim_end_matches(')'))
-            .and_then(|rest| rest.split(',').next())
-            .unwrap_or_default();
-        f.sig
-            .params
-            .iter()
-            .any(|p| p.borrowed.is_some() && program.locals[p.local].name == name)
     }
 
     /// Checks that the recorded sets are Immediate (E4302). Call after sets are solved.
@@ -135,93 +69,8 @@ impl BodyInfer<'_> {
             let params = ob.owner.map(|d| self.def_params(d)).unwrap_or_default();
             let mut effects: Vec<SmolStr> = Vec::new();
             let mut sets: Vec<SmolStr> = Vec::new();
-            // The R of a callback cannot contain an effect, since the host passes no handlers
-            // (`[ext.boundary]`). A capability is allowed: the callback reaches its handler
-            // through it. Host effects (Async, Io) are left to the check of Immediate. The External
-            // of the module of the external function is allowed; that of another module is
-            // shown with its module (`Log.External`, `[effect.external]`).
-            let mut callback: Vec<SmolStr> = Vec::new();
-            let mut callback_defs: Vec<DefId> = Vec::new();
-            // The first of them, with its type arguments, for the help.
-            let mut first: Option<SmolStr> = None;
-            let mut externals: Vec<SmolStr> = Vec::new();
-            if let ImmediateSource::ExternalCallback { .. } = &ob.source {
-                for e in row.elems() {
-                    if let RowElem::Tag(effect) = e
-                        && !program.is_host_effect(effect.def)
-                        && Some(effect.def) != ob.allowed_external
-                    {
-                        let name = match program.external_module(effect.def) {
-                            Some(m) => {
-                                let module = program.modules[m].name.to_string();
-                                if !externals.iter().any(|x| x == &module) {
-                                    externals.push(module.clone().into());
-                                }
-                                SmolStr::from(format!("{module}.External"))
-                            }
-                            None => program.defs[effect.def].name.clone(),
-                        };
-                        first.get_or_insert_with(|| {
-                            Row::of_tag(effect.clone())
-                                .display_effects(&self.ty_table.cons, &params)
-                                .to_string()
-                                .into()
-                        });
-                        if !callback.contains(&name) {
-                            callback.push(name);
-                            callback_defs.push(effect.def);
-                        }
-                    }
-                }
-            }
-            // Nor a capability, since the host may keep the callback after the with of the
-            // capability has ended, unless the parameter is `@borrowed`.
-            if let ImmediateSource::ExternalCallback { callee } = &ob.source
-                && !ob.borrowed
-            {
-                let mut caps: Vec<SmolStr> = Vec::new();
-                for c in row.caps() {
-                    if matches!(c.id, crate::ty::CapId::Named { .. }) {
-                        continue;
-                    }
-                    if !caps.contains(&c.name) {
-                        caps.push(c.name.clone());
-                    }
-                }
-                for e in row.elems() {
-                    if let Some((name, _)) = self.bound_cap(ob.owner, ob.in_init, &params, e)
-                        && !caps.contains(&name)
-                    {
-                        caps.push(name);
-                    }
-                }
-                if !caps.is_empty() {
-                    self.diags.push(Diagnostic {
-                        span: Some(ob.span),
-                        kind: DiagnosticKind::CallbackCapabilities {
-                            caps,
-                            callee: callee.clone(),
-                        },
-                    });
-                }
-            }
-            if !callback.is_empty() {
-                let ImmediateSource::ExternalCallback { callee } = &ob.source else {
-                    unreachable!("only callbacks are collected");
-                };
-                self.diags.push(Diagnostic {
-                    span: Some(ob.span),
-                    kind: DiagnosticKind::CallbackEffects {
-                        externals,
-                        effects: callback.clone(),
-                        callee: Some(callee.clone()),
-                        first: first.unwrap_or_default(),
-                    },
-                });
-            }
             for e in row.elems() {
                 match e {
-                    RowElem::Tag(effect) if callback_defs.contains(&effect.def) => {}
                     // A capability counts as its effect (`[effect.use]`).
                     RowElem::Tag(effect) | RowElem::Cap(CapElem { tag: effect, .. })
                         if !is_immediate_effect(program, effect.def) =>
@@ -243,8 +92,6 @@ impl BodyInfer<'_> {
                     }
                     RowElem::Bound(i) => match params.get(*i as usize) {
                         Some(p) if is_immediate_param(p) => {}
-                        // Reported for Pure alone, which is what the set must be.
-                        Some(_) if ob.pure => {}
                         Some(p) => sets.push(p.name.clone()),
                         None => {}
                     },
@@ -263,7 +110,7 @@ impl BodyInfer<'_> {
                 kind: DiagnosticKind::NotImmediate {
                     effects,
                     sets,
-                    required: ob.source,
+                    required: ob.required,
                 },
             });
         }

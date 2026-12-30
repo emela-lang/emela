@@ -36,30 +36,20 @@ impl Found {
     }
 }
 
-/// An external function with `@external(c, ...)`: E5201 for callbacks and E5204 for Arrays,
-/// whose C form is not decided yet (`[ext.boundary]`). A `suspend fn` external function completes
-/// its task later (`[ext.c-host]`).
+/// An external function with `@external(c, ...)`: E5204 for Arrays, whose C form is not decided yet
+/// (`[ext.boundary]`). A `suspend fn` external function completes its task later (`[ext.c-host]`).
 fn external(m: &Module, f: &Function, found: &mut Found) {
     let name = display_name(&f.name);
     let params = f.params.iter().map(|&p| (f.vars[p].ty, "takes"));
     for (ty, verb) in params.chain([(f.ret, "returns")]) {
-        match m.core.ty(ty) {
-            Type::Fn(_) => found.report(
-                CErrorKind::Callback,
+        if let Type::Array(_) = m.core.ty(ty) {
+            let ty = emela_lir::core_ty(&m.core, ty);
+            found.report(
+                CErrorKind::BoundaryType,
                 format!(
-                    "external function `{name}` {verb} a callback, which target `native` does not support yet"
+                    "external function `{name}` {verb} `{ty}`, which target `native` does not support yet"
                 ),
-            ),
-            Type::Array(_) => {
-                let ty = emela_lir::core_ty(&m.core, ty);
-                found.report(
-                    CErrorKind::BoundaryType,
-                    format!(
-                        "external function `{name}` {verb} `{ty}`, which target `native` does not support yet"
-                    ),
-                );
-            }
-            _ => {}
+            );
         }
     }
 }

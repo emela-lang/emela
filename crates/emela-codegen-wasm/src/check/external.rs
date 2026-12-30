@@ -8,7 +8,7 @@ use emela_lir::Function;
 /// interfaces of its WIT world and custom host WIT is not implemented, so every such function is
 /// unsupported except the bundled `Std` externals the runtime implements; one written in a
 /// program is unsupported even when it names the same WASI function. It is reported once, not
-/// again for being a `suspend fn` or taking a callback.
+/// again for being a `suspend fn`.
 pub(super) fn external(f: &Function, found: &mut Found) {
     if crate::std_host::classify(f).is_some() {
         return;

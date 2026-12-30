@@ -219,7 +219,11 @@ pub type Outgoing
 @export(js, "default", "fetch")
 @export(wasm, "wasi:http/handler@0.3.0", "handle")
 pub fn serve[E, F](
-  app: fn(Request) -> Response fails E uses { Spawn[F, { Async }], Async, ProcessHost },
+  app: fn(Request) -> Response fails E uses {
+    Spawn[F, { Async, ProcessHost }],
+    Async,
+    ProcessHost,
+  },
   incoming: Incoming,
 ) -> Outgoing
   uses { Async, ProcessHost } {
@@ -250,7 +254,11 @@ fn answer(incoming: Incoming, res: Response) -> Outgoing {
 ## Runs `app` inside the background of the launch, and answers with how it ends before the
 ## release of the background waits for the tasks `app` started.
 fn launch[E, F](
-  app: fn(Request) -> Response fails E uses { Spawn[F, { Async }], Async, ProcessHost },
+  app: fn(Request) -> Response fails E uses {
+    Spawn[F, { Async, ProcessHost }],
+    Async,
+    ProcessHost,
+  },
   request: Request,
   incoming: Incoming,
 ) -> Outgoing

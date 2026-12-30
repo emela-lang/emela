@@ -409,3 +409,64 @@ fn main() { () }
 "#
     ));
 }
+
+/// The functions of `Std.Seq` name a function argument `f` and an initial value `from`
+/// (`[api.std.seq]`, `[lib.api-rules]`): any other label is E3103.
+#[test]
+fn seq_labels() {
+    insta::assert_snapshot!(rendered(
+        r#"import Std.Seq
+
+fn main() {
+  xs = Seq.from_list([1, 2])
+  _ = Seq.filter(xs, keep: |x| x > 1)
+  _ = Seq.scan(xs, init: 0, f: |s, x| s + x)
+  _ = Seq.find(xs, matches: |x| x > 1)
+  _ = Seq.fold(xs, init: 0, f: |s, x| s + x)
+}
+"#
+    ));
+}
+
+/// The functions passed to `Std.Seq` are pure (`[api.std.seq]`): one with errors is E3201, and one
+/// with effects E4301.
+#[test]
+fn seq_functions_are_pure() {
+    insta::assert_snapshot!(rendered(
+        r#"import Std.Seq
+
+error Bad
+
+fn failing(x: Int) -> Bool fails Bad { if x > 1 { fail Bad } else { True } }
+
+fn failing_sum(s: Int, x: Int) -> Int fails Bad { if x > 1 { fail Bad } else { s + x } }
+
+fn printing(x: Int) -> Bool uses { Io } { dbg(x) > 1 }
+
+fn printing_sum(s: Int, x: Int) -> Int uses { Io } { dbg(s + x) }
+
+fn errors() {
+  xs = Seq.from_list([1, 2])
+  _ = Seq.map(xs, failing)
+  _ = Seq.filter(xs, failing)
+  _ = Seq.scan(xs, from: 0, f: failing_sum)
+  _ = Seq.find(xs, failing)
+  _ = Seq.fold(xs, from: 0, f: failing_sum)
+}
+
+fn effects() {
+  xs = Seq.from_list([1, 2])
+  _ = Seq.map(xs, printing)
+  _ = Seq.filter(xs, printing)
+  _ = Seq.scan(xs, from: 0, f: printing_sum)
+  _ = Seq.find(xs, printing)
+  _ = Seq.fold(xs, from: 0, f: printing_sum)
+}
+
+fn main() {
+  errors()
+  effects()
+}
+"#
+    ));
+}

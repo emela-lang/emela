@@ -3,11 +3,10 @@
 use emela_resolve::BindIn;
 use emela_resolve::ModuleId;
 use emela_resolve::hir::MemberKind;
-use emela_resolve::hir::PureForm;
 use emela_types::{
-    DiagnosticKind as TypeDiagnosticKind, EffectContext, HandlerBodyPart, ImmediateSource,
-    InnerHandlerMismatch, IoSource, OpenedThrough, PureSource, SetKind, SourceMismatchReason,
-    SuspendingCall, Ty, TyCons, TypeError, TypeErrorKind, UsedByName,
+    BoundaryPlace, DiagnosticKind as TypeDiagnosticKind, EffectContext, HandlerBodyPart,
+    InnerHandlerMismatch, IoSource, NonBoundary, OpenedThrough, SetBound, SetKind,
+    SourceMismatchReason, SuspendingCall, Ty, TyCons, TypeError, TypeErrorKind, UsedByName,
 };
 use la_arena::ArenaMap;
 use smol_str::SmolStr;
@@ -631,6 +630,56 @@ impl Diagnostic {
                     format!("exported function `{function}` cannot take `{ty}`")
                 },
             ),
+            TypeDiagnosticKind::NotBoundaryExternal {
+                function,
+                ty,
+                place,
+                what,
+            } => {
+                help = Some(match what {
+                    NonBoundary::Function => {
+                        "wait for the host with an `@external suspend fn`, or hold a function of the host as a value of an `@external type`"
+                            .to_owned()
+                    }
+                    NonBoundary::TypeParam => format!("write a boundary type in place of `{ty}`"),
+                    NonBoundary::GeneralizedParam => {
+                        "add a type annotation with a boundary type".to_owned()
+                    }
+                    NonBoundary::SelfParam => {
+                        "convert the value to a boundary type, and pass that".to_owned()
+                    }
+                    NonBoundary::Undetermined => "add a type annotation".to_owned(),
+                    NonBoundary::Other => "convert it to boundary types inside a handler".to_owned(),
+                });
+                let cannot = match place {
+                    BoundaryPlace::Param => "cannot take",
+                    BoundaryPlace::Return => "cannot return",
+                    BoundaryPlace::TypeParam(_) => "cannot be",
+                };
+                let message = match (place, what) {
+                    (
+                        BoundaryPlace::TypeParam(param),
+                        NonBoundary::TypeParam
+                        | NonBoundary::GeneralizedParam
+                        | NonBoundary::SelfParam,
+                    ) => format!(
+                        "type parameter `{param}` of external function `{function}` {cannot} `{ty}`: a type parameter can stand for a type that is not a boundary type"
+                    ),
+                    (BoundaryPlace::TypeParam(param), NonBoundary::Undetermined) => format!(
+                        "cannot infer the type given to type parameter `{param}` of external function `{function}`"
+                    ),
+                    (BoundaryPlace::TypeParam(param), _) => format!(
+                        "type parameter `{param}` of external function `{function}` {cannot} `{ty}`: it is not a boundary type"
+                    ),
+                    (_, NonBoundary::Function) => format!(
+                        "external function `{function}` {cannot} a function: a function type is not a boundary type"
+                    ),
+                    _ => format!(
+                        "external function `{function}` {cannot} `{ty}`: it is not a boundary type"
+                    ),
+                };
+                (Severity::Error, Some(code::NOT_BOUNDARY_EXTERNAL), message)
+            }
             TypeDiagnosticKind::ExportFails { function, errors } => (
                 Severity::Error,
                 Some(code::UNDECLARED_EFFECTS),
@@ -704,7 +753,11 @@ impl Diagnostic {
                         [] => format!("only {}", and_list(effects)),
                         [kind] => format!("{}, and the host kind {kind}", and_list(effects)),
                         kinds => {
-                            format!("{}, and the host kinds {}", and_list(effects), and_list(kinds))
+                            format!(
+                                "{}, and the host kinds {}",
+                                and_list(effects),
+                                and_list(kinds)
+                            )
                         }
                     };
                     let missing: Vec<String> = hosts.iter().map(|e| format!("`{e}`")).collect();
@@ -765,7 +818,10 @@ impl Diagnostic {
                         "remove `{name} =` to provide it by name, or call through `{name}`"
                     ));
                     if let Some(&file) = files.get(span.module) {
-                        label = Some((Span::new(file, span.range), format!("`{name}` is bound here")));
+                        label = Some((
+                            Span::new(file, span.range),
+                            format!("`{name}` is bound here"),
+                        ));
                     }
                 }
                 // A with cannot provide a host effect (`[effect.host]`).
@@ -829,9 +885,7 @@ impl Diagnostic {
                 note = through
                     .as_ref()
                     .map(|through| format!("`{through}` holds `{ty}`"));
-                help = Some(
-                    "return the capability as a value, for example in an enum".to_owned(),
-                );
+                help = Some("return the capability as a value, for example in an enum".to_owned());
                 (
                     Severity::Error,
                     Some(code::CAPABILITY_IN_ERROR),
@@ -906,7 +960,9 @@ impl Diagnostic {
                     "(...)"
                 };
                 let item = |through: &str| {
-                    format!("open it as an item of `with`: `with x = {through}.{member}{args} {{ ... }}`")
+                    format!(
+                        "open it as an item of `with`: `with x = {through}.{member}{args} {{ ... }}`"
+                    )
                 };
                 help = Some(match through {
                     OpenedThrough::Effect => item(effect),
@@ -1062,7 +1118,11 @@ impl Diagnostic {
                 Some(code::WRONG_COUNT),
                 format!(
                     "wrong number of parameters: {} `{op}` takes {expected}, found {found}",
-                    if *member { "handler member" } else { "operation" }
+                    if *member {
+                        "handler member"
+                    } else {
+                        "operation"
+                    }
                 ),
             ),
             TypeDiagnosticKind::HandlerCycle { cycle } => {
@@ -1453,20 +1513,11 @@ impl Diagnostic {
                     "`uses {}` on an external function is deprecated".to_owned(),
                 )
             }
-            TypeDiagnosticKind::BorrowedOnPure { function, form } => {
-                help = Some(format!(
-                    "remove `@borrowed`, or {} if the callback uses a capability",
-                    without_pure(function, *form)
-                ));
-                (
-                    Severity::Warning,
-                    Some(code::BORROWED_ON_PURE),
-                    "`@borrowed` has no effect on a parameter of a pure fn".to_owned(),
-                )
-            }
             TypeDiagnosticKind::ExternalUses { function, added } => {
                 help = added.as_ref().map(|effect| {
-                    format!("`{effect}` is added to every external function that is not a `pure fn`")
+                    format!(
+                        "`{effect}` is added to every external function that is not a `pure fn`"
+                    )
                 });
                 (
                     Severity::Error,
@@ -1591,9 +1642,8 @@ impl Diagnostic {
             TypeDiagnosticKind::MissingProvide { is_loop } => {
                 note = Some(DYN_HANDLER_NOTE.to_owned());
                 if *is_loop {
-                    help = Some(
-                        "bind the value of the loop, and write `provide` after it".to_owned(),
-                    );
+                    help =
+                        Some("bind the value of the loop, and write `provide` after it".to_owned());
                 }
                 (
                     Severity::Error,
@@ -1622,14 +1672,9 @@ impl Diagnostic {
                     help = Some("constrain the effect set with `: Immediate`".to_owned());
                 }
                 let list = parts.join(" and ");
-                let message = match required {
-                    ImmediateSource::Bound { param, callee } => format!(
-                        "{list} may suspend, but `{param}` of `{callee}` must be `Immediate`"
-                    ),
-                    ImmediateSource::ExternalCallback { callee } => format!(
-                        "{list} may suspend, but callbacks passed to external function `{callee}` must be `Immediate`"
-                    ),
-                };
+                let SetBound { param, callee } = required;
+                let message =
+                    format!("{list} may suspend, but `{param}` of `{callee}` must be `Immediate`");
                 (Severity::Error, Some(code::NOT_IMMEDIATE), message)
             }
             TypeDiagnosticKind::NotPure {
@@ -1649,45 +1694,13 @@ impl Diagnostic {
                     parts.push(quoted_list("effect set", "effect sets", sets));
                 }
                 let list = and_list(&parts);
-                let message = match required {
-                    PureSource::Bound { param, callee } => {
-                        format!("{list} cannot be in `{param}` of `{callee}`, which must be `Pure`")
-                    }
-                    PureSource::Callback { callee, form } => {
-                        help = Some(without_pure(callee, *form));
-                        format!(
-                            "{list} cannot be used by a callback of pure fn `{callee}`, which must be `Pure`"
-                        )
-                    }
-                    PureSource::Declared { callee, form } => {
-                        help = Some(without_pure(callee, *form));
-                        format!(
-                            "{list} cannot be in the `uses` of a callback of pure fn `{callee}`, which must be `Pure`"
-                        )
-                    }
-                };
+                let SetBound { param, callee } = required;
+                let message =
+                    format!("{list} cannot be in `{param}` of `{callee}`, which must be `Pure`");
                 if !sets.is_empty() {
                     help = Some("constrain the effect set with `: Pure`".to_owned());
                 }
                 (Severity::Error, Some(code::NOT_IMMEDIATE), message)
-            }
-            TypeDiagnosticKind::CallbackCapabilities { caps, callee } => {
-                help = Some(
-                    "finish the work on the host side, or hand it to a fiber through a `Queue`"
-                        .to_owned(),
-                );
-                let list = quoted_list("capability", "capabilities", caps);
-                let ended = match caps.as_slice() {
-                    [one] => format!("`{one}` has"),
-                    _ => "they have".to_owned(),
-                };
-                (
-                    Severity::Error,
-                    Some(code::CALLBACK_EFFECT),
-                    format!(
-                        "{list} cannot be used by a callback of external function `{callee}`: the host may call it after {ended} ended"
-                    ),
-                )
             }
             TypeDiagnosticKind::InfiniteSet { var, set, effects } => {
                 let set = if *effects {
@@ -1700,42 +1713,6 @@ impl Diagnostic {
                     Some(code::INFINITE_TYPE),
                     format!("infinite type: `?e{}` occurs in `{set}`", var.index()),
                 )
-            }
-            TypeDiagnosticKind::BorrowedPosition => (
-                Severity::Error,
-                Some(code::BORROWED_POSITION),
-                "`@borrowed` can only be written on a parameter of function type of an external function"
-                    .to_owned(),
-            ),
-            TypeDiagnosticKind::CallbackEffects {
-                effects,
-                callee,
-                first,
-                externals,
-            } => {
-                help = Some(format!(
-                    "bind the capability that provides `{first}` (`with {} = {first} {{ ... }}`) and call its operations",
-                    emela_resolve::alias_name(first)
-                ));
-                // The External of another module (`[effect.external]`): only a handler of that
-                // module can give the callback to the host.
-                let only_externals = !externals.is_empty() && externals.len() == effects.len();
-                if let Some(module) = externals.first() {
-                    help = Some(format!("only a handler of `{module}` can give it to the host"));
-                }
-                let list = quoted_list("effect", "effects", effects);
-                let message = match callee {
-                    Some(callee) if only_externals => format!(
-                        "{list} cannot be used by a callback of external function `{callee}`"
-                    ),
-                    Some(callee) => format!(
-                        "{list} cannot be used by a callback of external function `{callee}`: the host calls it without handlers"
-                    ),
-                    None => format!(
-                        "{list} cannot be in the `uses` of a callback: the host calls it without handlers"
-                    ),
-                };
-                (Severity::Error, Some(code::CALLBACK_EFFECT), message)
             }
             TypeDiagnosticKind::SetAsType => (
                 Severity::Error,
@@ -1892,9 +1869,9 @@ impl Diagnostic {
             }
             TypeDiagnosticKind::RejoinNothing { errors } => {
                 note = Some(OPTION_ERROR_OPERATORS_NOTE.to_owned());
-                help = errors.first().map(|e| {
-                    format!("to convert `{e}` into `Result`, write `?{e}?`")
-                });
+                help = errors
+                    .first()
+                    .map(|e| format!("to convert `{e}` into `Result`, write `?{e}?`"));
                 let set = if errors.is_empty() {
                     "{}".to_owned()
                 } else {
@@ -1987,15 +1964,6 @@ fn quoted_list(one: &str, many: &str, names: &[SmolStr]) -> String {
             }
             format!("{many} {list}")
         }
-    }
-}
-
-/// How to declare the external function `function`, declared a pure fn by `form`, as one that is
-/// not (`[ext.decl]`).
-fn without_pure(function: &str, form: PureForm) -> String {
-    match form {
-        PureForm::Keyword => format!("declare `{function}` without `pure`"),
-        PureForm::UsesNothing => format!("remove `uses {{}}` from `{function}`"),
     }
 }
 

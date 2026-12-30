@@ -1,0 +1,11 @@
+---
+source: crates/emela-types/tests/capabilities.rs
+expression: "run(r#\"\nfn soon[R: Immediate](f: fn() -> () uses { R }) -> () { () }\n\neffect Slow {\n  suspend fn nap() -> ()\n  fn tick() -> ()\n}\n\nhandler Filled(start: Int): Counter {\n  init(start: Int, log: use Logger, slow: use Slow) {\n    soon(|| log.info(\"soon\"))\n    soon(|| slow.tick())\n    Self(start:)\n  }\n  fn next() { self.start }\n}\n\nfn passed(log: use Logger, slow: use Slow) {\n  soon(|| log.info(\"soon\"))\n  soon(|| slow.tick())\n}\n\"#)"
+---
+soon: ∀ R: Immediate, E(f). fn(fn() -> () fails E(f) uses { R }) -> () fails E(f)
+  f: fn() -> () fails '1 uses { '0 }
+passed: fn(use Logger, use Slow) -> ()
+  log: use Logger
+  slow: use Slow
+`soon` NotImmediate { effects: ["Slow"], sets: [], required: SetBound { param: "R", callee: "soon" } }
+`soon` NotImmediate { effects: ["Slow"], sets: [], required: SetBound { param: "R", callee: "soon" } }

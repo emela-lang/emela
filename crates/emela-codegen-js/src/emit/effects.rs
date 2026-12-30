@@ -289,7 +289,6 @@ impl Emitter<'_> {
     /// reason into a defect with `$foreign` and throws it at the waiting point (`[ext.exception]`).
     pub(super) fn external_fn(&mut self, id: FnId, f: &Function, ext: &External) {
         let params: Vec<String> = f.params.iter().map(|&p| self.local(p)).collect();
-        let param_tys: Vec<TypeId> = f.params.iter().map(|&p| self.m.locals[p].ty).collect();
         self.line(&format!(
             "{} {}({}) {{",
             function_keyword(f.suspends),
@@ -310,19 +309,14 @@ impl Emitter<'_> {
         let site = Site::Return(source_name(&f.name));
         match callee {
             Some(callee) => {
-                let args: Vec<String> = params
-                    .iter()
-                    .zip(&param_tys)
-                    .map(|(p, &ty)| self.convert(ty, p, Dir::ToHost, 0, &site))
-                    .collect();
                 let foreign = self.rt("$foreign");
                 if f.suspends {
-                    self.suspending_external(&callee, &args, f.ret, foreign, &site);
+                    self.suspending_external(&callee, &params, f.ret, foreign, &site);
                     self.indent -= 1;
                     self.line("}");
                     return;
                 }
-                let call = format!("{callee}({})", args.join(", "));
+                let call = format!("{callee}({})", params.join(", "));
                 self.line("try {");
                 self.indent += 1;
                 match f.ret {
@@ -331,7 +325,7 @@ impl Emitter<'_> {
                         self.line("return undefined;");
                     }
                     ret => {
-                        let v = self.convert(ret, &call, Dir::FromHost, 0, &site);
+                        let v = self.received(ret, &call, 0, &site);
                         self.line(&format!("return {v};"));
                     }
                 }
@@ -353,10 +347,9 @@ impl Emitter<'_> {
     }
 
     /// The function the host calls for an exported fn (`[target.js.module]`), named `name`. It
-    /// converts the arguments from the host, calls the fn as one launch and converts its value
-    /// back. A fn that may suspend returns a Promise of the value, which rejects with the defect or
-    /// the interruption the launch ends with; one that does not suspend returns the value and
-    /// throws a defect.
+    /// converts the arguments from the host and calls the fn as one launch. A fn that may suspend
+    /// returns a Promise of the value, which rejects with the defect or the interruption the launch
+    /// ends with; one that does not suspend returns the value and throws a defect.
     ///
     /// With `serve`, it is the `fetch` of an HTTP service (`[lib.http-service]`): it also takes the
     /// arguments the host passes after the request, and `$serve` resolves its Promise when the
@@ -376,11 +369,10 @@ impl Emitter<'_> {
             .map(|(p, &local)| {
                 let local = &self.m.locals[local];
                 let site = Site::Arg(fn_name, local.hint.clone());
-                self.convert(local.ty, p, Dir::FromHost, 0, &site)
+                self.received(local.ty, p, 0, &site)
             })
             .collect();
         let call = format!("{}({})", self.fn_js(id), args.join(", "));
-        let site = Site::Return(fn_name);
         if serve {
             let launch = self.rt("$export");
             let serve = self.rt("$serve");
@@ -389,21 +381,15 @@ impl Emitter<'_> {
             ));
         } else if f.suspends {
             let launch = self.rt("$export");
-            let value = self.convert(f.ret, "$v", Dir::ToHost, 0, &site);
-            if value == "$v" {
-                self.line(&format!("return {launch}({call});"));
-            } else {
-                self.line(&format!("return {launch}({call}).then(($v) => {value});"));
-            }
+            self.line(&format!("return {launch}({call});"));
         } else {
-            let value = self.convert(f.ret, &call, Dir::ToHost, 0, &site);
-            self.line(&format!("return {value};"));
+            self.line(&format!("return {call};"));
         }
         self.indent -= 1;
         self.line("}");
     }
 
-    /// Calls the host function `callee` with `args` (converted JS expressions) and an AbortSignal
+    /// Calls the host function `callee` with `args` (JS expressions) and an AbortSignal
     /// as the last argument (`[target.js.abort]`). The runtime aborts it when the waiting fiber is
     /// interrupted.
     fn suspending_external(
@@ -442,7 +428,7 @@ impl Emitter<'_> {
             }
             ret => {
                 self.line(&format!("const $v = {wait};"));
-                let v = self.convert(ret, "$v", Dir::FromHost, 0, site);
+                let v = self.received(ret, "$v", 0, site);
                 self.line(&format!("return {v};"));
             }
         }
@@ -463,19 +449,20 @@ impl Emitter<'_> {
         local
     }
 
-    /// The JS expression converting `v` (a JS expression, used once) of type `ty` across the
-    /// boundary in direction `dir` (`[ext.boundary]`, `[ext.exception]`). Strings from the host are
-    /// made well formed, unsigned integers from the host are checked to be in the range of their type, Bytes and
-    /// Arrays from the host are checked and copied, an Array's elements converted one by one
-    /// (`[target.js.value]`), and callbacks are wrapped to convert their arguments and results;
-    /// other values pass as is. `site` says what `v` is, for the defect message of a
-    /// value that is not a `Uint8Array` or not an array (also when it is an element of an
-    /// Array).
-    fn convert(&mut self, ty: TypeId, v: &str, dir: Dir, depth: usize, site: &Site<'_>) -> String {
+    /// The JS expression converting `v` (a JS expression, used once) of type `ty` received from the
+    /// host (`[ext.boundary]`, `[ext.exception]`). Strings are made well formed, unsigned integers
+    /// are checked to be in the range of their type, Bytes and Arrays are checked and copied, an
+    /// Array's elements converted one by one (`[target.js.value]`); other values pass as is. `site`
+    /// says what `v` is, for the defect message of a value that is not a `Uint8Array` or not an
+    /// array (also when it is an element of an Array).
+    ///
+    /// A value passed to the host needs no conversion: every boundary type passes as it is, and the
+    /// host does not modify an Array or Bytes.
+    fn received(&mut self, ty: TypeId, v: &str, depth: usize, site: &Site<'_>) -> String {
         let m = self.m;
-        match (m.ty(ty), dir) {
-            (Type::String, Dir::FromHost) => format!("{}({v})", self.rt("$wellFormed")),
-            (Type::Bytes, Dir::FromHost) => {
+        match m.ty(ty) {
+            Type::String => format!("{}({v})", self.rt("$wellFormed")),
+            Type::Bytes => {
                 let message = match site {
                     Site::Return(f) => format!(
                         "external function `{f}` returned a value that is not a `Uint8Array`"
@@ -484,7 +471,7 @@ impl Emitter<'_> {
                 };
                 format!("{}({v}, {})", self.rt("$hostBytes"), js_string(&message))
             }
-            (Type::UInt8 | Type::UInt | Type::UInt64, Dir::FromHost) => {
+            Type::UInt8 | Type::UInt | Type::UInt64 => {
                 // The largest value of a UInt8 or a UInt, which are numbers; a UInt64 is a bigint.
                 let (name, max) = match m.ty(ty) {
                     Type::UInt8 => ("UInt8", Some("255")),
@@ -508,7 +495,7 @@ impl Emitter<'_> {
                     None => format!("{}({v}, {})", self.rt("$hostUint64"), js_string(&message)),
                 }
             }
-            (Type::Array(elem), Dir::FromHost) => {
+            Type::Array(elem) => {
                 let message = match site {
                     Site::Return(f) => {
                         format!("external function `{f}` returned a value that is not an array")
@@ -516,7 +503,7 @@ impl Emitter<'_> {
                     Site::Arg(f, x) => format!("argument `{x}` of `{f}` is not an array"),
                 };
                 let x = format!("$e{depth}");
-                let element = self.convert(*elem, &x, dir, depth + 1, site);
+                let element = self.received(*elem, &x, depth + 1, site);
                 let convert = if element == x {
                     "null".to_owned()
                 } else {
@@ -528,31 +515,6 @@ impl Emitter<'_> {
                     js_string(&message)
                 )
             }
-            // The elements of an Array passed to the host are boundary types other than
-            // functions, which pass as they are, so the Array does too (the host does not modify
-            // it, `[ext.boundary]`).
-            (Type::Fn(f), _) => {
-                let (params, ret) = (&f.params, f.ret);
-                // Callback arguments convert the opposite way; return values the same way.
-                let names: Vec<String> = (0..params.len())
-                    .map(|i| format!("$a{depth}_{i}"))
-                    .collect();
-                // The parameters of a function type have no names, so a callback's argument is
-                // named by its position from 1, with the function the boundary belongs to.
-                let f = site.function();
-                let args: Vec<String> = params
-                    .iter()
-                    .zip(&names)
-                    .enumerate()
-                    .map(|(i, (&p, n))| {
-                        let site = Site::Arg(f, (i + 1).to_string());
-                        self.convert(p, n, dir.flip(), depth + 1, &site)
-                    })
-                    .collect();
-                let call = format!("$f{depth}({})", args.join(", "));
-                let body = self.convert(ret, &call, dir, depth + 1, &Site::Return(f));
-                format!("(($f{depth}) => ({}) => {body})({v})", names.join(", "))
-            }
             _ => v.to_owned(),
         }
     }
@@ -563,29 +525,6 @@ impl Emitter<'_> {
 enum Site<'a> {
     Return(&'a str),
     Arg(&'a str, String),
-}
-
-impl<'a> Site<'a> {
-    fn function(&self) -> &'a str {
-        match self {
-            Site::Return(f) | Site::Arg(f, _) => f,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Dir {
-    ToHost,
-    FromHost,
-}
-
-impl Dir {
-    fn flip(self) -> Dir {
-        match self {
-            Dir::ToHost => Dir::FromHost,
-            Dir::FromHost => Dir::ToHost,
-        }
-    }
 }
 
 /// A global reference (`console.log`). Falls back to `globalThis["…"]` subscripts when any segment

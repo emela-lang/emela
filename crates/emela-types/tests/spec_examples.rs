@@ -1397,7 +1397,11 @@ fn callers() {  # 補
 fn spec_8_4_suspend_and_async() {
     insta::assert_snapshot!(render_bodies(
         r#"
-type Instant(ms: Int)  # 補
+@external
+type Instant  # 補
+
+@external(js, "./clock.mjs", "epoch")  # 補
+pure fn epoch() -> Instant
 
 effect Clock {
   suspend fn sleep(ms: Int) -> ()
@@ -1417,7 +1421,7 @@ handler SystemClock: Clock {
 
 handler InstantClock: Clock {  # 補
   fn sleep(ms) { () }
-  fn now() { Instant(ms: 0) }
+  fn now() { epoch() }
 }
 
 fn nap() {  # 補
@@ -1453,6 +1457,21 @@ fn update[A, R: Immediate](
 suspend fn fetch_text(url: String) -> String
 
 fn bump(r: Ref[Int]) { update(r, |n| n + 1) }  # 補
+"#
+    ));
+}
+
+/// 9.5 The bound `R: Immediate` on a function of the program that takes a function.
+#[test]
+fn spec_9_5_immediate_twice() {
+    insta::assert_snapshot!(render_bodies(
+        r#"
+fn twice[R: Immediate](f: fn() -> () uses { R }) -> () uses { R } {
+  f()
+  f()
+}
+
+fn callers() { twice(|| ()) }  # 補
 "#
     ));
 }
