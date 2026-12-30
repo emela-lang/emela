@@ -247,5 +247,5 @@ fn main() {
     );
     wasmparser::validate(&output.module).expect("the inline-array module is valid");
     // The C2 profitability rule changes the borrows of the call sites in this program.
-    check([("inline_array", output.module, 16874, 0x1563_91ca_9391_5db2)]);
+    check([("inline_array", output.module, 17042, 0x17d2_ef2c_c392_89f5)]);
 }

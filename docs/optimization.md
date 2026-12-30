@@ -215,10 +215,14 @@ while still folding inexpensive calls.
 
 ### Representation and runtime: linear growth
 
-- C: `String.append(a, b)` directly followed by the drop of `a` is emitted as
-  `em_string_append_owned`, which grows a uniquely owned `a` in place, geometrically. An
-  accumulator built by interpolation in a loop is linear instead of quadratic (200,000 appends:
-  0.61 s to 0.004 s).
+- C and WASM: a `String.append` or a `concat` (an interpolation or chained `String.append` of three
+  or more pieces) whose first piece is dropped in the run of drops directly after it, before any
+  drop that unpacks a value (`emela_lir::analysis::owned_append`), consumes that piece. A uniquely
+  owned String then grows in place, moving to a block of at least twice its length when it is full,
+  so a loop that adds to the end of an accumulator (`"#{acc}#{x}"`, `"#{acc},#{x}"`) is linear
+  instead of quadratic (200,000 three-piece appends: 36.7 s to 0.011 s on C and 8.7 s to 0.021 s on
+  WASM). An accumulator that is not the first piece (`"#{x},#{acc}"`), or that something else still
+  holds at each step, is copied every time.
 - JS: an array that a loop variable holds and the loop uses linearly (reads, then an `Array.set`
   passed to the next iteration, directly or through `let` and branches) is copied on the first
   `Array.set` of an evaluation of the loop and written in place after (`linear_arrays` in
